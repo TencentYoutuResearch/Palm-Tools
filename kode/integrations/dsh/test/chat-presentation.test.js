@@ -352,3 +352,37 @@ test('chat history auto-loads an older page at the top and on mobile pull-down',
     assert.match(text, /overscroll-behavior-y:contain/)
   }
 })
+
+test('historical chat entries hide adjacent ACP wrappers for direct calls in the same turn', () => {
+  const helpers = source.slice(source.indexOf('function locationCoordinates'), source.indexOf('//#endregion', source.indexOf('function historicalKodeWrappers')))
+  const scope = vm.createContext({})
+  vm.runInContext(helpers, scope)
+  const entriesStart = source.indexOf('const duplicateWrappers =')
+  const entriesEnd = source.indexOf('const deferCompletedTurns', entriesStart)
+  const selectEntries = vm.compileFunction(source.slice(entriesStart, entriesEnd) + 'return entries;', [
+    'order', 'nodeStore', 'historicalKodeWrappers', 'groupedView', 'historyEdits', 'visible', 'react',
+  ])
+  const node = (key, name, args, turn = 1) => ({
+    key, kind: 'tool-call', location: { kind: 'step', turn: { turn }, step: { step: 1 } },
+    data: { root: { call: { name, argsRaw: JSON.stringify(args) } } },
+  })
+  const wrap = (key, title, fields = {}, turn) => node(key, 'kode_native_commandExecution', { title, ...fields }, turn)
+  const nodes = [
+    wrap('create-wrapper', 'MCP Tool kode_sessions_create'),
+    node('create', 'kode_sessions_create', {}),
+    wrap('send-wrapper', 'MCP Tool kode_sessions_send'),
+    node('send', 'kode_sessions_send', {}),
+    wrap('external', 'MCP Tool kode_sessions_send', { input: { server: 'external' } }),
+    node('external-neighbor', 'kode_sessions_send', {}),
+    wrap('older-turn', 'MCP Tool kode_sessions_send'),
+    node('new-turn', 'kode_sessions_send', {}, 2),
+    wrap('standalone', 'MCP Tool kode_sessions_create', {}, 2),
+  ]
+  const order = nodes.map(node => node.key)
+  const nodeStore = new Map(nodes.map(node => [node.key, node]))
+  const grouped = { entries: order.map(key => ({ key, kind: 'node' })) }
+  for (const groupedView of [undefined, grouped]) {
+    const entries = selectEntries(order, nodeStore, scope.historicalKodeWrappers, groupedView, [], () => true, { useMemo: compute => compute() })
+    assert.deepEqual(entries.map(entry => entry.key), order.filter(key => !['create-wrapper', 'send-wrapper'].includes(key)))
+  }
+})

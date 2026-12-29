@@ -446,6 +446,36 @@ test('reopens an ACP runtime when newly registered tools arrive after a tool-les
   } finally { await adapter.close(); await rm(root, { recursive: true, force: true }) }
 })
 
+test('Antigravity logs ACP wrappers only when no local MCP handler owns the call', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-acp-mcp-wrappers-'))
+  const acp = fileURLToPath(new URL('./fixture-acp-server.js', import.meta.url))
+  const profiles = await new AgentProfiles(join(root, 'agents.json')).open([
+    { id: 'agy-fixture', name: 'Antigravity fixture', type: 'antigravity', executable: process.execPath, args: [acp] },
+  ])
+  const events = [], executed = [], native = []
+  const session = { header: { cwd: root }, snapshotEvents: () => events, append: (type, data) => events.push({ type, data, seq: events.length }) }
+  const agent = { id: 'acp-mcp-wrappers', session, ctx: { parallel: async () => {}, get: () => undefined, tools: {
+    execute: async ({ name }) => { executed.push(name); return { isError: false, content: [{ type: 'text', text: 'ok' }] } },
+  } } }
+  const ctx = { agents: { get: () => agent }, sessionProjections: { stateOf: (s, key) => key === 'kodeTurnBoundary' ? { lastTurn: 1, lastStepBoundary: { kind: 'start', step: 1 } } : undefined } }
+  const adapter = new AgentRuntimeAdapter(ctx, profiles, { recordNative: (_session, record) => native.push(record.event), integrationSettings: async () => ({ messaging_enabled: true, memory_enabled: false }) })
+  const names = ['kode_sessions_create', 'kode_sessions_send']
+  try {
+    await consume(adapter.stream({
+      sessionId: agent.id, provider: profileRoute('agy-fixture'), model: 'fixture-fast',
+      messages: [{ id: 't1', role: 'user', source: { kind: 'human' }, content: [{ type: 'text', text: 'ACP_MCP_WRAPPERS' }] }],
+      tools: names.map(name => ({ name, description: name, parameters: { type: 'object' } })),
+      signal: AbortSignal.timeout(10000),
+    }))
+    assert.deepEqual(executed, names)
+    assert.equal(native.filter(event => event.method === 'item/started').length, 5)
+    const calls = events.filter(event => event.type === 'tool/call').map(event => event.data)
+    assert.deepEqual(calls.map(call => call.name), [...names, 'exec_command', 'kode_native_commandExecution', 'kode_native_commandExecution'])
+    const results = events.filter(event => event.type === 'tool/result')
+    assert.deepEqual(results.map(event => event.data.message.toolCallId).sort(), calls.map(call => call.callId).sort())
+  } finally { await adapter.close(); await rm(root, { recursive: true, force: true }) }
+})
+
 test('DSH recalls only additions to the startup snapshot and resets dedupe with the native thread', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-thread-recall-')), log = join(root, 'wire.jsonl')
   const acp = fileURLToPath(new URL('./fixture-acp-server.js', import.meta.url))

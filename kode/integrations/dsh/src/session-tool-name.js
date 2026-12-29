@@ -84,3 +84,22 @@ export function resolveKodeSessionTool(toolName, fields) {
   }
   return matched
 }
+
+// ACP represents some MCP invocations as commandExecution items. Require an
+// MCP envelope and reject explicit shell commands or another server's tools.
+export function kodeMcpCommandTool(item) {
+  let input = item.input ?? item.rawInput
+  if (typeof input === 'string') {
+    try { input = JSON.parse(input) } catch { return null }
+  }
+  if ([item.command, input?.command, input?.cmd].some(value => typeof value === 'string')) return null
+  const servers = [item.server, item.ServerName, input?.server, input?.ServerName].filter(Boolean)
+  if (servers.some(server => server !== 'kode')) return null
+  const titleTool = /^MCP Tool (kode_[a-z0-9_]+)$/.exec(item.title)?.[1]
+  const names = [item.tool, item.name, item.ToolName, input?.tool, input?.name, input?.ToolName].filter(Boolean)
+  if (titleTool && names.every(name => name === titleTool || name === 'call_mcp_tool' || name === 'mcp__kode__' + titleTool)) return titleTool
+  if (!servers.length || !names.includes('call_mcp_tool')) return null
+  const tools = names.filter(name => name !== 'call_mcp_tool').map(name => String(name).replace(/^mcp__kode__/, ''))
+  const tool = tools[0]
+  return /^kode_[a-z0-9_]+$/.test(tool) && tools.every(name => name === tool) ? tool : null
+}

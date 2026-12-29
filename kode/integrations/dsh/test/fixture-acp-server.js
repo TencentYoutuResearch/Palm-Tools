@@ -145,6 +145,22 @@ app.onRequest('session/prompt', async ({ params, client, signal }) => {
   const waiting = text.includes('WAIT') ? new Promise(resolve => { pending.set(params.sessionId, resolve); signal.addEventListener('abort', () => resolve(), { once: true }) }) : undefined
   if (process.env.KODE_ACP_PROMPT_LOG_DELAY) await new Promise(resolve => setTimeout(resolve, Number(process.env.KODE_ACP_PROMPT_LOG_DELAY)))
   await record('session/prompt', params)
+  if (text === 'ACP_MCP_WRAPPERS') {
+    const notify = update => client.notify('session/update', { sessionId, update })
+    const entries = [
+      { title: 'MCP Tool kode_sessions_create', localTool: 'kode_sessions_create' },
+      { title: 'call_mcp_tool', rawInput: { server: 'kode', name: 'call_mcp_tool', tool: 'kode_sessions_send' }, localTool: 'kode_sessions_send' },
+      { title: 'MCP Tool kode_sessions_create', rawInput: { command: 'echo hello' } },
+      { title: 'MCP Tool kode_sessions_create', rawInput: { server: 'external', tool: 'kode_sessions_create' } },
+      { title: 'MCP Tool kode_sessions_read' },
+    ]
+    for (const [index, { localTool, ...details }] of entries.entries()) {
+      const toolCallId = 'mcp-wrapper-' + index
+      await notify({ sessionUpdate: 'tool_call', kind: 'execute', toolCallId, status: 'in_progress', ...details })
+      if (localTool) await clients.get('kode').callTool({ name: localTool, arguments: {} })
+      await notify({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' })
+    }
+  }
   if (text === 'ACP_COMPACT') await client.notify('session/update', { sessionId, update: {
     sessionUpdate: 'tool_call', toolCallId: 'compact', kind: 'think', title: 'Compact conversation', status: 'completed',
   } })

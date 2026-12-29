@@ -22,6 +22,7 @@ import { agentDefaults, builtinProfiles } from './agent-defaults.js'
 import { appendPluginRecord } from './session-store-compat.js'
 import { z } from 'zod'
 import { BackendAgentProfiles } from './backend-state.js'
+import { kodeMcpCommandTool } from './session-tool-name.js'
 import { nativeToolDescriptor, executeNativeTool, nativeToolContent } from './native-tools.js'
 import { mountNativeCommands } from './native-commands.js'
 import { humanInput, terminalOnlyCommands } from './native-commands.js'
@@ -1137,6 +1138,7 @@ export class AgentRuntimeAdapter {
       await agent.ctx.parallel('session/flush', agent.session)
       let text = '', reasoning = '', textIndex, reasoningIndex, textItemId, nextIndex = 0
       const shownQuestions = new Set()
+      const localMcpItems = new Set()
       const streamed = new Set(), reasoningChannels=new Map()
       let conclusion
       function* closeSegment() {
@@ -1217,7 +1219,20 @@ export class AgentRuntimeAdapter {
         if (item && ['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'imageView', 'collabAgentToolCall'].includes(item.type)) {
           yield* closeSegment()
           const callId = runtime.callIdentity(params.turnId, item.id)
-          const descriptor=nativeToolDescriptor(item)
+          // The ACP proxy callback owns the call and result for local MCP tools.
+          // Keep completing any operation that already opened a native row.
+          if (localMcpItems.has(callId)) {
+            if (method === 'item/completed') localMcpItems.delete(callId)
+            continue
+          }
+          if (item.type === 'commandExecution' && runtime.proxy?.definition.name === 'kode' && !runtime.nativeCalls.has(callId)) {
+            const tool = kodeMcpCommandTool(item)
+            if (tool && runtime.tools.some(schema => schema.name === tool)) {
+              if (method === 'item/started') localMcpItems.add(callId)
+              continue
+            }
+          }
+          const descriptor = nativeToolDescriptor(item)
           if (method === 'item/started' && !runtime.nativeCalls.has(callId)) { this.logCall(agent, callId, descriptor.name, descriptor.args); runtime.nativeCalls.add(callId) }
           if (method === 'item/completed') {
             if (!runtime.nativeCalls.has(callId)) this.logCall(agent, callId, descriptor.name, descriptor.args)
