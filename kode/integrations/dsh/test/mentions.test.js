@@ -84,6 +84,7 @@ test('extractRemoteBotsFromSessions picks main bot session and deduplicates acro
 
 test('extractWorkspacesFromSessions skips bot internal dirs and ranks by session count', () => {
   const workspaces = extractWorkspacesFromSessions([
+    { cwd: '/Users/dev/.kode/pa' },
     { cwd: '/Users/dev/.kode/plugins/bots/bot_1' },
     { cwd: '/Users/dev/Projects/alpha' },
     { cwd: '/Users/dev/Projects/beta' },

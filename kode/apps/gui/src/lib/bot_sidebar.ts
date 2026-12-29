@@ -8,7 +8,7 @@ function normalizePath(path: string) {
 export function isBotInternalPath(cwd: string | undefined, root: string | null | undefined, homes: string[]) {
   if (!cwd) return false
   const path = normalizePath(cwd)
-  return /(?:^|\/)\.kode\/plugins\/bots(?:\/|$)/i.test(path)
+  return /(?:^|\/)\.kode\/(?:pa|plugins\/bots)(?:\/|$)/i.test(path)
     || [...homes, root].some((home) => {
       if (!home) return false
       const prefix = normalizePath(home)

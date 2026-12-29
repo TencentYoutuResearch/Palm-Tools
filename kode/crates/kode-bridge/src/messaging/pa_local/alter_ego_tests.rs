@@ -28,6 +28,7 @@ async fn alter_ego_local_documents_and_review() {
     let config = resource(&hub, "config", None).unwrap();
     let handwritten = "handwritten\n<!-- kode:pa-persona:start -->\nnotes";
     fs::write(dir.join("AGENT.md"), handwritten).unwrap();
+    fs::write(dir.join("AGENTS.md"), "native notes").unwrap();
     assert_eq!(
         resource(&hub, "files/AGENT.md", None).unwrap()["content"],
         handwritten
@@ -45,7 +46,10 @@ async fn alter_ego_local_documents_and_review() {
     );
 
     assert_eq!(config["reflection_cron"], "0 23 * * *");
-    assert!(!dir.join("CLAUDE.md").exists());
+    assert_eq!(fs::read_to_string(dir.join("CLAUDE.md")).unwrap(), "@AGENTS.md\n");
+    let native = fs::read_to_string(dir.join("AGENTS.md")).unwrap();
+    assert_eq!(native.matches(handwritten).count(), 1);
+    assert!(native.ends_with("native notes"));
     assert!(!dir.join("MEMORY.md").exists());
     assert!(!dir.join("signal_queue.jsonl").exists());
     for path in [

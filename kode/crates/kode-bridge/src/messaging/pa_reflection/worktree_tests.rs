@@ -258,3 +258,22 @@ fn replay_reflection() {
         assert!(old.remove(&(plain(&row["category"]), plain(&row["payload"]["dedup_key"]))));
     }
 }
+
+#[tokio::test]
+async fn pa_home_git_history_is_never_a_project_hotspot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_ctx, hub) = fixture(tmp.path());
+    let home = ensure_pa_home(&hub).unwrap();
+    let repo = tmp.path().join("main");
+    git(&home, &["init"]);
+    fs::create_dir_all(home.join("src")).unwrap();
+    fs::copy(repo.join("src/a.rs"), home.join("src/a.rs")).unwrap();
+    git(&home, &["add", "."]);
+    git(&home, &["commit", "-m", "feat: seed"]);
+    fix(&home, "three");
+    fix(&home, "four");
+    hub.store.save_document("workspaces", 1, json!({
+        "global":{"workspaceIds":["pa"]},"tables":{"workspaces":{"pa":{"path":home}}}
+    })).unwrap();
+    assert_eq!(aggregate(&hub, false).unwrap()["summary"]["architecture_smells_count"], 0);
+}

@@ -1025,7 +1025,12 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
             &main_aliases,
             &graph,
         );
+        let pa = super::pa_local::active_session_id(ctx);
         for (snapshot, aliases) in snapshots.iter_mut().zip(&keys) {
+            if pa.as_ref().is_some_and(|id| aliases.contains(id)
+                || snapshot["local_id"].as_u64().is_some_and(|local| local.to_string() == *id)) {
+                snapshot["dto"]["pa_main"] = json!(true);
+            }
             let archived = snapshot["local_id"].as_u64().is_some_and(|id| projection.archived.contains(&id.to_string()))
                 || aliases.iter().any(|key| projection.archived.contains(key));
             if archived {

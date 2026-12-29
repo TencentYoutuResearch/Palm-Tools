@@ -116,7 +116,7 @@ impl Directory {
             let mut snapshots: Vec<_> = ctx.runtimes.shared_identities().iter().map(|row| {
                 let mut dto = json!({});
                 for field in ["id","runtime","runtime_session_id","session_uuid","native_thread_id",
-                    "backend_key","cwd","execution_cwd","status","bot_id","bot_kind","agent_id","last_active_at","updated_at","dsh_activity"] {
+                    "pa_main","backend_key","cwd","execution_cwd","status","bot_id","bot_kind","agent_id","last_active_at","updated_at","dsh_activity"] {
                     if let Some(value) = row["dto"].get(field) { dto[field] = value.clone(); }
                 }
                 json!({"local_id":row["local_id"],"dto":dto})
@@ -138,7 +138,7 @@ impl Directory {
                     .to_owned();
                 if let Some(fields) = dto.as_object_mut() {
                     fields.retain(|key, _| matches!(key.as_str(),
-                        "id" | "runtime_session_id" | "bot_id" | "bot_kind" | "cwd" | "execution_cwd" | "status" | "last_active_at" | "updated_at" | "dsh_activity"));
+                        "pa_main" | "id" | "runtime_session_id" | "bot_id" | "bot_kind" | "cwd" | "execution_cwd" | "status" | "last_active_at" | "updated_at" | "dsh_activity"));
                 }
                 if dto["id"].is_null() && snapshot["local_id"].is_u64() {
                     dto["id"] = snapshot["local_id"].clone();
@@ -225,7 +225,7 @@ impl Routing {
     /// PA's own conversation is not a project session. Its session id may be
     /// a local id or a runtime alias, so compare the canonical form too.
     fn is_pa_main(&self, source: &str) -> bool {
-        self.pa_main_session.as_deref().is_some_and(|id| {
+        self.sessions.get(source).is_some_and(|dto| dto["pa_main"] == true) || self.pa_main_session.as_deref().is_some_and(|id| {
             id == source || self.canonical_session(id) == self.canonical_session(source)
         })
     }
@@ -925,6 +925,14 @@ mod tests {
         let dismissed = routing.identity_with_inheritance("session-main", Some(&bot), false);
         assert!(dismissed.authorized_scopes.is_empty());
         assert!(dismissed.project_scope.is_none());
+    }
+
+    #[test]
+    fn first_prompt_accepts_pa_alias_before_cursor_refresh() {
+        let mut directory = Directory::default();
+        directory.sessions.insert("alias".into(), Arc::new(json!({"pa_main":true})));
+        let routing = Routing { directory: Arc::new(directory), ..Default::default() };
+        assert_eq!(routing.resolve("alias").0, "bot:pa");
     }
 
     #[test]

@@ -22,7 +22,11 @@ pub fn build(cwd: &Path, backend_key: &str) -> String {
         return String::new();
     }
     let root = crate::runtime_context::project_scope_root();
+    // Only a display hint. The bridge authorizes memory by session identity.
+    let pa_home = cwd.ends_with(".kode/pa")
+        || std::env::var_os("KODE_PA_HOME").is_some_and(|path| !path.is_empty() && cwd == Path::new(&path));
     let (scope, scope_note) = match crate::runtime_context::project_identity::project_hint(&root, cwd) {
+        _ if pa_home => ("bot:pa".to_string(), String::new()),
         Some(scope) => (scope, String::new()),
         None => (
             "shared".to_string(),
@@ -152,6 +156,7 @@ mod tests {
     /// 这个测试锁住 P0 修复:LLM 不需要自己推 cwd-slug。
     #[test]
     fn template_substitutes_project_scope_from_cwd() {
+        assert!(build(&PathBuf::from("/user/.kode/pa"), "codebuddy").contains("bot:pa"));
         let p = build(&PathBuf::from("/Users/x/work/kode"), "codebuddy");
         assert!(
             p.contains("project:kode"),

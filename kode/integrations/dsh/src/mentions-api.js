@@ -15,7 +15,7 @@ const normalizeSshHost = value => String(value ?? '').trim().split('@').at(-1).t
 
 const isBotWorkspacePath = cwd => {
   const normalized = String(cwd ?? '').replace(/\\/g, '/')
-  return normalized.includes('/.kode/plugins/bots/') || normalized.includes('/plugins/bots/')
+  return /(?:^|\/)\.kode\/pa(?:\/|$)/.test(normalized) || normalized.includes('/.kode/plugins/bots/') || normalized.includes('/plugins/bots/')
 }
 
 const isBotMainPath = (cwd, botId) => {

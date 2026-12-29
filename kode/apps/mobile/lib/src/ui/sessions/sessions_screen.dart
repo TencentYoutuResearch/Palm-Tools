@@ -625,7 +625,9 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                     for (final s in b.sessions) s.id,
                 };
                 final workspaceSessions = filtered
-                    .where((s) => !botSessionIds.contains(s.id))
+                    .where((s) => !s.paMain &&
+                        !RegExp(r'[\\/]\.kode[\\/]pa[\\/]*$').hasMatch(s.cwd ?? '') &&
+                        !botSessionIds.contains(s.id))
                     .toList();
                 final childrenByParent = _childSessionsByParent(
                   workspaceSessions,

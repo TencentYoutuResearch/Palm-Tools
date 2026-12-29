@@ -702,3 +702,12 @@ test('Feat-BotHome UI: workspace sidebar folds bot.home (and root/id fallback) o
     assert.equal(visiblePaths.includes('/work/repo'), true, 'legacy default_cwd project repository stays visible in Workspaces')
   })
 })
+
+test('PA cursor, runtime and marked aliases stay outside ordinary workspaces', () => {
+  const hide = vm.runInNewContext(source.slice(source.indexOf('  function hidePaWorkspace'), source.indexOf('  async function projectCall(body)')) + '\nhidePaWorkspace')
+  const folders = new Set(), sessions = new Set()
+  hide({ config: { home_dir: '/custom/pa/' }, state: { pa_state: { active_session_cursor: '7', runtime_session_id: 'native' } } },
+    { legacy: { sharedSessionId: 7 }, marked: { pa_main: true, session_uuid: 'uuid' }, sibling: {} }, folders, sessions)
+  assert.deepEqual([...folders], ['/custom/pa'])
+  assert.deepEqual([...sessions], ['native', 'legacy', 'marked', 'uuid'])
+})

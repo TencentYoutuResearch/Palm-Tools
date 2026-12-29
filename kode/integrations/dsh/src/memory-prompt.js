@@ -16,6 +16,7 @@ function markerName(dir) {
 export function memoryScope(cwd) {
   if (typeof cwd !== 'string' || !cwd.trim()) return 'shared'
   const location = resolve(cwd.trim())
+  if (location === join(homedir(), '.kode', 'pa') || (process.env.KODE_PA_HOME && location === resolve(process.env.KODE_PA_HOME))) return 'bot:pa'
   let path = location
   for (let ancestor = location; dirname(ancestor) !== ancestor; ancestor = dirname(ancestor)) {
     const dotGit = join(ancestor, '.git')

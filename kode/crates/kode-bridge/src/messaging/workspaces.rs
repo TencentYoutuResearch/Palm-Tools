@@ -127,7 +127,7 @@ fn sort_live_catalog(rows: &mut Vec<Value>, root: &Path) {
     let home = dirs::home_dir();
     let ordinary = |row: &Value| {
         let path = Path::new(row["path"].as_str().unwrap_or_default());
-        !roots.iter().any(|root| path.starts_with(root)) && home.as_ref().is_none_or(|home| {
+        !super::pa_home::internal_path(path) && !roots.iter().any(|root| path.starts_with(root)) && home.as_ref().is_none_or(|home| {
             path != home && !path.starts_with(home.join(".kode/plugins/bots"))
         })
     };
@@ -279,4 +279,16 @@ mod windows_tests {
         assert_eq!(value["tables"]["workspaces"][&id]["path"],json!(path));
         assert_eq!(insert(&mut value,path,None).unwrap(),id);
     }
+}
+
+#[test]
+fn pa_home_sorts_after_ordinary_projects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join(".kode/pa");
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    let mut rows = vec![json!({"path":home,"title":"A"}), json!({"path":project,"title":"Z"})];
+    sort_live_catalog(&mut rows, Path::new("/worktrees"));
+    assert_eq!(rows[0]["path"], json!(project));
 }

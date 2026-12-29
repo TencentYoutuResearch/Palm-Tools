@@ -371,7 +371,7 @@ fn workspace_names(rows: &[Value]) -> Vec<String> {
             return None;
         }
         let path = row["path"].as_str().unwrap_or_default().replace('\\', "/");
-        if ["/kode/worktrees/", "/tmp/", ".kode-trash-"].iter().any(|part| path.contains(part))
+        if super::pa_home::internal_path(Path::new(&path)) || ["/kode/worktrees/", "/tmp/", ".kode-trash-"].iter().any(|part| path.contains(part))
             || (!path.is_empty() && super::worktrees::linked_root(Path::new(&path)).is_some())
         {
             return None;
@@ -517,8 +517,14 @@ pub(crate) async fn rotate(
 pub(crate) async fn rotate_local(
     ctx: &Arc<Ctx>, input: Option<Json<RotateInput>>, claim: bool,
 ) -> Result<Json<Value>, ApiError> {
-    use kode_relay_protocol::{PaActiveThread, PaEpisodePointer};
     let _dispatch = DISPATCH.lock().await;
+    rotate_under_dispatch(ctx, input, claim).await
+}
+
+async fn rotate_under_dispatch(
+    ctx: &Arc<Ctx>, input: Option<Json<RotateInput>>, claim: bool,
+) -> Result<Json<Value>, ApiError> {
+    use kode_relay_protocol::{PaActiveThread, PaEpisodePointer};
     let _write = WRITES.lock().await;
     let local = LocalStore::open(ctx)?;
     recover_session(ctx, &local.store)?;
@@ -693,8 +699,10 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
     let pending_proposals_count = pending_proposals.len();
     let mut snapshot = GlobalPaSnapshot { devices: devices.clone(), pending_proposals };
     snapshot.trim_to_budget();
+    let runtime_session = state.pa_main_session_id.as_deref().and_then(|id| ctx.runtimes.snapshot(id.parse().ok()?));
     let mut result = json!({
         "pa_state": {
+            "runtime_session_id": runtime_session.as_ref().and_then(|dto| dto["runtime_session_id"].as_str()),
             "primary_device_id": id, "pa_epoch": 0,
             "lease_expires_at_ms": null, "active_session_cursor": state.pa_main_session_id,
             "backend_key": state.default_backend_key, "model": state.default_model,
@@ -937,21 +945,28 @@ pub(crate) fn project_reserved_session(ctx: &Ctx, id: u64, dto: &mut Value) {
     }
 }
 
-fn pa_cwd(ctx: &Ctx, profile: &PaCognitiveProfile) -> Option<std::path::PathBuf> {
-    let hub = ctx.node_hub.lock().upgrade();
-    let (_, workspaces) = crate::node_directory::local_workspaces(hub.as_ref());
-    let paths = workspaces.iter().filter_map(|row| {
-        let path = std::path::Path::new(row["path"].as_str()?);
-        (path.is_absolute() && path.is_dir()).then_some((row, path))
-    });
-    paths.max_by_key(|(row, path)| {
-        profile.active_threads.iter()
-            .filter(|thread| row["id"].as_str() == Some(thread.workspace.as_str())
-                || path.to_str() == Some(thread.workspace.as_str()))
-            .map(|thread| thread.updated_at_ms)
-            .max()
-            .unwrap_or_default()
-    }).map(|(_, path)| path.to_owned()).or_else(dirs::home_dir)
+fn pa_cwd(ctx: &Ctx) -> Result<std::path::PathBuf, ApiError> {
+    let hub = ctx.node_hub.lock().upgrade().ok_or_else(|| fail("PA hub unavailable"))?;
+    super::pa_home::ensure_pa_home(&hub).map_err(|error| fail(error.1))
+}
+
+#[test]
+fn legacy_rotation_waits_for_idle_and_stops_at_home() {
+    let home = std::path::Path::new("/user/.kode/pa");
+    let mut dto = json!({"cwd":"/arbitrary/project","status":"idle"});
+    assert!(!needs_migration(&dto, home, true));
+    assert!(needs_migration(&dto, home, false));
+    dto["status"] = json!("busy");
+    assert!(!needs_migration(&dto, home, false));
+    dto = json!({"cwd":home,"status":"idle"});
+    assert!(!needs_migration(&dto, home, false));
+    assert!(workspace_names(&[json!({"path":home})]).is_empty());
+}
+
+fn needs_migration(dto: &Value, home: &std::path::Path, active: bool) -> bool {
+    !active && !matches!(dto["status"].as_str(), Some("busy" | "starting" | "running"))
+        && dto["cwd"].as_str().is_some_and(|cwd| !cwd.is_empty()
+            && std::path::Path::new(cwd) != home && std::fs::canonicalize(cwd).ok().as_deref() != Some(home))
 }
 
 async fn compile_pa_system_prompt(ctx: &Ctx, profile: &PaCognitiveProfile) -> String {
@@ -1109,7 +1124,7 @@ async fn apply_runtime(
             "model": model,
             "reasoning_effort": reasoning_effort,
             "permission_mode": PA_SESSION_PERMISSION_MODE,
-            "cwd": pa_cwd(ctx, &previous.profile),
+            "cwd": pa_cwd(ctx)?,
             "system_prompt": compile_pa_system_prompt(ctx, &prompt_profile).await,
         })).await?;
         session_id = Some(receipt["id"].as_u64().ok_or_else(|| fail("missing PA session id"))?.to_string());
@@ -1141,6 +1156,20 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
     };
     if let Some(receipt) = state.receipts.get(&message.message_id) {
         return Ok(receipt.clone());
+    }
+    let mut state = state;
+    if let Some(id) = state.pa_main_session_id.as_deref() {
+        let home = pa_cwd(ctx)?;
+        if let Ok(Json(dto)) = hosted::get_session_route(Extension(ctx.clone()), Path(id.to_owned())).await {
+            let active = contacts(hub).iter_mut().any(|contact| {
+                project_contact(hub, contact);
+                active_contact(contact)
+            });
+            if needs_migration(&dto, &home, active) {
+                let _ = rotate_under_dispatch(ctx, None, false).await?;
+                state = load(&hub.store)?.1;
+            }
+        }
     }
     let config = PaRuntimeConfig {
         backend_key: message.backend_key.clone(),
@@ -1219,19 +1248,34 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
             json!({
                 "idempotency_key": format!("pa-message-{}", message.message_id),
                 "title": super::pa_identity::name(ctx),
-                "prompt": prompt,
-                "attachments": message.attachments,
                 "backend_key": routed_key(&backend, runtime),
                 "runtime": runtime.unwrap_or("headless"),
                 "model": model,
                 "reasoning_effort": state.default_reasoning_effort.clone().or_else(|| message.reasoning_effort.clone()),
                 "permission_mode": PA_SESSION_PERMISSION_MODE,
-                "cwd": pa_cwd(ctx, &state.profile),
+                "cwd": pa_cwd(ctx)?,
                 "system_prompt": compile_pa_system_prompt(ctx, &prompt_profile).await,
             }),
         ).await?;
-        if receipt["initial_input"] == "unconfirmed" {
-            return Err(ApiError::ServiceUnavailable("Initial PA input was not confirmed".into()));
+        // Publish ownership before the CLI can request its first memory snapshot.
+        let id = receipt["id"].as_u64().ok_or_else(|| fail("missing PA session id"))?;
+        {
+            let _write = WRITES.lock().await;
+            let (revision, mut saved) = load(&hub.store)?;
+            saved.pa_session_marker = Some(id.to_string());
+            saved.pa_main_session_id = Some(id.to_string());
+            save(&hub.store, revision, &saved)?;
+        }
+        if receipt["runtime"] == "dsh" {
+            // A blank reservation must bypass mode-switch resolution.
+            let mut input = hosted::input_payload(&prompt, None);
+            if !message.attachments.is_empty() { input["attachments"] = json!(message.attachments); }
+            ctx.runtimes.command_direct(id, "input", input, &format!("pa-message-{}:input", message.message_id))
+                .await.map_err(|e| ApiError::ServiceUnavailable(e.to_string()))?;
+        } else {
+            hosted::post_input_route(Extension(ctx.clone()), Path(id.to_string()), Json(crate::InputReq {
+                attachments: message.attachments.clone(), text: Some(prompt), bytes_b64: None, mode: None,
+            })).await?;
         }
         receipt
     };
@@ -2139,6 +2183,8 @@ done
         let id = messages[0]["session_id"].as_str().unwrap();
         assert_eq!(messages[1]["session_id"], id);
         assert_eq!(messages[0]["session"]["model"], "override-model");
+        assert_eq!(pa_cwd(&ctx).unwrap(), dir.path().canonicalize().unwrap().join("pa"));
+        assert_eq!(messages[0]["session"]["cwd"], json!(pa_cwd(&ctx).unwrap()));
         let session_key = id.parse().unwrap();
         assert_eq!(ctx.sessions.lock().get(&session_key).unwrap().state.reasoning_effort.as_deref(), Some("high"));
         assert_eq!(load(&hub.store).unwrap().1.pa_main_session_id.as_deref(), Some(id));
@@ -2181,7 +2227,48 @@ done
         assert_eq!(rotated["previous_session_id"], id);
         let Json(empty) = state(Extension(ctx.clone())).await.unwrap();
         assert!(empty["pa_state"]["active_session_cursor"].is_null());
-        crate::kill_session(Extension(ctx), Path(id.parse().unwrap())).await.unwrap();
+        crate::kill_session(Extension(ctx.clone()), Path(id.parse().unwrap())).await.unwrap();
+
+        // Seed the persisted pointer exactly as a pre-home installation would.
+        let legacy = crate::hosted_sessions::create_dispatched_session(ctx.clone(), json!({
+            "title":"PA", "cwd":dir.path(), "backend_key":"pa-fixture", "runtime":"headless",
+        })).await.unwrap()["id"].as_u64().unwrap();
+        {
+            let (revision, mut saved) = load(&hub.store).unwrap();
+            saved.pa_main_session_id = Some(legacy.to_string());
+            saved.pa_session_marker.clone_from(&saved.pa_main_session_id);
+            saved.awaiting_rotated_turn = false;
+            save(&hub.store, revision, &saved).unwrap();
+        }
+        let mut projected = [json!({"local_id":legacy,"dto":{"id":legacy}})];
+        super::super::session_visibility::project_ctx_sessions(&ctx, &mut projected);
+        assert_eq!(projected[0]["dto"]["pa_main"], true);
+        hub.ext.store.set_state(CONTACTS, &json!([{
+            "dispatch_id":"task","bot_id":"worker","bot_name":"worker","device_id":"pa-test",
+            "mode":"task","summary":"pending","status":"in_progress","updated_at_ms":crate::now_ms()
+        }])).unwrap();
+        let mut migrated = None;
+        for turn in 0..3 {
+            if turn == 1 { hub.ext.store.set_state(CONTACTS, &json!([])).unwrap(); }
+            let current = migrated.unwrap_or(legacy);
+            ctx.sessions.lock().get_mut(&current).unwrap().state.status = crate::CoreStatus::Idle;
+            let input = serde_json::from_value(json!({
+                "text":"upgrade", "client_msg_id":format!("upgrade-{turn}")
+            })).unwrap();
+            let (_, Json(receipt)) = message(Extension(ctx.clone()), Json(input)).await.unwrap();
+            let next = receipt["session"]["id"].as_u64().unwrap();
+            if turn == 0 {
+                assert_eq!(next, legacy);
+            } else {
+                assert_ne!(next, legacy);
+                assert_eq!(*migrated.get_or_insert(next), next);
+                assert_eq!(ctx.sessions.lock()[&next].cwd, dir.path().canonicalize().unwrap().join("pa"));
+            }
+        }
+        assert_eq!(ctx.sessions.lock()[&legacy].cwd, dir.path());
+        for key in [legacy, migrated.unwrap()] {
+            crate::kill_session(Extension(ctx.clone()), Path(key)).await.unwrap();
+        }
     }
 
     #[tokio::test]
