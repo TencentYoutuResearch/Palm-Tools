@@ -539,16 +539,18 @@
   function SessionPendingBadge({ sessionId, useSessionStatus }) {
     const rendered = useSessionStatus?.(snapshot => snapshot.get(sessionId)?.pendingInteraction?.kind)
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
-    const hasSource = Boolean(source)
+    const sourceKey = typeof cordisKey === 'function'
+      ? cordisKey(source)
+      : (typeof Symbol === 'function' && source && typeof source === 'object' ? (source[Symbol.for('cordis.original')] ?? source) : source)
     const sourceRef = typeof useRef === 'function' ? useRef(source) : { current: source }
     sourceRef.current = source
     const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
     const subscribe = stabilize(
-      listener => (hasSource && typeof sourceRef.current?.subscribe === 'function' ? sourceRef.current.subscribe(listener) : emptyAvatarSubscribe(listener)),
-      [hasSource],
+      listener => (sourceKey && typeof sourceRef.current?.subscribe === 'function' ? sourceRef.current.subscribe(listener) : emptyAvatarSubscribe(listener)),
+      [sourceKey],
     )
-    const readKind = () => (hasSource && typeof sourceRef.current?.getSnapshot === 'function' ? sourceRef.current.getSnapshot() : emptyAvatarSnapshot()).get(sessionId)?.pendingInteraction?.kind
-    const getSnapshot = stabilize(readKind, [hasSource, sessionId])
+    const readKind = () => (sourceKey && typeof sourceRef.current?.getSnapshot === 'function' ? sourceRef.current.getSnapshot() : emptyAvatarSnapshot()).get(sessionId)?.pendingInteraction?.kind
+    const getSnapshot = stabilize(readKind, [sourceKey, sessionId])
     const live = typeof useSyncExternalStore === 'function'
       ? useSyncExternalStore(subscribe, getSnapshot)
       : readKind()
@@ -556,17 +558,19 @@
   }
   function SessionStatusAvatars({ root, rows, workspaces = [], statuses, archivedSessionIds = [], links = [], foldedChildParents }) {
     const statusSource = statuses === undefined && typeof avatarContext !== 'undefined' ? avatarContext?.get?.('uiSession')?.sessionStatus : undefined
-    const hasStatusSource = Boolean(statusSource)
+    const statusSourceKey = typeof cordisKey === 'function'
+      ? cordisKey(statusSource)
+      : (typeof Symbol === 'function' && statusSource && typeof statusSource === 'object' ? (statusSource[Symbol.for('cordis.original')] ?? statusSource) : statusSource)
     const statusSourceRef = typeof useRef === 'function' ? useRef(statusSource) : { current: statusSource }
     statusSourceRef.current = statusSource
     const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
     const subscribeStatuses = stabilize(
-      listener => (hasStatusSource && typeof statusSourceRef.current?.subscribe === 'function' ? statusSourceRef.current.subscribe(listener) : emptyAvatarSubscribe(listener)),
-      [hasStatusSource],
+      listener => (statusSourceKey && typeof statusSourceRef.current?.subscribe === 'function' ? statusSourceRef.current.subscribe(listener) : emptyAvatarSubscribe(listener)),
+      [statusSourceKey],
     )
     const getStatusesSnapshot = stabilize(
-      () => (hasStatusSource && typeof statusSourceRef.current?.getSnapshot === 'function' ? statusSourceRef.current.getSnapshot() : emptyAvatarSnapshot()),
-      [hasStatusSource],
+      () => (statusSourceKey && typeof statusSourceRef.current?.getSnapshot === 'function' ? statusSourceRef.current.getSnapshot() : emptyAvatarSnapshot()),
+      [statusSourceKey],
     )
     const subscribedStatuses = typeof useSyncExternalStore === 'function'
       ? useSyncExternalStore(subscribeStatuses, getStatusesSnapshot)

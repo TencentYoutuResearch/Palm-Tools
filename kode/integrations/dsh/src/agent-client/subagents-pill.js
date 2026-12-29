@@ -565,14 +565,19 @@
     const childLinks = useMemo(() => sessionTreeChildLinks(links, sessionId), [links, sessionId])
     const childIdsKey = childLinks.map(link => link.child).join('\x1f')
     const sessionsList = sessions?.list
+    const listKey = typeof cordisKey === 'function'
+      ? cordisKey(sessionsList)
+      : (typeof Symbol === 'function' && sessionsList && typeof sessionsList === 'object' ? (sessionsList[Symbol.for('cordis.original')] ?? sessionsList) : sessionsList)
+    const sessionsListRef = typeof useRef === 'function' ? useRef(sessionsList) : { current: sessionsList }
+    sessionsListRef.current = sessionsList
     const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
     const subscribeListed = stabilize(
-      listener => (sessionsList?.subscribe ? sessionsList.subscribe(listener) : noopLiveSubscribe(listener)),
-      [sessionsList],
+      listener => (listKey && typeof sessionsListRef.current?.subscribe === 'function' ? sessionsListRef.current.subscribe(listener) : noopLiveSubscribe(listener)),
+      [listKey],
     )
     const listedCacheRef = typeof useRef === 'function' ? useRef(null) : { current: null }
     const getListedSnapshot = stabilize(() => {
-      const snap = sessionsList?.getSnapshot?.()
+      const snap = listKey ? sessionsListRef.current?.getSnapshot?.() : undefined
       const byId = snap?.byId
       const size = byId && typeof byId === 'object' ? Object.keys(byId).length : 0
       let sig = String(size)
@@ -585,28 +590,38 @@
           if (!row) { parts[i] = cid; continue }
           const sel = row.projectionValues?.modelSelection ?? row.projections?.values?.modelSelection
           const m = sel?.pending?.model ?? sel?.next?.model ?? sel?.lastUsed?.model ?? row.model ?? ''
-          const a = typeof row.agent === 'string' ? row.agent : (row.agent?.id ?? row.agent?.name ?? '')
-          parts[i] = `${cid}\x1e${row.title ?? row.projections?.values?.title ?? ''}\x1e${row.running === true ? 1 : 0}\x1e${row.pendingInteraction ? 1 : 0}\x1e${row.completionUnread ? 1 : 0}\x1e${row.updatedAt ?? 0}\x1e${m}\x1e${a}`
+          const agentStr = typeof row.agent === 'string' ? row.agent : ''
+          const agentObjId = row.agent && typeof row.agent === 'object' ? (row.agent.id ?? '') : ''
+          const agentObjName = row.agent && typeof row.agent === 'object' ? (row.agent.name ?? '') : ''
+          const agentObjType = row.agent && typeof row.agent === 'object' ? (row.agent.type ?? '') : ''
+          const agentId = row.agent_id ?? ''
+          const agentType = row.agent_type ?? ''
+          parts[i] = `${cid}\x1e${row.title ?? row.projections?.values?.title ?? ''}\x1e${row.running === true ? 1 : 0}\x1e${row.pendingInteraction ? 1 : 0}\x1e${row.completionUnread ? 1 : 0}\x1e${row.updatedAt ?? 0}\x1e${m}\x1e${agentStr}\x1e${agentObjId}\x1e${agentObjName}\x1e${agentObjType}\x1e${agentId}\x1e${agentType}`
         }
         sig += '\x1d' + parts.join('\x1f')
       }
       const cached = listedCacheRef.current
-      if (cached && cached.sig === sig) return cached.value
+      if (cached && cached.listKey === listKey && cached.sig === sig) return cached.value
       const value = { byId: byId ?? {}, size }
-      listedCacheRef.current = { sig, value }
+      listedCacheRef.current = { listKey, sig, value }
       return value
-    }, [sessionsList, childIdsKey])
+    }, [listKey, childIdsKey])
     const listed = useSyncExternalStore(subscribeListed, getListedSnapshot)
     const hasLiveStore = Boolean(typeof sessions?.subscribe === 'function' && typeof sessions?.getSnapshot === 'function')
+    const liveStoreKey = hasLiveStore
+      ? (typeof cordisKey === 'function'
+        ? cordisKey(sessions)
+        : (typeof Symbol === 'function' && sessions && typeof sessions === 'object' ? (sessions[Symbol.for('cordis.original')] ?? sessions) : sessions))
+      : null
     const sessionsRef = typeof useRef === 'function' ? useRef(sessions) : { current: sessions }
     sessionsRef.current = sessions
     const subscribeLive = stabilize(
-      listener => (hasLiveStore ? sessionsRef.current.subscribe(listener) : noopLiveSubscribe(listener)),
-      [hasLiveStore],
+      listener => (liveStoreKey ? sessionsRef.current.subscribe(listener) : noopLiveSubscribe(listener)),
+      [liveStoreKey],
     )
     const getLiveSnapshot = stabilize(
-      () => (hasLiveStore ? sessionsRef.current.getSnapshot() : getEmptyLiveSessions()),
-      [hasLiveStore],
+      () => (liveStoreKey ? sessionsRef.current.getSnapshot() : getEmptyLiveSessions()),
+      [liveStoreKey],
     )
     const live = useSyncExternalStore(subscribeLive, getLiveSnapshot)?.byId ?? emptyLiveSessions.byId
     const statuses = useSessionStatuses()

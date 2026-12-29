@@ -12,6 +12,8 @@ const dshDir = dirname(__dirname)
 const readAgentFile = name => readFile(new URL(`../src/agent-client/${name}`, import.meta.url), 'utf8')
 
 const [
+  helpersSource,
+  botStatusSource,
   composerSource,
   botProfileSource,
   paCockpitSource,
@@ -27,6 +29,8 @@ const [
   builtChatClient,
   cordisPatchYml,
 ] = await Promise.all([
+  readAgentFile('helpers.js'),
+  readAgentFile('bot-status.js'),
   readAgentFile('composer.js'),
   readAgentFile('bot-profile.js'),
   readAgentFile('pa-cockpit.js'),
@@ -43,6 +47,8 @@ const [
   readFile(new URL('../cordis.patch.yml', import.meta.url), 'utf8'),
 ])
 
+const CORDIS_ORIGINAL = Symbol.for('cordis.original')
+
 function between(source, startMarker, endMarker) {
   const start = source.indexOf(startMarker)
   assert.ok(start >= 0, `missing start marker: ${startMarker}`)
@@ -57,24 +63,67 @@ function evalSlice(source, returnExpr, scope) {
   return new Function(...keys, `${source}\nreturn (${returnExpr})`).apply(null, values)
 }
 
+const cordisKeySlice = between(helpersSource, 'const CORDIS_ORIGINAL =', 'function groupProjectWorkspaces(')
+const cordisKey = evalSlice(cordisKeySlice, 'cordisKey', {})
+
 /**
  * Simulates Cordis Service proxy (`ra()` / `rv()`):
  * - Every `get()` returns a fresh Proxy object (`proxyA !== proxyB`).
  * - Every property read of a function (`.subscribe`, `.getSnapshot`) returns a fresh bound function (`fnA !== fnB`).
+ * - Exposes `Symbol.for('cordis.original')` returning the wrapped layer (supporting multi-layer nesting).
  */
-function createCordisProxyService(target) {
-  const wrap = () => new Proxy(target, {
+function createCordisProxyService(target, { layers = 1 } = {}) {
+  const wrapLayer = inner => new Proxy(inner, {
     get(obj, prop, receiver) {
+      if (prop === CORDIS_ORIGINAL) return obj
       const value = Reflect.get(obj, prop, receiver)
       return typeof value === 'function' ? value.bind(obj) : value
     },
   })
+  const wrap = () => {
+    let cur = target
+    for (let i = 0; i < layers; i++) cur = wrapLayer(cur)
+    return cur
+  }
   return { get: wrap }
 }
 
+function createSubscribableStore(initialValue) {
+  let value = initialValue
+  const listeners = new Set()
+  let subscribes = 0
+  let unsubscribes = 0
+  const store = {
+    subscribe(fn) {
+      subscribes++
+      listeners.add(fn)
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        unsubscribes++
+        listeners.delete(fn)
+      }
+    },
+    getSnapshot() {
+      return value
+    },
+    emit(nextValue) {
+      value = nextValue
+      for (const fn of [...listeners]) fn()
+    },
+    stats() {
+      return { subscribes, unsubscribes, active: listeners.size }
+    },
+  }
+  return store
+}
+
 /**
- * Strict React 19 hooks harness tracking BOTH subscribe churn AND getSnapshot identity churn
- * (which schedules React's `updateStoreInstance` layout effect on every render).
+ * Strict React 19 hooks harness with REAL `useSyncExternalStore` listeners:
+ * - Tracks subscribe/unsubscribe counts, getSnapshot identity churn, render-phase setState.
+ * - Wires a real `onStoreChange` callback to `subscribe(...)` that checks snapshot change and
+ *   re-runs the mounted render function (enforcing React's nested update cap of 50).
  */
 function createStrictStoreHarness() {
   const slots = []
@@ -83,7 +132,12 @@ function createStrictStoreHarness() {
   let unsubscribes = 0
   let snapshotFnChurns = 0
   let renderPhaseSetStateCalls = 0
+  let notifications = 0
+  let rerendersFromStore = 0
   let rendering = false
+  let nestedDepth = 0
+  let mountedRenderFn = null
+  let lastResult
   const pendingEffects = []
 
   const sameDeps = (a, b) => a && b && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
@@ -129,6 +183,26 @@ function createStrictStoreHarness() {
       })
     }
   }
+  const runRender = fn => {
+    mountedRenderFn = fn
+    nestedDepth++
+    if (nestedDepth > 50) {
+      nestedDepth = 0
+      throw new Error('Minified React error #185: Maximum update depth exceeded')
+    }
+    idx = 0
+    rendering = true
+    let result
+    try {
+      result = fn()
+      lastResult = result
+    } finally {
+      rendering = false
+      nestedDepth--
+    }
+    while (pendingEffects.length) pendingEffects.shift()()
+    return result
+  }
   const useSyncExternalStore = (subscribe, getSnapshot) => {
     const slot = idx++
     const first = getSnapshot()
@@ -143,14 +217,25 @@ function createStrictStoreHarness() {
         unsubscribes++
       }
       subscribes++
-      const unsub = subscribe(() => {})
-      slots[slot] = {
+      const entry = {
         kind: 'sync',
         subscribe,
         getSnapshot,
         value: first,
-        unsubscribe: typeof unsub === 'function' ? unsub : () => {},
+        unsubscribe: () => {},
       }
+      slots[slot] = entry
+      const onStoreChange = () => {
+        if (slots[slot] !== entry) return
+        notifications++
+        const next = entry.getSnapshot()
+        if (!Object.is(next, entry.value) && mountedRenderFn) {
+          rerendersFromStore++
+          runRender(mountedRenderFn)
+        }
+      }
+      const unsub = subscribe(onStoreChange)
+      entry.unsubscribe = typeof unsub === 'function' ? unsub : () => {}
     } else {
       if (prev.getSnapshot !== getSnapshot) snapshotFnChurns++
       prev.getSnapshot = getSnapshot
@@ -159,19 +244,8 @@ function createStrictStoreHarness() {
     return first
   }
 
-  const runRender = fn => {
-    idx = 0
-    rendering = true
-    let result
-    try {
-      result = fn()
-    } finally {
-      rendering = false
-    }
-    while (pendingEffects.length) pendingEffects.shift()()
-    return result
-  }
   const unmount = () => {
+    mountedRenderFn = null
     for (const slot of slots) {
       if (slot?.kind === 'effect' && slot.cleanup) slot.cleanup()
       if (slot?.kind === 'sync' && slot.unsubscribe) {
@@ -189,86 +263,148 @@ function createStrictStoreHarness() {
     },
     useRef, useState, useCallback, useMemo, useEffect, useSyncExternalStore,
     runRender,
+    lastResult: () => lastResult,
     unmount,
-    stats: () => ({ subscribes, unsubscribes, snapshotFnChurns, renderPhaseSetStateCalls }),
+    stats: () => ({ subscribes, unsubscribes, snapshotFnChurns, renderPhaseSetStateCalls, notifications, rerendersFromStore }),
   }
 }
 
-test('Cordis Service proxy churn fix: useSessionStatuses, SessionPendingBadge, LocalApprovals, useBotAvatarStatus stay 0-churn across renders', () => {
-  const statusMap = new Map([['s1', { running: true, pendingInteraction: { kind: 'approval' } }]])
-  const statusListeners = new Set()
-  let rawSubscribes = 0
-  const rawStatusService = {
-    subscribe(fn) {
-      rawSubscribes++
-      statusListeners.add(fn)
-      return () => statusListeners.delete(fn)
-    },
-    getSnapshot() {
-      return statusMap
-    },
+function findElements(node, predicate, out = []) {
+  if (!node || typeof node !== 'object') return out
+  if (predicate(node)) out.push(node)
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) findElements(child, predicate, out)
   }
-  const proxiedStatus = createCordisProxyService(rawStatusService)
-  assert.notEqual(proxiedStatus.get(), proxiedStatus.get())
-  assert.notEqual(proxiedStatus.get().subscribe, proxiedStatus.get().subscribe)
+  return out
+}
 
-  const catalog = {
-    subscribe: () => () => {},
-    getSnapshot: () => ({ byId: { s1: { id: 's1', running: true } } }),
-  }
-  const avatarContext = {
-    get: name => (name === 'uiSession' ? { sessionStatus: proxiedStatus.get() } : undefined),
-    sessions: { list: catalog },
-  }
+test('cordisKey unwraps single/multi-layer Cordis proxies and guards cycles and throwing traps', () => {
+  const raw = { id: 'svc' }
+  const single = createCordisProxyService(raw, { layers: 1 })
+  const nested = createCordisProxyService(raw, { layers: 3 })
+  assert.notEqual(single.get(), single.get())
+  assert.notEqual(nested.get(), nested.get())
+  assert.equal(cordisKey(single.get()), raw)
+  assert.equal(cordisKey(nested.get()), raw)
+  assert.equal(cordisKey(raw), raw)
+  assert.equal(cordisKey(null), null)
+  assert.equal(cordisKey(undefined), undefined)
 
-  // 1) useSessionStatuses
+  const cycleA = {}
+  const cycleB = { [CORDIS_ORIGINAL]: cycleA }
+  cycleA[CORDIS_ORIGINAL] = cycleB
+  assert.ok(cordisKey(cycleA) === cycleA || cordisKey(cycleA) === cycleB, 'cycle terminates within depth bound')
+
+  const throwing = new Proxy({}, {
+    get() { throw new Error('denied') },
+  })
+  assert.equal(cordisKey(throwing), throwing)
+})
+
+test('Cordis proxy stability & A->B replacement with real listener triggers: useSessionStatuses, SessionPendingBadge, LocalApprovals, useBotAvatarStatus', () => {
+  // 1) useSessionStatuses: multi-layer proxy stability + A->B replacement
   {
+    const storeA = createSubscribableStore(new Map([['s1', { running: true }]]))
+    const storeB = createSubscribableStore(new Map([['s1', { running: false }]]))
+    let current = createCordisProxyService(storeA, { layers: 3 })
+    const avatarContext = {
+      get: name => (name === 'uiSession' ? { sessionStatus: current.get() } : undefined),
+    }
     const slice = between(botProfileSource, '  function useSessionStatuses(', '  /** Unread bot notifications')
     const hooks = createStrictStoreHarness()
     const useSessionStatuses = evalSlice(slice, 'useSessionStatuses', {
       ...hooks,
+      cordisKey,
       avatarContext,
       emptyAvatarSubscribe: () => () => {},
       emptyAvatarSnapshot: () => new Map(),
     })
-    const before = rawSubscribes
+
     const r1 = hooks.runRender(() => useSessionStatuses())
     const r2 = hooks.runRender(() => useSessionStatuses())
-    const r3 = hooks.runRender(() => useSessionStatuses())
+    assert.equal(r1.get('s1')?.running, true)
     assert.equal(Object.is(r1, r2), true)
-    assert.equal(Object.is(r2, r3), true)
-    assert.equal(rawSubscribes - before, 1, 'useSessionStatuses subscribes once despite Cordis proxy')
-    assert.equal(hooks.stats().snapshotFnChurns, 0, 'useSessionStatuses has zero getSnapshot churn')
+    assert.equal(storeA.stats().subscribes, 1, 'same underlying service behind 3-layer proxies subscribes once')
+    assert.equal(hooks.stats().snapshotFnChurns, 0)
+
+    storeA.emit(new Map([['s1', { running: false }]]))
+    assert.equal(hooks.lastResult().get('s1')?.running, false, 'real listener on A triggers update')
+    assert.equal(hooks.stats().rerendersFromStore, 1)
+
+    // Replace underlying Cordis service A -> B
+    current = createCordisProxyService(storeB, { layers: 2 })
+    hooks.runRender(() => useSessionStatuses())
+    assert.equal(storeA.stats().unsubscribes, 1, 'service A unsubscribed on A->B replacement')
+    assert.equal(storeA.stats().active, 0)
+    assert.equal(storeB.stats().subscribes, 1, 'service B subscribed on A->B replacement')
+    assert.equal(storeB.stats().active, 1)
+
+    const rerendersBeforeStaleA = hooks.stats().rerendersFromStore
+    storeA.emit(new Map([['s1', { running: true }]]))
+    assert.equal(hooks.stats().rerendersFromStore, rerendersBeforeStaleA, 'stale A emission does not trigger render')
+
+    storeB.emit(new Map([['s1', { running: true }]]))
+    assert.equal(hooks.stats().rerendersFromStore, rerendersBeforeStaleA + 1, 'B emission triggers render')
+    assert.equal(hooks.lastResult().get('s1')?.running, true)
     hooks.unmount()
+    assert.equal(storeB.stats().active, 0)
   }
 
-  // 2) SessionPendingBadge
+  // 2) SessionPendingBadge: proxy stability + A->B replacement
   {
+    const storeA = createSubscribableStore(new Map([['s1', { pendingInteraction: { kind: 'approval' } }]]))
+    const storeB = createSubscribableStore(new Map([['s1', { pendingInteraction: { kind: 'question' } }]]))
+    let current = createCordisProxyService(storeA, { layers: 2 })
+    const avatarContext = {
+      get: name => (name === 'uiSession' ? { sessionStatus: current.get() } : undefined),
+    }
     const slice = between(workspaceSidebarSource, '  function SessionPendingBadge(', '  function SessionStatusAvatars(')
     const hooks = createStrictStoreHarness()
     const SessionPendingBadge = evalSlice(slice, 'SessionPendingBadge', {
       ...hooks,
+      cordisKey,
       h: hooks.React.createElement,
       PendingBadge: 'PendingBadge',
       avatarContext,
       emptyAvatarSubscribe: () => () => {},
       emptyAvatarSnapshot: () => new Map(),
     })
-    const before = rawSubscribes
+
+    const out1 = hooks.runRender(() => SessionPendingBadge({ sessionId: 's1' }))
     hooks.runRender(() => SessionPendingBadge({ sessionId: 's1' }))
+    assert.equal(out1.props.kind, 'approval')
+    assert.equal(storeA.stats().subscribes, 1)
+    assert.equal(hooks.stats().snapshotFnChurns, 0)
+
+    current = createCordisProxyService(storeB, { layers: 2 })
     hooks.runRender(() => SessionPendingBadge({ sessionId: 's1' }))
-    hooks.runRender(() => SessionPendingBadge({ sessionId: 's1' }))
-    assert.equal(rawSubscribes - before, 1, 'SessionPendingBadge subscribes once despite Cordis proxy')
-    assert.equal(hooks.stats().snapshotFnChurns, 0, 'SessionPendingBadge has zero getSnapshot churn')
+    assert.equal(storeA.stats().active, 0)
+    assert.equal(storeB.stats().active, 1)
+    assert.equal(hooks.lastResult().props.kind, 'question')
+
+    const beforeA = hooks.stats().rerendersFromStore
+    storeA.emit(new Map([['s1', { pendingInteraction: { kind: 'plan' } }]]))
+    assert.equal(hooks.stats().rerendersFromStore, beforeA)
+
+    storeB.emit(new Map([['s1', { pendingInteraction: { kind: 'plan' } }]]))
+    assert.equal(hooks.stats().rerendersFromStore, beforeA + 1)
+    assert.equal(hooks.lastResult().props.kind, 'plan')
     hooks.unmount()
   }
 
-  // 3) LocalApprovals
+  // 3) LocalApprovals: proxy stability + A->B replacement
   {
+    const storeA = createSubscribableStore(new Map([['s1', { pendingInteraction: { kind: 'approval' } }]]))
+    const storeB = createSubscribableStore(new Map([['s1', { pendingInteraction: { kind: 'approval' } }]]))
+    let current = createCordisProxyService(storeA, { layers: 2 })
+    const avatarContext = {
+      get: name => (name === 'uiSession' ? { sessionStatus: current.get() } : undefined),
+    }
     const slice = between(sharedConversationSource, '  const emptyLocalStatuses =', '  function SharedConversation(')
     const hooks = createStrictStoreHarness()
     const LocalApprovals = evalSlice(slice, 'LocalApprovals', {
       ...hooks,
+      cordisKey,
       h: hooks.React.createElement,
       SharedInteraction: 'SharedInteraction',
       transport: { current: 'local' },
@@ -276,56 +412,559 @@ test('Cordis Service proxy churn fix: useSessionStatuses, SessionPendingBadge, L
       fetchHost: async () => ({ ok: false }),
       parseHostJson: async () => ({}),
     })
-    const before = rawSubscribes
+
     const out1 = hooks.runRender(() => LocalApprovals({ sessionId: 's1' }))
-    const out2 = hooks.runRender(() => LocalApprovals({ sessionId: 's1' }))
-    assert.equal(out1, null, 'native approval suppresses duplicate LocalApprovals card')
-    assert.equal(out2, null)
-    assert.equal(rawSubscribes - before, 1, 'LocalApprovals subscribes once despite Cordis proxy')
-    assert.equal(hooks.stats().snapshotFnChurns, 0, 'LocalApprovals has zero getSnapshot churn')
+    hooks.runRender(() => LocalApprovals({ sessionId: 's1' }))
+    assert.equal(out1, null)
+    assert.equal(storeA.stats().subscribes, 1)
+
+    current = createCordisProxyService(storeB, { layers: 2 })
+    hooks.runRender(() => LocalApprovals({ sessionId: 's1' }))
+    assert.equal(storeA.stats().active, 0)
+    assert.equal(storeB.stats().active, 1)
+
+    const beforeA = hooks.stats().rerendersFromStore
+    storeA.emit(new Map())
+    assert.equal(hooks.stats().rerendersFromStore, beforeA)
+
+    storeB.emit(new Map())
+    assert.equal(hooks.stats().rerendersFromStore, beforeA + 1)
+    assert.notEqual(hooks.lastResult(), null, 'B clearing native approval re-renders LocalApprovals')
     hooks.unmount()
   }
 
-  // 4) useBotAvatarStatus
+  // 4) useBotAvatarStatus: proxy stability + A->B replacement
   {
+    const storeA = createSubscribableStore(new Map([['s1', { running: true }]]))
+    const storeB = createSubscribableStore(new Map([['s1', { running: false }]]))
+    let current = createCordisProxyService(storeA, { layers: 2 })
+    const catalog = createSubscribableStore({ byId: { s1: { id: 's1', running: false } } })
+    const avatarContext = {
+      get: name => (name === 'uiSession' ? { sessionStatus: current.get() } : undefined),
+      sessions: { list: createCordisProxyService(catalog).get() },
+    }
     const slice = between(botProfileSource, '  function useBotAvatarStatus(', '  function BotAvatar(')
     const hooks = createStrictStoreHarness()
     const bot = { id: 'b1', main_session_id: 's1', sessions: [] }
     const useBotAvatarStatus = evalSlice(slice, 'useBotAvatarStatus', {
       ...hooks,
+      cordisKey,
       avatarContext,
       sessionTreeStore: { listeners: new Set(), links: [] },
       watchesListeners: new Set(),
       workspaceDirectoryStore: { subscribe: () => () => {}, getSnapshot: () => ({ current: 'local', hosts: [] }) },
       botsStore: { subscribe: () => () => {}, getSnapshot: () => ({ data: { bots: [bot] } }) },
       watchesSnapshot: { data: null },
-      botVisualState: () => 'running',
+      botVisualState: (_bot, statuses) => (statuses?.get?.('s1')?.running ? 'running' : 'idle'),
     })
-    const before = rawSubscribes
+
+    const out1 = hooks.runRender(() => useBotAvatarStatus(bot, true, 'local'))
     hooks.runRender(() => useBotAvatarStatus(bot, true, 'local'))
+    assert.equal(out1, 'running')
+    assert.equal(storeA.stats().subscribes, 1)
+
+    current = createCordisProxyService(storeB, { layers: 2 })
     hooks.runRender(() => useBotAvatarStatus(bot, true, 'local'))
-    hooks.runRender(() => useBotAvatarStatus(bot, true, 'local'))
-    assert.equal(rawSubscribes - before, 1, 'useBotAvatarStatus subscribes once despite Cordis proxy')
-    assert.equal(hooks.stats().snapshotFnChurns, 0, 'useBotAvatarStatus has zero getSnapshot churn')
+    assert.equal(storeA.stats().active, 0)
+    assert.equal(storeB.stats().active, 1)
+    assert.equal(hooks.lastResult(), 'idle')
+
+    const beforeA = hooks.stats().rerendersFromStore
+    storeA.emit(new Map([['s1', { running: false }]]))
+    assert.equal(hooks.stats().rerendersFromStore, beforeA)
+
+    storeB.emit(new Map([['s1', { running: true }]]))
+    assert.equal(hooks.stats().rerendersFromStore, beforeA + 1)
+    assert.equal(hooks.lastResult(), 'running')
     hooks.unmount()
   }
+})
+
+test('Real behavior regression: BotsSidebarSection, PaSidebarCard, SessionStatusAvatars, InterfaceSettingsBody, NotificationSettingsBody handle Cordis proxies and A->B service swaps', () => {
+  // 1) BotsSidebarSection
+  {
+    const statusA = createSubscribableStore(new Map([['s1', { running: true }]]))
+    const statusB = createSubscribableStore(new Map([['s1', { running: false }]]))
+    const catalogA = createSubscribableStore({ byId: { s1: { id: 's1', running: false, updatedAt: 10 } } })
+    let currentStatus = createCordisProxyService(statusA, { layers: 2 })
+    const currentCatalog = createCordisProxyService(catalogA, { layers: 2 })
+    const bots = [{ id: 'b1', name: 'Alpha', main_session_id: 's1', pinned: false, sessions: [] }]
+    const watchesSnap = { data: { tasks: [], runs: [] } }
+    const emptyWatchesSnap = { data: null }
+
+    const hooks = createStrictStoreHarness()
+    const sidebarSlice = between(botProfileSource, '  function BotsSidebarSection(', '  function botBannerStyle(')
+    const BotsSidebarSection = evalSlice(`${botStatusSource}\n${sidebarSlice}`, 'BotsSidebarSection', {
+      ...hooks,
+      cordisKey,
+      h: hooks.React.createElement,
+      kodeT: s => s,
+      useBotsCollapsed: () => false,
+      useBotsSidebarStyle: () => 'sections',
+      useBotsAutoSort: () => true,
+      useBots: () => ({ data: { bots }, error: '' }),
+      watchesStore: { subscribe: () => () => {}, getSnapshot: () => watchesSnap },
+      emptyBotsWatchesStore: { subscribe: () => () => {}, getSnapshot: () => emptyWatchesSnap },
+      emptyAvatarSubscribe: () => () => {},
+      emptyAvatarStatuses: new Map(),
+      avatarContext: {
+        get: name => (name === 'uiSession' ? { sessionStatus: currentStatus.get() } : undefined),
+        sessions: { get list() { return currentCatalog.get() } },
+      },
+      workspaceDirectoryStore: { subscribe: () => () => {}, getSnapshot: () => ({ current: 'local', hosts: [{ id: 'local', sessions: [] }] }) },
+      sessionTreeStore: { listeners: new Set(), links: [] },
+      botActivityState: (_bot, statuses) => (statuses?.get?.('s1')?.running ? 'ongoing' : undefined),
+      botVisualState: (_bot, statuses) => (statuses?.get?.('s1')?.running ? 'running' : 'idle'),
+      botsActivitySummary: (_bots, statuses) => ({ state: statuses?.get?.('s1')?.running ? 'ongoing' : undefined, label: '' }),
+      useCurrentSessionId: () => undefined,
+      useFrozenBotOrder: (list, _getId, sortFn) => ({ ordered: sortFn(list, null), handlers: {}, unlockForPin: () => {} }),
+      PendingBadge: 'PendingBadge',
+      BotAvatar: 'BotAvatar',
+      BotsNest: 'BotsNest',
+      IconChevronDownOutlineRegular: 'IconChevronDownOutlineRegular',
+      IconPlusOutlineRegular: 'IconPlusOutlineRegular',
+      companionIcon: () => null,
+      pendingBadges: {},
+      botsCollapseStore: { getSnapshot: () => false },
+      setBotsCollapsed: () => {},
+      toggleBotsSidebarStyle: () => {},
+      openBotsPage: () => {},
+      openBotStart: () => {},
+    })
+
+    const readRenderedBotState = () => findElements(hooks.lastResult(), el => typeof el.props['data-bot-state'] === 'string')[0]?.props['data-bot-state']
+
+    hooks.runRender(() => BotsSidebarSection({ wide: false, host: 'local' }))
+    hooks.runRender(() => BotsSidebarSection({ wide: false, host: 'local' }))
+    assert.equal(statusA.stats().subscribes, 1, 'BotsSidebarSection subscribes once over Cordis proxies')
+    assert.equal(catalogA.stats().subscribes, 1)
+    assert.equal(readRenderedBotState(), 'running')
+
+    statusA.emit(new Map([['s1', { running: false }]]))
+    assert.equal(readRenderedBotState(), 'idle', 'BotsSidebarSection re-renders on live status emit')
+
+    currentStatus = createCordisProxyService(statusB, { layers: 2 })
+    hooks.runRender(() => BotsSidebarSection({ wide: false, host: 'local' }))
+    assert.equal(statusA.stats().active, 0, 'BotsSidebarSection unsubscribes A on A->B swap')
+    assert.equal(statusB.stats().active, 1, 'BotsSidebarSection subscribes B on A->B swap')
+
+    const beforeStaleA = hooks.stats().rerendersFromStore
+    statusA.emit(new Map([['s1', { running: true }]]))
+    assert.equal(hooks.stats().rerendersFromStore, beforeStaleA, 'BotsSidebarSection ignores stale A emit')
+
+    statusB.emit(new Map([['s1', { running: true }]]))
+    assert.equal(hooks.stats().rerendersFromStore, beforeStaleA + 1, 'BotsSidebarSection updates on B emit')
+    assert.equal(readRenderedBotState(), 'running')
+    hooks.unmount()
+  }
+
+  // 2) PaSidebarCard
+  {
+    const statusA = createSubscribableStore(new Map([['pa-s1', { running: true }]]))
+    const statusB = createSubscribableStore(new Map([['pa-s1', { running: false }]]))
+    const catalogA = createSubscribableStore({ byId: { 'pa-s1': { id: 'pa-s1', running: false } } })
+    let currentStatus = createCordisProxyService(statusA, { layers: 2 })
+    const currentCatalog = createCordisProxyService(catalogA, { layers: 2 })
+    const observedCardStates = []
+    const hooks = createStrictStoreHarness()
+    const paSlice = between(paCockpitSource, '  function PaSidebarCard(', '  function PaPendingBadge(')
+    const PaSidebarCard = evalSlice(paSlice, 'PaSidebarCard', {
+      ...hooks,
+      cordisKey,
+      h: hooks.React.createElement,
+      kodeT: s => s,
+      usePaSummary: () => ({ unavailable: false, state: { main_session_id: 'pa-s1' }, config: {}, lastReceipt: null, streaming: false }),
+      useWatches: () => ({ data: { tasks: [] } }),
+      waitingInboxTasks: () => [],
+      resolvePaIdentity: () => ({ name: 'PA', avatar: '' }),
+      useAvatarLibrary: () => ({ avatars: [], loaded: true, error: '' }),
+      useBotsSidebarStyle: () => 'sections',
+      resolvePaIncognitoAliases: () => [],
+      resolvePaSessionAliases: () => ['pa-s1'],
+      resolvePaSidebarStatus: ({ statuses }) => ({
+        state: statuses?.get?.('pa-s1')?.running ? 'running' : 'idle',
+        pending: null,
+        pendingSource: null,
+        unread: 0,
+      }),
+      usePaPanelSelected: () => false,
+      paIcon: () => null,
+      renderBotSidebarCompactItem: props => { observedCardStates.push(props.state); return hooks.React.createElement('div', props) },
+      renderBotSidebarCard: props => { observedCardStates.push(props.state); return hooks.React.createElement('div', props) },
+      avatarContext: {
+        get: name => (name === 'uiSession' ? { sessionStatus: currentStatus.get() } : undefined),
+        sessions: { get list() { return currentCatalog.get() } },
+      },
+      workspaceDirectoryStore: { subscribe: () => () => {}, getSnapshot: () => ({ current: 'local', hosts: [] }) },
+    })
+
+    hooks.runRender(() => PaSidebarCard({ wide: false }))
+    hooks.runRender(() => PaSidebarCard({ wide: false }))
+    assert.equal(statusA.stats().subscribes, 1, 'PaSidebarCard subscribes once over Cordis proxies')
+    assert.equal(observedCardStates.at(-1), 'running')
+
+    currentStatus = createCordisProxyService(statusB, { layers: 2 })
+    hooks.runRender(() => PaSidebarCard({ wide: false }))
+    assert.equal(statusA.stats().active, 0, 'PaSidebarCard unsubscribes A on A->B swap')
+    assert.equal(statusB.stats().active, 1, 'PaSidebarCard subscribes B on A->B swap')
+    assert.equal(observedCardStates.at(-1), 'idle')
+
+    const beforeStaleA = hooks.stats().rerendersFromStore
+    statusA.emit(new Map([['pa-s1', { running: false }]]))
+    assert.equal(hooks.stats().rerendersFromStore, beforeStaleA)
+
+    statusB.emit(new Map([['pa-s1', { running: true }]]))
+    assert.equal(hooks.stats().rerendersFromStore, beforeStaleA + 1)
+    assert.equal(observedCardStates.at(-1), 'running')
+    hooks.unmount()
+  }
+
+  // 3) SessionStatusAvatars
+  {
+    const statusA = createSubscribableStore(new Map([['s1', { running: true }]]))
+    const statusB = createSubscribableStore(new Map([['s1', { running: false }]]))
+    let currentStatus = createCordisProxyService(statusA, { layers: 2 })
+    const observedMaps = []
+    const hooks = createStrictStoreHarness()
+    const avatarsSlice = between(workspaceSidebarSource, '  function SessionStatusAvatars(', '  const MemoSessionStatusAvatars =')
+    const SessionStatusAvatars = evalSlice(avatarsSlice, 'SessionStatusAvatars', {
+      ...hooks,
+      cordisKey,
+      h: hooks.React.createElement,
+      createPortal: node => node,
+      kodeT: s => s,
+      AgentAvatar: 'AgentAvatar',
+      preferredAvatarState: () => 'ongoing',
+      emptyAvatarSubscribe: () => () => {},
+      emptyAvatarSnapshot: () => new Map(),
+      avatarContext: { get: name => (name === 'uiSession' ? { sessionStatus: currentStatus.get() } : undefined) },
+      delegatingParentIds: () => new Set(),
+      sessionStateMap: (_rows, activeStatuses) => {
+        observedMaps.push(activeStatuses)
+        return new Map([['s1', activeStatuses?.get?.('s1')?.running ? 'ongoing' : 'done']])
+      },
+      resolveFoldedChildParents: () => new Set(),
+      collectChildSessionIds: () => new Set(),
+    })
+
+    const rows = { s1: { id: 's1', agent: { type: 'codex' } } }
+    const root = { current: null }
+    hooks.runRender(() => SessionStatusAvatars({ root, rows }))
+    hooks.runRender(() => SessionStatusAvatars({ root, rows }))
+    assert.equal(statusA.stats().subscribes, 1, 'SessionStatusAvatars subscribes once over Cordis proxies')
+    assert.equal(observedMaps.at(-1)?.get?.('s1')?.running, true)
+
+    currentStatus = createCordisProxyService(statusB, { layers: 2 })
+    hooks.runRender(() => SessionStatusAvatars({ root, rows }))
+    assert.equal(statusA.stats().active, 0, 'SessionStatusAvatars unsubscribes A on A->B swap')
+    assert.equal(statusB.stats().active, 1, 'SessionStatusAvatars subscribes B on A->B swap')
+    assert.equal(observedMaps.at(-1)?.get?.('s1')?.running, false)
+
+    const beforeStaleA = hooks.stats().rerendersFromStore
+    statusA.emit(new Map([['s1', { running: false }]]))
+    assert.equal(hooks.stats().rerendersFromStore, beforeStaleA)
+
+    statusB.emit(new Map([['s1', { running: true }]]))
+    assert.equal(hooks.stats().rerendersFromStore, beforeStaleA + 1)
+    assert.equal(observedMaps.at(-1)?.get?.('s1')?.running, true)
+    hooks.unmount()
+  }
+
+  // 4) InterfaceSettingsBody (settings-page.js)
+  {
+    const svcA = createSubscribableStore({ tokenIsland: true, tokenPeriod: 'today', tokenMetric: 'tokens' })
+    const svcB = createSubscribableStore({ tokenIsland: false, tokenPeriod: 'month', tokenMetric: 'cost' })
+    svcA.update = () => {}
+    svcB.update = () => {}
+    let currentSvc = createCordisProxyService(svcA, { layers: 2 })
+    const hooks = createStrictStoreHarness()
+    const ifaceSlice = between(settingsPageSource, '  function InterfaceSettingsBody(', '  // Mirrors mature desktop apps')
+    const InterfaceSettingsBody = evalSlice(ifaceSlice, 'InterfaceSettingsBody', {
+      ...hooks,
+      cordisKey,
+      h: hooks.React.createElement,
+      SettingsTitle: 'SettingsTitle',
+      IconGaugeOutlineRegular: 'IconGaugeOutlineRegular',
+      SelectField: 'SelectField',
+      Failure: 'Failure',
+      avatarContext: { get: name => (name === 'kodeInterface' ? currentSvc.get() : undefined) },
+    })
+
+    hooks.runRender(() => InterfaceSettingsBody())
+    hooks.runRender(() => InterfaceSettingsBody())
+    assert.equal(svcA.stats().subscribes, 1, 'InterfaceSettingsBody subscribes once over Cordis proxies')
+    assert.equal(findElements(hooks.lastResult(), el => el.type === 'input')[0].props.checked, true)
+
+    currentSvc = createCordisProxyService(svcB, { layers: 2 })
+    hooks.runRender(() => InterfaceSettingsBody())
+    assert.equal(svcA.stats().active, 0, 'InterfaceSettingsBody unsubscribes A on A->B swap')
+    assert.equal(svcB.stats().active, 1, 'InterfaceSettingsBody subscribes B on A->B swap')
+    assert.equal(findElements(hooks.lastResult(), el => el.type === 'input')[0].props.checked, false)
+
+    const beforeStaleA = hooks.stats().rerendersFromStore
+    svcA.emit({ tokenIsland: false, tokenPeriod: 'all', tokenMetric: 'none' })
+    assert.equal(hooks.stats().rerendersFromStore, beforeStaleA)
+
+    svcB.emit({ tokenIsland: true, tokenPeriod: 'all', tokenMetric: 'tokens_cost' })
+    assert.equal(hooks.stats().rerendersFromStore, beforeStaleA + 1)
+    assert.equal(findElements(hooks.lastResult(), el => el.type === 'input')[0].props.checked, true)
+    hooks.unmount()
+  }
+
+  // 5) NotificationSettingsBody (settings-page.js)
+  {
+    const svcA = createSubscribableStore({ permission: 'default', completed: true, waiting: true, silentSubsessions: true })
+    const svcB = createSubscribableStore({ permission: 'denied', completed: false, waiting: true, silentSubsessions: true })
+    svcA.enable = () => Promise.resolve()
+    svcB.enable = () => Promise.resolve()
+    svcA.openSettings = () => Promise.resolve()
+    svcB.openSettings = () => Promise.resolve()
+    svcA.update = () => {}
+    svcB.update = () => {}
+    let currentSvc = createCordisProxyService(svcA, { layers: 2 })
+    const hooks = createStrictStoreHarness()
+    const notifSlice = between(settingsPageSource, '  function notificationState(', '  function SidebarLayoutSettingsBody(')
+    const NotificationSettingsBody = evalSlice(notifSlice, 'NotificationSettingsBody', {
+      ...hooks,
+      cordisKey,
+      h: hooks.React.createElement,
+      SettingsTitle: 'SettingsTitle',
+      SettingsTag: 'SettingsTag',
+      IconInfoOutlineRegular: 'IconInfoOutlineRegular',
+      Button: 'Button',
+      Failure: 'Failure',
+      avatarContext: { get: name => (name === 'kodeNotifications' ? currentSvc.get() : undefined) },
+    })
+
+    hooks.runRender(() => NotificationSettingsBody())
+    hooks.runRender(() => NotificationSettingsBody())
+    assert.equal(svcA.stats().subscribes, 1, 'NotificationSettingsBody subscribes once over Cordis proxies')
+    assert.equal(findElements(hooks.lastResult(), el => el.type === 'SettingsTag')[0].children[0], '未允许')
+
+    currentSvc = createCordisProxyService(svcB, { layers: 2 })
+    hooks.runRender(() => NotificationSettingsBody())
+    assert.equal(svcA.stats().active, 0, 'NotificationSettingsBody unsubscribes A on A->B swap')
+    assert.equal(svcB.stats().active, 1, 'NotificationSettingsBody subscribes B on A->B swap')
+    assert.equal(findElements(hooks.lastResult(), el => el.type === 'SettingsTag')[0].children[0], '已阻止')
+
+    const beforeStaleA = hooks.stats().rerendersFromStore
+    svcA.emit({ permission: 'granted', completed: true, waiting: true, silentSubsessions: true })
+    assert.equal(hooks.stats().rerendersFromStore, beforeStaleA)
+
+    svcB.emit({ permission: 'granted', completed: true, waiting: true, silentSubsessions: true })
+    assert.equal(hooks.stats().rerendersFromStore, beforeStaleA + 1)
+    assert.equal(findElements(hooks.lastResult(), el => el.type === 'SettingsTag')[0].children[0], '已允许')
+    hooks.unmount()
+  }
+})
+
+test('LocalSubagentsPill refreshes on agent_id/agent_type/agent.type/agent.name mutations, invalidates cache on sessionsList A->B swap, and re-subscribes live store A->B', () => {
+  const slice = between(subagentsPillSource, '  function LocalSubagentsPill(', '')
+  const makeChildRow = (overrides = {}) => ({
+    id: 'c1',
+    title: 'Child',
+    running: false,
+    updatedAt: 10,
+    agent_id: 'aid-1',
+    agent_type: 'atype-1',
+    agent: { id: 'obj-id-1', name: 'AgentOne', type: 'codex' },
+    ...overrides,
+  })
+  const listA = createSubscribableStore({
+    byId: {
+      parent: { id: 'parent', title: 'Main', running: true, updatedAt: 1 },
+      c1: makeChildRow(),
+      other: { id: 'other', title: 'Other', running: true, updatedAt: 1 },
+    },
+  })
+  const listB = createSubscribableStore({
+    byId: {
+      parent: { id: 'parent', title: 'Main', running: true, updatedAt: 1 },
+      c1: makeChildRow(),
+      other: { id: 'other', title: 'Other', running: true, updatedAt: 1 },
+    },
+  })
+  const liveA = createSubscribableStore({ byId: { c1: { running: false } } })
+  const liveB = createSubscribableStore({ byId: { c1: { running: false } } })
+
+  let activeList = createCordisProxyService(listA, { layers: 2 })
+  let activeLive = liveA
+  const getSessionsProxy = () => {
+    const wrapped = createCordisProxyService(activeLive, { layers: 2 }).get()
+    return new Proxy(wrapped, {
+      get(obj, prop, receiver) {
+        if (prop === 'list') return activeList.get()
+        if (prop === CORDIS_ORIGINAL) return obj[CORDIS_ORIGINAL]
+        const val = Reflect.get(obj, prop, receiver)
+        return typeof val === 'function' ? val.bind(obj) : val
+      },
+    })
+  }
+
+  let capturedChildSessions = null
+  const hooks = createStrictStoreHarness()
+  const emptyLiveSessions = { byId: {} }
+  const LocalSubagentsPill = evalSlice(slice, 'LocalSubagentsPill', {
+    ...hooks,
+    cordisKey,
+    h: hooks.React.createElement,
+    SubagentsPill: 'SubagentsPill',
+    useLinkedSessions: () => [{ parent: 'parent', child: 'c1', kind: 'delegate', status: 'idle' }],
+    sessionTreeChildLinks: links => links,
+    useSessionStatuses: () => new Map(),
+    useWorkspaceDirectory: () => ({ current: 'local', hosts: [] }),
+    useBotsData: () => null,
+    noopLiveSubscribe: () => () => {},
+    getEmptyLiveSessions: () => emptyLiveSessions,
+    emptyLiveSessions,
+    standardNativeSubagents: () => [],
+    visibleSubagentEntries: ({ childSessions }) => {
+      capturedChildSessions = childSessions
+      return childSessions
+    },
+    sessionTreeStore: { pending: null },
+    refreshSessionTree: () => Promise.resolve(),
+    openPeerSession: () => Promise.resolve(),
+  })
+
+  const renderPill = () => hooks.runRender(() => LocalSubagentsPill({
+    sessionId: 'parent',
+    sessions: getSessionsProxy(),
+    useProjection: () => undefined,
+  }))
+
+  renderPill()
+  renderPill()
+  assert.equal(listA.stats().subscribes, 1, 'sessionsList subscribes once over Cordis proxies')
+  assert.equal(liveA.stats().subscribes, 1, 'live sessions store subscribes once over Cordis proxies')
+  assert.equal(hooks.stats().snapshotFnChurns, 0)
+  assert.equal(capturedChildSessions[0].agent_id, 'aid-1')
+  assert.equal(capturedChildSessions[0].agent_type, 'atype-1')
+  assert.equal(capturedChildSessions[0].agent, 'AgentOne')
+
+  // Unrelated session streaming update must NOT trigger re-render
+  const beforeUnrelated = hooks.stats().rerendersFromStore
+  listA.emit({
+    byId: {
+      ...listA.getSnapshot().byId,
+      other: { id: 'other', title: 'Streaming Chunk #99', running: true, updatedAt: 999 },
+    },
+  })
+  assert.equal(hooks.stats().rerendersFromStore, beforeUnrelated, 'unrelated session updates do not invalidate LocalSubagentsPill snapshot')
+
+  // Individual mutations of agent_id, agent_type, agent.type, agent.name MUST each refresh snapshot & rendered entries
+  const mutations = [
+    ['agent_id', makeChildRow({ agent_id: 'aid-2' }), row => assert.equal(row.agent_id, 'aid-2')],
+    ['agent_type', makeChildRow({ agent_id: 'aid-2', agent_type: 'atype-2' }), row => assert.equal(row.agent_type, 'atype-2')],
+    ['agent.type', makeChildRow({ agent_id: 'aid-2', agent_type: undefined, agent: { id: 'obj-id-1', name: 'AgentOne', type: 'claude' } }), row => assert.equal(row.agent_type, 'claude')],
+    ['agent.name', makeChildRow({ agent_id: 'aid-2', agent_type: undefined, agent: { id: 'obj-id-1', name: 'AgentRenamed', type: 'claude' } }), row => assert.equal(row.agent, 'AgentRenamed')],
+  ]
+  for (const [field, nextChild, verify] of mutations) {
+    const before = hooks.stats().rerendersFromStore
+    listA.emit({ byId: { ...listA.getSnapshot().byId, c1: nextChild } })
+    assert.equal(hooks.stats().rerendersFromStore, before + 1, `changing ${field} alone must invalidate snapshot and re-render`)
+    verify(capturedChildSessions[0])
+  }
+
+  // Sync listB to have the EXACT SAME sig as listA, then swap sessionsList A -> B
+  const identicalSigChild = makeChildRow({
+    agent_id: 'aid-2',
+    agent_type: undefined,
+    agent: { id: 'obj-id-1', name: 'AgentRenamed', type: 'claude' },
+  })
+  listB.emit({
+    byId: {
+      parent: { id: 'parent', title: 'Main', running: true, updatedAt: 1 },
+      c1: identicalSigChild,
+      other: { id: 'other', title: 'Other From B', running: true, updatedAt: 2 },
+    },
+  })
+  activeList = createCordisProxyService(listB, { layers: 2 })
+  renderPill()
+  assert.equal(listA.stats().active, 0, 'sessionsList A unsubscribed on A->B swap')
+  assert.equal(listB.stats().active, 1, 'sessionsList B subscribed on A->B swap')
+
+  // Emitting on stale A must not re-render; emitting on B must re-render
+  const beforeStaleListA = hooks.stats().rerendersFromStore
+  listA.emit({ byId: { ...listA.getSnapshot().byId, c1: makeChildRow({ title: 'Stale A Title' }) } })
+  assert.equal(hooks.stats().rerendersFromStore, beforeStaleListA, 'stale sessionsList A emit ignored')
+
+  listB.emit({ byId: { ...listB.getSnapshot().byId, c1: { ...identicalSigChild, title: 'Fresh B Title' } } })
+  assert.equal(hooks.stats().rerendersFromStore, beforeStaleListA + 1, 'sessionsList B emit updates pill')
+  assert.equal(capturedChildSessions[0].title, 'Fresh B Title')
+
+  // Also verify listedCacheRef specifically invalidated on A->B swap even when sig is identical
+  {
+    const inspectHooks = createStrictStoreHarness()
+    let capturedGetListed
+    const origSync = inspectHooks.useSyncExternalStore
+    let callIdx = 0
+    inspectHooks.useSyncExternalStore = (sub, getSnap) => {
+      if (callIdx % 2 === 0) capturedGetListed = getSnap
+      callIdx++
+      return origSync(sub, getSnap)
+    }
+    const listX = createSubscribableStore({ byId: { c1: makeChildRow() } })
+    const listY = createSubscribableStore({ byId: { c1: makeChildRow() } })
+    let curList = listX
+    const InspectPill = evalSlice(slice, 'LocalSubagentsPill', {
+      ...inspectHooks,
+      cordisKey,
+      h: inspectHooks.React.createElement,
+      SubagentsPill: 'SubagentsPill',
+      useLinkedSessions: () => [{ parent: 'parent', child: 'c1', kind: 'delegate', status: 'idle' }],
+      sessionTreeChildLinks: links => links,
+      useSessionStatuses: () => new Map(),
+      useWorkspaceDirectory: () => ({ current: 'local', hosts: [] }),
+      useBotsData: () => null,
+      noopLiveSubscribe: () => () => {},
+      getEmptyLiveSessions: () => emptyLiveSessions,
+      emptyLiveSessions,
+      standardNativeSubagents: () => [],
+      visibleSubagentEntries: () => [],
+      sessionTreeStore: { pending: null },
+      refreshSessionTree: () => Promise.resolve(),
+      openPeerSession: () => Promise.resolve(),
+    })
+    inspectHooks.runRender(() => InspectPill({ sessionId: 'parent', sessions: { list: curList }, useProjection: () => undefined }))
+    const snapX = capturedGetListed()
+    assert.equal(snapX.byId, listX.getSnapshot().byId)
+
+    curList = listY
+    inspectHooks.runRender(() => InspectPill({ sessionId: 'parent', sessions: { list: curList }, useProjection: () => undefined }))
+    const snapY = capturedGetListed()
+    assert.notEqual(snapX, snapY, 'identical sig across different sessionsList instances must invalidate cache')
+    assert.equal(snapY.byId, listY.getSnapshot().byId, 'snapshot reads B byId instead of stale cached A byId')
+    inspectHooks.unmount()
+  }
+
+  // Live sessions store A -> B replacement
+  activeLive = liveB
+  renderPill()
+  assert.equal(liveA.stats().active, 0, 'live store A unsubscribed on A->B swap')
+  assert.equal(liveB.stats().active, 1, 'live store B subscribed on A->B swap')
+
+  const beforeStaleLiveA = hooks.stats().rerendersFromStore
+  liveA.emit({ byId: { c1: { running: true } } })
+  assert.equal(hooks.stats().rerendersFromStore, beforeStaleLiveA, 'stale live store A emit ignored')
+
+  liveB.emit({ byId: { c1: { running: true } } })
+  assert.equal(hooks.stats().rerendersFromStore, beforeStaleLiveA + 1, 'live store B emit triggers render')
+  assert.equal(capturedChildSessions[0].status, 'busy')
+  hooks.unmount()
 })
 
 test('useDirectory stabilizes subscribe/getSnapshot, skips blank-scan when sessionId is known, and caches blank lookup by WeakMap', () => {
   const slice = between(composerSource, '  function useDirectory(', '')
   const hooks = createStrictStoreHarness()
-  let listSubscribes = 0
   let storeLoads = 0
-  const byId = {
-    s1: { id: 's1', blank: false, projectionValues: { modelSelection: { next: { provider: 'p', model: 'm1' } } } },
-    blank1: { id: 'blank1', blank: true, retainedBy: { mainView: 1 } },
-  }
-  const sessions = {
-    list: {
-      subscribe: () => { listSubscribes++; return () => {} },
-      getSnapshot: () => ({ byId }),
+  const listStore = createSubscribableStore({
+    byId: {
+      s1: { id: 's1', blank: false, projectionValues: { modelSelection: { next: { provider: 'p', model: 'm1' } } } },
+      blank1: { id: 'blank1', blank: true, retainedBy: { mainView: 1 } },
     },
-  }
+  })
+  const sessions = { list: listStore }
   const dirSnap = { data: { profiles: [] }, busy: false, error: '' }
   const dirStore = {
     subscribe: () => () => {},
@@ -345,7 +984,7 @@ test('useDirectory stabilizes subscribe/getSnapshot, skips blank-scan when sessi
   hooks.runRender(() => useDirectory('s1', sessions, 'local'))
   hooks.runRender(() => useDirectory('s1', sessions, 'local'))
   hooks.runRender(() => useDirectory('s1', sessions, 'local'))
-  assert.equal(listSubscribes, 1, 'known sessionId only subscribes once to sessions.list (not twice)')
+  assert.equal(listStore.stats().subscribes, 1, 'known sessionId only subscribes once to sessions.list (not twice)')
   assert.equal(hooks.stats().snapshotFnChurns, 0, 'useDirectory has zero getSnapshot identity churn across renders')
   assert.equal(storeLoads, 1, 're-renders with unchanged selectedKey do not re-trigger store.load')
   hooks.unmount()
@@ -419,83 +1058,6 @@ test('SteeringControls caches filtered useInput snapshot and keeps useInput/useB
   hooks.unmount()
 })
 
-test('LocalSubagentsPill ignores unrelated sessions.list updates and avoids Cordis proxy churn', () => {
-  const slice = between(subagentsPillSource, '  function LocalSubagentsPill(', '')
-  const hooks = createStrictStoreHarness()
-  let listState = {
-    byId: {
-      parent: { id: 'parent', title: 'Main', running: true, updatedAt: 1 },
-      other: { id: 'other', title: 'Other', running: true, updatedAt: 1 },
-    },
-  }
-  let listSubscribes = 0
-  const list = {
-    subscribe: () => { listSubscribes++; return () => {} },
-    getSnapshot: () => listState,
-  }
-  const sessions = { list }
-  const emptyLiveSessions = { byId: {} }
-  const sandbox = {
-    ...hooks,
-    h: hooks.React.createElement,
-    SubagentsPill: 'SubagentsPill',
-    useLinkedSessions: () => [],
-    sessionTreeChildLinks: () => [],
-    useSessionStatuses: () => new Map(),
-    useWorkspaceDirectory: () => ({ current: 'local', hosts: [] }),
-    useBotsData: () => null,
-    noopLiveSubscribe: () => () => {},
-    getEmptyLiveSessions: () => emptyLiveSessions,
-    emptyLiveSessions,
-    standardNativeSubagents: () => [],
-    visibleSubagentEntries: () => [],
-    sessionTreeStore: { pending: null },
-    refreshSessionTree: () => Promise.resolve(),
-    openPeerSession: () => Promise.resolve(),
-  }
-  const LocalSubagentsPill = evalSlice(slice, 'LocalSubagentsPill', sandbox)
-
-  const props = { sessionId: 'parent', sessions, useProjection: () => undefined }
-  hooks.runRender(() => LocalSubagentsPill(props))
-  const firstListedValue = hooks.runRender(() => LocalSubagentsPill(props))
-  assert.equal(listSubscribes, 1)
-  assert.equal(hooks.stats().snapshotFnChurns, 0)
-
-  let capturedGetSnapshot
-  const inspectHooks = createStrictStoreHarness()
-  const origSync = inspectHooks.useSyncExternalStore
-  let syncIndex = 0
-  inspectHooks.useSyncExternalStore = (sub, getSnap) => {
-    if (syncIndex === 0) capturedGetSnapshot = getSnap
-    syncIndex++
-    return origSync(sub, getSnap)
-  }
-  const InspectPill = evalSlice(slice, 'LocalSubagentsPill', { ...sandbox, ...inspectHooks })
-  inspectHooks.runRender(() => InspectPill(props))
-  const snapBefore = capturedGetSnapshot()
-  listState = {
-    byId: {
-      parent: { id: 'parent', title: 'Main', running: true, updatedAt: 3 },
-      other: { id: 'other', title: 'Other Streaming Chunk #100', running: true, updatedAt: 100 },
-    },
-  }
-  const snapAfter = capturedGetSnapshot()
-  assert.equal(Object.is(snapBefore, snapAfter), true, 'unrelated streaming updates do not invalidate LocalSubagentsPill snapshot')
-
-  listState = {
-    byId: {
-      ...listState.byId,
-      brandNew: { id: 'brandNew', title: 'New Child' },
-    },
-  }
-  const snapExpanded = capturedGetSnapshot()
-  assert.equal(Object.is(snapAfter, snapExpanded), false, 'new session in catalog updates snapshot')
-  assert.equal(snapExpanded.size, 3)
-  assert.ok(firstListedValue)
-  hooks.unmount()
-  inspectHooks.unmount()
-})
-
 test('PanelList never calls setState during render and still clamps when rows shrink', () => {
   const slice = between(sessionPanelSource, '  function PanelList(', '  function DisclosurePanelRows(')
   const hooks = createStrictStoreHarness()
@@ -555,7 +1117,7 @@ test('cordis.patch.yml tightens ui-workspace recentViewLimit without modifying n
   assert.ok(Number.isInteger(wsEntry.config?.recentViewLimit) && wsEntry.config.recentViewLimit >= 1 && wsEntry.config.recentViewLimit <= 5)
 })
 
-test('Real React 19 runtime verification: 100 rapid [client-store] + Cordis-proxy emissions trigger zero React #185 errors on fixed hooks', async t => {
+test('Real React 19 runtime verification: 100 rapid [client-store] + Cordis-proxy emissions trigger zero React #185 errors and handle A->B swap', async t => {
   const reactLib = join(dshDir, 'node_modules/@deepseek-ai/dsh-client-ui-react/lib')
   if (!existsSync(reactLib)) {
     t.skip('dsh-client-ui-react not installed in this checkout')
@@ -632,27 +1194,22 @@ test('Real React 19 runtime verification: 100 rapid [client-store] + Cordis-prox
   const React = req('react')
   const ReactDOMClient = req('react-dom/client')
 
-  let listSnap = { byId: { s1: { id: 's1', blank: false, title: 'T0', updatedAt: 0, projectionValues: { modelSelection: { next: { provider: 'p', model: 'm' } } } }, other: { id: 'other', title: 'O0', updatedAt: 0 } } }
-  const listListeners = new Set()
-  const sessions = {
-    list: {
-      subscribe: fn => { listListeners.add(fn); return () => listListeners.delete(fn) },
-      getSnapshot: () => listSnap,
+  const listStore = createSubscribableStore({
+    byId: {
+      s1: { id: 's1', blank: false, title: 'T0', updatedAt: 0, projectionValues: { modelSelection: { next: { provider: 'p', model: 'm' } } } },
+      other: { id: 'other', title: 'O0', updatedAt: 0 },
     },
-  }
-  let statusSnap = new Map([['s1', { running: true }]])
-  const statusListeners = new Set()
-  let statusSubCount = 0
-  const rawStatus = {
-    subscribe: fn => { statusSubCount++; statusListeners.add(fn); return () => statusListeners.delete(fn) },
-    getSnapshot: () => statusSnap,
-  }
-  const proxiedStatus = createCordisProxyService(rawStatus)
+  })
+  const sessions = { list: listStore }
+  const statusA = createSubscribableStore(new Map([['s1', { running: true }]]))
+  const statusB = createSubscribableStore(new Map([['s1', { running: false }]]))
+  let activeStatus = createCordisProxyService(statusA, { layers: 2 })
   const dirSnap = { data: { profiles: [] }, busy: false, error: '' }
   const dirStore = { subscribe: () => () => {}, getSnapshot: () => dirSnap, load: () => Promise.resolve(), operate: () => Promise.resolve() }
 
   const hookEnv = {
     React,
+    cordisKey,
     useRef: React.useRef,
     useState: React.useState,
     useCallback: React.useCallback,
@@ -667,18 +1224,20 @@ test('Real React 19 runtime verification: 100 rapid [client-store] + Cordis-prox
     directory: () => dirStore,
     catalogBlank: () => false,
     stagedAgent: undefined,
-    avatarContext: { get: name => (name === 'uiSession' ? { sessionStatus: proxiedStatus.get() } : undefined), sessions },
+    avatarContext: { get: name => (name === 'uiSession' ? { sessionStatus: activeStatus.get() } : undefined), sessions },
   }
   const useDirectory = evalSlice(between(composerSource, '  function useDirectory(', ''), 'useDirectory', hookEnv)
   const useSessionStatuses = evalSlice(between(botProfileSource, '  function useSessionStatuses(', '  /** Unread bot notifications'), 'useSessionStatuses', hookEnv)
   const SessionPendingBadge = evalSlice(between(workspaceSidebarSource, '  function SessionPendingBadge(', '  function SessionStatusAvatars('), 'SessionPendingBadge', hookEnv)
 
-  function HarnessApp() {
+  const seenRunning = []
+  function HarnessApp({ tick = 0 }) {
     const dir = useDirectory('s1', sessions, 'local')
     const statuses = useSessionStatuses()
+    seenRunning.push(Boolean(statuses.get('s1')?.running))
     return React.createElement(
       'div',
-      null,
+      { 'data-tick': tick },
       String(dir.id),
       String(statuses.get('s1')?.running),
       React.createElement(SessionPendingBadge, { sessionId: 's1' }),
@@ -687,29 +1246,39 @@ test('Real React 19 runtime verification: 100 rapid [client-store] + Cordis-prox
 
   const root = ReactDOMClient.createRoot(doc.createElement('div'))
   try {
-    root.render(React.createElement(HarnessApp))
+    root.render(React.createElement(HarnessApp, { tick: 0 }))
     await new Promise(resolve => setTimeout(resolve, 30))
 
     const caughtErrors = []
     for (let i = 1; i <= 100; i++) {
-      listSnap = {
-        byId: {
-          ...listSnap.byId,
-          other: { id: 'other', title: `Streaming ${i}`, updatedAt: i },
-        },
-      }
-      for (const fn of [...listListeners]) {
-        try { fn() } catch (err) { caughtErrors.push(err) }
-      }
-      statusSnap = new Map([['s1', { running: i % 2 === 0 }]])
-      for (const fn of [...statusListeners]) {
-        try { fn() } catch (err) { caughtErrors.push(err) }
-      }
+      try {
+        listStore.emit({
+          byId: {
+            ...listStore.getSnapshot().byId,
+            other: { id: 'other', title: `Streaming ${i}`, updatedAt: i },
+          },
+        })
+      } catch (err) { caughtErrors.push(err) }
+      try {
+        statusA.emit(new Map([['s1', { running: i % 2 === 0 }]]))
+      } catch (err) { caughtErrors.push(err) }
       await Promise.resolve()
     }
     await new Promise(resolve => setTimeout(resolve, 30))
     assert.equal(caughtErrors.length, 0, `expected 0 React #185 errors under 100 rapid bursts, got: ${caughtErrors.map(e => e.message).join('; ')}`)
-    assert.equal(statusSubCount, 2, 'useSessionStatuses + SessionPendingBadge each subscribed exactly once despite 100 renders over Cordis proxy')
+    assert.equal(statusA.stats().subscribes, 2, 'useSessionStatuses + SessionPendingBadge each subscribed exactly once despite 100 renders over Cordis proxy')
+
+    // Swap underlying Cordis service A -> B inside real React 19
+    activeStatus = createCordisProxyService(statusB, { layers: 2 })
+    root.render(React.createElement(HarnessApp, { tick: 1 }))
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(statusA.stats().active, 0, 'real React 19 unsubscribed A on A->B swap')
+    assert.equal(statusB.stats().active, 2, 'real React 19 subscribed B on A->B swap')
+    assert.equal(seenRunning.at(-1), false)
+
+    statusB.emit(new Map([['s1', { running: true }]]))
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(seenRunning.at(-1), true, 'real React 19 updates on B emit after swap')
   } finally {
     root.unmount()
     for (const ch of openedChannels) {

@@ -53,17 +53,19 @@
   const emptyLocalStatuses = new Map(), emptyLocalSubscribe = () => () => {}, emptyLocalSnapshot = () => emptyLocalStatuses
   function LocalApprovals({ sessionId }) {
     const statusSource = typeof avatarContext !== 'undefined' ? avatarContext?.get?.('uiSession')?.sessionStatus : undefined
-    const hasStatusSource = Boolean(statusSource)
+    const statusSourceKey = typeof cordisKey === 'function'
+      ? cordisKey(statusSource)
+      : (typeof Symbol === 'function' && statusSource && typeof statusSource === 'object' ? (statusSource[Symbol.for('cordis.original')] ?? statusSource) : statusSource)
     const statusSourceRef = typeof useRef === 'function' ? useRef(statusSource) : { current: statusSource }
     statusSourceRef.current = statusSource
     const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
     const subscribePending = stabilize(
-      listener => (hasStatusSource && typeof statusSourceRef.current?.subscribe === 'function' ? statusSourceRef.current.subscribe(listener) : emptyLocalSubscribe(listener)),
-      [hasStatusSource],
+      listener => (statusSourceKey && typeof statusSourceRef.current?.subscribe === 'function' ? statusSourceRef.current.subscribe(listener) : emptyLocalSubscribe(listener)),
+      [statusSourceKey],
     )
     const getPendingSnapshot = stabilize(
-      () => (hasStatusSource && typeof statusSourceRef.current?.getSnapshot === 'function' ? statusSourceRef.current.getSnapshot() : emptyLocalSnapshot())?.get?.(sessionId)?.pendingInteraction?.kind === 'approval',
-      [hasStatusSource, sessionId],
+      () => (statusSourceKey && typeof statusSourceRef.current?.getSnapshot === 'function' ? statusSourceRef.current.getSnapshot() : emptyLocalSnapshot())?.get?.(sessionId)?.pendingInteraction?.kind === 'approval',
+      [statusSourceKey, sessionId],
     )
     const nativePending = useSyncExternalStore(subscribePending, getPendingSnapshot)
     const host = transport?.current ?? 'local'

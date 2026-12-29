@@ -294,7 +294,7 @@ function sanitizeFrameFunction(raw) {
   if (candidate.startsWith('.') || candidate.endsWith('.') || candidate.includes('..')) return undefined
   if ((candidate.match(/\./g)?.length ?? 0) > 2) return undefined
   if (DISALLOWED_FN_SUFFIX.test(candidate)) return undefined
-  return candidate
+  return diagnosticId(candidate)
 }
 
 function parseFrameLocation(location, fnRaw) {

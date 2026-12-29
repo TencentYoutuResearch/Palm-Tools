@@ -960,18 +960,18 @@ test('console-message error diagnostics preserve subscriber label, React error c
   assert.equal(errEvents[0].source, diagnosticId('dsh-api-session-controller.js'))
   assert.equal(errEvents[0].frames.length, 5)
   assert.deepEqual(errEvents[0].frames[0], {
-    fn: 'getRootForUpdatedFiber',
+    fn: diagnosticId('getRootForUpdatedFiber'),
     source: diagnosticId('client.react-dom-client.js'),
     line: 29,
     column: 48340,
   })
   assert.deepEqual(errEvents[0].frames[2], {
-    fn: 'useDirectory',
+    fn: diagnosticId('useDirectory'),
     source: diagnosticId('combo'),
     line: 747,
     column: 12,
   })
-  assert.doesNotMatch(JSON.stringify(errEvents[0]), /secret-user-text|tok_secret|127\.0\.0\.1|droppedSixthFrame/)
+  assert.doesNotMatch(JSON.stringify(errEvents[0]), /secret-user-text|tok_secret|127\.0\.0\.1|droppedSixthFrame|getRootForUpdatedFiber|useDirectory/)
 
   // Storm cap prevents runaway React #185 loops from flooding disk I/O.
   for (let i = 0; i < 100; i += 1) {
