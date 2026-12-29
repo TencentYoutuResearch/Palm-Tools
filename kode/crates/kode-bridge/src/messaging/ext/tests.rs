@@ -929,6 +929,13 @@ async fn delegation_trigger_settings_are_owner_editable_and_live_in_session_cata
     assert_eq!(scoped["delegation_auto_scope"], "all");
     let raw_integrations = s.hub.store.document("integrations").unwrap()["value"].clone();
     assert!(raw_integrations.get("delegation_auto_scope").is_none(), "rollback safety: integrations doc must stay deny_unknown_fields-compatible");
+    let empty: Value = catalog().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(empty["delegationRoles"], json!([]));
+    assert_eq!(empty["delegationAutoTrigger"], false);
+    assert!(empty.get("delegationTrigger").is_none());
+    s.hub.store.save_document("delegation-roles", 0, json!({"version":1,"roles":[{
+        "id":"review","name":"Review","description":"Review changes","profileId":"builtin-claude","enabled":true
+    }]})).unwrap();
     let initial: Value = catalog().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(initial["delegationAutoScope"], "all");
     assert_eq!(initial["delegationAutoTrigger"], true);
@@ -3653,6 +3660,9 @@ async fn empty_gui_exit_is_ignored_but_a_started_turn_is_reportable() {
 #[tokio::test]
 async fn partner_main_overrides_stale_child_link_and_watch_history_and_rejects_a_new_link() {
     let s = server().await;
+    s.hub.store.save_document("delegation-roles", 0, json!({"version":1,"roles":[{
+        "id":"review","name":"Review","description":"Review changes","profileId":"builtin-claude","enabled":true
+    }]})).unwrap();
     let target = "gui:main";
     let published = publish_as(&s.ctx, target, "claude", "idle", json!([]));
     let id = published["sessions"][0]["id"].as_u64().unwrap();

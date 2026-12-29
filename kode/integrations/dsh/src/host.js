@@ -505,7 +505,11 @@ export async function apply(ctx, config = {}) {
     const { installDelegationRouteAudit } = await import('./delegation-route-audit.js')
     scope.effect(() => installDelegationRouteAudit(scope, admin), 'kode.delegation-route-audit')
   })
-  const getRoles = async options => (await ctx.get?.('kodeSessionCreator')?.catalog?.(options)) ?? []
+  const getRoles = async options => {
+    const creator = ctx.get?.('kodeSessionCreator')
+    if (!creator?.catalog) throw new Error('Session creator unavailable')
+    return creator.catalog(options)
+  }
   const readSessionCatalog = async (sessionId, signal) => {
     const id = String(sessionId ?? '')
     if (!id) return undefined

@@ -198,6 +198,13 @@ test('host kode_sessions_list(view=catalog) and kode_sessions_create route bot r
     const deadRole = catalog.delegationRoles.find(r => r.id === 'dead-audit')
     assert.equal(deadRole.bot_status, 'unavailable')
 
+    const getService = ctx.get
+    ctx.get = () => undefined
+    const unavailable = await tools.get('kode_sessions_list').execute({ view: 'catalog' }, { agent })
+    ctx.get = getService
+    assert.match(unavailable.delegationRolesError, /Cannot read delegation roles/)
+    assert.deepEqual(validate('sessions-list-catalog', unavailable), { ok: true, errors: [] })
+
     // 2) kode_sessions_create with bot role_id routes to child mode via bridge session-tools/call.
     const create = tools.get('kode_sessions_create')
     const childResult = await create.execute({

@@ -116,6 +116,14 @@ function roleRoute(role, roleId) {
   return { id: roleId, profileId: required(role.profileId, 'profileId', 160), ...roleSelection({ ...role, model, reasoningEffort }) }
 }
 
+// A custom CLI can hide a built-in from the picker while saved roles still reference its ID.
+function roleProfiles(runtime) {
+  const visible = runtime.appearance?.profilesView()
+  if (!visible) return runtime.profiles.list()
+  const ids = new Set(visible.map(profile => profile.id))
+  return visible.concat(runtime.profiles.list().filter(profile => profile.id.startsWith('builtin-') && !ids.has(profile.id)))
+}
+
 export function installSessionCreator(ctx, backend, nodeId) {
   const document = new BackendDocument(backend, 'session-index')
   const catalogForRoles = async (rawRoles, { defaultEnabled = false, bots = null, ownerBotId = null } = {}) => {
@@ -126,7 +134,7 @@ export function installSessionCreator(ctx, backend, nodeId) {
       : rawRoles
     if (!normalized.some(role => role?.enabled)) return []
     await runtime.profiles.reload?.()
-    const profiles = runtime.appearance?.profilesView() ?? runtime.profiles.list()
+    const profiles = roleProfiles(runtime)
     let resolvedBots = bots
     const needsBotLookup = resolvedBots === null && normalized.some(role =>
       role?.enabled && (role.targetKind === 'bot' || role.target_kind === 'bot') && role.bot_status === undefined)
@@ -239,7 +247,7 @@ export function installSessionCreator(ctx, backend, nodeId) {
         await runtime.profiles.reload?.()
         previousBinding = runtime.profiles.binding?.(record.sessionId)
       }
-      const profiles = (runtime.appearance?.profilesView() ?? runtime.profiles.list()).filter(profile => runtime.hasRuntime(profile.type))
+      const profiles = (record.role ? roleProfiles(runtime) : runtime.appearance?.profilesView() ?? runtime.profiles.list()).filter(profile => runtime.hasRuntime(profile.type))
       const wanted = input.agent?.trim().toLocaleLowerCase()
       const sensitive = wanted && profiles.filter(profile => profile.id === input.agent || profile.name === input.agent)
       const exact = wanted && (sensitive.length ? sensitive : profiles.filter(profile => profile.name.toLocaleLowerCase() === wanted))
