@@ -24,7 +24,7 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 // packages/browser/client-provider.js
 var client_provider_exports = {};
 __export(client_provider_exports, {
-  createBrowserPage: () => createBrowserPage,
+  createBrowserPageFactory: () => createBrowserPageFactory,
   installSidebarBrowserAgent: () => installSidebarBrowserAgent
 });
 module.exports = __toCommonJS(client_provider_exports);
@@ -1172,8 +1172,8 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
 }
 
 // packages/browser/page-source.js
-function createBrowserPage(options) {
-  if (globalThis.kodeDesktop?.browser) return createNativeBrowserPage(options, globalThis.kodeDesktop.browser);
+function createBrowserPage(options, sessionId) {
+  if (globalThis.kodeDesktop?.browser) return createNativeBrowserPage(options, globalThis.kodeDesktop.browser, sessionId);
   const id = crypto.randomUUID(), listeners = /* @__PURE__ */ new Set();
   let snapshot = { target: void 0, address: "empty", loading: false, canGoBack: false, canGoForward: false, error: void 0, sandboxEnabled: void 0 };
   let ready = false, creating, disposed = false, host, root, image, input, stream, observer, size = { width: 800, height: 900, pixelRatio: Math.max(1, Math.min(2, globalThis.devicePixelRatio || 1)) }, revision = 0, inputChain = Promise.resolve(), inputQueue = [], drainingInput = false, navigationChain = Promise.resolve(), frameRequest, moveData, resizeTimer, densityQuery, densityListener, recovering, touch, frameViewport, feedback, feedbackTimer, composing = false;
@@ -1559,7 +1559,8 @@ function createBrowserPage(options) {
   } };
   return { frame, presentation };
 }
-function createNativeBrowserPage(options, native) {
+var createBrowserPageFactory = (register) => (sessionId) => (options) => register(sessionId, options, createBrowserPage(options, sessionId));
+function createNativeBrowserPage(options, native, sessionId) {
   const id = crypto.randomUUID(), listeners = /* @__PURE__ */ new Set();
   let snapshot = { target: void 0, address: "empty", loading: false, canGoBack: false, canGoForward: false, error: void 0, sandboxEnabled: true, navState: void 0 };
   let host, disposed = false, created = false, chain = Promise.resolve(), revision = 0, frameRequest, observer, mutations, intersection, lastRect;
@@ -1641,11 +1642,11 @@ function createNativeBrowserPage(options, native) {
       if (!frame.agentReady) throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u9875\u9762\u5F53\u524D\u4E0D\u53EF\u7528\u3002");
       return request("agent", { kind, ...data });
     },
-    startAgentCdp(sessionId) {
-      return frame.agentReady ? request("cdp-start", { sessionId }) : null;
+    startAgentCdp(sessionId2) {
+      return frame.agentReady ? request("cdp-start", { sessionId: sessionId2 }) : null;
     },
-    stopAgentCdp(sessionId) {
-      return request("cdp-stop", { sessionId });
+    stopAgentCdp(sessionId2) {
+      return request("cdp-stop", { sessionId: sessionId2 });
     },
     subscribe: (listener) => {
       listeners.add(listener);
@@ -1657,7 +1658,7 @@ function createNativeBrowserPage(options, native) {
       }).then(async () => {
         if (disposed) return;
         if (!created) {
-          const value = await request("create", { url: target.url });
+          const value = await request("create", { url: target.url, ...sessionId ? { sessionId } : {} });
           if (disposed) {
             await request("close");
             return;
@@ -3340,7 +3341,7 @@ var module = { exports: {} };
 				}, BrowserBody)), "ui-sidebar-browser.body");
 			};
 			const registerAgentPage = kodeBrowserPage.installSidebarBrowserAgent(ctx, parseBrowserAddress);
-			if (desktop === void 0) installFrames(ctx, sessionId => options => registerAgentPage(sessionId, options, kodeBrowserPage.createBrowserPage(options)));
+			if (desktop === void 0) installFrames(ctx, kodeBrowserPage.createBrowserPageFactory(registerAgentPage));
 			else ctx.inject(["workspaces"], (scope) => {
 				installFrames(scope, (sessionId) => (options) => registerAgentPage(sessionId, options, createElectronPage(options, desktop, (signal) => browserWorkspace(scope.workspaces.list, sessionId, signal))));
 			});
