@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
-import { createBrowserAgentBroker } from '../src/browser-agent-broker.js'
+import { createBrowserAgentBroker, isOwnerBrowserSession } from '../src/browser-agent-broker.js'
 import { registerSessionNotifications, registerNotificationSettings } from '../src/session-notifications.js'
 import { installSessionNotifications } from '../packages/transport/notifications.js'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
@@ -773,7 +773,9 @@ test('background browser wake exposes its scope over SSE', async () => {
 test('background login and CAPTCHA notices are owner-only, named, and stripped of URL secrets', async t => {
   let code = 'AUTH_REQUIRED'
   const broker = createBrowserAgentBroker({
-    fallbackExecutor: { execute() {
+    isTrusted: agent => isOwnerBrowserSession(agent, () => undefined),
+    fallbackExecutor: { execute(_id, _request, { ephemeral }) {
+      assert.equal(ephemeral, true)
       throw Object.assign(new Error('challenge'), {
         code, url: 'https://login.example/signin?ticket=secret#fragment', loginHost: 'login.example',
       })
@@ -781,6 +783,11 @@ test('background login and CAPTCHA notices are owner-only, named, and stripped o
   })
   const h = host(null, broker)
   t.after(async () => { broker.close(); await h.dispose() })
+  h.agent.session.snapshotEvents = () => [
+    { type: 'user/message', data: { id: 'legacy', source: { kind: 'user', rpcId: 'unknown' } } },
+  ]
+  const client = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
+  broker.poll(h.agent.id, client, undefined, { nonBlocking: true })
   const stream = h.open()
   const denied = h.open({ owner: false })
   for (const challenge of ['AUTH_REQUIRED', 'CAPTCHA_REQUIRED']) {
@@ -789,6 +796,7 @@ test('background login and CAPTCHA notices are owner-only, named, and stripped o
       code, visibility: 'background',
     })
   }
+  assert.equal(broker.poll(h.agent.id, client, undefined, { nonBlocking: true }).command, null)
   const events = stream.chunks.filter(frame => frame.startsWith('event: browser_auth_required\n'))
   assert.deepEqual(events.map(frame => JSON.parse(frame.split('\n')[1].slice(6))), ['AUTH_REQUIRED', 'CAPTCHA_REQUIRED'].map(code => ({
     sessionId: h.agent.id, code, url: 'https://login.example/signin', requestedUrl: 'https://app.example/private',
