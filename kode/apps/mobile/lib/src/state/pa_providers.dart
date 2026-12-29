@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api_client.dart';
+import '../protocol/bot_tasks.dart';
 import '../protocol/pa.dart';
 import '../protocol/protocol.dart' show SessionImageRef;
 import 'providers.dart';
@@ -750,3 +751,10 @@ final paIdentityProvider = Provider<PaIdentity>((ref) {
     sopRulesCount: paState?.sopRulesCount ?? 0,
   );
 });
+
+/// A local proposal is also exposed as a bot task with the same ID.
+int paReviewCount(PaStateResponse? state, List<BotTask> tasks) {
+  final ids = state?.snapshot.pendingProposals.toSet() ?? <String>{};
+  return (state?.pendingProposalsCount ?? 0) +
+      tasks.where((t) => t.status == BotTaskStatus.needsUser && !ids.contains(t.id)).length;
+}
