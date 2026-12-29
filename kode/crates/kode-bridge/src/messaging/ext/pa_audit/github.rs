@@ -31,6 +31,7 @@ fn output(program: &str, args: &[&str], cwd: Option<&str>) -> Result<String> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
+            // subsecond-timer: bounded startup/shutdown retry - poll Git or gh exit until the 5s or 15s deadline.
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             _ => {
                 let _ = child.kill();
