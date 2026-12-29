@@ -562,15 +562,60 @@
       return () => { stale = true }
     }, [relayRevision])
     const links = useLinkedSessions()
-    const listed = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
-    const live = useSyncExternalStore(sessions?.subscribe ?? noopLiveSubscribe, sessions?.getSnapshot ?? getEmptyLiveSessions)?.byId ?? emptyLiveSessions.byId
+    const childLinks = useMemo(() => sessionTreeChildLinks(links, sessionId), [links, sessionId])
+    const childIdsKey = childLinks.map(link => link.child).join('\x1f')
+    const sessionsList = sessions?.list
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribeListed = stabilize(
+      listener => (sessionsList?.subscribe ? sessionsList.subscribe(listener) : noopLiveSubscribe(listener)),
+      [sessionsList],
+    )
+    const listedCacheRef = typeof useRef === 'function' ? useRef(null) : { current: null }
+    const getListedSnapshot = stabilize(() => {
+      const snap = sessionsList?.getSnapshot?.()
+      const byId = snap?.byId
+      const size = byId && typeof byId === 'object' ? Object.keys(byId).length : 0
+      let sig = String(size)
+      if (childIdsKey && byId) {
+        const ids = childIdsKey.split('\x1f')
+        const parts = new Array(ids.length)
+        for (let i = 0; i < ids.length; i++) {
+          const cid = ids[i]
+          const row = byId[cid]
+          if (!row) { parts[i] = cid; continue }
+          const sel = row.projectionValues?.modelSelection ?? row.projections?.values?.modelSelection
+          const m = sel?.pending?.model ?? sel?.next?.model ?? sel?.lastUsed?.model ?? row.model ?? ''
+          const a = typeof row.agent === 'string' ? row.agent : (row.agent?.id ?? row.agent?.name ?? '')
+          parts[i] = `${cid}\x1e${row.title ?? row.projections?.values?.title ?? ''}\x1e${row.running === true ? 1 : 0}\x1e${row.pendingInteraction ? 1 : 0}\x1e${row.completionUnread ? 1 : 0}\x1e${row.updatedAt ?? 0}\x1e${m}\x1e${a}`
+        }
+        sig += '\x1d' + parts.join('\x1f')
+      }
+      const cached = listedCacheRef.current
+      if (cached && cached.sig === sig) return cached.value
+      const value = { byId: byId ?? {}, size }
+      listedCacheRef.current = { sig, value }
+      return value
+    }, [sessionsList, childIdsKey])
+    const listed = useSyncExternalStore(subscribeListed, getListedSnapshot)
+    const hasLiveStore = Boolean(typeof sessions?.subscribe === 'function' && typeof sessions?.getSnapshot === 'function')
+    const sessionsRef = typeof useRef === 'function' ? useRef(sessions) : { current: sessions }
+    sessionsRef.current = sessions
+    const subscribeLive = stabilize(
+      listener => (hasLiveStore ? sessionsRef.current.subscribe(listener) : noopLiveSubscribe(listener)),
+      [hasLiveStore],
+    )
+    const getLiveSnapshot = stabilize(
+      () => (hasLiveStore ? sessionsRef.current.getSnapshot() : getEmptyLiveSessions()),
+      [hasLiveStore],
+    )
+    const live = useSyncExternalStore(subscribeLive, getLiveSnapshot)?.byId ?? emptyLiveSessions.byId
     const statuses = useSessionStatuses()
     const directory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
     const roster = typeof useBotsData === 'function' ? useBotsData() : null
     const host = directory?.current ?? 'local'
     const directorySessions = directory?.hosts?.find(item => item.id === host)?.sessions ?? []
     const botSessions = roster?.bots?.flatMap(bot => bot?.sessions ?? []) ?? []
-    const catalogSize = Object.keys(listed?.byId ?? {}).length
+    const catalogSize = listed?.size ?? Object.keys(listed?.byId ?? {}).length
     const prevCatalogSize = useRef(catalogSize)
     useEffect(() => {
       if (catalogSize > 0 && prevCatalogSize.current !== catalogSize) {
@@ -578,7 +623,7 @@
         void refreshSessionTree({ force: true })
       }
     }, [catalogSize])
-    const childSessions = sessionTreeChildLinks(links, sessionId).map(link => {
+    const childSessions = childLinks.map(link => {
       const row = listed?.byId?.[link.child]
       const directoryRow = directorySessions.find(item => item.id === link.child)
       const botRow = botSessions.find(item => String(item?.id) === String(link.child))

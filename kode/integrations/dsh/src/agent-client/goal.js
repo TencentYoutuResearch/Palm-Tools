@@ -29,6 +29,7 @@
     require.async?.('@deepseek-ai/dsh-client-ui-goal').then(ready, () => {})
   }
   const subscribeNativeGoalUi = listener => { nativeGoalUi.listeners.add(listener); return () => nativeGoalUi.listeners.delete(listener) }
+  const getNativeGoalBarSnapshot = () => nativeGoalUi.GoalBar
   // Codex reports budget and usage stops as their own statuses; DSH's strip folds them into blocked.
   const KODE_GOAL_BLOCKED = { blocked: '目标受阻', budgetLimited: '目标预算已用完', usageLimited: '用量已达上限' }
   function nativeGoalSnapshot(goal, sessionId) {
@@ -40,11 +41,12 @@
   function useSessionProjection(sessions, sessionId, key) {
     const face = useMemo(() => { try { return sessions?.binding(sessionId)?.session.projections.faceOf(key) } catch { return undefined } }, [sessions, sessionId, key])
     const subscribe = useCallback(listener => face ? face.subscribe(listener) : () => {}, [face])
-    return useSyncExternalStore(subscribe, () => face?.getSnapshot() ?? null)
+    const getSnapshot = useCallback(() => face?.getSnapshot() ?? null, [face])
+    return useSyncExternalStore(subscribe, getSnapshot)
   }
   function GoalBar({ sessionId, sessions, useProjection, t }) {
     const goal = useProjection('kodeGoal'), host = transport?.current ?? 'local'
-    const NativeGoalBar = useSyncExternalStore(subscribeNativeGoalUi, () => nativeGoalUi.GoalBar)
+    const NativeGoalBar = useSyncExternalStore(subscribeNativeGoalUi, getNativeGoalBarSnapshot)
     // A goal created through DSH's own /goal already has DSH's strip; never show a second one.
     const dshGoal = useSessionProjection(sessions, sessionId, 'goal')
     const run = useCallback(command => async () => {

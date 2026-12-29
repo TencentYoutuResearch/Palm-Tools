@@ -56,7 +56,8 @@
   }
   function useCliCurrentHost() {
     const subscribe = useCallback(listener => transport?.subscribe(listener) ?? (() => {}), [transport])
-    return useSyncExternalStore(subscribe, () => transport?.current ?? 'local')
+    const getSnapshot = useCallback(() => transport?.current ?? 'local', [transport])
+    return useSyncExternalStore(subscribe, getSnapshot)
   }
   function useCliAccessStates(profiles, host) {
     const cliProfiles = profiles.filter(profile => profile.type !== 'dsh' && profile.executable)

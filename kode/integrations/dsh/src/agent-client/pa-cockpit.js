@@ -3572,15 +3572,18 @@
       : { avatars: [], loaded: true, error: '' }
     const style = typeof useBotsSidebarStyle === 'function' ? useBotsSidebarStyle() : 'sections'
     const statusSource = typeof avatarContext !== 'undefined' ? avatarContext?.get?.('uiSession')?.sessionStatus : undefined
+    const hasStatusSource = Boolean(statusSource)
+    const statusSourceRef = typeof useRef === 'function' ? useRef(statusSource) : { current: statusSource }
+    statusSourceRef.current = statusSource
     const catalogSource = typeof avatarContext !== 'undefined' ? avatarContext?.sessions?.list : undefined
     const subscribeLive = useCallback(listener => {
-      const a = statusSource?.subscribe?.(listener)
+      const a = hasStatusSource ? statusSourceRef.current?.subscribe?.(listener) : undefined
       const b = catalogSource?.subscribe?.(listener)
       const d = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.subscribe?.(listener) : undefined
       return () => { a?.(); b?.(); d?.() }
-    }, [statusSource, catalogSource])
+    }, [hasStatusSource, catalogSource])
     const getLiveSnapshot = useCallback(() => {
-      const statuses = statusSource?.getSnapshot?.()
+      const statuses = statusSourceRef.current?.getSnapshot?.()
       const catalogById = catalogSource?.getSnapshot?.()?.byId
       const dirSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
       const dirSessions = typeof getDirectoryHostSessions === 'function'
@@ -3610,10 +3613,10 @@
         const done = (st?.completionUnread ?? cat?.completionUnread ?? cat?.completed ?? dir?.completed) ? '1' : '0'
         return `${id}:${pendingKind}:${running}:${done}`
       }).join('\x1f')
-    }, [statusSource, catalogSource, state, snap.lastReceipt, snap.incognitoSessionId, snap.incognitoRuntimeSessionId])
+    }, [hasStatusSource, catalogSource, state, snap.lastReceipt, snap.incognitoSessionId, snap.incognitoRuntimeSessionId])
     useSyncExternalStore(subscribeLive, getLiveSnapshot)
 
-    const statuses = statusSource?.getSnapshot?.()
+    const statuses = statusSourceRef.current?.getSnapshot?.()
     const catalogById = catalogSource?.getSnapshot?.()?.byId
     const dirSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
     const dirSessions = typeof getDirectoryHostSessions === 'function'

@@ -39,7 +39,9 @@ function placeWorkbenchJobs(ctx) {
   }
   function JobsAnchor({ sessionId }) {
     const ref = react.useCallback(node => {
-      if (node) targets.set(sessionId, node)
+      const next = node ?? undefined
+      if (targets.get(sessionId) === next) return
+      if (next) targets.set(sessionId, next)
       else targets.delete(sessionId)
       for (const listener of listeners) listener()
     }, [sessionId])
@@ -60,7 +62,8 @@ function placeWorkbenchJobs(ctx) {
       if (!entry) return
       const native = original = entry.component
       wrapper = props => {
-        const target = react.useSyncExternalStore(subscribe, () => targets.get(props.sessionId))
+        const getTarget = react.useCallback(() => targets.get(props.sessionId), [props.sessionId])
+        const target = react.useSyncExternalStore(subscribe, getTarget)
         const control = react.createElement(native, props)
         return target ? react_dom.createPortal(control, target) : control
       }
