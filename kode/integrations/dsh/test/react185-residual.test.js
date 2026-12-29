@@ -183,8 +183,8 @@ function createStrictStoreHarness() {
       })
     }
   }
-  const runRender = fn => {
-    mountedRenderFn = fn
+  const runRender = (fn, { commit = true } = {}) => {
+    if (commit) mountedRenderFn = fn
     nestedDepth++
     if (nestedDepth > 50) {
       nestedDepth = 0
@@ -195,10 +195,14 @@ function createStrictStoreHarness() {
     let result
     try {
       result = fn()
-      lastResult = result
+      if (commit) lastResult = result
     } finally {
       rendering = false
       nestedDepth--
+    }
+    if (!commit) {
+      pendingEffects.length = 0
+      return result
     }
     while (pendingEffects.length) pendingEffects.shift()()
     return result
@@ -1058,7 +1062,7 @@ test('SteeringControls caches filtered useInput snapshot and keeps useInput/useB
   hooks.unmount()
 })
 
-test('PanelList never calls setState during render and still clamps when rows shrink', () => {
+test('PanelList never calls setState or mutates committed state during render, ignores uncommitted shrink renders, and clamps when committed rows shrink', () => {
   const slice = between(sessionPanelSource, '  function PanelList(', '  function DisclosurePanelRows(')
   const hooks = createStrictStoreHarness()
   const PanelList = evalSlice(slice, 'PanelList', {
@@ -1074,8 +1078,21 @@ test('PanelList never calls setState during render and still clamps when rows sh
   out1.children[out1.children.length - 1].onToggle()
   const out2 = hooks.runRender(() => PanelList({ rows: rows10, renderFactorySlot: renderFold, renderRow: r => r.id, visibleLimit: 3 }))
   assert.equal(out2.children.filter(c => typeof c === 'string').length, 8)
+
+  // Uncommitted / abandoned shrink render derives 2 visible rows without mutating committed extraCount (5).
+  const abandoned = hooks.runRender(
+    () => PanelList({ rows: rows10.slice(0, 2), renderFactorySlot: renderFold, renderRow: r => r.id, visibleLimit: 3 }),
+    { commit: false },
+  )
+  assert.equal(abandoned.children.filter(c => typeof c === 'string').length, 2)
+  const afterAbandoned = hooks.runRender(() => PanelList({ rows: rows10, renderFactorySlot: renderFold, renderRow: r => r.id, visibleLimit: 3 }))
+  assert.equal(afterAbandoned.children.filter(c => typeof c === 'string').length, 8, 'uncommitted shrink render must not pollute committed extraCount')
+
+  // Committed shrink render flushes effect clamp so later growth starts from clamped extraCount (0).
   const out3 = hooks.runRender(() => PanelList({ rows: rows10.slice(0, 2), renderFactorySlot: renderFold, renderRow: r => r.id, visibleLimit: 3 }))
   assert.equal(out3.children.filter(c => typeof c === 'string').length, 2)
+  const out4 = hooks.runRender(() => PanelList({ rows: rows10, renderFactorySlot: renderFold, renderRow: r => r.id, visibleLimit: 3 }))
+  assert.equal(out4.children.filter(c => typeof c === 'string').length, 3, 'committed shrink to <= visibleLimit clamps committed extraCount to 0')
   assert.equal(hooks.stats().renderPhaseSetStateCalls, 0, 'PanelList must never call setState during render')
   hooks.unmount()
 })
