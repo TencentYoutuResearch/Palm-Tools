@@ -328,8 +328,8 @@ function reusablePermissionsRule(ci, release) {
     .map(scope => `${RELEASE}: ${callerId} allows ${allowed.join(', ')} but the ci.yml job ${jobId} needs ${scope}; GitHub refuses to start the reusable workflow`));
 }
 
-/** The changes job narrows the matrices of ci.yml, and release.yml names the jobs that ran on the scarce runner. */
-function changedPathsRule(ci, release) {
+/** The changes job narrows the matrices of ci.yml. */
+function changedPathsRule(ci) {
   const problems = [];
   const outputs = changesOutputs(ci);
   // Jobs whose matrix is one changes output: output → { jobId, key }.
@@ -356,12 +356,6 @@ function changedPathsRule(ci, release) {
       }
     }
   }
-  const reusable = JSON.parse(/--argjson macos '(\[[^\]]*\])'/.exec(script(release.jobs['verify-plan']))?.[1] ?? '[]');
-  const onScarce = Object.entries(ci.jobs).flatMap(([jobId, job]) => legs(job, needsFor(outputs))
-    .filter(leg => runners(job, leg, jobId).includes(SCARCE)).map(leg => value(job.name, { matrix: leg })));
-  for (const name of reusable) {
-    if (!onScarce.includes(name)) problems.push(`${RELEASE}: verify-plan reuses a main run by the job "${name}", which ci.yml no longer runs on ${SCARCE}`);
-  }
   return problems;
 }
 
@@ -375,17 +369,17 @@ function everyTestBinaryRule(ci) {
 /** A release publishes only after a run in which every job succeeded, whatever the other results are. */
 function publishingGatesRule(release) {
   const problems = [];
-  const reused = { 'verify-plan': { result: 'success', outputs: { skip: 'true' } } };
+  const manualSkip = { 'verify-plan': { result: 'success', outputs: { skip: 'true' } } };
   const compile = ['headless-cli', 'localization-coverage', 'remote-memory-bridge'];
   const publish = ['publish-release', 'publish-cli-backfill'];
   const cases = [
     ['verify', { 'verify-plan': 'failure' }, TAG, {}, true],
     ['verify', { 'verify-plan': 'abandoned' }, TAG, {}, true],
-    ['verify', reused, TAG, {}, false],
+    ['verify', manualSkip, BACKFILL, {}, false],
     ...compile.flatMap(jobId => [
       [jobId, { verify: 'success' }, TAG, {}, true],
       [jobId, { verify: 'abandoned' }, TAG, {}, false],
-      [jobId, { verify: 'skipped', ...reused }, TAG, {}, true],
+      [jobId, { verify: 'skipped', ...manualSkip }, BACKFILL, {}, true],
     ]),
     ['publish-release', success(release.jobs['publish-release'].needs), TAG, {}, true],
     // A failed verify-plan skips verify, so the plan is only ever bad beside a skipped verify.
@@ -482,8 +476,8 @@ function releaseBuildChainRule(release) {
   const everyBuild = result => Object.fromEntries(build.map(id => [id, result]));
   const stopped = { 'publish-release': 'skipped', 'publish-cli-backfill': 'skipped' };
   const cases = [
-    { label: 'a reused green main run skips verify', github: TAG, inputs: {}, forced: plan(true),
-      expected: { ...everyBuild('success'), verify: 'skipped', 'publish-release': 'success', 'publish-cli-backfill': 'skipped' } },
+    { label: 'a manual override skips verify', github: BACKFILL, inputs: { skip_verify: true }, forced: plan(true),
+      expected: { ...everyBuild('success'), verify: 'skipped', ...stopped } },
     { label: 'full verification succeeds', github: TAG, inputs: {}, forced: plan(false),
       expected: { ...everyBuild('success'), verify: 'success', 'publish-release': 'success', 'publish-cli-backfill': 'skipped' } },
     { label: 'verify fails', github: TAG, inputs: {}, forced: { ...plan(false), verify: 'failure' },
@@ -527,15 +521,15 @@ function rustWorkspaceRule(checks) {
   const selector = job?.steps.find(step => step.id === 'changes')?.run ?? '';
   const paths = selector.split('\n').map(line => line.trim().split(/\s+/))
     .find(([command, name]) => command === 'select_check' && name === 'rust') ?? [];
-  const required = '.github/workflows/pr-checks.yml kode/Cargo.toml kode/Cargo.lock kode/rust-toolchain.toml kode/crates/ kode/apps/gui/src-tauri/ kode/vendor/'.split(' ');
+  const required = '.github/workflows/pr-session-contracts.yml kode/Cargo.toml kode/Cargo.lock kode/rust-toolchain.toml kode/crates/ kode/apps/gui/src-tauri/ kode/vendor/'.split(' ');
   const compile = job?.steps.some(step => step.if === "steps.changes.outputs.rust == 'true'"
     && step['working-directory'] === 'kode' && !step['continue-on-error']
     && step.run === 'cargo check --locked --workspace --exclude kode-gui --all-features --all-targets');
   return compile && required.every(path => paths.includes(path)) ? []
-    : ['.github/workflows/pr-checks.yml: Rust workspace gate must cover all features and targets on Rust changes'];
+    : ['.github/workflows/pr-session-contracts.yml: Rust workspace gate must cover all features and targets on Rust changes'];
 }
 
-export function checkWorkflows({ ci, release, checks }) {
+export function checkWorkflows({ ci, release, checks, contracts }) {
   const outputs = changesOutputs(ci);
   const mainNeeds = list(ci.jobs['main-failure-notice'].needs);
   const releaseNeeds = list(release.jobs['release-failure-notice'].needs);
@@ -557,8 +551,8 @@ export function checkWorkflows({ ci, release, checks }) {
     ...scarceRunnerRule(CI, ci, needsFor(outputs)),
     ...scarceRunnerRule(RELEASE, release, {}),
     ...reusablePermissionsRule(ci, release),
-    ...changedPathsRule(ci, release),
-    ...rustWorkspaceRule(checks),
+    ...changedPathsRule(ci),
+    ...rustWorkspaceRule(contracts),
     ...everyTestBinaryRule(ci),
     ...publishingGatesRule(release),
     ...releaseBuildChainRule(release),
@@ -571,7 +565,7 @@ export function checkWorkflows({ ci, release, checks }) {
 /** The workflows of `directory` (the repository root by default). */
 export function guard(directory = root) {
   const read = name => parseYaml(readFileSync(`${directory}/.github/workflows/${name}`, 'utf8'));
-  return checkWorkflows({ ci: read('ci.yml'), release: read('release.yml'), checks: read('pr-checks.yml') });
+  return checkWorkflows({ ci: read('ci.yml'), release: read('release.yml'), checks: read('pr-checks.yml'), contracts: read('pr-session-contracts.yml') });
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
