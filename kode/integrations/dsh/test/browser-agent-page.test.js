@@ -864,15 +864,22 @@ test('browser_auth_required opens login tab for matching session, deduplicates r
   })
   const flush = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)) }
 
-  // 1. Ephemeral (untrusted external) auth event must NEVER open shared sidebar
-  localStream.emit('browser_auth_required', {
-    sessionId: 'session-cur',
-    code: 'AUTH_REQUIRED',
-    url: 'https://sso.example.com/login',
-    requestedUrl: 'https://internal.example.com/secret',
-    loginHost: 'sso.example.com',
-    ephemeral: true,
-  })
+  // 1. Ephemeral or non-boolean-false (fail-closed) auth events must NEVER open shared sidebar
+  for (const invalidEvent of [
+    { ephemeral: true },
+    {},
+    { ephemeral: null },
+    { ephemeral: 'false' },
+  ]) {
+    localStream.emit('browser_auth_required', {
+      sessionId: 'session-cur',
+      code: 'AUTH_REQUIRED',
+      url: 'https://sso.example.com/login',
+      requestedUrl: 'https://internal.example.com/secret',
+      loginHost: 'sso.example.com',
+      ...invalidEvent,
+    })
+  }
   await flush()
   assert.equal(opened.length, 0)
   assert.equal(bySession.get('session-cur').expanded, false)
@@ -962,4 +969,145 @@ test('browser_auth_required opens login tab for matching session, deduplicates r
   await flush()
   assert.equal(opened.length, 2)
   assert.equal(loaded.length, 0)
+})
+
+test('unfocused window does not claim collapsed foreground lease and yields on 409 without short-loop contention until focus or tab mount', { timeout: 5000 }, async t => {
+  const current = observable({ key: 'session-shared' })
+  const statusStore = observable(new Map([['session-shared', { running: false }]]))
+  const hostState = observable({ current: 'local', switching: false })
+  let focused = false
+  const doc = new EventTarget()
+  doc.visibilityState = 'visible'
+  doc.hasFocus = () => focused
+  const win = new EventTarget()
+  Object.defineProperties(globalThis, {
+    document: { value: doc, configurable: true },
+    window: { value: win, configurable: true },
+    location: { value: new URL('https://dsh.example/'), configurable: true },
+  })
+  let conflict = true
+  const calls = []
+  const transport = {
+    get current() { return hostState.getSnapshot().current },
+    getSnapshot: hostState.getSnapshot,
+    subscribe: hostState.subscribe,
+    async fetch(_path, init) {
+      const body = JSON.parse(init.body)
+      calls.push(body)
+      if (body.action === 'poll' && conflict) {
+        return new Response(JSON.stringify({ error: '另一个窗口正在操作此会话的侧栏浏览器。' }), { status: 409 })
+      }
+      if (body.action === 'poll' && body.nonBlocking) {
+        return Response.json({ command: null, nonBlocking: true })
+      }
+      return new Response(null, { status: 204 })
+    },
+  }
+  const stateListeners = new Set()
+  const notifications = {
+    supports: (host, feature) => host === 'local' && feature === 'browser_agent_command',
+    onBrowserAgentCommand: () => () => {},
+    onStreamState: fn => { stateListeners.add(fn); return () => stateListeners.delete(fn) },
+  }
+  let cleanup
+  const scope = {
+    uiSession: { adapter: { current }, sessionStatus: statusStore },
+    kodeTransport: transport,
+    kodeNotifications: notifications,
+    effect(install) { cleanup = install() },
+  }
+  const bind = installSidebarBrowserAgent(
+    { inject(_names, install) { install(scope) }, sidebarRight: { tabsIn: () => [{ id: 'b1', kind: 'browser' }] } },
+    () => ({ ok: true }),
+  )
+  t.after(() => {
+    cleanup?.()
+    delete globalThis.document
+    delete globalThis.window
+    delete globalThis.location
+  })
+  const flush = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)) }
+
+  // 1. Unfocused window with collapsed/unmounted browser tab does NOT proactively claim foreground lease
+  await flush()
+  assert.equal(calls.length, 0, 'unfocused window must not start collapsed foreground poll')
+
+  // 2. Focusing this window tries once; broker 409 immediately parks/yields without retrying
+  focused = true
+  win.dispatchEvent(new Event('focus'))
+  await flush()
+  assert.equal(calls.filter(c => c.action === 'poll').length, 1)
+  assert.equal(calls.filter(c => c.action === 'release').length, 0, 'rejected 409 lease must not send release')
+
+  // Status updates or SSE state notifications must NOT restart a 409 loop
+  statusStore.set(new Map([['session-shared', { running: true }]]))
+  for (const fn of stateListeners) fn('local', 'connected')
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(calls.filter(c => c.action === 'poll').length, 1, 'foreground 409 must stay parked instead of looping')
+
+  // 3. Once the other window leaves and user re-focuses this window, it cleanly takes over
+  conflict = false
+  win.dispatchEvent(new Event('focus'))
+  await flush()
+  assert.equal(calls.filter(c => c.action === 'poll').length, 2)
+
+  // 4. Mounting a browser tab in this window also clears a 409 yield and re-attempts takeover
+  conflict = true
+  current.set({ key: 'session-shared-2' })
+  await flush()
+  assert.equal(calls.filter(c => c.action === 'poll' && c.sessionId === 'session-shared-2').length, 1)
+  conflict = false
+  const tab = new AbortController()
+  bind('session-shared-2', { tabId: 'tab-mounted', signal: tab.signal }, { frame: {} })
+  await flush()
+  assert.equal(calls.filter(c => c.action === 'poll' && c.sessionId === 'session-shared-2').length, 2)
+  tab.abort()
+})
+
+test('legacy web host without SSE wake channel or desktop browser does not start blocking poll for collapsed tabsIn/openTabs', { timeout: 3000 }, async t => {
+  const current = observable({ key: 'session-legacy' })
+  const statusStore = observable(new Map([['session-legacy', { running: false }]]))
+  const hostState = observable({ current: 'local', switching: false })
+  const doc = new EventTarget()
+  doc.visibilityState = 'visible'
+  doc.hasFocus = () => true
+  Object.defineProperties(globalThis, {
+    document: { value: doc, configurable: true },
+    location: { value: new URL('https://dsh.example/'), configurable: true },
+  })
+  const calls = []
+  let cleanup
+  const transport = {
+    get current() { return hostState.getSnapshot().current },
+    getSnapshot: hostState.getSnapshot,
+    subscribe: hostState.subscribe,
+    fetch(_path, init) {
+      const body = JSON.parse(init.body)
+      calls.push(body.action)
+      if (body.action === 'poll') {
+        return new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+        })
+      }
+      return Promise.resolve(new Response(null, { status: 204 }))
+    },
+  }
+  const sidebarRight = {
+    tabsIn: () => [{ id: 'collapsed-tab', kind: 'browser' }],
+    openTabs: { getSnapshot: () => [{ sessionId: 'session-legacy', tabId: 'collapsed-tab', kind: 'browser' }] },
+  }
+  const scope = {
+    uiSession: { adapter: { current }, sessionStatus: statusStore },
+    kodeTransport: transport,
+    effect(install) { cleanup = install() },
+  }
+  const bind = installSidebarBrowserAgent({ inject(_names, install) { install(scope) }, sidebarRight }, () => ({ ok: true }))
+  t.after(() => { cleanup?.(); delete globalThis.document; delete globalThis.location })
+
+  assert.deepEqual(calls, [], 'legacy host must not park a blocking poll for unmounted collapsed tabs')
+  const tab = new AbortController()
+  bind('session-legacy', { tabId: 'collapsed-tab', signal: tab.signal }, { frame: {} })
+  assert.deepEqual(calls, ['poll'], 'mounted browser page on legacy host still polls')
+  tab.abort()
+  assert.deepEqual(calls, ['poll', 'release'])
 })

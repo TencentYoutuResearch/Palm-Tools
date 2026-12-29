@@ -321,8 +321,13 @@ function ensureExpanded(sidebar) {
   }
   return false;
 }
-function hasSidebarBrowserTab(sidebar, pages, sessionId) {
-  if (pages.get(sessionId)?.size) return true;
+function isWindowFocused() {
+  return typeof document?.hasFocus === "function" ? Boolean(document.hasFocus()) : true;
+}
+function hasMountedBrowserTab(pages, sessionId) {
+  return Boolean(pages.get(sessionId)?.size);
+}
+function hasUnmountedSidebarBrowserTab(sidebar, sessionId) {
   const tabsInSession = typeof sidebar?.tabsIn === "function" ? sidebar.tabsIn(sessionId) : void 0;
   if (Array.isArray(tabsInSession) && tabsInSession.some((tab) => tab?.kind === "browser")) return true;
   const openTabs = sidebar?.openTabs?.getSnapshot?.();
@@ -823,6 +828,10 @@ async function listenLoop(selection, onCommand) {
           switching = false;
           continue;
         }
+        if (error?.status === 409 && !isBackground) {
+          selection.onConflict?.();
+          return;
+        }
         const delayMs = [403, 404].includes(error?.status) ? 3e4 : error?.status === 409 && isBackground ? 5e3 : 1800;
         await wait(delayMs, signal);
       }
@@ -840,7 +849,7 @@ function listenBackground(worker) {
 }
 function installSidebarBrowserAgent(ctx, parseAddress) {
   const pages = /* @__PURE__ */ new Map();
-  let activeTransport, resync;
+  let activeTransport, resync, clearConflict;
   ctx.inject(["uiSession", "uiSession.sessionStatus", "kodeTransport"], (scope) => scope.effect(() => {
     const { kodeTransport: transport } = scope;
     const current = scope.uiSession?.adapter?.current;
@@ -935,7 +944,7 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
     };
     const handleAuthRequired = (host, event) => {
       if (disposed || !event || typeof event !== "object") return;
-      if (event.ephemeral === true) return;
+      if (event.ephemeral !== false) return;
       if (!AUTH_CHALLENGE_CODES.has(event.code)) return;
       if (typeof event.sessionId !== "string" || !SESSION_ID_RE.test(event.sessionId)) return;
       const target = resolveAuthRevealTarget(event, parseAddress);
@@ -979,6 +988,13 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
         handleAuthRequired(host, event);
       });
     };
+    let conflictedLease;
+    const clearConflictFor = (sessionId) => {
+      if (!conflictedLease) return;
+      if (sessionId === void 0 || conflictedLease.sessionId === sessionId) {
+        conflictedLease = void 0;
+      }
+    };
     const clear = () => {
       const active = selection;
       selection = void 0;
@@ -996,25 +1012,49 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
       });
     };
     const needsPoll = (sessionId, host) => {
+      if (hasMountedBrowserTab(pages, sessionId)) return true;
       if (!statusStore?.getSnapshot) return true;
-      if (hasSidebarBrowserTab(ctx.sidebarRight, pages, sessionId)) return true;
-      if (wakeChannel({ notifications })?.supports(host, "browser_agent_command")) return true;
-      if (typeof globalThis.kodeDesktop?.browser?.request === "function") return true;
       const state = statusStore.getSnapshot()?.get?.(sessionId);
-      return Boolean(state?.running);
+      if (state?.running) return true;
+      const wakeable = Boolean(wakeChannel({ notifications })?.supports(host, "browser_agent_command"));
+      const hasNative = typeof globalThis.kodeDesktop?.browser?.request === "function";
+      if (!wakeable && !hasNative) return false;
+      if (selection?.sessionId === sessionId && selection.host === host) return true;
+      if (!isWindowFocused()) return false;
+      return hasUnmountedSidebarBrowserTab(ctx.sidebarRight, sessionId) || wakeable || hasNative;
     };
     const syncForeground = () => {
       bindNotifications();
       const host = transport.current;
       const browserVisible = document.visibilityState === "visible" && !transport.getSnapshot().switching;
       const candidate = browserVisible ? current.getSnapshot().key : void 0;
-      const sessionId = candidate && needsPoll(candidate, host) ? candidate : void 0;
+      if (conflictedLease && (conflictedLease.sessionId !== candidate || conflictedLease.host !== host)) {
+        conflictedLease = void 0;
+      }
+      const blockedByConflict = Boolean(candidate && conflictedLease?.sessionId === candidate && conflictedLease.host === host);
+      const sessionId = candidate && !blockedByConflict && needsPoll(candidate, host) ? candidate : void 0;
       if (!sessionId || selection?.sessionId !== sessionId || selection.host !== host) {
         clear();
         if (sessionId) {
           const controller = new AbortController();
-          selection = { controller, signal: controller.signal, clientId: crypto.randomUUID(), sessionId, host, transport, parseAddress, notifications };
-          void listen(ctx.sidebarRight, pages, selection);
+          const nextSelection = {
+            controller,
+            signal: controller.signal,
+            clientId: crypto.randomUUID(),
+            sessionId,
+            host,
+            transport,
+            parseAddress,
+            notifications,
+            onConflict() {
+              if (selection !== nextSelection) return;
+              selection = void 0;
+              conflictedLease = { host, sessionId };
+              controller.abort();
+            }
+          };
+          selection = nextSelection;
+          void listen(ctx.sidebarRight, pages, nextSelection);
         }
       }
       flushPendingAuthReveal();
@@ -1044,7 +1084,13 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
       syncForeground();
       syncBackground();
     };
+    const onWindowFocus = () => {
+      clearConflictFor();
+      syncForeground();
+    };
+    const win = typeof globalThis.window?.addEventListener === "function" ? globalThis.window : void 0;
     resync = syncForeground;
+    clearConflict = clearConflictFor;
     const stopSession = current.subscribe(syncForeground);
     const stopStatus = statusStore?.subscribe?.(syncForeground);
     const stopHost = transport.subscribe(syncAll);
@@ -1054,13 +1100,16 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
       syncForeground();
     }) : void 0;
     document.addEventListener("visibilitychange", syncForeground);
+    win?.addEventListener("focus", onWindowFocus);
     syncAll();
     return () => {
       disposed = true;
       effectController.abort();
       if (resync === syncForeground) resync = void 0;
+      if (clearConflict === clearConflictFor) clearConflict = void 0;
       notificationsFork?.dispose?.();
       unbindNotifications();
+      conflictedLease = void 0;
       pendingAuthReveals.clear();
       recentAuthReveals.clear();
       revealingAuth.clear();
@@ -1068,6 +1117,7 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
       stopStatus?.();
       stopHost();
       document.removeEventListener("visibilitychange", syncForeground);
+      win?.removeEventListener("focus", onWindowFocus);
       clear();
       clearBackground();
       if (activeTransport === transport) activeTransport = void 0;
@@ -1079,6 +1129,7 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
     if (!tabs) pages.set(sessionId, tabs = /* @__PURE__ */ new Map());
     const entry = { page, host: activeTransport?.current ?? "local" };
     tabs.set(tabId, entry);
+    clearConflict?.(sessionId);
     resync?.();
     signal.addEventListener("abort", () => {
       if (tabs.get(tabId) !== entry) return;
