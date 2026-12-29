@@ -2934,13 +2934,13 @@ function clipNotificationText(text, limit) {
   for (const { index } of graphemes.segment(text)) if (count++ === limit) return text.slice(0, index);
   return text;
 }
-var sessionNoticeSubtitle = { completed: "\u672C\u8F6E\u5DF2\u5B8C\u6210", question: "\u7B49\u5F85\u4F60\u56DE\u7B54", approval: "\u7B49\u5F85\u4F60\u6279\u51C6" };
+var sessionNoticeSubtitle = { completed: "\u672C\u8F6E\u5DF2\u5B8C\u6210", question: "\u7B49\u5F85\u4F60\u56DE\u7B54", approval: "\u7B49\u5F85\u4F60\u6279\u51C6", "plan-review": "\u8BA1\u5212\u5F85\u5BA1" };
 var nativeScope = (host, value) => `host:${JSON.stringify([host, value])}`;
 var nativeThread = (host, group) => host === "local" ? {} : { threadIdentifier: nativeScope(host, group) };
 function installSessionNotifications(ctx, transport, env = globalThis) {
   const storageKey = "kode.session-notifications.v1", listeners = /* @__PURE__ */ new Set(), runtimeListeners = /* @__PURE__ */ new Set(), streams = /* @__PURE__ */ new Map(), shown = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new Set();
-  const botListeners = /* @__PURE__ */ new Set(), stateListeners = /* @__PURE__ */ new Set();
-  const namedListeners = new Map(["directory_changed", "watches_changed", "browser_agent_command"].map((name) => [name, /* @__PURE__ */ new Set()]));
+  const botListeners = /* @__PURE__ */ new Set(), stateListeners = /* @__PURE__ */ new Set(), pendingListeners = /* @__PURE__ */ new Set();
+  const namedListeners = new Map(["directory_changed", "watches_changed", "browser_agent_command", "browser_auth_required"].map((name) => [name, /* @__PURE__ */ new Set()]));
   let preferences = { completed: true, waiting: true, silentSubsessions: true };
   try {
     const saved = JSON.parse(env.localStorage?.getItem(storageKey) ?? "{}");
@@ -3015,8 +3015,14 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
     if (botNotice) {
       if (typeof event.bot !== "string" || typeof botKey !== "string" || !botKey || typeof event.title !== "string" || typeof event.body !== "string") return;
       if (host === "local" && env.window?.kodeHost && (event.notification_id || event.desktop_only === true)) return;
-    } else if (!event || typeof event.sessionId !== "string" || typeof event.key !== "string" || !["completed", "question", "approval", "resolved"].includes(event.kind)) return;
+    } else if (!event || typeof event.sessionId !== "string" || typeof event.key !== "string" || !["completed", "question", "approval", "plan-review", "resolved"].includes(event.kind)) return;
     const key = `${host}:${botNotice ? botKey : event.key}`;
+    if (!botNotice && ["question", "approval", "plan-review", "resolved"].includes(event.kind)) {
+      for (const fn of pendingListeners) try {
+        fn(host, event);
+      } catch {
+      }
+    }
     if (event.kind === "resolved") {
       close(key);
       return;
@@ -3208,12 +3214,19 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
       botListeners.add(fn);
       return () => botListeners.delete(fn);
     },
+    /** `fn(host, event)` for pending interaction add/update/resolve events. */
+    onPendingChanged: (fn) => {
+      pendingListeners.add(fn);
+      return () => pendingListeners.delete(fn);
+    },
     /** `fn(host, { revision })`; revision 0 marks a fresh connection to that Host. */
     onDirectoryChanged: named(namedListeners.get("directory_changed")),
     /** `fn(host, { revision })` when the partner watch/run/task board changes. */
     onWatchesChanged: named(namedListeners.get("watches_changed")),
     /** `fn(host, { sessionId, clientId })`: a sidebar browser command is waiting. */
     onBrowserAgentCommand: named(namedListeners.get("browser_agent_command")),
+    /** `fn(host, { sessionId, code, url, requestedUrl, loginHost, ephemeral })`: a background browser needs sign-in or captcha verification. */
+    onBrowserAuthRequired: named(namedListeners.get("browser_auth_required")),
     /** `fn(host, state)` whenever a Host stream opens, drops, closes or announces its features. */
     onStreamState: (fn) => {
       stateListeners.add(fn);
@@ -3265,6 +3278,7 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
     runtimeListeners.clear();
     botListeners.clear();
     stateListeners.clear();
+    pendingListeners.clear();
     for (const set2 of namedListeners.values()) set2.clear();
   }, "kode.notifications");
   return service;
