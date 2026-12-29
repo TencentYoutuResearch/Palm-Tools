@@ -99,9 +99,15 @@ export function isOwnerBrowserSession(agent, findSession) {
     if (channel || source || session.header.isSeeded || seen.has(id ?? session)) return false
     seen.add(id ?? session)
     const events = session.snapshotEvents()
-    if (events.some(event => event.type === 'plugin:kode/browser-external-input' ||
-        (event.type === 'plugin:kode/bot-runtime' && (event.data?.child !== true || !parentSession ||
-          String(event.data.parent ?? '') !== String(parentSession))))) return false
+    let parent = parentSession
+    for (const event of events) {
+      if (event.type === 'plugin:kode/browser-external-input') return false
+      if (event.type !== 'plugin:kode/bot-runtime') continue
+      const recordedParent = event.data?.parent
+      if (event.data?.child !== true || typeof recordedParent !== 'string' || !recordedParent.trim() ||
+          (parent && parent !== recordedParent)) return false
+      parent = recordedParent
+    }
     const approved = new Set(events.filter(event => event.type === OWNER_BROWSER_INPUT).map(event => event.data.inputId))
     const internal = new Set(events.filter(event => event.type === 'plugin:kode/browser-internal-input').map(event => event.data.inputId))
     const inputs = events.filter(event => event.type === 'user/message').map(event => event.data)
@@ -116,9 +122,9 @@ export function isOwnerBrowserSession(agent, findSession) {
           !(approved.has(id) || approved.has(source.rpcId) || source.principal?.kind === 'owner')) return false
       hasOwnerInput = true
     }
-    if (!parentSession) return origin === undefined && hasOwnerInput
-    if (origin !== 'subagent' && origin !== 'side') return false
-    session = findSession(String(parentSession))
+    if (!parent) return origin === undefined && hasOwnerInput
+    if (parentSession ? origin !== 'subagent' && origin !== 'side' : origin !== undefined) return false
+    session = findSession(String(parent))
   }
   return false
 }

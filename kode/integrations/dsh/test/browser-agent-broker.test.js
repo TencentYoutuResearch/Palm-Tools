@@ -204,3 +204,26 @@ test('aborting an already delivered command releases the background lease and re
   assert.equal(broker.result(DESKTOP_BROWSER_LEASE, client, next.command.id, { ok: true }), true)
   assert.deepEqual(await second, { ok: true })
 })
+
+test('Kode child records establish a parent only when lineage and inputs validate', () => {
+  const owner = { header: {}, snapshotEvents: () => [
+    { type: OWNER_BROWSER_INPUT, data: { inputId: 'first' } },
+    { type: 'user/message', data: { id: 'first', source: { kind: 'user' } } },
+  ] }
+  const external = { header: {}, snapshotEvents: () => [
+    { type: 'user/message', data: { id: 'first', source: { kind: 'agent-message' } } },
+  ] }
+  const link = (parent, child = true) => ({ type: 'plugin:kode/bot-runtime', data: { parent, child } })
+  const check = (events, header = {}) => isOwnerBrowserSession(
+    { session: { header, snapshotEvents: () => events } },
+    id => ({ owner, external })[id],
+  )
+  assert.equal(check([link('owner')]), true)
+  assert.equal(check([link('external')]), false)
+  assert.equal(check([link('missing')]), false)
+  assert.equal(check([link('owner', false)]), false)
+  assert.equal(check([link(' ')]), false)
+  assert.equal(check([link('owner'), link('external')]), false)
+  assert.equal(check([link('owner')], { parentSession: 'external', origin: 'subagent' }), false)
+  assert.equal(check([link('owner'), { type: 'user/message', data: { id: 'unknown', source: { kind: 'user' } } }]), false)
+})

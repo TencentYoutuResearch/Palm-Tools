@@ -2086,7 +2086,7 @@ test('completion release waits for the same running agent to become idle', async
   assert.deepEqual(released, ['child'])
 })
 
-test('only authenticated desktop prompts record Owner provenance', async () => {
+test('only authenticated desktop prompts record Owner provenance', async t => {
   const session = createTestSession('browser-owner', [])
   const append = input => agent.session.append('user/message', input, { surfaceOp: 'append' })
   const agent = { session, followup: append, ctx: {} }
@@ -2102,11 +2102,10 @@ test('only authenticated desktop prompts record Owner provenance', async () => {
   const controller = new Controller()
   const bridge = new RuntimeBridge({ get: key => key === 'sessionController' ? controller : undefined }, {})
   const { isOwnerBrowserSession, installOwnerBrowserPrompt } = await import('../src/browser-agent-broker.js')
-  const uninstall = installOwnerBrowserPrompt(controller)
-  try {
-    await controller.prompt({ sessionId: session.id, requestId: 'desktop', content: [{ type: 'text', text: 'Desktop' }] }, new AbortController().signal)
-    assert.equal(isOwnerBrowserSession(agent, () => undefined), true)
-  } finally { uninstall() }
+  t.after(installOwnerBrowserPrompt(controller))
+  await controller.prompt({ sessionId: session.id, requestId: 'desktop', content: [{ type: 'text', text: 'Desktop' }] }, new AbortController().signal)
+  assert.equal(isOwnerBrowserSession(agent, () => undefined), true)
+  controller.ctx = {}
   append({ id: 'clear', role: 'user', source: { kind: 'kode-session-clear' }, content: [] })
   assert.equal(isOwnerBrowserSession(agent, () => undefined), true)
   const child = { session: { header: { origin: 'subagent', parentSession: session.id }, snapshotEvents: () => [] } }
