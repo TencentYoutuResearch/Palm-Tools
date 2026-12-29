@@ -18,7 +18,7 @@ export const BACKGROUND_THUMB_MIN_WIDTH = 640
 const THUMB_EXEC_TIMEOUT_MS = 8000
 const COMPACT_WEBP_SKIP_BYTES = 128 * 1024
 const REENCODE_MIN_BYTES = 24 * 1024
-const VIDEO_PROXY_MIN_BYTES = BigInt(1.5 * 1024 * 1024)
+export const VIDEO_REMUX_VERSION = 'proxy-v2-copy'
 
 export function buildEntityTag(seed) {
   return `"${createHash('sha256').update(String(seed)).digest('hex').slice(0, 24)}"`
@@ -199,7 +199,8 @@ function createThumbPool(defaultConcurrency) {
     }
   }
 
-  function run(limit, highPriority, fn) {
+  function run(limit, highPriority, fn, signal) {
+    if (signal?.aborted) return Promise.resolve(null)
     const cap = clampThumbConcurrency(limit, defaultConcurrency)
     const execute = async () => {
       try {
@@ -215,13 +216,21 @@ function createThumbPool(defaultConcurrency) {
     }
     return new Promise((resolve, reject) => {
       const queue = highPriority ? priorityWaiters : normalWaiters
-      queue.push({
+      const cancel = () => {
+        queue.splice(queue.indexOf(waiter), 1)
+        resolve(null)
+        drain()
+      }
+      const waiter = {
         cap,
         start() {
+          signal?.removeEventListener('abort', cancel)
           activeJobs += 1
           execute().then(resolve, reject)
         },
-      })
+      }
+      queue.push(waiter)
+      signal?.addEventListener('abort', cancel, { once: true })
     })
   }
 
@@ -316,29 +325,31 @@ function sourceRevision(info) {
   return [info.ino, info.size, info.mtimeNs ?? info.mtimeMs, info.ctimeNs ?? info.ctimeMs].join(':')
 }
 
-async function generateThumbFile({ sourcePath, meta, targetWidth, outPath, outExt, tools }) {
+async function generateThumbFile({ sourcePath, meta, targetWidth, outPath, outExt, tools, signal }) {
   const exec = typeof tools?.execFile === 'function' ? tools.execFile : execFileAsync
   const tmpPath = `${outPath}.${randomUUID().slice(0, 8)}.tmp.${outExt}`
   try {
+    signal?.throwIfAborted()
     const fitted = fitDimensions(meta.width, meta.height, targetWidth)
     if (tools.sharp) {
       await tools.sharp(sourcePath).resize(targetWidth, targetWidth, { fit: 'inside', withoutEnlargement: true })
         .webp({ quality: 82 }).toFile(tmpPath)
     } else if (outExt === 'webp' && tools.cwebp) {
-      const args = ['-q', '82', '-m', '4', '-quiet']
+      const args = ['-q', '82', '-m', '2', '-quiet']
       if (fitted.scaled) args.push('-resize', String(fitted.width), String(fitted.height))
       args.push(sourcePath, '-o', tmpPath)
-      await exec(tools.cwebp, args, { timeout: THUMB_EXEC_TIMEOUT_MS })
+      await exec(tools.cwebp, args, { timeout: THUMB_EXEC_TIMEOUT_MS, ...(signal && { signal }) })
     } else if (tools.sips && (outExt === 'png' || outExt === 'jpg')) {
       const args = ['-Z', String(targetWidth), '-s', 'format', outExt === 'jpg' ? 'jpeg' : 'png']
       if (outExt === 'jpg') args.push('-s', 'formatOptions', '82')
       args.push(sourcePath, '--out', tmpPath)
-      await exec(tools.sips, args, { timeout: THUMB_EXEC_TIMEOUT_MS })
+      await exec(tools.sips, args, { timeout: THUMB_EXEC_TIMEOUT_MS, ...(signal && { signal }) })
     } else {
       return null
     }
     const info = await stat(tmpPath).catch(() => null)
     if (!info || !info.isFile() || info.size <= 0) return null
+    signal?.throwIfAborted()
     await rename(tmpPath, outPath)
     return { path: outPath, size: info.size, mtimeMs: info.mtimeMs }
   } catch {
@@ -361,7 +372,9 @@ export async function resolveOptimizedMedia({
   tools: customTools = null,
   maxConcurrency,
   maxBackgroundConcurrency,
+  warmSignal,
 }) {
+  warmSignal?.throwIfAborted()
   const info = sourceInfo ?? await stat(sourcePath)
   const originalResult = () => ({
     path: sourcePath,
@@ -431,35 +444,42 @@ export async function resolveOptimizedMedia({
   }
 
   const inflightKey = `${cacheDir}\0${key}.${outExt}`
-  let job = thumbInflight.get(inflightKey)
-  if (!job) {
+  let entry = thumbInflight.get(inflightKey)
+  if (!entry) {
     const isBackground = isBackgroundThumbRequest({ kind, sourcePath, targetWidth, firstFrame })
     const pool = isBackground ? backgroundThumbPool : avatarThumbPool
     const concurrencyLimit = isBackground
       ? (maxBackgroundConcurrency ?? maxConcurrency ?? DEFAULT_BACKGROUND_THUMB_CONCURRENCY)
       : (maxConcurrency ?? DEFAULT_THUMB_CONCURRENCY)
     activeCacheFiles.add(cachedPath)
-    job = pool.run(concurrencyLimit, Boolean(firstFrame), async () => {
+    const job = pool.run(concurrencyLimit, !warmSignal && Boolean(firstFrame), async () => {
       await mkdir(cacheDir, { recursive: true })
       const recheck = await stat(cachedPath).catch(() => null)
       if (recheck?.isFile() && recheck.size > 0) {
         return { path: cachedPath, size: recheck.size, mtimeMs: recheck.mtimeMs, cacheHit: true }
       }
-      const generated = await generateThumbFile({ sourcePath, meta, targetWidth, outPath: cachedPath, outExt, tools })
+      const generated = await generateThumbFile({ sourcePath, meta, targetWidth, outPath: cachedPath, outExt, tools, signal: warmSignal })
       if (!generated) return null
       if (!needsResize && generated.size >= info.size) {
         await unlink(cachedPath).catch(() => {})
         return null
       }
       return { ...generated, cacheHit: false }
-    }).finally(() => {
+    }, warmSignal).finally(() => {
       activeCacheFiles.delete(cachedPath)
-      if (thumbInflight.get(inflightKey) === job) thumbInflight.delete(inflightKey)
+      thumbInflight.delete(inflightKey)
     })
-    thumbInflight.set(inflightKey, job)
+    entry = { job, warmSignal }
+    thumbInflight.set(inflightKey, entry)
   }
 
-  const resolved = await job
+  const resolved = await entry.job
+  if (!resolved && !warmSignal && entry.warmSignal?.aborted) {
+    return resolveOptimizedMedia({
+      sourcePath, sourceInfo, mime, targetWidth, orig, cacheDir, skipCompactWebp,
+      firstFrame, kind, tools: customTools, maxConcurrency, maxBackgroundConcurrency,
+    })
+  }
   if (!resolved) return originalResult()
   scheduleMediaCacheSweep(cacheDir, resolved.path)
   return rememberThumbnail(sourceKey, {
@@ -532,8 +552,83 @@ function requestHasVersion(request, options) {
   }
 }
 
+// Inspect only MP4 box headers, skipping media payloads by offset.
+async function* mp4Boxes(file, start, end, budget) {
+  const header = Buffer.alloc(16)
+  while (start < end) {
+    if (--budget.remaining < 0 || end - start < 8
+      || (await file.read(header, 0, 8, start)).bytesRead !== 8) throw new Error('Invalid MP4 box')
+    let size = header.readUInt32BE()
+    let headerSize = 8
+    if (size === 1) {
+      if (end - start < 16 || (await file.read(header, 8, 8, start + 8)).bytesRead !== 8) {
+        throw new Error('Invalid MP4 box length')
+      }
+      size = Number(header.readBigUInt64BE(8))
+      headerSize = 16
+    } else if (size === 0) {
+      size = end - start
+    }
+    if (size < headerSize || size > end - start) throw new Error('Invalid MP4 box length')
+    yield { type: header.toString('latin1', 4, 8), start: start + headerSize, end: start + size }
+    start += size
+  }
+}
+
+async function needsVideoRemux(path, source) {
+  const file = await open(path, 'r')
+  try {
+    if (sourceRevision(await file.stat({ bigint: true })) !== sourceRevision(source)) return false
+    const budget = { remaining: 1024 }
+    let movie, media
+    for await (const box of mp4Boxes(file, 0, Number(source.size), budget)) {
+      if (box.type === 'moov') movie ??= box
+      if (box.type === 'mdat') media ??= box
+      if (movie && media) break
+    }
+    if (!movie || !media) return false
+    if (movie.start > media.start) return true
+    const handler = Buffer.alloc(4)
+    for await (const track of mp4Boxes(file, movie.start, movie.end, budget)) {
+      if (track.type !== 'trak') continue
+      for await (const metadata of mp4Boxes(file, track.start, track.end, budget)) {
+        if (metadata.type !== 'mdia') continue
+        for await (const box of mp4Boxes(file, metadata.start, metadata.end, budget)) {
+          if (box.type === 'hdlr' && box.end - box.start >= 12
+            && (await file.read(handler, 0, 4, box.start + 8)).bytesRead === 4
+            && handler.toString('latin1') === 'soun') return true
+        }
+      }
+    }
+    return false
+  } finally {
+    await file.close()
+  }
+}
+
+function videoRemuxPath(path, cacheDir, source) {
+  const key = createHash('sha256').update(JSON.stringify([VIDEO_REMUX_VERSION, path, sourceRevision(source)])).digest('hex')
+  return join(cacheDir, `${key}.mp4`)
+}
+
+function validRemux(info, source) {
+  return info?.isFile() && info.size > 0n && info.size <= source.size
+}
+
+export function backgroundVideoVersion(info, remux = false) {
+  const kind = remux ? VIDEO_REMUX_VERSION : 'source'
+  return `${kind}-${buildEntityTag(sourceRevision(info)).slice(1, -1)}`
+}
+
+export async function cachedBackgroundVideo(path, cacheDir, source) {
+  const proxy = videoRemuxPath(path, cacheDir, source)
+  const info = await stat(proxy, { bigint: true }).catch(() => null)
+  return { path: proxy, info, version: validRemux(info, source) ? backgroundVideoVersion(info, true) : undefined }
+}
+
 const videoPool = createThumbPool(1)
 const videoJobs = new Map()
+const videoRetryAfter = new Map()
 let videoPrewarm
 let videoLastRequestAt = 0
 const VIDEO_IDLE_MS = 5000
@@ -566,61 +661,62 @@ export async function resolveBackgroundVideo(path, cacheDir, exec = execFileAsyn
   warmSignal?.throwIfAborted()
   const source = await stat(path, { bigint: true })
   if (!source.isFile() || source.size > BigInt(MAX_BACKGROUND_VIDEO_BYTES) || source.size <= 0n) throw new Error('Invalid video file')
-  if (source.size <= VIDEO_PROXY_MIN_BYTES) return { path }
   const revision = sourceRevision(source)
-  const key = createHash('sha256').update(JSON.stringify(['proxy-v1', path, revision])).digest('hex')
-  const proxy = join(cacheDir, `${key}.mp4`)
-  const cached = await stat(proxy).catch(() => null)
-  if (cached?.isFile() && cached.size > 0 && BigInt(cached.size) < source.size) {
+  const cached = await cachedBackgroundVideo(path, cacheDir, source)
+  const proxy = cached.path
+  if (cached.version) {
     scheduleMediaCacheSweep(cacheDir, proxy)
-    return { path: proxy }
+    return cached
   }
-  if (warmSignal?.aborted) return { path, immutable: false }
-  if (!videoJobs.has(proxy) && videoJobs.size < 8) {
+  if (!videoJobs.has(proxy) && videoJobs.size < 8 && Date.now() >= (videoRetryAfter.get(proxy) ?? 0)) {
     activeCacheFiles.add(proxy)
     const job = videoPool.run(1, !warmSignal, async () => {
-      const temporary = join(cacheDir, `${key}.${randomUUID()}.tmp.mp4`)
+      const temporary = `${proxy.slice(0, -4)}.${randomUUID()}.tmp.mp4`
+      let published = false
       try {
+        warmSignal?.throwIfAborted()
+        if (!await needsVideoRemux(path, source).catch(() => false)) return
         await mkdir(cacheDir, { recursive: true })
         warmSignal?.throwIfAborted()
         await exec('ffmpeg', ['-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file',
           '-f', 'mov', '-enable_drefs', '0', '-i', path,
-          '-map', '0:v:0', '-vf', "scale=w='min(960,iw)':h='min(540,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
-          '-r', '24', '-c:v', 'libx264', '-threads', warmSignal ? '1' : '2', '-crf', '26', '-pix_fmt', 'yuv420p',
-          '-movflags', '+faststart', '-an', temporary], { timeout: 120_000, signal: warmSignal })
+          '-map', '0:v:0', '-c:v', 'copy', '-an', '-movflags', '+faststart', temporary],
+        { timeout: 120_000, signal: warmSignal })
         warmSignal?.throwIfAborted()
-        const proxySize = (await stat(temporary, { bigint: true })).size
-        if (sourceRevision(await stat(path, { bigint: true })) === revision && proxySize > 0n && proxySize < source.size
-          && proxySize <= BigInt(MAX_BACKGROUND_VIDEO_BYTES)) {
+        const output = await stat(temporary, { bigint: true })
+        if (validRemux(output, source) && sourceRevision(await stat(path, { bigint: true })) === revision) {
           await rename(temporary, proxy)
-          videoJobs.delete(proxy)
+          published = true
           scheduleMediaCacheSweep(cacheDir, proxy)
         }
       } catch {
-        // Keep serving the source when a transcoder is unavailable or fails.
+        // Keep serving the source when remuxing fails.
       } finally {
         activeCacheFiles.delete(proxy)
         await unlink(temporary).catch(() => {})
-        if (warmSignal?.aborted) videoJobs.delete(proxy)
-        if (videoJobs.has(proxy)) {
-          const retry = setTimeout(() => videoJobs.delete(proxy), 60_000)
-          retry.unref()
+        videoJobs.delete(proxy)
+        videoRetryAfter.delete(proxy)
+        if (!published && !warmSignal?.aborted) {
+          videoRetryAfter.set(proxy, Date.now() + 60_000)
+          if (videoRetryAfter.size > 256) videoRetryAfter.delete(videoRetryAfter.keys().next().value)
         }
       }
     })
     videoJobs.set(proxy, job)
   }
   if (warmSignal) await videoJobs.get(proxy)
-  // The source and proxy have different bytes and byte ranges at this URL.
-  return { path, immutable: false }
+  return { path, version: backgroundVideoVersion(source) }
 }
 
 export async function streamBackgroundVideo(request, response, path, options = {}) {
   const file = await open(path, 'r')
   try {
-    const info = await file.stat()
-    const { size } = info
+    const info = await file.stat({ bigint: true })
+    const size = Number(info.size)
     if (!info.isFile() || size > MAX_BACKGROUND_VIDEO_BYTES || size <= 0) throw new Error('Invalid video file')
+    if (options.version && options.version !== backgroundVideoVersion(info, options.remux)) {
+      throw new Error('Background version unavailable')
+    }
     const etag = buildEntityTag(`video:${path}:${sourceRevision(info)}`)
     const cacheControl = mediaCacheControl(requestHasVersion(request, options))
     const headers = {

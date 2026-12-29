@@ -5,10 +5,13 @@ import { existsSync } from 'node:fs'
 import { mkdir, readdir, readFile, stat, realpath, lstat, rename } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, relative, sep } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { avatarGenerationPrompt } from './avatar-generation.js'
 import {
+  backgroundVideoVersion,
   buildEntityTag,
+  cachedBackgroundVideo,
   ifNoneMatchMatches,
   importBackgroundVideo,
   MAX_BACKGROUND_VIDEO_BYTES,
@@ -18,6 +21,7 @@ import {
   resolveOptimizedMedia,
   resolveBackgroundVideo,
   streamBackgroundVideo,
+  VIDEO_REMUX_VERSION,
 } from './avatar-background.js'
 import { BackendDocument, isDocumentConflictError } from './backend-state.js'
 import { profilePresentations } from './agent-presentation.js'
@@ -209,6 +213,14 @@ function resolveGalleryId(id, catalog) {
 const DEFAULT_AVATAR_THUMB_WIDTH = 160
 const DEFAULT_BANNER_THUMB_WIDTH = 480
 const DEFAULT_BACKGROUND_THUMB_WIDTH = 640
+const BACKGROUND_PREWARM_WIDTHS = [1280, 960]
+const THUMB_PREWARM_IDLE_MS = 5000
+const COMPACT_BUNDLED_BACKGROUND_BYTES = 160 * 1024
+
+function imageMime(path) {
+  return /\.svg$/i.test(path) ? 'image/svg+xml' : /\.jpe?g$/i.test(path) ? 'image/jpeg'
+    : /\.webp$/i.test(path) ? 'image/webp' : /\.png$/i.test(path) ? 'image/png' : null
+}
 
 function mediaVersion(info) {
   return `${info.mtimeNs}${info.ctimeNs}${info.ino}-${info.size}`
@@ -491,7 +503,7 @@ export class SessionAppearance {
       mediaIndex.set(id, media)
       const [background, backgroundVideo, banner] = await Promise.all([
         this.backgroundUrl(id, still, '', statCache),
-        this.backgroundUrl(id, video, '&variant=video', statCache),
+        this.backgroundVideoUrl(id, video, boundaries),
         this.backgroundUrl(id, bannerFile, '&variant=banner', statCache),
       ])
       const readOnly = !userIdle.length
@@ -688,6 +700,20 @@ export class SessionAppearance {
     const revision = statCache?.get(path) ?? await stat(path, { bigint: true }).catch(error => { if (error.code !== 'ENOENT') throw error })
     if (revision) return `/api/kode/avatars/background?avatar=${encodeURIComponent(id)}${variant}&v=${mediaVersion(revision)}`
   }
+  async backgroundVideoUrl(id, path, { root, bundled, statCache, watched }) {
+    if (!path) return
+    const info = statCache.get(path) ?? await stat(path, { bigint: true }).catch(() => null)
+    if (!info) return
+    const { cacheDir, underRoot, underBundled } = this.mediaCacheLocationForRoots(path, root, bundled)
+    let version = backgroundVideoVersion(info)
+    if (underRoot && !underBundled && cacheDir) {
+      const cached = await cachedBackgroundVideo(path, cacheDir, info)
+      watched.add(cached.path)
+      statCache.set(cached.path, cached.info)
+      version = cached.version ?? version
+    }
+    return `/api/kode/avatars/background?avatar=${encodeURIComponent(id)}&variant=video&v=${version}`
+  }
   async mediaCacheLocation(sourcePath) {
     const [rootReal, bundledReal] = this._galleryCache
       ? [this._galleryCache.rootReal, this._galleryCache.bundledReal]
@@ -695,6 +721,9 @@ export class SessionAppearance {
         realpath(this.root).catch(() => undefined),
         this.bundled ? realpath(this.bundled).catch(() => undefined) : undefined,
       ])
+    return this.mediaCacheLocationForRoots(sourcePath, rootReal, bundledReal)
+  }
+  mediaCacheLocationForRoots(sourcePath, rootReal, bundledReal) {
     const underRoot = Boolean(rootReal && isPathInside(rootReal, sourcePath))
     const underBundled = Boolean(bundledReal && isPathInside(bundledReal, sourcePath) && bundledReal !== rootReal)
     const cacheDir = this.thumbCacheDirectory
@@ -703,7 +732,8 @@ export class SessionAppearance {
         : null)
     return { cacheDir, underRoot, underBundled }
   }
-  async resolveMediaDelivery(sourcePath, mime, { defaultWidth = null, requestedWidth = null, orig = false, allowDownsample = true, firstFrame = false, limit = 4 * 1024 * 1024 } = {}) {
+  async resolveMediaDelivery(sourcePath, mime, { defaultWidth = null, requestedWidth = null, orig = false, allowDownsample = true, firstFrame = false, limit = 4 * 1024 * 1024, warmSignal } = {}) {
+    warmSignal?.throwIfAborted()
     const info = await stat(sourcePath)
     if (!info.isFile() || info.size <= 0 || info.size > limit) throw new Error('Invalid media file')
     if (!allowDownsample || orig) {
@@ -714,17 +744,20 @@ export class SessionAppearance {
       return resolveOptimizedMedia({ sourcePath, sourceInfo: info, mime, orig: true })
     }
     const { cacheDir, underBundled } = await this.mediaCacheLocation(sourcePath)
+    const compactBundledBackground = underBundled && targetWidth === 960
+      && /(?:^|\/)background\.webp$/i.test(sourcePath) && info.size <= COMPACT_BUNDLED_BACKGROUND_BYTES
     return resolveOptimizedMedia({
       sourcePath,
       sourceInfo: info,
       mime,
       targetWidth,
-      orig: false,
+      orig: compactBundledBackground,
       cacheDir,
       firstFrame,
       skipCompactWebp: underBundled && !requestedWidth,
       tools: this.thumbTools,
       maxConcurrency: this.thumbConcurrency,
+      warmSignal,
     })
   }
   importBackground(id, request) {
@@ -843,8 +876,64 @@ export function registerInterfacePreferencesApi(ctx, appearance) {
   })
 }
 
-export function registerAvatarApi(ctx, appearance) {
+export function registerAvatarApi(ctx, appearance, { thumbIdleMs = THUMB_PREWARM_IDLE_MS } = {}) {
   const prewarmStop = new AbortController()
+  let thumbSnapshot, thumbRun, thumbJob
+  let thumbPass = Promise.resolve()
+  let foregroundMedia = 0
+  let lastForegroundAt = 0
+
+  function scheduleThumbnailPrewarm(snapshot) {
+    if (prewarmStop.signal.aborted || thumbSnapshot === snapshot || !snapshot.mediaIndex) return
+    thumbSnapshot = snapshot
+    thumbRun?.abort()
+    thumbRun = new AbortController()
+    const signal = AbortSignal.any([prewarmStop.signal, thumbRun.signal])
+    // An aborted sharp operation can still be finishing its native encode.
+    thumbPass = thumbPass.then(() => prewarmThumbnails(snapshot, signal)).catch(() => {})
+  }
+
+  async function prewarmThumbnails(snapshot, signal) {
+    await delay(thumbIdleMs, undefined, { signal, ref: false })
+    const seen = new Set()
+    async function warm(path, requestedWidth, firstFrame, limit) {
+      if (!path) return
+      const key = JSON.stringify([path, requestedWidth])
+      if (seen.has(key)) return
+      seen.add(key)
+      const mime = imageMime(path)
+      if (!mime || mime === 'image/svg+xml') return
+      do {
+        while (foregroundMedia || Date.now() - lastForegroundAt < thumbIdleMs) {
+          await delay(thumbIdleMs, undefined, { signal, ref: false })
+        }
+        signal.throwIfAborted()
+        const job = thumbJob = new AbortController()
+        try {
+          if (await appearance.indexedMedia(path)) {
+            await appearance.resolveMediaDelivery(path, mime, {
+              requestedWidth, firstFrame, limit, warmSignal: AbortSignal.any([signal, job.signal]),
+            })
+          }
+        } catch {
+          // A file may disappear between the gallery scan and the idle pass.
+        } finally {
+          if (thumbJob === job) thumbJob = undefined
+        }
+        if (!job.signal.aborted) return
+      } while (!signal.aborted)
+    }
+    for (const { id } of snapshot.avatars) {
+      const media = snapshot.mediaIndex.get(id)
+      for (const width of BACKGROUND_PREWARM_WIDTHS) {
+        await warm(media.background, width, false, 16 * 1024 * 1024)
+      }
+      for (const state of states) {
+        await warm(media.states[state]?.[0], DEFAULT_AVATAR_THUMB_WIDTH, true)
+      }
+    }
+  }
+
   let warmedSnapshot, timer, currentPrewarm
   function scheduleVideoPrewarm(snapshot) {
     if (prewarmStop.signal.aborted || warmedSnapshot === snapshot || !snapshot.mediaIndex) return
@@ -869,8 +958,14 @@ export function registerAvatarApi(ctx, appearance) {
   const unregister = ctx.webServer.register({ kind: 'prefix', path: '/api/kode/avatars', handler: async (req, res, peer) => {
     const admitted = admitHostRequest(ctx, req, peer), send = (status, value) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(value)) }
     if ('rejection' in admitted || admitted.peer.principal.kind !== 'owner') return send(403, { error: 'Host owner required' })
+    let foreground = false
     try {
       const url = new URL(req.url, 'http://localhost')
+      foreground = url.pathname === '/api/kode/avatars/media' || url.pathname === '/api/kode/avatars/background'
+      if (foreground) {
+        foregroundMedia += 1
+        thumbJob?.abort()
+      }
       if (req.method === 'POST' && url.pathname === '/api/kode/avatars/rename') {
         if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return send(415, { error: 'JSON body required' })
         let body = ''
@@ -888,10 +983,34 @@ export function registerAvatarApi(ctx, appearance) {
           const path = await appearance.backgroundVideoPath(id)
           if (!path) return send(404, { error: 'Background unavailable' })
           const { cacheDir, underRoot, underBundled } = await appearance.mediaCacheLocation(path)
-          const delivery = underRoot && !underBundled && cacheDir
-            ? await resolveBackgroundVideo(path, cacheDir)
-            : { path }
-          return await streamBackgroundVideo(req, res, delivery.path, delivery)
+          const info = await stat(path, { bigint: true })
+          const version = url.searchParams.get('v')
+          const sourceVersion = backgroundVideoVersion(info)
+          const canRemux = underRoot && !underBundled && cacheDir
+          if (version?.startsWith(`${VIDEO_REMUX_VERSION}-`)) {
+            const cached = canRemux && await cachedBackgroundVideo(path, cacheDir, info)
+            if (cached && cached.version === version) {
+              try {
+                return await streamBackgroundVideo(req, res, cached.path, { version, remux: true })
+              } catch (error) {
+                // The cache may be pruned between lookup and open.
+                if (error.code !== 'ENOENT') throw error
+              }
+            }
+            res.writeHead(307, {
+              'cache-control': 'no-store',
+              location: `/api/kode/avatars/background?avatar=${encodeURIComponent(id)}&variant=video&v=${sourceVersion}`,
+            })
+            return res.end()
+          }
+          if (version?.startsWith('source-') && version !== sourceVersion) {
+            return send(404, { error: 'Background unavailable' })
+          }
+          if (canRemux) await resolveBackgroundVideo(path, cacheDir)
+          return await streamBackgroundVideo(req, res, path, {
+            version: sourceVersion,
+            immutable: version === sourceVersion,
+          })
         }
       }
       if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, { error: 'GET required' })
@@ -900,6 +1019,7 @@ export function registerAvatarApi(ctx, appearance) {
         const force = url.searchParams.get('force') === '1'
         const snapshot = await appearance.gallerySnapshot({ force })
         scheduleVideoPrewarm(snapshot)
+        scheduleThumbnailPrewarm(snapshot)
         const headers = { 'content-type': 'application/json', 'cache-control': 'private, no-cache', etag: snapshot.etag }
         if (ifNoneMatchMatches(req.headers?.['if-none-match'], snapshot.etag)) {
           res.writeHead(304, { 'cache-control': 'private, no-cache', etag: snapshot.etag })
@@ -924,7 +1044,7 @@ export function registerAvatarApi(ctx, appearance) {
         const bannerPath = variant === 'banner' ? await appearance.bannerPath(id) : undefined
         const path = bannerPath ?? await appearance.backgroundPath(id)
         if (!path) return send(404, { error: 'Background unavailable' })
-        const mime = path.endsWith('.webp') ? 'image/webp' : /\.jpe?g$/i.test(path) ? 'image/jpeg' : 'image/png'
+        const mime = imageMime(path) ?? 'image/png'
         const delivery = await appearance.resolveMediaDelivery(path, mime, {
           limit: path === bannerPath ? 8 * 1024 * 1024 : 16 * 1024 * 1024,
           defaultWidth: variant === 'banner' ? DEFAULT_BANNER_THUMB_WIDTH : DEFAULT_BACKGROUND_THUMB_WIDTH,
@@ -957,7 +1077,7 @@ export function registerAvatarApi(ctx, appearance) {
           ? await appearance.safeMedia(isAbsolute(avatar) ? avatar : join(appearance.root, avatar))
           : undefined)
       if (!path) return send(404, { error: 'Avatar unavailable' })
-      const mime = /\.svg$/i.test(path) ? 'image/svg+xml' : /\.jpe?g$/i.test(path) ? 'image/jpeg' : /\.webp$/i.test(path) ? 'image/webp' : /\.png$/i.test(path) ? 'image/png' : null
+      const mime = imageMime(path)
       if (!mime) return send(404, { error: 'Avatar unavailable' })
       const delivery = await appearance.resolveMediaDelivery(path, mime, {
         defaultWidth: DEFAULT_AVATAR_THUMB_WIDTH,
@@ -980,7 +1100,12 @@ export function registerAvatarApi(ctx, appearance) {
       res.writeHead(200, { ...commonHeaders, 'content-type': delivery.mime, 'content-length': delivery.size })
       if (req.method === 'HEAD') { res.end(); return }
       res.end(delivery.buffer ?? await readFile(delivery.path))
-    } catch (error) { send(req.method === 'POST' ? error.status ?? 400 : 404, { error: req.method === 'POST' ? error.message : 'Avatar unavailable' }) }
+    } catch (error) { send(req.method === 'POST' ? error.status ?? 400 : 404, { error: req.method === 'POST' ? error.message : 'Avatar unavailable' }) } finally {
+      if (foreground) {
+        foregroundMedia -= 1
+        lastForegroundAt = Date.now()
+      }
+    }
   } })
   return () => {
     clearTimeout(timer)
