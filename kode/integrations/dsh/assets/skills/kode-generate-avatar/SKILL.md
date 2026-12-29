@@ -218,34 +218,67 @@ selected locale. Tell the user, in that same locale, to close and reopen the ava
 
 ## DSH conversation background
 
-Generate a separate matching landscape background. Confirm the scene and whether the user wants a still or a loop
-when their request leaves either open. For background-only requests, use the supplied existing avatar frame and
-directory. Preserve the 36 existing avatar frames.
+Generate separate matching landscape backgrounds in the avatar directory. Confirm the scene, palette mood, and whether
+the user wants a still or a dynamic loop when their request leaves any of these open. For background-only requests, use
+the supplied existing avatar frame and directory, and preserve all 36 existing avatar frames.
 
-- Keep the center quiet enough for conversation text. Match the avatar's palette and style, and keep text, watermarks,
-  and UI out of the scene. Prefer 1920×1080 for the artwork or another supported landscape size.
-- Save a still or video poster as `background.png`, `background.jpg`, or `background.webp` in the avatar directory.
-  Keep one still with the actual format's extension. Use the existing still as the poster when it matches.
-- Also generate a matching sidebar/profile nameplate banner saved as `banner.png` (or `banner.webp` / `banner.jpg`)
-  in the same avatar directory: wide landscape (~1200×360 / 10:3 ratio), keeping the left side calm and low-contrast so the
-  bot's avatar and name stay crisp, with rich matching atmosphere/character motifs flowing toward the right side (no text or UI).
-- For a dynamic background, save `background.mp4` in the same directory. Use H.264 with `yuv420p`, no audio,
-  and fast-start metadata. Prefer 6–10 seconds at 24 fps, 1280×720 or 1920×1080. Keep it under 100 MB.
-- Use a short video generator when available. Ask for a stationary composition with subtle environmental movement
-  and a seamless loop. Inspect the transition from the last frame to the first before publishing.
+- **Conversation background (`background.png`, `background.jpg`, or `background.webp`)**:
+  - Render native 16:9 high-definition artwork (`1920×1080` or `2560×1440`), at most `16 MB`. Save one still using the
+    actual format's extension; it also serves as the crisp static poster when a dynamic loop is present.
+  - **Left-side character composition and three-layer depth** (`左侧构图与三层景深`: foreground / midground / distant
+    background): place the character subject on the left with horizontal center at `X=13%–20%`, overall horizontal span
+    `X=7%–24%`, vertical span `Y=43%–88%`, head/eye baseline at `Y=46%–52%`, and gaze directed toward the right
+    (`视线朝向右侧`). Do not place the character on the right side (where DSH profile/info cards occlude it), and do not
+    shrink the character into a tiny corner figure.
+  - Keep the center-right region calm, low-contrast, soft, and open in the distant layer to carry overlaid conversation
+    text cleanly. Include no text, watermarks, or UI, and stay faithful to the character's own persona, palette, art
+    style, and original/canon atmosphere (`贴合角色自身人设与原作氛围`).
+- **Sidebar / profile nameplate banner (`banner.png`, `banner.webp`, or `banner.jpg`)**:
+  - Save in the same avatar directory at wide landscape (`1200×360`, 10:3 ratio), at most `8 MB`.
+  - Keep the left side dark/soft and low-contrast so the partner's avatar and name stay crisp and legible, while
+    unfolding matching theme lighting, scene textures, or character motifs toward the right side (no text or UI).
+- **Dynamic conversation background (`background.mp4`)**:
+  - Prefer a video generation model such as `omni-1.2-flash` driven by a purely positive locked-off tripod prompt
+    (`纯正向三脚架描述`), keeping a crisp static poster (`background.png` / `.jpg` / `.webp`) alongside `background.mp4`
+    (at most `100 MB`).
+  - **Clarity and encoding pipeline**: upscale to 4K when supported, then downsample with `lanczos` supersampling into
+    `1920×1080`, `24fps` (`24 fps`), `6–10` seconds, H.264 (`libx264`), `yuv420p`, silent (`-an`), and `+faststart`
+    (`-movflags +faststart`) for a seamless loop:
 
-When video generation is unavailable, create a landscape still with the image generator and animate a subtle,
-periodic push-in as a fallback. With FFmpeg available, this command makes a six-second loop. Run it in the
-avatar directory and substitute the actual poster filename.
+    ```bash
+    ffmpeg -i raw_4k_loop.mp4 -vf "scale=1920:1080:flags=lanczos,fps=24" \
+      -an -c:v libx264 -crf 18 -pix_fmt yuv420p -movflags +faststart background.mp4
+    ```
+
+  - **Motion pitfalls to avoid**: avoid negative words or wind words (`no ...`, `wind`, `breeze`, etc.) that trigger
+    floating debris or fluff (`避免否定词/风词诱发飘絮`); keep the sky and clouds stationary by default so forced loop
+    closure never causes cloud flashing (`默认保持天空与云层静止以免强制闭环时云层闪现`); concentrate subtle motion on
+    lighting/glow, water ripples, tree/foliage shadows, starlight, and eye blinking (`灯光、水纹、树影、星点与眨眼`).
+
+When video generation is unavailable, create a native 16:9 HD still (`1920×1080` or `2560×1440`) following the same
+left-side composition and animate a subtle periodic motion at full `1920×1080` with `lanczos` scaling as a fallback.
+Run in the avatar directory and substitute the actual poster filename:
 
 ```bash
-ffmpeg -i background.png -vf "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,zoompan=z='1.016+0.012*(1-cos(2*PI*on/144))':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=144:s=1280x720:fps=24" \
+ffmpeg -i background.png -vf "scale=1920:1080:force_original_aspect_ratio=increase:flags=lanczos,crop=1920:1080,zoompan=z='1.016+0.012*(1-cos(2*PI*on/144))':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=144:s=1920x1080:fps=24" \
   -frames:v 144 -an -c:v libx264 -pix_fmt yuv420p -movflags +faststart background.mp4
 ```
 
-Check the video in a player, or inspect the codec, duration, dimensions, and tracks with `ffprobe` before
-previewing it in DSH. Verify the visual seam, legibility, and silent playback. If no available tool can make the
-loop, report what was generated and which tool is missing.
+### Background QA checklist
+
+Before publishing, complete all three checks:
+
+1. **Media spec check (`ffprobe`)**: verify `background.png` (`1920×1080` or `2560×1440`, `<= 16 MB`), `banner.png`
+   (`1200×360`, `<= 8 MB`), and `background.mp4` (`1920×1080`, `24fps`, `6–10 s`, `h264` / `yuv420p`, silent / no audio
+   stream, `+faststart`, `<= 100 MB`).
+2. **`6×` first/last-frame difference map and flash-free loop closure (`6× 差分图` / `闭环无闪现`)**: generate and
+   inspect a `6×`-amplified first-vs-last frame pixel difference map and play across the loop seam to confirm there is
+   no sky/cloud flash, jump cut, or floating-debris pop at the loop boundary.
+3. **Layout and text legibility QA (`文字可读 QA`)**: confirm the character occupies the left target zone (`X=7%–24%`,
+   center `X=13%–20%`, `Y=43%–88%`, head/eye `Y=46%–52%`, facing right, clear of right-side profile cards), conversation
+   text overlaid on the calm center-right area is effortlessly readable, and the left side of `banner.png` keeps the
+   partner avatar and name crisp. If no available tool can produce the loop, report what was generated and which tool is
+   missing.
 
 Report the paths in the launch locale. Ask the user to refresh 「头像与背景」, choose the avatar, and select
 「动态」 to play the loop or 「静态」 to use the poster. Use the matching English labels for an English request.
