@@ -8,7 +8,9 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { avatarGenerationPrompt } from './avatar-generation.js'
 import {
+  backgroundVideoVersion,
   buildEntityTag,
+  cachedBackgroundVideo,
   ifNoneMatchMatches,
   importBackgroundVideo,
   MAX_BACKGROUND_VIDEO_BYTES,
@@ -18,6 +20,7 @@ import {
   resolveOptimizedMedia,
   resolveBackgroundVideo,
   streamBackgroundVideo,
+  VIDEO_REMUX_VERSION,
 } from './avatar-background.js'
 import { BackendDocument, isDocumentConflictError } from './backend-state.js'
 import { profilePresentations } from './agent-presentation.js'
@@ -491,7 +494,7 @@ export class SessionAppearance {
       mediaIndex.set(id, media)
       const [background, backgroundVideo, banner] = await Promise.all([
         this.backgroundUrl(id, still, '', statCache),
-        this.backgroundUrl(id, video, '&variant=video', statCache),
+        this.backgroundVideoUrl(id, video, boundaries),
         this.backgroundUrl(id, bannerFile, '&variant=banner', statCache),
       ])
       const readOnly = !userIdle.length
@@ -688,6 +691,20 @@ export class SessionAppearance {
     const revision = statCache?.get(path) ?? await stat(path, { bigint: true }).catch(error => { if (error.code !== 'ENOENT') throw error })
     if (revision) return `/api/kode/avatars/background?avatar=${encodeURIComponent(id)}${variant}&v=${mediaVersion(revision)}`
   }
+  async backgroundVideoUrl(id, path, { root, bundled, statCache, watched }) {
+    if (!path) return
+    const info = statCache.get(path) ?? await stat(path, { bigint: true }).catch(() => null)
+    if (!info) return
+    const { cacheDir, underRoot, underBundled } = this.mediaCacheLocationForRoots(path, root, bundled)
+    let version = backgroundVideoVersion(info)
+    if (underRoot && !underBundled && cacheDir) {
+      const cached = await cachedBackgroundVideo(path, cacheDir, info)
+      watched.add(cached.path)
+      statCache.set(cached.path, cached.info)
+      version = cached.version ?? version
+    }
+    return `/api/kode/avatars/background?avatar=${encodeURIComponent(id)}&variant=video&v=${version}`
+  }
   async mediaCacheLocation(sourcePath) {
     const [rootReal, bundledReal] = this._galleryCache
       ? [this._galleryCache.rootReal, this._galleryCache.bundledReal]
@@ -695,6 +712,9 @@ export class SessionAppearance {
         realpath(this.root).catch(() => undefined),
         this.bundled ? realpath(this.bundled).catch(() => undefined) : undefined,
       ])
+    return this.mediaCacheLocationForRoots(sourcePath, rootReal, bundledReal)
+  }
+  mediaCacheLocationForRoots(sourcePath, rootReal, bundledReal) {
     const underRoot = Boolean(rootReal && isPathInside(rootReal, sourcePath))
     const underBundled = Boolean(bundledReal && isPathInside(bundledReal, sourcePath) && bundledReal !== rootReal)
     const cacheDir = this.thumbCacheDirectory
@@ -888,10 +908,23 @@ export function registerAvatarApi(ctx, appearance) {
           const path = await appearance.backgroundVideoPath(id)
           if (!path) return send(404, { error: 'Background unavailable' })
           const { cacheDir, underRoot, underBundled } = await appearance.mediaCacheLocation(path)
-          const delivery = underRoot && !underBundled && cacheDir
-            ? await resolveBackgroundVideo(path, cacheDir)
-            : { path }
-          return await streamBackgroundVideo(req, res, delivery.path, delivery)
+          const info = await stat(path, { bigint: true })
+          const version = url.searchParams.get('v')
+          const sourceVersion = backgroundVideoVersion(info)
+          const canRemux = underRoot && !underBundled && cacheDir
+          if (version?.startsWith(`${VIDEO_REMUX_VERSION}-`)) {
+            const cached = canRemux && await cachedBackgroundVideo(path, cacheDir, info)
+            if (!cached || cached.version !== version) return send(404, { error: 'Background unavailable' })
+            return await streamBackgroundVideo(req, res, cached.path, { version, remux: true })
+          }
+          if (version?.startsWith('source-') && version !== sourceVersion) {
+            return send(404, { error: 'Background unavailable' })
+          }
+          if (canRemux) await resolveBackgroundVideo(path, cacheDir)
+          return await streamBackgroundVideo(req, res, path, {
+            version: sourceVersion,
+            immutable: version === sourceVersion,
+          })
         }
       }
       if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, { error: 'GET required' })

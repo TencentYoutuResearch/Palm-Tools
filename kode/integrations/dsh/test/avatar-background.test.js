@@ -524,7 +524,7 @@ test('streamBackgroundVideo preserves HTTP Range (206/416), ETag/304, HEAD, and 
   assert.equal(headRange.headers.get('content-range'), `bytes 0-3/${payload.length}`)
 })
 
-test('interactive video requests cancel an unrelated idle transcode', async () => {
+test('interactive video requests cancel an unrelated idle remux', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-video-prewarm-'))
   const path = join(root, 'background.mp4')
   const interactive = join(root, 'small.mp4')
@@ -536,12 +536,15 @@ test('interactive video requests cancel an unrelated idle transcode', async () =
     await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
   }
   try {
-    await writeFile(path, Buffer.alloc(2 * 1024 * 1024))
+    await writeFile(path, Buffer.concat([
+      Buffer.from([0, 0, 0, 8]), Buffer.from('mdat'),
+      Buffer.from([0, 0, 0, 8]), Buffer.from('moov'),
+    ]))
     await writeFile(interactive, Buffer.alloc(1))
     const warm = prewarmBackgroundVideos([{ path, cacheDir: join(root, 'cache') }], stop.signal, exec)
     const signal = await started
     assert.equal(signal.aborted, false)
-    assert.deepEqual(await resolveBackgroundVideo(interactive, join(root, 'cache')), { path: interactive })
+    assert.equal((await resolveBackgroundVideo(interactive, join(root, 'cache'))).path, interactive)
     assert.equal(signal.aborted, true)
     stop.abort()
     await assert.rejects(warm, { name: 'AbortError' })

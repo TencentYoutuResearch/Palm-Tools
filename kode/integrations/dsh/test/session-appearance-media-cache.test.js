@@ -1,6 +1,7 @@
 /** Tests for DSH host media cache, gallery snapshot coalescing, URL dedup, thumbnail downsampling, ETag/304, and client smooth image loading. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -618,37 +619,131 @@ test('sharp takes precedence over cwebp and a hot thumbnail survives removal fro
   assert.equal(sharpCalls, 1)
 })
 
-test('video proxy is generated once in the background and changes on source revision', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'kode-video-proxy-'))
+function mp4Box(type, body = Buffer.alloc(0)) {
+  const header = Buffer.alloc(8)
+  header.writeUInt32BE(header.length + body.length)
+  header.write(type, 4)
+  return Buffer.concat([header, body])
+}
+
+const tailMoovVideo = Buffer.concat([mp4Box('ftyp'), mp4Box('mdat', Buffer.alloc(128)), mp4Box('moov')])
+
+test('video remux is generated once in the background and changes on source revision', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-video-remux-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const path = join(root, 'background.mp4')
-  await writeFile(path, Buffer.alloc(2 * 1024 * 1024))
+  await writeFile(path, tailMoovVideo)
+  const cacheDir = join(root, 'thumbs')
+  await mkdir(cacheDir)
+  const info = await stat(path, { bigint: true })
+  const revision = [info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':')
+  const legacyKey = createHash('sha256').update(JSON.stringify(['proxy-v1', path, revision])).digest('hex')
+  const legacy = join(cacheDir, `${legacyKey}.mp4`)
+  await writeFile(legacy, 'old lossy proxy')
   let release
   const blocked = new Promise(resolve => { release = resolve })
-  let calls = 0
-  const exec = async (_tool, args) => {
-    calls++
+  const invocations = []
+  const exec = async (tool, args) => {
+    invocations.push([tool, ...args.slice(0, -1)])
     await blocked
-    await writeFile(args.at(-1), 'proxy')
+    // Equal-size output still improves startup when moov moves ahead of mdat.
+    await writeFile(args.at(-1), Buffer.concat([tailMoovVideo.subarray(0, 8), tailMoovVideo.subarray(-8), tailMoovVideo.subarray(8, -8)]))
   }
-  const cacheDir = join(root, 'thumbs')
-  assert.deepEqual(await resolveBackgroundVideo(path, cacheDir, exec), { path, immutable: false })
-  assert.deepEqual(await resolveBackgroundVideo(path, cacheDir, exec), { path, immutable: false })
+  const cold = await resolveBackgroundVideo(path, cacheDir, exec)
+  assert.equal(cold.path, path)
+  assert.match(cold.version, /^source-/)
+  assert.deepEqual(await resolveBackgroundVideo(path, cacheDir, exec), cold)
   release()
   async function ready() {
     for (let attempt = 0; attempt < 100; attempt++) {
       const delivery = await resolveBackgroundVideo(path, cacheDir, exec)
-      if (delivery.path !== path) return delivery.path
+      if (delivery.path !== path) return delivery
       await new Promise(resolve => setTimeout(resolve, 10))
     }
-    assert.fail('proxy never became ready')
+    assert.fail('remux never became ready')
   }
   const proxy = await ready()
-  assert.equal(calls, 1)
-  await writeFile(path, Buffer.alloc(2 * 1024 * 1024, 1))
-  assert.deepEqual(await resolveBackgroundVideo(path, cacheDir, exec), { path, immutable: false })
-  assert.notEqual(await ready(), proxy)
-  assert.equal(calls, 2)
+  assert.notEqual(proxy.path, legacy)
+  assert.match(proxy.version, /^proxy-v2-copy-/)
+  assert.deepEqual(invocations, [[
+    'ffmpeg', '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file',
+    '-f', 'mov', '-enable_drefs', '0', '-i', path,
+    '-map', '0:v:0', '-c:v', 'copy', '-an', '-movflags', '+faststart',
+  ]])
+  assert.deepEqual(await readFile(path), tailMoovVideo)
+  await writeFile(path, Buffer.concat([tailMoovVideo, mp4Box('free')]))
+  assert.equal((await resolveBackgroundVideo(path, cacheDir, exec)).path, path)
+  assert.notEqual((await ready()).path, proxy.path)
+  assert.equal(invocations.length, 2)
+})
+
+test('catalog gives remux bytes their own immutable URL and preserves the original Range identity', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-video-representation-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const avatarDir = join(root, 'gallery', '01-hero')
+  await mkdir(join(avatarDir, 'idle'), { recursive: true })
+  await writeFile(join(avatarDir, 'idle', 'frame-01.png'), 'idle')
+  const path = join(await realpath(avatarDir), 'background.mp4')
+  await writeFile(path, tailMoovVideo)
+  const appearance = new SessionAppearance({}, { list: () => [] }, {
+    avatarDirectory: root,
+    bundledAvatarDirectory: '',
+  })
+  const { get } = await startAvatarServer(t, appearance)
+  const catalog = async () => (await (await get('/api/kode/avatars')).json()).avatars[0].backgroundVideo
+  const sourceUrl = await catalog()
+  const remuxBytes = Buffer.concat([mp4Box('moov'), mp4Box('mdat', Buffer.alloc(32, 1))])
+  const { cacheDir } = await appearance.mediaCacheLocation(path)
+  await resolveBackgroundVideo(path, cacheDir, async (_command, args) => {
+    await writeFile(args.at(-1), remuxBytes)
+  }, new AbortController().signal)
+  const remuxUrl = await catalog()
+  assert.notEqual(remuxUrl, sourceUrl)
+  assert.match(remuxUrl, /v=proxy-v2-copy-/)
+  const source = await get(sourceUrl)
+  const remux = await get(remuxUrl)
+  const sourceTag = source.headers.get('etag')
+  const remuxTag = remux.headers.get('etag')
+  assert.notEqual(sourceTag, remuxTag)
+  for (const [response, bytes] of [[source, tailMoovVideo], [remux, remuxBytes]]) {
+    assert.equal(response.headers.get('cache-control'), 'private, max-age=31536000, immutable')
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes)
+  }
+  const partial = await get(remuxUrl, { headers: { range: 'bytes=0-7', 'if-range': remuxTag } })
+  assert.equal(partial.status, 206)
+  assert.equal(partial.headers.get('content-range'), `bytes 0-7/${remuxBytes.length}`)
+  assert.equal(partial.headers.get('etag'), remuxTag)
+  assert.deepEqual(Buffer.from(await partial.arrayBuffer()), remuxBytes.subarray(0, 8))
+  const staleRange = await get(remuxUrl, { headers: { range: 'bytes=0-7', 'if-range': sourceTag } })
+  assert.equal(staleRange.status, 200)
+  assert.deepEqual(Buffer.from(await staleRange.arrayBuffer()), remuxBytes)
+  assert.equal((await get(remuxUrl, { headers: { 'if-none-match': remuxTag } })).status, 304)
+
+  const cached = await resolveBackgroundVideo(path, cacheDir)
+  await unlink(cached.path)
+  assert.equal((await get(remuxUrl)).status, 404)
+  assert.equal(await catalog(), sourceUrl)
+})
+
+test('faststart without audio skips remux, while faststart with audio is eligible', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-video-layout-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const cacheDir = join(root, 'thumbs')
+  const silent = join(root, 'silent.mp4')
+  const audio = join(root, 'audio.mp4')
+  const track = handler => mp4Box('trak', mp4Box('mdia', mp4Box('hdlr', Buffer.concat([Buffer.alloc(8), Buffer.from(handler)]))))
+  const silentBytes = Buffer.concat([mp4Box('moov', track('vide')), mp4Box('mdat')])
+  await writeFile(silent, silentBytes)
+  await writeFile(audio, Buffer.concat([mp4Box('moov', Buffer.concat([track('vide'), track('soun')])), mp4Box('mdat')]))
+  const signal = new AbortController().signal
+  const calls = []
+  const exec = async (_tool, args) => {
+    calls.push(args[args.indexOf('-i') + 1])
+    await writeFile(args.at(-1), silentBytes)
+  }
+  await resolveBackgroundVideo(silent, cacheDir, exec, signal)
+  await resolveBackgroundVideo(audio, cacheDir, exec, signal)
+  assert.deepEqual(calls, [audio])
 })
 
 test('deleted disk-only thumbnails regenerate', async t => {
@@ -692,8 +787,8 @@ test('video proxy larger than the source is discarded', async t => {
   t.after(() => rm(root, { recursive: true, force: true }))
   const path = join(root, 'source.mp4')
   const cacheDir = join(root, 'thumbs')
-  const size = 2 * 1024 * 1024
-  await writeFile(path, Buffer.alloc(size))
+  const size = tailMoovVideo.length
+  await writeFile(path, tailMoovVideo)
   let output
   const exec = async (_tool, args) => {
     output = args.at(-1)
