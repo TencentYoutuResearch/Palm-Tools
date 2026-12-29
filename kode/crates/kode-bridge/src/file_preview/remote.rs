@@ -158,6 +158,12 @@ pub(crate) async fn file(ctx: &Arc<Ctx>, payload: Value) -> Reply {
                 .append_pair("path", payload["path"].as_str().unwrap_or_default())
                 .append_pair("offset", &offset.to_string())
                 .append_pair("chunk", "true");
+            if payload["stat_only"] == true {
+                query.append_pair("stat_only", "true");
+            }
+            if let Some(limit) = payload["chunk_limit"].as_u64() {
+                query.append_pair("chunk_limit", &limit.to_string());
+            }
             if let Some(archive) = payload["archive_id"].as_str() {
                 query.append_pair("archive_id", archive);
             }

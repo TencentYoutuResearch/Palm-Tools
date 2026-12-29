@@ -82,6 +82,14 @@ async fn paired_bridge_serves_mobile_file_operations_in_target_namespace() {
     assert_eq!(list["entries"].as_array().unwrap().len(), 3);
     let (_, media) = read(json!({"path":"photo.png","media":true})).await;
     assert_eq!(media["mime"], "image/png");
+    let (status, metadata) = read(json!({"path":"photo.png","media":true,"stat_only":true})).await;
+    assert_eq!(status, 200, "{metadata}");
+    assert_eq!(metadata["size"], 3);
+    assert!(metadata.get("data").is_none());
+    let (status, limited) = read(json!({"path":"photo.png","media":true,"offset":1,"chunk_limit":1})).await;
+    assert_eq!(status, 200, "{limited}");
+    assert_eq!(limited["data"], "bg==");
+    assert_eq!(limited["mtime"], metadata["mtime"]);
     let (_, download) =
         read(json!({"path":"large.bin","operation":"download","offset":IMAGE_CHUNK_BYTES})).await;
     assert_eq!(download["data"], "AQEBAQE=");

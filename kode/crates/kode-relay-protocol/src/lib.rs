@@ -122,6 +122,8 @@ pub struct FilePreviewQuery {
     #[serde(default)]
     pub chunk: bool,
     pub archive_id: Option<String>,
+    pub stat_only: Option<bool>,
+    pub chunk_limit: Option<u64>,
 }
 
 impl FilePreviewQuery {
@@ -145,6 +147,10 @@ impl FilePreviewQuery {
         if route.ends_with("/media") || matches!(operation, Some("archive" | "download")) {
             payload["media"] = Value::Bool(true);
             payload["archive_id"] = serde_json::json!(self.archive_id);
+            media::ReadOptions {
+                stat_only: self.stat_only,
+                chunk_limit: self.chunk_limit,
+            }.apply(&mut payload);
         }
         payload
     }

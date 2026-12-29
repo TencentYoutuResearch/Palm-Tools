@@ -1,0 +1,412 @@
+use axum::{
+    Json,
+    body::Body,
+    http::{HeaderMap, Method, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use base64::Engine;
+use futures_util::{StreamExt, stream};
+use serde_json::{Value, json};
+use std::{future::Future, io, sync::Arc};
+
+use super::{
+    ByteRange, NO_STORE, REVALIDATE, ReadOptions, download_disposition, etag_matches, mime,
+    weak_etag,
+};
+
+const CHUNK: u64 = crate::IMAGE_CHUNK_BYTES as u64;
+const PREFETCH: usize = 3;
+type Reply = (u16, Value);
+
+fn request_payload(base: &Value, offset: u64, options: ReadOptions) -> Value {
+    let mut payload = base.clone();
+    payload["offset"] = json!(offset);
+    options.apply(&mut payload);
+    payload
+}
+
+/// Set up a ranged response, then read at most three chunks ahead of the client.
+/// Dropping the body drops the in-flight RPC futures and their pending guards.
+pub async fn serve<F, Fut, E>(
+    headers: &HeaderMap,
+    method: Method,
+    path: &str,
+    payload: Value,
+    read: F,
+    download: bool,
+) -> Result<Response, E>
+where
+    F: Fn(Value) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Reply, E>> + Send,
+{
+    let archive = payload["operation"] == "archive";
+    let head = method == Method::HEAD;
+    let validators = headers.get_all(header::IF_NONE_MATCH);
+    let range_header = headers.get(header::RANGE).filter(|_| !archive);
+    let requested = range_header.and_then(|value| ByteRange::parse(value.to_str().ok()?));
+    let stat_only = head
+        || headers.contains_key(header::IF_NONE_MATCH)
+        || (range_header.is_some() && !matches!(requested, Some(ByteRange::From { .. })));
+    let options = if archive {
+        ReadOptions::default()
+    } else if stat_only {
+        ReadOptions {
+            stat_only: Some(true),
+            ..ReadOptions::default()
+        }
+    } else {
+        let limit = match requested {
+            Some(ByteRange::From {
+                start,
+                end: Some(end),
+            }) => end.saturating_sub(start).saturating_add(1).min(CHUNK),
+            _ => CHUNK,
+        };
+        ReadOptions {
+            stat_only: None,
+            chunk_limit: Some(limit),
+        }
+    };
+    let offset = match requested {
+        Some(ByteRange::From { start, .. }) if options.stat_only.is_none() => start,
+        _ => 0,
+    };
+    let (mut status, mut first) = read(request_payload(&payload, offset, options)).await?;
+    // A legacy reader can reject the optional fields or reject an offset past
+    // EOF before reporting the file size. Retry with the original payload shape
+    // so we can still produce HTTP 416 and resolve suffix ranges.
+    let mut legacy = false;
+    if status == 400 && (options.stat_only.is_some() || options.chunk_limit.is_some()) {
+        legacy = true;
+        (status, first) = read(request_payload(&payload, 0, ReadOptions::default())).await?;
+    }
+    if status != 200 {
+        return Ok((
+            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+            Json(first),
+        )
+            .into_response());
+    }
+    let expected = if download {
+        Some("application/octet-stream")
+    } else {
+        mime(path.as_ref())
+    };
+    let (Some(size), Some(mime)) = (first["size"].as_u64(), expected) else {
+        return Ok(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
+    };
+    if first["mime"].as_str() != Some(mime) {
+        return Ok(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
+    }
+    let mtime = first["mtime"]
+        .as_str()
+        .filter(|_| !archive)
+        .map(str::to_owned);
+    let etag = mtime.as_deref().and_then(|mtime| weak_etag(size, mtime));
+    let mut out = Response::builder()
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_TYPE, mime)
+        .header("x-content-type-options", "nosniff");
+    if let Some(etag) = etag {
+        out = out
+            .header(header::ETAG, &etag)
+            .header(header::CACHE_CONTROL, REVALIDATE);
+        if validators
+            .iter()
+            .any(|value| value.to_str().is_ok_and(|value| etag_matches(value, &etag)))
+        {
+            return Ok(out.status(304).body(Body::empty()).unwrap());
+        }
+    } else {
+        out = out.header(header::CACHE_CONTROL, NO_STORE);
+    }
+    if download {
+        out = out.header(header::CONTENT_DISPOSITION, download_disposition(path));
+    }
+    let (start, end) = if range_header.is_some() {
+        if let Some((start, end)) = requested.and_then(|range| range.resolve(size)) {
+            out = out.status(206).header(
+                header::CONTENT_RANGE,
+                format!("bytes {start}-{}/{size}", end - 1),
+            );
+            (start, end)
+        } else {
+            return Ok(out
+                .status(416)
+                .header(header::CONTENT_RANGE, format!("bytes */{size}"))
+                .body(Body::empty())
+                .unwrap());
+        }
+    } else {
+        (0, size)
+    };
+    out = out.header(header::CONTENT_LENGTH, end - start);
+    if head || start == end {
+        return Ok(out.body(Body::empty()).unwrap());
+    }
+    legacy |= (options.stat_only == Some(true) && first["data"].is_string())
+        || (offset != 0 && first["offset"].as_u64() == Some(0));
+    let mut first = Some(first)
+        .filter(|part| part["offset"].as_u64() == Some(start) && part["data"].is_string());
+    let read = Arc::new(read);
+    let payload = Arc::new(payload);
+    let chunks = stream::iter((start..end).step_by(CHUNK as usize)).map(move |offset| {
+        let length = CHUNK.min(end - offset);
+        let initial = first.take();
+        let mtime = mtime.clone();
+        let options = if archive || legacy {
+            ReadOptions::default()
+        } else {
+            ReadOptions {
+                stat_only: None,
+                chunk_limit: Some(length),
+            }
+        };
+        let can_retry = !archive && !legacy;
+        let read = Arc::clone(&read);
+        let payload = Arc::clone(&payload);
+        async move {
+            let invalid = || io::Error::other("desktop media read failed");
+            let part = if let Some(part) = initial {
+                part
+            } else {
+                let (mut status, mut part) = read(request_payload(&payload, offset, options))
+                    .await
+                    .map_err(|_| invalid())?;
+                if can_retry
+                    && (status == 400
+                        || (status == 200 && offset != 0 && part["offset"].as_u64() == Some(0)))
+                {
+                    let fallback = request_payload(&payload, offset, ReadOptions::default());
+                    (status, part) = read(fallback).await.map_err(|_| invalid())?;
+                }
+                if status != 200 {
+                    return Err(invalid());
+                }
+                part
+            };
+            if part["size"].as_u64() != Some(size)
+                || part["offset"].as_u64() != Some(offset)
+                || part["mime"].as_str() != Some(mime)
+                || mtime
+                    .as_deref()
+                    .is_some_and(|mtime| part["mtime"].as_str() != Some(mtime))
+            {
+                return Err(invalid());
+            }
+            let mut bytes = base64::engine::general_purpose::STANDARD
+                .decode(part["data"].as_str().ok_or_else(invalid)?)
+                .map_err(|_| invalid())?;
+            if bytes.len() < length as usize || bytes.len() > CHUNK.min(size - offset) as usize {
+                return Err(invalid());
+            }
+            bytes.truncate(length as usize);
+            Ok(bytes)
+        }
+    });
+    // Archive reads evict their cached ZIP on the last request.
+    let chunks = chunks.buffered(if archive { 1 } else { PREFETCH });
+    Ok(out.body(Body::from_stream(chunks)).unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use futures_util::{FutureExt, future::pending};
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[test]
+    fn head_and_revalidation_only_request_metadata() {
+        let etag = weak_etag(10, "1.00000000").unwrap();
+        for method in [Method::HEAD, Method::GET] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::RANGE, "bytes=6-8".parse().unwrap());
+            let revalidate = method == Method::GET;
+            if revalidate {
+                headers.insert(header::IF_NONE_MATCH, etag[2..].parse().unwrap());
+            }
+            let response = serve(
+                &headers,
+                method,
+                "clip.mp4",
+                json!({}),
+                |payload| async move {
+                    assert_eq!(payload, json!({"offset":0,"stat_only":true}));
+                    Ok::<_, ()>((
+                        200,
+                        json!({"mime":"video/mp4","size":10,"mtime":"1.00000000"}),
+                    ))
+                },
+                false,
+            )
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+            assert_eq!(response.headers()[header::ETAG], etag);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], REVALIDATE);
+            if revalidate {
+                assert_eq!(response.status(), 304);
+                assert!(!response.headers().contains_key(header::CONTENT_LENGTH));
+            } else {
+                assert_eq!(response.status(), 206);
+                assert_eq!(response.headers()[header::CONTENT_LENGTH], "3");
+                assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 6-8/10");
+            }
+            assert!(
+                to_bytes(response.into_body(), 0)
+                    .now_or_never()
+                    .unwrap()
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_rejection_and_offset_zero_replies_recover_the_requested_range() {
+        for reject in [false, true] {
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let recorded = requests.clone();
+            let mut headers = HeaderMap::new();
+            headers.insert(header::RANGE, "bytes=4-5".parse().unwrap());
+            let response = serve(
+                &headers,
+                Method::GET,
+                "clip.mp4",
+                json!({}),
+                move |payload| {
+                    let mut calls = recorded.lock().unwrap();
+                    calls.push(payload.clone());
+                    let reply = if calls.len() == 1 && reject {
+                        (400, json!({"detail":"unknown field"}))
+                    } else if calls.len() == 1 || (reject && calls.len() == 2) {
+                        (
+                            200,
+                            json!({"size":7,"offset":0,"mime":"video/mp4","data":"YWJjZGVmZw=="}),
+                        )
+                    } else {
+                        (
+                            200,
+                            json!({"size":7,"offset":4,"mime":"video/mp4","data":"ZWZn"}),
+                        )
+                    };
+                    std::future::ready(Ok::<_, ()>(reply))
+                },
+                false,
+            )
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+            assert_eq!(response.status(), 206);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], NO_STORE);
+            assert_eq!(
+                to_bytes(response.into_body(), 2)
+                    .now_or_never()
+                    .unwrap()
+                    .unwrap(),
+                &b"ef"[..]
+            );
+            let calls = requests.lock().unwrap();
+            assert_eq!(calls[0], json!({"offset":4,"chunk_limit":2}));
+            if reject {
+                assert_eq!(calls[1], json!({"offset":0}));
+            }
+            assert_eq!(calls.last().unwrap()["offset"], 4);
+        }
+    }
+
+    #[test]
+    fn prefetch_buffers_out_of_order_replies_and_drops_pending_reads() {
+        struct InFlight(Arc<AtomicUsize>);
+        impl Drop for InFlight {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let size = CHUNK * 6;
+        let start = 17;
+        let mut headers = HeaderMap::new();
+        headers.insert(header::RANGE, format!("bytes={start}-").parse().unwrap());
+        let active = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let finished = Arc::new(Mutex::new(Vec::new()));
+        let release = Arc::new(Mutex::new((false, None::<std::task::Waker>)));
+        let response = serve(
+            &headers,
+            Method::GET,
+            "clip.mp4",
+            json!({}),
+            {
+                let (active, started, finished, release) = (
+                    active.clone(),
+                    started.clone(),
+                    finished.clone(),
+                    release.clone(),
+                );
+                move |payload| {
+                    let (active, started, finished, release) = (
+                        active.clone(),
+                        started.clone(),
+                        finished.clone(),
+                        release.clone(),
+                    );
+                    async move {
+                        let offset = payload["offset"].as_u64().unwrap();
+                        let index = (offset - start) / CHUNK;
+                        active.fetch_add(1, Ordering::SeqCst);
+                        let _flight = InFlight(active);
+                        started.lock().unwrap().push(index);
+                        if index == 1 {
+                            std::future::poll_fn(|cx| {
+                                let mut release = release.lock().unwrap();
+                                if release.0 {
+                                    std::task::Poll::Ready(())
+                                } else {
+                                    release.1 = Some(cx.waker().clone());
+                                    std::task::Poll::Pending
+                                }
+                            })
+                            .await;
+                        } else if index >= 3 {
+                            pending::<()>().await;
+                        }
+                        finished.lock().unwrap().push(index);
+                        let length = payload["chunk_limit"].as_u64().unwrap();
+                        let data = base64::engine::general_purpose::STANDARD
+                            .encode(vec![index as u8; length as usize]);
+                        Ok::<_, ()>((
+                            200,
+                            json!({"size":size,"offset":offset,"mime":"video/mp4","data":data}),
+                        ))
+                    }
+                }
+            },
+            false,
+        )
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+        let mut body = response.into_body().into_data_stream();
+        assert_eq!(body.next().now_or_never().unwrap().unwrap().unwrap()[0], 0);
+        assert!(body.next().now_or_never().is_none());
+        assert_eq!(*started.lock().unwrap(), [0, 1, 2, 3]);
+        assert_eq!(*finished.lock().unwrap(), [0, 2]);
+        assert_eq!(active.load(Ordering::SeqCst), 2);
+        let waker = {
+            let mut release = release.lock().unwrap();
+            release.0 = true;
+            release.1.take().unwrap()
+        };
+        waker.wake();
+        assert_eq!(body.next().now_or_never().unwrap().unwrap().unwrap()[0], 1);
+        assert_eq!(body.next().now_or_never().unwrap().unwrap().unwrap()[0], 2);
+        assert!(body.next().now_or_never().is_none());
+        assert_eq!(active.load(Ordering::SeqCst), PREFETCH);
+        drop(body);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+    }
+}

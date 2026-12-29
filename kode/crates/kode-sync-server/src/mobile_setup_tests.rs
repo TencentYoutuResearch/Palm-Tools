@@ -179,6 +179,42 @@ async fn setup_requests_are_scoped_and_creates_are_not_replayed() {
         "type":"setup.result","request_id":frame["request_id"],"boot_id":"boot","status":200,"body":chunk
     }).to_string())).await.unwrap();
     assert_eq!(call.await.unwrap().json::<Value>().await.unwrap(), chunk);
+    let media = format!("{origin}/api/v1/sessions/{}/media?path=clip.mp4", created["id"]);
+    let etag = kode_relay_protocol::media::weak_etag(100, "1.00000000").unwrap();
+    for (req, offset, data, stat_only, status) in [
+        (client.get(&media).header("Range", "bytes=98-99"), 98, Some("eXo="), false, 206),
+        (client.head(&media), 0, None, true, 200),
+        (client.get(&media).header("If-None-Match", &etag), 0, None, true, 304),
+    ] {
+        let call = tokio::spawn(async move { req.bearer_auth("desktop").send().await.unwrap() });
+        let frame: Value =
+            serde_json::from_str(agent.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(frame["kind"], kode_relay_protocol::SETUP_KIND_FILE_PREVIEW);
+        let payload = &frame["payload"];
+        assert_eq!(payload["local_session_id"], 99);
+        assert_eq!(payload["offset"], offset);
+        let mut body = json!({"size":100,"mime":"video/mp4","mtime":"1.00000000"});
+        if stat_only {
+            assert_eq!(payload["stat_only"], true);
+            assert!(payload.get("chunk_limit").is_none());
+        } else {
+            assert_eq!(payload["chunk_limit"], 2);
+            body["offset"] = json!(offset);
+            body["data"] = json!(data.unwrap());
+        }
+        agent.send(tokio_tungstenite::tungstenite::Message::Text(json!({
+            "type":"setup.result","request_id":frame["request_id"],"boot_id":"boot","status":200,"body":body
+        }).to_string())).await.unwrap();
+        let response = call.await.unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(response.headers()["etag"], etag);
+        if stat_only {
+            assert!(response.bytes().await.unwrap().is_empty());
+        } else {
+            assert_eq!(response.headers()["content-range"], "bytes 98-99/100");
+            assert_eq!(response.bytes().await.unwrap(), &b"yz"[..]);
+        }
+    }
     let replay: Value = client
         .post(format!("{origin}/api/v1/sessions"))
         .bearer_auth("desktop")
