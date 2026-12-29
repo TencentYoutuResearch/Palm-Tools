@@ -962,7 +962,7 @@ test('created tabs retain their Owner session for CDP start and lookup', async (
 
 test('blocks forbidden DSH loopback aliases on the same port', () => {
   const { browserUrl } = createHarness()
-  const hosts = ['127.0.0.1', 'localhost', '[::1]', '[::ffff:127.0.0.1]']
+  const hosts = ['127.0.0.1', 'localhost', 'localhost.', 'localhost%2e', '[::1]', '[::ffff:127.0.0.1]']
   for (const forbidden of hosts) {
     for (const host of hosts) {
       assert.throws(() => browserUrl('http://' + host + ':43100/path', ['http://' + forbidden + ':43100']), {
@@ -972,4 +972,24 @@ test('blocks forbidden DSH loopback aliases on the same port', () => {
   }
   assert.equal(browserUrl('http://localhost:43101/', ['http://127.0.0.1:43100']), 'http://localhost:43101/')
   assert.throws(() => browserUrl('http://localhost/', ['http://[::1]:80']), { code: 'FORBIDDEN_ORIGIN' })
+})
+
+
+test('idempotent create requires the existing tab session to match', async () => {
+  const { browser, owner, createdViews } = createHarness()
+  const url = 'https://example.com/'
+  for (const sessionId of [undefined, 'owner-session']) {
+    const id = sessionId ?? 'legacy'
+    const data = { id, url, sessionId }
+    const first = await browser.command(owner, 'create', data)
+    assert.equal((await browser.command(owner, 'create', data)).id, first.id)
+    await assert.rejects(browser.command(owner, 'create', {
+      ...data, sessionId: 'other-session',
+    }), { code: 'FORBIDDEN_OWNER' })
+    if (sessionId) {
+      await assert.rejects(browser.command(owner, 'create', { id, url }), { code: 'FORBIDDEN_OWNER' })
+    }
+    await browser.command(owner, 'close', { id })
+  }
+  assert.equal(createdViews.length, 2)
 })

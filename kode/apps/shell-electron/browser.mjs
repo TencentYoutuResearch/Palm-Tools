@@ -27,10 +27,10 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '[::ffff:7f00
 
 function matchesBrowserOrigin(url, origin) {
   if (url.origin === origin) return true
-  if (!LOOPBACK_HOSTS.has(url.hostname)) return false
+  if (!LOOPBACK_HOSTS.has(url.hostname.replace(/\.$/, ''))) return false
   let other
   try { other = new URL(origin) } catch { return false }
-  if (!LOOPBACK_HOSTS.has(other.hostname) || !['http:', 'https:'].includes(other.protocol)) return false
+  if (!LOOPBACK_HOSTS.has(other.hostname.replace(/\.$/, '')) || !['http:', 'https:'].includes(other.protocol)) return false
   const port = value => value.port || (value.protocol === 'https:' ? '443' : '80')
   return port(url) === port(other)
 }
@@ -1367,7 +1367,12 @@ export class SidebarBrowser {
       if (data.sessionId !== undefined && (typeof data.sessionId !== 'string' || !SESSION_ID_RE.test(data.sessionId))) {
         throw browserError('INVALID_REQUEST', '浏览器会话标识无效。')
       }
-      if (page) return this.state(page)
+      if (page) {
+        if (page.sessionId !== data.sessionId) {
+          throw browserError('FORBIDDEN_OWNER', '浏览器页面属于其他会话。')
+        }
+        return this.state(page)
+      }
       if (this.pages.size >= 32) {
         throw browserError('TOO_MANY_PAGES', '侧栏浏览器打开的页面数量已达上限（32 页），请先关闭不需要的页面。')
       }
