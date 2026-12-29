@@ -58,11 +58,15 @@
     return null
   }
   function DirectoryFlow({ slots, renderFactorySlot, ...owner }) {
-    const entries = useSyncExternalStore(fn => slots.subscribe('sidebar.workspaces.directoryFlow', fn), () => slots.entries('sidebar.workspaces.directoryFlow'))
-    const readFactory = name => typeof slots.factory === 'function' ? slots.factory(name) : undefined
-    const subscribeFactory = name => fn => typeof slots.subscribeFactory === 'function' ? slots.subscribeFactory(name, fn) : () => {}
-    const webFactory = useSyncExternalStore(subscribeFactory('directory.browser.web'), () => readFactory('directory.browser.web'))
-    const nativeFactory = useSyncExternalStore(subscribeFactory('directory.browser.native'), () => readFactory('directory.browser.native'))
+    const subscribeEntries = useCallback(fn => slots.subscribe('sidebar.workspaces.directoryFlow', fn), [slots])
+    const getEntriesSnapshot = useCallback(() => slots.entries('sidebar.workspaces.directoryFlow'), [slots])
+    const entries = useSyncExternalStore(subscribeEntries, getEntriesSnapshot)
+    const subscribeWebFactory = useCallback(fn => (typeof slots.subscribeFactory === 'function' ? slots.subscribeFactory('directory.browser.web', fn) : () => {}), [slots])
+    const getWebFactorySnapshot = useCallback(() => (typeof slots.factory === 'function' ? slots.factory('directory.browser.web') : undefined), [slots])
+    const subscribeNativeFactory = useCallback(fn => (typeof slots.subscribeFactory === 'function' ? slots.subscribeFactory('directory.browser.native', fn) : () => {}), [slots])
+    const getNativeFactorySnapshot = useCallback(() => (typeof slots.factory === 'function' ? slots.factory('directory.browser.native') : undefined), [slots])
+    const webFactory = useSyncExternalStore(subscribeWebFactory, getWebFactorySnapshot)
+    const nativeFactory = useSyncExternalStore(subscribeNativeFactory, getNativeFactorySnapshot)
     const remote = transport?.current && transport.current !== 'local'
     const host = transport?.current ?? 'local'
     if (!remote && transport?.desktop?.pick && globalThis.kodeDesktop?.pickDirectory)
@@ -544,10 +548,10 @@
   }
   function SessionStatusAvatars({ root, rows, workspaces = [], statuses, archivedSessionIds = [], links = [], foldedChildParents }) {
     const statusSource = statuses === undefined && typeof avatarContext !== 'undefined' ? avatarContext?.get?.('uiSession')?.sessionStatus : undefined
-    const subscribedStatuses = typeof useSyncExternalStore === 'function' && statusSource
-      ? useSyncExternalStore(statusSource.subscribe ?? emptyAvatarSubscribe, statusSource.getSnapshot ?? emptyAvatarSnapshot)
+    const subscribedStatuses = typeof useSyncExternalStore === 'function'
+      ? useSyncExternalStore(statusSource?.subscribe ?? emptyAvatarSubscribe, statusSource?.getSnapshot ?? emptyAvatarSnapshot)
       : undefined
-    const activeStatuses = statuses ?? subscribedStatuses ?? (typeof emptyAvatarSnapshot === 'function' ? emptyAvatarSnapshot() : new Map())
+    const activeStatuses = statuses ?? (statusSource ? subscribedStatuses : undefined) ?? (typeof emptyAvatarSnapshot === 'function' ? emptyAvatarSnapshot() : new Map())
     const [targets, setTargets] = useState([]), [workspaceTargets, setWorkspaceTargets] = useState([])
     const computeMemo = (factory, deps) => (typeof useMemo === 'function' ? useMemo(factory, deps) : factory())
     const profileKey = computeMemo(

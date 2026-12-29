@@ -1082,12 +1082,13 @@
   function avatarRuleCustomModeLabel(mode) {
     return { contains: '包含', prefix: '前缀', exact: '精确' }[mode] ?? '包含'
   }
-  const emptyAvatarRulesDir = { data: null }
+  const emptyAvatarRulesDir = Object.freeze({ data: null })
+  const getEmptyAvatarRulesDir = () => emptyAvatarRulesDir
   function AvatarRulesSettings({ host = 'local', profiles: providedProfiles }) {
     const rulesState = useAvatarRules(host)
     const library = useAvatarLibrary()
     const dirStore = typeof directory === 'function' ? directory(undefined, host, true) : null
-    const dirSnapshot = useSyncExternalStore(dirStore ? dirStore.subscribe : emptyAvatarSubscribe, () => dirStore?.getSnapshot?.() ?? emptyAvatarRulesDir)
+    const dirSnapshot = useSyncExternalStore(dirStore?.subscribe ?? emptyAvatarSubscribe, dirStore?.getSnapshot ?? getEmptyAvatarRulesDir)
     useEffect(() => { if (!providedProfiles && dirStore) void dirStore.load() }, [providedProfiles, dirStore])
     const baseProfiles = providedProfiles ?? dirSnapshot.data?.profiles ?? AVATAR_RULE_BUILTIN_AGENTS
     const agentOptions = useMemo(() => {

@@ -815,38 +815,64 @@
         : dirSnap?.hosts?.find?.(item => item.id === 'local')?.sessions
     }
     const subscribe = (typeof useCallback === 'function' ? useCallback : fn => fn)(listener => {
+      if (!isLocalHost) return emptyAvatarSubscribe(listener)
       const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
       const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
       tree?.add?.(listener)
       const dir = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.subscribe?.(listener) : undefined
       return () => { a?.(); b?.(); tree?.delete?.(listener); dir?.() }
-    }, [source, catalog])
+    }, [isLocalHost, source, catalog])
+    const emptyBotsList = BotsSidebarSection._emptyBots ??= Object.freeze([])
+    const snapshotCacheRef = typeof useRef === 'function' ? useRef(null) : { current: null }
+    const computeRosterSnapshot = (botsList, statuses, rows, dirSessions) => {
+      const treeLinks = typeof sessionTreeStore === 'object' ? sessionTreeStore?.links : undefined
+      const cached = snapshotCacheRef.current
+      if (
+        cached
+        && cached.bots === botsList
+        && cached.watches === watches
+        && cached.statuses === statuses
+        && cached.rows === rows
+        && cached.dirSessions === dirSessions
+        && cached.treeLinks === treeLinks
+      ) {
+        return cached
+      }
+      const parts = new Array(botsList.length)
+      const entryById = new Map()
+      const partnerStates = new Array(botsList.length)
+      for (let i = 0; i < botsList.length; i++) {
+        const bot = botsList[i]
+        const status = partnerStatus(bot, watches, statuses, rows)
+        const state = botVisualState(bot, statuses, rows, watches, rosterLinks, dirSessions)
+        const lastActiveAt = liveBotLastActiveAt(bot, rows, dirSessions)
+        const activityState = botActivityState(bot, statuses, rows, watches, rosterLinks)
+        entryById.set(bot.id, { status, state, lastActiveAt })
+        partnerStates[i] = status
+        const pendingKey = status.pendingSessions.length
+          ? status.pendingSessions.map(item => `${item.id}:${item.kind}`).join(',')
+          : ''
+        parts[i] = `${bot.id}\x1f${bot.pinned === true ? 1 : 0}\x1f${bot.pinned_at ?? 0}\x1f${lastActiveAt}\x1f${status.attentionCount}\x1f${status.pendingCount}\x1f${status.pendingKind ?? ''}\x1f${pendingKey}\x1f${status.unreadCount}\x1f${status.notificationUnread}\x1f${status.unseenCount}\x1f${status.inProgressCount}\x1f${status.waitingCount}\x1f${status.doneCount}\x1f${status.busy ? 1 : 0}\x1f${activityState ?? ''}\x1f${state ?? ''}`
+      }
+      const next = { bots: botsList, watches, statuses, rows, dirSessions, treeLinks, key: parts.join('\x1e'), entryById, partnerStates }
+      snapshotCacheRef.current = next
+      return next
+    }
+    const getSnapshot = (typeof useCallback === 'function' ? useCallback : fn => fn)(() => {
+      if (!isLocalHost) return ''
+      const botsList = data?.bots ?? emptyBotsList
+      return computeRosterSnapshot(botsList, readStatuses(), readCatalog(), readDirSessions()).key
+    }, [isLocalHost, data?.bots, watches, source, catalog])
     // The sidebar order & badges depend on pin, live activity timestamps and unread/pending/activity facts for the roster.
-    // Native list updates for unrelated sessions no longer rerender the section.
-    useSyncExternalStore(subscribe, () => {
-      const statuses = readStatuses(), rows = readCatalog(), dirSessions = readDirSessions()
-      return JSON.stringify((data?.bots ?? []).map(bot => [
-        bot.id,
-        bot.pinned === true,
-        bot.pinned_at ?? 0,
-        liveBotLastActiveAt(bot, rows, dirSessions),
-        partnerStatus(bot, watches, statuses, rows),
-        botActivityState(bot, statuses, rows, watches, rosterLinks),
-        botVisualState(bot, statuses, rows, watches, rosterLinks, dirSessions),
-      ]))
-    })
+    // Reference-keyed caching avoids repeated full serialization and redundant per-bot evaluation across notifications.
+    useSyncExternalStore(subscribe, getSnapshot)
     const statuses = readStatuses(), catalogById = readCatalog(), dirSessions = readDirSessions()
-    const bots = data?.bots ?? []
+    const bots = data?.bots ?? emptyBotsList
     // One partnerStatus() row per bot: the rail, the header badge and the
-    // subscription snapshot all read the same numbers.
-    const compactEntryById = new Map()
-    const partnerStates = bots.map(bot => {
-      const status = partnerStatus(bot, watches, statuses, catalogById)
-      const state = botVisualState(bot, statuses, catalogById, watches, rosterLinks, dirSessions)
-      const lastActiveAt = liveBotLastActiveAt(bot, catalogById, dirSessions)
-      compactEntryById.set(bot.id, { status, state, lastActiveAt })
-      return status
-    })
+    // subscription snapshot all share the same cached computation.
+    const computed = computeRosterSnapshot(bots, statuses, catalogById, dirSessions)
+    const compactEntryById = computed.entryById
+    const partnerStates = computed.partnerStates
     const totalUnseen = partnerStates.reduce((sum, row) => sum + row.unreadCount, 0)
     const pending = partnerStates.flatMap(row => row.pendingSessions)
     const pendingBadge = pending.length > 0 && h(PendingBadge, { kind: pending[0].kind, count: pending.length })
@@ -2268,9 +2294,11 @@
         }, option.label)
       }))
   }
+  const EMPTY_BOT_DIR_SNAPSHOT = Object.freeze({ data: null })
+  const getEmptyBotDirSnapshot = () => EMPTY_BOT_DIR_SNAPSHOT
   function BotDelegationTab({ bot, draft, busy, onChange }) {
     const reg = typeof directory === 'function' ? directory(undefined, 'local', true) : null
-    const snap = reg ? useSyncExternalStore(reg.subscribe, reg.getSnapshot) : { data: null }
+    const snap = useSyncExternalStore(reg?.subscribe ?? emptyAvatarSubscribe, reg?.getSnapshot ?? getEmptyBotDirSnapshot)
     const profiles = (snap?.data && snap.data.profiles) || []
     const botsData = typeof useBotsData === 'function' ? useBotsData() : null
     const bots = Array.isArray(botsData?.bots) ? botsData.bots : []

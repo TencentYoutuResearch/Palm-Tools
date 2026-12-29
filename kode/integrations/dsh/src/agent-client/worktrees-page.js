@@ -622,6 +622,11 @@
             }, kodeT('查看全部 {n} 个分支…', { n: item.nonPrimary.length }))))
       }))
   }
+  const subscribeWorktreeTransport = fn => (
+    typeof transport !== 'undefined' && typeof transport?.subscribe === 'function'
+      ? transport.subscribe(fn)
+      : NOOP_STORE_SUBSCRIBE()
+  )
   function WorktreesSidebarSection({ wide = true, expandSidebar, isSolo = false, bindScrollerRef, openSession, sessions, workspaces } = {}) {
     const collapsed = useWorktreesCollapsed()
     const [cleaningAll, setCleaningAll] = useState(false)
@@ -633,10 +638,11 @@
     // The sidebar Worktree section always represents this device's local repositories,
     // staying stable and functional even when an SSH session is open.
     const host = 'local'
-    const activeHost = useSyncExternalStore(
-      fn => (typeof transport !== 'undefined' && typeof transport?.subscribe === 'function' ? transport.subscribe(fn) : NOOP_STORE_SUBSCRIBE()),
+    const getActiveHostSnapshot = useCallback(
       () => (typeof transport !== 'undefined' ? (transport?.getSnapshot?.()?.current ?? transport?.current ?? 'local') : (hostsData?.current ?? 'local')),
+      [hostsData?.current],
     )
+    const activeHost = useSyncExternalStore(subscribeWorktreeTransport, getActiveHostSnapshot)
     const { data: ledger, loaded } = useWorktreeLedgerState(host, { active: wide && !collapsed })
     const workspacesSvc = workspaces ?? (typeof avatarContext !== 'undefined' ? avatarContext?.get?.('workspaces') : undefined)
     const catalogSource = workspaceDir?.hosts?.length ? workspaceDir : hostsData

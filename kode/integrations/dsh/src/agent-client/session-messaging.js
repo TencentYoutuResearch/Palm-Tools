@@ -62,6 +62,17 @@
     return read.promise
   }
   function useNames(sessions) {
+    const emptyTreeLinks = useNames._emptyTreeLinks ??= Object.freeze([])
+    const subscribeTreeFallback = useNames._subscribeTree ??= fn => {
+      if (typeof sessionTreeStore !== 'object' || !sessionTreeStore?.listeners) return () => {}
+      sessionTreeStore.listeners.add(fn)
+      return () => { sessionTreeStore.listeners.delete(fn) }
+    }
+    const getTreeLinksFallback = useNames._getTreeLinks ??= () => (
+      typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links)
+        ? sessionTreeStore.links
+        : emptyTreeLinks
+    )
     const directory = useSyncExternalStore(namesStore.subscribe, namesStore.getSnapshot)
     const local = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
     const workspaceDirectory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
@@ -69,11 +80,8 @@
     const treeLinks = typeof useSessionTreeLinks === 'function'
       ? useSessionTreeLinks()
       : (typeof sessionTreeStore === 'object' && sessionTreeStore?.listeners && typeof useSyncExternalStore === 'function'
-        ? useSyncExternalStore(
-          fn => { sessionTreeStore.listeners.add(fn); return () => sessionTreeStore.listeners.delete(fn) },
-          () => sessionTreeStore.links ?? [],
-        )
-        : (typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : []))
+        ? useSyncExternalStore(subscribeTreeFallback, getTreeLinksFallback)
+        : getTreeLinksFallback())
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules('local') : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
     useEffect(() => { void refreshNames({ minIntervalMs: typeof NAMES_EVENT_THROTTLE_MS === 'number' ? NAMES_EVENT_THROTTLE_MS : 800 }) }, [])

@@ -997,16 +997,21 @@ const quotaClientCache = { value: null, at: 0, promise: null }
 const usageClientCache = new Map()
 const usageClientInflight = new Map()
 
+const noopIslandSubscribe = () => () => {}
+const getDefaultIslandAppearance = () => defaultIslandAppearance
+const getDesktopIdleActivity = () => desktopIdleActivity
+const getIdleIslandActivity = () => idleIslandActivity
+
 export function renderUsageIsland(react, react_dom, icons, { activity, appearance, desktop } = {}) {
   const resolveAvatar = desktop?.resolveAvatar ?? null
   const h = react.createElement
-  const storedPreferences = react.useSyncExternalStore(appearance?.subscribe ?? (() => () => {}), appearance?.getSnapshot ?? (() => defaultIslandAppearance))
+  const storedPreferences = react.useSyncExternalStore(appearance?.subscribe ?? noopIslandSubscribe, appearance?.getSnapshot ?? getDefaultIslandAppearance)
   const [localPrefOverride, setLocalPrefOverride] = react.useState(null)
   const preferences = localPrefOverride ? { ...storedPreferences, ...localPrefOverride } : storedPreferences
   const enabled = preferences.tokenIsland, tokenPeriod = preferences.tokenPeriod ?? 'today'
   const tokenMetric = ['tokens', 'tokens_cost', 'cost', 'none'].includes(preferences.tokenMetric) ? preferences.tokenMetric : 'tokens'
   const followRange = tokenPeriod === 'follow'
-  const status = react.useSyncExternalStore(activity?.subscribe ?? (() => () => {}), activity?.getSnapshot ?? (() => desktop ? desktopIdleActivity : idleIslandActivity))
+  const status = react.useSyncExternalStore(activity?.subscribe ?? noopIslandSubscribe, activity?.getSnapshot ?? (desktop ? getDesktopIdleActivity : getIdleIslandActivity))
   const [webOpen, setWebOpen] = react.useState(false), [webPresent, setPresent] = react.useState(false)
   const open = desktop?.open ?? webOpen, present = desktop?.present ?? webPresent
   const setOpen = desktop?.setOpen ?? setWebOpen

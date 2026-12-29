@@ -1410,6 +1410,15 @@
       }
     }, [root, activeBackground, video])
     const showVideo = root && video && !avatarState.deferPartnerMain && (display === 'motion' || !activeBackground)
+    const sceneMotionActive = Boolean(showVideo && display === 'motion')
+    useEffect(() => {
+      if (!root) return
+      if (sceneMotionActive) {
+        root.setAttribute('data-kode-scene-motion', '')
+        return () => { root.removeAttribute('data-kode-scene-motion') }
+      }
+      root.removeAttribute('data-kode-scene-motion')
+    }, [root, sceneMotionActive])
     useEffect(() => {
       if (!showVideo || !video) return
       recordWallpaperTimingFor(host, sessionId, 'video-src-set', {
