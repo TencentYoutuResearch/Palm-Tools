@@ -1201,3 +1201,11 @@ test('BotDelegationTab passes currentBotId for self-loop guard and normalizeBotD
   assert.ok(harness.renderer.textOf(selfOption).includes('当前伙伴 · 防自环'))
   assert.equal(otherOption.props.disabled, false)
 })
+
+test('empty role catalogs suppress turn and steering rules even on older bridges', () => {
+  const settings = { messaging_enabled: true, delegation_trigger_prompt: 'Use a role' }
+  const catalog = { delegationAutoTrigger: true, delegationRoles: [] }
+  for (const steering of [false, true]) {
+    assert.equal(delegationTriggerInput(settings, { catalog, steering }), undefined)
+  }
+})

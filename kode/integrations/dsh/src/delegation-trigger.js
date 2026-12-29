@@ -99,6 +99,7 @@ function stripContextBlock(text, taskBoardHeader, taskBoardEnd) {
 
 export function delegationTriggerInput(settings, { codex, steering = false, catalog } = {}) {
   if (catalog?.delegationEnabled === false || catalog?.delegationAutoTrigger === false) return undefined
+  if (Array.isArray(catalog?.delegationRoles) && !catalog.delegationRoles.length) return undefined
   const enabled = catalog?.delegationEnabled === true
     ? settings?.messaging_enabled !== false
     : Boolean(settings?.messaging_enabled)

@@ -2,7 +2,7 @@
 //! session template with an identity: persona, Agent, memory scope and a
 //! permission ceiling. Kode owns the identity; extensions (teams, routines,
 //! IM) only use it. Stored as one versioned workbench document.
-use super::{delegation_roles, integrations, model::valid_id, Hub};
+use super::{delegation_roles, model::valid_id, Hub};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -42,16 +42,6 @@ pub struct BotDelegation {
     pub trigger_prompt: Option<String>,
     #[serde(default)]
     pub roles: Vec<delegation_roles::Role>,
-}
-
-impl BotDelegation {
-    fn snapshot(document: &Value, prompt: String) -> Result<Self> {
-        Ok(Self {
-            enabled: None,
-            trigger_prompt: (!prompt.trim().is_empty()).then_some(prompt),
-            roles: delegation_roles::all(document)?,
-        })
-    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -711,18 +701,7 @@ pub async fn change_request(hub: &std::sync::Arc<Hub>, mut body: Value) -> Resul
     } else {
         None
     };
-    let mut change = Change::deserialize(&body)?;
-    // A worker's local documents may be stale. Fetch the controller's snapshot
-    // before taking the synchronous roster lock; never await with it held.
-    if let Change::Upsert { bot } = &mut change {
-        if bot.id.is_empty() && body["bot"].get("delegation").is_none() && super::agent_authority::node(hub)?.is_some() {
-            let settings = integrations::settings(hub)?;
-            let (document, policy) = tokio::try_join!(
-                delegation_roles::document(hub), settings.delegation_policy(hub)
-            )?;
-            bot.delegation = Some(BotDelegation::snapshot(&document, policy.prompt)?);
-        }
-    }
+    let change = Change::deserialize(&body)?;
     change_with_saved_id(hub, change, Some(&body["bot"]), expected, pinned, None)
 }
 
@@ -756,14 +735,7 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
         // clears an override; an omitted key from an old editor preserves it.
         let omitted = |key: &str| payload.is_some_and(|v| v.get(key).is_none());
         delegation_explicit = payload.map_or(bot.delegation.is_some(), |v| v.get("delegation").is_some_and(|d| !d.is_null()));
-        if bot.id.is_empty() {
-            if bot.delegation.is_none() && (payload.is_none() || omitted("delegation")) {
-                bot.delegation = Some(BotDelegation::snapshot(
-                    &hub.store.document(delegation_roles::KEY)?,
-                    integrations::settings(hub)?.delegation_trigger_prompt,
-                )?);
-            }
-        } else if let Some(existing) = roster.bots.iter().find(|row| row.id == bot.id) {
+        if let Some(existing) = roster.bots.iter().find(|row| row.id == bot.id) {
             if omitted("default_cwd") {
                 bot.default_cwd.clone_from(&existing.default_cwd);
             }

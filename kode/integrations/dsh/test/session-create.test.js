@@ -459,3 +459,14 @@ test('SSH delegation takes the originating role, validates the target and pins t
   await assert.rejects(target.create({ ...request, idempotency_key: 'absent-cli' }, undefined, route), /执行主机未找到/)
   assert.equal(target.createdIds.length, 1)
 })
+
+test('saved roles can list and launch a built-in hidden by a custom CLI', async () => {
+  const h = fixture()
+  const runtime = h.services.kodeAgents
+  runtime.profiles.list()[0].id = 'builtin-codex'
+  runtime.appearance = { profilesView: () => [{ id: 'custom', name: 'Custom', type: 'codex' }] }
+  h.roles.push({ id: 'review', name: 'Review', description: 'Check changes', profileId: 'builtin-codex', enabled: true })
+  assert.equal((await h.creator.catalog())[0].profileId, 'builtin-codex')
+  await h.create({ title: 'Review', task: 'Check changes', role_id: 'review', idempotency_key: 'hidden' })
+  assert.equal(h.starts(), 1)
+})

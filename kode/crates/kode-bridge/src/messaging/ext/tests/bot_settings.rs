@@ -100,7 +100,7 @@ async fn session_policy_summarizes_only_recent_open_tasks_for_the_session_bot() 
 }
 
 #[tokio::test]
-async fn bots_snapshot_all_roles_and_legacy_edits_preserve_independent_settings() {
+async fn bots_inherit_roles_and_legacy_edits_preserve_independent_settings() {
     let s = server().await;
     let set_global = |revision, id: &str| {
         s.hub
@@ -124,16 +124,15 @@ async fn bots_snapshot_all_roles_and_legacy_edits_preserve_independent_settings(
     set_global(0, "first");
     let first = bots(&s, create("A")).await;
     let id = &first["saved_id"];
+    let token = register(&s, "inheriting-main");
+    bots(&s, json!({"action":"adopt","session":"inheriting-main","id":id})).await;
     set_global(1, "latest");
+    let catalog = get(&s, &token, "session-tools/catalog").await;
+    assert_eq!(catalog["delegationRoles"][0]["id"], "latest");
+    assert_eq!(catalog["delegationTrigger"]["prompt"], "Route to latest");
     let second = bots(&s, create("B")).await;
-    for (index, name) in [(0, "first"), (1, "latest")] {
-        assert_eq!(
-            second["bots"][index]["delegation"],
-            json!({
-                "roles":[role(name,true),role("paused",false)],"triggerPrompt":format!("Route to {name}")
-            })
-        );
-    }
+    assert!(first["bots"][0].get("delegation").is_none());
+    assert!(second["bots"][1].get("delegation").is_none());
     let mut edit = create("A2");
     edit["bot"]["id"] = id.clone();
     let mut custom = edit.clone();
