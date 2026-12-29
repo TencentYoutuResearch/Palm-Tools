@@ -11,6 +11,8 @@ import { promisify } from 'node:util'
 const execFileAsync = promisify(execFile)
 
 export const MAX_BACKGROUND_VIDEO_BYTES = 100 * 1024 * 1024
+export const MAX_OPEN_RANGE_BYTES = 4 * 1024 * 1024
+export const MAX_NO_VIDEO_REMUX_CACHE = 256
 export const THUMB_WIDTH_BUCKETS = [80, 160, 320, 480, 640, 960, 1280]
 export const DEFAULT_THUMB_CONCURRENCY = 4
 export const DEFAULT_BACKGROUND_THUMB_CONCURRENCY = 2
@@ -532,12 +534,14 @@ export async function importBackgroundVideo(directory, request) {
 
 function videoByteRange(header, size) {
   if (!header) return { start: 0, end: size - 1 }
-  const match = /^bytes=(\d*)-(\d*)$/.exec(header)
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim())
   if (!match || (!match[1] && !match[2])) return
   const first = Number(match[1]), last = match[2] ? Number(match[2]) : size - 1
   if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last)) return
   const start = match[1] ? first : Math.max(0, size - last)
-  const end = match[1] ? Math.min(size - 1, last) : size - 1
+  const end = match[1]
+    ? Math.min(size - 1, match[2] ? last : start + MAX_OPEN_RANGE_BYTES - 1)
+    : size - 1
   if (start <= end && start < size) return { start, end }
 }
 
@@ -552,33 +556,69 @@ function requestHasVersion(request, options) {
   }
 }
 
+class InvalidMp4BoxError extends Error {}
+
 // Inspect only MP4 box headers, skipping media payloads by offset.
 async function* mp4Boxes(file, start, end, budget) {
   const header = Buffer.alloc(16)
   while (start < end) {
     if (--budget.remaining < 0 || end - start < 8
-      || (await file.read(header, 0, 8, start)).bytesRead !== 8) throw new Error('Invalid MP4 box')
+      || (await file.read(header, 0, 8, start)).bytesRead !== 8) throw new InvalidMp4BoxError('Invalid MP4 box')
     let size = header.readUInt32BE()
     let headerSize = 8
     if (size === 1) {
       if (end - start < 16 || (await file.read(header, 8, 8, start + 8)).bytesRead !== 8) {
-        throw new Error('Invalid MP4 box length')
+        throw new InvalidMp4BoxError('Invalid MP4 box length')
       }
       size = Number(header.readBigUInt64BE(8))
       headerSize = 16
     } else if (size === 0) {
       size = end - start
     }
-    if (size < headerSize || size > end - start) throw new Error('Invalid MP4 box length')
+    if (size < headerSize || size > end - start) throw new InvalidMp4BoxError('Invalid MP4 box length')
     yield { type: header.toString('latin1', 4, 8), start: start + headerSize, end: start + size }
     start += size
   }
 }
 
-async function needsVideoRemux(path, source) {
+const noVideoRemuxCache = new Map()
+const videoProbes = new Map()
+let videoBoxScanCount = 0
+let noVideoRemuxHitCount = 0
+
+function hasNoVideoRemux(path, revision, recordHit = false) {
+  const cached = noVideoRemuxCache.get(path)
+  if (cached !== revision) {
+    if (cached !== undefined && recordHit) noVideoRemuxCache.delete(path)
+    return false
+  }
+  noVideoRemuxCache.delete(path)
+  noVideoRemuxCache.set(path, revision)
+  if (recordHit) noVideoRemuxHitCount += 1
+  return true
+}
+
+function rememberNoVideoRemux(path, revision) {
+  noVideoRemuxCache.delete(path)
+  noVideoRemuxCache.set(path, revision)
+  while (noVideoRemuxCache.size > MAX_NO_VIDEO_REMUX_CACHE) {
+    noVideoRemuxCache.delete(noVideoRemuxCache.keys().next().value)
+  }
+}
+
+export function videoRemuxStats() {
+  return {
+    boxScans: videoBoxScanCount,
+    noRemuxHits: noVideoRemuxHitCount,
+    noRemuxEntries: noVideoRemuxCache.size,
+  }
+}
+
+async function inspectVideoRemux(path, source, revision) {
   const file = await open(path, 'r')
   try {
-    if (sourceRevision(await file.stat({ bigint: true })) !== sourceRevision(source)) return false
+    if (sourceRevision(await file.stat({ bigint: true })) !== revision) return 'changed'
+    videoBoxScanCount += 1
     const budget = { remaining: 1024 }
     let movie, media
     for await (const box of mp4Boxes(file, 0, Number(source.size), budget)) {
@@ -586,8 +626,8 @@ async function needsVideoRemux(path, source) {
       if (box.type === 'mdat') media ??= box
       if (movie && media) break
     }
-    if (!movie || !media) return false
-    if (movie.start > media.start) return true
+    if (!movie || !media) return 'no-remux'
+    if (movie.start > media.start) return 'remux'
     const handler = Buffer.alloc(4)
     for await (const track of mp4Boxes(file, movie.start, movie.end, budget)) {
       if (track.type !== 'trak') continue
@@ -596,11 +636,17 @@ async function needsVideoRemux(path, source) {
         for await (const box of mp4Boxes(file, metadata.start, metadata.end, budget)) {
           if (box.type === 'hdlr' && box.end - box.start >= 12
             && (await file.read(handler, 0, 4, box.start + 8)).bytesRead === 4
-            && handler.toString('latin1') === 'soun') return true
+            && handler.toString('latin1') === 'soun') return 'remux'
         }
       }
     }
-    return false
+    return 'no-remux'
+  } catch (error) {
+    if (error instanceof InvalidMp4BoxError
+      && sourceRevision(await file.stat({ bigint: true }).catch(() => ({}))) === revision) {
+      return 'no-remux'
+    }
+    return 'error'
   } finally {
     await file.close()
   }
@@ -622,6 +668,7 @@ export function backgroundVideoVersion(info, remux = false) {
 
 export async function cachedBackgroundVideo(path, cacheDir, source) {
   const proxy = videoRemuxPath(path, cacheDir, source)
+  if (hasNoVideoRemux(path, sourceRevision(source))) return { path: proxy, info: null, version: undefined }
   const info = await stat(proxy, { bigint: true }).catch(() => null)
   return { path: proxy, info, version: validRemux(info, source) ? backgroundVideoVersion(info, true) : undefined }
 }
@@ -653,58 +700,81 @@ export async function prewarmBackgroundVideos(candidates, signal, exec = execFil
   }
 }
 
-export async function resolveBackgroundVideo(path, cacheDir, exec = execFileAsync, warmSignal) {
-  if (!warmSignal) {
+export async function resolveBackgroundVideo(path, cacheDir, execOrOptions = execFileAsync, warmSignal, sourceInfo) {
+  const options = typeof execOrOptions === 'object' && execOrOptions !== null ? execOrOptions : null
+  const exec = typeof execOrOptions === 'function' ? execOrOptions : (options?.exec ?? execFileAsync)
+  const signal = options ? options.warmSignal : warmSignal
+  const providedSource = options ? options.source : sourceInfo
+  if (!signal) {
     videoLastRequestAt = Date.now()
     if (videoPrewarm?.path !== path) videoPrewarm?.controller.abort()
   }
-  warmSignal?.throwIfAborted()
-  const source = await stat(path, { bigint: true })
+  signal?.throwIfAborted()
+  const source = typeof providedSource?.size === 'bigint' ? providedSource : await stat(path, { bigint: true })
   if (!source.isFile() || source.size > BigInt(MAX_BACKGROUND_VIDEO_BYTES) || source.size <= 0n) throw new Error('Invalid video file')
   const revision = sourceRevision(source)
+  if (hasNoVideoRemux(path, revision, true)) {
+    return { path, version: backgroundVideoVersion(source) }
+  }
   const cached = await cachedBackgroundVideo(path, cacheDir, source)
   const proxy = cached.path
   if (cached.version) {
     scheduleMediaCacheSweep(cacheDir, proxy)
     return cached
   }
-  if (!videoJobs.has(proxy) && videoJobs.size < 8 && Date.now() >= (videoRetryAfter.get(proxy) ?? 0)) {
-    activeCacheFiles.add(proxy)
-    const job = videoPool.run(1, !warmSignal, async () => {
-      const temporary = `${proxy.slice(0, -4)}.${randomUUID()}.tmp.mp4`
-      let published = false
-      try {
-        warmSignal?.throwIfAborted()
-        if (!await needsVideoRemux(path, source).catch(() => false)) return
-        await mkdir(cacheDir, { recursive: true })
-        warmSignal?.throwIfAborted()
-        await exec('ffmpeg', ['-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file',
-          '-f', 'mov', '-enable_drefs', '0', '-i', path,
-          '-map', '0:v:0', '-c:v', 'copy', '-an', '-movflags', '+faststart', temporary],
-        { timeout: 120_000, signal: warmSignal })
-        warmSignal?.throwIfAborted()
-        const output = await stat(temporary, { bigint: true })
-        if (validRemux(output, source) && sourceRevision(await stat(path, { bigint: true })) === revision) {
-          await rename(temporary, proxy)
-          published = true
-          scheduleMediaCacheSweep(cacheDir, proxy)
+  if (!videoJobs.has(proxy) && Date.now() >= (videoRetryAfter.get(proxy) ?? 0)) {
+    let probe = videoProbes.get(proxy)
+    if (!probe) {
+      probe = inspectVideoRemux(path, source, revision)
+        .catch(() => 'error')
+        .then(verdict => {
+          if (verdict === 'no-remux') rememberNoVideoRemux(path, revision)
+          return verdict
+        })
+        .finally(() => {
+          videoProbes.delete(proxy)
+        })
+      videoProbes.set(proxy, probe)
+    }
+    const verdict = await probe
+    signal?.throwIfAborted()
+    if (verdict === 'remux' && !videoJobs.has(proxy) && videoJobs.size < 8 && Date.now() >= (videoRetryAfter.get(proxy) ?? 0)) {
+      activeCacheFiles.add(proxy)
+      const job = videoPool.run(1, !signal, async () => {
+        const temporary = `${proxy.slice(0, -4)}.${randomUUID()}.tmp.mp4`
+        let published = false
+        try {
+          signal?.throwIfAborted()
+          await mkdir(cacheDir, { recursive: true })
+          signal?.throwIfAborted()
+          await exec('ffmpeg', ['-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file',
+            '-f', 'mov', '-enable_drefs', '0', '-i', path,
+            '-map', '0:v:0', '-c:v', 'copy', '-an', '-movflags', '+faststart', temporary],
+          { timeout: 120_000, signal })
+          signal?.throwIfAborted()
+          const output = await stat(temporary, { bigint: true })
+          if (validRemux(output, source) && sourceRevision(await stat(path, { bigint: true })) === revision) {
+            await rename(temporary, proxy)
+            published = true
+            scheduleMediaCacheSweep(cacheDir, proxy)
+          }
+        } catch {
+          // Keep serving the source when remuxing fails.
+        } finally {
+          activeCacheFiles.delete(proxy)
+          await unlink(temporary).catch(() => {})
+          videoJobs.delete(proxy)
+          videoRetryAfter.delete(proxy)
+          if (!published && !signal?.aborted) {
+            videoRetryAfter.set(proxy, Date.now() + 60_000)
+            if (videoRetryAfter.size > 256) videoRetryAfter.delete(videoRetryAfter.keys().next().value)
+          }
         }
-      } catch {
-        // Keep serving the source when remuxing fails.
-      } finally {
-        activeCacheFiles.delete(proxy)
-        await unlink(temporary).catch(() => {})
-        videoJobs.delete(proxy)
-        videoRetryAfter.delete(proxy)
-        if (!published && !warmSignal?.aborted) {
-          videoRetryAfter.set(proxy, Date.now() + 60_000)
-          if (videoRetryAfter.size > 256) videoRetryAfter.delete(videoRetryAfter.keys().next().value)
-        }
-      }
-    })
-    videoJobs.set(proxy, job)
+      })
+      videoJobs.set(proxy, job)
+    }
   }
-  if (warmSignal) await videoJobs.get(proxy)
+  if (signal) await videoJobs.get(proxy)
   return { path, version: backgroundVideoVersion(source) }
 }
 
