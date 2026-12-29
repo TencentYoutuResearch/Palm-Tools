@@ -525,7 +525,7 @@ fn describe(path: &Path, metadata: &fs::Metadata) -> Value {
 
 pub(crate) async fn inspect(ctx: &super::Ctx, id: u64, raw: String, list: bool, owner: bool) -> Response {
     let Some(roots) = load_roots(ctx, id, owner).await else {
-        return StatusCode::NOT_FOUND.into_response();
+        return (StatusCode::NOT_FOUND, axum::Json(json!({"detail": "session unavailable"}))).into_response();
     };
     let (status, value) = inspect_path(roots, raw, list, owner).await;
     (StatusCode::from_u16(status).unwrap(), axum::Json(value)).into_response()
@@ -1016,10 +1016,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .unwrap();
-        let url = format!(
-            "http://{}/api/v1/sessions/{id}/media",
-            listener.local_addr().unwrap()
-        );
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let url = format!("{base}/api/v1/sessions/{id}/media");
         let router = crate::build_router(ctx);
         let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let http = reqwest::Client::new();
@@ -1087,6 +1085,19 @@ mod tests {
                 .query(&[("path", path)])
                 .bearer_auth("test-token")
         };
+        let unavailable = http
+            .get(format!("{base}/api/v1/sessions/{}/fs-stat", u64::MAX))
+            .query(&[("path", "clip.mp4")])
+            .bearer_auth("test-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unavailable.status(), StatusCode::NOT_FOUND);
+        assert_eq!(unavailable.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(
+            unavailable.json::<Value>().await.unwrap(),
+            json!({"detail": "session unavailable"})
+        );
         let info: Value = workspace_api("stat", "clip.mp4")
             .send()
             .await
