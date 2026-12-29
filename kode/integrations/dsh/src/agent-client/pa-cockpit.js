@@ -3511,22 +3511,18 @@
     })()
     return paSummaryInFlight
   }
+  const subscribePaSummary = listener => {
+    paSummaryListeners.add(listener)
+    return () => { paSummaryListeners.delete(listener) }
+  }
+  const getPaSummarySnapshot = () => paSummarySnap
   function usePaSummary({ includeProfile = false } = {}) {
-    const snap = useSyncExternalStore(
-      listener => {
-        paSummaryListeners.add(listener)
-        if (!paSummarySnap.loaded || (includeProfile && !paSummarySnap.profile && !paSummarySnap.unavailable)) {
-          void refreshPaSummary({ includeProfile })
-        }
-        return () => { paSummaryListeners.delete(listener) }
-      },
-      () => paSummarySnap,
-    )
+    const snap = useSyncExternalStore(subscribePaSummary, getPaSummarySnapshot)
     useEffect(() => {
-      if (includeProfile && !snap.profile && !snap.unavailable) {
-        void refreshPaSummary({ includeProfile: true })
+      if (!snap.loaded || (includeProfile && !snap.profile && !snap.unavailable)) {
+        void refreshPaSummary({ includeProfile })
       }
-    }, [includeProfile, snap.profile, snap.unavailable])
+    }, [includeProfile, snap.loaded, snap.profile, snap.unavailable])
     return snap
   }
 
@@ -3589,10 +3585,9 @@
 
   function usePaPanelSelected() {
     const panelInfo = typeof avatarContext !== 'undefined' ? avatarContext?.get?.('layout')?.panelInfo : null
-    return useSyncExternalStore(
-      listener => panelInfo?.subscribe?.(listener) ?? (() => {}),
-      () => panelInfo?.getSnapshot?.()?.activePanelId === 'kode-pa',
-    )
+    const subscribe = useCallback(listener => panelInfo?.subscribe?.(listener) ?? (() => {}), [panelInfo])
+    const getSnapshot = useCallback(() => panelInfo?.getSnapshot?.()?.activePanelId === 'kode-pa', [panelInfo])
+    return useSyncExternalStore(subscribe, getSnapshot)
   }
 
   function PaSidebarCard({ wide = true } = {}) {

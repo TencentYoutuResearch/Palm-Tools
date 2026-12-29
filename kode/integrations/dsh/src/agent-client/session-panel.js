@@ -1194,9 +1194,19 @@
     }, [store])
     return links
   }
+  const EMPTY_SESSION_CATALOG_BY_ID = Object.freeze({})
   function useSessionCatalog() {
     const catalog = avatarContext?.sessions?.list
-    return useSyncExternalStore(catalog?.subscribe ?? emptyAvatarSubscribe, () => catalog?.getSnapshot?.()?.byId ?? {}) ?? {}
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribe = stabilize(
+      listener => (catalog?.subscribe ? catalog.subscribe(listener) : emptyAvatarSubscribe(listener)),
+      [catalog],
+    )
+    const getSnapshot = stabilize(
+      () => catalog?.getSnapshot?.()?.byId ?? EMPTY_SESSION_CATALOG_BY_ID,
+      [catalog],
+    )
+    return useSyncExternalStore(subscribe, getSnapshot)
   }
   const sessionRowTitle = (id, byId, fallback) => byId?.[id]?.title ?? byId?.[id]?.displayTitle ?? byId?.[id]?.projections?.values?.title ?? fallback ?? '未命名会话'
   /** Ordinary sessions: every descendant the session tree knows, nearest first, deduplicated — not just the recent turns. */
@@ -1423,21 +1433,28 @@
       child && h(NativeSubagentDetails, { child, onClose: () => setSelected(null) }))
   }
   const nativeCatalogCache = new WeakMap()
+  const nativeFilteredStateCache = new WeakMap()
   function hideLegacyNativeChildren(state) {
     let projectionsBySession = state.projectionsBySession
     if (!projectionsBySession) return state
-    const cached = nativeCatalogCache.get(projectionsBySession)
-    if (cached) return cached === projectionsBySession ? state : { ...state, projectionsBySession: cached }
-    for (const [id, snapshot] of Object.entries(state.projectionsBySession)) {
-      const catalog = snapshot.values?.subagentCatalog
-      if (!Array.isArray(catalog)) continue
-      const entries = catalog.filter(child => child.mode !== 'external' || !child.id?.startsWith('kode-native:'))
-      if (entries.length === catalog.length) continue
-      if (projectionsBySession === state.projectionsBySession) projectionsBySession = { ...projectionsBySession }
-      projectionsBySession[id] = { ...snapshot, values: { ...snapshot.values, subagentCatalog: entries } }
+    const cachedState = nativeFilteredStateCache.get(state)
+    if (cachedState) return cachedState
+    let cached = nativeCatalogCache.get(projectionsBySession)
+    if (!cached) {
+      for (const [id, snapshot] of Object.entries(state.projectionsBySession)) {
+        const catalog = snapshot.values?.subagentCatalog
+        if (!Array.isArray(catalog)) continue
+        const entries = catalog.filter(child => child.mode !== 'external' || !child.id?.startsWith('kode-native:'))
+        if (entries.length === catalog.length) continue
+        if (projectionsBySession === state.projectionsBySession) projectionsBySession = { ...projectionsBySession }
+        projectionsBySession[id] = { ...snapshot, values: { ...snapshot.values, subagentCatalog: entries } }
+      }
+      nativeCatalogCache.set(state.projectionsBySession, projectionsBySession)
+      cached = projectionsBySession
     }
-    nativeCatalogCache.set(state.projectionsBySession, projectionsBySession)
-    return projectionsBySession === state.projectionsBySession ? state : { ...state, projectionsBySession }
+    const nextState = cached === state.projectionsBySession ? state : { ...state, projectionsBySession: cached }
+    nativeFilteredStateCache.set(state, nextState)
+    return nextState
   }
   function FilteredSubagentCatalog({ native, useSessions, ...props }) {
     const useFilteredSessions = React.useCallback(select => useSessions(state => select(hideLegacyNativeChildren(state))), [useSessions])
@@ -1608,7 +1625,10 @@
   }
 
   function RelayTrigger(props) {
-    const entries = useSyncExternalStore(fn => props.slots.subscribe('conversation.chat.node', fn), () => props.slots.entries('conversation.chat.node'))
+    const slots = props.slots
+    const subscribe = useCallback(fn => slots.subscribe('conversation.chat.node', fn), [slots])
+    const getSnapshot = useCallback(() => slots.entries('conversation.chat.node'), [slots])
+    const entries = useSyncExternalStore(subscribe, getSnapshot)
     const nameOf = useNames(props.sessions)
     const relay = parseRelay(props.node.data)
     if (relay) return h(RelayCard, { relay, time: props.node.data.time, nameOf, sessionId: props.sessionId, node: props.node, useChat: props.useChat, useProjection: props.useProjection })

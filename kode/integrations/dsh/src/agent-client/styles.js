@@ -839,6 +839,10 @@ body[data-ds-dark-theme] [data-conversation-content][data-kode-scene]{
 .kode-scene-video[data-scene-mode="motion"]>video{opacity:var(--kode-scene-video-opacity);transform:translateZ(0);contain:strict}
 .kode-scene-video[data-scene-mode="motion"]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,transparent 0%,color-mix(in srgb,var(--dsw-alias-bg-base) 28%,transparent) 22%,color-mix(in srgb,var(--dsw-alias-bg-base) 28%,transparent) 78%,transparent 100%)}
 body[data-ds-dark-theme] .kode-scene-video[data-scene-mode="motion"]::after{background:linear-gradient(90deg,transparent 0%,color-mix(in srgb,var(--dsw-alias-bg-base) 24%,transparent) 22%,color-mix(in srgb,var(--dsw-alias-bg-base) 24%,transparent) 78%,transparent 100%)}
+[data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-goal-panel{background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)) 95%,transparent);backdrop-filter:none;-webkit-backdrop-filter:none}
+[data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-subagents-panel-head{background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 96%,transparent);backdrop-filter:none;-webkit-backdrop-filter:none}
+[data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-preview .kode-preview-glass,[data-slot="root"]:has([data-conversation-content][data-kode-scene][data-kode-scene-motion]) .kode-preview .kode-preview-glass{background:color-mix(in srgb,var(--dsw-alias-bg-module-platform) 95%,transparent);backdrop-filter:none;-webkit-backdrop-filter:none}
+[data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-bot-settings-topbar{background:color-mix(in srgb,var(--dsw-alias-bg-module-platform) 94%,transparent);backdrop-filter:none;-webkit-backdrop-filter:none}
 /* DSH keeps the pinned session-panel end reserve whenever its probe carries
    [data-session-panel-reserve], even when the probe's sub-pixel width (<1px)
    leaves the docked <aside data-session-panel> unmounted. That empty gutter

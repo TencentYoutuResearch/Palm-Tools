@@ -9,7 +9,7 @@
   const subagentStatusLabels = { working: '运行中', waiting: '等待中', completed: '已完成', failed: '失败' }
   const nativeStandardStatus = { running: 'working', unknown: 'working', awaiting: 'waiting', idle: 'waiting', completed: 'completed', failed: 'failed', cancelled: 'failed', disconnected: 'failed' }
   const isActiveEntry = entry => entry.status === 'working' || entry.status === 'waiting'
-  const emptyLiveSessions = { byId: {} }, noopLiveSubscribe = () => () => {}
+  const emptyLiveSessions = Object.freeze({ byId: Object.freeze({}) }), noopLiveSubscribe = () => () => {}, getEmptyLiveSessions = () => emptyLiveSessions
 
   /** `kodeNativeSubagents` projection children in the standard record shape. */
   function standardNativeSubagents(children) {
@@ -563,7 +563,7 @@
     }, [relayRevision])
     const links = useLinkedSessions()
     const listed = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
-    const live = useSyncExternalStore(sessions?.subscribe ?? noopLiveSubscribe, sessions?.getSnapshot ?? (() => emptyLiveSessions))?.byId ?? {}
+    const live = useSyncExternalStore(sessions?.subscribe ?? noopLiveSubscribe, sessions?.getSnapshot ?? getEmptyLiveSessions)?.byId ?? emptyLiveSessions.byId
     const statuses = useSessionStatuses()
     const directory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
     const roster = typeof useBotsData === 'function' ? useBotsData() : null

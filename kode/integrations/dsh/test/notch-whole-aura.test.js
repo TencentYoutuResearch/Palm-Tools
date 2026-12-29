@@ -175,17 +175,19 @@ test('Plan A removes legacy 6px status dots, mounts U-aura layers, and propagate
   assert.doesNotMatch(css, /\.kode-n1-top-dot\b/)
   assert.match(css, /padding:0 1\.75px 1\.75px 1\.75px/)
   assert.match(css, /mask-composite:exclude/)
-  assert.match(css, /@keyframes kode-notch-aura-stream\{from\{background-position:0 0\}to\{background-position:260px 0\}\}/)
-  assert.match(css, /@keyframes kode-notch-aura-stream-wash\{from\{background-position:0 0,0 0\}to\{background-position:0 0,260px 0\}\}/)
+  assert.match(css, /@keyframes kode-notch-aura-stream\{from\{transform:translate3d\(0,0,0\)\}to\{transform:translate3d\(260px,0,0\)\}\}/)
+  assert.match(css, /@keyframes kode-notch-aura-stream-wash\{from\{transform:translate3d\(0,0,0\)\}to\{transform:translate3d\(260px,0,0\)\}\}/)
+  assert.doesNotMatch(css, /@keyframes kode-notch-aura-stream[^{]*\{[^}]*background-position/, 'notch stream keyframes must use GPU translate3d instead of background-position')
   assert.doesNotMatch(css, /kode-notch-aura-stream-dual/)
-  assert.match(css, /:is\(\.kode-token-notch,\.kode-n1-top-strip\)\[data-state=delegating\]>\.kode-notch-aura-rim\{[^}]*kode-notch-aura-stream 2\.1s linear infinite/)
-  assert.match(css, /:is\(\.kode-token-notch,\.kode-n1-top-strip\)\[data-state=delegating\]>\.kode-notch-aura-wash\{[^}]*kode-notch-aura-stream-wash 2\.1s linear infinite/)
+  assert.match(css, /:is\(\.kode-token-notch,\.kode-n1-top-strip\)\[data-state=delegating\]>\.kode-notch-aura-rim::before\{[^}]*will-change:transform;animation:kode-notch-aura-stream 2\.1s linear infinite/)
+  assert.match(css, /:is\(\.kode-token-notch,\.kode-n1-top-strip\)\[data-state=delegating\]>\.kode-notch-aura-wash::before\{[^}]*will-change:transform;animation:kode-notch-aura-stream-wash 2\.1s linear infinite/)
   assert.match(css, /@keyframes kode-notch-aura-awaiting-beacon\{/)
   assert.match(css, /@keyframes kode-notch-aura-done-breathe\{/)
   assert.ok(builtClient.includes('kode-notch-aura-rim'), 'rebuilt packages/chat/client.js includes Plan A aura layers')
   assert.ok(builtClient.includes('kode-notch-aura-awaiting-beacon'), 'rebuilt packages/chat/client.js includes Plan A awaiting beacon')
   assert.ok(!builtClient.includes('kode-notch-aura-stream-dual'), 'rebuilt packages/chat/client.js drops legacy sparse dual stream')
-  assert.ok(builtClient.includes('[data-state=delegating]>.kode-notch-aura-rim{background-image:linear-gradient(90deg,rgba(167,139,250,.24)'), 'rebuilt packages/chat/client.js aligns delegating rim with continuous violet stream')
+  assert.ok(builtClient.includes('[data-state=delegating]>.kode-notch-aura-rim::before{content:\\"\\";position:absolute;inset:0 -260px;pointer-events:none;background-image:linear-gradient(90deg,rgba(167,139,250,.24)'), 'rebuilt packages/chat/client.js aligns delegating rim with GPU-composited continuous violet stream')
+  assert.ok(!builtClient.includes('@keyframes kode-notch-aura-stream{from{background-position'), 'rebuilt packages/chat/client.js drops background-position stream animation')
   assert.ok(!builtClient.includes('.kode-n1-top-dot{'), 'rebuilt packages/chat/client.js drops legacy top-dot styles')
   assert.ok(!builtClient.includes('.kode-island-host>i{'), 'rebuilt packages/chat/client.js drops legacy host-dot styles')
 })
@@ -295,10 +297,13 @@ test('headless Chrome CSSOM: Plan A U-contour bounds, 5-state motion grammar, ph
         const rRect = nRim.getBoundingClientRect();
         const wRect = nWash.getBoundingClientRect();
         const csRim = getComputedStyle(nRim);
+        const csRimBefore = getComputedStyle(nRim, '::before');
         const csWash = getComputedStyle(nWash);
+        const csWashBefore = getComputedStyle(nWash, '::before');
         const sRect = strip.getBoundingClientRect();
         const sRectRim = sRim.getBoundingClientRect();
         const csStripRim = getComputedStyle(sRim);
+        const csStripRimBefore = getComputedStyle(sRim, '::before');
         results[st] = {
           legacyHostDots: notch.querySelectorAll('.kode-island-host > i').length,
           legacyTopDots: strip.querySelectorAll('.kode-n1-top-dot').length,
@@ -308,16 +313,17 @@ test('headless Chrome CSSOM: Plan A U-contour bounds, 5-state motion grammar, ph
           rimPadding: [csRim.paddingTop, csRim.paddingRight, csRim.paddingBottom, csRim.paddingLeft],
           rimMaskComposite: csRim.maskComposite || csRim.webkitMaskComposite,
           rimOpacity: parseFloat(csRim.opacity),
-          rimAnimationName: csRim.animationName,
-          rimAnimationDuration: csRim.animationDuration,
-          rimBackgroundSize: csRim.backgroundSize,
+          rimAnimationName: csRimBefore.content !== 'none' && csRimBefore.animationName !== 'none' ? csRimBefore.animationName : csRim.animationName,
+          rimAnimationDuration: csRimBefore.content !== 'none' && csRimBefore.animationName !== 'none' ? csRimBefore.animationDuration : csRim.animationDuration,
+          rimBackgroundSize: csRimBefore.content !== 'none' && csRimBefore.backgroundSize !== 'auto' ? csRimBefore.backgroundSize : csRim.backgroundSize,
+          rimWillChange: csRimBefore.content !== 'none' ? csRimBefore.willChange : csRim.willChange,
           rimTransform: csRim.transform,
-          washAnimationName: csWash.animationName,
-          washAnimationDuration: csWash.animationDuration,
+          washAnimationName: csWashBefore.content !== 'none' && csWashBefore.animationName !== 'none' ? csWashBefore.animationName : csWash.animationName,
+          washAnimationDuration: csWashBefore.content !== 'none' && csWashBefore.animationName !== 'none' ? csWashBefore.animationDuration : csWash.animationDuration,
           stripRect: { left: sRect.left, top: sRect.top, right: sRect.right, bottom: sRect.bottom },
           stripRimRect: { left: sRectRim.left, top: sRectRim.top, right: sRectRim.right, bottom: sRectRim.bottom },
-          stripRimAnimationName: csStripRim.animationName,
-          stripRimAnimationDuration: csStripRim.animationDuration,
+          stripRimAnimationName: csStripRimBefore.content !== 'none' && csStripRimBefore.animationName !== 'none' ? csStripRimBefore.animationName : csStripRim.animationName,
+          stripRimAnimationDuration: csStripRimBefore.content !== 'none' && csStripRimBefore.animationName !== 'none' ? csStripRimBefore.animationDuration : csStripRim.animationDuration,
           stripRimPadding: [csStripRim.paddingTop, csStripRim.paddingRight, csStripRim.paddingBottom, csStripRim.paddingLeft],
         };
       }
@@ -388,16 +394,18 @@ test('headless Chrome CSSOM: Plan A U-contour bounds, 5-state motion grammar, ph
       assert.equal(data.done.stripRimAnimationName, 'kode-notch-aura-done-breathe', `${modeTag}/done: strip reuses breathe`)
     }
 
-    // Verify streaming states strictly flow left-to-right (every layer background-position-x increases monotonically, never reverses)
+    // Verify streaming states strictly flow left-to-right via GPU transform translate3d (0px -> 260px), never background-position
     const streamKeyframes = await evalJson(`(() => {
       const notch = document.getElementById('notch');
       const rim = notch.querySelector(':scope > .kode-notch-aura-rim');
       const wash = notch.querySelector(':scope > .kode-notch-aura-wash');
-      const inspectEl = el => el.getAnimations().map(a => ({
+      const inspectEl = el => el.getAnimations({ subtree: true }).map(a => ({
         name: a.animationName,
+        pseudo: a.effect?.pseudoElement ?? null,
         frames: a.effect.getKeyframes().map(kf => ({
           offset: kf.computedOffset,
-          x: kf.backgroundPositionX ?? '',
+          transform: kf.transform ?? '',
+          bgPos: kf.backgroundPositionX ?? kf.backgroundPosition ?? '',
         })),
       }));
       const out = {};
@@ -408,7 +416,10 @@ test('headless Chrome CSSOM: Plan A U-contour bounds, 5-state motion grammar, ph
       }
       return out;
     })()`)
-    const parseLayerXs = raw => String(raw).split(',').map(part => parseFloat(part.trim()) || 0)
+    const parseTranslateX = raw => {
+      const m = String(raw).match(/translate3d\(\s*(-?[\d.]+)px/)
+      return m ? parseFloat(m[1]) : NaN
+    }
     for (const [label, anims] of [
       ['ongoing rim', streamKeyframes.ongoing.rim],
       ['ongoing wash', streamKeyframes.ongoing.wash],
@@ -417,24 +428,13 @@ test('headless Chrome CSSOM: Plan A U-contour bounds, 5-state motion grammar, ph
       ['delegating wash', streamKeyframes.delegating.wash],
     ]) {
       assert.equal(anims.length, 1, `${label}: single streaming animation`)
-      const fromX = parseLayerXs(anims[0].frames[0].x)
-      const toX = parseLayerXs(anims[0].frames.at(-1).x)
-      assert.equal(fromX.length, toX.length, `${label}: consistent background layer count`)
-      let movedPositive = false
-      for (let i = 0; i < fromX.length; i++) {
-        assert.ok(toX[i] >= fromX[i], `${label} layer ${i}: must never move right-to-left (${fromX[i]}px -> ${toX[i]}px)`)
-        if (toX[i] > fromX[i]) {
-          movedPositive = true
-          assert.equal((toX[i] - fromX[i]) % 260, 0, `${label} layer ${i}: displacement must be a seamless 260px multiple`)
-        }
-      }
-      assert.equal(movedPositive, true, `${label}: streams strictly left-to-right`)
+      assert.equal(anims[0].pseudo, '::before', `${label}: GPU transform layer lives on ::before`)
+      assert.equal(anims[0].frames[0].bgPos, '', `${label}: never animates background-position`)
+      const fromX = parseTranslateX(anims[0].frames[0].transform)
+      const toX = parseTranslateX(anims[0].frames.at(-1).transform)
+      assert.equal(fromX, 0, `${label}: starts at translate3d(0px,0,0)`)
+      assert.equal(toX, 260, `${label}: ends at translate3d(260px,0,0) for seamless 260px wavelength`)
     }
-    // Confirm delegating rim & wash stream identically to running (0px -> 260px)
-    assert.deepEqual(parseLayerXs(streamKeyframes.delegating.rim[0].frames[0].x), [0])
-    assert.deepEqual(parseLayerXs(streamKeyframes.delegating.rim[0].frames.at(-1).x), [260])
-    assert.deepEqual(parseLayerXs(streamKeyframes.delegating.wash[0].frames[0].x), [0, 0])
-    assert.deepEqual(parseLayerXs(streamKeyframes.delegating.wash[0].frames.at(-1).x), [0, 260])
 
     // Verify awaiting & done keyframes strictly animate opacity only (zero background-position / transform motion)
     const stationaryKeyframes = await evalJson(`(() => {
@@ -517,7 +517,7 @@ test('headless Chrome CSSOM: Plan A U-contour bounds, 5-state motion grammar, ph
       const notch = document.getElementById('notch');
       notch.setAttribute('data-state', 'ongoing');
       void notch.offsetWidth;
-      return getComputedStyle(notch.querySelector(':scope > .kode-notch-aura-rim')).animationName;
+      return getComputedStyle(notch.querySelector(':scope > .kode-notch-aura-rim'), '::before').animationName;
     })()`)
     assert.equal(restoredAnim, 'kode-notch-aura-stream', 'restoring prefers-reduced-motion: no-preference resumes Plan A stream animation')
   } finally {

@@ -295,11 +295,10 @@
     return task
   }
 
+  const subscribeMentionsCatalog = fn => { mentionsState.listeners.add(fn); return () => mentionsState.listeners.delete(fn) }
+  const getMentionsCatalogSnapshot = () => mentionsState.fetchedAt
   function useMentionsCatalog() {
-    useSyncExternalStore(
-      fn => { mentionsState.listeners.add(fn); return () => mentionsState.listeners.delete(fn) },
-      () => mentionsState.fetchedAt,
-    )
+    useSyncExternalStore(subscribeMentionsCatalog, getMentionsCatalogSnapshot)
     useEffect(() => (typeof whenDshStartupSettled === 'function'
       ? whenDshStartupSettled(() => { void loadMentionsCatalog() })
       : (void loadMentionsCatalog(), undefined)), [])
