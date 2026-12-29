@@ -275,7 +275,7 @@
     const isRemoteHost = Boolean(typeof devicesSnapshot === 'object' && devicesSnapshot?.activeDeviceId)
     const host = directory?.current ?? 'local'
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host, !isRemoteHost) : null
-    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(!isRemoteHost && Boolean(avatarRules?.rules?.length)) : null
+    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(!isRemoteHost) : null
     const directorySessions = isRemoteHost ? [] : (directory?.hosts?.find(item => item.id === host)?.sessions ?? [])
     const rosterAgents = isRemoteHost ? undefined : roster?.agents
     const rosterBots = isRemoteHost ? undefined : roster?.bots

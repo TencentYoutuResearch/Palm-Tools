@@ -1746,3 +1746,46 @@ test('headless Chrome: Proposal A popover panel renders compact tags, sticky hea
     await chrome.close()
   }
 })
+
+test('SubagentsPill calls useAvatarRules and useAvatarLibrary in parallel on local host without waiting for rules length, and gates both on remote host', async () => {
+  const pillSource = await readFile(new URL('../src/agent-client/subagents-pill.js', import.meta.url), 'utf8')
+  const start = pillSource.indexOf('  function SubagentsPill(')
+  const end = pillSource.indexOf('  function sessionTreeChildLinks(', start)
+  assert.ok(start > 0 && end > start, 'found SubagentsPill function')
+  const slice = pillSource.slice(start, end)
+
+  const run = (activeDeviceId) => {
+    const calls = { rules: [], library: [] }
+    const scope = {
+      Date,
+      Map,
+      Set,
+      h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+      useState: init => [typeof init === 'function' ? init() : init, () => {}],
+      useEffect: () => {},
+      useWorkspaceDirectory: () => ({ current: 'local', hosts: [{ id: 'local', sessions: [] }] }),
+      useBotsData: () => ({ bots: [], agents: [] }),
+      devicesSnapshot: { activeDeviceId },
+      useAvatarRules: (host, enabled) => { calls.rules.push([host, enabled]); return { rules: [], loaded: false } },
+      useAvatarLibrary: enabled => { calls.library.push(enabled); return { avatars: [], loaded: false } },
+      isActiveEntry: () => false,
+      subagentDoneStamp: () => '',
+      subagentPillEntryState: () => 'idle',
+      resolveSubagentAvatar: () => ({ hasAgentIdentity: false, resolvedProfile: null }),
+      aggregateSubagentsPillState: () => 'idle',
+      subagentPillLeading: () => ({ isStack: false, node: null }),
+      kodeT: s => s,
+    }
+    vm.runInNewContext(slice, scope)
+    scope.SubagentsPill({ entries: [], onOpenSession: () => {} })
+    return calls
+  }
+
+  const localCalls = run(null)
+  assert.deepEqual(localCalls.rules, [['local', true]])
+  assert.deepEqual(localCalls.library, [true], 'local SubagentsPill invokes useAvatarLibrary(true) in parallel even when avatarRules.rules is empty')
+
+  const remoteCalls = run('remote-dev-1')
+  assert.deepEqual(remoteCalls.rules, [['local', false]])
+  assert.deepEqual(remoteCalls.library, [false], 'remote host keeps both avatar hooks disabled')
+})

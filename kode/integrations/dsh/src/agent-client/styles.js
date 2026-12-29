@@ -835,9 +835,9 @@ nav:has(~div > [data-slot="conversation.session.header.actions"])~div:has(>[data
   background-position:center;
 }
 [data-conversation-content]:has(>.kode-scene-video){position:relative;isolation:isolate}
-.kode-scene-video{position:absolute;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background:var(--kode-scene-base,var(--dsw-alias-bg-base));visibility:hidden}
-.kode-scene-video:has(video[data-frame-ready]),.kode-scene-video:has(video[data-playing="true"]){visibility:visible}
+.kode-scene-video{position:absolute;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background-color:var(--kode-scene-base,var(--dsw-alias-bg-base));background-image:var(--kode-scene-image,none);background-size:cover;background-position:center;background-repeat:no-repeat}
 .kode-scene-video>video{display:block;width:100%;height:100%;object-fit:cover;opacity:1;filter:none}
+.kode-scene-video>video:not([data-frame-ready]):not([data-playing="true"]){visibility:hidden}
 .kode-scene-video[data-scene-mode="motion"]>video{opacity:1;filter:none;transform:translateZ(0);contain:strict}
 .kode-scene-video::after{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;background:color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)),transparent var(--kode-scene-opacity,24%))}
 .kode-scene-video[data-scene-mode="motion"]::after{--kode-scene-motion-edge:color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)),transparent clamp(0%,calc(var(--kode-scene-opacity,24%) * 56 / 24),100%));--kode-scene-motion-center:color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)),transparent clamp(0%,calc(var(--kode-scene-opacity,24%) * 40 / 24),100%));background:linear-gradient(90deg,var(--kode-scene-motion-edge) 0%,var(--kode-scene-motion-center) 22%,var(--kode-scene-motion-center) 78%,var(--kode-scene-motion-edge) 100%)}

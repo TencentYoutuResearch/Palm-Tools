@@ -529,7 +529,8 @@ test('client loadAvatarLibrary coalesces in-flight force calls, bounds image pre
   const settledB = uiScope.AgentAvatar({ profile: { type: 'codex', avatar: { id: 'gallery/beta', url: urlB } }, size: 32 })
   assert.equal(settledB.children[0].children[0].props.src, urlB, 'atomically swaps to new image once decoded')
 
-  // A mounted offscreen avatar must not request a frame until observed.
+  // Small/static avatars (size <= 32 or !animated) render frame 0 immediately without waiting for IntersectionObserver,
+  // while large animated offscreen avatars (size > 32 && animated) must not request a frame until observed.
   const element = {}
   let intersection, unobserved
   uiScope.IntersectionObserver = class {
@@ -539,15 +540,31 @@ test('client loadAvatarLibrary coalesces in-flight force calls, bounds image pre
   }
   uiScope.React.useRef = () => ({ current: element })
   states.length = effects.length = 0
+  hooks.reset()
+  const immediateSmallImg = uiScope.AgentAvatar({ profile: { avatar: { id: 'gallery/alpha', url: urlA } } }).children[0].children[0]
+  assert.equal(immediateSmallImg.props.src, urlA, 'small static avatar renders frame 0 immediately without IntersectionObserver gate')
+  assert.equal(immediateSmallImg.props.loading, 'eager')
+  for (const effect of effects) effect.cleanup?.()
+
+  const prevLib = uiScope.useAvatarLibrary
+  uiScope.setInterval = () => 1
+  uiScope.clearInterval = () => {}
+  uiScope.useAvatarLibrary = () => ({
+    avatars: [{ id: 'gallery/alpha', animations: { idle: [urlA, urlB] } }],
+    loaded: true,
+    error: '',
+  })
+  states.length = effects.length = 0
   const render = () => {
     hooks.reset()
-    return uiScope.AgentAvatar({ profile: { avatar: { id: 'gallery/alpha', url: urlA } } }).children[0].children[0]
+    return uiScope.AgentAvatar({ profile: { avatar: { id: 'gallery/alpha', url: urlA } }, size: 48, preview: true }).children[0].children[0]
   }
-  assert.equal(render().props.src, null)
+  assert.equal(render().props.src, null, 'large animated offscreen avatar waits for IntersectionObserver')
   intersection([{ target: element, isIntersecting: true }])
   assert.equal(render().props.src, urlA)
   for (const effect of effects) effect.cleanup?.()
   assert.equal(unobserved, element)
+  uiScope.useAvatarLibrary = prevLib
 
   // The global speculative budget is six frames, even with many visible rows.
   const releases = Array.from({ length: 12 }, (_, i) => uiScope.warmVisibleAvatar(`next-${i}`))

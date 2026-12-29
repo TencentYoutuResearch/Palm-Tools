@@ -98,7 +98,7 @@
     const byId = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
     const host = directory.current ?? 'local'
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host) : null
-    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
+    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(true) : null
     const directoryRow = directory.hosts.find(item => item.id === host)?.sessions?.find(item => item.id === row.id)
     const catalogRow = host === 'local' ? byId?.[row.id] : undefined
     const status = statuses.get(row.id)
@@ -1131,7 +1131,7 @@
     if (typeof useEffect === 'function') {
       useEffect(() => {
         if (host !== 'local' || typeof refreshBots !== 'function') return
-        void refreshBots({ minIntervalMs: 2000 })
+        void refreshBots({ minIntervalMs: 15000 })
       }, [host, sessionId])
     }
     const [releaseState, setReleaseState] = typeof useState === 'function'
@@ -1240,7 +1240,7 @@
     const links = useSessionTreeLinks()
     const byId = useSessionCatalog()
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host ?? 'local') : null
-    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
+    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary((host ?? 'local') === 'local') : null
     if (host !== 'local') return null
     const bot = typeof botOfSession === 'function' ? botOfSession(roster, sessionId) : undefined
     const isPartnerMain = Boolean(bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId))
@@ -1297,7 +1297,34 @@
     const title = parentInfo.name
     return h(SessionPanelRow, {
       compact: true,
-      onClick: () => { dismissOverlay?.(); void avatarContext?.get?.('uiWorkspace')?.openSession?.(parentInfo.id) },
+      onClick: () => {
+        dismissOverlay?.()
+        if (typeof seedSidebarSessionWallpaperHint === 'function') {
+          const resolvedHint = typeof resolveSidebarSessionAvatarHint === 'function'
+            ? resolveSidebarSessionAvatarHint({
+              hostId: 'local',
+              sessionId: parentInfo.id,
+              row: dirRow,
+              bot: parentInfo.bot ?? undefined,
+              partnerMain: Boolean(parentInfo.isPartnerMain),
+              directory,
+              botsData: roster,
+              avatarRules: avatarRules?.rules,
+              avatars: avatarLibrary?.avatars,
+            })
+            : null
+          const parentAvatarId = resolvedHint?.avatarId ?? parentInfo.profile?.avatar?.id ?? null
+          seedSidebarSessionWallpaperHint('local', parentInfo.id, {
+            ...(resolvedHint ?? {}),
+            avatarId: parentAvatarId,
+            partnerMain: Boolean(resolvedHint?.partnerMain || parentInfo.isPartnerMain),
+            botId: resolvedHint?.botId ?? parentInfo.bot?.id ?? null,
+            source: resolvedHint?.source ?? 'parent-section',
+            rowKnown: Boolean(resolvedHint?.rowKnown || dirRow || parentAvatarId),
+          })
+        }
+        void avatarContext?.get?.('uiWorkspace')?.openSession?.(parentInfo.id)
+      },
       icon: h(AgentAvatar, { profile: parentInfo.profile, host: 'local', size: 18, status: state, compact: true }),
       hint: '所属父会话',
       label: title,
