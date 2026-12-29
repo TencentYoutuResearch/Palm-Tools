@@ -580,10 +580,10 @@ test('Agent settings tucks default model and session isolation into each Agent s
     assert.equal(all.some(n => n.type === 'AgentModelDefaults'), false, 'no AgentModelDefaults rendered while collapsed')
     assert.equal(all.some(n => n.type === 'input' && n.props.type === 'checkbox'), false, 'no native checkbox in Agent settings')
 
-    // DSH retains 模型设置 navigation button and opens its default model inside 设置
+    // DSH upgrades 模型设置 to 模型与账号 sub-settings entry and opens its default model inside 设置
     const dshModelsBtn = all.find(n => n.type === 'Button' && n.props['aria-label'] === '编辑 DeepSeek Harness')
     assert.ok(dshModelsBtn)
-    assert.equal(text(dshModelsBtn), '模型设置')
+    assert.equal(text(dshModelsBtn), '模型与账号')
     dshModelsBtn.props.onClick()
     assert.deepEqual(navigated, ['models'])
 

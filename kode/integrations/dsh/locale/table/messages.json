@@ -29414,6 +29414,177 @@
       "de": "Schließen Sie dieses Fenster nach der Autorisierung, um den MCP-Status automatisch zu aktualisieren.",
       "ru": "Закройте это окно после авторизации, чтобы автоматически обновить статус MCP.",
       "pt": "Feche esta janela após autorizar para atualizar o status do MCP automaticamente."
+    },
+    "会话与 Worktree": {
+      "en": "Sessions & Worktrees",
+      "ja": "セッションと Worktree",
+      "es": "Sesiones y Worktrees",
+      "fr": "Sessions et Worktrees",
+      "de": "Sitzungen & Worktrees",
+      "ru": "Сессии и Worktree",
+      "pt": "Sessões e Worktrees"
+    },
+    "配置隔离工作树目录与离线后的自动回收策略。": {
+      "en": "Configure the isolated worktree directory and automatic cleanup after sessions go offline.",
+      "ja": "隔離された Worktree の保存先とセッションオフライン後の自動クリーンアップを設定します。",
+      "es": "Configura el directorio aislado de worktrees y la limpieza automática al desconectarse las sesiones.",
+      "fr": "Configurez le répertoire des worktrees isolés et le nettoyage automatique hors ligne.",
+      "de": "Konfiguriere das isolierte Worktree-Verzeichnis und die automatische Bereinigung nach Offline-Sitzungen.",
+      "ru": "Настройте каталог изолированных Worktree и автоочистку после перехода сессий в офлайн.",
+      "pt": "Configure o diretório isolado de worktrees e a limpeza automática após sessões ficarem offline."
+    },
+    "基础（设置分组）": {
+      "en": "General",
+      "ja": "基本",
+      "es": "General",
+      "fr": "Général",
+      "de": "Allgemein",
+      "ru": "Основные",
+      "pt": "Geral"
+    },
+    "工作流（设置分组）": {
+      "en": "Workflow",
+      "ja": "ワークフロー",
+      "es": "Flujo de trabajo",
+      "fr": "Flux de travail",
+      "de": "Workflow",
+      "ru": "Рабочий процесс",
+      "pt": "Fluxo de trabalho"
+    },
+    "扩展（设置分组）": {
+      "en": "Extensions",
+      "ja": "拡張",
+      "es": "Extensiones",
+      "fr": "Extensions",
+      "de": "Erweiterungen",
+      "ru": "Расширения",
+      "pt": "Extensões"
+    },
+    "模型与账号": {
+      "en": "Models & Account",
+      "ja": "モデルとアカウント",
+      "es": "Modelos y cuenta",
+      "fr": "Modèles et compte",
+      "de": "Modelle & Konto",
+      "ru": "Модели и аккаунт",
+      "pt": "Modelos e conta"
+    },
+    "账号与余额": {
+      "en": "Account & Balance",
+      "ja": "アカウントと残高",
+      "es": "Cuenta y saldo",
+      "fr": "Compte et solde",
+      "de": "Konto & Guthaben",
+      "ru": "Аккаунт и баланс",
+      "pt": "Conta e saldo"
+    },
+    "模型与提供商": {
+      "en": "Models & Providers",
+      "ja": "モデルとプロバイダー",
+      "es": "Modelos y proveedores",
+      "fr": "Modèles et fournisseurs",
+      "de": "Modelle & Anbieter",
+      "ru": "Модели и провайдеры",
+      "pt": "Modelos e provedores"
+    },
+    "管理 DeepSeek Harness 内置模型提供商、API Key 与 DeepSeek 账号余额。": {
+      "en": "Manage DeepSeek Harness built-in model providers, API keys, and your DeepSeek account balance.",
+      "ja": "DeepSeek Harness の組み込みモデルプロバイダー、API Key、DeepSeek アカウント残高を管理します。",
+      "es": "Administra los proveedores de modelos integrados de DeepSeek Harness, las claves API y el saldo de tu cuenta DeepSeek.",
+      "fr": "Gérez les fournisseurs de modèles intégrés de DeepSeek Harness, les clés API et le solde de votre compte DeepSeek.",
+      "de": "Verwalte die integrierten Modellanbieter, API-Keys und das DeepSeek-Kontoguthaben von DeepSeek Harness.",
+      "ru": "Управляйте встроенными провайдерами моделей DeepSeek Harness, API-ключами и балансом аккаунта DeepSeek.",
+      "pt": "Gerencie os provedores de modelos integrados do DeepSeek Harness, chaves de API e o saldo da conta DeepSeek."
+    },
+    "尚未登录 DeepSeek 账号": {
+      "en": "Not signed in to DeepSeek",
+      "ja": "DeepSeek アカウント未ログイン",
+      "es": "Sin sesión en DeepSeek",
+      "fr": "Non connecté à DeepSeek",
+      "de": "Nicht bei DeepSeek angemeldet",
+      "ru": "Вы не вошли в аккаунт DeepSeek",
+      "pt": "Não conectado ao DeepSeek"
+    },
+    "登录后可在此查看余额并免配 API Key 使用 DeepSeek 官方模型。": {
+      "en": "Sign in to view your balance and use official DeepSeek models without configuring an API key.",
+      "ja": "ログインすると残高の確認や API Key なしでの DeepSeek 公式モデル利用が可能になります。",
+      "es": "Inicia sesión para consultar tu saldo y usar los modelos oficiales de DeepSeek sin configurar una clave API.",
+      "fr": "Connectez-vous pour consulter votre solde et utiliser les modèles officiels DeepSeek sans configurer de clé API.",
+      "de": "Melde dich an, um dein Guthaben einzusehen und offizielle DeepSeek-Modelle ohne API-Key zu nutzen.",
+      "ru": "Войдите, чтобы просматривать баланс и использовать официальные модели DeepSeek без настройки API-ключа.",
+      "pt": "Faça login para ver seu saldo e usar os modelos oficiais do DeepSeek sem configurar uma chave de API."
+    },
+    "登录 DeepSeek 账号": {
+      "en": "Sign in to DeepSeek",
+      "ja": "DeepSeek アカウントにログイン",
+      "es": "Iniciar sesión en DeepSeek",
+      "fr": "Se connecter à DeepSeek",
+      "de": "Bei DeepSeek anmelden",
+      "ru": "Войти в аккаунт DeepSeek",
+      "pt": "Entrar na conta DeepSeek"
+    },
+    "当前环境暂未启用 DeepSeek 账号登录服务，可在「模型与提供商」页配置 API Key 使用。": {
+      "en": "DeepSeek account sign-in is not available in this environment. You can configure an API key under Models & Providers instead.",
+      "ja": "この環境では DeepSeek アカウントログインが有効になっていません。「モデルとプロバイダー」で API Key を設定してご利用ください。",
+      "es": "El inicio de sesión de DeepSeek no está disponible en este entorno. Puedes configurar una clave API en Modelos y proveedores.",
+      "fr": "La connexion au compte DeepSeek n’est pas disponible dans cet environnement. Vous pouvez configurer une clé API dans Modèles et fournisseurs.",
+      "de": "Die DeepSeek-Kontoanmeldung ist in dieser Umgebung nicht verfügbar. Du kannst stattdessen unter „Modelle & Anbieter“ einen API-Key einrichten.",
+      "ru": "Вход в аккаунт DeepSeek недоступен в этой среде. Вы можете настроить API-ключ на вкладке «Модели и провайдеры».",
+      "pt": "O login da conta DeepSeek não está disponível neste ambiente. Você pode configurar uma chave de API em Modelos e provedores."
+    },
+    "前往模型配置": {
+      "en": "Go to model settings",
+      "ja": "モデル設定へ移動",
+      "es": "Ir a configuración de modelos",
+      "fr": "Aller aux réglages des modèles",
+      "de": "Zu den Modelleinstellungen",
+      "ru": "Перейти к настройкам моделей",
+      "pt": "Ir para configurações de modelos"
+    },
+    "当前环境未启用 DeepSeek Harness 模型设置。": {
+      "en": "DeepSeek Harness model settings are not available in this environment.",
+      "ja": "この環境では DeepSeek Harness のモデル設定が有効になっていません。",
+      "es": "La configuración de modelos de DeepSeek Harness no está disponible en este entorno.",
+      "fr": "Les réglages de modèles DeepSeek Harness ne sont pas disponibles dans cet environnement.",
+      "de": "Die Modelleinstellungen von DeepSeek Harness sind in dieser Umgebung nicht verfügbar.",
+      "ru": "Настройки моделей DeepSeek Harness недоступны в этой среде.",
+      "pt": "As configurações de modelos do DeepSeek Harness não estão disponíveis neste ambiente."
+    },
+    "无法打开 DeepSeek 登录流程，请重试。": {
+      "en": "Could not open DeepSeek sign-in. Please try again.",
+      "ja": "DeepSeek のログインフローを開けませんでした。再試行してください。",
+      "es": "No se pudo iniciar el acceso a DeepSeek. Inténtalo de nuevo.",
+      "fr": "Impossible d’ouvrir la connexion DeepSeek. Veuillez réessayer.",
+      "de": "Die DeepSeek-Anmeldung konnte nicht geöffnet werden. Bitte versuche es erneut.",
+      "ru": "Не удалось открыть вход в DeepSeek. Повторите попытку.",
+      "pt": "Não foi possível abrir o login do DeepSeek. Tente novamente."
+    },
+    "设置导航": {
+      "en": "Settings navigation",
+      "ja": "設定ナビゲーション",
+      "es": "Navegación de ajustes",
+      "fr": "Navigation des réglages",
+      "de": "Einstellungsnavigation",
+      "ru": "Навигация настроек",
+      "pt": "Navegação das configurações"
+    },
+    "返回 Agent 与模型": {
+      "en": "Back to Agents",
+      "ja": "Agent に戻る",
+      "es": "Volver a Agentes",
+      "fr": "Retour aux Agents",
+      "de": "Zurück zu Agents",
+      "ru": "Назад к агентам",
+      "pt": "Voltar para Agentes"
+    },
+    "DeepSeek Harness 子设置": {
+      "en": "DeepSeek Harness settings",
+      "ja": "DeepSeek Harness 設定",
+      "es": "Ajustes de DeepSeek Harness",
+      "fr": "Réglages DeepSeek Harness",
+      "de": "DeepSeek Harness-Einstellungen",
+      "ru": "Настройки DeepSeek Harness",
+      "pt": "Configurações do DeepSeek Harness"
     }
   }
 }

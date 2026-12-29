@@ -932,20 +932,20 @@ test('MCP rows reuse the Agent sync tags and one-click authorization logs in eac
   assert.match(source, /\.kode-source-target-option:focus-visible\{outline:/)
 })
 
-test('Kode configuration registers seven flat top-level settings sections with distinct icons in the native settings shell', () => {
+test('Kode configuration registers six flat top-level settings sections with distinct icons and wraps sidebar.settings for IA V2', () => {
   const c = client(undefined, {}, { layout: { selectPanel() {} } })
   const sections = c.ctx.slots.entries('settings.section').filter(row => String(row.options.id).startsWith('kode-')).sort((a, b) => a.options.order - b.options.order)
-  assert.equal(c.ctx.slots.entries('settings.section').find(row => row.options.id === 'agent-presets'), undefined, 'legacy single agent-presets section is replaced by 7 flat sections')
+  assert.equal(c.ctx.slots.entries('settings.section').find(row => row.options.id === 'agent-presets'), undefined, 'legacy single agent-presets section is replaced by 6 IA V2 sections')
+  assert.equal(c.ctx.slots.entries('settings.section').find(row => row.options.id === 'kode-worktrees'), undefined, 'standalone kode-worktrees section is merged into kode-sessions')
   assert.deepEqual(
     sections.map(row => ({ id: row.options.id, order: row.options.order, label: row.options.label() })),
     [
-      { id: 'kode-account', order: 1, label: '设备与账号' },
-      { id: 'kode-agents', order: 2, label: 'Agent 与模型' },
-      { id: 'kode-collab', order: 3, label: '委派' },
-      { id: 'kode-worktrees', order: 4, label: 'Worktree' },
+      { id: 'kode-personalization', order: 1, label: '个性化' },
+      { id: 'kode-account', order: 2, label: '设备与账号' },
+      { id: 'kode-agents', order: 3, label: 'Agent 与模型' },
+      { id: 'kode-collab', order: 4, label: '委派' },
       { id: 'kode-memory', order: 5, label: '记忆' },
-      { id: 'kode-sessions', order: 6, label: '会话' },
-      { id: 'kode-personalization', order: 7, label: '个性化' },
+      { id: 'kode-sessions', order: 6, label: '会话与 Worktree' },
     ],
   )
   // The shell sorts sections by order alone. Its own sections sit at whole numbers
@@ -967,12 +967,11 @@ test('Kode configuration registers seven flat top-level settings sections with d
   ])
   const chosenIcons = new Set()
   for (const [id, expectedIcon] of [
+    ['kode-personalization', 'IconSparkleMedium'],
     ['kode-account', 'IconShieldOutlineMedium'],
     ['kode-agents', 'IconAgentPresetOutlineMedium'],
     ['kode-collab', 'IconHubOutlineMedium'],
-    ['kode-worktrees', 'IconBranchOutlineMedium'],
     ['kode-sessions', 'IconNewChatOutlineMedium'],
-    ['kode-personalization', 'IconSparkleMedium'],
   ]) {
     const iconEntry = icons.find(row => row.options.id === id)
     assert.ok(iconEntry, `settings.section.icon registered for ${id}`)
@@ -988,10 +987,10 @@ test('Kode configuration registers seven flat top-level settings sections with d
   assert.equal(memoryIcon.props.width, 16)
   assert.equal(memoryIcon.props.height, 16)
   assert.equal(memoryIcon.children.length, 3)
-  assert.equal(chosenIcons.size, 6, 'all 7 flat Kode sections use distinct icons (six glyphs plus the memory svg)')
+  assert.equal(chosenIcons.size, 5, 'all 6 flat Kode sections use distinct icons (five glyphs plus the memory svg)')
   assert.ok(!c.ctx.slots.entries('sidebar.panellist').some(row => row.options.id === 'kode-settings'))
   assert.ok(!c.ctx.slots.entries('main').some(row => row.options.key === 'kode-settings'))
-  assert.equal(c.shell.component, c.native)
+  assert.notEqual(c.shell.component, c.native, 'sidebar.settings is wrapped by KodeSettingsShell for Q3/Q4')
 })
 
 test('Kode sidebar brand registers the Kode mark and name inside desktop embed', () => {
@@ -2442,19 +2441,18 @@ test('interface settings toggle the device service directly and report save fail
  assert.match(error, /无法保存/); assert.equal(enabled, false)
 })
 
-test('Kode configuration splits settings into seven flat top-level sections with unified titles and external navigation', () => {
+test('Kode configuration splits settings into six flat IA V2 sections with merged Sessions & Worktrees and external navigation', () => {
   const openedPanels = []
   const c = client(undefined, { dispatchEvent() {} }, { layout: { selectPanel: id => openedPanels.push(id) } }, { requestAnimationFrame() {}, CustomEvent: class { constructor(type) { this.type = type } } })
   const sections = c.ctx.slots.entries('settings.section').filter(row => String(row.options.id).startsWith('kode-')).sort((a, b) => a.options.order - b.options.order)
-  assert.deepEqual(sections.map(row => row.options.label()), ['设备与账号', 'Agent 与模型', '委派', 'Worktree', '记忆', '会话', '个性化'])
+  assert.deepEqual(sections.map(row => row.options.label()), ['个性化', '设备与账号', 'Agent 与模型', '委派', '记忆', '会话与 Worktree'])
   for (const [id, title, names] of [
+    ['kode-personalization', '个性化', ['SidebarLayoutSettingsBody', 'AvatarRulesSettings', 'PersonalizationSettings']],
     ['kode-account', '设备与账号', ['AccountSettingsBody', 'MobileSettingsBody', 'HostServiceStatus', 'PowerSettings', 'SshSettings']],
     ['kode-agents', 'Agent 与模型', ['AgentSettingsBody', 'InterfaceSettingsBody']],
     ['kode-collab', '委派', ['DelegationSettingsBody', 'SessionMessagingSettings']],
-    ['kode-worktrees', 'Worktree', ['WorktreeSettings']],
     ['kode-memory', '记忆', ['SharedMemorySettingsBody']],
-    ['kode-sessions', '会话', ['SessionBehaviorSettings']],
-    ['kode-personalization', '个性化', ['SidebarLayoutSettingsBody', 'AvatarRulesSettings', 'PersonalizationSettings']],
+    ['kode-sessions', '会话与 Worktree', ['SessionBehaviorSettings', 'WorktreeSettings']],
   ]) {
     const entry = c.ctx.slots.entries('settings.section').find(row => row.options.id === id)
     assert.ok(entry, id)
@@ -2477,11 +2475,11 @@ test('Kode configuration splits settings into seven flat top-level sections with
   assert.match(collabText, /会话通信/)
   assert.doesNotMatch(collabText, /共享记忆|Git Worktree/)
   assert.equal(findNode(section('kode-memory'), node => node.type === 'WorktreeSettings'), undefined)
-  assert.equal(findNode(section('kode-worktrees'), node => node.type?.name === 'SharedMemorySettingsBody'), undefined)
   // System notifications moved out of kode-sessions into upstream General settings (settings.general.group.notifications.item).
   const sessionsTree = section('kode-sessions')
   assert.equal(findNode(sessionsTree, node => node.type?.name === 'NotificationSettingsBody'), undefined, 'NotificationSettingsBody must not render inside kode-sessions')
-  assert.doesNotMatch(visibleText(sessionsTree), /系统通知|子会话静默通知/, 'kode-sessions renders only session lifecycle settings')
+  assert.doesNotMatch(visibleText(sessionsTree), /系统通知|子会话静默通知/, 'kode-sessions renders session lifecycle and Worktree settings without notifications')
+  assert.equal(findNode(sessionsTree, node => node.type?.name === 'SharedMemorySettingsBody'), undefined)
   const generalNotifications = c.ctx.slots.entries('settings.general.group.notifications.item')
   assert.equal(generalNotifications.length, 1, 'system notifications register into settings.general.group.notifications.item')
   assert.equal(generalNotifications[0].options.id, 'kode-notifications')
@@ -2500,7 +2498,7 @@ test('Kode configuration splits settings into seven flat top-level sections with
   assert.ok(genericRowIdx >= 0 && permRowIdx > genericRowIdx, 'permission row rule follows generic .kode-integration-row so gap/font-size/color are not overwritten')
   assert.ok(source.includes('.kode-general-notifications>.kode-integration-row:not(.kode-notification-permission) strong{'), 'permission strong keeps font-weight:500')
 
-  // Locale resolution: kode-sessions nav & section heading render plural Sessions/Sitzungen/会话 while shared "会话" stays singular.
+  // Locale resolution: kode-sessions nav & section heading render Sessions & Worktrees while shared "会话" stays singular.
   const dicts = {}
   let activeLang = 'zh', rev = 0
   const localeMock = {
@@ -2512,9 +2510,9 @@ test('Kode configuration splits settings into seven flat top-level sections with
   const localized = client(undefined, { dispatchEvent() {} }, { locale: localeMock, layout: { selectPanel() {} } })
   const sessionsSlot = localized.ctx.slots.entries('settings.section').find(row => row.options.id === 'kode-sessions')
   for (const [lang, expectedNav, expectedSingular] of [
-    ['zh', '会话', '会话'],
-    ['en', 'Sessions', 'Session'],
-    ['de', 'Sitzungen', 'Sitzung'],
+    ['zh', '会话与 Worktree', '会话'],
+    ['en', 'Sessions & Worktrees', 'Session'],
+    ['de', 'Sitzungen & Worktrees', 'Sitzung'],
   ]) {
     activeLang = lang; rev++
     assert.equal(sessionsSlot.options.label(), expectedNav, `kode-sessions nav label in ${lang}`)
@@ -2523,10 +2521,10 @@ test('Kode configuration splits settings into seven flat top-level sections with
     assert.equal(h2?.children?.[0], expectedNav, `kode-sessions h2 heading in ${lang}`)
     assert.equal(dicts[lang]['会话'], expectedSingular, `shared dictionary key 会话 in ${lang}`)
   }
-  // Each new section's heading carries one light action that opens its management page.
+  // Merged Worktree card and Shared memory card each carry one light action that opens its management page.
   const sectionBody = (id, name) => findNode(section(id), node => node.type?.name === name)
   for (const [id, name, label, panel] of [
-    ['kode-worktrees', 'WorktreeSettings', '打开 Worktree 管理 ↗', 'kode-worktrees'],
+    ['kode-sessions', 'WorktreeSettings', '打开 Worktree 管理 ↗', 'kode-worktrees'],
     ['kode-memory', 'SharedMemorySettingsBody', '打开共享记忆 ↗', 'kode-memory'],
   ]) {
     const action = sectionBody(id, name).props.action
@@ -5254,18 +5252,33 @@ test('resumeCandidates merges Kode import/running/archived status and supports s
   assert.equal(context.shortThreadId('short-id'), 'short-id')
 })
 
-test('sidebar more menu uses 导入会话 with import tray icon and preserves unarchive copy', () => {
-  const doc = {
-    documentElement: { hasAttribute: name => name === 'data-kode-embed' },
-    createElement: () => ({ remove() {}, setAttribute() {} }),
-    head: { append() {} },
-    body: { append() {} },
-  }
-  const c = client(undefined, { kodeHost: { request() {} } }, { layout: { selectPanel() {} } }, { document: doc })
-  const moreEntry = c.entryById('kode-entries')
-  const item = moreEntry({ onDismiss() {} })
-  assert.equal(item.children[0], '导入会话')
-  assert.match(item.props.icon.children[0].props.d, /^M8 2\.5v7/)
+test('sidebar panellist registers 导入会话 as a pinnable panel with import tray icon outside kodeEmbedded', () => {
+  const dispatched = []
+  const selectedPanels = []
+  const c = client(
+    undefined,
+    { dispatchEvent: event => dispatched.push(event) },
+    { layout: { selectPanel: id => selectedPanels.push(id) } },
+    { CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail } } },
+  )
+  assert.equal(
+    c.ctx.slots.entries('sidebar.panellist.actions').find(row => row.options.id === 'kode-entries'),
+    undefined,
+    'kode-resume moved out of sidebar.panellist.actions so it can be pinned like Shared memory',
+  )
+  const panelEntry = c.ctx.slots.entries('sidebar.panellist').find(row => row.options.id === 'kode-resume')
+  assert.ok(panelEntry, 'kode-resume registers into sidebar.panellist even in non-embedded Web mode')
+  assert.equal(panelEntry.options.order, 5.9)
+  assert.equal(panelEntry.options.label(), '导入会话')
+  const icon = panelEntry.component({ size: 16 })
+  assert.match(icon.children[0].props.d, /^M8 2\.5v7/)
+  const mainResume = c.ctx.slots.entries('main').find(row => row.options.key === 'kode-resume')
+  assert.ok(mainResume, 'main slot key: kode-resume registers outside kodeEmbedded()')
+  expand(mainResume.component())
+  assert.equal(dispatched.length, 1)
+  assert.equal(dispatched[0].type, 'kode-resume-session')
+  assert.equal(dispatched[0].detail.global, true)
+  assert.deepEqual(selectedPanels, [null], 'KodeResumePage immediately clears active panel selection to keep current session intact')
   assert.doesNotMatch(source, /'恢复原生会话'/)
 })
 
@@ -6200,8 +6213,8 @@ test('Agent settings rows render only the install action for auto-installable mi
   // Error probing CLI status (Cursor): retains 设置 + 更新 + 重试
   assert.deepEqual(buttonLabelsInRow(tree, 'Cursor'), ['设置', '更新', '重试'])
 
-  // DeepSeek Harness (dsh): retains 设置 + 模型设置 + 更新
-  assert.deepEqual(buttonLabelsInRow(tree, 'DeepSeek Harness'), ['设置', '模型设置', '更新'])
+  // DeepSeek Harness (dsh): retains 设置 + 模型与账号 + 更新
+  assert.deepEqual(buttonLabelsInRow(tree, 'DeepSeek Harness'), ['设置', '模型与账号', '更新'])
 
   holdPending({ ok: true, json: async () => ({ installed: true, canInstall: false, canLogin: true, login: 'signed-in' }) })
   for (const dispose of c.disposers) dispose()

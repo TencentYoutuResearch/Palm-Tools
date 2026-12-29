@@ -294,19 +294,22 @@
           }))))
   }
   const settingsSections = [
+    ['personalization', '个性化'],
     ['account', '设备与账号'],
     ['agents', 'Agent 与模型'],
     ['collab', '委派'],
-    ['worktrees', 'Worktree'],
     // i18n-allow-next-line: dictionary key; the heading and the nav label both resolve it through kodeT when rendered
     ['memory', '记忆'],
-    ['sessions', '会话', '会话（设置导航）'],
-    ['personalization', '个性化'],
+    ['sessions', '会话与 Worktree'],
   ]
   function resolveSettingsLabel(label, labelKey) {
     if (!labelKey) return kodeT(label)
     const translated = kodeT(labelKey)
     return translated === labelKey ? kodeT(label) : translated
+  }
+  function resolveSettingsGroupLabel(labelKey) {
+    const translated = kodeT(labelKey)
+    return translated === labelKey ? labelKey.replace(/（[^（）]+）$/, '') : translated
   }
   function isNotificationSettingsTarget(section) {
     return section === 'notifications' || section === 'kode-notifications'
@@ -317,9 +320,8 @@
     if (!normalized || ['account', 'devices', 'mobile', 'ssh'].includes(normalized)) return 'account'
     if (['agents', 'interface'].includes(normalized)) return 'agents'
     if (['collab', 'delegation', 'integrations', 'messaging'].includes(normalized)) return 'collab'
-    if (['worktrees', 'worktree'].includes(normalized)) return 'worktrees'
     if (['memory', 'digest'].includes(normalized)) return 'memory'
-    if (['sessions', 'behavior'].includes(normalized)) return 'sessions'
+    if (['sessions', 'behavior', 'worktrees', 'worktree'].includes(normalized)) return 'sessions'
     if (['personalization', 'appearance'].includes(normalized)) return 'personalization'
     return 'account'
   }
@@ -382,14 +384,15 @@
       collab: () => h(React.Fragment, null,
         h(DelegationSettingsBody, { slots }),
         h('div', { className: 'kode-settings-group', 'aria-label': kodeT('会话通信') }, h(SessionMessagingSettings, { host: 'local', slots }))),
-      worktrees: () => h('div', { className: 'kode-settings-group', 'aria-label': 'Git Worktree' },
-        h(WorktreeSettings, { host: 'local', slots,
-          action: typeof openWorktreesPage === 'function' && h(Button, { size: 'sm', variant: 'outline', onClick: () => openWorktreesPage() }, kodeT('打开 Worktree 管理 ↗')) })),
       memory: () => h('div', { className: 'kode-settings-group', 'aria-label': kodeT('共享记忆') },
         h(SharedMemorySettingsBody, { host: 'local', slots,
           action: typeof openMemoryPage === 'function' && h(Button, { size: 'sm', variant: 'outline', onClick: () => openMemoryPage({ host: 'local', tab: 'facts' }) }, kodeT('打开共享记忆 ↗')) })),
-      sessions: () => h('div', { className: 'kode-settings-group', 'aria-label': '会话生命周期' },
-        h(SessionBehaviorSettings, { host: 'local', slots })),
+      sessions: () => h(React.Fragment, null,
+        h('div', { className: 'kode-settings-group', 'aria-label': '会话生命周期' },
+          h(SessionBehaviorSettings, { host: 'local', slots })),
+        h('div', { className: 'kode-settings-group', 'aria-label': 'Git Worktree' },
+          h(WorktreeSettings, { host: 'local', slots,
+            action: typeof openWorktreesPage === 'function' && h(Button, { size: 'sm', variant: 'outline', onClick: () => openWorktreesPage() }, kodeT('打开 Worktree 管理 ↗')) }))),
       personalization: () => h(React.Fragment, null,
         typeof SidebarLayoutSettingsBody === 'function' && h('div', { className: 'kode-settings-group', 'aria-label': '侧边栏布局' }, h(SidebarLayoutSettingsBody)),
         typeof AvatarRulesSettings === 'function' && h('div', { className: 'kode-settings-group', 'aria-label': '会话头像规则' }, h(AvatarRulesSettings, { host: 'local' })),
@@ -407,7 +410,6 @@
   function KodeAccountSettings(props) { return KodeSettings({ ...props, section: 'account' }) }
   function KodeAgentsSettings(props) { return KodeSettings({ ...props, section: 'agents' }) }
   function KodeCollabSettings(props) { return KodeSettings({ ...props, section: 'collab' }) }
-  function KodeWorktreesSettings(props) { return KodeSettings({ ...props, section: 'worktrees' }) }
   function KodeMemorySettings(props) { return KodeSettings({ ...props, section: 'memory' }) }
   function KodeSessionsSettings(props) { return KodeSettings({ ...props, section: 'sessions' }) }
   function KodePersonalizationSettings(props) { return KodeSettings({ ...props, section: 'personalization' }) }
@@ -457,17 +459,272 @@
       tabIndex: -1,
     }, h(NotificationSettingsBody, { bare: true }))
   }
-  // Whole-number orders 1..7 sit between the shell's own sections (general 0, models 10), so no row shares an order.
+  // Whole-number orders 1..6 sit between the shell's own sections (general 0, models 10), so no row shares an order
+  // and the natural ascending order matches the 3-group Settings IA V2 rail.
   const kodeSettingsSections = [
-    { id: 'kode-account', section: 'account', order: 1, label: '设备与账号', component: KodeAccountSettings, icon: ({ size = 16 } = {}) => h(IconShieldOutlineMedium, { size }) },
-    { id: 'kode-agents', section: 'agents', order: 2, label: 'Agent 与模型', component: KodeAgentsSettings, icon: ({ size = 16 } = {}) => h(IconAgentPresetOutlineMedium, { size }) },
-    { id: 'kode-collab', section: 'collab', order: 3, label: '委派', component: KodeCollabSettings, icon: ({ size = 16 } = {}) => h(IconHubOutlineMedium, { size }) },
-    { id: 'kode-worktrees', section: 'worktrees', order: 4, label: 'Worktree', component: KodeWorktreesSettings, icon: ({ size = 16 } = {}) => h(IconBranchOutlineMedium, { size }) },
+    { id: 'kode-personalization', section: 'personalization', order: 1, label: '个性化', component: KodePersonalizationSettings, icon: ({ size = 16 } = {}) => h(IconSparkleMedium, { size }) },
+    { id: 'kode-account', section: 'account', order: 2, label: '设备与账号', component: KodeAccountSettings, icon: ({ size = 16 } = {}) => h(IconShieldOutlineMedium, { size }) },
+    { id: 'kode-agents', section: 'agents', order: 3, label: 'Agent 与模型', component: KodeAgentsSettings, icon: ({ size = 16 } = {}) => h(IconAgentPresetOutlineMedium, { size }) },
+    { id: 'kode-collab', section: 'collab', order: 4, label: '委派', component: KodeCollabSettings, icon: ({ size = 16 } = {}) => h(IconHubOutlineMedium, { size }) },
     // i18n-allow-next-line: dictionary key; the nav label resolves it through kodeT(section.label) when rendered
     { id: 'kode-memory', section: 'memory', order: 5, label: '记忆', component: KodeMemorySettings, icon: ({ size = 16 } = {}) => memoryIcon(size) },
-    { id: 'kode-sessions', section: 'sessions', order: 6, label: '会话', labelKey: '会话（设置导航）', component: KodeSessionsSettings, icon: ({ size = 16 } = {}) => h(IconNewChatOutlineMedium, { size }) },
-    { id: 'kode-personalization', section: 'personalization', order: 7, label: '个性化', component: KodePersonalizationSettings, icon: ({ size = 16 } = {}) => h(IconSparkleMedium, { size }) },
+    { id: 'kode-sessions', section: 'sessions', order: 6, label: '会话与 Worktree', component: KodeSessionsSettings, icon: ({ size = 16 } = {}) => h(IconNewChatOutlineMedium, { size }) },
   ]
+  // Q3 + Q4: Hide upstream DSH 'account' and 'models' from the left rail (without unregistering
+  // their slots, which PluginManagerPage still reads) and consolidate them under Agent & Models -> DeepSeek Harness.
+  const HIDDEN_DSH_SETTINGS_SECTIONS = new Set(['account', 'models'])
+  const SETTINGS_NAV_GROUPS = [
+    { id: 'general', labelKey: '基础（设置分组）', sectionIds: ['general', 'kode-personalization', 'kode-account'] },
+    { id: 'workflow', labelKey: '工作流（设置分组）', sectionIds: ['kode-agents', 'kode-collab', 'kode-memory', 'kode-sessions'] },
+    { id: 'extensions', labelKey: '扩展（设置分组）', sectionIds: ['plugins', 'remote-connection'] },
+  ]
+  function filterAndGroupSettingsRows(allRows) {
+    const rows = Array.isArray(allRows) ? allRows : []
+    const byId = new Map()
+    const dshRows = { account: undefined, models: undefined }
+    const extras = []
+    for (const row of rows) {
+      if (!row?.id) continue
+      if (row.id === 'account') { dshRows.account = row; continue }
+      if (row.id === 'models') { dshRows.models = row; continue }
+      if (HIDDEN_DSH_SETTINGS_SECTIONS.has(row.id)) continue
+      byId.set(row.id, row)
+    }
+    const assigned = new Set()
+    const groups = []
+    for (const spec of SETTINGS_NAV_GROUPS) {
+      const items = []
+      for (const id of spec.sectionIds) {
+        const row = byId.get(id)
+        if (row) { items.push(row); assigned.add(id) }
+      }
+      groups.push({ id: spec.id, labelKey: spec.labelKey, label: resolveSettingsGroupLabel(spec.labelKey), items })
+    }
+    for (const row of rows) {
+      if (!row?.id || HIDDEN_DSH_SETTINGS_SECTIONS.has(row.id) || assigned.has(row.id)) continue
+      extras.push(row)
+    }
+    if (extras.length) {
+      const extGroup = groups.find(group => group.id === 'extensions') ?? groups[groups.length - 1]
+      extGroup.items.push(...extras)
+    }
+    const nonEmptyGroups = groups.filter(group => group.items.length > 0)
+    const visibleRows = nonEmptyGroups.flatMap(group => group.items)
+    return { visibleRows, groups: nonEmptyGroups, dshRows }
+  }
+  function settingsNavFallbackIcon(id) {
+    if (id === 'account' && typeof IconUserOutlineMedium !== 'undefined') return h(IconUserOutlineMedium, { size: 16 })
+    if (id === 'models' && typeof IconDataOutlineMedium !== 'undefined') return h(IconDataOutlineMedium, { size: 16 })
+    if (id === 'agent-presets' && typeof IconAgentPresetOutlineMedium !== 'undefined') return h(IconAgentPresetOutlineMedium, { size: 16 })
+    if (id === 'plugins' && typeof IconPersonalizationOutlineMedium !== 'undefined') return h(IconPersonalizationOutlineMedium, { size: 16 })
+    if (id === 'archived-sessions' && typeof IconArchiveOutlineMedium !== 'undefined') return h(IconArchiveOutlineMedium, { size: 16 })
+    if (id === 'remote-connection' && typeof IconRemoteConnectionOutlineMedium !== 'undefined') return h(IconRemoteConnectionOutlineMedium, { size: 16 })
+    return typeof IconSettingsOutlineMedium !== 'undefined' ? h(IconSettingsOutlineMedium, { size: 16 }) : null
+  }
+  const useSettingsModalLayer = typeof useModalLayer === 'function' ? useModalLayer : () => {}
+  const useSettingsLocaleRevision = typeof useKodeLocale === 'function' ? useKodeLocale : () => 0
+  const useSettingsStableId = typeof React.useId === 'function' ? React.useId : () => 'kode-settings-title'
+  const NullSettingsPortal = () => null
+  const returnNullSettingsPortal = () => NullSettingsPortal
+  function KodeDshSubSettings({ tab, onSelectTab, hasModels, hasAccount, modelsLabel, accountLabel, renderFactorySlot, close, ctx }) {
+    const [signInError, setSignInError] = useState('')
+    const signInService = ctx?.get?.('accountSignIn') ?? ctx?.accountSignIn
+    const canSignIn = typeof signInService?.open === 'function'
+    const resolvedModelsLabel = modelsLabel || kodeT('模型与提供商')
+    const resolvedAccountLabel = accountLabel || kodeT('账号与余额')
+    const startSignIn = () => {
+      setSignInError('')
+      try {
+        signInService.open()
+      } catch (error) {
+        setSignInError(error?.message || kodeT('无法打开 DeepSeek 登录流程，请重试。'))
+      }
+    }
+    return h('div', { className: 'kode-settings-dsh-sub', 'data-kode-dsh-sub': tab },
+      h('div', { className: 'kode-settings-dsh-head' },
+        h('div', { className: 'kode-settings-dsh-head-copy' },
+          h('h2', { className: 'kode-settings-section-title' }, 'DeepSeek Harness'),
+          h('p', { className: 'kode-config-note' }, '管理 DeepSeek Harness 内置模型提供商、API Key 与 DeepSeek 账号余额。')),
+        h('div', { className: 'kode-settings-subtabs', role: 'tablist', 'aria-label': kodeT('DeepSeek Harness 子设置') },
+          h('button', {
+            type: 'button',
+            role: 'tab',
+            className: 'kode-settings-subtab',
+            'aria-selected': tab === 'models',
+            'data-dsh-tab': 'models',
+            onClick: () => onSelectTab('models'),
+          }, resolvedModelsLabel),
+          h('button', {
+            type: 'button',
+            role: 'tab',
+            className: 'kode-settings-subtab',
+            'aria-selected': tab === 'account',
+            'data-dsh-tab': 'account',
+            onClick: () => onSelectTab('account'),
+          }, resolvedAccountLabel))),
+      h('div', { className: 'kode-settings-dsh-body', role: 'tabpanel' },
+        tab === 'models'
+          ? (hasModels
+            // Safe: KodeSettingsPanel lives inside sidebar.settings, strictly outside settings.section.view.
+            ? renderFactorySlot('settings.section.view', { id: 'models', close })
+            : h('div', { className: 'kode-settings-card kode-settings-card-padded kode-settings-dsh-signin-card' },
+              h('p', { className: 'kode-config-note' }, '当前环境未启用 DeepSeek Harness 模型设置。')))
+          : (hasAccount
+            ? renderFactorySlot('settings.section.view', { id: 'account', close })
+            : h('div', { className: 'kode-settings-card kode-settings-card-padded kode-settings-dsh-signin-card', 'data-dsh-account-fallback': 'signed-out' },
+              h(SettingsTag, { tone: 'warning' }, '尚未登录 DeepSeek 账号'),
+              h('strong', { className: 'kode-settings-dsh-signin-title' }, '登录后可在此查看余额并免配 API Key 使用 DeepSeek 官方模型。'),
+              canSignIn
+                ? h('div', { className: 'kode-settings-dsh-signin-actions' },
+                  h(Button, { size: 'sm', variant: 'primary', 'data-dsh-signin-action': 'open', onClick: startSignIn }, '登录 DeepSeek 账号'))
+                : h(React.Fragment, null,
+                  h('p', { className: 'kode-config-note', 'data-dsh-signin-unavailable': 'true' }, '当前环境暂未启用 DeepSeek 账号登录服务，可在「模型与提供商」页配置 API Key 使用。'),
+                  h('div', { className: 'kode-settings-dsh-signin-actions' },
+                    h(Button, { size: 'sm', variant: 'outline', onClick: () => onSelectTab('models') }, '前往模型配置'))),
+              signInError && h(Failure, { text: signInError })))))
+  }
+  function KodeSettingsPanel({ allRows, renderSlot, renderFactorySlot, activeId, dshTab, onSelect, onSelectDshTab, onExitDsh, onClose, ctx }) {
+    const { visibleRows, groups, dshRows } = filterAndGroupSettingsRows(allRows)
+    const active = dshTab
+      ? (visibleRows.some(r => r.id === 'kode-agents') ? 'kode-agents' : visibleRows[0]?.id)
+      : (visibleRows.find(r => r.id === activeId)?.id ?? visibleRows[0]?.id)
+    const titleId = useSettingsStableId()
+    const panelRef = React.useRef ? React.useRef(null) : { current: null }
+    useSettingsModalLayer(panelRef, true, onClose)
+    const agentsRow = visibleRows.find(r => r.id === 'kode-agents')
+    const backLabel = agentsRow?.label || kodeT('Agent 与模型')
+    return h('div', { className: 'kode-settings-overlay', role: 'presentation' },
+      h('div', { className: 'kode-settings-mask', 'aria-hidden': true, onClick: onClose }),
+      h('div', {
+        ref: panelRef,
+        tabIndex: -1,
+        'data-shortcut-modal': 'settings',
+        className: 'kode-settings-panel',
+        role: 'dialog',
+        'aria-modal': true,
+        'aria-labelledby': titleId,
+      },
+      h('div', {
+        className: 'kode-settings-nav-title',
+        id: titleId,
+        tabIndex: -1,
+        'data-modal-autofocus': active === undefined ? '' : undefined,
+      }, renderSlot('settings.header', {})),
+      h('nav', { className: 'kode-settings-rail', 'aria-label': kodeT('设置导航') },
+        h('div', { className: 'kode-settings-rail-list' },
+          ...groups.map(group => h('div', { key: group.id, className: 'kode-settings-rail-group', 'data-settings-group': group.id },
+            h('div', { className: 'kode-settings-rail-group-label', role: 'presentation' }, group.label),
+            ...group.items.map(row => {
+              const isActive = row.id === active
+              return h('button', {
+                key: row.id,
+                type: 'button',
+                className: `kode-settings-rail-cell${isActive ? ' is-active' : ''}`,
+                'data-settings-section': row.id,
+                'aria-current': isActive ? 'true' : undefined,
+                'data-modal-autofocus': isActive ? '' : undefined,
+                onFocus: event => { event.currentTarget?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }) },
+                onClick: () => { onSelect(row.id) },
+              },
+              h('span', { className: 'kode-settings-rail-icon', 'aria-hidden': true },
+                renderSlot('settings.section.icon', { size: 16, active: isActive }, {
+                  only: row.id,
+                  fallback: settingsNavFallbackIcon(row.id),
+                })),
+              h('span', { className: 'kode-settings-rail-label' }, row.label),
+              row.id === 'plugins' && h('span', { className: 'kode-settings-rail-ext', 'aria-hidden': true }, '↗'))
+            }))))),
+      h('div', { className: 'kode-settings-shell-header' },
+        dshTab && h('div', { className: 'kode-settings-breadcrumb', 'data-kode-dsh-breadcrumb': 'true' },
+          h('button', {
+            type: 'button',
+            className: 'kode-settings-back-btn',
+            'aria-label': kodeT('返回 Agent 与模型'),
+            onClick: onExitDsh,
+          },
+          typeof IconChevronLeftOutlineRegular !== 'undefined' && h(IconChevronLeftOutlineRegular, { size: 14, 'aria-hidden': true }),
+          h('span', null, backLabel)),
+          h('span', { className: 'kode-settings-crumb-sep', 'aria-hidden': true }, '/'),
+          h('span', { className: 'kode-settings-crumb-current' }, 'DeepSeek Harness')),
+        h('div', { className: 'kode-settings-shell-actions' }, renderSlot('settings.action', {})),
+        h('button', { type: 'button', className: 'kode-settings-shell-close', onClick: onClose },
+          typeof IconCloseOutlineRegular !== 'undefined' ? h(IconCloseOutlineRegular, { size: 14 }) : '×',
+          h('span', { className: 'kode-sr-only' }, renderSlot('settings.close', {})))),
+      h('div', { className: 'kode-settings-shell-options' },
+        dshTab
+          ? h(KodeDshSubSettings, {
+            tab: dshTab,
+            onSelectTab: onSelectDshTab,
+            hasModels: Boolean(dshRows.models),
+            hasAccount: Boolean(dshRows.account),
+            modelsLabel: dshRows.models?.label,
+            accountLabel: dshRows.account?.label,
+            renderFactorySlot,
+            close: onClose,
+            ctx,
+          })
+          : active !== undefined && renderFactorySlot('settings.section.view', { id: active, close: onClose }))))
+  }
+  function KodeSettingsShell({ native, ctx, ...props }) {
+    useSettingsLocaleRevision()
+    const [dshSubTab, setDshSubTab] = useState(null)
+    const canEnhance = typeof props.useStore === 'function'
+      && typeof props.useSections === 'function'
+      && typeof props.renderFactorySlot === 'function'
+      && typeof props.renderSlot === 'function'
+    const storeState = canEnhance ? (props.useStore(state => state) ?? {}) : {}
+    const allRows = canEnhance ? (props.useSections(rows => rows) ?? []) : []
+    const open = Boolean(storeState.open)
+    const activeId = storeState.activeId
+    const isDshDeepLink = open && (activeId === 'account' || activeId === 'models')
+    const effectiveDshTab = open ? (isDshDeepLink ? activeId : dshSubTab) : null
+    const selectAction = props.actions?.select
+    useEffect(() => {
+      if (!canEnhance) return
+      if (!open) {
+        if (dshSubTab !== null) setDshSubTab(null)
+        return
+      }
+      if (activeId === 'account' || activeId === 'models') {
+        setDshSubTab(activeId)
+        selectAction?.('kode-agents')
+      }
+    }, [canEnhance, open, activeId, dshSubTab, selectAction])
+    if (!canEnhance) return h(native, props)
+    const Portal = typeof props.useDocumentPortal === 'function' ? props.useDocumentPortal() : React.Fragment
+    const handleSelect = id => {
+      setDshSubTab(null)
+      selectAction?.(id)
+    }
+    const handleClose = () => {
+      setDshSubTab(null)
+      props.actions?.close?.()
+    }
+    const handleExitDsh = () => {
+      setDshSubTab(null)
+      if (activeId !== 'kode-agents') selectAction?.('kode-agents')
+    }
+    const handleSelectDshTab = tab => {
+      setDshSubTab(tab)
+      if (activeId !== 'kode-agents') selectAction?.('kode-agents')
+    }
+    // Delegate sidebar trigger/launcher/notices/connection/onboarding to native SettingsRoot while
+    // suppressing its duplicate panel via NullSettingsPortal so our enhanced panel owns the modal.
+    return h(React.Fragment, null,
+      h(native, { ...props, useDocumentPortal: returnNullSettingsPortal }),
+      open && h(Portal, null, h(KodeSettingsPanel, {
+        allRows,
+        renderSlot: props.renderSlot,
+        renderFactorySlot: props.renderFactorySlot,
+        activeId,
+        dshTab: effectiveDshTab,
+        onSelect: handleSelect,
+        onSelectDshTab: handleSelectDshTab,
+        onExitDsh: handleExitDsh,
+        onClose: handleClose,
+        ctx,
+      })))
+  }
   function DefaultModelSettings({ data, disabled, onChange, note = true }) {
     const selection = data?.defaultModelSelection, models = data?.models ?? []
     if (!selection || !data?.selectedProfileId) return null
@@ -868,7 +1125,7 @@
           h('div', { className: 'kode-agent-row-head' },
             readonlyAvatar(harness),
             identity(harness), h('div', { className: 'kode-agent-row-actions' },
-              settingsButton(harness), settingsHost === (transport?.current ?? 'local') && h(Button, { size: 'sm', variant: 'outline', 'aria-label': '编辑 DeepSeek Harness', onClick: () => openSettings(slots, 'models') }, '模型设置'), updateButton(harness))), agentSettingsPanel(harness)),
+              settingsButton(harness), settingsHost === (transport?.current ?? 'local') && h(Button, { size: 'sm', variant: 'outline', 'aria-label': '编辑 DeepSeek Harness', onClick: () => openSettings(slots, 'models') }, '模型与账号'), updateButton(harness))), agentSettingsPanel(harness)),
       ))),
       h('div', { className: 'kode-settings-group' }, h(SettingsTitle, { icon: IconPersonalizationOutlineRegular }, '自定义 Agent'),
         customProfiles.length > 0 && h('div', { className: 'kode-settings-card kode-agent-list-card' }, h('ul', { className: 'kode-agent-rows' },
