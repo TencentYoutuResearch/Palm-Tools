@@ -579,9 +579,8 @@ pub(super) async fn run(
         .await
         .map_err(io)?;
     let mut report = result?;
-    if ext::pa_audit::helper().is_some() {
-        report["verified_deliveries"] = tokio::task::spawn_blocking(|| ext::pa_audit::invoke(&["preview"]))
-            .await.map_err(io)??;
+    if ext::pa_audit::pr_enabled(hub) {
+        report["verified_deliveries"] = hub.ext.store.preview_prs()?;
     }
     if dry {
         return Ok(report);
@@ -623,8 +622,7 @@ pub(super) async fn run(
         super::pa_git_sync::changed(hub);
     }
     if let Some(seq) = report["verified_deliveries"]["through"].as_u64().filter(|n| *n > 0) {
-        tokio::task::spawn_blocking(move || ext::pa_audit::invoke(&["ack", &seq.to_string()]))
-            .await.map_err(io)??;
+        hub.ext.store.ack_prs(seq)?;
     }
     if claim
         && c["auto_drive_level"] == "l1_safe"

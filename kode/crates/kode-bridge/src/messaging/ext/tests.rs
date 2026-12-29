@@ -3873,10 +3873,10 @@ async fn role_eval_route_requires_admin_and_filters_repo() {
 mod proposal_tests;
 
 #[tokio::test]
-#[ignore = "requires isolated HOME, audit helper and a fixture gh on PATH"]
 async fn pa_audit_bridge_replay() {
     use super::session_tools::{CallerCtx, exec_bot_task_update};
     let s = server().await;
+    crate::messaging::pa_home::resource(&s.hub,"config",Some(&json!({"audit_github_prs":true}))).unwrap();
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
     let bot = crate::messaging::bots::resolve(&s.hub, kit["saved_id"].as_str().unwrap()).unwrap().0;
     let mut caller = CallerCtx {
@@ -3892,10 +3892,14 @@ async fn pa_audit_bridge_replay() {
     let missing = update(&caller,json!({"task_id":id,"status":"needs_user","detail":"PR Ready"}));
     assert_eq!(missing["missing"][0],"GitHub PR URL");
     assert_eq!(s.hub.ext.store.task(id.as_str().unwrap()).unwrap().unwrap().status,"in_progress");
-    let done = json!({"task_id":id,"status":"done","detail":"https://github.com/TencentYoutuResearch/Palm-Tools/pull/388"});
-    assert_eq!(update(&caller,done.clone())["task"]["status"],"done");
-    update(&caller,done);
-    let preview = || super::pa_audit::invoke(&["preview"]).unwrap();
+    let store = &s.hub.ext.store;
+    let preview = || store.preview_prs().unwrap();
+    store.confirm_pr("first").unwrap();
+    store.confirm_pr("first").unwrap();
+    let snapshot = preview();
+    store.confirm_pr("late").unwrap();
+    store.ack_prs(snapshot["through"].as_u64().unwrap()).unwrap();
+    store.ack_prs(999).unwrap();
     assert_eq!(preview()["verified"],1);
     let before = s.hub.ext.store.states_with_prefix("pa_direct:").unwrap().len();
     caller.session_id = "audit-incognito".into();
