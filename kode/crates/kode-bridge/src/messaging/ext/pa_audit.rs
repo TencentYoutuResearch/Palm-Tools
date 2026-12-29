@@ -1,0 +1,184 @@
+//! Beta is enabled only with an operator-provided absolute helper path.
+use super::{
+    session_tools::{session_keys, CallerCtx},
+    Error, Result,
+};
+use crate::messaging::{pa_home::hash, pa_local, Hub};
+use axum::http::StatusCode;
+use serde_json::{json, Value};
+use std::{path::PathBuf, process::Command};
+
+pub(crate) fn helper() -> Option<PathBuf> {
+    std::env::var_os("KODE_PA_AUDIT_HELPER")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+pub(crate) fn invoke(args: &[&str]) -> Result<Value> {
+    let unavailable = || {
+        Error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PA audit helper unavailable".into(),
+        )
+    };
+    let out = Command::new("node")
+        .arg(helper().ok_or_else(unavailable)?)
+        .args(args)
+        .output()
+        .map_err(|_| unavailable())?;
+    if !out.status.success() {
+        return Err(unavailable());
+    }
+    if out.stdout.is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(&out.stdout).map_err(|_| unavailable())
+}
+
+fn public(hub: &Hub, session: &str, workspace: &str) -> bool {
+    if session.is_empty() || !std::path::Path::new(workspace).is_absolute() {
+        return false;
+    }
+    let Some(profile) = pa_local::reflection_profile(hub) else {
+        return false;
+    };
+    let mut ids = session_keys(hub, session);
+    ids.push(session.to_owned());
+    ids.iter()
+        .all(|id| !pa_local::is_incognito(id) && !pa_local::private(&profile, id, id, workspace))
+}
+
+fn key(bot: &str, cwd: &str, label: &str) -> String {
+    let words = label.split_whitespace().collect::<Vec<_>>();
+    format!("pa_direct:{}", hash(&json!([bot, cwd, words]).to_string()))
+}
+
+pub(super) fn association(
+    hub: &Hub,
+    caller: &CallerCtx,
+    bot: &str,
+    args: &Value,
+    label: &str,
+) -> Result<Option<(String, Option<String>)>> {
+    let Some(cwd) = caller.cwd.as_deref() else {
+        return Ok(None);
+    };
+    if helper().is_none()
+        || !public(hub, &caller.session_id, cwd)
+        || caller
+            .runtime_id
+            .is_some_and(|id| !public(hub, &id.to_string(), cwd))
+        || args["link_node_id"].is_string()
+        || args["link_session"]
+            .as_str()
+            .is_some_and(|s| !public(hub, s, cwd))
+    {
+        return Ok(None);
+    }
+    // Trace IDs can be inherited by sibling tasks. Never use one alone.
+    if label.trim().is_empty() {
+        return Ok(None);
+    }
+    let common = crate::messaging::worktrees::repository_common_dir(std::path::Path::new(cwd)).ok();
+    let scope = common.as_deref().and_then(|p| p.to_str()).unwrap_or(cwd);
+    let k = key(bot, scope, label);
+    let mut found = None;
+    if let Some(v) = hub.ext.store.state(&k)? {
+        let Some(_) = v["source"]
+            .as_str()
+            .filter(|s| public(hub, s, v["workspace"].as_str().unwrap_or_default()))
+        else {
+            return Ok(None);
+        };
+        if let Some(id) = v["id"].as_str() {
+            if let Some(task) = hub.ext.store.task(id)? {
+                if task.bot == bot
+                    && (task.closed.is_none() || args["status"] == "done" && task.status == "done")
+                    && args["parent_task_id"].as_str() == task.payload["parent_task_id"].as_str()
+                    && visible_task(hub, caller, &task)
+                {
+                    found = Some(id.to_owned());
+                }
+            }
+        }
+    }
+    Ok(Some((k, found)))
+}
+
+pub(super) fn visible_task(hub: &Hub, caller: &CallerCtx, task: &super::store::TaskRecord) -> bool {
+    let Some(cwd) = caller.cwd.as_deref() else {
+        return false;
+    };
+    !task.payload["session_node_id"].is_string()
+        && task
+            .session_uuid
+            .as_deref()
+            .is_none_or(|s| public(hub, s, cwd))
+        && task
+            .session_id
+            .is_none_or(|s| public(hub, &s.to_string(), cwd))
+}
+
+pub(super) fn inspect(
+    hub: &Hub,
+    caller: &CallerCtx,
+    bot: &str,
+    id: Option<&str>,
+    identity: &str,
+    args: &Value,
+) -> Result<Option<Value>> {
+    let Some(cwd) = caller.cwd.as_deref() else {
+        return Ok(None);
+    };
+    let status = args["status"].as_str().unwrap_or_default();
+    if !matches!(status, "needs_user" | "done") {
+        return Ok(None);
+    }
+    let task = id.map(|id| hub.ext.store.task(id)).transpose()?.flatten();
+    if task
+        .as_ref()
+        .is_some_and(|t| t.bot != bot || !visible_task(hub, caller, t) || t.status == status)
+    {
+        return Ok(None);
+    }
+    let detail = args["detail"]
+        .as_str()
+        .or_else(|| task.as_ref().map(|t| t.detail.as_str()))
+        .unwrap_or_default();
+    let url = detail
+        .split_once("https://github.com/")
+        .and_then(|(_, tail)| {
+            let (repo, number) = tail.split_once("/pull/")?;
+            let digits = number
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>();
+            (!digits.is_empty() && !repo.contains(char::is_whitespace))
+                .then(|| format!("https://github.com/{repo}/pull/{digits}"))
+        });
+    let Some(url) = url else {
+        return Ok((detail.contains("PR Ready") || detail.contains("PR ready"))
+            .then(|| json!({"missing":["GitHub PR URL"]})));
+    };
+    if status == "needs_user" && args["reason"].as_str().is_none_or(|s| s.trim().is_empty()) {
+        return Ok(Some(
+            json!({"missing":["owner decision or SOP approval reason"]}),
+        ));
+    }
+    Ok(Some(invoke(&[
+        "check",
+        &hash(id.unwrap_or(identity)),
+        &url,
+        cwd,
+    ])?))
+}
+
+#[test]
+fn direct_key_scopes() {
+    assert_eq!(
+        key("b", "/repo", "one two"),
+        key("b", "/repo", " one  two ")
+    );
+    assert_ne!(key("b", "/repo", "one"), key("c", "/repo", "one"));
+    assert_ne!(key("b", "/repo", "one"), key("b", "/other", "one"));
+}
