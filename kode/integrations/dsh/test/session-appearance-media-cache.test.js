@@ -6,7 +6,8 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import vm from 'node:vm'
 import { deflateSync } from 'node:zlib'
 import { SessionAppearance, registerAvatarApi } from '../src/session-appearance.js'
@@ -64,20 +65,132 @@ function makeSyntheticPng(width, height) {
   ])
 }
 
-async function startAvatarServer(t, appearance) {
+async function startAvatarServer(t, appearance, options) {
   let route
-  registerAvatarApi({
+  const unregister = registerAvatarApi({
     webServer: { register(value) { route = value; return () => {} } },
-  }, appearance)
+  }, appearance, options)
   const server = createServer((req, res) => route.handler(req, res, { principal: { kind: 'owner' } }))
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(async () => {
+    unregister()
     server.closeAllConnections?.()
     await new Promise(resolve => server.close(resolve))
   })
   const base = `http://127.0.0.1:${server.address().port}`
-  return { base, get: (path, options) => fetch(`${base}${path}`, options) }
+  return { base, unregister, get: (path, options) => fetch(`${base}${path}`, options) }
 }
+
+test('thumbnail idle pass fills both background widths and four first frames, yielding to a same-key request', { timeout: 5000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-thumb-prewarm-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const avatar = join(root, 'gallery', '01-hero')
+  const bundledRoot = join(root, 'bundle')
+  const bundled = join(bundledRoot, 'gallery', 'Kode娘')
+  const compact = Buffer.alloc(150 * 1024)
+  compact.write('RIFF', 0)
+  compact.write('WEBPVP8X', 8)
+  compact.writeUIntLE(1399, 24, 3)
+  compact.writeUIntLE(699, 27, 3)
+  await mkdir(join(bundled, 'idle'), { recursive: true })
+  await writeFile(join(bundled, 'idle', 'frame-01.png'), makeSyntheticPng(320, 180))
+  await writeFile(join(bundled, 'background.webp'), compact)
+  for (const state of ['idle', 'running', 'awaiting', 'error']) {
+    const directory = join(avatar, state)
+    await mkdir(directory, { recursive: true })
+    await writeFile(join(directory, 'frame-01.png'), makeSyntheticPng(320, 180))
+    await writeFile(join(directory, 'frame-02.png'), makeSyntheticPng(320, 180))
+  }
+  await writeFile(join(avatar, 'background.png'), makeSyntheticPng(1400, 700))
+  const started = Promise.withResolvers()
+  const calls = []
+  let active = 0
+  let peak = 0
+  let aborted = false
+  const appearance = new SessionAppearance({}, { list: () => [] }, {
+    avatarDirectory: root,
+    bundledAvatarDirectory: bundledRoot,
+    thumbCacheDirectory: join(root, 'thumbs'),
+    thumbTools: {
+      cwebp: 'mock-cwebp',
+      async execFile(_bin, args, { signal }) {
+        assert.equal(args[args.indexOf('-m') + 1], '2')
+        const width = Number(args[args.indexOf('-resize') + 1])
+        const source = args.at(-3)
+        const label = basename(source).startsWith('background.') ? basename(source) : basename(dirname(source))
+        calls.push([label, width, Boolean(signal)])
+        active += 1
+        peak = Math.max(peak, active)
+        try {
+          if (calls.length === 1) {
+            started.resolve()
+            try {
+              await delay(4000, undefined, { signal })
+            } catch (error) {
+              aborted = signal.aborted
+              throw error
+            }
+          }
+          await writeFile(args.at(-1), Buffer.from('thumbnail'))
+        } finally {
+          active -= 1
+        }
+      },
+    },
+  })
+  const idleDeliveries = t.mock.method(appearance, 'resolveMediaDelivery')
+  const { get } = await startAvatarServer(t, appearance, { thumbIdleMs: 30 })
+  const { avatars } = await (await get('/api/kode/avatars')).json()
+  const hero = avatars.find(row => row.id === 'gallery/01-hero')
+  const bundle = avatars.find(row => row.id === 'gallery/Kode娘')
+  await started.promise
+  assert.deepEqual(calls, [['background.png', 1280, true]])
+  const foreground = await get(hero.background + '&w=1280')
+  assert.equal(await foreground.text(), 'thumbnail')
+  assert.equal(aborted, true)
+  assert.equal((await get('/api/kode/avatars')).status, 200)
+
+  const cacheDir = join(root, 'thumbs')
+  while ((await readdir(cacheDir)).filter(name => /^[a-f0-9]{32}\.webp$/.test(name)).length < 8) {
+    await delay(10, undefined, { signal: t.signal })
+  }
+  assert.equal(peak, 1)
+  assert.deepEqual(calls, [
+    ['background.png', 1280, true],
+    ['background.png', 1280, false],
+    ['background.png', 960, true],
+    ['idle', 160, true],
+    ['running', 160, true],
+    ['awaiting', 160, true],
+    ['error', 160, true],
+    ['background.webp', 1280, true],
+    ['idle', 160, true],
+  ])
+  const warmCalls = () => idleDeliveries.mock.calls.filter(call => call.arguments[2].warmSignal)
+  await delay(60)
+  // Six user variants, three unique bundle variants, and one retry after preemption.
+  assert.equal(warmCalls().length, 10)
+  const compactResponse = await get(bundle.background + '&w=960')
+  assert.deepEqual(Buffer.from(await compactResponse.arrayBuffer()), compact)
+  for (const [state, [url]] of Object.entries(hero.animations)) {
+    assert.equal(await (await get(url + '&w=160')).text(), 'thumbnail', state)
+  }
+  assert.equal(await (await get(hero.background + '&w=960')).text(), 'thumbnail')
+  assert.equal(calls.length, 9)
+})
+
+test('unregister cancels thumbnail prewarm before the idle window', async t => {
+  const mediaIndex = new Map([['hero', { states: { idle: ['/some/avatar.png'] } }]])
+  const appearance = {
+    gallerySnapshot: async () => ({ avatars: [{ id: 'hero' }], mediaIndex, etag: '"gallery"', payload: '{}' }),
+    indexedMedia: t.mock.fn(),
+  }
+  const { get, unregister } = await startAvatarServer(t, appearance, { thumbIdleMs: 100 })
+  assert.equal((await get('/api/kode/avatars')).status, 200)
+  unregister()
+  await delay(150)
+  assert.equal(appearance.indexedMedia.mock.callCount(), 0)
+})
 
 test('gallery snapshot coalesces concurrent scans, reuses cached snapshot, and invalidates on external and API writes', async t => {
   const root = await mkdtemp(join(tmpdir(), 'kode-gallery-snap-'))

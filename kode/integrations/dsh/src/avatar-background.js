@@ -199,7 +199,8 @@ function createThumbPool(defaultConcurrency) {
     }
   }
 
-  function run(limit, highPriority, fn) {
+  function run(limit, highPriority, fn, signal) {
+    if (signal?.aborted) return Promise.resolve(null)
     const cap = clampThumbConcurrency(limit, defaultConcurrency)
     const execute = async () => {
       try {
@@ -215,13 +216,21 @@ function createThumbPool(defaultConcurrency) {
     }
     return new Promise((resolve, reject) => {
       const queue = highPriority ? priorityWaiters : normalWaiters
-      queue.push({
+      const cancel = () => {
+        queue.splice(queue.indexOf(waiter), 1)
+        resolve(null)
+        drain()
+      }
+      const waiter = {
         cap,
         start() {
+          signal?.removeEventListener('abort', cancel)
           activeJobs += 1
           execute().then(resolve, reject)
         },
-      })
+      }
+      queue.push(waiter)
+      signal?.addEventListener('abort', cancel, { once: true })
     })
   }
 
@@ -316,29 +325,31 @@ function sourceRevision(info) {
   return [info.ino, info.size, info.mtimeNs ?? info.mtimeMs, info.ctimeNs ?? info.ctimeMs].join(':')
 }
 
-async function generateThumbFile({ sourcePath, meta, targetWidth, outPath, outExt, tools }) {
+async function generateThumbFile({ sourcePath, meta, targetWidth, outPath, outExt, tools, signal }) {
   const exec = typeof tools?.execFile === 'function' ? tools.execFile : execFileAsync
   const tmpPath = `${outPath}.${randomUUID().slice(0, 8)}.tmp.${outExt}`
   try {
+    signal?.throwIfAborted()
     const fitted = fitDimensions(meta.width, meta.height, targetWidth)
     if (tools.sharp) {
       await tools.sharp(sourcePath).resize(targetWidth, targetWidth, { fit: 'inside', withoutEnlargement: true })
         .webp({ quality: 82 }).toFile(tmpPath)
     } else if (outExt === 'webp' && tools.cwebp) {
-      const args = ['-q', '82', '-m', '4', '-quiet']
+      const args = ['-q', '82', '-m', '2', '-quiet']
       if (fitted.scaled) args.push('-resize', String(fitted.width), String(fitted.height))
       args.push(sourcePath, '-o', tmpPath)
-      await exec(tools.cwebp, args, { timeout: THUMB_EXEC_TIMEOUT_MS })
+      await exec(tools.cwebp, args, { timeout: THUMB_EXEC_TIMEOUT_MS, ...(signal && { signal }) })
     } else if (tools.sips && (outExt === 'png' || outExt === 'jpg')) {
       const args = ['-Z', String(targetWidth), '-s', 'format', outExt === 'jpg' ? 'jpeg' : 'png']
       if (outExt === 'jpg') args.push('-s', 'formatOptions', '82')
       args.push(sourcePath, '--out', tmpPath)
-      await exec(tools.sips, args, { timeout: THUMB_EXEC_TIMEOUT_MS })
+      await exec(tools.sips, args, { timeout: THUMB_EXEC_TIMEOUT_MS, ...(signal && { signal }) })
     } else {
       return null
     }
     const info = await stat(tmpPath).catch(() => null)
     if (!info || !info.isFile() || info.size <= 0) return null
+    signal?.throwIfAborted()
     await rename(tmpPath, outPath)
     return { path: outPath, size: info.size, mtimeMs: info.mtimeMs }
   } catch {
@@ -361,7 +372,9 @@ export async function resolveOptimizedMedia({
   tools: customTools = null,
   maxConcurrency,
   maxBackgroundConcurrency,
+  warmSignal,
 }) {
+  warmSignal?.throwIfAborted()
   const info = sourceInfo ?? await stat(sourcePath)
   const originalResult = () => ({
     path: sourcePath,
@@ -431,35 +444,42 @@ export async function resolveOptimizedMedia({
   }
 
   const inflightKey = `${cacheDir}\0${key}.${outExt}`
-  let job = thumbInflight.get(inflightKey)
-  if (!job) {
+  let entry = thumbInflight.get(inflightKey)
+  if (!entry) {
     const isBackground = isBackgroundThumbRequest({ kind, sourcePath, targetWidth, firstFrame })
     const pool = isBackground ? backgroundThumbPool : avatarThumbPool
     const concurrencyLimit = isBackground
       ? (maxBackgroundConcurrency ?? maxConcurrency ?? DEFAULT_BACKGROUND_THUMB_CONCURRENCY)
       : (maxConcurrency ?? DEFAULT_THUMB_CONCURRENCY)
     activeCacheFiles.add(cachedPath)
-    job = pool.run(concurrencyLimit, Boolean(firstFrame), async () => {
+    const job = pool.run(concurrencyLimit, !warmSignal && Boolean(firstFrame), async () => {
       await mkdir(cacheDir, { recursive: true })
       const recheck = await stat(cachedPath).catch(() => null)
       if (recheck?.isFile() && recheck.size > 0) {
         return { path: cachedPath, size: recheck.size, mtimeMs: recheck.mtimeMs, cacheHit: true }
       }
-      const generated = await generateThumbFile({ sourcePath, meta, targetWidth, outPath: cachedPath, outExt, tools })
+      const generated = await generateThumbFile({ sourcePath, meta, targetWidth, outPath: cachedPath, outExt, tools, signal: warmSignal })
       if (!generated) return null
       if (!needsResize && generated.size >= info.size) {
         await unlink(cachedPath).catch(() => {})
         return null
       }
       return { ...generated, cacheHit: false }
-    }).finally(() => {
+    }, warmSignal).finally(() => {
       activeCacheFiles.delete(cachedPath)
-      if (thumbInflight.get(inflightKey) === job) thumbInflight.delete(inflightKey)
+      thumbInflight.delete(inflightKey)
     })
-    thumbInflight.set(inflightKey, job)
+    entry = { job, warmSignal }
+    thumbInflight.set(inflightKey, entry)
   }
 
-  const resolved = await job
+  const resolved = await entry.job
+  if (!resolved && !warmSignal && entry.warmSignal?.aborted) {
+    return resolveOptimizedMedia({
+      sourcePath, sourceInfo, mime, targetWidth, orig, cacheDir, skipCompactWebp,
+      firstFrame, kind, tools: customTools, maxConcurrency, maxBackgroundConcurrency,
+    })
+  }
   if (!resolved) return originalResult()
   scheduleMediaCacheSweep(cacheDir, resolved.path)
   return rememberThumbnail(sourceKey, {
