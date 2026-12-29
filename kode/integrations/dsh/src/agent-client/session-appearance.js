@@ -695,7 +695,7 @@
     }
   }
   function BackgroundVideo({ src, poster, animate, onFailure, onTiming, reuse = false }) {
-    const poolMax = 8, poolTtlMs = 90_000, maxAbortRetries = 3
+    const poolMax = 3, poolTtlMs = 20_000, maxAbortRetries = 3
     const canReuseDom = Boolean(reuse && typeof HTMLVideoElement === 'function' && typeof document !== 'undefined' && typeof document.createElement === 'function')
     const ref = React.useRef(null), syncRef = React.useRef(null), onTimingRef = React.useRef(undefined), onFailureRef = React.useRef(undefined), anchorRef = React.useRef(undefined)
     onTimingRef.current = onTiming
@@ -712,6 +712,7 @@
     useEffect(() => {
       let video = ref.current
       let pooledDom = false
+      let pooledHit = false
       let pool = null
       const releaseVideo = el => {
         if (!el) return
@@ -735,6 +736,7 @@
           pool.delete(src)
           if (cached.timer !== undefined) clearTimeout(cached.timer)
           video = cached.el
+          pooledHit = true
         } else {
           video = document.createElement('video')
           video.muted = true
@@ -762,9 +764,10 @@
       setPlaying(alreadyPlaying)
       setPlayError('')
       syncDomAttrs(video, alreadyReady, alreadyPlaying, '')
-      if (alreadyReady) onTimingRef.current?.('loadeddata', { readyState: video.readyState, immediateReady: true })
-      if (video.readyState >= 3) onTimingRef.current?.('canplay', { readyState: video.readyState, immediateReady: true })
-      if (alreadyPlaying) onTimingRef.current?.('playing', { readyState: video.readyState, immediateReady: true })
+      const timingMeta = extra => (pooledHit ? { ...extra, pooledHit: true } : extra)
+      if (alreadyReady) onTimingRef.current?.('loadeddata', timingMeta({ readyState: video.readyState, immediateReady: true }))
+      if (video.readyState >= 3) onTimingRef.current?.('canplay', timingMeta({ readyState: video.readyState, immediateReady: true }))
+      if (alreadyPlaying) onTimingRef.current?.('playing', timingMeta({ readyState: video.readyState, immediateReady: true }))
       const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
       let visible = true
       let playPending = false
@@ -810,6 +813,16 @@
         if (!active) return
         if (shouldPlay()) {
           deferredPause = false
+          if (playPending) return
+          if (video.paused === false && !video.ended) {
+            abortRetryCount = 0
+            clearAbortRetry()
+            setPlayError('')
+            if (video.readyState >= 2) setReady(true)
+            setPlaying(true)
+            syncDomAttrs(video, video.readyState >= 2 || Boolean(video.hasAttribute?.('data-frame-ready')), true, '')
+            return
+          }
           try { video.muted = true } catch {}
           try {
             const attempt = video.play?.()
@@ -837,7 +850,7 @@
                 if (nextReady) setReady(true)
                 if (nextPlaying) {
                   setPlaying(true)
-                  onTimingRef.current?.('playing', { readyState: video.readyState })
+                  onTimingRef.current?.('playing', timingMeta({ readyState: video.readyState }))
                 }
                 syncDomAttrs(video, nextReady || video.hasAttribute?.('data-frame-ready'), nextPlaying, '')
               }, error => {
@@ -857,7 +870,7 @@
               if (video.readyState >= 2) setReady(true)
               setPlaying(true)
               syncDomAttrs(video, video.readyState >= 2, true, '')
-              onTimingRef.current?.('playing', { readyState: video.readyState })
+              onTimingRef.current?.('playing', timingMeta({ readyState: video.readyState }))
             }
           } catch (error) {
             const errorKind = error?.name || error?.message || 'PlayError'
@@ -883,8 +896,10 @@
       const syncCanPlay = () => {
         if (abortRetryPendingCanPlay) {
           abortRetryPendingCanPlay = false
-          if (abortRetryCount >= maxAbortRetries) return
-          abortRetryCount += 1
+          if (!playPending && (video.paused !== false || video.ended)) {
+            if (abortRetryCount >= maxAbortRetries) return
+            abortRetryCount += 1
+          }
         }
         update()
       }
@@ -899,13 +914,13 @@
         update()
       }
       const onDomLoadedData = () => {
-        onTimingRef.current?.('loadeddata', { readyState: video.readyState })
+        onTimingRef.current?.('loadeddata', timingMeta({ readyState: video.readyState }))
         setReady(true)
         syncDomAttrs(video, true, video.paused === false, '')
         update()
       }
       const onDomCanPlay = () => {
-        onTimingRef.current?.('canplay', { readyState: video.readyState })
+        onTimingRef.current?.('canplay', timingMeta({ readyState: video.readyState }))
         setReady(true)
         syncDomAttrs(video, true, video.paused === false, '')
         syncCanPlay()
@@ -916,7 +931,7 @@
         setPlaying(true)
         setPlayError('')
         syncDomAttrs(video, true, true, '')
-        onTimingRef.current?.('playing', { readyState: video.readyState })
+        onTimingRef.current?.('playing', timingMeta({ readyState: video.readyState }))
       }
       const onDomPause = () => {
         setPlaying(false)
@@ -940,8 +955,15 @@
         video.addEventListener?.('pause', onDomPause)
         video.addEventListener?.('error', onDomError)
       }
-      const observer = typeof IntersectionObserver === 'function' && new IntersectionObserver(([entry]) => {
-        visible = entry.isIntersecting
+      let ioFirstCallback = true
+      const observer = typeof IntersectionObserver === 'function' && new IntersectionObserver(entries => {
+        const entry = entries?.[entries.length - 1]
+        if (!entry) return
+        const isFirst = ioFirstCallback
+        ioFirstCallback = false
+        const rect = entry.boundingClientRect
+        if (isFirst && !entry.isIntersecting && rect && rect.width === 0 && rect.height === 0) return
+        visible = Boolean(entry.isIntersecting)
         update()
       })
       const unwatch = watchMotion(update)
@@ -969,11 +991,12 @@
         if (pooledDom) {
           video.remove?.()
           if (ref.current === video) ref.current = null
-          if (src && video.readyState >= 1 && pool) {
+          if (src && video.readyState >= 3 && pool) {
+            video.preload = 'metadata'
             if (pool.has(src)) {
               const prev = pool.get(src)
               if (prev?.timer !== undefined) clearTimeout(prev.timer)
-              releaseVideo(prev?.el)
+              if (prev?.el !== video) releaseVideo(prev?.el)
               pool.delete(src)
             }
             while (pool.size >= poolMax) {
@@ -1214,10 +1237,15 @@
     if (immediateReady) return true
     try {
       if (url && typeof globalThis.performance?.getEntriesByName === 'function') {
-        const entries = globalThis.performance.getEntriesByName(url)
+        const baseHref = globalThis.location?.href ?? globalThis.window?.location?.href
+        let lookupUrl = url
+        try {
+          lookupUrl = new URL(url, baseHref).href
+        } catch {}
+        const entries = globalThis.performance.getEntriesByName(lookupUrl)
         const last = entries?.[entries.length - 1]
         if (last && typeof last.transferSize === 'number') {
-          if (last.transferSize === 0 && (last.decodedBodySize > 0 || (typeof last.duration === 'number' && last.duration < 30))) return true
+          if (last.transferSize === 0 && (last.decodedBodySize > 0 || last.encodedBodySize > 0 || (typeof last.duration === 'number' && last.duration < 30))) return true
         }
       }
     } catch {}
@@ -1237,11 +1265,16 @@
     const nowMs = wallpaperNowMs()
     const elapsedMs = Math.max(0, Math.round(nowMs - active.openedAtMs))
     if (meta.hintUsed) active.hintUsed = true
+    if (meta.pooledHit) active.pooledHit = true
     if (stage === 'video-src-set') active.videoSrcSetAtMs = nowMs
+    const isMediaStage = stage === 'loadeddata' || stage === 'canplay' || stage === 'playing'
+    const pooledHit = typeof meta.pooledHit === 'boolean'
+      ? meta.pooledHit
+      : (isMediaStage && active.pooledHit ? true : undefined)
     let cacheLikely = typeof meta.cacheLikely === 'boolean' ? meta.cacheLikely : undefined
-    if (cacheLikely === undefined && (stage === 'loadeddata' || stage === 'canplay' || stage === 'playing')) {
+    if (cacheLikely === undefined && isMediaStage) {
       const deltaMs = active.videoSrcSetAtMs != null ? (nowMs - active.videoSrcSetAtMs) : undefined
-      cacheLikely = isWallpaperUrlCacheLikely(meta.urlForCacheCheck, deltaMs, Boolean(meta.immediateReady))
+      cacheLikely = isWallpaperUrlCacheLikely(meta.urlForCacheCheck, deltaMs, Boolean(meta.immediateReady || pooledHit))
     }
     const mode = WALLPAPER_TIMING_MODES.has(meta.mode) ? meta.mode : undefined
     const errorKind = stage === 'video-error' ? sanitizeWallpaperErrorKind(meta.errorKind) : undefined
@@ -1253,6 +1286,7 @@
       hintUsed: Boolean(active.hintUsed),
       hostKind: active.hostKind,
       ...(typeof cacheLikely === 'boolean' ? { cacheLikely } : {}),
+      ...(typeof pooledHit === 'boolean' ? { pooledHit } : {}),
       ...(typeof meta.partnerMain === 'boolean' ? { partnerMain: meta.partnerMain } : active.partnerMain ? { partnerMain: true } : {}),
       ...(mode ? { mode } : {}),
       ...(Number.isInteger(meta.readyState) && meta.readyState >= 0 && meta.readyState <= 4 ? { readyState: meta.readyState } : {}),
@@ -1278,6 +1312,7 @@
     if (activeWallpaperTiming && activeWallpaperTiming.key === key && (nowMs - activeWallpaperTiming.openedAtMs) < 50 && !meta.force) {
       if (meta.hintUsed) activeWallpaperTiming.hintUsed = true
       if (meta.partnerMain) activeWallpaperTiming.partnerMain = true
+      if (meta.pooledHit) activeWallpaperTiming.pooledHit = true
       return null
     }
     activeWallpaperTiming = {
@@ -1289,6 +1324,7 @@
       srcEpoch: 0,
       hintUsed: Boolean(meta.hintUsed),
       partnerMain: Boolean(meta.partnerMain),
+      pooledHit: Boolean(meta.pooledHit),
       hostKind: (typeof host === 'string' && host.trim() && host.trim() !== 'local') ? 'remote' : 'local',
       recorded: new Set(),
     }
@@ -1312,6 +1348,7 @@
       if (src && src === active.lastVideoSrc && active.srcEpoch > 0) return null
       active.lastVideoSrc = src
       active.srcEpoch += 1
+      active.pooledHit = Boolean(meta.pooledHit)
     }
     return emitWallpaperTiming(active, stage, meta)
   }
@@ -1456,14 +1493,14 @@
     })
     const avatarId = avatarState.avatarId
     const effectivePartnerMain = Boolean(isPartnerMain || (host === 'local' && hint?.partnerMain && (!roster || roster.partial === true)))
-    useEffect(() => {
+    useSceneLayoutEffect(() => {
       ensureWallpaperTimingSession(host, sessionId, {
         hintUsed: avatarState.hintUsed,
         partnerMain: effectivePartnerMain,
         mode: display,
       })
     }, [host, sessionId])
-    useEffect(() => {
+    useSceneLayoutEffect(() => {
       if (!library.loaded) return
       const active = ensureWallpaperTimingSession(host, sessionId, {
         hintUsed: avatarState.hintUsed,
@@ -1560,7 +1597,7 @@
         root.removeAttribute('data-kode-scene-motion')
       }
     }, [root])
-    useEffect(() => {
+    useSceneLayoutEffect(() => {
       if (!showVideo || !video) return
       recordWallpaperTimingFor(host, sessionId, 'video-src-set', {
         hintUsed: avatarState.hintUsed,
@@ -1570,6 +1607,14 @@
       })
     }, [host, sessionId, Boolean(showVideo), video])
     const handleVideoTiming = useCallback((stage, detail = {}) => {
+      if (video) {
+        recordWallpaperTimingFor(host, sessionId, 'video-src-set', {
+          hintUsed: avatarState.hintUsed,
+          partnerMain: effectivePartnerMain,
+          mode: display,
+          urlForCacheCheck: video,
+        })
+      }
       recordWallpaperTimingFor(host, sessionId, stage, {
         ...detail,
         hintUsed: avatarState.hintUsed,

@@ -797,21 +797,23 @@ test('P1-6: BackgroundVideo reuses same-src <video> DOM across session switches 
   const firstVideoEl = containerA.children[0]
   assert.equal(firstVideoEl.preload, 'auto')
 
-  // Unmount session A (switching to session B) -> parks video-1 in pool with 90s TTL and pause()-only (no src removal/load)
+  // Unmount session A (switching to session B) -> parks readyState>=3 video-1 in pool with 20s TTL, preload="metadata", and pause()-only (no src removal/load)
   hooksA.cleanup()
   assert.equal(containerA.children.length, 0)
   assert.equal(firstVideoEl.paused, true)
+  assert.equal(firstVideoEl.preload, 'metadata', 'parking in pool downgrades preload to metadata to stop 12MB background pull')
   assert.equal(firstVideoEl.removedSrc, 0, 'parking in pool keeps src intact without calling removeAttribute(src)')
   assert.equal(firstVideoEl.loadCalls, 0, 'parking in pool does not reset decoder via load()')
-  assert.equal(scheduledTimers.at(-1).delay, 90_000, 'pool TTL is 90s instead of 5s')
+  assert.equal(scheduledTimers.at(-1).delay, 20_000, 'pool TTL is 20s to avoid retaining Chromium >15s offscreen suspended zombies')
 
-  // Mount session B with the SAME src=/shared.mp4 -> reuses video-1 without creating a new <video>
+  // Mount session B with the SAME src=/shared.mp4 -> reuses video-1 without creating a new <video> and restores preload="auto"
   activeContainer = containerB
   activeHooks = hooksB
   hooksB.reset()
   BackgroundVideo({ src: '/shared.mp4', poster: '/bg.webp', animate: true, reuse: true })
   assert.equal(createdVideos, 1, 'same-src session switch reuses pooled <video> DOM element')
   assert.equal(containerB.children[0], firstVideoEl)
+  assert.equal(firstVideoEl.preload, 'auto', 'restoring pooled video in motion mode sets preload back to auto')
 
   // Still mode with poster sets preload="none"
   hooksB.reset()
@@ -819,10 +821,29 @@ test('P1-6: BackgroundVideo reuses same-src <video> DOM across session switches 
   assert.equal(containerB.children[0].preload, 'none')
   hooksB.cleanup()
 
-  // Pool retains up to 8 distinct videos with LRU eviction on the 9th.
+  // Unmounting while readyState < 3 (0, 1, 2) does NOT enter pool and immediately calls releaseVideo() to abort HTTP Range stream.
+  BackgroundVideo._pool.clear()
+  for (const unbufferedState of [0, 1, 2]) {
+    const c = makeContainer()
+    const hk = createHookRunner()
+    activeContainer = c
+    activeHooks = hk
+    hk.reset()
+    BackgroundVideo({ src: `/unbuffered-${unbufferedState}.mp4`, animate: true, reuse: true })
+    const el = c.children[0]
+    el.readyState = unbufferedState
+    hk.cleanup()
+    assert.equal(BackgroundVideo._pool.has(`/unbuffered-${unbufferedState}.mp4`), false, `readyState=${unbufferedState} must not enter pool`)
+    assert.equal(el.paused, true)
+    assert.equal(el.removedSrc, 1, `readyState=${unbufferedState} removes src immediately to abort Range request`)
+    assert.equal(el.loadCalls, 1, `readyState=${unbufferedState} calls load() immediately to abort Range stream`)
+  }
+  assert.equal(BackgroundVideo._pool.size, 0)
+
+  // Pool retains up to 3 distinct readyState>=3 videos with LRU eviction on the 4th.
   BackgroundVideo._pool.clear()
   const parked = []
-  for (let i = 1; i <= 8; i++) {
+  for (let i = 1; i <= 3; i++) {
     const c = makeContainer()
     const hk = createHookRunner()
     activeContainer = c
@@ -831,11 +852,12 @@ test('P1-6: BackgroundVideo reuses same-src <video> DOM across session switches 
     BackgroundVideo({ src: `/v-${i}.mp4`, animate: true, reuse: true })
     parked.push(c.children[0])
     hk.cleanup()
+    assert.equal(parked.at(-1).preload, 'metadata')
   }
-  assert.equal(BackgroundVideo._pool.size, 8, 'pool holds 8 distinct videos without evicting')
+  assert.equal(BackgroundVideo._pool.size, 3, 'pool holds 3 distinct videos without evicting')
   assert.equal(parked[0].removedSrc, 0)
 
-  // Access /v-1.mp4 to promote it in LRU order, then park it back.
+  // Access /v-1.mp4 to promote it in LRU order (restoring preload="auto"), then park it back (downgrading to "metadata").
   {
     const c = makeContainer()
     const hk = createHookRunner()
@@ -843,24 +865,35 @@ test('P1-6: BackgroundVideo reuses same-src <video> DOM across session switches 
     activeHooks = hk
     hk.reset()
     BackgroundVideo({ src: '/v-1.mp4', animate: true, reuse: true })
-    assert.equal(c.children[0], parked[0], 'reuses /v-1.mp4 from 8-slot pool')
+    assert.equal(c.children[0], parked[0], 'reuses /v-1.mp4 from 3-slot pool')
+    assert.equal(parked[0].preload, 'auto')
     hk.cleanup()
+    assert.equal(parked[0].preload, 'metadata')
   }
-  // Insert 9th distinct video -> evicts /v-2.mp4 (now LRU), preserving /v-1.mp4.
+  // Insert 4th distinct video -> evicts /v-2.mp4 (now LRU), preserving /v-1.mp4 and /v-3.mp4.
   {
     const c = makeContainer()
     const hk = createHookRunner()
     activeContainer = c
     activeHooks = hk
     hk.reset()
-    BackgroundVideo({ src: '/v-9.mp4', animate: true, reuse: true })
+    BackgroundVideo({ src: '/v-4.mp4', animate: true, reuse: true })
     hk.cleanup()
   }
-  assert.equal(BackgroundVideo._pool.size, 8)
+  assert.equal(BackgroundVideo._pool.size, 3)
   assert.equal(BackgroundVideo._pool.has('/v-1.mp4'), true, 'LRU access preserved /v-1.mp4')
-  assert.equal(BackgroundVideo._pool.has('/v-2.mp4'), false, '9th entry evicted least recently used /v-2.mp4')
+  assert.equal(BackgroundVideo._pool.has('/v-3.mp4'), true, 'recent /v-3.mp4 stays in 3-slot pool')
+  assert.equal(BackgroundVideo._pool.has('/v-4.mp4'), true, 'newest /v-4.mp4 stays in 3-slot pool')
+  assert.equal(BackgroundVideo._pool.has('/v-2.mp4'), false, '4th entry evicted least recently used /v-2.mp4')
   assert.equal(parked[1].removedSrc, 1, 'evicted entry releases src')
   assert.equal(parked[1].loadCalls, 1, 'evicted entry calls load() to reclaim decoder')
+
+  // Firing the 20s TTL timer evicts and releases the parked video.
+  const latestTimer = scheduledTimers.at(-1)
+  assert.equal(latestTimer.delay, 20_000)
+  assert.equal(latestTimer.cleared, false)
+  latestTimer.fn()
+  assert.equal(BackgroundVideo._pool.has('/v-4.mp4'), false, '20s TTL expiry removes /v-4.mp4 from pool')
   BackgroundVideo._pool.clear()
 })
 
