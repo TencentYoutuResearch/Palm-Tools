@@ -9,6 +9,70 @@ import { readSessionTree, resolveSessionRoute } from './messaging-api.js'
 import { clipNotificationText, sessionNoticeSubtitle } from '../packages/transport/notifications.js'
 
 const BOARD = '/api/v1/messaging/workbench/watches'
+const RESOLVED_RETAIN_MS = 24 * 3600 * 1000
+const MAX_RECENT_RESOLVED = 50
+
+function requestActivitySummary(kind, request) {
+  if (!request || typeof request !== 'object') return ''
+  if (kind === 'approval') {
+    return clipNotificationText(String(request.reason ?? request.displayReason ?? request.toolName ?? '').trim(), 220)
+  }
+  const first = Array.isArray(request.questions) ? request.questions[0] : null
+  const value = first && typeof first === 'object' ? (first.question ?? first.detail ?? '') : ''
+  return clipNotificationText(String(value ?? '').trim(), 220)
+}
+
+function requestInteractionKind(event, request, defaultKind) {
+  if (event !== 'user-questions/request') return defaultKind
+  if (request?.intent?.kind === 'plan-review') return 'plan-review'
+  if (Array.isArray(request?.questions) && request.questions.some(question => question?.intent?.kind === 'plan-review')) {
+    return 'plan-review'
+  }
+  return defaultKind
+}
+
+function interactionResolution(kind, request, result, error, aborted) {
+  if (aborted || error) return 'ignored'
+  if (kind === 'approval') {
+    const value = typeof result === 'string' ? result : ''
+    if (['allowed-once', 'allowed-always', 'approved', 'allow'].includes(value)) return 'approved'
+    if (['rejected', 'reject', 'denied'].includes(value)) return 'rejected'
+    if (['cancelled', 'unavailable'].includes(value)) return 'ignored'
+    if (result && typeof result === 'object') return result.approved === false ? 'rejected' : 'approved'
+    return value ? 'approved' : 'ignored'
+  }
+  if (kind === 'plan-review') {
+    const approvedFromValue = typeof result === 'string'
+      ? (/approve|allow|接受|批准/i.test(result) ? true : /reject|deny|不同意|拒绝|修改/i.test(result) ? false : undefined)
+      : result && typeof result === 'object' && typeof result.approved === 'boolean'
+        ? result.approved
+        : undefined
+    if (approvedFromValue === true) return 'approved'
+    if (approvedFromValue === false) return 'rejected'
+    const answers = Array.isArray(result?.answers) ? result.answers : []
+    if (!answers.length) return 'ignored'
+    const selected = answers.flatMap(answer => [
+      ...(Array.isArray(answer?.selected) ? answer.selected : []),
+      ...(typeof answer?.custom === 'string' && answer.custom.trim() ? [answer.custom] : []),
+    ]).map(String)
+    const intent = request?.intent?.kind === 'plan-review'
+      ? request.intent
+      : (Array.isArray(request?.questions)
+          ? request.questions.find(question => question?.intent?.kind === 'plan-review')?.intent
+          : null)
+    const approve = String(intent?.approve ?? '').trim()
+    if (approve && selected.some(value => value === approve)) return 'approved'
+    if (selected.some(value => /不同意|拒绝|修改|reject|deny|modify/i.test(value))) return 'rejected'
+    return selected.length ? 'approved' : 'ignored'
+  }
+  const answers = Array.isArray(result?.answers) ? result.answers : []
+  const answered = answers.some(answer =>
+    (Array.isArray(answer?.selected) && answer.selected.length > 0)
+    || (typeof answer?.custom === 'string' && answer.custom.trim()))
+  if (answered) return 'answered'
+  if (typeof result === 'string' && result.trim()) return 'answered'
+  return 'ignored'
+}
 
 async function followBotNotifications(backend, receive, signal, logger) {
   const path = '/api/v1/messaging/extensions/ui/stream'
@@ -45,8 +109,9 @@ export function registerNotificationSettings(ctx, { platform = process.platform,
     } catch { return send(503, { error: '无法打开系统设置，请手动打开“系统设置 → 通知”。' }) }
   } })
 }
-export function registerSessionNotifications(ctx, { waitMs = 250, backend = null, browserAgent = null, boardWatch = false, boardThrottleMs = 250 } = {}) {
+export function registerSessionNotifications(ctx, { waitMs = 250, backend = null, browserAgent = null, boardWatch = false, boardThrottleMs = 250, deliverActivity = null, isActivityViewing = null, onPendingChange = null } = {}) {
   const streams = new Set(), pending = new Map(), recent = [], timers = new Set(), finished = new WeakMap()
+  const recentResolved = []
   const stop = new AbortController(), seenBotNotices = new Set()
   let unreadByBot = null
   let sequence = 0, closed = false
@@ -168,9 +233,12 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
     // owning renderer polls for it with its own client ID.
     if (!closed) broadcastNamed('browser_agent_command', { sessionId, clientId })
   })
-  const notice = (kind, fields, agent, key) => ({ kind, ...fields, key, id: key,
+  const notice = (kind, fields, agent, key, startedAt = Date.now(), activitySummary = '') => ({
+    kind, ...fields, key, id: key,
     title: clipNotificationText(String(ctx.get?.('sessionTitle')?.get(agent.session)?.title ?? agent.session.header.title ?? '').trim() || '未命名会话', 80),
-    subtitle: sessionNoticeSubtitle[kind], silent: false })
+    subtitle: sessionNoticeSubtitle[kind], createdAt: startedAt, updatedAt: startedAt,
+    ...(activitySummary ? { activitySummary } : {}), silent: false,
+  })
   const disposers = [
     ctx.on('session/event', (session, event) => {
       if (!['turn/start', 'turn/end'].includes(event.type)) return
@@ -184,7 +252,31 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
       const event = finished.get(agent); finished.delete(agent)
       if (!event || !registered(agent) || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) return
       const fields = await sessionFields(agent)
-      if (registered(agent)) publish(notice('completed', fields, agent, `${agent.id}:${event.seq}`))
+      if (!registered(agent)) return
+      const published = notice('completed', fields, agent, `${agent.id}:${event.seq}`)
+      publish(published)
+      const target = fields.targetSessionId ?? fields.rootSessionId ?? fields.sessionId ?? agent.id
+      const viewed = Boolean(isActivityViewing?.(agent.id) || isActivityViewing?.(target))
+      if (deliverActivity && !viewed) {
+        void deliverActivity({
+          schemaVersion: 1,
+          kind: 'session_completed',
+          source: { type: 'session', id: target, label: '会话' },
+          subjectKey: `session:${target}`,
+          dedupeKey: `session-completed:${agent.id}:${event.seq}`,
+          title: published.title,
+          body: '本轮已完成',
+          severity: 'info',
+          createdAt: Date.now(),
+          deepLink: {
+            type: 'session',
+            entry: 'session',
+            sessionId: fields.sessionId ?? agent.id,
+            targetSessionId: target,
+          },
+          systemNotification: { eligible: true, reason: 'session-completed' },
+        }).catch(error => ctx.logger?.debug?.('Kode activity completion notice unavailable: %s', error.message))
+      }
     }),
     ctx.on('kode/runtimes-changed', () => {
       if (!closed) broadcast({ kind: 'runtimes-changed' })
@@ -195,27 +287,65 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
       if (!closed && Number.isSafeInteger(revision)) broadcastNamed('directory_changed', { revision })
     }),
   ]
-  for (const [event, kind] of [['user-questions/request', 'question'], ['approval/request', 'approval']]) {
+  for (const [event, defaultKind] of [['user-questions/request', 'question'], ['approval/request', 'approval'], ['plan-review/request', 'plan-review']]) {
     disposers.push(ctx.on(event, async (request, next) => {
       if (!registered(request.agent) || request.signal?.aborted) return next()
       const agent = request.agent, key = randomUUID()
-      let settled = false, fields
-      const finish = () => {
+      const kind = requestInteractionKind(event, request, defaultKind)
+      const startedAt = Date.now()
+      const activitySummary = requestActivitySummary(kind, request)
+      let settled = false, fields, pendingNotice
+      const finish = (result, error, aborted = false) => {
         if (settled) return
         settled = true
-        clearTimeout(timer); timers.delete(timer); request.signal?.removeEventListener('abort', finish)
-        if (fields) { pending.delete(key); publish({ kind: 'resolved', ...fields, key, id: key }) }
+        clearTimeout(timer); timers.delete(timer); request.signal?.removeEventListener('abort', onAbort)
+        if (!pendingNotice) return
+        if (closed) { pending.delete(key); return }
+        pending.delete(key)
+        publish({ kind: 'resolved', ...fields, key, id: key })
+        const resolvedAt = Date.now()
+        const value = interactionResolution(kind, request, result, error, aborted)
+        const tones = { approved: 'green', rejected: 'rose', answered: 'blue', ignored: 'neutral' }
+        recentResolved.push({
+          entityKey: `session-resolved:${key}:${resolvedAt}`,
+          key,
+          kind: 'session_interaction',
+          interactionKind: kind,
+          title: pendingNotice.title,
+          summary: pendingNotice.activitySummary || pendingNotice.subtitle || '',
+          result: { value, label: '', tone: tones[value] || 'neutral' },
+          resolvedAt,
+          sessionId: fields?.sessionId || '',
+          targetSessionId: fields?.targetSessionId || '',
+          requestKey: key,
+        })
+        if (recentResolved.length > MAX_RECENT_RESOLVED) recentResolved.splice(0, recentResolved.length - MAX_RECENT_RESOLVED)
+        try { onPendingChange?.() } catch {}
       }
+      const onAbort = () => finish(undefined, request.signal?.reason, true)
       const timer = setTimeout(async () => {
         timers.delete(timer)
-        if (closed || settled || !registered(agent)) return
+        if (closed || settled || !registered(agent) || request.signal?.aborted) return
         const route = await sessionFields(agent)
-        if (closed || settled || !registered(agent)) return
+        if (closed || settled || !registered(agent) || request.signal?.aborted) return
         fields = route
-        pending.set(key, publish(notice(kind, fields, agent, key)))
+        pendingNotice = notice(kind, fields, agent, key, startedAt, activitySummary)
+        pending.set(key, publish(pendingNotice))
+        try { onPendingChange?.() } catch {}
       }, waitMs)
-      timers.add(timer); request.signal?.addEventListener('abort', finish, { once: true })
-      try { return await next() } finally { finish() }
+      timers.add(timer)
+      request.signal?.addEventListener('abort', onAbort, { once: true })
+      if (request.signal?.aborted) onAbort()
+      let result, failure
+      try {
+        result = await next()
+        return result
+      } catch (error) {
+        failure = error
+        throw error
+      } finally {
+        finish(result, failure)
+      }
     }, { prepend: true }))
   }
   const route = ctx.webServer.register({ kind: 'exact', path: '/api/kode/notifications', handler(req, res, peer) {
@@ -240,10 +370,21 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
       if (!streams.size) { boardLoop?.abort(); boardLoop = undefined }
     })
   } })
-  return () => {
+  const dispose = () => {
     closed = true; stop.abort(); route(); stopWake?.(); boardLoop?.abort(); clearTimeout(boardTimer); for (const dispose of disposers) dispose()
     for (const timer of timers) clearTimeout(timer)
     for (const res of streams) res.end()
-    pending.clear(); recent.length = 0
+    pending.clear(); recent.length = 0; recentResolved.length = 0
   }
+  // Activity Center reads the same pending interaction set the session rail shows.
+  dispose.activityPending = () => [...pending.values()].map(item => item.data)
+  // Read-only recent resolutions for the Processed view; never a pending source of truth.
+  dispose.activityProcessed = () => {
+    const cutoff = Date.now() - RESOLVED_RETAIN_MS
+    while (recentResolved.length && (recentResolved.length > MAX_RECENT_RESOLVED || recentResolved[0].resolvedAt < cutoff)) recentResolved.shift()
+    return recentResolved.map(row => ({ ...row, result: { ...row.result } }))
+  }
+  // Activity ledger mutations share the existing board-change SSE to refresh open windows.
+  dispose.activityChanged = () => { if (!closed) broadcastNamed('watches_changed', { revision: boardRevision ?? Date.now() }) }
+  return dispose
 }

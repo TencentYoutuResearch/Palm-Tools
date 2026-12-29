@@ -27658,7 +27658,13 @@
       "en": "Planned"
     },
     "已批准": {
-      "en": "Approved"
+      "en": "Approved",
+      "ja": "承認済み",
+      "es": "Aprobado",
+      "fr": "Approuvé",
+      "de": "Genehmigt",
+      "ru": "Одобрено",
+      "pt": "Aprovado"
     },
     "记忆档案": {
       "en": "Memory Profile"
@@ -30665,6 +30671,603 @@
       "de": "Alle Filter der aktuellen Dimension abwählen",
       "ru": "Снять все фильтры текущего измерения",
       "pt": "Limpar todos os filtros da dimensão atual"
+    },
+    "活动提醒": {
+      "en": "Activity Reminders"
+    },
+    "活动提醒暂不可用": {
+      "en": "Activity reminders are temporarily unavailable"
+    },
+    "{actions} 项待处理，{unread} 条未读通知": {
+      "en": "{actions} awaiting action, {unread} unread notifications"
+    },
+    "查看本轮新增": {
+      "en": "View new in this batch"
+    },
+    "打开来源": {
+      "en": "Open source"
+    },
+    "企微插件接口不可用，请确认已启用 dsh-wecom-chat。": {
+      "en": "The WeCom plugin API is unavailable. Make sure dsh-wecom-chat is enabled."
+    },
+    "企微草稿操作失败": {
+      "en": "WeCom draft action failed"
+    },
+    "企微群聊": {
+      "en": "WeCom group"
+    },
+    "企微自动回复 · {chat}": {
+      "en": "WeCom auto-reply · {chat}"
+    },
+    "企微回复草稿": {
+      "en": "WeCom reply draft"
+    },
+    "展开完整上下文": {
+      "en": "Show full context"
+    },
+    "查看详情并确认": {
+      "en": "Review and confirm"
+    },
+    "列表不直接外发，发送与编辑在详情确认": {
+      "en": "Sending and editing happen in the detail view; the list never sends directly"
+    },
+    "回复内容不能为空": {
+      "en": "Reply cannot be empty"
+    },
+    "缺少草稿标识，无法发送": {
+      "en": "Cannot send without a draft ID"
+    },
+    "发送请求失败，草稿正文已保留：{message}": {
+      "en": "Send request failed. Your draft text was kept: {message}"
+    },
+    "确认后发送到群聊": {
+      "en": "Confirm to send to the group"
+    },
+    "发送前将由企微插件再次校验目标群、任务有效性、本人是否已回复与限频规则。": {
+      "en": "Before sending, the WeCom plugin rechecks the target group, task validity, whether you already replied, and rate limits."
+    },
+    "正在发送": {
+      "en": "Sending"
+    },
+    "请不要重复点击；结果以企微 API 返回为准。": {
+      "en": "Do not click again. The WeCom API response is authoritative."
+    },
+    "已提交（API 已接受）": {
+      "en": "Submitted (API accepted)"
+    },
+    "发送成功仅表示企微 API 已接受，不代表已送达或已读。": {
+      "en": "Success means the WeCom API accepted the request, not that it was delivered or read."
+    },
+    "已暂不处理": {
+      "en": "Ignored for now"
+    },
+    "不会发送到群聊；原任务同步后自动从活动提醒移除。": {
+      "en": "Nothing will be sent to the group; this item is removed once the original task syncs."
+    },
+    "草稿已失效": {
+      "en": "Draft expired"
+    },
+    "本人已回复、任务或目标群已失效；不能继续发送。": {
+      "en": "You already replied, or the task or target group is no longer valid. It cannot be sent."
+    },
+    "发送结果待确认": {
+      "en": "Send result needs review"
+    },
+    "上次发送结果未知，已禁止自动重试。请到群聊确认后再由原任务处理。": {
+      "en": "The last send result is unknown, and automatic retry is disabled. Check the group, then handle it from the original task."
+    },
+    "草稿已保存": {
+      "en": "Draft saved"
+    },
+    "有未保存修改": {
+      "en": "Unsaved changes"
+    },
+    "保存失败": {
+      "en": "Save failed"
+    },
+    "确认暂不处理": {
+      "en": "Confirm ignore"
+    },
+    "忽略 / 暂不处理": {
+      "en": "Ignore / Not now"
+    },
+    "打开群聊": {
+      "en": "Open group chat"
+    },
+    "发送到群": {
+      "en": "Send to group"
+    },
+    "禁止重试": {
+      "en": "Retry disabled"
+    },
+    "已失效": {
+      "en": "Expired"
+    },
+    "企业微信 · 自动回复审批": {
+      "en": "WeCom · Auto-reply approval"
+    },
+    "{bot} 生成回复草稿 · {time} 更新": {
+      "en": "Draft by {bot} · updated {time}"
+    },
+    "待确认结果": {
+      "en": "Awaiting result"
+    },
+    "发送中": {
+      "en": "Sending"
+    },
+    "审批摘要": {
+      "en": "Approval summary"
+    },
+    "完整上下文": {
+      "en": "Full context"
+    },
+    "企微插件未保留更多上下文。": {
+      "en": "The WeCom plugin kept no additional context."
+    },
+    "回复草稿": {
+      "en": "Reply draft"
+    },
+    "编辑企微回复草稿": {
+      "en": "Edit WeCom reply draft"
+    },
+    "发送前会按当前账号规则添加前缀，并再次校验本人未回复、任务有效性与限频规则。": {
+      "en": "Before sending, the current account prefix is added and we recheck that you have not replied, the task is valid, and rate limits."
+    },
+    "打开来源不会自动清除，完成后自动更新": {
+      "en": "Opening the source does not clear this item; it updates when handled"
+    },
+    "未读": {
+      "en": "Unread"
+    },
+    "任务同步": {
+      "en": "Task sync"
+    },
+    "本轮新增 {n} 项": {
+      "en": "{n} new in this batch"
+    },
+    "未命名任务": {
+      "en": "Untitled task"
+    },
+    "标为已读": {
+      "en": "Mark as read"
+    },
+    "已读": {
+      "en": "Read"
+    },
+    "无法处理这个事项": {
+      "en": "Could not handle this item"
+    },
+    "正在读取活动提醒": {
+      "en": "Loading activity reminders"
+    },
+    "无法读取活动提醒": {
+      "en": "Could not load activity reminders"
+    },
+    "需要你处理": {
+      "en": "Needs your action"
+    },
+    "暂时没有需要你处理的事项": {
+      "en": "Nothing needs your action right now"
+    },
+    "新的审批、草稿、工作区权限或待回答会出现在这里。": {
+      "en": "New approvals, drafts, workspace access requests, or questions will appear here."
+    },
+    "通知/动态": {
+      "en": "Notifications / Activity"
+    },
+    "暂时没有新的通知": {
+      "en": "No new notifications"
+    },
+    "完成报告和任务同步提醒会按时间出现在这里。": {
+      "en": "Completion reports and task sync notices appear here by time."
+    },
+    "{actions} 项待处理 · {unread} 条未读": {
+      "en": "{actions} awaiting action · {unread} unread"
+    },
+    "刷新活动提醒": {
+      "en": "Refresh activity reminders"
+    },
+    "活动提醒分层": {
+      "en": "Activity reminder sections"
+    },
+    "全部标为已读": {
+      "en": "Mark all as read"
+    },
+    "{actions} 项待处理": {
+      "en": "{actions} awaiting action"
+    },
+    "企微自动回复": {
+      "en": "WeCom auto-reply"
+    },
+    "当前草稿": {
+      "en": "Current draft"
+    },
+    "发送到：{chat} · 确认前不会外发": {
+      "en": "Sends to: {chat} · Nothing is sent before confirmation"
+    },
+    "已提交，仅表示企微 API 已接受": {
+      "en": "Submitted; this only means the WeCom API accepted it"
+    },
+    "上次发送结果未知，禁止自动重试": {
+      "en": "The last send result is unknown; automatic retry is disabled"
+    },
+    "去会话处理": {
+      "en": "Open conversation"
+    },
+    "阻塞当前会话": {
+      "en": "Blocks this conversation"
+    },
+    "待你确认": {
+      "en": "Needs your confirmation"
+    },
+    "待发送": {
+      "en": "Ready to send"
+    },
+    "异步": {
+      "en": "Async"
+    },
+    "待处理事项": {
+      "en": "Item needing action"
+    },
+    "摘要": {
+      "en": "Summary"
+    },
+    "步骤": {
+      "en": "Steps"
+    },
+    "待发送消息": {
+      "en": "Message to send"
+    },
+    "工作区权限": {
+      "en": "Workspace access"
+    },
+    "关注运行": {
+      "en": "Watch run"
+    },
+    "需要查看": {
+      "en": "Needs review"
+    },
+    "企微插件未保留摘要": {
+      "en": "The WeCom plugin kept no summary"
+    },
+    "暂不处理": {
+      "en": "Not now"
+    },
+    "回到原始对话": {
+      "en": "Back to original conversation"
+    },
+    "进入来源会话查看完整内容并处理；原会话完成审批后这里会自动移除。": {
+      "en": "Open the source session to view the full content and handle it; this item is removed automatically after the approval completes there."
+    },
+    "处理后自动更新活动提醒角标": {
+      "en": "The activity reminder badge updates automatically after handling"
+    },
+    "支持：": {
+      "en": "Support: "
+    },
+    "背景：": {
+      "en": "Background: "
+    },
+    "来源：": {
+      "en": "Source: "
+    },
+    "查看并处理": {
+      "en": "View and handle"
+    },
+    "已回答": {
+      "en": "Answered",
+      "ja": "回答済み",
+      "es": "Respondido",
+      "fr": "Répondu",
+      "de": "Beantwortet",
+      "ru": "Отвечено",
+      "pt": "Respondido"
+    },
+    "另有 {count} 步未显示": {
+      "en": "{count} more steps not shown",
+      "ja": "残り {count} ステップは非表示",
+      "es": "{count} pasos más no mostrados",
+      "fr": "{count} étapes supplémentaires masquées",
+      "de": "{count} weitere Schritte nicht angezeigt",
+      "ru": "Ещё {count} шагов скрыто",
+      "pt": "Mais {count} etapas não exibidas"
+    },
+    "编辑草稿": {
+      "en": "Edit draft",
+      "ja": "下書きを編集",
+      "es": "Editar borrador",
+      "fr": "Modifier le brouillon",
+      "de": "Entwurf bearbeiten",
+      "ru": "Редактировать черновик",
+      "pt": "Editar rascunho"
+    },
+    "保存草稿": {
+      "en": "Save draft",
+      "ja": "下書きを保存",
+      "es": "Guardar borrador",
+      "fr": "Enregistrer le brouillon",
+      "de": "Entwurf speichern",
+      "ru": "Сохранить черновик",
+      "pt": "Salvar rascunho"
+    },
+    "插件自定义": {
+      "en": "Plugin custom",
+      "ja": "プラグイン定義",
+      "es": "Personalizado del plugin",
+      "fr": "Personnalisé du plugin",
+      "de": "Plugin-definiert",
+      "ru": "Пользовательский плагин",
+      "pt": "Personalizado do plugin"
+    },
+    "插件自定义活动项": {
+      "en": "Plugin activity item",
+      "ja": "プラグインのアクティビティ項目",
+      "es": "Elemento de actividad del plugin",
+      "fr": "Élément d'activité du plugin",
+      "de": "Plugin-Aktivitätseintrag",
+      "ru": "Элемент активности плагина",
+      "pt": "Item de atividade do plugin"
+    },
+    "回到原会话": {
+      "en": "Back to session",
+      "ja": "元のセッションへ",
+      "es": "Volver a la sesión",
+      "fr": "Retour à la session",
+      "de": "Zurück zur Sitzung",
+      "ru": "Вернуться к сеансу",
+      "pt": "Voltar à sessão"
+    },
+    "去会话处理：{title}": {
+      "en": "Handle in session: {title}",
+      "ja": "セッションで処理：{title}",
+      "es": "Resolver en la sesión: {title}",
+      "fr": "Traiter dans la session : {title}",
+      "de": "In der Sitzung bearbeiten: {title}",
+      "ru": "Обработать в сеансе: {title}",
+      "pt": "Resolver na sessão: {title}"
+    },
+    "回到原会话完成原生卡片处理，完成后自动清除。": {
+      "en": "Return to the source session and complete the native card; it clears automatically afterward.",
+      "ja": "元のセッションに戻ってネイティブカードを完了すると、自動的に消えます。",
+      "es": "Vuelve a la sesión de origen y completa la tarjeta nativa; se eliminará automáticamente.",
+      "fr": "Revenez à la session d'origine et terminez la carte native ; l'élément disparaît automatiquement.",
+      "de": "Zur Ausgangssitzung zurückkehren und die native Karte abschließen; danach wird sie automatisch entfernt.",
+      "ru": "Вернитесь в исходный сеанс и завершите нативную карточку; после этого элемент исчезнет автоматически.",
+      "pt": "Volte à sessão de origem e conclua o cartão nativo; o item será removido automaticamente."
+    },
+    "异步伙伴任务": {
+      "en": "Async partner task",
+      "ja": "パートナーの非同期タスク",
+      "es": "Tarea asíncrona del compañero",
+      "fr": "Tâche asynchrone du partenaire",
+      "de": "Asynchrone Partneraufgabe",
+      "ru": "Асинхронная задача партнёра",
+      "pt": "Tarefa assíncrona do parceiro"
+    },
+    "生效说明：": {
+      "en": "Effect: ",
+      "ja": "適用内容：",
+      "es": "Efecto: ",
+      "fr": "Effet : ",
+      "de": "Wirkung: ",
+      "ru": "Действие: ",
+      "pt": "Efeito: "
+    },
+    "执行步骤": {
+      "en": "Steps",
+      "ja": "実行手順",
+      "es": "Pasos",
+      "fr": "Étapes",
+      "de": "Schritte",
+      "ru": "Шаги",
+      "pt": "Etapas"
+    },
+    "伙伴任务": {
+      "en": "Partner task",
+      "ja": "パートナータスク",
+      "es": "Tarea del compañero",
+      "fr": "Tâche du partenaire",
+      "de": "Partneraufgabe",
+      "ru": "Задача партнёра",
+      "pt": "Tarefa do parceiro"
+    },
+    "已处理事项": {
+      "en": "Processed item",
+      "ja": "処理済み項目",
+      "es": "Elemento procesado",
+      "fr": "Élément traité",
+      "de": "Verarbeiteter Eintrag",
+      "ru": "Обработанный элемент",
+      "pt": "Item processado"
+    },
+    "没有可返回的来源会话": {
+      "en": "No source session is available",
+      "ja": "戻り先の元セッションがありません",
+      "es": "No hay una sesión de origen disponible",
+      "fr": "Aucune session d'origine disponible",
+      "de": "Keine Ausgangssitzung verfügbar",
+      "ru": "Исходный сеанс недоступен",
+      "pt": "Nenhuma sessão de origem disponível"
+    },
+    "活动操作失败": {
+      "en": "Activity action failed",
+      "ja": "アクティビティ操作に失敗しました",
+      "es": "Falló la acción de actividad",
+      "fr": "Échec de l'action d'activité",
+      "de": "Aktivitätsaktion fehlgeschlagen",
+      "ru": "Не удалось выполнить действие активности",
+      "pt": "Falha na ação de atividade"
+    },
+    "加载已处理记录失败": {
+      "en": "Failed to load processed history",
+      "ja": "処理済み履歴の読み込みに失敗しました",
+      "es": "No se pudo cargar el historial procesado",
+      "fr": "Échec du chargement de l'historique traité",
+      "de": "Verarbeiteter Verlauf konnte nicht geladen werden",
+      "ru": "Не удалось загрузить историю обработанных элементов",
+      "pt": "Falha ao carregar o histórico processado"
+    },
+    "最近 24 小时或最近 50 条": {
+      "en": "Last 24 hours or latest 50",
+      "ja": "直近 24 時間または最新 50 件",
+      "es": "Últimas 24 horas o últimos 50",
+      "fr": "Dernières 24 heures ou 50 derniers",
+      "de": "Letzte 24 Stunden oder letzte 50",
+      "ru": "Последние 24 часа или 50 записей",
+      "pt": "Últimas 24 horas ou últimos 50"
+    },
+    "按处理时间倒序": {
+      "en": "Newest processed first",
+      "ja": "処理日時の新しい順",
+      "es": "Más recientes primero",
+      "fr": "Plus récents traités en premier",
+      "de": "Zuletzt verarbeitet zuerst",
+      "ru": "Сначала недавно обработанные",
+      "pt": "Processados mais recentes primeiro"
+    },
+    "只读回查 · 不参与角标 · 不提供撤销": {
+      "en": "Read-only history · excluded from badge · no undo",
+      "ja": "読み取り専用 · バッジ対象外 · 取り消し不可",
+      "es": "Historial de solo lectura · fuera del contador · sin deshacer",
+      "fr": "Historique en lecture seule · hors compteur · sans annulation",
+      "de": "Nur-Lese-Verlauf · nicht im Zähler · kein Rückgängig",
+      "ru": "История только для чтения · не в счётчике · без отмены",
+      "pt": "Histórico somente leitura · fora do contador · sem desfazer"
+    },
+    "已处理记录": {
+      "en": "Processed history",
+      "ja": "処理済み履歴",
+      "es": "Historial procesado",
+      "fr": "Historique traité",
+      "de": "Verarbeiteter Verlauf",
+      "ru": "История обработанных",
+      "pt": "Histórico processado"
+    },
+    "已显示最近 {count} 条": {
+      "en": "Showing latest {count}",
+      "ja": "最新 {count} 件を表示中",
+      "es": "Mostrando los últimos {count}",
+      "fr": "{count} derniers éléments affichés",
+      "de": "Letzte {count} werden angezeigt",
+      "ru": "Показаны последние {count}",
+      "pt": "Mostrando os últimos {count}"
+    },
+    "审批反悔请回到原会话停止或继续提修改；已发送消息不可撤回。": {
+      "en": "To revisit an approval, return to the source session to stop or request changes. Sent messages cannot be recalled.",
+      "ja": "承認をやり直す場合は元のセッションに戻って停止または修正を依頼してください。送信済みメッセージは取り消せません。",
+      "es": "Para reverter una aprobación, vuelve a la sesión de origen para detener o pedir cambios. Los mensajes enviados no se pueden recuperar.",
+      "fr": "Pour revenir sur une approbation, retournez à la session d'origine pour arrêter ou demander des modifications. Les messages envoyés ne peuvent pas être rappelés.",
+      "de": "Um eine Genehmigung zu ändern, kehren Sie zur Ausgangssitzung zurück, um zu stoppen oder Änderungen anzufordern. Gesendete Nachrichten können nicht zurückgerufen werden.",
+      "ru": "Чтобы изменить решение, вернитесь в исходный сеанс, остановите задачу или запросите правки. Отправленные сообщения отозвать нельзя.",
+      "pt": "Para rever uma aprovação, volte à sessão de origem para parar ou solicitar alterações. Mensagens enviadas não podem ser recuperadas."
+    },
+    "最近 24 小时暂无已处理记录": {
+      "en": "No processed activity in the last 24 hours",
+      "ja": "直近 24 時間の処理済み履歴はありません",
+      "es": "No hay actividad procesada en las últimas 24 horas",
+      "fr": "Aucune activité traitée ces dernières 24 heures",
+      "de": "Keine verarbeiteten Aktivitäten in den letzten 24 Stunden",
+      "ru": "За последние 24 часа обработанных действий нет",
+      "pt": "Nenhuma atividade processada nas últimas 24 horas"
+    },
+    "你在会话或活动提醒中完成的审批、回答与插件发送记录，会按处理时间倒序显示在这里。": {
+      "en": "Approvals, answers and plugin sends completed in sessions or Activity Reminders appear here newest first.",
+      "ja": "セッションまたはアクティビティで完了した承認、回答、プラグイン送信の記録が新しい順に表示されます。",
+      "es": "Las aprobaciones, respuestas y envíos de plugins completados en sesiones o Recordatorios aparecen aquí, del más reciente al más antiguo.",
+      "fr": "Les approbations, réponses et envois de plugins effectués dans les sessions ou Rappels d'activité apparaissent ici, du plus récent au plus ancien.",
+      "de": "In Sitzungen oder Aktivität-Erinnerungen abgeschlossene Genehmigungen, Antworten und Plugin-Sendungen erscheinen hier, neueste zuerst.",
+      "ru": "Одобрения, ответы и отправки плагинов из сеансов и напоминаний об активности отображаются здесь от новых к старым.",
+      "pt": "Aprovações, respostas e envios de plugins concluídos em sessões ou Lembretes de atividade aparecem aqui, do mais recente ao mais antigo."
+    },
+    "暂无待你处理的活动": {
+      "en": "Nothing needs your attention",
+      "ja": "対応が必要なアクティビティはありません",
+      "es": "No hay actividad pendiente para ti",
+      "fr": "Aucune activité ne nécessite votre attention",
+      "de": "Keine Aktivität erfordert Ihre Aufmerksamkeit",
+      "ru": "Нет активности, требующей вашего внимания",
+      "pt": "Nenhuma atividade requer sua atenção"
+    },
+    "阻塞会话项、伙伴异步任务与插件活动项都已清空。有新事项需要确认时，侧栏「活动提醒」会重新亮起角标。": {
+      "en": "Blocking session items, async partner tasks and plugin activity items are all clear. The Activity Reminders badge lights up again when something new needs confirmation.",
+      "ja": "ブロック中のセッション項目、パートナーの非同期タスク、プラグイン項目はすべてクリアです。新しい確認事項があると、サイドバーの「アクティビティ」にバッジが再表示されます。",
+      "es": "Los elementos bloqueantes, las tareas asíncronas y las actividades de plugins están al día. El contador de Recordatorios se activará cuando algo nuevo requiera confirmación.",
+      "fr": "Les éléments bloquants, les tâches asynchrones et les activités de plugins sont à jour. Le compteur Rappels d'activité réapparaîtra dès qu'une nouvelle confirmation sera nécessaire.",
+      "de": "Blockierende Sitzungselemente, asynchrone Partneraufgaben und Plugin-Aktivitäten sind alle erledigt. Das Aktivitätserinnerungs-Badge leuchtet wieder auf, sobald etwas Neues bestätigt werden muss.",
+      "ru": "Блокирующие элементы сеансов, асинхронные задачи партнёров и активности плагинов очищены. Счётчик напоминаний снова появится, когда потребуется новое подтверждение.",
+      "pt": "Itens bloqueantes de sessão, tarefas assíncronas de parceiros e atividades de plugins estão em dia. O contador de Lembretes reacende quando algo novo exigir confirmação."
+    },
+    "{count} 项": {
+      "en": "{count} items",
+      "ja": "{count} 件",
+      "es": "{count} elementos",
+      "fr": "{count} éléments",
+      "de": "{count} Einträge",
+      "ru": "{count} элементов",
+      "pt": "{count} itens"
+    },
+    "待确认 / 计划待审 / 待回答 · 需回到原会话完成原生卡片": {
+      "en": "Confirmation / plan review / answer · complete the native card in the source session",
+      "ja": "確認 / 計画レビュー / 回答 · 元のセッションでネイティブカードを完了してください",
+      "es": "Confirmación / revisión de plan / respuesta · completa la tarjeta nativa en la sesión de origen",
+      "fr": "Confirmation / revue du plan / réponse · terminez la carte native dans la session d'origine",
+      "de": "Bestätigung / Planprüfung / Antwort · native Karte in der Ausgangssitzung abschließen",
+      "ru": "Подтверждение / проверка плана / ответ · завершите нативную карточку в исходном сеансе",
+      "pt": "Confirmação / revisão do plano / resposta · conclua o cartão nativo na sessão de origem"
+    },
+    "异步待办": {
+      "en": "Async items",
+      "ja": "非同期タスク",
+      "es": "Pendientes asíncronos",
+      "fr": "Tâches asynchrones",
+      "de": "Asynchrone Aufgaben",
+      "ru": "Асинхронные задачи",
+      "pt": "Pendências assíncronas"
+    },
+    "伙伴任务与插件活动项 · 点击卡片打开详情": {
+      "en": "Partner tasks and plugin items · click a card to open details",
+      "ja": "パートナータスクとプラグイン項目 · カードをクリックして詳細を開く",
+      "es": "Tareas de compañeros y elementos de plugins · haz clic en una tarjeta para abrir los detalles",
+      "fr": "Tâches de partenaires et éléments de plugins · cliquez sur une carte pour ouvrir les détails",
+      "de": "Partneraufgaben und Plugin-Einträge · Karte für Details öffnen",
+      "ru": "Задачи партнёров и элементы плагинов · нажмите на карточку, чтобы открыть подробности",
+      "pt": "Tarefas de parceiros e itens de plugins · clique em um cartão para abrir os detalhes"
+    },
+    "阻塞会话项回到原会话完成；异步项可在卡片或详情中处理。": {
+      "en": "Complete blocking items in their source sessions; handle async items from the card or drawer.",
+      "ja": "ブロック項目は元のセッションで完了し、非同期項目はカードまたは詳細から処理します。",
+      "es": "Completa los elementos bloqueantes en su sesión de origen; resuelve los asíncronos desde la tarjeta o el panel.",
+      "fr": "Terminez les éléments bloquants dans leur session d'origine ; traitez les éléments asynchrones depuis la carte ou le panneau.",
+      "de": "Blockierende Elemente in der Ausgangssitzung abschließen; asynchrone Elemente über Karte oder Detailbereich bearbeiten.",
+      "ru": "Блокирующие элементы завершайте в исходном сеансе; асинхронные обрабатывайте из карточки или панели.",
+      "pt": "Conclua itens bloqueantes na sessão de origem; resolva itens assíncronos pelo cartão ou painel."
+    },
+    "只读回查最近已处理的活动。": {
+      "en": "Read-only history of recently processed activity.",
+      "ja": "最近処理したアクティビティを読み取り専用で確認します。",
+      "es": "Historial de solo lectura de la actividad procesada recientemente.",
+      "fr": "Historique en lecture seule des activités récemment traitées.",
+      "de": "Nur-Lese-Verlauf der kürzlich verarbeiteten Aktivitäten.",
+      "ru": "История недавно обработанных действий только для чтения.",
+      "pt": "Histórico somente leitura das atividades processadas recentemente."
+    },
+    "活动筛选": {
+      "en": "Activity filters",
+      "ja": "アクティビティのフィルター",
+      "es": "Filtros de actividad",
+      "fr": "Filtres d'activité",
+      "de": "Aktivitätsfilter",
+      "ru": "Фильтры активности",
+      "pt": "Filtros de atividade"
+    },
+    "来源会话中的原生卡片尚未处理。": {
+      "en": "The native card in the source session is still pending.",
+      "ja": "元のセッションのネイティブカードはまだ未処理です。",
+      "es": "La tarjeta nativa de la sesión de origen sigue pendiente.",
+      "fr": "La carte native de la session d'origine est toujours en attente.",
+      "de": "Die native Karte in der Ausgangssitzung ist noch offen.",
+      "ru": "Нативная карточка в исходном сеансе ещё не обработана.",
+      "pt": "O cartão nativo na sessão de origem ainda está pendente."
     }
   }
 }

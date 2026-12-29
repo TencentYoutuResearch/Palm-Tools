@@ -635,6 +635,7 @@
     const isLocalHost = targetHost === 'local'
     const collapsed = useBotsCollapsed()
     const style = useBotsSidebarStyle()
+    const activityEnabled = typeof useActivityEnabled === 'function' ? useActivityEnabled() : false
     const { data, error } = useBots(targetHost)
     const watchesStoreForHost = isLocalHost && typeof watchesStore === 'object' && watchesStore ? watchesStore : emptyBotsWatchesStore
     const watches = useSyncExternalStore(watchesStoreForHost.subscribe, watchesStoreForHost.getSnapshot).data
@@ -685,7 +686,7 @@
         } else if (bot.main_session_recoverable) void recoverPartnerConversation(bot, openSession, targetHost)
         else if (isLocalHost) openBotStart?.(bot.id)
       }
-      const railSummaryBadge = pendingBadge || (totalUnseen > 0
+      const railSummaryBadge = pendingBadge || (!activityEnabled && totalUnseen > 0
         ? h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen))
         : activityDot)
       return h('section', {
@@ -714,7 +715,7 @@
                 typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 28, status: state, host: targetHost }) : h('span', { className: 'kode-bot-avatar' }, (bot.name || '?').slice(0, 1))),
               botPending.length > 0
                 ? h('span', { className: 'kode-bots-rail-pending-dot', 'data-kind': botPending[0].kind, title: pendingBadges[botPending[0].kind]?.title })
-                : unread > 0
+                : !activityEnabled && unread > 0
                   ? h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: unread }) }, unread > 99 ? '99+' : String(unread))
                   : busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' }))
           }),
@@ -757,8 +758,8 @@
         }, h('span', { className: 'kode-bots-section-chevron', 'aria-hidden': true }, h(IconChevronDownOutlineRegular, { size: 15 }))),
         collapsed && h('span', { className: 'kode-bots-section-status' },
           pendingBadge,
-          totalUnseen > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen)),
-          !pendingBadge && totalUnseen === 0 && activityDot),
+          !activityEnabled && totalUnseen > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen)),
+          !pendingBadge && (activityEnabled || totalUnseen === 0) && activityDot),
         h('div', { className: 'kode-bots-header-actions', 'data-kode-bots-header-actions': '', onMouseDown: event => event.stopPropagation() },
           h('button', {
             type: 'button', className: 'kode-bots-header-button', title: styleLabel, 'aria-label': styleLabel, 'aria-pressed': style === 'rail',
@@ -1095,6 +1096,7 @@
     const rosterLinks = isLocalHost ? undefined : []
     const rosterDirSessions = isLocalHost ? undefined : []
     const style = useBotsSidebarStyle()
+    const activityEnabled = typeof useActivityEnabled === 'function' ? useActivityEnabled() : false
     const rawCurrentSessionId = useCurrentSessionId()
     const currentSessionId = isLocalHost ? rawCurrentSessionId : undefined
     const [hovered, setHovered] = useState(null)
@@ -1267,7 +1269,7 @@
             h('span', { className: 'kode-bot-sub', title: row.snippet || undefined }, row.snippet || (!row.main ? '点击开始对话' : row.bot.agent ?? '')),
             // Waiting on you outranks unread: click goes straight to the session holding the prompt.
             row.pending.length > 0 && h(PendingBadge, { kind: row.pending[0].kind, count: row.pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) } }),
-            row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
+            !activityEnabled && row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
             row.busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })))),
       isLocalHost && gearButton(row))
     const railItem = row => h('div', {
@@ -1281,7 +1283,7 @@
       h('button', { type: 'button', className: 'kode-bot-rail-open', 'aria-label': row.bot.name, 'aria-current': row.selected ? 'page' : undefined, onClick: () => openBot(row.bot) },
         h('span', { className: 'kode-bot-avatar-frame' },
           h(BotAvatar, { bot: row.bot, size: 36, status: row.state, host }),
-          row.pending.length === 0 && row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
+          row.pending.length === 0 && !activityEnabled && row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
           row.busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })),
         h('span', { className: 'kode-bot-rail-name' }, row.bot.name)),
       row.pending.length > 0 && h(PendingBadge, { kind: row.pending[0].kind, count: row.pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) } }))

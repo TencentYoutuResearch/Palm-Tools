@@ -28,6 +28,8 @@ import { installNativeStartupBarrier } from './native-startup.js'
 import { registerSessionReadiness } from './host-admission.js'
 import { reapOrphanAgentGroups } from './managed-agent-process.js'
 import { registerSessionNotifications, registerNotificationSettings } from './session-notifications.js'
+import { registerActivityApi } from './activity-api.js'
+import { createActivityRegistry } from './activity-registry.js'
 import { sessionMessagePreview } from './session-message-preview.js'
 import { archiveDshSession } from './session-archive.js'
 import { appendPluginRecord } from './session-store-compat.js'
@@ -130,6 +132,14 @@ export async function apply(ctx, config = {}) {
     resolveOwnerPartner: async (agent, signal) => (await sessionBot(admin, agent, signal))?.id ?? null,
   })
   ctx.provide?.('kodeBotTasks', kodeBotTasks)
+  let activityChanged = () => {}
+  let activityProcessed = () => []
+  const activityRegistry = createActivityRegistry({
+    logger: ctx.logger,
+    onChange: () => activityChanged(),
+  })
+  ctx.provide?.('kodeActivity', activityRegistry)
+  ctx.effect?.(() => () => activityRegistry.dispose(), 'kode.activity-registry')
   ctx.inject?.(['sessionProjections'], scope => scope.effect(() => scope.sessionProjections.register(sessionMessagePreview), 'kode.message-preview'))
   ctx.inject?.(['llm', 'sessionTitle', 'agents'], scope => scope.effect(() => installHarnessTitles(scope, admin), 'kode.harness-session-titles'))
   const backend = await connectBackend(admin, runtimeConfig)
@@ -424,7 +434,42 @@ export async function apply(ctx, config = {}) {
     })
     webCtx.effect(() => registerModelUsageApi(webCtx, admin, { ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-usage-cache.json') } : {}) }), 'kode.model-usage-api')
     webCtx.effect(() => registerModelQuotaApi(webCtx, admin, { warm: Boolean(runtimeConfig.sharedBackendState), warmDelayMs: 4500, ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-quota-cache.json') } : {}) }), 'kode.model-quota-api')
-    webCtx.effect(() => registerSessionNotifications(webCtx, { backend: admin, browserAgent, boardWatch: true }), 'kode.session-notifications')
+    let activityPending = () => []
+    let activityDeliver = async () => {}
+    let activityIsViewing = () => false
+    webCtx.effect(() => {
+      const dispose = registerActivityApi(webCtx, admin, {
+        getPending: () => activityPending(),
+        getProcessed: () => activityProcessed(),
+        activityRegistry,
+        onChange: () => activityChanged(),
+        storageDir: stateDir,
+      })
+      activityDeliver = notice => dispose.deliver(notice)
+      activityIsViewing = sessionId => dispose.isViewing(sessionId)
+      return () => {
+        activityDeliver = async () => {}
+        activityIsViewing = () => false
+        dispose()
+      }
+    }, 'kode.activity-api')
+    webCtx.effect(() => {
+      const dispose = registerSessionNotifications(webCtx, {
+        backend: admin, browserAgent, boardWatch: true,
+        deliverActivity: notice => activityDeliver(notice),
+        isActivityViewing: sessionId => activityIsViewing(sessionId),
+        onPendingChange: () => activityChanged(),
+      })
+      activityPending = () => typeof dispose.activityPending === 'function' ? dispose.activityPending() : []
+      activityProcessed = () => typeof dispose.activityProcessed === 'function' ? dispose.activityProcessed() : []
+      activityChanged = () => { if (typeof dispose.activityChanged === 'function') dispose.activityChanged() }
+      return () => {
+        activityPending = () => []
+        activityProcessed = () => []
+        activityChanged = () => {}
+        dispose()
+      }
+    }, 'kode.session-notifications')
     webCtx.effect(() => registerNotificationSettings(webCtx), 'kode.notification-settings')
     webCtx.effect(() => registerSharedSessionApi(webCtx, admin), 'kode.shared-session-api')
     installSessionCreator(webCtx, admin, node.node_id)
