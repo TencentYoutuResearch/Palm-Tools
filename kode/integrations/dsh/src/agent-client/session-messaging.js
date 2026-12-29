@@ -589,9 +589,49 @@
     document.body.append(toast)
     setTimeout(() => toast.remove(), 5000)
   }
-  async function openPeerSession(sessionId, { onError = showPeerNavigationError, host } = {}) {
+  async function openPeerSession(sessionId, { onError = showPeerNavigationError, host, avatarHint } = {}) {
+    const targetHost = host ?? transport?.current ?? 'local'
     try {
-      await switchHost(host ?? transport?.current ?? 'local', { sessionId, resume: true })
+      if (sessionId && typeof seedSidebarSessionWallpaperHint === 'function') {
+        const directorySnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
+        const botsData = typeof botsSnapshot === 'object' ? botsSnapshot?.data : undefined
+        let hintInfo = avatarHint ?? (typeof resolveSidebarSessionAvatarHint === 'function'
+          ? resolveSidebarSessionAvatarHint({
+            hostId: targetHost,
+            sessionId,
+            directory: directorySnap,
+            botsData,
+          })
+          : null)
+        if ((!hintInfo || (!hintInfo.avatarId && !hintInfo.partnerMain)) && typeof resolveSessionAvatarState === 'function') {
+          const dirRow = directorySnap?.hosts?.find?.(item => item.id === targetHost)?.sessions?.find?.(item => String(item?.id) === String(sessionId))
+          const treeLinks = typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : []
+          const catalogById = typeof avatarContext === 'object' ? avatarContext?.sessions?.list?.getSnapshot?.()?.byId : undefined
+          const bot = targetHost === 'local' && typeof botOfSession === 'function' ? botOfSession(botsData, sessionId, catalogById, treeLinks) : undefined
+          const resolved = resolveSessionAvatarState({
+            sessionId,
+            host: targetHost,
+            row: dirRow,
+            bot,
+            roster: botsData,
+            treeLinks,
+            avatarRules: typeof avatarRulesState === 'object' ? avatarRulesState?.rules : undefined,
+            avatarRulesLoaded: typeof avatarRulesState === 'object' ? avatarRulesState?.loaded : undefined,
+            avatars: typeof avatarSnapshot === 'object' ? avatarSnapshot?.avatars : undefined,
+          })
+          if (resolved?.avatarId || resolved?.deferPartnerMain) {
+            hintInfo = {
+              avatarId: resolved.avatarId,
+              partnerMain: Boolean(targetHost === 'local' && bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId)),
+              botId: bot?.id ?? null,
+              source: resolved.source || 'peer',
+              rowKnown: Boolean(dirRow || resolved.avatarId),
+            }
+          }
+        }
+        if (hintInfo) seedSidebarSessionWallpaperHint(targetHost, sessionId, hintInfo)
+      }
+      await switchHost(targetHost, { sessionId, resume: true })
     } catch (error) {
       onError(error)
     }

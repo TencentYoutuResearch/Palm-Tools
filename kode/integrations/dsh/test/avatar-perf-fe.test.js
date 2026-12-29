@@ -20,6 +20,8 @@ const paSource = await readFile(new URL('../src/agent-client/pa-cockpit.js', imp
 const subagentsSource = await readFile(new URL('../src/agent-client/subagents-pill.js', import.meta.url), 'utf8')
 const stylesSource = await readFile(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
 const sidebarSource = await readFile(new URL('../src/agent-client/workspace-sidebar.js', import.meta.url), 'utf8')
+const panelSource = await readFile(new URL('../src/agent-client/session-panel.js', import.meta.url), 'utf8')
+const messagingSource = await readFile(new URL('../src/agent-client/session-messaging.js', import.meta.url), 'utf8')
 
 const between = (src, from, to) => {
   const start = src.indexOf(from)
@@ -579,7 +581,7 @@ test('P0-3: React.memo(AgentAvatar) object renders AgentAvatar in subagentRowLea
   paHooks.cleanup()
 })
 
-test('P0-4: motion video removes CSS filter for compositor overlay and PA cockpit downgrades backdrop-filter only in motion mode', () => {
+test('P0-4: video keeps opacity:1 & filter:none for hardware overlay, static ::after scrim controls dimming, and motion mode downgrades backdrop-filter', () => {
   let css = ''
   const styleNode = { textContent: '', remove() {} }
   evalSnippet(stylesSource, {
@@ -589,13 +591,43 @@ test('P0-4: motion video removes CSS filter for compositor overlay and PA cockpi
     automationMask: '',
     pluginMask: '',
   })
+  const baseVideoRule = css.match(/\.kode-scene-video>video\{([^}]*)\}/)
+  assert.ok(baseVideoRule, 'found base .kode-scene-video>video rule')
+  assert.match(baseVideoRule[1], /(?:^|;)opacity:1(?:;|$)/, 'base scene video keeps strict opacity:1 for hardware overlay')
+  assert.match(baseVideoRule[1], /(?:^|;)filter:none(?:;|$)/, 'base scene video keeps strict filter:none for hardware overlay')
+  assert.doesNotMatch(baseVideoRule[1], /--kode-scene-(?:video-)?opacity/, 'base scene video must not dim via video opacity')
+
   const motionVideoRule = css.match(/\.kode-scene-video\[data-scene-mode="motion"\]>video\{([^}]*)\}/)
   assert.ok(motionVideoRule, 'found motion video rule')
-  assert.doesNotMatch(motionVideoRule[1], /filter\s*:/, 'removes per-frame CSS filter on motion video')
+  assert.match(motionVideoRule[1], /(?:^|;)opacity:1(?:;|$)/, 'motion video keeps strict opacity:1 for hardware overlay')
+  assert.match(motionVideoRule[1], /(?:^|;)filter:none(?:;|$)/, 'motion video keeps strict filter:none for hardware overlay')
+  assert.doesNotMatch(motionVideoRule[1], /filter\s*:\s*(?!none\b)/, 'removes per-frame CSS filter on motion video')
   assert.match(motionVideoRule[1], /transform:translateZ\(0\)/)
   assert.match(motionVideoRule[1], /contain:strict/)
 
-  // PA cockpit CSS keeps backdrop-filter in still/off mode and downgrades only under [data-kode-scene-motion] / active motion video.
+  // Dimming & readability scrim live on the independent static ::after overlay driven by --kode-scene-opacity.
+  const baseScrimRule = css.match(/\.kode-scene-video::after\{([^}]*)\}/)
+  assert.ok(baseScrimRule, 'found static .kode-scene-video::after scrim rule')
+  assert.match(baseScrimRule[1], /position:absolute/)
+  assert.match(baseScrimRule[1], /inset:0/)
+  assert.match(baseScrimRule[1], /z-index:1/)
+  assert.match(baseScrimRule[1], /pointer-events:none/)
+  assert.match(baseScrimRule[1], /--kode-scene-opacity/)
+
+  const motionScrimRule = css.match(/\.kode-scene-video\[data-scene-mode="motion"\]::after\{([^}]*)\}/)
+  assert.ok(motionScrimRule, 'found motion ::after gradient scrim rule')
+  assert.match(motionScrimRule[1], /--kode-scene-opacity/)
+  assert.match(motionScrimRule[1], /linear-gradient\(90deg,/)
+
+  const darkMotionScrimRule = css.match(/body\[data-ds-dark-theme\] \.kode-scene-video\[data-scene-mode="motion"\]::after\{([^}]*)\}/)
+  assert.ok(darkMotionScrimRule, 'found dark-theme motion ::after scrim rule')
+  assert.match(darkMotionScrimRule[1], /--kode-scene-opacity/)
+  assert.doesNotMatch(css, /--kode-scene-video-opacity/, 'obsolete video opacity variable removed from styles.js')
+  assert.match(css, /body:has\(\[data-kode-scene-motion\]\) \.kode-settings-mask\{backdrop-filter:none;-webkit-backdrop-filter:none\}/)
+
+  // PA cockpit CSS aligns --kode-scene-base with --pa-canvas, keeps backdrop-filter in still/off mode, and downgrades only under [data-kode-scene-motion] / active motion video.
+  assert.match(paSource, /\.kode-pa-chat-panel\[data-kode-scene\] \{[\s\S]*?--kode-scene-base: var\(--pa-canvas\);/)
+  assert.doesNotMatch(paSource, /--kode-scene-video-opacity/, 'obsolete video opacity variable removed from pa-cockpit.js')
   assert.match(paSource, /\.kode-pa-chat-panel\[data-kode-scene\] \.kode-pa-composer-shell \{[\s\S]*?backdrop-filter: blur\(10px\);/)
   assert.match(paSource, /\.kode-pa-chat-panel\[data-kode-scene\]\[data-kode-scene-motion\] \.kode-pa-composer-shell,[\s\S]*?backdrop-filter: none;[\s\S]*?-webkit-backdrop-filter: none;/)
   assert.match(paSource, /\[data-slot="root"\]:has\(\.kode-scene-video\[data-scene-mode="motion"\]\) \.kode-pa-sidebar-card \{[\s\S]*?backdrop-filter: none;/)
@@ -685,6 +717,7 @@ test('P1-6: BackgroundVideo reuses same-src <video> DOM across session switches 
     + between(appearanceSource, '  function BackgroundVideo(', '  function sceneBackgroundOptions(')
 
   let createdVideos = 0
+  const scheduledTimers = []
   class FakeVideoElement {
     constructor() {
       createdVideos += 1
@@ -695,15 +728,17 @@ test('P1-6: BackgroundVideo reuses same-src <video> DOM across session switches 
       this.attrs = new Map()
       this.listeners = new Map()
       this.parentElement = null
+      this.loadCalls = 0
+      this.removedSrc = 0
     }
     setAttribute(k, v) { this.attrs.set(k, String(v)) }
     hasAttribute(k) { return this.attrs.has(k) }
-    removeAttribute(k) { this.attrs.delete(k) }
+    removeAttribute(k) { if (k === 'src') this.removedSrc += 1; this.attrs.delete(k) }
     addEventListener(type, fn) { this.listeners.set(type, fn) }
     removeEventListener(type) { this.listeners.delete(type) }
     play() { this.paused = false; return Promise.resolve() }
     pause() { this.paused = true }
-    load() {}
+    load() { this.loadCalls += 1 }
     remove() {
       if (this.parentElement) {
         const idx = this.parentElement.children.indexOf(this)
@@ -736,8 +771,12 @@ test('P1-6: BackgroundVideo reuses same-src <video> DOM across session switches 
     },
     window: { matchMedia: () => reduced, addEventListener() {}, removeEventListener() {} },
     navigator: {},
-    setTimeout,
-    clearTimeout,
+    setTimeout: (fn, delay) => {
+      const handle = { fn, delay, cleared: false, unref() {} }
+      scheduledTimers.push(handle)
+      return handle
+    },
+    clearTimeout: handle => { if (handle) handle.cleared = true },
     React: {
       useRef: init => {
         const r = activeHooks.useRef(init)
@@ -758,9 +797,13 @@ test('P1-6: BackgroundVideo reuses same-src <video> DOM across session switches 
   const firstVideoEl = containerA.children[0]
   assert.equal(firstVideoEl.preload, 'auto')
 
-  // Unmount session A (switching to session B) -> parks video-1 in pool
+  // Unmount session A (switching to session B) -> parks video-1 in pool with 90s TTL and pause()-only (no src removal/load)
   hooksA.cleanup()
   assert.equal(containerA.children.length, 0)
+  assert.equal(firstVideoEl.paused, true)
+  assert.equal(firstVideoEl.removedSrc, 0, 'parking in pool keeps src intact without calling removeAttribute(src)')
+  assert.equal(firstVideoEl.loadCalls, 0, 'parking in pool does not reset decoder via load()')
+  assert.equal(scheduledTimers.at(-1).delay, 90_000, 'pool TTL is 90s instead of 5s')
 
   // Mount session B with the SAME src=/shared.mp4 -> reuses video-1 without creating a new <video>
   activeContainer = containerB
@@ -775,11 +818,50 @@ test('P1-6: BackgroundVideo reuses same-src <video> DOM across session switches 
   BackgroundVideo({ src: '/shared.mp4', poster: '/bg.webp', animate: false, reuse: true })
   assert.equal(containerB.children[0].preload, 'none')
   hooksB.cleanup()
-  // Release pooled timer so node test exits immediately
-  if (BackgroundVideo._pool) {
-    for (const entry of BackgroundVideo._pool.values()) if (entry.timer) clearTimeout(entry.timer)
-    BackgroundVideo._pool.clear()
+
+  // Pool retains up to 8 distinct videos with LRU eviction on the 9th.
+  BackgroundVideo._pool.clear()
+  const parked = []
+  for (let i = 1; i <= 8; i++) {
+    const c = makeContainer()
+    const hk = createHookRunner()
+    activeContainer = c
+    activeHooks = hk
+    hk.reset()
+    BackgroundVideo({ src: `/v-${i}.mp4`, animate: true, reuse: true })
+    parked.push(c.children[0])
+    hk.cleanup()
   }
+  assert.equal(BackgroundVideo._pool.size, 8, 'pool holds 8 distinct videos without evicting')
+  assert.equal(parked[0].removedSrc, 0)
+
+  // Access /v-1.mp4 to promote it in LRU order, then park it back.
+  {
+    const c = makeContainer()
+    const hk = createHookRunner()
+    activeContainer = c
+    activeHooks = hk
+    hk.reset()
+    BackgroundVideo({ src: '/v-1.mp4', animate: true, reuse: true })
+    assert.equal(c.children[0], parked[0], 'reuses /v-1.mp4 from 8-slot pool')
+    hk.cleanup()
+  }
+  // Insert 9th distinct video -> evicts /v-2.mp4 (now LRU), preserving /v-1.mp4.
+  {
+    const c = makeContainer()
+    const hk = createHookRunner()
+    activeContainer = c
+    activeHooks = hk
+    hk.reset()
+    BackgroundVideo({ src: '/v-9.mp4', animate: true, reuse: true })
+    hk.cleanup()
+  }
+  assert.equal(BackgroundVideo._pool.size, 8)
+  assert.equal(BackgroundVideo._pool.has('/v-1.mp4'), true, 'LRU access preserved /v-1.mp4')
+  assert.equal(BackgroundVideo._pool.has('/v-2.mp4'), false, '9th entry evicted least recently used /v-2.mp4')
+  assert.equal(parked[1].removedSrc, 1, 'evicted entry releases src')
+  assert.equal(parked[1].loadCalls, 1, 'evicted entry calls load() to reclaim decoder')
+  BackgroundVideo._pool.clear()
 })
 
 test('P1-6: followBotsFreshness skips focus avatar reload within 5min and loadAvatars avoids empty listener broadcasts on 304', async () => {
@@ -860,4 +942,173 @@ test('P2-8: SessionStatusAvatars avoids JSON.stringify full serialization and fi
   assert.match(ssaSlice, /MUTATION_THROTTLE_MS/, 'throttles bursty MutationObserver callbacks')
   assert.match(ssaSlice, /recordAffectsRows/, 'filters irrelevant non-row mutations')
   assert.match(ssaSlice, /mediaWidth: 80/, 'uses w=80 for 20px sidebar status avatar overlay')
+})
+
+test('Instant switch: AgentAvatar renders frame-0 <img loading="eager"> for small/static avatars without IntersectionObserver gate, while large animated avatars remain viewport-gated', () => {
+  const urlSlice = between(appearanceSource, '  const ARTWORK_WIDTH_BUCKETS =', '  const MAX_IMAGE_DECODE_CONCURRENCY =')
+  const avatarSlice = between(appearanceSource, '  function avatarAnimationStatus(', '  async function stageAvatarPrompt(')
+  const observed = []
+  let triggerIntersection = null
+  class MockIO {
+    constructor(cb) { triggerIntersection = cb }
+    observe(el) { observed.push(el) }
+    unobserve() {}
+    disconnect() {}
+  }
+  const el = { tag: 'span' }
+  const makeEnv = (avatars = []) => {
+    const hooks = createHookRunner()
+    const { AgentAvatar } = evalSnippet(`${urlSlice}\n${avatarSlice}`, {
+      URL,
+      IntersectionObserver: MockIO,
+      React: { useRef: init => { const r = hooks.useRef(init); if (init === null && r.current === null) r.current = el; return r } },
+      h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() }),
+      useState: hooks.useState,
+      useEffect: hooks.useEffect,
+      useAvatarLibrary: () => ({ loaded: true, error: '', avatars }),
+      transport: null,
+      FishLogo: 'Fish',
+      IconAgentPresetOutlineRegular: 'Preset',
+    }, ['AgentAvatar'])
+    return { AgentAvatar, hooks }
+  }
+
+  // 1. Small (size=20) static avatar renders <img src loading="eager" decoding="async"> immediately on frame 0 without IO.
+  observed.length = 0
+  const envSmall = makeEnv()
+  envSmall.hooks.reset()
+  const smallTree = envSmall.AgentAvatar({ profile: { type: 'codex', avatar: { id: 'gallery/a', url: '/a.webp?v=1' } }, size: 20, status: 'idle' })
+  const smallImg = smallTree.children[0].children[0]
+  assert.equal(smallImg.type, 'img')
+  assert.equal(smallImg.props.src, '/a.webp?v=1', 'small/static avatar renders src immediately on frame 0')
+  assert.equal(smallImg.props.loading, 'eager', 'small avatar uses loading="eager"')
+  assert.equal(smallImg.props.decoding, 'async')
+  assert.equal(observed.length, 0, 'static avatar skips IntersectionObserver registration')
+  envSmall.hooks.cleanup()
+
+  // 2. Small animated avatar (size=32, running with 4 frames) renders frame 0 immediately with loading="eager" while still registering IO for moving ticker.
+  observed.length = 0
+  const envSmallAnim = makeEnv([{ id: 'gallery/b', animations: { running: ['/b-1.webp?v=1', '/b-2.webp?v=1', '/b-3.webp?v=1', '/b-4.webp?v=1'] } }])
+  envSmallAnim.hooks.reset()
+  const anim32 = envSmallAnim.AgentAvatar({ profile: { type: 'codex', avatar: { id: 'gallery/b' } }, size: 32, status: 'running' })
+  const img32 = anim32.children[0].children[0]
+  assert.equal(img32.props.src, '/b-1.webp?v=1', 'size<=32 animated avatar renders frame 0 immediately without waiting for IO')
+  assert.equal(img32.props.loading, 'eager')
+  assert.equal(observed.length, 1, 'animated avatar still observes viewport so offscreen ticker pauses')
+  envSmallAnim.hooks.cleanup()
+
+  // 3. Large animated avatar (size=48, preview=true with 2 frames) keeps IntersectionObserver gate and loading="lazy".
+  observed.length = 0
+  const envLargeAnim = makeEnv([{ id: 'gallery/c', animations: { idle: ['/c-1.webp?v=1', '/c-2.webp?v=1'] } }])
+  envLargeAnim.hooks.reset()
+  const beforeIO = envLargeAnim.AgentAvatar({ profile: { type: 'codex', avatar: { id: 'gallery/c' } }, size: 48, preview: true })
+  assert.equal(beforeIO.children[0].children[0].props.src, null, 'large animated avatar stays gated until IntersectionObserver fires')
+  assert.equal(beforeIO.children[0].children[0].props.loading, 'lazy')
+  triggerIntersection([{ target: el, isIntersecting: true }])
+  envLargeAnim.hooks.reset()
+  const afterIO = envLargeAnim.AgentAvatar({ profile: { type: 'codex', avatar: { id: 'gallery/c' } }, size: 48, preview: true })
+  assert.equal(afterIO.children[0].children[0].props.src, '/c-1.webp?v=1')
+  envLargeAnim.hooks.cleanup()
+})
+
+test('Instant switch: PanelAgentRow & SessionParentSection parallelize useAvatarRules/useAvatarLibrary, BotSessionsSection throttles refreshBots >= 15s, and openPeerSession/SessionParentSection seed wallpaper hints before jump', async () => {
+  // 1. PanelAgentRow calls useAvatarLibrary(true) even while avatarRules.rules is empty/loading.
+  const panelRowSlice = between(panelSource, '  function PanelAgentRow(', '  function useSlotEntry(')
+  const libEnabledCalls = []
+  const { PanelAgentRow } = evalSnippet(panelRowSlice, {
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useWorkspaceDirectory: () => ({ current: 'local', hosts: [{ id: 'local', sessions: [] }] }),
+    useBotsData: () => ({ bots: [], agents: [] }),
+    useSessionStatuses: () => new Map(),
+    useSessionCatalog: () => ({}),
+    useAvatarRules: () => ({ rules: [], loaded: false }),
+    useAvatarLibrary: enabled => { libEnabledCalls.push(enabled); return { avatars: [], loaded: false } },
+    panelAvatarState: () => 'idle',
+    panelAgentProfile: () => ({ name: 'Codex', type: 'codex', profile: { type: 'codex' } }),
+    panelRelativeTime: () => '刚刚',
+    panelDetailTag: () => null,
+    panelStateLabels: { idle: '空闲' },
+    SessionPanelRow: 'SessionPanelRow',
+    AgentAvatar: 'AgentAvatar',
+    kodeT: s => s,
+  }, ['PanelAgentRow'])
+  PanelAgentRow({ row: { id: 'child-1' }, title: 'Child', kind: '子会话', onOpen: () => {} })
+  assert.deepEqual(libEnabledCalls, [true], 'PanelAgentRow invokes useAvatarLibrary in parallel without waiting for avatarRules.rules.length')
+
+  // 2. BotSessionsSection throttles refreshBots on session switch to >= 15s.
+  const botSecSlice = between(panelSource, '  function BotSessionsSection(', '  // ── P0: the session tree')
+  const refreshOpts = []
+  const botSecHooks = createHookRunner()
+  const { BotSessionsSection } = evalSnippet(botSecSlice, {
+    h: () => null,
+    useState: botSecHooks.useState,
+    useEffect: botSecHooks.useEffect,
+    useWorkspaceDirectory: () => ({ current: 'local', hosts: [] }),
+    useBotsData: () => ({ bots: [] }),
+    botOfSession: () => undefined,
+    useSessionStatuses: () => new Map(),
+    useSessionCatalog: () => ({}),
+    refreshBots: opts => { refreshOpts.push(opts); return Promise.resolve() },
+  }, ['BotSessionsSection'])
+  botSecHooks.reset()
+  BotSessionsSection({ sessionId: 's-1' })
+  assert.equal(refreshOpts.length, 1)
+  assert.ok(refreshOpts[0].minIntervalMs >= 15000, `BotSessionsSection refreshBots minIntervalMs >= 15000 (got ${refreshOpts[0]?.minIntervalMs})`)
+  botSecHooks.cleanup()
+
+  // 3. SessionParentSection calls useAvatarLibrary in parallel and seeds wallpaper hint BEFORE openSession.
+  const parentSlice = between(panelSource, '  function SessionParentSection(', '  /** P2: permission tier')
+  const parentLibCalls = []
+  const parentOrder = []
+  const { SessionParentSection } = evalSnippet(parentSlice, {
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useWorkspaceDirectory: () => ({ current: 'local', hosts: [{ id: 'local', sessions: [{ id: 's-parent', agent: { avatar: { id: 'gallery/kanade' } } }] }] }),
+    useBotsData: () => ({ bots: [{ id: 'b1', name: '小奏', main_session_id: 's-parent', avatar: 'gallery/kanade', sessions: [{ id: 's-child' }] }] }),
+    useSessionStatuses: () => new Map(),
+    useSessionTreeLinks: () => [{ parent: 's-parent', child: 's-child' }],
+    useSessionCatalog: () => ({}),
+    useAvatarRules: () => ({ rules: [], loaded: false }),
+    useAvatarLibrary: enabled => { parentLibCalls.push(enabled); return { avatars: [], loaded: false } },
+    botOfSession: roster => roster.bots[0],
+    resolveChildParentSession: () => ({ id: 's-parent', name: '小奏', isPartnerMain: true, bot: { id: 'b1', avatar: 'gallery/kanade' }, profile: { type: 'custom', avatar: { id: 'gallery/kanade' } } }),
+    resolveSidebarSessionAvatarHint: ({ sessionId }) => ({ avatarId: 'gallery/kanade', partnerMain: true, botId: 'b1', source: 'bot', rowKnown: true, sessionId }),
+    seedSidebarSessionWallpaperHint: (hostId, sid, hint) => { parentOrder.push(['seed', hostId, sid, hint.avatarId, hint.partnerMain]) },
+    avatarContext: { get: name => name === 'uiWorkspace' ? { openSession: id => { parentOrder.push(['open', id]); return Promise.resolve() } } : undefined },
+    panelAvatarState: () => 'delegating',
+    SessionPanelRow: 'SessionPanelRow',
+    AgentAvatar: 'AgentAvatar',
+    kodeT: s => s,
+  }, ['SessionParentSection'])
+  const parentRow = SessionParentSection({ sessionId: 's-child', dismissOverlay: () => parentOrder.push(['dismiss']) })
+  assert.deepEqual(parentLibCalls, [true], 'SessionParentSection calls useAvatarLibrary in parallel with useAvatarRules')
+  parentRow.props.onClick()
+  assert.deepEqual(parentOrder, [
+    ['dismiss'],
+    ['seed', 'local', 's-parent', 'gallery/kanade', true],
+    ['open', 's-parent'],
+  ], 'SessionParentSection seeds wallpaper hint synchronously before openSession')
+
+  // 4. openPeerSession seeds wallpaper hint BEFORE switchHost (including treeLink/rule child session not in directory).
+  const peerSlice = between(messagingSource, '  async function openPeerSession(', '  function RelayToggle(')
+  const peerOrder = []
+  const { openPeerSession } = evalSnippet(peerSlice, {
+    transport: { current: 'local' },
+    workspaceDirectoryStore: { getSnapshot: () => ({ current: 'local', hosts: [{ id: 'local', sessions: [] }] }) },
+    botsSnapshot: { data: { bots: [] } },
+    sessionTreeStore: { links: [{ parent: 's-main', child: 's-child-rule', model: 'deepseek-v4.1-flash' }] },
+    avatarRulesState: { rules: [{ id: 'r1', enabled: true, avatarId: 'gallery/DeepSeek娘' }], loaded: true },
+    avatarSnapshot: { avatars: [{ id: 'gallery/DeepSeek娘' }], loaded: true },
+    resolveSidebarSessionAvatarHint: () => ({ avatarId: null, partnerMain: false, botId: null, source: 'none', rowKnown: false }),
+    resolveSessionAvatarState: ({ sessionId }) => sessionId === 's-child-rule'
+      ? { avatarId: 'gallery/DeepSeek娘', authoritative: true, hintUsed: false, deferPartnerMain: false, source: 'rule' }
+      : { avatarId: null },
+    seedSidebarSessionWallpaperHint: (hostId, sid, hint) => { peerOrder.push(['seed', hostId, sid, hint.avatarId]) },
+    switchHost: async (hostId, opts) => { peerOrder.push(['switchHost', hostId, opts.sessionId, opts.resume]) },
+    showPeerNavigationError: () => {},
+  }, ['openPeerSession'])
+  await openPeerSession('s-child-rule')
+  assert.deepEqual(peerOrder, [
+    ['seed', 'local', 's-child-rule', 'gallery/DeepSeek娘'],
+    ['switchHost', 'local', 's-child-rule', true],
+  ], 'openPeerSession seeds wallpaper hint before switchHost')
 })

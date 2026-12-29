@@ -368,14 +368,13 @@
       }
     }
   }
-  function AgentAvatar({ profile, host, size = 20, status = 'idle', preview = false, compact = false, mediaWidth }) {
+  function AgentAvatar({ profile, host, size = 20, status = 'idle', preview = false, compact = false, mediaWidth, loading, eager = false }) {
     const retryDelayMs = 1200, maxLoadRetries = 1
     const isUnversionedAvatarMediaUrl = candidate => typeof candidate === 'string' && candidate.includes('/api/kode/avatars/media?') && candidate.includes('avatar=') && !/[?&]v=/.test(candidate)
     const [failedStage, setFailedStage] = useState(0), [frame, setFrame] = useState(0), [reducedMotion, setReducedMotion] = useState(false), [settledUrl, setSettledUrl] = useState(null), element = React.useRef(null)
     const [visible, setVisible] = useState(typeof IntersectionObserver !== 'function')
     const [retryState, setRetryState] = useState({ key: '', attempts: 0 })
     const frameControlRef = React.useRef(null)
-    useEffect(() => observeAvatar(element.current, setVisible), [])
     const avatarId = profile?.avatar?.id
     const library = useAvatarLibrary(Boolean(avatarId))
     const artwork = avatarId
@@ -387,6 +386,15 @@
     const frameKey = frames.join('|'), stepDivisor = animationStatus === 'delegating' ? 2 : 1
     // Compact / <=20px avatars (e.g. 20px subagents stack, 18px panel child rows, 20px sidebar) stay on static frame 0.
     const animated = (preview || (animationStatus !== 'idle' && size > 20 && !compact)) && frames.length >= 2
+    // Small or static avatars render frame 0 immediately without waiting for an IntersectionObserver round-trip;
+    // animated avatars still observe viewport visibility so offscreen rows pause frame swaps.
+    const immediateImage = !animated || size <= 32
+    const imageVisible = visible || immediateImage
+    const needsViewportObservation = animated
+    useEffect(() => {
+      if (!needsViewportObservation) return
+      return observeAvatar(element.current, setVisible)
+    }, [needsViewportObservation])
     useEffect(() => {
       if (!animated) { setReducedMotion(false); return }
       const motion = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -425,7 +433,7 @@
       setRetryState(prev => (prev.key === recoveryKey && prev.attempts === 0 ? prev : { key: recoveryKey, attempts: 0 }))
     }, [recoveryKey])
     useEffect(() => {
-      if (!visible || effectiveFailedStage === 0 || !primarySource) return
+      if (!imageVisible || effectiveFailedStage === 0 || !primarySource) return
       const attempts = retryState.key === recoveryKey ? retryState.attempts : 0
       if (attempts >= maxLoadRetries || typeof setTimeout !== 'function') return
       const timer = setTimeout(() => {
@@ -436,7 +444,7 @@
       }, retryDelayMs)
       timer?.unref?.()
       return () => clearTimeout(timer)
-    }, [visible, effectiveFailedStage, primarySource, recoveryKey, retryState.key, retryState.attempts])
+    }, [imageVisible, effectiveFailedStage, primarySource, recoveryKey, retryState.key, retryState.attempts])
     const resolveTransportUrl = candidate => candidate && (transport && !candidate.startsWith('data:') ? transport.path(candidate, host ?? 'local') : candidate)
     const url = resolveTransportUrl(source), isDecoded = candidate => Boolean(candidate && typeof decodedImageUrls !== 'undefined' && decodedImageUrls.has(candidate))
     const hasDecodePipeline = typeof Image === 'function' && typeof preloadDecodedImage === 'function'
@@ -461,14 +469,14 @@
       if (visible && moving && frames.length >= 2 && typeof warmVisibleAvatar === 'function') return warmVisibleAvatar(resolveTransportUrl(sizeForMedia(frames[1])))
     }, [visible, moving, frameKey, host, size])
     useEffect(() => {
-      if (!visible) return
+      if (!imageVisible) return
       if (!url) { setSettledUrl(null); return }
       if (usingTypeFallback || settledUrl === null || settledUrl === url || isDecoded(url) || typeof Image !== 'function' || typeof preloadDecodedImage !== 'function') { if (settledUrl !== url && (usingTypeFallback || isDecoded(url) || typeof Image !== 'function' || typeof preloadDecodedImage !== 'function')) setSettledUrl(url); return }
       let active = true
       void preloadDecodedImage(url).then(ok => { if (!active) return; if (ok) setSettledUrl(url); else setFailedStage(stage => stage === 0 && typeFallback && primarySource !== typeFallback ? 1 : 2) })
       return () => { active = false }
-    }, [visible, url, usingTypeFallback, settledUrl, typeFallback, primarySource, retryState.attempts])
-    const renderedUrl = !visible
+    }, [imageVisible, url, usingTypeFallback, settledUrl, typeFallback, primarySource, retryState.attempts])
+    const renderedUrl = !imageVisible
       ? ((typeof Image !== 'function' || typeof preloadDecodedImage !== 'function') && settledUrl !== null ? (url ?? settledUrl) : settledUrl)
       : !url
         ? null
@@ -476,7 +484,8 @@
     const onImageLoad = () => { if (!renderedUrl) return; if (typeof markImageDecoded === 'function') markImageDecoded(renderedUrl); if (settledUrl !== renderedUrl) setSettledUrl(renderedUrl) }
     const onImageError = () => { setSettledUrl(null); setFailedStage(stage => stage === 0 && typeFallback && primarySource !== typeFallback ? 1 : 2) }
     const useCursorMask = (!profile?.avatar?.id || usingTypeFallback) && profile?.type === 'cursor'
-    const art = source ? useCursorMask ? h('span', { className: 'kode-agent-mask', style: renderedUrl ? { maskImage: `url("${renderedUrl}")`, WebkitMaskImage: `url("${renderedUrl}")` } : {} }) : h('img', { src: renderedUrl, alt: '', loading: 'lazy', decoding: 'async', onLoad: onImageLoad, onError: onImageError }) : libraryLoading ? null : profile?.monogram ? h('span', { className: 'kode-agent-avatar-monogram' }, profile.monogram) : h(profile?.type === 'dsh' ? FishLogo : IconAgentPresetOutlineRegular, { size })
+    const imgLoading = loading ?? ((eager || size <= 32) ? 'eager' : 'lazy')
+    const art = source ? useCursorMask ? h('span', { className: 'kode-agent-mask', style: renderedUrl ? { maskImage: `url("${renderedUrl}")`, WebkitMaskImage: `url("${renderedUrl}")` } : {} }) : h('img', { src: renderedUrl, alt: '', loading: imgLoading, decoding: 'async', onLoad: onImageLoad, onError: onImageError }) : libraryLoading ? null : profile?.monogram ? h('span', { className: 'kode-agent-avatar-monogram' }, profile.monogram) : h(profile?.type === 'dsh' ? FishLogo : IconAgentPresetOutlineRegular, { size })
     // The artwork always fills exactly the avatar box. The state ring and dot are separate absolute layers outside it,
     // so switching state (or rounding the ring's stroke to device pixels) never moves or resizes the picture.
     const marked = status === 'running' || status === 'awaiting' || status === 'done' || status === 'delegating' || status === 'failed'
@@ -487,7 +496,8 @@
   }
   function areAgentAvatarPropsEqual(prev, next) {
     if (prev.host !== next.host || prev.size !== next.size || prev.status !== next.status
-      || prev.preview !== next.preview || prev.compact !== next.compact || prev.mediaWidth !== next.mediaWidth) return false
+      || prev.preview !== next.preview || prev.compact !== next.compact || prev.mediaWidth !== next.mediaWidth
+      || prev.loading !== next.loading || prev.eager !== next.eager) return false
     const a = prev.profile, b = next.profile
     if (a === b) return true
     if (!a || !b) return false
@@ -685,6 +695,7 @@
     }
   }
   function BackgroundVideo({ src, poster, animate, onFailure, onTiming, reuse = false }) {
+    const poolMax = 8, poolTtlMs = 90_000, maxAbortRetries = 3
     const canReuseDom = Boolean(reuse && typeof HTMLVideoElement === 'function' && typeof document !== 'undefined' && typeof document.createElement === 'function')
     const ref = React.useRef(null), syncRef = React.useRef(null), onTimingRef = React.useRef(undefined), onFailureRef = React.useRef(undefined), anchorRef = React.useRef(undefined)
     onTimingRef.current = onTiming
@@ -756,15 +767,70 @@
       if (alreadyPlaying) onTimingRef.current?.('playing', { readyState: video.readyState, immediateReady: true })
       const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
       let visible = true
+      let playPending = false
+      let playToken = 0
+      let deferredPause = false
+      let abortRetryCount = 0
+      let abortRetryTimer = undefined
+      let abortRetryRaf = undefined
+      let abortRetryPendingCanPlay = false
+      const clearAbortRetry = () => {
+        if (abortRetryTimer !== undefined) {
+          clearTimeout(abortRetryTimer)
+          abortRetryTimer = undefined
+        }
+        if (abortRetryRaf !== undefined && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(abortRetryRaf)
+          abortRetryRaf = undefined
+        }
+        abortRetryPendingCanPlay = false
+      }
+      const shouldPlay = () => Boolean(active && animate && visible && canAnimate() && !reduced.matches)
+      const scheduleAbortRetry = () => {
+        if (!shouldPlay() || abortRetryCount >= maxAbortRetries) return
+        if (video.readyState < 2) {
+          abortRetryPendingCanPlay = true
+          return
+        }
+        if (abortRetryRaf !== undefined || abortRetryTimer !== undefined) return
+        abortRetryCount += 1
+        const run = () => {
+          abortRetryRaf = undefined
+          abortRetryTimer = undefined
+          if (shouldPlay()) update()
+        }
+        if (typeof requestAnimationFrame === 'function') {
+          abortRetryRaf = requestAnimationFrame(run)
+        } else if (typeof setTimeout === 'function') {
+          abortRetryTimer = setTimeout(run, 16)
+          abortRetryTimer?.unref?.()
+        }
+      }
       const update = () => {
         if (!active) return
-        if (animate && visible && canAnimate() && !reduced.matches) {
+        if (shouldPlay()) {
+          deferredPause = false
           try { video.muted = true } catch {}
           try {
             const attempt = video.play?.()
             if (attempt && typeof attempt.then === 'function') {
+              const token = ++playToken
+              playPending = true
               void attempt.then(() => {
+                if (token === playToken) playPending = false
                 if (!active) return
+                if (deferredPause && !shouldPlay()) {
+                  deferredPause = false
+                  clearAbortRetry()
+                  video.pause?.()
+                  setPlaying(false)
+                  setPlayError('')
+                  syncDomAttrs(video, video.readyState >= 2, false, '')
+                  return
+                }
+                deferredPause = false
+                abortRetryCount = 0
+                clearAbortRetry()
                 setPlayError('')
                 const nextReady = video.readyState >= 2
                 const nextPlaying = video.paused !== true
@@ -775,14 +841,18 @@
                 }
                 syncDomAttrs(video, nextReady || video.hasAttribute?.('data-frame-ready'), nextPlaying, '')
               }, error => {
+                if (token === playToken) playPending = false
                 if (!active) return
                 const errorKind = error?.name || error?.message || 'PlayError'
                 setPlaying(false)
                 setPlayError(errorKind)
                 syncDomAttrs(video, video.readyState >= 2, false, errorKind)
                 onTimingRef.current?.('video-error', { errorKind: error?.name || 'PlayError', readyState: video.readyState })
+                if (error?.name === 'AbortError') scheduleAbortRetry()
               })
             } else if (video.paused === false) {
+              abortRetryCount = 0
+              clearAbortRetry()
               setPlayError('')
               if (video.readyState >= 2) setReady(true)
               setPlaying(true)
@@ -795,13 +865,33 @@
             setPlayError(errorKind)
             syncDomAttrs(video, video.readyState >= 2, false, errorKind)
             onTimingRef.current?.('video-error', { errorKind: error?.name || 'PlayError', readyState: video.readyState })
+            if (error?.name === 'AbortError') scheduleAbortRetry()
           }
         } else {
+          clearAbortRetry()
+          if (playPending) {
+            deferredPause = true
+            return
+          }
+          deferredPause = false
           video.pause?.()
           setPlaying(false)
           setPlayError('')
           syncDomAttrs(video, video.readyState >= 2, false, '')
         }
+      }
+      const syncCanPlay = () => {
+        if (abortRetryPendingCanPlay) {
+          abortRetryPendingCanPlay = false
+          if (abortRetryCount >= maxAbortRetries) return
+          abortRetryCount += 1
+        }
+        update()
+      }
+      update.onCanPlay = syncCanPlay
+      update.onPlaying = () => {
+        abortRetryCount = 0
+        clearAbortRetry()
       }
       syncRef.current = update
       const onDomLoadedMetadata = () => {
@@ -818,9 +908,10 @@
         onTimingRef.current?.('canplay', { readyState: video.readyState })
         setReady(true)
         syncDomAttrs(video, true, video.paused === false, '')
-        update()
+        syncCanPlay()
       }
       const onDomPlaying = () => {
+        update.onPlaying()
         setReady(true)
         setPlaying(true)
         setPlayError('')
@@ -860,6 +951,7 @@
       update()
       return () => {
         active = false
+        clearAbortRetry()
         unwatch()
         if (syncRef.current === update) syncRef.current = null
         observer && observer.disconnect()
@@ -884,7 +976,7 @@
               releaseVideo(prev?.el)
               pool.delete(src)
             }
-            while (pool.size >= 2) {
+            while (pool.size >= poolMax) {
               const oldestKey = pool.keys().next().value
               const oldest = pool.get(oldestKey)
               if (oldest?.timer !== undefined) clearTimeout(oldest.timer)
@@ -898,7 +990,7 @@
                   pool.delete(src)
                   releaseVideo(video)
                 }
-              }, 5000)
+              }, poolTtlMs)
               : undefined
             timer?.unref?.()
             pool.set(src, { el: video, timer })
@@ -922,9 +1014,12 @@
     }
     const handleCanPlay = () => {
       onTimingRef.current?.('canplay', { readyState: ref.current?.readyState })
-      revealAndSync()
+      setReady(true)
+      if (typeof syncRef.current?.onCanPlay === 'function') syncRef.current.onCanPlay()
+      else if (typeof syncRef.current === 'function') syncRef.current()
     }
     const handlePlaying = () => {
+      syncRef.current?.onPlaying?.()
       setReady(true)
       setPlaying(true)
       setPlayError('')
@@ -975,6 +1070,20 @@
   function localArtworkUrl(url, options) {
     const sized = options && typeof artworkMediaUrl === 'function' ? artworkMediaUrl(url, options) : url
     return sized && (transport ? transport.path(sized, 'local') : sized)
+  }
+  const VIDEO_FAILURE_REFRESH_COOLDOWN_MS = 30_000
+  const videoFailureRefreshAt = new Map()
+  function refreshAvatarsOnVideoFailure(src, now = Date.now()) {
+    if (!src || typeof loadAvatars !== 'function') return false
+    const last = videoFailureRefreshAt.get(src) ?? 0
+    if (last > 0 && (now - last) < VIDEO_FAILURE_REFRESH_COOLDOWN_MS) return false
+    if (videoFailureRefreshAt.size >= 32) {
+      const oldest = videoFailureRefreshAt.keys().next().value
+      if (oldest !== undefined) videoFailureRefreshAt.delete(oldest)
+    }
+    videoFailureRefreshAt.set(src, now)
+    void loadAvatars({ force: true })
+    return true
   }
   const MAX_SESSION_AVATAR_HINTS = 64
   const sessionAvatarHints = new Map()
@@ -1307,8 +1416,26 @@
     const treeLinks = typeof useSessionTreeLinks === 'function'
       ? useSessionTreeLinks()
       : (typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : [])
-    const [root, setRoot] = useState(null)
-    const [displayedBackground, setDisplayedBackground] = useState(null)
+    const useSceneLayoutEffect = typeof useLayoutEffect === 'function'
+      ? useLayoutEffect
+      : (typeof React === 'object' && typeof React?.useLayoutEffect === 'function' ? React.useLayoutEffect : useEffect)
+    const useSceneRef = initial => (typeof useRef === 'function'
+      ? useRef(initial)
+      : useState(() => ({ current: initial }))[0])
+    const [root, setRoot] = useState(() => {
+      if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null
+      try {
+        const nodes = document.querySelectorAll('[data-conversation-content]')
+        return nodes.length === 1 ? nodes[0] : null
+      } catch {
+        return null
+      }
+    })
+    const rootRef = useSceneRef(root)
+    rootRef.current = root
+    const sessionSceneKey = `${host}\0${sessionId ?? ''}`
+    const [displayedBg, setDisplayedBg] = useState(() => ({ sessionKey: sessionSceneKey, url: null }))
+    const sameSessionDisplayed = displayedBg.sessionKey === sessionSceneKey ? displayedBg.url : null
     const row = directory.hosts?.find(item => item.id === host)?.sessions?.find(item => item.id === sessionId)
     const catalogById = sessions?.list?.getSnapshot?.()?.byId
     const bot = host === 'local' && typeof botOfSession === 'function' ? botOfSession(roster, sessionId, catalogById, treeLinks) : undefined
@@ -1373,52 +1500,66 @@
       : null
     const background = localArtworkUrl(artwork?.background, typeof sceneBackgroundOptions === 'function' ? sceneBackgroundOptions() : undefined), video = localArtworkUrl(artwork?.backgroundVideo)
     useEffect(() => {
-      if (!background) { setDisplayedBackground(null); return }
-      if (typeof Image !== 'function' || !displayedBackground || displayedBackground === background) {
-        setDisplayedBackground(background)
+      if (!background) {
+        setDisplayedBg(prev => (prev.sessionKey === sessionSceneKey && prev.url === null ? prev : { sessionKey: sessionSceneKey, url: null }))
         return
       }
-      if (typeof preloadDecodedImage === 'function') {
-        let active = true
-        void preloadDecodedImage(background).then(() => {
-          if (active) setDisplayedBackground(background)
-        })
-        return () => { active = false }
+      const alreadyDecoded = typeof decodedImageUrls !== 'undefined' && decodedImageUrls.has(background)
+      if (displayedBg.sessionKey !== sessionSceneKey || !sameSessionDisplayed || sameSessionDisplayed === background || alreadyDecoded || typeof Image !== 'function' || typeof preloadDecodedImage !== 'function') {
+        setDisplayedBg(prev => (prev.sessionKey === sessionSceneKey && prev.url === background ? prev : { sessionKey: sessionSceneKey, url: background }))
+        return
       }
-      setDisplayedBackground(background)
-    }, [background])
-    const activeBackground = !background ? null : (displayedBackground ?? background)
-    const anchorRef = useCallback(node => setRoot(node?.closest('[data-conversation-content]') ?? null), [])
-    useEffect(() => {
-      if (!root || (!activeBackground && !video)) return
+      let active = true
+      void preloadDecodedImage(background).then(() => {
+        if (active) setDisplayedBg({ sessionKey: sessionSceneKey, url: background })
+      })
+      return () => { active = false }
+    }, [sessionSceneKey, background])
+    const activeBackground = !background ? null : (sameSessionDisplayed ?? background)
+    const anchorRef = useCallback(node => {
+      if (!node) return
+      const next = node.closest?.('[data-conversation-content]') ?? null
+      if (next !== rootRef.current) {
+        rootRef.current = next
+        setRoot(next)
+      }
+    }, [])
+    useSceneLayoutEffect(() => {
+      if (!root) return
+      if (!activeBackground && !video) {
+        root.style.removeProperty('--kode-scene-image')
+        root.removeAttribute('data-kode-scene')
+        return
+      }
       root.setAttribute('data-kode-scene', '')
       const owner = root.ownerDocument
       const view = owner?.defaultView
       const applySceneImage = () => {
         if (activeBackground) root.style.setProperty('--kode-scene-image', `url(${JSON.stringify(activeBackground)})`)
+        else root.style.removeProperty('--kode-scene-image')
       }
       // CSS background requests started during navigation can delay window load.
       if (activeBackground && view && owner.readyState !== 'complete') {
         view.addEventListener('load', applySceneImage, { once: true })
-      } else {
-        applySceneImage()
+        return () => { view.removeEventListener('load', applySceneImage) }
       }
-      return () => {
-        view?.removeEventListener('load', applySceneImage)
-        root.style.removeProperty('--kode-scene-image')
-        root.removeAttribute('data-kode-scene')
-      }
+      applySceneImage()
     }, [root, activeBackground, video])
     const showVideo = root && video && !avatarState.deferPartnerMain && (display === 'motion' || !activeBackground)
     const sceneMotionActive = Boolean(showVideo && display === 'motion')
-    useEffect(() => {
+    useSceneLayoutEffect(() => {
       if (!root) return
-      if (sceneMotionActive) {
-        root.setAttribute('data-kode-scene-motion', '')
-        return () => { root.removeAttribute('data-kode-scene-motion') }
-      }
-      root.removeAttribute('data-kode-scene-motion')
+      if (sceneMotionActive) root.setAttribute('data-kode-scene-motion', '')
+      else root.removeAttribute('data-kode-scene-motion')
     }, [root, sceneMotionActive])
+    useSceneLayoutEffect(() => {
+      if (!root) return
+      return () => {
+        root.style.removeProperty('--kode-scene-image')
+        root.removeAttribute('data-kode-scene')
+        root.removeAttribute('data-kode-scene-motion')
+      }
+    }, [root])
     useEffect(() => {
       if (!showVideo || !video) return
       recordWallpaperTimingFor(host, sessionId, 'video-src-set', {
@@ -1437,10 +1578,14 @@
         urlForCacheCheck: video,
       })
     }, [host, sessionId, avatarState.hintUsed, effectivePartnerMain, display, video])
+    const handleVideoFailure = useCallback(() => {
+      if (!video || typeof refreshAvatarsOnVideoFailure !== 'function') return
+      refreshAvatarsOnVideoFailure(video)
+    }, [video])
     return h(React.Fragment, null,
       h('span', { ref: anchorRef, hidden: true, 'aria-hidden': true }),
       showVideo && createPortal(h('div', { className: 'kode-scene-video', 'data-scene-mode': display === 'motion' ? 'motion' : 'still', 'aria-hidden': true },
-        h(BackgroundVideo, { key: video, src: video, poster: activeBackground, animate: display === 'motion', reuse: true, onTiming: handleVideoTiming })), root))
+        h(BackgroundVideo, { key: video, src: video, poster: activeBackground, animate: display === 'motion', reuse: true, onTiming: handleVideoTiming, onFailure: handleVideoFailure })), root))
   }
   function ConversationSessionHost({ native, sessions, ...props }) {
     const hookSessionId = props.useSession?.(state => state?.sessionId ?? state?.id)
