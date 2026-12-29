@@ -1568,7 +1568,7 @@ export class RuntimeBridge {
     if (kind === 'bot_report') {
       if (typeof payload.session_id !== 'string' || !payload.session_id.trim()) throw new Error('Bot main session identity required')
       if (typeof payload.text !== 'string' || !payload.text.trim()) throw new Error('Report text required')
-      return this.prompt(payload.session_id, id, { ...payload, mode: 'queue' })
+      return this.prompt(payload.session_id, id, { ...payload, mode: 'queue', report_kind: ['watch', 'subtask', 'system'].includes(payload.report_kind) ? payload.report_kind : 'system' })
     }
     if (kind === 'import_session') {
       // Kode GUI hands over a native session it has just stopped running in a
