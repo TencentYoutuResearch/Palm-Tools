@@ -767,6 +767,7 @@ test('extension-preload and embed.js forward sanitized wallpaper timing through 
     hintUsed: true,
     cacheLikely: false,
     partnerMain: true,
+    pooledHit: true,
     hostKind: 'local',
     mode: 'motion',
     readyState: 2,
@@ -782,6 +783,7 @@ test('extension-preload and embed.js forward sanitized wallpaper timing through 
     hintUsed: true,
     cacheLikely: false,
     partnerMain: true,
+    pooledHit: true,
     hostKind: 'local',
     mode: 'motion',
     readyState: 4,
@@ -835,6 +837,7 @@ test('extension-preload and embed.js forward sanitized wallpaper timing through 
   assert.equal(wallpaperEvents[2].hintUsed, true)
   assert.equal(wallpaperEvents[2].cacheLikely, false)
   assert.equal(wallpaperEvents[2].partnerMain, true)
+  assert.equal(wallpaperEvents[2].pooledHit, true)
   assert.equal(wallpaperEvents[2].mode, 'motion')
   assert.equal(wallpaperEvents[2].hostKind, 'local')
   assert.equal(h.events.some(e => e.event === 'view-diag'), false, 'rejected wallpaper-timing never falls through to view-diag')
