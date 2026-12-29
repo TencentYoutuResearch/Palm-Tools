@@ -116,7 +116,13 @@
           hint && h('p', { id: hintId, className: 'kode-config-note kode-service-hint' }, hint)),
         h('div', { className: 'kode-service-recovery-actions' },
           supported && h(Button, { size: 'sm', variant: 'outline', 'aria-describedby': hint ? hintId : undefined, disabled: busy, onClick: () => void recover() }, busy ? host === 'local' ? '正在重启…' : '正在更新部署…' : host === 'local' ? '重启服务' : '更新并部署服务'),
-          h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => { setSuccess(false); settings.retry() } }, '重新连接'))),
+          h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: async () => {
+            setSuccess(false)
+            if (host === 'local' && window.kodeHost?.request) {
+              try { await window.kodeHost.request('reconnect-local-dsh'); return } catch { /* Older shells only support a settings refresh. */ }
+            }
+            settings.retry()
+          } }, '重新连接'))),
       (busy || success) && h('p', { className: 'kode-config-note kode-service-progress', role: 'status', 'aria-live': 'polite' },
         success ? (host === 'local' ? '服务已重启' : '服务已更新并连接')
           : job?.steps?.find(step => step.status === 'running')?.message || (host === 'local' ? '正在等待服务重新启动…' : job?.status === 'done' ? '部署完成，正在检查接口…' : '正在准备部署…')),

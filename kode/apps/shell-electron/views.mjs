@@ -90,11 +90,46 @@ export class Views {
     }
   }
   /** Reload a view after its backend restarted, possibly on another port. */
-  async reconnect(record) {
+  reconnect(record) {
+    clearTimeout(record.recoveryTimer)
+    record.recoveryTimer = undefined
+    return record.reconnecting ??= this.reloadBackend(record).finally(() => { record.reconnecting = undefined })
+  }
+  backendExited({ id, pid }) {
+    if (id !== STABLE_ORIGIN_EXTENSION || !Number.isInteger(pid) || pid <= 0) return
+    for (const record of this.items.values()) {
+      if (record.extension === id && record.pid === pid) this.scheduleRecovery(record)
+    }
+  }
+  scheduleRecovery(record) {
+    if (this.destroyed || this.get(record.extension, record.name) !== record || record.recoveryTimer) return
+    const now = this.now()
+    record.attempts = (record.attempts ?? []).filter(at => now - at < 60000)
+    const delay = [500, 2000, 8000][record.attempts.length]
+    if (!delay) {
+      this.log('backend-recovery-paused', record)
+      return
+    }
+    record.attempts.push(now)
+    record.recoveryTimer = setTimeout(() => {
+      this.reconnect(record).catch(() => {
+        this.log('backend-recovery-failed', record)
+        this.scheduleRecovery(record)
+      })
+    }, delay)
+  }
+  async reloadBackend(record) {
     const resolved = await this.engine.invoke('extension_resolve_view', { extension: record.extension, view: record.name })
     if (this.destroyed || this.items.get(key(record.extension, record.name)) !== record) return
-    const url = await this.viewUrl(record.extension, extensionUrl(resolved.url))
-    if (url.origin !== record.origin) throw new Error('DSH origin changed; reopen its view')
+    const backend = extensionUrl(resolved.url)
+    const url = record.direct ? backend : await this.viewUrl(record.extension, backend)
+    if (this.destroyed || this.get(record.extension, record.name) !== record) return
+    // Only a direct DSH view may follow a newly resolved loopback port.
+    // A stable proxy must retain its original storage and IPC origin.
+    if (url.origin !== record.origin && !(record.extension === STABLE_ORIGIN_EXTENSION &&
+        record.direct && url.origin === backend.origin)) throw new Error('DSH origin changed; reopen its view')
+    record.origin = url.origin
+    record.pid = resolved.pid
     record.url = resolved.url
     await record.view.webContents.loadURL(url.href)
   }
@@ -185,6 +220,8 @@ export class Views {
       view: native,
       origin: url.origin,
       url: resolved.url,
+      pid: resolved.pid,
+      direct: url.origin === backend.origin,
       visible: false,
       shownOnce: false,
       bounds,
@@ -225,9 +262,9 @@ export class Views {
     contents.on('console-message', ({ level, message, lineNumber }) => {
       if (level === 'error') this.log('console-error', current, { ...rendererError(message), line: lineNumber })
     })
-    const allowed = candidate => { try { return new URL(candidate).origin === url.origin } catch { return false } }
+    const allowed = candidate => { try { return new URL(candidate).origin === current.origin } catch { return false } }
     contents.on('will-navigate', (event, candidate) => { if (!allowed(event.url ?? candidate)) event.preventDefault() })
-    if (config.localDsh) guardSubframeNavigation(contents, url.origin)
+    if (config.localDsh) guardSubframeNavigation(contents, () => current.origin)
     contents.on('will-redirect', (event, candidate) => {
       if (config.localDsh && event.isMainFrame === false) return
       if (!allowed(event.url ?? candidate)) event.preventDefault()
@@ -250,7 +287,7 @@ export class Views {
         return { action: 'deny' }
       }
       // Explicit page links use the system browser; never give them a Kode preload.
-      if (/^https?:\/\//.test(details.url) && new URL(details.url).origin !== url.origin) void shell.openExternal(details.url)
+      if (/^https?:\/\//.test(details.url) && new URL(details.url).origin !== current.origin) void shell.openExternal(details.url)
       return { action: 'deny' }
     })
     contents.on('did-create-window', (child, details) => this.desktop.childCreated(current, child, details))
@@ -463,6 +500,7 @@ export class Views {
     this.generations.delete(id)
     this.intents.delete(id)
     this.log('close', record, { phase: 'electron-load', ...viewTiming(record, this.now()) })
+    clearTimeout(record.recoveryTimer)
     this.items.delete(id)
     record.preview?.destroy()
     this.browser.closeOwner(record)

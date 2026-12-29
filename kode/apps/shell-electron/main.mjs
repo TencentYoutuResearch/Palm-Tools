@@ -124,6 +124,7 @@ async function start() {
     },
   )
   engine = new EngineClient((event, payload) => {
+    if (event === 'extension-backend-exited') views?.backendExited(payload)
     if (event === 'extension-views-close') views?.closeExtension(payload)
     if (event === 'locale-changed' || event === 'theme-changed') notifySpecops(event, payload)
     if (event === 'extension-ui') {
