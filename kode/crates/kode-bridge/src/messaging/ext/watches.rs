@@ -340,7 +340,7 @@ fn observe(hub: &Hub, state: &mut Dispatcher, event: &super::store::Event) {
         payload.clone()
     } else {
         super::tasks::observe(hub, session, topic, payload, event.seq);
-        super::relay::observe_helper(hub, session, topic, payload, event.seq);
+        super::relay::observe_helper(hub, session, topic, payload);
         // A turn a restart cut off has no result to act on. The task board
         // and the helper relay have reported it; a watch waits for the
         // continued turn instead of running on the interruption.

@@ -467,6 +467,17 @@ impl Store {
             |r| r.get::<_, Option<u64>>(0),
         )?)
     }
+    /// Find a previously queued helper exit, including the old per-event keys.
+    pub(super) fn has_helper_exit(&self, source: &str, assignment: &str, key: &str) -> Result<bool> {
+        Ok(self.db.lock().query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages
+             WHERE source_node=?1 AND source_session=?2
+             AND (idem=?4 OR idem GLOB (?4 || '.[0-9]*'))
+             AND json_extract(body,'$.in_reply_to')=?3)",
+            params![self.node_id, source, assignment, key], |row| row.get(0),
+        )?)
+    }
+
     pub fn get(&self, id: &str) -> Result<Option<Message>> {
         let body: Option<String> = self
             .db

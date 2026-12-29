@@ -1348,6 +1348,119 @@ fn reports(s: &Server, helper: &Helper) -> Vec<crate::messaging::model::Message>
 }
 
 #[tokio::test]
+async fn a_reported_helper_never_echoes_its_conclusion_on_exit() {
+    let s = server().await;
+    let _host = host(s.ctx.clone(), Arc::new(Mutex::new(Recorded::default())));
+    let lead = lead(&s).await;
+    let helper = dispatch(&s, &lead, "reported-exit").await;
+    let state_key = format!("helper:{}", helper.key);
+    let mut legacy = s.hub.ext.store.state(&state_key).unwrap().unwrap();
+    let payload = json!({"outcome":"idle","final_message":{"text":"Historical conclusion"}});
+    own_report(&s, &helper.key, &lead.principal, "own-report-before-cleanup", "状态：完成");
+    super::relay::observe_helper(&s.hub, helper.id, "session.turn_completed", &payload);
+    assert_eq!(s.hub.ext.store.state(&state_key).unwrap().unwrap()["reported"], true);
+
+    // Simulate an older build that checked the turn and advanced its watermark.
+    legacy["synced"] = json!(crate::now_ms() + 3 * 86_400_000);
+    s.hub.ext.store.set_state(&state_key, &legacy).unwrap();
+    assert_eq!(super::relay::worktree_decision_target(&s.hub, helper.id).unwrap().0, lead.principal);
+    super::relay::observe_helper(&s.hub, helper.id, "session.exited", &payload);
+    super::relay::observe_helper(&s.hub, helper.id, "session.turn_completed", &payload);
+    assert_eq!(reports(&s, &helper).len(), 1);
+    assert_eq!(s.hub.ext.store.state(&state_key).unwrap().unwrap()["reported"], true);
+}
+
+#[tokio::test]
+async fn a_helper_report_between_principal_aliases_suppresses_exit_echo() {
+    let s = server().await;
+    let _host = host(s.ctx.clone(), Arc::new(Mutex::new(Recorded::default())));
+    let lead = lead(&s).await;
+    let helper = dispatch(&s, &lead, "alias-exit").await;
+    s.hub.store.save_document("dsh-session-index", 0, json!({"native_sessions":[
+        {"session_id":helper.key,"dsh_session_id":"alias-child"},
+        {"session_id":lead.principal,"dsh_session_id":"alias-parent"}
+    ]})).unwrap();
+    for principal in ["alias-child", "alias-parent"] {
+        s.hub.store.register(crate::messaging::model::RegisterRequest {
+            session_id: principal.into(), title: principal.into(), runtime: "kode".into(),
+            owner_token: s.hub.store.db_token(principal).unwrap(),
+        }).unwrap();
+    }
+    own_report(&s, "alias-child", "alias-parent", "alias-report", "状态：完成");
+    super::relay::observe_helper(&s.hub, helper.id, "session.exited", &json!({}));
+    assert!(reports(&s, &helper).is_empty());
+    assert_eq!(super::relay::worktree_decision_target(&s.hub, helper.id).unwrap().0, lead.principal);
+}
+
+#[tokio::test]
+async fn a_helper_with_a_closed_board_task_does_not_echo_on_exit() {
+    let s = server().await;
+    let _host = host(s.ctx.clone(), Arc::new(Mutex::new(Recorded::default())));
+    let lead = lead(&s).await;
+    let helper = dispatch(&s, &lead, "closed-board-exit").await;
+    let bot = crate::messaging::bots::roster(&s.hub).unwrap().1.bots[0].id.clone();
+    let (_, task) = tasks(&s, json!({"action":"upsert","task":{
+        "bot":bot,"title":"Completed task","status":"done",
+        "session":{"runtime":"gui","session_id":helper.native}
+    }})).await;
+    assert_eq!(task["task"]["session_id"], helper.id, "{task}");
+    assert!(task["task"]["closed"].is_u64(), "{task}");
+    assert!(s.hub.ext.store.tasks_by_session(helper.id).unwrap().is_empty());
+    super::relay::observe_helper(&s.hub, helper.id, "session.exited", &json!({"final_message":{"text":"Old board result"}}));
+    assert!(reports(&s, &helper).is_empty());
+}
+
+#[tokio::test]
+async fn an_unreported_helper_sends_one_exit_fallback() {
+    let s = server().await;
+    let _host = host(s.ctx.clone(), Arc::new(Mutex::new(Recorded::default())));
+    let lead = lead(&s).await;
+    let helper = dispatch(&s, &lead, "unreported-exit").await;
+    let payload = json!({"final_message":{"text":"Last progress"}});
+    super::relay::observe_helper(&s.hub, helper.id, "session.exited", &payload);
+    let state_key = format!("helper:{}", helper.key);
+    let mut record = s.hub.ext.store.state(&state_key).unwrap().unwrap();
+    assert_eq!(record["exit_notified"], true);
+    super::relay::observe_helper(&s.hub, helper.id, "session.exited", &payload);
+    super::relay::observe_helper(&s.hub, helper.id, "session.turn_completed", &json!({"outcome":"idle"}));
+
+    // A replay after sending but before persisting the flag also deduplicates.
+    record.as_object_mut().unwrap().remove("exit_notified");
+    s.hub.ext.store.set_state(&state_key, &record).unwrap();
+    super::relay::observe_helper(&s.hub, helper.id, "session.exited", &json!({"final_message":{"text":"Changed snapshot"}}));
+    assert_eq!(s.hub.ext.store.state(&state_key).unwrap().unwrap()["exit_notified"], true);
+    let messages = reports(&s, &helper);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].idempotency_key, format!("helper.{}.exit", helper.id));
+    assert!(messages[0].content.contains("Last progress"));
+    assert_eq!(messages[0].in_reply_to.as_deref(), Some(helper.assignment.as_str()));
+    assert!(super::relay::worktree_decision_target(&s.hub, helper.id).is_none());
+}
+
+#[tokio::test]
+async fn a_legacy_helper_exit_receipt_is_terminal() {
+    let s = server().await;
+    let _host = host(s.ctx.clone(), Arc::new(Mutex::new(Recorded::default())));
+    let lead = lead(&s).await;
+    let helper = dispatch(&s, &lead, "legacy-exit").await;
+    use crate::messaging::model::{Address, SendRequest};
+    s.hub.send(&helper.key, SendRequest {
+        relation: None,
+        source: Some(helper.key.clone()),
+        target: Address { node_id: s.hub.node_id().into(), session_id: lead.principal },
+        content: "A previously relayed exit".into(),
+        title: None,
+        idempotency_key: format!("helper.{}.exit.123", helper.id),
+        in_reply_to: Some(helper.assignment.clone()),
+        interrupt: false,
+        ttl_seconds: 86_400,
+    }).unwrap();
+    super::relay::observe_helper(&s.hub, helper.id, "session.exited", &json!({}));
+    assert_eq!(reports(&s, &helper).len(), 1);
+    assert_eq!(s.hub.ext.store.state(&format!("helper:{}", helper.key)).unwrap().unwrap()["exit_notified"], true);
+}
+
+#[tokio::test]
 async fn a_helper_a_restart_cut_off_is_reported_to_its_parent_and_still_concludes_later() {
     let s = server().await;
     let recorded = Arc::new(Mutex::new(Recorded::default()));
