@@ -203,17 +203,20 @@ test('BackgroundVideo recovers play() after AbortError on loadeddata, canplay, a
   const reduced = { matches: false, addEventListener() {}, removeEventListener() {} }
   const video = {
     readyState: 0,
+    paused: true,
+    ended: false,
     play() {
       attempts += 1
       calls.push(`play#${attempts}`)
-      if (attempts === 1) {
+      if (attempts <= 3) {
         const err = new Error('The play() request was interrupted: paused to save power')
         err.name = 'AbortError'
         return Promise.reject(err)
       }
+      this.paused = false
       return Promise.resolve()
     },
-    pause() { calls.push('pause') },
+    pause() { this.paused = true; calls.push('pause') },
   }
   const hooks = createHookRunner()
   const scope = {
@@ -243,16 +246,24 @@ test('BackgroundVideo recovers play() after AbortError on loadeddata, canplay, a
   assert.deepEqual(calls, ['play#1'], 'initial play attempted even when rejected with AbortError')
 
   props.onLoadedData()
+  await settle()
   props = render()
   assert.equal(props['data-frame-ready'], true, 'onLoadedData marks frame ready')
   assert.deepEqual(calls, ['play#1', 'play#2'], 'onLoadedData retries play()')
 
   props.onCanPlay()
+  await settle()
   assert.deepEqual(calls, ['play#1', 'play#2', 'play#3'], 'onCanPlay retries play()')
 
   assert.equal(typeof winListeners.get('focus'), 'function', 'registers window focus listener')
   winListeners.get('focus')()
+  await settle()
   assert.deepEqual(calls, ['play#1', 'play#2', 'play#3', 'play#4'], 'window.focus retries play()')
+
+  // Once video is already playing (!video.paused), repeated canplay/focus must NOT call play() again.
+  props.onCanPlay()
+  winListeners.get('focus')()
+  assert.deepEqual(calls, ['play#1', 'play#2', 'play#3', 'play#4'], 'deduplicates play() when already playing')
 
   hooks.cleanup()
   assert.equal(winListeners.has('focus'), false, 'cleanup removes window focus listener')
@@ -850,7 +861,8 @@ test('BackgroundVideo uses preload=auto and autoPlay when animate=true, recovers
   assert.equal(props['data-frame-ready'], true)
   assert.equal(props['data-playing'], 'true')
 
-  // NotAllowedError surfaced on data-play-error
+  // NotAllowedError surfaced on data-play-error when retrying from paused state
+  video.paused = true
   props.onLoadedMetadata()
   await settle()
   props = render(true)
@@ -2027,6 +2039,7 @@ test('BackgroundVideo avoids aborting pending play() on transient focus jitter a
 
   // If still blurred when a pending play() resolves, it pauses cleanly AFTER resolution.
   events.length = 0
+  videoA.paused = true
   let resolveSecondPlay
   videoA.play = () => { events.push('play2'); return new Promise(resolve => { resolveSecondPlay = () => { videoA.paused = false; resolve() } }) }
   winListeners.get('focus')()
@@ -2082,4 +2095,415 @@ test('BackgroundVideo avoids aborting pending play() on transient focus jitter a
   assert.equal(abortPlays, 4, 'initial play + at most 3 bounded AbortError retries (no infinite loop)')
   assert.equal(rafQueue.length, 0)
   hooksB.cleanup()
+})
+
+test('BackgroundVideo deduplicates play() while playPending or !video.paused and ignores initial 0x0 portal IntersectionObserver false callback', async () => {
+  const videoSlice = appearanceSource.slice(
+    appearanceSource.indexOf('  const canAnimate ='),
+    appearanceSource.indexOf('  function syncAvatarAnimationTimer('),
+  ) + appearanceSource.slice(
+    appearanceSource.indexOf('  function BackgroundVideo('),
+    appearanceSource.indexOf('  function localArtworkUrl('),
+  )
+
+  let ioCallback = null
+  class MockIntersectionObserver {
+    constructor(cb) { ioCallback = cb }
+    observe() {}
+    disconnect() {}
+  }
+  let resolvePlay = null
+  const events = []
+  const winListeners = new Map()
+  const docListeners = new Map()
+  const reduced = { matches: false, addEventListener() {}, removeEventListener() {} }
+  const video = {
+    readyState: 3,
+    paused: true,
+    ended: false,
+    play() {
+      events.push('play')
+      return new Promise(resolve => {
+        resolvePlay = () => {
+          this.paused = false
+          resolve()
+        }
+      })
+    },
+    pause() {
+      this.paused = true
+      events.push('pause')
+    },
+  }
+  const hooks = createHookRunner()
+  const scope = {
+    IntersectionObserver: MockIntersectionObserver,
+    React: { useRef: initial => { const r = hooks.useRef(initial); if (r.current === null) r.current = video; return r } },
+    useState: hooks.useState,
+    useEffect: hooks.useEffect,
+    window: {
+      matchMedia: () => reduced,
+      addEventListener: (type, fn) => winListeners.set(type, fn),
+      removeEventListener: (type, fn) => { if (winListeners.get(type) === fn) winListeners.delete(type) },
+    },
+    document: {
+      hidden: false,
+      hasFocus: () => true,
+      documentElement: { hasAttribute: () => false },
+      addEventListener: (type, fn) => docListeners.set(type, fn),
+      removeEventListener: (type, fn) => { if (docListeners.get(type) === fn) docListeners.delete(type) },
+    },
+    navigator: {},
+    h: (_type, props) => props,
+  }
+  vm.runInNewContext(videoSlice, scope)
+
+  const render = () => {
+    hooks.resetCursor()
+    return scope.BackgroundVideo({ src: '/race.mp4', animate: true })
+  }
+  let props = render()
+  assert.deepEqual(events, ['play'], 'mount triggers initial play() once')
+
+  // 1. Initial IntersectionObserver callback right after portal append before layout (0x0 rect, isIntersecting: false)
+  //    MUST be ignored so it does NOT set deferredPause!
+  assert.equal(typeof ioCallback, 'function')
+  ioCallback([{ isIntersecting: false, boundingClientRect: { width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 } }])
+
+  // 2. Burst of media/focus/visibility/IO events while playPending === true MUST NOT call video.play() again.
+  props.onLoadedMetadata()
+  props.onLoadedData()
+  props.onCanPlay()
+  winListeners.get('focus')?.()
+  docListeners.get('visibilitychange')?.()
+  ioCallback([{ isIntersecting: true, boundingClientRect: { width: 1280, height: 720 } }])
+  assert.deepEqual(events, ['play'], 'no duplicate play() while playPending is true')
+
+  // 3. Resolve play() -> because the initial 0x0 IO false was ignored, deferredPause was NOT triggered and video stays playing!
+  resolvePlay()
+  await settle()
+  props = render()
+  assert.deepEqual(events, ['play'], 'initial 0x0 IO false did not trigger deferredPause')
+  assert.equal(video.paused, false)
+  assert.equal(props['data-playing'], 'true')
+
+  // 4. Subsequent events while !video.paused MUST NOT call video.play() again.
+  props.onLoadedData()
+  props.onCanPlay()
+  winListeners.get('focus')?.()
+  docListeners.get('visibilitychange')?.()
+  ioCallback([{ isIntersecting: true, boundingClientRect: { width: 1280, height: 720 } }])
+  assert.deepEqual(events, ['play'], 'no duplicate play() while !video.paused')
+
+  // 5. Subsequent real non-intersecting IO callback (after initial callback) pauses normally.
+  ioCallback([{ isIntersecting: false, boundingClientRect: { width: 1280, height: 720, top: -900 } }])
+  assert.deepEqual(events, ['play', 'pause'], 'real offscreen IO callback pauses playback')
+  hooks.cleanup()
+})
+
+test('wallpaper diagnostics resolves relative URLs for cacheLikely, propagates pooledHit to playing, and records video-src-set before loadeddata/canplay on pool hit', async () => {
+  const fullSlice = appearanceSource.slice(
+    appearanceSource.indexOf('  const canAnimate ='),
+    appearanceSource.indexOf('  function syncAvatarAnimationTimer('),
+  ) + appearanceSource.slice(
+    appearanceSource.indexOf('  function BackgroundVideo('),
+  )
+
+  const origin = 'http://127.0.0.1:48974'
+  const relVideoUrl = '/api/kode/avatars/background?avatar=gallery%2Fkanade&variant=video&v=7'
+  const absVideoUrl = `${origin}${relVideoUrl}`
+  const otherVideoUrl = '/api/kode/avatars/background?avatar=gallery%2Ffox&variant=video&v=2'
+
+  let nowMs = 1000
+  const resourceEntries = new Map([
+    // Resource Timing stores entries by full resolved URL, NOT relative path!
+    [absVideoUrl, [{ transferSize: 0, decodedBodySize: 262144, duration: 4 }]],
+  ])
+  const queriedNames = []
+  let createdVideos = 0
+
+  class FakePooledVideoElement {
+    constructor() {
+      createdVideos += 1
+      this.readyState = 4
+      this.paused = true
+      this.ended = false
+      this.muted = true
+      this.loop = true
+      this.playsInline = true
+      this.preload = 'auto'
+      this.src = ''
+      this.poster = ''
+      this.parentElement = null
+      this.attrs = new Map()
+      this.listeners = new Map()
+      this.removedSrc = 0
+      this.loadCalls = 0
+      this.playDelayResolve = null
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)) }
+    hasAttribute(k) { return this.attrs.has(k) }
+    removeAttribute(k) { if (k === 'src') this.removedSrc += 1; this.attrs.delete(k) }
+    addEventListener(type, fn) { this.listeners.set(type, fn) }
+    removeEventListener(type) { this.listeners.delete(type) }
+    play() {
+      return new Promise(resolve => {
+        this.playDelayResolve = () => {
+          this.paused = false
+          resolve()
+        }
+      })
+    }
+    pause() { this.paused = true }
+    load() { this.loadCalls += 1 }
+    remove() {
+      if (this.parentElement) {
+        const idx = this.parentElement.children.indexOf(this)
+        if (idx >= 0) this.parentElement.children.splice(idx, 1)
+        this.parentElement = null
+      }
+    }
+  }
+
+  // Mini React commit harness reproducing real React 18/19 hook order:
+  // 1) Render parent ConversationBackground -> portal child BackgroundVideo
+  // 2) Commit layout effects (child -> parent) BEFORE passive effects (child -> parent)!
+  function createComponentState() {
+    return { states: [], refs: [], layoutEffects: [], passiveEffects: [], callbacks: [] }
+  }
+  const sameDeps = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
+  let activeComp = null
+  let activeCursors = null
+  let pendingLayoutQueue = []
+  let pendingPassiveQueue = []
+
+  const rootContainer = {
+    children: [],
+    style: { setProperty() {}, removeProperty() {} },
+    setAttribute() {},
+    removeAttribute() {},
+    appendChild(el) { el.parentElement = this; this.children.push(el) },
+  }
+  const videoPortalContainer = {
+    children: [],
+    appendChild(el) { el.parentElement = this; this.children.push(el) },
+  }
+
+  let currentSessionId = 's-kanade'
+  const avatars = [
+    { id: 'gallery/kanade', background: '/kanade.webp', backgroundVideo: relVideoUrl },
+    { id: 'gallery/fox', background: '/fox.webp', backgroundVideo: otherVideoUrl },
+  ]
+  const bySession = {
+    's-kanade': { currentProfile: { id: 'k', avatar: { id: 'gallery/kanade' } } },
+    's-fox': { currentProfile: { id: 'f', avatar: { id: 'gallery/fox' } } },
+  }
+  const reduced = { matches: false, addEventListener() {}, removeEventListener() {} }
+
+  const scope = {
+    URL,
+    Date,
+    Math,
+    setTimeout: fn => ({ fn, unref() {} }),
+    clearTimeout() {},
+    location: { href: `${origin}/workspace/s-kanade` },
+    performance: {
+      now: () => nowMs,
+      getEntriesByName: name => {
+        queriedNames.push(name)
+        return resourceEntries.get(name) ?? []
+      },
+    },
+    HTMLVideoElement: FakePooledVideoElement,
+    window: { matchMedia: () => reduced, addEventListener() {}, removeEventListener() {} },
+    document: {
+      hidden: false,
+      hasFocus: () => true,
+      documentElement: { hasAttribute: () => false },
+      querySelectorAll: sel => sel === '[data-conversation-content]' ? [rootContainer] : [],
+      createElement: tag => { assert.equal(tag, 'video'); return new FakePooledVideoElement() },
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    navigator: {},
+    React: {
+      Fragment: 'fragment',
+      useRef: init => {
+        const comp = activeComp
+        const idx = activeCursors.r++
+        if (!(idx in comp.refs)) {
+          comp.refs[idx] = { current: init === undefined ? { parentElement: videoPortalContainer } : init }
+        }
+        return comp.refs[idx]
+      },
+      useLayoutEffect: (fn, deps) => {
+        const comp = activeComp
+        const idx = activeCursors.le++
+        const prev = comp.layoutEffects[idx]
+        if (!prev || !sameDeps(prev.deps, deps)) {
+          pendingLayoutQueue.push(() => {
+            prev?.cleanup?.()
+            const cleanup = fn()
+            comp.layoutEffects[idx] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined }
+          })
+        }
+      },
+    },
+    useState: init => {
+      const comp = activeComp
+      const idx = activeCursors.s++
+      if (!(idx in comp.states)) comp.states[idx] = typeof init === 'function' ? init() : init
+      return [comp.states[idx], next => { comp.states[idx] = typeof next === 'function' ? next(comp.states[idx]) : next }]
+    },
+    useRef: init => scope.React.useRef(init),
+    useLayoutEffect: (fn, deps) => scope.React.useLayoutEffect(fn, deps),
+    useEffect: (fn, deps) => {
+      const comp = activeComp
+      const idx = activeCursors.pe++
+      const prev = comp.passiveEffects[idx]
+      if (!prev || !sameDeps(prev.deps, deps)) {
+        pendingPassiveQueue.push(() => {
+          prev?.cleanup?.()
+          const cleanup = fn()
+          comp.passiveEffects[idx] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined }
+        })
+      }
+    },
+    useCallback: (fn, deps) => {
+      const comp = activeComp
+      const idx = activeCursors.c++
+      const prev = comp.callbacks[idx]
+      if (!prev || !sameDeps(prev.callbacks?.[idx]?.deps ?? prev?.deps, deps)) comp.callbacks[idx] = { fn, deps }
+      return comp.callbacks[idx].fn
+    },
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+    createPortal: (node, target) => ({ type: 'portal', node, target }),
+    transport: null,
+    useDirectory: () => ({ data: bySession[currentSessionId] }),
+    useAvatarLibrary: () => ({ loaded: true, avatars }),
+    useBackgroundPreference: () => ['motion', () => {}],
+    useWorkspaceDirectory: () => ({ current: 'local', hosts: [] }),
+    useBotsData: () => ({ bots: [] }),
+    useAvatarRules: () => ({ rules: [], loaded: true }),
+    useSessionTreeLinks: () => [],
+    botOfSession: () => undefined,
+  }
+  vm.runInNewContext(fullSlice, scope)
+
+  // 1. Direct check on isWallpaperUrlCacheLikely: relative URL resolves against globalThis.location.href even when deltaMs > 40!
+  assert.equal(
+    scope.isWallpaperUrlCacheLikely(relVideoUrl, 180, false),
+    true,
+    'resolves relative URL to absolute URL before performance.getEntriesByName so disk/memory cache hits return true',
+  )
+  assert.equal(queriedNames.at(-1), absVideoUrl)
+
+  const parentComp = createComponentState()
+  let mountedChildKey = null
+  let mountedChildComp = null
+  const sessions = { list: { getSnapshot: () => ({ byId: {} }) } }
+
+  function unmountChild(comp) {
+    if (!comp) return
+    for (const entry of comp.layoutEffects) entry?.cleanup?.()
+    for (const entry of comp.passiveEffects) entry?.cleanup?.()
+  }
+
+  function renderTree() {
+    pendingLayoutQueue = []
+    pendingPassiveQueue = []
+    activeComp = parentComp
+    activeCursors = { s: 0, r: 0, le: 0, pe: 0, c: 0 }
+    const tree = scope.ConversationBackground({ sessionId: currentSessionId, sessions })
+    const parentLayouts = pendingLayoutQueue
+    const parentPassives = pendingPassiveQueue
+
+    const portal = flatten(tree).find(n => n?.type === 'portal')
+    const childVNode = portal ? flatten(portal.node).find(n => n?.type === scope.BackgroundVideo) : null
+    let childLayouts = []
+    let childPassives = []
+    if (childVNode) {
+      if (childVNode.props.key !== mountedChildKey) {
+        unmountChild(mountedChildComp)
+        mountedChildKey = childVNode.props.key
+        mountedChildComp = createComponentState()
+      }
+      pendingLayoutQueue = []
+      pendingPassiveQueue = []
+      activeComp = mountedChildComp
+      activeCursors = { s: 0, r: 0, le: 0, pe: 0, c: 0 }
+      scope.BackgroundVideo(childVNode.props)
+      childLayouts = pendingLayoutQueue
+      childPassives = pendingPassiveQueue
+    } else if (mountedChildComp) {
+      unmountChild(mountedChildComp)
+      mountedChildKey = null
+      mountedChildComp = null
+    }
+
+    // Real React commit phase order: ALL layout effects (child -> parent), THEN ALL passive effects (child -> parent)!
+    for (const run of [...childLayouts, ...parentLayouts]) run()
+    for (const run of [...childPassives, ...parentPassives]) run()
+  }
+
+  // 2. Cold mount s-kanade -> video-1 created (not pooledHit), finishes playing, then switch to s-fox -> parks video-1 in pool!
+  scope.clearWallpaperTimings()
+  scope.markWallpaperSessionOpened('local', 's-kanade')
+  nowMs += 10
+  renderTree()
+  assert.equal(createdVideos, 1)
+  const kanadeEl = videoPortalContainer.children[0]
+  nowMs += 90 // deltaMs = 90ms (> 40ms)
+  kanadeEl.playDelayResolve()
+  await settle()
+
+  const coldPlaying = scope.getWallpaperTimings().find(e => e.stage === 'playing')
+  assert.ok(coldPlaying, 'recorded cold playing event')
+  assert.equal(coldPlaying.pooledHit, undefined, 'cold mount does not set pooledHit')
+  assert.equal(coldPlaying.cacheLikely, true, 'cacheLikely is true via absolute URL match in Resource Timing even at deltaMs=90ms')
+
+  // Replace Resource Timing entry with transferSize > 0 (simulating initial cold HTTP 206 fetch in browser history)
+  resourceEntries.set(absVideoUrl, [{ transferSize: 524288, decodedBodySize: 524288, duration: 150 }])
+
+  // Switch away to s-fox so kanadeEl (readyState=4) is parked in BackgroundVideo._pool with preload='metadata'
+  currentSessionId = 's-fox'
+  nowMs += 200
+  scope.markWallpaperSessionOpened('local', 's-fox', { force: true })
+  renderTree()
+  assert.equal(scope.BackgroundVideo._pool.has(relVideoUrl), true, 'kanade video parked in pool')
+  assert.equal(kanadeEl.preload, 'metadata')
+
+  // 3. Switch back to s-kanade (POOL HIT!):
+  //    In React commit order, child BackgroundVideo passive useEffect runs BEFORE parent passive useEffect,
+  //    so parent useLayoutEffect MUST have already recorded video-src-set before loadeddata/canplay!
+  scope.clearWallpaperTimings()
+  currentSessionId = 's-kanade'
+  nowMs += 200
+  scope.markWallpaperSessionOpened('local', 's-kanade', { force: true })
+  nowMs += 5
+  renderTree()
+  assert.equal(kanadeEl.preload, 'auto', 'pool hit restores preload=auto')
+
+  // Resolve play() 75ms later (> 40ms delta, and Resource Timing has transferSize > 0)
+  nowMs += 75
+  kanadeEl.playDelayResolve()
+  await settle()
+
+  const hitTimings = scope.getWallpaperTimings()
+  const hitStages = [...hitTimings.map(e => e.stage)]
+  assert.deepEqual(
+    hitStages,
+    ['session-opened', 'avatar-library-ready', 'video-src-set', 'loadeddata', 'canplay', 'playing'],
+    `video-src-set strictly precedes loadeddata/canplay/playing on pool hit (got ${hitStages.join(' -> ')})`,
+  )
+  const hitPlaying = hitTimings.find(e => e.stage === 'playing')
+  assert.equal(hitPlaying?.pooledHit, true, 'pool hit propagates pooledHit=true to playing event')
+  assert.equal(hitPlaying?.cacheLikely, true, 'pool hit marks playing event cacheLikely=true even when play() resolves >40ms')
+  assert.equal(hitTimings.find(e => e.stage === 'loadeddata')?.pooledHit, true)
+  assert.equal(hitTimings.find(e => e.stage === 'canplay')?.pooledHit, true)
+
+  unmountChild(mountedChildComp)
+  for (const entry of parentComp.layoutEffects) entry?.cleanup?.()
+  for (const entry of parentComp.passiveEffects) entry?.cleanup?.()
+  scope.BackgroundVideo._pool?.clear()
 })
