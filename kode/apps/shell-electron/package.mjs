@@ -75,7 +75,9 @@ const resolveLocalMacIdentity = () => {
   if (identity) return null
   const override = process.env.KODE_ELECTRON_LOCAL_SIGN_IDENTITY?.trim()
   if (override) return override
-  if (process.env.CI) return '-'
+  // Check GITHUB_ACTIONS rather than generic CI: local agent shells export CI=1,
+  // and CI runners without a personal Apple Development identity fall through to '-'.
+  if (process.env.GITHUB_ACTIONS) return '-'
   try {
     const out = execFileSync('security', ['find-identity', '-v', '-p', 'codesigning'], { encoding: 'utf8' })
     const matches = [...out.matchAll(/^\s*\d+\)\s+([0-9A-F]{40})\s+"(Apple Development: [^"]+)"/gm)]
