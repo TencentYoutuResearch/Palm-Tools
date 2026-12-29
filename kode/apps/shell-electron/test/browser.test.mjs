@@ -148,6 +148,7 @@ function createHarness(options = {}) {
     session: { fromPartition: getSession },
     dialog: { showMessageBox: async () => ({ response: 0 }) },
     viewBounds,
+    startBrowserCdpProxy: options.startBrowserCdpProxy,
   }
   const compiled = compileFunction(
     `${body}\nreturn { SidebarBrowser, browserUrl, detectAuthUrlSignal, fixedPageOperation, fixedAuthProbe }`,
@@ -911,4 +912,38 @@ test('browser.mjs returns unified Simplified Chinese errors for invalid owner, p
     () => h.browser.command(h.owner, 'unknown-op', { id: h.page.id }),
     /不支持的侧栏浏览器操作/,
   )
+})
+
+test('CDP actions share startup and isolate the binding by view and session', async () => {
+  let starts = 0
+  let stops = 0
+  const { browser, owner, page } = createHarness({
+    async startBrowserCdpProxy(contents, { onStop, validateUrl }) {
+      starts++
+      assert.equal(contents, page.view.webContents)
+      assert.throws(() => validateUrl(owner.origin), /FORBIDDEN_ORIGIN/)
+      return {
+        endpoint: { wsUrl: 'ws://127.0.0.1:123/token', targetId: 'target' },
+        stop() { stops++; onStop() },
+      }
+    },
+  })
+  const data = { id: page.id, sessionId: 'owner-session' }
+  assert.equal(await browser.command(owner, 'cdp-get', data), null)
+  await assert.rejects(browser.command(owner, 'cdp-start', { id: page.id }), { code: 'INVALID_REQUEST' })
+  const [first, second] = await Promise.all([
+    browser.command(owner, 'cdp-start', data),
+    browser.command(owner, 'cdp-start', data),
+  ])
+  assert.equal(starts, 1)
+  assert.equal(first, second)
+  assert.equal(await browser.command(owner, 'cdp-get', data), first)
+  await assert.rejects(browser.command({ ...owner }, 'cdp-get', data), { code: 'FORBIDDEN_OWNER' })
+  await assert.rejects(browser.command(owner, 'cdp-stop', { ...data, sessionId: 'other' }), { code: 'FORBIDDEN_OWNER' })
+  await browser.command(owner, 'cdp-stop', data)
+  assert.equal(stops, 1)
+  assert.equal(await browser.command(owner, 'cdp-get', data), null)
+  await browser.command(owner, 'cdp-start', data)
+  await browser.command(owner, 'close', { id: page.id })
+  assert.equal(stops, 2)
 })

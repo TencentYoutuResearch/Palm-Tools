@@ -1,3 +1,4 @@
+import { startBrowserCdpProxy } from './browser-cdp-proxy.mjs'
 import { requestMedia } from './web-policy.mjs'
 /** User-facing and agent-controlled embedded Chromium pages.
  * Keeps sandbox: true, contextIsolation: true, nodeIntegration: false and runs
@@ -1385,9 +1386,32 @@ export class SidebarBrowser {
       })
       return this.state(page)
     }
-    if (!page) throw browserError('PAGE_CLOSED', '浏览器页面已关闭。')
+    if (!page || page.closed) throw browserError('PAGE_CLOSED', '浏览器页面已关闭。')
     const wc = page.view.webContents
     switch (action) {
+      case 'cdp-start':
+      case 'cdp-get':
+      case 'cdp-stop': {
+        if (typeof data.sessionId !== 'string' || !SESSION_ID_RE.test(data.sessionId)) {
+          throw browserError('INVALID_REQUEST', 'CDP 请求需要有效的会话标识。')
+        }
+        if (page.cdp && page.cdp.sessionId !== data.sessionId) {
+          throw browserError('FORBIDDEN_OWNER', 'CDP 绑定属于其他会话。')
+        }
+        if (action === 'cdp-stop') {
+          if (page.cdp) (await page.cdp.ready).stop()
+          return {}
+        }
+        if (!page.cdp && action === 'cdp-start') {
+          const binding = { sessionId: data.sessionId }
+          page.cdp = binding
+          binding.ready = startBrowserCdpProxy(wc, {
+            validateUrl: url => browserUrl(url, forbiddenOrigins),
+            onStop: () => { if (page.cdp === binding) delete page.cdp },
+          })
+        }
+        return page.cdp ? (await page.cdp.ready).endpoint : null
+      }
       case 'agent':
         return this.runAgentAction(page, data, forbiddenOrigins)
       case 'bounds':
@@ -1458,6 +1482,7 @@ export class SidebarBrowser {
 
   close(page) {
     page.closed = true
+    if (page.cdp) void page.cdp.ready.then(proxy => proxy.stop(), () => {})
     this.clearSettleTimer(page)
     this.clearHttp403Timer(page)
     this.pages.delete(page.id)
