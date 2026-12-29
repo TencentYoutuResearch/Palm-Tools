@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { browserError } from './browser-agent-broker.js'
 import { admitHostRequest } from './host-admission.js'
 /** A private, sandboxed Chromium instance renders top-level pages for the sidebar. No framing headers are rewritten. */
 import { spawn } from 'node:child_process'
@@ -73,7 +75,8 @@ async function runAgentPageOperation(page, call, input) {
 }
 
 export function browserUrl(value) {
-  const url = new URL(value)
+  let url
+  try { url = new URL(value) } catch { throw new Error('侧栏浏览器网址无效。') }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('侧栏浏览器只接受不含账号密码的 HTTP(S) 地址。')
   return url.href
 }
@@ -108,11 +111,40 @@ class Devtools extends EventEmitter {
   }
 }
 
+const loginPath = /\/(?:login|sso|oauth|authorize|passport)(?:[/.]|$)/i
+const loginHost = /^(?:passport|sso|login|auth|oauth|accounts)\.|^bcp\.passport\.woa\.com$/i
+const challengeProbe = `(() => {
+  const visible = selector => [...document.querySelectorAll(selector)].some(node => node.getClientRects().length)
+  if (visible('iframe[src*="captcha"],iframe[src*="challenges.cloudflare.com"],.g-recaptcha,.cf-turnstile,input[name*="captcha"]')) return 'CAPTCHA_REQUIRED'
+  if (visible('input[type="password"],img[alt*="扫码"],img[alt*="登录"],canvas[id*="qrcode"],img[src*="qrcode"]')) return 'AUTH_REQUIRED'
+})()`
+
+function observeNavigation(page, method, params) {
+  const nav = page.observation
+  if (!nav) return
+  if (method === 'Page.domContentEventFired') nav.domReady = Date.now()
+  if (params.frameId !== page.frameId || params.type !== 'Document') return
+  if (method === 'Network.requestWillBeSent') {
+    nav.domReady = undefined
+    if (params.redirectResponse && nav.redirects.length < 16) {
+      const previous = URL.canParse(params.redirectResponse.url) ? new URL(params.redirectResponse.url) : undefined
+      nav.redirects.push({ host: previous?.hostname, status: params.redirectResponse.status })
+    }
+    nav.changedAt = Date.now()
+    nav.status = params.redirectResponse?.status
+    nav.url = params.request.url
+  }
+  if (method === 'Network.responseReceived') {
+    nav.status = params.response.status
+    nav.url = params.response.url
+  }
+}
+
 export class SidebarBrowserHost {
   constructor(config = {}) {
-    this.config = config; this.pages = new Map(); this.creating = new Map(); this.closed = false
+    this.background = new Map(); this.backgroundCreating = new Set(); this.config = config; this.pages = new Map(); this.creating = new Map(); this.closed = false
     this.profile = config.browserProfileDirectory ?? join(homedir(), '.local/share/kode/sidebar-browser')
-    this.sweep = setInterval(() => { for (const page of this.pages.values()) if (!this.creating.has(page.id) && !page.listeners.size && Date.now() - page.touched > (config.browserPageIdleMs ?? 90000)) void this.remove(page.id).catch(() => {}) }, config.browserSweepMs ?? 30000); this.sweep.unref()
+    this.sweep = setInterval(() => { for (const page of this.pages.values()) if (!this.creating.has(page.id) && !page.busy && !page.listeners.size && Date.now() - page.touched > (config.browserPageIdleMs ?? 90000)) void this.remove(page.id).catch(() => {}) }, config.browserSweepMs ?? 30000); this.sweep.unref()
   }
   async launch() {
     if (this.closed) throw new Error('浏览器服务正在关闭。')
@@ -122,13 +154,13 @@ export class SidebarBrowserHost {
       const candidates = [this.config.browserExecutable, ...(process.platform === 'darwin' ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium'] : (process.env.PATH ?? '').split(delimiter).flatMap(path => ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'].map(name => join(path, name))))].filter(Boolean)
       let executable
       for (const path of candidates) { try { await access(path, constants.X_OK); executable = path; break } catch {} }
-      if (!executable) throw new Error('未找到 Chrome/Chromium。请安装浏览器，或配置 browserExecutable。')
+      if (!executable) throw browserError('NO_HOST_BROWSER')
       if (this.closed) throw new Error('浏览器服务正在关闭。')
       await mkdir(this.profile, { recursive: true, mode: 0o700 }); await rm(join(this.profile, 'DevToolsActivePort'), { force: true })
       const child = spawn(executable, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${this.profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32', shell: false })
       this.child = child; let failure, diagnostic = ''
       child.on('error', error => { failure = error }); child.stderr.on('data', data => { diagnostic = (diagnostic + data).slice(-2048) })
-      child.once('exit', () => { if (this.child !== child) return; this.ready = undefined; this.rpc?.socket.close(); for (const page of this.pages.values()) this.publish(page, { type: 'closed' }); this.pages.clear() })
+      child.once('exit', () => { if (this.child !== child) return; this.ready = undefined; this.rpc?.socket.close(); for (const page of this.pages.values()) this.publish(page, { type: 'closed' }); this.pages.clear(); this.background.clear() })
       let address
       for (let i = 0; i < 150; i++) {
         if (this.closed) throw new Error('浏览器服务正在关闭。')
@@ -167,6 +199,7 @@ export class SidebarBrowserHost {
     const page = [...this.pages.values()].find(page => page.sessionId === event.sessionId)
     if (!page) return
     const { method, params } = event
+    if (page.background) observeNavigation(page, method, params)
     if (method === 'Page.screencastFrame') {
       void this.rpc.call('Page.screencastFrameAck', { sessionId: params.sessionId }, page.sessionId).catch(() => {})
       if (params.data.length > 8 * 1024 * 1024) return
@@ -177,6 +210,7 @@ export class SidebarBrowserHost {
     if (method === 'Page.windowOpen') page.popupUrl = params.url
     if (method === 'Page.frameNavigated' && !params.frame.parentId) page.frameId = params.frame.id
     if (method === 'Page.frameStartedLoading' && params.frameId === page.frameId) { page.state = { ...page.state, loading: true }; this.publish(page, { type: 'state', ...page.state }) }
+    if (page.background) return
     if (method === 'Page.frameStoppedLoading' && params.frameId === page.frameId || method === 'Page.navigatedWithinDocument' && params.frameId === page.frameId || method === 'Page.frameNavigated' && !params.frame.parentId) await this.update(page)
   }
   async capture(page, size = page.size) {
@@ -233,28 +267,171 @@ export class SidebarBrowserHost {
     if (this.pages.has(input.id)) { const page = this.pages.get(input.id); page.touched = Date.now(); return { id: page.id, ...page.state } }
     if (this.pages.size + [...this.creating.keys()].filter(id => !this.pages.has(id)).length >= 6) throw new Error('侧栏浏览器最多同时打开 6 个网页，请先关闭不需要的标签页。')
     const url = browserUrl(input.url), size = viewportSize(input.width, input.height)
-    let rpc = await this.launch(), target
+    let rpc = await this.launch(), target, browserContextId
     if (this.closed) throw new Error('浏览器服务正在关闭。')
-    try { target = await rpc.call('Target.createTarget', { url: 'about:blank', background: true }) }
+    const allocate = async () => {
+      if (input.background && input.ephemeral) {
+        const context = await rpc.call('Target.createBrowserContext', { disposeOnDetach: true })
+        browserContextId = context.browserContextId
+        if (!browserContextId) throw browserError('NO_HOST_BROWSER')
+      }
+      try {
+        return await rpc.call('Target.createTarget', {
+          url: 'about:blank', background: true, ...(browserContextId ? { browserContextId } : {}),
+        })
+      } catch (error) {
+        if (browserContextId) await rpc.call('Target.disposeBrowserContext', { browserContextId }).catch(() => {})
+        browserContextId = undefined
+        throw error
+      }
+    }
+    try { target = await allocate() }
     catch (error) {
       // Recover only a dead browser control channel; network/page errors never
       // restart the browser or any Agent process. Retry allocation just once.
       if (!/响应超时|连接已关闭/.test(error.message) || this.closed) throw error
       await this.recover(rpc)
       rpc = await this.launch()
-      target = await rpc.call('Target.createTarget', { url: 'about:blank', background: true })
+      target = await allocate()
     }
     try {
       const attached = await rpc.call('Target.attachToTarget', { targetId: target.targetId, flatten: true })
-      const page = { id: input.id, targetId: target.targetId, sessionId: attached.sessionId, size, pixelRatio: viewportPixelRatio(input.pixelRatio, size), listeners: new Set(), touched: Date.now(), state: { url, title: new URL(url).hostname, loading: true, canGoBack: false, canGoForward: false } }
+      const page = { id: input.id, background: input.background, browserContextId, targetId: target.targetId, sessionId: attached.sessionId, size, pixelRatio: viewportPixelRatio(input.pixelRatio, size), listeners: new Set(), touched: Date.now(), state: { url, title: new URL(url).hostname, loading: true, canGoBack: false, canGoForward: false } }
       this.pages.set(page.id, page)
       await rpc.call('Page.enable', {}, page.sessionId)
       await rpc.call('Emulation.setDeviceMetricsOverride', { ...size, screenWidth: size.width, screenHeight: size.height, deviceScaleFactor: page.pixelRatio, mobile: false }, page.sessionId)
 
+      await rpc.call('Network.enable', {}, page.sessionId)
+      if (input.background) {
+        const { frameTree } = await rpc.call('Page.getFrameTree', {}, page.sessionId)
+        page.frameId = frameTree.frame.id
+        return { id: page.id, ...page.state }
+      }
       const response = await rpc.call('Page.navigate', { url }, page.sessionId)
-      if (response.errorText) throw new Error(response.errorText)
+      if (response.errorText) throw new Error('侧栏浏览器无法打开此网页。')
       return { id: page.id, ...page.state }
-    } catch (error) { await rpc.call('Target.closeTarget', { targetId: target.targetId }).catch(() => {}); this.pages.delete(input.id); throw error }
+    } catch (error) { await rpc.call('Target.closeTarget', { targetId: target.targetId }).catch(() => {}); if (browserContextId) await rpc.call('Target.disposeBrowserContext', { browserContextId }).catch(() => {}); this.pages.delete(input.id); throw error }
+  }
+  async navigateBackground(page, url, call, signal) {
+    page.snapshot = undefined
+    const target = new URL(browserUrl(url))
+    const nav = page.observation = { url: target.href, changedAt: Date.now(), redirects: [] }
+    try {
+      const pending = call('Page.navigate', { url: target.href })
+      let navigationFailed = false
+      void pending.then(result => { navigationFailed = Boolean(result.errorText) }, () => { navigationFailed = true })
+      while (true) {
+        signal.throwIfAborted()
+        const current = URL.canParse(nav.url) ? new URL(nav.url) : target
+        const authError = () => browserError('AUTH_REQUIRED', {
+          url: target.origin + target.pathname, loginHost: current.hostname,
+        })
+        if ([401, 403, 407].includes(nav.status)) throw authError()
+        const changedHost = current.hostname !== target.hostname
+        const hasCallback = [...current.searchParams.keys()].some(key => /redirect|return|callback|continue|service/i.test(key))
+        if ((changedHost && loginHost.test(current.hostname)) || (loginPath.test(current.pathname) && hasCallback)) {
+          throw authError()
+        }
+        if (navigationFailed) throw browserError('NAV_TIMEOUT')
+        if (nav.domReady && Date.now() - Math.max(nav.domReady, nav.changedAt) >= 1500) {
+          const changedAt = nav.changedAt
+          const { result } = await call('Runtime.evaluate', { expression: challengeProbe, returnByValue: true })
+          signal.throwIfAborted()
+          if (changedAt !== nav.changedAt) continue
+          if (result?.value === 'AUTH_REQUIRED') throw authError()
+          if (result?.value === 'CAPTCHA_REQUIRED') throw browserError('CAPTCHA_REQUIRED')
+          await this.update(page)
+          signal.throwIfAborted()
+          if (changedAt !== nav.changedAt) continue
+          return { url: page.state.url, title: page.state.title }
+        }
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+    } catch (error) {
+      if (!signal.aborted) void call('Page.stopLoading', {}).catch(() => {})
+      throw error
+    } finally {
+      page.observation = undefined
+    }
+  }
+  async execute(sessionId, request, { ephemeral, signal }) {
+    signal.throwIfAborted()
+    let id = this.background.get(sessionId)
+    let page = this.pages.get(id)
+    try {
+      if (page && Boolean(page.browserContextId) !== ephemeral) {
+        await this.remove(id)
+        page = undefined
+      }
+      if (!page && request.action === 'navigate') {
+        id = randomUUID()
+        this.backgroundCreating.add(id)
+        try { await this.create({ id, url: request.url, background: true, ephemeral }) }
+        finally { this.backgroundCreating.delete(id) }
+        page = this.pages.get(id)
+        this.background.set(sessionId, id)
+      }
+      signal.throwIfAborted()
+      if (!page) throw browserError('NO_TAB')
+      page.busy = true
+      const rpc = this.rpc
+      const call = (method, params) => {
+        signal.throwIfAborted()
+        return rpc.call(method, params, page.sessionId)
+      }
+      if (request.action === 'navigate') {
+        page.challenge = undefined
+        return await this.navigateBackground(page, request.url, call, signal)
+      }
+      if (page.challenge) throw page.challenge
+      const { frameTree } = await call('Page.getFrameTree', {})
+      const expected = { url: frameTree.frame.url }
+      if (request.action === 'click') {
+        const ref = page.snapshot?.refs.get(request.ref)
+        if (!ref || page.snapshot.url !== expected.url) throw browserError('NO_TAB')
+        expected.documentId = page.snapshot.documentId
+        return await this.backgroundPageOperation(page, call, { action: 'click', expected, ref })
+      }
+      if (request.action === 'snapshot') {
+        const snapshotId = randomUUID()
+        const result = await this.backgroundPageOperation(page, call, { action: 'snapshot', expected, snapshotId })
+        const refs = new Map()
+        const elements = result.elements.map(({ identity, label, role }, index) => {
+          const ref = randomUUID()
+          refs.set(ref, { index, identity, snapshotId })
+          return { ref, label, role }
+        })
+        page.snapshot = { refs, documentId: result.documentId, url: result.url }
+        return { url: result.url, title: result.title, text: result.text, elements }
+      }
+      const focus = async () => {}
+      if (request.action === 'screenshot') return await this.agentAction({ action: 'agent', id, kind: 'screenshot', expected }, page, call, focus)
+      if (request.action === 'press') {
+        const keyCode = request.key.replace(/^Arrow/, '')
+        const pressed = await this.agentAction({ action: 'agent', id, kind: 'key', expected, keyCode, phase: 'keyDown' }, page, call, focus)
+        if (!pressed.ok) throw browserError('NO_TAB')
+        return await this.agentAction({ action: 'agent', id, kind: 'key', expected, keyCode, phase: 'keyUp' }, page, call, focus)
+      }
+      const input = request.action === 'type' ? { text: request.text } : { direction: request.direction }
+      return await this.backgroundPageOperation(page, call, { action: request.action, expected, ...input })
+    } catch (error) {
+      if (page && ['AUTH_REQUIRED', 'CAPTCHA_REQUIRED'].includes(error.code)) page.challenge = error
+      if (signal.aborted || error.code || /[\u3400-\u9fff]/.test(error.message)) throw error
+      throw new Error('后台浏览器操作失败，请检查当前页面后重试。')
+    } finally {
+      if (page) {
+        page.busy = false
+        page.touched = Date.now()
+        if (signal.aborted) await this.remove(id)
+      }
+    }
+  }
+  async backgroundPageOperation(page, call, input) {
+    validateAgentPageInput(input)
+    const result = await runAgentPageOperation(page, call, input)
+    if (result.changed) throw new Error('页面已变化，请重新获取浏览器快照。')
+    if (result.error) throw new Error('当前页面无法执行此操作。')
+    return result
   }
   async subscribe(id, send) {
     const page = this.pages.get(id); if (!page) throw Object.assign(new Error('浏览器标签页已回收，正在恢复。'), { code: 'BROWSER_TAB_GONE' })
@@ -278,7 +455,7 @@ export class SidebarBrowserHost {
     const focus = () => this.focus(page, rpc)
     if (input.action === 'heartbeat') return {}
     if (input.action === 'agent') return this.agentAction(input, page, call, focus)
-    if (input.action === 'navigate') { const url = browserUrl(input.url); page.navigation = (page.navigation ?? 0) + 1; page.state = { ...page.state, url, loading: true }; this.publish(page, { type: 'state', ...page.state }); const response = await call('Page.navigate', { url }); if (response.errorText) throw new Error(response.errorText); return {} }
+    if (input.action === 'navigate') { const url = browserUrl(input.url); page.navigation = (page.navigation ?? 0) + 1; page.state = { ...page.state, url, loading: true }; this.publish(page, { type: 'state', ...page.state }); const response = await call('Page.navigate', { url }); if (response.errorText) throw new Error('侧栏浏览器无法打开此网页。'); return {} }
     if (input.action === 'reload') { await call('Page.reload', {}); return {} }
     if (input.action === 'back' || input.action === 'forward') { const h = await call('Page.getNavigationHistory', {}), direction = input.action === 'back' ? -1 : 1; let next = h.currentIndex + direction; while (h.entries[next] && !/^https?:\/\//.test(h.entries[next].url)) next += direction; if (h.entries[next]) await call('Page.navigateToHistoryEntry', { entryId: h.entries[next].id }); return {} }
     if (input.action === 'resize') { page.size = viewportSize(input.width, input.height); page.pixelRatio = viewportPixelRatio(input.pixelRatio, page.size); await call('Emulation.setDeviceMetricsOverride', { ...page.size, screenWidth: page.size.width, screenHeight: page.size.height, deviceScaleFactor: page.pixelRatio, mobile: false }); if (page.listeners.size) { await call('Page.stopScreencast', {}); await call('Page.startScreencast', screencastOptions(page)) }; return {} }
@@ -338,7 +515,7 @@ export class SidebarBrowserHost {
       const child = this.child
       this.ready = undefined; this.rpc = undefined; this.child = undefined
       for (const page of this.pages.values()) this.publish(page, { type: 'closed' })
-      this.pages.clear(); rpc.socket.close()
+      this.pages.clear(); this.background.clear(); rpc.socket.close()
       if (child?.exitCode === null) {
         await new Promise(resolve => {
           const timer = setTimeout(() => { child.kill('SIGKILL') }, 3000)
@@ -349,7 +526,12 @@ export class SidebarBrowserHost {
     })().finally(() => { this.recovering = undefined })
     return this.recovering
   }
-  async remove(id) { const page = this.pages.get(id); if (!page) return; clearTimeout(page.frameTimer); clearTimeout(page.captureTimer); this.pages.delete(id); this.publish(page, { type: 'closed' }); await this.rpc?.call('Target.closeTarget', { targetId: page.targetId }).catch(() => {}) }
+  async remove(id) {
+    const page = this.pages.get(id); if (!page) return; clearTimeout(page.frameTimer); clearTimeout(page.captureTimer); this.pages.delete(id); this.publish(page, { type: 'closed' }); const rpc = this.rpc
+    for (const [sessionId, tabId] of this.background) if (tabId === id) this.background.delete(sessionId)
+    if (page.browserContextId) await rpc?.call('Target.disposeBrowserContext', { browserContextId: page.browserContextId }).catch(() => {})
+    else await rpc?.call('Target.closeTarget', { targetId: page.targetId }).catch(() => {})
+  }
   async close() { this.closed = true; clearInterval(this.sweep); await this.recovering; await this.ready?.catch(() => {}); await Promise.allSettled([...this.creating.values()]); await Promise.allSettled([...this.pages.keys()].map(id => this.remove(id))); await this.rpc?.call('Browser.close').catch(() => {}); this.rpc?.socket.close(); if (this.child?.exitCode === null) this.child.kill('SIGTERM') }
 }
 
@@ -358,11 +540,11 @@ export function registerBrowserApi(ctx, config = {}) {
   const dispose = ctx.webServer.register({ kind: 'exact', path: '/api/kode/browser', handler: async (req, res, peer) => {
     const send = (status, value) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(value)) }
     const admitted = admitHostRequest(ctx, req, peer)
-    if ('rejection' in admitted || admitted.peer.principal.kind !== 'owner') return send(403, { error: 'Host owner required' })
+    if ('rejection' in admitted || admitted.peer.principal.kind !== 'owner') return send(403, { error: '需要主机所有者权限。' })
     try {
       if (req.method === 'GET') {
         const id = new URL(req.url, 'http://localhost').searchParams.get('stream')
-        if (!id || !host.pages.has(id)) return send(404, { error: 'Browser tab unavailable' })
+        if (!id || !host.pages.has(id) || host.pages.get(id).background) return send(404, { error: '浏览器标签页不可用。' })
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store, no-transform', 'x-accel-buffering': 'no' }); responses.add(res)
         let release, closed = false
         const heartbeat = setInterval(() => { if (!closed && !res.writableEnded && !res.destroyed) { res.write(': heartbeat\n\n'); res.flush?.() } }, 15000)
@@ -370,11 +552,13 @@ export function registerBrowserApi(ctx, config = {}) {
         release = await host.subscribe(id, event => { if (closed || res.writableEnded || res.destroyed) return; if (res.writableLength > 2 * 1024 * 1024) { res.end(); return; } res.write(`data: ${JSON.stringify(event)}\n\n`); res.flush?.(); if (event.type === 'closed') res.end() })
         if (closed) release(); return
       }
-      if (req.method !== 'POST' || !(req.headers['content-type'] ?? '').startsWith('application/json')) return send(405, { error: 'JSON POST required' })
-      let body = ''; for await (const part of req) { body += part; if (Buffer.byteLength(body) > 128 * 1024) throw new Error('Browser request too large') }
+      if (req.method !== 'POST' || !(req.headers['content-type'] ?? '').startsWith('application/json')) return send(405, { error: '仅支持 JSON POST。' })
+      let body = ''; for await (const part of req) { body += part; if (Buffer.byteLength(body) > 128 * 1024) throw new Error('浏览器请求过大。') }
       const input = JSON.parse(body)
-      send(200, input.action === 'create' ? await host.create(input) : input.action === 'close' ? (await host.remove(input.id), {}) : await host.action(input))
-    } catch (error) { if (!res.headersSent) send(error.code === 'BROWSER_TAB_GONE' ? 404 : 400, { error: error.message, ...(error.code ? { code: error.code } : {}) }); else res.end() }
+      if (host.backgroundCreating.has(input.id) || host.pages.get(input.id)?.background) return send(404, { error: '浏览器标签页不可用。' })
+      send(200, input.action === 'create' ? await host.create({ ...input, background: false, ephemeral: false }) : input.action === 'close' ? (await host.remove(input.id), {}) : await host.action(input))
+    } catch (error) { if (!res.headersSent) send(error.code === 'BROWSER_TAB_GONE' ? 404 : 400, { error: /[\u3400-\u9fff]/.test(error.message) ? error.message : '侧栏浏览器请求失败。', ...(error.code ? { code: error.code } : {}) }); else res.end() }
   } })
-  return async () => { dispose(); for (const res of responses) res.end(); await host.close() }
+  if (config.browserAgent) config.browserAgent.fallbackExecutor = host
+  return async () => { if (config.browserAgent?.fallbackExecutor === host) config.browserAgent.fallbackExecutor = undefined; dispose(); for (const res of responses) res.end(); await host.close() }
 }

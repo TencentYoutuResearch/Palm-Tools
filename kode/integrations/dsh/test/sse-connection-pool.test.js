@@ -128,7 +128,7 @@ function serverHost(options = {}) {
 }
 
 test('the notification stream announces features and carries directory, board and browser wake-ups', async () => {
-  const broker = createBrowserAgentBroker()
+  const broker = createBrowserAgentBroker({ isTrusted: () => true })
   let revision = 4, release
   const calls = []
   const backend = {
@@ -160,6 +160,7 @@ test('the notification stream announces features and carries directory, board an
     // A non-blocking renderer is woken over the stream; no command content leaks into it.
     assert.deepEqual(broker.poll(session, client, undefined, { nonBlocking: true }), { command: null, nonBlocking: true })
     const answer = broker.call({ id: session }, { action: 'snapshot', secret: 'page text' })
+    await new Promise(resolve => setImmediate(resolve))
     assert.deepEqual(stream.named('browser_agent_command'), [{ sessionId: session, clientId: client }])
     assert.equal(stream.chunks.some(chunk => chunk.includes('page text')), false)
     const { command } = broker.poll(session, client, undefined, { nonBlocking: true })
@@ -183,17 +184,18 @@ test('the board feed is opt-in so hosts without it never advertise watches_chang
 })
 
 test('non-blocking polls keep a woken lease alive and legacy polls keep their 20 s semantics', async () => {
-  const broker = createBrowserAgentBroker({ pollMs: 30, graceMs: 5, idleMs: 60 })
+  const broker = createBrowserAgentBroker({ isTrusted: () => true, pollMs: 30, graceMs: 5, idleMs: 60 })
   try {
     assert.deepEqual(broker.poll(session, client, undefined, { nonBlocking: true }), { command: null, nonBlocking: true })
     await delay(20)
     // Past the 5 ms grace: a woken lease is still reachable.
     const pending = broker.call({ id: session }, { action: 'snapshot' })
+    await new Promise(resolve => setImmediate(resolve))
     const { command } = broker.poll(session, client, undefined, { nonBlocking: true })
     broker.result(session, client, command.id, { ok: 1 })
     assert.deepEqual(await pending, { ok: 1 })
     await delay(90)
-    assert.throws(() => broker.call({ id: session }, { action: 'snapshot' }), { status: 409 })
+    await assert.rejects(broker.call({ id: session }, { action: 'snapshot' }), { code: 'NO_HOST_BROWSER' })
     // Legacy: a blocking poll still parks until its timer.
     const started = Date.now()
     assert.deepEqual(await broker.poll(session, client), { command: null })
@@ -202,7 +204,7 @@ test('non-blocking polls keep a woken lease alive and legacy polls keep their 20
 })
 
 test('the HTTP bridge answers `nonBlocking` and `waitMs: 0` polls immediately', async () => {
-  const broker = createBrowserAgentBroker({ pollMs: 5000 })
+  const broker = createBrowserAgentBroker({ isTrusted: () => true, pollMs: 5000 })
   let handle
   registerBrowserAgentApi({
     webServer: { register(route) { handle = route.handler; return () => {} } },

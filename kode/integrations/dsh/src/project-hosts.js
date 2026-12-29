@@ -705,11 +705,11 @@ export class ProjectHosts {
     await this.saving
   }
 }
-export async function registerProjectHosts(ctx, config) {
+export async function registerProjectHosts(ctx, config, browserAgent) {
   ctx.effect(() => registerWorktreeApi(ctx, { ledgerCacheMs: 15_000, ...config }), 'kode.worktree-api')
   ctx.effect(() => registerSessionEnvironment(ctx), 'kode.session-environment')
   ctx.effect(() => registerGitChangesApi(ctx), 'kode.git-changes-api')
-  ctx.effect(() => registerBrowserApi(ctx, { ...config, browserProfileDirectory: config.browserProfileDirectory ?? join(dirname(config.stateFile ?? join(homedir(), '.config/kode/owners.json')), 'sidebar-browser') }), 'kode.browser-api')
+  ctx.effect(() => registerBrowserApi(ctx, { ...config, browserAgent, browserProfileDirectory: config.browserProfileDirectory ?? join(dirname(config.stateFile ?? join(homedir(), '.config/kode/owners.json')), 'sidebar-browser') }), 'kode.browser-api')
   const manager = new ProjectHosts(ctx, config); await manager.load()
   ctx.effect(() => registerHostDirectory(ctx, config), 'kode.host-directory')
   ctx.effect(() => registerNativeSessionDirectory(ctx, config.backendClient), 'kode.native-session-directory')

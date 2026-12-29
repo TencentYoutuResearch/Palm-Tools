@@ -12,7 +12,7 @@ test('browser API denies nonowners before launching or dispatching any browser a
   const dispose = registerBrowserApi({ webServer: { register(value) { handler = value.handler; return () => {} } }, connection: { admit: () => ({ peer: { principal: { kind: 'agent' } } }) } })
   let status, body
   await handler({ method: 'POST', headers: { 'content-type': 'application/json' } }, { writeHead(value) { status = value }, end(value) { body = JSON.parse(value) } })
-  assert.equal(status, 403); assert.equal(body.error, 'Host owner required'); await dispose()
+  assert.equal(status, 403); assert.equal(body.error, '需要主机所有者权限。'); await dispose()
 })
 test('browser follows blank popup targets using their announced URL and releases closed targets', async () => {
   const host = new SidebarBrowserHost(), events = [], calls = []
@@ -34,7 +34,7 @@ test('browser create failures release their target and concurrent retries share 
   } })
   const input = { id: '0123456789abcdef', url: 'https://example.invalid' }
   const first = host.create(input), second = host.create(input)
-  assert.equal(first, second); await assert.rejects(first, /ERR_NAME_NOT_RESOLVED/)
+  assert.equal(first, second); await assert.rejects(first, /无法打开此网页/)
   assert.equal(host.pages.size, 0); assert.equal(host.creating.size, 0)
   assert.equal(calls.filter(([method]) => method === 'Target.closeTarget').length, 1)
   await host.close()
@@ -252,4 +252,53 @@ test('browser agent screenshot and keyboard are limited to the expected page', a
     const events = calls.filter(({ method }) => method === 'Input.dispatchKeyEvent')
     assert.deepEqual(events, [{ method: 'Input.dispatchKeyEvent', sessionId: 'sidebar-guest', params: { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 } }])
   } finally { await host.close() }
+})
+
+test('background targets isolate sessions and detect main-document SSO failures before load completes', async t => {
+  const host = new SidebarBrowserHost()
+  t.after(() => host.close())
+  const calls = []
+  let contexts = 0
+  let targets = 0
+  const original = 'https://app.example/start?secret=token'
+  const login = 'https://bcp.passport.woa.com/login?callback=app'
+  const rpc = host.rpc = {
+    socket: { close() {} },
+    async call(method, params, sessionId) {
+      calls.push({ method, params, sessionId })
+      if (method === 'Target.createBrowserContext') return { browserContextId: 'ctx-' + ++contexts }
+      if (method === 'Target.createTarget') return { targetId: 'tab-' + ++targets }
+      if (method === 'Target.attachToTarget') return { sessionId: params.targetId }
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main-' + sessionId } } }
+      if (method === 'Page.navigate') {
+        const emit = (method, data) => host.event({
+          method, sessionId, params: { frameId: 'main-' + sessionId, type: 'Document', ...data },
+        })
+        await emit('Network.requestWillBeSent', { request: { url: original } })
+        if (sessionId === 'tab-1') {
+          await emit('Network.requestWillBeSent', { request: { url: login }, redirectResponse: { url: original, status: 302 } })
+        } else {
+          await emit('Network.responseReceived', { response: { url: original, status: 401 } })
+        }
+        return new Promise(() => {})
+      }
+      return {}
+    },
+  }
+  host.launch = async () => rpc
+  for (const [sessionId, loginHost] of [['A', 'bcp.passport.woa.com'], ['B', 'app.example']]) {
+    const start = Date.now()
+    await assert.rejects(host.execute(sessionId, { action: 'navigate', url: original }, {
+      ephemeral: true, signal: AbortSignal.timeout(3000),
+    }), { code: 'AUTH_REQUIRED', message: /需要登录/, loginHost, url: 'https://app.example/start' })
+    assert.ok(Date.now() - start < 3000)
+  }
+  assert.deepEqual(calls.filter(call => call.method === 'Target.createTarget').map(call => call.params), [
+    { url: 'about:blank', background: true, browserContextId: 'ctx-1' },
+    { url: 'about:blank', background: true, browserContextId: 'ctx-2' },
+  ])
+  assert.equal(calls.filter(call => call.method === 'Network.enable').length, 2)
+  assert.ok(!calls.some(call => call.method === 'Page.bringToFront'))
+  for (const id of host.background.values()) await host.remove(id)
+  assert.equal(calls.filter(call => call.method === 'Target.disposeBrowserContext').length, 2)
 })

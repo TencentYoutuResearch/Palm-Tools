@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
-import { createBrowserAgentBroker, registerBrowserAgentApi } from '../src/browser-agent-broker.js'
+import { createBrowserAgentBroker, isOwnerBrowserSession, registerBrowserAgentApi } from '../src/browser-agent-broker.js'
 
 const session = 'session-first'
 const otherSession = 'session-second'
@@ -11,7 +11,7 @@ const otherClient = 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb'
 const snapshot = { action: 'snapshot' }
 
 test('a browser command is delivered only to the client watching its own session', async t => {
-  const broker = createBrowserAgentBroker()
+  const broker = createBrowserAgentBroker({ isTrusted: () => true })
   t.after(() => broker.close())
   const first = broker.poll(session, client)
   const second = broker.poll(otherSession, otherClient)
@@ -21,24 +21,27 @@ test('a browser command is delivered only to the client watching its own session
   const { command } = await first
   assert.deepEqual(command.request, snapshot)
   assert.ok(command.expiresAt > Date.now())
-  assert.throws(() => broker.call({ id: session }, snapshot), { status: 409 })
+  const queued = broker.call({ id: session }, snapshot)
   assert.equal(broker.result(otherSession, otherClient, command.id, { title: 'other session' }), false)
   assert.equal(broker.result(session, otherClient, command.id, { title: 'other client' }), false)
   assert.equal(broker.result(session, client, command.id, { title: 'browser page' }), true)
   assert.deepEqual(await result, { title: 'browser page' })
   assert.equal(broker.result(session, client, command.id, {}), false)
+  const next = await broker.poll(session, client)
+  assert.equal(broker.result(session, client, next.command.id, { next: true }), true)
+  assert.deepEqual(await queued, { next: true })
   broker.release(otherSession, otherClient)
   assert.deepEqual(await second, { command: null })
 })
 
 test('disconnect, release, cancellation and deadline clean up commands without replay', async t => {
-  const broker = createBrowserAgentBroker({ pollMs: 8, commandMs: 30, graceMs: 200 })
+  const broker = createBrowserAgentBroker({ isTrusted: () => true, pollMs: 8, commandMs: 30, graceMs: 200 })
   t.after(() => broker.close())
   const connection = new AbortController()
   const poll = broker.poll(session, client, connection.signal)
   connection.abort()
   assert.deepEqual(await poll, { command: null })
-  assert.throws(() => broker.call({ id: session }, snapshot), { status: 409 })
+  await assert.rejects(broker.call({ id: session }, snapshot), { code: 'NO_HOST_BROWSER' })
 
   assert.deepEqual(await broker.poll(session, client), { command: null })
   const action = new AbortController()
@@ -52,14 +55,15 @@ test('disconnect, release, cancellation and deadline clean up commands without r
   await assert.rejects(expired, { status: 504 })
   assert.equal(broker.result(session, client, command.id, {}), false)
   const pending = broker.call({ id: session }, snapshot)
+  await broker.poll(session, client)
   broker.release(session, client)
   await assert.rejects(pending, { status: 409 })
-  assert.throws(() => broker.call({ id: session }, snapshot), { status: 409 })
+  await assert.rejects(broker.call({ id: session }, snapshot), { code: 'NO_HOST_BROWSER' })
 })
 
 test('the HTTP bridge admits only DSH owner requests and routes a complete round trip', async t => {
   let handle
-  const broker = createBrowserAgentBroker({ pollMs: 100 })
+  const broker = createBrowserAgentBroker({ isTrusted: () => true, pollMs: 100 })
   let watching
   const listener = new Promise(resolve => { watching = resolve })
   const serve = { ...broker, poll(...args) { const reply = broker.poll(...args); watching(); return reply } }
@@ -89,5 +93,36 @@ test('the HTTP bridge admits only DSH owner requests and routes a complete round
   assert.equal((await post({ action: 'result', id: command.id, result: { title: 'DSH browser' } })).status, 200)
   assert.deepEqual(await answer, { title: 'DSH browser' })
   assert.equal((await post({ action: 'release' })).status, 200)
-  assert.throws(() => broker.call({ id: session }, snapshot), { status: 409 })
+  await assert.rejects(broker.call({ id: session }, snapshot), { code: 'NO_HOST_BROWSER' })
+})
+
+test('external WeCom relay bypasses the foreground and uses isolated background routes', async t => {
+  const calls = []
+  const owner = { header: {}, snapshotEvents: () => [{ type: 'user/message', data: { source: { kind: 'user' } } }] }
+  const external = { header: {}, snapshotEvents: () => [{
+    type: 'user/message', data: { source: { kind: 'agent-message', form: 'relay' }, content: [{ type: 'text', text: '（chat_id=group）收到' }] },
+  }] }
+  const child = { header: { origin: 'subagent', parentSession: 'parent' }, snapshotEvents: () => [] }
+  assert.equal(isOwnerBrowserSession({ session: child }, () => owner), true)
+  assert.equal(isOwnerBrowserSession({ session: child }, () => external), false)
+  const broker = createBrowserAgentBroker({
+    isTrusted: agent => isOwnerBrowserSession(agent, () => undefined),
+    fallbackExecutor: { execute(id, request, { ephemeral }) { calls.push({ id, ephemeral }); return {} } },
+  })
+  t.after(() => broker.close())
+  broker.poll(session, client, undefined, { nonBlocking: true })
+  const worker = broker.poll('worker', otherClient, undefined, { scope: 'background' })
+  const answer = broker.call({ id: session, session: external }, snapshot)
+  const { command } = await worker
+  assert.equal(command.sessionId, session)
+  assert.equal(command.ephemeral, true)
+  assert.equal(broker.poll(session, client, undefined, { nonBlocking: true }).command, null)
+  assert.equal(broker.result('worker', otherClient, command.id, undefined, {
+    code: 'AUTH_REQUIRED', url: 'https://app.example/?ticket=secret', loginHost: 'bcp.passport.woa.com',
+  }), true)
+  await assert.rejects(answer, { code: 'AUTH_REQUIRED', url: 'https://app.example/', loginHost: 'bcp.passport.woa.com', message: /需要登录/ })
+  broker.release('worker', otherClient)
+  await broker.call({ id: session, session: external }, snapshot)
+  await broker.call({ id: otherSession, session: owner }, snapshot)
+  assert.deepEqual(calls, [{ id: session, ephemeral: true }, { id: otherSession, ephemeral: false }])
 })
