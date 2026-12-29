@@ -159,6 +159,7 @@ fn load_config(dir: &Path) -> Result<(Value, bool)> {
     let migrated = migrate_default_avatar(&mut c);
     super::pa_identity::normalize(&mut c)?;
     c.as_object_mut().unwrap().entry("auto_audit_on_delivery").or_insert(json!(false));
+    c.as_object_mut().unwrap().entry("audit_github_prs").or_insert(json!(false));
     c["home_dir"] = json!(dir);
     Ok((c, migrated))
 }
@@ -297,7 +298,7 @@ pub(super) fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Re
             cas(&c, input)?;
             for (k, v) in input.as_object().ok_or_else(|| bad("expected object"))? {
                 match k.as_str() {
-                    "auto_audit_on_delivery" | "reflection_enabled" | "allow_auto_fix_tests" | "allow_auto_small_patch"
+                    "auto_audit_on_delivery" | "audit_github_prs" | "reflection_enabled" | "allow_auto_fix_tests" | "allow_auto_small_patch"
                         if v.is_boolean() => {}
                     "auto_drive_level" if v == "l1_safe" || v == "observe_only" => {}
                     "architecture_smell_fix_threshold" | "signal_batch_threshold"

@@ -4149,7 +4149,7 @@ pub(super) fn exec_bot_task_update(hub: &Hub, caller: &CallerCtx, bot: &bots::Bo
         .map(str::to_owned);
     // Serialize creation and registration for concurrent no-id retries.
     static CREATION: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-    let _creation = (id.is_none() && pa_audit::helper().is_some()).then(|| CREATION.lock());
+    let _creation = (id.is_none() && pa_audit::pr_enabled(hub)).then(|| CREATION.lock());
     let association = pa_audit::association(hub, caller, &bot.id, args,
         args["title"].as_str().or(id.as_deref()).unwrap_or_default())?;
     let id = id.or_else(|| association.as_ref()?.1.clone());
@@ -4208,7 +4208,7 @@ pub(super) fn exec_bot_task_update(hub: &Hub, caller: &CallerCtx, bot: &bots::Bo
     }
     if matches!(record.status.as_str(), "done" | "needs_user") {
         if let Some(key) = review.as_ref().and_then(|r| r["key"].as_str()) {
-            pa_audit::invoke(&["confirm",key])?;
+            hub.ext.store.confirm_pr(key)?;
         }
     }
     Ok(json!({
