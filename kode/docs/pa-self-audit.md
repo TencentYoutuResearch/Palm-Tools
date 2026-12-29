@@ -64,8 +64,16 @@ For a task sent with `pa_partner_dispatch`, reply to the **original dispatch ID*
 using `kode_sessions_send`. Put `状态：完成` or `Status: complete` alone on the
 first line. Include a revision or artifact identifier, checks, results and any
 limitations. Use `状态：需要决定` for an owner decision. Progress and handoffs
-must not use the completion header. Session exit, idle and board closure alone
-never request a review. A linked board row is context even while in progress.
+must not use the completion header. Session exit and idle never request a review.
+
+A top-level task linked to a local PA child also requests review when it
+changes to `done`, even without a completion report. The bridge queues a
+durable notice for the dispatch owner. It checks the child, privacy settings
+and dispatch again on receipt. A queued completion takes priority. A prior
+review prevents board closure from waking PA twice. If evidence is missing,
+return the request to the original child and have it reply against the original
+dispatch ID. Private and incognito sessions are excluded. Unlinked board
+rows and subtasks cannot identify a delivery on their own.
 
 The bridge adds review instructions to the existing PA mailbox delivery at
 claim time. Turning off review preserves ordinary session messaging. The PA

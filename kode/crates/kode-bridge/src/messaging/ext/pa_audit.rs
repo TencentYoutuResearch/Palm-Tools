@@ -183,6 +183,10 @@ fn direct_key_scopes() {
     assert_ne!(key("b", "/repo", "one"), key("b", "/other", "one"));
 }
 
+mod board;
+pub(super) use board::board_done;
+pub(in crate::messaging) use board::{board_claim, public_pair, NOTICE};
+
 pub(in crate::messaging) fn resolve_delivery(
     hub: &Hub,
     source: &str,
@@ -206,7 +210,22 @@ pub(in crate::messaging) fn resolve_delivery(
         .store
         .get(state["report"].as_str().ok_or_else(invalid)?)?
         .ok_or_else(invalid)?;
-    if report.target.session_id != source || report.in_reply_to.as_deref() != Some(id) {
+    let board = state["board"] == true;
+    let partner = if board {
+        let assignment = hub.store.get(id)?.ok_or_else(invalid)?;
+        if assignment.source != report.target || report.source.session_id != NOTICE {
+            return Err(invalid());
+        }
+        assignment.target
+    } else {
+        if report.in_reply_to.as_deref() != Some(id) {
+            return Err(invalid());
+        }
+        report.source.clone()
+    };
+    if report.target.session_id != source
+        || !public_pair(hub, source, &partner.session_id, state["runtime"].as_str())
+    {
         return Err(invalid());
     }
     if !state["verdict"].is_null() {
@@ -225,16 +244,20 @@ pub(in crate::messaging) fn resolve_delivery(
     match verdict {
         "return" => {
             hub.send(source,crate::messaging::SendRequest{
-                target:report.source,relation:None,source:None,
+                target:partner,relation:None,source:None,
                 title:Some("PA 初审补证".into()),
                 content:format!("初审缺项：{evidence}\n请补齐后用 kode_sessions_send 回复原派单 in_reply_to={id}，首行写「状态：完成」，附新版本和验证证据。"),
-                idempotency_key:token,in_reply_to:Some(report.id),interrupt:false,ttl_seconds:86400
+                idempotency_key:token,in_reply_to:(!board).then_some(report.id),interrupt:false,ttl_seconds:86400
             })?;
         }
         "pass" | "decision" => {
             if verdict == "pass"
                 && (state["decision"] == true
-                    || report.content.lines().skip(1).all(|l| l.trim().is_empty()))
+                    || if board {
+                        state["missing"] == true
+                    } else {
+                        report.content.lines().skip(1).all(|l| l.trim().is_empty())
+                    })
             {
                 return Err(invalid());
             }

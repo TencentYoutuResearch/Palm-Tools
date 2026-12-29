@@ -260,7 +260,7 @@ const CONTACTS: &str = "pa-active-contacts";
 const CONTACT_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 static CONTACT_WRITES: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-fn contacts(hub: &Hub) -> Vec<kode_relay_protocol::PaPartnerContact> {
+pub(super) fn contacts(hub: &Hub) -> Vec<kode_relay_protocol::PaPartnerContact> {
     let cutoff = crate::now_ms() as i64 - CONTACT_TTL_MS;
     let mut contacts: Vec<kode_relay_protocol::PaPartnerContact> = hub.ext.store.state(CONTACTS)
         .ok().flatten().and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default();
@@ -276,6 +276,11 @@ pub(super) fn record_contact(
     if contact.mode == "task" {
         // The activity strip expires after 24h and keeps only 32 rows.
         hub.ext.store.set_state(&format!("pa-dispatch:{}",contact.dispatch_id), &json!(contact))?;
+        if hub.is_local_node(Some(&contact.device_id)) {
+            for child in [&contact.messaging_session_id, &contact.target_session_id].into_iter().flatten() {
+                hub.ext.store.set_state(&format!("pa-child-dispatch:{child}"), &json!(contact.dispatch_id))?;
+            }
+        }
     }
     if !contacts.iter().any(|old| old.dispatch_id == contact.dispatch_id) {
         contact.updated_at_ms = crate::now_ms() as i64;

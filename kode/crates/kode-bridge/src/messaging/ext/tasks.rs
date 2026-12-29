@@ -562,6 +562,9 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         }
     }
     if task.status == BotTaskStatus::Done.as_str() && was != task.status && task.kind != "proposal" {
+        if let Err(error) = super::pa_audit::board_done(hub, &task) {
+            tracing::warn!(%error, "could not queue PA board review");
+        }
         let report = task.session_id.and_then(|id| store.last_final_message(id).ok().flatten());
         let body = report.as_ref().and_then(|msg| msg["text"].as_str()).filter(|text| !text.trim().is_empty())
             .or_else(|| (!task.reason.trim().is_empty()).then_some(task.reason.as_str()))

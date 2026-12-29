@@ -143,7 +143,7 @@ pub(super) fn reported_to_main(hub: &Hub, bot: &str, session: u64, since: u64) -
 
 /// A principal for text Kode writes itself, registered offline so it never
 /// shows up as a conversation to talk to.
-fn notice_principal(hub: &Hub, key: &str, title: &str) -> Option<String> {
+pub(super) fn notice_principal(hub: &Hub, key: &str, title: &str) -> Option<String> {
     let id = format!("{NOTICE_PREFIX}{key}");
     if !valid_id(&id) {
         return None;

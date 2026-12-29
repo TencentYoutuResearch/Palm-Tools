@@ -1,7 +1,7 @@
 //! A verified reply is the delivery event. Use its existing durable mailbox
 //! claim as the wake-up, so a crash/reconnect never queues a second PA turn.
 use super::{accepted_child, contacts, preference_brief};
-use crate::messaging::{pa_home, Hub, Message};
+use crate::messaging::{ext::pa_audit, pa_home, Hub, Message};
 use serde_json::json;
 
 pub(in crate::messaging) fn enabled(hub: &Hub) -> bool {
@@ -12,30 +12,38 @@ pub(in crate::messaging) fn enabled(hub: &Hub) -> bool {
         .is_some_and(|config| config["auto_audit_on_delivery"] == true)
 }
 
-/// Returns true only for a repeat of the same authenticated delivery.
+pub(in crate::messaging) fn header(reply: &Message) -> Option<bool> {
+    match reply
+        .content
+        .lines()
+        .next()?
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "状态：需要决定" | "status: needs decision" => Some(true),
+        "状态：完成" | "状态: 完成" | "status: complete" => Some(false),
+        _ => None,
+    }
+}
+
+/// True consumes a redundant or withdrawn internal notice without waking PA.
 pub(in crate::messaging) fn review_delivery(
     hub: &Hub,
     reply: &mut Message,
 ) -> anyhow::Result<bool> {
+    if reply.source.node_id == hub.node_id() && reply.source.session_id == pa_audit::NOTICE {
+        return pa_audit::board_claim(hub, reply).or_else(|error| {
+            tracing::warn!(%error,"PA board review withheld");
+            Ok(true)
+        });
+    }
     let Some(id) = reply.in_reply_to.as_deref() else {
         return Ok(false);
     };
-    let first = reply
-        .content
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    let decision = matches!(first.as_str(), "状态：需要决定" | "status: needs decision");
-    if !decision
-        && !matches!(
-            first.as_str(),
-            "状态：完成" | "状态: 完成" | "status: complete"
-        )
-    {
+    let Some(decision) = header(reply) else {
         return Ok(false);
-    }
+    };
     let contact: Option<kode_relay_protocol::PaPartnerContact> = hub
         .ext
         .store
@@ -60,6 +68,12 @@ pub(in crate::messaging) fn review_delivery(
             accepted_child(&original) != Some(reply.source.session_id.as_str())
         })
         || !enabled(hub)
+        || !pa_audit::public_pair(
+            hub,
+            &reply.target.session_id,
+            &reply.source.session_id,
+            contact.target_session_id.as_deref(),
+        )
     {
         return Ok(false);
     }
@@ -110,7 +124,7 @@ pub(in crate::messaging) fn review_delivery(
     }
     hub.ext.store.set_state(
         &key,
-        &json!({"digest":digest,"report":reply.id,"bot":contact.bot_id,"decision":decision}),
+        &json!({"digest":digest,"report":reply.id,"bot":contact.bot_id,"decision":decision,"runtime":contact.target_session_id}),
     )?;
     let data = json!({"assignment":original.content,"board":board,"current_policy":policy});
     reply.content.push_str(&format!(
