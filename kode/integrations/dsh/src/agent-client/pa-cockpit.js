@@ -95,12 +95,6 @@
     --pa-accent-soft: rgba(59, 102, 245, 0.10);
     --pa-accent-border: rgba(59, 102, 245, 0.22);
     --pa-nebula-glow: rgba(59, 102, 245, 0.24);
-    --pa-card-glass-bg: linear-gradient(135deg, rgba(238, 243, 254, 0.90) 0%, rgba(255, 255, 255, 0.88) 65%, rgba(244, 248, 255, 0.94) 100%);
-    --pa-card-glass-bg-selected: linear-gradient(135deg, rgba(231, 239, 255, 0.96) 0%, rgba(248, 251, 255, 0.94) 65%, rgba(238, 244, 255, 0.98) 100%);
-    --pa-card-glass-border: rgba(59, 102, 245, 0.18);
-    --pa-card-glass-border-selected: rgba(59, 102, 245, 0.34);
-    --pa-card-glass-shadow: 0 5px 18px rgba(59, 102, 245, 0.065), inset 0 1px 0 rgba(255, 255, 255, 0.92);
-    --pa-card-glass-shadow-selected: 0 7px 22px rgba(59, 102, 245, 0.11), inset 0 1px 0 rgba(255, 255, 255, 0.96);
     --pa-dot-online: #3B66F5;
     --pa-dot-amber: #D97706;
     --pa-dot-neutral: #81858C;
@@ -134,12 +128,6 @@
     --pa-accent-soft: rgba(138, 180, 248, 0.14);
     --pa-accent-border: rgba(138, 180, 248, 0.28);
     --pa-nebula-glow: rgba(138, 180, 248, 0.34);
-    --pa-card-glass-bg: linear-gradient(135deg, rgba(138, 180, 248, 0.13) 0%, rgba(23, 31, 46, 0.86) 58%, rgba(28, 39, 58, 0.90) 100%);
-    --pa-card-glass-bg-selected: linear-gradient(135deg, rgba(138, 180, 248, 0.20) 0%, rgba(27, 37, 56, 0.92) 58%, rgba(33, 46, 69, 0.95) 100%);
-    --pa-card-glass-border: rgba(138, 180, 248, 0.24);
-    --pa-card-glass-border-selected: rgba(138, 180, 248, 0.42);
-    --pa-card-glass-shadow: 0 8px 24px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    --pa-card-glass-shadow-selected: 0 10px 26px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(138, 180, 248, 0.16);
     --pa-dot-online: #8AB4F8;
     --pa-dot-amber: #F5B942;
     --pa-dot-neutral: #6E7480;
@@ -2131,51 +2119,25 @@
   }
   .kode-pa-communication small { margin-left: auto; color: var(--pa-muted); }
 
-  /* Option B: Frosted Soft-Glow PA Sidebar Card (Pinned Directly Above Partners) */
+  /* PA Sidebar Entry Container (Pinned Directly Above Partners; reuses Scheme B BotCard styles) */
   .kode-pa-sidebar-entry {
     order: -1;
     flex: none;
-    padding: 2px 8px 10px;
+  }
+  .kode-pa-sidebar-entry > .kode-bots-list.is-sections {
+    padding: 4px 16px 6px 4px;
+  }
+  .kode-pa-sidebar-entry > .kode-bots-list.is-rail {
+    padding-bottom: 2px;
+  }
+  .kode-pa-sidebar-entry > .kode-bots-list.is-rail .kode-bot-pin-rail {
+    padding-bottom: 4px;
   }
   .kode-pa-sidebar-entry.is-rail-compact {
-    padding: 4px 0 6px;
     display: flex;
     flex-direction: column;
-    align-items: center;
-  }
-  .kode-pa-sidebar-card {
-    width: 100%;
-    padding: 9px 10px;
-    border-radius: 13px;
-    background: var(--pa-card-glass-bg);
-    border: 1px solid var(--pa-card-glass-border);
-    box-shadow: var(--pa-card-glass-shadow);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    text-align: left;
-    cursor: pointer;
-    color: var(--pa-ink);
-    font-family: var(--pa-font);
-    transition: background 150ms ease, border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
-  }
-  .kode-pa-sidebar-card:hover {
-    border-color: var(--pa-card-glass-border-selected);
-    box-shadow: var(--pa-card-glass-shadow-selected);
-  }
-  .kode-pa-sidebar-card.is-selected {
-    background: var(--pa-card-glass-bg-selected);
-    border-color: var(--pa-card-glass-border-selected);
-    box-shadow: var(--pa-card-glass-shadow-selected);
-  }
-  .kode-pa-sidebar-card-top {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    min-width: 0;
-    width: 100%;
+    align-items: flex-start;
+    padding: 0 0 6px;
   }
   .kode-pa-avatar-orb {
     background: var(--pa-accent-soft);
@@ -2199,106 +2161,6 @@
   .kode-pa-avatar-frame > * {
     width: 100%;
     height: 100%;
-  }
-  .kode-pa-sidebar-card-body {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .kode-pa-sidebar-card-name {
-    font-size: 13px;
-    font-weight: 650;
-    color: var(--pa-ink);
-    letter-spacing: -0.01em;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .kode-pa-nebula-dot {
-    width: 5.5px;
-    height: 5.5px;
-    border-radius: 50%;
-    background: var(--pa-accent);
-    box-shadow: 0 0 7px var(--pa-nebula-glow);
-    flex: none;
-    animation: kode-pa-pulse 2.4s ease-in-out infinite;
-  }
-  .kode-pa-sidebar-card-right {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    flex: none;
-  }
-  .kode-pa-sidebar-badge {
-    min-width: 19px;
-    height: 19px;
-    padding: 0 6px;
-    border-radius: 999px;
-    background: var(--pa-accent-soft);
-    color: var(--pa-accent);
-    font-size: 11px;
-    font-weight: 650;
-    font-variant-numeric: tabular-nums;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    line-height: 1;
-  }
-  .kode-pa-sidebar-chevron {
-    color: var(--pa-muted);
-    display: inline-flex;
-    align-items: center;
-    opacity: 0.72;
-  }
-  .kode-pa-sidebar-card-sub {
-    font-size: 11px;
-    line-height: 1.35;
-    color: var(--pa-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    padding-left: 1px;
-  }
-  .kode-pa-sidebar-rail-btn {
-    position: relative;
-    width: 36px;
-    height: 36px;
-    border-radius: 11px;
-    border: 1px solid transparent;
-    background: transparent;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    padding: 0;
-    transition: background 140ms ease, border-color 140ms ease;
-  }
-  .kode-pa-sidebar-rail-btn:hover {
-    background: var(--pa-accent-soft);
-    border-color: var(--pa-accent-border);
-  }
-  .kode-pa-sidebar-rail-btn.is-selected {
-    background: var(--pa-accent-soft);
-    border-color: var(--pa-card-glass-border-selected);
-  }
-  .kode-pa-sidebar-rail-badge {
-    position: absolute;
-    top: -2px;
-    right: -2px;
-    min-width: 15px;
-    height: 15px;
-    padding: 0 4px;
-    border-radius: 999px;
-    background: var(--pa-accent);
-    color: var(--pa-accent-ink);
-    font-size: 9.5px;
-    font-weight: 700;
-    line-height: 1;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
   }
 
   /* Assistant Sender Header & Identity / Git Config Sections */
@@ -2492,11 +2354,6 @@
   .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell,
   .kode-pa-page[data-kode-scene-motion] .kode-pa-section {
     background: color-mix(in srgb, var(--pa-surface) 95%, transparent);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
-  [data-slot="root"]:has(.kode-scene-video[data-scene-mode="motion"]) .kode-pa-sidebar-card {
-    background: color-mix(in srgb, var(--pa-surface) 94%, transparent);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
@@ -3496,7 +3353,8 @@
   }
 
   // Shared lightweight PA summary store for sidebar card, badge and session privacy switch.
-  let paSummarySnap = { state: null, config: null, profile: null, lastReceipt: null, incognitoSessionId: null, incognitoRuntimeSessionId: null, unavailable: false, loaded: false, transientError: false }
+  let paSummarySnap = { state: null, config: null, profile: null, lastReceipt: null, incognitoSessionId: null, incognitoRuntimeSessionId: null, streaming: false, unavailable: false, loaded: false, transientError: false }
+  let requestedPaTab = null
   const paSummaryListeners = new Set()
   let paSummaryInFlight = null
   const PA_SUMMARY_RETRY_DELAYS = [1500, 3000, 6000, 12000, 24000]
@@ -3792,6 +3650,84 @@
     }, paIcon(iconSize))
   }
 
+  function resolvePaSidebarStatus({
+    state = null,
+    lastReceipt = null,
+    localTasks = [],
+    statuses = null,
+    catalogById = null,
+    dirSessions = null,
+    streaming = false,
+  } = {}) {
+    const aliases = resolvePaSessionAliases({
+      paState: state,
+      receipt: lastReceipt,
+      catalogById,
+      directorySessions: dirSessions,
+    })
+    const dirLookup = typeof getDirSessionsById === 'function'
+      ? getDirSessionsById(dirSessions)
+      : (Array.isArray(dirSessions) ? new Map(dirSessions.filter(row => row?.id != null).map(row => [row.id, row])) : dirSessions)
+    const dirRowOf = id => (dirLookup instanceof Map ? dirLookup.get(id) : dirLookup?.[id])
+    let livePendingKind = null
+    let sessionRunning = Boolean(streaming)
+    let sessionDone = false
+    for (const id of aliases) {
+      const live = statuses?.get?.(id)
+      const cat = catalogById?.[id]
+      const dir = dirRowOf(id)
+      if (!livePendingKind) {
+        const kind = live?.pendingInteraction?.kind ?? cat?.pendingInteraction?.kind
+        if (kind) livePendingKind = kind
+      }
+      const running = live && typeof live.running === 'boolean'
+        ? live.running
+        : (typeof cat?.running === 'boolean' ? cat.running : dir?.running === true)
+      if (running) sessionRunning = true
+      if (!running && Boolean(live?.completionUnread ?? cat?.completionUnread ?? cat?.completed ?? dir?.completed)) {
+        sessionDone = true
+      }
+    }
+    if (sessionRunning) sessionDone = false
+    const proposalsCount = Math.max(0, Number.isFinite(Number(state?.pending_proposals_count)) ? Math.floor(Number(state.pending_proposals_count)) : 0)
+    const inboxCount = Math.max(0, Number.isFinite(Number(state?.pending_inbox_count)) ? Math.floor(Number(state.pending_inbox_count)) : 0)
+    const localTaskCount = Array.isArray(localTasks) ? localTasks.length : 0
+    const pendingReviewCount = proposalsCount + localTaskCount
+    const totalPendingCount = paMergedPendingTotal(state, localTasks)
+    const inFlight = collectPaInFlightActivity(state?.devices)
+    const delegating = inFlight.totalCount > 0
+
+    let visualState = 'idle'
+    if (livePendingKind) visualState = 'awaiting'
+    else if (sessionRunning) visualState = 'running'
+    else if (delegating) visualState = 'delegating'
+    else if (pendingReviewCount > 0) visualState = 'awaiting'
+    else if (sessionDone || inboxCount > 0) visualState = 'done'
+
+    let pending = null
+    let pendingSource = null
+    let unread = 0
+    if (livePendingKind) {
+      pending = { kind: livePendingKind, count: 1 }
+      pendingSource = 'session'
+    } else if (pendingReviewCount > 0) {
+      pending = { kind: 'plan-review', count: pendingReviewCount }
+      pendingSource = 'inbox'
+    } else if (inboxCount > 0) {
+      unread = inboxCount
+    }
+
+    return {
+      state: visualState,
+      pending,
+      pendingSource,
+      unread,
+      totalPendingCount,
+      running: sessionRunning,
+      delegating,
+    }
+  }
+
   function usePaPanelSelected() {
     const panelInfo = typeof avatarContext !== 'undefined' ? avatarContext?.get?.('layout')?.panelInfo : null
     const subscribe = useCallback(listener => panelInfo?.subscribe?.(listener) ?? (() => {}), [panelInfo])
@@ -3805,61 +3741,167 @@
     const localTasks = typeof waitingInboxTasks === 'function' ? waitingInboxTasks(watchesSnap?.data?.tasks) : []
     const state = snap.unavailable ? null : snap.state
     const identity = resolvePaIdentity(state, snap.config)
-    if (typeof useAvatarLibrary === 'function') useAvatarLibrary(Boolean(identity.avatar))
-    const pendingCount = paMergedPendingTotal(state, localTasks)
+    const library = typeof useAvatarLibrary === 'function'
+      ? useAvatarLibrary(Boolean(identity.avatar))
+      : { avatars: [], loaded: true, error: '' }
+    const style = typeof useBotsSidebarStyle === 'function' ? useBotsSidebarStyle() : 'sections'
+    const statusSource = typeof avatarContext !== 'undefined' ? avatarContext?.get?.('uiSession')?.sessionStatus : undefined
+    const catalogSource = typeof avatarContext !== 'undefined' ? avatarContext?.sessions?.list : undefined
+    const subscribeLive = useCallback(listener => {
+      const a = statusSource?.subscribe?.(listener)
+      const b = catalogSource?.subscribe?.(listener)
+      const d = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.subscribe?.(listener) : undefined
+      return () => { a?.(); b?.(); d?.() }
+    }, [statusSource, catalogSource])
+    const getLiveSnapshot = useCallback(() => {
+      const statuses = statusSource?.getSnapshot?.()
+      const catalogById = catalogSource?.getSnapshot?.()?.byId
+      const dirSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
+      const dirSessions = typeof getDirectoryHostSessions === 'function'
+        ? getDirectoryHostSessions(dirSnap, 'local')
+        : dirSnap?.hosts?.find?.(item => item.id === 'local')?.sessions
+      const aliases = resolvePaSessionAliases({
+        paState: state,
+        receipt: snap.lastReceipt,
+        catalogById,
+        directorySessions: dirSessions,
+      })
+      if (!aliases.length) return ''
+      const dirLookup = typeof getDirSessionsById === 'function'
+        ? getDirSessionsById(dirSessions)
+        : (Array.isArray(dirSessions) ? new Map(dirSessions.filter(row => row?.id != null).map(row => [row.id, row])) : null)
+      return aliases.map(id => {
+        const st = statuses?.get?.(id)
+        const cat = catalogById?.[id]
+        const dir = dirLookup instanceof Map ? dirLookup.get(id) : dirLookup?.[id]
+        const pendingKind = st?.pendingInteraction?.kind ?? cat?.pendingInteraction?.kind ?? ''
+        const running = st?.running === true || cat?.running === true || dir?.running === true ? '1' : '0'
+        const done = (st?.completionUnread ?? cat?.completionUnread ?? cat?.completed ?? dir?.completed) ? '1' : '0'
+        return `${id}:${pendingKind}:${running}:${done}`
+      }).join('\x1f')
+    }, [statusSource, catalogSource, state, snap.lastReceipt])
+    useSyncExternalStore(subscribeLive, getLiveSnapshot)
+
+    const statuses = statusSource?.getSnapshot?.()
+    const catalogById = catalogSource?.getSnapshot?.()?.byId
+    const dirSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
+    const dirSessions = typeof getDirectoryHostSessions === 'function'
+      ? getDirectoryHostSessions(dirSnap, 'local')
+      : dirSnap?.hosts?.find?.(item => item.id === 'local')?.sessions
+    const paStatus = resolvePaSidebarStatus({
+      state,
+      lastReceipt: snap.lastReceipt,
+      localTasks,
+      statuses,
+      catalogById,
+      dirSessions,
+      streaming: Boolean(snap.streaming),
+    })
     const selected = usePaPanelSelected()
-    const openPa = () => {
+    const openPa = tab => {
+      if (tab) {
+        requestedPaTab = tab
+        window.dispatchEvent?.(new CustomEvent('kode-pa-open-tab', { detail: { tab } }))
+      }
       if (typeof openPaPage === 'function') openPaPage()
       else avatarContext?.get?.('layout')?.selectPanel?.('kode-pa')
     }
-    const subtitle = formatPaSidebarSubtitle(identity.sopRulesCount, pendingCount, kodeT)
+    const onPendingClick = event => {
+      event?.stopPropagation?.()
+      openPa(paStatus.pendingSource === 'session' ? 'chat' : 'inbox')
+    }
+    const subtitle = formatPaSidebarSubtitle(identity.sopRulesCount, paStatus.totalPendingCount, kodeT)
+    const paBot = { id: 'kode-pa', name: identity.name, avatar: identity.avatar }
+    const renderPaAvatar = size => {
+      if (identity.avatar && typeof BotAvatar === 'function') {
+        return h(BotAvatar, { bot: paBot, size, status: paStatus.state, host: 'local' })
+      }
+      if (identity.avatar && typeof AgentAvatar === 'function' && typeof botProfile === 'function') {
+        return h(AgentAvatar, { profile: botProfile(paBot), host: 'local', size, status: paStatus.state })
+      }
+      return h('span', {
+        className: 'kode-bot-avatar',
+        style: { width: `${size}px`, height: `${size}px` },
+        'aria-hidden': true,
+      }, paIcon(Math.max(13, Math.round(size * 0.56))))
+    }
+    const unreadTitle = kodeT('{n} 条待处理事项', { n: paStatus.unread })
 
     if (!wide) {
       return h('div', {
         className: 'kode-pa-sidebar-entry is-rail-compact',
-        'data-kode-pa-sidebar-card': 'option-b',
+        'data-kode-pa-sidebar-card': 'bot-card-b',
         'data-selected': selected ? 'true' : undefined,
       },
-        h('button', {
-          type: 'button',
-          className: `kode-pa-sidebar-rail-btn${selected ? ' is-selected' : ''}`,
-          title: `${identity.name} · ${subtitle}`,
-          'aria-label': identity.name,
-          'aria-current': selected ? 'page' : undefined,
-          onClick: openPa,
-        },
-          h(PaAvatar, { avatar: identity.avatar, size: 28, orb: true, compact: true }),
-          pendingCount > 0 && h('span', {
-            className: 'kode-pa-sidebar-rail-badge',
-            'aria-label': kodeT('{n} 条待处理事项', { n: pendingCount }),
-          }, pendingCount > 99 ? '99+' : String(pendingCount))))
+        h('div', { className: 'kode-bots-rail-compact', role: 'list', 'aria-label': identity.name },
+          renderBotSidebarCompactItem({
+            name: identity.name,
+            title: `${identity.name} · ${subtitle}`,
+            ariaLabel: identity.name,
+            state: paStatus.state,
+            selected,
+            pinned: false,
+            avatar: renderPaAvatar(28),
+            pending: paStatus.pending,
+            unread: paStatus.unread,
+            unreadTitle,
+            onOpen: () => openPa(),
+          }),
+          h('span', { className: 'kode-bots-rail-pin-divider', 'aria-hidden': true })))
     }
+
+    if (style === 'rail') {
+      return h('div', {
+        className: 'kode-pa-sidebar-entry is-rail',
+        'data-kode-pa-sidebar-card': 'bot-card-b',
+        'data-selected': selected ? 'true' : undefined,
+      },
+        h('div', { className: 'kode-bots-list is-rail' },
+          h('div', { className: 'kode-bot-pin-rail', role: 'list', 'aria-label': identity.name },
+            renderBotSidebarRailItem({
+              name: identity.name,
+              title: `${identity.name} · ${subtitle}`,
+              ariaLabel: identity.name,
+              state: paStatus.state,
+              selected,
+              pinned: false,
+              avatar: renderPaAvatar(36),
+              pending: paStatus.pending,
+              onPendingClick: paStatus.pending ? onPendingClick : undefined,
+              unread: paStatus.unread,
+              unreadTitle,
+              onOpen: () => openPa(),
+            }))))
+    }
+
+    const banner = typeof botBannerStyle === 'function' ? botBannerStyle(library, paBot, 'local') : null
+    const bannerStyle = banner?.kind === 'image'
+      ? { '--kode-bot-banner-img': `url(${JSON.stringify(banner.url)})` }
+      : banner?.kind === 'gradient' ? { '--kode-bot-banner-bg': banner.css } : undefined
 
     return h('div', {
       className: 'kode-pa-sidebar-entry',
-      'data-kode-pa-sidebar-card': 'option-b',
+      'data-kode-pa-sidebar-card': 'bot-card-b',
       'data-selected': selected ? 'true' : undefined,
     },
-      h('button', {
-        type: 'button',
-        className: `kode-pa-sidebar-card${selected ? ' is-selected' : ''}`,
-        'aria-current': selected ? 'page' : undefined,
-        'aria-label': `${identity.name} — ${subtitle}`,
-        onClick: openPa,
-      },
-        h('div', { className: 'kode-pa-sidebar-card-top' },
-          h(PaAvatar, { avatar: identity.avatar, size: 28, orb: true, compact: true }),
-          h('div', { className: 'kode-pa-sidebar-card-body' },
-            h('span', { className: 'kode-pa-sidebar-card-name' }, identity.name),
-            h('span', { className: 'kode-pa-nebula-dot', 'aria-hidden': true })),
-          h('div', { className: 'kode-pa-sidebar-card-right' },
-            pendingCount > 0 && h('span', {
-              className: 'kode-pa-sidebar-badge',
-              'aria-label': kodeT('{n} 条待处理事项', { n: pendingCount }),
-            }, pendingCount > 99 ? '99+' : String(pendingCount)),
-            h('span', { className: 'kode-pa-sidebar-chevron', 'aria-hidden': true },
-              paSvgIcon('M9 18l6-6-6-6', 13)))),
-        h('div', { className: 'kode-pa-sidebar-card-sub', title: subtitle }, subtitle)))
+      h('div', { className: 'kode-bots-list is-sections' },
+        renderBotSidebarCard({
+          name: identity.name,
+          ariaLabel: `${identity.name} — ${subtitle}`,
+          state: paStatus.state,
+          selected,
+          pinned: false,
+          banner,
+          bannerStyle,
+          avatar: renderPaAvatar(32),
+          subtitle,
+          subtitleTitle: subtitle,
+          pending: paStatus.pending,
+          onPendingClick: paStatus.pending ? onPendingClick : undefined,
+          unread: paStatus.unread,
+          unreadTitle,
+          onOpen: () => openPa(),
+        })))
   }
 
   function PaPendingBadge() {
@@ -4606,7 +4648,20 @@
   }
 
   function KodePaPage({ sessions, openSession } = {}) {
-    const [activeTab, setActiveTab] = useState('chat')
+    const [activeTab, setActiveTab] = useState(() => {
+      const next = requestedPaTab
+      requestedPaTab = null
+      return PA_TABS.some(tab => tab.id === next) ? next : 'chat'
+    })
+    useEffect(() => {
+      const onOpenTab = event => {
+        const next = event?.detail?.tab ?? requestedPaTab
+        requestedPaTab = null
+        if (PA_TABS.some(tab => tab.id === next)) setActiveTab(next)
+      }
+      window.addEventListener?.('kode-pa-open-tab', onOpenTab)
+      return () => window.removeEventListener?.('kode-pa-open-tab', onOpenTab)
+    }, [])
     const [paState, setPaState] = useState(null)
     const [proposals, setProposals] = useState([])
     const [profile, setProfile] = useState(null)
@@ -4826,6 +4881,14 @@
     )
     const timelineTurns = useMemo(() => groupPaTimelineTurns(timelineRows), [timelineRows])
     const isRunning = streamState.running || streamState.streaming
+    useEffect(() => {
+      if (Boolean(paSummarySnap.streaming) !== Boolean(isRunning)) {
+        publishPaSummary({ streaming: Boolean(isRunning) })
+      }
+    }, [isRunning])
+    useEffect(() => () => {
+      if (paSummarySnap.streaming) publishPaSummary({ streaming: false })
+    }, [])
     const compact = incognito ? null : streamEvents.findLast(e => e.type === 'pa.compact_status')?.payload ?? paState?.compact_status
     const queueAction = async (item, action) => {
       const path = '/sessions/' + activePaSessionId + '/queue/' + encodeURIComponent(item.id ?? item.item_id)

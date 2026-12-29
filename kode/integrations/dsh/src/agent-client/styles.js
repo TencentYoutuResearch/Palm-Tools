@@ -2466,6 +2466,7 @@ body[data-ds-dark-theme] .kode-bots-rail-avatar-btn[data-bot-state=done]>.kode-b
 @media(prefers-reduced-motion:reduce){.kode-bots-section-chevron,.kode-worktrees-section-chevron,.kode-bots-collapse-btn,.kode-worktrees-collapse-btn,.kode-bots-header-actions,.kode-ws-collapse-slot,.kode-ws-collapse-btn,.kode-ws-section-chevron,.kode-unified-workspaces:not([data-sidebar-rail]) [data-sidebar-workspace-header] [class*="searchSlot"],.kode-unified-workspaces:not([data-sidebar-rail]) [data-sidebar-workspace-header] [class*="headerActions"]{transition:none}}
 .kode-bot-meta-top{position:relative;display:flex;align-items:center;gap:6px;min-width:0}
 .kode-bot-meta-top:not(:has(.kode-bot-time)){padding-right:22px}
+.kode-bot-line:not(:has(>.kode-bot-pin)) .kode-bot-meta-top:not(:has(.kode-bot-time)){padding-right:0}
 .kode-bot-name-wrap{display:inline-flex;align-items:center;gap:4px;flex:1;min-width:0;overflow:hidden}
 .kode-bot-name-wrap>.kode-bot-name{flex:0 1 auto;min-width:0}
 .kode-pin-inline{display:inline-flex;align-items:center;justify-content:center;flex:none;width:11px;height:11px;color:rgba(20,25,38,.42);transition:opacity 120ms ease}
