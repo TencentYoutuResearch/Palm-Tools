@@ -6650,6 +6650,24 @@
       "ru": "Убрать из индекса",
       "pt": "Remover da área de preparação"
     },
+    "取消置顶": {
+      "en": "Unpin",
+      "ja": "ピン留めを解除",
+      "es": "Desfijar",
+      "fr": "Désépingler",
+      "de": "Lösen",
+      "ru": "Открепить",
+      "pt": "Desafixar"
+    },
+    "取消置顶失败": {
+      "en": "Failed to unpin",
+      "ja": "ピン留め解除に失敗しました",
+      "es": "Error al desfijar",
+      "fr": "Échec du désépinglage",
+      "de": "Lösen fehlgeschlagen",
+      "ru": "Не удалось открепить",
+      "pt": "Falha ao desafixar"
+    },
     "取消置顶 {name}": {
       "en": "Unpin {name}"
     },
@@ -21158,6 +21176,42 @@
       "ja": "信頼度（0.0 ~ 1.0）",
       "pt": "Confiança (0.0 ~ 1.0)",
       "ru": "Уверенность (0.0 ~ 1.0)"
+    },
+    "伙伴按状态自动排序": {
+      "en": "Auto-sort partners by status",
+      "ja": "ステータスに応じてパートナーを自動並び替え",
+      "es": "Ordenar automáticamente a los compañeros por estado",
+      "fr": "Trier automatiquement les partenaires par statut",
+      "de": "Partner automatisch nach Status sortieren",
+      "ru": "Автосортировка партнёров по статусу",
+      "pt": "Ordenar parceiros automaticamente por status"
+    },
+    "开启后，未置顶伙伴按已完成/未读、审批中、运行中与最新活动自动上浮；关闭后保持固定顺序。": {
+      "en": "When enabled, unpinned partners float to the top by completed/unread, awaiting approval, running, and recent activity; when disabled, they keep a fixed order.",
+      "ja": "オンにすると、ピン留めされていないパートナーは完了・未読、承認待ち、実行中、最新のアクティビティ順に自動で上位に表示されます。オフにすると固定順を維持します。",
+      "es": "Cuando está activado, los compañeros no fijados suben según completado/no leído, pendiente de aprobación, en ejecución y actividad reciente; cuando está desactivado, mantienen un orden fijo.",
+      "fr": "Une fois activé, les partenaires non épinglés remontent selon l’état terminé/non lu, en attente d’approbation, en cours et l’activité récente ; une fois désactivé, leur ordre reste fixe.",
+      "de": "Wenn aktiviert, rücken nicht angeheftete Partner nach abgeschlossen/ungelesen, ausstehender Genehmigung, aktiv und letzter Aktivität nach oben; wenn deaktiviert, bleibt die Reihenfolge fest.",
+      "ru": "Если включено, незакреплённые партнёры поднимаются вверх по статусам «завершено/непрочитано», «ожидает подтверждения», «выполняется» и последней активности; если выключено, сохраняется фиксированный порядок.",
+      "pt": "Quando ativado, parceiros não fixados sobem por concluído/não lido, aguardando aprovação, em execução e atividade recente; quando desativado, mantêm uma ordem fixa."
+    },
+    "置顶": {
+      "en": "Pin",
+      "ja": "ピン留め",
+      "es": "Fijar",
+      "fr": "Épingler",
+      "de": "Anheften",
+      "ru": "Закрепить",
+      "pt": "Fixar"
+    },
+    "置顶失败": {
+      "en": "Failed to pin",
+      "ja": "ピン留めに失敗しました",
+      "es": "Error al fijar",
+      "fr": "Échec de l’épinglage",
+      "de": "Anheften fehlgeschlagen",
+      "ru": "Не удалось закрепить",
+      "pt": "Falha ao fixar"
     },
     "置顶 {name}": {
       "en": "Pin {name}"

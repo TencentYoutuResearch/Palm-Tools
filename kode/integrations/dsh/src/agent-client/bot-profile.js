@@ -332,6 +332,24 @@
   }
   function toggleBotsSidebarStyle() { setBotsSidebarStyle(botsSidebarStyle === 'sections' ? 'rail' : 'sections') }
   function useBotsSidebarStyle() { return useSyncExternalStore(botsStyleStore.subscribe, botsStyleStore.getSnapshot) }
+  // Partner sidebar dynamic status/activity sorting toggle (defaults to true).
+  const BOTS_AUTO_SORT_KEY = 'kode.dsh.botsAutoSort'
+  let botsAutoSort = (() => { try { return typeof localStorage !== 'undefined' ? localStorage.getItem(BOTS_AUTO_SORT_KEY) !== '0' : true } catch { return true } })()
+  const botsAutoSortListeners = new Set()
+  const botsAutoSortStore = {
+    subscribe: fn => { botsAutoSortListeners.add(fn); return () => botsAutoSortListeners.delete(fn) },
+    getSnapshot: () => botsAutoSort,
+  }
+  function setBotsAutoSort(next) {
+    const value = Boolean(next)
+    if (botsAutoSort === value) return
+    botsAutoSort = value
+    try { localStorage?.setItem(BOTS_AUTO_SORT_KEY, botsAutoSort ? '1' : '0') } catch { /* ignore */ }
+    for (const listener of botsAutoSortListeners) listener()
+  }
+  function useBotsAutoSort() {
+    return useSyncExternalStore(botsAutoSortStore.subscribe, botsAutoSortStore.getSnapshot)
+  }
   // Optional sidebar workspace visibility (shared between sidebar header action and Kode Settings).
   const SIDEBAR_WORKSPACES_HIDDEN_KEY = 'kode.dsh.sidebarWorkspacesHidden'
   let sidebarWorkspacesHidden = (() => { try { return typeof localStorage !== 'undefined' && localStorage.getItem(SIDEBAR_WORKSPACES_HIDDEN_KEY) === '1' } catch { return false } })()
@@ -676,11 +694,109 @@
     ].filter(Boolean).join(' · ')
     return { state, ongoing, delegating, label }
   }
+  function BotPinIcon({ pinned = false, size = 14 } = {}) {
+    return h('svg', {
+      width: size,
+      height: size,
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.9,
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+      'aria-hidden': true,
+    },
+      h('path', { d: 'M12 17v5' }),
+      h('path', {
+        d: 'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z',
+        fill: pinned ? 'currentColor' : 'none',
+      }))
+  }
+  function sameBotIdOrder(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+    return true
+  }
+  function useFrozenBotOrder(items, getId, sortWithLock, resetKey) {
+    if (typeof useRef !== 'function' || typeof useState !== 'function') {
+      return { ordered: sortWithLock(items, null), handlers: {}, unlockForPin: () => {} }
+    }
+    const stateRef = useRef(null)
+    if (!stateRef.current) {
+      stateRef.current = {
+        hovered: false,
+        focused: false,
+        lockedIds: null,
+        bypassOnce: false,
+        renderedIds: [],
+        sortedIds: [],
+        resetKey,
+      }
+    }
+    const [, setFlushTick] = useState(0)
+    const state = stateRef.current
+    if (!Object.is(state.resetKey, resetKey)) {
+      state.resetKey = resetKey
+      state.bypassOnce = true
+      state.lockedIds = null
+    }
+    const sorted = sortWithLock(items, null)
+    const sortedIds = sorted.map(getId)
+    state.sortedIds = sortedIds
+    const activeFreeze = state.hovered || state.focused
+    let ordered
+    if (state.bypassOnce) {
+      state.bypassOnce = false
+      state.lockedIds = activeFreeze ? sortedIds : null
+      ordered = sorted
+    } else if (activeFreeze) {
+      if (!state.lockedIds) state.lockedIds = state.renderedIds.length ? state.renderedIds : sortedIds
+      ordered = sortWithLock(items, state.lockedIds)
+    } else {
+      state.lockedIds = null
+      ordered = sorted
+    }
+    state.renderedIds = ordered.map(getId)
+    const flushIfReleased = () => {
+      if (state.hovered || state.focused) return
+      const prevLocked = state.lockedIds
+      state.lockedIds = null
+      if (prevLocked && !sameBotIdOrder(prevLocked, state.sortedIds)) {
+        setFlushTick(n => (n || 0) + 1)
+      }
+    }
+    const handlers = {
+      onMouseEnter: () => {
+        state.hovered = true
+        if (!state.lockedIds) state.lockedIds = state.renderedIds
+      },
+      onMouseLeave: () => {
+        state.hovered = false
+        flushIfReleased()
+      },
+      onFocus: () => {
+        state.focused = true
+        if (!state.lockedIds) state.lockedIds = state.renderedIds
+      },
+      onBlur: event => {
+        const next = event?.relatedTarget
+        if (next && event?.currentTarget?.contains?.(next)) return
+        state.focused = false
+        flushIfReleased()
+      },
+    }
+    const unlockForPin = () => {
+      state.bypassOnce = true
+      state.lockedIds = null
+    }
+    return { ordered, handlers, unlockForPin }
+  }
   function BotsSidebarSection({ wide = true, openSession, expandSidebar, workspacesHidden = false, bindScrollerRef, host } = {}) {
     const targetHost = host && host !== 'local' ? host : 'local'
     const isLocalHost = targetHost === 'local'
     const collapsed = useBotsCollapsed()
     const style = useBotsSidebarStyle()
+    const autoSort = typeof useBotsAutoSort === 'function' ? useBotsAutoSort() : true
     const { data, error } = useBots(targetHost)
     const watchesStoreForHost = isLocalHost && typeof watchesStore === 'object' && watchesStore ? watchesStore : emptyBotsWatchesStore
     const watches = useSyncExternalStore(watchesStoreForHost.subscribe, watchesStoreForHost.getSnapshot).data
@@ -690,7 +806,14 @@
     const readCatalog = () => (isLocalHost ? catalog?.getSnapshot?.()?.byId : undefined)
     // Local link/status sources never decorate a remote host's roster.
     const rosterLinks = isLocalHost ? undefined : []
-    const rosterDirSessions = isLocalHost ? undefined : []
+    const readDirSessions = () => {
+      if (!isLocalHost) return []
+      if (typeof workspaceDirectoryStore !== 'object') return undefined
+      const dirSnap = workspaceDirectoryStore?.getSnapshot?.()
+      return typeof getDirectoryHostSessions === 'function'
+        ? getDirectoryHostSessions(dirSnap, 'local')
+        : dirSnap?.hosts?.find?.(item => item.id === 'local')?.sessions
+    }
     const subscribe = (typeof useCallback === 'function' ? useCallback : fn => fn)(listener => {
       const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
       const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
@@ -698,17 +821,32 @@
       const dir = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.subscribe?.(listener) : undefined
       return () => { a?.(); b?.(); tree?.delete?.(listener); dir?.() }
     }, [source, catalog])
-    // The sidebar badges only depend on unread/pending/activity facts for the roster.
+    // The sidebar order & badges depend on pin, live activity timestamps and unread/pending/activity facts for the roster.
     // Native list updates for unrelated sessions no longer rerender the section.
     useSyncExternalStore(subscribe, () => {
-      const statuses = readStatuses(), rows = readCatalog()
-      return JSON.stringify((data?.bots ?? []).map(bot => [bot.id, partnerStatus(bot, watches, statuses, rows), botActivityState(bot, statuses, rows, watches, rosterLinks), botVisualState(bot, statuses, rows, watches, rosterLinks, rosterDirSessions)]))
+      const statuses = readStatuses(), rows = readCatalog(), dirSessions = readDirSessions()
+      return JSON.stringify((data?.bots ?? []).map(bot => [
+        bot.id,
+        bot.pinned === true,
+        bot.pinned_at ?? 0,
+        liveBotLastActiveAt(bot, rows, dirSessions),
+        partnerStatus(bot, watches, statuses, rows),
+        botActivityState(bot, statuses, rows, watches, rosterLinks),
+        botVisualState(bot, statuses, rows, watches, rosterLinks, dirSessions),
+      ]))
     })
-    const statuses = readStatuses(), catalogById = readCatalog()
+    const statuses = readStatuses(), catalogById = readCatalog(), dirSessions = readDirSessions()
     const bots = data?.bots ?? []
     // One partnerStatus() row per bot: the rail, the header badge and the
     // subscription snapshot all read the same numbers.
-    const partnerStates = bots.map(bot => partnerStatus(bot, watches, statuses, catalogById))
+    const compactEntryById = new Map()
+    const partnerStates = bots.map(bot => {
+      const status = partnerStatus(bot, watches, statuses, catalogById)
+      const state = botVisualState(bot, statuses, catalogById, watches, rosterLinks, dirSessions)
+      const lastActiveAt = liveBotLastActiveAt(bot, catalogById, dirSessions)
+      compactEntryById.set(bot.id, { status, state, lastActiveAt })
+      return status
+    })
     const totalUnseen = partnerStates.reduce((sum, row) => sum + row.unreadCount, 0)
     const pending = partnerStates.flatMap(row => row.pendingSessions)
     const pendingBadge = pending.length > 0 && h(PendingBadge, { kind: pending[0].kind, count: pending.length })
@@ -718,9 +856,18 @@
       : null
     const rawCurrentSessionId = typeof useCurrentSessionId === 'function' ? useCurrentSessionId() : undefined
     const currentSessionId = isLocalHost ? rawCurrentSessionId : undefined
+    const { ordered: orderedCompactBots, handlers: compactFreezeHandlers } = useFrozenBotOrder(
+      wide ? [] : bots,
+      bot => bot.id,
+      (list, lockedIds) => sortSidebarBots(
+        list,
+        bot => compactEntryById.get(bot.id),
+        { catalogById, dirSessions, lockedIds: autoSort ? lockedIds : null, autoSort },
+      ),
+      autoSort,
+    )
     if (!wide) {
-      // The host view owns the stable roster order; activity only labels the cards.
-      const ordered = bots
+      const ordered = orderedCompactBots
       const openCompactBot = bot => {
         markBotNotificationsRead(bot, targetHost)
         if (bot.main_session_id) {
@@ -740,17 +887,19 @@
         'data-workspaces-hidden': workspacesHidden ? 'true' : undefined,
         'aria-label': kodeT('伙伴'),
       },
-        h('div', { className: 'kode-bots-rail-compact', role: 'list', 'aria-label': kodeT('伙伴') },
-          ...ordered.map((bot, index) => {
-            const { unreadCount: unread, pendingSessions: botPending, busy } = partnerStates[index]
+        h('div', { className: 'kode-bots-rail-compact', role: 'list', 'aria-label': kodeT('伙伴'), ...compactFreezeHandlers },
+          ...ordered.map(bot => {
+            const entry = compactEntryById.get(bot.id)
+            const { unreadCount: unread, pendingSessions: botPending, busy } = entry.status
             const selected = Boolean(currentSessionId) && (bot.main_session_id === currentSessionId || (bot.sessions ?? []).some(row => row.id === currentSessionId))
-            const state = botVisualState(bot, statuses, catalogById, watches, rosterLinks, rosterDirSessions)
+            const state = entry.state
             return h('button', {
               key: bot.id,
               type: 'button',
               role: 'listitem',
               className: `kode-bots-rail-avatar-btn${selected ? ' is-selected' : ''}`,
               'data-bot-state': state,
+              'data-pinned': bot.pinned === true ? 'true' : undefined,
               title: bot.name,
               'aria-label': bot.name,
               'aria-current': selected ? 'page' : undefined,
@@ -824,7 +973,7 @@
             onClick: event => { event.stopPropagation(); openBotStart(null) },
           }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })))),
       !collapsed && h('div', { ref: bindScrollerRef, className: 'kode-bots-section-body', 'data-kode-bots-list-area': '' },
-        h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, openSession, isLocalHost, host: targetHost })))
+        h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, dirSessions, openSession, isLocalHost, host: targetHost })))
   }
   function botBannerStyle(library, bot, host = 'local', width = 320) {
     const raw = (bot?.banner ?? '').trim()
@@ -1163,25 +1312,39 @@
     }
     return [...children.values()]
   }
-  function BotsNest({ collapsed, data, error, watches, statuses, catalogById, openSession, host = 'local', isLocalHost = (typeof transport !== 'undefined' ? (transport?.getSnapshot?.()?.current ?? transport?.current ?? 'local') === 'local' : true) }) {
+  function BotsNest({ collapsed, data, error, watches, statuses, catalogById, dirSessions, openSession, host = 'local', isLocalHost = (typeof transport !== 'undefined' ? (transport?.getSnapshot?.()?.current ?? transport?.current ?? 'local') === 'local' : true) }) {
     // Avatars and banners live on the roster's own host. The library is a local
     // service, so a remote roster renders its host-routed media without it.
     const localLibrary = useAvatarLibrary(isLocalHost && Boolean(data?.bots?.some(bot => bot.avatar)))
     const library = isLocalHost ? localLibrary : EMPTY_AVATAR_LIBRARY
     const rosterLinks = isLocalHost ? undefined : []
-    const rosterDirSessions = isLocalHost ? undefined : []
+    const resolvedDirSessions = dirSessions !== undefined
+      ? dirSessions
+      : (isLocalHost && typeof workspaceDirectoryStore === 'object'
+        ? (() => {
+          const dirSnap = workspaceDirectoryStore?.getSnapshot?.()
+          return typeof getDirectoryHostSessions === 'function'
+            ? getDirectoryHostSessions(dirSnap, 'local')
+            : dirSnap?.hosts?.find?.(item => item.id === 'local')?.sessions
+        })()
+        : [])
     const style = useBotsSidebarStyle()
+    const autoSort = typeof useBotsAutoSort === 'function' ? useBotsAutoSort() : true
     const rawCurrentSessionId = useCurrentSessionId()
     const currentSessionId = isLocalHost ? rawCurrentSessionId : undefined
     const [hovered, setHovered] = useState(null)
     const [hoverBusy, setHoverBusy] = useState(false)
-    const openTimer = useRef(null), closeTimer = useRef(null), listRoot = useRef(null)
+    const [optimisticPins, setOptimisticPins] = useState(() => ({}))
+    const [pinningIds, setPinningIds] = useState(() => ({}))
+    const [pinError, setPinError] = useState(null)
+    const openTimer = useRef(null), closeTimer = useRef(null), listRoot = useRef(null), pinPendingRef = useRef(null)
     const clearHoverTimers = () => {
       if (openTimer.current) { clearTimeout(openTimer.current); openTimer.current = null }
       if (closeTimer.current) { clearTimeout(closeTimer.current); closeTimer.current = null }
     }
     useEffect(() => () => clearHoverTimers(), [])
     useEffect(() => { if (collapsed) { clearHoverTimers(); setHovered(null) } }, [collapsed])
+    useEffect(() => { setOptimisticPins({}); setPinError(null) }, [host])
     // 3A: switching to a partner's main conversation or one of its child sessions clears its unread badge.
     const currentBot = currentSessionId ? (data?.bots ?? []).find(row => row.main_session_id === currentSessionId || (row.sessions ?? []).some(item => item.id === currentSessionId)) : undefined
     const currentUnread = currentBot ? partnerStatus(currentBot, watches, statuses, catalogById).unreadCount : 0
@@ -1199,6 +1362,44 @@
       check()
       return () => root.removeEventListener?.('load', check, true)
     }, [collapsed, data, library.loaded, style])
+    const rawBots = !collapsed && Array.isArray(data?.bots) ? data.bots : []
+    const effectiveBots = rawBots.map(bot => {
+      const patch = optimisticPins?.[bot.id]
+      return patch ? { ...bot, pinned: patch.pinned, pinned_at: patch.pinned_at } : bot
+    })
+    const unsortedRows = !collapsed && data ? effectiveBots.map(bot => {
+      const main = bot.main_session_id
+      const status = partnerStatus(bot, watches, statuses, catalogById)
+      const pending = status.pendingSessions
+      const banner = botBannerStyle(library, bot, host)
+      const state = typeof botVisualState === 'function'
+        ? botVisualState(bot, statuses, catalogById, watches, rosterLinks, resolvedDirSessions)
+        : (pending.length > 0 ? 'awaiting'
+          : status.busy ? 'delegating'
+          : status.notificationUnread > 0 ? 'done' : 'idle')
+      const lastActiveAt = liveBotLastActiveAt(bot, catalogById, resolvedDirSessions)
+      return {
+        bot, main, status, pending, banner, state, lastActiveAt,
+        bannerStyle: banner?.kind === 'image'
+          ? { '--kode-bot-banner-img': `url(${JSON.stringify(banner.url)})` }
+          : banner?.kind === 'gradient' ? { '--kode-bot-banner-bg': banner.css } : undefined,
+        // Only explicit unread fields raise a badge; a child session finishing
+        // on its own must stay silent.
+        unread: status.unreadCount,
+        time: botShortTime(lastActiveAt),
+        snippet: botLastSnippet(bot, catalogById),
+        selected: Boolean(currentSessionId) && (main === currentSessionId || (bot.sessions ?? []).some(row => row.id === currentSessionId)),
+        busy: status.busy,
+      }
+    }) : []
+    const sortRows = (list, lockedIds) => sortSidebarBots(
+      list,
+      row => ({ bot: row.bot, status: row.status, state: row.state, lastActiveAt: row.lastActiveAt }),
+      { catalogById, dirSessions: resolvedDirSessions, lockedIds: autoSort ? lockedIds : null, autoSort },
+    )
+    const { ordered: rows, handlers: freezeHandlers, unlockForPin } = typeof useFrozenBotOrder === 'function'
+      ? useFrozenBotOrder(unsortedRows, row => row.bot.id, sortRows, autoSort)
+      : { ordered: sortRows(unsortedRows, null), handlers: {}, unlockForPin: () => {} }
     if (collapsed) return null
     if (!data) return h('div', { className: 'kode-bots-list' },
       error
@@ -1280,44 +1481,82 @@
       else if (bot.main_session_recoverable) void recoverPartnerConversation(bot, openSession, host)
       else start(bot)
     }
-    const rows = data.bots.map(bot => {
-      const main = bot.main_session_id
-      const status = partnerStatus(bot, watches, statuses, catalogById)
-      const pending = status.pendingSessions
-      const banner = botBannerStyle(library, bot, host)
-      const state = typeof botVisualState === 'function'
-        ? botVisualState(bot, statuses, catalogById, watches, rosterLinks, rosterDirSessions)
-        : (pending.length > 0 ? 'awaiting'
-          : status.busy ? 'delegating'
-          : status.notificationUnread > 0 ? 'done' : 'idle')
-      return {
-        bot, main, pending, banner, state,
-        bannerStyle: banner?.kind === 'image'
-          ? { '--kode-bot-banner-img': `url(${JSON.stringify(banner.url)})` }
-          : banner?.kind === 'gradient' ? { '--kode-bot-banner-bg': banner.css } : undefined,
-        // Only explicit unread fields raise a badge; a child session finishing
-        // on its own must stay silent.
-        unread: status.unreadCount,
-        time: botShortTime(status.lastActiveAt),
-        snippet: botLastSnippet(bot, catalogById),
-        selected: Boolean(currentSessionId) && (main === currentSessionId || (bot.sessions ?? []).some(row => row.id === currentSessionId)),
-        busy: status.busy,
+    const toggleBotPinned = async bot => {
+      if (!bot?.id) return
+      const key = `${host}:${bot.id}`
+      if (!pinPendingRef.current) pinPendingRef.current = new Set()
+      if (pinPendingRef.current.has(key)) return
+      const nextPinned = bot.pinned !== true
+      pinPendingRef.current.add(key)
+      setPinningIds(prev => ({ ...prev, [bot.id]: true }))
+      setPinError(null)
+      unlockForPin()
+      setOptimisticPins(prev => ({
+        ...prev,
+        [bot.id]: { pinned: nextPinned, pinned_at: nextPinned ? Date.now() : null },
+      }))
+      try {
+        const value = await botsCall({ action: 'set_pinned', id: bot.id, pinned: nextPinned }, host)
+        setOptimisticPins(prev => {
+          if (!prev || !Object.hasOwn(prev, bot.id)) return prev
+          const next = { ...prev }
+          delete next[bot.id]
+          return next
+        })
+        if (value?.bots) {
+          unlockForPin()
+          publishBots({ data: value, error: '' }, host)
+        } else {
+          await refreshBots(isLocalHost ? undefined : { host })
+          unlockForPin()
+        }
+      } catch (failure) {
+        unlockForPin()
+        setOptimisticPins(prev => {
+          if (!prev || !Object.hasOwn(prev, bot.id)) return prev
+          const next = { ...prev }
+          delete next[bot.id]
+          return next
+        })
+        const fallback = kodeT(nextPinned ? '置顶失败' : '取消置顶失败')
+        setPinError({ id: Date.now(), text: failure?.message || fallback })
+      } finally {
+        pinPendingRef.current.delete(key)
+        setPinningIds(prev => {
+          if (!prev || !Object.hasOwn(prev, bot.id)) return prev
+          const next = { ...prev }
+          delete next[bot.id]
+          return next
+        })
       }
-    })
-    // The host view already returns a stable roster order (pin/order first,
-    // then creation order); activity stamps only feed the displayed time label.
-    const gearButton = row => h('button', {
-      type: 'button',
-      className: 'kode-bot-gear',
-      title: `打开 ${row.bot.name} 设置`,
-      'aria-label': `打开 ${row.bot.name} 设置`,
-      onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); void openBotSettings(row.bot, 'identity') },
-    }, h(IconSettingsOutlineRegular, { size: 13, 'aria-hidden': true }))
+    }
+    const pinButton = row => {
+      const pinned = row.bot.pinned === true
+      const label = kodeT(pinned ? '取消置顶' : '置顶')
+      const busyPin = Boolean(pinningIds?.[row.bot.id])
+      return h('button', {
+        type: 'button',
+        className: `kode-bot-pin${pinned ? ' is-pinned' : ''}`,
+        title: label,
+        'aria-label': label,
+        'aria-pressed': pinned,
+        'aria-busy': busyPin ? true : undefined,
+        onMouseDown: event => event?.stopPropagation?.(),
+        onClick: event => {
+          event?.stopPropagation?.()
+          event?.preventDefault?.()
+          clearHoverTimers()
+          setHovered(null)
+          void toggleBotPinned(row.bot)
+        },
+      }, typeof BotPinIcon === 'function' ? h(BotPinIcon, { pinned, size: 14 }) : null)
+    }
     const card = row => h('div', {
       key: row.bot.id,
       className: 'kode-bot-line',
       'data-bot-state': row.state,
       'data-selected': row.selected ? 'true' : undefined,
+      'data-pinned': row.bot.pinned === true ? 'true' : undefined,
       onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
       onMouseLeave: scheduleHoverClose,
     },
@@ -1345,11 +1584,12 @@
             row.pending.length > 0 && h(PendingBadge, { kind: row.pending[0].kind, count: row.pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) } }),
             row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
             row.busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })))),
-      isLocalHost && gearButton(row))
+      pinButton(row))
     const railItem = row => h('div', {
       key: row.bot.id,
       className: `kode-bot-rail-item${row.selected ? ' is-selected' : ''}`,
       'data-bot-state': row.state,
+      'data-pinned': row.bot.pinned === true ? 'true' : undefined,
       title: [row.bot.name, row.time, row.snippet].filter(Boolean).join(' · '),
       onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
       onMouseLeave: scheduleHoverClose,
@@ -1364,8 +1604,16 @@
     const body = style === 'rail'
       ? (rows.length > 0 ? [h('div', { key: 'rail', className: 'kode-bot-pin-rail', role: 'list', 'aria-label': '伙伴头像视图' }, ...rows.map(railItem))] : [])
       : rows.map(card)
-    return h('div', { ref: listRoot, className: `kode-bots-list is-${style}`, onClick: event => event.stopPropagation() },
+    return h('div', { ref: listRoot, className: `kode-bots-list is-${style}`, onClick: event => event.stopPropagation(), ...freezeHandlers },
       ...body,
+      pinError && (typeof Toast !== 'undefined'
+        ? h(Toast, {
+          key: pinError.id,
+          text: pinError.text,
+          icon: typeof IconWarningOutlineRegular !== 'undefined' ? h(IconWarningOutlineRegular) : undefined,
+          onDone: () => setPinError(cur => cur?.id === pinError.id ? null : cur),
+        })
+        : h('div', { className: 'kode-bot-pin-error', role: 'alert' }, pinError.text)),
       hoveredBot && typeof BotProfilePopover === 'function' && typeof document !== 'undefined' && document.body && createPortal(h(BotProfilePopover, {
         bot: hoveredBot,
         data,
