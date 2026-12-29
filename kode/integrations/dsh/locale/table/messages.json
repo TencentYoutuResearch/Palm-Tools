@@ -27468,6 +27468,15 @@
     "JS 已开启": {
       "en": "JS enabled"
     },
+    "收件箱待拍板": {
+      "en": "Inbox decisions",
+      "ja": "受信箱の承認待ち",
+      "es": "Decisiones pendientes",
+      "fr": "Décisions en attente",
+      "de": "Offene Entscheidungen",
+      "ru": "Ожидают решения",
+      "pt": "Decisões pendentes"
+    },
     "收件箱": {
       "en": "Inbox"
     },
@@ -28655,6 +28664,42 @@
       "de": "Manuell",
       "ru": "Вручную",
       "pt": "Manual"
+    },
+    "无痕中": {
+      "en": "Incognito",
+      "ja": "シークレット中",
+      "es": "Modo incógnito",
+      "fr": "Navigation privée",
+      "de": "Inkognito",
+      "ru": "Инкогнито",
+      "pt": "Modo anônimo"
+    },
+    "退出无痕": {
+      "en": "Exit incognito",
+      "ja": "シークレットを終了",
+      "es": "Salir de incógnito",
+      "fr": "Quitter le mode privé",
+      "de": "Inkognito beenden",
+      "ru": "Выйти из инкогнито",
+      "pt": "Sair do modo anônimo"
+    },
+    "退出无痕会话并返回主线（临时记录将被清除）": {
+      "en": "Exit incognito and return to the main chat. Temporary history will be cleared.",
+      "ja": "シークレットを終了してメインに戻ります。一時履歴は削除されます。",
+      "es": "Salir de incógnito y volver al chat principal. Se borrará el historial temporal.",
+      "fr": "Revenir à la conversation principale et effacer l’historique temporaire du mode privé.",
+      "de": "Inkognito beenden und zum Hauptchat zurückkehren. Der temporäre Verlauf wird gelöscht.",
+      "ru": "Выйти из инкогнито и вернуться в основной чат. Временная история будет удалена.",
+      "pt": "Sair do modo anônimo e voltar à conversa principal. O histórico temporário será apagado."
+    },
+    "当前为无痕会话 · 不参与记忆提炼与活动记录，退出后自动清除": {
+      "en": "Incognito chat · Excluded from memory and activity logs. History clears on exit.",
+      "ja": "シークレット中 · メモリ抽出と活動記録の対象外です。終了時に履歴を削除します。",
+      "es": "Chat de incógnito · Sin memoria ni registro de actividad. El historial se borra al salir.",
+      "fr": "Conversation privée · Exclue de la mémoire et du journal d’activité. Historique effacé à la sortie.",
+      "de": "Inkognito · Keine Speicherung in Erinnerung oder Aktivitätsprotokoll. Verlauf wird beim Verlassen gelöscht.",
+      "ru": "Инкогнито · Чат не попадает в память и журнал действий. История удаляется при выходе.",
+      "pt": "Conversa anônima · Sem memória ou registro de atividade. O histórico é apagado ao sair."
     },
     "无痕会话": {
       "en": "Incognito chat",

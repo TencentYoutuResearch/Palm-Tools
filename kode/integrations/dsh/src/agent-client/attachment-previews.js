@@ -58,7 +58,7 @@
     document.body.append(dialog)
     dialog.showModal()
   }
-  function AttachmentPreviews({ attachments, side, sessionId }) {
+  function AttachmentPreviews({ attachments, side, sessionId, renderFileIcon }) {
     if (!attachments?.length) return null
     // A human message keeps the previews on its own side of the conversation.
     return h('div', { className: 'kode-attachment-previews', 'aria-label': '附件预览', ...(side ? { 'data-side': side } : {}) },
@@ -73,7 +73,7 @@
             return preview(event)
           } : undefined
           return h(onClick ? 'button' : 'span', { ...trigger, key, className: 'kode-attachment-chip', title: item.name, ...(onClick ? { type: 'button', onClick } : {}) },
-            h('span', { 'aria-hidden': true }, '📎'), h('span', null, item.name))
+            renderFileIcon ? renderFileIcon(item) : renderFileIcon ? renderFileIcon(item) : h('span', { 'aria-hidden': true }, '📎'), h('span', null, item.name))
         }
         if (item.kind === 'video') {
           return h('div', { ...trigger, key, className: 'kode-video-card' },

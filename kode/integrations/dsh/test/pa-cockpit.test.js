@@ -28,7 +28,7 @@ export {
   PA_EVOLUTION_CATEGORY_LABELS,
   PA_STYLES,
   paPendingTotal, paOfflineQueueCount,
-  paInboxReviewCount, isPaReflection,
+  paInboxReviewCount, isPaReflection, paInboxGroups,
   buildTasteSlotUpdate,
   buildDodRulesUpdate,
   paReviewPayload,
@@ -131,7 +131,7 @@ test('PA pending badge total merges PA and local inbox tasks, and profile/review
 test('ordinary and bot sessions have no privacy controls while PA retains incognito', async () => {
   const panel = await readFile(new URL('../src/agent-client/session-panel.js', import.meta.url), 'utf8')
   assert.doesNotMatch(panel + source, /kode-pa-privacy|SessionPaPrivacy|私密会话|private_scopes/)
-  assert.match(source, /'aria-pressed': Boolean\(incognito\)/)
+  assert.doesNotMatch(source, /'aria-pressed': Boolean\(incognito\)/)
 })
 
 test('PA error messages degrade gracefully on 404 and 409 conflicts', () => {
@@ -529,21 +529,21 @@ test('PA Plan A native topbar, runtime controls, inbox, and memory grid fit ligh
       <script>
         const markup = '<div class="kode-pa-page" style="height:100vh">'
           + '<header class="kode-pa-topbar">'
-          + '<div class="kode-pa-topbar-left"><span class="kode-pa-brand"><span>PA</span></span>'
+          + '<div class="kode-pa-topbar-left"><span class="kode-pa-brand"><span>PA</span><span class="kode-pa-incognito-status">无痕中</span></span>'
           + '<nav class="kode-pa-tabs"><button class="kode-pa-tab" aria-selected="true">对话</button>'
           + '<button class="kode-pa-tab">收件箱 <span class="kode-pa-tab-count">3</span></button>'
           + '<button class="kode-pa-tab">伙伴</button><button class="kode-pa-tab">偏好与标准</button></nav></div>'
-          + '<div class="kode-pa-topbar-right"><span class="kode-pa-device-summary">已连 2 台设备</span></div></header>'
+          + '<div class="kode-pa-topbar-right"><span class="kode-pa-device-summary">已连 2 台设备</span><button class="kode-pa-incognito-btn">退出无痕</button></div></header>'
           + '<div class="kode-pa-body"><div class="kode-pa-tab-scroll"><div class="kode-pa-tab-inner">'
           + '<div class="kode-pa-taste-grid"><div class="kode-pa-taste-slot"><div class="kode-pa-ts-val">' + 'longtoken'.repeat(24) + '</div></div>'
           + '<div class="kode-pa-taste-slot"><div class="kode-pa-ts-val">克制极简</div></div></div>'
           + '</div></div>'
-          + '<div class="kode-pa-composer-dock"><div class="kode-pa-composer-shell">'
+          + '<div class="kode-pa-composer-dock"><div class="kode-pa-inbox-dock"><div class="kode-pa-inbox-head">Inbox</div></div><small>Offline</small><div class="kode-pa-composer-shell">'
           + '<textarea class="kode-pa-textarea"></textarea>'
           + '<div class="kode-pa-comp-bar"><div class="kode-pa-comp-left">'
-          + '<label class="kode-pa-chip-picker"><select class="kode-pa-chip-select"><option>Antigravity</option></select></label>'
-          + '<label class="kode-pa-chip-picker ghost"><select class="kode-pa-chip-select"><option>Claude Sonnet 4.5</option></select></label>'
-          + '</div><div class="kode-pa-comp-right"><button class="kode-pa-send-btn">↑</button></div></div>'
+          + '<button class="kode-pa-chip-picker ghost"><span>Antigravity</span></button></div>'
+          + '<div class="kode-pa-comp-right"><button class="kode-pa-chip-picker ghost"><span>Claude Sonnet 4.5</span></button>'
+          + '<button class="kode-pa-chip-picker ghost"><span>High</span></button><button class="kode-pa-send-btn">↑</button></div></div>'
           + '</div></div></div></div>'
         const state = [...document.querySelectorAll('iframe')].flatMap(frame => {
           const doc = frame.contentDocument
@@ -552,10 +552,18 @@ test('PA Plan A native topbar, runtime controls, inbox, and memory grid fit ligh
           doc.body.innerHTML = '<style>' + ${JSON.stringify(mod.PA_STYLES)} + '</style>' + markup
           const root = doc.querySelector('.kode-pa-page')
           const grid = doc.querySelector('.kode-pa-taste-grid')
+          const rect = selector => doc.querySelector(selector).getBoundingClientRect()
+          const inbox = rect('.kode-pa-inbox-dock')
+          const shell = rect('.kode-pa-composer-shell')
+          const offline = rect('small')
+          const aligned = inbox.left - shell.left === 16 && shell.right - inbox.right === 16
+            && offline.top - inbox.bottom === 6 && shell.top - offline.bottom === 6
+            && rect('.kode-pa-inbox-head').height === 36
+            && Math.abs(offline.left + offline.right - shell.left - shell.right) < 1
           return [false, true].map(dark => {
             doc.body.toggleAttribute('data-ds-dark-theme', dark)
             return [
-              root.scrollWidth <= root.clientWidth,
+              root.scrollWidth <= root.clientWidth, aligned,
               win.getComputedStyle(grid).gridTemplateColumns.split(' ').length,
               win.getComputedStyle(root).backgroundColor,
               win.getComputedStyle(root).color,
@@ -566,10 +574,10 @@ test('PA Plan A native topbar, runtime controls, inbox, and memory grid fit ligh
       </script>`)
     const { stdout } = await promisify(execFile)(chrome, [...headlessArgs, '--dump-dom', `--user-data-dir=${dir}`, `file://${page}`], { timeout: 15000 })
     assert.deepEqual(JSON.parse(stdout.match(/<output>(.*?)<\/output>/)?.[1] ?? 'null'), [
-      [true, 2, 'rgb(255, 255, 255)', 'rgb(15, 17, 21)'],
-      [true, 2, 'rgb(21, 21, 23)', 'rgb(245, 246, 248)'],
-      [true, 1, 'rgb(255, 255, 255)', 'rgb(15, 17, 21)'],
-      [true, 1, 'rgb(21, 21, 23)', 'rgb(245, 246, 248)'],
+      [true, true, 2, 'rgb(255, 255, 255)', 'rgb(15, 17, 21)'],
+      [true, true, 2, 'rgb(21, 21, 23)', 'rgb(245, 246, 248)'],
+      [true, true, 1, 'rgb(255, 255, 255)', 'rgb(15, 17, 21)'],
+      [true, true, 1, 'rgb(21, 21, 23)', 'rgb(245, 246, 248)'],
     ])
   } finally {
     await rm(dir, { recursive: true, force: true })
@@ -730,11 +738,17 @@ test('incognito keeps the main draft separate and busy Enter preserves IME handl
   assert.match(source, /mainDraft.current = \{ draft, messages: localMessages/)
   assert.match(source, /setDraft\(saved\?\.draft/)
   assert.doesNotMatch(source, /kode-pa-new-topic-btn|rotatePaThread/)
-  assert.match(source, /'aria-pressed': Boolean\(incognito\)/)
+  assert.match(source, /IconEyeOffOutlineRegular, { size: 12 }\), kodeT\('无痕中'\)/)
   assert.match(source, /composerShouldSubmitOnEnter\(event, composition\)[\s\S]{0,450}event.metaKey \|\| event.ctrlKey/)
   for (const mode of ['queue', 'steer']) assert.equal(mod.buildPaMessageRequest({ text: 'ok', clientMsgId: '1', mode }).mode, mode)
-  assert.match(source, /'aria-expanded': traceOpen/)
-  assert.match(source, /prefers-reduced-motion: no-preference/)
+  assert.match(source, /incognito \? kodeT\('退出无痕'\) : kodeT\('无痕会话'\)/)
+  assert.match(source, /incognito \? h\(IconCloseOutlineRegular, { size: 14 }\) : h\(IconEyeOffOutlineRegular, { size: 16 }\)/)
+  assert.match(source, /退出无痕会话并返回主线（临时记录将被清除）/)
+  assert.doesNotMatch(source, /kodeT\('回到主线'\)/)
+  assert.match(source, /h\(DisclosureRow, [\s\S]{0,240}onToggle: \(\) => setOpen/)
+  assert.match(source, /h\(TextShimmer, { active: true }/)
+  assert.doesNotMatch(source, /kode-pa-streaming-caret|kode-pa-assistant-head|paSvgIcon/)
+  assert.match(source, /prefers-reduced-motion: reduce/)
   assert.equal((source.match(/className: 'kode-pa-btn-sec', onClick: \(\) => openMemoryPage/g) ?? []).length, 2)
 })
 
@@ -745,7 +759,7 @@ test('terminal activity and injected PA messages never show as work', () => {
     assert.equal(mod.stripPaProposalPrefix('<' + tag + ' version="2">a\nb</' + tag + '>').text, '')
   }
   assert.equal(mod.paInboxReviewCount({ pending_inbox_count: 9 }, []), 0)
-  assert.match(source, /!incognito && !contextProposal && totalPendingCount > 0 && h\('button'/)
+  assert.match(source, /!incognito && !contextProposal && totalPendingCount > 0 && h\(PaInboxDock/)
   assert.doesNotMatch(source, /querySelectorAll\('\.kode-pa-action-card'/)
 })
 
@@ -764,4 +778,20 @@ test('PA counts a mirrored proposal once and distinguishes daily fixes from othe
   assert.ok(mod.isPaReflection({ id: 'task-pa-b', category: 'architecture_smell', payload: proposal }))
   assert.ok(!mod.isPaReflection({ id: 'task-pa-c', category: 'verification_dod', payload: { evidence: [] } }))
   assert.ok(!mod.isPaReflection({ id: 'manual', payload: proposal }))
+})
+
+test('Inbox previews pending decisions before reflections and keeps history out of chat', () => {
+  const reflection = { id: 'task-pa-1', status: 'pending', category: 'verification_dod', payload: { evidence: { commits: [] } } }
+  const local = { id: 'task-pa-2', payload: { proposal: { category: 'architecture_smell', evidence: { commits: [] } } } }
+  const manual = { id: 'manual', status: 'pending' }
+  const partner = { id: 'partner', status: 'waiting' }
+  const done = { id: 'done', status: 'approved' }
+  const mixed = mod.paInboxGroups([reflection, manual, done], [local, partner])
+  assert.deepEqual(mixed.primary, [manual, done, partner])
+  assert.deepEqual(mixed.reflections, [reflection, local])
+  assert.deepEqual(mixed.preview, [manual, partner, reflection])
+  assert.deepEqual(mod.paInboxGroups([reflection], [local]), {
+    primary: [], reflections: [reflection, local], preview: [reflection, local],
+  })
+  assert.deepEqual(mod.paInboxGroups([done], []).preview, [])
 })

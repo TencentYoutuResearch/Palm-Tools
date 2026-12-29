@@ -1921,8 +1921,10 @@ void main() {
   );
 
   testWidgets(
-    'PA Chat New Topic rotates thread, clears stream, shows welcome quick prompts',
+    'PA incognito status and exit persist across tabs and restore main chat',
     (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
       final api = _FakePaApi()
         ..activeSessionCursor = '77'
         ..historyBySession = {
@@ -1962,12 +1964,27 @@ void main() {
 
       expect(api.rotateThreadCalls, isEmpty);
       expect(find.byKey(const ValueKey('pa-incognito-banner')), findsOneWidget);
+      expect(find.text('无痕中'), findsOneWidget);
+      expect(find.text('退出无痕'), findsOneWidget);
+      expect(find.text('回到主线'), findsNothing);
+      expect(find.textContaining('退出后自动清除'), findsOneWidget);
+      expect(find.byIcon(Icons.close_rounded), findsWidgets);
       expect(
         find.byKey(const ValueKey('pa-chat-mention-button')),
         findsNothing,
       );
+      await tester.tap(find.text('伙伴').first);
+      await tester.pumpAndSettle();
+      expect(find.text('无痕中'), findsOneWidget);
+      expect(find.text('退出无痕'), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-incognito-banner')), findsNothing);
       await tester.tap(find.byKey(const ValueKey('pa-incognito-button')));
       await tester.pumpAndSettle();
+      expect(find.text('无痕中'), findsNothing);
+      expect(find.text('退出无痕'), findsNothing);
+      await tester.tap(find.text('对话').first);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('无痕会话'), findsOneWidget);
       expect(find.text('上一轮话题的详细讨论记录'), findsOneWidget);
     },
   );
