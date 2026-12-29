@@ -51,6 +51,9 @@ export const WALLPAPER_DIAGNOSTIC_EVENT = 'wallpaper-timing'
 export const WALLPAPER_DIAGNOSTIC_WINDOW_MS = 10_000
 export const WALLPAPER_DIAGNOSTIC_MAX_PER_WINDOW = 64
 
+export const CONSOLE_ERROR_DIAGNOSTIC_WINDOW_MS = 10_000
+export const CONSOLE_ERROR_DIAGNOSTIC_MAX_PER_WINDOW = 64
+
 export const WALLPAPER_TIMING_STAGES = new Set([
   'session-opened',
   'avatar-library-ready',
@@ -172,6 +175,20 @@ export function allowWallpaperDiagnostic(record, now = Date.now()) {
   return true
 }
 
+/** Bound per-view console-error diagnostics so infinite renderer error loops cannot flood disk I/O. */
+export function allowConsoleErrorDiagnostic(record, now = Date.now()) {
+  if (!record || typeof record !== 'object') return false
+  const timestamp = typeof now === 'number' && Number.isFinite(now) ? now : Date.now()
+  const state = record.consoleErrorDiagRate
+  if (!state || timestamp - state.windowStart >= CONSOLE_ERROR_DIAGNOSTIC_WINDOW_MS || timestamp < state.windowStart) {
+    record.consoleErrorDiagRate = { windowStart: timestamp, count: 1 }
+    return true
+  }
+  if (state.count >= CONSOLE_ERROR_DIAGNOSTIC_MAX_PER_WINDOW) return false
+  state.count += 1
+  return true
+}
+
 /** Main-process elapsed offsets since view creation and Electron load milestones. */
 export function viewTiming(record, now = Date.now()) {
   const metrics = record?.metrics
@@ -200,12 +217,30 @@ export function remoteScope(record, params) {
   return scope
 }
 
-// Renderers can log arbitrary user content. Keep only error classes and source
+// Renderers can log arbitrary user content. Keep only error classes, strictly
+// whitelisted subscriber labels, React minified error codes, and hashed source
 // coordinates, dropping message text, URL queries, paths and credentials.
-export function rendererError(message) {
+const SUBSCRIBER_LABEL_PATTERN = /^\s*(\[[a-z0-9_-]+(?:\s+[a-z0-9_-]+)*\])\s+subscriber failed:/i
+const SOURCE_FILENAME_PATTERN = /(?:^|[/ (?&])([\w.-]+\.(?:js|mjs|cjs|jsx|ts|tsx))(?:\?[^\s)]*)?(?:#[^\s)]*)?$/
+
+export function rendererError(message, sourceId) {
   const text = String(message ?? '').slice(0, 16000)
+  const subscriberMatch = text.match(SUBSCRIBER_LABEL_PATTERN)
+  const label = subscriberMatch && subscriberMatch[1].length <= 64
+    ? subscriberMatch[1].replace(/\s+/g, ' ')
+    : undefined
+  const reactErrorMatch = text.match(/\bReact error #(\d{1,5})\b/i)
+    ?? text.match(/\breact\.dev\/errors\/(\d{1,5})\b/i)
+    ?? text.match(/\breactjs\.org\/docs\/error-decoder\.html\?invariant=(\d{1,5})\b/i)
+  const reactErrorCode = reactErrorMatch ? Number(reactErrorMatch[1]) : undefined
+  const sourceFilename = typeof sourceId === 'string' && sourceId
+    ? sourceId.slice(0, 2048).match(SOURCE_FILENAME_PATTERN)?.[1]
+    : undefined
   return {
     errorClass: text.match(/\b(?:TypeError|RangeError|ReferenceError|SyntaxError|Error)\b/)?.[0],
+    ...(label ? { label } : {}),
+    ...(reactErrorCode !== undefined ? { reactErrorCode } : {}),
+    ...(sourceFilename ? { source: diagnosticId(sourceFilename) } : {}),
     // DSH combo URLs carry `?…&rev=` between the filename and :line:column.
     // The query is dropped from the recorded frame just like any other URL.
     frames: [...text.matchAll(/(?:^|[/ (?&])([\w.-]+\.(?:js|mjs|cjs|jsx|ts|tsx))(?:\?[^\s)]*?)?:(\d+):(\d+)(?=\)?(?:\s|$))/gm)]

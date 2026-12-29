@@ -1457,7 +1457,7 @@
     return nextState
   }
   function FilteredSubagentCatalog({ native, useSessions, ...props }) {
-    const useFilteredSessions = React.useCallback(select => useSessions(state => select(hideLegacyNativeChildren(state))), [useSessions])
+    const useFilteredSessions = React.useCallback((select, equal) => useSessions(state => select(hideLegacyNativeChildren(state)), equal), [useSessions])
     return h(native, { ...props, useSessions: useFilteredSessions })
   }
   function NativeSubagentTool({ block, useDisclosure, useProjection }) {

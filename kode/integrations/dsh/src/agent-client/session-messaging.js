@@ -73,8 +73,60 @@
         ? sessionTreeStore.links
         : emptyTreeLinks
     )
+    const emptyLocalSubscribe = useNames._emptyLocalSubscribe ??= () => () => {}
+    const zeroLocalSnapshot = useNames._zeroLocalSnapshot ??= () => 0
+    const hookRef = typeof useRef === 'function'
+      ? useRef(null)
+      : (typeof React === 'object' && typeof React?.useRef === 'function' ? React.useRef(null) : null)
+    const list = sessions?.list
+    let consumer = hookRef?.current ?? null
+    if (!consumer || consumer.list !== list) {
+      const next = {
+        list,
+        watched: new Set(),
+        sigs: new Map(),
+        version: 0,
+        notify: null,
+        getSnapshot: () => next.version,
+        subscribe: typeof list?.subscribe === 'function'
+          ? onStoreChange => {
+            const hub = getLocalNamesHub(useNames, list)
+            next.notify = onStoreChange
+            hub.consumers.add(next)
+            if (!hub.unsub) {
+              const unsub = list.subscribe(hub.onChange)
+              hub.unsub = typeof unsub === 'function' ? unsub : () => {}
+            }
+            if (next.watched.size) {
+              const byId = list.getSnapshot?.()?.byId
+              let drifted = false
+              for (const sid of next.watched) {
+                const sig = localRowIdentitySignature(byId && Object.hasOwn(byId, sid) ? byId[sid] : undefined)
+                if (sig !== next.sigs.get(sid)) {
+                  next.sigs.set(sid, sig)
+                  drifted = true
+                }
+              }
+              if (drifted) next.version += 1
+            }
+            return () => {
+              if (next.notify === onStoreChange) next.notify = null
+              hub.consumers.delete(next)
+              if (hub.consumers.size === 0 && hub.unsub) {
+                const unsub = hub.unsub
+                hub.unsub = null
+                unsub()
+              }
+            }
+          }
+          : emptyLocalSubscribe,
+      }
+      consumer = next
+      if (hookRef) hookRef.current = next
+    }
     const directory = useSyncExternalStore(namesStore.subscribe, namesStore.getSnapshot)
-    const local = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
+    useSyncExternalStore(consumer.subscribe, list ? consumer.getSnapshot : zeroLocalSnapshot)
+    const local = typeof list?.getSnapshot === 'function' ? list.getSnapshot() : undefined
     const workspaceDirectory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
     const roster = typeof useBotsData === 'function' ? useBotsData() : null
     const treeLinks = typeof useSessionTreeLinks === 'function'
@@ -85,6 +137,16 @@
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules('local') : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
     useEffect(() => { void refreshNames({ minIntervalMs: typeof NAMES_EVENT_THROTTLE_MS === 'number' ? NAMES_EVENT_THROTTLE_MS : 800 }) }, [])
+    const watchLocalSession = sid => {
+      if (!sid || !consumer) return
+      if (!consumer.watched.has(sid) && consumer.watched.size >= 256) {
+        consumer.watched.clear()
+        consumer.sigs.clear()
+      }
+      const row = local?.byId && Object.hasOwn(local.byId, sid) ? local.byId[sid] : undefined
+      consumer.watched.add(sid)
+      consumer.sigs.set(sid, localRowIdentitySignature(row))
+    }
     const resolveName = (nodeId, sessionId, { refreshOnMiss = true } = {}) => {
       const sid = typeof sessionId === 'string' ? sessionId.trim() : ''
       // Watches and the task board write as Kode itself.
@@ -95,6 +157,7 @@
       const { isLocalHost, isCurrentHost, viewingLocalHost, currentHostId, targetNode, rawNode } = hostScope
 
       // 1. Local session catalog (`local.byId`) — strictly local computer only
+      if (isLocalHost && viewingLocalHost) watchLocalSession(sid)
       const localRow = isLocalHost && viewingLocalHost && local?.byId && Object.hasOwn(local.byId, sid) ? local.byId[sid] : undefined
       const localTitle = localRow
         ? (cleanSessionTitle(localRow.title, sid)
@@ -186,8 +249,58 @@
       roster,
       avatarRules: avatarRules?.rules,
       avatars: avatarLibrary?.avatars,
+      onWatchLocal: watchLocalSession,
     })
     return nameOf
+  }
+  function localRowIdentitySignature(row) {
+    if (!row || typeof row !== 'object') return ''
+    const title = typeof row.title === 'string' ? row.title : ''
+    const displayTitle = typeof row.displayTitle === 'string' ? row.displayTitle : ''
+    const projTitle = typeof row.projections?.values?.title === 'string' ? row.projections.values.title : ''
+    const agent = row.agent
+    let agentSig = ''
+    if (typeof agent === 'string') {
+      agentSig = agent
+    } else if (agent && typeof agent === 'object') {
+      const av = agent.avatar
+      const avSig = typeof av === 'string' ? av : (av && typeof av === 'object' ? `${av.id ?? ''}\0${av.url ?? ''}` : '')
+      agentSig = `${agent.id ?? ''}\0${agent.type ?? ''}\0${agent.name ?? ''}\0${avSig}`
+    }
+    const selection = row.projectionValues?.modelSelection ?? row.projections?.values?.modelSelection
+    const model = selection?.pending?.model ?? selection?.next?.model ?? selection?.lastUsed?.model ?? row.model ?? ''
+    return `1\0${title}\0${displayTitle}\0${projTitle}\0${agentSig}\0${row.agent_id ?? ''}\0${row.agent_type ?? ''}\0${model}`
+  }
+  function getLocalNamesHub(owner, list) {
+    const hubs = owner._localHubs ??= new WeakMap()
+    let hub = hubs.get(list)
+    if (!hub) {
+      const consumers = new Set()
+      hub = {
+        consumers,
+        unsub: null,
+        onChange() {
+          const byId = list.getSnapshot?.()?.byId
+          for (const consumer of [...consumers]) {
+            if (!consumer.watched.size) continue
+            let dirty = false
+            for (const sid of consumer.watched) {
+              const nextSig = localRowIdentitySignature(byId && Object.hasOwn(byId, sid) ? byId[sid] : undefined)
+              if (nextSig !== consumer.sigs.get(sid)) {
+                consumer.sigs.set(sid, nextSig)
+                dirty = true
+              }
+            }
+            if (dirty) {
+              consumer.version += 1
+              consumer.notify?.()
+            }
+          }
+        },
+      }
+      hubs.set(list, hub)
+    }
+    return hub
   }
   function resolvePeerHostScope(nodeId, { directory, workspaceDirectory } = {}) {
     const rawNode = nodeId == null ? '' : String(nodeId).trim()
@@ -352,10 +465,12 @@
     }
     return null
   }
-  function resolveRelayPeerAvatar({ nodeId, sessionId, names, local, workspaceDirectory, roster, avatarRules, avatars }) {
+  function resolveRelayPeerAvatar({ nodeId, sessionId, names, local, workspaceDirectory, roster, avatarRules, avatars, onWatchLocal }) {
     if (!sessionId || String(sessionId).startsWith('kode:notice:')) return null
     const hostScope = resolvePeerHostScope(nodeId, { directory: names, workspaceDirectory })
     const { isLocalHost, isCurrentHost, viewingLocalHost, currentHostId, targetNode, rawNode } = hostScope
+    const sid = String(sessionId).trim()
+    if (isLocalHost && viewingLocalHost && sid && typeof onWatchLocal === 'function') onWatchLocal(sid)
     const row = (names?.sessions ?? []).find(s => (
       String(s?.address?.session_id) === String(sessionId)
       && (

@@ -12,6 +12,7 @@ import {
   WALLPAPER_DIAGNOSTIC_EVENT,
   WALLPAPER_DIAGNOSTIC_MAX_PER_WINDOW,
   WALLPAPER_DIAGNOSTIC_WINDOW_MS,
+  allowConsoleErrorDiagnostic,
   allowWallpaperDiagnostic,
   createViewDiagnostics,
   diagnosticId,
@@ -163,6 +164,7 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
     FIRST_INTERACTION_EVENTS,
     RENDERER_ERROR_EVENTS,
     WALLPAPER_DIAGNOSTIC_EVENT,
+    allowConsoleErrorDiagnostic,
     allowWallpaperDiagnostic,
     createViewDiagnostics,
     diagnosticRoute,
@@ -919,4 +921,41 @@ test('extension-preload and embed.js forward sanitized wallpaper timing through 
 
   h.views.destroy()
   await Promise.all(diskWrites)
+})
+
+test('console-message error diagnostics preserve subscriber label, React error code, and hashed source while rate limiting storms', async t => {
+  const h = createHarness()
+  t.after(() => h.views.destroy())
+
+  await h.views.show({
+    extension: 'kode.new-ui',
+    view: 'dsh',
+    rect: { x: 0, y: 0, width: 1000, height: 700 },
+    fragment: 'kode-open-session=alpha',
+  })
+  const wc = h.createdViews[0].webContents
+  wc.emit('console-message', {
+    level: 'error',
+    message: '[session-controller] subscriber failed: Error: Minified React error #185; secret-user-text',
+    lineNumber: 88,
+    sourceId: 'http://127.0.0.1:6712/plugins/??dsh-api-session-controller.js?token=tok_secret',
+  })
+  const errEvents = h.events.filter(e => e.event === 'console-error')
+  assert.equal(errEvents.length, 1)
+  assert.equal(errEvents[0].label, '[session-controller]')
+  assert.equal(errEvents[0].reactErrorCode, 185)
+  assert.equal(errEvents[0].errorClass, 'Error')
+  assert.equal(errEvents[0].line, 88)
+  assert.equal(errEvents[0].source, diagnosticId('dsh-api-session-controller.js'))
+  assert.doesNotMatch(JSON.stringify(errEvents[0]), /secret-user-text|tok_secret|127\.0\.0\.1/)
+
+  // Storm cap prevents runaway React #185 loops from flooding disk I/O.
+  for (let i = 0; i < 100; i += 1) {
+    wc.emit('console-message', {
+      level: 'error',
+      message: '[client-store] subscriber failed: Error: Minified React error #185',
+      lineNumber: 88,
+    })
+  }
+  assert.equal(h.events.filter(e => e.event === 'console-error').length, 64)
 })

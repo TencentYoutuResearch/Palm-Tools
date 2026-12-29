@@ -4,9 +4,12 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  CONSOLE_ERROR_DIAGNOSTIC_MAX_PER_WINDOW,
+  CONSOLE_ERROR_DIAGNOSTIC_WINDOW_MS,
   WALLPAPER_DIAGNOSTIC_MAX_PER_WINDOW,
   WALLPAPER_DIAGNOSTIC_WINDOW_MS,
   WALLPAPER_TIMING_STAGES,
+  allowConsoleErrorDiagnostic,
   allowWallpaperDiagnostic,
   createViewDiagnostics,
   diagnosticId,
@@ -252,4 +255,50 @@ test('allowWallpaperDiagnostic caps bursts per window and resets cleanly when wi
   assert.equal(allowWallpaperDiagnostic(record, 5000 + WALLPAPER_DIAGNOSTIC_MAX_PER_WINDOW), false)
   assert.equal(allowWallpaperDiagnostic(record, 5000 + WALLPAPER_DIAGNOSTIC_WINDOW_MS - 1), false)
   assert.equal(allowWallpaperDiagnostic(record, 5000 + WALLPAPER_DIAGNOSTIC_WINDOW_MS), true)
+})
+
+test('rendererError preserves whitelisted subscriber labels, React minified error codes, and hashed source while stripping sensitive text', () => {
+  const parsed = rendererError(
+    '[client-store] subscriber failed: Error: Minified React error #185; visit https://react.dev/errors/185?args[]=secret-prompt-token\n at notify (http://127.0.0.1:6712/plugins/??dsh-client-store.js?token=tok_secret:88:14)',
+    'http://127.0.0.1:6712/plugins/??dsh-client-store.js?bundle=chat&token=tok_secret',
+  )
+  assert.equal(parsed.errorClass, 'Error')
+  assert.equal(parsed.label, '[client-store]')
+  assert.equal(parsed.reactErrorCode, 185)
+  assert.equal(parsed.source, diagnosticId('dsh-client-store.js'))
+  assert.deepEqual(parsed.frames, [{ source: diagnosticId('dsh-client-store.js'), line: 88, column: 14 }])
+  assert.doesNotMatch(JSON.stringify(parsed), /secret|tok_secret|127\.0\.0\.1|react\.dev|args|bundle=/)
+
+  for (const label of ['[session-controller]', '[ui-chat]', '[session-status]', '[session list]']) {
+    const out = rendererError(`${label} subscriber failed: TypeError: user private prompt /Users/alice/secret.txt`)
+    assert.equal(out.label, label)
+    assert.equal(out.errorClass, 'TypeError')
+    assert.doesNotMatch(JSON.stringify(out), /alice|private|secret/)
+  }
+
+  // Non-whitelisted characters (paths, URLs, emails, colons) or oversized labels are rejected.
+  for (const unsafe of [
+    '[/Users/alice/secret] subscriber failed: Error: boom',
+    '[https://example.com] subscriber failed: Error: boom',
+    '[alice@example.com] subscriber failed: Error: boom',
+    '[tok:secret_123] subscriber failed: Error: boom',
+    `[${'a'.repeat(70)}] subscriber failed: Error: boom`,
+  ]) {
+    const out = rendererError(unsafe)
+    assert.equal('label' in out, false, `must reject unsafe label: ${unsafe}`)
+    assert.doesNotMatch(JSON.stringify(out), /alice|example\.com|secret/)
+  }
+
+  // Fallback extraction of React error code from react.dev URL even without `#NNN` text.
+  assert.equal(rendererError('Uncaught Error: visit https://react.dev/errors/310 for details').reactErrorCode, 310)
+})
+
+test('allowConsoleErrorDiagnostic caps console-error bursts per window and resets when window advances', () => {
+  const record = { extension: 'kode.new-ui', name: 'dsh' }
+  for (let i = 0; i < CONSOLE_ERROR_DIAGNOSTIC_MAX_PER_WINDOW; i += 1) {
+    assert.equal(allowConsoleErrorDiagnostic(record, 8000 + i), true)
+  }
+  assert.equal(allowConsoleErrorDiagnostic(record, 8000 + CONSOLE_ERROR_DIAGNOSTIC_MAX_PER_WINDOW), false)
+  assert.equal(allowConsoleErrorDiagnostic(record, 8000 + CONSOLE_ERROR_DIAGNOSTIC_WINDOW_MS - 1), false)
+  assert.equal(allowConsoleErrorDiagnostic(record, 8000 + CONSOLE_ERROR_DIAGNOSTIC_WINDOW_MS), true)
 })
