@@ -467,15 +467,25 @@ impl Store {
             |r| r.get::<_, Option<u64>>(0),
         )?)
     }
-    /// Find a previously queued helper exit, including the old per-event keys.
-    pub(super) fn has_helper_exit(&self, source: &str, assignment: &str, key: &str) -> Result<bool> {
-        Ok(self.db.lock().query_row(
-            "SELECT EXISTS(SELECT 1 FROM messages
-             WHERE source_node=?1 AND source_session=?2
-             AND (idem=?4 OR idem GLOB (?4 || '.[0-9]*'))
-             AND json_extract(body,'$.in_reply_to')=?3)",
-            params![self.node_id, source, assignment, key], |row| row.get(0),
-        )?)
+    /// Find a previously queued helper exit, including receipts from an old runtime ID.
+    pub(super) fn has_helper_exit(&self, source: &str, assignment: &str) -> Result<bool> {
+        let db = self.db.lock();
+        let mut stmt = db.prepare(
+            "SELECT idem FROM messages WHERE source_node=?1 AND source_session=?2
+             AND idem GLOB 'helper.[0-9]*.exit*'
+             AND json_extract(body,'$.in_reply_to')=?3",
+        )?;
+        let rows = stmt.query_map(params![self.node_id, source, assignment], |row| row.get::<_, String>(0))?;
+        for key in rows {
+            let key = key?;
+            let Some((runtime, suffix)) = key.strip_prefix("helper.").and_then(|key| key.split_once('.')) else { continue };
+            if runtime.parse::<u64>().is_ok()
+                && (suffix == "exit" || suffix.strip_prefix("exit.").is_some_and(|seq| seq.parse::<u64>().is_ok()))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn get(&self, id: &str) -> Result<Option<Message>> {
