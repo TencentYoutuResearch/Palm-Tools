@@ -7,6 +7,7 @@ import {
   ALLOWED_SUBSCRIBER_LABELS,
   CONSOLE_ERROR_DIAGNOSTIC_MAX_PER_WINDOW,
   CONSOLE_ERROR_DIAGNOSTIC_WINDOW_MS,
+  CONSOLE_ERROR_MAX_FRAMES,
   WALLPAPER_DIAGNOSTIC_MAX_PER_WINDOW,
   WALLPAPER_DIAGNOSTIC_WINDOW_MS,
   WALLPAPER_TIMING_STAGES,
@@ -268,7 +269,7 @@ test('rendererError preserves fixed-enum subscriber labels, React minified error
   assert.equal(ALLOWED_SUBSCRIBER_LABELS.has(parsed.label), true)
   assert.equal(parsed.reactErrorCode, 185)
   assert.equal(parsed.source, diagnosticId('dsh-client-store.js'))
-  assert.deepEqual(parsed.frames, [{ source: diagnosticId('dsh-client-store.js'), line: 88, column: 14 }])
+  assert.deepEqual(parsed.frames, [{ fn: 'notify', source: diagnosticId('dsh-client-store.js'), line: 88, column: 14 }])
   assert.doesNotMatch(JSON.stringify(parsed), /secret|tok_secret|127\.0\.0\.1|react\.dev|args|bundle=/)
 
   // Real DSH log prefixes map strictly to fixed-enum constants and drop dynamic keys & error details.
@@ -324,6 +325,51 @@ test('rendererError preserves fixed-enum subscriber labels, React minified error
 
   // Fallback extraction of React error code from react.dev URL even without `#NNN` text.
   assert.equal(rendererError('Uncaught Error: visit https://react.dev/errors/310 for details').reactErrorCode, 310)
+})
+
+test('rendererError retains up to 5 sanitized frames for console-error with strict fn/basename/coords redaction', () => {
+  const stack = [
+    '[client-store] subscriber failed: Error: Minified React error #185; secret-user-prompt-body',
+    '    at getRootForUpdatedFiber (http://127.0.0.1:6712/plugins/??client.react-dom-client.js?token=tok_secret:29:48340)',
+    '    at async Object.forceStoreRerender [as rerender] (http://127.0.0.1:6712/plugins/??client.react-dom-client.js?rev=abc:29:108610)',
+    '    at useDirectory (http://127.0.0.1:6712/combo?bundle=kode&token=tok_secret:747:12)',
+    '    at new ClientSessions.$notify (https://user:pass@example.com/Users/alice/private/index-DhwETCdw.js?auth=xyz:88:14)',
+    '    at http://127.0.0.1:6712/Users/alice/secret/app.mjs?key=1:120:5',
+    '    at sixthFrameMustBeDropped (http://127.0.0.1:6712/plugins/??extra.js:999:1)',
+  ].join('\n')
+  const parsed = rendererError(stack, 'http://127.0.0.1:6712/combo?token=tok_secret', { maxFrames: CONSOLE_ERROR_MAX_FRAMES })
+  assert.equal(CONSOLE_ERROR_MAX_FRAMES, 5)
+  assert.equal(parsed.label, 'client-store')
+  assert.equal(parsed.reactErrorCode, 185)
+  assert.equal(parsed.source, diagnosticId('combo'))
+  assert.deepEqual(parsed.frames, [
+    { fn: 'getRootForUpdatedFiber', source: diagnosticId('client.react-dom-client.js'), line: 29, column: 48340 },
+    { fn: 'Object.forceStoreRerender', source: diagnosticId('client.react-dom-client.js'), line: 29, column: 108610 },
+    { fn: 'useDirectory', source: diagnosticId('combo'), line: 747, column: 12 },
+    { fn: 'ClientSessions.$notify', source: diagnosticId('index-DhwETCdw.js'), line: 88, column: 14 },
+    { source: diagnosticId('app.mjs'), line: 120, column: 5 },
+  ])
+  assert.doesNotMatch(
+    JSON.stringify(parsed),
+    /secret|tok_secret|alice|example\.com|127\.0\.0\.1|user:pass|auth=|bundle=|sixthFrameMustBeDropped|prompt-body/,
+  )
+
+  // Unsafe function identifiers (URLs, paths, emails, domains, hyphens, >64 chars, filenames) MUST NOT leak as `fn`.
+  const hostile = [
+    'Error: secret-error-body',
+    '    at /Users/alice/secret.js (http://127.0.0.1:6712/app.js:10:2)',
+    '    at alice@example.com (http://127.0.0.1:6712/app.js:11:2)',
+    '    at evil.example.com (http://127.0.0.1:6712/app.js:12:2)',
+    '    at secret-token-value (http://127.0.0.1:6712/app.js:13:2)',
+    `    at ${'x'.repeat(65)} (http://127.0.0.1:6712/app.js:14:2)`,
+  ].join('\n')
+  const sanitized = rendererError(hostile, undefined, { maxFrames: CONSOLE_ERROR_MAX_FRAMES })
+  assert.equal(sanitized.frames.length, 5)
+  for (const frame of sanitized.frames) {
+    assert.equal('fn' in frame, false, `must drop unsafe fn: ${JSON.stringify(frame)}`)
+    assert.equal(frame.source, diagnosticId('app.js'))
+  }
+  assert.doesNotMatch(JSON.stringify(sanitized), /alice|example\.com|secret|token|x{65}/)
 })
 
 test('allowConsoleErrorDiagnostic caps console-error bursts per window and resets when window advances', () => {

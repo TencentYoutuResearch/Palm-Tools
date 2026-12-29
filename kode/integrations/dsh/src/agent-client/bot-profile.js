@@ -567,8 +567,20 @@
   /** Everything waiting for you across bots: plans, drafted messages, tasks
    *  and runs that need you — inboxItems() now lives in bot-status.js. */
   function useSessionStatuses() {
-    const source = avatarContext?.get?.('uiSession')?.sessionStatus
-    return useSyncExternalStore(source?.subscribe ?? emptyAvatarSubscribe, source?.getSnapshot ?? emptyAvatarSnapshot)
+    const source = typeof avatarContext !== 'undefined' ? avatarContext?.get?.('uiSession')?.sessionStatus : undefined
+    const hasSource = Boolean(source)
+    const sourceRef = typeof useRef === 'function' ? useRef(source) : { current: source }
+    sourceRef.current = source
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribe = stabilize(
+      listener => (hasSource && typeof sourceRef.current?.subscribe === 'function' ? sourceRef.current.subscribe(listener) : emptyAvatarSubscribe(listener)),
+      [hasSource],
+    )
+    const getSnapshot = stabilize(
+      () => (hasSource && typeof sourceRef.current?.getSnapshot === 'function' ? sourceRef.current.getSnapshot() : emptyAvatarSnapshot()),
+      [hasSource],
+    )
+    return useSyncExternalStore(subscribe, getSnapshot)
   }
   /** Unread bot notifications, only when the roster or the notification feed
    *  carries an explicit unread field; the badge itself is the unified
@@ -803,8 +815,11 @@
     const watchesStoreForHost = isLocalHost && typeof watchesStore === 'object' && watchesStore ? watchesStore : emptyBotsWatchesStore
     const watches = useSyncExternalStore(watchesStoreForHost.subscribe, watchesStoreForHost.getSnapshot).data
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
+    const hasSource = Boolean(source)
+    const sourceRef = typeof useRef === 'function' ? useRef(source) : { current: source }
+    sourceRef.current = source
     const catalog = avatarContext?.sessions?.list
-    const readStatuses = () => (isLocalHost ? (source?.getSnapshot?.() ?? emptyAvatarStatuses) : emptyAvatarStatuses)
+    const readStatuses = () => (isLocalHost ? (sourceRef.current?.getSnapshot?.() ?? emptyAvatarStatuses) : emptyAvatarStatuses)
     const readCatalog = () => (isLocalHost ? catalog?.getSnapshot?.()?.byId : undefined)
     // Local link/status sources never decorate a remote host's roster.
     const rosterLinks = isLocalHost ? undefined : []
@@ -818,12 +833,12 @@
     }
     const subscribe = (typeof useCallback === 'function' ? useCallback : fn => fn)(listener => {
       if (!isLocalHost) return emptyAvatarSubscribe(listener)
-      const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
+      const a = hasSource ? sourceRef.current?.subscribe?.(listener) : undefined, b = catalog?.subscribe?.(listener)
       const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
       tree?.add?.(listener)
       const dir = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.subscribe?.(listener) : undefined
       return () => { a?.(); b?.(); tree?.delete?.(listener); dir?.() }
-    }, [isLocalHost, source, catalog])
+    }, [isLocalHost, hasSource, catalog])
     const emptyBotsList = BotsSidebarSection._emptyBots ??= Object.freeze([])
     const snapshotCacheRef = typeof useRef === 'function' ? useRef(null) : { current: null }
     const computeRosterSnapshot = (botsList, statuses, rows, dirSessions) => {
@@ -864,7 +879,7 @@
       if (!isLocalHost) return ''
       const botsList = data?.bots ?? emptyBotsList
       return computeRosterSnapshot(botsList, readStatuses(), readCatalog(), readDirSessions()).key
-    }, [isLocalHost, data?.bots, watches, source, catalog])
+    }, [isLocalHost, data?.bots, watches, hasSource, catalog])
     // The sidebar order & badges depend on pin, live activity timestamps and unread/pending/activity facts for the roster.
     // Reference-keyed caching avoids repeated full serialization and redundant per-bot evaluation across notifications.
     useSyncExternalStore(subscribe, getSnapshot)
@@ -1278,6 +1293,9 @@
   }
   function useBotAvatarStatus(bot, enabled = true, host = 'local') {
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
+    const hasSource = Boolean(source)
+    const sourceRef = typeof useRef === 'function' ? useRef(source) : { current: source }
+    sourceRef.current = source
     const catalog = avatarContext?.sessions?.list
     const remote = Boolean(host && host !== 'local')
     const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
@@ -1285,7 +1303,7 @@
       // A remote roster has no local status, catalog or watch feed: its badge
       // state comes from the remote roster's own unread/activity fields.
       if (!enabled || remote) return () => {}
-      const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
+      const a = hasSource ? sourceRef.current?.subscribe?.(listener) : undefined, b = catalog?.subscribe?.(listener)
       const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
       const watches = typeof watchesListeners === 'object' ? watchesListeners : undefined
       tree?.add?.(listener)
@@ -1295,7 +1313,7 @@
         ? botsStore?.subscribe?.(listener)
         : (typeof botsListeners === 'object' ? (botsListeners?.add?.(listener), () => botsListeners?.delete?.(listener)) : undefined)
       return () => { a?.(); b?.(); tree?.delete?.(listener); watches?.delete?.(listener); dir?.(); roster?.() }
-    }, [enabled, remote, source, catalog])
+    }, [enabled, remote, hasSource, catalog])
     // Snapshot is a primitive: unrelated session changes no longer rerender
     // every partner's avatar or restart its animation.
     const getSnapshot = stabilize(() => {
@@ -1309,14 +1327,14 @@
           : rosterSnap?.data?.bots?.find?.(row => row?.id === bot.id))
         : undefined
       const currentBot = rosterBot && rosterBot !== bot ? { ...bot, ...rosterBot } : bot
-      const statuses = source?.getSnapshot?.(), byId = catalog?.getSnapshot?.()?.byId ?? {}
+      const statuses = sourceRef.current?.getSnapshot?.(), byId = catalog?.getSnapshot?.()?.byId ?? {}
       const watches = typeof watchesSnapshot === 'object' ? watchesSnapshot?.data : undefined
       const dirSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
       const dirSessions = typeof getDirectoryHostSessions === 'function'
         ? getDirectoryHostSessions(dirSnap, dirSnap?.current ?? 'local')
         : dirSnap?.hosts?.find?.(host => host.id === (dirSnap.current ?? 'local'))?.sessions
       return botVisualState(currentBot, statuses, byId, watches, undefined, dirSessions)
-    }, [enabled, bot, remote, source, catalog])
+    }, [enabled, bot, remote, hasSource, catalog])
     return useSyncExternalStore(subscribe, getSnapshot)
   }
   function BotAvatar({ bot, size = 32, preview = false, showStatus = true, status: explicitStatus, host = 'local' }) {

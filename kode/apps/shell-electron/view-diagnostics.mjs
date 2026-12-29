@@ -257,7 +257,16 @@ const SUBSCRIBER_LABEL_MATCHERS = [
   [/^\s*\[connection\]\s+state listener threw:/i, 'connection:state'],
 ]
 export const ALLOWED_SUBSCRIBER_LABELS = Object.freeze(new Set(SUBSCRIBER_LABEL_MATCHERS.map(([, label]) => label)))
+export const CONSOLE_ERROR_MAX_FRAMES = 5
+export const RENDERER_ERROR_MAX_FRAMES = 24
 const SOURCE_FILENAME_PATTERN = /(?:^|[/ (?&])([\w.-]+\.(?:js|mjs|cjs|jsx|ts|tsx))(?:\?[^\s)]*)?(?:#[^\s)]*)?$/
+const EXTENSIONLESS_COMBO_PATTERN = /(?:^|[/ (])(combo)(?:\?[^\s)]*)?(?:#[^\s)]*)?$/
+const FRAME_LOCATION_COORDS_PATTERN = /:(\d{1,7}):(\d{1,7})$/
+const FRAME_V8_LINE_PATTERN = /^\s*at\s+(?:([^\s(][^(]*?)\s+\(([^)\r\n]+)\)|([^\s)\r\n]+))\s*$/
+const FRAME_WEBKIT_LINE_PATTERN = /^\s*([^@\s\r\n]+)@([^\s\r\n]+)\s*$/
+const FRAME_INLINE_PATTERN = /(?:^|[/ (?&])([\w.-]+\.(?:js|mjs|cjs|jsx|ts|tsx)|combo)(?:\?[^\s)]*?)?:(\d{1,7}):(\d{1,7})(?=\)?(?:\s|$))/g
+const FRAME_FN_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$.]{0,63}$/
+const DISALLOWED_FN_SUFFIX = /\.(?:js|mjs|cjs|jsx|ts|tsx|com|net|org|io|dev|app|local|internal)$/i
 
 function matchSubscriberLabel(text) {
   for (const [pattern, label] of SUBSCRIBER_LABEL_MATCHERS) {
@@ -266,25 +275,95 @@ function matchSubscriberLabel(text) {
   return undefined
 }
 
-export function rendererError(message, sourceId) {
+function extractSourceBasename(location) {
+  if (typeof location !== 'string' || !location) return undefined
+  const bounded = location.slice(0, 2048)
+  return bounded.match(SOURCE_FILENAME_PATTERN)?.[1]
+    ?? bounded.match(EXTENSIONLESS_COMBO_PATTERN)?.[1]
+    ?? undefined
+}
+
+function sanitizeFrameFunction(raw) {
+  if (typeof raw !== 'string' || !raw) return undefined
+  const candidate = raw
+    .trim()
+    .replace(/^(?:async\s+|new\s+)+/, '')
+    .replace(/\s+\[as\s+[^\]]+\]$/, '')
+    .trim()
+  if (!FRAME_FN_PATTERN.test(candidate)) return undefined
+  if (candidate.startsWith('.') || candidate.endsWith('.') || candidate.includes('..')) return undefined
+  if ((candidate.match(/\./g)?.length ?? 0) > 2) return undefined
+  if (DISALLOWED_FN_SUFFIX.test(candidate)) return undefined
+  return candidate
+}
+
+function parseFrameLocation(location, fnRaw) {
+  if (typeof location !== 'string' || !location) return null
+  const coords = FRAME_LOCATION_COORDS_PATTERN.exec(location)
+  if (!coords) return null
+  const urlPart = location.slice(0, coords.index)
+  const basename = extractSourceBasename(urlPart)
+  if (!basename) return null
+  const line = Number(coords[1])
+  const column = Number(coords[2])
+  if (!Number.isSafeInteger(line) || line < 0 || !Number.isSafeInteger(column) || column < 0) return null
+  const fn = sanitizeFrameFunction(fnRaw)
+  return {
+    ...(fn ? { fn } : {}),
+    source: diagnosticId(basename),
+    line,
+    column,
+  }
+}
+
+function extractSanitizedFrames(text, maxFrames) {
+  if (maxFrames <= 0) return []
+  const frames = []
+  for (const rawLine of text.split(/\r?\n/)) {
+    if (frames.length >= maxFrames) break
+    const v8 = FRAME_V8_LINE_PATTERN.exec(rawLine)
+    if (v8) {
+      const parsed = v8[2] ? parseFrameLocation(v8[2], v8[1]) : parseFrameLocation(v8[3], undefined)
+      if (parsed) frames.push(parsed)
+      continue
+    }
+    const webkit = FRAME_WEBKIT_LINE_PATTERN.exec(rawLine)
+    if (webkit) {
+      const parsed = parseFrameLocation(webkit[2], webkit[1])
+      if (parsed) frames.push(parsed)
+      continue
+    }
+    FRAME_INLINE_PATTERN.lastIndex = 0
+    let match
+    while ((match = FRAME_INLINE_PATTERN.exec(rawLine)) !== null && frames.length < maxFrames) {
+      const line = Number(match[2])
+      const column = Number(match[3])
+      if (!Number.isSafeInteger(line) || line < 0 || !Number.isSafeInteger(column) || column < 0) continue
+      frames.push({ source: diagnosticId(match[1]), line, column })
+    }
+  }
+  return frames
+}
+
+export function rendererError(message, sourceId, options = {}) {
   const text = String(message ?? '').slice(0, 16000)
   const label = matchSubscriberLabel(text)
   const reactErrorMatch = text.match(/\bReact error #(\d{1,5})\b/i)
     ?? text.match(/\breact\.dev\/errors\/(\d{1,5})\b/i)
     ?? text.match(/\breactjs\.org\/docs\/error-decoder\.html\?invariant=(\d{1,5})\b/i)
   const reactErrorCode = reactErrorMatch ? Number(reactErrorMatch[1]) : undefined
-  const sourceFilename = typeof sourceId === 'string' && sourceId
-    ? sourceId.slice(0, 2048).match(SOURCE_FILENAME_PATTERN)?.[1]
-    : undefined
+  const sourceFilename = extractSourceBasename(sourceId)
+  const maxFrames = Number.isInteger(options?.maxFrames) && options.maxFrames >= 0
+    ? Math.min(options.maxFrames, RENDERER_ERROR_MAX_FRAMES)
+    : RENDERER_ERROR_MAX_FRAMES
   return {
     errorClass: text.match(/\b(?:TypeError|RangeError|ReferenceError|SyntaxError|Error)\b/)?.[0],
     ...(label ? { label } : {}),
     ...(reactErrorCode !== undefined ? { reactErrorCode } : {}),
     ...(sourceFilename ? { source: diagnosticId(sourceFilename) } : {}),
     // DSH combo URLs carry `?…&rev=` between the filename and :line:column.
-    // The query is dropped from the recorded frame just like any other URL.
-    frames: [...text.matchAll(/(?:^|[/ (?&])([\w.-]+\.(?:js|mjs|cjs|jsx|ts|tsx))(?:\?[^\s)]*?)?:(\d+):(\d+)(?=\)?(?:\s|$))/gm)]
-      .slice(0, 24).map(([, source, line, column]) => ({ source: diagnosticId(source), line: Number(line), column: Number(column) })),
+    // Origins, full paths, queries, credentials, and arbitrary error text are stripped.
+    frames: extractSanitizedFrames(text, maxFrames),
   }
 }
 

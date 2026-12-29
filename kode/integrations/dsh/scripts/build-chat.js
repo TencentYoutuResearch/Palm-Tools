@@ -30,6 +30,19 @@ const upstream = await readUpstream()
 let source = upstream.source
 function replace(from, to) { if (!source.includes(from)) throw new Error(`Pinned Chat contract changed: ${from}`); source = source.replace(from, () => to) }
 replace('id: "@deepseek-ai/dsh-client-ui-chat",','id: "@kode/dsh-chat",')
+// Guard event-feed quota observer against partial snapshots or error turns without structured error payload.
+replace(`const { change } = binding.eventSource.getSnapshot();
+							if (change.kind !== "append") return;
+							for (const { event } of change.entries) {
+								if (event.type !== "turn/end" || event.data.reason.kind !== "error") continue;
+								const { code } = event.data.reason.error;`,
+  `const change = binding.eventSource.getSnapshot()?.change;
+							if (change?.kind !== "append" || !Array.isArray(change.entries)) return;
+							for (const entry of change.entries) {
+								const event = entry?.event;
+								if (event?.type !== "turn/end" || event.data?.reason?.kind !== "error") continue;
+								const code = event.data?.reason?.error?.code;
+								if (!code) continue;`)
 // Imported relay messages have no live inbox claim, so remain Context nodes.
 replace('node.kind !== "context" || node.data.content.some', 'node.kind !== "context" || (node.data.source?.kind === "agent-message" && node.data.source?.form === "relay") || node.data.content.some')
 // Treat communication as a conversation row on both sides of a delivery.
