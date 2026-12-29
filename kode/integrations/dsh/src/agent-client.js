@@ -8,7 +8,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   const { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } = React
   const CARD_SECTIONS = 'conversation.session.panel.section'
   const CARD_ENVIRONMENT = 'conversation.session.panel.environment.row'
-  const { ReferenceChip, UserTextRun, IconMicrophoneOutlineRegular, Menu, Modal, Button, Toast, Tooltip, MarkdownDelegateProvider, useMarkdownDelegate, MarkdownText, extractMarkdownPlainText, TerminalBlock, FishLogo, BrandWordmark, StateDot, IconApiOutlineRegular, IconEditOutlineRegular, IconChevronDownOutlineRegular, IconAgentPresetOutlineRegular, IconAgentPresetOutlineMedium, IconSparkleRegular, IconSparkleMedium, IconShieldOutlineMedium, IconNewChatOutlineMedium, IconHubOutlineMedium, MenuItemButton, IconFolderCloseRegular, IconFolderOpenRegular, IconPlusOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconMailReadOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconCloseOutlineRegular, IconGoalOutlineRegular, IconCheckOutlineRegular, IconClockOutlineRegular, IconSearchOutlineRegular, IconLoadingOutlineRegular, IconUsersOutlineRegular, IconWarningOutlineRegular, IconBranchOutlineRegular, IconBranchOutlineMedium, IconChevronRightOutlineRegular, IconDatabaseOutlineRegular, IconSkillOutlineRegular, IconLinkOutlineRegular, IconGaugeOutlineRegular, IconInfoOutlineRegular, IconRemoteConnectionOutlineRegular, IconPersonalizationOutlineRegular, IconPluginPinwheelOutlineRegular, IconUserOutlineRegular, IconRefreshOutlineRegular, IconDownloadOutlineRegular, IconSettingsOutlineRegular, IconCheckCircleOutlineRegular, IconTrashOutlineRegular, IconSlidersTwoOutlineRegular, IconChecklistOutlineRegular, IconHubOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
+  const { ReferenceChip, UserTextRun, IconMicrophoneOutlineRegular, Menu, Modal, Button, Toast, Tooltip, useModalLayer, MarkdownDelegateProvider, useMarkdownDelegate, MarkdownText, extractMarkdownPlainText, TerminalBlock, FishLogo, BrandWordmark, StateDot, IconApiOutlineRegular, IconEditOutlineRegular, IconChevronDownOutlineRegular, IconChevronLeftOutlineRegular, IconAgentPresetOutlineRegular, IconAgentPresetOutlineMedium, IconSparkleRegular, IconSparkleMedium, IconShieldOutlineMedium, IconNewChatOutlineMedium, IconHubOutlineMedium, MenuItemButton, IconFolderCloseRegular, IconFolderOpenRegular, IconPlusOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconMailReadOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconCloseOutlineRegular, IconGoalOutlineRegular, IconCheckOutlineRegular, IconClockOutlineRegular, IconSearchOutlineRegular, IconLoadingOutlineRegular, IconUsersOutlineRegular, IconWarningOutlineRegular, IconBranchOutlineRegular, IconBranchOutlineMedium, IconChevronRightOutlineRegular, IconDatabaseOutlineRegular, IconDataOutlineMedium, IconSkillOutlineRegular, IconLinkOutlineRegular, IconGaugeOutlineRegular, IconInfoOutlineRegular, IconRemoteConnectionOutlineRegular, IconRemoteConnectionOutlineMedium, IconPersonalizationOutlineRegular, IconPersonalizationOutlineMedium, IconArchiveOutlineMedium, IconPluginPinwheelOutlineRegular, IconUserOutlineRegular, IconUserOutlineMedium, IconRefreshOutlineRegular, IconDownloadOutlineRegular, IconSettingsOutlineRegular, IconSettingsOutlineMedium, IconCheckCircleOutlineRegular, IconTrashOutlineRegular, IconSlidersTwoOutlineRegular, IconChecklistOutlineRegular, IconHubOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
   // MarkdownDelegateProvider reads these lazily; getters keep the object identity stable
   // while every read observes the active locale instead of the boot-time language.
   const markdownToolbarLabels = { get codeLabel() { return kodeT('代码') }, get wrapLabel() { return kodeT('自动换行') }, get unwrapLabel() { return kodeT('取消自动换行') } }
@@ -253,6 +253,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       return snap.activeDeviceId ? null : h(native, props)
     })
     wrapSlot(ctx, 'main.conversation', entry => typeof entry.component === 'function', native => props => h(ConversationNavigation, { ...props, native }))
+    wrapSlot(ctx, 'sidebar.settings', entry => typeof entry.component === 'function', native => props => h(KodeSettingsShell, { ...props, native, ctx }))
     wrapSlot(ctx, 'settings.launcher', entry => typeof entry.component === 'function', native => props => h(KodeAccountLauncher, { ...props, native, slots: ctx.slots }))
     ctx.slots.inject('sidebar.session.action', () => ctx.slots.register(
       { name: 'sidebar.session.action', id: 'kode-device-switcher' }, SidebarSessionActions))
@@ -568,12 +569,9 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'kode-memory' }, MemoryPendingBadge))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-memory', order: 5.5, label: () => kodeT('共享记忆') }, MemoryNavIcon))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-hub', order: 5.7, label: () => kodeT('插件与技能') }, HubNavIcon))
+      scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-resume', order: 5.9, label: () => kodeT('导入会话') }, ImportNavIcon))
+      scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-resume' }, () => h(KodeResumePage, { layout: scope.layout })))
       if (kodeEmbedded()) {
-        const KodeMoreItems = ({ onDismiss }) => h(MenuItemButton, {
-          icon: glyph(IMPORT_GLYPH), onSelect: () => { onDismiss?.(); scope.layout.selectPanel('kode-resume') },
-        }, '导入会话')
-        scope.slots.inject('sidebar.panellist.actions', () => scope.slots.register({ name: 'sidebar.panellist.actions', id: 'kode-entries', order: -10 }, KodeMoreItems))
-        scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-resume' }, () => h(KodeResumePage, { layout: scope.layout })))
         // Kode's extension panels follow the installed extensions and their badges.
         let panelSlots = []
         const showPanels = panels => {
