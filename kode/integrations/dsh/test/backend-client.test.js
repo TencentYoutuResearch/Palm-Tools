@@ -86,18 +86,20 @@ test('node session streams require the stream path and an event-stream response'
 test('the local bridge client permits only the read-only native session preview endpoints', async () => {
   const paths = []
   const client = new BackendClient('http://127.0.0.1:9870', 'fixture', { fetch: async (url, request) => {
-    paths.push([new URL(url).pathname, request.method, request.headers.authorization])
+    paths.push([new URL(url).pathname, request.method, request.headers.authorization, request.headers.range, request.headers['if-none-match']])
     return Response.json({ ok: true })
   } })
   await client.call('/api/v1/sessions/12/fs-stat?path=sample')
   await client.call('/api/v1/sessions/12/fs-list?path=sample')
   await client.media('/api/v1/sessions/12/fs-download?path=sample', 'GET')
   await client.media('/api/v1/sessions/12/fs-archive?path=sample', 'HEAD')
+  await client.media('/api/v1/sessions/12/media?path=clip.mp4', 'GET', 'bytes=0-15', undefined, 'W/"1-2"')
   assert.deepEqual(paths, [
-    ['/api/v1/sessions/12/fs-stat', 'GET', 'Bearer fixture'],
-    ['/api/v1/sessions/12/fs-list', 'GET', 'Bearer fixture'],
-    ['/api/v1/sessions/12/fs-download', 'GET', 'Bearer fixture'],
-    ['/api/v1/sessions/12/fs-archive', 'HEAD', 'Bearer fixture'],
+    ['/api/v1/sessions/12/fs-stat', 'GET', 'Bearer fixture', undefined, undefined],
+    ['/api/v1/sessions/12/fs-list', 'GET', 'Bearer fixture', undefined, undefined],
+    ['/api/v1/sessions/12/fs-download', 'GET', 'Bearer fixture', undefined, undefined],
+    ['/api/v1/sessions/12/fs-archive', 'HEAD', 'Bearer fixture', undefined, undefined],
+    ['/api/v1/sessions/12/media', 'GET', 'Bearer fixture', 'bytes=0-15', 'W/"1-2"'],
   ])
   await assert.rejects(client.call('/api/v1/sessions/12/fs-stat?path=sample', {}), /unsupported backend path/)
   await assert.rejects(client.call('/api/v1/sessions/12/commands'), /unsupported backend path/)

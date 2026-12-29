@@ -189,20 +189,21 @@ test('owner node media proxy preserves Range and streams the 206 body', async t 
   const { createServer } = await import('node:http')
   let handler
   const calls = []
+  let upstreamResponder = () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('ef'))
+      controller.close()
+    },
+  }), { status: 206, headers: {
+    'content-type': 'video/mp4',
+    'content-range': 'bytes 4-5/10',
+    'content-length': '2',
+    'accept-ranges': 'bytes',
+  } })
   const backend = new BackendClient('https://bridge.example', 'bridge-token', {
     fetch: async (url, options) => {
       calls.push({ url, options })
-      return new Response(new ReadableStream({
-        start(controller) {
-          controller.enqueue(new TextEncoder().encode('ef'))
-          controller.close()
-        },
-      }), { status: 206, headers: {
-        'content-type': 'video/mp4',
-        'content-range': 'bytes 4-5/10',
-        'content-length': '2',
-        'accept-ranges': 'bytes',
-      } })
+      return upstreamResponder(url, options)
     },
   })
   registerNodesApi({
@@ -217,13 +218,82 @@ test('owner node media proxy preserves Range and streams the 206 body', async t 
   const denied = await fetch(url, { headers: { 'x-fixture-role': 'guest' } })
   assert.equal(denied.status, 403)
   assert.equal(calls.length, 0)
+
+  // Without upstream ETag, Cache-Control stays private, no-store while Range/206 headers pass through
   const response = await fetch(url, { headers: { range: 'bytes=4-5' } })
   assert.equal(response.status, 206)
+  assert.equal(response.headers.get('cache-control'), 'private, no-store')
+  assert.equal(response.headers.get('etag'), null)
   assert.equal(response.headers.get('content-range'), 'bytes 4-5/10')
+  assert.equal(response.headers.get('accept-ranges'), 'bytes')
+  assert.equal(response.headers.get('content-length'), '2')
   assert.equal(await response.text(), 'ef')
   assert.equal(calls[0].url, 'https://bridge.example/api/v1/nodes/dev-box/sessions/7/media?path=clip+1.mp4')
   assert.equal(calls[0].options.headers.range, 'bytes=4-5')
+  assert.equal(calls[0].options.headers['if-none-match'], undefined)
   assert.equal(calls[0].options.headers.authorization, 'Bearer bridge-token')
+
+  // With upstream ETag, 200 and 206 switch Cache-Control to private, max-age=0, must-revalidate and forward ETag
+  const tag = 'W/"dev-1-10-1700000000"'
+  upstreamResponder = (_upstreamUrl, options) => {
+    if (options.headers['if-none-match'] === tag) {
+      return new Response(null, { status: 304, headers: { etag: tag, 'accept-ranges': 'bytes' } })
+    }
+    if (options.headers.range === 'bytes=0-3') {
+      return new Response('0123', {
+        status: 206,
+        headers: {
+          etag: tag,
+          'content-type': 'video/mp4',
+          'content-range': 'bytes 0-3/10',
+          'content-length': '4',
+          'accept-ranges': 'bytes',
+        },
+      })
+    }
+    return new Response('0123456789', {
+      status: 200,
+      headers: {
+        etag: tag,
+        'content-type': 'video/mp4',
+        'content-length': '10',
+        'accept-ranges': 'bytes',
+      },
+    })
+  }
+
+  const fullWithEtag = await fetch(url)
+  assert.equal(fullWithEtag.status, 200)
+  assert.equal(fullWithEtag.headers.get('etag'), tag)
+  assert.equal(fullWithEtag.headers.get('cache-control'), 'private, max-age=0, must-revalidate')
+  assert.equal(fullWithEtag.headers.get('accept-ranges'), 'bytes')
+  assert.equal(fullWithEtag.headers.get('content-length'), '10')
+  assert.equal(await fullWithEtag.text(), '0123456789')
+
+  const rangedWithEtag = await fetch(url, { headers: { range: 'bytes=0-3' } })
+  assert.equal(rangedWithEtag.status, 206)
+  assert.equal(rangedWithEtag.headers.get('etag'), tag)
+  assert.equal(rangedWithEtag.headers.get('cache-control'), 'private, max-age=0, must-revalidate')
+  assert.equal(rangedWithEtag.headers.get('content-range'), 'bytes 0-3/10')
+  assert.equal(rangedWithEtag.headers.get('content-length'), '4')
+  assert.equal(await rangedWithEtag.text(), '0123')
+
+  const revalidated = await fetch(url, { headers: { 'if-none-match': tag } })
+  assert.equal(revalidated.status, 304)
+  assert.equal(revalidated.headers.get('etag'), tag)
+  assert.equal(revalidated.headers.get('cache-control'), 'private, max-age=0, must-revalidate')
+  assert.equal(revalidated.headers.get('x-content-type-options'), 'nosniff')
+  assert.equal(await revalidated.text(), '')
+  assert.equal(calls.at(-1).options.headers['if-none-match'], tag)
+
+  // Non-media upstream responses remain blocked with 415 without leaking ETag
+  upstreamResponder = () => new Response('<script>alert(1)</script>', {
+    status: 200,
+    headers: { etag: tag, 'content-type': 'text/html' },
+  })
+  const rejectedHtml = await fetch(url)
+  assert.equal(rejectedHtml.status, 415)
+  assert.equal(rejectedHtml.headers.get('etag'), null)
 })
 
 test('a slow 1000-event history page hits the host deadline and becomes a retryable 504', async t => {

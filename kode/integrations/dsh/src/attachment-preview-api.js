@@ -446,6 +446,9 @@ export function registerAttachmentPreviewApi(ctx, deps = {}) {
     kind: 'exact',
     path: '/api/kode/attachment',
     handler: async (req, res, peer) => {
+      const controller = new AbortController()
+      const { signal } = controller
+      res.once?.('close', () => { if (!res.writableEnded) controller.abort() })
       const admitted = admitHostRequest(ctx, req, peer)
       if ('rejection' in admitted || admitted.peer?.principal?.kind !== 'owner') return send(res, 403, { error: 'Host owner required' })
       if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'GET required' })
@@ -455,8 +458,9 @@ export function registerAttachmentPreviewApi(ctx, deps = {}) {
       const target = attachmentTarget(name, id, root)
       if (!target) return send(res, 400, { error: 'Unsupported attachment' })
       const canonicalRoot = await realpath(root).catch(() => null)
+      if (signal.aborted) return
       if (!canonicalRoot) return send(res, 404, { error: 'Attachment unavailable' })
-      return serve(req, res, target.path, target.mime, [canonicalRoot])
+      return serve(req, res, target.path, target.mime, [canonicalRoot], Infinity, undefined, signal)
     },
   })
 }
