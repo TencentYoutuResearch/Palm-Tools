@@ -81,6 +81,8 @@ function createHarness(overrides = {}) {
     useState,
     useRef,
     useEffect: () => {},
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
     useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
     kodeT,
     window: { addEventListener() {}, removeEventListener() {} },

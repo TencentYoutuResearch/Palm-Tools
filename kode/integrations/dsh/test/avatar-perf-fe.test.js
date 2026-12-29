@@ -1106,7 +1106,7 @@ test('Instant switch: PanelAgentRow & SessionParentSection parallelize useAvatar
     resolveChildParentSession: () => ({ id: 's-parent', name: '小奏', isPartnerMain: true, bot: { id: 'b1', avatar: 'gallery/kanade' }, profile: { type: 'custom', avatar: { id: 'gallery/kanade' } } }),
     resolveSidebarSessionAvatarHint: ({ sessionId }) => ({ avatarId: 'gallery/kanade', partnerMain: true, botId: 'b1', source: 'bot', rowKnown: true, sessionId }),
     seedSidebarSessionWallpaperHint: (hostId, sid, hint) => { parentOrder.push(['seed', hostId, sid, hint.avatarId, hint.partnerMain]) },
-    avatarContext: { get: name => name === 'uiWorkspace' ? { openSession: id => { parentOrder.push(['open', id]); return Promise.resolve() } } : undefined },
+    avatarContext: { get: name => name === 'uiWorkspace' ? { openSession: id => { assert.equal(id, 's-parent'); parentOrder.push(['open', id]); return Promise.resolve() } } : undefined },
     panelAvatarState: () => 'delegating',
     SessionPanelRow: 'SessionPanelRow',
     AgentAvatar: 'AgentAvatar',

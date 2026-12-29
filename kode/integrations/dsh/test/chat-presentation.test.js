@@ -355,8 +355,7 @@ test('chat history auto-loads an older page at the top and on mobile pull-down',
 
 test('historical chat entries pair ACP wrappers one-to-one by turn and arguments', () => {
   const helpers = source.slice(source.indexOf('function locationCoordinates'), source.indexOf('//#endregion', source.indexOf('function historicalKodeWrappers')))
-  const scope = vm.createContext({})
-  vm.runInContext(helpers, scope)
+  const historicalKodeWrappers = new Function(`${helpers}\nreturn historicalKodeWrappers`)()
   const entriesStart = source.indexOf('const duplicateWrappers =')
   const entriesEnd = source.indexOf('const deferCompletedTurns', entriesStart)
   const selectEntries = vm.compileFunction(source.slice(entriesStart, entriesEnd) + 'return entries;', [
@@ -392,7 +391,7 @@ test('historical chat entries pair ACP wrappers one-to-one by turn and arguments
   const nodeStore = new Map(nodes.map(node => [node.key, node]))
   const grouped = { entries: order.map(key => ({ key, kind: 'node' })) }
   for (const groupedView of [undefined, grouped]) {
-    const entries = selectEntries(order, nodeStore, scope.historicalKodeWrappers, groupedView, [], () => true, { useMemo: compute => compute() })
+    const entries = selectEntries(order, nodeStore, historicalKodeWrappers, groupedView, [], () => true, { useMemo: compute => compute() })
     assert.deepEqual(entries.map(entry => entry.key), order.filter(key => !['create-wrapper', 'send-wrapper'].includes(key)))
   }
 })

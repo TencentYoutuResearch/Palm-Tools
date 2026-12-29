@@ -591,7 +591,7 @@ test('BotProposalCard persists done & partial-failure states across restart via 
       return { bots: rosterData?.bots ?? [] }
     },
   }
-  vm.runInNewContext(between('  const BOT_SLUG =', '  // Profile card body shared by'), scope)
+  compileA1ProposalScope(scope)
 
   const renderWith = (host, props) => {
     activeHost = host

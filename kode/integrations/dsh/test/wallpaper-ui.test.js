@@ -968,7 +968,7 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
   const paStylesStart = paSource.indexOf('  const PA_STYLES = `')
   const paStylesEnd = paSource.indexOf('  function installPaCockpitStyles(', paStylesStart)
   assert.ok(paStylesStart > 0 && paStylesEnd > paStylesStart, 'found PA_STYLES in pa-cockpit.js')
-  const paCss = vm.runInNewContext(`${paSource.slice(paStylesStart, paStylesEnd)}\nPA_STYLES`, {})
+  const paCss = new Function(`${paSource.slice(paStylesStart, paStylesEnd)}\nreturn PA_STYLES`)()
 
   const dir = await mkdtemp(join(tmpdir(), 'kode-wallpaper-motion-'))
   const videoPath = join(dir, 'loop.mp4')
@@ -1858,7 +1858,7 @@ test('ConversationBackground wires throttled onFailure avatar catalog refresh fo
     useSessionTreeLinks: () => [],
     botOfSession: () => undefined,
   }
-  vm.runInNewContext(bgSlice, scope)
+  Object.assign(scope, new Function('globalThis', ...Object.keys(scope), `${bgSlice}\nreturn { ConversationBackground }`)(scope, ...Object.values(scope)))
 
   const sessions = { list: { getSnapshot: () => ({ byId: {} }) } }
   hooks.resetCursor()
@@ -1937,7 +1937,7 @@ test('ConversationBackground resolves single scene root on first render via layo
     useSessionTreeLinks: () => [],
     botOfSession: () => undefined,
   }
-  vm.runInNewContext(bgSlice, scope)
+  Object.assign(scope, new Function('globalThis', ...Object.keys(scope), `${bgSlice}\nreturn { ConversationBackground }`)(scope, ...Object.values(scope)))
 
   const sessions = { list: { getSnapshot: () => ({ byId: {} }) } }
   const render = () => {
@@ -2020,7 +2020,7 @@ test('BackgroundVideo avoids aborting pending play() on transient focus jitter a
     navigator: {},
     h: (_type, props) => props,
   }
-  vm.runInNewContext(videoSlice, scopeA)
+  Object.assign(scopeA, new Function('globalThis', ...Object.keys(scopeA), `${videoSlice}\nreturn { BackgroundVideo }`)(scopeA, ...Object.values(scopeA)))
   hooksA.resetCursor()
   scopeA.BackgroundVideo({ src: '/jitter.mp4', animate: true })
   assert.deepEqual(events, ['play'])
@@ -2084,7 +2084,7 @@ test('BackgroundVideo avoids aborting pending play() on transient focus jitter a
     navigator: {},
     h: (_type, props) => props,
   }
-  vm.runInNewContext(videoSlice, scopeB)
+  Object.assign(scopeB, new Function('globalThis', ...Object.keys(scopeB), `${videoSlice}\nreturn { BackgroundVideo }`)(scopeB, ...Object.values(scopeB)))
   hooksB.resetCursor()
   scopeB.BackgroundVideo({ src: '/abort.mp4', animate: true })
   for (let i = 0; i < 10; i++) {
@@ -2156,7 +2156,7 @@ test('BackgroundVideo deduplicates play() while playPending or !video.paused and
     navigator: {},
     h: (_type, props) => props,
   }
-  vm.runInNewContext(videoSlice, scope)
+  Object.assign(scope, new Function('globalThis', ...Object.keys(scope), `${videoSlice}\nreturn { BackgroundVideo }`)(scope, ...Object.values(scope)))
 
   const render = () => {
     hooks.resetCursor()
@@ -2388,7 +2388,11 @@ test('wallpaper diagnostics resolves relative URLs for cacheLikely, propagates p
     useSessionTreeLinks: () => [],
     botOfSession: () => undefined,
   }
-  vm.runInNewContext(fullSlice, scope)
+  Object.assign(scope, new Function(
+    'globalThis',
+    ...Object.keys(scope),
+    `${fullSlice}\nreturn { ConversationBackground, BackgroundVideo, isWallpaperUrlCacheLikely, clearWallpaperTimings, markWallpaperSessionOpened, getWallpaperTimings }`,
+  )(scope, ...Object.values(scope)))
 
   // 1. Direct check on isWallpaperUrlCacheLikely: relative URL resolves against globalThis.location.href even when deltaMs > 40!
   assert.equal(
