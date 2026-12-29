@@ -93,7 +93,7 @@ function historicalKodeWrappers(order, nodes) {
     const root = node.data.root;
     const { toolName, readArg } = sessionToolFields(root);
     if (toolName === "kode_native_commandExecution" && !root.isError) {
-      const item = Object.fromEntries(["title", "command", "input", "rawInput", "server", "ServerName", "tool", "name", "ToolName", "arguments", "args"]
+      const item = Object.fromEntries(["title", "command", "input", "rawInput", "server", "ServerName", "tool", "name", "ToolName", "arguments", "Arguments", "args"]
         .map(key => [key, readArg(key)]));
       const fingerprint = kodeMcpCommandFingerprint(item);
       if (!fingerprint) continue;

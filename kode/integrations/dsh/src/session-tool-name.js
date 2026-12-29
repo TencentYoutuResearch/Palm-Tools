@@ -127,5 +127,5 @@ export function kodeMcpCommandFingerprint(item) {
   if (!name) return null
   let input = item.input ?? item.rawInput
   if (typeof input === 'string') input = JSON.parse(input)
-  return kodeToolFingerprint(name, input?.arguments ?? input?.args ?? item.arguments ?? item.args)
+  return kodeToolFingerprint(name, input?.arguments ?? input?.Arguments ?? input?.args ?? item.arguments ?? item.Arguments ?? item.args)
 }

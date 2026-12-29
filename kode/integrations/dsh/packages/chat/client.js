@@ -10508,7 +10508,7 @@ function kodeMcpCommandFingerprint(item) {
   if (!name) return null
   let input = item.input ?? item.rawInput
   if (typeof input === 'string') input = JSON.parse(input)
-  return kodeToolFingerprint(name, input?.arguments ?? input?.args ?? item.arguments ?? item.args)
+  return kodeToolFingerprint(name, input?.arguments ?? input?.Arguments ?? input?.args ?? item.arguments ?? item.Arguments ?? item.args)
 }
 function sessionToolFields(root) {
   const call = root?.call ?? root;
@@ -10557,7 +10557,7 @@ function historicalKodeWrappers(order, nodes) {
     const root = node.data.root;
     const { toolName, readArg } = sessionToolFields(root);
     if (toolName === "kode_native_commandExecution" && !root.isError) {
-      const item = Object.fromEntries(["title", "command", "input", "rawInput", "server", "ServerName", "tool", "name", "ToolName", "arguments", "args"]
+      const item = Object.fromEntries(["title", "command", "input", "rawInput", "server", "ServerName", "tool", "name", "ToolName", "arguments", "Arguments", "args"]
         .map(key => [key, readArg(key)]));
       const fingerprint = kodeMcpCommandFingerprint(item);
       if (!fingerprint) continue;

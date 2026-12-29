@@ -1238,16 +1238,17 @@ export class AgentRuntimeAdapter {
           const callId = runtime.callIdentity(params.turnId, item.id)
           // Wait until completion to correlate the wrapper with a durable
           // local call. Local handlers that skip logCall contribute no evidence.
-          const pending = pendingMcpItems.get(callId)
+          const alreadyLogged = runtime.nativeCalls.has(callId)
           const key = item.type === 'commandExecution' && runtime.proxy?.definition.name === 'kode'
-            && !runtime.nativeCalls.has(callId) && kodeMcpCommandFingerprint(item)
+            && !alreadyLogged && kodeMcpCommandFingerprint(item)
           if (method === 'item/started' && key) {
             pendingMcpItems.set(callId, { item, time: performance.now() })
             continue
           }
-          if (method === 'item/completed' && (pending || key)) {
-            pendingMcpItems.delete(callId)
-            const calls = key ? runtime.localMcpCalls?.get(key) : undefined
+          const pending = method === 'item/completed' ? pendingMcpItems.get(callId) : undefined
+          if (pending) pendingMcpItems.delete(callId)
+          if (method === 'item/completed' && !alreadyLogged && key) {
+            const calls = runtime.localMcpCalls?.get(key)
             const earliest = (pending?.time ?? performance.now()) - 1000
             const match = calls?.findIndex(call => call.turnId === params.turnId && call.time >= earliest) ?? -1
             if (match >= 0) {
@@ -1256,9 +1257,9 @@ export class AgentRuntimeAdapter {
             }
           }
           const descriptor = nativeToolDescriptor(item)
-          if (method === 'item/started' && !runtime.nativeCalls.has(callId)) { this.logCall(agent, callId, descriptor.name, descriptor.args); runtime.nativeCalls.add(callId) }
+          if (method === 'item/started' && !alreadyLogged) { this.logCall(agent, callId, descriptor.name, descriptor.args); runtime.nativeCalls.add(callId) }
           if (method === 'item/completed') {
-            if (!runtime.nativeCalls.has(callId)) this.logCall(agent, callId, descriptor.name, descriptor.args)
+            if (!alreadyLogged) this.logCall(agent, callId, descriptor.name, descriptor.args)
             this.logResult(agent, callId, [{ type: 'text', text: item.kind || item.input ? JSON.stringify(item) : item.aggregatedOutput ?? JSON.stringify(item) }], ['failed', 'declined'].includes(item.status))
             runtime.nativeCalls.delete(callId)
           }

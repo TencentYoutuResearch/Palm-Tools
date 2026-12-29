@@ -367,14 +367,14 @@ test('historical chat entries pair ACP wrappers one-to-one by turn and arguments
     data: { root: { call: { name, argsRaw: JSON.stringify(args) } } },
   })
   const wrap = (key, name, args, { server = 'kode', turn = 1, failed = false } = {}) => {
-    const wrapper = node(key, 'kode_native_commandExecution', { title: 'MCP Tool ' + name, input: { server, tool: name, arguments: args } }, turn)
+    const wrapper = node(key, 'kode_native_commandExecution', { title: 'MCP Tool ' + name, input: { ServerName: server, ToolName: name, Arguments: args } }, turn)
     wrapper.data.root.isError = failed
     return wrapper
   }
   const create = 'kode_sessions_create', send = 'kode_sessions_send'
   const nodes = [
     wrap('create-wrapper', create, { title: 'First', nested: { b: 2, a: 1 } }),
-    wrap('send-wrapper', send, { session_id: 'peer' }),
+    node('send-wrapper', 'kode_native_commandExecution', { title: 'MCP Tool ' + send, ServerName: 'kode', ToolName: send, Arguments: { session_id: 'peer' } }),
     node('create', create, { nested: { a: 1, b: 2 }, title: 'First' }),
     node('send', send, { session_id: 'peer' }),
     node('second-create', create, { title: 'Second' }),
