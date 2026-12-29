@@ -22,7 +22,11 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 fn fix(dir: &Path, name: &str) {
-    fs::write(dir.join("src/a.rs"), name).unwrap();
+    fs::write(
+        dir.join("src/a.rs"),
+        format!("{}{name}", "code\n".repeat(2100)),
+    )
+    .unwrap();
     git(dir, &["add", "src/a.rs"]);
     git(dir, &["commit", "-m", &format!("fix: {name}")]);
 }
@@ -41,6 +45,9 @@ fn fixture(root: &Path) -> (Arc<Ctx>, Arc<Hub>) {
     let repo = root.join("main");
     fs::create_dir_all(repo.join("src")).unwrap();
     git(&repo, &["init"]);
+    fs::write(repo.join("src/a.rs"), "initial").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "feat: seed"]);
     fix(&repo, "one");
     fix(&repo, "two");
     for name in ["first", "second"] {
@@ -65,14 +72,14 @@ fn fixture(root: &Path) -> (Arc<Ctx>, Arc<Hub>) {
 }
 
 #[tokio::test]
-async fn shared_streak_creates_one_pair_even_when_the_representative_changes() {
+async fn shared_streak_creates_one_decision_even_when_the_representative_changes() {
     let tmp = tempfile::tempdir().unwrap();
     let (_ctx, hub) = fixture(tmp.path());
     let report = aggregate(&hub, false).unwrap();
     assert_eq!(report["summary"]["architecture_smells_count"], 1);
-    assert_eq!(report["summary"]["proposals_created_count"], 2);
+    assert_eq!(report["summary"]["proposals_created_count"], 1);
     let before = ext::pa_proposals(&hub, true).unwrap();
-    assert_eq!(before.len(), 2);
+    assert_eq!(before.len(), 1);
     let path = &before[0].payload["evidence"]["workspace"];
     let other = if path == tmp.path().join("first").to_str().unwrap() {
         "second"
@@ -86,6 +93,12 @@ async fn shared_streak_creates_one_pair_even_when_the_representative_changes() {
     assert_eq!(report["summary"]["architecture_smells_count"], 1);
     assert_eq!(report["summary"]["proposals_created_count"], 0);
     assert_eq!(json!(ext::pa_proposals(&hub, true).unwrap()), json!(before));
+    let result = ext::pa_review(&hub, &before[0].id, "approve_once", None).unwrap();
+    assert_eq!(result.payload["user_review"]["outcome"], "approve");
+    assert_eq!(
+        aggregate(&hub, false).unwrap()["summary"]["proposals_created_count"],
+        0
+    );
 }
 
 #[tokio::test]
@@ -95,19 +108,24 @@ async fn branch_specific_commit_keeps_both_streaks() {
     fix(&tmp.path().join("second"), "branch");
     let report = aggregate(&hub, false).unwrap();
     assert_eq!(report["summary"]["architecture_smells_count"], 2);
-    assert_eq!(report["summary"]["proposals_created_count"], 4);
+    assert_eq!(report["summary"]["proposals_created_count"], 1);
+    assert!(report["pre_review"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["outcome"] == "duplicate"));
     let rows = ext::pa_proposals(&hub, true).unwrap();
-    for category in ["architecture_smell", "verification_dod"] {
-        let mut evidence: Vec<_> = rows
-            .iter()
-            .filter(|r| r.category == category)
-            .map(|r| commit_preview(&r.payload["evidence"]))
-            .collect();
-        evidence.sort_by_key(Vec::len);
-        assert_eq!(evidence.len(), 2);
-        assert_eq!(evidence[0].len(), 2);
-        assert_eq!(evidence[1][1..], evidence[0]);
-    }
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].category, "architecture_smell");
+    assert_eq!(rows[0].payload["pre_review"]["gap"]["current"], 2101);
+    let result = ext::pa_review(&hub, &rows[0].id, "ignore_demote", None).unwrap();
+    assert_eq!(result.payload["user_review"]["outcome"], "reject");
+    fix(&tmp.path().join("second"), "again");
+    assert_eq!(
+        aggregate(&hub, false).unwrap()["summary"]["proposals_created_count"],
+        0
+    );
+    assert!(ext::pa_proposals(&hub, true).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -139,7 +157,7 @@ async fn legacy_pending_sibling_keys_are_respected_per_category() {
     fix(&root, "new evidence");
     assert_eq!(
         aggregate(&hub, false).unwrap()["summary"]["proposals_created_count"],
-        2
+        1
     );
 }
 
@@ -156,4 +174,87 @@ async fn identity_includes_commits_beyond_the_preview() {
     assert_eq!(preview.len(), 12);
     assert!(streak.starts_with(&preview.concat()));
     assert_eq!(streak.len(), 13 * preview[0].len());
+}
+
+#[tokio::test]
+async fn repaired_files_do_not_escape_triage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_ctx, hub) = fixture(tmp.path());
+    for name in ["main", "first", "second"] {
+        fs::write(tmp.path().join(name).join("src/a.rs"), "small").unwrap();
+    }
+    assert_eq!(
+        aggregate(&hub, false).unwrap()["pre_review"][0]["outcome"],
+        "reject"
+    );
+    assert!(ext::pa_proposals(&hub, true).unwrap().is_empty());
+}
+
+// Offline replay. The daily JSON digest is truncated, so read the full markdown
+// and resolve historical blobs in an explicitly supplied single repository.
+// Never follow workspace paths in the report or load post-run user decisions.
+#[test]
+#[ignore = "requires a local reflection markdown file and its Git repository"]
+fn replay_reflection() {
+    let root = std::env::var("REPLAY_REPO").unwrap();
+    let report = fs::read_to_string(std::env::var("REPLAY_MD").unwrap()).unwrap();
+    let saved: Vec<Value> =
+        serde_json::from_slice(&fs::read(std::env::var("REPLAY_PROPOSALS").unwrap()).unwrap())
+            .unwrap();
+    let mut seen = HashSet::new();
+    let mut old = HashSet::new();
+    let mut counts = BTreeMap::new();
+    for block in report.split("\n- ").skip(1) {
+        let mut rows = block.lines();
+        let (workspace, module) = rows.next().unwrap().split_once(" · ").unwrap();
+        let mut smell = saved
+            .iter()
+            .map(|row| &row["payload"]["evidence"])
+            .find(|e| e["workspace"] == workspace && e["module"] == module)
+            .unwrap()
+            .clone();
+        // The legacy key could merge different streaks in one directory.
+        let shas = rows
+            .take_while(|l| l.starts_with("  - "))
+            .map(|l| l.split('`').nth(1).unwrap())
+            .collect::<Vec<_>>();
+        let preview = commit_preview(&smell);
+        if preview.len() != shas.len()
+            || !preview
+                .iter()
+                .zip(&shas)
+                .all(|(full, short)| full.starts_with(short))
+        {
+            // Recover the other streak from commit records in sibling checkouts.
+            smell["commits"] = Value::Array(
+                shas.into_iter()
+                    .map(|sha| {
+                        saved
+                            .iter()
+                            .map(|row| &row["payload"]["evidence"])
+                            .filter(|e| e["module"] == module)
+                            .flat_map(|e| e["commits"].as_array().unwrap())
+                            .find(|c| c["commit"].as_str().unwrap().starts_with(sha))
+                            .unwrap()
+                            .clone()
+                    })
+                    .collect(),
+            );
+        }
+        for category in ["architecture_smell", "verification_dod"] {
+            old.insert((category.to_string(), legacy_key(category, &smell)));
+        }
+        smell["workspace"] = json!(root);
+        let review = triage::review(&smell, Path::new(&root), &HashSet::new(), &mut seen, false);
+        *counts.entry(plain(&review["outcome"])).or_insert(0) += 1;
+        if review["outcome"] == "approve" {
+            println!("architecture_smell {review}");
+        }
+    }
+    println!("old={} new={counts:?}", old.len());
+    assert!(!old.is_empty());
+    assert_eq!(saved.len(), old.len());
+    for row in saved {
+        assert!(old.remove(&(plain(&row["category"]), plain(&row["payload"]["dedup_key"]))));
+    }
 }
