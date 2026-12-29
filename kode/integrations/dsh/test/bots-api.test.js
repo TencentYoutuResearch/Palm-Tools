@@ -271,6 +271,7 @@ test('a watch run starts the bot in the watched folder at the capped mode, keyed
   const id = await runBotForWatch(ctx, backend, { bot_id: 'b1', task: 'Check docs', workspace: '/repo', permission: 'plan', title: 'Kit · Docs' }, 'watch.run-1')
   assert.equal(id, 's1')
   assert.deepEqual(registered, [{ path: '/repo', title: undefined }], 'a watched folder joins dsh as itself')
+  assert.equal(created[0].initial_message_source, 'kode-watch')
   assert.equal(created[0].permission, 'read-only')
   assert.equal(created[0].title, 'Kit · Docs')
   assert.equal(created[0].model, 'm')
@@ -285,19 +286,21 @@ test('a watch run starts the bot in the watched folder at the capped mode, keyed
 
 test('a watch run goes into the bot main conversation while it exists instead of a new session', async () => {
   const created = [], prompted = []
+  const session = createTestSession('main-1', [])
   const roster = { bots: [{ id: 'b1', name: 'Kit', backend_key: 'claude', permission_ceiling: 'acceptEdits', main_session: { runtime: 'dsh', session_id: 'main-1' } }], workspaces: { b1: '/bots/b1' } }
   let archived = [], listed = [{ sessionId: 'main-1' }]
   const signal = new AbortController().signal
   const services = {
     kodeAgents: runtime,
     kodeSessionCreator: { create: async input => { created.push(input); return { address: { session_id: 'fresh' } } } },
-    sessionController: { list: async () => ({ items: listed }), prompt: async (input, given) => { prompted.push([input, given]); return { accepted: true } } },
+    sessionController: { resolveAgent: async () => ({ agent: { session, ctx: { sessions: { flush: async () => {} } } } }), list: async () => ({ items: listed }), prompt: async (input, given) => { prompted.push([input, given]); return { accepted: true } } },
     workspaceRegistry: { get archivedSessionIds() { return archived }, list: () => [], resolveByPath: async () => ({}), create: async () => {} },
   }
   const ctx = { get: name => services[name] }
   const backend = { call: async () => roster }
   assert.equal(await runBotForWatch(ctx, backend, { bot_id: 'b1', task: '企微新消息', workspace: '/repo' }, 'watch.run-1', signal), 'main-1')
   assert.deepEqual(created, [])
+  assert.deepEqual(session.snapshotEvents().map(({ type, data }) => ({ type, data })), [{ type: 'plugin:kode/browser-external-input', data: { kind: 'watch' } }])
   assert.deepEqual(prompted[0][0], { sessionId: 'main-1', requestId: 'watch.run-1', mode: 'queue', content: [{ type: 'text', text: '企微新消息' }] })
   assert.equal(prompted[0][1], signal)
   archived = ['main-1']

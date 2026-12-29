@@ -1665,7 +1665,9 @@ export class RuntimeBridge {
         this.markDirty(sessionId, { structural: true })
       }
       const mode = this.inputMode(sessionId, payload)
-      const accepted = await this.prompt(sessionId, id, { ...payload, mode })
+      const accepted = payload.report_kind === undefined
+        ? await controller.prompt({ sessionId, requestId: id, mode, content: [{ type: 'text', text: payload.text }] }, this.stop.signal)
+        : await this.prompt(sessionId, id, payload)
       this.coldStamps.delete(sessionId)
       this.markDirty(sessionId)
       const agent = this.service('agents')?.get?.(sessionId)
@@ -1782,7 +1784,7 @@ export class RuntimeBridge {
     const { agent, error } = await controller.resolveAgent(sessionId)
     if (error) throw new Error(error.message)
     const title = typeof payload.report_title === 'string' && payload.report_title.trim() ? payload.report_title.trim().slice(0, 120) : 'Kode 通知'
-    agent.followup({ id: requestId, role: 'user', source: { kind: 'agent-message', form: 'relay', reportKind: payload.report_kind, title,
+    agent.followup({ id: requestId, role: 'user', source: { kind: 'agent-message', form: 'relay', reportKind: ['watch', 'subtask', 'system'].includes(payload.report_kind) ? payload.report_kind : 'system', title,
       ...(typeof payload.report_session === 'string' ? { reportSource: payload.report_session } : {}) }, content })
     await agent.ctx.parallel?.('session/flush', agent.session)
     return { accepted: true }

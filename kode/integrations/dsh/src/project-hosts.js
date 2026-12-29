@@ -705,11 +705,11 @@ export class ProjectHosts {
     await this.saving
   }
 }
-export async function registerProjectHosts(ctx, config) {
+export async function registerProjectHosts(ctx, config, browserAgent) {
   ctx.effect(() => registerWorktreeApi(ctx, { ledgerCacheMs: 15_000, ...config }), 'kode.worktree-api')
   ctx.effect(() => registerSessionEnvironment(ctx), 'kode.session-environment')
   ctx.effect(() => registerGitChangesApi(ctx), 'kode.git-changes-api')
-  ctx.effect(() => registerBrowserApi(ctx, { ...config, browserProfileDirectory: config.browserProfileDirectory ?? join(dirname(config.stateFile ?? join(homedir(), '.config/kode/owners.json')), 'sidebar-browser') }), 'kode.browser-api')
+  ctx.effect(() => registerBrowserApi(ctx, { ...config, browserAgent, browserProfileDirectory: config.browserProfileDirectory ?? join(dirname(config.stateFile ?? join(homedir(), '.config/kode/owners.json')), 'sidebar-browser') }), 'kode.browser-api')
   const manager = new ProjectHosts(ctx, config); await manager.load()
   ctx.effect(() => registerHostDirectory(ctx, config), 'kode.host-directory')
   ctx.effect(() => registerNativeSessionDirectory(ctx, config.backendClient), 'kode.native-session-directory')
@@ -727,7 +727,7 @@ export async function registerProjectHosts(ctx, config) {
       let body = ''; for await (const part of req) { body += part; if (Buffer.byteLength(body) > 65536) throw new Error('Request too large') }
       const creator = ctx.get('kodeSessionCreator'); if (!creator) throw new Error('Session creator unavailable')
       const { delegationRoute, ...input } = JSON.parse(body)
-      json(res, 200, await creator.create(input, undefined, delegationRoute))
+      json(res, 200, await creator.create(input, undefined, delegationRoute, { ownerInteractive: !delegationRoute && req.headers['sec-fetch-site'] !== 'cross-site' }))
     } catch (error) { json(res, 400, { error: error.message }) }
   } }), 'kode.session-create-api')
   ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/api/kode/transport', handler: async (req, res, peer) => {
