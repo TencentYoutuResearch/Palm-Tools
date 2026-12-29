@@ -1,4 +1,4 @@
-import { scheduler } from 'node:timers/promises'
+import { scheduler, setTimeout as delay } from 'node:timers/promises'
 import { readSessionList } from './session-list-read.js'
 import { admitHostRequest } from './host-admission.js'
 import { startupTrace } from './startup-trace.js'
@@ -15,7 +15,8 @@ export const DIRECTORY_PATH = '/api/kode/host-directory'
 // rechecked, since a live tab writes its transcript on the first prompt.
 const transcriptStates = new WeakMap(), MISS_RECHECK_MS = 60_000
 const DIRECTORY_TRANSCRIPT_CONCURRENCY = 4
-const DIRECTORY_TRANSCRIPT_BATCH = 256
+const DIRECTORY_TRANSCRIPT_BATCH = 64
+const DIRECTORY_TRANSCRIPT_BATCH_GAP_MS = 100
 function transcriptState(client) {
   let state = transcriptStates.get(client)
   if (!state) { state = { seen: new Map(), jobs: new Map(), running: false, batchSupported: true }; transcriptStates.set(client, state) }
@@ -69,7 +70,8 @@ function deferTranscript(client, tab, onSettled) {
     void (async () => {
       try {
         while (state.jobs.size) {
-          await scheduler.yield()
+          if (totalChecked) await delay(DIRECTORY_TRANSCRIPT_BATCH_GAP_MS, undefined, { ref: false })
+          else await scheduler.yield()
           if (state.batchSupported) {
             const batch = [...state.jobs.entries()].slice(0, DIRECTORY_TRANSCRIPT_BATCH)
             try {
@@ -77,8 +79,16 @@ function deferTranscript(client, tab, onSettled) {
               totalChecked += batch.length
               batchedCount += batch.length
               continue
-            } catch {
-              state.batchSupported = false
+            } catch (error) {
+              if (error?.status === 404 || error?.status === 405) state.batchSupported = false
+              else {
+                for (const [key] of batch) {
+                  state.seen.set(key, { available: true, expires: Date.now() + MISS_RECHECK_MS })
+                  state.jobs.delete(key)
+                }
+                totalChecked += batch.length
+                continue
+              }
             }
           }
           const batch = [...state.jobs.entries()].slice(0, DIRECTORY_TRANSCRIPT_CONCURRENCY)
@@ -194,7 +204,15 @@ export async function hostDirectory(ctx, config = {}, indexRead) {
     }
     const candidates = [...saved.values()].filter(tab => !blankIds.has(tab.session_id) && !blankIds.has(tab.dsh_session_id)
       && !represented(tab, tab.dsh_session_id ?? importedSessionId(tab)))
-    const present = config.deferCold ? candidates.map(tab => deferTranscript(client, tab, onSettled)) : await Promise.all(candidates.map(tab => hasTranscript(client, tab)))
+    const present = []
+    if (config.deferCold) {
+      for (const tab of candidates) present.push(deferTranscript(client, tab, onSettled))
+    } else {
+      for (let i = 0; i < candidates.length; i += DIRECTORY_TRANSCRIPT_CONCURRENCY) {
+        const batch = candidates.slice(i, i + DIRECTORY_TRANSCRIPT_CONCURRENCY)
+        present.push(...await Promise.all(batch.map(tab => hasTranscript(client, tab))))
+      }
+    }
     const pendingTranscripts = present.filter(value => value === undefined).length
     if (pendingTranscripts) { result.pendingSessionChecks = true; result.pendingSessionCheckCount = (result.pendingSessionCheckCount ?? 0) + pendingTranscripts }
     for (const [i, tab] of candidates.entries()) {

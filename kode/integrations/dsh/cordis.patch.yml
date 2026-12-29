@@ -54,3 +54,7 @@
 # Keep the official sidebar chrome with a private top-level Chromium page provider.
 - id: ui-sidebar-browser
   disabled: true
+# A local Host can briefly be busy loading the session directory.
+- id: typert-gateway
+  config:
+    websocketHeartbeatIntervalMs: 5000

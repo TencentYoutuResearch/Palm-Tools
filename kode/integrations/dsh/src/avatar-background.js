@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, open, readFile, readdir, rename, stat, unlink } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
@@ -533,8 +534,36 @@ function requestHasVersion(request, options) {
 
 const videoPool = createThumbPool(1)
 const videoJobs = new Map()
+let videoPrewarm
+let videoLastRequestAt = 0
+const VIDEO_IDLE_MS = 5000
 
-export async function resolveBackgroundVideo(path, cacheDir, exec = execFileAsync) {
+export async function prewarmBackgroundVideos(candidates, signal, exec = execFileAsync) {
+  for await (const { path, cacheDir } of candidates) {
+    signal.throwIfAborted()
+    while (videoPrewarm || videoPool.stats().active || Date.now() - videoLastRequestAt < VIDEO_IDLE_MS) {
+      await delay(VIDEO_IDLE_MS, undefined, { signal, ref: false })
+    }
+    const controller = new AbortController()
+    const warmSignal = AbortSignal.any([signal, controller.signal])
+    videoPrewarm = { path, controller }
+    try {
+      await resolveBackgroundVideo(path, cacheDir, exec, warmSignal)
+    } catch {
+      // The gallery may change while idle work is scheduled.
+    } finally {
+      videoPrewarm = undefined
+    }
+    await delay(VIDEO_IDLE_MS, undefined, { signal, ref: false })
+  }
+}
+
+export async function resolveBackgroundVideo(path, cacheDir, exec = execFileAsync, warmSignal) {
+  if (!warmSignal) {
+    videoLastRequestAt = Date.now()
+    if (videoPrewarm?.path !== path) videoPrewarm?.controller.abort()
+  }
+  warmSignal?.throwIfAborted()
   const source = await stat(path, { bigint: true })
   if (!source.isFile() || source.size > BigInt(MAX_BACKGROUND_VIDEO_BYTES) || source.size <= 0n) throw new Error('Invalid video file')
   if (source.size <= VIDEO_PROXY_MIN_BYTES) return { path }
@@ -546,17 +575,20 @@ export async function resolveBackgroundVideo(path, cacheDir, exec = execFileAsyn
     scheduleMediaCacheSweep(cacheDir, proxy)
     return { path: proxy }
   }
+  if (warmSignal?.aborted) return { path, immutable: false }
   if (!videoJobs.has(proxy) && videoJobs.size < 8) {
     activeCacheFiles.add(proxy)
-    videoJobs.set(proxy, videoPool.run(1, false, async () => {
+    const job = videoPool.run(1, !warmSignal, async () => {
       const temporary = join(cacheDir, `${key}.${randomUUID()}.tmp.mp4`)
       try {
         await mkdir(cacheDir, { recursive: true })
+        warmSignal?.throwIfAborted()
         await exec('ffmpeg', ['-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file',
           '-f', 'mov', '-enable_drefs', '0', '-i', path,
           '-map', '0:v:0', '-vf', "scale=w='min(960,iw)':h='min(540,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
-          '-r', '24', '-c:v', 'libx264', '-threads', '2', '-crf', '26', '-pix_fmt', 'yuv420p',
-          '-movflags', '+faststart', '-an', temporary], { timeout: 120_000 })
+          '-r', '24', '-c:v', 'libx264', '-threads', warmSignal ? '1' : '2', '-crf', '26', '-pix_fmt', 'yuv420p',
+          '-movflags', '+faststart', '-an', temporary], { timeout: 120_000, signal: warmSignal })
+        warmSignal?.throwIfAborted()
         const proxySize = (await stat(temporary, { bigint: true })).size
         if (sourceRevision(await stat(path, { bigint: true })) === revision && proxySize > 0n && proxySize < source.size
           && proxySize <= BigInt(MAX_BACKGROUND_VIDEO_BYTES)) {
@@ -569,13 +601,16 @@ export async function resolveBackgroundVideo(path, cacheDir, exec = execFileAsyn
       } finally {
         activeCacheFiles.delete(proxy)
         await unlink(temporary).catch(() => {})
+        if (warmSignal?.aborted) videoJobs.delete(proxy)
         if (videoJobs.has(proxy)) {
           const retry = setTimeout(() => videoJobs.delete(proxy), 60_000)
           retry.unref()
         }
       }
-    }))
+    })
+    videoJobs.set(proxy, job)
   }
+  if (warmSignal) await videoJobs.get(proxy)
   // The source and proxy have different bytes and byte ranges at this URL.
   return { path, immutable: false }
 }

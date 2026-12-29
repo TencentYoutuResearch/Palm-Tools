@@ -85,6 +85,7 @@ export class ProjectHosts {
     this.hosts = []; this.portals = new Map(); this.pending = new Map(); this.closingPortals = new Map(); this.saving = Promise.resolve(); this.closed = false; this.directoryCache = new Map(); this.directoryJobs = new Map(); this.dirtyDirectories = new Set()
     this.unified = config.backendClient ? new UnifiedHosts(config.backendClient) : undefined
     this.document = this.unified
+    this.localDirectoryJobs = new Map()
     this.saved = new Map()
     this.deployments = new Map()
   }
@@ -127,10 +128,27 @@ export class ProjectHosts {
       await writeFile(temp, JSON.stringify(this.hosts), { mode: 0o600 }); await rename(temp, this.file)
     }); return this.saving
   }
+  async loadForRead() {
+    if (this.hostsLoadedUntil > Date.now()) return
+    if (!this.hostsLoading) {
+      this.hostsLoading = this.load().then(() => {
+        this.hostsLoadedUntil = Date.now() + 2000
+      }).finally(() => { this.hostsLoading = undefined })
+    }
+    await this.hostsLoading
+  }
   async directory(current = 'local', { deferCold = false } = {}) {
     const client = this.config.backendClient
-    const indexRead = client && new BackendDocument(client, 'session-index').read()
-    const [local, index] = await Promise.all([hostDirectory(this.ctx, { ...this.config, deferCold }, indexRead), indexRead])
+    let localJob = this.localDirectoryJobs.get(deferCold)
+    if (!localJob) {
+      const indexRead = client && new BackendDocument(client, 'session-index').read()
+      localJob = Promise.all([
+        hostDirectory(this.ctx, { ...this.config, deferCold }, indexRead),
+        indexRead,
+      ]).finally(() => this.localDirectoryJobs.delete(deferCold))
+      this.localDirectoryJobs.set(deferCold, localJob)
+    }
+    const [local, index] = await localJob
     for (const host of this.hosts) {
       if (this.directoryJobs.has(host.id)) continue
       const previous = this.directoryCache.get(host.id)
@@ -193,7 +211,14 @@ export class ProjectHosts {
         const job = this.localRecoveryJob
         return job && job.id === query.get('recovery') ? json(res, 200, job) : json(res, 404, { error: '找不到此次服务重启，请重新连接。' })
       }
-      if (this.document) await this.load()
+      if (this.document) {
+        if (req.method === 'GET') await this.loadForRead()
+        else {
+          await this.hostsLoading
+          this.hostsLoadedUntil = 0
+          await this.load()
+        }
+      }
       if (req.method === 'GET') {
         if (query.has('deployment')) return this.deploymentResponse(req, res, query.get('deployment'), query.get('events') === '1')
         if (query.get('view') === 'directory') return json(res, 200, await this.directory(current, { deferCold: query.get('fast') === '1' }))

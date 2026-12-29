@@ -250,7 +250,10 @@ export function registerWorktreeApi(ctx, config = {}) {
   const defaultLedgerCacheMs = Number.isFinite(config.ledgerCacheMs) && config.ledgerCacheMs > 0 ? config.ledgerCacheMs : 0
   const CACHED_QUERY_DEFAULT_MS = 15_000
   const CACHED_QUERY_MAX_MS = 120_000
-  const invalidateLedgerCache = () => { ledgerCache.clear() }
+  const invalidateLedgerCache = () => {
+    ledgerCache.clear()
+    inflightLedgers.clear()
+  }
   const makeSend = res => (status, value) => {
     res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
     res.end(JSON.stringify(value))
@@ -281,9 +284,12 @@ export function registerWorktreeApi(ctx, config = {}) {
           return send(200, cached.value)
         }
       }
-      if (refresh) ledgerCache.delete(baseKey)
+      if (refresh) {
+        ledgerCache.delete(baseKey)
+        inflightLedgers.delete(`${baseKey}\0false`)
+      }
       const cacheKey = `${baseKey}\0${refresh}`
-      let pending = inflightLedgers.get(cacheKey)
+      let pending = inflightLedgers.get(cacheKey) ?? (!refresh && inflightLedgers.get(`${baseKey}\0true`))
       if (!pending) {
         const run = (async () => {
           let value
@@ -303,7 +309,10 @@ export function registerWorktreeApi(ctx, config = {}) {
             const workspaces = ctx.get('workspaceRegistry')?.list() ?? []
             value = await creator.inspectLedgerFallback({ workspaces, repo })
           }
-          ledgerCache.set(baseKey, { value, at: Date.now() })
+          if (inflightLedgers.get(cacheKey) === pending) {
+            if (ledgerCache.size >= 32) ledgerCache.delete(ledgerCache.keys().next().value)
+            ledgerCache.set(baseKey, { value, at: Date.now() })
+          }
           return value
         })()
         pending = run.finally(() => {
