@@ -1,4 +1,4 @@
-import { desktopFiles } from './desktop-files.js'
+import { archiveFolders, desktopFiles } from './desktop-files.js'
 import { installConnection } from '@deepseek-ai/dsh-client-connection/client'
 import { waitForSessionService } from './readiness.js'
 import { createModelCatalogReader } from './model-catalog.js'
@@ -135,6 +135,7 @@ export async function apply(ctx) {
 
   const service = {
     desktop,
+    archiveFolders,
     get current() { return current }, path: pathFor, fetch: fetchHost,
     subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) }, getSnapshot: () => snapshot,
     async select(host, target = {}) {

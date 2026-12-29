@@ -13,6 +13,8 @@ import { join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { findMachOInTgz } from '../../../deploy/vendor-macho.mjs'
 
+import { buildAgentClient, stageAgentClient } from './build-agent-client.js'
+
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 // Refuse mixed-version artifacts: all custom browser bundles must be rebuilt
 // against the runtime shipped by the extension before packaging.
@@ -20,6 +22,7 @@ const expected = JSON.parse(await readFile(join(root, 'kode-extension/package.js
 const actual = JSON.parse(await readFile(join(root, 'node_modules/@deepseek-ai/dsh-client-connection/package.json'), 'utf8')).version
 if (actual !== expected) throw new Error(`Build dependencies are ${actual}; install dsh ${expected} dependencies before packaging`)
 const output = join(root, 'dist/kode-extension')
+await buildAgentClient()
 const staging = await mkdtemp(join(tmpdir(), 'kode-extension-'))
 const packageRoot = join(staging, 'package')
 const roots = new Set(['assets', 'locale', 'packages', 'scripts', 'src'])
@@ -44,6 +47,7 @@ try {
   // ship the private UI packages as bundled dependencies instead.
   const path = join(packageRoot, 'package.json')
   const pkg = JSON.parse(await readFile(path, 'utf8'))
+  await stageAgentClient(packageRoot, pkg)
   pkg.bundledDependencies = []
   for (const [name, spec] of Object.entries(pkg.dependencies)) {
     if (!spec.startsWith('file:packages/')) continue

@@ -771,7 +771,7 @@ function zipSync(data, opts) {
 }
 
 // packages/transport/desktop-files.js
-async function archiveFolders(entries, active) {
+async function archiveFolders(entries, active, limitMiB = 32) {
   const files = /* @__PURE__ */ Object.create(null);
   let count = 0, bytes = 0;
   async function visit(entry, prefix) {
@@ -791,11 +791,12 @@ async function archiveFolders(entries, active) {
     } else {
       const file = await new Promise((resolve2, reject) => entry.file(resolve2, reject));
       bytes += file.size;
-      if (bytes > 32 * 1024 * 1024) throw new Error("\u6587\u4EF6\u5939\u8D85\u8FC7 32 MiB\uFF0C\u8BF7\u624B\u52A8\u538B\u7F29\u540E\u4E0A\u4F20\u3002");
+      if (bytes > limitMiB * 1024 * 1024) throw new Error(`\u6587\u4EF6\u5939\u8D85\u8FC7 ${limitMiB} MiB\uFF0C\u8BF7\u624B\u52A8\u538B\u7F29\u540E\u4E0A\u4F20\u3002`);
       files[key] = new Uint8Array(await file.arrayBuffer());
     }
   }
   for (const entry of entries) await visit(entry, "");
+  if (!active()) throw new Error("\u4F1A\u8BDD\u5DF2\u5207\u6362\uFF0C\u5DF2\u53D6\u6D88\u4E0A\u4F20\u3002");
   return new File([zipSync(files, { level: 0 })], entries.length === 1 ? entries[0].name + ".zip" : "folders.zip", { type: "application/zip" });
 }
 function desktopFiles(env, snapshot2) {
@@ -3500,6 +3501,7 @@ async function apply(ctx) {
   }
   const service = {
     desktop,
+    archiveFolders,
     get current() {
       return current;
     },

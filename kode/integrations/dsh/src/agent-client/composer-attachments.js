@@ -1,31 +1,3 @@
-  // Expanded at build time because the desktop client is a classic script.
-  /* @paZip */
-  async function zipComposerDirectory(entry, signal) {
-    const files = Object.create(null)
-    let size = 0
-    async function visit(node, prefix) {
-      signal.throwIfAborted()
-      if (!node.name || /[\\/]/.test(node.name) || ['.', '..'].includes(node.name)) throw new Error(kodeT('附件上传失败'))
-      const path = prefix + node.name
-      if (node.isFile) {
-        const file = await new Promise((resolve, reject) => node.file(resolve, reject))
-        size += file.size
-        if (size > 50 * 1024 * 1024) throw new Error(kodeT('附件上传失败'))
-        files[path] = new Uint8Array(await file.arrayBuffer())
-        return
-      }
-      const reader = node.createReader()
-      for (;;) {
-        const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject))
-        if (!batch.length) break
-        for (const child of batch) await visit(child, path + '/')
-      }
-    }
-    await visit(entry, '')
-    signal.throwIfAborted()
-    return new File([paZip.zipSync(files, { level: 0 })], entry.name + '.zip', { type: 'application/zip' })
-  }
-
   function releaseComposerAttachment(item) {
     item.controller.abort()
     if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
@@ -35,7 +7,7 @@
     const { signal } = item.controller
     const path = scope ? '/incognito/' + scope + '/attachments' : '/attachments'
     try {
-      if (item.directory) item.file = await zipComposerDirectory(item.directory, signal)
+      if (item.directory) item.file = await transport.archiveFolders([item.directory], () => !signal.aborted, 50)
       const file = item.file
       if (!file.size || file.size > 50 * 1024 * 1024) throw new Error(kodeT('附件上传失败'))
       const uploadId = crypto.randomUUID()

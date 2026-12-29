@@ -1,11 +1,10 @@
-import { build } from 'esbuild'
 import { createDelegationRolesProposalKit } from '../src/delegation-roles-card.js'
 import { desktopUpdateState } from '../src/desktop-update-contract.mjs'
 import { queueOrigin } from '../src/queue-steering.js'
 import { relayPattern } from '../src/relay-pattern.js'
 import { resolveKodeSessionTool } from '../src/session-tool-name.js'
 import { check, dictionaries, readTable } from './i18n-table.js'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -27,13 +26,8 @@ export async function readAgentClientSource() {
     Promise.all(sections.map(([, file]) => readFile(new URL(file, parts), 'utf8'))),
     readFile(localFileLinks, 'utf8'),
   ])
-  const zip = await build({
-    stdin: { contents: "export { zipSync } from 'fflate'", resolveDir: fileURLToPath(new URL('../', import.meta.url)) },
-    bundle: true, write: false, format: 'iife', globalName: 'paZip', minify: true,
-  })
   let index = 0
   return source.replace(includes, () => bodies[index++])
-    .replace('/* @paZip */', () => zip.outputFiles[0].text)
     .replace('/* @localMarkdownFileLinks */', () => localFileLinksBody.trimEnd())
     .replace('/* @desktopUpdateState */ null', () => desktopUpdateState.toString())
     .replace('/* @queueOrigin */ null', () => queueOrigin.toString())
@@ -47,6 +41,13 @@ export async function buildAgentClient(outputDir = defaultOutputDir) {
   const source = await readAgentClientSource()
   await mkdir(outputDir, { recursive: true })
   await writeFile(join(outputDir, 'agent-client.js'), source)
+}
+
+// Staging has no build dependencies. Pack exactly the client built at the source root.
+export async function stageAgentClient(packageRoot, manifest) {
+  await mkdir(join(packageRoot, 'lib'), { recursive: true })
+  await copyFile(join(defaultOutputDir, 'agent-client.js'), join(packageRoot, 'lib/agent-client.js'))
+  delete manifest.scripts.prepack
 }
 
 if (import.meta.main) await buildAgentClient()

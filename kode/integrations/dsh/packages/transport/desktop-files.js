@@ -2,7 +2,7 @@ import { zipSync } from 'fflate/browser'
 
 // Only walk entries supplied by Chromium for the current user gesture. Never
 // give the renderer an IPC that archives arbitrary filesystem paths.
-export async function archiveFolders(entries, active) {
+export async function archiveFolders(entries, active, limitMiB = 32) {
   const files = Object.create(null)
   let count = 0, bytes = 0
   async function visit(entry, prefix) {
@@ -22,11 +22,12 @@ export async function archiveFolders(entries, active) {
     } else {
       const file = await new Promise((resolve, reject) => entry.file(resolve, reject))
       bytes += file.size
-      if (bytes > 32 * 1024 * 1024) throw new Error('文件夹超过 32 MiB，请手动压缩后上传。')
+      if (bytes > limitMiB * 1024 * 1024) throw new Error(`文件夹超过 ${limitMiB} MiB，请手动压缩后上传。`)
       files[key] = new Uint8Array(await file.arrayBuffer())
     }
   }
   for (const entry of entries) await visit(entry, '')
+  if (!active()) throw new Error('会话已切换，已取消上传。')
   return new File([zipSync(files, { level: 0 })], entries.length === 1 ? entries[0].name + '.zip' : 'folders.zip', { type: 'application/zip' })
 }
 
