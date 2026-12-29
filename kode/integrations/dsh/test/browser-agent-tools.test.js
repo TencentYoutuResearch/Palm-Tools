@@ -92,3 +92,16 @@ test('structured login failures are rendered as text even for screenshot request
   })
   assert.equal(tool.output.render(args, result)[0].type, 'text')
 })
+
+test('background challenge output tells the model to wait for owner verification', async () => {
+  const authRequired = { code: 'CAPTCHA_REQUIRED', ephemeral: true, url: 'https://app.example/' }
+  const { agent, tool } = register(() => {
+    throw Object.assign(new Error('页面需要人工完成验证码。'), {
+      code: authRequired.code, visibility: 'background', authRequired,
+    })
+  })
+  const result = await tool.execute({ action: 'navigate', url: authRequired.url }, { agent })
+  assert.equal(result.visibility, 'background')
+  assert.deepEqual(result.authRequired, authRequired)
+  assert.match(result.error, /去登录.*重试/)
+})

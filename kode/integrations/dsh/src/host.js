@@ -222,7 +222,7 @@ export async function apply(ctx, config = {}) {
   const active = new Map()
   const browserAgent = createBrowserAgentBroker({
     logger: ctx.logger,
-    isTrusted: agent => isOwnerBrowserSession(agent, id => active.get(id)?.agent.session ?? ctx.sessions?.get?.(id)),
+    isTrusted: (agent, options) => isOwnerBrowserSession(agent, id => active.get(id)?.agent.session ?? ctx.sessions?.get?.(id), options),
   })
   ctx.inject?.(['sessionController'], scope => scope.effect(() => installOwnerBrowserPrompt(scope.sessionController), 'kode.browser-owner-prompt'))
   ctx.inject?.(['commands'], scope => scope.effect(() => installOwnerNativeCommands(scope.commands), 'kode.browser-owner-command'))
