@@ -4,9 +4,13 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  ALLOWED_SUBSCRIBER_LABELS,
+  CONSOLE_ERROR_DIAGNOSTIC_MAX_PER_WINDOW,
+  CONSOLE_ERROR_DIAGNOSTIC_WINDOW_MS,
   WALLPAPER_DIAGNOSTIC_MAX_PER_WINDOW,
   WALLPAPER_DIAGNOSTIC_WINDOW_MS,
   WALLPAPER_TIMING_STAGES,
+  allowConsoleErrorDiagnostic,
   allowWallpaperDiagnostic,
   createViewDiagnostics,
   diagnosticId,
@@ -252,4 +256,82 @@ test('allowWallpaperDiagnostic caps bursts per window and resets cleanly when wi
   assert.equal(allowWallpaperDiagnostic(record, 5000 + WALLPAPER_DIAGNOSTIC_MAX_PER_WINDOW), false)
   assert.equal(allowWallpaperDiagnostic(record, 5000 + WALLPAPER_DIAGNOSTIC_WINDOW_MS - 1), false)
   assert.equal(allowWallpaperDiagnostic(record, 5000 + WALLPAPER_DIAGNOSTIC_WINDOW_MS), true)
+})
+
+test('rendererError preserves fixed-enum subscriber labels, React minified error codes, and hashed source while stripping sensitive text', () => {
+  const parsed = rendererError(
+    '[client-store] subscriber failed: Error: Minified React error #185; visit https://react.dev/errors/185?args[]=secret-prompt-token\n at notify (http://127.0.0.1:6712/plugins/??dsh-client-store.js?token=tok_secret:88:14)',
+    'http://127.0.0.1:6712/plugins/??dsh-client-store.js?bundle=chat&token=tok_secret',
+  )
+  assert.equal(parsed.errorClass, 'Error')
+  assert.equal(parsed.label, 'client-store')
+  assert.equal(ALLOWED_SUBSCRIBER_LABELS.has(parsed.label), true)
+  assert.equal(parsed.reactErrorCode, 185)
+  assert.equal(parsed.source, diagnosticId('dsh-client-store.js'))
+  assert.deepEqual(parsed.frames, [{ source: diagnosticId('dsh-client-store.js'), line: 88, column: 14 }])
+  assert.doesNotMatch(JSON.stringify(parsed), /secret|tok_secret|127\.0\.0\.1|react\.dev|args|bundle=/)
+
+  // Real DSH log prefixes map strictly to fixed-enum constants and drop dynamic keys & error details.
+  const knownCases = [
+    ['[session-controller] subscriber failed: TypeError: user private prompt /Users/alice/secret.txt', 'session-controller'],
+    ['[session-controller] event feed subscriber failed: Error: Minified React error #185', 'session-controller:event-feed'],
+    ['[session-controller] reference sources subscriber failed: Error: boom', 'session-controller:reference-sources'],
+    ['[workspace-controller] subscriber failed: Error: boom', 'workspace-controller'],
+    ['[ui-chat] subscriber failed: Error: boom', 'ui-chat'],
+    ['[ui-chat] turn kind nodes subscriber failed: Error: boom', 'ui-chat:turn-kind-nodes'],
+    ['[ui-chat] node source secret-node-key-99 subscriber failed: Error: Minified React error #185', 'ui-chat:node-source'],
+    ['[ui-chat] node bottom source secret-node-key-99 subscriber failed: Error: boom', 'ui-chat:node-bottom-source'],
+    ['[ui-chat] node process source secret-node-key-99 subscriber failed: Error: boom', 'ui-chat:node-process-source'],
+    ['[ui-conversation] Location data secret-loc-42 subscriber failed: Error: boom', 'ui-conversation:location-data'],
+    ['[ui-session] main binding subscriber failed: Error: boom', 'ui-session:main-binding'],
+    ['[session-status] Session status subscriber failed: Error: boom', 'session-status'],
+    ['[session-status] subscriber failed: Error: boom', 'session-status'],
+    ['client-modules: synchronization subscriber failed Error: secret-token', 'client-modules:synchronization'],
+    ['client-modules: release change subscriber failed Error: secret-token', 'client-modules:release-change'],
+    ['client-modules: synced configuration subscriber failed Error: secret-token', 'client-modules:synced-configuration'],
+    ['client-modules: modules subscriber failed Error: secret-token', 'client-modules:modules'],
+    ['root standard-source subscriber failed: Error: Minified React error #185', 'root-standard-source'],
+    ['scope-adapter subscriber failed: Error: Minified React error #185', 'scope-adapter'],
+    ['Shortcut configuration subscriber failed: Error: secret-token', 'shortcut-configuration'],
+    ['locale subscriber crashed: Error: secret-token', 'locale'],
+    ['[ui-message-feedback] subscriber threw: Error: secret-token', 'ui-message-feedback'],
+    ['[ui-skill] lexicon listener failed: Error: secret-token', 'ui-skill:lexicon'],
+    ['[connection] state listener threw: Error: secret-token', 'connection:state'],
+  ]
+  for (const [msg, expectedLabel] of knownCases) {
+    const out = rendererError(msg)
+    assert.equal(out.label, expectedLabel, `expected ${expectedLabel} for: ${msg}`)
+    assert.equal(ALLOWED_SUBSCRIBER_LABELS.has(out.label), true)
+    assert.doesNotMatch(JSON.stringify(out), /alice|private|secret|tok_/)
+  }
+
+  // Credentials, arbitrary bracketed text, unknown client-modules labels, paths, URLs, emails MUST NEVER persist as label.
+  for (const unsafe of [
+    '[tok_secret123] subscriber failed: Error: x',
+    '[alice secret] subscriber failed: Error: x',
+    '[custom-user-label] subscriber failed: Error: x',
+    'client-modules: tok_secret123 subscriber failed Error: x',
+    '[/Users/alice/secret] subscriber failed: Error: boom',
+    '[https://example.com] subscriber failed: Error: boom',
+    '[alice@example.com] subscriber failed: Error: boom',
+    '[tok:secret_123] subscriber failed: Error: boom',
+    `[${'a'.repeat(70)}] subscriber failed: Error: boom`,
+  ]) {
+    const out = rendererError(unsafe)
+    assert.equal('label' in out, false, `must reject non-whitelisted label: ${unsafe}`)
+    assert.doesNotMatch(JSON.stringify(out), /alice|example\.com|secret|tok_|custom-user-label/)
+  }
+
+  // Fallback extraction of React error code from react.dev URL even without `#NNN` text.
+  assert.equal(rendererError('Uncaught Error: visit https://react.dev/errors/310 for details').reactErrorCode, 310)
+})
+
+test('allowConsoleErrorDiagnostic caps console-error bursts per window and resets when window advances', () => {
+  const record = { extension: 'kode.new-ui', name: 'dsh' }
+  for (let i = 0; i < CONSOLE_ERROR_DIAGNOSTIC_MAX_PER_WINDOW; i += 1) {
+    assert.equal(allowConsoleErrorDiagnostic(record, 8000 + i), true)
+  }
+  assert.equal(allowConsoleErrorDiagnostic(record, 8000 + CONSOLE_ERROR_DIAGNOSTIC_MAX_PER_WINDOW), false)
+  assert.equal(allowConsoleErrorDiagnostic(record, 8000 + CONSOLE_ERROR_DIAGNOSTIC_WINDOW_MS - 1), false)
+  assert.equal(allowConsoleErrorDiagnostic(record, 8000 + CONSOLE_ERROR_DIAGNOSTIC_WINDOW_MS), true)
 })

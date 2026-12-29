@@ -98,7 +98,7 @@
     const byId = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
     const host = directory.current ?? 'local'
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host) : null
-    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
+    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(true) : null
     const directoryRow = directory.hosts.find(item => item.id === host)?.sessions?.find(item => item.id === row.id)
     const catalogRow = host === 'local' ? byId?.[row.id] : undefined
     const status = statuses.get(row.id)
@@ -1131,7 +1131,7 @@
     if (typeof useEffect === 'function') {
       useEffect(() => {
         if (host !== 'local' || typeof refreshBots !== 'function') return
-        void refreshBots({ minIntervalMs: 2000 })
+        void refreshBots({ minIntervalMs: 15000 })
       }, [host, sessionId])
     }
     const [releaseState, setReleaseState] = typeof useState === 'function'
@@ -1194,9 +1194,19 @@
     }, [store])
     return links
   }
+  const EMPTY_SESSION_CATALOG_BY_ID = Object.freeze({})
   function useSessionCatalog() {
     const catalog = avatarContext?.sessions?.list
-    return useSyncExternalStore(catalog?.subscribe ?? emptyAvatarSubscribe, () => catalog?.getSnapshot?.()?.byId ?? {}) ?? {}
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribe = stabilize(
+      listener => (catalog?.subscribe ? catalog.subscribe(listener) : emptyAvatarSubscribe(listener)),
+      [catalog],
+    )
+    const getSnapshot = stabilize(
+      () => catalog?.getSnapshot?.()?.byId ?? EMPTY_SESSION_CATALOG_BY_ID,
+      [catalog],
+    )
+    return useSyncExternalStore(subscribe, getSnapshot)
   }
   const sessionRowTitle = (id, byId, fallback) => byId?.[id]?.title ?? byId?.[id]?.displayTitle ?? byId?.[id]?.projections?.values?.title ?? fallback ?? '未命名会话'
   /** Ordinary sessions: every descendant the session tree knows, nearest first, deduplicated — not just the recent turns. */
@@ -1230,7 +1240,7 @@
     const links = useSessionTreeLinks()
     const byId = useSessionCatalog()
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host ?? 'local') : null
-    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
+    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary((host ?? 'local') === 'local') : null
     if (host !== 'local') return null
     const bot = typeof botOfSession === 'function' ? botOfSession(roster, sessionId) : undefined
     const isPartnerMain = Boolean(bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId))
@@ -1287,7 +1297,34 @@
     const title = parentInfo.name
     return h(SessionPanelRow, {
       compact: true,
-      onClick: () => { dismissOverlay?.(); void avatarContext?.get?.('uiWorkspace')?.openSession?.(parentInfo.id) },
+      onClick: () => {
+        dismissOverlay?.()
+        if (typeof seedSidebarSessionWallpaperHint === 'function') {
+          const resolvedHint = typeof resolveSidebarSessionAvatarHint === 'function'
+            ? resolveSidebarSessionAvatarHint({
+              hostId: 'local',
+              sessionId: parentInfo.id,
+              row: dirRow,
+              bot: parentInfo.bot ?? undefined,
+              partnerMain: Boolean(parentInfo.isPartnerMain),
+              directory,
+              botsData: roster,
+              avatarRules: avatarRules?.rules,
+              avatars: avatarLibrary?.avatars,
+            })
+            : null
+          const parentAvatarId = resolvedHint?.avatarId ?? parentInfo.profile?.avatar?.id ?? null
+          seedSidebarSessionWallpaperHint('local', parentInfo.id, {
+            ...(resolvedHint ?? {}),
+            avatarId: parentAvatarId,
+            partnerMain: Boolean(resolvedHint?.partnerMain || parentInfo.isPartnerMain),
+            botId: resolvedHint?.botId ?? parentInfo.bot?.id ?? null,
+            source: resolvedHint?.source ?? 'parent-section',
+            rowKnown: Boolean(resolvedHint?.rowKnown || dirRow || parentAvatarId),
+          })
+        }
+        void avatarContext?.get?.('uiWorkspace')?.openSession?.(parentInfo.id)
+      },
       icon: h(AgentAvatar, { profile: parentInfo.profile, host: 'local', size: 18, status: state, compact: true }),
       hint: '所属父会话',
       label: title,
@@ -1366,6 +1403,7 @@
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-child-agents', order: 200, label: () => 'Subagent', inject: session },
         props => h(FallbackPanelSection, { ...props, nativeId: 'subagents', component: NativeSubagentRows }))
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-shared-memory', order: 240, label: () => kodeT('共享记忆'), inject: session }, SessionSharedMemorySection)
+      yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-pa-privacy', order: 245, label: () => kodeT('私密会话'), inject: session }, SessionPaPrivacySection)
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-communication', order: 250, label: () => kodeT('会话通信'), inject: session }, KodeCommunication)
     })
     wrapSlot(ctx, CARD_SECTIONS, entry => entry.options.id === 'change-requests', native => props => h(React.Fragment, null,
@@ -1387,6 +1425,7 @@
     ctx.slots.inject('conversation.session.header.actions', function* () {
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-native-subagents', order: -110, inject: session }, legacyHeader(NativeSubagentActivity))
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-agent-identity', order: -100, inject: session }, legacyHeader(AgentIdentity))
+      yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-pa-privacy', order: 95, inject: session }, legacyHeader(SessionPaPrivacyAction))
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-handoff', order: 100, inject: session }, legacyHeader(HandoffAction))
     })
   }
@@ -1421,24 +1460,31 @@
       child && h(NativeSubagentDetails, { child, onClose: () => setSelected(null) }))
   }
   const nativeCatalogCache = new WeakMap()
+  const nativeFilteredStateCache = new WeakMap()
   function hideLegacyNativeChildren(state) {
     let projectionsBySession = state.projectionsBySession
     if (!projectionsBySession) return state
-    const cached = nativeCatalogCache.get(projectionsBySession)
-    if (cached) return cached === projectionsBySession ? state : { ...state, projectionsBySession: cached }
-    for (const [id, snapshot] of Object.entries(state.projectionsBySession)) {
-      const catalog = snapshot.values?.subagentCatalog
-      if (!Array.isArray(catalog)) continue
-      const entries = catalog.filter(child => child.mode !== 'external' || !child.id?.startsWith('kode-native:'))
-      if (entries.length === catalog.length) continue
-      if (projectionsBySession === state.projectionsBySession) projectionsBySession = { ...projectionsBySession }
-      projectionsBySession[id] = { ...snapshot, values: { ...snapshot.values, subagentCatalog: entries } }
+    const cachedState = nativeFilteredStateCache.get(state)
+    if (cachedState) return cachedState
+    let cached = nativeCatalogCache.get(projectionsBySession)
+    if (!cached) {
+      for (const [id, snapshot] of Object.entries(state.projectionsBySession)) {
+        const catalog = snapshot.values?.subagentCatalog
+        if (!Array.isArray(catalog)) continue
+        const entries = catalog.filter(child => child.mode !== 'external' || !child.id?.startsWith('kode-native:'))
+        if (entries.length === catalog.length) continue
+        if (projectionsBySession === state.projectionsBySession) projectionsBySession = { ...projectionsBySession }
+        projectionsBySession[id] = { ...snapshot, values: { ...snapshot.values, subagentCatalog: entries } }
+      }
+      nativeCatalogCache.set(state.projectionsBySession, projectionsBySession)
+      cached = projectionsBySession
     }
-    nativeCatalogCache.set(state.projectionsBySession, projectionsBySession)
-    return projectionsBySession === state.projectionsBySession ? state : { ...state, projectionsBySession }
+    const nextState = cached === state.projectionsBySession ? state : { ...state, projectionsBySession: cached }
+    nativeFilteredStateCache.set(state, nextState)
+    return nextState
   }
   function FilteredSubagentCatalog({ native, useSessions, ...props }) {
-    const useFilteredSessions = React.useCallback(select => useSessions(state => select(hideLegacyNativeChildren(state))), [useSessions])
+    const useFilteredSessions = React.useCallback((select, equal) => useSessions(state => select(hideLegacyNativeChildren(state)), equal), [useSessions])
     return h(native, { ...props, useSessions: useFilteredSessions })
   }
   function NativeSubagentTool({ block, useDisclosure, useProjection }) {
@@ -1606,7 +1652,10 @@
   }
 
   function RelayTrigger(props) {
-    const entries = useSyncExternalStore(fn => props.slots.subscribe('conversation.chat.node', fn), () => props.slots.entries('conversation.chat.node'))
+    const slots = props.slots
+    const subscribe = useCallback(fn => slots.subscribe('conversation.chat.node', fn), [slots])
+    const getSnapshot = useCallback(() => slots.entries('conversation.chat.node'), [slots])
+    const entries = useSyncExternalStore(subscribe, getSnapshot)
     const nameOf = useNames(props.sessions)
     const relay = parseRelay(props.node.data)
     if (relay) return h(RelayCard, { relay, time: props.node.data.time, nameOf, sessionId: props.sessionId, node: props.node, useChat: props.useChat, useProjection: props.useProjection })

@@ -26,7 +26,7 @@ test('sidebar browser tool only sends typed operations to the broker for the cal
     assert.deepEqual(tool.output.render(args, result), [{ type: 'text', text: '{"ok":true}' }])
   }
   assert.deepEqual(calls, operations.map(args => [agent, args.url ? { ...args, url: 'https://example.com/' } : args, signal]))
-  await assert.rejects(tool.execute({ action: 'snapshot' }, { agent: {}, signal }), /another conversation/)
+  await assert.rejects(tool.execute({ action: 'snapshot' }, { agent: {}, signal }), /无法操作其他会话/)
   assert.equal(calls.length, operations.length)
 })
 
@@ -55,9 +55,9 @@ test('sidebar screenshots are stored as native image attachments, with no image 
   assert.deepEqual(tool.output.render(args, result), [{ type: 'image', attachment }])
 
   const unavailable = register(() => assert.fail('requested an image without an attachment store'))
-  await assert.rejects(unavailable.tool.execute(args, { agent: unavailable.agent }), /attachment store/)
+  await assert.rejects(unavailable.tool.execute(args, { agent: unavailable.agent }), /截图附件存储/)
   const invalid = register(() => ({ data: Buffer.from('text').toString('base64'), mimeType: 'image/png' }), { saveImage: () => assert.fail('stored invalid image') })
-  await assert.rejects(invalid.tool.execute(args, { agent: invalid.agent }), /Invalid sidebar browser screenshot/)
+  await assert.rejects(invalid.tool.execute(args, { agent: invalid.agent }), /截图无效/)
 })
 
 test('sidebar browser cancellation stops new work and discards late replies', async () => {
@@ -73,4 +73,22 @@ test('sidebar browser cancellation stops new work and discards late replies', as
   await assert.rejects(tool.execute({ action: 'snapshot' }, exec), { name: 'AbortError' })
   await assert.rejects(tool.execute({ action: 'snapshot' }, exec), { name: 'AbortError' })
   assert.equal(calls, 1)
+})
+
+test('structured login failures are rendered as text even for screenshot requests', async () => {
+  let tool
+  const agent = { ctx: { tools: { register(value) { tool = value } }, get: () => ({ saveImage() { assert.fail('unexpected attachment') } }) } }
+  registerBrowserAgentTools(agent, {
+    async call() {
+      throw Object.assign(new Error('页面需要登录。'), {
+        code: 'AUTH_REQUIRED', url: 'https://app.example/', loginHost: 'bcp.passport.woa.com',
+      })
+    },
+  })
+  const args = { action: 'screenshot' }
+  const result = await tool.execute(args, { agent })
+  assert.deepEqual(result, {
+    error: '页面需要登录。', code: 'AUTH_REQUIRED', url: 'https://app.example/', loginHost: 'bcp.passport.woa.com',
+  })
+  assert.equal(tool.output.render(args, result)[0].type, 'text')
 })

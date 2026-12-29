@@ -13,7 +13,12 @@ export async function avatarGenerationPrompt(appearance, { avatarId, backgroundO
   const botContext = botName
     ? `这是为伙伴「${botName}」定制的形象${botPersona ? `（角色设定：${botPersona.slice(0, 240)}）` : ''}。`
     : ''
-  const scene = '先确认背景场景和配色风格，以及使用静态图还是动态背景。保持与头像一致的画风，同时生成两份配套背景：（1）会话背景 background.png（或 jpg/webp，建议 1920×1080，中央留出安静的阅读区域，不含文字或 UI）；（2）侧边栏/名片横幅背景 banner.png（建议 1200×360 宽幅，左侧保持深色/柔和低对比度确保伙伴头像与名字清晰可读，右侧铺展与人物和画风呼应的主题光效、场景纹理或装饰元素，不含文字或 UI）。如需动态会话背景，按技能额外生成静音、可循环的 H.264 background.mp4，并保留静态封面。'
+  const scene = [
+    '先确认背景场景和配色风格，以及使用静态图还是动态背景。保持与头像一致的画风，同时生成配套背景：',
+    '（1）会话背景 background.png（或 jpg/webp，原生 16:9 高清出图，建议 1920×1080 或 2560×1440，不超过 16 MB；左侧构图与三层景深：人物主体靠左放置，水平中心约 X=13%–20%、整体占 X=7%–24%、垂直 Y=43%–88%、头眼基准线约 Y=46%–52%，视线朝向右侧，不要放在右侧以免被资料卡遮挡，也不要缩太小塞进角落；中右区域保持低反差、柔和开阔的远景留白以承载对话文字，不含文字或 UI；务必贴合角色自身人设与原作氛围）；',
+    '（2）侧边栏/名片横幅背景 banner.png（或 jpg/webp，建议 1200×360 宽幅，不超过 8 MB，左侧保持深色/柔和低对比度确保伙伴头像与名字清晰可读，右侧铺展与人物和画风呼应的主题光效、场景纹理或装饰元素，不含文字或 UI）；',
+    '（3）如需动态会话背景，按技能额外生成动态会话背景 background.mp4（不超过 100 MB）：优先使用视频模型如 omni-1.2-flash 配合纯正向三脚架描述生成，推荐经 4K 放大后用 lanczos 超采样压制为 1920×1080、24fps、6–10 秒、libx264、yuv420p、静音、+faststart 的可无缝循环 background.mp4，避免否定词/风词诱发飘絮，默认保持天空与云层静止以免强制闭环时云层闪现，将动态集中在灯光、水纹、树影、星点与眨眼，完成 6× 差分图、闭环无闪现与文字可读 QA，并保留清晰静态封面。',
+  ].join('')
   if (backgroundOnly) {
     const reference = await appearance.imagePath(avatarId ?? '', 'idle')
     if (!reference) throw new Error('请先选择一个可用的自定义头像。')

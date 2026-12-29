@@ -1,5 +1,6 @@
   // PA Native Cockpit & Cognitive Profile (Plan A — Native Top Tabs + 100% Native DSH Chat).
   const PA_API_BASE = '/api/kode/pa'
+  const DEFAULT_PA_AVATAR = 'gallery/Kode娘'
 
   const PA_TABS = [
     { id: 'chat', label: '对话' },
@@ -73,7 +74,7 @@
 
   const PA_STYLES = `
   :root {
-    --pa-canvas: var(--dsw-alias-bg-base, #FFFFFF);
+    --pa-canvas: var(--dsw-alias-bg-canvas, var(--dsw-alias-bg-base, #FFFFFF));
     --pa-sidebar: var(--dsw-alias-bg-base, #F9FAFB);
     --pa-surface: var(--dsw-specific-input-major, #FFFFFF);
     --pa-subtle: var(--dsw-specific-bubble, #F5F6F8);
@@ -93,12 +94,6 @@
     --pa-accent-soft: rgba(59, 102, 245, 0.10);
     --pa-accent-border: var(--dsw-alias-border-l4, rgba(59, 102, 245, 0.22));
     --pa-nebula-glow: rgba(59, 102, 245, 0.24);
-    --pa-card-glass-bg: linear-gradient(135deg, rgba(238, 243, 254, 0.90) 0%, rgba(255, 255, 255, 0.88) 65%, rgba(244, 248, 255, 0.94) 100%);
-    --pa-card-glass-bg-selected: linear-gradient(135deg, rgba(231, 239, 255, 0.96) 0%, rgba(248, 251, 255, 0.94) 65%, rgba(238, 244, 255, 0.98) 100%);
-    --pa-card-glass-border: rgba(59, 102, 245, 0.18);
-    --pa-card-glass-border-selected: rgba(59, 102, 245, 0.34);
-    --pa-card-glass-shadow: 0 5px 18px rgba(59, 102, 245, 0.065), inset 0 1px 0 rgba(255, 255, 255, 0.92);
-    --pa-card-glass-shadow-selected: 0 7px 22px rgba(59, 102, 245, 0.11), inset 0 1px 0 rgba(255, 255, 255, 0.96);
     --pa-dot-online: #3B66F5;
     --pa-dot-amber: #D97706;
     --pa-dot-neutral: #81858C;
@@ -111,7 +106,7 @@
   }
 
   body[data-ds-dark-theme] {
-    --pa-canvas: var(--dsw-alias-bg-base, #151517);
+    --pa-canvas: var(--dsw-alias-bg-canvas, var(--dsw-alias-bg-base, #151517));
     --pa-sidebar: var(--dsw-alias-bg-base, #1B1B1C);
     --pa-surface: var(--dsw-specific-input-major, #1D1E22);
     --pa-subtle: var(--dsw-specific-bubble, #232428);
@@ -131,12 +126,6 @@
     --pa-accent-soft: rgba(138, 180, 248, 0.14);
     --pa-accent-border: var(--dsw-alias-border-l4, rgba(138, 180, 248, 0.28));
     --pa-nebula-glow: rgba(138, 180, 248, 0.34);
-    --pa-card-glass-bg: linear-gradient(135deg, rgba(138, 180, 248, 0.13) 0%, rgba(23, 31, 46, 0.86) 58%, rgba(28, 39, 58, 0.90) 100%);
-    --pa-card-glass-bg-selected: linear-gradient(135deg, rgba(138, 180, 248, 0.20) 0%, rgba(27, 37, 56, 0.92) 58%, rgba(33, 46, 69, 0.95) 100%);
-    --pa-card-glass-border: rgba(138, 180, 248, 0.24);
-    --pa-card-glass-border-selected: rgba(138, 180, 248, 0.42);
-    --pa-card-glass-shadow: 0 8px 24px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    --pa-card-glass-shadow-selected: 0 10px 26px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(138, 180, 248, 0.16);
     --pa-dot-online: #8AB4F8;
     --pa-dot-amber: #F5B942;
     --pa-dot-neutral: #6E7480;
@@ -293,6 +282,7 @@
   .kode-pa-incognito-btn {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 5px;
     height: 28px;
     padding: 0 10px;
@@ -302,9 +292,21 @@
     color: var(--pa-ink-2);
     font-size: 12px;
     font-weight: 500;
+    line-height: 1;
     cursor: pointer;
     white-space: nowrap;
     transition: background 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+  }
+  .kode-pa-incognito-btn > svg {
+    display: block;
+    flex: none;
+    width: 14px;
+    height: 14px;
+  }
+  .kode-pa-incognito-btn > span {
+    display: inline-flex;
+    align-items: center;
+    line-height: 1;
   }
   .kode-pa-incognito-btn:hover:not(:disabled) {
     background: var(--pa-subtle);
@@ -1736,7 +1738,37 @@
     max-width: 360px;
   }
 
+  /* PA Session Privacy Switch (PA Session Header & Profile Card) */
+  .kode-pa-privacy-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 8px;
+    border: 1px solid var(--pa-border);
+    background: transparent;
+    color: var(--pa-muted);
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .kode-pa-privacy-pill:hover {
+    background: var(--pa-subtle);
+    color: var(--pa-ink);
+  }
+  .kode-pa-privacy-pill[aria-pressed="true"] {
+    background: var(--pa-accent-soft);
+    border-color: var(--pa-accent-border);
+    color: var(--pa-accent);
+  }
   .kode-pa-switch {
+    display: inline-flex;
+    align-items: center;
+    vertical-align: middle;
     width: 34px;
     height: 20px;
     border-radius: 999px;
@@ -1763,6 +1795,17 @@
   .kode-pa-switch[aria-checked="true"] { background: var(--pa-accent); }
   .kode-pa-switch[aria-checked="true"]::after { left: 16px; }
   .kode-pa-switch:disabled { opacity: 0.5; cursor: default; }
+  [data-kode-panel-row] .kode-pa-switch {
+    width: 30px;
+    height: 18px;
+  }
+  [data-kode-panel-row] .kode-pa-switch::after {
+    width: 14px;
+    height: 14px;
+  }
+  [data-kode-panel-row] .kode-pa-switch[aria-checked="true"]::after {
+    left: 14px;
+  }
 
   .kode-pa-alter.kode-pa-tab-inner { max-width: 1160px; font-size: 13px; }
   .kode-pa-alter .kode-pa-tabs { height: 36px; flex-wrap: wrap; }
@@ -1801,51 +1844,25 @@
   }
   .kode-pa-communication small { margin-left: auto; color: var(--pa-muted); }
 
-  /* Option B: Frosted Soft-Glow PA Sidebar Card (Pinned Directly Above Partners) */
+  /* PA Sidebar Entry Container (Pinned Directly Above Partners; reuses Scheme B BotCard styles) */
   .kode-pa-sidebar-entry {
     order: -1;
     flex: none;
-    padding: 2px 8px 10px;
+  }
+  .kode-pa-sidebar-entry > .kode-bots-list.is-sections {
+    padding: 4px 16px 6px 4px;
+  }
+  .kode-pa-sidebar-entry > .kode-bots-list.is-rail {
+    padding-bottom: 2px;
+  }
+  .kode-pa-sidebar-entry > .kode-bots-list.is-rail .kode-bot-pin-rail {
+    padding-bottom: 4px;
   }
   .kode-pa-sidebar-entry.is-rail-compact {
-    padding: 4px 0 6px;
     display: flex;
     flex-direction: column;
-    align-items: center;
-  }
-  .kode-pa-sidebar-card {
-    width: 100%;
-    padding: 9px 10px;
-    border-radius: 13px;
-    background: var(--pa-card-glass-bg);
-    border: 1px solid var(--pa-card-glass-border);
-    box-shadow: var(--pa-card-glass-shadow);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    text-align: left;
-    cursor: pointer;
-    color: var(--pa-ink);
-    font-family: var(--pa-font);
-    transition: background 150ms ease, border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
-  }
-  .kode-pa-sidebar-card:hover {
-    border-color: var(--pa-card-glass-border-selected);
-    box-shadow: var(--pa-card-glass-shadow-selected);
-  }
-  .kode-pa-sidebar-card.is-selected {
-    background: var(--pa-card-glass-bg-selected);
-    border-color: var(--pa-card-glass-border-selected);
-    box-shadow: var(--pa-card-glass-shadow-selected);
-  }
-  .kode-pa-sidebar-card-top {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    min-width: 0;
-    width: 100%;
+    align-items: flex-start;
+    padding: 0 0 6px;
   }
   .kode-pa-avatar-orb {
     background: var(--pa-accent-soft);
@@ -1869,97 +1886,6 @@
   .kode-pa-avatar-frame > * {
     width: 100%;
     height: 100%;
-  }
-  .kode-pa-sidebar-card-body {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .kode-pa-sidebar-card-name {
-    font-size: 13px;
-    font-weight: 650;
-    color: var(--pa-ink);
-    letter-spacing: -0.01em;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .kode-pa-nebula-dot {
-    width: 5.5px;
-    height: 5.5px;
-    border-radius: 50%;
-    background: var(--pa-accent);
-    box-shadow: 0 0 7px var(--pa-nebula-glow);
-    flex: none;
-    animation: kode-pa-pulse 2.4s ease-in-out infinite;
-  }
-  .kode-pa-sidebar-card-right {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    flex: none;
-  }
-  .kode-pa-sidebar-badge {
-    min-width: 19px;
-    height: 19px;
-    padding: 0 6px;
-    border-radius: 999px;
-    background: var(--pa-accent-soft);
-    color: var(--pa-accent);
-    font-size: 11px;
-    font-weight: 650;
-    font-variant-numeric: tabular-nums;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    line-height: 1;
-  }
-  .kode-pa-sidebar-chevron {
-    color: var(--pa-muted);
-    display: inline-flex;
-    align-items: center;
-    opacity: 0.72;
-  }
-  .kode-pa-sidebar-rail-btn {
-    position: relative;
-    width: 36px;
-    height: 36px;
-    border-radius: 11px;
-    border: 1px solid transparent;
-    background: transparent;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    padding: 0;
-    transition: background 140ms ease, border-color 140ms ease;
-  }
-  .kode-pa-sidebar-rail-btn:hover {
-    background: var(--pa-accent-soft);
-    border-color: var(--pa-accent-border);
-  }
-  .kode-pa-sidebar-rail-btn.is-selected {
-    background: var(--pa-accent-soft);
-    border-color: var(--pa-card-glass-border-selected);
-  }
-  .kode-pa-sidebar-rail-badge {
-    position: absolute;
-    top: -2px;
-    right: -2px;
-    min-width: 15px;
-    height: 15px;
-    padding: 0 4px;
-    border-radius: 999px;
-    background: var(--pa-accent);
-    color: var(--pa-accent-ink);
-    font-size: 9.5px;
-    font-weight: 700;
-    line-height: 1;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
   }
 
   /* Assistant Sender Header & Identity / Git Config Sections */
@@ -2118,6 +2044,7 @@
     font-weight: 500;
   }
   .kode-pa-incognito-status svg { width: 12px; height: 12px; color: inherit; }
+  .kode-pa-incognito-btn[aria-pressed=true] {background:var(--pa-incognito-soft);border-color:var(--pa-incognito-border);color:var(--pa-incognito-ink)}
   .kode-pa-source {border-radius:99px;background:var(--pa-incognito-soft);padding:3px 9px}
   .kode-pa-compact-row {display:flex;align-items:center;gap:10px;margin:14px 0;font-size:12px;color:var(--pa-muted)}
   .kode-pa-compact-row:before,.kode-pa-compact-row:after {content:"";height:1px;flex:1;background:var(--pa-incognito-border)}
@@ -2132,6 +2059,39 @@
     overflow: hidden;
     flex: none;
     color: var(--pa-ink-2);
+  }
+  .kode-pa-chat-panel[data-kode-scene] {
+    position: relative;
+    isolation: isolate;
+    --kode-scene-base: var(--pa-canvas);
+    --kode-scene-opacity: 24%;
+    --kode-scene-scrim: color-mix(in srgb, var(--kode-scene-base), transparent var(--kode-scene-opacity));
+    background-image: linear-gradient(var(--kode-scene-scrim), var(--kode-scene-scrim)), var(--kode-scene-image, none);
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+  }
+  .kode-pa-chat-panel[data-kode-scene] > :not(.kode-pa-scene-video) {
+    position: relative;
+    z-index: 1;
+  }
+  .kode-pa-chat-panel[data-kode-scene] .kode-pa-scene-video {
+    z-index: 0;
+  }
+  .kode-pa-chat-panel[data-kode-scene] .kode-pa-suggestion-card,
+  .kode-pa-chat-panel[data-kode-scene] .kode-pa-action-card,
+  .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell {
+    background: color-mix(in srgb, var(--pa-surface) 90%, transparent);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
+  .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-suggestion-card,
+  .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-action-card,
+  .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell,
+  .kode-pa-page[data-kode-scene-motion] .kode-pa-section {
+    background: color-mix(in srgb, var(--pa-surface) 95%, transparent);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
   .kode-pa-inbox-toggle {
     display: flex;
@@ -2202,6 +2162,37 @@
   function paOfflineQueueCount(state) {
     const n = Number(state?.pending_inbox_count)
     return Number.isFinite(n) ? Math.max(0, n) : 0
+  }
+
+  function isSessionPaPrivate(profile, sessionId, aliases) {
+    if (!sessionId || !Array.isArray(profile?.private_scopes)) return false
+    const ids = new Set([String(sessionId)])
+    if (Array.isArray(aliases)) {
+      for (const alias of aliases) {
+        if (alias != null && String(alias).trim()) ids.add(String(alias).trim())
+      }
+    }
+    return profile.private_scopes.some(scope =>
+      scope && scope.scope_kind === 'session' && ids.has(String(scope.scope_id ?? '')) && Boolean(scope.pa_private))
+  }
+
+  function buildPrivateScopeUpdate(profile, sessionId, paPrivate, aliases) {
+    const primary = String(sessionId)
+    const scopes = [{ scope_kind: 'session', scope_id: primary, pa_private: Boolean(paPrivate) }]
+    if (!paPrivate && Array.isArray(aliases) && Array.isArray(profile?.private_scopes)) {
+      const aliasSet = new Set(aliases.map(id => String(id ?? '').trim()).filter(id => id && id !== primary))
+      for (const scope of profile.private_scopes) {
+        const id = String(scope?.scope_id ?? '')
+        if (scope?.scope_kind === 'session' && scope.pa_private && aliasSet.has(id)) {
+          aliasSet.delete(id)
+          scopes.push({ scope_kind: 'session', scope_id: id, pa_private: false })
+        }
+      }
+    }
+    return {
+      expected_version: profile?.version ?? 0,
+      private_scopes: scopes,
+    }
   }
 
   function paInboxReviewCount(state, localTasks) {
@@ -2667,6 +2658,84 @@
     return null
   }
 
+  function isPartnerOwnedSession(sessionId, { roster, catalogById, treeLinks } = {}) {
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : (sessionId != null ? String(sessionId).trim() : '')
+    if (!sid) return false
+    const ownerBot = typeof botOfSession === 'function'
+      ? botOfSession(roster, sid, catalogById, treeLinks)
+      : (Array.isArray(roster?.bots)
+        ? roster.bots.find(bot => bot && (
+          (bot.main_session_id != null && String(bot.main_session_id) === sid)
+          || (Array.isArray(bot.sessions) && bot.sessions.some(row => row && String(row.id) === sid))
+        ))
+        : undefined)
+    return Boolean(ownerBot)
+  }
+
+  // Strictly main PA session aliases for profile private_scopes read/write; never includes incognitoSessionId.
+  function resolvePaSessionAliases({ paState, receipt, catalogById, directorySessions } = {}) {
+    const aliases = new Set()
+    const add = value => {
+      const text = typeof value === 'string' ? value.trim() : (value != null ? String(value).trim() : '')
+      if (text) aliases.add(text)
+    }
+    const paSessionId = resolvePaSessionId(paState, receipt)
+    const cursorId = normalizePaSessionId(paState?.pa_state?.active_session_cursor)
+    const sessionDto = receipt?.session ?? paState?.pa_state?.active_session ?? paState?.session ?? null
+    add(paSessionId)
+    add(cursorId)
+    add(paState?.pa_state?.active_runtime_session_id)
+    add(paState?.pa_state?.active_session_uuid)
+    add(paState?.pa_state?.session_uuid)
+    add(receipt?.runtime_session_id)
+    add(receipt?.session_uuid)
+    add(sessionDto?.runtime_session_id)
+    add(sessionDto?.session_uuid)
+    add(resolvePaOpenSessionTarget(sessionDto, paSessionId))
+    add(resolveNativePaSessionTarget(catalogById, sessionDto, paSessionId))
+    if (cursorId && cursorId !== paSessionId) {
+      add(resolveNativePaSessionTarget(catalogById, null, cursorId))
+    }
+    if (Array.isArray(directorySessions) && sessionDto?.native_thread_id) {
+      const threadId = String(sessionDto.native_thread_id)
+      for (const row of directorySessions) {
+        if (row?.id && String(row.nativeThreadId ?? '') === threadId) {
+          add(row.id)
+        }
+      }
+    }
+    return [...aliases]
+  }
+
+  function resolvePaIncognitoAliases({ incognitoSessionId, incognitoRuntimeSessionId, catalogById } = {}) {
+    if (!incognitoSessionId && !incognitoRuntimeSessionId) return []
+    const aliases = new Set()
+    const raw = incognitoSessionId != null ? String(incognitoSessionId).trim() : ''
+    if (raw) aliases.add(raw)
+    const runtimeRaw = incognitoRuntimeSessionId != null ? String(incognitoRuntimeSessionId).trim() : ''
+    if (runtimeRaw) aliases.add(runtimeRaw)
+    if (raw) {
+      const nativeId = resolveNativePaSessionTarget(catalogById, null, raw)
+      if (nativeId) aliases.add(nativeId)
+    }
+    return [...aliases]
+  }
+
+  function resolvePaPrivacySessionKind(sessionId, options = {}) {
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : (sessionId != null ? String(sessionId).trim() : '')
+    if (!sid) return null
+    const host = options.host ?? 'local'
+    if (host !== 'local') return null
+    if (isPartnerOwnedSession(sid, options)) return null
+    if (resolvePaIncognitoAliases(options).includes(sid)) return 'incognito'
+    if (resolvePaSessionAliases(options).includes(sid)) return 'main'
+    return null
+  }
+
+  function isPaConversationSession(sessionId, options = {}) {
+    return resolvePaPrivacySessionKind(sessionId, options) !== null
+  }
+
   function buildPaMessageRequest({ text, attachments, mode, clientMsgId, contextProposalId, targetDeviceId, model, backendKey, reasoningEffort }) {
     const body = {
       text: String(text ?? '').trim(),
@@ -3031,10 +3100,33 @@
     return { status: response.status, data: payload }
   }
 
-  // Shared lightweight PA summary store for sidebar card and badge.
-  let paSummarySnap = { state: null, config: null, profile: null, unavailable: false, loaded: false }
+  // Shared lightweight PA summary store for sidebar card, badge and session privacy switch.
+  let paSummarySnap = { state: null, config: null, profile: null, lastReceipt: null, incognitoSessionId: null, incognitoRuntimeSessionId: null, streaming: false, unavailable: false, loaded: false, transientError: false }
+  let requestedPaTab = null
   const paSummaryListeners = new Set()
   let paSummaryInFlight = null
+  const PA_SUMMARY_RETRY_DELAYS = [1500, 3000, 6000, 12000, 24000]
+  let paSummaryRetryTimer = null
+  let paSummaryRetryAttempts = 0
+  let paSummaryWantProfile = false
+  function clearPaSummaryRetry() {
+    if (paSummaryRetryTimer !== null) {
+      clearTimeout(paSummaryRetryTimer)
+      paSummaryRetryTimer = null
+    }
+  }
+  function schedulePaSummaryRetry({ includeProfile = false } = {}) {
+    if (includeProfile) paSummaryWantProfile = true
+    if (paSummarySnap.unavailable || paSummaryListeners.size === 0) return
+    if (paSummaryRetryTimer !== null || paSummaryRetryAttempts >= PA_SUMMARY_RETRY_DELAYS.length) return
+    const delay = PA_SUMMARY_RETRY_DELAYS[paSummaryRetryAttempts++]
+    paSummaryRetryTimer = setTimeout(() => {
+      paSummaryRetryTimer = null
+      if (paSummarySnap.unavailable || paSummaryListeners.size === 0) return
+      void refreshPaSummary({ includeProfile: paSummaryWantProfile })
+    }, delay)
+    paSummaryRetryTimer?.unref?.()
+  }
   function publishPaSummary(patch) {
     paSummarySnap = { ...paSummarySnap, ...patch }
     for (const listener of paSummaryListeners) listener()
@@ -3063,11 +3155,16 @@
   function resolvePaIdentity(state, config) {
     const rawName = config?.name ?? state?.name ?? state?.pa_state?.name ?? ''
     const name = typeof rawName === 'string' && rawName.trim() ? rawName.trim() : 'PA'
-    const rawAvatar = config && Object.prototype.hasOwnProperty.call(config, 'avatar')
+    const hasConfigAvatar = Boolean(config && Object.prototype.hasOwnProperty.call(config, 'avatar'))
+    const hasStateAvatar = Boolean(state && Object.prototype.hasOwnProperty.call(state, 'avatar'))
+    const hasNestedAvatar = Boolean(state?.pa_state && Object.prototype.hasOwnProperty.call(state.pa_state, 'avatar'))
+    const rawAvatar = hasConfigAvatar
       ? config.avatar
-      : (state && Object.prototype.hasOwnProperty.call(state, 'avatar')
+      : hasStateAvatar
         ? state.avatar
-        : state?.pa_state?.avatar)
+        : hasNestedAvatar
+          ? state.pa_state.avatar
+          : DEFAULT_PA_AVATAR
     const avatar = typeof rawAvatar === 'string' && rawAvatar.trim() ? rawAvatar.trim() : null
     const avatarImage = (config && Object.prototype.hasOwnProperty.call(config, 'avatar_image')
       ? config.avatar_image
@@ -3128,25 +3225,53 @@
     else if (gitState.sync_pending) parts.push(t('待同步'))
     return parts.join(' · ')
   }
+  function isPaTransientSummaryError(error) {
+    const status = error?.status
+    return !status || status >= 500 || status === 408 || status === 429
+  }
   async function refreshPaSummary({ includeProfile = false } = {}) {
+    if (includeProfile) paSummaryWantProfile = true
     if (paSummaryInFlight) return paSummaryInFlight
+    clearPaSummaryRetry()
+    const requestProfile = Boolean(includeProfile || paSummaryWantProfile || paSummarySnap.profile)
     paSummaryInFlight = (async () => {
       try {
+        let profileTransientError = false
         const [stateRes, profileRes] = await Promise.all([
           paRequest('/state'),
-          includeProfile || paSummarySnap.profile ? paRequest('/profile').catch(() => null) : Promise.resolve(null),
+          requestProfile
+            ? paRequest('/profile').catch(err => {
+              if (isPaTransientSummaryError(err)) profileTransientError = true
+              return null
+            })
+            : Promise.resolve(null),
         ])
+        if (profileRes?.data) paSummaryWantProfile = false
+        if (!profileTransientError) {
+          paSummaryRetryAttempts = 0
+          clearPaSummaryRetry()
+        }
         publishPaSummary({
           state: stateRes.data,
           config: null,
           ...(profileRes?.data ? { profile: profileRes.data } : {}),
           unavailable: false,
           loaded: true,
+          transientError: profileTransientError,
         })
+        if (profileTransientError) schedulePaSummaryRetry({ includeProfile: true })
         return paSummarySnap
       } catch (error) {
-        if (error?.status === 404 || !error?.status) {
-          publishPaSummary({ unavailable: true, loaded: true })
+        if (error?.status === 404) {
+          paSummaryRetryAttempts = 0
+          paSummaryWantProfile = false
+          clearPaSummaryRetry()
+          publishPaSummary({ unavailable: true, loaded: true, transientError: false })
+        } else if (isPaTransientSummaryError(error)) {
+          if (!paSummarySnap.transientError || paSummarySnap.unavailable) {
+            publishPaSummary({ unavailable: false, transientError: true })
+          }
+          schedulePaSummaryRetry({ includeProfile: requestProfile })
         }
         return paSummarySnap
       } finally {
@@ -3155,22 +3280,54 @@
     })()
     return paSummaryInFlight
   }
+  const subscribePaSummary = listener => {
+    paSummaryListeners.add(listener)
+    return () => {
+      paSummaryListeners.delete(listener)
+      if (paSummaryListeners.size === 0 && typeof clearPaSummaryRetry === 'function') clearPaSummaryRetry()
+    }
+  }
+  const getPaSummarySnapshot = () => paSummarySnap
   function usePaSummary({ includeProfile = false } = {}) {
-    const snap = useSyncExternalStore(
-      listener => {
-        paSummaryListeners.add(listener)
-        if (!paSummarySnap.loaded || (includeProfile && !paSummarySnap.profile && !paSummarySnap.unavailable)) {
-          void refreshPaSummary({ includeProfile })
-        }
-        return () => { paSummaryListeners.delete(listener) }
-      },
-      () => paSummarySnap,
-    )
+    const snap = useSyncExternalStore(subscribePaSummary, getPaSummarySnapshot)
     useEffect(() => {
-      if (includeProfile && !snap.profile && !snap.unavailable) {
-        void refreshPaSummary({ includeProfile: true })
+      if (includeProfile && typeof paSummaryWantProfile === 'boolean') paSummaryWantProfile = true
+      if (snap.unavailable) return
+      if (!snap.loaded || (includeProfile && !snap.profile)) {
+        void refreshPaSummary({ includeProfile })
       }
-    }, [includeProfile, snap.profile, snap.unavailable])
+    }, [includeProfile, snap.loaded, snap.profile, snap.unavailable])
+    useEffect(() => {
+      const retryOnRecovery = () => {
+        if (paSummarySnap.unavailable) return
+        const needState = !paSummarySnap.loaded || paSummarySnap.transientError
+        const needProfile = Boolean((includeProfile || (typeof paSummaryWantProfile === 'boolean' && paSummaryWantProfile)) && !paSummarySnap.profile)
+        if (!needState && !needProfile) return
+        if (typeof paSummaryRetryAttempts === 'number') paSummaryRetryAttempts = 0
+        if (typeof clearPaSummaryRetry === 'function') clearPaSummaryRetry()
+        void refreshPaSummary({ includeProfile: Boolean(includeProfile || (typeof paSummaryWantProfile === 'boolean' && paSummaryWantProfile)) })
+      }
+      const notifications = typeof avatarContext === 'object'
+        ? (avatarContext?.get?.('kodeNotifications') ?? avatarContext?.kodeNotifications)
+        : undefined
+      let prevStreamState = typeof notifications?.streamState === 'function' ? notifications.streamState('local') : undefined
+      const offStream = typeof notifications?.onStreamState === 'function'
+        ? notifications.onStreamState((host, nextState) => {
+          if (host !== 'local') return
+          const state = nextState ?? (typeof notifications.streamState === 'function' ? notifications.streamState('local') : undefined)
+          const becameConnected = state === 'connected' && prevStreamState !== 'connected'
+          prevStreamState = state
+          if (becameConnected) retryOnRecovery()
+        })
+        : undefined
+      const onOnline = () => { retryOnRecovery() }
+      globalThis.window?.addEventListener?.('online', onOnline)
+      return () => {
+        offStream?.()
+        globalThis.window?.removeEventListener?.('online', onOnline)
+        if (paSummaryListeners.size === 0 && typeof clearPaSummaryRetry === 'function') clearPaSummaryRetry()
+      }
+    }, [includeProfile])
     return snap
   }
 
@@ -3192,10 +3349,24 @@
   }
   function PaNavIcon({ size = sidebarIconSize } = {}) { return paIcon(size) }
 
+  function paSvgIcon(d, size = 14, strokeWidth = 1.8) {
+    return h('svg', {
+      width: size,
+      height: size,
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth,
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+      'aria-hidden': true,
+    }, ...(Array.isArray(d) ? d : [d]).map((path, idx) => h('path', { key: idx, d: path })))
+  }
+
   function PaAvatar({ avatar, size = 28, preview = false, orb = true, compact = false }) {
     const custom = typeof avatar === 'string' && avatar.trim() ? avatar.trim() : null
     const radius = size >= 44 ? 13 : size >= 34 ? 10 : size >= 26 ? 8.5 : 6.5
-    if (custom && typeof AgentAvatar === 'function' && typeof botProfile === 'function') {
+    if (custom && typeof AgentAvatar !== 'undefined' && Boolean(AgentAvatar) && typeof botProfile === 'function') {
       return h('span', {
         className: `kode-pa-avatar-frame${orb ? ' is-orb' : ''}`,
         style: { width: `${size}px`, height: `${size}px`, borderRadius: `${radius}px` },
@@ -3217,12 +3388,187 @@
     }, paIcon(iconSize))
   }
 
+  function normalizePaActivityStatus(status) {
+    const key = String(status ?? '').trim().toLowerCase()
+    const map = {
+      running: '运行中',
+      in_progress: '进行中',
+      contacting: '联络中',
+      dispatched: '已派单',
+      active: '运行中',
+      working: '运行中',
+      waiting: '等待中',
+      queued: '排队中',
+      pending: '派单中',
+    }
+    return map[key] || (status ? String(status) : '运行中')
+  }
+
+  function collectPaInFlightActivity(devices) {
+    const list = Array.isArray(devices) ? devices : []
+    const terminal = new Set(['done', 'completed', 'cancelled', 'closed', 'failed', 'error', 'idle'])
+    const contacts = []
+    const tasks = []
+    const seenSessions = new Set()
+    const seenIds = new Set()
+
+    for (const device of list) {
+      if (!device || typeof device !== 'object') continue
+      const deviceId = String(device.device_id ?? '').trim()
+      const rawContacts = Array.isArray(device.active_contacts) ? device.active_contacts : []
+      for (const c of rawContacts) {
+        if (!c || typeof c !== 'object') continue
+        const status = String(c.status ?? 'running').trim().toLowerCase()
+        if (terminal.has(status)) continue
+        const sessionId = normalizePaSessionId(c.target_session_id) ?? normalizePaSessionId(c.messaging_session_id)
+        const id = String(c.dispatch_id || `${deviceId}:${c.bot_id || c.bot_name}:${sessionId || contacts.length}`)
+        if (seenIds.has(id)) continue
+        seenIds.add(id)
+        if (sessionId) seenSessions.add(sessionId)
+        contacts.push({
+          id,
+          kind: 'contact',
+          botId: String(c.bot_id ?? ''),
+          botName: String(c.bot_name || c.bot_id || '伙伴'),
+          deviceId: String(c.device_id || deviceId),
+          summary: String(c.summary ?? '').trim(),
+          status,
+          statusLabel: normalizePaActivityStatus(status),
+          sessionId,
+          updatedAtMs: Number(c.updated_at_ms) || 0,
+        })
+      }
+    }
+
+    for (const device of list) {
+      if (!device || typeof device !== 'object') continue
+      const deviceId = String(device.device_id ?? '').trim()
+      const rawTasks = Array.isArray(device.partner_tasks) ? device.partner_tasks : []
+      for (const t of rawTasks) {
+        if (!t || typeof t !== 'object' || t.idle) continue
+        const status = String(t.status ?? 'running').trim().toLowerCase()
+        if (terminal.has(status)) continue
+        const sessionId = normalizePaSessionId(t.session_id) ?? normalizePaSessionId(t.messaging_session_id)
+        if (sessionId && seenSessions.has(sessionId)) continue
+        const id = String(t.task_id || `${deviceId}:${t.label}:${sessionId || tasks.length}`)
+        if (seenIds.has(id)) continue
+        seenIds.add(id)
+        tasks.push({
+          id,
+          kind: 'task',
+          botId: String(t.bot_id ?? ''),
+          botName: String(t.bot_name || t.label || '伙伴'),
+          deviceId: String(t.device_id || deviceId),
+          summary: String(t.label ?? '').trim(),
+          status,
+          statusLabel: normalizePaActivityStatus(status),
+          sessionId,
+          updatedAtMs: Number(t.updated_at_ms) || 0,
+        })
+      }
+    }
+
+    contacts.sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+    tasks.sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+    const items = [...contacts, ...tasks]
+    return {
+      contacts,
+      tasks,
+      items,
+      primary: items[0] ?? null,
+      totalCount: items.length,
+    }
+  }
+
+  function resolvePaSidebarStatus({
+    state = null,
+    lastReceipt = null,
+    localTasks = [],
+    statuses = null,
+    catalogById = null,
+    dirSessions = null,
+    streaming = false,
+    incognito = false,
+    incognitoSessionId = null,
+    incognitoRuntimeSessionId = null,
+  } = {}) {
+    const incognitoIds = new Set(resolvePaIncognitoAliases({
+      incognitoSessionId,
+      incognitoRuntimeSessionId,
+      catalogById,
+    }))
+    const aliases = resolvePaSessionAliases({
+      paState: state,
+      receipt: lastReceipt,
+      catalogById,
+      directorySessions: dirSessions,
+    }).filter(id => !incognitoIds.has(id))
+    const dirLookup = typeof getDirSessionsById === 'function'
+      ? getDirSessionsById(dirSessions)
+      : (Array.isArray(dirSessions) ? new Map(dirSessions.filter(row => row?.id != null).map(row => [row.id, row])) : dirSessions)
+    const dirRowOf = id => (dirLookup instanceof Map ? dirLookup.get(id) : dirLookup?.[id])
+    let livePendingKind = null
+    let sessionRunning = !incognito && Boolean(streaming)
+    let sessionDone = false
+    for (const id of aliases) {
+      const live = statuses?.get?.(id)
+      const cat = catalogById?.[id]
+      const dir = dirRowOf(id)
+      if (!livePendingKind) {
+        const kind = live?.pendingInteraction?.kind ?? cat?.pendingInteraction?.kind
+        if (kind) livePendingKind = kind
+      }
+      const running = live && typeof live.running === 'boolean'
+        ? live.running
+        : (typeof cat?.running === 'boolean' ? cat.running : dir?.running === true)
+      if (running) sessionRunning = true
+      if (!running && Boolean(live?.completionUnread ?? cat?.completionUnread ?? cat?.completed ?? dir?.completed)) {
+        sessionDone = true
+      }
+    }
+    if (sessionRunning) sessionDone = false
+    const inboxCount = Math.max(0, Number.isFinite(Number(state?.pending_inbox_count)) ? Math.floor(Number(state.pending_inbox_count)) : 0)
+    const pendingReviewCount = paInboxReviewCount(state, localTasks)
+    const totalPendingCount = pendingReviewCount + inboxCount
+    const inFlight = collectPaInFlightActivity(state?.devices)
+    const delegating = inFlight.totalCount > 0
+
+    let visualState = 'idle'
+    if (livePendingKind) visualState = 'awaiting'
+    else if (sessionRunning) visualState = 'running'
+    else if (delegating) visualState = 'delegating'
+    else if (pendingReviewCount > 0) visualState = 'awaiting'
+    else if (sessionDone || inboxCount > 0) visualState = 'done'
+
+    let pending = null
+    let pendingSource = null
+    let unread = 0
+    if (livePendingKind) {
+      pending = { kind: livePendingKind, count: 1 }
+      pendingSource = 'session'
+    } else if (pendingReviewCount > 0) {
+      pending = { kind: 'plan-review', count: pendingReviewCount }
+      pendingSource = 'inbox'
+    } else if (inboxCount > 0) {
+      unread = inboxCount
+    }
+
+    return {
+      state: visualState,
+      pending,
+      pendingSource,
+      unread,
+      totalPendingCount,
+      running: sessionRunning,
+      delegating,
+    }
+  }
+
   function usePaPanelSelected() {
     const panelInfo = typeof avatarContext !== 'undefined' ? avatarContext?.get?.('layout')?.panelInfo : null
-    return useSyncExternalStore(
-      listener => panelInfo?.subscribe?.(listener) ?? (() => {}),
-      () => panelInfo?.getSnapshot?.()?.activePanelId === 'kode-pa',
-    )
+    const subscribe = useCallback(listener => panelInfo?.subscribe?.(listener) ?? (() => {}), [panelInfo])
+    const getSnapshot = useCallback(() => panelInfo?.getSnapshot?.()?.activePanelId === 'kode-pa', [panelInfo])
+    return useSyncExternalStore(subscribe, getSnapshot)
   }
 
   function PaSidebarCard({ wide = true } = {}) {
@@ -3231,58 +3577,172 @@
     const localTasks = typeof waitingInboxTasks === 'function' ? waitingInboxTasks(watchesSnap?.data?.tasks) : []
     const state = snap.unavailable ? null : snap.state
     const identity = resolvePaIdentity(state, snap.config)
-    if (typeof useAvatarLibrary === 'function') useAvatarLibrary(Boolean(identity.avatar))
-    const pendingCount = paInboxReviewCount(state, localTasks)
+    const library = typeof useAvatarLibrary === 'function'
+      ? useAvatarLibrary(Boolean(identity.avatar))
+      : { avatars: [], loaded: true, error: '' }
+    const style = typeof useBotsSidebarStyle === 'function' ? useBotsSidebarStyle() : 'sections'
+    const statusSource = typeof avatarContext !== 'undefined' ? avatarContext?.get?.('uiSession')?.sessionStatus : undefined
+    const catalogSource = typeof avatarContext !== 'undefined' ? avatarContext?.sessions?.list : undefined
+    const subscribeLive = useCallback(listener => {
+      const a = statusSource?.subscribe?.(listener)
+      const b = catalogSource?.subscribe?.(listener)
+      const d = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.subscribe?.(listener) : undefined
+      return () => { a?.(); b?.(); d?.() }
+    }, [statusSource, catalogSource])
+    const getLiveSnapshot = useCallback(() => {
+      const statuses = statusSource?.getSnapshot?.()
+      const catalogById = catalogSource?.getSnapshot?.()?.byId
+      const dirSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
+      const dirSessions = typeof getDirectoryHostSessions === 'function'
+        ? getDirectoryHostSessions(dirSnap, 'local')
+        : dirSnap?.hosts?.find?.(item => item.id === 'local')?.sessions
+      const incognitoIds = new Set(resolvePaIncognitoAliases({
+        incognitoSessionId: snap.incognitoSessionId,
+        incognitoRuntimeSessionId: snap.incognitoRuntimeSessionId,
+        catalogById,
+      }))
+      const aliases = resolvePaSessionAliases({
+        paState: state,
+        receipt: snap.lastReceipt,
+        catalogById,
+        directorySessions: dirSessions,
+      }).filter(id => !incognitoIds.has(id))
+      if (!aliases.length) return ''
+      const dirLookup = typeof getDirSessionsById === 'function'
+        ? getDirSessionsById(dirSessions)
+        : (Array.isArray(dirSessions) ? new Map(dirSessions.filter(row => row?.id != null).map(row => [row.id, row])) : null)
+      return aliases.map(id => {
+        const st = statuses?.get?.(id)
+        const cat = catalogById?.[id]
+        const dir = dirLookup instanceof Map ? dirLookup.get(id) : dirLookup?.[id]
+        const pendingKind = st?.pendingInteraction?.kind ?? cat?.pendingInteraction?.kind ?? ''
+        const running = st?.running === true || cat?.running === true || dir?.running === true ? '1' : '0'
+        const done = (st?.completionUnread ?? cat?.completionUnread ?? cat?.completed ?? dir?.completed) ? '1' : '0'
+        return `${id}:${pendingKind}:${running}:${done}`
+      }).join('\x1f')
+    }, [statusSource, catalogSource, state, snap.lastReceipt, snap.incognitoSessionId, snap.incognitoRuntimeSessionId])
+    useSyncExternalStore(subscribeLive, getLiveSnapshot)
+
+    const statuses = statusSource?.getSnapshot?.()
+    const catalogById = catalogSource?.getSnapshot?.()?.byId
+    const dirSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
+    const dirSessions = typeof getDirectoryHostSessions === 'function'
+      ? getDirectoryHostSessions(dirSnap, 'local')
+      : dirSnap?.hosts?.find?.(item => item.id === 'local')?.sessions
+    const paStatus = resolvePaSidebarStatus({
+      state,
+      lastReceipt: snap.lastReceipt,
+      localTasks,
+      statuses,
+      catalogById,
+      dirSessions,
+      streaming: Boolean(snap.streaming),
+      incognito: Boolean(snap.incognitoSessionId),
+      incognitoSessionId: snap.incognitoSessionId,
+      incognitoRuntimeSessionId: snap.incognitoRuntimeSessionId,
+    })
     const selected = usePaPanelSelected()
-    const openPa = () => {
+    const openPa = tab => {
+      if (tab) {
+        requestedPaTab = tab
+        window.dispatchEvent?.(new CustomEvent('kode-pa-open-tab', { detail: { tab } }))
+      }
       if (typeof openPaPage === 'function') openPaPage()
       else avatarContext?.get?.('layout')?.selectPanel?.('kode-pa')
     }
+    const onPendingClick = event => {
+      event?.stopPropagation?.()
+      openPa(paStatus.pendingSource === 'session' ? 'chat' : 'inbox')
+    }
+    const paBot = { id: 'kode-pa', name: identity.name, avatar: identity.avatar }
+    const renderPaAvatar = size => {
+      if (identity.avatar && typeof BotAvatar === 'function') {
+        return h(BotAvatar, { bot: paBot, size, status: paStatus.state, host: 'local' })
+      }
+      if (identity.avatar && typeof AgentAvatar !== 'undefined' && Boolean(AgentAvatar) && typeof botProfile === 'function') {
+        return h(AgentAvatar, { profile: botProfile(paBot), host: 'local', size, status: paStatus.state })
+      }
+      return h('span', {
+        className: 'kode-bot-avatar',
+        style: { width: `${size}px`, height: `${size}px` },
+        'aria-hidden': true,
+      }, paIcon(Math.max(13, Math.round(size * 0.56))))
+    }
+    const unreadTitle = kodeT('{n} 条待处理事项', { n: paStatus.unread })
+
     if (!wide) {
       return h('div', {
         className: 'kode-pa-sidebar-entry is-rail-compact',
-        'data-kode-pa-sidebar-card': 'option-b',
+        'data-kode-pa-sidebar-card': 'bot-card-b',
         'data-selected': selected ? 'true' : undefined,
       },
-        h('button', {
-          type: 'button',
-          className: `kode-pa-sidebar-rail-btn${selected ? ' is-selected' : ''}`,
-          title: identity.name,
-          'aria-label': identity.name,
-          'aria-current': selected ? 'page' : undefined,
-          onClick: openPa,
-        },
-          h(PaAvatar, { avatar: identity.avatar, size: 28, orb: true, compact: true }),
-          pendingCount > 0 && h('span', {
-            className: 'kode-pa-sidebar-rail-badge',
-            'aria-label': kodeT('{n} 条待处理事项', { n: pendingCount }),
-          }, pendingCount > 99 ? '99+' : String(pendingCount))))
+        h('div', { className: 'kode-bots-rail-compact', role: 'list', 'aria-label': identity.name },
+          renderBotSidebarCompactItem({
+            name: identity.name,
+            title: identity.name,
+            ariaLabel: identity.name,
+            state: paStatus.state,
+            selected,
+            pinned: false,
+            avatar: renderPaAvatar(28),
+            pending: paStatus.pending,
+            unread: paStatus.unread,
+            unreadTitle,
+            onOpen: () => openPa(),
+          }),
+          h('span', { className: 'kode-bots-rail-pin-divider', 'aria-hidden': true })))
     }
+
+    if (style === 'rail') {
+      return h('div', {
+        className: 'kode-pa-sidebar-entry is-rail',
+        'data-kode-pa-sidebar-card': 'bot-card-b',
+        'data-selected': selected ? 'true' : undefined,
+      },
+        h('div', { className: 'kode-bots-list is-rail' },
+          h('div', { className: 'kode-bot-pin-rail', role: 'list', 'aria-label': identity.name },
+            renderBotSidebarRailItem({
+              name: identity.name,
+              title: identity.name,
+              ariaLabel: identity.name,
+              state: paStatus.state,
+              selected,
+              pinned: false,
+              avatar: renderPaAvatar(36),
+              pending: paStatus.pending,
+              onPendingClick: paStatus.pending ? onPendingClick : undefined,
+              unread: paStatus.unread,
+              unreadTitle,
+              onOpen: () => openPa(),
+            }))))
+    }
+
+    const banner = typeof botBannerStyle === 'function' ? botBannerStyle(library, paBot, 'local') : null
+    const bannerStyle = banner?.kind === 'image'
+      ? { '--kode-bot-banner-img': `url(${JSON.stringify(banner.url)})` }
+      : banner?.kind === 'gradient' ? { '--kode-bot-banner-bg': banner.css } : undefined
 
     return h('div', {
       className: 'kode-pa-sidebar-entry',
-      'data-kode-pa-sidebar-card': 'option-b',
+      'data-kode-pa-sidebar-card': 'bot-card-b',
       'data-selected': selected ? 'true' : undefined,
     },
-      h('button', {
-        type: 'button',
-        className: `kode-pa-sidebar-card${selected ? ' is-selected' : ''}`,
-        'aria-current': selected ? 'page' : undefined,
-        'aria-label': identity.name,
-        onClick: openPa,
-      },
-        h('div', { className: 'kode-pa-sidebar-card-top' },
-          h(PaAvatar, { avatar: identity.avatar, size: 28, orb: true, compact: true }),
-          h('div', { className: 'kode-pa-sidebar-card-body' },
-            h('span', { className: 'kode-pa-sidebar-card-name' }, identity.name),
-            h('span', { className: 'kode-pa-nebula-dot', 'aria-hidden': true })),
-          h('div', { className: 'kode-pa-sidebar-card-right' },
-            pendingCount > 0 && h('span', {
-              className: 'kode-pa-sidebar-badge',
-              'aria-label': kodeT('{n} 条待处理事项', { n: pendingCount }),
-            }, pendingCount > 99 ? '99+' : String(pendingCount)),
-            h('span', { className: 'kode-pa-sidebar-chevron', 'aria-hidden': true },
-              h(IconChevronRightOutlineRegular, { size: 16 }))))))
+      h('div', { className: 'kode-bots-list is-sections' },
+        renderBotSidebarCard({
+          name: identity.name,
+          ariaLabel: identity.name,
+          state: paStatus.state,
+          selected,
+          pinned: false,
+          banner,
+          bannerStyle,
+          avatar: renderPaAvatar(32),
+          pending: paStatus.pending,
+          onPendingClick: paStatus.pending ? onPendingClick : undefined,
+          unread: paStatus.unread,
+          unreadTitle,
+          onOpen: () => openPa(),
+        })))
   }
 
   function PaPendingBadge() {
@@ -3844,6 +4304,8 @@
     const [report, setReport] = useState(null)
     const [busy, setBusy] = useState('load')
     const [notice, setNotice] = useState('')
+    const [hoveredAvatarId, setHoveredAvatarId] = useState(null)
+    const [focusedAvatarId, setFocusedAvatarId] = useState(null)
     const library = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(true) : { loaded: true, avatars: [], error: '' }
     const file = files[name]
     const updateFile = data => setFiles(previous => ({ ...previous, [data.name]: data }))
@@ -3979,6 +4441,9 @@
     })
     const time = ms => ms ? new Date(ms).toLocaleString() : '—'
     const currentAvatar = config?.avatar ?? null
+    const resolvedCurrentAvatarId = (typeof findAvatarArtwork === 'function'
+      ? findAvatarArtwork(library.avatars, currentAvatar)
+      : library.avatars?.find?.(row => row.id === currentAvatar || row.aliases?.includes(currentAvatar)))?.id ?? currentAvatar
     const openPersonalization = () => {
       try {
         if (typeof openSettings === 'function' && avatarContext?.slots) {
@@ -4026,13 +4491,17 @@
               type: 'button',
               key: avatar.id,
               className: 'kode-avatar-choice',
-              'aria-pressed': currentAvatar === avatar.id,
+              'aria-pressed': resolvedCurrentAvatarId === avatar.id,
               disabled: !!busy,
               title: avatar.name,
+              onMouseEnter: () => setHoveredAvatarId(avatar.id),
+              onMouseLeave: () => setHoveredAvatarId(prev => prev === avatar.id ? null : prev),
+              onFocus: () => setFocusedAvatarId(avatar.id),
+              onBlur: () => setFocusedAvatarId(prev => prev === avatar.id ? null : prev),
               onClick: () => void perform('identity', () => saveIdentity({ avatar: avatar.id })),
             },
-              typeof AgentAvatar === 'function'
-                ? h(AgentAvatar, { profile: { type: 'custom', avatar }, host: 'local', size: 36, preview: true })
+              typeof AgentAvatar !== 'undefined' && Boolean(AgentAvatar)
+                ? h(AgentAvatar, { profile: { type: 'custom', avatar }, host: 'local', size: 36, preview: Boolean(resolvedCurrentAvatarId === avatar.id || hoveredAvatarId === avatar.id || focusedAvatarId === avatar.id) })
                 : h(PaAvatar, { avatar: avatar.id, size: 36, orb: true }),
               h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name))))),
           h('div', { className: 'kode-pa-avatar-actions' },
@@ -4167,7 +4636,20 @@
   }
 
   function KodePaPage({ sessions } = {}) {
-    const [activeTab, setActiveTab] = useState('chat')
+    const [activeTab, setActiveTab] = useState(() => {
+      const next = requestedPaTab
+      requestedPaTab = null
+      return PA_TABS.some(tab => tab.id === next) ? next : 'chat'
+    })
+    useEffect(() => {
+      const onOpenTab = event => {
+        const next = event?.detail?.tab ?? requestedPaTab
+        requestedPaTab = null
+        if (PA_TABS.some(tab => tab.id === next)) setActiveTab(next)
+      }
+      window.addEventListener?.('kode-pa-open-tab', onOpenTab)
+      return () => window.removeEventListener?.('kode-pa-open-tab', onOpenTab)
+    }, [])
     const [paState, setPaState] = useState(null)
     const [proposals, setProposals] = useState([])
     const [profile, setProfile] = useState(null)
@@ -4193,6 +4675,7 @@
         if (!privateRef.current) return
         const id = privateRef.current
         privateRef.current = ''
+        publishPaSummary({ incognitoSessionId: null, incognitoRuntimeSessionId: null })
         void paRequest('/incognito/' + id, { method: 'DELETE', keepalive: true }).catch(() => {})
       }
       window.addEventListener('pagehide', close)
@@ -4396,6 +4879,15 @@
     )
     const timelineTurns = useMemo(() => groupPaTimelineTurns(timelineRows), [timelineRows])
     const isRunning = streamState.running || streamState.streaming
+    const mainStreaming = !incognito && Boolean(isRunning)
+    useEffect(() => {
+      if (Boolean(paSummarySnap.streaming) !== mainStreaming) {
+        publishPaSummary({ streaming: mainStreaming })
+      }
+    }, [mainStreaming])
+    useEffect(() => () => {
+      if (paSummarySnap.streaming) publishPaSummary({ streaming: false })
+    }, [])
     const compact = incognito ? null : streamEvents.findLast(e => e.type === 'pa.compact_status')?.payload ?? paState?.compact_status
     const queueAction = async (item, action) => {
       const path = '/sessions/' + activePaSessionId + '/queue/' + encodeURIComponent(item.id ?? item.item_id)
@@ -4570,7 +5062,9 @@
           return updated
         })
         if (nextSessionId) {
-          setLastReceipt(prev => ({ ...(prev ?? {}), session_id: nextSessionId, session: null }))
+          const nextReceipt = { ...(lastReceipt ?? {}), session_id: nextSessionId, session: null }
+          setLastReceipt(nextReceipt)
+          publishPaSummary({ lastReceipt: nextReceipt })
           setLocalMessages([])
         }
         if (data?.rotated && nextSessionId) {
@@ -4633,6 +5127,7 @@
         if (incognito) { wakeStreamRef.current?.(); return }
         if (data?.session_id || data?.session) {
           setLastReceipt(data)
+          publishPaSummary({ lastReceipt: data })
         }
         const resolvedId = resolvePaSessionId(paState, data)
         if (data?.status === 'queued_offline') {
@@ -4792,6 +5287,7 @@
           await paRequest('/incognito/' + incognito, { method: 'DELETE' })
           privateRef.current = ''
           setIncognito('')
+          publishPaSummary({ incognitoSessionId: null, incognitoRuntimeSessionId: null })
           const saved = mainDraft.current
           setDraft(saved?.draft ?? '')
           setLocalMessages(saved?.messages ?? [])
@@ -4804,6 +5300,10 @@
           mainDraft.current = { draft, messages: localMessages, proposal: contextProposal, scroll: chatScrollRef.current?.scrollTop ?? 0 }
           privateRef.current = String(data.incognito_session_id)
           setIncognito(privateRef.current)
+          publishPaSummary({
+            incognitoSessionId: privateRef.current,
+            incognitoRuntimeSessionId: data.incognito_runtime_session_id ? String(data.incognito_runtime_session_id) : null,
+          })
           setDraft('')
           setLocalMessages([])
           setContextProposal(null)
@@ -5104,7 +5604,20 @@
     const totalPendingCount = paInboxReviewCount(unavailable ? null : paState, localInboxTasks)
     const paSummary = usePaSummary()
     const paIdentity = resolvePaIdentity(paState ?? paSummary.state, paSummary.config)
-    if (typeof useAvatarLibrary === 'function') useAvatarLibrary(Boolean(paIdentity.avatar))
+    const paAvatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(paIdentity.avatar)) : { avatars: [], loaded: false }
+    const [paBgDisplay] = typeof useBackgroundPreference === 'function' ? useBackgroundPreference() : ['still']
+    const paArtwork = paBgDisplay !== 'off' && paIdentity.avatar
+      ? ((typeof findAvatarArtwork === 'function'
+        ? findAvatarArtwork(paAvatarLibrary?.avatars, paIdentity.avatar)
+        : paAvatarLibrary?.avatars?.find?.(item => item.id === paIdentity.avatar || item.aliases?.includes(paIdentity.avatar))) ?? null)
+      : null
+    const paBgImage = typeof localArtworkUrl === 'function'
+      ? localArtworkUrl(paArtwork?.background, typeof sceneBackgroundOptions === 'function' ? sceneBackgroundOptions() : undefined)
+      : (paArtwork?.background ?? null)
+    const paBgVideo = typeof localArtworkUrl === 'function' ? localArtworkUrl(paArtwork?.backgroundVideo) : (paArtwork?.backgroundVideo ?? null)
+    const paHasScene = Boolean(!incognito && (paBgImage || paBgVideo))
+    const paShowVideo = Boolean(paHasScene && paBgVideo && (paBgDisplay === 'motion' || !paBgImage))
+    const paMotionActive = Boolean(paShowVideo && paBgDisplay === 'motion')
     const totalPartnerCount = devices.reduce((sum, device) => sum + resolveDevicePartnerRoster(device).partners.length, 0)
     const botNameFor = task => botsSnap?.data?.bots?.find(bot => bot.id === task.bot)?.name ?? task.bot ?? paIdentity.name
     function renderInboxCard(row) {
@@ -5189,7 +5702,10 @@
       || effectiveModel
       || ''
 
-    return h('div', { className: incognito ? 'kode-pa-page is-incognito' : 'kode-pa-page' },
+    return h('div', {
+      className: incognito ? 'kode-pa-page is-incognito' : 'kode-pa-page',
+      'data-kode-scene-motion': activeTab === 'chat' && paMotionActive ? '' : undefined,
+    },
       // Plan A Native Isomorphic Top Header Bar (clean, zero topbar selects)
       h('header', { className: 'kode-pa-topbar', 'data-window-drag': '' },
         h('div', { className: 'kode-pa-topbar-left' },
@@ -5223,7 +5739,7 @@
             'data-window-drag-exclude': '',
             title: incognito ? kodeT('退出无痕会话并返回主线（临时记录将被清除）') : kodeT('无痕会话'),
             onClick: () => void toggleIncognito(),
-          }, incognito ? h(IconCloseOutlineRegular, { size: 14 }) : h(IconEyeOffOutlineRegular, { size: 16 }),
+          }, paSvgIcon(['M3 12.5h18', 'M5.5 12.5l2.5-7.2h8l2.5 7.2', 'M5.5 16.3a2.7 2.7 0 1 0 5.4 0a2.7 2.7 0 1 0-5.4 0', 'M13.1 16.3a2.7 2.7 0 1 0 5.4 0a2.7 2.7 0 1 0-5.4 0', 'M10.9 16.3h2.2'], 14, 1.5),
             h('span', null, incognito ? kodeT('退出无痕') : kodeT('无痕会话'))))),
       incognito && activeTab === 'chat' && h('div', { className: 'kode-pa-incognito-banner' },
         kodeT('当前为无痕会话 · 不参与记忆提炼与活动记录，退出后自动清除')),
@@ -5234,7 +5750,20 @@
 
       h('div', { className: 'kode-pa-body' },
         // Tab 1: Native-Style PA Chat View
-        activeTab === 'chat' && h('section', { className: 'kode-pa-chat-panel', 'data-empty': !timelineTurns.length, role: 'tabpanel', 'aria-label': kodeT('对话') },
+        activeTab === 'chat' && h('section', {
+          className: 'kode-pa-chat-panel',
+          'data-empty': !timelineTurns.length,
+          role: 'tabpanel',
+          'aria-label': kodeT('对话'),
+          'data-kode-scene': paHasScene ? '' : undefined,
+          'data-kode-scene-motion': paMotionActive ? '' : undefined,
+          style: paHasScene && paBgImage ? { '--kode-scene-image': `url(${JSON.stringify(paBgImage)})` } : undefined,
+        },
+          paShowVideo && typeof BackgroundVideo === 'function' && h('div', {
+            className: 'kode-scene-video kode-pa-scene-video',
+            'data-scene-mode': paBgDisplay === 'motion' ? 'motion' : 'still',
+            'aria-hidden': true,
+          }, h(BackgroundVideo, { key: paBgVideo, src: paBgVideo, poster: paBgImage, animate: paBgDisplay === 'motion', reuse: true })),
           contextProposal && h('div', { className: 'kode-pa-context-strip' },
             h('span', null, kodeT('已关联提案：{title}', { title: proposalDisplayTitle(contextProposal) })),
             h('div', { className: 'kode-pa-context-strip-actions' },
@@ -5671,4 +6200,170 @@
           onDeleteEpisode: deleteEpisode,
           onClearEpisodes: clearEpisodes,
         })))
+  }
+
+  const PA_PENDING_IDS_MAX_RETRIES = 4
+  const PA_PENDING_IDS_BASE_DELAY_MS = 400
+  const paPendingIdsRetry = { cursor: '', attempts: 0, timer: 0, watchers: 0 }
+
+  // PA session "Private Session" switch (panel section + header quick toggle; strictly PA-only).
+  function useSessionPaPrivacy(sessionId, sessions) {
+    const directoryState = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
+    const transportHost = useSyncExternalStore(
+      useCallback(listener => (typeof transport === 'object' && transport?.subscribe ? transport.subscribe(listener) : () => {}), []),
+      useCallback(() => (typeof transport === 'object' && typeof transport?.current === 'string' && transport.current ? transport.current : null), []),
+    )
+    const host = transportHost ?? directoryState?.current ?? 'local'
+    const roster = typeof useBotsData === 'function' ? useBotsData() : (typeof botsSnapshot === 'object' ? botsSnapshot?.data : null)
+    const treeLinks = typeof useSessionTreeLinks === 'function' ? useSessionTreeLinks() : (typeof sessionTreeStore === 'object' ? sessionTreeStore?.links : undefined)
+    const hookCatalogById = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
+    const catalogById = sessions?.list?.getSnapshot?.()?.byId ?? hookCatalogById
+    const directorySessions = directoryState?.hosts?.find?.(item => item?.id === 'local')?.sessions
+    const snap = usePaSummary()
+    const [busy, setBusy] = useState(false)
+    const context = {
+      paState: snap.state,
+      receipt: snap.lastReceipt,
+      incognitoSessionId: snap.incognitoSessionId,
+      incognitoRuntimeSessionId: snap.incognitoRuntimeSessionId,
+      host,
+      roster,
+      catalogById,
+      treeLinks,
+      directorySessions,
+    }
+    const sessionKind = resolvePaPrivacySessionKind(sessionId, context)
+    const isPaSession = sessionKind !== null
+    const isIncognito = sessionKind === 'incognito'
+    const locked = isIncognito
+    const mainAliases = sessionKind === 'main' ? resolvePaSessionAliases(context) : []
+    const pendingRuntimeIds = Boolean(
+      sessionId
+      && host === 'local'
+      && sessionKind === null
+      && !isPartnerOwnedSession(sessionId, context)
+      && !snap.unavailable
+      && snap.state?.pa_state?.active_runtime_ids_pending === true,
+    )
+    const pendingCursor = pendingRuntimeIds
+      ? (normalizePaSessionId(snap.state?.pa_state?.active_session_cursor) ?? '')
+      : ''
+
+    useEffect(() => {
+      if (!pendingCursor || typeof refreshPaSummary !== 'function') {
+        if (!snap.state?.pa_state?.active_runtime_ids_pending) {
+          if (paPendingIdsRetry.timer) {
+            clearTimeout(paPendingIdsRetry.timer)
+            paPendingIdsRetry.timer = 0
+          }
+          paPendingIdsRetry.cursor = ''
+          paPendingIdsRetry.attempts = 0
+        }
+        return undefined
+      }
+      if (paPendingIdsRetry.cursor !== pendingCursor) {
+        if (paPendingIdsRetry.timer) {
+          clearTimeout(paPendingIdsRetry.timer)
+          paPendingIdsRetry.timer = 0
+        }
+        paPendingIdsRetry.cursor = pendingCursor
+        paPendingIdsRetry.attempts = 0
+      }
+      paPendingIdsRetry.watchers += 1
+      if (!paPendingIdsRetry.timer && paPendingIdsRetry.attempts < PA_PENDING_IDS_MAX_RETRIES) {
+        const delay = PA_PENDING_IDS_BASE_DELAY_MS * (2 ** paPendingIdsRetry.attempts)
+        const timer = setTimeout(() => {
+          paPendingIdsRetry.timer = 0
+          paPendingIdsRetry.attempts += 1
+          void refreshPaSummary()
+        }, delay)
+        timer?.unref?.()
+        paPendingIdsRetry.timer = timer
+      }
+      return () => {
+        paPendingIdsRetry.watchers = Math.max(0, paPendingIdsRetry.watchers - 1)
+        if (paPendingIdsRetry.watchers === 0 && paPendingIdsRetry.timer) {
+          clearTimeout(paPendingIdsRetry.timer)
+          paPendingIdsRetry.timer = 0
+        }
+      }
+    }, [pendingCursor, snap.state])
+
+    useEffect(() => {
+      if (sessionKind === 'main' && !snap.profile && !snap.unavailable && typeof refreshPaSummary === 'function') {
+        void refreshPaSummary({ includeProfile: true })
+      }
+    }, [sessionKind, snap.profile, snap.unavailable])
+
+    const isPrivate = isIncognito
+      ? true
+      : (sessionKind === 'main' && isSessionPaPrivate(snap.profile, sessionId, mainAliases))
+
+    const toggle = useCallback(async () => {
+      if (!sessionId || sessionKind !== 'main' || busy || snap.unavailable) return
+      setBusy(true)
+      const nextValue = !isPrivate
+      try {
+        const latest = snap.profile ?? (await paRequest('/profile')).data
+        const { data } = await paRequest('/profile', {
+          method: 'PUT',
+          body: buildPrivateScopeUpdate(latest, sessionId, nextValue, mainAliases),
+        })
+        publishPaSummary({ profile: data })
+      } catch (error) {
+        if (error?.status === 409) {
+          try {
+            const fresh = (await paRequest('/profile')).data
+            const { data } = await paRequest('/profile', {
+              method: 'PUT',
+              body: buildPrivateScopeUpdate(fresh, sessionId, nextValue, mainAliases),
+            })
+            publishPaSummary({ profile: data })
+          } catch { /* graceful degrade */ }
+        }
+      } finally {
+        setBusy(false)
+      }
+    }, [sessionId, sessionKind, busy, snap.unavailable, snap.profile, isPrivate, mainAliases])
+
+    return { isPaSession, isIncognito, isPrivate, locked, busy, unavailable: snap.unavailable, toggle }
+  }
+
+  function SessionPaPrivacyAction({ sessionId, sessions }) {
+    const { isPaSession, isPrivate, locked, busy, unavailable, toggle } = useSessionPaPrivacy(sessionId, sessions)
+    if (!sessionId || !isPaSession || unavailable || (typeof catalogBlank === 'function' && catalogBlank(sessions, sessionId))) return null
+    return h('button', {
+      type: 'button',
+      className: 'kode-pa-privacy-pill',
+      'aria-pressed': isPrivate,
+      disabled: busy || locked,
+      title: kodeT('私密会话（不参与记忆提炼与 PA 活动记录）'),
+      onClick: () => { if (!locked) void toggle() },
+    }, isPrivate ? kodeT('私密已开启') : kodeT('私密会话'))
+  }
+
+  function SessionPaPrivacySection({ sessionId, sessions }) {
+    const { isPaSession, isPrivate, locked, busy, unavailable, toggle } = useSessionPaPrivacy(sessionId, sessions)
+    if (!sessionId || !isPaSession || unavailable) return null
+    const ShieldIcon = typeof IconShieldOutlineRegular !== 'undefined' && IconShieldOutlineRegular
+      ? IconShieldOutlineRegular
+      : IconShieldOutlineMedium
+    return h(SessionPanelRow, {
+      compact: true,
+      detailInteractive: true,
+      icon: h(ShieldIcon, { size: 16 }),
+      label: kodeT('私密会话'),
+      detail: h('button', {
+        type: 'button',
+        role: 'switch',
+        className: 'kode-pa-switch',
+        'aria-checked': isPrivate,
+        'aria-label': kodeT('私密会话（不参与记忆提炼与 PA 活动记录）'),
+        disabled: busy || locked,
+        onClick: event => { event.stopPropagation(); if (!locked) void toggle() },
+      }),
+      detailTitle: kodeT('私密会话（不参与记忆提炼与 PA 活动记录）'),
+      onClick: locked ? undefined : () => void toggle(),
+      actionLabel: kodeT('切换私密会话'),
+    })
   }

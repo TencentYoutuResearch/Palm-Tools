@@ -9,7 +9,7 @@
   const subagentStatusLabels = { working: '运行中', waiting: '等待中', completed: '已完成', failed: '失败' }
   const nativeStandardStatus = { running: 'working', unknown: 'working', awaiting: 'waiting', idle: 'waiting', completed: 'completed', failed: 'failed', cancelled: 'failed', disconnected: 'failed' }
   const isActiveEntry = entry => entry.status === 'working' || entry.status === 'waiting'
-  const emptyLiveSessions = { byId: {} }, noopLiveSubscribe = () => () => {}
+  const emptyLiveSessions = Object.freeze({ byId: Object.freeze({}) }), noopLiveSubscribe = () => () => {}, getEmptyLiveSessions = () => emptyLiveSessions
 
   /** `kodeNativeSubagents` projection children in the standard record shape. */
   function standardNativeSubagents(children) {
@@ -205,7 +205,7 @@
     const resolved = context?.resolved ?? resolveSubagentAvatar(entry, context)
     const { agentLabel, resolvedProfile, hasAgentIdentity } = resolved
     const avatarState = rowState ?? subagentRowAvatarState(entry)
-    if ((entry.type === 'session' || hasAgentIdentity) && typeof AgentAvatar === 'function') {
+    if ((entry.type === 'session' || hasAgentIdentity) && typeof AgentAvatar !== 'undefined' && Boolean(AgentAvatar)) {
       return {
         isAvatar: true,
         agentLabel,
@@ -225,7 +225,7 @@
   }
   function subagentPillLeading(items, { cliSubagentCount }) {
     const FallbackIcon = cliSubagentCount === 0 ? IconBranchOutlineRegular : IconUsersOutlineRegular
-    const hasAnyIdentity = typeof AgentAvatar === 'function' && items.some(item => item.resolved.hasAgentIdentity)
+    const hasAnyIdentity = typeof AgentAvatar !== 'undefined' && Boolean(AgentAvatar) && items.some(item => item.resolved.hasAgentIdentity)
     if (!hasAnyIdentity) {
       return {
         isStack: false,
@@ -275,7 +275,7 @@
     const isRemoteHost = Boolean(typeof devicesSnapshot === 'object' && devicesSnapshot?.activeDeviceId)
     const host = directory?.current ?? 'local'
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host, !isRemoteHost) : null
-    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(!isRemoteHost && Boolean(avatarRules?.rules?.length)) : null
+    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(!isRemoteHost) : null
     const directorySessions = isRemoteHost ? [] : (directory?.hosts?.find(item => item.id === host)?.sessions ?? [])
     const rosterAgents = isRemoteHost ? undefined : roster?.agents
     const rosterBots = isRemoteHost ? undefined : roster?.bots
@@ -563,7 +563,7 @@
     }, [relayRevision])
     const links = useLinkedSessions()
     const listed = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
-    const live = useSyncExternalStore(sessions?.subscribe ?? noopLiveSubscribe, sessions?.getSnapshot ?? (() => emptyLiveSessions))?.byId ?? {}
+    const live = useSyncExternalStore(sessions?.subscribe ?? noopLiveSubscribe, sessions?.getSnapshot ?? getEmptyLiveSessions)?.byId ?? emptyLiveSessions.byId
     const statuses = useSessionStatuses()
     const directory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
     const roster = typeof useBotsData === 'function' ? useBotsData() : null

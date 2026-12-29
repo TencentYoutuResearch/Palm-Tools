@@ -114,15 +114,26 @@ pub(crate) fn annotate_report(env: &mut EventEnvelope) {
 }
 
 const INSTRUCTION_HEADS: [&str; 1] = ["你在独立会话里完成了这次关注任务，原始结论如下。请提炼核心结论"];
-const INSTRUCTION_TAILS: [&str; 7] = [
+const INSTRUCTION_TAILS: &[&str] = &[
     "请核对：完成了就用 bot_task_update",
+    "请核对结论后更新任务状态",
     "请判断任务是否完成并更新状态",
     "能直接回答的，用 kode_sessions_send",
+    "能直接决定的，用 kode_node_session_respond",
     "请按顺序推进：",
     "请按用户的意见调整",
+    "请按用户意见调整（task_id=",
+    "请继续推进（task_id=",
     "请看看进展，能推进就推进",
     "请用 kode_sessions_send 问问进展",
+    "请调整计划或告诉用户",
+    "需要会话时用 kode_dispatch_task",
+    "请改用可用节点或用 bot_task_update",
 ];
+
+fn is_instruction_tail_boundary(body: &str, idx: usize) -> bool {
+    idx == 0 || matches!(body[..idx].chars().next_back(), Some('\n' | '\r' | '。' | '；'))
+}
 
 /// `{kind, title, body[, status]}` for a Kode report: a `【关注|任务… · X】`
 /// heading, a `<task-notification>`, or any text the runtime declared as one.
@@ -140,7 +151,16 @@ pub(crate) fn report(text: &str, declared: Option<&str>) -> Option<Value> {
     let kind = match (heading, declared) {
         (Some((head, _)), _) if head.starts_with("关注") => "watch",
         (Some((head, _)), _) if head.starts_with("任务") => "subtask",
-        (Some((head, _)), _) if head.starts_with("计划") || head.starts_with("你起草的消息") || head.starts_with("这个计划") => "system",
+        (Some((head, _)), _)
+            if head.starts_with("计划")
+                || head.starts_with("你起草的消息")
+                || head.starts_with("这个计划")
+                || head.starts_with("用户已同意")
+                || head.starts_with("用户已拒绝")
+                || head.starts_with("工作区权限") =>
+        {
+            "system"
+        }
         (_, Some(kind)) => kind,
         _ => return None,
     };
@@ -151,7 +171,15 @@ pub(crate) fn report(text: &str, declared: Option<&str>) -> Option<Value> {
             body = body.split_once('\n').map_or("", |(_, rest)| rest).trim_start();
         }
     }
-    let body = match INSTRUCTION_TAILS.iter().filter_map(|tail| body.rfind(tail)).min() {
+    let body = match INSTRUCTION_TAILS
+        .iter()
+        .filter_map(|tail| {
+            body.rmatch_indices(tail)
+                .map(|(idx, _)| idx)
+                .find(|&idx| is_instruction_tail_boundary(body, idx))
+        })
+        .max()
+    {
         Some(end) => &body[..end],
         None => body,
     };
@@ -358,5 +386,105 @@ mod tests {
         let mut declared = EventEnvelope::new(1, "message", json!({"role": "user", "text": "plain", "source_report_kind": "system", "source_title": "Kode 通知"}));
         annotate_report(&mut declared);
         assert_eq!(declared.payload["report"]["title"], "Kode 通知");
+
+        let cases = [
+            (
+                "【任务 · 发布】执行它的会话「远端会话」提交了一个计划：步骤一、步骤二\n能直接决定的，用 kode_node_session_respond（plan_response）回复它；需要用户批准的，用 bot_task_update 把任务标为 needs_user 并说明，再告诉用户（说任务标题/内容，不要直接报 task_id）。",
+                "subtask",
+                "任务 · 发布",
+                "执行它的会话「远端会话」提交了一个计划：步骤一、步骤二",
+            ),
+            (
+                "【任务 · 发布】已在节点 n1（direct）派发执行会话 s1，trace_id=tr1。远端进展会自动汇报。\n请核对结论后更新任务状态并向用户汇报（说任务标题/内容，不要直接报 task_id）。",
+                "subtask",
+                "任务 · 发布",
+                "已在节点 n1（direct）派发执行会话 s1，trace_id=tr1。远端进展会自动汇报。",
+            ),
+            (
+                "【任务 · 发布】等待前置任务完成：task-a\n请调整计划或告诉用户（说任务标题/内容，不要直接报 task_id）。",
+                "subtask",
+                "任务 · 发布",
+                "等待前置任务完成：task-a",
+            ),
+            (
+                "【任务 · 发布】前置任务都已完成，可以继续推进。\n需要会话时用 kode_dispatch_task 派发，完成后向用户汇报（说任务标题/内容，不要直接报 task_id）。",
+                "subtask",
+                "任务 · 发布",
+                "前置任务都已完成，可以继续推进。",
+            ),
+            (
+                "【任务 · 发布】派发重试已达上限（8 次），需要人工处理。\n请改用可用节点或用 bot_task_update 标为 needs_user 并告诉用户（说任务标题/内容，不要直接报 task_id）。",
+                "subtask",
+                "任务 · 发布",
+                "派发重试已达上限（8 次），需要人工处理。",
+            ),
+            (
+                "【任务到期 · 发布】这个任务的截止时间已到，状态还是「进行中」。请看看进展，能推进就推进；推进不了就告诉用户原因和新的预计时间（说任务标题/内容，不要直接报 task_id）。",
+                "subtask",
+                "任务到期 · 发布",
+                "这个任务的截止时间已到，状态还是「进行中」。",
+            ),
+            (
+                "【任务卡住 · 发布】执行它的会话已经 2 小时没有动静。请用 kode_sessions_send 问问进展或换个办法推进；需要用户的话标为 needs_user 并告诉用户（说任务标题/内容，不要直接报 task_id）。",
+                "subtask",
+                "任务卡住 · 发布",
+                "执行它的会话已经 2 小时没有动静。",
+            ),
+            (
+                "【用户已同意 · 确认复现】用户备注：日志已补\n任务已进入进行中。\n请继续推进（task_id=task-1）：需要别的会话做的，用 kode_sessions_create 派发并填上对应 task_id；完成后用 bot_task_update 更新状态并向用户汇报（说任务标题/内容，不要直接报 task_id）。",
+                "system",
+                "用户已同意 · 确认复现",
+                "用户备注：日志已补\n任务已进入进行中。",
+            ),
+            (
+                "【用户已拒绝 · 取消请求】用户备注：不需要了\n任务已取消。\n请按用户意见调整（task_id=task-2）；需要的话重新提出计划或与用户确认（说任务标题/内容，不要直接报 task_id）。",
+                "system",
+                "用户已拒绝 · 取消请求",
+                "用户备注：不需要了\n任务已取消。",
+            ),
+            (
+                "【计划已批准 · Ship v2】用户说：先做迁移\n任务板上已建好这些任务：\n- Write migration（task_id=task-1）\n请按顺序推进：需要别的会话做的，用 kode_sessions_create 派发并填上对应 task_id；随时用 bot_task_update 更新状态，完成后向用户汇报（说任务标题/内容，不要直接报 task_id）。",
+                "system",
+                "计划已批准 · Ship v2",
+                "用户说：先做迁移\n任务板上已建好这些任务：\n- Write migration（task_id=task-1）",
+            ),
+            (
+                "【你起草的消息没有发送 · 发给研发群】用户说：语气太硬\n请按用户的意见调整；需要的话重新起草或重新提出计划（说任务标题/内容，不要直接报 task_id）。",
+                "system",
+                "你起草的消息没有发送 · 发给研发群",
+                "用户说：语气太硬",
+            ),
+        ];
+        for (raw, expected_kind, expected_title, expected_body) in cases {
+            let mut item = EventEnvelope::new(1, "message", json!({"role": "user", "text": raw}));
+            annotate_report(&mut item);
+            let report = &item.payload["report"];
+            assert_eq!(report["kind"], expected_kind, "{raw}");
+            assert_eq!(report["title"], expected_title, "{raw}");
+            assert_eq!(report["body"], expected_body, "{raw}");
+            let body = report["body"].as_str().unwrap();
+            assert!(!body.contains("不要直接报 task_id") && !body.contains("bot_task_update") && !body.contains("kode_"), "{body}");
+        }
+
+        let regressions = [
+            (
+                "【用户已拒绝 · 取消请求】用户备注：若后续受阻，请调整计划或告诉用户原因。\n请看看进展，能推进就推进，不要硬做\n任务已取消。\n请按用户意见调整（task_id=task-2）；需要的话重新提出计划或与用户确认（说任务标题/内容，不要直接报 task_id）。",
+                "用户备注：若后续受阻，请调整计划或告诉用户原因。\n请看看进展，能推进就推进，不要硬做\n任务已取消。",
+            ),
+            (
+                "【任务 · 修复】执行它的会话「A」完成了一轮，它说：\n已核查文案“请调整计划或告诉用户原因”，以及旧行：\n请核对：完成了就用 bot_task_update 标为 done\n结论正常。\n请核对：完成了就用 bot_task_update 标为 done 并向用户汇报结论（说任务标题/内容，不要直接报 task_id）；没完成就继续跟进。",
+                "执行它的会话「A」完成了一轮，它说：\n已核查文案“请调整计划或告诉用户原因”，以及旧行：\n请核对：完成了就用 bot_task_update 标为 done\n结论正常。",
+            ),
+            (
+                "【任务 · 修复】会话总结：已检查文案“请调整计划或告诉用户原因”，一切正常。",
+                "会话总结：已检查文案“请调整计划或告诉用户原因”，一切正常。",
+            ),
+        ];
+        for (raw, expected_body) in regressions {
+            let mut item = EventEnvelope::new(1, "message", json!({"role": "user", "text": raw}));
+            annotate_report(&mut item);
+            assert_eq!(item.payload["report"]["body"], expected_body, "{raw}");
+            assert!(!item.payload["report"]["body"].as_str().unwrap().contains("不要直接报 task_id"), "{raw}");
+        }
     }
 }

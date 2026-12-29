@@ -1055,7 +1055,7 @@ test('bot_report command prompts the bot main session even when it is currently 
   const prompted = []
   const services = {
     sessionController: {
-      prompt: async req => { prompted.push(req); return { accepted: true } },
+      resolveAgent: async sessionId => ({ agent: { followup: req => prompted.push({ ...req, sessionId }), ctx: {} } }),
     },
   }
   const bridge = new RuntimeBridge({ get: key => services[key] }, {})
@@ -1087,7 +1087,8 @@ test('Kode reports are queued with a report source instead of the user source', 
   assert.deepEqual(followups[0].source, { kind: 'agent-message', form: 'relay', reportKind: 'watch', title: '关注 · X' })
   assert.equal(followups[0].id, 'r1')
   await bridge.execute({ id: 'r2', kind: 'bot_report', payload: { session_id: 'session-main', text: 'plain' } })
-  assert.equal(prompts[0].requestId, 'r2', 'text without a report kind keeps the ordinary prompt path')
+  assert.equal(prompts.length, 0)
+  assert.equal(followups[1].source.reportKind, 'system')
 })
 
 test('initial publishSnapshot registers all cold conversations atomically in the first publish call and updates open tabs on binding change', async () => {
@@ -1175,7 +1176,12 @@ test('startup publishes usable metadata and claims commands before bounded cold 
   release(); await turn
   assert.equal(bridge.startupHistoryStartedAt, undefined)
   assert.ok(bridge.coldQueue.size > 0, 'tracing timeout preserves pending history')
-  for (let i = 1; i < rows.length; i++) await bridge.tick()
+  await bridge.tick()
+  assert.deepEqual(reads, ['a'], 'the next pass cannot inspect cold history before the cooldown')
+  for (let i = 1; i < rows.length; i++) {
+    bridge.backgroundColdNextAt = 0
+    await bridge.tick()
+  }
   assert.deepEqual(reads, ['a','b','c','d','e','unknown-blank'])
   assert.equal(records.has('unknown-blank'), false, 'unverified blank draft is never published')
   assert.ok(['a','b','c','d','e'].every(id => records.get(id)?.cold_stamp))
@@ -1348,6 +1354,7 @@ test('checkpointed sessions fill missing previews without replaying history', as
 
   for (let slot = 0; slot < 3; slot++) {
     bridge.legacyPreviewNextAt = 0
+    bridge.backgroundColdNextAt = 0
     await bridge.publish({ coldLimit: 1 })
   }
   assert.deepEqual(inspected, ['legacy', 'unreadable', 'maintenance'])
@@ -1381,7 +1388,10 @@ test('automatic replay stats oversized logs before decode and keeps their direct
     return {}
   } })
   await bridge.publish({ directoryOnly: true })
-  for (let pass = 0; pass < 3; pass++) await bridge.publish({ coldLimit: 1 })
+  for (let pass = 0; pass < 3; pass++) {
+    bridge.backgroundColdNextAt = 0
+    await bridge.publish({ coldLimit: 1 })
+  }
   assert.deepEqual(stats, ['large', 'small'])
   assert.deepEqual(inspected, ['small'])
   const large = publications.find(entry => entry.session_id === 'large')
@@ -1875,8 +1885,10 @@ test('stale unopened history stays index-only while recent and explicitly reques
   await bridge.publish({ directoryOnly: true }); assert.equal(records.size, 4); assert.deepEqual(reads, [])
   await bridge.publish({ coldLimit: 2 }); assert.deepEqual(reads, ['recent'])
   await bridge.publish({ coldLimit: 0, priorityIds: ['old'] }); assert.deepEqual(reads, ['recent', 'old'])
+  bridge.backgroundColdNextAt = 0
   bridge.warmColdNextAt = 0
   await bridge.publish({ coldLimit: 2 }); assert.deepEqual(reads, ['recent', 'old', 'warm'])
+  bridge.backgroundColdNextAt = 0
   bridge.oldColdNextAt = 0
   await bridge.publish({ coldLimit: 2 }); assert.deepEqual(reads, ['recent', 'old', 'warm', 'older'])
 })
@@ -1935,7 +1947,9 @@ test('background replay tails oversized zstd logs without reading their full his
   assert.ok(records.get('large').cold_stamp)
   assert.equal(published.at(-1).events.at(-1).key, 'log:1')
   assert.ok(published.at(-1).dto.dsh_history_replay.tail_start > 0)
+  bridge.backgroundColdNextAt = 0
   await bridge.publish({ coldLimit: 1 })
+  bridge.backgroundColdNextAt = 0
   await bridge.publish({ coldLimit: 1 })
   assert.deepEqual(stats, ['large', 'small'])
   assert.deepEqual(reads, ['small'])
@@ -2130,4 +2144,40 @@ test('completion release waits for the same running agent to become idle', async
   await bridge.releaseOnIdle(agent)
   await bridge.releaseOnIdle(agent)
   assert.deepEqual(released, ['child'])
+})
+
+test('only authenticated desktop prompts record Owner provenance', async t => {
+  const session = createTestSession('browser-owner', [])
+  const append = input => agent.session.append('user/message', input, { surfaceOp: 'append' })
+  const agent = { session, followup: append, ctx: {} }
+  class Controller {
+    ctx = { invocation: { peer: { principal: { kind: 'owner' } } } }
+    async resolveAgent() { return { agent } }
+    async prompt(request) {
+      append({ id: 'message-' + request.requestId, role: 'user',
+        source: { kind: 'user', rpcId: request.requestId }, content: request.content })
+      return { accepted: true }
+    }
+  }
+  const controller = new Controller()
+  const bridge = new RuntimeBridge({ get: key => key === 'sessionController' ? controller : undefined }, {})
+  const { isOwnerBrowserSession, installOwnerBrowserPrompt } = await import('../src/browser-agent-broker.js')
+  t.after(installOwnerBrowserPrompt(controller))
+  await controller.prompt({ sessionId: session.id, requestId: 'desktop', content: [{ type: 'text', text: 'Desktop' }] }, new AbortController().signal)
+  assert.equal(isOwnerBrowserSession(agent, () => undefined), true)
+  controller.ctx = {}
+  append({ id: 'clear', role: 'user', source: { kind: 'kode-session-clear' }, content: [] })
+  assert.equal(isOwnerBrowserSession(agent, () => undefined), true)
+  const child = { session: { header: { origin: 'subagent', parentSession: session.id }, snapshotEvents: () => [] } }
+  assert.equal(isOwnerBrowserSession(child, () => session), true)
+  assert.equal(isOwnerBrowserSession(child, () => undefined), false)
+  for (const text of ['watch', 'WeCom', 'mobile', 'external']) {
+    agent.session = createTestSession('browser-owner', [])
+    await bridge.execute({ id: text, kind: 'input', session_id: session.id, payload: { text } })
+    assert.equal(isOwnerBrowserSession(agent, () => undefined), false)
+  }
+  agent.session = createTestSession('browser-owner', [])
+  agent.ctx.sessions = { flush: async () => {} }
+  await bridge.execute({ id: 'handoff', kind: 'input', session_id: session.id, payload: { text: 'recover', only_if_blank: true } })
+  assert.equal(isOwnerBrowserSession(agent, () => undefined), false)
 })

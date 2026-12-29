@@ -108,12 +108,11 @@
     for (const listener of mcpStatusListeners) listener()
     return next
   }
+  const subscribeMcpStatuses = fn => { mcpStatusListeners.add(fn); return () => mcpStatusListeners.delete(fn) }
   function useMcpStatuses(host = 'local') {
     const key = host || 'local'
-    return useSyncExternalStore(
-      fn => { mcpStatusListeners.add(fn); return () => mcpStatusListeners.delete(fn) },
-      () => mcpStatusCache.get(key) ?? EMPTY_MCP_STATUSES,
-    )
+    const getSnapshot = useCallback(() => mcpStatusCache.get(key) ?? EMPTY_MCP_STATUSES, [key])
+    return useSyncExternalStore(subscribeMcpStatuses, getSnapshot)
   }
   // Services advertising packageToggle key path-only records by their relative path inside the source.
   const sourcePackageKey = (pkg, packageToggle) => pkg?.key ?? (packageToggle ? pkg?.path : undefined)
@@ -144,12 +143,11 @@
     hubPendingReads.set(key, req)
     return req
   }
+  const subscribeHubData = fn => { hubStoreListeners.add(fn); return () => hubStoreListeners.delete(fn) }
   function useHubData(host = 'local', { load = true, pollMs = 0 } = {}) {
     const key = host || 'local'
-    const data = useSyncExternalStore(
-      fn => { hubStoreListeners.add(fn); return () => hubStoreListeners.delete(fn) },
-      () => hubSettingsCache.get(key) ?? null,
-    )
+    const getSnapshot = useCallback(() => hubSettingsCache.get(key) ?? null, [key])
+    const data = useSyncExternalStore(subscribeHubData, getSnapshot)
     const [error, setError] = useState('')
     useEffect(() => {
       if (!load) return

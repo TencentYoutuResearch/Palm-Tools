@@ -53,7 +53,7 @@ test('pointer bursts retain the latest position and wheel distance without delay
  await page.frame.dispose()
 })
 
-test('Electron sidebar mounts native pages without a frame stream and releases their views', async () => {
+test('Electron sidebar mounts native pages, enables restricted agent IPC, propagates navState, and releases views', async () => {
   const calls = [], state = new Set()
   const rect = { left: 12, top: 30, width: 440, height: 620 }
   const documentListeners = new Map()
@@ -67,7 +67,14 @@ test('Electron sidebar mounts native pages without a frame stream and releases t
   const desktop = {
     async request(action, data) {
       calls.push({ action, ...data })
-      return { id: data.id, url: data.url ?? 'https://example.com/', title: 'Example', loading: false }
+      if (action === 'agent') return { ok: true, echoed: data.kind }
+      return {
+        id: data.id,
+        url: data.url ?? 'https://example.com/',
+        title: 'Example',
+        loading: false,
+        navState: { statusCode: 200, initialUrl: 'https://example.com/', finalUrl: 'https://example.com/', redirectChain: [], domReady: true, settled: true, authSignal: null },
+      }
     },
     onState(fn) { state.add(fn); return () => state.delete(fn) },
   }
@@ -94,6 +101,9 @@ test('Electron sidebar mounts native pages without a frame stream and releases t
   })
   vm.runInContext(source, scope)
   const page = scope.createBrowserPage({ persist() {}, openRequested() {} })
+  assert.equal(page.frame.agentReady, false, 'agentReady must be false before mount and creation')
+  assert.throws(() => page.frame.agent('page', {}), /侧栏浏览器页面当前不可用/)
+
   const detach = page.presentation.mount('viewport')
   page.frame.loadUrl({ kind: 'https', url: 'https://example.com/' })
   await tick(); await tick()
@@ -116,9 +126,18 @@ test('Electron sidebar mounts native pages without a frame stream and releases t
   assert.equal(settled.width, 540)
   assert.equal(settled.height, 620)
 
-  assert.equal(page.frame.agentReady, false)
+  // Native Electron page now exposes restricted agent IPC and navState
+  assert.equal(page.frame.agentReady, true)
+  assert.equal(page.frame.getSnapshot().navState.settled, true)
+  const agentReply = await page.frame.agent('page', { input: { action: 'scroll', direction: 'down', expected: { url: 'https://example.com/' } } })
+  assert.deepEqual(agentReply, { ok: true, echoed: 'page' })
+  assert.equal(calls.at(-1).action, 'agent')
+  assert.equal(calls.at(-1).kind, 'page')
+
   detach()
+  assert.equal(page.frame.agentReady, false, 'agentReady must become false once detached')
   await page.frame.dispose()
+  assert.equal(page.frame.agentReady, false)
   assert.ok(calls.some(call => call.action === 'hide'))
   assert.ok(calls.some(call => call.action === 'close'))
   assert.equal(state.size, 0)

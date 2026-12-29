@@ -1,5 +1,7 @@
   // Unified Plugin & SkillHub capability center (Plan A, 1140px).
   const HUB_DISPLAY_KEY = 'kode.hub.display:v1'
+  const EMPTY_CAPABILITY_DIR_SNAPSHOT = Object.freeze({ data: null })
+  const getEmptyCapabilityDirSnapshot = () => EMPTY_CAPABILITY_DIR_SNAPSHOT
   function hubInitialDisplay() {
     try { return typeof localStorage !== 'undefined' && localStorage.getItem(HUB_DISPLAY_KEY) === 'matrix' ? 'matrix' : 'cards' }
     catch { return 'cards' }
@@ -1075,7 +1077,7 @@
     const mcpStatuses = typeof useMcpStatuses === 'function' ? useMcpStatuses(host) : {}
     const [mcpErrors, setMcpErrors] = useState({}), [mcpPending, setMcpPending] = useState({})
     const store = typeof directory === 'function' ? directory(undefined, host, true) : null
-    const agentsSnap = store ? useSyncExternalStore(store.subscribe, store.getSnapshot) : { data: null }
+    const agentsSnap = useSyncExternalStore(store?.subscribe ?? emptyAvatarSubscribe, store?.getSnapshot ?? getEmptyCapabilityDirSnapshot)
     useEffect(() => { if (store) void store.load() }, [store])
 
     // Reset host-scoped ephemeral UI state when switching hosts.

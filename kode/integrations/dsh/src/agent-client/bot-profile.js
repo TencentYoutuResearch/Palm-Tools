@@ -120,14 +120,33 @@
   // Avatars change outside this view (Kode settings, a generation session,
   // another window): a bot wearing one the library has not seen reloads it,
   // and coming back to the window rereads both the roster and the library.
-  let botsWatchingFocus = false, botsFocusAt = 0, botsCatalogCleanup, botsCatalogTimer, botsDirtyWhileHidden = false, botsCatalogForce = false
+  let botsWatchingFocus = false, botsFocusAt = 0, botsAvatarFocusAt = 0, botsCatalogCleanup, botsCatalogTimer, botsDirtyWhileHidden = false, botsAvatarsDirtyWhileHidden = false, botsCatalogForce = false
+  const BOTS_AVATAR_FOCUS_REVALIDATE_MS = 5 * 60 * 1000
   function followBotsFreshness() {
     if (!botsWatchingFocus) {
       botsWatchingFocus = true
+      const avatarsDue = now => (
+        typeof avatarsNeedFocusRefresh === 'function'
+          ? avatarsNeedFocusRefresh(now, BOTS_AVATAR_FOCUS_REVALIDATE_MS)
+          : (typeof avatarSnapshot === 'object' && !avatarSnapshot.loaded) || (now - botsAvatarFocusAt) >= BOTS_AVATAR_FOCUS_REVALIDATE_MS
+      )
+      const markAvatarsDirty = () => {
+        if (typeof document !== 'undefined' && document.hidden) {
+          botsAvatarsDirtyWhileHidden = true
+          return
+        }
+        botsAvatarFocusAt = Date.now()
+        void loadAvatars(true)
+      }
       const reread = () => {
         if (typeof document !== 'undefined' && document.hidden) return
         const now = Date.now()
         const focusDue = now - botsFocusAt >= 30_000
+        if (botsAvatarsDirtyWhileHidden) {
+          botsAvatarsDirtyWhileHidden = false
+          botsAvatarFocusAt = now
+          void loadAvatars(true)
+        }
         if (botsDirtyWhileHidden) {
           botsDirtyWhileHidden = false
           botsCatalogForce = false
@@ -135,7 +154,10 @@
           botsCatalogTimer = undefined
           botsFocusAt = now
           void refreshBots()
-          if (focusDue) void loadAvatars(true)
+          if (focusDue && avatarsDue(now)) {
+            botsAvatarFocusAt = now
+            void loadAvatars(true)
+          }
           return
         }
         if (botsSnapshot.data?.partial) {
@@ -145,9 +167,13 @@
         if (!focusDue) return
         botsFocusAt = now
         void refreshBots({ minIntervalMs: 30_000 })
-        void loadAvatars(true)
+        if (avatarsDue(now)) {
+          botsAvatarFocusAt = now
+          void loadAvatars(true)
+        }
       }
       window.addEventListener?.('focus', reread)
+      window.addEventListener?.('kode-avatars-changed', markAvatarsDirty)
       document.addEventListener?.('visibilitychange', reread)
     }
     const list = typeof avatarContext !== 'undefined' ? avatarContext?.sessions?.list : undefined
@@ -225,21 +251,22 @@
   }
   botsListeners.add(() => {
     const bots = botsSnapshot.data?.bots ?? []
-    if (avatarSnapshot.loaded && !avatarPending && bots.some(bot => bot.avatar && !avatarSnapshot.avatars.some(row => row.id === bot.avatar || row.aliases?.includes(bot.avatar)))) void loadAvatars(true)
+    if (avatarSnapshot.loaded && !avatarPending && bots.some(bot => bot.avatar && !(typeof findAvatarArtwork === 'function' ? findAvatarArtwork(avatarSnapshot.avatars, bot.avatar) : avatarSnapshot.avatars.some(row => row.id === bot.avatar || row.aliases?.includes(bot.avatar))))) void loadAvatars(true)
   })
   // Rows that only decorate a session read the roster without fetching it;
   // the sidebar's 伙伴 group keeps it fresh.
-  function useBotsData(host) { return useSyncExternalStore(host && host !== 'local' ? fn => { remoteBotsListeners.add(fn); return () => remoteBotsListeners.delete(fn) } : botsStore.subscribe, () => getBotsSnapshot(host)).data }
+  const remoteBotsSubscribe = fn => { remoteBotsListeners.add(fn); return () => remoteBotsListeners.delete(fn) }
+  function useBotsData(host) {
+    const targetHost = host && host !== 'local' ? host : 'local'
+    const subscribe = targetHost === 'local' ? botsStore.subscribe : remoteBotsSubscribe
+    const getSnapshot = (typeof useCallback === 'function' ? useCallback : fn => fn)(() => getBotsSnapshot(targetHost), [targetHost])
+    return useSyncExternalStore(subscribe, getSnapshot).data
+  }
   function useBots(host) {
     const targetHost = host && host !== 'local' ? host : 'local'
-    const snapshot = useSyncExternalStore(
-      fn => {
-        const listeners = targetHost === 'local' ? botsListeners : remoteBotsListeners
-        listeners.add(fn)
-        return () => listeners.delete(fn)
-      },
-      () => getBotsSnapshot(targetHost),
-    )
+    const subscribe = targetHost === 'local' ? botsStore.subscribe : remoteBotsSubscribe
+    const getSnapshot = (typeof useCallback === 'function' ? useCallback : fn => fn)(() => getBotsSnapshot(targetHost), [targetHost])
+    const snapshot = useSyncExternalStore(subscribe, getSnapshot)
     useEffect(() => {
       if (targetHost === 'local') { followBotsFreshness(); followBotNotifications(); void refreshBots() }
       else void refreshBots({ host: targetHost })
@@ -305,6 +332,24 @@
   }
   function toggleBotsSidebarStyle() { setBotsSidebarStyle(botsSidebarStyle === 'sections' ? 'rail' : 'sections') }
   function useBotsSidebarStyle() { return useSyncExternalStore(botsStyleStore.subscribe, botsStyleStore.getSnapshot) }
+  // Partner sidebar dynamic status/activity sorting toggle (defaults to true).
+  const BOTS_AUTO_SORT_KEY = 'kode.dsh.botsAutoSort'
+  let botsAutoSort = (() => { try { return typeof localStorage !== 'undefined' ? localStorage.getItem(BOTS_AUTO_SORT_KEY) !== '0' : true } catch { return true } })()
+  const botsAutoSortListeners = new Set()
+  const botsAutoSortStore = {
+    subscribe: fn => { botsAutoSortListeners.add(fn); return () => botsAutoSortListeners.delete(fn) },
+    getSnapshot: () => botsAutoSort,
+  }
+  function setBotsAutoSort(next) {
+    const value = Boolean(next)
+    if (botsAutoSort === value) return
+    botsAutoSort = value
+    try { localStorage?.setItem(BOTS_AUTO_SORT_KEY, botsAutoSort ? '1' : '0') } catch { /* ignore */ }
+    for (const listener of botsAutoSortListeners) listener()
+  }
+  function useBotsAutoSort() {
+    return useSyncExternalStore(botsAutoSortStore.subscribe, botsAutoSortStore.getSnapshot)
+  }
   // Optional sidebar workspace visibility (shared between sidebar header action and Kode Settings).
   const SIDEBAR_WORKSPACES_HIDDEN_KEY = 'kode.dsh.sidebarWorkspacesHidden'
   let sidebarWorkspacesHidden = (() => { try { return typeof localStorage !== 'undefined' && localStorage.getItem(SIDEBAR_WORKSPACES_HIDDEN_KEY) === '1' } catch { return false } })()
@@ -585,13 +630,32 @@
     if (ids.some(id => id !== bot?.main_session_id && running(id))) return 'delegating'
     return undefined
   }
+  const botsByIdCache = new WeakMap()
+  function findBotById(bots, id) {
+    if (!id || !Array.isArray(bots) || !bots.length) return undefined
+    let map = botsByIdCache.get(bots)
+    if (!map) {
+      map = new Map()
+      for (const row of bots) {
+        if (row?.id != null && !map.has(row.id)) map.set(row.id, row)
+      }
+      botsByIdCache.set(bots, map)
+    }
+    return map.get(id)
+  }
   function botVisualState(bot, statuses, catalogById, watches, links, dirSessions) {
     const resolvedDirSessions = dirSessions ?? (typeof workspaceDirectoryStore === 'object'
       ? (() => {
         const dirSnap = workspaceDirectoryStore?.getSnapshot?.()
-        return dirSnap?.hosts?.find?.(host => host.id === 'local')?.sessions
+        return typeof getDirectoryHostSessions === 'function'
+          ? getDirectoryHostSessions(dirSnap, 'local')
+          : dirSnap?.hosts?.find?.(host => host.id === 'local')?.sessions
       })()
       : undefined)
+    const dirLookup = typeof getDirSessionsById === 'function'
+      ? getDirSessionsById(resolvedDirSessions)
+      : (Array.isArray(resolvedDirSessions) ? new Map(resolvedDirSessions.filter(row => row?.id != null).map(row => [row.id, row])) : resolvedDirSessions)
+    const dirRowOf = id => (dirLookup instanceof Map ? dirLookup.get(id) : dirLookup?.[id])
     const directIds = botSessionIds(bot, catalogById)
     const ids = botLinkedSessionIds(bot, catalogById, links)
     const isPending = id => Boolean(statuses?.get?.(id)?.pendingInteraction ?? catalogById?.[id]?.pendingInteraction)
@@ -599,7 +663,7 @@
       const live = statuses?.get?.(id)
       if (live && typeof live.running === 'boolean') return live.running
       if (typeof catalogById?.[id]?.running === 'boolean') return catalogById[id].running
-      return resolvedDirSessions?.find?.(row => row?.id === id)?.running === true
+      return dirRowOf(id)?.running === true
     }
     if (directIds.some(isPending)) return 'awaiting'
     const mainId = bot?.main_session_id
@@ -611,7 +675,7 @@
       statuses?.get?.(mainId)?.completionUnread
       ?? catalogById?.[mainId]?.completionUnread
       ?? catalogById?.[mainId]?.completed
-      ?? resolvedDirSessions?.find?.(row => row?.id === mainId)?.completed,
+      ?? dirRowOf(mainId)?.completed,
     )
     if (mainDone || botNotificationUnread(bot, watches) > 0) return 'done'
     return 'idle'
@@ -630,11 +694,110 @@
     ].filter(Boolean).join(' · ')
     return { state, ongoing, delegating, label }
   }
+  function BotPinIcon({ pinned = false, size = 14, tilted = true, strokeWidth = 1.9 } = {}) {
+    const content = h('g', tilted ? { transform: 'rotate(35 12 12)' } : null,
+      h('path', { d: 'M12 17v5' }),
+      h('path', {
+        d: 'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z',
+        fill: pinned ? 'currentColor' : 'none',
+      }))
+    return h('svg', {
+      width: size,
+      height: size,
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth,
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+      'aria-hidden': true,
+    }, content)
+  }
+  function sameBotIdOrder(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+    return true
+  }
+  function useFrozenBotOrder(items, getId, sortWithLock, resetKey) {
+    if (typeof useRef !== 'function' || typeof useState !== 'function') {
+      return { ordered: sortWithLock(items, null), handlers: {}, unlockForPin: () => {} }
+    }
+    const stateRef = useRef(null)
+    if (!stateRef.current) {
+      stateRef.current = {
+        hovered: false,
+        focused: false,
+        lockedIds: null,
+        bypassOnce: false,
+        renderedIds: [],
+        sortedIds: [],
+        resetKey,
+      }
+    }
+    const [, setFlushTick] = useState(0)
+    const state = stateRef.current
+    if (!Object.is(state.resetKey, resetKey)) {
+      state.resetKey = resetKey
+      state.bypassOnce = true
+      state.lockedIds = null
+    }
+    const sorted = sortWithLock(items, null)
+    const sortedIds = sorted.map(getId)
+    state.sortedIds = sortedIds
+    const activeFreeze = state.hovered || state.focused
+    let ordered
+    if (state.bypassOnce) {
+      state.bypassOnce = false
+      state.lockedIds = activeFreeze ? sortedIds : null
+      ordered = sorted
+    } else if (activeFreeze) {
+      if (!state.lockedIds) state.lockedIds = state.renderedIds.length ? state.renderedIds : sortedIds
+      ordered = sortWithLock(items, state.lockedIds)
+    } else {
+      state.lockedIds = null
+      ordered = sorted
+    }
+    state.renderedIds = ordered.map(getId)
+    const flushIfReleased = () => {
+      if (state.hovered || state.focused) return
+      const prevLocked = state.lockedIds
+      state.lockedIds = null
+      if (prevLocked && !sameBotIdOrder(prevLocked, state.sortedIds)) {
+        setFlushTick(n => (n || 0) + 1)
+      }
+    }
+    const handlers = {
+      onMouseEnter: () => {
+        state.hovered = true
+        if (!state.lockedIds) state.lockedIds = state.renderedIds
+      },
+      onMouseLeave: () => {
+        state.hovered = false
+        flushIfReleased()
+      },
+      onFocus: () => {
+        state.focused = true
+        if (!state.lockedIds) state.lockedIds = state.renderedIds
+      },
+      onBlur: event => {
+        const next = event?.relatedTarget
+        if (next && event?.currentTarget?.contains?.(next)) return
+        state.focused = false
+        flushIfReleased()
+      },
+    }
+    const unlockForPin = () => {
+      state.bypassOnce = true
+      state.lockedIds = null
+    }
+    return { ordered, handlers, unlockForPin }
+  }
   function BotsSidebarSection({ wide = true, openSession, expandSidebar, workspacesHidden = false, bindScrollerRef, host } = {}) {
     const targetHost = host && host !== 'local' ? host : 'local'
     const isLocalHost = targetHost === 'local'
     const collapsed = useBotsCollapsed()
     const style = useBotsSidebarStyle()
+    const autoSort = typeof useBotsAutoSort === 'function' ? useBotsAutoSort() : true
     const activityEnabled = typeof useActivityEnabled === 'function' ? useActivityEnabled() : false
     const { data, error } = useBots(targetHost)
     const watchesStoreForHost = isLocalHost && typeof watchesStore === 'object' && watchesStore ? watchesStore : emptyBotsWatchesStore
@@ -645,25 +808,73 @@
     const readCatalog = () => (isLocalHost ? catalog?.getSnapshot?.()?.byId : undefined)
     // Local link/status sources never decorate a remote host's roster.
     const rosterLinks = isLocalHost ? undefined : []
-    const rosterDirSessions = isLocalHost ? undefined : []
-    const subscribe = listener => {
+    const readDirSessions = () => {
+      if (!isLocalHost) return []
+      if (typeof workspaceDirectoryStore !== 'object') return undefined
+      const dirSnap = workspaceDirectoryStore?.getSnapshot?.()
+      return typeof getDirectoryHostSessions === 'function'
+        ? getDirectoryHostSessions(dirSnap, 'local')
+        : dirSnap?.hosts?.find?.(item => item.id === 'local')?.sessions
+    }
+    const subscribe = (typeof useCallback === 'function' ? useCallback : fn => fn)(listener => {
+      if (!isLocalHost) return emptyAvatarSubscribe(listener)
       const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
       const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
       tree?.add?.(listener)
       const dir = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.subscribe?.(listener) : undefined
       return () => { a?.(); b?.(); tree?.delete?.(listener); dir?.() }
+    }, [isLocalHost, source, catalog])
+    const emptyBotsList = BotsSidebarSection._emptyBots ??= Object.freeze([])
+    const snapshotCacheRef = typeof useRef === 'function' ? useRef(null) : { current: null }
+    const computeRosterSnapshot = (botsList, statuses, rows, dirSessions) => {
+      const treeLinks = typeof sessionTreeStore === 'object' ? sessionTreeStore?.links : undefined
+      const cached = snapshotCacheRef.current
+      if (
+        cached
+        && cached.bots === botsList
+        && cached.watches === watches
+        && cached.statuses === statuses
+        && cached.rows === rows
+        && cached.dirSessions === dirSessions
+        && cached.treeLinks === treeLinks
+      ) {
+        return cached
+      }
+      const parts = new Array(botsList.length)
+      const entryById = new Map()
+      const partnerStates = new Array(botsList.length)
+      for (let i = 0; i < botsList.length; i++) {
+        const bot = botsList[i]
+        const status = partnerStatus(bot, watches, statuses, rows)
+        const state = botVisualState(bot, statuses, rows, watches, rosterLinks, dirSessions)
+        const lastActiveAt = liveBotLastActiveAt(bot, rows, dirSessions)
+        const activityState = botActivityState(bot, statuses, rows, watches, rosterLinks)
+        entryById.set(bot.id, { status, state, lastActiveAt })
+        partnerStates[i] = status
+        const pendingKey = status.pendingSessions.length
+          ? status.pendingSessions.map(item => `${item.id}:${item.kind}`).join(',')
+          : ''
+        parts[i] = `${bot.id}\x1f${bot.pinned === true ? 1 : 0}\x1f${bot.pinned_at ?? 0}\x1f${lastActiveAt}\x1f${status.attentionCount}\x1f${status.pendingCount}\x1f${status.pendingKind ?? ''}\x1f${pendingKey}\x1f${status.unreadCount}\x1f${status.notificationUnread}\x1f${status.unseenCount}\x1f${status.inProgressCount}\x1f${status.waitingCount}\x1f${status.doneCount}\x1f${status.busy ? 1 : 0}\x1f${activityState ?? ''}\x1f${state ?? ''}`
+      }
+      const next = { bots: botsList, watches, statuses, rows, dirSessions, treeLinks, key: parts.join('\x1e'), entryById, partnerStates }
+      snapshotCacheRef.current = next
+      return next
     }
-    // The sidebar badges only depend on unread/pending/activity facts for the roster.
-    // Native list updates for unrelated sessions no longer rerender the section.
-    useSyncExternalStore(subscribe, () => {
-      const statuses = readStatuses(), rows = readCatalog()
-      return JSON.stringify((data?.bots ?? []).map(bot => [bot.id, partnerStatus(bot, watches, statuses, rows), botActivityState(bot, statuses, rows, watches, rosterLinks), botVisualState(bot, statuses, rows, watches, rosterLinks, rosterDirSessions)]))
-    })
-    const statuses = readStatuses(), catalogById = readCatalog()
-    const bots = data?.bots ?? []
+    const getSnapshot = (typeof useCallback === 'function' ? useCallback : fn => fn)(() => {
+      if (!isLocalHost) return ''
+      const botsList = data?.bots ?? emptyBotsList
+      return computeRosterSnapshot(botsList, readStatuses(), readCatalog(), readDirSessions()).key
+    }, [isLocalHost, data?.bots, watches, source, catalog])
+    // The sidebar order & badges depend on pin, live activity timestamps and unread/pending/activity facts for the roster.
+    // Reference-keyed caching avoids repeated full serialization and redundant per-bot evaluation across notifications.
+    useSyncExternalStore(subscribe, getSnapshot)
+    const statuses = readStatuses(), catalogById = readCatalog(), dirSessions = readDirSessions()
+    const bots = data?.bots ?? emptyBotsList
     // One partnerStatus() row per bot: the rail, the header badge and the
-    // subscription snapshot all read the same numbers.
-    const partnerStates = bots.map(bot => partnerStatus(bot, watches, statuses, catalogById))
+    // subscription snapshot all share the same cached computation.
+    const computed = computeRosterSnapshot(bots, statuses, catalogById, dirSessions)
+    const compactEntryById = computed.entryById
+    const partnerStates = computed.partnerStates
     const totalUnseen = partnerStates.reduce((sum, row) => sum + row.unreadCount, 0)
     const pending = partnerStates.flatMap(row => row.pendingSessions)
     const pendingBadge = pending.length > 0 && h(PendingBadge, { kind: pending[0].kind, count: pending.length })
@@ -673,9 +884,18 @@
       : null
     const rawCurrentSessionId = typeof useCurrentSessionId === 'function' ? useCurrentSessionId() : undefined
     const currentSessionId = isLocalHost ? rawCurrentSessionId : undefined
+    const { ordered: orderedCompactBots, handlers: compactFreezeHandlers } = useFrozenBotOrder(
+      wide ? [] : bots,
+      bot => bot.id,
+      (list, lockedIds) => sortSidebarBots(
+        list,
+        bot => compactEntryById.get(bot.id),
+        { catalogById, dirSessions, lockedIds: autoSort ? lockedIds : null, autoSort },
+      ),
+      autoSort,
+    )
     if (!wide) {
-      // The host view owns the stable roster order; activity only labels the cards.
-      const ordered = bots
+      const ordered = orderedCompactBots
       const openCompactBot = bot => {
         markBotNotificationsRead(bot, targetHost)
         if (bot.main_session_id) {
@@ -695,29 +915,28 @@
         'data-workspaces-hidden': workspacesHidden ? 'true' : undefined,
         'aria-label': kodeT('伙伴'),
       },
-        h('div', { className: 'kode-bots-rail-compact', role: 'list', 'aria-label': kodeT('伙伴') },
-          ...ordered.map((bot, index) => {
-            const { unreadCount: unread, pendingSessions: botPending, busy } = partnerStates[index]
+        h('div', { className: 'kode-bots-rail-compact', role: 'list', 'aria-label': kodeT('伙伴'), ...compactFreezeHandlers },
+          ...ordered.flatMap((bot, index) => {
+            const entry = compactEntryById.get(bot.id)
+            const { unreadCount: unread, pendingSessions: botPending } = entry.status
             const selected = Boolean(currentSessionId) && (bot.main_session_id === currentSessionId || (bot.sessions ?? []).some(row => row.id === currentSessionId))
-            const state = botVisualState(bot, statuses, catalogById, watches, rosterLinks, rosterDirSessions)
-            return h('button', {
+            const state = entry.state
+            const prevPinned = index > 0 && ordered[index - 1]?.pinned === true
+            const pinDivider = prevPinned && bot.pinned !== true
+              ? h('span', { key: `pin-sep-${bot.id}`, className: 'kode-bots-rail-pin-divider', 'aria-hidden': true })
+              : null
+            const item = renderBotSidebarCompactItem({
               key: bot.id,
-              type: 'button',
-              role: 'listitem',
-              className: `kode-bots-rail-avatar-btn${selected ? ' is-selected' : ''}`,
-              'data-bot-state': state,
-              title: bot.name,
-              'aria-label': bot.name,
-              'aria-current': selected ? 'page' : undefined,
-              onClick: () => openCompactBot(bot),
-            },
-              h('span', { className: 'kode-bot-avatar-frame' },
-                typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 28, status: state, host: targetHost }) : h('span', { className: 'kode-bot-avatar' }, (bot.name || '?').slice(0, 1))),
-              botPending.length > 0
-                ? h('span', { className: 'kode-bots-rail-pending-dot', 'data-kind': botPending[0].kind, title: pendingBadges[botPending[0].kind]?.title })
-                : !activityEnabled && unread > 0
-                  ? h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: unread }) }, unread > 99 ? '99+' : String(unread))
-                  : busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' }))
+              name: bot.name,
+              state,
+              selected,
+              pinned: bot.pinned === true,
+              avatar: typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 28, status: state, host: targetHost }) : h('span', { className: 'kode-bot-avatar' }, (bot.name || '?').slice(0, 1)),
+              pending: botPending.length > 0 ? { kind: botPending[0].kind } : null,
+              unread: activityEnabled ? 0 : unread,
+              onOpen: () => openCompactBot(bot),
+            })
+            return pinDivider ? [pinDivider, item] : [item]
           }),
           isLocalHost && h('button', {
             type: 'button',
@@ -779,9 +998,40 @@
             onClick: event => { event.stopPropagation(); openBotStart(null) },
           }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })))),
       !collapsed && h('div', { ref: bindScrollerRef, className: 'kode-bots-section-body', 'data-kode-bots-list-area': '' },
-        h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, openSession, isLocalHost, host: targetHost })))
+        h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, dirSessions, openSession, isLocalHost, host: targetHost })))
   }
-  function botBannerStyle(library, bot, host = 'local') {
+  function renderBotSidebarCompactItem({
+    key,
+    name,
+    title,
+    ariaLabel,
+    state = 'idle',
+    selected = false,
+    pinned = false,
+    avatar,
+    pending = null,
+    unread = 0,
+    unreadTitle,
+    onOpen,
+  }) {
+    return h('button', {
+      ...(key !== undefined ? { key } : null),
+      type: 'button',
+      role: 'listitem',
+      className: `kode-bots-rail-avatar-btn${selected ? ' is-selected' : ''}`,
+      'data-bot-state': state,
+      'data-pinned': pinned ? 'true' : undefined,
+      title: title ?? name,
+      'aria-label': ariaLabel ?? name,
+      'aria-current': selected ? 'page' : undefined,
+      onClick: onOpen,
+    },
+      h('span', { className: 'kode-bot-avatar-frame' }, avatar),
+      pending
+        ? h('span', { className: 'kode-bots-rail-pending-dot', 'data-kind': pending.kind, title: pending.title ?? pendingBadges[pending.kind]?.title })
+        : unread > 0 && h('span', { className: 'kode-bot-badge', title: unreadTitle ?? kodeT('{n} 条伙伴通知', { n: unread }) }, unread > 99 ? '99+' : String(unread)))
+  }
+  function botBannerStyle(library, bot, host = 'local', width = 320) {
     const raw = (bot?.banner ?? '').trim()
     if (raw === 'none') return null
     if (raw.startsWith('preset:')) {
@@ -794,12 +1044,20 @@
     }
     const art = botArtwork(library, bot)
     const img = art?.banner ?? art?.background
-    if (img) return { kind: 'image', url: sceneUrl(img, host) }
+    if (img) {
+      const sized = typeof artworkMediaUrl === 'function' ? artworkMediaUrl(img, { width, explicit: true }) : img
+      return { kind: 'image', url: sceneUrl(sized, host) }
+    }
     return null
   }
   // A bot wears a Kode avatar (animated by its main conversation's state),
   // else its Agent's icon.
-  function botArtwork(library, bot) { return bot?.avatar ? library.avatars.find(row => row.id === bot.avatar || row.aliases?.includes(bot.avatar)) : undefined }
+  function botArtwork(library, bot) {
+    if (!bot?.avatar) return undefined
+    return typeof findAvatarArtwork === 'function'
+      ? findAvatarArtwork(library.avatars, bot.avatar)
+      : library.avatars.find(row => row.id === bot.avatar || row.aliases?.includes(bot.avatar))
+  }
   function sceneUrl(path, host = 'local') { return path && (transport ? transport.path(path, host) : path) }
   function botOfSession(data, sessionId, catalogById, links) {
     if (!sessionId || !Array.isArray(data?.bots) || !data.bots.length) return undefined
@@ -1009,7 +1267,9 @@
     if (!value) return { type, avatar: null }
     if (value.startsWith('data:image/')) return { type, avatar: { id: value, url: value } }
     const snap = typeof avatarSnapshot === 'object' ? avatarSnapshot : null
-    const artwork = snap?.avatars?.find?.(row => row.id === value || row.aliases?.includes(value))
+    const artwork = typeof findAvatarArtwork === 'function'
+      ? findAvatarArtwork(snap?.avatars, value)
+      : snap?.avatars?.find?.(row => row.id === value || row.aliases?.includes(value))
     if (artwork) return { type, avatar: artwork }
     const fallbackUrl = `/api/kode/avatars/media?avatar=${encodeURIComponent(value)}&state=idle`
     // Avoid firing an unversioned request before the local avatar library resolves its canonical versioned URL.
@@ -1019,8 +1279,9 @@
   function useBotAvatarStatus(bot, enabled = true, host = 'local') {
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
     const catalog = avatarContext?.sessions?.list
-    const remote = host && host !== 'local'
-    const subscribe = listener => {
+    const remote = Boolean(host && host !== 'local')
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribe = stabilize(listener => {
       // A remote roster has no local status, catalog or watch feed: its badge
       // state comes from the remote roster's own unread/activity fields.
       if (!enabled || remote) return () => {}
@@ -1034,22 +1295,29 @@
         ? botsStore?.subscribe?.(listener)
         : (typeof botsListeners === 'object' ? (botsListeners?.add?.(listener), () => botsListeners?.delete?.(listener)) : undefined)
       return () => { a?.(); b?.(); tree?.delete?.(listener); watches?.delete?.(listener); dir?.(); roster?.() }
-    }
+    }, [enabled, remote, source, catalog])
     // Snapshot is a primitive: unrelated session changes no longer rerender
     // every partner's avatar or restart its animation.
-    return useSyncExternalStore(subscribe, () => {
+    const getSnapshot = stabilize(() => {
       if (!enabled || !bot || remote) return 'idle'
       const rosterSnap = typeof botsStore === 'object'
         ? botsStore?.getSnapshot?.()
         : (typeof botsSnapshot === 'object' ? botsSnapshot : undefined)
-      const rosterBot = bot.id ? rosterSnap?.data?.bots?.find?.(row => row?.id === bot.id) : undefined
+      const rosterBot = bot.id
+        ? (typeof findBotById === 'function'
+          ? findBotById(rosterSnap?.data?.bots, bot.id)
+          : rosterSnap?.data?.bots?.find?.(row => row?.id === bot.id))
+        : undefined
       const currentBot = rosterBot && rosterBot !== bot ? { ...bot, ...rosterBot } : bot
       const statuses = source?.getSnapshot?.(), byId = catalog?.getSnapshot?.()?.byId ?? {}
       const watches = typeof watchesSnapshot === 'object' ? watchesSnapshot?.data : undefined
       const dirSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
-      const dirSessions = dirSnap?.hosts?.find?.(host => host.id === (dirSnap.current ?? 'local'))?.sessions
+      const dirSessions = typeof getDirectoryHostSessions === 'function'
+        ? getDirectoryHostSessions(dirSnap, dirSnap?.current ?? 'local')
+        : dirSnap?.hosts?.find?.(host => host.id === (dirSnap.current ?? 'local'))?.sessions
       return botVisualState(currentBot, statuses, byId, watches, undefined, dirSessions)
-    })
+    }, [enabled, bot, remote, source, catalog])
+    return useSyncExternalStore(subscribe, getSnapshot)
   }
   function BotAvatar({ bot, size = 32, preview = false, showStatus = true, status: explicitStatus, host = 'local' }) {
     const liveStatus = useBotAvatarStatus(bot, showStatus && explicitStatus === undefined, host)
@@ -1059,12 +1327,24 @@
   /** The session currently shown in the conversation view, when the catalog reports one. */
   function useCurrentSessionId() {
     const catalog = avatarContext?.sessions?.list
-    const subscribe = listener => (catalog?.subscribe ? catalog.subscribe(listener) : emptyAvatarSubscribe(listener))
-    return useSyncExternalStore(subscribe, () => {
-      const byId = catalog?.getSnapshot?.()?.byId ?? {}
-      for (const [id, row] of Object.entries(byId)) if ((row?.retainedBy?.mainView ?? 0) > 0) return id
-      return undefined
-    })
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribe = stabilize(
+      listener => (catalog?.subscribe ? catalog.subscribe(listener) : emptyAvatarSubscribe(listener)),
+      [catalog],
+    )
+    const getSnapshot = stabilize(() => {
+      const byId = catalog?.getSnapshot?.()?.byId
+      if (!byId || typeof byId !== 'object') return undefined
+      const cache = useCurrentSessionId._cache ??= new WeakMap()
+      if (cache.has(byId)) return cache.get(byId)
+      let found
+      for (const [id, row] of Object.entries(byId)) {
+        if ((row?.retainedBy?.mainView ?? 0) > 0) { found = id; break }
+      }
+      cache.set(byId, found)
+      return found
+    }, [catalog])
+    return useSyncExternalStore(subscribe, getSnapshot)
   }
   function botChildSessions(bot, links) {
     const main = bot.main_session_id
@@ -1088,26 +1368,40 @@
     }
     return [...children.values()]
   }
-  function BotsNest({ collapsed, data, error, watches, statuses, catalogById, openSession, host = 'local', isLocalHost = (typeof transport !== 'undefined' ? (transport?.getSnapshot?.()?.current ?? transport?.current ?? 'local') === 'local' : true) }) {
+  function BotsNest({ collapsed, data, error, watches, statuses, catalogById, dirSessions, openSession, host = 'local', isLocalHost = (typeof transport !== 'undefined' ? (transport?.getSnapshot?.()?.current ?? transport?.current ?? 'local') === 'local' : true) }) {
     // Avatars and banners live on the roster's own host. The library is a local
     // service, so a remote roster renders its host-routed media without it.
     const localLibrary = useAvatarLibrary(isLocalHost && Boolean(data?.bots?.some(bot => bot.avatar)))
     const library = isLocalHost ? localLibrary : EMPTY_AVATAR_LIBRARY
     const rosterLinks = isLocalHost ? undefined : []
-    const rosterDirSessions = isLocalHost ? undefined : []
+    const resolvedDirSessions = dirSessions !== undefined
+      ? dirSessions
+      : (isLocalHost && typeof workspaceDirectoryStore === 'object'
+        ? (() => {
+          const dirSnap = workspaceDirectoryStore?.getSnapshot?.()
+          return typeof getDirectoryHostSessions === 'function'
+            ? getDirectoryHostSessions(dirSnap, 'local')
+            : dirSnap?.hosts?.find?.(item => item.id === 'local')?.sessions
+        })()
+        : [])
     const style = useBotsSidebarStyle()
+    const autoSort = typeof useBotsAutoSort === 'function' ? useBotsAutoSort() : true
     const activityEnabled = typeof useActivityEnabled === 'function' ? useActivityEnabled() : false
     const rawCurrentSessionId = useCurrentSessionId()
     const currentSessionId = isLocalHost ? rawCurrentSessionId : undefined
     const [hovered, setHovered] = useState(null)
     const [hoverBusy, setHoverBusy] = useState(false)
-    const openTimer = useRef(null), closeTimer = useRef(null), listRoot = useRef(null)
+    const [optimisticPins, setOptimisticPins] = useState(() => ({}))
+    const [pinningIds, setPinningIds] = useState(() => ({}))
+    const [pinError, setPinError] = useState(null)
+    const openTimer = useRef(null), closeTimer = useRef(null), listRoot = useRef(null), pinPendingRef = useRef(null)
     const clearHoverTimers = () => {
       if (openTimer.current) { clearTimeout(openTimer.current); openTimer.current = null }
       if (closeTimer.current) { clearTimeout(closeTimer.current); closeTimer.current = null }
     }
     useEffect(() => () => clearHoverTimers(), [])
     useEffect(() => { if (collapsed) { clearHoverTimers(); setHovered(null) } }, [collapsed])
+    useEffect(() => { setOptimisticPins({}); setPinError(null) }, [host])
     // 3A: switching to a partner's main conversation or one of its child sessions clears its unread badge.
     const currentBot = currentSessionId ? (data?.bots ?? []).find(row => row.main_session_id === currentSessionId || (row.sessions ?? []).some(item => item.id === currentSessionId)) : undefined
     const currentUnread = currentBot ? partnerStatus(currentBot, watches, statuses, catalogById).unreadCount : 0
@@ -1125,6 +1419,44 @@
       check()
       return () => root.removeEventListener?.('load', check, true)
     }, [collapsed, data, library.loaded, style])
+    const rawBots = !collapsed && Array.isArray(data?.bots) ? data.bots : []
+    const effectiveBots = rawBots.map(bot => {
+      const patch = optimisticPins?.[bot.id]
+      return patch ? { ...bot, pinned: patch.pinned, pinned_at: patch.pinned_at } : bot
+    })
+    const unsortedRows = !collapsed && data ? effectiveBots.map(bot => {
+      const main = bot.main_session_id
+      const status = partnerStatus(bot, watches, statuses, catalogById)
+      const pending = status.pendingSessions
+      const banner = botBannerStyle(library, bot, host)
+      const state = typeof botVisualState === 'function'
+        ? botVisualState(bot, statuses, catalogById, watches, rosterLinks, resolvedDirSessions)
+        : (pending.length > 0 ? 'awaiting'
+          : status.busy ? 'delegating'
+          : status.notificationUnread > 0 ? 'done' : 'idle')
+      const lastActiveAt = liveBotLastActiveAt(bot, catalogById, resolvedDirSessions)
+      return {
+        bot, main, status, pending, banner, state, lastActiveAt,
+        bannerStyle: banner?.kind === 'image'
+          ? { '--kode-bot-banner-img': `url(${JSON.stringify(banner.url)})` }
+          : banner?.kind === 'gradient' ? { '--kode-bot-banner-bg': banner.css } : undefined,
+        // Only explicit unread fields raise a badge; a child session finishing
+        // on its own must stay silent.
+        unread: status.unreadCount,
+        time: botShortTime(lastActiveAt),
+        snippet: botLastSnippet(bot, catalogById),
+        selected: Boolean(currentSessionId) && (main === currentSessionId || (bot.sessions ?? []).some(row => row.id === currentSessionId)),
+        busy: status.busy,
+      }
+    }) : []
+    const sortRows = (list, lockedIds) => sortSidebarBots(
+      list,
+      row => ({ bot: row.bot, status: row.status, state: row.state, lastActiveAt: row.lastActiveAt }),
+      { catalogById, dirSessions: resolvedDirSessions, lockedIds: autoSort ? lockedIds : null, autoSort },
+    )
+    const { ordered: rows, handlers: freezeHandlers, unlockForPin } = typeof useFrozenBotOrder === 'function'
+      ? useFrozenBotOrder(unsortedRows, row => row.bot.id, sortRows, autoSort)
+      : { ordered: sortRows(unsortedRows, null), handlers: {}, unlockForPin: () => {} }
     if (collapsed) return null
     if (!data) return h('div', { className: 'kode-bots-list' },
       error
@@ -1206,92 +1538,124 @@
       else if (bot.main_session_recoverable) void recoverPartnerConversation(bot, openSession, host)
       else start(bot)
     }
-    const rows = data.bots.map(bot => {
-      const main = bot.main_session_id
-      const status = partnerStatus(bot, watches, statuses, catalogById)
-      const pending = status.pendingSessions
-      const banner = botBannerStyle(library, bot, host)
-      const state = typeof botVisualState === 'function'
-        ? botVisualState(bot, statuses, catalogById, watches, rosterLinks, rosterDirSessions)
-        : (pending.length > 0 ? 'awaiting'
-          : status.busy ? 'delegating'
-          : status.notificationUnread > 0 ? 'done' : 'idle')
-      return {
-        bot, main, pending, banner, state,
-        bannerStyle: banner?.kind === 'image'
-          ? { '--kode-bot-banner-img': `url(${JSON.stringify(banner.url)})` }
-          : banner?.kind === 'gradient' ? { '--kode-bot-banner-bg': banner.css } : undefined,
-        // Only explicit unread fields raise a badge; a child session finishing
-        // on its own must stay silent.
-        unread: status.unreadCount,
-        time: botShortTime(status.lastActiveAt),
-        snippet: botLastSnippet(bot, catalogById),
-        selected: Boolean(currentSessionId) && (main === currentSessionId || (bot.sessions ?? []).some(row => row.id === currentSessionId)),
-        busy: status.busy,
+    const toggleBotPinned = async bot => {
+      if (!bot?.id) return
+      const key = `${host}:${bot.id}`
+      if (!pinPendingRef.current) pinPendingRef.current = new Set()
+      if (pinPendingRef.current.has(key)) return
+      const nextPinned = bot.pinned !== true
+      pinPendingRef.current.add(key)
+      setPinningIds(prev => ({ ...prev, [bot.id]: true }))
+      setPinError(null)
+      unlockForPin()
+      setOptimisticPins(prev => ({
+        ...prev,
+        [bot.id]: { pinned: nextPinned, pinned_at: nextPinned ? Date.now() : null },
+      }))
+      try {
+        const value = await botsCall({ action: 'set_pinned', id: bot.id, pinned: nextPinned }, host)
+        setOptimisticPins(prev => {
+          if (!prev || !Object.hasOwn(prev, bot.id)) return prev
+          const next = { ...prev }
+          delete next[bot.id]
+          return next
+        })
+        if (value?.bots) {
+          unlockForPin()
+          publishBots({ data: value, error: '' }, host)
+        } else {
+          await refreshBots(isLocalHost ? undefined : { host })
+          unlockForPin()
+        }
+      } catch (failure) {
+        unlockForPin()
+        setOptimisticPins(prev => {
+          if (!prev || !Object.hasOwn(prev, bot.id)) return prev
+          const next = { ...prev }
+          delete next[bot.id]
+          return next
+        })
+        const fallback = kodeT(nextPinned ? '置顶失败' : '取消置顶失败')
+        setPinError({ id: Date.now(), text: failure?.message || fallback })
+      } finally {
+        pinPendingRef.current.delete(key)
+        setPinningIds(prev => {
+          if (!prev || !Object.hasOwn(prev, bot.id)) return prev
+          const next = { ...prev }
+          delete next[bot.id]
+          return next
+        })
       }
+    }
+    const pinButton = row => {
+      const pinned = row.bot.pinned === true
+      const label = kodeT(pinned ? '取消置顶' : '置顶')
+      const busyPin = Boolean(pinningIds?.[row.bot.id])
+      return h('button', {
+        type: 'button',
+        className: `kode-bot-pin${pinned ? ' is-pinned' : ''}`,
+        title: label,
+        'aria-label': label,
+        'aria-pressed': pinned,
+        'aria-busy': busyPin ? true : undefined,
+        onMouseDown: event => event?.stopPropagation?.(),
+        onClick: event => {
+          event?.stopPropagation?.()
+          event?.preventDefault?.()
+          clearHoverTimers()
+          setHovered(null)
+          void toggleBotPinned(row.bot)
+        },
+      }, typeof BotPinIcon === 'function' ? h(BotPinIcon, { pinned, size: 12.5, tilted: true, strokeWidth: 1.9 }) : null)
+    }
+    const card = row => renderBotSidebarCard({
+      key: row.bot.id,
+      name: row.bot.name,
+      state: row.state,
+      selected: row.selected,
+      pinned: row.bot.pinned === true,
+      banner: row.banner,
+      bannerStyle: row.bannerStyle,
+      avatar: h(BotAvatar, { bot: row.bot, size: 32, status: row.state, host }),
+      time: row.time,
+      subtitle: row.snippet || (!row.main ? '点击开始对话' : row.bot.agent ?? ''),
+      subtitleTitle: row.snippet || undefined,
+      pending: row.pending.length > 0 ? { kind: row.pending[0].kind, count: row.pending.length } : null,
+      onPendingClick: row.pending.length > 0 ? (event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) }) : undefined,
+      unread: activityEnabled ? 0 : row.unread,
+      pinButton: pinButton(row),
+      onOpen: () => openBot(row.bot),
+      onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
+      onMouseLeave: scheduleHoverClose,
     })
-    // The host view already returns a stable roster order (pin/order first,
-    // then creation order); activity stamps only feed the displayed time label.
-    const gearButton = row => h('button', {
-      type: 'button',
-      className: 'kode-bot-gear',
-      title: `打开 ${row.bot.name} 设置`,
-      'aria-label': `打开 ${row.bot.name} 设置`,
-      onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); void openBotSettings(row.bot, 'identity') },
-    }, h(IconSettingsOutlineRegular, { size: 13, 'aria-hidden': true }))
-    const card = row => h('div', {
+    const railItem = row => renderBotSidebarRailItem({
       key: row.bot.id,
-      className: 'kode-bot-line',
-      'data-bot-state': row.state,
-      'data-selected': row.selected ? 'true' : undefined,
-      onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
-      onMouseLeave: scheduleHoverClose,
-    },
-      h('div', { className: 'kode-bot-aura-glow', 'aria-hidden': true },
-        h('div', { className: 'kode-bot-outer-aura' })),
-      h('div', {
-        className: `kode-bot-row kode-bot-item${row.banner ? ` has-banner is-${row.banner.kind}` : ''}${row.selected ? ' is-selected' : ''}`,
-        style: row.bannerStyle,
-      },
-        h('button', {
-          type: 'button',
-          className: 'kode-bot-open',
-          'aria-label': row.bot.name,
-          'aria-current': row.selected ? 'page' : undefined,
-          onClick: () => openBot(row.bot),
-        }),
-        h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: 32, status: row.state, host })),
-        h('span', { className: 'kode-bot-meta' },
-          h('span', { className: 'kode-bot-meta-top' },
-            h('span', { className: 'kode-bot-name' }, row.bot.name),
-            row.time && h('span', { className: 'kode-bot-time' }, row.time)),
-          h('span', { className: 'kode-bot-meta-bottom' },
-            h('span', { className: 'kode-bot-sub', title: row.snippet || undefined }, row.snippet || (!row.main ? '点击开始对话' : row.bot.agent ?? '')),
-            // Waiting on you outranks unread: click goes straight to the session holding the prompt.
-            row.pending.length > 0 && h(PendingBadge, { kind: row.pending[0].kind, count: row.pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) } }),
-            !activityEnabled && row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
-            row.busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })))),
-      isLocalHost && gearButton(row))
-    const railItem = row => h('div', {
-      key: row.bot.id,
-      className: `kode-bot-rail-item${row.selected ? ' is-selected' : ''}`,
-      'data-bot-state': row.state,
+      name: row.bot.name,
       title: [row.bot.name, row.time, row.snippet].filter(Boolean).join(' · '),
+      state: row.state,
+      selected: row.selected,
+      pinned: row.bot.pinned === true,
+      avatar: h(BotAvatar, { bot: row.bot, size: 36, status: row.state, host }),
+      pending: row.pending.length > 0 ? { kind: row.pending[0].kind, count: row.pending.length } : null,
+      onPendingClick: row.pending.length > 0 ? (event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) }) : undefined,
+      unread: activityEnabled ? 0 : row.unread,
+      onOpen: () => openBot(row.bot),
       onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
       onMouseLeave: scheduleHoverClose,
-    },
-      h('button', { type: 'button', className: 'kode-bot-rail-open', 'aria-label': row.bot.name, 'aria-current': row.selected ? 'page' : undefined, onClick: () => openBot(row.bot) },
-        h('span', { className: 'kode-bot-avatar-frame' },
-          h(BotAvatar, { bot: row.bot, size: 36, status: row.state, host }),
-          row.pending.length === 0 && !activityEnabled && row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
-          row.busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })),
-        h('span', { className: 'kode-bot-rail-name' }, row.bot.name)),
-      row.pending.length > 0 && h(PendingBadge, { kind: row.pending[0].kind, count: row.pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) } }))
+    })
     const body = style === 'rail'
       ? (rows.length > 0 ? [h('div', { key: 'rail', className: 'kode-bot-pin-rail', role: 'list', 'aria-label': '伙伴头像视图' }, ...rows.map(railItem))] : [])
       : rows.map(card)
-    return h('div', { ref: listRoot, className: `kode-bots-list is-${style}`, onClick: event => event.stopPropagation() },
+    return h('div', { ref: listRoot, className: `kode-bots-list is-${style}`, onClick: event => event.stopPropagation(), ...freezeHandlers },
       ...body,
+      pinError && (typeof Toast !== 'undefined'
+        ? h(Toast, {
+          key: pinError.id,
+          text: pinError.text,
+          icon: typeof IconWarningOutlineRegular !== 'undefined' ? h(IconWarningOutlineRegular) : undefined,
+          onDone: () => setPinError(cur => cur?.id === pinError.id ? null : cur),
+        })
+        : h('div', { className: 'kode-bot-pin-error', role: 'alert' }, pinError.text)),
       hoveredBot && typeof BotProfilePopover === 'function' && typeof document !== 'undefined' && document.body && createPortal(h(BotProfilePopover, {
         bot: hoveredBot,
         data,
@@ -1308,6 +1672,106 @@
         onEdit: () => openHoverSettings(hoveredBot, 'identity'),
         onWatches: () => openHoverSettings(hoveredBot, 'automation'),
       }), document.body))
+  }
+  function renderBotSidebarCard({
+    key,
+    name,
+    ariaLabel,
+    state = 'idle',
+    selected = false,
+    pinned = false,
+    banner = null,
+    bannerStyle,
+    avatar,
+    time = '',
+    subtitle = '',
+    subtitleTitle,
+    pending = null,
+    onPendingClick,
+    unread = 0,
+    unreadTitle,
+    pinButton = null,
+    onOpen,
+    onMouseEnter,
+    onMouseLeave,
+  }) {
+    const lineChildren = [
+      h('div', { className: 'kode-bot-aura-glow', 'aria-hidden': true },
+        h('div', { className: 'kode-bot-outer-aura' })),
+      h('div', {
+        className: `kode-bot-row kode-bot-item${banner ? ` has-banner is-${banner.kind}` : ''}${selected ? ' is-selected' : ''}`,
+        style: bannerStyle,
+      },
+        h('button', {
+          type: 'button',
+          className: 'kode-bot-open',
+          'aria-label': ariaLabel ?? name,
+          'aria-current': selected ? 'page' : undefined,
+          onClick: onOpen,
+        }),
+        h('span', { className: 'kode-bot-avatar-frame' }, avatar),
+        h('span', { className: 'kode-bot-meta' },
+          h('span', { className: 'kode-bot-meta-top' },
+            h('span', { className: 'kode-bot-name-wrap' },
+              h('span', { className: 'kode-bot-name' }, name),
+              pinned && h('span', {
+                className: 'kode-pin-inline',
+                'aria-hidden': true,
+              }, typeof BotPinIcon === 'function' ? h(BotPinIcon, { pinned: true, size: 11, tilted: true, strokeWidth: 2.1 }) : null)),
+            time && h('span', { className: 'kode-bot-time' }, time)),
+          h('span', { className: 'kode-bot-meta-bottom' },
+            h('span', { className: 'kode-bot-sub', title: subtitleTitle }, subtitle),
+            // Waiting on you outranks unread: click goes straight to the session/view holding the prompt.
+            pending && h(PendingBadge, { kind: pending.kind, count: pending.count ?? 1, onClick: onPendingClick }),
+            !pending && unread > 0 && h('span', { className: 'kode-bot-badge', title: unreadTitle ?? kodeT('{n} 条伙伴通知', { n: unread }) }, unread > 99 ? '99+' : unread)))),
+    ]
+    if (pinButton) lineChildren.push(pinButton)
+    return h('div', {
+      ...(key !== undefined ? { key } : null),
+      className: 'kode-bot-line',
+      'data-bot-state': state,
+      'data-selected': selected ? 'true' : undefined,
+      'data-pinned': pinned ? 'true' : undefined,
+      ...(onMouseEnter ? { onMouseEnter } : null),
+      ...(onMouseLeave ? { onMouseLeave } : null),
+    }, ...lineChildren)
+  }
+  function renderBotSidebarRailItem({
+    key,
+    name,
+    title,
+    ariaLabel,
+    state = 'idle',
+    selected = false,
+    pinned = false,
+    avatar,
+    pending = null,
+    onPendingClick,
+    unread = 0,
+    unreadTitle,
+    onOpen,
+    onMouseEnter,
+    onMouseLeave,
+  }) {
+    return h('div', {
+      ...(key !== undefined ? { key } : null),
+      className: `kode-bot-rail-item${selected ? ' is-selected' : ''}`,
+      'data-bot-state': state,
+      'data-pinned': pinned ? 'true' : undefined,
+      title: title ?? name,
+      ...(onMouseEnter ? { onMouseEnter } : null),
+      ...(onMouseLeave ? { onMouseLeave } : null),
+    },
+      h('button', { type: 'button', className: 'kode-bot-rail-open', 'aria-label': ariaLabel ?? name, 'aria-current': selected ? 'page' : undefined, onClick: onOpen },
+        h('span', { className: 'kode-bot-avatar-frame' },
+          avatar,
+          pinned && h('span', {
+            className: 'kode-bot-rail-pin',
+            'aria-hidden': true,
+          }, typeof BotPinIcon === 'function' ? h(BotPinIcon, { pinned: true, size: 8, tilted: true, strokeWidth: 2.3 }) : null),
+          !pending && unread > 0 && h('span', { className: 'kode-bot-badge', title: unreadTitle ?? kodeT('{n} 条伙伴通知', { n: unread }) }, unread > 99 ? '99+' : unread)),
+        h('span', { className: 'kode-bot-rail-name' }, name)),
+      pending && h(PendingBadge, { kind: pending.kind, count: pending.count ?? 1, onClick: onPendingClick }))
   }
   function BotModelPicker({ profileId, model, disabled, onChange, showLabel = true }) {
     const store = directory(undefined, 'local', true, profileId)
@@ -1809,6 +2273,9 @@
     const picker = useRef(null)
     const profile = botProfile(draft)
     const selected = botArtwork(library, draft)
+    const selectedAvatarId = selected?.id ?? draft.avatar ?? null
+    const [hoveredAvatarId, setHoveredAvatarId] = useState(null)
+    const [focusedAvatarId, setFocusedAvatarId] = useState(null)
     const still = localArtworkUrl(selected?.background), video = localArtworkUrl(selected?.backgroundVideo)
     const mode = display === 'motion' && !video ? 'still' : display
     const choose = avatarId => {
@@ -1864,8 +2331,20 @@
         h('div', { className: 'kode-avatar-grid kode-bot-avatar-grid', 'aria-label': '伙伴头像与配套背景' },
           h('button', { type: 'button', className: 'kode-avatar-choice', 'aria-pressed': !draft.avatar, disabled: working, onClick: () => choose(null) },
             h(AgentAvatar, { profile: { ...profile, avatar: null }, host: 'local', size: 36 }), h('span', { className: 'kode-avatar-caption' }, 'Agent 图标')),
-          ...library.avatars.map(avatar => h('button', { type: 'button', key: avatar.id, className: 'kode-avatar-choice', 'aria-pressed': draft.avatar === avatar.id, disabled: working, title: avatar.name, onClick: () => choose(avatar.id) },
-            h(AgentAvatar, { profile: { ...profile, avatar }, host: 'local', size: 36, preview: true }), h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name)))),
+          ...library.avatars.map(avatar => h('button', {
+            type: 'button',
+            key: avatar.id,
+            className: 'kode-avatar-choice',
+            'aria-pressed': selectedAvatarId === avatar.id,
+            disabled: working,
+            title: avatar.name,
+            onMouseEnter: () => setHoveredAvatarId(avatar.id),
+            onMouseLeave: () => setHoveredAvatarId(prev => prev === avatar.id ? null : prev),
+            onFocus: () => setFocusedAvatarId(avatar.id),
+            onBlur: () => setFocusedAvatarId(prev => prev === avatar.id ? null : prev),
+            onClick: () => choose(avatar.id),
+          },
+            h(AgentAvatar, { profile: { ...profile, avatar }, host: 'local', size: 36, preview: Boolean(selectedAvatarId === avatar.id || hoveredAvatarId === avatar.id || focusedAvatarId === avatar.id) }), h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name)))),
           ...(!library.loaded ? [0, 1, 2].map(index => h('span', { className: 'kode-avatar-choice kode-skeleton', key: 'pending-' + index, 'aria-hidden': true }, h('span', { className: 'kode-skeleton-avatar', 'data-size': '36' }), h('span', { className: 'kode-avatar-caption' }, h(SkeletonBar, { width: '3em' })))) : [])),
         h('div', { className: 'kode-avatar-actions' },
           h(Button, { variant: 'outline', disabled: working, onClick: () => generate(false) }, h(IconPlusOutlineRegular, { size: 16 }), '创建头像与背景'),
@@ -1931,9 +2410,11 @@
         }, option.label)
       }))
   }
+  const EMPTY_BOT_DIR_SNAPSHOT = Object.freeze({ data: null })
+  const getEmptyBotDirSnapshot = () => EMPTY_BOT_DIR_SNAPSHOT
   function BotDelegationTab({ bot, draft, busy, onChange }) {
     const reg = typeof directory === 'function' ? directory(undefined, 'local', true) : null
-    const snap = reg ? useSyncExternalStore(reg.subscribe, reg.getSnapshot) : { data: null }
+    const snap = useSyncExternalStore(reg?.subscribe ?? emptyAvatarSubscribe, reg?.getSnapshot ?? getEmptyBotDirSnapshot)
     const profiles = (snap?.data && snap.data.profiles) || []
     const botsData = typeof useBotsData === 'function' ? useBotsData() : null
     const bots = Array.isArray(botsData?.bots) ? botsData.bots : []
@@ -2880,7 +3361,7 @@
                     h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: busy, onClick: async () => { if (await run({ action: 'delete', id: bot.id })) { setConfirmDelete(false); onDeleted?.(); closeSettings() } } }, busy ? '删除中…' : '确认删除'))
                 : h(Button, { size: 'sm', variant: 'outline', className: 'kode-delete', disabled: busy, onClick: () => setConfirmDelete(true) }, '删除伙伴')))))
     const settingsLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(draft.avatar)) : null
-    const topbarBanner = settingsLibrary && typeof botBannerStyle === 'function' ? botBannerStyle(settingsLibrary, draft) : null
+    const topbarBanner = settingsLibrary && typeof botBannerStyle === 'function' ? botBannerStyle(settingsLibrary, draft, 'local', 960) : null
     const topbarStyle = topbarBanner?.kind === 'image'
       ? { '--kode-bot-banner-img': `url(${JSON.stringify(topbarBanner.url)})` }
       : topbarBanner?.kind === 'gradient' ? { '--kode-bot-banner-bg': topbarBanner.css } : undefined

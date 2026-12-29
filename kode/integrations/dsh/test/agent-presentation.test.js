@@ -184,9 +184,9 @@ test('avatar library exposes ordered animation frames and optional backgrounds w
  assert.ok((await appearance.backgroundPath('gallery/person')).endsWith('background.webp'),'escaped symlink must never be served')
  assert.equal(await appearance.backgroundPath('gallery/../../escape'),undefined)
  const prompt=await (await fetch(base+'/api/kode/avatars/generation-prompt',{headers})).json()
- assert.match(prompt.prompt,/36 帧/);assert.match(prompt.prompt,/1920×1080/);assert.ok(prompt.prompt.includes(root))
+ assert.match(prompt.prompt,/36 帧/);assert.match(prompt.prompt,/1920×1080/);assert.match(prompt.prompt,/2560×1440/);assert.match(prompt.prompt,/X=13%–20%/);assert.match(prompt.prompt,/omni-1\.2-flash/);assert.match(prompt.prompt,/lanczos/);assert.doesNotMatch(prompt.prompt,/中央留出安静/);assert.ok(prompt.prompt.includes(root))
  const background=await (await fetch(base+'/api/kode/avatars/generation-prompt?mode=background&avatar=gallery/person',{headers})).json()
- assert.match(background.prompt,/background only/);assert.match(background.prompt,/保留所有已有动画帧/);assert.match(background.prompt,/background\.mp4/)
+ assert.match(background.prompt,/background only/);assert.match(background.prompt,/保留所有已有动画帧/);assert.match(background.prompt,/background\.mp4/);assert.match(background.prompt,/左侧构图与三层景深/);assert.match(background.prompt,/保持天空与云层静止/)
 })
 
 test('picker labels omit numeric prefixes and hidden artwork keeps its stable media identity',async()=>{

@@ -386,7 +386,7 @@
     }
     const titleIcon = typeof IconBranchOutlineRegular !== 'undefined' ? IconBranchOutlineRegular : IconClockOutlineRegular
     return h(React.Fragment, null,
-      h(SettingsTitle, { icon: titleIcon, action }, 'Git Worktree'),
+      h(SettingsTitle, { icon: titleIcon, action, note: '配置隔离工作树目录与离线后的自动回收策略。' }, 'Git Worktree'),
       !error || data ? h('div', { className: 'kode-settings-card', 'aria-busy': !data || undefined },
         !data && h(LoadingStatus, { label: '正在读取 Worktree 配置' }),
         h('form', { className: 'kode-integration-row kode-worktree-root-row', onSubmit: event => { event.preventDefault(); if (rootDirty && !busy) void saveRoot(normalizedRoot) } },

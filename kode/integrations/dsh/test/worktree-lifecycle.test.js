@@ -233,8 +233,8 @@ test('Git Worktree settings render defaults, save custom root and restore defaul
     },
   })
 
-  const WorktreesSettings = harness.slots.entries('settings.section').find(e => e.options.id === 'kode-worktrees').component
-  const settings = () => WorktreesSettings({ sessions: { list: { getSnapshot: () => ({ byId: {} }) } }, slots: harness.slots, close() {} })
+  const SessionsSettings = harness.slots.entries('settings.section').find(e => e.options.id === 'kode-sessions').component
+  const settings = () => SessionsSettings({ sessions: { list: { getSnapshot: () => ({ byId: {} }) } }, slots: harness.slots, close() {} })
   const draw = () => harness.render(() => collectNodes(settings(), node => node.type?.name === 'WorktreeSettings')[0])
   draw()
   await harness.flush()
@@ -1383,6 +1383,13 @@ test('worktree ledger API coalesces concurrent identical scans and UI retries af
   const third = await callLedger('/api/kode/worktrees/ledger')
   assert.equal(third.status, 200)
   assert.equal(backendCalls, 2, 'subsequent sequential reads run a fresh scan')
+  await callLedger('/api/kode/worktrees/ledger?cached=1')
+  assert.equal(backendCalls, 2, 'the opt-in TTL reuses the last ledger snapshot')
+  const forced = callLedger('/api/kode/worktrees/ledger?force=1')
+  const follower = callLedger('/api/kode/worktrees/ledger')
+  const [fresh, joined] = await Promise.all([forced, follower])
+  assert.equal(backendCalls, 3, 'a regular reader joins the force refresh already in flight')
+  assert.deepEqual(fresh, joined)
   dispose()
 
   // Verify WorkspaceWorktreeDock recovers when the initial ledger fetch fails (e.g. timeout HTTP 400)

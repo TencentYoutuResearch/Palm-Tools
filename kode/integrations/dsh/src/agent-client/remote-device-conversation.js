@@ -80,16 +80,18 @@
 
   function parseRemoteTool(p) {
     const rawName = String(p.name ?? p.tool ?? '')
-    const isRelayTool = Boolean(p.relay_tool && typeof p.relay_tool === 'object') || /^kode_sessions_/.test(rawName)
+    const parseObj = value => {
+      if (value && typeof value === 'object' && !Array.isArray(value)) return value
+      if (typeof value !== 'string') return null
+      try {
+        const parsed = JSON.parse(value)
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+      } catch { return null }
+    }
     const rawInput = p.input ?? p.arguments
     let inputObj = {}
     if (typeof rawInput === 'string') {
-      try {
-        const parsed = JSON.parse(rawInput)
-        inputObj = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : { command: rawInput }
-      } catch {
-        inputObj = { command: rawInput }
-      }
+      inputObj = parseObj(rawInput) ?? { command: rawInput }
     } else if (rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)) {
       inputObj = rawInput
     }
@@ -102,17 +104,65 @@
     if (!Object.keys(inputObj).length && resultObj) {
       const fallback = resultObj.input ?? resultObj.rawInput
       if (typeof fallback === 'string') {
-        try {
-          const parsed = JSON.parse(fallback)
-          inputObj = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : { command: fallback }
-        } catch { inputObj = { command: fallback } }
-      } else if (fallback && typeof fallback === 'object') {
+        inputObj = parseObj(fallback) ?? { command: fallback }
+      } else if (fallback && typeof fallback === 'object' && !Array.isArray(fallback)) {
         inputObj = fallback
       }
     }
 
+    const relayFields = Object.keys(inputObj).length
+      ? (resultObj && inputObj.title === undefined && typeof resultObj.title === 'string'
+        ? { ...inputObj, title: resultObj.title }
+        : inputObj)
+      : (resultObj ?? inputObj)
+    const resolvedAction = resolveKodeSessionTool(rawName, relayFields)
+    const ALLOWED_RELAY_OPS = new Set(['list', 'create', 'send', 'read', 'wait'])
+    const SESSION_SUFFIX_RE = /(?:kode_)?sessions_(?:list|create|send|read|wait)$/i
+    const isNonKodeMcpName = value => {
+      if (typeof value !== 'string') return false
+      const trimmed = value.trim()
+      if (!trimmed.startsWith('mcp__')) return false
+      const match = /^mcp__([^_].*?)__(.+)$/.exec(trimmed)
+      return !match || match[1] !== 'kode'
+    }
+    const wrappedInput = parseObj(relayFields?.input ?? relayFields?.rawInput)
+    const explicitServer = [
+      relayFields?.server,
+      relayFields?.ServerName,
+      wrappedInput?.ServerName,
+      wrappedInput?.server,
+    ].find(val => typeof val === 'string' && val.trim())
+    const hasNonKodeServer = typeof explicitServer === 'string' && explicitServer.trim() !== 'kode'
+    const isNativeWrapper = rawName === 'kode_native_mcpToolCall' || rawName === 'kode_native_commandExecution'
+    const rejectedByResolver = resolvedAction === null && (
+      isNativeWrapper
+      || hasNonKodeServer
+      || isNonKodeMcpName(rawName)
+      || SESSION_SUFFIX_RE.test(rawName.trim())
+    )
+    const rawRelayPayload = !rejectedByResolver && p.relay_tool && typeof p.relay_tool === 'object' && !Array.isArray(p.relay_tool)
+      ? p.relay_tool
+      : null
+    const payloadOp = typeof rawRelayPayload?.op === 'string' && ALLOWED_RELAY_OPS.has(rawRelayPayload.op)
+      ? rawRelayPayload.op
+      : null
+    const relayPayload = rawRelayPayload && (resolvedAction !== null || payloadOp !== null)
+      ? rawRelayPayload
+      : null
+    const relayAction = resolvedAction ?? payloadOp
+    const isRelayTool = relayAction === 'create' || relayAction === 'send'
+    const relayArgs = isNativeWrapper
+      ? (parseObj(wrappedInput?.Arguments)
+        ?? parseObj(wrappedInput?.arguments)
+        ?? parseObj(relayFields?.Arguments)
+        ?? parseObj(relayFields?.arguments)
+        ?? (wrappedInput && !wrappedInput.ToolName && !wrappedInput.ServerName ? wrappedInput : null)
+        ?? inputObj)
+      : inputObj
+    const cleanRelayText = val => (typeof val === 'string' && val.trim() ? val.trim() : '')
+
     const kind = inputObj.kind ?? resultObj?.kind
-    const activity = remoteToolActivity(rawName, kind)
+    const activity = (relayAction || isRelayTool) ? 'tools' : remoteToolActivity(rawName, kind)
     const editing = activity === 'edit' || activity === 'write'
     if (resultObj?.aggregatedOutput !== undefined) {
       output = String(resultObj.aggregatedOutput ?? '')
@@ -122,7 +172,7 @@
 
     const isError = p.status === 'error' || p.status === 'failed' || ['failed', 'declined'].includes(resultObj?.status)
     const isRunning = !isError && ['running', 'pending', 'in_progress'].includes(p.status)
-    const command = String(
+    const command = (relayAction || isRelayTool) ? '' : String(
       inputObj.cmd
       ?? inputObj.command
       ?? resultObj?.command
@@ -134,7 +184,16 @@
     const inputSummary = typeof p.input_summary === 'string' ? p.input_summary.trim() : ''
 
     let preview = ''
-    if (editing) {
+    if (relayAction || isRelayTool) {
+      preview = cleanRelayText(relayArgs?.title)
+        || cleanRelayText(relayPayload?.title)
+        || cleanRelayText(relayArgs?.task)
+        || cleanRelayText(relayArgs?.query)
+        || cleanRelayText(relayArgs?.content)
+        || cleanRelayText(relayPayload?.content)
+        || inputSummary
+        || cleanRelayText(nativeTitle)
+    } else if (editing) {
       preview = changedFileSummary({
         path: inputObj.file_path ?? inputObj.path,
         paths: inputObj.paths,
@@ -160,14 +219,18 @@
     }
 
     let actionLabel
-    if (isRelayTool) {
-      actionLabel = {
-        kode_sessions_list: '查找会话',
-        kode_sessions_create: '创建协作会话',
-        kode_sessions_send: inputObj.in_reply_to ? '回复会话' : '发送会话消息',
-        kode_sessions_read: '读取会话消息',
-        kode_sessions_wait: '等待会话回复',
-      }[rawName] ?? (rawName || '会话通信')
+    if (relayAction || isRelayTool) {
+      const isReply = Boolean(cleanRelayText(relayArgs?.in_reply_to) || cleanRelayText(relayPayload?.in_reply_to))
+      const relayLabels = Object.assign(Object.create(null), {
+        list: '查找会话',
+        create: '创建协作会话',
+        send: isReply ? '回复会话' : '发送会话消息',
+        read: '读取会话消息',
+        wait: '等待会话回复',
+      })
+      actionLabel = relayAction && Object.hasOwn(relayLabels, relayAction)
+        ? relayLabels[relayAction]
+        : (rawName || '会话通信')
     } else if (activity === 'commands' || command) {
       actionLabel = isError ? '执行未完成' : isRunning ? '正在执行' : '已执行'
     } else if (editing) {

@@ -145,6 +145,39 @@ app.onRequest('session/prompt', async ({ params, client, signal }) => {
   const waiting = text.includes('WAIT') ? new Promise(resolve => { pending.set(params.sessionId, resolve); signal.addEventListener('abort', () => resolve(), { once: true }) }) : undefined
   if (process.env.KODE_ACP_PROMPT_LOG_DELAY) await new Promise(resolve => setTimeout(resolve, Number(process.env.KODE_ACP_PROMPT_LOG_DELAY)))
   await record('session/prompt', params)
+  if (text === 'ACP_MCP_WRAPPERS') {
+    const notify = update => client.notify('session/update', { sessionId, update })
+    const local = (tool, args, status = 'completed') => ({
+      title: 'MCP Tool ' + tool, rawInput: { ServerName: 'kode', ToolName: tool, Arguments: args }, localTool: tool, status,
+    })
+    const entries = [
+      local('kode_sessions_create', { title: 'First' }),
+      local('kode_sessions_create', { title: 'Second' }, 'failed'),
+      { title: 'call_mcp_tool', rawInput: { server: 'kode', name: 'call_mcp_tool', tool: 'kode_sessions_send', args: { session_id: 'peer' } }, localTool: 'kode_sessions_send' },
+      { title: 'MCP Tool kode_sessions_create', rawInput: { command: 'echo hello' } },
+      { title: 'MCP Tool kode_sessions_create', rawInput: { server: 'external', tool: 'kode_sessions_create' } },
+      { title: 'MCP Tool kode_sessions_create' },
+      { ...local('kode_sessions_create', { title: 'No callback' }, 'failed'), localTool: undefined },
+      local('kode_name_session', { title: 'Fixture title' }),
+      local('kode_skill_read', { skill: 'test' }),
+      { ...local('kode_sessions_create', { title: 'Late input' }), lateInput: true },
+      { ...local('kode_sessions_create', { title: 'Late input' }), localTool: undefined, delay: 1100 },
+    ]
+    for (const [index, { localTool, status = 'completed', lateInput, delay, rawInput, ...details }] of entries.entries()) {
+      const toolCallId = 'mcp-wrapper-' + index
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+      await notify({ sessionUpdate: 'tool_call', kind: 'execute', toolCallId, status: 'in_progress', ...details, ...(!lateInput && { rawInput }) })
+      if (localTool) {
+        const call = clients.get('kode').callTool({ name: localTool, arguments: rawInput.Arguments ?? rawInput.args })
+        if (status === 'failed') {
+          try { await call } catch (error) {
+            if (!error.message.includes('Fixture handler failure after logging')) throw error
+          }
+        } else await call
+      }
+      await notify({ sessionUpdate: 'tool_call_update', toolCallId, status, ...(lateInput && { rawInput }) })
+    }
+  }
   if (text === 'ACP_COMPACT') await client.notify('session/update', { sessionId, update: {
     sessionUpdate: 'tool_call', toolCallId: 'compact', kind: 'think', title: 'Compact conversation', status: 'completed',
   } })

@@ -3046,8 +3046,8 @@ async fn directory_events_follow_commits_from_another_sqlite_connection() {
     assert_eq!(denied.status(), reqwest::StatusCode::FORBIDDEN);
     let mut feed = client.get(&url).bearer_auth("admin-test").send().await.unwrap();
     assert!(feed.status().is_success());
-    async fn next(feed: &mut reqwest::Response, revision: u64) {
-        let expected = format!("event: directory_changed\ndata: {revision}\n");
+    async fn next(feed: &mut reqwest::Response, revision: u64, kind: &str) {
+        let expected = format!("id: {kind}\ndata: {revision}\n");
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             let mut received = Vec::new();
             while !String::from_utf8_lossy(&received).contains(&expected) {
@@ -3055,16 +3055,16 @@ async fn directory_events_follow_commits_from_another_sqlite_connection() {
             }
         }).await.unwrap_or_else(|_| panic!("directory revision {revision} did not arrive"));
     }
-    next(&mut feed, 1).await;
+    next(&mut feed, 1, "directory").await;
 
     let writer = rusqlite::Connection::open(&server.hub.config.database).unwrap();
     assert_eq!(writer.execute("UPDATE sessions SET info = json_set(info, '$.title', 'Named') WHERE id = 'agent'", []).unwrap(), 1);
-    next(&mut feed, 2).await;
+    next(&mut feed, 2, "directory").await;
 
     let publication = serde_json::from_value(json!({
         "runtime": "dsh", "boot_id": "test",
         "sessions": [{"session_id": "new", "dto": {"status": "idle", "cwd": "/project"}}]
     })).unwrap();
     server._ctx.runtimes.publish(&server._ctx, publication).unwrap();
-    next(&mut feed, 3).await;
+    next(&mut feed, 3, "runtime").await;
 }

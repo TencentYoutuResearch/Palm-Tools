@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { registerWorktreeApi } from '../src/worktree-api.js'
 import { createHash } from 'node:crypto'
 import { installSessionCreator, roleCatalogSummary } from '../src/session-create.js'
 import { backendProfile } from '../src/workbench-import.js'
@@ -255,8 +257,14 @@ test('a partial native session with new activity cannot replay the creation task
 test('worktree option creates a managed worktree, binds session ownership and groups under parent project', async () => {
   let state = null, revision = 0, creator
   const worktreeCalls = [], createdWorkspaces = []
+  let ledgerReads = 0
+  const oldLedger = Promise.withResolvers()
   const client = {
     call: async (path, body) => {
+      if (path.startsWith('/api/v1/messaging/worktrees?') || path === '/api/v1/messaging/worktrees') {
+        if (++ledgerReads === 2) return oldLedger.promise
+        return { count: worktreeCalls.length }
+      }
       if (path === '/api/v1/messaging/worktrees/create') {
         worktreeCalls.push(body)
         return {
@@ -295,7 +303,26 @@ test('worktree option creates a managed worktree, binds session ownership and gr
     },
     permissionPresets: { set() {} },
   }
-  installSessionCreator({ get: name => services[name], provide: (_name, value) => { creator = value }, effect() {} }, client, 'host.example')
+  const events = new EventEmitter(), routes = new Map()
+  const ctx = {
+    get: name => services[name], provide: (_name, value) => { creator = value }, effect() {},
+    emit: events.emit.bind(events),
+    on(name, fn) { events.on(name, fn); return () => events.off(name, fn) },
+    webServer: { register(route) { routes.set(route.path, route.handler); return () => routes.delete(route.path) } },
+  }
+  const dispose = registerWorktreeApi(ctx, { backendClient: client, ledgerCacheMs: 15000 })
+  const ledger = async (query = 'cached=1') => {
+    let body
+    await routes.get('/api/kode/worktrees/ledger')(
+      { method: 'GET', url: '/api/kode/worktrees/ledger?' + query, headers: {} },
+      { writeHead(status) { assert.equal(status, 200) }, end(value) { body = JSON.parse(value) } },
+      { principal: { kind: 'owner' } },
+    )
+    return body
+  }
+  installSessionCreator(ctx, client, 'host.example')
+  assert.deepEqual(await ledger(), { count: 0 })
+  const stale = ledger('repo=/example/project')
   const input = {
     title: 'Feat-Captcha Login',
     task: 'Implement slider captcha',
@@ -305,6 +332,13 @@ test('worktree option creates a managed worktree, binds session ownership and gr
     idempotency_key: 'wt-session-1',
   }
   const created = await creator.create(input, readOnlySource())
+  assert.deepEqual(await ledger(), { count: 1 })
+  assert.deepEqual(await ledger('repo=/example/project'), { count: 1 })
+  oldLedger.resolve({ count: 0 })
+  await stale
+  assert.deepEqual(await ledger('repo=/example/project'), { count: 1 })
+  assert.equal(ledgerReads, 4)
+  await dispose()
   assert.equal(worktreeCalls.length, 1)
   assert.equal(worktreeCalls[0].repo_path, '/example/project')
   assert.equal(worktreeCalls[0].branch, 'feat/captcha')

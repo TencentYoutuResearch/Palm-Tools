@@ -1,5 +1,5 @@
 //! Archive visibility and mobile/remote session projection.
-use crate::avatar_assets::{avatar_root_dir, bundled_avatar_dir, model_gallery_id, MODEL_ARTWORK};
+use crate::avatar_assets::{avatar_root_dir, bundled_avatar_dir, bundled_gallery_id, MODEL_ARTWORK};
 use crate::messaging::bots::Roster;
 use serde_json::{json, Value};
 use std::{
@@ -206,7 +206,7 @@ impl AvatarImages {
     }
 
     fn roots(&self, id: &str) -> impl Iterator<Item = &Path> {
-        let fallback = self.bundled.as_deref().filter(|_| model_gallery_id(id));
+        let fallback = self.bundled.as_deref().filter(|_| bundled_gallery_id(id));
         self.root.as_deref().into_iter().chain(fallback)
     }
 
@@ -1214,6 +1214,15 @@ mod tests {
             assert_eq!(image.unwrap()["mime"], "image/webp");
             assert_eq!(avatars.named_image(&id, "background").unwrap()["mime"], "image/webp");
         }
+        let (pa_id, pa_image) = avatars.resolve(crate::avatar_assets::DEFAULT_PA_AVATAR);
+        assert_eq!(pa_id.as_deref(), Some(crate::avatar_assets::DEFAULT_PA_AVATAR));
+        assert_eq!(pa_image.unwrap()["mime"], "image/webp");
+        assert_eq!(
+            avatars
+                .named_image(crate::avatar_assets::DEFAULT_PA_AVATAR, "background")
+                .unwrap()["mime"],
+            "image/webp"
+        );
         let dto = json!({"runtime":"dsh","runtime_session_id":"s","model":"gpt-6-astra"});
         let project = |presentation| {
             let mut batch = [json!({"dto":dto})];

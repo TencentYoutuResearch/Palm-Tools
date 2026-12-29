@@ -12,13 +12,14 @@ import { enforceBundleFreshness } from '../../deploy/linux-bundle-source.mjs'
 async function checkAvatars(resources) {
   const avatars = join(resources, 'avatars')
   const expected = new Set()
-  for (const name of ['Claude', 'DeepSeek', 'GLM', 'GPT', 'Gemini', 'Grok', 'Kimi', 'MiniMax', 'Qwen', '混元', '豆包']) {
+  for (const name of ['Claude', 'DeepSeek', 'GLM', 'GPT', 'Gemini', 'Grok', 'Kimi', 'MiniMax', 'Qwen', '混元', '豆包', 'Kode']) {
     const dir = join(avatars, 'gallery', name + '娘')
     for (const state of ['idle', 'running', 'awaiting', 'error']) {
       for (let i = 1; i <= 4; i++) expected.add(join(dir, state, `frame-0${i}.webp`))
     }
     expected.add(join(dir, 'background.webp'))
     expected.add(join(dir, 'background.mp4'))
+    if (name === 'Kode') expected.add(join(dir, 'banner.png'))
   }
   let bytes = 0
   for (const entry of await readdir(avatars, { recursive: true, withFileTypes: true })) {
@@ -31,7 +32,7 @@ async function checkAvatars(resources) {
   }
   if (expected.size) throw new Error('Missing bundled avatar resource: ' + [...expected][0])
   if (bytes > 16 * 1024 * 1024) throw new Error('Bundled avatars exceed 16 MiB: ' + bytes)
-  console.log(`Bundled avatars: 11 models, ${bytes} bytes`)
+  console.log(`Bundled avatars: 12 characters, ${bytes} bytes`)
 }
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -70,6 +71,29 @@ if (mac) {
 
 const { version } = JSON.parse(await readFile(join(here, 'package.json'), 'utf8'))
 const identity = process.env.KODE_ELECTRON_SIGN_IDENTITY
+const resolveLocalMacIdentity = () => {
+  if (identity) return null
+  const override = process.env.KODE_ELECTRON_LOCAL_SIGN_IDENTITY?.trim()
+  if (override) return override
+  // Check GITHUB_ACTIONS rather than generic CI: local agent shells export CI=1,
+  // and CI runners without a personal Apple Development identity fall through to '-'.
+  if (process.env.GITHUB_ACTIONS) return '-'
+  try {
+    const out = execFileSync('security', ['find-identity', '-v', '-p', 'codesigning'], { encoding: 'utf8' })
+    const matches = [...out.matchAll(/^\s*\d+\)\s+([0-9A-F]{40})\s+"(Apple Development: [^"]+)"/gm)]
+    if (matches.length === 1) {
+      console.log(`Using local macOS signing identity: ${matches[0][2]} (${matches[0][1]})`)
+      return matches[0][1]
+    }
+    if (matches.length > 1) {
+      console.log(`Multiple Apple Development identities found; set KODE_ELECTRON_LOCAL_SIGN_IDENTITY to pin one. Falling back to ad-hoc.`)
+    }
+  } catch {
+    // Keychain lookup unavailable; fall back to ad-hoc signing.
+  }
+  return '-'
+}
+const localIdentity = mac && !identity ? resolveLocalMacIdentity() : null
 const notarization = [process.env.APPLE_ID, process.env.APPLE_PASSWORD, process.env.APPLE_TEAM_ID]
 if (mac && notarization.some(Boolean) && (!notarization.every(Boolean) || !identity)) {
   throw new Error('Notarization requires Developer ID signing and all three APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID credentials')
@@ -109,12 +133,16 @@ for (const path of required) {
 }
 if (mac) {
   // Electron's upstream ad-hoc signature can be invalid after staging resources.
-  // Development builds use ad-hoc signing; release builds use osx-sign above.
+  // Release builds use osx-sign above; local builds reuse a stable Apple Development identity when available (keeping TCC grants intact).
   if (!identity) {
+    const signTarget = localIdentity ?? '-'
+    const signArgs = signTarget === '-'
+      ? ['--force', '--sign', '-']
+      : ['--force', '--timestamp=none', '--sign', signTarget]
     for (const name of ['kode', 'kode-memory', 'kode-memory-mcp', 'specops', 'screen-layout', 'mac-notifications.node']) {
-      execFileSync('codesign', ['--force', '--sign', '-', join(packagedResources, 'bin', name)], { stdio: 'inherit' })
+      execFileSync('codesign', [...signArgs, join(packagedResources, 'bin', name)], { stdio: 'inherit' })
     }
-    execFileSync('codesign', ['--force', '--deep', '--sign', '-', app], { stdio: 'inherit' })
+    execFileSync('codesign', ['--force', '--deep', ...(signTarget === '-' ? [] : ['--timestamp=none']), '--sign', signTarget, app], { stdio: 'inherit' })
   }
   for (const name of ['kode', 'kode-memory', 'kode-memory-mcp', 'specops', 'screen-layout', 'mac-notifications.node']) {
     execFileSync('codesign', ['--verify', '--strict', join(packagedResources, 'bin', name)], { stdio: 'inherit' })

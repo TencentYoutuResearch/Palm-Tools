@@ -474,3 +474,56 @@ test('switching to an ACP Agent or creating a session probes unprobed default-mo
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('Agent save and remove invalidate the Hub cache and detach a stale read', async () => {
+  const { registerAgentHubApi } = await import('../src/agent-hub-api.js')
+  const { EventEmitter } = await import('node:events')
+  const { Readable } = await import('node:stream')
+  const events = new EventEmitter(), routes = new Map()
+  const ctx = {
+    emit: events.emit.bind(events),
+    on(name, fn) { events.on(name, fn); return () => events.off(name, fn) },
+    webServer: { register(route) { routes.set(route.path, route.handler); return () => routes.delete(route.path) } },
+  }
+  let targets = []
+  const service = {
+    profiles: {
+      async save(profile) { targets = [profile.id]; return profile },
+      async remove() { targets = [] },
+    },
+    hasRuntime: () => true,
+    refresh() {},
+  }
+  const stale = Promise.withResolvers()
+  let reads = 0
+  const disposeHub = registerAgentHubApi(ctx, { service, hub: {
+    async read() { return ++reads === 1 ? stale.promise : { targets } },
+  } })
+  const disposeAgents = registerAgentApi(ctx, service)
+  const request = async (url, input) => {
+    const req = Object.assign(Readable.from(input ? [JSON.stringify(input)] : []), {
+      url, method: input ? 'POST' : 'GET', headers: { 'content-type': 'application/json' },
+    })
+    let response
+    await routes.get(url)(req, {
+      setHeader() {}, writeHead(code) { this.statusCode = code },
+      end(value) { response = { status: this.statusCode, body: JSON.parse(value) } },
+    }, { principal: { kind: 'owner' } })
+    return response
+  }
+  try {
+    const pending = request('/api/kode/agent-hub')
+    assert.equal((await request('/api/kode/agents', { action: 'save', profile: { id: 'worker', type: 'codex' } })).status, 200)
+    assert.deepEqual((await request('/api/kode/agent-hub')).body.targets, ['worker'])
+    stale.resolve({ targets: [] })
+    await pending
+    assert.deepEqual((await request('/api/kode/agent-hub')).body.targets, ['worker'])
+    assert.equal(reads, 2)
+    assert.equal((await request('/api/kode/agents', { action: 'remove', profileId: 'worker' })).status, 200)
+    assert.deepEqual((await request('/api/kode/agent-hub')).body.targets, [])
+    assert.equal(reads, 3)
+  } finally {
+    disposeAgents()
+    await disposeHub()
+  }
+})

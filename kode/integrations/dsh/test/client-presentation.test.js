@@ -31,7 +31,7 @@ function client(directoryData = { current: 'local', hosts: [] }, windowPropertie
   }
   const primitives = new Proxy({}, { get: (_object, key) => primitiveOverrides[key] ?? key })
   vm.runInNewContext(source, { setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout, window: { addEventListener() {}, removeEventListener() {}, ...windowProperties, __ModuleLoader__: { load: definition => { plugin = definition.factory(name => name === 'react' ? react : primitives) } } },
-    AbortController, AbortSignal, URLSearchParams, setInterval: () => 0, clearInterval() {}, fetch: async (url, options) => { if (options?.body) requests.push(JSON.parse(options.body)); return { ok: true, json: async () => String(url).includes('/api/kode/agents') && windowProperties.agentDirectory ? windowProperties.agentDirectory : String(url).includes('view=directory') ? directoryData : ({ nodeId: 'local', skills: windowProperties.skillFixtures ?? [], sessions: [{ address: { node_id: 'worker.example', session_id: 'session-same-id' }, title: '架构评审会话' }] }) } }, document: { createElement: () => ({ remove() {} }), head: { append() {} } }, ...globals,
+    AbortController, AbortSignal, URLSearchParams, setInterval: () => 0, clearInterval() {}, fetch: async (url, options) => { if (options?.body) requests.push(JSON.parse(options.body)); return { ok: true, json: async () => String(url).includes('/api/kode/agents') && windowProperties.agentDirectory ? windowProperties.agentDirectory : String(url).includes('view=directory') ? directoryData : ({ nodeId: 'local', skills: windowProperties.skillFixtures ?? [], sessions: [{ address: { node_id: 'worker.example', session_id: 'session-same-id' }, title: '架构评审会话' }] }) } }, document: { createElement: () => ({ remove() {} }), head: { append() {} }, addEventListener() {}, removeEventListener() {} }, ...globals,
   })
   const entries = name => [...(name === 'sidebar.settings' ? [shell] : name === 'sidebar.workspaces' ? [workspaceShell] : name==='conversation.view'?[chatShell]:[]), ...registry.filter(row => row.options.name === name), ...(name === 'conversation.chat.node' ? nodeSeats.values() : [])]
   const ctx = { provide(name, value) { this[name] = value }, get(name) { return this[name] }, sessions: { list: { subscribe: fn => { sessionListeners.add(fn); return () => sessionListeners.delete(fn) }, getSnapshot: () => ({ byId: { 'session-same-id': { title: '错误的本地同 ID 会话' } } }) } }, remote: { $host: { isLoopback: true } }, workspaces: {},
@@ -341,6 +341,36 @@ test('send receipts are historical delivery states, never task completion', () =
     }, useDisclosure: () => ({ expanded: true, setExpanded() {} }) })
     assert.doesNotMatch(JSON.stringify(tree), /发送时：|投递状态不代表/)
     assert.doesNotMatch(JSON.stringify(tree), /任务完成|已完成/)
+  }
+  for (const key of [
+    'mcp__kode__kode_sessions_create',
+    'mcp__kode__kode_sessions_send',
+    'mcp__kode__kode_sessions_list',
+    'mcp__kode__kode_sessions_read',
+    'mcp__kode__kode_sessions_wait',
+    'mcp__kode__sessions_create',
+    'mcp__kode__sessions_send',
+  ]) {
+    const view = c.entry('tool.call.toolview', key)
+    assert.equal(typeof view, 'function', `${key} registers a dedicated toolview`)
+    const argsMap = key.endsWith('_send')
+      ? { content: '汇报结果', node_id: 'worker.example', session_id: 'same-id', title: '汇报' }
+      : { title: '创建子任务', task: '执行检查' }
+    const unwrapped = view({
+      sessions: c.ctx.sessions,
+      toolName: key,
+      phase: 'result',
+      block: {
+        args: {
+          text: k => (typeof argsMap[k] === 'string' ? argsMap[k] : undefined),
+          value: k => argsMap[k],
+        },
+        content: [{ type: 'text', text: '{}' }],
+      },
+      useDisclosure: () => ({ expanded: false, setExpanded() {} }),
+    })
+    assert.equal(unwrapped.type.name, 'MessagingTool', `${key} routes through NativeOperationTool to MessagingTool`)
+    assert.match(unwrapped.props.toolName, /^kode_sessions_(?:create|send|list|read|wait)$/)
   }
 })
 test('native command cards describe the command and outcome instead of protocol names and IDs',()=>{
@@ -906,20 +936,20 @@ test('MCP rows reuse the Agent sync tags and one-click authorization logs in eac
   assert.match(source, /\.kode-source-target-option:focus-visible\{outline:/)
 })
 
-test('Kode configuration registers seven flat top-level settings sections with distinct icons in the native settings shell', () => {
+test('Kode configuration registers six flat top-level settings sections with distinct icons and wraps sidebar.settings for IA V2', () => {
   const c = client(undefined, {}, { layout: { selectPanel() {} } })
   const sections = c.ctx.slots.entries('settings.section').filter(row => String(row.options.id).startsWith('kode-')).sort((a, b) => a.options.order - b.options.order)
-  assert.equal(c.ctx.slots.entries('settings.section').find(row => row.options.id === 'agent-presets'), undefined, 'legacy single agent-presets section is replaced by 7 flat sections')
+  assert.equal(c.ctx.slots.entries('settings.section').find(row => row.options.id === 'agent-presets'), undefined, 'legacy single agent-presets section is replaced by 6 IA V2 sections')
+  assert.equal(c.ctx.slots.entries('settings.section').find(row => row.options.id === 'kode-worktrees'), undefined, 'standalone kode-worktrees section is merged into kode-sessions')
   assert.deepEqual(
     sections.map(row => ({ id: row.options.id, order: row.options.order, label: row.options.label() })),
     [
-      { id: 'kode-account', order: 1, label: '设备与账号' },
-      { id: 'kode-agents', order: 2, label: 'Agent 与模型' },
-      { id: 'kode-collab', order: 3, label: '委派' },
-      { id: 'kode-worktrees', order: 4, label: 'Worktree' },
+      { id: 'kode-personalization', order: 1, label: '个性化' },
+      { id: 'kode-account', order: 2, label: '设备与账号' },
+      { id: 'kode-agents', order: 3, label: 'Agent 与模型' },
+      { id: 'kode-collab', order: 4, label: '委派' },
       { id: 'kode-memory', order: 5, label: '记忆' },
-      { id: 'kode-sessions', order: 6, label: '会话' },
-      { id: 'kode-personalization', order: 7, label: '个性化' },
+      { id: 'kode-sessions', order: 6, label: '会话与 Worktree' },
     ],
   )
   // The shell sorts sections by order alone. Its own sections sit at whole numbers
@@ -941,12 +971,11 @@ test('Kode configuration registers seven flat top-level settings sections with d
   ])
   const chosenIcons = new Set()
   for (const [id, expectedIcon] of [
+    ['kode-personalization', 'IconSparkleMedium'],
     ['kode-account', 'IconShieldOutlineMedium'],
     ['kode-agents', 'IconAgentPresetOutlineMedium'],
     ['kode-collab', 'IconHubOutlineMedium'],
-    ['kode-worktrees', 'IconBranchOutlineMedium'],
     ['kode-sessions', 'IconNewChatOutlineMedium'],
-    ['kode-personalization', 'IconSparkleMedium'],
   ]) {
     const iconEntry = icons.find(row => row.options.id === id)
     assert.ok(iconEntry, `settings.section.icon registered for ${id}`)
@@ -962,10 +991,10 @@ test('Kode configuration registers seven flat top-level settings sections with d
   assert.equal(memoryIcon.props.width, 16)
   assert.equal(memoryIcon.props.height, 16)
   assert.equal(memoryIcon.children.length, 3)
-  assert.equal(chosenIcons.size, 6, 'all 7 flat Kode sections use distinct icons (six glyphs plus the memory svg)')
+  assert.equal(chosenIcons.size, 5, 'all 6 flat Kode sections use distinct icons (five glyphs plus the memory svg)')
   assert.ok(!c.ctx.slots.entries('sidebar.panellist').some(row => row.options.id === 'kode-settings'))
   assert.ok(!c.ctx.slots.entries('main').some(row => row.options.key === 'kode-settings'))
-  assert.equal(c.shell.component, c.native)
+  assert.notEqual(c.shell.component, c.native, 'sidebar.settings is wrapped by KodeSettingsShell for Q3/Q4')
 })
 
 test('Kode sidebar brand registers the Kode mark and name inside desktop embed', () => {
@@ -1772,7 +1801,7 @@ test('avatar and video drafts preview without writing and save only on confirmat
  assert.equal(uploads[0].host, 'local')
 })
 
-test('background video pauses when hidden or reduced motion is enabled', () => {
+test('background video pauses when hidden or reduced motion is enabled', async () => {
  const calls = []
  let visibility, motion, cleanup, focused = true
  const doc = { hasFocus: () => focused, documentElement: { hasAttribute: () => false }, hidden: false, addEventListener: (_event, callback) => { visibility = callback }, removeEventListener() {} }
@@ -1785,10 +1814,13 @@ test('background video pauses when hidden or reduced motion is enabled', () => {
  vm.runInNewContext(source.slice(source.indexOf('  const canAnimate ='), source.indexOf('  function syncAvatarAnimationTimer(')) + source.slice(source.indexOf('  function BackgroundVideo('), source.indexOf('  function ConversationBackground')), scope)
  const element = scope.BackgroundVideo({ src: '/scene.mp4', animate: true })
  assert.ok(element.loop && element.muted && element.playsInline)
+ await Promise.resolve()
  focused = false; scope.window.dispatchEvent(new Event('blur'))
  focused = true; scope.window.dispatchEvent(new Event('focus'))
+ await Promise.resolve()
  doc.hidden = true; visibility()
  doc.hidden = false; visibility()
+ await Promise.resolve()
  reduced.matches = true; motion()
  cleanup()
  assert.deepEqual(calls, ['play', 'pause', 'play', 'pause', 'play', 'pause', 'pause'])
@@ -1949,10 +1981,10 @@ test('AgentIdentity and SidebarAgentAvatar show partner identity only for main_s
   // The details card keeps the identity, so the header slot no longer registers a panel-mode child identity
   const wiring = client()
   const headerEntries = () => wiring.ctx.slots.entries('conversation.session.header.actions').map(entry => entry.options.id)
-  assert.deepEqual(headerEntries(), ['kode-native-subagents', 'kode-agent-identity', 'kode-handoff'], 'no kode-child-nav header entry')
+  assert.deepEqual(headerEntries(), ['kode-native-subagents', 'kode-agent-identity', 'kode-pa-privacy', 'kode-handoff'], 'no kode-child-nav header entry')
   const sections = wiring.ctx.slots.entries('conversation.session.panel.section').map(entry => entry.options.id)
   assert.ok(sections.includes('kode-shared-memory'))
-  assert.ok(!sections.includes('kode-pa-privacy'), 'ordinary and partner settings omit PA privacy')
+  assert.ok(sections.includes('kode-pa-privacy'), 'the privacy slot filters by PA session at render time')
   const headerIdentity = wiring.entryById('kode-agent-identity')
   const headerProps = { sessionId: 'fixture', sessions: wiring.ctx.sessions, slots: wiring.ctx.slots }
   assert.equal(headerIdentity(headerProps)?.type.name, 'AgentIdentity', 'legacy header identity stays for hosts without the details card')
@@ -2419,19 +2451,18 @@ test('interface settings toggle the device service directly and report save fail
  assert.match(error, /无法保存/); assert.equal(enabled, false)
 })
 
-test('Kode configuration splits settings into seven flat top-level sections with unified titles and external navigation', () => {
+test('Kode configuration splits settings into six flat IA V2 sections with merged Sessions & Worktrees and external navigation', () => {
   const openedPanels = []
   const c = client(undefined, { dispatchEvent() {} }, { layout: { selectPanel: id => openedPanels.push(id) } }, { requestAnimationFrame() {}, CustomEvent: class { constructor(type) { this.type = type } } })
   const sections = c.ctx.slots.entries('settings.section').filter(row => String(row.options.id).startsWith('kode-')).sort((a, b) => a.options.order - b.options.order)
-  assert.deepEqual(sections.map(row => row.options.label()), ['设备与账号', 'Agent 与模型', '委派', 'Worktree', '记忆', '会话', '个性化'])
+  assert.deepEqual(sections.map(row => row.options.label()), ['个性化', '设备与账号', 'Agent 与模型', '委派', '记忆', '会话与 Worktree'])
   for (const [id, title, names] of [
+    ['kode-personalization', '个性化', ['SidebarLayoutSettingsBody', 'AvatarRulesSettings', 'PersonalizationSettings']],
     ['kode-account', '设备与账号', ['AccountSettingsBody', 'MobileSettingsBody', 'HostServiceStatus', 'PowerSettings', 'SshSettings']],
     ['kode-agents', 'Agent 与模型', ['AgentSettingsBody', 'InterfaceSettingsBody']],
     ['kode-collab', '委派', ['DelegationSettingsBody', 'SessionMessagingSettings']],
-    ['kode-worktrees', 'Worktree', ['WorktreeSettings']],
     ['kode-memory', '记忆', ['SharedMemorySettingsBody']],
-    ['kode-sessions', '会话', ['SessionBehaviorSettings']],
-    ['kode-personalization', '个性化', ['SidebarLayoutSettingsBody', 'AvatarRulesSettings', 'PersonalizationSettings']],
+    ['kode-sessions', '会话与 Worktree', ['SessionBehaviorSettings', 'WorktreeSettings']],
   ]) {
     const entry = c.ctx.slots.entries('settings.section').find(row => row.options.id === id)
     assert.ok(entry, id)
@@ -2454,11 +2485,11 @@ test('Kode configuration splits settings into seven flat top-level sections with
   assert.match(collabText, /会话通信/)
   assert.doesNotMatch(collabText, /共享记忆|Git Worktree/)
   assert.equal(findNode(section('kode-memory'), node => node.type === 'WorktreeSettings'), undefined)
-  assert.equal(findNode(section('kode-worktrees'), node => node.type?.name === 'SharedMemorySettingsBody'), undefined)
   // System notifications moved out of kode-sessions into upstream General settings (settings.general.group.notifications.item).
   const sessionsTree = section('kode-sessions')
   assert.equal(findNode(sessionsTree, node => node.type?.name === 'NotificationSettingsBody'), undefined, 'NotificationSettingsBody must not render inside kode-sessions')
-  assert.doesNotMatch(visibleText(sessionsTree), /系统通知|子会话静默通知/, 'kode-sessions renders only session lifecycle settings')
+  assert.doesNotMatch(visibleText(sessionsTree), /系统通知|子会话静默通知/, 'kode-sessions renders session lifecycle and Worktree settings without notifications')
+  assert.equal(findNode(sessionsTree, node => node.type?.name === 'SharedMemorySettingsBody'), undefined)
   const generalNotifications = c.ctx.slots.entries('settings.general.group.notifications.item')
   assert.equal(generalNotifications.length, 1, 'system notifications register into settings.general.group.notifications.item')
   assert.equal(generalNotifications[0].options.id, 'kode-notifications')
@@ -2477,7 +2508,7 @@ test('Kode configuration splits settings into seven flat top-level sections with
   assert.ok(genericRowIdx >= 0 && permRowIdx > genericRowIdx, 'permission row rule follows generic .kode-integration-row so gap/font-size/color are not overwritten')
   assert.ok(source.includes('.kode-general-notifications>.kode-integration-row:not(.kode-notification-permission) strong{'), 'permission strong keeps font-weight:500')
 
-  // Locale resolution: kode-sessions nav & section heading render plural Sessions/Sitzungen/会话 while shared "会话" stays singular.
+  // Locale resolution: kode-sessions nav & section heading render Sessions & Worktrees while shared "会话" stays singular.
   const dicts = {}
   let activeLang = 'zh', rev = 0
   const localeMock = {
@@ -2489,9 +2520,9 @@ test('Kode configuration splits settings into seven flat top-level sections with
   const localized = client(undefined, { dispatchEvent() {} }, { locale: localeMock, layout: { selectPanel() {} } })
   const sessionsSlot = localized.ctx.slots.entries('settings.section').find(row => row.options.id === 'kode-sessions')
   for (const [lang, expectedNav, expectedSingular] of [
-    ['zh', '会话', '会话'],
-    ['en', 'Sessions', 'Session'],
-    ['de', 'Sitzungen', 'Sitzung'],
+    ['zh', '会话与 Worktree', '会话'],
+    ['en', 'Sessions & Worktrees', 'Session'],
+    ['de', 'Sitzungen & Worktrees', 'Sitzung'],
   ]) {
     activeLang = lang; rev++
     assert.equal(sessionsSlot.options.label(), expectedNav, `kode-sessions nav label in ${lang}`)
@@ -2500,10 +2531,10 @@ test('Kode configuration splits settings into seven flat top-level sections with
     assert.equal(h2?.children?.[0], expectedNav, `kode-sessions h2 heading in ${lang}`)
     assert.equal(dicts[lang]['会话'], expectedSingular, `shared dictionary key 会话 in ${lang}`)
   }
-  // Each new section's heading carries one light action that opens its management page.
+  // Merged Worktree card and Shared memory card each carry one light action that opens its management page.
   const sectionBody = (id, name) => findNode(section(id), node => node.type?.name === name)
   for (const [id, name, label, panel] of [
-    ['kode-worktrees', 'WorktreeSettings', '打开 Worktree 管理 ↗', 'kode-worktrees'],
+    ['kode-sessions', 'WorktreeSettings', '打开 Worktree 管理 ↗', 'kode-worktrees'],
     ['kode-memory', 'SharedMemorySettingsBody', '打开共享记忆 ↗', 'kode-memory'],
   ]) {
     const action = sectionBody(id, name).props.action
@@ -4046,7 +4077,7 @@ test('sidebar session rows show a colored pending badge in place of the timestam
 })
 
 test('bot rows surface the pending badge of any bot session and jump to it', () => {
-  assert.match(source, /row\.pending\.length > 0 && h\(PendingBadge, \{ kind: row\.pending\[0\]\.kind, count: row\.pending\.length, onClick: event => \{ event\.stopPropagation\(\); clearHoverTimers\(\); setHovered\(null\); openSession\(row\.pending\[0\]\.id\) \} \}\)/)
+  assert.match(source, /onPendingClick: row\.pending\.length > 0 \? \(event => \{ event\.stopPropagation\(\); clearHoverTimers\(\); setHovered\(null\); openSession\(row\.pending\[0\]\.id\) \}/)
   // The profile card uses that same pending interaction for the avatar and its single tag.
   assert.match(source, /panelAvatarState\(row\.status,\s*\{\s*pending: status\?\.pendingInteraction/)
   assert.match(source, /detail: panelDetailTag\(state, model, kind\)/)
@@ -4100,6 +4131,97 @@ test('reports with a Kode source fold even without the legacy heading, relay env
   assert.match(visibleText(tree), /任务 · 发布[\s\S]*已完成 3 项/)
   const plain = internalTree(c, 'user', '帮我看看【关注 · 一个词】的意思')
   assert.notEqual(plain.tree?.type?.name, 'InternalDisclosure', 'a human message mentioning the template is not a report')
+})
+test('report disclosures strip trailing model instructions across plan, scheduler, overdue, stall, and user-decision notices', () => {
+  const c = client()
+  const cases = [
+    [
+      '【任务 · 发布】执行它的会话「远端会话」提交了一个计划：步骤一、步骤二\n能直接决定的，用 kode_node_session_respond（plan_response）回复它；需要用户批准的，用 bot_task_update 把任务标为 needs_user 并说明，再告诉用户（说任务标题/内容，不要直接报 task_id）。',
+      'subtask', '任务 · 发布', '执行它的会话「远端会话」提交了一个计划：步骤一、步骤二',
+    ],
+    [
+      '【任务 · 发布】已在节点 n1（direct）派发执行会话 s1，trace_id=tr1。远端进展会自动汇报。\n请核对结论后更新任务状态并向用户汇报（说任务标题/内容，不要直接报 task_id）。',
+      'subtask', '任务 · 发布', '已在节点 n1（direct）派发执行会话 s1，trace_id=tr1。远端进展会自动汇报。',
+    ],
+    [
+      '【任务 · 发布】等待前置任务完成：task-a\n请调整计划或告诉用户（说任务标题/内容，不要直接报 task_id）。',
+      'subtask', '任务 · 发布', '等待前置任务完成：task-a',
+    ],
+    [
+      '【任务 · 发布】前置任务都已完成，可以继续推进。\n需要会话时用 kode_dispatch_task 派发，完成后向用户汇报（说任务标题/内容，不要直接报 task_id）。',
+      'subtask', '任务 · 发布', '前置任务都已完成，可以继续推进。',
+    ],
+    [
+      '【任务 · 发布】派发重试已达上限（8 次），需要人工处理。\n请改用可用节点或用 bot_task_update 标为 needs_user 并告诉用户（说任务标题/内容，不要直接报 task_id）。',
+      'subtask', '任务 · 发布', '派发重试已达上限（8 次），需要人工处理。',
+    ],
+    [
+      '【任务到期 · 发布】这个任务的截止时间已到，状态还是「进行中」。请看看进展，能推进就推进；推进不了就告诉用户原因和新的预计时间（说任务标题/内容，不要直接报 task_id）。',
+      undefined, '任务到期 · 发布', '这个任务的截止时间已到，状态还是「进行中」。',
+    ],
+    [
+      '【任务卡住 · 发布】执行它的会话已经 2 小时没有动静。请用 kode_sessions_send 问问进展或换个办法推进；需要用户的话标为 needs_user 并告诉用户（说任务标题/内容，不要直接报 task_id）。',
+      undefined, '任务卡住 · 发布', '执行它的会话已经 2 小时没有动静。',
+    ],
+    [
+      '【用户已同意 · 确认复现】用户备注：日志已补\n任务已进入进行中。\n请继续推进（task_id=task-1）：需要别的会话做的，用 kode_sessions_create 派发并填上对应 task_id；完成后用 bot_task_update 更新状态并向用户汇报（说任务标题/内容，不要直接报 task_id）。',
+      'system', '用户已同意 · 确认复现', '用户备注：日志已补\n任务已进入进行中。',
+    ],
+    [
+      '【用户已拒绝 · 取消请求】用户备注：不需要了\n任务已取消。\n请按用户意见调整（task_id=task-2）；需要的话重新提出计划或与用户确认（说任务标题/内容，不要直接报 task_id）。',
+      'system', '用户已拒绝 · 取消请求', '用户备注：不需要了\n任务已取消。',
+    ],
+    [
+      '【计划已批准 · Ship v2】用户说：先做迁移\n任务板上已建好这些任务：\n- Write migration（task_id=task-1）\n请按顺序推进：需要别的会话做的，用 kode_sessions_create 派发并填上对应 task_id；随时用 bot_task_update 更新状态，完成后向用户汇报（说任务标题/内容，不要直接报 task_id）。',
+      'system', '计划已批准 · Ship v2', '用户说：先做迁移\n任务板上已建好这些任务：\n- Write migration（task_id=task-1）',
+    ],
+    [
+      '【你起草的消息没有发送 · 发给研发群】用户说：语气太硬\n请按用户的意见调整；需要的话重新起草或重新提出计划（说任务标题/内容，不要直接报 task_id）。',
+      'system', '你起草的消息没有发送 · 发给研发群', '用户说：语气太硬',
+    ],
+  ]
+  for (const [raw, reportKind, expectedTitle, expectedBody] of cases) {
+    const extra = reportKind ? { source: { kind: 'agent-message', reportKind } } : {}
+    const { tree } = internalTree(c, 'user', raw, extra)
+    assert.equal(tree.type.name, 'InternalDisclosure', raw)
+    assert.equal(tree.props.section.title, expectedTitle, raw)
+    assert.equal(tree.props.section.body, expectedBody, raw)
+    const visible = visibleText(tree)
+    assert.doesNotMatch(visible, /不要直接报 task_id|bot_task_update|kode_node_session_respond|kode_dispatch_task|kode_sessions_create|kode_sessions_send/, raw)
+  }
+
+  // Regression: user notes or body text quoting an instruction tail must be preserved, stripping only the final bounded instruction tail.
+  const rejectedWithNoteTail = internalTree(
+    c,
+    'user',
+    '【用户已拒绝 · 取消请求】用户备注：若后续受阻，请调整计划或告诉用户原因。\n请看看进展，能推进就推进，不要硬做\n任务已取消。\n请按用户意见调整（task_id=task-2）；需要的话重新提出计划或与用户确认（说任务标题/内容，不要直接报 task_id）。',
+    { source: { kind: 'agent-message', reportKind: 'system' } },
+  )
+  assert.equal(
+    rejectedWithNoteTail.tree.props.section.body,
+    '用户备注：若后续受阻，请调整计划或告诉用户原因。\n请看看进展，能推进就推进，不要硬做\n任务已取消。',
+  )
+
+  const bodyQuotingTail = internalTree(
+    c,
+    'user',
+    '【任务 · 修复】执行它的会话「A」完成了一轮，它说：\n已核查文案“请调整计划或告诉用户原因”，以及旧行：\n请核对：完成了就用 bot_task_update 标为 done\n结论正常。\n请核对：完成了就用 bot_task_update 标为 done 并向用户汇报结论（说任务标题/内容，不要直接报 task_id）；没完成就继续跟进。',
+  )
+  assert.equal(
+    bodyQuotingTail.tree.props.section.body,
+    '执行它的会话「A」完成了一轮，它说：\n已核查文案“请调整计划或告诉用户原因”，以及旧行：\n请核对：完成了就用 bot_task_update 标为 done\n结论正常。',
+  )
+
+  const midSentenceOnly = internalTree(
+    c,
+    'user',
+    '【任务 · 修复】会话总结：已检查文案“请调整计划或告诉用户原因”，一切正常。',
+    { source: { kind: 'agent-message', reportKind: 'subtask' } },
+  )
+  assert.equal(
+    midSentenceOnly.tree.props.section.body,
+    '会话总结：已检查文案“请调整计划或告诉用户原因”，一切正常。',
+  )
 })
 
 test('bot avatars and pending badges aggregate side sessions and fresh bot-home sessions while LocalApprovals yields to native DSH approval', () => {
@@ -5231,18 +5353,33 @@ test('resumeCandidates merges Kode import/running/archived status and supports s
   assert.equal(context.shortThreadId('short-id'), 'short-id')
 })
 
-test('sidebar more menu uses 导入会话 with import tray icon and preserves unarchive copy', () => {
-  const doc = {
-    documentElement: { hasAttribute: name => name === 'data-kode-embed' },
-    createElement: () => ({ remove() {}, setAttribute() {} }),
-    head: { append() {} },
-    body: { append() {} },
-  }
-  const c = client(undefined, { kodeHost: { request() {} } }, { layout: { selectPanel() {} } }, { document: doc })
-  const moreEntry = c.entryById('kode-entries')
-  const item = moreEntry({ onDismiss() {} })
-  assert.equal(item.children[0], '导入会话')
-  assert.match(item.props.icon.children[0].props.d, /^M8 2\.5v7/)
+test('sidebar panellist registers 导入会话 as a pinnable panel with import tray icon outside kodeEmbedded', () => {
+  const dispatched = []
+  const selectedPanels = []
+  const c = client(
+    undefined,
+    { dispatchEvent: event => dispatched.push(event) },
+    { layout: { selectPanel: id => selectedPanels.push(id) } },
+    { CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail } } },
+  )
+  assert.equal(
+    c.ctx.slots.entries('sidebar.panellist.actions').find(row => row.options.id === 'kode-entries'),
+    undefined,
+    'kode-resume moved out of sidebar.panellist.actions so it can be pinned like Shared memory',
+  )
+  const panelEntry = c.ctx.slots.entries('sidebar.panellist').find(row => row.options.id === 'kode-resume')
+  assert.ok(panelEntry, 'kode-resume registers into sidebar.panellist even in non-embedded Web mode')
+  assert.equal(panelEntry.options.order, 5.9)
+  assert.equal(panelEntry.options.label(), '导入会话')
+  const icon = panelEntry.component({ size: 16 })
+  assert.match(icon.children[0].props.d, /^M8 2\.5v7/)
+  const mainResume = c.ctx.slots.entries('main').find(row => row.options.key === 'kode-resume')
+  assert.ok(mainResume, 'main slot key: kode-resume registers outside kodeEmbedded()')
+  expand(mainResume.component())
+  assert.equal(dispatched.length, 1)
+  assert.equal(dispatched[0].type, 'kode-resume-session')
+  assert.equal(dispatched[0].detail.global, true)
+  assert.deepEqual(selectedPanels, [null], 'KodeResumePage immediately clears active panel selection to keep current session intact')
   assert.doesNotMatch(source, /'恢复原生会话'/)
 })
 
@@ -6177,8 +6314,8 @@ test('Agent settings rows render only the install action for auto-installable mi
   // Error probing CLI status (Cursor): retains 设置 + 更新 + 重试
   assert.deepEqual(buttonLabelsInRow(tree, 'Cursor'), ['设置', '更新', '重试'])
 
-  // DeepSeek Harness (dsh): retains 设置 + 模型设置 + 更新
-  assert.deepEqual(buttonLabelsInRow(tree, 'DeepSeek Harness'), ['设置', '模型设置', '更新'])
+  // DeepSeek Harness (dsh): retains 设置 + 模型与账号 + 更新
+  assert.deepEqual(buttonLabelsInRow(tree, 'DeepSeek Harness'), ['设置', '模型与账号', '更新'])
 
   holdPending({ ok: true, json: async () => ({ installed: true, canInstall: false, canLogin: true, login: 'signed-in' }) })
   for (const dispose of c.disposers) dispose()
@@ -6510,6 +6647,373 @@ test('Agent version check reports after.issue as failure instead of up-to-date, 
 
   for (const dispose of c.disposers) dispose()
 })
+
+test('kode-pa-privacy profile card section and legacy header action render only for PA sessions, react to transportListeners and clean up subscriptions, and isolate incognito from main PA scopes', async () => {
+  const putRequests = []
+  let activeHost = 'local'
+  const transportListeners = new Set()
+  const bots = [
+    {
+      id: 'bot-kanade',
+      name: '小奏-Kode',
+      home: '/Users/dev/.kode/bots/bot-kanade',
+      main_session_id: 'bot-main-1',
+      sessions: [{ id: 'bot-main-1', kind: 'main' }, { id: 'bot-child-1', kind: 'subtask' }],
+    },
+  ]
+  let profileData = {
+    version: 3,
+    private_scopes: [{ scope_kind: 'session', scope_id: '42', pa_private: false }],
+  }
+  const mockFetch = async (url, options) => {
+    const u = String(url)
+    if (u.includes('/api/kode/pa/incognito') && options?.method === 'POST') {
+      return {
+        ok: true,
+        json: async () => ({
+          incognito_session_id: '108',
+          incognito_runtime_session_id: 'dsh-incog-uuid-108',
+          backend_key: 'dsh:antigravity',
+        }),
+      }
+    }
+    if (u.includes('/api/kode/pa/incognito/') && options?.method === 'DELETE') {
+      return { ok: true, json: async () => ({ ok: true }) }
+    }
+    if (u.includes('/api/kode/pa/state')) {
+      return {
+        ok: true,
+        json: async () => ({
+          pa_state: {
+            active_session_cursor: '42',
+            active_runtime_session_id: 'dsh-pa-uuid-42',
+          },
+          devices: [],
+        }),
+      }
+    }
+    if (u.includes('/api/kode/pa/profile')) {
+      if (options?.method === 'PUT') {
+        const body = JSON.parse(options.body)
+        putRequests.push(body)
+        profileData = { version: profileData.version + 1, private_scopes: body.private_scopes }
+      }
+      return { ok: true, json: async () => profileData }
+    }
+    if (u.includes('/api/kode/bots')) {
+      return { ok: true, json: async () => ({ bots, agents: [] }) }
+    }
+    if (u.includes('view=directory')) {
+      return {
+        ok: true,
+        json: async () => ({
+          current: activeHost,
+          hosts: [
+            { id: 'local', sessions: [{ id: 'dsh-pa-uuid-42' }, { id: 'bot-main-1' }, { id: 'bot-child-1' }, { id: 'ordinary-1' }] },
+            { id: 'remote-box', sessions: [{ id: '42' }] },
+          ],
+        }),
+      }
+    }
+    return { ok: true, json: async () => ({ nodeId: 'local', sessions: [], links: [] }) }
+  }
+  const kodeTransport = {
+    get current() { return activeHost },
+    path: url => url,
+    fetch: mockFetch,
+    subscribe: fn => { transportListeners.add(fn); return () => transportListeners.delete(fn) },
+    getSnapshot: () => ({ current: activeHost, switching: false }),
+  }
+
+  let activeMount = null
+  const c = client(
+    {
+      get current() { return activeHost },
+      hosts: [
+        { id: 'local', sessions: [{ id: 'dsh-pa-uuid-42' }, { id: 'bot-main-1' }, { id: 'bot-child-1' }, { id: 'ordinary-1' }] },
+        { id: 'remote-box', sessions: [{ id: '42' }] },
+      ],
+    },
+    {},
+    {
+      kodeTransport,
+      layout: { selectPanel() {} },
+      sessions: {
+        list: {
+          subscribe: () => () => {},
+          getSnapshot: () => ({
+            byId: {
+              '42': { title: 'PA' },
+              'dsh-pa-uuid-42': { title: 'PA' },
+              '108': { title: 'Incognito' },
+              'dsh-incog-uuid-108': { title: 'Incognito' },
+              'bot-main-1': { title: '小奏-Kode' },
+              'bot-child-1': { title: '子任务' },
+              'bot-home-orphan': { title: '伙伴目录会话', cwd: '/Users/dev/.kode/bots/bot-kanade/work' },
+              'ordinary-1': { title: '普通项目会话', cwd: '/Users/dev/project' },
+            },
+          }),
+        },
+      },
+    },
+    { fetch: mockFetch },
+    {
+      useCallback: (fn, deps) => {
+        if (!activeMount || !Array.isArray(deps) || deps.length > 0) return fn
+        const idx = activeMount.cbCursor++
+        if (!activeMount.callbacks[idx]) activeMount.callbacks[idx] = fn
+        return activeMount.callbacks[idx]
+      },
+      useSyncExternalStore: (subscribe, getSnapshot) => {
+        if (!activeMount) {
+          const unsub = subscribe(() => {})
+          if (typeof unsub === 'function') unsub()
+          return getSnapshot()
+        }
+        const mount = activeMount
+        const idx = mount.storeCursor++
+        let slot = mount.stores[idx]
+        if (!slot || slot.subscribe !== subscribe) {
+          slot?.unsub?.()
+          slot = { subscribe, unsub: null }
+          mount.stores[idx] = slot
+          slot.unsub = subscribe(() => {
+            if (!mount.mounted) return
+            mount.notifications += 1
+            mount.render()
+          })
+        }
+        return getSnapshot()
+      },
+    },
+  )
+
+  const mountLive = renderFn => {
+    const instance = {
+      mounted: true,
+      notifications: 0,
+      tree: null,
+      callbacks: [],
+      stores: [],
+      cbCursor: 0,
+      storeCursor: 0,
+      render() {
+        this.cbCursor = 0
+        this.storeCursor = 0
+        const prev = activeMount
+        activeMount = this
+        try {
+          this.tree = expand(renderFn())
+        } finally {
+          activeMount = prev
+        }
+        return this.tree
+      },
+      unmount() {
+        this.mounted = false
+        while (this.stores.length) this.stores.pop()?.unsub?.()
+      },
+    }
+    instance.render()
+    return instance
+  }
+
+  const findDeep = (node, predicate) => {
+    if (node == null || typeof node !== 'object') return undefined
+    if (Array.isArray(node)) {
+      for (const item of node) { const found = findDeep(item, predicate); if (found) return found }
+      return undefined
+    }
+    if (predicate(node)) return node
+    return findDeep(node.children, predicate)
+  }
+
+  try {
+    const cardSection = c.ctx.slots.entries('conversation.session.panel.section').find(row => row.options.id === 'kode-pa-privacy').component
+    const headerAction = c.ctx.slots.entries('conversation.session.header.actions').find(row => row.options.id === 'kode-pa-privacy').component
+
+    // Prime PA summary & bots stores
+    cardSection({ sessionId: 'dsh-pa-uuid-42', sessions: c.ctx.sessions, slots: c.ctx.slots })
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+
+    // 1. Partner main session, partner child session, partner home-cwd session, and ordinary non-PA session all hide privacy card & header pill
+    for (const nonPaId of ['bot-main-1', 'bot-child-1', 'bot-home-orphan', 'ordinary-1']) {
+      assert.equal(cardSection({ sessionId: nonPaId, sessions: c.ctx.sessions, slots: c.ctx.slots }), null, `privacy section must be hidden for ${nonPaId}`)
+      assert.equal(expand(headerAction({ sessionId: nonPaId, sessions: c.ctx.sessions, slots: c.ctx.slots })), null, `privacy header pill must be hidden for ${nonPaId}`)
+    }
+
+    // 2. Live transport subscription: firing transportListeners on remote switch immediately hides both card & header, and unmount unsubscribes cleanly
+    const baseTransportListeners = transportListeners.size
+    const liveCard = mountLive(() => cardSection({ sessionId: '42', sessions: c.ctx.sessions, slots: c.ctx.slots }))
+    const liveHeader = mountLive(() => headerAction({ sessionId: '42', sessions: c.ctx.sessions, slots: c.ctx.slots }))
+    assert.equal(transportListeners.size, baseTransportListeners + 2, 'mounted cardSection and headerAction each subscribe to kodeTransport')
+    assert.ok(liveCard.tree, 'PA privacy card visible on local host before transport switch')
+    assert.ok(liveHeader.tree, 'PA privacy pill visible on local host before transport switch')
+
+    const beforeSwitchCardNotifs = liveCard.notifications
+    const beforeSwitchHeaderNotifs = liveHeader.notifications
+    activeHost = 'remote-box'
+    for (const notifyTransport of [...transportListeners]) notifyTransport()
+    assert.ok(liveCard.notifications > beforeSwitchCardNotifs, 'transportListeners notification triggers cardSection re-render')
+    assert.ok(liveHeader.notifications > beforeSwitchHeaderNotifs, 'transportListeners notification triggers headerAction re-render')
+    assert.equal(liveCard.tree, null, 'remote host immediately hides PA privacy card upon transport notification')
+    assert.equal(liveHeader.tree, null, 'remote host immediately hides PA privacy pill upon transport notification')
+
+    activeHost = 'local'
+    for (const notifyTransport of [...transportListeners]) notifyTransport()
+    assert.ok(liveCard.tree, 'switching back to local restores PA privacy card')
+    assert.ok(liveHeader.tree, 'switching back to local restores PA privacy pill')
+
+    liveCard.unmount()
+    liveHeader.unmount()
+    assert.equal(transportListeners.size, baseTransportListeners, 'unmounting privacy controls cleanly unsubscribes component transportListeners')
+
+    // 3. PA session (both bridged DSH UUID and numeric PA cursor) renders privacy card with IconShieldOutlineRegular(16) and zero nested buttons
+    for (const paId of ['dsh-pa-uuid-42', '42']) {
+      const rendered = expand(cardSection({ sessionId: paId, sessions: c.ctx.sessions, slots: c.ctx.slots }))
+      assert.ok(rendered, `privacy section must render for PA session ${paId}`)
+      assert.equal(rendered.props['data-kode-panel-row'], '')
+      assert.equal(rendered.props['data-kode-compact'], '')
+      const iconPart = findDeep(rendered, node => node?.props?.['data-row-part'] === 'icon')
+      assert.equal(iconPart?.children?.[0]?.type, 'IconShieldOutlineRegular')
+      assert.equal(iconPart?.children?.[0]?.props?.size, 16)
+      const nestedButton = findDeep(rendered, node => node?.type === 'button' && Boolean(findDeep(node.children, child => child?.type === 'button')))
+      assert.equal(nestedButton, undefined, 'privacy row must never nest <button> elements')
+      const pill = expand(headerAction({ sessionId: paId, sessions: c.ctx.sessions, slots: c.ctx.slots }))
+      assert.equal(pill?.props?.className, 'kode-pa-privacy-pill')
+    }
+
+    // 4. Turn ON main PA privacy via cursor alias '42' -> updates main PA private_scopes
+    const paRow = expand(cardSection({ sessionId: '42', sessions: c.ctx.sessions, slots: c.ctx.slots }))
+    const switchBtn = findDeep(paRow, node => node?.props?.role === 'switch')
+    switchBtn.props.onClick({ stopPropagation() {} })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(putRequests.length, 1)
+    assert.deepEqual(putRequests[0].private_scopes, [
+      { scope_kind: 'session', scope_id: '42', pa_private: true },
+    ])
+
+    // 5. Enter PA incognito mode via KodePaPage -> incognito privacy switch is locked ON and isolated from main PA private_scopes
+    const paMainTree = expand(c.entry('main', 'kode-pa')())
+    const incognitoBtn = findDeep(paMainTree, node => node?.props?.['data-pa-action'] === 'incognito-toggle')
+    assert.ok(incognitoBtn, 'PA cockpit renders incognito-toggle button')
+    incognitoBtn.props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+
+    for (const incogId of ['108', 'dsh-incog-uuid-108']) {
+      const incogRow = expand(cardSection({ sessionId: incogId, sessions: c.ctx.sessions, slots: c.ctx.slots }))
+      assert.ok(incogRow, `incognito session ${incogId} renders locked PA privacy card`)
+      const incogSwitch = findDeep(incogRow, node => node?.props?.role === 'switch')
+      assert.equal(incogSwitch?.props?.['aria-checked'], true)
+      assert.equal(incogSwitch?.props?.disabled, true)
+      incogSwitch.props.onClick({ stopPropagation() {} })
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(putRequests.length, 1, 'clicking locked incognito switch must never write /api/kode/pa/profile')
+    }
+
+    // Main PA remains private and turning main PA OFF never writes incognito IDs into private_scopes
+    const mainRowWhileIncog = expand(cardSection({ sessionId: 'dsh-pa-uuid-42', sessions: c.ctx.sessions, slots: c.ctx.slots }))
+    const mainSwitchWhileIncog = findDeep(mainRowWhileIncog, node => node?.props?.role === 'switch')
+    assert.equal(mainSwitchWhileIncog?.props?.['aria-checked'], true, 'main PA privacy state stays intact during incognito')
+    assert.equal(mainSwitchWhileIncog?.props?.disabled, false)
+    mainSwitchWhileIncog.props.onClick({ stopPropagation() {} })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(putRequests.length, 2)
+    assert.deepEqual(putRequests[1].private_scopes, [
+      { scope_kind: 'session', scope_id: 'dsh-pa-uuid-42', pa_private: false },
+      { scope_kind: 'session', scope_id: '42', pa_private: false },
+    ])
+  } finally {
+    for (const dispose of c.disposers) dispose()
+  }
+  assert.equal(transportListeners.size, 0, 'disposing plugin effects clears remaining transportListeners')
+})
+
+test('kode-pa-privacy retries /api/kode/pa/state with bounded backoff when active_runtime_ids_pending is true on cold start', async () => {
+  let stateCalls = 0
+  const scheduledTimers = []
+  const mockFetch = async url => {
+    const u = String(url)
+    if (u.includes('/api/kode/pa/state')) {
+      stateCalls += 1
+      if (stateCalls === 1) {
+        return {
+          ok: true,
+          json: async () => ({
+            pa_state: { active_session_cursor: '42', backend_key: 'dsh:antigravity', active_runtime_ids_pending: true },
+            devices: [],
+          }),
+        }
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          pa_state: { active_session_cursor: '42', backend_key: 'dsh:antigravity', active_runtime_session_id: 'dsh-pa-cold-42' },
+          devices: [],
+        }),
+      }
+    }
+    if (u.includes('/api/kode/pa/profile')) {
+      return { ok: true, json: async () => ({ version: 1, private_scopes: [] }) }
+    }
+    if (u.includes('/api/kode/bots')) {
+      return { ok: true, json: async () => ({ bots: [], agents: [] }) }
+    }
+    return { ok: true, json: async () => ({ current: 'local', hosts: [{ id: 'local', sessions: [{ id: 'dsh-pa-cold-42' }] }], sessions: [], links: [] }) }
+  }
+  const c = client(
+    { current: 'local', hosts: [{ id: 'local', sessions: [{ id: 'dsh-pa-cold-42' }] }] },
+    {},
+    {
+      sessions: {
+        list: {
+          subscribe: () => () => {},
+          getSnapshot: () => ({ byId: { 'dsh-pa-cold-42': { title: 'PA' } } }),
+        },
+      },
+    },
+    {
+      fetch: mockFetch,
+      setTimeout: (fn, delay) => {
+        const entry = { fn, delay, cleared: false, unref() {} }
+        scheduledTimers.push(entry)
+        return entry
+      },
+      clearTimeout: entry => {
+        if (entry && typeof entry === 'object') entry.cleared = true
+      },
+    },
+  )
+  try {
+    const cardSection = c.ctx.slots.entries('conversation.session.panel.section').find(row => row.options.id === 'kode-pa-privacy').component
+
+    // First render triggers cold-start /state fetch -> returns active_runtime_ids_pending: true
+    assert.equal(cardSection({ sessionId: 'dsh-pa-cold-42', sessions: c.ctx.sessions, slots: c.ctx.slots }), null)
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(stateCalls, 1)
+
+    // Render while pending schedules bounded 400ms retry
+    assert.equal(cardSection({ sessionId: 'dsh-pa-cold-42', sessions: c.ctx.sessions, slots: c.ctx.slots }), null)
+    const retryTimer = scheduledTimers.find(item => item.delay === 400 && !item.cleared)
+    assert.ok(retryTimer, 'expected 400ms backoff retry timer for pending runtime IDs')
+
+    // Firing retry timer re-fetches /state and resolves active_runtime_session_id
+    retryTimer.fn()
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(stateCalls, 2)
+
+    const rendered = expand(cardSection({ sessionId: 'dsh-pa-cold-42', sessions: c.ctx.sessions, slots: c.ctx.slots }))
+    assert.ok(rendered, 'privacy card renders once retry resolves active_runtime_session_id')
+    assert.equal(rendered.props['data-kode-panel-row'], '')
+  } finally {
+    for (const dispose of c.disposers) dispose()
+  }
+})
+
 test('活动提醒 registers the v2 sidebar entry, badge, two tabs and grouped activity page', async () => {
   const snapshot = v2ActivitySnapshot()
   const c = client(undefined, undefined, { layout: { selectPanel() {} } }, {

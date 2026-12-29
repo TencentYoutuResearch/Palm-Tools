@@ -1,3 +1,4 @@
+import { appendPluginRecord } from './session-store-compat.js'
 import { realpathSync, statSync } from 'node:fs'
 import { controllerOwner, getCachedSessionList, invalidateSessionList, readSessionList, readSessionListSnapshot, sessionListRevision } from './session-list-read.js'
 import { eventLoopLagMs, memoryUsageMb, startupTrace } from './startup-trace.js'
@@ -508,7 +509,12 @@ export async function runBotForWatch(ctx, backend, payload, requestId, signal) {
   // still there; a fresh session is only for a bot that has none.
   const main = !payload.isolated_watch && await liveMainSession(ctx, bot, roster)
   if (main) {
-    await ctx.get('sessionController').prompt({ sessionId: main, requestId, mode: 'queue', content: [{ type: 'text', text: payload.task }] }, signal)
+    const controller = ctx.get('sessionController')
+    const { agent, error } = await controller.resolveAgent(main)
+    if (error) throw new Error(error.message)
+    appendPluginRecord(agent.session, 'plugin:kode/browser-external-input', { kind: 'watch' })
+    await agent.ctx.sessions.flush(agent.session)
+    await controller.prompt({ sessionId: main, requestId, mode: 'queue', content: [{ type: 'text', text: payload.task }] }, signal)
     return main
   }
   const stores = STORES.get(backend)
@@ -517,6 +523,7 @@ export async function runBotForWatch(ctx, backend, payload, requestId, signal) {
   const settings = await botPromptSettings(roster, bot, voiceStore, connectorsStore)
   const created = await launchBot(ctx, roster, bot, {
     task: payload.task,
+    initialMessageSource: 'kode-watch',
     workspace: payload.workspace || bot.default_cwd || roster.homes?.[bot.id] || roster.workspaces?.[bot.id],
     // Watches run at most at workspace-write; Kode already capped it to the bot's ceiling.
     permission: payload.permission === 'plan' ? 'read-only' : 'workspace-write',

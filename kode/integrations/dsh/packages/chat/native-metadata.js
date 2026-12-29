@@ -1,12 +1,17 @@
+const KODE_CONTEXT_USAGE_KIND = 'kode-context-usage'
+const KODE_CONTEXT_USAGE_ID = 'context'
+// Conversation assembler keys are encoded as kind length, kind, then id.
+const KODE_CONTEXT_USAGE_KEY = `${KODE_CONTEXT_USAGE_KIND.length}:${KODE_CONTEXT_USAGE_KIND}${KODE_CONTEXT_USAGE_ID}`
+
 /** Retain native context telemetry as a hidden Chat node, including on older Hosts. */
 function registerKodeContextUsage(ctx) {
   const sample = (event, previous) => nativeContextUsage(event, previous)
   ctx.uiConversation.events.register({
-    kind: 'kode-context-usage', target: 'chat',
-    match: { 'plugin:kode/native-event': event => sample(event) ? { id: 'context', role: 'start' } : null },
+    kind: KODE_CONTEXT_USAGE_KIND, target: 'chat',
+    match: { 'plugin:kode/native-event': event => sample(event) ? { id: KODE_CONTEXT_USAGE_ID, role: 'start' } : null },
     start: (_context, match) => ({ seq: match.event.seq, usage: sample(match.event) }),
     update: (context, match) => context.state.seq > match.event.seq ? context.state : { seq: match.event.seq, usage: sample(match.event, context.state.usage) },
-    buildViewNode: context => chatNode(context, 'kode-context-usage', context.state.seq, context.state.usage, { visibility: 'hidden', groupTree: 'turn' }),
+    buildViewNode: context => chatNode(context, KODE_CONTEXT_USAGE_KIND, context.state.seq, context.state.usage, { visibility: 'hidden', groupTree: 'turn' }),
   })
 }
 /** Multiple native replies may share a canonical step while tools are in flight.

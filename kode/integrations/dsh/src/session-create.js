@@ -1,3 +1,5 @@
+import { OWNER_BROWSER_INPUT } from './browser-agent-broker.js'
+import { appendPluginRecord } from './session-store-compat.js'
 /** Model-facing session creation. The Host owns admission; the Kode backend owns idempotency. */
 import { randomUUID, createHash } from 'node:crypto'
 import { isAbsolute } from 'node:path'
@@ -204,7 +206,7 @@ export function installSessionCreator(ctx, backend, nodeId) {
     })
   }
   const jobs = new Map()
-  const create = (input, source, forwardedRole) => {
+  const create = (input, source, forwardedRole, { ownerInteractive = false } = {}) => {
     const title = required(input.title, 'title', 160), task = required(input.task, 'task', 64000)
     const key = creationKey(source?.id ?? input.requester ?? 'owner', input.idempotency_key)
     const roleId = requestedRoleId(input)
@@ -323,6 +325,7 @@ export function installSessionCreator(ctx, backend, nodeId) {
           ...(input.task_id ? { task_id: input.task_id } : {}),
           request_id: `sc-${key.slice(0, 32)}`,
         })
+        ctx.emit?.('kode/worktree-ledger-invalidated')
         const wtPath = wtCreated.path ?? wtCreated.worktree?.path
         if (!wtPath) throw new Error('Backend did not return a worktree path')
         const checkout = (await registry.resolveByPath?.(wtPath)) ?? await registry.create(wtPath)
@@ -384,6 +387,9 @@ export function installSessionCreator(ctx, backend, nodeId) {
       const delegated = Boolean(source || input.requester)
       await update(state => { state.creations[key].stage = delegated ? 'ready' : 'submitting' })
       if (!delegated) {
+        if (ownerInteractive && !input.bot_runtime && !input.initial_message_source) {
+          appendPluginRecord(agent.session, OWNER_BROWSER_INPUT, { inputId: record.inputId })
+        }
         agent.followup({ id: record.inputId, role: 'user', source: { kind: input.initial_message_source ?? 'user' }, content: [{ type: 'text', text: task }] })
         if (input.bot_main_prompt) recordBotMainPrompt(agent.session, input.bot_main_prompt)
       }

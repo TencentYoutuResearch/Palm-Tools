@@ -1072,6 +1072,12 @@ const quotaClientCache = { value: null, at: 0, promise: null }
 const usageClientCache = new Map()
 const usageClientInflight = new Map()
 
+const noopIslandSubscribe = () => () => {}
+const getDefaultLocaleRevision = () => 0
+const getDefaultIslandAppearance = () => defaultIslandAppearance
+const getDesktopIdleActivity = () => desktopIdleActivity
+const getIdleIslandActivity = () => idleIslandActivity
+
 function safeNativeDocument(popup) {
   try {
     if (!popup || popup.closed) return null
@@ -1090,16 +1096,16 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   islandTranslate = typeof locale?.t === 'function' ? locale.t : interpolateIsland
   // Dictionary registration and language switches bump the locale revision;
   // the native popup is a separate React tree and must refresh with them.
-  react.useSyncExternalStore(locale?.subscribe ?? (() => () => {}), locale?.revision ?? (() => 0))
+  react.useSyncExternalStore(locale?.subscribe ?? noopIslandSubscribe, locale?.revision ?? getDefaultLocaleRevision)
   const resolveAvatar = desktop?.resolveAvatar ?? null
   const h = islandH(react.createElement)
-  const storedPreferences = react.useSyncExternalStore(appearance?.subscribe ?? (() => () => {}), appearance?.getSnapshot ?? (() => defaultIslandAppearance))
+  const storedPreferences = react.useSyncExternalStore(appearance?.subscribe ?? noopIslandSubscribe, appearance?.getSnapshot ?? getDefaultIslandAppearance)
   const [localPrefOverride, setLocalPrefOverride] = react.useState(null)
   const preferences = localPrefOverride ? { ...storedPreferences, ...localPrefOverride } : storedPreferences
   const enabled = preferences.tokenIsland, tokenPeriod = preferences.tokenPeriod ?? 'today'
   const tokenMetric = ['tokens', 'tokens_cost', 'cost', 'none'].includes(preferences.tokenMetric) ? preferences.tokenMetric : 'tokens'
   const followRange = tokenPeriod === 'follow'
-  const status = react.useSyncExternalStore(activity?.subscribe ?? (() => () => {}), activity?.getSnapshot ?? (() => desktop ? desktopIdleActivity : idleIslandActivity))
+  const status = react.useSyncExternalStore(activity?.subscribe ?? noopIslandSubscribe, activity?.getSnapshot ?? (desktop ? getDesktopIdleActivity : getIdleIslandActivity))
   const [webOpen, setWebOpen] = react.useState(false), [webPresent, setPresent] = react.useState(false)
   const open = desktop?.open ?? webOpen, present = desktop?.present ?? webPresent
   const setOpen = desktop?.setOpen ?? setWebOpen

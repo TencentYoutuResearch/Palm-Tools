@@ -692,3 +692,25 @@ test('directory() re-marks host dirty and emits invalidation on portal identity 
     await manager.close()
   }
 })
+
+test('a host registry read started before a write cannot publish its snapshot or TTL', async () => {
+  const manager = new ProjectHosts({}, { backendClient: {} })
+  const stale = Promise.withResolvers()
+  const fresh = Promise.withResolvers()
+  let reads = 0
+  manager.unified.read = () => (++reads === 1 ? stale.promise : fresh.promise)
+  const read = manager.load({ cached: true })
+  manager.invalidateHosts()
+  const writeRefresh = manager.load()
+  assert.equal(reads, 1)
+  stale.resolve([{ id: 'stale' }])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(reads, 2)
+  assert.deepEqual(manager.hosts, [])
+  assert.equal(manager.hostsLoadedUntil, 0)
+  fresh.resolve([{ id: 'fresh' }])
+  await Promise.all([read, writeRefresh])
+  await manager.load({ cached: true })
+  assert.deepEqual(manager.hosts, [{ id: 'fresh' }])
+  assert.equal(reads, 2)
+})

@@ -1,3 +1,4 @@
+import { OWNER_BROWSER_INPUT } from './browser-agent-broker.js'
 import { botSkillCommands } from './bot-capabilities.js'
 /** Session-scoped commands use dsh's existing slash menu and command lifecycle. */
 import { randomUUID } from 'node:crypto'
@@ -54,8 +55,27 @@ function commandCanSteer(agent, service) {
     : adapter?.supportsSteeringSession?.(agent.id)
   return supported === true
 }
-export function enqueueCommand(agent, line, attachments = [], service) {
+const ownerCommandSignals = new WeakSet()
+
+export function installOwnerNativeCommands(commands) {
+  const prototype = Object.getPrototypeOf(commands)
+  const original = Object.getOwnPropertyDescriptor(prototype, 'execute')
+  if (typeof original?.value !== 'function') return
+  const execute = async function (agent, line, attachments, signal) {
+    if (this.ctx.invocation?.peer.principal.kind !== 'owner') return original.value.call(this, agent, line, attachments, signal)
+    ownerCommandSignals.add(signal)
+    try { return await original.value.call(this, agent, line, attachments, signal) }
+    finally { ownerCommandSignals.delete(signal) }
+  }
+  Object.defineProperty(prototype, 'execute', { ...original, value: execute })
+  return () => {
+    if (prototype.execute === execute) Object.defineProperty(prototype, 'execute', original)
+  }
+}
+
+export function enqueueCommand(agent, line, attachments = [], service, { ownerInput = false } = {}) {
   const message = { id: randomUUID(), role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: line }, ...attachments] }
+  if (ownerInput && agent.session.header) appendPluginRecord(agent.session, OWNER_BROWSER_INPUT, { inputId: message.id })
   if (commandCanSteer(agent, service)) agent.steer(message)
   else agent.followup(message)
 }
@@ -77,6 +97,7 @@ export async function mountNativeCommands(agent, service, profile) {
       handler: async ({ agent: receiving, rawInput, signal, attachments = [] }) => {
         if (receiving !== agent) throw new Error('Command belongs to another conversation')
         signal.throwIfAborted()
+        const provenance = { ownerInput: ownerCommandSignals.has(signal) }
         const input = rawInput.trim(), selection = selectedModel(agent)
         if (descriptor.name === 'goal' && (profile.type === 'codex' || profile.protocol === 'codex')) {
           parseGoalInput(input)
@@ -94,7 +115,7 @@ export async function mountNativeCommands(agent, service, profile) {
         if (descriptor.name === 'stop') { agent.ctx.get('sessionController').cancel({ sessionId: agent.id }); return { kind: 'success', text: '已停止当前任务。' } }
         if (descriptor.name === 'resume') return { kind: 'error', text: '请在 dsh 的 /resume 菜单中选择要恢复的原生会话。' }
         if (descriptor.name === 'new') return { kind: 'error', text: '/new 需要前端的新建会话入口。' }
-        if (descriptor.name === 'diff') { if (input) throw new Error('/diff 不接受参数。'); enqueueCommand(agent, '!git diff --no-ext-diff && git diff --cached --no-ext-diff', [], service); await agent.ctx.sessions.flush(agent.session); return { kind: 'success' } }
+        if (descriptor.name === 'diff') { if (input) throw new Error('/diff 不接受参数。'); enqueueCommand(agent, '!git diff --no-ext-diff && git diff --cached --no-ext-diff', [], service, provenance); await agent.ctx.sessions.flush(agent.session); return { kind: 'success' } }
         if (descriptor.name === 'autocompact' && localAutocompact) {
           const current = agent.session.snapshotEvents().findLast(event => event.type === 'plugin:kode/autocompact')?.data.enabled
           if (!input || input === 'status') return { kind: 'success', text: `自动压缩：${current == null ? '跟随 Claude 配置' : current ? '开启' : '关闭'}。使用 /autocompact on 或 off 设置当前会话。` }
@@ -128,7 +149,7 @@ export async function mountNativeCommands(agent, service, profile) {
           return { kind: 'success', text: `后续请求使用 ${input} 模式。` }
         }
         if (descriptor.name === 'shell' && !input) throw new Error('请输入要执行的终端命令。')
-        enqueueCommand(agent, descriptor.name === 'shell' ? `!${rawInput.trimStart()}` : `${descriptor.kind === 'skill' && (profile.type === 'codex' || profile.protocol === 'codex') ? '$' : '/'}${descriptor.nativeName ?? descriptor.name}${input ? ` ${input}` : ''}`, attachments, service)
+        enqueueCommand(agent, descriptor.name === 'shell' ? `!${rawInput.trimStart()}` : `${descriptor.kind === 'skill' && (profile.type === 'codex' || profile.protocol === 'codex') ? '$' : '/'}${descriptor.nativeName ?? descriptor.name}${input ? ` ${input}` : ''}`, attachments, service, provenance)
         await agent.ctx.sessions.flush(agent.session)
         return { kind: 'success' }
       },
