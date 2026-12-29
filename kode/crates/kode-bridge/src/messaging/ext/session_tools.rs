@@ -1153,6 +1153,13 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Res
             }
         }
         tools.push(json!({
+            "name":"pa_delivery_review","description":"For pass, copy complete consecutive evidence lines verbatim from the original partner report or board detail/reason. Never invent commands or output. For missing proof use return with specific gaps.",
+            "inputSchema":{"type":"object","properties":{
+                "dispatch_id":{"type":"string"},"report_id":{"type":"string"},
+                "verdict":{"type":"string","enum":["pass","return","decision"]},"evidence":{"type":"string"}
+            },"required":["dispatch_id","report_id","verdict","evidence"]}
+        }));
+        tools.push(json!({
             "name":"pa_team_propose","description":"Submit a team evolution proposal for user approval.",
             "inputSchema":{"type":"object","properties":{
                 "evolution_action":{"type":"string","enum":["evolve_partner_memory","tune_partner_config","create_partner"]},
@@ -1287,6 +1294,7 @@ pub(super) async fn call(
     }
 
     let result = match req.name.as_str() {
+        "pa_delivery_review" if is_pa(&bridge_ctx, &caller) => pa_audit::resolve_delivery(&hub, &caller.session_id, &args)?,
         "pa_team_propose" if is_pa(&bridge_ctx, &caller) => super::proposals::team_propose(&hub, args)?,
         "pa_partner_dispatch" => partner_dispatch(&hub, &bridge_ctx, &caller, &args).await?,
         "kode_nodes_list" => {

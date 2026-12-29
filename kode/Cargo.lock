@@ -2750,6 +2750,7 @@ dependencies = [
  "notify",
  "parking_lot",
  "portable-pty",
+ "regex",
  "reqwest 0.12.28",
  "rusqlite",
  "ruzstd",

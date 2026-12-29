@@ -939,6 +939,23 @@ impl Hub {
                 {
                     m.status = to;
                     self.store.save(&m)?;
+                    match pa_local::review_delivery(self, &mut m) {
+                        Ok(true) => {
+                            if let kode_protocol::TransitionOutcome::Changed { to, detail, .. } =
+                                kode_protocol::transition_message(&m.status, kode_protocol::TransitionEvidence::Settled {
+                                    status: Status::Accepted,
+                                    detail: Some("duplicate PA delivery already received".into()),
+                                })
+                            {
+                                m.status = to;
+                                m.detail = detail;
+                                self.store.save(&m)?;
+                                continue;
+                            }
+                        }
+                        Err(error) => tracing::warn!(%error, "PA delivery review unavailable"),
+                        Ok(false) => {}
+                    }
                     pending.push(m);
                     break;
                 }

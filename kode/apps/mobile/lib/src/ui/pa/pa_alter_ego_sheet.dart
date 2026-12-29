@@ -50,6 +50,7 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
   // Daily reflection policy draft state.
   PaConfigInfo? base;
   String? cron, level, threshold, expanded;
+  bool? autoAudit;
   bool? enabled;
 
   // Identity draft state.
@@ -88,6 +89,7 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
   void resetPolicy() {
     base = null;
     cron = level = threshold = null;
+    autoAudit = null;
     enabled = null;
   }
 
@@ -419,6 +421,17 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
                   ),
                 ],
               ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(Localizations.localeOf(context).languageCode == 'zh'
+                    ? '伙伴交付后自动初审'
+                    : 'Review partner deliveries automatically'),
+                value: autoAudit ?? c.autoAuditOnDelivery,
+                onChanged: (v) => setState(() {
+                  base = c;
+                  autoAudit = v;
+                }),
+              ),
               Row(
                 children: [
                   const Expanded(child: Text('Cron')),
@@ -495,6 +508,7 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
                         perform((api) async {
                           await api.updatePaConfig(
                             expectedVersion: c.version,
+                            autoAuditOnDelivery: autoAudit,
                             enabled: enabled ?? c.reflectionEnabled,
                             cron: schedule,
                             level: mode,

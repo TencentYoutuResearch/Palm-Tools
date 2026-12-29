@@ -1130,6 +1130,7 @@ class PaConfigInfo {
   final SessionImageRef? avatarImage;
   final int sopRulesCount;
   final String homeDir;
+  final bool autoAuditOnDelivery;
   final bool reflectionEnabled;
   final String reflectionCron;
   final String autoDriveLevel;
@@ -1148,6 +1149,7 @@ class PaConfigInfo {
       avatarImage = SessionImageRef.tryParse(j['avatar_image']),
       sopRulesCount = (j['sop_rules_count'] as num?)?.toInt() ?? 0,
       homeDir = j['home_dir'] as String? ?? '',
+      autoAuditOnDelivery = j['auto_audit_on_delivery'] == true,
       reflectionEnabled = j['reflection_enabled'] as bool? ?? false,
       reflectionCron = j['reflection_cron'] as String? ?? '0 23 * * *',
       autoDriveLevel = j['auto_drive_level'] as String? ?? 'l1_safe',

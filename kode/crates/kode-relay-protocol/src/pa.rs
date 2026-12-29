@@ -313,6 +313,8 @@ pub struct PaEpisodeTombstone {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaCognitiveProfile {
+    #[serde(default)]
+    pub auto_audit_on_delivery: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub taste_meta: PaTasteMeta,
     pub taste_slots: PaTasteProfile,
@@ -330,6 +332,7 @@ pub struct PaCognitiveProfile {
 impl Default for PaCognitiveProfile {
     fn default() -> Self {
         Self {
+            auto_audit_on_delivery: false,
             taste_meta: Default::default(),
             taste_slots: PaTasteSlot::ALL
                 .into_iter()

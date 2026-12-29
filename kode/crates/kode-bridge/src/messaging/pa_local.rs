@@ -253,11 +253,14 @@ pub(super) fn dispatch_main(hub: &super::Hub, ctx: &Ctx, bot_id: &str) -> anyhow
     Ok(session_id.into())
 }
 
+pub(super) mod delivery_audit;
+pub(super) use delivery_audit::review_delivery;
+
 const CONTACTS: &str = "pa-active-contacts";
 const CONTACT_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 static CONTACT_WRITES: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-fn contacts(hub: &Hub) -> Vec<kode_relay_protocol::PaPartnerContact> {
+pub(super) fn contacts(hub: &Hub) -> Vec<kode_relay_protocol::PaPartnerContact> {
     let cutoff = crate::now_ms() as i64 - CONTACT_TTL_MS;
     let mut contacts: Vec<kode_relay_protocol::PaPartnerContact> = hub.ext.store.state(CONTACTS)
         .ok().flatten().and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default();
@@ -270,6 +273,15 @@ pub(super) fn record_contact(
 ) -> anyhow::Result<()> {
     let _guard = CONTACT_WRITES.lock();
     let mut contacts = contacts(hub);
+    if contact.mode == "task" {
+        // The activity strip expires after 24h and keeps only 32 rows.
+        hub.ext.store.set_state(&format!("pa-dispatch:{}",contact.dispatch_id), &json!(contact))?;
+        if hub.is_local_node(Some(&contact.device_id)) {
+            for child in [&contact.messaging_session_id, &contact.target_session_id].into_iter().flatten() {
+                hub.ext.store.set_state(&format!("pa-child-dispatch:{child}"), &json!(contact.dispatch_id))?;
+            }
+        }
+    }
     if !contacts.iter().any(|old| old.dispatch_id == contact.dispatch_id) {
         contact.updated_at_ms = crate::now_ms() as i64;
         project_contact(hub, &mut contact);
@@ -703,6 +715,7 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
     let mut result = json!({
         "pa_state": {
             "runtime_session_id": runtime_session.as_ref().and_then(|dto| dto["runtime_session_id"].as_str()),
+            "auto_audit_on_delivery": local.hub.as_deref().is_some_and(delivery_audit::enabled),
             "primary_device_id": id, "pa_epoch": 0,
             "lease_expires_at_ms": null, "active_session_cursor": state.pa_main_session_id,
             "backend_key": state.default_backend_key, "model": state.default_model,
@@ -977,6 +990,7 @@ async fn compile_pa_system_prompt(ctx: &Ctx, profile: &PaCognitiveProfile) -> St
         "L2：新设计与业务分叉先筛选，在收件箱提交带推荐理由的提案。\n",
         "L3：git push、开 PR、发版、删数据、改线上密钥必须等用户本人确认。\n",
         "用 pa_partner_dispatch 的 ask 模式询问主会话，用 task 模式派独立任务并传递品位和 DoD。",
+        "pa_delivery_review 的 pass 只能在 evidence 中逐字复制伙伴原始回报正文（不含状态行）或任务板 detail、reason 的连续完整证据行，保留原换行，不加引号、标题或总结。不得推算、模拟或编造未报告的命令、输出或退出码。空泛声称已检查、缺测试或 DoD 证据时必须用 return 退回原伙伴。仅在工具确认通过后向用户另行总结。\n",
         "收到 peer_reply 先对照 DoD 初审。漏跑测试、UI 缺真实宿主截图或违反红线时打回返工，达标后精炼汇报。\n"
     ));
     let hub = ctx.node_hub.lock().upgrade();
@@ -1349,6 +1363,7 @@ pub(crate) async fn profile(
 ) -> Result<Json<PaCognitiveProfile>, ApiError> {
     let local = LocalStore::open(&ctx)?;
     let mut profile = sync_profile(&ctx, &local.store).await?;
+    profile.auto_audit_on_delivery = local.hub.as_deref().is_some_and(delivery_audit::enabled);
     profile.dod_rules = PaProfilePromptSlice::capture(&profile, &local.store).dod_rules;
     Ok(Json(profile))
 }
@@ -1659,7 +1674,8 @@ pub(crate) async fn update_profile(
         }
         super::pa_git_sync::changed(&hub);
     }
-    let profile = sync_profile(&ctx, &local.store).await?;
+    let mut profile = sync_profile(&ctx, &local.store).await?;
+    profile.auto_audit_on_delivery = local.hub.as_deref().is_some_and(delivery_audit::enabled);
     crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
     Ok(Json(profile))
 }
