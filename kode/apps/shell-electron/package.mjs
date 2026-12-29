@@ -19,6 +19,7 @@ async function checkAvatars(resources) {
     }
     expected.add(join(dir, 'background.webp'))
     expected.add(join(dir, 'background.mp4'))
+    if (name === 'Kode') expected.add(join(dir, 'banner.png'))
   }
   let bytes = 0
   for (const entry of await readdir(avatars, { recursive: true, withFileTypes: true })) {
