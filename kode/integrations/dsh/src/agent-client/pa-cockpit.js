@@ -3658,19 +3658,27 @@
     catalogById = null,
     dirSessions = null,
     streaming = false,
+    incognito = false,
+    incognitoSessionId = null,
+    incognitoRuntimeSessionId = null,
   } = {}) {
+    const incognitoIds = new Set(resolvePaIncognitoAliases({
+      incognitoSessionId,
+      incognitoRuntimeSessionId,
+      catalogById,
+    }))
     const aliases = resolvePaSessionAliases({
       paState: state,
       receipt: lastReceipt,
       catalogById,
       directorySessions: dirSessions,
-    })
+    }).filter(id => !incognitoIds.has(id))
     const dirLookup = typeof getDirSessionsById === 'function'
       ? getDirSessionsById(dirSessions)
       : (Array.isArray(dirSessions) ? new Map(dirSessions.filter(row => row?.id != null).map(row => [row.id, row])) : dirSessions)
     const dirRowOf = id => (dirLookup instanceof Map ? dirLookup.get(id) : dirLookup?.[id])
     let livePendingKind = null
-    let sessionRunning = Boolean(streaming)
+    let sessionRunning = !incognito && Boolean(streaming)
     let sessionDone = false
     for (const id of aliases) {
       const live = statuses?.get?.(id)
@@ -3760,12 +3768,17 @@
       const dirSessions = typeof getDirectoryHostSessions === 'function'
         ? getDirectoryHostSessions(dirSnap, 'local')
         : dirSnap?.hosts?.find?.(item => item.id === 'local')?.sessions
+      const incognitoIds = new Set(resolvePaIncognitoAliases({
+        incognitoSessionId: snap.incognitoSessionId,
+        incognitoRuntimeSessionId: snap.incognitoRuntimeSessionId,
+        catalogById,
+      }))
       const aliases = resolvePaSessionAliases({
         paState: state,
         receipt: snap.lastReceipt,
         catalogById,
         directorySessions: dirSessions,
-      })
+      }).filter(id => !incognitoIds.has(id))
       if (!aliases.length) return ''
       const dirLookup = typeof getDirSessionsById === 'function'
         ? getDirSessionsById(dirSessions)
@@ -3779,7 +3792,7 @@
         const done = (st?.completionUnread ?? cat?.completionUnread ?? cat?.completed ?? dir?.completed) ? '1' : '0'
         return `${id}:${pendingKind}:${running}:${done}`
       }).join('\x1f')
-    }, [statusSource, catalogSource, state, snap.lastReceipt])
+    }, [statusSource, catalogSource, state, snap.lastReceipt, snap.incognitoSessionId, snap.incognitoRuntimeSessionId])
     useSyncExternalStore(subscribeLive, getLiveSnapshot)
 
     const statuses = statusSource?.getSnapshot?.()
@@ -3796,6 +3809,9 @@
       catalogById,
       dirSessions,
       streaming: Boolean(snap.streaming),
+      incognito: Boolean(snap.incognitoSessionId),
+      incognitoSessionId: snap.incognitoSessionId,
+      incognitoRuntimeSessionId: snap.incognitoRuntimeSessionId,
     })
     const selected = usePaPanelSelected()
     const openPa = tab => {
@@ -4881,11 +4897,12 @@
     )
     const timelineTurns = useMemo(() => groupPaTimelineTurns(timelineRows), [timelineRows])
     const isRunning = streamState.running || streamState.streaming
+    const mainStreaming = !incognito && Boolean(isRunning)
     useEffect(() => {
-      if (Boolean(paSummarySnap.streaming) !== Boolean(isRunning)) {
-        publishPaSummary({ streaming: Boolean(isRunning) })
+      if (Boolean(paSummarySnap.streaming) !== mainStreaming) {
+        publishPaSummary({ streaming: mainStreaming })
       }
-    }, [isRunning])
+    }, [mainStreaming])
     useEffect(() => () => {
       if (paSummarySnap.streaming) publishPaSummary({ streaming: false })
     }, [])

@@ -301,6 +301,9 @@ test('Static & single-source reuse contract: PA sidebar reuses Scheme B BotCard 
   // PA sidebar container keeps order: -1 to stay pinned above Partners, and styles.js frees right padding when no pin button exists
   assert.match(paCockpitSource, /\.kode-pa-sidebar-entry\s*\{[^}]*order:\s*-1/)
   assert.match(stylesSource, /\.kode-bot-line:not\(:has\(>\.kode-bot-pin\)\) \.kode-bot-meta-top:not\(:has\(\.kode-bot-time\)\)\{padding-right:0\}/)
+  // Hard incognito isolation: KodePaPage publishes streaming ONLY for non-incognito main PA session
+  assert.match(paCockpitSource, /const mainStreaming = !incognito && Boolean\(isRunning\)/)
+  assert.match(paCockpitSource, /publishPaSummary\(\{ streaming: mainStreaming \}\)/)
 })
 
 test('resolvePaSidebarStatus maps PA live session, streaming, delegating, proposals, and inbox counts to exact Scheme B states', () => {
@@ -378,6 +381,31 @@ test('resolvePaSidebarStatus maps PA live session, streaming, delegating, propos
     statuses: new Map([['dsh-pa-42', { running: false, completionUnread: true }]]),
   })
   assert.equal(sessionDone.state, 'done')
+
+  // 9. Incognito privacy isolation: incognito streaming or running status never leaks into main PA card
+  const incognitoStreaming = resolvePaSidebarStatus({
+    state: { sop_rules_count: 12, pending_proposals_count: 0, pending_inbox_count: 0, pa_state: { active_session_cursor: '42', active_runtime_session_id: 'dsh-pa-42' } },
+    statuses: new Map([['108', { running: true }], ['dsh-incog-108', { running: true, pendingInteraction: { kind: 'approval' } }]]),
+    streaming: true,
+    incognito: true,
+    incognitoSessionId: '108',
+    incognitoRuntimeSessionId: 'dsh-incog-108',
+  })
+  assert.equal(incognitoStreaming.state, 'idle', 'incognito streaming must not turn main PA card running')
+  assert.equal(incognitoStreaming.running, false)
+  assert.equal(incognitoStreaming.pending, null)
+
+  // Even if main PA session is genuinely running in sessionStatus while incognito is open, only main session drives state
+  const mainRunningDuringIncognito = resolvePaSidebarStatus({
+    state: { sop_rules_count: 12, pa_state: { active_session_cursor: '42', active_runtime_session_id: 'dsh-pa-42' } },
+    statuses: new Map([['dsh-pa-42', { running: true }], ['dsh-incog-108', { pendingInteraction: { kind: 'approval' } }]]),
+    streaming: false,
+    incognito: true,
+    incognitoSessionId: '108',
+    incognitoRuntimeSessionId: 'dsh-incog-108',
+  })
+  assert.equal(mainRunningDuringIncognito.state, 'running', 'real main PA session running state still reflects without leaking incognito approval')
+  assert.equal(mainRunningDuringIncognito.pending, null)
 })
 
 test('PaSidebarCard reuses Scheme B DOM across wide sections, wide rail, and narrow !wide layouts without pin/delete/busy chrome', () => {
@@ -497,7 +525,40 @@ test('PaSidebarCard reuses Scheme B DOM across wide sections, wide rail, and nar
   assert.equal(badge.children[0], 5)
   assert.equal(findAll(fallbackTree, n => n.props?.className === 'kode-bot-line')[0].props['data-bot-state'], 'done')
 
-  // 5. React #185 safety: repeated re-renders do not churn subscriptions
+  // 5. Incognito streaming isolation in PaSidebarCard vs main PA streaming
+  harness.setSummary({
+    state: {
+      name: 'PA',
+      avatar: 'gallery/Kode娘',
+      sop_rules_count: 12,
+      pending_proposals_count: 0,
+      pending_inbox_count: 0,
+      pa_state: { active_session_cursor: '42', active_runtime_session_id: 'dsh-pa-42' },
+      devices: [],
+    },
+    streaming: true,
+    incognitoSessionId: '108',
+    incognitoRuntimeSessionId: 'dsh-incog-108',
+  })
+  harness.setStatuses(new Map([['108', { running: true }], ['dsh-incog-108', { running: true }]]))
+  const incognitoCardTree = harness.render({ wide: true })
+  assert.equal(
+    findAll(incognitoCardTree, n => n.props?.className === 'kode-bot-line')[0].props['data-bot-state'],
+    'idle',
+    'PaSidebarCard stays idle when incognito session is streaming/running',
+  )
+
+  // Main PA session streaming (no incognito) -> shows running
+  harness.setSummary({ streaming: true, incognitoSessionId: null, incognitoRuntimeSessionId: null })
+  harness.setStatuses(new Map())
+  const mainStreamingCardTree = harness.render({ wide: true })
+  assert.equal(
+    findAll(mainStreamingCardTree, n => n.props?.className === 'kode-bot-line')[0].props['data-bot-state'],
+    'running',
+    'PaSidebarCard shows running when main PA session is streaming',
+  )
+
+  // 6. React #185 safety: repeated re-renders do not churn subscriptions
   const beforeSubs = harness.getSubscribeCounts()
   harness.render({ wide: true })
   harness.render({ wide: true })
@@ -822,7 +883,9 @@ test('Headless Chrome: PA card vs Partner card pixel-level parity across dark/li
         const bg = parseRgba(pair.bg)
         assert.ok(fg && bg, `${theme}/${label}: valid RGBA`)
         for (const backdrop of bannerBackdrops) {
-          const ratio = contrastRatio(fg, compositeOver(bg, backdrop.rgb))
+          const effBg = compositeOver(bg, backdrop.rgb)
+          const effFg = compositeOver(fg, effBg)
+          const ratio = contrastRatio(effFg, effBg)
           assert.ok(ratio >= 4.5, `${theme}/${label} over ${backdrop.name}: WCAG contrast ${ratio.toFixed(2)}:1 < 4.5:1`)
         }
       }
