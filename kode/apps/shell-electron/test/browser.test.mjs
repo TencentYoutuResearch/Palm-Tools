@@ -483,12 +483,21 @@ test('fixedAuthProbe runtime avoids false positives on hidden reCAPTCHA v3 / cha
     'captcha',
   )
 
-  // 3. Account settings / change-password page (2 password inputs or /settings + 修改密码) does NOT trigger AUTH_REQUIRED
+  // 3. Account settings / change-password page (including accounts.* host with single password input) does NOT trigger AUTH_REQUIRED
   assert.equal(
     runProbe({
       pathname: '/account/settings',
       title: '账号设置 - 修改密码',
       queryMap: { 'input[type="password"]': [makeEl(), makeEl()] },
+    }).kind,
+    null,
+  )
+  assert.equal(
+    runProbe({
+      hostname: 'accounts.example.com',
+      pathname: '/account/settings',
+      title: '账号安全设置',
+      queryMap: { 'input[type="password"]': [makeEl()], 'button': [makeEl({ text: '确认保存' })] },
     }).kind,
     null,
   )
@@ -596,6 +605,10 @@ test('offscreen pool enforces 1:1 session isolation, ephemeral cleanup before cl
   const epWcId = ephemeralEntry.view.webContents.id
   await h.browser.command(h.owner, 'background', { sessionId: 'wecom-ext-close-test', op: 'close' })
   assert.equal(ephemeralEntry.view.webContents.isDestroyed(), true)
+  const epSession = h.sessions.get(ephemeralEntry.partition)
+  assert.equal(epSession.permissionRequestHandler, null, 'ephemeral permissionRequestHandler must be detached on close')
+  assert.equal(epSession.permissionCheckHandler, null, 'ephemeral permissionCheckHandler must be detached on close')
+  assert.equal(h.headersListeners.get(ephemeralEntry.partition), null, 'ephemeral onHeadersReceived must be detached on close')
   const closeIdx = lifecycleEvents.indexOf(`closeWc:${epWcId}`)
   const storageIdx = lifecycleEvents.indexOf(`clearStorage:${ephemeralEntry.partition}`)
   const cacheIdx = lifecycleEvents.indexOf(`clearCache:${ephemeralEntry.partition}`)
@@ -712,7 +725,7 @@ test('immediate fast-fail on 401/407 header, cross-host SSO redirect, FORBIDDEN_
     await h.browser.closeOffscreen(h.browser.offscreen.get('redir-dsh'))
   }
 
-  // Case D: Plain HTTP 403 (even without dom-ready!) returns clear HTTP 403 denial, NOT AUTH_REQUIRED
+  // Case D: Plain HTTP 403 (even without dom-ready!) returns NAV_FORBIDDEN, NOT AUTH_REQUIRED
   {
     const h = createHarness({
       navSettleMs: 15,
@@ -728,12 +741,67 @@ test('immediate fast-fail on 401/407 header, cross-host SSO redirect, FORBIDDEN_
     await assert.rejects(
       () => h.browser.command(h.owner, 'background', { sessionId: 'plain-403', op: 'navigate', url: 'https://denied.example.com/resource' }),
       error => {
-        assert.notEqual(error.code, 'AUTH_REQUIRED')
-        assert.match(error.message, /目标页面拒绝访问（HTTP 403/)
+        assert.equal(error.code, 'NAV_FORBIDDEN')
+        assert.match(error.message, /NAV_FORBIDDEN：目标页面拒绝访问（HTTP 403/)
         return true
       },
     )
     await h.browser.closeOffscreen(h.browser.offscreen.get('plain-403'))
+  }
+
+  // Case D2: did-fail-load classifies certificate / timeout / network errors into NAV_CERTIFICATE / NAV_TIMEOUT / NAV_NETWORK
+  {
+    const h = createHarness({
+      navSettleMs: 15,
+      onLoadURL: (wc, nextUrl) => {
+        wc.setURL(nextUrl)
+        setTimeout(() => {
+          if (nextUrl.includes('cert')) wc.emit('did-fail-load', {}, -202, 'ERR_CERT_AUTHORITY_INVALID', nextUrl, true)
+          else if (nextUrl.includes('timeout')) wc.emit('did-fail-load', {}, -118, 'ERR_CONNECTION_TIMED_OUT', nextUrl, true)
+          else wc.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', nextUrl, true)
+        }, 5)
+      },
+    })
+    await assert.rejects(
+      () => h.browser.command(h.owner, 'background', { sessionId: 'fail-cert', op: 'navigate', url: 'https://cert.example.com/' }),
+      error => error.code === 'NAV_CERTIFICATE' && /^NAV_CERTIFICATE：/.test(error.message),
+    )
+    await assert.rejects(
+      () => h.browser.command(h.owner, 'background', { sessionId: 'fail-timeout', op: 'navigate', url: 'https://timeout.example.com/' }),
+      error => error.code === 'NAV_TIMEOUT' && /^NAV_TIMEOUT：/.test(error.message),
+    )
+    await assert.rejects(
+      () => h.browser.command(h.owner, 'background', { sessionId: 'fail-net', op: 'navigate', url: 'https://nx.example.com/' }),
+      error => error.code === 'NAV_NETWORK' && /^NAV_NETWORK：/.test(error.message),
+    )
+    for (const id of ['fail-cert', 'fail-timeout', 'fail-net']) {
+      await h.browser.closeOffscreen(h.browser.offscreen.get(id))
+    }
+  }
+
+  // Case D3: New main-frame did-start-navigation clears stale 403 timer and resets statusCode
+  {
+    const h = createHarness({
+      navSettleMs: 20,
+      http403FallbackMs: 30,
+      onLoadURL: (wc, nextUrl) => {
+        wc.setURL(nextUrl)
+        setTimeout(() => {
+          h.emitHeaders('persist:kode-sidebar-browser', { resourceType: 'mainFrame', webContentsId: wc.id, statusCode: 403, url: nextUrl })
+          setTimeout(() => {
+            const recoveredUrl = 'https://recovered.example.com/ok'
+            wc.emit('did-start-navigation', {}, recoveredUrl, false, true)
+            wc.setURL(recoveredUrl)
+            h.emitHeaders('persist:kode-sidebar-browser', { resourceType: 'mainFrame', webContentsId: wc.id, statusCode: 200, url: recoveredUrl })
+            wc.emit('dom-ready')
+          }, 10)
+        }, 5)
+      },
+    })
+    const ok = await h.browser.command(h.owner, 'background', { sessionId: 'stale-403', op: 'navigate', url: 'https://initial.example.com/start' })
+    assert.equal(ok.url, 'https://recovered.example.com/ok')
+    assert.equal(ok.navState.statusCode, 200)
+    await h.browser.closeOffscreen(h.browser.offscreen.get('stale-403'))
   }
 
   // Case E: HTTP 403 + visible Cloudflare Turnstile fast-fails as CAPTCHA_REQUIRED
@@ -792,6 +860,32 @@ test('immediate fast-fail on 401/407 header, cross-host SSO redirect, FORBIDDEN_
       await h.browser.closeOffscreen(h.browser.offscreen.get(id))
     }
   }
+})
+
+test('offscreen pool enforces atomic maxOffscreenPages=1 limit across concurrent ephemeral creates', async () => {
+  let maxObservedSize = 0
+  const h = createHarness({
+    maxOffscreenPages: 1,
+    navSettleMs: 25,
+    onLoadURL: (wc, nextUrl) => {
+      wc.setURL(nextUrl)
+      maxObservedSize = Math.max(maxObservedSize, h.browser.offscreen.size)
+      setTimeout(() => wc.emit('dom-ready'), 15)
+    },
+  })
+
+  const results = await Promise.allSettled([
+    h.browser.command(h.owner, 'background', { sessionId: 'conc-1', ephemeral: true, op: 'navigate', url: 'https://one.example.com/' }),
+    h.browser.command(h.owner, 'background', { sessionId: 'conc-2', ephemeral: true, op: 'navigate', url: 'https://two.example.com/' }),
+  ])
+  const fulfilled = results.filter(item => item.status === 'fulfilled')
+  const rejected = results.filter(item => item.status === 'rejected')
+  assert.equal(fulfilled.length, 1)
+  assert.equal(rejected.length, 1)
+  assert.equal(rejected[0].reason.code, 'OFFSCREEN_POOL_FULL')
+  assert.equal(maxObservedSize, 1)
+  assert.equal(h.browser.offscreen.size, 1)
+  for (const entry of [...h.browser.offscreen.values()]) await h.browser.closeOffscreen(entry)
 })
 
 test('browser.mjs returns unified Simplified Chinese errors for invalid owner, page, and actions', async () => {

@@ -349,6 +349,31 @@ test('structured error objects sanitize query strings, never leak raw DOMExcepti
   assert.equal(authRes.error.code, 'AUTH_REQUIRED')
   assert.equal(authRes.error.url, 'https://bcp.passport.woa.com/login')
   assert.equal(authRes.error.loginHost, 'bcp.passport.woa.com')
+
+  // 3. NAV_FORBIDDEN / NAV_NETWORK / NAV_CERTIFICATE -> structured objects with sanitized URL
+  for (const [code, label] of [
+    ['NAV_FORBIDDEN', '目标页面拒绝访问（HTTP 403，当前地址：https://denied.example.com/p?x=1）'],
+    ['NAV_NETWORK', '页面加载失败（ERR_NAME_NOT_RESOLVED，地址：https://nx.example.com/a?b=2）'],
+    ['NAV_CERTIFICATE', '页面加载失败（ERR_CERT_AUTHORITY_INVALID，地址：https://cert.example.com/c?d=3）'],
+  ]) {
+    mode = 'nav'
+    const navPage = {
+      frame: {
+        agentReady: true,
+        getSnapshot: () => ({
+          target: { url: 'https://slow.example.com/report?secret=123' },
+          loading: false,
+          error: { code: -1, description: `${code}：${label}` },
+        }),
+        loadUrl() {},
+        agent() { return { ok: true } },
+      },
+    }
+    bind('session-err', { tabId: 'tab-e', signal: new AbortController().signal }, navPage)
+    const navRes = await send({ action: 'navigate', url: 'https://slow.example.com/report?secret=123' })
+    assert.equal(navRes.error.code, code)
+    assert.ok(!navRes.error.url.includes('?'))
+  }
 })
 
 test('desktop host-level background worker persists across visibilityState hidden, clamps near-expiry timeoutMs, and routes ephemeral commands', { timeout: 4000 }, async t => {

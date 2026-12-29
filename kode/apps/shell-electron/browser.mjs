@@ -95,6 +95,24 @@ function browserError(code, message, extra = {}) {
   return Object.assign(new Error(message), { code, ...extra })
 }
 
+function classifyLoadFailure(code, description) {
+  const desc = String(description ?? '')
+  const num = Number(code)
+  if (
+    (Number.isInteger(num) && (
+      (num <= -200 && num >= -299) ||
+      [-107, -113, -117, -126, -148, -150, -153, -156, -159, -164, -166, -167, -171, -177, -179, -180, -181, -183, -184].includes(num)
+    )) ||
+    /\b(?:ERR_CERT_|ERR_SSL_|ERR_TLS_|CERT_|SSL_)/i.test(desc)
+  ) {
+    return 'NAV_CERTIFICATE'
+  }
+  if (num === -7 || num === -118 || /TIMED?_?OUT/i.test(desc)) {
+    return 'NAV_TIMEOUT'
+  }
+  return 'NAV_NETWORK'
+}
+
 function exactFields(value, fields) {
   return Boolean(
     value && typeof value === 'object' && !Array.isArray(value) &&
@@ -337,7 +355,7 @@ function fixedAuthProbe() {
       }
     } catch {}
     const isChangePasswordForm = visiblePasswords.length >= 2
-    if (!isChangePasswordForm && (loginPathOrHost || (!settingsPathOrTitle && (loginTitleOrText || loginButtonHit)))) {
+    if (!isChangePasswordForm && !settingsPathOrTitle && (loginPathOrHost || loginTitleOrText || loginButtonHit)) {
       return { kind: 'login-form', title }
     }
   }
@@ -438,6 +456,7 @@ export class SidebarBrowser {
     this.pages = new Map()
     this.offscreen = new Map()
     this.offscreenQueues = new Map()
+    this.offscreenPoolLock = Promise.resolve()
     this.configuredSessions = new WeakSet()
     this.navSeq = 0
     this.ephemeralSeq = 0
@@ -697,12 +716,12 @@ export class SidebarBrowser {
       return
     }
 
-    // 5. Plain HTTP 403 without SSO / login / CAPTCHA features: report clear 403 denial, NOT AUTH_REQUIRED
+    // 5. Plain HTTP 403 without SSO / login / CAPTCHA features: report clear NAV_FORBIDDEN, NOT AUTH_REQUIRED
     if (page.navState.statusCode === 403) {
       this.markNavError(
         page,
-        'HTTP_FORBIDDEN',
-        `目标页面拒绝访问（HTTP 403${cleanUrl ? `，当前地址：${cleanUrl}` : ''}）。`,
+        'NAV_FORBIDDEN',
+        `NAV_FORBIDDEN：目标页面拒绝访问（HTTP 403${cleanUrl ? `，当前地址：${cleanUrl}` : ''}）。`,
         currentUrl,
       )
       return
@@ -799,6 +818,8 @@ export class SidebarBrowser {
         }
         // Page-initiated redirect (e.g. JS/meta refresh) before or after dom-ready
         this.clearSettleTimer(page)
+        this.clearHttp403Timer(page)
+        page.navState.statusCode = null
         page.navState.settled = false
         page.navState.domReady = false
         if (!page.navState.initialUrl) page.navState.initialUrl = candidateUrl
@@ -831,9 +852,10 @@ export class SidebarBrowser {
         this.notifyNavWaiters(page)
         return
       }
+      const navCode = classifyLoadFailure(code, description)
       const urlText = sanitizeUrl(failedUrl || page.navState.finalUrl || page.navState.initialUrl || '')
-      const message = `页面加载失败（${description || `错误码 ${code}`}${urlText ? `，地址：${urlText}` : ''}）。`
-      this.markNavError(page, 'NAV_FAILED', message, failedUrl || page.navState.finalUrl || '')
+      const message = `${navCode}：页面加载失败（${description || `错误码 ${code}`}${urlText ? `，地址：${urlText}` : ''}）。`
+      this.markNavError(page, navCode, message, failedUrl || page.navState.finalUrl || '')
     })
 
     if (page.offscreen) {
@@ -958,6 +980,12 @@ export class SidebarBrowser {
     entry.idleTimer = timer
   }
 
+  runOffscreenPoolLocked(task) {
+    const run = this.offscreenPoolLock.catch(() => {}).then(task)
+    this.offscreenPoolLock = run.catch(() => {})
+    return run
+  }
+
   evictIdleOffscreenIfNeeded() {
     if (this.offscreen.size < this.maxOffscreenPages) return
     let oldest
@@ -971,47 +999,64 @@ export class SidebarBrowser {
     return this.closeOffscreen(oldest)
   }
 
-  async createOffscreenEntry(owner, sessionId, ephemeral) {
-    await this.evictIdleOffscreenIfNeeded()
-    const partition = ephemeral
-      ? `kode-sidebar-ephemeral-${sessionId}-${++this.ephemeralSeq}-${crypto.randomUUID()}`
-      : PERSISTENT_PARTITION
-    const targetSession = session.fromPartition(partition)
-    this.configureSession(targetSession, { allowMediaPrompt: false })
+  async createOffscreenEntry(owner, sessionId, ephemeral, { initialInFlight = 0 } = {}) {
+    return this.runOffscreenPoolLocked(async () => {
+      const existing = this.offscreen.get(sessionId)
+      if (existing && !existing.closed) {
+        if (existing.owner !== owner) {
+          throw browserError('FORBIDDEN_OWNER', '该会话的后台浏览器属于其他视图，无法访问。')
+        }
+        if (existing.ephemeral === Boolean(ephemeral)) {
+          existing.inFlight += initialInFlight
+          if (existing.idleTimer) {
+            clearTimeout(existing.idleTimer)
+            existing.idleTimer = undefined
+          }
+          return existing
+        }
+        await this.closeOffscreen(existing)
+      }
+      await this.evictIdleOffscreenIfNeeded()
+      const partition = ephemeral
+        ? `kode-sidebar-ephemeral-${sessionId}-${++this.ephemeralSeq}-${crypto.randomUUID()}`
+        : PERSISTENT_PARTITION
+      const targetSession = session.fromPartition(partition)
+      this.configureSession(targetSession, { allowMediaPrompt: false })
 
-    const view = new WebContentsView({
-      webPreferences: {
+      const view = new WebContentsView({
+        webPreferences: {
+          partition,
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
+      })
+      view.setVisible?.(false)
+      view.setBounds?.({ x: 0, y: 0, ...DEFAULT_OFFSCREEN_VIEWPORT })
+
+      const entry = {
+        id: `offscreen:${sessionId}`,
+        sessionId,
+        owner,
+        view,
+        ephemeral: Boolean(ephemeral),
         partition,
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-      },
+        sessionRef: ephemeral ? targetSession : null,
+        offscreen: true,
+        closed: false,
+        inFlight: initialInFlight,
+        touched: Date.now(),
+        idleTimer: undefined,
+        settleTimer: undefined,
+        http403Timer: undefined,
+        navState: createEmptyNavState(null, ++this.navSeq),
+        navWaiters: new Set(),
+        snapshot: undefined,
+      }
+      this.attachPageListeners(entry, { forbiddenOrigins: ownerOrigins(owner) })
+      this.offscreen.set(sessionId, entry)
+      return entry
     })
-    view.setVisible?.(false)
-    view.setBounds?.({ x: 0, y: 0, ...DEFAULT_OFFSCREEN_VIEWPORT })
-
-    const entry = {
-      id: `offscreen:${sessionId}`,
-      sessionId,
-      owner,
-      view,
-      ephemeral: Boolean(ephemeral),
-      partition,
-      sessionRef: ephemeral ? targetSession : null,
-      offscreen: true,
-      closed: false,
-      inFlight: 0,
-      touched: Date.now(),
-      idleTimer: undefined,
-      settleTimer: undefined,
-      http403Timer: undefined,
-      navState: createEmptyNavState(null, ++this.navSeq),
-      navWaiters: new Set(),
-      snapshot: undefined,
-    }
-    this.attachPageListeners(entry, { forbiddenOrigins: ownerOrigins(owner) })
-    this.offscreen.set(sessionId, entry)
-    return entry
   }
 
   closeOffscreen(entry) {
@@ -1029,6 +1074,9 @@ export class SidebarBrowser {
     this.notifyNavWaiters(entry)
     const cleanup = (async () => {
       if (entry.ephemeral && entry.sessionRef) {
+        try { entry.sessionRef.setPermissionRequestHandler?.(null) } catch {}
+        try { entry.sessionRef.setPermissionCheckHandler?.(null) } catch {}
+        try { entry.sessionRef.webRequest?.onHeadersReceived?.(null) } catch {}
         const tasks = []
         if (typeof entry.sessionRef.clearStorageData === 'function') {
           tasks.push(Promise.resolve().then(() => entry.sessionRef.clearStorageData()))
@@ -1069,7 +1117,7 @@ export class SidebarBrowser {
         }
         if (entry.navError) {
           cleanup()
-          reject(browserError(entry.navErrorCode || 'NAV_FAILED', entry.navError, {
+          reject(browserError(entry.navErrorCode || 'NAV_NETWORK', entry.navError, {
             ...(entry.navErrorUrl ? { url: entry.navErrorUrl } : {}),
           }))
           return true
@@ -1139,16 +1187,7 @@ export class SidebarBrowser {
 
       if (op === 'navigate') {
         const url = browserUrl(data.url, forbiddenOrigins)
-        if (entry && entry.ephemeral !== ephemeral) {
-          await this.closeOffscreen(entry)
-          entry = undefined
-        }
-        if (!entry) entry = await this.createOffscreenEntry(owner, sessionId, ephemeral)
-        entry.inFlight += 1
-        if (entry.idleTimer) {
-          clearTimeout(entry.idleTimer)
-          entry.idleTimer = undefined
-        }
+        entry = await this.createOffscreenEntry(owner, sessionId, ephemeral, { initialInFlight: 1 })
         try {
           entry.snapshot = undefined
           this.resetNavState(entry, url)
@@ -1156,8 +1195,9 @@ export class SidebarBrowser {
           const wc = entry.view.webContents
           const loadPromise = Promise.resolve(wc.loadURL(url)).catch(error => {
             if (!entry.navState.authSignal && !entry.navError && !/ERR_ABORTED|-3/.test(String(error?.message ?? ''))) {
+              const navCode = classifyLoadFailure(error?.errno ?? error?.code, error?.message)
               const cleanUrl = sanitizeUrl(url)
-              this.markNavError(entry, 'NAV_FAILED', `页面加载失败（${error?.message || '未知错误'}${cleanUrl ? `，地址：${cleanUrl}` : ''}）。`, url)
+              this.markNavError(entry, navCode, `${navCode}：页面加载失败（${error?.message || '未知错误'}${cleanUrl ? `，地址：${cleanUrl}` : ''}）。`, url)
             }
           })
           await this.waitForOffscreenSettle(entry, generation, timeoutMs)
