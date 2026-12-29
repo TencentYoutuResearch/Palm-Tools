@@ -924,23 +924,17 @@
             const pinDivider = prevPinned && bot.pinned !== true
               ? h('span', { key: `pin-sep-${bot.id}`, className: 'kode-bots-rail-pin-divider', 'aria-hidden': true })
               : null
-            const item = h('button', {
+            const item = renderBotSidebarCompactItem({
               key: bot.id,
-              type: 'button',
-              role: 'listitem',
-              className: `kode-bots-rail-avatar-btn${selected ? ' is-selected' : ''}`,
-              'data-bot-state': state,
-              'data-pinned': bot.pinned === true ? 'true' : undefined,
-              title: bot.name,
-              'aria-label': bot.name,
-              'aria-current': selected ? 'page' : undefined,
-              onClick: () => openCompactBot(bot),
-            },
-              h('span', { className: 'kode-bot-avatar-frame' },
-                typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 28, status: state, host: targetHost }) : h('span', { className: 'kode-bot-avatar' }, (bot.name || '?').slice(0, 1))),
-              botPending.length > 0
-                ? h('span', { className: 'kode-bots-rail-pending-dot', 'data-kind': botPending[0].kind, title: pendingBadges[botPending[0].kind]?.title })
-                : unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: unread }) }, unread > 99 ? '99+' : String(unread)))
+              name: bot.name,
+              state,
+              selected,
+              pinned: bot.pinned === true,
+              avatar: typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 28, status: state, host: targetHost }) : h('span', { className: 'kode-bot-avatar' }, (bot.name || '?').slice(0, 1)),
+              pending: botPending.length > 0 ? { kind: botPending[0].kind } : null,
+              unread,
+              onOpen: () => openCompactBot(bot),
+            })
             return pinDivider ? [pinDivider, item] : [item]
           }),
           isLocalHost && h('button', {
@@ -1004,6 +998,37 @@
           }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })))),
       !collapsed && h('div', { ref: bindScrollerRef, className: 'kode-bots-section-body', 'data-kode-bots-list-area': '' },
         h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, dirSessions, openSession, isLocalHost, host: targetHost })))
+  }
+  function renderBotSidebarCompactItem({
+    key,
+    name,
+    title,
+    ariaLabel,
+    state = 'idle',
+    selected = false,
+    pinned = false,
+    avatar,
+    pending = null,
+    unread = 0,
+    unreadTitle,
+    onOpen,
+  }) {
+    return h('button', {
+      ...(key !== undefined ? { key } : null),
+      type: 'button',
+      role: 'listitem',
+      className: `kode-bots-rail-avatar-btn${selected ? ' is-selected' : ''}`,
+      'data-bot-state': state,
+      'data-pinned': pinned ? 'true' : undefined,
+      title: title ?? name,
+      'aria-label': ariaLabel ?? name,
+      'aria-current': selected ? 'page' : undefined,
+      onClick: onOpen,
+    },
+      h('span', { className: 'kode-bot-avatar-frame' }, avatar),
+      pending
+        ? h('span', { className: 'kode-bots-rail-pending-dot', 'data-kind': pending.kind, title: pending.title ?? pendingBadges[pending.kind]?.title })
+        : unread > 0 && h('span', { className: 'kode-bot-badge', title: unreadTitle ?? kodeT('{n} 条伙伴通知', { n: unread }) }, unread > 99 ? '99+' : String(unread)))
   }
   function botBannerStyle(library, bot, host = 'local', width = 320) {
     const raw = (bot?.banner ?? '').trim()
@@ -1581,63 +1606,41 @@
         },
       }, typeof BotPinIcon === 'function' ? h(BotPinIcon, { pinned, size: 12.5, tilted: true, strokeWidth: 1.9 }) : null)
     }
-    const card = row => h('div', {
+    const card = row => renderBotSidebarCard({
       key: row.bot.id,
-      className: 'kode-bot-line',
-      'data-bot-state': row.state,
-      'data-selected': row.selected ? 'true' : undefined,
-      'data-pinned': row.bot.pinned === true ? 'true' : undefined,
+      name: row.bot.name,
+      state: row.state,
+      selected: row.selected,
+      pinned: row.bot.pinned === true,
+      banner: row.banner,
+      bannerStyle: row.bannerStyle,
+      avatar: h(BotAvatar, { bot: row.bot, size: 32, status: row.state, host }),
+      time: row.time,
+      subtitle: row.snippet || (!row.main ? '点击开始对话' : row.bot.agent ?? ''),
+      subtitleTitle: row.snippet || undefined,
+      pending: row.pending.length > 0 ? { kind: row.pending[0].kind, count: row.pending.length } : null,
+      onPendingClick: row.pending.length > 0 ? (event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) }) : undefined,
+      unread: row.unread,
+      pinButton: pinButton(row),
+      onOpen: () => openBot(row.bot),
       onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
       onMouseLeave: scheduleHoverClose,
-    },
-      h('div', { className: 'kode-bot-aura-glow', 'aria-hidden': true },
-        h('div', { className: 'kode-bot-outer-aura' })),
-      h('div', {
-        className: `kode-bot-row kode-bot-item${row.banner ? ` has-banner is-${row.banner.kind}` : ''}${row.selected ? ' is-selected' : ''}`,
-        style: row.bannerStyle,
-      },
-        h('button', {
-          type: 'button',
-          className: 'kode-bot-open',
-          'aria-label': row.bot.name,
-          'aria-current': row.selected ? 'page' : undefined,
-          onClick: () => openBot(row.bot),
-        }),
-        h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: 32, status: row.state, host })),
-        h('span', { className: 'kode-bot-meta' },
-          h('span', { className: 'kode-bot-meta-top' },
-            h('span', { className: 'kode-bot-name-wrap' },
-              h('span', { className: 'kode-bot-name' }, row.bot.name),
-              row.bot.pinned === true && h('span', {
-                className: 'kode-pin-inline',
-                'aria-hidden': true,
-              }, typeof BotPinIcon === 'function' ? h(BotPinIcon, { pinned: true, size: 11, tilted: true, strokeWidth: 2.1 }) : null)),
-            row.time && h('span', { className: 'kode-bot-time' }, row.time)),
-          h('span', { className: 'kode-bot-meta-bottom' },
-            h('span', { className: 'kode-bot-sub', title: row.snippet || undefined }, row.snippet || (!row.main ? '点击开始对话' : row.bot.agent ?? '')),
-            // Waiting on you outranks unread: click goes straight to the session holding the prompt.
-            row.pending.length > 0 && h(PendingBadge, { kind: row.pending[0].kind, count: row.pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) } }),
-            row.pending.length === 0 && row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread)))),
-      pinButton(row))
-    const railItem = row => h('div', {
+    })
+    const railItem = row => renderBotSidebarRailItem({
       key: row.bot.id,
-      className: `kode-bot-rail-item${row.selected ? ' is-selected' : ''}`,
-      'data-bot-state': row.state,
-      'data-pinned': row.bot.pinned === true ? 'true' : undefined,
+      name: row.bot.name,
       title: [row.bot.name, row.time, row.snippet].filter(Boolean).join(' · '),
+      state: row.state,
+      selected: row.selected,
+      pinned: row.bot.pinned === true,
+      avatar: h(BotAvatar, { bot: row.bot, size: 36, status: row.state, host }),
+      pending: row.pending.length > 0 ? { kind: row.pending[0].kind, count: row.pending.length } : null,
+      onPendingClick: row.pending.length > 0 ? (event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) }) : undefined,
+      unread: row.unread,
+      onOpen: () => openBot(row.bot),
       onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
       onMouseLeave: scheduleHoverClose,
-    },
-      h('button', { type: 'button', className: 'kode-bot-rail-open', 'aria-label': row.bot.name, 'aria-current': row.selected ? 'page' : undefined, onClick: () => openBot(row.bot) },
-        h('span', { className: 'kode-bot-avatar-frame' },
-          h(BotAvatar, { bot: row.bot, size: 36, status: row.state, host }),
-          row.bot.pinned === true && h('span', {
-            className: 'kode-bot-rail-pin',
-            'aria-hidden': true,
-          }, typeof BotPinIcon === 'function' ? h(BotPinIcon, { pinned: true, size: 8, tilted: true, strokeWidth: 2.3 }) : null),
-          row.pending.length === 0 && row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread)),
-        h('span', { className: 'kode-bot-rail-name' }, row.bot.name)),
-      row.pending.length > 0 && h(PendingBadge, { kind: row.pending[0].kind, count: row.pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) } }))
+    })
     const body = style === 'rail'
       ? (rows.length > 0 ? [h('div', { key: 'rail', className: 'kode-bot-pin-rail', role: 'list', 'aria-label': '伙伴头像视图' }, ...rows.map(railItem))] : [])
       : rows.map(card)
@@ -1667,6 +1670,106 @@
         onEdit: () => openHoverSettings(hoveredBot, 'identity'),
         onWatches: () => openHoverSettings(hoveredBot, 'automation'),
       }), document.body))
+  }
+  function renderBotSidebarCard({
+    key,
+    name,
+    ariaLabel,
+    state = 'idle',
+    selected = false,
+    pinned = false,
+    banner = null,
+    bannerStyle,
+    avatar,
+    time = '',
+    subtitle = '',
+    subtitleTitle,
+    pending = null,
+    onPendingClick,
+    unread = 0,
+    unreadTitle,
+    pinButton = null,
+    onOpen,
+    onMouseEnter,
+    onMouseLeave,
+  }) {
+    const lineChildren = [
+      h('div', { className: 'kode-bot-aura-glow', 'aria-hidden': true },
+        h('div', { className: 'kode-bot-outer-aura' })),
+      h('div', {
+        className: `kode-bot-row kode-bot-item${banner ? ` has-banner is-${banner.kind}` : ''}${selected ? ' is-selected' : ''}`,
+        style: bannerStyle,
+      },
+        h('button', {
+          type: 'button',
+          className: 'kode-bot-open',
+          'aria-label': ariaLabel ?? name,
+          'aria-current': selected ? 'page' : undefined,
+          onClick: onOpen,
+        }),
+        h('span', { className: 'kode-bot-avatar-frame' }, avatar),
+        h('span', { className: 'kode-bot-meta' },
+          h('span', { className: 'kode-bot-meta-top' },
+            h('span', { className: 'kode-bot-name-wrap' },
+              h('span', { className: 'kode-bot-name' }, name),
+              pinned && h('span', {
+                className: 'kode-pin-inline',
+                'aria-hidden': true,
+              }, typeof BotPinIcon === 'function' ? h(BotPinIcon, { pinned: true, size: 11, tilted: true, strokeWidth: 2.1 }) : null)),
+            time && h('span', { className: 'kode-bot-time' }, time)),
+          h('span', { className: 'kode-bot-meta-bottom' },
+            h('span', { className: 'kode-bot-sub', title: subtitleTitle }, subtitle),
+            // Waiting on you outranks unread: click goes straight to the session/view holding the prompt.
+            pending && h(PendingBadge, { kind: pending.kind, count: pending.count ?? 1, onClick: onPendingClick }),
+            !pending && unread > 0 && h('span', { className: 'kode-bot-badge', title: unreadTitle ?? kodeT('{n} 条伙伴通知', { n: unread }) }, unread > 99 ? '99+' : unread)))),
+    ]
+    if (pinButton) lineChildren.push(pinButton)
+    return h('div', {
+      ...(key !== undefined ? { key } : null),
+      className: 'kode-bot-line',
+      'data-bot-state': state,
+      'data-selected': selected ? 'true' : undefined,
+      'data-pinned': pinned ? 'true' : undefined,
+      ...(onMouseEnter ? { onMouseEnter } : null),
+      ...(onMouseLeave ? { onMouseLeave } : null),
+    }, ...lineChildren)
+  }
+  function renderBotSidebarRailItem({
+    key,
+    name,
+    title,
+    ariaLabel,
+    state = 'idle',
+    selected = false,
+    pinned = false,
+    avatar,
+    pending = null,
+    onPendingClick,
+    unread = 0,
+    unreadTitle,
+    onOpen,
+    onMouseEnter,
+    onMouseLeave,
+  }) {
+    return h('div', {
+      ...(key !== undefined ? { key } : null),
+      className: `kode-bot-rail-item${selected ? ' is-selected' : ''}`,
+      'data-bot-state': state,
+      'data-pinned': pinned ? 'true' : undefined,
+      title: title ?? name,
+      ...(onMouseEnter ? { onMouseEnter } : null),
+      ...(onMouseLeave ? { onMouseLeave } : null),
+    },
+      h('button', { type: 'button', className: 'kode-bot-rail-open', 'aria-label': ariaLabel ?? name, 'aria-current': selected ? 'page' : undefined, onClick: onOpen },
+        h('span', { className: 'kode-bot-avatar-frame' },
+          avatar,
+          pinned && h('span', {
+            className: 'kode-bot-rail-pin',
+            'aria-hidden': true,
+          }, typeof BotPinIcon === 'function' ? h(BotPinIcon, { pinned: true, size: 8, tilted: true, strokeWidth: 2.3 }) : null),
+          !pending && unread > 0 && h('span', { className: 'kode-bot-badge', title: unreadTitle ?? kodeT('{n} 条伙伴通知', { n: unread }) }, unread > 99 ? '99+' : unread)),
+        h('span', { className: 'kode-bot-rail-name' }, name)),
+      pending && h(PendingBadge, { kind: pending.kind, count: pending.count ?? 1, onClick: onPendingClick }))
   }
   function BotModelPicker({ profileId, model, disabled, onChange, showLabel = true }) {
     const store = directory(undefined, 'local', true, profileId)
