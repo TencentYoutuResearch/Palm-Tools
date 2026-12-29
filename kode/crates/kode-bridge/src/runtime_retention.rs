@@ -99,15 +99,6 @@ fn data_dir() -> PathBuf {
 fn archive_dir() -> PathBuf { data_dir().join("archives") }
 fn sql_quote(value: &str) -> String { format!("'{}'", value.replace('\'', "''")) }
 
-// Compressed archives are immutable. Reserve a fresh file for each pass so
-// no existing database (including a legacy archive) is ever overwritten.
-fn archive_path(dir: &Path) -> Result<PathBuf> {
-    let prefix = format!("workbench.runtime-events-{}-", Local::now().format("%Y%m%d"));
-    let file = tempfile::Builder::new().prefix(&prefix).suffix(".sqlite").tempfile_in(dir)?;
-    let (_, path) = file.keep()?;
-    Ok(path)
-}
-
 fn open_source(path: &Path) -> Result<Connection> {
     let db = Connection::open(path)?;
     db.busy_timeout(MAINTENANCE_BUSY_TIMEOUT)?;
@@ -115,26 +106,30 @@ fn open_source(path: &Path) -> Result<Connection> {
 }
 
 /// Archive an age-ordered batch of expired events, verify the copy, then delete exactly the
-/// verified rows. Each pass creates a fresh archive and leaves newer rows online.
+/// verified rows. A full batch or a day-old backlog triggers archival.
 pub fn archive_expired(db: &mut Connection, dir: &Path, policy: &Policy, now_ms: u64) -> Result<Value> {
     let cutoff = policy.cutoff(now_ms);
-    let has_expired: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM runtime_events WHERE ts < ?1)",
-        params![cutoff as i64], |r| r.get(0),
+    let (count, oldest): (i64, i64) = db.query_row(
+        "SELECT count(*), COALESCE(min(ts), 0) FROM (SELECT ts FROM runtime_events WHERE ts < ?1 ORDER BY ts LIMIT ?2)",
+        params![cutoff as i64, ARCHIVE_BATCH_ROWS], |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    if !has_expired {
-        return Ok(json!({"cutoff_ms": cutoff, "expired": 0, "archived": 0, "deleted": 0, "archive": null}));
+    // Flush small backlogs once a day past the retention boundary.
+    if count == 0 || (count < ARCHIVE_BATCH_ROWS && oldest >= cutoff.saturating_sub(DAY_MS) as i64) {
+        return Ok(json!({"cutoff_ms": cutoff, "expired": count, "archived": 0, "deleted": 0, "archive": null}));
     }
     fs::create_dir_all(dir)?;
-    let path = archive_path(dir)?;
-    db.execute_batch(&format!("ATTACH DATABASE {} AS archive", sql_quote(&path.to_string_lossy())))?;
-    let result = archive_and_delete(db, &path, cutoff);
-    // DETACH even when the pass failed: the next pass may pick a new file.
-    db.execute_batch("DETACH DATABASE archive")?;
-    result
+    let staged = tempfile::Builder::new().prefix(".runtime-events-").suffix(".sqlite").tempfile_in(dir)?;
+    let name = staged.path().file_stem().unwrap().to_string_lossy();
+    let path = dir.join(format!("workbench.runtime-events-{}-{}.sqlite", Local::now().format("%Y%m%d"), name.trim_start_matches(".runtime-events-")));
+    db.execute_batch(&format!("ATTACH DATABASE {} AS archive", sql_quote(&staged.path().to_string_lossy())))?;
+    let result = archive_and_delete(db, &staged, &path, cutoff);
+    let detach = db.execute_batch("DETACH DATABASE archive");
+    let report = result?;
+    detach?;
+    Ok(report)
 }
 
-fn archive_and_delete(db: &mut Connection, path: &Path, cutoff: u64) -> Result<Value> {
+fn archive_and_delete(db: &mut Connection, staged: &tempfile::NamedTempFile, path: &Path, cutoff: u64) -> Result<Value> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS archive.runtime_events(cursor INTEGER PRIMARY KEY, session_id INTEGER NOT NULL, event_key TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, ts INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS archive.runtime_sessions(id INTEGER PRIMARY KEY, runtime TEXT NOT NULL, native_id TEXT NOT NULL, dto TEXT NOT NULL);
@@ -151,8 +146,13 @@ fn archive_and_delete(db: &mut Connection, path: &Path, cutoff: u64) -> Result<V
          SELECT id, runtime, native_id, dto FROM main.runtime_sessions
          WHERE id IN (SELECT DISTINCT session_id FROM archive.runtime_events)", [],
     )?;
-    let archived: usize = tx.query_row("SELECT count(*) FROM archive.runtime_events", [], |r| r.get(0))?;
-    anyhow::ensure!(archived == inserted, "archive verification failed: expected {inserted} rows, found {archived}");
+    verify_archive(&tx, cutoff, inserted)?;
+    tx.commit()?;
+    staged.as_file().sync_all()?;
+    // Keep a durable archive before deleting online rows. Revalidate after
+    // reacquiring the writer lock because another writer may have changed them.
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    verify_archive(&tx, cutoff, inserted)?;
     let (min_ts, max_ts): (i64, i64) = tx.query_row(
         "SELECT COALESCE(min(ts),0), COALESCE(max(ts),0) FROM archive.runtime_events", [], |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
@@ -167,18 +167,48 @@ fn archive_and_delete(db: &mut Connection, path: &Path, cutoff: u64) -> Result<V
         "source": "workbench.runtime.sqlite",
         "archive": path.to_string_lossy(),
     });
-    // Manifest before DELETE: a failed write rolls the whole pass back.
-    fs::write(path.with_extension("json"), serde_json::to_vec_pretty(&manifest)?)?;
+    let manifest_file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    serde_json::to_writer_pretty(manifest_file.as_file(), &manifest)?;
+    manifest_file.as_file().sync_all()?;
     let deleted = tx.execute(
         "DELETE FROM main.runtime_events WHERE cursor IN (SELECT cursor FROM archive.runtime_events)",
         [],
     )?;
-    if deleted != archived {
-        bail!("archive/delete count mismatch: archived {} rows but deleted {}", archived, deleted);
+    anyhow::ensure!(deleted == inserted, "archive/delete count mismatch");
+    // Publish the verified archive before committing the online deletion.
+    // A publication failure rolls back the deletion and drops the staging file.
+    fs::hard_link(staged.path(), path)?;
+    if let Err(error) = manifest_file.persist_noclobber(path.with_extension("json")) {
+        let _ = fs::remove_file(path);
+        return Err(error.into());
     }
-    tx.commit()?;
+    #[cfg(unix)]
+    let commit = fs::File::open(path.parent().unwrap()).and_then(|dir| dir.sync_all())
+        .map_err(anyhow::Error::from).and_then(|()| tx.commit().map_err(Into::into));
+    #[cfg(not(unix))]
+    let commit = tx.commit().map_err(anyhow::Error::from);
+    if let Err(error) = commit {
+        let _ = fs::remove_file(path.with_extension("json"));
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
     let bytes = fs::metadata(path)?.len();
     Ok(json!({"cutoff_ms": cutoff, "expired": inserted, "archived": inserted, "deleted": deleted, "archive": path.to_string_lossy(), "archive_bytes": bytes}))
+}
+
+fn verify_archive(db: &Connection, cutoff: u64, expected: usize) -> Result<()> {
+    let (archived, matching): (usize, usize) = db.query_row(
+        "WITH selected AS (
+           SELECT * FROM main.runtime_events WHERE ts < ?1 ORDER BY ts, cursor LIMIT ?2
+         )
+         SELECT count(*), count(a.cursor) FROM selected e
+         LEFT JOIN archive.runtime_events a ON e.cursor = a.cursor AND e.ts = a.ts
+           AND e.session_id = a.session_id AND e.event_key = a.event_key
+           AND e.kind = a.kind AND e.payload = a.payload",
+        params![cutoff as i64, ARCHIVE_BATCH_ROWS], |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    anyhow::ensure!(archived == expected && matching == expected, "archive verification failed");
+    Ok(())
 }
 
 // Try once per maintenance pass. Readers or writers can defer truncation
@@ -216,8 +246,44 @@ fn manifest_path(path: &Path) -> PathBuf {
 }
 
 fn enforce_archive_cap(dir: &Path, policy: &Policy) -> Result<u64> {
-    let mut files: Vec<(u64, PathBuf)> = Vec::new();
-    let mut total = 0u64;
+    let mut cache = ARCHIVE_INDEX.lock().unwrap_or_else(|error| error.into_inner());
+    let stamp = fs::metadata(dir)?.modified()?;
+    if cache.as_ref().is_none_or(|(path, time, _)| path != dir || *time != stamp) {
+        *cache = Some((dir.to_owned(), stamp, scan_archives(dir)?));
+    }
+    let files = &mut cache.as_mut().unwrap().2;
+    let mut total = files.iter().map(|file| file.bytes).sum::<u64>();
+    let cutoff = std::time::SystemTime::now() - Duration::from_secs(90 * 86400);
+    let mut count = files.len();
+    let over_bytes = |bytes| policy.archive_total_cap_bytes != 0 && bytes > policy.archive_total_cap_bytes;
+    if policy.archive_prune_enabled {
+        files.sort_by_key(|file| file.modified);
+        files.retain(|file| {
+            if file.modified >= cutoff && count <= 256 && !over_bytes(total) { return true; }
+            if fs::remove_file(&file.path).is_err() { return true; }
+            let _ = fs::remove_file(manifest_path(&file.path));
+            total -= file.bytes;
+            count -= 1;
+            false
+        });
+    }
+    if over_bytes(total) || count > 256 || files.iter().any(|file| file.modified < cutoff) {
+        tracing::warn!(total, count, "runtime event archives exceed retention limits");
+    }
+    Ok(total)
+}
+
+struct ArchiveEntry {
+    path: PathBuf,
+    bytes: u64,
+    modified: std::time::SystemTime,
+}
+
+type ArchiveIndex = (PathBuf, std::time::SystemTime, Vec<ArchiveEntry>);
+static ARCHIVE_INDEX: std::sync::Mutex<Option<ArchiveIndex>> = std::sync::Mutex::new(None);
+
+fn scan_archives(dir: &Path) -> Result<Vec<ArchiveEntry>> {
+    let mut files = Vec::new();
     for entry in fs::read_dir(dir)?.flatten() {
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
@@ -229,27 +295,10 @@ fn enforce_archive_cap(dir: &Path, policy: &Policy) -> Result<u64> {
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .is_some_and(|value| value["generator"] == ARCHIVE_GENERATOR);
         if !ours { continue }
-        let size = entry.metadata()?.len();
-        total = total.saturating_add(size);
-        files.push((entry.metadata()?.modified().ok()
-            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as u64).unwrap_or(0), path));
+        let info = entry.metadata()?;
+        files.push(ArchiveEntry { path, bytes: info.len(), modified: info.modified()? });
     }
-    if policy.archive_total_cap_bytes == 0 || total <= policy.archive_total_cap_bytes {
-        return Ok(total);
-    }
-    tracing::warn!(total, cap = policy.archive_total_cap_bytes, "runtime event archives exceed the configured cap");
-    if policy.archive_prune_enabled {
-        files.sort_by_key(|(modified, _)| *modified);
-        for (_, path) in files {
-            if total <= policy.archive_total_cap_bytes { break }
-            let size = fs::metadata(&path)?.len();
-            fs::remove_file(&path)?;
-            let _ = fs::remove_file(manifest_path(&path));
-            total = total.saturating_sub(size);
-        }
-    }
-    Ok(total)
+    Ok(files)
 }
 
 // Preserve explicit legacy overrides, including unlimited and disabled pruning.
@@ -350,7 +399,7 @@ mod tests {
             fs::write(&path, b"data").unwrap();
             // Windows requires write access to update file timestamps.
             fs::OpenOptions::new().write(true).open(&path).unwrap()
-                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1000 + index as u64)).unwrap();
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(10 - index as u64)).unwrap();
             fs::write(manifest_path(&path), json!({"generator":ARCHIVE_GENERATOR}).to_string()).unwrap();
         }
         let unknown = dir.path().join("workbench.runtime-events-other.sqlite");
@@ -389,8 +438,8 @@ mod tests {
         let (dir, _, mut db) = fixture();
         let now = 100 * DAY_MS;
         let cutoff = policy().cutoff(now);
-        add(&db, 1, (cutoff - 1000) as i64);
-        add(&db, 2, (cutoff - 500) as i64);
+        add(&db, 1, (cutoff - DAY_MS - 1000) as i64);
+        add(&db, 2, (cutoff - DAY_MS - 500) as i64);
         add(&db, 3, (cutoff + 1) as i64);
         let report = archive_expired(&mut db, &dir.path().join("archives"), &policy(), now).unwrap();
         assert_eq!(report["expired"], 2);
@@ -407,7 +456,7 @@ mod tests {
     fn a_failed_archive_leaves_the_online_database_intact() {
         let (dir, _, mut db) = fixture();
         let now = 100 * DAY_MS;
-        add(&db, 1, (policy().cutoff(now) - 10) as i64);
+        add(&db, 1, (policy().cutoff(now) - DAY_MS - 10) as i64);
         // An unwritable archive location makes ATTACH fail.
         let blocked = dir.path().join("missing-parent-is-a-file");
         fs::write(&blocked, b"not a directory").unwrap();
@@ -422,7 +471,7 @@ mod tests {
         let now = 100 * DAY_MS;
         let cutoff = policy().cutoff(now);
         add(&db, 1, cutoff as i64);      // exactly at the boundary is retained
-        add(&db, 2, (cutoff - 1) as i64);
+        add(&db, 2, (cutoff - DAY_MS - 1) as i64);
         let archives = dir.path().join("archives");
         let first = archive_expired(&mut db, &archives, &policy(), now).unwrap();
         assert_eq!(first["expired"], 1);
@@ -441,7 +490,7 @@ mod tests {
         let cutoff = policy().cutoff(now) as i64;
         let tx = db.transaction().unwrap();
         for cursor in 1..=ARCHIVE_BATCH_ROWS + 1 {
-            add(&tx, cursor, cutoff - 1);
+            add(&tx, cursor, cutoff - DAY_MS as i64 - 1);
         }
         add(&tx, ARCHIVE_BATCH_ROWS + 2, cutoff);
         tx.commit().unwrap();
@@ -452,6 +501,21 @@ mod tests {
         let second = archive_expired(&mut db, &archives, &policy(), now).unwrap();
         assert_eq!(second["deleted"], 1);
         assert_eq!(db.query_row("SELECT ts FROM runtime_events", [], |row| row.get::<_, i64>(0)).unwrap(), cutoff);
+    }
+
+    #[test]
+    fn small_recent_backlog_waits_and_failed_delete_leaves_no_archive() {
+        let (dir, _, mut db) = fixture();
+        let now = 100 * DAY_MS;
+        let cutoff = policy().cutoff(now);
+        let archives = dir.path().join("archives");
+        add(&db, 1, (cutoff - 1) as i64);
+        assert_eq!(archive_expired(&mut db, &archives, &policy(), now).unwrap()["deleted"], 0);
+        assert!(!archives.exists());
+        db.execute_batch("CREATE TRIGGER fail_delete BEFORE DELETE ON runtime_events BEGIN SELECT RAISE(ABORT, 'fixture'); END;").unwrap();
+        assert!(archive_expired(&mut db, &archives, &policy(), now + DAY_MS).is_err());
+        assert_eq!(count(&db), 1);
+        assert_eq!(fs::read_dir(archives).unwrap().count(), 0);
     }
 
     #[test]

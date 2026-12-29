@@ -687,16 +687,7 @@ export class SessionAppearance {
     const revision = statCache?.get(path) ?? await stat(path, { bigint: true }).catch(error => { if (error.code !== 'ENOENT') throw error })
     if (revision) return `/api/kode/avatars/background?avatar=${encodeURIComponent(id)}${variant}&v=${mediaVersion(revision)}`
   }
-  async resolveMediaDelivery(sourcePath, mime, { defaultWidth = null, requestedWidth = null, orig = false, allowDownsample = true, firstFrame = false, limit = 4 * 1024 * 1024 } = {}) {
-    const info = await stat(sourcePath)
-    if (!info.isFile() || info.size <= 0 || info.size > limit) throw new Error('Invalid media file')
-    if (!allowDownsample || orig) {
-      return resolveOptimizedMedia({ sourcePath, sourceInfo: info, mime, orig: true })
-    }
-    const targetWidth = requestedWidth ?? defaultWidth
-    if (!targetWidth) {
-      return resolveOptimizedMedia({ sourcePath, sourceInfo: info, mime, orig: true })
-    }
+  async mediaCacheLocation(sourcePath) {
     const [rootReal, bundledReal] = this._galleryCache
       ? [this._galleryCache.rootReal, this._galleryCache.bundledReal]
       : await Promise.all([
@@ -709,6 +700,19 @@ export class SessionAppearance {
       ?? (underRoot ? join(this.root, '.cache', 'media-thumbs')
         : underBundled ? join(tmpdir(), 'kode-bundled-media-thumbs')
         : null)
+    return { cacheDir, underRoot, underBundled }
+  }
+  async resolveMediaDelivery(sourcePath, mime, { defaultWidth = null, requestedWidth = null, orig = false, allowDownsample = true, firstFrame = false, limit = 4 * 1024 * 1024 } = {}) {
+    const info = await stat(sourcePath)
+    if (!info.isFile() || info.size <= 0 || info.size > limit) throw new Error('Invalid media file')
+    if (!allowDownsample || orig) {
+      return resolveOptimizedMedia({ sourcePath, sourceInfo: info, mime, orig: true })
+    }
+    const targetWidth = requestedWidth ?? defaultWidth
+    if (!targetWidth) {
+      return resolveOptimizedMedia({ sourcePath, sourceInfo: info, mime, orig: true })
+    }
+    const { cacheDir, underBundled } = await this.mediaCacheLocation(sourcePath)
     return resolveOptimizedMedia({
       sourcePath,
       sourceInfo: info,
@@ -860,9 +864,9 @@ export function registerAvatarApi(ctx, appearance) {
         if (['GET', 'HEAD'].includes(req.method) && url.searchParams.get('variant') === 'video') {
           const path = await appearance.backgroundVideoPath(id)
           if (!path) return send(404, { error: 'Background unavailable' })
-          const root = appearance._galleryCache?.rootReal ?? await realpath(appearance.root).catch(() => undefined)
-          const delivery = root && isPathInside(root, path)
-            ? await resolveBackgroundVideo(path, join(appearance.root, '.cache', 'media-thumbs'))
+          const { cacheDir, underRoot, underBundled } = await appearance.mediaCacheLocation(path)
+          const delivery = underRoot && !underBundled && cacheDir
+            ? await resolveBackgroundVideo(path, cacheDir)
             : { path }
           return await streamBackgroundVideo(req, res, delivery.path, delivery)
         }
@@ -910,9 +914,10 @@ export function registerAvatarApi(ctx, appearance) {
           res.end()
           return
         }
+        const body = req.method === 'HEAD' ? undefined : delivery.buffer ?? await readFile(delivery.path)
         res.writeHead(200, { ...commonHeaders, 'content-type': delivery.mime, 'content-length': delivery.size })
         if (req.method === 'HEAD') { res.end(); return }
-        res.end(delivery.buffer ?? await readFile(delivery.path))
+        res.end(body)
         return
       }
       if (url.pathname !== '/api/kode/avatars/media') return send(404, { error: 'Unknown image' })

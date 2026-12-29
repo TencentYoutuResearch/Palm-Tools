@@ -2,7 +2,7 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, open, readFile, rename, stat, unlink } from 'node:fs/promises'
+import { mkdir, open, readFile, readdir, rename, stat, unlink } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
@@ -254,6 +254,48 @@ const MAX_THUMB_MEMORY = 32 * 1024 * 1024
 let thumbnailBytes = 0
 let sharpLoader
 
+const cacheSweeps = new Map()
+const activeCacheFiles = new Set()
+
+export async function pruneMediaCache(dir, {
+  maxBytes = 512 * 1024 * 1024, maxEntries = 4096, maxAge = 30 * 86400_000,
+  protectedPath,
+} = {}) {
+  const entries = await readdir(dir, { withFileTypes: true })
+  const files = (await Promise.all(entries.filter(entry => entry.isFile()
+    && /^[a-f0-9]{32,64}\.(webp|png|jpg|mp4)$/.test(entry.name)).map(async entry => {
+    const path = join(dir, entry.name)
+    const info = await stat(path).catch(() => null)
+    return info && { path, size: info.size, time: info.mtimeMs }
+  }))).filter(Boolean).sort((a, b) => a.time - b.time)
+  let bytes = files.reduce((total, file) => total + file.size, 0)
+  let count = files.length
+  const cutoff = Date.now() - maxAge
+  for (const file of files) {
+    if (file.path === protectedPath || activeCacheFiles.has(file.path)) continue
+    if (file.time >= cutoff && bytes <= maxBytes && count <= maxEntries) break
+    if (await unlink(file.path).then(() => true, error => error.code === 'ENOENT')) {
+      bytes -= file.size
+      count--
+    }
+  }
+}
+
+function scheduleMediaCacheSweep(dir, path) {
+  const now = Date.now()
+  const sweep = cacheSweeps.get(dir)
+  if (sweep && now - sweep.at < 60_000) {
+    sweep.current = path
+    return
+  }
+  const next = { at: now, current: path }
+  cacheSweeps.set(dir, next)
+  const timer = setTimeout(() => {
+    void pruneMediaCache(dir, { protectedPath: next.current }).catch(() => {})
+  }, 1000)
+  timer.unref()
+}
+
 async function rememberThumbnail(key, result) {
   const buffer = result.size <= MAX_THUMB_BUFFER ? await readFile(result.path).catch(() => undefined) : undefined
   if (result.size <= MAX_THUMB_BUFFER && buffer?.length !== result.size) return result
@@ -338,7 +380,11 @@ export async function resolveOptimizedMedia({
   if (memory) {
     thumbnailCache.delete(sourceKey)
     thumbnailCache.set(sourceKey, memory)
-    return { ...memory, cacheHit: true }
+    if (memory.buffer || (await stat(memory.path).catch(() => null))?.size === memory.size) {
+      scheduleMediaCacheSweep(cacheDir, memory.path)
+      return { ...memory, cacheHit: true }
+    }
+    thumbnailCache.delete(sourceKey)
   }
   const meta = await detectImageFormatAndSize(sourcePath)
   if (!meta) return originalResult()
@@ -371,6 +417,7 @@ export async function resolveOptimizedMedia({
 
   const existing = await stat(cachedPath).catch(() => null)
   if (existing?.isFile() && existing.size > 0) {
+    scheduleMediaCacheSweep(cacheDir, cachedPath)
     return rememberThumbnail(sourceKey, {
       path: cachedPath,
       mime: outMime,
@@ -390,6 +437,7 @@ export async function resolveOptimizedMedia({
     const concurrencyLimit = isBackground
       ? (maxBackgroundConcurrency ?? maxConcurrency ?? DEFAULT_BACKGROUND_THUMB_CONCURRENCY)
       : (maxConcurrency ?? DEFAULT_THUMB_CONCURRENCY)
+    activeCacheFiles.add(cachedPath)
     job = pool.run(concurrencyLimit, Boolean(firstFrame), async () => {
       await mkdir(cacheDir, { recursive: true })
       const recheck = await stat(cachedPath).catch(() => null)
@@ -404,6 +452,7 @@ export async function resolveOptimizedMedia({
       }
       return { ...generated, cacheHit: false }
     }).finally(() => {
+      activeCacheFiles.delete(cachedPath)
       if (thumbInflight.get(inflightKey) === job) thumbInflight.delete(inflightKey)
     })
     thumbInflight.set(inflightKey, job)
@@ -411,6 +460,7 @@ export async function resolveOptimizedMedia({
 
   const resolved = await job
   if (!resolved) return originalResult()
+  scheduleMediaCacheSweep(cacheDir, resolved.path)
   return rememberThumbnail(sourceKey, {
     path: resolved.path,
     mime: outMime,
@@ -492,8 +542,12 @@ export async function resolveBackgroundVideo(path, cacheDir, exec = execFileAsyn
   const key = createHash('sha256').update(JSON.stringify(['proxy-v1', path, revision])).digest('hex')
   const proxy = join(cacheDir, `${key}.mp4`)
   const cached = await stat(proxy).catch(() => null)
-  if (cached?.isFile() && cached.size > 0) return { path: proxy }
+  if (cached?.isFile() && cached.size > 0 && BigInt(cached.size) < source.size) {
+    scheduleMediaCacheSweep(cacheDir, proxy)
+    return { path: proxy }
+  }
   if (!videoJobs.has(proxy) && videoJobs.size < 8) {
+    activeCacheFiles.add(proxy)
     videoJobs.set(proxy, videoPool.run(1, false, async () => {
       const temporary = join(cacheDir, `${key}.${randomUUID()}.tmp.mp4`)
       try {
@@ -503,13 +557,17 @@ export async function resolveBackgroundVideo(path, cacheDir, exec = execFileAsyn
           '-map', '0:v:0', '-vf', "scale=w='min(960,iw)':h='min(540,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
           '-r', '24', '-c:v', 'libx264', '-threads', '2', '-crf', '26', '-pix_fmt', 'yuv420p',
           '-movflags', '+faststart', '-an', temporary], { timeout: 120_000 })
-        if (sourceRevision(await stat(path, { bigint: true })) === revision && (await stat(temporary)).size > 0) {
+        const proxySize = (await stat(temporary, { bigint: true })).size
+        if (sourceRevision(await stat(path, { bigint: true })) === revision && proxySize > 0n && proxySize < source.size
+          && proxySize <= BigInt(MAX_BACKGROUND_VIDEO_BYTES)) {
           await rename(temporary, proxy)
           videoJobs.delete(proxy)
+          scheduleMediaCacheSweep(cacheDir, proxy)
         }
       } catch {
         // Keep serving the source when a transcoder is unavailable or fails.
       } finally {
+        activeCacheFiles.delete(proxy)
         await unlink(temporary).catch(() => {})
         if (videoJobs.has(proxy)) {
           const retry = setTimeout(() => videoJobs.delete(proxy), 60_000)
