@@ -718,18 +718,28 @@
   // rebuilding the tree, while forwarding every change to the actual rows.
   function sameWorkspaceSessionList(before, next) {
     if (before === next) return true
-    if (before.ids !== next.ids || before.phase !== next.phase ||
+    if (!before || !next || before.phase !== next.phase ||
         before.projectionsBySession !== next.projectionsBySession) return false
+    const beforeIds = before.ids, nextIds = next.ids
+    if (beforeIds !== nextIds) {
+      if (!Array.isArray(beforeIds) || !Array.isArray(nextIds) || beforeIds.length !== nextIds.length) return false
+      for (let i = 0; i < beforeIds.length; i++) {
+        if (beforeIds[i] !== nextIds[i]) return false
+      }
+    }
     if (before.byId === next.byId) return true
-    return Object.keys(before.byId).length === Object.keys(next.byId).length &&
-      Object.entries(next.byId).every(([id, row]) => {
-        const previous = before.byId[id]
-        if (previous === row) return true
-        if (!previous || previous.retainedBy?.mainView !== row.retainedBy?.mainView) return false
-        const fields = Object.keys(row)
-        return fields.length === Object.keys(previous).length && fields.every(key =>
-          key === 'retainedBy' || (Object.hasOwn(previous, key) && Object.is(previous[key], row[key])))
-      })
+    if (!before.byId || !next.byId) return false
+    const beforeKeys = Object.keys(before.byId), nextKeys = Object.keys(next.byId)
+    if (beforeKeys.length !== nextKeys.length) return false
+    return nextKeys.every(id => {
+      const row = next.byId[id]
+      const previous = before.byId[id]
+      if (previous === row) return true
+      if (!previous || !row || previous.retainedBy?.mainView !== row.retainedBy?.mainView) return false
+      const fields = Object.keys(row)
+      return fields.length === Object.keys(previous).length && fields.every(key =>
+        key === 'retainedBy' || (Object.hasOwn(previous, key) && Object.is(previous[key], row[key])))
+    })
   }
   // The native catalogs and the saved CLI directory are independent. A cold
   // native list may already contain the restored session while both still load.

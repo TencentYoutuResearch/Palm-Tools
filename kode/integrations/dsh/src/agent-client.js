@@ -118,19 +118,56 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         // Prefer the notification stream the window already holds; a separate
         // `/api/kode/runtimes` EventSource would take another of the page's six
         // HTTP/1.1 connections from media and API reads.
+        const DIRECTORY_CHANGED_DEBOUNCE_MS = 200
+        const DIRECTORY_CHANGED_MAX_WAIT_MS = 600
         let revision = 0
-        const align = () => {
+        let alignTimer, alignBurstStart = 0, pendingNamesRefresh = false
+        const cancelAlignTimer = () => {
+          if (alignTimer !== undefined) {
+            clearTimeout(alignTimer)
+            alignTimer = undefined
+          }
+          alignBurstStart = 0
+        }
+        const disposeAlignTimer = () => {
+          cancelAlignTimer()
+          pendingNamesRefresh = false
+        }
+        const runAlign = () => {
+          const shouldRefreshNames = pendingNamesRefresh
+          cancelAlignTimer()
+          pendingNamesRefresh = false
           void refreshWorkspaceDirectory({ invalidated: true })
           void refreshSessionTree({ force: true, invalidated: true })
+          if (shouldRefreshNames && typeof nameListeners !== 'undefined' && nameListeners.size && !globalThis.document?.hidden) {
+            void refreshNames({ minIntervalMs: NAMES_EVENT_THROTTLE_MS })
+          }
+        }
+        const align = () => { runAlign() }
+        const scheduleAlign = ({ names = false } = {}) => {
+          if (names) pendingNamesRefresh = true
+          const now = Date.now()
+          if (!alignBurstStart) alignBurstStart = now
+          const remaining = DIRECTORY_CHANGED_MAX_WAIT_MS - (now - alignBurstStart)
+          if (alignTimer !== undefined) {
+            clearTimeout(alignTimer)
+            alignTimer = undefined
+          }
+          if (remaining <= 0) {
+            runAlign()
+            return
+          }
+          alignTimer = setTimeout(runAlign, Math.min(DIRECTORY_CHANGED_DEBOUNCE_MS, remaining))
         }
         const visible = () => { if (!document.hidden) align() }
         const wakeEvents = ['focus', 'online', 'kode-system-resume']
         for (const event of wakeEvents) globalThis.window?.addEventListener?.(event, align)
         globalThis.document?.addEventListener?.('visibilitychange', visible)
-        const changed = next => {
-          if (!Number.isSafeInteger(next) || next <= revision) return
+        const changed = (next, options) => {
+          if (!Number.isSafeInteger(next) || next <= revision) return false
           revision = next
-          align()
+          scheduleAlign(options)
+          return true
         }
         let directory, stopDirectory, deadline, reconnect, heartbeatTimeouts = 0
         const openDirectory = () => {
@@ -149,9 +186,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
           source.addEventListener('directory_changed', event => {
             expectHeartbeat()
             const next = JSON.parse(event.data).revision
-            const advanced = Number.isSafeInteger(next) && next > revision
-            changed(next)
-            if (advanced && nameListeners.size && !document.hidden) void refreshNames({ minIntervalMs: NAMES_EVENT_THROTTLE_MS })
+            changed(next, { names: true })
           })
           expectHeartbeat()
         }
@@ -166,6 +201,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
           openDirectory()
         }
         return () => {
+          disposeAlignTimer()
           if (deadline !== undefined) clearTimeout(deadline)
           if (reconnect !== undefined) clearTimeout(reconnect)
           for (const event of wakeEvents) globalThis.window?.removeEventListener?.(event, align)
