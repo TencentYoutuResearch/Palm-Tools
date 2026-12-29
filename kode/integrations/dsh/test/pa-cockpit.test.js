@@ -41,7 +41,6 @@ export {
   resolvePaRevisionKindLabel,
   extractPaProposalPatchPreview,
   shouldPaAutoScrollToBottom,
-  collectPaInFlightActivity,
   buildPaThreadRotateRequest,
   resolveDiscussSessionReceipt,
   resolveDevicePartnerRoster,
@@ -384,52 +383,10 @@ test('PA thread rotate request, team evolution category badges, and discuss_with
   }), { sessionId: null, discussMessageId: 'dm-3', session: null })
 })
 
-test('PA M3 helpers collect in-flight partner contacts/tasks, extract structured patch previews, and compute 4-metric revision deltas', () => {
+test('PA M3 helpers extract structured patch previews, and compute 4-metric revision deltas', () => {
   assert.equal(mod.shouldPaAutoScrollToBottom({ force: true, scrollTop: 0, clientHeight: 400, scrollHeight: 2000 }), true)
   assert.equal(mod.shouldPaAutoScrollToBottom({ force: false, scrollTop: 1550, clientHeight: 400, scrollHeight: 2000 }), true)
   assert.equal(mod.shouldPaAutoScrollToBottom({ force: false, scrollTop: 500, clientHeight: 400, scrollHeight: 2000 }), false)
-
-  const inFlight = mod.collectPaInFlightActivity([
-    {
-      device_id: 'Mac-Studio',
-      online: true,
-      active_contacts: [
-        {
-          dispatch_id: 'd-1',
-          bot_id: 'bot-builder',
-          bot_name: 'kode builder',
-          device_id: 'Mac-Studio',
-          mode: 'delegate',
-          summary: '正在构建 DSH 打包产物',
-          status: 'running',
-          target_session_id: '804',
-          updated_at_ms: 2000,
-        },
-        {
-          dispatch_id: 'd-done',
-          bot_id: 'bot-old',
-          bot_name: 'old',
-          device_id: 'Mac-Studio',
-          mode: 'delegate',
-          summary: 'done',
-          status: 'done',
-          target_session_id: '801',
-          updated_at_ms: 1000,
-        },
-      ],
-      partner_tasks: [
-        { label: 'duplicate by session', idle: false, session_id: '804', status: 'running', updated_at_ms: 1900 },
-        { label: 'Rust 单测回归', idle: false, bot_name: 'Rust 引擎师', session_id: '805', status: 'in_progress', updated_at_ms: 1800 },
-        { label: 'idle task', idle: true, session_id: '806', status: 'idle', updated_at_ms: 1700 },
-      ],
-    },
-  ])
-  assert.equal(inFlight.contacts.length, 1)
-  assert.equal(inFlight.tasks.length, 1)
-  assert.equal(inFlight.totalCount, 2)
-  assert.equal(inFlight.primary.botName, 'kode builder')
-  assert.equal(inFlight.primary.sessionId, '804')
-  assert.equal(inFlight.primary.statusLabel, '运行中')
 
   const dodPatch = mod.extractPaProposalPatchPreview({
     category: 'verification_dod',
@@ -509,7 +466,6 @@ test('PA UI source and PA i18n entries contain zero "全局" or "Global" wording
     '伙伴记忆进化', '伙伴配置调优', '新建伙伴提案', '指挥 →',
     '验证规则补丁', '路由规则修订', '进化回滚 / 调优', '拉取最新并重试',
     '进化版本与效果评估', '一键回滚', '返工率', '首次通过率', '用户纠正率', '每结案有效 Token',
-    '正在联系 {name} · {status}', '在途清单', '查看会话',
   ]
   for (const key of paKeys) {
     const row = messagesTable.messages[key]
@@ -520,7 +476,7 @@ test('PA UI source and PA i18n entries contain zero "全局" or "Global" wording
 })
 
 const chrome = resolveChrome()
-test('PA Plan A native topbar, runtime controls, inbox, and memory grid fit light, dark, and narrow viewports without overflow', { skip: !chrome }, async () => {
+test('PA Plan A native topbar, runtime controls, offline status, and memory grid fit light, dark, and narrow viewports without overflow', { skip: !chrome }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'kode-pa-layout-'))
   try {
     const page = join(dir, 'pa.html')
@@ -538,7 +494,7 @@ test('PA Plan A native topbar, runtime controls, inbox, and memory grid fit ligh
           + '<div class="kode-pa-taste-grid"><div class="kode-pa-taste-slot"><div class="kode-pa-ts-val">' + 'longtoken'.repeat(24) + '</div></div>'
           + '<div class="kode-pa-taste-slot"><div class="kode-pa-ts-val">克制极简</div></div></div>'
           + '</div></div>'
-          + '<div class="kode-pa-composer-dock"><div class="kode-pa-inbox-dock"><div class="kode-pa-inbox-head">Inbox</div></div><small>Offline</small><div class="kode-pa-composer-shell">'
+          + '<div class="kode-pa-composer-dock"><small role="status">Offline</small><div class="kode-pa-composer-shell">'
           + '<textarea class="kode-pa-textarea"></textarea>'
           + '<div class="kode-pa-comp-bar"><div class="kode-pa-comp-left">'
           + '<button class="kode-pa-chip-picker ghost"><span>Antigravity</span></button></div>'
@@ -553,12 +509,9 @@ test('PA Plan A native topbar, runtime controls, inbox, and memory grid fit ligh
           const root = doc.querySelector('.kode-pa-page')
           const grid = doc.querySelector('.kode-pa-taste-grid')
           const rect = selector => doc.querySelector(selector).getBoundingClientRect()
-          const inbox = rect('.kode-pa-inbox-dock')
           const shell = rect('.kode-pa-composer-shell')
           const offline = rect('small')
-          const aligned = inbox.left - shell.left === 16 && shell.right - inbox.right === 16
-            && offline.top - inbox.bottom === 6 && shell.top - offline.bottom === 6
-            && rect('.kode-pa-inbox-head').height === 36
+          const aligned = shell.top - offline.bottom === 6
             && Math.abs(offline.left + offline.right - shell.left - shell.right) < 1
           return [false, true].map(dark => {
             doc.body.toggleAttribute('data-ds-dark-theme', dark)
@@ -752,14 +705,21 @@ test('incognito keeps the main draft separate and busy Enter preserves IME handl
   assert.equal((source.match(/className: 'kode-pa-btn-sec', onClick: \(\) => openMemoryPage/g) ?? []).length, 2)
 })
 
-test('terminal activity and injected PA messages never show as work', () => {
-  const terminal = ['replied', 'rejected', 'expired'].map(status => ({ status }))
-  assert.equal(mod.collectPaInFlightActivity([{ active_contacts: terminal, partner_tasks: terminal }]).totalCount, 0)
+test('injected PA messages never show as work', () => {
   for (const tag of ['pa-profile-delta', 'pa-profile-full', 'pa-task-reconcile', 'pa-reflection']) {
     assert.equal(mod.stripPaProposalPrefix('<' + tag + ' version="2">a\nb</' + tag + '>').text, '')
   }
   assert.equal(mod.paInboxReviewCount({ pending_inbox_count: 9 }, []), 0)
-  assert.match(source, /!incognito && !contextProposal && totalPendingCount > 0 && h\(PaInboxDock/)
+})
+
+test('chat omits duplicate bars while offline status, Inbox badge and Partner actions remain', () => {
+  assert.doesNotMatch(source, /kode-pa-inbox-dock|kode-pa-inflight-bar|PaInboxDock|data-pa-inflight/)
+  assert.match(source, /paOfflineQueueCount\(paState\) > 0 && h\('small', { role: 'status' }/)
+  assert.match(source, /tab.id === 'inbox' && totalPendingCount > 0 .*kode-pa-tab-count/)
+  assert.match(source, /inbox.primary.map\(renderInboxCard\)/)
+  const partners = source.slice(source.indexOf("activeTab === 'partners' && h('section'"))
+  assert.match(partners, /partners.map[\s\S]*commandPartner\(partner.name, device.device_id\)/)
+  assert.match(partners, /tasks.map[\s\S]*setTargetDevice\(device.device_id\)\s+setActiveTab\('chat'\)/)
   assert.doesNotMatch(source, /querySelectorAll\('\.kode-pa-action-card'/)
 })
 
@@ -780,7 +740,7 @@ test('PA counts a mirrored proposal once and distinguishes daily fixes from othe
   assert.ok(!mod.isPaReflection({ id: 'manual', payload: proposal }))
 })
 
-test('Inbox previews pending decisions before reflections and keeps history out of chat', () => {
+test('Inbox groups proposals and local tasks separately from reflections', () => {
   const reflection = { id: 'task-pa-1', status: 'pending', category: 'verification_dod', payload: { evidence: { commits: [] } } }
   const local = { id: 'task-pa-2', payload: { proposal: { category: 'architecture_smell', evidence: { commits: [] } } } }
   const manual = { id: 'manual', status: 'pending' }
@@ -789,9 +749,7 @@ test('Inbox previews pending decisions before reflections and keeps history out 
   const mixed = mod.paInboxGroups([reflection, manual, done], [local, partner])
   assert.deepEqual(mixed.primary, [manual, done, partner])
   assert.deepEqual(mixed.reflections, [reflection, local])
-  assert.deepEqual(mixed.preview, [manual, partner, reflection])
   assert.deepEqual(mod.paInboxGroups([reflection], [local]), {
-    primary: [], reflections: [reflection, local], preview: [reflection, local],
+    primary: [], reflections: [reflection, local],
   })
-  assert.deepEqual(mod.paInboxGroups([done], []).preview, [])
 })

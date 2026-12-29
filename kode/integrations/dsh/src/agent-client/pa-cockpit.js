@@ -632,117 +632,6 @@
     pointer-events: none;
     background: linear-gradient(transparent, var(--pa-canvas));
   }
-  .kode-pa-inflight-bar {
-    max-width: 760px;
-    width: 100%;
-    margin: 0 auto 8px;
-    border-radius: 10px;
-    background: var(--pa-surface);
-    border: 1px solid var(--pa-border);
-    box-shadow: var(--pa-card-shadow);
-    overflow: hidden;
-  }
-  .kode-pa-inflight-row {
-    min-height: 34px;
-    padding: 6px 12px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    font-size: 12px;
-    color: var(--pa-ink-2);
-  }
-  .kode-pa-inflight-main {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    min-width: 0;
-    flex: 1;
-  }
-  .kode-pa-inflight-text {
-    color: var(--pa-ink);
-    font-weight: 500;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .kode-pa-inflight-count {
-    flex: none;
-    font-size: 11.5px;
-    color: var(--pa-muted);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-  .kode-pa-inflight-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    flex: none;
-  }
-  .kode-pa-inflight-btn {
-    height: 22px;
-    padding: 0 8px;
-    border-radius: 6px;
-    border: 1px solid var(--pa-border);
-    background: transparent;
-    color: var(--pa-ink-2);
-    font-size: 11.5px;
-    font-weight: 500;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    white-space: nowrap;
-    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
-  }
-  .kode-pa-inflight-btn:hover {
-    background: var(--pa-subtle);
-    border-color: var(--pa-border-strong);
-    color: var(--pa-ink);
-  }
-  .kode-pa-inflight-btn.accent {
-    color: var(--pa-accent);
-    border-color: var(--pa-accent-border);
-    background: var(--pa-accent-soft);
-  }
-  .kode-pa-inflight-list {
-    border-top: 1px solid var(--pa-divider);
-    background: var(--pa-subtle);
-    display: flex;
-    flex-direction: column;
-  }
-  .kode-pa-inflight-item {
-    padding: 7px 12px;
-    border-bottom: 1px solid var(--pa-divider);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    font-size: 12px;
-  }
-  .kode-pa-inflight-item:last-child { border-bottom: 0; }
-  .kode-pa-inflight-item-info {
-    min-width: 0;
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-  .kode-pa-inflight-item-head {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--pa-ink);
-    font-weight: 500;
-    min-width: 0;
-  }
-  .kode-pa-inflight-item-sub {
-    font-size: 11.5px;
-    color: var(--pa-muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
   .kode-pa-dot.pulse {
     animation: kode-pa-pulse 1.8s ease-in-out infinite;
   }
@@ -2242,28 +2131,20 @@
   .kode-pa-compact-row[data-phase=degraded] {background:var(--pa-amber-soft);border:1px solid var(--pa-amber-border)}
   .kode-pa-compact-row[data-phase=reinjected] summary {color:var(--pa-ok);background:var(--pa-ok-soft)}
   .kode-pa-topbar { padding-inline-start: max(16px, var(--dsh-frame-leading-clearance, 0px)); }
-  .kode-pa-inbox-dock, .kode-pa-reflections {
+  .kode-pa-reflections {
     box-sizing: border-box;
     border-radius: var(--dsw-radius-lg, 16px);
     overflow: hidden;
     flex: none;
     color: var(--pa-ink-2);
   }
-  .kode-pa-inbox-dock {
-    width: min(760px, calc(100% - 32px));
-    background: var(--dsw-specific-menu, var(--pa-surface));
-    backdrop-filter: var(--dsw-menu-backdrop-filter, blur(18px));
-    border: .5px solid var(--dsw-alias-border-l1, var(--pa-divider));
-    box-shadow: var(--dsw-elevation-panel, var(--pa-popover-shadow));
-  }
-  .kode-pa-inbox-head, .kode-pa-inbox-toggle {
+  .kode-pa-inbox-toggle {
     display: flex;
     align-items: center;
     gap: 8px;
     min-width: 0;
   }
-  .kode-pa-inbox-head { height: 36px; padding: 0 12px; }
-  .kode-pa-inbox-toggle, .kode-pa-inbox-go {
+  .kode-pa-inbox-toggle {
     background: transparent;
     border: 0;
     padding: 0;
@@ -2273,18 +2154,15 @@
     white-space: nowrap;
   }
   .kode-pa-inbox-toggle { flex: 1; height: 100%; overflow: hidden; }
-  .kode-pa-inbox-toggle:disabled { cursor: default; }
   .kode-pa-inbox-toggle svg { flex: none; }
-  .kode-pa-inbox-go { flex: none; }
-  .kode-pa-inbox-go, .kode-pa-inbox-toggle:hover { color: var(--pa-accent); }
-  .kode-pa-inbox-summary, .kode-pa-inbox-preview li {
+  .kode-pa-inbox-toggle:hover { color: var(--pa-accent); }
+  .kode-pa-inbox-summary {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--pa-muted);
     font-size: 12px;
   }
-  .kode-pa-inbox-preview { margin: 0; padding: 4px 14px 10px; line-height: 24px; }
   .kode-pa-reflections {
     background: var(--dsw-alias-bg-module-platform, var(--pa-subtle));
     border: .5px solid var(--dsw-alias-border-l2, var(--pa-border));
@@ -2352,27 +2230,7 @@
       const group = isPaReflection(row) ? reflections : primary
       group.push(row)
     }
-    const waiting = new Set(tasks)
-    const preview = [...primary, ...reflections]
-      .filter(row => row.status === 'pending' || waiting.has(row))
-      .slice(0, 3)
-    return { primary, reflections, preview }
-  }
-
-  function PaInboxDock({ count, preview, onReview }) {
-    const [open, setOpen] = useState(false)
-    const titles = preview.map(proposalDisplayTitle)
-    return h('div', { className: 'kode-pa-inbox-dock' },
-      h('div', { className: 'kode-pa-inbox-head' },
-        h('button', {
-          type: 'button', className: 'kode-pa-inbox-toggle', disabled: !titles.length,
-          'aria-expanded': open && !!titles.length, onClick: () => setOpen(value => !value),
-        }, h(IconMailReadOutlineRegular, { size: 16 }), kodeT('收件箱待拍板'),
-        h('span', { className: 'kode-pa-tab-count' }, count),
-        h('span', { className: 'kode-pa-inbox-summary' }, open ? kodeT('收起') : titles[0])),
-        h('button', { type: 'button', className: 'kode-pa-inbox-go', onClick: onReview }, kodeT('去处理'), ' →')),
-      open && titles.length > 0 && h('ul', { className: 'kode-pa-inbox-preview' },
-        ...titles.map((title, index) => h('li', { key: preview[index].id, title }, title))))
+    return { primary, reflections }
   }
 
   function PaReflectionGroup({ rows, renderCard }) {
@@ -2609,98 +2467,6 @@
     if (force) return true
     if (scrollHeight <= clientHeight) return true
     return (scrollHeight - (scrollTop + clientHeight)) <= threshold
-  }
-
-  function normalizePaActivityStatus(status) {
-    const key = String(status ?? '').trim().toLowerCase()
-    const map = {
-      running: '运行中',
-      in_progress: '进行中',
-      contacting: '联络中',
-      dispatched: '已派单',
-      active: '运行中',
-      working: '运行中',
-      waiting: '等待中',
-      queued: '排队中',
-      pending: '派单中',
-    }
-    return map[key] || (status ? String(status) : '运行中')
-  }
-
-  function collectPaInFlightActivity(devices) {
-    const list = Array.isArray(devices) ? devices : []
-    const terminal = new Set(['done', 'completed', 'cancelled', 'closed', 'failed', 'error', 'idle', 'replied', 'rejected', 'expired'])
-    const contacts = []
-    const tasks = []
-    const seenSessions = new Set()
-    const seenIds = new Set()
-
-    for (const device of list) {
-      if (!device || typeof device !== 'object') continue
-      const deviceId = String(device.device_id ?? '').trim()
-      const rawContacts = Array.isArray(device.active_contacts) ? device.active_contacts : []
-      for (const c of rawContacts) {
-        if (!c || typeof c !== 'object') continue
-        const status = String(c.status ?? 'running').trim().toLowerCase()
-        if (terminal.has(status)) continue
-        const sessionId = normalizePaSessionId(c.target_session_id) ?? normalizePaSessionId(c.messaging_session_id)
-        const id = String(c.dispatch_id || `${deviceId}:${c.bot_id || c.bot_name}:${sessionId || contacts.length}`)
-        if (seenIds.has(id)) continue
-        seenIds.add(id)
-        if (sessionId) seenSessions.add(sessionId)
-        contacts.push({
-          id,
-          kind: 'contact',
-          botId: String(c.bot_id ?? ''),
-          botName: String(c.bot_name || c.bot_id || '伙伴'),
-          deviceId: String(c.device_id || deviceId),
-          summary: String(c.summary ?? '').trim(),
-          status,
-          statusLabel: normalizePaActivityStatus(status),
-          sessionId,
-          updatedAtMs: Number(c.updated_at_ms) || 0,
-        })
-      }
-    }
-
-    for (const device of list) {
-      if (!device || typeof device !== 'object') continue
-      const deviceId = String(device.device_id ?? '').trim()
-      const rawTasks = Array.isArray(device.partner_tasks) ? device.partner_tasks : []
-      for (const t of rawTasks) {
-        if (!t || typeof t !== 'object' || t.idle) continue
-        const status = String(t.status ?? 'running').trim().toLowerCase()
-        if (terminal.has(status)) continue
-        const sessionId = normalizePaSessionId(t.session_id) ?? normalizePaSessionId(t.messaging_session_id)
-        if (sessionId && seenSessions.has(sessionId)) continue
-        const id = String(t.task_id || `${deviceId}:${t.label}:${sessionId || tasks.length}`)
-        if (seenIds.has(id)) continue
-        seenIds.add(id)
-        tasks.push({
-          id,
-          kind: 'task',
-          botId: String(t.bot_id ?? ''),
-          botName: String(t.bot_name || t.label || '伙伴'),
-          deviceId: String(t.device_id || deviceId),
-          summary: String(t.label ?? '').trim(),
-          status,
-          statusLabel: normalizePaActivityStatus(status),
-          sessionId,
-          updatedAtMs: Number(t.updated_at_ms) || 0,
-        })
-      }
-    }
-
-    contacts.sort((a, b) => b.updatedAtMs - a.updatedAtMs)
-    tasks.sort((a, b) => b.updatedAtMs - a.updatedAtMs)
-    const items = [...contacts, ...tasks]
-    return {
-      contacts,
-      tasks,
-      items,
-      primary: items[0] ?? null,
-      totalCount: items.length,
-    }
   }
 
   function buildPaThreadRotateRequest(summaryHint) {
@@ -4327,7 +4093,7 @@
       }))
   }
 
-  function KodePaPage({ sessions, openSession } = {}) {
+  function KodePaPage({ sessions } = {}) {
     const [activeTab, setActiveTab] = useState('chat')
     const [paState, setPaState] = useState(null)
     const [proposals, setProposals] = useState([])
@@ -4336,7 +4102,6 @@
     const [revertingRevisionId, setRevertingRevisionId] = useState(null)
     const [inboxConflict, setInboxConflict] = useState(null)
     const [memoryConflict, setMemoryConflict] = useState(null)
-    const [inFlightExpanded, setInFlightExpanded] = useState(false)
     const [proposalFilter, setProposalFilter] = useState('pending')
     const [loading, setLoading] = useState(true)
     const [unavailable, setUnavailable] = useState(false)
@@ -4346,7 +4111,6 @@
     const [incognito, setIncognito] = useState('')
     const [queue, setQueue] = useState([])
     const [submitting, setSubmitting] = useState(false)
-    const [offscreen, setOffscreen] = useState(false)
     const mainDraft = useRef(null)
     const restoreScroll = useRef(null)
     const privateRef = useRef('')
@@ -5186,13 +4950,6 @@
       }
     }
 
-    const openPartnerSession = async sessionId => {
-      const normalized = normalizePaSessionId(sessionId)
-      if (!normalized || typeof openSession !== 'function') return
-      const nativeId = resolveNativePaSessionTarget(sessions?.getSnapshot?.()?.byId, null, normalized)
-      await openSession(nativeId ?? normalized)
-    }
-
     const deleteEpisode = async id => {
       setBusy(true)
       setMemoryNotice(null)
@@ -5226,7 +4983,6 @@
 
     const devices = Array.isArray(paState?.devices) ? paState.devices : []
     const onlineCount = devices.filter(d => d.online).length
-    const inFlightActivity = useMemo(() => collectPaInFlightActivity(devices), [devices])
     const allMentionItems = useMemo(() => collectPaMentionItems(devices), [devices])
     const mentionTrigger = useMemo(() => findPaMentionTrigger(draft, caretPos), [draft, caretPos])
     const mentionOpen = !incognito && Boolean(mentionTrigger && mentionTrigger.start !== mentionDismissedStart)
@@ -5455,8 +5211,6 @@
                   'aria-live': 'polite',
                   onScroll: event => {
                     const node = event.currentTarget
-                    const card = Array.from(node.querySelectorAll('.kode-pa-communication')).at(-1)
-                    setOffscreen(Boolean(card && card.getBoundingClientRect().bottom < node.getBoundingClientRect().top))
                     chatStickBottomRef.current = shouldPaAutoScrollToBottom({
                       scrollTop: node.scrollTop,
                       clientHeight: node.clientHeight,
@@ -5521,54 +5275,12 @@
 
                 // Native DSH Composer Dock
                 h('div', { className: 'kode-pa-composer-dock' },
-                  !incognito && !contextProposal && totalPendingCount > 0 && h(PaInboxDock, {
-                    count: totalPendingCount, preview: inbox.preview,
-                    onReview: () => { setProposalFilter('pending'); setActiveTab('inbox') },
-                  }),
                   !incognito && paOfflineQueueCount(paState) > 0 && h('small', { role: 'status' },
                     kodeT('{n} 条消息离线排队中，主设备恢复在线后自动派发', { n: paOfflineQueueCount(paState) })),
                   ...queue.map(item => h('div', { key: item.id ?? item.item_id, className: 'kode-pa-queue-dock' },
                     h('span', null, item.text),
                     ...[['edit', kodeT('编辑')], ['steer', kodeT('插话')], ['remove', kodeT('撤回')]].map(([action, label]) =>
                       h('button', { type: 'button', className: 'kode-pa-btn-txt', key: action, onClick: () => void queueAction(item, action) }, label)))),
-                  !incognito && (offscreen || inFlightActivity.totalCount > 1) && inFlightActivity.primary && h('div', { className: 'kode-pa-inflight-bar', 'data-pa-inflight': 'true', role: 'status' },
-                    h('div', { className: 'kode-pa-inflight-row' },
-                      h('div', { className: 'kode-pa-inflight-main' },
-                        h('span', { className: 'kode-pa-dot accent pulse' }),
-                        h('span', { className: 'kode-pa-inflight-text' },
-                          inFlightActivity.primary.kind === 'contact'
-                            ? kodeT('正在联系 {name} · {status}', { name: inFlightActivity.primary.botName, status: kodeT(inFlightActivity.primary.statusLabel) })
-                            : kodeT('在途派单 · {name} · {status}', { name: inFlightActivity.primary.botName, status: kodeT(inFlightActivity.primary.statusLabel) })),
-                        inFlightActivity.totalCount > 1 && h('span', { className: 'kode-pa-inflight-count' },
-                          kodeT('· 共 {n} 项在途', { n: inFlightActivity.totalCount }))),
-                      h('div', { className: 'kode-pa-inflight-actions' },
-                        inFlightActivity.primary.sessionId && typeof openSession === 'function' && h('button', {
-                          type: 'button',
-                          className: 'kode-pa-inflight-btn accent',
-                          'data-pa-open-session': inFlightActivity.primary.sessionId,
-                          onClick: () => void openPartnerSession(inFlightActivity.primary.sessionId),
-                        }, kodeT('查看会话')),
-                        (inFlightActivity.totalCount > 1 || Boolean(inFlightActivity.primary.summary)) && h('button', {
-                          type: 'button',
-                          className: 'kode-pa-inflight-btn',
-                          'aria-expanded': inFlightExpanded,
-                          onClick: () => setInFlightExpanded(open => !open),
-                        }, inFlightExpanded ? kodeT('收起') : kodeT('在途清单')))),
-                    inFlightExpanded && h('div', { className: 'kode-pa-inflight-list' },
-                      ...inFlightActivity.items.map(item => h('div', { key: item.id, className: 'kode-pa-inflight-item' },
-                        h('div', { className: 'kode-pa-inflight-item-info' },
-                          h('div', { className: 'kode-pa-inflight-item-head' },
-                            h('span', { className: `kode-pa-dot ${item.kind === 'contact' ? 'accent' : 'amber'}` }),
-                            h('span', null, item.botName),
-                            h('span', { className: 'kode-pa-inflight-count' }, `· ${kodeT(item.statusLabel)}`),
-                            devices.length > 1 && item.deviceId && h('span', { className: 'kode-pa-inflight-count' }, `· ${item.deviceId}`)),
-                          item.summary && h('div', { className: 'kode-pa-inflight-item-sub' }, item.summary)),
-                        item.sessionId && typeof openSession === 'function' && h('button', {
-                          type: 'button',
-                          className: 'kode-pa-inflight-btn',
-                          'data-pa-open-session': item.sessionId,
-                          onClick: () => void openPartnerSession(item.sessionId),
-                        }, kodeT('查看会话')))))),
                   h(ComposerShell, { files },
                     mentionOpen && h('div', {
                       className: 'kode-pa-mention-popover',
