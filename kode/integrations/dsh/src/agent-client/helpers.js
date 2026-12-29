@@ -1,9 +1,9 @@
-const CORDIS_ORIGINAL = typeof Symbol === 'function' ? Symbol.for('cordis.original') : undefined
 // Unwraps Cordis service proxies (including multi-layer proxies) to the underlying
 // Service instance so React dependency arrays stay stable across per-render proxy
 // allocations while still re-subscribing when a Service is replaced (A -> B).
 function cordisKey(value) {
   let cur = value
+  const CORDIS_ORIGINAL = typeof Symbol === 'function' ? Symbol.for('cordis.original') : undefined
   if (!CORDIS_ORIGINAL) return cur
   for (let depth = 0; depth < 8 && cur && (typeof cur === 'object' || typeof cur === 'function'); depth++) {
     let next

@@ -571,7 +571,8 @@
     const sourceKey = typeof cordisKey === 'function'
       ? cordisKey(source)
       : (typeof Symbol === 'function' && source && typeof source === 'object' ? (source[Symbol.for('cordis.original')] ?? source) : source)
-    const sourceRef = typeof useRef === 'function' ? useRef(source) : { current: source }
+    const rawSourceRef = typeof useRef === 'function' ? useRef(source) : null
+    const sourceRef = rawSourceRef && typeof rawSourceRef === 'object' && 'current' in rawSourceRef ? rawSourceRef : { current: source }
     sourceRef.current = source
     const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
     const subscribe = stabilize(
@@ -820,13 +821,15 @@
     const sourceKey = typeof cordisKey === 'function'
       ? cordisKey(source)
       : (typeof Symbol === 'function' && source && typeof source === 'object' ? (source[Symbol.for('cordis.original')] ?? source) : source)
-    const sourceRef = typeof useRef === 'function' ? useRef(source) : { current: source }
+    const rawSourceRef = typeof useRef === 'function' ? useRef(source) : null
+    const sourceRef = rawSourceRef && typeof rawSourceRef === 'object' && 'current' in rawSourceRef ? rawSourceRef : { current: source }
     sourceRef.current = source
     const catalog = avatarContext?.sessions?.list
     const catalogKey = typeof cordisKey === 'function'
       ? cordisKey(catalog)
       : (typeof Symbol === 'function' && catalog && typeof catalog === 'object' ? (catalog[Symbol.for('cordis.original')] ?? catalog) : catalog)
-    const catalogRef = typeof useRef === 'function' ? useRef(catalog) : { current: catalog }
+    const rawCatalogRef = typeof useRef === 'function' ? useRef(catalog) : null
+    const catalogRef = rawCatalogRef && typeof rawCatalogRef === 'object' && 'current' in rawCatalogRef ? rawCatalogRef : { current: catalog }
     catalogRef.current = catalog
     const readStatuses = () => (isLocalHost ? (sourceRef.current?.getSnapshot?.() ?? emptyAvatarStatuses) : emptyAvatarStatuses)
     const readCatalog = () => (isLocalHost ? catalogRef.current?.getSnapshot?.()?.byId : undefined)
@@ -1305,13 +1308,15 @@
     const sourceKey = typeof cordisKey === 'function'
       ? cordisKey(source)
       : (typeof Symbol === 'function' && source && typeof source === 'object' ? (source[Symbol.for('cordis.original')] ?? source) : source)
-    const sourceRef = typeof useRef === 'function' ? useRef(source) : { current: source }
+    const rawSourceRef = typeof useRef === 'function' ? useRef(source) : null
+    const sourceRef = rawSourceRef && typeof rawSourceRef === 'object' && 'current' in rawSourceRef ? rawSourceRef : { current: source }
     sourceRef.current = source
     const catalog = avatarContext?.sessions?.list
     const catalogKey = typeof cordisKey === 'function'
       ? cordisKey(catalog)
       : (typeof Symbol === 'function' && catalog && typeof catalog === 'object' ? (catalog[Symbol.for('cordis.original')] ?? catalog) : catalog)
-    const catalogRef = typeof useRef === 'function' ? useRef(catalog) : { current: catalog }
+    const rawCatalogRef = typeof useRef === 'function' ? useRef(catalog) : null
+    const catalogRef = rawCatalogRef && typeof rawCatalogRef === 'object' && 'current' in rawCatalogRef ? rawCatalogRef : { current: catalog }
     catalogRef.current = catalog
     const remote = Boolean(host && host !== 'local')
     const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn

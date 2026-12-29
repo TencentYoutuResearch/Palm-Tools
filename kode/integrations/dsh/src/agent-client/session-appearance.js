@@ -132,9 +132,11 @@
     const serviceKey = typeof cordisKey === 'function'
       ? cordisKey(service)
       : (typeof Symbol === 'function' && service && typeof service === 'object' ? (service[Symbol.for('cordis.original')] ?? service) : service)
-    const serviceRef = typeof useRef === 'function' ? useRef(service) : { current: service }
+    const rawServiceRef = typeof useRef === 'function' ? useRef(service) : null
+    const serviceRef = rawServiceRef && typeof rawServiceRef === 'object' && 'current' in rawServiceRef ? rawServiceRef : { current: service }
     serviceRef.current = service
-    const subscribe = useCallback(listener => {
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribe = stabilize(listener => {
       const unsubscribe = serviceKey ? serviceRef.current?.subscribe?.(listener) : undefined
       const onStorage = event => {
         if (!event || event.key === null || event.key === 'kode.avatar-background' || event.key === 'kode.interface.v1') listener()
@@ -236,8 +238,10 @@
       : (typeof Symbol === 'function' && value && typeof value === 'object' ? (value[Symbol.for('cordis.original')] ?? value) : value)
     const sourceKey = unwrapKey(source)
     const catalogKey = unwrapKey(catalog)
-    const sourceRef = typeof useRef === 'function' ? useRef(source) : { current: source }
-    const catalogRef = typeof useRef === 'function' ? useRef(catalog) : { current: catalog }
+    const rawSourceRef = typeof useRef === 'function' ? useRef(source) : null
+    const rawCatalogRef = typeof useRef === 'function' ? useRef(catalog) : null
+    const sourceRef = rawSourceRef && typeof rawSourceRef === 'object' && 'current' in rawSourceRef ? rawSourceRef : { current: source }
+    const catalogRef = rawCatalogRef && typeof rawCatalogRef === 'object' && 'current' in rawCatalogRef ? rawCatalogRef : { current: catalog }
     sourceRef.current = source
     catalogRef.current = catalog
     const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn

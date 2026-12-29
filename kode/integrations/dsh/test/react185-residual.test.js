@@ -63,7 +63,7 @@ function evalSlice(source, returnExpr, scope) {
   return new Function(...keys, `${source}\nreturn (${returnExpr})`).apply(null, values)
 }
 
-const cordisKeySlice = between(helpersSource, 'const CORDIS_ORIGINAL =', 'function groupProjectWorkspaces(')
+const cordisKeySlice = between(helpersSource, 'function cordisKey(', 'function groupProjectWorkspaces(')
 const cordisKey = evalSlice(cordisKeySlice, 'cordisKey', {})
 
 /**

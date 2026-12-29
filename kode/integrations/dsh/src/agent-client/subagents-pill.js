@@ -562,8 +562,10 @@
       return () => { stale = true }
     }, [relayRevision])
     const links = useLinkedSessions()
-    const childLinks = useMemo(() => sessionTreeChildLinks(links, sessionId), [links, sessionId])
-    const childIdsKey = childLinks.map(link => link.child).join('\x1f')
+    const childIdsKey = (typeof useMemo === 'function' ? useMemo : fn => fn())(
+      () => sessionTreeChildLinks(links, sessionId).map(link => link.child).join('\x1f'),
+      [links, sessionId],
+    )
     const sessionsList = sessions?.list
     const listKey = typeof cordisKey === 'function'
       ? cordisKey(sessionsList)
@@ -638,7 +640,7 @@
         void refreshSessionTree({ force: true })
       }
     }, [catalogSize])
-    const childSessions = childLinks.map(link => {
+    const childSessions = sessionTreeChildLinks(links, sessionId).map(link => {
       const row = listed?.byId?.[link.child]
       const directoryRow = directorySessions.find(item => item.id === link.child)
       const botRow = botSessions.find(item => String(item?.id) === String(link.child))

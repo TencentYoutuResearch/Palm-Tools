@@ -337,11 +337,10 @@
   function PanelList({ rows, renderFactorySlot, renderRow, visibleLimit = 3 }) {
     const step = 5, limit = Math.max(0, visibleLimit), maxExtra = Math.max(0, rows.length - limit)
     // Store expansion offset above visibleLimit so async visibleLimit drops still fold unexpanded rows, and clamp on shrink.
-    const [extraCount, setExtraCount] = useState(0)
-    const extra = Math.min(extraCount, maxExtra)
-    useEffect(() => {
-      if (extraCount > maxExtra) setExtraCount(maxExtra)
-    }, [extraCount, maxExtra])
+    const [expansion, setExpansion] = useState({ count: 0 })
+    const box = expansion && typeof expansion === 'object' ? expansion : { count: Number(expansion) || 0 }
+    const extra = Math.min(box.count, maxExtra)
+    if (box.count !== extra) box.count = extra
     const visibleCount = Math.min(rows.length, limit + extra)
     const foldable = rows.length > limit, remaining = rows.length - visibleCount
     const expanded = foldable && remaining <= 0
@@ -352,9 +351,10 @@
         expanded,
         label,
         name: label,
-        onToggle: () => setExtraCount(prior => {
-          const current = Math.min(prior, maxExtra)
-          return current >= maxExtra ? 0 : Math.min(maxExtra, current + step)
+        onToggle: () => setExpansion(prior => {
+          const prevCount = prior && typeof prior === 'object' ? prior.count : (Number(prior) || 0)
+          const current = Math.min(prevCount, maxExtra)
+          return { count: current >= maxExtra ? 0 : Math.min(maxExtra, current + step) }
         }),
       }))
   }

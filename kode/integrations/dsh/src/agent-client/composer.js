@@ -555,9 +555,13 @@
         ? (files, directories) => desktop.intake(props.addFiles, files, directories,
             () => lifetime.active && transport?.desktop === desktop)
         : props.addFiles
-      const useBusyEnter = useCallback(select => (capable ? props.useBusyEnter(select) : props.useBusyEnter(() => select('queue'))), [capable, props.useBusyEnter])
-      const filteredInputCache = useRef(null)
-      const useInput = useCallback(select => {
+      const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+      const wrappedUseBusyEnter = stabilize(select => props.useBusyEnter(() => select('queue')), [props.useBusyEnter])
+      const rawInputCacheRef = typeof useRef === 'function' ? useRef(null) : null
+      const filteredInputCache = rawInputCacheRef && typeof rawInputCacheRef === 'object' && 'current' in rawInputCacheRef
+        ? rawInputCacheRef
+        : { current: null }
+      const wrappedUseInput = stabilize(select => {
         const input = props.useInput(value => value)
         if (!input || (capable && !props.queueSessions)) return select(input)
         const cached = filteredInputCache.current
@@ -572,6 +576,8 @@
         filteredInputCache.current = { input, capable, session, value }
         return select(value)
       }, [capable, session, props.queueSessions, props.useInput])
+      const useBusyEnter = capable ? props.useBusyEnter : wrappedUseBusyEnter
+      const useInput = capable && !props.queueSessions ? props.useInput : wrappedUseInput
       return h(native, { ...props, keyboard, addFiles,
         renderSlot: (name, options) => {
           if (name === 'conversation.input.activity' && !slots.entries(name).length) {
