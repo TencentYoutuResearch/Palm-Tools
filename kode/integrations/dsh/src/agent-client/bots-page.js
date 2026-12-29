@@ -60,9 +60,161 @@
       agentMissing: Boolean(raw.backend_key) && backend?.backend_key !== raw.backend_key,
     }
   }
+  function sortProposalJsonKeys(value) {
+    if (!value || typeof value !== 'object') return value
+    if (Array.isArray(value)) return value.map(sortProposalJsonKeys)
+    const out = {}
+    for (const key of Object.keys(value).sort()) out[key] = sortProposalJsonKeys(value[key])
+    return out
+  }
+  function hashProposalText(input) {
+    let h1 = 0xcbf29ce484222325n
+    let h2 = 0x9e3779b97f4a7c15n
+    const mask = 0xffffffffffffffffn
+    for (let i = 0; i < input.length; i++) {
+      const code = BigInt(input.charCodeAt(i))
+      h1 = ((h1 ^ code) * 0x100000001b3n) & mask
+      h2 = (((h2 + code + 0x9e3779b97f4a7c15n) ^ (h2 >> 27n)) * 0x94d049bb133111ebn) & mask
+    }
+    h2 = (h2 ^ (h2 >> 31n)) & mask
+    return `bp1:${input.length.toString(36)}:${h1.toString(16).padStart(16, '0')}:${h2.toString(16).padStart(16, '0')}`
+  }
+  /** Canonical fingerprint for a kode-bot proposal, invariant to whitespace or JSON key ordering. */
+  function botProposalKey(code) {
+    const fallback = `raw:${String(code ?? '').trim()}`
+    if (typeof code !== 'string' || !code.trim()) return fallback
+    let raw
+    try { raw = JSON.parse(code) } catch { return fallback }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fallback
+    const text = (value, max) => typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null
+    const name = text(raw.name, 80)
+    if (!name) return fallback
+    const banner = typeof raw.banner === 'string' && (raw.banner === 'none' || BOT_BANNER_PRESETS.some(row => row.id === raw.banner) || /^color:#[0-9a-fA-F]{6}$/.test(raw.banner)) ? raw.banner : null
+    const tone = typeof raw.tone === 'string' && VALID_TONES.has(raw.tone.trim()) ? raw.tone.trim() : null
+    const tone_note = text(raw.tone_note, 400)
+    const skills = (Array.isArray(raw.skills) ? raw.skills : []).filter(row => row && BOT_SLUG.test(row.slug) && !row.slug.startsWith('.'))
+      .filter((row, index, rows) => rows.findIndex(other => other.slug === row.slug) === index).slice(0, 8)
+      .map(row => ({ slug: row.slug, name: text(row.name, 120) ?? row.slug, description: text(row.description, 400) }))
+    const connectors = (Array.isArray(raw.connectors) ? raw.connectors : []).flatMap(row => {
+      const type = typeof row === 'string' ? row.trim() : text(row?.type, 32)
+      if (!type || !VALID_CONNECTOR_TYPES.has(type)) return []
+      const cfg = typeof row === 'object' && row?.config && typeof row.config === 'object' && !Array.isArray(row.config) ? sortProposalJsonKeys(row.config) : {}
+      return [{ type, name: typeof row === 'object' ? text(row?.name, 64) : null, config: cfg }]
+    }).slice(0, 8)
+    const normalizeWorkspacePath = value => {
+      if (typeof value !== 'string') return null
+      const trimmed = value.trim()
+      if (!trimmed || trimmed.length > 4096 || trimmed.includes('\0')) return null
+      if (!/^(?:\/|~\/|[A-Za-z]:[\\/]|\\\\)/.test(trimmed)) return null
+      return trimmed
+    }
+    const rawWorkspaces = Array.isArray(raw.workspaces)
+      ? raw.workspaces.map(row => normalizeWorkspacePath(typeof row === 'string' ? row : row?.path)).filter(Boolean)
+      : []
+    const legacyCwd = normalizeWorkspacePath(raw.default_cwd)
+    const workspaces = [...new Set([...rawWorkspaces, ...(legacyCwd ? [legacyCwd] : [])])].slice(0, 16)
+    const routines = (Array.isArray(raw.routines) ? raw.routines : []).flatMap(row => {
+      const id = typeof row === 'string' ? text(row, 64) : text(row?.id, 64)
+      if (!id) return []
+      const cron = typeof row === 'object' && typeof row?.cron === 'string' && /^\S+( \S+){4}$/.test(row.cron.trim()) ? row.cron.trim() : null
+      const wecom_chat_id = typeof row === 'object' ? text(row?.wecom_chat_id, 128) : null
+      return [{ id, cron, wecom_chat_id }]
+    }).filter((row, index, rows) => rows.findIndex(other => other.id === row.id) === index).slice(0, 6)
+    const canonical = JSON.stringify({
+      name,
+      tagline: text(raw.tagline, 120),
+      persona: typeof raw.persona === 'string' ? raw.persona.trim().slice(0, 16000) : '',
+      tone,
+      tone_note,
+      backend_key: typeof raw.backend_key === 'string' ? raw.backend_key.trim() : '',
+      model: text(raw.model, 160),
+      permission_ceiling: BOT_CEILINGS.some(row => row.value === raw.permission_ceiling) ? raw.permission_ceiling : 'default',
+      workspaces,
+      avatar: typeof raw.avatar === 'string' && /^gallery\/[^/\\\x00]+$/.test(raw.avatar) && !raw.avatar.includes('..') ? raw.avatar : null,
+      banner,
+      template: text(raw.template, 64),
+      outbound: raw.outbound === 'draft' ? 'draft' : null,
+      skills,
+      connectors,
+      routines,
+    })
+    return hashProposalText(canonical)
+  }
+  const BOT_PROPOSAL_DONE_KEY = 'kode.dsh.botProposalsDone:v1'
+  const BOT_PROPOSAL_DONE_LIMIT = 128
+  function botProposalStorage() {
+    try { return typeof localStorage !== 'undefined' ? localStorage : globalThis.localStorage } catch { return undefined }
+  }
+  function readBotProposalDoneMap(storage = botProposalStorage()) {
+    const out = Object.create(null)
+    if (!storage || typeof storage.getItem !== 'function') return out
+    try {
+      const raw = storage.getItem(BOT_PROPOSAL_DONE_KEY)
+      if (!raw || typeof raw !== 'string') return out
+      const parsed = JSON.parse(raw)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out
+      for (const [key, entry] of Object.entries(parsed)) {
+        if (!key || key === '__proto__') continue
+        if (typeof entry === 'string' && entry.trim()) {
+          out[key] = { botId: entry.trim(), at: 0 }
+        } else if (entry && typeof entry === 'object' && !Array.isArray(entry) && typeof entry.botId === 'string' && entry.botId.trim()) {
+          const sessionId = typeof entry.sessionId === 'string' && entry.sessionId.trim() ? entry.sessionId.trim() : undefined
+          const at = Number.isFinite(entry.at) ? entry.at : 0
+          out[key] = { botId: entry.botId.trim(), ...(sessionId ? { sessionId } : {}), at }
+        }
+      }
+    } catch { /* Disabled, corrupted or inaccessible storage falls back to memory. */ }
+    return out
+  }
+  function writeBotProposalDoneMap(rows, storage = botProposalStorage()) {
+    if (!storage || typeof storage.setItem !== 'function') return
+    try { storage.setItem(BOT_PROPOSAL_DONE_KEY, JSON.stringify(rows)) } catch { /* Ignore quota or sandbox errors. */ }
+  }
+  function readBotProposalDone(proposalKey, storage = botProposalStorage()) {
+    if (!proposalKey || proposalKey.startsWith('raw:')) return null
+    const rows = readBotProposalDoneMap(storage)
+    return Object.hasOwn(rows, proposalKey) ? rows[proposalKey] : null
+  }
+  function touchBotProposalDone(proposalKey, storage = botProposalStorage()) {
+    if (!proposalKey || proposalKey.startsWith('raw:')) return
+    const rows = readBotProposalDoneMap(storage)
+    if (!Object.hasOwn(rows, proposalKey)) return
+    const keys = Object.keys(rows)
+    if (keys[keys.length - 1] === proposalKey) return
+    const current = rows[proposalKey]
+    delete rows[proposalKey]
+    rows[proposalKey] = { ...current, at: Date.now() }
+    writeBotProposalDoneMap(rows, storage)
+  }
+  function saveBotProposalDone(proposalKey, botId, sessionId = null, storage = botProposalStorage()) {
+    if (!proposalKey || proposalKey.startsWith('raw:') || typeof botId !== 'string' || !botId.trim()) return
+    const rows = readBotProposalDoneMap(storage)
+    const cleanBotId = botId.trim()
+    const cleanSessionId = typeof sessionId === 'string' && sessionId.trim()
+      ? sessionId.trim()
+      : (rows[proposalKey]?.botId === cleanBotId ? rows[proposalKey]?.sessionId : undefined)
+    delete rows[proposalKey]
+    rows[proposalKey] = {
+      botId: cleanBotId,
+      ...(cleanSessionId ? { sessionId: cleanSessionId } : {}),
+      at: Date.now(),
+    }
+    const keys = Object.keys(rows)
+    if (keys.length > BOT_PROPOSAL_DONE_LIMIT) {
+      for (const oldKey of keys.slice(0, keys.length - BOT_PROPOSAL_DONE_LIMIT)) delete rows[oldKey]
+    }
+    writeBotProposalDoneMap(rows, storage)
+  }
+  function removeBotProposalDone(proposalKey, storage = botProposalStorage()) {
+    if (!proposalKey || proposalKey.startsWith('raw:')) return
+    const rows = readBotProposalDoneMap(storage)
+    if (!Object.hasOwn(rows, proposalKey)) return
+    delete rows[proposalKey]
+    writeBotProposalDoneMap(rows, storage)
+  }
   /** Create a bot, install its skills, routines and connectors, and optionally
    *  kick off its proactive first-meeting greeting session. */
-  async function createBot(bot, skills, onProgress, { routines = [], enableRoutines = true, connectors = [], greet = false } = {}) {
+  async function createBot(bot, skills, onProgress, { routines = [], enableRoutines = true, connectors = [], greet = false, onCreated } = {}) {
     if (!bot.backend_key) throw new Error('这台电脑的 dsh 里还没有可用的 Agent')
     let payloadBot = bot
     if (payloadBot.delegation === undefined && typeof fetchGlobalDelegationConfig === 'function') {
@@ -85,6 +237,7 @@
     // `saved_id` names the stored bot exactly; fall back to the roster diff on older services.
     const created = (view.saved_id && view.bots.find(row => row.id === view.saved_id)) ?? view.bots.find(row => !before.has(row.id))
     if (!created) throw new Error('伙伴已保存，但没能确认它的编号，请到伙伴页查看。')
+    onCreated?.(created)
     const failed = []
     for (const [index, skill] of skills.entries()) {
       onProgress?.(kodeT('正在安装技能 {n}/{total}：{name}', { n: index + 1, total: skills.length, name: skill.name }))
@@ -108,6 +261,7 @@
       try {
         const greeted = await botsCall({ action: 'greet', id: created.id, idempotency_key: `bot-greet-${created.id}` })
         sessionId = greeted?.sessionId ?? null
+        if (sessionId && typeof bindBotMainSession === 'function') bindBotMainSession(created.id, sessionId)
         if (typeof refreshBots === 'function') void refreshBots()
       } catch (failure) {
         failed.push(kodeT('自动打招呼（{message}）', { message: failure.message }))
@@ -115,42 +269,133 @@
     }
     return { bot: created, failed, ...(sessionId ? { sessionId } : {}) }
   }
-  // One creation per proposal text, however often its message re-renders.
+  // One creation per normalized proposal, surviving message re-renders, session remounts, and restarts.
   const proposalRuns = new Map()
+  const proposalKeyListeners = new Map()
+  function subscribeBotProposalKey(key, listener) {
+    let set = proposalKeyListeners.get(key)
+    if (!set) { set = new Set(); proposalKeyListeners.set(key, set) }
+    set.add(listener)
+    return () => {
+      set.delete(listener)
+      if (!set.size) proposalKeyListeners.delete(key)
+    }
+  }
+  function notifyBotProposalKey(key, nextState) {
+    const set = proposalKeyListeners.get(key)
+    if (!set) return
+    for (const listener of [...set]) listener(nextState, key)
+  }
+  function clearBotProposalRuns() {
+    proposalRuns.clear()
+  }
+  function readActiveBotProposalRun(proposalKey, data) {
+    const run = proposalRuns.get(proposalKey)
+    if (!run) return null
+    const rosterBots = Array.isArray(data?.bots) ? data.bots : null
+    if (run.state.phase === 'done' && rosterBots) {
+      const matchedBot = rosterBots.find(row => row?.id === run.state.id)
+      if (matchedBot) {
+        run.seenInRoster = true
+        if (!run.state.sessionId && !matchedBot.main_session_recoverable && matchedBot.main_session_id) {
+          return { ...run.state, sessionId: matchedBot.main_session_id }
+        }
+      } else if (run.seenInRoster) {
+        proposalRuns.delete(proposalKey)
+        removeBotProposalDone(proposalKey)
+        return null
+      }
+    }
+    return run.state
+  }
+  function resolveBotProposalDoneFromRoster(proposalKey, data) {
+    const rosterBots = Array.isArray(data?.bots) ? data.bots : null
+    if (!rosterBots) return null
+    const persisted = readBotProposalDone(proposalKey)
+    if (!persisted) return null
+    const matchedBot = rosterBots.find(row => row?.id === persisted.botId)
+    if (!matchedBot) {
+      removeBotProposalDone(proposalKey)
+      return null
+    }
+    const sessionId = (!matchedBot.main_session_recoverable && typeof matchedBot.main_session_id === 'string' && matchedBot.main_session_id)
+      ? matchedBot.main_session_id
+      : (matchedBot.main_session_id === null && !data?.partial ? null : (persisted.sessionId ?? null))
+    return {
+      phase: 'done',
+      id: matchedBot.id,
+      ...(sessionId ? { sessionId } : {}),
+      failed: [],
+    }
+  }
   function BotProposalCard({ code, streaming }) {
     const { data } = useBots()
-    const [state, setState] = useState(() => proposalRuns.get(code)?.state ?? { phase: 'idle' })
+    const proposalKey = botProposalKey(code)
+    const [state, setState] = useState(() => (
+      readActiveBotProposalRun(proposalKey, data)
+      ?? resolveBotProposalDoneFromRoster(proposalKey, data)
+      ?? { phase: 'idle' }
+    ))
     const [personaExpanded, setPersonaExpanded] = useState(false)
-    const [tracker] = useState(() => ({ code, setState: null, detach: null, listener: null }))
+    const [tracker] = useState(() => ({
+      key: proposalKey,
+      effectKey: proposalKey,
+      effectSubscribed: false,
+      setState: null,
+      detach: null,
+      listener: null,
+    }))
     tracker.setState = setState
     if (!tracker.listener) {
-      tracker.listener = (next, sourceCode) => {
-        if (tracker.code === sourceCode) tracker.setState(next)
+      tracker.listener = (next, sourceKey) => {
+        if (tracker.key === sourceKey) tracker.setState(next)
       }
     }
-    let activeState = state
+    let localState = state
     let activePersonaExpanded = personaExpanded
-    if (tracker.code !== code) {
+    if (tracker.key !== proposalKey) {
       if (tracker.detach) { tracker.detach(); tracker.detach = null }
-      tracker.code = code
-      activeState = proposalRuns.get(code)?.state ?? { phase: 'idle' }
+      tracker.effectSubscribed = false
+      tracker.key = proposalKey
+      localState = readActiveBotProposalRun(proposalKey, data)
+        ?? resolveBotProposalDoneFromRoster(proposalKey, data)
+        ?? { phase: 'idle' }
       activePersonaExpanded = false
-      setState(activeState)
+      setState(localState)
       if (personaExpanded) setPersonaExpanded(false)
     }
+    const memState = readActiveBotProposalRun(proposalKey, data)
+    const persistedState = memState ? null : resolveBotProposalDoneFromRoster(proposalKey, data)
+    const activeState = memState
+      ?? persistedState
+      ?? (localState.phase === 'idle' ? localState : { phase: 'idle' })
+    const persistedDoneId = persistedState?.id ?? null
     useEffect(() => {
-      tracker.code = code
-      const run = proposalRuns.get(code)
-      setState(run?.state ?? { phase: 'idle' })
-      setPersonaExpanded(false)
-      if (!run) return () => { if (tracker.detach) { tracker.detach(); tracker.detach = null } }
-      const onRunState = next => tracker.listener(next, code)
-      run.listeners.add(onRunState)
+      if (tracker.detach) { tracker.detach(); tracker.detach = null }
+      tracker.effectSubscribed = true
+      if (tracker.effectKey !== proposalKey) {
+        tracker.effectKey = proposalKey
+        tracker.key = proposalKey
+        setState(
+          readActiveBotProposalRun(proposalKey, data)
+          ?? resolveBotProposalDoneFromRoster(proposalKey, data)
+          ?? { phase: 'idle' },
+        )
+        setPersonaExpanded(false)
+      } else {
+        const live = readActiveBotProposalRun(proposalKey, data) ?? resolveBotProposalDoneFromRoster(proposalKey, data)
+        if (live) setState(live)
+      }
+      const unsubscribe = subscribeBotProposalKey(proposalKey, (next, key) => tracker.listener(next, key))
       return () => {
-        run.listeners.delete(onRunState)
+        tracker.effectSubscribed = false
+        unsubscribe()
         if (tracker.detach) { tracker.detach(); tracker.detach = null }
       }
-    }, [code])
+    }, [proposalKey])
+    useEffect(() => {
+      if (persistedDoneId) touchBotProposalDone(proposalKey)
+    }, [proposalKey, persistedDoneId])
     if (streaming || !data) {
       const loadingTitle = streaming ? '正在生成伙伴预览…' : '正在读取伙伴…'
       return h('div', { className: 'kode-bot-proposal is-loading', role: 'status', 'aria-live': 'polite' },
@@ -211,23 +456,46 @@
           ? h('span', { className: 'kode-bp-badge is-ok' }, '✓ 已创建')
           : h('span', { className: 'kode-bp-badge is-bot' }, '待确认')
     const create = () => {
-      if (proposalRuns.has(code)) return
-      const runCode = code
-      const onRunState = next => tracker.listener(next, runCode)
-      const run = { state: { phase: 'working', note: '正在创建伙伴…' }, listeners: new Set([onRunState]) }
-      tracker.detach = () => run.listeners.delete(onRunState)
-      const publish = next => { run.state = next; for (const listener of run.listeners) listener(next) }
-      proposalRuns.set(runCode, run); publish(run.state)
-      createBot(bot, skills, note => publish({ phase: 'working', note }), { routines, connectors, greet: true })
-        .then(result => {
+      if (isWorking || isDone || proposalRuns.has(proposalKey)) return
+      const runKey = proposalKey
+      if (!tracker.effectSubscribed) {
+        if (tracker.detach) tracker.detach()
+        tracker.detach = subscribeBotProposalKey(runKey, (next, key) => tracker.listener(next, key))
+      }
+      const run = { state: { phase: 'working', note: '正在创建伙伴…' }, seenInRoster: false }
+      const publish = next => {
+        run.state = next
+        notifyBotProposalKey(runKey, next)
+      }
+      proposalRuns.set(runKey, run)
+      publish(run.state)
+      createBot(bot, skills, note => publish({ phase: 'working', note }), {
+        routines,
+        connectors,
+        greet: true,
+        onCreated: created => {
+          if (created?.id) saveBotProposalDone(runKey, created.id)
+        },
+      }).then(
+        result => {
+          saveBotProposalDone(runKey, result.bot.id, result.sessionId ?? null)
+          if (Array.isArray(botsSnapshot?.data?.bots) && botsSnapshot.data.bots.some(row => row?.id === result.bot.id)) {
+            run.seenInRoster = true
+          }
           publish({ phase: 'done', id: result.bot.id, ...(result.sessionId ? { sessionId: result.sessionId } : {}), failed: result.failed })
-          if (result.sessionId && typeof openBotChat === 'function') void openBotChat(result.sessionId)
-        })
-        .catch(failure => { proposalRuns.delete(runCode); publish({ phase: 'idle', error: failure.message }) })
+          if (result.sessionId && typeof openBotChat === 'function') {
+            try { void Promise.resolve(openBotChat(result.sessionId)).catch(() => {}) } catch { /* ignore navigation error */ }
+          }
+        },
+        failure => {
+          proposalRuns.delete(runKey)
+          publish({ phase: 'idle', error: failure.message })
+        },
+      )
     }
     const canOpenChat = Boolean(activeState.sessionId && typeof openBotChat === 'function')
     const openSettings = () => {
-      requestedBotProfile = activeState.id; openBotsPage?.(); window.dispatchEvent(new CustomEvent('kode-bot-profile'))
+      requestedBotProfile = activeState.id; openBotsPage?.(); window?.dispatchEvent?.(new CustomEvent('kode-bot-profile'))
     }
     const open = () => {
       if (canOpenChat) { void openBotChat(activeState.sessionId); return }
