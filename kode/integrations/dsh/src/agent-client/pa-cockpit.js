@@ -2465,16 +2465,13 @@
   .kode-pa-chat-panel[data-kode-scene] {
     position: relative;
     isolation: isolate;
+    --kode-scene-base: var(--pa-canvas);
     --kode-scene-opacity: 24%;
-    --kode-scene-video-opacity: .56;
-    --kode-scene-scrim: color-mix(in srgb, var(--pa-canvas), transparent var(--kode-scene-opacity));
+    --kode-scene-scrim: color-mix(in srgb, var(--kode-scene-base), transparent var(--kode-scene-opacity));
     background-image: linear-gradient(var(--kode-scene-scrim), var(--kode-scene-scrim)), var(--kode-scene-image, none);
     background-size: cover;
     background-position: center;
     background-repeat: no-repeat;
-  }
-  body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene] {
-    --kode-scene-video-opacity: .62;
   }
   .kode-pa-chat-panel[data-kode-scene] > :not(.kode-pa-scene-video) {
     position: relative;

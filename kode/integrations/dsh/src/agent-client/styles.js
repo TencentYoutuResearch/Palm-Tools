@@ -827,27 +827,26 @@ nav:has(~div > [data-slot="conversation.session.header.actions"])~div:has(>[data
 `
     style.textContent += `
 [data-conversation-content][data-kode-scene]{
+  --kode-scene-base:var(--dsw-alias-bg-base);
   --kode-scene-opacity:24%;
-  --kode-scene-video-opacity:.56;
-  --kode-scene-scrim:color-mix(in srgb,var(--dsw-alias-bg-base),transparent var(--kode-scene-opacity));
+  --kode-scene-scrim:color-mix(in srgb,var(--kode-scene-base),transparent var(--kode-scene-opacity));
   background-image:linear-gradient(var(--kode-scene-scrim),var(--kode-scene-scrim)),var(--kode-scene-image,none);
   background-size:cover;
   background-position:center;
 }
-body[data-ds-dark-theme] [data-conversation-content][data-kode-scene]{
-  --kode-scene-video-opacity:.62;
-}
 [data-conversation-content]:has(>.kode-scene-video){position:relative;isolation:isolate}
-.kode-scene-video{position:absolute;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background:var(--dsw-alias-bg-base);visibility:hidden}
+.kode-scene-video{position:absolute;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background:var(--kode-scene-base,var(--dsw-alias-bg-base));visibility:hidden}
 .kode-scene-video:has(video[data-frame-ready]),.kode-scene-video:has(video[data-playing="true"]){visibility:visible}
-.kode-scene-video>video{display:block;width:100%;height:100%;object-fit:cover;opacity:var(--kode-scene-opacity)}
-.kode-scene-video[data-scene-mode="motion"]>video{opacity:var(--kode-scene-video-opacity);transform:translateZ(0);contain:strict}
-.kode-scene-video[data-scene-mode="motion"]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,transparent 0%,color-mix(in srgb,var(--dsw-alias-bg-base) 28%,transparent) 22%,color-mix(in srgb,var(--dsw-alias-bg-base) 28%,transparent) 78%,transparent 100%)}
-body[data-ds-dark-theme] .kode-scene-video[data-scene-mode="motion"]::after{background:linear-gradient(90deg,transparent 0%,color-mix(in srgb,var(--dsw-alias-bg-base) 24%,transparent) 22%,color-mix(in srgb,var(--dsw-alias-bg-base) 24%,transparent) 78%,transparent 100%)}
+.kode-scene-video>video{display:block;width:100%;height:100%;object-fit:cover;opacity:1;filter:none}
+.kode-scene-video[data-scene-mode="motion"]>video{opacity:1;filter:none;transform:translateZ(0);contain:strict}
+.kode-scene-video::after{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;background:color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)),transparent var(--kode-scene-opacity,24%))}
+.kode-scene-video[data-scene-mode="motion"]::after{--kode-scene-motion-edge:color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)),transparent clamp(0%,calc(var(--kode-scene-opacity,24%) * 56 / 24),100%));--kode-scene-motion-center:color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)),transparent clamp(0%,calc(var(--kode-scene-opacity,24%) * 40 / 24),100%));background:linear-gradient(90deg,var(--kode-scene-motion-edge) 0%,var(--kode-scene-motion-center) 22%,var(--kode-scene-motion-center) 78%,var(--kode-scene-motion-edge) 100%)}
+body[data-ds-dark-theme] .kode-scene-video[data-scene-mode="motion"]::after{--kode-scene-motion-edge:color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)),transparent clamp(0%,calc(var(--kode-scene-opacity,24%) * 62 / 24),100%));--kode-scene-motion-center:color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)),transparent clamp(0%,calc(var(--kode-scene-opacity,24%) * 47 / 24),100%))}
 [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-goal-panel{background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)) 95%,transparent);backdrop-filter:none;-webkit-backdrop-filter:none}
 [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-subagents-panel-head{background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 96%,transparent);backdrop-filter:none;-webkit-backdrop-filter:none}
 [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-preview .kode-preview-glass,[data-slot="root"]:has([data-conversation-content][data-kode-scene][data-kode-scene-motion]) .kode-preview .kode-preview-glass{background:color-mix(in srgb,var(--dsw-alias-bg-module-platform) 95%,transparent);backdrop-filter:none;-webkit-backdrop-filter:none}
 [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-bot-settings-topbar{background:color-mix(in srgb,var(--dsw-alias-bg-module-platform) 94%,transparent);backdrop-filter:none;-webkit-backdrop-filter:none}
+[data-slot="root"]:has([data-kode-scene-motion]) .kode-settings-mask{backdrop-filter:none;-webkit-backdrop-filter:none}
 /* DSH keeps the pinned session-panel end reserve whenever its probe carries
    [data-session-panel-reserve], even when the probe's sub-pixel width (<1px)
    leaves the docked <aside data-session-panel> unmounted. That empty gutter

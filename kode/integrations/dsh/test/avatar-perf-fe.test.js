@@ -579,7 +579,7 @@ test('P0-3: React.memo(AgentAvatar) object renders AgentAvatar in subagentRowLea
   paHooks.cleanup()
 })
 
-test('P0-4: motion video removes CSS filter for compositor overlay and PA cockpit downgrades backdrop-filter only in motion mode', () => {
+test('P0-4: video keeps opacity:1 & filter:none for hardware overlay, static ::after scrim controls dimming, and motion mode downgrades backdrop-filter', () => {
   let css = ''
   const styleNode = { textContent: '', remove() {} }
   evalSnippet(stylesSource, {
@@ -589,13 +589,43 @@ test('P0-4: motion video removes CSS filter for compositor overlay and PA cockpi
     automationMask: '',
     pluginMask: '',
   })
+  const baseVideoRule = css.match(/\.kode-scene-video>video\{([^}]*)\}/)
+  assert.ok(baseVideoRule, 'found base .kode-scene-video>video rule')
+  assert.match(baseVideoRule[1], /(?:^|;)opacity:1(?:;|$)/, 'base scene video keeps strict opacity:1 for hardware overlay')
+  assert.match(baseVideoRule[1], /(?:^|;)filter:none(?:;|$)/, 'base scene video keeps strict filter:none for hardware overlay')
+  assert.doesNotMatch(baseVideoRule[1], /--kode-scene-(?:video-)?opacity/, 'base scene video must not dim via video opacity')
+
   const motionVideoRule = css.match(/\.kode-scene-video\[data-scene-mode="motion"\]>video\{([^}]*)\}/)
   assert.ok(motionVideoRule, 'found motion video rule')
-  assert.doesNotMatch(motionVideoRule[1], /filter\s*:/, 'removes per-frame CSS filter on motion video')
+  assert.match(motionVideoRule[1], /(?:^|;)opacity:1(?:;|$)/, 'motion video keeps strict opacity:1 for hardware overlay')
+  assert.match(motionVideoRule[1], /(?:^|;)filter:none(?:;|$)/, 'motion video keeps strict filter:none for hardware overlay')
+  assert.doesNotMatch(motionVideoRule[1], /filter\s*:\s*(?!none\b)/, 'removes per-frame CSS filter on motion video')
   assert.match(motionVideoRule[1], /transform:translateZ\(0\)/)
   assert.match(motionVideoRule[1], /contain:strict/)
 
-  // PA cockpit CSS keeps backdrop-filter in still/off mode and downgrades only under [data-kode-scene-motion] / active motion video.
+  // Dimming & readability scrim live on the independent static ::after overlay driven by --kode-scene-opacity.
+  const baseScrimRule = css.match(/\.kode-scene-video::after\{([^}]*)\}/)
+  assert.ok(baseScrimRule, 'found static .kode-scene-video::after scrim rule')
+  assert.match(baseScrimRule[1], /position:absolute/)
+  assert.match(baseScrimRule[1], /inset:0/)
+  assert.match(baseScrimRule[1], /z-index:1/)
+  assert.match(baseScrimRule[1], /pointer-events:none/)
+  assert.match(baseScrimRule[1], /--kode-scene-opacity/)
+
+  const motionScrimRule = css.match(/\.kode-scene-video\[data-scene-mode="motion"\]::after\{([^}]*)\}/)
+  assert.ok(motionScrimRule, 'found motion ::after gradient scrim rule')
+  assert.match(motionScrimRule[1], /--kode-scene-opacity/)
+  assert.match(motionScrimRule[1], /linear-gradient\(90deg,/)
+
+  const darkMotionScrimRule = css.match(/body\[data-ds-dark-theme\] \.kode-scene-video\[data-scene-mode="motion"\]::after\{([^}]*)\}/)
+  assert.ok(darkMotionScrimRule, 'found dark-theme motion ::after scrim rule')
+  assert.match(darkMotionScrimRule[1], /--kode-scene-opacity/)
+  assert.doesNotMatch(css, /--kode-scene-video-opacity/, 'obsolete video opacity variable removed from styles.js')
+  assert.match(css, /\[data-slot="root"\]:has\(\[data-kode-scene-motion\]\) \.kode-settings-mask\{backdrop-filter:none;-webkit-backdrop-filter:none\}/)
+
+  // PA cockpit CSS aligns --kode-scene-base with --pa-canvas, keeps backdrop-filter in still/off mode, and downgrades only under [data-kode-scene-motion] / active motion video.
+  assert.match(paSource, /\.kode-pa-chat-panel\[data-kode-scene\] \{[\s\S]*?--kode-scene-base: var\(--pa-canvas\);/)
+  assert.doesNotMatch(paSource, /--kode-scene-video-opacity/, 'obsolete video opacity variable removed from pa-cockpit.js')
   assert.match(paSource, /\.kode-pa-chat-panel\[data-kode-scene\] \.kode-pa-composer-shell \{[\s\S]*?backdrop-filter: blur\(10px\);/)
   assert.match(paSource, /\.kode-pa-chat-panel\[data-kode-scene\]\[data-kode-scene-motion\] \.kode-pa-composer-shell,[\s\S]*?backdrop-filter: none;[\s\S]*?-webkit-backdrop-filter: none;/)
   assert.match(paSource, /\[data-slot="root"\]:has\(\.kode-scene-video\[data-scene-mode="motion"\]\) \.kode-pa-sidebar-card \{[\s\S]*?backdrop-filter: none;/)
