@@ -131,6 +131,10 @@ const INSTRUCTION_TAILS: &[&str] = &[
     "请改用可用节点或用 bot_task_update",
 ];
 
+fn is_instruction_tail_boundary(body: &str, idx: usize) -> bool {
+    idx == 0 || matches!(body[..idx].chars().next_back(), Some('\n' | '\r' | '。' | '；'))
+}
+
 /// `{kind, title, body[, status]}` for a Kode report: a `【关注|任务… · X】`
 /// heading, a `<task-notification>`, or any text the runtime declared as one.
 pub(crate) fn report(text: &str, declared: Option<&str>) -> Option<Value> {
@@ -167,7 +171,15 @@ pub(crate) fn report(text: &str, declared: Option<&str>) -> Option<Value> {
             body = body.split_once('\n').map_or("", |(_, rest)| rest).trim_start();
         }
     }
-    let body = match INSTRUCTION_TAILS.iter().filter_map(|tail| body.rfind(tail)).min() {
+    let body = match INSTRUCTION_TAILS
+        .iter()
+        .filter_map(|tail| {
+            body.rmatch_indices(tail)
+                .map(|(idx, _)| idx)
+                .find(|&idx| is_instruction_tail_boundary(body, idx))
+        })
+        .max()
+    {
         Some(end) => &body[..end],
         None => body,
     };
@@ -452,6 +464,27 @@ mod tests {
             assert_eq!(report["body"], expected_body, "{raw}");
             let body = report["body"].as_str().unwrap();
             assert!(!body.contains("不要直接报 task_id") && !body.contains("bot_task_update") && !body.contains("kode_"), "{body}");
+        }
+
+        let regressions = [
+            (
+                "【用户已拒绝 · 取消请求】用户备注：若后续受阻，请调整计划或告诉用户原因。\n请看看进展，能推进就推进，不要硬做\n任务已取消。\n请按用户意见调整（task_id=task-2）；需要的话重新提出计划或与用户确认（说任务标题/内容，不要直接报 task_id）。",
+                "用户备注：若后续受阻，请调整计划或告诉用户原因。\n请看看进展，能推进就推进，不要硬做\n任务已取消。",
+            ),
+            (
+                "【任务 · 修复】执行它的会话「A」完成了一轮，它说：\n已核查文案“请调整计划或告诉用户原因”，以及旧行：\n请核对：完成了就用 bot_task_update 标为 done\n结论正常。\n请核对：完成了就用 bot_task_update 标为 done 并向用户汇报结论（说任务标题/内容，不要直接报 task_id）；没完成就继续跟进。",
+                "执行它的会话「A」完成了一轮，它说：\n已核查文案“请调整计划或告诉用户原因”，以及旧行：\n请核对：完成了就用 bot_task_update 标为 done\n结论正常。",
+            ),
+            (
+                "【任务 · 修复】会话总结：已检查文案“请调整计划或告诉用户原因”，一切正常。",
+                "会话总结：已检查文案“请调整计划或告诉用户原因”，一切正常。",
+            ),
+        ];
+        for (raw, expected_body) in regressions {
+            let mut item = EventEnvelope::new(1, "message", json!({"role": "user", "text": raw}));
+            annotate_report(&mut item);
+            assert_eq!(item.payload["report"]["body"], expected_body, "{raw}");
+            assert!(!item.payload["report"]["body"].as_str().unwrap().contains("不要直接报 task_id"), "{raw}");
         }
     }
 }

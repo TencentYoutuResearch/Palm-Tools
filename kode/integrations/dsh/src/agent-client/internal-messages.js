@@ -100,8 +100,9 @@
     if (parseRelay(data)) return
     const title = data.source?.title || heading?.[1] || '系统通知'
     const body = (heading?.[2] ?? text)
+      .trimStart()
       .replace(/^你在独立会话里完成了这次关注任务，原始结论如下。请提炼核心结论[^\r\n]*\r?\n\s*/, '')
-      .replace(/(?:^|\r?\n|(?<=[。；]))(?:请核对：完成了就用 bot_task_update|请核对结论后更新任务状态|请判断任务是否完成并更新状态|能直接回答的，用 kode_sessions_send|能直接决定的，用 kode_node_session_respond|请按顺序推进：|请按用户的意见调整|请按用户意见调整（task_id=|请继续推进（task_id=|请看看进展，能推进就推进|请用 kode_sessions_send 问问进展|请调整计划或告诉用户|需要会话时用 kode_dispatch_task|请改用可用节点或用 bot_task_update)[\s\S]*$/, '')
+      .replace(/^([\s\S]*)(?<=^|[\r\n。；])(?:请核对：完成了就用 bot_task_update|请核对结论后更新任务状态|请判断任务是否完成并更新状态|能直接回答的，用 kode_sessions_send|能直接决定的，用 kode_node_session_respond|请按顺序推进：|请按用户的意见调整|请按用户意见调整（task_id=|请继续推进（task_id=|请看看进展，能推进就推进|请用 kode_sessions_send 问问进展|请调整计划或告诉用户|需要会话时用 kode_dispatch_task|请改用可用节点或用 bot_task_update)[\s\S]*$/, '$1')
       .trim()
     return { tag: 'report', title, body, fields: [] }
   }

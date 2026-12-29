@@ -4179,6 +4179,39 @@ test('report disclosures strip trailing model instructions across plan, schedule
     const visible = visibleText(tree)
     assert.doesNotMatch(visible, /不要直接报 task_id|bot_task_update|kode_node_session_respond|kode_dispatch_task|kode_sessions_create|kode_sessions_send/, raw)
   }
+
+  // Regression: user notes or body text quoting an instruction tail must be preserved, stripping only the final bounded instruction tail.
+  const rejectedWithNoteTail = internalTree(
+    c,
+    'user',
+    '【用户已拒绝 · 取消请求】用户备注：若后续受阻，请调整计划或告诉用户原因。\n请看看进展，能推进就推进，不要硬做\n任务已取消。\n请按用户意见调整（task_id=task-2）；需要的话重新提出计划或与用户确认（说任务标题/内容，不要直接报 task_id）。',
+    { source: { kind: 'agent-message', reportKind: 'system' } },
+  )
+  assert.equal(
+    rejectedWithNoteTail.tree.props.section.body,
+    '用户备注：若后续受阻，请调整计划或告诉用户原因。\n请看看进展，能推进就推进，不要硬做\n任务已取消。',
+  )
+
+  const bodyQuotingTail = internalTree(
+    c,
+    'user',
+    '【任务 · 修复】执行它的会话「A」完成了一轮，它说：\n已核查文案“请调整计划或告诉用户原因”，以及旧行：\n请核对：完成了就用 bot_task_update 标为 done\n结论正常。\n请核对：完成了就用 bot_task_update 标为 done 并向用户汇报结论（说任务标题/内容，不要直接报 task_id）；没完成就继续跟进。',
+  )
+  assert.equal(
+    bodyQuotingTail.tree.props.section.body,
+    '执行它的会话「A」完成了一轮，它说：\n已核查文案“请调整计划或告诉用户原因”，以及旧行：\n请核对：完成了就用 bot_task_update 标为 done\n结论正常。',
+  )
+
+  const midSentenceOnly = internalTree(
+    c,
+    'user',
+    '【任务 · 修复】会话总结：已检查文案“请调整计划或告诉用户原因”，一切正常。',
+    { source: { kind: 'agent-message', reportKind: 'subtask' } },
+  )
+  assert.equal(
+    midSentenceOnly.tree.props.section.body,
+    '会话总结：已检查文案“请调整计划或告诉用户原因”，一切正常。',
+  )
 })
 
 test('bot avatars and pending badges aggregate side sessions and fresh bot-home sessions while LocalApprovals yields to native DSH approval', () => {
