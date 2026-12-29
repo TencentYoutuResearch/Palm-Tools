@@ -87,3 +87,60 @@ test('private transcript resolves only the active session preview map', async ()
   previews.clear()
   assert.equal(split('Attached file: ' + path, previews).attachments.length, 0)
 })
+
+test('PA and the DSH composer can register in either order', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const { runInNewContext } = await import('node:vm')
+  const client = await readFile(new URL('../src/agent-client.js', import.meta.url), 'utf8')
+  const options = client.match(/scope\.slots\.register\((\{[^\n]+\}), KodePaMainPage\)/)[1]
+  const source = await readFile(new URL('../node_modules/@deepseek-ai/dsh-client-ui-slots/lib/client.js', import.meta.url), 'utf8')
+  let SlotCore
+  runInNewContext(source, {
+    queueMicrotask,
+    window: { __ModuleLoader__: { load({ factory }) { SlotCore = factory().SlotCore } } },
+  })
+  const pa = runInNewContext('(' + options + ')')
+  const composer = {
+    name: 'conversation.composer.bar',
+    children: { 'conversation.input.attachments': { kind: 'single', scope: 'session-maybe' } },
+  }
+  for (const order of [[pa, composer], [composer, pa]]) {
+    const slots = new SlotCore()
+    slots.register({ name: 'root', children: {
+      main: { kind: 'keyed', scope: 'root' },
+      'conversation.composer.bar': { kind: 'single', scope: 'session-maybe' },
+    } }, () => {})
+    for (const entry of order) slots.register(entry, () => {})
+    slots.register({ name: 'conversation.input.attachments' }, () => {})
+  }
+})
+
+test('PA renders attachment controls and accepts folder drops without a conversation slot', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const { runInNewContext } = await import('node:vm')
+  const source = await readFile(new URL('../src/agent-client/composer-attachments.js', import.meta.url), 'utf8')
+  const render = runInNewContext(source + '\nComposerShell', {
+    h: (type, props, ...children) => ({ type, props, children }), kodeT: key => key,
+  })
+  const actions = []
+  const folder = { name: 'project' }
+  const slot = {
+    attachments: [{ id: 'a', file: folder, status: 'error' }],
+    canAcceptDrop: true,
+    uploadFailureText: () => 'failed',
+    onRetryFile: id => actions.push(['retry', id]),
+    onRemoveAttachment: id => actions.push(['remove', id]),
+    onAddFiles: (files, folders) => actions.push(['drop', files[0], folders.has(folder)]),
+  }
+  const shell = render({ files: { slot }, children: 'editor' })
+  const buttons = shell.children[0][0].children.filter(child => child?.type === 'button')
+  for (const button of buttons) button.props.onClick()
+  shell.props.onDrop({
+    preventDefault() {}, stopPropagation() {},
+    dataTransfer: { types: ['Files'], items: [{
+      getAsFile: () => folder, webkitGetAsEntry: () => ({ isDirectory: true }),
+    }] },
+  })
+  assert.deepEqual(actions, [['retry', 'a'], ['remove', 'a'], ['drop', folder, true]])
+  assert.equal(shell.children[1], 'editor')
+})

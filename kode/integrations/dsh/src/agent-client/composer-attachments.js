@@ -118,7 +118,6 @@
     return { items, add, clear, commit, privateMedia: privateMedia.current, blocked: items.some(item => !item.ref), slot: {
       attachments: [...items], canAcceptDrop: active,
       onAddFiles: (files, folders) => add(files, folders, true),
-      uploads: Object.fromEntries(items.map(item => [item.id, { status: item.status, loaded: item.loaded, total: item.file.size }])),
       onRemoveAttachment(id) {
         const index = items.findIndex(item => item.id === id)
         if (index >= 0) releaseComposerAttachment(items.splice(index, 1)[0])
@@ -136,9 +135,36 @@
     } }
   }
 
-  function ComposerShell({ renderSlot, files, children }) {
-    return h('div', { className: 'kode-pa-composer-shell', 'data-composer-card': '' },
-      renderSlot('conversation.input.attachments', files.slot), children)
+  // DSH's input bar exclusively owns conversation.input.attachments.
+  function ComposerShell({ files: { slot }, children }) {
+    const accepts = event => slot.canAcceptDrop && Array.from(event.dataTransfer.types).includes('Files')
+    return h('div', {
+      className: 'kode-pa-composer-shell', 'data-composer-card': '',
+      onDragOver(event) { if (accepts(event)) event.preventDefault() },
+      onDrop(event) {
+        if (!accepts(event)) return
+        event.preventDefault()
+        event.stopPropagation()
+        const files = [], folders = new Set()
+        for (const item of event.dataTransfer.items) {
+          const file = item.getAsFile()
+          if (!file) continue
+          files.push(file)
+          if (item.webkitGetAsEntry?.()?.isDirectory) folders.add(file)
+        }
+        slot.onAddFiles(files, folders)
+      },
+    }, slot.attachments.map(item => h('div', {
+      key: item.id, style: { display: 'flex', alignItems: 'center', gap: 8 },
+    },
+    item.previewUrl && h('img', { src: item.previewUrl, alt: '', width: 32, height: 32 }),
+    h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.file.name),
+    item.status === 'uploading' && h('progress', { value: item.loaded, max: item.file.size }),
+    item.status === 'error' && h('button', {
+      type: 'button', title: slot.uploadFailureText(), onClick: () => slot.onRetryFile(item.id),
+    }, kodeT('重试')),
+    h('button', { type: 'button', 'aria-label': kodeT('删除'), onClick: () => slot.onRemoveAttachment(item.id) }, '×'))),
+    children)
   }
 
   function splitPaUserMessage(text, privateMedia) {
