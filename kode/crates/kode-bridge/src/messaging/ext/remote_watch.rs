@@ -137,26 +137,27 @@ fn summary(event: &Value) -> String {
 fn report(kind: RemoteEvent, task: &TaskRecord, event: &Value, title: &str) -> (String, String, String) {
     let said = summary(event);
     let head = format!("【任务 · {}】", task.title);
+    let hint = super::tasks::USER_REPLY_TASK_HINT;
     match kind {
         RemoteEvent::AskUserQuestion => (
             "waiting".into(),
             format!("「{title}」在等人处理"),
-            format!("{head}执行它的会话「{title}」在等人处理：{said}\n能直接回答的，用 kode_sessions_send 回复它；需要用户决定的，用 bot_task_update 把任务标为 needs_user 并说明，再告诉用户。"),
+            format!("{head}执行它的会话「{title}」在等人处理：{said}\n能直接回答的，用 kode_sessions_send 回复它；需要用户决定的，用 bot_task_update 把任务标为 needs_user 并说明，再告诉用户{hint}。"),
         ),
         RemoteEvent::PlanProposed => (
             "waiting".into(),
             format!("「{title}」提交了一个计划，等你批准"),
-            format!("{head}执行它的会话「{title}」提交了一个计划：{said}\n能直接决定的，用 kode_node_session_respond（plan_response）回复它；需要用户批准的，用 bot_task_update 把任务标为 needs_user 并说明，再告诉用户。"),
+            format!("{head}执行它的会话「{title}」提交了一个计划：{said}\n能直接决定的，用 kode_node_session_respond（plan_response）回复它；需要用户批准的，用 bot_task_update 把任务标为 needs_user 并说明，再告诉用户{hint}。"),
         ),
         RemoteEvent::TurnFinished => (
             "in_progress".into(),
             String::new(),
-            format!("{head}执行它的会话「{title}」完成了一轮。{}\n请核对：完成了就用 bot_task_update 标为 done 并向用户汇报结论；没完成就继续跟进。", if said.is_empty() { String::new() } else { format!("它说：\n{said}\n") }),
+            format!("{head}执行它的会话「{title}」完成了一轮。{}\n请核对：完成了就用 bot_task_update 标为 done 并向用户汇报结论{hint}；没完成就继续跟进。", if said.is_empty() { String::new() } else { format!("它说：\n{said}\n") }),
         ),
         RemoteEvent::Exited => (
             "waiting".into(),
             format!("「{title}」已结束"),
-            format!("{head}执行它的会话「{title}」已经结束。请判断任务是否完成并更新状态；没完成的话重新派发或告诉用户。"),
+            format!("{head}执行它的会话「{title}」已经结束。请判断任务是否完成并更新状态；没完成的话重新派发或告诉用户{hint}。"),
         ),
     }
 }
@@ -377,18 +378,22 @@ mod tests {
         assert!(message.contains("【任务 · 发布】"));
         assert!(message.contains("bot_task_update"));
         assert!(message.contains("继续吗?"));
+        assert!(message.contains("不要直接报 task_id"));
         let (status, reason, message) = report(RemoteEvent::PlanProposed, &task, &json!({"payload":{"plan_md":"步骤"}}), "执行会话");
         assert_eq!(status, "waiting");
         assert!(reason.contains("计划"));
         assert!(message.contains("plan_response"));
+        assert!(message.contains("不要直接报 task_id"));
         let (status, reason, message) = report(RemoteEvent::TurnFinished, &task, &json!({"payload":{"text":"完成"}}), "执行会话");
         assert_eq!(status, "in_progress");
         assert!(reason.is_empty());
         assert!(message.contains("完成了一轮"));
+        assert!(message.contains("不要直接报 task_id"));
         let (status, reason, message) = report(RemoteEvent::Exited, &task, &json!({}), "执行会话");
         assert_eq!(status, "waiting");
         assert!(reason.contains("已结束"));
         assert!(message.contains("重新派发"));
+        assert!(message.contains("不要直接报 task_id"));
     }
 
     #[test]

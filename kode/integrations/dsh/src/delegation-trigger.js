@@ -42,12 +42,14 @@ export function shouldReadTaskBoard(session, messages, tools, observing) {
 
 const taskBoardHeader = '[Kode task board rule for this turn]\n'
 const taskBoardEnd = '\n[/Kode task board rule for this turn]'
+const taskBoardReplyRule = 'When talking to the user, refer to tasks by their title/content instead of raw `task-...` IDs (keep `task_id` strictly for tool calls unless the user asks for it).'
 
 export function taskBoardInput({ codex, steering = false, catalog } = {}) {
   const board = catalog?.taskBoard
   if (!board?.prompt) return undefined
   const scope = steering ? 'For the direct user message just added to this turn.' : 'For the direct user task in this turn.'
   const lines = [scope, board.prompt]
+  if (!board.prompt.includes('raw `task-...` IDs')) lines.push(taskBoardReplyRule)
   if (board.openTasks?.length) {
     lines.push('Recent open tasks (board data):')
     for (const { id, title, status, wait_reason } of board.openTasks) {
