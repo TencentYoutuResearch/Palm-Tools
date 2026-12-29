@@ -45,6 +45,11 @@ const agent = (id, cwd = '/repo') => ({ id, session: { header: { cwd } } })
 const tool = (admin, a, name) => Object.fromEntries(botTools(admin, a).map(([n, , , run]) => [n, run]))[name]
 
 test('a DSH partner can propose a Git clone and pass registration options to Bridge', async () => {
+  const descriptions = Object.fromEntries(botTools({}, agent('main-1')).map(([name, description]) => [name, description]))
+  for (const name of ['bot_tasks_list', 'bot_task_update', 'bot_plan_propose', 'kode_progress_snapshot']) {
+    assert.match(descriptions[name], /raw task-\.\.\. IDs/, name)
+  }
+  assert.match(descriptions.bot_task_update, /task_id/)
   const calls = []
   const signal = new AbortController().signal
   const args = { action: 'add', workspaces: ['/projects/example'], git_url: 'https://example.com/example.git',

@@ -1690,7 +1690,7 @@ async fn a_bot_follows_the_conversation_doing_its_task_and_plans_wait_for_approv
         {"key":"w3","kind":"session.status","payload":{"status":"idle"}},
     ]));
     let posted = inputs_containing(&recorded, "【任务 · Fix login】").await;
-    assert!(posted.contains("Login fixed, tests pass.") && posted.contains("bot_task_update"), "{posted}");
+    assert!(posted.contains("Login fixed, tests pass.") && posted.contains("bot_task_update") && posted.contains("不要直接报 task_id"), "{posted}");
 
     let (_, done) = tasks(&s, json!({"action":"upsert","task":{"id":id,"status":"done"}})).await;
     assert!(done["task"]["closed"].is_u64());
@@ -1704,7 +1704,7 @@ async fn a_bot_follows_the_conversation_doing_its_task_and_plans_wait_for_approv
     let (status, body) = tasks(&s, json!({"action":"approve","id":plan_id,"note":"先做迁移"})).await;
     assert!(status.is_success(), "{body}");
     let started = inputs_containing(&recorded, "【计划已批准 · Ship v2】").await;
-    assert!(started.contains("先做迁移") && started.contains("Write migration") && started.contains("task_id=") && started.contains("README"), "{started}");
+    assert!(started.contains("先做迁移") && started.contains("Write migration") && started.contains("task_id=") && started.contains("README") && started.contains("不要直接报 task_id"), "{started}");
     let view = until(&s, "the plan's steps", |v| v["tasks"].as_array().unwrap().iter().filter(|t| t["status"] == "planned").count() == 2).await;
     assert!(view["tasks"].as_array().unwrap().iter().any(|t| t["title"] == "Update docs" && t["detail"] == "README"));
 
@@ -1713,7 +1713,7 @@ async fn a_bot_follows_the_conversation_doing_its_task_and_plans_wait_for_approv
     assert_eq!(status, 400, "drafted messages are sent by the front end, not approved here");
     tasks(&s, json!({"action":"reject","id":draft["task"]["id"],"note":"语气太硬"})).await;
     let told = inputs_containing(&recorded, "你起草的消息没有发送").await;
-    assert!(told.contains("语气太硬"), "{told}");
+    assert!(told.contains("语气太硬") && told.contains("不要直接报 task_id"), "{told}");
 
     let progress: Value = reqwest::Client::new().get(format!("{}/api/v1/messaging/workbench/progress?bot={kit_id}", s.url)).bearer_auth(ADMIN).send().await.unwrap().json().await.unwrap();
     let worker = progress["sessions"].as_array().unwrap().iter().find(|row| row["title"] == "Fixture" && row["turns"] == 1).cloned();
@@ -1755,7 +1755,7 @@ async fn accepting_or_rejecting_a_needs_user_task_wakes_the_partner_and_resets_s
     assert!(accepted["task"]["last_activity"].as_u64().unwrap() > 1, "{accepted}");
     assert!(accepted["task"]["nudged"].as_u64().unwrap() > 1, "{accepted}");
     let told = inputs_containing(&recorded, "【用户已同意 · Confirm customer repro】").await;
-    assert!(told.contains(&format!("task_id={task_id}")), "{told}");
+    assert!(told.contains(&format!("task_id={task_id}")) && told.contains("不要直接报 task_id"), "{told}");
     assert!(!told.contains("用户备注："), "{told}");
 
     let (_, created) = tasks(&s, json!({"action":"upsert","task":{
@@ -1770,7 +1770,7 @@ async fn accepting_or_rejecting_a_needs_user_task_wakes_the_partner_and_resets_s
     assert_eq!(rejected["task"]["status"], "cancelled");
     assert_eq!(rejected["task"]["reason"], "不需要了");
     let told = inputs_containing(&recorded, "【用户已拒绝 · Cancel this request】").await;
-    assert!(told.contains(&format!("task_id={reject_id}")) && told.contains("用户备注：不需要了"), "{told}");
+    assert!(told.contains(&format!("task_id={reject_id}")) && told.contains("用户备注：不需要了") && told.contains("不要直接报 task_id"), "{told}");
 }
 
 #[tokio::test]

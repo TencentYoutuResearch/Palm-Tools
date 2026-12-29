@@ -642,7 +642,7 @@ pub(super) fn apply_dispatched(hub: &Hub, task: &TaskRecord, result: &Value, not
     let input = tasks::Input { id: Some(task.id.clone()), status: Some("in_progress".into()), reason: Some(String::new()), dispatch: Some(dispatch), session, ..Default::default() };
     tasks::upsert(hub, input).map_err(|e| e.1)?;
     if notify {
-        let message = format!("【任务 · {}】已在节点 {}（{}）派发执行会话 {}，trace_id={}。远端进展会自动汇报；请核对结论后更新任务状态并向用户汇报。", task.title, node_id, transport, if sid.is_empty() { "(待会话发布)" } else { &sid }, result["trace_id"].as_str().unwrap_or_default());
+        let message = format!("【任务 · {}】已在节点 {}（{}）派发执行会话 {}，trace_id={}。远端进展会自动汇报；请核对结论后更新任务状态并向用户汇报（说任务标题/内容，不要直接报 task_id）。", task.title, node_id, transport, if sid.is_empty() { "(待会话发布)" } else { &sid }, result["trace_id"].as_str().unwrap_or_default());
         attention::post_to_main(hub, &task.bot, message, format!("task.{}.dispatched", task.id), None);
     }
     Ok(())

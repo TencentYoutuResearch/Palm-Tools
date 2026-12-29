@@ -549,7 +549,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
         }),
         json!({
             "name": "kode_progress_snapshot",
-            "description": "Read a cross-session progress snapshot: recently active sessions and their conclusions, sessions waiting for input, recent Git commits across workspaces, and open bot tasks.",
+            "description": "Read a cross-session progress snapshot: recently active sessions and their conclusions, sessions waiting for input, recent Git commits across workspaces, and open bot tasks. When reporting to the user, refer to tasks by their title/content instead of raw task-... IDs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -566,7 +566,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
         tools.extend([
             json!({
                 "name": "bot_tasks_list",
-                "description": "List the tasks on your (the bot's) task board: what you track for the user, with status and the conversation doing each one.",
+                "description": "List the tasks on your (the bot's) task board: what you track for the user, with status and the conversation doing each one. When talking to the user, refer to tasks by their title/content instead of raw task-... IDs.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -601,7 +601,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
             }),
             json!({
                 "name": "bot_task_update",
-                "description": "Create or update a board task and return its task_id for kode_sessions_create. Give a reason for waiting or needs_user. Use link_session to bind an existing conversation.",
+                "description": "Create or update a board task and return its task_id for tool calls such as kode_sessions_create (when talking to the user, refer to tasks by title/content rather than raw task-... IDs). Give a reason for waiting or needs_user. Use link_session to bind an existing conversation.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -642,7 +642,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
             }),
             json!({
                 "name": "bot_plan_propose",
-                "description": "Propose a multi-step plan for the user to approve before you dispatch work. When approved, Kode creates one task per step and tells you to start.",
+                "description": "Propose a multi-step plan for the user to approve before you dispatch work. When approved, Kode creates one task per step and tells you to start (refer to plans and steps by title/content when talking to the user, not raw task-... IDs).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

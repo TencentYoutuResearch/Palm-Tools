@@ -99,14 +99,14 @@ export function botTools(admin, agent, client, linkNativeLineage) {
         name: 'bot_proposal_create', arguments: args,
       }, signal)
     }],
-    ['bot_tasks_list', 'List the tasks on your (the bot\'s) task board: what you track for the user, with status and the conversation doing each one. Use before reporting progress or planning next steps.', {
+    ['bot_tasks_list', 'List the tasks on your (the bot\'s) task board: what you track for the user, with status and the conversation doing each one. Use before reporting progress or planning next steps; when talking to the user, refer to tasks by their title/content instead of raw task-... IDs.', {
       include_closed: { type: 'boolean', description: 'Also list tasks finished or cancelled in the last 7 days.' },
     }, async (args, signal) => {
       const bot = await mine(admin, agent, signal)
       const { tasks } = await admin.call(`${TASKS}?bot=${encodeURIComponent(bot.id)}`, undefined, signal)
       return { bot: bot.name, tasks: tasks.filter(task => args.include_closed || !task.closed).map(compact) }
     }],
-    ['bot_task_update', 'Create or update a board task and return its task_id for kode_sessions_create. Give a reason for waiting or needs_user. Use link_session to bind an existing conversation.', {
+    ['bot_task_update', 'Create or update a board task and return its task_id for tool calls such as kode_sessions_create (when talking to the user, refer to tasks by title/content rather than raw task-... IDs). Give a reason for waiting or needs_user. Use link_session to bind an existing conversation.', {
       task_id: { type: 'string', description: 'Existing task to update; omit to add a new task.' },
       title: { type: 'string', description: 'Short task title (required for a new task).' },
       detail: { type: 'string' },
@@ -133,7 +133,7 @@ export function botTools(admin, agent, client, linkNativeLineage) {
       if (task.bot !== bot.id) throw new Error('这个任务属于别的伙伴')
       return compact(task)
     }],
-    ['bot_plan_propose', 'Propose a multi-step plan for the user to approve before you dispatch work. The plan waits in the user\'s inbox; when approved, Kode creates one task per step and tells you to start. Do not dispatch the steps before that message arrives.', {
+    ['bot_plan_propose', 'Propose a multi-step plan for the user to approve before you dispatch work. The plan waits in the user\'s inbox; when approved, Kode creates one task per step and tells you to start (refer to plans and steps by title/content when talking to the user, not raw task-... IDs). Do not dispatch the steps before that message arrives.', {
       title: { type: 'string', required: true },
       summary: { type: 'string', description: 'Goal, approach and risks in a few lines.' },
       steps: { type: 'array', required: true, description: 'Ordered steps, at most 20.', items: { type: 'object', additionalProperties: false, properties: { title: { type: 'string' }, detail: { type: 'string' } }, required: ['title'] } },
@@ -144,7 +144,7 @@ export function botTools(admin, agent, client, linkNativeLineage) {
       const { task } = await admin.call(TASKS, { action: 'upsert', task: { bot: bot.id, kind: 'plan', title: args.title, detail: args.summary ?? '', status: 'needs_user', payload: { steps } } }, signal)
       return { plan_id: task.id, status: 'waiting_for_user', note: '计划已交给用户批准。批准后你会收到一条「计划已批准」的消息，那时再开始派发。' }
     }],
-    ['kode_progress_snapshot', 'Read what moved recently on this computer: conversations with their latest conclusions, conversations waiting for someone, Git commits in those folders, and your open tasks. Use it for standups, reports and progress checks.', {
+    ['kode_progress_snapshot', 'Read what moved recently on this computer: conversations with their latest conclusions, conversations waiting for someone, Git commits in those folders, and your open tasks. Use it for standups, reports and progress checks; when reporting to the user, refer to tasks by their title/content instead of raw task-... IDs.', {
       since_hours: { type: 'number', description: 'Look back this many hours (default 24, at most 336).' },
       workspace: { type: 'string', description: 'Only this folder and below.' },
     }, async (args, signal) => {
