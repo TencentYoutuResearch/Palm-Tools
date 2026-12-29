@@ -221,6 +221,7 @@ class PaPartnerSummary {
 }
 
 class PaDeviceSummary {
+  final String? deviceName;
   final String deviceId;
   final bool online;
   final List<String> workspaces;
@@ -230,6 +231,7 @@ class PaDeviceSummary {
   final Object? quotas;
 
   const PaDeviceSummary({
+    this.deviceName,
     required this.deviceId,
     required this.online,
     this.workspaces = const [],
@@ -240,6 +242,7 @@ class PaDeviceSummary {
   });
 
   factory PaDeviceSummary.fromJson(Map<String, dynamic> j) => PaDeviceSummary(
+    deviceName: _deviceName(j),
     deviceId: j['device_id'] as String? ?? '',
     online: j['online'] as bool? ?? false,
     workspaces: ((j['workspaces'] as List?) ?? const [])
@@ -267,12 +270,25 @@ class PaDeviceSummary {
     quotas: j['quotas'],
   );
 
-  /// Compact display label derived from device_id without exposing raw prefixes.
+  static final _opaqueName = RegExp(
+    r'^(?:urn:uuid:)?\{?(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\}?$'
+    r'|^(local|node|device)-[a-f0-9-]{16,}$',
+    caseSensitive: false,
+  );
+
+  static String? _deviceName(Map<String, dynamic> json) {
+    for (final key in ['device_name', 'name', 'label', 'hostname']) {
+      final name = _nonEmptyString(json[key]);
+      if (name != null && !_opaqueName.hasMatch(name)) return name;
+    }
+    return null;
+  }
+
   String get displayName {
-    final trimmed = deviceId.trim();
-    if (trimmed.isEmpty) return 'Device';
-    if (trimmed.length <= 24) return trimmed;
-    return '${trimmed.substring(0, 12)}…${trimmed.substring(trimmed.length - 6)}';
+    if (deviceName != null) return deviceName!;
+    final id = deviceId.trim();
+    if (id.isEmpty) return 'Device';
+    return id.length > 12 ? '${id.substring(0, 8)}…' : id;
   }
 }
 

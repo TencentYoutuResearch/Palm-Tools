@@ -43,6 +43,7 @@ export {
   shouldPaAutoScrollToBottom,
   buildPaThreadRotateRequest,
   resolveDiscussSessionReceipt,
+  paDeviceDisplayName,
   resolveDevicePartnerRoster,
   collectPaMentionItems,
   findPaMentionTrigger,
@@ -70,6 +71,18 @@ export {
 }
 `
 const mod = await import('data:text/javascript;base64,' + Buffer.from(moduleSource).toString('base64'))
+
+test('Partner Board prefers readable local and remote names and shortens missing names', () => {
+  const device_id = 'e79b7fa2-26c7-45f9-8976-a79ba3037ce7'
+  const display = fields => mod.paDeviceDisplayName({ device_id, ...fields })
+  assert.equal(display({ device_id: 'local-abc', device_name: ' Studio ', name: 'Mac' }), 'Studio')
+  assert.equal(display({ device_name: 'Build server' }), 'Build server')
+  assert.equal(display({ name: 'Office' }), 'Office')
+  assert.equal(display({ label: 'Lab' }), 'Lab')
+  assert.equal(display({ device_name: device_id, label: ' ', hostname: 'worker' }), 'worker')
+  assert.equal(display({}), 'e79b7fa2…')
+  assert.ok(source.includes("h('strong', null, paDeviceDisplayName(device))"))
+})
 
 test('PA defines Plan A top tabs, Icon 1 starburst double-ring, 8 taste slots, and 5 proposal actions', () => {
   assert.deepEqual(mod.PA_TABS, [

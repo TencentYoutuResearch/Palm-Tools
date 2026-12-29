@@ -780,6 +780,17 @@ Widget _wrapRouter(
 }
 
 void main() {
+  test('Partner cards prefer device labels and shorten opaque IDs', () {
+    const id = 'e79b7fa2-26c7-45f9-8976-a79ba3037ce7';
+    String display(Map<String, dynamic> fields) =>
+        PaDeviceSummary.fromJson({'device_id': id, ...fields}).displayName;
+    expect(display({'device_name': ' Studio ', 'label': 'Mac'}), 'Studio');
+    expect(display({'name': 'Office'}), 'Office');
+    expect(display({'label': 'Lab'}), 'Lab');
+    expect(display({'device_name': id, 'hostname': 'worker'}), 'worker');
+    expect(display({}), 'e79b7fa2…');
+  });
+
   test('PA rule metadata and compact status survive decoding', () {
     final profile = PaProfile.fromJson({
       'taste_meta': {
