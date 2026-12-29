@@ -71,6 +71,27 @@ if (mac) {
 
 const { version } = JSON.parse(await readFile(join(here, 'package.json'), 'utf8'))
 const identity = process.env.KODE_ELECTRON_SIGN_IDENTITY
+const resolveLocalMacIdentity = () => {
+  if (identity) return null
+  const override = process.env.KODE_ELECTRON_LOCAL_SIGN_IDENTITY?.trim()
+  if (override) return override
+  if (process.env.CI) return '-'
+  try {
+    const out = execFileSync('security', ['find-identity', '-v', '-p', 'codesigning'], { encoding: 'utf8' })
+    const matches = [...out.matchAll(/^\s*\d+\)\s+([0-9A-F]{40})\s+"(Apple Development: [^"]+)"/gm)]
+    if (matches.length === 1) {
+      console.log(`Using local macOS signing identity: ${matches[0][2]} (${matches[0][1]})`)
+      return matches[0][1]
+    }
+    if (matches.length > 1) {
+      console.log(`Multiple Apple Development identities found; set KODE_ELECTRON_LOCAL_SIGN_IDENTITY to pin one. Falling back to ad-hoc.`)
+    }
+  } catch {
+    // Keychain lookup unavailable; fall back to ad-hoc signing.
+  }
+  return '-'
+}
+const localIdentity = mac && !identity ? resolveLocalMacIdentity() : null
 const notarization = [process.env.APPLE_ID, process.env.APPLE_PASSWORD, process.env.APPLE_TEAM_ID]
 if (mac && notarization.some(Boolean) && (!notarization.every(Boolean) || !identity)) {
   throw new Error('Notarization requires Developer ID signing and all three APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID credentials')
@@ -110,12 +131,16 @@ for (const path of required) {
 }
 if (mac) {
   // Electron's upstream ad-hoc signature can be invalid after staging resources.
-  // Development builds use ad-hoc signing; release builds use osx-sign above.
+  // Release builds use osx-sign above; local builds reuse a stable Apple Development identity when available (keeping TCC grants intact).
   if (!identity) {
+    const signTarget = localIdentity ?? '-'
+    const signArgs = signTarget === '-'
+      ? ['--force', '--sign', '-']
+      : ['--force', '--timestamp=none', '--sign', signTarget]
     for (const name of ['kode', 'kode-memory', 'kode-memory-mcp', 'specops', 'screen-layout', 'mac-notifications.node']) {
-      execFileSync('codesign', ['--force', '--sign', '-', join(packagedResources, 'bin', name)], { stdio: 'inherit' })
+      execFileSync('codesign', [...signArgs, join(packagedResources, 'bin', name)], { stdio: 'inherit' })
     }
-    execFileSync('codesign', ['--force', '--deep', '--sign', '-', app], { stdio: 'inherit' })
+    execFileSync('codesign', ['--force', '--deep', ...(signTarget === '-' ? [] : ['--timestamp=none']), '--sign', signTarget, app], { stdio: 'inherit' })
   }
   for (const name of ['kode', 'kode-memory', 'kode-memory-mcp', 'specops', 'screen-layout', 'mac-notifications.node']) {
     execFileSync('codesign', ['--verify', '--strict', join(packagedResources, 'bin', name)], { stdio: 'inherit' })
