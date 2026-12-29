@@ -606,6 +606,10 @@
   .kode-pa-chat-panel[data-empty=true] .kode-pa-chat-scroll { flex: none; overflow: visible; }
   .kode-pa-chat-panel[data-empty=true] .kode-pa-textarea { min-height: 52px; }
   .kode-pa-composer-dock {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
     position: relative;
     flex: none;
     padding: 8px 8px 18px;
@@ -2179,8 +2183,8 @@
   @media (max-width: 820px) {
     .kode-pa-topbar { padding: 0 12px; gap: 8px; }
     .kode-pa-device-summary { display: none; }
-    .kode-pa-chat-scroll { padding: 16px 14px 12px; }
-    .kode-pa-composer-dock { padding: 8px 14px 14px; }
+    .kode-pa-chat-scroll { padding: 16px 24px 12px; }
+    .kode-pa-composer-dock { padding: 8px 8px 14px; }
     .kode-pa-tab-scroll { padding: 16px 14px 22px; }
     .kode-pa-suggestions { grid-template-columns: minmax(0, 1fr); }
     .kode-pa-board-grid { grid-template-columns: minmax(0, 1fr); }
@@ -2209,21 +2213,64 @@
   .kode-pa-compact-row[data-phase=degraded] {background:var(--pa-amber-soft);border:1px solid var(--pa-amber-border)}
   .kode-pa-compact-row[data-phase=reinjected] summary {color:var(--pa-ok);background:var(--pa-ok-soft)}
   .kode-pa-topbar { padding-inline-start: max(16px, var(--dsh-frame-leading-clearance, 0px)); }
-  .kode-pa-inbox-pill {
-    align-self: center;
+  .kode-pa-inbox-dock, .kode-pa-reflections {
+    box-sizing: border-box;
+    border-radius: var(--dsw-radius-lg, 16px);
+    overflow: hidden;
     flex: none;
-    z-index: 1;
-    padding: 6px 14px;
-    border: .5px solid var(--pa-border);
-    border-radius: 999px;
-    background: var(--pa-surface);
-    box-shadow: var(--pa-card-shadow);
     color: var(--pa-ink-2);
-    cursor: pointer;
   }
-  .kode-pa-inbox-pill:hover { color: var(--pa-accent); }
+  .kode-pa-inbox-dock {
+    width: min(760px, calc(100% - 32px));
+    background: var(--dsw-specific-menu, var(--pa-surface));
+    backdrop-filter: var(--dsw-menu-backdrop-filter, blur(18px));
+    border: .5px solid var(--dsw-alias-border-l1, var(--pa-divider));
+    box-shadow: var(--dsw-elevation-panel, var(--pa-popover-shadow));
+  }
+  .kode-pa-inbox-head, .kode-pa-inbox-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .kode-pa-inbox-head { height: 36px; padding: 0 12px; }
+  .kode-pa-inbox-toggle, .kode-pa-inbox-go {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .kode-pa-inbox-toggle { flex: 1; height: 100%; overflow: hidden; }
+  .kode-pa-inbox-toggle:disabled { cursor: default; }
+  .kode-pa-inbox-toggle svg { flex: none; }
+  .kode-pa-inbox-go { flex: none; }
+  .kode-pa-inbox-go, .kode-pa-inbox-toggle:hover { color: var(--pa-accent); }
+  .kode-pa-inbox-summary, .kode-pa-inbox-preview li {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--pa-muted);
+    font-size: 12px;
+  }
+  .kode-pa-inbox-preview { margin: 0; padding: 4px 14px 10px; line-height: 24px; }
+  .kode-pa-reflections {
+    background: var(--dsw-alias-bg-module-platform, var(--pa-subtle));
+    border: .5px solid var(--dsw-alias-border-l2, var(--pa-border));
+  }
+  .kode-pa-reflections .kode-pa-inbox-toggle {
+    box-sizing: border-box;
+    width: 100%;
+    height: auto;
+    padding: 12px 14px;
+  }
+  .kode-pa-reflections [aria-expanded=true] svg:first-child { transform: rotate(90deg); }
+  .kode-pa-reflections .kode-pa-list { padding: 0 12px 12px; }
   .kode-pa-queue-dock {
     box-sizing: border-box;
+    width: 100%;
     max-width: 792px;
     margin: 0 auto -20px;
     padding: 8px 18px 26px;
@@ -2267,6 +2314,57 @@
     return row.id?.startsWith('task-pa-') &&
       ['architecture_smell', 'verification_dod'].includes(row.category ?? proposal?.category) &&
       Array.isArray(proposal?.evidence?.commits)
+  }
+
+  function paInboxGroups(proposals, tasks) {
+    const primary = []
+    const reflections = []
+    for (const row of [...proposals, ...tasks]) {
+      const group = isPaReflection(row) ? reflections : primary
+      group.push(row)
+    }
+    const waiting = new Set(tasks)
+    const preview = [...primary, ...reflections]
+      .filter(row => row.status === 'pending' || waiting.has(row))
+      .slice(0, 3)
+    return { primary, reflections, preview }
+  }
+
+  function PaInboxDock({ count, preview, onReview }) {
+    const [open, setOpen] = useState(false)
+    const titles = preview.map(proposalDisplayTitle)
+    return h('div', { className: 'kode-pa-inbox-dock' },
+      h('div', { className: 'kode-pa-inbox-head' },
+        h('button', {
+          type: 'button', className: 'kode-pa-inbox-toggle', disabled: !titles.length,
+          'aria-expanded': open && !!titles.length, onClick: () => setOpen(value => !value),
+        }, h(IconMailReadOutlineRegular, { size: 16 }), kodeT('收件箱待拍板'),
+        h('span', { className: 'kode-pa-tab-count' }, count),
+        h('span', { className: 'kode-pa-inbox-summary' }, open ? kodeT('收起') : titles[0])),
+        h('button', { type: 'button', className: 'kode-pa-inbox-go', onClick: onReview }, kodeT('去处理'), ' →')),
+      open && titles.length > 0 && h('ul', { className: 'kode-pa-inbox-preview' },
+        ...titles.map((title, index) => h('li', { key: preview[index].id, title }, title))))
+  }
+
+  function PaReflectionGroup({ rows, renderCard }) {
+    const [open, setOpen] = useState(false)
+    const counts = new Map()
+    let latest = 0
+    for (const row of rows) {
+      const category = row.category ?? row.payload?.proposal?.category ?? row.payload?.category
+      counts.set(category, (counts.get(category) || 0) + 1)
+      latest = Math.max(latest, Number(row.created_at_ms || row.updated || row.updated_at_ms) || 0)
+    }
+    const summary = [paFormatTime(latest), ...Array.from(counts, ([category, n]) =>
+      kodeT(PA_EVOLUTION_CATEGORY_LABELS[category]) + ' ' + n)].filter(Boolean).join(' · ')
+    return h('section', { className: 'kode-pa-reflections' },
+      h('button', {
+        type: 'button', className: 'kode-pa-inbox-toggle',
+        'aria-expanded': open, onClick: () => setOpen(value => !value),
+      }, h(IconChevronRightOutlineRegular, { size: 16 }), h(IconClockOutlineRegular, { size: 16 }),
+      kodeT('每日深度复盘'), h('span', { className: 'kode-pa-tab-count' }, rows.length),
+      h('span', { className: 'kode-pa-inbox-summary', title: summary }, summary)),
+      open && h('div', { className: 'kode-pa-list' }, ...rows.map(renderCard)))
   }
 
   function buildTasteSlotUpdate(profile, slotKey, value) {
@@ -4144,7 +4242,6 @@
     const [inboxConflict, setInboxConflict] = useState(null)
     const [memoryConflict, setMemoryConflict] = useState(null)
     const [inFlightExpanded, setInFlightExpanded] = useState(false)
-    const [showReflections, setShowReflections] = useState(false)
     const [proposalFilter, setProposalFilter] = useState('pending')
     const [loading, setLoading] = useState(true)
     const [unavailable, setUnavailable] = useState(false)
@@ -5090,15 +5187,90 @@
     const paProposalIds = new Set(proposals.map(row => row.id))
     const localInboxTasks = (typeof waitingInboxTasks === 'function' ? waitingInboxTasks(watchesSnap?.data?.tasks) : [])
       .filter(task => !paProposalIds.has(task.id))
-    const reflectionCount = proposalFilter === 'pending'
-      ? proposals.filter(isPaReflection).length + localInboxTasks.filter(isPaReflection).length : 0
-    const visible = row => reflectionCount < 2 || showReflections || !isPaReflection(row)
+    const inbox = paInboxGroups(proposals, localInboxTasks)
     const totalPendingCount = paInboxReviewCount(unavailable ? null : paState, localInboxTasks)
     const paSummary = usePaSummary()
     const paIdentity = resolvePaIdentity(paState ?? paSummary.state, paSummary.config)
     if (typeof useAvatarLibrary === 'function') useAvatarLibrary(Boolean(paIdentity.avatar))
     const totalPartnerCount = devices.reduce((sum, device) => sum + resolveDevicePartnerRoster(device).partners.length, 0)
     const botNameFor = task => botsSnap?.data?.bots?.find(bot => bot.id === task.bot)?.name ?? task.bot ?? paIdentity.name
+    function renderInboxCard(row) {
+      return paProposalIds.has(row.id) ? renderProposal(row) : renderLocalTask(row)
+    }
+
+    function renderProposal(proposal) {
+      const isPending = proposal.status === 'pending'
+      const isDiscussing = contextProposal?.id === proposal.id
+      const categoryBadge = resolvePaProposalCategoryBadge(proposal)
+      const patchPreview = extractPaProposalPatchPreview(proposal)
+      return h('article', {
+        key: `pa:${proposal.id}`,
+        className: `kode-pa-action-card kode-pa-prop-card ${isDiscussing ? 'highlighted' : ''}`.trim(),
+      },
+        h('div', { className: 'kode-pa-prop-meta' },
+          h('span', { className: 'kode-pa-prop-src' },
+            h('span', { className: `kode-pa-dot ${isPending ? 'amber' : 'offline'}`.trim() }),
+            h('span', null, proposal.target_device_id || 'PA'),
+            categoryBadge && h('span', { className: 'kode-pa-hairline-tag' }, kodeT(categoryBadge.label))),
+          h('span', null, isDiscussing ? kodeT('正在讨论') : paStatusText(proposal.status))),
+        h('div', { className: 'kode-pa-prop-title' }, proposalDisplayTitle(proposal)),
+        proposalDisplayDesc(proposal) && h('div', { className: 'kode-pa-prop-desc' }, proposalDisplayDesc(proposal)),
+        patchPreview && h('div', { className: 'kode-pa-patch-box', 'data-pa-patch-preview': 'true' },
+          h('div', { className: 'kode-pa-patch-head' },
+            h('span', null, kodeT(patchPreview.title)),
+            patchPreview.modeLabel && h('span', { className: 'kode-pa-hairline-tag' }, kodeT(patchPreview.modeLabel))),
+          h('div', { className: 'kode-pa-patch-list' },
+            ...patchPreview.rows.map((row, idx) => h('div', { key: `${row.key}-${idx}`, className: 'kode-pa-patch-row' },
+              h('span', { className: 'kode-pa-patch-key' }, kodeT(row.key)),
+              h('span', { className: 'kode-pa-patch-val' }, row.value))),
+            patchPreview.overflow > 0 && h('div', { className: 'kode-pa-lr-sub' }, kodeT('另有 {n} 项改动', { n: patchPreview.overflow })))),
+        isPending && h('div', { className: 'kode-pa-prop-actions' },
+          h('div', { className: 'kode-pa-act-group' },
+            h('button', { type: 'button', className: 'kode-pa-btn-pri', disabled: busy, onClick: () => void reviewProposal(proposal, 'approve_once') }, kodeT('仅此一次')),
+            h('button', { type: 'button', className: 'kode-pa-btn-sec', disabled: busy, onClick: () => void reviewProposal(proposal, 'draft_worktree') }, kodeT('草稿试跑')),
+            h('button', { type: 'button', className: 'kode-pa-btn-accent', disabled: busy, onClick: () => void reviewProposal(proposal, 'discuss_with_pa') }, kodeT('跟 PA 聊聊'))),
+          h('div', { className: 'kode-pa-act-group' },
+            h('button', { type: 'button', className: 'kode-pa-btn-txt', disabled: busy, onClick: () => void reviewProposal(proposal, 'trust_category_l3') }, kodeT('信任此类')),
+            h('button', { type: 'button', className: 'kode-pa-btn-txt', disabled: busy, onClick: () => void reviewProposal(proposal, 'ignore_demote') }, kodeT('忽略降权')))))
+    }
+
+    function renderLocalTask(task) {
+      const localProposal = task.payload?.proposal
+      const approvalVerb = localProposal ? 'approve_once' : task.kind === 'plan' ? 'approve' : 'upsert'
+      const isDiscussing = contextProposal?.id === task.id
+      const localBadge = localProposal ? resolvePaProposalCategoryBadge({ category: localProposal.category, payload: task.payload }) : null
+      const localPatchPreview = localProposal ? extractPaProposalPatchPreview({ category: localProposal.category, payload: task.payload }) : null
+      return h('article', {
+        key: `local:${task.id}`,
+        className: `kode-pa-action-card kode-pa-prop-card ${isDiscussing ? 'highlighted' : ''}`.trim(),
+      },
+        h('div', { className: 'kode-pa-prop-meta' },
+          h('span', { className: 'kode-pa-prop-src' },
+            h('span', { className: 'kode-pa-dot accent' }),
+            h('span', null, [botNameFor(task), !localBadge && (task.kind === 'plan' ? kodeT('计划') : kodeT('待办'))].filter(Boolean).join(' · ')),
+            localBadge && h('span', { className: 'kode-pa-hairline-tag' }, kodeT(localBadge.label))),
+          h('span', null, paFormatTime(task.updated) || kodeT('本地待处理'))),
+        h('div', { className: 'kode-pa-prop-title' }, task.title),
+        (localProposal?.impact || task.detail) && h('div', { className: 'kode-pa-prop-desc' }, localProposal?.impact || task.detail),
+        localPatchPreview && h('div', { className: 'kode-pa-patch-box', 'data-pa-patch-preview': 'true' },
+          h('div', { className: 'kode-pa-patch-head' },
+            h('span', null, kodeT(localPatchPreview.title)),
+            localPatchPreview.modeLabel && h('span', { className: 'kode-pa-hairline-tag' }, kodeT(localPatchPreview.modeLabel))),
+          h('div', { className: 'kode-pa-patch-list' },
+            ...localPatchPreview.rows.map((row, idx) => h('div', { key: `${row.key}-${idx}`, className: 'kode-pa-patch-row' },
+              h('span', { className: 'kode-pa-patch-key' }, kodeT(row.key)),
+              h('span', { className: 'kode-pa-patch-val' }, row.value))),
+            localPatchPreview.overflow > 0 && h('div', { className: 'kode-pa-lr-sub' }, kodeT('另有 {n} 项改动', { n: localPatchPreview.overflow })))),
+        h('div', { className: 'kode-pa-prop-actions' },
+          h('div', { className: 'kode-pa-act-group' },
+            h('button', { type: 'button', className: 'kode-pa-btn-pri', disabled: busy, onClick: () => void reviewLocalTask(task, approvalVerb) }, kodeT('仅此一次')),
+            localProposal && h('button', { type: 'button', className: 'kode-pa-btn-sec', disabled: busy, onClick: () => void reviewLocalTask(task, 'draft_worktree') }, kodeT('草稿试跑')),
+            h('button', { type: 'button', className: 'kode-pa-btn-accent', disabled: busy, onClick: () => void reviewLocalTask(task, 'discuss_with_pa') }, kodeT('跟 PA 聊聊'))),
+          localProposal && h('div', { className: 'kode-pa-act-group' },
+            h('button', { type: 'button', className: 'kode-pa-btn-txt', disabled: busy, onClick: () => void reviewLocalTask(task, 'trust_category_l3') }, kodeT('信任此类')),
+            h('button', { type: 'button', className: 'kode-pa-btn-txt', disabled: busy, onClick: () => void reviewLocalTask(task, 'ignore_demote') }, kodeT('忽略降权')))))
+    }
+
     const displayModelName = modelCatalog.options.find(opt => opt.id === (streamState.latestModel || effectiveModel))?.label
       || streamState.latestModel
       || effectiveModel
@@ -5247,13 +5419,12 @@
                         h('small', null, paFormatClock(compact.at_ms), ' · ', compact.summary)),
                       compact.phase === 'degraded' && h('button', { className: 'kode-pa-btn-sec', onClick: () => void paRequest('/reconcile', { method: 'POST' }).then(() => loadAll(proposalFilter)).catch(error => setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })) }, kodeT('重试重注'))))),
 
-                !incognito && !contextProposal && totalPendingCount > 0 && h('button', {
-                  type: 'button', className: 'kode-pa-inbox-pill',
-                  onClick: () => { setProposalFilter('pending'); setActiveTab('inbox') },
-                }, kodeT('收件箱有 {n} 条待处理 · 去处理 →', { n: totalPendingCount })),
-
                 // Native DSH Composer Dock
                 h('div', { className: 'kode-pa-composer-dock' },
+                  !incognito && !contextProposal && totalPendingCount > 0 && h(PaInboxDock, {
+                    count: totalPendingCount, preview: inbox.preview,
+                    onReview: () => { setProposalFilter('pending'); setActiveTab('inbox') },
+                  }),
                   !incognito && paOfflineQueueCount(paState) > 0 && h('small', { role: 'status' },
                     kodeT('{n} 条消息离线排队中，主设备恢复在线后自动派发', { n: paOfflineQueueCount(paState) })),
                   ...queue.map(item => h('div', { key: item.id ?? item.item_id, className: 'kode-pa-queue-dock' },
@@ -5566,85 +5737,10 @@
                   onClick: () => setInboxConflict(null),
                 }, '×'))),
 
-            reflectionCount > 1 && h('button', {
-              type: 'button', className: 'kode-pa-btn-sec',
-              'aria-expanded': showReflections,
-              onClick: () => setShowReflections(value => !value),
-            }, showReflections ? '▾ ' : '▸ ', kodeT('每日深度复盘'), ' · ', reflectionCount),
-
             (proposals.length > 0 || localInboxTasks.length > 0)
               ? h('div', { className: 'kode-pa-list' },
-                  ...proposals.filter(visible).map(proposal => {
-                    const isPending = proposal.status === 'pending'
-                    const isDiscussing = contextProposal?.id === proposal.id
-                    const categoryBadge = resolvePaProposalCategoryBadge(proposal)
-                    const patchPreview = extractPaProposalPatchPreview(proposal)
-                    return h('article', {
-                      key: `pa:${proposal.id}`,
-                      className: `kode-pa-action-card kode-pa-prop-card ${isDiscussing ? 'highlighted' : ''}`.trim(),
-                    },
-                      h('div', { className: 'kode-pa-prop-meta' },
-                        h('span', { className: 'kode-pa-prop-src' },
-                          h('span', { className: `kode-pa-dot ${isPending ? 'amber' : 'offline'}`.trim() }),
-                          h('span', null, proposal.target_device_id || 'PA'),
-                          categoryBadge && h('span', { className: 'kode-pa-hairline-tag' }, kodeT(categoryBadge.label))),
-                        h('span', null, isDiscussing ? kodeT('正在讨论') : paStatusText(proposal.status))),
-                      h('div', { className: 'kode-pa-prop-title' }, proposalDisplayTitle(proposal)),
-                      proposalDisplayDesc(proposal) && h('div', { className: 'kode-pa-prop-desc' }, proposalDisplayDesc(proposal)),
-                      patchPreview && h('div', { className: 'kode-pa-patch-box', 'data-pa-patch-preview': 'true' },
-                        h('div', { className: 'kode-pa-patch-head' },
-                          h('span', null, kodeT(patchPreview.title)),
-                          patchPreview.modeLabel && h('span', { className: 'kode-pa-hairline-tag' }, kodeT(patchPreview.modeLabel))),
-                        h('div', { className: 'kode-pa-patch-list' },
-                          ...patchPreview.rows.map((row, idx) => h('div', { key: `${row.key}-${idx}`, className: 'kode-pa-patch-row' },
-                            h('span', { className: 'kode-pa-patch-key' }, kodeT(row.key)),
-                            h('span', { className: 'kode-pa-patch-val' }, row.value))),
-                          patchPreview.overflow > 0 && h('div', { className: 'kode-pa-lr-sub' }, kodeT('另有 {n} 项改动', { n: patchPreview.overflow })))),
-                      isPending && h('div', { className: 'kode-pa-prop-actions' },
-                        h('div', { className: 'kode-pa-act-group' },
-                          h('button', { type: 'button', className: 'kode-pa-btn-pri', disabled: busy, onClick: () => void reviewProposal(proposal, 'approve_once') }, kodeT('仅此一次')),
-                          h('button', { type: 'button', className: 'kode-pa-btn-sec', disabled: busy, onClick: () => void reviewProposal(proposal, 'draft_worktree') }, kodeT('草稿试跑')),
-                          h('button', { type: 'button', className: 'kode-pa-btn-accent', disabled: busy, onClick: () => void reviewProposal(proposal, 'discuss_with_pa') }, kodeT('跟 PA 聊聊'))),
-                        h('div', { className: 'kode-pa-act-group' },
-                          h('button', { type: 'button', className: 'kode-pa-btn-txt', disabled: busy, onClick: () => void reviewProposal(proposal, 'trust_category_l3') }, kodeT('信任此类')),
-                          h('button', { type: 'button', className: 'kode-pa-btn-txt', disabled: busy, onClick: () => void reviewProposal(proposal, 'ignore_demote') }, kodeT('忽略降权')))))
-                  }),
-                  ...localInboxTasks.filter(visible).map(task => {
-                    const localProposal = task.payload?.proposal
-                    const approvalVerb = localProposal ? 'approve_once' : task.kind === 'plan' ? 'approve' : 'upsert'
-                    const isDiscussing = contextProposal?.id === task.id
-                    const localBadge = localProposal ? resolvePaProposalCategoryBadge({ category: localProposal.category, payload: task.payload }) : null
-                    const localPatchPreview = localProposal ? extractPaProposalPatchPreview({ category: localProposal.category, payload: task.payload }) : null
-                    return h('article', {
-                      key: `local:${task.id}`,
-                      className: `kode-pa-action-card kode-pa-prop-card ${isDiscussing ? 'highlighted' : ''}`.trim(),
-                    },
-                      h('div', { className: 'kode-pa-prop-meta' },
-                        h('span', { className: 'kode-pa-prop-src' },
-                          h('span', { className: 'kode-pa-dot accent' }),
-                          h('span', null, [botNameFor(task), !localBadge && (task.kind === 'plan' ? kodeT('计划') : kodeT('待办'))].filter(Boolean).join(' · ')),
-                          localBadge && h('span', { className: 'kode-pa-hairline-tag' }, kodeT(localBadge.label))),
-                        h('span', null, paFormatTime(task.updated) || kodeT('本地待处理'))),
-                      h('div', { className: 'kode-pa-prop-title' }, task.title),
-                      (localProposal?.impact || task.detail) && h('div', { className: 'kode-pa-prop-desc' }, localProposal?.impact || task.detail),
-                      localPatchPreview && h('div', { className: 'kode-pa-patch-box', 'data-pa-patch-preview': 'true' },
-                        h('div', { className: 'kode-pa-patch-head' },
-                          h('span', null, kodeT(localPatchPreview.title)),
-                          localPatchPreview.modeLabel && h('span', { className: 'kode-pa-hairline-tag' }, kodeT(localPatchPreview.modeLabel))),
-                        h('div', { className: 'kode-pa-patch-list' },
-                          ...localPatchPreview.rows.map((row, idx) => h('div', { key: `${row.key}-${idx}`, className: 'kode-pa-patch-row' },
-                            h('span', { className: 'kode-pa-patch-key' }, kodeT(row.key)),
-                            h('span', { className: 'kode-pa-patch-val' }, row.value))),
-                          localPatchPreview.overflow > 0 && h('div', { className: 'kode-pa-lr-sub' }, kodeT('另有 {n} 项改动', { n: localPatchPreview.overflow })))),
-                      h('div', { className: 'kode-pa-prop-actions' },
-                        h('div', { className: 'kode-pa-act-group' },
-                          h('button', { type: 'button', className: 'kode-pa-btn-pri', disabled: busy, onClick: () => void reviewLocalTask(task, approvalVerb) }, kodeT('仅此一次')),
-                          localProposal && h('button', { type: 'button', className: 'kode-pa-btn-sec', disabled: busy, onClick: () => void reviewLocalTask(task, 'draft_worktree') }, kodeT('草稿试跑')),
-                          h('button', { type: 'button', className: 'kode-pa-btn-accent', disabled: busy, onClick: () => void reviewLocalTask(task, 'discuss_with_pa') }, kodeT('跟 PA 聊聊'))),
-                        localProposal && h('div', { className: 'kode-pa-act-group' },
-                          h('button', { type: 'button', className: 'kode-pa-btn-txt', disabled: busy, onClick: () => void reviewLocalTask(task, 'trust_category_l3') }, kodeT('信任此类')),
-                          h('button', { type: 'button', className: 'kode-pa-btn-txt', disabled: busy, onClick: () => void reviewLocalTask(task, 'ignore_demote') }, kodeT('忽略降权')))))
-                  }))
+                  ...inbox.primary.map(renderInboxCard),
+                  inbox.reflections.length > 0 && h(PaReflectionGroup, { rows: inbox.reflections, renderCard: renderInboxCard }))
               : h('div', { className: 'kode-pa-empty' },
                   h('h4', null, proposalFilter === 'pending' ? kodeT('当前无待拍板提案') : kodeT('暂无提案记录')),
                   h('p', null, kodeT('当伙伴巡检发现需要确认的改动时，会按优先级汇入这里。'))))),

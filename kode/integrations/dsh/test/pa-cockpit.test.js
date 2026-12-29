@@ -28,7 +28,7 @@ export {
   PA_EVOLUTION_CATEGORY_LABELS,
   PA_STYLES,
   paPendingTotal, paOfflineQueueCount,
-  paInboxReviewCount, isPaReflection,
+  paInboxReviewCount, isPaReflection, paInboxGroups,
   buildTasteSlotUpdate,
   buildDodRulesUpdate,
   paReviewPayload,
@@ -538,7 +538,7 @@ test('PA Plan A native topbar, runtime controls, inbox, and memory grid fit ligh
           + '<div class="kode-pa-taste-grid"><div class="kode-pa-taste-slot"><div class="kode-pa-ts-val">' + 'longtoken'.repeat(24) + '</div></div>'
           + '<div class="kode-pa-taste-slot"><div class="kode-pa-ts-val">克制极简</div></div></div>'
           + '</div></div>'
-          + '<div class="kode-pa-composer-dock"><div class="kode-pa-composer-shell">'
+          + '<div class="kode-pa-composer-dock"><div class="kode-pa-inbox-dock"><div class="kode-pa-inbox-head">Inbox</div></div><small>Offline</small><div class="kode-pa-composer-shell">'
           + '<textarea class="kode-pa-textarea"></textarea>'
           + '<div class="kode-pa-comp-bar"><div class="kode-pa-comp-left">'
           + '<button class="kode-pa-chip-picker ghost"><span>Antigravity</span></button></div>'
@@ -552,10 +552,18 @@ test('PA Plan A native topbar, runtime controls, inbox, and memory grid fit ligh
           doc.body.innerHTML = '<style>' + ${JSON.stringify(mod.PA_STYLES)} + '</style>' + markup
           const root = doc.querySelector('.kode-pa-page')
           const grid = doc.querySelector('.kode-pa-taste-grid')
+          const rect = selector => doc.querySelector(selector).getBoundingClientRect()
+          const inbox = rect('.kode-pa-inbox-dock')
+          const shell = rect('.kode-pa-composer-shell')
+          const offline = rect('small')
+          const aligned = inbox.left - shell.left === 16 && shell.right - inbox.right === 16
+            && offline.top - inbox.bottom === 6 && shell.top - offline.bottom === 6
+            && rect('.kode-pa-inbox-head').height === 36
+            && Math.abs(offline.left + offline.right - shell.left - shell.right) < 1
           return [false, true].map(dark => {
             doc.body.toggleAttribute('data-ds-dark-theme', dark)
             return [
-              root.scrollWidth <= root.clientWidth,
+              root.scrollWidth <= root.clientWidth, aligned,
               win.getComputedStyle(grid).gridTemplateColumns.split(' ').length,
               win.getComputedStyle(root).backgroundColor,
               win.getComputedStyle(root).color,
@@ -566,10 +574,10 @@ test('PA Plan A native topbar, runtime controls, inbox, and memory grid fit ligh
       </script>`)
     const { stdout } = await promisify(execFile)(chrome, [...headlessArgs, '--dump-dom', `--user-data-dir=${dir}`, `file://${page}`], { timeout: 15000 })
     assert.deepEqual(JSON.parse(stdout.match(/<output>(.*?)<\/output>/)?.[1] ?? 'null'), [
-      [true, 2, 'rgb(255, 255, 255)', 'rgb(15, 17, 21)'],
-      [true, 2, 'rgb(21, 21, 23)', 'rgb(245, 246, 248)'],
-      [true, 1, 'rgb(255, 255, 255)', 'rgb(15, 17, 21)'],
-      [true, 1, 'rgb(21, 21, 23)', 'rgb(245, 246, 248)'],
+      [true, true, 2, 'rgb(255, 255, 255)', 'rgb(15, 17, 21)'],
+      [true, true, 2, 'rgb(21, 21, 23)', 'rgb(245, 246, 248)'],
+      [true, true, 1, 'rgb(255, 255, 255)', 'rgb(15, 17, 21)'],
+      [true, true, 1, 'rgb(21, 21, 23)', 'rgb(245, 246, 248)'],
     ])
   } finally {
     await rm(dir, { recursive: true, force: true })
@@ -748,7 +756,7 @@ test('terminal activity and injected PA messages never show as work', () => {
     assert.equal(mod.stripPaProposalPrefix('<' + tag + ' version="2">a\nb</' + tag + '>').text, '')
   }
   assert.equal(mod.paInboxReviewCount({ pending_inbox_count: 9 }, []), 0)
-  assert.match(source, /!incognito && !contextProposal && totalPendingCount > 0 && h\('button'/)
+  assert.match(source, /!incognito && !contextProposal && totalPendingCount > 0 && h\(PaInboxDock/)
   assert.doesNotMatch(source, /querySelectorAll\('\.kode-pa-action-card'/)
 })
 
@@ -767,4 +775,20 @@ test('PA counts a mirrored proposal once and distinguishes daily fixes from othe
   assert.ok(mod.isPaReflection({ id: 'task-pa-b', category: 'architecture_smell', payload: proposal }))
   assert.ok(!mod.isPaReflection({ id: 'task-pa-c', category: 'verification_dod', payload: { evidence: [] } }))
   assert.ok(!mod.isPaReflection({ id: 'manual', payload: proposal }))
+})
+
+test('Inbox previews pending decisions before reflections and keeps history out of chat', () => {
+  const reflection = { id: 'task-pa-1', status: 'pending', category: 'verification_dod', payload: { evidence: { commits: [] } } }
+  const local = { id: 'task-pa-2', payload: { proposal: { category: 'architecture_smell', evidence: { commits: [] } } } }
+  const manual = { id: 'manual', status: 'pending' }
+  const partner = { id: 'partner', status: 'waiting' }
+  const done = { id: 'done', status: 'approved' }
+  const mixed = mod.paInboxGroups([reflection, manual, done], [local, partner])
+  assert.deepEqual(mixed.primary, [manual, done, partner])
+  assert.deepEqual(mixed.reflections, [reflection, local])
+  assert.deepEqual(mixed.preview, [manual, partner, reflection])
+  assert.deepEqual(mod.paInboxGroups([reflection], [local]), {
+    primary: [], reflections: [reflection, local], preview: [reflection, local],
+  })
+  assert.deepEqual(mod.paInboxGroups([done], []).preview, [])
 })

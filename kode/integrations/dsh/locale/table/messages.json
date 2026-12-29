@@ -27468,6 +27468,15 @@
     "JS 已开启": {
       "en": "JS enabled"
     },
+    "收件箱待拍板": {
+      "en": "Inbox decisions",
+      "ja": "受信箱の承認待ち",
+      "es": "Decisiones pendientes",
+      "fr": "Décisions en attente",
+      "de": "Offene Entscheidungen",
+      "ru": "Ожидают решения",
+      "pt": "Decisões pendentes"
+    },
     "收件箱": {
       "en": "Inbox"
     },
@@ -28658,6 +28667,7 @@
     },
     "退出无痕 / 返回主线": {
       "en": "Exit incognito / Return to main chat",
+      "de": "Inkognito beenden / Zurück zum Hauptchat",
       "ja": "シークレットを終了 / メインに戻る",
       "fr": "Quitter la navigation privée / Revenir au fil principal",
       "es": "Salir del modo incógnito / Volver al chat principal",
