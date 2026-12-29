@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       skip_verify:
-        description: "Skip full CI verification for this manual run"
+        description: "Skip full CI verification for this manual branch run"
         type: boolean
         default: false
       publish_cli_to_tag:
@@ -21,53 +21,14 @@ permissions:
 
 jobs:
   verify-plan:
-    name: Check for prior verification
+    name: Check manual verification override
     runs-on: ubuntu-latest
     timeout-minutes: 3
-    permissions:
-      actions: read
-      contents: read
+    permissions: {}
     outputs:
-      skip: ${{ steps.lookup.outputs.skip }}
+      skip: ${{ github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/') && inputs.skip_verify }}
     steps:
-      - id: lookup
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MANUAL_SKIP: ${{ inputs.skip_verify }}
-        run: |
-          set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$MANUAL_SKIP" == true ]]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/* ]]; then
-            # ci.yml drops its macOS jobs when a main push changes only
-            # kode/apps/mobile or documentation, so a green run by itself does
-            # not prove that the desktop sources were built on macOS. Take the
-            # newest main run whose macOS jobs ran, and reuse it only when the
-            # tag descends from it and adds nothing that could change their
-            # result. Any lookup error falls back to the full verification.
-            runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-              -f branch=main -f event=push -f status=success -f per_page=30 |
-              jq -r '.workflow_runs[] | select(.head_branch == "main" and .event == "push" and .conclusion == "success") | "\(.id) \(.head_sha)"' || true)"
-            reusable=false
-            while [[ -n "$runs" ]] && read -r run_id run_sha; do
-              if gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs" -f filter=latest -f per_page=100 |
-                  jq -e --argjson macos '["Headless CLI (macos-15)", "Electron desktop engine and package (macos-15)"]' \
-                    '. as $run | all($macos[]; . as $name | any($run.jobs[]; .name == $name and .conclusion == "success"))' >/dev/null; then
-                # The compare endpoint lists at most 300 files, so a longer list cannot be trusted.
-                if gh api --method GET "repos/$GITHUB_REPOSITORY/compare/$run_sha...$GITHUB_SHA" |
-                    jq -e '(.status == "ahead" or .status == "identical") and (.files | length) < 300
-                      and all(.files[].filename; test("^kode/apps/mobile/|\\.(md|mdx)$"))' >/dev/null; then
-                  reusable=true
-                fi
-                break
-              fi
-            done <<< "$runs"
-            if [[ "$reusable" == true ]]; then
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "No main CI run with the macOS jobs covers $GITHUB_SHA. Running full verification."
-            fi
-          fi
+      - run: echo "Tag releases always run full verification."
 
   verify:
     name: Verify release source
@@ -80,13 +41,13 @@ jobs:
       contents: read
       actions: read
 
-  # The compile jobs wait for the source to be verified: a reused green main
-  # run, or a green verify. Started beside verify, one release asked for four
+  # The compile jobs wait for the source to be verified: a manual
+  # override or a green verify. Started beside verify, one release asked for four
   # macOS runners at once and the hosted queue cancelled the requests that
   # waited too long; a red verify still paid for the whole cross-platform
   # build. The same gate on remote-memory-bridge also holds back the desktop
   # app jobs that need it. GitHub applies an implicit success() to the whole
-  # needs chain, so a reused green main run that skips verify also skips every
+  # needs chain, so a manual override that skips verify also skips every
   # job that inherits it unless its if: spells out always() && !cancelled()
   # and the success of its direct needs (51806858400 published nothing).
   headless-cli:

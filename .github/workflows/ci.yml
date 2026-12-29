@@ -16,23 +16,19 @@ on:
 permissions:
   contents: read
 
-# A push to main must run to completion: its result is the baseline that PRs
-# are read against, and a cancelled run says nothing about the commit. Each
-# main push therefore gets a concurrency group of its own. Runs for other refs
-# share a group as before and do not cancel one another.
+# Release calls inherit the caller's event and ref. Give each non-main run
+# its own group so even pending tag verifications cannot replace one another.
 concurrency:
-  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('full-ci-main-{0}', github.run_id) || format('full-ci-{0}-{1}', github.workflow, github.ref) }}
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'full-ci-main' || format('full-ci-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 jobs:
   # The hosted macOS runners are the scarce ones: a request that waits 15
   # minutes is cancelled without running a step, and the run fails with it. A
   # push that changes only the Flutter app (kode/apps/mobile) or documentation
   # cannot change a Rust or Electron result, so such a push drops the macOS
-  # legs of those two jobs instead of queueing for them. Every main push still
-  # gets a run of its own that runs to completion, and the ubuntu and Windows
-  # legs still run. release.yml reuses a main run only when its macOS jobs
-  # ran, so this shortcut never stands in for a macOS verification.
+  # legs of those two jobs instead of queueing for them. Ubuntu and Windows
+  # legs still run. Tag releases always use the full matrices.
   changes:
     name: Detect desktop-relevant changes
     runs-on: ubuntu-latest

@@ -4,11 +4,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { checkWorkflows, guard, legs, parse, parseYaml, run, starts } from './workflow-guard.mjs';
+import { checkWorkflows, guard, legs, parse, parseYaml, run, starts, value } from './workflow-guard.mjs';
 
 const committed = {
   ci: parseYaml(readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')),
   release: parseYaml(readFileSync(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8')),
+  contracts: parseYaml(readFileSync(new URL('../../.github/workflows/pr-session-contracts.yml', import.meta.url), 'utf8')),
   checks: parseYaml(readFileSync(new URL('../../.github/workflows/pr-checks.yml', import.meta.url), 'utf8')),
 };
 
@@ -87,11 +88,19 @@ test('the changes job narrows the matrices by the macOS leg only', () => {
   assert.ok(elsewhere.includes('.github/workflows/ci.yml: the headless legs of headless_os do not run on matrix.os'));
 });
 
-test('verify-plan reuses a run only by jobs that ci.yml runs on the scarce runner', () => {
-  const problems = changed('release', workflow => {
-    workflow.jobs['verify-plan'].steps[0].run = workflow.jobs['verify-plan'].steps[0].run.replace('Headless CLI (macos-15)', 'Headless CLI (macOS)');
-  });
-  assert.deepEqual(problems, ['.github/workflows/release.yml: verify-plan reuses a main run by the job "Headless CLI (macOS)", which ci.yml no longer runs on macos-15']);
+test('only main pushes supersede earlier runs and tags always verify', () => {
+  const policy = committed.ci.concurrency;
+  const skip = committed.release.jobs['verify-plan'].outputs.skip;
+  const group = (event, run_id) => value(policy.group, { github: { ...event, run_id } });
+  assert.equal(group(PUSH, 1), group(PUSH, 2));
+  assert.equal(value(policy['cancel-in-progress'], { github: PUSH }), true);
+  for (const event_name of ['push', 'workflow_dispatch']) {
+    const github = { event_name, ref: 'refs/tags/v1' };
+    assert.notEqual(group(github, 1), group(github, 2));
+    assert.notEqual(group(github, 1), group(PUSH, 1));
+    assert.equal(value(policy['cancel-in-progress'], { github }), false);
+    assert.equal(value(skip, { github, inputs: { skip_verify: true } }), false);
+  }
 });
 
 test('cargo test reports every failing binary', () => {
@@ -119,8 +128,8 @@ test('a required build job that inherits a skipped verify is rejected', () => {
     workflow.jobs['windows-app'].if = "${{ inputs.publish_cli_to_tag == '' }}";
     delete workflow.jobs['package-headless-cli'].if;
   });
-  for (const jobId of ['macos-app', 'windows-app', 'package-headless-cli', 'publish-release']) {
-    assert.ok(broken.includes(`.github/workflows/release.yml: ${jobId} is skipped, expected success, when a reused green main run skips verify; a required build job must run only for a succeeded or legitimately skipped verify`), broken.join('\n'));
+  for (const jobId of ['macos-app', 'windows-app', 'package-headless-cli']) {
+    assert.ok(broken.includes(`.github/workflows/release.yml: ${jobId} is skipped, expected success, when a manual override skips verify; a required build job must run only for a succeeded or legitimately skipped verify`), broken.join('\n'));
   }
   assert.ok(broken.every(problem => !problem.includes('when full verification succeeds')), broken.join('\n'));
   const packaging = changed('release', workflow => { delete workflow.jobs['package-headless-cli'].if; });
@@ -228,7 +237,7 @@ test('workflow YAML keeps the on key', () => {
 
 test('Rust workspace gate rejects narrower paths, features and conditions', () => {
   for (const token of ['kode/vendor/', '--all-features', 'outputs.rust']) {
-    const errors = changed('checks', workflow => {
+    const errors = changed('contracts', workflow => {
       for (const step of workflow.jobs['session-contracts'].steps) {
         for (const key of ['run', 'if']) if (step[key]) step[key] = step[key].replaceAll(token, '');
       }
@@ -238,7 +247,7 @@ test('Rust workspace gate rejects narrower paths, features and conditions', () =
 });
 
 test('session contracts select Bridge independently of CLI/DSH and workspace compilation', t => {
-  const job = committed.checks.jobs['session-contracts'];
+  const job = committed.contracts.jobs['session-contracts'];
   assert.equal(job.name, 'Session relation contracts');
   const selector = job.steps.find(step => step.id === 'changes').run;
   const condition = pkg => job.steps.find(step => step.run?.startsWith('cargo test --locked -p ' + pkg + ' ')).if;
@@ -253,11 +262,12 @@ test('session contracts select Bridge independently of CLI/DSH and workspace com
   const commit = () => git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid',
     '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture');
   commit();
-  for (const [path, bridge, rust, coexistence = false] of [
+  for (const [path, bridge, rust, coexistence = false, electron = false] of [
     ...['bridge', 'core', 'memory', 'protocol', 'relay-protocol', 'relay'].map(pkg =>
       [`kode/crates/kode-${pkg}/src/lib.rs`, true, true, pkg === 'bridge']),
     ...['Cargo.toml', 'kode/Cargo.toml', 'kode/Cargo.lock', 'kode/vendor/vt100-ctt/src/lib.rs']
       .map(path => [path, true, true, path.startsWith('kode/Cargo')]),
+    ['kode/apps/shell-electron/main.js', false, false, false, true],
     ['Cargo.lock', true, false],
     ['kode/integrations/dsh/index.js', false, false, true],
     ['kode/apps/mobile/lib/main.dart', false, false],
@@ -275,8 +285,21 @@ test('session contracts select Bridge independently of CLI/DSH and workspace com
     writeFileSync(file, '');
     execFileSync('bash', ['-ec', selector], { cwd, env: { ...process.env, GITHUB_OUTPUT: file } });
     const output = readFileSync(file, 'utf8').split('\n');
-    for (const [key, expected] of Object.entries({ bridge, rust, coexistence })) {
+    for (const [key, expected] of Object.entries({ bridge, rust, coexistence, electron })) {
       assert.equal(output.includes(key + '=true'), expected, path + ' -> ' + key);
     }
   }
+});
+
+test('PR edits only restart lightweight checks', () => {
+  const { checks, contracts } = committed;
+  const events = ['opened', 'ready_for_review', 'reopened', 'synchronize'];
+  assert.deepEqual(contracts.on.pull_request.types.toSorted(), events);
+  assert.deepEqual(checks.on.pull_request.types.toSorted(), ['edited', ...events]);
+  assert.notEqual(checks.concurrency.group, contracts.concurrency.group);
+  assert.equal(checks.jobs.checks.name, 'Lightweight PR checks');
+  const shell = contracts.jobs['session-contracts'].steps.find(step =>
+    step['working-directory'] === 'kode/apps/shell-electron');
+  assert.equal(shell.if, "steps.changes.outputs.electron == 'true'");
+  assert.match(shell.run, /^npm test$/m);
 });
