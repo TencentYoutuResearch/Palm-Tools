@@ -2878,14 +2878,15 @@ void main() {
         findsOneWidget,
       );
 
-      // 3. Optimistic/failed PaChatEntry preserves bound sessionId during send().
+      // 3. Optimistic/failed PaChatEntry preserves bound sessionId during send()
+      // even when the server receipt omits sessionId.
+      unknownNodeApi.omitSessionIdOnSend = true;
       final container = ProviderContainer(
         overrides: [
           endpointProvider.overrideWith((_) => unknownNodeApi.endpoint),
           apiClientProvider.overrideWithValue(unknownNodeApi),
         ],
       );
-      addTearDown(container.dispose);
       final receipt = await container
           .read(paChatProvider.notifier)
           .send(
@@ -2896,9 +2897,12 @@ void main() {
             ],
           );
       expect(receipt, isNotNull);
+      expect(receipt!.sessionId, isNull);
       final entries = container.read(paChatProvider);
       expect(entries, hasLength(1));
       expect(entries.single.sessionId, 77);
+      container.dispose();
+      await tester.pump();
     },
   );
 }

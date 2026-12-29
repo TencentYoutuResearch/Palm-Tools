@@ -54,7 +54,8 @@ function parseByteRange(header, size) {
   }
   const start = Number(match[1])
   const end = match[2] ? Number(match[2]) : size - 1
-  if (start >= size || (match[2] && start > end)) return { kind: 'unsatisfiable' }
+  if (match[2] && start > end) return { kind: 'ignore' }
+  if (start >= size) return { kind: 'unsatisfiable' }
   return { kind: 'range', start, end: Math.min(end, size - 1) }
 }
 

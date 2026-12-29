@@ -101,7 +101,7 @@ test('the preview API streams owner-only image bytes, supports ranges and reject
   assert.equal(suffix.body.toString(), '89')
 
   // Malformed or multi-range headers are ignored and serve 200 full content
-  for (const ignoredRange of ['bytes=1-2,4-5', 'bytes=0-1, 3-4', 'bytes=', 'bytes=-', 'bytes=abc-def', 'items=0-3', '']) {
+  for (const ignoredRange of ['bytes=1-2,4-5', 'bytes=0-1, 3-4', 'bytes=', 'bytes=-', 'bytes=abc-def', 'bytes=6-3', 'items=0-3', '']) {
     const ignored = await request('GET', url, { range: ignoredRange })
     assert.equal(ignored.status, 200, `ignored range: ${ignoredRange}`)
     assert.equal(ignored.headers['content-range'], undefined)
@@ -111,7 +111,7 @@ test('the preview API streams owner-only image bytes, supports ranges and reject
   }
 
   // Syntactically valid but unsatisfiable single byte ranges return 416 + Content-Range: bytes */size
-  for (const unsatisfiable of ['bytes=99-', 'bytes=10-', 'bytes=10-12', 'bytes=6-3', 'bytes=-0']) {
+  for (const unsatisfiable of ['bytes=99-', 'bytes=10-', 'bytes=10-12', 'bytes=-0']) {
     const invalid = await request('GET', url, { range: unsatisfiable })
     assert.equal(invalid.status, 416, `unsatisfiable range: ${unsatisfiable}`)
     assert.equal(invalid.headers['content-range'], 'bytes */10')
