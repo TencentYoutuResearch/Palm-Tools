@@ -92,15 +92,16 @@
     if (!Array.isArray(data.content)) return
     const text = data.content.find(block => (block.type ?? block.kind) === 'text')?.text
     if (typeof text !== 'string') return
+    const heading = /^【([^】\r\n]+ · [^】\r\n]+)】([\s\S]*)$/.exec(text)
     const legacy = /^【(关注|任务(?:到期|卡住)?) · ([^】\r\n]+)】([\s\S]*)$/.exec(text)
     const kind = data.source?.reportKind
     const legacyReport = legacy && /^(?:你在独立会话里完成了这次关注任务，原始结论如下。|执行它的会话|这个任务的截止时间已到)/.test(legacy[3])
     if (!legacyReport && !['watch', 'subtask', 'system'].includes(kind)) return
     if (parseRelay(data)) return
-    const title = data.source?.title || (legacy ? legacy[1] + ' · ' + legacy[2] : '系统通知')
-    const body = (legacy?.[3] ?? text)
+    const title = data.source?.title || heading?.[1] || '系统通知'
+    const body = (heading?.[2] ?? text)
       .replace(/^你在独立会话里完成了这次关注任务，原始结论如下。请提炼核心结论[^\r\n]*\r?\n\s*/, '')
-      .replace(/\r?\n(?:请核对：完成了就用 bot_task_update|请判断任务是否完成并更新状态|能直接回答的，用 kode_sessions_send)[^\r\n]*\s*$/, '')
+      .replace(/(?:^|\r?\n|(?<=[。；]))(?:请核对：完成了就用 bot_task_update|请核对结论后更新任务状态|请判断任务是否完成并更新状态|能直接回答的，用 kode_sessions_send|能直接决定的，用 kode_node_session_respond|请按顺序推进：|请按用户的意见调整|请按用户意见调整（task_id=|请继续推进（task_id=|请看看进展，能推进就推进|请用 kode_sessions_send 问问进展|请调整计划或告诉用户|需要会话时用 kode_dispatch_task|请改用可用节点或用 bot_task_update)[\s\S]*$/, '')
       .trim()
     return { tag: 'report', title, body, fields: [] }
   }

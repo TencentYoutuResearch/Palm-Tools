@@ -642,10 +642,39 @@ pub(super) fn apply_dispatched(hub: &Hub, task: &TaskRecord, result: &Value, not
     let input = tasks::Input { id: Some(task.id.clone()), status: Some("in_progress".into()), reason: Some(String::new()), dispatch: Some(dispatch), session, ..Default::default() };
     tasks::upsert(hub, input).map_err(|e| e.1)?;
     if notify {
-        let message = format!("【任务 · {}】已在节点 {}（{}）派发执行会话 {}，trace_id={}。远端进展会自动汇报；请核对结论后更新任务状态并向用户汇报（说任务标题/内容，不要直接报 task_id）。", task.title, node_id, transport, if sid.is_empty() { "(待会话发布)" } else { &sid }, result["trace_id"].as_str().unwrap_or_default());
+        let message = dispatched_notice(&task.title, &node_id, transport, &sid, result["trace_id"].as_str().unwrap_or_default());
         attention::post_to_main(hub, &task.bot, message, format!("task.{}.dispatched", task.id), None);
     }
     Ok(())
+}
+
+pub(super) fn dispatched_notice(title: &str, node_id: &str, transport: &str, sid: &str, trace_id: &str) -> String {
+    format!(
+        "【任务 · {title}】已在节点 {node_id}（{transport}）派发执行会话 {}，trace_id={trace_id}。远端进展会自动汇报。\n请核对结论后更新任务状态并向用户汇报{}。",
+        if sid.is_empty() { "(待会话发布)" } else { sid },
+        tasks::USER_REPLY_TASK_HINT,
+    )
+}
+
+pub(super) fn blocked_notice(title: &str, reason: &str) -> String {
+    format!(
+        "【任务 · {title}】{reason}\n请调整计划或告诉用户{}。",
+        tasks::USER_REPLY_TASK_HINT,
+    )
+}
+
+pub(super) fn unblocked_notice(title: &str) -> String {
+    format!(
+        "【任务 · {title}】前置任务都已完成，可以继续推进。\n需要会话时用 kode_dispatch_task 派发，完成后向用户汇报{}。",
+        tasks::USER_REPLY_TASK_HINT,
+    )
+}
+
+pub(super) fn giveup_notice(title: &str, reason: &str) -> String {
+    format!(
+        "【任务 · {title}】{reason}。\n请改用可用节点或用 bot_task_update 标为 needs_user 并告诉用户{}。",
+        tasks::USER_REPLY_TASK_HINT,
+    )
 }
 
 fn retry_at(now: u64, attempts: u64) -> u64 {
@@ -701,7 +730,7 @@ async fn run_blocked(hub: &Arc<Hub>, task: &TaskRecord, statuses: &BTreeMap<Stri
             tracing::debug!(error = %e, "blocked task reason not updated");
             return;
         }
-        attention::post_to_main(hub, &task.bot, format!("【任务 · {}】{reason}\n请调整计划或告诉用户。", task.title), format!("task.{}.blocked", task.id), None);
+        attention::post_to_main(hub, &task.bot, blocked_notice(&task.title, &reason), format!("task.{}.blocked", task.id), None);
         return;
     }
     let request = task.payload["dispatch"]["request"].clone();
@@ -723,7 +752,7 @@ async fn run_blocked(hub: &Arc<Hub>, task: &TaskRecord, statuses: &BTreeMap<Stri
         tracing::debug!(error = %e, "blocked gate not released");
         return;
     }
-    attention::post_to_main(hub, &task.bot, format!("【任务 · {}】前置任务都已完成，可以继续推进；需要会话时用 kode_dispatch_task 派发。", task.title), format!("task.{}.unblocked", task.id), None);
+    attention::post_to_main(hub, &task.bot, unblocked_notice(&task.title), format!("task.{}.unblocked", task.id), None);
 }
 
 async fn run_queued(hub: &Arc<Hub>, task: &TaskRecord, now: u64) {
@@ -737,7 +766,7 @@ async fn run_queued(hub: &Arc<Hub>, task: &TaskRecord, now: u64) {
         if let Err(e) = patch_dispatch(hub, task, patch, Some("waiting"), Some(&reason)) {
             tracing::debug!(error = %e, "dispatch retry ceiling not recorded");
         } else {
-            attention::post_to_main(hub, &task.bot, format!("【任务 · {}】{reason}。", task.title), format!("task.{}.dispatch_giveup", task.id), None);
+            attention::post_to_main(hub, &task.bot, giveup_notice(&task.title, &reason), format!("task.{}.dispatch_giveup", task.id), None);
         }
         return;
     }
@@ -931,5 +960,21 @@ mod tests {
         assert_eq!(idempotency_key(&json!({"idempotency_key":"my.key-1"}), None, "tr"), "my.key-1");
         assert!(retry_at(1_000, 8) - 1_000 <= MAX_RETRY_MS);
         assert_eq!(string_list(&json!(["a", 3, "b"])), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn scheduler_notices_carry_the_shared_user_reply_task_hint() {
+        let dispatched = dispatched_notice("发布新版本", "n1", "direct", "s1", "trace-1");
+        let blocked = blocked_notice("发布新版本", "等待前置任务完成：task-a");
+        let unblocked = unblocked_notice("发布新版本");
+        let giveup = giveup_notice("发布新版本", "派发重试已达上限（8 次），需要人工处理");
+        for notice in [&dispatched, &blocked, &unblocked, &giveup] {
+            assert!(notice.contains("【任务 · 发布新版本】"), "{notice}");
+            assert!(notice.contains(tasks::USER_REPLY_TASK_HINT), "{notice}");
+        }
+        assert!(dispatched.contains("(待会话发布)") == false && dispatched_notice("发布新版本", "n1", "direct", "", "trace-1").contains("(待会话发布)"));
+        assert!(blocked.contains("等待前置任务完成：task-a"));
+        assert!(unblocked.contains("kode_dispatch_task"));
+        assert!(giveup.contains("派发重试已达上限（8 次），需要人工处理"));
     }
 }

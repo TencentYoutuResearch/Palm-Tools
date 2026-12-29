@@ -45,11 +45,15 @@ const agent = (id, cwd = '/repo') => ({ id, session: { header: { cwd } } })
 const tool = (admin, a, name) => Object.fromEntries(botTools(admin, a).map(([n, , , run]) => [n, run]))[name]
 
 test('a DSH partner can propose a Git clone and pass registration options to Bridge', async () => {
-  const descriptions = Object.fromEntries(botTools({}, agent('main-1')).map(([name, description]) => [name, description]))
+  const { admin, calls: taskCalls } = fakeAdmin()
+  const entries = Object.fromEntries(botTools(admin, agent('main-1')).map(([name, description, schema, run]) => [name, { description, schema, run }]))
   for (const name of ['bot_tasks_list', 'bot_task_update', 'bot_plan_propose', 'kode_progress_snapshot']) {
-    assert.match(descriptions[name], /raw task-\.\.\. IDs/, name)
+    assert.match(entries[name].description, /raw task-\.\.\. IDs/, name)
   }
-  assert.match(descriptions.bot_task_update, /task_id/)
+  assert.equal(entries.bot_task_update.schema.task_id.type, 'string')
+  const updated = await entries.bot_task_update.run({ task_id: 'task-1', title: 'Fix login', status: 'in_progress' })
+  assert.equal(taskCalls.at(-1)[1].task.id, 'task-1')
+  assert.equal(updated.task_id, 'task-1')
   const calls = []
   const signal = new AbortController().signal
   const args = { action: 'add', workspaces: ['/projects/example'], git_url: 'https://example.com/example.git',

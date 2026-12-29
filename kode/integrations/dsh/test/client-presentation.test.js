@@ -4122,6 +4122,64 @@ test('reports with a Kode source fold even without the legacy heading, relay env
   const plain = internalTree(c, 'user', '帮我看看【关注 · 一个词】的意思')
   assert.notEqual(plain.tree?.type?.name, 'InternalDisclosure', 'a human message mentioning the template is not a report')
 })
+test('report disclosures strip trailing model instructions across plan, scheduler, overdue, stall, and user-decision notices', () => {
+  const c = client()
+  const cases = [
+    [
+      '【任务 · 发布】执行它的会话「远端会话」提交了一个计划：步骤一、步骤二\n能直接决定的，用 kode_node_session_respond（plan_response）回复它；需要用户批准的，用 bot_task_update 把任务标为 needs_user 并说明，再告诉用户（说任务标题/内容，不要直接报 task_id）。',
+      'subtask', '任务 · 发布', '执行它的会话「远端会话」提交了一个计划：步骤一、步骤二',
+    ],
+    [
+      '【任务 · 发布】已在节点 n1（direct）派发执行会话 s1，trace_id=tr1。远端进展会自动汇报。\n请核对结论后更新任务状态并向用户汇报（说任务标题/内容，不要直接报 task_id）。',
+      'subtask', '任务 · 发布', '已在节点 n1（direct）派发执行会话 s1，trace_id=tr1。远端进展会自动汇报。',
+    ],
+    [
+      '【任务 · 发布】等待前置任务完成：task-a\n请调整计划或告诉用户（说任务标题/内容，不要直接报 task_id）。',
+      'subtask', '任务 · 发布', '等待前置任务完成：task-a',
+    ],
+    [
+      '【任务 · 发布】前置任务都已完成，可以继续推进。\n需要会话时用 kode_dispatch_task 派发，完成后向用户汇报（说任务标题/内容，不要直接报 task_id）。',
+      'subtask', '任务 · 发布', '前置任务都已完成，可以继续推进。',
+    ],
+    [
+      '【任务 · 发布】派发重试已达上限（8 次），需要人工处理。\n请改用可用节点或用 bot_task_update 标为 needs_user 并告诉用户（说任务标题/内容，不要直接报 task_id）。',
+      'subtask', '任务 · 发布', '派发重试已达上限（8 次），需要人工处理。',
+    ],
+    [
+      '【任务到期 · 发布】这个任务的截止时间已到，状态还是「进行中」。请看看进展，能推进就推进；推进不了就告诉用户原因和新的预计时间（说任务标题/内容，不要直接报 task_id）。',
+      undefined, '任务到期 · 发布', '这个任务的截止时间已到，状态还是「进行中」。',
+    ],
+    [
+      '【任务卡住 · 发布】执行它的会话已经 2 小时没有动静。请用 kode_sessions_send 问问进展或换个办法推进；需要用户的话标为 needs_user 并告诉用户（说任务标题/内容，不要直接报 task_id）。',
+      undefined, '任务卡住 · 发布', '执行它的会话已经 2 小时没有动静。',
+    ],
+    [
+      '【用户已同意 · 确认复现】用户备注：日志已补\n任务已进入进行中。\n请继续推进（task_id=task-1）：需要别的会话做的，用 kode_sessions_create 派发并填上对应 task_id；完成后用 bot_task_update 更新状态并向用户汇报（说任务标题/内容，不要直接报 task_id）。',
+      'system', '用户已同意 · 确认复现', '用户备注：日志已补\n任务已进入进行中。',
+    ],
+    [
+      '【用户已拒绝 · 取消请求】用户备注：不需要了\n任务已取消。\n请按用户意见调整（task_id=task-2）；需要的话重新提出计划或与用户确认（说任务标题/内容，不要直接报 task_id）。',
+      'system', '用户已拒绝 · 取消请求', '用户备注：不需要了\n任务已取消。',
+    ],
+    [
+      '【计划已批准 · Ship v2】用户说：先做迁移\n任务板上已建好这些任务：\n- Write migration（task_id=task-1）\n请按顺序推进：需要别的会话做的，用 kode_sessions_create 派发并填上对应 task_id；随时用 bot_task_update 更新状态，完成后向用户汇报（说任务标题/内容，不要直接报 task_id）。',
+      'system', '计划已批准 · Ship v2', '用户说：先做迁移\n任务板上已建好这些任务：\n- Write migration（task_id=task-1）',
+    ],
+    [
+      '【你起草的消息没有发送 · 发给研发群】用户说：语气太硬\n请按用户的意见调整；需要的话重新起草或重新提出计划（说任务标题/内容，不要直接报 task_id）。',
+      'system', '你起草的消息没有发送 · 发给研发群', '用户说：语气太硬',
+    ],
+  ]
+  for (const [raw, reportKind, expectedTitle, expectedBody] of cases) {
+    const extra = reportKind ? { source: { kind: 'agent-message', reportKind } } : {}
+    const { tree } = internalTree(c, 'user', raw, extra)
+    assert.equal(tree.type.name, 'InternalDisclosure', raw)
+    assert.equal(tree.props.section.title, expectedTitle, raw)
+    assert.equal(tree.props.section.body, expectedBody, raw)
+    const visible = visibleText(tree)
+    assert.doesNotMatch(visible, /不要直接报 task_id|bot_task_update|kode_node_session_respond|kode_dispatch_task|kode_sessions_create|kode_sessions_send/, raw)
+  }
+})
 
 test('bot avatars and pending badges aggregate side sessions and fresh bot-home sessions while LocalApprovals yields to native DSH approval', () => {
   let statuses = new Map(), catalogById = {}
