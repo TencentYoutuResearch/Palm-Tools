@@ -3709,3 +3709,40 @@ async fn role_eval_route_requires_admin_and_filters_repo() {
 }
 
 mod proposal_tests;
+
+#[tokio::test]
+#[ignore = "requires isolated HOME, audit helper and a fixture gh on PATH"]
+async fn pa_audit_bridge_replay() {
+    use super::session_tools::{CallerCtx, exec_bot_task_update};
+    let s = server().await;
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
+    let bot = crate::messaging::bots::resolve(&s.hub, kit["saved_id"].as_str().unwrap()).unwrap().0;
+    let mut caller = CallerCtx {
+        session_id: "audit-public".into(), runtime: "gui".into(), runtime_id: None,
+        cwd: Some(std::env::current_dir().unwrap().display().to_string()),
+        backend_key: None, permission_mode: None,
+    };
+    let update = |c: &CallerCtx, args: Value| exec_bot_task_update(&s.hub,c,&bot,&args).unwrap();
+    let start = json!({"title":"Ship fix","status":"in_progress"});
+    let first = update(&caller,start.clone());
+    assert_eq!(update(&caller,start.clone())["task_id"],first["task_id"]);
+    let id = &first["task_id"];
+    let missing = update(&caller,json!({"task_id":id,"status":"needs_user","detail":"PR Ready"}));
+    assert_eq!(missing["missing"][0],"GitHub PR URL");
+    assert_eq!(s.hub.ext.store.task(id.as_str().unwrap()).unwrap().unwrap().status,"in_progress");
+    let done = json!({"task_id":id,"status":"done","detail":"https://github.com/TencentYoutuResearch/Palm-Tools/pull/388"});
+    assert_eq!(update(&caller,done.clone())["task"]["status"],"done");
+    update(&caller,done);
+    let preview = || super::pa_audit::invoke(&["preview"]).unwrap();
+    assert_eq!(preview()["verified"],1);
+    let before = s.hub.ext.store.states_with_prefix("pa_direct:").unwrap().len();
+    caller.session_id = "audit-incognito".into();
+    crate::messaging::pa_local::register_incognito(99887766,Some(&caller.session_id));
+    update(&caller,json!({"title":"Private","status":"in_progress"}));
+    assert_eq!(s.hub.ext.store.states_with_prefix("pa_direct:").unwrap().len(),before);
+    let run = |dry| crate::messaging::pa_reflection::run(&s.ctx,&s.hub,json!({"dry_run":dry}),false);
+    assert_eq!(run(true).await.unwrap()["verified_deliveries"]["verified"],1);
+    assert_eq!(preview()["verified"],1);
+    run(false).await.unwrap();
+    assert_eq!(preview()["verified"],0);
+}

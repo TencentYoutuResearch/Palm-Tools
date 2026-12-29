@@ -4,6 +4,7 @@
 //! runtime mailbox. Turn events are derived from the durable runtime log and
 //! pushed over SSE, so no extension polls.
 mod projector;
+pub(super) mod pa_audit;
 mod store;
 mod tools;
 mod fswatch;

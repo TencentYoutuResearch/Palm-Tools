@@ -1,0 +1,35 @@
+# PA delivery audit beta
+
+From the kode directory, use a disposable home and a trusted, fixed checkout of this helper.
+Use Node 24+ with SQLite, Git and authenticated GitHub CLI on PATH.
+
+```sh
+export HOME="$(mktemp -d)"
+export KODE_PA_AUDIT_HELPER="$PWD/scripts/pa-self-audit.mjs"
+node "$KODE_PA_AUDIT_HELPER" preview
+```
+
+Start a test bridge with the same environment. Unset KODE_PA_AUDIT_HELPER to disable.
+The ledger under HOME/.kode/pa-audit is local to that environment. Give each test
+profile a separate HOME. Never point the helper at an untrusted PR checkout.
+
+1. Register a direct assignment with bot_task_update. For a local PA dispatch
+   use the same message as the board title, in the same Git repository with
+   the same partner. Whitespace is folded. Linked worktrees share identity.
+   Use distinct titles for independent work. An existing task_id takes priority.
+2. On transition to done or needs_user put the GitHub PR URL in detail.
+   Use a reason for an owner decision. The helper reads GitHub metadata,
+   checks repository, published HEAD for open PRs, changed files, state and
+   Local validation. Merged PRs use GitHub's merge record. No PR code or
+   commands from the body are executed. A missing list returns to the calling
+   partner before the board write. Resubmit after correcting the evidence.
+3. Preview with the command above or POST reflections/run with dry_run=true.
+   The existing daily reflection includes verified_deliveries. A successful
+   non-dry report consumes only its snapshot. Model prompts and SOP stay unchanged.
+
+Scope is local board updates. Free-form chat without a board task, remote
+dispatch and external GitHub webhooks are outside this beta. A missing URL
+is flagged for explicit PR Ready text. Other non-PR work retains its workflow.
+The count reflects distinct confirmed verdicts. Evidence is checked structurally,
+without rerunning the reported commands. A failed confirmation after a board
+write can leave a delivery uncounted.

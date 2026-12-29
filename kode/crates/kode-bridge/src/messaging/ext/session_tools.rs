@@ -6,7 +6,7 @@
 //! parity with DSH sessions while enforcing permission non-escalation, bot
 //! ownership checks, and durable idempotency in one place.
 
-use super::{ctx, progress, store, tasks, watches, Error, Result};
+use super::{pa_audit, ctx, progress, store, tasks, watches, Error, Result};
 use crate::messaging::{
     agents, bot_prompt, bots, delegation_roles, integrations,
     model::{valid_id, Address, RegisterRequest, SendRequest},
@@ -1062,6 +1062,11 @@ async fn partner_dispatch(
     if mode == "ask" && worktree != &Value::Null && worktree != &Value::Bool(false) {
         return Err(bad("worktree requires task mode"));
     }
+    if mode == "task" && local_target {
+        if let Some((_, Some(id))) = pa_audit::association(hub, caller, &target.bot_id, args, message)? {
+            return Ok(json!({"task_id":id,"reused":true}));
+        }
+    }
     let mut content = message.to_owned();
     if args["inject_taste_dod"].as_bool().unwrap_or(true) {
         let brief = pa_local::preference_brief(hub, args["task_type"].as_str())
@@ -1355,7 +1360,8 @@ pub(super) async fn call(
         }
         "bot_task_update" => {
             let bot = bot.ok_or_else(|| forbidden("bot_task_update is only available in bot sessions"))?;
-            exec_bot_task_update(&hub, &bot, &args)?
+            tokio::task::spawn_blocking(move || exec_bot_task_update(&hub, &caller, &bot, &args))
+                .await.map_err(|e| bad(e.to_string()))??
         }
         "bot_workspaces_propose" => {
             let bot = bot.ok_or_else(|| forbidden("bot_workspaces_propose is only available in bot sessions"))?;
@@ -4125,7 +4131,7 @@ fn parse_due_arg(args: &Value) -> Result<Option<u64>> {
     Ok(Some(parsed.timestamp_millis().max(0) as u64))
 }
 
-fn exec_bot_task_update(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Value> {
+pub(super) fn exec_bot_task_update(hub: &Hub, caller: &CallerCtx, bot: &bots::Bot, args: &Value) -> Result<Value> {
     let due = parse_due_arg(args)?;
     let id = args["task_id"]
         .as_str()
@@ -4133,6 +4139,21 @@ fn exec_bot_task_update(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Valu
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    // Serialize creation and registration for concurrent no-id retries.
+    static CREATION: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _creation = (id.is_none() && pa_audit::helper().is_some()).then(|| CREATION.lock());
+    let association = pa_audit::association(hub, caller, &bot.id, args,
+        args["title"].as_str().or(id.as_deref()).unwrap_or_default())?;
+    let id = id.or_else(|| association.as_ref()?.1.clone());
+    let review = match &association {
+        Some((key, _)) => pa_audit::inspect(hub, caller, &bot.id, id.as_deref(), key, args)?,
+        _ => None,
+    };
+    if let Some(review) = &review {
+        if review["missing"].as_array().is_some_and(|items| !items.is_empty()) {
+            return Ok(json!({"task_id":id,"updated":false,"action":"supply_evidence","missing":review["missing"]}));
+        }
+    }
     let session = args["link_session"]
         .as_str()
         .map(str::trim)
@@ -4173,6 +4194,14 @@ fn exec_bot_task_update(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Valu
     )?;
     if record.bot != bot.id {
         return Err(forbidden("cannot modify a task belonging to another bot"));
+    }
+    if let Some((key, _)) = association.filter(|_| pa_audit::visible_task(hub, caller, &record)) {
+        hub.ext.store.set_state(&key, &json!({"id":record.id,"source":caller.session_id,"workspace":caller.cwd}))?;
+    }
+    if matches!(record.status.as_str(), "done" | "needs_user") {
+        if let Some(key) = review.as_ref().and_then(|r| r["key"].as_str()) {
+            pa_audit::invoke(&["confirm",key])?;
+        }
     }
     Ok(json!({
         "task_id": record.id,
