@@ -6546,3 +6546,156 @@ test('Agent version check reports after.issue as failure instead of up-to-date, 
 
   for (const dispose of c.disposers) dispose()
 })
+
+test('kode-pa-privacy profile card section and legacy header action render only for PA sessions, never for partner or ordinary sessions, with regular shield icon and zero nested buttons', async () => {
+  const putRequests = []
+  let activeHost = 'local'
+  const transportListeners = new Set()
+  const bots = [
+    {
+      id: 'bot-kanade',
+      name: '小奏-Kode',
+      home: '/Users/dev/.kode/bots/bot-kanade',
+      main_session_id: 'bot-main-1',
+      sessions: [{ id: 'bot-main-1', kind: 'main' }, { id: 'bot-child-1', kind: 'subtask' }],
+    },
+  ]
+  let profileData = {
+    version: 3,
+    private_scopes: [{ scope_kind: 'session', scope_id: '42', pa_private: false }],
+  }
+  const mockFetch = async (url, options) => {
+    const u = String(url)
+    if (u.includes('/api/kode/pa/state')) {
+      return {
+        ok: true,
+        json: async () => ({
+          pa_state: {
+            active_session_cursor: '42',
+            active_runtime_session_id: 'dsh-pa-uuid-42',
+          },
+          devices: [],
+        }),
+      }
+    }
+    if (u.includes('/api/kode/pa/profile')) {
+      if (options?.method === 'PUT') {
+        const body = JSON.parse(options.body)
+        putRequests.push(body)
+        profileData = { version: profileData.version + 1, private_scopes: body.private_scopes }
+      }
+      return { ok: true, json: async () => profileData }
+    }
+    if (u.includes('/api/kode/bots')) {
+      return { ok: true, json: async () => ({ bots, agents: [] }) }
+    }
+    if (u.includes('view=directory')) {
+      return {
+        ok: true,
+        json: async () => ({
+          current: activeHost,
+          hosts: [
+            { id: 'local', sessions: [{ id: 'dsh-pa-uuid-42' }, { id: 'bot-main-1' }, { id: 'bot-child-1' }, { id: 'ordinary-1' }] },
+            { id: 'remote-box', sessions: [{ id: '42' }] },
+          ],
+        }),
+      }
+    }
+    return { ok: true, json: async () => ({ nodeId: 'local', sessions: [], links: [] }) }
+  }
+  const kodeTransport = {
+    get current() { return activeHost },
+    path: url => url,
+    fetch: mockFetch,
+    subscribe: fn => { transportListeners.add(fn); return () => transportListeners.delete(fn) },
+    getSnapshot: () => ({ current: activeHost, switching: false }),
+  }
+  const c = client(
+    {
+      get current() { return activeHost },
+      hosts: [
+        { id: 'local', sessions: [{ id: 'dsh-pa-uuid-42' }, { id: 'bot-main-1' }, { id: 'bot-child-1' }, { id: 'ordinary-1' }] },
+        { id: 'remote-box', sessions: [{ id: '42' }] },
+      ],
+    },
+    {},
+    {
+      kodeTransport,
+      sessions: {
+        list: {
+          subscribe: () => () => {},
+          getSnapshot: () => ({
+            byId: {
+              '42': { title: 'PA' },
+              'dsh-pa-uuid-42': { title: 'PA' },
+              'bot-main-1': { title: '小奏-Kode' },
+              'bot-child-1': { title: '子任务' },
+              'bot-home-orphan': { title: '伙伴目录会话', cwd: '/Users/dev/.kode/bots/bot-kanade/work' },
+              'ordinary-1': { title: '普通项目会话', cwd: '/Users/dev/project' },
+            },
+          }),
+        },
+      },
+    },
+    { fetch: mockFetch },
+  )
+
+  const findDeep = (node, predicate) => {
+    if (node == null || typeof node !== 'object') return undefined
+    if (Array.isArray(node)) {
+      for (const item of node) { const found = findDeep(item, predicate); if (found) return found }
+      return undefined
+    }
+    if (predicate(node)) return node
+    return findDeep(node.children, predicate)
+  }
+
+  try {
+    const cardSection = c.ctx.slots.entries('conversation.session.panel.section').find(row => row.options.id === 'kode-pa-privacy').component
+    const headerAction = c.ctx.slots.entries('conversation.session.header.actions').find(row => row.options.id === 'kode-pa-privacy').component
+
+    // Prime PA summary & bots stores
+    cardSection({ sessionId: 'dsh-pa-uuid-42', sessions: c.ctx.sessions, slots: c.ctx.slots })
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+
+    // 1. Partner main session, partner child session, partner home-cwd session, and ordinary non-PA session all hide privacy card & header pill
+    for (const nonPaId of ['bot-main-1', 'bot-child-1', 'bot-home-orphan', 'ordinary-1']) {
+      assert.equal(cardSection({ sessionId: nonPaId, sessions: c.ctx.sessions, slots: c.ctx.slots }), null, `privacy section must be hidden for ${nonPaId}`)
+      assert.equal(expand(headerAction({ sessionId: nonPaId, sessions: c.ctx.sessions, slots: c.ctx.slots })), null, `privacy header pill must be hidden for ${nonPaId}`)
+    }
+
+    // 2. Remote host session with colliding numeric ID also hides privacy card immediately upon transport host switch
+    activeHost = 'remote-box'
+    assert.equal(cardSection({ sessionId: '42', sessions: c.ctx.sessions, slots: c.ctx.slots }), null)
+    assert.equal(expand(headerAction({ sessionId: '42', sessions: c.ctx.sessions, slots: c.ctx.slots })), null)
+    activeHost = 'local'
+
+    // 3. PA session (both bridged DSH UUID and numeric PA cursor) renders privacy card with IconShieldOutlineRegular(16) and zero nested buttons
+    for (const paId of ['dsh-pa-uuid-42', '42']) {
+      const rendered = expand(cardSection({ sessionId: paId, sessions: c.ctx.sessions, slots: c.ctx.slots }))
+      assert.ok(rendered, `privacy section must render for PA session ${paId}`)
+      assert.equal(rendered.props['data-kode-panel-row'], '')
+      assert.equal(rendered.props['data-kode-compact'], '')
+      const iconPart = findDeep(rendered, node => node?.props?.['data-row-part'] === 'icon')
+      assert.equal(iconPart?.children?.[0]?.type, 'IconShieldOutlineRegular')
+      assert.equal(iconPart?.children?.[0]?.props?.size, 16)
+      const nestedButton = findDeep(rendered, node => node?.type === 'button' && Boolean(findDeep(node.children, child => child?.type === 'button')))
+      assert.equal(nestedButton, undefined, 'privacy row must never nest <button> elements')
+      const pill = expand(headerAction({ sessionId: paId, sessions: c.ctx.sessions, slots: c.ctx.slots }))
+      assert.equal(pill?.props?.className, 'kode-pa-privacy-pill')
+    }
+
+    // 4. Toggling switch updates PA profile private_scopes
+    const paRow = expand(cardSection({ sessionId: 'dsh-pa-uuid-42', sessions: c.ctx.sessions, slots: c.ctx.slots }))
+    const switchBtn = findDeep(paRow, node => node?.props?.role === 'switch')
+    switchBtn.props.onClick({ stopPropagation() {} })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(putRequests.length, 1)
+    assert.deepEqual(putRequests[0].private_scopes, [
+      { scope_kind: 'session', scope_id: 'dsh-pa-uuid-42', pa_private: true },
+    ])
+  } finally {
+    for (const dispose of c.disposers) dispose()
+  }
+})

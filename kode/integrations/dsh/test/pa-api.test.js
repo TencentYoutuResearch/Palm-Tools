@@ -360,7 +360,9 @@ test('PA policy, files and calendar archive accept only supported methods and na
 
 test('registerPaApi proxies GET/PUT /git and POST /git/sync', async () => {
   let registered
+  const runtimeBridge = { ids: new Map([['dsh-pa-uuid-42', 42], ['dsh-other', 99]]) }
   const ctx = {
+    get: name => (name === 'kodeRuntimeBridge' ? runtimeBridge : undefined),
     connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
     webServer: { register(entry) { registered = entry; return () => {} } },
   }
@@ -368,6 +370,9 @@ test('registerPaApi proxies GET/PUT /git and POST /git/sync', async () => {
   const backend = {
     async request(method, path, body) {
       seen.push({ method, path, body })
+      if (path === '/api/v1/pa/state' && method === 'GET') {
+        return { pa_state: { active_session_cursor: '42', backend_key: 'dsh:antigravity' }, devices: [] }
+      }
       if (path === '/api/v1/pa/git' && method === 'GET') {
         return { inherit_memory_remote: true, remote: null, effective_remote: 'git@example.com:u/mem.git', branch: 'kode-pa', auto_sync: true, auto_push: true, head_sha: 'abcdef123456', dirty: false, sync_pending: false, last_sync_at_ms: 1700000000000, last_error: null }
       }
@@ -398,6 +403,11 @@ test('registerPaApi proxies GET/PUT /git and POST /git/sync', async () => {
     return { status, body: JSON.parse(payload) }
   }
 
+  const stateRes = await invoke('GET', '/api/kode/pa/state')
+  assert.equal(stateRes.status, 200)
+  assert.equal(stateRes.body.pa_state.active_session_cursor, '42')
+  assert.equal(stateRes.body.pa_state.active_runtime_session_id, 'dsh-pa-uuid-42')
+
   const getRes = await invoke('GET', '/api/kode/pa/git')
   assert.equal(getRes.status, 200)
   assert.equal(getRes.body.branch, 'kode-pa')
@@ -412,6 +422,7 @@ test('registerPaApi proxies GET/PUT /git and POST /git/sync', async () => {
   assert.equal(syncRes.body.head_sha, '1234567890ab')
 
   assert.deepEqual(seen.map(item => [item.method, item.path]), [
+    ['GET', '/api/v1/pa/state'],
     ['GET', '/api/v1/pa/git'],
     ['PUT', '/api/v1/pa/git'],
     ['POST', '/api/v1/pa/git/sync'],

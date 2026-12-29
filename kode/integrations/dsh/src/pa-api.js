@@ -133,6 +133,18 @@ export function registerPaApi(ctx, backend) {
       try {
         const body = route.hasBody ? await readJsonBody(req) : undefined
         const result = await backend.request(route.method, route.path, body)
+        if (route.method === 'GET' && route.path === '/api/v1/pa/state' && result?.pa_state?.active_session_cursor) {
+          const cursor = String(result.pa_state.active_session_cursor).trim()
+          const ids = ctx.get?.('kodeRuntimeBridge')?.ids
+          if (cursor && ids instanceof Map) {
+            for (const [runtimeId, publicId] of ids.entries()) {
+              if (String(publicId) === cursor && runtimeId) {
+                result.pa_state.active_runtime_session_id = String(runtimeId)
+                break
+              }
+            }
+          }
+        }
         const status = route.path === '/api/v1/pa/messages' && result?.status === 'queued_offline' ? 202 : 200
         return send(status, result)
       } catch (error) {

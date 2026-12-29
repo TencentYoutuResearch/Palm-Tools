@@ -56,6 +56,8 @@ export {
   resolvePaSessionId,
   resolvePaOpenSessionTarget,
   resolveNativePaSessionTarget,
+  resolvePaSessionAliases,
+  isPaConversationSession,
   buildPaMessageRequest,
   buildPaRuntimeUpdateRequest,
   buildPaModelSwitchRequest,
@@ -767,4 +769,172 @@ test('incognito keeps the main draft separate and busy Enter preserves IME handl
   assert.match(source, /'aria-expanded': traceOpen/)
   assert.match(source, /prefers-reduced-motion: no-preference/)
   assert.equal((source.match(/className: 'kode-pa-btn-sec', onClick: \(\) => openMemoryPage/g) ?? []).length, 2)
+})
+
+test('isPaConversationSession restricts privacy controls strictly to PA sessions and excludes partner and ordinary sessions', () => {
+  const paState = {
+    pa_state: {
+      active_session_cursor: '42',
+      active_runtime_session_id: 'dsh-pa-uuid-42',
+    },
+  }
+  const catalogById = {
+    'dsh-pa-shared-42': { id: 'dsh-pa-shared-42', sharedSessionId: '42' },
+    'bot-main': { id: 'bot-main' },
+    'bot-child': { id: 'bot-child' },
+    'ordinary-1': { id: 'ordinary-1' },
+  }
+  const roster = {
+    bots: [
+      {
+        id: 'bot-alpha',
+        name: 'Alpha',
+        main_session_id: 'bot-main',
+        sessions: [{ id: 'bot-main' }, { id: 'bot-child' }, { id: 'dsh-pa-uuid-42-hijack-check' }],
+      },
+    ],
+  }
+  const baseContext = { paState, host: 'local', roster, catalogById, incognitoSessionId: '108' }
+
+  // PA session aliases resolve to true
+  assert.equal(mod.isPaConversationSession('42', baseContext), true)
+  assert.equal(mod.isPaConversationSession('dsh-pa-uuid-42', baseContext), true)
+  assert.equal(mod.isPaConversationSession('dsh-pa-shared-42', baseContext), true)
+  assert.equal(mod.isPaConversationSession('108', baseContext), true)
+
+  // Partner main/child sessions, ordinary non-PA sessions, blank IDs, and remote hosts resolve to false
+  assert.equal(mod.isPaConversationSession('bot-main', baseContext), false)
+  assert.equal(mod.isPaConversationSession('bot-child', baseContext), false)
+  assert.equal(mod.isPaConversationSession('ordinary-1', baseContext), false)
+  assert.equal(mod.isPaConversationSession('', baseContext), false)
+  assert.equal(mod.isPaConversationSession('42', { ...baseContext, host: 'remote-ssh' }), false)
+  assert.equal(mod.isPaConversationSession('dsh-pa-uuid-42', {
+    ...baseContext,
+    roster: { bots: [{ id: 'bot-alpha', main_session_id: 'dsh-pa-uuid-42', sessions: [] }] },
+  }), false, 'partner bot ownership always excludes privacy card')
+
+  // Alias-aware private_scopes lookup and turn-off cleanup
+  const profile = {
+    version: 5,
+    private_scopes: [{ scope_kind: 'session', scope_id: '42', pa_private: true }],
+  }
+  const aliases = mod.resolvePaSessionAliases(baseContext)
+  assert.equal(mod.isSessionPaPrivate(profile, 'dsh-pa-uuid-42', aliases), true)
+  assert.deepEqual(mod.buildPrivateScopeUpdate(profile, 'dsh-pa-uuid-42', false, aliases), {
+    expected_version: 5,
+    private_scopes: [
+      { scope_kind: 'session', scope_id: 'dsh-pa-uuid-42', pa_private: false },
+      { scope_kind: 'session', scope_id: '42', pa_private: false },
+    ],
+  })
+
+  // SessionPaPrivacySection uses regular 1px shield icon and split toggle (no nested button)
+  assert.match(source, /IconShieldOutlineRegular/)
+  assert.match(source, /function SessionPaPrivacySection\(\{ sessionId, sessions \}\) \{[\s\S]*?detailInteractive: true/)
+})
+
+test('PA privacy SessionPanelRow and topbar incognito button align icon, label, and switch with sibling SessionPanelRow geometry', { skip: !chrome }, async () => {
+  const stylesFile = await readFile(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  const stylesCss = stylesFile.slice(stylesFile.indexOf('style.textContent = `') + 'style.textContent = `'.length, stylesFile.lastIndexOf('`'))
+  const dir = await mkdtemp(join(tmpdir(), 'kode-pa-privacy-align-'))
+  try {
+    const page = join(dir, 'align.html')
+    // Include native DSH SessionPanel.module.css row rules + Kode styles.js + PA_STYLES
+    const nativePanelCss = `
+      :root { --dsw-font-xs-13: 400 13px/20px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; --dsw-radius-sm: 6px; }
+      .panel :where([data-session-panel-row]) { position: relative; display: flex; align-items: center; gap: 8px; box-sizing: border-box; min-width: 0; min-height: 28px; padding: 0 6px; border-radius: var(--dsw-radius-sm); font: var(--dsw-font-xs-13); }
+      .panel :where([data-session-panel-row] > [data-row-part='body']) { display: flex; flex: 1 1 auto; align-items: center; gap: 8px; min-width: 0; height: 28px; }
+      .panel :where([data-session-panel-row] > button[data-row-part='body']) { margin: 0; padding: 0; border: 0; color: inherit; background: transparent; font: inherit; text-align: start; cursor: pointer; }
+      .panel :where([data-session-panel-row] [data-row-part='icon']) { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 16px; height: 16px; }
+      .panel :where([data-session-panel-row] [data-row-part='icon']) svg { width: 16px; height: 16px; }
+      .panel :where([data-session-panel-row] [data-row-part='content']) { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .panel :where([data-session-panel-row] > [data-row-part='body']:has([data-row-part='detail'])) { align-items: flex-start; height: auto; padding: 4px 0; }
+      .panel :where([data-session-panel-row] > [data-row-part='body']:has([data-row-part='detail']) > [data-row-part='icon']) { height: 20px; }
+      .panel :where([data-session-panel-row] [data-row-part='lines']) { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; }
+      .panel :where([data-session-panel-row] [data-row-part='detail']) { min-width: 0; overflow: hidden; font-size: 12px; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
+    `
+    await writeFile(page, `<!doctype html><meta charset="utf-8">
+      <style>${nativePanelCss}\n${stylesCss}\n${mod.PA_STYLES}</style>
+      <div class="panel" style="width:280px">
+        <div id="memory-row" data-session-panel-row="" data-kode-panel-row="" data-kode-compact="">
+          <button type="button" data-row-part="body">
+            <span data-row-part="icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1"/></svg></span>
+            <span data-row-part="lines">
+              <span data-row-part="content">共享记忆</span>
+              <span data-row-part="detail"><span class="kode-panel-tag-cluster"><span class="kode-settings-tag" data-tone="kind">3 生效</span></span></span>
+            </span>
+          </button>
+        </div>
+        <div id="privacy-row" data-session-panel-row="" data-kode-panel-row="" data-kode-compact="">
+          <span data-row-part="body" class="kode-panel-split-body">
+            <span data-row-part="icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M6.8 2.15c.9-.34 1.9-.34 2.81 0l4.52 1.7v3.27c0 4.49-3.37 6.48-5.92 7.46-2.56-.98-5.93-2.97-5.93-7.46V3.85l4.52-1.7Z" fill="none" stroke="currentColor" stroke-width="1"/></svg></span>
+            <span data-row-part="lines">
+              <button type="button" class="kode-panel-split-toggle" aria-label="切换私密会话"><span data-row-part="content">私密会话</span></button>
+              <span data-row-part="detail"><button type="button" role="switch" class="kode-pa-switch" aria-checked="false"></button></span>
+            </span>
+          </span>
+        </div>
+      </div>
+      <div class="kode-pa-page" style="width:420px;height:60px">
+        <header class="kode-pa-topbar">
+          <div class="kode-pa-topbar-right">
+            <button id="incog-off" type="button" class="kode-pa-incognito-btn" aria-pressed="false">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 12.5h18"/><path d="M5.5 12.5l2.5-7.2h8l2.5 7.2"/></svg>
+              <span>无痕会话</span>
+            </button>
+            <button id="incog-on" type="button" class="kode-pa-incognito-btn" aria-pressed="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 12.5h18"/><path d="M5.5 12.5l2.5-7.2h8l2.5 7.2"/></svg>
+              <span>无痕</span>
+            </button>
+          </div>
+        </header>
+      </div>
+      <output></output>
+      <script>
+        const box = el => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 } }
+        const memRow = box(document.querySelector('#memory-row'))
+        const memIcon = box(document.querySelector('#memory-row [data-row-part=icon] svg'))
+        const memText = box(document.querySelector('#memory-row [data-row-part=content]'))
+        const privRow = box(document.querySelector('#privacy-row'))
+        const privIcon = box(document.querySelector('#privacy-row [data-row-part=icon] svg'))
+        const privText = box(document.querySelector('#privacy-row [data-row-part=content]'))
+        const privSwitch = box(document.querySelector('#privacy-row .kode-pa-switch'))
+        const incOffBtn = box(document.querySelector('#incog-off'))
+        const incOffSvg = box(document.querySelector('#incog-off svg'))
+        const incOffTxt = box(document.querySelector('#incog-off span'))
+        const incOnBtn = box(document.querySelector('#incog-on'))
+        const incOnSvg = box(document.querySelector('#incog-on svg'))
+        const incOnTxt = box(document.querySelector('#incog-on span'))
+        document.querySelector('output').textContent = JSON.stringify({
+          memRow, memIcon, memText, privRow, privIcon, privText, privSwitch,
+          incOffBtn, incOffSvg, incOffTxt, incOnBtn, incOnSvg, incOnTxt,
+        })
+      </script>`)
+    const { stdout } = await promisify(execFile)(chrome, [...headlessArgs, '--dump-dom', `--user-data-dir=${dir}`, `file://${page}`], { timeout: 15000 })
+    const m = JSON.parse(stdout.match(/<output>(.*?)<\/output>/)?.[1] ?? 'null')
+    assert.ok(m, 'expected measured layout payload')
+    // 1. Privacy row height & icon dimensions match sibling SessionSharedMemorySection row
+    assert.equal(m.privRow.h, 28)
+    assert.equal(m.memRow.h, 28)
+    assert.equal(m.privIcon.w, 16)
+    assert.equal(m.privIcon.h, 16)
+    assert.equal(m.privIcon.x, m.memIcon.x, 'privacy icon left edge aligns with sibling row icon')
+    assert.equal(m.privText.x, m.memText.x, 'privacy label left edge aligns with sibling row label')
+    // 2. Vertical center alignment across icon, text, and switch within 0.5px
+    assert.ok(Math.abs(m.privIcon.cy - m.privText.cy) <= 0.5, `icon cy (${m.privIcon.cy}) vs text cy (${m.privText.cy})`)
+    assert.ok(Math.abs(m.privIcon.cy - m.privSwitch.cy) <= 0.5, `icon cy (${m.privIcon.cy}) vs switch cy (${m.privSwitch.cy})`)
+    assert.equal(m.privSwitch.w, 30)
+    assert.equal(m.privSwitch.h, 18)
+    // 3. Topbar incognito button icon & label centered in both unpressed and pressed states
+    assert.equal(m.incOffBtn.h, 28)
+    assert.equal(m.incOnBtn.h, 28)
+    assert.equal(m.incOffSvg.w, 14)
+    assert.equal(m.incOffSvg.h, 14)
+    assert.equal(m.incOnSvg.w, 14)
+    assert.equal(m.incOnSvg.h, 14)
+    assert.ok(Math.abs(m.incOffSvg.cy - m.incOffTxt.cy) <= 0.5, `incog-off svg cy (${m.incOffSvg.cy}) vs text cy (${m.incOffTxt.cy})`)
+    assert.ok(Math.abs(m.incOnSvg.cy - m.incOnTxt.cy) <= 0.5, `incog-on svg cy (${m.incOnSvg.cy}) vs text cy (${m.incOnTxt.cy})`)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
