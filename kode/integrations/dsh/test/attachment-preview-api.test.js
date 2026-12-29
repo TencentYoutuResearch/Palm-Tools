@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
 import { unzipSync } from 'fflate'
-import { attachmentMime, attachmentTarget, previewSessionLineage, registerAttachmentPreviewApi, registerWorkspacePreviewApi } from '../src/attachment-preview-api.js'
+import { attachmentMime, attachmentTarget, previewSessionLineage, rangeOf, registerAttachmentPreviewApi, registerWorkspacePreviewApi } from '../src/attachment-preview-api.js'
 import { openHtmlInBrowser } from '../src/html-opener.js'
 
 function serve(root, workspace = false, roots = [], options) {
@@ -65,33 +65,113 @@ test('the preview API streams owner-only image bytes, supports ranges and reject
   assert.equal(full.headers['content-type'], 'image/png')
   assert.equal(full.headers['content-length'], 10)
   assert.equal(full.headers['x-content-type-options'], 'nosniff')
+  assert.equal(full.headers['cache-control'], 'private, max-age=0, must-revalidate')
+  assert.equal(full.headers.vary, 'Authorization')
+  assert.match(full.headers.etag, /^W\/"/)
   assert.deepEqual(full.body, bytes)
+
+  const notModified = await request('GET', url, { 'if-none-match': `"other", ${full.headers.etag}` })
+  assert.equal(notModified.status, 304)
+  assert.equal(notModified.headers.etag, full.headers.etag)
+  assert.equal(notModified.headers['cache-control'], 'private, max-age=0, must-revalidate')
+  assert.equal(notModified.headers.vary, 'Authorization')
+  assert.equal(notModified.headers['x-content-type-options'], 'nosniff')
+  assert.equal(notModified.body.length, 0)
+
+  const headNotModified = await request('HEAD', url, { 'if-none-match': full.headers.etag })
+  assert.equal(headNotModified.status, 304)
+  assert.equal(headNotModified.headers.vary, 'Authorization')
+  assert.equal(headNotModified.body.length, 0)
+
+  const strongMatch = await request('GET', url, { 'if-none-match': full.headers.etag.slice(2) })
+  assert.equal(strongMatch.status, 304)
+  assert.equal(strongMatch.body.length, 0)
 
   const range = await request('GET', url, { range: 'bytes=3-6' })
   assert.equal(range.status, 206)
   assert.equal(range.headers['content-range'], 'bytes 3-6/10')
+  assert.equal(range.headers['accept-ranges'], 'bytes')
+  assert.equal(range.headers.etag, full.headers.etag)
+  assert.equal(range.headers['cache-control'], 'private, max-age=0, must-revalidate')
+  assert.equal(range.headers.vary, 'Authorization')
   assert.equal(range.body.toString(), '3456')
 
   const suffix = await request('GET', url, { range: 'bytes=-2' })
   assert.equal(suffix.status, 206)
   assert.equal(suffix.body.toString(), '89')
-  const invalid = await request('GET', url, { range: 'bytes=99-' })
-  assert.equal(invalid.status, 416)
-  assert.equal(invalid.headers['content-range'], 'bytes */10')
+
+  // Malformed or multi-range headers are ignored and serve 200 full content
+  for (const ignoredRange of ['bytes=1-2,4-5', 'bytes=0-1, 3-4', 'bytes=', 'bytes=-', 'bytes=abc-def', 'items=0-3', '']) {
+    const ignored = await request('GET', url, { range: ignoredRange })
+    assert.equal(ignored.status, 200, `ignored range: ${ignoredRange}`)
+    assert.equal(ignored.headers['content-range'], undefined)
+    assert.equal(ignored.headers['content-length'], 10)
+    assert.deepEqual(ignored.body, bytes)
+    assert.equal(rangeOf(ignoredRange, 10), null)
+  }
+
+  // Syntactically valid but unsatisfiable single byte ranges return 416 + Content-Range: bytes */size
+  for (const unsatisfiable of ['bytes=99-', 'bytes=10-', 'bytes=10-12', 'bytes=6-3', 'bytes=-0']) {
+    const invalid = await request('GET', url, { range: unsatisfiable })
+    assert.equal(invalid.status, 416, `unsatisfiable range: ${unsatisfiable}`)
+    assert.equal(invalid.headers['content-range'], 'bytes */10')
+    assert.equal(invalid.headers.vary, 'Authorization')
+    assert.equal(rangeOf(unsatisfiable, 10), null)
+  }
+
+  // Empty 0-byte media file: no Range or multi-range -> 200 empty; single byte-range (bytes=0-, bytes=-0, bytes=-2) -> 416 bytes */0
+  const emptyPath = join(dir, 'empty.mp4')
+  await writeFile(emptyPath, '')
+  const emptyUrl = '/api/kode/attachment?upload_id=upload-1234&name=empty.mp4'
+  const emptyFull = await request('GET', emptyUrl)
+  assert.equal(emptyFull.status, 200)
+  assert.equal(emptyFull.headers['content-length'], 0)
+  assert.equal(emptyFull.headers.vary, 'Authorization')
+  const emptyMulti = await request('GET', emptyUrl, { range: 'bytes=0-1,2-3' })
+  assert.equal(emptyMulti.status, 200)
+  assert.equal(emptyMulti.headers['content-length'], 0)
+  for (const emptyUnsatisfiable of ['bytes=0-', 'bytes=0-0', 'bytes=-0', 'bytes=-2']) {
+    const rejected = await request('GET', emptyUrl, { range: emptyUnsatisfiable })
+    assert.equal(rejected.status, 416, `empty file range: ${emptyUnsatisfiable}`)
+    assert.equal(rejected.headers['content-range'], 'bytes */0')
+    assert.equal(rangeOf(emptyUnsatisfiable, 0), null)
+  }
 
   await symlink('/dev/null', join(dir, 'outside.mp4'))
-  assert.equal((await request('GET', url.replace('shot.png', 'outside.mp4'))).status, 403)
+  assert.equal((await request('GET', url.replace('shot.png', 'outside.mp4'), { 'if-none-match': '*' })).status, 403)
 
   const head = await request('HEAD', url)
   assert.equal(head.status, 200)
+  assert.equal(head.headers.etag, full.headers.etag)
+  assert.equal(head.headers.vary, 'Authorization')
   assert.equal(head.body.length, 0)
 
-  assert.equal((await request('GET', '/api/kode/attachment?upload_id=upload-1234&name=missing.png')).status, 404)
+  const mp4Path = join(dir, 'clip.mp4')
+  await writeFile(mp4Path, Buffer.from('mp4-bytes!'))
+  const mp4Url = '/api/kode/attachment?upload_id=upload-1234&name=clip.mp4'
+  const mp4First = await request('GET', mp4Url)
+  assert.equal(mp4First.status, 200)
+  assert.equal(mp4First.headers['content-type'], 'video/mp4')
+  assert.equal(mp4First.headers['cache-control'], 'private, max-age=0, must-revalidate')
+  assert.match(mp4First.headers.etag, /^W\/"/)
+  const mp4Cached = await request('GET', mp4Url, { 'if-none-match': mp4First.headers.etag, range: 'bytes=0-3' })
+  assert.equal(mp4Cached.status, 304)
+  assert.equal(mp4Cached.headers.etag, mp4First.headers.etag)
+  assert.equal(mp4Cached.body.length, 0)
+  const nextTime = new Date(Date.now() + 10000)
+  await utimes(mp4Path, nextTime, nextTime)
+  const mp4Updated = await request('GET', mp4Url, { 'if-none-match': mp4First.headers.etag, range: 'bytes=0-3' })
+  assert.equal(mp4Updated.status, 206)
+  assert.notEqual(mp4Updated.headers.etag, mp4First.headers.etag)
+  assert.equal(mp4Updated.headers['content-range'], 'bytes 0-3/10')
+  assert.equal(mp4Updated.body.toString(), 'mp4-')
+
+  assert.equal((await request('GET', '/api/kode/attachment?upload_id=upload-1234&name=missing.png', { 'if-none-match': '*' })).status, 404)
   assert.equal((await request('GET', '/api/kode/attachment?upload_id=upload-1234&name=archive.zip')).status, 400)
   assert.equal((await request('GET', '/api/kode/attachment?upload_id=../etc&name=shot.png')).status, 400)
   assert.equal((await request('POST', url)).status, 405)
   setPrincipal('guest')
-  assert.equal((await request('GET', url)).status, 403)
+  assert.equal((await request('GET', url, { 'if-none-match': '*' })).status, 403)
 })
 
 test('workspace references distinguish media, list folders and download bounded archives', async t => {
@@ -534,11 +614,13 @@ test('authorized workspace files skip registered roots and revalidate stat and m
     assert.equal(first.status, 200)
     assert.match(first.headers.etag, /^W\//)
     assert.equal(first.headers['cache-control'], 'private, max-age=0, must-revalidate')
+    assert.equal(first.headers.vary, 'Authorization')
     const headers = { 'if-none-match': '"unrelated", ' + first.headers.etag.slice(2) }
     const unchanged = await request('GET', url(action), headers)
     assert.equal(unchanged.status, 304)
     assert.equal(unchanged.body.length, 0)
     assert.equal(unchanged.headers.etag, first.headers.etag)
+    assert.equal(unchanged.headers.vary, 'Authorization')
     assert.equal(unchanged.headers['x-content-type-options'], 'nosniff')
     const date = new Date(Date.now() + (action === 'stat' ? 5000 : 10000))
     await utimes(image, date, date)
@@ -601,4 +683,63 @@ test('HTTP disconnect aborts a lineage lookup before the next descendant', { tim
   await finished.promise
   assert.equal(receivedSignal.aborted, true)
   assert.deepEqual(reads, ['test', 'first'])
+})
+
+test('native numeric session /api/kode/fs/media pipes ETag, If-None-Match 304, Range 206, and keeps no-store without ETag', async () => {
+  const { BackendClient } = await import('../src/backend-client.js')
+  const seen = []
+  let withEtag = true
+  const tag = 'W/"native-123-clip"'
+  const backend = new BackendClient('http://127.0.0.1:9870', 'native-token', {
+    fetch: async (url, options) => {
+      seen.push({ url, headers: options.headers })
+      if (withEtag && options.headers['if-none-match'] === tag) {
+        return new Response(null, { status: 304, headers: { etag: tag, 'accept-ranges': 'bytes' } })
+      }
+      const headers = {
+        'content-type': 'video/mp4',
+        'accept-ranges': 'bytes',
+        ...(withEtag ? { etag: tag } : {}),
+      }
+      if (options.headers.range === 'bytes=0-3') {
+        return new Response('mp4!', {
+          status: 206,
+          headers: { ...headers, 'content-range': 'bytes 0-3/8', 'content-length': '4' },
+        })
+      }
+      return new Response('mp4!body', {
+        status: 200,
+        headers: { ...headers, 'content-length': '8' },
+      })
+    },
+  })
+  const { request } = serve(tmpdir(), true, [], { backend })
+  const mediaUrl = '/api/kode/fs/media?session_id=123&path=clip.mp4'
+
+  const first = await request('GET', mediaUrl)
+  assert.equal(first.status, 200)
+  assert.equal(first.headers.etag, tag)
+  assert.equal(first.headers['cache-control'], 'private, max-age=0, must-revalidate')
+  assert.equal(first.headers.vary, 'Authorization')
+  assert.equal(first.body.toString(), 'mp4!body')
+
+  const cached = await request('GET', mediaUrl, { 'if-none-match': tag })
+  assert.equal(cached.status, 304)
+  assert.equal(cached.headers.etag, tag)
+  assert.equal(cached.headers['cache-control'], 'private, max-age=0, must-revalidate')
+  assert.equal(cached.headers.vary, 'Authorization')
+  assert.equal(cached.body.length, 0)
+  assert.equal(seen.at(-1).headers['if-none-match'], tag)
+
+  const partial = await request('GET', mediaUrl, { range: 'bytes=0-3' })
+  assert.equal(partial.status, 206)
+  assert.equal(partial.headers.etag, tag)
+  assert.equal(partial.headers['content-range'], 'bytes 0-3/8')
+  assert.equal(partial.body.toString(), 'mp4!')
+
+  withEtag = false
+  const unversioned = await request('GET', mediaUrl)
+  assert.equal(unversioned.status, 200)
+  assert.equal(unversioned.headers.etag, undefined)
+  assert.equal(unversioned.headers['cache-control'], 'private, no-store')
 })

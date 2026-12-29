@@ -447,7 +447,7 @@
       let objectUrl
       const controller = new AbortController()
       void (async () => {
-        if (file.device && image) {
+        if (file.device && (image || video)) {
           const chunks = []
           let offset = 0, size
           do {
@@ -462,7 +462,7 @@
             offset += bytes.length
             if (offset > size || part.complete !== (offset === size) || (!bytes.length && offset < size)) throw new Error('文件分块不完整')
           } while (offset < size)
-          const mime = { jpg: 'image/jpeg', mov: 'video/quicktime', m4v: 'video/mp4' }[ext] ?? (image ? 'image/' : video ? 'video/' : 'text/') + ext
+          const mime = { jpg: 'image/jpeg', mov: 'video/quicktime', m4v: 'video/mp4', avi: 'video/x-msvideo', mkv: 'video/x-matroska', '3gp': 'video/3gpp' }[ext] ?? (image ? 'image/' : video ? 'video/' : 'text/') + ext
           const blob = new Blob(chunks, { type: mime })
           if (image || video) { objectUrl = URL.createObjectURL(blob); setMedia(objectUrl) }
           else { const text = await blob.text(); if (!controller.signal.aborted) setContent(text) }
@@ -475,7 +475,7 @@
     }, [source, file.host, file.device, file.sessionId, direct])
     const insert = previewReferenceAction(file)
     const failed = () => {
-      if (direct && file.device && image) setFallback(true)
+      if (direct && file.device && (image || video)) setFallback(true)
       else setError(kodeT('无法加载此文件，请检查文件路径和格式。'))
     }
     const mediaTrigger = url && (image || video)
