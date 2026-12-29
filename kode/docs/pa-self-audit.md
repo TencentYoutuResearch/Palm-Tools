@@ -33,3 +33,23 @@ is flagged for explicit PR Ready text. Other non-PR work retains its workflow.
 The count reflects distinct confirmed verdicts. Evidence is checked structurally,
 without rerunning the reported commands. A failed confirmation after a board
 write can leave a delivery uncounted.
+
+## Historical replay
+
+Use public PRs independently classified as valid deliveries. The replay checks
+verdicts against saved metadata and three injected defects per snapshot.
+It does not estimate recall over unobserved tasks.
+
+```sh
+samples=$(mktemp -d)
+for n in 369 378 380 381 388 392; do
+  gh pr view "$n" -R TencentYoutuResearch/Palm-Tools \
+    --json number,body,title,files,state,isDraft,headRefOid,baseRefOid,mergeCommit >"$samples/$n.json"
+done
+HOME="$samples" node scripts/pa-audit-replay.mjs "$samples"/*.json
+```
+
+For the opt-in bridge test, put a fixture gh executable on PATH that prints
+the saved #388 JSON. Use a fresh HOME, set the helper as above, and run
+`cargo test -p kode-bridge --lib pa_audit_bridge_replay -- --ignored`
+from a checkout containing #388 and a GitHub remote for this repository.

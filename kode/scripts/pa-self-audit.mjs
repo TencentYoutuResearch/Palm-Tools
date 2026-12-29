@@ -81,7 +81,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
       'number,body,title,files,state,isDraft,headRefOid,baseRefOid,mergeCommit'],
     { timeout: 15000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
     const head = git('rev-parse', 'HEAD');
-    if (String(pr.number) !== url.split('/').at(-1) || (pr.state === 'OPEN' && head !== pr.headRefOid)) {
+    // A feature checkout may still point to the pre-squash head. A main
+    // checkout must contain GitHub's merge result, including a squash commit.
+    let published = head === pr.headRefOid;
+    if (!published && pr.state === 'MERGED' && /^[a-f0-9]{40}$/.test(pr.mergeCommit?.oid)) {
+      try {
+        git('merge-base', '--is-ancestor', pr.mergeCommit.oid, head);
+        published = true;
+      } catch { /* Unfetched or unrelated merge. Ask for evidence below. */ }
+    }
+    if (String(pr.number) !== url.split('/').at(-1) || !published) {
       console.log(JSON.stringify({ missing: ['published workspace HEAD on the referenced PR'] }));
     } else {
       console.log(JSON.stringify(review(db, digest([value, url]), pr)));
