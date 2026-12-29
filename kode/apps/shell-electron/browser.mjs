@@ -14,12 +14,25 @@ export function browserUrl(raw, forbiddenOrigins = []) {
   if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
     throw browserError('INVALID_URL', 'INVALID_URL：侧栏浏览器仅支持不含账号密码的 HTTP(S) 网址。')
   }
-  if (forbiddenOrigins.includes(url.origin)) {
+  if (forbiddenOrigins.some(origin => matchesBrowserOrigin(url, origin))) {
     throw browserError('FORBIDDEN_ORIGIN', 'FORBIDDEN_ORIGIN：不允许在侧栏浏览器中访问 DSH 应用自身地址。', {
       url: sanitizeUrl(url.href),
     })
   }
   return url.href
+}
+
+// WHATWG URL canonicalizes [::ffff:127.0.0.1] to [::ffff:7f00:1].
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '[::ffff:7f00:1]'])
+
+function matchesBrowserOrigin(url, origin) {
+  if (url.origin === origin) return true
+  if (!LOOPBACK_HOSTS.has(url.hostname)) return false
+  let other
+  try { other = new URL(origin) } catch { return false }
+  if (!LOOPBACK_HOSTS.has(other.hostname) || !['http:', 'https:'].includes(other.protocol)) return false
+  const port = value => value.port || (value.protocol === 'https:' ? '443' : '80')
+  return port(url) === port(other)
 }
 
 const PERSISTENT_PARTITION = 'persist:kode-sidebar-browser'
@@ -1351,6 +1364,9 @@ export class SidebarBrowser {
     }
     const forbiddenOrigins = ownerOrigins(owner)
     if (action === 'create') {
+      if (data.sessionId !== undefined && (typeof data.sessionId !== 'string' || !SESSION_ID_RE.test(data.sessionId))) {
+        throw browserError('INVALID_REQUEST', '浏览器会话标识无效。')
+      }
       if (page) return this.state(page)
       if (this.pages.size >= 32) {
         throw browserError('TOO_MANY_PAGES', '侧栏浏览器打开的页面数量已达上限（32 页），请先关闭不需要的页面。')
@@ -1366,6 +1382,7 @@ export class SidebarBrowser {
       })
       page = {
         id: data.id,
+        sessionId: data.sessionId,
         owner,
         view,
         rect: null,
@@ -1395,7 +1412,10 @@ export class SidebarBrowser {
         if (typeof data.sessionId !== 'string' || !SESSION_ID_RE.test(data.sessionId)) {
           throw browserError('INVALID_REQUEST', 'CDP 请求需要有效的会话标识。')
         }
-        if (page.cdp && page.cdp.sessionId !== data.sessionId) {
+        // For legacy tabs without a session ID, the authenticated DSH renderer
+        // is trusted to supply the Owner session when it starts a binding.
+        if ((page.sessionId !== undefined && page.sessionId !== data.sessionId) ||
+            (page.cdp && page.cdp.sessionId !== data.sessionId)) {
           throw browserError('FORBIDDEN_OWNER', 'CDP 绑定属于其他会话。')
         }
         if (action === 'cdp-stop') {

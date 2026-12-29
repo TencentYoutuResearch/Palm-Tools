@@ -947,3 +947,29 @@ test('CDP actions share startup and isolate the binding by view and session', as
   await browser.command(owner, 'close', { id: page.id })
   assert.equal(stops, 2)
 })
+
+test('created tabs retain their Owner session for CDP start and lookup', async () => {
+  const { browser, owner } = createHarness()
+  await browser.command(owner, 'create', { id: 'bound', sessionId: 'owner-session', url: 'https://example.com/' })
+  for (const action of ['cdp-start', 'cdp-get']) {
+    await assert.rejects(browser.command(owner, action, {
+      id: 'bound', sessionId: 'other-session',
+    }), { code: 'FORBIDDEN_OWNER' })
+  }
+  assert.equal(await browser.command(owner, 'cdp-get', { id: 'bound', sessionId: 'owner-session' }), null)
+  await browser.command(owner, 'close', { id: 'bound' })
+})
+
+test('blocks forbidden DSH loopback aliases on the same port', () => {
+  const { browserUrl } = createHarness()
+  const hosts = ['127.0.0.1', 'localhost', '[::1]', '[::ffff:127.0.0.1]']
+  for (const forbidden of hosts) {
+    for (const host of hosts) {
+      assert.throws(() => browserUrl('http://' + host + ':43100/path', ['http://' + forbidden + ':43100']), {
+        code: 'FORBIDDEN_ORIGIN',
+      })
+    }
+  }
+  assert.equal(browserUrl('http://localhost:43101/', ['http://127.0.0.1:43100']), 'http://localhost:43101/')
+  assert.throws(() => browserUrl('http://localhost/', ['http://[::1]:80']), { code: 'FORBIDDEN_ORIGIN' })
+})

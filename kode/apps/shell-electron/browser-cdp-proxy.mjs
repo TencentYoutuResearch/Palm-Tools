@@ -14,7 +14,7 @@ const PAGE_METHODS = new Set([
   'DOM.getBoxModel', 'DOM.getContentQuads', 'DOM.scrollIntoViewIfNeeded',
   'Runtime.enable', 'Runtime.disable', 'Runtime.evaluate', 'Runtime.callFunctionOn',
   'Runtime.getProperties', 'Runtime.releaseObject', 'Runtime.releaseObjectGroup',
-  'Network.enable', 'Network.disable', 'Network.getResponseBody',
+  'Network.enable', 'Network.disable',
   'Input.dispatchMouseEvent', 'Input.dispatchKeyEvent', 'Input.insertText',
   'Accessibility.enable', 'Accessibility.disable', 'Accessibility.getFullAXTree',
   'Accessibility.getPartialAXTree',
@@ -70,7 +70,20 @@ export async function startBrowserCdpProxy(contents, { validateUrl, idleMs = IDL
   }
 
   function guardFrame(event, url) {
-    try { validateUrl(event.url ?? url) } catch { event.preventDefault() }
+    try {
+      const raw = event.url ?? url
+      if (event.isMainFrame === false) {
+        const parsed = new URL(raw)
+        if (parsed.protocol === 'data:' ||
+            (parsed.protocol === 'about:' && ['blank', 'srcdoc'].includes(parsed.pathname))) return
+        if (parsed.protocol === 'blob:') {
+          if (parsed.pathname === 'null' || parsed.pathname.startsWith('null/')) return
+          validateUrl(parsed.pathname)
+          return
+        }
+      }
+      validateUrl(raw)
+    } catch { event.preventDefault() }
   }
 
   function send(message) {

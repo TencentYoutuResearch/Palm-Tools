@@ -95,6 +95,8 @@ test('scopes discovery, attach, page commands and events to one synthetic sessio
   const { sessionId } = (await request('Target.attachToTarget', { targetId, flatten: true })).result
   assert.ok((await request('Runtime.enable')).error)
   assert.ok((await request('Runtime.enable', {}, 'other')).error)
+  assert.ok((await request('Network.getResponseBody', { requestId: 'valid' }, sessionId)).error)
+  assert.equal(calls.some(([method]) => method === 'Network.getResponseBody'), false)
   assert.deepEqual((await request('Target.setAutoAttach', { autoAttach: true, flatten: true }, sessionId)).result, {})
   for (const method of ['Page.enable', 'Runtime.enable', 'Network.enable']) {
     const response = await request(method, {}, sessionId)
@@ -151,3 +153,24 @@ for (const trigger of ['stop', 'destroyed', 'detach', 'idle']) {
     await assert.rejects(once(new WebSocket(wsUrl), 'open'), /ECONNREFUSED/)
   })
 }
+
+test('frame navigation and redirects allow safe subframe URLs while protecting privileged destinations', async t => {
+  const { contents } = await fixture(t)
+  const prevented = (event, url, isMainFrame) => {
+    let blocked = false
+    contents.emit(event, { url, isMainFrame, preventDefault: () => { blocked = true } })
+    return blocked
+  }
+  for (const event of ['will-frame-navigate', 'will-redirect']) {
+    for (const url of ['about:blank', 'about:srcdoc', 'data:text/html,hello', 'blob:https://example.com/id', 'blob:null/id']) {
+      assert.equal(prevented(event, url, false), false, url)
+      assert.equal(prevented(event, url, true), true, url)
+    }
+    for (const url of ['file:///tmp/a', 'chrome://settings', 'kode-app://gui', 'https://u:p@example.com',
+      'https://app.example/frame', 'blob:https://app.example/id', 'blob:https://u:p@example.com/id']) {
+      assert.equal(prevented(event, url, false), true, url)
+      assert.equal(prevented(event, url, true), true, url)
+    }
+    assert.equal(prevented(event, 'https://example.com/frame', false), false)
+  }
+})
