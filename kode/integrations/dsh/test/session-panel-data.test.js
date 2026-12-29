@@ -344,10 +344,10 @@ test('BotSessionsSection triggers light-throttled refreshBots on mount (even whe
   }
   vm.runInNewContext(`${botSessionsSlice}\nglobalThis.BotSessionsSection = BotSessionsSection`, scope)
 
-  // 1. Mount with initially empty child list still triggers refreshBots({ minIntervalMs: 2000 }).
+  // 1. Mount with initially empty child list still triggers refreshBots({ minIntervalMs: 15000 }).
   const emptyTree = scope.BotSessionsSection({ sessionId: 'm1' })
   assert.equal(emptyTree, null)
-  assert.deepEqual(JSON.parse(JSON.stringify(refreshCalls)), [{ minIntervalMs: 2000 }])
+  assert.deepEqual(JSON.parse(JSON.stringify(refreshCalls)), [{ minIntervalMs: 15000 }])
 
   // 2. Remote host does not trigger local refreshBots.
   host = 'ssh/remote'
@@ -360,7 +360,7 @@ test('BotSessionsSection triggers light-throttled refreshBots on mount (even whe
   roster = { bots: [{ id: 'b1', main_session_id: 'm1', sessions: [{ id: 'm1' }, child] }] }
   const tree = scope.BotSessionsSection({ sessionId: 'm1' })
   assert.equal(refreshCalls.length, 2)
-  assert.deepEqual(JSON.parse(JSON.stringify(refreshCalls[1])), { minIntervalMs: 2000 })
+  assert.deepEqual(JSON.parse(JSON.stringify(refreshCalls[1])), { minIntervalMs: 15000 })
   const rowEl = tree.props.renderRow(child)
   assert.equal(rowEl.props.title, '最新子任务标题')
   assert.equal(rowEl.props.remove.label, '移出 最新子任务标题')

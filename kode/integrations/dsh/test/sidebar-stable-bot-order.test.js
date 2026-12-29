@@ -106,6 +106,10 @@ function sidebarScope({ initialBots = [], catalogById = {}, statuses = new Map()
     between('  function SidebarLayoutSettingsBody()', '  const settingsSections ='),
     'Object.assign(globalThis, { liveBotLastActiveAt, sortSidebarBots, partnerStatus, botVisualState, BotsNest, BotsSidebarSection, toggleBotsSidebarStyle, setBotsAutoSort, useBotsAutoSort, botsAutoSortStore, SidebarLayoutSettingsBody })',
   ].join('\n'), scope)
+  const openKnownBotSession = id => {
+    assert.ok(currentBots.some(bot => bot.main_session_id === id), `expected known bot main session, got ${id}`)
+    opened.push(id)
+  }
   return {
     scope,
     hooks,
@@ -126,7 +130,7 @@ function sidebarScope({ initialBots = [], catalogById = {}, statuses = new Map()
         statuses: currentStatuses,
         catalogById: currentCatalog,
         dirSessions: currentDirSessions,
-        openSession: id => opened.push(id),
+        openSession: openKnownBotSession,
         host,
         isLocalHost: host === 'local',
       })
@@ -142,7 +146,7 @@ function sidebarScope({ initialBots = [], catalogById = {}, statuses = new Map()
           statuses: currentStatuses,
           catalogById: currentCatalog,
           dirSessions: currentDirSessions,
-          openSession: id => opened.push(id),
+          openSession: openKnownBotSession,
           host,
           isLocalHost: host === 'local',
         })
@@ -152,7 +156,7 @@ function sidebarScope({ initialBots = [], catalogById = {}, statuses = new Map()
     },
     renderCompact(host = 'local') {
       hooks.begin(`compact:${host}`)
-      return scope.BotsSidebarSection({ wide: false, host, openSession: id => opened.push(id) })
+      return scope.BotsSidebarSection({ wide: false, host, openSession: openKnownBotSession })
     },
   }
 }

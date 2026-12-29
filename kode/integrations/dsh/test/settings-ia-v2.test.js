@@ -5,7 +5,6 @@ import { execFileSync } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import vm from 'node:vm'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { dictionaries, readTable } from '../scripts/i18n-table.js'
 import { headlessArgs, resolveChrome } from './headless-chrome.js'
@@ -123,7 +122,7 @@ function createHarness({ embedded = false, initialLocale = 'zh', accountSignIn }
     },
   }
 
-  vm.runInNewContext(source, {
+  const env = {
     setTimeout: (...args) => setTimeout(...args).unref(),
     clearTimeout,
     setInterval: () => 0,
@@ -135,7 +134,9 @@ function createHarness({ embedded = false, initialLocale = 'zh', accountSignIn }
     window: win,
     document: doc,
     fetch: async () => ({ ok: true, json: async () => ({}) }),
-  })
+  }
+  const envKeys = Object.keys(env)
+  new Function('globalThis', ...envKeys, source)(env, ...envKeys.map(k => env[k]))
 
   const entries = name => [
     ...(name === 'sidebar.settings' ? [settingsShell] : []),
@@ -242,7 +243,7 @@ test('Q1: Import session registers as pinnable sidebar.panellist entry (order 5.
     const h = createHarness({ embedded })
     const panellist = h.ctx.slots.entries('sidebar.panellist').sort((a, b) => (a.options.order ?? 0) - (b.options.order ?? 0))
     const ids = panellist.map(e => e.options.id)
-    assert.deepEqual(ids, ['kode-memory', 'kode-hub', 'kode-resume'], `embedded=${embedded} panellist order`)
+    assert.deepEqual(ids, ['kode-activity', 'kode-memory', 'kode-hub', 'kode-resume'], `embedded=${embedded} panellist order`)
     const resumePanel = panellist.find(e => e.options.id === 'kode-resume')
     assert.equal(resumePanel.options.order, 5.9)
     assert.equal(resumePanel.options.label(), '导入会话')
@@ -575,9 +576,10 @@ test('Chromium visual layout: Settings IA V2 left rail has zero overflow/truncat
     </script></body></html>`
     const file = join(dir, 'settings-ia-v2.html')
     await writeFile(file, html)
-    const dom = execFileSync(chrome, [...headlessArgs, '--window-size=1280,900', '--dump-dom', `file://${file}`], {
+    const dom = execFileSync(chrome, [...headlessArgs, '--no-sandbox', `--user-data-dir=${join(dir, 'chrome-profile')}`, '--window-size=1280,900', '--dump-dom', `file://${file}`], {
       encoding: 'utf8',
       timeout: 30000,
+      maxBuffer: 16 * 1024 * 1024,
     })
     const match = dom.match(/<pre id="report">([\s\S]*?)<\/pre>/)
     assert.ok(match, 'headless Chrome produced layout report')

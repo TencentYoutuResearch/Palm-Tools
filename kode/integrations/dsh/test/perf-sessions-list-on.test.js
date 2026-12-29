@@ -1,7 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import vm from 'node:vm'
 import { readFile } from 'node:fs/promises'
+
+function evalWithScope(code, bindings = {}) {
+  const keys = Object.keys(bindings).filter(k => k !== 'globalThis')
+  const fakeGlobal = Object.hasOwn(bindings, 'globalThis')
+    ? bindings.globalThis
+    : Object.assign(Object.create(globalThis), bindings)
+  return new Function('globalThis', ...keys, code)(fakeGlobal, ...keys.map(k => bindings[k]))
+}
 
 const readAgentFile = name => readFile(new URL(`../src/agent-client/${name}`, import.meta.url), 'utf8')
 
@@ -102,7 +109,7 @@ function createHooksHarness() {
 
 test('sameWorkspaceSessionList compares ids by value instead of reference while preserving byId equality semantics', () => {
   const slice = between(workspaceSidebarSource, '  function sameWorkspaceSessionList(', '  // The native catalogs')
-  const sameWorkspaceSessionList = vm.runInNewContext(`${slice}\nsameWorkspaceSessionList`, { Object, Array })
+  const sameWorkspaceSessionList = evalWithScope(`${slice}\nreturn sameWorkspaceSessionList`, { Object, Array })
 
   const projections = { s1: { values: { title: 'A' } } }
   const row1 = { id: 's1', title: 'Alpha', retainedBy: { mainView: 1, commandCatalog: 0 } }
@@ -205,7 +212,12 @@ test('useNames shares one sessions.list listener across cards and notifies only 
   const namesSnap = { nodeId: 'local-node', sessions: [], error: '' }
   const sandbox = {
     Object, Array, Set, Map, WeakMap,
-    get React() { return activeHooks.React },
+    React: {
+      useRef: (...args) => activeHooks.useRef(...args),
+      useCallback: (...args) => activeHooks.useCallback(...args),
+      useEffect: (...args) => activeHooks.useEffect(...args),
+      useSyncExternalStore: (...args) => activeHooks.useSyncExternalStore(...args),
+    },
     useRef: (...args) => activeHooks.useRef(...args),
     useEffect: (...args) => activeHooks.useEffect(...args),
     useSyncExternalStore: (...args) => activeHooks.useSyncExternalStore(...args),
@@ -216,7 +228,7 @@ test('useNames shares one sessions.list listener across cards and notifies only 
     resolvePeerHostScope: () => ({ isLocalHost: true, isCurrentHost: true, viewingLocalHost: true, currentHostId: 'local', targetNode: 'local-node', rawNode: 'local-node' }),
     cleanSessionTitle: s => (typeof s === 'string' ? s.trim() : ''),
   }
-  const useNames = vm.runInNewContext(`${slice};\nuseNames`, sandbox)
+  const useNames = evalWithScope(`${slice};\nreturn useNames`, sandbox)
 
   // Mount Card A watching s1, and Card B watching s2.
   activeHooks = cardA
@@ -281,7 +293,7 @@ test('FilteredSubagentCatalog forwards optional equal comparator to useSessions 
     React: { useCallback: fn => fn },
     h: (type, props) => { capturedUseSessions = props.useSessions; return { type, props } },
   }
-  const FilteredSubagentCatalog = vm.runInNewContext(`${slice}\nFilteredSubagentCatalog`, sandbox)
+  const FilteredSubagentCatalog = evalWithScope(`${slice}\nreturn FilteredSubagentCatalog`, sandbox)
   const rawState = {
     ids: ['s1'],
     byId: { s1: { id: 's1' } },
@@ -350,9 +362,8 @@ test('useNames keeps >256 active watchers without full wipe, evicts incrementall
     resolvePeerHostScope: () => ({ isLocalHost: true, isCurrentHost: true, viewingLocalHost: true, currentHostId: 'local', targetNode: 'local-node', rawNode: 'local-node' }),
     cleanSessionTitle: s => (typeof s === 'string' ? s.trim() : ''),
   }
-  const useNames = vm.runInNewContext(`${slice};\nuseNames`, sandbox)
-
   // 1) Abandoned (uncommitted) render does not leak watcher for s-305.
+  const useNames = evalWithScope(`${slice};\nreturn useNames`, sandbox)
   hooks.runRender(() => useNames(sessions)('local-node', 's-305'), { commit: false })
   emitRename('s-305', 'Ghost Renamed')
   assert.equal(hooks.notifications.length, 0, 'abandoned render must not register stale watchers')
@@ -376,7 +387,7 @@ test('useNames keeps >256 active watchers without full wipe, evicts incrementall
     useEffect: hooksLru.useEffect,
     useSyncExternalStore: hooksLru.useSyncExternalStore,
   }
-  const useNamesLru = vm.runInNewContext(`${slice};\nuseNames`, sandboxLru)
+  const useNamesLru = evalWithScope(`${slice};\nreturn useNames`, sandboxLru)
   hooksLru.runRender(() => {
     const nameOf = useNamesLru(sessions)
     for (let i = 0; i < 200; i += 1) nameOf('local-node', `s-${i}`)
@@ -406,7 +417,7 @@ test('useNames keeps >256 active watchers without full wipe, evicts incrementall
     useEffect: hooksDrift.useEffect,
     useSyncExternalStore: hooksDrift.useSyncExternalStore,
   }
-  const useNamesDrift = vm.runInNewContext(`${slice};\nuseNames`, sandboxDrift)
+  const useNamesDrift = evalWithScope(`${slice};\nreturn useNames`, sandboxDrift)
   let nameOfMidRender
   hooksDrift.runRender(() => {
     nameOfMidRender = useNamesDrift(sessions)
@@ -428,7 +439,7 @@ test('agent-client immediate align preserves pendingNamesRefresh and enforces 60
   let refreshes = 0, treeReads = 0, nameReads = 0, directory, dispose
   const winListeners = new Map()
   const transport = { current: 'local', path: path => path, subscribe: () => () => {} }
-  vm.runInNewContext(agentClientSource.slice(start, end), {
+  evalWithScope(agentClientSource.slice(start, end), {
     Date,
     setTimeout,
     clearTimeout,

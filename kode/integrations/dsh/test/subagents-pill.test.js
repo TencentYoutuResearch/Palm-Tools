@@ -1776,8 +1776,9 @@ test('SubagentsPill calls useAvatarRules and useAvatarLibrary in parallel on loc
       subagentPillLeading: () => ({ isStack: false, node: null }),
       kodeT: s => s,
     }
-    vm.runInNewContext(slice, scope)
-    scope.SubagentsPill({ entries: [], onOpenSession: () => {} })
+    const keys = Object.keys(scope)
+    const SubagentsPill = new Function('globalThis', ...keys, `${slice}\nreturn SubagentsPill`)(scope, ...keys.map(k => scope[k]))
+    SubagentsPill({ entries: [], onOpenSession: () => {} })
     return calls
   }
 

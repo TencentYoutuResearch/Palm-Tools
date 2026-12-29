@@ -1,8 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import vm from 'node:vm'
 import { readFile } from 'node:fs/promises'
 import { readWorkbenchUi } from '../scripts/read-workbench-ui.js'
+
+function evalWithScope(code, bindings = {}) {
+  const keys = Object.keys(bindings).filter(k => k !== 'globalThis')
+  const fakeGlobal = Object.hasOwn(bindings, 'globalThis')
+    ? bindings.globalThis
+    : Object.assign(Object.create(globalThis), bindings)
+  return new Function('globalThis', ...keys, code)(fakeGlobal, ...keys.map(k => bindings[k]))
+}
 
 const readAgentFile = name => readFile(new URL(`../src/agent-client/${name}`, import.meta.url), 'utf8')
 
@@ -158,13 +165,10 @@ function createStrictHooksHarness() {
 test('P0-1: useSessionCatalog returns frozen empty snapshot (Object.is stable) and never churns subscribe', () => {
   const slice = between(sessionPanelSource, '  const EMPTY_SESSION_CATALOG_BY_ID =', '  const sessionRowTitle =')
   const hooks = createStrictHooksHarness()
-  const sandbox = {
-    ...hooks,
-    Object,
-    emptyAvatarSubscribe: () => () => {},
-    avatarContext: null,
-  }
-  const useSessionCatalog = vm.runInNewContext(`${slice}\nuseSessionCatalog`, sandbox)
+  const { useSessionCatalog, setAvatarContext } = evalWithScope(
+    `let avatarContext = null;\n${slice}\nreturn { useSessionCatalog, setAvatarContext: v => { avatarContext = v } }`,
+    { ...hooks, Object, emptyAvatarSubscribe: () => () => {} },
+  )
 
   // Missing avatarContext / nullish byId must return Object.is-equal empty object
   const r1 = hooks.runRender(() => useSessionCatalog())
@@ -174,7 +178,8 @@ test('P0-1: useSessionCatalog returns frozen empty snapshot (Object.is stable) a
   assert.equal(hooks.stats().subscribes, 1, 'no re-subscription churn across renders')
 
   // Partial catalog where getSnapshot() returns {} (missing byId)
-  sandbox.avatarContext = { sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({}) } } }
+  const ctx = { sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({}) } } }
+  setAvatarContext(ctx)
   const r3 = hooks.runRender(() => useSessionCatalog())
   const r4 = hooks.runRender(() => useSessionCatalog())
   assert.equal(Object.is(r3, r4), true)
@@ -183,7 +188,7 @@ test('P0-1: useSessionCatalog returns frozen empty snapshot (Object.is stable) a
 
   // Populated catalog preserves byId reference
   const byId = { s1: { id: 's1', title: 'Hello' } }
-  sandbox.avatarContext.sessions.list.getSnapshot = () => ({ byId })
+  ctx.sessions.list.getSnapshot = () => ({ byId })
   const r5 = hooks.runRender(() => useSessionCatalog())
   assert.equal(Object.is(r5, byId), true)
 })
@@ -191,13 +196,10 @@ test('P0-1: useSessionCatalog returns frozen empty snapshot (Object.is stable) a
 test('P0-2: useTransportHostState returns cached snapshot for undefined transport / missing getSnapshot with zero churn', () => {
   const slice = between(accountDevicesSource, '  const DEFAULT_TRANSPORT_HOST_STATE =', '  function pairedHost(')
   const hooks = createStrictHooksHarness()
-  const sandbox = {
-    ...hooks,
-    Object, Map,
-    emptyAvatarSubscribe: () => () => {},
-    transport: undefined,
-  }
-  const useTransportHostState = vm.runInNewContext(`${slice}\nuseTransportHostState`, sandbox)
+  const { useTransportHostState, setTransport } = evalWithScope(
+    `let transport = undefined;\n${slice}\nreturn { useTransportHostState, setTransport: v => { transport = v } }`,
+    { ...hooks, Object, Map, emptyAvatarSubscribe: () => () => {} },
+  )
 
   const a1 = hooks.runRender(() => useTransportHostState())
   const a2 = hooks.runRender(() => useTransportHostState())
@@ -206,7 +208,7 @@ test('P0-2: useTransportHostState returns cached snapshot for undefined transpor
   assert.equal(hooks.stats().subscribes, 1)
 
   // Transport without getSnapshot (remote host fallback)
-  sandbox.transport = { current: 'ssh-dev', subscribe: () => () => {} }
+  setTransport({ current: 'ssh-dev', subscribe: () => () => {} })
   const b1 = hooks.runRender(() => useTransportHostState())
   const b2 = hooks.runRender(() => useTransportHostState())
   assert.equal(Object.is(b1, b2), true)
@@ -230,7 +232,7 @@ test('P0-3: session-messaging fallback sessionTreeStore uses stable EMPTY_TREE_L
     resolvePeerHostScope: () => ({ isLocalHost: true, isCurrentHost: true, viewingLocalHost: true, currentHostId: 'local', targetNode: 'local', rawNode: 'local' }),
     cleanSessionTitle: s => s || '',
   }
-  const useNames = vm.runInNewContext(`${slice};\nuseNames`, sandbox)
+  const useNames = evalWithScope(`${slice};\nreturn useNames`, sandbox)
   const sessions = { list: { subscribe: () => () => {}, getSnapshot: () => localSnap } }
 
   hooks.runRender(() => useNames(sessions))
@@ -250,7 +252,7 @@ test('P0-3: session-messaging fallback sessionTreeStore uses stable EMPTY_TREE_L
 
 test('P0-4: hideLegacyNativeChildren caches derived state object by WeakMap (Object.is stable)', () => {
   const slice = between(sessionPanelSource, '  const nativeCatalogCache =', '  function FilteredSubagentCatalog(')
-  const hideLegacyNativeChildren = vm.runInNewContext(`${slice}\nhideLegacyNativeChildren`, { WeakMap, Object, Array })
+  const hideLegacyNativeChildren = evalWithScope(`${slice}\nreturn hideLegacyNativeChildren`, { WeakMap, Object, Array })
 
   const state = {
     byId: { s1: { id: 's1' } },
@@ -288,8 +290,8 @@ test('P0-5: usePaSummary and usePaPanelSelected stabilize subscribe and keep ref
     refreshPaSummary: () => { refreshCalls++; return Promise.resolve() },
     avatarContext: { get: () => ({ panelInfo }) },
   }
-  const { usePaSummary, usePaPanelSelected } = vm.runInNewContext(
-    `${summarySlice}\n${panelSlice}\n({ usePaSummary, usePaPanelSelected })`,
+  const { usePaSummary, usePaPanelSelected } = evalWithScope(
+    `${summarySlice}\n${panelSlice}\nreturn { usePaSummary, usePaPanelSelected }`,
     sandbox,
   )
 
@@ -352,8 +354,8 @@ test('P2: PA summary recovers after status-less network drop, 5xx backoff/reconn
       avatarContext: { get: name => (name === 'kodeNotifications' ? notifications : null) },
       globalThis: { window: fakeWindow },
     }
-    const api = vm.runInNewContext(
-      `${storeSlice}\n${refreshSlice};\n({ usePaSummary, refreshPaSummary, subscribePaSummary, getPaSummarySnapshot, PA_SUMMARY_RETRY_DELAYS })`,
+    const api = evalWithScope(
+      `${storeSlice}\n${refreshSlice};\nreturn { usePaSummary, refreshPaSummary, subscribePaSummary, getPaSummarySnapshot, PA_SUMMARY_RETRY_DELAYS }`,
       sandbox,
     )
     const flushMicrotasks = async () => {
@@ -570,7 +572,7 @@ test('P0-6: BotsSidebarSection caches signature by reference without JSON.string
     openBotsPage: () => {},
     openBotStart: () => {},
   }
-  const BotsSidebarSection = vm.runInNewContext(`${botStatusSource}\n${sidebarSlice}\nBotsSidebarSection`, sandbox)
+  const BotsSidebarSection = evalWithScope(`${botStatusSource}\n${sidebarSlice}\nreturn BotsSidebarSection`, sandbox)
 
   // First render: getSnapshot runs twice inside strict harness + render body reads cached result -> only 1 evaluation total!
   hooks.runRender(() => BotsSidebarSection({ wide: true, host: 'local' }))
@@ -593,7 +595,7 @@ test('P0-6: BotsSidebarSection caches signature by reference without JSON.string
   // Remote host skips local status & catalog subscriptions completely
   const remoteHooks = createStrictHooksHarness()
   const remoteSandbox = { ...sandbox, ...remoteHooks, h: remoteHooks.React.createElement }
-  const RemoteBotsSidebarSection = vm.runInNewContext(`${botStatusSource}\n${sidebarSlice}\nBotsSidebarSection`, remoteSandbox)
+  const RemoteBotsSidebarSection = evalWithScope(`${botStatusSource}\n${sidebarSlice}\nreturn BotsSidebarSection`, remoteSandbox)
   const beforeStatusSub = statusSubscribes
   const beforeCatalogSub = catalogSubscribes
   remoteHooks.runRender(() => RemoteBotsSidebarSection({ wide: true, host: 'ssh-box' }))
@@ -641,7 +643,7 @@ test('P0-7: DirectoryFlow, RelayTrigger, integration-hub, mentions, worktrees-pa
     document: { hidden: false, addEventListener() {}, removeEventListener() {}, documentElement: { dataset: {}, getAttribute: () => null } },
     fetch: async () => ({ ok: false, status: 404, json: async () => ({}) }),
   }
-  const renderUsageIsland = vm.runInNewContext(`${wbSource}\nrenderUsageIsland`, sandbox)
+  const renderUsageIsland = evalWithScope(`${wbSource}\nreturn renderUsageIsland`, sandbox)
   const islandReact = { ...hooks.React, useId: () => 'island-1', useLayoutEffect: hooks.useEffect }
   hooks.runRender(() => renderUsageIsland(islandReact, {}, {}, {}))
   hooks.runRender(() => renderUsageIsland(islandReact, {}, {}, {}))
@@ -704,7 +706,7 @@ test('P3: ConversationBackground sets data-kode-scene-motion only in active moti
     sceneBackgroundOptions: () => ({ width: 960, explicit: true }),
     BackgroundVideo: 'BackgroundVideo',
   }
-  const ConversationBackground = vm.runInNewContext(`${bgSlice}\nConversationBackground`, sandbox)
+  const ConversationBackground = evalWithScope(`${bgSlice}\nreturn ConversationBackground`, sandbox)
 
   // Mount anchor so rootEl is attached
   const tree1 = hooks.runRender(() => ConversationBackground({ sessionId: 's1', sessions: null }))

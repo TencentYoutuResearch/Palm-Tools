@@ -1,6 +1,5 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import vm from 'node:vm'
 import { readFileSync } from 'node:fs'
 import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 
@@ -221,7 +220,8 @@ function buildPaBotHarness(overrides = {}) {
   const relaySlice = messagingSource.slice(messagingSource.indexOf('  function relayTitlePrefix'), messagingSource.indexOf('  let namesSnapshot'))
     + messagingSource.slice(messagingSource.indexOf('  function matchesRelayEcho'), messagingSource.indexOf('  function RelayEchoVisibility'))
 
-  vm.runInNewContext([
+  const scopeKeys = Object.keys(scope)
+  Object.assign(scope, new Function('globalThis', ...scopeKeys, [
     botStatusSource,
     'const BOT_BANNER_PRESETS = []',
     'const botLinkedSessionIds = (bot, catalog) => botSessionIds(bot, catalog)',
@@ -238,8 +238,8 @@ function buildPaBotHarness(overrides = {}) {
     botSlice,
     relaySlice,
     paCockpitSource,
-    'Object.assign(globalThis, { PaSidebarCard, BotAvatar, resolvePaSidebarStatus, renderBotSidebarCard, renderBotSidebarRailItem, renderBotSidebarCompactItem, publishPaSummary })',
-  ].join('\n'), scope)
+    'return { PaSidebarCard, BotAvatar, resolvePaSidebarStatus, renderBotSidebarCard, renderBotSidebarRailItem, renderBotSidebarCompactItem, publishPaSummary }',
+  ].join('\n'))(Object.assign(Object.create(globalThis), scope), ...scopeKeys.map(k => scope[k])))
 
   scope.publishPaSummary(paSummaryState)
 
