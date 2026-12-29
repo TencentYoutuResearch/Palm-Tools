@@ -193,7 +193,7 @@
     const serviceKey = typeof cordisKey === 'function'
       ? cordisKey(service)
       : (typeof Symbol === 'function' && service && typeof service === 'object' ? (service[Symbol.for('cordis.original')] ?? service) : service)
-    const serviceRef = useRef(service)
+    const serviceRef = typeof useRef === 'function' ? useRef(service) : { current: service }
     serviceRef.current = service
     const empty = React.useMemo(() => ({ tokenIsland: true, tokenPeriod: 'today' }), [])
     const subscribe = React.useCallback(fn => (serviceKey ? serviceRef.current?.subscribe(fn) : undefined) ?? (() => {}), [serviceKey])
@@ -251,7 +251,7 @@
     const serviceKey = typeof cordisKey === 'function'
       ? cordisKey(service)
       : (typeof Symbol === 'function' && service && typeof service === 'object' ? (service[Symbol.for('cordis.original')] ?? service) : service)
-    const serviceRef = useRef(service)
+    const serviceRef = typeof useRef === 'function' ? useRef(service) : { current: service }
     serviceRef.current = service
     const subscribe = React.useCallback(fn => (serviceKey ? serviceRef.current?.subscribe(fn) : undefined) ?? (() => {}), [serviceKey])
     const empty = React.useMemo(() => ({ permission: 'loading', completed: true, waiting: true, silentSubsessions: true }), [])
