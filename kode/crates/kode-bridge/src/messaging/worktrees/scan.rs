@@ -119,9 +119,9 @@ fn batch(dir: &Path, args: &[&str], input: &[u8]) -> Option<String> {
     })
 }
 
-pub(super) fn repo_config(dir: &Path) -> (bool, Option<u64>) {
+pub(super) fn repo_config(dir: &Path, listed: &[Listed]) -> (bool, Option<u64>, Option<Arc<github::Github>>) {
     let Ok(config) = git(dir, &["config", "--list", "--null"]) else {
-        return (has_worktree_config(dir), None);
+        return (has_worktree_config(dir), None, None);
     };
     let mut enabled = false;
     let mut hash = DefaultHasher::new();
@@ -165,7 +165,7 @@ pub(super) fn repo_config(dir: &Path) -> (bool, Option<u64>) {
             }
         }
     }
-    (enabled, trusted.then(|| hash.finish()))
+    (enabled, trusted.then(|| hash.finish()), github::Github::detect(&config, listed).map(Arc::new))
 }
 
 type Configs = HashMap<PathBuf, (bool, Meta)>;

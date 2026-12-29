@@ -70,20 +70,26 @@ preserve_branch    bool     复用了已存在的本地分支时为 true，删�
 
 ## 5. 删除（意图表 + rename-aside）
 
+GitHub 仓库（`github` 或 `origin`）优先检查目标主分支远端跟踪引用，缺失时使用本地主分支。直接祖先记为 `git_ancestor`。重写历史的 PR 必须同时满足 MERGED、目标主分支一致、PR HEAD 与本地 HEAD 相同、合入提交可从主分支到达。主检出未同步时保留 `merged_pending_sync`。其他仓库仍沿用原合入判定。
+
+`merge_evidence` 为 null 或含 `source`、`pr_number`、`merge_commit`、`base_ref`、`head_ref_oid` 的对象。PR 来源根据父提交数量和末次提交的 patch-id 推断，单提交 rebase 可能与 squash 无法区分，按 squash 展示。推断不影响清理资格。每个仓库每分钟最多进行一次批量查询（至多 100 个 HEAD，每个最多 5 个关联 PR，超时 4 秒），查询失败或无匹配时仅采信直接祖先证据。
+
+会话锁记录归属。未归档的在线会话以当前 cwd 判定占用，工作中的 execution_cwd 也受保护。idle 会话已有当前 cwd 时忽略旧 execution_cwd。
+
 新增 ledger 区段 `removals`（与 `worktree-ledger` 同文档，由 `LEDGER_GATE` 保护），每条：
 
 ```
-{ instance_id, path, repo_dir, branch, head, gitdir, trash_path?, delete_branch, force, requested_at, failure? }
+{ instance_id, path, repo_dir, branch, head, gitdir, trash_path?, force, requested_at, failure? }
 ```
 
 流程（替换现在的 `remove()` 实现，保留其 dirty/unpushed/not_merged 判定与 `Force` 语义）：
 
 1. 前置判定不变（`cleanable` / `Force`）。
 2. 读取 `<path>/.git` 文件中的 gitdir、当前 HEAD，**写入 removals 记录**（先落盘）。
-3. `git worktree unlock`（仅 `kode:` 锁）。
+3. 重新核对会话占用、HEAD 和未提交改动，再执行 `git worktree unlock`（默认仅 `kode:` 锁）。解锁失败时停止。
 4. 同卷 rename：`<path>` → `<parent>/.kode-trash-<uuid>`，记录 `trash_path`。rename 失败则退回直接 `git worktree remove`。
 5. `git worktree prune`（登记项因目录消失被清掉），再校验 `worktree list` 不再含 `<path>`。
-6. 递归删除 `trash_path`；按原策略删分支（`preserve_branch` 为真则跳过）；删除 ledger 行与 removals 记录。
+6. 递归删除 `trash_path`；始终保留分支（包括恢复旧删除意图时）；删除 ledger 行与 removals 记录。
 7. 任一步失败：removals 记录写 `failure {message, failed_at}`，scan 中该 worktree 显示 `removal.failed`；**不自动无限重试**，`maintain` 只重试 4–6（目录已移走的部分），用户可经 cleanup 显式重试。
 
 恢复时的安全校验（防止误删新 checkout）：只删除 `trash_path`；若原 `path` 又出现了 checkout，读取其 `.git` 的 gitdir，与记录的 `gitdir` 不同 → 视为新 checkout，绝不触碰。**设计修正**：`git worktree prune` 后在同一路径重新 `add`，Git 会复用同一个 `<common>/worktrees/<leaf>` 管理目录，gitdir 完全相同；因此还必须比对磁盘 `kode.instanceId` 与 removals 记录的 `instance_id`（缺失或不一致都算新 checkout）。

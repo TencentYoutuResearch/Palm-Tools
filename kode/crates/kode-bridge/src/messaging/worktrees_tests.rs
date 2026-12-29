@@ -99,7 +99,7 @@ async fn a_fresh_worktree_without_commits_is_clean_not_unmerged() {
     assert!(path.ends_with("feat-fresh"));
     let w = f.worktree(&repo, &path);
     assert_eq!(w["lifecycle"], "clean", "{w}");
-    assert_eq!(w["merge_evidence"], "unmodified");
+    assert_eq!(w["merge_evidence"]["source"], "unmodified");
     assert_eq!(w["base_branch"], "main");
     assert_eq!(w["base_commit"].as_str(), Some(head(&repo).as_str()));
     assert_eq!(w["is_kode_managed"], true);
@@ -136,7 +136,7 @@ async fn ordinary_merge_is_found_by_ancestry_and_syncs_the_primary() {
     sh(&repo, &["merge", "-q", "--ff-only", "feat/plain"]);
     let w = f.worktree(&repo, &path);
     assert_eq!(w["lifecycle"], "synced", "{w}");
-    assert_eq!(w["merge_evidence"], "ancestor");
+    assert_eq!(w["merge_evidence"]["source"], "git_ancestor");
     assert_eq!(w["primary_synced"], true);
     assert_eq!(w["unpushed_count"], 0);
     assert_eq!(w["cleanable"], true);
@@ -154,7 +154,7 @@ async fn rebased_cherry_picks_are_found_by_patch_id() {
     sh(&repo, &["cherry-pick", picked.as_str()]);
     assert_ne!(head(&repo), picked, "the pick rewrote the SHA");
     let w = f.worktree(&repo, &path);
-    assert_eq!(w["merge_evidence"], "cherry", "{w}");
+    assert_eq!(w["merge_evidence"]["source"], "cherry", "{w}");
     assert_eq!(w["lifecycle"], "synced");
     assert_eq!(w["cleanable"], true);
 }
@@ -174,7 +174,7 @@ async fn squash_merge_is_found_by_merge_tree_even_after_the_base_moved_on() {
     write(&repo, "docs/later.md", "after the squash\n");
     commit_all(&repo, "base moves on");
     let w = f.worktree(&repo, &path);
-    assert_eq!(w["merge_evidence"], "merge_tree", "{w}");
+    assert_eq!(w["merge_evidence"]["source"], "merge_tree", "{w}");
     assert_eq!(w["lifecycle"], "synced");
     assert_eq!(w["primary_synced"], true);
     assert_eq!(w["cleanable"], true);
@@ -183,9 +183,9 @@ async fn squash_merge_is_found_by_merge_tree_even_after_the_base_moved_on() {
     assert_eq!(w["unpushed_count"], 0);
 
     let cleaned = cleanup(&f.hub, CleanupInput { worktree_path: Some(path.to_string_lossy().into()), ..Default::default() }).unwrap();
-    assert_eq!(cleaned["removed"][0]["branch_deleted"], true, "{cleaned}");
+    assert_eq!(cleaned["removed"][0]["branch_deleted"], false, "{cleaned}");
     assert!(!path.exists());
-    assert!(resolve(&repo, "refs/heads/feat/squash").is_none());
+    assert!(resolve(&repo, "refs/heads/feat/squash").is_some());
 }
 
 #[tokio::test]
@@ -205,7 +205,7 @@ async fn squash_merge_is_found_even_after_later_edits_to_same_files() {
     commit_all(&repo, "refactor c on main");
 
     let w = f.worktree(&repo, &path);
-    assert_eq!(w["merge_evidence"], "merge_tree", "{w}");
+    assert_eq!(w["merge_evidence"]["source"], "merge_tree", "{w}");
     assert_eq!(w["lifecycle"], "synced");
     assert_eq!(w["primary_synced"], true);
     assert_eq!(w["cleanable"], true);
@@ -282,7 +282,7 @@ async fn merged_upstream_but_not_in_primary_is_merged_until_synced() {
     let scanned = f.scan(&repo);
     let w = f.worktree(&repo, &path);
     assert_eq!(w["lifecycle"], "merged", "{w}");
-    assert_eq!(w["merge_evidence"], "merge_tree");
+    assert_eq!(w["merge_evidence"]["source"], "merge_tree");
     assert_eq!(w["primary_synced"], false);
     assert_eq!(w["orphan_attention"], true);
     assert_eq!(scanned["repositories"][0]["primary"]["unsynced_merged_count"], 1);
@@ -421,12 +421,12 @@ async fn ttl_cleanup_reclaims_only_settled_offline_worktrees() {
     let active = f.create(&repo, "feat/active");
     write(&active, "src/t.rs", "fn t() {}\n");
     commit_all(&active, "add t");
-    // A settled worktree whose session is still running is not touched.
+    // A registration without a current cwd does not pin a checkout.
     let owner = "worker-live";
     f.hub.store.register(crate::messaging::model::RegisterRequest { session_id: owner.into(), title: "Worker".into(), runtime: "kode".into(), owner_token: None }).unwrap();
     let owned = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/owned".into()), owner_session_id: Some(owner.into()), ..Default::default() }).unwrap();
     let owned = PathBuf::from(owned["path"].as_str().unwrap());
-    assert_eq!(f.worktree(&repo, &owned)["session_online"], true);
+    assert_eq!(f.worktree(&repo, &owned)["session_online"], false);
     assert_eq!(f.worktree(&repo, &owned)["locked"], true);
 
     let early = maintain(&f.hub, now()).unwrap();
@@ -435,16 +435,12 @@ async fn ttl_cleanup_reclaims_only_settled_offline_worktrees() {
     let pass = maintain(&f.hub, later).unwrap();
     let mut removed: Vec<String> = pass["removed"].as_array().unwrap().iter().map(|r| r["path"].as_str().unwrap().to_owned()).collect();
     removed.sort();
-    let mut expected = vec![key(&clean), key(&synced)];
+    let mut expected = vec![key(&clean), key(&synced), key(&owned)];
     expected.sort();
     assert_eq!(removed, expected, "{pass}");
-    assert!(dirty.exists() && active.exists() && owned.exists());
+    assert!(dirty.exists() && active.exists() && !owned.exists());
     assert_eq!(sh(&dirty, &["status", "--porcelain"]), "?? wip.txt");
 
-    // Once its session is gone the Kode lock is released and it goes too.
-    f.hub.store.offline(owner).unwrap();
-    let pass = maintain(&f.hub, later).unwrap();
-    assert_eq!(pass["removed"][0]["path"], key(&owned).as_str(), "{pass}");
     assert!(dirty.exists() && active.exists());
 }
 
@@ -600,7 +596,7 @@ async fn discard_ignored_removes_settled_worktrees_and_keeps_unfinished_work() {
     let forced = cleanup(&f.hub, CleanupInput { discard_ignored: true, ..Default::default() }).unwrap();
     assert_eq!(forced["removed"].as_array().unwrap().len(), 1, "{forced}");
     assert_eq!(forced["removed"][0]["path"], key(&ignored).as_str(), "{forced}");
-    assert_eq!(forced["removed"][0]["branch_deleted"], true, "a merged branch goes with its worktree: {forced}");
+    assert_eq!(forced["removed"][0]["branch_deleted"], false, "cleanup retains the branch: {forced}");
     assert!(forced["skipped"].as_array().unwrap().is_empty(), "{forced}");
     assert!(!ignored.exists());
     assert_eq!(std::fs::read_to_string(unfinished.join("wip.txt")).unwrap(), "unsaved\n");
@@ -645,7 +641,7 @@ async fn policy_records_mr_state_and_expected_primary_branch() {
 
     let merged = policy(&f.hub, PolicyInput { worktree_path: Some(path.to_string_lossy().into()), merge_policy: Some("mr_only".into()), mr: Some(MrInput { iid: None, url: "https://git.example.com/app/-/merge_requests/42".into(), state: Some("merged".into()) }), ..Default::default() }).unwrap();
     let w = &merged["worktree"];
-    assert_eq!(w["merge_evidence"], "mr", "{w}");
+    assert_eq!(w["merge_evidence"]["source"], "mr", "{w}");
     assert_eq!(w["lifecycle"], "merged");
     assert_eq!(w["merge_policy"], "mr_only");
     assert_eq!(w["orphan_attention"], false, "mr_only worktrees wait for their MR");
@@ -772,7 +768,7 @@ async fn parallel_multi_repo_scan_preserves_order_and_lifecycles() {
     assert_eq!(by_path[key(&alpha_ahead).as_str()]["lifecycle"], "active");
     assert_eq!(by_path[key(&alpha_ahead).as_str()]["ahead_of_base"], 1);
     assert_eq!(by_path[key(&alpha_squashed).as_str()]["lifecycle"], "synced");
-    assert_eq!(by_path[key(&alpha_squashed).as_str()]["merge_evidence"], "merge_tree");
+    assert_eq!(by_path[key(&alpha_squashed).as_str()]["merge_evidence"]["source"], "merge_tree");
 
     let beta_wts = repos[1]["worktrees"].as_array().unwrap();
     assert_eq!(beta_wts.len(), 2);
@@ -1526,7 +1522,7 @@ async fn stale_core_worktree_keeps_linked_checkout_usable_for_management() {
         worktree_path: Some(key(&created)), ..Default::default()
     }).unwrap();
     assert_eq!(result["removed"][0]["path"], key(&created), "{result}");
-    assert_eq!(result["removed"][0]["branch_deleted"], true, "{result}");
+    assert_eq!(result["removed"][0]["branch_deleted"], false, "{result}");
     assert!(!created.exists() && linked.exists() && !missing.exists());
     assert_eq!(sh(&linked, &["config", "core.worktree"]), missing.to_str().unwrap());
 }
@@ -1826,7 +1822,7 @@ async fn equal_trees_skip_merge_tree_after_ancestor_and_cherry_miss() {
     let trace = GitTraceGuard::start(normal(f.dir.path()));
     let w = f.worktree(&repo, &path);
     let cmds = trace.take();
-    assert_eq!(w["merge_evidence"], "merge_tree", "{w}");
+    assert_eq!(w["merge_evidence"]["source"], "merge_tree", "{w}");
     assert_eq!(w["lifecycle"], "synced", "{w}");
     assert_eq!(w["primary_synced"], true);
     assert_eq!(w["cleanable"], true);
@@ -1854,7 +1850,7 @@ async fn equal_trees_with_cherry_match_preserve_cherry_evidence() {
     let trace = GitTraceGuard::start(normal(f.dir.path()));
     let w = f.worktree(&repo, &path);
     let cmds = trace.take();
-    assert_eq!(w["merge_evidence"], "cherry", "{w}");
+    assert_eq!(w["merge_evidence"]["source"], "cherry", "{w}");
     assert_eq!(w["lifecycle"], "synced", "{w}");
     assert_eq!(w["cleanable"], true);
     assert_eq!(count_subcommand(&cmds, "merge-tree"), 0, "cherry hit should not spawn merge-tree: {cmds:?}");
@@ -1906,7 +1902,7 @@ async fn dsh_worktree_cleanup_follows_runtime_activity() {
         let publication = serde_json::from_value(json!({
             "runtime": "dsh", "boot_id": "worktree-test",
             "sessions": [{"session_id": "runtime-worker", "events": [],
-                "dto": {"status": status, "cwd": key(&path), "native_thread_id": owner}}]
+                "dto": {"status": status, "cwd": key(&repo), "execution_cwd":key(&path), "native_thread_id": owner}}]
         })).unwrap();
         f._ctx.runtimes.publish(&f._ctx, publication).unwrap();
     };
@@ -1978,4 +1974,75 @@ async fn ref_only_main_update_with_conflicting_checkout_blocks_cleanup() {
     let result = cleanup(&f.hub, CleanupInput { worktree_path: Some(key(&path)), ..Default::default() }).unwrap();
     assert!(result.to_string().contains("not_merged:merged_pending_sync"), "{result}");
     assert!(path.exists());
+}
+
+#[tokio::test]
+async fn github_requires_exact_head_and_reachable_main_merge() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/github");
+    let start = sh(&repo, &["rev-parse", "HEAD"]);
+    for name in ["one", "two"] {
+        write(&path, name, name);
+        commit_all(&path, name);
+    }
+    let head = sh(&path, &["rev-parse", "HEAD"]);
+    sh(&repo, &["merge", "--squash", "feat/github"]);
+    commit_all(&repo, "squash (#42)");
+    let merge = sh(&repo, &["rev-parse", "HEAD"]);
+    let slug = "fixtures/exact-head";
+    sh(&repo, &["remote", "add", "github", &format!("https://github.com/{slug}.git")]);
+    let scan = || f.worktree(&repo, &path);
+    let seed = |state: &str, base: &str| github::seed(slug, vec![json!({
+        "state":state,"number":42,"baseRefName":base,"headRefOid":head,
+        "mergeCommit":{"oid":merge},"commits":{"totalCount":2}
+    })]);
+    github::seed(slug, vec![]);
+    assert_eq!(scan()["cleanable"], false, "offline with identical trees");
+    for (state, base) in [("OPEN","main"),("CLOSED","main"),("MERGED","dev")] {
+        seed(state, base);
+        assert_eq!(scan()["cleanable"], false);
+    }
+    seed("MERGED", "main");
+    sh(&repo, &["update-ref","refs/remotes/github/main",&start]);
+    assert_eq!(scan()["cleanable"], false);
+    sh(&repo, &["update-ref","refs/remotes/github/main",&merge]);
+    let w = scan();
+    assert_eq!(w["merge_evidence"],json!({"source":"github_pr_squash","pr_number":42,
+        "base_ref":"main","head_ref_oid":head,"merge_commit":merge}),"{w}");
+    assert_eq!(w["cleanable"],true);
+    write(&path, "dirty", "unsaved");
+    assert_eq!(scan()["cleanable"],false);
+    commit_all(&path,"new work");
+    assert_eq!(scan()["cleanable"],false);
+    sh(&path, &["revert","--no-edit","HEAD"]);
+    assert_eq!(scan()["cleanable"],false, "even a net-zero follow-up changes HEAD");
+}
+
+#[tokio::test]
+async fn github_rebase_and_merge_commit_survive_offline_fallback() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo,"feat/rebase");
+    write(&repo,"other","other");
+    commit_all(&repo,"advance main");
+    for name in ["one","two"] {
+        write(&path,name,name);
+        commit_all(&path,name);
+    }
+    let head = sh(&path,&["rev-parse","HEAD"]);
+    sh(&repo,&["cherry-pick","feat/rebase~2..feat/rebase"]);
+    let merge = sh(&repo,&["rev-parse","HEAD"]);
+    let slug = "fixtures/rebased";
+    sh(&repo,&["remote","add","origin",&format!("git@github.com:{slug}.git")]);
+    github::seed(slug,vec![json!({"state":"MERGED","number":7,"baseRefName":"main",
+        "headRefOid":head,"mergeCommit":{"oid":merge},"commits":{"totalCount":2}})]);
+    let w = f.worktree(&repo,&path);
+    assert_eq!(w["merge_evidence"]["source"],"github_pr_rebase","{w}");
+    assert_eq!(w["cleanable"],true);
+    github::seed(slug,vec![]);
+    sh(&repo,&["merge","--no-ff","feat/rebase","-m","merge"]);
+    let w = f.worktree(&repo,&path);
+    assert_eq!(w["merge_evidence"]["source"],"git_ancestor","{w}");
+    assert_eq!(w["cleanable"],true);
 }

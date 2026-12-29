@@ -34,7 +34,6 @@ struct Removal {
     head: Option<String>,
     gitdir: Option<String>,
     trash_path: Option<String>,
-    delete_branch: bool,
     force: bool,
     requested_at: u64,
     failure: Option<RemovalFailure>,
@@ -144,7 +143,7 @@ fn fail(hub: &Hub, intent: &Removal, reason: &str) {
 }
 
 /// Steps 5–6 of the removal: prune the Git registration, delete only the
-/// recorded trash directory, delete the branch when policy allows, then drop
+/// recorded trash directory, preserve the branch, then drop
 /// both ledger records. Shared by the live call and `maintain` recovery.
 fn advance(hub: &Hub, intent: &Removal) -> std::result::Result<Value, String> {
     let dir = PathBuf::from(&intent.repo_dir);
@@ -172,20 +171,6 @@ fn advance(hub: &Hub, intent: &Removal) -> std::result::Result<Value, String> {
             return Err(format!("cannot delete trash {trash}: {error}"));
         }
     }
-    let branch_deleted = if intent.delete_branch && !replaced {
-        match &intent.branch {
-            Some(branch)
-                if !listed.iter().any(|l| {
-                    key(&l.path) != intent.path && l.branch.as_deref() == Some(branch.as_str())
-                }) =>
-            {
-                intent.git(&["branch", "-D", branch]).is_ok()
-            }
-            _ => false,
-        }
-    } else {
-        false
-    };
     let _ = update_ledger(hub, |ledger| {
         // A new checkout at this path keeps its own (reconciled) ledger row.
         if !replaced {
@@ -198,20 +183,21 @@ fn advance(hub: &Hub, intent: &Removal) -> std::result::Result<Value, String> {
         }
     });
     Ok(
-        json!({"path": intent.path, "branch": intent.branch, "branch_deleted": branch_deleted, "lifecycle": "removed"}),
+        json!({"path": intent.path, "branch": intent.branch, "branch_deleted": false, "lifecycle": "removed"}),
     )
 }
 
 /// `git worktree unlock`, but only Kode's own locks unless everything is being
 /// discarded anyway (the old removal path behaved that way).
-fn unlock(intent: &Removal, locked: bool, reason: Option<&str>, force: Force) {
+fn unlock(intent: &Removal, locked: bool, reason: Option<&str>, force: Force) -> std::result::Result<(), String> {
     if !locked {
-        return;
+        return Ok(());
     }
     let ours = reason.is_some_and(|r| r.starts_with("kode:"));
     if ours || force == Force::All {
-        let _ = intent.git(&["worktree", "unlock", &intent.path]);
+        intent.git(&["worktree", "unlock", &intent.path])?;
     }
+    Ok(())
 }
 
 /// Remove one worktree. `Err(reason)` leaves it untouched (preconditions), or
@@ -267,20 +253,6 @@ pub(super) fn remove(
     {
         return Err("locked".into());
     }
-    // Only a branch whose work provably lives on in the base goes with it; a
-    // reused branch (`preserve_branch`) stays with its owner.
-    let merged = matches!(
-        worktree.lifecycle.as_str(),
-        "merged" | "merged_pending_sync" | "synced" | "clean"
-    ) && worktree.unpushed_count == 0;
-    let delete_branch = merged
-        && !worktree.preserve_branch
-        && worktree.branch.as_deref().is_some()
-        && worktree.base_branch.as_deref() != worktree.branch.as_deref()
-        && !view
-            .worktrees
-            .iter()
-            .any(|w| w.path != worktree.path && w.branch == worktree.branch);
     // The fallback checkout itself may be renamed below (or removed before
     // crash recovery). Persist a stable location for the remaining Git steps.
     let use_store = view.repo.primary_error.is_some();
@@ -297,7 +269,6 @@ pub(super) fn remove(
         head: Some(worktree.head.clone()),
         gitdir: gitdir(Path::new(&worktree.path)),
         trash_path: None,
-        delete_branch,
         force: force == Force::All,
         requested_at: now(),
         failure: None,
@@ -313,13 +284,24 @@ pub(super) fn remove(
     })
     .map_err(|e| e.to_string())?;
     let outcome = (|| -> std::result::Result<Value, String> {
+        let path = Path::new(&worktree.path);
+        if Live::collect(hub).online(path) {
+            return Err("session_online".into());
+        }
+        if resolve(path, "HEAD").as_deref() != Some(&worktree.head) {
+            return Err("head_changed".into());
+        }
+        if force != Force::All && !git(path, &["status", "--porcelain", "--untracked-files=all"])
+            .map_err(|e| e.to_string())?.is_empty() {
+            return Err("dirty".into());
+        }
         // Steps 3–4: unlock, then move the checkout aside on the same volume.
         unlock(
             &intent,
             worktree.locked,
             worktree.lock_reason.as_deref(),
             force,
-        );
+        )?;
         if intent.trash_path.is_none() {
             let parent = Path::new(&intent.path)
                 .parent()
