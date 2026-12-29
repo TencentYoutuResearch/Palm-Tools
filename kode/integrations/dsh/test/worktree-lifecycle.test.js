@@ -582,7 +582,7 @@ test('sidebar worktree tree, WorktreeForm mergePolicy, session panel Squash stat
           base_branch: 'main',
           merge_policy: 'sync_primary',
           lifecycle: 'merged',
-          merge_evidence: 'squash',
+          merge_evidence: { source: 'github_pr_squash' },
           primary_synced: false,
           ahead_of_base: 2,
           owner_session_id: 'sess-squash',

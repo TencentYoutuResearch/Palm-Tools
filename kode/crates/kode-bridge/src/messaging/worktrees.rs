@@ -4,7 +4,8 @@
 //! Repositories come from workspace directories, session cwds and the
 //! `worktree-ledger` document, deduplicated by `git rev-parse
 //! --git-common-dir`. Whether a worktree's work already reached its base is
-//! decided in four layers, cheapest first, so squash, cherry-pick and rebase
+//! decided on GitHub by ancestry or verified PR evidence. Other repositories
+//! use four layers, cheapest first, so squash, cherry-pick and rebase
 //! merges that rewrite SHAs are still recognised: a merged MR, plain ancestry,
 //! `git cherry` patch ids, and finally `git merge-tree --write-tree`, whose
 //! result equals the base tree when the base already holds every change (also
@@ -29,6 +30,7 @@
 //! `docs/arch/worktree-lifecycle.md` for the lifecycle contract.
 use super::{integrations, model::{now, valid_id}, Hub};
 mod cache;
+mod github;
 mod scan;
 pub(super) use cache::Cache;
 #[path = "worktrees/creation.rs"]
@@ -1035,6 +1037,7 @@ fn store_git(common: &Path, args: &[&str]) -> Result<String> {
 
 #[derive(Clone)]
 struct Repo {
+    github: Option<Arc<github::Github>>,
     common_dir: PathBuf,
     status_config: Option<u64>,
     primary_path: PathBuf,
@@ -1089,8 +1092,8 @@ impl Repo {
             }
         };
         let command_dir = if primary_error.is_some() { path.to_owned() } else { primary_path.clone() };
-        let (worktree_config, status_config) = scan::repo_config(path);
-        Ok(Self { common_dir, primary_path, command_dir, primary_error, listed, worktree_config, status_config })
+        let (worktree_config, status_config, github) = scan::repo_config(path, &listed);
+        Ok(Self { github, common_dir, primary_path, command_dir, primary_error, listed, worktree_config, status_config })
     }
     /// Where repository-wide git commands run.
     fn dir(&self) -> &Path {
@@ -1172,61 +1175,53 @@ fn candidates(hub: &Hub, ledger: &Value) -> Vec<PathBuf> {
     tops
 }
 
-/// Sessions running now: their messaging ids and working directories.
+/// Locks identify owners. Only current checkout use prevents removal.
 #[derive(Default)]
 struct Live {
-    ids: HashSet<String>,
+    unknown_cwd: HashSet<String>,
     cwds: Vec<PathBuf>,
 }
 impl Live {
     fn collect(hub: &Hub) -> Self {
         let mut live = Self::default();
-        let ctx = hub.ctx.upgrade();
-        let mut inactive_dsh_ids = HashSet::new();
-        let dsh_online = ctx.as_ref().is_some_and(|ctx| ctx.runtimes.available("dsh"));
-        let rows = ctx.as_ref().map(|ctx| ctx.runtimes.published_rows()).unwrap_or_default();
-        for (id, dto) in rows.iter() {
-            let inactive_dsh = dto["runtime"] == "dsh"
-                && (!dsh_online
-                    || matches!(dto["status"].as_str(), Some("idle" | "exited")));
-            let ids = if inactive_dsh {
-                &mut inactive_dsh_ids
-            } else if dto["status"] == "exited" {
-                continue;
-            } else {
-                &mut live.ids
-            };
-            ids.insert(format!("kode:runtime:gui:{id}"));
-            for field in ["runtime_session_id", "session_uuid", "native_thread_id"] {
-                ids.extend(dto[field].as_str().filter(|v| !v.is_empty()).map(str::to_owned));
-            }
-            if inactive_dsh {
+        let Some(ctx) = hub.ctx.upgrade() else { return live };
+        let lifecycle = hub.store.document(super::session_lifecycle::DOCUMENT).unwrap_or_default();
+        let workspaces = hub.store.document("workspaces").unwrap_or_default();
+        let archived = super::session_lifecycle::archive_projection(&workspaces["value"], &lifecycle["value"]);
+        let mut online = HashMap::new();
+        for (id, dto) in ctx.runtimes.published_rows().iter() {
+            if dto["status"] == "exited"
+                || dto["runtime"].as_str().is_some_and(|runtime|
+                    !*online.entry(runtime.to_owned()).or_insert_with(|| ctx.runtimes.available(runtime)))
+                || archived.contains(&format!("kode:runtime:gui:{id}"))
+                || ["runtime_session_id", "session_uuid", "native_thread_id"].iter()
+                    .any(|f| dto[*f].as_str().is_some_and(|v| archived.contains(v))) {
                 continue;
             }
-            if let Some(cwd) = dto["execution_cwd"].as_str().or_else(|| dto["cwd"].as_str()).filter(|v| !v.is_empty()) {
-                live.cwds.push(normal(Path::new(cwd)));
+            let cwd = dto["cwd"].as_str().filter(|v| !v.is_empty());
+            let execution = dto["execution_cwd"].as_str().filter(|v| !v.is_empty());
+            // A newly published runtime can precede its first cwd report.
+            // Protect its owner until it reports a location or exits.
+            if cwd.is_none() && execution.is_none() {
+                live.unknown_cwd.insert(format!("kode:runtime:gui:{id}"));
+                for field in ["runtime_session_id", "session_uuid", "native_thread_id"] {
+                    live.unknown_cwd.extend(dto[field].as_str().filter(|v| !v.is_empty()).map(str::to_owned));
+                }
+            }
+            live.cwds.extend(cwd.map(|v| normal(Path::new(v))));
+            if dto["status"] != "idle" || cwd.is_none() {
+                live.cwds.extend(execution.map(|v| normal(Path::new(v))));
             }
         }
-        if let Ok(sessions) = hub.store.sessions() {
-            live.ids.extend(sessions.into_iter()
-                .filter(|s| s.online && (s.runtime != "dsh" || !inactive_dsh_ids.contains(&s.address.session_id)))
-                .map(|s| s.address.session_id));
-        }
-        let Some(ctx) = ctx else { return live };
         for session in ctx.sessions.lock().values() {
-            if matches!(session.state.status, kode_core::session::state::Status::Exited(_)) {
-                continue;
+            if !matches!(session.state.status, kode_core::session::state::Status::Exited(_)) {
+                live.cwds.push(normal(&session.cwd));
             }
-            if let Some(uuid) = &session.session_id {
-                live.ids.insert(uuid.clone());
-                live.ids.insert(format!("kode:{}:{uuid}", session.backend_key));
-            }
-            live.cwds.push(normal(&session.cwd));
         }
         live
     }
     fn online(&self, owner: Option<&str>, path: &Path) -> bool {
-        owner.is_some_and(|id| self.ids.contains(id)) || self.cwds.iter().any(|cwd| cwd.starts_with(path))
+        owner.is_some_and(|id| self.unknown_cwd.contains(id)) || self.cwds.iter().any(|cwd| cwd.starts_with(path))
     }
 }
 
@@ -1259,7 +1254,7 @@ pub struct Worktree {
     pub base_commit: Option<String>,
     pub merge_policy: String,
     pub lifecycle: String,
-    pub merge_evidence: Option<String>,
+    pub merge_evidence: Option<Value>,
     pub primary_synced: bool,
     pub dirty: bool,
     pub dirty_count: usize,
@@ -1631,12 +1626,40 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan
     };
 
     let mut merge_evidence = None;
+    let mut proof = None;
     let mut primary_synced = true;
     let unpushed_count;
     let lifecycle: &str;
     if is_primary {
         unpushed_count = view.primary.ahead_upstream;
         lifecycle = if dirty || unpushed_count > 0 { "active" } else { "clean" };
+    } else if let Some(gh) = &view.repo.github {
+        // Never let a feature's configured integration base, a stale MR flag
+        // or an equivalent tree substitute for the main branch on GitHub.
+        let main = &view.expected_branch;
+        let remote = format!("refs/remotes/{}/{main}", gh.remote);
+        let target = refs.oids.get(&remote).or_else(|| refs.oids.get(&format!("refs/heads/{main}")));
+        proof = target.and_then(|oid| {
+            if is_ancestor(dir, &head, oid) {
+                Some(json!({"source":"git_ancestor","base_ref":main,"head_ref_oid":head,
+                    "merge_commit":head,"pr_number":null}))
+            } else {
+                gh.evidence(dir, &head, main, oid)
+            }
+        });
+        primary_synced = proof.as_ref().and_then(|p| p["merge_commit"].as_str()).is_some_and(|commit|
+            is_ancestor(dir, commit, &view.primary.head)
+            && !(view.primary.dirty && meta.base_commit.as_deref().is_some_and(|start|
+                !index_matches_child(&view.repo.primary_path, &view.primary.head, start, &head))));
+        if proof.is_some() {
+            unpushed_count = 0;
+            lifecycle = if primary_synced {
+                if !dirty && meta.base_commit.as_deref() == Some(&head) { "clean" } else { "synced" }
+            } else { "merged_pending_sync" };
+        } else {
+            unpushed_count = refs.unpushed(&view.repo, &head, branch_upstream.as_deref(), target.map(String::as_str));
+            lifecycle = if unpushed_count == 0 { "pushed" } else { "active" };
+        }
     } else {
         let start = meta.base_commit.as_deref().or(base_ref_oid.as_deref());
         let unmodified = start == Some(head.as_str());
@@ -1726,7 +1749,11 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan
         base_commit: meta.base_commit.clone(),
         merge_policy: merge_policy.clone(),
         lifecycle: lifecycle.to_owned(),
-        merge_evidence: merge_evidence.map(str::to_owned),
+        merge_evidence: proof.or_else(|| merge_evidence.map(|source| json!({
+            "source": if source == "ancestor" { "git_ancestor" } else { source },
+            "base_ref":base,"head_ref_oid":entry.head,"pr_number":null,
+            "merge_commit": (source == "ancestor").then_some(&entry.head)
+        }))),
         primary_synced,
         dirty,
         dirty_count,

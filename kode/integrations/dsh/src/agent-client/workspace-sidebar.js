@@ -2410,7 +2410,7 @@
   function isWorktreeSquashMerged(wt) {
     if (!isWorktreeMerged(wt)) return false
     if (typeof wt.merge_evidence === 'string' && /squash|patch|cherry|mr/i.test(wt.merge_evidence)) return true
-    if (wt.merge_evidence && typeof wt.merge_evidence === 'object' && /squash|patch|cherry|mr/i.test(String(wt.merge_evidence.kind ?? wt.merge_evidence.type ?? ''))) return true
+    if (wt.merge_evidence && typeof wt.merge_evidence === 'object' && /squash|patch|cherry|mr/i.test(String(wt.merge_evidence.source ?? wt.merge_evidence.kind ?? wt.merge_evidence.type ?? ''))) return true
     if (String(wt.mr?.state ?? '').toLowerCase() === 'merged' && (wt.ahead_of_base ?? 0) > 0) return true
     return false
   }
