@@ -995,7 +995,7 @@ test('bot_report command prompts the bot main session even when it is currently 
   const prompted = []
   const services = {
     sessionController: {
-      prompt: async req => { prompted.push(req); return { accepted: true } },
+      resolveAgent: async sessionId => ({ agent: { followup: req => prompted.push({ ...req, sessionId }), ctx: {} } }),
     },
   }
   const bridge = new RuntimeBridge({ get: key => services[key] }, {})
@@ -1027,7 +1027,8 @@ test('Kode reports are queued with a report source instead of the user source', 
   assert.deepEqual(followups[0].source, { kind: 'agent-message', form: 'relay', reportKind: 'watch', title: '关注 · X' })
   assert.equal(followups[0].id, 'r1')
   await bridge.execute({ id: 'r2', kind: 'bot_report', payload: { session_id: 'session-main', text: 'plain' } })
-  assert.equal(prompts[0].requestId, 'r2', 'text without a report kind keeps the ordinary prompt path')
+  assert.equal(prompts.length, 0)
+  assert.equal(followups[1].source.reportKind, 'system')
 })
 
 test('initial publishSnapshot registers all cold conversations atomically in the first publish call and updates open tabs on binding change', async () => {
@@ -2083,4 +2084,38 @@ test('completion release waits for the same running agent to become idle', async
   await bridge.releaseOnIdle(agent)
   await bridge.releaseOnIdle(agent)
   assert.deepEqual(released, ['child'])
+})
+
+test('real runtime input admission records successive Owner prompts and denies external history', async () => {
+  const session = createTestSession('browser-owner', [])
+  const append = input => session.append('user/message', input, { surfaceOp: 'append' })
+  const agent = { session, followup: append, ctx: {} }
+  class Controller {
+    ctx = { invocation: { peer: { principal: { kind: 'owner' } } } }
+    async resolveAgent() { return { agent } }
+    async prompt(request) {
+      append({ id: 'message-' + request.requestId, role: 'user',
+        source: { kind: 'user', rpcId: request.requestId }, content: request.content })
+      return { accepted: true }
+    }
+  }
+  const controller = new Controller()
+  const bridge = new RuntimeBridge({ get: key => key === 'sessionController' ? controller : undefined }, {})
+  const { isOwnerBrowserSession, installOwnerBrowserPrompt } = await import('../src/browser-agent-broker.js')
+  for (const id of ['first', 'second']) {
+    await bridge.execute({ id, kind: 'input', session_id: session.id, payload: { text: id } })
+    assert.equal(isOwnerBrowserSession(agent, () => undefined), true)
+  }
+  const uninstall = installOwnerBrowserPrompt(controller)
+  try {
+    await controller.prompt({ sessionId: session.id, requestId: 'desktop', content: [{ type: 'text', text: 'Desktop' }] }, new AbortController().signal)
+    assert.equal(isOwnerBrowserSession(agent, () => undefined), true)
+  } finally { uninstall() }
+  append({ id: 'clear', role: 'user', source: { kind: 'kode-session-clear' }, content: [] })
+  assert.equal(isOwnerBrowserSession(agent, () => undefined), true)
+  const child = { session: { header: { origin: 'subagent', parentSession: session.id }, snapshotEvents: () => [] } }
+  assert.equal(isOwnerBrowserSession(child, () => session), true)
+  assert.equal(isOwnerBrowserSession(child, () => undefined), false)
+  await bridge.execute({ id: 'external', kind: 'bot_report', payload: { session_id: session.id, text: 'watch' } })
+  assert.equal(isOwnerBrowserSession(agent, () => undefined), false)
 })

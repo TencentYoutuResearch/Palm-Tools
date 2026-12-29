@@ -1,3 +1,5 @@
+import { appendPluginRecord } from './session-store-compat.js'
+import { OWNER_BROWSER_INPUT } from './browser-agent-broker.js'
 /** Run the bundled handoff skill in the source conversation and read its durable reply. */
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -24,7 +26,7 @@ function readBrief(session, events, inputId) {
   return brief
 }
 
-export async function prepareHandoffBrief(agent, requestId, profileId) {
+export async function prepareHandoffBrief(agent, requestId, profileId, { ownerInput = false } = {}) {
   const prefix = 'kode-handoff-' + digest([agent.id, requestId]) + '-'
   const inputId = prefix + digest(profileId).slice(0, 16)
   const instructions = await readFile(skillFile, 'utf8')
@@ -43,6 +45,7 @@ export async function prepareHandoffBrief(agent, requestId, profileId) {
       if (agent.status !== 'idle' || agent.maintenance || pending || activeGoal || agent.runtime?.adapter?.hasContinuation?.(agent.id)) {
         throw new Error('请等待源会话完成当前任务，再开始交接。')
       }
+      if (ownerInput && agent.session.header) appendPluginRecord(agent.session, OWNER_BROWSER_INPUT, { inputId })
       agent.followup({
         id: inputId, role: 'user', source: { kind: 'user' },
         content: [{ type: 'text', text: '请执行 Kode 内置交接技能，整理当前任务的交接稿。\n\n' + instructions }],

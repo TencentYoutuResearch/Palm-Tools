@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { SidebarBrowserHost, browserUrl, viewportSize, viewportPixelRatio, screencastOptions, registerBrowserApi } from '../src/browser-host.js'
@@ -318,7 +319,7 @@ test('background navigation classifies status, probe and network failures indepe
     host.pages.set(page.id, page)
     const start = Date.now()
     let probeAt
-    const call = async method => {
+    const call = async (method, params) => {
       if (method === 'Page.navigate') {
         await host.event({ method: 'Network.responseReceived', sessionId: page.sessionId, params: {
           frameId: 'main', type: 'Document', response: { url, status },
@@ -328,7 +329,12 @@ test('background navigation classifies status, probe and network failures indepe
       }
       if (method === 'Runtime.evaluate') {
         probeAt = Date.now()
-        return { result: { value: probe } }
+        const value = status === 200 && !probe ? runInNewContext(params.expression, { document: {
+          title: '账户设置 · 修改密码',
+          querySelectorAll: selector => selector.includes('input[type="password"]') ? [{ getClientRects: () => [{}] }] : [],
+        } }) : probe
+        assert.equal(value, probe)
+        return { result: { value } }
       }
       if (method === 'Page.getNavigationHistory') return { entries: [{ url }], currentIndex: 0 }
       return {}

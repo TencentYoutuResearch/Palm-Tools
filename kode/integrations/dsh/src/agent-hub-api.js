@@ -188,7 +188,7 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
           const found = await controller.resolveAgent(sessionId)
           if (found.error) throw new Error(found.error.message)
           if (!found.agent) throw new Error('源会话不可用。')
-          request.brief = await prepareHandoffBrief(found.agent, input.requestId, input.profileId)
+          request.brief = await prepareHandoffBrief(found.agent, input.requestId, input.profileId, { ownerInput: true })
           // The skill already read its source on this Host. The backend can dispatch
           // the brief to the runtime owner even when another Host holds the lease.
           request.source_cwd = found.agent.session.header?.cwd ?? session.cwd
@@ -219,7 +219,7 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
       if (service.adapter.live.get(agent.id)?.goal) await service.adapter.controlGoal(agent, input.command, AbortSignal.timeout(20000), selectedModel(agent))
       else {
         if (agent.status !== 'idle') throw new Error('原生连接尚未就绪，请稍后重试。')
-        enqueueCommand(agent, '/goal ' + input.command)
+        enqueueCommand(agent, '/goal ' + input.command, [], undefined, { ownerInput: true })
         await agent.ctx.sessions.flush(agent.session)
       }
       return send(res, 200, { supported: true, goal: goalSnapshot(agent.session) })

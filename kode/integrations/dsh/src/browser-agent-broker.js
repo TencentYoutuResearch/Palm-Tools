@@ -1,3 +1,4 @@
+import { appendPluginRecord } from './session-store-compat.js'
 import { randomUUID } from 'node:crypto'
 import { admitHostRequest } from './host-admission.js'
 
@@ -57,6 +58,36 @@ function remoteError(error, action) {
 export const OWNER_BROWSER_INPUT = 'plugin:kode/browser-owner-input'
 export const DESKTOP_BROWSER_LEASE = '__kode_desktop_background__'
 
+export async function recordOwnerBrowserPrompt(controller, sessionId, requestId) {
+  if (typeof requestId !== 'string' || !requestId || !controller.resolveAgent) return
+  const { agent, error } = await controller.resolveAgent(sessionId)
+  if (error) throw new Error(error.message)
+  const session = agent?.session
+  if (!session?.snapshotEvents || !session.header) return
+  const recorded = session.snapshotEvents().some(event =>
+    (event.type === OWNER_BROWSER_INPUT && event.data.inputId === requestId) ||
+    (event.type === 'user/message' && event.data.source?.rpcId === requestId) ||
+    (event.type === 'agent/inbox/spliced' && event.data.inserted.some(message => message.source?.rpcId === requestId)))
+  if (!recorded) appendPluginRecord(session, OWNER_BROWSER_INPUT, { inputId: requestId })
+}
+
+export function installOwnerBrowserPrompt(controller) {
+  const prototype = Object.getPrototypeOf(controller)
+  const original = Object.getOwnPropertyDescriptor(prototype, 'prompt')
+  if (typeof original?.value !== 'function') return
+  const prompt = async function (request, signal) {
+    if (this.ctx.invocation?.peer.principal.kind === 'owner' && request.content.length) {
+      signal.throwIfAborted()
+      await recordOwnerBrowserPrompt(this, request.sessionId, request.requestId)
+    }
+    return original.value.call(this, request, signal)
+  }
+  Object.defineProperty(prototype, 'prompt', { ...original, value: prompt })
+  return () => {
+    if (prototype.prompt === prompt) Object.defineProperty(prototype, 'prompt', original)
+  }
+}
+
 export function isOwnerBrowserSession(agent, findSession) {
   const seen = new Set()
   let session = agent.session
@@ -67,10 +98,20 @@ export function isOwnerBrowserSession(agent, findSession) {
     const events = session.snapshotEvents()
     if (events.some(event => ['plugin:kode/bot-runtime', 'plugin:kode/browser-external-input'].includes(event.type))) return false
     const approved = new Set(events.filter(event => event.type === OWNER_BROWSER_INPUT).map(event => event.data.inputId))
-    const inputs = events.filter(event => event.type === 'user/message')
-    if (inputs.some(({ data }) => data?.source?.kind !== 'user' || !data.id ||
-        !approved.has(data.id) || Object.keys(data.source).some(key => key !== 'kind' && key !== 'rpcId'))) return false
-    if (!parentSession) return origin === undefined && inputs.length > 0
+    const internal = new Set(events.filter(event => event.type === 'plugin:kode/browser-internal-input').map(event => event.data.inputId))
+    const inputs = events.filter(event => event.type === 'user/message').map(event => event.data)
+    let hasOwnerInput = false
+    for (const input of inputs) {
+      const { source, id } = input
+      if (source?.kind === 'kode-session-clear' && input.content?.length === 0) continue
+      if (source?.kind === 'system' && internal.has(id)) continue
+      if (source?.kind === 'retry' && source.principal?.kind === 'owner' && input.content?.length === 0) continue
+      if (source?.kind !== 'user' || !id || (source.principal && source.principal.kind !== 'owner') ||
+          Object.keys(source).some(key => !['kind', 'rpcId', 'principal', 'clientTimeZone'].includes(key)) ||
+          !(approved.has(id) || approved.has(source.rpcId) || source.principal?.kind === 'owner')) return false
+      hasOwnerInput = true
+    }
+    if (!parentSession) return origin === undefined && hasOwnerInput
     if (origin !== 'subagent' && origin !== 'side') return false
     session = findSession(String(parentSession))
   }

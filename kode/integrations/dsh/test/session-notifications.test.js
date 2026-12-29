@@ -8,11 +8,11 @@ import { installSessionNotifications } from '../packages/transport/notifications
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 const nextTick = () => new Promise(resolve => setImmediate(resolve))
-function host(backend) {
+function host(backend, browserAgent) {
   const ctx = new Context(), registry = new AgentRegistry(ctx), routes = [], detach = []
   ctx.provide('webServer', { register: route => { routes.push(route); return () => routes.splice(routes.indexOf(route), 1) } })
   ctx.provide('connection', { admit: req => req.owner ? { peer: { principal: { kind: 'owner' } } } : { rejection: 403 } })
-  const unregister = registerSessionNotifications(ctx, { waitMs: 5, backend })
+  const unregister = registerSessionNotifications(ctx, { waitMs: 5, backend, browserAgent })
   const add = (id, parentSession) => {
     const agent = { id, status: 'running', session: { id, header: { title: 'Fixture conversation', parentSession } }, inbox: { nextTurn: [], nextStep: [] } }
     detach.push(registry.enter(agent))
@@ -687,4 +687,15 @@ test('runtimes-changed events multiplex over the notification SSE stream without
     b.events[0].onmessage({ data: JSON.stringify({ kind: 'runtimes-changed' }) })
     assert.deepEqual(seen, ['local'])
   } finally { b.dispose() }
+})
+
+test('background browser wake exposes its scope over SSE', async () => {
+  let wake
+  const h = host(undefined, { onWake(fn) { wake = fn; return () => {} } })
+  try {
+    const stream = h.open()
+    const event = { sessionId: '__kode_desktop_background__', clientId: 'desktop', scope: 'background' }
+    wake(event)
+    assert.ok(stream.chunks.some(chunk => chunk.startsWith('event: browser_agent_command') && chunk.includes(JSON.stringify(event))))
+  } finally { await h.dispose() }
 })

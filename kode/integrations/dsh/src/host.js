@@ -1,3 +1,4 @@
+import { installOwnerNativeCommands } from './native-commands.js'
 import { cleanToolResult } from './tool-result.js'
 import { createDeliveryTracker, deliveryInputId, DeliveryEvidenceUnavailable } from './delivery-tracker.js'
 import { eventLoopMaxLagMs, startStartupStallWatch, startupTrace } from './startup-trace.js'
@@ -45,7 +46,7 @@ import { createKodeTapdBridge } from './tapd-public.js'
 import { botTools, draftOutbound, sessionBot } from './bot-tools.js'
 import { createKodeBotTasks } from './bot-tasks-bridge.js'
 import { assignCreatedSession, linkCreatedSession } from './session-tree-link.js'
-import { createBrowserAgentBroker, isOwnerBrowserSession, registerBrowserAgentApi } from './browser-agent-broker.js'
+import { createBrowserAgentBroker, installOwnerBrowserPrompt, isOwnerBrowserSession, registerBrowserAgentApi } from './browser-agent-broker.js'
 import { registerBrowserAgentTools } from './browser-agent-tools.js'
 import { readSessionListSnapshot } from './session-list-read.js'
 import { registerAttachmentPreviewApi, registerWorkspacePreviewApi } from './attachment-preview-api.js'
@@ -213,6 +214,8 @@ export async function apply(ctx, config = {}) {
     logger: ctx.logger,
     isTrusted: agent => isOwnerBrowserSession(agent, id => active.get(id)?.agent.session ?? ctx.sessions?.get?.(id)),
   })
+  ctx.inject?.(['sessionController'], scope => scope.effect(() => installOwnerBrowserPrompt(scope.sessionController), 'kode.browser-owner-prompt'))
+  ctx.inject?.(['commands'], scope => scope.effect(() => installOwnerNativeCommands(scope.commands), 'kode.browser-owner-command'))
   ctx.effect(() => () => browserAgent.close(), 'kode.browser-agent-lifetime')
   ctx.inject?.(['webServer', 'connection'], scope => scope.effect(() => registerBrowserAgentApi(scope, browserAgent), 'kode.browser-agent-api'))
   ctx.inject?.(['webServer', 'connection'], scope => scope.effect(() => registerAttachmentPreviewApi(scope), 'kode.attachment-preview-api'))
