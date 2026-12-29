@@ -6,6 +6,10 @@ import { pageOperation } from './agent-page-dom.js'
 const endpoint = '/api/kode/browser-agent'
 const BACKGROUND_WORKER_SESSION_ID = '__kode_desktop_background__'
 const SESSION_ID_RE = /^[\w-]{1,160}$/
+const AUTH_CHALLENGE_CODES = new Set(['AUTH_REQUIRED', 'CAPTCHA_REQUIRED'])
+const AUTH_REVEAL_COOLDOWN_MS = 30000
+const AUTH_PENDING_TTL_MS = 5 * 60 * 1000
+const AUTH_REVEAL_TIMEOUT_MS = 10000
 const captureLimit = Math.ceil(4 * 1024 * 1024 / 3) * 4
 const keyCodes = {
   Enter: 'Enter', Escape: 'Escape', Tab: 'Tab', Backspace: 'Backspace',
@@ -236,6 +240,51 @@ function ensureExpanded(sidebar) {
     return true
   }
   return false
+}
+
+function hasSidebarBrowserTab(sidebar, pages, sessionId) {
+  if (pages.get(sessionId)?.size) return true
+  const tabsInSession = typeof sidebar?.tabsIn === 'function' ? sidebar.tabsIn(sessionId) : undefined
+  if (Array.isArray(tabsInSession) && tabsInSession.some(tab => tab?.kind === 'browser')) return true
+  const openTabs = sidebar?.openTabs?.getSnapshot?.()
+  return Array.isArray(openTabs) && openTabs.some(tab => tab?.sessionId === sessionId && tab?.kind === 'browser' && tab?.tabId)
+}
+
+function resolveAuthRevealTarget(event, parseAddress) {
+  for (const raw of [event?.requestedUrl, event?.url]) {
+    if (typeof raw !== 'string' || !raw) continue
+    try {
+      return validateNavigateUrl(raw, parseAddress)
+    } catch {}
+  }
+  return undefined
+}
+
+function findAuthRevealTab(sidebar, pages, sessionId, host) {
+  if (typeof sidebar?.commandTarget === 'function' && sidebar.commandTarget(null)?.sessionId !== sessionId) {
+    return undefined
+  }
+  const active = sidebar?.active?.()
+  if (active?.kind === 'browser') return active
+  const sessionPages = pages.get(sessionId)
+  const tabsInSession = typeof sidebar?.tabsIn === 'function' ? sidebar.tabsIn(sessionId) : undefined
+  if (Array.isArray(tabsInSession)) {
+    const mountedMatch = tabsInSession.find(tab => tab?.kind === 'browser' && sessionPages?.get(tab.id)?.host === host)
+    if (mountedMatch) return mountedMatch
+    const anyBrowser = tabsInSession.find(tab => tab?.kind === 'browser')
+    if (anyBrowser) return anyBrowser
+  }
+  if (sessionPages) {
+    for (const [id, entry] of sessionPages.entries()) {
+      if (entry?.host === host) return { id, kind: 'browser' }
+    }
+  }
+  const openTabs = sidebar?.openTabs?.getSnapshot?.()
+  if (Array.isArray(openTabs)) {
+    const openMatch = openTabs.find(tab => tab?.sessionId === sessionId && tab?.kind === 'browser' && tab?.tabId)
+    if (openMatch) return { id: openMatch.tabId, kind: 'browser' }
+  }
+  return undefined
 }
 
 function guestFor(page) {
@@ -725,8 +774,155 @@ export function installSidebarBrowserAgent(ctx, parseAddress) {
     // parked long poll whenever its Host announces `browser_agent_command`.
     const notifications = () => scope.get?.('kodeNotifications') ?? scope.kodeNotifications ?? ctx.get?.('kodeNotifications') ?? ctx.kodeNotifications
     activeTransport = transport
+    const effectController = new AbortController()
+    let disposed = false
     let selection
     let backgroundWorker
+    let boundNotifications
+    let offStreamState
+    let offAuthRequired
+    const pendingAuthReveals = new Map()
+    const recentAuthReveals = new Map()
+    const revealingAuth = new Set()
+
+    const pruneAuthMaps = now => {
+      for (const [key, at] of recentAuthReveals) {
+        if (now - at >= AUTH_REVEAL_COOLDOWN_MS) recentAuthReveals.delete(key)
+      }
+      for (const [key, entry] of pendingAuthReveals) {
+        if (now - entry.receivedAt >= AUTH_PENDING_TTL_MS) pendingAuthReveals.delete(key)
+      }
+    }
+
+    const recordRecentAuthReveal = (dedupeKey, now) => {
+      recentAuthReveals.delete(dedupeKey)
+      recentAuthReveals.set(dedupeKey, now)
+      while (recentAuthReveals.size > 64) {
+        recentAuthReveals.delete(recentAuthReveals.keys().next().value)
+      }
+    }
+
+    const revealAuthInSidebar = async ({ sessionId, host, target, loginHost }) => {
+      const sidebar = ctx.sidebarRight
+      if (!sidebar || disposed || revealingAuth.has(sessionId)) return
+      revealingAuth.add(sessionId)
+      const revealSignal = AbortSignal.any([effectController.signal, AbortSignal.timeout(AUTH_REVEAL_TIMEOUT_MS)])
+      const matchesSession = () => !disposed
+        && !revealSignal.aborted
+        && document.visibilityState === 'visible'
+        && !transport.getSnapshot().switching
+        && transport.current === host
+        && current.getSnapshot().key === sessionId
+      try {
+        await until(() => {
+          if (!matchesSession()) return true
+          return typeof sidebar.commandTarget !== 'function' || sidebar.commandTarget(null)?.sessionId === sessionId
+        }, revealSignal)
+        if (!matchesSession()) return
+        ensureExpanded(sidebar)
+        const existing = findAuthRevealTab(sidebar, pages, sessionId, host)
+        if (!existing) {
+          if (typeof sidebar.openTab !== 'function') return
+          sidebar.openTab('browser', { params: { url: target.url } })
+          ensureExpanded(sidebar)
+          return
+        }
+        if (sidebar.active?.()?.id !== existing.id && typeof sidebar.focus === 'function') {
+          sidebar.focus(existing.id)
+          await until(() => !matchesSession() || sidebar.active?.()?.id === existing.id, revealSignal)
+          if (!matchesSession()) return
+        }
+        ensureExpanded(sidebar)
+        const page = await until(() => {
+          if (!matchesSession()) return null
+          const entry = pages.get(sessionId)?.get(existing.id)
+          return entry?.host === host ? entry.page : undefined
+        }, revealSignal)
+        if (!page || !matchesSession()) return
+        const currentUrl = page.frame?.getSnapshot?.()?.target?.url
+        const alreadyOnTarget = Boolean(
+          currentUrl && (
+            sanitizeUrl(currentUrl) === sanitizeUrl(target.url)
+            || (loginHost && hostOf(currentUrl) === loginHost)
+          ),
+        )
+        if (!alreadyOnTarget) {
+          page.frame.loadUrl(target)
+        }
+      } catch {
+        // Ignore transient aborts/timeouts if the user switches away mid-reveal.
+      } finally {
+        revealingAuth.delete(sessionId)
+      }
+    }
+
+    const flushPendingAuthReveal = () => {
+      if (disposed || document.visibilityState !== 'visible' || transport.getSnapshot().switching) return
+      const host = transport.current
+      const sessionId = current.getSnapshot().key
+      if (!host || !sessionId) return
+      const key = `${host}:${sessionId}`
+      const entry = pendingAuthReveals.get(key)
+      if (!entry) return
+      pendingAuthReveals.delete(key)
+      const now = Date.now()
+      pruneAuthMaps(now)
+      if (now - entry.receivedAt >= AUTH_PENDING_TTL_MS) return
+      if (recentAuthReveals.has(entry.dedupeKey)) return
+      recordRecentAuthReveal(entry.dedupeKey, now)
+      void revealAuthInSidebar(entry)
+    }
+
+    const handleAuthRequired = (host, event) => {
+      if (disposed || !event || typeof event !== 'object') return
+      if (event.ephemeral === true) return
+      if (!AUTH_CHALLENGE_CODES.has(event.code)) return
+      if (typeof event.sessionId !== 'string' || !SESSION_ID_RE.test(event.sessionId)) return
+      const target = resolveAuthRevealTarget(event, parseAddress)
+      if (!target) return
+      const now = Date.now()
+      pruneAuthMaps(now)
+      const dedupeKey = `${host}:${event.sessionId}:${sanitizeUrl(target.url) ?? target.url}`
+      if (recentAuthReveals.has(dedupeKey)) return
+      const loginHost = typeof event.loginHost === 'string' && event.loginHost ? event.loginHost : undefined
+      const entry = { host, sessionId: event.sessionId, target, loginHost, dedupeKey, receivedAt: now }
+      const isCurrentVisible = host === transport.current
+        && document.visibilityState === 'visible'
+        && !transport.getSnapshot().switching
+        && current.getSnapshot().key === event.sessionId
+      const pendingKey = `${host}:${event.sessionId}`
+      if (!isCurrentVisible) {
+        pendingAuthReveals.delete(pendingKey)
+        pendingAuthReveals.set(pendingKey, entry)
+        while (pendingAuthReveals.size > 32) {
+          pendingAuthReveals.delete(pendingAuthReveals.keys().next().value)
+        }
+        return
+      }
+      pendingAuthReveals.delete(pendingKey)
+      recordRecentAuthReveal(dedupeKey, now)
+      void revealAuthInSidebar(entry)
+    }
+
+    const unbindNotifications = () => {
+      offStreamState?.(); offStreamState = undefined
+      offAuthRequired?.(); offAuthRequired = undefined
+      boundNotifications = undefined
+    }
+
+    const bindNotifications = (candidate = notifications()) => {
+      if (disposed || candidate === boundNotifications) return
+      unbindNotifications()
+      if (!candidate) return
+      boundNotifications = candidate
+      offStreamState = candidate.onStreamState?.(host => {
+        if (host === transport.current) syncForeground()
+      })
+      offAuthRequired = candidate.onBrowserAuthRequired?.((host, event) => {
+        handleAuthRequired(host, event)
+      })
+    }
+
     const clear = () => {
       const active = selection
       selection = undefined
@@ -741,23 +937,32 @@ export function installSidebarBrowserAgent(ctx, parseAddress) {
       active.controller.abort()
       void send(active, 'release', {}, AbortSignal.timeout(5000)).catch(() => {})
     }
-    const needsPoll = sessionId => {
+    const needsPoll = (sessionId, host) => {
       if (!statusStore?.getSnapshot) return true
-      if (pages.get(sessionId)?.size) return true
+      if (hasSidebarBrowserTab(ctx.sidebarRight, pages, sessionId)) return true
+      // Wakeable SSE streams renew leases via short non-blocking polls (no parked
+      // long-poll), and desktop Electron runs a background pool that would otherwise
+      // steal foreground navigation before sessionStatus flips to running.
+      if (wakeChannel({ notifications })?.supports(host, 'browser_agent_command')) return true
+      if (typeof globalThis.kodeDesktop?.browser?.request === 'function') return true
       const state = statusStore.getSnapshot()?.get?.(sessionId)
       return Boolean(state?.running)
     }
     const syncForeground = () => {
+      bindNotifications()
       const host = transport.current
       const browserVisible = document.visibilityState === 'visible' && !transport.getSnapshot().switching
       const candidate = browserVisible ? current.getSnapshot().key : undefined
-      const sessionId = candidate && needsPoll(candidate) ? candidate : undefined
-      if (sessionId && selection?.sessionId === sessionId && selection.host === host) return
-      clear()
-      if (!sessionId) return
-      const controller = new AbortController()
-      selection = { controller, signal: controller.signal, clientId: crypto.randomUUID(), sessionId, host, transport, parseAddress, notifications }
-      void listen(ctx.sidebarRight, pages, selection)
+      const sessionId = candidate && needsPoll(candidate, host) ? candidate : undefined
+      if (!sessionId || selection?.sessionId !== sessionId || selection.host !== host) {
+        clear()
+        if (sessionId) {
+          const controller = new AbortController()
+          selection = { controller, signal: controller.signal, clientId: crypto.randomUUID(), sessionId, host, transport, parseAddress, notifications }
+          void listen(ctx.sidebarRight, pages, selection)
+        }
+      }
+      flushPendingAuthReveal()
     }
     // Host-level desktop background worker lease: ignores document.visibilityState
     // and tracks only the DSH extension host connection lifecycle.
@@ -790,10 +995,24 @@ export function installSidebarBrowserAgent(ctx, parseAddress) {
     const stopSession = current.subscribe(syncForeground)
     const stopStatus = statusStore?.subscribe?.(syncForeground)
     const stopHost = transport.subscribe(syncAll)
+    const notificationsFork = typeof scope.inject === 'function'
+      ? scope.inject(['kodeNotifications'], ns => {
+          if (disposed) return
+          bindNotifications(ns.get?.('kodeNotifications') ?? ns.kodeNotifications)
+          syncForeground()
+        })
+      : undefined
     document.addEventListener('visibilitychange', syncForeground)
     syncAll()
     return () => {
+      disposed = true
+      effectController.abort()
       if (resync === syncForeground) resync = undefined
+      notificationsFork?.dispose?.()
+      unbindNotifications()
+      pendingAuthReveals.clear()
+      recentAuthReveals.clear()
+      revealingAuth.clear()
       stopSession()
       stopStatus?.()
       stopHost()
