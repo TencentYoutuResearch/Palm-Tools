@@ -417,8 +417,8 @@ export function registerAgentApi(ctx, service) {
       }
       const existingId = input.profile?.id ?? input.profileId
       if (['save', 'remove'].includes(input.action) && existingId && service.appearance?.profilesView().find(profile => profile.id === existingId)?.origin === 'builtin') throw new Error('内置 Agent 的执行配置由 Kode 管理；请添加另一份自定义配置。')
-      if (input.action === 'save') { if (!available(input.profile ?? {})) throw new Error('此 Agent 的执行插件尚未安装。'); const profile = await profiles.save(input.profile); service.refresh(); json(res, 200, { profile }); return }
-      if (input.action === 'remove') { await profiles.remove(input.profileId); service.refresh(); json(res, 200, { ok: true }); return }
+      if (input.action === 'save') { if (!available(input.profile ?? {})) throw new Error('此 Agent 的执行插件尚未安装。'); const profile = await profiles.save(input.profile); ctx.emit?.('kode/agent-hub-invalidated'); service.refresh(); json(res, 200, { profile }); return }
+      if (input.action === 'remove') { await profiles.remove(input.profileId); ctx.emit?.('kode/agent-hub-invalidated'); service.refresh(); json(res, 200, { ok: true }); return }
       if (input.action !== 'select') throw new Error('unknown Agent operation')
       json(res, 200, await selectConversation(input))
     } catch (error) { json(res, 400, { error: error.message }) }

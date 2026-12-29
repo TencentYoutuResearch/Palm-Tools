@@ -182,11 +182,11 @@ test('sidebar directory shares the session index and probes transcripts only for
     if (path.endsWith('/node')) return { node_id: 'here' }
     if (path.endsWith('/transcript')) {
       peakProbes = Math.max(peakProbes, ++activeProbes)
-      await new Promise(resolve => setImmediate(resolve))
+      await new Promise(resolve => setTimeout(resolve, 10))
       activeProbes--
       return { available: true }
     }
-    throw new Error(path)
+    throw Object.assign(new Error(path), { status: 404 })
   } }
   const manager = new ProjectHosts(ctx, { backendClient })
   await manager.directory('local', { deferCold: true })
@@ -201,7 +201,7 @@ test('sidebar directory shares the session index and probes transcripts only for
   assert.ok(!first.hosts[0].sessions.some(row => extra.includes(row.nativeThreadId)), 'unverified aliases do not block the confirmed index')
   let hosts, reads = 1
   for (let attempt = 0; attempt < 20; attempt++) {
-    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setTimeout(resolve, 10))
     ;({ hosts } = await manager.directory('local', { deferCold: true }))
     reads++
     if (!hosts[0].pendingSessionChecks) break
@@ -238,14 +238,14 @@ test('deferred sidebar transcript checks cap concurrency at four', async () => {
         active -= 1
         return { available: true }
       }
-      throw new Error(path)
+      throw Object.assign(new Error(path), { status: 404 })
     },
   }
   const manager = new ProjectHosts(ctx, { backendClient })
   const first = await manager.directory('local', { deferCold: true })
   assert.equal(first.hosts[0].pendingSessionChecks, true)
   for (let i = 0; i < 40 && waiters.length < 4; i++) {
-    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setTimeout(resolve, 10))
   }
   assert.equal(peak, 4, 'deferred transcript checks should cap concurrency at 4')
   let drained = 0
@@ -254,12 +254,12 @@ test('deferred sidebar transcript checks cap concurrency at four', async () => {
       waiters.shift()()
       drained += 1
     }
-    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setTimeout(resolve, 10))
   }
   assert.equal(drained, tabs.length)
   let settled
   for (let i = 0; i < 20; i++) {
-    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setTimeout(resolve, 10))
     settled = await manager.directory('local', { deferCold: true })
     if (!settled.hosts[0].pendingSessionChecks) break
   }

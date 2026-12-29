@@ -14,6 +14,7 @@ import {
   MAX_BACKGROUND_VIDEO_BYTES,
   mediaCacheControl,
   normalizeTargetWidth,
+  prewarmBackgroundVideos,
   resolveOptimizedMedia,
   resolveBackgroundVideo,
   streamBackgroundVideo,
@@ -843,7 +844,29 @@ export function registerInterfacePreferencesApi(ctx, appearance) {
 }
 
 export function registerAvatarApi(ctx, appearance) {
-  return ctx.webServer.register({ kind: 'prefix', path: '/api/kode/avatars', handler: async (req, res, peer) => {
+  const prewarmStop = new AbortController()
+  let warmedSnapshot, timer, currentPrewarm
+  function scheduleVideoPrewarm(snapshot) {
+    if (prewarmStop.signal.aborted || warmedSnapshot === snapshot || !snapshot.mediaIndex) return
+    warmedSnapshot = snapshot
+    clearTimeout(timer)
+    currentPrewarm?.abort()
+    currentPrewarm = new AbortController()
+    const signal = AbortSignal.any([prewarmStop.signal, currentPrewarm.signal])
+    timer = setTimeout(() => {
+      void prewarmBackgroundVideos(videoCandidates(snapshot), signal).catch(() => {})
+    }, 30_000)
+    timer.unref()
+  }
+  async function* videoCandidates(snapshot) {
+    const paths = new Set([...snapshot.mediaIndex.values()].map(media => media.backgroundVideo).filter(Boolean))
+    for (const path of paths) {
+      if (prewarmStop.signal.aborted || warmedSnapshot !== snapshot) return
+      const { cacheDir, underRoot, underBundled } = await appearance.mediaCacheLocation(path)
+      if (underRoot && !underBundled && cacheDir && await appearance.indexedMedia(path)) yield { path, cacheDir }
+    }
+  }
+  const unregister = ctx.webServer.register({ kind: 'prefix', path: '/api/kode/avatars', handler: async (req, res, peer) => {
     const admitted = admitHostRequest(ctx, req, peer), send = (status, value) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(value)) }
     if ('rejection' in admitted || admitted.peer.principal.kind !== 'owner') return send(403, { error: 'Host owner required' })
     try {
@@ -876,6 +899,7 @@ export function registerAvatarApi(ctx, appearance) {
         if (req.method !== 'GET') return send(405, { error: 'GET required' })
         const force = url.searchParams.get('force') === '1'
         const snapshot = await appearance.gallerySnapshot({ force })
+        scheduleVideoPrewarm(snapshot)
         const headers = { 'content-type': 'application/json', 'cache-control': 'private, no-cache', etag: snapshot.etag }
         if (ifNoneMatchMatches(req.headers?.['if-none-match'], snapshot.etag)) {
           res.writeHead(304, { 'cache-control': 'private, no-cache', etag: snapshot.etag })
@@ -958,4 +982,9 @@ export function registerAvatarApi(ctx, appearance) {
       res.end(delivery.buffer ?? await readFile(delivery.path))
     } catch (error) { send(req.method === 'POST' ? error.status ?? 400 : 404, { error: req.method === 'POST' ? error.message : 'Avatar unavailable' }) }
   } })
+  return () => {
+    clearTimeout(timer)
+    prewarmStop.abort()
+    unregister()
+  }
 }

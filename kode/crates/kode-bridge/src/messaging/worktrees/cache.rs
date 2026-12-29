@@ -134,7 +134,11 @@ impl Cache {
                 if at.elapsed() < VIEW_TTL {
                     return Ok(rows);
                 }
-                if let Some(hub) = background.filter(|_| at.elapsed() < VIEW_TTL * 2) {
+                // Keep serving the previous global inventory while its expensive
+                // repository discovery runs. Scoped reads retain the shorter
+                // stale window and mutations still evict affected rows.
+                let stale_window = if repo.is_none() { VIEW_TTL * 5 } else { VIEW_TTL * 2 };
+                if let Some(hub) = background.filter(|_| at.elapsed() < stale_window) {
                     let key = repo.map(|path| dir.primary(path));
                     if dir.refreshing.insert(key.clone()) {
                         let hub = hub.clone();

@@ -56,6 +56,25 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
     if (!provider?.spawnTerminal) throw new Error('此主机没有可用的授权终端。请在该主机运行 agy，输入 /plugin 后完成登录。')
     return provider.spawnTerminal(spec)
   } })
+  let hubRead, hubSnapshot, hubExpires = 0
+  function invalidateHub() {
+    hubRead = undefined
+    hubSnapshot = undefined
+    hubExpires = 0
+  }
+  const disposeInvalidation = ctx.on?.('kode/agent-hub-invalidated', invalidateHub)
+  function readHub() {
+    if (hubExpires > Date.now()) return hubSnapshot
+    if (hubRead) return hubRead
+    const pending = hub.read().then(value => {
+      if (hubRead === pending) {
+        hubSnapshot = value
+        hubExpires = Date.now() + 3000
+      }
+      return value
+    }).finally(() => { if (hubRead === pending) hubRead = undefined })
+    return hubRead = pending
+  }
   const unregister = ctx.webServer.register({ kind: 'exact', path: '/api/kode/agent-hub', handler: async (req, res, peer) => {
     const admitted = admitHostRequest(ctx, req, peer)
     if ('rejection' in admitted || admitted.peer.principal.kind !== 'owner') return send(res, 403, { error: 'Host owner required' })
@@ -79,7 +98,7 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
         res.writeHead(200, { 'content-type': mime, 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff' })
         return res.end(data)
       }
-      if (req.method === 'GET' && !query.get('session_id')) return send(res, 200, await hub.read())
+      if (req.method === 'GET' && !query.get('session_id')) return send(res, 200, await readHub())
       let input
       if (req.method === 'POST') {
         if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: 'JSON required' })
@@ -116,6 +135,7 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
           const before = scoped ? changedScope(await hub.read(), input) : undefined
           try { value = await hub.change(input) }
           finally {
+            invalidateHub()
             if (installs.includes(input.action)) {
               const after = changedScope(value, input)
               const owners = input.action === 'resolve-skill-conflict' ? input.botId
@@ -205,5 +225,5 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
       return send(res, 200, { supported: true, goal: goalSnapshot(agent.session) })
     } catch (error) { return send(res, error.status ?? 400, { error: error.message }) }
   } })
-  return () => { access.close(); unregister?.(); return terminal.close() }
+  return () => { disposeInvalidation?.(); access.close(); unregister?.(); return terminal.close() }
 }

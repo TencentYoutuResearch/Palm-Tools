@@ -47,6 +47,7 @@ const PUBLISH_CHUNK_MAX_EVENTS = 128
 // Periodic work comes after command admission. Bound cold history replay so
 // the local UI and command mailbox get a chance between batches.
 const BACKGROUND_COLD_BATCH = 1
+const BACKGROUND_COLD_INTERVAL_MS = 2000
 const STARTUP_DIRECTORY_TTL_MS = 30_000
 const NON_INITIAL_DIRECTORY_TTL_MS = 5_000
 const POLICY_CHECK_INTERVAL_MS = 10_000
@@ -228,6 +229,7 @@ export class RuntimeBridge {
     historyCacheMaxBytes = HISTORY_CACHE_MAX_BYTES,
     dtoJsonCacheMaxBytes = KNOWN_DTO_JSON_MAX_BYTES,
   } = {}) {
+    this.backgroundColdNextAt = 0
     this.ctx = ctx; this.backend = backend; this.runtime = runtime; this.intervalMs = intervalMs
     this.idlePublishIntervalMs = idlePublishIntervalMs ?? Math.max(intervalMs, 5000)
     this.fullPublishIntervalMs = fullPublishIntervalMs ?? Math.max(this.idlePublishIntervalMs * 12, FULL_PUBLISH_FALLBACK_MS)
@@ -341,7 +343,7 @@ export class RuntimeBridge {
       const budgetAt = coldHistoryNextBudgetAt()
       if (budgetAt > now) earliest = Math.max(earliest, budgetAt)
     }
-    return earliest
+    return Math.max(earliest, this.backgroundColdNextAt)
   }
   hasDueColdBackfill(now = Date.now()) {
     if (!this.initialPublishDone || !this.known || !(this.lastDirectoryItems instanceof Map)) return false
@@ -564,6 +566,8 @@ export class RuntimeBridge {
     return snap
   }
   async publishSnapshot({ directoryOnly = false, coldLimit = Infinity, priorityIds = [], dirtyOnly = false, dirtyIds = [], coldOnly = false, listMaxAgeMs, source } = {}) {
+    const pacedCold = Number.isFinite(coldLimit)
+    if (pacedCold && Date.now() < this.backgroundColdNextAt) coldLimit = 0
     const requestedDirty = new Set([...this.dirtyIds, ...dirtyIds, ...priorityIds])
     this.dirtyIds.clear()
     this.dirty = false
@@ -1069,12 +1073,17 @@ export class RuntimeBridge {
       else this.extra.delete(id)
     }
     let firstError = null
+    let backgroundColdAttempted = false
     for (const item of work) {
       this.stop.signal.throwIfAborted()
       const { row, agent, stamp, getStampHash, unchanged, priority, previewOnly, legacyPreview } = item
       if (unchanged || item.skipped || item.deferred) {
         if (canColdBackfill && unchanged && !item.legacyPreview) this.coldQueue.delete(row.sessionId)
         continue
+      }
+      if (pacedCold && !agent && !priority && !previewOnly) {
+        backgroundColdAttempted = true
+        this.backgroundColdNextAt = Date.now() + BACKGROUND_COLD_INTERVAL_MS
       }
       if (!legacyPreview) this.coldStamps.delete(row.sessionId)
       if (!agent) this.liveState.delete(row.sessionId)
@@ -1310,6 +1319,7 @@ export class RuntimeBridge {
     } else if (!canIncremental && !canColdBackfill && !items.length) {
       await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [] })
     }
+    if (backgroundColdAttempted) this.backgroundColdNextAt = Date.now() + BACKGROUND_COLD_INTERVAL_MS
     if (firstError) {
       this.dirty = true
       for (const id of requestedDirty) this.dirtyIds.add(id)

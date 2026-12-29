@@ -1115,7 +1115,12 @@ test('startup publishes usable metadata and claims commands before bounded cold 
   release(); await turn
   assert.equal(bridge.startupHistoryStartedAt, undefined)
   assert.ok(bridge.coldQueue.size > 0, 'tracing timeout preserves pending history')
-  for (let i = 1; i < rows.length; i++) await bridge.tick()
+  await bridge.tick()
+  assert.deepEqual(reads, ['a'], 'the next pass cannot inspect cold history before the cooldown')
+  for (let i = 1; i < rows.length; i++) {
+    bridge.backgroundColdNextAt = 0
+    await bridge.tick()
+  }
   assert.deepEqual(reads, ['a','b','c','d','e','unknown-blank'])
   assert.equal(records.has('unknown-blank'), false, 'unverified blank draft is never published')
   assert.ok(['a','b','c','d','e'].every(id => records.get(id)?.cold_stamp))
@@ -1288,6 +1293,7 @@ test('checkpointed sessions fill missing previews without replaying history', as
 
   for (let slot = 0; slot < 3; slot++) {
     bridge.legacyPreviewNextAt = 0
+    bridge.backgroundColdNextAt = 0
     await bridge.publish({ coldLimit: 1 })
   }
   assert.deepEqual(inspected, ['legacy', 'unreadable', 'maintenance'])
@@ -1321,7 +1327,10 @@ test('automatic replay stats oversized logs before decode and keeps their direct
     return {}
   } })
   await bridge.publish({ directoryOnly: true })
-  for (let pass = 0; pass < 3; pass++) await bridge.publish({ coldLimit: 1 })
+  for (let pass = 0; pass < 3; pass++) {
+    bridge.backgroundColdNextAt = 0
+    await bridge.publish({ coldLimit: 1 })
+  }
   assert.deepEqual(stats, ['large', 'small'])
   assert.deepEqual(inspected, ['small'])
   const large = publications.find(entry => entry.session_id === 'large')
@@ -1815,8 +1824,10 @@ test('stale unopened history stays index-only while recent and explicitly reques
   await bridge.publish({ directoryOnly: true }); assert.equal(records.size, 4); assert.deepEqual(reads, [])
   await bridge.publish({ coldLimit: 2 }); assert.deepEqual(reads, ['recent'])
   await bridge.publish({ coldLimit: 0, priorityIds: ['old'] }); assert.deepEqual(reads, ['recent', 'old'])
+  bridge.backgroundColdNextAt = 0
   bridge.warmColdNextAt = 0
   await bridge.publish({ coldLimit: 2 }); assert.deepEqual(reads, ['recent', 'old', 'warm'])
+  bridge.backgroundColdNextAt = 0
   bridge.oldColdNextAt = 0
   await bridge.publish({ coldLimit: 2 }); assert.deepEqual(reads, ['recent', 'old', 'warm', 'older'])
 })
@@ -1875,7 +1886,9 @@ test('background replay tails oversized zstd logs without reading their full his
   assert.ok(records.get('large').cold_stamp)
   assert.equal(published.at(-1).events.at(-1).key, 'log:1')
   assert.ok(published.at(-1).dto.dsh_history_replay.tail_start > 0)
+  bridge.backgroundColdNextAt = 0
   await bridge.publish({ coldLimit: 1 })
+  bridge.backgroundColdNextAt = 0
   await bridge.publish({ coldLimit: 1 })
   assert.deepEqual(stats, ['large', 'small'])
   assert.deepEqual(reads, ['small'])
