@@ -651,7 +651,7 @@ void main() {
       Navigator.of(tester.element(find.byType(VideoPlayer))).pop();
       await tester.pumpAndSettle();
 
-      // 2. Explicit 403 -> fail-closed even when local cached file exists.
+      // 2. Explicit 403 -> fail-closed AND evicts local cached file before rethrowing.
       mode = 'forbidden';
       openedSources.clear();
       await tester.tap(find.text('open'));
@@ -663,8 +663,28 @@ void main() {
       );
       expect(openedSources, isEmpty);
       expect(find.byType(VideoPlayer), findsNothing);
+      final after403 = await tester.runAsync<File?>(
+        () => cache.lookup(
+          api,
+          sessionId: 7,
+          remotePath: '/work/cached.mp4',
+          preferredName: 'cached.mp4',
+        ),
+      );
+      expect(after403, isNull);
 
-      // 3. Explicit 404 -> fail-closed even when local cached file exists.
+      // Re-seed cache and verify explicit JSON 404 (`session unavailable`) also evicts and fails closed.
+      await tester.runAsync(
+        () => cache.fetch(
+          api,
+          sessionId: 7,
+          remotePath: '/work/cached.mp4',
+          preferredName: 'cached.mp4',
+          expectedSize: mp4Bytes.length,
+          expectedMtime: '1000',
+          expectedEtag: 'W/"v1"',
+        ),
+      );
       mode = 'not_found';
       caughtError = null;
       await tester.tap(find.text('open'));
@@ -675,9 +695,29 @@ void main() {
         isA<ApiException>().having((e) => e.status, 'status', 404),
       );
       expect(openedSources, isEmpty);
+      final after404 = await tester.runAsync<File?>(
+        () => cache.lookup(
+          api,
+          sessionId: 7,
+          remotePath: '/work/cached.mp4',
+          preferredName: 'cached.mp4',
+        ),
+      );
+      expect(after404, isNull);
 
-      // 4. Slow stat exceeding cachedStatTimeout -> plays cached file without blocking,
+      // 4. Re-seed cache for slow stat exceeding cachedStatTimeout -> plays cached file without blocking,
       // and late stale stat evicts cache in background.
+      await tester.runAsync(
+        () => cache.fetch(
+          api,
+          sessionId: 7,
+          remotePath: '/work/cached.mp4',
+          preferredName: 'cached.mp4',
+          expectedSize: mp4Bytes.length,
+          expectedMtime: '1000',
+          expectedEtag: 'W/"v1"',
+        ),
+      );
       mode = 'slow';
       caughtError = null;
       await tester.tap(find.text('open'));
@@ -715,6 +755,85 @@ void main() {
         if (afterEvict == null) break;
       }
       expect(afterEvict, isNull);
+    },
+  );
+
+  testWidgets(
+    'slow statSessionFile that later resolves with 403/404 evicts cache silently in background',
+    (tester) async {
+      final mp4Bytes = List<int>.generate(48, (i) => i + 7);
+      final lateForbidden = Completer<SessionFsEntry>();
+      final api = _FakeMediaApi(
+        bytes: mp4Bytes,
+        statBuilder: (_, _) => lateForbidden.future,
+      );
+
+      final tmp = Directory.systemTemp.createTempSync('kode-video-late403-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final cache = SessionArtifactCache.withCacheDirectory(tmp);
+      await tester.runAsync(
+        () => cache.fetch(
+          api,
+          sessionId: 7,
+          remotePath: '/work/revoked.mp4',
+          preferredName: 'revoked.mp4',
+          expectedSize: mp4Bytes.length,
+          expectedMtime: '1000',
+          expectedEtag: 'W/"v1"',
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => openSessionRemoteFile(
+                  context,
+                  api: api,
+                  cache: cache,
+                  sessionId: 7,
+                  path: '/work/revoked.mp4',
+                  name: 'revoked.mp4',
+                  cachedStatTimeout: const Duration(milliseconds: 30),
+                  networkControllerFactory: (_, _) =>
+                      _FakeVideoController(source: 'network'),
+                  fileControllerFactory: (_) =>
+                      _FakeVideoController(source: 'file'),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('open'));
+      await _pumpUntil(
+        tester,
+        () => find.byType(VideoPlayer).evaluate().isNotEmpty,
+      );
+      await tester.pumpAndSettle();
+
+      // Late 403 arrives after playback already degraded to cache -> evicts cache without throwing.
+      lateForbidden.completeError(
+        ApiException(403, 'forbidden', 'revoked on desktop'),
+      );
+      File? afterLate403;
+      for (var i = 0; i < 40; i++) {
+        await tester.pump();
+        afterLate403 = await tester.runAsync<File?>(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          return cache.lookup(
+            api,
+            sessionId: 7,
+            remotePath: '/work/revoked.mp4',
+            preferredName: 'revoked.mp4',
+          );
+        });
+        if (afterLate403 == null) break;
+      }
+      expect(afterLate403, isNull);
     },
   );
 }

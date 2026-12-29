@@ -979,6 +979,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
             attachments: attachments,
             mode: mode,
             text: text,
+            sessionId: _boundSessionId,
             contextProposal: contextProposal,
             targetDeviceId: targetDeviceId,
             backendKey: _boundSessionId == null ? preferred?.backendKey : null,
@@ -1288,15 +1289,15 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
       );
     }
     final normalizedOriginNode = originNodeId?.trim();
-    final targetNode = _targetSessionNodeId(originSessionId);
-    if (normalizedOriginNode != null &&
-        normalizedOriginNode.isNotEmpty &&
-        targetNode != null &&
-        targetNode.isNotEmpty &&
-        normalizedOriginNode != targetNode) {
-      throw const FormatException(
-        'This attachment belongs to a different device and cannot be opened here.',
-      );
+    if (normalizedOriginNode != null && normalizedOriginNode.isNotEmpty) {
+      final targetNode = _targetSessionNodeId(originSessionId);
+      if (targetNode == null ||
+          targetNode.isEmpty ||
+          normalizedOriginNode != targetNode) {
+        throw const FormatException(
+          'This attachment belongs to a different device and cannot be opened here.',
+        );
+      }
     }
     final api = ref.read(apiClientProvider);
     if (api == null) {

@@ -2731,6 +2731,176 @@ void main() {
       expect(find.byType(VideoPlayer), findsNothing);
     },
   );
+
+  testWidgets(
+    'PA Chat allows same-session same-node mp4, fails closed when target node is unknown, and binds optimistic PaChatEntry sessionId',
+    (tester) async {
+      const sameNodeVideo = '/tmp/kode-attachments/upload-pa-4/same_node.mp4';
+      const unknownTargetNodeVideo =
+          '/tmp/kode-attachments/upload-pa-5/unknown_target.mp4';
+
+      final tmp = Directory.systemTemp.createTempSync('kode-pa-node-bind-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      const pathProviderChannel = MethodChannel(
+        'plugins.flutter.io/path_provider',
+      );
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            pathProviderChannel,
+            (call) async => tmp.path,
+          );
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pathProviderChannel, null),
+      );
+      final cache = SessionArtifactCache.withCacheDirectory(tmp);
+
+      // 1. Same session + same node -> allowed and opens VideoPlayer.
+      final sameNodeApi = _FakePaApi()
+        ..activeSessionCursor = '77'
+        ..historyBySession = {
+          77: [
+            Envelope.fromJson({
+              'type': 'meta',
+              'session_id': 77,
+              'node_id': 'node-local',
+              'ts': 1700000000500,
+              'payload': {'model': 'claude-sonnet-4'},
+            }),
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 77,
+              'node_id': 'node-local',
+              'ts': 1700000001000,
+              'payload': {
+                'id': 'u-mp4-same-node',
+                'role': 'user',
+                'text': composeAttachmentMessage('同节点视频', [sameNodeVideo]),
+                'timestamp_ms': 1700000001000,
+              },
+            }),
+          ],
+        };
+      final openedUris = <Uri>[];
+      final router1 = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        _wrapRouter(
+          sameNodeApi,
+          router: router1,
+          extraOverrides: [
+            sessionArtifactCacheProvider.overrideWithValue(cache),
+            videoPreviewFactoriesProvider.overrideWithValue((
+              network: (uri, _) {
+                openedUris.add(uri);
+                return _FakePaVideoController();
+              },
+              file: (_) => _FakePaVideoController(),
+            )),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('same_node.mp4'));
+      for (var i = 0; i < 40; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+        if (find.byType(VideoPlayer).evaluate().isNotEmpty) break;
+      }
+      await tester.pumpAndSettle();
+      expect(sameNodeApi.statCalls, [(sessionId: 77, path: sameNodeVideo)]);
+      expect(openedUris, hasLength(1));
+      expect(find.byType(VideoPlayer), findsOneWidget);
+
+      // 2. Non-empty originNodeId when targetNode cannot be resolved -> fail-closed (not fail-open).
+      final unknownNodeApi = _FakePaApi()
+        ..activeSessionCursor = '77'
+        ..historyBySession = {
+          77: [
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 77,
+              'node_id': 'node-local',
+              'ts': 1700000001000,
+              'payload': {
+                'id': 'u-mp4-unknown-target',
+                'role': 'user',
+                'text': composeAttachmentMessage('未知目标节点视频', [
+                  unknownTargetNodeVideo,
+                ]),
+                'timestamp_ms': 1700000001000,
+              },
+            }),
+          ],
+        };
+      final router2 = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        _wrapRouter(
+          unknownNodeApi,
+          router: router2,
+          extraOverrides: [
+            sessionArtifactCacheProvider.overrideWithValue(cache),
+            videoPreviewFactoriesProvider.overrideWithValue((
+              network: (_, _) => _FakePaVideoController(),
+              file: (_) => _FakePaVideoController(),
+            )),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('unknown_target.mp4'));
+      await tester.pumpAndSettle();
+      expect(unknownNodeApi.statCalls, isEmpty);
+      expect(find.byType(VideoPlayer), findsNothing);
+      expect(
+        find.textContaining('belongs to a different device'),
+        findsOneWidget,
+      );
+
+      // 3. Optimistic/failed PaChatEntry preserves bound sessionId during send().
+      final container = ProviderContainer(
+        overrides: [
+          endpointProvider.overrideWith((_) => unknownNodeApi.endpoint),
+          apiClientProvider.overrideWithValue(unknownNodeApi),
+        ],
+      );
+      addTearDown(container.dispose);
+      final receipt = await container
+          .read(paChatProvider.notifier)
+          .send(
+            text: '发送带视频的乐观消息',
+            sessionId: 77,
+            attachments: const [
+              {'path': sameNodeVideo},
+            ],
+          );
+      expect(receipt, isNotNull);
+      final entries = container.read(paChatProvider);
+      expect(entries, hasLength(1));
+      expect(entries.single.sessionId, 77);
+    },
+  );
 }
 
 class _FakePaVideoController extends ValueNotifier<VideoPlayerValue>

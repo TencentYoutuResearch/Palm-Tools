@@ -583,6 +583,175 @@ void main() {
       isNull,
     );
   });
+
+  test('SessionArtifactCache isolates concurrent non-forceRefresh fetches by validator, coalesces identical validators, and releases slot lock on error', () async {
+    final firstStarted = Completer<void>();
+    final releaseFirst = Completer<void>();
+    final sameValidatorStarted = Completer<void>();
+    final releaseSameValidator = Completer<void>();
+    final failingStarted = Completer<void>();
+    final releaseFailing = Completer<void>();
+    var diffSeq = 0;
+    var sameSeq = 0;
+    var errSeq = 0;
+    final v1Bytes = [1, 1, 1, 1];
+    final v2Bytes = [2, 2, 2, 2, 2];
+    final sameBytes = [3, 3, 3];
+    final recoveredBytes = [4, 4, 4, 4];
+
+    final (_, api) = await _serve((req) async {
+      final path = req.uri.queryParameters['path'];
+      if (path == 'clips/diff.mp4') {
+        final seq = ++diffSeq;
+        if (seq == 1) {
+          firstStarted.complete();
+          await releaseFirst.future;
+          req.response.statusCode = 200;
+          req.response.add(v1Bytes);
+          await req.response.close();
+          return;
+        }
+        req.response.statusCode = 200;
+        req.response.add(v2Bytes);
+        await req.response.close();
+        return;
+      }
+      if (path == 'clips/same.mp4') {
+        sameSeq++;
+        sameValidatorStarted.complete();
+        await releaseSameValidator.future;
+        req.response.statusCode = 200;
+        req.response.add(sameBytes);
+        await req.response.close();
+        return;
+      }
+      if (path == 'clips/err.mp4') {
+        final seq = ++errSeq;
+        if (seq == 1) {
+          failingStarted.complete();
+          await releaseFailing.future;
+          await _json(req, 500, {'detail': 'transient server error'});
+          return;
+        }
+        req.response.statusCode = 200;
+        req.response.add(recoveredBytes);
+        await req.response.close();
+        return;
+      }
+      if (path == 'missing_session') {
+        await _json(req, 404, {'detail': 'session unavailable'});
+        return;
+      }
+      req.response.statusCode = 404;
+      await req.response.close();
+    });
+
+    // Verify JSON 404 `{"detail":"session unavailable"}` maps to ApiException(404), NOT unsupported.
+    await expectLater(
+      api.statSessionFile(99, 'missing_session'),
+      throwsA(
+        isA<ApiException>()
+            .having((e) => e.status, 'status', 404)
+            .having((e) => e.error, 'error', isNot('unsupported'))
+            .having((e) => e.detail, 'detail', 'session unavailable'),
+      ),
+    );
+
+    final tmp = Directory.systemTemp.createTempSync('kode-artifact-inflight-');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final cache = SessionArtifactCache.withCacheDirectory(tmp);
+
+    // 1. Two concurrent non-forceRefresh fetches with DIFFERENT validators must NOT coalesce.
+    final diff1 = cache.fetch(
+      api,
+      sessionId: 12,
+      remotePath: 'clips/diff.mp4',
+      preferredName: 'diff.mp4',
+      expectedSize: v1Bytes.length,
+      expectedMtime: '1000',
+      expectedEtag: 'W/"v1"',
+    );
+    await firstStarted.future;
+    final diff2 = cache.fetch(
+      api,
+      sessionId: 12,
+      remotePath: 'clips/diff.mp4',
+      preferredName: 'diff.mp4',
+      expectedSize: v2Bytes.length,
+      expectedMtime: '2000',
+      expectedEtag: 'W/"v2"',
+    );
+    releaseFirst.complete();
+    await diff1;
+    final res2 = await diff2;
+    expect(diffSeq, 2);
+    expect(res2.file.readAsBytesSync(), v2Bytes);
+    expect(
+      await cache.lookup(
+        api,
+        sessionId: 12,
+        remotePath: 'clips/diff.mp4',
+        preferredName: 'diff.mp4',
+        expectedSize: v2Bytes.length,
+        expectedMtime: '2000',
+        expectedEtag: 'W/"v2"',
+      ),
+      isNotNull,
+    );
+
+    // 2. Two concurrent non-forceRefresh fetches with the SAME validator coalesce to 1 download.
+    final same1 = cache.fetch(
+      api,
+      sessionId: 12,
+      remotePath: 'clips/same.mp4',
+      preferredName: 'same.mp4',
+      expectedSize: sameBytes.length,
+      expectedMtime: '3000',
+      expectedEtag: 'W/"same"',
+    );
+    await sameValidatorStarted.future;
+    final same2 = cache.fetch(
+      api,
+      sessionId: 12,
+      remotePath: 'clips/same.mp4',
+      preferredName: 'same.mp4',
+      expectedSize: sameBytes.length,
+      expectedMtime: '3000',
+      expectedEtag: 'W/"same"',
+    );
+    releaseSameValidator.complete();
+    final sameResults = await Future.wait([same1, same2]);
+    expect(sameSeq, 1);
+    expect(sameResults[0].file.path, sameResults[1].file.path);
+    expect(sameResults[1].file.readAsBytesSync(), sameBytes);
+
+    // 3. A failing download releases _serializedForSlot so the next queued download succeeds.
+    final err1 = cache.fetch(
+      api,
+      sessionId: 12,
+      remotePath: 'clips/err.mp4',
+      preferredName: 'err.mp4',
+      expectedSize: recoveredBytes.length,
+      expectedEtag: 'W/"err-1"',
+    );
+    await failingStarted.future;
+    final err2 = cache.fetch(
+      api,
+      sessionId: 12,
+      remotePath: 'clips/err.mp4',
+      preferredName: 'err.mp4',
+      expectedSize: recoveredBytes.length,
+      expectedEtag: 'W/"err-2"',
+    );
+    releaseFailing.complete();
+    await expectLater(
+      err1,
+      throwsA(isA<ApiException>().having((e) => e.status, 'status', 500)),
+    );
+    final recovered = await err2;
+    expect(errSeq, 2);
+    expect(recovered.file.readAsBytesSync(), recoveredBytes);
+  });
 }
 
 class _CollectSink implements IOSink {

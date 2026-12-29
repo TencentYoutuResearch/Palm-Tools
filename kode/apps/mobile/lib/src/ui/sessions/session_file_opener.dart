@@ -119,39 +119,48 @@ Future<void> openSessionRemoteFile(
     } on TimeoutException {
       degradedToLocalCache = true;
       // Silently revalidate in the background so stale/revoked cache is evicted
-      // before the next open.
+      // before the next open. Guard every I/O step so background revalidation
+      // can never surface an unhandled async exception.
       unawaited(
-        statFuture.then<void>(
-          (lateStat) async {
-            final stillValid = await cache.lookup(
-              api,
-              sessionId: sessionId,
-              remotePath: path,
-              preferredName: lateStat.name.isNotEmpty ? lateStat.name : name,
-              expectedSize: lateStat.size,
-              expectedMtime: lateStat.mtime,
-              expectedEtag: lateStat.etag,
-            );
-            if (stillValid == null) {
-              await cache.evict(
-                api,
-                sessionId: sessionId,
-                remotePath: path,
-                preferredName: name,
-              );
-            }
-          },
-          onError: (Object error, StackTrace _) async {
-            if (_isExplicitStatDenial(error)) {
-              await cache.evict(
-                api,
-                sessionId: sessionId,
-                remotePath: path,
-                preferredName: name,
-              );
-            }
-          },
-        ),
+        statFuture
+            .then<void>(
+              (lateStat) async {
+                try {
+                  final stillValid = await cache.lookup(
+                    api,
+                    sessionId: sessionId,
+                    remotePath: path,
+                    preferredName: lateStat.name.isNotEmpty
+                        ? lateStat.name
+                        : name,
+                    expectedSize: lateStat.size,
+                    expectedMtime: lateStat.mtime,
+                    expectedEtag: lateStat.etag,
+                  );
+                  if (stillValid == null) {
+                    await cache.evict(
+                      api,
+                      sessionId: sessionId,
+                      remotePath: path,
+                      preferredName: name,
+                    );
+                  }
+                } catch (_) {}
+              },
+              onError: (Object error, StackTrace _) async {
+                try {
+                  if (_isExplicitStatDenial(error)) {
+                    await cache.evict(
+                      api,
+                      sessionId: sessionId,
+                      remotePath: path,
+                      preferredName: name,
+                    );
+                  }
+                } catch (_) {}
+              },
+            )
+            .catchError((Object _) {}),
       );
     } on ApiException catch (error) {
       if (error.error == 'unsupported') {
@@ -159,6 +168,16 @@ Future<void> openSessionRemoteFile(
       } else if (_isTransientStatFailure(error)) {
         degradedToLocalCache = true;
       } else {
+        if (_isExplicitStatDenial(error)) {
+          await cache
+              .evict(
+                api,
+                sessionId: sessionId,
+                remotePath: path,
+                preferredName: name,
+              )
+              .catchError((Object _) {});
+        }
         rethrow;
       }
     } catch (error) {
