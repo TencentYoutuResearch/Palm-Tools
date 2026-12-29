@@ -285,7 +285,7 @@ pub(super) fn remove(
     .map_err(|e| e.to_string())?;
     let outcome = (|| -> std::result::Result<Value, String> {
         let path = Path::new(&worktree.path);
-        if Live::collect(hub).online(path) {
+        if Live::collect(hub).online(worktree.owner_session_id.as_deref(), path) {
             return Err("session_online".into());
         }
         if resolve(path, "HEAD").as_deref() != Some(&worktree.head) {

@@ -74,7 +74,7 @@ GitHub 仓库（`github` 或 `origin`）优先检查目标主分支远端跟踪�
 
 `merge_evidence` 为 null 或含 `source`、`pr_number`、`merge_commit`、`base_ref`、`head_ref_oid` 的对象。PR 来源根据父提交数量和末次提交的 patch-id 推断，单提交 rebase 可能与 squash 无法区分，按 squash 展示。推断不影响清理资格。每个仓库每分钟最多进行一次批量查询（至多 100 个 HEAD，每个最多 5 个关联 PR，超时 4 秒），查询失败或无匹配时仅采信直接祖先证据。
 
-会话锁记录归属。未归档的在线会话以当前 cwd 判定占用，工作中的 execution_cwd 也受保护。idle 会话已有当前 cwd 时忽略旧 execution_cwd。
+会话锁记录归属。未归档的在线会话以当前 cwd 判定占用，工作中的 execution_cwd 也受保护。idle 会话已有当前 cwd 时忽略旧 execution_cwd。在线运行时尚未发布任何目录时，暂时保护它拥有的工作树。
 
 新增 ledger 区段 `removals`（与 `worktree-ledger` 同文档，由 `LEDGER_GATE` 保护），每条：
 

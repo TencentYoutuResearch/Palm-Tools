@@ -221,7 +221,7 @@ impl Cache {
             let mut cold = HashMap::new();
             for (primary, (at, view)) in &idle {
                 if view.worktrees.iter().any(|w| w.session_online
-                    || live.online(Path::new(&w.path))) {
+                    || live.online(w.owner_session_id.as_deref(), Path::new(&w.path))) {
                     continue;
                 }
                 for entry in &view.repo.listed {

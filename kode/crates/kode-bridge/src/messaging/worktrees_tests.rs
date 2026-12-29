@@ -1898,23 +1898,28 @@ async fn dsh_worktree_cleanup_follows_runtime_activity() {
     f.hub.store.register(crate::messaging::model::RegisterRequest {
         session_id: owner.into(), title: "Worker".into(), runtime: "dsh".into(), owner_token: None,
     }).unwrap();
-    let publish = |status| {
+    let publish = |status, cwd: &Path| {
         let publication = serde_json::from_value(json!({
             "runtime": "dsh", "boot_id": "worktree-test",
             "sessions": [{"session_id": "runtime-worker", "events": [],
-                "dto": {"status": status, "cwd": key(&repo), "execution_cwd":key(&path), "native_thread_id": owner}}]
+                "dto": {"status": status, "cwd": key(cwd), "execution_cwd":key(&path), "native_thread_id": owner}}]
         })).unwrap();
         f._ctx.runtimes.publish(&f._ctx, publication).unwrap();
     };
     let clean = || cleanup(&f.hub, CleanupInput { worktree_path: Some(key(&path)), ..Default::default() }).unwrap();
-    publish("busy");
+    publish("busy", &repo);
     assert_eq!(f.worktree(&repo, &path)["session_online"], true);
     assert_eq!(f.worktree(&repo, &path)["cleanable"], false);
     assert_eq!(clean()["skipped"][0]["reason"], "session_online");
-    publish("idle");
+    publish("idle", &path);
+    assert_eq!(clean()["skipped"][0]["reason"], "session_online");
+    publish("idle", &repo);
+    assert_eq!(f.worktree(&repo, &path)["locked"], true);
     assert_eq!(f.worktree(&repo, &path)["session_online"], false);
     assert_eq!(f.worktree(&repo, &path)["cleanable"], true);
     assert_eq!(clean()["removed"][0]["path"], key(&path).as_str());
+    assert!(!path.exists());
+    assert!(resolve(&repo, "refs/heads/feat/worker").is_some());
 }
 
 #[tokio::test]

@@ -4,7 +4,8 @@
 //! Repositories come from workspace directories, session cwds and the
 //! `worktree-ledger` document, deduplicated by `git rev-parse
 //! --git-common-dir`. Whether a worktree's work already reached its base is
-//! decided in four layers, cheapest first, so squash, cherry-pick and rebase
+//! decided on GitHub by ancestry or verified PR evidence. Other repositories
+//! use four layers, cheapest first, so squash, cherry-pick and rebase
 //! merges that rewrite SHAs are still recognised: a merged MR, plain ancestry,
 //! `git cherry` patch ids, and finally `git merge-tree --write-tree`, whose
 //! result equals the base tree when the base already holds every change (also
@@ -1177,6 +1178,7 @@ fn candidates(hub: &Hub, ledger: &Value) -> Vec<PathBuf> {
 /// Locks identify owners. Only current checkout use prevents removal.
 #[derive(Default)]
 struct Live {
+    unknown_cwd: HashSet<String>,
     cwds: Vec<PathBuf>,
 }
 impl Live {
@@ -1186,9 +1188,11 @@ impl Live {
         let lifecycle = hub.store.document(super::session_lifecycle::DOCUMENT).unwrap_or_default();
         let workspaces = hub.store.document("workspaces").unwrap_or_default();
         let archived = super::session_lifecycle::archive_projection(&workspaces["value"], &lifecycle["value"]);
-        let dsh_online = ctx.runtimes.available("dsh");
+        let mut online = HashMap::new();
         for (id, dto) in ctx.runtimes.published_rows().iter() {
-            if dto["status"] == "exited" || (dto["runtime"] == "dsh" && !dsh_online)
+            if dto["status"] == "exited"
+                || dto["runtime"].as_str().is_some_and(|runtime|
+                    !*online.entry(runtime.to_owned()).or_insert_with(|| ctx.runtimes.available(runtime)))
                 || archived.contains(&format!("kode:runtime:gui:{id}"))
                 || ["runtime_session_id", "session_uuid", "native_thread_id"].iter()
                     .any(|f| dto[*f].as_str().is_some_and(|v| archived.contains(v))) {
@@ -1196,6 +1200,14 @@ impl Live {
             }
             let cwd = dto["cwd"].as_str().filter(|v| !v.is_empty());
             let execution = dto["execution_cwd"].as_str().filter(|v| !v.is_empty());
+            // A newly published runtime can precede its first cwd report.
+            // Protect its owner until it reports a location or exits.
+            if cwd.is_none() && execution.is_none() {
+                live.unknown_cwd.insert(format!("kode:runtime:gui:{id}"));
+                for field in ["runtime_session_id", "session_uuid", "native_thread_id"] {
+                    live.unknown_cwd.extend(dto[field].as_str().filter(|v| !v.is_empty()).map(str::to_owned));
+                }
+            }
             live.cwds.extend(cwd.map(|v| normal(Path::new(v))));
             if dto["status"] != "idle" || cwd.is_none() {
                 live.cwds.extend(execution.map(|v| normal(Path::new(v))));
@@ -1208,8 +1220,8 @@ impl Live {
         }
         live
     }
-    fn online(&self, path: &Path) -> bool {
-        self.cwds.iter().any(|cwd| cwd.starts_with(path))
+    fn online(&self, owner: Option<&str>, path: &Path) -> bool {
+        owner.is_some_and(|id| self.unknown_cwd.contains(id)) || self.cwds.iter().any(|cwd| cwd.starts_with(path))
     }
 }
 
@@ -1593,7 +1605,7 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan
     let dirty = dirty_count > 0;
     let lock_owner = entry.locked.as_deref().and_then(|r| r.strip_prefix("kode:")).map(str::to_owned);
     let owner = meta.owner_session_id.clone().or(lock_owner);
-    let session_online = env.live.online(&entry.path);
+    let session_online = env.live.online(owner.as_deref(), &entry.path);
     let mr = meta.mr();
     let merge_policy = meta.merge_policy.clone().filter(|p| MERGE_POLICIES.contains(&p.as_str())).unwrap_or_else(|| "sync_primary".into());
     let base_branch = if is_primary { Some(view.expected_branch.clone()) } else { meta.base_branch.clone().or_else(|| Some(view.expected_branch.clone())) };
