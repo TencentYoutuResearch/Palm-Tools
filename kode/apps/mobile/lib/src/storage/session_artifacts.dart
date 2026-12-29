@@ -71,18 +71,120 @@ class SessionArtifactCache {
     return cleaned.length > 120 ? cleaned.substring(cleaned.length - 120) : cleaned;
   }
 
-  Future<File> _targetFile(
+  Future<File> _resolveTargetFile(
     ApiClient api,
     int sessionId,
     String remotePath, {
     String? preferredName,
+    bool createSlot = false,
   }) async {
     final root = await _directory();
-    final slot = Directory('${root.path}/${_cacheKey(api, sessionId, remotePath)}');
-    await slot.create(recursive: true);
+    final slot = Directory(
+      '${root.path}/${_cacheKey(api, sessionId, remotePath)}',
+    );
+    if (createSlot) {
+      await slot.create(recursive: true);
+    }
     return File(
       '${slot.path}/${sanitizeFileName(remotePath, preferredName: preferredName)}',
     );
+  }
+
+  File _metaFileFor(File target) => File('${target.path}.meta.json');
+
+  Future<({int? size, String? mtime, String? etag})?> _readMetadata(
+    File target,
+  ) async {
+    try {
+      final metaFile = _metaFileFor(target);
+      if (!await metaFile.exists()) return null;
+      final decoded = jsonDecode(await metaFile.readAsString());
+      if (decoded is! Map) return null;
+      final size = (decoded['size'] as num?)?.toInt();
+      final mtime = (decoded['mtime'] as String?)?.trim();
+      final etag = (decoded['etag'] as String?)?.trim();
+      return (
+        size: size,
+        mtime: (mtime != null && mtime.isNotEmpty) ? mtime : null,
+        etag: (etag != null && etag.isNotEmpty) ? etag : null,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _writeMetadata(
+    File target, {
+    required int size,
+    String? mtime,
+    String? etag,
+  }) async {
+    final metaFile = _metaFileFor(target);
+    final part = File('${metaFile.path}.${_partSeq++}.part');
+    try {
+      final payload = <String, Object?>{
+        'size': size,
+        if (mtime != null && mtime.trim().isNotEmpty) 'mtime': mtime.trim(),
+        if (etag != null && etag.trim().isNotEmpty) 'etag': etag.trim(),
+      };
+      await part.writeAsString(jsonEncode(payload));
+      await part.rename(metaFile.path);
+    } catch (_) {
+      await part.delete().catchError((_) => part);
+    }
+  }
+
+  /// Looks up a previously cached file for [remotePath] and validates it
+  /// against optional remote metadata ([expectedSize], [expectedMtime],
+  /// [expectedEtag]).
+  ///
+  /// Returns the local [File] only when it exists on disk, is non-empty, and
+  /// satisfies every supplied metadata constraint.
+  Future<File?> lookup(
+    ApiClient api, {
+    required int sessionId,
+    required String remotePath,
+    String? preferredName,
+    int? expectedSize,
+    String? expectedMtime,
+    String? expectedEtag,
+  }) async {
+    final target = await _resolveTargetFile(
+      api,
+      sessionId,
+      remotePath,
+      preferredName: preferredName,
+      createSlot: false,
+    );
+    if (!await target.exists()) return null;
+    final actualSize = await target.length();
+    if (actualSize <= 0) return null;
+
+    if (expectedSize != null) {
+      if (expectedSize <= 0 || actualSize != expectedSize) {
+        return null;
+      }
+    }
+
+    final meta = await _readMetadata(target);
+    if (meta?.size != null && meta!.size != actualSize) {
+      return null;
+    }
+
+    final normalizedEtag = expectedEtag?.trim();
+    if (normalizedEtag != null && normalizedEtag.isNotEmpty) {
+      if (meta?.etag != normalizedEtag) return null;
+    }
+
+    final normalizedMtime = expectedMtime?.trim();
+    if (normalizedMtime != null && normalizedMtime.isNotEmpty) {
+      if (meta?.mtime != normalizedMtime) return null;
+    }
+
+    try {
+      await target.setLastModified(DateTime.now());
+    } catch (_) {}
+    return target;
   }
 
   /// Downloads [remotePath] from [sessionId] into the cache and returns the
@@ -102,31 +204,35 @@ class SessionArtifactCache {
     bool preferPreview = false,
     bool previewMedia = false,
     bool forceRefresh = false,
+    int? expectedSize,
+    String? expectedMtime,
+    String? expectedEtag,
   }) async {
     final key =
         '${_cacheKey(api, sessionId, remotePath)}::${preferPreview ? 'p' : 'd'}::${previewMedia ? 'm' : 't'}';
     if (!forceRefresh) {
-      final target = await _targetFile(
+      final cached = await lookup(
         api,
-        sessionId,
-        remotePath,
+        sessionId: sessionId,
+        remotePath: remotePath,
         preferredName: preferredName,
+        expectedSize: expectedSize,
+        expectedMtime: expectedMtime,
+        expectedEtag: expectedEtag,
       );
-      if (await target.exists() && await target.length() > 0) {
-        try {
-          await target.setLastModified(DateTime.now());
-        } catch (_) {}
-        return (file: target, usedBinaryDownload: !preferPreview);
+      if (cached != null) {
+        return (file: cached, usedBinaryDownload: !preferPreview);
       }
     }
 
     var usedBinary = !preferPreview;
     Future<File> run() async {
-      final target = await _targetFile(
+      final target = await _resolveTargetFile(
         api,
         sessionId,
         remotePath,
         preferredName: preferredName,
+        createSlot: true,
       );
       Future<File> writeWith(Future<void> Function(IOSink sink) writer) async {
         final part = File('${target.path}.${_partSeq++}.part');
@@ -136,7 +242,17 @@ class SessionArtifactCache {
           await writer(sink);
           await sink.close();
           closed = true;
-          return await part.rename(target.path);
+          final saved = await part.rename(target.path);
+          final writtenSize = await saved.length();
+          final metadataMatchesSize =
+              expectedSize == null || writtenSize == expectedSize;
+          await _writeMetadata(
+            saved,
+            size: writtenSize,
+            mtime: metadataMatchesSize ? expectedMtime : null,
+            etag: metadataMatchesSize ? expectedEtag : null,
+          );
+          return saved;
         } catch (_) {
           if (!closed) {
             await sink.close().catchError((_) {});
@@ -204,14 +320,19 @@ class SessionArtifactCache {
     String? preferredName,
   }) async {
     try {
-      final target = await _targetFile(
+      final target = await _resolveTargetFile(
         api,
         sessionId,
         remotePath,
         preferredName: preferredName,
+        createSlot: false,
       );
       if (await target.exists()) {
         await target.delete();
+      }
+      final metaFile = _metaFileFor(target);
+      if (await metaFile.exists()) {
+        await metaFile.delete();
       }
     } catch (_) {}
   }
@@ -227,9 +348,24 @@ class SessionArtifactCache {
               await entry.delete();
             }
           } else if (entry is Directory) {
-            final stat = await entry.stat();
-            if (stat.modified.isBefore(cutoff)) {
-              await entry.delete(recursive: true);
+            var hasFreshArtifact = false;
+            await for (final child in entry.list()) {
+              try {
+                if (child is File && child.path.endsWith('.part')) {
+                  await child.delete();
+                } else if (child is File &&
+                    !child.path.endsWith('.meta.json')) {
+                  if (!(await child.lastModified()).isBefore(cutoff)) {
+                    hasFreshArtifact = true;
+                  }
+                }
+              } catch (_) {}
+            }
+            if (!hasFreshArtifact) {
+              final stat = await entry.stat();
+              if (stat.modified.isBefore(cutoff)) {
+                await entry.delete(recursive: true);
+              }
             }
           }
         } catch (_) {}

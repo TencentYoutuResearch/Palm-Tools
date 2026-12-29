@@ -309,6 +309,176 @@ void main() {
     expect(requests.last.path, '/api/v1/sessions/5/file-preview');
     expect(requests.last.queryParameters['media'], '1');
   });
+
+  test('statSessionFile parses optional mtime and etag metadata', () async {
+    final (_, api) = await _serve((req) async {
+      final path = req.uri.queryParameters['path'];
+      if (path == 'clips/demo.mp4') {
+        await _json(req, 200, {
+          'name': 'demo.mp4',
+          'mime': 'video/mp4',
+          'kind': 'video',
+          'size': 4096,
+          'mtimeMs': 1767050000123,
+          'etag': '"abc-123"',
+        });
+        return;
+      }
+      await _json(req, 200, {
+        'name': 'legacy.mp4',
+        'mime': 'video/mp4',
+        'kind': 'video',
+        'size': 2048,
+        'modified_secs': 1767050000,
+      });
+    });
+
+    final entry = await api.statSessionFile(9, 'clips/demo.mp4');
+    expect(entry.isVideo, isTrue);
+    expect(entry.size, 4096);
+    expect(entry.mtime, '1767050000123');
+    expect(entry.etag, '"abc-123"');
+
+    final legacy = await api.statSessionFile(9, 'clips/legacy.mp4');
+    expect(legacy.mtime, '1767050000');
+    expect(legacy.etag, isNull);
+  });
+
+  test('SessionArtifactCache validates size, mtime, etag and reuses unchanged cache', () async {
+    var payload = [0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70];
+    var downloads = 0;
+    final (_, api) = await _serve((req) async {
+      if (req.uri.path.endsWith('/fs-download')) {
+        downloads++;
+        req.response.statusCode = 200;
+        req.response.add(payload);
+        await req.response.close();
+        return;
+      }
+      req.response.statusCode = 404;
+      await req.response.close();
+    });
+
+    final tmp = Directory.systemTemp.createTempSync('kode-artifact-meta-');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final cache = SessionArtifactCache.withCacheDirectory(tmp);
+
+    // Cold lookup returns null without creating a file.
+    expect(
+      await cache.lookup(
+        api,
+        sessionId: 3,
+        remotePath: 'clips/a.mp4',
+        preferredName: 'a.mp4',
+        expectedSize: payload.length,
+        expectedMtime: '1000',
+        expectedEtag: 'etag-1',
+      ),
+      isNull,
+    );
+
+    // First fetch downloads and stores sidecar metadata.
+    final first = await cache.fetch(
+      api,
+      sessionId: 3,
+      remotePath: 'clips/a.mp4',
+      preferredName: 'a.mp4',
+      expectedSize: payload.length,
+      expectedMtime: '1000',
+      expectedEtag: 'etag-1',
+    );
+    expect(downloads, 1);
+    expect(first.file.readAsBytesSync(), payload);
+
+    // Unchanged metadata hits lookup and fetch without downloading again.
+    final hit = await cache.lookup(
+      api,
+      sessionId: 3,
+      remotePath: 'clips/a.mp4',
+      preferredName: 'a.mp4',
+      expectedSize: payload.length,
+      expectedMtime: '1000',
+      expectedEtag: 'etag-1',
+    );
+    expect(hit?.path, first.file.path);
+
+    final second = await cache.fetch(
+      api,
+      sessionId: 3,
+      remotePath: 'clips/a.mp4',
+      preferredName: 'a.mp4',
+      expectedSize: payload.length,
+      expectedMtime: '1000',
+      expectedEtag: 'etag-1',
+    );
+    expect(second.file.path, first.file.path);
+    expect(downloads, 1);
+
+    // Size-only servers (no mtime/etag) also hit cache when size matches.
+    expect(
+      await cache.lookup(
+        api,
+        sessionId: 3,
+        remotePath: 'clips/a.mp4',
+        preferredName: 'a.mp4',
+        expectedSize: payload.length,
+      ),
+      isNotNull,
+    );
+
+    // Mtime change invalidates cache even when size is identical.
+    expect(
+      await cache.lookup(
+        api,
+        sessionId: 3,
+        remotePath: 'clips/a.mp4',
+        preferredName: 'a.mp4',
+        expectedSize: payload.length,
+        expectedMtime: '2000',
+        expectedEtag: 'etag-1',
+      ),
+      isNull,
+    );
+
+    // Etag change invalidates cache and fetch re-downloads automatically.
+    payload = [0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70];
+    final refreshed = await cache.fetch(
+      api,
+      sessionId: 3,
+      remotePath: 'clips/a.mp4',
+      preferredName: 'a.mp4',
+      expectedSize: payload.length,
+      expectedMtime: '1000',
+      expectedEtag: 'etag-2',
+    );
+    expect(downloads, 2);
+    expect(refreshed.file.readAsBytesSync(), payload);
+
+    // Truncated local file on disk fails validation and triggers re-download.
+    refreshed.file.writeAsBytesSync([1, 2]);
+    expect(
+      await cache.lookup(
+        api,
+        sessionId: 3,
+        remotePath: 'clips/a.mp4',
+        preferredName: 'a.mp4',
+        expectedSize: payload.length,
+        expectedMtime: '1000',
+        expectedEtag: 'etag-2',
+      ),
+      isNull,
+    );
+
+    // Evict deletes both artifact and metadata sidecar.
+    await cache.evict(
+      api,
+      sessionId: 3,
+      remotePath: 'clips/a.mp4',
+      preferredName: 'a.mp4',
+    );
+    expect(await refreshed.file.exists(), isFalse);
+    expect(await File('${refreshed.file.path}.meta.json').exists(), isFalse);
+  });
 }
 
 class _CollectSink implements IOSink {

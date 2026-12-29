@@ -20,6 +20,8 @@ import '../../protocol/attachments.dart';
 import '../../storage/attachment_previews.dart';
 import '../sessions/attachment_views.dart';
 import '../sessions/composer_attachments.dart';
+import '../sessions/markdown_image.dart';
+import '../sessions/session_file_opener.dart';
 import '../../l10n/app_strings.dart';
 import '../../protocol/pa.dart';
 import '../../protocol/protocol.dart';
@@ -1234,14 +1236,77 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     });
   }
 
+  Future<void> _openRemoteWorkspaceFile({
+    required String path,
+    required String name,
+    PreviewLines? lines,
+    bool isDirectoryHint = false,
+  }) async {
+    final sessionId = _boundSessionId ?? ref.read(paVisibleSessionProvider);
+    if (sessionId == null) {
+      throw const FormatException(
+        'Connect to the desktop to preview this file.',
+      );
+    }
+    final api = ref.read(apiClientProvider);
+    if (api == null) {
+      throw const FormatException(
+        'Connect to the desktop to preview this file.',
+      );
+    }
+    final factories = ref.read(videoPreviewFactoriesProvider);
+    await openSessionRemoteFile(
+      context,
+      api: api,
+      cache: ref.read(sessionArtifactCacheProvider),
+      sessionId: sessionId,
+      path: path,
+      name: name,
+      lines: lines,
+      isDirectoryHint: isDirectoryHint,
+      isStillActive: () =>
+          mounted &&
+          (_boundSessionId ?? ref.read(paVisibleSessionProvider)) ==
+              sessionId &&
+          identical(ref.read(apiClientProvider), api),
+      networkControllerFactory: factories?.network,
+      fileControllerFactory: factories?.file,
+    );
+  }
+
+  Future<void> _openRemoteAttachment(String path) async {
+    final name = path.split(RegExp(r'[\\/]')).last;
+    try {
+      await _openRemoteWorkspaceFile(
+        path: path,
+        name: name.isEmpty ? path : name,
+      );
+    } catch (e) {
+      if (mounted) showRemoteFileOpenError(context, e);
+    }
+  }
+
   Future<void> _openLink(String raw) async {
     try {
       final link = MessageLink.parse(raw);
       if (link is WebsiteLink) {
         await launchUrl(link.uri, mode: LaunchMode.externalApplication);
+        return;
       }
-    } catch (_) {
-      // Ignore unlaunchable links inside PA chat.
+      final file = link as WorkspaceFileLink;
+      if ((_boundSessionId ?? ref.read(paVisibleSessionProvider)) == null) {
+        return;
+      }
+      await _openRemoteWorkspaceFile(
+        path: file.path,
+        name: file.name,
+        lines: file.lines,
+        isDirectoryHint: file.isDirectoryHint,
+      );
+    } catch (e) {
+      if (mounted && (e is ApiException || e is FormatException)) {
+        showRemoteFileOpenError(context, e);
+      }
     }
   }
 
@@ -2067,6 +2132,8 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
             },
           );
         }
+        final hasSession =
+            (_boundSessionId ?? ref.read(paVisibleSessionProvider)) != null;
         return _PaMessageBubble(
           privatePreviews: _privateFiles?.privatePreviews,
           role: item.payload['role'] as String? ?? 'assistant',
@@ -2079,6 +2146,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               item.payload['pa_context_proposal_title'] as String?,
           markdownCache: _markdownCache,
           onOpenLink: _openLink,
+          onOpenRemote: hasSession ? _openRemoteAttachment : null,
         );
       case 'tool_use':
         if (item.payload['relay_tool'] is Map) {
@@ -2110,6 +2178,7 @@ class _PaMessageBubble extends StatelessWidget {
     this.contextProposalTitle,
     this.privatePreviews,
     this.onOpenLink,
+    this.onOpenRemote,
   });
 
   final String role;
@@ -2122,6 +2191,7 @@ class _PaMessageBubble extends StatelessWidget {
   final Map<String, AttachmentPreview>? privatePreviews;
   final MessageMarkdownCache markdownCache;
   final ValueChanged<String>? onOpenLink;
+  final ValueChanged<String>? onOpenRemote;
 
   MarkdownStyleSheet _markdown(ColorScheme colors) {
     final textColor = colors.onSurface;
@@ -2276,6 +2346,7 @@ class _PaMessageBubble extends StatelessWidget {
                         MessageAttachments(
                           attachments: message.attachments,
                           privatePreviews: privatePreviews,
+                          openRemote: onOpenRemote,
                         ),
                       if (message.text.isNotEmpty)
                         Text(

@@ -13,20 +13,25 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:kode_mobile/src/api/api_client.dart';
 import 'package:kode_mobile/src/l10n/app_strings.dart';
+import 'package:kode_mobile/src/protocol/attachments.dart';
 import 'package:kode_mobile/src/protocol/bot_tasks.dart';
 import 'package:kode_mobile/src/protocol/memory.dart';
 import 'package:kode_mobile/src/protocol/pa.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
 import 'package:kode_mobile/src/protocol/session_setup.dart';
+import 'package:kode_mobile/src/storage/session_artifacts.dart';
 import 'package:kode_mobile/src/state/pa_providers.dart';
 import 'package:kode_mobile/src/state/providers.dart';
 import 'package:kode_mobile/src/ui/appearance.dart';
 import 'package:kode_mobile/src/ui/pa/pa_cockpit_screen.dart';
 import 'package:kode_mobile/src/ui/pa/pa_memory_screen.dart';
+import 'package:kode_mobile/src/ui/sessions/markdown_image.dart';
 import 'package:kode_mobile/src/ui/sessions/session_detail_screen.dart';
+import 'package:kode_mobile/src/ui/sessions/session_file_opener.dart';
 import 'package:kode_mobile/src/ui/sessions/sessions_screen.dart';
 import 'package:kode_mobile/src/ui/sessions/speech_dictation.dart';
 import 'package:kode_mobile/src/ui/theme.dart';
+import 'package:video_player/video_player.dart';
 
 part 'pa_alter_ego_cases.dart';
 
@@ -69,6 +74,8 @@ class _FakePaApi extends ApiClient {
       [];
   final List<String?> rotateThreadCalls = [];
   int clearEpisodesCalls = 0;
+  final List<({int sessionId, String path})> statCalls = [];
+  SessionFsEntry? statOverride;
 
   Map<int, List<Envelope>> historyBySession = {};
   Map<int, SessionDto> sessionsById = {
@@ -250,6 +257,21 @@ class _FakePaApi extends ApiClient {
   @override
   Future<SessionDto> getSession(int id) async =>
       sessionsById[id] ?? sessionsById.values.first;
+
+  @override
+  Future<SessionFsEntry> statSessionFile(int sessionId, String path) async {
+    statCalls.add((sessionId: sessionId, path: path));
+    return statOverride ??
+        SessionFsEntry(
+          name: path.split(RegExp(r'[\\/]')).last,
+          kind: 'video',
+          mime: 'video/mp4',
+          size: 4096,
+        );
+  }
+
+  @override
+  Future<Map<String, String>> mediaHeaders() async => const {};
 
   @override
   Future<BackendCatalogue> listBackends() async => BackendCatalogue.fromJson({
@@ -2503,6 +2525,123 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'PA Chat opens remote/expired mp4 attachment via openRemote callback',
+    (tester) async {
+      const remoteVideoPath = '/tmp/kode-attachments/upload-pa-1/clip.mp4';
+      final api = _FakePaApi()
+        ..activeSessionCursor = '77'
+        ..historyBySession = {
+          77: [
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 77,
+              'ts': 1700000001000,
+              'payload': {
+                'id': 'u-mp4-1',
+                'role': 'user',
+                'text': composeAttachmentMessage('帮我看这个录屏', [remoteVideoPath]),
+                'timestamp_ms': 1700000001000,
+              },
+            }),
+          ],
+        };
+      final tmp = Directory.systemTemp.createTempSync('kode-pa-video-test-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      const pathProviderChannel = MethodChannel(
+        'plugins.flutter.io/path_provider',
+      );
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            pathProviderChannel,
+            (call) async => tmp.path,
+          );
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pathProviderChannel, null),
+      );
+      final cache = SessionArtifactCache.withCacheDirectory(tmp);
+      final openedUris = <Uri>[];
+
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        _wrapRouter(
+          api,
+          router: router,
+          extraOverrides: [
+            sessionArtifactCacheProvider.overrideWithValue(cache),
+            videoPreviewFactoriesProvider.overrideWithValue((
+              network: (uri, _) {
+                openedUris.add(uri);
+                return _FakePaVideoController();
+              },
+              file: (_) => _FakePaVideoController(),
+            )),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('clip.mp4'), findsOneWidget);
+      expect(find.text('MP4 · Remote'), findsOneWidget);
+
+      await tester.tap(find.text('clip.mp4'));
+      for (var i = 0; i < 40; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+        if (find.byType(VideoPlayer).evaluate().isNotEmpty) break;
+      }
+      await tester.pumpAndSettle();
+
+      expect(api.statCalls, [(sessionId: 77, path: remoteVideoPath)]);
+      expect(openedUris, hasLength(1));
+      expect(openedUris.single.path, '/api/v1/sessions/77/media');
+      expect(openedUris.single.queryParameters['path'], remoteVideoPath);
+      expect(find.byType(VideoPlayer), findsOneWidget);
+      expect(find.textContaining('preview on this phone has expired'), findsNothing);
+    },
+  );
+}
+
+class _FakePaVideoController extends ValueNotifier<VideoPlayerValue>
+    implements VideoPlayerController {
+  _FakePaVideoController() : super(const VideoPlayerValue.uninitialized());
+
+  @override
+  int get playerId => VideoPlayerController.kUninitializedPlayerId;
+
+  @override
+  Future<void> initialize() async {
+    value = const VideoPlayerValue(
+      duration: Duration(seconds: 8),
+      size: Size(640, 360),
+      isInitialized: true,
+    );
+  }
+
+  @override
+  Future<void> play() async => value = value.copyWith(isPlaying: true);
+
+  @override
+  Future<void> pause() async => value = value.copyWith(isPlaying: false);
+
+  @override
+  Future<void> dispose() async => super.dispose();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _FakeSpeechEngine extends SpeechDictationEngine {
