@@ -1,0 +1,606 @@
+/** Regression tests for FE avatar & background performance optimizations (P0-3, P0-4, P1-6, P2-8):
+ * 1. P0-3: Stable subscribe callbacks in useAvatarStatus / useBotAvatarStatus / useCurrentSessionId / useBotsData / useBots;
+ *          memoized parent->children, dirSessionsById, and O(1) avatar library Map lookup; React.memo on AgentAvatar preserving redrawn URL updates;
+ *          AvatarChoices / BotAppearanceInline / PaAlterView grid preview=true ONLY on selected or hovered/focused item.
+ * 2. P0-4: styles.js removes per-frame CSS filter on motion video and promotes compositor layer (translateZ(0) + contain: strict);
+ *          PA cockpit downgrades backdrop-filter ONLY when motion dynamic video is active (preserving still/off/incognito).
+ * 3. P1-6: BackgroundVideo same-src DOM pooling across session switches + preload="none" in still mode;
+ *          w= sizing tiers (botBannerStyle=320, SidebarAgentAvatar=80, ConversationBackground=960/1280);
+ *          followBotsFreshness 5-min focus gate & loadAvatars zero-listener-notification on 304 / unchanged payload.
+ * 4. P2-8: SessionStatusAvatars eliminates JSON.stringify([...sessionStates].sort()) and throttles/filters MutationObserver bursts.
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+
+const appearanceSource = await readFile(new URL('../src/agent-client/session-appearance.js', import.meta.url), 'utf8')
+const botProfileSource = await readFile(new URL('../src/agent-client/bot-profile.js', import.meta.url), 'utf8')
+const modelSource = await readFile(new URL('../src/agent-client/agent-appearance-and-model.js', import.meta.url), 'utf8')
+const paSource = await readFile(new URL('../src/agent-client/pa-cockpit.js', import.meta.url), 'utf8')
+const stylesSource = await readFile(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const sidebarSource = await readFile(new URL('../src/agent-client/workspace-sidebar.js', import.meta.url), 'utf8')
+
+const between = (src, from, to) => {
+  const start = src.indexOf(from)
+  assert.ok(start >= 0, `missing start anchor: ${from}`)
+  const end = to ? src.indexOf(to, start) : src.length
+  assert.ok(end > start, `missing end anchor: ${to}`)
+  return src.slice(start, end)
+}
+
+function evalSnippet(code, bindings = {}, exportNames = []) {
+  const keys = Object.keys(bindings)
+  const values = keys.map(k => bindings[k])
+  const footer = exportNames.length ? `\nreturn { ${exportNames.join(', ')} }` : ''
+  const fn = new Function(...keys, `${code}${footer}`)
+  return fn(...values)
+}
+
+function createHookRunner() {
+  const states = [], refs = [], effects = [], callbacks = [], memos = []
+  let sIdx = 0, rIdx = 0, eIdx = 0, cIdx = 0, mIdx = 0
+  const sameDeps = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
+  const storeSubscriptions = new Map()
+  const hooks = {
+    useState(initial) {
+      const idx = sIdx++
+      if (!(idx in states)) states[idx] = typeof initial === 'function' ? initial() : initial
+      return [states[idx], next => { states[idx] = typeof next === 'function' ? next(states[idx]) : next }]
+    },
+    useRef(initial) {
+      const idx = rIdx++
+      if (!(idx in refs)) refs[idx] = { current: initial }
+      return refs[idx]
+    },
+    useEffect(fn, deps) {
+      const idx = eIdx++
+      const prev = effects[idx]
+      if (!prev || !sameDeps(prev.deps, deps)) {
+        prev?.cleanup?.()
+        const cleanup = fn()
+        effects[idx] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined }
+      }
+    },
+    useCallback(fn, deps) {
+      const idx = cIdx++
+      const prev = callbacks[idx]
+      if (!prev || !sameDeps(prev.deps, deps)) callbacks[idx] = { fn, deps }
+      return callbacks[idx].fn
+    },
+    useMemo(fn, deps) {
+      const idx = mIdx++
+      const prev = memos[idx]
+      if (!prev || !sameDeps(prev.deps, deps)) memos[idx] = { value: fn(), deps }
+      return memos[idx].value
+    },
+    useSyncExternalStore(subscribe, getSnapshot) {
+      const ref = hooks.useRef(null)
+      if (!ref.current) {
+        const record = { subscribe, unsubscribe: subscribe(() => { record.notified += 1 }), notified: 0, resubscribes: 1 }
+        ref.current = record
+        storeSubscriptions.set(ref, record)
+      } else if (ref.current.subscribe !== subscribe) {
+        ref.current.unsubscribe?.()
+        ref.current.subscribe = subscribe
+        ref.current.unsubscribe = subscribe(() => { ref.current.notified += 1 })
+        ref.current.resubscribes += 1
+      }
+      return getSnapshot()
+    },
+    reset() { sIdx = 0; rIdx = 0; eIdx = 0; cIdx = 0; mIdx = 0 },
+    cleanup() {
+      for (const entry of effects) entry?.cleanup?.()
+      for (const rec of storeSubscriptions.values()) rec.unsubscribe?.()
+    },
+  }
+  return hooks
+}
+
+function flatten(node) {
+  if (!node || typeof node !== 'object') return []
+  if (Array.isArray(node)) return node.flatMap(flatten)
+  return [node, ...(node.children ?? []).flatMap(flatten)]
+}
+
+test('P0-3: AvatarChoices enables preview animation ONLY for selected or hovered/focused grid item', () => {
+  const slice = between(modelSource, '  function AvatarChoices(', '  function openAvatarDialog(')
+  const hooks = createHookRunner()
+  const avatars = Array.from({ length: 28 }, (_, i) => ({
+    id: `gallery/avatar-${i}`,
+    name: `Avatar ${i}`,
+    background: `/bg-${i}.webp`,
+    backgroundVideo: `/bg-${i}.mp4`,
+  }))
+  const { AvatarChoices } = evalSnippet(slice, {
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+    useState: hooks.useState,
+    useEffect: hooks.useEffect,
+    useRef: hooks.useRef,
+    useAvatarLibrary: () => ({ loaded: true, avatars, error: '' }),
+    useBackgroundPreference: () => ['still', () => {}],
+    localArtworkUrl: v => v,
+    BackgroundVideo: 'BackgroundVideo',
+    loadAvatars: async () => {},
+    AgentAvatar: 'AgentAvatar',
+    Button: 'Button',
+    Failure: 'Failure',
+    LoadingStatus: 'LoadingStatus',
+    SkeletonBar: 'SkeletonBar',
+    IconPlusOutlineRegular: 'IconPlus',
+    IconEditOutlineRegular: 'IconEdit',
+    transport: { current: 'local' },
+  }, ['AvatarChoices'])
+
+  const render = () => {
+    hooks.reset()
+    return AvatarChoices({
+      profile: { type: 'codex', avatar: { id: 'gallery/avatar-3' } },
+      host: 'local',
+      onChoose: async () => {},
+      onCancel: () => {},
+    })
+  }
+
+  const gridItems = tree => {
+    const grid = flatten(tree).find(n => n.props?.className === 'kode-avatar-grid')
+    return flatten(grid).filter(n => n.type === 'button' && n.props?.title?.startsWith('Avatar '))
+  }
+  const animatedIds = tree => gridItems(tree)
+    .filter(btn => flatten(btn).find(n => n.type === 'AgentAvatar')?.props?.preview === true)
+    .map(btn => btn.props.title)
+
+  // Initial render: ONLY selected item (Avatar 3) animates in the 28-item grid (1 instead of 28).
+  let tree = render()
+  assert.equal(gridItems(tree).length, 28)
+  assert.deepEqual(animatedIds(tree), ['Avatar 3'])
+
+  // Hovering Avatar 7 enables preview on Avatar 7 + selected Avatar 3 (2 total).
+  const btn7 = gridItems(tree).find(b => b.props.title === 'Avatar 7')
+  btn7.props.onMouseEnter()
+  tree = render()
+  assert.deepEqual(animatedIds(tree), ['Avatar 3', 'Avatar 7'])
+
+  // Leaving Avatar 7 returns to 1 animated item.
+  btn7.props.onMouseLeave()
+  tree = render()
+  assert.deepEqual(animatedIds(tree), ['Avatar 3'])
+
+  // Focusing Avatar 12 enables preview on Avatar 12; blurring clears it.
+  const btn12 = gridItems(tree).find(b => b.props.title === 'Avatar 12')
+  btn12.props.onFocus()
+  tree = render()
+  assert.deepEqual(animatedIds(tree), ['Avatar 3', 'Avatar 12'])
+  btn12.props.onBlur()
+  tree = render()
+  assert.deepEqual(animatedIds(tree), ['Avatar 3'])
+
+  // BotAppearanceInline & PaAlterView also gate grid preview on selected || hovered/focused.
+  assert.match(botProfileSource, /preview: Boolean\(draft\.avatar === avatar\.id \|\| hoveredAvatarId === avatar\.id\)/)
+  assert.match(paSource, /preview: Boolean\(currentAvatar === avatar\.id \|\| hoveredAvatarId === avatar\.id\)/)
+  hooks.cleanup()
+})
+
+test('P0-3: useAvatarStatus, useBotAvatarStatus, useCurrentSessionId, useBotsData and useBots keep subscribe stable across re-renders', () => {
+  const hooksA = createHookRunner()
+  const counts = { statusSub: 0, statusUnsub: 0, catalogSub: 0, catalogUnsub: 0, dirSub: 0, dirUnsub: 0, botsSub: 0, botsUnsub: 0 }
+  const treeListeners = new Set()
+  const watchesListeners = new Set()
+  const statusStore = {
+    subscribe: () => { counts.statusSub += 1; return () => { counts.statusUnsub += 1 } },
+    getSnapshot: () => new Map([['child-1', { running: true }]]),
+  }
+  const catalogStore = {
+    subscribe: () => { counts.catalogSub += 1; return () => { counts.catalogUnsub += 1 } },
+    getSnapshot: () => ({ byId: { 'main-1': { retainedBy: { mainView: 1 }, running: false }, 'child-1': { running: true } } }),
+  }
+  const dirStore = {
+    subscribe: () => { counts.dirSub += 1; return () => { counts.dirUnsub += 1 } },
+    getSnapshot: () => ({ current: 'local', hosts: [{ id: 'local', sessions: [{ id: 's-dir', running: true }] }] }),
+  }
+  const treeStore = { links: [{ parent: 'parent-1', child: 'child-1' }], listeners: treeListeners }
+  const avatarCtx = {
+    get: name => name === 'uiSession' ? { sessionStatus: statusStore } : undefined,
+    sessions: { list: catalogStore },
+  }
+
+  const appearanceSlice = between(appearanceSource, '  const emptyAvatarStatuses =', '  // Map component states')
+  const { useAvatarStatus, getSessionTreeChildrenByParent, getDirSessionsById } = evalSnippet(appearanceSlice, {
+    avatarContext: avatarCtx,
+    sessionTreeStore: treeStore,
+    workspaceDirectoryStore: dirStore,
+    useCallback: hooksA.useCallback,
+    useSyncExternalStore: hooksA.useSyncExternalStore,
+  }, ['useAvatarStatus', 'getSessionTreeChildrenByParent', 'getDirSessionsById'])
+
+  // Render useAvatarStatus 5 times in a row: subscribe must attach ONCE and never churn!
+  for (let i = 0; i < 5; i++) {
+    hooksA.reset()
+    assert.equal(useAvatarStatus('parent-1'), 'delegating')
+  }
+  assert.equal(counts.statusSub, 1, 'sessionStatus subscribed once across 5 renders')
+  assert.equal(counts.statusUnsub, 0, 'sessionStatus never unsubscribed during re-renders')
+  assert.equal(counts.catalogSub, 1, 'catalog subscribed once across 5 renders')
+  assert.equal(counts.catalogUnsub, 0)
+  assert.equal(counts.dirSub, 1, 'workspaceDirectory subscribed once across 5 renders')
+  assert.equal(counts.dirUnsub, 0)
+  assert.equal(treeListeners.size, 1)
+
+  // Memoized parent->children & dirSessionsById return exact same Map instance for same reference.
+  assert.equal(getSessionTreeChildrenByParent(treeStore.links), getSessionTreeChildrenByParent(treeStore.links))
+  const dirSessions = dirStore.getSnapshot().hosts[0].sessions
+  assert.equal(getDirSessionsById(dirSessions), getDirSessionsById(dirSessions))
+  hooksA.cleanup()
+
+  // Now verify useBotAvatarStatus + useCurrentSessionId + useBotsData + useBots stability.
+  const hooksB = createHookRunner()
+  const botCounts = { statusSub: 0, statusUnsub: 0, catalogSub: 0, catalogUnsub: 0, dirSub: 0, dirUnsub: 0, rosterSub: 0, rosterUnsub: 0 }
+  const botSlice = [
+    'const botsListeners = new Set(), remoteBotsListeners = new Set()',
+    'const botsStore = { subscribe: fn => { __botCounts.rosterSub += 1; botsListeners.add(fn); return () => { __botCounts.rosterUnsub += 1; botsListeners.delete(fn) } }, getSnapshot: () => ({ data: { bots: [{ id: "b1", main_session_id: "main-1", sessions: [{ id: "main-1" }, { id: "child-1" }] }] }, error: "" }) }',
+    'const getBotsSnapshot = () => botsStore.getSnapshot()',
+    'const followBotsFreshness = () => {}, followBotNotifications = () => {}, refreshBots = async () => {}',
+    'const emptyAvatarSubscribe = () => () => {}',
+    'const botSessionIds = bot => [bot?.main_session_id, ...(bot?.sessions ?? []).map(r => r.id)].filter(Boolean)',
+    'const botLinkedSessionIds = (bot) => botSessionIds(bot)',
+    'const botNotificationUnread = () => 0',
+    between(botProfileSource, '  const remoteBotsSubscribe =', '  // Lucide Heart,'),
+    between(botProfileSource, '  const botsByIdCache =', '  function botsActivitySummary('),
+    between(botProfileSource, '  function useBotAvatarStatus(', '  function BotAvatar('),
+    between(botProfileSource, '  function useCurrentSessionId(', '  function botChildSessions('),
+  ].join('\n')
+  const botStatusStore = { subscribe: () => { botCounts.statusSub += 1; return () => { botCounts.statusUnsub += 1 } }, getSnapshot: () => new Map([['child-1', { running: true }]]) }
+  const botCatalogStore = { subscribe: () => { botCounts.catalogSub += 1; return () => { botCounts.catalogUnsub += 1 } }, getSnapshot: () => ({ byId: { 'main-1': { retainedBy: { mainView: 1 }, running: false }, 'child-1': { running: true } } }) }
+  const botUiSession = { sessionStatus: botStatusStore }
+  const botExports = evalSnippet(botSlice, {
+    __botCounts: botCounts,
+    avatarContext: {
+      get: name => name === 'uiSession' ? botUiSession : undefined,
+      sessions: { list: botCatalogStore },
+    },
+    sessionTreeStore: { links: [], listeners: new Set() },
+    watchesListeners,
+    watchesSnapshot: { data: null },
+    workspaceDirectoryStore: { subscribe: () => { botCounts.dirSub += 1; return () => { botCounts.dirUnsub += 1 } }, getSnapshot: () => ({ current: 'local', hosts: [] }) },
+    useCallback: hooksB.useCallback,
+    useEffect: hooksB.useEffect,
+    useSyncExternalStore: hooksB.useSyncExternalStore,
+  }, ['useBotAvatarStatus', 'useCurrentSessionId', 'useBotsData', 'useBots'])
+
+  const bot = { id: 'b1', main_session_id: 'main-1', sessions: [{ id: 'main-1' }, { id: 'child-1' }] }
+  for (let i = 0; i < 5; i++) {
+    hooksB.reset()
+    assert.equal(botExports.useBotAvatarStatus(bot, true, 'local'), 'delegating')
+    assert.equal(botExports.useCurrentSessionId(), 'main-1')
+    assert.equal(botExports.useBotsData('local').bots[0].id, 'b1')
+    assert.equal(botExports.useBots('local').data.bots[0].id, 'b1')
+  }
+  assert.equal(botCounts.statusSub, 1)
+  assert.equal(botCounts.statusUnsub, 0)
+  assert.equal(botCounts.catalogSub, 2, 'useBotAvatarStatus + useCurrentSessionId each subscribe once')
+  assert.equal(botCounts.catalogUnsub, 0)
+  assert.equal(botCounts.dirSub, 1)
+  assert.equal(botCounts.dirUnsub, 0)
+  assert.equal(botCounts.rosterSub, 3, 'useBotAvatarStatus + useBotsData + useBots each subscribe once')
+  assert.equal(botCounts.rosterUnsub, 0)
+  hooksB.cleanup()
+})
+
+test('P0-3: findAvatarArtwork builds O(1) Map index and AgentAvatar React.memo preserves redrawn URL updates', () => {
+  const lookupSlice = between(appearanceSource, '  const avatarLookupCache =', '  function avatarsNeedFocusRefresh(')
+  const { getAvatarLookupMap, findAvatarArtwork } = evalSnippet(lookupSlice, {}, ['getAvatarLookupMap', 'findAvatarArtwork'])
+  const list = [
+    { id: 'gallery/alpha', aliases: ['gallery/old-alpha'], url: '/api/kode/avatars/media?avatar=alpha&v=1' },
+    { id: 'gallery/beta', aliases: ['gallery/old-beta'], url: '/api/kode/avatars/media?avatar=beta&v=1' },
+  ]
+  const map1 = getAvatarLookupMap(list)
+  const map2 = getAvatarLookupMap(list)
+  assert.equal(map1, map2, 'memoizes lookup Map by avatars array reference')
+  assert.equal(findAvatarArtwork(list, 'gallery/alpha'), list[0])
+  assert.equal(findAvatarArtwork(list, 'gallery/old-beta'), list[1])
+  assert.equal(findAvatarArtwork(list, 'gallery/missing'), undefined)
+
+  // Verify React.memo comparator isolates non-active rows while refreshing immediately when versioned URL changes.
+  let memoWrapped = null
+  const avatarSlice = between(appearanceSource, '  function avatarAnimationStatus(', '  async function stageAvatarPrompt(')
+  evalSnippet(avatarSlice, {
+    React: { useRef: () => ({ current: null }), memo: (comp, eq) => { memoWrapped = { comp, eq }; return { $$memo: true, comp, eq } } },
+    h: () => null,
+    useState: init => [init, () => {}],
+    useEffect: () => {},
+    useAvatarLibrary: () => ({ avatars: [] }),
+    transport: null,
+    FishLogo: 'Fish',
+    IconAgentPresetOutlineRegular: 'Preset',
+  })
+  assert.ok(memoWrapped && typeof memoWrapped.eq === 'function', 'AgentAvatar is wrapped with React.memo and comparator')
+  assert.equal(
+    memoWrapped.eq(
+      { profile: { type: 'codex', avatar: { id: 'a', url: '/m?v=1' } }, host: 'local', size: 20, status: 'idle', preview: false, compact: false, mediaWidth: 80 },
+      { profile: { type: 'codex', avatar: { id: 'a', url: '/m?v=1' } }, host: 'local', size: 20, status: 'idle', preview: false, compact: false, mediaWidth: 80 },
+    ),
+    true,
+    'fresh wrapper object with identical avatar/status/size skips re-render',
+  )
+  assert.equal(
+    memoWrapped.eq(
+      { profile: { type: 'codex', avatar: { id: 'a', url: '/m?v=1' } }, host: 'local', size: 20, status: 'idle', preview: false, compact: false, mediaWidth: 80 },
+      { profile: { type: 'codex', avatar: { id: 'a', url: '/m?v=2' } }, host: 'local', size: 20, status: 'idle', preview: false, compact: false, mediaWidth: 80 },
+    ),
+    false,
+    'redrawn frame URL (?v=2) triggers re-render',
+  )
+})
+
+test('P0-4: motion video removes CSS filter for compositor overlay and PA cockpit downgrades backdrop-filter only in motion mode', () => {
+  let css = ''
+  const styleNode = { textContent: '', remove() {} }
+  evalSnippet(stylesSource, {
+    document: { createElement: () => styleNode, head: { append(n) { css = n.textContent } } },
+    ctx: { effect() {} },
+    sidebarIconSize: 16,
+    automationMask: '',
+    pluginMask: '',
+  })
+  const motionVideoRule = css.match(/\.kode-scene-video\[data-scene-mode="motion"\]>video\{([^}]*)\}/)
+  assert.ok(motionVideoRule, 'found motion video rule')
+  assert.doesNotMatch(motionVideoRule[1], /filter\s*:/, 'removes per-frame CSS filter on motion video')
+  assert.match(motionVideoRule[1], /transform:translateZ\(0\)/)
+  assert.match(motionVideoRule[1], /contain:strict/)
+
+  // PA cockpit CSS keeps backdrop-filter in still/off mode and downgrades only under [data-kode-scene-motion] / active motion video.
+  assert.match(paSource, /\.kode-pa-chat-panel\[data-kode-scene\] \.kode-pa-composer-shell \{[\s\S]*?backdrop-filter: blur\(10px\);/)
+  assert.match(paSource, /\.kode-pa-chat-panel\[data-kode-scene\]\[data-kode-scene-motion\] \.kode-pa-composer-shell,[\s\S]*?backdrop-filter: none;[\s\S]*?-webkit-backdrop-filter: none;/)
+  assert.match(paSource, /\[data-slot="root"\]:has\(\.kode-scene-video\[data-scene-mode="motion"\]\) \.kode-pa-sidebar-card \{[\s\S]*?backdrop-filter: none;/)
+  assert.match(paSource, /const paHasScene = Boolean\(!incognito && \(paBgImage \|\| paBgVideo\)\)/, 'incognito still hides PA scene')
+  assert.match(paSource, /const paMotionActive = Boolean\(paShowVideo && paBgDisplay === 'motion'\)/)
+  assert.match(paSource, /'data-kode-scene-motion': paMotionActive \? '' : undefined/)
+})
+
+test('P1-6: w= width tiers for botBannerStyle (320), SidebarAgentAvatar (80), and sceneBackgroundOptions (960/1280)', () => {
+  const urlSlice = between(appearanceSource, '  const ARTWORK_WIDTH_BUCKETS =', '  const MAX_IMAGE_DECODE_CONCURRENCY =')
+  const bgOptSlice = between(appearanceSource, '  function sceneBackgroundOptions(', '  const MAX_SESSION_AVATAR_HINTS =')
+  const bannerSlice = between(botProfileSource, '  function botBannerStyle(', '  function botOfSession(')
+
+  // Standard 1000px 1x viewport -> w=960
+  const narrowEnv = evalSnippet(`${urlSlice}\n${bgOptSlice}\n${bannerSlice}`, {
+    URL,
+    window: { innerWidth: 1000, devicePixelRatio: 1 },
+    transport: null,
+    BOT_BANNER_PRESETS: [],
+  }, ['artworkMediaUrl', 'sceneBackgroundOptions', 'localArtworkUrl', 'botBannerStyle'])
+  assert.deepEqual(narrowEnv.sceneBackgroundOptions(), { width: 960, explicit: true })
+  assert.equal(
+    narrowEnv.localArtworkUrl('/api/kode/avatars/background?avatar=k&v=1', narrowEnv.sceneBackgroundOptions()),
+    '/api/kode/avatars/background?avatar=k&v=1&w=960',
+  )
+
+  // Retina 1440px 2x viewport -> w=1280
+  const wideEnv = evalSnippet(`${urlSlice}\n${bgOptSlice}\n${bannerSlice}`, {
+    URL,
+    window: { innerWidth: 1440, devicePixelRatio: 2 },
+    transport: null,
+    BOT_BANNER_PRESETS: [],
+  }, ['artworkMediaUrl', 'sceneBackgroundOptions', 'localArtworkUrl', 'botBannerStyle'])
+  assert.deepEqual(wideEnv.sceneBackgroundOptions(), { width: 1280, explicit: true })
+  assert.equal(
+    wideEnv.localArtworkUrl('/api/kode/avatars/background?avatar=k&v=1', wideEnv.sceneBackgroundOptions()),
+    '/api/kode/avatars/background?avatar=k&v=1&w=1280',
+  )
+
+  // botBannerStyle explicitly requests w=320
+  const banner = narrowEnv.botBannerStyle(
+    { avatars: [{ id: 'gallery/kanade', banner: '/api/kode/avatars/background?avatar=gallery%2Fkanade&variant=banner&v=1' }] },
+    { avatar: 'gallery/kanade' },
+    'local',
+  )
+  assert.equal(banner.kind, 'image')
+  assert.match(banner.url, /[?&]w=320(?:&|$)/)
+
+  // SidebarAgentAvatar passes mediaWidth: 80 and AgentAvatar appends w=80
+  const sidebarMatches = modelSource.match(/SidebarAgentAvatar[\s\S]*?return null\n  \}/)
+  assert.ok(sidebarMatches)
+  assert.equal((sidebarMatches[0].match(/mediaWidth: 80/g) ?? []).length, 3, 'all 3 SidebarAgentAvatar render branches pass mediaWidth: 80')
+
+  const hooks = createHookRunner()
+  const { AgentAvatar } = evalSnippet(
+    `${urlSlice}\n${between(appearanceSource, '  function avatarAnimationStatus(', '  async function stageAvatarPrompt(')}`,
+    {
+      URL,
+      React: { useRef: hooks.useRef },
+      h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() }),
+      useState: hooks.useState,
+      useEffect: hooks.useEffect,
+      useAvatarLibrary: () => ({ loaded: true, error: '', avatars: [{ id: 'gallery/a', animations: { idle: ['/api/kode/avatars/media?avatar=gallery%2Fa&state=idle&frame=1&v=1'] } }] }),
+      transport: null,
+      FishLogo: 'Fish',
+      IconAgentPresetOutlineRegular: 'Preset',
+    },
+    ['AgentAvatar'],
+  )
+  hooks.reset()
+  const rendered = AgentAvatar({ profile: { type: 'codex', avatar: { id: 'gallery/a' } }, size: 20, mediaWidth: 80, status: 'idle' })
+  assert.equal(rendered.children[0].children[0].props.src, '/api/kode/avatars/media?avatar=gallery%2Fa&state=idle&frame=1&v=1&w=80')
+  hooks.cleanup()
+})
+
+test('P1-6: BackgroundVideo reuses same-src <video> DOM across session switches and uses preload="none" in still mode', () => {
+  const videoSlice = between(appearanceSource, '  const canAnimate =', '  function syncAvatarAnimationTimer(')
+    + between(appearanceSource, '  function BackgroundVideo(', '  function sceneBackgroundOptions(')
+
+  let createdVideos = 0
+  class FakeVideoElement {
+    constructor() {
+      createdVideos += 1
+      this.id = `video-${createdVideos}`
+      this.readyState = 3
+      this.paused = true
+      this.ended = false
+      this.attrs = new Map()
+      this.listeners = new Map()
+      this.parentElement = null
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)) }
+    hasAttribute(k) { return this.attrs.has(k) }
+    removeAttribute(k) { this.attrs.delete(k) }
+    addEventListener(type, fn) { this.listeners.set(type, fn) }
+    removeEventListener(type) { this.listeners.delete(type) }
+    play() { this.paused = false; return Promise.resolve() }
+    pause() { this.paused = true }
+    load() {}
+    remove() {
+      if (this.parentElement) {
+        const idx = this.parentElement.children.indexOf(this)
+        if (idx >= 0) this.parentElement.children.splice(idx, 1)
+        this.parentElement = null
+      }
+    }
+  }
+  const makeContainer = () => ({
+    children: [],
+    appendChild(el) { el.parentElement = this; this.children.push(el) },
+  })
+  const containerA = makeContainer()
+  const containerB = makeContainer()
+  let activeContainer = containerA
+  const hooksA = createHookRunner()
+  const hooksB = createHookRunner()
+  let activeHooks = hooksA
+  const reduced = { matches: false, addEventListener() {}, removeEventListener() {} }
+
+  const { BackgroundVideo } = evalSnippet(videoSlice, {
+    HTMLVideoElement: FakeVideoElement,
+    document: {
+      hidden: false,
+      hasFocus: () => true,
+      documentElement: { hasAttribute: () => false },
+      createElement: tag => { assert.equal(tag, 'video'); return new FakeVideoElement() },
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    window: { matchMedia: () => reduced, addEventListener() {}, removeEventListener() {} },
+    navigator: {},
+    setTimeout,
+    clearTimeout,
+    React: {
+      useRef: init => {
+        const r = activeHooks.useRef(init)
+        if (init === undefined && r.current === undefined) r.current = { parentElement: activeContainer }
+        return r
+      },
+    },
+    useState: init => activeHooks.useState(init),
+    useEffect: (fn, deps) => activeHooks.useEffect(fn, deps),
+    h: (type, props) => ({ type, props }),
+  }, ['BackgroundVideo'])
+
+  // Mount session A with src=/shared.mp4 -> creates video-1
+  hooksA.reset()
+  BackgroundVideo({ src: '/shared.mp4', poster: '/bg.webp', animate: true, reuse: true })
+  assert.equal(createdVideos, 1)
+  assert.equal(containerA.children.length, 1)
+  const firstVideoEl = containerA.children[0]
+  assert.equal(firstVideoEl.preload, 'auto')
+
+  // Unmount session A (switching to session B) -> parks video-1 in pool
+  hooksA.cleanup()
+  assert.equal(containerA.children.length, 0)
+
+  // Mount session B with the SAME src=/shared.mp4 -> reuses video-1 without creating a new <video>
+  activeContainer = containerB
+  activeHooks = hooksB
+  hooksB.reset()
+  BackgroundVideo({ src: '/shared.mp4', poster: '/bg.webp', animate: true, reuse: true })
+  assert.equal(createdVideos, 1, 'same-src session switch reuses pooled <video> DOM element')
+  assert.equal(containerB.children[0], firstVideoEl)
+
+  // Still mode with poster sets preload="none"
+  hooksB.reset()
+  BackgroundVideo({ src: '/shared.mp4', poster: '/bg.webp', animate: false, reuse: true })
+  assert.equal(containerB.children[0].preload, 'none')
+  hooksB.cleanup()
+  // Release pooled timer so node test exits immediately
+  if (BackgroundVideo._pool) {
+    for (const entry of BackgroundVideo._pool.values()) if (entry.timer) clearTimeout(entry.timer)
+    BackgroundVideo._pool.clear()
+  }
+})
+
+test('P1-6: followBotsFreshness skips focus avatar reload within 5min and loadAvatars avoids empty listener broadcasts on 304', async () => {
+  let now = 1_000_000
+  let fetchCalls = 0
+  let nextResponse = { status: 200, ok: true, body: { avatars: [{ id: 'a1', url: '/m?v=1' }], canRename: false } }
+  let listenerCalls = 0
+  const winListeners = new Map()
+  const docListeners = new Map()
+  const addTo = (map, type, fn) => { const s = map.get(type) ?? new Set(); s.add(fn); map.set(type, s) }
+  const emit = (map, type) => { for (const fn of [...(map.get(type) ?? [])]) fn() }
+
+  const combined = [
+    between(appearanceSource, '  const AVATAR_RETRY_DELAYS =', '  const loadAvatarLibrary ='),
+    '  let botsSnapshot = { data: { bots: [] }, error: "" }',
+    '  const refreshBots = async () => {}',
+    between(botProfileSource, '  let botsWatchingFocus =', '  botsListeners.add('),
+  ].join('\n')
+
+  const { loadAvatars, avatarSubscribe, followBotsFreshness } = evalSnippet(combined, {
+    Date: { now: () => now },
+    setTimeout,
+    clearTimeout,
+    document: { hidden: false, addEventListener: (t, fn) => addTo(docListeners, t, fn), removeEventListener() {} },
+    window: { addEventListener: (t, fn) => addTo(winListeners, t, fn), removeEventListener() {} },
+    fetchHost: async () => {
+      fetchCalls += 1
+      return { status: nextResponse.status, ok: nextResponse.ok, _body: nextResponse.body }
+    },
+    parseHostJson: async res => res._body,
+  }, ['loadAvatars', 'avatarSubscribe', 'followBotsFreshness'])
+
+  const unsub = avatarSubscribe(() => { listenerCalls += 1 })
+  followBotsFreshness()
+
+  // Initial load -> 1 fetch, 1 listener notification
+  await loadAvatars()
+  assert.equal(fetchCalls, 1)
+  assert.equal(listenerCalls, 1)
+
+  // Focus after 40s (>30s bots throttle, <5min avatar revalidate) -> must NOT refetch avatars!
+  now += 40_000
+  emit(winListeners, 'focus')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(fetchCalls, 1, 'focus within 5min does not force-reload avatars')
+  assert.equal(listenerCalls, 1)
+
+  // Focus after 5min + 1s with HTTP 304 -> revalidates once, notifies 0 listeners!
+  now += 5 * 60 * 1000 + 1000
+  nextResponse = { status: 304, ok: false, body: {} }
+  emit(winListeners, 'focus')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(fetchCalls, 2, 'focus after >5min revalidates avatar catalog')
+  assert.equal(listenerCalls, 1, '304 Not Modified must not broadcast to avatarListeners')
+
+  // Focus after another 5min with 200 but redrawn frame URL (?v=2) -> notifies listeners immediately!
+  now += 5 * 60 * 1000 + 1000
+  nextResponse = { status: 200, ok: true, body: { avatars: [{ id: 'a1', url: '/m?v=2' }], canRename: false } }
+  emit(winListeners, 'focus')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(fetchCalls, 3)
+  assert.equal(listenerCalls, 2, 'redrawn frame URL change notifies avatarListeners')
+
+  // Explicit change notification triggers immediate revalidation even within 5min.
+  now += 2000
+  nextResponse = { status: 200, ok: true, body: { avatars: [{ id: 'a1', url: '/m?v=3' }], canRename: false } }
+  emit(winListeners, 'kode-avatars-changed')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(fetchCalls, 4)
+  assert.equal(listenerCalls, 3)
+  unsub()
+})
+
+test('P2-8: SessionStatusAvatars avoids JSON.stringify full serialization and filters/throttles MutationObserver bursts', () => {
+  const ssaSlice = between(sidebarSource, '  function SessionStatusAvatars(', '  const MemoSessionStatusAvatars =')
+  assert.doesNotMatch(ssaSlice, /JSON\.stringify\(\[\.\.\.sessionStates\]/, 'eliminates JSON.stringify([...sessionStates].sort())')
+  assert.doesNotMatch(ssaSlice, /JSON\.stringify\(\[\.\.\.workspaceSessionStates\]/, 'eliminates JSON.stringify([...workspaceSessionStates].sort())')
+  assert.match(ssaSlice, /MUTATION_THROTTLE_MS/, 'throttles bursty MutationObserver callbacks')
+  assert.match(ssaSlice, /recordAffectsRows/, 'filters irrelevant non-row mutations')
+  assert.match(ssaSlice, /mediaWidth: 80/, 'uses w=80 for 20px sidebar status avatar overlay')
+})

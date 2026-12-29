@@ -558,6 +558,18 @@
       () => workspaces.map(item => `${item.workspaceId}:${item.sessionIds.join(',')}`).join('|'),
       [workspaces],
     )
+    const sameStateMap = (a, b) => {
+      if (a === b) return true
+      if (!a || !b || a.size !== b.size) return false
+      for (const [k, v] of a) if (b.get(k) !== v) return false
+      return true
+    }
+    const sameStringSet = (a, b) => {
+      if (a === b) return true
+      if (!a || !b || a.size !== b.size) return false
+      for (const k of a) if (!b.has(k)) return false
+      return true
+    }
     const derived = computeMemo(() => {
       // The native sidebar hides status dots on archived sessions and drafts.
       // Children also live outside the workspace tree, in their parent's view.
@@ -567,22 +579,37 @@
       const workspaceSessionStates = sessionStateMap(trackedRows, activeStatuses)
       const foldedParents = foldedChildParents ?? resolveFoldedChildParents(links, new Set(Object.keys(trackedRows)))
       const childSessionIds = collectChildSessionIds(rows, links, foldedParents)
-      const childKey = [...childSessionIds].sort().join('|')
-      const statusKey = JSON.stringify([...sessionStates].sort())
-      const workspaceStatusKey = JSON.stringify([...workspaceSessionStates].sort())
-      return { sessionStates, workspaceSessionStates, childSessionIds, childKey, statusKey, workspaceStatusKey }
+      return { sessionStates, workspaceSessionStates, childSessionIds }
     }, [rows, activeStatuses, archivedSessionIds, links, foldedChildParents])
-    const { sessionStates, workspaceSessionStates, childSessionIds, childKey, statusKey, workspaceStatusKey } = derived
+    const { sessionStates, workspaceSessionStates, childSessionIds } = derived
+    const derivedTrackerRef = typeof React !== 'undefined' && typeof React.useRef === 'function' ? React.useRef(null) : { current: null }
+    if (!derivedTrackerRef.current) {
+      derivedTrackerRef.current = { version: 0, sessionStates, workspaceSessionStates, childSessionIds }
+    } else if (
+      !sameStateMap(derivedTrackerRef.current.sessionStates, sessionStates)
+      || !sameStateMap(derivedTrackerRef.current.workspaceSessionStates, workspaceSessionStates)
+      || !sameStringSet(derivedTrackerRef.current.childSessionIds, childSessionIds)
+    ) {
+      derivedTrackerRef.current = {
+        version: derivedTrackerRef.current.version + 1,
+        sessionStates,
+        workspaceSessionStates,
+        childSessionIds,
+      }
+    }
+    const derivedVersion = derivedTrackerRef.current.version
     const latestRef = typeof React !== 'undefined' && typeof React.useRef === 'function' ? React.useRef(null) : { current: null }
     latestRef.current = { rows, workspaces, sessionStates, workspaceSessionStates, childSessionIds }
     const scanRef = typeof React !== 'undefined' && typeof React.useRef === 'function' ? React.useRef(null) : { current: null }
     useEffect(() => {
       const scope = root.current
       if (!scope || typeof MutationObserver === 'undefined') return
-      let frame, disposed = false, decorated = [], decoratedWorkspaces = []
+      const MUTATION_THROTTLE_MS = 120
+      let frame, throttleTimer, lastScanAt = 0, disposed = false, decorated = [], decoratedWorkspaces = []
       const scan = () => {
         frame = undefined
         if (disposed) return
+        lastScanAt = Date.now()
         const { rows: curRows, workspaces: curWorkspaces, sessionStates: curStates, workspaceSessionStates: curWsStates, childSessionIds: curChildIds } = latestRef.current
         const next = []
         for (const row of scope.querySelectorAll('[data-row-key^="session:"]')) {
@@ -614,22 +641,50 @@
         setWorkspaceTargets(previous => previous.length === nextWorkspaces.length && previous.every((item, index) => item.seat === nextWorkspaces[index].seat && item.ongoing === nextWorkspaces[index].ongoing && item.done === nextWorkspaces[index].done && item.awaiting === nextWorkspaces[index].awaiting) ? previous : nextWorkspaces)
       }
       const scheduleScan = () => {
+        if (throttleTimer !== undefined) { clearTimeout(throttleTimer); throttleTimer = undefined }
         if (typeof requestAnimationFrame === 'function') {
           if (frame === undefined) frame = requestAnimationFrame(scan)
         } else {
           scan()
         }
       }
+      const scheduleMutationScan = () => {
+        if (frame !== undefined || throttleTimer !== undefined) return
+        const remaining = MUTATION_THROTTLE_MS - (Date.now() - lastScanAt)
+        if (remaining > 0 && typeof setTimeout === 'function') {
+          // subsecond-timer: event debounce - coalesce bursty sidebar MutationObserver rescans
+          throttleTimer = setTimeout(() => { throttleTimer = undefined; scheduleScan() }, remaining)
+          throttleTimer?.unref?.()
+        } else {
+          scheduleScan()
+        }
+      }
+      const nodeTouchesRowKey = node => {
+        if (!node || node.nodeType !== 1) return false
+        if (node.hasAttribute?.('data-row-key')) return true
+        return Boolean(node.querySelector?.('[data-row-key]'))
+      }
+      const recordAffectsRows = record => {
+        if (record.target?.closest?.('.kode-status-avatar-overlay,.kode-workspace-status')) return false
+        if (record.type === 'attributes') return true
+        if (record.type === 'childList') {
+          for (const node of record.addedNodes ?? []) if (nodeTouchesRowKey(node)) return true
+          for (const node of record.removedNodes ?? []) if (nodeTouchesRowKey(node)) return true
+          return Boolean(record.target?.hasAttribute?.('data-row-key'))
+        }
+        return false
+      }
       scanRef.current = scheduleScan
       const observer = new MutationObserver(records => {
-        if (records.every(record => record.target.closest?.('.kode-status-avatar-overlay,.kode-workspace-status'))) return
-        scheduleScan()
+        if (!records.some(recordAffectsRows)) return
+        scheduleMutationScan()
       })
       observer.observe(scope, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-row-key'] }); scan()
       return () => {
         disposed = true
         if (scanRef.current === scheduleScan) scanRef.current = null
         observer.disconnect()
+        if (throttleTimer !== undefined) clearTimeout(throttleTimer)
         if (frame !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
         for (const seat of decorated) seat.removeAttribute('data-kode-status-avatar')
         for (const seat of decoratedWorkspaces) seat.removeAttribute('data-kode-workspace-status')
@@ -639,10 +694,10 @@
     useEffect(() => {
       if (!mountedScanRef.current) { mountedScanRef.current = true; return }
       if (typeof scanRef.current === 'function') scanRef.current()
-    }, [profileKey, workspaceKey, statusKey, workspaceStatusKey, childKey])
+    }, [profileKey, workspaceKey, derivedVersion])
     return h(React.Fragment, null,
       ...targets.filter(item => rows[item.id]?.agent).map((item, index) => createPortal(
-        h('span', { className: 'kode-status-avatar-overlay', 'aria-hidden': true }, h('span', { className: 'kode-status-avatar-body', 'data-status': item.state }, h(AgentAvatar, { profile: rows[item.id].agent, size: 20, status: item.state === 'ongoing' ? 'running' : item.state === 'awaiting' ? 'awaiting' : item.state === 'delegating' ? 'delegating' : 'done' }))), item.seat, `${item.id}:${index}`)),
+        h('span', { className: 'kode-status-avatar-overlay', 'aria-hidden': true }, h('span', { className: 'kode-status-avatar-body', 'data-status': item.state }, h(AgentAvatar, { profile: rows[item.id].agent, size: 20, mediaWidth: 80, status: item.state === 'ongoing' ? 'running' : item.state === 'awaiting' ? 'awaiting' : item.state === 'delegating' ? 'delegating' : 'done' }))), item.seat, `${item.id}:${index}`)),
       ...workspaceTargets.map(item => {
         const label = [
           item.awaiting ? kodeT('{n} 个会话等待审核', { n: item.awaiting }) : '',

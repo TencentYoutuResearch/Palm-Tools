@@ -836,7 +836,7 @@ body[data-ds-dark-theme] [data-conversation-content][data-kode-scene]{
 .kode-scene-video{position:absolute;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background:var(--dsw-alias-bg-base);visibility:hidden}
 .kode-scene-video:has(video[data-frame-ready]),.kode-scene-video:has(video[data-playing="true"]){visibility:visible}
 .kode-scene-video>video{display:block;width:100%;height:100%;object-fit:cover;opacity:var(--kode-scene-opacity)}
-.kode-scene-video[data-scene-mode="motion"]>video{opacity:var(--kode-scene-video-opacity);filter:contrast(1.06) saturate(1.06)}
+.kode-scene-video[data-scene-mode="motion"]>video{opacity:var(--kode-scene-video-opacity);transform:translateZ(0);contain:strict}
 .kode-scene-video[data-scene-mode="motion"]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,transparent 0%,color-mix(in srgb,var(--dsw-alias-bg-base) 28%,transparent) 22%,color-mix(in srgb,var(--dsw-alias-bg-base) 28%,transparent) 78%,transparent 100%)}
 body[data-ds-dark-theme] .kode-scene-video[data-scene-mode="motion"]::after{background:linear-gradient(90deg,transparent 0%,color-mix(in srgb,var(--dsw-alias-bg-base) 24%,transparent) 22%,color-mix(in srgb,var(--dsw-alias-bg-base) 24%,transparent) 78%,transparent 100%)}
 /* DSH keeps the pinned session-panel end reserve whenever its probe carries
