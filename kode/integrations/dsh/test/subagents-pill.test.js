@@ -28,6 +28,7 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], links 
   const react = {
     Component: class { constructor(props) { this.props = props } },
     Fragment: 'Fragment',
+    memo: (type, compare = null) => ({ $$typeof: Symbol.for('react.memo'), type, compare }),
     createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() }),
     useState(initial) {
       const slotKey = `${activeKey}#${hookCursor++}`
@@ -62,14 +63,19 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], links 
     if (node == null || typeof node === 'boolean') return null
     if (typeof node === 'string' || typeof node === 'number') return node
     if (Array.isArray(node)) return node.map((item, idx) => expandWithPath(item, `${path}.${idx}`)).filter(v => v !== null)
-    if (typeof node.type === 'function') {
-      const compKey = `${path}:${node.type.name || 'fn'}:${node.props?.key ?? ''}`
+    const fnType = typeof node.type === 'function'
+      ? node.type
+      : (node.type && typeof node.type === 'object' && node.type.$$typeof === Symbol.for('react.memo') && typeof node.type.type === 'function'
+        ? node.type.type
+        : null)
+    if (fnType) {
+      const compKey = `${path}:${fnType.name || 'fn'}:${node.props?.key ?? ''}`
       const prevKey = activeKey, prevCursor = hookCursor
       activeKey = compKey; hookCursor = 0
       try {
-        return expandWithPath(node.type.prototype?.render
-          ? new node.type({ ...node.props, children: node.children }).render()
-          : node.type(node.children?.length ? { ...node.props, children: node.children.length === 1 ? node.children[0] : node.children } : node.props), compKey)
+        return expandWithPath(fnType.prototype?.render
+          ? new fnType({ ...node.props, children: node.children }).render()
+          : fnType(node.children?.length ? { ...node.props, children: node.children.length === 1 ? node.children[0] : node.children } : node.props), compKey)
       } finally {
         activeKey = prevKey; hookCursor = prevCursor
       }

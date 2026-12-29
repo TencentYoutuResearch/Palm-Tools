@@ -17,6 +17,7 @@ const appearanceSource = await readFile(new URL('../src/agent-client/session-app
 const botProfileSource = await readFile(new URL('../src/agent-client/bot-profile.js', import.meta.url), 'utf8')
 const modelSource = await readFile(new URL('../src/agent-client/agent-appearance-and-model.js', import.meta.url), 'utf8')
 const paSource = await readFile(new URL('../src/agent-client/pa-cockpit.js', import.meta.url), 'utf8')
+const subagentsSource = await readFile(new URL('../src/agent-client/subagents-pill.js', import.meta.url), 'utf8')
 const stylesSource = await readFile(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
 const sidebarSource = await readFile(new URL('../src/agent-client/workspace-sidebar.js', import.meta.url), 'utf8')
 
@@ -384,6 +385,198 @@ test('P0-3: findAvatarArtwork builds O(1) Map index and AgentAvatar React.memo p
     false,
     'redrawn frame URL (?v=2) triggers re-render',
   )
+})
+
+test('P0-3: React.memo(AgentAvatar) object renders AgentAvatar in subagentRowLeading, subagentPillLeading, PaAvatar, and PaAlterView grid instead of fallback icons', async () => {
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+  const reactMemo = (type, compare = null) => ({
+    $$typeof: Symbol.for('react.memo'),
+    type,
+    compare,
+  })
+
+  // 1. Produce the real React.memo-wrapped AgentAvatar object (`typeof MemoAgentAvatar === 'object'`).
+  const { AgentAvatar: MemoAgentAvatar } = evalSnippet(
+    between(appearanceSource, '  function avatarAnimationStatus(', '  async function stageAvatarPrompt('),
+    {
+      React: { useRef: () => ({ current: null }), memo: reactMemo },
+      h,
+      useState: init => [typeof init === 'function' ? init() : init, () => {}],
+      useEffect: () => {},
+      useAvatarLibrary: () => ({ avatars: [] }),
+      transport: null,
+      FishLogo: 'FishLogo',
+      IconAgentPresetOutlineRegular: 'PresetIcon',
+    },
+    ['AgentAvatar'],
+  )
+  assert.equal(typeof MemoAgentAvatar, 'object')
+  assert.equal(MemoAgentAvatar.$$typeof, Symbol.for('react.memo'))
+  assert.equal(typeof MemoAgentAvatar.type, 'function')
+  assert.equal(typeof MemoAgentAvatar.compare, 'function')
+
+  // 2. Verify subagentRowLeading & subagentPillLeading render MemoAgentAvatar rather than fallback branch/users icons.
+  const subagentsSlice = between(subagentsSource, '  const pillStateRanks =', '  function subagentMetaTag(')
+  const subagentExports = evalSnippet(subagentsSlice, {
+    h,
+    AgentAvatar: MemoAgentAvatar,
+    IconBranchOutlineRegular: 'IconBranchOutlineRegular',
+    IconUsersOutlineRegular: 'IconUsersOutlineRegular',
+  }, ['resolveSubagentAvatar', 'subagentRowLeading', 'subagentPillLeading'])
+
+  const sessionEntry = { key: 'session:s1', type: 'session', id: 's1', childSessionId: 's1', status: 'working', agent: 'Codex', agent_type: 'codex' }
+  const sessionResolved = subagentExports.resolveSubagentAvatar(sessionEntry, {})
+  const sessionRow = subagentExports.subagentRowLeading(sessionEntry, { resolved: sessionResolved }, 'running')
+  assert.equal(sessionRow.isAvatar, true, 'session row recognizes React.memo(AgentAvatar)')
+  assert.equal(sessionRow.node.type, MemoAgentAvatar)
+  assert.equal(sessionRow.node.props.size, 32)
+  assert.equal(sessionRow.node.props.status, 'running')
+
+  const identifiedSubagent = { key: 'agent:a1', type: 'subagent', id: 'a1', status: 'waiting', agent: 'Claude Code', agent_type: 'claude' }
+  const identifiedResolved = subagentExports.resolveSubagentAvatar(identifiedSubagent, {})
+  const subagentRow = subagentExports.subagentRowLeading(identifiedSubagent, { resolved: identifiedResolved }, 'awaiting')
+  assert.equal(subagentRow.isAvatar, true, 'identified CLI subagent row recognizes React.memo(AgentAvatar)')
+  assert.equal(subagentRow.node.type, MemoAgentAvatar)
+  assert.equal(subagentRow.node.props.status, 'awaiting')
+
+  const anonSubagent = { key: 'agent:anon', type: 'subagent', id: 'anon', status: 'working' }
+  const anonResolved = subagentExports.resolveSubagentAvatar(anonSubagent, {})
+  const anonRow = subagentExports.subagentRowLeading(anonSubagent, { resolved: anonResolved }, 'running')
+  assert.equal(anonRow.isAvatar, false, 'anonymous CLI subagent without identity keeps fallback icon')
+  assert.equal(anonRow.node.type, 'IconUsersOutlineRegular')
+
+  const pillLeading = subagentExports.subagentPillLeading([
+    { entry: sessionEntry, state: 'running', resolved: sessionResolved },
+    { entry: anonSubagent, state: 'awaiting', resolved: anonResolved },
+  ], { cliSubagentCount: 1 })
+  assert.equal(pillLeading.isStack, true, 'SubagentsPill renders avatar stack when AgentAvatar is React.memo object')
+  assert.equal(pillLeading.node.props.className, 'kode-subagents-stack')
+  const pillAvatars = flatten(pillLeading.node).filter(n => n.type === MemoAgentAvatar)
+  assert.equal(pillAvatars.length, 1, 'identified slot renders MemoAgentAvatar')
+  assert.equal(pillAvatars[0].props.size, 20)
+  assert.equal(pillAvatars[0].props.status, 'running')
+  assert.equal(
+    flatten(pillLeading.node).filter(n => n.props?.className === 'kode-subagents-stack-fallback').length,
+    1,
+    'unidentified slot inside stack renders fallback badge',
+  )
+
+  // Missing AgentAvatar binding still degrades safely without throwing ReferenceError.
+  const noAvatarSubagents = evalSnippet(subagentsSlice, {
+    h,
+    IconBranchOutlineRegular: 'IconBranchOutlineRegular',
+    IconUsersOutlineRegular: 'IconUsersOutlineRegular',
+  }, ['subagentRowLeading', 'subagentPillLeading'])
+  assert.equal(noAvatarSubagents.subagentRowLeading(sessionEntry, { resolved: sessionResolved }, 'running').isAvatar, false)
+  assert.equal(noAvatarSubagents.subagentPillLeading([{ entry: sessionEntry, state: 'running', resolved: sessionResolved }], { cliSubagentCount: 0 }).isStack, false)
+
+  // 3. Verify PaAvatar & PaAlterView (PaAlterPanel avatar selection grid) render MemoAgentAvatar instead of starburst fallback SVG.
+  const paHooks = createHookRunner()
+  const paAvatars = [
+    { id: 'gallery/Kode娘', aliases: [], name: 'Kode娘', url: '/api/kode/avatars/media?avatar=kode-girl' },
+    { id: 'gallery/fox', aliases: [], name: 'Fox', url: '/api/kode/avatars/media?avatar=fox' },
+  ]
+  const paSlice = [
+    "const PA_ICON_PATHS = ['M1', 'M2', 'M3'], PA_ICON_DOT = { cx: 18.2, cy: 5.8, r: 1.15 }, sidebarIconSize = 18",
+    between(paSource, '  function buildPaIdentityUpdate(', '  async function refreshPaSummary('),
+    between(paSource, '  function paIcon(', '  function usePaPanelSelected('),
+    between(paSource, '  function PaAlterPanel(', '  function KodePaPage('),
+  ].join('\n')
+  const { PaAvatar, PaAlterPanel: PaAlterView } = evalSnippet(paSlice, {
+    h,
+    useState: paHooks.useState,
+    useEffect: paHooks.useEffect,
+    AgentAvatar: MemoAgentAvatar,
+    botProfile: d => ({ type: 'custom', avatar: d?.avatar ? { id: d.avatar } : null }),
+    useAvatarLibrary: () => ({ loaded: true, avatars: paAvatars, error: '' }),
+    findAvatarArtwork: (list, id) => list.find(row => row.id === id || row.aliases?.includes(id)),
+    publishPaIdentityConfig: () => {},
+    paErrorMessage: err => String(err?.message ?? err),
+    paFormatTime: ms => String(ms),
+    paReportMarkdown: s => s,
+    PanelMarkdown: 'PanelMarkdown',
+    loadAvatars: async () => {},
+    openMemoryPage: () => {},
+    openSettings: () => {},
+    avatarContext: null,
+    kodeT: (s, params) => params ? s.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? '')) : s,
+    paRequest: async path => {
+      if (path === '/config') {
+        return {
+          data: {
+            name: '阿诺',
+            avatar: 'gallery/Kode娘',
+            home_dir: '/tmp/pa',
+            reflection_enabled: true,
+            reflection_cron: '0 22 * * *',
+            auto_drive_level: 'observe_only',
+            architecture_smell_fix_threshold: 2,
+            version: 1,
+          },
+        }
+      }
+      if (path === '/files/AGENT.md') return { data: { name: 'AGENT.md', content: '# PA', sha256: 's1', version: 1, updated_at_ms: 1000 } }
+      if (path === '/git') return { data: { branch: 'kode-pa', head_sha: 'abcdef1234567', backup_pa: true } }
+      if (path === '/files/MEMORY.md') return { data: { content: '' } }
+      return { data: {} }
+    },
+  }, ['PaAvatar', 'PaAlterPanel'])
+
+  const customPaAvatar = PaAvatar({ avatar: 'gallery/Kode娘', size: 48, preview: true, orb: true })
+  assert.equal(customPaAvatar.props.className, 'kode-pa-avatar-frame is-orb')
+  assert.equal(customPaAvatar.props['data-pa-avatar'], 'gallery/Kode娘')
+  assert.equal(customPaAvatar.children[0].type, MemoAgentAvatar, 'PaAvatar renders React.memo(AgentAvatar) instead of starburst orb')
+  assert.equal(customPaAvatar.children[0].props.size, 48)
+  assert.equal(customPaAvatar.children[0].props.preview, true)
+  assert.equal(flatten(customPaAvatar).filter(n => n.type === 'svg').length, 0)
+
+  const defaultPaAvatar = PaAvatar({ avatar: null, size: 36, orb: true })
+  assert.equal(defaultPaAvatar.props.className, 'kode-pa-avatar-orb')
+  assert.equal(defaultPaAvatar.children[0].type, 'svg', 'null PA avatar keeps default starburst SVG')
+
+  // Mount PaAlterView, flush async load(), and inspect identity preview + avatar selection grid.
+  const renderPaAlter = () => {
+    paHooks.reset()
+    return PaAlterView({ refresh: () => {} })
+  }
+  renderPaAlter()
+  await new Promise(resolve => setImmediate(resolve))
+  let alterTree = renderPaAlter()
+
+  const identityRow = flatten(alterTree).find(n => n.props?.className === 'kode-pa-identity-row')
+  assert.ok(identityRow, 'PaAlterView renders identity row after config loads')
+  const previewPaAvatarEl = flatten(identityRow).find(n => n.type === PaAvatar)
+  assert.ok(previewPaAvatarEl, 'identity row renders 48px PaAvatar')
+  const expandedPreviewPaAvatar = previewPaAvatarEl.type(previewPaAvatarEl.props)
+  assert.equal(expandedPreviewPaAvatar.children[0].type, MemoAgentAvatar, 'identity row 48px PaAvatar expands to MemoAgentAvatar')
+
+  const paGrid = flatten(alterTree).find(n => String(n.props?.className ?? '').includes('kode-pa-avatar-grid'))
+  assert.ok(paGrid, 'PaAlterView renders kode-pa-avatar-grid')
+  const choiceButtons = paGrid.children.filter(n => n?.type === 'button' && n.props?.className === 'kode-avatar-choice')
+  assert.equal(choiceButtons.length, 3, 'default button + 2 gallery avatar buttons')
+
+  // Default button renders starburst PaAvatar (avatar: null), while gallery buttons render MemoAgentAvatar directly.
+  assert.equal(choiceButtons[0].children[0].type, PaAvatar)
+  assert.equal(choiceButtons[0].children[0].props.avatar, null)
+
+  const kodeGirlBtn = choiceButtons.find(btn => btn.props.title === 'Kode娘')
+  const foxBtn = choiceButtons.find(btn => btn.props.title === 'Fox')
+  assert.equal(kodeGirlBtn.props['aria-pressed'], true)
+  assert.equal(kodeGirlBtn.children[0].type, MemoAgentAvatar, 'selected PA grid item renders MemoAgentAvatar directly')
+  assert.equal(kodeGirlBtn.children[0].props.size, 36)
+  assert.equal(kodeGirlBtn.children[0].props.preview, true)
+  assert.equal(flatten(kodeGirlBtn).filter(n => n.type === PaAvatar || n.type === 'svg').length, 0)
+
+  assert.equal(foxBtn.props['aria-pressed'], false)
+  assert.equal(foxBtn.children[0].type, MemoAgentAvatar, 'unselected PA grid item renders MemoAgentAvatar directly')
+  assert.equal(foxBtn.children[0].props.preview, false)
+
+  foxBtn.props.onMouseEnter()
+  alterTree = renderPaAlter()
+  const hoveredFoxBtn = flatten(alterTree).find(n => n.type === 'button' && n.props?.title === 'Fox')
+  assert.equal(hoveredFoxBtn.children[0].type, MemoAgentAvatar)
+  assert.equal(hoveredFoxBtn.children[0].props.preview, true, 'hovering PA grid item activates preview on MemoAgentAvatar')
+  paHooks.cleanup()
 })
 
 test('P0-4: motion video removes CSS filter for compositor overlay and PA cockpit downgrades backdrop-filter only in motion mode', () => {
