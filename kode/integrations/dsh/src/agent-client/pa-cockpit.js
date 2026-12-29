@@ -2078,6 +2078,16 @@
   .kode-pa-chat-panel[data-kode-scene] .kode-pa-scene-video {
     z-index: 0;
   }
+  .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-dock {
+    background: transparent;
+  }
+  .kode-pa-chat-panel[data-kode-scene][data-empty=false] .kode-pa-composer-dock::before {
+    display: none;
+  }
+  .kode-pa-chat-panel[data-kode-scene][data-empty=false] .kode-pa-chat-scroll {
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
+  }
   .kode-pa-chat-panel[data-kode-scene] .kode-pa-suggestion-card,
   .kode-pa-chat-panel[data-kode-scene] .kode-pa-action-card,
   .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell {

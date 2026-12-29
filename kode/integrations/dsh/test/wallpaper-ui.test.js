@@ -243,22 +243,28 @@ test('BackgroundVideo recovers play() after AbortError on loadeddata, canplay, a
   let props = render()
   await settle()
   assert.equal(props['data-frame-ready'], undefined, 'not ready while readyState < 2')
-  assert.deepEqual(calls, ['play#1'], 'initial play attempted even when rejected with AbortError')
+  assert.deepEqual(calls, [], 'does not prematurely call play() while readyState < 2')
 
+  video.readyState = 2
   props.onLoadedData()
   await settle()
   props = render()
   assert.equal(props['data-frame-ready'], true, 'onLoadedData marks frame ready')
-  assert.deepEqual(calls, ['play#1', 'play#2'], 'onLoadedData retries play()')
+  assert.deepEqual(calls, ['play#1'], 'onLoadedData attempts play() once readyState >= 2')
 
+  video.readyState = 3
   props.onCanPlay()
   await settle()
-  assert.deepEqual(calls, ['play#1', 'play#2', 'play#3'], 'onCanPlay retries play()')
+  assert.deepEqual(calls, ['play#1', 'play#2'], 'onCanPlay retries play()')
 
   assert.equal(typeof winListeners.get('focus'), 'function', 'registers window focus listener')
   winListeners.get('focus')()
   await settle()
-  assert.deepEqual(calls, ['play#1', 'play#2', 'play#3', 'play#4'], 'window.focus retries play()')
+  assert.deepEqual(calls, ['play#1', 'play#2', 'play#3'], 'window.focus retries play()')
+
+  docListeners.get('visibilitychange')()
+  await settle()
+  assert.deepEqual(calls, ['play#1', 'play#2', 'play#3', 'play#4'], 'visibilitychange resets abortRetryCount and recovers playback')
 
   // Once video is already playing (!video.paused), repeated canplay/focus must NOT call play() again.
   props.onCanPlay()
@@ -839,12 +845,17 @@ test('BackgroundVideo uses preload=auto and autoPlay when animate=true, recovers
   assert.equal(props.autoPlay, true, 'animate=true enables autoPlay')
   assert.equal(video.muted, true, 'imperatively forces muted=true before play()')
   await settle()
+  assert.deepEqual(calls, [], 'waits for readyState >= 2 instead of locking playPending at readyState=1')
+
+  // Once readyState reaches 2, onLoadedMetadata / onLoadedData drives play() and exposes AbortError -> recovery
+  video.readyState = 2
+  props.onLoadedMetadata()
+  await settle()
   props = render(true)
   assert.equal(props['data-playing'], 'false')
   assert.equal(props['data-play-error'], 'AbortError', 'exposes AbortError on DOM instead of swallowing silently')
 
-  // onLoadedMetadata unblocks readyState=1 stalls by retrying play()
-  props.onLoadedMetadata()
+  props.onLoadedData()
   await settle()
   props = render(true)
   assert.deepEqual(calls.slice(0, 2), ['play#1', 'play#2'])
@@ -1780,11 +1791,12 @@ test('wallpaper timing records all 7 sanitized stages, caps buffer at 64, forwar
   videoHooks.resetCursor()
   const videoVNode = scope.BackgroundVideo(bgVideoVNode.props)
   const videoProps = videoVNode.props
-  await settle() // triggers playAttempt #1 -> CustomLeakyError -> sanitized video-error
+  await settle() // readyState=1 waits for loadeddata without premature play()
 
   nowMs += 15
   videoEl.readyState = 3
   videoProps.onLoadedData()
+  await settle() // triggers playAttempt #1 -> CustomLeakyError -> sanitized video-error
   nowMs += 5
   videoProps.onCanPlay()
   await settle()
@@ -1975,7 +1987,7 @@ test('ConversationBackground resolves single scene root on first render via layo
   hooks.cleanup()
 })
 
-test('BackgroundVideo avoids aborting pending play() on transient focus jitter and retries AbortError with strict upper bound', async () => {
+test('BackgroundVideo keeps playing across unfocused Electron views, defers pause on transient visibility hide during pending play(), and bounds AbortError retries', async () => {
   const videoSlice = appearanceSource.slice(
     appearanceSource.indexOf('  const canAnimate ='),
     appearanceSource.indexOf('  function syncAvatarAnimationTimer('),
@@ -1984,11 +1996,12 @@ test('BackgroundVideo avoids aborting pending play() on transient focus jitter a
     appearanceSource.indexOf('  function localArtworkUrl('),
   )
 
-  // Part A: transient blur -> focus while play() is pending must NOT call video.pause() or trigger AbortError.
-  let focused = true
+  // Part A: unfocused document (!document.hasFocus()) never pauses visible video; transient hidden -> visible while play() is pending defers pause without aborting play().
+  let focused = false
   let resolvePlay
   const events = []
   const winListeners = new Map()
+  const docListeners = new Map()
   const reduced = { matches: false, addEventListener() {}, removeEventListener() {} }
   const videoA = {
     readyState: 3,
@@ -2014,8 +2027,8 @@ test('BackgroundVideo avoids aborting pending play() on transient focus jitter a
       hidden: false,
       hasFocus: () => focused,
       documentElement: { hasAttribute: () => false },
-      addEventListener() {},
-      removeEventListener() {},
+      addEventListener: (type, fn) => docListeners.set(type, fn),
+      removeEventListener: (type, fn) => { if (docListeners.get(type) === fn) docListeners.delete(type) },
     },
     navigator: {},
     h: (_type, props) => props,
@@ -2023,32 +2036,32 @@ test('BackgroundVideo avoids aborting pending play() on transient focus jitter a
   Object.assign(scopeA, new Function('globalThis', ...Object.keys(scopeA), `${videoSlice}\nreturn { BackgroundVideo }`)(scopeA, ...Object.values(scopeA)))
   hooksA.resetCursor()
   scopeA.BackgroundVideo({ src: '/jitter.mp4', animate: true })
-  assert.deepEqual(events, ['play'])
+  assert.deepEqual(events, ['play'], 'plays even when document.hasFocus() is false (focus in sibling WebContentsView)')
 
-  // Transient blur while play() is pending -> MUST NOT call pause()!
-  focused = false
-  winListeners.get('blur')()
-  assert.deepEqual(events, ['play'], 'blur during pending play() defers pause instead of aborting play()')
+  // Transient document.hidden while play() is pending -> MUST NOT call pause() immediately!
+  scopeA.document.hidden = true
+  docListeners.get('visibilitychange')()
+  assert.deepEqual(events, ['play'], 'visibility hide during pending play() defers pause instead of aborting play()')
 
-  // Focus returns before play() resolves -> play() resolves cleanly without pausing!
-  focused = true
-  winListeners.get('focus')()
+  // Visibility returns before play() resolves -> play() resolves cleanly without pausing!
+  scopeA.document.hidden = false
+  docListeners.get('visibilitychange')()
   resolvePlay()
   await settle()
-  assert.equal(events.includes('pause'), false, 'focus recovery cancels deferred pause without calling pause()')
+  assert.equal(events.includes('pause'), false, 'visibility recovery cancels deferred pause without calling pause()')
 
-  // If still blurred when a pending play() resolves, it pauses cleanly AFTER resolution.
+  // If still hidden when a pending play() resolves, it pauses cleanly AFTER resolution.
   events.length = 0
   videoA.paused = true
   let resolveSecondPlay
   videoA.play = () => { events.push('play2'); return new Promise(resolve => { resolveSecondPlay = () => { videoA.paused = false; resolve() } }) }
   winListeners.get('focus')()
-  focused = false
-  winListeners.get('blur')()
+  scopeA.document.hidden = true
+  docListeners.get('visibilitychange')()
   assert.deepEqual(events, ['play2'])
   resolveSecondPlay()
   await settle()
-  assert.deepEqual(events, ['play2', 'pause'], 'executes deferred pause once play() resolves while still blurred')
+  assert.deepEqual(events, ['play2', 'pause'], 'executes deferred pause once play() resolves while still hidden')
   hooksA.cleanup()
 
   // Part B: repeated AbortError with readyState >= 2 retries via next frame up to bounded limit (3 retries = 4 total play calls), never infinite loop.
@@ -2507,6 +2520,353 @@ test('wallpaper diagnostics resolves relative URLs for cacheLikely, propagates p
   assert.equal(hitTimings.find(e => e.stage === 'canplay')?.pooledHit, true)
 
   unmountChild(mountedChildComp)
+  for (const entry of parentComp.layoutEffects) entry?.cleanup?.()
+  for (const entry of parentComp.passiveEffects) entry?.cleanup?.()
+  scope.BackgroundVideo._pool?.clear()
+})
+
+test('BackgroundVideo unlocks playPending via safety timeout and onDomPlaying, resets abortRetryCount on visibility/session switch, and syncs telemetry & playback across same-src session switches', async () => {
+  const fullSlice = appearanceSource.slice(
+    appearanceSource.indexOf('  const canAnimate ='),
+    appearanceSource.indexOf('  function syncAvatarAnimationTimer('),
+  ) + appearanceSource.slice(
+    appearanceSource.indexOf('  function BackgroundVideo('),
+  )
+
+  let nowMs = 2000
+  const timers = []
+  const rafQueue = []
+  const docListeners = new Map()
+  let createdVideos = 0
+
+  class FakeReusableVideo {
+    constructor() {
+      createdVideos += 1
+      this.readyState = 1
+      this.paused = true
+      this.ended = false
+      this.muted = true
+      this.loop = true
+      this.playsInline = true
+      this.preload = 'auto'
+      this.src = ''
+      this.poster = ''
+      this.parentElement = null
+      this.attrs = new Map()
+      this.listeners = new Map()
+      this.playCalls = 0
+      this.pauseCalls = 0
+      this.playImpl = () => {
+        this.paused = false
+        return Promise.resolve()
+      }
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)) }
+    hasAttribute(k) { return this.attrs.has(k) }
+    removeAttribute(k) { this.attrs.delete(k) }
+    addEventListener(type, fn) { this.listeners.set(type, fn) }
+    removeEventListener(type) { this.listeners.delete(type) }
+    emit(type) { this.listeners.get(type)?.() }
+    play() {
+      this.playCalls += 1
+      return this.playImpl(this.playCalls)
+    }
+    pause() {
+      this.paused = true
+      this.pauseCalls += 1
+    }
+    load() {}
+    remove() {
+      if (this.parentElement) {
+        const idx = this.parentElement.children.indexOf(this)
+        if (idx >= 0) this.parentElement.children.splice(idx, 1)
+        this.parentElement = null
+      }
+    }
+  }
+
+  function createComponentState() {
+    return { states: [], refs: [], layoutEffects: [], passiveEffects: [], callbacks: [] }
+  }
+  const sameDeps = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
+  let activeComp = null
+  let activeCursors = null
+  let pendingLayoutQueue = []
+  let pendingPassiveQueue = []
+
+  const rootContainer = {
+    children: [],
+    style: { setProperty() {}, removeProperty() {} },
+    setAttribute() {},
+    removeAttribute() {},
+    appendChild(el) { el.parentElement = this; this.children.push(el) },
+  }
+  const videoPortalContainer = {
+    children: [],
+    appendChild(el) { el.parentElement = this; this.children.push(el) },
+  }
+
+  let currentSessionId = 's-ds-1'
+  const sharedVideoUrl = '/api/kode/avatars/background?avatar=gallery%2Fdeepseek&variant=video&v=1'
+  const avatars = [
+    { id: 'gallery/deepseek', background: '/ds.webp', backgroundVideo: sharedVideoUrl },
+  ]
+  const bySession = {
+    's-ds-1': { currentProfile: { id: 'a', avatar: { id: 'gallery/deepseek' } } },
+    's-ds-2': { currentProfile: { id: 'b', avatar: { id: 'gallery/deepseek' } } },
+    's-ds-3': { currentProfile: { id: 'c', avatar: { id: 'gallery/deepseek' } } },
+  }
+  const reduced = { matches: false, addEventListener() {}, removeEventListener() {} }
+
+  const scope = {
+    URL,
+    Date,
+    Math,
+    setTimeout: (fn, delay) => {
+      const handle = { fn, delay, cleared: false, unref() {} }
+      timers.push(handle)
+      return handle
+    },
+    clearTimeout: handle => { if (handle) handle.cleared = true },
+    requestAnimationFrame: fn => { rafQueue.push(fn); return rafQueue.length },
+    cancelAnimationFrame: () => {},
+    location: { href: 'http://127.0.0.1:48974/workspace/s-ds-1' },
+    performance: { now: () => nowMs, getEntriesByName: () => [] },
+    HTMLVideoElement: FakeReusableVideo,
+    window: { matchMedia: () => reduced, addEventListener() {}, removeEventListener() {} },
+    document: {
+      hidden: false,
+      hasFocus: () => false, // unfocused WebContentsView must still animate!
+      documentElement: { hasAttribute: () => false },
+      querySelectorAll: sel => sel === '[data-conversation-content]' ? [rootContainer] : [],
+      createElement: tag => { assert.equal(tag, 'video'); return new FakeReusableVideo() },
+      addEventListener: (t, fn) => docListeners.set(t, fn),
+      removeEventListener: (t, fn) => { if (docListeners.get(t) === fn) docListeners.delete(t) },
+    },
+    navigator: {},
+    React: {
+      Fragment: 'fragment',
+      useRef: init => {
+        const comp = activeComp
+        const idx = activeCursors.r++
+        if (!(idx in comp.refs)) {
+          comp.refs[idx] = { current: init === undefined ? { parentElement: videoPortalContainer } : init }
+        }
+        return comp.refs[idx]
+      },
+      useLayoutEffect: (fn, deps) => {
+        const comp = activeComp
+        const idx = activeCursors.le++
+        const prev = comp.layoutEffects[idx]
+        if (!prev || !sameDeps(prev.deps, deps)) {
+          pendingLayoutQueue.push(() => {
+            prev?.cleanup?.()
+            const cleanup = fn()
+            comp.layoutEffects[idx] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined }
+          })
+        }
+      },
+    },
+    useState: init => {
+      const comp = activeComp
+      const idx = activeCursors.s++
+      if (!(idx in comp.states)) comp.states[idx] = typeof init === 'function' ? init() : init
+      return [comp.states[idx], next => { comp.states[idx] = typeof next === 'function' ? next(comp.states[idx]) : next }]
+    },
+    useRef: init => scope.React.useRef(init),
+    useLayoutEffect: (fn, deps) => scope.React.useLayoutEffect(fn, deps),
+    useEffect: (fn, deps) => {
+      const comp = activeComp
+      const idx = activeCursors.pe++
+      const prev = comp.passiveEffects[idx]
+      if (!prev || !sameDeps(prev.deps, deps)) {
+        pendingPassiveQueue.push(() => {
+          prev?.cleanup?.()
+          const cleanup = fn()
+          comp.passiveEffects[idx] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined }
+        })
+      }
+    },
+    useCallback: (fn, deps) => {
+      const comp = activeComp
+      const idx = activeCursors.c++
+      const prev = comp.callbacks[idx]
+      if (!prev || !sameDeps(prev?.deps, deps)) comp.callbacks[idx] = { fn, deps }
+      return comp.callbacks[idx].fn
+    },
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+    createPortal: (node, target) => ({ type: 'portal', node, target }),
+    transport: null,
+    useDirectory: () => ({ data: bySession[currentSessionId] }),
+    useAvatarLibrary: () => ({ loaded: true, avatars }),
+    useBackgroundPreference: () => ['motion', () => {}],
+    useWorkspaceDirectory: () => ({ current: 'local', hosts: [] }),
+    useBotsData: () => ({ bots: [] }),
+    useAvatarRules: () => ({ rules: [], loaded: true }),
+    useSessionTreeLinks: () => [],
+    botOfSession: () => undefined,
+  }
+  Object.assign(scope, new Function(
+    'globalThis',
+    ...Object.keys(scope),
+    `${fullSlice}\nreturn { ConversationBackground, BackgroundVideo, clearWallpaperTimings, markWallpaperSessionOpened, getWallpaperTimings }`,
+  )(scope, ...Object.values(scope)))
+
+  const parentComp = createComponentState()
+  let mountedChildKey = null
+  let mountedChildComp = null
+  const sessions = { list: { getSnapshot: () => ({ byId: {} }) } }
+  function renderTree() {
+    pendingLayoutQueue = []
+    pendingPassiveQueue = []
+    activeComp = parentComp
+    activeCursors = { s: 0, r: 0, le: 0, pe: 0, c: 0 }
+    const tree = scope.ConversationBackground({ sessionId: currentSessionId, sessions })
+    const parentLayouts = pendingLayoutQueue
+    const parentPassives = pendingPassiveQueue
+    const portal = flatten(tree).find(n => n?.type === 'portal')
+    const childVNode = portal ? flatten(portal.node).find(n => n?.type === scope.BackgroundVideo) : null
+    let childLayouts = []
+    let childPassives = []
+    if (childVNode) {
+      if (childVNode.props.key !== mountedChildKey) {
+        for (const entry of mountedChildComp?.layoutEffects ?? []) entry?.cleanup?.()
+        for (const entry of mountedChildComp?.passiveEffects ?? []) entry?.cleanup?.()
+        mountedChildKey = childVNode.props.key
+        mountedChildComp = createComponentState()
+      }
+      pendingLayoutQueue = []
+      pendingPassiveQueue = []
+      activeComp = mountedChildComp
+      activeCursors = { s: 0, r: 0, le: 0, pe: 0, c: 0 }
+      scope.BackgroundVideo(childVNode.props)
+      childLayouts = pendingLayoutQueue
+      childPassives = pendingPassiveQueue
+    }
+    for (const run of [...childLayouts, ...parentLayouts]) run()
+    for (const run of [...childPassives, ...parentPassives]) run()
+  }
+
+  // 1. Mount s-ds-1 at readyState=1 (even with document.hasFocus() === false): must NOT call play() until readyState >= 2.
+  scope.clearWallpaperTimings()
+  scope.markWallpaperSessionOpened('local', 's-ds-1')
+  renderTree()
+  assert.equal(createdVideos, 1)
+  const el = videoPortalContainer.children[0]
+  assert.equal(el.playCalls, 0, 'readyState=1 does not prematurely call play()')
+
+  // 2. Simulate hung play() promise on loadeddata -> onDomPlaying unlocks playPending immediately; safety timeout also unlocks hung play().
+  el.playImpl = () => new Promise(() => {}) // never resolves
+  el.readyState = 4
+  el.emit('loadeddata')
+  assert.equal(el.playCalls, 1, 'loadeddata at readyState>=2 triggers play()')
+  const safetyTimer1 = timers.find(t => t.delay === 2500 && !t.cleared)
+  assert.ok(safetyTimer1, 'schedules playPending safety timeout')
+  // Native autoplay fires 'playing' while play() promise is still pending -> onDomPlaying resets playPending and clears timer!
+  el.paused = false
+  el.emit('playing')
+  assert.equal(safetyTimer1.cleared, true, 'onDomPlaying clears playPending safety timer and resets playPending')
+  assert.equal(el.attrs.get('data-playing'), 'true')
+
+  // Now pause and trigger another hung play() where 'playing' does NOT fire -> safety timeout unlocks playPending and retries!
+  el.paused = true
+  let hungCount = 0
+  el.playImpl = () => {
+    hungCount += 1
+    if (hungCount === 1) return new Promise(() => {}) // first hangs
+    el.paused = false
+    return Promise.resolve() // retry after safety timeout succeeds!
+  }
+  el.emit('canplay')
+  assert.equal(hungCount, 1)
+  const activeSafetyTimer = timers.find(t => t.delay === 2500 && !t.cleared)
+  assert.ok(activeSafetyTimer, 'schedules safety timer for hung play()')
+  activeSafetyTimer.fn()
+  await settle()
+  assert.equal(hungCount, 2, 'playPending safety timeout unlocks hung play() and retries playback')
+  assert.equal(el.paused, false)
+
+  // 3. Exhaust 3 AbortError retries on s-ds-1 (1 + 3 = 4 play attempts), leaving video paused.
+  el.paused = true
+  let abortCalls = 0
+  el.playImpl = () => {
+    abortCalls += 1
+    const err = new Error('aborted')
+    err.name = 'AbortError'
+    return Promise.reject(err)
+  }
+  el.emit('canplay')
+  for (let i = 0; i < 6; i++) {
+    await settle()
+    const next = rafQueue.shift()
+    if (next) next()
+  }
+  assert.equal(abortCalls, 4, 'exhausted initial play + 3 AbortError retries')
+  assert.equal(el.paused, true)
+
+  // 4. Switch to s-ds-2 with the SAME video URL -> resets abortRetryCount, reuses exact same <video> DOM, resumes playback, and emits full navId telemetry!
+  el.playImpl = () => { el.paused = false; return Promise.resolve() }
+  scope.clearWallpaperTimings()
+  currentSessionId = 's-ds-2'
+  nowMs += 100
+  scope.markWallpaperSessionOpened('local', 's-ds-2', { force: true })
+  nowMs += 4
+  renderTree()
+  await settle()
+  assert.equal(createdVideos, 1, 'same-src session switch keeps exact same <video> DOM instance')
+  assert.equal(el.paused, false, 'session switch resets abortRetryCount and resumes playback')
+  const s2Timings = scope.getWallpaperTimings()
+  assert.deepEqual(
+    s2Timings.map(e => e.stage),
+    ['session-opened', 'avatar-library-ready', 'video-src-set', 'loadeddata', 'canplay', 'playing'],
+    'same-src switch from paused state records complete telemetry sequence',
+  )
+  assert.equal(s2Timings.find(e => e.stage === 'playing')?.pooledHit, true)
+
+  // 5. Switch to s-ds-3 with the SAME video URL while ALREADY playing -> emits immediate loadeddata/canplay/playing telemetry without redundant play()!
+  const playsBeforeS3 = el.playCalls
+  scope.clearWallpaperTimings()
+  currentSessionId = 's-ds-3'
+  nowMs += 100
+  scope.markWallpaperSessionOpened('local', 's-ds-3', { force: true })
+  nowMs += 3
+  renderTree()
+  assert.equal(el.playCalls, playsBeforeS3, 'already-playing same-src switch does not call play() again')
+  const s3Timings = scope.getWallpaperTimings()
+  assert.deepEqual(
+    s3Timings.map(e => e.stage),
+    ['session-opened', 'avatar-library-ready', 'video-src-set', 'loadeddata', 'canplay', 'playing'],
+    'already-playing same-src switch syncs readyState and playing telemetry immediately',
+  )
+  assert.equal(s3Timings.find(e => e.stage === 'playing')?.pooledHit, true)
+  assert.equal(s3Timings.find(e => e.stage === 'playing')?.readyState, 4)
+
+  // 6. Exhaust 3 AbortErrors again, then visibilitychange (hidden -> visible) also resets abortRetryCount and recovers playback!
+  el.paused = true
+  let visAborts = 0
+  el.playImpl = () => {
+    visAborts += 1
+    const err = new Error('aborted')
+    err.name = 'AbortError'
+    return Promise.reject(err)
+  }
+  el.emit('canplay')
+  for (let i = 0; i < 6; i++) {
+    await settle()
+    const next = rafQueue.shift()
+    if (next) next()
+  }
+  assert.equal(visAborts, 4)
+  el.playImpl = () => { el.paused = false; return Promise.resolve() }
+  scope.document.hidden = true
+  docListeners.get('visibilitychange')()
+  scope.document.hidden = false
+  docListeners.get('visibilitychange')()
+  await settle()
+  assert.equal(el.paused, false, 'visibilitychange back to visible resets abortRetryCount and resumes playback')
+
+  for (const entry of mountedChildComp?.layoutEffects ?? []) entry?.cleanup?.()
+  for (const entry of mountedChildComp?.passiveEffects ?? []) entry?.cleanup?.()
   for (const entry of parentComp.layoutEffects) entry?.cleanup?.()
   for (const entry of parentComp.passiveEffects) entry?.cleanup?.()
   scope.BackgroundVideo._pool?.clear()

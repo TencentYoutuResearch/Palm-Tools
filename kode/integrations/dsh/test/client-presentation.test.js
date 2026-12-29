@@ -1806,7 +1806,7 @@ test('background video pauses when hidden or reduced motion is enabled', async (
  let visibility, motion, cleanup, focused = true
  const doc = { hasFocus: () => focused, documentElement: { hasAttribute: () => false }, hidden: false, addEventListener: (_event, callback) => { visibility = callback }, removeEventListener() {} }
  const reduced = { matches: false, addEventListener: (_event, callback) => { motion = callback }, removeEventListener() {} }
- const video = { play: async () => calls.push('play'), pause: () => calls.push('pause') }
+ const video = { paused: true, play: async () => { video.paused = false; calls.push('play') }, pause: () => { video.paused = true; calls.push('pause') } }
  const scope = {
    React: { useRef: () => ({ current: video }) }, useState: initial => [initial, () => {}],
    useEffect: effect => { cleanup = effect() }, window: Object.assign(new EventTarget(), { matchMedia: () => reduced }), navigator: {}, document: doc, h: (_type, props) => props,
@@ -1823,7 +1823,7 @@ test('background video pauses when hidden or reduced motion is enabled', async (
  await Promise.resolve()
  reduced.matches = true; motion()
  cleanup()
- assert.deepEqual(calls, ['play', 'pause', 'play', 'pause', 'play', 'pause', 'pause'])
+ assert.deepEqual(calls, ['play', 'pause', 'play', 'pause', 'pause'])
 })
 
 test('existing session identity remains visible when its runtime is idle or unloaded',()=>{
@@ -4340,8 +4340,10 @@ test('visible animated avatars share one ticker, pause it while hidden and relea
   assert.equal(starts, 2, 'the ticker resumes when the document is visible again')
   tick(); assert.deepEqual([first, second], [2, 2])
   focused = false; window.dispatchEvent(new Event('blur'))
+  assert.equal(stops, 1, 'blur across sibling Electron views keeps visible ticker running')
+  battery = true; window.dispatchEvent(new Event('kode-power'))
   assert.equal(stops, 2)
-  battery = true; focused = true; window.dispatchEvent(new Event('focus'))
+  focused = true; window.dispatchEvent(new Event('focus'))
   assert.equal(starts, 2)
   battery = false; window.dispatchEvent(new Event('kode-power'))
   assert.equal(starts, 3)

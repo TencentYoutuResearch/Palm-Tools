@@ -324,11 +324,11 @@
   // viewport or the user asks for reduced motion.
   const canAnimate = () => (typeof document === 'undefined'
     ? true
-    : (!document.hidden && (typeof document.hasFocus !== 'function' || document.hasFocus())
+    : (!document.hidden
       && !document.documentElement?.hasAttribute?.('data-kode-battery')))
     && !(typeof navigator !== 'undefined' && navigator.connection?.saveData)
   function watchMotion(update) {
-    const events = ['blur', 'focus', 'kode-power']
+    const events = ['focus', 'kode-power', 'kode-system-resume']
     if (typeof window !== 'undefined') for (const event of events) window.addEventListener?.(event, update)
     if (typeof navigator !== 'undefined') navigator.connection?.addEventListener?.('change', update)
     return () => {
@@ -713,8 +713,8 @@
       concurrency: MAX_IMAGE_DECODE_CONCURRENCY,
     }
   }
-  function BackgroundVideo({ src, poster, animate, onFailure, onTiming, reuse = false }) {
-    const poolMax = 3, poolTtlMs = 20_000, maxAbortRetries = 3
+  function BackgroundVideo({ src, poster, animate, onFailure, onTiming, reuse = false, navId, sessionId }) {
+    const poolMax = 3, poolTtlMs = 20_000, maxAbortRetries = 3, playPendingTimeoutMs = 2_500
     const canReuseDom = Boolean(reuse && typeof HTMLVideoElement === 'function' && typeof document !== 'undefined' && typeof document.createElement === 'function')
     const ref = React.useRef(null), syncRef = React.useRef(null), onTimingRef = React.useRef(undefined), onFailureRef = React.useRef(undefined), anchorRef = React.useRef(undefined)
     onTimingRef.current = onTiming
@@ -729,10 +729,15 @@
       if (ref.current.preload !== preloadMode) ref.current.preload = preloadMode
     }
     useEffect(() => {
+      syncRef.current?.onSessionSwitch?.(src, animate, canReuseDom, sessionId, navId)
+    }, [sessionId, navId])
+    useEffect(() => {
       let video = ref.current
       let pooledDom = false
       let pooledHit = false
       let pool = null
+      let lastSessionId = sessionId
+      let lastNavId = navId
       const releaseVideo = el => {
         if (!el) return
         try { el.pause?.() } catch {}
@@ -791,11 +796,18 @@
       let visible = true
       let playPending = false
       let playToken = 0
+      let playPendingTimer = undefined
       let deferredPause = false
       let abortRetryCount = 0
       let abortRetryTimer = undefined
       let abortRetryRaf = undefined
       let abortRetryPendingCanPlay = false
+      const clearPlayPendingTimer = () => {
+        if (playPendingTimer !== undefined) {
+          clearTimeout(playPendingTimer)
+          playPendingTimer = undefined
+        }
+      }
       const clearAbortRetry = () => {
         if (abortRetryTimer !== undefined) {
           clearTimeout(abortRetryTimer)
@@ -843,14 +855,47 @@
             return
           }
           try { video.muted = true } catch {}
+          if (typeof video.readyState === 'number' && video.readyState < 2) return
           try {
             const attempt = video.play?.()
             if (attempt && typeof attempt.then === 'function') {
               const token = ++playToken
               playPending = true
+              clearPlayPendingTimer()
+              if (typeof setTimeout === 'function') {
+                playPendingTimer = setTimeout(() => {
+                  playPendingTimer = undefined
+                  if (token !== playToken || !playPending) return
+                  playToken += 1
+                  playPending = false
+                  if (!active) return
+                  if (deferredPause && !shouldPlay()) {
+                    deferredPause = false
+                    clearAbortRetry()
+                    video.pause?.()
+                    setPlaying(false)
+                    setPlayError('')
+                    syncDomAttrs(video, video.readyState >= 2, false, '')
+                    return
+                  }
+                  deferredPause = false
+                  if (shouldPlay()) {
+                    if (video.paused === false && !video.ended) {
+                      update()
+                    } else if (abortRetryCount < maxAbortRetries) {
+                      abortRetryCount += 1
+                      update()
+                    }
+                  }
+                }, playPendingTimeoutMs)
+                playPendingTimer?.unref?.()
+              }
               void attempt.then(() => {
-                if (token === playToken) playPending = false
-                if (!active) return
+                if (token === playToken) {
+                  playPending = false
+                  clearPlayPendingTimer()
+                }
+                if (!active || token !== playToken) return
                 if (deferredPause && !shouldPlay()) {
                   deferredPause = false
                   clearAbortRetry()
@@ -873,8 +918,11 @@
                 }
                 syncDomAttrs(video, nextReady || video.hasAttribute?.('data-frame-ready'), nextPlaying, '')
               }, error => {
-                if (token === playToken) playPending = false
-                if (!active) return
+                if (token === playToken) {
+                  playPending = false
+                  clearPlayPendingTimer()
+                }
+                if (!active || token !== playToken) return
                 const errorKind = error?.name || error?.message || 'PlayError'
                 setPlaying(false)
                 setPlayError(errorKind)
@@ -924,28 +972,77 @@
       }
       update.onCanPlay = syncCanPlay
       update.onPlaying = () => {
+        playPending = false
+        clearPlayPendingTimer()
         abortRetryCount = 0
         clearAbortRetry()
+        if (deferredPause && !shouldPlay()) {
+          deferredPause = false
+          video.pause?.()
+          setPlaying(false)
+          setPlayError('')
+          syncDomAttrs(video, video.readyState >= 2, false, '')
+          return false
+        }
+        deferredPause = false
+        return true
+      }
+      update.onError = () => {
+        playPending = false
+        clearPlayPendingTimer()
+        clearAbortRetry()
+      }
+      update.onSessionSwitch = (nextSrc, nextAnimate, nextCanReuseDom, nextSessionId, nextNavId) => {
+        if (!active) return
+        if (nextSrc !== src || nextAnimate !== animate || nextCanReuseDom !== canReuseDom) return
+        const sessionChanged = nextSessionId !== lastSessionId
+        const navChanged = lastNavId !== undefined && nextNavId !== undefined && nextNavId !== lastNavId
+        lastSessionId = nextSessionId
+        if (nextNavId !== undefined || sessionChanged) lastNavId = nextNavId
+        if (!sessionChanged && !navChanged) return
+        if (pooledDom) pooledHit = true
+        abortRetryCount = 0
+        clearAbortRetry()
+        setPlayError('')
+        const nowReady = video.readyState >= 2
+        const nowPlaying = Boolean(animate && nowReady && video.paused === false && !video.ended)
+        if (nowReady) {
+          setReady(true)
+          onTimingRef.current?.('loadeddata', timingMeta({ readyState: video.readyState, immediateReady: true }))
+        }
+        if (video.readyState >= 3) {
+          onTimingRef.current?.('canplay', timingMeta({ readyState: video.readyState, immediateReady: true }))
+        }
+        if (nowPlaying) {
+          setPlaying(true)
+          syncDomAttrs(video, true, true, '')
+          onTimingRef.current?.('playing', timingMeta({ readyState: video.readyState, immediateReady: true }))
+        }
+        update()
       }
       syncRef.current = update
       const onDomLoadedMetadata = () => {
+        if (!active) return
         if (video.readyState >= 2) { setReady(true); syncDomAttrs(video, true, video.paused === false, '') }
         update()
       }
       const onDomLoadedData = () => {
+        if (!active) return
         onTimingRef.current?.('loadeddata', timingMeta({ readyState: video.readyState }))
         setReady(true)
         syncDomAttrs(video, true, video.paused === false, '')
         update()
       }
       const onDomCanPlay = () => {
+        if (!active) return
         onTimingRef.current?.('canplay', timingMeta({ readyState: video.readyState }))
         setReady(true)
         syncDomAttrs(video, true, video.paused === false, '')
         syncCanPlay()
       }
       const onDomPlaying = () => {
-        update.onPlaying()
+        if (!active) return
+        if (update.onPlaying() === false) return
         setReady(true)
         setPlaying(true)
         setPlayError('')
@@ -953,10 +1050,13 @@
         onTimingRef.current?.('playing', timingMeta({ readyState: video.readyState }))
       }
       const onDomPause = () => {
+        if (!active) return
         setPlaying(false)
         syncDomAttrs(video, video.readyState >= 2, false, '')
       }
       const onDomError = () => {
+        if (!active) return
+        update.onError()
         const code = video.error?.code
         const kind = code ? `MediaError(${code})` : 'MediaError'
         setReady(false)
@@ -985,18 +1085,27 @@
         visible = Boolean(entry.isIntersecting)
         update()
       })
+      const onVisibilityChange = () => {
+        if (typeof document !== 'undefined' && !document.hidden) {
+          abortRetryCount = 0
+          clearAbortRetry()
+        }
+        update()
+      }
       const unwatch = watchMotion(update)
       observer && observer.observe(video)
-      document.addEventListener('visibilitychange', update)
+      document.addEventListener('visibilitychange', onVisibilityChange)
       reduced.addEventListener('change', update)
       update()
       return () => {
         active = false
+        playPending = false
+        clearPlayPendingTimer()
         clearAbortRetry()
         unwatch()
         if (syncRef.current === update) syncRef.current = null
         observer && observer.disconnect()
-        document.removeEventListener('visibilitychange', update)
+        document.removeEventListener('visibilitychange', onVisibilityChange)
         reduced.removeEventListener('change', update)
         if (pooledDom) {
           video.removeEventListener?.('loadedmetadata', onDomLoadedMetadata)
@@ -1061,7 +1170,7 @@
       else if (typeof syncRef.current === 'function') syncRef.current()
     }
     const handlePlaying = () => {
-      syncRef.current?.onPlaying?.()
+      if (syncRef.current?.onPlaying?.() === false) return
       setReady(true)
       setPlaying(true)
       setPlayError('')
@@ -1071,6 +1180,7 @@
       setPlaying(false)
     }
     const handleError = () => {
+      syncRef.current?.onError?.()
       const code = ref.current?.error?.code
       const kind = code ? `MediaError(${code})` : 'MediaError'
       setReady(false)
@@ -1616,6 +1726,9 @@
         root.removeAttribute('data-kode-scene-motion')
       }
     }, [root])
+    const activeNavId = typeof activeWallpaperTiming === 'object' && activeWallpaperTiming?.key === sessionSceneKey
+      ? activeWallpaperTiming.navId
+      : undefined
     useSceneLayoutEffect(() => {
       if (!showVideo || !video) return
       recordWallpaperTimingFor(host, sessionId, 'video-src-set', {
@@ -1624,7 +1737,7 @@
         mode: display,
         urlForCacheCheck: video,
       })
-    }, [host, sessionId, Boolean(showVideo), video])
+    }, [host, sessionId, activeNavId, Boolean(showVideo), video])
     const handleVideoTiming = useCallback((stage, detail = {}) => {
       if (video) {
         recordWallpaperTimingFor(host, sessionId, 'video-src-set', {
@@ -1649,7 +1762,7 @@
     return h(React.Fragment, null,
       h('span', { ref: anchorRef, hidden: true, 'aria-hidden': true }),
       showVideo && createPortal(h('div', { className: 'kode-scene-video', 'data-scene-mode': display === 'motion' ? 'motion' : 'still', 'aria-hidden': true },
-        h(BackgroundVideo, { key: video, src: video, poster: activeBackground, animate: display === 'motion', reuse: true, onTiming: handleVideoTiming, onFailure: handleVideoFailure })), root))
+        h(BackgroundVideo, { key: video, src: video, poster: activeBackground, animate: display === 'motion', reuse: true, sessionId: sessionSceneKey, navId: activeNavId, onTiming: handleVideoTiming, onFailure: handleVideoFailure })), root))
   }
   function ConversationSessionHost({ native, sessions, ...props }) {
     const hookSessionId = props.useSession?.(state => state?.sessionId ?? state?.id)

@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -74,42 +75,67 @@ function dshFixture({ dsh = true, pnpm = false, marker = true } = {}) {
   const fn = compileFunction(`${installBody}; return ensureDsh`, Object.keys(mocks))(...Object.values(mocks))
   return { fn, installs, quarantines, files, messages }
 }
-test('healthy pinned installs defer hashing and stage an update without touching the running profile', async t => {
+test('preparePlugin reuses only when installed stamp sha256 matches vendor archive and installs immediately on upgraded vendor tgz or pending archive', async t => {
   const data = await mkdtemp(join(tmpdir(), 'kode-pending-'))
   t.after(() => rm(data, { recursive: true, force: true }))
-  const saved = `new:${'a'.repeat(64)}`
+  const sha = text => createHash('sha256').update(text).digest('hex')
   const stamp = join(data, 'plugin.stamp'), pending = join(data, 'plugin.pending.tgz')
+  const vendorTgz = join(data, 'vendor/kode-dsh.tgz')
   await mkdir(join(data, 'vendor'))
-  await writeFile(join(data, 'vendor/kode-dsh.tgz'), 'new build')
-  await writeFile(stamp, saved)
+  await writeFile(vendorTgz, 'v1 build')
+  const v1Stamp = `new:${sha('v1 build')}`
+  await writeFile(stamp, v1Stamp)
   let reads = 0, installs = 0, healthy = true
   const mocks = {
     join, here: data, data, profileDirectory: data, dshVersion: 'new',
     lifetime: new AbortController(), log() {}, progress() {},
-    existsSync: (await import('node:fs')).existsSync, readFile,
+    createHash, existsSync: (await import('node:fs')).existsSync, readFile,
     stageUpgrade: (...args) => { reads++; return stageUpgrade(...args) },
     withProfileLock: fn => fn(), async recoverPluginOperation() {},
     integrationReady: async () => healthy, installPlugin: async () => { installs++ },
   }
   const prepare = compileFunction(`${prepareBody}; return preparePlugin`, Object.keys(mocks))(...Object.values(mocks))
-  const check = await prepare({})
+
+  // 1. Matching sha256 + no pending + healthy -> fast path reuses installed plugin without reinstalling.
+  const launcher = {}
+  const check = await prepare(launcher)
   assert.equal(reads, 0)
   assert.equal(installs, 0)
+  assert.equal(launcher.installedStamp, v1Stamp)
+
+  // 2. If vendor/kode-dsh.tgz is replaced on disk while Host is already running, check() stages plugin.pending.tgz.
+  await writeFile(vendorTgz, 'new build')
   await check()
   assert.equal(reads, 1)
   assert.equal(await readFile(pending, 'utf8'), 'new build')
-  assert.equal(await readFile(stamp, 'utf8'), saved)
+  assert.equal(await readFile(stamp, 'utf8'), v1Stamp)
   assert.equal(installs, 0)
+
+  // 3. Pending tarball present -> next launch installs instead of taking fast path (even if stamp matches vendor).
   await prepare({})
-  assert.equal(installs, 1, 'staged update must be installed on next launch')
+  assert.equal(installs, 1, 'staged pending update must be installed on next launch')
+  await writeFile(vendorTgz, 'v1 build')
+  await prepare({})
+  assert.equal(installs, 2, 'presence of plugin.pending.tgz must bypass fast path even when stamp matches vendor')
   await rm(pending)
+
+  // 4. App upgrade without plugin.pending.tgz (vendor/kode-dsh.tgz sha256 != plugin.stamp sha256) -> installs on FIRST restart!
+  await writeFile(vendorTgz, 'upgraded app build')
+  const upgradedLauncher = {}
+  const upgradedCheck = await prepare(upgradedLauncher)
+  assert.equal(installs, 3, 'mismatched vendor/kode-dsh.tgz sha256 must install immediately on first restart without waiting for a second restart')
+  assert.equal(upgradedCheck, undefined)
+  assert.equal(upgradedLauncher.installedStamp, undefined)
+
+  // 5. Restore matching vendor sha256, then verify damaged installation and empty stamp both install.
+  await writeFile(vendorTgz, 'v1 build')
   healthy = false
   await prepare({})
-  assert.equal(installs, 2, 'damaged installation must be repaired before serving')
+  assert.equal(installs, 4, 'damaged installation must be repaired before serving')
   healthy = true
   await writeFile(stamp, '')
   await prepare({})
-  assert.equal(installs, 3, 'first launch must not defer installation')
+  assert.equal(installs, 5, 'first launch must not defer installation')
 })
 
 test('a staged archive is promoted by the normal verified install path', async () => {
