@@ -121,13 +121,17 @@ jobs:
             shift
             if changed "$@"; then echo "$name=true" >> "$GITHUB_OUTPUT"; fi
           }
-          select_check rust .github/workflows/pr-checks.yml kode/Cargo.toml kode/Cargo.lock kode/rust-toolchain.toml kode/crates/ kode/apps/gui/src-tauri/ kode/vendor/
+          select_check rust '*.rs' 'Cargo.toml' '*/Cargo.toml' .github/workflows/pr-checks.yml kode/Cargo.toml kode/Cargo.lock kode/rust-toolchain.toml kode/crates/ kode/apps/gui/src-tauri/ kode/vendor/
           select_check protocol kode/crates/kode-protocol/
           select_check gui kode/apps/gui/src-tauri/
           # A package that changed runs its whole suite. The hand-picked test
           # files this replaces let #280, #301 and #303 reach main with red tests.
           select_check dsh .github/workflows/pr-checks.yml kode/integrations/dsh/ kode/crates/kode-bridge/src/
-          select_check bridge .github/workflows/pr-checks.yml kode/Cargo.toml kode/Cargo.lock kode/crates/kode-bridge/ kode/integrations/dsh/
+          # Include the relay dev dependency and the local vt100 patch used by core.
+          select_check bridge Cargo.toml Cargo.lock kode/Cargo.toml kode/Cargo.lock kode/rust-toolchain.toml \
+            kode/crates/kode-{bridge,core,memory,protocol,relay-protocol,relay}/ kode/vendor/vt100-ctt/ \
+            ':!*.md' ':!*.mdx' ':!**/docs/**'
+          select_check coexistence .github/workflows/pr-checks.yml kode/Cargo.toml kode/Cargo.lock kode/crates/kode-bridge/ kode/integrations/dsh/
           select_check guard .github/workflows/pr-checks.yml kode/integrations/dsh/ kode/crates/
           select_check timers .github/workflows/pr-checks.yml kode/crates/ kode/integrations/dsh/ kode/apps/gui/ kode/apps/shell-electron/
       - uses: actions/setup-node@v6
@@ -164,11 +168,11 @@ jobs:
         if: steps.changes.outputs.timers == 'true'
         run: node --test kode/integrations/dsh/test/subsecond-timers.test.js
       - uses: dtolnay/rust-toolchain@stable
-        if: steps.changes.outputs.rust == 'true' || steps.changes.outputs.bridge == 'true'
+        if: steps.changes.outputs.rust == 'true' || steps.changes.outputs.coexistence == 'true' || steps.changes.outputs.bridge == 'true'
         with:
           toolchain: '1.89'
       - uses: Swatinem/rust-cache@v2
-        if: steps.changes.outputs.rust == 'true' || steps.changes.outputs.bridge == 'true'
+        if: steps.changes.outputs.rust == 'true' || steps.changes.outputs.coexistence == 'true' || steps.changes.outputs.bridge == 'true'
         with:
           workspaces: kode
       - name: Compile Rust workspace with every feature
@@ -196,6 +200,6 @@ jobs:
         working-directory: kode
         run: cargo test --locked -p kode-bridge --lib -- --test-threads=1
       - name: Test the CLI and DSH HTTP contract
-        if: steps.changes.outputs.bridge == 'true'
+        if: steps.changes.outputs.coexistence == 'true'
         working-directory: kode
         run: cargo test --locked -p kode-cli --test cli_dsh_coexistence -- --test-threads=1
