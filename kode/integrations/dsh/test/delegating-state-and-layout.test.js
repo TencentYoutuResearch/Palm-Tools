@@ -630,7 +630,7 @@ test('Module 2: BotSettings unifies all 6 tabs to 940px, eliminates background p
   assert.doesNotMatch(between('  function BotBannerCard(', '  function BotSettingsPage('), /kode-bot-nameplate-preview-wrap/, 'redundant banner preview sample card removed')
 
   // 4. Sidebar partner banner cards retain classic sizing while Partners & Workspaces headers share a compact 12px/30px scale, zero unwanted section gap, and right-aligned collapse buttons.
-  assert.match(styles, /\.kode-bot-item\{min-height:46px;padding:6px 10px\}/)
+  assert.match(styles, /\.kode-bot-item\{height:50px;min-height:50px;padding:6px 10px\}/)
   assert.match(styles, /\.kode-bot-row \.kode-bot-avatar\{width:24px;height:24px;font-size:11px\}/)
   assert.match(styles, /\.kode-bots-page \.kode-bots-section\{display:flex;flex-direction:column;gap:10px;min-width:0\}/)
   assert.match(styles, /\.kode-bots-section\{flex:none;display:flex;flex-direction:column;gap:0;min-width:0;margin-bottom:2px\}/)
