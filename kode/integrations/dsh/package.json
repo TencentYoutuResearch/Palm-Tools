@@ -122,5 +122,8 @@
     "@deepseek-ai/dsh-subprocess-local": "0.2.3-alpha.4",
     "esbuild": "^0.25.12",
     "node": "24.22.3"
+  },
+  "optionalDependencies": {
+    "sharp": "^0.35.6"
   }
 }

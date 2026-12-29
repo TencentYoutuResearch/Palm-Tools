@@ -5,7 +5,7 @@ import { registerAgentApi } from '../src/agent-api.js'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
-import { registerDirectoryEvents } from '../src/directory-events.js'
+import { followDirectoryEvents, registerDirectoryEvents } from '../src/directory-events.js'
 import { KodeWorkspaceBackend } from '../src/workspace-backend.js'
 
 test('Host coalesces local changes and reconciles Bridge commits before publishing a revision', async () => {
@@ -168,4 +168,50 @@ test('EventSource aligns on open and reconnect and ignores repeated revisions', 
   dispose()
   assert.equal(listeners.size, 0)
   assert.equal(directory.closed, true)
+})
+
+test('turn and title updates coalesce on the metadata timer while creation stays prompt', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const events = new EventEmitter()
+  let publications = 0
+  events.on('kode/directory-changed', () => publications++)
+  const dispose = registerDirectoryEvents({
+    on(name, callback) {
+      events.on(name, callback)
+      return () => events.off(name, callback)
+    },
+    emit: events.emit.bind(events),
+  }, { stream: async () => { throw Object.assign(new Error('no bridge'), { status: 404 }) } })
+  t.after(dispose)
+
+  for (const type of ['turn/start', 'turn/end', 'request/header', 'session/title']) {
+    events.emit('session/event', {}, { type })
+  }
+  t.mock.timers.tick(1999)
+  assert.equal(publications, 0)
+  t.mock.timers.tick(1)
+  t.mock.timers.tick(60)
+  assert.equal(publications, 1)
+  events.emit('session/created', { id: 'new' })
+  t.mock.timers.tick(60)
+  assert.equal(publications, 2)
+})
+
+test('Bridge event IDs distinguish runtime updates from directory changes', async () => {
+  const abort = new AbortController()
+  const kinds = []
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(
+        'event: directory_changed\nid: directory\ndata: 1\n\n'
+        + 'event: directory_changed\nid: runtime\ndata: 2\n\n',
+      ))
+      controller.close()
+    },
+  })
+  await followDirectoryEvents(async () => body, runtimeOnly => {
+    kinds.push(runtimeOnly)
+    if (kinds.length === 2) abort.abort()
+  }, abort.signal)
+  assert.deepEqual(kinds, [false, true])
 })

@@ -13,7 +13,7 @@ export async function followDirectoryEvents(open, changed, signal, logger) {
         if (signal.aborted) return
         if (frame.event !== 'directory_changed') continue
         retry = 1000
-        changed()
+        changed(frame.id === 'runtime')
       }
     } catch (error) {
       if ([401, 403, 404, 405].includes(error.status)) return
@@ -26,6 +26,7 @@ export async function followDirectoryEvents(open, changed, signal, logger) {
 
 export function registerDirectoryEvents(ctx, backend) {
   const stop = new AbortController()
+  let metadataTimer, metadataReconcile = false
   let timer, revision = 0, reconcile = false, publishing = false, dirty = false
   const schedule = () => {
     if (stop.signal.aborted || timer || publishing) return
@@ -33,6 +34,10 @@ export function registerDirectoryEvents(ctx, backend) {
       timer = undefined
       publishing = true
       dirty = false
+      clearTimeout(metadataTimer)
+      metadataTimer = undefined
+      reconcile ||= metadataReconcile
+      metadataReconcile = false
       const refresh = reconcile
       reconcile = false
       try {
@@ -55,18 +60,28 @@ export function registerDirectoryEvents(ctx, backend) {
     reconcile ||= bridge
     schedule()
   }
+  const invalidateMetadata = (bridge = false) => {
+    metadataReconcile ||= bridge
+    if (metadataTimer) return
+    metadataTimer = setTimeout(() => {
+      metadataTimer = undefined
+      invalidate()
+    }, 2000)
+    metadataTimer.unref?.()
+  }
   const disposers = [
     ctx.on('kode/directory-invalidated', () => invalidate(), { global: true }),
     ...['session/created', 'session/disposed', 'workspace/session-archived'].map(name =>
       ctx.on(name, () => invalidate(), { global: true })),
     ctx.on('session/event', (_session, event) => {
-      if (['session/title', 'turn/start', 'turn/end', 'request/header'].includes(event.type)) invalidate()
+      if (['session/title', 'turn/start', 'turn/end', 'request/header'].includes(event.type)) invalidateMetadata()
     }, { global: true }),
   ]
-  void followDirectoryEvents(signal => backend.stream(BRIDGE_DIRECTORY_EVENTS, signal), () => invalidate(true), stop.signal, ctx.logger)
+  void followDirectoryEvents(signal => backend.stream(BRIDGE_DIRECTORY_EVENTS, signal), runtimeOnly => runtimeOnly ? invalidateMetadata(true) : invalidate(true), stop.signal, ctx.logger)
   return () => {
     stop.abort()
     clearTimeout(timer)
+    clearTimeout(metadataTimer)
     for (const dispose of disposers) dispose()
   }
 }

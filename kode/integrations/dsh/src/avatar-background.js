@@ -2,7 +2,7 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, open, rename, stat, unlink } from 'node:fs/promises'
+import { mkdir, open, readFile, rename, stat, unlink } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
@@ -17,6 +17,7 @@ export const BACKGROUND_THUMB_MIN_WIDTH = 640
 const THUMB_EXEC_TIMEOUT_MS = 8000
 const COMPACT_WEBP_SKIP_BYTES = 128 * 1024
 const REENCODE_MIN_BYTES = 24 * 1024
+const VIDEO_PROXY_MIN_BYTES = BigInt(1.5 * 1024 * 1024)
 
 export function buildEntityTag(seed) {
   return `"${createHash('sha256').update(String(seed)).digest('hex').slice(0, 24)}"`
@@ -33,7 +34,7 @@ export function ifNoneMatchMatches(header, etag) {
 }
 
 export function mediaCacheControl(hasVersion) {
-  return hasVersion ? 'private, max-age=31536000, immutable' : 'private, max-age=60'
+  return hasVersion ? 'private, max-age=31536000, immutable' : 'private, no-cache'
 }
 
 export function normalizeTargetWidth(rawWidth) {
@@ -247,12 +248,40 @@ export function thumbQueueStats() {
   }
 }
 
+const thumbnailCache = new Map()
+const MAX_THUMB_BUFFER = 64 * 1024
+const MAX_THUMB_MEMORY = 32 * 1024 * 1024
+let thumbnailBytes = 0
+let sharpLoader
+
+async function rememberThumbnail(key, result) {
+  const buffer = result.size <= MAX_THUMB_BUFFER ? await readFile(result.path).catch(() => undefined) : undefined
+  if (result.size <= MAX_THUMB_BUFFER && buffer?.length !== result.size) return result
+  if (thumbnailCache.has(key)) return { ...thumbnailCache.get(key), cacheHit: result.cacheHit }
+  const entry = { ...result, buffer }
+  thumbnailCache.set(key, entry)
+  thumbnailBytes += buffer?.length ?? 0
+  while (thumbnailBytes > MAX_THUMB_MEMORY || thumbnailCache.size > 4096) {
+    const [oldKey, oldEntry] = thumbnailCache.entries().next().value
+    thumbnailCache.delete(oldKey)
+    thumbnailBytes -= oldEntry.buffer?.length ?? 0
+  }
+  return entry
+}
+
+function sourceRevision(info) {
+  return [info.ino, info.size, info.mtimeNs ?? info.mtimeMs, info.ctimeNs ?? info.ctimeMs].join(':')
+}
+
 async function generateThumbFile({ sourcePath, meta, targetWidth, outPath, outExt, tools }) {
   const exec = typeof tools?.execFile === 'function' ? tools.execFile : execFileAsync
   const tmpPath = `${outPath}.${randomUUID().slice(0, 8)}.tmp.${outExt}`
   try {
     const fitted = fitDimensions(meta.width, meta.height, targetWidth)
-    if (outExt === 'webp' && tools.cwebp) {
+    if (tools.sharp) {
+      await tools.sharp(sourcePath).resize(targetWidth, targetWidth, { fit: 'inside', withoutEnlargement: true })
+        .webp({ quality: 82 }).toFile(tmpPath)
+    } else if (outExt === 'webp' && tools.cwebp) {
       const args = ['-q', '82', '-m', '4', '-quiet']
       if (fitted.scaled) args.push('-resize', String(fitted.width), String(fitted.height))
       args.push(sourcePath, '-o', tmpPath)
@@ -296,7 +325,7 @@ export async function resolveOptimizedMedia({
     mime,
     size: info.size,
     mtimeMs: info.mtimeMs,
-    etag: buildEntityTag(`orig:${sourcePath}:${info.size}:${Math.trunc(info.mtimeMs)}:${mime}`),
+    etag: buildEntityTag(`orig:${sourcePath}:${info.size}:${sourceRevision(info)}:${mime}`),
     downsampled: false,
     cacheHit: false,
   })
@@ -304,12 +333,20 @@ export async function resolveOptimizedMedia({
   if (orig || !targetWidth || !cacheDir || mime === 'image/svg+xml') return originalResult()
   if (skipCompactWebp && mime === 'image/webp' && info.size <= COMPACT_WEBP_SKIP_BYTES) return originalResult()
 
+  const sourceKey = JSON.stringify([cacheDir, sourcePath, sourceRevision(info), targetWidth, mime])
+  const memory = thumbnailCache.get(sourceKey)
+  if (memory) {
+    thumbnailCache.delete(sourceKey)
+    thumbnailCache.set(sourceKey, memory)
+    return { ...memory, cacheHit: true }
+  }
   const meta = await detectImageFormatAndSize(sourcePath)
   if (!meta) return originalResult()
 
-  const tools = customTools ?? await discoverThumbTools()
+  const sharp = customTools ? customTools.sharp : await (sharpLoader ??= import('sharp').then(module => module.default, () => null))
+  const tools = sharp ? { sharp } : customTools ?? await discoverThumbTools()
   const needsResize = meta.width > targetWidth || meta.height > targetWidth
-  const canWebp = Boolean(tools?.cwebp)
+  const canWebp = Boolean(tools?.sharp || tools?.cwebp)
   const canSips = Boolean(tools?.sips) && (meta.format === 'png' || meta.format === 'jpeg')
   const needsWebpSavings = canWebp && meta.format !== 'webp' && info.size > REENCODE_MIN_BYTES
   if (!needsResize && !needsWebpSavings) return originalResult()
@@ -327,14 +364,14 @@ export async function resolveOptimizedMedia({
   }
 
   const key = createHash('sha256')
-    .update(JSON.stringify(['v1', sourcePath, info.size, Math.trunc(info.mtimeMs), targetWidth, outExt]))
+    .update(JSON.stringify(['v2', sourcePath, sourceRevision(info), targetWidth, outExt]))
     .digest('hex')
     .slice(0, 32)
   const cachedPath = join(cacheDir, `${key}.${outExt}`)
 
   const existing = await stat(cachedPath).catch(() => null)
   if (existing?.isFile() && existing.size > 0) {
-    return {
+    return rememberThumbnail(sourceKey, {
       path: cachedPath,
       mime: outMime,
       size: existing.size,
@@ -342,7 +379,7 @@ export async function resolveOptimizedMedia({
       etag: buildEntityTag(`thumb:${key}:${existing.size}`),
       downsampled: true,
       cacheHit: true,
-    }
+    })
   }
 
   const inflightKey = `${cacheDir}\0${key}.${outExt}`
@@ -374,7 +411,7 @@ export async function resolveOptimizedMedia({
 
   const resolved = await job
   if (!resolved) return originalResult()
-  return {
+  return rememberThumbnail(sourceKey, {
     path: resolved.path,
     mime: outMime,
     size: resolved.size,
@@ -382,7 +419,7 @@ export async function resolveOptimizedMedia({
     etag: buildEntityTag(`thumb:${key}:${resolved.size}`),
     downsampled: true,
     cacheHit: Boolean(resolved.cacheHit),
-  }
+  })
 }
 
 function uploadError(message, status = 400) {
@@ -444,11 +481,54 @@ function requestHasVersion(request, options) {
   }
 }
 
+const videoPool = createThumbPool(1)
+const videoJobs = new Map()
+
+export async function resolveBackgroundVideo(path, cacheDir, exec = execFileAsync) {
+  const source = await stat(path, { bigint: true })
+  if (!source.isFile() || source.size > BigInt(MAX_BACKGROUND_VIDEO_BYTES) || source.size <= 0n) throw new Error('Invalid video file')
+  if (source.size <= VIDEO_PROXY_MIN_BYTES) return { path }
+  const revision = sourceRevision(source)
+  const key = createHash('sha256').update(JSON.stringify(['proxy-v1', path, revision])).digest('hex')
+  const proxy = join(cacheDir, `${key}.mp4`)
+  const cached = await stat(proxy).catch(() => null)
+  if (cached?.isFile() && cached.size > 0) return { path: proxy }
+  if (!videoJobs.has(proxy) && videoJobs.size < 8) {
+    videoJobs.set(proxy, videoPool.run(1, false, async () => {
+      const temporary = join(cacheDir, `${key}.${randomUUID()}.tmp.mp4`)
+      try {
+        await mkdir(cacheDir, { recursive: true })
+        await exec('ffmpeg', ['-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file',
+          '-f', 'mov', '-enable_drefs', '0', '-i', path,
+          '-map', '0:v:0', '-vf', "scale=w='min(960,iw)':h='min(540,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+          '-r', '24', '-c:v', 'libx264', '-threads', '2', '-crf', '26', '-pix_fmt', 'yuv420p',
+          '-movflags', '+faststart', '-an', temporary], { timeout: 120_000 })
+        if (sourceRevision(await stat(path, { bigint: true })) === revision && (await stat(temporary)).size > 0) {
+          await rename(temporary, proxy)
+          videoJobs.delete(proxy)
+        }
+      } catch {
+        // Keep serving the source when a transcoder is unavailable or fails.
+      } finally {
+        await unlink(temporary).catch(() => {})
+        if (videoJobs.has(proxy)) {
+          const retry = setTimeout(() => videoJobs.delete(proxy), 60_000)
+          retry.unref()
+        }
+      }
+    }))
+  }
+  // The source and proxy have different bytes and byte ranges at this URL.
+  return { path, immutable: false }
+}
+
 export async function streamBackgroundVideo(request, response, path, options = {}) {
   const file = await open(path, 'r')
   try {
-    const { size, mtimeMs } = await file.stat()
-    const etag = buildEntityTag(`video:${path}:${size}:${Math.trunc(mtimeMs)}`)
+    const info = await file.stat()
+    const { size } = info
+    if (!info.isFile() || size > MAX_BACKGROUND_VIDEO_BYTES || size <= 0) throw new Error('Invalid video file')
+    const etag = buildEntityTag(`video:${path}:${sourceRevision(info)}`)
     const cacheControl = mediaCacheControl(requestHasVersion(request, options))
     const headers = {
       'accept-ranges': 'bytes',
@@ -467,7 +547,9 @@ export async function streamBackgroundVideo(request, response, path, options = {
       response.end()
       return
     }
-    const range = videoByteRange(request.headers?.range, size)
+    const rangeHeader = !request.headers?.['if-range'] || request.headers['if-range'] === etag
+      ? request.headers?.range : undefined
+    const range = videoByteRange(rangeHeader, size)
     if (!range) {
       response.writeHead(416, { ...headers, 'content-range': `bytes */${size}` })
       response.end()
@@ -475,8 +557,8 @@ export async function streamBackgroundVideo(request, response, path, options = {
     }
     const { start, end } = range
     headers['content-length'] = end - start + 1
-    if (request.headers?.range) headers['content-range'] = `bytes ${start}-${end}/${size}`
-    response.writeHead(request.headers?.range ? 206 : 200, headers)
+    if (rangeHeader) headers['content-range'] = `bytes ${start}-${end}/${size}`
+    response.writeHead(rangeHeader ? 206 : 200, headers)
     if (request.method === 'HEAD') response.end()
     else await pipeline(file.createReadStream({ start, end, autoClose: false }), response)
   } catch (error) {

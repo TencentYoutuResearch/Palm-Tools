@@ -231,9 +231,11 @@ pub(super) async fn feed(
                 if previous == Some(current) {
                     continue;
                 }
+                let runtime_only = previous.is_some_and(|prior: [Option<i64>; 2]| prior[0] == current[0]);
                 sequence += 1;
                 let event = Event::default()
                     .event("directory_changed")
+                    .id(if runtime_only { "runtime" } else { "directory" })
                     .data(sequence.to_string());
                 return Some((Ok(event), (paths, watcher, Some(current), sequence)));
             }

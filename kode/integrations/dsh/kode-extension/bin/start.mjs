@@ -412,6 +412,8 @@ async function ensurePlugin(dsh) {
 async function serve(dsh) {
   progress(5, '正在启动本地 DSH 服务，等待服务响应', 'Starting the local DSH service and waiting for a response')
   const [program, args] = dshCommand(dsh, ['--profile', PROFILE, '--no-open', '--host', '127.0.0.1', '--port', '0'])
+  // Set the libuv default before the Host process starts.
+  if (!Object.keys(env).some(key => key.toUpperCase() === 'UV_THREADPOOL_SIZE')) env.UV_THREADPOOL_SIZE = '8'
   const heap = env.KODE_DSH_HEAP_MB
   // The Host keeps session directories, projections and recent transcripts in
   // one V8 heap. The old 2 GiB cap OOMed on large histories and killed the

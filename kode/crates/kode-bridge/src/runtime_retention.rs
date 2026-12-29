@@ -23,7 +23,10 @@ use std::{fs, path::{Path, PathBuf}, sync::Arc, time::Duration};
 
 /// First pass after start, then the steady interval. Both are outside startup.
 pub const MAINTENANCE_DELAY: Duration = Duration::from_secs(5 * 60);
-pub const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+pub const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(15 * 60);
+const ARCHIVE_BATCH_ROWS: i64 = 4096;
+const MAINTENANCE_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
+const CHECKPOINT_MIN_BYTES: u64 = 64 * 1024 * 1024;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const VACUUM_MIN_RECLAIM_PERCENT: u64 = 15;
 const VACUUM_MIN_INTERVAL_MS: u64 = 7 * DAY_MS;
@@ -107,63 +110,56 @@ fn archive_path(dir: &Path) -> Result<PathBuf> {
 
 fn open_source(path: &Path) -> Result<Connection> {
     let db = Connection::open(path)?;
-    db.busy_timeout(Duration::from_secs(5))?;
+    db.busy_timeout(MAINTENANCE_BUSY_TIMEOUT)?;
     Ok(db)
 }
 
-/// Archive every expired event, verify the copy, then delete exactly the
-/// verified rows. `INSERT OR IGNORE` + the verification query make repeated
-/// passes idempotent even if a previous pass archived but stopped before the
-/// DELETE (or a rotated archive already holds some of the rows).
+/// Archive an age-ordered batch of expired events, verify the copy, then delete exactly the
+/// verified rows. Each pass creates a fresh archive and leaves newer rows online.
 pub fn archive_expired(db: &mut Connection, dir: &Path, policy: &Policy, now_ms: u64) -> Result<Value> {
     let cutoff = policy.cutoff(now_ms);
-    let expired: i64 = db.query_row(
-        "SELECT count(*) FROM runtime_events WHERE ts < ?1",
+    let has_expired: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM runtime_events WHERE ts < ?1)",
         params![cutoff as i64], |r| r.get(0),
     )?;
-    if expired == 0 {
+    if !has_expired {
         return Ok(json!({"cutoff_ms": cutoff, "expired": 0, "archived": 0, "deleted": 0, "archive": null}));
     }
     fs::create_dir_all(dir)?;
     let path = archive_path(dir)?;
     db.execute_batch(&format!("ATTACH DATABASE {} AS archive", sql_quote(&path.to_string_lossy())))?;
-    let result = archive_and_delete(db, &path, cutoff, expired);
+    let result = archive_and_delete(db, &path, cutoff);
     // DETACH even when the pass failed: the next pass may pick a new file.
     db.execute_batch("DETACH DATABASE archive")?;
     result
 }
 
-fn archive_and_delete(db: &mut Connection, path: &Path, cutoff: u64, expired: i64) -> Result<Value> {
+fn archive_and_delete(db: &mut Connection, path: &Path, cutoff: u64) -> Result<Value> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS archive.runtime_events(cursor INTEGER PRIMARY KEY, session_id INTEGER NOT NULL, event_key TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, ts INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS archive.runtime_sessions(id INTEGER PRIMARY KEY, runtime TEXT NOT NULL, native_id TEXT NOT NULL, dto TEXT NOT NULL);
          CREATE INDEX IF NOT EXISTS archive.runtime_events_ts ON runtime_events(ts);",
     )?;
-    let tx = db.transaction()?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let inserted = tx.execute(
         "INSERT OR IGNORE INTO archive.runtime_events(cursor, session_id, event_key, kind, payload, ts)
-         SELECT cursor, session_id, event_key, kind, payload, ts FROM main.runtime_events WHERE ts < ?1",
-        params![cutoff as i64],
+         SELECT cursor, session_id, event_key, kind, payload, ts FROM main.runtime_events WHERE ts < ?1 ORDER BY ts, cursor LIMIT ?2",
+        params![cutoff as i64, ARCHIVE_BATCH_ROWS],
     )?;
     tx.execute(
         "INSERT OR IGNORE INTO archive.runtime_sessions(id, runtime, native_id, dto)
-         SELECT id, runtime, native_id, dto FROM main.runtime_sessions", [],
+         SELECT id, runtime, native_id, dto FROM main.runtime_sessions
+         WHERE id IN (SELECT DISTINCT session_id FROM archive.runtime_events)", [],
     )?;
-    let missing: i64 = tx.query_row(
-        "SELECT count(*) FROM main.runtime_events e WHERE e.ts < ?1
-         AND NOT EXISTS (SELECT 1 FROM archive.runtime_events a WHERE a.cursor = e.cursor)",
-        params![cutoff as i64], |r| r.get(0),
-    )?;
-    if missing != 0 {
-        bail!("archive verification failed: {} expired rows are missing from the archive", missing);
-    }
+    let archived: usize = tx.query_row("SELECT count(*) FROM archive.runtime_events", [], |r| r.get(0))?;
+    anyhow::ensure!(archived == inserted, "archive verification failed: expected {inserted} rows, found {archived}");
     let (min_ts, max_ts): (i64, i64) = tx.query_row(
         "SELECT COALESCE(min(ts),0), COALESCE(max(ts),0) FROM archive.runtime_events", [], |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let manifest = json!({
         "generator": ARCHIVE_GENERATOR,
-        "rows_missing": missing,
-        "expired": expired,
+        "rows_missing": 0,
+        "expired": inserted,
         "inserted": inserted,
         "ts_min": min_ts,
         "ts_max": max_ts,
@@ -173,13 +169,25 @@ fn archive_and_delete(db: &mut Connection, path: &Path, cutoff: u64, expired: i6
     });
     // Manifest before DELETE: a failed write rolls the whole pass back.
     fs::write(path.with_extension("json"), serde_json::to_vec_pretty(&manifest)?)?;
-    let deleted = tx.execute("DELETE FROM main.runtime_events WHERE ts < ?1", params![cutoff as i64])?;
-    if deleted as i64 != expired {
-        bail!("archive/delete count mismatch: archived {} rows but deleted {}", expired, deleted);
+    let deleted = tx.execute(
+        "DELETE FROM main.runtime_events WHERE cursor IN (SELECT cursor FROM archive.runtime_events)",
+        [],
+    )?;
+    if deleted != archived {
+        bail!("archive/delete count mismatch: archived {} rows but deleted {}", archived, deleted);
     }
     tx.commit()?;
     let bytes = fs::metadata(path)?.len();
-    Ok(json!({"cutoff_ms": cutoff, "expired": expired, "archived": inserted, "deleted": deleted, "archive": path.to_string_lossy(), "archive_bytes": bytes}))
+    Ok(json!({"cutoff_ms": cutoff, "expired": inserted, "archived": inserted, "deleted": deleted, "archive": path.to_string_lossy(), "archive_bytes": bytes}))
+}
+
+// Try once per maintenance pass. Readers or writers can defer truncation
+// without making the maintenance connection wait on their locks.
+fn checkpoint_wal(db: &Connection) -> Result<bool> {
+    db.busy_timeout(Duration::ZERO)?;
+    let result = db.query_row("PRAGMA main.wal_checkpoint(TRUNCATE)", [], |row| row.get::<_, i64>(0));
+    db.busy_timeout(MAINTENANCE_BUSY_TIMEOUT)?;
+    Ok(result? == 0)
 }
 
 /// VACUUM only when at least 15% of the file is a free list and a week has
@@ -298,8 +306,16 @@ pub fn maintain(hub: &Arc<crate::messaging::Hub>, db_path: &Path) -> Result<Valu
             Err(error) => tracing::warn!(%error, "runtime archive compression failed"),
         }
     }
-    let vacuumed = maybe_vacuum(&db, db_path, &mut state, now)?;
+    // Defer the full rewrite when there is an archive backlog.
+    let deleted = report["deleted"].as_i64().unwrap_or_default();
+    let vacuumed = deleted != ARCHIVE_BATCH_ROWS && maybe_vacuum(&db, db_path, &mut state, now)?;
     report["vacuumed"] = json!(vacuumed);
+    let mut wal = db_path.as_os_str().to_os_string();
+    wal.push("-wal");
+    let large_wal = fs::metadata(Path::new(&wal)).is_ok_and(|info| info.len() >= CHECKPOINT_MIN_BYTES);
+    if large_wal || deleted > 0 || vacuumed {
+        report["wal_truncated"] = json!(checkpoint_wal(&db)?);
+    }
     report["archive_total_bytes"] = json!(enforce_archive_cap(&dir, &policy)?);
     state.last_success_ms = now;
     state.last_error = None;
@@ -416,6 +432,40 @@ mod tests {
         let archive = PathBuf::from(first["archive"].as_str().unwrap());
         let copy = Connection::open(&archive).unwrap();
         assert_eq!(copy.query_row("SELECT count(*) FROM runtime_events", [], |r| r.get::<_, i64>(0)).unwrap(), 1, "no duplicate archive rows");
+    }
+
+    #[test]
+    fn retention_batches_expired_events_and_preserves_recent_history() {
+        let (dir, _, mut db) = fixture();
+        let now = 100 * DAY_MS;
+        let cutoff = policy().cutoff(now) as i64;
+        let tx = db.transaction().unwrap();
+        for cursor in 1..=ARCHIVE_BATCH_ROWS + 1 {
+            add(&tx, cursor, cutoff - 1);
+        }
+        add(&tx, ARCHIVE_BATCH_ROWS + 2, cutoff);
+        tx.commit().unwrap();
+        let archives = dir.path().join("archives");
+        let first = archive_expired(&mut db, &archives, &policy(), now).unwrap();
+        assert_eq!(first["deleted"], ARCHIVE_BATCH_ROWS);
+        assert_eq!(count(&db), 2);
+        let second = archive_expired(&mut db, &archives, &policy(), now).unwrap();
+        assert_eq!(second["deleted"], 1);
+        assert_eq!(db.query_row("SELECT ts FROM runtime_events", [], |row| row.get::<_, i64>(0)).unwrap(), cutoff);
+    }
+
+    #[test]
+    fn wal_truncation_defers_to_a_reader_and_retries() {
+        let (_dir, path, db) = fixture();
+        let reader = Connection::open(&path).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        assert_eq!(count(&reader), 0);
+        add(&db, 1, 1);
+        assert!(!checkpoint_wal(&db).unwrap());
+        reader.execute_batch("COMMIT").unwrap();
+        assert!(checkpoint_wal(&db).unwrap());
+        assert_eq!(fs::metadata(path.with_extension("sqlite-wal")).unwrap().len(), 0);
+        assert_eq!(count(&db), 1);
     }
 
     #[test]

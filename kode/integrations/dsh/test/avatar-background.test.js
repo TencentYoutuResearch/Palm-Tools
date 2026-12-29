@@ -463,10 +463,10 @@ test('streamBackgroundVideo preserves HTTP Range (206/416), ETag/304, HEAD, and 
   assert.ok(etag)
   assert.deepEqual(Buffer.from(await fullVersioned.arrayBuffer()), payload)
 
-  // 2. Unversioned full GET -> private, max-age=60 + same ETag; If-None-Match -> 304.
+  // 2. Unversioned full GET -> private, no-cache + same ETag; If-None-Match -> 304.
   const fullUnversioned = await get('/api/kode/avatars/background?avatar=hero&variant=video')
   assert.equal(fullUnversioned.status, 200)
-  assert.equal(fullUnversioned.headers.get('cache-control'), 'private, max-age=60')
+  assert.equal(fullUnversioned.headers.get('cache-control'), 'private, no-cache')
   assert.equal(fullUnversioned.headers.get('etag'), etag)
 
   const notModified = await get('/api/kode/avatars/background?avatar=hero&variant=video&v=123-28', {
