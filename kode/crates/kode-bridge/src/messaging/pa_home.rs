@@ -55,6 +55,22 @@ pub(super) fn write(dir: &Path, name: &str, text: &str) -> Result<()> {
     bot_prompt::write_if_changed_atomic(dir, name, text, None).map_err(io)?;
     Ok(())
 }
+const AVATAR_DEFAULT_MIGRATED: &str = "avatar_default_migrated";
+fn migrate_default_avatar(c: &mut Value) -> bool {
+    if c.get(AVATAR_DEFAULT_MIGRATED).and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
+    let needs_default = match c.get("avatar") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) => s.trim().is_empty(),
+        Some(_) => false,
+    };
+    if needs_default {
+        c["avatar"] = json!(DEFAULT_PA_AVATAR);
+    }
+    c[AVATAR_DEFAULT_MIGRATED] = json!(true);
+    true
+}
 fn seed(dir: &Path, name: &str, text: &str) -> Result<()> {
     if !dir.join(name).try_exists().map_err(io)? {
         write(dir, name, text)?
@@ -93,7 +109,11 @@ pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
     if reports.canonicalize().map_err(io)? != reports {
         return Err(io("unsafe reflections directory"));
     }
-    seed(&dir,"pa.json",&json!({"name":"PA","avatar":DEFAULT_PA_AVATAR,"reflection_enabled":true,"reflection_cron":"0 23 * * *","auto_drive_level":"l1_safe","allow_auto_fix_tests":true,"allow_auto_small_patch":true,"architecture_smell_fix_threshold":2,"signal_batch_threshold":5,"last_reflection_date":null,"last_reflection_at_ms":null,"version":1,"updated_at_ms":now_ms()}).to_string())?;
+    let existed = dir.join("pa.json").try_exists().map_err(io)?;
+    seed(&dir,"pa.json",&json!({"name":"PA","avatar":DEFAULT_PA_AVATAR,"avatar_default_migrated":true,"reflection_enabled":true,"reflection_cron":"0 23 * * *","auto_drive_level":"l1_safe","allow_auto_fix_tests":true,"allow_auto_small_patch":true,"architecture_smell_fix_threshold":2,"signal_batch_threshold":5,"last_reflection_date":null,"last_reflection_at_ms":null,"version":1,"updated_at_ms":now_ms()}).to_string())?;
+    if existed {
+        let _ = config(&dir);
+    }
     seed(
         &dir,
         "SOP.md",
@@ -110,11 +130,16 @@ pub(super) fn config(dir: &Path) -> Result<Value> {
     if !c.is_object() {
         return Err(io("invalid pa.json"));
     }
+    let migrated = migrate_default_avatar(&mut c);
     super::pa_identity::normalize(&mut c)?;
+    if migrated {
+        persist(dir, &c)?;
+    }
     c["home_dir"] = json!(dir);
     Ok(c)
 }
 pub(super) fn save_config(dir: &Path, c: &mut Value) -> Result<()> {
+    c[AVATAR_DEFAULT_MIGRATED] = json!(true);
     c["version"] = json!(c["version"].as_u64().unwrap_or_default().saturating_add(1));
     c["updated_at_ms"] = json!(now_ms());
     persist(dir, c)
@@ -252,6 +277,7 @@ pub(super) fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Re
                     "reflection_cron" if Cron::parse(v.as_str().unwrap_or("")).is_ok() => {}
                     "name" | "avatar" => {}
                     "avatar_image"
+                    | AVATAR_DEFAULT_MIGRATED
                     | "sop_rules_count"
                     | "home_dir"
                     | "version"
@@ -638,6 +664,7 @@ mod tests {
         let mut seeded = json!({
             "name": "PA",
             "avatar": DEFAULT_PA_AVATAR,
+            "avatar_default_migrated": true,
             "reflection_enabled": true,
             "reflection_cron": "0 23 * * *",
             "auto_drive_level": "l1_safe",
@@ -652,5 +679,198 @@ mod tests {
         assert!(pristine("config", &seeded));
         seeded["avatar"] = json!("gallery/custom");
         assert!(!pristine("config", &seeded));
+    }
+
+    fn open_test_hub(base: &Path, node_id: &str) -> (Arc<Ctx>, Arc<Hub>) {
+        let ctx = crate::build_test_ctx(crate::Config::default(), "fixture".into());
+        let hub = Hub::open(
+            super::super::Config {
+                node_id: node_id.into(),
+                database: base.join("test.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+        (ctx, hub)
+    }
+
+    #[tokio::test]
+    async fn fresh_seed_includes_default_avatar_and_migration_marker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ctx, hub) = open_test_hub(tmp.path(), "pa-seed-test");
+        let dir = ensure_pa_home(&hub).unwrap();
+        let disk: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("pa.json")).unwrap()).unwrap();
+        assert_eq!(disk["avatar"], DEFAULT_PA_AVATAR);
+        assert_eq!(disk[AVATAR_DEFAULT_MIGRATED], true);
+        assert_eq!(disk["version"], 1);
+        assert!(disk.get("home_dir").is_none());
+
+        let loaded = resource(&hub, "config", None).unwrap();
+        assert_eq!(loaded["avatar"], DEFAULT_PA_AVATAR);
+        assert_eq!(loaded[AVATAR_DEFAULT_MIGRATED], true);
+        assert!(pristine("config", &loaded));
+
+        let state = super::super::pa_local::state(axum::Extension(ctx))
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(state["avatar"], DEFAULT_PA_AVATAR);
+        assert_eq!(state["pa_state"]["avatar"], DEFAULT_PA_AVATAR);
+    }
+
+    #[tokio::test]
+    async fn legacy_null_avatar_migrates_once_to_default_avatar() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pa_dir = tmp.path().join("pa");
+        fs::create_dir_all(&pa_dir).unwrap();
+        fs::write(
+            pa_dir.join("pa.json"),
+            json!({
+                "name": "PA",
+                "avatar": null,
+                "reflection_enabled": true,
+                "reflection_cron": "0 23 * * *",
+                "auto_drive_level": "l1_safe",
+                "allow_auto_fix_tests": true,
+                "allow_auto_small_patch": true,
+                "architecture_smell_fix_threshold": 2,
+                "signal_batch_threshold": 5,
+                "last_reflection_date": "2026-12-28",
+                "last_reflection_at_ms": 1798470000000u64,
+                "version": 2,
+                "updated_at_ms": 1798470000000u64
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let (ctx, hub) = open_test_hub(tmp.path(), "pa-legacy-null");
+        let dir = ensure_pa_home(&hub).unwrap();
+        let disk: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("pa.json")).unwrap()).unwrap();
+        assert_eq!(disk["avatar"], DEFAULT_PA_AVATAR);
+        assert_eq!(disk[AVATAR_DEFAULT_MIGRATED], true);
+        assert_eq!(disk["version"], 2);
+        assert_eq!(disk["last_reflection_date"], "2026-12-28");
+        assert!(disk.get("home_dir").is_none());
+
+        let loaded = resource(&hub, "config", None).unwrap();
+        assert_eq!(loaded["avatar"], DEFAULT_PA_AVATAR);
+        assert_eq!(loaded[AVATAR_DEFAULT_MIGRATED], true);
+        assert_eq!(loaded["avatar_image"]["mime"], "image/webp");
+
+        let state = super::super::pa_local::state(axum::Extension(ctx))
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(state["avatar"], DEFAULT_PA_AVATAR);
+        assert_eq!(state["pa_state"]["avatar"], DEFAULT_PA_AVATAR);
+
+        // Marker explicitly set to false or missing avatar field also migrates cleanly.
+        let mut false_marker = json!({"name": "PA", "avatar": null, "avatar_default_migrated": false});
+        assert!(migrate_default_avatar(&mut false_marker));
+        assert_eq!(false_marker["avatar"], DEFAULT_PA_AVATAR);
+        assert_eq!(false_marker[AVATAR_DEFAULT_MIGRATED], true);
+
+        let mut missing_avatar = json!({"name": "PA"});
+        assert!(migrate_default_avatar(&mut missing_avatar));
+        assert_eq!(missing_avatar["avatar"], DEFAULT_PA_AVATAR);
+        assert_eq!(missing_avatar[AVATAR_DEFAULT_MIGRATED], true);
+    }
+
+    #[tokio::test]
+    async fn legacy_custom_avatar_is_preserved_during_migration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pa_dir = tmp.path().join("pa");
+        fs::create_dir_all(&pa_dir).unwrap();
+        fs::write(
+            pa_dir.join("pa.json"),
+            json!({
+                "name": "阿诺",
+                "avatar": "gallery/custom-fox",
+                "reflection_enabled": true,
+                "reflection_cron": "0 23 * * *",
+                "auto_drive_level": "l1_safe",
+                "allow_auto_fix_tests": true,
+                "allow_auto_small_patch": true,
+                "architecture_smell_fix_threshold": 2,
+                "signal_batch_threshold": 5,
+                "last_reflection_date": null,
+                "last_reflection_at_ms": null,
+                "version": 3,
+                "updated_at_ms": 1798470000000u64
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let (_ctx, hub) = open_test_hub(tmp.path(), "pa-legacy-custom");
+        let loaded = resource(&hub, "config", None).unwrap();
+        assert_eq!(loaded["name"], "阿诺");
+        assert_eq!(loaded["avatar"], "gallery/custom-fox");
+        assert_eq!(loaded[AVATAR_DEFAULT_MIGRATED], true);
+
+        let dir = ensure_pa_home(&hub).unwrap();
+        let disk: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("pa.json")).unwrap()).unwrap();
+        assert_eq!(disk["avatar"], "gallery/custom-fox");
+        assert_eq!(disk[AVATAR_DEFAULT_MIGRATED], true);
+        assert_eq!(disk["version"], 3);
+    }
+
+    #[tokio::test]
+    async fn explicit_null_avatar_after_migration_stays_null_across_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_ctx, hub) = open_test_hub(tmp.path(), "pa-explicit-null");
+        let initial = resource(&hub, "config", None).unwrap();
+        assert_eq!(initial["avatar"], DEFAULT_PA_AVATAR);
+
+        let cleared = resource(
+            &hub,
+            "config",
+            Some(&json!({
+                "name": "PA",
+                "avatar": null,
+                "expected_version": initial["version"]
+            })),
+        )
+        .unwrap();
+        assert!(cleared["avatar"].is_null());
+        assert!(cleared["avatar_image"].is_null());
+        assert_eq!(cleared[AVATAR_DEFAULT_MIGRATED], true);
+
+        let dir = ensure_pa_home(&hub).unwrap();
+        let disk: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("pa.json")).unwrap()).unwrap();
+        assert!(disk["avatar"].is_null());
+        assert_eq!(disk[AVATAR_DEFAULT_MIGRATED], true);
+
+        // Echoing back a full config payload (e.g. from remote sync) must not reject or clear the marker.
+        let mut echoed = cleared.clone();
+        echoed[AVATAR_DEFAULT_MIGRATED] = json!(false);
+        echoed["expected_version"] = cleared["version"].clone();
+        let after_echo = resource(&hub, "config", Some(&echoed)).unwrap();
+        assert!(after_echo["avatar"].is_null());
+        assert_eq!(after_echo[AVATAR_DEFAULT_MIGRATED], true);
+
+        // Simulate restart by opening a fresh Hub on a new dir seeded with the persisted pa.json.
+        let restart_tmp = tempfile::tempdir().unwrap();
+        let restart_pa = restart_tmp.path().join("pa");
+        fs::create_dir_all(&restart_pa).unwrap();
+        fs::copy(dir.join("pa.json"), restart_pa.join("pa.json")).unwrap();
+        let (restart_ctx, restart_hub) = open_test_hub(restart_tmp.path(), "pa-restarted");
+        let reloaded = resource(&restart_hub, "config", None).unwrap();
+        assert!(reloaded["avatar"].is_null());
+        assert!(reloaded["avatar_image"].is_null());
+        assert_eq!(reloaded[AVATAR_DEFAULT_MIGRATED], true);
+
+        let state = super::super::pa_local::state(axum::Extension(restart_ctx))
+            .await
+            .unwrap()
+            .0;
+        assert!(state["avatar"].is_null());
+        assert!(state["pa_state"]["avatar"].is_null());
     }
 }
