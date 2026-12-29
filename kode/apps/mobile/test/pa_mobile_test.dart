@@ -13,20 +13,25 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:kode_mobile/src/api/api_client.dart';
 import 'package:kode_mobile/src/l10n/app_strings.dart';
+import 'package:kode_mobile/src/protocol/attachments.dart';
 import 'package:kode_mobile/src/protocol/bot_tasks.dart';
 import 'package:kode_mobile/src/protocol/memory.dart';
 import 'package:kode_mobile/src/protocol/pa.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
 import 'package:kode_mobile/src/protocol/session_setup.dart';
+import 'package:kode_mobile/src/storage/session_artifacts.dart';
 import 'package:kode_mobile/src/state/pa_providers.dart';
 import 'package:kode_mobile/src/state/providers.dart';
 import 'package:kode_mobile/src/ui/appearance.dart';
 import 'package:kode_mobile/src/ui/pa/pa_cockpit_screen.dart';
 import 'package:kode_mobile/src/ui/pa/pa_memory_screen.dart';
+import 'package:kode_mobile/src/ui/sessions/markdown_image.dart';
 import 'package:kode_mobile/src/ui/sessions/session_detail_screen.dart';
+import 'package:kode_mobile/src/ui/sessions/session_file_opener.dart';
 import 'package:kode_mobile/src/ui/sessions/sessions_screen.dart';
 import 'package:kode_mobile/src/ui/sessions/speech_dictation.dart';
 import 'package:kode_mobile/src/ui/theme.dart';
+import 'package:video_player/video_player.dart';
 
 part 'pa_alter_ego_cases.dart';
 
@@ -69,6 +74,8 @@ class _FakePaApi extends ApiClient {
       [];
   final List<String?> rotateThreadCalls = [];
   int clearEpisodesCalls = 0;
+  final List<({int sessionId, String path})> statCalls = [];
+  SessionFsEntry? statOverride;
 
   Map<int, List<Envelope>> historyBySession = {};
   Map<int, SessionDto> sessionsById = {
@@ -250,6 +257,21 @@ class _FakePaApi extends ApiClient {
   @override
   Future<SessionDto> getSession(int id) async =>
       sessionsById[id] ?? sessionsById.values.first;
+
+  @override
+  Future<SessionFsEntry> statSessionFile(int sessionId, String path) async {
+    statCalls.add((sessionId: sessionId, path: path));
+    return statOverride ??
+        SessionFsEntry(
+          name: path.split(RegExp(r'[\\/]')).last,
+          kind: 'video',
+          mime: 'video/mp4',
+          size: 4096,
+        );
+  }
+
+  @override
+  Future<Map<String, String>> mediaHeaders() async => const {};
 
   @override
   Future<BackendCatalogue> listBackends() async => BackendCatalogue.fromJson({
@@ -2503,6 +2525,411 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'PA Chat opens remote/expired mp4 attachment via openRemote callback',
+    (tester) async {
+      const remoteVideoPath = '/tmp/kode-attachments/upload-pa-1/clip.mp4';
+      final api = _FakePaApi()
+        ..activeSessionCursor = '77'
+        ..historyBySession = {
+          77: [
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 77,
+              'ts': 1700000001000,
+              'payload': {
+                'id': 'u-mp4-1',
+                'role': 'user',
+                'text': composeAttachmentMessage('帮我看这个录屏', [remoteVideoPath]),
+                'timestamp_ms': 1700000001000,
+              },
+            }),
+          ],
+        };
+      final tmp = Directory.systemTemp.createTempSync('kode-pa-video-test-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      const pathProviderChannel = MethodChannel(
+        'plugins.flutter.io/path_provider',
+      );
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            pathProviderChannel,
+            (call) async => tmp.path,
+          );
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pathProviderChannel, null),
+      );
+      final cache = SessionArtifactCache.withCacheDirectory(tmp);
+      final openedUris = <Uri>[];
+
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        _wrapRouter(
+          api,
+          router: router,
+          extraOverrides: [
+            sessionArtifactCacheProvider.overrideWithValue(cache),
+            videoPreviewFactoriesProvider.overrideWithValue((
+              network: (uri, _) {
+                openedUris.add(uri);
+                return _FakePaVideoController();
+              },
+              file: (_) => _FakePaVideoController(),
+            )),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('clip.mp4'), findsOneWidget);
+      expect(find.text('MP4 · Remote'), findsOneWidget);
+
+      await tester.tap(find.text('clip.mp4'));
+      for (var i = 0; i < 40; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+        if (find.byType(VideoPlayer).evaluate().isNotEmpty) break;
+      }
+      await tester.pumpAndSettle();
+
+      expect(api.statCalls, [(sessionId: 77, path: remoteVideoPath)]);
+      expect(openedUris, hasLength(1));
+      expect(openedUris.single.path, '/api/v1/sessions/77/media');
+      expect(openedUris.single.queryParameters['path'], remoteVideoPath);
+      expect(find.byType(VideoPlayer), findsOneWidget);
+      expect(find.textContaining('preview on this phone has expired'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'PA Chat fails closed when remote mp4 attachment belongs to another session or node',
+    (tester) async {
+      const otherSessionVideo =
+          '/tmp/kode-attachments/upload-pa-2/other_session.mp4';
+      const otherNodeVideo = '/tmp/kode-attachments/upload-pa-3/other_node.mp4';
+      final api = _FakePaApi()
+        ..activeSessionCursor = '77'
+        ..sessionsById = {
+          77: SessionDto.fromJson({
+            'id': 77,
+            'title': 'PA',
+            'backend_key': 'claude',
+            'model': 'claude-sonnet-4',
+            'status': 'idle',
+            'cwd': '/Users/dev/Palm-Tools',
+            'node_id': 'node-local',
+            'tokens': {'input': 0, 'output': 0},
+          }),
+        }
+        ..historyBySession = {
+          77: [
+            Envelope.fromJson({
+              'type': 'meta',
+              'session_id': 77,
+              'node_id': 'node-local',
+              'ts': 1700000000500,
+              'payload': {'model': 'claude-sonnet-4'},
+            }),
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 42,
+              'node_id': 'node-local',
+              'ts': 1700000001000,
+              'payload': {
+                'id': 'u-mp4-other-session',
+                'role': 'user',
+                'text': composeAttachmentMessage('来自旧会话的视频', [
+                  otherSessionVideo,
+                ]),
+                'timestamp_ms': 1700000001000,
+              },
+            }),
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 77,
+              'node_id': 'node-remote-other',
+              'ts': 1700000002000,
+              'payload': {
+                'id': 'u-mp4-other-node',
+                'role': 'user',
+                'text': composeAttachmentMessage('来自其他节点的视频', [
+                  otherNodeVideo,
+                ]),
+                'timestamp_ms': 1700000002000,
+              },
+            }),
+          ],
+        };
+      final tmp = Directory.systemTemp.createTempSync('kode-pa-video-mismatch-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      const pathProviderChannel = MethodChannel(
+        'plugins.flutter.io/path_provider',
+      );
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            pathProviderChannel,
+            (call) async => tmp.path,
+          );
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pathProviderChannel, null),
+      );
+      final cache = SessionArtifactCache.withCacheDirectory(tmp);
+
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        _wrapRouter(
+          api,
+          router: router,
+          extraOverrides: [
+            sessionArtifactCacheProvider.overrideWithValue(cache),
+            videoPreviewFactoriesProvider.overrideWithValue((
+              network: (_, _) => _FakePaVideoController(),
+              file: (_) => _FakePaVideoController(),
+            )),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Tapping attachment originating from session 42 while active session is 77 must fail closed.
+      await tester.tap(find.text('other_session.mp4'));
+      await tester.pumpAndSettle();
+      expect(api.statCalls, isEmpty);
+      expect(find.byType(VideoPlayer), findsNothing);
+      expect(
+        find.textContaining('belongs to a different session'),
+        findsOneWidget,
+      );
+
+      // Tapping attachment originating from another node must also fail closed.
+      await tester.tap(find.text('other_node.mp4'));
+      await tester.pumpAndSettle();
+      expect(api.statCalls, isEmpty);
+      expect(find.byType(VideoPlayer), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'PA Chat allows same-session same-node mp4, fails closed when target node is unknown, and binds optimistic PaChatEntry sessionId',
+    (tester) async {
+      const sameNodeVideo = '/tmp/kode-attachments/upload-pa-4/same_node.mp4';
+      const unknownTargetNodeVideo =
+          '/tmp/kode-attachments/upload-pa-5/unknown_target.mp4';
+
+      final tmp = Directory.systemTemp.createTempSync('kode-pa-node-bind-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      const pathProviderChannel = MethodChannel(
+        'plugins.flutter.io/path_provider',
+      );
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            pathProviderChannel,
+            (call) async => tmp.path,
+          );
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pathProviderChannel, null),
+      );
+      final cache = SessionArtifactCache.withCacheDirectory(tmp);
+
+      // 1. Same session + same node -> allowed and opens VideoPlayer.
+      final sameNodeApi = _FakePaApi()
+        ..activeSessionCursor = '77'
+        ..historyBySession = {
+          77: [
+            Envelope.fromJson({
+              'type': 'meta',
+              'session_id': 77,
+              'node_id': 'node-local',
+              'ts': 1700000000500,
+              'payload': {'model': 'claude-sonnet-4'},
+            }),
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 77,
+              'node_id': 'node-local',
+              'ts': 1700000001000,
+              'payload': {
+                'id': 'u-mp4-same-node',
+                'role': 'user',
+                'text': composeAttachmentMessage('同节点视频', [sameNodeVideo]),
+                'timestamp_ms': 1700000001000,
+              },
+            }),
+          ],
+        };
+      final openedUris = <Uri>[];
+      final router1 = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        _wrapRouter(
+          sameNodeApi,
+          router: router1,
+          extraOverrides: [
+            sessionArtifactCacheProvider.overrideWithValue(cache),
+            videoPreviewFactoriesProvider.overrideWithValue((
+              network: (uri, _) {
+                openedUris.add(uri);
+                return _FakePaVideoController();
+              },
+              file: (_) => _FakePaVideoController(),
+            )),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('same_node.mp4'));
+      for (var i = 0; i < 40; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+        if (find.byType(VideoPlayer).evaluate().isNotEmpty) break;
+      }
+      await tester.pumpAndSettle();
+      expect(sameNodeApi.statCalls, [(sessionId: 77, path: sameNodeVideo)]);
+      expect(openedUris, hasLength(1));
+      expect(find.byType(VideoPlayer), findsOneWidget);
+
+      // 2. Non-empty originNodeId when targetNode cannot be resolved -> fail-closed (not fail-open).
+      final unknownNodeApi = _FakePaApi()
+        ..activeSessionCursor = '77'
+        ..historyBySession = {
+          77: [
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 77,
+              'node_id': 'node-local',
+              'ts': 1700000001000,
+              'payload': {
+                'id': 'u-mp4-unknown-target',
+                'role': 'user',
+                'text': composeAttachmentMessage('未知目标节点视频', [
+                  unknownTargetNodeVideo,
+                ]),
+                'timestamp_ms': 1700000001000,
+              },
+            }),
+          ],
+        };
+      final router2 = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        _wrapRouter(
+          unknownNodeApi,
+          router: router2,
+          extraOverrides: [
+            sessionArtifactCacheProvider.overrideWithValue(cache),
+            videoPreviewFactoriesProvider.overrideWithValue((
+              network: (_, _) => _FakePaVideoController(),
+              file: (_) => _FakePaVideoController(),
+            )),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('unknown_target.mp4'));
+      await tester.pumpAndSettle();
+      expect(unknownNodeApi.statCalls, isEmpty);
+      expect(find.byType(VideoPlayer), findsNothing);
+      expect(
+        find.textContaining('belongs to a different device'),
+        findsOneWidget,
+      );
+
+      // 3. Optimistic/failed PaChatEntry preserves bound sessionId during send().
+      final container = ProviderContainer(
+        overrides: [
+          endpointProvider.overrideWith((_) => unknownNodeApi.endpoint),
+          apiClientProvider.overrideWithValue(unknownNodeApi),
+        ],
+      );
+      addTearDown(container.dispose);
+      final receipt = await container
+          .read(paChatProvider.notifier)
+          .send(
+            text: '发送带视频的乐观消息',
+            sessionId: 77,
+            attachments: const [
+              {'path': sameNodeVideo},
+            ],
+          );
+      expect(receipt, isNotNull);
+      final entries = container.read(paChatProvider);
+      expect(entries, hasLength(1));
+      expect(entries.single.sessionId, 77);
+    },
+  );
+}
+
+class _FakePaVideoController extends ValueNotifier<VideoPlayerValue>
+    implements VideoPlayerController {
+  _FakePaVideoController() : super(const VideoPlayerValue.uninitialized());
+
+  @override
+  int get playerId => VideoPlayerController.kUninitializedPlayerId;
+
+  @override
+  Future<void> initialize() async {
+    value = const VideoPlayerValue(
+      duration: Duration(seconds: 8),
+      size: Size(640, 360),
+      isInitialized: true,
+    );
+  }
+
+  @override
+  Future<void> play() async => value = value.copyWith(isPlaying: true);
+
+  @override
+  Future<void> pause() async => value = value.copyWith(isPlaying: false);
+
+  @override
+  Future<void> dispose() async => super.dispose();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _FakeSpeechEngine extends SpeechDictationEngine {
