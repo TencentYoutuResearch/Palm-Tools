@@ -57,6 +57,8 @@ export {
   resolvePaOpenSessionTarget,
   resolveNativePaSessionTarget,
   resolvePaSessionAliases,
+  resolvePaIncognitoAliases,
+  resolvePaPrivacySessionKind,
   isPaConversationSession,
   buildPaMessageRequest,
   buildPaRuntimeUpdateRequest,
@@ -771,15 +773,30 @@ test('incognito keeps the main draft separate and busy Enter preserves IME handl
   assert.equal((source.match(/className: 'kode-pa-btn-sec', onClick: \(\) => openMemoryPage/g) ?? []).length, 2)
 })
 
-test('isPaConversationSession restricts privacy controls strictly to PA sessions and excludes partner and ordinary sessions', () => {
+test('isPaConversationSession restricts privacy controls strictly to PA sessions and isolates incognito from main PA private_scopes', () => {
   const paState = {
     pa_state: {
       active_session_cursor: '42',
       active_runtime_session_id: 'dsh-pa-uuid-42',
     },
   }
+  const receipt = {
+    session_id: 42,
+    session: {
+      id: 42,
+      session_uuid: 'dsh-pa-receipt-42',
+      native_thread_id: 'thread-pa-42',
+    },
+  }
+  const directorySessions = [
+    { id: 'dsh-pa-dir-42', nativeThreadId: 'thread-pa-42' },
+    { id: 'ordinary-1', nativeThreadId: 'thread-ordinary-1' },
+  ]
   const catalogById = {
-    'dsh-pa-shared-42': { id: 'dsh-pa-shared-42', sharedSessionId: '42' },
+    'dsh-pa-uuid-42': { id: 'dsh-pa-uuid-42' },
+    'dsh-pa-receipt-42': { id: 'dsh-pa-receipt-42' },
+    'dsh-pa-dir-42': { id: 'dsh-pa-dir-42' },
+    'dsh-incog-uuid-108': { id: 'dsh-incog-uuid-108' },
     'bot-main': { id: 'bot-main' },
     'bot-child': { id: 'bot-child' },
     'ordinary-1': { id: 'ordinary-1' },
@@ -794,41 +811,63 @@ test('isPaConversationSession restricts privacy controls strictly to PA sessions
       },
     ],
   }
-  const baseContext = { paState, host: 'local', roster, catalogById, incognitoSessionId: '108' }
+  const baseContext = {
+    paState,
+    receipt,
+    directorySessions,
+    host: 'local',
+    roster,
+    catalogById,
+    incognitoSessionId: '108',
+    incognitoRuntimeSessionId: 'dsh-incog-uuid-108',
+  }
 
-  // PA session aliases resolve to true
-  assert.equal(mod.isPaConversationSession('42', baseContext), true)
-  assert.equal(mod.isPaConversationSession('dsh-pa-uuid-42', baseContext), true)
-  assert.equal(mod.isPaConversationSession('dsh-pa-shared-42', baseContext), true)
-  assert.equal(mod.isPaConversationSession('108', baseContext), true)
+  // Main PA and incognito PA sessions resolve to distinct kinds ('main' vs 'incognito')
+  assert.equal(mod.resolvePaPrivacySessionKind('42', baseContext), 'main')
+  assert.equal(mod.resolvePaPrivacySessionKind('dsh-pa-uuid-42', baseContext), 'main')
+  assert.equal(mod.resolvePaPrivacySessionKind('dsh-pa-receipt-42', baseContext), 'main')
+  assert.equal(mod.resolvePaPrivacySessionKind('dsh-pa-dir-42', baseContext), 'main')
+  assert.equal(mod.resolvePaPrivacySessionKind('108', baseContext), 'incognito')
+  assert.equal(mod.resolvePaPrivacySessionKind('dsh-incog-uuid-108', baseContext), 'incognito')
+  for (const paId of ['42', 'dsh-pa-uuid-42', 'dsh-pa-receipt-42', 'dsh-pa-dir-42', '108', 'dsh-incog-uuid-108']) {
+    assert.equal(mod.isPaConversationSession(paId, baseContext), true)
+  }
 
-  // Partner main/child sessions, ordinary non-PA sessions, blank IDs, and remote hosts resolve to false
-  assert.equal(mod.isPaConversationSession('bot-main', baseContext), false)
-  assert.equal(mod.isPaConversationSession('bot-child', baseContext), false)
-  assert.equal(mod.isPaConversationSession('ordinary-1', baseContext), false)
-  assert.equal(mod.isPaConversationSession('', baseContext), false)
+  // Partner main/child sessions, ordinary non-PA sessions, blank IDs, and remote hosts resolve to null / false
+  for (const nonPaId of ['bot-main', 'bot-child', 'ordinary-1', '']) {
+    assert.equal(mod.resolvePaPrivacySessionKind(nonPaId, baseContext), null)
+    assert.equal(mod.isPaConversationSession(nonPaId, baseContext), false)
+  }
   assert.equal(mod.isPaConversationSession('42', { ...baseContext, host: 'remote-ssh' }), false)
   assert.equal(mod.isPaConversationSession('dsh-pa-uuid-42', {
     ...baseContext,
     roster: { bots: [{ id: 'bot-alpha', main_session_id: 'dsh-pa-uuid-42', sessions: [] }] },
   }), false, 'partner bot ownership always excludes privacy card')
 
-  // Alias-aware private_scopes lookup and turn-off cleanup
+  // Strict main PA vs incognito alias isolation: incognito IDs never enter main PA private_scopes read/write aliases
+  const mainAliases = mod.resolvePaSessionAliases(baseContext)
+  assert.equal(mainAliases.includes('108'), false, 'incognitoSessionId must never enter main PA aliases')
+  assert.equal(mainAliases.includes('dsh-incog-uuid-108'), false, 'incognitoRuntimeSessionId must never enter main PA aliases')
+  const incognitoAliases = mod.resolvePaIncognitoAliases(baseContext)
+  assert.deepEqual(incognitoAliases, ['108', 'dsh-incog-uuid-108'])
+
   const profile = {
     version: 5,
     private_scopes: [{ scope_kind: 'session', scope_id: '42', pa_private: true }],
   }
-  const aliases = mod.resolvePaSessionAliases(baseContext)
-  assert.equal(mod.isSessionPaPrivate(profile, 'dsh-pa-uuid-42', aliases), true)
-  assert.deepEqual(mod.buildPrivateScopeUpdate(profile, 'dsh-pa-uuid-42', false, aliases), {
-    expected_version: 5,
-    private_scopes: [
-      { scope_kind: 'session', scope_id: 'dsh-pa-uuid-42', pa_private: false },
-      { scope_kind: 'session', scope_id: '42', pa_private: false },
-    ],
-  })
+  assert.equal(mod.isSessionPaPrivate(profile, 'dsh-pa-uuid-42', mainAliases), true)
+  assert.equal(mod.isSessionPaPrivate(profile, '108', []), false, 'incognito never reads main PA private_scopes')
+  const turnOffMain = mod.buildPrivateScopeUpdate(profile, 'dsh-pa-uuid-42', false, mainAliases)
+  assert.equal(turnOffMain.expected_version, 5)
+  assert.equal(turnOffMain.private_scopes.some(item => item.scope_id === '108' || item.scope_id === 'dsh-incog-uuid-108'), false)
+  assert.deepEqual(turnOffMain.private_scopes, [
+    { scope_kind: 'session', scope_id: 'dsh-pa-uuid-42', pa_private: false },
+    { scope_kind: 'session', scope_id: '42', pa_private: false },
+  ])
 
-  // SessionPaPrivacySection uses regular 1px shield icon and split toggle (no nested button)
+  // Incognito is inherently locked ON without touching /profile, and SessionPaPrivacySection uses regular 1px shield icon
+  assert.match(source, /const isIncognito = sessionKind === 'incognito'/)
+  assert.match(source, /if \(!sessionId \|\| sessionKind !== 'main' \|\| busy \|\| snap\.unavailable\) return/)
   assert.match(source, /IconShieldOutlineRegular/)
   assert.match(source, /function SessionPaPrivacySection\(\{ sessionId, sessions \}\) \{[\s\S]*?detailInteractive: true/)
 })

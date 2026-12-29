@@ -428,3 +428,100 @@ test('registerPaApi proxies GET/PUT /git and POST /git/sync', async () => {
     ['POST', '/api/v1/pa/git/sync'],
   ])
 })
+
+test('registerPaApi awaits cold-start runtimeBridge.ensureInitialPublish with bounded timeout and flags pending fallback', async () => {
+  const makeHarness = (runtimeBridge, options) => {
+    let registered
+    const ctx = {
+      get: name => (name === 'kodeRuntimeBridge' ? runtimeBridge : undefined),
+      connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+      webServer: { register(entry) { registered = entry; return () => {} } },
+    }
+    const backend = {
+      async request(method, path) {
+        if (method === 'GET' && path === '/api/v1/pa/state') {
+          return { pa_state: { active_session_cursor: '42', backend_key: 'dsh:antigravity' }, devices: [] }
+        }
+        if (method === 'POST' && path === '/api/v1/pa/incognito') {
+          return { incognito_session_id: '108', backend_key: 'dsh:antigravity' }
+        }
+        return {}
+      },
+    }
+    registerPaApi(ctx, backend, options)
+    return async (method, url) => {
+      const req = Readable.from([])
+      req.method = method
+      req.url = url
+      req.headers = {}
+      let status = 200
+      let payload = ''
+      const res = {
+        set statusCode(v) { status = v },
+        get statusCode() { return status },
+        setHeader() {},
+        end(chunk) { payload = String(chunk ?? '') },
+      }
+      await registered.handler(req, res, { principal: { kind: 'owner' } })
+      return { status, body: JSON.parse(payload) }
+    }
+  }
+
+  // 1. Cold-start: ids initially empty -> ensureInitialPublish() asynchronously populates ids -> returns active_runtime_session_id
+  let ensureCalls = 0
+  const asyncBridge = {
+    ids: new Map(),
+    initialPublishDone: false,
+    async ensureInitialPublish() {
+      ensureCalls += 1
+      await new Promise(resolve => setTimeout(resolve, 15))
+      this.ids.set('dsh-pa-cold-42', 42)
+      this.ids.set('dsh-incog-108', 108)
+      this.initialPublishDone = true
+      return true
+    },
+  }
+  const invokeAsync = makeHarness(asyncBridge, { initialPublishWaitMs: 500 })
+  const coldRes = await invokeAsync('GET', '/api/kode/pa/state')
+  assert.equal(coldRes.status, 200)
+  assert.equal(ensureCalls, 1)
+  assert.equal(coldRes.body.pa_state.active_runtime_session_id, 'dsh-pa-cold-42')
+  assert.equal(coldRes.body.pa_state.active_runtime_ids_pending, undefined)
+
+  const incogRes = await invokeAsync('POST', '/api/kode/pa/incognito')
+  assert.equal(incogRes.status, 200)
+  assert.equal(incogRes.body.incognito_session_id, '108')
+  assert.equal(incogRes.body.incognito_runtime_session_id, 'dsh-incog-108')
+
+  // 2. Bounded timeout fallback: slow ensureInitialPublish() does not block past initialPublishWaitMs and sets active_runtime_ids_pending
+  let finishSlowPublish
+  const slowBridge = {
+    ids: new Map(),
+    initialPublishDone: false,
+    ensureInitialPublish() {
+      return new Promise(resolve => {
+        finishSlowPublish = () => {
+          this.ids.set('dsh-pa-late-42', 42)
+          this.initialPublishDone = true
+          resolve(true)
+        }
+      })
+    },
+  }
+  const invokeSlow = makeHarness(slowBridge, { initialPublishWaitMs: 25 })
+  const startedAt = Date.now()
+  const pendingRes = await invokeSlow('GET', '/api/kode/pa/state')
+  const elapsedMs = Date.now() - startedAt
+  assert.equal(pendingRes.status, 200)
+  assert.ok(elapsedMs < 250, `expected bounded wait, got ${elapsedMs}ms`)
+  assert.equal(pendingRes.body.pa_state.active_runtime_session_id, undefined)
+  assert.equal(pendingRes.body.pa_state.active_runtime_ids_pending, true)
+
+  // Once initial publish eventually completes, subsequent /state resolves active_runtime_session_id without pending flag
+  finishSlowPublish()
+  await new Promise(resolve => setImmediate(resolve))
+  const readyRes = await invokeSlow('GET', '/api/kode/pa/state')
+  assert.equal(readyRes.status, 200)
+  assert.equal(readyRes.body.pa_state.active_runtime_session_id, 'dsh-pa-late-42')
+  assert.equal(readyRes.body.pa_state.active_runtime_ids_pending, undefined)
+})

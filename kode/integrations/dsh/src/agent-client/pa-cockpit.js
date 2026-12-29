@@ -3057,7 +3057,22 @@
     return null
   }
 
-  function resolvePaSessionAliases({ paState, receipt, incognitoSessionId, catalogById, directorySessions } = {}) {
+  function isPartnerOwnedSession(sessionId, { roster, catalogById, treeLinks } = {}) {
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : (sessionId != null ? String(sessionId).trim() : '')
+    if (!sid) return false
+    const ownerBot = typeof botOfSession === 'function'
+      ? botOfSession(roster, sid, catalogById, treeLinks)
+      : (Array.isArray(roster?.bots)
+        ? roster.bots.find(bot => bot && (
+          (bot.main_session_id != null && String(bot.main_session_id) === sid)
+          || (Array.isArray(bot.sessions) && bot.sessions.some(row => row && String(row.id) === sid))
+        ))
+        : undefined)
+    return Boolean(ownerBot)
+  }
+
+  // Strictly main PA session aliases for profile private_scopes read/write; never includes incognitoSessionId.
+  function resolvePaSessionAliases({ paState, receipt, catalogById, directorySessions } = {}) {
     const aliases = new Set()
     const add = value => {
       const text = typeof value === 'string' ? value.trim() : (value != null ? String(value).trim() : '')
@@ -3080,39 +3095,44 @@
     if (cursorId && cursorId !== paSessionId) {
       add(resolveNativePaSessionTarget(catalogById, null, cursorId))
     }
-    if (Array.isArray(directorySessions) && (paSessionId || cursorId || sessionDto?.native_thread_id)) {
-      const threadId = sessionDto?.native_thread_id ? String(sessionDto.native_thread_id) : ''
+    if (Array.isArray(directorySessions) && sessionDto?.native_thread_id) {
+      const threadId = String(sessionDto.native_thread_id)
       for (const row of directorySessions) {
-        if (!row?.id) continue
-        const shared = String(row.sharedSessionId ?? row.shared_session_id ?? '')
-        if ((paSessionId && shared === paSessionId) || (cursorId && shared === cursorId) || (threadId && String(row.nativeThreadId ?? '') === threadId)) {
+        if (row?.id && String(row.nativeThreadId ?? '') === threadId) {
           add(row.id)
         }
       }
     }
-    if (incognitoSessionId) {
-      add(incognitoSessionId)
-      add(resolveNativePaSessionTarget(catalogById, null, incognitoSessionId))
+    return [...aliases]
+  }
+
+  function resolvePaIncognitoAliases({ incognitoSessionId, incognitoRuntimeSessionId, catalogById } = {}) {
+    if (!incognitoSessionId && !incognitoRuntimeSessionId) return []
+    const aliases = new Set()
+    const raw = incognitoSessionId != null ? String(incognitoSessionId).trim() : ''
+    if (raw) aliases.add(raw)
+    const runtimeRaw = incognitoRuntimeSessionId != null ? String(incognitoRuntimeSessionId).trim() : ''
+    if (runtimeRaw) aliases.add(runtimeRaw)
+    if (raw) {
+      const nativeId = resolveNativePaSessionTarget(catalogById, null, raw)
+      if (nativeId) aliases.add(nativeId)
     }
     return [...aliases]
   }
 
-  function isPaConversationSession(sessionId, options = {}) {
+  function resolvePaPrivacySessionKind(sessionId, options = {}) {
     const sid = typeof sessionId === 'string' ? sessionId.trim() : (sessionId != null ? String(sessionId).trim() : '')
-    if (!sid) return false
+    if (!sid) return null
     const host = options.host ?? 'local'
-    if (host !== 'local') return false
-    const { roster, catalogById, treeLinks } = options
-    const ownerBot = typeof botOfSession === 'function'
-      ? botOfSession(roster, sid, catalogById, treeLinks)
-      : (Array.isArray(roster?.bots)
-        ? roster.bots.find(bot => bot && (
-          (bot.main_session_id != null && String(bot.main_session_id) === sid)
-          || (Array.isArray(bot.sessions) && bot.sessions.some(row => row && String(row.id) === sid))
-        ))
-        : undefined)
-    if (ownerBot) return false
-    return resolvePaSessionAliases(options).includes(sid)
+    if (host !== 'local') return null
+    if (isPartnerOwnedSession(sid, options)) return null
+    if (resolvePaIncognitoAliases(options).includes(sid)) return 'incognito'
+    if (resolvePaSessionAliases(options).includes(sid)) return 'main'
+    return null
+  }
+
+  function isPaConversationSession(sessionId, options = {}) {
+    return resolvePaPrivacySessionKind(sessionId, options) !== null
   }
 
   function buildPaMessageRequest({ text, mode, clientMsgId, contextProposalId, targetDeviceId, model, backendKey, reasoningEffort }) {
@@ -3479,7 +3499,7 @@
   }
 
   // Shared lightweight PA summary store for sidebar card, badge and session privacy switch.
-  let paSummarySnap = { state: null, config: null, profile: null, lastReceipt: null, incognitoSessionId: null, unavailable: false, loaded: false }
+  let paSummarySnap = { state: null, config: null, profile: null, lastReceipt: null, incognitoSessionId: null, incognitoRuntimeSessionId: null, unavailable: false, loaded: false }
   const paSummaryListeners = new Set()
   let paSummaryInFlight = null
   function publishPaSummary(patch) {
@@ -4536,6 +4556,7 @@
         if (!privateRef.current) return
         const id = privateRef.current
         privateRef.current = ''
+        publishPaSummary({ incognitoSessionId: null, incognitoRuntimeSessionId: null })
         void paRequest('/incognito/' + id, { method: 'DELETE', keepalive: true }).catch(() => {})
       }
       window.addEventListener('pagehide', close)
@@ -5125,7 +5146,7 @@
           await paRequest('/incognito/' + incognito, { method: 'DELETE' })
           privateRef.current = ''
           setIncognito('')
-          publishPaSummary({ incognitoSessionId: null })
+          publishPaSummary({ incognitoSessionId: null, incognitoRuntimeSessionId: null })
           const saved = mainDraft.current
           setDraft(saved?.draft ?? '')
           setLocalMessages(saved?.messages ?? [])
@@ -5138,7 +5159,10 @@
           mainDraft.current = { draft, messages: localMessages, proposal: contextProposal, scroll: chatScrollRef.current?.scrollTop ?? 0 }
           privateRef.current = String(data.incognito_session_id)
           setIncognito(privateRef.current)
-          publishPaSummary({ incognitoSessionId: privateRef.current })
+          publishPaSummary({
+            incognitoSessionId: privateRef.current,
+            incognitoRuntimeSessionId: data.incognito_runtime_session_id ? String(data.incognito_runtime_session_id) : null,
+          })
           setDraft('')
           setLocalMessages([])
           setContextProposal(null)
@@ -6098,6 +6122,10 @@
         })))
   }
 
+  const PA_PENDING_IDS_MAX_RETRIES = 4
+  const PA_PENDING_IDS_BASE_DELAY_MS = 400
+  const paPendingIdsRetry = { cursor: '', attempts: 0, timer: 0, watchers: 0 }
+
   // PA session "Private Session" switch (panel section + header quick toggle; strictly PA-only).
   function useSessionPaPrivacy(sessionId, sessions) {
     const directoryState = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
@@ -6117,30 +6145,89 @@
       paState: snap.state,
       receipt: snap.lastReceipt,
       incognitoSessionId: snap.incognitoSessionId,
+      incognitoRuntimeSessionId: snap.incognitoRuntimeSessionId,
       host,
       roster,
       catalogById,
       treeLinks,
       directorySessions,
     }
-    const isPaSession = isPaConversationSession(sessionId, context)
-    const aliases = isPaSession ? resolvePaSessionAliases(context) : []
+    const sessionKind = resolvePaPrivacySessionKind(sessionId, context)
+    const isPaSession = sessionKind !== null
+    const isIncognito = sessionKind === 'incognito'
+    const locked = isIncognito
+    const mainAliases = sessionKind === 'main' ? resolvePaSessionAliases(context) : []
+    const pendingRuntimeIds = Boolean(
+      sessionId
+      && host === 'local'
+      && sessionKind === null
+      && !isPartnerOwnedSession(sessionId, context)
+      && !snap.unavailable
+      && snap.state?.pa_state?.active_runtime_ids_pending === true,
+    )
+    const pendingCursor = pendingRuntimeIds
+      ? (normalizePaSessionId(snap.state?.pa_state?.active_session_cursor) ?? '')
+      : ''
+
     useEffect(() => {
-      if (isPaSession && !snap.profile && !snap.unavailable && typeof refreshPaSummary === 'function') {
+      if (!pendingCursor || typeof refreshPaSummary !== 'function') {
+        if (!snap.state?.pa_state?.active_runtime_ids_pending) {
+          if (paPendingIdsRetry.timer) {
+            clearTimeout(paPendingIdsRetry.timer)
+            paPendingIdsRetry.timer = 0
+          }
+          paPendingIdsRetry.cursor = ''
+          paPendingIdsRetry.attempts = 0
+        }
+        return undefined
+      }
+      if (paPendingIdsRetry.cursor !== pendingCursor) {
+        if (paPendingIdsRetry.timer) {
+          clearTimeout(paPendingIdsRetry.timer)
+          paPendingIdsRetry.timer = 0
+        }
+        paPendingIdsRetry.cursor = pendingCursor
+        paPendingIdsRetry.attempts = 0
+      }
+      paPendingIdsRetry.watchers += 1
+      if (!paPendingIdsRetry.timer && paPendingIdsRetry.attempts < PA_PENDING_IDS_MAX_RETRIES) {
+        const delay = PA_PENDING_IDS_BASE_DELAY_MS * (2 ** paPendingIdsRetry.attempts)
+        const timer = setTimeout(() => {
+          paPendingIdsRetry.timer = 0
+          paPendingIdsRetry.attempts += 1
+          void refreshPaSummary()
+        }, delay)
+        timer?.unref?.()
+        paPendingIdsRetry.timer = timer
+      }
+      return () => {
+        paPendingIdsRetry.watchers = Math.max(0, paPendingIdsRetry.watchers - 1)
+        if (paPendingIdsRetry.watchers === 0 && paPendingIdsRetry.timer) {
+          clearTimeout(paPendingIdsRetry.timer)
+          paPendingIdsRetry.timer = 0
+        }
+      }
+    }, [pendingCursor, snap.state])
+
+    useEffect(() => {
+      if (sessionKind === 'main' && !snap.profile && !snap.unavailable && typeof refreshPaSummary === 'function') {
         void refreshPaSummary({ includeProfile: true })
       }
-    }, [isPaSession, snap.profile, snap.unavailable])
-    const isPrivate = isPaSession && isSessionPaPrivate(snap.profile, sessionId, aliases)
+    }, [sessionKind, snap.profile, snap.unavailable])
+
+    const isPrivate = isIncognito
+      ? true
+      : (sessionKind === 'main' && isSessionPaPrivate(snap.profile, sessionId, mainAliases))
 
     const toggle = useCallback(async () => {
-      if (!sessionId || !isPaSession || busy || snap.unavailable) return
+      if (!sessionId || sessionKind !== 'main' || busy || snap.unavailable) return
       setBusy(true)
       const nextValue = !isPrivate
       try {
         const latest = snap.profile ?? (await paRequest('/profile')).data
         const { data } = await paRequest('/profile', {
           method: 'PUT',
-          body: buildPrivateScopeUpdate(latest, sessionId, nextValue, aliases),
+          body: buildPrivateScopeUpdate(latest, sessionId, nextValue, mainAliases),
         })
         publishPaSummary({ profile: data })
       } catch (error) {
@@ -6149,7 +6236,7 @@
             const fresh = (await paRequest('/profile')).data
             const { data } = await paRequest('/profile', {
               method: 'PUT',
-              body: buildPrivateScopeUpdate(fresh, sessionId, nextValue, aliases),
+              body: buildPrivateScopeUpdate(fresh, sessionId, nextValue, mainAliases),
             })
             publishPaSummary({ profile: data })
           } catch { /* graceful degrade */ }
@@ -6157,26 +6244,26 @@
       } finally {
         setBusy(false)
       }
-    }, [sessionId, isPaSession, busy, snap.unavailable, snap.profile, isPrivate, aliases])
+    }, [sessionId, sessionKind, busy, snap.unavailable, snap.profile, isPrivate, mainAliases])
 
-    return { isPaSession, isPrivate, busy, unavailable: snap.unavailable, toggle }
+    return { isPaSession, isIncognito, isPrivate, locked, busy, unavailable: snap.unavailable, toggle }
   }
 
   function SessionPaPrivacyAction({ sessionId, sessions }) {
-    const { isPaSession, isPrivate, busy, unavailable, toggle } = useSessionPaPrivacy(sessionId, sessions)
+    const { isPaSession, isPrivate, locked, busy, unavailable, toggle } = useSessionPaPrivacy(sessionId, sessions)
     if (!sessionId || !isPaSession || unavailable || (typeof catalogBlank === 'function' && catalogBlank(sessions, sessionId))) return null
     return h('button', {
       type: 'button',
       className: 'kode-pa-privacy-pill',
       'aria-pressed': isPrivate,
-      disabled: busy,
+      disabled: busy || locked,
       title: kodeT('私密会话（不参与记忆提炼与 PA 活动记录）'),
-      onClick: () => void toggle(),
+      onClick: () => { if (!locked) void toggle() },
     }, isPrivate ? kodeT('私密已开启') : kodeT('私密会话'))
   }
 
   function SessionPaPrivacySection({ sessionId, sessions }) {
-    const { isPaSession, isPrivate, busy, unavailable, toggle } = useSessionPaPrivacy(sessionId, sessions)
+    const { isPaSession, isPrivate, locked, busy, unavailable, toggle } = useSessionPaPrivacy(sessionId, sessions)
     if (!sessionId || !isPaSession || unavailable) return null
     const ShieldIcon = typeof IconShieldOutlineRegular !== 'undefined' && IconShieldOutlineRegular
       ? IconShieldOutlineRegular
@@ -6192,11 +6279,11 @@
         className: 'kode-pa-switch',
         'aria-checked': isPrivate,
         'aria-label': kodeT('私密会话（不参与记忆提炼与 PA 活动记录）'),
-        disabled: busy,
-        onClick: event => { event.stopPropagation(); void toggle() },
+        disabled: busy || locked,
+        onClick: event => { event.stopPropagation(); if (!locked) void toggle() },
       }),
       detailTitle: kodeT('私密会话（不参与记忆提炼与 PA 活动记录）'),
-      onClick: () => void toggle(),
+      onClick: locked ? undefined : () => void toggle(),
       actionLabel: kodeT('切换私密会话'),
     })
   }

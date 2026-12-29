@@ -111,8 +111,18 @@ export function resolvePaBackendRoute(method, pathname, searchParams) {
   return null
 }
 
+const DEFAULT_INITIAL_PUBLISH_WAIT_MS = 1200
+
+function findRuntimeSessionId(ids, cursor) {
+  if (!cursor || !(ids instanceof Map)) return null
+  for (const [runtimeId, publicId] of ids.entries()) {
+    if (String(publicId) === cursor && runtimeId) return String(runtimeId)
+  }
+  return null
+}
+
 /** Host-owner proxy for local/synced PA endpoints (`/api/v1/pa/*`). */
-export function registerPaApi(ctx, backend) {
+export function registerPaApi(ctx, backend, { initialPublishWaitMs = DEFAULT_INITIAL_PUBLISH_WAIT_MS } = {}) {
   return ctx.webServer.register({
     kind: 'prefix',
     path: PREFIX,
@@ -133,16 +143,37 @@ export function registerPaApi(ctx, backend) {
       try {
         const body = route.hasBody ? await readJsonBody(req) : undefined
         const result = await backend.request(route.method, route.path, body)
+        if (route.method === 'POST' && route.path === '/api/v1/pa/incognito' && result?.incognito_session_id) {
+          const matchedIncognitoRuntimeId = findRuntimeSessionId(ctx.get?.('kodeRuntimeBridge')?.ids, String(result.incognito_session_id).trim())
+          if (matchedIncognitoRuntimeId) result.incognito_runtime_session_id = matchedIncognitoRuntimeId
+        }
         if (route.method === 'GET' && route.path === '/api/v1/pa/state' && result?.pa_state?.active_session_cursor) {
           const cursor = String(result.pa_state.active_session_cursor).trim()
-          const ids = ctx.get?.('kodeRuntimeBridge')?.ids
-          if (cursor && ids instanceof Map) {
-            for (const [runtimeId, publicId] of ids.entries()) {
-              if (String(publicId) === cursor && runtimeId) {
-                result.pa_state.active_runtime_session_id = String(runtimeId)
-                break
-              }
+          let bridge = ctx.get?.('kodeRuntimeBridge')
+          let matchedRuntimeId = findRuntimeSessionId(bridge?.ids, cursor)
+          if (!matchedRuntimeId && cursor && bridge && bridge.initialPublishDone !== true && typeof bridge.ensureInitialPublish === 'function') {
+            let timer = 0
+            const waitOutcome = await Promise.race([
+              Promise.resolve().then(() => bridge.ensureInitialPublish()).then(ready => (ready === false ? 'not_ready' : 'done'), () => 'failed'),
+              new Promise(resolve => {
+                timer = setTimeout(() => resolve('timeout'), Math.max(0, initialPublishWaitMs))
+                timer?.unref?.()
+              }),
+            ])
+            if (timer) clearTimeout(timer)
+            bridge = ctx.get?.('kodeRuntimeBridge') ?? bridge
+            matchedRuntimeId = findRuntimeSessionId(bridge?.ids, cursor)
+            if (!matchedRuntimeId && (waitOutcome !== 'done' || bridge?.initialPublishDone === false)) {
+              result.pa_state.active_runtime_ids_pending = true
             }
+          } else if (!matchedRuntimeId && cursor && bridge && bridge.initialPublishDone === false) {
+            result.pa_state.active_runtime_ids_pending = true
+          } else if (!matchedRuntimeId && cursor && !bridge && typeof ctx.get === 'function' && String(result.pa_state.backend_key ?? '').startsWith('dsh:')) {
+            result.pa_state.active_runtime_ids_pending = true
+          }
+          if (matchedRuntimeId) {
+            result.pa_state.active_runtime_session_id = matchedRuntimeId
+            delete result.pa_state.active_runtime_ids_pending
           }
         }
         const status = route.path === '/api/v1/pa/messages' && result?.status === 'queued_offline' ? 202 : 200
