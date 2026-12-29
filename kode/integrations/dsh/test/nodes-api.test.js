@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 import { BackendClient } from '../src/backend-client.js'
-import { registerNodesApi } from '../src/nodes-api.js'
+import { mergeVary, registerNodesApi } from '../src/nodes-api.js'
 
 function fixture(responder) {
   const routes = new Map()
@@ -233,11 +233,18 @@ test('owner node media proxy preserves Range and streams the 206 body', async t 
   assert.equal(calls[0].options.headers['if-none-match'], undefined)
   assert.equal(calls[0].options.headers.authorization, 'Bearer bridge-token')
 
-  // With upstream ETag, 200 and 206 switch Cache-Control to private, max-age=0, must-revalidate and forward ETag
+  // With upstream ETag, 200/206/304/HEAD emit Vary: Authorization and preserve/dedupe upstream Vary headers (e.g. X-Kode-Device)
+  assert.equal(mergeVary(null, 'Authorization'), 'Authorization')
+  assert.equal(mergeVary('authorization, X-Kode-Device, x-kode-device', 'Authorization'), 'Authorization, X-Kode-Device')
+  assert.equal(mergeVary('X-Kode-Device', 'Authorization'), 'X-Kode-Device, Authorization')
+  assert.equal(mergeVary('*', 'Authorization'), '*')
+
   const tag = 'W/"dev-1-10-1700000000"'
+  let upstreamVary = 'authorization, X-Kode-Device'
   upstreamResponder = (_upstreamUrl, options) => {
+    const varyHeader = upstreamVary ? { vary: upstreamVary } : {}
     if (options.headers['if-none-match'] === tag) {
-      return new Response(null, { status: 304, headers: { etag: tag, 'accept-ranges': 'bytes' } })
+      return new Response(null, { status: 304, headers: { etag: tag, 'accept-ranges': 'bytes', ...varyHeader } })
     }
     if (options.headers.range === 'bytes=0-3') {
       return new Response('0123', {
@@ -248,6 +255,7 @@ test('owner node media proxy preserves Range and streams the 206 body', async t 
           'content-range': 'bytes 0-3/10',
           'content-length': '4',
           'accept-ranges': 'bytes',
+          ...varyHeader,
         },
       })
     }
@@ -258,6 +266,7 @@ test('owner node media proxy preserves Range and streams the 206 body', async t 
         'content-type': 'video/mp4',
         'content-length': '10',
         'accept-ranges': 'bytes',
+        ...varyHeader,
       },
     })
   }
@@ -266,22 +275,32 @@ test('owner node media proxy preserves Range and streams the 206 body', async t 
   assert.equal(fullWithEtag.status, 200)
   assert.equal(fullWithEtag.headers.get('etag'), tag)
   assert.equal(fullWithEtag.headers.get('cache-control'), 'private, max-age=0, must-revalidate')
+  assert.equal(fullWithEtag.headers.get('vary'), 'Authorization, X-Kode-Device')
   assert.equal(fullWithEtag.headers.get('accept-ranges'), 'bytes')
   assert.equal(fullWithEtag.headers.get('content-length'), '10')
   assert.equal(await fullWithEtag.text(), '0123456789')
+
+  const headWithEtag = await fetch(url, { method: 'HEAD' })
+  assert.equal(headWithEtag.status, 200)
+  assert.equal(headWithEtag.headers.get('etag'), tag)
+  assert.equal(headWithEtag.headers.get('vary'), 'Authorization, X-Kode-Device')
+  assert.equal(await headWithEtag.text(), '')
 
   const rangedWithEtag = await fetch(url, { headers: { range: 'bytes=0-3' } })
   assert.equal(rangedWithEtag.status, 206)
   assert.equal(rangedWithEtag.headers.get('etag'), tag)
   assert.equal(rangedWithEtag.headers.get('cache-control'), 'private, max-age=0, must-revalidate')
+  assert.equal(rangedWithEtag.headers.get('vary'), 'Authorization, X-Kode-Device')
   assert.equal(rangedWithEtag.headers.get('content-range'), 'bytes 0-3/10')
   assert.equal(rangedWithEtag.headers.get('content-length'), '4')
   assert.equal(await rangedWithEtag.text(), '0123')
 
+  upstreamVary = ''
   const revalidated = await fetch(url, { headers: { 'if-none-match': tag } })
   assert.equal(revalidated.status, 304)
   assert.equal(revalidated.headers.get('etag'), tag)
   assert.equal(revalidated.headers.get('cache-control'), 'private, max-age=0, must-revalidate')
+  assert.equal(revalidated.headers.get('vary'), 'Authorization')
   assert.equal(revalidated.headers.get('x-content-type-options'), 'nosniff')
   assert.equal(await revalidated.text(), '')
   assert.equal(calls.at(-1).options.headers['if-none-match'], tag)
