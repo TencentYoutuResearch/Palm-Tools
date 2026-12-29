@@ -149,6 +149,7 @@ fn lookup(program: &str, repo: &str, heads: &[String]) -> Option<Vec<Value>> {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
             Ok(Some(_)) => return None,
+            // subsecond-timer: bounded startup/shutdown retry - poll gh exit until the four-second deadline.
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
             _ => {
                 let _ = child.kill();
