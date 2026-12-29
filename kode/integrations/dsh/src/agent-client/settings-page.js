@@ -190,12 +190,14 @@
   }
   function InterfaceSettingsBody() {
     const service = avatarContext?.get('kodeInterface')
-    const hasService = Boolean(service)
+    const serviceKey = typeof cordisKey === 'function'
+      ? cordisKey(service)
+      : (typeof Symbol === 'function' && service && typeof service === 'object' ? (service[Symbol.for('cordis.original')] ?? service) : service)
     const serviceRef = useRef(service)
     serviceRef.current = service
     const empty = React.useMemo(() => ({ tokenIsland: true, tokenPeriod: 'today' }), [])
-    const subscribe = React.useCallback(fn => serviceRef.current?.subscribe(fn) ?? (() => {}), [hasService])
-    const getSnapshot = React.useCallback(() => serviceRef.current?.getSnapshot() ?? empty, [hasService, empty])
+    const subscribe = React.useCallback(fn => (serviceKey ? serviceRef.current?.subscribe(fn) : undefined) ?? (() => {}), [serviceKey])
+    const getSnapshot = React.useCallback(() => (serviceKey ? serviceRef.current?.getSnapshot() : undefined) ?? empty, [serviceKey, empty])
     const snapshot = useSyncExternalStore(subscribe, getSnapshot)
     const [error, setError] = useState('')
     const update = patch => {
@@ -246,12 +248,14 @@
   }
   function NotificationSettingsBody({ bare = false } = {}) {
     const service = avatarContext?.get('kodeNotifications')
-    const hasService = Boolean(service)
+    const serviceKey = typeof cordisKey === 'function'
+      ? cordisKey(service)
+      : (typeof Symbol === 'function' && service && typeof service === 'object' ? (service[Symbol.for('cordis.original')] ?? service) : service)
     const serviceRef = useRef(service)
     serviceRef.current = service
-    const subscribe = React.useCallback(fn => serviceRef.current?.subscribe(fn) ?? (() => {}), [hasService])
+    const subscribe = React.useCallback(fn => (serviceKey ? serviceRef.current?.subscribe(fn) : undefined) ?? (() => {}), [serviceKey])
     const empty = React.useMemo(() => ({ permission: 'loading', completed: true, waiting: true, silentSubsessions: true }), [])
-    const getSnapshot = React.useCallback(() => serviceRef.current?.getSnapshot() ?? empty, [hasService, empty])
+    const getSnapshot = React.useCallback(() => (serviceKey ? serviceRef.current?.getSnapshot() : undefined) ?? empty, [serviceKey, empty])
     const snapshot = useSyncExternalStore(subscribe, getSnapshot)
     const [busy, setBusy] = useState(false), [error, setError] = useState('')
     const state = notificationState(snapshot)

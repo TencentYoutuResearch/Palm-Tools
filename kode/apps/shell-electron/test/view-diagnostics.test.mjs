@@ -269,7 +269,7 @@ test('rendererError preserves fixed-enum subscriber labels, React minified error
   assert.equal(ALLOWED_SUBSCRIBER_LABELS.has(parsed.label), true)
   assert.equal(parsed.reactErrorCode, 185)
   assert.equal(parsed.source, diagnosticId('dsh-client-store.js'))
-  assert.deepEqual(parsed.frames, [{ fn: 'notify', source: diagnosticId('dsh-client-store.js'), line: 88, column: 14 }])
+  assert.deepEqual(parsed.frames, [{ fn: diagnosticId('notify'), source: diagnosticId('dsh-client-store.js'), line: 88, column: 14 }])
   assert.doesNotMatch(JSON.stringify(parsed), /secret|tok_secret|127\.0\.0\.1|react\.dev|args|bundle=/)
 
   // Real DSH log prefixes map strictly to fixed-enum constants and drop dynamic keys & error details.
@@ -327,7 +327,7 @@ test('rendererError preserves fixed-enum subscriber labels, React minified error
   assert.equal(rendererError('Uncaught Error: visit https://react.dev/errors/310 for details').reactErrorCode, 310)
 })
 
-test('rendererError retains up to 5 sanitized frames for console-error with strict fn/basename/coords redaction', () => {
+test('rendererError retains up to 5 sanitized frames for console-error with strict hashed fn/basename/coords redaction', () => {
   const stack = [
     '[client-store] subscriber failed: Error: Minified React error #185; secret-user-prompt-body',
     '    at getRootForUpdatedFiber (http://127.0.0.1:6712/plugins/??client.react-dom-client.js?token=tok_secret:29:48340)',
@@ -343,16 +343,31 @@ test('rendererError retains up to 5 sanitized frames for console-error with stri
   assert.equal(parsed.reactErrorCode, 185)
   assert.equal(parsed.source, diagnosticId('combo'))
   assert.deepEqual(parsed.frames, [
-    { fn: 'getRootForUpdatedFiber', source: diagnosticId('client.react-dom-client.js'), line: 29, column: 48340 },
-    { fn: 'Object.forceStoreRerender', source: diagnosticId('client.react-dom-client.js'), line: 29, column: 108610 },
-    { fn: 'useDirectory', source: diagnosticId('combo'), line: 747, column: 12 },
-    { fn: 'ClientSessions.$notify', source: diagnosticId('index-DhwETCdw.js'), line: 88, column: 14 },
+    { fn: diagnosticId('getRootForUpdatedFiber'), source: diagnosticId('client.react-dom-client.js'), line: 29, column: 48340 },
+    { fn: diagnosticId('Object.forceStoreRerender'), source: diagnosticId('client.react-dom-client.js'), line: 29, column: 108610 },
+    { fn: diagnosticId('useDirectory'), source: diagnosticId('combo'), line: 747, column: 12 },
+    { fn: diagnosticId('ClientSessions.$notify'), source: diagnosticId('index-DhwETCdw.js'), line: 88, column: 14 },
     { source: diagnosticId('app.mjs'), line: 120, column: 5 },
   ])
   assert.doesNotMatch(
     JSON.stringify(parsed),
-    /secret|tok_secret|alice|example\.com|127\.0\.0\.1|user:pass|auth=|bundle=|sixthFrameMustBeDropped|prompt-body/,
+    /secret|tok_secret|alice|example\.com|127\.0\.0\.1|user:pass|auth=|bundle=|sixthFrameMustBeDropped|prompt-body|getRootForUpdatedFiber|forceStoreRerender|useDirectory|ClientSessions/,
   )
+
+  // Identifier-like credentials, tokens, and arbitrary ccTLD domains MUST NEVER appear verbatim as `fn`.
+  const identifierLikeSecrets = [
+    'Error: secret-error-body',
+    '    at AKIAIOSFODNN7EXAMPLE (http://127.0.0.1:6712/app.js:20:2)',
+    '    at secret_token_123 (http://127.0.0.1:6712/app.js:21:2)',
+    '    at evil.cn (http://127.0.0.1:6712/app.js:22:2)',
+  ].join('\n')
+  const hashed = rendererError(identifierLikeSecrets, undefined, { maxFrames: CONSOLE_ERROR_MAX_FRAMES })
+  assert.deepEqual(hashed.frames, [
+    { fn: diagnosticId('AKIAIOSFODNN7EXAMPLE'), source: diagnosticId('app.js'), line: 20, column: 2 },
+    { fn: diagnosticId('secret_token_123'), source: diagnosticId('app.js'), line: 21, column: 2 },
+    { fn: diagnosticId('evil.cn'), source: diagnosticId('app.js'), line: 22, column: 2 },
+  ])
+  assert.doesNotMatch(JSON.stringify(hashed), /AKIAIOSFODNN7EXAMPLE|secret_token_123|evil\.cn/)
 
   // Unsafe function identifiers (URLs, paths, emails, domains, hyphens, >64 chars, filenames) MUST NOT leak as `fn`.
   const hostile = [
