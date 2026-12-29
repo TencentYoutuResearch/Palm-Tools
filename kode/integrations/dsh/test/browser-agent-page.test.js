@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { installSidebarBrowserAgent } from '../packages/browser/agent-page.js'
 import { pageOperation } from '../packages/browser/agent-page-dom.js'
+import { installSessionNotifications } from '../packages/transport/notifications.js'
 
 function observable(first) {
   let value = first
@@ -606,4 +607,359 @@ test('idle sessions without sidebar browser tabs do not hold long-poll connectio
   assert.deepEqual(calls, ['poll', 'release', 'poll'], 'opening a sidebar browser tab connects even when idle')
   tab.abort()
   assert.deepEqual(calls, ['poll', 'release', 'poll', 'release'], 'closing the sidebar browser tab releases when idle')
+})
+
+test('collapsed sidebar idle foreground session registers bySession lease with SSE wake channel or desktop browser and auto-expands on navigate', { timeout: 5000 }, async t => {
+  const current = observable({ key: 'session-collapsed' })
+  const statusStore = observable(new Map([['session-collapsed', { running: false }]]))
+  const hostState = observable({ current: 'local', switching: false })
+  const doc = new EventTarget()
+  doc.visibilityState = 'visible'
+  Object.defineProperties(globalThis, {
+    document: { value: doc, configurable: true },
+    location: { value: new URL('https://dsh.example/'), configurable: true },
+  })
+  const calls = []
+  let queuedCommand = null
+  let resolveResult
+  const transport = {
+    get current() { return hostState.getSnapshot().current },
+    getSnapshot: hostState.getSnapshot,
+    subscribe: hostState.subscribe,
+    async fetch(_path, init, host) {
+      const body = JSON.parse(init.body)
+      calls.push({ host, ...body })
+      if (body.action === 'poll') {
+        if (body.nonBlocking) {
+          const command = queuedCommand
+          queuedCommand = null
+          return Response.json({ command, nonBlocking: true })
+        }
+        return new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+        })
+      }
+      if (body.action === 'result') resolveResult?.(body)
+      return new Response(null, { status: 204 })
+    },
+  }
+  const commandListeners = new Set(), stateListeners = new Set()
+  let sseReady = false
+  const notifications = {
+    supports: (host, feature) => sseReady && host === 'local' && feature === 'browser_agent_command',
+    onBrowserAgentCommand: fn => { commandListeners.add(fn); return () => commandListeners.delete(fn) },
+    onStreamState: fn => { stateListeners.add(fn); return () => stateListeners.delete(fn) },
+  }
+  let expanded = false
+  let active = { id: 'tab-guide', kind: 'guide' }
+  const tabs = [active]
+  const events = []
+  let boundRef
+  const sidebarRight = {
+    commandTarget: () => ({ sessionId: current.getSnapshot().key }),
+    active: () => active,
+    tabsIn: () => tabs,
+    isExpanded: () => expanded,
+    toggleExpanded() { expanded = !expanded; events.push(`toggleExpanded:${expanded}`) },
+    openTab(kind, opts) {
+      events.push(`openTab:${kind}:${opts.params.url}`)
+      const next = { id: 'tab-browser-collapsed', kind }
+      tabs.push(next)
+      active = next
+      const url = opts.params.url
+      boundRef('session-collapsed', { tabId: next.id, signal: new AbortController().signal }, {
+        frame: {
+          agentReady: true,
+          getSnapshot: () => ({
+            address: 'observed',
+            target: { url, title: 'SSO Portal' },
+            loading: false,
+            navState: { statusCode: 200, initialUrl: url, finalUrl: url, redirectChain: [], domReady: true, settled: true, authSignal: null },
+          }),
+          loadUrl() {},
+          agent: () => ({ ok: true }),
+        },
+      })
+    },
+  }
+  let cleanup
+  const scope = {
+    uiSession: { adapter: { current }, sessionStatus: statusStore },
+    kodeTransport: transport,
+    kodeNotifications: notifications,
+    effect(install) { cleanup = install() },
+  }
+  boundRef = installSidebarBrowserAgent(
+    { inject(_names, install) { install(scope) }, sidebarRight },
+    href => ({ ok: true, target: { kind: 'https', url: href, title: new URL(href).hostname } }),
+  )
+  t.after(() => { cleanup?.(); delete globalThis.document; delete globalThis.location; delete globalThis.kodeDesktop })
+
+  // Before SSE wake channel announces capability, idle session does not park a blocking long-poll
+  assert.equal(calls.length, 0)
+
+  // Once SSE announces browser_agent_command, idle collapsed session immediately registers non-blocking foreground lease
+  sseReady = true
+  for (const fn of stateListeners) fn('local', 'connected')
+  for (let i = 0; i < 20 && !calls.some(c => c.action === 'poll' && c.nonBlocking); i++) {
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  const fgPoll = calls.find(c => c.action === 'poll' && c.sessionId === 'session-collapsed' && !c.scope)
+  assert.ok(fgPoll, 'foreground lease must register for idle collapsed session once wake channel is ready')
+  assert.equal(fgPoll.nonBlocking, true)
+
+  // Deliver navigate via wake event; sidebar auto-expands and opens target URL
+  const delivered = new Promise(resolve => { resolveResult = resolve })
+  queuedCommand = {
+    id: 'cmd-collapsed-nav',
+    request: { action: 'navigate', url: 'https://portal.example.com/dashboard' },
+    expiresAt: Date.now() + 8000,
+  }
+  for (const fn of commandListeners) fn('local', { sessionId: 'session-collapsed', clientId: fgPoll.clientId })
+  const res = await delivered
+  assert.deepEqual(res.result, { url: 'https://portal.example.com/dashboard', title: 'SSO Portal' })
+  assert.equal(expanded, true)
+  assert.equal(events[0], 'toggleExpanded:true')
+  assert.equal(events[1], 'openTab:browser:https://portal.example.com/dashboard')
+  cleanup()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(stateListeners.size, 0)
+  assert.equal(commandListeners.size, 0)
+
+  // Desktop Electron mode: even without SSE ready, visible idle collapsed session registers foreground lease immediately
+  const desktopCalls = []
+  Object.defineProperty(globalThis, 'kodeDesktop', {
+    value: { browser: { request: async () => ({ ok: true }), onState: () => () => {} } },
+    configurable: true,
+  })
+  let desktopCleanup
+  const desktopTransport = {
+    get current() { return 'local' },
+    getSnapshot: () => ({ current: 'local', switching: false }),
+    subscribe: () => () => {},
+    fetch(_path, init) {
+      desktopCalls.push(JSON.parse(init.body))
+      return new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+      })
+    },
+  }
+  const desktopScope = {
+    uiSession: { adapter: { current: observable({ key: 'session-desktop-idle' }) }, sessionStatus: observable(new Map([['session-desktop-idle', { running: false }]])) },
+    kodeTransport: desktopTransport,
+    effect(install) { desktopCleanup = install() },
+  }
+  installSidebarBrowserAgent({ inject(_names, install) { install(desktopScope) }, sidebarRight: {} }, () => ({ ok: true }))
+  assert.ok(
+    desktopCalls.some(c => c.action === 'poll' && c.sessionId === 'session-desktop-idle' && !c.scope),
+    'desktop mode must keep foreground bySession lease active for idle collapsed sessions',
+  )
+  desktopCleanup()
+})
+
+test('browser_auth_required opens login tab for matching session, deduplicates repeats, queues other sessions until switch, and ignores ephemeral or forbidden URLs', { timeout: 5000 }, async t => {
+  const streams = []
+  class FakeEventSource {
+    constructor(path) { this.path = path; this.listeners = new Map(); this.readyState = 1; streams.push(this) }
+    addEventListener(name, fn) { this.listeners.set(name, [...this.listeners.get(name) ?? [], fn]) }
+    close() { this.readyState = 2 }
+    emit(name, data) { for (const fn of this.listeners.get(name) ?? []) fn({ data: JSON.stringify(data) }) }
+  }
+  const hostState = observable({ current: 'local', switching: false })
+  const doc = new EventTarget()
+  doc.visibilityState = 'visible'
+  Object.defineProperties(globalThis, {
+    document: { value: doc, configurable: true },
+    location: { value: new URL('https://dsh.example/'), configurable: true },
+  })
+  const transport = {
+    get current() { return hostState.getSnapshot().current },
+    getSnapshot: hostState.getSnapshot,
+    subscribe: hostState.subscribe,
+    path: (path, host) => `${host}${path}`,
+    fetch(_path, init) {
+      const body = JSON.parse(init.body)
+      if (body.action === 'poll' && body.nonBlocking) return Promise.resolve(Response.json({ command: null, nonBlocking: true }))
+      if (body.action === 'poll') {
+        return new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+        })
+      }
+      return Promise.resolve(new Response(null, { status: 204 }))
+    },
+  }
+  const notifEffects = []
+  const notifications = installSessionNotifications(
+    { provide() {}, effect: fn => notifEffects.push(fn()) },
+    transport,
+    {
+      EventSource: FakeEventSource,
+      Notification: { permission: 'denied' },
+      window: { addEventListener() {}, removeEventListener() {}, focus() {} },
+      localStorage: { getItem: () => null, setItem() {} },
+      setTimeout,
+      clearTimeout,
+    },
+  )
+  const localStream = streams.find(s => s.path === 'local/api/kode/notifications')
+  assert.ok(localStream, 'notification stream must open for local host')
+  localStream.onopen?.()
+  localStream.emit('kode_capabilities', { features: ['browser_agent_command', 'browser_auth_required'] })
+  assert.equal(notifications.supports('local', 'browser_auth_required'), true)
+
+  const current = observable({ key: 'session-cur' })
+  const statusStore = observable(new Map([['session-cur', { running: false }], ['session-other', { running: false }]]))
+  const bySession = new Map([
+    ['session-cur', { expanded: false, active: { id: 'files-1', kind: 'files' }, tabs: [{ id: 'files-1', kind: 'files' }] }],
+    ['session-other', { expanded: false, active: { id: 'files-2', kind: 'files' }, tabs: [{ id: 'files-2', kind: 'files' }] }],
+  ])
+  const opened = []
+  const loaded = []
+  let boundRef
+  const stateOf = () => bySession.get(current.getSnapshot().key)
+  const sidebarRight = {
+    commandTarget: () => ({ sessionId: current.getSnapshot().key }),
+    active: () => stateOf()?.active,
+    tabsIn: sessionId => bySession.get(sessionId)?.tabs ?? [],
+    isExpanded: () => Boolean(stateOf()?.expanded),
+    toggleExpanded() { const s = stateOf(); if (s) s.expanded = !s.expanded },
+    focus(tabId) {
+      const s = stateOf()
+      const found = s?.tabs.find(tab => tab.id === tabId)
+      if (found) s.active = found
+    },
+    openTab(kind, opts) {
+      const sessionId = current.getSnapshot().key
+      const s = stateOf()
+      const next = { id: `browser-${opened.length + 1}`, kind }
+      s.tabs.push(next)
+      s.active = next
+      opened.push({ sessionId, kind, url: opts.params.url })
+      let currentUrl = opts.params.url
+      boundRef(sessionId, { tabId: next.id, signal: new AbortController().signal }, {
+        frame: {
+          agentReady: true,
+          getSnapshot: () => ({ target: { url: currentUrl }, loading: false }),
+          loadUrl(target) { currentUrl = target.url; loaded.push({ sessionId, tabId: next.id, url: target.url }) },
+        },
+      })
+    },
+  }
+  let cleanup
+  const scope = {
+    uiSession: { adapter: { current }, sessionStatus: statusStore },
+    kodeTransport: transport,
+    kodeNotifications: notifications,
+    effect(install) { cleanup = install() },
+  }
+  boundRef = installSidebarBrowserAgent(
+    { inject(_names, install) { install(scope) }, sidebarRight },
+    (href, origin) => new URL(href).origin === origin ? { ok: false } : { ok: true, target: { kind: 'https', url: href, title: new URL(href).hostname } },
+  )
+  t.after(() => {
+    cleanup?.()
+    notifEffects.forEach(fn => fn())
+    delete globalThis.document
+    delete globalThis.location
+  })
+  const flush = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)) }
+
+  // 1. Ephemeral (untrusted external) auth event must NEVER open shared sidebar
+  localStream.emit('browser_auth_required', {
+    sessionId: 'session-cur',
+    code: 'AUTH_REQUIRED',
+    url: 'https://sso.example.com/login',
+    requestedUrl: 'https://internal.example.com/secret',
+    loginHost: 'sso.example.com',
+    ephemeral: true,
+  })
+  await flush()
+  assert.equal(opened.length, 0)
+  assert.equal(bySession.get('session-cur').expanded, false)
+
+  // 2. Forbidden origin (DSH own origin) must NEVER open
+  localStream.emit('browser_auth_required', {
+    sessionId: 'session-cur',
+    code: 'AUTH_REQUIRED',
+    url: 'https://dsh.example/private',
+    requestedUrl: 'https://dsh.example/private',
+    loginHost: 'dsh.example',
+    ephemeral: false,
+  })
+  await flush()
+  assert.equal(opened.length, 0)
+
+  // 3. Matching visible session opens & expands right sidebar to requestedUrl
+  localStream.emit('browser_auth_required', {
+    sessionId: 'session-cur',
+    code: 'AUTH_REQUIRED',
+    url: 'https://sso.example.com/login',
+    requestedUrl: 'https://wiki.example.com/doc',
+    loginHost: 'sso.example.com',
+    ephemeral: false,
+  })
+  await flush()
+  assert.deepEqual(opened, [{ sessionId: 'session-cur', kind: 'browser', url: 'https://wiki.example.com/doc' }])
+  assert.equal(bySession.get('session-cur').expanded, true)
+  assert.equal(loaded.length, 0)
+
+  // 4. Repeated identical event within cooldown must NOT open a duplicate tab or reload
+  localStream.emit('browser_auth_required', {
+    sessionId: 'session-cur',
+    code: 'AUTH_REQUIRED',
+    url: 'https://sso.example.com/login',
+    requestedUrl: 'https://wiki.example.com/doc',
+    loginHost: 'sso.example.com',
+    ephemeral: false,
+  })
+  await flush()
+  assert.equal(opened.length, 1)
+  assert.equal(loaded.length, 0)
+
+  // 5. Existing browser tab already on loginHost does NOT reload and wipe user input
+  boundRef('session-cur', { tabId: 'browser-1', signal: new AbortController().signal }, {
+    frame: {
+      agentReady: true,
+      getSnapshot: () => ({ target: { url: 'https://sso.example.com/oauth/authorize' }, loading: false }),
+      loadUrl(target) { loaded.push({ sessionId: 'session-cur', tabId: 'browser-1', url: target.url }) },
+    },
+  })
+  bySession.get('session-cur').expanded = false
+  localStream.emit('browser_auth_required', {
+    sessionId: 'session-cur',
+    code: 'AUTH_REQUIRED',
+    url: 'https://sso.example.com/login',
+    requestedUrl: 'https://wiki.example.com/other-doc',
+    loginHost: 'sso.example.com',
+    ephemeral: false,
+  })
+  await flush()
+  assert.equal(bySession.get('session-cur').expanded, true, 'should re-expand sidebar to show login tab')
+  assert.equal(loaded.length, 0, 'must not reload page already on loginHost')
+
+  // 6. Non-current session event does NOT steal focus; switching into that session reveals it once
+  localStream.emit('browser_auth_required', {
+    sessionId: 'session-other',
+    code: 'CAPTCHA_REQUIRED',
+    url: 'https://verify.example.com/captcha',
+    requestedUrl: null,
+    loginHost: 'verify.example.com',
+    ephemeral: false,
+  })
+  await flush()
+  assert.equal(opened.length, 1, 'background session must not open tab in current session')
+  assert.equal(bySession.get('session-other').expanded, false)
+
+  current.set({ key: 'session-other' })
+  await flush()
+  assert.deepEqual(opened.at(-1), { sessionId: 'session-other', kind: 'browser', url: 'https://verify.example.com/captcha' })
+  assert.equal(bySession.get('session-other').expanded, true)
+
+  // Switching away and back must NOT re-trigger
+  current.set({ key: 'session-cur' })
+  await flush()
+  current.set({ key: 'session-other' })
+  await flush()
+  assert.equal(opened.length, 2)
+  assert.equal(loaded.length, 0)
 })
