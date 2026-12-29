@@ -337,10 +337,11 @@ function fixedAuthProbe() {
     }
   } catch {}
   if (visiblePasswords.length > 0) {
-    const loginPathOrHost = /(?:^|\/)(?:login|signin|sign-in|log-in|sso|oauth\d*|authorize|passport|auth)(?:\/|$)/i.test(pathname) ||
-      /(?:^|\.)(?:passport|sso|login|auth|oauth|accounts)\./i.test(hostname)
-    const settingsPathOrTitle = /\/(?:settings?|account|profile|security|preferences|change[-_]?password|reset[-_]?password|update[-_]?password)(?:\/|$)/i.test(pathname) ||
-      /修改密码|更改密码|重置密码|账号设置|安全设置|个人设置|change password|account settings/i.test(title)
+    const loginPath = /(?:^|\/)(?:login|signin|sign-in|log-in|sso|oauth\d*|authorize|passport|auth)(?:\/|$)/i.test(pathname)
+    const loginHost = /(?:^|\.)(?:passport|sso|login|auth|oauth|accounts)\./i.test(hostname)
+    const settingsPath = !loginPath && /\/(?:settings?|account|profile|security|preferences|change[-_]?password|reset[-_]?password|update[-_]?password)(?:\/|$)/i.test(pathname)
+    const settingsTitle = /修改密码|更改密码|重置密码|账号设置|安全设置|个人设置|change password|account settings/i.test(title)
+    const settingsPathOrTitle = settingsPath || settingsTitle
     const loginTitleOrText = /登录|登陆|统一认证|单点登录|sign\s*in|log\s*in|single sign-on|sso/i.test(title)
     let loginButtonHit = false
     try {
@@ -355,7 +356,7 @@ function fixedAuthProbe() {
       }
     } catch {}
     const isChangePasswordForm = visiblePasswords.length >= 2
-    if (!isChangePasswordForm && !settingsPathOrTitle && (loginPathOrHost || loginTitleOrText || loginButtonHit)) {
+    if (!isChangePasswordForm && !settingsPathOrTitle && (loginPath || loginHost || loginTitleOrText || loginButtonHit)) {
       return { kind: 'login-form', title }
     }
   }

@@ -510,12 +510,21 @@ test('fixedAuthProbe runtime avoids false positives on hidden reCAPTCHA v3 / cha
     null,
   )
 
-  // 4. Real login page (1 password input + login button/title) DOES trigger login-form
+  // 4. Real login page (including /account/login under accounts.*) DOES trigger login-form
   assert.equal(
     runProbe({
       pathname: '/signin',
       title: '企业登录',
       queryMap: { 'input[type="password"]': [makeEl()], 'button': [makeEl({ text: '立即登录' })] },
+    }).kind,
+    'login-form',
+  )
+  assert.equal(
+    runProbe({
+      hostname: 'accounts.example.com',
+      pathname: '/account/login',
+      title: '账号登录',
+      queryMap: { 'input[type="password"]': [makeEl()], 'button': [makeEl({ text: '登录' })] },
     }).kind,
     'login-form',
   )
