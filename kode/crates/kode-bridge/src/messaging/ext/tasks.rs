@@ -127,6 +127,8 @@ pub(crate) struct Input {
     pub(super) new_id: Option<String>,
     #[serde(skip)]
     pub(super) dispatch: Option<Value>,
+    #[serde(skip)]
+    pub(super) user_initiated: bool,
     pub(super) bot: Option<String>,
     pub(super) kind: Option<String>,
     pub(super) title: Option<String>,
@@ -532,7 +534,8 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
     if task.status == BotTaskStatus::NeedsUser.as_str() && was != task.status {
         task.nudged = now;
     }
-    let is_user_decision = task.kind == BotTaskKind::Task.as_str()
+    let is_user_decision = input.user_initiated
+        && task.kind == BotTaskKind::Task.as_str()
         && was == BotTaskStatus::NeedsUser.as_str()
         && (task.status == BotTaskStatus::InProgress.as_str()
             || task.status == BotTaskStatus::Cancelled.as_str());
@@ -1076,7 +1079,10 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(q): Qu
 
 pub(crate) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
     let task = match change {
-        Change::Upsert { task } => upsert(hub, task)?,
+        Change::Upsert { mut task } => {
+            task.user_initiated = true;
+            upsert(hub, task)?
+        }
         Change::Approve { id, note } => approve(hub, &id, &note, true)?,
         Change::Reject { id, note } => approve(hub, &id, &note, false)?,
         Change::ApproveOnce { id } => super::proposals::review(hub, &id, super::proposals::Review::Approve)?,
