@@ -739,11 +739,13 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                 text: messageText,
               );
         }
+        final payload = visibleMessagePayload(env.payload);
+        if (payload['hidden'] == true) break;
         final incoming = _Item(
           key: 'm-${env.payload['id'] ?? env.ts}',
           type: 'message',
           ts: env.ts,
-          payload: env.payload,
+          payload: payload,
         );
         if (env.payload['role'] != 'user' ||
             !_replaceOptimisticUserMessage(incoming)) {
@@ -766,11 +768,21 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           });
           _replaceItem(
             existing,
-            _Item(key: old.key, type: old.type, ts: old.ts, payload: merged),
+            _Item(
+              key: old.key,
+              type: old.type,
+              ts: old.ts,
+              payload: sessionToolPayload(merged),
+            ),
           );
         } else {
           _upsert(
-            _Item(key: key, type: 'tool_use', ts: env.ts, payload: env.payload),
+            _Item(
+              key: key,
+              type: 'tool_use',
+              ts: env.ts,
+              payload: sessionToolPayload(env.payload),
+            ),
           );
         }
         break;

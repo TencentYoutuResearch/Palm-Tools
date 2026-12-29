@@ -50,6 +50,7 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
   // Daily reflection policy draft state.
   PaConfigInfo? base;
   String? cron, level, threshold, expanded;
+  bool? auditGithubPrs;
   bool? autoAudit;
   bool? enabled;
 
@@ -89,6 +90,7 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
   void resetPolicy() {
     base = null;
     cron = level = threshold = null;
+    auditGithubPrs = null;
     autoAudit = null;
     enabled = null;
   }
@@ -128,7 +130,11 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
       if (saving && ApiClient.isPaConflict(error)) {
         conflicts.add(section);
       } else {
-        notify(strings.alter.failed);
+        notify(
+          error is ApiException && error.detail.trim().isNotEmpty
+              ? error.detail
+              : strings.alter.failed,
+        );
       }
     } finally {
       if (mounted) setState(() => busy = false);
@@ -158,6 +164,7 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
         }
       }
     }
+    addOption('gallery/Kode娘', null);
     return options;
   }
 
@@ -423,14 +430,27 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: Text(Localizations.localeOf(context).languageCode == 'zh'
-                    ? '伙伴交付后自动初审'
-                    : 'Review partner deliveries automatically'),
+                title: Text(
+                  Localizations.localeOf(context).languageCode == 'zh'
+                      ? '伙伴交付后自动初审'
+                      : 'Review partner deliveries automatically',
+                ),
                 value: autoAudit ?? c.autoAuditOnDelivery,
                 onChanged: (v) => setState(() {
                   base = c;
                   autoAudit = v;
                 }),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(strings.paAuditGithubPrs),
+                value: auditGithubPrs ?? c.auditGithubPrs,
+                onChanged: busy
+                    ? null
+                    : (v) => setState(() {
+                        base = c;
+                        auditGithubPrs = v;
+                      }),
               ),
               Row(
                 children: [
@@ -508,6 +528,7 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
                         perform((api) async {
                           await api.updatePaConfig(
                             expectedVersion: c.version,
+                            auditGithubPrs: auditGithubPrs,
                             autoAuditOnDelivery: autoAudit,
                             enabled: enabled ?? c.reflectionEnabled,
                             cron: schedule,
@@ -681,7 +702,7 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
                     onTap: () => setState(() {
                       identityBase = c;
                       draftAvatarEdited = true;
-                      draftAvatar = null;
+                      draftAvatar = 'gallery/Kode娘';
                     }),
                     child: const PaOrbBadge(size: 38, radius: 11),
                   ),
@@ -706,7 +727,11 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
               ),
               const SizedBox(height: 12),
               TextFormField(
-                key: ValueKey(('pa-identity-avatar', c.version, selectedAvatar)),
+                key: ValueKey((
+                  'pa-identity-avatar',
+                  c.version,
+                  selectedAvatar,
+                )),
                 initialValue: selectedAvatar ?? '',
                 readOnly: busy,
                 decoration: InputDecoration(

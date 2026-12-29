@@ -60,6 +60,7 @@ class _AlterApi extends _FakePaApi {
   };
   bool conflict = false;
   bool configConflict = false;
+  bool invalidPolicy = false;
   int runs = 0, loads = 0, gitSyncRuns = 0;
 
   @override
@@ -83,6 +84,7 @@ class _AlterApi extends _FakePaApi {
   Future<PaConfigInfo> updatePaConfig({
     required int expectedVersion,
     bool? enabled,
+    bool? auditGithubPrs,
     bool? autoAuditOnDelivery,
     String? cron,
     String? level,
@@ -92,10 +94,14 @@ class _AlterApi extends _FakePaApi {
     bool clearAvatar = false,
   }) async {
     expect(expectedVersion, config['version']);
+    if (invalidPolicy) {
+      throw ApiException(422, 'invalid', 'Invalid policy schedule');
+    }
     if (configConflict) throw ApiException(409, 'conflict', '');
     config['version'] = (config['version'] as int) + 1;
     if (cron != null) config['reflection_cron'] = cron;
     if (level != null) config['auto_drive_level'] = level;
+    if (auditGithubPrs != null) config['audit_github_prs'] = auditGithubPrs;
     if (autoAuditOnDelivery != null) {
       config['auto_audit_on_delivery'] = autoAuditOnDelivery;
     }
@@ -350,10 +356,16 @@ void _alterCases() {
           .map((segment) => segment.value),
       ['AGENT.md', 'SOP.md'],
     );
-    expect(find.byKey(const ValueKey('pa-alter-file-AGENT.md')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('pa-alter-file-AGENT.md')),
+      findsOneWidget,
+    );
     expect(find.byKey(const ValueKey('pa-alter-file-SOP.md')), findsOneWidget);
     expect(find.text('MEMORY.md'), findsNothing);
-    expect(find.byKey(const ValueKey('pa-legacy-memory-notice')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('pa-legacy-memory-notice')),
+      findsOneWidget,
+    );
     expect(find.text(AppStrings.chinese.paLegacyMemoryNotice), findsOneWidget);
     for (final name in ['AGENT.md', 'SOP.md']) {
       await tap(name);
@@ -379,11 +391,17 @@ void _alterCases() {
     await capture('03-mobile-pa-alter-ego-reflections');
     expect(find.textContaining('用户意图', findRichText: true), findsWidgets);
     await tester.tap(find.byType(Switch).first);
+    await tester.tap(find.byType(Switch).at(1));
     await tester.tap(find.byType(Switch).last);
     await settle();
     await tester.enterText(find.byType(TextFormField).first, '0 22 * * *');
+    api.invalidPolicy = true;
+    await tap('保存');
+    expect(find.text('Invalid policy schedule'), findsOneWidget);
+    api.invalidPolicy = false;
     await tap('保存');
     expect(api.config['reflection_enabled'], false);
+    expect(api.config['audit_github_prs'], true);
     expect(api.config['auto_audit_on_delivery'], true);
     expect(api.config['reflection_cron'], '0 22 * * *');
     await tester.pumpWidget(const SizedBox.shrink());
@@ -552,11 +570,19 @@ void _alterCases() {
       await capture('02-mobile-pa-identity-git-$mode');
 
       if (brightness == Brightness.light) {
-        // Test editing PA name + saving + live identity linkage.
+        expect(
+          find.byKey(const ValueKey('pa-avatar-option-gallery/Kode娘')),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('pa-avatar-option-default')),
+        );
+        await settle();
         await tester.enterText(find.byType(TextFormField).first, '阿诺');
         await tester.tap(find.byKey(const ValueKey('pa-identity-save-button')));
         await settle();
         expect(api.config['name'], '阿诺');
+        expect(api.config['avatar'], 'gallery/Kode娘');
         expect(find.text('阿诺 · 替身'), findsOneWidget);
 
         // Test Git sync button.
@@ -598,14 +624,20 @@ void _alterCases() {
 
       // No MEMORY.md editor/segment exists in either case; read-only notice
       // is the only possible UI for legacy handwritten content.
-      expect(find.byKey(const ValueKey('pa-alter-file-MEMORY.md')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('pa-alter-file-MEMORY.md')),
+        findsNothing,
+      );
       expect(find.text('MEMORY.md'), findsNothing);
       expect(
         find.byKey(const ValueKey('pa-legacy-memory-notice')),
         notice ? findsOneWidget : findsNothing,
       );
       if (notice) {
-        expect(find.text(AppStrings.chinese.paLegacyMemoryNotice), findsOneWidget);
+        expect(
+          find.text(AppStrings.chinese.paLegacyMemoryNotice),
+          findsOneWidget,
+        );
       }
       expect(api.files['MEMORY.md'], content);
       await tester.pumpWidget(const SizedBox.shrink());

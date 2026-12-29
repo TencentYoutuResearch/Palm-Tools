@@ -1148,6 +1148,7 @@ class ApiClient {
   Future<PaConfigInfo> updatePaConfig({
     required int expectedVersion,
     bool? enabled,
+    bool? auditGithubPrs,
     bool? autoAuditOnDelivery,
     String? cron,
     String? level,
@@ -1162,6 +1163,7 @@ class ApiClient {
         data: {
           'expected_version': expectedVersion,
           'reflection_enabled': ?enabled,
+          'audit_github_prs': ?auditGithubPrs,
           'auto_audit_on_delivery': ?autoAuditOnDelivery,
           'reflection_cron': ?cron,
           'auto_drive_level': ?level,

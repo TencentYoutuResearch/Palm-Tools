@@ -19,6 +19,64 @@ import 'package:flutter/material.dart';
 import '../../l10n/app_strings.dart';
 import '../../protocol/protocol.dart';
 
+Map<String, dynamic> visibleMessagePayload(Map<String, dynamic> source) {
+  final data = Map<String, dynamic>.of(source);
+  if (data['role'] != 'user') return data;
+  final raw = data['text'] as String? ?? '';
+  final relay = data['relay'];
+  if ((relay is Map && relay['from_session'] == 'kode:notice:pa-board') ||
+      RegExp(
+        r'^Kode session message \S+ from (?:\S+/)?kode:notice:pa-board(?:[: ]|$)',
+      ).hasMatch(raw)) {
+    return {...data, 'text': '', 'relay': null, 'hidden': true};
+  }
+  String clean(String text) =>
+      text.split(RegExp(r'\r?\n\r?\n\[PA delivery audit\]')).first;
+  if (data['report'] case final Map report) {
+    data['report'] = {
+      ...report,
+      if (report['body'] is String) 'body': clean(report['body']),
+    };
+  }
+  if (relay is Map) {
+    data['text'] = clean(raw);
+    data['relay'] = {
+      ...relay,
+      if (relay['content'] is String) 'content': clean(relay['content']),
+    };
+    return data;
+  }
+  final text = clean(raw)
+      .replaceAll(
+        RegExp(
+          r'<(pa-profile-delta|pa-profile-full|pa-task-reconcile|pa-reflection)\b[^>]*>[\s\S]*?</\1>\s*',
+        ),
+        '',
+      )
+      .replaceFirst(RegExp(r'^Proposal context:[^\r\n]*(?:\r?\n\s*|$)'), '');
+  data['text'] = text;
+  if (!text.startsWith('Kode session message ')) return data;
+  final head = RegExp(
+    r'^Kode session message \S+ from (\S+?)(?: \(reply to ([^)]+)\))?:\r?\n',
+  ).firstMatch(text);
+  if (head == null) return data;
+  final body = text
+      .substring(head.end)
+      .split(
+        RegExp(
+          r'\r?\n(?:This is a reply:|If the peer asked for work,|Reply using kode_sessions_send|This is a Kode notice \(|<kode-memory|\[Kode delegation rule)',
+        ),
+      )
+      .first
+      .trim();
+  data['relay'] = {
+    'from_session': head[1]!.split('/').last,
+    'reply_to': head[2],
+    'content': body,
+  };
+  return data;
+}
+
 const unavailableSessionName = 'Session name unavailable';
 const _previewChars = 180;
 const _previewLines = 3;
@@ -349,7 +407,18 @@ class ReportMessageCard extends StatelessWidget {
             const SizedBox(width: 6),
             Expanded(
               child: Text(
-                report.title,
+                switch (report.title) {
+                  'PA 初审补证' => AppStrings.of(
+                    context,
+                  ).paContactStatusLabel('return'),
+                  'PA 初审通过' => AppStrings.of(
+                    context,
+                  ).paContactStatusLabel('pass'),
+                  'PA 需要用户确认' => AppStrings.of(
+                    context,
+                  ).paContactStatusLabel('decision'),
+                  _ => report.title,
+                },
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                   fontSize: 13,

@@ -92,6 +92,7 @@ void main() {
             jsonEncode({
               'name': (body as Map?)?['name'] ?? 'PA',
               'avatar': body?['avatar'],
+              'audit_github_prs': body?['audit_github_prs'],
               'avatar_image': body?['avatar'] == 'gallery/fox'
                   ? {
                       'id': '0123456789abcdef0123456789abcdef',
@@ -148,7 +149,9 @@ void main() {
         expectedVersion: 7,
         name: '阿诺',
         avatar: 'gallery/fox',
+        auditGithubPrs: true,
       );
+      expect(updated.auditGithubPrs, isTrue);
       expect(updated.name, '阿诺');
       expect(updated.avatar, 'gallery/fox');
       expect(updated.avatarImage?.id, '0123456789abcdef0123456789abcdef');
@@ -185,6 +188,7 @@ void main() {
         'expected_version': 7,
         'name': '阿诺',
         'avatar': 'gallery/fox',
+        'audit_github_prs': true,
       });
       expect(requests[1]['body'], {
         'expected_version': 8,

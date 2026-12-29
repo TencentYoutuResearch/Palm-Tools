@@ -1215,6 +1215,7 @@ void main() {
       await tester.tap(toggle);
       await tester.pumpAndSettle();
       expect(find.text('Review verification_dod'), findsOneWidget);
+      expect(find.text('Review architecture_smell'), findsOneWidget);
 
       // Filter chips switch between 进行中, 等待中, 全部.
       await tester.tap(
@@ -1788,7 +1789,9 @@ void main() {
       expect(find.text('旧线程回复内容'), findsOneWidget);
 
       // Open frosted-glass Backend + Model sheet.
-      await tester.tap(find.byKey(const ValueKey('pa-chat-model-button')));
+      await tester.tap(find.byKey(const ValueKey('pa-plus')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('pa-cli')));
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey('pa-runtime-sheet')), findsOneWidget);
@@ -1850,7 +1853,9 @@ void main() {
       await tester.pumpWidget(_wrapRouter(api, router: router));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('pa-chat-model-button')));
+      await tester.tap(find.byKey(const ValueKey('pa-plus')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('pa-cli')));
       await tester.pumpAndSettle();
       await tester.tap(
         find.byKey(const ValueKey('pa-backend-option-antigravity')),
@@ -1912,7 +1917,9 @@ void main() {
       await tester.pumpWidget(_wrapRouter(api, router: router));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('pa-chat-model-button')));
+      await tester.tap(find.byKey(const ValueKey('pa-plus')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('pa-cli')));
       await tester.pumpAndSettle();
       await tester.tap(
         find.byKey(const ValueKey('pa-backend-option-antigravity')),
@@ -2018,6 +2025,10 @@ void main() {
       await tester.pumpAndSettle();
 
       // Tap @ trigger button to open picker.
+      await tester.tap(find.byKey(const ValueKey('pa-plus')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('pa-cli')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-attach')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('pa-chat-mention-button')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('pa-mention-picker')), findsOneWidget);
@@ -2211,75 +2222,59 @@ void main() {
     },
   );
 
-  testWidgets(
-    'PA Chat shows active partner contact bar, opens dispatches sheet, and navigates to target session',
-    (tester) async {
-      final api = _FakePaApi()
-        ..activeSessionCursor = '77'
-        ..activeContacts = const [
-          PaActiveContact(
-            dispatchId: 'disp-1',
-            botId: 'bot-builder',
-            botName: 'kode builder',
-            deviceId: 'Mac-Studio',
-            mode: 'task',
-            summary: '执行 M3 移动端验收与构建检查',
-            status: 'in_progress',
-            targetSessionId: '305',
-            updatedAtMs: 1700000100000,
+  testWidgets('PA Chat omits the redundant dispatch bar', (tester) async {
+    final api = _FakePaApi()
+      ..activeSessionCursor = '77'
+      ..activeContacts = const [
+        PaActiveContact(
+          dispatchId: 'disp-1',
+          botId: 'bot-builder',
+          botName: 'kode builder',
+          deviceId: 'Mac-Studio',
+          mode: 'task',
+          summary: '执行 M3 移动端验收与构建检查',
+          status: 'in_progress',
+          targetSessionId: '305',
+          updatedAtMs: 1700000100000,
+        ),
+        PaActiveContact(
+          dispatchId: 'disp-2',
+          botId: 'bot-mobile',
+          botName: '小M',
+          deviceId: 'Mac-Studio',
+          mode: 'ask',
+          summary: '确认 4 张高保真截图路径',
+          status: 'contacting',
+          targetSessionId: '306',
+          updatedAtMs: 1700000090000,
+        ),
+      ];
+
+    final router = GoRouter(
+      initialLocation: '/pa',
+      routes: [
+        GoRoute(
+          path: '/pa',
+          builder: (_, _) =>
+              const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+        ),
+        GoRoute(
+          path: '/sessions/:id',
+          builder: (_, state) => Scaffold(
+            body: Text('Opened Session ${state.pathParameters['id']}'),
           ),
-          PaActiveContact(
-            dispatchId: 'disp-2',
-            botId: 'bot-mobile',
-            botName: '小M',
-            deviceId: 'Mac-Studio',
-            mode: 'ask',
-            summary: '确认 4 张高保真截图路径',
-            status: 'contacting',
-            targetSessionId: '306',
-            updatedAtMs: 1700000090000,
-          ),
-        ];
+        ),
+      ],
+    );
+    await tester.pumpWidget(_wrapRouter(api, router: router));
+    await tester.pumpAndSettle();
 
-      final router = GoRouter(
-        initialLocation: '/pa',
-        routes: [
-          GoRoute(
-            path: '/pa',
-            builder: (_, _) =>
-                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
-          ),
-          GoRoute(
-            path: '/sessions/:id',
-            builder: (_, state) =>
-                Scaffold(body: Text('Opened Session ${state.pathParameters['id']}')),
-          ),
-        ],
-      );
-      await tester.pumpWidget(_wrapRouter(api, router: router));
-      await tester.pumpAndSettle();
-
-      expect(
-        find.byKey(const ValueKey('pa-active-dispatches-bar')),
-        findsOneWidget,
-      );
-      expect(find.textContaining('正在联系 kode builder'), findsOneWidget);
-
-      await tester.tap(find.byKey(const ValueKey('pa-active-dispatches-bar')));
-      await tester.pumpAndSettle();
-
-      expect(find.byKey(const ValueKey('pa-dispatches-sheet')), findsOneWidget);
-      expect(find.text('正在联系的伙伴与在途派单'), findsOneWidget);
-      expect(find.text('执行 M3 移动端验收与构建检查'), findsOneWidget);
-
-      await tester.tap(
-        find.byKey(const ValueKey('pa-dispatch-row-contact:disp-1')),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text('Opened Session 305'), findsOneWidget);
-    },
-  );
+    expect(find.textContaining('条待处理 · 去处理'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('pa-active-dispatches-bar')),
+      findsNothing,
+    );
+  });
 
   testWidgets(
     'PA Proposals & Memory Archive show 409 CAS conflict banner and retry with fresh version',
@@ -2319,6 +2314,7 @@ void main() {
         findsNothing,
       );
       expect(api.reviewCalls.length, 2);
+      expect(find.text('提案已批准'), findsOneWidget);
 
       // Switch to Preferences & Standards, verify v3 badge and 409 conflict retry on taste slot.
       await tester.tap(find.byKey(const ValueKey('pa-seg-memory')));

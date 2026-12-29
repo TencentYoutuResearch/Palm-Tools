@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import '../../l10n/app_strings.dart';
 import '../../state/model_quotas.dart';
 import '../../api/api_client.dart';
+import '../../protocol/protocol.dart';
 import '../../protocol/session_setup.dart';
 import '../../state/providers.dart';
 import '../glass.dart';
@@ -17,6 +18,18 @@ import 'directory_picker_screen.dart';
 import 'project_path_tile.dart';
 import 'model_option_tile.dart';
 import 'reasoning_effort_picker.dart';
+
+Iterable<String> recentSessionPaths(List<SessionDto> sessions) => sessions
+    .where((session) => !session.paMain)
+    .map((session) => session.cwd)
+    .whereType<String>()
+    .where(
+      (path) =>
+          path.isNotEmpty &&
+          !RegExp(r'/\.kode/pa(?:/|$)').hasMatch(path.replaceAll('\\', '/')),
+    )
+    .toSet()
+    .take(6);
 
 class NewSessionScreen extends ConsumerStatefulWidget {
   const NewSessionScreen({super.key, this.initialCwd});
@@ -343,12 +356,9 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
       if (previous != next) context.go('/sessions');
     });
     final colors = Theme.of(context).colorScheme;
-    final recentPaths = (ref.watch(sessionsProvider).value ?? [])
-        .map((session) => session.cwd)
-        .whereType<String>()
-        .where((path) => path.isNotEmpty)
-        .toSet()
-        .take(6);
+    final recentPaths = recentSessionPaths(
+      ref.watch(sessionsProvider).value ?? [],
+    );
     return PopScope(
       canPop: _allowPop || (!_dirty && !_locked),
       onPopInvokedWithResult: (didPop, _) {
@@ -376,12 +386,14 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
                                   end: Alignment.bottomRight,
                                   colors: [
                                     colors.primary.withValues(
-                                      alpha: colors.brightness == Brightness.dark
+                                      alpha:
+                                          colors.brightness == Brightness.dark
                                           ? .26
                                           : .16,
                                     ),
                                     colors.primary.withValues(
-                                      alpha: colors.brightness == Brightness.dark
+                                      alpha:
+                                          colors.brightness == Brightness.dark
                                           ? .10
                                           : .06,
                                     ),
