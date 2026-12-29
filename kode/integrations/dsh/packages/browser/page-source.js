@@ -256,6 +256,8 @@ function createNativeBrowserPage(options, native) {
       if (!frame.agentReady) throw new Error('侧栏浏览器页面当前不可用。')
       return request('agent', { kind, ...data })
     },
+    startAgentCdp(sessionId) { return frame.agentReady ? request('cdp-start', { sessionId }) : null },
+    stopAgentCdp(sessionId) { return request('cdp-stop', { sessionId }) },
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) },
     loadUrl(target) {
       publish({ target, address: 'requested', loading: true, error: undefined, navState: undefined })

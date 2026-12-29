@@ -94,6 +94,7 @@ function pageOperation({ action, expected, ref, snapshotId, text, direction }) {
 
 // packages/browser/agent-page.js
 var endpoint = "/api/kode/browser-agent";
+var cliHandled = Symbol("browser-use-handled");
 var BACKGROUND_WORKER_SESSION_ID = "__kode_desktop_background__";
 var SESSION_ID_RE = /^[\w-]{1,160}$/;
 var AUTH_CHALLENGE_CODES = /* @__PURE__ */ new Set(["AUTH_REQUIRED", "CAPTCHA_REQUIRED"]);
@@ -565,6 +566,33 @@ async function runCommand(sidebar, pages, selection, command) {
         throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u9875\u9762\u5DF2\u53D1\u751F\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u83B7\u53D6\u5FEB\u7167\u6216\u91CD\u8BD5\u3002");
       }
     };
+    if (command.browserUse === true && command.ephemeral === false && selection.host === "local" && page.frame.startAgentCdp) {
+      const starting = Promise.resolve().then(() => page.frame.startAgentCdp(selection.sessionId));
+      let descriptor;
+      try {
+        descriptor = await raceWithSignal(starting, signal);
+      } catch {
+        if (signal.aborted) {
+          void starting.then((value) => value && page.frame.stopAgentCdp(selection.sessionId)).catch(() => {
+          });
+          signal.throwIfAborted();
+        }
+      }
+      if (descriptor) {
+        try {
+          assertPage();
+          if (descriptor.wsUrl && descriptor.targetId) {
+            const endpoint2 = { wsUrl: descriptor.wsUrl, targetId: descriptor.targetId };
+            const { handled } = await send(selection, "browser-use", { id: command.id, endpoint: endpoint2 }, signal);
+            if (handled) return cliHandled;
+          }
+        } finally {
+          await page.frame.stopAgentCdp(selection.sessionId).catch(() => {
+          });
+        }
+        assertPage();
+      }
+    }
     if (request.action === "screenshot") {
       const { changed, data, mimeType } = await raceWithSignal(guest.screenshot({ url }), signal);
       assertPage();
@@ -701,12 +729,14 @@ async function send(selection, action, data, signal) {
     keepalive: action === "release"
   });
   if (!response.ok) throw Object.assign(new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u8FDE\u63A5\u5F53\u524D\u4E0D\u53EF\u7528\u3002"), { status: response.status });
-  return action === "poll" ? response.json() : void 0;
+  return action === "poll" || action === "browser-use" ? response.json() : void 0;
 }
 async function execute(sidebar, pages, selection, command) {
   let completed;
   try {
-    completed = { result: await runCommand(sidebar, pages, selection, command) };
+    const result = await runCommand(sidebar, pages, selection, command);
+    if (result === cliHandled) return;
+    completed = { result };
   } catch (error) {
     completed = { error: formatBrowserErrorPayload(error, { stage: command?.request?.action, url: command?.request?.url }) };
   }
@@ -1610,6 +1640,12 @@ function createNativeBrowserPage(options, native) {
     agent(kind, data = {}) {
       if (!frame.agentReady) throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u9875\u9762\u5F53\u524D\u4E0D\u53EF\u7528\u3002");
       return request("agent", { kind, ...data });
+    },
+    startAgentCdp(sessionId) {
+      return frame.agentReady ? request("cdp-start", { sessionId }) : null;
+    },
+    stopAgentCdp(sessionId) {
+      return request("cdp-stop", { sessionId });
     },
     subscribe: (listener) => {
       listeners.add(listener);
