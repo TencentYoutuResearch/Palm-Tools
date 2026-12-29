@@ -302,6 +302,214 @@ test('P0-5: usePaSummary and usePaPanelSelected stabilize subscribe and keep ref
   assert.equal(hooks.stats().subscribes, 2, 'exactly 1 subscribe each for summary and panelInfo')
 })
 
+test('P2: PA summary recovers after status-less network drop, 5xx backoff/reconnect, stays unavailable on 404, caps repeated failures, and cleans up on unmount', async () => {
+  const storeSlice = between(
+    paCockpitSource,
+    '  // Shared lightweight PA summary store for sidebar card, badge and session privacy switch.',
+    '  function publishPaIdentityConfig(',
+  )
+  const refreshSlice = between(paCockpitSource, '  function isPaTransientSummaryError(', '  // Icon 1:')
+
+  function createPaSummaryEnv(paRequestImpl) {
+    const hooks = createStrictHooksHarness()
+    let nextTimerId = 1
+    const timers = new Map()
+    const streamListeners = new Set()
+    const windowListeners = new Map()
+    let currentStreamState = 'reconnecting'
+
+    const fakeSetTimeout = (fn, delay) => {
+      const id = nextTimerId++
+      const handle = { id, fn, delay, unref() {} }
+      timers.set(id, handle)
+      return handle
+    }
+    const fakeClearTimeout = handle => {
+      if (handle && timers.has(handle.id)) timers.delete(handle.id)
+    }
+    const notifications = {
+      streamState: () => currentStreamState,
+      onStreamState: fn => {
+        streamListeners.add(fn)
+        return () => streamListeners.delete(fn)
+      },
+    }
+    const fakeWindow = {
+      addEventListener: (event, fn) => {
+        if (!windowListeners.has(event)) windowListeners.set(event, new Set())
+        windowListeners.get(event).add(fn)
+      },
+      removeEventListener: (event, fn) => {
+        windowListeners.get(event)?.delete(fn)
+      },
+    }
+    const sandbox = {
+      ...hooks,
+      Object, Set, Map, Array, Promise, Boolean, Number,
+      setTimeout: fakeSetTimeout,
+      clearTimeout: fakeClearTimeout,
+      paRequest: paRequestImpl,
+      avatarContext: { get: name => (name === 'kodeNotifications' ? notifications : null) },
+      globalThis: { window: fakeWindow },
+    }
+    const api = vm.runInNewContext(
+      `${storeSlice}\n${refreshSlice};\n({ usePaSummary, refreshPaSummary, subscribePaSummary, getPaSummarySnapshot, PA_SUMMARY_RETRY_DELAYS })`,
+      sandbox,
+    )
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 6; i++) await Promise.resolve()
+    }
+    const fireNextTimer = async () => {
+      const first = timers.values().next().value
+      assert.ok(first, 'expected a scheduled backoff timer')
+      timers.delete(first.id)
+      first.fn()
+      await flushMicrotasks()
+      return first.delay
+    }
+    const emitStreamState = (host, state) => {
+      currentStreamState = state
+      for (const fn of [...streamListeners]) fn(host, state)
+    }
+    const emitOnline = () => {
+      for (const fn of [...(windowListeners.get('online') ?? [])]) fn()
+    }
+    return { hooks, api, timers, streamListeners, windowListeners, flushMicrotasks, fireNextTimer, emitStreamState, emitOnline }
+  }
+
+  // Case 1: status-less network disconnect -> does NOT lock unavailable: true; recovers on stream reconnect with /state + /profile
+  {
+    let calls = []
+    let fail = true
+    const env = createPaSummaryEnv(async path => {
+      calls.push(path)
+      if (fail) throw new TypeError('Failed to fetch')
+      if (path === '/state') return { status: 200, data: { name: 'KodePA', sop_rules_count: 3 } }
+      if (path === '/profile') return { status: 200, data: { bio: 'Ready' } }
+      throw new Error('unexpected path')
+    })
+
+    env.hooks.runRender(() => env.api.usePaSummary({ includeProfile: true }))
+    await env.flushMicrotasks()
+    const failedSnap = env.api.getPaSummarySnapshot()
+    assert.equal(failedSnap.unavailable, false, 'status-less disconnect must not permanently mark PA unavailable')
+    assert.equal(failedSnap.loaded, false, 'failed initial fetch keeps loaded=false')
+    assert.equal(failedSnap.transientError, true)
+    assert.equal(env.timers.size, 1, 'schedules one bounded retry timer')
+    assert.equal(env.hooks.stats().subscribes, 1, 'subscribe stays pure and stable')
+
+    // Re-rendering while failed must not re-fire refresh or churn subscribe
+    const callsBeforeRerender = calls.length
+    env.hooks.runRender(() => env.api.usePaSummary({ includeProfile: true }))
+    await env.flushMicrotasks()
+    assert.equal(calls.length, callsBeforeRerender, 're-render does not trigger tight retry loop')
+    assert.equal(env.hooks.stats().subscribes, 1)
+
+    // Stream reconnects -> clears backoff timer and re-fetches /state + /profile
+    fail = false
+    env.emitStreamState('local', 'connected')
+    await env.flushMicrotasks()
+    const recoveredSnap = env.api.getPaSummarySnapshot()
+    assert.equal(recoveredSnap.loaded, true)
+    assert.equal(recoveredSnap.unavailable, false)
+    assert.equal(recoveredSnap.transientError, false)
+    assert.equal(recoveredSnap.state?.name, 'KodePA')
+    assert.equal(recoveredSnap.profile?.bio, 'Ready')
+    assert.equal(env.timers.size, 0, 'recovery clears pending retry timer')
+
+    env.hooks.unmount()
+    assert.equal(env.streamListeners.size, 0, 'unmount removes onStreamState listener')
+    assert.equal(env.windowListeners.get('online')?.size ?? 0, 0, 'unmount removes online listener')
+  }
+
+  // Case 2: 5xx transient server error -> recovers via bounded backoff timer and online signal
+  {
+    let attempt = 0
+    const env = createPaSummaryEnv(async path => {
+      attempt++
+      if (attempt === 1) throw Object.assign(new Error('Bad Gateway'), { status: 502 })
+      if (attempt === 2) throw Object.assign(new Error('Service Unavailable'), { status: 503 })
+      return { status: 200, data: { name: 'RecoveredPA' } }
+    })
+
+    env.hooks.runRender(() => env.api.usePaSummary())
+    await env.flushMicrotasks()
+    assert.equal(env.api.getPaSummarySnapshot().unavailable, false)
+    assert.equal(env.api.getPaSummarySnapshot().loaded, false)
+    assert.equal(env.timers.size, 1)
+
+    // First backoff timer fires (1500ms) -> 503 -> schedules second backoff (3000ms)
+    const d1 = await env.fireNextTimer()
+    assert.equal(d1, 1500)
+    assert.equal(env.api.getPaSummarySnapshot().loaded, false)
+    assert.equal(env.timers.size, 1)
+
+    // Second backoff timer fires (3000ms) -> 200 -> recovers cleanly
+    const d2 = await env.fireNextTimer()
+    assert.equal(d2, 3000)
+    assert.equal(env.api.getPaSummarySnapshot().loaded, true)
+    assert.equal(env.api.getPaSummarySnapshot().unavailable, false)
+    assert.equal(env.api.getPaSummarySnapshot().transientError, false)
+    assert.equal(env.api.getPaSummarySnapshot().state?.name, 'RecoveredPA')
+    assert.equal(env.timers.size, 0)
+    env.hooks.unmount()
+  }
+
+  // Case 3: 404 -> marks unavailable: true, loaded: true, schedules zero retries, ignores reconnect/online signals
+  {
+    let calls = 0
+    const env = createPaSummaryEnv(async () => {
+      calls++
+      throw Object.assign(new Error('Not Found'), { status: 404 })
+    })
+
+    env.hooks.runRender(() => env.api.usePaSummary({ includeProfile: true }))
+    await env.flushMicrotasks()
+    assert.equal(env.api.getPaSummarySnapshot().unavailable, true)
+    assert.equal(env.api.getPaSummarySnapshot().loaded, true)
+    assert.equal(env.timers.size, 0, '404 schedules no backoff timers')
+
+    // Re-render + stream reconnect + window online must never loop on 404
+    const callsAfter404 = calls
+    env.hooks.runRender(() => env.api.usePaSummary({ includeProfile: true }))
+    env.emitStreamState('local', 'connected')
+    env.emitOnline()
+    await env.flushMicrotasks()
+    assert.equal(calls, callsAfter404, '404 never triggers follow-up retries or loops')
+    env.hooks.unmount()
+  }
+
+  // Case 4: continuous failures stop after bounded backoff budget and clean up timers on unmount
+  {
+    let calls = 0
+    const env = createPaSummaryEnv(async () => {
+      calls++
+      throw Object.assign(new Error('Internal Server Error'), { status: 500 })
+    })
+
+    env.hooks.runRender(() => env.api.usePaSummary())
+    await env.flushMicrotasks()
+    assert.equal(calls, 1)
+
+    const observedDelays = []
+    while (env.timers.size > 0) {
+      observedDelays.push(await env.fireNextTimer())
+      assert.ok(observedDelays.length <= 10, 'must not loop infinitely')
+    }
+    assert.deepEqual(observedDelays, [1500, 3000, 6000, 12000, 24000], 'bounded exponential backoff stops after 5 retries')
+    assert.equal(calls, 6, '1 initial + 5 bounded retries then halts')
+    assert.equal(env.timers.size, 0, 'no further timers scheduled after cap')
+
+    // Online event resets retry budget and tries once again; unmounting clears its timer
+    env.emitOnline()
+    await env.flushMicrotasks()
+    assert.equal(calls, 7, 'explicit online event triggers a fresh recovery probe')
+    assert.equal(env.timers.size, 1)
+    env.hooks.unmount()
+    assert.equal(env.timers.size, 0, 'unmount clears pending retry timer')
+  }
+})
+
 test('P0-6: BotsSidebarSection caches signature by reference without JSON.stringify and skips local subscriptions for remote hosts', () => {
   const sidebarSlice = between(botProfileSource, '  function BotsSidebarSection(', '  function botBannerStyle(')
   assert.doesNotMatch(sidebarSlice, /JSON\.stringify/, 'BotsSidebarSection must not call JSON.stringify inside getSnapshot')

@@ -3373,9 +3373,31 @@
   }
 
   // Shared lightweight PA summary store for sidebar card, badge and session privacy switch.
-  let paSummarySnap = { state: null, config: null, profile: null, unavailable: false, loaded: false }
+  let paSummarySnap = { state: null, config: null, profile: null, unavailable: false, loaded: false, transientError: false }
   const paSummaryListeners = new Set()
   let paSummaryInFlight = null
+  const PA_SUMMARY_RETRY_DELAYS = [1500, 3000, 6000, 12000, 24000]
+  let paSummaryRetryTimer = null
+  let paSummaryRetryAttempts = 0
+  let paSummaryWantProfile = false
+  function clearPaSummaryRetry() {
+    if (paSummaryRetryTimer !== null) {
+      clearTimeout(paSummaryRetryTimer)
+      paSummaryRetryTimer = null
+    }
+  }
+  function schedulePaSummaryRetry({ includeProfile = false } = {}) {
+    if (includeProfile) paSummaryWantProfile = true
+    if (paSummarySnap.unavailable || paSummaryListeners.size === 0) return
+    if (paSummaryRetryTimer !== null || paSummaryRetryAttempts >= PA_SUMMARY_RETRY_DELAYS.length) return
+    const delay = PA_SUMMARY_RETRY_DELAYS[paSummaryRetryAttempts++]
+    paSummaryRetryTimer = setTimeout(() => {
+      paSummaryRetryTimer = null
+      if (paSummarySnap.unavailable || paSummaryListeners.size === 0) return
+      void refreshPaSummary({ includeProfile: paSummaryWantProfile })
+    }, delay)
+    paSummaryRetryTimer?.unref?.()
+  }
   function publishPaSummary(patch) {
     paSummarySnap = { ...paSummarySnap, ...patch }
     for (const listener of paSummaryListeners) listener()
@@ -3484,25 +3506,53 @@
     else if (gitState.sync_pending) parts.push(t('待同步'))
     return parts.join(' · ')
   }
+  function isPaTransientSummaryError(error) {
+    const status = error?.status
+    return !status || status >= 500 || status === 408 || status === 429
+  }
   async function refreshPaSummary({ includeProfile = false } = {}) {
+    if (includeProfile) paSummaryWantProfile = true
     if (paSummaryInFlight) return paSummaryInFlight
+    clearPaSummaryRetry()
+    const requestProfile = Boolean(includeProfile || paSummaryWantProfile || paSummarySnap.profile)
     paSummaryInFlight = (async () => {
       try {
+        let profileTransientError = false
         const [stateRes, profileRes] = await Promise.all([
           paRequest('/state'),
-          includeProfile || paSummarySnap.profile ? paRequest('/profile').catch(() => null) : Promise.resolve(null),
+          requestProfile
+            ? paRequest('/profile').catch(err => {
+              if (isPaTransientSummaryError(err)) profileTransientError = true
+              return null
+            })
+            : Promise.resolve(null),
         ])
+        if (profileRes?.data) paSummaryWantProfile = false
+        if (!profileTransientError) {
+          paSummaryRetryAttempts = 0
+          clearPaSummaryRetry()
+        }
         publishPaSummary({
           state: stateRes.data,
           config: null,
           ...(profileRes?.data ? { profile: profileRes.data } : {}),
           unavailable: false,
           loaded: true,
+          transientError: profileTransientError,
         })
+        if (profileTransientError) schedulePaSummaryRetry({ includeProfile: true })
         return paSummarySnap
       } catch (error) {
-        if (error?.status === 404 || !error?.status) {
-          publishPaSummary({ unavailable: true, loaded: true })
+        if (error?.status === 404) {
+          paSummaryRetryAttempts = 0
+          paSummaryWantProfile = false
+          clearPaSummaryRetry()
+          publishPaSummary({ unavailable: true, loaded: true, transientError: false })
+        } else if (isPaTransientSummaryError(error)) {
+          if (!paSummarySnap.transientError || paSummarySnap.unavailable) {
+            publishPaSummary({ unavailable: false, transientError: true })
+          }
+          schedulePaSummaryRetry({ includeProfile: requestProfile })
         }
         return paSummarySnap
       } finally {
@@ -3513,16 +3563,52 @@
   }
   const subscribePaSummary = listener => {
     paSummaryListeners.add(listener)
-    return () => { paSummaryListeners.delete(listener) }
+    return () => {
+      paSummaryListeners.delete(listener)
+      if (paSummaryListeners.size === 0 && typeof clearPaSummaryRetry === 'function') clearPaSummaryRetry()
+    }
   }
   const getPaSummarySnapshot = () => paSummarySnap
   function usePaSummary({ includeProfile = false } = {}) {
     const snap = useSyncExternalStore(subscribePaSummary, getPaSummarySnapshot)
     useEffect(() => {
-      if (!snap.loaded || (includeProfile && !snap.profile && !snap.unavailable)) {
+      if (includeProfile && typeof paSummaryWantProfile === 'boolean') paSummaryWantProfile = true
+      if (snap.unavailable) return
+      if (!snap.loaded || (includeProfile && !snap.profile)) {
         void refreshPaSummary({ includeProfile })
       }
     }, [includeProfile, snap.loaded, snap.profile, snap.unavailable])
+    useEffect(() => {
+      const retryOnRecovery = () => {
+        if (paSummarySnap.unavailable) return
+        const needState = !paSummarySnap.loaded || paSummarySnap.transientError
+        const needProfile = Boolean((includeProfile || (typeof paSummaryWantProfile === 'boolean' && paSummaryWantProfile)) && !paSummarySnap.profile)
+        if (!needState && !needProfile) return
+        if (typeof paSummaryRetryAttempts === 'number') paSummaryRetryAttempts = 0
+        if (typeof clearPaSummaryRetry === 'function') clearPaSummaryRetry()
+        void refreshPaSummary({ includeProfile: Boolean(includeProfile || (typeof paSummaryWantProfile === 'boolean' && paSummaryWantProfile)) })
+      }
+      const notifications = typeof avatarContext === 'object'
+        ? (avatarContext?.get?.('kodeNotifications') ?? avatarContext?.kodeNotifications)
+        : undefined
+      let prevStreamState = typeof notifications?.streamState === 'function' ? notifications.streamState('local') : undefined
+      const offStream = typeof notifications?.onStreamState === 'function'
+        ? notifications.onStreamState((host, nextState) => {
+          if (host !== 'local') return
+          const state = nextState ?? (typeof notifications.streamState === 'function' ? notifications.streamState('local') : undefined)
+          const becameConnected = state === 'connected' && prevStreamState !== 'connected'
+          prevStreamState = state
+          if (becameConnected) retryOnRecovery()
+        })
+        : undefined
+      const onOnline = () => { retryOnRecovery() }
+      globalThis.window?.addEventListener?.('online', onOnline)
+      return () => {
+        offStream?.()
+        globalThis.window?.removeEventListener?.('online', onOnline)
+        if (paSummaryListeners.size === 0 && typeof clearPaSummaryRetry === 'function') clearPaSummaryRetry()
+      }
+    }, [includeProfile])
     return snap
   }
 
