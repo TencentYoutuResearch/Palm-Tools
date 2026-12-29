@@ -75,6 +75,7 @@
     )
     const emptyLocalSubscribe = useNames._emptyLocalSubscribe ??= () => () => {}
     const zeroLocalSnapshot = useNames._zeroLocalSnapshot ??= () => 0
+    const maxWatched = 256
     const hookRef = typeof useRef === 'function'
       ? useRef(null)
       : (typeof React === 'object' && typeof React?.useRef === 'function' ? React.useRef(null) : null)
@@ -83,7 +84,6 @@
     if (!consumer || consumer.list !== list) {
       const next = {
         list,
-        watched: new Set(),
         sigs: new Map(),
         version: 0,
         notify: null,
@@ -97,12 +97,12 @@
               const unsub = list.subscribe(hub.onChange)
               hub.unsub = typeof unsub === 'function' ? unsub : () => {}
             }
-            if (next.watched.size) {
+            if (next.sigs.size) {
               const byId = list.getSnapshot?.()?.byId
               let drifted = false
-              for (const sid of next.watched) {
+              for (const [sid, prevSig] of next.sigs) {
                 const sig = localRowIdentitySignature(byId && Object.hasOwn(byId, sid) ? byId[sid] : undefined)
-                if (sig !== next.sigs.get(sid)) {
+                if (sig !== prevSig) {
                   next.sigs.set(sid, sig)
                   drifted = true
                 }
@@ -137,16 +137,45 @@
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules('local') : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
     useEffect(() => { void refreshNames({ minIntervalMs: typeof NAMES_EVENT_THROTTLE_MS === 'number' ? NAMES_EVENT_THROTTLE_MS : 800 }) }, [])
-    const watchLocalSession = sid => {
-      if (!sid || !consumer) return
-      if (!consumer.watched.has(sid) && consumer.watched.size >= 256) {
-        consumer.watched.clear()
-        consumer.sigs.clear()
+    let committed = false
+    const renderedLocalSigs = new Map()
+    const touchWatched = (targetConsumer, sid, liveSig, minCapacity) => {
+      if (targetConsumer.sigs.has(sid)) targetConsumer.sigs.delete(sid)
+      targetConsumer.sigs.set(sid, liveSig)
+      const limit = Math.max(maxWatched, minCapacity)
+      while (targetConsumer.sigs.size > limit) {
+        const oldest = targetConsumer.sigs.keys().next().value
+        targetConsumer.sigs.delete(oldest)
       }
-      const row = local?.byId && Object.hasOwn(local.byId, sid) ? local.byId[sid] : undefined
-      consumer.watched.add(sid)
-      consumer.sigs.set(sid, localRowIdentitySignature(row))
     }
+    const watchLocalSession = (sid, renderedSig) => {
+      if (!sid || !consumer) return
+      if (!committed) {
+        if (renderedLocalSigs.has(sid)) renderedLocalSigs.delete(sid)
+        renderedLocalSigs.set(sid, renderedSig)
+        return
+      }
+      if (hookRef && hookRef.current !== consumer) return
+      const liveById = typeof list?.getSnapshot === 'function' ? list.getSnapshot()?.byId : undefined
+      const liveRow = liveById && Object.hasOwn(liveById, sid) ? liveById[sid] : undefined
+      touchWatched(consumer, sid, localRowIdentitySignature(liveRow), renderedLocalSigs.size)
+    }
+    useEffect(() => {
+      committed = true
+      if (!consumer || (hookRef && hookRef.current !== consumer) || !renderedLocalSigs.size) return
+      const liveById = typeof list?.getSnapshot === 'function' ? list.getSnapshot()?.byId : undefined
+      let drifted = false
+      for (const [sid, renderedSig] of renderedLocalSigs) {
+        const liveRow = liveById && Object.hasOwn(liveById, sid) ? liveById[sid] : undefined
+        const liveSig = localRowIdentitySignature(liveRow)
+        if (liveSig !== renderedSig) drifted = true
+        touchWatched(consumer, sid, liveSig, renderedLocalSigs.size)
+      }
+      if (drifted) {
+        consumer.version += 1
+        consumer.notify?.()
+      }
+    })
     const resolveName = (nodeId, sessionId, { refreshOnMiss = true } = {}) => {
       const sid = typeof sessionId === 'string' ? sessionId.trim() : ''
       // Watches and the task board write as Kode itself.
@@ -157,8 +186,8 @@
       const { isLocalHost, isCurrentHost, viewingLocalHost, currentHostId, targetNode, rawNode } = hostScope
 
       // 1. Local session catalog (`local.byId`) — strictly local computer only
-      if (isLocalHost && viewingLocalHost) watchLocalSession(sid)
       const localRow = isLocalHost && viewingLocalHost && local?.byId && Object.hasOwn(local.byId, sid) ? local.byId[sid] : undefined
+      if (isLocalHost && viewingLocalHost) watchLocalSession(sid, localRowIdentitySignature(localRow))
       const localTitle = localRow
         ? (cleanSessionTitle(localRow.title, sid)
           || cleanSessionTitle(localRow.displayTitle, sid)
@@ -282,11 +311,11 @@
         onChange() {
           const byId = list.getSnapshot?.()?.byId
           for (const consumer of [...consumers]) {
-            if (!consumer.watched.size) continue
+            if (!consumer.sigs.size) continue
             let dirty = false
-            for (const sid of consumer.watched) {
+            for (const [sid, prevSig] of consumer.sigs) {
               const nextSig = localRowIdentitySignature(byId && Object.hasOwn(byId, sid) ? byId[sid] : undefined)
-              if (nextSig !== consumer.sigs.get(sid)) {
+              if (nextSig !== prevSig) {
                 consumer.sigs.set(sid, nextSig)
                 dirty = true
               }
@@ -470,7 +499,6 @@
     const hostScope = resolvePeerHostScope(nodeId, { directory: names, workspaceDirectory })
     const { isLocalHost, isCurrentHost, viewingLocalHost, currentHostId, targetNode, rawNode } = hostScope
     const sid = String(sessionId).trim()
-    if (isLocalHost && viewingLocalHost && sid && typeof onWatchLocal === 'function') onWatchLocal(sid)
     const row = (names?.sessions ?? []).find(s => (
       String(s?.address?.session_id) === String(sessionId)
       && (
@@ -485,7 +513,10 @@
         ? wsHosts.find(item => item && item.id !== 'local' && (item.id === currentHostId || item.node_id === currentHostId || (targetNode && (item.id === targetNode || item.node_id === targetNode))))
         : (rawNode ? wsHosts.find(item => item && item.id !== 'local' && (item.id === rawNode || item.node_id === rawNode)) : undefined)
     const directoryRow = wsHostObj?.sessions?.find(item => String(item.id) === String(sessionId))
-    const localRow = isLocalHost && viewingLocalHost ? local?.byId?.[sessionId] : undefined
+    const localRow = isLocalHost && viewingLocalHost && local?.byId && Object.hasOwn(local.byId, sid) ? local.byId[sid] : undefined
+    if (isLocalHost && viewingLocalHost && sid && typeof onWatchLocal === 'function') {
+      onWatchLocal(sid, localRowIdentitySignature(localRow))
+    }
     const bot = isLocalHost && typeof botOfSession === 'function' ? botOfSession(roster, sessionId) : undefined
     if (bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId)) return { kind: 'bot', bot }
     const botSessionRow = bot?.sessions?.find(item => String(item?.id) === String(sessionId))

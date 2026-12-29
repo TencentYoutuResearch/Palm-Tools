@@ -942,7 +942,7 @@ test('console-message error diagnostics preserve subscriber label, React error c
   })
   const errEvents = h.events.filter(e => e.event === 'console-error')
   assert.equal(errEvents.length, 1)
-  assert.equal(errEvents[0].label, '[session-controller]')
+  assert.equal(errEvents[0].label, 'session-controller')
   assert.equal(errEvents[0].reactErrorCode, 185)
   assert.equal(errEvents[0].errorClass, 'Error')
   assert.equal(errEvents[0].line, 88)

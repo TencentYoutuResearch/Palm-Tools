@@ -218,17 +218,57 @@ export function remoteScope(record, params) {
 }
 
 // Renderers can log arbitrary user content. Keep only error classes, strictly
-// whitelisted subscriber labels, React minified error codes, and hashed source
+// fixed-enum subscriber labels, React minified error codes, and hashed source
 // coordinates, dropping message text, URL queries, paths and credentials.
-const SUBSCRIBER_LABEL_PATTERN = /^\s*(\[[a-z0-9_-]+(?:\s+[a-z0-9_-]+)*\])\s+subscriber failed:/i
+const SUBSCRIBER_LABEL_MATCHERS = [
+  [/^\s*\[client-store\]\s+subscriber failed:/i, 'client-store'],
+  [/^\s*\[session-controller\]\s+event feed\s+subscriber failed:/i, 'session-controller:event-feed'],
+  [/^\s*\[session-controller\]\s+reference sources\s+subscriber failed:/i, 'session-controller:reference-sources'],
+  [/^\s*\[session-controller\]\s+subscriber failed:/i, 'session-controller'],
+  [/^\s*\[workspace-controller\]\s+subscriber failed:/i, 'workspace-controller'],
+  [/^\s*\[ui-chat\]\s+turn kind nodes\s+subscriber failed:/i, 'ui-chat:turn-kind-nodes'],
+  [/^\s*\[ui-chat\]\s+node bottom source\s+\S{1,256}\s+subscriber failed:/i, 'ui-chat:node-bottom-source'],
+  [/^\s*\[ui-chat\]\s+node process source\s+\S{1,256}\s+subscriber failed:/i, 'ui-chat:node-process-source'],
+  [/^\s*\[ui-chat\]\s+node source\s+\S{1,256}\s+subscriber failed:/i, 'ui-chat:node-source'],
+  [/^\s*\[ui-chat\]\s+subscriber failed:/i, 'ui-chat'],
+  [/^\s*\[ui-conversation\]\s+definition registry\s+subscriber failed:/i, 'ui-conversation:definition-registry'],
+  [/^\s*\[ui-conversation\]\s+location data\s+\S{1,256}\s+subscriber failed:/i, 'ui-conversation:location-data'],
+  [/^\s*\[ui-conversation\]\s+subscriber failed:/i, 'ui-conversation'],
+  [/^\s*\[ui-session\]\s+absent binding\s+subscriber failed:/i, 'ui-session:absent-binding'],
+  [/^\s*\[ui-session\]\s+session binding\s+subscriber failed:/i, 'ui-session:session-binding'],
+  [/^\s*\[ui-session\]\s+main binding\s+subscriber failed:/i, 'ui-session:main-binding'],
+  [/^\s*\[ui-session\]\s+pending interactions\s+subscriber failed:/i, 'ui-session:pending-interactions'],
+  [/^\s*\[ui-session\]\s+subscriber failed:/i, 'ui-session'],
+  [/^\s*\[session-status\]\s+(?:session status\s+)?subscriber failed:/i, 'session-status'],
+  [/^\s*\[document-previews\]\s+registry\s+subscriber failed:/i, 'document-previews:registry'],
+  [/^\s*\[ui-sidebar-right\]\s+tab registry\s+subscriber failed:/i, 'ui-sidebar-right:tab-registry'],
+  [/^\s*jobs\s+subscriber failed:/i, 'jobs'],
+  [/^\s*client-modules:\s+synchronization\s+subscriber failed\b/i, 'client-modules:synchronization'],
+  [/^\s*client-modules:\s+release change\s+subscriber failed\b/i, 'client-modules:release-change'],
+  [/^\s*client-modules:\s+synced configuration\s+subscriber failed\b/i, 'client-modules:synced-configuration'],
+  [/^\s*client-modules:\s+modules\s+subscriber failed\b/i, 'client-modules:modules'],
+  [/^\s*root standard-source\s+subscriber failed:/i, 'root-standard-source'],
+  [/^\s*scope-adapter\s+subscriber failed:/i, 'scope-adapter'],
+  [/^\s*shortcut configuration\s+subscriber failed:/i, 'shortcut-configuration'],
+  [/^\s*locale\s+subscriber crashed:/i, 'locale'],
+  [/^\s*\[ui-message-feedback\]\s+subscriber threw:/i, 'ui-message-feedback'],
+  [/^\s*\[ui-skill\]\s+lexicon listener failed:/i, 'ui-skill:lexicon'],
+  [/^\s*\[connection\]\s+generation listener threw:/i, 'connection:generation'],
+  [/^\s*\[connection\]\s+state listener threw:/i, 'connection:state'],
+]
+export const ALLOWED_SUBSCRIBER_LABELS = Object.freeze(new Set(SUBSCRIBER_LABEL_MATCHERS.map(([, label]) => label)))
 const SOURCE_FILENAME_PATTERN = /(?:^|[/ (?&])([\w.-]+\.(?:js|mjs|cjs|jsx|ts|tsx))(?:\?[^\s)]*)?(?:#[^\s)]*)?$/
+
+function matchSubscriberLabel(text) {
+  for (const [pattern, label] of SUBSCRIBER_LABEL_MATCHERS) {
+    if (pattern.test(text)) return label
+  }
+  return undefined
+}
 
 export function rendererError(message, sourceId) {
   const text = String(message ?? '').slice(0, 16000)
-  const subscriberMatch = text.match(SUBSCRIBER_LABEL_PATTERN)
-  const label = subscriberMatch && subscriberMatch[1].length <= 64
-    ? subscriberMatch[1].replace(/\s+/g, ' ')
-    : undefined
+  const label = matchSubscriberLabel(text)
   const reactErrorMatch = text.match(/\bReact error #(\d{1,5})\b/i)
     ?? text.match(/\breact\.dev\/errors\/(\d{1,5})\b/i)
     ?? text.match(/\breactjs\.org\/docs\/error-decoder\.html\?invariant=(\d{1,5})\b/i)

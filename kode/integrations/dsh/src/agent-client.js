@@ -122,10 +122,20 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         const DIRECTORY_CHANGED_MAX_WAIT_MS = 600
         let revision = 0
         let alignTimer, alignBurstStart = 0, pendingNamesRefresh = false
-        const flushScheduledAlign = () => {
-          const shouldRefreshNames = pendingNamesRefresh
-          alignTimer = undefined
+        const cancelAlignTimer = () => {
+          if (alignTimer !== undefined) {
+            clearTimeout(alignTimer)
+            alignTimer = undefined
+          }
           alignBurstStart = 0
+        }
+        const disposeAlignTimer = () => {
+          cancelAlignTimer()
+          pendingNamesRefresh = false
+        }
+        const runAlign = () => {
+          const shouldRefreshNames = pendingNamesRefresh
+          cancelAlignTimer()
           pendingNamesRefresh = false
           void refreshWorkspaceDirectory({ invalidated: true })
           void refreshSessionTree({ force: true, invalidated: true })
@@ -133,30 +143,21 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
             void refreshNames({ minIntervalMs: NAMES_EVENT_THROTTLE_MS })
           }
         }
-        const clearAlignTimer = () => {
-          if (alignTimer !== undefined) {
-            clearTimeout(alignTimer)
-            alignTimer = undefined
-          }
-          alignBurstStart = 0
-          pendingNamesRefresh = false
-        }
-        const align = () => {
-          clearAlignTimer()
-          void refreshWorkspaceDirectory({ invalidated: true })
-          void refreshSessionTree({ force: true, invalidated: true })
-        }
+        const align = () => { runAlign() }
         const scheduleAlign = ({ names = false } = {}) => {
           if (names) pendingNamesRefresh = true
           const now = Date.now()
           if (!alignBurstStart) alignBurstStart = now
           const remaining = DIRECTORY_CHANGED_MAX_WAIT_MS - (now - alignBurstStart)
-          if (alignTimer !== undefined) clearTimeout(alignTimer)
+          if (alignTimer !== undefined) {
+            clearTimeout(alignTimer)
+            alignTimer = undefined
+          }
           if (remaining <= 0) {
-            flushScheduledAlign()
+            runAlign()
             return
           }
-          alignTimer = setTimeout(flushScheduledAlign, Math.min(DIRECTORY_CHANGED_DEBOUNCE_MS, remaining))
+          alignTimer = setTimeout(runAlign, Math.min(DIRECTORY_CHANGED_DEBOUNCE_MS, remaining))
         }
         const visible = () => { if (!document.hidden) align() }
         const wakeEvents = ['focus', 'online', 'kode-system-resume']
@@ -200,7 +201,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
           openDirectory()
         }
         return () => {
-          clearAlignTimer()
+          disposeAlignTimer()
           if (deadline !== undefined) clearTimeout(deadline)
           if (reconnect !== undefined) clearTimeout(reconnect)
           for (const event of wakeEvents) globalThis.window?.removeEventListener?.(event, align)
