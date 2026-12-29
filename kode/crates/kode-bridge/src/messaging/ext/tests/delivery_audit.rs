@@ -145,6 +145,7 @@ async fn exercise(board_first: bool) {
         h.store
             .save_document("pa-local", rev + 1, json!({}))
             .unwrap();
+        let privacy_guard = pa_local::INCOGNITO_TEST_LOCK.lock().await;
         pa_local::register_incognito(7993601, Some(child));
         cycle(h);
         assert!(h.store.inbox("owner").unwrap().is_empty());
@@ -155,6 +156,7 @@ async fn exercise(board_first: bool) {
         )
         .await
         .unwrap();
+        drop(privacy_guard);
         cycle(h);
         status(h, "done");
         assert_eq!(h.store.inbox("owner").unwrap().len(), 1);

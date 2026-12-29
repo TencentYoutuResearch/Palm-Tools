@@ -248,7 +248,9 @@ async fn reflection_never_writes_sop_without_approval() {
         pa_private: true,
     });
     save(&hub.store, revision, &state).unwrap();
+    let privacy_guard = super::INCOGNITO_TEST_LOCK.lock().await;
     assert_eq!(super::super::pa_local::private_session_ids(&hub), vec!["runtime".to_owned()]);
+    drop(privacy_guard);
     // The reflection lock still guards concurrent runs.
     let _busy = hub.reflection_lock.lock().await;
     assert_eq!(

@@ -3875,7 +3875,8 @@ mod proposal_tests;
 #[tokio::test]
 async fn pa_audit_bridge_replay() {
     use super::session_tools::{CallerCtx, exec_bot_task_update};
-    let s = server().await;
+    // Drive reflection explicitly without racing the scheduled catch-up run.
+    let s = unstarted_server().await;
     crate::messaging::pa_home::resource(&s.hub,"config",Some(&json!({"audit_github_prs":true}))).unwrap();
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
     let bot = crate::messaging::bots::resolve(&s.hub, kit["saved_id"].as_str().unwrap()).unwrap().0;
@@ -3903,9 +3904,14 @@ async fn pa_audit_bridge_replay() {
     assert_eq!(preview()["verified"],1);
     let before = s.hub.ext.store.states_with_prefix("pa_direct:").unwrap().len();
     caller.session_id = "audit-incognito".into();
-    crate::messaging::pa_local::register_incognito(99887766,Some(&caller.session_id));
+    let privacy_guard = crate::messaging::pa_local::INCOGNITO_TEST_LOCK.lock().await;
+    crate::messaging::pa_local::register_incognito(99887767, Some(&caller.session_id));
     update(&caller,json!({"title":"Private","status":"in_progress"}));
     assert_eq!(s.hub.ext.store.states_with_prefix("pa_direct:").unwrap().len(),before);
+    let _ = crate::messaging::pa_local::close_incognito(
+        axum::Extension(s.ctx.clone()), axum::extract::Path(99887767),
+    ).await.unwrap();
+    drop(privacy_guard);
     let run = |dry| crate::messaging::pa_reflection::run(&s.ctx,&s.hub,json!({"dry_run":dry}),false);
     assert_eq!(run(true).await.unwrap()["verified_deliveries"]["verified"],1);
     assert_eq!(preview()["verified"],1);

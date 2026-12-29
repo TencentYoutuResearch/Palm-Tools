@@ -17,6 +17,10 @@ use serde_json::{json, Value};
 use super::Hub;
 use crate::{ApiError, Ctx};
 
+// Tests that register incognito aliases must not overlap a global privacy snapshot.
+#[cfg(test)]
+pub(super) static INCOGNITO_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 mod experience;
 pub(crate) use experience::{private_upload, private_preview, incognito, incognito_message, close_incognito, reconcile, register_incognito, is_incognito};
 pub(super) use experience::learn;

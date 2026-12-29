@@ -468,6 +468,7 @@ async fn private_attachment_lifetime() {
     };
     assert_eq!(upload().unwrap().0, 200);
     assert_eq!(std::fs::read(&path).unwrap(), b"a");
+    let _privacy_guard = INCOGNITO_TEST_LOCK.lock().await;
     register_incognito(id, None);
     let ctx = crate::build_test_ctx(Default::default(), "test".into());
     let _ = close_incognito(Extension(ctx), Path(id)).await.unwrap();
@@ -530,6 +531,7 @@ mod tests {
         state.pa_main_session_id = Some(id.to_string());
         state.injected_profile_snapshot = Some(Default::default());
         save(&hub.store, 0, &state).unwrap();
+        let _privacy_guard = INCOGNITO_TEST_LOCK.lock().await;
         register_incognito(id, Some("incog-uuid"));
         assert!(private_host_session(&hub, &["incog-uuid".into()], ""));
         observe(&hub, &ctx);
