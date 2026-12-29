@@ -1072,6 +1072,20 @@ const quotaClientCache = { value: null, at: 0, promise: null }
 const usageClientCache = new Map()
 const usageClientInflight = new Map()
 
+function safeNativeDocument(popup) {
+  try {
+    if (!popup || popup.closed) return null
+    const doc = popup.document
+    return doc?.body && (!doc.URL || doc.URL === 'about:blank') ? doc : null
+  } catch { return null }
+}
+
+// A WindowProxy can change origin between render, effect setup and cleanup.
+function nativeListener(popup, type, listener) {
+  try { popup?.addEventListener?.(type, listener) } catch {}
+  return () => { try { popup?.removeEventListener?.(type, listener) } catch {} }
+}
+
 export function renderUsageIsland(react, react_dom, icons, { activity, appearance, desktop, locale } = {}) {
   islandTranslate = typeof locale?.t === 'function' ? locale.t : interpolateIsland
   // Dictionary registration and language switches bump the locale revision;
@@ -1253,15 +1267,41 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   react.useEffect(() => {
     if (!enabled) { setNativeWindow(null); setOpen(false); setPresent(false); return }
     if (desktop || !globalThis.kodeDesktop?.island) return
-    const popup = window.open('about:blank', 'kode-token-island', 'popup,width=250,height=28')
-    if (!popup) return
-    try {
-      popup.document.title = kodeT('Kode 用量')
-      setNativeWindow(popup)
-    } catch { popup.close(); return }
-    return () => popup.close()
+    let popup, timer, disposed = false, delay = 250
+    const close = () => {
+      try { popup?.close() } catch {}
+      popup = null
+    }
+    const recover = () => {
+      if (disposed || timer != null) return
+      setNativeWindow(null)
+      close()
+      timer = setTimeout(launch, delay)
+      delay = Math.min(5000, delay * 2)
+    }
+    function launch() {
+      timer = null
+      try {
+        popup = window.open('about:blank', 'kode-token-island', 'popup,width=250,height=28')
+        const doc = safeNativeDocument(popup)
+        if (!doc) return recover()
+        doc.title = kodeT('Kode 用量')
+        setNativeWindow({ popup, doc, recover, screen: popup.screen })
+      } catch { recover() }
+    }
+    const off = globalThis.kodeDesktop.onIslandDismiss?.(payload => {
+      if (payload?.reason === 'navigation') recover()
+    })
+    launch()
+    return () => {
+      disposed = true
+      off?.()
+      clearTimeout(timer)
+      close()
+    }
   }, [enabled])
-  const cameraDocument = nativeWindow?.document ?? (typeof document !== 'undefined' ? document : null)
+  const nativeDoc = safeNativeDocument(nativeWindow?.popup)
+  const cameraDocument = nativeDoc ?? (typeof document !== 'undefined' ? document : null)
   const readMenuCamera = () => {
     if (typeof desktop?.isNotched === 'boolean') return desktop.isNotched
     const rootEl = cameraDocument?.documentElement
@@ -1271,7 +1311,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   const hasCamera = readMenuCamera()
   react.useEffect(() => {
     const rootEl = cameraDocument?.documentElement
-    const Observer = nativeWindow?.MutationObserver ?? globalThis.MutationObserver
+    const Observer = globalThis.MutationObserver
     if (!rootEl || typeof Observer !== 'function') return
     const observer = new Observer(() => setCameraSync(value => value + 1))
     observer.observe(rootEl, { attributes: true, attributeFilter: ['data-kode-menu-camera'] })
@@ -1385,7 +1425,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
       globalThis.kodeDesktop?.resizeIsland({
         width: open ? 640 : collapsedWidth,
         wing: collapsedWing,
-        height: open ? Math.min(820, nativeWindow.screen.availHeight - 32) : 28,
+        height: open ? Math.min(820, (nativeWindow.screen?.availHeight ?? 852) - 32) : 28,
         hudHeight: hud,
       })
     }
@@ -1401,7 +1441,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     if (!enabled) return
     let alive = true, pending = false, lastLoadedAt = 0, wasHidden = false
     const controller = new AbortController()
-    const visible = () => Boolean(desktop) || !document.hidden || Boolean(nativeWindow && !nativeWindow.closed && !nativeWindow.document.hidden)
+    const visible = () => Boolean(desktop) || !document.hidden || Boolean(nativeDoc && !nativeDoc.hidden)
     const readCached = (periodKey, start, end, bypassCache) => {
       const cacheKey = `${desktop ? 'd' : 'w'}:${periodKey}:${start ?? ''}:${end ?? ''}`
       const hit = !bypassCache ? usageClientCache.get(cacheKey) : null
@@ -1451,13 +1491,13 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
       if (!lastLoadedAt || (Date.now() - lastLoadedAt) >= ISLAND_WAKE_THROTTLE_MS) void load(false)
     }
     document.addEventListener('visibilitychange', onVisibility)
-    nativeWindow?.document.addEventListener('visibilitychange', onVisibility)
-    nativeWindow?.addEventListener('focus', onFocus)
+    nativeDoc?.addEventListener('visibilitychange', onVisibility)
+    const offFocus = nativeListener(nativeWindow?.popup, 'focus', onFocus)
     return () => {
       alive = false; controller.abort(); clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibility)
-      nativeWindow?.document.removeEventListener('visibilitychange', onVisibility)
-      nativeWindow?.removeEventListener('focus', onFocus)
+      nativeDoc?.removeEventListener('visibilitychange', onVisibility)
+      offFocus()
     }
   }, [enabled, tokenPeriod, period, bucketPeriod, range, open, refresh, nativeWindow])
   react.useEffect(() => {
@@ -1474,15 +1514,15 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     const onNativeBlur = () => dismissFromExternal('blur')
     const onNativeDocMouseLeave = () => scheduleHoverClose()
     document.addEventListener?.('pointerdown', dismissOutsidePointer, true)
-    nativeWindow?.document?.addEventListener?.('pointerdown', dismissOutsidePointer, true)
-    nativeWindow?.document?.documentElement?.addEventListener?.('mouseleave', onNativeDocMouseLeave)
-    nativeWindow?.addEventListener?.('blur', onNativeBlur)
+    nativeDoc?.addEventListener?.('pointerdown', dismissOutsidePointer, true)
+    nativeDoc?.documentElement?.addEventListener?.('mouseleave', onNativeDocMouseLeave)
+    const offBlur = nativeListener(nativeWindow?.popup, 'blur', onNativeBlur)
     const offDesktopDismiss = nativeWindow ? globalThis.kodeDesktop?.onIslandDismiss?.(dismissFromExternal) : null
     return () => {
       document.removeEventListener?.('pointerdown', dismissOutsidePointer, true)
-      nativeWindow?.document?.removeEventListener?.('pointerdown', dismissOutsidePointer, true)
-      nativeWindow?.document?.documentElement?.removeEventListener?.('mouseleave', onNativeDocMouseLeave)
-      nativeWindow?.removeEventListener?.('blur', onNativeBlur)
+      nativeDoc?.removeEventListener?.('pointerdown', dismissOutsidePointer, true)
+      nativeDoc?.documentElement?.removeEventListener?.('mouseleave', onNativeDocMouseLeave)
+      offBlur()
       if (typeof offDesktopDismiss === 'function') offDesktopDismiss()
     }
   }, [open, nativeWindow])
@@ -1875,5 +1915,15 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
           ...snapshot.warnings.map((warning, i) => h('p', { key: i, className: 'kode-token-error' }, warning))))),
     hudState && h('div', { ref: hudNode, className: 'kode-island-hud', role: 'tooltip', style: { left: hudState.left + 'px', top: hudState.top + 'px' } },
       ...hudState.text.split('\n').map((line, index) => h('div', { key: index, className: index === 0 ? 'kode-island-hud-title' : 'kode-island-hud-line' }, line))))
-  return !enabled ? null : nativeWindow ? react_dom.createPortal(h(react.Fragment, null, h('style', { 'data-kode-native-island': '' }, (document.querySelector('[data-kode-workbench]')?.textContent ?? '') + nativeIslandStyle), content), nativeWindow.document.body) : content
+  let portal = null
+  if (enabled && nativeDoc && nativeDoc === nativeWindow?.doc) {
+    try {
+      portal = react_dom.createPortal(h(react.Fragment, null, h('style', { 'data-kode-native-island': '' }, (document.querySelector('[data-kode-workbench]')?.textContent ?? '') + nativeIslandStyle), content), nativeDoc.body)
+    } catch { /* Recover after commit, outside React render. */ }
+  }
+  const failed = enabled && nativeWindow && !portal
+  react.useEffect(() => {
+    if (failed) nativeWindow.recover()
+  }, [failed, nativeWindow])
+  return !enabled ? null : nativeWindow ? portal : content
 }

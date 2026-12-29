@@ -40,7 +40,7 @@ replace('className: MessageItem_module_css_default.bubble,', 'className: Message
 // Keep history editing separate from the generated renderer and preserve its native bubble/actions.
 const historyEdit = await readFile(new URL('../packages/chat/history-edit.js', import.meta.url), 'utf8')
 const workbenchUi = await readWorkbenchUi()
-replace('function UserStyleBubble(', historyEdit + '\n' + workbenchUi + '\nfunction UserStyleBubble(')
+replace('function UserStyleBubble(', () => historyEdit + '\n' + workbenchUi + '\nfunction UserStyleBubble(')
 // History stays append-only. Render the active transcript and hide replaced
 // ranges from the native turn navigator and process groups.
 replace('return isAppendSurfaceEvent(event) && !isCompactionCheckpoint(event) ? {',
