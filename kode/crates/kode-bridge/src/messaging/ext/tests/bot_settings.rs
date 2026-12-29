@@ -1643,4 +1643,33 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     }).await.unwrap();
+
+    // Even an exited child is not proof of delivery. Drain the earlier ask,
+    // enable review and run the real PA tool route with the scripted host.
+    let ask_reply = s.hub.claim(pa).unwrap().pop().unwrap();
+    assert_eq!(ask_reply.content, "Evidence verified");
+    s.hub.settle(pa, &ask_reply.id, Status::Accepted, None).unwrap();
+    crate::messaging::pa_home::resource(&s.hub, "config",
+        Some(&json!({"auto_audit_on_delivery":true}))).unwrap();
+    s.ctx.bus.emit(crate::EventEnvelope::new(id, "session.turn_finished", json!({"status":"idle"})));
+    assert!(s.hub.claim(pa).unwrap().is_empty());
+    let dispatch = dispatched["message_id"].as_str().unwrap();
+    let assigned = s.hub.store.get(dispatch).unwrap().unwrap();
+    let report = s.hub.send(&assigned.target.session_id, crate::messaging::SendRequest {
+        source: None, relation: None, target: assigned.source,
+        content: "状态：完成\nReviewed local change v2, fixture test 1/1 passed".into(),
+        title: None, idempotency_key: "local-pa-report".into(),
+        in_reply_to: Some(dispatch.into()), interrupt: false, ttl_seconds: 300,
+    }).unwrap();
+    let turn = s.hub.claim(pa).unwrap().pop().unwrap();
+    assert!(turn.content.contains("PA delivery audit") && turn.content.contains("Review the change"));
+    s.hub.settle(pa, &turn.id, Status::Accepted, None).unwrap();
+    let review = |token: &str| client.post(format!("{endpoint}/call")).bearer_auth(token)
+        .json(&json!({"name":"pa_delivery_review","arguments":{
+            "dispatch_id":dispatch,"report_id":report.id,"verdict":"pass",
+            "evidence":"Reviewed local change v2, fixture test 1/1 passed"
+        }})).send();
+    assert!(!review(&main_token).await.unwrap().status().is_success());
+    review(&pa_token).await.unwrap().error_for_status().unwrap();
+    assert!(s.hub.claim(pa).unwrap().is_empty());
 }

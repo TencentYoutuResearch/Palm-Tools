@@ -85,7 +85,7 @@ pub(super) fn sync_rules(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
+pub(super) fn home_path(hub: &Hub) -> Result<PathBuf> {
     let base = hub
         .config
         .database
@@ -110,6 +110,10 @@ pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
     if fs::symlink_metadata(&root).is_ok_and(|m| m.is_symlink()) {
         return Err(io("unsafe PA root"));
     }
+    Ok(root)
+}
+pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
+    let root = home_path(hub)?;
     fs::create_dir_all(&root).map_err(io)?;
     let dir = root.canonicalize().map_err(io)?;
     let reports = dir.join("reflections");
@@ -117,7 +121,7 @@ pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
     if reports.canonicalize().map_err(io)? != reports {
         return Err(io("unsafe reflections directory"));
     }
-    seed(&dir,"pa.json",&json!({"name":"PA","avatar":null,"reflection_enabled":true,"reflection_cron":"0 23 * * *","auto_drive_level":"l1_safe","allow_auto_fix_tests":true,"allow_auto_small_patch":true,"architecture_smell_fix_threshold":2,"signal_batch_threshold":5,"last_reflection_date":null,"last_reflection_at_ms":null,"version":1,"updated_at_ms":now_ms()}).to_string())?;
+    seed(&dir,"pa.json",&json!({"name":"PA","avatar":null,"auto_audit_on_delivery":false,"reflection_enabled":true,"reflection_cron":"0 23 * * *","auto_drive_level":"l1_safe","allow_auto_fix_tests":true,"allow_auto_small_patch":true,"architecture_smell_fix_threshold":2,"signal_batch_threshold":5,"last_reflection_date":null,"last_reflection_at_ms":null,"version":1,"updated_at_ms":now_ms()}).to_string())?;
     seed(
         &dir,
         "SOP.md",
@@ -137,6 +141,7 @@ pub(super) fn config(dir: &Path) -> Result<Value> {
         return Err(io("invalid pa.json"));
     }
     super::pa_identity::normalize(&mut c)?;
+    c.as_object_mut().unwrap().entry("auto_audit_on_delivery").or_insert(json!(false));
     c["home_dir"] = json!(dir);
     Ok(c)
 }
@@ -271,7 +276,7 @@ pub(super) fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Re
             cas(&c, input)?;
             for (k, v) in input.as_object().ok_or_else(|| bad("expected object"))? {
                 match k.as_str() {
-                    "reflection_enabled" | "allow_auto_fix_tests" | "allow_auto_small_patch"
+                    "auto_audit_on_delivery" | "reflection_enabled" | "allow_auto_fix_tests" | "allow_auto_small_patch"
                         if v.is_boolean() => {}
                     "auto_drive_level" if v == "l1_safe" || v == "observe_only" => {}
                     "architecture_smell_fix_threshold" | "signal_batch_threshold"
@@ -557,6 +562,7 @@ pub(super) fn pristine(path: &str, v: &Value) -> bool {
         "config" => {
             v["name"] == "PA"
                 && v["avatar"].is_null()
+                && v["auto_audit_on_delivery"] != true
                 && v["reflection_enabled"] == true
                 && v["reflection_cron"] == "0 23 * * *"
                 && v["auto_drive_level"] == "l1_safe"
@@ -592,6 +598,7 @@ fn fingerprint(v: &Value) -> String {
             v["avatar"],
             v["avatar_image"],
             v["sop_rules_count"],
+            v["auto_audit_on_delivery"],
             v["reflection_enabled"],
             v["reflection_cron"],
             v["auto_drive_level"],

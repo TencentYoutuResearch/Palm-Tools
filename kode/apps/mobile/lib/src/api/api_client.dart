@@ -1148,6 +1148,7 @@ class ApiClient {
   Future<PaConfigInfo> updatePaConfig({
     required int expectedVersion,
     bool? enabled,
+    bool? autoAuditOnDelivery,
     String? cron,
     String? level,
     int? threshold,
@@ -1161,6 +1162,7 @@ class ApiClient {
         data: {
           'expected_version': expectedVersion,
           'reflection_enabled': ?enabled,
+          'auto_audit_on_delivery': ?autoAuditOnDelivery,
           'reflection_cron': ?cron,
           'auto_drive_level': ?level,
           'architecture_smell_fix_threshold': ?threshold,

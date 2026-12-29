@@ -182,3 +182,97 @@ fn direct_key_scopes() {
     assert_ne!(key("b", "/repo", "one"), key("c", "/repo", "one"));
     assert_ne!(key("b", "/repo", "one"), key("b", "/other", "one"));
 }
+
+pub(in crate::messaging) fn resolve_delivery(
+    hub: &Hub,
+    source: &str,
+    args: &Value,
+) -> Result<Value> {
+    static RESOLVE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _guard = RESOLVE.lock();
+    let invalid = || {
+        Error(
+            StatusCode::CONFLICT,
+            "Missing, disabled or superseded PA review".into(),
+        )
+    };
+    let id = args["dispatch_id"].as_str().ok_or_else(invalid)?;
+    let key = format!("pa-review:{id}");
+    let mut state = hub.ext.store.state(&key)?.ok_or_else(invalid)?;
+    if !pa_local::delivery_audit::enabled(hub) || state["report"] != args["report_id"] {
+        return Err(invalid());
+    }
+    let report = hub
+        .store
+        .get(state["report"].as_str().ok_or_else(invalid)?)?
+        .ok_or_else(invalid)?;
+    if report.target.session_id != source || report.in_reply_to.as_deref() != Some(id) {
+        return Err(invalid());
+    }
+    if !state["verdict"].is_null() {
+        return Ok(json!({"verdict":state["verdict"],"reused":true}));
+    }
+    let evidence = args["evidence"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 8000)
+        .ok_or_else(invalid)?;
+    let verdict = args["verdict"].as_str().ok_or_else(invalid)?;
+    let token = format!(
+        "pa-review-{}",
+        state["digest"].as_str().ok_or_else(invalid)?
+    );
+    match verdict {
+        "return" => {
+            hub.send(source,crate::messaging::SendRequest{
+                target:report.source,relation:None,source:None,
+                title:Some("PA 初审补证".into()),
+                content:format!("初审缺项：{evidence}\n请补齐后用 kode_sessions_send 回复原派单 in_reply_to={id}，首行写「状态：完成」，附新版本和验证证据。"),
+                idempotency_key:token,in_reply_to:Some(report.id),interrupt:false,ttl_seconds:86400
+            })?;
+        }
+        "pass" | "decision" => {
+            if verdict == "pass"
+                && (state["decision"] == true
+                    || report.content.lines().skip(1).all(|l| l.trim().is_empty()))
+            {
+                return Err(invalid());
+            }
+            let pass = verdict == "pass";
+            let bot = state["bot"].as_str().ok_or_else(invalid)?;
+            if crate::messaging::bots::roster(hub)?
+                .1
+                .bots
+                .iter()
+                .any(|b| b.id == bot)
+            {
+                super::attention::notify(
+                    hub,
+                    bot,
+                    &token,
+                    if pass {
+                        "PA 初审通过"
+                    } else {
+                        "PA 需要用户确认"
+                    },
+                    evidence,
+                    if pass { "success" } else { "warning" },
+                    None,
+                    None,
+                );
+            } else {
+                // A partner on a different device has no local roster entry.
+                hub.ext
+                    .ui
+                    .send(json!({"type":"notify","extension":"kode","id":token,
+                    "title":"PA","subtitle":if pass {"PA 初审通过"}else{"PA 需要用户确认"},
+                    "body":evidence,"severity":if pass {"success"}else{"warning"}}));
+            }
+        }
+        _ => return Err(invalid()),
+    }
+    state["verdict"] = json!(verdict);
+    state["evidence"] = json!(evidence);
+    hub.ext.store.set_state(&key, &state)?;
+    Ok(json!({"verdict":verdict}))
+}

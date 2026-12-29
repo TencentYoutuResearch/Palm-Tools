@@ -83,6 +83,7 @@ class _AlterApi extends _FakePaApi {
   Future<PaConfigInfo> updatePaConfig({
     required int expectedVersion,
     bool? enabled,
+    bool? autoAuditOnDelivery,
     String? cron,
     String? level,
     int? threshold,
@@ -95,6 +96,9 @@ class _AlterApi extends _FakePaApi {
     config['version'] = (config['version'] as int) + 1;
     if (cron != null) config['reflection_cron'] = cron;
     if (level != null) config['auto_drive_level'] = level;
+    if (autoAuditOnDelivery != null) {
+      config['auto_audit_on_delivery'] = autoAuditOnDelivery;
+    }
     if (enabled != null) config['reflection_enabled'] = enabled;
     if (threshold != null) {
       config['architecture_smell_fix_threshold'] = threshold;
@@ -374,11 +378,13 @@ void _alterCases() {
     expect(find.text('外部图片占位'), findsOneWidget);
     await capture('03-mobile-pa-alter-ego-reflections');
     expect(find.textContaining('用户意图', findRichText: true), findsWidgets);
-    await tester.tap(find.byType(Switch));
+    await tester.tap(find.byType(Switch).first);
+    await tester.tap(find.byType(Switch).last);
     await settle();
     await tester.enterText(find.byType(TextFormField).first, '0 22 * * *');
     await tap('保存');
     expect(api.config['reflection_enabled'], false);
+    expect(api.config['auto_audit_on_delivery'], true);
     expect(api.config['reflection_cron'], '0 22 * * *');
     await tester.pumpWidget(const SizedBox.shrink());
   });

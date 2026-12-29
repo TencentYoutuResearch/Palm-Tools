@@ -53,3 +53,30 @@ For the opt-in bridge test, put a fixture gh executable on PATH that prints
 the saved #388 JSON. Use a fresh HOME, set the helper as above, and run
 `cargo test -p kode-bridge --lib pa_audit_bridge_replay -- --ignored`
 from a checkout containing #388 and a GitHub remote for this repository.
+
+## Review partner deliveries automatically
+
+In PA policy settings, turn on **Review partner deliveries automatically** and save.
+The versioned PA config API stores `auto_audit_on_delivery` in pa.json. Old
+configs default to off. This review runs independently of the optional PR helper.
+
+For a task sent with `pa_partner_dispatch`, reply to the **original dispatch ID**
+using `kode_sessions_send`. Put `状态：完成` or `Status: complete` alone on the
+first line. Include a revision or artifact identifier, checks, results and any
+limitations. Use `状态：需要决定` for an owner decision. Progress and handoffs
+must not use the completion header. Session exit, idle and board closure alone
+never request a review. A linked board row is context even while in progress.
+
+The bridge adds review instructions to the existing PA mailbox delivery at
+claim time. Turning off review preserves ordinary session messaging. The PA
+model compares the report with the assignment and DoD, then calls
+`pa_delivery_review` with the supplied dispatch and report IDs. A return goes
+to the reporting session. Send revised evidence against the original ID to
+request another review. A pass or decision produces a partner notification
+and the PA should summarize the evidence in its user-facing turn. Review does
+not grant permission to publish. The bridge cannot verify a changed checkout
+that has no corresponding change in the reported revision or evidence.
+
+Run the isolated mailbox and restart test with
+`cargo test -p kode-bridge --lib pa_delivery_audit`. The test supplies PA
+verdicts explicitly and uses temporary databases without an external model.

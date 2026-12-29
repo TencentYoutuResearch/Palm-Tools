@@ -253,6 +253,9 @@ pub(super) fn dispatch_main(hub: &super::Hub, ctx: &Ctx, bot_id: &str) -> anyhow
     Ok(session_id.into())
 }
 
+pub(super) mod delivery_audit;
+pub(super) use delivery_audit::review_delivery;
+
 const CONTACTS: &str = "pa-active-contacts";
 const CONTACT_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 static CONTACT_WRITES: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
@@ -270,6 +273,10 @@ pub(super) fn record_contact(
 ) -> anyhow::Result<()> {
     let _guard = CONTACT_WRITES.lock();
     let mut contacts = contacts(hub);
+    if contact.mode == "task" {
+        // The activity strip expires after 24h and keeps only 32 rows.
+        hub.ext.store.set_state(&format!("pa-dispatch:{}",contact.dispatch_id), &json!(contact))?;
+    }
     if !contacts.iter().any(|old| old.dispatch_id == contact.dispatch_id) {
         contact.updated_at_ms = crate::now_ms() as i64;
         project_contact(hub, &mut contact);
@@ -703,6 +710,7 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
     let mut result = json!({
         "pa_state": {
             "runtime_session_id": runtime_session.as_ref().and_then(|dto| dto["runtime_session_id"].as_str()),
+            "auto_audit_on_delivery": local.hub.as_deref().is_some_and(delivery_audit::enabled),
             "primary_device_id": id, "pa_epoch": 0,
             "lease_expires_at_ms": null, "active_session_cursor": state.pa_main_session_id,
             "backend_key": state.default_backend_key, "model": state.default_model,
@@ -1349,6 +1357,7 @@ pub(crate) async fn profile(
 ) -> Result<Json<PaCognitiveProfile>, ApiError> {
     let local = LocalStore::open(&ctx)?;
     let mut profile = sync_profile(&ctx, &local.store).await?;
+    profile.auto_audit_on_delivery = local.hub.as_deref().is_some_and(delivery_audit::enabled);
     profile.dod_rules = PaProfilePromptSlice::capture(&profile, &local.store).dod_rules;
     Ok(Json(profile))
 }
@@ -1659,7 +1668,8 @@ pub(crate) async fn update_profile(
         }
         super::pa_git_sync::changed(&hub);
     }
-    let profile = sync_profile(&ctx, &local.store).await?;
+    let mut profile = sync_profile(&ctx, &local.store).await?;
+    profile.auto_audit_on_delivery = local.hub.as_deref().is_some_and(delivery_audit::enabled);
     crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
     Ok(Json(profile))
 }
