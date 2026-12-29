@@ -404,7 +404,10 @@ pub struct MemoryGitOptions {
 pub async fn memory_git_configure(hub: &Hub, input: MemoryGitOptions) -> Result<Value> {
     let root = memory_vault(hub)?.root.clone();
     let backup_pa = input.backup_pa;
+    let (pa_dir, guard) = super::pa_git_sync::lock_target(hub)
+        .await.map_err(|error| anyhow::anyhow!("{}", error.1))?;
     let mut status = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
         let remote = input.remote.trim();
         // Git's helper::address syntax can invoke an external remote helper.
         anyhow::ensure!(
@@ -415,6 +418,13 @@ pub async fn memory_git_configure(hub: &Hub, input: MemoryGitOptions) -> Result<
                 && !remote.chars().any(char::is_control),
             "Invalid Git remote"
         );
+        let mut proposed = kode_memory::git_sync::load_config(&root)?;
+        proposed.remote = (!remote.is_empty()).then(|| remote.to_owned());
+        if let Some(branch) = &input.branch {
+            proposed.branch.clone_from(branch);
+        }
+        super::pa_git_sync::check_memory_target(&pa_dir, &proposed)
+            .map_err(|error| anyhow::anyhow!("{}", error.1))?;
         kode_memory::git_sync::configure_branch(
             &root,
             Some(remote),

@@ -377,25 +377,46 @@ fn import(dir: &Path, hub: &Hub) -> Result<()> {
     persist(dir, &c)?;
     write(dir, "AGENT.md", &agent)
 }
-fn effective(dir: &Path, c: &Config) -> Result<Option<String>> {
-    let mut remote = c.remote.clone().filter(|s| !s.is_empty());
-    if remote.is_none() && c.inherit_memory_remote {
-        let adjacent = dir.parent().unwrap().join("memory");
-        let root =
-            if adjacent.join(".kode/sync.json").exists() || adjacent.join("vault/.git").exists() {
-                adjacent
-            } else {
-                crate::resolve_memory_root()
-            };
-        let memory = kode_memory::git_sync::load_config(&root)
-            .map_err(|_| io("invalid memory Git config"))?;
-        remote = memory.remote;
-        if remote.is_some() && memory.branch == c.branch {
+// Compare destinations only. Never rewrite the transport used by Git.
+fn repository_identity(remote: &str) -> String {
+    let remote = remote.trim();
+    let name = if remote.contains("://") {
+        reqwest::Url::parse(remote).map_or_else(
+            |_| remote.to_owned(),
+            |url| {
+                let host = url.host_str().unwrap_or_default();
+                let port = url
+                    .port()
+                    .filter(|&p| !(url.scheme() == "ssh" && p == 22))
+                    .map(|p| format!(":{p}"))
+                    .unwrap_or_default();
+                format!("{host}{port}/{}", url.path().trim_start_matches('/'))
+            },
+        )
+    } else if let Some((host, path)) = remote.split_once(':').filter(|(h, _)| !h.contains('/')) {
+        format!(
+            "{}/{}",
+            host.rsplit('@').next().unwrap_or(host),
+            path.trim_start_matches('/')
+        )
+    } else {
+        remote.to_owned()
+    };
+    let name = name.trim_end_matches('/').to_ascii_lowercase();
+    name.strip_suffix(".git").unwrap_or(&name).to_owned()
+}
+
+fn effective(c: &Config, memory: &kode_memory::git_sync::SyncConfig) -> Result<Option<String>> {
+    let memory_remote = memory.remote.as_deref().filter(|s| !s.is_empty());
+    let remote = c.remote.clone().filter(|s| !s.is_empty()).or_else(|| {
+        memory_remote
+            .filter(|_| c.inherit_memory_remote)
+            .map(str::to_owned)
+    });
+    if let (Some(pa), Some(vault)) = (&remote, memory_remote) {
+        if memory.branch == c.branch && repository_identity(pa) == repository_identity(vault) {
             return Err(bad("PA and memory branches must differ"));
         }
-    }
-    if remote.as_deref() == Some("") {
-        remote = None;
     }
     if remote.as_deref().is_some_and(|s| !remote_ok(s)) {
         return Err(bad("invalid Git remote"));
@@ -431,7 +452,15 @@ fn worker(dir: &Path, hub: &Arc<Hub>, method: &str, body: Value) -> Result<Value
     if method == "POST" && !c.backup_pa {
         return Err(bad("PA Git backup is disabled"));
     }
-    let remote = effective(dir, &c)?;
+    let root = hub
+        .memory
+        .lock()
+        .as_ref()
+        .map(|m| m.root.clone())
+        .unwrap_or_else(crate::resolve_memory_root);
+    let memory =
+        kode_memory::git_sync::load_config(&root).map_err(|_| io("invalid memory Git config"))?;
+    let remote = effective(&c, &memory)?;
     let repo = Repo(dir);
     repo.init(&c.branch)?;
     if method == "PUT" || !path.exists() {
@@ -520,12 +549,31 @@ pub(super) fn backup_enabled(hub: &Hub) -> bool {
         .unwrap_or(true)
 }
 
-pub(super) async fn request(hub: &Arc<Hub>, method: &str, body: Value) -> Result<Value> {
+pub(super) fn check_memory_target(
+    dir: &Path,
+    memory: &kode_memory::git_sync::SyncConfig,
+) -> Result<()> {
+    let path = dir.join(".private/git_sync.json");
+    let c = if path.try_exists().map_err(io)? {
+        serde_json::from_value(load_json(&path)?).map_err(|_| bad("invalid PA Git settings"))?
+    } else {
+        Config::default()
+    };
+    effective(&c, memory).map(|_| ())
+}
+
+// Serialize both configuration writes with PA sync, including the final push.
+pub(super) async fn lock_target(hub: &Hub) -> Result<(PathBuf, tokio::sync::OwnedMutexGuard<()>)> {
     static LOCKS: LazyLock<parking_lot::Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
         LazyLock::new(Default::default);
     let dir = ensure_pa_home(hub)?;
     let lock = LOCKS.lock().entry(dir.clone()).or_default().clone();
     let guard = lock.lock_owned().await;
+    Ok((dir, guard))
+}
+
+pub(super) async fn request(hub: &Arc<Hub>, method: &str, body: Value) -> Result<Value> {
+    let (dir, guard) = lock_target(hub).await?;
     let hub = hub.clone();
     let method = method.to_owned();
     tokio::task::spawn_blocking(move || {
@@ -566,6 +614,58 @@ pub(super) fn start(hub: &Arc<Hub>) {
 mod tests {
     use super::super::pa_home;
     use super::*;
+    #[test]
+    fn explicit_remote_cannot_alias_memory_branch() {
+        let memory = kode_memory::git_sync::SyncConfig {
+            remote: Some("https://user:token@Example.org/Team/Repo.git".into()),
+            branch: "main".into(),
+            ..Default::default()
+        };
+        for remote in [
+            "git@example.org:team/repo",
+            "ssh://git@example.org:22/team/repo.git",
+            "https://example.org/team/repo/",
+        ] {
+            for inherit_memory_remote in [false, true] {
+                let mut c = Config {
+                    remote: Some(remote.into()),
+                    inherit_memory_remote,
+                    ..Default::default()
+                };
+                assert_eq!(effective(&c, &memory).unwrap().as_deref(), Some(remote));
+                c.branch = "main".into();
+                assert_eq!(effective(&c, &memory).unwrap_err().0, 400);
+                c.remote = Some("git@example.org:other/repo".into());
+                assert!(effective(&c, &memory).is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn memory_branch_change_checks_saved_and_inherited_pa_targets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut memory = kode_memory::git_sync::SyncConfig {
+            remote: Some("https://example.org/team/repo".into()),
+            branch: "kode-pa".into(),
+            ..Default::default()
+        };
+        assert!(check_memory_target(tmp.path(), &memory).is_err());
+        let private = safe_dir(&tmp.path().canonicalize().unwrap(), ".private").unwrap();
+        write(
+            &private,
+            "git_sync.json",
+            &json!({
+                "remote":"git@example.org:team/repo.git", "inherit_memory_remote":false,
+                "branch":"custom"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(check_memory_target(tmp.path(), &memory).is_ok());
+        memory.branch = "custom".into();
+        assert!(check_memory_target(tmp.path(), &memory).is_err());
+    }
+
     #[test]
     fn reject_unsafe_transport() {
         for s in [
@@ -611,9 +711,29 @@ mod tests {
                 &ctx,
             )
             .unwrap();
+            let vault = base.join("memory");
+            *hub.memory.lock() = Some(Arc::new(crate::MemoryHandle {
+                root: vault.clone(),
+                store: Mutex::new(kode_memory::MemoryStore::open(&vault).unwrap()),
+                budget: Mutex::new(kode_memory::budget::BudgetStore::open(&vault).unwrap()),
+            }));
             (ctx, hub, base.join("pa"))
         };
         let (a, ha, dir) = device("device-a");
+        let options = serde_json::from_value(json!({
+            "remote": remote, "branch": "kode-pa", "auto_push": false,
+            "auto_sync": false, "sync_pending": false
+        }))
+        .unwrap();
+        let error = super::super::integrations::memory_git_configure(&ha, options)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("branches must differ"));
+        let vault = tmp.path().join("device-a/memory");
+        assert_ne!(
+            kode_memory::git_sync::load_config(&vault).unwrap().branch,
+            "kode-pa"
+        );
         let (_, disabled, _) = device("disabled");
         request(&disabled, "PUT", json!({"remote":remote,"inherit_memory_remote":false})).await.unwrap();
         let status = request(&disabled, "PUT", json!({"backup_pa":false})).await.unwrap();
