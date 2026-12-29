@@ -1,7 +1,7 @@
 /** Tests for decoupled background WebP thumbnail queue, bounded concurrency, in-flight dedup, cache-hit fast path, and video Range/ETag streaming. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -10,6 +10,8 @@ import { SessionAppearance, registerAvatarApi } from '../src/session-appearance.
 import {
   DEFAULT_BACKGROUND_THUMB_CONCURRENCY,
   DEFAULT_THUMB_CONCURRENCY,
+  MAX_NO_VIDEO_REMUX_CACHE,
+  MAX_OPEN_RANGE_BYTES,
   detectImageFormatAndSize,
   isBackgroundThumbRequest,
   prewarmBackgroundVideos,
@@ -17,6 +19,7 @@ import {
   resolveOptimizedMedia,
   streamBackgroundVideo,
   thumbQueueStats,
+  videoRemuxStats,
 } from '../src/avatar-background.js'
 
 function crc32(buffer) {
@@ -552,4 +555,168 @@ test('interactive video requests cancel an unrelated idle remux', async () => {
     stop.abort()
     await rm(root, { recursive: true, force: true })
   }
+})
+
+function buildMp4Box(type, body = Buffer.alloc(0)) {
+  const header = Buffer.alloc(8)
+  header.writeUInt32BE(header.length + body.length)
+  header.write(type, 4, 4, 'latin1')
+  return Buffer.concat([header, body])
+}
+
+function buildTrackBox(handler) {
+  return buildMp4Box('trak', buildMp4Box('mdia', buildMp4Box('hdlr', Buffer.concat([Buffer.alloc(8), Buffer.from(handler, 'latin1')]))))
+}
+
+test('streamBackgroundVideo caps open-ended Range to 4 MiB chunks, serves continuation tail, and preserves explicit bounded ranges', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-bg-video-large-range-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const videoPath = join(root, 'background.mp4')
+  const totalSize = 6 * 1024 * 1024
+  const payload = Buffer.allocUnsafe(totalSize)
+  payload.writeUInt32BE(24, 0)
+  payload.write('ftypisom0123456789ABCDEF', 4, 'ascii')
+  for (let i = 28; i < totalSize; i++) {
+    payload[i] = (i * 31 + (i >>> 12)) & 0xff
+  }
+  await writeFile(videoPath, payload)
+
+  const { get } = await startHttpServer(t, (req, res) => {
+    void streamBackgroundVideo(req, res, videoPath)
+  })
+  const url = '/api/kode/avatars/background?avatar=hero&variant=video&v=source-large'
+
+  // 1. Open-ended Range: bytes=0- returns 206 capped at MAX_OPEN_RANGE_BYTES (4 MiB).
+  const firstChunkRes = await get(url, { headers: { range: 'bytes=0-' } })
+  assert.equal(firstChunkRes.status, 206)
+  assert.equal(Number(firstChunkRes.headers.get('content-length')), MAX_OPEN_RANGE_BYTES)
+  assert.equal(firstChunkRes.headers.get('content-range'), `bytes 0-${MAX_OPEN_RANGE_BYTES - 1}/${totalSize}`)
+  const etag = firstChunkRes.headers.get('etag')
+  assert.ok(etag)
+  const firstChunk = Buffer.from(await firstChunkRes.arrayBuffer())
+  assert.equal(firstChunk.length, MAX_OPEN_RANGE_BYTES)
+  assert.equal(firstChunk.compare(payload.subarray(0, MAX_OPEN_RANGE_BYTES)), 0)
+
+  // 2. Open-ended continuation Range: bytes=4194304- returns remaining 2 MiB tail.
+  const tailChunkRes = await get(url, {
+    headers: { range: `bytes=${MAX_OPEN_RANGE_BYTES}-`, 'if-range': etag },
+  })
+  assert.equal(tailChunkRes.status, 206)
+  const expectedTailBytes = totalSize - MAX_OPEN_RANGE_BYTES
+  assert.equal(Number(tailChunkRes.headers.get('content-length')), expectedTailBytes)
+  assert.equal(tailChunkRes.headers.get('content-range'), `bytes ${MAX_OPEN_RANGE_BYTES}-${totalSize - 1}/${totalSize}`)
+  const tailChunk = Buffer.from(await tailChunkRes.arrayBuffer())
+  assert.equal(tailChunk.length, expectedTailBytes)
+  assert.equal(Buffer.concat([firstChunk, tailChunk]).compare(payload), 0)
+
+  // 3. Open-ended mid-file seek Range: bytes=1048576- returns a 4 MiB window from start.
+  const seekStart = 1024 * 1024
+  const seekEnd = seekStart + MAX_OPEN_RANGE_BYTES - 1
+  const midOpenRes = await get(url, { headers: { range: `bytes=${seekStart}-` } })
+  assert.equal(midOpenRes.status, 206)
+  assert.equal(Number(midOpenRes.headers.get('content-length')), MAX_OPEN_RANGE_BYTES)
+  assert.equal(midOpenRes.headers.get('content-range'), `bytes ${seekStart}-${seekEnd}/${totalSize}`)
+  assert.equal(Buffer.from(await midOpenRes.arrayBuffer()).compare(payload.subarray(seekStart, seekEnd + 1)), 0)
+
+  // 4. Explicit bounded Range: bytes=0-1023 returns exact 1024 bytes unmodified.
+  const boundedSmallRes = await get(url, { headers: { range: 'bytes=0-1023' } })
+  assert.equal(boundedSmallRes.status, 206)
+  assert.equal(Number(boundedSmallRes.headers.get('content-length')), 1024)
+  assert.equal(boundedSmallRes.headers.get('content-range'), `bytes 0-1023/${totalSize}`)
+  assert.equal(Buffer.from(await boundedSmallRes.arrayBuffer()).compare(payload.subarray(0, 1024)), 0)
+
+  // 5. Explicit bounded Range > 4 MiB (bytes=100-5000000) is NOT truncated to 4 MiB.
+  const boundedLargeRes = await get(url, { headers: { range: 'bytes=100-5000000' } })
+  assert.equal(boundedLargeRes.status, 206)
+  assert.equal(Number(boundedLargeRes.headers.get('content-length')), 5000000 - 100 + 1)
+  assert.equal(boundedLargeRes.headers.get('content-range'), `bytes 100-5000000/${totalSize}`)
+  assert.equal(Buffer.from(await boundedLargeRes.arrayBuffer()).compare(payload.subarray(100, 5000001)), 0)
+
+  // 6. Explicit bounded Range exceeding size - 1 clamps only to size - 1.
+  const boundedClampRes = await get(url, { headers: { range: 'bytes=6000000-9999999' } })
+  assert.equal(boundedClampRes.status, 206)
+  assert.equal(boundedClampRes.headers.get('content-range'), `bytes 6000000-${totalSize - 1}/${totalSize}`)
+  assert.equal(Buffer.from(await boundedClampRes.arrayBuffer()).compare(payload.subarray(6000000)), 0)
+
+  // 7. HEAD with open-ended Range reports the 4 MiB chunk headers without body.
+  const headOpen = await get(url, { method: 'HEAD', headers: { range: 'bytes=0-' } })
+  assert.equal(headOpen.status, 206)
+  assert.equal(Number(headOpen.headers.get('content-length')), MAX_OPEN_RANGE_BYTES)
+  assert.equal(headOpen.headers.get('content-range'), `bytes 0-${MAX_OPEN_RANGE_BYTES - 1}/${totalSize}`)
+  assert.equal(await headOpen.text(), '')
+})
+
+test('resolveBackgroundVideo caches needsVideoRemux === false with 256-entry LRU bound and re-inspects when source changes', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-no-remux-cache-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const cacheDir = join(root, 'cache')
+  const videoPath = join(root, 'silent-faststart.mp4')
+  const silentFaststart = Buffer.concat([
+    buildMp4Box('ftyp', Buffer.from('isom0000', 'ascii')),
+    buildMp4Box('moov', buildTrackBox('vide')),
+    buildMp4Box('mdat', Buffer.alloc(64, 7)),
+  ])
+  await writeFile(videoPath, silentFaststart)
+
+  const remuxCalls = []
+  const exec = async (_tool, args) => {
+    remuxCalls.push(args[args.indexOf('-i') + 1])
+    await writeFile(args.at(-1), silentFaststart)
+  }
+
+  const before = videoRemuxStats()
+  // Concurrent cold burst coalesces into a single MP4 box scan.
+  const burst = await Promise.all(Array.from({ length: 4 }, () => resolveBackgroundVideo(videoPath, cacheDir, exec)))
+  for (const res of burst) {
+    assert.equal(res.path, videoPath)
+    assert.match(res.version, /^source-/)
+  }
+  const afterCold = videoRemuxStats()
+  assert.equal(afterCold.boxScans - before.boxScans, 1, 'concurrent cold requests scan MP4 boxes only once')
+  assert.equal(remuxCalls.length, 0)
+
+  // Follow-up calls hit in-memory no-remux cache with zero additional box scans.
+  for (let i = 0; i < 5; i++) {
+    const hit = await resolveBackgroundVideo(videoPath, cacheDir, exec)
+    assert.equal(hit.version, burst[0].version)
+  }
+  const afterHits = videoRemuxStats()
+  assert.equal(afterHits.boxScans, afterCold.boxScans, 'cached no-remux entries skip MP4 box scanning')
+  assert.equal(afterHits.noRemuxHits - afterCold.noRemuxHits, 5)
+
+  // Same-size mtime change invalidates the cached decision and triggers a fresh MP4 box scan.
+  await utimes(videoPath, new Date(), new Date(Date.now() + 10_000))
+  const afterTouch = await resolveBackgroundVideo(videoPath, cacheDir, exec)
+  assert.notEqual(afterTouch.version, burst[0].version)
+  assert.equal(videoRemuxStats().boxScans, afterHits.boxScans + 1, 'mtime change invalidates cache and rescans once')
+  await resolveBackgroundVideo(videoPath, cacheDir, exec)
+  assert.equal(videoRemuxStats().boxScans, afterHits.boxScans + 1, 'new revision is cached after rescan')
+
+  // Replacing the file with an audio-bearing MP4 invalidates no-remux cache and triggers remuxing.
+  const withAudio = Buffer.concat([
+    buildMp4Box('ftyp', Buffer.from('isom0000', 'ascii')),
+    buildMp4Box('moov', Buffer.concat([buildTrackBox('vide'), buildTrackBox('soun')])),
+    buildMp4Box('mdat', Buffer.alloc(64, 9)),
+  ])
+  await writeFile(videoPath, withAudio)
+  await resolveBackgroundVideo(videoPath, cacheDir, exec, new AbortController().signal)
+  assert.deepEqual(remuxCalls, [videoPath])
+
+  // Verify LRU cap at MAX_NO_VIDEO_REMUX_CACHE (256) entries.
+  const hotPath = join(root, 'lru-0.mp4')
+  for (let i = 0; i < MAX_NO_VIDEO_REMUX_CACHE + 6; i++) {
+    const candidate = join(root, `lru-${i}.mp4`)
+    await writeFile(candidate, silentFaststart)
+    await resolveBackgroundVideo(candidate, cacheDir, exec)
+    if (i === 100) {
+      // Touch lru-0 so lru-1 becomes the oldest entry evicted first.
+      await resolveBackgroundVideo(hotPath, cacheDir, exec)
+    }
+  }
+  assert.equal(videoRemuxStats().noRemuxEntries, MAX_NO_VIDEO_REMUX_CACHE)
+  const scansBeforeLruCheck = videoRemuxStats().boxScans
+  await resolveBackgroundVideo(hotPath, cacheDir, exec)
+  assert.equal(videoRemuxStats().boxScans, scansBeforeLruCheck, 'recently hit entry stays in bounded LRU cache')
+  await resolveBackgroundVideo(join(root, 'lru-1.mp4'), cacheDir, exec)
+  assert.equal(videoRemuxStats().boxScans, scansBeforeLruCheck + 1, 'evicted oldest entry rescans on next access')
 })

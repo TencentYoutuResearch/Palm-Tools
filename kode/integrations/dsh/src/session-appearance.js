@@ -1006,7 +1006,7 @@ export function registerAvatarApi(ctx, appearance, { thumbIdleMs = THUMB_PREWARM
           if (version?.startsWith('source-') && version !== sourceVersion) {
             return send(404, { error: 'Background unavailable' })
           }
-          if (canRemux) await resolveBackgroundVideo(path, cacheDir)
+          if (canRemux) await resolveBackgroundVideo(path, cacheDir, { source: info })
           return await streamBackgroundVideo(req, res, path, {
             version: sourceVersion,
             immutable: version === sourceVersion,

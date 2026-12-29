@@ -11,7 +11,14 @@ import { setTimeout as delay } from 'node:timers/promises'
 import vm from 'node:vm'
 import { deflateSync } from 'node:zlib'
 import { SessionAppearance, registerAvatarApi } from '../src/session-appearance.js'
-import { detectImageFormatAndSize, resolveOptimizedMedia, resolveBackgroundVideo, pruneMediaCache } from '../src/avatar-background.js'
+import {
+  MAX_OPEN_RANGE_BYTES,
+  detectImageFormatAndSize,
+  pruneMediaCache,
+  resolveBackgroundVideo,
+  resolveOptimizedMedia,
+  videoRemuxStats,
+} from '../src/avatar-background.js'
 
 function crc32(buffer) {
   let crc = 0xffffffff
@@ -979,4 +986,86 @@ test('video proxy larger than the source is discarded', async t => {
   assert.ok(output)
   assert.deepEqual(await readdir(cacheDir), [])
   assert.equal((await resolveBackgroundVideo(path, cacheDir, exec)).path, path)
+})
+
+test('HTTP source video route caps open-ended Range to 4 MiB, hits no-remux cache across consecutive Range requests, and rechecks on source change', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-video-range-noremux-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const avatarDir = join(root, 'gallery', '01-hero')
+  await mkdir(join(avatarDir, 'idle'), { recursive: true })
+  await writeFile(join(avatarDir, 'idle', 'frame-01.png'), 'idle')
+
+  const videTrack = mp4Box('trak', mp4Box('mdia', mp4Box('hdlr', Buffer.concat([Buffer.alloc(8), Buffer.from('vide')]))))
+  const mdatPayload = Buffer.allocUnsafe(5 * 1024 * 1024)
+  for (let i = 0; i < mdatPayload.length; i++) mdatPayload[i] = (i * 17 + (i >>> 10)) & 0xff
+  const largeFaststartSilent = Buffer.concat([
+    mp4Box('ftyp', Buffer.from('isom0000')),
+    mp4Box('moov', videTrack),
+    mp4Box('mdat', mdatPayload),
+  ])
+  const videoPath = join(avatarDir, 'background.mp4')
+  await writeFile(videoPath, largeFaststartSilent)
+
+  const appearance = new SessionAppearance({}, { list: () => [] }, {
+    avatarDirectory: root,
+    bundledAvatarDirectory: '',
+  })
+  const { get } = await startAvatarServer(t, appearance)
+  const currentVideoUrl = async () => (await (await get('/api/kode/avatars')).json()).avatars[0].backgroundVideo
+
+  const sourceUrl = await currentVideoUrl()
+  assert.match(sourceUrl, /v=source-/)
+
+  const baseline = videoRemuxStats()
+
+  // 1. First open-ended Range: bytes=0- scans MP4 boxes once and returns a 4 MiB 206 chunk.
+  const first = await get(sourceUrl, { headers: { range: 'bytes=0-' } })
+  assert.equal(first.status, 206)
+  assert.equal(Number(first.headers.get('content-length')), MAX_OPEN_RANGE_BYTES)
+  assert.equal(first.headers.get('content-range'), `bytes 0-${MAX_OPEN_RANGE_BYTES - 1}/${largeFaststartSilent.length}`)
+  const firstBytes = Buffer.from(await first.arrayBuffer())
+  assert.equal(firstBytes.length, MAX_OPEN_RANGE_BYTES)
+  assert.equal(firstBytes.compare(largeFaststartSilent.subarray(0, MAX_OPEN_RANGE_BYTES)), 0)
+  const afterFirst = videoRemuxStats()
+  assert.equal(afterFirst.boxScans - baseline.boxScans, 1)
+
+  // 2. Continuation Range: bytes=4194304- returns remaining tail and hits no-remux memory cache (0 new MP4 box scans).
+  const second = await get(sourceUrl, {
+    headers: { range: `bytes=${MAX_OPEN_RANGE_BYTES}-`, 'if-range': first.headers.get('etag') },
+  })
+  assert.equal(second.status, 206)
+  const tailLength = largeFaststartSilent.length - MAX_OPEN_RANGE_BYTES
+  assert.equal(Number(second.headers.get('content-length')), tailLength)
+  assert.equal(second.headers.get('content-range'), `bytes ${MAX_OPEN_RANGE_BYTES}-${largeFaststartSilent.length - 1}/${largeFaststartSilent.length}`)
+  const secondBytes = Buffer.from(await second.arrayBuffer())
+  assert.equal(Buffer.concat([firstBytes, secondBytes]).compare(largeFaststartSilent), 0)
+  const afterSecond = videoRemuxStats()
+  assert.equal(afterSecond.boxScans, afterFirst.boxScans, 'continuation Range must not rescan MP4 boxes')
+  assert.equal(afterSecond.noRemuxHits, afterFirst.noRemuxHits + 1)
+
+  // 3. Explicit bounded Range: bytes=0-1023 returns 1024 bytes as-is and also hits no-remux memory cache.
+  const bounded = await get(sourceUrl, { headers: { range: 'bytes=0-1023' } })
+  assert.equal(bounded.status, 206)
+  assert.equal(Number(bounded.headers.get('content-length')), 1024)
+  assert.equal(bounded.headers.get('content-range'), `bytes 0-1023/${largeFaststartSilent.length}`)
+  assert.equal(Buffer.from(await bounded.arrayBuffer()).compare(largeFaststartSilent.subarray(0, 1024)), 0)
+  const afterBounded = videoRemuxStats()
+  assert.equal(afterBounded.boxScans, afterFirst.boxScans, 'bounded Range must not rescan MP4 boxes')
+  assert.equal(afterBounded.noRemuxHits, afterSecond.noRemuxHits + 1)
+
+  // 4. Modifying the source video on disk invalidates the cached decision and triggers a fresh MP4 box scan.
+  const updatedFaststartSilent = Buffer.concat([largeFaststartSilent, mp4Box('free', Buffer.alloc(32))])
+  await writeFile(videoPath, updatedFaststartSilent)
+  await utimes(videoPath, new Date(), new Date(Date.now() + 5000))
+  const updatedUrl = await currentVideoUrl()
+  assert.notEqual(updatedUrl, sourceUrl)
+  assert.match(updatedUrl, /v=source-/)
+
+  const rescanned = await get(updatedUrl, { headers: { range: 'bytes=0-1023' } })
+  assert.equal(rescanned.status, 206)
+  assert.equal(videoRemuxStats().boxScans, afterBounded.boxScans + 1, 'modified source triggers automatic MP4 box recheck')
+
+  const cachedAfterUpdate = await get(updatedUrl, { headers: { range: 'bytes=1024-2047' } })
+  assert.equal(cachedAfterUpdate.status, 206)
+  assert.equal(videoRemuxStats().boxScans, afterBounded.boxScans + 1, 'subsequent Range on new revision hits cache again')
 })
