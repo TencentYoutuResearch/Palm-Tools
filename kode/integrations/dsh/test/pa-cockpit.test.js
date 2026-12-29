@@ -753,3 +753,37 @@ test('Inbox groups proposals and local tasks separately from reflections', () =>
     primary: [], reflections: [reflection, local],
   })
 })
+
+test('PA plus menu shares one trigger with the CLI badge and limits private chats to attachments', () => {
+  const render = new Function('h', 'Menu', 'kodeT', 'IconCheckOutlineRegular', 'IconPlusOutlineRegular', 'IconPaperclipOutlineRegular',
+    source.slice(source.indexOf('  function PaPlusMenu('), source.indexOf('  function PaRuntimeMenu(')) + 'return PaPlusMenu')(
+    (type, props, ...children) => ({ type, props, children }), 'Menu', text => text, 'check', 'plus', 'clip')
+  const calls = []
+  const props = {
+    open: true, setOpen: open => calls.push(open), attach: () => calls.push('file'),
+    backendCatalog: { current: 'one', options: [{ key: 'one', label: 'One' }, { key: 'two', label: 'Two' }] },
+    switchBackend: key => calls.push(key), manage: () => calls.push('settings'),
+    devices: [{ device_id: 'a' }, { device_id: 'b' }], setTargetDevice: id => calls.push(id),
+  }
+  const { items, anchor, onSelect } = render(props).props
+  assert.equal(items.filter(row => row.type === 'label').length, 4)
+  assert.equal(anchor.children[1].children[0], 'one')
+  anchor.children[1].props.onClick()
+  const backend = items.find(row => row.id === 'backend')
+  assert.equal(backend.label.children[1].children[0], 'one')
+  assert.equal(backend.submenu[0].label.children[1].type, 'check')
+  assert.equal(backend.submenu[1].label.children[1], false)
+  for (const row of backend.submenu) onSelect(row.id)
+  onSelect('device:b')
+  const busy = render({ ...props, runtimeDisabled: true }).props
+  assert.equal(busy.items.find(row => row.id === 'backend').submenu[1].disabled, true)
+  busy.onSelect('backend:two')
+  assert.deepEqual(calls, [false, false, false, 'two', false, 'settings', false, 'b', false])
+  calls.length = 0
+  const privateMenu = render({ ...props, incognito: true }).props
+  assert.equal(privateMenu.anchor.children[1], false)
+  assert.deepEqual(privateMenu.items.map(row => row.id), ['add', 'attach'])
+  privateMenu.onSelect('backend:two')
+  privateMenu.onSelect('attach')
+  assert.deepEqual(calls, [false, false, 'file'])
+})

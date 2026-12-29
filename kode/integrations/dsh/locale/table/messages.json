@@ -27957,6 +27957,51 @@
     "运行时": {
       "en": "Runtime"
     },
+    "引用与指令": {
+      "en": "Mentions and commands",
+      "ja": "メンションとコマンド",
+      "es": "Menciones y comandos",
+      "fr": "Mentions et commandes",
+      "de": "Erwähnungen und Befehle",
+      "ru": "Упоминания и команды",
+      "pt": "Menções e comandos"
+    },
+    "快捷上下文": {
+      "en": "Quick context",
+      "ja": "クイックコンテキスト",
+      "es": "Contexto rápido",
+      "fr": "Contexte rapide",
+      "de": "Schnellkontext",
+      "ru": "Быстрый контекст",
+      "pt": "Contexto rápido"
+    },
+    "运行后端 / CLI": {
+      "en": "Runtime backend / CLI",
+      "ja": "実行バックエンド / CLI",
+      "es": "Backend de ejecución / CLI",
+      "fr": "Backend d’exécution / CLI",
+      "de": "Laufzeit-Backend / CLI",
+      "ru": "Среда выполнения / CLI",
+      "pt": "Backend de execução / CLI"
+    },
+    "切换后端 CLI": {
+      "en": "Switch backend CLI",
+      "ja": "バックエンド CLI を切り替え",
+      "es": "Cambiar CLI del backend",
+      "fr": "Changer de CLI du backend",
+      "de": "Backend-CLI wechseln",
+      "ru": "Сменить CLI бэкенда",
+      "pt": "Alternar CLI do backend"
+    },
+    "管理 CLI 配置…": {
+      "en": "Manage CLI settings…",
+      "ja": "CLI 設定を管理…",
+      "es": "Gestionar ajustes de CLI…",
+      "fr": "Gérer les paramètres CLI…",
+      "de": "CLI-Einstellungen verwalten…",
+      "ru": "Настроить CLI…",
+      "pt": "Gerenciar configurações da CLI…"
+    },
     "切换运行时": {
       "en": "Switch runtime"
     },

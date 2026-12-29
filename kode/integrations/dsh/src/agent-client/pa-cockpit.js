@@ -697,10 +697,6 @@
     gap: 6px;
     flex: none;
   }
-  .kode-pa-plus-wrap {
-    position: relative;
-    display: inline-flex;
-  }
   .kode-pa-comp-icon-btn {
     width: 32px;
     height: 32px;
@@ -733,50 +729,49 @@
     background: var(--pa-subtle);
   }
 
-  .kode-pa-plus-menu {
-    position: absolute;
-    left: 0;
-    bottom: calc(100% + 8px);
-    min-width: 224px;
-    padding: 6px;
-    border-radius: 12px;
-    background: var(--pa-surface);
-    box-shadow: var(--pa-popover-shadow);
-    z-index: 20;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .kode-pa-plus-item {
-    width: 100%;
-    padding: 7px 10px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--pa-ink);
-    font-size: 12.5px;
-    text-align: left;
+  .kode-pa-add {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: var(--dsw-specific-selector, var(--pa-subtle));
+    color: var(--dsw-alias-label-primary, var(--pa-ink));
     cursor: pointer;
+    transition: background-color 120ms ease;
+  }
+  .kode-pa-add:hover { background: var(--dsw-alias-interactive-bg-hover-solid, var(--pa-border)); }
+  .kode-pa-add[aria-expanded="true"] { background: var(--dsw-alias-interactive-bg-active, var(--pa-border)); }
+  .kode-pa-add svg { transition: transform 160ms ease; }
+  .kode-pa-add[aria-expanded="true"] svg { transform: rotate(45deg); }
+  .kode-pa-cli-badge, .kode-pa-cli-pill {
+    max-width: 12ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--dsw-alias-label-tertiary, var(--pa-muted));
+  }
+  .kode-pa-cli-badge {
+    background: transparent;
+    border: none;
+    padding: 2px;
+    cursor: pointer;
+  }
+  .kode-pa-cli-pill {
+    background: var(--dsw-specific-selector);
+    border-radius: 999px;
+    padding: 1px 7px;
+    color: var(--dsw-alias-label-secondary);
+  }
+  .kode-pa-menu-choice {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-  }
-  .kode-pa-plus-item:hover {
-    background: var(--pa-subtle);
-  }
-  .kode-pa-plus-divider {
-    height: 1px;
-    background: var(--pa-divider);
-    margin: 4px 6px;
-  }
-  .kode-pa-plus-device {
-    padding: 4px 10px 6px;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    font-size: 11px;
-    color: var(--pa-muted);
+    gap: 12px;
   }
 
   /* Native DSH @Partner & Workspace Mention Popover */
@@ -3328,6 +3323,74 @@
     return kodeT(map[status] ?? status ?? '待拍板')
   }
 
+  function PaPlusMenu({ open, setOpen, incognito, attach, attachmentBusy, insert, pending, online,
+    backendCatalog, runtimeDisabled, switchBackend, manage, devices, targetDevice, setTargetDevice }) {
+    const current = backendCatalog.current || kodeT('默认运行时')
+    const choice = (label, active) => h('span', { className: 'kode-pa-menu-choice' },
+      label, active && h(IconCheckOutlineRegular, { size: 14 }))
+    const items = [
+      { type: 'label', id: 'add', text: kodeT('添加') },
+      { id: 'attach', label: kodeT('添加附件'), icon: h(IconPaperclipOutlineRegular, { size: 16 }), disabled: attachmentBusy },
+    ]
+    if (!incognito) {
+      items.push(
+        { type: 'separator', id: 'commands-start' },
+        { type: 'label', id: 'commands', text: kodeT('引用与指令') },
+        { id: 'mention', label: kodeT('@ 提及伙伴或工作区') },
+        { id: 'slash', label: kodeT('调用 / 指令') },
+        { type: 'separator', id: 'context-start' },
+        { type: 'label', id: 'context', text: kodeT('快捷上下文') },
+        { id: 'pending', label: kodeT('插入待拍板摘要') },
+        { id: 'status', label: kodeT('插入设备与伙伴状态') },
+        { type: 'separator', id: 'runtime-start' },
+        { type: 'label', id: 'runtime', text: kodeT('运行后端 / CLI') },
+        { id: 'backend', label: h('span', { className: 'kode-pa-menu-choice' },
+          kodeT('切换后端 CLI'), h('span', { className: 'kode-pa-cli-pill', title: current }, current)),
+          submenu: [
+            ...backendCatalog.options.map(({ key, label }) => ({
+              id: 'backend:' + key, disabled: runtimeDisabled,
+              label: choice(label === key ? key : label + ' (' + key + ')', key === current),
+            })),
+            { id: 'manage', label: kodeT('管理 CLI 配置…') },
+          ] },
+      )
+      if (devices.length > 1) items.push({
+        id: 'devices', label: kodeT('目标设备'),
+        submenu: ['', ...devices.map(d => d.device_id)].map(id => ({
+          id: 'device:' + id, label: choice(id || kodeT('自动选择主设备'), id === targetDevice),
+        })),
+      })
+    }
+    const select = id => {
+      setOpen(false)
+      if (id === 'attach') return attach()
+      if (incognito) return
+      if (id === 'manage') return manage()
+      if (id.startsWith('device:')) return setTargetDevice(id.slice(7))
+      if (id.startsWith('backend:')) {
+        const key = id.slice(8)
+        if (!runtimeDisabled && key !== backendCatalog.current) switchBackend(key)
+        return
+      }
+      if (id === 'mention') insert('@')
+      if (id === 'slash') insert('/')
+      if (id === 'pending') insert(kodeT('请核对当前 {n} 条待拍板提案并给出建议：', { n: pending }))
+      if (id === 'status') insert(kodeT('请同步当前 {n} 台在线设备的伙伴状态：', { n: online }))
+    }
+    return h(Menu, {
+      open, items, portal: true, side: 'top', align: 'start', onSelect: select, onClose: () => setOpen(false),
+      anchor: h('div', { className: 'kode-pa-comp-left' },
+        h('button', {
+          type: 'button', className: 'kode-pa-add', 'aria-label': kodeT('更多操作'),
+          'aria-haspopup': 'menu', 'aria-expanded': open, onClick: () => setOpen(!open),
+        }, h(IconPlusOutlineRegular, { size: 18 })),
+        !incognito && h('button', {
+          type: 'button', className: 'kode-pa-cli-badge', title: current,
+          'aria-haspopup': 'menu', 'aria-expanded': open, onClick: () => setOpen(!open),
+        }, current)),
+    })
+  }
+
   function PaRuntimeMenu({ value, items, fallback, disabled, onSelect, ...attributes }) {
     const [open, setOpen] = useState(false)
     const label = items.find(item => item.id === value)?.label || value || fallback
@@ -4163,7 +4226,6 @@
     const chatForceScrollRef = useRef(true)
     const wakeStreamRef = useRef(null)
     const voiceRunRef = useRef(null)
-    const plusWrapRef = useRef(null)
     // The same composition settle window as the shipped DSH Lexical keymap.
     const composition = useMemo(() => composerEnterGuard(), [])
     const files = useComposerAttachments(incognito, activeTab === 'chat' && !submitting && !rotating, setDraft, textareaRef)
@@ -4384,16 +4446,6 @@
       el.style.height = 'auto'
       el.style.height = `${Math.min(180, Math.max(44, el.scrollHeight))}px`
     }, [draft])
-
-    // Dismiss + popover on outside click.
-    useEffect(() => {
-      if (!plusMenuOpen) return
-      const onPointerDown = event => {
-        if (plusWrapRef.current && !plusWrapRef.current.contains(event.target)) setPlusMenuOpen(false)
-      }
-      document.addEventListener('pointerdown', onPointerDown)
-      return () => document.removeEventListener('pointerdown', onPointerDown)
-    }, [plusMenuOpen])
 
     // Cleanup voice recognition on unmount.
     useEffect(() => () => {
@@ -5408,63 +5460,17 @@
                           files.add(Array.from(event.target.files))
                           event.target.value = ''
                         } }),
-                        h('button', { type: 'button', className: 'kode-pa-comp-icon-btn', title: kodeT('添加附件'),
-                          disabled: submitting || rotating, onClick: () => picker.current?.click(),
-                        }, h(IconPaperclipOutlineRegular, { size: 16 })),
-                        // + quick insert menu
-                        !incognito && h('div', { className: 'kode-pa-plus-wrap', ref: plusWrapRef },
-                          h('button', {
-                            type: 'button',
-                            className: 'kode-pa-comp-icon-btn',
-                            title: kodeT('快捷插入上下文或指令'),
-                            'aria-label': kodeT('快捷插入上下文或指令'),
-                            'aria-expanded': plusMenuOpen,
-                            onClick: () => setPlusMenuOpen(open => !open),
-                          }, h(IconPlusOutlineRegular, { size: 16 })),
-                          plusMenuOpen && h('div', { className: 'kode-pa-plus-menu', role: 'menu' },
-                            h('button', {
-                              type: 'button',
-                              role: 'menuitem',
-                              className: 'kode-pa-plus-item',
-                              onClick: () => insertComposerSnippet(kodeT('请核对当前 {n} 条待拍板提案并给出建议：', { n: totalPendingCount })),
-                            }, h('span', null, kodeT('插入待拍板摘要'))),
-                            h('button', {
-                              type: 'button',
-                              role: 'menuitem',
-                              className: 'kode-pa-plus-item',
-                              onClick: () => insertComposerSnippet(kodeT('请同步当前 {n} 台在线设备的伙伴状态：', { n: onlineCount || devices.length })),
-                            }, h('span', null, kodeT('插入设备与伙伴状态'))),
-                            h('button', {
-                              type: 'button',
-                              role: 'menuitem',
-                              className: 'kode-pa-plus-item',
-                              onClick: () => insertComposerSnippet('/'),
-                            }, h('span', null, kodeT('调用 / 指令'))),
-                            h('button', {
-                              type: 'button',
-                              role: 'menuitem',
-                              className: 'kode-pa-plus-item',
-                              onClick: () => insertComposerSnippet('@'),
-                            }, h('span', null, kodeT('@ 提及伙伴或工作区'))),
-                            devices.length > 1 && h(React.Fragment, null,
-                              h('div', { className: 'kode-pa-plus-divider' }),
-                              h('label', { className: 'kode-pa-plus-device' },
-                                h('span', null, kodeT('目标设备')),
-                                h('select', {
-                                  className: 'kode-pa-select',
-                                  value: targetDevice,
-                                  'aria-label': kodeT('目标设备'),
-                                  onChange: event => setTargetDevice(event.target.value),
-                                },
-                                  h('option', { value: '' }, kodeT('自动选择主设备')),
-                                  ...devices.map(d => h('option', { key: d.device_id, value: d.device_id }, d.device_id))))))),
-
-                        h(PaRuntimeMenu, {
-                          'data-pa-runtime': 'backend', 'aria-label': kodeT('切换运行时'),
-                          value: effectiveBackend, fallback: kodeT('默认运行时'),
-                          items: backendCatalog.options.map(({ key, label }) => ({ id: key, label })),
-                          disabled: incognito || runtimeBusy || unavailable,
-                          onSelect: backendKey => void applyRuntimeUpdate({ backendKey }),
+                        h(PaPlusMenu, {
+                          open: plusMenuOpen, setOpen: setPlusMenuOpen, incognito,
+                          attach: () => picker.current?.click(), attachmentBusy: submitting || rotating,
+                          insert: insertComposerSnippet, pending: totalPendingCount, online: onlineCount || devices.length,
+                          backendCatalog, runtimeDisabled: runtimeBusy || unavailable,
+                          switchBackend: backendKey => void applyRuntimeUpdate({ backendKey }),
+                          manage: () => {
+                            try { openSettings(avatarContext.slots, 'kode-agents') }
+                            catch (error) { setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) }) }
+                          },
+                          devices, targetDevice, setTargetDevice,
                         })),
 
                       h('div', { className: 'kode-pa-comp-right' },
