@@ -129,6 +129,9 @@ class AppStrings {
   String get videoRetry => _zh ? '重试' : 'Retry';
   String get videoDownloadToPlay =>
       _zh ? '下载到本地播放' : 'Download to play';
+  String get videoOfflineCacheHint => _zh
+      ? '网络较慢或离线，正在播放本地缓存视频'
+      : 'Slow network or offline — playing cached video';
 
   // ---- PA & Memory Archive (strictly no "全局" / "Global") ----
   String get paTitle => 'PA';

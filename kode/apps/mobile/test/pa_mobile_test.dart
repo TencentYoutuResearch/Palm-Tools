@@ -2613,6 +2613,124 @@ void main() {
       expect(find.textContaining('preview on this phone has expired'), findsNothing);
     },
   );
+
+  testWidgets(
+    'PA Chat fails closed when remote mp4 attachment belongs to another session or node',
+    (tester) async {
+      const otherSessionVideo =
+          '/tmp/kode-attachments/upload-pa-2/other_session.mp4';
+      const otherNodeVideo = '/tmp/kode-attachments/upload-pa-3/other_node.mp4';
+      final api = _FakePaApi()
+        ..activeSessionCursor = '77'
+        ..sessionsById = {
+          77: SessionDto.fromJson({
+            'id': 77,
+            'title': 'PA',
+            'backend_key': 'claude',
+            'model': 'claude-sonnet-4',
+            'status': 'idle',
+            'cwd': '/Users/dev/Palm-Tools',
+            'node_id': 'node-local',
+            'tokens': {'input': 0, 'output': 0},
+          }),
+        }
+        ..historyBySession = {
+          77: [
+            Envelope.fromJson({
+              'type': 'meta',
+              'session_id': 77,
+              'node_id': 'node-local',
+              'ts': 1700000000500,
+              'payload': {'model': 'claude-sonnet-4'},
+            }),
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 42,
+              'node_id': 'node-local',
+              'ts': 1700000001000,
+              'payload': {
+                'id': 'u-mp4-other-session',
+                'role': 'user',
+                'text': composeAttachmentMessage('来自旧会话的视频', [
+                  otherSessionVideo,
+                ]),
+                'timestamp_ms': 1700000001000,
+              },
+            }),
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 77,
+              'node_id': 'node-remote-other',
+              'ts': 1700000002000,
+              'payload': {
+                'id': 'u-mp4-other-node',
+                'role': 'user',
+                'text': composeAttachmentMessage('来自其他节点的视频', [
+                  otherNodeVideo,
+                ]),
+                'timestamp_ms': 1700000002000,
+              },
+            }),
+          ],
+        };
+      final tmp = Directory.systemTemp.createTempSync('kode-pa-video-mismatch-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      const pathProviderChannel = MethodChannel(
+        'plugins.flutter.io/path_provider',
+      );
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            pathProviderChannel,
+            (call) async => tmp.path,
+          );
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pathProviderChannel, null),
+      );
+      final cache = SessionArtifactCache.withCacheDirectory(tmp);
+
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        _wrapRouter(
+          api,
+          router: router,
+          extraOverrides: [
+            sessionArtifactCacheProvider.overrideWithValue(cache),
+            videoPreviewFactoriesProvider.overrideWithValue((
+              network: (_, _) => _FakePaVideoController(),
+              file: (_) => _FakePaVideoController(),
+            )),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Tapping attachment originating from session 42 while active session is 77 must fail closed.
+      await tester.tap(find.text('other_session.mp4'));
+      await tester.pumpAndSettle();
+      expect(api.statCalls, isEmpty);
+      expect(find.byType(VideoPlayer), findsNothing);
+      expect(
+        find.textContaining('belongs to a different session'),
+        findsOneWidget,
+      );
+
+      // Tapping attachment originating from another node must also fail closed.
+      await tester.tap(find.text('other_node.mp4'));
+      await tester.pumpAndSettle();
+      expect(api.statCalls, isEmpty);
+      expect(find.byType(VideoPlayer), findsNothing);
+    },
+  );
 }
 
 class _FakePaVideoController extends ValueNotifier<VideoPlayerValue>

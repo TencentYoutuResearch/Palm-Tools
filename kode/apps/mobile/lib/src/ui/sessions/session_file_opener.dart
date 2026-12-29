@@ -1,7 +1,12 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../api/api_client.dart';
+import '../../l10n/app_strings.dart';
 import '../../protocol/attachments.dart';
 import '../../storage/session_artifacts.dart';
 import 'attachment_views.dart';
@@ -17,6 +22,37 @@ final videoPreviewFactoriesProvider = Provider<VideoPreviewFactories?>(
   (_) => null,
 );
 
+const _defaultCachedStatTimeout = Duration(milliseconds: 1200);
+
+bool _isExplicitStatDenial(Object error) =>
+    error is ApiException &&
+    (error.status == 401 ||
+        error.status == 403 ||
+        error.status == 404 ||
+        error.status == 410);
+
+bool _isTransientStatFailure(Object error) {
+  if (error is TimeoutException || error is SocketException) {
+    return true;
+  }
+  if (error is DioException) {
+    return error.response == null ||
+        error.type == DioExceptionType.connectionTimeout ||
+        error.type == DioExceptionType.sendTimeout ||
+        error.type == DioExceptionType.receiveTimeout ||
+        error.type == DioExceptionType.connectionError;
+  }
+  if (error is ApiException) {
+    if (_isExplicitStatDenial(error)) return false;
+    return error.status == 0 ||
+        error.status == 408 ||
+        error.status == 502 ||
+        error.status == 503 ||
+        error.status == 504;
+  }
+  return false;
+}
+
 /// Displays a consistent error SnackBar when opening a remote workspace file
 /// fails.
 void showRemoteFileOpenError(BuildContext context, Object error) {
@@ -26,17 +62,21 @@ void showRemoteFileOpenError(BuildContext context, Object error) {
     FormatException() => error.message,
     _ => 'Could not download or open this file.',
   };
-  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  ScaffoldMessenger.maybeOf(
+    context,
+  )?.showSnackBar(SnackBar(content: Text(message)));
 }
 
 /// Opens a remote session file or directory (video, image, HTML, text preview,
 /// binary artifact, or directory browser).
 ///
-/// For videos, checks [SessionArtifactCache.lookup] against remote metadata
-/// (`size`, plus optional `mtime` / `etag`) first so previously cached videos
-/// open immediately via `VideoPlayerController.file`. Fallback downloads reuse
-/// the cache (`forceRefresh: false`) and only force a refresh when a cached
-/// file fails to play and is evicted.
+/// For videos, checks [SessionArtifactCache.lookup] in parallel with
+/// `statSessionFile` against remote metadata (`size`, plus optional `mtime` /
+/// `etag`) so previously cached videos open immediately via
+/// `VideoPlayerController.file`. When `statSessionFile` fails transiently or
+/// times out under weak/offline networks and a valid local cached video exists,
+/// playback degrades gracefully to the local cache while explicit auth/missing
+/// errors (401/403/404/410) fail closed.
 Future<void> openSessionRemoteFile(
   BuildContext context, {
   required ApiClient api,
@@ -47,14 +87,93 @@ Future<void> openSessionRemoteFile(
   PreviewLines? lines,
   bool isDirectoryHint = false,
   bool Function()? isStillActive,
+  Duration cachedStatTimeout = _defaultCachedStatTimeout,
   NetworkVideoControllerFactory? networkControllerFactory,
   FileVideoControllerFactory? fileControllerFactory,
 }) async {
+  final hintedVideo =
+      !isDirectoryHint && attachmentKindOf(name) == AttachmentKind.video;
+
+  final Future<File?>? preloadedVideoCacheFuture = hintedVideo
+      ? cache.lookup(
+          api,
+          sessionId: sessionId,
+          remotePath: path,
+          preferredName: name,
+        )
+      : null;
+
+  final statFuture = api.statSessionFile(sessionId, path);
+  // Prevent unhandled async errors if we degrade to local cache on timeout.
+  unawaited(statFuture.then<void>((_) {}, onError: (Object _, StackTrace _) {}));
+
+  final File? preloadedVideoCache = preloadedVideoCacheFuture == null
+      ? null
+      : await preloadedVideoCacheFuture;
+
   SessionFsEntry? stat;
-  try {
-    stat = await api.statSessionFile(sessionId, path);
-  } on ApiException catch (error) {
-    if (error.error != 'unsupported') rethrow;
+  var degradedToLocalCache = false;
+  if (preloadedVideoCache != null) {
+    try {
+      stat = await statFuture.timeout(cachedStatTimeout);
+    } on TimeoutException {
+      degradedToLocalCache = true;
+      // Silently revalidate in the background so stale/revoked cache is evicted
+      // before the next open.
+      unawaited(
+        statFuture.then<void>(
+          (lateStat) async {
+            final stillValid = await cache.lookup(
+              api,
+              sessionId: sessionId,
+              remotePath: path,
+              preferredName: lateStat.name.isNotEmpty ? lateStat.name : name,
+              expectedSize: lateStat.size,
+              expectedMtime: lateStat.mtime,
+              expectedEtag: lateStat.etag,
+            );
+            if (stillValid == null) {
+              await cache.evict(
+                api,
+                sessionId: sessionId,
+                remotePath: path,
+                preferredName: name,
+              );
+            }
+          },
+          onError: (Object error, StackTrace _) async {
+            if (_isExplicitStatDenial(error)) {
+              await cache.evict(
+                api,
+                sessionId: sessionId,
+                remotePath: path,
+                preferredName: name,
+              );
+            }
+          },
+        ),
+      );
+    } on ApiException catch (error) {
+      if (error.error == 'unsupported') {
+        stat = null;
+      } else if (_isTransientStatFailure(error)) {
+        degradedToLocalCache = true;
+      } else {
+        rethrow;
+      }
+    } catch (error) {
+      if (_isTransientStatFailure(error)) {
+        degradedToLocalCache = true;
+      } else {
+        rethrow;
+      }
+    }
+  } else {
+    try {
+      stat = await statFuture;
+    } on ApiException catch (error) {
+      if (error.error != 'unsupported') rethrow;
+    }
   }
 
   if (!context.mounted || !(isStillActive?.call() ?? true)) {
@@ -77,6 +196,7 @@ Future<void> openSessionRemoteFile(
             path: childPath,
             name: childName.isEmpty ? childPath : childName,
             isStillActive: isStillActive,
+            cachedStatTimeout: cachedStatTimeout,
             networkControllerFactory: networkControllerFactory,
             fileControllerFactory: fileControllerFactory,
           );
@@ -96,17 +216,25 @@ Future<void> openSessionRemoteFile(
     final expectedSize = stat?.size;
     final expectedMtime = stat?.mtime;
     final expectedEtag = stat?.etag;
-    final cachedFile = await cache.lookup(
-      api,
-      sessionId: sessionId,
-      remotePath: path,
-      preferredName: displayName,
-      expectedSize: expectedSize,
-      expectedMtime: expectedMtime,
-      expectedEtag: expectedEtag,
-    );
+    final cachedFile = degradedToLocalCache
+        ? preloadedVideoCache
+        : await cache.lookup(
+            api,
+            sessionId: sessionId,
+            remotePath: path,
+            preferredName: displayName,
+            expectedSize: expectedSize,
+            expectedMtime: expectedMtime,
+            expectedEtag: expectedEtag,
+          );
     if (!context.mounted || !(isStillActive?.call() ?? true)) {
       return;
+    }
+
+    if (degradedToLocalCache && cachedFile != null) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(AppStrings.of(context).videoOfflineCacheHint)),
+      );
     }
 
     Future<String>? activeFallback;

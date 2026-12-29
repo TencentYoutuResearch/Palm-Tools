@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kode_mobile/src/api/api_client.dart';
+import 'package:kode_mobile/src/protocol/attachments.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
 import 'package:kode_mobile/src/storage/session_artifacts.dart';
 
@@ -342,6 +344,18 @@ void main() {
     final legacy = await api.statSessionFile(9, 'clips/legacy.mp4');
     expect(legacy.mtime, '1767050000');
     expect(legacy.etag, isNull);
+
+    // Weak ETag format from server (`W/"..."`) is preserved verbatim alongside mtimeMs.
+    final weakEntry = SessionFsEntry.fromJson({
+      'name': 'weak.mp4',
+      'mime': 'video/mp4',
+      'kind': 'video',
+      'size': 8192,
+      'mtimeMs': 1767050000999,
+      'etag': 'W/"2000-19b6f0c1a2b"',
+    });
+    expect(weakEntry.mtime, '1767050000999');
+    expect(weakEntry.etag, 'W/"2000-19b6f0c1a2b"');
   });
 
   test('SessionArtifactCache validates size, mtime, etag and reuses unchanged cache', () async {
@@ -478,6 +492,96 @@ void main() {
     );
     expect(await refreshed.file.exists(), isFalse);
     expect(await File('${refreshed.file.path}.meta.json').exists(), isFalse);
+  });
+
+  test('SessionArtifactCache rejects corrupt sidecar, isolates inflight keys by validator, and serializes concurrent forceRefresh', () async {
+    final firstDownloadStarted = Completer<void>();
+    final releaseFirstDownload = Completer<void>();
+    var requestSeq = 0;
+    final v1Bytes = [1, 2, 3, 4, 5, 6];
+    final v2Bytes = [9, 8, 7, 6, 5, 4, 3, 2];
+
+    final (_, api) = await _serve((req) async {
+      if (!req.uri.path.endsWith('/fs-download')) {
+        req.response.statusCode = 404;
+        await req.response.close();
+        return;
+      }
+      final seq = ++requestSeq;
+      if (seq == 1) {
+        firstDownloadStarted.complete();
+        await releaseFirstDownload.future;
+        req.response.statusCode = 200;
+        req.response.add(v1Bytes);
+        await req.response.close();
+        return;
+      }
+      req.response.statusCode = 200;
+      req.response.add(v2Bytes);
+      await req.response.close();
+    });
+
+    final tmp = Directory.systemTemp.createTempSync('kode-artifact-race-');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final cache = SessionArtifactCache.withCacheDirectory(tmp);
+
+    // Start normal fetch for v1 and concurrent forceRefresh for v2 on same slot.
+    final v1Future = cache.fetch(
+      api,
+      sessionId: 11,
+      remotePath: 'clips/race.mp4',
+      preferredName: 'race.mp4',
+      expectedSize: v1Bytes.length,
+      expectedMtime: '1000',
+      expectedEtag: 'W/"v1"',
+    );
+    await firstDownloadStarted.future;
+
+    final v2Future = cache.fetch(
+      api,
+      sessionId: 11,
+      remotePath: 'clips/race.mp4',
+      preferredName: 'race.mp4',
+      forceRefresh: true,
+      expectedSize: v2Bytes.length,
+      expectedMtime: '2000',
+      expectedEtag: 'W/"v2"',
+    );
+
+    // Because slot writes are serialized, the second download has not started yet.
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(requestSeq, 1);
+
+    releaseFirstDownload.complete();
+    await v1Future;
+    final v2Result = await v2Future;
+    expect(requestSeq, 2);
+
+    // Disk file and sidecar metadata remain strictly consistent (both v2).
+    expect(v2Result.file.readAsBytesSync(), v2Bytes);
+    final hitV2 = await cache.lookup(
+      api,
+      sessionId: 11,
+      remotePath: 'clips/race.mp4',
+      preferredName: 'race.mp4',
+      expectedSize: v2Bytes.length,
+      expectedMtime: '2000',
+      expectedEtag: 'W/"v2"',
+    );
+    expect(hitV2?.path, v2Result.file.path);
+
+    // Corrupt sidecar JSON must fail validation rather than silently hitting cache.
+    final metaFile = File('${v2Result.file.path}.meta.json');
+    metaFile.writeAsStringSync('{not-valid-json');
+    expect(
+      await cache.lookup(
+        api,
+        sessionId: 11,
+        remotePath: 'clips/race.mp4',
+        preferredName: 'race.mp4',
+      ),
+      isNull,
+    );
   });
 }
 

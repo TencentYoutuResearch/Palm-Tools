@@ -84,14 +84,14 @@ class _FakeMediaApi extends ApiClient {
        );
 
   List<int> bytes;
-  SessionFsEntry Function(int sessionId, String path) statBuilder;
+  Future<SessionFsEntry> Function(int sessionId, String path) statBuilder;
   int downloadCount = 0;
 
   @override
   Future<Map<String, String>> mediaHeaders() async => const {};
 
   @override
-  Future<SessionFsEntry> statSessionFile(int sessionId, String path) async =>
+  Future<SessionFsEntry> statSessionFile(int sessionId, String path) =>
       statBuilder(sessionId, path);
 
   @override
@@ -189,7 +189,7 @@ void main() {
       var remoteEtag = '"v1"';
       final api = _FakeMediaApi(
         bytes: mp4Bytes,
-        statBuilder: (_, _) => SessionFsEntry(
+        statBuilder: (_, _) async => SessionFsEntry(
           name: 'demo.mp4',
           mime: 'video/mp4',
           kind: 'video',
@@ -286,7 +286,7 @@ void main() {
       final goodBytes = List<int>.generate(48, (i) => i + 10);
       final api = _FakeMediaApi(
         bytes: goodBytes,
-        statBuilder: (_, _) => SessionFsEntry(
+        statBuilder: (_, _) async => SessionFsEntry(
           name: 'broken.mp4',
           mime: 'video/mp4',
           kind: 'video',
@@ -545,6 +545,176 @@ void main() {
       downloadCompleter.complete('/tmp/timeout_downloaded.mp4');
       await tester.pumpAndSettle();
       expect(find.byType(VideoPlayer), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'offline or slow statSessionFile degrades gracefully to local cached video while 403/404 fails closed',
+    (tester) async {
+      final mp4Bytes = List<int>.generate(64, (i) => i + 5);
+      final lateStat = Completer<SessionFsEntry>();
+      var mode = 'offline';
+      final api = _FakeMediaApi(
+        bytes: mp4Bytes,
+        statBuilder: (_, _) {
+          if (mode == 'offline') {
+            return Future<SessionFsEntry>.error(
+              const SocketException('network unreachable'),
+            );
+          }
+          if (mode == 'slow') {
+            return lateStat.future;
+          }
+          if (mode == 'forbidden') {
+            return Future<SessionFsEntry>.error(
+              ApiException(403, 'forbidden', 'access denied'),
+            );
+          }
+          return Future<SessionFsEntry>.error(
+            ApiException(404, 'not_found', 'file removed'),
+          );
+        },
+      );
+
+      final tmp = Directory.systemTemp.createTempSync('kode-video-offline-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final cache = SessionArtifactCache.withCacheDirectory(tmp);
+      await tester.runAsync(
+        () => cache.fetch(
+          api,
+          sessionId: 7,
+          remotePath: '/work/cached.mp4',
+          preferredName: 'cached.mp4',
+          expectedSize: mp4Bytes.length,
+          expectedMtime: '1000',
+          expectedEtag: 'W/"v1"',
+        ),
+      );
+
+      final openedSources = <String>[];
+      Object? caughtError;
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: const [
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          supportedLocales: const [Locale('zh'), Locale('en')],
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  caughtError = null;
+                  try {
+                    await openSessionRemoteFile(
+                      context,
+                      api: api,
+                      cache: cache,
+                      sessionId: 7,
+                      path: '/work/cached.mp4',
+                      name: 'cached.mp4',
+                      cachedStatTimeout: const Duration(milliseconds: 40),
+                      networkControllerFactory: (_, _) {
+                        openedSources.add('network');
+                        return _FakeVideoController(source: 'network');
+                      },
+                      fileControllerFactory: (file) {
+                        openedSources.add('file:${file.path}');
+                        return _FakeVideoController(source: 'file');
+                      },
+                    );
+                  } catch (e) {
+                    caughtError = e;
+                  }
+                },
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // 1. Offline SocketException -> degrades immediately to local cached video.
+      await tester.tap(find.text('open'));
+      await _pumpUntil(
+        tester,
+        () => find.byType(VideoPlayer).evaluate().isNotEmpty,
+      );
+      await tester.pumpAndSettle();
+      expect(caughtError, isNull);
+      expect(openedSources, hasLength(1));
+      expect(openedSources.single, startsWith('file:'));
+      expect(find.text('网络较慢或离线，正在播放本地缓存视频'), findsOneWidget);
+
+      Navigator.of(tester.element(find.byType(VideoPlayer))).pop();
+      await tester.pumpAndSettle();
+
+      // 2. Explicit 403 -> fail-closed even when local cached file exists.
+      mode = 'forbidden';
+      openedSources.clear();
+      await tester.tap(find.text('open'));
+      await _pumpUntil(tester, () => caughtError != null);
+      await tester.pumpAndSettle();
+      expect(
+        caughtError,
+        isA<ApiException>().having((e) => e.status, 'status', 403),
+      );
+      expect(openedSources, isEmpty);
+      expect(find.byType(VideoPlayer), findsNothing);
+
+      // 3. Explicit 404 -> fail-closed even when local cached file exists.
+      mode = 'not_found';
+      caughtError = null;
+      await tester.tap(find.text('open'));
+      await _pumpUntil(tester, () => caughtError != null);
+      await tester.pumpAndSettle();
+      expect(
+        caughtError,
+        isA<ApiException>().having((e) => e.status, 'status', 404),
+      );
+      expect(openedSources, isEmpty);
+
+      // 4. Slow stat exceeding cachedStatTimeout -> plays cached file without blocking,
+      // and late stale stat evicts cache in background.
+      mode = 'slow';
+      caughtError = null;
+      await tester.tap(find.text('open'));
+      await _pumpUntil(
+        tester,
+        () => find.byType(VideoPlayer).evaluate().isNotEmpty,
+      );
+      await tester.pumpAndSettle();
+      expect(openedSources, hasLength(1));
+      expect(openedSources.single, startsWith('file:'));
+
+      // Complete late stat with changed etag -> background revalidation evicts stale cache.
+      lateStat.complete(
+        SessionFsEntry(
+          name: 'cached.mp4',
+          mime: 'video/mp4',
+          kind: 'video',
+          size: mp4Bytes.length,
+          mtime: '2000',
+          etag: 'W/"v2"',
+        ),
+      );
+      File? afterEvict;
+      for (var i = 0; i < 40; i++) {
+        await tester.pump();
+        afterEvict = await tester.runAsync<File?>(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          return cache.lookup(
+            api,
+            sessionId: 7,
+            remotePath: '/work/cached.mp4',
+            preferredName: 'cached.mp4',
+          );
+        });
+        if (afterEvict == null) break;
+      }
+      expect(afterEvict, isNull);
     },
   );
 }

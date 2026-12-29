@@ -85,12 +85,16 @@ class _PaTranscriptItem {
   final String type;
   final int ts;
   final Map<String, dynamic> payload;
+  final int? sessionId;
+  final String? nodeId;
 
   const _PaTranscriptItem({
     required this.key,
     required this.type,
     required this.ts,
     required this.payload,
+    this.sessionId,
+    this.nodeId,
   });
 }
 
@@ -689,6 +693,8 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
       case 'meta':
         _meta = {
           ..._meta,
+          if (env.nodeId != null && env.nodeId!.trim().isNotEmpty)
+            'node_id': env.nodeId!.trim(),
           for (final entry in env.payload.entries)
             if (entry.value != null || entry.key == 'reasoning_effort')
               entry.key: entry.value,
@@ -700,6 +706,8 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           type: 'message',
           ts: env.ts,
           payload: _messagePayload(env.payload),
+          sessionId: env.sessionId,
+          nodeId: env.nodeId,
         );
         if (incoming.payload['role'] == 'user' &&
             incoming.payload['text'] == '' &&
@@ -797,6 +805,8 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     if (old.key == item.key &&
         old.type == item.type &&
         old.ts == item.ts &&
+        old.sessionId == item.sessionId &&
+        old.nodeId == item.nodeId &&
         protocolValuesEqual(old.payload, item.payload)) {
       return;
     }
@@ -1214,6 +1224,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           key: 'pa-local-${entry.clientMsgId}',
           type: 'message',
           ts: entry.createdAt.millisecondsSinceEpoch,
+          sessionId: entry.sessionId,
           payload: {
             'role': 'user',
             'text': entry.text,
@@ -1236,16 +1247,55 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     });
   }
 
+  String? _targetSessionNodeId(int sessionId) {
+    final metaNode = (_meta['node_id'] as String?)?.trim();
+    if (metaNode != null && metaNode.isNotEmpty) return metaNode;
+    final state = ref.read(paStateProvider).valueOrNull?.data;
+    if (state != null) {
+      final key = '$sessionId';
+      for (final device in state.devices) {
+        for (final partner in device.partners) {
+          if (partner.mainSessionId == key) {
+            final node = partner.messagingNodeId?.trim();
+            if (node != null && node.isNotEmpty) return node;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
   Future<void> _openRemoteWorkspaceFile({
+    required int? originSessionId,
+    String? originNodeId,
     required String path,
     required String name,
     PreviewLines? lines,
     bool isDirectoryHint = false,
   }) async {
-    final sessionId = _boundSessionId ?? ref.read(paVisibleSessionProvider);
-    if (sessionId == null) {
+    final activeSessionId =
+        _boundSessionId ?? ref.read(paVisibleSessionProvider);
+    if (originSessionId == null || activeSessionId == null) {
       throw const FormatException(
         'Connect to the desktop to preview this file.',
+      );
+    }
+    // Fail-closed: never silently open an attachment against a different
+    // visible session than the message's originating session.
+    if (originSessionId != activeSessionId) {
+      throw const FormatException(
+        'This attachment belongs to a different session and cannot be opened here.',
+      );
+    }
+    final normalizedOriginNode = originNodeId?.trim();
+    final targetNode = _targetSessionNodeId(originSessionId);
+    if (normalizedOriginNode != null &&
+        normalizedOriginNode.isNotEmpty &&
+        targetNode != null &&
+        targetNode.isNotEmpty &&
+        normalizedOriginNode != targetNode) {
+      throw const FormatException(
+        'This attachment belongs to a different device and cannot be opened here.',
       );
     }
     final api = ref.read(apiClientProvider);
@@ -1259,7 +1309,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
       context,
       api: api,
       cache: ref.read(sessionArtifactCacheProvider),
-      sessionId: sessionId,
+      sessionId: originSessionId,
       path: path,
       name: name,
       lines: lines,
@@ -1267,17 +1317,23 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
       isStillActive: () =>
           mounted &&
           (_boundSessionId ?? ref.read(paVisibleSessionProvider)) ==
-              sessionId &&
+              originSessionId &&
           identical(ref.read(apiClientProvider), api),
       networkControllerFactory: factories?.network,
       fileControllerFactory: factories?.file,
     );
   }
 
-  Future<void> _openRemoteAttachment(String path) async {
+  Future<void> _openRemoteAttachment(
+    String path, {
+    required int? originSessionId,
+    String? originNodeId,
+  }) async {
     final name = path.split(RegExp(r'[\\/]')).last;
     try {
       await _openRemoteWorkspaceFile(
+        originSessionId: originSessionId,
+        originNodeId: originNodeId,
         path: path,
         name: name.isEmpty ? path : name,
       );
@@ -1286,7 +1342,11 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     }
   }
 
-  Future<void> _openLink(String raw) async {
+  Future<void> _openLink(
+    String raw, {
+    required int? originSessionId,
+    String? originNodeId,
+  }) async {
     try {
       final link = MessageLink.parse(raw);
       if (link is WebsiteLink) {
@@ -1294,10 +1354,13 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
         return;
       }
       final file = link as WorkspaceFileLink;
-      if ((_boundSessionId ?? ref.read(paVisibleSessionProvider)) == null) {
+      if (originSessionId == null ||
+          (_boundSessionId ?? ref.read(paVisibleSessionProvider)) == null) {
         return;
       }
       await _openRemoteWorkspaceFile(
+        originSessionId: originSessionId,
+        originNodeId: originNodeId,
         path: file.path,
         name: file.name,
         lines: file.lines,
@@ -2132,8 +2195,8 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
             },
           );
         }
-        final hasSession =
-            (_boundSessionId ?? ref.read(paVisibleSessionProvider)) != null;
+        final originSessionId = item.sessionId;
+        final originNodeId = item.nodeId;
         return _PaMessageBubble(
           privatePreviews: _privateFiles?.privatePreviews,
           role: item.payload['role'] as String? ?? 'assistant',
@@ -2145,8 +2208,18 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           contextProposalTitle:
               item.payload['pa_context_proposal_title'] as String?,
           markdownCache: _markdownCache,
-          onOpenLink: _openLink,
-          onOpenRemote: hasSession ? _openRemoteAttachment : null,
+          onOpenLink: (raw) => _openLink(
+            raw,
+            originSessionId: originSessionId,
+            originNodeId: originNodeId,
+          ),
+          onOpenRemote: originSessionId == null
+              ? null
+              : (path) => _openRemoteAttachment(
+                  path,
+                  originSessionId: originSessionId,
+                  originNodeId: originNodeId,
+                ),
         );
       case 'tool_use':
         if (item.payload['relay_tool'] is Map) {
