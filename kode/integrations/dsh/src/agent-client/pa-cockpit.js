@@ -4232,7 +4232,7 @@
             report && h(PanelMarkdown, { text: paReportMarkdown(report.markdown), className: 'kode-pa-report' })))))
   }
 
-  function KodePaPage({ sessions, renderSlot, openSession } = {}) {
+  function KodePaPage({ sessions, openSession } = {}) {
     const [activeTab, setActiveTab] = useState('chat')
     const [paState, setPaState] = useState(null)
     const [proposals, setProposals] = useState([])
@@ -5469,7 +5469,7 @@
                           'data-pa-open-session': item.sessionId,
                           onClick: () => void openPartnerSession(item.sessionId),
                         }, kodeT('查看会话')))))),
-                  h(ComposerShell, { renderSlot, files },
+                  h(ComposerShell, { files },
                     mentionOpen && h('div', {
                       className: 'kode-pa-mention-popover',
                       role: 'listbox',

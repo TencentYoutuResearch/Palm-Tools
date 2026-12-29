@@ -535,12 +535,11 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       }
       openBotChat = openBotSession
       scope.slots.inject('main', () => {
-        const KodePaMainPage = ({ renderSlot }) => h(KodePaPage, {
-          renderSlot,
+        const KodePaMainPage = () => h(KodePaPage, {
           sessions: scope.sessions,
           openSession: openBotSession,
         })
-        return scope.slots.register({ name: 'main', key: 'kode-pa', children: { 'conversation.input.attachments': { kind: 'single', scope: 'session-maybe' } } }, KodePaMainPage)
+        return scope.slots.register({ name: 'main', key: 'kode-pa' }, KodePaMainPage)
       })
       scope.slots.inject('main', () => {
         const KodeMemoryMainPage = () => h('div', { className: 'kode-settings-main' }, h(KodeMemoryPage, { slots: scope.slots, openSession: openBotSession }))
