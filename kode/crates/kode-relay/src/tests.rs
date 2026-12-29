@@ -741,12 +741,12 @@ async fn media_seek_streams_only_the_requested_bytes_from_the_desktop() {
     ] {
         let response = tokio::spawn(async move { request.send().await.unwrap() });
         let frame = agent.frame().await;
-        assert_eq!(frame["payload"]["stat_only"], true);
+        assert_eq!(frame["payload"]["operation"], "stat");
         assert_eq!(frame["payload"]["offset"], 0);
         assert!(frame["payload"]["chunk_limit"].is_null());
         agent.send(json!({"type":"setup.result", "request_id":frame["request_id"],
             "boot_id":"boot-1", "status":200, "body":{
-                "mime":"video/mp4", "size":60_000_000, "mtime":"1.00000000"
+                "mime":"video/mp4", "size":60_000_000, "kind":"video", "mtimeMs":1000,"etag":etag
             }})).await;
         let response = response.await.unwrap();
         assert_eq!(response.status(), status);

@@ -909,6 +909,22 @@ mod tests {
             })).await;
             assert_eq!(status, 403, "{operation:?}");
         }
+        for operation in ["list", "archive"] {
+            let (status, _) = remote::file(&ctx, json!({
+                "local_session_id": id(0), "path": outside, "operation": operation,
+                "archive_id": uuid::Uuid::new_v4().to_string(),
+            })).await;
+            assert_eq!(status, 403, "{operation}");
+        }
+        let attachment_root = crate::attachments::root();
+        fs::create_dir_all(&attachment_root).unwrap();
+        let attachment = tempfile::Builder::new().suffix(".mp4").tempfile_in(attachment_root).unwrap();
+        fs::write(attachment.path(), b"abc").unwrap();
+        let (status, part) = remote::file(&ctx, json!({
+            "local_session_id": id(0), "path": attachment.path(), "media": true,
+        })).await;
+        assert_eq!(status, 200, "{part}");
+        assert_eq!(part["data"], "YWJj");
         let (status, restricted_stat) = remote::file(&ctx, json!({
             "local_session_id": id(0), "path": "precedence.md", "operation": "stat",
         })).await;

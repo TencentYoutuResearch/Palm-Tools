@@ -1351,7 +1351,7 @@ async fn proxy(
         &uri,
         method,
         body.map(|b| b.0),
-        (is_media_path(uri.path()) || is_artifact_json(uri.path())).then_some(&headers),
+        artifact_headers(uri.path(), &headers),
     )
     .await?;
     Ok(decorate_response(transport, &path, response).await?)
@@ -1725,6 +1725,10 @@ fn is_artifact_json(path: &str) -> bool {
         || path.ends_with("/fs-stat") || path.ends_with("/fs-list")
 }
 
+fn artifact_headers<'a>(path: &str, headers: &'a HeaderMap) -> Option<&'a HeaderMap> {
+    (is_media_path(path) || is_artifact_json(path)).then_some(headers)
+}
+
 fn is_media_path(path: &str) -> bool {
     path.ends_with("/media") || path.ends_with("/fs-download") || path.ends_with("/fs-archive")
 }
@@ -1743,12 +1747,27 @@ async fn response(r: reqwest::Response) -> Result<Response, Error> {
     let mut out = Response::builder().status(status);
     for name in [
         header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_RANGE,
-        header::ACCEPT_RANGES, header::CACHE_CONTROL, header::CONTENT_DISPOSITION, header::ETAG, header::VARY,
+        header::ACCEPT_RANGES, header::CACHE_CONTROL, header::CONTENT_DISPOSITION, header::ETAG,
         header::HeaderName::from_static("x-content-type-options"),
     ] {
         if let Some(value) = r.headers().get(&name) {
             out = out.header(name, value);
         }
+    }
+    let mut vary = Vec::new();
+    for value in r.headers().get_all(header::VARY) {
+        for field in value.as_bytes().split(|&byte| byte == b',') {
+            let field = field.trim_ascii();
+            if !field.is_empty() && !vary.iter().any(|seen: &&[u8]| seen.eq_ignore_ascii_case(field)) {
+                vary.push(field);
+            }
+        }
+    }
+    if vary.contains(&b"*".as_slice()) {
+        out = out.header(header::VARY, "*");
+    } else if !vary.is_empty() {
+        let fields = vary.join(b", ".as_slice());
+        out = out.header(header::VARY, axum::http::HeaderValue::from_bytes(&fields).unwrap());
     }
     Ok(out.body(axum::body::Body::from_stream(r.bytes_stream())).unwrap())
 }
@@ -1764,6 +1783,8 @@ mod tests {
             let etag = "W/\"4-1.00000000\"";
             let mut response = Response::builder()
                 .header(header::ETAG, etag)
+                .header(header::VARY, "Authorization, X-Kode-Device")
+                .header(header::VARY, "authorization, X-Kode-Node-Id")
                 .header(header::ACCEPT_RANGES, "bytes")
                 .header(header::CACHE_CONTROL, "private, max-age=0, must-revalidate");
             if headers.get(header::IF_NONE_MATCH).is_some_and(|value| value == etag) {
@@ -1795,9 +1816,36 @@ mod tests {
         let cached = response(forward_media_headers(client.get(&url), Some(&headers))
             .send().await.unwrap()).await.unwrap();
         assert_eq!(cached.status(), 304);
+        assert_eq!(cached.headers()[header::VARY], "Authorization, X-Kode-Device, X-Kode-Node-Id");
         assert_eq!(cached.headers()[header::ETAG], etag);
         assert!(axum::body::to_bytes(cached.into_body(), 0).await.unwrap().is_empty());
         server.abort();
+    }
+
+    #[test]
+    fn conditional_headers_are_gated_to_artifact_paths() {
+        let client = media_client();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::RANGE, "bytes=0-1".parse().unwrap());
+        headers.insert(header::IF_NONE_MATCH, "\"tag\"".parse().unwrap());
+        for (path, expected) in [
+            ("/api/v1/sessions/1/media", true),
+            ("/api/v1/sessions/1/fs-download", true),
+            ("/api/v1/sessions/1/fs-archive", true),
+            ("/api/v1/sessions/1/fs-stat", true),
+            ("/api/v1/sessions/1/file-preview", true),
+            ("/api/v1/images/1", true),
+            ("/api/v1/backends", false),
+            ("/api/v1/sessions/1/history", false),
+        ] {
+            let request = forward_media_headers(
+                client.get(format!("http://example.com{path}")),
+                artifact_headers(path, &headers),
+            ).build().unwrap();
+            for name in [header::RANGE, header::IF_NONE_MATCH] {
+                assert_eq!(request.headers().contains_key(name), expected, "{path}");
+            }
+        }
     }
 
     fn status(backends: Value, device_id: Option<&str>) -> CloudSyncStatus {

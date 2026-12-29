@@ -80,7 +80,8 @@ pub fn range(value: &str, size: u64) -> Option<(u64, u64)> {
 }
 
 pub const REVALIDATE: &str = "private, max-age=0, must-revalidate";
-pub const VARY: &str = "Authorization, X-Kode-Device, X-Kode-Worker-Id";
+pub const VARY: &str =
+    "Authorization, X-Kode-Node-Id, X-Kode-Device, X-Kode-Device-Id, X-Kode-Worker-Id";
 pub const NO_STORE: &str = "private, no-store";
 
 /// Optional additions to the file preview setup payload. Legacy readers ignore
@@ -165,6 +166,25 @@ mod tests {
 
     #[test]
     fn media_ranges_and_types() {
+        for (value, size, expected) in [
+            ("bytes=0-", 0, None),
+            ("bytes=-1", 0, None),
+            ("bytes=-0", 10, None),
+            (
+                "bytes=0-18446744073709551615",
+                u64::MAX,
+                Some((0, u64::MAX)),
+            ),
+            ("bytes=18446744073709551615-", u64::MAX, None),
+            ("bytes=0-18446744073709551616", u64::MAX, None),
+        ] {
+            assert_eq!(range(value, size), expected, "{value}");
+        }
+        let vary: std::collections::HashSet<_> = VARY.split(", ").collect();
+        assert_eq!(vary.len(), VARY.split(", ").count());
+        for name in std::iter::once(crate::NODE_HEADER).chain(crate::LEGACY_NODE_HEADERS) {
+            assert!(vary.contains(name), "{name}");
+        }
         assert_eq!(range("bytes=3-5", 10), Some((3, 6)));
         assert_eq!(range("bytes=3-", 10), Some((3, 10)));
         assert_eq!(range("bytes=-3", 10), Some((7, 10)));

@@ -25,6 +25,25 @@ fn request_payload(base: &Value, offset: u64, options: ReadOptions) -> Value {
     payload
 }
 
+fn validator(size: u64, reply: &Value) -> Option<String> {
+    if let Some(stamp) = reply["mtime"].as_str() {
+        return weak_etag(size, stamp);
+    }
+    let tag = reply["etag"].as_str()?;
+    let stamp = tag
+        .strip_prefix(&format!("W/\"{size:x}-"))?
+        .strip_suffix('"')?;
+    let (seconds, nanos) = stamp.split_once('.')?;
+    let millis = u64::from_str_radix(seconds, 16)
+        .ok()?
+        .checked_mul(1000)?
+        .checked_add(u64::from_str_radix(nanos, 16).ok()? / 1_000_000)?;
+    if reply["mtimeMs"].as_u64()? != millis {
+        return None;
+    }
+    weak_etag(size, stamp)
+}
+
 /// Set up a ranged response, then read at most three chunks ahead of the client.
 /// Dropping the body drops the in-flight RPC futures and their pending guards.
 pub async fn serve<F, Fut, E>(
@@ -79,28 +98,31 @@ where
         Some(ByteRange::From { start, .. }) if options.stat_only.is_none() => start,
         _ => 0,
     };
-    let (mut status, mut first) = read(request_payload(&payload, offset, options)).await?;
-    // A legacy reader can reject the optional fields or reject an offset past
-    // EOF before reporting the file size. Retry with the original payload shape
-    // so we can still produce HTTP 416 and resolve suffix ranges.
     let mut legacy = false;
+    let (mut status, mut first) = if stat_only && !archive {
+        let mut stat = request_payload(&payload, 0, ReadOptions::default());
+        stat["operation"] = json!("stat");
+        let (status, mut metadata) = read(stat).await?;
+        if matches!(status, 400 | 405 | 415 | 501)
+            || (status == 200
+                && metadata["kind"] != "directory"
+                && (metadata["size"].as_u64().is_none()
+                    || metadata["kind"].as_str().is_none()
+                    || (!download && metadata.get("mime").is_none())))
+        {
+            read(request_payload(&payload, offset, options)).await?
+        } else {
+            if status == 200 && download && metadata["kind"] != "directory" {
+                metadata["mime"] = json!("application/octet-stream");
+            }
+            (status, metadata)
+        }
+    } else {
+        read(request_payload(&payload, offset, options)).await?
+    };
     if status == 400 && (options.stat_only.is_some() || options.chunk_limit.is_some()) {
         legacy = true;
-        if stat_only {
-            let mut stat = request_payload(&payload, 0, ReadOptions::default());
-            stat["operation"] = json!("stat");
-            (status, first) = read(stat).await?;
-            if status == 200 && first["kind"].is_string() && first["kind"] != "directory" {
-                if download {
-                    first["mime"] = json!("application/octet-stream");
-                }
-            } else if status == 400 || status == 501 {
-                (status, first) =
-                    read(request_payload(&payload, 0, ReadOptions::default())).await?;
-            }
-        } else {
-            (status, first) = read(request_payload(&payload, 0, ReadOptions::default())).await?;
-        }
+        (status, first) = read(request_payload(&payload, 0, ReadOptions::default())).await?;
     }
     if status != 200 {
         return Ok((
@@ -120,23 +142,19 @@ where
     if first["kind"] == "directory" || first["mime"].as_str() != Some(mime) {
         return Ok(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
     }
-    let mtime = first["mtime"]
-        .as_str()
-        .filter(|_| !archive)
-        .map(str::to_owned);
-    let etag = mtime.as_deref().and_then(|mtime| weak_etag(size, mtime));
+    let etag = (!archive).then(|| validator(size, &first)).flatten();
     let mut out = Response::builder()
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_TYPE, mime)
         .header(header::VARY, VARY)
         .header("x-content-type-options", "nosniff");
-    if let Some(etag) = etag {
+    if let Some(etag) = &etag {
         out = out
-            .header(header::ETAG, &etag)
+            .header(header::ETAG, etag)
             .header(header::CACHE_CONTROL, REVALIDATE);
         if validators
             .iter()
-            .any(|value| value.to_str().is_ok_and(|value| etag_matches(value, &etag)))
+            .any(|value| value.to_str().is_ok_and(|value| etag_matches(value, etag)))
         {
             return Ok(out.status(304).body(Body::empty()).unwrap());
         }
@@ -176,7 +194,7 @@ where
     let chunks = stream::iter((start..end).step_by(CHUNK as usize)).map(move |offset| {
         let length = CHUNK.min(end - offset);
         let initial = first.take();
-        let mtime = mtime.clone();
+        let etag = etag.clone();
         let options = if archive || legacy {
             ReadOptions::default()
         } else {
@@ -211,9 +229,9 @@ where
             if part["size"].as_u64() != Some(size)
                 || part["offset"].as_u64() != Some(offset)
                 || part["mime"].as_str() != Some(mime)
-                || mtime
-                    .as_deref()
-                    .is_some_and(|mtime| part["mtime"].as_str() != Some(mtime))
+                || etag
+                    .as_ref()
+                    .is_some_and(|etag| validator(size, &part).as_ref() != Some(etag))
             {
                 return Err(invalid());
             }
@@ -258,10 +276,10 @@ mod tests {
                 "clip.mp4",
                 json!({}),
                 |payload| async move {
-                    assert_eq!(payload, json!({"offset":0,"stat_only":true}));
+                    assert_eq!(payload, json!({"offset":0,"operation":"stat"}));
                     Ok::<_, ()>((
                         200,
-                        json!({"mime":"video/mp4","size":10,"mtime":"1.00000000"}),
+                        json!({"mime":"video/mp4","size":10,"kind":"video","mtimeMs":1000,"etag":weak_etag(10,"1.00000000")}),
                     ))
                 },
                 false,
@@ -305,7 +323,10 @@ mod tests {
                     (200, json!({"kind":"video","mime":"video/mp4","size":10}))
                 } else {
                     assert_eq!(payload["stat_only"], true);
-                    (400, json!({}))
+                    (
+                        200,
+                        json!({"kind":"video","mime":"video/mp4","size":10,"data":"YWJj"}),
+                    )
                 }))
             },
             false,
@@ -316,7 +337,47 @@ mod tests {
         assert_eq!(result.status(), 200);
         assert_eq!(result.headers()[header::CONTENT_LENGTH], "10");
         assert_eq!(result.headers()[header::VARY], VARY);
-        assert_eq!(calls.lock().unwrap().len(), 2);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [json!({"operation":"stat","offset":0})]
+        );
+    }
+
+    #[test]
+    fn range_headers_cover_empty_files_and_multiple_fields() {
+        for (values, size, expected) in [
+            (&["bytes=0-"][..], 0, 416),
+            (&["bytes=-1"][..], 0, 416),
+            (&["bytes=-0"][..], 10, 416),
+            (&["bytes=0-1", "bytes=4-5"][..], 10, 200),
+        ] {
+            let mut headers = HeaderMap::new();
+            for value in values {
+                headers.append(header::RANGE, value.parse().unwrap());
+            }
+            let response = serve(
+                &headers,
+                Method::GET,
+                "clip.mp4",
+                json!({}),
+                move |_| async move {
+                    Ok::<_, ()>((200, json!({"size":size,"mime":"video/mp4","kind":"video"})))
+                },
+                false,
+            )
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+            assert_eq!(response.status(), expected);
+            if expected == 416 {
+                assert_eq!(
+                    response.headers()[header::CONTENT_RANGE],
+                    format!("bytes */{size}")
+                );
+            } else {
+                assert!(!response.headers().contains_key(header::CONTENT_RANGE));
+            }
+        }
     }
 
     #[test]

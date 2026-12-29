@@ -195,7 +195,11 @@ async fn setup_requests_are_scoped_and_creates_are_not_replayed() {
         assert_eq!(payload["offset"], offset);
         let mut body = json!({"size":100,"mime":"video/mp4","mtime":"1.00000000"});
         if stat_only {
-            assert_eq!(payload["stat_only"], true);
+            assert_eq!(payload["operation"], "stat");
+            body["kind"] = json!("video");
+            body["mtime"] = Value::Null;
+            body["mtimeMs"] = json!(1000);
+            body["etag"] = json!(etag);
             assert!(payload.get("chunk_limit").is_none());
         } else {
             assert_eq!(payload["chunk_limit"], 2);
