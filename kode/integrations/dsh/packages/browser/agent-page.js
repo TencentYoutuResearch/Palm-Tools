@@ -21,7 +21,17 @@ const STAGE_LABELS = {
   screenshot: '截取页面画面',
   browser: '浏览器操作',
 }
-const STRUCTURED_CODE_RE = /^(?:AUTH_REQUIRED|CAPTCHA_REQUIRED|NAV_TIMEOUT|NO_TAB|NO_HOST_BROWSER|INVALID_URL|FORBIDDEN_ORIGIN)/
+const STRUCTURED_CODES = new Set([
+  'AUTH_REQUIRED',
+  'CAPTCHA_REQUIRED',
+  'NAV_TIMEOUT',
+  'OP_TIMEOUT',
+  'NO_TAB',
+  'NO_HOST_BROWSER',
+  'FORBIDDEN_ORIGIN',
+  'INVALID_URL',
+])
+const STRUCTURED_CODE_PREFIX_RE = /^(AUTH_REQUIRED|CAPTCHA_REQUIRED|NAV_TIMEOUT|OP_TIMEOUT|NO_TAB|NO_HOST_BROWSER|FORBIDDEN_ORIGIN|INVALID_URL)(?:[:：]\s*|$)/
 
 function stageLabel(stage) {
   return STAGE_LABELS[stage] ?? '浏览器操作'
@@ -29,6 +39,35 @@ function stageLabel(stage) {
 
 function stripElectronIpcPrefix(message) {
   return String(message ?? '').replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '').trim()
+}
+
+function sanitizeUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return undefined
+  try {
+    const parsed = new URL(rawUrl)
+    if (['http:', 'https:'].includes(parsed.protocol)) {
+      return `${parsed.origin}${parsed.pathname}`
+    }
+  } catch {}
+  return undefined
+}
+
+function hostOf(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return undefined
+  try {
+    const parsed = new URL(rawUrl)
+    if (['http:', 'https:'].includes(parsed.protocol)) return parsed.hostname
+  } catch {}
+  return undefined
+}
+
+function extractUrlFromText(text) {
+  const match = String(text ?? '').match(/https?:\/\/[^\s）)"'<>]+/i)
+  return match ? sanitizeUrl(match[0]) : undefined
+}
+
+function sanitizeUrlsInText(text) {
+  return String(text ?? '').replace(/https?:\/\/[^\s）)"'<>]+/gi, match => sanitizeUrl(match) ?? match)
 }
 
 function isTimeoutLike(error, message) {
@@ -39,28 +78,83 @@ function isAbortLike(error, message) {
   return error?.name === 'AbortError' || /\babort(?:ed)?\b/i.test(message)
 }
 
-function formatBrowserError(error, { stage = 'browser', url = '' } = {}) {
-  const raw = stripElectronIpcPrefix(error?.message ?? '')
-  const code = typeof error?.code === 'string' ? error.code : ''
-  const urlSuffix = url ? `（当前地址：${url}）` : ''
-  if (STRUCTURED_CODE_RE.test(raw)) return raw.slice(0, 400)
+function createCodedError(code, message, extra = {}) {
+  return Object.assign(new Error(message), { code, ...extra })
+}
+
+/**
+ * Known structured error codes return `{ code, message, url?, loginHost? }`
+ * with sanitized `origin+pathname` URL; ordinary/unknown errors stay short
+ * Simplified Chinese strings.
+ */
+function formatBrowserErrorPayload(error, { stage = 'browser', url = '' } = {}) {
+  if (error?.browserError && typeof error.browserError === 'object') {
+    return error.browserError
+  }
+  const raw = sanitizeUrlsInText(stripElectronIpcPrefix(error?.message ?? ''))
+  const prefixMatch = raw.match(STRUCTURED_CODE_PREFIX_RE)
+  const explicitCode = typeof error?.code === 'string' && STRUCTURED_CODES.has(error.code)
+    ? error.code
+    : prefixMatch?.[1]
+
+  const candidateUrl = sanitizeUrl(error?.url) ?? extractUrlFromText(raw) ?? sanitizeUrl(url)
+  const urlSuffix = candidateUrl ? `（当前地址：${candidateUrl}）` : ''
+  const resolveLoginHost = code => {
+    if (code !== 'AUTH_REQUIRED' && code !== 'CAPTCHA_REQUIRED') return undefined
+    return (typeof error?.loginHost === 'string' && error.loginHost) ? error.loginHost : hostOf(candidateUrl)
+  }
+
+  if (explicitCode) {
+    const message = (raw || `${explicitCode}：${stageLabel(stage)}失败${urlSuffix}。`).slice(0, 400)
+    const loginHost = resolveLoginHost(explicitCode)
+    return {
+      code: explicitCode,
+      message,
+      ...(candidateUrl ? { url: candidateUrl } : {}),
+      ...(loginHost ? { loginHost } : {}),
+    }
+  }
+
   if (isTimeoutLike(error, raw)) {
-    return `NAV_TIMEOUT：${stageLabel(stage)}超时${urlSuffix}，页面加载过慢或等待认证响应，请检查网络或手动打开页面后重试。`.slice(0, 400)
+    const timeoutCode = stage === 'navigate' ? 'NAV_TIMEOUT' : 'OP_TIMEOUT'
+    const message = `${timeoutCode}：${stageLabel(stage)}超时${urlSuffix}，页面加载过慢或等待认证响应，请检查网络或手动打开页面后重试。`.slice(0, 400)
+    return {
+      code: timeoutCode,
+      message,
+      ...(candidateUrl ? { url: candidateUrl } : {}),
+    }
   }
+
   if (isAbortLike(error, raw)) {
-    return `NAV_TIMEOUT：${stageLabel(stage)}已中断或超时${urlSuffix}，请重试。`.slice(0, 400)
+    const timeoutCode = stage === 'navigate' ? 'NAV_TIMEOUT' : 'OP_TIMEOUT'
+    const message = `${timeoutCode}：${stageLabel(stage)}已中断或超时${urlSuffix}，请重试。`.slice(0, 400)
+    return {
+      code: timeoutCode,
+      message,
+      ...(candidateUrl ? { url: candidateUrl } : {}),
+    }
   }
-  if (code && STRUCTURED_CODE_RE.test(code)) {
-    return `${code}：${raw || `${stageLabel(stage)}失败`}${urlSuffix}`.slice(0, 400)
-  }
+
   if (raw && /[\u4e00-\u9fff]/.test(raw)) {
     return raw.slice(0, 400)
   }
   return `侧栏浏览器${stageLabel(stage)}未能完成${urlSuffix}，请稍后重试。`.slice(0, 400)
 }
 
+function wrapBrowserError(error, ctxState) {
+  const payload = formatBrowserErrorPayload(error, ctxState)
+  const message = typeof payload === 'string' ? payload : payload.message
+  return Object.assign(new Error(message), {
+    browserError: payload,
+    ...(typeof payload === 'object' ? { code: payload.code, url: payload.url, loginHost: payload.loginHost } : {}),
+  })
+}
+
 function computeStepTimeoutMs(expiresAt) {
-  return Math.min(20000, Math.max(1500, expiresAt - Date.now() - 1500))
+  const remaining = expiresAt - Date.now()
+  if (remaining <= 0) return 0
+  if (remaining < 1500) return Math.max(1, remaining)
+  return Math.min(20000, Math.max(1500, remaining - 1500))
 }
 
 function wait(ms, signal) {
@@ -97,7 +191,7 @@ function raceWithSignal(promise, signal) {
 function pageUrl(element) {
   const url = element.getURL()
   if (!URL.canParse(url) || !['http:', 'https:'].includes(new URL(url).protocol)) {
-    throw new Error('NO_TAB：当前会话尚未打开有效的 HTTP(S) 页面，请先调用 navigate 访问目标网址。')
+    throw createCodedError('NO_TAB', 'NO_TAB：当前会话尚未打开有效的 HTTP(S) 页面，请先调用 navigate 访问目标网址。')
   }
   return url
 }
@@ -180,12 +274,16 @@ function guestFor(page) {
 function validateNavigateUrl(rawUrl, parseAddress) {
   const raw = typeof rawUrl === 'string' && rawUrl.length <= 8192 && URL.canParse(rawUrl) ? new URL(rawUrl) : undefined
   if (!raw || !['http:', 'https:'].includes(raw.protocol) || raw.username || raw.password) {
-    throw new Error('侧栏浏览器仅支持不含账号密码的 HTTP(S) 网址。')
+    throw createCodedError('INVALID_URL', 'INVALID_URL：侧栏浏览器仅支持不含账号密码的 HTTP(S) 网址。')
   }
   const origin = typeof globalThis.location?.origin === 'string' ? globalThis.location.origin : undefined
   const target = parseAddress ? parseAddress(raw.href, origin) : { ok: true, target: { kind: raw.protocol === 'https:' ? 'https' : 'http', url: raw.href, title: raw.hostname } }
   if (!target?.ok) {
-    throw new Error('该网址无法在侧栏浏览器中访问（不支持访问 DSH 自身地址或受限协议）。')
+    throw createCodedError(
+      'FORBIDDEN_ORIGIN',
+      'FORBIDDEN_ORIGIN：该网址无法在侧栏浏览器中访问（不支持访问 DSH 自身地址或受限协议）。',
+      { url: sanitizeUrl(raw.href) },
+    )
   }
   return target.target ?? { kind: raw.protocol === 'https:' ? 'https' : 'http', url: raw.href, title: raw.hostname }
 }
@@ -195,7 +293,8 @@ async function runCommand(sidebar, pages, selection, command) {
   const ctxState = { stage: request?.action ?? 'browser', url: typeof request?.url === 'string' ? request.url : '' }
   try {
     if (!request || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
-      throw new Error('NAV_TIMEOUT：浏览器请求已过期，请重试。')
+      const code = request?.action === 'navigate' ? 'NAV_TIMEOUT' : 'OP_TIMEOUT'
+      throw createCodedError(code, `${code}：浏览器请求已过期，请重试。`)
     }
     const stepTimeoutMs = computeStepTimeoutMs(expiresAt)
     const signal = AbortSignal.any([selection.signal, AbortSignal.timeout(stepTimeoutMs)])
@@ -250,11 +349,15 @@ async function runCommand(sidebar, pages, selection, command) {
         const state = page?.frame.getSnapshot()
         if (state?.target?.url) ctxState.url = state.target.url
         if (state?.navState?.authSignal) {
-          throw new Error(state.navState.authSignal.message)
+          const auth = state.navState.authSignal
+          throw createCodedError(auth.code, auth.message, { url: auth.url, loginHost: auth.loginHost })
         }
         if (state?.error) {
-          const desc = state.error.description ? `（${state.error.description}）` : ''
-          throw new Error(`侧栏浏览器无法加载页面${desc}。`)
+          const desc = String(state.error.description ?? '').trim()
+          if (desc && (STRUCTURED_CODE_PREFIX_RE.test(desc) || /[\u4e00-\u9fff]/.test(desc))) {
+            throw new Error(desc)
+          }
+          throw new Error(`侧栏浏览器无法加载页面${desc ? `（${desc}）` : ''}。`)
         }
         const live = Boolean(page && guestFor(page)?.live())
         if (!live || state?.address !== 'observed') return
@@ -276,7 +379,7 @@ async function runCommand(sidebar, pages, selection, command) {
     if (selected?.kind !== 'browser') {
       const existing = findSessionBrowserTab(sidebar, pages, selection)
       if (!existing) {
-        throw new Error('NO_TAB：当前会话尚未打开浏览器页面，请先调用 navigate 访问目标网址。')
+        throw createCodedError('NO_TAB', 'NO_TAB：当前会话尚未打开浏览器页面，请先调用 navigate 访问目标网址。')
       }
       ensureExpanded(sidebar)
       if (typeof sidebar.focus === 'function') {
@@ -297,22 +400,34 @@ async function runCommand(sidebar, pages, selection, command) {
     signal.throwIfAborted()
     let page = boundPage()
     let guest = page && guestFor(page)
-    if (autoRevealed && !guest?.live()) {
-      await until(() => {
-        current()
-        page = boundPage()
-        guest = page && guestFor(page)
-        return Boolean(guest?.live())
-      }, signal)
+    // Briefly wait for guest.live() even if already expanded so a collapse/expand
+    // remount race does not falsely report "still loading".
+    if (!guest?.live()) {
+      const waitBudget = Math.min(autoRevealed ? stepTimeoutMs : 1500, stepTimeoutMs)
+      const liveSignal = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, waitBudget))])
+      try {
+        await until(() => {
+          current()
+          page = boundPage()
+          guest = page && guestFor(page)
+          const auth = guest?.authSignal?.()
+          if (auth) throw createCodedError(auth.code, auth.message, { url: auth.url, loginHost: auth.loginHost })
+          return Boolean(guest?.live())
+        }, liveSignal)
+      } catch (waitError) {
+        if (signal.aborted || STRUCTURED_CODES.has(waitError?.code)) throw waitError
+      }
     }
     const authSignal = guest?.authSignal?.()
-    if (authSignal) throw new Error(authSignal.message)
+    if (authSignal) {
+      throw createCodedError(authSignal.code, authSignal.message, { url: authSignal.url, loginHost: authSignal.loginHost })
+    }
     if (!guest?.live() || guest.loading()) {
       throw new Error('侧栏浏览器页面仍在加载中，请稍后重试。')
     }
     const url = guest.url()
     if (!url) {
-      throw new Error('NO_TAB：当前会话尚未打开有效的 HTTP(S) 页面，请先调用 navigate 访问目标网址。')
+      throw createCodedError('NO_TAB', 'NO_TAB：当前会话尚未打开有效的 HTTP(S) 页面，请先调用 navigate 访问目标网址。')
     }
     ctxState.url = url
     const assertPage = () => {
@@ -375,7 +490,7 @@ async function runCommand(sidebar, pages, selection, command) {
     }
     return { ok: true }
   } catch (error) {
-    throw new Error(formatBrowserError(error, ctxState))
+    throw wrapBrowserError(error, ctxState)
   }
 }
 
@@ -385,10 +500,11 @@ async function runBackgroundCommand(worker, command) {
   try {
     const native = globalThis.kodeDesktop?.browser
     if (typeof native?.request !== 'function') {
-      throw new Error('NO_HOST_BROWSER：当前环境未连接到桌面宿主浏览器。')
+      throw createCodedError('NO_HOST_BROWSER', 'NO_HOST_BROWSER：当前环境未连接到桌面宿主浏览器。')
     }
     if (!request || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
-      throw new Error('NAV_TIMEOUT：后台浏览器请求已过期，请重试。')
+      const code = request?.action === 'navigate' ? 'NAV_TIMEOUT' : 'OP_TIMEOUT'
+      throw createCodedError(code, `${code}：后台浏览器请求已过期，请重试。`)
     }
     const targetSessionId = command.sessionId ?? request.sessionId
     if (typeof targetSessionId !== 'string' || !SESSION_ID_RE.test(targetSessionId)) {
@@ -437,7 +553,7 @@ async function runBackgroundCommand(worker, command) {
     }
     return result ?? { ok: true }
   } catch (error) {
-    throw new Error(formatBrowserError(error, ctxState))
+    throw wrapBrowserError(error, ctxState)
   }
 }
 
@@ -467,7 +583,7 @@ async function execute(sidebar, pages, selection, command) {
   try {
     completed = { result: await runCommand(sidebar, pages, selection, command) }
   } catch (error) {
-    completed = { error: formatBrowserError(error, { stage: command?.request?.action, url: command?.request?.url }) }
+    completed = { error: formatBrowserErrorPayload(error, { stage: command?.request?.action, url: command?.request?.url }) }
   }
   if (!selection.signal.aborted) {
     await send(selection, 'result', { id: command.id, ...completed }, AbortSignal.any([selection.signal, AbortSignal.timeout(12000)]))
@@ -479,7 +595,7 @@ async function executeBackground(worker, command) {
   try {
     completed = { result: await runBackgroundCommand(worker, command) }
   } catch (error) {
-    completed = { error: formatBrowserError(error, { stage: command?.request?.action, url: command?.request?.url }) }
+    completed = { error: formatBrowserErrorPayload(error, { stage: command?.request?.action, url: command?.request?.url }) }
   }
   if (!worker.signal.aborted) {
     const targetSessionId = command?.sessionId ?? command?.request?.sessionId

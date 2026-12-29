@@ -14,7 +14,7 @@ function observable(first) {
   }
 }
 
-test('sidebar polling owns its host and tab, discards old references, reports Chinese errors, and stops when hidden', { timeout: 3000 }, async t => {
+test('sidebar polling owns its host and tab, discards old references, reports Chinese/structured errors, and stops when hidden', { timeout: 3000 }, async t => {
   const url = 'https://example.com/'
   const current = observable({ key: 'session-a' })
   const hostState = observable({ current: 'local', switching: false })
@@ -101,6 +101,8 @@ test('sidebar polling owns its host and tab, discards old references, reports Ch
 
   a.abort()
   bind('session-a', { tabId: 'tab-a', signal: new AbortController().signal }, fakePage('reopened page'))
+  // Ordinary errors stay short Simplified Chinese strings
+  assert.equal(typeof (await send({ action: 'click', ref })).error, 'string')
   assert.match((await send({ action: 'click', ref })).error, /重新获取侧栏浏览器页面快照/)
   const reopened = (await send({ action: 'snapshot' })).result
   assert.equal(reopened.title, 'reopened page')
@@ -115,7 +117,10 @@ test('sidebar polling owns its host and tab, discards old references, reports Ch
   assert.match((await send({ action: 'screenshot' })).error, /页面已发生变化/)
   pressChanged = true
   assert.match((await send({ action: 'press', key: 'Enter' })).error, /页面已发生变化/)
-  assert.match((await send({ action: 'press', key: 'Enter' }, Date.now() - 1)).error, /NAV_TIMEOUT.*已过期/)
+  // Known expired timeout returns structured error object
+  const expiredPress = await send({ action: 'press', key: 'Enter' }, Date.now() - 1)
+  assert.equal(expiredPress.error.code, 'OP_TIMEOUT')
+  assert.match(expiredPress.error.message, /已过期/)
 
   const oldClient = calls[0].clientId
   hostState.set({ current: 'ssh-test', switching: true })
@@ -134,7 +139,7 @@ test('sidebar polling owns its host and tab, discards old references, reports Ch
   assert.equal(calls.at(-1).host, 'ssh-test')
 })
 
-test('navigate expands sidebar first, non-navigation auto-focuses/expands existing browser tab, and missing tab reports NO_TAB', { timeout: 4000 }, async t => {
+test('navigate expands sidebar first, non-navigation auto-focuses/expands and waits for live race, and missing tab reports structured NO_TAB', { timeout: 4000 }, async t => {
   const current = observable({ key: 'session-nav' })
   const hostState = observable({ current: 'local', switching: false })
   const doc = new EventTarget()
@@ -170,6 +175,7 @@ test('navigate expands sidebar first, non-navigation auto-focuses/expands existi
   const tabs = [active]
   const events = []
   let boundRef
+  let liveFlag = true
   const sidebarRight = {
     commandTarget: () => ({ sessionId: 'session-nav' }),
     active: () => active,
@@ -189,7 +195,7 @@ test('navigate expands sidebar first, non-navigation auto-focuses/expands existi
       const url = opts.params.url
       const page = {
         frame: {
-          agentReady: true,
+          get agentReady() { return liveFlag },
           getSnapshot: () => ({
             address: 'observed',
             target: { url, title: 'Opened' },
@@ -225,9 +231,12 @@ test('navigate expands sidebar first, non-navigation auto-focuses/expands existi
     return delivered
   }
 
-  // 1. Snapshot with no browser tab reports Chinese NO_TAB
+  // 1. Snapshot with no browser tab reports structured NO_TAB object
   const noTab = await send({ action: 'snapshot' })
-  assert.equal(noTab.error, 'NO_TAB：当前会话尚未打开浏览器页面，请先调用 navigate 访问目标网址。')
+  assert.deepEqual(noTab.error, {
+    code: 'NO_TAB',
+    message: 'NO_TAB：当前会话尚未打开浏览器页面，请先调用 navigate 访问目标网址。',
+  })
 
   // 2. Navigate expands sidebar BEFORE calling openTab
   const nav = await send({ action: 'navigate', url: 'https://example.org/docs' })
@@ -243,10 +252,16 @@ test('navigate expands sidebar first, non-navigation auto-focuses/expands existi
   assert.equal(expanded, true)
   assert.equal(active.id, 'tab-browser-1')
   assert.ok(events.includes('focus:tab-browser-1'))
+
+  // 4. Already-expanded active browser tab transiently not live (remount race) waits briefly instead of failing
+  liveFlag = false
+  setTimeout(() => { liveFlag = true }, 80)
+  const recovered = await send({ action: 'snapshot' })
+  assert.equal(recovered.result.title, 'Opened')
 })
 
-test('timeouts never leak raw DOMException: signal timed out and convert to Chinese NAV_TIMEOUT with stage and URL', { timeout: 5000 }, async t => {
-  const current = observable({ key: 'session-timeout' })
+test('structured error objects sanitize query strings, never leak raw DOMException, and include loginHost for AUTH_REQUIRED', { timeout: 5000 }, async t => {
+  const current = observable({ key: 'session-err' })
   const hostState = observable({ current: 'local', switching: false })
   const doc = new EventTarget()
   doc.visibilityState = 'visible'
@@ -276,22 +291,34 @@ test('timeouts never leak raw DOMException: signal timed out and convert to Chin
     },
   }
   const sidebarRight = {
-    commandTarget: () => ({ sessionId: 'session-timeout' }),
-    active: () => ({ id: 'tab-t', kind: 'browser' }),
+    commandTarget: () => ({ sessionId: 'session-err' }),
+    active: () => ({ id: 'tab-e', kind: 'browser' }),
     isExpanded: () => true,
   }
   const scope = {
     uiSession: { adapter: { current } }, kodeTransport: transport,
     effect(install) { cleanup = install() },
   }
+  let mode = 'timeout'
   const bind = installSidebarBrowserAgent(
     { inject(_names, install) { install(scope) }, sidebarRight },
     href => ({ ok: true, target: { kind: 'https', url: href, title: 'Slow' } }),
   )
-  bind('session-timeout', { tabId: 'tab-t', signal: new AbortController().signal }, {
+  bind('session-err', { tabId: 'tab-e', signal: new AbortController().signal }, {
     frame: {
       agentReady: true,
-      getSnapshot: () => ({ target: { url: 'https://slow.example.com/' }, loading: false }),
+      getSnapshot: () => ({
+        target: { url: 'https://slow.example.com/report?secret=123' },
+        loading: false,
+        navState: mode === 'auth' ? {
+          authSignal: {
+            code: 'AUTH_REQUIRED',
+            url: 'https://bcp.passport.woa.com/login',
+            loginHost: 'bcp.passport.woa.com',
+            message: 'AUTH_REQUIRED：页面已重定向至统一认证/SSO 登录页（https://bcp.passport.woa.com/login），请先在桌面侧栏手动完成登录后重试。',
+          },
+        } : undefined,
+      }),
       loadUrl() {},
       agent() {
         return Promise.reject(new DOMException('The signal has been aborted: signal timed out', 'TimeoutError'))
@@ -300,17 +327,31 @@ test('timeouts never leak raw DOMException: signal timed out and convert to Chin
   })
   t.after(() => { cleanup?.(); delete globalThis.document; delete globalThis.location })
 
-  while (!pendingPoll) await new Promise(resolve => setImmediate(resolve))
-  const delivered = new Promise(resolve => { resolveResult = resolve })
-  const poll = pendingPoll
-  pendingPoll = undefined
-  poll({ id: 'cmd-timeout', request: { action: 'snapshot' }, expiresAt: Date.now() + 5000 })
-  const res = await delivered
-  assert.match(res.error, /^NAV_TIMEOUT：获取页面快照超时（当前地址：https:\/\/slow\.example\.com\/）/)
-  assert.ok(!/DOMException|signal timed out/i.test(res.error))
+  const send = async (request, expiresAt = Date.now() + 5000) => {
+    while (!pendingPoll) await new Promise(resolve => setImmediate(resolve))
+    const delivered = new Promise(resolve => { resolveResult = resolve })
+    const poll = pendingPoll
+    pendingPoll = undefined
+    poll({ id: 'cmd-err', request, expiresAt })
+    return delivered
+  }
+
+  // 1. TimeoutError -> structured OP_TIMEOUT with sanitized URL (no ?secret=123, no DOMException)
+  const timeoutRes = await send({ action: 'snapshot' })
+  assert.equal(timeoutRes.error.code, 'OP_TIMEOUT')
+  assert.equal(timeoutRes.error.url, 'https://slow.example.com/report')
+  assert.ok(!timeoutRes.error.message.includes('secret=123'))
+  assert.ok(!/DOMException|signal timed out/i.test(timeoutRes.error.message))
+
+  // 2. AUTH_REQUIRED -> structured object with loginHost + sanitized URL
+  mode = 'auth'
+  const authRes = await send({ action: 'snapshot' })
+  assert.equal(authRes.error.code, 'AUTH_REQUIRED')
+  assert.equal(authRes.error.url, 'https://bcp.passport.woa.com/login')
+  assert.equal(authRes.error.loginHost, 'bcp.passport.woa.com')
 })
 
-test('desktop host-level background worker persists across visibilityState hidden and routes offscreen commands with ephemeral flag', { timeout: 4000 }, async t => {
+test('desktop host-level background worker persists across visibilityState hidden, clamps near-expiry timeoutMs, and routes ephemeral commands', { timeout: 4000 }, async t => {
   const current = observable({ key: 'session-fg' })
   const hostState = observable({ current: 'local', switching: false })
   const doc = new EventTarget()
@@ -403,7 +444,22 @@ test('desktop host-level background worker persists across visibilityState hidde
   assert.equal(nativeCalls[0].ephemeral, true)
   assert.ok(nativeCalls[0].timeoutMs > 15000 && nativeCalls[0].timeoutMs <= 20000)
 
-  // Application origin is blocked even in background worker
+  // Near-expiry (< 1500ms) clamps timeoutMs to actual remaining ms instead of inflating to 1500ms
+  while (!bgPoll) await new Promise(resolve => setImmediate(resolve))
+  const nearExpiry = new Promise(resolve => { resolveBgResult = resolve })
+  const deliverNear = bgPoll
+  bgPoll = undefined
+  deliverNear({
+    id: 'bg-cmd-near',
+    sessionId: 'wecom-ext-42',
+    ephemeral: true,
+    request: { action: 'snapshot' },
+    expiresAt: Date.now() + 450,
+  })
+  await nearExpiry
+  assert.ok(nativeCalls[1].timeoutMs > 0 && nativeCalls[1].timeoutMs <= 460, `expected clamped timeoutMs <= 460, got ${nativeCalls[1].timeoutMs}`)
+
+  // Application origin is blocked with structured FORBIDDEN_ORIGIN object
   while (!bgPoll) await new Promise(resolve => setImmediate(resolve))
   const blocked = new Promise(resolve => { resolveBgResult = resolve })
   const deliverBlocked = bgPoll
@@ -412,11 +468,13 @@ test('desktop host-level background worker persists across visibilityState hidde
     id: 'bg-cmd-2',
     sessionId: 'wecom-ext-42',
     ephemeral: true,
-    request: { action: 'navigate', url: 'http://127.0.0.1:43100/private' },
+    request: { action: 'navigate', url: 'http://127.0.0.1:43100/private?token=abc' },
     expiresAt: Date.now() + 20000,
   })
   const blockedRes = await blocked
-  assert.match(blockedRes.error, /不支持访问 DSH 自身地址/)
+  assert.equal(blockedRes.error.code, 'FORBIDDEN_ORIGIN')
+  assert.equal(blockedRes.error.url, 'http://127.0.0.1:43100/private')
+  assert.match(blockedRes.error.message, /不支持访问 DSH 自身地址/)
 
   // Host switching releases the background worker cleanly
   hostState.set({ current: 'ssh-1', switching: true })

@@ -117,12 +117,49 @@ var STAGE_LABELS = {
   screenshot: "\u622A\u53D6\u9875\u9762\u753B\u9762",
   browser: "\u6D4F\u89C8\u5668\u64CD\u4F5C"
 };
-var STRUCTURED_CODE_RE = /^(?:AUTH_REQUIRED|CAPTCHA_REQUIRED|NAV_TIMEOUT|NO_TAB|NO_HOST_BROWSER|INVALID_URL|FORBIDDEN_ORIGIN)/;
+var STRUCTURED_CODES = /* @__PURE__ */ new Set([
+  "AUTH_REQUIRED",
+  "CAPTCHA_REQUIRED",
+  "NAV_TIMEOUT",
+  "OP_TIMEOUT",
+  "NO_TAB",
+  "NO_HOST_BROWSER",
+  "FORBIDDEN_ORIGIN",
+  "INVALID_URL"
+]);
+var STRUCTURED_CODE_PREFIX_RE = /^(AUTH_REQUIRED|CAPTCHA_REQUIRED|NAV_TIMEOUT|OP_TIMEOUT|NO_TAB|NO_HOST_BROWSER|FORBIDDEN_ORIGIN|INVALID_URL)(?:[:：]\s*|$)/;
 function stageLabel(stage) {
   return STAGE_LABELS[stage] ?? "\u6D4F\u89C8\u5668\u64CD\u4F5C";
 }
 function stripElectronIpcPrefix(message) {
   return String(message ?? "").replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "").trim();
+}
+function sanitizeUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl) return void 0;
+  try {
+    const parsed = new URL(rawUrl);
+    if (["http:", "https:"].includes(parsed.protocol)) {
+      return `${parsed.origin}${parsed.pathname}`;
+    }
+  } catch {
+  }
+  return void 0;
+}
+function hostOf(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl) return void 0;
+  try {
+    const parsed = new URL(rawUrl);
+    if (["http:", "https:"].includes(parsed.protocol)) return parsed.hostname;
+  } catch {
+  }
+  return void 0;
+}
+function extractUrlFromText(text) {
+  const match = String(text ?? "").match(/https?:\/\/[^\s）)"'<>]+/i);
+  return match ? sanitizeUrl(match[0]) : void 0;
+}
+function sanitizeUrlsInText(text) {
+  return String(text ?? "").replace(/https?:\/\/[^\s）)"'<>]+/gi, (match) => sanitizeUrl(match) ?? match);
 }
 function isTimeoutLike(error, message) {
   return error?.name === "TimeoutError" || /signal timed out|timed?\s*out/i.test(message);
@@ -130,27 +167,68 @@ function isTimeoutLike(error, message) {
 function isAbortLike(error, message) {
   return error?.name === "AbortError" || /\babort(?:ed)?\b/i.test(message);
 }
-function formatBrowserError(error, { stage = "browser", url = "" } = {}) {
-  const raw = stripElectronIpcPrefix(error?.message ?? "");
-  const code = typeof error?.code === "string" ? error.code : "";
-  const urlSuffix = url ? `\uFF08\u5F53\u524D\u5730\u5740\uFF1A${url}\uFF09` : "";
-  if (STRUCTURED_CODE_RE.test(raw)) return raw.slice(0, 400);
+function createCodedError(code, message, extra = {}) {
+  return Object.assign(new Error(message), { code, ...extra });
+}
+function formatBrowserErrorPayload(error, { stage = "browser", url = "" } = {}) {
+  if (error?.browserError && typeof error.browserError === "object") {
+    return error.browserError;
+  }
+  const raw = sanitizeUrlsInText(stripElectronIpcPrefix(error?.message ?? ""));
+  const prefixMatch = raw.match(STRUCTURED_CODE_PREFIX_RE);
+  const explicitCode = typeof error?.code === "string" && STRUCTURED_CODES.has(error.code) ? error.code : prefixMatch?.[1];
+  const candidateUrl = sanitizeUrl(error?.url) ?? extractUrlFromText(raw) ?? sanitizeUrl(url);
+  const urlSuffix = candidateUrl ? `\uFF08\u5F53\u524D\u5730\u5740\uFF1A${candidateUrl}\uFF09` : "";
+  const resolveLoginHost = (code) => {
+    if (code !== "AUTH_REQUIRED" && code !== "CAPTCHA_REQUIRED") return void 0;
+    return typeof error?.loginHost === "string" && error.loginHost ? error.loginHost : hostOf(candidateUrl);
+  };
+  if (explicitCode) {
+    const message = (raw || `${explicitCode}\uFF1A${stageLabel(stage)}\u5931\u8D25${urlSuffix}\u3002`).slice(0, 400);
+    const loginHost = resolveLoginHost(explicitCode);
+    return {
+      code: explicitCode,
+      message,
+      ...candidateUrl ? { url: candidateUrl } : {},
+      ...loginHost ? { loginHost } : {}
+    };
+  }
   if (isTimeoutLike(error, raw)) {
-    return `NAV_TIMEOUT\uFF1A${stageLabel(stage)}\u8D85\u65F6${urlSuffix}\uFF0C\u9875\u9762\u52A0\u8F7D\u8FC7\u6162\u6216\u7B49\u5F85\u8BA4\u8BC1\u54CD\u5E94\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u6216\u624B\u52A8\u6253\u5F00\u9875\u9762\u540E\u91CD\u8BD5\u3002`.slice(0, 400);
+    const timeoutCode = stage === "navigate" ? "NAV_TIMEOUT" : "OP_TIMEOUT";
+    const message = `${timeoutCode}\uFF1A${stageLabel(stage)}\u8D85\u65F6${urlSuffix}\uFF0C\u9875\u9762\u52A0\u8F7D\u8FC7\u6162\u6216\u7B49\u5F85\u8BA4\u8BC1\u54CD\u5E94\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u6216\u624B\u52A8\u6253\u5F00\u9875\u9762\u540E\u91CD\u8BD5\u3002`.slice(0, 400);
+    return {
+      code: timeoutCode,
+      message,
+      ...candidateUrl ? { url: candidateUrl } : {}
+    };
   }
   if (isAbortLike(error, raw)) {
-    return `NAV_TIMEOUT\uFF1A${stageLabel(stage)}\u5DF2\u4E2D\u65AD\u6216\u8D85\u65F6${urlSuffix}\uFF0C\u8BF7\u91CD\u8BD5\u3002`.slice(0, 400);
-  }
-  if (code && STRUCTURED_CODE_RE.test(code)) {
-    return `${code}\uFF1A${raw || `${stageLabel(stage)}\u5931\u8D25`}${urlSuffix}`.slice(0, 400);
+    const timeoutCode = stage === "navigate" ? "NAV_TIMEOUT" : "OP_TIMEOUT";
+    const message = `${timeoutCode}\uFF1A${stageLabel(stage)}\u5DF2\u4E2D\u65AD\u6216\u8D85\u65F6${urlSuffix}\uFF0C\u8BF7\u91CD\u8BD5\u3002`.slice(0, 400);
+    return {
+      code: timeoutCode,
+      message,
+      ...candidateUrl ? { url: candidateUrl } : {}
+    };
   }
   if (raw && /[\u4e00-\u9fff]/.test(raw)) {
     return raw.slice(0, 400);
   }
   return `\u4FA7\u680F\u6D4F\u89C8\u5668${stageLabel(stage)}\u672A\u80FD\u5B8C\u6210${urlSuffix}\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002`.slice(0, 400);
 }
+function wrapBrowserError(error, ctxState) {
+  const payload = formatBrowserErrorPayload(error, ctxState);
+  const message = typeof payload === "string" ? payload : payload.message;
+  return Object.assign(new Error(message), {
+    browserError: payload,
+    ...typeof payload === "object" ? { code: payload.code, url: payload.url, loginHost: payload.loginHost } : {}
+  });
+}
 function computeStepTimeoutMs(expiresAt) {
-  return Math.min(2e4, Math.max(1500, expiresAt - Date.now() - 1500));
+  const remaining = expiresAt - Date.now();
+  if (remaining <= 0) return 0;
+  if (remaining < 1500) return Math.max(1, remaining);
+  return Math.min(2e4, Math.max(1500, remaining - 1500));
 }
 function wait(ms, signal) {
   return new Promise((resolve) => {
@@ -196,7 +274,7 @@ function raceWithSignal(promise, signal) {
 function pageUrl(element) {
   const url = element.getURL();
   if (!URL.canParse(url) || !["http:", "https:"].includes(new URL(url).protocol)) {
-    throw new Error("NO_TAB\uFF1A\u5F53\u524D\u4F1A\u8BDD\u5C1A\u672A\u6253\u5F00\u6709\u6548\u7684 HTTP(S) \u9875\u9762\uFF0C\u8BF7\u5148\u8C03\u7528 navigate \u8BBF\u95EE\u76EE\u6807\u7F51\u5740\u3002");
+    throw createCodedError("NO_TAB", "NO_TAB\uFF1A\u5F53\u524D\u4F1A\u8BDD\u5C1A\u672A\u6253\u5F00\u6709\u6548\u7684 HTTP(S) \u9875\u9762\uFF0C\u8BF7\u5148\u8C03\u7528 navigate \u8BBF\u95EE\u76EE\u6807\u7F51\u5740\u3002");
   }
   return url;
 }
@@ -274,12 +352,16 @@ function guestFor(page) {
 function validateNavigateUrl(rawUrl, parseAddress) {
   const raw = typeof rawUrl === "string" && rawUrl.length <= 8192 && URL.canParse(rawUrl) ? new URL(rawUrl) : void 0;
   if (!raw || !["http:", "https:"].includes(raw.protocol) || raw.username || raw.password) {
-    throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u4EC5\u652F\u6301\u4E0D\u542B\u8D26\u53F7\u5BC6\u7801\u7684 HTTP(S) \u7F51\u5740\u3002");
+    throw createCodedError("INVALID_URL", "INVALID_URL\uFF1A\u4FA7\u680F\u6D4F\u89C8\u5668\u4EC5\u652F\u6301\u4E0D\u542B\u8D26\u53F7\u5BC6\u7801\u7684 HTTP(S) \u7F51\u5740\u3002");
   }
   const origin = typeof globalThis.location?.origin === "string" ? globalThis.location.origin : void 0;
   const target = parseAddress ? parseAddress(raw.href, origin) : { ok: true, target: { kind: raw.protocol === "https:" ? "https" : "http", url: raw.href, title: raw.hostname } };
   if (!target?.ok) {
-    throw new Error("\u8BE5\u7F51\u5740\u65E0\u6CD5\u5728\u4FA7\u680F\u6D4F\u89C8\u5668\u4E2D\u8BBF\u95EE\uFF08\u4E0D\u652F\u6301\u8BBF\u95EE DSH \u81EA\u8EAB\u5730\u5740\u6216\u53D7\u9650\u534F\u8BAE\uFF09\u3002");
+    throw createCodedError(
+      "FORBIDDEN_ORIGIN",
+      "FORBIDDEN_ORIGIN\uFF1A\u8BE5\u7F51\u5740\u65E0\u6CD5\u5728\u4FA7\u680F\u6D4F\u89C8\u5668\u4E2D\u8BBF\u95EE\uFF08\u4E0D\u652F\u6301\u8BBF\u95EE DSH \u81EA\u8EAB\u5730\u5740\u6216\u53D7\u9650\u534F\u8BAE\uFF09\u3002",
+      { url: sanitizeUrl(raw.href) }
+    );
   }
   return target.target ?? { kind: raw.protocol === "https:" ? "https" : "http", url: raw.href, title: raw.hostname };
 }
@@ -288,7 +370,8 @@ async function runCommand(sidebar, pages, selection, command) {
   const ctxState = { stage: request?.action ?? "browser", url: typeof request?.url === "string" ? request.url : "" };
   try {
     if (!request || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
-      throw new Error("NAV_TIMEOUT\uFF1A\u6D4F\u89C8\u5668\u8BF7\u6C42\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u8BD5\u3002");
+      const code = request?.action === "navigate" ? "NAV_TIMEOUT" : "OP_TIMEOUT";
+      throw createCodedError(code, `${code}\uFF1A\u6D4F\u89C8\u5668\u8BF7\u6C42\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u8BD5\u3002`);
     }
     const stepTimeoutMs = computeStepTimeoutMs(expiresAt);
     const signal = AbortSignal.any([selection.signal, AbortSignal.timeout(stepTimeoutMs)]);
@@ -345,11 +428,15 @@ async function runCommand(sidebar, pages, selection, command) {
         const state = page2?.frame.getSnapshot();
         if (state?.target?.url) ctxState.url = state.target.url;
         if (state?.navState?.authSignal) {
-          throw new Error(state.navState.authSignal.message);
+          const auth = state.navState.authSignal;
+          throw createCodedError(auth.code, auth.message, { url: auth.url, loginHost: auth.loginHost });
         }
         if (state?.error) {
-          const desc = state.error.description ? `\uFF08${state.error.description}\uFF09` : "";
-          throw new Error(`\u4FA7\u680F\u6D4F\u89C8\u5668\u65E0\u6CD5\u52A0\u8F7D\u9875\u9762${desc}\u3002`);
+          const desc = String(state.error.description ?? "").trim();
+          if (desc && (STRUCTURED_CODE_PREFIX_RE.test(desc) || /[\u4e00-\u9fff]/.test(desc))) {
+            throw new Error(desc);
+          }
+          throw new Error(`\u4FA7\u680F\u6D4F\u89C8\u5668\u65E0\u6CD5\u52A0\u8F7D\u9875\u9762${desc ? `\uFF08${desc}\uFF09` : ""}\u3002`);
         }
         const live = Boolean(page2 && guestFor(page2)?.live());
         if (!live || state?.address !== "observed") return;
@@ -369,7 +456,7 @@ async function runCommand(sidebar, pages, selection, command) {
     if (selected?.kind !== "browser") {
       const existing = findSessionBrowserTab(sidebar, pages, selection);
       if (!existing) {
-        throw new Error("NO_TAB\uFF1A\u5F53\u524D\u4F1A\u8BDD\u5C1A\u672A\u6253\u5F00\u6D4F\u89C8\u5668\u9875\u9762\uFF0C\u8BF7\u5148\u8C03\u7528 navigate \u8BBF\u95EE\u76EE\u6807\u7F51\u5740\u3002");
+        throw createCodedError("NO_TAB", "NO_TAB\uFF1A\u5F53\u524D\u4F1A\u8BDD\u5C1A\u672A\u6253\u5F00\u6D4F\u89C8\u5668\u9875\u9762\uFF0C\u8BF7\u5148\u8C03\u7528 navigate \u8BBF\u95EE\u76EE\u6807\u7F51\u5740\u3002");
       }
       ensureExpanded(sidebar);
       if (typeof sidebar.focus === "function") {
@@ -389,22 +476,32 @@ async function runCommand(sidebar, pages, selection, command) {
     signal.throwIfAborted();
     let page = boundPage();
     let guest = page && guestFor(page);
-    if (autoRevealed && !guest?.live()) {
-      await until(() => {
-        current();
-        page = boundPage();
-        guest = page && guestFor(page);
-        return Boolean(guest?.live());
-      }, signal);
+    if (!guest?.live()) {
+      const waitBudget = Math.min(autoRevealed ? stepTimeoutMs : 1500, stepTimeoutMs);
+      const liveSignal = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, waitBudget))]);
+      try {
+        await until(() => {
+          current();
+          page = boundPage();
+          guest = page && guestFor(page);
+          const auth = guest?.authSignal?.();
+          if (auth) throw createCodedError(auth.code, auth.message, { url: auth.url, loginHost: auth.loginHost });
+          return Boolean(guest?.live());
+        }, liveSignal);
+      } catch (waitError) {
+        if (signal.aborted || STRUCTURED_CODES.has(waitError?.code)) throw waitError;
+      }
     }
     const authSignal = guest?.authSignal?.();
-    if (authSignal) throw new Error(authSignal.message);
+    if (authSignal) {
+      throw createCodedError(authSignal.code, authSignal.message, { url: authSignal.url, loginHost: authSignal.loginHost });
+    }
     if (!guest?.live() || guest.loading()) {
       throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u9875\u9762\u4ECD\u5728\u52A0\u8F7D\u4E2D\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
     }
     const url = guest.url();
     if (!url) {
-      throw new Error("NO_TAB\uFF1A\u5F53\u524D\u4F1A\u8BDD\u5C1A\u672A\u6253\u5F00\u6709\u6548\u7684 HTTP(S) \u9875\u9762\uFF0C\u8BF7\u5148\u8C03\u7528 navigate \u8BBF\u95EE\u76EE\u6807\u7F51\u5740\u3002");
+      throw createCodedError("NO_TAB", "NO_TAB\uFF1A\u5F53\u524D\u4F1A\u8BDD\u5C1A\u672A\u6253\u5F00\u6709\u6548\u7684 HTTP(S) \u9875\u9762\uFF0C\u8BF7\u5148\u8C03\u7528 navigate \u8BBF\u95EE\u76EE\u6807\u7F51\u5740\u3002");
     }
     ctxState.url = url;
     const assertPage = () => {
@@ -465,7 +562,7 @@ async function runCommand(sidebar, pages, selection, command) {
     }
     return { ok: true };
   } catch (error) {
-    throw new Error(formatBrowserError(error, ctxState));
+    throw wrapBrowserError(error, ctxState);
   }
 }
 async function runBackgroundCommand(worker, command) {
@@ -474,10 +571,11 @@ async function runBackgroundCommand(worker, command) {
   try {
     const native = globalThis.kodeDesktop?.browser;
     if (typeof native?.request !== "function") {
-      throw new Error("NO_HOST_BROWSER\uFF1A\u5F53\u524D\u73AF\u5883\u672A\u8FDE\u63A5\u5230\u684C\u9762\u5BBF\u4E3B\u6D4F\u89C8\u5668\u3002");
+      throw createCodedError("NO_HOST_BROWSER", "NO_HOST_BROWSER\uFF1A\u5F53\u524D\u73AF\u5883\u672A\u8FDE\u63A5\u5230\u684C\u9762\u5BBF\u4E3B\u6D4F\u89C8\u5668\u3002");
     }
     if (!request || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
-      throw new Error("NAV_TIMEOUT\uFF1A\u540E\u53F0\u6D4F\u89C8\u5668\u8BF7\u6C42\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u8BD5\u3002");
+      const code = request?.action === "navigate" ? "NAV_TIMEOUT" : "OP_TIMEOUT";
+      throw createCodedError(code, `${code}\uFF1A\u540E\u53F0\u6D4F\u89C8\u5668\u8BF7\u6C42\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u8BD5\u3002`);
     }
     const targetSessionId = command.sessionId ?? request.sessionId;
     if (typeof targetSessionId !== "string" || !SESSION_ID_RE.test(targetSessionId)) {
@@ -526,7 +624,7 @@ async function runBackgroundCommand(worker, command) {
     }
     return result ?? { ok: true };
   } catch (error) {
-    throw new Error(formatBrowserError(error, ctxState));
+    throw wrapBrowserError(error, ctxState);
   }
 }
 async function send(selection, action, data, signal) {
@@ -555,7 +653,7 @@ async function execute(sidebar, pages, selection, command) {
   try {
     completed = { result: await runCommand(sidebar, pages, selection, command) };
   } catch (error) {
-    completed = { error: formatBrowserError(error, { stage: command?.request?.action, url: command?.request?.url }) };
+    completed = { error: formatBrowserErrorPayload(error, { stage: command?.request?.action, url: command?.request?.url }) };
   }
   if (!selection.signal.aborted) {
     await send(selection, "result", { id: command.id, ...completed }, AbortSignal.any([selection.signal, AbortSignal.timeout(12e3)]));
@@ -566,7 +664,7 @@ async function executeBackground(worker, command) {
   try {
     completed = { result: await runBackgroundCommand(worker, command) };
   } catch (error) {
-    completed = { error: formatBrowserError(error, { stage: command?.request?.action, url: command?.request?.url }) };
+    completed = { error: formatBrowserErrorPayload(error, { stage: command?.request?.action, url: command?.request?.url }) };
   }
   if (!worker.signal.aborted) {
     const targetSessionId = command?.sessionId ?? command?.request?.sessionId;

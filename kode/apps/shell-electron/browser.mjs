@@ -11,10 +11,12 @@ export function browserUrl(raw, forbiddenOrigins = []) {
     if (typeof raw === 'string' && raw.length <= 8192) url = new URL(raw)
   } catch {}
   if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
-    throw browserError('INVALID_URL', '侧栏浏览器仅支持不含账号密码的 HTTP(S) 网址。')
+    throw browserError('INVALID_URL', 'INVALID_URL：侧栏浏览器仅支持不含账号密码的 HTTP(S) 网址。')
   }
   if (forbiddenOrigins.includes(url.origin)) {
-    throw browserError('FORBIDDEN_ORIGIN', '不允许在侧栏浏览器中访问 DSH 应用自身地址。')
+    throw browserError('FORBIDDEN_ORIGIN', 'FORBIDDEN_ORIGIN：不允许在侧栏浏览器中访问 DSH 应用自身地址。', {
+      url: sanitizeUrl(url.href),
+    })
   }
   return url.href
 }
@@ -25,6 +27,7 @@ const DEFAULT_OFFSCREEN_VIEWPORT = { width: 1280, height: 800 }
 const DEFAULT_MAX_OFFSCREEN_PAGES = 6
 const DEFAULT_OFFSCREEN_IDLE_MS = 120_000
 const DEFAULT_NAV_SETTLE_MS = 1500
+const DEFAULT_HTTP_403_FALLBACK_MS = 2500
 const MAX_REDIRECT_CHAIN = 20
 const MAX_AGENT_SCREENSHOT = Math.ceil(4 * 1024 * 1024 / 3) * 4
 const UUID_RE = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i
@@ -68,8 +71,28 @@ const SSO_CALLBACK_PARAMS = [
   'state', 'client_id', 'app_id', 'appid', 'referer', 'referrer',
 ]
 
-function browserError(code, message) {
-  return Object.assign(new Error(message), { code })
+function sanitizeUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return ''
+  try {
+    const parsed = new URL(rawUrl)
+    if (['http:', 'https:'].includes(parsed.protocol)) {
+      return `${parsed.origin}${parsed.pathname}`
+    }
+  } catch {}
+  return ''
+}
+
+function hostOf(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return ''
+  try {
+    const parsed = new URL(rawUrl)
+    if (['http:', 'https:'].includes(parsed.protocol)) return parsed.hostname
+  } catch {}
+  return ''
+}
+
+function browserError(code, message, extra = {}) {
+  return Object.assign(new Error(message), { code, ...extra })
 }
 
 function exactFields(value, fields) {
@@ -223,51 +246,100 @@ function fixedPageOperation({ action, expected, ref, snapshotId, text, direction
 // Lightweight read-only probe executed in the isolated world to detect login /
 // QR-code / CAPTCHA / Turnstile gates without ever interacting with or bypassing them.
 function fixedAuthProbe() {
-  const isVisible = element => {
+  const isVisible = (element, minSize = 1) => {
     if (!element) return false
+    if (element.hidden || element.getAttribute?.('type') === 'hidden') return false
     const style = getComputedStyle(element)
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false
-    if (element.closest('[inert], [aria-hidden=true]')) return false
-    const rects = element.getClientRects()
+    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity ?? 1) === 0) return false
+    if (element.closest?.('[inert], [aria-hidden=true], [hidden]')) return false
+    const rects = element.getClientRects?.() ?? []
     if (!rects.length) return false
-    const rect = element.getBoundingClientRect()
-    return rect.width > 1 && rect.height > 1
+    const rect = element.getBoundingClientRect?.()
+    return Boolean(rect && rect.width > minSize && rect.height > minSize)
   }
-  const hasVisible = selector => {
+  const hasVisible = (selector, minSize = 1) => {
     try {
       for (const el of document.querySelectorAll(selector)) {
-        if (isVisible(el)) return true
+        if (el.closest?.('.grecaptcha-badge')) continue
+        if (isVisible(el, minSize)) return true
       }
     } catch {}
     return false
   }
   const title = String(document.title ?? '').slice(0, 200)
+  const pathname = String(location?.pathname ?? '')
+  const hostname = String(location?.hostname ?? '')
   const bodyText = String(document.body?.innerText ?? '').replace(/\s+/g, ' ').trim().slice(0, 3000)
 
-  const hasTurnstileOrCaptchaDom = hasVisible(
+  // Only treat CAPTCHA/Turnstile as blocking when a visible interactive
+  // challenge widget is actually rendered (avoid invisible reCAPTCHA v3 / Turnstile).
+  const hasVisibleCaptchaWidget = hasVisible(
     'iframe[src*="challenges.cloudflare.com"], iframe[src*="turnstile"], .cf-turnstile, ' +
-    'iframe[src*="recaptcha"], .g-recaptcha, #g-recaptcha, ' +
+    'iframe[src*="recaptcha/api2/bframe"], iframe[src*="recaptcha/api2/anchor"], .g-recaptcha, #g-recaptcha, ' +
     'iframe[src*="hcaptcha"], .h-captcha, ' +
     'iframe[src*="turing.captcha"], iframe[src*="captcha"], [id*="tcaptcha" i], .geetest_widget, .geetest_holder',
-  ) || Boolean(document.querySelector('input[name="cf-turnstile-response"], textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"]'))
+    10,
+  )
+  let hasVisibleChallengeTokenContainer = false
+  try {
+    for (const tokenField of document.querySelectorAll(
+      'input[name="cf-turnstile-response"], textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"]',
+    )) {
+      if (tokenField.closest?.('.grecaptcha-badge')) continue
+      const container = tokenField.closest?.('.cf-turnstile, .g-recaptcha, #g-recaptcha, .h-captcha, [data-sitekey]')
+      if (container && isVisible(container, 10)) {
+        hasVisibleChallengeTokenContainer = true
+        break
+      }
+    }
+  } catch {}
 
   const captchaTextHit = /just a moment|attention required|verify you are human|checking your browser|人机验证|安全验证|拖动滑块|滑动验证|图形验证码|请完成验证/i.test(`${title} ${bodyText}`)
-  if (hasTurnstileOrCaptchaDom || (captchaTextHit && bodyText.length < 1500)) {
+  if (hasVisibleCaptchaWidget || hasVisibleChallengeTokenContainer || (captchaTextHit && bodyText.length < 1500)) {
     return { kind: 'captcha', title }
   }
 
   const hasQrIframe = hasVisible(
     'iframe[src*="open.work.weixin.qq.com/wwopen/sso"], iframe[src*="login.work.weixin.qq.com"], ' +
     'iframe[src*="open.weixin.qq.com/connect/qrconnect"], iframe[src*="qrlogin"]',
+    10,
   )
   const qrTextHit = /扫码登录|微信扫码|企业微信扫码|扫描二维码登录|手机扫码|请使用.{0,12}扫码|scan.{0,24}qr.{0,24}(?:log\s*in|sign\s*in)/i.test(`${title} ${bodyText}`)
-  const hasQrVisual = hasVisible('img[src*="qr" i], img[alt*="二维码"], img[alt*="qr" i], canvas, [class*="qrcode" i], [id*="qrcode" i], [class*="qr-code" i], [class*="wxlogin" i], [class*="wwlogin" i]')
+  const hasQrVisual = hasVisible('img[src*="qr" i], img[alt*="二维码"], img[alt*="qr" i], canvas, [class*="qrcode" i], [id*="qrcode" i], [class*="qr-code" i], [class*="wxlogin" i], [class*="wwlogin" i]', 10)
   if (hasQrIframe || (qrTextHit && (hasQrVisual || bodyText.length < 2500))) {
     return { kind: 'qr-login', title }
   }
 
-  if (hasVisible('input[type="password"]:not([disabled])')) {
-    return { kind: 'login-form', title }
+  // Visible password box requires login-page context so account settings or
+  // change-password screens do not false-positive as AUTH_REQUIRED.
+  const visiblePasswords = []
+  try {
+    for (const el of document.querySelectorAll('input[type="password"]:not([disabled])')) {
+      if (isVisible(el)) visiblePasswords.push(el)
+    }
+  } catch {}
+  if (visiblePasswords.length > 0) {
+    const loginPathOrHost = /(?:^|\/)(?:login|signin|sign-in|log-in|sso|oauth\d*|authorize|passport|auth)(?:\/|$)/i.test(pathname) ||
+      /(?:^|\.)(?:passport|sso|login|auth|oauth|accounts)\./i.test(hostname)
+    const settingsPathOrTitle = /\/(?:settings?|account|profile|security|preferences|change[-_]?password|reset[-_]?password|update[-_]?password)(?:\/|$)/i.test(pathname) ||
+      /修改密码|更改密码|重置密码|账号设置|安全设置|个人设置|change password|account settings/i.test(title)
+    const loginTitleOrText = /登录|登陆|统一认证|单点登录|sign\s*in|log\s*in|single sign-on|sso/i.test(title)
+    let loginButtonHit = false
+    try {
+      for (const btn of document.querySelectorAll('button, input[type="submit"], [role="button"]')) {
+        if (!isVisible(btn)) continue
+        const label = String(btn.innerText || btn.value || btn.getAttribute?.('aria-label') || '')
+        if (/^(?:登录|登陆|立即登录|确认登录|sign\s*in|log\s*in|sso|continue)$/i.test(label.trim()) ||
+            /登录|sign\s*in|log\s*in/i.test(label)) {
+          loginButtonHit = true
+          break
+        }
+      }
+    } catch {}
+    const isChangePasswordForm = visiblePasswords.length >= 2
+    if (!isChangePasswordForm && (loginPathOrHost || (!settingsPathOrTitle && (loginTitleOrText || loginButtonHit)))) {
+      return { kind: 'login-form', title }
+    }
   }
 
   return { kind: null, title }
@@ -308,11 +380,13 @@ export function detectAuthUrlSignal(initialUrl, finalUrl, redirectChain = []) {
   const isSsoPathWithCallback = SSO_PATH_RE.test(finalParsed.pathname) && hasSsoCallbackParams(finalParsed)
 
   if ((crossHost && isSsoHost) || (redirected && isSsoPathWithCallback) || (isSsoHost && isSsoPathWithCallback)) {
+    const cleanUrl = `${finalParsed.origin}${finalParsed.pathname}`
     return {
       code: 'AUTH_REQUIRED',
       reason: 'sso-redirect',
-      url: finalParsed.href,
-      message: `AUTH_REQUIRED：页面已重定向至统一认证/SSO 登录页（${finalParsed.href}），请先在桌面侧栏手动完成登录后重试。`,
+      url: cleanUrl,
+      loginHost: finalParsed.hostname,
+      message: `AUTH_REQUIRED：页面已重定向至统一认证/SSO 登录页（${cleanUrl}），请先在桌面侧栏手动完成登录后重试。`,
     }
   }
   return null
@@ -373,6 +447,8 @@ export class SidebarBrowser {
       ? options.offscreenIdleMs : DEFAULT_OFFSCREEN_IDLE_MS
     this.navSettleMs = Number.isFinite(options.navSettleMs) && options.navSettleMs >= 0
       ? options.navSettleMs : DEFAULT_NAV_SETTLE_MS
+    this.http403FallbackMs = Number.isFinite(options.http403FallbackMs) && options.http403FallbackMs >= 0
+      ? options.http403FallbackMs : Math.max(this.navSettleMs + 50, Math.min(DEFAULT_HTTP_403_FALLBACK_MS, this.navSettleMs + 1000))
 
     const isolated = session.fromPartition(PERSISTENT_PARTITION)
     this.configureSession(isolated, { allowMediaPrompt: true })
@@ -407,6 +483,20 @@ export class SidebarBrowser {
             if (page) {
               if (Number.isInteger(details.statusCode)) page.navState.statusCode = details.statusCode
               if (typeof details.url === 'string' && details.url) page.navState.finalUrl = details.url
+              const cleanUrl = sanitizeUrl(details.url || page.navState.finalUrl || page.navState.initialUrl)
+              const loginHost = hostOf(details.url || page.navState.finalUrl || page.navState.initialUrl)
+              if (details.statusCode === 401 || details.statusCode === 407) {
+                this.markAuthSignal(page, {
+                  code: 'AUTH_REQUIRED',
+                  reason: 'http-status',
+                  statusCode: details.statusCode,
+                  ...(cleanUrl ? { url: cleanUrl } : {}),
+                  ...(loginHost ? { loginHost } : {}),
+                  message: `AUTH_REQUIRED：目标页面需要登录认证（HTTP ${details.statusCode}${cleanUrl ? `，当前地址：${cleanUrl}` : ''}），请先在桌面侧栏手动完成登录后重试。`,
+                })
+              } else if (details.statusCode === 403) {
+                this.scheduleHttp403Fallback(page, page.navState.generation)
+              }
             }
           }
         } catch {}
@@ -455,11 +545,21 @@ export class SidebarBrowser {
     }
   }
 
+  clearHttp403Timer(page) {
+    if (page.http403Timer) {
+      clearTimeout(page.http403Timer)
+      page.http403Timer = undefined
+    }
+  }
+
   resetNavState(page, initialUrl) {
     this.clearSettleTimer(page)
+    this.clearHttp403Timer(page)
     page.navState = createEmptyNavState(initialUrl, ++this.navSeq)
     page.navPendingUrl = initialUrl
     page.navError = undefined
+    page.navErrorCode = undefined
+    page.navErrorUrl = undefined
   }
 
   notifyNavWaiters(page) {
@@ -469,13 +569,37 @@ export class SidebarBrowser {
     }
   }
 
+  markNavError(page, code, message, url = '') {
+    this.clearSettleTimer(page)
+    this.clearHttp403Timer(page)
+    page.navError = message
+    page.navErrorCode = code
+    page.navErrorUrl = sanitizeUrl(url)
+    page.navState.settled = true
+    if (!page.offscreen) this.state(page, message)
+    this.notifyNavWaiters(page)
+  }
+
   markAuthSignal(page, signal) {
     if (page.navState.authSignal) return
     this.clearSettleTimer(page)
+    this.clearHttp403Timer(page)
     page.navState.authSignal = signal
     page.navState.settled = true
     if (!page.offscreen) this.state(page)
     this.notifyNavWaiters(page)
+  }
+
+  scheduleHttp403Fallback(page, generation) {
+    this.clearHttp403Timer(page)
+    const timer = setTimeout(() => {
+      if (page.http403Timer === timer) page.http403Timer = undefined
+      if (page.closed || page.navState.generation !== generation) return
+      if (page.navState.domReady || page.navState.settled || page.navState.authSignal || page.navError) return
+      void this.evaluateNavSettle(page, generation)
+    }, this.http403FallbackMs)
+    timer.unref?.()
+    page.http403Timer = timer
   }
 
   scheduleSettleCheck(page) {
@@ -491,10 +615,13 @@ export class SidebarBrowser {
 
   async evaluateNavSettle(page, generation) {
     if (page.closed || page.navState.generation !== generation) return
+    this.clearHttp403Timer(page)
     const wc = page.view.webContents
     if (wc.isDestroyed?.()) return
     const currentUrl = wc.getURL?.() || page.navState.finalUrl || page.navState.initialUrl || ''
     if (currentUrl) page.navState.finalUrl = currentUrl
+    const cleanUrl = sanitizeUrl(currentUrl)
+    const loginHost = hostOf(currentUrl)
 
     if (page.navState.authSignal) {
       page.navState.settled = true
@@ -503,7 +630,7 @@ export class SidebarBrowser {
       return
     }
 
-    // 1. Lightweight read-only DOM probe (detects Turnstile/CAPTCHA even on HTTP 403, plus visible password/QR gates)
+    // 1. Lightweight read-only DOM probe (detects visible Turnstile/CAPTCHA even on HTTP 403, plus QR/login gates)
     let probe = null
     try {
       if (typeof wc.executeJavaScriptInIsolatedWorld === 'function') {
@@ -520,21 +647,23 @@ export class SidebarBrowser {
       this.markAuthSignal(page, {
         code: 'CAPTCHA_REQUIRED',
         reason: 'captcha',
-        url: currentUrl,
+        ...(cleanUrl ? { url: cleanUrl } : {}),
+        ...(loginHost ? { loginHost } : {}),
         ...(page.navState.statusCode ? { statusCode: page.navState.statusCode } : {}),
-        message: `CAPTCHA_REQUIRED：目标页面触发了人机验证/验证码（当前地址：${currentUrl || '未知'}），请先在桌面侧栏手动完成验证后重试。`,
+        message: `CAPTCHA_REQUIRED：目标页面触发了人机验证/验证码（当前地址：${cleanUrl || '未知'}），请先在桌面侧栏手动完成验证后重试。`,
       })
       return
     }
 
-    // 2. HTTP 401/403/407 status code check
-    if ([401, 403, 407].includes(page.navState.statusCode)) {
+    // 2. HTTP 401/407 status code check (defensive; also triggered immediately on header receive)
+    if (page.navState.statusCode === 401 || page.navState.statusCode === 407) {
       this.markAuthSignal(page, {
         code: 'AUTH_REQUIRED',
         reason: 'http-status',
         statusCode: page.navState.statusCode,
-        url: currentUrl,
-        message: `AUTH_REQUIRED：目标页面拒绝访问或需要认证（HTTP ${page.navState.statusCode}，当前地址：${currentUrl || '未知'}），请先在桌面侧栏手动完成登录后重试。`,
+        ...(cleanUrl ? { url: cleanUrl } : {}),
+        ...(loginHost ? { loginHost } : {}),
+        message: `AUTH_REQUIRED：目标页面需要登录认证（HTTP ${page.navState.statusCode}，当前地址：${cleanUrl || '未知'}），请先在桌面侧栏手动完成登录后重试。`,
       })
       return
     }
@@ -546,13 +675,14 @@ export class SidebarBrowser {
       return
     }
 
-    // 4. Visible QR login / password form check
+    // 4. Visible QR login / login-context password form check
     if (probe?.kind === 'qr-login') {
       this.markAuthSignal(page, {
         code: 'AUTH_REQUIRED',
         reason: 'qr-login',
-        url: currentUrl,
-        message: `AUTH_REQUIRED：目标页面需要扫码登录（当前地址：${currentUrl || '未知'}），请先在桌面侧栏手动扫码登录后重试。`,
+        ...(cleanUrl ? { url: cleanUrl } : {}),
+        ...(loginHost ? { loginHost } : {}),
+        message: `AUTH_REQUIRED：目标页面需要扫码登录（当前地址：${cleanUrl || '未知'}），请先在桌面侧栏手动扫码登录后重试。`,
       })
       return
     }
@@ -560,9 +690,21 @@ export class SidebarBrowser {
       this.markAuthSignal(page, {
         code: 'AUTH_REQUIRED',
         reason: 'login-form',
-        url: currentUrl,
-        message: `AUTH_REQUIRED：目标页面出现账号密码登录表单（当前地址：${currentUrl || '未知'}），请先在桌面侧栏手动完成登录后重试。`,
+        ...(cleanUrl ? { url: cleanUrl } : {}),
+        ...(loginHost ? { loginHost } : {}),
+        message: `AUTH_REQUIRED：目标页面出现账号密码登录表单（当前地址：${cleanUrl || '未知'}），请先在桌面侧栏手动完成登录后重试。`,
       })
+      return
+    }
+
+    // 5. Plain HTTP 403 without SSO / login / CAPTCHA features: report clear 403 denial, NOT AUTH_REQUIRED
+    if (page.navState.statusCode === 403) {
+      this.markNavError(
+        page,
+        'HTTP_FORBIDDEN',
+        `目标页面拒绝访问（HTTP 403${cleanUrl ? `，当前地址：${cleanUrl}` : ''}）。`,
+        currentUrl,
+      )
       return
     }
 
@@ -583,7 +725,6 @@ export class SidebarBrowser {
           code: 'AUTH_REQUIRED',
           reason: 'external-auth-scheme',
           scheme: extScheme,
-          url: target,
           message: `AUTH_REQUIRED：页面尝试拉起外部登录客户端协议（${extScheme}），已自动拦截以避免抢占焦点；请先在桌面侧栏手动完成登录后重试。`,
         })
         return
@@ -592,15 +733,27 @@ export class SidebarBrowser {
         const safeUrl = browserUrl(target, forbiddenOrigins)
         if (isRedirect) {
           this.clearSettleTimer(page)
+          this.clearHttp403Timer(page)
           page.navState.settled = false
           page.navState.domReady = false
           page.navState.finalUrl = safeUrl
           if (page.navState.redirectChain.length < MAX_REDIRECT_CHAIN) {
             page.navState.redirectChain.push(safeUrl)
           }
+          // Immediate fast-fail on cross-host SSO IdP redirect (do not wait for dom-ready).
+          const ssoSignal = detectAuthUrlSignal(page.navState.initialUrl, safeUrl, page.navState.redirectChain)
+          if (ssoSignal) {
+            if (page.offscreen) event?.preventDefault?.()
+            this.markAuthSignal(page, ssoSignal)
+          }
         }
-      } catch {
+      } catch (error) {
         event?.preventDefault?.()
+        const code = error?.code === 'FORBIDDEN_ORIGIN' ? 'FORBIDDEN_ORIGIN' : 'INVALID_URL'
+        const message = typeof error?.message === 'string' && error.message
+          ? error.message
+          : `${code}：已拦截不合法的页面跳转。`
+        this.markNavError(page, code, message, target)
       }
     }
 
@@ -610,24 +763,30 @@ export class SidebarBrowser {
     contents.on('login', (event, details, _authInfo, callback) => {
       event?.preventDefault?.()
       try { callback?.() } catch {}
-      const targetUrl = details?.url || contents.getURL?.() || page.navState.finalUrl || page.navState.initialUrl || ''
+      const rawUrl = details?.url || contents.getURL?.() || page.navState.finalUrl || page.navState.initialUrl || ''
+      const cleanUrl = sanitizeUrl(rawUrl)
+      const loginHost = hostOf(rawUrl)
       this.markAuthSignal(page, {
         code: 'AUTH_REQUIRED',
         reason: 'http-auth',
-        url: targetUrl,
-        message: `AUTH_REQUIRED：目标页面要求 HTTP Basic/NTLM 认证（当前地址：${targetUrl || '未知'}），已自动取消弹窗；请先在桌面侧栏手动完成登录后重试。`,
+        ...(cleanUrl ? { url: cleanUrl } : {}),
+        ...(loginHost ? { loginHost } : {}),
+        message: `AUTH_REQUIRED：目标页面要求 HTTP Basic/NTLM 认证（当前地址：${cleanUrl || '未知'}），已自动取消弹窗；请先在桌面侧栏手动完成登录后重试。`,
       })
     })
 
     contents.on('select-client-certificate', (event, targetUrl, _certificateList, callback) => {
       event?.preventDefault?.()
       try { callback?.() } catch {}
-      const urlText = targetUrl || contents.getURL?.() || page.navState.finalUrl || page.navState.initialUrl || ''
+      const rawUrl = targetUrl || contents.getURL?.() || page.navState.finalUrl || page.navState.initialUrl || ''
+      const cleanUrl = sanitizeUrl(rawUrl)
+      const loginHost = hostOf(rawUrl)
       this.markAuthSignal(page, {
         code: 'AUTH_REQUIRED',
         reason: 'client-cert',
-        url: urlText,
-        message: `AUTH_REQUIRED：目标页面要求客户端证书认证（当前地址：${urlText || '未知'}），已自动取消弹窗；请先在桌面侧栏手动完成认证后重试。`,
+        ...(cleanUrl ? { url: cleanUrl } : {}),
+        ...(loginHost ? { loginHost } : {}),
+        message: `AUTH_REQUIRED：目标页面要求客户端证书认证（当前地址：${cleanUrl || '未知'}），已自动取消弹窗；请先在桌面侧栏手动完成认证后重试。`,
       })
     })
 
@@ -652,12 +811,13 @@ export class SidebarBrowser {
 
     contents.on('dom-ready', () => {
       if (page.closed) return
+      this.clearHttp403Timer(page)
       page.navState.domReady = true
       const currentUrl = contents.getURL?.()
       if (currentUrl) page.navState.finalUrl = currentUrl
-      if (page.navState.authSignal) {
+      if (page.navState.authSignal || page.navError) {
         page.navState.settled = true
-        if (!page.offscreen) this.state(page)
+        if (!page.offscreen) this.state(page, page.navError)
         this.notifyNavWaiters(page)
         return
       }
@@ -667,17 +827,13 @@ export class SidebarBrowser {
 
     contents.on('did-fail-load', (_event, code, description, failedUrl, main) => {
       if (!main || code === -3) return
-      if (page.navState.authSignal) {
+      if (page.navState.authSignal || page.navError) {
         this.notifyNavWaiters(page)
         return
       }
-      this.clearSettleTimer(page)
-      const urlText = failedUrl || page.navState.finalUrl || page.navState.initialUrl || ''
+      const urlText = sanitizeUrl(failedUrl || page.navState.finalUrl || page.navState.initialUrl || '')
       const message = `页面加载失败（${description || `错误码 ${code}`}${urlText ? `，地址：${urlText}` : ''}）。`
-      page.navError = message
-      page.navState.settled = true
-      if (!page.offscreen) this.state(page, message)
-      this.notifyNavWaiters(page)
+      this.markNavError(page, 'NAV_FAILED', message, failedUrl || page.navState.finalUrl || '')
     })
 
     if (page.offscreen) {
@@ -687,10 +843,13 @@ export class SidebarBrowser {
 
     contents.setWindowOpenHandler?.(({ url }) => {
       try {
-        const nextUrl = browserUrl(url)
+        const nextUrl = browserUrl(url, forbiddenOrigins)
         this.resetNavState(page, nextUrl)
         void contents.loadURL(nextUrl).catch(error => this.state(page, `页面加载失败：${error.message}`))
-      } catch {}
+      } catch (error) {
+        const code = error?.code === 'FORBIDDEN_ORIGIN' ? 'FORBIDDEN_ORIGIN' : 'INVALID_URL'
+        this.markNavError(page, code, error?.message || `${code}：已拦截不合法的窗口打开请求。`, url)
+      }
       return { action: 'deny' }
     })
 
@@ -710,7 +869,12 @@ export class SidebarBrowser {
   async runIsolatedPageOperation(page, input, forbiddenOrigins = []) {
     const wc = page.view.webContents
     if (wc.isDestroyed?.()) throw browserError('PAGE_CLOSED', '侧栏浏览器页面已关闭。')
-    if (page.navState?.authSignal) throw browserError(page.navState.authSignal.code, page.navState.authSignal.message)
+    if (page.navState?.authSignal) {
+      throw browserError(page.navState.authSignal.code, page.navState.authSignal.message, {
+        url: page.navState.authSignal.url,
+        loginHost: page.navState.authSignal.loginHost,
+      })
+    }
     const currentUrl = wc.getURL?.()
     browserUrl(currentUrl, forbiddenOrigins)
     if (typeof wc.executeJavaScriptInIsolatedWorld !== 'function') {
@@ -730,7 +894,12 @@ export class SidebarBrowser {
   async runAgentAction(page, data, forbiddenOrigins = []) {
     const wc = page.view.webContents
     if (wc.isDestroyed?.()) throw browserError('PAGE_CLOSED', '侧栏浏览器页面已关闭。')
-    if (page.navState?.authSignal) throw browserError(page.navState.authSignal.code, page.navState.authSignal.message)
+    if (page.navState?.authSignal) {
+      throw browserError(page.navState.authSignal.code, page.navState.authSignal.message, {
+        url: page.navState.authSignal.url,
+        loginHost: page.navState.authSignal.loginHost,
+      })
+    }
 
     if (data.kind === 'page' && exactFields(data, ['id', 'kind', 'input'])) {
       validateAgentPageInput(data.input, forbiddenOrigins)
@@ -783,7 +952,7 @@ export class SidebarBrowser {
     if (entry.inFlight > 0 || entry.closed) return
     const timer = setTimeout(() => {
       if (entry.idleTimer === timer) entry.idleTimer = undefined
-      if (entry.inFlight === 0 && !entry.closed) this.closeOffscreen(entry)
+      if (entry.inFlight === 0 && !entry.closed) void this.closeOffscreen(entry)
     }, this.offscreenIdleMs)
     timer.unref?.()
     entry.idleTimer = timer
@@ -799,11 +968,11 @@ export class SidebarBrowser {
     if (!oldest) {
       throw browserError('OFFSCREEN_POOL_FULL', `后台离屏浏览器已达上限（最多 ${this.maxOffscreenPages} 页），请稍后重试。`)
     }
-    this.closeOffscreen(oldest)
+    return this.closeOffscreen(oldest)
   }
 
-  createOffscreenEntry(owner, sessionId, ephemeral) {
-    this.evictIdleOffscreenIfNeeded()
+  async createOffscreenEntry(owner, sessionId, ephemeral) {
+    await this.evictIdleOffscreenIfNeeded()
     const partition = ephemeral
       ? `kode-sidebar-ephemeral-${sessionId}-${++this.ephemeralSeq}-${crypto.randomUUID()}`
       : PERSISTENT_PARTITION
@@ -835,6 +1004,7 @@ export class SidebarBrowser {
       touched: Date.now(),
       idleTimer: undefined,
       settleTimer: undefined,
+      http403Timer: undefined,
       navState: createEmptyNavState(null, ++this.navSeq),
       navWaiters: new Set(),
       snapshot: undefined,
@@ -845,9 +1015,10 @@ export class SidebarBrowser {
   }
 
   closeOffscreen(entry) {
-    if (!entry || entry.closed) return
+    if (!entry || entry.closed) return entry?.closing ?? Promise.resolve()
     entry.closed = true
     this.clearSettleTimer(entry)
+    this.clearHttp403Timer(entry)
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer)
       entry.idleTimer = undefined
@@ -856,13 +1027,23 @@ export class SidebarBrowser {
       this.offscreen.delete(entry.sessionId)
     }
     this.notifyNavWaiters(entry)
-    try {
-      if (!entry.view.webContents.isDestroyed?.()) entry.view.webContents.close?.()
-    } catch {}
-    if (entry.ephemeral && entry.sessionRef) {
-      try { void entry.sessionRef.clearStorageData?.() } catch {}
-      try { void entry.sessionRef.clearCache?.() } catch {}
-    }
+    const cleanup = (async () => {
+      if (entry.ephemeral && entry.sessionRef) {
+        const tasks = []
+        if (typeof entry.sessionRef.clearStorageData === 'function') {
+          tasks.push(Promise.resolve().then(() => entry.sessionRef.clearStorageData()))
+        }
+        if (typeof entry.sessionRef.clearCache === 'function') {
+          tasks.push(Promise.resolve().then(() => entry.sessionRef.clearCache()))
+        }
+        if (tasks.length) await Promise.allSettled(tasks)
+      }
+      try {
+        if (!entry.view.webContents.isDestroyed?.()) entry.view.webContents.close?.()
+      } catch {}
+    })().catch(() => {})
+    entry.closing = cleanup
+    return cleanup
   }
 
   waitForOffscreenSettle(entry, generation, timeoutMs) {
@@ -880,12 +1061,17 @@ export class SidebarBrowser {
         }
         if (entry.navState.authSignal) {
           cleanup()
-          reject(browserError(entry.navState.authSignal.code, entry.navState.authSignal.message))
+          reject(browserError(entry.navState.authSignal.code, entry.navState.authSignal.message, {
+            url: entry.navState.authSignal.url,
+            loginHost: entry.navState.authSignal.loginHost,
+          }))
           return true
         }
         if (entry.navError) {
           cleanup()
-          reject(browserError('NAV_FAILED', entry.navError))
+          reject(browserError(entry.navErrorCode || 'NAV_FAILED', entry.navError, {
+            ...(entry.navErrorUrl ? { url: entry.navErrorUrl } : {}),
+          }))
           return true
         }
         if (entry.navState.settled) {
@@ -898,9 +1084,12 @@ export class SidebarBrowser {
       const wake = () => { check() }
       const timer = setTimeout(() => {
         cleanup()
-        const urlText = entry.view.webContents.getURL?.() || entry.navState.finalUrl || entry.navState.initialUrl || '未知'
+        const rawUrl = entry.view.webContents.getURL?.() || entry.navState.finalUrl || entry.navState.initialUrl || ''
+        const urlText = sanitizeUrl(rawUrl)
         const stage = entry.navState.domReady ? '等待页面稳定与安全检测' : '页面加载'
-        reject(browserError('NAV_TIMEOUT', `NAV_TIMEOUT：${stage}超时（当前地址：${urlText}），请检查网络或手动访问确认。`))
+        reject(browserError('NAV_TIMEOUT', `NAV_TIMEOUT：${stage}超时（当前地址：${urlText || '未知'}），请检查网络或手动访问确认。`, {
+          ...(urlText ? { url: urlText } : {}),
+        }))
       }, Math.max(50, timeoutMs))
       timer.unref?.()
       const cleanup = () => {
@@ -933,13 +1122,13 @@ export class SidebarBrowser {
       throw browserError('INVALID_SESSION', '后台浏览器会话标识无效。')
     }
     const ephemeral = Boolean(data.ephemeral)
-    const timeoutMs = Number.isFinite(data.timeoutMs) ? Math.min(20000, Math.max(200, Math.round(data.timeoutMs))) : 20000
+    const timeoutMs = Number.isFinite(data.timeoutMs) ? Math.min(20000, Math.max(50, Math.round(data.timeoutMs))) : 20000
     const forbiddenOrigins = ownerOrigins(owner)
 
     return this.runOffscreenSerialized(sessionId, async () => {
       if (op === 'close') {
         const existing = this.offscreen.get(sessionId)
-        if (existing && existing.owner === owner) this.closeOffscreen(existing)
+        if (existing && existing.owner === owner) await this.closeOffscreen(existing)
         return { ok: true }
       }
 
@@ -951,10 +1140,10 @@ export class SidebarBrowser {
       if (op === 'navigate') {
         const url = browserUrl(data.url, forbiddenOrigins)
         if (entry && entry.ephemeral !== ephemeral) {
-          this.closeOffscreen(entry)
+          await this.closeOffscreen(entry)
           entry = undefined
         }
-        if (!entry) entry = this.createOffscreenEntry(owner, sessionId, ephemeral)
+        if (!entry) entry = await this.createOffscreenEntry(owner, sessionId, ephemeral)
         entry.inFlight += 1
         if (entry.idleTimer) {
           clearTimeout(entry.idleTimer)
@@ -967,9 +1156,8 @@ export class SidebarBrowser {
           const wc = entry.view.webContents
           const loadPromise = Promise.resolve(wc.loadURL(url)).catch(error => {
             if (!entry.navState.authSignal && !entry.navError && !/ERR_ABORTED|-3/.test(String(error?.message ?? ''))) {
-              entry.navError = `页面加载失败（${error?.message || '未知错误'}，地址：${url}）。`
-              entry.navState.settled = true
-              this.notifyNavWaiters(entry)
+              const cleanUrl = sanitizeUrl(url)
+              this.markNavError(entry, 'NAV_FAILED', `页面加载失败（${error?.message || '未知错误'}${cleanUrl ? `，地址：${cleanUrl}` : ''}）。`, url)
             }
           })
           await this.waitForOffscreenSettle(entry, generation, timeoutMs)
@@ -1000,7 +1188,10 @@ export class SidebarBrowser {
       }
       try {
         if (entry.navState.authSignal) {
-          throw browserError(entry.navState.authSignal.code, entry.navState.authSignal.message)
+          throw browserError(entry.navState.authSignal.code, entry.navState.authSignal.message, {
+            url: entry.navState.authSignal.url,
+            loginHost: entry.navState.authSignal.loginHost,
+          })
         }
         const wc = entry.view.webContents
         const currentUrl = browserUrl(wc.getURL?.() || entry.navState.finalUrl, forbiddenOrigins)
@@ -1116,12 +1307,13 @@ export class SidebarBrowser {
     if (page && page.owner !== owner) {
       throw browserError('FORBIDDEN_OWNER', '浏览器页面属于其他视图，无法访问。')
     }
+    const forbiddenOrigins = ownerOrigins(owner)
     if (action === 'create') {
       if (page) return this.state(page)
       if (this.pages.size >= 32) {
         throw browserError('TOO_MANY_PAGES', '侧栏浏览器打开的页面数量已达上限（32 页），请先关闭不需要的页面。')
       }
-      const url = browserUrl(data.url)
+      const url = browserUrl(data.url, forbiddenOrigins)
       const view = new WebContentsView({
         webPreferences: {
           partition: PERSISTENT_PARTITION,
@@ -1138,6 +1330,7 @@ export class SidebarBrowser {
         offscreen: false,
         closed: false,
         settleTimer: undefined,
+        http403Timer: undefined,
         navState: createEmptyNavState(url, ++this.navSeq),
         navPendingUrl: url,
         navWaiters: new Set(),
@@ -1145,9 +1338,9 @@ export class SidebarBrowser {
       this.pages.set(page.id, page)
       this.window.contentView.addChildView(view)
       view.setVisible(false)
-      this.attachPageListeners(page)
+      this.attachPageListeners(page, { forbiddenOrigins })
       void view.webContents.loadURL(url).catch(error => {
-        if (!page.navState.authSignal) this.state(page, `页面加载失败：${error.message}`)
+        if (!page.navState.authSignal && !page.navError) this.state(page, `页面加载失败：${error.message}`)
       })
       return this.state(page)
     }
@@ -1155,7 +1348,7 @@ export class SidebarBrowser {
     const wc = page.view.webContents
     switch (action) {
       case 'agent':
-        return this.runAgentAction(page, data, ownerOrigins(owner))
+        return this.runAgentAction(page, data, forbiddenOrigins)
       case 'bounds':
         page.rect = data.rect
         this.restack(owner)
@@ -1165,10 +1358,10 @@ export class SidebarBrowser {
         page.view.setVisible(false)
         break
       case 'navigate': {
-        const nextUrl = browserUrl(data.url)
+        const nextUrl = browserUrl(data.url, forbiddenOrigins)
         this.resetNavState(page, nextUrl)
         void wc.loadURL(nextUrl).catch(error => {
-          if (!page.navState.authSignal) this.state(page, `页面加载失败：${error.message}`)
+          if (!page.navState.authSignal && !page.navError) this.state(page, `页面加载失败：${error.message}`)
         })
         break
       }
@@ -1219,12 +1412,13 @@ export class SidebarBrowser {
 
   closeOwner(owner) {
     for (const page of this.ownerPages(owner)) this.close(page)
-    for (const entry of this.ownerOffscreenPages(owner)) this.closeOffscreen(entry)
+    for (const entry of this.ownerOffscreenPages(owner)) void this.closeOffscreen(entry)
   }
 
   close(page) {
     page.closed = true
     this.clearSettleTimer(page)
+    this.clearHttp403Timer(page)
     this.pages.delete(page.id)
     this.window.contentView.removeChildView(page.view)
     page.view.webContents.close()

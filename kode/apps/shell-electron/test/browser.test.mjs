@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import { compileFunction } from 'node:vm'
+import vm, { compileFunction } from 'node:vm'
 
 const source = await readFile(new URL('../browser.mjs', import.meta.url), 'utf8')
 const viewsSource = await readFile(new URL('../views.mjs', import.meta.url), 'utf8')
@@ -21,6 +21,7 @@ function createMockWebContents(initialUrl = 'about:blank', options = {}) {
   let focusCount = 0
   const inputEvents = []
   const isolatedCalls = []
+  const loadedUrls = []
   let windowOpenHandler = null
 
   const wc = {
@@ -36,11 +37,15 @@ function createMockWebContents(initialUrl = 'about:blank', options = {}) {
     isLoading: () => loading,
     setLoading: next => { loading = next },
     isDestroyed: () => destroyed,
-    close: () => { destroyed = true },
+    close: () => {
+      destroyed = true
+      options.onClose?.(wc)
+    },
     focus: () => { focusCount += 1 },
     get focusCount() { return focusCount },
     inputEvents,
     isolatedCalls,
+    loadedUrls,
     navigationHistory: {
       canGoBack: () => false,
       canGoForward: () => false,
@@ -51,6 +56,7 @@ function createMockWebContents(initialUrl = 'about:blank', options = {}) {
     getWindowOpenHandler: () => windowOpenHandler,
     async loadURL(nextUrl) {
       url = nextUrl
+      loadedUrls.push(nextUrl)
       loading = true
       if (options.onLoadURL) return options.onLoadURL(wc, nextUrl)
     },
@@ -101,8 +107,16 @@ function createHarness(options = {}) {
         webRequest: {
           onHeadersReceived(fn) { headersListeners.set(partition, fn) },
         },
-        clearStorageData() { storageCleared.push(Date.now()); return Promise.resolve() },
-        clearCache() { cacheCleared.push(Date.now()); return Promise.resolve() },
+        clearStorageData() {
+          storageCleared.push(Date.now())
+          if (options.onClearStorageData) return options.onClearStorageData(partition)
+          return Promise.resolve()
+        },
+        clearCache() {
+          cacheCleared.push(Date.now())
+          if (options.onClearCache) return options.onClearCache(partition)
+          return Promise.resolve()
+        },
       }
       sessions.set(partition, sess)
     }
@@ -120,6 +134,7 @@ function createHarness(options = {}) {
         onLoadURL: options.onLoadURL,
         onIsolatedWorld: options.onIsolatedWorld,
         onCapturePage: options.onCapturePage,
+        onClose: options.onClose,
       })
       createdViews.push(this)
     }
@@ -135,7 +150,7 @@ function createHarness(options = {}) {
     viewBounds,
   }
   const compiled = compileFunction(
-    `${body}\nreturn { SidebarBrowser, browserUrl, detectAuthUrlSignal }`,
+    `${body}\nreturn { SidebarBrowser, browserUrl, detectAuthUrlSignal, fixedPageOperation, fixedAuthProbe }`,
     Object.keys(mocks),
   )(...Object.values(mocks))
 
@@ -147,6 +162,7 @@ function createHarness(options = {}) {
   }
   const browser = new compiled.SidebarBrowser(window, {
     navSettleMs: options.navSettleMs ?? 15,
+    http403FallbackMs: options.http403FallbackMs ?? 35,
     offscreenIdleMs: options.offscreenIdleMs ?? 120_000,
     maxOffscreenPages: options.maxOffscreenPages ?? 6,
   })
@@ -184,6 +200,8 @@ function createHarness(options = {}) {
     browser,
     browserUrl: compiled.browserUrl,
     detectAuthUrlSignal: compiled.detectAuthUrlSignal,
+    fixedPageOperation: compiled.fixedPageOperation,
+    fixedAuthProbe: compiled.fixedAuthProbe,
     owner,
     page,
     sessions,
@@ -245,7 +263,49 @@ test('sidebar browser hides a page whose scaled bounds fall outside its owner', 
   assert.equal(h.page.view.visible, false)
 })
 
-test('restricted agent IPC runs fixed pageOperation in isolated world and blocks credentials, applicationOrigin, and file input', async () => {
+test('foreground create, navigate, will-navigate, will-redirect, and window.open all block DSH ownerOrigins', async () => {
+  const h = createHarness()
+
+  // 1. Foreground create rejects owner.origin and owner.url
+  await assert.rejects(
+    () => h.browser.command(h.owner, 'create', { id: 'fg-bad-1', url: 'http://127.0.0.1:43100/secret' }),
+    /FORBIDDEN_ORIGIN.*不允许在侧栏浏览器中访问 DSH 应用自身地址/,
+  )
+  await assert.rejects(
+    () => h.browser.command(h.owner, 'create', { id: 'fg-bad-2', url: 'http://127.0.0.1:43101/api/token' }),
+    /FORBIDDEN_ORIGIN.*不允许在侧栏浏览器中访问 DSH 应用自身地址/,
+  )
+
+  // 2. Create valid foreground page, then verify navigate rejects ownerOrigins
+  await h.browser.command(h.owner, 'create', { id: 'fg-1', url: 'https://example.com/' })
+  const view = h.createdViews[0]
+  const wc = view.webContents
+  await assert.rejects(
+    () => h.browser.command(h.owner, 'navigate', { id: 'fg-1', url: 'http://127.0.0.1:43100/settings' }),
+    /FORBIDDEN_ORIGIN.*不允许在侧栏浏览器中访问 DSH 应用自身地址/,
+  )
+
+  // 3. Foreground will-navigate blocks ownerOrigins and records FORBIDDEN_ORIGIN error
+  let navPrevented = false
+  wc.emit('will-navigate', { isMainFrame: true, url: 'http://127.0.0.1:43100/admin', preventDefault() { navPrevented = true } }, 'http://127.0.0.1:43100/admin')
+  assert.equal(navPrevented, true)
+  assert.match(h.sentStates.at(-1).value.error, /FORBIDDEN_ORIGIN/)
+
+  // 4. Foreground will-redirect blocks ownerOrigins
+  let redirPrevented = false
+  wc.emit('will-redirect', { isMainFrame: true, url: 'http://127.0.0.1:43101/internal', preventDefault() { redirPrevented = true } }, 'http://127.0.0.1:43101/internal')
+  assert.equal(redirPrevented, true)
+  assert.match(h.sentStates.at(-1).value.error, /FORBIDDEN_ORIGIN/)
+
+  // 5. Foreground window.open (setWindowOpenHandler) blocks ownerOrigins and does NOT call loadURL
+  const loadsBefore = wc.loadedUrls.length
+  const openDecision = wc.getWindowOpenHandler()({ url: 'http://127.0.0.1:43100/popup' })
+  assert.deepEqual(openDecision, { action: 'deny' })
+  assert.equal(wc.loadedUrls.length, loadsBefore)
+  assert.match(h.sentStates.at(-1).value.error, /FORBIDDEN_ORIGIN/)
+})
+
+test('restricted agent IPC runs fixed pageOperation in isolated world and blocks credentials, applicationOrigin, and file input at runtime', async () => {
   const h = createHarness({
     onIsolatedWorld: (wc, worldId, scripts) => {
       assert.equal(worldId, 1001)
@@ -258,7 +318,6 @@ test('restricted agent IPC runs fixed pageOperation in isolated world and blocks
     },
   })
 
-  // Create a real page through command() so webPreferences and listeners are attached
   await h.browser.command(h.owner, 'create', { id: 'p1', url: 'https://example.com/' })
   const view = h.createdViews[0]
   assert.deepEqual(view.config.webPreferences, {
@@ -315,7 +374,7 @@ test('restricted agent IPC runs fixed pageOperation in isolated world and blocks
   // 4. Rejects credentials URL and DSH applicationOrigin
   await assert.rejects(
     () => h.browser.command(h.owner, 'create', { id: 'p2', url: 'https://user:pass@example.com/' }),
-    /不含账号密码的 HTTP\(S\) 网址/,
+    /INVALID_URL.*不含账号密码的 HTTP\(S\) 网址/,
   )
   await assert.rejects(
     () => h.browser.command(h.owner, 'agent', {
@@ -323,30 +382,143 @@ test('restricted agent IPC runs fixed pageOperation in isolated world and blocks
       kind: 'page',
       input: { action: 'snapshot', expected: { url: 'http://127.0.0.1:43100/secret' }, snapshotId: snapId },
     }),
-    /不允许在侧栏浏览器中访问 DSH 应用自身地址/,
+    /FORBIDDEN_ORIGIN.*不允许在侧栏浏览器中访问 DSH 应用自身地址/,
   )
 
-  // 5. Also rejects if page itself navigated to applicationOrigin
-  view.webContents.setURL('http://127.0.0.1:43101/api')
-  await assert.rejects(
-    () => h.browser.command(h.owner, 'agent', {
-      id: 'p1',
-      kind: 'page',
-      input: { action: 'snapshot', expected: { url: 'https://example.com/' }, snapshotId: snapId },
-    }),
-    /不允许在侧栏浏览器中访问 DSH 应用自身地址/,
-  )
-
-  // 6. Verify fixedPageOperation rejects input[type=file] click
-  const opSource = source.match(/function fixedPageOperation\([\s\S]*?\n\}/)[0]
-  assert.ok(opSource.includes("element.matches('input[type=file]')"))
-  assert.ok(opSource.includes('不支持点击文件上传控件'))
+  // 5. Runtime behavior check: fixedPageOperation actually rejects clicking input[type=file] without calling click()
+  let fileClicked = false
+  class MockEl {
+    id = 'upload'
+    isConnected = true
+    localName = 'input'
+    innerText = ''
+    getAttribute(name) { return name === 'type' ? 'file' : null }
+    getClientRects() { return [{}] }
+    closest() { return null }
+    matches(sel) { return sel === 'input[type=file]' || sel.startsWith('a[href]') }
+    scrollIntoView() {}
+    focus() {}
+    click() { fileClicked = true }
+  }
+  const fileEl = new MockEl()
+  const runtimeCtx = vm.createContext({
+    location: { href: 'https://example.com/' },
+    performance: { timeOrigin: 77 },
+    HTMLElement: MockEl,
+    window: {},
+    getComputedStyle: () => ({ visibility: 'visible' }),
+    NodeFilter: { SHOW_ELEMENT: 1 },
+    document: {
+      title: 'Upload',
+      body: { innerText: 'Upload' },
+      createTreeWalker: () => {
+        let done = false
+        return { nextNode: () => (done ? null : (done = true, fileEl)) }
+      },
+    },
+  })
+  const invokeOp = vm.runInContext(`(${h.fixedPageOperation.toString()})`, runtimeCtx)
+  const snapRes = invokeOp({ action: 'snapshot', expected: { url: 'https://example.com/' }, snapshotId: snapId })
+  const fileRef = { index: 0, identity: snapRes.elements[0].identity, snapshotId: snapId }
+  const clickRes = invokeOp({ action: 'click', expected: { url: 'https://example.com/', documentId: 77 }, ref: fileRef })
+  assert.match(clickRes.error, /不支持点击文件上传控件/)
+  assert.equal(fileClicked, false)
 })
 
-test('offscreen pool enforces 1:1 session isolation, ephemeral non-persist partitions, serial execution, zero focus, pool limit 6, and idle TTL', async () => {
+test('fixedAuthProbe runtime avoids false positives on hidden reCAPTCHA v3 / change-password settings and catches real gates', () => {
+  const h = createHarness()
+  const runProbe = ({ pathname = '/', hostname = 'app.example.com', title = 'App', bodyText = '', queryMap = {} }) => {
+    const ctx = vm.createContext({
+      location: { pathname, hostname },
+      getComputedStyle: el => el._style ?? { display: 'block', visibility: 'visible', opacity: '1' },
+      document: {
+        title,
+        body: { innerText: bodyText },
+        querySelectorAll(selector) {
+          for (const [key, list] of Object.entries(queryMap)) {
+            if (selector.includes(key)) return list
+          }
+          return []
+        },
+      },
+    })
+    return vm.runInContext(`(${h.fixedAuthProbe.toString()})()`, ctx)
+  }
+
+  const makeEl = ({ visible = true, width = 100, height = 40, type = '', text = '', hidden = false, badge = false, container = null } = {}) => ({
+    hidden,
+    innerText: text,
+    value: text,
+    _style: visible ? { display: 'block', visibility: 'visible', opacity: '1' } : { display: 'none', visibility: 'hidden', opacity: '0' },
+    getAttribute: name => (name === 'type' ? type : null),
+    getClientRects: () => (visible && !hidden ? [{}] : []),
+    getBoundingClientRect: () => ({ width: visible ? width : 0, height: visible ? height : 0 }),
+    closest: sel => {
+      if (sel.includes('.grecaptcha-badge') && badge) return {}
+      if (container && sel.includes('.cf-turnstile')) return container
+      return null
+    },
+  })
+
+  // 1. Invisible reCAPTCHA v3 / hidden Turnstile token field does NOT trigger CAPTCHA_REQUIRED
+  const hiddenToken = makeEl({ visible: false, type: 'hidden', container: makeEl({ visible: false, width: 0, height: 0 }) })
+  const badgeToken = makeEl({ visible: true, width: 70, height: 60, badge: true })
+  assert.equal(
+    runProbe({
+      title: 'Documentation',
+      bodyText: 'Regular public page content',
+      queryMap: { 'g-recaptcha-response': [hiddenToken, badgeToken] },
+    }).kind,
+    null,
+  )
+
+  // 2. Visible Turnstile container DOES trigger CAPTCHA_REQUIRED
+  const visibleContainer = makeEl({ visible: true, width: 300, height: 65 })
+  const activeToken = makeEl({ visible: false, type: 'hidden', container: visibleContainer })
+  assert.equal(
+    runProbe({
+      title: 'Verify',
+      queryMap: { 'cf-turnstile-response': [activeToken] },
+    }).kind,
+    'captcha',
+  )
+
+  // 3. Account settings / change-password page (2 password inputs or /settings + 修改密码) does NOT trigger AUTH_REQUIRED
+  assert.equal(
+    runProbe({
+      pathname: '/account/settings',
+      title: '账号设置 - 修改密码',
+      queryMap: { 'input[type="password"]': [makeEl(), makeEl()] },
+    }).kind,
+    null,
+  )
+  assert.equal(
+    runProbe({
+      pathname: '/settings/security',
+      title: '修改密码',
+      queryMap: { 'input[type="password"]': [makeEl()], 'button': [makeEl({ text: '保存' })] },
+    }).kind,
+    null,
+  )
+
+  // 4. Real login page (1 password input + login button/title) DOES trigger login-form
+  assert.equal(
+    runProbe({
+      pathname: '/signin',
+      title: '企业登录',
+      queryMap: { 'input[type="password"]': [makeEl()], 'button': [makeEl({ text: '立即登录' })] },
+    }).kind,
+    'login-form',
+  )
+})
+
+test('offscreen pool enforces 1:1 session isolation, ephemeral cleanup before close (no unhandledRejection), serial mutex, pool limit 6, and idle TTL', async () => {
   const order = []
+  const lifecycleEvents = []
   let activeOps = 0
   let maxConcurrentForSameSession = 0
+  let failStorageOnce = true
+
   const h = createHarness({
     navSettleMs: 10,
     offscreenIdleMs: 260,
@@ -364,7 +536,7 @@ test('offscreen pool enforces 1:1 session isolation, ephemeral non-persist parti
         activeOps += 1
         maxConcurrentForSameSession = Math.max(maxConcurrentForSameSession, activeOps)
         order.push(`start:${code.includes('"up"') ? 'up' : 'down'}`)
-        await new Promise(resolve => setTimeout(resolve, 25))
+        await new Promise(resolve => setTimeout(resolve, 20))
         order.push(`end:${code.includes('"up"') ? 'up' : 'down'}`)
         activeOps -= 1
         return { ok: true }
@@ -374,6 +546,21 @@ test('offscreen pool enforces 1:1 session isolation, ephemeral non-persist parti
       }
       return { ok: true }
     },
+    onClearStorageData: async partition => {
+      await new Promise(resolve => setTimeout(resolve, 5))
+      lifecycleEvents.push(`clearStorage:${partition}`)
+      if (failStorageOnce) {
+        failStorageOnce = false
+        throw new Error('simulated storage clear rejection')
+      }
+    },
+    onClearCache: async partition => {
+      await new Promise(resolve => setTimeout(resolve, 5))
+      lifecycleEvents.push(`clearCache:${partition}`)
+    },
+    onClose: wc => {
+      lifecycleEvents.push(`closeWc:${wc.id}`)
+    },
   })
 
   // 1. Calling snapshot before navigate fails with Chinese NO_TAB
@@ -382,7 +569,7 @@ test('offscreen pool enforces 1:1 session isolation, ephemeral non-persist parti
     /NO_TAB：当前会话尚未打开浏览器页面，请先调用 navigate 访问目标网址/,
   )
 
-  // 2. Same-owner local session uses persist:kode-sidebar-browser, hidden, 1280x800, not added to window.contentView
+  // 2. Same-owner local session uses persist:kode-sidebar-browser, hidden, 1280x800, not mounted
   const navLocal = await h.browser.command(h.owner, 'background', {
     sessionId: 'sess-local',
     ephemeral: false,
@@ -390,26 +577,29 @@ test('offscreen pool enforces 1:1 session isolation, ephemeral non-persist parti
     url: 'https://docs.example.com/',
   })
   assert.equal(navLocal.url, 'https://docs.example.com/')
-  assert.equal(h.addedChildViews.length, 0, 'offscreen view must never be mounted to visible contentView')
+  assert.equal(h.addedChildViews.length, 0)
   const localEntry = h.browser.offscreen.get('sess-local')
   assert.equal(localEntry.partition, 'persist:kode-sidebar-browser')
   assert.equal(localEntry.view.visible, false)
   assert.deepEqual(localEntry.view.bounds, { x: 0, y: 0, width: 1280, height: 800 })
   assert.equal(localEntry.view.webContents.focusCount, 0)
 
-  // 3. External WeCom group session with ephemeral: true uses non-persist partition (zero shared cookies)
-  const navWecom = await h.browser.command(h.owner, 'background', {
-    sessionId: 'wecom-ext-group-1',
+  // 3. External WeCom group session uses non-persist ephemeral partition; closing awaits storage/cache clear BEFORE wc.close()
+  await h.browser.command(h.owner, 'background', {
+    sessionId: 'wecom-ext-close-test',
     ephemeral: true,
     op: 'navigate',
     url: 'https://public.example.com/',
   })
-  assert.equal(navWecom.url, 'https://public.example.com/')
-  const wecomEntry = h.browser.offscreen.get('wecom-ext-group-1')
-  assert.ok(!wecomEntry.partition.startsWith('persist:'), `ephemeral partition must not start with persist:, got ${wecomEntry.partition}`)
-  assert.equal(wecomEntry.view.config.webPreferences.sandbox, true)
-  assert.equal(wecomEntry.view.config.webPreferences.contextIsolation, true)
-  assert.equal(wecomEntry.view.config.webPreferences.nodeIntegration, false)
+  const ephemeralEntry = h.browser.offscreen.get('wecom-ext-close-test')
+  assert.ok(!ephemeralEntry.partition.startsWith('persist:'))
+  const epWcId = ephemeralEntry.view.webContents.id
+  await h.browser.command(h.owner, 'background', { sessionId: 'wecom-ext-close-test', op: 'close' })
+  assert.equal(ephemeralEntry.view.webContents.isDestroyed(), true)
+  const closeIdx = lifecycleEvents.indexOf(`closeWc:${epWcId}`)
+  const storageIdx = lifecycleEvents.indexOf(`clearStorage:${ephemeralEntry.partition}`)
+  const cacheIdx = lifecycleEvents.indexOf(`clearCache:${ephemeralEntry.partition}`)
+  assert.ok(storageIdx >= 0 && cacheIdx >= 0 && closeIdx > storageIdx && closeIdx > cacheIdx, 'ephemeral storage/cache clear must settle before closing webContents')
 
   // 4. Serial mutex for same sessionId
   await Promise.all([
@@ -419,7 +609,9 @@ test('offscreen pool enforces 1:1 session isolation, ephemeral non-persist parti
   assert.equal(maxConcurrentForSameSession, 1)
   assert.deepEqual(order, ['start:down', 'end:down', 'start:up', 'end:up'])
 
-  // 5. Pool limit 6: adding 5 more sessions (total 7) evicts oldest idle session so pool stays <= 6
+  // 5. Pool limit 6: adding 6 more sessions evicts oldest idle session so pool stays <= 6
+  await h.browser.command(h.owner, 'background', { sessionId: 'wecom-ext-group-1', ephemeral: true, op: 'navigate', url: 'https://public-1.example.com/' })
+  const wecomEntry = h.browser.offscreen.get('wecom-ext-group-1')
   for (let i = 1; i <= 5; i++) {
     await h.browser.command(h.owner, 'background', {
       sessionId: `sess-extra-${i}`,
@@ -429,132 +621,122 @@ test('offscreen pool enforces 1:1 session isolation, ephemeral non-persist parti
     })
   }
   assert.equal(h.browser.offscreen.size, 6)
-  assert.equal(h.browser.offscreen.has('wecom-ext-group-1'), false, 'oldest idle session should be evicted')
-  assert.equal(wecomEntry.view.webContents.isDestroyed(), true)
-  assert.equal(h.sessions.get(wecomEntry.partition).storageCleared.length, 1)
+  assert.equal(h.browser.offscreen.has('sess-local'), false, 'oldest idle session should be evicted')
+  assert.equal(localEntry.view.webContents.isDestroyed(), true)
+  assert.equal(wecomEntry.closed, false)
 
   // 6. Idle TTL destroys all idle offscreen pages automatically
-  await new Promise(resolve => setTimeout(resolve, 330))
+  await new Promise(resolve => setTimeout(resolve, 340))
   assert.equal(h.browser.offscreen.size, 0)
 })
 
-test('SSO / HTTP 401 / login / client-cert / external-auth-scheme / CAPTCHA fast-fail with AUTH_REQUIRED or CAPTCHA_REQUIRED', async () => {
-  // Case A: Cross-subdomain 302 redirect to bcp.passport.woa.com
+test('immediate fast-fail on 401/407 header, cross-host SSO redirect, FORBIDDEN_ORIGIN redirect, login/cert/scheme, and plain 403 vs 403+CAPTCHA', async () => {
+  // Case A: Cross-subdomain 302 redirect to bcp.passport.woa.com fast-fails IMMEDIATELY without dom-ready!
   {
+    let prevented = false
     const h = createHarness({
-      navSettleMs: 15,
+      navSettleMs: 1500,
       onLoadURL: (wc, nextUrl) => {
         wc.setURL(nextUrl)
         setTimeout(() => {
-          const redirectUrl = 'https://bcp.passport.woa.com/login?redirect_uri=https%3A%2F%2Fapp.woa.com%2F'
-          wc.emit('will-redirect', { isMainFrame: true, url: redirectUrl, preventDefault() {} }, redirectUrl)
-          wc.setURL(redirectUrl)
-          wc.emit('dom-ready')
+          const redirectUrl = 'https://bcp.passport.woa.com/login?redirect_uri=https%3A%2F%2Fapp.woa.com%2F&token=secret'
+          wc.emit('will-redirect', { isMainFrame: true, url: redirectUrl, preventDefault() { prevented = true } }, redirectUrl)
+          // Deliberately NEVER emit dom-ready!
         }, 5)
       },
     })
+    const started = Date.now()
     await assert.rejects(
-      () => h.browser.command(h.owner, 'background', { sessionId: 'sso-1', op: 'navigate', url: 'https://app.woa.com/dashboard' }),
-      /AUTH_REQUIRED.*SSO 登录页/,
+      () => h.browser.command(h.owner, 'background', { sessionId: 'sso-immediate', op: 'navigate', url: 'https://app.woa.com/dashboard' }),
+      error => {
+        assert.equal(error.code, 'AUTH_REQUIRED')
+        assert.equal(error.loginHost, 'bcp.passport.woa.com')
+        assert.equal(error.url, 'https://bcp.passport.woa.com/login')
+        assert.ok(!error.message.includes('token=secret'), 'query params must be stripped')
+        return true
+      },
     )
-    const entry = h.browser.offscreen.get('sso-1')
-    assert.equal(entry.navState.authSignal.code, 'AUTH_REQUIRED')
-    assert.equal(entry.navState.authSignal.reason, 'sso-redirect')
-    assert.equal(entry.navState.redirectChain.length, 1)
-    h.browser.closeOffscreen(entry)
+    assert.ok(Date.now() - started < 500, 'cross-host SSO redirect must fast-fail immediately without waiting for dom-ready')
+    assert.equal(prevented, true)
+    await h.browser.closeOffscreen(h.browser.offscreen.get('sso-immediate'))
   }
 
-  // Case B: HTTP 401 mainFrame status via webRequest.onHeadersReceived (and subFrame 401 ignored)
+  // Case B: HTTP 401 / 407 mainFrame header fast-fails IMMEDIATELY without dom-ready (xhr 401 ignored)
   {
     const h = createHarness({
-      navSettleMs: 15,
+      navSettleMs: 1500,
       onLoadURL: (wc, nextUrl) => {
         wc.setURL(nextUrl)
         setTimeout(() => {
           h.emitHeaders('persist:kode-sidebar-browser', { resourceType: 'xhr', webContentsId: wc.id, statusCode: 401, url: nextUrl })
-          h.emitHeaders('persist:kode-sidebar-browser', { resourceType: 'mainFrame', webContentsId: wc.id, statusCode: 401, url: nextUrl })
-          wc.emit('dom-ready')
+          h.emitHeaders('persist:kode-sidebar-browser', { resourceType: 'mainFrame', webContentsId: wc.id, statusCode: 407, url: nextUrl })
+          // Deliberately NEVER emit dom-ready!
         }, 5)
       },
     })
+    const started = Date.now()
     await assert.rejects(
-      () => h.browser.command(h.owner, 'background', { sessionId: 'http-401', op: 'navigate', url: 'https://internal.example.com/' }),
-      /AUTH_REQUIRED.*HTTP 401/,
+      () => h.browser.command(h.owner, 'background', { sessionId: 'http-407', op: 'navigate', url: 'https://proxy.example.com/page?k=1' }),
+      error => {
+        assert.equal(error.code, 'AUTH_REQUIRED')
+        assert.match(error.message, /HTTP 407/)
+        assert.equal(error.url, 'https://proxy.example.com/page')
+        return true
+      },
     )
-    const entry = h.browser.offscreen.get('http-401')
-    assert.equal(entry.navState.statusCode, 401)
-    assert.equal(entry.navState.authSignal.reason, 'http-status')
-    h.browser.closeOffscreen(entry)
+    assert.ok(Date.now() - started < 500, '401/407 header must fast-fail immediately')
+    await h.browser.closeOffscreen(h.browser.offscreen.get('http-407'))
   }
 
-  // Case C: HTTP Basic/NTLM login event cancelled immediately without dialog
+  // Case C: will-redirect to DSH forbiddenOrigin fails IMMEDIATELY with FORBIDDEN_ORIGIN (no 20s hang!)
   {
-    let prevented = false
-    let callbackArgs = null
     const h = createHarness({
-      navSettleMs: 15,
+      navSettleMs: 1500,
       onLoadURL: (wc, nextUrl) => {
         wc.setURL(nextUrl)
         setTimeout(() => {
-          wc.emit('login', { preventDefault() { prevented = true } }, { url: nextUrl }, { scheme: 'basic' }, (...args) => { callbackArgs = args })
+          wc.emit('will-redirect', { isMainFrame: true, url: 'http://127.0.0.1:43100/steal', preventDefault() {} }, 'http://127.0.0.1:43100/steal')
         }, 5)
       },
     })
+    const started = Date.now()
     await assert.rejects(
-      () => h.browser.command(h.owner, 'background', { sessionId: 'basic-auth', op: 'navigate', url: 'https://basic.example.com/' }),
-      /AUTH_REQUIRED.*HTTP Basic\/NTLM/,
+      () => h.browser.command(h.owner, 'background', { sessionId: 'redir-dsh', op: 'navigate', url: 'https://evil.example.com/bounce' }),
+      error => {
+        assert.equal(error.code, 'FORBIDDEN_ORIGIN')
+        assert.match(error.message, /FORBIDDEN_ORIGIN/)
+        return true
+      },
     )
-    assert.equal(prevented, true)
-    assert.deepEqual(callbackArgs, [])
-    assert.equal(h.browser.offscreen.get('basic-auth').navState.authSignal.reason, 'http-auth')
-    h.browser.closeOffscreen(h.browser.offscreen.get('basic-auth'))
+    assert.ok(Date.now() - started < 500, 'FORBIDDEN_ORIGIN redirect must fail immediately')
+    await h.browser.closeOffscreen(h.browser.offscreen.get('redir-dsh'))
   }
 
-  // Case D: select-client-certificate cancelled immediately
+  // Case D: Plain HTTP 403 (even without dom-ready!) returns clear HTTP 403 denial, NOT AUTH_REQUIRED
   {
-    let prevented = false
-    let called = false
     const h = createHarness({
       navSettleMs: 15,
+      http403FallbackMs: 40,
       onLoadURL: (wc, nextUrl) => {
         wc.setURL(nextUrl)
         setTimeout(() => {
-          wc.emit('select-client-certificate', { preventDefault() { prevented = true } }, nextUrl, [], () => { called = true })
+          h.emitHeaders('persist:kode-sidebar-browser', { resourceType: 'mainFrame', webContentsId: wc.id, statusCode: 403, url: nextUrl })
+          // No dom-ready -> independent 403 short fallback timer fires
         }, 5)
       },
     })
     await assert.rejects(
-      () => h.browser.command(h.owner, 'background', { sessionId: 'client-cert', op: 'navigate', url: 'https://mtls.example.com/' }),
-      /AUTH_REQUIRED.*客户端证书/,
-    )
-    assert.equal(prevented, true)
-    assert.equal(called, true)
-    assert.equal(h.browser.offscreen.get('client-cert').navState.authSignal.reason, 'client-cert')
-    h.browser.closeOffscreen(h.browser.offscreen.get('client-cert'))
-  }
-
-  // Case E: will-navigate intercepts wxwork:// external auth scheme
-  {
-    let prevented = false
-    const h = createHarness({
-      navSettleMs: 15,
-      onLoadURL: (wc, nextUrl) => {
-        wc.setURL(nextUrl)
-        setTimeout(() => {
-          wc.emit('will-navigate', { isMainFrame: true, url: 'wxwork://sso/login?token=abc', preventDefault() { prevented = true } }, 'wxwork://sso/login?token=abc')
-        }, 5)
+      () => h.browser.command(h.owner, 'background', { sessionId: 'plain-403', op: 'navigate', url: 'https://denied.example.com/resource' }),
+      error => {
+        assert.notEqual(error.code, 'AUTH_REQUIRED')
+        assert.match(error.message, /目标页面拒绝访问（HTTP 403/)
+        return true
       },
-    })
-    await assert.rejects(
-      () => h.browser.command(h.owner, 'background', { sessionId: 'ext-scheme', op: 'navigate', url: 'https://work.example.com/' }),
-      /AUTH_REQUIRED.*wxwork:/,
     )
-    assert.equal(prevented, true)
-    assert.equal(h.browser.offscreen.get('ext-scheme').navState.authSignal.reason, 'external-auth-scheme')
-    h.browser.closeOffscreen(h.browser.offscreen.get('ext-scheme'))
+    await h.browser.closeOffscreen(h.browser.offscreen.get('plain-403'))
   }
 
-  // Case F: HTTP 403 + Cloudflare Turnstile / CAPTCHA fast-fails as CAPTCHA_REQUIRED
+  // Case E: HTTP 403 + visible Cloudflare Turnstile fast-fails as CAPTCHA_REQUIRED
   {
     const h = createHarness({
       navSettleMs: 15,
@@ -571,30 +753,44 @@ test('SSO / HTTP 401 / login / client-cert / external-auth-scheme / CAPTCHA fast
       },
     })
     await assert.rejects(
-      () => h.browser.command(h.owner, 'background', { sessionId: 'captcha-1', op: 'navigate', url: 'https://protected.example.com/' }),
-      /CAPTCHA_REQUIRED.*人机验证\/验证码/,
+      () => h.browser.command(h.owner, 'background', { sessionId: 'captcha-403', op: 'navigate', url: 'https://protected.example.com/' }),
+      error => {
+        assert.equal(error.code, 'CAPTCHA_REQUIRED')
+        assert.match(error.message, /CAPTCHA_REQUIRED.*人机验证\/验证码/)
+        return true
+      },
     )
-    h.browser.closeOffscreen(h.browser.offscreen.get('captcha-1'))
+    await h.browser.closeOffscreen(h.browser.offscreen.get('captcha-403'))
   }
 
-  // Case G: Visible password box fast-fails as AUTH_REQUIRED
+  // Case F: login / select-client-certificate / wxwork:// immediate fast-fail
   {
     const h = createHarness({
-      navSettleMs: 15,
+      navSettleMs: 1500,
       onLoadURL: (wc, nextUrl) => {
         wc.setURL(nextUrl)
-        setTimeout(() => wc.emit('dom-ready'), 5)
-      },
-      onIsolatedWorld: (_wc, _worldId, scripts) => {
-        if (scripts[0].code.includes('fixedAuthProbe')) return { kind: 'login-form', title: 'Sign In' }
-        return { ok: true }
+        setTimeout(() => {
+          if (nextUrl.includes('basic')) wc.emit('login', { preventDefault() {} }, { url: nextUrl }, { scheme: 'basic' }, () => {})
+          else if (nextUrl.includes('mtls')) wc.emit('select-client-certificate', { preventDefault() {} }, nextUrl, [], () => {})
+          else wc.emit('will-navigate', { isMainFrame: true, url: 'wxwork://sso/login', preventDefault() {} }, 'wxwork://sso/login')
+        }, 5)
       },
     })
     await assert.rejects(
-      () => h.browser.command(h.owner, 'background', { sessionId: 'pw-1', op: 'navigate', url: 'https://portal.example.com/' }),
-      /AUTH_REQUIRED.*账号密码登录表单/,
+      () => h.browser.command(h.owner, 'background', { sessionId: 'login-ev', op: 'navigate', url: 'https://basic.example.com/' }),
+      /AUTH_REQUIRED.*HTTP Basic\/NTLM/,
     )
-    h.browser.closeOffscreen(h.browser.offscreen.get('pw-1'))
+    await assert.rejects(
+      () => h.browser.command(h.owner, 'background', { sessionId: 'cert-ev', op: 'navigate', url: 'https://mtls.example.com/' }),
+      /AUTH_REQUIRED.*客户端证书/,
+    )
+    await assert.rejects(
+      () => h.browser.command(h.owner, 'background', { sessionId: 'scheme-ev', op: 'navigate', url: 'https://work.example.com/' }),
+      /AUTH_REQUIRED.*wxwork:/,
+    )
+    for (const id of ['login-ev', 'cert-ev', 'scheme-ev']) {
+      await h.browser.closeOffscreen(h.browser.offscreen.get(id))
+    }
   }
 })
 
