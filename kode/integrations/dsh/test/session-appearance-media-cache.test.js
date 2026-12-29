@@ -2,14 +2,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdtemp, mkdir, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import vm from 'node:vm'
 import { deflateSync } from 'node:zlib'
 import { SessionAppearance, registerAvatarApi } from '../src/session-appearance.js'
-import { detectImageFormatAndSize } from '../src/avatar-background.js'
+import { detectImageFormatAndSize, resolveOptimizedMedia, resolveBackgroundVideo, pruneMediaCache } from '../src/avatar-background.js'
 
 function crc32(buffer) {
   let crc = 0xffffffff
@@ -222,11 +222,11 @@ test('HTTP routes emit immutable cache for versioned URLs, ETag + 304 for catalo
   const vMedia304 = await get(hero.url, { headers: { 'if-none-match': vMediaEtag } })
   assert.equal(vMedia304.status, 304)
 
-  // 3. Unversioned media URL returns private max-age=60 (no no-store) + ETag + 304.
+  // 3. Unversioned media URL returns private no-cache (no no-store) + ETag + 304.
   const unversionedUrl = '/api/kode/avatars/media?avatar=gallery%2F01-hero&state=idle'
   const uMedia = await get(unversionedUrl)
   assert.equal(uMedia.status, 200)
-  assert.equal(uMedia.headers.get('cache-control'), 'private, max-age=60')
+  assert.equal(uMedia.headers.get('cache-control'), 'private, no-cache')
   const uMediaEtag = uMedia.headers.get('etag')
   assert.ok(uMediaEtag)
   const uMedia304 = await get(unversionedUrl, { headers: { 'if-none-match': uMediaEtag } })
@@ -557,4 +557,154 @@ test('client loadAvatarLibrary coalesces in-flight force calls, bounds image pre
   releases[0]()
   assert.equal(typeof uiScope.warmVisibleAvatar('newly-visible'), 'function')
   while (pendingImages.size) pendingImages.values().next().value.complete(false)
+})
+
+test('catalog revalidates an in-place overwrite of running frame 2 and media uses the index', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-running-frame-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const id = 'gallery/runner'
+  const frame = join(root, id, 'running', 'frame-02.png')
+  for (const state of ['idle', 'running']) {
+    await mkdir(join(root, id, state), { recursive: true })
+    await writeFile(join(root, id, state, 'frame-01.png'), 'frame one')
+  }
+  await writeFile(frame, 'old frame')
+  const appearance = new SessionAppearance({}, {}, { avatarDirectory: root, bundledAvatarDirectory: '' })
+  const { get } = await startAvatarServer(t, appearance)
+  const before = await get('/api/kode/avatars')
+  const oldUrl = (await before.json()).avatars[0].animations.running[1]
+  const directory = join(root, id, 'running')
+  const parent = await stat(directory, { bigint: true })
+  await writeFile(frame, 'new frame')
+  assert.equal((await stat(directory, { bigint: true })).mtimeNs, parent.mtimeNs)
+  const after = await get('/api/kode/avatars', { headers: { 'if-none-match': before.headers.get('etag') } })
+  assert.equal(after.status, 200)
+  const url = (await after.json()).avatars[0].animations.running[1]
+  assert.notEqual(url, oldUrl)
+  t.mock.method(appearance, 'animationPaths', () => assert.fail('unexpected directory enumeration'))
+  assert.equal(await appearance.imagePath(id, 'running', 2), await realpath(frame))
+  assert.equal(await (await get(url)).text(), 'new frame')
+})
+
+test('sharp takes precedence over cwebp and a hot thumbnail survives removal from disk', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-thumb-sharp-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const sourcePath = join(root, 'source.png')
+  await writeFile(sourcePath, makeSyntheticPng(256, 256))
+  let sharpCalls = 0
+  const sharp = () => {
+    sharpCalls++
+    const pipeline = {
+      resize: () => pipeline,
+      webp: () => pipeline,
+      toFile: path => writeFile(path, 'test thumbnail'),
+    }
+    return pipeline
+  }
+  const options = {
+    sourcePath, sourceInfo: await stat(sourcePath), mime: 'image/png', targetWidth: 80,
+    cacheDir: join(root, 'thumbs'),
+    tools: { sharp, cwebp: 'mock', execFile: () => assert.fail('external encoder invoked') },
+  }
+  const cold = await resolveOptimizedMedia(options)
+  assert.equal(cold.mime, 'image/webp')
+  assert.equal(cold.cacheHit, false)
+  await unlink(cold.path)
+  await unlink(sourcePath)
+  const warm = await resolveOptimizedMedia(options)
+  assert.equal(warm.cacheHit, true)
+  assert.equal(warm.etag, cold.etag)
+  assert.equal(warm.buffer.toString(), 'test thumbnail')
+  assert.equal(sharpCalls, 1)
+})
+
+test('video proxy is generated once in the background and changes on source revision', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-video-proxy-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const path = join(root, 'background.mp4')
+  await writeFile(path, Buffer.alloc(2 * 1024 * 1024))
+  let release
+  const blocked = new Promise(resolve => { release = resolve })
+  let calls = 0
+  const exec = async (_tool, args) => {
+    calls++
+    await blocked
+    await writeFile(args.at(-1), 'proxy')
+  }
+  const cacheDir = join(root, 'thumbs')
+  assert.deepEqual(await resolveBackgroundVideo(path, cacheDir, exec), { path, immutable: false })
+  assert.deepEqual(await resolveBackgroundVideo(path, cacheDir, exec), { path, immutable: false })
+  release()
+  async function ready() {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const delivery = await resolveBackgroundVideo(path, cacheDir, exec)
+      if (delivery.path !== path) return delivery.path
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.fail('proxy never became ready')
+  }
+  const proxy = await ready()
+  assert.equal(calls, 1)
+  await writeFile(path, Buffer.alloc(2 * 1024 * 1024, 1))
+  assert.deepEqual(await resolveBackgroundVideo(path, cacheDir, exec), { path, immutable: false })
+  assert.notEqual(await ready(), proxy)
+  assert.equal(calls, 2)
+})
+
+test('deleted disk-only thumbnails regenerate', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-thumb-disk-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const sourcePath = join(root, 'source.png')
+  await writeFile(sourcePath, makeSyntheticPng(256, 256))
+  let calls = 0
+  const pipeline = {
+    resize: () => pipeline,
+    webp: () => pipeline,
+    toFile: path => { calls++; return writeFile(path, Buffer.alloc(65 * 1024)) },
+  }
+  const options = { sourcePath, mime: 'image/png', targetWidth: 80, cacheDir: root, tools: { sharp: () => pipeline } }
+  const first = await resolveOptimizedMedia(options)
+  assert.equal(first.buffer, undefined)
+  assert.equal((await resolveOptimizedMedia(options)).cacheHit, true)
+  await unlink(first.path)
+  const rebuilt = await resolveOptimizedMedia(options)
+  assert.equal(rebuilt.cacheHit, false)
+  assert.equal((await stat(rebuilt.path)).size, 65 * 1024)
+  assert.equal(calls, 2)
+})
+
+test('media cache sweep prunes old files across formats and protects current and temporary files', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-thumb-prune-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const old = join(root, 'a'.repeat(32) + '.webp')
+  const current = join(root, 'b'.repeat(64) + '.mp4')
+  const temporary = join(root, 'c'.repeat(64) + '.tmp.mp4')
+  for (const path of [old, current, temporary]) await writeFile(path, 'cache')
+  await utimes(old, 0, 0)
+  await pruneMediaCache(root, { maxBytes: 5, maxEntries: 1, maxAge: 1000, protectedPath: current })
+  await assert.rejects(stat(old), { code: 'ENOENT' })
+  assert.equal((await stat(current)).size, 5)
+  assert.equal((await stat(temporary)).size, 5)
+})
+
+test('video proxy larger than the source is discarded', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-video-oversize-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const path = join(root, 'source.mp4')
+  const cacheDir = join(root, 'thumbs')
+  const size = 2 * 1024 * 1024
+  await writeFile(path, Buffer.alloc(size))
+  let output
+  const exec = async (_tool, args) => {
+    output = args.at(-1)
+    await writeFile(output, Buffer.alloc(size + 1))
+  }
+  assert.equal((await resolveBackgroundVideo(path, cacheDir, exec)).path, path)
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (output && (await readdir(cacheDir)).length === 0) break
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.ok(output)
+  assert.deepEqual(await readdir(cacheDir), [])
+  assert.equal((await resolveBackgroundVideo(path, cacheDir, exec)).path, path)
 })
