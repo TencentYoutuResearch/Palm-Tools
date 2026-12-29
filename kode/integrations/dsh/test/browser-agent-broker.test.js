@@ -101,11 +101,14 @@ test('external WeCom relay bypasses the foreground and uses isolated background 
   const owner = { header: {}, snapshotEvents: () => [
     { type: OWNER_BROWSER_INPUT, data: { inputId: 'owner-input' } },
     { type: 'user/message', data: { id: 'owner-input', source: { kind: 'user' } } },
+    { type: 'user/message', data: { id: 'retry', source: { kind: 'retry' }, content: [] } },
   ] }
   const external = { header: {}, snapshotEvents: () => [{
     type: 'user/message', data: { source: { kind: 'agent-message', form: 'relay' }, content: [{ type: 'text', text: '（chat_id=group）收到' }] },
   }] }
-  const child = { header: { origin: 'subagent', parentSession: 'parent' }, snapshotEvents: () => [] }
+  const child = { header: { origin: 'subagent', parentSession: 'parent' }, snapshotEvents: () => [{ type: 'plugin:kode/bot-runtime', data: { child: true, parent: 'parent' } }] }
+  const bot = { ...child, snapshotEvents: () => [{ type: 'plugin:kode/bot-runtime', data: { child: false } }] }
+  assert.equal(isOwnerBrowserSession({ session: bot }, () => owner), false)
   assert.equal(isOwnerBrowserSession({ session: child }, () => owner), true)
   assert.equal(isOwnerBrowserSession({ session: child }, () => external), false)
   for (const body of ['（chat_id=）收到消息', 'kode.team/mention：消息', '普通文本']) {
@@ -183,4 +186,21 @@ test('structured renderer errors retain only permitted navigation metadata', asy
       return true
     })
   }
+})
+
+test('aborting an already delivered command releases the background lease and rejects its late result', async t => {
+  const broker = createBrowserAgentBroker({ commandMs: 30000 })
+  t.after(() => broker.close())
+  const cancel = new AbortController()
+  const poll = () => broker.poll(DESKTOP_BROWSER_LEASE, client, undefined, { scope: 'background' })
+  const first = broker.call({ id: session }, snapshot, cancel.signal)
+  const { command } = await poll()
+  cancel.abort()
+  await assert.rejects(first, { name: 'AbortError' })
+  const second = broker.call({ id: session }, snapshot)
+  const next = await poll()
+  assert.ok(next.command)
+  assert.equal(broker.result(DESKTOP_BROWSER_LEASE, client, command.id, {}), false)
+  assert.equal(broker.result(DESKTOP_BROWSER_LEASE, client, next.command.id, { ok: true }), true)
+  assert.deepEqual(await second, { ok: true })
 })

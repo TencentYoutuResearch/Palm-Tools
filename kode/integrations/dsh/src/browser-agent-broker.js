@@ -99,7 +99,9 @@ export function isOwnerBrowserSession(agent, findSession) {
     if (channel || source || session.header.isSeeded || seen.has(id ?? session)) return false
     seen.add(id ?? session)
     const events = session.snapshotEvents()
-    if (events.some(event => ['plugin:kode/bot-runtime', 'plugin:kode/browser-external-input'].includes(event.type))) return false
+    if (events.some(event => event.type === 'plugin:kode/browser-external-input' ||
+        (event.type === 'plugin:kode/bot-runtime' && (event.data?.child !== true || !parentSession ||
+          String(event.data.parent ?? '') !== String(parentSession))))) return false
     const approved = new Set(events.filter(event => event.type === OWNER_BROWSER_INPUT).map(event => event.data.inputId))
     const internal = new Set(events.filter(event => event.type === 'plugin:kode/browser-internal-input').map(event => event.data.inputId))
     const inputs = events.filter(event => event.type === 'user/message').map(event => event.data)
@@ -108,7 +110,7 @@ export function isOwnerBrowserSession(agent, findSession) {
       const { source, id } = input
       if (source?.kind === 'kode-session-clear' && input.content?.length === 0) continue
       if (source?.kind === 'system' && internal.has(id)) continue
-      if (source?.kind === 'retry' && source.principal?.kind === 'owner' && input.content?.length === 0) continue
+      if (source?.kind === 'retry' && input.content?.length === 0 && (!source.principal || source.principal.kind === 'owner')) continue
       if (source?.kind !== 'user' || !id || (source.principal && source.principal.kind !== 'owner') ||
           Object.keys(source).some(key => !['kind', 'rpcId', 'principal', 'clientTimeZone'].includes(key)) ||
           !(approved.has(id) || approved.has(source.rpcId) || source.principal?.kind === 'owner')) return false
@@ -249,10 +251,7 @@ export function createBrowserAgentBroker({
     clearTimeout(lease.expiry)
     return new Promise((resolve, reject) => {
       const command = { id: randomUUID(), request, sessionId, ...(lease.scope === 'background' ? { targetSessionId: sessionId, leaseSessionId: lease.sessionId } : {}), ephemeral, expiresAt: Date.now() + commandMs }
-      // A delivered command owns the lease until its acknowledgement or deadline.
-      const abort = () => {
-        if (!lease.pending?.delivered) finish(signal.reason)
-      }
+      const abort = () => finish(signal.reason)
       const timer = setTimeout(() => finish(browserError(timeoutCode(request.action))), commandMs)
       function finish(error, result) {
         clearTimeout(timer)

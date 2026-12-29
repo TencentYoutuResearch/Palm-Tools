@@ -1,4 +1,3 @@
-import { recordOwnerBrowserPrompt } from './browser-agent-broker.js'
 import { emptySessionActivity, foldSessionActivity, sessionActivityView } from './session-activity.js'
 import { archiveDshSession } from './session-archive.js'
 import { controllerOwner, invalidateSessionList, readSessionList, readSessionListSnapshot, sessionListRevision } from './session-list-read.js'
@@ -1632,7 +1631,9 @@ export class RuntimeBridge {
         this.markDirty(sessionId, { structural: true })
       }
       const mode = this.inputMode(sessionId, payload)
-      const accepted = await this.prompt(sessionId, id, { ...payload, mode }, { ownerInput: true })
+      const accepted = payload.report_kind === undefined
+        ? await controller.prompt({ sessionId, requestId: id, mode, content: [{ type: 'text', text: payload.text }] }, this.stop.signal)
+        : await this.prompt(sessionId, id, payload)
       this.coldStamps.delete(sessionId)
       this.markDirty(sessionId)
       const agent = this.service('agents')?.get?.(sessionId)
@@ -1742,12 +1743,8 @@ export class RuntimeBridge {
   }
   /** Queue text into a session. Text Kode posts on its own behalf (a watch
    *  result, a task update) keeps a report source instead of the user's. */
-  async prompt(sessionId, requestId, payload, { ownerInput = false } = {}) {
+  async prompt(sessionId, requestId, payload) {
     const controller = this.service('sessionController'), content = [{ type: 'text', text: payload.text }]
-    if (ownerInput && payload.report_kind === undefined) {
-      await recordOwnerBrowserPrompt(controller, sessionId, requestId)
-      return controller.prompt({ sessionId, requestId, mode: payload.mode === 'steer' ? 'steer' : 'queue', content }, this.stop.signal)
-    }
     const { agent, error } = await controller.resolveAgent(sessionId)
     if (error) throw new Error(error.message)
     const title = typeof payload.report_title === 'string' && payload.report_title.trim() ? payload.report_title.trim().slice(0, 120) : 'Kode 通知'

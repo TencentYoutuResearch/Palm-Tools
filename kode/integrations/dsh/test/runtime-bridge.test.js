@@ -2086,9 +2086,9 @@ test('completion release waits for the same running agent to become idle', async
   assert.deepEqual(released, ['child'])
 })
 
-test('real runtime input admission records successive Owner prompts and denies external history', async () => {
+test('only authenticated desktop prompts record Owner provenance', async () => {
   const session = createTestSession('browser-owner', [])
-  const append = input => session.append('user/message', input, { surfaceOp: 'append' })
+  const append = input => agent.session.append('user/message', input, { surfaceOp: 'append' })
   const agent = { session, followup: append, ctx: {} }
   class Controller {
     ctx = { invocation: { peer: { principal: { kind: 'owner' } } } }
@@ -2102,10 +2102,6 @@ test('real runtime input admission records successive Owner prompts and denies e
   const controller = new Controller()
   const bridge = new RuntimeBridge({ get: key => key === 'sessionController' ? controller : undefined }, {})
   const { isOwnerBrowserSession, installOwnerBrowserPrompt } = await import('../src/browser-agent-broker.js')
-  for (const id of ['first', 'second']) {
-    await bridge.execute({ id, kind: 'input', session_id: session.id, payload: { text: id } })
-    assert.equal(isOwnerBrowserSession(agent, () => undefined), true)
-  }
   const uninstall = installOwnerBrowserPrompt(controller)
   try {
     await controller.prompt({ sessionId: session.id, requestId: 'desktop', content: [{ type: 'text', text: 'Desktop' }] }, new AbortController().signal)
@@ -2116,6 +2112,13 @@ test('real runtime input admission records successive Owner prompts and denies e
   const child = { session: { header: { origin: 'subagent', parentSession: session.id }, snapshotEvents: () => [] } }
   assert.equal(isOwnerBrowserSession(child, () => session), true)
   assert.equal(isOwnerBrowserSession(child, () => undefined), false)
-  await bridge.execute({ id: 'external', kind: 'bot_report', payload: { session_id: session.id, text: 'watch' } })
+  for (const text of ['watch', 'WeCom', 'mobile', 'external']) {
+    agent.session = createTestSession('browser-owner', [])
+    await bridge.execute({ id: text, kind: 'input', session_id: session.id, payload: { text } })
+    assert.equal(isOwnerBrowserSession(agent, () => undefined), false)
+  }
+  agent.session = createTestSession('browser-owner', [])
+  agent.ctx.sessions = { flush: async () => {} }
+  await bridge.execute({ id: 'handoff', kind: 'input', session_id: session.id, payload: { text: 'recover', only_if_blank: true } })
   assert.equal(isOwnerBrowserSession(agent, () => undefined), false)
 })

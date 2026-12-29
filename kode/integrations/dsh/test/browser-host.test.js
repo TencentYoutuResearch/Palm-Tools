@@ -329,9 +329,9 @@ test('background navigation classifies status, probe and network failures indepe
       }
       if (method === 'Runtime.evaluate') {
         probeAt = Date.now()
-        const value = status === 200 && !probe ? runInNewContext(params.expression, { document: {
+        const value = status === 200 ? runInNewContext(params.expression, { document: {
           title: '账户设置 · 修改密码',
-          querySelectorAll: selector => selector.includes('input[type="password"]') ? [{ getClientRects: () => [{}] }] : [],
+          querySelectorAll: selector => selector.includes(probe ? '.cf-turnstile' : 'input[type="password"]') ? [{ getClientRects: () => [{}] }] : [],
         } }) : probe
         assert.equal(value, probe)
         return { result: { value } }
