@@ -4,6 +4,7 @@ import { cp, mkdir, mkdtemp, readFile, writeFile, rename, rm } from 'node:fs/pro
 import { tmpdir } from 'node:os'
 import { basename, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildAgentClient } from './build-agent-client.js'
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const targets = {
@@ -74,7 +75,9 @@ try {
     manifest.bundledDependencies.push(name)
   }
   await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
-  const packed = JSON.parse(await run('npm', ['pack', '--json', '--pack-destination', destination], {
+  // Staging has no build dependencies. Run the source builder here and skip staged prepack.
+  await buildAgentClient(join(packageRoot, 'lib'))
+  const packed = JSON.parse(await run('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', destination], {
     capture: true,
     cwd: packageRoot,
   }))

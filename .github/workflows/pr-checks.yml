@@ -155,6 +155,7 @@ jobs:
           # The whole suite, the headless Chrome tests included. Leaving them to
           # main let their teardown failures reach main (run 51725666683, #340).
           npm test
+          npm run build:kode-extension
       - name: Check single-source baselines
         if: steps.changes.outputs.guard == 'true'
         env:

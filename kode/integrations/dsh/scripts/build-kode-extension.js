@@ -11,6 +11,7 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildAgentClient } from './build-agent-client.js'
 import { findMachOInTgz } from '../../../deploy/vendor-macho.mjs'
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
@@ -55,7 +56,9 @@ try {
   // npm.cmd cannot be spawned directly on Windows. npm run supplies the
   // real JS entry point, which Node can execute without a command shell.
   const npm = process.env.npm_execpath
-  const packed = spawnSync(npm ? process.execPath : 'npm', [...(npm ? [npm] : []), 'pack', '--json', '--pack-destination', staging], { cwd: packageRoot, encoding: 'utf8' })
+  // Staging has no build dependencies. Run the source builder here and skip staged prepack.
+  await buildAgentClient(join(packageRoot, 'lib'))
+  const packed = spawnSync(npm ? process.execPath : 'npm', [...(npm ? [npm] : []), 'pack', '--ignore-scripts', '--json', '--pack-destination', staging], { cwd: packageRoot, encoding: 'utf8' })
   if (packed.status !== 0) throw new Error(`npm pack failed:\n${packed.stderr}`)
   const [{ filename, files }] = JSON.parse(packed.stdout)
   // Office engines are resolved lazily by dsh-office-kit in the host.
