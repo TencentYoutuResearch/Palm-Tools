@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{future::Future, io, sync::Arc};
 
 use super::{
-    ByteRange, NO_STORE, REVALIDATE, ReadOptions, download_disposition, etag_matches, mime,
+    ByteRange, NO_STORE, REVALIDATE, ReadOptions, VARY, download_disposition, etag_matches, mime,
     weak_etag,
 };
 
@@ -42,11 +42,19 @@ where
     let archive = payload["operation"] == "archive";
     let head = method == Method::HEAD;
     let validators = headers.get_all(header::IF_NONE_MATCH);
-    let range_header = headers.get(header::RANGE).filter(|_| !archive);
-    let requested = range_header.and_then(|value| ByteRange::parse(value.to_str().ok()?));
+    let requested = (!archive)
+        .then(|| {
+            let mut ranges = headers.get_all(header::RANGE).iter();
+            let first = ranges.next()?;
+            if ranges.next().is_some() {
+                return None;
+            }
+            ByteRange::parse(first.to_str().ok()?)
+        })
+        .flatten();
     let stat_only = head
         || headers.contains_key(header::IF_NONE_MATCH)
-        || (range_header.is_some() && !matches!(requested, Some(ByteRange::From { .. })));
+        || matches!(requested, Some(ByteRange::Suffix(_)));
     let options = if archive {
         ReadOptions::default()
     } else if stat_only {
@@ -78,7 +86,21 @@ where
     let mut legacy = false;
     if status == 400 && (options.stat_only.is_some() || options.chunk_limit.is_some()) {
         legacy = true;
-        (status, first) = read(request_payload(&payload, 0, ReadOptions::default())).await?;
+        if stat_only {
+            let mut stat = request_payload(&payload, 0, ReadOptions::default());
+            stat["operation"] = json!("stat");
+            (status, first) = read(stat).await?;
+            if status == 200 && first["kind"].is_string() && first["kind"] != "directory" {
+                if download {
+                    first["mime"] = json!("application/octet-stream");
+                }
+            } else if status == 400 || status == 501 {
+                (status, first) =
+                    read(request_payload(&payload, 0, ReadOptions::default())).await?;
+            }
+        } else {
+            (status, first) = read(request_payload(&payload, 0, ReadOptions::default())).await?;
+        }
     }
     if status != 200 {
         return Ok((
@@ -95,7 +117,7 @@ where
     let (Some(size), Some(mime)) = (first["size"].as_u64(), expected) else {
         return Ok(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
     };
-    if first["mime"].as_str() != Some(mime) {
+    if first["kind"] == "directory" || first["mime"].as_str() != Some(mime) {
         return Ok(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
     }
     let mtime = first["mtime"]
@@ -106,6 +128,7 @@ where
     let mut out = Response::builder()
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_TYPE, mime)
+        .header(header::VARY, VARY)
         .header("x-content-type-options", "nosniff");
     if let Some(etag) = etag {
         out = out
@@ -123,8 +146,8 @@ where
     if download {
         out = out.header(header::CONTENT_DISPOSITION, download_disposition(path));
     }
-    let (start, end) = if range_header.is_some() {
-        if let Some((start, end)) = requested.and_then(|range| range.resolve(size)) {
+    let (start, end) = if let Some(requested) = requested {
+        if let Some((start, end)) = requested.resolve(size) {
             out = out.status(206).header(
                 header::CONTENT_RANGE,
                 format!("bytes {start}-{}/{size}", end - 1),
@@ -263,6 +286,67 @@ mod tests {
                     .unwrap()
                     .is_empty()
             );
+        }
+    }
+
+    #[test]
+    fn legacy_head_uses_stat_without_a_data_read() {
+        let calls = Mutex::new(Vec::new());
+        let calls = Arc::new(calls);
+        let recorded = calls.clone();
+        let result = serve(
+            &HeaderMap::new(),
+            Method::HEAD,
+            "clip.mp4",
+            json!({"operation":null}),
+            move |payload| {
+                recorded.lock().unwrap().push(payload.clone());
+                std::future::ready(Ok::<_, ()>(if payload["operation"] == "stat" {
+                    (200, json!({"kind":"video","mime":"video/mp4","size":10}))
+                } else {
+                    assert_eq!(payload["stat_only"], true);
+                    (400, json!({}))
+                }))
+            },
+            false,
+        )
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.status(), 200);
+        assert_eq!(result.headers()[header::CONTENT_LENGTH], "10");
+        assert_eq!(result.headers()[header::VARY], VARY);
+        assert_eq!(calls.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn malformed_ranges_are_ignored_and_unsatisfiable_ranges_return_416() {
+        for (value, status, offset) in [
+            ("bytes=1-2,4-5", 200, 0),
+            ("bytes=5-3", 200, 0),
+            ("bytes=+1-2", 200, 0),
+            ("bytes=10-", 416, 10),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::RANGE, value.parse().unwrap());
+            let result = serve(
+                &headers,
+                Method::GET,
+                "clip.mp4",
+                json!({}),
+                move |payload| async move {
+                    assert_eq!(payload["offset"], offset);
+                    Ok::<_, ()>((200, json!({"size":10,"mime":"video/mp4","offset":offset})))
+                },
+                false,
+            )
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+            assert_eq!(result.status(), status);
+            if status == 416 {
+                assert_eq!(result.headers()[header::CONTENT_RANGE], "bytes */10");
+            }
         }
     }
 

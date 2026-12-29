@@ -184,7 +184,7 @@ mod tests {
                 403
             );
         }
-        assert_eq!(inspect_path(roots, raw.into(), false).await.1["size"], 5);
+        assert_eq!(inspect_path(roots, raw.into(), false, false).await.1["size"], 5);
         let roots = SessionRoots::new(cwd.clone());
         let photo = tmp.path().join("result.png");
         fs::write(&photo, "image").unwrap();
@@ -209,7 +209,7 @@ mod tests {
             );
         }
         assert_eq!(
-            inspect_path(roots, ".".into(), true).await.1["entries"],
+            inspect_path(roots, ".".into(), true, false).await.1["entries"],
             serde_json::json!([])
         );
     }

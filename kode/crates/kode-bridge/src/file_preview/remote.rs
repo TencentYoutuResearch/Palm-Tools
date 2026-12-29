@@ -131,7 +131,7 @@ pub(crate) async fn file(ctx: &Arc<Ctx>, payload: Value) -> Reply {
         return failure(409, "session belongs to another node");
     }
     let Some(node) = published.or(requested).filter(|node| is_remote(ctx, node)) else {
-        return super::read(ctx, payload, true).await;
+        return super::read(ctx, payload, false).await;
     };
     if payload["local_only"] == true {
         return failure(409, "remote artifact forwarding loop refused");
@@ -172,7 +172,12 @@ pub(crate) async fn file(ctx: &Arc<Ctx>, payload: Value) -> Reply {
         let uri = format!("/api/v1/sessions/{sid}/{route}?{query}")
             .parse()
             .map_err(|_| failure(400, "invalid remote file request"))?;
-        let reply = get(ctx, node, uri).await?;
+        let mut reply = get(ctx, node, uri).await?;
+        if route == "fs-stat" {
+            if let Some(metadata) = reply.as_object_mut() {
+                metadata.remove("absolutePath");
+            }
+        }
         if !matches!(route, "fs-stat" | "fs-list") && reply["offset"].as_u64() != Some(offset) {
             return Err(failure(502, "invalid remote file offset"));
         }

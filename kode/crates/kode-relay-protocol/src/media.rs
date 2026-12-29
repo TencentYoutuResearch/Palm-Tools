@@ -28,14 +28,25 @@ pub fn mime(path: &std::path::Path) -> Option<&'static str> {
 }
 
 #[derive(Clone, Copy)]
-enum ByteRange {
+pub enum ByteRange {
     From { start: u64, end: Option<u64> },
     Suffix(u64),
 }
 
 impl ByteRange {
-    fn parse(value: &str) -> Option<Self> {
-        let (start, end) = value.strip_prefix("bytes=")?.split_once('-')?;
+    pub fn parse(value: &str) -> Option<Self> {
+        let (unit, spec) = value.split_once('=')?;
+        if !unit.eq_ignore_ascii_case("bytes") {
+            return None;
+        }
+        let (start, end) = spec.split_once('-')?;
+        if !start
+            .bytes()
+            .chain(end.bytes())
+            .all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
         if start.is_empty() {
             return Some(Self::Suffix(end.parse().ok()?));
         }
@@ -45,10 +56,13 @@ impl ByteRange {
         } else {
             Some(end.parse().ok()?)
         };
+        if end.is_some_and(|end| end < start) {
+            return None;
+        }
         Some(Self::From { start, end })
     }
 
-    fn resolve(self, size: u64) -> Option<(u64, u64)> {
+    pub fn resolve(self, size: u64) -> Option<(u64, u64)> {
         let (start, end) = match self {
             Self::From { start, end } => (
                 start,
@@ -66,6 +80,7 @@ pub fn range(value: &str, size: u64) -> Option<(u64, u64)> {
 }
 
 pub const REVALIDATE: &str = "private, max-age=0, must-revalidate";
+pub const VARY: &str = "Authorization, X-Kode-Device, X-Kode-Worker-Id";
 pub const NO_STORE: &str = "private, no-store";
 
 /// Optional additions to the file preview setup payload. Legacy readers ignore
@@ -89,12 +104,16 @@ impl ReadOptions {
     }
 }
 
-pub fn modified_stamp(metadata: &std::fs::Metadata) -> Option<String> {
-    let duration = metadata
+pub fn modified_time(metadata: &std::fs::Metadata) -> Option<std::time::Duration> {
+    metadata
         .modified()
         .ok()?
         .duration_since(std::time::UNIX_EPOCH)
-        .ok()?;
+        .ok()
+}
+
+pub fn modified_stamp(metadata: &std::fs::Metadata) -> Option<String> {
+    let duration = modified_time(metadata)?;
     Some(format!(
         "{:x}.{:08x}",
         duration.as_secs(),

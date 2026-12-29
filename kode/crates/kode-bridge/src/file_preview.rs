@@ -246,7 +246,7 @@ pub(crate) async fn read(ctx: &super::Ctx, payload: Value, owner: bool) -> (u16,
     };
     let path = payload["path"].as_str().unwrap_or("").to_owned();
     if let Some(operation @ ("stat" | "list")) = payload["operation"].as_str() {
-        return inspect_path(roots, path, operation == "list").await;
+        return inspect_path(roots, path, operation == "list", owner).await;
     }
     if payload["operation"].as_str() == Some("archive") {
         return crate::workspace_archive::relay_chunk(roots, id, path, payload).await;
@@ -502,18 +502,36 @@ fn describe(path: &Path, metadata: &fs::Metadata) -> Value {
             _ => "file",
         }
     };
-    json!({"name":path.file_name().map(|name| name.to_string_lossy()),"mime":mime,"kind":kind,"size":metadata.len()})
+    let mut description = json!({
+        "name": path.file_name().map(|name| name.to_string_lossy()),
+        "mime": mime,
+        "kind": kind,
+        "size": metadata.len(),
+    });
+    if metadata.is_file() {
+        if let Some(mtime) = media_protocol::modified_time(metadata)
+            .and_then(|time| u64::try_from(time.as_millis()).ok())
+        {
+            description["mtimeMs"] = json!(mtime);
+        }
+        if let Some(etag) = media_protocol::modified_stamp(metadata)
+            .and_then(|stamp| media_protocol::weak_etag(metadata.len(), &stamp))
+        {
+            description["etag"] = json!(etag);
+        }
+    }
+    description
 }
 
 pub(crate) async fn inspect(ctx: &super::Ctx, id: u64, raw: String, list: bool, owner: bool) -> Response {
     let Some(roots) = load_roots(ctx, id, owner).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let (status, value) = inspect_path(roots, raw, list).await;
+    let (status, value) = inspect_path(roots, raw, list, owner).await;
     (StatusCode::from_u16(status).unwrap(), axum::Json(value)).into_response()
 }
 
-async fn inspect_path(roots: SessionRoots, raw: String, list: bool) -> (u16, Value) {
+async fn inspect_path(roots: SessionRoots, raw: String, list: bool, owner: bool) -> (u16, Value) {
     let result = tokio::task::spawn_blocking(move || {
         let path = roots.resolve(&raw)?;
         let info = path.metadata().map_err(|_| (404, "file unavailable"))?;
@@ -522,7 +540,9 @@ async fn inspect_path(roots: SessionRoots, raw: String, list: bool) -> (u16, Val
         }
         if !list {
             let mut description = describe(&path, &info);
-            description["absolutePath"] = json!(path.to_string_lossy());
+            if owner {
+                description["absolutePath"] = json!(path.to_string_lossy());
+            }
             return Ok(description);
         }
         let mut entries = Vec::new();
@@ -600,6 +620,7 @@ pub(crate) async fn media(
     let mut response = Response::builder()
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_TYPE, mime)
+        .header(header::VARY, media_protocol::VARY)
         .header("x-content-type-options", "nosniff");
     if let Some(etag) = etag {
         response = response.header(header::ETAG, &etag).header(header::CACHE_CONTROL, media_protocol::REVALIDATE);
@@ -617,12 +638,11 @@ pub(crate) async fn media(
             kode_relay_protocol::media::download_disposition(&filename),
         );
     }
-    let (start, end) = if let Some(value) = headers.get(header::RANGE) {
-        match value
-            .to_str()
-            .ok()
-            .and_then(|value| kode_relay_protocol::media::range(value, size))
-        {
+    let mut ranges = headers.get_all(header::RANGE).iter();
+    let requested = ranges.next().filter(|_| ranges.next().is_none())
+        .and_then(|value| media_protocol::ByteRange::parse(value.to_str().ok()?));
+    let (start, end) = if let Some(requested) = requested {
+        match requested.resolve(size) {
             Some((start, end)) => {
                 response = response.status(206).header(
                     header::CONTENT_RANGE,
@@ -882,6 +902,18 @@ mod tests {
         assert_eq!(preview(0, outside.join("external.js")).await.0, 200);
         assert_eq!(preview(1, outside.join("external.png")).await.0, 200);
         assert_eq!(preview(0, PathBuf::from("remote.md")).await.0, 404);
+        for operation in [None, Some("stat"), Some("download")] {
+            let (status, _) = remote::file(&ctx, json!({
+                "local_session_id": id(0), "path": outside.join("external.js"),
+                "media": true, "operation": operation,
+            })).await;
+            assert_eq!(status, 403, "{operation:?}");
+        }
+        let (status, restricted_stat) = remote::file(&ctx, json!({
+            "local_session_id": id(0), "path": "precedence.md", "operation": "stat",
+        })).await;
+        assert_eq!(status, 200);
+        assert!(restricted_stat.get("absolutePath").is_none());
         let (_, precedence) = read(&ctx, json!({
             "local_session_id": id(0), "path": "precedence.md", "operation": "stat"
         }), true).await;
@@ -1077,6 +1109,26 @@ mod tests {
             "attachment; filename*=UTF-8''clip.mp4"
         );
         assert_eq!(download.bytes().await.unwrap(), &b"tail"[..]);
+        assert_eq!(info["etag"], etag.to_str().unwrap());
+        let previous_mtime = info["mtimeMs"].as_u64().unwrap();
+        video.seek(SeekFrom::Start(size - 4)).unwrap();
+        video.write_all(b"next").unwrap();
+        video.set_modified(
+            std::time::UNIX_EPOCH + std::time::Duration::from_millis(previous_mtime + 2000),
+        ).unwrap();
+        let updated: Value = workspace_api("stat", "clip.mp4")
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(updated["size"], size);
+        assert!(updated["mtimeMs"].as_u64().unwrap() > previous_mtime);
+        assert_ne!(updated["etag"], info["etag"]);
+        let replaced = request("clip.mp4")
+            .bearer_auth("test-token")
+            .header(header::IF_NONE_MATCH, etag)
+            .header(header::RANGE, "bytes=-4")
+            .send().await.unwrap();
+        assert_eq!(replaced.status(), 206);
+        assert_eq!(replaced.headers()[header::ETAG], updated["etag"].as_str().unwrap());
+        assert_eq!(replaced.bytes().await.unwrap(), &b"next"[..]);
         task.abort();
     }
 }

@@ -1351,7 +1351,7 @@ async fn proxy(
         &uri,
         method,
         body.map(|b| b.0),
-        Some(&headers),
+        (is_media_path(uri.path()) || is_artifact_json(uri.path())).then_some(&headers),
     )
     .await?;
     Ok(decorate_response(transport, &path, response).await?)
@@ -1492,7 +1492,7 @@ async fn dispatch(
     body: Option<Value>,
     headers: Option<&HeaderMap>,
 ) -> Result<(&'static str, Response), Error> {
-    let is_media = uri.path().ends_with("/media") || uri.path().ends_with("/fs-download") || uri.path().ends_with("/fs-archive");
+    let is_media = is_media_path(uri.path());
     let client = if is_media { media_client() } else { client };
     let path = uri.to_string();
     for &transport in if n.info.is_local {
@@ -1725,8 +1725,12 @@ fn is_artifact_json(path: &str) -> bool {
         || path.ends_with("/fs-stat") || path.ends_with("/fs-list")
 }
 
+fn is_media_path(path: &str) -> bool {
+    path.ends_with("/media") || path.ends_with("/fs-download") || path.ends_with("/fs-archive")
+}
+
 async fn response(r: reqwest::Response) -> Result<Response, Error> {
-    if !is_artifact_json(r.url().path()) && !r.url().path().ends_with("/media") && !r.url().path().ends_with("/fs-download") && !r.url().path().ends_with("/fs-archive") {
+    if !is_artifact_json(r.url().path()) && !is_media_path(r.url().path()) {
         let status = r.status();
         let mime = r.headers().get(header::CONTENT_TYPE).cloned();
         let mut out = (status, r.bytes().await.map_err(bad_gateway)?).into_response();
@@ -1739,7 +1743,7 @@ async fn response(r: reqwest::Response) -> Result<Response, Error> {
     let mut out = Response::builder().status(status);
     for name in [
         header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_RANGE,
-        header::ACCEPT_RANGES, header::CACHE_CONTROL, header::CONTENT_DISPOSITION, header::ETAG,
+        header::ACCEPT_RANGES, header::CACHE_CONTROL, header::CONTENT_DISPOSITION, header::ETAG, header::VARY,
         header::HeaderName::from_static("x-content-type-options"),
     ] {
         if let Some(value) = r.headers().get(&name) {
