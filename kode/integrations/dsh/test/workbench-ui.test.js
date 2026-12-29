@@ -406,10 +406,33 @@ test('DSH explains missing local Codex quota without deriving it from token usag
 test('token island is registered once on the application overlay rather than inside each session', async () => {
   const seats = [], entries = []
   const document = { createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} } }
-  const install = vm.runInNewContext(source + '\ninstallWorkbenchUi', { document })
+  let retry
+  const react = {
+    Component: class { setState(next) { this.state = next } },
+    createElement: (type, props) => ({ type, props }),
+  }
+  const install = vm.runInNewContext(source + '\ninstallWorkbenchUi', {
+    document, react, setTimeout(fn) { retry = fn; return 1 }, clearTimeout(id) { if (id === 1) retry = null },
+  })
   install({ inject(names, fn) { fn(this) }, get: () => null, effect: fn => fn(), slots: { inject: (seat, fn) => { seats.push(seat); if (seat === 'shell.overlay') fn() }, register: (options, component) => { entries.push({ options, component }); return () => {} } } })
   assert.equal(seats.filter(seat => seat === 'shell.overlay').length, 1)
   assert.equal(entries.length, 1); assert.equal(entries[0].options.id, 'kode-token-island')
+  // Descendant failures retry inside the registered overlay and stop on unmount.
+  const wrap = entries[0].component
+  const Boundary = wrap({}).type
+  assert.equal(wrap({}).type, Boundary)
+  const instance = new Boundary()
+  const component = instance.render().type
+  instance.state = Boundary.getDerivedStateFromError()
+  instance.componentDidCatch()
+  assert.equal(instance.render(), null)
+  retry()
+  assert.equal(instance.render().type, component)
+  instance.componentDidCatch()
+  instance.componentWillUnmount()
+  assert.equal(retry, null)
+  const built = await readFile(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
+  assert.ok(built.includes('value.$$typeof || value.nodeType'))
   const embeddedEntries = []
   const embeddedInstall = vm.runInNewContext(source + '\ninstallWorkbenchUi', {
     document: { documentElement: { hasAttribute: name => name === 'data-kode-embed' }, createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} } },
@@ -1650,29 +1673,4 @@ document.getElementById('out').textContent = JSON.stringify({
       await rm(dir, { recursive: true, force: true })
     }
   }
-})
-
-test('the overlay retries descendant errors locally and cancels retries on unmount', async () => {
-  let retry
-  const react = {
-    Component: class { setState(next) { this.state = next } },
-    createElement: (type, props) => ({ type, props }),
-  }
-  const wrap = vm.runInNewContext(source + '\nRecoverableIsland', {
-    react, setTimeout(fn) { retry = fn; return 1 }, clearTimeout(id) { if (id === 1) retry = null },
-  })
-  const Boundary = wrap({}).type
-  assert.equal(wrap({}).type, Boundary)
-  const instance = new Boundary()
-  const component = instance.render().type
-  instance.state = Boundary.getDerivedStateFromError()
-  instance.componentDidCatch()
-  assert.equal(instance.render(), null)
-  retry()
-  assert.equal(instance.render().type, component)
-  instance.componentDidCatch()
-  instance.componentWillUnmount()
-  assert.equal(retry, null)
-  const built = await readFile(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
-  assert.ok(built.includes('value.$$typeof || value.nodeType'))
 })
