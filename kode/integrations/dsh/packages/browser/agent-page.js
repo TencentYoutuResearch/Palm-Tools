@@ -242,8 +242,15 @@ function ensureExpanded(sidebar) {
   return false
 }
 
-function hasSidebarBrowserTab(sidebar, pages, sessionId) {
-  if (pages.get(sessionId)?.size) return true
+function isWindowFocused() {
+  return typeof document?.hasFocus === 'function' ? Boolean(document.hasFocus()) : true
+}
+
+function hasMountedBrowserTab(pages, sessionId) {
+  return Boolean(pages.get(sessionId)?.size)
+}
+
+function hasUnmountedSidebarBrowserTab(sidebar, sessionId) {
   const tabsInSession = typeof sidebar?.tabsIn === 'function' ? sidebar.tabsIn(sessionId) : undefined
   if (Array.isArray(tabsInSession) && tabsInSession.some(tab => tab?.kind === 'browser')) return true
   const openTabs = sidebar?.openTabs?.getSnapshot?.()
@@ -746,6 +753,10 @@ async function listenLoop(selection, onCommand) {
         due = true
         if (signal.aborted) return
         if (switching) { switching = false; continue }
+        if (error?.status === 409 && !isBackground) {
+          selection.onConflict?.()
+          return
+        }
         const delayMs = [403, 404].includes(error?.status) ? 30000 : error?.status === 409 && isBackground ? 5000 : 1800
         await wait(delayMs, signal)
       }
@@ -764,7 +775,7 @@ function listenBackground(worker) {
 /** Install inside the actual desktop browser provider and associate each page with its native occurrence. */
 export function installSidebarBrowserAgent(ctx, parseAddress) {
   const pages = new Map()
-  let activeTransport, resync
+  let activeTransport, resync, clearConflict
   ctx.inject(['uiSession', 'uiSession.sessionStatus', 'kodeTransport'], scope => scope.effect(() => {
     const { kodeTransport: transport } = scope
     const current = scope.uiSession?.adapter?.current
@@ -875,7 +886,7 @@ export function installSidebarBrowserAgent(ctx, parseAddress) {
 
     const handleAuthRequired = (host, event) => {
       if (disposed || !event || typeof event !== 'object') return
-      if (event.ephemeral === true) return
+      if (event.ephemeral !== false) return
       if (!AUTH_CHALLENGE_CODES.has(event.code)) return
       if (typeof event.sessionId !== 'string' || !SESSION_ID_RE.test(event.sessionId)) return
       const target = resolveAuthRevealTarget(event, parseAddress)
@@ -923,6 +934,13 @@ export function installSidebarBrowserAgent(ctx, parseAddress) {
       })
     }
 
+    let conflictedLease
+    const clearConflictFor = sessionId => {
+      if (!conflictedLease) return
+      if (sessionId === undefined || conflictedLease.sessionId === sessionId) {
+        conflictedLease = undefined
+      }
+    }
     const clear = () => {
       const active = selection
       selection = undefined
@@ -938,28 +956,53 @@ export function installSidebarBrowserAgent(ctx, parseAddress) {
       void send(active, 'release', {}, AbortSignal.timeout(5000)).catch(() => {})
     }
     const needsPoll = (sessionId, host) => {
+      if (hasMountedBrowserTab(pages, sessionId)) return true
       if (!statusStore?.getSnapshot) return true
-      if (hasSidebarBrowserTab(ctx.sidebarRight, pages, sessionId)) return true
-      // Wakeable SSE streams renew leases via short non-blocking polls (no parked
-      // long-poll), and desktop Electron runs a background pool that would otherwise
-      // steal foreground navigation before sessionStatus flips to running.
-      if (wakeChannel({ notifications })?.supports(host, 'browser_agent_command')) return true
-      if (typeof globalThis.kodeDesktop?.browser?.request === 'function') return true
       const state = statusStore.getSnapshot()?.get?.(sessionId)
-      return Boolean(state?.running)
+      if (state?.running) return true
+      // Legacy hosts without wakeable SSE or desktop native browser must never
+      // park blocking long-polls for collapsed/unmounted tabs.
+      const wakeable = Boolean(wakeChannel({ notifications })?.supports(host, 'browser_agent_command'))
+      const hasNative = typeof globalThis.kodeDesktop?.browser?.request === 'function'
+      if (!wakeable && !hasNative) return false
+      if (selection?.sessionId === sessionId && selection.host === host) return true
+      // Unfocused windows avoid proactively claiming a collapsed-idle lease so
+      // two windows on the same session do not fight with 409 responses.
+      if (!isWindowFocused()) return false
+      return hasUnmountedSidebarBrowserTab(ctx.sidebarRight, sessionId) || wakeable || hasNative
     }
     const syncForeground = () => {
       bindNotifications()
       const host = transport.current
       const browserVisible = document.visibilityState === 'visible' && !transport.getSnapshot().switching
       const candidate = browserVisible ? current.getSnapshot().key : undefined
-      const sessionId = candidate && needsPoll(candidate, host) ? candidate : undefined
+      if (conflictedLease && (conflictedLease.sessionId !== candidate || conflictedLease.host !== host)) {
+        conflictedLease = undefined
+      }
+      const blockedByConflict = Boolean(candidate && conflictedLease?.sessionId === candidate && conflictedLease.host === host)
+      const sessionId = candidate && !blockedByConflict && needsPoll(candidate, host) ? candidate : undefined
       if (!sessionId || selection?.sessionId !== sessionId || selection.host !== host) {
         clear()
         if (sessionId) {
           const controller = new AbortController()
-          selection = { controller, signal: controller.signal, clientId: crypto.randomUUID(), sessionId, host, transport, parseAddress, notifications }
-          void listen(ctx.sidebarRight, pages, selection)
+          const nextSelection = {
+            controller,
+            signal: controller.signal,
+            clientId: crypto.randomUUID(),
+            sessionId,
+            host,
+            transport,
+            parseAddress,
+            notifications,
+            onConflict() {
+              if (selection !== nextSelection) return
+              selection = undefined
+              conflictedLease = { host, sessionId }
+              controller.abort()
+            },
+          }
+          selection = nextSelection
+          void listen(ctx.sidebarRight, pages, nextSelection)
         }
       }
       flushPendingAuthReveal()
@@ -991,7 +1034,13 @@ export function installSidebarBrowserAgent(ctx, parseAddress) {
       syncForeground()
       syncBackground()
     }
+    const onWindowFocus = () => {
+      clearConflictFor()
+      syncForeground()
+    }
+    const win = typeof globalThis.window?.addEventListener === 'function' ? globalThis.window : undefined
     resync = syncForeground
+    clearConflict = clearConflictFor
     const stopSession = current.subscribe(syncForeground)
     const stopStatus = statusStore?.subscribe?.(syncForeground)
     const stopHost = transport.subscribe(syncAll)
@@ -1003,13 +1052,16 @@ export function installSidebarBrowserAgent(ctx, parseAddress) {
         })
       : undefined
     document.addEventListener('visibilitychange', syncForeground)
+    win?.addEventListener('focus', onWindowFocus)
     syncAll()
     return () => {
       disposed = true
       effectController.abort()
       if (resync === syncForeground) resync = undefined
+      if (clearConflict === clearConflictFor) clearConflict = undefined
       notificationsFork?.dispose?.()
       unbindNotifications()
+      conflictedLease = undefined
       pendingAuthReveals.clear()
       recentAuthReveals.clear()
       revealingAuth.clear()
@@ -1017,6 +1069,7 @@ export function installSidebarBrowserAgent(ctx, parseAddress) {
       stopStatus?.()
       stopHost()
       document.removeEventListener('visibilitychange', syncForeground)
+      win?.removeEventListener('focus', onWindowFocus)
       clear()
       clearBackground()
       if (activeTransport === transport) activeTransport = undefined
@@ -1028,6 +1081,7 @@ export function installSidebarBrowserAgent(ctx, parseAddress) {
     if (!tabs) pages.set(sessionId, tabs = new Map())
     const entry = { page, host: activeTransport?.current ?? 'local' }
     tabs.set(tabId, entry)
+    clearConflict?.(sessionId)
     resync?.()
     signal.addEventListener('abort', () => {
       if (tabs.get(tabId) !== entry) return
