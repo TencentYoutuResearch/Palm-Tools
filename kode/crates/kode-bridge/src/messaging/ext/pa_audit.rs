@@ -184,6 +184,7 @@ fn direct_key_scopes() {
 }
 
 mod board;
+mod evidence;
 pub(super) use board::board_done;
 pub(in crate::messaging) use board::{board_claim, public_pair, NOTICE};
 
@@ -228,15 +229,18 @@ pub(in crate::messaging) fn resolve_delivery(
     {
         return Err(invalid());
     }
-    if !state["verdict"].is_null() {
-        return Ok(json!({"verdict":state["verdict"],"reused":true}));
-    }
     let evidence = args["evidence"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.len() <= 8000)
         .ok_or_else(invalid)?;
     let verdict = args["verdict"].as_str().ok_or_else(invalid)?;
+    if !state["verdict"].is_null() {
+        if state["verdict"] != verdict || state["evidence"] != evidence {
+            return Err(invalid());
+        }
+        return Ok(json!({"verdict":state["verdict"],"reused":true}));
+    }
     let token = format!(
         "pa-review-{}",
         state["digest"].as_str().ok_or_else(invalid)?
@@ -251,17 +255,29 @@ pub(in crate::messaging) fn resolve_delivery(
             })?;
         }
         "pass" | "decision" => {
-            if verdict == "pass"
-                && (state["decision"] == true
-                    || if board {
-                        state["missing"] == true
-                    } else {
-                        report.content.lines().skip(1).all(|l| l.trim().is_empty())
-                    })
-            {
-                return Err(invalid());
-            }
             let pass = verdict == "pass";
+            if pass {
+                if state["decision"] == true {
+                    return Err(invalid());
+                }
+                if board {
+                    let [dispatch, task_id]: [String; 2] =
+                        serde_json::from_str(&report.content).map_err(|_| invalid())?;
+                    let task = hub.ext.store.task(&task_id)?.ok_or_else(invalid)?;
+                    let source = board::proof(&task);
+                    if dispatch != id
+                        || task.status != "done"
+                        || state["bot"] != task.bot
+                        || state["proof_hash"] != hash(&source)
+                    {
+                        return Err(invalid());
+                    }
+                    evidence::verify(&source, evidence)?;
+                } else {
+                    let body = report.content.split_once('\n').map_or("", |(_, body)| body);
+                    evidence::verify(body, evidence)?;
+                }
+            }
             let bot = state["bot"].as_str().ok_or_else(invalid)?;
             if crate::messaging::bots::roster(hub)?
                 .1

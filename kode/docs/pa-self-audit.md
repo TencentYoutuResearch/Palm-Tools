@@ -78,8 +78,15 @@ rows and subtasks cannot identify a delivery on their own.
 The bridge adds review instructions to the existing PA mailbox delivery at
 claim time. Turning off review preserves ordinary session messaging. The PA
 model compares the report with the assignment and DoD, then calls
-`pa_delivery_review` with the supplied dispatch and report IDs. A return goes
-to the reporting session. Send revised evidence against the original ID to
+`pa_delivery_review` with the supplied dispatch and report IDs. For a pass,
+copy consecutive complete lines from the original report body or the board
+detail and reason verbatim into `evidence`. Put the user-facing summary in a
+separate response. The bridge checks the quote against persisted content,
+rejects changed board evidence, and requires a concrete result such as a
+test count, command output, exit status, PR URL or commit identifier. A
+rejected pass leaves the review open for a return. This check detects invented
+citations, but cannot independently establish that the partner ran a command.
+A return goes to the reporting session. Send revised evidence against the original ID to
 request another review. A pass or decision produces a partner notification
 and the PA should summarize the evidence in its user-facing turn. Review does
 not grant permission to publish. The bridge cannot verify a changed checkout

@@ -192,7 +192,16 @@ async fn exercise(board_first: bool) {
         assert!(h.claim("owner").unwrap().is_empty());
         return;
     }
-    let first = report(h, "first", "状态：完成\nv1");
+    let first = report(h, "first", "状态：完成\nI checked it.");
+    for claim in [
+        "I checked it.",
+        "python -c 'print(True)' stdout=True exit=0",
+    ] {
+        assert_eq!(
+            resolve(h, &first.id, "pass", claim).unwrap_err().0,
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
     assert!(first.content.contains("in_progress"), "{}", first.content);
     resolve(h, &first.id, "return", "missing test log").unwrap();
     assert!(h.claim(child).unwrap()[0]
@@ -226,6 +235,12 @@ async fn exercise(board_first: bool) {
         .get(&bot)
         .copied()
         .unwrap_or_default();
+    assert_eq!(
+        resolve(h, &second.id, "pass", "cargo test 99 passed")
+            .unwrap_err()
+            .0,
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
     resolve(h, &second.id, "pass", "v2 cargo test 3 passed").unwrap();
     assert_eq!(attention::unread(h).unwrap()[&bot], before + 1);
     send(

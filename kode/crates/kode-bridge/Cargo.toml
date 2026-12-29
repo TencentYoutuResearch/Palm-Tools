@@ -35,6 +35,7 @@ tokio-tungstenite = { version = "0.23", features = ["rustls-tls-native-roots"] }
 
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 url = "2"
+regex = "1"
 libc = "0.2"
 sysinfo = "0.33"
 ruzstd = "0.8"

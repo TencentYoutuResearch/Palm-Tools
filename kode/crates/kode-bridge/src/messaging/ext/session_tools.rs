@@ -1153,7 +1153,7 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Res
             }
         }
         tools.push(json!({
-            "name":"pa_delivery_review","description":"Resolve an active PA delivery audit with a conclusion and concrete evidence or missing items.",
+            "name":"pa_delivery_review","description":"For pass, copy complete consecutive evidence lines verbatim from the original partner report or board detail/reason. Never invent commands or output. For missing proof use return with specific gaps.",
             "inputSchema":{"type":"object","properties":{
                 "dispatch_id":{"type":"string"},"report_id":{"type":"string"},
                 "verdict":{"type":"string","enum":["pass","return","decision"]},"evidence":{"type":"string"}
