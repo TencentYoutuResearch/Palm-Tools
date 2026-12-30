@@ -1850,9 +1850,6 @@
     order: -1;
     flex: none;
   }
-  .kode-pa-sidebar-entry > .kode-bots-list.is-sections {
-    padding: 4px 16px 6px 4px;
-  }
   .kode-pa-sidebar-entry > .kode-bots-list.is-rail {
     padding-bottom: 2px;
   }

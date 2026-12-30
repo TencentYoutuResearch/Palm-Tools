@@ -616,7 +616,6 @@ test('Headless Chrome: PA card vs Partner card pixel-level parity across dark/li
 
     const wideCardHtml = ({ id, name, sub, state, selected, banner, trailingHtml, withPin }) => `
       <div class="kode-bot-line" id="line-${id}" data-bot-state="${state}"${selected ? ' data-selected="true"' : ''}>
-        <div class="kode-bot-aura-glow" aria-hidden="true"><div class="kode-bot-outer-aura"></div></div>
         <div class="kode-bot-row kode-bot-item${banner ? ` has-banner is-${banner}` : ''}${selected ? ' is-selected' : ''}" id="row-${id}"${banner === 'image' ? ' style="--kode-bot-banner-img:linear-gradient(115deg,#0e1118 0%,#1f2940 52%,#111827 100%)"' : banner === 'gradient' ? ' style="--kode-bot-banner-bg:linear-gradient(105deg,rgba(88,101,242,.24),rgba(168,85,247,.52))"' : ''}>
           <button type="button" class="kode-bot-open" aria-label="${name}"></button>
           <span class="kode-bot-avatar-frame" id="frame-${id}">${avatarHtml(32, state)}</span>

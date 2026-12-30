@@ -497,7 +497,7 @@ test('Real behavior regression: BotsSidebarSection, PaSidebarCard, SessionStatus
     const emptyWatchesSnap = { data: null }
 
     const hooks = createStrictStoreHarness()
-    const sidebarSlice = between(botProfileSource, '  function BotsSidebarSection(', '  function botBannerStyle(')
+    const sidebarSlice = between(botProfileSource, '  function useActivePanelId(', '  function botChildSessions(') + between(botProfileSource, '  function BotsSidebarSection(', '  function botBannerStyle(')
     const BotsSidebarSection = evalSlice(`${botStatusSource}\n${sidebarSlice}`, 'BotsSidebarSection', {
       ...hooks,
       cordisKey,

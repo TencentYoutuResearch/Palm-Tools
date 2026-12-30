@@ -910,7 +910,9 @@
       ? h('span', { className: 'kode-bots-activity-dot', 'data-status': activity.state, role: 'img', 'aria-label': activity.label, title: activity.label })
       : null
     const rawCurrentSessionId = typeof useCurrentSessionId === 'function' ? useCurrentSessionId() : undefined
-    const currentSessionId = isLocalHost ? rawCurrentSessionId : undefined
+    const activePanelId = useActivePanelId()
+    const currentSessionId = isLocalHost && !activePanelId ? rawCurrentSessionId : undefined
+    const compactSelection = selectedPartner(bots, currentSessionId)
     const { ordered: orderedCompactBots, handlers: compactFreezeHandlers } = useFrozenBotOrder(
       wide ? [] : bots,
       bot => bot.id,
@@ -946,7 +948,7 @@
           ...ordered.flatMap((bot, index) => {
             const entry = compactEntryById.get(bot.id)
             const { unreadCount: unread, pendingSessions: botPending } = entry.status
-            const selected = Boolean(currentSessionId) && (bot.main_session_id === currentSessionId || (bot.sessions ?? []).some(row => row.id === currentSessionId))
+            const selected = compactSelection != null && compactSelection.id === bot.id
             const state = entry.state
             const prevPinned = index > 0 && ordered[index - 1]?.pinned === true
             const pinDivider = prevPinned && bot.pinned !== true
@@ -1385,6 +1387,18 @@
     }, [catalog])
     return useSyncExternalStore(subscribe, getSnapshot)
   }
+  function useActivePanelId() {
+    const panelInfo = typeof avatarContext !== 'undefined' ? avatarContext?.get?.('layout')?.panelInfo : null
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribe = stabilize(listener => panelInfo?.subscribe?.(listener) ?? (() => {}), [panelInfo])
+    const snapshot = stabilize(() => panelInfo?.getSnapshot?.()?.activePanelId, [panelInfo])
+    return useSyncExternalStore(subscribe, snapshot)
+  }
+  function selectedPartner(bots, sessionId) {
+    if (!sessionId) return undefined
+    return bots.find(bot => bot.main_session_id === sessionId)
+      ?? bots.find(bot => bot.sessions?.some(row => row.id === sessionId))
+  }
   function botChildSessions(bot, links) {
     const main = bot.main_session_id
     const owned = (bot.sessions ?? []).filter(row => row.id !== main)
@@ -1427,7 +1441,8 @@
     const autoSort = typeof useBotsAutoSort === 'function' ? useBotsAutoSort() : true
     const activityEnabled = typeof useActivityEnabled === 'function' ? useActivityEnabled() : false
     const rawCurrentSessionId = useCurrentSessionId()
-    const currentSessionId = isLocalHost ? rawCurrentSessionId : undefined
+    const activePanelId = useActivePanelId()
+    const currentSessionId = isLocalHost && !activePanelId ? rawCurrentSessionId : undefined
     const [hovered, setHovered] = useState(null)
     const [hoverBusy, setHoverBusy] = useState(false)
     const [optimisticPins, setOptimisticPins] = useState(() => ({}))
@@ -1442,7 +1457,7 @@
     useEffect(() => { if (collapsed) { clearHoverTimers(); setHovered(null) } }, [collapsed])
     useEffect(() => { setOptimisticPins({}); setPinError(null) }, [host])
     // 3A: switching to a partner's main conversation or one of its child sessions clears its unread badge.
-    const currentBot = currentSessionId ? (data?.bots ?? []).find(row => row.main_session_id === currentSessionId || (row.sessions ?? []).some(item => item.id === currentSessionId)) : undefined
+    const currentBot = selectedPartner(data?.bots ?? [], currentSessionId)
     const currentUnread = currentBot ? partnerStatus(currentBot, watches, statuses, catalogById).unreadCount : 0
     useEffect(() => { if (currentBot) markBotNotificationsRead(currentBot, host) }, [currentBot?.id, currentUnread, host])
     useEffect(() => {
@@ -1484,7 +1499,7 @@
         unread: status.unreadCount,
         time: botShortTime(lastActiveAt),
         snippet: botLastSnippet(bot, catalogById),
-        selected: Boolean(currentSessionId) && (main === currentSessionId || (bot.sessions ?? []).some(row => row.id === currentSessionId)),
+        selected: currentBot != null && currentBot.id === bot.id,
         busy: status.busy,
       }
     }) : []
@@ -1735,8 +1750,6 @@
     onMouseLeave,
   }) {
     const lineChildren = [
-      h('div', { className: 'kode-bot-aura-glow', 'aria-hidden': true },
-        h('div', { className: 'kode-bot-outer-aura' })),
       h('div', {
         className: `kode-bot-row kode-bot-item${banner ? ` has-banner is-${banner.kind}` : ''}${selected ? ' is-selected' : ''}`,
         style: bannerStyle,

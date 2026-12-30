@@ -1610,7 +1610,10 @@
       }
       const refreshNative = data.hosts.find(host => host.id === hostId)?.sessions.some(row => row.id === sessionId && row.nativeThreadId && !row.running)
       if (route || refreshNative) void navigate(hostId, { sessionId, refreshNative, avatarHint })
-      else props.open(id)
+      else {
+        avatarContext?.get?.('layout')?.selectPanel?.(null)
+        props.open(id)
+      }
     }
     const resumeRows = resumeCandidates(data.hosts, resumeTarget, resumeQuery, nativePage.rows, {
       archivedSessionIds: resumeTarget?.hostId === currentHost ? lifecycleWorkspaces.archivedSessionIds : undefined,
@@ -1784,6 +1787,7 @@
         })
         seedSidebarSessionWallpaperHint('local', rawId, hintInfo)
       }
+      avatarContext?.get?.('layout')?.selectPanel?.(null)
       if (typeof openBotChat === 'function') void openBotChat(rawId)
       else open(rawId)
     }
