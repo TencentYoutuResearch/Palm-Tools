@@ -392,12 +392,16 @@ const MULTI_TENANT_OR_DYNAMIC_SUFFIXES: &[&str] = &[
     "s3.amazonaws.com",
     "elb.amazonaws.com",
     "compute.amazonaws.com",
+    "s3.amazonaws.com.cn",
+    "elb.amazonaws.com.cn",
+    "compute.amazonaws.com.cn",
     "storage.googleapis.com",
     "core.windows.net",
     "azure-api.net",
     "a.run.app",
-    // 2-label multi-tenant cloud / hosting / dynamic DNS domains
+    // 2-label (and .com.cn) multi-tenant cloud / hosting / dynamic DNS domains
     "amazonaws.com",
+    "amazonaws.com.cn",
     "appspot.com",
     "web.app",
     "firebaseapp.com",
@@ -443,28 +447,48 @@ fn public_suffix_label_count(labels: &[&str]) -> usize {
     let second_last = labels[n - 2];
     let tail2 = format!("{second_last}.{last}");
 
-    // Regional multi-level cloud service suffixes (5-label, 4-label & hyphenated 3-label patterns).
-    if n >= 5
-        && tail2.eq_ignore_ascii_case("amazonaws.com")
-        && labels[n - 4].eq_ignore_ascii_case("dualstack")
-        && labels[n - 5].eq_ignore_ascii_case("s3")
+    // Regional multi-level cloud service suffixes (6-label, 5-label, 4-label & hyphenated patterns,
+    // including `s3-fips.<region>.amazonaws.com` and `amazonaws.com.cn` China cloud regions).
+    let aws_base_len = if n >= 3
+        && labels[n - 3].eq_ignore_ascii_case("amazonaws")
+        && second_last.eq_ignore_ascii_case("com")
+        && last.eq_ignore_ascii_case("cn")
     {
-        return 5;
-    }
-    if n >= 4 && tail2.eq_ignore_ascii_case("amazonaws.com") {
-        let svc = labels[n - 4];
-        if svc.eq_ignore_ascii_case("s3")
-            || svc.eq_ignore_ascii_case("execute-api")
-            || svc.eq_ignore_ascii_case("elb")
-            || svc.eq_ignore_ascii_case("lambda-url")
-        {
-            return 4;
+        Some(3usize)
+    } else if tail2.eq_ignore_ascii_case("amazonaws.com") {
+        Some(2usize)
+    } else {
+        None
+    };
+    if let Some(base) = aws_base_len {
+        if n >= base + 3 && labels[n - base - 2].eq_ignore_ascii_case("dualstack") {
+            let svc = labels[n - base - 3].to_ascii_lowercase();
+            if svc == "s3" || svc.starts_with("s3-") {
+                return base + 3;
+            }
         }
-    }
-    if n >= 3 && tail2.eq_ignore_ascii_case("amazonaws.com") {
-        let svc = labels[n - 3].to_ascii_lowercase();
-        if svc.starts_with("s3-") || svc.starts_with("s3.") {
-            return 3;
+        if n >= base + 2 {
+            let svc = labels[n - base - 2].to_ascii_lowercase();
+            if svc == "s3"
+                || svc.starts_with("s3-")
+                || svc == "execute-api"
+                || svc == "elb"
+                || svc == "lambda-url"
+                || svc == "compute"
+            {
+                return base + 2;
+            }
+        }
+        if n >= base + 1 {
+            let svc = labels[n - base - 1].to_ascii_lowercase();
+            if svc == "s3"
+                || svc.starts_with("s3-")
+                || svc.starts_with("s3.")
+                || svc == "elb"
+                || svc == "compute"
+            {
+                return base + 1;
+            }
         }
     }
     if n >= 4 && tail2.eq_ignore_ascii_case("myqcloud.com") {
@@ -484,7 +508,7 @@ fn public_suffix_label_count(labels: &[&str]) -> usize {
     }
 
     // Longest-match-first scan across known multi-tenant and dynamic DNS suffixes.
-    for k in (2..=n.min(5)).rev() {
+    for k in (2..=n.min(6)).rev() {
         let candidate = labels[n - k..].join(".");
         if MULTI_TENANT_OR_DYNAMIC_SUFFIXES
             .iter()
@@ -1669,13 +1693,12 @@ impl TieredCredentialStore {
                     }
                     Some(v)
                 } else {
-                    // `[P3-1]`: Keychain wins (`k >= v`); synchronously purge any stale Active
-                    // fallback slot from Vault and propagate cleanup failures instead of ignoring them.
-                    if matches!(v.state, SlotState::Active(_)) {
-                        self.vault
-                            .remove_slot(slot)
-                            .context("failed to purge stale active fallback slot from MCP vault")?;
-                    }
+                    // `[P3-1]` / `[P3-A]`: Keychain wins (`k >= v`); unconditionally purge any
+                    // stale fallback slot from Vault (both stale `Active` and lower-generation
+                    // `Revoked` tombstones) and propagate cleanup failures instead of ignoring them.
+                    self.vault
+                        .remove_slot(slot)
+                        .context("failed to purge stale fallback slot from MCP vault")?;
                     if kc_online {
                         *self.last_backend.lock() = StorageBackendKind::OsKeychain;
                     }
@@ -1922,17 +1945,16 @@ impl TieredCredentialStore {
                 for slot in idx {
                     if let Ok(Some(bytes)) = kc.get_blob(&slot) {
                         if let Ok(kc_ver) = VersionedSlot::decode_compat(&bytes) {
-                            let existing_stale_active =
+                            let existing_stale_vault =
                                 merged.get(&slot).is_some_and(|existing| {
                                     kc_ver.version_key() >= existing.version_key()
-                                        && matches!(existing.state, SlotState::Active(_))
                                 });
                             let replace = merged
                                 .get(&slot)
                                 .is_none_or(|existing| kc_ver.version_key() >= existing.version_key());
-                            if existing_stale_active {
+                            if existing_stale_vault {
                                 self.vault.remove_slot(&slot).context(
-                                    "failed to purge stale active fallback slot from MCP vault",
+                                    "failed to purge stale fallback slot from MCP vault",
                                 )?;
                             }
                             if replace {
@@ -2476,6 +2498,8 @@ pub struct McpAuthBroker {
     refresh_locks: Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>,
     proxy: tokio::sync::Mutex<Option<super::mcp_proxy::McpProxyHandle>>,
     proxy_socket_dir: PathBuf,
+    state_rev: std::sync::atomic::AtomicU64,
+    oauth_notify: tokio::sync::Notify,
 }
 
 impl McpAuthBroker {
@@ -2522,7 +2546,21 @@ impl McpAuthBroker {
             refresh_locks: Mutex::new(HashMap::new()),
             proxy: tokio::sync::Mutex::new(None),
             proxy_socket_dir,
+            state_rev: std::sync::atomic::AtomicU64::new(1),
+            oauth_notify: tokio::sync::Notify::new(),
         })
+    }
+
+    pub fn state_revision(&self) -> u64 {
+        self.state_rev.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn oauth_completed_notify(&self) -> &tokio::sync::Notify {
+        &self.oauth_notify
+    }
+
+    fn bump_state_revision(&self) {
+        self.state_rev.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn vault_dir(&self) -> &Path {
@@ -2729,6 +2767,7 @@ impl McpAuthBroker {
         let (_, backend) = self
             .store
             .put_unconditional(&canonical_endpoint, &account_label, &record)?;
+        self.bump_state_revision();
         Ok((canonical_endpoint, account_label, backend))
     }
 
@@ -2753,6 +2792,7 @@ impl McpAuthBroker {
         let removed = self
             .store
             .revoke_and_verify(&canonical_endpoint, &account_label)?;
+        self.bump_state_revision();
 
         Ok((
             canonical_endpoint,
@@ -3395,6 +3435,8 @@ impl McpAuthBroker {
             false,
             &record,
         )?;
+        self.bump_state_revision();
+        self.oauth_notify.notify_waiters();
 
         Ok(OAuthCompletionSummary {
             canonical_endpoint: flow.canonical_endpoint,
@@ -3553,6 +3595,7 @@ impl McpAuthBroker {
             true,
             &record,
         )?;
+        self.bump_state_revision();
         Ok((new_gen, record))
     }
 
@@ -5126,7 +5169,7 @@ mod tests {
                 .await
                 .expect_err("P3-1: stale Vault cleanup error must propagate instead of being swallowed");
             assert!(
-                cleanup_err.to_string().contains("purge stale active fallback slot"),
+                cleanup_err.to_string().contains("purge stale fallback slot"),
                 "unexpected error: {cleanup_err:#}"
             );
         }
@@ -5154,6 +5197,47 @@ mod tests {
                 .is_none(),
             "P3-1: stale Active Vault slot must be synchronously deleted when Keychain wins"
         );
+
+        // `[P3-A]`: Seed a lower-generation `Revoked` tombstone in Vault while Keychain holds
+        // generation 2 (`k >= v`): both `list_summaries` (`list()`) and `resolve_upstream_auth`
+        // (`resolve_newest_slot_locked()`) must unconditionally purge the lower-gen Vault tombstone!
+        for check_via_list in [true, false] {
+            broker
+                .store
+                .vault
+                .put_slot(
+                    &stale_slot_id,
+                    &VersionedSlot {
+                        generation: 1,
+                        updated_at: 1,
+                        state: SlotState::Revoked {
+                            canonical_endpoint: "https://mcp.example.org/v1".into(),
+                            account_label: "prod".into(),
+                        },
+                    },
+                )
+                .unwrap();
+            assert!(broker.store.vault.get_slot(&stale_slot_id).unwrap().is_some());
+            if check_via_list {
+                let summaries = broker.list_summaries(None).unwrap();
+                assert_eq!(summaries["credentials"].as_array().unwrap().len(), 1);
+            } else {
+                let _ = broker
+                    .resolve_upstream_auth(
+                        &EndpointBinding {
+                            canonical_endpoint: "https://mcp.example.org/v1".into(),
+                            account_label: "prod".into(),
+                        },
+                        None,
+                    )
+                    .await
+                    .unwrap();
+            }
+            assert!(
+                broker.store.vault.get_slot(&stale_slot_id).unwrap().is_none(),
+                "P3-A: lower-generation Revoked tombstone in Vault must be purged when Keychain wins (via_list={check_via_list})"
+            );
+        }
 
         // 4) Keychain degrades again, user revokes credential -> tombstone generation 3 in Vault.
         //    When Keychain recovers again, revoked token MUST NOT resurrect!
@@ -5459,6 +5543,29 @@ mod tests {
             "a.s3.dualstack.us-east-1.amazonaws.com",
             "b.s3.dualstack.us-east-1.amazonaws.com"
         ));
+        assert!(!shares_trusted_parent_domain(
+            "a.s3-fips.us-east-1.amazonaws.com",
+            "b.s3-fips.us-east-1.amazonaws.com"
+        ));
+        assert!(!shares_trusted_parent_domain(
+            "a.s3-fips.dualstack.us-gov-west-1.amazonaws.com",
+            "b.s3-fips.dualstack.us-gov-west-1.amazonaws.com"
+        ));
+        assert!(!shares_trusted_parent_domain(
+            "a.s3.cn-north-1.amazonaws.com.cn",
+            "b.s3.cn-north-1.amazonaws.com.cn"
+        ));
+        assert!(!shares_trusted_parent_domain(
+            "a.s3-fips.cn-northwest-1.amazonaws.com.cn",
+            "b.s3-fips.cn-northwest-1.amazonaws.com.cn"
+        ));
+        assert!(!shares_trusted_parent_domain(
+            "a.amazonaws.com.cn",
+            "b.amazonaws.com.cn"
+        ));
+        assert!(normalize_allowed_oauth_host(".s3-fips.us-east-1.amazonaws.com").is_err());
+        assert!(normalize_allowed_oauth_host(".s3.cn-north-1.amazonaws.com.cn").is_err());
+        assert!(normalize_allowed_oauth_host(".amazonaws.com.cn").is_err());
         assert!(!shares_trusted_parent_domain(
             "svc1.a.run.app",
             "svc2.a.run.app"

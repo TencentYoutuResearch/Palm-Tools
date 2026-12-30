@@ -8,6 +8,7 @@ import {
   permitted,
   policyFor,
   resolveAllowedPluginIds,
+  targetFor,
 } from './native-extensions.js'
 
 const id = value => typeof value === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$/.test(value)
@@ -731,14 +732,21 @@ export function resolveAllowedMcpServers(profile) {
 export function acpPluginServers(profile, transports) {
   const merged = new Map()
   const allowedList = resolveAllowedMcpServers(profile)
+  const blockedSet = profile?.blockedBrokerMcpServers instanceof Set
+    ? profile.blockedBrokerMcpServers
+    : Array.isArray(profile?.blockedBrokerMcpServers)
+      ? new Set(profile.blockedBrokerMcpServers)
+      : null
   const addEntry = (server, { broker = false } = {}) => {
     if (!server || typeof server !== 'object') return
     if (isReservedMcpServerName(server.name)) return
-    const key = canonicalMcpServerName(server.name, server.sourceId)
-    if (!key || isReservedMcpServerName(key)) return
-    if (allowedList !== null && !allowedList.some(allowed => matchesMcpServerName(allowed, key, server))) return
+    const canonical = canonicalMcpServerName(server.name, server.sourceId)
+    if (!canonical || isReservedMcpServerName(canonical)) return
+    if (!broker && blockedSet?.has(canonical)) return
+    if (allowedList !== null && !allowedList.some(allowed => matchesMcpServerName(allowed, canonical, server))) return
     const formatted = formatAcpMcpServer(broker ? { brokerProxy: true, ...server } : server, transports)
     if (!formatted) return
+    const key = server.preserveName === true ? formatted.name : canonical
     merged.set(key, formatted)
   }
   for (const server of profile?.botCapabilities?.servers?.values?.() ?? []) {
@@ -749,6 +757,401 @@ export function acpPluginServers(profile, transports) {
     for (const server of brokerEntries) addEntry(server, { broker: true })
   }
   return [...merged.values()]
+}
+
+export const MCP_BROKER_PATH = '/api/v1/messaging/workbench/mcp-broker'
+export const MCP_BROKER_ENV = Object.freeze({
+  grantToken: 'KODE_MCP_GRANT_TOKEN',
+  brokerUrl: 'KODE_MCP_BROKER_URL',
+  brokerSocket: 'KODE_MCP_BROKER_SOCKET',
+})
+
+const VALID_BROKER_SERVER_ID_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/
+const FORBIDDEN_PROXY_ARGV_PREFIXES = Object.freeze([
+  '--token',
+  '--grant-token',
+  '--secret',
+  '--url',
+  '--broker-url',
+  '--socket',
+  '--broker-socket',
+])
+
+export function canonicalizeBrokerEndpoint(rawUrl) {
+  if (typeof rawUrl !== 'string') return ''
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return ''
+  let parsed
+  try { parsed = new URL(trimmed) } catch { return '' }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return ''
+  if (parsed.username || parsed.password || parsed.hash) return ''
+  if (parsed.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)) return ''
+  const trimmedPath = parsed.pathname.replace(/\/+$/, '')
+  parsed.pathname = trimmedPath || '/'
+  let out = parsed.toString()
+  if (parsed.pathname === '/' && !parsed.search && out.endsWith('/')) {
+    out = out.slice(0, -1)
+  }
+  return out
+}
+
+export function proxyDefinitionToBrokerServer(minted, { name, preserveName = false, sourceId } = {}) {
+  if (!minted || typeof minted !== 'object') return null
+  const def = minted.proxyDefinition ?? minted.proxy_definition
+  if (!def || typeof def !== 'object') return null
+  const command = typeof def.command === 'string' ? def.command.trim() : ''
+  if (!command || !Array.isArray(def.args)) return null
+  const grantToken = typeof (minted.grantToken ?? minted.grant_token) === 'string'
+    ? (minted.grantToken ?? minted.grant_token).trim()
+    : ''
+  if (!grantToken || /[\r\n]/.test(grantToken)) return null
+
+  const args = def.args.map(arg => String(arg ?? ''))
+  for (const arg of args) {
+    if (!arg || arg.includes(grantToken) || arg.startsWith('kmg_')) return null
+    if (FORBIDDEN_PROXY_ARGV_PREFIXES.some(flag => arg === flag || arg.startsWith(`${flag}=`))) return null
+  }
+
+  const serverName = typeof (name ?? def.name) === 'string' ? (name ?? def.name).trim() : ''
+  if (!serverName || isReservedMcpServerName(serverName)) return null
+  const canonical = canonicalMcpServerName(serverName, sourceId)
+  if (!canonical || isReservedMcpServerName(canonical)) return null
+
+  const brokerUrl = typeof (minted.brokerHttpUrl ?? minted.broker_http_url ?? def.httpUrl ?? def.http_url) === 'string'
+    ? (minted.brokerHttpUrl ?? minted.broker_http_url ?? def.httpUrl ?? def.http_url).trim()
+    : ''
+  const brokerSocket = typeof (minted.brokerSocketPath ?? minted.broker_socket_path ?? def.socketPath ?? def.socket_path) === 'string'
+    ? (minted.brokerSocketPath ?? minted.broker_socket_path ?? def.socketPath ?? def.socket_path).trim()
+    : ''
+  if (!brokerUrl && !brokerSocket) return null
+
+  const env = {
+    [MCP_BROKER_ENV.grantToken]: grantToken,
+    ...(brokerUrl ? { [MCP_BROKER_ENV.brokerUrl]: brokerUrl } : {}),
+    ...(brokerSocket ? { [MCP_BROKER_ENV.brokerSocket]: brokerSocket } : {}),
+  }
+  return {
+    name: preserveName ? serverName : canonical,
+    command,
+    args,
+    env,
+    brokerProxy: true,
+    ...(minted.grantId ? { grantId: String(minted.grantId) } : {}),
+    ...(preserveName ? { preserveName: true } : {}),
+    ...(sourceId ? { sourceId } : {}),
+  }
+}
+
+function inferInheritMap(hub, connectorMcpServers) {
+  const byServer = new Map()
+  for (const source of hub?.sources ?? []) {
+    for (const pkg of source.packages ?? []) {
+      const key = pkg?.key ?? pkg?.path
+      const policy = policyFor(source, key)
+      const inherits = policy?.mode === 'all' || policy?.inheritToChildren === true
+      for (const mcp of pkg?.mcp ?? []) {
+        const canonical = canonicalMcpServerName(mcp?.name, source.id)
+        if (canonical && !byServer.has(canonical)) byServer.set(canonical, inherits)
+      }
+    }
+  }
+  for (const entry of connectorEntries(connectorMcpServers)) {
+    const resolved = resolveConnectorServerName(entry)
+    if (resolved.blocked) continue
+    const canonical = canonicalMcpServerName(resolved.name)
+    const inherits = entry.inheritToChildren === true || entry.scope?.inheritToChildren === true || entry.config?.inheritToChildren === true
+    if (canonical && !byServer.has(canonical)) byServer.set(canonical, inherits)
+  }
+  return byServer
+}
+
+export function discoverBrokerCandidateMcpServers(hub, profile, context, options = {}) {
+  const candidates = new Map()
+  const effectiveContext = context ?? profile?.botContext
+  const allowedList = resolveAllowedMcpServers(profile)
+  const allowedSet = resolveAllowedPluginIds(effectiveContext)
+  const connectors = options?.connectorMcpServers ?? effectiveContext?.connectorMcpServers
+  const inheritMap = inferInheritMap(hub, connectors)
+  const isAntigravity = profile?.type === 'antigravity'
+
+  const registerCandidate = (server, meta = {}) => {
+    if (!server || typeof server !== 'object' || typeof server.url !== 'string') return
+    const rawName = typeof server.name === 'string' ? server.name.trim() : ''
+    const canonicalName = canonicalMcpServerName(rawName, meta.sourceId ?? server.sourceId)
+    if (!canonicalName || isReservedMcpServerName(rawName) || isReservedMcpServerName(canonicalName)) return
+    if (allowedList !== null && !allowedList.some(allowed => matchesMcpServerName(allowed, canonicalName, server))) return
+    const canonicalEndpoint = canonicalizeBrokerEndpoint(server.url)
+    if (!canonicalEndpoint) return
+
+    const existing = candidates.get(canonicalName)
+    const aliases = new Set(existing?.preserveAliases ?? [])
+    if (isAntigravity) {
+      for (const alias of meta.antigravityAliases ?? []) {
+        if (typeof alias === 'string' && alias.trim() && alias.trim() !== canonicalName && !isReservedMcpServerName(alias)) {
+          aliases.add(alias.trim())
+        }
+      }
+    }
+    if (existing) {
+      existing.preserveAliases = [...aliases]
+      return
+    }
+    candidates.set(canonicalName, {
+      canonicalName,
+      url: server.url,
+      canonicalEndpoint,
+      sourceId: meta.sourceId ?? server.sourceId,
+      inheritToChildren: meta.inheritToChildren ?? inheritMap.get(canonicalName) ?? false,
+      preserveAliases: [...aliases],
+    })
+  }
+
+  for (const server of profile?.botCapabilities?.servers?.values?.() ?? []) {
+    const antigravityAliases = []
+    if (isAntigravity && server?.name && server.name !== canonicalMcpServerName(server.name, server.sourceId)) {
+      antigravityAliases.push(server.name)
+    }
+    registerCandidate(server, { antigravityAliases })
+  }
+
+  const target = profile ? (targetFor(profile, hub?.profileTargets, hub?.targets) ?? profile.type) : undefined
+  if (target && Array.isArray(hub?.sources)) {
+    const visitedRoots = new Set()
+    for (const source of hub.sources) {
+      const synced = source?.syncedTargets ?? source?.targets
+      if (!Array.isArray(synced) || !synced.includes(target) || !source?.releaseRoot) continue
+      let releaseRoot
+      try { releaseRoot = realpathSync(source.releaseRoot) } catch { continue }
+      const agyPlugins = [
+        ...(source.plugins?.antigravity ?? []),
+        ...(source.plugins?.claude ?? []),
+      ]
+      const globalPackages = (source.packages ?? []).filter(pkg => {
+        const key = pkg?.key ?? pkg?.path
+        return typeof key === 'string' && !isAbsolute(key) && !key.split(/[/\\]/).includes('..')
+          && pkg.enabled !== false && !source.disabledPackages?.includes(key)
+          && policyFor(source, key)?.mode === 'all'
+      })
+      for (const pkg of globalPackages) {
+        const key = pkg.key ?? pkg.path
+        const row = { ...pkg, key, packageKey: key, path: join(releaseRoot, key) }
+        if (!permitted(source, row, effectiveContext) || !matchesAllowedPlugin(source, row, allowedSet)) continue
+        let root
+        try { root = contained(releaseRoot, row.path) } catch { continue }
+        if (visitedRoots.has(root)) continue
+        visitedRoots.add(root)
+        let discovered
+        try { discovered = pluginServers(root) } catch { continue }
+        const matchedPlugin = agyPlugins.find(p => {
+          if (typeof p?.path !== 'string') return false
+          try { return realpathSync(p.path) === root } catch { return false }
+        })
+        const pluginName = typeof (matchedPlugin?.name ?? pkg.name) === 'string' ? (matchedPlugin?.name ?? pkg.name).trim() : ''
+        for (const [rawName, server] of discovered) {
+          if (!server?.url) continue
+          const antigravityAliases = []
+          if (isAntigravity) {
+            if (pluginName && rawName && !rawName.startsWith(`${pluginName}_`)) {
+              antigravityAliases.push(`${pluginName}_${rawName}`)
+            }
+            if (rawName !== canonicalMcpServerName(rawName, source.id)) {
+              antigravityAliases.push(rawName)
+            }
+            if (canonicalMcpServerName(rawName, source.id) === 'tapd_taihu'
+              && (source.id === 'palm-device-toolkit' || pluginName === 'palm-device-toolkit')) {
+              antigravityAliases.push('palm-device-toolkit_tapd_taihu')
+            }
+          }
+          registerCandidate(server, {
+            sourceId: source.id,
+            inheritToChildren: true,
+            antigravityAliases,
+          })
+        }
+      }
+    }
+  }
+
+  return [...candidates.values()]
+}
+
+export async function revokeBrokerMcpGrants(backend, grantIds, signal) {
+  if (!backend?.call || !grantIds) return []
+  const ids = [...new Set([...grantIds].filter(id => typeof id === 'string' && id.trim()).map(id => id.trim()))]
+  if (!ids.length) return []
+  const results = await Promise.allSettled(
+    ids.map(grantId => backend.call(MCP_BROKER_PATH, { action: 'revoke-grant', grantId }, signal)),
+  )
+  return ids.filter((_, idx) => results[idx].status === 'fulfilled')
+}
+
+export async function mintBrokerMcpServers({
+  backend,
+  hub,
+  profile,
+  context,
+  connectorMcpServers,
+  readOnly = false,
+  readOnlyAllowlist,
+  accountLabel,
+  parentGrantsByServer,
+  ttlSecs,
+  signal,
+  logger,
+} = {}) {
+  const empty = {
+    brokerMcpServers: [],
+    grantIds: [],
+    grantsByServer: new Map(),
+    blockedServers: new Set(),
+    revoke: async () => [],
+  }
+  if (!backend?.call || !profile || profile.type === 'dsh' || profile.type === 'codex' || profile.protocol === 'codex') {
+    return empty
+  }
+  const effectiveContext = context ?? profile.botContext
+  const candidates = discoverBrokerCandidateMcpServers(hub, profile, effectiveContext, { connectorMcpServers })
+  if (!candidates.length) return empty
+
+  let list
+  try {
+    list = await backend.call(MCP_BROKER_PATH, { action: 'list' }, signal)
+  } catch {
+    return empty
+  }
+  if (!Array.isArray(list?.credentials) || !list.credentials.length) return empty
+
+  const activeByEndpoint = new Map()
+  for (const cred of list.credentials) {
+    if (!cred || typeof cred !== 'object') continue
+    if (cred.shareable === false || cred.authMode === 'native-only') continue
+    if (cred.status !== 'authorized' && cred.status !== 'refreshable') continue
+    if (accountLabel && cred.accountLabel !== accountLabel) continue
+    const ep = typeof cred.canonicalEndpoint === 'string'
+      ? cred.canonicalEndpoint
+      : canonicalizeBrokerEndpoint(cred.upstreamUrl)
+    if (!ep) continue
+    const existing = activeByEndpoint.get(ep)
+    if (!existing || (cred.accountLabel === 'default' && existing.accountLabel !== 'default')) {
+      activeByEndpoint.set(ep, cred)
+    }
+    const upstreamCan = canonicalizeBrokerEndpoint(cred.upstreamUrl)
+    if (upstreamCan && !activeByEndpoint.has(upstreamCan)) {
+      activeByEndpoint.set(upstreamCan, cred)
+    }
+  }
+  if (!activeByEndpoint.size) return empty
+
+  const ownerBot = typeof effectiveContext?.botId === 'string' && effectiveContext.botId.trim()
+    ? effectiveContext.botId.trim()
+    : undefined
+  const isChild = Boolean(effectiveContext?.child)
+  const isReadOnly = Boolean(readOnly || effectiveContext?.readOnly || profile?.readOnly)
+  const allowlist = isReadOnly && Array.isArray(readOnlyAllowlist)
+    ? readOnlyAllowlist.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim())
+    : undefined
+
+  const brokerMcpServers = []
+  const grantIds = []
+  const grantsByServer = new Map()
+  const blockedServers = new Set()
+
+  for (const candidate of candidates) {
+    const cred = activeByEndpoint.get(candidate.canonicalEndpoint)
+    if (!cred) continue
+    const brokerServerId = VALID_BROKER_SERVER_ID_RE.test(candidate.canonicalName) && !candidate.canonicalName.includes('..')
+      ? candidate.canonicalName
+      : undefined
+    const canInheritToChildren = isChild ? false : Boolean(candidate.inheritToChildren)
+    const parentGrant = isChild && parentGrantsByServer instanceof Map
+      ? parentGrantsByServer.get(candidate.canonicalName)
+      : undefined
+
+    const buildRequest = useParent => ({
+      action: 'mint-grant',
+      ...(useParent && parentGrant?.grantId
+        ? { parentGrantId: parentGrant.grantId }
+        : {
+            endpoint: cred.canonicalEndpoint ?? candidate.url,
+            ...(cred.accountLabel ? { accountLabel: cred.accountLabel } : {}),
+            ...(brokerServerId ? { serverName: brokerServerId } : {}),
+          }),
+      inheritToChildren: canInheritToChildren,
+      ...(brokerServerId ? { allowedServers: [brokerServerId] } : {}),
+      readOnly: isReadOnly,
+      ...(allowlist?.length ? { readOnlyAllowlist: allowlist } : {}),
+      ...(ttlSecs ? { ttlSecs } : {}),
+      ...(ownerBot ? { ownerBot } : {}),
+      child: isChild,
+    })
+
+    let minted = null
+    try {
+      minted = await backend.call(MCP_BROKER_PATH, buildRequest(Boolean(parentGrant?.grantId)), signal)
+    } catch (err) {
+      if (parentGrant?.grantId && candidate.inheritToChildren === true && parentGrant.revokedByPolicy !== true) {
+        try {
+          minted = await backend.call(MCP_BROKER_PATH, buildRequest(false), signal)
+        } catch (retryErr) {
+          logger?.warn?.('[kode] MCP broker mint-grant failed for %s: %s', candidate.canonicalName, retryErr.message)
+        }
+      } else {
+        logger?.warn?.('[kode] MCP broker mint-grant failed for %s: %s', candidate.canonicalName, err.message)
+      }
+    }
+
+    if (!minted) {
+      if (isChild || isReadOnly) blockedServers.add(candidate.canonicalName)
+      continue
+    }
+
+    const primaryEntry = proxyDefinitionToBrokerServer(minted, {
+      name: candidate.canonicalName,
+      sourceId: candidate.sourceId,
+    })
+    if (!primaryEntry) {
+      if (minted.grantId) void revokeBrokerMcpGrants(backend, [minted.grantId]).catch(() => {})
+      if (isChild || isReadOnly) blockedServers.add(candidate.canonicalName)
+      continue
+    }
+    grantIds.push(minted.grantId)
+    grantsByServer.set(candidate.canonicalName, {
+      grantId: minted.grantId,
+      endpoint: cred.canonicalEndpoint ?? candidate.canonicalEndpoint,
+      accountLabel: cred.accountLabel ?? 'default',
+      serverName: candidate.canonicalName,
+      ownerBot,
+      child: isChild,
+      inheritToChildren: canInheritToChildren,
+    })
+    brokerMcpServers.push(primaryEntry)
+
+    for (const alias of candidate.preserveAliases ?? []) {
+      if (alias && alias !== primaryEntry.name && !isReservedMcpServerName(alias)) {
+        const aliasEntry = proxyDefinitionToBrokerServer(minted, {
+          name: alias,
+          preserveName: true,
+          sourceId: candidate.sourceId,
+        })
+        if (aliasEntry) brokerMcpServers.push(aliasEntry)
+      }
+    }
+  }
+
+  let revoked = false
+  const revoke = async revokeSignal => {
+    if (revoked || !grantIds.length) return []
+    revoked = true
+    return revokeBrokerMcpGrants(backend, grantIds, revokeSignal)
+  }
+
+  return {
+    brokerMcpServers,
+    grantIds,
+    grantsByServer,
+    blockedServers,
+    revoke,
+  }
 }
 
 export function codexPluginServers(profile) {

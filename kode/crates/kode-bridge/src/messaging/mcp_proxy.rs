@@ -53,6 +53,7 @@ pub const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_SSE_TOOLS_LIST_LINE_BYTES: usize = 1024 * 1024;
 const STDIO_MAX_CONCURRENT_REQUESTS: usize = 64;
 const STDIO_MAX_CONTROL_BYPASS_REQUESTS: usize = 32;
+const STDIO_MAX_INFLIGHT_CONTROL_REQUESTS: usize = 64;
 const STDIO_MAX_QUEUED_REGULAR_REQUESTS: usize = 256;
 const STDIO_OUT_CHANNEL_CAPACITY: usize = 256;
 pub const DEFAULT_STDIO_EOF_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -186,6 +187,22 @@ impl ProxyDefinition {
     }
 }
 
+fn resolve_default_kode_executable() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if exe.file_stem().and_then(|s| s.to_str()).is_some_and(|stem| {
+            matches!(
+                stem,
+                "kode" | "kode-gui" | "kode-session-server" | "kode-bridge" | "kode-engine"
+            )
+        }) {
+            return exe;
+        }
+    }
+    kode_memory::hook_setup::resolve_named_binary("kode")
+        .or_else(|| std::env::current_exe().ok())
+        .unwrap_or_else(|| PathBuf::from("kode"))
+}
+
 /// Builds a secret-free `ProxyDefinition` for Phase 2 CLI / ACP / Codex configuration writers.
 pub fn proxy_definition(
     server_name: &str,
@@ -196,8 +213,7 @@ pub fn proxy_definition(
 ) -> ProxyDefinition {
     let command = kode_executable
         .map(Path::to_path_buf)
-        .or_else(|| std::env::current_exe().ok())
-        .unwrap_or_else(|| PathBuf::from("kode"))
+        .unwrap_or_else(resolve_default_kode_executable)
         .to_string_lossy()
         .into_owned();
 
@@ -1701,6 +1717,7 @@ where
     let regular_semaphore = Arc::new(Semaphore::new(options.max_concurrent_requests.max(1)));
     let control_semaphore = Arc::new(Semaphore::new(STDIO_MAX_CONTROL_BYPASS_REQUESTS));
     let inflight_regular = Arc::new(AtomicUsize::new(0));
+    let inflight_control = Arc::new(AtomicUsize::new(0));
     let max_queued_regular = options
         .max_concurrent_requests
         .saturating_add(STDIO_MAX_QUEUED_REGULAR_REQUESTS);
@@ -1768,7 +1785,27 @@ where
                 let req_id = extract_jsonrpc_id(Some(&parsed));
                 let payload_bytes = trimmed.as_bytes().to_vec();
 
-                if !is_control {
+                if is_control {
+                    let prev = inflight_control.fetch_add(1, Ordering::SeqCst);
+                    if prev >= STDIO_MAX_INFLIGHT_CONTROL_REQUESTS {
+                        inflight_control.fetch_sub(1, Ordering::SeqCst);
+                        if !is_notification {
+                            write_jsonrpc_line(
+                                &mut output,
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "id": req_id,
+                                    "error": {
+                                        "code": -32000,
+                                        "message": "too many concurrent in-flight MCP control requests"
+                                    }
+                                }),
+                            )
+                            .await?;
+                        }
+                        continue;
+                    }
+                } else {
                     let prev = inflight_regular.fetch_add(1, Ordering::SeqCst);
                     if prev >= max_queued_regular {
                         inflight_regular.fetch_sub(1, Ordering::SeqCst);
@@ -1790,15 +1827,19 @@ where
                     }
                 }
 
-                // `[P2-1]`: Acquire permit INSIDE the spawned task (never blocking the stdin reader),
-                // and route `ping` / `notifications/cancelled` through `control_semaphore` so they
-                // execute immediately even when all regular permits are saturated by slow `tools/call`s.
+                // `[P2-1]` / `[P3-B]`: Acquire permit INSIDE the spawned task (never blocking the
+                // stdin reader), route `ping` / `notifications/cancelled` through `control_semaphore`
+                // with a bounded overall in-flight cap (`STDIO_MAX_INFLIGHT_CONTROL_REQUESTS`).
                 let sem = if is_control {
                     control_semaphore.clone()
                 } else {
                     regular_semaphore.clone()
                 };
-                let counter_opt = (!is_control).then(|| inflight_regular.clone());
+                let counter = if is_control {
+                    inflight_control.clone()
+                } else {
+                    inflight_regular.clone()
+                };
                 let http_c = http_client.clone();
                 let args_c = args.clone();
                 let cfg_c = config.clone();
@@ -1806,15 +1847,13 @@ where
                 let tx_c = out_tx.clone();
 
                 jobs.spawn(async move {
-                    struct DecOnDrop(Option<Arc<AtomicUsize>>);
+                    struct DecOnDrop(Arc<AtomicUsize>);
                     impl Drop for DecOnDrop {
                         fn drop(&mut self) {
-                            if let Some(ref c) = self.0 {
-                                c.fetch_sub(1, Ordering::SeqCst);
-                            }
+                            self.0.fetch_sub(1, Ordering::SeqCst);
                         }
                     }
-                    let _dec = DecOnDrop(counter_opt);
+                    let _dec = DecOnDrop(counter);
                     let Ok(_permit) = sem.acquire_owned().await else {
                         return;
                     };
@@ -3817,6 +3856,142 @@ mod tests {
 
             raw_srv.abort();
         }
+
+        proxy.shutdown();
+        upstream_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn stdio_control_bypass_enforces_inflight_cap_and_fast_rejects_p3_b() {
+        use axum::{routing::post, Json, Router};
+        use tokio::sync::Notify;
+
+        let hold = Arc::new(Notify::new());
+        let hold_srv = hold.clone();
+        let entered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let entered_srv = entered.clone();
+        let all_bypass_entered = Arc::new(Notify::new());
+        let all_bypass_entered_srv = all_bypass_entered.clone();
+
+        let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let upstream_url = format!("http://{upstream_addr}/mcp");
+        let upstream_app = Router::new().route(
+            "/mcp",
+            post(move |Json(body): Json<Value>| {
+                let hold = hold_srv.clone();
+                let entered = entered_srv.clone();
+                let notify = all_bypass_entered_srv.clone();
+                async move {
+                    if entered.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+                        == STDIO_MAX_CONTROL_BYPASS_REQUESTS
+                    {
+                        notify.notify_waiters();
+                    }
+                    hold.notified().await;
+                    Json(json!({"jsonrpc": "2.0", "id": body["id"], "result": {}}))
+                }
+            }),
+        );
+        let upstream_srv = tokio::spawn(async move {
+            let _ = axum::serve(upstream_listener, upstream_app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let broker = McpAuthBroker::with_vault_only(tmp.path().join("vault"));
+        broker
+            .set_credential(
+                &upstream_url,
+                None,
+                super::super::mcp_auth_broker::CredentialSecret::Bearer {
+                    token: "ctrl-cap-secret".into(),
+                },
+            )
+            .unwrap();
+        let grant = broker
+            .mint_grant(
+                super::super::mcp_auth_broker::GrantSource::Endpoint {
+                    endpoint: upstream_url,
+                    account_label: None,
+                    server_name: None,
+                    inherit_to_children: false,
+                    extra_servers: std::collections::BTreeMap::new(),
+                },
+                super::super::mcp_auth_broker::GrantScope::default(),
+            )
+            .unwrap();
+
+        let mut proxy = McpProxyServer::start(broker.clone(), None).await.unwrap();
+        let endpoints = proxy.endpoints();
+        let args = parse_stdio_cli_args(["--grant", &grant.grant_id]).unwrap();
+        let cfg = resolve_stdio_env_config(&args, |k| match k {
+            ENV_GRANT_TOKEN => Some(grant.grant_token.clone()),
+            ENV_BROKER_URL => Some(endpoints.base_http_url.clone()),
+            _ => None,
+        })
+        .unwrap();
+
+        let (mut in_w, in_r) = tokio::io::duplex(64 * 1024);
+        let (out_w, out_r) = tokio::io::duplex(64 * 1024);
+        let bridge_task = tokio::spawn(async move {
+            run_stdio_bridge_with_options(
+                args,
+                cfg,
+                BufReader::new(in_r),
+                out_w,
+                StdioBridgeOptions {
+                    eof_drain_timeout: Duration::from_secs(2),
+                    ..StdioBridgeOptions::default()
+                },
+            )
+            .await
+        });
+
+        let total_pings = STDIO_MAX_INFLIGHT_CONTROL_REQUESTS + 8;
+        for id in 1..=total_pings {
+            let line = format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"ping\"}}\n");
+            in_w.write_all(line.as_bytes()).await.unwrap();
+        }
+        in_w.flush().await.unwrap();
+        all_bypass_entered.notified().await;
+
+        let mut out_lines = BufReader::new(out_r).lines();
+        // Read at least the 8 fast-rejected excess control requests while the 64 accepted ones are still held!
+        let mut fast_rejected = Vec::new();
+        for _ in 0..8 {
+            let raw = tokio::time::timeout(Duration::from_secs(3), out_lines.next_line())
+                .await
+                .expect("excess control request must fast-reject immediately without blocking")
+                .unwrap()
+                .unwrap();
+            let parsed: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(parsed["error"]["code"], -32000);
+            fast_rejected.push(parsed["id"].as_u64().unwrap());
+        }
+        assert_eq!(fast_rejected.len(), 8);
+
+        hold.notify_waiters();
+        drop(in_w);
+        // Keep waking any queued control tasks that enter upstream after earlier permits drop.
+        let wake_loop = tokio::spawn({
+            let hold = hold.clone();
+            async move {
+                for _ in 0..40 {
+                    hold.notify_waiters();
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        });
+        let mut succeeded = 0usize;
+        while let Some(line) = out_lines.next_line().await.unwrap() {
+            let parsed: Value = serde_json::from_str(&line).unwrap();
+            if parsed.get("result").is_some() {
+                succeeded += 1;
+            }
+        }
+        wake_loop.abort();
+        bridge_task.await.unwrap().unwrap();
+        assert_eq!(succeeded, STDIO_MAX_INFLIGHT_CONTROL_REQUESTS);
 
         proxy.shutdown();
         upstream_srv.abort();

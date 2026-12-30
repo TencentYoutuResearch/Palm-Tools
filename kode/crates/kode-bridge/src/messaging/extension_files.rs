@@ -406,6 +406,170 @@ pub(super) fn mcp_endpoint(path: &Path, kind: &str, name: &str) -> Option<String
     let config = plugin_mcp_config(path, kind)?;
     config.get("mcpServers").unwrap_or(&config)[name]["url"].as_str().map(str::to_owned)
 }
+
+#[derive(Clone, Debug)]
+pub(super) struct PackageMcpEndpointInfo {
+    pub url: String,
+    pub native_only: bool,
+    pub client_id: Option<String>,
+    pub scope: Option<String>,
+    pub allowed_oauth_hosts: Vec<String>,
+}
+
+fn extract_mcp_endpoint_from_config(config: &Value, name: &str) -> Option<PackageMcpEndpointInfo> {
+    let servers = config
+        .get("mcpServers")
+        .or_else(|| config.get("mcp_servers"))
+        .unwrap_or(config);
+    let entry = servers.get(name)?.as_object()?;
+    let url = entry
+        .get("url")
+        .or_else(|| entry.get("serverUrl"))
+        .or_else(|| entry.get("httpUrl"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let oauth_obj = entry.get("oauth");
+    let auth_mode = entry
+        .get("authMode")
+        .or_else(|| entry.get("auth_mode"))
+        .or_else(|| {
+            oauth_obj.and_then(|o| o.get("authMode").or_else(|| o.get("auth_mode")))
+        })
+        .and_then(Value::as_str)
+        .map(str::trim);
+    let native_only = matches!(
+        auth_mode,
+        Some("native-only" | "native_only" | "nativeOnly")
+    );
+    let client_id = entry
+        .get("clientId")
+        .or_else(|| entry.get("client_id"))
+        .or_else(|| oauth_obj.and_then(|o| o.get("clientId").or_else(|| o.get("client_id"))))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let scope = entry
+        .get("scope")
+        .or_else(|| oauth_obj.and_then(|o| o.get("scope")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            entry
+                .get("scopes")
+                .or_else(|| oauth_obj.and_then(|o| o.get("scopes")))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .filter(|s| !s.is_empty())
+        });
+    let allowed_oauth_hosts = entry
+        .get("allowedOauthHosts")
+        .or_else(|| entry.get("allowed_oauth_hosts"))
+        .or_else(|| {
+            oauth_obj.and_then(|o| {
+                o.get("allowedOauthHosts")
+                    .or_else(|| o.get("allowed_oauth_hosts"))
+            })
+        })
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Some(PackageMcpEndpointInfo {
+        url,
+        native_only,
+        client_id,
+        scope,
+        allowed_oauth_hosts,
+    })
+}
+
+pub(super) fn package_mcp_endpoint_info(
+    path: &Path,
+    preferred_kind: &str,
+    name: &str,
+) -> Option<PackageMcpEndpointInfo> {
+    if !preferred_kind.is_empty() && preferred_kind != "antigravity" {
+        if let Some(cfg) = plugin_mcp_config(path, preferred_kind) {
+            if let Some(found) = extract_mcp_endpoint_from_config(&cfg, name) {
+                return Some(found);
+            }
+        }
+    }
+    let agy_manifests = [
+        ".antigravity-plugin/plugin.json",
+        "plugin.json",
+        ".gemini-plugin/plugin.json",
+    ];
+    let cli_kinds = ["claude", "codex", "cursor", "codebuddy"];
+    let check_agy = || -> Option<PackageMcpEndpointInfo> {
+        if extension_antigravity::manifest(path).is_some() {
+            if let Some(cfg) = referenced_json(path, "mcp_config.json") {
+                if let Some(found) = extract_mcp_endpoint_from_config(&cfg, name) {
+                    return Some(found);
+                }
+            }
+        }
+        for file in agy_manifests {
+            let Some(manifest) = referenced_json(path, file) else {
+                continue;
+            };
+            let cfg = match manifest.get("mcpServers") {
+                Some(Value::String(ref_file)) => referenced_json(path, ref_file),
+                Some(servers) => Some(json!({"mcpServers": servers})),
+                None => None,
+            };
+            if let Some(cfg) = cfg {
+                if let Some(found) = extract_mcp_endpoint_from_config(&cfg, name) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    };
+    let check_clis = || -> Option<PackageMcpEndpointInfo> {
+        for kind in cli_kinds {
+            if let Some(cfg) = plugin_mcp_config(path, kind) {
+                if let Some(found) = extract_mcp_endpoint_from_config(&cfg, name) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    };
+    if preferred_kind == "antigravity" {
+        if let Some(found) = check_agy().or_else(check_clis) {
+            return Some(found);
+        }
+    } else if let Some(found) = check_clis().or_else(check_agy) {
+        return Some(found);
+    }
+    for file in [".mcp.json", "mcp.json", "mcp_config.json"] {
+        if let Some(cfg) = referenced_json(path, file) {
+            if let Some(found) = extract_mcp_endpoint_from_config(&cfg, name) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
 fn mcp_preview(path: &Path, manifests: &[Value]) -> Value {
     let mut rows = BTreeMap::new();
     let mut referenced = false;

@@ -1,0 +1,663 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { randomBytes, createHash } from 'node:crypto'
+import { once } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { createInterface } from 'node:readline'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import { AcpSession } from '../src/acp-session.js'
+import { BackendClient } from '../src/backend-client.js'
+import {
+  MCP_BROKER_ENV,
+  MCP_BROKER_PATH,
+  acpPluginServers,
+  canonicalizeBrokerEndpoint,
+  mintBrokerMcpServers,
+  proxyDefinitionToBrokerServer,
+} from '../src/bot-capabilities.js'
+import { ExtensionHub } from '../src/extension-hub.js'
+import { extractAllowedMcpServers, extractSessionReadOnly, resolveHostNativeProfile } from '../src/host.js'
+
+const kodeBinary = process.env.KODE_TEST_BACKEND_BINARY
+  || fileURLToPath(new URL('../../../target/debug/kode', import.meta.url))
+
+function put(filePath, content) {
+  mkdirSync(dirname(filePath), { recursive: true })
+  writeFileSync(filePath, content)
+}
+
+function pkceS256(verifier) {
+  return createHash('sha256').update(verifier).digest('base64url')
+}
+
+async function startIsolatedBrokerHub(nodeId) {
+  const root = await mkdtemp(join(tmpdir(), 'kode-broker-e2e-hub-'))
+  const home = join(root, 'home')
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  const token = randomBytes(32).toString('hex')
+  const tokenFile = join(root, 'admin.token')
+  const configFile = join(root, 'config.json')
+  await writeFile(tokenFile, token, { mode: 0o600 })
+  await writeFile(
+    configFile,
+    JSON.stringify({
+      node_id: nodeId,
+      database: join(root, 'ledger.sqlite'),
+      peers: [],
+    }),
+    { mode: 0o600 },
+  )
+  await writeFile(
+    join(root, 'gui-state.json'),
+    JSON.stringify({ config_path: join(root, 'fixture-config.toml') }),
+    { mode: 0o600 },
+  )
+
+  const child = spawn(
+    kodeBinary,
+    ['--kode-workbench-server', '--config', configFile, '--token-file', tokenFile, '--bind', '127.0.0.1:0'],
+    {
+      env: {
+        ...process.env,
+        HOME: home,
+        KODE_AGENT_HUB_HOME: home,
+        KODE_MCP_DISABLE_KEYCHAIN: '1',
+        KODE_GUI_STATE_PATH: join(root, 'gui-state.json'),
+        KODE_CLOUD_SYNC_CONFIG: join(root, 'cloud-sync.json'),
+        KODE_MEMORY_ROOT: join(root, 'memory'),
+      },
+      stdio: ['ignore', 'pipe', 'ignore'],
+    },
+  )
+
+  const bind = await new Promise((resolve, reject) => {
+    let output = ''
+    const timer = setTimeout(() => finish(new Error('Isolated broker hub startup timed out')), 15_000)
+    const finish = (err, addr) => {
+      clearTimeout(timer)
+      child.off('error', onError)
+      child.off('exit', onExit)
+      child.stdout.off('data', onData)
+      err ? reject(err) : resolve(addr)
+    }
+    const onError = err => finish(err)
+    const onExit = code => finish(new Error(`Isolated broker hub exited early (${code})`))
+    const onData = bytes => {
+      output = (output + bytes).slice(-8192)
+      const match = output.match(/kode-session-server [a-zA-Z0-9_-]+ (127\.0\.0\.1:\d+)/)
+      if (match) finish(null, match[1])
+    }
+    child.once('error', onError)
+    child.once('exit', onExit)
+    child.stdout.on('data', onData)
+  })
+
+  const url = `http://${bind}`
+  const client = new BackendClient(url, token)
+
+  const close = async () => {
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit')
+      child.kill('SIGINT')
+      const killTimer = setTimeout(() => child.kill('SIGKILL'), 3000)
+      try { await exited } finally { clearTimeout(killTimer) }
+    }
+    await rm(root, { recursive: true, force: true })
+  }
+
+  return { root, home, url, token, client, close }
+}
+
+function envPairsToObject(pairs) {
+  return Object.fromEntries((pairs ?? []).map(({ name, value }) => [name, value]))
+}
+
+test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce zero-secret proxy env, fail-closed child/readOnly narrowing, fallback, and best-effort revoke-grant', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'kode-dsh-broker-unit-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+
+  const pkgDir = join(root, 'releases/v1/palm-pkg')
+  put(join(pkgDir, 'plugin.json'), JSON.stringify({ name: 'palm-device-toolkit', version: '1.0.0' }))
+  put(join(pkgDir, '.claude-plugin/plugin.json'), JSON.stringify({ name: 'palm-device-toolkit', version: '1.0.0' }))
+  put(join(pkgDir, 'mcp_config.json'), JSON.stringify({
+    mcpServers: {
+      tapd_taihu: { type: 'http', url: 'https://mcpgw.knot.woa.com/tapd/' },
+      unmanaged_docs: { type: 'http', url: 'https://docs.unmanaged.example/mcp' },
+    },
+  }))
+  put(join(pkgDir, '.mcp.json'), JSON.stringify({
+    mcpServers: {
+      tapd_taihu: { type: 'http', url: 'https://mcpgw.knot.woa.com/tapd/' },
+      unmanaged_docs: { type: 'http', url: 'https://docs.unmanaged.example/mcp' },
+    },
+  }))
+
+  assert.equal(canonicalizeBrokerEndpoint('https://MCPGW.knot.woa.com:443/tapd/'), 'https://mcpgw.knot.woa.com/tapd')
+
+  // Reject any proxyDefinition that attempts to sneak grantToken or --token into argv.
+  assert.equal(proxyDefinitionToBrokerServer({
+    grantId: 'grant_bad',
+    grantToken: 'kmg_secret123',
+    brokerHttpUrl: 'http://127.0.0.1:41000/mcp/grant_bad/tapd_taihu',
+    proxyDefinition: {
+      name: 'tapd_taihu',
+      command: '/usr/local/bin/kode',
+      args: ['--mcp-proxy', '--grant', 'grant_bad', '--token=kmg_secret123'],
+    },
+  }), null)
+
+  const hubSnapshot = {
+    sources: [{
+      id: 'palm-device-toolkit',
+      release: 'v1',
+      releaseRoot: join(root, 'releases/v1'),
+      targets: ['antigravity', 'claude'],
+      syncedTargets: ['antigravity', 'claude'],
+      installScope: { mode: 'all', inheritToChildren: true },
+      plugins: {
+        antigravity: [{ name: 'palm-device-toolkit', packageKey: 'palm-pkg', path: pkgDir }],
+        claude: [{ name: 'palm-device-toolkit', packageKey: 'palm-pkg', path: pkgDir }],
+      },
+      packages: [{
+        key: 'palm-pkg',
+        path: 'palm-pkg',
+        name: 'palm-device-toolkit',
+        enabled: true,
+        mcp: [
+          { name: 'tapd_taihu', type: 'http' },
+          { name: 'unmanaged_docs', type: 'http' },
+        ],
+      }],
+    }],
+    profileTargets: { 'p-agy': 'antigravity', 'p-claude': 'claude' },
+  }
+
+  const brokerCalls = []
+  let nextGrant = 1
+  let failRevoke = false
+  const mockBackend = {
+    call: async (path, body) => {
+      if (path === '/api/v1/messaging/workbench/agent-hub') return hubSnapshot
+      if (path === MCP_BROKER_PATH) {
+        brokerCalls.push(body)
+        if (body.action === 'list') {
+          return {
+            credentials: [
+              {
+                canonicalEndpoint: 'https://mcpgw.knot.woa.com/tapd',
+                upstreamUrl: 'https://mcpgw.knot.woa.com/tapd/',
+                accountLabel: 'default',
+                authMode: 'oauth',
+                status: 'authorized',
+                shareable: true,
+              },
+              {
+                canonicalEndpoint: 'https://native.only.example/mcp',
+                accountLabel: 'default',
+                authMode: 'native-only',
+                status: 'native-only',
+                shareable: false,
+              },
+            ],
+          }
+        }
+        if (body.action === 'mint-grant') {
+          const id = `grant_mock_${nextGrant++}`
+          const srv = body.serverName ?? 'tapd_taihu'
+          return {
+            grantId: id,
+            grantToken: `kmg_live_secret_token_${id}`,
+            parentGrantId: body.parentGrantId ?? null,
+            brokerHttpUrl: `http://127.0.0.1:45555/mcp/${id}/${srv}`,
+            brokerSocketPath: '/tmp/kode-mcp-proxy-test/proxy.sock',
+            proxyDefinition: {
+              name: srv,
+              grantId: id,
+              targetServer: srv,
+              command: '/usr/local/bin/kode',
+              args: ['--mcp-proxy', '--grant', id, '--server', srv],
+              envVars: ['KODE_MCP_GRANT_TOKEN', 'KODE_MCP_BROKER_URL', 'KODE_MCP_BROKER_SOCKET'],
+              httpUrl: `http://127.0.0.1:45555/mcp/${id}/${srv}`,
+              socketPath: '/tmp/kode-mcp-proxy-test/proxy.sock',
+              bearerTokenEnvVar: 'KODE_MCP_GRANT_TOKEN',
+            },
+          }
+        }
+        if (body.action === 'revoke-grant') {
+          if (failRevoke) throw new Error('simulated backend offline during close')
+          return { revoked: true, revokedGrantIds: [body.grantId] }
+        }
+      }
+      throw new Error(`unexpected path: ${path}`)
+    },
+  }
+
+  const hub = new ExtensionHub(mockBackend)
+  const agyBase = { id: 'p-agy', type: 'antigravity', executable: 'agy', args: [], env: {} }
+
+  // 1) Main Antigravity bot session with a connector (`sentry` backed by Broker? No -> falls back; `tapd_taihu` global plugin -> Broker proxy + `palm-device-toolkit_tapd_taihu` override!).
+  let mainMinted = null
+  const mainResolved = await resolveHostNativeProfile({
+    hub,
+    backend: mockBackend,
+    baseProfile: agyBase,
+    profile: agyBase,
+    overlayContext: { botId: 'violet', child: false },
+    readBotConnectors: async () => [
+      { id: 'c-unmanaged', bot_id: 'violet', type: 'mcp', name: 'Unmanaged', enabled: true, config: { app_id: 'unmanaged_conn', url: 'https://unmanaged.connector.example/mcp' } },
+    ],
+    onBrokerGrantsMinted: m => { mainMinted = m },
+  })
+
+  const mainMintCall = brokerCalls.find(c => c.action === 'mint-grant')
+  assert.deepEqual(mainMintCall, {
+    action: 'mint-grant',
+    endpoint: 'https://mcpgw.knot.woa.com/tapd',
+    accountLabel: 'default',
+    serverName: 'tapd_taihu',
+    inheritToChildren: true,
+    allowedServers: ['tapd_taihu'],
+    readOnly: false,
+    ownerBot: 'violet',
+    child: false,
+  })
+
+  const agyAcpServers = acpPluginServers(mainResolved, { http: true })
+  // Unmanaged connector stays HTTP fallback, while tapd_taihu AND palm-device-toolkit_tapd_taihu are zero-secret stdio Broker proxies!
+  assert.deepEqual(agyAcpServers.map(s => s.name), ['unmanaged_conn', 'tapd_taihu', 'palm-device-toolkit_tapd_taihu'])
+  for (const srvName of ['tapd_taihu', 'palm-device-toolkit_tapd_taihu']) {
+    const entry = agyAcpServers.find(s => s.name === srvName)
+    assert.equal(entry.command, '/usr/local/bin/kode')
+    assert.deepEqual(entry.args, ['--mcp-proxy', '--grant', 'grant_mock_1', '--server', 'tapd_taihu'])
+    assert.equal(JSON.stringify(entry.args).includes('kmg_'), false, 'argv must contain zero grant tokens')
+    const envObj = envPairsToObject(entry.env)
+    assert.equal(envObj[MCP_BROKER_ENV.grantToken], 'kmg_live_secret_token_grant_mock_1')
+    assert.equal(envObj[MCP_BROKER_ENV.brokerSocket], '/tmp/kode-mcp-proxy-test/proxy.sock')
+    assert.equal(envObj[MCP_BROKER_ENV.brokerUrl], 'http://127.0.0.1:45555/mcp/grant_mock_1/tapd_taihu')
+  }
+
+  // 2) Child read-only session inherits from parentGrantId, sets child:true, inheritToChildren:false, readOnly:true, and narrows allowedMcpServers fail-closed!
+  const childAgent = {
+    id: 'sess-child-1',
+    session: {
+      header: { parentSession: 'sess-main-1', delegation: { allowed_mcp_servers: ['palm-device-toolkit_tapd_taihu'] } },
+      snapshotEvents: () => [
+        { type: 'plugin:kode/bot-runtime', data: { botId: 'violet', child: true } },
+        { type: 'plugin:kode/role-permission', data: { permissionCeiling: 'plan', roleReadOnly: true } },
+      ],
+    },
+  }
+  assert.equal(extractSessionReadOnly(childAgent, agyBase, null, { botId: 'violet', child: true }), true)
+  assert.deepEqual(
+    extractAllowedMcpServers(childAgent, { allowedMcpServers: ['tapd_taihu', 'other'] }, null, {}),
+    ['palm-device-toolkit_tapd_taihu'],
+  )
+
+  const claudeBase = { id: 'p-claude', type: 'claude', executable: 'claude', args: [], env: {} }
+  const childResolved = await resolveHostNativeProfile({
+    hub,
+    backend: mockBackend,
+    baseProfile: claudeBase,
+    agent: childAgent,
+    profile: claudeBase,
+    overlayContext: { botId: 'violet', child: true },
+    parentGrantsByServer: mainMinted.grantsByServer,
+  })
+  const childMintCall = brokerCalls.findLast(c => c.action === 'mint-grant')
+  assert.deepEqual(childMintCall, {
+    action: 'mint-grant',
+    parentGrantId: 'grant_mock_1',
+    inheritToChildren: false,
+    allowedServers: ['tapd_taihu'],
+    readOnly: true,
+    ownerBot: 'violet',
+    child: true,
+  })
+  const childServers = acpPluginServers(childResolved, { http: true })
+  assert.deepEqual(childServers.map(s => s.name), ['tapd_taihu'])
+
+  // 3) AcpSession.close() triggers best-effort revoke-grant without blocking even if backend throws!
+  const capturedOpen = []
+  const acp = new AcpSession(childResolved, root)
+  acp.initialize = async () => { acp.info = { agentCapabilities: { mcpCapabilities: { http: true } } } }
+  acp.request = async (method, params) => {
+    capturedOpen.push({ method, params })
+    return { sessionId: 'native-acp-1' }
+  }
+  await acp.open({}, [])
+  assert.equal(capturedOpen[0].params.mcpServers[0].name, 'tapd_taihu')
+  assert.deepEqual(capturedOpen[0].params.mcpServers[0].args, ['--mcp-proxy', '--grant', 'grant_mock_2', '--server', 'tapd_taihu'])
+
+  await acp.close()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(brokerCalls.some(c => c.action === 'revoke-grant' && c.grantId === 'grant_mock_2'))
+
+  // Even when revoke-grant fails, AcpSession.close() resolves cleanly without throwing:
+  failRevoke = true
+  const acpOfflineClose = new AcpSession(mainResolved, root)
+  await acpOfflineClose.close()
+
+  // Also test lazy `mintBrokerMcpServers` directly on AcpSession when `brokerBackend` is supplied on profile:
+  failRevoke = false
+  const lazyAcp = new AcpSession({
+    ...claudeBase,
+    brokerBackend: mockBackend,
+    brokerHub: hubSnapshot,
+    botContext: { botId: 'violet', child: false },
+  }, root)
+  lazyAcp.initialize = async () => { lazyAcp.info = { agentCapabilities: { mcpCapabilities: { http: true } } } }
+  lazyAcp.request = async () => ({ sessionId: 'native-acp-lazy' })
+  await lazyAcp.open({}, [])
+  await lazyAcp.close()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(brokerCalls.some(c => c.action === 'revoke-grant' && c.grantId === 'grant_mock_3'))
+})
+
+test('E2E Broker <-> CLI / ACP wire: mock OAuth 2.1 upstream -> 1x Broker login -> multi-CLI connected -> DSH mint-grant + zero-secret stdio proxy Preloading -> cascading parent revoke blocks child immediately', { skip: !existsSync(kodeBinary) }, async t => {
+  const workRoot = await mkdtemp(join(tmpdir(), 'kode-broker-wire-e2e-'))
+  const upstreamSecret = 'tapd_taihu_live_oauth_secret_99887766'
+  const pkceStore = new Map()
+  const upstreamHits = []
+
+  // Start mock OAuth 2.1 + TAPD Taihu Streamable HTTP MCP upstream on 127.0.0.1:0.
+  const upstreamServer = createServer((req, res) => {
+    const reqUrl = new URL(req.url, `http://${req.headers.host}`)
+    let body = ''
+    req.on('data', chunk => { body += chunk })
+    req.on('end', () => {
+      const origin = `http://${req.headers.host}`
+      const sendJson = (code, payload, extraHeaders = {}) => {
+        res.writeHead(code, { 'content-type': 'application/json', ...extraHeaders })
+        res.end(JSON.stringify(payload))
+      }
+
+      if (req.method === 'GET' && reqUrl.pathname.startsWith('/.well-known/oauth-protected-resource')) {
+        return sendJson(200, {
+          resource: `${origin}/mcp/tapd`,
+          authorization_servers: [origin],
+          scopes_supported: ['tapd:read', 'tapd:write'],
+        })
+      }
+      if (req.method === 'GET' && reqUrl.pathname === '/.well-known/oauth-authorization-server') {
+        return sendJson(200, {
+          issuer: origin,
+          authorization_endpoint: `${origin}/oauth/authorize`,
+          token_endpoint: `${origin}/oauth/token`,
+          registration_endpoint: `${origin}/oauth/register`,
+          code_challenge_methods_supported: ['S256'],
+        })
+      }
+      if (req.method === 'POST' && reqUrl.pathname === '/oauth/register') {
+        return sendJson(201, {
+          client_id: 'dcr_e2e_tapd_taihu',
+          token_endpoint_auth_method: 'none',
+        })
+      }
+      if (req.method === 'GET' && reqUrl.pathname === '/oauth/authorize') {
+        const challenge = reqUrl.searchParams.get('code_challenge')
+        const method = reqUrl.searchParams.get('code_challenge_method')
+        const state = reqUrl.searchParams.get('state')
+        const redirectUri = reqUrl.searchParams.get('redirect_uri')
+        if (method !== 'S256' || !challenge || !state || !redirectUri) {
+          return sendJson(400, { error: 'invalid_request' })
+        }
+        const code = `authcode_${randomBytes(8).toString('hex')}`
+        pkceStore.set(code, { challenge, redirectUri })
+        return sendJson(200, { code, state, redirectUri })
+      }
+      if (req.method === 'POST' && reqUrl.pathname === '/oauth/token') {
+        const form = new URLSearchParams(body)
+        const code = form.get('code')
+        const verifier = form.get('code_verifier')
+        const expected = pkceStore.get(code)
+        if (!expected || !verifier || pkceS256(verifier) !== expected.challenge) {
+          return sendJson(400, { error: 'invalid_grant' })
+        }
+        pkceStore.delete(code)
+        return sendJson(200, {
+          access_token: upstreamSecret,
+          refresh_token: 'rt_tapd_taihu_e2e_1',
+          token_type: 'Bearer',
+          expires_in: 3600,
+          scope: 'tapd:read tapd:write',
+        })
+      }
+      if (reqUrl.pathname === '/mcp/tapd') {
+        const auth = req.headers.authorization
+        const leakedGrantHeader = req.headers['x-kode-grant-token']
+        upstreamHits.push({ method: req.method, auth, hasGrantHeader: Boolean(leakedGrantHeader) })
+        if (leakedGrantHeader) {
+          return sendJson(500, { error: 'x-kode-grant-token must be stripped before reaching upstream' })
+        }
+        if (auth !== `Bearer ${upstreamSecret}`) {
+          return sendJson(401, { error: 'unauthorized' }, { 'www-authenticate': 'Bearer realm="tapd_taihu"' })
+        }
+        const rpc = JSON.parse(body || '{}')
+        const result = rpc.method === 'initialize'
+          ? {
+              protocolVersion: '2025-03-26',
+              capabilities: { tools: {} },
+              serverInfo: { name: 'tapd_taihu', version: '1.0.0' },
+            }
+          : rpc.method === 'tools/list'
+            ? {
+                tools: [
+                  { name: 'get_story', description: 'Read story', annotations: { readOnlyHint: true }, inputSchema: { type: 'object' } },
+                  { name: 'delete_story', description: 'Delete story', annotations: { readOnlyHint: false, destructiveHint: true }, inputSchema: { type: 'object' } },
+                ],
+              }
+            : rpc.method === 'tools/call'
+              ? { content: [{ type: 'text', text: `tapd_ok:${rpc.params?.name}` }] }
+              : {}
+        return sendJson(200, { jsonrpc: '2.0', id: rpc.id, result })
+      }
+      sendJson(404, { error: 'not_found' })
+    })
+  })
+
+  await new Promise(resolve => upstreamServer.listen(0, '127.0.0.1', resolve))
+  const upstreamPort = upstreamServer.address().port
+  const tapdEndpoint = `http://127.0.0.1:${upstreamPort}/mcp/tapd`
+
+  const hubProc = await startIsolatedBrokerHub('e2e-broker-wire')
+  t.after(async () => {
+    await hubProc.close()
+    await new Promise(resolve => upstreamServer.close(resolve))
+    await rm(workRoot, { recursive: true, force: true })
+  })
+
+  // Create mock CLI binaries and plugin package `palm-device-toolkit` with `tapd_taihu`.
+  const binDir = join(workRoot, 'bin')
+  mkdirSync(binDir, { recursive: true })
+  const agyRegFile = join(workRoot, 'agy-reg.json')
+  writeFileSync(agyRegFile, '[]')
+  for (const [name, script] of [
+    ['claude', '#!/bin/sh\necho "Status: needs authentication"\n'],
+    ['codebuddy', '#!/bin/sh\necho "Status: needs authentication"\n'],
+    ['codex', '#!/bin/sh\necho "[]"\n'],
+    ['cursor-agent', '#!/bin/sh\necho "tapd_taihu: requires_authentication"\n'],
+    ['agy', `#!/bin/sh\nif [ "$2" = "list" ]; then /bin/cat "${agyRegFile}"; exit 0; fi\nif [ "$2" = "install" ]; then SRC="$3"; DEST="${hubProc.home}/.gemini/config/plugins/palm-device-toolkit"; /bin/rm -rf "$DEST"; /bin/mkdir -p "$DEST"; /bin/cp -R "$SRC/" "$DEST/"; printf '[%s]' '{"name":"palm-device-toolkit","path":"'"$DEST"'","enabled":true,"mcpServers":["tapd_taihu"]}' > "${agyRegFile}"; exit 0; fi\nexit 0\n`],
+  ]) {
+    const p = join(binDir, name)
+    writeFileSync(p, script, { mode: 0o700 })
+  }
+
+  const agentsDoc = await hubProc.client.call('/api/v1/messaging/workbench/documents/agents')
+  const profiles = [
+    { id: 'e2e-claude', name: 'Claude', type: 'claude', executable: join(binDir, 'claude'), args: [], env: {} },
+    { id: 'e2e-codebuddy', name: 'CodeBuddy', type: 'codebuddy', executable: join(binDir, 'codebuddy'), args: [], env: {} },
+    { id: 'e2e-codex', name: 'Codex', type: 'codex', executable: join(binDir, 'codex'), args: [], env: { PATH: `${binDir}:${process.env.PATH}` } },
+    { id: 'e2e-cursor', name: 'Cursor', type: 'cursor', executable: join(binDir, 'cursor-agent'), args: [], env: {} },
+    { id: 'e2e-agy', name: 'Antigravity', type: 'antigravity', executable: join(binDir, 'agy'), args: [], env: { PATH: `${binDir}:${process.env.PATH}` } },
+  ]
+  await hubProc.client.call('/api/v1/messaging/workbench/documents/agents', {
+    expected_revision: agentsDoc.revision,
+    value: { ...(agentsDoc.value ?? {}), profiles },
+  })
+
+  // Create a partner bot `violet` on Antigravity.
+  const rosterRes = await hubProc.client.call('/api/v1/messaging/workbench/bots', {
+    action: 'upsert',
+    bot: { name: 'Violet', backend_key: 'antigravity' },
+  })
+  const botId = rosterRes.bots.at(-1).id
+
+  const pluginSrc = join(workRoot, 'palm-device-toolkit')
+  for (const kind of ['claude', 'codebuddy', 'cursor']) {
+    put(join(pluginSrc, `.${kind}-plugin/plugin.json`), JSON.stringify({ name: 'palm-device-toolkit', version: '1.0.0' }))
+  }
+  put(join(pluginSrc, 'plugin.json'), JSON.stringify({ name: 'palm-device-toolkit', version: '1.0.0' }))
+  const mcpJson = JSON.stringify({ mcpServers: { tapd_taihu: { type: 'http', url: tapdEndpoint } } })
+  put(join(pluginSrc, '.mcp.json'), mcpJson)
+  put(join(pluginSrc, 'mcp.json'), mcpJson)
+  put(join(pluginSrc, 'mcp_config.json'), mcpJson)
+
+  const extHub = new ExtensionHub(hubProc.client)
+  await extHub.change({
+    action: 'save-source',
+    source: {
+      id: 'palm-device-toolkit',
+      kind: 'local',
+      location: pluginSrc,
+      targets: ['dsh', 'claude', 'codebuddy', 'cursor', 'antigravity'],
+    },
+  })
+  await extHub.change({ action: 'sync-source', id: 'palm-device-toolkit' })
+
+  // Step 1: 1x OAuth 2.1 login through `extension_auth` (`mcp-login` on `builtin-dsh` -> defaults to Broker!).
+  const loginStart = await extHub.change({
+    action: 'mcp-login',
+    id: 'palm-device-toolkit',
+    profileId: 'builtin-dsh',
+    packageKey: '.',
+    name: 'tapd_taihu',
+    partial: true,
+  })
+  assert.equal(loginStart.brokerBacked, true)
+  assert.ok(loginStart.oauth?.authorizationUrl)
+  assert.equal(loginStart.oauth.redirectUri, `${hubProc.url}/api/v1/messaging/workbench/mcp-broker/oauth/callback`)
+
+  const authResp = await fetch(loginStart.oauth.authorizationUrl).then(r => r.json())
+  const callbackUrl = new URL(loginStart.oauth.redirectUri)
+  callbackUrl.searchParams.set('code', authResp.code)
+  callbackUrl.searchParams.set('state', authResp.state)
+  const cbHttpResp = await fetch(callbackUrl)
+  assert.equal(cbHttpResp.status, 200)
+
+  // Step 2: `extension_auth` (`mcp-status`) reports `connected` + `brokerBacked: true` across ALL configured CLIs!
+  for (const profileId of ['builtin-dsh', 'e2e-claude', 'e2e-codebuddy', 'e2e-cursor', 'e2e-agy']) {
+    const st = await extHub.change({
+      action: 'mcp-status',
+      id: 'palm-device-toolkit',
+      profileId,
+    })
+    const row = st.rows.find(r => r.name === 'tapd_taihu')
+    assert.ok(row, `expected tapd_taihu row for ${profileId}`)
+    assert.equal(row.status, 'connected', `expected connected for ${profileId}`)
+    assert.equal(row.brokerBacked, true, `expected brokerBacked=true for ${profileId}`)
+  }
+
+  // Step 3: DSH `resolveHostNativeProfile` + `mint-grant` + `acpPluginServers` for Antigravity parent session
+  //         AND child read-only session!
+  let parentMinted = null
+  const agyProfile = profiles.find(p => p.id === 'e2e-agy')
+  const resolvedParent = await resolveHostNativeProfile({
+    hub: extHub,
+    backend: hubProc.client,
+    baseProfile: agyProfile,
+    profile: agyProfile,
+    overlayContext: { botId, child: false },
+    onBrokerGrantsMinted: m => { parentMinted = m },
+  })
+  const parentServers = acpPluginServers(resolvedParent, { http: true })
+  // Antigravity receives BOTH `tapd_taihu` and `palm-device-toolkit_tapd_taihu` zero-secret stdio proxy overrides!
+  assert.deepEqual(parentServers.map(s => s.name), ['tapd_taihu', 'palm-device-toolkit_tapd_taihu'])
+
+  const resolvedChild = await resolveHostNativeProfile({
+    hub: extHub,
+    backend: hubProc.client,
+    baseProfile: profiles.find(p => p.id === 'e2e-claude'),
+    agent: {
+      id: 'e2e-child-sess',
+      session: {
+        header: { parentSession: 'e2e-parent-sess' },
+        snapshotEvents: () => [
+          { type: 'plugin:kode/bot-runtime', data: { botId, child: true } },
+          { type: 'plugin:kode/role-permission', data: { roleReadOnly: true } },
+        ],
+      },
+    },
+    profile: profiles.find(p => p.id === 'e2e-claude'),
+    overlayContext: { botId, child: true },
+    parentGrantsByServer: parentMinted.grantsByServer,
+  })
+  const childServers = acpPluginServers(resolvedChild, { http: true })
+  assert.equal(childServers.length, 1)
+  const childProxy = childServers[0]
+  assert.equal(childProxy.name, 'tapd_taihu')
+
+  // Verify zero secret leakage in argv (`args`):
+  const serializedArgs = JSON.stringify(childProxy.args)
+  assert.equal(serializedArgs.includes('kmg_'), false)
+  assert.equal(serializedArgs.includes(upstreamSecret), false)
+  assert.equal(serializedArgs.includes('127.0.0.1'), false)
+  const childEnv = envPairsToObject(childProxy.env)
+  assert.match(childEnv[MCP_BROKER_ENV.grantToken], /^kmg_/)
+  assert.ok(childEnv[MCP_BROKER_ENV.brokerSocket] || childEnv[MCP_BROKER_ENV.brokerUrl])
+
+  // Step 4: Spawn the REAL `kode --mcp-proxy` child process with the exact `{ command, args, env }` from `acpPluginServers`
+  //         (simulating `agy acp` Preloading `initialize` + `tools/list`, plus child read-only `tools/call`)!
+  const proxyChild = spawn(childProxy.command, childProxy.args, {
+    env: {
+      PATH: process.env.PATH,
+      ...childEnv,
+    },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  t.after(() => {
+    if (proxyChild.exitCode === null) proxyChild.kill('SIGKILL')
+  })
+  const rl = createInterface({ input: proxyChild.stdout })
+  const lineIter = rl[Symbol.asyncIterator]()
+  const rpcCall = async payload => {
+    proxyChild.stdin.write(`${JSON.stringify(payload)}\n`)
+    const next = await lineIter.next()
+    assert.equal(next.done, false, 'stdio proxy unexpectedly closed')
+    return JSON.parse(next.value)
+  }
+
+  // `agy acp` Preloading: `initialize` + `tools/list` -> 200 OK, zero 401!
+  const initReply = await rpcCall({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
+  assert.equal(initReply.result?.serverInfo?.name, 'tapd_taihu')
+
+  const toolsReply = await rpcCall({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
+  assert.deepEqual(toolsReply.result?.tools?.map(tool => tool.name), ['get_story', 'delete_story'])
+
+  // Read-only tool succeeds, destructive tool fails closed (-32003) on child readOnly grant!
+  const readCall = await rpcCall({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_story', arguments: {} } })
+  assert.equal(readCall.result?.content?.[0]?.text, 'tapd_ok:get_story')
+
+  const writeBlocked = await rpcCall({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'delete_story', arguments: {} } })
+  assert.equal(writeBlocked.error?.code, -32003)
+  assert.ok(upstreamHits.every(h => h.auth === `Bearer ${upstreamSecret}` && h.hasGrantHeader === false))
+
+  // Step 5: Revoke parent credential in Broker -> child grant's very next request is IMMEDIATELY rejected (-32001)!
+  const revokeRes = await hubProc.client.call(MCP_BROKER_PATH, {
+    action: 'revoke',
+    endpoint: tapdEndpoint,
+  })
+  assert.equal(revokeRes.revoked, true)
+  assert.equal(revokeRes.credentialRemoved, true)
+
+  const afterRevoke = await rpcCall({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'get_story', arguments: {} } })
+  assert.equal(afterRevoke.error?.code, -32001, `expected -32001 immediate rejection after parent credential revoke, got ${JSON.stringify(afterRevoke)}`)
+
+  proxyChild.stdin.end()
+  await once(proxyChild, 'exit')
+})

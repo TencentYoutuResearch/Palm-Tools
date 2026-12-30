@@ -3,7 +3,7 @@ import { isGrokExecutable } from './spawn-command.js'
 /** ACP v1 native conversations using the official SDK, shared by Cursor, Claude and custom Agents. */
 import { z } from 'zod'
 import { acpSubagents, acpTaskSubagents, isActiveSubagent, subagentStatus } from './native-subagents.js'
-import { acpPluginServers, canonicalMcpServerName, formatAcpMcpServer, isReservedMcpServerName, matchesMcpServerName, resolveAllowedMcpServers } from './bot-capabilities.js'
+import { acpPluginServers, canonicalMcpServerName, formatAcpMcpServer, isReservedMcpServerName, matchesMcpServerName, mintBrokerMcpServers, resolveAllowedMcpServers } from './bot-capabilities.js'
 import { client, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { Readable, Writable } from 'node:stream'
 import { randomUUID } from 'node:crypto'
@@ -177,24 +177,53 @@ export class AcpSession {
       if (this.info.protocolVersion !== 1) throw new Error('Agent did not negotiate ACP v1')
     })()
   }
-  resolveMcpServers() {
-    const capabilities = this.info?.agentCapabilities?.mcpCapabilities
-    const base = acpPluginServers(this.profile, capabilities)
-    if (typeof this.handlers.resolveMcpServers !== 'function') return base
-    const hooked = this.handlers.resolveMcpServers(base, capabilities, this.profile)
-    if (!Array.isArray(hooked)) return base
-    const allowedList = resolveAllowedMcpServers(this.profile)
-    const merged = new Map()
-    for (const entry of hooked) {
-      if (!entry || typeof entry !== 'object') continue
-      if (isReservedMcpServerName(entry.name)) continue
-      const key = canonicalMcpServerName(entry.name, entry.sourceId)
-      if (!key || isReservedMcpServerName(key)) continue
-      if (allowedList !== null && !allowedList.some(allowed => matchesMcpServerName(allowed, key, entry))) continue
-      const formatted = formatAcpMcpServer({ brokerProxy: true, ...entry }, capabilities)
-      if (formatted) merged.set(key, formatted)
-    }
-    return [...merged.values()]
+  async resolveMcpServers(signal) {
+    this.resolvedMcpServersTask ??= (async () => {
+      const capabilities = this.info?.agentCapabilities?.mcpCapabilities
+      let effectiveProfile = this.profile
+      if (!Array.isArray(this.profile?.brokerMcpServers)
+        && !Array.isArray(this.profile?.mcpProxyServers)
+        && this.profile?.brokerBackend?.call) {
+        const minted = await mintBrokerMcpServers({
+          backend: this.profile.brokerBackend,
+          hub: this.profile.brokerHub,
+          profile: this.profile,
+          context: this.profile.botContext,
+          readOnly: Boolean(this.profile.readOnly || this.profile.botContext?.readOnly),
+          readOnlyAllowlist: this.profile.readOnlyAllowlist ?? this.profile.botContext?.readOnlyAllowlist,
+          signal,
+        })
+        this.lazyBrokerRevoke = minted.revoke
+        this.lazyBrokerGrantIds = minted.grantIds
+        if (minted.brokerMcpServers.length || minted.blockedServers.size) {
+          effectiveProfile = {
+            ...this.profile,
+            brokerMcpServers: minted.brokerMcpServers,
+            ...(minted.blockedServers.size ? { blockedBrokerMcpServers: minted.blockedServers } : {}),
+          }
+        }
+      }
+      const base = acpPluginServers(effectiveProfile, capabilities)
+      if (typeof this.handlers.resolveMcpServers !== 'function') return base
+      const hooked = await this.handlers.resolveMcpServers(base, capabilities, effectiveProfile, signal)
+      if (!Array.isArray(hooked)) return base
+      const allowedList = resolveAllowedMcpServers(effectiveProfile)
+      const merged = new Map()
+      for (const entry of hooked) {
+        if (!entry || typeof entry !== 'object') continue
+        if (isReservedMcpServerName(entry.name)) continue
+        const canonical = canonicalMcpServerName(entry.name, entry.sourceId)
+        if (!canonical || isReservedMcpServerName(canonical)) continue
+        if (allowedList !== null && !allowedList.some(allowed => matchesMcpServerName(allowed, canonical, entry))) continue
+        const formatted = formatAcpMcpServer({ brokerProxy: true, ...entry }, capabilities)
+        if (formatted) {
+          const key = entry.preserveName === true ? formatted.name : canonical
+          merged.set(key, formatted)
+        }
+      }
+      return [...merged.values()]
+    })()
+    return [...(await this.resolvedMcpServersTask)]
   }
   async listSessions(cursor, signal) {
     await this.initialize(signal)
@@ -240,7 +269,7 @@ export class AcpSession {
     } }
     try {
       if (this.profile.type === 'cursor' && !isGrokExecutable(this.profile.executable, this.profile.env)) await ensureCursorAcpSession(threadId, this.cwd, { ...process.env, ...this.profile.env })
-      await this.request('session/load', { sessionId: threadId, cwd: this.cwd, mcpServers: this.resolveMcpServers() }, signal)
+      await this.request('session/load', { sessionId: threadId, cwd: this.cwd, mcpServers: await this.resolveMcpServers(signal) }, signal)
       const timeline = messages.map(row => row.role === 'user' ? { ...row, text: stripTaskBoardInput(row.text) } : row).filter(row => row.text)
       return { available: true, timeline, history_window: { count: timeline.length, truncated } }
     } finally { this.replay = undefined }
@@ -277,12 +306,12 @@ export class AcpSession {
       else row.text += update.content.text
     } }
     try {
-      await this.request('session/load', { sessionId: threadId, cwd: this.cwd, mcpServers: this.resolveMcpServers() }, signal)
+      await this.request('session/load', { sessionId: threadId, cwd: this.cwd, mcpServers: await this.resolveMcpServers(signal) }, signal)
       settle()
       if (matches !== 1 || !found) return
       // The pinned Claude adapter resolves this ACP message ID to an
       // inclusive native checkpoint. Generic ACP fork copies the entire log.
-      const { sessionId } = await this.request('session/fork', { sessionId: threadId, cwd: this.cwd, mcpServers: this.resolveMcpServers(),
+      const { sessionId } = await this.request('session/fork', { sessionId: threadId, cwd: this.cwd, mcpServers: await this.resolveMcpServers(signal),
         _meta: { jetbrains: { air: { fork: { version: 1, messageId: found } } } } }, signal)
       if (typeof sessionId === 'string' && sessionId && sessionId !== threadId) return sessionId
     } catch (error) {
@@ -326,7 +355,7 @@ export class AcpSession {
         else row.text += update.content.text
       } }
       try {
-        await this.request('session/load', { sessionId: sourceThreadId, cwd: this.cwd, mcpServers: this.resolveMcpServers() }, signal)
+        await this.request('session/load', { sessionId: sourceThreadId, cwd: this.cwd, mcpServers: await this.resolveMcpServers(signal) }, signal)
         settle()
       } catch (error) {
         if (error.name === 'TimeoutError') throw error
@@ -362,7 +391,7 @@ export class AcpSession {
         },
       }
     }
-    const mcpServers = this.resolveMcpServers()
+    const mcpServers = await this.resolveMcpServers(signal)
     if (tools.length) {
       this.proxy = await createToolProxy(tools, async (name, args) => {
         if (!this.active) throw new Error('Agent tools require an active conversation turn')
@@ -411,7 +440,7 @@ export class AcpSession {
     signal.throwIfAborted()
     await this.initialize(signal)
     this.tools = tools
-    const mcpServers = this.resolveMcpServers()
+    const mcpServers = await this.resolveMcpServers(signal)
     if (tools.length) {
       this.proxy = await createToolProxy(tools, async (name, args) => {
         if (!this.active) throw new Error('Agent tools require an active conversation turn')
@@ -711,6 +740,7 @@ export class AcpSession {
     this.commands = []
     this.setupUpdates = []
     this.commandsReady = Promise.withResolvers()
+    this.resolvedMcpServersTask = undefined
     this.proxy = undefined
     this.process = undefined
     this.launchRoot = undefined
@@ -828,6 +858,19 @@ export class AcpSession {
   }
   async close() {
     this.lifetime.abort(new Error('ACP session closed')); this.rpc.closed = true
+    const lazyRevoke = this.lazyBrokerRevoke
+    const lazyGrantIds = this.lazyBrokerGrantIds ?? []
+    this.lazyBrokerRevoke = undefined
+    this.lazyBrokerGrantIds = undefined
+    this.resolvedMcpServersTask = undefined
+    const revokeTasks = [
+      lazyRevoke?.(),
+      this.profile?.revokeBrokerMcpGrants?.(),
+      this.handlers?.revokeMcpGrants?.([...(this.profile?.brokerGrantIds ?? []), ...lazyGrantIds]),
+    ].filter(Boolean)
+    if (revokeTasks.length) {
+      void Promise.allSettled(revokeTasks.map(task => Promise.resolve(task))).catch(() => {})
+    }
     await this.initialized?.catch(() => {})
     this.connection?.close()
     await this.process?.close(this.timedOut ? 250 : undefined)
