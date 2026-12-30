@@ -1,6 +1,6 @@
 //! Owner inbox. Derive allowed transitions from current records, never client labels.
 use super::{
-    ext::{self, tasks, Error},
+    ext::{tasks, Error},
     pa_home, pa_local,
 };
 use crate::{now_ms, Ctx};
@@ -55,7 +55,7 @@ fn actions(kind: &str) -> &'static [&'static str] {
         "request" => &["choose"],
         "policy" => &["confirm", "dismiss"],
         "promotion" => &["promote"],
-        "task" | "notice" => &["complete"],
+        "task" | "notice" | "watch" => &["complete"],
         _ => &[],
     }
 }
@@ -76,6 +76,7 @@ fn field<'a>(v: &'a Value, k: &str) -> &'a str {
 async fn snapshot(ctx: &Arc<Ctx>, pa: bool) -> Result<Vec<Value>> {
     let hub = ctx.node_hub.lock().upgrade().ok_or_else(bad)?;
     let mut out = vec![];
+    let history = hub.ext.store.state("activity:history")?.unwrap_or_default();
     if !pa {
         let ids: Vec<_> = ctx.sessions.lock().keys().copied().collect();
         for id in ids {
@@ -122,6 +123,20 @@ async fn snapshot(ctx: &Arc<Ctx>, pa: bool) -> Result<Vec<Value>> {
                 &json!(t),
             ));
         }
+        for run in hub.ext.store.runs(None, 50)? {
+            let Some(finished) = run.finished else {
+                continue;
+            };
+            out.push(item(
+                "watch",
+                &run.id,
+                &run.watch_id,
+                run.error.as_deref().unwrap_or(&run.summary),
+                finished,
+                run.seen,
+                &json!(run),
+            ));
+        }
         let doc = hub.store.document(DOC)?;
         for n in rows(&doc["value"]["notifications"]) {
             let expiry = number(&n["expiresAt"]);
@@ -140,7 +155,11 @@ async fn snapshot(ctx: &Arc<Ctx>, pa: bool) -> Result<Vec<Value>> {
             ));
         }
     }
-    for p in ext::pa_proposals(&hub, false)? {
+    let query = serde_json::from_value(json!({"status":"all"})).map_err(|_| bad())?;
+    let Json(proposals) = pa_local::proposals(Extension(ctx.clone()), Query(query)).await?;
+    for value in rows(&proposals["proposals"]) {
+        let p: kode_relay_protocol::PaGlobalProposal =
+            serde_json::from_value(value.clone()).map_err(|_| bad())?;
         let mut row = item(
             "proposal",
             &p.id,
@@ -163,7 +182,7 @@ async fn snapshot(ctx: &Arc<Ctx>, pa: bool) -> Result<Vec<Value>> {
             field(r, "request_id"),
             field(v, "question"),
             field(v, "reason"),
-            number(&r["created_at"]),
+            number(&r["version"]),
             false,
             r,
         ));
@@ -175,7 +194,7 @@ async fn snapshot(ctx: &Arc<Ctx>, pa: bool) -> Result<Vec<Value>> {
             id,
             field(r, "title"),
             field(r, "reason"),
-            number(&r["created_at"]),
+            number(&r["timestamp_ms"]),
             !q["feedback"][id].is_null(),
             r,
         ));
@@ -196,6 +215,27 @@ async fn snapshot(ctx: &Arc<Ctx>, pa: bool) -> Result<Vec<Value>> {
                 false,
                 p,
             ));
+        }
+    }
+    for record in rows(&history) {
+        let saved = &record["item"];
+        if pa
+            && !matches!(
+                field(saved, "kind"),
+                "proposal" | "request" | "policy" | "promotion" | "receipt"
+            )
+        {
+            continue;
+        }
+        if let Some(current) = out
+            .iter_mut()
+            .find(|r| r["entity_key"] == saved["entity_key"])
+        {
+            if current["completed"] == true && current["updated_at"] == record["source_time"] {
+                current["updated_at"] = saved["updated_at"].clone();
+            }
+        } else if matches!(field(saved, "kind"), "request" | "policy" | "promotion") {
+            out.push(saved.clone());
         }
     }
     out.sort_by_key(|r| {
@@ -237,7 +277,7 @@ fn transition(row: &Value, a: &str, now: u64) -> Result<()> {
         if a == "reopen"
             && matches!(k, "notice" | "task")
             && now.saturating_sub(number(&row["updated_at"])) <= 4000
-            && (k == "notice" || row["data"]["status"] == "done")
+            && (k != "task" || row["data"]["status"] == "done")
         {
             return Ok(());
         }
@@ -246,9 +286,38 @@ fn transition(row: &Value, a: &str, now: u64) -> Result<()> {
     }
     Err(bad())
 }
+async fn host_action(ctx: &Ctx, kind: &str, payload: Value) -> Result<Value> {
+    use sha2::{Digest, Sha256};
+    if !ctx.runtimes.available("dsh") {
+        return Err(Error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "DSH activity host unavailable".into(),
+        ));
+    }
+    let request_id = format!(
+        "activity-{:x}",
+        Sha256::digest(payload.to_string().as_bytes())
+    );
+    ctx.runtimes
+        .request("dsh", None, kind, payload, &request_id)
+        .await
+        .map_err(|e| Error(StatusCode::BAD_GATEWAY, e.to_string()))
+}
 pub(crate) async fn run(ctx: Arc<Ctx>, write: bool, q: Value) -> Result<Value> {
     if !write {
         return Ok(page(snapshot(&ctx, q["scope"] == "pa").await?, &q));
+    }
+    if q["action"] == "plugin_action" {
+        if !field(&q, "entity_key").starts_with("plugin:")
+            || field(&q, "action_id").is_empty()
+            || field(&q, "request_id").is_empty()
+        {
+            return Err(bad());
+        }
+        let result = host_action(&ctx, "activity.plugin_action", q).await?;
+        ctx.bus
+            .emit(crate::EventEnvelope::new(0, "activity.updated", json!({})));
+        return Ok(result);
     }
     let _guard = WRITE.lock().await;
     let all = snapshot(&ctx, false).await?;
@@ -259,15 +328,44 @@ pub(crate) async fn run(ctx: Arc<Ctx>, write: bool, q: Value) -> Result<Value> {
     let id = field(row, "id");
     let k = field(row, "kind");
     let a = field(&q, "action");
-    if matches!(k, "task" | "notice")
+    if matches!(k, "task" | "notice" | "watch")
         && ((a == "complete" && row["completed"] == true && row["data"]["status"] != "cancelled")
             || (a == "reopen" && row["completed"] == false))
     {
         return Ok(json!({"ok":true}));
     }
-    transition(row, a, now_ms())?;
     let hub = ctx.node_hub.lock().upgrade().ok_or_else(bad)?;
+    let prior = hub.ext.store.state("activity:history")?.unwrap_or_default();
+    let receipt = rows(&prior).find(|v| v["item"]["entity_key"] == q["entity_key"]);
+    if row["completed"] == true
+        && receipt.is_some_and(|v| {
+            v["action"] == a
+                && v["choice"] == q["choice"]
+                && v["item"]["updated_at"] == row["updated_at"]
+        })
+    {
+        return Ok(json!({"ok":true}));
+    }
+    if a == "reopen"
+        && !receipt.is_some_and(|v| {
+            v["action"] == "complete" && v["item"]["updated_at"] == row["updated_at"]
+        })
+    {
+        return Err(bad());
+    }
+    if a != "reopen"
+        && q["expected_version"].is_number()
+        && q["expected_version"] != row["updated_at"]
+    {
+        return Err(bad());
+    }
+    transition(row, a, now_ms())?;
     match k {
+        "watch" => {
+            if !hub.ext.store.set_activity_seen(id, a == "complete")? {
+                return Err(bad());
+            }
+        }
         "notice" => {
             let mut doc = hub.store.document(DOC)?;
             let rev = number(&doc["revision"]);
@@ -281,13 +379,21 @@ pub(crate) async fn run(ctx: Arc<Ctx>, write: bool, q: Value) -> Result<Value> {
             n["readAt"] = json!(if a == "complete" { now_ms() } else { 0 });
             hub.store.save_document(DOC, rev, doc["value"].take())?;
         }
+        "outbound" if a == "send_outbound" => {
+            if q["expected_version"] != row["updated_at"] {
+                return Err(bad());
+            }
+            host_action(
+                &ctx,
+                "activity.send_outbound",
+                json!({"id":id,"expected_version":row["updated_at"]}),
+            )
+            .await?;
+        }
         "task" | "plan" | "workspace" | "outbound" => {
             let body = if k == "task" {
                 json!({"action":"upsert","task":{"id":id,"status":if a=="complete"{"done"}else{"needs_user"}}})
             } else {
-                if a == "send_outbound" {
-                    return Err(bad());
-                }
                 json!({"action":a,"id":id,"note":q["note"].as_str().unwrap_or_default()})
             };
             tasks::apply_change(&hub, serde_json::from_value(body).map_err(|_| bad())?)?;
@@ -310,6 +416,43 @@ pub(crate) async fn run(ctx: Arc<Ctx>, write: bool, q: Value) -> Result<Value> {
             pa_home::request(ctx.clone(), "POST", "decisions", body).await?;
         }
     }
+    // Remember terminal answers even when the decision queue removes the request.
+    // Keep only display fields, never persist the original evidence or session body.
+    let mut saved = row.clone();
+    saved["completed"] = json!(true);
+    saved["actions"] = json!([]);
+    saved["data"] = json!({});
+    let mut source_time = row["updated_at"].clone();
+    if matches!(k, "task" | "plan" | "workspace" | "proposal" | "outbound") {
+        if let Some(task) = hub.ext.store.task(id)? {
+            source_time = json!(task.updated);
+        }
+    }
+    if k == "notice" {
+        source_time = hub.store.document(DOC)?["value"]["notifications"]
+            .as_array()
+            .and_then(|ns| ns.iter().find(|n| n["id"] == id))
+            .map(|n| n["readAt"].clone())
+            .unwrap_or_default();
+    }
+    saved["updated_at"] = json!(now_ms());
+    let mut history = vec![];
+    if a != "reopen" {
+        history
+            .push(json!({"item":saved,"action":a,"choice":q["choice"],"source_time":source_time}));
+    }
+    history.extend(
+        rows(&prior)
+            .filter(|v| {
+                v["item"]["entity_key"] != q["entity_key"]
+                    && now_ms().saturating_sub(number(&v["item"]["updated_at"])) < 86400000
+            })
+            .take(99)
+            .cloned(),
+    );
+    hub.ext
+        .store
+        .set_state("activity:history", &json!(history))?;
     ctx.bus.emit(crate::EventEnvelope::new(
         0,
         "activity.updated",

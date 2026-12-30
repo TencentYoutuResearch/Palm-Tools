@@ -39,7 +39,7 @@ test('standalone sidebar inbox entry is removed and consolidated into PA cockpit
   assert.equal(/h\(ProposalInbox\b/.test(sidebarSource), false, 'workspace-sidebar.js must not render standalone ProposalInbox')
   assert.equal(/kode-inbox-trigger/.test(source), false, 'proposal-inbox.js must not inject a duplicate sidebar button')
   assert.match(paSource, /waitingInboxTasks/, 'pa-cockpit.js must absorb local waiting inbox tasks')
-  assert.match(paSource, /inboxReviewRequest/, 'pa-cockpit.js must route local inbox reviews through inboxReviewRequest')
+  assert.match(paSource, /UnifiedActivityFeed, { embedded: true/, 'PA reviews must share the activity dispatcher')
 })
 
 const chrome = resolveChrome()

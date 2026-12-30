@@ -4658,9 +4658,8 @@
     const [profile, setProfile] = useState(null)
     const [revisions, setRevisions] = useState([])
     const [revertingRevisionId, setRevertingRevisionId] = useState(null)
-    const [inboxConflict, setInboxConflict] = useState(null)
     const [memoryConflict, setMemoryConflict] = useState(null)
-    const [proposalFilter, setProposalFilter] = useState('pending')
+    const proposalFilter = 'pending'
     const [loading, setLoading] = useState(true)
     const [unavailable, setUnavailable] = useState(false)
     const [busy, setBusy] = useState(false)
@@ -4702,7 +4701,6 @@
     const [mentionActiveIdx, setMentionActiveIdx] = useState(0)
     const [mentionDismissedStart, setMentionDismissedStart] = useState(null)
     const [targetDevice, setTargetDevice] = useState('')
-    const [contextProposal, setContextProposal] = useState(null)
     const [lastReceipt, setLastReceipt] = useState(null)
     const [awaitingCursor, setAwaitingCursor] = useState(false)
     const [selectedBackend, setSelectedBackend] = useState('')
@@ -4741,7 +4739,7 @@
     useEffect(() => {
       const attach = () => {
         const quote = requestedActivityQuote
-        if (!quote || incognito || !activePaSessionId) return
+        if (!quote || incognito || loading) return
         requestedActivityQuote = null
         reply.insert(quote.text, quote.author, quote.itemRef)
         requestAnimationFrame(() => textareaRef.current?.focus())
@@ -4749,7 +4747,7 @@
       attach()
       window.addEventListener('kode-pa-open-tab', attach)
       return () => window.removeEventListener('kode-pa-open-tab', attach)
-    }, [incognito, activePaSessionId, activeTab])
+    }, [incognito, activePaSessionId, activeTab, loading])
     // Subscribe to local agent directory for available backends.
     useEffect(() => {
       if (typeof directory !== 'function') return
@@ -5110,7 +5108,8 @@
       sendingRef.current = true
       setSubmitting(true)
       const clientMsgId = typeof crypto?.randomUUID === 'function' ? crypto.randomUUID() : `pa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-      const ctxProp = incognito ? null : contextProposal
+      const ctxProp = !incognito && overrideText === null && reply.quote?.itemRef?.proposalId
+        ? { id: reply.quote.itemRef.proposalId } : null
       if (overrideText === null) { setDraft(''); reply.clear() }
       setLocalMessages(prev => [...prev, {
         id: clientMsgId,
@@ -5160,7 +5159,6 @@
         } else {
           wakeStreamRef.current?.()
         }
-        setContextProposal(null)
         void loadAll(proposalFilter)
       } catch (error) {
         if (privateRef.current !== incognito) return
@@ -5308,13 +5306,12 @@
           const saved = mainDraft.current
           setDraft(saved?.draft ?? '')
           setLocalMessages(saved?.messages ?? [])
-          setContextProposal(saved?.proposal ?? null)
           restoreScroll.current = saved?.scroll ?? 0
           mainDraft.current = null
         } else {
           const { data } = await paRequest('/incognito', { method: 'POST' })
           if (!data?.incognito_session_id) throw new Error(kodeT('服务暂不可用'))
-          mainDraft.current = { draft, messages: localMessages, proposal: contextProposal, scroll: chatScrollRef.current?.scrollTop ?? 0 }
+          mainDraft.current = { draft, messages: localMessages, scroll: chatScrollRef.current?.scrollTop ?? 0 }
           privateRef.current = String(data.incognito_session_id)
           setIncognito(privateRef.current)
           publishPaSummary({
@@ -5323,7 +5320,6 @@
           })
           setDraft('')
           setLocalMessages([])
-          setContextProposal(null)
         }
         setQueue([])
         setStreamEvents([])
@@ -5332,96 +5328,6 @@
         setNotice(null)
       } catch (error) { setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) }) }
       finally { setRotating(false) }
-    }
-
-    const reviewProposal = async (proposal, action) => {
-      if (busy) return
-      setBusy(true)
-      setNotice(null)
-      setInboxConflict(null)
-      try {
-        const { data } = await paRequest(`/proposals/${encodeURIComponent(proposal.id)}/review`, {
-          method: 'POST',
-          body: paReviewPayload(action, proposal.version),
-        })
-        if (action === 'discuss_with_pa') {
-          const discuss = resolveDiscussSessionReceipt(data)
-          setContextProposal(data?.proposal ?? proposal)
-          if (discuss.sessionId) {
-            setLastReceipt({
-              session_id: discuss.sessionId,
-              discuss_message_id: discuss.discussMessageId,
-              session: discuss.session,
-            })
-            setPaState(prev => {
-              const updated = prev
-                ? { ...prev, pa_state: { ...(prev.pa_state ?? {}), active_session_cursor: discuss.sessionId } }
-                : prev
-              if (updated) publishPaSummary({ state: updated })
-              return updated
-            })
-            setActiveTab('chat')
-            setNotice({ tone: 'info', text: kodeT('已发起提案讨论，PA 正在实时分析。') })
-            requestAnimationFrame(() => wakeStreamRef.current?.())
-          } else {
-            setAwaitingCursor(true)
-            setActiveTab('chat')
-            setNotice({ tone: 'info', text: kodeT('已载入提案上下文，你可以直接提问细节、风险影响或修改建议。') })
-          }
-        } else {
-          setNotice({ tone: 'info', text: kodeT('已提交处理决策。') })
-        }
-        await loadAll(proposalFilter)
-      } catch (error) {
-        if (error?.status === 409) {
-          setInboxConflict({
-            proposal,
-            action,
-            message: kodeT('该提案已被其他设备更新（版本冲突），请拉取最新状态后重试。'),
-          })
-        } else {
-          setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
-        }
-      } finally {
-        setBusy(false)
-      }
-    }
-
-    const retryInboxConflict = async () => {
-      const pending = inboxConflict
-      if (!pending || busy) return
-      setInboxConflict(null)
-      const fresh = await loadAll(proposalFilter)
-      const latestProposal = fresh?.proposals?.find(item => item.id === pending.proposal.id)
-      if (!latestProposal || latestProposal.status !== 'pending') {
-        setNotice({ tone: 'info', text: kodeT('该提案已在其他设备处理完成，已同步最新状态。') })
-        return
-      }
-      await reviewProposal(latestProposal, pending.action)
-    }
-
-    const reviewLocalTask = async (task, action) => {
-      if (busy) return
-      if (action === 'discuss_with_pa') {
-        setContextProposal(task)
-        setActiveTab('chat')
-        setNotice({ tone: 'info', text: kodeT('已载入提案上下文，你可以直接提问细节、风险影响或修改建议。') })
-        return
-      }
-      if (typeof taskAct !== 'function' || typeof inboxReviewRequest !== 'function') return
-      setBusy(true)
-      setNotice(null)
-      try {
-        await taskAct(inboxReviewRequest(task, action))
-        setNotice({ tone: 'info', text: kodeT('已提交处理决策。') })
-        if (typeof refreshInboxBoard === 'function') await refreshInboxBoard()
-      } catch (error) {
-        setNotice({ tone: 'warn', text: /L3 requires/.test(error?.message || '')
-          ? kodeT('放权需要已批准的低风险类别，且伙伴权限上限须允许编辑。')
-          : paErrorMessage(error, kodeT) })
-      } finally {
-        setBusy(false)
-      }
     }
 
     const saveTasteSlot = async (slotKey, value, overrideProfile = null, meta = null) => {
@@ -5617,7 +5523,6 @@
     const paProposalIds = new Set(proposals.map(row => row.id))
     const localInboxTasks = (typeof waitingInboxTasks === 'function' ? waitingInboxTasks(watchesSnap?.data?.tasks) : [])
       .filter(task => !paProposalIds.has(task.id))
-    const inbox = paInboxGroups(proposals, localInboxTasks)
     const totalPendingCount = useActivity().data?.summary?.actionCount ?? paInboxReviewCount(unavailable ? null : paState, localInboxTasks)
     const paSummary = usePaSummary()
     const paIdentity = resolvePaIdentity(paState ?? paSummary.state, paSummary.config)
@@ -5982,7 +5887,7 @@
                             }, h(IconPaperPlaneOutlineRegular, { size: 16 }))))))))),
 
         activeTab === 'inbox' && h('section', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('收件箱') },
-          h(UnifiedActivityFeed, { embedded: true, openSession: openBotChat })),
+          h(UnifiedActivityFeed, { embedded: true, openSession: openBotChat, proposals, reload: loadAll })),
 
         // Tab 3: Partners (Cross-device Online Status & Real Partner Roster)
         activeTab === 'partners' && h('section', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('伙伴') },

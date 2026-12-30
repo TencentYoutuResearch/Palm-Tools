@@ -783,7 +783,21 @@
           onClick: () => { if (canOpen) void openSession(sessionId) },
         }, kodeT('回到原会话'))))
   }
-  function UnifiedActivityFeed({ slots, openSession, embedded }) {
+  function legacyPaItems(proposals, queue) {
+    const rows = []
+    function add(kind, id, title, excerpt, data, actions) {
+      const key = data.payload?.entity_key || kind + ':' + id
+      if (rows.some(r => r.entityKey === key)) return
+      rows.push({ legacy: true, kind, id, entityKey: key, entity_key: key, data, title, excerpt, actions })
+    }
+    for (const p of proposals || []) if (p.status === 'pending') add('proposal', p.id, p.payload?.title || p.category, p.evidence, p, ['approve','reject','draft_worktree','trust_category_l3','ignore_demote'])
+    for (const r of queue.requests || []) add('request', r.request_id, r.review.question, r.review.reason, r, ['choose'])
+    for (const r of queue.receipts || []) if (!queue.feedback?.[r.receipt_id]) add('receipt', r.receipt_id, r.title, r.reason, r, ['override','complete'])
+    for (const {policy, promotable} of queue.policies || []) if (promotable || policy.candidate) add('policy', policy.policy_id, policy.trigger_condition, policy.decision_rule, policy, promotable ? ['promote'] : ['confirm','dismiss'])
+    return rows
+  }
+
+  function UnifiedActivityFeed({ slots, openSession, embedded, proposals, reload }) {
     const snapshot = useActivity()
     const [busy, setBusy] = useState('')
     const [actionError, setActionError] = useState('')
@@ -794,6 +808,15 @@
     const [loadingMore, setLoadingMore] = useState(false)
     const data = snapshot.data
     const [paOnly, filterPa] = useState(false)
+    const [queue, setQueue] = useState({})
+    useEffect(() => {
+      if (!embedded || !data || data.unified) return
+      const controller = new AbortController()
+      paRequest('/decisions', { signal: controller.signal }).then(({data}) => {
+        if (!controller.signal.aborted) setQueue(data)
+      }).catch(e => { if (!controller.signal.aborted && e.status !== 404) setActionError(e.message) })
+      return () => controller.abort()
+    }, [embedded, data])
     const [undo, offer] = useState(null)
     useEffect(() => {
       if (!undo) return
@@ -802,7 +825,8 @@
     }, [undo])
     const update = key => { if (key) offer({ key }); void refreshActivity().catch(e => setActionError(e.message)) }
     const scoped = item => !paOnly || ['request','receipt','policy','promotion','proposal'].includes(item.kind)
-    const attention = (data?.attentionItems ?? []).filter(scoped)
+    const extra = embedded && !data?.unified ? legacyPaItems(proposals, queue) : []
+    const attention = [...extra, ...(data?.attentionItems ?? []).filter(r => !extra.some(p => p.id === r.task?.id))].filter(scoped)
     const processed = (data?.processedItems ?? []).filter(scoped)
     const summary = data?.summary ?? { badgeCount: 0, actionCount: 0, unreadNoticeCount: 0 }
     const blockingItems = attention.filter(item => item.blocking === true || item.source?.type === 'session_interaction')
@@ -967,6 +991,8 @@
               kodeT('伙伴任务与插件活动项 · 点击卡片打开详情'))),
           h('ul', { className: 'kode-memory-grid kode-activity-grid', 'aria-label': kodeT('异步待办') },
             ...asyncItems.map(item => {
+              if (item.legacy) return h(UnifiedActivityCard, { key: item.entityKey, item, openSession,
+                refresh: () => { reload?.(); update() } })
               if (item.kind === 'plugin') {
                 return h(ActivityPluginCard, {
                   key: item.entityKey,
@@ -1043,12 +1069,12 @@
               type: 'button', role: 'tab', className: `kode-activity-tab${view === 'pending' ? ' is-active' : ''}`,
               'aria-selected': view === 'pending',
               onClick: () => { setView('pending'); setDetailKey(''); setActionError('') },
-            }, kodeT('待处理'), data && h('span', { className: 'kode-activity-tab-count' }, String(actionCount))),
+            }, data?.unified ? kodeT('待处理') : kodeT('待你处理'), data && h('span', { className: 'kode-activity-tab-count' }, String(actionCount))),
             h('button', {
               type: 'button', role: 'tab', className: `kode-activity-tab${view === 'processed' ? ' is-active' : ''}`,
               'aria-selected': view === 'processed',
               onClick: () => { setView('processed'); setDetailKey(''); setActionError('') },
-            }, kodeT('已完成'))),
+            }, data?.unified ? kodeT('已完成') : kodeT('已处理'))),
           (snapshot.error || actionError) && h('div', { className: 'kode-activity-banner', role: 'alert' },
             h(IconWarningOutlineRegular, { size: 14 }), h('span', null, actionError || snapshot.error),
             h(Button, { type: 'button', size: 'sm', variant: 'ghost', onClick: () => void refreshActivity().catch(() => {}) }, kodeT('重试'))),
@@ -1066,25 +1092,30 @@
     const [error, fail] = useState('')
     const [details, show] = useState(false)
     const { kind, title, excerpt, entity_key: entityKey, data } = item
-    const tone = kind === 'receipt' ? '#ac91fa' : ['task','notice'].includes(kind) ? '#2dd4bf'
+    const tone = kind === 'receipt' ? '#ac91fa' : ['task','notice','watch'].includes(kind) ? '#2dd4bf'
       : ['blocking','request'].includes(kind) ? '#f4b634' : '#568bff'
     const labels = { complete: kind === 'receipt' ? kodeT('认可 ✓') : kodeT('标记完成'),
       override: kodeT('推翻 ↩'), approve: kodeT('批准'), reject: kodeT('驳回'),
       promote: kodeT('确认晋升至 L1'), confirm: kodeT('确认 L2 策略'), dismiss: kodeT('忽略'),
       draft_worktree: kodeT('草稿试跑'), trust_category_l3: kodeT('信任此类'),
       ignore_demote: kodeT('忽略降权'), send_outbound: kodeT('发送') }
-    const categoryLabel = data.bot || data.partner_id || data.category || data.policy_id || (kind === 'blocking' ? kodeT('阻塞当前会话') : kodeT('活动提醒'))
+    const categoryLabel = data.basis === 'alter_ego' ? [kodeT('主动托管'), data.partner_id].filter(Boolean).join(' · ') : data.bot || data.partner_id || data.category || data.policy_id || (kind === 'blocking' ? kodeT('阻塞当前会话') : kodeT('活动提醒'))
     const discuss = () => window.dispatchEvent(new CustomEvent('kode-pa-discuss-item', { detail: {
       quote: { text: [title, excerpt].filter(Boolean).join('\n'), author: categoryLabel,
-        itemRef: { entityKey, categoryLabel, title, excerpt, tone } } } }))
+        itemRef: { entityKey, categoryLabel, title, excerpt, tone, ...(kind === 'proposal' && { proposalId: item.id }) } } } }))
     const act = async (action, choice) => {
       lock(true); fail('')
       try {
-        if (action === 'send_outbound') await taskAct({ action: 'outbox_send', id: item.id, content: data.payload.content })
-        else await activityCall({ action: 'activity_act', body: { entity_key: entityKey, action, choice } })
+        if (item.legacy && kind === 'proposal') {
+          await paRequest('/proposals/' + encodeURIComponent(item.id) + '/review', { method: 'POST', body: {
+            action: ({ approve: 'approve_once', reject: 'ignore_demote' })[action] || action, expected_version: data.version } })
+        } else if (item.legacy) {
+          await paRequest('/decisions', { method: 'POST', body: { action: action === 'complete' ? 'endorse' : action,
+            [kind + '_id']: item.id, choice } })
+        } else await activityCall({ action: 'activity_act', body: { entity_key: entityKey, action, choice, expected_version: item.updated_at } })
         show(false)
         refresh(action === 'complete' && kind !== 'receipt' ? entityKey : '')
-      } catch (e) { fail(e.message) } finally { lock(false) }
+      } catch (e) { fail(e.message); if (e.status === 409) refresh() } finally { lock(false) }
     }
     const btn = (label, onClick, key = label) => h(Button, { key, type: 'button', size: 'sm', variant: 'outline', disabled: busy, onClick }, label)
     const actions = (item.actions || []).flatMap(action => action === 'choose'

@@ -476,13 +476,20 @@ export function registerActivityApi(ctx, backend, {
     const history = await activityRegistry?.listProcessed({ now, signal: lifetime.signal })
     const adapt = row => ({ ...row, entityKey: row.entity_key, summary: row.excerpt,
       updatedAt: row.updated_at, blocking: row.kind === 'blocking', sessionId: row.kind === 'blocking' ? row.data?.session_uuid || row.id : row.data?.session_uuid || row.data?.session_id })
-    const overlay = plugins?.items || []
+    const overlay = [...(plugins?.items || [])]
+    // DSH-native approvals can precede the next runtime publication.
+    for (const entry of await Promise.resolve(getPending?.() ?? []).catch(() => [])) {
+      const local = sessionInteractionItem(entry, now)
+      if (!local || pending.items.some(r => r.kind === 'blocking' && String(r.data?.session_uuid || r.id) === local.source.sessionId)) continue
+      overlay.push({ ...local, entity_key: local.entityKey, kind: 'blocking', id: local.source.sessionId,
+        sessionId: local.source.targetSessionId, excerpt: local.summary, updated_at: local.updatedAt, data: local.source, actions: [] })
+    }
     const hidden = new Set(overlay.flatMap(item => [item.entityKey, ...(item.supersedes || [])]))
     const attentionItems = [...pending.items.filter(r => !hidden.has(r.entity_key)).map(adapt), ...overlay]
     const count = pending.summary.action_count + attentionItems.length - pending.items.length
     const notifications = [...pending.items, ...completed.items].filter(r => r.kind === 'notice').map(r => ({ ...r.data, unread: !r.completed }))
     return { unified: true, revision: ++memoRevision, attentionItems, notifications,
-      summary: { ...pending.summary, actionCount: count, badgeCount: count, blockingCount: pending.summary.blocking_count,
+      summary: { ...pending.summary, actionCount: count, badgeCount: count, blockingCount: pending.summary.blocking_count + overlay.filter(r => r.blocking).length,
         unreadNoticeCount: notifications.filter(n => n.unread).length },
       processedItems: [...completed.items.map(adapt), ...(cursor ? [] : history?.items || [])],
       processedHasMore: Boolean(completed.cursor), providerErrors: [...(plugins?.errors || []), ...(history?.errors || [])] }
