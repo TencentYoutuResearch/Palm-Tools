@@ -1360,6 +1360,35 @@ fn reports(s: &Server, helper: &Helper) -> Vec<crate::messaging::model::Message>
 }
 
 #[tokio::test]
+async fn helper_idle_reports_each_final_message_id_once() {
+    let s = server().await;
+    let _host = host(s.ctx.clone(), Arc::new(Mutex::new(Recorded::default())));
+    let lead = lead(&s).await;
+    let helper = dispatch(&s, &lead, "replayed-final-message").await;
+    let start = crate::now_ms();
+    let complete = |offset: u64, id| {
+        super::relay::observe_helper(&s.hub, helper.id, "session.turn_completed", &json!({
+            "outcome": "idle",
+            "turn_id": format!("{}:{}", helper.id, start + offset),
+            "final_message": {"id":id,"text":"Same conclusion"},
+        }));
+    };
+
+    own_report(&s, &helper.key, &lead.principal, "first-turn-report", "状态：完成");
+    complete(0, "reported");
+    complete(60_000, "reported");
+    assert_eq!(reports(&s, &helper).len(), 1);
+
+    complete(60_001, "relayed");
+    complete(60_002, "relayed");
+    assert_eq!(reports(&s, &helper).len(), 2);
+
+    complete(60_003, "new");
+    complete(60_004, "relayed");
+    assert_eq!(reports(&s, &helper).len(), 3);
+}
+
+#[tokio::test]
 async fn a_reported_helper_never_echoes_its_conclusion_on_exit() {
     let s = server().await;
     let _host = host(s.ctx.clone(), Arc::new(Mutex::new(Recorded::default())));

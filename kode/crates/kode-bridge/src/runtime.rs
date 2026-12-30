@@ -817,11 +817,11 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         tail_start: Option<u64>,
     ) -> Result<()> {
         let mut delete_from: Option<u64> = None;
-        let mut old_after: Vec<(u64, String, String, String)> = Vec::new();
+        let mut old_after: Vec<(u64, String, String, String, u64)> = Vec::new();
         let mut replay_after: Vec<(String, String, String)> = Vec::new();
         {
             let mut old_stmt = db.prepare(
-                "SELECT cursor,event_key,kind,payload FROM runtime_events
+                "SELECT cursor,event_key,kind,payload,ts FROM runtime_events
                  WHERE session_id=?1 AND event_key GLOB 'log:*' ORDER BY cursor",
             )?;
             let mut replay_stmt = db.prepare(
@@ -834,6 +834,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
+                    row.get::<_, u64>(4)?,
                 ))
             })?;
             let mut replay_rows = replay_stmt.query_map([id], |row| {
@@ -845,7 +846,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
             })?;
             let mut mismatch = false;
             for old_res in old_rows.by_ref() {
-                let (cursor, o_key, o_kind, o_payload) = old_res?;
+                let (cursor, o_key, o_kind, o_payload, old_ts) = old_res?;
                 if !mismatch && tail_start.is_some_and(|start| {
                     Self::dsh_log_seq(&o_key).is_some_and(|seq| seq < start)
                 }) {
@@ -867,19 +868,19 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                                 continue;
                             }
                             delete_from = Some(cursor);
-                            old_after.push((cursor, o_key, o_kind, o_payload));
+                            old_after.push((cursor, o_key, o_kind, o_payload, old_ts));
                             replay_after.push((r_key, r_kind, r_payload));
                             mismatch = true;
                         }
                         Some(Err(err)) => return Err(err.into()),
                         None => {
                             delete_from = Some(cursor);
-                            old_after.push((cursor, o_key, o_kind, o_payload));
+                            old_after.push((cursor, o_key, o_kind, o_payload, old_ts));
                             mismatch = true;
                         }
                     }
                 } else {
-                    old_after.push((cursor, o_key, o_kind, o_payload));
+                    old_after.push((cursor, o_key, o_kind, o_payload, old_ts));
                 }
             }
             for replay_res in replay_rows.by_ref() {
@@ -898,26 +899,32 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
             Some(ts) => ts,
             None => Self::last_event_ts(db)?,
         };
-        // Compare moved rows by key before replacing the tail. Re-emitting an
-        // unchanged row would duplicate a live message after a changed sibling.
-        let old_by_key: HashMap<&str, (&str, &str)> = old_after.iter()
-            .map(|(_, key, kind, payload)| (key.as_str(), (kind.as_str(), payload.as_str())))
+        // History and the lifecycle projector both page by timestamp.
+        // Rewriting a known log key must keep its place in both streams.
+        let old_by_key: HashMap<_, _> = old_after.iter()
+            .map(|(cursor, key, kind, payload, ts)| (key.as_str(), (*cursor, kind, payload, *ts)))
             .collect();
         if let Some(cursor) = delete_from {
             db.execute("DELETE FROM runtime_events WHERE session_id=?1 AND cursor>=?2 AND event_key GLOB 'log:*'", params![id, cursor])?;
         }
         for (key, kind, payload) in replay_after {
-            let changed = old_by_key
-                .get(key.as_str())
-                .map_or(true, |(old_kind, old_payload)| *old_kind != kind || *old_payload != payload);
-            ts = crate::now_ms().max(ts + 1);
-            db.execute(
-                "INSERT INTO runtime_events(session_id,event_key,kind,payload,ts) VALUES(?1,?2,?3,?4,?5)",
-                params![id, key, kind, payload, ts],
-            )?;
+            let (event_ts, changed) = if let Some(&(cursor, old_kind, old_payload, old_ts)) = old_by_key.get(key.as_str()) {
+                db.execute(
+                    "INSERT INTO runtime_events(cursor,session_id,event_key,kind,payload,ts) VALUES(?1,?2,?3,?4,?5,?6)",
+                    params![cursor, id, key, kind, payload, old_ts],
+                )?;
+                (old_ts, *old_kind != kind || *old_payload != payload)
+            } else {
+                ts = crate::now_ms().max(ts + 1);
+                db.execute(
+                    "INSERT INTO runtime_events(session_id,event_key,kind,payload,ts) VALUES(?1,?2,?3,?4,?5)",
+                    params![id, key, kind, payload, ts],
+                )?;
+                (ts, true)
+            };
             if changed {
                 let mut event = EventEnvelope::new(id, kind, serde_json::from_str(&payload)?);
-                event.ts = ts;
+                event.ts = event_ts;
                 emitted.push(event);
             }
         }
@@ -2213,6 +2220,42 @@ mod tests {
             .map(|event| event.payload["text"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(live_replies, ["First answer", "Last answer"]);
+    }
+
+    #[tokio::test]
+    async fn dsh_replay_metadata_upgrade_keeps_old_turns_behind_the_projector_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let publish = |dto, events| {
+            ctx.runtimes.publish(&ctx, projection("dsh", "boot", "child", dto, events))
+                .unwrap()["sessions"][0]["id"].as_u64().unwrap()
+        };
+        let status = |seq, status| json!({
+            "key": format!("log:{seq}"), "kind": "session.status", "payload": {"status": status},
+        });
+        let mut events = vec![json!({
+            "key":"log:0","kind":"message","payload":{"id":"assignment","role":"user","text":"Do work"},
+        }), status(1, "busy"), status(2, "idle"), status(3, "busy"), status(4, "idle")];
+        let id = publish(json!({"status":"idle"}), events.clone());
+        let before = ctx.runtimes.events_after(0, 20).unwrap();
+        let projector_cursor = before.last().unwrap().ts;
+
+        events[0]["payload"]["source_form"] = json!("relay");
+        events.extend([status(5, "busy"), status(6, "idle")]);
+        let replay = json!({"id":uuid::Uuid::new_v4().to_string(),"start":true,"finish":true});
+        publish(json!({"status":"idle","dsh_history_replay":replay}), events);
+        let history = ctx.runtimes.events_after(0, 20).unwrap();
+        assert_eq!(history[0].payload["source_form"], "relay");
+        for (old, updated) in before.iter().zip(&history) {
+            assert_eq!(updated.session_id, id);
+            assert_eq!(updated.ts, old.ts);
+        }
+        let new = ctx.runtimes.events_after(projector_cursor, 20).unwrap();
+        assert_eq!(new.len(), 2);
+        assert_eq!(new[0].payload["status"], "busy");
+        assert_eq!(new[1].payload["status"], "idle");
+        assert!(projector_cursor < new[0].ts && new[0].ts < new[1].ts);
     }
 
     #[tokio::test]

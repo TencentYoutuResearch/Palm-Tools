@@ -300,6 +300,10 @@ pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Val
     let Some(mut record) = helper(hub, &child) else { return };
     let (Some(parent), Some(assignment)) = (record["parent"].as_str().map(str::to_owned), record["assignment"].as_str().map(str::to_owned)) else { return };
     let state = format!("{HELPER_PREFIX}{child}");
+    let final_message_id = payload["final_message"]["id"].as_str().filter(|id| !id.is_empty());
+    if idle && final_message_id.is_some_and(|id| record["handled_final_messages"][id] == true) {
+        return;
+    }
     let exit_key = format!("helper.{session}.exit");
     if !interrupted && !resume_failed {
         if record["exit_notified"] == true {
@@ -328,6 +332,9 @@ pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Val
             record["reported"] = json!(true);
             if idle {
                 record["last_idle_at"] = json!(crate::now_ms());
+                if let Some(id) = final_message_id {
+                    record["handled_final_messages"][id] = json!(true);
+                }
             }
             let _ = hub.ext.store.set_state(&state, &record);
             return;
@@ -378,6 +385,9 @@ pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Val
             record["exit_notified"] = json!(true);
         } else {
             record["conclusion_relayed"] = json!(true);
+            if let Some(id) = final_message_id {
+                record["handled_final_messages"][id] = json!(true);
+            }
             record["last_idle_at"] = json!(crate::now_ms());
         }
         let _ = hub.ext.store.set_state(&state, &record);
