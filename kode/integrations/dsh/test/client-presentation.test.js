@@ -5943,6 +5943,12 @@ test('PanelList expands in +5 batches, switches to expand-all after two batches,
       if (!(idx in box.slots)) box.slots[idx] = typeof initial === 'function' ? initial() : initial
       return [box.slots[idx], next => { box.slots[idx] = typeof next === 'function' ? next(box.slots[idx]) : next }]
     },
+    useRef(initial) {
+      const box = activeInstance
+      const idx = box.cursor++
+      if (!(idx in box.slots)) box.slots[idx] = { current: initial }
+      return box.slots[idx]
+    },
     useEffect(fn, deps) {
       const box = activeInstance
       if (!box) return
@@ -6010,47 +6016,92 @@ test('PanelList expands in +5 batches, switches to expand-all after two batches,
   let currentSessionId = 'sess-12'
   let subagentsState = makeSubagents(12)
   let folds = []
-  const drawSubagents = ({ commit = true } = {}) => {
+  let foldFocusCount = 0
+  let lastFoldSelector = ''
+  const renderNativeFoldSlot = (name, props) => {
+    if (name === 'conversation.session.panel.fold') folds.push(props)
+    return {
+      type: 'div',
+      props: { 'data-slot-factory': name, style: { display: 'contents' } },
+      children: [{
+        type: 'div',
+        props: { 'data-session-panel-row': 'fold' },
+        children: [{
+          type: 'button',
+          props: { type: 'button', 'data-row-part': 'body', 'aria-expanded': props.expanded, 'aria-label': props.name, onClick: props.onToggle },
+          children: [props.label],
+        }],
+      }],
+    }
+  }
+  const attachFoldBarRef = (foldBar, { attachDom = true } = {}) => {
+    if (!foldBar?.props?.ref) return
+    if (!attachDom) { foldBar.props.ref.current = null; return }
+    const nativeBtn = collectRows(foldBar, n => n.type === 'button' && n.props?.['data-row-part'] === 'body')[0]
+    foldBar.props.ref.current = {
+      querySelector(selector) {
+        lastFoldSelector = selector
+        return nativeBtn && selector.includes('[data-session-panel-row="fold"]')
+          ? { focus() { foldFocusCount += 1 } }
+          : null
+      },
+    }
+  }
+  const drawSubagents = ({ commit = true, attachDom = true } = {}) => {
     folds = []
     const tree = mount(() => SubagentsSection({
       sessionId: currentSessionId,
       slots: c.ctx.slots,
       useProjection: key => key === 'kodeNativeSubagents' ? subagentsState : undefined,
-      renderFactorySlot: (name, props) => {
-        if (name === 'conversation.session.panel.fold') folds.push(props)
-        return { type: name, props, children: [] }
-      },
+      renderFactorySlot: renderNativeFoldSlot,
     }), { commit })
     const rows = collectRows(tree, n => n.props && Object.hasOwn(n.props, 'data-kode-panel-row'))
     const foldBar = collectRows(tree, n => n.props && Object.hasOwn(n.props, 'data-kode-panel-fold-bar'))[0]
+    const slotAnchor = foldBar && collectRows(foldBar, n => n.props?.['data-slot-factory'] === 'conversation.session.panel.fold')[0]
+    const foldRow = slotAnchor && collectRows(slotAnchor, n => n.props?.['data-session-panel-row'] === 'fold')[0]
     const earlyCollapse = collectRows(tree, n => n.type === 'button' && n.props?.className === 'kode-panel-fold-collapse')[0]
-    return { rows, fold: folds[0], foldBar, earlyCollapse }
+    if (commit) attachFoldBarRef(foldBar, { attachDom })
+    return { rows, fold: folds[0], foldBar, slotAnchor, foldRow, earlyCollapse }
   }
 
-  // 1. 12 items (visibleLimit = 3): 3 (+5) -> 8 (+4 + mid-way 收起) -> 12 (收起) -> 3 (+5).
+  // 1. 12 items (visibleLimit = 3): 3 (+5) -> 8 (+4 + mid-way 收起) -> 12 (收起) -> 3 (+5), keeping persistent fold-bar wrapper across every state.
   let view = drawSubagents()
   assert.equal(view.rows.length, 3)
   assert.equal(view.fold.expanded, false)
   assert.equal(view.fold.label, '显示另外 5 项')
   assert.equal(view.fold.name, '显示另外 5 项')
-  assert.equal(view.foldBar, undefined, 'initial collapsed state renders native fold without bar wrapper')
+  assert.ok(view.foldBar, 'initial collapsed state keeps persistent .kode-panel-fold-bar wrapper')
+  assert.equal(view.slotAnchor?.props?.style?.display, 'contents')
+  assert.ok(view.foldRow, 'real data-slot-factory anchor wraps [data-session-panel-row="fold"]')
   assert.equal(view.earlyCollapse, undefined)
+  const initialBarRef = view.foldBar.props.ref
 
   view.fold.onToggle()
   view = drawSubagents()
   assert.equal(view.rows.length, 8)
   assert.equal(view.fold.expanded, false)
   assert.equal(view.fold.label, '显示另外 4 项')
-  assert.ok(view.foldBar, 'partially expanded state wraps fold + mid-way collapse button')
+  assert.equal(view.foldBar.props.ref, initialBarRef, 'persistent fold bar preserves ref and never unmounts native PanelFold')
   assert.ok(view.earlyCollapse, 'partially expanded state exposes one-click mid-way collapse')
   assert.equal(view.earlyCollapse.props['aria-label'], '收起')
 
-  // Clicking mid-way collapse immediately returns to visibleLimit (3).
+  // Clicking mid-way collapse immediately returns to visibleLimit (3) and restores focus to the surviving native fold button.
+  foldFocusCount = 0
   view.earlyCollapse.props.onClick()
+  assert.equal(foldFocusCount, 1, 'mid-way collapse restores focus to the native fold button')
+  assert.match(lastFoldSelector, /\[data-session-panel-row="fold"\] button\[data-row-part="body"\]/)
   view = drawSubagents()
   assert.equal(view.rows.length, 3)
   assert.equal(view.fold.label, '显示另外 5 项')
+  assert.ok(view.foldBar)
   assert.equal(view.earlyCollapse, undefined)
+
+  // Mid-way collapse also tolerates absent DOM/ref safely (null barRef.current).
+  view.fold.onToggle()
+  view = drawSubagents({ attachDom: false })
+  assert.doesNotThrow(() => view.earlyCollapse.props.onClick())
+  view = drawSubagents()
+  assert.equal(view.rows.length, 3)
 
   // Re-expand to 8 and verify English i18n on both primary fold and mid-way collapse.
   view.fold.onToggle()
@@ -6064,7 +6115,7 @@ test('PanelList expands in +5 batches, switches to expand-all after two batches,
   assert.equal(view.rows.length, 12)
   assert.equal(view.fold.expanded, true)
   assert.equal(view.fold.label, 'Collapse')
-  assert.equal(view.foldBar, undefined, 'fully expanded state renders single native Collapse fold')
+  assert.equal(view.foldBar.props.ref, initialBarRef, 'fully expanded state still keeps persistent .kode-panel-fold-bar wrapper')
   assert.equal(view.earlyCollapse, undefined)
 
   activeLang = 'zh'
@@ -6108,8 +6159,10 @@ test('PanelList expands in +5 batches, switches to expand-all after two batches,
   assert.equal(view.fold.label, 'Show all 22 remaining')
   activeLang = 'zh'
 
-  // Mid-way collapse from step 2 jumps straight back to 3.
+  // Mid-way collapse from step 2 jumps straight back to 3 and returns focus to native fold button.
+  foldFocusCount = 0
   view.earlyCollapse.props.onClick()
+  assert.equal(foldFocusCount, 1)
   view = drawSubagents()
   assert.equal(view.rows.length, 3)
   assert.equal(view.fold.label, '显示另外 5 项')
@@ -6136,17 +6189,35 @@ test('PanelList expands in +5 batches, switches to expand-all after two batches,
   assert.equal(view.rows.length, 3)
   assert.equal(view.fold.label, '显示另外 5 项')
 
-  // 2. Boundary: total <= visibleLimit (1, 2, 3) renders no fold button.
+  // 1c. Rapid consecutive clicks before re-render advance cleanly via functional updater without dropping clicks.
+  view.fold.onToggle()
+  view.fold.onToggle()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 13, 'two rapid clicks advance 0 -> 5 -> 10 (13 visible)')
+  assert.equal(view.fold.label, '展开全部剩余 22 项')
+  view.earlyCollapse.props.onClick()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 3)
+  view.fold.onToggle()
+  view.fold.onToggle()
+  view.fold.onToggle()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 35, 'three rapid clicks advance 0 -> 5 -> 10 -> all 35')
+  assert.equal(view.fold.expanded, true)
+  assert.equal(view.fold.label, '收起')
+
+  // 2. Boundary: total <= visibleLimit (1, 2, 3) renders no fold bar or fold button.
   for (const total of [1, 2, 3]) {
     currentSessionId = `sess-le-${total}`
     subagentsState = makeSubagents(total)
     view = drawSubagents()
     assert.equal(view.rows.length, total)
     assert.equal(view.fold, undefined, `total=${total} <= visibleLimit renders no fold button`)
+    assert.equal(view.foldBar, undefined)
     assert.equal(view.earlyCollapse, undefined)
   }
 
-  // 3. Boundary: total === visibleLimit + 5 (8 items) unfolds all in 1 click and shows 收起 without mid-way bar.
+  // 3. Boundary: total === visibleLimit + 5 (8 items) unfolds all in 1 click and shows 收起 without mid-way collapse.
   currentSessionId = 'sess-8'
   subagentsState = makeSubagents(8)
   view = drawSubagents()
@@ -6167,7 +6238,34 @@ test('PanelList expands in +5 batches, switches to expand-all after two batches,
   assert.equal(view.fold.expanded, false)
   assert.equal(view.fold.label, '显示另外 5 项')
 
-  // 4. Shrink/clamp & dirty-state guard:
+  // 3b. Boundary: total === visibleLimit + 10 (13 items) unfolds all on the 2nd click directly into 收起.
+  currentSessionId = 'sess-13'
+  subagentsState = makeSubagents(13)
+  view = drawSubagents()
+  assert.equal(view.rows.length, 3)
+  assert.equal(view.fold.label, '显示另外 5 项')
+  assert.equal(view.earlyCollapse, undefined)
+
+  view.fold.onToggle()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 8)
+  assert.equal(view.fold.expanded, false)
+  assert.equal(view.fold.label, '显示另外 5 项')
+  assert.ok(view.earlyCollapse)
+
+  view.fold.onToggle()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 13)
+  assert.equal(view.fold.expanded, true)
+  assert.equal(view.fold.label, '收起')
+  assert.equal(view.earlyCollapse, undefined)
+
+  view.fold.onToggle()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 3)
+  assert.equal(view.fold.label, '显示另外 5 项')
+
+  // 4. Shrink/clamp, async rows changes while partially expanded, & dirty-state guard:
   //    a) Expand 10 -> 8; an uncommitted shrink render must not pollute committed extraCount, while committed shrink clamps.
   currentSessionId = 'sess-shrink'
   subagentsState = makeSubagents(10)
@@ -6198,43 +6296,100 @@ test('PanelList expands in +5 batches, switches to expand-all after two batches,
   assert.equal(view.fold.expanded, false)
   assert.equal(view.fold.label, '显示另外 5 项')
 
-  // 5. Session switch resets expansion state cleanly via list key.
+  //    c) Async rows growth/shrink while partially expanded preserves current offset and clamps cleanly.
+  currentSessionId = 'sess-async-rows'
+  subagentsState = makeSubagents(20)
+  view = drawSubagents()
   view.fold.onToggle()
   view = drawSubagents()
   assert.equal(view.rows.length, 8)
+  assert.equal(view.fold.label, '显示另外 5 项')
+  // Async arrival of 6 more rows while at step 1 (extra=5) keeps 8 visible and stays at +5 step.
+  subagentsState = makeSubagents(26)
+  view = drawSubagents()
+  assert.equal(view.rows.length, 8)
+  assert.equal(view.fold.label, '显示另外 5 项')
+  assert.ok(view.earlyCollapse)
+  // Advance to step 2 (extra=10 -> 13 visible, remaining=13 -> expand all remaining 13).
+  view.fold.onToggle()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 13)
+  assert.equal(view.fold.label, '展开全部剩余 13 项')
+  // Async shrink from 26 -> 11 while at extra=10 clamps extraCount to 8 and shows 收起.
+  subagentsState = makeSubagents(11)
+  view = drawSubagents()
+  assert.equal(view.rows.length, 11)
+  assert.equal(view.fold.expanded, true)
+  assert.equal(view.fold.label, '收起')
+  // Later async growth 11 -> 15 keeps clamped extra=8 (11 visible, 显示另外 4 项), not stale 13.
+  subagentsState = makeSubagents(15)
+  view = drawSubagents()
+  assert.equal(view.rows.length, 11)
+  assert.equal(view.fold.expanded, false)
+  assert.equal(view.fold.label, '显示另外 4 项')
+  assert.ok(view.earlyCollapse)
+
+  // 5. Session switch resets expansion state cleanly via list key.
   currentSessionId = 'sess-other'
   subagentsState = makeSubagents(10)
   view = drawSubagents()
   assert.equal(view.rows.length, 3)
   assert.equal(view.fold.label, '显示另外 5 项')
 
-  // 6. Dynamic visibleLimit (SessionReviewLinks: visibleLimit drops to 0 when all reviews resolve as merged, including long list).
+  // 6. Dynamic visibleLimit (SessionReviewLinks: visibleLimit drops to 0 for both short and long lists).
   const ReviewSection = c.entryById('kode-review-links')
-  let reviews = Array.from({ length: 22 }, (_, i) => ({
+  let reviewSessionId = 'sess-reviews-short'
+  let reviews = Array.from({ length: 4 }, (_, i) => ({
+    url: `https://forge.example/team/repo/-/merge_requests/${i + 1}`,
+    number: String(i + 1),
+    repo: 'team/repo',
+    kind: 'MR',
+    status: 'merged',
+  }))
+  const drawReviews = () => {
+    folds = []
+    const tree = mount(() => ReviewSection({
+      sessionId: reviewSessionId,
+      slots: c.ctx.slots,
+      useProjection: (_, select) => select({ reviews }),
+      renderFactorySlot: renderNativeFoldSlot,
+    }))
+    return {
+      links: collectRows(tree, n => n.type === 'a'),
+      fold: folds[0],
+      foldBar: collectRows(tree, n => n.props && Object.hasOwn(n.props, 'data-kode-panel-fold-bar'))[0],
+      earlyCollapse: collectRows(tree, n => n.type === 'button' && n.props?.className === 'kode-panel-fold-collapse')[0],
+    }
+  }
+  // 6a. visibleLimit = 0 short list (4 merged reviews <= step): 1 click expands all 4 directly into 收起, 2nd click returns to 0.
+  let revView = drawReviews()
+  assert.equal(revView.links.length, 0)
+  assert.equal(revView.fold.expanded, false)
+  assert.equal(revView.fold.label, '显示另外 4 项')
+  assert.equal(revView.earlyCollapse, undefined)
+
+  revView.fold.onToggle()
+  revView = drawReviews()
+  assert.equal(revView.links.length, 4)
+  assert.equal(revView.fold.expanded, true)
+  assert.equal(revView.fold.label, '收起')
+  assert.equal(revView.earlyCollapse, undefined)
+
+  revView.fold.onToggle()
+  revView = drawReviews()
+  assert.equal(revView.links.length, 0)
+  assert.equal(revView.fold.label, '显示另外 4 项')
+
+  // 6b. visibleLimit drops from 3 to 0 on a long list (22 reviews): 0 -> 5 -> 10 -> 22 -> 0, with mid-way collapse to 0.
+  reviewSessionId = 'sess-reviews-long'
+  reviews = Array.from({ length: 22 }, (_, i) => ({
     url: `https://forge.example/team/repo/-/merge_requests/${i + 1}`,
     number: String(i + 1),
     repo: 'team/repo',
     kind: 'MR',
     status: i < 3 ? 'open' : 'merged',
   }))
-  const drawReviews = () => {
-    folds = []
-    const tree = mount(() => ReviewSection({
-      sessionId: 'sess-reviews',
-      slots: c.ctx.slots,
-      useProjection: (_, select) => select({ reviews }),
-      renderFactorySlot: (name, props) => {
-        if (name === 'conversation.session.panel.fold') folds.push(props)
-        return { type: name, props, children: [] }
-      },
-    }))
-    return {
-      links: collectRows(tree, n => n.type === 'a'),
-      fold: folds[0],
-      earlyCollapse: collectRows(tree, n => n.type === 'button' && n.props?.className === 'kode-panel-fold-collapse')[0],
-    }
-  }
-  let revView = drawReviews()
+  revView = drawReviews()
   assert.equal(revView.links.length, 3)
   assert.equal(revView.fold.label, '显示另外 5 项')
   assert.equal(revView.earlyCollapse, undefined)
@@ -6287,8 +6442,9 @@ test('PanelList expands in +5 batches, switches to expand-all after two batches,
   assert.equal(revView.fold.expanded, false)
   assert.equal(revView.fold.label, '显示另外 5 项')
 
-  // 7. Panel fold bar styles stay present in the built client bundle.
+  // 7. Panel fold bar styles match both real data-slot-factory (display:contents) anchor DOM and direct fold row fallback.
   assert.match(source, /\.kode-panel-fold-bar\{[^}]*display:flex/)
+  assert.match(source, /\.kode-panel-fold-bar>\[data-slot-factory\]>\[data-session-panel-row=fold\],\.kode-panel-fold-bar>\[data-session-panel-row=fold\]\{flex:1 1 auto;min-width:0\}/)
   assert.match(source, /\.kode-panel-fold-collapse\{[^}]*height:28px/)
 
   for (const dispose of c.disposers) dispose()

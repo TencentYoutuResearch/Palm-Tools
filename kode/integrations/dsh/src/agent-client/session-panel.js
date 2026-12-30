@@ -338,6 +338,7 @@
     const step = 5, maxSteppedExtra = step * 2, limit = Math.max(0, visibleLimit), maxExtra = Math.max(0, rows.length - limit)
     // Store expansion offset above visibleLimit so async visibleLimit drops still fold unexpanded rows, and clamp on shrink.
     const [extraCount, setExtraCount] = useState(0)
+    const barRef = typeof useRef === 'function' ? useRef(null) : { current: null }
     const extra = Math.min(extraCount, maxExtra)
     const runEffect = typeof useEffect === 'function' ? useEffect : null
     if (runEffect) runEffect(() => {
@@ -364,18 +365,21 @@
       }),
     })
     const canCollapseEarly = foldable && !expanded && extra > 0
+    const onCollapse = () => {
+      setExtraCount(0)
+      const foldBtn = barRef.current?.querySelector?.('[data-session-panel-row="fold"] button[data-row-part="body"], [data-session-panel-row="fold"] button, button[data-row-part="body"]')
+      foldBtn?.focus?.()
+    }
     return h(React.Fragment, null,
       rows.slice(0, visibleCount).map(renderRow),
-      canCollapseEarly
-        ? h('div', { className: 'kode-panel-fold-bar', 'data-kode-panel-fold-bar': '' },
-          foldSlot,
-          h('button', {
-            type: 'button',
-            className: 'kode-panel-fold-collapse',
-            'aria-label': collapseLabel,
-            onClick: () => setExtraCount(0),
-          }, collapseLabel))
-        : foldSlot)
+      foldable && h('div', { ref: barRef, className: 'kode-panel-fold-bar', 'data-kode-panel-fold-bar': '' },
+        foldSlot,
+        canCollapseEarly && h('button', {
+          type: 'button',
+          className: 'kode-panel-fold-collapse',
+          'aria-label': collapseLabel,
+          onClick: onCollapse,
+        }, collapseLabel)))
   }
   function DisclosurePanelRows({ rows, renderFactorySlot, rowProps, content }) {
     const [selected, setSelected] = useState(null)
