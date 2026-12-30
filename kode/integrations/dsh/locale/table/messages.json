@@ -31583,6 +31583,24 @@
       "de": "DeepSeek Harness-Einstellungen",
       "ru": "Настройки DeepSeek Harness",
       "pt": "Configurações do DeepSeek Harness"
+    },
+    "其他": {
+      "en": "Other",
+      "ja": "その他",
+      "es": "Otros",
+      "fr": "Autres",
+      "de": "Sonstige",
+      "ru": "Другое",
+      "pt": "Outros"
+    },
+    "当前筛选条件下暂无单据。": {
+      "en": "No tickets match the current filter.",
+      "ja": "現在の絞り込み条件に一致するチケットはありません。",
+      "es": "No hay tickets que coincidan con el filtro actual.",
+      "fr": "Aucun ticket ne correspond au filtre actuel.",
+      "de": "Keine Tickets entsprechen dem aktuellen Filter.",
+      "ru": "Нет тикетов, соответствующих текущему фильтру.",
+      "pt": "Nenhum ticket corresponde ao filtro atual."
     }
   }
 }
