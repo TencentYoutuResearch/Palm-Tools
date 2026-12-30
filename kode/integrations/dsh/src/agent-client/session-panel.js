@@ -779,11 +779,31 @@
       h('path', { d: 'M12 12v6' }))
   }
   const TapdStoryIcon = (typeof require === 'function' && require('@deepseek-ai/dsh-client-ui-primitives')?.IconListPenOutlineRegular) || IconEditOutlineRegular
-  function tapdTicketType(path) {
+  const TAPD_BOARD_DIMENSIONS = [
+    { key: 'task', label: '任务', tone: 'blue' },
+    { key: 'bug', label: '缺陷', tone: 'rose' },
+    { key: 'story', label: '需求', tone: 'green' },
+    { key: 'other', label: '其他', tone: 'slate', optional: true },
+  ]
+  const TAPD_TYPE_DEFS = {
+    bug: { key: 'bug', name: '缺陷', icon: TapdBugIcon },
+    task: { key: 'task', name: '任务', icon: IconChecklistOutlineRegular },
+    story: { key: 'story', name: '需求', icon: TapdStoryIcon },
+    other: { key: 'other', name: '其他', icon: IconLinkOutlineRegular },
+  }
+  function tapdTicketType(path, explicitType) {
+    const rawType = tapdText(explicitType)?.toLowerCase()
+    if (rawType) {
+      if (/^(?:bugs?|bugtrace|defect)$/.test(rawType)) return TAPD_TYPE_DEFS.bug
+      if (/^tasks?$/.test(rawType)) return TAPD_TYPE_DEFS.task
+      if (/^(?:stor(?:y|ies)|requirement)$/.test(rawType)) return TAPD_TYPE_DEFS.story
+      return TAPD_TYPE_DEFS.other
+    }
     const value = String(path ?? '').toLowerCase()
-    if (/(?:^|\/)(?:bugtrace|bugs?(?:_|\/|$))|[?&]bug_id=/.test(value)) return { name: '缺陷', icon: TapdBugIcon }
-    if (/(?:^|\/)tasks?(?:_|\/|$)|[?&]task_id=/.test(value)) return { name: '任务', icon: IconChecklistOutlineRegular }
-    return { name: '需求', icon: TapdStoryIcon }
+    if (/(?:^|\/)(?:bugtrace|bugs?(?:_|\/|$))|[?&]bug_id=/.test(value)) return TAPD_TYPE_DEFS.bug
+    if (/(?:^|\/)tasks?(?:_|\/|$)|[?&]task_id=/.test(value)) return TAPD_TYPE_DEFS.task
+    if (/(?:^|\/)(?:prong\/)?stor(?:y|ies)(?:_|\/|$)|[?&]story_id=/.test(value)) return TAPD_TYPE_DEFS.story
+    return TAPD_TYPE_DEFS.other
   }
   function tapdTicketId(url) {
     for (const param of ['bug_id', 'story_id', 'task_id', 'id']) {
@@ -804,13 +824,13 @@
   function isPlaceholderTapdTitle(raw) {
     const cleaned = cleanTapdTitle(raw)
     if (!cleaned) return true
-    return /^(?:https?:\/\/\S+|#?\d+|tapd(?:\s*[:：\-]?\s*#?\s*\d*)?|(?:缺陷|需求|任务|bug|story|task)\s*#?\d+|查看(?:详情)?|点击查看|打开(?:链接)?|链接|详情|open|view|link|details?)$/i.test(cleaned)
+    return /^(?:https?:\/\/\S+|#?\d+|tapd(?:\s*[:：\-]?\s*#?\s*\d*)?|(?:缺陷|需求|任务|其他|bug|story|task|other)\s*#?\d+|查看(?:详情)?|点击查看|打开(?:链接)?|链接|详情|open|view|link|details?)$/i.test(cleaned)
   }
   function tapdTicketName(row) {
     const title = cleanTapdTitle(row?.title)
     if (title && !isPlaceholderTapdTitle(title)) return title
     const url = new URL(row.url)
-    const type = tapdTicketType(url.pathname + url.search)
+    const type = tapdTicketType(url.pathname + url.search, row?.type)
     const id = tapdTicketId(url)
     const typeName = kodeT(type.name)
     return id ? `${typeName} #${id}` : typeName
@@ -997,6 +1017,11 @@
     )
     const [host, switchingFlag] = hostStateKey.split('\0')
     const switching = switchingFlag === '1'
+    const scopeKey = `${host}:${sessionId}`
+    const [filterState, setFilterState] = useState({ key: scopeKey, value: '' })
+    useEffect(() => {
+      setFilterState(prior => prior.key === scopeKey ? prior : { key: scopeKey, value: '' })
+    }, [scopeKey])
     const dismissal = useRowDismissal({
       sessionId, host, path: '/api/kode/tapd-dismiss', noun: kodeT('TAPD 单'),
       className: 'kode-tapd-remove', errorClassName: 'kode-tapd-remove-error',
@@ -1022,34 +1047,86 @@
       .filter(row => !tapdDeferredTicket(row.status))
     if (!rows.length) return null
     const sorted = rows.slice().reverse()
-    return h(PanelList, {
-      key: `${host}:${sessionId}`,
-      rows: sorted,
-      visibleLimit: 3,
-      renderFactorySlot,
-      renderRow: row => {
-        const url = new URL(row.url)
-        const type = tapdTicketType(url.pathname + url.search)
-        const title = tapdTicketName(row)
-        const status = tapdTicketStatus(row.status)
-        const typeName = kodeT(type.name)
-        const statusLabel = status ? (status.tone === 'custom' ? status.label : kodeT(status.label)) : undefined
-        const accessibleName = row.title ? `${typeName}，${title}` : title
-        const actionLabel = statusLabel ? `${accessibleName}，${statusLabel}` : accessibleName
-        return h(React.Fragment, { key: row.url },
-          h(SessionPanelRow, {
-            href: row.url,
-            icon: h('span', { className: 'kode-tapd-symbol' },
-              h(type.icon, { size: 16 }),
-              status && h('i', { 'data-ticket-tone': status.tone })),
-            preview: [title, ...(status ? [status.label] : []), row.url],
-            label: title,
-            actionLabel,
-            remove: dismissal.props(row.url, accessibleName),
-          }),
-          dismissal.error(row.url))
-      },
-    })
+    const groups = { task: [], bug: [], story: [], other: [] }
+    for (const row of sorted) {
+      const url = new URL(row.url)
+      const type = tapdTicketType(url.pathname + url.search, row.type)
+      groups[type.key].push({ row, type })
+    }
+    const rawFilter = filterState.key === scopeKey ? filterState.value : ''
+    const activeFilter = rawFilter && (rawFilter !== 'other' || groups.other.length > 0) ? rawFilter : ''
+    const selectFilter = next => setFilterState({ key: scopeKey, value: next })
+    const visibleDimensions = TAPD_BOARD_DIMENSIONS.filter(dim => !dim.optional || groups[dim.key].length > 0)
+    const renderedGroups = activeFilter
+      ? visibleDimensions.filter(dim => dim.key === activeFilter)
+      : visibleDimensions.filter(dim => groups[dim.key].length > 0)
+    const activeEntries = activeFilter ? groups[activeFilter] : sorted
+    const renderEntry = ({ row, type }) => {
+      const title = tapdTicketName(row)
+      const status = tapdTicketStatus(row.status)
+      const typeName = kodeT(type.name)
+      const statusLabel = status ? (status.tone === 'custom' ? status.label : kodeT(status.label)) : undefined
+      const accessibleName = row.title ? `${typeName}，${title}` : title
+      const actionLabel = statusLabel ? `${accessibleName}，${statusLabel}` : accessibleName
+      return h(React.Fragment, { key: row.url },
+        h(SessionPanelRow, {
+          href: row.url,
+          icon: h('span', { className: 'kode-tapd-symbol' },
+            h(type.icon, { size: 16 }),
+            status && h('i', { 'data-ticket-tone': status.tone })),
+          preview: [title, ...(status ? [status.label] : []), row.url],
+          label: title,
+          actionLabel,
+          remove: dismissal.props(row.url, accessibleName),
+        }),
+        dismissal.error(row.url))
+    }
+    return h('div', { className: 'kode-tapd-board', 'data-tapd-filter': activeFilter || 'all' },
+      h('div', { className: 'kode-session-bot-counts kode-tapd-counts', role: 'group', 'aria-label': kodeT('按类型筛选') },
+        h('button', {
+          key: 'all',
+          type: 'button',
+          className: 'kode-kanban-pill is-filter-btn kode-tapd-filter-pill is-all',
+          'data-tapd-filter': 'all',
+          'aria-pressed': activeFilter === '',
+          onClick: () => selectFilter(''),
+        }, `${kodeT('全部')} ${sorted.length}`),
+        ...visibleDimensions.map(dim => {
+          const count = groups[dim.key].length
+          return h('button', {
+            key: dim.key,
+            type: 'button',
+            className: `kode-kanban-pill is-filter-btn kode-tapd-filter-pill is-${dim.tone}${count === 0 ? ' is-empty' : ''}`,
+            'data-tapd-filter': dim.key,
+            'aria-pressed': activeFilter === dim.key,
+            onClick: () => selectFilter(activeFilter === dim.key ? '' : dim.key),
+          }, `${kodeT(dim.label)} ${count}`)
+        })),
+      activeEntries.length > 0
+        ? h('div', { className: 'kode-tapd-groups' },
+            ...renderedGroups.map(dim => {
+              const items = groups[dim.key]
+              const label = kodeT(dim.label)
+              return h('section', {
+                key: dim.key,
+                className: `kode-tapd-group is-${dim.tone}`,
+                'data-tapd-group': dim.key,
+                'aria-label': `${label} ${items.length}`,
+              },
+                h('div', { className: 'kode-tapd-group-head' },
+                  h('span', { className: 'kode-kanban-col-dot', 'aria-hidden': true }),
+                  h('h4', { className: 'kode-tapd-group-title' }, label),
+                  h('span', { className: 'kode-kanban-col-count' }, items.length)),
+                h('div', { className: 'kode-tapd-group-list' },
+                  h(PanelList, {
+                    key: `${scopeKey}:${activeFilter || 'all'}:${dim.key}`,
+                    rows: items,
+                    visibleLimit: activeFilter ? 5 : 3,
+                    renderFactorySlot,
+                    renderRow: renderEntry,
+                  })))
+            }))
+        : h('p', { className: 'kode-secondary kode-session-bot-empty kode-tapd-empty' }, kodeT('当前筛选条件下暂无单据。')))
   }
   function BotSessionBoardSection({ sessionId, renderFactorySlot, dismissOverlay }) {
     const host = useWorkspaceDirectory().current
