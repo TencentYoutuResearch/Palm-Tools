@@ -1489,6 +1489,142 @@ test('falls back safely on invalid persisted filter values and throwing localSto
   assert.equal(tapdPill(tree, 'task').props['aria-pressed'], true)
   drawTapdGetter.unmount()
   hThrowGetter.restore()
+
+  // Case 4: read-only storage (getItem returns null, setItem throws) keeps in-memory state across 1 -> 0 -> 1 remount.
+  const readOnlyStorage = {
+    getItem() { return null },
+    setItem() { throw new Error('QuotaExceededError: read-only storage') },
+  }
+  const hReadOnly = createHarness({ fetch: makePanelFetch(), localStorage: readOnlyStorage })
+  const drawRo1 = hReadOnly.mount(hReadOnly.entryById('kode-tapd-links').component, {
+    sessionId: 'sess-1',
+    useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
+    renderFactorySlot: () => null,
+  })
+  tree = drawRo1()
+  tapdPill(tree, 'bug').props.onClick()
+  tree = drawRo1()
+  assert.equal(tapdPill(tree, 'bug').props['aria-pressed'], true)
+  drawRo1.unmount()
+  const drawRo2 = hReadOnly.mount(hReadOnly.entryById('kode-tapd-links').component, {
+    sessionId: 'sess-2',
+    useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
+    renderFactorySlot: () => null,
+  })
+  tree = drawRo2()
+  assert.equal(tapdPill(tree, 'bug').props['aria-pressed'], true, 'remounting after setItem failure preserves in-memory selection')
+  drawRo2.unmount()
+  hReadOnly.restore()
+})
+
+test('resyncs latest localStorage values on 0->1 subscribe (window B mounts after window A writes) and handles storage newValue:null / key:null clears', async () => {
+  const storage = makeStorage()
+  const botsFixture = { bots: [{ id: 'bot-a', name: '伙伴A', main_session_id: 'sess-bot-a', sessions: [] }] }
+  const watchesFixture = {
+    revision: 1,
+    watches: [],
+    runs: [],
+    tasks: [
+      { id: 't1', bot: 'bot-a', kind: 'task', status: 'needs_user', title: '待处理项' },
+      { id: 't2', bot: 'bot-a', kind: 'task', status: 'in_progress', title: '进行中项' },
+      { id: 't3', bot: 'bot-a', kind: 'task', status: 'waiting', title: '计划中项' },
+    ],
+  }
+  const tapdLinks = [
+    { url: 'https://tapd.cn/123/bug/detail/1', title: '缺陷条目', devices: [] },
+    { url: 'https://tapd.cn/123/story/detail/2', title: '需求条目', devices: [] },
+    { url: 'https://tapd.cn/123/task/detail/3', title: '任务条目', devices: [] },
+  ]
+  const makePanelFetch = () => (url, init) => {
+    const str = String(url)
+    if (str.startsWith('/api/kode/bots?watches=1')) {
+      if (str.includes('&after=')) {
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          if (init?.signal?.aborted) { onAbort(); return }
+          init?.signal?.addEventListener?.('abort', onAbort, { once: true })
+        })
+      }
+      return Promise.resolve(response(200, watchesFixture))
+    }
+    if (str.startsWith('/api/kode/bots')) return Promise.resolve(response(200, botsFixture))
+    if (str.startsWith('/api/kode/project-hosts')) return Promise.resolve(response(200, { current: 'local', hosts: [{ id: 'local', name: '此计算机', sessions: [] }] }))
+    if (str.startsWith('/api/kode/tapd-metadata')) return Promise.resolve(response(200, { rows: [] }))
+    return Promise.resolve(response(200, {}))
+  }
+  const botPills = root => findAll(root, n => n.type === 'button' && /\bkode-kanban-pill\b/.test(n.props?.className ?? ''))
+  const botPillByPrefix = (root, prefix) => botPills(root).find(btn => textOf(btn).startsWith(prefix))
+  const botRowLabels = root => findAll(root, n => n.props?.['data-row-part'] === 'content').map(textOf)
+  const tapdPill = (root, key) => findAll(root, n => n.type === 'button' && n.props?.['data-tapd-filter'] === key)[0]
+
+  // Scenario 1: Window B loads BEFORE Window A writes to localStorage (right panel not mounted yet in B).
+  const winB = createHarness({ fetch: makePanelFetch(), localStorage: storage })
+  // Window A updates localStorage while Window B has 0 subscribers (no storage listener attached yet).
+  storage.setItem('kode.panel.filter.botBoard', 'in_progress')
+  storage.setItem('kode.panel.filter.tapd', 'bug')
+
+  // Window B now mounts its right panel (0 -> 1 subscribe): must immediately resync from localStorage.
+  const mountWinB = async () => {
+    const seed = winB.mount(winB.entryById('kode-bot-sessions').component, { sessionId: 'sess-bot-a', renderFactorySlot: () => null })
+    const drawBoard = winB.mount(winB.entryById('kode-bot-board').component, { sessionId: 'sess-bot-a', renderFactorySlot: () => null })
+    const drawTapd = winB.mount(winB.entryById('kode-tapd-links').component, {
+      sessionId: 'sess-1',
+      useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
+      renderFactorySlot: () => null,
+    })
+    seed(); drawBoard(); drawTapd()
+    winB.flushTimeouts(); await flush(); await flush()
+    return {
+      drawBoard,
+      drawTapd,
+      unmount() { seed.unmount(); drawBoard.unmount(); drawTapd.unmount() },
+    }
+  }
+
+  let mounted = await mountWinB()
+  let boardTree = mounted.drawBoard()
+  let tapdTree = mounted.drawTapd()
+  assert.equal(botPillByPrefix(boardTree, '进行中').props['aria-pressed'], true, 'window B syncs botBoard on 0->1 subscribe')
+  assert.deepEqual(botRowLabels(boardTree), ['进行中项'])
+  assert.equal(tapdPill(tapdTree, 'bug').props['aria-pressed'], true, 'window B syncs tapd on 0->1 subscribe')
+  assert.deepEqual(findAll(tapdTree, n => n.type === 'a').map(textOf), ['缺陷条目'])
+
+  // Unmount Window B right panel (1 -> 0), Window A updates again while B is unmounted, then B remounts (0 -> 1).
+  mounted.unmount()
+  storage.setItem('kode.panel.filter.botBoard', 'waiting')
+  storage.setItem('kode.panel.filter.tapd', 'story')
+  mounted = await mountWinB()
+  boardTree = mounted.drawBoard()
+  tapdTree = mounted.drawTapd()
+  assert.equal(botPillByPrefix(boardTree, '计划').props['aria-pressed'], true, 'window B resyncs botBoard after 1->0->1 remount')
+  assert.deepEqual(botRowLabels(boardTree), ['计划中项'])
+  assert.equal(tapdPill(tapdTree, 'story').props['aria-pressed'], true, 'window B resyncs tapd after 1->0->1 remount')
+  assert.deepEqual(findAll(tapdTree, n => n.type === 'a').map(textOf), ['需求条目'])
+
+  // Scenario 2a: storage event with newValue: null (removeItem on single key) resets only that board.
+  storage.removeItem('kode.panel.filter.tapd')
+  winB.dispatchWindowEvent('storage', { key: 'kode.panel.filter.tapd', newValue: null })
+  boardTree = mounted.drawBoard()
+  tapdTree = mounted.drawTapd()
+  assert.equal(tapdPill(tapdTree, 'all').props['aria-pressed'], true, 'newValue:null resets tapd to 全部')
+  assert.equal(findAll(tapdTree, n => n.type === 'a').length, 3)
+  assert.equal(botPillByPrefix(boardTree, '计划').props['aria-pressed'], true, 'botBoard unaffected by tapd key removal')
+
+  // Scenario 2b: storage event with key: null (localStorage.clear()) resets both boards to defaults.
+  tapdPill(tapdTree, 'task').props.onClick()
+  tapdTree = mounted.drawTapd()
+  assert.equal(tapdPill(tapdTree, 'task').props['aria-pressed'], true)
+  storage.clear()
+  winB.dispatchWindowEvent('storage', { key: null, newValue: null })
+  boardTree = mounted.drawBoard()
+  tapdTree = mounted.drawTapd()
+  assert.ok(botPills(boardTree).every(p => p.props['aria-pressed'] === false), 'key:null clears botBoard filter to default')
+  assert.equal(botRowLabels(boardTree).length, 3)
+  assert.equal(tapdPill(tapdTree, 'all').props['aria-pressed'], true, 'key:null clears tapd filter to 全部')
+  assert.equal(findAll(tapdTree, n => n.type === 'a').length, 3)
+
+  mounted.unmount()
+  winB.restore()
 })
 
 test('bundled client stylesheet includes light/dark [data-ticket-tone], .kode-tapd-remove*, shared partner-board styles, and removes TAPD group box styles', () => {

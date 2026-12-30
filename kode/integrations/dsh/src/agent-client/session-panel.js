@@ -441,26 +441,45 @@
   }
   function createPanelFilterStore(storageKey, allowed, defaultValue = '') {
     const normalize = value => (typeof value === 'string' && allowed.has(value)) ? value : defaultValue
-    const read = () => {
+    const readFromStorage = () => {
       try {
         const storage = resolvePanelFilterStorage()
-        return storage && typeof storage.getItem === 'function' ? normalize(storage.getItem(storageKey)) : defaultValue
+        if (!storage || typeof storage.getItem !== 'function') return { ok: false, value: defaultValue }
+        return { ok: true, value: normalize(storage.getItem(storageKey)) }
       } catch {
-        return defaultValue
+        return { ok: false, value: defaultValue }
       }
     }
+    const read = () => readFromStorage().value
+    let lastWriteFailed = false
     const write = value => {
       try {
         const storage = resolvePanelFilterStorage()
-        if (storage && typeof storage.setItem === 'function') storage.setItem(storageKey, value)
+        if (storage && typeof storage.setItem === 'function') {
+          storage.setItem(storageKey, value)
+          lastWriteFailed = false
+          return
+        }
       } catch {}
+      lastWriteFailed = true
     }
     let current = read()
     const listeners = new Set()
     const notify = () => { for (const listener of listeners) listener() }
+    const syncFromStorage = () => {
+      if (lastWriteFailed) return
+      const result = readFromStorage()
+      if (!result.ok || result.value === current) return
+      current = result.value
+      notify()
+    }
     const onStorage = event => {
-      if (event && event.key !== null && event.key !== undefined && event.key !== storageKey) return
-      const next = event && event.key === storageKey && 'newValue' in event ? normalize(event.newValue) : read()
+      if (!event) return
+      if (event.key !== null && event.key !== undefined && event.key !== storageKey) return
+      const next = event.key === null
+        ? defaultValue
+        : (event.key === storageKey && 'newValue' in event ? normalize(event.newValue) : read())
+      lastWriteFailed = false
       if (next === current) return
       current = next
       notify()
@@ -489,7 +508,10 @@
       getSnapshot: () => current,
       subscribe(listener) {
         listeners.add(listener)
-        if (listeners.size === 1) startListening()
+        if (listeners.size === 1) {
+          startListening()
+          syncFromStorage()
+        }
         return () => {
           listeners.delete(listener)
           if (!listeners.size) stopListening()
