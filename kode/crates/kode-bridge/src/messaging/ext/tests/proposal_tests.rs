@@ -167,9 +167,14 @@ async fn code_drafts_are_isolated_and_other_categories_cannot_gain_l3() {
     assert!(status.is_success(), "{body}");
     let draft = &body["task"]["payload"]["proposal"]["draft_ref"];
     assert_eq!(draft["merge_policy"], "mr_only");
-    assert!(std::path::Path::new(draft["path"].as_str().unwrap()).is_dir());
-    assert!(std::path::Path::new(draft["path"].as_str().unwrap()).starts_with(trees.canonicalize().unwrap()));
-    assert_ne!(draft["path"], json!(repo));
+    let draft_path = std::path::Path::new(draft["path"].as_str().unwrap())
+        .canonicalize()
+        .unwrap();
+    let trees_root = trees.canonicalize().unwrap();
+    assert!(draft_path.is_dir());
+    assert!(draft_path.starts_with(&trees_root));
+    assert_ne!(draft_path, trees_root);
+    assert_ne!(draft_path, repo.canonicalize().unwrap());
     assert_eq!(git(&["rev-parse", "main"]), initial);
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         while recorded.lock().creates.is_empty() {

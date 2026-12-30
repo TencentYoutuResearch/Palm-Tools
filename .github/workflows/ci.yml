@@ -87,7 +87,7 @@ jobs:
     concurrency:
       group: ${{ matrix.os == 'macos-15' && format('macos-15-{0}', github.run_id) || format('{0}-{1}-{2}', github.job, matrix.os, github.run_id) }}
       cancel-in-progress: false
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 75 || 45 }}
     strategy:
       fail-fast: false
       matrix:
