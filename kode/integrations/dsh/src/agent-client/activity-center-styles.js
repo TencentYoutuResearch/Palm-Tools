@@ -103,8 +103,8 @@
 .kode-activity-error>div strong{display:block}
 .kode-activity-error>div p{margin:3px 0 0;color:var(--dsw-alias-label-secondary)}
 .kode-activity-banner>svg,.kode-activity-error>svg{flex:none;color:var(--dsw-alias-state-error-primary,#e06c75)}
-.kode-activity-badge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;font-size:10.5px;font-weight:700;line-height:18px}
-.kode-activity-badge.is-warning{background:color-mix(in srgb,var(--dsw-alias-state-warning-primary,#f0b232) 24%,transparent);color:var(--dsw-alias-state-warning-primary,#f0b232);border:1px solid color-mix(in srgb,var(--dsw-alias-state-warning-primary,#f0b232) 48%,transparent)}
+.kode-activity-badge{display:inline-flex;align-items:center;justify-content:center;min-width:14px;height:16px;padding:0 2px;border-radius:999px;font-size:11px;font-weight:600;line-height:16px;font-variant-numeric:tabular-nums}
+.kode-activity-badge.is-warning{background:transparent;color:var(--dsw-alias-label-secondary);border:0}
 .kode-activity-pill{display:inline-flex;align-items:center;min-height:20px;padding:1px 7px;border-radius:9px;font-size:10.5px;font-weight:700;line-height:18px;white-space:nowrap}
 .kode-activity-pill.is-amber{background:color-mix(in srgb,var(--dsw-alias-state-warning-primary,#f0b232) 16%,transparent);color:var(--dsw-alias-state-warning-primary,#f0b232)}
 .kode-activity-pill.is-blue{background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#3d6ff5) 16%,transparent);color:var(--dsw-alias-state-business-primary,#3d6ff5)}
@@ -175,6 +175,7 @@
   .kode-activity-drawer-foot{border-top:1px solid var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border))}
   .kode-activity-page .kode-activity-grid>.kode-memory-card,.kode-activity-processed-row,.kode-activity-detail-close,.kode-activity-textarea{border-color:var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border))}
   :is(.kode-activity-section-desc,.kode-activity-grid .kode-memory-meta,.kode-activity-grid .kode-memory-tag,.kode-activity-processed-source,.kode-activity-processed-time,.kode-activity-processed-count,.kode-activity-processed-note,.kode-activity-detail-foot-note,.kode-activity-draft-foot){color:var(--dsw-alias-label-secondary)}
+  .kode-activity-badge.is-warning{color:var(--dsw-alias-label-primary)}
 }
 `
   document.head.append(style)
