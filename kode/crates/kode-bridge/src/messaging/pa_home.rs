@@ -82,17 +82,31 @@ pub(super) fn internal_path(path: &Path) -> bool {
         || std::env::var_os("KODE_PA_HOME").filter(|v| !v.is_empty()).is_some_and(|p| path.starts_with(p))
 }
 
-pub(super) fn sync_rules(dir: &Path) -> Result<()> {
+pub(super) fn refresh_rules(hub: &Hub) {
+    if let Err(error) = ensure_pa_home(hub) {
+        tracing::warn!(reason = %error.1, "PA rule refresh failed");
+    }
+}
+
+pub(super) fn sync_rules(dir: &Path, hub: &Hub) -> Result<()> {
     let legacy = managed(&read(dir, "AGENT.md")?);
     let current = bot_prompt::read_safe_rule_file(dir, dir, "AGENTS.md").map_err(io)?;
     // Preserve any native instructions that predate the managed mirror.
     const BEGIN: &str = "<!-- kode:pa-rules:start -->";
     const END_RULES: &str = "<!-- kode:pa-rules:end -->";
     let original = current.as_deref().unwrap_or_default();
-    let custom = original.strip_prefix(BEGIN)
-        .and_then(|body| body.rsplit_once(END_RULES))
-        .map_or(original, |(_, suffix)| suffix);
-    let next = format!("{BEGIN}\n{legacy}\n{END_RULES}{custom}");
+    let (prefix, suffix) = original.split_once(BEGIN)
+        .and_then(|(before, body)| body.split_once(END_RULES).map(|(_, after)| (before, after)))
+        .unwrap_or(("", original));
+    let c = config(dir)?;
+    let settings = json!({"auto_drive_level": c["auto_drive_level"],
+        "auto_audit_on_delivery": c["auto_audit_on_delivery"], "audit_github_prs": c["audit_github_prs"],
+        "dod_rules": super::pa_local::effective_dod(hub)?});
+    let sop = read(dir, "SOP.md")?;
+    let rules = format!("{}\n{legacy}\n{settings}\n# SOP\n{sop}", super::pa_local::CHIEF_RULES)
+        .replace(BEGIN, "&lt;!-- kode:pa-rules:start -->").replace(END_RULES, "&lt;!-- kode:pa-rules:end -->");
+    if rules.len() > 512 * 1024 { return Err(bad("PA rules exceed 512 KiB")); }
+    let next = format!("{prefix}{BEGIN}\n{rules}\n{END_RULES}{suffix}");
     bot_prompt::write_if_changed_atomic(dir, "AGENTS.md", &next, current.as_deref()).map_err(io)?;
     let claude = bot_prompt::read_safe_rule_file(dir, dir, "CLAUDE.md").map_err(io)?.unwrap_or_default();
     if !claude.lines().any(|line| line.trim() == "@AGENTS.md") {
@@ -148,7 +162,7 @@ pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
         let prior = bot_prompt::read_safe_rule_file(&dir, &dir, "AGENTS.md").map_err(io)?.unwrap_or_default();
         seed(&dir, "AGENT.md", &managed(&prior))?;
     }
-    sync_rules(&dir)?;
+    sync_rules(&dir, hub)?;
     Ok(dir)
 }
 fn load_config(dir: &Path) -> Result<(Value, bool)> {
@@ -237,7 +251,7 @@ pub(super) fn change(
             return Err(error);
         }
     }
-    if name == "AGENT.md" { sync_rules(dir)?; }
+    if matches!(name, "AGENT.md" | "SOP.md") { sync_rules(dir, hub)?; }
     document(dir, name)
 }
 pub(super) fn prompt(hub: &Hub) -> String {
@@ -255,7 +269,7 @@ pub(super) fn prompt(hub: &Hub) -> String {
             c["allow_auto_small_patch"]
         ));
     }
-    for (name, limit) in [("AGENT.md", 800), ("SOP.md", 900)] {
+    for (name, limit) in [("AGENT.md", 160 * 1024), ("SOP.md", 128 * 1024)] {
         if let Ok(text) = read(&dir, name) {
             let text = if name == "AGENT.md" {
                 managed(&text)
@@ -321,6 +335,7 @@ pub(super) fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Re
             }
             super::pa_identity::normalize(&mut c)?;
             save_config(&dir, &mut c)?;
+            sync_rules(&dir, hub)?;
         } else if migrated {
             persist(&dir, &c)?;
         }
@@ -728,6 +743,23 @@ mod tests {
         )
         .unwrap();
         (ctx, hub)
+    }
+
+    #[tokio::test]
+    async fn rules_preserve_surrounding_text_and_full_sop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_ctx, hub) = open_test_hub(tmp.path(), "pa-rules");
+        let dir = ensure_pa_home(&hub).unwrap();
+        let initial = read(&dir, "AGENTS.md").unwrap();
+        write(&dir, "AGENTS.md", &format!("before\n{initial}\nafter")).unwrap();
+        let sop = "中文".repeat(1500);
+        write(&dir, "SOP.md", &sop).unwrap();
+        sync_rules(&dir, &hub).unwrap();
+        let rules = read(&dir, "AGENTS.md").unwrap();
+        assert!(rules.starts_with("before\n") && rules.ends_with("\nafter"));
+        assert!(rules.contains(&sop) && rules.contains("audit_github_prs"));
+        sync_rules(&dir, &hub).unwrap();
+        assert_eq!(rules, read(&dir, "AGENTS.md").unwrap());
     }
 
     #[tokio::test]

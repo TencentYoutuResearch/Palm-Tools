@@ -1066,6 +1066,11 @@ export class AgentRuntimeAdapter {
         cwd: root.header.cwd ?? process.cwd(), scope: bootstrap?.scope ?? preferredScope, hits: bootstrap?.hits,
         hasContext, readOnlyMemory, backend: profile.type || 'dsh', codex,
       })
+      // Keep bootstrap instructions out of the conversation and native history replay.
+      const systemContext = !command && !options.nativeContinuation && !binding.systemContextSent
+        && agent.session.snapshotEvents?.()?.find(event => event.type === 'plugin:kode/system-context')
+      if (systemContext) input.unshift({ type: 'text', text: systemContext.data.text,
+        ...(!codex ? { annotations: { audience: ['assistant'] } } : {}) })
       if (memoryPrompt) input.push(memoryPrompt)
       if (checkMemory && !readOnlyMemory) {
         const text = memoryLanguageInstruction(toolsCatalog?.memoryContentLocale)
@@ -1144,6 +1149,7 @@ export class AgentRuntimeAdapter {
         ...(binding.historyEditBootstrap ? { historyEditBootstrap: false } : {}),
         ...(binding.forkBootstrap ? { forkBootstrap: false } : {}),
         ...(!edit && !binding.forkBootstrap && history.length ? { historyBootstrapped: true } : {}),
+        ...(systemContext ? { systemContextSent: true } : {}),
         ...(memoryPrompt ? { memoryPromptThreadId: binding.threadId } : {}),
         seenInputs: [...seen, ...inputIds], inFlight: { inputIds, startedAt: Date.now() },
       })

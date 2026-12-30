@@ -625,6 +625,7 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
     let note = note.trim().chars().take(2000).collect::<String>();
     let said = if note.is_empty() { String::new() } else { format!("用户说：{note}\n") };
     let now = crate::now_ms();
+    let original = task.clone();
     let mut message = if task.kind == BotTaskKind::Plan.as_str() && task.payload["workspace_access"].is_object() {
         let access = &task.payload["workspace_access"];
         let outcome = if approved {
@@ -715,6 +716,11 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
     task.closed = Some(now);
     task.updated = now;
     store.save_task(&task)?;
+    if original.kind == "plan" {
+        let kind = if original.payload["workspace_access"].is_object() { "workspace_access_decided" }
+            else if approved { "plan_approved" } else { "plan_rejected" };
+        super::pa_decision_journal::record(hub, &original, kind, if approved { "approve" } else { "reject" }, &note);
+    }
     crate::messaging::session_lifecycle::forget_restart_intent(
         hub,
         task.session_uuid.as_deref(),
@@ -1076,7 +1082,25 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(q): Qu
 
 pub(crate) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
     let task = match change {
-        Change::Upsert { task } => upsert(hub, task)?,
+        Change::Upsert { task } => {
+            // Only this owner endpoint may attribute an edit to the human.
+            let before = task.id.as_deref().map(|id| hub.ext.store.task(id)).transpose()?.flatten();
+            let note = task.reason.as_ref().or(task.detail.as_ref()).cloned().unwrap_or_default();
+            let saved = upsert(hub, task)?;
+            if let Some(old) = before.filter(|old| old.status == "needs_user") {
+                let action = match saved.status.as_str() {
+                    "cancelled" => "cancel",
+                    "needs_user" if old.reason == saved.reason && old.detail == saved.detail => "",
+                    "needs_user" => "note",
+                    "in_progress" => "resume",
+                    _ => "",
+                };
+                if !action.is_empty() {
+                    super::pa_decision_journal::record(hub, &old, "task_needs_user_resolved", action, &note);
+                }
+            }
+            saved
+        },
         Change::Approve { id, note } => approve(hub, &id, &note, true)?,
         Change::Reject { id, note } => approve(hub, &id, &note, false)?,
         Change::ApproveOnce { id } => super::proposals::review(hub, &id, super::proposals::Review::Approve)?,

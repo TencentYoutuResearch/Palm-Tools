@@ -1997,6 +1997,10 @@ async fn a_bot_follows_the_conversation_doing_its_task_and_plans_wait_for_approv
     assert_eq!(status, 400, "a finished task is not approvable");
     let (status, body) = tasks(&s, json!({"action":"approve","id":plan_id,"note":"先做迁移"})).await;
     assert!(status.is_success(), "{body}");
+    let decisions = super::pa_decision_journal::recent(&s.hub, 2, |e| e.target_id == plan_id).unwrap();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].decision_kind, "plan_approved");
+    assert_eq!(decisions[0].user_note, "先做迁移");
     let started = inputs_containing(&recorded, "【计划已批准 · Ship v2】").await;
     assert!(started.contains("先做迁移") && started.contains("Write migration") && started.contains("task_id=") && started.contains("README") && started.contains("不要直接报 task_id"), "{started}");
     let view = until(&s, "the plan's steps", |v| v["tasks"].as_array().unwrap().iter().filter(|t| t["status"] == "planned").count() == 2).await;
@@ -2063,6 +2067,21 @@ async fn accepting_or_rejecting_a_needs_user_task_wakes_the_partner_and_resets_s
     assert!(status.is_success(), "{rejected}");
     assert_eq!(rejected["task"]["status"], "cancelled");
     assert_eq!(rejected["task"]["reason"], "不需要了");
+    let events = super::pa_decision_journal::recent(&s.hub, 10, |e| e.bot_id == kit_id).unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].user_action, "cancel");
+    assert_eq!(events[0].user_note, "不需要了");
+    assert_eq!(events[1].user_action, "resume");
+    let mut profile = kode_relay_protocol::PaCognitiveProfile::default();
+    profile.private_scopes.push(kode_relay_protocol::PaPrivateScope {
+        scope_kind: kode_relay_protocol::PaPrivateScopeKind::Session,
+        scope_id: "42".into(), pa_private: true,
+    });
+    let doc = s.hub.store.document("pa-local").unwrap();
+    s.hub.store.save_document("pa-local", doc["revision"].as_u64().unwrap_or_default(),
+        json!({"profile":profile})).unwrap();
+    super::pa_decision_journal::record(&s.hub, &stored, "task_needs_user_resolved", "note", "private");
+    assert_eq!(super::pa_decision_journal::recent(&s.hub, 10, |e| e.bot_id == kit_id).unwrap().len(), 2);
     let told = inputs_containing(&recorded, "【用户已拒绝 · Cancel this request】").await;
     assert!(told.contains(&format!("task_id={reject_id}")) && told.contains("用户备注：不需要了") && told.contains("不要直接报 task_id"), "{told}");
 }

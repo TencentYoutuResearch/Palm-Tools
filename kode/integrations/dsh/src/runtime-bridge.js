@@ -1519,6 +1519,12 @@ export class RuntimeBridge {
         if (!mode || !presets?.names.includes(mode)) throw new Error('Unsupported session permission mode')
         presets.set(agent.session, mode)
       }
+      const systemPrompt = typeof payload.system_prompt === 'string' && payload.system_prompt.trim() ? payload.system_prompt : undefined
+      if (systemPrompt) {
+        const prior = agent.session.snapshotEvents().find(event => event.type === 'plugin:kode/system-context')
+        if (prior && prior.data.text !== systemPrompt) throw new Error('Session system context changed on retry')
+        if (!prior) appendPluginRecord(agent.session, 'plugin:kode/system-context', { text: systemPrompt })
+      }
       await agent.ctx.sessions.flush(agent.session)
       let publicId = this.ids.get(created.sessionId)
       if (!Number.isSafeInteger(publicId) || publicId <= 0) {
@@ -1544,7 +1550,7 @@ export class RuntimeBridge {
         if (this.stop.signal.aborted) return
         this.ctx.logger?.warn?.('Kode runtime: publishing after create_session failed; the directory will be republished: %s', error.message)
       })
-      return { id: publicId, runtime_session_id: created.sessionId, agent: profile.name, model: route.model,
+      return { id: publicId, runtime_session_id: created.sessionId, ...(systemPrompt ? { system_prompt_applied: true } : {}), agent: profile.name, model: route.model,
         ...(roleCeiling !== undefined ? { rolePermissionCeiling: roleCeiling, roleReadOnly: payload.roleReadOnly === true } : {}),
         ...(fast !== undefined ? { fast } : {}),
         ...(modelConfig ? { model_config: modelConfig } : {}),

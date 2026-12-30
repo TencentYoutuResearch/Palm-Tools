@@ -71,6 +71,10 @@ async fn proposal_dedup_caps_rejections_and_pause() {
             .is_success());
     }
     let (bot, _) = resolve(&s.hub, &id).unwrap();
+    let decisions = super::super::pa_decision_journal::recent(&s.hub, 10, |e|
+        e.bot_id == id && e.decision_kind == "proposal_reviewed").unwrap();
+    assert_eq!(decisions.len(), 2);
+    assert!(decisions.iter().all(|e| e.actor == "owner" && e.user_action == "ignore_demote"));
     let config = bot.evolution.unwrap();
     assert_eq!(
         config.trust_overrides["test_gap"],

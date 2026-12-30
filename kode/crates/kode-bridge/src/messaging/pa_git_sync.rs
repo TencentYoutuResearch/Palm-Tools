@@ -376,7 +376,7 @@ fn import(dir: &Path, hub: &Hub) -> Result<()> {
     pa_local::restore_git_profile(hub, profile)?;
     persist(dir, &c)?;
     write(dir, "AGENT.md", &agent)?;
-    super::pa_home::sync_rules(dir)
+    super::pa_home::sync_rules(dir, hub)
 }
 // Compare destinations only. Never rewrite the transport used by Git.
 fn repository_identity(remote: &str) -> String {

@@ -572,6 +572,7 @@ pub(crate) async fn create_runtime_session(
     });
     dto["id"] = json!(public_id);
     dto["runtime"] = json!(runtime);
+    if created["system_prompt_applied"] == true { dto["system_prompt_applied"] = json!(true); }
     if input_unconfirmed {
         dto["initial_input"] = json!("unconfirmed");
     }

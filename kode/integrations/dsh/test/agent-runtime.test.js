@@ -16,7 +16,7 @@ test('a model switch notice follows the user input over ACP, but never joins a s
     { id: 'acp', name: 'ACP', type: 'custom', executable: process.execPath, args: [acpFixture], env: { KODE_ACP_FIXTURE_LOG: log } },
   ])
   const events = []
-  const agent = { id: 'switch-session', session: { header: { cwd: root }, append: (type, value) => events.push({ type, value }) }, ctx: { parallel: async () => {}, get: () => undefined } }
+  const agent = { id: 'switch-session', session: { snapshotEvents: () => [{ type: 'plugin:kode/system-context', data: { text: 'private bootstrap' } }], header: { cwd: root }, append: (type, value) => events.push({ type, value }) }, ctx: { parallel: async () => {}, get: () => undefined } }
   const ctx = { agents: { get: () => agent }, sessionProjections: { stateOf: () => ({ lastTurn: 1, lastStepBoundary: { kind: 'start', seq: 1 } }) } }
   const adapter = new AgentRuntimeAdapter(ctx, profiles, { recordNative: () => {} })
   const switched = { modelSwitch: { from: 'fixture-fast', to: 'fixture-large' } }
@@ -30,11 +30,12 @@ test('a model switch notice follows the user input over ACP, but never joins a s
     await consume(adapter.stream(request('command', '/fixture-command arg', switched)))
     await consume(adapter.stream(request('plain', 'same model', { ...switched, nativeContinuation: true })))
     assert.deepEqual(await prompts(), [
-      [{ type: 'text', text: 'same model' }],
+      [{ type: 'text', text: 'private bootstrap', annotations: { audience: ['assistant'] } }, { type: 'text', text: 'same model' }],
       [{ type: 'text', text: 'which model' }, notice],
       [{ type: 'text', text: '/fixture-command arg' }],
       [],
     ])
+    assert.ok(!JSON.stringify(events).includes('private bootstrap'))
     assert.ok(!JSON.stringify(events).includes('model changed'), 'the dsh transcript keeps the user message as written')
   } finally { await adapter.close(); await rm(root, { recursive: true, force: true }) }
 })
