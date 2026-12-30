@@ -1262,6 +1262,8 @@ pub(crate) fn build_router_with_pairings(
         .route("/api/v1/pa/messages/:id", get(messaging::pa_local::message_state))
         .route("/api/v1/pa/git", get(messaging::pa_home::api).put(messaging::pa_home::api))
         .route("/api/v1/pa/git/sync", post(messaging::pa_home::api))
+        .route("/api/v1/activity", get(messaging::activity::list))
+        .route("/api/v1/activity/act", post(messaging::activity::act))
         .route("/api/v1/pa/decisions", get(messaging::pa_home::api).post(messaging::pa_home::api))
         .route("/api/v1/pa/config", get(messaging::pa_home::api).put(messaging::pa_home::api))
         .route("/api/v1/pa/files/:name", get(messaging::pa_home::api).put(messaging::pa_home::api))
