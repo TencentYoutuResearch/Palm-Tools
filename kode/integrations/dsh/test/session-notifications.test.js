@@ -832,7 +832,7 @@ test('partner browser auth routing forwards only trusted ephemeral:false partner
     async stream() { return new ReadableStream({ start(controller) { controller.close() } }) },
     async call(path) {
       if (path.endsWith('/session-tree')) return { value: linksDoc }
-      if (path.endsWith('/runtime/sessions?live_only=1')) return { sessions: [] }
+      if (path.endsWith('/runtime/sessions?live_only=1') || path.endsWith('/runtime/sessions?runtime=dsh')) return { sessions: [] }
       if (path.endsWith('/workspaces')) return { archived_session_ids: ['archived-main'] }
       if (path.endsWith('/workbench/bots')) return roster
       assert.fail(`Unexpected backend read: ${path}`)
@@ -934,10 +934,11 @@ test('partner browser auth routing forwards only trusted ephemeral:false partner
   assert.equal(evArchived.targetSessionId, undefined)
 })
 
-test('partner browser auth routing prefers live successor in main_aliases over stale/archived main_session and fails closed on archive error or spoofed partnerRoute', async t => {
+test('partner browser auth routing prefers live successor in main_aliases over stale/archived main_session and fails closed on archive/runtime error or spoofed partnerRoute', async t => {
   let emitAuth
   const fakeBroker = { onAuthRequired(fn) { emitAuth = fn; return () => {} } }
   let failArchiveProjection = false
+  let failRuntimeSessions = false
   const roster = {
     bots: [
       { id: 'bot-restarted', name: 'RestartedBot', main_session: { runtime: 'dsh', session_id: 'stale-archived-main' } },
@@ -956,7 +957,8 @@ test('partner browser auth routing prefers live successor in main_aliases over s
     async stream() { return new ReadableStream({ start(controller) { controller.close() } }) },
     async call(path) {
       if (path.endsWith('/session-tree')) return { value: { links: {} } }
-      if (path.endsWith('/runtime/sessions?live_only=1')) {
+      if (path.endsWith('/runtime/sessions?runtime=dsh')) {
+        if (failRuntimeSessions) throw new Error('runtime sessions unavailable')
         return {
           sessions: [
             { runtime: 'dsh', runtime_session_id: 'live-successor-main', status: 'idle' },
@@ -1041,10 +1043,22 @@ test('partner browser auth routing prefers live successor in main_aliases over s
   failArchiveProjection = true
   emitAuth({ ...base, sessionId: 'child-path1', ephemeral: false })
   await delay(40)
-  const afterFailure = readAuthEvents()
-  assert.equal(afterFailure.length, 5)
-  const evArchiveFailed = afterFailure.at(-1)
+  const afterArchiveFailure = readAuthEvents()
+  assert.equal(afterArchiveFailure.length, 5)
+  const evArchiveFailed = afterArchiveFailure.at(-1)
   assert.equal(evArchiveFailed.sessionId, 'child-path1')
   assert.equal(evArchiveFailed.partnerRoute, undefined)
   assert.equal(evArchiveFailed.targetSessionId, undefined)
+
+  // 6. Runtime sessions failure -> fail-closed (never cross-routes to a possibly exited main)
+  failArchiveProjection = false
+  failRuntimeSessions = true
+  emitAuth({ ...base, sessionId: 'child-path1', ephemeral: false })
+  await delay(40)
+  const afterRuntimeFailure = readAuthEvents()
+  assert.equal(afterRuntimeFailure.length, 6)
+  const evRuntimeFailed = afterRuntimeFailure.at(-1)
+  assert.equal(evRuntimeFailed.sessionId, 'child-path1')
+  assert.equal(evRuntimeFailed.partnerRoute, undefined)
+  assert.equal(evRuntimeFailed.targetSessionId, undefined)
 })

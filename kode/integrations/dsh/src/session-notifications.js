@@ -11,7 +11,7 @@ import { clipNotificationText, sessionNoticeSubtitle } from '../packages/transpo
 const BOARD = '/api/v1/messaging/workbench/watches'
 const BOTS = '/api/v1/messaging/workbench/bots'
 const WORKSPACES = '/api/v1/messaging/workbench/workspaces'
-const RUNTIME_SESSIONS = '/api/v1/messaging/runtime/sessions?live_only=1'
+const RUNTIME_SESSIONS = '/api/v1/messaging/runtime/sessions?runtime=dsh'
 const RESOLVED_RETAIN_MS = 24 * 3600 * 1000
 const MAX_RECENT_RESOLVED = 50
 const PARTNER_AUTH_ROUTE_TIMEOUT_MS = 750
@@ -61,14 +61,17 @@ function collectLiveSessionState(ctx, runtimeSessions) {
     if (typeof id === 'string' && id.trim()) liveIds.add(id.trim())
   }
   const agents = ctx?.agents
-  if (agents && typeof agents.values === 'function') {
-    for (const agent of agents.values()) {
+  if (agents && typeof agents.list === 'function') {
+    for (const agent of agents.list()) {
       if (agent?.id) registerLive(String(agent.id))
     }
   }
   const sessions = ctx?.get?.('sessions') ?? ctx?.sessions
-  if (sessions && typeof sessions.keys === 'function') {
-    for (const id of sessions.keys()) registerLive(String(id))
+  if (sessions && typeof sessions.list === 'function') {
+    for (const row of sessions.list()) {
+      const id = typeof row === 'string' ? row : row?.id
+      if (id) registerLive(String(id))
+    }
   }
   const bindings = ctx?.get?.('kodeAgents')?.bindings
   if (bindings && typeof bindings.entries === 'function') {
@@ -183,12 +186,13 @@ export async function resolvePartnerBrowserAuthRoute(ctx, data, { readLinks, rea
     ? boundedAuthLookup(() => readArchived(), timeoutMs)
     : Promise.resolve([])
   const runtimePromise = typeof readRuntimeSessions === 'function'
-    ? boundedAuthLookup(() => readRuntimeSessions(), timeoutMs).then(value => Array.isArray(value) ? value : [])
+    ? boundedAuthLookup(() => readRuntimeSessions(), timeoutMs)
     : Promise.resolve([])
   const [links, roster, archivedIds, runtimeSessions] = await Promise.all([linksPromise, rosterPromise, archivedPromise, runtimePromise])
   if (!roster || !Array.isArray(roster.bots) || !roster.bots.length) return null
-  // Fail-closed: if archive projection was requested and failed/timed out, never cross-route.
+  // Fail-closed: if archive projection or runtime session status was requested and failed/timed out, never cross-route.
   if (typeof readArchived === 'function' && !Array.isArray(archivedIds)) return null
+  if (typeof readRuntimeSessions === 'function' && !Array.isArray(runtimeSessions)) return null
 
   const archived = new Set((archivedIds ?? []).map(String))
   const { liveIds, exitedIds, dshIdByAlias } = collectLiveSessionState(ctx, runtimeSessions)
@@ -314,10 +318,10 @@ export function createPartnerBrowserAuthResolver(ctx, backend) {
       .finally(() => { archivedRead = undefined })
   }
   const readRuntimeSessions = () => {
-    if (!backend?.call) return []
+    if (!backend?.call) return null
     return runtimeRead ??= backend.call(RUNTIME_SESSIONS)
-      .then(value => Array.isArray(value?.sessions) ? value.sessions : [])
-      .catch(error => { ctx?.logger?.debug?.('Kode browser auth runtime sessions unavailable: %s', error.message); return [] })
+      .then(value => Array.isArray(value?.sessions) ? value.sessions : null)
+      .catch(error => { ctx?.logger?.debug?.('Kode browser auth runtime sessions unavailable: %s', error.message); return null })
       .finally(() => { runtimeRead = undefined })
   }
   return data => resolvePartnerBrowserAuthRoute(ctx, data, { readLinks, readRoster, readArchived, readRuntimeSessions })
@@ -450,10 +454,10 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
       .finally(() => { archivedRead = undefined })
   }
   const readRuntimeSessions = () => {
-    if (!backend?.call) return []
+    if (!backend?.call) return null
     return runtimeRead ??= backend.call(RUNTIME_SESSIONS)
-      .then(value => Array.isArray(value?.sessions) ? value.sessions : [])
-      .catch(error => { ctx.logger?.debug?.('Kode notification runtime sessions unavailable: %s', error.message); return [] })
+      .then(value => Array.isArray(value?.sessions) ? value.sessions : null)
+      .catch(error => { ctx.logger?.debug?.('Kode notification runtime sessions unavailable: %s', error.message); return null })
       .finally(() => { runtimeRead = undefined })
   }
   // Keep the legacy sessionId on the triggering session. Clicks use targetSessionId.
