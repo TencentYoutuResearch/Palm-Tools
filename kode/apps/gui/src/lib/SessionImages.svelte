@@ -1,5 +1,10 @@
 <script lang="ts">
   import { ipc } from './ipc'
+  import { currentLocale, t } from './i18n'
+  const tr = (key: string) => {
+    void $currentLocale
+    return t(key)
+  }
   let { images, deviceId }: { images?: { id: string; device_id?: string }[]; deviceId?: string } = $props()
   let dialog: HTMLDialogElement
   let selected = $state<{ id: string; url: string }>()
@@ -31,23 +36,23 @@
   {#if visible}
   {#each Array.isArray(images) ? images : [] as image (JSON.stringify([image.device_id, image.id]))}
     {#await load(image)}
-      <span>正在加载图片…</span>
+      <span>{tr('sessionImages.loading')}</span>
     {:then url}
-      <button type="button" aria-label="查看原图" onclick={() => { selected = { id: image.id, url }; dialog.showModal() }}>
-        <img src={url} alt="会话图片" loading="lazy" />
+      <button type="button" aria-label={tr('sessionImages.viewOriginal')} onclick={() => { selected = { id: image.id, url }; dialog.showModal() }}>
+        <img src={url} alt={tr('sessionImages.alt')} loading="lazy" />
       </button>
     {:catch}
-      <span>图片无法加载</span>
+      <span>{tr('sessionImages.loadFailed')}</span>
     {/await}
   {/each}
   {/if}
 </div>
 
-<dialog bind:this={dialog} aria-label="图片预览" onclick={(event) => { if (event.target === dialog) dialog.close() }}>
+<dialog bind:this={dialog} aria-label={tr('sessionImages.preview')} onclick={(event) => { if (event.target === dialog) dialog.close() }}>
   {#if selected}
-    <button type="button" onclick={() => dialog.close()}>关闭</button>
-    <a href={selected.url} download={selected.id}>下载原图</a>
-    <img src={selected.url} alt="会话图片" />
+    <button type="button" onclick={() => dialog.close()}>{tr('memory.common.close')}</button>
+    <a href={selected.url} download={selected.id}>{tr('sessionImages.downloadOriginal')}</a>
+    <img src={selected.url} alt={tr('sessionImages.alt')} />
   {/if}
 </dialog>
 

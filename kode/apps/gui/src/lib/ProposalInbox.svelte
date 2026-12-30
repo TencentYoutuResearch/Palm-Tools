@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { invoke } from './host_bridge'
-  import { currentLocale } from './i18n'
+  import { currentLocale, t } from './i18n'
   import { holdOverlay } from './overlay_guard'
   import type { BotRecord } from './ipc'
 
@@ -20,13 +20,16 @@
   let busy = $state<string | null>(null)
   let error = $state('')
   let waiting = $derived(tasks.filter(task => task.status === 'needs_user'))
-  let zh = $derived($currentLocale === 'zh-CN')
-  let title = $derived(zh ? '提案 / 待办收件箱' : 'Proposal and task inbox')
+  const tr = (key: string) => {
+    void $currentLocale
+    return t(key)
+  }
+  let title = $derived(tr('proposalInbox.title'))
   let actions = $derived([
-    ['approve_once', zh ? '批准本次' : 'Approve once'],
-    ['draft_worktree', zh ? '开草稿' : 'Create draft'],
-    ['trust_category_l3', zh ? '放权此类' : 'Trust category'],
-    ['ignore_demote', zh ? '忽略降权' : 'Dismiss and lower trust'],
+    ['approve_once', tr('proposalInbox.approveOnce')],
+    ['draft_worktree', tr('proposalInbox.createDraft')],
+    ['trust_category_l3', tr('proposalInbox.trustCategory')],
+    ['ignore_demote', tr('proposalInbox.dismissAndLowerTrust')],
   ])
 
   function request(payload?: object) {
@@ -82,9 +85,9 @@
 
 {#if open}
   <section class="drawer" aria-label={title}>
-    <header><strong>{title}</strong><button type="button" onclick={() => { open = false }} aria-label={zh ? '关闭' : 'Close'}>×</button></header>
+    <header><strong>{title}</strong><button type="button" onclick={() => { open = false }} aria-label={tr('memory.common.close')}>×</button></header>
     {#if error}<p role="alert">{error}</p>{/if}
-    {#if !waiting.length && !error}<p>{zh ? '没有待处理事项' : 'Nothing needs your attention.'}</p>{/if}
+    {#if !waiting.length && !error}<p>{tr('proposalInbox.empty')}</p>{/if}
     {#each waiting as task (task.id)}
       {@const bot = bots.find(row => row.id === task.bot)}
       {@const proposal = task.payload.proposal}
@@ -107,12 +110,12 @@
           {#if task.detail}<p>{task.detail}</p>{/if}
           {#if task.kind === 'plan' || task.kind === 'task'}
             <button type="button" disabled={busy !== null} onclick={() => void review(task, task.kind === 'plan' ? 'approve' : 'upsert')}>
-              {zh ? '批准' : 'Approve'}
+              {tr('proposalInbox.approve')}
             </button>
           {/if}
         {/if}
         {#if bot}
-          <button type="button" onclick={() => { open = false; onOpenBot(bot) }}>{zh ? '进入伙伴工作台' : 'Open partner workspace'}</button>
+          <button type="button" onclick={() => { open = false; onOpenBot(bot) }}>{tr('proposalInbox.openPartnerWorkspace')}</button>
         {/if}
       </article>
     {/each}

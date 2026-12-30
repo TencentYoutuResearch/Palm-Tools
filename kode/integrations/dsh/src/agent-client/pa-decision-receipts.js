@@ -1,5 +1,6 @@
-  function decisionCopy(zh, en) {
-    return (kodeLocaleRuntime?.getSnapshot()?.active || 'zh').startsWith('zh') ? zh : en
+  // Decision copy rides the same eight-language Client table as the rest of PA.
+  function decisionCopy(key, params) {
+    return kodeT(key, params)
   }
 
   function PaDecisionReceipts({ revision }) {
@@ -33,30 +34,30 @@
       onClick: () => void submit({ action, ...fields }),
     }, label)
     const note = id => h('input', { className: 'kode-pa-inline-input', maxLength: 2000,
-      placeholder: t('补充理由（可选）', 'Reason (optional)'), value: notes[id] || '',
+      placeholder: t('补充理由（可选）'), value: notes[id] || '',
       onChange: e => setNotes({ ...notes, [id]: e.target.value }) })
     const cards = (queue.requests || []).map(({ request_id, review, partner_id, question }) =>
       h('article', { key: request_id, className: 'kode-pa-section' },
-        h('small', null, t('L2 预审 · ', 'L2 review · ') + partner_id + ' · ' + question),
+        h('small', null, t('L2 预审 · ') + partner_id + ' · ' + question),
         h('h4', null, review.question), h('p', null, review.reason),
         h('small', null, review.evidence), note(request_id),
         h('div', null, ...review.options.map(choice => button(
           (review.recommended_option === choice ? '★ ' : '') + choice, 'choose', { request_id, choice })))))
     const receipts = (queue.receipts || []).filter(r => !queue.feedback?.[r.receipt_id]).map(r =>
       h('details', { key: r.receipt_id, className: 'kode-pa-section' },
-        h('summary', null, t('L1 · PA 已代批 · ', 'L1 · PA approved · ') + r.title),
-        h('small', null, t('策略 · ', 'Policy · ') + r.policy_id),
+        h('summary', null, t('L1 · PA 已代批 · ') + r.title),
+        h('small', null, t('策略 · ') + r.policy_id),
         h('p', null, [r.answer, r.reason].filter(Boolean).join(' · ')), note(r.receipt_id),
-        button(t('认可 ✓', 'Endorse ✓'), 'endorse', { receipt_id: r.receipt_id }),
-        button(t('推翻 ↩', 'Override ↩'), 'override', { receipt_id: r.receipt_id })))
+        button(t('认可 ✓'), 'endorse', { receipt_id: r.receipt_id }),
+        button(t('推翻 ↩'), 'override', { receipt_id: r.receipt_id })))
     const policies = (queue.policies || []).filter(row => row.promotable || row.policy.candidate).map(({ policy: p, promotable }) =>
       h('article', { key: p.policy_id, className: 'kode-pa-section' },
-        h('strong', null, p.scope + ' · ' + p.trigger_condition), h('p', null, p.decision_rule.replace('\nWhy: ', t('\n理由：', '\nWhy: '))),
-        button(promotable ? t('确认晋升至 L1', 'Promote to L1') : t('确认 L2 策略', 'Confirm L2 policy'),
+        h('strong', null, p.scope + ' · ' + p.trigger_condition), h('p', null, p.decision_rule.replace('\nWhy: ', '\n' + t('理由：'))),
+        button(promotable ? t('确认晋升至 L1') : t('确认 L2 策略'),
           promotable ? 'promote' : 'confirm', { policy_id: p.policy_id }),
-        !promotable && button(t('忽略', 'Dismiss'), 'dismiss', { policy_id: p.policy_id })))
+        !promotable && button(t('忽略'), 'dismiss', { policy_id: p.policy_id })))
     if (!error && !cards.length && !receipts.length && !policies.length) return null
-    return h('section', { className: 'kode-pa-decisions', 'aria-label': t('决策与回执', 'Decisions and receipts') },
+    return h('section', { className: 'kode-pa-decisions', 'aria-label': t('决策与回执') },
       h('style', null, `
         .kode-pa-decisions { display: grid; gap: 12px; min-width: 0; }
         .kode-pa-decisions h4, .kode-pa-decisions p { margin: 6px 0; white-space: pre-wrap; }

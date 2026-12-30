@@ -4235,7 +4235,13 @@
       "ru": "Вы"
     },
     "你：{text}": {
-      "en": "You: {text}"
+      "en": "You: {text}",
+      "ja": "あなた：{text}",
+      "es": "Tú: {text}",
+      "fr": "Vous : {text}",
+      "de": "Du: {text}",
+      "ru": "Вы: {text}",
+      "pt": "Você: {text}"
     },
     "使用 Kode 本机私有配置（仅保存在本机 0600 凭证文件中，不会同步外发）": {
       "en": "Using Kode local private config (stored only in a 0600 credential file on this computer, never synced out)",
@@ -14878,7 +14884,13 @@
       "ru": "Время (cron: минута час день месяц день недели)"
     },
     "昨天": {
-      "en": "Yesterday"
+      "en": "Yesterday",
+      "ja": "昨日",
+      "es": "Ayer",
+      "fr": "Hier",
+      "de": "Gestern",
+      "ru": "Вчера",
+      "pt": "Ontem"
     },
     "是": {
       "en": "Yes",
@@ -19208,13 +19220,13 @@
       "pt": "Espaços de trabalho associados atualmente"
     },
     "理由：": {
-      "en": "Reason:",
-      "de": "Grund:",
-      "es": "Motivo:",
-      "fr": "Motif :",
+      "en": "Reason: ",
       "ja": "理由：",
-      "pt": "Motivo:",
-      "ru": "Причина:"
+      "es": "Motivo: ",
+      "fr": "Motif : ",
+      "de": "Begründung: ",
+      "ru": "Причина: ",
+      "pt": "Motivo: "
     },
     "生成专属本机回调地址与密钥，CI、脚本或外部服务调用即触发": {
       "en": "Generate a dedicated local callback URL and key, triggered by calls from CI, scripts, or external services",
@@ -21982,13 +21994,13 @@
       "pt": "Planejado"
     },
     "计划待审": {
-      "en": "Plan awaiting review",
-      "de": "Plan wartet auf Prüfung",
-      "es": "Plan pendiente de revisión",
-      "fr": "Plan en attente de validation",
-      "ja": "計画の審査待ち",
-      "pt": "Plano aguardando revisão",
-      "ru": "План ожидает проверки"
+      "en": "Plan review",
+      "ja": "審査待ち",
+      "es": "Revisión",
+      "fr": "À valider",
+      "de": "Planprüfung",
+      "ru": "Проверка",
+      "pt": "Revisão"
     },
     "计划待批准": {
       "en": "Plan awaiting approval",
@@ -28246,7 +28258,13 @@
       "en": "Direct →"
     },
     "暂无伙伴与活跃任务": {
-      "en": "No partners or active tasks yet"
+      "en": "No partners or active tasks yet",
+      "ja": "パートナーも進行中のタスクもありません",
+      "es": "Aún no hay socios ni tareas activas",
+      "fr": "Aucun partenaire ni tâche active",
+      "de": "Noch keine Partner oder aktiven Aufgaben",
+      "ru": "Пока нет партнёров и активных задач",
+      "pt": "Ainda não há parceiros ou tarefas ativas"
     },
     "活跃任务": {
       "en": "Active tasks"
@@ -28468,7 +28486,13 @@
       "en": "Alter-Ego file"
     },
     "已沉淀 {sop} 条 SOP · {pending} 项提案待审": {
-      "en": "{sop} SOPs · {pending} proposals pending"
+      "en": "{sop} SOPs · {pending} proposals pending",
+      "ja": "{sop} 件の SOP · {pending} 件の提案が承認待ち",
+      "es": "{sop} SOP · {pending} propuestas pendientes",
+      "fr": "{sop} SOP · {pending} propositions en attente",
+      "de": "{sop} SOPs · {pending} Vorschläge offen",
+      "ru": "{sop} SOP · {pending} предложений на проверке",
+      "pt": "{sop} SOPs · {pending} propostas pendentes"
     },
     "已沉淀 {sop} 条 SOP · 运行就绪": {
       "en": "{sop} SOPs · Ready"
@@ -31817,6 +31841,276 @@
       "de": "Kode starten",
       "ru": "Запустить Kode",
       "pt": "Iniciar Kode"
+    },
+    "{n} 计划待审": {
+      "en": "{n} pending",
+      "ja": "{n} 件審査待ち",
+      "es": "{n} pendientes",
+      "fr": "{n} en attente",
+      "de": "{n} offen",
+      "ru": "{n} ожидают",
+      "pt": "{n} pendentes"
+    },
+    "{n} 待确认": {
+      "en": "{n} awaiting",
+      "ja": "{n} 件確認待ち",
+      "es": "{n} por confirmar",
+      "fr": "{n} à confirmer",
+      "de": "{n} ausstehend",
+      "ru": "{n} требуют подтверждения",
+      "pt": "{n} a confirmar"
+    },
+    "{n} 待回答": {
+      "en": "{n} to answer",
+      "ja": "{n} 件回答待ち",
+      "es": "{n} por responder",
+      "fr": "{n} à répondre",
+      "de": "{n} unbeantwortet",
+      "ru": "{n} без ответа",
+      "pt": "{n} a responder"
+    },
+    "待办：{label}，{title}": {
+      "en": "{label}, {title}",
+      "ja": "{label}、{title}",
+      "es": "{label}, {title}",
+      "fr": "{label}, {title}",
+      "de": "{label}, {title}",
+      "ru": "{label}, {title}",
+      "pt": "{label}, {title}"
+    },
+    "远端": {
+      "en": "Remote",
+      "ja": "リモート",
+      "es": "Remoto",
+      "fr": "Distant",
+      "de": "Remote",
+      "ru": "Удалённый",
+      "pt": "Remoto"
+    },
+    "本地": {
+      "en": "Local",
+      "ja": "ローカル",
+      "es": "Local",
+      "fr": "Local",
+      "de": "Lokal",
+      "ru": "Локальный",
+      "pt": "Local"
+    },
+    "背景信息": {
+      "en": "Background",
+      "ja": "背景情報",
+      "es": "Contexto",
+      "fr": "Contexte",
+      "de": "Hintergrund",
+      "ru": "Контекст",
+      "pt": "Contexto"
+    },
+    "#阻塞": {
+      "en": "#Blocker",
+      "ja": "#ブロッカー",
+      "es": "#Bloqueo",
+      "fr": "#Blocage",
+      "de": "#Blocker",
+      "ru": "#Блокер",
+      "pt": "#Bloqueio"
+    },
+    "伙伴头像视图": {
+      "en": "Partner avatars",
+      "ja": "パートナーアイコン",
+      "es": "Avatares de socios",
+      "fr": "Avatars des partenaires",
+      "de": "Partner-Avatare",
+      "ru": "Аватары партнёров",
+      "pt": "Avatares de parceiros"
+    },
+    "例如：克制色彩、原生 DSH 一致、拒绝杂乱彩色胶囊": {
+      "en": "e.g. Restrained colors, native DSH look, no noisy pills",
+      "ja": "例：落ち着いた配色、DSH 準拠、装飾的なピルなし",
+      "es": "p. ej. Colores sobrios, estilo DSH nativo, sin píldoras llamativas",
+      "fr": "ex. Couleurs sobres, style DSH natif, pas de pastilles criardes",
+      "de": "z. B. Gedeckte Farben, natives DSH-Design, keine bunten Pills",
+      "ru": "напр. Сдержанные цвета, нативный стиль DSH, без пёстрых плашек",
+      "pt": "ex. Cores discretas, visual DSH nativo, sem pílulas coloridas"
+    },
+    "例如：侧栏 0px 对齐、发丝线分层、无溢出": {
+      "en": "e.g. Flush sidebar, hairline dividers, no overflow",
+      "ja": "例：サイドバー 0px 揃え、細線の階層、はみ出しなし",
+      "es": "p. ej. Barra lateral alineada, divisores finos, sin desbordamiento",
+      "fr": "ex. Barre latérale alignée, séparateurs fins, aucun débordement",
+      "de": "z. B. Bündige Seitenleiste, hauchdünne Trennlinien, kein Überlauf",
+      "ru": "напр. Панель в край, тонкие разделители, без переполнения",
+      "pt": "ex. Barra lateral alinhada, divisores finos, sem estouro"
+    },
+    "伙伴 {id}": {
+      "en": "Partner {id}",
+      "ja": "パートナー {id}",
+      "es": "Socio {id}",
+      "fr": "Partenaire {id}",
+      "de": "Partner {id}",
+      "ru": "Партнёр {id}",
+      "pt": "Parceiro {id}"
+    },
+    "模型 {model}": {
+      "en": "Model {model}",
+      "ja": "モデル {model}",
+      "es": "Modelo {model}",
+      "fr": "Modèle {model}",
+      "de": "Modell {model}",
+      "ru": "Модель {model}",
+      "pt": "Modelo {model}"
+    },
+    "启用 PA 代决策": {
+      "en": "Enable PA decisions",
+      "ja": "PA 代決策を有効化",
+      "es": "Activar decisiones de PA",
+      "fr": "Activer les décisions PA",
+      "de": "PA-Entscheidungen aktivieren",
+      "ru": "Включить решения PA",
+      "pt": "Ativar decisões do PA"
+    },
+    "自主级别上限": {
+      "en": "Autonomy cap",
+      "ja": "自律レベル上限",
+      "es": "Límite de autonomía",
+      "fr": "Plafond d'autonomie",
+      "de": "Autonomie-Obergrenze",
+      "ru": "Предел автономии",
+      "pt": "Limite de autonomia"
+    },
+    "观察模式 · 仅记录": {
+      "en": "Observe · Record only",
+      "ja": "観察モード · 記録のみ",
+      "es": "Observar · Solo registrar",
+      "fr": "Observer · Journal seul",
+      "de": "Beobachten · Nur protokollieren",
+      "ru": "Наблюдение · Только запись",
+      "pt": "Observar · Apenas registrar"
+    },
+    "L2 · PA 预审，由你拍板": {
+      "en": "L2 · PA reviews, you decide",
+      "ja": "L2 · PA が事前審査、判断はあなた",
+      "es": "L2 · PA revisa, tú decides",
+      "fr": "L2 · Le PA examine, vous décidez",
+      "de": "L2 · PA prüft, du entscheidest",
+      "ru": "L2 · PA проверяет, решение за вами",
+      "pt": "L2 · O PA revisa, você decide"
+    },
+    "L1 · 命中已授权策略时自动代批": {
+      "en": "L1 · Auto-approve per policy",
+      "ja": "L1 · 許可済みポリシーで自動承認",
+      "es": "L1 · Aprobación automática por política",
+      "fr": "L1 · Approbation auto par règle",
+      "de": "L1 · Automatisch per Richtlinie",
+      "ru": "L1 · Автоодобрение по политике",
+      "pt": "L1 · Aprovação automática por política"
+    },
+    "补充理由（可选）": {
+      "en": "Reason (optional)",
+      "ja": "理由（任意）",
+      "es": "Motivo (opcional)",
+      "fr": "Motif (facultatif)",
+      "de": "Begründung (optional)",
+      "ru": "Причина (необязательно)",
+      "pt": "Motivo (opcional)"
+    },
+    "L2 预审 · ": {
+      "en": "L2 review · ",
+      "ja": "L2 事前審査 · ",
+      "es": "Revisión L2 · ",
+      "fr": "Revue L2 · ",
+      "de": "L2-Prüfung · ",
+      "ru": "Проверка L2 · ",
+      "pt": "Revisão L2 · "
+    },
+    "L1 · PA 已代批 · ": {
+      "en": "L1 · PA approved · ",
+      "ja": "L1 · PA が代行承認 · ",
+      "es": "L1 · PA aprobó · ",
+      "fr": "L1 · PA approuvé · ",
+      "de": "L1 · PA genehmigt · ",
+      "ru": "L1 · PA одобрил · ",
+      "pt": "L1 · PA aprovou · "
+    },
+    "策略 · ": {
+      "en": "Policy · ",
+      "ja": "ポリシー · ",
+      "es": "Política · ",
+      "fr": "Règle · ",
+      "de": "Richtlinie · ",
+      "ru": "Политика · ",
+      "pt": "Política · "
+    },
+    "认可 ✓": {
+      "en": "Endorse ✓",
+      "ja": "認可 ✓",
+      "es": "Respaldar ✓",
+      "fr": "Valider ✓",
+      "de": "Bestätigen ✓",
+      "ru": "Одобрить ✓",
+      "pt": "Endossar ✓"
+    },
+    "推翻 ↩": {
+      "en": "Override ↩",
+      "ja": "撤回 ↩",
+      "es": "Revocar ↩",
+      "fr": "Annuler ↩",
+      "de": "Aufheben ↩",
+      "ru": "Отменить ↩",
+      "pt": "Reverter ↩"
+    },
+    "确认晋升至 L1": {
+      "en": "Promote to L1",
+      "ja": "L1 に昇格",
+      "es": "Promover a L1",
+      "fr": "Promouvoir en L1",
+      "de": "Auf L1 anheben",
+      "ru": "Повысить до L1",
+      "pt": "Promover a L1"
+    },
+    "确认 L2 策略": {
+      "en": "Confirm L2 policy",
+      "ja": "L2 ポリシーを確定",
+      "es": "Confirmar política L2",
+      "fr": "Confirmer la règle L2",
+      "de": "L2-Richtlinie bestätigen",
+      "ru": "Подтвердить политику L2",
+      "pt": "Confirmar política L2"
+    },
+    "决策与回执": {
+      "en": "Decisions and receipts",
+      "ja": "決定と回執",
+      "es": "Decisiones y registros",
+      "fr": "Décisions et reçus",
+      "de": "Entscheidungen und Belege",
+      "ru": "Решения и подтверждения",
+      "pt": "Decisões e recibos"
+    },
+    "本轮已完成": {
+      "en": "Turn completed",
+      "ja": "ターン完了",
+      "es": "Ronda completada",
+      "fr": "Tour terminé",
+      "de": "Run abgeschlossen",
+      "ru": "Раунд завершён",
+      "pt": "Rodada concluída"
+    },
+    "等待你回答": {
+      "en": "Waiting for your answer",
+      "ja": "回答待ち",
+      "es": "Esperando tu respuesta",
+      "fr": "En attente de votre réponse",
+      "de": "Wartet auf deine Antwort",
+      "ru": "Ожидает вашего ответа",
+      "pt": "Aguardando sua resposta"
+    },
+    "等待你批准": {
+      "en": "Waiting for your approval",
+      "ja": "承認待ち",
+      "es": "Esperando tu aprobación",
+      "fr": "En attente de votre approbation",
+      "de": "Wartet auf deine Freigabe",
+      "ru": "Ожидает вашего одобрения",
+      "pt": "Aguardando sua aprovação"
     }
   }
 }

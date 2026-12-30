@@ -436,15 +436,15 @@
     const detail = error instanceof Error ? error.message : String(error)
     const normalized = detail.toLowerCase()
     if (normalized.includes('spawn child failed') || normalized.includes('enoent') || normalized.includes('not found')) {
-      return '找不到 Codex CLI。请确认已安装 Codex CLI，并在 设置 → Backends 中检查命令路径；如果刚安装过 CLI，请重启应用后再试。'
+      return tr('app.sessionStart.notFound')
     }
     if (normalized.includes('permission denied') || normalized.includes('access is denied')) {
-      return 'Codex CLI 没有启动权限。请检查 CLI 文件权限，或在 设置 → Backends 中改用可执行文件的完整路径。'
+      return tr('app.sessionStart.permission')
     }
     if (normalized.includes('cwd') || normalized.includes('working directory') || normalized.includes('directory')) {
-      return '工作目录不可用。请返回并选择一个存在且有权限访问的目录后重试。'
+      return tr('app.sessionStart.cwd')
     }
-    return 'Codex 会话启动失败。请检查 CLI 配置、模型和工作目录后重试。'
+    return tr('app.sessionStart.fallback')
   }
   /** Phase 11.6:已配置的远端 endpoint 列表(含 connected 状态),用于状态栏指示器。
    * 不轮询 —— endpoint 变化时 EndpointDialog 关闭时手动刷新;connected 指向 WS 上线。
@@ -2565,7 +2565,7 @@
           : tr('tab.status.exited'),
       }
     }
-    if (t.cold) return { cls: 'idle', text: '未启动' }
+    if (t.cold) return { cls: 'idle', text: tr('tab.status.notStarted') }
     // 等待用户操作覆盖 idle/busy(语义上"需要你");business 颜色用 attention
     if (t.attention) {
       return {
@@ -3551,9 +3551,9 @@
     {/if}
     {#if bootError}
       <div class="main-error">
-        <strong>部分功能暂时不可用</strong>
-        <span>应用初始化没有完成，但你仍可以使用左侧栏并重试新建会话。</span>
-        <button class="btn-ghost" onclick={() => (bootError = null)}>关闭提示</button>
+        <strong>{tr('app.bootError.title')}</strong>
+        <span>{tr('app.bootError.detail')}</span>
+        <button class="btn-ghost" onclick={() => (bootError = null)}>{tr('app.bootError.dismiss')}</button>
       </div>
     {/if}
     {/if}
@@ -3634,8 +3634,8 @@
                Rust IPC for a session that does not exist yet. -->
           <div class="cold-session" role="status">
             <span class="parked-spinner" aria-hidden="true"></span>
-            <strong>会话已保存，点开后按需恢复</strong>
-            <span>恢复前不会常驻 CLI 进程</span>
+            <strong>{tr('app.coldSession.title')}</strong>
+            <span>{tr('app.coldSession.detail')}</span>
           </div>
         {:else if tab?.transportKind === 'acp'}
           <StructuredSession
@@ -3997,20 +3997,20 @@
     <div
       class="prompt-preview-dialog"
       role="dialog"
-      aria-label="kode-memory prompt 预览"
+      aria-label={tr('app.memoryPrompt.dialogAria')}
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => e.stopPropagation()}
       tabindex="-1"
     >
       <header>
-        <strong>kode-memory 注入预览</strong>
+        <strong>{tr('app.memoryPrompt.title')}</strong>
         <span class="meta">
           {#if memoryPromptEnabled}
-            <Icon name="check" /> 启用中
+            <Icon name="check" /> {tr('app.memoryPrompt.enabled')}
           {:else}
-            <Icon name="x" /> 已禁用
+            <Icon name="x" /> {tr('app.memoryPrompt.disabled')}
           {/if}
-          · {memoryPromptBytes} B · 下次新建 tab 生效
+          · {memoryPromptBytes} B · {tr('app.memoryPrompt.nextTabHint')}
         </span>
         <button onclick={() => (memoryPromptPreviewText = null)} aria-label="close">×</button>
       </header>
@@ -4033,7 +4033,7 @@
 <!-- 文件拖入窗口时的高亮遮罩(覆盖整个窗口:sidebar + 终端 + inspector) -->
 {#if dragOver}
   <div class="drag-drop-overlay" aria-hidden="true">
-    <span>松开以插入 @path 到当前会话</span>
+    <span>{tr('app.dragOverlay.hint')}</span>
   </div>
 {/if}
 

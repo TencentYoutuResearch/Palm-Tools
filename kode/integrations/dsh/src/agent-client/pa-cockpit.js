@@ -2399,8 +2399,8 @@
               })
             } else if (category === 'delegation_route_revision' || item.role || item.bot_id || item.keywords) {
               const parts = [
-                item.bot_id ? `伙伴 ${item.bot_id}` : '',
-                item.model ? `模型 ${item.model}` : '',
+                item.bot_id ? kodeT('伙伴 {id}', { id: item.bot_id }) : '',
+                item.model ? kodeT('模型 {model}', { model: item.model }) : '',
                 item.description || item.summary || item.prompt || (Array.isArray(item.keywords) ? item.keywords.join(', ') : ''),
               ].filter(Boolean)
               rows.push({
@@ -4545,13 +4545,13 @@
             h('span', { className: 'kode-pa-pane-sub' }, config.home_dir),
             action('保存策略', 'policy', savePolicy)),
           h('div', { className: 'kode-pa-policy' },
-            field(decisionCopy('启用 PA 代决策', 'Enable PA decisions'), h('button', { type: 'button', role: 'switch', className: 'kode-pa-switch',
+            field(decisionCopy('启用 PA 代决策'), h('button', { type: 'button', role: 'switch', className: 'kode-pa-switch',
               'aria-checked': !!config.proxy_enabled, onClick: () => patch({ proxy_enabled: !config.proxy_enabled }) })),
-            field(decisionCopy('自主级别上限', 'Autonomy cap'), h('select', { className: 'kode-pa-inline-input', value: config.default_autonomy_cap || 'observe',
+            field(decisionCopy('自主级别上限'), h('select', { className: 'kode-pa-inline-input', value: config.default_autonomy_cap || 'observe',
               onChange: event => patch({ default_autonomy_cap: event.target.value }) },
-              h('option', { value: 'observe' }, decisionCopy('观察模式 · 仅记录', 'Observe · Record only')),
-              h('option', { value: 'L2' }, decisionCopy('L2 · PA 预审，由你拍板', 'L2 · PA reviews, you decide')),
-              h('option', { value: 'L1' }, decisionCopy('L1 · 命中已授权策略时自动代批', 'L1 · Auto-approve per policy')))),
+              h('option', { value: 'observe' }, decisionCopy('观察模式 · 仅记录')),
+              h('option', { value: 'L2' }, decisionCopy('L2 · PA 预审，由你拍板')),
+              h('option', { value: 'L1' }, decisionCopy('L1 · 命中已授权策略时自动代批')))),
             field('每日自动复盘', h('button', { type: 'button', role: 'switch', className: 'kode-pa-switch',
               'aria-checked': config.reflection_enabled, onClick: () => patch({ reflection_enabled: !config.reflection_enabled }) })),
             field('复盘 Cron', input('reflection_cron', 'text')),

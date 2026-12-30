@@ -29,7 +29,7 @@ export function setLocaleModeFromString(value: string | null | undefined) {
 }
 
 export function systemLanguageLabel(): string {
-  return normalizeLocale(navigator.language) === 'zh-CN' ? '中文' : 'English'
+  return t(normalizeLocale(navigator.language) === 'zh-CN' ? 'settings.language.chinese' : 'settings.language.english')
 }
 
 export function effectiveLocale(): Locale {
