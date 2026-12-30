@@ -141,9 +141,11 @@ pub(super) fn sync_rules(dir: &Path, hub: &Hub) -> Result<()> {
 }
 
 pub(super) fn home_path(hub: &Hub) -> Result<PathBuf> {
-    let base = hub
-        .config
-        .database
+    home_for_database(&hub.config.database)
+}
+
+fn home_for_database(database: &Path) -> Result<PathBuf> {
+    let base = database
         .parent()
         .ok_or_else(|| io("missing workbench directory"))?;
     let root = std::env::var_os("KODE_PA_HOME")
@@ -167,6 +169,25 @@ pub(super) fn home_path(hub: &Hub) -> Result<PathBuf> {
     }
     Ok(root)
 }
+
+/// Resolve isolated workbenches relative to their own local store.
+pub(super) fn standalone_home(ctx: &crate::Ctx) -> Result<PathBuf> {
+    home_for_database(&crate::cloud_sync::CloudSyncManager::pa_storage_path(ctx))
+}
+
+/// Decorated identity config straight from `pa.json`, for the Hub-less bridge.
+/// `load_config` migrations stay in memory; no approval gate or CAS is needed
+/// for a read-only projection.
+pub(super) fn disk_config(dir: &Path) -> Result<Value> {
+    if !dir.join("pa.json").is_file() {
+        return Err(io("missing pa.json"));
+    }
+    let mut c = load_config(dir)?.0;
+    super::pa_identity::decorate(dir, &mut c);
+    super::pa_identity::project_scene(None, &mut c);
+    Ok(c)
+}
+
 pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
     let root = home_path(hub)?;
     fs::create_dir_all(&root).map_err(io)?;
@@ -401,7 +422,7 @@ pub(super) fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Re
             persist(&dir, &c)?;
         }
         super::pa_identity::decorate(&dir, &mut c);
-        super::pa_identity::project_scene(hub, &mut c);
+        super::pa_identity::project_scene(Some(hub), &mut c);
         return Ok(c);
     }
     if let Some(name) = path.strip_prefix("files/") {
@@ -750,7 +771,7 @@ fn apply_remote(hub: &Hub, path: &str, sent: &Value, incoming: &Value, version: 
     };
     if path == "config" {
         super::pa_identity::decorate(&dir, &mut current);
-        super::pa_identity::project_scene(hub, &mut current);
+        super::pa_identity::project_scene(Some(hub), &mut current);
     }
     if current == updated {
         current["version"] = json!(version.max(current["version"].as_i64().unwrap_or_default()));
@@ -1172,6 +1193,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hubless_bridge_projects_disk_name_avatars_and_wallpaper() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_ctx, hub) = open_test_hub(tmp.path(), "pa-disk-identity");
+        let dir = ensure_pa_home(&hub).unwrap();
+
+        // A gallery portrait: name, still and wallpaper must all come from
+        // pa.json / the bundled gallery even without a messaging Hub.
+        let mut c = config(&dir).unwrap();
+        c["name"] = json!("智姬");
+        c["avatar"] = json!("gallery/Kode娘");
+        persist(&dir, &c).unwrap();
+        let mut out = json!({"pa_state": {}});
+        super::super::pa_identity::project(None, Some(&dir), &mut out);
+        assert_eq!(out["name"], "智姬");
+        assert_eq!(out["pa_state"]["name"], "智姬");
+        assert_eq!(out["avatar"], "gallery/Kode娘");
+        assert_eq!(out["pa_state"]["avatar"], "gallery/Kode娘");
+        assert_eq!(out["avatar_image"]["mime"], "image/webp");
+        assert_eq!(out["background_display"], "still");
+        assert_eq!(out["background_image"]["mime"], "image/webp");
+        assert_eq!(out["pa_state"]["background_image"]["id"], out["background_image"]["id"]);
+        assert!(disk_config(&dir).unwrap().get("background_image").is_some());
+        assert!(read(&dir, "pa.json").unwrap().contains("智姬"));
+
+        // A custom uploaded portrait keeps its name and still resolves through
+        // the authenticated image store; it has no gallery wallpaper.
+        c["avatar"] = json!("data:image/png;base64,YQ==");
+        persist(&dir, &c).unwrap();
+        let mut custom = json!({"pa_state": {}});
+        super::super::pa_identity::project(None, Some(&dir), &mut custom);
+        assert_eq!(custom["name"], "智姬");
+        assert_eq!(custom["avatar"], "data:image/png;base64,YQ==");
+        assert_eq!(custom["avatar_image"]["id"].as_str().unwrap().len(), 32);
+        assert_eq!(custom["background_display"], "still");
+        assert!(custom["background_image"].is_null());
+
+        // The hard-coded default is only a last resort when there is no home.
+        let mut orphan = json!({"pa_state": {}});
+        super::super::pa_identity::project(None, None, &mut orphan);
+        assert_eq!(orphan["name"], DEFAULT_PA_NAME);
+        assert_eq!(orphan["avatar"], DEFAULT_PA_AVATAR);
+    }
+
+    #[tokio::test]
     async fn legacy_custom_avatar_is_preserved_during_migration() {
         let tmp = tempfile::tempdir().unwrap();
         let pa_dir = tmp.path().join("pa");
@@ -1459,7 +1524,7 @@ mod tests {
         let orphan_ctx = crate::build_test_ctx(crate::Config::default(), "orphan".into());
         assert_eq!(super::super::pa_identity::name(&orphan_ctx), DEFAULT_PA_NAME);
         let mut projected = json!({"pa_state": {}});
-        super::super::pa_identity::project(None, &mut projected);
+        super::super::pa_identity::project(None, None, &mut projected);
         assert_eq!(projected["name"], DEFAULT_PA_NAME);
         assert_eq!(projected["pa_state"]["name"], DEFAULT_PA_NAME);
     }

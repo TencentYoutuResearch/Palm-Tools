@@ -4065,6 +4065,12 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
             &ctx,
         ).unwrap();
 
+        let pa_dir = dir.path().join("pa");
+        std::fs::create_dir_all(&pa_dir).unwrap();
+        std::fs::write(pa_dir.join("pa.json"), json!({
+            "name": "智姬", "avatar": "gallery/Kode娘", "version": 9,
+            "reflection_enabled": true, "reflection_cron": "0 23 * * *"
+        }).to_string()).unwrap();
         hub.start();
         let relay = RelayState::new(
             StaticVerifier::new([("pa-token".into(), "pa-user".into())]),
@@ -4101,6 +4107,29 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
             }
         }).await.unwrap();
 
+        // Exercise the same primary-routed config and account mirror as mobile.
+        let identity: Value = http.get(format!("{base}/api/v1/pa/config"))
+            .bearer_auth("pa-token").send().await.unwrap().error_for_status().unwrap()
+            .json().await.unwrap();
+        assert_eq!(identity["name"], "智姬");
+        assert_eq!(identity["avatar"], "gallery/Kode娘");
+        assert_eq!(identity["background_display"], "still");
+        for key in ["avatar_image", "background_image"] {
+            assert_eq!(identity[key]["mime"], "image/webp");
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let state = read_state().await;
+                if state["name"] == identity["name"] {
+                    for key in ["name", "avatar", "avatar_image", "background_display", "background_image"] {
+                        assert_eq!(state["pa_state"][key], identity[key], "{key}");
+                    }
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await.expect("relay did not mirror the desktop PA identity");
+
         let put_runtime = |config: Value| {
             let request = http.put(format!("{base}/api/v1/pa/runtime")).bearer_auth("pa-token")
                 .json(&config);
@@ -4134,7 +4163,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
         let session: Value = http.get(format!("{base}/api/v1/sessions/{id}"))
             .header("X-Kode-Device", "pa-desktop").bearer_auth("pa-token").send().await.unwrap()
             .error_for_status().unwrap().json().await.unwrap();
-        assert_eq!(session["title"], "Kira");
+        assert_eq!(session["title"], "智姬");
         assert_eq!(session["model"], "pa-initial");
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {

@@ -78,3 +78,21 @@ live in that process, so a second instance would split desktops from phones.
 
 The instance stays resident because desktops keep an agent socket open; they
 upload nothing until a phone opens them.
+
+### Verify mobile PA profile sync
+
+Check the endpoint used by the phone after rollout. The workspace version may
+stay unchanged across builds. A stateful relay must advertise PA config support.
+
+```sh
+curl -fsS "$RELAY_URL/api/v1/healthz" |
+  jq -e '.server_kind == "kode-relay" and (.capabilities | index("pa.config.v1") != null)'
+```
+
+With the desktop connected, compare authenticated GETs for the same account.
+The desktop and relay should agree on `/api/v1/pa/config` and, after document
+sync, on `/api/v1/pa/state` (name, avatar, avatar_image, background_display,
+background_image). Check that the phone loads the primary device's artwork.
+If state only has lease fields and both config and `/api/v1/pa/document-sync`
+return 404, verify the running relay image and gateway routes before rebuilding
+mobile. A missing mirror on a current relay can instead return 503.

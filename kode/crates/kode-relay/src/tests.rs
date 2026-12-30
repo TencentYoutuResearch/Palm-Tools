@@ -2294,11 +2294,15 @@ async fn pa_post_waits_for_ack_and_returns_the_routable_session() {
 #[tokio::test]
 async fn pa_document_mirror_is_monotonic_and_account_scoped() {
     let h = harness_with_db(Some(std::path::Path::new(":memory:"))).await;
+    let health: Value = h.http.get(format!("{}/api/v1/healthz", h.base)).send().await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    assert!(health["capabilities"].as_array().unwrap().contains(&json!("pa.config.v1")));
     let url = format!("{}/api/v1/pa/document-sync", h.base);
+    let wallpaper = json!({"id":"0123456789abcdef0123456789abcdef","mime":"image/webp"});
     for version in [5, 1] {
         let row = json!({"config":{"version":version, "reflection_cron":"0 23 * * *","reflection_enabled":true,
             "name":"Nova","avatar":"gallery/Kode娘","background_display":"still",
-            "background_image":{"id":"0123456789abcdef0123456789abcdef","mime":"image/webp"}}});
+            "background_image":wallpaper, "sop_rules_count":3}});
         let response: Value = h.http.post(&url).bearer_auth(ALICE).json(&row).send().await.unwrap()
             .error_for_status().unwrap().json().await.unwrap();
         assert_eq!(response["config"]["version"],5);
@@ -2308,10 +2312,35 @@ async fn pa_document_mirror_is_monotonic_and_account_scoped() {
         .error_for_status().unwrap().json().await.unwrap();
     assert_eq!(local["version"],5);
     let (_, state) = h.get("/api/v1/pa/state", ALICE_PHONE, "desktop").await;
-    for key in ["name", "avatar", "background_display", "background_image"] {
-        assert_eq!(state["pa_state"][key], local[key]);
-        assert_eq!(state[key], local[key]);
+    // Every identity key the mobile DTO parses must survive both projections.
+    for key in ["name", "avatar", "avatar_image", "background_display", "background_image", "sop_rules_count"] {
+        assert_eq!(state["pa_state"][key], local[key], "{key} in pa_state");
+        assert_eq!(state[key], local[key], "{key} at top level");
     }
+    assert_eq!(local["background_image"], wallpaper);
+    assert_eq!(local["sop_rules_count"], 3);
+
+    // A custom uploaded portrait and a wallpaper switch travel through the
+    // same mirror, so the phone never falls back to "Kira"/starburst/blank.
+    let custom = json!({"id":"abcdef0123456789abcdef0123456789","mime":"image/png"});
+    let row = json!({"config":{"version":6,"base_version":5,"reflection_cron":"0 23 * * *","reflection_enabled":true,
+        "name":"智姬","avatar":"data:image/png;base64,YQ==","avatar_image":custom,
+        "background_display":"off","background_image":null,"sop_rules_count":3}});
+    let response: Value = h.http.post(&url).bearer_auth(ALICE).json(&row).send().await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(response["config"]["version"], 6);
+    let updated: Value = h.http.get(&get).bearer_auth(ALICE_PHONE).send().await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(updated["name"], "智姬");
+    assert_eq!(updated["avatar_image"], custom);
+    assert_eq!(updated["background_display"], "off");
+    assert!(updated["background_image"].is_null());
+    let (_, state) = h.get("/api/v1/pa/state", ALICE_PHONE, "desktop").await;
+    assert_eq!(state["name"], "智姬");
+    assert_eq!(state["pa_state"]["avatar_image"], custom);
+    assert_eq!(state["pa_state"]["background_display"], "off");
+    assert!(state["background_image"].is_null());
+
     assert_eq!(h.http.get(&get).bearer_auth(BOB).send().await.unwrap().status(),503);
     let invalid = json!({"files/AGENT.md":{"version":6,"content":"","sha256":"bad"}});
     assert_eq!(h.http.post(&url).bearer_auth(ALICE).json(&invalid).send().await.unwrap().status(),400);
