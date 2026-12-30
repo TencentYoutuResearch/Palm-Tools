@@ -31619,6 +31619,42 @@
       "de": "Autorisierung abgebrochen.",
       "ru": "Авторизация отменена.",
       "pt": "Autorização cancelada."
+    },
+    "暂不可用": {
+      "en": "Unavailable",
+      "ja": "利用不可",
+      "es": "No disponible",
+      "fr": "Indisponible",
+      "de": "Nicht verfügbar",
+      "ru": "Недоступно",
+      "pt": "Indisponível"
+    },
+    "Antigravity 当前在您所在地区不可用。": {
+      "en": "Antigravity is not currently available in your location.",
+      "ja": "Antigravity は現在お住まいの地域では利用できません。",
+      "es": "Antigravity no está disponible actualmente en tu ubicación.",
+      "fr": "Antigravity n’est pas disponible dans votre région pour le moment.",
+      "de": "Antigravity ist an deinem Standort derzeit nicht verfügbar.",
+      "ru": "Antigravity сейчас недоступен в вашем регионе.",
+      "pt": "O Antigravity não está disponível na sua região no momento."
+    },
+    "Antigravity 账号资格校验失败。": {
+      "en": "Antigravity account eligibility check failed.",
+      "ja": "Antigravity アカウントの利用資格確認に失敗しました。",
+      "es": "Falló la verificación de elegibilidad de la cuenta de Antigravity.",
+      "fr": "Échec de la vérification d’éligibilité du compte Antigravity.",
+      "de": "Die Berechtigungsprüfung für das Antigravity-Konto ist fehlgeschlagen.",
+      "ru": "Не удалось проверить соответствие аккаунта требованиям Antigravity.",
+      "pt": "Falha na verificação de elegibilidade da conta do Antigravity."
+    },
+    "Antigravity CLI 暂时无法读取额度。": {
+      "en": "Antigravity CLI could not retrieve quota.",
+      "ja": "Antigravity CLI で現在残量を読み取れません。",
+      "es": "Antigravity CLI no pudo obtener la cuota.",
+      "fr": "Antigravity CLI n’a pas pu récupérer le quota.",
+      "de": "Antigravity CLI konnte das Kontingent derzeit nicht abrufen.",
+      "ru": "Antigravity CLI временно не удаётся получить квоту.",
+      "pt": "A CLI do Antigravity não conseguiu obter a cota no momento."
     }
   }
 }
