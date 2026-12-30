@@ -45,6 +45,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include composer-attachments.js
   // @include pa-decision-receipts.js
   // @include pa-cockpit.js
+  // @include onboarding-style.js
+  // @include onboarding.js
   // @include activity-center.js
   let openHubPage
   // @include bots-page.js
@@ -86,6 +88,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     installGlobalActivitySubscriptions(ctx)
     avatarContext = ctx
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-media-preview' }, FloatingMediaPreview))
+    ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-setup' }, OnboardingRoot))
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-external-open-notice' }, ExternalOpenNotice))
     installKodeImageZoom(ctx)
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-avatar-dialog' }, AvatarDialog))

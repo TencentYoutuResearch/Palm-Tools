@@ -335,9 +335,10 @@
             disabled: busy || !data || drafts[field.key] === undefined || String(drafts[field.key]) === String(configured(field)) }, '保存')))),
       error && h('p', { className: 'kode-config-note', role: 'status' }, error))
   }
-  function SessionBehaviorSettings({ host, slots }) {
+  function SessionBehaviorSettings({ host, slots, close }) {
     const settings = useIntegrationSettings(host), { data, busy, error, update } = settings
     return h(React.Fragment, null,
+      host === 'local' && h(Button, { onClick: () => { close?.(); window.dispatchEvent(new Event('kode-open-setup')) } }, kodeT('重新打开新手引导')),
       h(SettingsTitle, { icon: IconClockOutlineRegular, note: '管理任务中断续接、协作会话自动清理与归档保留阈值。' }, '会话生命周期'),
       // The row's wording is fixed, so it renders at once; only the switch waits for the host.
       !error || data ? h('div', { className: 'kode-settings-card', 'aria-busy': !data || undefined },

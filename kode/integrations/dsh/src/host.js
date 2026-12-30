@@ -1,3 +1,4 @@
+import { registerOnboarding } from './onboarding-api.js'
 import { installOwnerNativeCommands } from './native-commands.js'
 import { cleanToolResult } from './tool-result.js'
 import { createDeliveryTracker, deliveryInputId, DeliveryEvidenceUnavailable } from './delivery-tracker.js'
@@ -1232,6 +1233,7 @@ export async function apply(ctx, config = {}) {
     runtimeCtx.inject(['webServer', 'connection', 'agentDefaultModel'], async webCtx => {
       const { registerAgentApi } = await import('./agent-api.js')
       webCtx.effect(() => registerAgentHubApi(webCtx, { hub, backend: admin, service }), 'kode.agent-hub-api')
+      webCtx.effect(() => registerOnboarding(webCtx, admin, service), 'kode.onboarding')
       webCtx.effect(() => registerAgentApi(webCtx, service), 'kode.agent-api')
       if (service.appearance) {
         const { registerAvatarApi, registerInterfacePreferencesApi } = await import('./session-appearance.js')

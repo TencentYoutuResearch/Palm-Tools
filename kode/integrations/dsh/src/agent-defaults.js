@@ -80,7 +80,9 @@ export async function findExecutable(command, path = undefined, cwd = process.cw
   const explicitPath = command.includes('/') || command.includes(sep)
   const searchPath = effectiveCliPath(path, { home })
   const grok = command === 'grok'
-  const preferred = grok ? [join(env.GROK_HOME || join(home, '.grok'), 'bin'), join(home, '.local', 'bin')] : []
+  const vendorBin = command === 'opencode' ? join(home, '.opencode', 'bin')
+    : ['kimi', 'kimi-code'].includes(command) ? join(env.KIMI_CODE_HOME || join(home, '.kimi-code'), 'bin') : null
+  const preferred = vendorBin && path === undefined ? [vendorBin] : grok ? [join(env.GROK_HOME || join(home, '.grok'), 'bin'), join(home, '.local', 'bin')] : []
   const directories = explicitPath ? [''] : [...new Set([...preferred, ...searchPath.split(delimiter).filter(Boolean)])]
   const suffixes = process.platform === 'win32' && !extname(command) ? WINDOWS_EXECUTABLE_SUFFIXES : ['']
   for (const directory of directories) {
@@ -106,11 +108,16 @@ export async function requireProfileExecutable(profile, cwd) {
 
 export async function agentDefaults(path = undefined, env = process.env) {
   const types = structuredClone(AGENT_TYPES)
-  await Promise.all(Object.entries({ codex: ['codex'], claude: ['claude'], codebuddy:['codebuddy'], cursor: ['grok', 'cursor-agent'], antigravity: ['agy'] }).map(async ([type, commands]) => {
+  const commandsByType = {
+    codex: ['codex'], claude: ['claude'], codebuddy: ['codebuddy'],
+    cursor: ['grok', 'cursor-agent', 'agent'], gemini: ['gemini'],
+    opencode: ['opencode'], kimi: ['kimi', 'kimi-code'], antigravity: ['agy'],
+  }
+  await Promise.all(Object.entries(commandsByType).map(async ([type, commands]) => {
     let resolved
     for (const command of commands) { resolved = await findExecutable(command, path, undefined, env); if (resolved) break }
     types[type] = { ...types[type], executable: resolved ?? commands[0], available: Boolean(resolved) }
   }))
   return types
 }
-export const builtinProfiles = types => ['dsh', 'codex', 'cursor', 'claude', 'codebuddy', 'antigravity'].map(type => ({ id: `builtin-${type}`, name: types[type].name, type, ...(type === 'dsh' ? {} : { executable: types[type].executable, args: [], env: {} }) }))
+export const builtinProfiles = types => ['dsh', 'codex', 'cursor', 'claude', 'codebuddy', 'antigravity', 'gemini', 'opencode', 'kimi'].map(type => ({ id: `builtin-${type}`, name: types[type].name, type, ...(type === 'dsh' ? {} : { executable: types[type].executable, args: [], env: {} }) }))
