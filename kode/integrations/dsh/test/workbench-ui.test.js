@@ -11,6 +11,7 @@ import { readWorkbenchUi } from '../scripts/read-workbench-ui.js'
 import {
   buildDshDotView,
   isAllGroupsSelected,
+  renderBackendAvatar,
   renderDshTopFilters,
   renderUsageIsland,
   renderUsageTable,
@@ -1673,4 +1674,57 @@ document.getElementById('out').textContent = JSON.stringify({
       await rm(dir, { recursive: true, force: true })
     }
   }
+})
+
+test('built-in notch avatars render unified monochrome masks across all 14 providers while preserving custom gallery avatars', () => {
+  const usageIslandCss = readFileSync(new URL('../packages/chat/usage-island.css', import.meta.url), 'utf8')
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity).filter(Boolean) })
+  const find = (node, pred) => node && typeof node === 'object' ? pred(node) ? node : (node.children ?? []).map(c => find(c, pred)).find(Boolean) : undefined
+
+  // Even when /api/kode/model-quota populates default built-in avatar URLs (id: null), built-in backends use -mono CSS masks.
+  const quotaSnapshot = {
+    avatars: {
+      codex: { id: null, url: '/api/kode/avatars/media?type=codex&state=idle' },
+      cursor: { id: null, url: '/api/kode/avatars/media?type=cursor&state=idle' },
+      antigravity: { id: 'gallery/owl', url: '/api/kode/avatars/media?avatar=gallery/owl&state=idle' },
+    },
+  }
+
+  for (const [backend, monoType] of [
+    ['codex', 'codex-mono'],
+    ['tcodex', 'codex-mono'],
+    ['cursor', 'cursor-mono'],
+    ['claude', 'claude-mono'],
+    ['codebuddy', 'codebuddy-mono'],
+    ['kiro', 'kiro-mono'],
+    ['copilot', 'copilot-mono'],
+    ['gemini', 'gemini-mono'],
+    ['kimi', 'kimi-mono'],
+    ['opencode', 'opencode-mono'],
+    ['pi', 'pi-mono'],
+    ['amp', 'amp-mono'],
+    ['grok', 'grok-mono'],
+    ['droid', 'droid-mono'],
+    ['dsh', 'kode-mono'],
+  ]) {
+    const node = renderBackendAvatar(h, backend, quotaSnapshot, 14)
+    assert.equal(node.props['data-custom'], undefined, `${backend} is not marked custom`)
+    const mask = find(node, n => n.props?.className === 'kode-cli-avatar-mask')
+    assert.ok(mask, `${backend} renders via .kode-cli-avatar-mask`)
+    assert.equal(mask.props.style.maskImage, `url("/api/kode/avatars/media?type=${monoType}&state=idle")`)
+    assert.equal(mask.props.style['--kode-av-tint'], undefined, `${backend} inherits theme-adaptive --nb-icon-ink`)
+    assert.equal(find(node, n => n.type === 'img'), undefined, `${backend} does not render raw boxed PNG`)
+  }
+
+  // Custom gallery avatars remain full-color cover images.
+  const customAgy = renderBackendAvatar(h, 'antigravity', quotaSnapshot, 14)
+  assert.equal(customAgy.props['data-custom'], 'true')
+  const img = find(customAgy, n => n.type === 'img')
+  assert.equal(img?.props?.src, '/api/kode/avatars/media?avatar=gallery/owl&state=idle')
+  assert.equal(find(customAgy, n => n.props?.className === 'kode-cli-avatar-mask'), undefined)
+
+  // CSS defines dark/light --nb-icon-ink and locks the collapsed dark notch pill to light-on-dark ink.
+  assert.match(usageIslandCss, /--nb-avatar-bg:#171d26;--nb-icon-ink:#f1f5f9;/)
+  assert.match(usageIslandCss, /--nb-avatar-bg:#eef2f8;--nb-icon-ink:#1e293b;/)
+  assert.match(usageIslandCss, /\.kode-token-notch\{--nb-avatar-bg:#171d26;--nb-icon-ink:#f1f5f9;/)
 })

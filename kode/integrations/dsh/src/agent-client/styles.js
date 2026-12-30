@@ -2661,6 +2661,7 @@ body[data-ds-dark-theme] .kode-bots-list.is-rail .kode-bot-rail-item[data-bot-st
 .kode-notch-cli-avatar{position:relative;display:inline-flex;align-items:center;justify-content:center;flex:none;width:var(--kode-notch-av-size,18px);height:var(--kode-notch-av-size,18px);border-radius:50%;corner-shape:round;background:var(--dsw-alias-bg-module-platform);box-shadow:0 0 0 1.5px var(--dsw-alias-bg-base)}
 .kode-notch-cli-avatar-art{display:inline-flex;align-items:center;justify-content:center;width:100%;height:100%;border-radius:inherit;overflow:hidden}
 .kode-notch-cli-avatar-art>img{display:block;width:80%;height:80%;object-fit:contain}
+.kode-notch-cli-avatar-mask{display:block;width:80%;height:80%;background:var(--dsw-alias-label-primary,currentColor);mask-repeat:no-repeat;mask-position:center;mask-size:contain;-webkit-mask-repeat:no-repeat;-webkit-mask-position:center;-webkit-mask-size:contain}
 .kode-notch-cli-avatar[data-custom=true] .kode-notch-cli-avatar-art>img{width:100%;height:100%;object-fit:cover}
 .kode-notch-cli-monogram{font-size:9px;font-weight:700;line-height:1;color:var(--dsw-alias-label-secondary)}
 .kode-notch-cli-dot{position:absolute;right:-2px;bottom:-2px;width:7px;height:7px;border-radius:50%;corner-shape:round;box-shadow:0 0 0 1.5px var(--dsw-alias-bg-base);background:var(--dsw-alias-label-tertiary)}

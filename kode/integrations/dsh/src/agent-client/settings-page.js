@@ -3,11 +3,11 @@
     { key: 'claude', name: 'Claude', iconType: 'claude', monogram: 'CL' },
     { key: 'antigravity', name: 'Antigravity', iconType: 'antigravity', monogram: 'AG' },
     { key: 'cursor', name: 'Cursor', iconType: 'cursor', monogram: 'CU' },
-    { key: 'copilot', name: 'Copilot', iconType: null, monogram: 'CP' },
+    { key: 'copilot', name: 'Copilot', iconType: 'copilot', monogram: 'CP' },
     { key: 'tcodex', name: 'TCodex', iconType: 'codex', monogram: 'TC' },
-    { key: 'gemini', name: 'Gemini CLI', iconType: null, monogram: 'GM' },
+    { key: 'gemini', name: 'Gemini CLI', iconType: 'gemini', monogram: 'GM' },
     { key: 'tclaude', name: 'TClaude', iconType: 'claude', monogram: 'TL' },
-    { key: 'kimi', name: 'Kimi CLI', iconType: null, monogram: 'KM' },
+    { key: 'kimi', name: 'Kimi CLI', iconType: 'kimi', monogram: 'KM' },
   ]
   const NOTCH_METRIC_OPTIONS = [
     { value: 'tokens', label: 'Token 用量' },
@@ -61,17 +61,24 @@
   }
   function notchCliAvatar(item, quotaData, size = 18, dotLevel = null) {
     const custom = quotaData?.avatars?.[item.key] ?? (item.key === 'antigravity' ? quotaData?.avatars?.agy : null)
-    const rawUrl = custom?.url ?? (item.iconType ? `/api/kode/avatars/media?type=${encodeURIComponent(item.iconType)}&state=idle` : null)
+    const isCustomGallery = Boolean(custom?.id && custom?.url)
+    const monoType = !isCustomGallery && item.iconType ? `${item.iconType}-mono` : null
+    const rawUrl = isCustomGallery
+      ? custom.url
+      : (monoType ? `/api/kode/avatars/media?type=${encodeURIComponent(monoType)}&state=idle` : (custom?.url ?? null))
     const url = rawUrl && (transport && !rawUrl.startsWith('data:') ? transport.path(rawUrl, 'local') : rawUrl)
+    const isMask = Boolean(monoType && url)
     return h('span', {
       className: 'kode-notch-cli-avatar',
       'data-backend': item.key,
-      'data-custom': custom?.id ? 'true' : undefined,
+      'data-custom': isCustomGallery ? 'true' : undefined,
       style: { '--kode-notch-av-size': `${size}px` },
       'aria-hidden': true,
     },
     h('span', { className: 'kode-notch-cli-avatar-art' },
-      url ? h('img', { src: url, alt: '' }) : h('span', { className: 'kode-notch-cli-monogram' }, item.monogram || item.name.slice(0, 2).toUpperCase())),
+      isMask
+        ? h('span', { className: 'kode-notch-cli-avatar-mask', style: { maskImage: `url("${url}")`, WebkitMaskImage: `url("${url}")` } })
+        : url ? h('img', { src: url, alt: '' }) : h('span', { className: 'kode-notch-cli-monogram' }, item.monogram || item.name.slice(0, 2).toUpperCase())),
     dotLevel && h('i', { className: 'kode-notch-cli-dot', 'data-level': dotLevel }))
   }
   function NotchCliSelector({ snapshot, disabled, onChange }) {
