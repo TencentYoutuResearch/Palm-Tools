@@ -186,7 +186,40 @@ function buildQuotaRingPatch(preferences, backend, which, entryKey, entries = []
 const usagePalette = ['#88e5b2', '#78b8ff', '#e6a58b', '#bdabff', '#f1cd78', '#ef96bd', '#63d5d1', '#d5b899']
 const usageDimensions = { backend: 'Agent', model: '模型', source: '设备' }
 const usageBackendNames = {codex:'Codex',tcodex:'TCodex',claude:'Claude',tclaude:'TClaude','claude-internal':'Claude Int',codebuddy:'CodeBuddy',antigravity:'Antigravity',agy:'Antigravity',cursor:'Cursor',dsh:'DSH',opencode:'OpenCode',gemini:'Gemini',kimi:'Kimi',pi:'Pi',amp:'Amp',copilot:'Copilot',grok:'Grok',kiro:'Kiro',droid:'Droid'}
-const builtinAvatarTypes = {codex:'codex',tcodex:'codex',claude:'claude',tclaude:'claude','claude-internal':'claude',codebuddy:'codebuddy',antigravity:'antigravity',agy:'antigravity',cursor:'cursor',dsh:'dsh'}
+// Built-in notch icons keep original brand colors on transparent backgrounds:
+// - 4 native transparent colorful marks (`claude`, `antigravity`, `gemini`, `amp`)
+// - 4 de-boxed transparent colorful marks (`codex`, `codebuddy`, `kiro`, `kode`)
+// - 7 native monochrome white marks rendered via theme-adaptive CSS mask (`cursor`, `copilot`, `kimi`, `opencode`, `pi`, `grok`, `droid`)
+const builtinNotchAvatars = {
+  codex: { type: 'codex-transparent', mask: false },
+  tcodex: { type: 'codex-transparent', mask: false },
+  claude: { type: 'claude', mask: false },
+  tclaude: { type: 'claude', mask: false },
+  'claude-code': { type: 'claude', mask: false },
+  claudecode: { type: 'claude', mask: false },
+  'claude-internal': { type: 'claude', mask: false },
+  codebuddy: { type: 'codebuddy-transparent', mask: false },
+  tcodebuddy: { type: 'codebuddy-transparent', mask: false },
+  antigravity: { type: 'antigravity', mask: false },
+  agy: { type: 'antigravity', mask: false },
+  gemini: { type: 'gemini', mask: false },
+  amp: { type: 'amp', mask: false },
+  kiro: { type: 'kiro-transparent', mask: false },
+  'kiro-cli': { type: 'kiro-transparent', mask: false },
+  dsh: { type: 'kode-transparent', mask: false },
+  kode: { type: 'kode-transparent', mask: false },
+  'deepseek-harness': { type: 'kode-transparent', mask: false },
+  cursor: { type: 'cursor-mono', mask: true },
+  'cursor-agent': { type: 'cursor-mono', mask: true },
+  copilot: { type: 'copilot-mono', mask: true },
+  'github-copilot': { type: 'copilot-mono', mask: true },
+  githubcopilot: { type: 'copilot-mono', mask: true },
+  kimi: { type: 'kimi-mono', mask: true },
+  opencode: { type: 'opencode-mono', mask: true },
+  pi: { type: 'pi-mono', mask: true },
+  grok: { type: 'grok-mono', mask: true },
+  droid: { type: 'droid-mono', mask: true },
+}
 const usageBackendMonograms = {copilot:'CP',gemini:'GM',kimi:'KM',opencode:'OC',pi:'PI',amp:'AM',grok:'GK',kiro:'KR',droid:'DR'}
 
 function usageGroupRows(rows, dimension) {
@@ -477,20 +510,25 @@ function formatQuotaReset(window, now = new Date()) {
   return { date, hasReset, resetTime, resetHint }
 }
 
-function renderBackendAvatar(h, backend, quotaSnapshot, size = 16, dotLevel = null, resolveAvatar = null) {
-  const key = String(backend ?? '').toLowerCase()
-  const custom = quotaSnapshot?.avatars?.[key] ?? (key === 'agy' ? quotaSnapshot?.avatars?.antigravity : null) ?? resolveAvatar?.(key) ?? null
-  const builtin = !resolveAvatar ? builtinAvatarTypes[key] : null
-  const url = custom?.url ?? (builtin ? `/api/kode/avatars/media?type=${builtin}&state=idle` : null)
-  const isCustomGallery = Boolean(custom?.id)
-  const isMask = Boolean(custom?.mask && url)
+export function renderBackendAvatar(h, backend, quotaSnapshot, size = 16, dotLevel = null, resolveAvatar = null) {
+  const key = String(backend ?? '').trim().toLowerCase()
+  const snapshotAvatar = quotaSnapshot?.avatars?.[key] ?? (key === 'agy' ? quotaSnapshot?.avatars?.antigravity : null) ?? null
+  const isCustomGallery = Boolean(snapshotAvatar?.id && snapshotAvatar?.url)
+  const resolved = isCustomGallery ? null : (resolveAvatar?.(key) ?? null)
+  const builtin = !isCustomGallery && !resolveAvatar ? builtinNotchAvatars[key] : null
+  const url = isCustomGallery
+    ? snapshotAvatar.url
+    : (resolved?.url ?? (builtin ? `/api/kode/avatars/media?type=${builtin.type}&state=idle` : (snapshotAvatar?.url ?? null)))
+  const isMask = !isCustomGallery && Boolean((resolved ? resolved.mask : builtin?.mask) && url)
+  const tint = resolved?.tint ?? null
   const name = usageBackendNames[key] ?? backend ?? '?'
-  const monogram = custom?.fallback ?? usageBackendMonograms[key] ?? String(name).slice(0, 2).toUpperCase()
+  const monogram = resolved?.fallback ?? usageBackendMonograms[key] ?? String(name).slice(0, 2).toUpperCase()
+  const maskStyle = { maskImage: `url("${url}")`, WebkitMaskImage: `url("${url}")`, ...(tint ? { '--kode-av-tint': tint } : {}) }
   return h('span', { className: 'kode-cli-avatar', 'data-backend': key, 'data-custom': isCustomGallery ? 'true' : undefined,
     style: { '--kode-av-size': size + 'px' }, 'aria-hidden': true },
     h('span', { className: 'kode-cli-avatar-art' },
       isMask
-        ? h('span', { className: 'kode-cli-avatar-mask', style: { '--kode-av-tint': custom.tint || '#dce3ee', maskImage: `url("${url}")`, WebkitMaskImage: `url("${url}")` } })
+        ? h('span', { className: 'kode-cli-avatar-mask', style: maskStyle })
         : url ? h('img', { src: url, alt: '' }) : h('span', { className: 'kode-cli-avatar-monogram' }, monogram)),
     dotLevel && h('i', { className: 'kode-cli-dot', 'data-level': dotLevel }))
 }

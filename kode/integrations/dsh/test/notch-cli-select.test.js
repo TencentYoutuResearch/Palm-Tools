@@ -51,6 +51,10 @@ test('notch CLI avatar CSS binds --kode-notch-av-size, splits builtin/custom fit
   )
   assert.match(
     source,
+    /\.kode-notch-cli-avatar-mask\{display:block;width:80%;height:80%;background:var\(--dsw-alias-label-primary,currentColor\);/,
+  )
+  assert.match(
+    source,
     /\.kode-notch-cli-avatar\[data-custom=true\] \.kode-notch-cli-avatar-art>img\{width:100%;height:100%;object-fit:cover\}/,
   )
   assert.match(
@@ -69,16 +73,29 @@ test('notchCliAvatar sets data-custom only for custom gallery avatars and respec
     },
   }
 
-  const customNode = notchCliAvatar({ key: 'codex', name: 'Codex', iconType: 'codex', monogram: 'CX' }, quotaData, 17, null)
+  const customNode = notchCliAvatar({ key: 'codex', name: 'Codex', iconType: 'codex-transparent', monochrome: false, monogram: 'CX' }, quotaData, 17, null)
   assert.equal(customNode.props['data-custom'], 'true')
   assert.equal(customNode.props.style['--kode-notch-av-size'], '17px')
   assert.equal(findAll(customNode, n => n.props?.className === 'kode-notch-cli-dot').length, 0)
+  assert.equal(findAll(customNode, n => n.type === 'img').length, 1, 'custom gallery avatar renders full-color img')
 
-  const builtinNode = notchCliAvatar({ key: 'claude', name: 'Claude', iconType: 'claude', monogram: 'CL' }, quotaData, 18, 'ok')
-  assert.equal(builtinNode.props['data-custom'], undefined)
-  assert.equal(builtinNode.props.style['--kode-notch-av-size'], '18px')
-  const okDot = findAll(builtinNode, n => n.props?.className === 'kode-notch-cli-dot')[0]
+  const builtinClaude = notchCliAvatar({ key: 'claude', name: 'Claude', iconType: 'claude', monochrome: false, monogram: 'CL' }, quotaData, 18, 'ok')
+  assert.equal(builtinClaude.props['data-custom'], undefined)
+  assert.equal(builtinClaude.props.style['--kode-notch-av-size'], '18px')
+  const claudeImg = findAll(builtinClaude, n => n.type === 'img')[0]
+  assert.ok(claudeImg && claudeImg.props.src.includes('type=claude&state=idle'), 'native transparent colorful Claude renders img without mask')
+  const okDot = findAll(builtinClaude, n => n.props?.className === 'kode-notch-cli-dot')[0]
   assert.equal(okDot?.props['data-level'], 'ok')
+
+  const builtinCodex = notchCliAvatar({ key: 'codex', name: 'Codex', iconType: 'codex-transparent', monochrome: false, monogram: 'CX' }, { avatars: { codex: { id: null, url: '/api/kode/avatars/media?type=codex&state=idle' } } }, 18, 'ok')
+  assert.equal(builtinCodex.props['data-custom'], undefined)
+  const codexImg = findAll(builtinCodex, n => n.type === 'img')[0]
+  assert.ok(codexImg && codexImg.props.src.includes('type=codex-transparent&state=idle'), 'built-in Codex ignores boxed URL and renders de-boxed transparent colorful img')
+  assert.equal(findAll(builtinCodex, n => n.props?.className === 'kode-notch-cli-avatar-mask').length, 0)
+
+  const builtinCursor = notchCliAvatar({ key: 'cursor', name: 'Cursor', iconType: 'cursor-mono', monochrome: true, monogram: 'CU' }, { avatars: { cursor: { id: null, url: '/api/kode/avatars/media?type=cursor&state=idle' } } }, 18, 'ok')
+  const cursorMask = findAll(builtinCursor, n => n.props?.className === 'kode-notch-cli-avatar-mask')[0]
+  assert.ok(cursorMask && cursorMask.props.style.maskImage.includes('type=cursor-mono&state=idle'), 'monochrome white Cursor uses theme-adaptive CSS mask')
 
   const agyAliasNode = notchCliAvatar({ key: 'antigravity', name: 'Antigravity', iconType: 'antigravity', monogram: 'AG' }, quotaData, 18, 'absent')
   assert.equal(agyAliasNode.props['data-custom'], 'true')
