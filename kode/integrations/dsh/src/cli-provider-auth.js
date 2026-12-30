@@ -4,8 +4,10 @@ import { join } from 'node:path'
 const keys = new Map()
 const variables = { gemini: 'GEMINI_API_KEY', opencode: 'OPENCODE_API_KEY', kimi: 'KIMI_API_KEY', claude: 'ANTHROPIC_API_KEY' }
 export function setSessionKey(profile, value) {
-  if (!Object.hasOwn(variables, profile.type) || typeof value !== 'string' || !/^\S{8,4096}$/.test(value)) throw new Error('Invalid API key')
-  keys.set(profile.id, { executable: profile.executable, type: profile.type, value })
+  if (!Object.hasOwn(variables, profile.type) || typeof value !== 'string' || !/^[^\s\x00-\x1f]{8,4096}$/u.test(value)) throw new Error('Invalid API key')
+  const item = { executable: profile.executable, type: profile.type, value }
+  keys.set(profile.id, item)
+  return () => { if (keys.get(profile.id) === item) keys.delete(profile.id) }
 }
 export function sessionKeyEnv(profile) {
   const item = keys.get(profile.id)

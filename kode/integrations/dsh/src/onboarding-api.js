@@ -17,6 +17,7 @@ export function buildTeam(mode, strong, fast = strong) {
 }
 export function registerOnboarding(ctx, backend, service) {
   const access = createCliAccess()
+  const clearKeys = new Map()
   const dispose = ctx.webServer.register({ kind: 'exact', path: '/api/kode/onboarding/apply-team', handler: async (req, res, peer) => {
     const reply = (code, data) => {
       res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' })
@@ -38,13 +39,13 @@ export function registerOnboarding(ctx, backend, service) {
       const profile = profiles.find(p => p.id === input.profileId)
       if (input.action === 'key') {
         if (!profile || !(await access.run(profile, 'cli-access')).installed) return reply(400, {})
-        setSessionKey(profile, input.key)
+        clearKeys.set(profile.id, setSessionKey(profile, input.key))
         return reply(200, { ok: true })
       }
       const change = { action: 'apply_team', mode: input.mode }
       if (input.mode !== 'skip') {
         if (!profile || (await access.run(profile, 'cli-auth-status')).login !== 'signed-in') return reply(409, { error: 'Check CLI login' })
-        change.members = buildTeam(input.mode, { ...profile, model: input.model }, { ...profile, model: profile.defaultModel || input.model })
+        change.members = buildTeam(input.mode, { ...profile, model: input.model }, { ...profile, model: input.fastModel || profile.defaultModel || input.model })
         if (!state.hasWorkspaces) {
           change.fallback = join(homedir(), 'Documents', 'Kode')
           await mkdir(change.fallback, { recursive: true })
@@ -56,5 +57,9 @@ export function registerOnboarding(ctx, backend, service) {
       reply(200, result)
     } catch (error) { reply(400, { error: error.message }) }
   } })
-  return () => { access.close(); dispose() }
+  return () => {
+    for (const clear of clearKeys.values()) clear()
+    access.close()
+    dispose()
+  }
 }

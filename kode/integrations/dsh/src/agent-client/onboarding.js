@@ -92,7 +92,9 @@
         await paRequest('/runtime', { method: 'PUT', body: buildPaRuntimeUpdateRequest({ backendKey: 'dsh:' + engine.id, model }) })
         setStep(2)
       } else {
-        await setupRequest({ mode, profileId: engine.id, model })
+        // Never invent a model identifier for an engine with a limited catalog.
+        const fastModel = models.find(m => /(?:^|[-_ /])(flash|haiku|mini|lite|fast)(?:$|[-_ ./:])/i.test(m.id))?.id
+        await setupRequest({ mode, profileId: engine.id, model, fastModel })
         openPaPage?.()
         if (prompt.trim()) {
           messageId.current ??= crypto.randomUUID()
