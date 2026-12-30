@@ -15,7 +15,7 @@ const nativeThread = (host, group) => host === 'local' ? {} : { threadIdentifier
 export function installSessionNotifications(ctx, transport, env = globalThis) {
   const storageKey = 'kode.session-notifications.v1', listeners = new Set(), runtimeListeners = new Set(), streams = new Map(), shown = new Map(), seen = new Set()
   const botListeners = new Set(), stateListeners = new Set(), pendingListeners = new Set()
-  const namedListeners = new Map(['directory_changed', 'watches_changed', 'browser_agent_command'].map(name => [name, new Set()]))
+  const namedListeners = new Map(['directory_changed', 'watches_changed', 'browser_agent_command', 'browser_auth_required'].map(name => [name, new Set()]))
   let preferences = { completed: true, waiting: true, silentSubsessions: true }
   try { const saved = JSON.parse(env.localStorage?.getItem(storageKey) ?? '{}'); for (const key of ['completed', 'waiting', 'silentSubsessions']) if (typeof saved?.[key] === 'boolean') preferences[key] = saved[key] } catch {}
   const systemSettings = /Mac/i.test(env.navigator?.platform ?? '') && /Electron\//.test(env.navigator?.userAgent ?? '')
@@ -208,6 +208,8 @@ export function installSessionNotifications(ctx, transport, env = globalThis) {
     onWatchesChanged: named(namedListeners.get('watches_changed')),
     /** `fn(host, { sessionId, clientId })`: a sidebar browser command is waiting. */
     onBrowserAgentCommand: named(namedListeners.get('browser_agent_command')),
+    /** `fn(host, { sessionId, code, url, requestedUrl, loginHost, ephemeral })`: a background browser needs sign-in or captcha verification. */
+    onBrowserAuthRequired: named(namedListeners.get('browser_auth_required')),
     /** `fn(host, state)` whenever a Host stream opens, drops, closes or announces its features. */
     onStreamState: fn => { stateListeners.add(fn); return () => stateListeners.delete(fn) },
     streamState: (host = 'local') => streams.get(host)?.state ?? 'closed',

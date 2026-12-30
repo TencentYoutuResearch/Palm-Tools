@@ -553,17 +553,41 @@
   function SessionPendingBadge({ sessionId, useSessionStatus }) {
     const rendered = useSessionStatus?.(snapshot => snapshot.get(sessionId)?.pendingInteraction?.kind)
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
-    const readKind = () => (source?.getSnapshot ?? emptyAvatarSnapshot)().get(sessionId)?.pendingInteraction?.kind
-    const getSnapshot = typeof useCallback === 'function' ? useCallback(readKind, [source, sessionId]) : readKind
+    const sourceKey = typeof cordisKey === 'function'
+      ? cordisKey(source)
+      : (typeof Symbol === 'function' && source && typeof source === 'object' ? (source[Symbol.for('cordis.original')] ?? source) : source)
+    const sourceRef = typeof useRef === 'function' ? useRef(source) : { current: source }
+    sourceRef.current = source
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribe = stabilize(
+      listener => (sourceKey && typeof sourceRef.current?.subscribe === 'function' ? sourceRef.current.subscribe(listener) : emptyAvatarSubscribe(listener)),
+      [sourceKey],
+    )
+    const readKind = () => (sourceKey && typeof sourceRef.current?.getSnapshot === 'function' ? sourceRef.current.getSnapshot() : emptyAvatarSnapshot()).get(sessionId)?.pendingInteraction?.kind
+    const getSnapshot = stabilize(readKind, [sourceKey, sessionId])
     const live = typeof useSyncExternalStore === 'function'
-      ? useSyncExternalStore(source?.subscribe ?? emptyAvatarSubscribe, getSnapshot)
+      ? useSyncExternalStore(subscribe, getSnapshot)
       : readKind()
     return h(PendingBadge, { kind: rendered ?? live })
   }
   function SessionStatusAvatars({ root, rows, workspaces = [], statuses, archivedSessionIds = [], links = [], foldedChildParents }) {
     const statusSource = statuses === undefined && typeof avatarContext !== 'undefined' ? avatarContext?.get?.('uiSession')?.sessionStatus : undefined
+    const statusSourceKey = typeof cordisKey === 'function'
+      ? cordisKey(statusSource)
+      : (typeof Symbol === 'function' && statusSource && typeof statusSource === 'object' ? (statusSource[Symbol.for('cordis.original')] ?? statusSource) : statusSource)
+    const statusSourceRef = typeof useRef === 'function' ? useRef(statusSource) : { current: statusSource }
+    statusSourceRef.current = statusSource
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribeStatuses = stabilize(
+      listener => (statusSourceKey && typeof statusSourceRef.current?.subscribe === 'function' ? statusSourceRef.current.subscribe(listener) : emptyAvatarSubscribe(listener)),
+      [statusSourceKey],
+    )
+    const getStatusesSnapshot = stabilize(
+      () => (statusSourceKey && typeof statusSourceRef.current?.getSnapshot === 'function' ? statusSourceRef.current.getSnapshot() : emptyAvatarSnapshot()),
+      [statusSourceKey],
+    )
     const subscribedStatuses = typeof useSyncExternalStore === 'function'
-      ? useSyncExternalStore(statusSource?.subscribe ?? emptyAvatarSubscribe, statusSource?.getSnapshot ?? emptyAvatarSnapshot)
+      ? useSyncExternalStore(subscribeStatuses, getStatusesSnapshot)
       : undefined
     const activeStatuses = statuses ?? (statusSource ? subscribedStatuses : undefined) ?? (typeof emptyAvatarSnapshot === 'function' ? emptyAvatarSnapshot() : new Map())
     const [targets, setTargets] = useState([]), [workspaceTargets, setWorkspaceTargets] = useState([])
@@ -2259,8 +2283,16 @@
     return createPortal(content, mount, 'kode-ws-collapse')
   }
   function WorkspaceArrival({ uiWorkspace, workspaces, sessions, layout }) {
-    const workspacePhase = useSyncExternalStore(React.useCallback(fn => workspaces.list.subscribe(fn), [workspaces]), () => workspaces.list.getSnapshot().phase)
-    const sessionPhase = useSyncExternalStore(React.useCallback(fn => sessions.list.subscribe(fn), [sessions]), () => sessions.list.getSnapshot().phase)
+    const workspacesList = workspaces?.list
+    const sessionsList = sessions?.list
+    const workspacePhase = useSyncExternalStore(
+      React.useCallback(fn => (workspacesList?.subscribe ? workspacesList.subscribe(fn) : emptyAvatarSubscribe(fn)), [workspacesList]),
+      React.useCallback(() => workspacesList?.getSnapshot?.()?.phase, [workspacesList]),
+    )
+    const sessionPhase = useSyncExternalStore(
+      React.useCallback(fn => (sessionsList?.subscribe ? sessionsList.subscribe(fn) : emptyAvatarSubscribe(fn)), [sessionsList]),
+      React.useCallback(() => sessionsList?.getSnapshot?.()?.phase, [sessionsList]),
+    )
     const [error, setError] = useState('')
     // Embedding hosts (Kode desktop) switch sessions by changing the hash.
     const [arrivals, setArrivals] = useState(0)
@@ -2435,7 +2467,11 @@
       anchor.toggleAttribute('data-kode-remote-workspace', projectHost.current !== 'local')
       return () => { anchor.removeAttribute('data-kode-remote-workspace'); row?.classList.remove('kode-hero-controls') }
     }, [anchorRef, projectHost.current])
-    const snapshot = useSyncExternalStore(React.useCallback(fn => workspaces.list.subscribe(fn), [workspaces]), React.useCallback(() => workspaces.list.getSnapshot(), [workspaces]))
+    const workspacesList = workspaces?.list
+    const snapshot = useSyncExternalStore(
+      React.useCallback(fn => (workspacesList?.subscribe ? workspacesList.subscribe(fn) : emptyAvatarSubscribe(fn)), [workspacesList]),
+      React.useCallback(() => workspacesList?.getSnapshot?.(), [workspacesList]),
+    )
     const [query, setQuery] = useState(''), [picking, setPicking] = useState(false), [worktreeOpen, setWorktreeOpen] = useState(false)
     useEffect(() => { if (open) setQuery('') }, [open])
     const projectDirectory = useWorkspaceDirectory(), parents = projectDirectory.hosts.find(host => host.id === projectDirectory.current)?.worktreeParents ?? {}

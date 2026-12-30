@@ -129,8 +129,15 @@
   }
   function useBackgroundPreference() {
     const service = kodeInterfaceService()
-    const subscribe = useCallback(listener => {
-      const unsubscribe = service?.subscribe?.(listener)
+    const serviceKey = typeof cordisKey === 'function'
+      ? cordisKey(service)
+      : (typeof Symbol === 'function' && service && typeof service === 'object' ? (service[Symbol.for('cordis.original')] ?? service) : service)
+    const rawServiceRef = typeof useRef === 'function' ? useRef(service) : null
+    const serviceRef = rawServiceRef && typeof rawServiceRef === 'object' && 'current' in rawServiceRef ? rawServiceRef : { current: service }
+    serviceRef.current = service
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribe = stabilize(listener => {
+      const unsubscribe = serviceKey ? serviceRef.current?.subscribe?.(listener) : undefined
       const onStorage = event => {
         if (!event || event.key === null || event.key === 'kode.avatar-background' || event.key === 'kode.interface.v1') listener()
       }
@@ -141,7 +148,7 @@
         window.removeEventListener?.('kode-avatar-background', listener)
         window.removeEventListener?.('storage', onStorage)
       }
-    }, [service])
+    }, [serviceKey])
     const display = useSyncExternalStore(subscribe, backgroundDisplay)
     return [display, setBackgroundDisplay]
   }
@@ -226,18 +233,30 @@
     const rendered = useSessionStatus?.(snapshot => snapshot.get(sessionId))
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
     const catalog = avatarContext?.sessions?.list
+    const unwrapKey = value => typeof cordisKey === 'function'
+      ? cordisKey(value)
+      : (typeof Symbol === 'function' && value && typeof value === 'object' ? (value[Symbol.for('cordis.original')] ?? value) : value)
+    const sourceKey = unwrapKey(source)
+    const catalogKey = unwrapKey(catalog)
+    const rawSourceRef = typeof useRef === 'function' ? useRef(source) : null
+    const rawCatalogRef = typeof useRef === 'function' ? useRef(catalog) : null
+    const sourceRef = rawSourceRef && typeof rawSourceRef === 'object' && 'current' in rawSourceRef ? rawSourceRef : { current: source }
+    const catalogRef = rawCatalogRef && typeof rawCatalogRef === 'object' && 'current' in rawCatalogRef ? rawCatalogRef : { current: catalog }
+    sourceRef.current = source
+    catalogRef.current = catalog
     const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
     const subscribe = stabilize(listener => {
-      const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
+      const a = sourceKey ? sourceRef.current?.subscribe?.(listener) : undefined
+      const b = catalogKey ? catalogRef.current?.subscribe?.(listener) : undefined
       const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
       tree?.add?.(listener)
       const dir = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.subscribe?.(listener) : undefined
       return () => { a?.(); b?.(); tree?.delete?.(listener); dir?.() }
-    }, [source, catalog])
+    }, [sourceKey, catalogKey])
     const getSnapshot = stabilize(() => {
-      const statuses = source?.getSnapshot?.() ?? emptyAvatarStatuses
+      const statuses = (sourceKey ? sourceRef.current?.getSnapshot?.() : undefined) ?? emptyAvatarStatuses
       const status = statuses.get(sessionId)
-      const byId = catalog?.getSnapshot?.()?.byId
+      const byId = (catalogKey ? catalogRef.current?.getSnapshot?.() : undefined)?.byId
       const catalogRunning = byId?.[sessionId]?.running
       const dirSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
       const dirSessions = getDirectoryHostSessions(dirSnap, dirSnap?.current)
@@ -249,7 +268,7 @@
       const links = typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : undefined
       if (links?.length && sessionHasWorkingDescendant(sessionId, statuses, byId, links, dirLookup)) return 'delegating'
       return running === false ? 'idle' : undefined
-    }, [sessionId, rendered?.pendingInteraction, rendered?.running, source, catalog])
+    }, [sessionId, rendered?.pendingInteraction, rendered?.running, sourceKey, catalogKey])
     return useSyncExternalStore(subscribe, getSnapshot)
   }
   // Map component states to gallery animation buckets (Scheme B):

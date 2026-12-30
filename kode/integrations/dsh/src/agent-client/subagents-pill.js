@@ -562,15 +562,77 @@
       return () => { stale = true }
     }, [relayRevision])
     const links = useLinkedSessions()
-    const listed = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
-    const live = useSyncExternalStore(sessions?.subscribe ?? noopLiveSubscribe, sessions?.getSnapshot ?? getEmptyLiveSessions)?.byId ?? emptyLiveSessions.byId
+    const childIdsKey = (typeof useMemo === 'function' ? useMemo : fn => fn())(
+      () => sessionTreeChildLinks(links, sessionId).map(link => link.child).join('\x1f'),
+      [links, sessionId],
+    )
+    const sessionsList = sessions?.list
+    const listKey = typeof cordisKey === 'function'
+      ? cordisKey(sessionsList)
+      : (typeof Symbol === 'function' && sessionsList && typeof sessionsList === 'object' ? (sessionsList[Symbol.for('cordis.original')] ?? sessionsList) : sessionsList)
+    const sessionsListRef = typeof useRef === 'function' ? useRef(sessionsList) : { current: sessionsList }
+    sessionsListRef.current = sessionsList
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribeListed = stabilize(
+      listener => (listKey && typeof sessionsListRef.current?.subscribe === 'function' ? sessionsListRef.current.subscribe(listener) : noopLiveSubscribe(listener)),
+      [listKey],
+    )
+    const listedCacheRef = typeof useRef === 'function' ? useRef(null) : { current: null }
+    const getListedSnapshot = stabilize(() => {
+      const snap = listKey ? sessionsListRef.current?.getSnapshot?.() : undefined
+      const byId = snap?.byId
+      const size = byId && typeof byId === 'object' ? Object.keys(byId).length : 0
+      let sig = String(size)
+      if (childIdsKey && byId) {
+        const ids = childIdsKey.split('\x1f')
+        const parts = new Array(ids.length)
+        for (let i = 0; i < ids.length; i++) {
+          const cid = ids[i]
+          const row = byId[cid]
+          if (!row) { parts[i] = cid; continue }
+          const sel = row.projectionValues?.modelSelection ?? row.projections?.values?.modelSelection
+          const m = sel?.pending?.model ?? sel?.next?.model ?? sel?.lastUsed?.model ?? row.model ?? ''
+          const agentStr = typeof row.agent === 'string' ? row.agent : ''
+          const agentObjId = row.agent && typeof row.agent === 'object' ? (row.agent.id ?? '') : ''
+          const agentObjName = row.agent && typeof row.agent === 'object' ? (row.agent.name ?? '') : ''
+          const agentObjType = row.agent && typeof row.agent === 'object' ? (row.agent.type ?? '') : ''
+          const agentId = row.agent_id ?? ''
+          const agentType = row.agent_type ?? ''
+          parts[i] = `${cid}\x1e${row.title ?? row.projections?.values?.title ?? ''}\x1e${row.running === true ? 1 : 0}\x1e${row.pendingInteraction ? 1 : 0}\x1e${row.completionUnread ? 1 : 0}\x1e${row.updatedAt ?? 0}\x1e${m}\x1e${agentStr}\x1e${agentObjId}\x1e${agentObjName}\x1e${agentObjType}\x1e${agentId}\x1e${agentType}`
+        }
+        sig += '\x1d' + parts.join('\x1f')
+      }
+      const cached = listedCacheRef.current
+      if (cached && cached.listKey === listKey && cached.sig === sig) return cached.value
+      const value = { byId: byId ?? {}, size }
+      listedCacheRef.current = { listKey, sig, value }
+      return value
+    }, [listKey, childIdsKey])
+    const listed = useSyncExternalStore(subscribeListed, getListedSnapshot)
+    const hasLiveStore = Boolean(typeof sessions?.subscribe === 'function' && typeof sessions?.getSnapshot === 'function')
+    const liveStoreKey = hasLiveStore
+      ? (typeof cordisKey === 'function'
+        ? cordisKey(sessions)
+        : (typeof Symbol === 'function' && sessions && typeof sessions === 'object' ? (sessions[Symbol.for('cordis.original')] ?? sessions) : sessions))
+      : null
+    const sessionsRef = typeof useRef === 'function' ? useRef(sessions) : { current: sessions }
+    sessionsRef.current = sessions
+    const subscribeLive = stabilize(
+      listener => (liveStoreKey ? sessionsRef.current.subscribe(listener) : noopLiveSubscribe(listener)),
+      [liveStoreKey],
+    )
+    const getLiveSnapshot = stabilize(
+      () => (liveStoreKey ? sessionsRef.current.getSnapshot() : getEmptyLiveSessions()),
+      [liveStoreKey],
+    )
+    const live = useSyncExternalStore(subscribeLive, getLiveSnapshot)?.byId ?? emptyLiveSessions.byId
     const statuses = useSessionStatuses()
     const directory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
     const roster = typeof useBotsData === 'function' ? useBotsData() : null
     const host = directory?.current ?? 'local'
     const directorySessions = directory?.hosts?.find(item => item.id === host)?.sessions ?? []
     const botSessions = roster?.bots?.flatMap(bot => bot?.sessions ?? []) ?? []
-    const catalogSize = Object.keys(listed?.byId ?? {}).length
+    const catalogSize = listed?.size ?? Object.keys(listed?.byId ?? {}).length
     const prevCatalogSize = useRef(catalogSize)
     useEffect(() => {
       if (catalogSize > 0 && prevCatalogSize.current !== catalogSize) {

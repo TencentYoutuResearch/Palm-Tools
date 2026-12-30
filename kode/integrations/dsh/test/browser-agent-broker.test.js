@@ -227,3 +227,63 @@ test('Kode child records establish a parent only when lineage and inputs validat
   assert.equal(check([link('owner')], { parentSession: 'external', origin: 'subagent' }), false)
   assert.equal(check([link('owner'), { type: 'user/message', data: { id: 'unknown', source: { kind: 'user' } } }]), false)
 })
+
+test('verified owner input can navigate through its own foreground lease', async t => {
+  const request = { action: 'navigate', url: 'https://app.example/' }
+  const agent = { id: session, session: { header: {}, snapshotEvents: () => [
+    { type: OWNER_BROWSER_INPUT, data: { inputId: 'verified' } },
+    { type: 'user/message', data: { id: 'verified', source: { kind: 'user' } } },
+  ] } }
+  const broker = createBrowserAgentBroker({
+    isTrusted: target => isOwnerBrowserSession(target, () => undefined),
+    fallbackExecutor: { execute(_id, _request, { ephemeral }) { return { ephemeral } } },
+  })
+  t.after(() => broker.close())
+  assert.deepEqual(await broker.call(agent, request), { ephemeral: false, visibility: 'background' })
+  const receiver = broker.poll(session, client)
+  const answer = broker.call(agent, request)
+  const { command } = await receiver
+  assert.deepEqual(command.request, request)
+  assert.equal(command.ephemeral, false)
+  assert.equal(broker.result(session, client, command.id, { url: request.url }), true)
+  assert.deepEqual(await answer, { url: request.url, visibility: 'foreground' })
+  broker.release(session, client)
+  assert.deepEqual(await broker.call(agent, request), { ephemeral: false, visibility: 'background' })
+})
+
+test('a foreground lease never overrides external provenance, including queued input and ancestors', async t => {
+  const input = source => ({ id: 'external', source })
+  const ownerInput = { type: 'user/message', data: { id: 'owner', source: { kind: 'user', principal: { kind: 'owner' } } } }
+  const local = (events, header = {}) => ({ header, snapshotEvents: () => [ownerInput, ...events] })
+  const external = [
+    local([], { origin: 'wecom' }),
+    ...['[Session message from peer]', '[Kode message title: example]', '（chat_id=group）收到'].map(text =>
+      local([{ type: 'user/message', data: { ...input({ kind: 'user' }), content: [{ type: 'text', text }] } }])),
+    ...['watch.old-run', 'unknown-rpc'].map(rpcId =>
+      local([{ type: 'user/message', data: input({ kind: 'user', rpcId }) }])),
+    local([], { source: 'kode-watch' }),
+    local([{ type: 'user/message', data: input({ kind: 'wecom' }) }]),
+    local([{ type: 'user/message', data: input({ kind: 'kode-watch' }) }]),
+    local([{ type: 'user/message', data: input({ kind: 'user', rpcId: 'watch.old-run.in' }) }]),
+    local([{ type: 'user/message', data: {
+      ...input({ kind: 'user' }), content: [{ type: 'text', text: '[WeCom reply] {}' }],
+    } }]),
+    local([{ type: 'agent/inbox/spliced', data: { inserted: [input({ kind: 'agent-message', form: 'relay' })] } }]),
+    local([{ type: 'plugin:kode/browser-external-input', data: { kind: 'watch' } }]),
+    local([{ type: 'plugin:kode/bot-runtime', data: { child: false } }]),
+    local([], { parentSession: 'external', origin: 'subagent' }),
+  ]
+  const broker = createBrowserAgentBroker({
+    isTrusted: agent => isOwnerBrowserSession(agent, () => external[0]),
+    fallbackExecutor: { execute(_id, _request, { ephemeral }) { return { ephemeral } } },
+    commandMs: 100,
+  })
+  t.after(() => broker.close())
+  broker.poll(session, client, undefined, { nonBlocking: true })
+  for (const record of external) {
+    const agent = { id: session, session: record }
+    assert.equal(isOwnerBrowserSession(agent, () => external[0], { foreground: true }), false)
+    assert.deepEqual(await broker.call(agent, snapshot), { ephemeral: true })
+    assert.equal(broker.poll(session, client, undefined, { nonBlocking: true }).command, null)
+  }
+})

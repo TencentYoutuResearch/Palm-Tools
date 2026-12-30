@@ -5929,7 +5929,9 @@ test('PanelList expands in fixed +5 steps across profile-card sections, collapse
     subscribe: () => () => {},
   }
   const instances = new Map()
+  const pendingEffects = []
   let activeInstance = null
+  const sameDeps = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
   const c = client(undefined, {}, { locale }, {}, {
     useState(initial) {
       const box = activeInstance
@@ -5937,7 +5939,19 @@ test('PanelList expands in fixed +5 steps across profile-card sections, collapse
       if (!(idx in box.slots)) box.slots[idx] = typeof initial === 'function' ? initial() : initial
       return [box.slots[idx], next => { box.slots[idx] = typeof next === 'function' ? next(box.slots[idx]) : next }]
     },
-    useEffect() {},
+    useEffect(fn, deps) {
+      const box = activeInstance
+      if (!box) return
+      const idx = box.effectCursor++
+      const prev = box.effects[idx]
+      if (!prev || !deps || !sameDeps(prev.deps, deps)) {
+        pendingEffects.push(() => {
+          prev?.cleanup?.()
+          const cleanup = fn()
+          box.effects[idx] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : null }
+        })
+      }
+    },
   })
   const renderNode = (node, path, seen) => {
     if (node == null || typeof node !== 'object') return node
@@ -5947,8 +5961,9 @@ test('PanelList expands in fixed +5 steps across profile-card sections, collapse
       const id = `${path}/${node.type.name || 'fn'}${keyPart}`
       seen.add(id)
       let box = instances.get(id)
-      if (!box) { box = { slots: [], cursor: 0 }; instances.set(id, box) }
+      if (!box) { box = { slots: [], effects: [], cursor: 0, effectCursor: 0 }; instances.set(id, box) }
       box.cursor = 0
+      box.effectCursor = 0
       const prev = activeInstance
       activeInstance = box
       try { return renderNode(node.type(node.props), id, seen) }
@@ -5956,10 +5971,21 @@ test('PanelList expands in fixed +5 steps across profile-card sections, collapse
     }
     return { ...node, children: (node.children ?? []).map((child, i) => renderNode(child, `${path}${keyPart}/${i}`, seen)) }
   }
-  const mount = renderFn => {
+  const mount = (renderFn, { commit = true } = {}) => {
     const seen = new Set()
+    pendingEffects.length = 0
     const tree = renderNode(renderFn(), 'root', seen)
-    for (const id of [...instances.keys()]) if (!seen.has(id)) instances.delete(id)
+    if (!commit) {
+      pendingEffects.length = 0
+      return tree
+    }
+    for (const [id, box] of [...instances.entries()]) {
+      if (!seen.has(id)) {
+        for (const eff of box.effects) eff?.cleanup?.()
+        instances.delete(id)
+      }
+    }
+    while (pendingEffects.length) pendingEffects.shift()()
     return tree
   }
   const collectRows = (node, pred, out = []) => {
@@ -5980,7 +6006,7 @@ test('PanelList expands in fixed +5 steps across profile-card sections, collapse
   let currentSessionId = 'sess-12'
   let subagentsState = makeSubagents(12)
   let folds = []
-  const drawSubagents = () => {
+  const drawSubagents = ({ commit = true } = {}) => {
     folds = []
     const tree = mount(() => SubagentsSection({
       sessionId: currentSessionId,
@@ -5990,7 +6016,7 @@ test('PanelList expands in fixed +5 steps across profile-card sections, collapse
         if (name === 'conversation.session.panel.fold') folds.push(props)
         return { type: name, props, children: [] }
       },
-    }))
+    }), { commit })
     const rows = collectRows(tree, n => n.props && Object.hasOwn(n.props, 'data-kode-panel-row'))
     return { rows, fold: folds[0] }
   }
@@ -6059,13 +6085,19 @@ test('PanelList expands in fixed +5 steps across profile-card sections, collapse
   assert.equal(view.fold.label, '显示另外 5 项')
 
   // 4. Shrink/clamp & dirty-state guard:
-  //    a) Expand 10 -> 8, shrink to 6 (> visibleLimit): clamps to 6 and offers 收起.
+  //    a) Expand 10 -> 8; an uncommitted shrink render must not pollute committed extraCount, while committed shrink clamps.
   currentSessionId = 'sess-shrink'
   subagentsState = makeSubagents(10)
   view = drawSubagents()
   view.fold.onToggle()
   view = drawSubagents()
   assert.equal(view.rows.length, 8)
+  subagentsState = makeSubagents(2)
+  const abandonedView = drawSubagents({ commit: false })
+  assert.equal(abandonedView.rows.length, 2)
+  subagentsState = makeSubagents(10)
+  view = drawSubagents()
+  assert.equal(view.rows.length, 8, 'uncommitted shrink render must not pollute committed extraCount')
   subagentsState = makeSubagents(6)
   view = drawSubagents()
   assert.equal(view.rows.length, 6)
