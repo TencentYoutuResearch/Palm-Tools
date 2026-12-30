@@ -132,7 +132,7 @@ async function fillMissingTitles(sessions, index, client, nodeId) {
   // One bounded, read-only directory request; the workbench catalog can
   // update session-index and must not be called during directory projection.
   try {
-    const directory = await client.call('/api/v1/messaging/sessions', undefined, AbortSignal.timeout(500))
+    const directory = await client.call('/api/v1/messaging/sessions?include_archived=true', undefined, AbortSignal.timeout(500))
     const registered = new Map()
     for (const { address, title } of directory.sessions) {
       if (address?.node_id === nodeId && sessionTitle(title)) registered.set(address.session_id, sessionTitle(title))

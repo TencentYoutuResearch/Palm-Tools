@@ -26,9 +26,26 @@ export function searchSessions(directory, query) {
 export const sessionListParameters = {
   query: { type: 'string', description: 'Session name or partial title.' },
   active_only: { type: 'boolean', description: 'Exclude offline and empty sessions.' },
+  include_archived: { type: 'boolean', description: 'Include archived sessions when supported by the backend (default false).' },
   limit: { type: 'integer', minimum: 1, description: 'Maximum sessions returned after filtering. Returns total and truncated.' },
   workspace: { type: 'string', description: 'Workspace name or directory path.' },
   view: { type: 'string', enum: ['full', 'catalog'], description: 'Use catalog for delegation settings without fetching sessions.' },
+}
+
+/** Compact delegation override summary for a partner (bot) in session catalogs. */
+export function summarizeBotDelegation(delegation) {
+  if (delegation == null) return { mode: 'inherit' }
+  const roles = Array.isArray(delegation.roles) ? delegation.roles : []
+  const enabledRoleCount = roles.filter(role => role && role.enabled !== false).length
+  const hasTriggerPrompt = typeof delegation.triggerPrompt === 'string' && delegation.triggerPrompt.trim().length > 0
+  return {
+    mode: 'override',
+    enabled: typeof delegation.enabled === 'boolean' ? delegation.enabled : null,
+    hasTriggerPrompt,
+    roleCount: roles.length,
+    enabledRoleCount,
+    roleIds: roles.map(role => role?.id).filter(Boolean).slice(0, 16),
+  }
 }
 
 export function filterSessionDirectory(directory, args) {

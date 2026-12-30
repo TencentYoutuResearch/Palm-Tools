@@ -242,6 +242,7 @@ impl Store {
             title: req.title,
             runtime: req.runtime,
             online: true,
+            archived: false,
             updated_at: now(),
         };
         db.execute("INSERT INTO sessions VALUES (?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET info=excluded.info,token=excluded.token,seen=excluded.seen", params![info.address.session_id, serde_json::to_string(&info)?, token, now()])?;
@@ -276,6 +277,7 @@ impl Store {
             title: title.into(),
             runtime: "kode".into(),
             online,
+            archived: false,
             updated_at: at,
         };
         db.execute("INSERT INTO sessions VALUES (?1,?2,?3,?4)
