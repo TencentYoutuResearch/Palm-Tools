@@ -9,18 +9,19 @@ use serde_json::{json, Value};
 use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
 use tokio::{process::Command, sync::Mutex, time::timeout};
 
-static LOGIN: Mutex<()> = Mutex::const_new(());
-
 type Probe = Arc<Mutex<Option<(std::time::Instant, Vec<Value>)>>>;
 
 #[derive(Default)]
-pub(super) struct StatusCache(parking_lot::Mutex<std::collections::HashMap<[u8; 32], Probe>>);
+pub(super) struct StatusCache {
+    entries: parking_lot::Mutex<std::collections::HashMap<[u8; 32], Probe>>,
+    login: Mutex<()>,
+}
 
 impl StatusCache {
     fn entry(&self, source: &Value, profile: &Value, target: &str, input: &Value) -> Probe {
         use sha2::{Digest, Sha256};
         let key = Sha256::digest(json!([source, profile, target, input["packageKey"]]).to_string()).into();
-        let mut entries = self.0.lock();
+        let mut entries = self.entries.lock();
         entries.retain(|_, probe| {
             Arc::strong_count(probe) > 1 || probe.try_lock().is_ok_and(|value| {
                 value.as_ref().is_some_and(|(time, _)| time.elapsed() < Duration::from_secs(10))
@@ -30,7 +31,7 @@ impl StatusCache {
     }
 
     pub(super) fn invalidate(&self) {
-        self.0.lock().clear();
+        self.entries.lock().clear();
     }
 }
 
@@ -299,7 +300,7 @@ pub(super) async fn execute(hub: &Arc<Hub>, input: &Value) -> Result<Value> {
         }
         return Ok(json!({"interactive":interactive}));
     }
-    let _lease = LOGIN.try_lock().context("另一个 MCP 授权正在进行")?;
+    let _lease = hub.extensions.auth_status.login.try_lock().context("另一个 MCP 授权正在进行")?;
     let attempted = request.rows(hub, input, bot.clone(), true).await;
     hub.extensions.auth_status.invalidate();
     let attempted = attempted?;
