@@ -2481,6 +2481,7 @@ body[data-ds-dark-theme] .kode-pin-inline{color:rgba(238,242,249,.46)}
 body[data-ds-dark-theme] .kode-bot-row.has-banner .kode-pin-inline{color:rgba(238,242,249,.58)}
 .kode-bot-meta-bottom{display:flex;align-items:center;gap:6px;min-width:0;min-height:16px}
 .kode-bot-meta-bottom .kode-bot-sub{flex:1;min-width:0}
+.kode-bot-meta-bottom .kode-pending-badge{max-width:min(68%,112px)}
 .kode-bot-time{flex:none;margin-left:auto;min-width:18px;text-align:right;font-size:11px;line-height:14px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;transition:opacity 120ms ease}
 body[data-ds-dark-theme] .kode-bot-badge{border-color:rgba(255,255,255,.12);background:rgba(255,255,255,.13);color:#eef2f9}
 .kode-bot-row.has-banner .kode-bot-badge{border-color:rgba(15,23,42,.18);background:color-mix(in srgb,rgba(255,255,255,.95) 92%,#0f172a);color:#1e293b;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
