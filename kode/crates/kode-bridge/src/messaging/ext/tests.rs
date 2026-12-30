@@ -1360,13 +1360,67 @@ fn reports(s: &Server, helper: &Helper) -> Vec<crate::messaging::model::Message>
 }
 
 #[tokio::test]
+async fn dsh_replay_backfill_stays_behind_the_projector_checkpoint() {
+    let s = unstarted_server().await;
+    let publish = |events, replay: bool| {
+        let mut dto = json!({"status":"idle"});
+        if replay {
+            dto["dsh_history_replay"] = json!({
+                "id":uuid::Uuid::new_v4().to_string(), "start":true, "finish":true,
+            });
+        }
+        let publication = serde_json::from_value(json!({
+            "runtime":"dsh","boot_id":BOOT,"sessions":[{"session_id":"child","dto":dto,"events":events}],
+        })).unwrap();
+        s.ctx.runtimes.publish(&s.ctx, publication).unwrap();
+    };
+    let busy = json!({"key":"log:2","kind":"session.status","payload":{"status":"busy"}});
+    let idle = json!({"key":"log:3","kind":"session.status","payload":{"status":"idle"}});
+    // Only the later turn survives retention.
+    publish(vec![busy.clone(), idle.clone()], false);
+    let mut cursor = s.ctx.runtimes.events_after(0, 10).unwrap().last().unwrap().ts;
+    let checkpoint = cursor;
+    publish(vec![
+        json!({"key":"log:0","kind":"session.status","payload":{"status":"busy"}}),
+        json!({"key":"log:1","kind":"session.status","payload":{"status":"idle"}}),
+        busy, idle,
+    ], true);
+    let mut projector = super::projector::Projector::new(super::projector::COMPLETION_GRACE);
+    let completed = super::project(&s.hub.ext, &s.ctx, &mut projector, &mut cursor).unwrap();
+    assert_eq!(cursor, checkpoint);
+    assert!(completed.is_empty());
+    assert!(projector.due(std::time::Instant::now() + std::time::Duration::from_secs(2)).is_empty());
+}
+
+#[tokio::test]
 async fn helper_idle_reports_each_final_message_id_once() {
-    let s = server().await;
-    let _host = host(s.ctx.clone(), Arc::new(Mutex::new(Recorded::default())));
+    let s = unstarted_server().await;
     let lead = lead(&s).await;
-    let helper = dispatch(&s, &lead, "replayed-final-message").await;
+    let native = "dsh-replay-child";
+    let published = publish_runtime(&s, "dsh", native, json!({"status":"idle"}), json!([])).await;
+    let id = published["sessions"][0]["id"].as_u64().unwrap();
+    let key = format!("kode:runtime:gui:{id}");
+    s.hub.store.register(crate::messaging::model::RegisterRequest {
+        session_id: key.clone(), runtime: "dsh".into(), title: "Replay child".into(), owner_token: None,
+    }).unwrap();
+    use crate::messaging::model::{Address, SendRequest};
+    let assignment = s.hub.send_assignment(&lead.principal, SendRequest {
+        relation: None,
+        source: Some(lead.principal.clone()),
+        target: Address { node_id: s.hub.node_id().into(), session_id: key.clone() },
+        content: "Do work".into(),
+        title: Some("Replay assignment".into()),
+        idempotency_key: "replay-assignment".into(),
+        in_reply_to: None,
+        interrupt: false,
+        ttl_seconds: 600,
+    }).unwrap().id;
+    super::relay::remember_helper(&s.hub, &key, &lead.principal, &assignment, "Replay child", Some(id));
+    let helper = Helper { key, id, native: native.into(), assignment };
+    let state_key = format!("helper:{}", helper.key);
+    assert!(s.hub.ext.store.state(&state_key).unwrap().unwrap()["handled_final_messages"].is_null());
     let start = crate::now_ms();
-    let complete = |offset: u64, id| {
+    let complete = |offset: u64, id: &str| {
         super::relay::observe_helper(&s.hub, helper.id, "session.turn_completed", &json!({
             "outcome": "idle",
             "turn_id": format!("{}:{}", helper.id, start + offset),
@@ -1386,6 +1440,45 @@ async fn helper_idle_reports_each_final_message_id_once() {
     complete(60_003, "new");
     complete(60_004, "relayed");
     assert_eq!(reports(&s, &helper).len(), 3);
+    let long_id = "界".repeat(86);
+    for (offset, invalid) in [(60_005, ""), (60_006, ""), (60_007, long_id.as_str()), (60_008, long_id.as_str())] {
+        complete(offset, invalid);
+    }
+    assert_eq!(reports(&s, &helper).len(), 7);
+    assert_eq!(s.hub.ext.store.state(&state_key).unwrap().unwrap()["handled_final_messages"],
+        json!(["reported", "relayed", "new"]));
+
+    for i in 0..64 {
+        complete(61_000 + i, &format!("id-{i}"));
+    }
+    let window = s.hub.ext.store.state(&state_key).unwrap().unwrap();
+    assert_eq!(window["handled_final_messages"], json!((0..64).map(|i| format!("id-{i}")).collect::<Vec<_>>()));
+    complete(62_000, "id-63");
+    complete(62_001, "reported");
+    assert_eq!(reports(&s, &helper).len(), 72);
+}
+
+#[tokio::test]
+async fn gui_helper_relays_identical_content_ids_from_distinct_turns() {
+    let s = server().await;
+    let _host = host(s.ctx.clone(), Arc::new(Mutex::new(Recorded::default())));
+    let lead = lead(&s).await;
+    let helper = dispatch(&s, &lead, "same-content-gui").await;
+    let key = format!("helper:{}", helper.key);
+    let mut legacy = s.hub.ext.store.state(&key).unwrap().unwrap();
+    legacy["handled_final_messages"] = json!({"same-hash": true});
+    s.hub.ext.store.set_state(&key, &legacy).unwrap();
+    let start = crate::now_ms();
+    for offset in 0..2 {
+        super::relay::observe_helper(&s.hub, helper.id, "session.turn_completed", &json!({
+            "outcome":"idle", "turn_id":format!("{}:{}", helper.id, start + offset),
+            "final_message":{"id":"same-hash","text":"OK"},
+        }));
+    }
+    let messages = reports(&s, &helper);
+    assert_eq!(messages.len(), 2);
+    assert!(messages.iter().all(|message| message.content == "OK"
+        && message.title.as_deref().is_some_and(|title| title.starts_with("回复："))));
 }
 
 #[tokio::test]

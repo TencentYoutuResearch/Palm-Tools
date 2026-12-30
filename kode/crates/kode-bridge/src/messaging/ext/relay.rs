@@ -279,6 +279,20 @@ fn session_has_task(hub: &Hub, session: u64) -> bool {
     hub.ext.store.has_any_session_task(session).is_ok_and(|found| found)
 }
 
+const FINAL_MESSAGE_ID_MAX_BYTES: usize = 256;
+const HANDLED_FINAL_MESSAGES_LIMIT: usize = 64;
+
+fn remember_final_message(record: &mut Value, id: &str) {
+    // The first version stored an unordered object. Honor its IDs on read
+    // until the next write can replace it with an ordered, bounded window.
+    let mut ids = record["handled_final_messages"].as_array().cloned().unwrap_or_default();
+    ids.retain(|old| old != id);
+    ids.push(json!(id));
+    let excess = ids.len().saturating_sub(HANDLED_FINAL_MESSAGES_LIMIT);
+    ids.drain(..excess);
+    record["handled_final_messages"] = json!(ids);
+}
+
 /// A helper's turn ended: unless it already wrote back to the conversation
 /// that dispatched it, its conclusion goes there as a reply to the
 /// assignment. A turn that ended without one is reported as blocked instead,
@@ -300,8 +314,16 @@ pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Val
     let Some(mut record) = helper(hub, &child) else { return };
     let (Some(parent), Some(assignment)) = (record["parent"].as_str().map(str::to_owned), record["assignment"].as_str().map(str::to_owned)) else { return };
     let state = format!("{HELPER_PREFIX}{child}");
-    let final_message_id = payload["final_message"]["id"].as_str().filter(|id| !id.is_empty());
-    if idle && final_message_id.is_some_and(|id| record["handled_final_messages"][id] == true) {
+    let snapshot = hub.ctx.upgrade().and_then(|ctx| ctx.runtimes.snapshot(session));
+    let final_message_id = payload["final_message"]["id"].as_str().filter(|id| {
+        idle && !id.is_empty() && id.len() <= FINAL_MESSAGE_ID_MAX_BYTES
+            && snapshot.as_ref().is_some_and(|dto| dto["runtime"] == "dsh")
+    });
+    let handled = &record["handled_final_messages"];
+    if final_message_id.is_some_and(|id| {
+        handled.as_array().is_some_and(|ids| ids.iter().any(|prior| prior == id))
+            || handled[id] == true
+    }) {
         return;
     }
     let exit_key = format!("helper.{session}.exit");
@@ -333,7 +355,7 @@ pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Val
             if idle {
                 record["last_idle_at"] = json!(crate::now_ms());
                 if let Some(id) = final_message_id {
-                    record["handled_final_messages"][id] = json!(true);
+                    remember_final_message(&mut record, id);
                 }
             }
             let _ = hub.ext.store.set_state(&state, &record);
@@ -343,7 +365,7 @@ pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Val
     let said = payload["final_message"]["text"].as_str().map(str::to_owned).or_else(|| hub.ext.store.last_final_message(session).ok().flatten().and_then(|m| m["text"].as_str().map(str::to_owned))).unwrap_or_default();
     let said = said.trim();
     let base = record["title"].as_str().unwrap_or("子任务");
-    let name = hub.ctx.upgrade().and_then(|ctx| ctx.runtimes.snapshot(session)).and_then(|dto| dto["title"].as_str().map(str::to_owned)).unwrap_or_else(|| base.to_owned());
+    let name = snapshot.and_then(|dto| dto["title"].as_str().map(str::to_owned)).unwrap_or_else(|| base.to_owned());
     let turn = payload["turn_id"].as_str().unwrap_or("last");
     // A receipt is keyed by the turn it answers, so deriving the same turn
     // again never repeats it. An exit names no turn and is sent once per
@@ -386,7 +408,7 @@ pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Val
         } else {
             record["conclusion_relayed"] = json!(true);
             if let Some(id) = final_message_id {
-                record["handled_final_messages"][id] = json!(true);
+                remember_final_message(&mut record, id);
             }
             record["last_idle_at"] = json!(crate::now_ms());
         }

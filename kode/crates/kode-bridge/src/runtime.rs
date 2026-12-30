@@ -816,119 +816,114 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         emitted: &mut Vec<EventEnvelope>,
         tail_start: Option<u64>,
     ) -> Result<()> {
-        let mut delete_from: Option<u64> = None;
-        let mut old_after: Vec<(u64, String, String, String, u64)> = Vec::new();
-        let mut replay_after: Vec<(String, String, String)> = Vec::new();
-        {
-            let mut old_stmt = db.prepare(
-                "SELECT cursor,event_key,kind,payload,ts FROM runtime_events
-                 WHERE session_id=?1 AND event_key GLOB 'log:*' ORDER BY cursor",
-            )?;
-            let mut replay_stmt = db.prepare(
-                "SELECT event_key,kind,payload FROM runtime_dsh_replay
-                 WHERE session_id=?1 ORDER BY rowid",
-            )?;
-            let mut old_rows = old_stmt.query_map([id], |row| {
-                Ok((
-                    row.get::<_, u64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, u64>(4)?,
-                ))
-            })?;
-            let mut replay_rows = replay_stmt.query_map([id], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?;
-            let mut mismatch = false;
-            for old_res in old_rows.by_ref() {
-                let (cursor, o_key, o_kind, o_payload, old_ts) = old_res?;
-                if !mismatch && tail_start.is_some_and(|start| {
-                    Self::dsh_log_seq(&o_key).is_some_and(|seq| seq < start)
-                }) {
-                    // Older history precedes the bounded window. Keep its rows,
-                    // delivery cursors, and timestamps untouched.
-                    continue;
+        let mut old_stmt = db.prepare(
+            "SELECT cursor,event_key,kind,payload,ts FROM runtime_events
+             WHERE session_id=?1 AND event_key GLOB 'log:*' ORDER BY ts",
+        )?;
+        let old = old_stmt.query_map([id], |row| {
+            Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, u64>(4)?))
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut replay_stmt = db.prepare(
+            "SELECT event_key,kind,payload FROM runtime_dsh_replay
+             WHERE session_id=?1 ORDER BY rowid",
+        )?;
+        let replay = replay_stmt.query_map([id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if let Some(start) = tail_start {
+            for (key, _, _) in &replay {
+                if Self::dsh_log_seq(key).context("invalid DSH replay event key")? < start {
+                    bail!("DSH tail replay starts before its window");
                 }
-                if !mismatch {
-                    match replay_rows.next() {
-                        Some(Ok((r_key, r_kind, r_payload))) => {
-                            if let Some(start) = tail_start {
-                                let seq = Self::dsh_log_seq(&r_key)
-                                    .context("invalid DSH replay event key")?;
-                                if seq < start {
-                                    bail!("DSH tail replay starts before its window");
-                                }
-                            }
-                            if o_key == r_key && o_kind == r_kind && o_payload == r_payload {
-                                continue;
-                            }
-                            delete_from = Some(cursor);
-                            old_after.push((cursor, o_key, o_kind, o_payload, old_ts));
-                            replay_after.push((r_key, r_kind, r_payload));
-                            mismatch = true;
-                        }
-                        Some(Err(err)) => return Err(err.into()),
-                        None => {
-                            delete_from = Some(cursor);
-                            old_after.push((cursor, o_key, o_kind, o_payload, old_ts));
-                            mismatch = true;
-                        }
-                    }
-                } else {
-                    old_after.push((cursor, o_key, o_kind, o_payload, old_ts));
-                }
-            }
-            for replay_res in replay_rows.by_ref() {
-                let (r_key, r_kind, r_payload) = replay_res?;
-                if let Some(start) = tail_start {
-                    let seq = Self::dsh_log_seq(&r_key)
-                        .context("invalid DSH replay event key")?;
-                    if seq < start {
-                        bail!("DSH tail replay starts before its window");
-                    }
-                }
-                replay_after.push((r_key, r_kind, r_payload));
             }
         }
+
         let mut ts = match *last_ts {
             Some(ts) => ts,
             None => Self::last_event_ts(db)?,
         };
-        // History and the lifecycle projector both page by timestamp.
-        // Rewriting a known log key must keep its place in both streams.
-        let old_by_key: HashMap<_, _> = old_after.iter()
-            .map(|(cursor, key, kind, payload, ts)| (key.as_str(), (*cursor, kind, payload, *ts)))
+        let old_by_key: HashMap<_, _> = old.iter()
+            .map(|row| (row.1.as_str(), row))
             .collect();
-        if let Some(cursor) = delete_from {
-            db.execute("DELETE FROM runtime_events WHERE session_id=?1 AND cursor>=?2 AND event_key GLOB 'log:*'", params![id, cursor])?;
+        let desired: Vec<_> = old.iter()
+            .filter(|(_, key, _, _, _)| tail_start.is_some_and(|start| {
+                Self::dsh_log_seq(key).is_some_and(|seq| seq < start)
+            }))
+            .map(|(_, key, kind, payload, _)| (key.as_str(), kind, payload))
+            .chain(replay.iter().map(|(key, kind, payload)| (key.as_str(), kind, payload)))
+            .collect();
+
+        let mut assigned = vec![None; desired.len()];
+        let mut before: Option<u64> = None;
+        // Walk backward from the last surviving key. Keep each old timestamp
+        // when it fits, otherwise move left only as far as ordering requires.
+        // Timestamps are global delivery cursors, so skip values owned by
+        // events outside this rewrite as well.
+        let mut occupied = db.prepare(
+            "SELECT EXISTS(SELECT 1 FROM runtime_events WHERE ts=?1
+             AND (session_id!=?2 OR event_key NOT GLOB 'log:*'))",
+        )?;
+        for (i, &(key, _, _)) in desired.iter().enumerate().rev() {
+            let prior = old_by_key.get(key).map(|row| row.4);
+            let mut candidate = match (prior, before) {
+                (Some(old_ts), None) => old_ts,
+                (prior, Some(next)) => {
+                    let ceiling = next.checked_sub(1).context("DSH history timestamp exhausted")?;
+                    prior.map_or(ceiling, |old_ts| old_ts.min(ceiling))
+                }
+                (None, None) => continue,
+            };
+            while candidate != 0 && Some(candidate) != prior
+                && occupied.query_row(params![candidate, id], |row| row.get::<_, bool>(0))?
+            {
+                candidate -= 1;
+            }
+            if candidate == 0 {
+                bail!("DSH history timestamp exhausted");
+            }
+            assigned[i] = Some(candidate);
+            before = Some(candidate);
         }
-        for (key, kind, payload) in replay_after {
-            let (event_ts, changed) = if let Some(&(cursor, old_kind, old_payload, old_ts)) = old_by_key.get(key.as_str()) {
-                db.execute(
-                    "INSERT INTO runtime_events(cursor,session_id,event_key,kind,payload,ts) VALUES(?1,?2,?3,?4,?5,?6)",
-                    params![cursor, id, key, kind, payload, old_ts],
-                )?;
-                (old_ts, *old_kind != kind || *old_payload != payload)
-            } else {
+
+        let desired_keys: std::collections::HashSet<_> = desired.iter().map(|row| row.0).collect();
+        let mut rewrote_timestamps = false;
+        for (cursor, key, _, _, _) in &old {
+            if !desired_keys.contains(key.as_str()) {
+                db.execute("DELETE FROM runtime_events WHERE cursor=?1", [cursor])?;
+                rewrote_timestamps = true;
+            }
+        }
+        for ((key, kind, payload), historical_ts) in desired.into_iter().zip(assigned) {
+            let prior = old_by_key.get(key);
+            let event_ts = historical_ts.unwrap_or_else(|| {
                 ts = crate::now_ms().max(ts + 1);
+                ts
+            });
+            let changed = prior.is_some_and(|row| &row.2 != kind || &row.3 != payload);
+            if let Some(row) = prior {
+                rewrote_timestamps |= row.4 != event_ts;
+                if changed || row.4 != event_ts {
+                    db.execute(
+                        "UPDATE runtime_events SET kind=?2,payload=?3,ts=?4 WHERE cursor=?1",
+                        params![row.0, kind, payload, event_ts],
+                    )?;
+                }
+            } else {
                 db.execute(
                     "INSERT INTO runtime_events(session_id,event_key,kind,payload,ts) VALUES(?1,?2,?3,?4,?5)",
-                    params![id, key, kind, payload, ts],
+                    params![id, key, kind, payload, event_ts],
                 )?;
-                (ts, true)
-            };
-            if changed {
-                let mut event = EventEnvelope::new(id, kind, serde_json::from_str(&payload)?);
+            }
+            // Existing payload corrections reach live subscribers while
+            // timestamp-based history reads keep their original watermark.
+            if changed || historical_ts.is_none() {
+                let mut event = EventEnvelope::new(id, kind, serde_json::from_str(payload)?);
                 event.ts = event_ts;
                 emitted.push(event);
             }
         }
-        if delete_from.is_some() {
+        if rewrote_timestamps {
             db.execute(
                 "INSERT INTO runtime_dsh_replay_clock VALUES(1,?1)
                  ON CONFLICT(singleton) DO UPDATE SET ts=excluded.ts",
@@ -2256,6 +2251,52 @@ mod tests {
         assert_eq!(new[0].payload["status"], "busy");
         assert_eq!(new[1].payload["status"], "idle");
         assert!(projector_cursor < new[0].ts && new[0].ts < new[1].ts);
+    }
+
+    #[tokio::test]
+    async fn dsh_replay_orders_missing_history_and_reordered_keys_before_the_live_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let status = |seq, status| json!({
+            "key": format!("log:{seq}"), "kind": "session.status", "payload": {"status": status, "seq":seq},
+        });
+        let old = vec![status(0, "busy"), status(1, "idle"), status(3, "busy"), status(4, "idle")];
+        let publish = |dto, events| {
+            ctx.runtimes.publish(&ctx, projection("dsh", "boot", "child", dto, events))
+                .unwrap()["sessions"][0]["id"].as_u64().unwrap()
+        };
+        let id = publish(json!({"status":"idle"}), old.clone());
+        let before = ctx.runtimes.events_after(0, 20).unwrap();
+        let cursor = before.last().unwrap().ts;
+        {
+            let guard = ctx.runtimes.db.lock();
+            let db = guard.as_ref().unwrap();
+            db.execute("DELETE FROM runtime_events WHERE session_id=?1 AND ts<?2", params![id, before[2].ts]).unwrap();
+        }
+        let replay = |events| {
+            let marker = json!({"id":uuid::Uuid::new_v4().to_string(),"start":true,"finish":true});
+            publish(json!({"status":"idle","dsh_history_replay":marker}), events);
+        };
+        let missing_middle = status(2, "busy");
+        replay(vec![old[0].clone(), old[1].clone(), old[2].clone(), missing_middle.clone(), old[3].clone()]);
+        let backfilled = ctx.runtimes.events_after(0, 20).unwrap();
+        assert_eq!(backfilled.iter().map(|event| event.payload["seq"].as_u64().unwrap()).collect::<Vec<_>>(), [0, 1, 3, 2, 4]);
+        assert!(backfilled.windows(2).all(|pair| pair[0].ts < pair[1].ts));
+        assert_eq!(backfilled[4].ts, cursor);
+        assert!(backfilled[2].ts <= before[2].ts);
+        assert!(ctx.runtimes.events_after(cursor, 20).unwrap().is_empty());
+
+        let reordered = vec![old[0].clone(), old[1].clone(), old[3].clone(), missing_middle, old[2].clone(), status(5, "idle")];
+        replay(reordered.clone());
+        let history = ctx.runtimes.events_after(0, 20).unwrap();
+        assert_eq!(history.iter().map(|event| event.payload["seq"].as_u64().unwrap()).collect::<Vec<_>>(), [0, 1, 4, 2, 3, 5]);
+        assert!(history.windows(2).all(|pair| pair[0].ts < pair[1].ts));
+        let tail = ctx.runtimes.events_after(cursor, 20).unwrap();
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].payload["seq"], 5);
+        replay(reordered);
+        assert!(ctx.runtimes.events_after(tail[0].ts, 20).unwrap().is_empty());
     }
 
     #[tokio::test]
