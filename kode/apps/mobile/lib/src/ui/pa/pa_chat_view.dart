@@ -90,12 +90,14 @@ class PaChatStreamView extends ConsumerStatefulWidget {
     this.contextProposal,
     this.onClearContextProposal,
     this.pendingMention,
+    this.activityQuote,
     this.onMentionConsumed,
   });
 
   final PaProposal? contextProposal;
   final VoidCallback? onClearContextProposal;
   final PaMentionDraft? pendingMention;
+  final PaQuote? activityQuote;
   final VoidCallback? onMentionConsumed;
 
   @override
@@ -138,6 +140,15 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
 
   final TextEditingController _chatCtrl = TextEditingController();
   PaQuote? _quote;
+  void _attachActivity() {
+    final quote = widget.activityQuote;
+    if (quote == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || ref.read(paIncognitoProvider) != null) return;
+      setState(() => _quote = quote);
+      _chatFocus.requestFocus();
+    });
+  }
   final FocusNode _chatFocus = FocusNode();
   final ScrollController _scrollCtrl = ScrollController();
   final MessageMarkdownCache _markdownCache = MessageMarkdownCache();
@@ -186,6 +197,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
   @override
   void initState() {
     super.initState();
+    _attachActivity();
     _dictation = SpeechDictationController(
       engine: ref.read(speechDictationEngineProvider)(),
       onTranscript: _applySpeechTranscript,
@@ -208,6 +220,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
   @override
   void didUpdateWidget(covariant PaChatStreamView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.activityQuote != widget.activityQuote) _attachActivity();
     if (widget.pendingMention != null &&
         widget.pendingMention!.nonce != _lastConsumedMentionNonce) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1361,8 +1374,6 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
-    final dark = colors.brightness == Brightness.dark;
-
     ref.listen<int?>(paVisibleSessionProvider, (_, next) {
       if (next != _boundSessionId) {
         _bindSession(next);
@@ -1754,48 +1765,6 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           Text(
             s.paOfflineQueue(offlineCount),
             style: Theme.of(context).textTheme.bodySmall,
-          ),
-        if (privateId == null && widget.contextProposal != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-            child: GlassSurface(
-              key: const ValueKey('pa-chat-context-bar'),
-              radius: 14,
-              blur: false,
-              borderColor: colors.primary.withValues(alpha: dark ? .32 : .24),
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-              child: Row(
-                children: [
-                  Icon(Icons.link_rounded, size: 15, color: colors.primary),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      s.paContextProposalLabel(widget.contextProposal!.title),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        color: colors.onSurface,
-                      ),
-                    ),
-                  ),
-                  InkWell(
-                    key: const ValueKey('pa-chat-context-dismiss'),
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: widget.onClearContextProposal,
-                    child: Padding(
-                      padding: const EdgeInsets.all(2),
-                      child: Icon(
-                        Icons.close_rounded,
-                        size: 15,
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
           ),
         if (privateId == null && _mentionMenuOpen)
           Padding(

@@ -250,10 +250,13 @@ export class RuntimeBridge {
     coldErrorMaxBackoffMs = COLD_ERROR_MAX_BACKOFF_MS,
     historyCacheMaxBytes = HISTORY_CACHE_MAX_BYTES,
     dtoJsonCacheMaxBytes = KNOWN_DTO_JSON_MAX_BYTES,
+    activityHost, activityRegistry,
     restartFile = '',
   } = {}) {
     this.backgroundColdNextAt = 0
     this.ctx = ctx; this.backend = backend; this.runtime = runtime; this.intervalMs = intervalMs
+    this.activityHost = activityHost
+    this.activityRegistry = activityRegistry
     this.restartFile = restartFile
     this.idlePublishIntervalMs = idlePublishIntervalMs ?? Math.max(intervalMs, 5000)
     this.fullPublishIntervalMs = fullPublishIntervalMs ?? Math.max(this.idlePublishIntervalMs * 12, FULL_PUBLISH_FALLBACK_MS)
@@ -1404,6 +1407,23 @@ export class RuntimeBridge {
   }
   async execute(command, { deferPublish = false } = {}) {
     const { id, session_id: sessionId, kind, payload } = command, controller = this.service('sessionController')
+    if (kind === 'activity.send_outbound') {
+      if (!this.activityHost?.sendDraft) throw new Error('Outbound host unavailable')
+      await this.activityHost.sendDraft({ id: payload.id, expected_version: payload.expected_version })
+      return { sent: true }
+    }
+    if (kind === 'activity.plugin_action') {
+      const registry = this.activityRegistry
+      if (!registry) throw new Error('Activity registry unavailable')
+      const { items } = await registry.list({ now: Date.now() })
+      const item = items.find(row => row.entityKey === payload.entity_key)
+      const action = item?.plugin?.actions?.find(row => row.id === payload.action_id)
+      if (!action || action.disabled || /^(undo|rollback|restore|reopen|unapprove|unsend)/i.test(action.id)) throw new Error('Unsupported activity action')
+      const result = await registry.act({ providerId: item.providerId, itemId: item.itemId,
+        actionId: action.id, payload: payload.payload ?? action.payload ?? {}, requestId: id })
+      if (!result.ok) throw new Error(result.error || 'Activity action failed')
+      return result
+    }
     const runtime = this.service('kodeAgents')
     if (kind === 'backends') {
       await runtime.profiles.reload?.()

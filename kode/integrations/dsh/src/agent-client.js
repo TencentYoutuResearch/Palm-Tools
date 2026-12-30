@@ -638,7 +638,10 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
           const message = event.detail
           if (message?.type === 'kode-panels' && Array.isArray(message.panels)) showPanels(message.panels)
           if (message?.type === 'kode-panel-closed') scope.layout.selectPanel(null)
-          if (!isRemoteDeviceScope() && message?.type === 'kode-open-panel' && typeof message.panel === 'string') scope.layout.selectPanel(message.panel)
+          if (!isRemoteDeviceScope() && message?.type === 'kode-open-panel' && typeof message.panel === 'string') {
+            scope.layout.selectPanel(message.panel)
+            if (message.panel === 'kode-pa' && message.detail?.quote) discussActivity(message.detail.quote)
+          }
           if (!isRemoteDeviceScope() && message?.type === 'kode-open-bot' && typeof message.botId === 'string') {
             void botsCall({
               action: 'greet',
@@ -670,6 +673,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         return () => { offPanel?.(); offDevices?.(); offTransport?.() }
       }, 'kode.device-panel-scope')
       closeKodePanel = () => { scope.layout.selectPanel(null) }
+      const discuss = event => discussActivity(event.detail.quote)
+      window.addEventListener('kode-pa-discuss-item', discuss)
       openPaPage = () => { scope.layout.selectPanel('kode-pa') }
       openBotsPage = () => { scope.layout.selectPanel('kode-bots') }
       openMemoryPage = target => {
@@ -690,6 +695,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       window.addEventListener?.('keydown', onMemoryShortcut)
       scope.effect(() => () => {
         closeKodePanel = undefined
+        window.removeEventListener('kode-pa-discuss-item', discuss)
         openPaPage = undefined
         openBotsPage = undefined
         openMemoryPage = undefined

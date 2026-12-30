@@ -32267,6 +32267,42 @@
       "de": "Antigravity CLI konnte nicht ausgeführt werden.",
       "ru": "Не удалось запустить Antigravity CLI.",
       "pt": "Não foi possível executar a CLI do Antigravity."
+    },
+    "仅 PA": {
+      "en": "PA only",
+      "ja": "PA のみ",
+      "es": "Solo PA",
+      "fr": "PA uniquement",
+      "de": "Nur PA",
+      "ru": "Только PA",
+      "pt": "Somente PA"
+    },
+    "标记完成": {
+      "en": "Mark completed",
+      "ja": "完了にする",
+      "es": "Marcar como completado",
+      "fr": "Marquer comme terminé",
+      "de": "Als erledigt markieren",
+      "ru": "Отметить выполненным",
+      "pt": "Marcar como concluído"
+    },
+    "和 PA 讨论": {
+      "en": "Discuss with PA",
+      "ja": "PA と相談",
+      "es": "Consultar con PA",
+      "fr": "Discuter avec PA",
+      "de": "Mit PA besprechen",
+      "ru": "Обсудить с PA",
+      "pt": "Discutir com PA"
+    },
+    "驳回": {
+      "en": "Reject",
+      "ja": "却下",
+      "es": "Rechazar",
+      "fr": "Rejeter",
+      "de": "Ablehnen",
+      "ru": "Отклонить",
+      "pt": "Rejeitar"
     }
   }
 }

@@ -2234,7 +2234,7 @@ impl CloudSyncManager {
                             if event.session_id == 0
                                 && matches!(
                                     event.r#type.as_str(),
-                                    "memory.pending" | "bot.board.updated"
+                                    "memory.pending" | "bot.board.updated" | "activity.updated"
                                 ) =>
                         {
                             if let Some(seq) = event.seq {

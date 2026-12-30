@@ -37,6 +37,9 @@ part 'pa_alter_ego_cases.dart';
 
 class _FakePaApi extends ApiClient {
   @override
+  Future<Map<String,dynamic>> getActivity({bool completed=false}) =>
+    legacyActivity(completed:completed);
+  @override
   Future<PaDecisionQueue> getPaDecisions() async =>
       PaDecisionQueue.fromJson({});
 
@@ -1236,24 +1239,15 @@ void main() {
       expect(find.text('清理 13 个滞留 worktree'), findsOneWidget);
       expect(find.text('重构 SessionsScreen 与统一中枢路由'), findsOneWidget);
 
-      final toggle = find.byKey(const ValueKey('pa-toggle-reflections'));
-      expect(find.text('Review verification_dod'), findsNothing);
-      await tester.tap(toggle);
-      await tester.pumpAndSettle();
       expect(find.text('Review verification_dod'), findsOneWidget);
       expect(find.text('Review architecture_smell'), findsOneWidget);
-
-      // Filter chips switch between 进行中, 等待中, 全部.
-      await tester.tap(
-        find.byKey(const ValueKey('pa-tasks-filter-in_progress')),
-      );
+      await tester.tap(find.byType(FilterChip));
       await tester.pumpAndSettle();
-      expect(find.text('运行移动端全量 Widget 回归套件'), findsOneWidget);
+      expect(find.text('重构 SessionsScreen 与统一中枢路由'), findsNothing);
+      expect(find.text('仅 PA'), findsOneWidget);
+      await tester.tap(find.text('已完成'));
+      await tester.pumpAndSettle();
       expect(find.text('清理 13 个滞留 worktree'), findsNothing);
-
-      await tester.tap(find.byKey(const ValueKey('pa-tasks-filter-waiting')));
-      await tester.pumpAndSettle();
-      expect(find.text('等待真机构建号核验'), findsOneWidget);
 
       // Standards tab: archive only, plus a jump entry to shared memory.
       await tester.tap(find.byKey(const ValueKey('pa-seg-memory')));
@@ -1363,7 +1357,9 @@ void main() {
       // Discuss with PA switches to Chat tab with context_proposal_id bar
       await tester.tap(find.byKey(const ValueKey('pa-act-discuss-prop-2')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('pa-chat-context-bar')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-chat-context-bar')), findsNothing);
+      expect(find.byKey(const ValueKey('pa-quote-remove')), findsOneWidget);
+      expect(api.sentMessages, isEmpty);
       expect(find.textContaining('加固 Chrome CDP 建连竞态'), findsOneWidget);
 
       // Send chat message with context_proposal_id
@@ -1374,7 +1370,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('pa-chat-send')));
       await tester.pumpAndSettle();
       expect(api.sentMessages.length, 1);
-      expect(api.sentMessages.first['context_proposal_id'], 'prop-2');
+      expect(api.sentMessages.first['text'], startsWith('> 加固 Chrome CDP 建连竞态'));
       expect(find.text('已派发'), findsOneWidget);
 
       // Offline queued message state shows clear detail hint
@@ -2803,6 +2799,8 @@ void main() {
       await tester.pumpAndSettle();
 
       // Tapping attachment originating from session 42 while active session is 77 must fail closed.
+      await tester.ensureVisible(find.text('other_session.mp4'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('other_session.mp4'));
       await tester.pumpAndSettle();
       expect(api.statCalls, isEmpty);
@@ -2813,6 +2811,8 @@ void main() {
       );
 
       // Tapping attachment originating from another node must also fail closed.
+      await tester.ensureVisible(find.text('other_node.mp4'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('other_node.mp4'));
       await tester.pumpAndSettle();
       expect(api.statCalls, isEmpty);

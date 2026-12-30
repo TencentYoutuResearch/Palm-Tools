@@ -361,28 +361,8 @@
     overflow: hidden;
     background: var(--pa-canvas);
   }
-  .kode-pa-context-strip {
-    flex: none;
-    max-width: 760px;
-    width: calc(100% - 36px);
-    margin: 10px auto 0;
-    padding: 8px 12px;
-    border-radius: 10px;
-    background: var(--pa-accent-soft);
-    border: 1px solid var(--pa-accent-border);
-    color: var(--pa-accent);
-    font-size: 12px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-  }
-  .kode-pa-context-strip-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    flex: none;
-  }
+
+
 
   .kode-pa-chat-scroll {
     flex: 1;
@@ -3112,6 +3092,13 @@
   // Shared lightweight PA summary store for sidebar card, badge and session privacy switch.
   let paSummarySnap = { state: null, config: null, profile: null, lastReceipt: null, incognitoSessionId: null, incognitoRuntimeSessionId: null, streaming: false, unavailable: false, loaded: false, transientError: false }
   let requestedPaTab = null
+  let requestedActivityQuote = null
+  function discussActivity(quote) {
+    requestedActivityQuote = quote
+    requestedPaTab = 'chat'
+    window.dispatchEvent(new CustomEvent('kode-pa-open-tab', { detail: { tab: 'chat' } }))
+    openPaPage?.()
+  }
   const paSummaryListeners = new Set()
   let paSummaryInFlight = null
   const PA_SUMMARY_RETRY_DELAYS = [1500, 3000, 6000, 12000, 24000]
@@ -4682,9 +4669,8 @@
     const [profile, setProfile] = useState(null)
     const [revisions, setRevisions] = useState([])
     const [revertingRevisionId, setRevertingRevisionId] = useState(null)
-    const [inboxConflict, setInboxConflict] = useState(null)
     const [memoryConflict, setMemoryConflict] = useState(null)
-    const [proposalFilter, setProposalFilter] = useState('pending')
+    const proposalFilter = 'pending'
     const [loading, setLoading] = useState(true)
     const [unavailable, setUnavailable] = useState(false)
     const [busy, setBusy] = useState(false)
@@ -4726,7 +4712,6 @@
     const [mentionActiveIdx, setMentionActiveIdx] = useState(0)
     const [mentionDismissedStart, setMentionDismissedStart] = useState(null)
     const [targetDevice, setTargetDevice] = useState('')
-    const [contextProposal, setContextProposal] = useState(null)
     const [lastReceipt, setLastReceipt] = useState(null)
     const [awaitingCursor, setAwaitingCursor] = useState(false)
     const [selectedBackend, setSelectedBackend] = useState('')
@@ -4762,6 +4747,18 @@
     const activePaSessionId = incognito || resolvePaSessionId(paState, lastReceipt)
 
     const reply = usePaQuote(JSON.stringify([incognito, activePaSessionId]), textareaRef)
+    useEffect(() => {
+      const attach = () => {
+        const quote = requestedActivityQuote
+        if (!quote || incognito || loading) return
+        requestedActivityQuote = null
+        reply.insert(quote.text, quote.author, quote.itemRef)
+        requestAnimationFrame(() => textareaRef.current?.focus())
+      }
+      attach()
+      window.addEventListener('kode-pa-open-tab', attach)
+      return () => window.removeEventListener('kode-pa-open-tab', attach)
+    }, [incognito, activePaSessionId, activeTab, loading])
     // Subscribe to local agent directory for available backends.
     useEffect(() => {
       if (typeof directory !== 'function') return
@@ -5122,7 +5119,8 @@
       sendingRef.current = true
       setSubmitting(true)
       const clientMsgId = typeof crypto?.randomUUID === 'function' ? crypto.randomUUID() : `pa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-      const ctxProp = incognito ? null : contextProposal
+      const ctxProp = !incognito && overrideText === null && reply.quote?.itemRef?.proposalId
+        ? { id: reply.quote.itemRef.proposalId } : null
       if (overrideText === null) { setDraft(''); reply.clear() }
       setLocalMessages(prev => [...prev, {
         id: clientMsgId,
@@ -5172,7 +5170,6 @@
         } else {
           wakeStreamRef.current?.()
         }
-        setContextProposal(null)
         void loadAll(proposalFilter)
       } catch (error) {
         if (privateRef.current !== incognito) return
@@ -5320,13 +5317,12 @@
           const saved = mainDraft.current
           setDraft(saved?.draft ?? '')
           setLocalMessages(saved?.messages ?? [])
-          setContextProposal(saved?.proposal ?? null)
           restoreScroll.current = saved?.scroll ?? 0
           mainDraft.current = null
         } else {
           const { data } = await paRequest('/incognito', { method: 'POST' })
           if (!data?.incognito_session_id) throw new Error(kodeT('服务暂不可用'))
-          mainDraft.current = { draft, messages: localMessages, proposal: contextProposal, scroll: chatScrollRef.current?.scrollTop ?? 0 }
+          mainDraft.current = { draft, messages: localMessages, scroll: chatScrollRef.current?.scrollTop ?? 0 }
           privateRef.current = String(data.incognito_session_id)
           setIncognito(privateRef.current)
           publishPaSummary({
@@ -5335,7 +5331,6 @@
           })
           setDraft('')
           setLocalMessages([])
-          setContextProposal(null)
         }
         setQueue([])
         setStreamEvents([])
@@ -5344,96 +5339,6 @@
         setNotice(null)
       } catch (error) { setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) }) }
       finally { setRotating(false) }
-    }
-
-    const reviewProposal = async (proposal, action) => {
-      if (busy) return
-      setBusy(true)
-      setNotice(null)
-      setInboxConflict(null)
-      try {
-        const { data } = await paRequest(`/proposals/${encodeURIComponent(proposal.id)}/review`, {
-          method: 'POST',
-          body: paReviewPayload(action, proposal.version),
-        })
-        if (action === 'discuss_with_pa') {
-          const discuss = resolveDiscussSessionReceipt(data)
-          setContextProposal(data?.proposal ?? proposal)
-          if (discuss.sessionId) {
-            setLastReceipt({
-              session_id: discuss.sessionId,
-              discuss_message_id: discuss.discussMessageId,
-              session: discuss.session,
-            })
-            setPaState(prev => {
-              const updated = prev
-                ? { ...prev, pa_state: { ...(prev.pa_state ?? {}), active_session_cursor: discuss.sessionId } }
-                : prev
-              if (updated) publishPaSummary({ state: updated })
-              return updated
-            })
-            setActiveTab('chat')
-            setNotice({ tone: 'info', text: kodeT('已发起提案讨论，PA 正在实时分析。') })
-            requestAnimationFrame(() => wakeStreamRef.current?.())
-          } else {
-            setAwaitingCursor(true)
-            setActiveTab('chat')
-            setNotice({ tone: 'info', text: kodeT('已载入提案上下文，你可以直接提问细节、风险影响或修改建议。') })
-          }
-        } else {
-          setNotice({ tone: 'info', text: kodeT('已提交处理决策。') })
-        }
-        await loadAll(proposalFilter)
-      } catch (error) {
-        if (error?.status === 409) {
-          setInboxConflict({
-            proposal,
-            action,
-            message: kodeT('该提案已被其他设备更新（版本冲突），请拉取最新状态后重试。'),
-          })
-        } else {
-          setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
-        }
-      } finally {
-        setBusy(false)
-      }
-    }
-
-    const retryInboxConflict = async () => {
-      const pending = inboxConflict
-      if (!pending || busy) return
-      setInboxConflict(null)
-      const fresh = await loadAll(proposalFilter)
-      const latestProposal = fresh?.proposals?.find(item => item.id === pending.proposal.id)
-      if (!latestProposal || latestProposal.status !== 'pending') {
-        setNotice({ tone: 'info', text: kodeT('该提案已在其他设备处理完成，已同步最新状态。') })
-        return
-      }
-      await reviewProposal(latestProposal, pending.action)
-    }
-
-    const reviewLocalTask = async (task, action) => {
-      if (busy) return
-      if (action === 'discuss_with_pa') {
-        setContextProposal(task)
-        setActiveTab('chat')
-        setNotice({ tone: 'info', text: kodeT('已载入提案上下文，你可以直接提问细节、风险影响或修改建议。') })
-        return
-      }
-      if (typeof taskAct !== 'function' || typeof inboxReviewRequest !== 'function') return
-      setBusy(true)
-      setNotice(null)
-      try {
-        await taskAct(inboxReviewRequest(task, action))
-        setNotice({ tone: 'info', text: kodeT('已提交处理决策。') })
-        if (typeof refreshInboxBoard === 'function') await refreshInboxBoard()
-      } catch (error) {
-        setNotice({ tone: 'warn', text: /L3 requires/.test(error?.message || '')
-          ? kodeT('放权需要已批准的低风险类别，且伙伴权限上限须允许编辑。')
-          : paErrorMessage(error, kodeT) })
-      } finally {
-        setBusy(false)
-      }
     }
 
     const saveTasteSlot = async (slotKey, value, overrideProfile = null, meta = null) => {
@@ -5629,8 +5534,7 @@
     const paProposalIds = new Set(proposals.map(row => row.id))
     const localInboxTasks = (typeof waitingInboxTasks === 'function' ? waitingInboxTasks(watchesSnap?.data?.tasks) : [])
       .filter(task => !paProposalIds.has(task.id))
-    const inbox = paInboxGroups(proposals, localInboxTasks)
-    const totalPendingCount = paInboxReviewCount(unavailable ? null : paState, localInboxTasks)
+    const totalPendingCount = useActivity().data?.summary?.actionCount ?? paInboxReviewCount(unavailable ? null : paState, localInboxTasks)
     const paSummary = usePaSummary()
     const paIdentity = resolvePaIdentity(paState ?? paSummary.state, paSummary.config)
     const paAvatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(paIdentity.avatar)) : { avatars: [], loaded: false }
@@ -5649,83 +5553,6 @@
     const paMotionActive = Boolean(paShowVideo && paBgDisplay === 'motion')
     const totalPartnerCount = devices.reduce((sum, device) => sum + resolveDevicePartnerRoster(device).partners.length, 0)
     const botNameFor = task => botsSnap?.data?.bots?.find(bot => bot.id === task.bot)?.name ?? task.bot ?? paIdentity.name
-    function renderInboxCard(row) {
-      return paProposalIds.has(row.id) ? renderProposal(row) : renderLocalTask(row)
-    }
-
-    function renderProposal(proposal) {
-      const isPending = proposal.status === 'pending'
-      const isDiscussing = contextProposal?.id === proposal.id
-      const categoryBadge = resolvePaProposalCategoryBadge(proposal)
-      const patchPreview = extractPaProposalPatchPreview(proposal)
-      return h('article', {
-        key: `pa:${proposal.id}`,
-        className: `kode-pa-action-card kode-pa-prop-card ${isDiscussing ? 'highlighted' : ''}`.trim(),
-      },
-        h('div', { className: 'kode-pa-prop-meta' },
-          h('span', { className: 'kode-pa-prop-src' },
-            h('span', { className: `kode-pa-dot ${isPending ? 'amber' : 'offline'}`.trim() }),
-            h('span', null, proposal.target_device_id || paIdentity.name),
-            categoryBadge && h('span', { className: 'kode-pa-hairline-tag' }, kodeT(categoryBadge.label))),
-          h('span', null, isDiscussing ? kodeT('正在讨论') : paStatusText(proposal.status))),
-        h('div', { className: 'kode-pa-prop-title' }, proposalDisplayTitle(proposal)),
-        proposalDisplayDesc(proposal) && h('div', { className: 'kode-pa-prop-desc' }, proposalDisplayDesc(proposal)),
-        patchPreview && h('div', { className: 'kode-pa-patch-box', 'data-pa-patch-preview': 'true' },
-          h('div', { className: 'kode-pa-patch-head' },
-            h('span', null, kodeT(patchPreview.title)),
-            patchPreview.modeLabel && h('span', { className: 'kode-pa-hairline-tag' }, kodeT(patchPreview.modeLabel))),
-          h('div', { className: 'kode-pa-patch-list' },
-            ...patchPreview.rows.map((row, idx) => h('div', { key: `${row.key}-${idx}`, className: 'kode-pa-patch-row' },
-              h('span', { className: 'kode-pa-patch-key' }, kodeT(row.key)),
-              h('span', { className: 'kode-pa-patch-val' }, row.value))),
-            patchPreview.overflow > 0 && h('div', { className: 'kode-pa-lr-sub' }, kodeT('另有 {n} 项改动', { n: patchPreview.overflow })))),
-        isPending && h('div', { className: 'kode-pa-prop-actions' },
-          h('div', { className: 'kode-pa-act-group' },
-            h('button', { type: 'button', className: 'kode-pa-btn-pri', disabled: busy, onClick: () => void reviewProposal(proposal, 'approve_once') }, kodeT('仅此一次')),
-            h('button', { type: 'button', className: 'kode-pa-btn-sec', disabled: busy, onClick: () => void reviewProposal(proposal, 'draft_worktree') }, kodeT('草稿试跑')),
-            h('button', { type: 'button', className: 'kode-pa-btn-accent', disabled: busy, onClick: () => void reviewProposal(proposal, 'discuss_with_pa') }, kodeT('跟 PA 聊聊'))),
-          h('div', { className: 'kode-pa-act-group' },
-            h('button', { type: 'button', className: 'kode-pa-btn-txt', disabled: busy, onClick: () => void reviewProposal(proposal, 'trust_category_l3') }, kodeT('信任此类')),
-            h('button', { type: 'button', className: 'kode-pa-btn-txt', disabled: busy, onClick: () => void reviewProposal(proposal, 'ignore_demote') }, kodeT('忽略降权')))))
-    }
-
-    function renderLocalTask(task) {
-      const localProposal = task.payload?.proposal
-      const approvalVerb = localProposal ? 'approve_once' : task.kind === 'plan' ? 'approve' : 'upsert'
-      const isDiscussing = contextProposal?.id === task.id
-      const localBadge = localProposal ? resolvePaProposalCategoryBadge({ category: localProposal.category, payload: task.payload }) : null
-      const localPatchPreview = localProposal ? extractPaProposalPatchPreview({ category: localProposal.category, payload: task.payload }) : null
-      return h('article', {
-        key: `local:${task.id}`,
-        className: `kode-pa-action-card kode-pa-prop-card ${isDiscussing ? 'highlighted' : ''}`.trim(),
-      },
-        h('div', { className: 'kode-pa-prop-meta' },
-          h('span', { className: 'kode-pa-prop-src' },
-            h('span', { className: 'kode-pa-dot accent' }),
-            h('span', null, [botNameFor(task), !localBadge && (task.kind === 'plan' ? kodeT('计划') : kodeT('待办'))].filter(Boolean).join(' · ')),
-            localBadge && h('span', { className: 'kode-pa-hairline-tag' }, kodeT(localBadge.label))),
-          h('span', null, paFormatTime(task.updated) || kodeT('本地待处理'))),
-        h('div', { className: 'kode-pa-prop-title' }, task.title),
-        (localProposal?.impact || task.detail) && h('div', { className: 'kode-pa-prop-desc' }, localProposal?.impact || task.detail),
-        localPatchPreview && h('div', { className: 'kode-pa-patch-box', 'data-pa-patch-preview': 'true' },
-          h('div', { className: 'kode-pa-patch-head' },
-            h('span', null, kodeT(localPatchPreview.title)),
-            localPatchPreview.modeLabel && h('span', { className: 'kode-pa-hairline-tag' }, kodeT(localPatchPreview.modeLabel))),
-          h('div', { className: 'kode-pa-patch-list' },
-            ...localPatchPreview.rows.map((row, idx) => h('div', { key: `${row.key}-${idx}`, className: 'kode-pa-patch-row' },
-              h('span', { className: 'kode-pa-patch-key' }, kodeT(row.key)),
-              h('span', { className: 'kode-pa-patch-val' }, row.value))),
-            localPatchPreview.overflow > 0 && h('div', { className: 'kode-pa-lr-sub' }, kodeT('另有 {n} 项改动', { n: localPatchPreview.overflow })))),
-        h('div', { className: 'kode-pa-prop-actions' },
-          h('div', { className: 'kode-pa-act-group' },
-            h('button', { type: 'button', className: 'kode-pa-btn-pri', disabled: busy, onClick: () => void reviewLocalTask(task, approvalVerb) }, kodeT('仅此一次')),
-            localProposal && h('button', { type: 'button', className: 'kode-pa-btn-sec', disabled: busy, onClick: () => void reviewLocalTask(task, 'draft_worktree') }, kodeT('草稿试跑')),
-            h('button', { type: 'button', className: 'kode-pa-btn-accent', disabled: busy, onClick: () => void reviewLocalTask(task, 'discuss_with_pa') }, kodeT('跟 PA 聊聊'))),
-          localProposal && h('div', { className: 'kode-pa-act-group' },
-            h('button', { type: 'button', className: 'kode-pa-btn-txt', disabled: busy, onClick: () => void reviewLocalTask(task, 'trust_category_l3') }, kodeT('信任此类')),
-            h('button', { type: 'button', className: 'kode-pa-btn-txt', disabled: busy, onClick: () => void reviewLocalTask(task, 'ignore_demote') }, kodeT('忽略降权')))))
-    }
-
     const displayModelName = modelCatalog.options.find(opt => opt.id === (streamState.latestModel || effectiveModel))?.label
       || streamState.latestModel
       || effectiveModel
@@ -5793,22 +5620,6 @@
             'data-scene-mode': paBgDisplay === 'motion' ? 'motion' : 'still',
             'aria-hidden': true,
           }, h(BackgroundVideo, { key: paBgVideo, src: paBgVideo, poster: paBgImage, animate: paBgDisplay === 'motion', reuse: true })),
-          contextProposal && h('div', { className: 'kode-pa-context-strip' },
-            h('span', null, kodeT('已关联提案：{title}', { title: proposalDisplayTitle(contextProposal) })),
-            h('div', { className: 'kode-pa-context-strip-actions' },
-              h('button', {
-                type: 'button',
-                className: 'kode-pa-btn-accent',
-                disabled: busy,
-                onClick: () => void sendMessage(kodeT('请结合这条提案帮我分析风险与执行方案：{title}', { title: proposalDisplayTitle(contextProposal) })),
-              }, kodeT('带入对话')),
-              h('button', {
-                type: 'button',
-                className: 'kode-pa-btn-txt',
-                'aria-label': kodeT('移除提案关联'),
-                onClick: () => setContextProposal(null),
-              }, '×'))),
-
           unavailable
             ? h('div', { className: 'kode-pa-tab-scroll' },
                 h('div', { className: 'kode-pa-tab-inner' },
@@ -6086,54 +5897,8 @@
                               onClick: () => void sendMessage(),
                             }, h(IconPaperPlaneOutlineRegular, { size: 16 }))))))))),
 
-        // Tab 2: Inbox (PA Proposals + Local Pending Proposals/Tasks)
         activeTab === 'inbox' && h('section', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('收件箱') },
-          h('div', { className: 'kode-pa-tab-inner' },
-            h(PaDecisionReceipts, { revision: totalPendingCount }),
-            h('div', { className: 'kode-pa-pane-head' },
-              h('div', { className: 'kode-pa-pane-title' },
-                kodeT('收件箱'),
-                totalPendingCount > 0 && h('span', { className: 'kode-pa-tab-count' }, totalPendingCount)),
-              h('div', { className: 'kode-pa-seg', role: 'group', 'aria-label': kodeT('提案筛选') },
-                h('button', {
-                  type: 'button',
-                  className: 'kode-pa-seg-btn',
-                  'aria-pressed': proposalFilter === 'pending',
-                  onClick: () => setProposalFilter('pending'),
-                }, kodeT('待拍板')),
-                h('button', {
-                  type: 'button',
-                  className: 'kode-pa-seg-btn',
-                  'aria-pressed': proposalFilter === 'all',
-                  onClick: () => setProposalFilter('all'),
-                }, kodeT('全部')))),
-
-            inboxConflict && h('div', { className: 'kode-pa-conflict-bar', role: 'alert', 'data-pa-conflict': 'inbox' },
-              h('span', { className: 'kode-pa-conflict-main' },
-                h('span', { className: 'kode-pa-dot amber' }),
-                h('span', null, inboxConflict.message)),
-              h('div', { className: 'kode-pa-conflict-actions' },
-                h('button', {
-                  type: 'button',
-                  className: 'kode-pa-btn-sec',
-                  'data-pa-action': 'inbox-conflict-retry',
-                  disabled: busy,
-                  onClick: () => void retryInboxConflict(),
-                }, kodeT('拉取最新并重试')),
-                h('button', {
-                  type: 'button',
-                  className: 'kode-pa-btn-txt',
-                  'aria-label': kodeT('关闭提示'),
-                  onClick: () => setInboxConflict(null),
-                }, '×'))),
-
-            (proposals.length > 0 || localInboxTasks.length > 0)
-              ? h('div', { className: 'kode-pa-list' },
-                  ...inbox.primary.map(renderInboxCard),
-                  inbox.reflections.length > 0 && h(PaReflectionGroup, { rows: inbox.reflections, renderCard: renderInboxCard }))
-              : h('div', { className: 'kode-pa-empty' },
-                  h('h4', null, proposalFilter === 'pending' ? kodeT('当前无待拍板提案') : kodeT('暂无提案记录')),
-                  h('p', null, kodeT('当伙伴巡检发现需要确认的改动时，会按优先级汇入这里。'))))),
+          h(UnifiedActivityFeed, { embedded: true, openSession: openBotChat, proposals, reload: loadAll })),
 
         // Tab 3: Partners (Cross-device Online Status & Real Partner Roster)
         activeTab === 'partners' && h('section', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('伙伴') },

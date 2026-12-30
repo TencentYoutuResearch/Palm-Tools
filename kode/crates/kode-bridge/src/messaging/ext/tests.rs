@@ -4087,3 +4087,27 @@ async fn pa_audit_bridge_replay() {
     assert_eq!(preview()["verified"],0);
 }
 mod delivery_audit;
+
+#[tokio::test]
+async fn activity_http_accepts_owner_tasks_and_refuses_blind_decisions() {
+    let s = server().await;
+    let router = crate::build_router_with_pairings(s.ctx.clone(), Default::default(), axum::Router::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/api/v1/activity",listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener,router).await.unwrap() });
+    let bot = bots(&s,json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
+    let client = reqwest::Client::new();
+    assert_eq!(client.get(&url).send().await.unwrap().status(),401);
+    for kind in ["task","plan"] {
+        let (_,body)=tasks(&s,json!({"action":"upsert","task":{"kind":kind,"bot":bot["saved_id"],"title":"Check","status":"needs_user","payload":{"steps":[{"title":"Verify"}]}}})).await;
+        let key=format!("{kind}:{}",body["task"]["id"].as_str().unwrap());
+        let page:Value=client.get(format!("{url}?status=pending&scope=all&limit=50")).bearer_auth(ADMIN).send().await.unwrap().json().await.unwrap();
+        assert!(page["items"].as_array().unwrap().iter().any(|v|v["entity_key"]==key),"{page}");
+        for action in ["complete","complete","reopen"]{
+            let response=client.post(format!("{url}/act")).bearer_auth(ADMIN).json(&json!({"action":action,"entity_key":key})).send().await.unwrap();
+            let status=response.status();
+            assert_eq!(status,if kind=="plan"{409}else{200},"{kind} {action}: {}",response.text().await.unwrap());
+        }
+    }
+    server.abort();
+}

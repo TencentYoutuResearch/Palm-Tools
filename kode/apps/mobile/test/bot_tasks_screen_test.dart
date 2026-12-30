@@ -127,6 +127,21 @@ class _BoardApi extends ApiClient {
     revision++;
     tasks = tasks.where((item) => item.id != id).toList(growable: false);
   }
+
+  // The unified activity provider reads /api/v1/activity; without an override
+  // the widget test's HttpClient answers 400 and the pending badge loses its
+  // action count. Mirror the board's needs_user tasks so both the badge and
+  // its empty-state case stay tied to the same fixture data.
+  @override
+  Future<Map<String, dynamic>> getActivity({bool completed = false}) async {
+    final pending = tasks
+        .where((task) => task.status == BotTaskStatus.needsUser)
+        .length;
+    return <String, dynamic>{
+      'items': <Map<String, dynamic>>[],
+      'summary': <String, dynamic>{'action_count': completed ? 0 : pending},
+    };
+  }
 }
 
 BotTask _task({

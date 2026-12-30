@@ -1,0 +1,332 @@
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../api/api_client.dart';
+import '../../l10n/app_strings.dart';
+import '../../state/pa_providers.dart';
+import '../../state/providers.dart';
+import 'pa_quote.dart';
+
+class UnifiedActivityFeed extends ConsumerStatefulWidget {
+  const UnifiedActivityFeed({
+    super.key,
+    required this.discuss,
+    required this.openSession,
+  });
+  final ValueChanged<PaQuote> discuss;
+  final ValueChanged<int> openSession;
+  @override
+  ConsumerState<UnifiedActivityFeed> createState() => _FeedState();
+}
+
+class _FeedState extends ConsumerState<UnifiedActivityFeed> {
+  Map? conflict;
+  bool done = false, paOnly = false, busy = false;
+  Future<void> act(Map r, String action, [String? choice]) async {
+    if (busy) return;
+    setState(() => busy = true);
+    final s = AppStrings.of(context);
+    try {
+      final api = ref.read(apiClientProvider);
+      if (api == null) return;
+      await api.actActivity(r, action, choice: choice);
+      if (!mounted) return;
+      conflict = null;
+      if (action == 'approve' && r['kind'] == 'proposal') {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(s.paApproved)));
+      }
+      ref.invalidate(activityPageProvider);
+      ref.invalidate(botTasksProvider);
+      ref.invalidate(paProposalsProvider);
+      if (action == 'complete' &&
+          r['kind'] != 'receipt' &&
+          r['legacy'] != true) {
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(s.activityDone),
+              duration: const Duration(seconds: 4),
+              action: SnackBarAction(
+                label: s.activityUndo,
+                onPressed: () => act(r, 'reopen'),
+              ),
+            ),
+          );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      if (e is ApiException && e.status == 409) {
+        ref.invalidate(activityPageProvider);
+        conflict = {'key': r['entity_key'], 'action': action, 'choice': choice};
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(s.paConflictRefreshed)));
+      } else {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('$e')));
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    final page = ref.watch(activityPageProvider(done));
+    final count =
+        ref.watch(activityProvider).valueOrNull?['summary']?['action_count'] ??
+        0;
+    return Column(
+      children: [
+        Wrap(
+          spacing: 6,
+          children: [
+            ChoiceChip(
+              label: Text('${s.paFilterPending} $count'),
+              selected: !done,
+              onSelected: (_) => setState(() => done = false),
+            ),
+            ChoiceChip(
+              label: Text(s.activityDone),
+              selected: done,
+              onSelected: (_) => setState(() => done = true),
+            ),
+            FilterChip(
+              label: Text(paOnly ? s.activityPa : s.paFilterAll),
+              selected: paOnly,
+              onSelected: (v) => setState(() => paOnly = v),
+            ),
+          ],
+        ),
+        Expanded(
+          child: page.when(
+            loading: () => const Center(child: CircularProgressIndicator()),
+            error: (e, _) => Center(
+              child: TextButton(
+                onPressed: () => ref.invalidate(activityPageProvider),
+                child: Text('$e · ${s.retry}'),
+              ),
+            ),
+            data: (data) {
+              final items = (data['items'] as List)
+                  .whereType<Map>()
+                  .where(
+                    (r) =>
+                        !paOnly ||
+                        const {
+                          'proposal',
+                          'receipt',
+                          'request',
+                          'policy',
+                          'promotion',
+                        }.contains(r['kind']),
+                  )
+                  .toList();
+              return RefreshIndicator(
+                onRefresh: () => ref.refresh(activityPageProvider(done).future),
+                child: ListView(
+                  padding: const EdgeInsets.all(12),
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  children: [
+                    if (items.isEmpty)
+                      Center(child: Text(s.paTasksEmptyFiltered)),
+                    for (final item in items) card(item, s),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget card(Map r, AppStrings s) {
+    final data = r['data'] as Map;
+    final kind = r['kind'];
+    final title = r['title'] as String;
+    final excerpt = r['excerpt'] as String;
+    final label = data['basis'] == 'alter_ego'
+        ? s.proactiveTitle
+        : data['category'] is String
+        ? s.paProposalCategoryLabel(data['category'])
+        : (data['category'] ??
+                  data['bot'] ??
+                  data['partner_id'] ??
+                  data['policy_id'] ??
+                  s.paTabInbox)
+              .toString();
+    final color = switch (kind) {
+      'receipt' => const Color(0xffa88bf5),
+      'task' || 'notice' || 'watch' => const Color(0xff20b9a6),
+      'blocking' || 'request' => const Color(0xffe8a52c),
+      _ => const Color(0xff558afa),
+    };
+    final sid = kind == 'blocking' ? int.tryParse(r['id']) : data['session_id'];
+    final stamp = r['updated_at'] as int? ?? 0;
+    final labels = {
+      'send_outbound': s.sendMessage,
+      'complete': kind == 'receipt' ? s.decisionEndorse : s.activityComplete,
+      'approve': s.memoryApprove,
+      'approve_once': s.paActionApproveOnce,
+      'reject': s.memoryReject,
+      'override': s.decisionOverride,
+      'promote': s.decisionPromote,
+      'confirm': s.decisionConfirm,
+      'dismiss': s.decisionDismiss,
+      'draft_worktree': s.paActionDraftWorktree,
+      'trust_category_l3': s.paActionTrustCategory,
+      'ignore_demote': s.paActionIgnoreDemote,
+    };
+    final buttons = <Widget>[
+      for (final a in r['actions'] as List)
+        if (a == 'choose')
+          for (final choice in data['review']['options'])
+            TextButton(
+              onPressed: busy ? null : () => act(r, a, choice),
+              child: Text(
+                (choice == data['review']['recommended_option'] ? '★ ' : '') +
+                    choice,
+              ),
+            )
+        else if (labels[a] != null)
+          TextButton(
+            key: ValueKey(
+              "${data['local'] == true ? 'bot-task' : 'pa-act'}-$a-${r['id']}",
+            ),
+            onPressed: busy ? null : () => act(r, a),
+            child: Text(labels[a]!),
+          ),
+    ];
+    return Card(
+      key: ValueKey(r['entity_key']),
+      margin: const EdgeInsets.only(bottom: 12),
+      clipBehavior: Clip.antiAlias,
+      child: Container(
+        decoration: BoxDecoration(
+          border: Border(left: BorderSide(color: color, width: 3)),
+        ),
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  done ? Icons.check_circle_outline : Icons.circle,
+                  size: 11,
+                  color: color,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: Theme.of(context).textTheme.labelSmall,
+                  ),
+                ),
+                if (stamp > 0)
+                  Text(
+                    TimeOfDay.fromDateTime(
+                      DateTime.fromMillisecondsSinceEpoch(stamp),
+                    ).format(context),
+                  ),
+                IconButton(
+                  icon: const Icon(Icons.more_horiz),
+                  onPressed: () => showModalBottomSheet<void>(
+                    context: context,
+                    useSafeArea: true,
+                    builder: (ctx) => SingleChildScrollView(
+                      padding: const EdgeInsets.all(18),
+                      child: Column(
+                        children: [
+                          Text(title),
+                          SelectableText(
+                            const JsonEncoder.withIndent('  ').convert(data),
+                          ),
+                          for (final a in (r['actions'] as List).skip(2))
+                            if (labels[a] != null)
+                              TextButton(
+                                onPressed: () {
+                                  Navigator.pop(ctx);
+                                  act(r, a);
+                                },
+                                child: Text(labels[a]!),
+                              ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (conflict?['key'] == r['entity_key'])
+              Wrap(
+                key: const ValueKey('pa-proposal-conflict-banner'),
+                children: [
+                  Text(s.paConflictTitle),
+                  TextButton(
+                    key: const ValueKey('pa-proposal-conflict-retry'),
+                    onPressed: () {
+                      ScaffoldMessenger.of(context).removeCurrentSnackBar();
+                      act(r, conflict!['action'], conflict!['choice']);
+                    },
+                    child: Text(s.paConflictRefreshRetry),
+                  ),
+                ],
+              ),
+            if (data['payload'] is Map &&
+                (data['payload']['config'] != null ||
+                    data['payload']['patch_summary'] != null))
+              Text(
+                (data['payload']['patch_summary'] ??
+                        jsonEncode(data['payload']['config']))
+                    .toString(),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                key: ValueKey("pa-proposal-patch-${r['id']}"),
+              ),
+            Text(title, style: Theme.of(context).textTheme.titleSmall),
+            if (excerpt.isNotEmpty)
+              Text(excerpt, maxLines: 2, overflow: TextOverflow.ellipsis),
+            Align(
+              alignment: Alignment.centerRight,
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                children: [
+                  if (sid is int)
+                    TextButton(
+                      onPressed: () => widget.openSession(sid),
+                      child: Text(s.paOpenTargetSession),
+                    ),
+                  ...buttons.take(kind == 'request' ? buttons.length : 2),
+                  TextButton(
+                    key: ValueKey("pa-act-discuss-${r['id']}"),
+                    onPressed: () => widget.discuss(
+                      PaQuote(
+                        label,
+                        [title, excerpt].where((v) => v.isNotEmpty).join('\n'),
+                        itemRef: {
+                          'entityKey': r['entity_key'],
+                          'title': title,
+                          'categoryLabel': label,
+                          'excerpt': excerpt,
+                          'tone': color.toARGB32().toRadixString(16),
+                        },
+                      ),
+                    ),
+                    child: Text(s.paActionDiscuss),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

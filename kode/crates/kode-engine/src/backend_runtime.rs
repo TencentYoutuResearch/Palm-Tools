@@ -9,7 +9,7 @@ pub async fn call(path: &str, body: Option<Value>) -> Result<Value, String> {
         .map_err(|e| e.to_string())?;
     let url = format!(
         "{}{path}",
-        document.trim_end_matches("/workbench/documents/session-index")
+        if path.starts_with("/api/v1/") { document.trim_end_matches("/api/v1/messaging/workbench/documents/session-index") } else { document.trim_end_matches("/workbench/documents/session-index") }
     );
     let request = if let Some(body) = body {
         client.post(url).json(&body)
@@ -48,6 +48,9 @@ pub async fn integration_action(action: String, payload: Option<Value>) -> Resul
         "status" => Ok(
             json!({"settings":call("/integrations",None).await?,"cloud":call("/cloud/status",None).await?}),
         ),
+        "activity" => call(if payload.as_ref().is_some_and(|v| v["status"] == "completed") { "/api/v1/activity?status=completed" } else { "/api/v1/activity?limit=100" }, None).await,
+        "activity_discuss" => call("/api/v1/pa/messages", Some(payload.ok_or("Missing message")?)).await,
+        "activity_act" => call("/api/v1/activity/act", Some(payload.ok_or("Missing activity action")?)).await,
         "bot_tasks" => call("/workbench/bot-tasks", payload).await,
         "auto_digest" => call("/memory/auto-digest", payload).await,
         "configure" => call("/integrations", Some(payload.ok_or("Missing settings")?)).await,

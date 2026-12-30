@@ -65,6 +65,12 @@ test('counted pending pills are localized keys, not runtime Chinese composites',
   assert.deepEqual(check(table), [])
   assert.match(sidebar, /count > 1 \? kodeT\(badge\.countLabel, \{ n: count \}\) : kodeT\(badge\.label\)/)
   assert.match(sidebar, /'aria-label': kodeT\('待办：\{label\}，\{title\}'/)
+  // The hover tooltip is a dictionary key too: shipping badge.title raw would show Chinese in every locale.
+  assert.match(sidebar, /const title = kodeT\(badge\.title\)/)
+  assert.match(sidebar, /'aria-label': kodeT\('待办：\{label\}，\{title\}', \{ label, title \}\)/)
+  assert.match(sidebar, /className: 'kode-pending-badge', 'data-kind': kind, title, 'aria-label'/)
+  assert.match(sidebar, /className: 'kode-pending-badge', 'data-kind': kind, title \}, label\)/)
+  assert.doesNotMatch(sidebar, /title: badge\.title/)
   assert.doesNotMatch(sidebar.slice(sidebar.indexOf('  // Codex-style trailing badge'), sidebar.indexOf('  function SessionStatusAvatars(')), /\$\{count\} \$\{badge\.label\}/)
   for (const key of ['{n} 计划待审', '{n} 待确认', '{n} 待回答', '待办：{label}，{title}', '计划待审', '计划等待你审阅']) {
     assert.ok(table.messages[key], `"${key}" has no row`)

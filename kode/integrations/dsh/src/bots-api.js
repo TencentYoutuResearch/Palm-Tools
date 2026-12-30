@@ -602,7 +602,7 @@ export async function syncBotConfig(backend, payload) {
   return sync ? sync(payload) : { synced: false }
 }
 
-export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, wecom = null, tapd = null, execFile, storageDir, globalHome = homedir() } = {}) {
+export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, wecom = null, tapd = null, execFile, storageDir, activityHost, globalHome = homedir() } = {}) {
   const send = (res, status, value) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.setHeader('cache-control', 'no-store'); res.end(JSON.stringify(value)) }
   let refreshBotHome = async () => {}
   const connectorsStore = new BotConnectors(backend, {
@@ -934,6 +934,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     const { tasks } = await backend.call(TASKS)
     const draft = tasks.find(row => row.id === input.id)
     if (!draft || draft.kind !== 'outbound') throw new Error('这条草稿已不存在')
+    if (input.expected_version != null && draft.updated !== input.expected_version) throw new Error('Draft changed')
     if (draft.status !== 'needs_user') throw new Error('这条草稿已经处理过了')
     const content = typeof input.content === 'string' && input.content.trim() ? input.content.slice(0, 8000) : draft.payload?.content
     const attachments = Array.isArray(draft.payload?.attachments) ? draft.payload.attachments.slice(0, 10) : []
@@ -949,6 +950,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     if (sent?.ok === false) throw new Error(sent.error ?? '企业微信发送失败')
     await backend.call(TASKS, { action: 'upsert', task: { id: draft.id, status: 'done', reason: '已发送', detail: content || `发送 ${attachments.length} 个附件`, payload: { ...draft.payload, content: content ?? '', ...(attachments.length ? { attachments } : {}) } } })
   }
+  if (activityHost) activityHost.sendDraft = sendDraft
   const builder = async input => {
     const runtime = ctx.get('kodeAgents'), creator = ctx.get('kodeSessionCreator'), registry = ctx.get('workspaceRegistry')
     if (!runtime || !creator) throw new Error('dsh 还在启动，请稍后再试')
@@ -1505,6 +1507,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     }
   } })
   return () => {
+    if (activityHost?.sendDraft === sendDraft) delete activityHost.sendDraft
     if (mainConfigSync.get(backend) === syncConfig) mainConfigSync.delete(backend)
     disposeBots?.()
     disposeWebhooks?.()

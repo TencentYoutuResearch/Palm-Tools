@@ -19,6 +19,7 @@ function harness({
   activityRegistry = null,
   revision = 7,
   owner = true,
+  bridgeRequest,
 } = {}) {
   let handler
   let pendingRows = pending
@@ -29,6 +30,7 @@ function harness({
     webServer: { register: route => { handler = route.handler; return () => { handler = null } } },
   }
   const backend = {
+    request: bridgeRequest,
     call: async path => {
       calls.push(path)
       if (path === WATCHES) return { revision, watches, tasks, runs }
@@ -540,4 +542,23 @@ test('session completion notices fold while the same session still has a pending
   assert.equal(snapshot.body.summary.actionCount, 1)
   assert.equal(snapshot.body.summary.unreadNoticeCount, 0, 'a completion notice for an active session subject is folded')
   assert.equal(snapshot.body.notifications.length, 0)
+})
+
+test('unified activity forwards owner actions and overlays native blocking approvals', async t => {
+  const calls = []
+  const h = harness({ pending: [{ kind: 'approval', sessionId: 'local', title: 'Allow?' }],
+    bridgeRequest: async (method, path, body) => {
+      calls.push({method,path,body})
+      if (method === 'POST') return { ok: true }
+      return { summary: { action_count: 1, blocking_count: 0 }, items: path.includes('completed') ? [] :
+        [{ entity_key: 'proposal:one', id:'one', kind:'proposal', title:'Review', data:{}, actions:['approve'] }] }
+    } })
+  t.after((await h.register()).dispose)
+  const { body } = await h.request('GET')
+  assert.equal(body.summary.badgeCount, 2)
+  assert.equal(body.attentionItems.find(r => r.blocking).sessionId, 'local')
+  assert.deepEqual(h.calls, [])
+  const action = { action:'approve', entity_key:'proposal:one' }
+  await h.request('POST', { action:'activity_act', body:action })
+  assert.deepEqual(calls.at(-1), { method:'POST',path:'/api/v1/activity/act',body:action })
 })

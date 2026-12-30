@@ -59,7 +59,7 @@ await rm(stage, { recursive: true, force: true })
 await mkdir(join(stage, 'bin'), { recursive: true })
 await cp(gui, join(stage, 'gui'), { recursive: true })
 for (const name of ['kode', 'kode-memory', 'kode-memory-mcp']) {
-  await cp(join(root, 'target', profile, name + suffix), join(stage, 'bin', name + suffix))
+  await cp(resolve(root, process.env.CARGO_TARGET_DIR || 'target', profile, name + suffix), join(stage, 'bin', name + suffix))
 }
 await cp(join(root, 'target/electron-sidecars', 'specops' + suffix), join(stage, 'bin', 'specops' + suffix))
 await cp(resources, join(stage, 'resources'), { recursive: true })

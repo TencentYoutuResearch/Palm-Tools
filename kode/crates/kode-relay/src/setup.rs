@@ -707,3 +707,17 @@ mod effort_tests {
         assert_eq!(serde_json::to_value(new).unwrap()["reasoning_effort"], "high");
     }
 }
+
+pub(crate) async fn activity(
+    State(state): State<RelayState>, headers: HeaderMap, Query(query): Query<Value>,
+) -> Result<Response, ApiError> {
+    let (caller, device) = open(&state, &headers).await?;
+    Ok(response(request(&state, &caller, &device, "activity.list", query).await?))
+}
+
+pub(crate) async fn activity_act(
+    State(state): State<RelayState>, headers: HeaderMap, Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    let (caller, device) = open(&state, &headers).await?;
+    Ok(response(request(&state, &caller, &device, "activity.act", body).await?))
+}

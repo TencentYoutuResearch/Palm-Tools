@@ -2318,6 +2318,30 @@ async fn pa_document_mirror_is_monotonic_and_account_scoped() {
 }
 
 #[tokio::test]
+async fn activity_tunnels_to_selected_device_and_invalidates_inbox() {
+    let relay = harness().await;
+    let mut desktop = relay.agent(ALICE, "desk").await;
+    let mut phone = relay.phone(ALICE_PHONE, "desk").await;
+    desktop.expect_gate(true, json!([])).await;
+    for kind in ["activity.list","activity.act"] {
+        let client=relay.http.clone();
+        let url=format!("{}/api/v1/activity",relay.base);
+        let response=tokio::spawn(async move {
+            let request=if kind=="activity.list"{client.get(format!("{url}?scope=pa"))}else{
+                client.post(format!("{url}/act")).json(&json!({"action":"complete","entity_key":"task:1"}))
+            };
+            request.bearer_auth(ALICE_PHONE).header("X-Kode-Device","desk").send().await.unwrap()
+        });
+        let req=desktop.frame().await;
+        assert_eq!(req["kind"],kind);
+        desktop.send(json!({"type":"setup.result","request_id":req["request_id"],"boot_id":"boot-1","status":200,"body":{"ok":true}})).await;
+        assert_eq!(response.await.unwrap().status(),200);
+    }
+    desktop.send(json!({"type":"event","boot_id":"boot-1","local_session_id":0,"event":{"type":"activity.updated","session_id":0,"ts":11,"payload":{}}})).await;
+    assert_eq!(next_json(&mut phone).await["type"],"activity.updated");
+}
+
+#[tokio::test]
 async fn pa_state_defaults_unseeded_name_to_kira() {
     let h = harness_with_db(Some(std::path::Path::new(":memory:"))).await;
     let (status, state) = h.get("/api/v1/pa/state", ALICE_PHONE, "desktop").await;
