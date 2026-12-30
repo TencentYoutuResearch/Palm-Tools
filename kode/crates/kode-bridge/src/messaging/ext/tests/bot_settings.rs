@@ -1676,15 +1676,25 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
 
 #[tokio::test]
 async fn session_tools_catalog_emits_real_delegation_depth_and_omits_when_absent() {
+    verify_delegation_depth_catalog(2).await;
+    verify_delegation_depth_catalog(3).await;
+}
+
+async fn verify_delegation_depth_catalog(max_depth: u64) {
     let s = server().await;
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let _host = host(s.ctx.clone(), recorded.clone());
     let http = reqwest::Client::new();
     let work = tempfile::tempdir().unwrap();
 
+    let bot_extra = bots(&s, json!({"action":"upsert","bot":{
+        "name":"DepthExtra","backend_key":"claude","permission_ceiling":"bypassPermissions"
+    }})).await["saved_id"].as_str().unwrap().to_owned();
     let bot_leaf = bots(&s, json!({"action":"upsert","bot":{
         "name":"DepthLeaf","backend_key":"claude","permission_ceiling":"bypassPermissions",
-        "delegation":{"enabled":true}
+        "delegation":{"enabled":true,"roles":[
+            {"id":"hop-extra","name":"Extra","description":"Delegate to extra","targetKind":"bot","botId":bot_extra,"botSessionMode":"child","enabled":true}
+        ]}
     }})).await["saved_id"].as_str().unwrap().to_owned();
     let bot_mid = bots(&s, json!({"action":"upsert","bot":{
         "name":"DepthMid","backend_key":"claude","permission_ceiling":"bypassPermissions",
@@ -1692,13 +1702,10 @@ async fn session_tools_catalog_emits_real_delegation_depth_and_omits_when_absent
             {"id":"hop-leaf","name":"Leaf","description":"Delegate to leaf","targetKind":"bot","botId":bot_leaf,"botSessionMode":"child","enabled":true}
         ]}
     }})).await["saved_id"].as_str().unwrap().to_owned();
-    let bot_extra = bots(&s, json!({"action":"upsert","bot":{
-        "name":"DepthExtra","backend_key":"claude","permission_ceiling":"bypassPermissions"
-    }})).await["saved_id"].as_str().unwrap().to_owned();
     let bot_root = bots(&s, json!({"action":"upsert","bot":{
         "name":"DepthRoot","backend_key":"claude","permission_ceiling":"bypassPermissions",
         "delegation":{"enabled":true,"roles":[
-            {"id":"hop2-ro","name":"Hop2 RO","description":"2-hop read-only","targetKind":"bot","botId":bot_mid,"botSessionMode":"child","readOnly":true,"maxDepth":2,"enabled":true}
+            {"id":"bounded-ro","name":"Bounded RO","description":"Read-only delegation with a depth limit","targetKind":"bot","botId":bot_mid,"botSessionMode":"child","readOnly":true,"maxDepth":max_depth,"enabled":true}
         ]}
     }})).await["saved_id"].as_str().unwrap().to_owned();
 
@@ -1714,7 +1721,7 @@ async fn session_tools_catalog_emits_real_delegation_depth_and_omits_when_absent
         assert!(cat.get("maxDepth").is_none(), "root/plain catalog must omit maxDepth: {cat}");
     }
 
-    // 2) Root delegates 1st-gen child (`maxDepth: 2, readOnly: true`) -> `delegationDepth: 1, maxDepth: 2, remainingDepth: 1`.
+    // The child inherits the root role’s remaining depth budget.
     let created_child: Value = http
         .post(format!("{}/api/v1/messaging/session-tools/call", s.url))
         .bearer_auth(&root_token)
@@ -1724,7 +1731,7 @@ async fn session_tools_catalog_emits_real_delegation_depth_and_omits_when_absent
                 "title": "Feat-Mid Hop",
                 "task": "audit and sub-delegate",
                 "idempotency_key": "p23-child-hop1",
-                "role_id": "hop2-ro",
+                "role_id": "bounded-ro",
                 "runtime": "tui",
                 "cwd": work.path(),
             }
@@ -1745,9 +1752,9 @@ async fn session_tools_catalog_emits_real_delegation_depth_and_omits_when_absent
     assert_eq!(child_cat_by_session["botId"], bot_mid);
     assert_eq!(child_cat_by_session["delegationEnabled"], true);
     assert_eq!(child_cat_by_session["delegationDepth"], 1);
-    assert_eq!(child_cat_by_session["remainingDepth"], 1);
+    assert_eq!(child_cat_by_session["remainingDepth"], max_depth - 1);
     assert!(!child_cat_by_session["delegationRoles"].as_array().unwrap().is_empty());
-    assert_eq!(child_cat_by_session["maxDepth"], 2);
+    assert_eq!(child_cat_by_session["maxDepth"], max_depth);
 
     let child_cat_by_admin: Value = http
         .get(format!("{}/api/v1/messaging/session-tools/catalog", s.url))
@@ -1762,8 +1769,8 @@ async fn session_tools_catalog_emits_real_delegation_depth_and_omits_when_absent
         .await
         .unwrap();
     assert_eq!(child_cat_by_admin["delegationDepth"], 1);
-    assert_eq!(child_cat_by_admin["remainingDepth"], 1);
-    assert_eq!(child_cat_by_admin["maxDepth"], 2);
+    assert_eq!(child_cat_by_admin["remainingDepth"], max_depth - 1);
+    assert_eq!(child_cat_by_admin["maxDepth"], max_depth);
 
     // Non-admin session token MUST NOT impersonate another session via `?session_id=`:
     let impersonate = http
@@ -1775,7 +1782,7 @@ async fn session_tools_catalog_emits_real_delegation_depth_and_omits_when_absent
         .unwrap();
     assert_eq!(impersonate.status(), reqwest::StatusCode::FORBIDDEN);
 
-    // 3) 1st-gen child delegates 2nd-gen grandchild -> `delegationDepth: 2, maxDepth: 2, remainingDepth: 0`.
+    // The second hop consumes one more unit of the inherited budget.
     let created_grandchild: Value = http
         .post(format!("{}/api/v1/messaging/session-tools/call", s.url))
         .bearer_auth(&child_token)
@@ -1805,22 +1812,24 @@ async fn session_tools_catalog_emits_real_delegation_depth_and_omits_when_absent
 
     let grandchild_cat = get(&s, &grandchild_token, "session-tools/catalog").await;
     assert_eq!(grandchild_cat["delegationDepth"], 2);
-    assert_eq!(grandchild_cat["remainingDepth"], 0);
-    assert_eq!(grandchild_cat["delegationRoles"], json!([]));
-    assert_eq!(grandchild_cat["maxDepth"], 2);
+    assert_eq!(grandchild_cat["remainingDepth"], max_depth - 2);
+    assert_eq!(grandchild_cat["maxDepth"], max_depth);
+    let roles = grandchild_cat["delegationRoles"].as_array().unwrap();
+    assert_eq!(roles.len(), (max_depth - 2) as usize);
+    if max_depth == 3 {
+        assert_eq!(roles[0]["id"], "hop-extra");
+    }
 
-    // 4) 2nd-gen grandchild attempting 3rd-gen delegation is blocked with `ERR_MAX_DEPTH_EXCEEDED`:
-    let blocked_great = http
+    let third_hop = http
         .post(format!("{}/api/v1/messaging/session-tools/call", s.url))
         .bearer_auth(&grandchild_token)
         .json(&json!({
             "name": "kode_sessions_create",
             "arguments": {
-                "title": "Bug-Over Limit",
-                "task": "should fail",
+                "title": "Feat-Third Hop",
+                "task": "final read-only inspection",
                 "idempotency_key": "p23-great-hop3",
-                "bot_id": bot_extra,
-                "bot_session_mode": "child",
+                "role_id": "hop-extra",
                 "permission_mode": "plan",
                 "runtime": "tui",
                 "cwd": work.path(),
@@ -1829,6 +1838,17 @@ async fn session_tools_catalog_emits_real_delegation_depth_and_omits_when_absent
         .send()
         .await
         .unwrap();
-    assert_eq!(blocked_great.status(), reqwest::StatusCode::FORBIDDEN);
-    assert!(blocked_great.text().await.unwrap().contains("ERR_MAX_DEPTH_EXCEEDED"));
+    if max_depth == 2 {
+        assert_eq!(third_hop.status(), reqwest::StatusCode::FORBIDDEN);
+        assert!(third_hop.text().await.unwrap().contains("ERR_MAX_DEPTH_EXCEEDED"));
+    } else {
+        let created: Value = third_hop.error_for_status().unwrap().json().await.unwrap();
+        let id = created["target"]["session_id"].as_str().unwrap();
+        let token = s.hub.store.db_token(id).unwrap().unwrap();
+        let catalog = get(&s, &token, "session-tools/catalog").await;
+        assert_eq!(catalog["botId"], bot_extra);
+        assert_eq!(catalog["delegationDepth"], 3);
+        assert_eq!(catalog["remainingDepth"], 0);
+        assert_eq!(catalog["delegationRoles"], json!([]));
+    }
 }

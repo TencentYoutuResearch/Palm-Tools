@@ -109,6 +109,44 @@ async fn session_directory_reports_archive_state_and_requires_opt_in() {
 }
 
 #[tokio::test]
+async fn session_directory_resolves_runtime_numeric_and_legacy_archive_aliases() {
+    let s = unstarted_server("archive-aliases", vec![], Default::default()).await;
+    let caller = register(&s, "active").await;
+    let publication = serde_json::from_value(json!({
+        "runtime":"gui","boot_id":"archive-test","sessions":[{
+            "session_id":"runtime-alias","dto":{"session_uuid":"thread-alias","status":"idle"},"events":[]
+        }]
+    })).unwrap();
+    let published = s._ctx.runtimes.publish(&s._ctx, publication).unwrap();
+    let numeric = published["sessions"][0]["id"].as_u64().unwrap().to_string();
+    let principal = format!("kode:runtime:gui:{numeric}");
+    for id in [&principal, &numeric] {
+        s.hub.store.sync_native_session(id, id, false).unwrap();
+    }
+    register(&s, "legacy-dsh-alias").await;
+    s.hub.store.save_document("dsh-session-index", 0, json!({
+        "native_sessions":[{"session_id":"thread-alias","dsh_session_id":"legacy-dsh-alias"}]
+    })).unwrap();
+    let url = format!("{}/api/v1/messaging/sessions", s.url);
+    let client = reqwest::Client::new();
+    for alias in [numeric.as_str(), principal.as_str(), "runtime-alias", "thread-alias", "legacy-dsh-alias"] {
+        let doc = s.hub.store.document("workspaces").unwrap();
+        s.hub.store.save_document("workspaces", doc["revision"].as_u64().unwrap(),
+            json!({"global":{"archivedSessionIds":[alias]}})).unwrap();
+        for include in [false, true] {
+            let result: Value = client.get(&url).query(&[("include_archived",include)])
+                .bearer_auth(&caller.owner_token).send().await.unwrap()
+                .error_for_status().unwrap().json().await.unwrap();
+            let rows = result["sessions"].as_array().unwrap();
+            assert_eq!(rows.len(), if include { 4 } else { 1 }, "{alias}: {rows:?}");
+            for row in rows {
+                assert_eq!(row["archived"], row["address"]["session_id"] != "active", "{alias}: {row}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn archive_document_changes_hide_sessions_without_retiring_the_runtime() {
     let server = server("archive-test", vec![]).await;
     let ctx = &server._ctx;

@@ -989,6 +989,33 @@ mod protocol_tests {
     }
 
     #[tokio::test]
+    async fn legacy_peer_directory_omits_archive_field_and_archived_rows() {
+        let (hub, _ctx, _root) = fixture();
+        for id in ["active", "archived"] {
+            hub.store.register(RegisterRequest {
+                session_id: id.into(), title: id.into(), runtime: "dsh".into(), owner_token: None,
+            }).unwrap();
+        }
+        hub.store.save_document("workspaces", 0, json!({"global":{"archivedSessionIds":["archived"]}})).unwrap();
+        let mut peer = DeliveryLink::default();
+        peer.negotiate(&[SESSION_ARCHIVE_FEATURE.into()]);
+        let directory = |peer: &mut DeliveryLink, version| {
+            let frames = peer.frames(&hub, "old", &mut HashMap::new()).unwrap();
+            serde_json::from_str::<serde_json::Value>(&super::super::wire::encode(&frames[0], version).unwrap()).unwrap()
+        };
+        for version in [1, 2] {
+            let directory = directory(&mut peer, version);
+            let rows = directory["sessions"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["address"]["session_id"], "active");
+            assert!(rows[0].get("archived").is_none());
+        }
+        peer.negotiate(&[DIRECTORY_ARCHIVE_FEATURE.into()]);
+        assert!(directory(&mut peer, 2)["sessions"].as_array().unwrap()
+            .iter().any(|row| row["address"]["session_id"] == "archived" && row["archived"] == true));
+    }
+
+    #[tokio::test]
     async fn reconnect_replays_terminal_receipts_without_redelivering_messages() {
         let (hub, _ctx, _root) = fixture();
         let message = Message {

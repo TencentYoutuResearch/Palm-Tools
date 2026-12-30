@@ -126,15 +126,7 @@ impl Client {
             self.call("session-tools", None),
         );
         let (settings, capabilities) = (settings?, capabilities?);
-        let contributed: Vec<Value> = extensions
-            .map(|value| value["tools"].as_array().cloned().unwrap_or_default())
-            .unwrap_or_default()
-            .into_iter()
-            // Keep extension manifests from advertising a second, incompatible
-            // schema for a reserved native memory tool.
-            .filter(|tool| tool["name"] != "memory_propose")
-            .map(|tool| json!({"name":tool["name"],"description":tool["description"],"inputSchema":tool["inputSchema"],"x-kode-extension":true}))
-            .collect();
+        let contributed = extension_tools(extensions.unwrap_or_default());
         // Bridge owns orchestration schemas for both HTTP and STDIO clients,
         // including the optional Git checkout fields on bot_workspaces_propose.
         let orchestration: Vec<Value> = if settings["messaging_enabled"] == true {
@@ -266,6 +258,14 @@ impl Client {
             _=>bail!("Unknown session tool"),
         }
     }
+}
+
+fn extension_tools(manifest: Value) -> Vec<Value> {
+    manifest["tools"].as_array().into_iter().flatten()
+        // The native proposal schema owns this name in the aggregate catalog.
+        .filter(|tool| tool["name"] != "memory_propose")
+        .map(|tool| json!({"name":tool["name"],"description":tool["description"],"inputSchema":tool["inputSchema"],"x-kode-extension":true}))
+        .collect()
 }
 
 fn definition(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
@@ -560,6 +560,20 @@ mod transport_tests {
         assert_eq!(result["timed_out"], true);
         assert_eq!(requests.load(Ordering::Relaxed), 1);
         server.abort();
+    }
+
+    #[test]
+    fn extension_catalog_reserves_only_the_exact_memory_propose_name() {
+        let contributed = extension_tools(json!({"tools":[
+            {"name":"memory_propose","inputSchema":{"properties":{"body":{"type":"string"}}}},
+            {"name":"memory_propose_preview","description":"Preview","inputSchema":{"type":"object"}}
+        ]}));
+        assert_eq!(contributed.len(), 1);
+        assert_eq!(contributed[0]["name"], "memory_propose_preview");
+        assert_eq!(contributed[0]["x-kode-extension"], true);
+        let builtin = tool_definitions(true, true).into_iter()
+            .find(|tool| tool["name"] == "memory_propose").unwrap();
+        assert_eq!(builtin["inputSchema"]["required"], json!(["rule", "why"]));
     }
 
     #[tokio::test]
