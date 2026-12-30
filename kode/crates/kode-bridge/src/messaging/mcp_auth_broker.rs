@@ -2505,6 +2505,9 @@ pub struct McpAuthBroker {
     hub: Mutex<Option<std::sync::Weak<Hub>>>,
     endpoint_server_names: Mutex<HashMap<(String, String), BTreeSet<String>>>,
     cli_sync_grants: Mutex<HashMap<(String, String, String), (String, String)>>,
+    cli_sync_async_lock: tokio::sync::Mutex<()>,
+    cli_sync_mint_lock: Mutex<()>,
+    last_cli_sync: Mutex<Option<Value>>,
 }
 
 impl McpAuthBroker {
@@ -2556,7 +2559,14 @@ impl McpAuthBroker {
             hub: Mutex::new(None),
             endpoint_server_names: Mutex::new(HashMap::new()),
             cli_sync_grants: Mutex::new(HashMap::new()),
+            cli_sync_async_lock: tokio::sync::Mutex::new(()),
+            cli_sync_mint_lock: Mutex::new(()),
+            last_cli_sync: Mutex::new(None),
         })
+    }
+
+    pub fn last_cli_sync_report(&self) -> Option<Value> {
+        self.last_cli_sync.lock().clone()
     }
 
     pub(super) fn attach_hub(&self, hub: &Arc<Hub>) {
@@ -2592,27 +2602,88 @@ impl McpAuthBroker {
             .insert(valid_srv);
     }
 
-    pub(super) fn reconcile_attached_hub_cli_configs(&self) {
+    /// `[P2-2]`: Reconciles CLI proxy config files for all active shareable credentials
+    /// and returns a structured `cliSync` report without swallowing store or per-CLI errors.
+    pub(super) fn reconcile_attached_hub_cli_configs(&self) -> Value {
         let Some(hub) = self.attached_hub() else {
-            return;
+            return json!({
+                "action": "sync",
+                "status": "skipped",
+                "credentialsSynced": 0,
+                "servers": [],
+                "updated": [],
+                "skippedForeign": [],
+                "errors": [],
+            });
         };
-        let Ok(records) = self.store.list() else {
-            return;
+        let records = match self.store.list() {
+            Ok(records) => records,
+            Err(err) => {
+                let rep = cli_sync_error_report("sync", &err);
+                *self.last_cli_sync.lock() = Some(rep.clone());
+                return rep;
+            }
         };
         let endpoints = self.proxy_endpoints_if_started();
+        let mut all_servers = Vec::new();
+        let mut all_updated = Vec::new();
+        let mut all_skipped = Vec::new();
+        let mut all_errors = Vec::new();
+        let mut count = 0usize;
         for (_, rec) in records {
-            if rec.secret.auth_mode().is_shareable() {
-                let _ = sync_hub_cli_configs_for_endpoint_sync(
-                    &hub,
-                    &rec.canonical_endpoint,
-                    &rec.account_label,
-                    None,
-                    crate::headless_mcp::ProxySyncTransport::Stdio,
-                    endpoints.as_ref(),
-                    false,
-                );
+            if !rec.secret.auth_mode().is_shareable() {
+                continue;
+            }
+            count += 1;
+            match sync_hub_cli_configs_for_endpoint_sync(
+                &hub,
+                &rec.canonical_endpoint,
+                &rec.account_label,
+                None,
+                crate::headless_mcp::ProxySyncTransport::Stdio,
+                endpoints.as_ref(),
+                false,
+            ) {
+                Ok(single) => {
+                    for s in single["servers"].as_array().into_iter().flatten() {
+                        all_servers.push(s.clone());
+                    }
+                    for p in single["updated"].as_array().into_iter().flatten() {
+                        if !all_updated.contains(p) {
+                            all_updated.push(p.clone());
+                        }
+                    }
+                    for p in single["skippedForeign"].as_array().into_iter().flatten() {
+                        if !all_skipped.contains(p) {
+                            all_skipped.push(p.clone());
+                        }
+                    }
+                    for e in single["errors"].as_array().into_iter().flatten() {
+                        all_errors.push(e.clone());
+                    }
+                }
+                Err(err) => {
+                    let redacted = redact_cli_sync_error(&err);
+                    tracing::warn!(
+                        endpoint = %rec.canonical_endpoint,
+                        reason = %redacted,
+                        "MCP broker CLI config reconciliation failed"
+                    );
+                    all_errors.push(json!(redacted));
+                }
             }
         }
+        let report = json!({
+            "action": "sync",
+            "status": if all_errors.is_empty() { "ok" } else { "error" },
+            "credentialsSynced": count,
+            "servers": all_servers,
+            "updated": all_updated,
+            "skippedForeign": all_skipped,
+            "errors": all_errors,
+        });
+        *self.last_cli_sync.lock() = Some(report.clone());
+        report
     }
 
     pub fn state_revision(&self) -> u64 {
@@ -2848,9 +2919,9 @@ impl McpAuthBroker {
         }
         if sync_attached_hub {
             if let Some(hub) = self.attached_hub() {
-                if is_shareable {
+                let report = if is_shareable {
                     let endpoints = self.proxy_endpoints_if_started();
-                    let _ = sync_hub_cli_configs_for_endpoint_sync(
+                    match sync_hub_cli_configs_for_endpoint_sync(
                         &hub,
                         &canonical_endpoint,
                         &account_label,
@@ -2858,15 +2929,22 @@ impl McpAuthBroker {
                         crate::headless_mcp::ProxySyncTransport::Stdio,
                         endpoints.as_ref(),
                         false,
-                    );
+                    ) {
+                        Ok(rep) => rep,
+                        Err(err) => cli_sync_error_report("sync", &err),
+                    }
                 } else {
-                    let _ = remove_hub_cli_configs_for_endpoint(
+                    match remove_hub_cli_configs_for_endpoint(
                         &hub,
                         &canonical_endpoint,
                         &account_label,
                         None,
-                    );
-                }
+                    ) {
+                        Ok(rep) => rep,
+                        Err(err) => cli_sync_error_report("remove", &err),
+                    }
+                };
+                *self.last_cli_sync.lock() = Some(report);
             }
         }
         Ok((canonical_endpoint, account_label, backend))
@@ -3593,7 +3671,7 @@ impl McpAuthBroker {
         self.bump_state_revision();
 
         let cli_sync = if let Some(hub) = self.attached_hub() {
-            sync_hub_cli_configs_for_endpoint(
+            let report = match sync_hub_cli_configs_for_endpoint(
                 &hub,
                 &flow.canonical_endpoint,
                 &flow.account_label,
@@ -3602,7 +3680,12 @@ impl McpAuthBroker {
                 false,
             )
             .await
-            .ok()
+            {
+                Ok(rep) => rep,
+                Err(err) => cli_sync_error_report("sync", &err),
+            };
+            *self.last_cli_sync.lock() = Some(report.clone());
+            Some(report)
         } else {
             None
         };
@@ -5105,6 +5188,17 @@ pub async fn oauth_callback_response(
     let result = hub.mcp_broker.complete_oauth_callback(query).await;
     let (status, title, message) = match result {
         Ok(summary) => {
+            if summary
+                .cli_sync
+                .as_ref()
+                .is_some_and(|rep| rep["status"] == "error")
+            {
+                tracing::warn!(
+                    endpoint = %summary.canonical_endpoint,
+                    errors = ?summary.cli_sync.as_ref().map(|r| &r["errors"]),
+                    "MCP OAuth 2.1 succeeded, but CLI proxy config sync reported errors"
+                );
+            }
             tracing::info!(
                 endpoint = %summary.canonical_endpoint,
                 account = %summary.account_label,
@@ -5163,6 +5257,37 @@ pub async fn oauth_callback_response(
 // ---------------------------------------------------------------------------
 // Production Zero-Secret CLI Config Sync Orchestration (`[P1-1]` & `[P2-4]`)
 // ---------------------------------------------------------------------------
+
+pub(super) fn redact_cli_sync_error(err: &anyhow::Error) -> String {
+    let raw = format!("{err:#}");
+    let mut out = String::with_capacity(raw.len());
+    for token in raw.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let lower = token.to_ascii_lowercase();
+        if lower.contains("kmg_") {
+            out.push_str("[REDACTED_GRANT_TOKEN]");
+        } else {
+            out.push_str(token);
+        }
+    }
+    out
+}
+
+pub(super) fn cli_sync_error_report(action: &str, err: &anyhow::Error) -> Value {
+    let redacted = redact_cli_sync_error(err);
+    tracing::warn!(action, reason = %redacted, "MCP broker CLI config sync failed");
+    json!({
+        "action": action,
+        "status": "error",
+        "servers": [],
+        "updated": [],
+        "skippedForeign": [],
+        "removed": [],
+        "errors": [redacted],
+    })
+}
 
 pub(super) fn normalize_account_label_for_hub(raw: Option<&str>) -> Result<String> {
     normalize_account_label(raw)
@@ -5364,12 +5489,15 @@ fn collect_known_server_names_for_endpoint(
     names
 }
 
+/// `[P2-5]`: Atomically reads `cli_sync_grants`, validates grant liveness, and mints/stores
+/// at most one CLI sync grant per `(canonical_endpoint, account_label, server_name)`.
 fn get_or_mint_cli_sync_grant(
     broker: &McpAuthBroker,
     canonical_endpoint: &str,
     account_label: &str,
     server_name: &str,
 ) -> Result<(String, String)> {
+    let _mint_guard = broker.cli_sync_mint_lock.lock();
     let key = (
         canonical_endpoint.to_owned(),
         account_label.to_owned(),
@@ -5426,21 +5554,44 @@ fn sync_hub_cli_configs_for_endpoint_sync(
         account_label,
         explicit_server_name,
     );
+    let mut all_errors = Vec::new();
     let used_derived = names.is_empty();
     if used_derived {
         names.insert(derived_fallback.clone());
     } else if !names.contains(&derived_fallback) {
-        let _ = crate::headless_mcp::remove_broker_proxy_configs(
-            &hub.extensions.home,
-            codex_home.as_deref(),
-            &derived_fallback,
-        );
+        let prev_derived = hub.mcp_broker.cli_sync_grants.lock().remove(&(
+            canonical_endpoint.to_owned(),
+            account_label.to_owned(),
+            derived_fallback.clone(),
+        ));
+        if let Some((old_gid, _)) = prev_derived {
+            hub.mcp_broker.revoke_grant(&old_gid);
+            match crate::headless_mcp::remove_broker_proxy_configs(
+                &hub.extensions.home,
+                codex_home.as_deref(),
+                &derived_fallback,
+            ) {
+                Ok(cleanup) => {
+                    for e in &cleanup.errors {
+                        all_errors.push(format!("[{derived_fallback}] {e}"));
+                    }
+                }
+                Err(err) => {
+                    let redacted = redact_cli_sync_error(&err);
+                    tracing::warn!(
+                        server = %derived_fallback,
+                        reason = %redacted,
+                        "Failed to clean derived fallback CLI proxy entry"
+                    );
+                    all_errors.push(format!("[{derived_fallback}] {redacted}"));
+                }
+            }
+        }
     }
 
     let mut server_reports = Vec::new();
     let mut all_updated = Vec::new();
     let mut all_skipped = Vec::new();
-    let mut all_errors = Vec::new();
     let mut process_env = serde_json::Map::new();
 
     if include_process_env {
@@ -5495,8 +5646,17 @@ fn sync_hub_cli_configs_for_endpoint_sync(
         server_reports.push(serde_json::to_value(&report)?);
     }
 
+    if !all_errors.is_empty() {
+        tracing::warn!(
+            endpoint = %canonical_endpoint,
+            errors = ?all_errors,
+            "MCP broker CLI config sync reported target errors"
+        );
+    }
+
     let mut out = json!({
         "action": "sync",
+        "status": if all_errors.is_empty() { "ok" } else { "error" },
         "transport": match transport {
             crate::headless_mcp::ProxySyncTransport::Stdio => "stdio",
             crate::headless_mcp::ProxySyncTransport::LoopbackHttp => "loopback-http",
@@ -5508,11 +5668,12 @@ fn sync_hub_cli_configs_for_endpoint_sync(
         "updated": all_updated,
         "skippedForeign": all_skipped,
         "errors": all_errors,
-        "externalEnvNote": "Zero-secret proxy config written to disk. Kode-managed sessions automatically inject isolated KODE_MCP_GRANT_TOKEN_<SERVER> / KODE_MCP_GRANT_TOKEN_<GRANT_ID> and KODE_MCP_BROKER_SOCKET / KODE_MCP_BROKER_URL; standalone external CLIs must supply those env vars at launch.",
+        "externalEnvNote": "Zero-secret proxy config written to disk. Kode-managed sessions automatically inject isolated KODE_MCP_GRANT_TOKEN_<SERVER>_<HASH8> / KODE_MCP_GRANT_TOKEN_<GRANT_ID> and KODE_MCP_BROKER_SOCKET / KODE_MCP_BROKER_URL; standalone external CLIs must supply those env vars at launch.",
     });
     if include_process_env {
         out["processEnv"] = Value::Object(process_env);
     }
+    *hub.mcp_broker.last_cli_sync.lock() = Some(out.clone());
     Ok(out)
 }
 
@@ -5524,6 +5685,7 @@ pub(super) async fn sync_hub_cli_configs_for_endpoint(
     transport: crate::headless_mcp::ProxySyncTransport,
     include_process_env: bool,
 ) -> Result<Value> {
+    let _async_sync_guard = hub.mcp_broker.cli_sync_async_lock.lock().await;
     let endpoints = if matches!(
         transport,
         crate::headless_mcp::ProxySyncTransport::LoopbackHttp
@@ -5599,14 +5761,25 @@ fn remove_hub_cli_configs_with_names(
         server_reports.push(serde_json::to_value(&report)?);
     }
 
-    Ok(json!({
+    if !all_errors.is_empty() {
+        tracing::warn!(
+            endpoint = %canonical_endpoint,
+            errors = ?all_errors,
+            "MCP broker CLI config removal reported target errors"
+        );
+    }
+
+    let out = json!({
         "action": "remove",
+        "status": if all_errors.is_empty() { "ok" } else { "error" },
         "servers": server_reports,
         "removed": all_removed,
         "missing": all_missing,
         "unchanged": all_unchanged,
         "errors": all_errors,
-    }))
+    });
+    *hub.mcp_broker.last_cli_sync.lock() = Some(out.clone());
+    Ok(out)
 }
 
 pub(super) fn remove_hub_cli_configs_for_endpoint(
@@ -5629,6 +5802,7 @@ pub(super) async fn sync_all_hub_cli_configs(
     transport: crate::headless_mcp::ProxySyncTransport,
     include_process_env: bool,
 ) -> Result<Value> {
+    let _async_sync_guard = hub.mcp_broker.cli_sync_async_lock.lock().await;
     let records = hub.mcp_broker.store.list()?;
     let shareable = records
         .into_iter()
@@ -5637,6 +5811,7 @@ pub(super) async fn sync_all_hub_cli_configs(
     if shareable.is_empty() {
         let mut empty = json!({
             "action": "sync",
+            "status": "ok",
             "credentialsSynced": 0,
             "servers": [],
             "updated": [],
@@ -5646,6 +5821,7 @@ pub(super) async fn sync_all_hub_cli_configs(
         if include_process_env {
             empty["processEnv"] = json!({});
         }
+        *hub.mcp_broker.last_cli_sync.lock() = Some(empty.clone());
         return Ok(empty);
     }
     let endpoints = Some(hub.mcp_broker.ensure_proxy().await?);
@@ -5692,6 +5868,7 @@ pub(super) async fn sync_all_hub_cli_configs(
         }
         let mut out = json!({
             "action": "sync",
+            "status": if all_errors.is_empty() { "ok" } else { "error" },
             "credentialsSynced": count,
             "brokerHttpUrl": endpoints.as_ref().map(|e| e.base_http_url.clone()),
             "brokerSocketPath": endpoints.as_ref().and_then(|e| e.socket_path.clone()),
@@ -5703,6 +5880,7 @@ pub(super) async fn sync_all_hub_cli_configs(
         if include_process_env {
             out["processEnv"] = Value::Object(merged_env);
         }
+        *hub_clone.mcp_broker.last_cli_sync.lock() = Some(out.clone());
         Ok(out)
     })
     .await?
@@ -7237,6 +7415,8 @@ mod tests {
         assert_eq!(set_res["cliSync"]["updated"].as_array().unwrap().len(), 5);
         assert!(set_res["cliSync"]["errors"].as_array().unwrap().is_empty());
 
+        let expected_tapd_var =
+            super::super::mcp_proxy::server_scoped_token_env_var("tapd_taihu");
         for (cli, cfg_path) in crate::headless_mcp::cli_named_mcp_config_targets(&home, None) {
             let content = std::fs::read_to_string(&cfg_path)
                 .unwrap_or_else(|e| panic!("expected {cli} config at {}: {e}", cfg_path.display()));
@@ -7246,7 +7426,7 @@ mod tests {
             assert!(!content.contains("kmg_"));
             if cli != "codex" {
                 assert!(
-                    content.contains("${env:KODE_MCP_GRANT_TOKEN_TAPD_TAIHU}"),
+                    content.contains(&format!("${{env:{expected_tapd_var}}}")),
                     "{cli} must include isolated grant token env placeholder"
                 );
             }
@@ -7318,6 +7498,184 @@ mod tests {
             "node",
             "foreign user entry must survive revoke untouched"
         );
+        hub.mcp_broker.shutdown_proxy();
+    }
+
+    #[tokio::test]
+    async fn concurrent_cli_sync_serialization_foo_bar_dot_env_keys_and_last_cli_sync_errors_p2_2_p2_4_p2_5() {
+        let hub_root = tempfile::tempdir().unwrap();
+        let home = hub_root.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "admin-test".into());
+        let hub = Hub::open_with_agent_home(
+            super::super::Config {
+                node_id: "broker-concurrent-sync-test".into(),
+                database: hub_root.path().join("workbench.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+            home.clone(),
+        )
+        .unwrap();
+
+        let key_dash = super::super::mcp_proxy::server_scoped_token_env_var("foo-bar");
+        let key_dot = super::super::mcp_proxy::server_scoped_token_env_var("foo.bar");
+        assert_ne!(
+            key_dash, key_dot,
+            "P2-4: foo-bar and foo.bar must produce distinct server-scoped env keys"
+        );
+
+        let headers = HeaderMap::new();
+        // `[P2-5]`: Concurrently save & sync `foo-bar` and `foo.bar` plus 6 concurrent
+        // `sync-cli-configs` (`includeProcessEnv: true`) calls!
+        hub.mcp_broker.record_endpoint_server_name(
+            "https://mcp.example.com/dash",
+            None,
+            "foo-bar",
+        );
+        hub.mcp_broker.record_endpoint_server_name(
+            "https://mcp.example.com/dot",
+            None,
+            "foo.bar",
+        );
+        hub.mcp_broker
+            .set_credential_inner(
+                "https://mcp.example.com/dash",
+                None,
+                CredentialSecret::Bearer {
+                    token: "secret_dash_upstream".into(),
+                },
+                false,
+            )
+            .unwrap();
+        hub.mcp_broker
+            .set_credential_inner(
+                "https://mcp.example.com/dot",
+                None,
+                CredentialSecret::Bearer {
+                    token: "secret_dot_upstream".into(),
+                },
+                false,
+            )
+            .unwrap();
+
+        let mut tasks = Vec::new();
+        for idx in 0..8usize {
+            let hub_c = hub.clone();
+            let h_c = headers.clone();
+            tasks.push(tokio::spawn(async move {
+                let body = match idx % 3 {
+                    0 => json!({
+                        "action": "sync-cli-configs",
+                        "endpoint": "https://mcp.example.com/dash",
+                        "serverName": "foo-bar",
+                        "includeProcessEnv": true,
+                    }),
+                    1 => json!({
+                        "action": "sync-cli-configs",
+                        "endpoint": "https://mcp.example.com/dot",
+                        "serverName": "foo.bar",
+                        "includeProcessEnv": true,
+                    }),
+                    _ => json!({
+                        "action": "sync-cli-configs",
+                        "includeProcessEnv": true,
+                    }),
+                };
+                execute_admin_action(&hub_c, &h_c, body).await.unwrap()
+            }));
+        }
+
+        let mut results = Vec::new();
+        for t in tasks {
+            results.push(t.await.unwrap());
+        }
+
+        // Exactly ONE CLI sync grant must exist per `(endpoint, account, server_name)` (2 total):
+        let active_grants = hub.mcp_broker.list_summaries(None).unwrap()["grants"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            active_grants.len(),
+            2,
+            "P2-5: concurrent syncs must serialize get_or_mint_cli_sync_grant and mint exactly 1 grant per server, got {active_grants:?}"
+        );
+
+        let final_all = execute_admin_action(
+            &hub,
+            &headers,
+            json!({
+                "action": "sync-cli-configs",
+                "includeProcessEnv": true,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(final_all["cliSync"]["status"], "ok");
+        let proc_env = final_all["cliSync"]["processEnv"].as_object().unwrap();
+        let tok_dash = proc_env.get(&key_dash).and_then(Value::as_str).unwrap();
+        let tok_dot = proc_env.get(&key_dot).and_then(Value::as_str).unwrap();
+        assert_ne!(tok_dash, tok_dot);
+
+        // Verify all 5 CLI config files on disk retain BOTH `foo-bar` and `foo.bar` simultaneously,
+        // and each server's `grant_id` on disk authenticates its exact `processEnv` token!
+        for (cli, cfg_path) in crate::headless_mcp::cli_named_mcp_config_targets(&home, None) {
+            let raw = std::fs::read_to_string(&cfg_path).unwrap();
+            assert!(
+                raw.contains("foo-bar") && raw.contains("foo.bar"),
+                "P2-5: {cli} config must retain both foo-bar and foo.bar after concurrent syncs"
+            );
+            assert!(raw.contains(&key_dash) && raw.contains(&key_dot));
+        }
+        let cursor_json: Value =
+            serde_json::from_str(&std::fs::read_to_string(home.join(".cursor/mcp.json")).unwrap())
+                .unwrap();
+        let disk_gid_dash = cursor_json["mcpServers"]["foo-bar"]["args"][2]
+            .as_str()
+            .unwrap();
+        let disk_gid_dot = cursor_json["mcpServers"]["foo.bar"]["args"][2]
+            .as_str()
+            .unwrap();
+        assert!(hub
+            .mcp_broker
+            .authenticate_grant(Some(disk_gid_dash), tok_dash)
+            .is_ok());
+        assert!(hub
+            .mcp_broker
+            .authenticate_grant(Some(disk_gid_dot), tok_dot)
+            .is_ok());
+
+        for r in &results {
+            let penv = r["cliSync"]["processEnv"].as_object().unwrap();
+            if let Some(td) = penv.get(&key_dash).and_then(Value::as_str) {
+                assert_eq!(td, tok_dash, "P2-5: processEnv token for foo-bar must never mismatch disk grant");
+            }
+            if let Some(tdot) = penv.get(&key_dot).and_then(Value::as_str) {
+                assert_eq!(tdot, tok_dot, "P2-5: processEnv token for foo.bar must never mismatch disk grant");
+            }
+        }
+
+        // `[P2-2]`: Direct `set_credential` records structured `status: "error"` in `last_cli_sync_report`
+        // rather than silently discarding CLI config failures with `let _ =`!
+        std::fs::write(home.join(".claude.json"), "{ invalid json").unwrap();
+        hub.mcp_broker
+            .set_credential(
+                "https://mcp.example.com/dash",
+                None,
+                CredentialSecret::Bearer {
+                    token: "rotated_dash_secret".into(),
+                },
+            )
+            .unwrap();
+        let last_rep = hub.mcp_broker.last_cli_sync_report().unwrap();
+        assert_eq!(last_rep["status"], "error");
+        assert!(!last_rep["errors"].as_array().unwrap().is_empty());
+        assert!(
+            !last_rep.to_string().contains("rotated_dash_secret")
+                && !last_rep.to_string().contains("kmg_")
+        );
+
         hub.mcp_broker.shutdown_proxy();
     }
 }

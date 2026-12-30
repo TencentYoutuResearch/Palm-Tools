@@ -12,6 +12,9 @@ function sanitizeBotContext(context) {
   if (!botId) return undefined
   const sanitized = { ...context, botId }
   if (Object.hasOwn(context, 'child')) sanitized.child = Boolean(context.child)
+  if (Object.hasOwn(context, 'inheritToChildren') && context.inheritToChildren !== undefined) {
+    sanitized.inheritToChildren = context.inheritToChildren === true
+  }
   const allowedSet = resolveAllowedPluginIds(context)
   if (allowedSet !== null) {
     sanitized.allowedPluginIds = [...allowedSet]
@@ -37,7 +40,34 @@ function creationAllowedPluginIds(creation) {
   return [...intersection]
 }
 
-function contextOf(roster, botId, child, allowedPluginIds) {
+function resolveChildInheritToChildren(bot, creation, header, link) {
+  if (bot?.delegation_enabled === false || bot?.delegationEnabled === false) return false
+  let vetoed = false
+  let authorized = false
+  for (const obj of [creation, header, header?.delegation, link]) {
+    if (!obj || typeof obj !== 'object') continue
+    if (obj.delegationEnabled === false || obj.delegation_enabled === false) vetoed = true
+    if (obj.inheritToChildren === false || obj.inherit_to_children === false) vetoed = true
+    if (obj.inheritToChildren === true || obj.inherit_to_children === true) authorized = true
+    const rem = obj.remainingDepth ?? obj.remaining_depth
+    if (Number.isInteger(rem)) {
+      if (rem <= 0) vetoed = true
+      else authorized = true
+    }
+    const maxD = obj.maxDepth ?? obj.max_depth
+    if (Number.isInteger(maxD)) {
+      const rawDepth = obj.delegationDepth ?? obj.delegation_depth ?? header?.delegationDepth
+      const curD = Number.isInteger(rawDepth) && rawDepth > 0 ? rawDepth : 1
+      if (curD >= maxD) vetoed = true
+      else authorized = true
+    }
+  }
+  if (vetoed) return false
+  if (authorized) return true
+  return undefined
+}
+
+function contextOf(roster, botId, child, allowedPluginIds, inheritToChildren) {
   const bot = roster.bots?.find(row => row.id === botId)
   if (!bot) return
   const resolved = allowedPluginIds !== undefined
@@ -50,6 +80,7 @@ function contextOf(roster, botId, child, allowedPluginIds) {
     home: roster.homes?.[botId],
     updatedAt: bot.updated_at,
     ...(resolved !== null ? { allowedPluginIds: [...resolved] } : {}),
+    ...(child && typeof inheritToChildren === 'boolean' ? { inheritToChildren } : {}),
   }
 }
 
@@ -60,19 +91,27 @@ export function sessionOverlayContext(roster, links, agent, alias) {
   const creation = records.find(row => row.type === 'plugin:kode/bot-runtime')?.data
   const allowedPluginIds = creationAllowedPluginIds(creation)
   const header = agent.session?.header
+  const directLink = [agent.id, alias].filter(Boolean).map(id => links?.[id]).find(Boolean)
   const seen = new Set()
   let ids = [agent.id, alias].filter(Boolean)
   let child = Boolean(header?.parentSession || header?.origin === 'subagent' || creation?.child)
+  const buildContext = (botId, isChild) => {
+    const bot = roster.bots?.find(row => row.id === botId)
+    const inheritToChildren = isChild
+      ? resolveChildInheritToChildren(bot, creation, header, directLink)
+      : undefined
+    return contextOf(roster, botId, isChild, allowedPluginIds, inheritToChildren)
+  }
   while (ids.length && !seen.has(ids[0])) {
     seen.add(ids[0])
-    const link = ids.map(id => links[id]).find(Boolean)
+    const link = ids.map(id => links?.[id]).find(Boolean)
     const parent = link?.parent ?? (seen.size === 1 ? header?.parentSession ?? creation?.parent : undefined)
     child ||= Boolean(parent)
     const main = roster.bots?.find(bot => ids.some(id => bot.main_session?.session_id === id || roster.main_aliases?.[bot.id]?.includes(id)))
-    if (main) return contextOf(roster, main.id, child, allowedPluginIds)
+    if (main) return buildContext(main.id, child)
     const adopted = ids.map(id => roster.adopted?.[id] ?? roster.adopted_aliases?.[id]).find(Boolean)
-    if (adopted) return contextOf(roster, adopted, true, allowedPluginIds)
-    if (seen.size === 1 && creation?.botId) return contextOf(roster, creation.botId, child, allowedPluginIds)
+    if (adopted) return buildContext(adopted, true)
+    if (seen.size === 1 && creation?.botId) return buildContext(creation.botId, child)
     ids = parent ? [parent] : []
   }
 }

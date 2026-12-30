@@ -865,38 +865,39 @@ async fn try_broker_mcp_login(
             status: "connected",
             endpoint_info,
         }) => {
-            let cli_sync = super::mcp_auth_broker::canonicalize_endpoint(&endpoint_info.url)
-                .ok()
-                .and_then(|(can, _)| {
-                    let acct = super::mcp_auth_broker::normalize_account_label_for_hub(
-                        account_label.as_deref(),
+            let cli_sync_report = match super::mcp_auth_broker::canonicalize_endpoint(
+                &endpoint_info.url,
+            )
+            .and_then(|(can, _)| {
+                let acct = super::mcp_auth_broker::normalize_account_label_for_hub(
+                    account_label.as_deref(),
+                )?;
+                Ok((can, acct))
+            }) {
+                Ok((can, acct)) => {
+                    match super::mcp_auth_broker::sync_hub_cli_configs_for_endpoint(
+                        hub,
+                        &can,
+                        &acct,
+                        Some(server_name),
+                        crate::headless_mcp::ProxySyncTransport::Stdio,
+                        false,
                     )
-                    .ok()?;
-                    Some((can, acct))
-                });
-            let cli_sync_report = if let Some((can, acct)) = cli_sync {
-                super::mcp_auth_broker::sync_hub_cli_configs_for_endpoint(
-                    hub,
-                    &can,
-                    &acct,
-                    Some(server_name),
-                    crate::headless_mcp::ProxySyncTransport::Stdio,
-                    false,
-                )
-                .await
-                .ok()
-            } else {
-                None
+                    .await
+                    {
+                        Ok(report) => report,
+                        Err(err) => super::mcp_auth_broker::cli_sync_error_report("sync", &err),
+                    }
+                }
+                Err(err) => super::mcp_auth_broker::cli_sync_error_report("sync", &err),
             };
             let mut rows = request.rows(hub, input, bot.clone(), false).await?;
             strip_endpoints(&mut rows);
             let mut result = json!({
                 "brokerBacked": true,
                 "rows": rows,
+                "cliSync": cli_sync_report,
             });
-            if let Some(report) = cli_sync_report {
-                result["cliSync"] = report;
-            }
             if input["partial"] == true {
                 result["partial"] = json!(true);
             }
@@ -1038,14 +1039,14 @@ async fn try_broker_mcp_login(
         .context("等待浏览器 OAuth 2.1 授权回调超时")??;
 
         hub.extensions.auth_status.invalidate();
-        let cli_sync_report = if let Ok((can, _)) =
-            super::mcp_auth_broker::canonicalize_endpoint(&info.url)
-        {
-            let acct = super::mcp_auth_broker::normalize_account_label_for_hub(
-                account_label.as_deref(),
-            )
-            .unwrap_or_else(|_| "default".to_owned());
-            super::mcp_auth_broker::sync_hub_cli_configs_for_endpoint(
+        let cli_sync_report = match super::mcp_auth_broker::canonicalize_endpoint(&info.url)
+            .and_then(|(can, _)| {
+                let acct = super::mcp_auth_broker::normalize_account_label_for_hub(
+                    account_label.as_deref(),
+                )?;
+                Ok((can, acct))
+            }) {
+            Ok((can, acct)) => match super::mcp_auth_broker::sync_hub_cli_configs_for_endpoint(
                 hub,
                 &can,
                 &acct,
@@ -1054,9 +1055,11 @@ async fn try_broker_mcp_login(
                 false,
             )
             .await
-            .ok()
-        } else {
-            None
+            {
+                Ok(report) => report,
+                Err(err) => super::mcp_auth_broker::cli_sync_error_report("sync", &err),
+            },
+            Err(err) => super::mcp_auth_broker::cli_sync_error_report("sync", &err),
         };
         let mut rows = request.rows(hub, input, bot.clone(), false).await?;
         strip_endpoints(&mut rows);
@@ -1064,10 +1067,8 @@ async fn try_broker_mcp_login(
             "brokerBacked": true,
             "loginCompleted": true,
             "rows": rows,
+            "cliSync": cli_sync_report,
         });
-        if let Some(report) = cli_sync_report {
-            result["cliSync"] = report;
-        }
         if input["partial"] == true {
             result["partial"] = json!(true);
         }
@@ -1905,9 +1906,14 @@ esac
                 }),
             )
             .unwrap();
-        hub.extensions
+        let synced_view = hub
+            .extensions
             .change(&hub, json!({"action": "sync-source", "id": "palm-device-toolkit"}))
             .unwrap();
+        assert_eq!(
+            synced_view["cliSync"]["action"], "sync",
+            "P2-2: sync-source response must attach cliSync report"
+        );
 
         // Pre-seed a foreign user-owned MCP entry in `home/.cursor/mcp.json` to verify `[P1-1]` preservation.
         let home_dir = root.path().join("home");
@@ -1956,6 +1962,8 @@ esac
         // `[P1-1]` & `[P2-4]`: Verify all 5 CLI config files on disk now contain zero-secret
         // `tapd_taihu` proxy entries with explicit isolated env placeholders, zero upstream
         // secrets, zero `kmg_` tokens, and intact foreign user entries!
+        let expected_tapd_var =
+            crate::messaging::mcp_proxy::server_scoped_token_env_var("tapd_taihu");
         for (cli, cfg_path) in
             crate::headless_mcp::cli_named_mcp_config_targets(&home_dir, None)
         {
@@ -1969,7 +1977,7 @@ esac
             assert!(!content.contains("kmg_"));
             if cli != "codex" {
                 assert!(
-                    content.contains("${env:KODE_MCP_GRANT_TOKEN_TAPD_TAIHU}"),
+                    content.contains(&format!("${{env:{expected_tapd_var}}}")),
                     "P2-4: {cli} must contain isolated env placeholder"
                 );
             }
@@ -1978,6 +1986,45 @@ esac
             serde_json::from_str(&fs::read_to_string(home_dir.join(".cursor/mcp.json")).unwrap())
                 .unwrap();
         assert_eq!(cursor_seeded["mcpServers"]["user_owned_mcp"]["command"], "npx");
+
+        // `[P2-2]`: Corrupt `.codebuddy/mcp.json` and verify BOTH `sync-source` AND `mcp-login`
+        // surface `cliSync.status == "error"` + redacted error reason instead of swallowing via `.ok()`!
+        fs::write(home_dir.join(".codebuddy/mcp.json"), "{ malformed_json").unwrap();
+        let resync_with_err = hub
+            .extensions
+            .change(&hub, json!({"action": "sync-source", "id": "palm-device-toolkit"}))
+            .unwrap();
+        assert_eq!(resync_with_err["cliSync"]["status"], "error");
+        assert!(resync_with_err["cliSync"]["errors"][0]
+            .as_str()
+            .unwrap()
+            .contains("codebuddy"));
+
+        let login_active_with_err = execute(
+            &hub,
+            &json!({
+                "action": "mcp-login",
+                "id": "palm-device-toolkit",
+                "profileId": "p-codebuddy",
+                "packageKey": ".",
+                "name": "tapd_taihu",
+                "partial": true
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(login_active_with_err["brokerBacked"], true);
+        assert_eq!(login_active_with_err["cliSync"]["status"], "error");
+        assert!(login_active_with_err["cliSync"]["errors"][0]
+            .as_str()
+            .unwrap()
+            .contains("codebuddy"));
+        fs::remove_file(home_dir.join(".codebuddy/mcp.json")).unwrap();
+        let repaired_sync = hub
+            .extensions
+            .change(&hub, json!({"action": "sync-source", "id": "palm-device-toolkit"}))
+            .unwrap();
+        assert_eq!(repaired_sync["cliSync"]["status"], "ok");
 
         // 2) Verify ALL 10 configured CLIs now report `brokerBacked: true, status: "connected"` for `tapd_taihu`,
         //    while `corp_native` (`native-only`) does NOT have `brokerBacked`!

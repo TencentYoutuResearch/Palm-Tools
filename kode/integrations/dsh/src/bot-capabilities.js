@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -798,9 +799,35 @@ export function sanitizeBrokerEnvSuffix(raw) {
     .replace(/^_+|_+$/g, '')
 }
 
-export function scopedBrokerGrantTokenEnvVar(scopeId) {
-  const suffix = sanitizeBrokerEnvSuffix(scopeId)
-  return suffix ? `${MCP_BROKER_ENV.grantToken}_${suffix}` : MCP_BROKER_ENV.grantToken
+export function brokerEnvHash8(raw) {
+  return createHash('sha256')
+    .update(String(raw ?? '').trim(), 'utf8')
+    .digest('hex')
+    .slice(0, 8)
+    .toUpperCase()
+}
+
+export function scopedBrokerGrantTokenEnvVar(serverName) {
+  const trimmed = String(serverName ?? '').trim()
+  if (!trimmed) return MCP_BROKER_ENV.grantToken
+  const suffix = sanitizeBrokerEnvSuffix(trimmed)
+  const hash8 = brokerEnvHash8(trimmed)
+  return suffix
+    ? `${MCP_BROKER_ENV.grantToken}_${suffix}_${hash8}`
+    : `${MCP_BROKER_ENV.grantToken}_${hash8}`
+}
+
+export function scopedBrokerGrantIdTokenEnvVar(grantId) {
+  const trimmed = String(grantId ?? '').trim()
+  if (!trimmed) return MCP_BROKER_ENV.grantToken
+  const suffix = sanitizeBrokerEnvSuffix(trimmed)
+  if (/^[a-z0-9_]+$/.test(trimmed) && suffix) {
+    return `${MCP_BROKER_ENV.grantToken}_${suffix}`
+  }
+  const hash8 = brokerEnvHash8(trimmed)
+  return suffix
+    ? `${MCP_BROKER_ENV.grantToken}_${suffix}_${hash8}`
+    : `${MCP_BROKER_ENV.grantToken}_${hash8}`
 }
 
 export function isForbiddenSecretProxyArg(rawArg) {
@@ -862,7 +889,7 @@ export function proxyDefinitionToBrokerServer(minted, { name, preserveName = fal
   const grantIdStr = typeof (minted.grantId ?? def.grantId) === 'string'
     ? (minted.grantId ?? def.grantId).trim()
     : ''
-  const grantTokenEnvVar = grantIdStr ? scopedBrokerGrantTokenEnvVar(grantIdStr) : ''
+  const grantTokenEnvVar = grantIdStr ? scopedBrokerGrantIdTokenEnvVar(grantIdStr) : ''
   const serverTokenEnvVar = scopedBrokerGrantTokenEnvVar(canonical)
   const env = {
     [MCP_BROKER_ENV.grantToken]: grantToken,
@@ -960,11 +987,12 @@ export function discoverBrokerCandidateMcpServers(hub, profile, context, options
   }
 
   const target = profile ? (targetFor(profile, hub?.profileTargets, hub?.targets) ?? profile.type) : undefined
-  if (target && Array.isArray(hub?.sources)) {
+  const anyTarget = options?.anyTarget === true
+  if ((target || anyTarget) && Array.isArray(hub?.sources)) {
     const visitedRoots = new Set()
     for (const source of hub.sources) {
       const synced = source?.syncedTargets ?? source?.targets
-      if (!Array.isArray(synced) || !synced.includes(target) || !source?.releaseRoot) continue
+      if (!Array.isArray(synced) || (!anyTarget ? !synced.includes(target) : !synced.length) || !source?.releaseRoot) continue
       let releaseRoot
       try { releaseRoot = realpathSync(source.releaseRoot) } catch { continue }
       const agyPlugins = [
@@ -1040,6 +1068,7 @@ export async function mintBrokerMcpServers({
   readOnlyAllowlist,
   accountLabel,
   parentGrantsByServer,
+  allowNonAcpRootMint = false,
   ttlSecs,
   signal,
   logger,
@@ -1052,11 +1081,15 @@ export async function mintBrokerMcpServers({
     blockedServers: new Set(),
     revoke: async () => [],
   }
-  if (!backend?.call || !profile || profile.type === 'dsh' || profile.type === 'codex' || profile.protocol === 'codex') {
+  const isNonAcpRuntime = !profile || profile.type === 'dsh' || profile.type === 'codex' || profile.protocol === 'codex'
+  if (!backend?.call || !profile || (isNonAcpRuntime && !allowNonAcpRootMint)) {
     return empty
   }
   const effectiveContext = context ?? profile.botContext
-  const candidates = discoverBrokerCandidateMcpServers(hub, profile, effectiveContext, { connectorMcpServers })
+  const candidates = discoverBrokerCandidateMcpServers(hub, profile, effectiveContext, {
+    connectorMcpServers,
+    anyTarget: Boolean(allowNonAcpRootMint && !effectiveContext?.child),
+  })
   if (!candidates.length) return empty
 
   let list
@@ -1109,25 +1142,32 @@ export async function mintBrokerMcpServers({
     const brokerServerId = VALID_BROKER_SERVER_ID_RE.test(candidate.canonicalName) && !candidate.canonicalName.includes('..')
       ? candidate.canonicalName
       : undefined
-    const canInheritToChildren = isChild
-      ? effectiveContext?.inheritToChildren === true
-      : Boolean(candidate.inheritToChildren)
-    const hasTrackedParent = isChild && parentGrantsByServer instanceof Map
-    const parentGrant = hasTrackedParent
+
+    // `[P1-1]` & `[P1-2]` & `[P1-3]`: Child sessions MUST derive exclusively from an explicit
+    // `parentGrantsByServer` Map (`parentGrantId`). Whenever `isChild` is true and
+    // `!(parentGrantsByServer instanceof Map)` (e.g. Host restart cleared memory, parent session
+    // disposed/invalidated, or parent has not minted) OR the direct parent holds no grant for
+    // this server, fail closed immediately without ever touching the raw root endpoint credential.
+    const parentGrant = isChild && parentGrantsByServer instanceof Map
       ? parentGrantsByServer.get(candidate.canonicalName)
       : undefined
-
-    // `[P1-2]` & `[P1-3]`: When a child session's direct parent ACP session was tracked
-    // (`parentGrantsByServer instanceof Map`) and holds no grant for this server, fail closed
-    // immediately instead of falling back to the raw root credential.
-    if (hasTrackedParent && !parentGrant?.grantId) {
+    if (isChild && (!parentGrant || !parentGrant.grantId)) {
       blockedServers.add(candidate.canonicalName)
       continue
     }
 
-    const buildRequest = useParent => ({
+    // `[P2-3]`: Intersect capability-level `inheritToChildren` (plugin/connector/credential)
+    // with session-level `effectiveContext.inheritToChildren` (defaulting to `false` fail-closed).
+    const candidateAllowsInherit = Boolean(candidate.inheritToChildren) && cred.inheritToChildren !== false
+    const canInheritToChildren = isChild
+      ? candidateAllowsInherit
+        && parentGrant?.inheritToChildren !== false
+        && effectiveContext?.inheritToChildren === true
+      : candidateAllowsInherit
+
+    const requestBody = {
       action: 'mint-grant',
-      ...(useParent && parentGrant?.grantId
+      ...(isChild
         ? { parentGrantId: parentGrant.grantId }
         : {
             endpoint: cred.canonicalEndpoint ?? candidate.url,
@@ -1141,14 +1181,13 @@ export async function mintBrokerMcpServers({
       ...(ttlSecs ? { ttlSecs } : {}),
       ...(ownerBot ? { ownerBot } : {}),
       child: isChild,
-    })
+    }
 
-    // `[P1-2]`: Strictly fail-closed — if minting via `parentGrantId` fails for ANY reason
-    // (disabled inheritance, readOnly escalation, ownerBot/allowedServers mismatch, expired,
-    // or revoked), NEVER retry against the raw endpoint credential.
+    // `[P1-2]`: Strictly fail-closed — if `mint-grant` fails for ANY reason, NEVER retry against
+    // the raw endpoint credential.
     let minted = null
     try {
-      minted = await backend.call(MCP_BROKER_PATH, buildRequest(Boolean(parentGrant?.grantId)), signal)
+      minted = await backend.call(MCP_BROKER_PATH, requestBody, signal)
     } catch (err) {
       logger?.warn?.('[kode] MCP broker mint-grant failed for %s: %s', candidate.canonicalName, err.message)
     }
@@ -1182,7 +1221,7 @@ export async function mintBrokerMcpServers({
     const tok = primaryEntry.env?.[MCP_BROKER_ENV.grantToken]
     if (tok) {
       brokerProcessEnv[scopedBrokerGrantTokenEnvVar(candidate.canonicalName)] = tok
-      if (minted.grantId) brokerProcessEnv[scopedBrokerGrantTokenEnvVar(minted.grantId)] = tok
+      if (minted.grantId) brokerProcessEnv[scopedBrokerGrantIdTokenEnvVar(minted.grantId)] = tok
     }
     if (primaryEntry.env?.[MCP_BROKER_ENV.brokerSocket]) {
       brokerProcessEnv[MCP_BROKER_ENV.brokerSocket] = primaryEntry.env[MCP_BROKER_ENV.brokerSocket]

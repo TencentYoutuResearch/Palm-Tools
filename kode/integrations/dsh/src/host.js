@@ -208,6 +208,51 @@ export function extractAllowedMcpServers(agent, profile, catalog, overlayContext
 }
 
 /**
+ * `[P2-3]`: Fail-closed extraction of child sub-delegation (`inheritToChildren`) authority
+ * across creation records, session headers, overlayContext (`sessionOverlayContext`), profile,
+ * and backend session catalog. Defaults strictly to `false` unless positively authorized
+ * without any layer vetoing sub-delegation.
+ */
+export function extractSessionInheritToChildren(agent, profile, catalog, overlayContext) {
+  let vetoed = false
+  let authorized = false
+  const header = agent?.session?.header
+  const inspect = obj => {
+    if (!obj || typeof obj !== 'object') return
+    if (obj.delegationEnabled === false || obj.delegation_enabled === false) vetoed = true
+    if (obj.inheritToChildren === false || obj.inherit_to_children === false) vetoed = true
+    if (obj.inheritToChildren === true || obj.inherit_to_children === true) authorized = true
+    const rem = obj.remainingDepth ?? obj.remaining_depth
+    if (Number.isInteger(rem)) {
+      if (rem <= 0) vetoed = true
+      else authorized = true
+    }
+    const maxD = obj.maxDepth ?? obj.max_depth
+    if (Number.isInteger(maxD)) {
+      const rawDepth = obj.delegationDepth ?? obj.delegation_depth ?? header?.delegationDepth
+      const curD = Number.isInteger(rawDepth) && rawDepth > 0 ? rawDepth : 1
+      if (curD >= maxD) vetoed = true
+      else authorized = true
+    }
+  }
+  const records = agent?.session?.snapshotEvents?.() ?? []
+  for (const row of records) {
+    if (row?.type === 'plugin:kode/bot-runtime' || row?.type === 'plugin:kode/role-permission') {
+      inspect(row.data)
+    }
+  }
+  inspect(header)
+  inspect(header?.delegation)
+  inspect(overlayContext)
+  inspect(profile)
+  inspect(profile?.overlayContext)
+  inspect(profile?.botContext)
+  inspect(catalog)
+  inspect(catalog?.delegation)
+  return !vetoed && authorized
+}
+
+/**
  * `[P1-3]`: Resolves parent Broker grants strictly from the **direct parent session** only.
  * Never skips a direct child/intermediate session (`inheritToChildren: false` or `readOnly: true`)
  * to climb up to an ancestor/root grant.
@@ -220,6 +265,112 @@ export function findParentGrantsByServer(agent, sessionBrokerGrants) {
   const parentTracked = sessionBrokerGrants.get(String(parentId))
   if (!parentTracked) return undefined
   return parentTracked.grantsByServer instanceof Map ? parentTracked.grantsByServer : new Map()
+}
+
+/**
+ * `[P1-1]` & `[P1-3]`: Resolves the direct parent's grant Map for a child session.
+ * - If the direct parent already has a tracked entry in `sessionBrokerGrants`, returns it directly.
+ * - If the direct parent is a live, non-disposed **partner root/main session** (`!parentContext.child`,
+ *   e.g. a `dsh` or `codex` main conversation or a resumed main session after Host restart), mints
+ *   and tracks the root parent's grants first so legitimate 1st-order children derive via `parentGrantId`.
+ * - Never climbs past an intermediate child session and never mints for a disposed/missing parent.
+ */
+export async function ensureDirectParentGrantsByServer(agent, {
+  sessionBrokerGrants,
+  pendingParentMints,
+  lookupParentAgent,
+  resolveOverlayContext,
+  resolveParentBaseProfile,
+  hub,
+  backend,
+  readBotConnectors,
+  readSessionCatalog,
+  logger,
+} = {}) {
+  if (!agent || !(sessionBrokerGrants instanceof Map)) return undefined
+  const existing = findParentGrantsByServer(agent, sessionBrokerGrants)
+  if (existing !== undefined) return existing
+
+  const creation = agent.session?.snapshotEvents?.().find(row => row?.type === 'plugin:kode/bot-runtime')?.data
+  const parentId = agent.session?.header?.parentSession ?? creation?.parent
+  if (!parentId || typeof lookupParentAgent !== 'function') return undefined
+  const key = String(parentId)
+  const parentAgent = lookupParentAgent(key)
+  if (!parentAgent || parentAgent.disposed) return undefined
+
+  const inflight = pendingParentMints?.get(key)
+  if (inflight) return inflight
+
+  const task = (async () => {
+    const rechecked = sessionBrokerGrants.get(key)
+    if (rechecked) {
+      return rechecked.grantsByServer instanceof Map ? rechecked.grantsByServer : new Map()
+    }
+    const parentContext = typeof resolveOverlayContext === 'function'
+      ? await resolveOverlayContext(parentAgent)
+      : parentAgent.session?.snapshotEvents?.().find(row => row?.type === 'plugin:kode/bot-runtime')?.data
+    if (!parentContext?.botId || parentContext.child) return undefined
+
+    const parentProfile = (typeof resolveParentBaseProfile === 'function'
+      ? await resolveParentBaseProfile(parentAgent)
+      : undefined) ?? { id: 'parent-main', type: 'dsh', args: [], env: {} }
+
+    const [catalog, allConnectors, hubSnapshot] = await Promise.all([
+      typeof readSessionCatalog === 'function'
+        ? Promise.resolve(readSessionCatalog(key)).catch(() => null)
+        : Promise.resolve(null),
+      typeof readBotConnectors === 'function'
+        ? Promise.resolve(readBotConnectors()).catch(() => [])
+        : Promise.resolve([]),
+      typeof hub?.read === 'function'
+        ? Promise.resolve(hub.read()).catch(() => undefined)
+        : Promise.resolve(undefined),
+    ])
+    const allowedPluginIds = extractAllowedPluginIds(parentAgent, parentProfile, catalog)
+    const readOnly = extractSessionReadOnly(parentAgent, parentProfile, catalog, parentContext)
+    const allowedMcpServers = extractAllowedMcpServers(parentAgent, parentProfile, catalog, parentContext)
+    const enrichedParentContext = {
+      ...parentContext,
+      child: false,
+      ...(allowedPluginIds !== undefined ? { allowedPluginIds } : {}),
+      ...(readOnly ? { readOnly: true } : {}),
+      ...(allowedMcpServers !== undefined ? { allowedMcpServers } : {}),
+    }
+    const connectorMcpServers = botConnectorMcpServers(allConnectors, enrichedParentContext.botId)
+    const options = connectorMcpServers.length ? { connectorMcpServers } : undefined
+    let resolvedParent = typeof hub?.nativeProfile === 'function'
+      ? await hub.nativeProfile(parentProfile, enrichedParentContext, hubSnapshot, undefined, options)
+      : parentProfile
+    if (allowedMcpServers !== undefined) {
+      resolvedParent = { ...resolvedParent, allowedMcpServers }
+    }
+    const minted = await mintBrokerMcpServers({
+      backend: backend ?? hub?.backend,
+      hub: hubSnapshot,
+      profile: resolvedParent,
+      context: enrichedParentContext,
+      connectorMcpServers,
+      readOnly,
+      allowNonAcpRootMint: true,
+      logger,
+    })
+    if (!parentAgent.disposed) {
+      sessionBrokerGrants.set(key, {
+        ...minted,
+        child: false,
+      })
+      return minted.grantsByServer
+    }
+    void minted.revoke?.().catch(() => {})
+    return undefined
+  })()
+
+  pendingParentMints?.set(key, task)
+  try {
+    return await task
+  } finally {
+    if (pendingParentMints?.get(key) === task) pendingParentMints.delete(key)
+  }
 }
 
 export async function resolveHostNativeProfile({
@@ -257,12 +408,18 @@ export async function resolveHostNativeProfile({
     if (!isAcpCandidate) return resolved
     const readOnly = extractSessionReadOnly(agent, profile ?? baseProfile, null, rawContext)
     const allowedMcpServers = extractAllowedMcpServers(agent, profile ?? baseProfile, null, rawContext)
+    const inheritToChildren = rawContext?.child
+      ? extractSessionInheritToChildren(agent, profile ?? baseProfile, null, rawContext)
+      : undefined
+    const effectiveRawContext = rawContext?.child
+      ? { ...rawContext, inheritToChildren }
+      : rawContext
     const withAllow = allowedMcpServers !== undefined ? { ...resolved, allowedMcpServers } : resolved
     const minted = await mintBrokerMcpServers({
       backend: brokerClient,
       hub: hubSnapshot,
       profile: withAllow,
-      context: rawContext,
+      context: effectiveRawContext,
       readOnly,
       parentGrantsByServer,
       logger,
@@ -294,11 +451,15 @@ export async function resolveHostNativeProfile({
   const allowedPluginIds = extractAllowedPluginIds(agent, profile, catalog)
   const readOnly = extractSessionReadOnly(agent, profile ?? baseProfile, catalog, rawContext)
   const allowedMcpServers = extractAllowedMcpServers(agent, profile ?? baseProfile, catalog, rawContext)
+  const inheritToChildren = rawContext.child
+    ? extractSessionInheritToChildren(agent, profile ?? baseProfile, catalog, rawContext)
+    : undefined
   const enrichedContext = {
     ...rawContext,
     ...(allowedPluginIds !== undefined ? { allowedPluginIds } : {}),
     ...(readOnly ? { readOnly: true } : {}),
     ...(allowedMcpServers !== undefined ? { allowedMcpServers } : {}),
+    ...(rawContext.child ? { inheritToChildren } : {}),
   }
   const connectorMcpServers = botConnectorMcpServers(allConnectors, enrichedContext.botId)
   const options = connectorMcpServers.length ? { connectorMcpServers } : undefined
@@ -456,6 +617,7 @@ export async function apply(ctx, config = {}) {
   try { tokens = Object.assign(Object.create(null), JSON.parse(await readFile(stateFile, 'utf8'))) } catch (e) { if (e.code !== 'ENOENT') throw e }
   const active = new Map()
   const sessionBrokerGrants = new Map()
+  const pendingParentMints = new Map()
   const revokeSessionBrokerGrants = id => {
     const tracked = sessionBrokerGrants.get(id)
     if (!tracked) return
@@ -1454,6 +1616,23 @@ export async function apply(ctx, config = {}) {
       const context = agent ? await service.adapter.overlayContext(agent) : profile.overlayContext
       const baseProfile = await resolveProfile(profile, agent)
       const shouldReadCatalog = Boolean(agent?.id && context?.botId && (context.child || active.has(agent.id) || tokens[agent.id]))
+      const parentGrantsByServer = agent && context?.child
+        ? await ensureDirectParentGrantsByServer(agent, {
+            sessionBrokerGrants,
+            pendingParentMints,
+            lookupParentAgent: id => active.get(id)?.agent ?? runtimeCtx.agents?.get?.(id) ?? ctx.agents?.get?.(id),
+            resolveOverlayContext: parentAgent => service.adapter.overlayContext(parentAgent),
+            resolveParentBaseProfile: async parentAgent => {
+              const bound = service.profiles.binding(parentAgent.id)?.profile
+              return bound ? resolveProfile(bound, parentAgent) : undefined
+            },
+            hub,
+            backend: admin,
+            readBotConnectors,
+            readSessionCatalog: id => readSessionCatalog(id, AbortSignal.timeout(2000)),
+            logger: ctx.logger,
+          })
+        : undefined
       return resolveHostNativeProfile({
         hub,
         backend: admin,
@@ -1466,7 +1645,7 @@ export async function apply(ctx, config = {}) {
         readSessionCatalog: shouldReadCatalog
           ? id => readSessionCatalog(id, AbortSignal.timeout(2000))
           : undefined,
-        parentGrantsByServer: agent ? findParentGrantsByServer(agent, sessionBrokerGrants) : undefined,
+        parentGrantsByServer,
         onBrokerGrantsMinted: agent?.id
           ? minted => {
               const key = String(agent.id)

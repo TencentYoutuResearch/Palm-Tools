@@ -62,9 +62,16 @@ fn managed_session_server(command: Option<&str>, first: Option<&str>) -> bool {
     })
 }
 
+/// `[P2-5]`: Process-wide serialization for CLI MCP config file read-modify-atomic-write
+/// across sync, remove, and standalone memory/session registration so concurrent tasks
+/// targeting the same or distinct servers never clobber sibling entries.
+static CLI_CONFIG_IO_LOCK: std::sync::LazyLock<parking_lot::Mutex<()>> =
+    std::sync::LazyLock::new(|| parking_lot::Mutex::new(()));
+
 fn register_session_json(
     path: &FsPath, command: &FsPath, args: &[&str], isolated: bool,
 ) -> anyhow::Result<()> {
+    let _io_guard = CLI_CONFIG_IO_LOCK.lock();
     let before = read(path)?;
     let mut config: Value = if before.trim().is_empty() { json!({}) } else { serde_json::from_str(&before)? };
     let servers = config.as_object_mut().ok_or_else(|| anyhow::anyhow!("config must be an object"))?
@@ -95,6 +102,7 @@ fn register_session_json(
 
 fn register_session_codex(path: &FsPath, command: &FsPath, args: &[&str]) -> anyhow::Result<()> {
     use toml_edit::{value, Array, DocumentMut, Item, Table};
+    let _io_guard = CLI_CONFIG_IO_LOCK.lock();
     let before = read(path)?;
     let mut config: DocumentMut = before.parse()?;
     let servers = config.entry("mcp_servers").or_insert(Item::Table(Table::new())).as_table_mut()
@@ -233,6 +241,7 @@ fn register_json(
     root: &std::path::Path,
     cursor: bool,
 ) -> anyhow::Result<()> {
+    let _io_guard = CLI_CONFIG_IO_LOCK.lock();
     let before = read(path)?;
     let mut config: Value = if before.trim().is_empty() {
         json!({})
@@ -271,6 +280,7 @@ fn register_codex(
     root: &std::path::Path,
 ) -> anyhow::Result<()> {
     use toml_edit::{value, Array, DocumentMut, Item, Table};
+    let _io_guard = CLI_CONFIG_IO_LOCK.lock();
     let before = read(path)?;
     let mut config: DocumentMut = before.parse()?;
     let servers = config
@@ -539,6 +549,7 @@ pub fn sync_proxy_to_path(
     isolated_env_placeholders: bool,
 ) -> anyhow::Result<bool> {
     validate_secret_free_definition(definition)?;
+    let _io_guard = CLI_CONFIG_IO_LOCK.lock();
     let before = read(path)?;
     let is_toml = path.extension().is_some_and(|ext| ext == "toml");
 
@@ -610,6 +621,7 @@ pub fn remove_managed_proxy_from_path(
     path: &std::path::Path,
     server_name: &str,
 ) -> anyhow::Result<bool> {
+    let _io_guard = CLI_CONFIG_IO_LOCK.lock();
     let before = read(path)?;
     if before.trim().is_empty() {
         return Ok(false);
@@ -886,6 +898,8 @@ mod rollout_tests {
         assert_eq!(report.updated.len(), 5);
         assert!(report.skipped_foreign.is_empty());
 
+        let expected_tapd_var =
+            crate::messaging::mcp_proxy::server_scoped_token_env_var("tapd_taihu");
         for (path, _) in cli_mcp_config_targets(&home, None) {
             let text = std::fs::read_to_string(&path).unwrap();
             assert!(!text.contains("kmg_"), "grant_token leaked into {}", path.display());
@@ -893,7 +907,7 @@ mod rollout_tests {
             assert!(text.contains("--mcp-proxy"), "missing --mcp-proxy in {}", path.display());
             assert!(text.contains("grant_0123456789abcdef"));
             if path.extension().is_some_and(|e| e == "toml") {
-                assert!(text.contains("KODE_MCP_GRANT_TOKEN_TAPD_TAIHU"));
+                assert!(text.contains(&expected_tapd_var));
                 assert!(text.contains("KODE_MCP_GRANT_TOKEN_GRANT_0123456789ABCDEF"));
                 assert!(text.contains("KODE_MCP_GRANT_TOKEN"));
                 assert!(text.contains("env_vars"));
@@ -901,7 +915,7 @@ mod rollout_tests {
                 // `[P2-4]`: ALL JSON CLI configs (including `.claude.json` and `.codebuddy/mcp.json`)
                 // must emit explicit `${env:...}` placeholders rather than empty `env: {}`.
                 assert!(
-                    text.contains("${env:KODE_MCP_GRANT_TOKEN_TAPD_TAIHU}"),
+                    text.contains(&format!("${{env:{expected_tapd_var}}}")),
                     "missing server-isolated placeholder in {}",
                     path.display()
                 );
@@ -936,7 +950,7 @@ mod rollout_tests {
         for (path, _) in cli_mcp_config_targets(&home, None) {
             let text = std::fs::read_to_string(&path).unwrap();
             assert!(text.contains("http://127.0.0.1:43123/mcp/grant_fedcba9876543210/tapd_taihu"));
-            assert!(text.contains("KODE_MCP_GRANT_TOKEN_TAPD_TAIHU"));
+            assert!(text.contains(&expected_tapd_var));
             assert!(!text.contains("grant_0123456789abcdef"));
             assert!(!text.contains("kmg_"));
         }
@@ -1146,5 +1160,74 @@ mod rollout_tests {
         assert_eq!(cfg_a.grant_token, "kmg_isolated_tapd_tok");
         assert_eq!(cfg_b.grant_token, "kmg_isolated_github_tok");
         assert_eq!(cfg_single.grant_token, "kmg_legacy_fallback_tok");
+
+        // `[P2-4]` & `[P2-5]`: `foo-bar`, `foo.bar`, `foo_bar`, and `Foo-Bar` generate distinct
+        // collision-free env keys, and concurrent threads syncing `foo-bar` and `foo.bar`
+        // preserve both entries across all 5 CLI config files without clobbering!
+        let k_dash = crate::messaging::mcp_proxy::server_scoped_token_env_var("foo-bar");
+        let k_dot = crate::messaging::mcp_proxy::server_scoped_token_env_var("foo.bar");
+        let k_under = crate::messaging::mcp_proxy::server_scoped_token_env_var("foo_bar");
+        let k_case = crate::messaging::mcp_proxy::server_scoped_token_env_var("Foo-Bar");
+        let unique_keys: std::collections::HashSet<_> =
+            [&k_dash, &k_dot, &k_under, &k_case].into_iter().collect();
+        assert_eq!(
+            unique_keys.len(),
+            4,
+            "foo-bar / foo.bar / foo_bar / Foo-Bar must produce 4 distinct env keys"
+        );
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let h1 = {
+            let home = home.clone();
+            let kode_bin = kode_bin.clone();
+            let endpoints = endpoints.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                sync_broker_proxy_configs(
+                    &home,
+                    None,
+                    "foo-bar",
+                    "grant_1010101010101010",
+                    Some("foo-bar"),
+                    Some(&kode_bin),
+                    Some(&endpoints),
+                    ProxySyncTransport::Stdio,
+                )
+                .unwrap()
+            })
+        };
+        let h2 = {
+            let home = home.clone();
+            let kode_bin = kode_bin.clone();
+            let endpoints = endpoints.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                sync_broker_proxy_configs(
+                    &home,
+                    None,
+                    "foo.bar",
+                    "grant_2020202020202020",
+                    Some("foo.bar"),
+                    Some(&kode_bin),
+                    Some(&endpoints),
+                    ProxySyncTransport::Stdio,
+                )
+                .unwrap()
+            })
+        };
+        let r_dash = h1.join().unwrap();
+        let r_dot = h2.join().unwrap();
+        assert_eq!(r_dash.grant_token_env, k_dash);
+        assert_eq!(r_dot.grant_token_env, k_dot);
+        for (cli, path) in cli_named_mcp_config_targets(&home, None) {
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                text.contains("foo-bar") && text.contains("foo.bar"),
+                "concurrent sync clobbered sibling entry in {cli}"
+            );
+            assert!(text.contains(&k_dash) && text.contains(&k_dot));
+        }
     }
 }

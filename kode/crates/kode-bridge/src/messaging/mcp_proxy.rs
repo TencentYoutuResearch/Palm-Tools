@@ -213,21 +213,62 @@ pub fn sanitize_env_var_suffix(raw: &str) -> String {
     out.trim_matches('_').to_owned()
 }
 
-pub fn scoped_broker_env_var(base: &str, scope_id: &str) -> String {
-    let suffix = sanitize_env_var_suffix(scope_id);
+pub fn broker_env_hash8(raw: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(raw.trim().as_bytes());
+    format!(
+        "{:02X}{:02X}{:02X}{:02X}",
+        digest[0], digest[1], digest[2], digest[3]
+    )
+}
+
+/// `[P2-4]`: Server-scoped environment variable name with deterministic 8-hex SHA-256 suffix
+/// so distinct server names like `foo-bar`, `foo.bar`, `foo_bar`, and `Foo-Bar` never collide.
+pub fn scoped_server_broker_env_var(base: &str, server_name: &str) -> String {
+    let trimmed = server_name.trim();
+    if trimmed.is_empty() {
+        return base.to_owned();
+    }
+    let suffix = sanitize_env_var_suffix(trimmed);
+    let hash8 = broker_env_hash8(trimmed);
     if suffix.is_empty() {
-        base.to_owned()
+        format!("{base}_{hash8}")
     } else {
-        format!("{base}_{suffix}")
+        format!("{base}_{suffix}_{hash8}")
     }
 }
 
+pub fn scoped_grant_broker_env_var(base: &str, grant_id: &str) -> String {
+    let trimmed = grant_id.trim();
+    if trimmed.is_empty() {
+        return base.to_owned();
+    }
+    let suffix = sanitize_env_var_suffix(trimmed);
+    let is_lossless_snake = trimmed
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if is_lossless_snake && !suffix.is_empty() {
+        format!("{base}_{suffix}")
+    } else {
+        let hash8 = broker_env_hash8(trimmed);
+        if suffix.is_empty() {
+            format!("{base}_{hash8}")
+        } else {
+            format!("{base}_{suffix}_{hash8}")
+        }
+    }
+}
+
+pub fn scoped_broker_env_var(base: &str, scope_id: &str) -> String {
+    scoped_server_broker_env_var(base, scope_id)
+}
+
 pub fn grant_scoped_token_env_var(grant_id: &str) -> String {
-    scoped_broker_env_var(ENV_GRANT_TOKEN, grant_id)
+    scoped_grant_broker_env_var(ENV_GRANT_TOKEN, grant_id)
 }
 
 pub fn server_scoped_token_env_var(server_name: &str) -> String {
-    scoped_broker_env_var(ENV_GRANT_TOKEN, server_name)
+    scoped_server_broker_env_var(ENV_GRANT_TOKEN, server_name)
 }
 
 pub fn is_kode_grant_token_env_var(name: &str) -> bool {
@@ -1704,12 +1745,12 @@ fn build_scoped_env_candidates(
     server_name: Option<&str>,
 ) -> Vec<String> {
     let mut keys = Vec::with_capacity(3);
-    let grant_key = scoped_broker_env_var(base, grant_id);
+    let grant_key = scoped_grant_broker_env_var(base, grant_id);
     if grant_key != base {
         keys.push(grant_key);
     }
     if let Some(srv) = server_name {
-        let srv_key = scoped_broker_env_var(base, srv);
+        let srv_key = scoped_server_broker_env_var(base, srv);
         if srv_key != base && !keys.contains(&srv_key) {
             keys.push(srv_key);
         }

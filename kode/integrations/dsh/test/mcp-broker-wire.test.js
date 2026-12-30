@@ -23,9 +23,11 @@ import {
   proxyDefinitionToBrokerServer,
   scopedBrokerGrantTokenEnvVar,
 } from '../src/bot-capabilities.js'
-import { ExtensionHub } from '../src/extension-hub.js'
+import { ExtensionHub, sessionOverlayContext } from '../src/extension-hub.js'
 import {
+  ensureDirectParentGrantsByServer,
   extractAllowedMcpServers,
+  extractSessionInheritToChildren,
   extractSessionReadOnly,
   findParentGrantsByServer,
   resolveHostNativeProfile,
@@ -379,7 +381,55 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
   await acpOfflineClose.close()
   failRevoke = false
 
-  // 4) `[P1-2]` Negative test: when `mint-grant` with `parentGrantId` fails for ANY reason,
+  // 4a) `[P1-1]` Missing / undefined `parentGrantsByServer` on a child session MUST fail closed:
+  //     zero `mint-grant` calls, `grantIds: []`, and `blockedServers` populated!
+  const p11Calls = []
+  const p11Backend = {
+    call: async (path, body) => {
+      if (path === '/api/v1/messaging/workbench/agent-hub') return hubSnapshot
+      if (path === MCP_BROKER_PATH) {
+        p11Calls.push(body)
+        if (body.action === 'list') {
+          return {
+            credentials: [{
+              canonicalEndpoint: 'https://mcpgw.knot.woa.com/tapd',
+              upstreamUrl: 'https://mcpgw.knot.woa.com/tapd/',
+              accountLabel: 'default',
+              authMode: 'oauth',
+              status: 'authorized',
+              shareable: true,
+            }],
+          }
+        }
+        if (body.action === 'mint-grant') {
+          throw new Error('BUG: child session with undefined parentGrantsByServer must NEVER call mint-grant!')
+        }
+      }
+      throw new Error(`unexpected path: ${path}`)
+    },
+  }
+  const blockedUndefinedParent = await mintBrokerMcpServers({
+    backend: p11Backend,
+    hub: hubSnapshot,
+    profile: claudeBase,
+    context: { botId: 'violet', child: true },
+    parentGrantsByServer: undefined,
+  })
+  assert.deepEqual(blockedUndefinedParent.grantIds, [])
+  assert.deepEqual(blockedUndefinedParent.brokerMcpServers, [])
+  assert.equal(p11Calls.filter(c => c.action === 'mint-grant').length, 0)
+  assert.equal(blockedUndefinedParent.blockedServers.has('tapd_taihu'), true)
+
+  // `[P2-4]`: `foo-bar`, `foo.bar`, `foo_bar`, and `Foo-Bar` produce collision-free env keys!
+  const envKeys = new Set([
+    scopedBrokerGrantTokenEnvVar('foo-bar'),
+    scopedBrokerGrantTokenEnvVar('foo.bar'),
+    scopedBrokerGrantTokenEnvVar('foo_bar'),
+    scopedBrokerGrantTokenEnvVar('Foo-Bar'),
+  ])
+  assert.equal(envKeys.size, 4, 'foo-bar / foo.bar / foo_bar / Foo-Bar must produce 4 distinct env keys')
+
+  // 4b) `[P1-2]` Negative test: when `mint-grant` with `parentGrantId` fails for ANY reason,
   //    it MUST strictly fail-closed — NEVER issue a second `mint-grant` against raw `endpoint`,
   //    and return zero grants with the server added to `blockedServers`!
   const p12Calls = []
@@ -425,27 +475,75 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
   assert.deepEqual(deniedFromParent.brokerMcpServers, [])
   assert.equal(deniedFromParent.blockedServers.has('tapd_taihu'), true)
 
-  // 5) `[P1-3]` Three-generation nested delegation (`root -> child(inheritToChildren:false / readOnly:true) -> grandchild`):
-  //    `findParentGrantsByServer` stops strictly at the direct parent (`child`) and never climbs back to `root`!
+  // 5) `[P1-3]` & `[P2-3]` & `[P1-1]` Three-generation nested delegation (`root -> child -> grandchild -> great-grandchild`)
+  //    driven through the REAL `sessionOverlayContext` (`treeHub.context(agent)` reading `bots` roster + `session-tree` links)
+  //    + `ensureDirectParentGrantsByServer` + `resolveHostNativeProfile` pipeline (ZERO manual `overlayContext` injection!):
   const treeGrants = new Map()
+  const pendingParentMints = new Map()
   const treeGrantsMeta = new Map()
   let treeSeq = 100
   const treeCalls = []
+  const treeRoster = {
+    bots: [{
+      id: 'violet',
+      name: 'Violet',
+      delegation_enabled: true,
+      main_session: { session_id: 'sess-dsh-main' },
+      skills: [],
+      updated_at: 1,
+    }],
+    homes: {},
+    main_aliases: { violet: ['sess-root'] },
+    adopted: {},
+  }
+  const treeLinks = {
+    'sess-1st-from-dsh': { parent: 'sess-dsh-main' },
+    'sess-child-no-inherit': { parent: 'sess-root', maxDepth: 1, delegationDepth: 1, remainingDepth: 0 },
+    'sess-grandchild-blocked': { parent: 'sess-child-no-inherit', delegationDepth: 2 },
+    'sess-child-ro-sub': { parent: 'sess-root', maxDepth: 2, delegationDepth: 1, remainingDepth: 1 },
+    'sess-grandchild-escalate': { parent: 'sess-child-ro-sub', maxDepth: 2, delegationDepth: 2, remainingDepth: 0 },
+    'sess-grandchild-ro': { parent: 'sess-child-ro-sub', maxDepth: 2, delegationDepth: 2, remainingDepth: 0 },
+    'sess-great-grandchild-blocked': { parent: 'sess-grandchild-ro', maxDepth: 2, delegationDepth: 3, remainingDepth: 0 },
+  }
+  const treeConnectors = [
+    { id: 'conn-private', bot_id: 'violet', type: 'mcp', name: 'PrivateOnly', enabled: true, inheritToChildren: false, config: { app_id: 'private_conn', url: 'https://private.corp.example/mcp' } },
+    { id: 'conn-shared', bot_id: 'violet', type: 'mcp', name: 'SharedConn', enabled: true, inheritToChildren: true, config: { app_id: 'shared_conn', url: 'https://shared.corp.example/mcp' } },
+  ]
   const treeBackend = {
     call: async (path, body) => {
       if (path === '/api/v1/messaging/workbench/agent-hub') return hubSnapshot
+      if (path === '/api/v1/messaging/workbench/bots') return treeRoster
+      if (path === '/api/v1/messaging/workbench/documents/session-tree') return { value: { links: treeLinks } }
       if (path === MCP_BROKER_PATH) {
         treeCalls.push(body)
         if (body.action === 'list') {
           return {
-            credentials: [{
-              canonicalEndpoint: 'https://mcpgw.knot.woa.com/tapd',
-              upstreamUrl: 'https://mcpgw.knot.woa.com/tapd/',
-              accountLabel: 'default',
-              authMode: 'oauth',
-              status: 'authorized',
-              shareable: true,
-            }],
+            credentials: [
+              {
+                canonicalEndpoint: 'https://mcpgw.knot.woa.com/tapd',
+                upstreamUrl: 'https://mcpgw.knot.woa.com/tapd/',
+                accountLabel: 'default',
+                authMode: 'oauth',
+                status: 'authorized',
+                shareable: true,
+              },
+              {
+                canonicalEndpoint: 'https://private.corp.example/mcp',
+                upstreamUrl: 'https://private.corp.example/mcp',
+                accountLabel: 'default',
+                authMode: 'bearer',
+                status: 'authorized',
+                shareable: true,
+              },
+              {
+                canonicalEndpoint: 'https://shared.corp.example/mcp',
+                upstreamUrl: 'https://shared.corp.example/mcp',
+                accountLabel: 'default',
+                authMode: 'bearer',
+                status: 'authorized',
+                shareable: true,
+              },
+            ],
           }
         }
         if (body.action === 'mint-grant') {
@@ -459,7 +557,9 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
             }
           }
           const gid = `grant_tree_${treeSeq++}`
+          const srv = body.serverName ?? body.allowedServers?.[0] ?? 'tapd_taihu'
           treeGrantsMeta.set(gid, {
+            serverName: srv,
             inheritToChildren: Boolean(body.inheritToChildren),
             readOnly: Boolean(body.readOnly),
             parentGrantId: body.parentGrantId ?? null,
@@ -468,13 +568,13 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
             grantId: gid,
             grantToken: `kmg_tok_${gid}`,
             parentGrantId: body.parentGrantId ?? null,
-            brokerHttpUrl: `http://127.0.0.1:45555/mcp/${gid}/tapd_taihu`,
+            brokerHttpUrl: `http://127.0.0.1:45555/mcp/${gid}/${srv}`,
             proxyDefinition: {
-              name: 'tapd_taihu',
+              name: srv,
               grantId: gid,
-              targetServer: 'tapd_taihu',
+              targetServer: srv,
               command: '/usr/local/bin/kode',
-              args: ['--mcp-proxy', '--grant', gid, '--server', 'tapd_taihu'],
+              args: ['--mcp-proxy', '--grant', gid, '--server', srv],
             },
           }
         }
@@ -483,40 +583,90 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
     },
   }
   const treeHub = new ExtensionHub(treeBackend)
+  const liveAgents = new Map()
+
+  // Legitimate 1st-order ACP child whose parent is a live `dsh` partner main session (`sess-dsh-main`):
+  // `ensureDirectParentGrantsByServer` mints & tracks the root partner main session's grants first,
+  // whereas if `sess-dsh-main` is disposed or missing (e.g. post-restart ghost), it returns `undefined` and fails closed!
+  const dshMainSess = {
+    id: 'sess-dsh-main',
+    disposed: false,
+    session: { header: {}, snapshotEvents: () => [] },
+  }
+  liveAgents.set('sess-dsh-main', dshMainSess)
+  const firstOrderChildFromDsh = {
+    id: 'sess-1st-from-dsh',
+    session: { header: { parentSession: 'sess-dsh-main' }, snapshotEvents: () => [] },
+  }
+  const firstOrderCtx = await treeHub.context(firstOrderChildFromDsh)
+  assert.equal(firstOrderCtx.botId, 'violet')
+  assert.equal(firstOrderCtx.child, true)
+  const dshParentMap = await ensureDirectParentGrantsByServer(firstOrderChildFromDsh, {
+    sessionBrokerGrants: treeGrants,
+    pendingParentMints,
+    lookupParentAgent: id => liveAgents.get(id),
+    resolveOverlayContext: a => treeHub.context(a),
+    resolveParentBaseProfile: async () => ({ id: 'builtin-dsh', type: 'dsh', args: [], env: {} }),
+    hub: treeHub,
+    backend: treeBackend,
+    readBotConnectors: async () => treeConnectors,
+  })
+  assert.equal(dshParentMap instanceof Map, true)
+  assert.equal(dshParentMap.has('tapd_taihu'), true)
+  assert.equal(dshParentMap.has('shared_conn'), true)
+  const firstOrderResolved = await resolveHostNativeProfile({
+    hub: treeHub,
+    backend: treeBackend,
+    baseProfile: claudeBase,
+    agent: firstOrderChildFromDsh,
+    profile: claudeBase,
+    overlayContext: firstOrderCtx,
+    readBotConnectors: async () => treeConnectors,
+    parentGrantsByServer: dshParentMap,
+  })
+  // `private_conn` (`inheritToChildren: false` on connector) fails closed on 1st-order child, while `shared_conn` & `tapd_taihu` inherit via `parentGrantId`!
+  assert.deepEqual(acpPluginServers(firstOrderResolved, { http: true }).map(s => s.name), ['shared_conn', 'tapd_taihu'])
+
+  // Now test full 3-generation ACP tree via `treeHub.context(agent)` (`sessionOverlayContext`):
   const rootSess = {
     id: 'sess-root',
     session: { header: {}, snapshotEvents: () => [{ type: 'plugin:kode/bot-runtime', data: { botId: 'violet', child: false } }] },
   }
+  liveAgents.set('sess-root', rootSess)
+  const rootCtx = await treeHub.context(rootSess)
+  assert.equal(rootCtx.child, false)
   await resolveHostNativeProfile({
     hub: treeHub,
     backend: treeBackend,
     baseProfile: claudeBase,
     agent: rootSess,
     profile: claudeBase,
-    overlayContext: { botId: 'violet', child: false },
+    overlayContext: rootCtx,
+    readBotConnectors: async () => treeConnectors,
     parentGrantsByServer: findParentGrantsByServer(rootSess, treeGrants),
     onBrokerGrantsMinted: m => treeGrants.set('sess-root', { ...m, child: false }),
   })
   const rootGrantId = treeGrants.get('sess-root').grantsByServer.get('tapd_taihu').grantId
 
-  // Generation 2 (`child` with `inheritToChildren: false, readOnly: true`):
+  // Generation 2 (`child` with `maxDepth: 1, remainingDepth: 0` -> `sessionOverlayContext` produces `inheritToChildren: false`):
   const childNoInheritSess = {
     id: 'sess-child-no-inherit',
     session: {
       header: { parentSession: 'sess-root' },
-      snapshotEvents: () => [
-        { type: 'plugin:kode/bot-runtime', data: { botId: 'violet', child: true } },
-        { type: 'plugin:kode/role-permission', data: { roleReadOnly: true } },
-      ],
+      snapshotEvents: () => [{ type: 'plugin:kode/role-permission', data: { roleReadOnly: true } }],
     },
   }
+  const childNoInheritCtx = await treeHub.context(childNoInheritSess)
+  assert.equal(childNoInheritCtx.child, true)
+  assert.equal(childNoInheritCtx.inheritToChildren, false)
   await resolveHostNativeProfile({
     hub: treeHub,
     backend: treeBackend,
     baseProfile: claudeBase,
     agent: childNoInheritSess,
     profile: claudeBase,
-    overlayContext: { botId: 'violet', child: true },
+    overlayContext: childNoInheritCtx,
+    readBotConnectors: async () => treeConnectors,
     parentGrantsByServer: findParentGrantsByServer(childNoInheritSess, treeGrants),
     onBrokerGrantsMinted: m => treeGrants.set('sess-child-no-inherit', { ...m, child: true }),
   })
@@ -528,9 +678,10 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
     id: 'sess-grandchild-blocked',
     session: {
       header: { parentSession: 'sess-child-no-inherit' },
-      snapshotEvents: () => [{ type: 'plugin:kode/bot-runtime', data: { botId: 'violet', child: true } }],
+      snapshotEvents: () => [],
     },
   }
+  const grandchildBlockedCtx = await treeHub.context(grandchildBlockedSess)
   const resolvedDirectParentMap = findParentGrantsByServer(grandchildBlockedSess, treeGrants)
   assert.equal(resolvedDirectParentMap.get('tapd_taihu').grantId, childNoInheritGrantId)
 
@@ -541,43 +692,51 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
     baseProfile: claudeBase,
     agent: grandchildBlockedSess,
     profile: claudeBase,
-    overlayContext: { botId: 'violet', child: true },
+    overlayContext: grandchildBlockedCtx,
+    readBotConnectors: async () => treeConnectors,
     parentGrantsByServer: resolvedDirectParentMap,
     onBrokerGrantsMinted: m => treeGrants.set('sess-grandchild-blocked', { ...m, child: true }),
   })
   const grandchildCalls = treeCalls.slice(callsBeforeGrandchild).filter(c => c.action === 'mint-grant')
-  assert.equal(grandchildCalls.length, 1)
-  assert.equal(grandchildCalls[0].parentGrantId, childNoInheritGrantId, 'grandchild must NOT climb past child to rootGrantId')
+  assert.equal(grandchildCalls.length, 2)
+  assert.ok(grandchildCalls.every(c => c.parentGrantId !== rootGrantId), 'grandchild must NOT climb past child to rootGrantId')
   assert.deepEqual(acpPluginServers(grandchildBlockedProfile, { http: true }), [])
 
-  // Generation 3b (`child` with `inheritToChildren: true, readOnly: true` -> `grandchild` trying `readOnly: false` fails closed; `readOnly: true` inherits from `child`):
+  // Generation 3b (`child` with `maxDepth: 2, delegationDepth: 1, remainingDepth: 1` in `session-tree` ->
+  // REAL `sessionOverlayContext` produces `inheritToChildren: true` without any manual field injection!):
   const childReadOnlySubdelegatingSess = {
     id: 'sess-child-ro-sub',
     session: {
       header: { parentSession: 'sess-root' },
-      snapshotEvents: () => [
-        { type: 'plugin:kode/bot-runtime', data: { botId: 'violet', child: true } },
-        { type: 'plugin:kode/role-permission', data: { roleReadOnly: true } },
-      ],
+      snapshotEvents: () => [{ type: 'plugin:kode/role-permission', data: { roleReadOnly: true } }],
     },
   }
+  const childRoSubCtx = await sessionOverlayContext(treeRoster, treeLinks, childReadOnlySubdelegatingSess)
+  assert.equal(childRoSubCtx.child, true)
+  assert.equal(childRoSubCtx.inheritToChildren, true, 'P2-3: real sessionOverlayContext must derive inheritToChildren:true from multi-hop delegation budget')
+  assert.equal(extractSessionInheritToChildren(childReadOnlySubdelegatingSess, claudeBase, { delegationEnabled: true }, childRoSubCtx), true)
+  assert.equal(extractSessionInheritToChildren(childReadOnlySubdelegatingSess, claudeBase, { delegationEnabled: false }, childRoSubCtx), false)
+
   await resolveHostNativeProfile({
     hub: treeHub,
     backend: treeBackend,
     baseProfile: claudeBase,
     agent: childReadOnlySubdelegatingSess,
     profile: claudeBase,
-    overlayContext: { botId: 'violet', child: true, inheritToChildren: true },
+    overlayContext: await treeHub.context(childReadOnlySubdelegatingSess),
+    readBotConnectors: async () => treeConnectors,
+    readSessionCatalog: async () => ({ delegationEnabled: true }),
     parentGrantsByServer: findParentGrantsByServer(childReadOnlySubdelegatingSess, treeGrants),
     onBrokerGrantsMinted: m => treeGrants.set('sess-child-ro-sub', { ...m, child: true }),
   })
   const childRoGrantId = treeGrants.get('sess-child-ro-sub').grantsByServer.get('tapd_taihu').grantId
+  assert.equal(treeGrants.get('sess-child-ro-sub').grantsByServer.get('tapd_taihu').inheritToChildren, true)
 
   const grandchildEscalateSess = {
     id: 'sess-grandchild-escalate',
     session: {
       header: { parentSession: 'sess-child-ro-sub' },
-      snapshotEvents: () => [{ type: 'plugin:kode/bot-runtime', data: { botId: 'violet', child: true } }],
+      snapshotEvents: () => [],
     },
   }
   const escalatedProfile = await resolveHostNativeProfile({
@@ -586,7 +745,8 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
     baseProfile: claudeBase,
     agent: grandchildEscalateSess,
     profile: claudeBase,
-    overlayContext: { botId: 'violet', child: true },
+    overlayContext: await treeHub.context(grandchildEscalateSess),
+    readBotConnectors: async () => treeConnectors,
     parentGrantsByServer: findParentGrantsByServer(grandchildEscalateSess, treeGrants),
   })
   assert.deepEqual(acpPluginServers(escalatedProfile, { http: true }), [], 'grandchild escalating readOnly:false over readOnly:true child must fail closed')
@@ -595,23 +755,44 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
     id: 'sess-grandchild-ro',
     session: {
       header: { parentSession: 'sess-child-ro-sub' },
-      snapshotEvents: () => [
-        { type: 'plugin:kode/bot-runtime', data: { botId: 'violet', child: true } },
-        { type: 'plugin:kode/role-permission', data: { roleReadOnly: true } },
-      ],
+      snapshotEvents: () => [{ type: 'plugin:kode/role-permission', data: { roleReadOnly: true } }],
     },
   }
+  const grandchildRoCtx = await treeHub.context(grandchildRoSess)
+  assert.equal(grandchildRoCtx.inheritToChildren, false, 'P2-3: grandchild at remainingDepth=0 must drop inheritToChildren back to false')
   const grandchildRoProfile = await resolveHostNativeProfile({
     hub: treeHub,
     backend: treeBackend,
     baseProfile: claudeBase,
     agent: grandchildRoSess,
     profile: claudeBase,
-    overlayContext: { botId: 'violet', child: true },
+    overlayContext: grandchildRoCtx,
+    readBotConnectors: async () => treeConnectors,
     parentGrantsByServer: findParentGrantsByServer(grandchildRoSess, treeGrants),
+    onBrokerGrantsMinted: m => treeGrants.set('sess-grandchild-ro', { ...m, child: true }),
   })
-  assert.equal(acpPluginServers(grandchildRoProfile, { http: true }).length, 1)
-  assert.equal(treeCalls.findLast(c => c.action === 'mint-grant').parentGrantId, childRoGrantId)
+  assert.deepEqual(acpPluginServers(grandchildRoProfile, { http: true }).map(s => s.name), ['shared_conn', 'tapd_taihu'])
+  assert.ok(treeCalls.filter(c => c.action === 'mint-grant').slice(-2).some(c => c.parentGrantId === childRoGrantId))
+
+  // Generation 4 (`great-grandchild` under `sess-grandchild-ro` where `remainingDepth: 0`): blocked fail-closed!
+  const greatGrandchildSess = {
+    id: 'sess-great-grandchild-blocked',
+    session: {
+      header: { parentSession: 'sess-grandchild-ro' },
+      snapshotEvents: () => [{ type: 'plugin:kode/role-permission', data: { roleReadOnly: true } }],
+    },
+  }
+  const greatGrandchildProfile = await resolveHostNativeProfile({
+    hub: treeHub,
+    backend: treeBackend,
+    baseProfile: claudeBase,
+    agent: greatGrandchildSess,
+    profile: claudeBase,
+    overlayContext: await treeHub.context(greatGrandchildSess),
+    readBotConnectors: async () => treeConnectors,
+    parentGrantsByServer: findParentGrantsByServer(greatGrandchildSess, treeGrants),
+  })
+  assert.deepEqual(acpPluginServers(greatGrandchildProfile, { http: true }), [], '4th-gen exceeding maxDepth=2 must fail closed')
 
   // Also test lazy `mintBrokerMcpServers` directly on AcpSession when `brokerBackend` is supplied on profile:
   failRevoke = false
@@ -798,7 +979,37 @@ test('E2E Broker <-> CLI / ACP wire: mock OAuth 2.1 upstream -> 1x Broker login 
       targets: ['dsh', 'claude', 'codebuddy', 'cursor', 'antigravity'],
     },
   })
-  await extHub.change({ action: 'sync-source', id: 'palm-device-toolkit' })
+  const syncSourceRes = await extHub.change({ action: 'sync-source', id: 'palm-device-toolkit' })
+  assert.equal(syncSourceRes.cliSync?.action, 'sync', 'P2-2: sync-source must attach cliSync report')
+  assert.equal(syncSourceRes.cliSync?.status, 'ok')
+
+  // `[P2-4]` Cross-language Rust <-> JS env key parity for `foo-bar` vs `foo.bar`:
+  await hubProc.client.call(MCP_BROKER_PATH, {
+    action: 'set-secret',
+    endpoint: 'https://mcp.example.com/dash',
+    serverName: 'foo-bar',
+    authMode: 'bearer',
+    token: 'secret_dash_1',
+  })
+  await hubProc.client.call(MCP_BROKER_PATH, {
+    action: 'set-secret',
+    endpoint: 'https://mcp.example.com/dot',
+    serverName: 'foo.bar',
+    authMode: 'bearer',
+    token: 'secret_dot_2',
+  })
+  const envSyncRes = await hubProc.client.call(MCP_BROKER_PATH, {
+    action: 'sync-cli-configs',
+    includeProcessEnv: true,
+  })
+  const jsKeyDash = scopedBrokerGrantTokenEnvVar('foo-bar')
+  const jsKeyDot = scopedBrokerGrantTokenEnvVar('foo.bar')
+  assert.notEqual(jsKeyDash, jsKeyDot)
+  assert.match(envSyncRes.cliSync?.processEnv?.[jsKeyDash] ?? '', /^kmg_/)
+  assert.match(envSyncRes.cliSync?.processEnv?.[jsKeyDot] ?? '', /^kmg_/)
+  assert.notEqual(envSyncRes.cliSync.processEnv[jsKeyDash], envSyncRes.cliSync.processEnv[jsKeyDot])
+  await hubProc.client.call(MCP_BROKER_PATH, { action: 'revoke', endpoint: 'https://mcp.example.com/dash' })
+  await hubProc.client.call(MCP_BROKER_PATH, { action: 'revoke', endpoint: 'https://mcp.example.com/dot' })
 
   // Step 1: 1x OAuth 2.1 login through `extension_auth` (`mcp-login` on `builtin-dsh` -> defaults to Broker!).
   const loginStart = await extHub.change({
