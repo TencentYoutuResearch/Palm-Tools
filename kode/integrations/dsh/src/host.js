@@ -207,6 +207,21 @@ export function extractAllowedMcpServers(agent, profile, catalog, overlayContext
   return [...new Set(intersection)]
 }
 
+/**
+ * `[P1-3]`: Resolves parent Broker grants strictly from the **direct parent session** only.
+ * Never skips a direct child/intermediate session (`inheritToChildren: false` or `readOnly: true`)
+ * to climb up to an ancestor/root grant.
+ */
+export function findParentGrantsByServer(agent, sessionBrokerGrants) {
+  if (!agent || !(sessionBrokerGrants instanceof Map)) return undefined
+  const creation = agent.session?.snapshotEvents?.().find(row => row?.type === 'plugin:kode/bot-runtime')?.data
+  const parentId = agent.session?.header?.parentSession ?? creation?.parent
+  if (!parentId) return undefined
+  const parentTracked = sessionBrokerGrants.get(String(parentId))
+  if (!parentTracked) return undefined
+  return parentTracked.grantsByServer instanceof Map ? parentTracked.grantsByServer : new Map()
+}
+
 export async function resolveHostNativeProfile({
   hub,
   backend,
@@ -446,25 +461,6 @@ export async function apply(ctx, config = {}) {
     if (!tracked) return
     sessionBrokerGrants.delete(id)
     void Promise.resolve(tracked.revoke?.()).catch(() => {})
-  }
-  const findParentGrantsByServer = agent => {
-    let cursor = agent
-    const visited = new Set()
-    while (cursor) {
-      const id = cursor.id != null ? String(cursor.id) : ''
-      if (id && visited.has(id)) break
-      if (id) visited.add(id)
-      const creation = cursor.session?.snapshotEvents?.().find(row => row?.type === 'plugin:kode/bot-runtime')?.data
-      const parentId = cursor.session?.header?.parentSession ?? creation?.parent
-      if (!parentId) return undefined
-      const key = String(parentId)
-      const parentTracked = sessionBrokerGrants.get(key)
-      if (parentTracked?.grantsByServer?.size && !parentTracked.child) {
-        return parentTracked.grantsByServer
-      }
-      cursor = active.get(key)?.agent ?? (ctx.sessions?.get?.(key) ? { id: key, session: ctx.sessions.get(key) } : null)
-    }
-    return undefined
   }
   const browserAgent = createBrowserAgentBroker({
     logger: ctx.logger,
@@ -1470,12 +1466,12 @@ export async function apply(ctx, config = {}) {
         readSessionCatalog: shouldReadCatalog
           ? id => readSessionCatalog(id, AbortSignal.timeout(2000))
           : undefined,
-        parentGrantsByServer: agent ? findParentGrantsByServer(agent) : undefined,
+        parentGrantsByServer: agent ? findParentGrantsByServer(agent, sessionBrokerGrants) : undefined,
         onBrokerGrantsMinted: agent?.id
           ? minted => {
               const key = String(agent.id)
               revokeSessionBrokerGrants(key)
-              if (minted?.grantIds?.length) {
+              if (minted && (minted.grantIds?.length || minted.blockedServers?.size || minted.grantsByServer instanceof Map)) {
                 sessionBrokerGrants.set(key, {
                   ...minted,
                   child: Boolean(context?.child),

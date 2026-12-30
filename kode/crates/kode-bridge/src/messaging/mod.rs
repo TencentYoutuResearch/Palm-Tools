@@ -246,6 +246,7 @@ impl Hub {
         });
         agents::initialize(&hub)?;
         hub.extensions.restore(&hub)?;
+        hub.mcp_broker.attach_hub(&hub);
         *ctx.node_hub.lock() = Arc::downgrade(&hub);
         Ok(hub)
     }

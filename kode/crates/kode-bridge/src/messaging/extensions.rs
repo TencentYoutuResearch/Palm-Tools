@@ -350,6 +350,7 @@ impl Extensions {
                     }
                     native?;
                     save(hub, &value)?;
+                    hub.mcp_broker.reconcile_attached_hub_cli_configs();
                     Ok(())
                 })();
                 if let Err(error) = operation {

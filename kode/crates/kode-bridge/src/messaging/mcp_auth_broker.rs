@@ -2081,6 +2081,8 @@ pub struct OAuthCompletionSummary {
     pub expires_at: Option<u64>,
     pub has_refresh_token: bool,
     pub storage_backend: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli_sync: Option<Value>,
 }
 
 fn build_prm_candidates(endpoint: &Url) -> Vec<Url> {
@@ -2500,6 +2502,9 @@ pub struct McpAuthBroker {
     proxy_socket_dir: PathBuf,
     state_rev: std::sync::atomic::AtomicU64,
     oauth_notify: tokio::sync::Notify,
+    hub: Mutex<Option<std::sync::Weak<Hub>>>,
+    endpoint_server_names: Mutex<HashMap<(String, String), BTreeSet<String>>>,
+    cli_sync_grants: Mutex<HashMap<(String, String, String), (String, String)>>,
 }
 
 impl McpAuthBroker {
@@ -2548,7 +2553,66 @@ impl McpAuthBroker {
             proxy_socket_dir,
             state_rev: std::sync::atomic::AtomicU64::new(1),
             oauth_notify: tokio::sync::Notify::new(),
+            hub: Mutex::new(None),
+            endpoint_server_names: Mutex::new(HashMap::new()),
+            cli_sync_grants: Mutex::new(HashMap::new()),
         })
+    }
+
+    pub(super) fn attach_hub(&self, hub: &Arc<Hub>) {
+        *self.hub.lock() = Some(Arc::downgrade(hub));
+    }
+
+    pub(super) fn attached_hub(&self) -> Option<Arc<Hub>> {
+        self.hub.lock().as_ref().and_then(std::sync::Weak::upgrade)
+    }
+
+    pub(super) fn record_endpoint_server_name(
+        &self,
+        endpoint: &str,
+        account_label: Option<&str>,
+        server_name: &str,
+    ) {
+        let Ok((canonical, _)) = canonicalize_endpoint(endpoint) else {
+            return;
+        };
+        let Ok(acct) = normalize_account_label(account_label) else {
+            return;
+        };
+        let Ok(valid_srv) = validate_server_identifier(server_name) else {
+            return;
+        };
+        if crate::headless_mcp::is_reserved_broker_sync_name(&valid_srv) {
+            return;
+        }
+        self.endpoint_server_names
+            .lock()
+            .entry((canonical, acct))
+            .or_default()
+            .insert(valid_srv);
+    }
+
+    pub(super) fn reconcile_attached_hub_cli_configs(&self) {
+        let Some(hub) = self.attached_hub() else {
+            return;
+        };
+        let Ok(records) = self.store.list() else {
+            return;
+        };
+        let endpoints = self.proxy_endpoints_if_started();
+        for (_, rec) in records {
+            if rec.secret.auth_mode().is_shareable() {
+                let _ = sync_hub_cli_configs_for_endpoint_sync(
+                    &hub,
+                    &rec.canonical_endpoint,
+                    &rec.account_label,
+                    None,
+                    crate::headless_mcp::ProxySyncTransport::Stdio,
+                    endpoints.as_ref(),
+                    false,
+                );
+            }
+        }
     }
 
     pub fn state_revision(&self) -> u64 {
@@ -2669,7 +2733,17 @@ impl McpAuthBroker {
         &self,
         endpoint: &str,
         account_label: Option<&str>,
+        secret: CredentialSecret,
+    ) -> Result<(String, String, StorageBackendKind)> {
+        self.set_credential_inner(endpoint, account_label, secret, true)
+    }
+
+    fn set_credential_inner(
+        &self,
+        endpoint: &str,
+        account_label: Option<&str>,
         mut secret: CredentialSecret,
+        sync_attached_hub: bool,
     ) -> Result<(String, String, StorageBackendKind)> {
         let (canonical_endpoint, upstream_url) = canonicalize_endpoint(endpoint)?;
         let account_label = normalize_account_label(account_label)?;
@@ -2764,42 +2838,123 @@ impl McpAuthBroker {
             updated_at: now_ms(),
             secret,
         };
+        let is_shareable = record.secret.auth_mode().is_shareable();
         let (_, backend) = self
             .store
             .put_unconditional(&canonical_endpoint, &account_label, &record)?;
         self.bump_state_revision();
+        if !is_shareable {
+            self.purge_cli_sync_grants_for(&canonical_endpoint, &account_label);
+        }
+        if sync_attached_hub {
+            if let Some(hub) = self.attached_hub() {
+                if is_shareable {
+                    let endpoints = self.proxy_endpoints_if_started();
+                    let _ = sync_hub_cli_configs_for_endpoint_sync(
+                        &hub,
+                        &canonical_endpoint,
+                        &account_label,
+                        None,
+                        crate::headless_mcp::ProxySyncTransport::Stdio,
+                        endpoints.as_ref(),
+                        false,
+                    );
+                } else {
+                    let _ = remove_hub_cli_configs_for_endpoint(
+                        &hub,
+                        &canonical_endpoint,
+                        &account_label,
+                        None,
+                    );
+                }
+            }
+        }
         Ok((canonical_endpoint, account_label, backend))
     }
 
     /// Revokes all dependent grants FIRST, purges any in-flight OAuth flows for this slot,
     /// and then deletes & verifies removal across OS Keychain and `EncryptedVault` (`[P2-5]`).
+    /// Always increments `state_revision` even when OS Keychain deletion returns `Err` so
+    /// `StatusCache` immediately invalidates stale `connected` entries.
     pub fn revoke_credential(
         &self,
         endpoint: &str,
         account_label: Option<&str>,
     ) -> Result<(String, String, bool, Vec<String>)> {
+        let (can, acct, removed, revoked, _) =
+            self.revoke_credential_with_cli_sync(endpoint, account_label, None)?;
+        Ok((can, acct, removed, revoked))
+    }
+
+    fn revoke_credential_with_cli_sync(
+        &self,
+        endpoint: &str,
+        account_label: Option<&str>,
+        explicit_server_name: Option<&str>,
+    ) -> Result<(String, String, bool, Vec<String>, Option<Value>)> {
         let (canonical_endpoint, _) = canonicalize_endpoint(endpoint)?;
         let account_label = normalize_account_label(account_label)?;
+
+        let pre_hub = self.attached_hub();
+        let pre_names = pre_hub
+            .as_deref()
+            .map(|h| {
+                collect_known_server_names_for_endpoint(
+                    h,
+                    &canonical_endpoint,
+                    &account_label,
+                    explicit_server_name,
+                )
+            })
+            .unwrap_or_default();
 
         // 1. Immediately revoke all root & descendant grants + pending OAuth flows first.
         let revoked_grants =
             self.cascade_revoke_for_credential(&canonical_endpoint, &account_label);
+        self.purge_cli_sync_grants_for(&canonical_endpoint, &account_label);
         self.pending_oauth.lock().retain(|p| {
             !(p.canonical_endpoint == canonical_endpoint && p.account_label == account_label)
         });
 
         // 2. Atomically record revocation tombstone, delete secrets, and verify unreadability.
-        let removed = self
+        // `[P2-5]`: Unconditionally bump `state_revision` before propagating `revoke_res?` so
+        // partial failures (e.g. OS Keychain locked/error after Vault tombstone write and grant
+        // cascade revocation) immediately invalidate `extension_auth::StatusCache`.
+        let revoke_res = self
             .store
-            .revoke_and_verify(&canonical_endpoint, &account_label)?;
+            .revoke_and_verify(&canonical_endpoint, &account_label);
         self.bump_state_revision();
+
+        let cli_sync = if let Some(ref hub) = pre_hub {
+            let report = remove_hub_cli_configs_with_names(
+                hub,
+                &canonical_endpoint,
+                &account_label,
+                &pre_names,
+            )?;
+            self.endpoint_server_names
+                .lock()
+                .remove(&(canonical_endpoint.clone(), account_label.clone()));
+            Some(report)
+        } else {
+            None
+        };
+
+        let removed = revoke_res?;
 
         Ok((
             canonical_endpoint,
             account_label,
             removed,
             revoked_grants,
+            cli_sync,
         ))
+    }
+
+    fn purge_cli_sync_grants_for(&self, canonical_endpoint: &str, account_label: &str) {
+        self.cli_sync_grants.lock().retain(|(ep, acct, _), _| {
+            !(ep == canonical_endpoint && acct == account_label)
+        });
     }
 
     pub fn list_summaries(&self, endpoint_filter: Option<&str>) -> Result<Value> {
@@ -3436,6 +3591,22 @@ impl McpAuthBroker {
             &record,
         )?;
         self.bump_state_revision();
+
+        let cli_sync = if let Some(hub) = self.attached_hub() {
+            sync_hub_cli_configs_for_endpoint(
+                &hub,
+                &flow.canonical_endpoint,
+                &flow.account_label,
+                None,
+                crate::headless_mcp::ProxySyncTransport::Stdio,
+                false,
+            )
+            .await
+            .ok()
+        } else {
+            None
+        };
+
         self.oauth_notify.notify_waiters();
 
         Ok(OAuthCompletionSummary {
@@ -3444,6 +3615,7 @@ impl McpAuthBroker {
             expires_at,
             has_refresh_token,
             storage_backend: backend.as_str(),
+            cli_sync,
         })
     }
 
@@ -4497,6 +4669,14 @@ pub async fn execute_admin_action(
             let ttl_secs = u64_field(&body, &["ttlSecs", "ttl_secs"]);
             let allowed_oauth_hosts =
                 string_list_field(&body, &["allowedOauthHosts", "allowed_oauth_hosts"])?;
+            if let Some(raw_srv) = str_field(&body, &["serverName", "server_name"]) {
+                let valid_srv = validate_server_identifier(raw_srv)?;
+                ensure!(
+                    !crate::headless_mcp::is_reserved_broker_sync_name(&valid_srv),
+                    "refusing reserved Kode MCP server name `{valid_srv}`"
+                );
+                broker.record_endpoint_server_name(endpoint, account_label, &valid_srv);
+            }
             let started = broker
                 .start_oauth_with_allowlist(
                     endpoint,
@@ -4515,6 +4695,18 @@ pub async fn execute_admin_action(
             let endpoint =
                 str_field(&body, &["endpoint"]).context("endpoint is required for set-secret")?;
             let account_label = str_field(&body, &["accountLabel", "account_label"]);
+            let explicit_server_name = match str_field(&body, &["serverName", "server_name"]) {
+                Some(raw) => {
+                    let valid = validate_server_identifier(raw)?;
+                    ensure!(
+                        !crate::headless_mcp::is_reserved_broker_sync_name(&valid),
+                        "refusing reserved Kode MCP server name `{valid}`"
+                    );
+                    Some(valid)
+                }
+                None => None,
+            };
+            let transport = parse_cli_sync_transport(str_field(&body, &["transport"]))?;
             let mode_raw =
                 str_field(&body, &["authMode", "auth_mode"]).unwrap_or("bearer");
             let mode: AuthMode = serde_json::from_value(json!(mode_raw))
@@ -4608,8 +4800,29 @@ pub async fn execute_admin_action(
                 },
             };
 
+            if let Some(ref srv) = explicit_server_name {
+                broker.record_endpoint_server_name(endpoint, account_label, srv);
+            }
             let (canonical, acct, backend) =
-                broker.set_credential(endpoint, account_label, secret)?;
+                broker.set_credential_inner(endpoint, account_label, secret, false)?;
+            let cli_sync = if mode.is_shareable() {
+                sync_hub_cli_configs_for_endpoint(
+                    hub,
+                    &canonical,
+                    &acct,
+                    explicit_server_name.as_deref(),
+                    transport,
+                    false,
+                )
+                .await?
+            } else {
+                remove_hub_cli_configs_for_endpoint(
+                    hub,
+                    &canonical,
+                    &acct,
+                    explicit_server_name.as_deref(),
+                )?
+            };
             Ok(json!({
                 "saved": true,
                 "canonicalEndpoint": canonical,
@@ -4617,6 +4830,7 @@ pub async fn execute_admin_action(
                 "authMode": mode.as_str(),
                 "shareable": mode.is_shareable(),
                 "storageBackend": backend.as_str(),
+                "cliSync": cli_sync,
             }))
         }
 
@@ -4624,15 +4838,103 @@ pub async fn execute_admin_action(
             let endpoint =
                 str_field(&body, &["endpoint"]).context("endpoint is required for revoke")?;
             let account_label = str_field(&body, &["accountLabel", "account_label"]);
-            let (canonical, acct, removed, revoked_grants) =
-                broker.revoke_credential(endpoint, account_label)?;
+            let explicit_server_name = match str_field(&body, &["serverName", "server_name"]) {
+                Some(raw) => {
+                    let valid = validate_server_identifier(raw)?;
+                    ensure!(
+                        !crate::headless_mcp::is_reserved_broker_sync_name(&valid),
+                        "refusing reserved Kode MCP server name `{valid}`"
+                    );
+                    Some(valid)
+                }
+                None => None,
+            };
+            let (canonical, acct, removed, revoked_grants, cli_sync_opt) = broker
+                .revoke_credential_with_cli_sync(
+                    endpoint,
+                    account_label,
+                    explicit_server_name.as_deref(),
+                )?;
+            let cli_sync = match cli_sync_opt {
+                Some(report) => report,
+                None => remove_hub_cli_configs_for_endpoint(
+                    hub,
+                    &canonical,
+                    &acct,
+                    explicit_server_name.as_deref(),
+                )?,
+            };
             Ok(json!({
                 "revoked": true,
                 "credentialRemoved": removed,
                 "canonicalEndpoint": canonical,
                 "accountLabel": acct,
                 "revokedGrantIds": revoked_grants,
+                "cliSync": cli_sync,
             }))
+        }
+
+        "sync-cli-configs" => {
+            let transport = parse_cli_sync_transport(str_field(&body, &["transport"]))?;
+            let include_process_env =
+                bool_field(&body, &["includeProcessEnv", "include_process_env"]).unwrap_or(false);
+            let explicit_server_name = match str_field(&body, &["serverName", "server_name"]) {
+                Some(raw) => {
+                    let valid = validate_server_identifier(raw)?;
+                    ensure!(
+                        !crate::headless_mcp::is_reserved_broker_sync_name(&valid),
+                        "refusing reserved Kode MCP server name `{valid}`"
+                    );
+                    Some(valid)
+                }
+                None => None,
+            };
+            if let Some(endpoint) = str_field(&body, &["endpoint"]) {
+                let account_label = str_field(&body, &["accountLabel", "account_label"]);
+                let (canonical, _) = canonicalize_endpoint(endpoint)?;
+                let acct = normalize_account_label(account_label)?;
+                if let Some(ref srv) = explicit_server_name {
+                    broker.record_endpoint_server_name(endpoint, account_label, srv);
+                }
+                let status = broker.credential_status(&canonical, Some(&acct))?;
+                if status["found"] == true && status["shareable"] != false {
+                    let cli_sync = sync_hub_cli_configs_for_endpoint(
+                        hub,
+                        &canonical,
+                        &acct,
+                        explicit_server_name.as_deref(),
+                        transport,
+                        include_process_env,
+                    )
+                    .await?;
+                    Ok(json!({
+                        "synced": true,
+                        "canonicalEndpoint": canonical,
+                        "accountLabel": acct,
+                        "cliSync": cli_sync,
+                    }))
+                } else {
+                    let cli_sync = remove_hub_cli_configs_for_endpoint(
+                        hub,
+                        &canonical,
+                        &acct,
+                        explicit_server_name.as_deref(),
+                    )?;
+                    Ok(json!({
+                        "synced": true,
+                        "canonicalEndpoint": canonical,
+                        "accountLabel": acct,
+                        "cliSync": cli_sync,
+                    }))
+                }
+            } else {
+                let cli_sync =
+                    sync_all_hub_cli_configs(hub, transport, include_process_env).await?;
+                Ok(json!({
+                    "synced": true,
+                    "cliSync": cli_sync,
+                }))
+            }
         }
 
         "mint-grant" => {
@@ -4856,6 +5158,554 @@ pub async fn oauth_callback_response(
         HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'"),
     );
     resp
+}
+
+// ---------------------------------------------------------------------------
+// Production Zero-Secret CLI Config Sync Orchestration (`[P1-1]` & `[P2-4]`)
+// ---------------------------------------------------------------------------
+
+pub(super) fn normalize_account_label_for_hub(raw: Option<&str>) -> Result<String> {
+    normalize_account_label(raw)
+}
+
+fn parse_cli_sync_transport(raw: Option<&str>) -> Result<crate::headless_mcp::ProxySyncTransport> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None | Some("stdio" | "Stdio") => Ok(crate::headless_mcp::ProxySyncTransport::Stdio),
+        Some("http" | "loopback-http" | "loopbackHttp" | "LoopbackHttp") => {
+            Ok(crate::headless_mcp::ProxySyncTransport::LoopbackHttp)
+        }
+        Some(other) => bail!("unsupported CLI sync transport `{other}`; expected `stdio` or `loopback-http`"),
+    }
+}
+
+pub fn derive_default_server_name(canonical_endpoint: &str) -> String {
+    let mut slug = String::from("broker_");
+    let stripped = canonical_endpoint
+        .strip_prefix("https://")
+        .or_else(|| canonical_endpoint.strip_prefix("http://"))
+        .unwrap_or(canonical_endpoint);
+    let mut prev_underscore = true;
+    for ch in stripped.chars() {
+        if slug.len() >= 60 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_underscore = false;
+        } else if !prev_underscore {
+            slug.push('_');
+            prev_underscore = true;
+        }
+    }
+    let trimmed = slug.trim_end_matches('_');
+    if trimmed.len() <= "broker".len() {
+        "broker_mcp".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn resolve_codex_home_for_hub(hub: &Hub) -> Option<PathBuf> {
+    let doc = hub.store.document("agents").ok()?;
+    for profile in doc["value"]["profiles"].as_array().into_iter().flatten() {
+        let is_codex = profile["type"] == "codex"
+            || (profile["type"] == "custom" && profile["protocol"] == "codex");
+        if !is_codex {
+            continue;
+        }
+        let stem = profile["executable"]
+            .as_str()
+            .and_then(|e| Path::new(e).file_stem())
+            .and_then(|s| s.to_str());
+        if stem == Some("tcodex") {
+            continue;
+        }
+        if let Some(raw) = profile["env"]["CODEX_HOME"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let path = PathBuf::from(raw);
+            if path.is_absolute() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn collect_known_server_names_for_endpoint(
+    hub: &Hub,
+    canonical_endpoint: &str,
+    account_label: &str,
+    explicit_server_name: Option<&str>,
+) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut try_insert = |candidate: &str| {
+        if let Ok(valid) = validate_server_identifier(candidate) {
+            if !crate::headless_mcp::is_reserved_broker_sync_name(&valid) {
+                names.insert(valid);
+            }
+        }
+    };
+
+    if let Some(explicit) = explicit_server_name {
+        try_insert(explicit);
+    }
+
+    if let Some(recorded) = hub
+        .mcp_broker
+        .endpoint_server_names
+        .lock()
+        .get(&(canonical_endpoint.to_owned(), account_label.to_owned()))
+        .cloned()
+    {
+        for name in recorded {
+            try_insert(&name);
+        }
+    }
+
+    if let Ok(agent_hub_doc) = hub.store.document("agent-hub") {
+        for source in agent_hub_doc["value"]["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let (Some(src_id), Some(release)) =
+                (source["id"].as_str(), source["release"].as_str())
+            else {
+                continue;
+            };
+            let release_dir = hub
+                .extensions
+                .root
+                .join("sources")
+                .join(src_id)
+                .join("releases")
+                .join(release)
+                .join("package");
+            let Ok(release_root) = std::fs::canonicalize(release_dir) else {
+                continue;
+            };
+            for pkg in source["packages"].as_array().into_iter().flatten() {
+                if pkg["enabled"] == false {
+                    continue;
+                }
+                let pkg_key = pkg["path"].as_str().unwrap_or_default();
+                let Some(pkg_dir) =
+                    super::extension_auth::package_dir_in_release(&release_root, pkg_key)
+                else {
+                    continue;
+                };
+                for srv in pkg["mcp"].as_array().into_iter().flatten() {
+                    if srv["type"] == "stdio" {
+                        continue;
+                    }
+                    let Some(srv_name) = srv["name"].as_str() else {
+                        continue;
+                    };
+                    let Some(info) = super::extension_files::package_mcp_endpoint_info(
+                        &pkg_dir, "", srv_name,
+                    ) else {
+                        continue;
+                    };
+                    if info.native_only {
+                        continue;
+                    }
+                    if canonicalize_endpoint(&info.url)
+                        .is_ok_and(|(ep_can, _)| ep_can == canonical_endpoint)
+                    {
+                        try_insert(srv_name);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(connectors_doc) = hub.store.document("bot-connectors") {
+        for conn in connectors_doc["value"]["connectors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            if conn["type"] != "mcp" || conn["enabled"] == false {
+                continue;
+            }
+            let Some(raw_url) = conn["config"]["url"].as_str() else {
+                continue;
+            };
+            if !canonicalize_endpoint(raw_url).is_ok_and(|(ep_can, _)| ep_can == canonical_endpoint)
+            {
+                continue;
+            }
+            if let Some(name) = conn["config"]["app_id"]
+                .as_str()
+                .or_else(|| conn["config"]["server_name"].as_str())
+                .or_else(|| conn["config"]["name"].as_str())
+                .or_else(|| conn["name"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                try_insert(name);
+            }
+        }
+    }
+
+    if !names.is_empty() {
+        let mut recorded = hub.mcp_broker.endpoint_server_names.lock();
+        let slot = recorded
+            .entry((canonical_endpoint.to_owned(), account_label.to_owned()))
+            .or_default();
+        for n in &names {
+            slot.insert(n.clone());
+        }
+    }
+
+    names
+}
+
+fn get_or_mint_cli_sync_grant(
+    broker: &McpAuthBroker,
+    canonical_endpoint: &str,
+    account_label: &str,
+    server_name: &str,
+) -> Result<(String, String)> {
+    let key = (
+        canonical_endpoint.to_owned(),
+        account_label.to_owned(),
+        server_name.to_owned(),
+    );
+    let now = now_ms();
+    if let Some((gid, gtok)) = broker.cli_sync_grants.lock().get(&key).cloned() {
+        let still_valid = broker.grants.lock().get(&gid).is_some_and(|entry| {
+            !entry.revoked && entry.expires_at > now.saturating_add(60_000)
+        });
+        if still_valid {
+            return Ok((gid, gtok));
+        }
+    }
+    let minted = broker.mint_grant(
+        GrantSource::Endpoint {
+            endpoint: canonical_endpoint.to_owned(),
+            account_label: Some(account_label.to_owned()),
+            server_name: Some(server_name.to_owned()),
+            inherit_to_children: false,
+            extra_servers: BTreeMap::new(),
+        },
+        GrantScope {
+            allowed_servers: vec![server_name.to_owned()],
+            read_only: false,
+            read_only_allowlist: Vec::new(),
+            ttl_secs: MAX_GRANT_TTL_SECS,
+            owner_bot: None,
+            child: false,
+        },
+    )?;
+    let pair = (minted.grant_id, minted.grant_token);
+    broker
+        .cli_sync_grants
+        .lock()
+        .insert(key, pair.clone());
+    Ok(pair)
+}
+
+fn sync_hub_cli_configs_for_endpoint_sync(
+    hub: &Hub,
+    canonical_endpoint: &str,
+    account_label: &str,
+    explicit_server_name: Option<&str>,
+    transport: crate::headless_mcp::ProxySyncTransport,
+    endpoints: Option<&super::mcp_proxy::McpProxyEndpoints>,
+    include_process_env: bool,
+) -> Result<Value> {
+    let codex_home = resolve_codex_home_for_hub(hub);
+    let derived_fallback = derive_default_server_name(canonical_endpoint);
+    let mut names = collect_known_server_names_for_endpoint(
+        hub,
+        canonical_endpoint,
+        account_label,
+        explicit_server_name,
+    );
+    let used_derived = names.is_empty();
+    if used_derived {
+        names.insert(derived_fallback.clone());
+    } else if !names.contains(&derived_fallback) {
+        let _ = crate::headless_mcp::remove_broker_proxy_configs(
+            &hub.extensions.home,
+            codex_home.as_deref(),
+            &derived_fallback,
+        );
+    }
+
+    let mut server_reports = Vec::new();
+    let mut all_updated = Vec::new();
+    let mut all_skipped = Vec::new();
+    let mut all_errors = Vec::new();
+    let mut process_env = serde_json::Map::new();
+
+    if include_process_env {
+        if let Some(ep) = endpoints {
+            process_env.insert(
+                super::mcp_proxy::ENV_BROKER_URL.to_owned(),
+                json!(ep.base_http_url),
+            );
+            if let Some(ref sock) = ep.socket_path {
+                process_env.insert(
+                    super::mcp_proxy::ENV_BROKER_SOCKET.to_owned(),
+                    json!(sock.to_string_lossy()),
+                );
+            }
+        }
+    }
+
+    for srv_name in names {
+        let (grant_id, grant_token) = get_or_mint_cli_sync_grant(
+            &hub.mcp_broker,
+            canonical_endpoint,
+            account_label,
+            &srv_name,
+        )?;
+        let report = crate::headless_mcp::sync_broker_proxy_configs(
+            &hub.extensions.home,
+            codex_home.as_deref(),
+            &srv_name,
+            &grant_id,
+            Some(&srv_name),
+            None,
+            endpoints,
+            transport,
+        )?;
+        for p in &report.updated {
+            if !all_updated.contains(p) {
+                all_updated.push(p.clone());
+            }
+        }
+        for p in &report.skipped_foreign {
+            if !all_skipped.contains(p) {
+                all_skipped.push(p.clone());
+            }
+        }
+        for e in &report.errors {
+            all_errors.push(format!("[{srv_name}] {e}"));
+        }
+        if include_process_env {
+            process_env.insert(report.grant_token_env.clone(), json!(grant_token.clone()));
+            process_env.insert(report.grant_id_token_env.clone(), json!(grant_token));
+        }
+        server_reports.push(serde_json::to_value(&report)?);
+    }
+
+    let mut out = json!({
+        "action": "sync",
+        "transport": match transport {
+            crate::headless_mcp::ProxySyncTransport::Stdio => "stdio",
+            crate::headless_mcp::ProxySyncTransport::LoopbackHttp => "loopback-http",
+        },
+        "usedDerivedServerName": used_derived,
+        "brokerHttpUrl": endpoints.map(|e| e.base_http_url.clone()),
+        "brokerSocketPath": endpoints.and_then(|e| e.socket_path.clone()),
+        "servers": server_reports,
+        "updated": all_updated,
+        "skippedForeign": all_skipped,
+        "errors": all_errors,
+        "externalEnvNote": "Zero-secret proxy config written to disk. Kode-managed sessions automatically inject isolated KODE_MCP_GRANT_TOKEN_<SERVER> / KODE_MCP_GRANT_TOKEN_<GRANT_ID> and KODE_MCP_BROKER_SOCKET / KODE_MCP_BROKER_URL; standalone external CLIs must supply those env vars at launch.",
+    });
+    if include_process_env {
+        out["processEnv"] = Value::Object(process_env);
+    }
+    Ok(out)
+}
+
+pub(super) async fn sync_hub_cli_configs_for_endpoint(
+    hub: &Arc<Hub>,
+    canonical_endpoint: &str,
+    account_label: &str,
+    explicit_server_name: Option<&str>,
+    transport: crate::headless_mcp::ProxySyncTransport,
+    include_process_env: bool,
+) -> Result<Value> {
+    let endpoints = if matches!(
+        transport,
+        crate::headless_mcp::ProxySyncTransport::LoopbackHttp
+    ) || include_process_env
+    {
+        Some(hub.mcp_broker.ensure_proxy().await?)
+    } else {
+        match hub.mcp_broker.ensure_proxy().await {
+            Ok(ep) => Some(ep),
+            Err(_) => hub.mcp_broker.proxy_endpoints_if_started(),
+        }
+    };
+    let hub_clone = hub.clone();
+    let can = canonical_endpoint.to_owned();
+    let acct = account_label.to_owned();
+    let explicit = explicit_server_name.map(str::to_owned);
+    tokio::task::spawn_blocking(move || {
+        sync_hub_cli_configs_for_endpoint_sync(
+            &hub_clone,
+            &can,
+            &acct,
+            explicit.as_deref(),
+            transport,
+            endpoints.as_ref(),
+            include_process_env,
+        )
+    })
+    .await?
+}
+
+fn remove_hub_cli_configs_with_names(
+    hub: &Hub,
+    canonical_endpoint: &str,
+    account_label: &str,
+    extra_names: &BTreeSet<String>,
+) -> Result<Value> {
+    let codex_home = resolve_codex_home_for_hub(hub);
+    let mut names =
+        collect_known_server_names_for_endpoint(hub, canonical_endpoint, account_label, None);
+    names.extend(extra_names.iter().cloned());
+    names.insert(derive_default_server_name(canonical_endpoint));
+
+    let mut server_reports = Vec::new();
+    let mut all_removed = Vec::new();
+    let mut all_missing = Vec::new();
+    let mut all_unchanged = Vec::new();
+    let mut all_errors = Vec::new();
+
+    for srv_name in names {
+        let report = crate::headless_mcp::remove_broker_proxy_configs(
+            &hub.extensions.home,
+            codex_home.as_deref(),
+            &srv_name,
+        )?;
+        for p in &report.removed {
+            if !all_removed.contains(p) {
+                all_removed.push(p.clone());
+            }
+        }
+        for p in &report.missing {
+            if !all_missing.contains(p) {
+                all_missing.push(p.clone());
+            }
+        }
+        for p in &report.unchanged {
+            if !all_unchanged.contains(p) {
+                all_unchanged.push(p.clone());
+            }
+        }
+        for e in &report.errors {
+            all_errors.push(format!("[{srv_name}] {e}"));
+        }
+        server_reports.push(serde_json::to_value(&report)?);
+    }
+
+    Ok(json!({
+        "action": "remove",
+        "servers": server_reports,
+        "removed": all_removed,
+        "missing": all_missing,
+        "unchanged": all_unchanged,
+        "errors": all_errors,
+    }))
+}
+
+pub(super) fn remove_hub_cli_configs_for_endpoint(
+    hub: &Hub,
+    canonical_endpoint: &str,
+    account_label: &str,
+    explicit_server_name: Option<&str>,
+) -> Result<Value> {
+    let pre = collect_known_server_names_for_endpoint(
+        hub,
+        canonical_endpoint,
+        account_label,
+        explicit_server_name,
+    );
+    remove_hub_cli_configs_with_names(hub, canonical_endpoint, account_label, &pre)
+}
+
+pub(super) async fn sync_all_hub_cli_configs(
+    hub: &Arc<Hub>,
+    transport: crate::headless_mcp::ProxySyncTransport,
+    include_process_env: bool,
+) -> Result<Value> {
+    let records = hub.mcp_broker.store.list()?;
+    let shareable = records
+        .into_iter()
+        .filter(|(_, rec)| rec.secret.auth_mode().is_shareable())
+        .collect::<Vec<_>>();
+    if shareable.is_empty() {
+        let mut empty = json!({
+            "action": "sync",
+            "credentialsSynced": 0,
+            "servers": [],
+            "updated": [],
+            "skippedForeign": [],
+            "errors": [],
+        });
+        if include_process_env {
+            empty["processEnv"] = json!({});
+        }
+        return Ok(empty);
+    }
+    let endpoints = Some(hub.mcp_broker.ensure_proxy().await?);
+    let hub_clone = hub.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut all_servers = Vec::new();
+        let mut all_updated = Vec::new();
+        let mut all_skipped = Vec::new();
+        let mut all_errors = Vec::new();
+        let mut merged_env = serde_json::Map::new();
+        let mut count = 0usize;
+        for (_, rec) in shareable {
+            count += 1;
+            let single = sync_hub_cli_configs_for_endpoint_sync(
+                &hub_clone,
+                &rec.canonical_endpoint,
+                &rec.account_label,
+                None,
+                transport,
+                endpoints.as_ref(),
+                include_process_env,
+            )?;
+            for s in single["servers"].as_array().into_iter().flatten() {
+                all_servers.push(s.clone());
+            }
+            for p in single["updated"].as_array().into_iter().flatten() {
+                if !all_updated.contains(p) {
+                    all_updated.push(p.clone());
+                }
+            }
+            for p in single["skippedForeign"].as_array().into_iter().flatten() {
+                if !all_skipped.contains(p) {
+                    all_skipped.push(p.clone());
+                }
+            }
+            for e in single["errors"].as_array().into_iter().flatten() {
+                all_errors.push(e.clone());
+            }
+            if let Some(env_obj) = single.get("processEnv").and_then(Value::as_object) {
+                for (k, v) in env_obj {
+                    merged_env.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        let mut out = json!({
+            "action": "sync",
+            "credentialsSynced": count,
+            "brokerHttpUrl": endpoints.as_ref().map(|e| e.base_http_url.clone()),
+            "brokerSocketPath": endpoints.as_ref().and_then(|e| e.socket_path.clone()),
+            "servers": all_servers,
+            "updated": all_updated,
+            "skippedForeign": all_skipped,
+            "errors": all_errors,
+        });
+        if include_process_env {
+            out["processEnv"] = Value::Object(merged_env);
+        }
+        Ok(out)
+    })
+    .await?
 }
 
 // ---------------------------------------------------------------------------
@@ -6251,5 +7101,223 @@ mod tests {
         assert!(!refresh_err.contains("expired_access_secret_ABC"));
 
         srv.abort();
+    }
+
+    #[tokio::test]
+    async fn revoke_partial_keychain_failure_bumps_state_revision_and_workbench_syncs_cli_configs() {
+        // Part A (`[P2-5]`): Even when OS Keychain deletion fails after revoking grants and
+        // writing the Vault tombstone, `revoke_credential` MUST increment `state_revision`
+        // so `extension_auth::StatusCache` immediately invalidates stale `connected` hits.
+        let tmp = tempfile::tempdir().unwrap();
+        let kc = MockKeychain::new(true);
+        let broker = McpAuthBroker::with_backends(tmp.path().join("vault"), Some(kc.clone()));
+        broker
+            .set_credential(
+                "https://mcp.corp.example/tapd",
+                Some("default"),
+                CredentialSecret::Bearer {
+                    token: "live_secret_token_p2_5".into(),
+                },
+            )
+            .unwrap();
+        let grant = broker
+            .mint_grant(
+                GrantSource::Endpoint {
+                    endpoint: "https://mcp.corp.example/tapd".into(),
+                    account_label: Some("default".into()),
+                    server_name: Some("tapd_taihu".into()),
+                    inherit_to_children: false,
+                    extra_servers: BTreeMap::new(),
+                },
+                GrantScope::default(),
+            )
+            .unwrap();
+
+        let rev_before = broker.state_revision();
+        let status_cache = crate::messaging::extension_auth::StatusCache::default();
+        {
+            let probe = status_cache.entry(
+                &json!({"id": "palm-device-toolkit", "release": "v1"}),
+                &json!({"id": "p-claude", "type": "claude"}),
+                "claude",
+                &json!({"action": "mcp-status"}),
+                rev_before,
+            );
+            *probe.lock().await = Some((
+                std::time::Instant::now(),
+                vec![json!({"name": "tapd_taihu", "status": "connected", "brokerBacked": true})],
+            ));
+        }
+
+        kc.fail_delete.store(true, Ordering::SeqCst);
+        let revoke_err = broker
+            .revoke_credential("https://mcp.corp.example/tapd", Some("default"))
+            .expect_err("Keychain delete failure must still return Err");
+        assert!(revoke_err.to_string().contains("OS Keychain"));
+        assert!(
+            broker.state_revision() > rev_before,
+            "P2-5: state_revision must increment even when Keychain deletion fails"
+        );
+        let post_revoke_probe = status_cache.entry(
+            &json!({"id": "palm-device-toolkit", "release": "v1"}),
+            &json!({"id": "p-claude", "type": "claude"}),
+            "claude",
+            &json!({"action": "mcp-status"}),
+            broker.state_revision(),
+        );
+        assert!(
+            post_revoke_probe.lock().await.is_none(),
+            "P2-5: StatusCache must immediately miss stale connected entry even when Keychain delete fails"
+        );
+        assert!(
+            broker
+                .authenticate_grant(Some(&grant.grant_id), &grant.grant_token)
+                .is_err(),
+            "dependent grant must already be revoked"
+        );
+        let status_after = broker
+            .credential_status("https://mcp.corp.example/tapd", Some("default"))
+            .unwrap();
+        assert_eq!(status_after["found"], false);
+
+        // Part B (`[P1-1]`): Workbench `set-secret` / `sync-cli-configs` / `revoke` materialize
+        // zero-secret proxy definitions into all 5 CLI config files, preserve foreign user
+        // entries, report per-CLI errors without swallowing them, and clean up on `revoke`.
+        let hub_root = tempfile::tempdir().unwrap();
+        let home = hub_root.path().join("home");
+        std::fs::create_dir_all(home.join(".cursor")).unwrap();
+        std::fs::write(
+            home.join(".cursor/mcp.json"),
+            r#"{"mcpServers":{"user_owned_tool":{"command":"node","args":["tool.js"]}}}"#,
+        )
+        .unwrap();
+
+        let ctx = crate::build_test_ctx(Default::default(), "admin-test".into());
+        let hub = Hub::open_with_agent_home(
+            super::super::Config {
+                node_id: "broker-cli-sync-test".into(),
+                database: hub_root.path().join("workbench.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+            home.clone(),
+        )
+        .unwrap();
+
+        let headers = HeaderMap::new();
+        // Reserved name `kode-messaging` (`[P3-7]`) must be rejected:
+        assert!(execute_admin_action(
+            &hub,
+            &headers,
+            json!({
+                "action": "set-secret",
+                "endpoint": "https://mcp.corp.example/tapd",
+                "serverName": "kode-messaging",
+                "authMode": "bearer",
+                "token": "secret_should_not_sync"
+            })
+        )
+        .await
+        .is_err());
+
+        let set_res = execute_admin_action(
+            &hub,
+            &headers,
+            json!({
+                "action": "set-secret",
+                "endpoint": "https://mcp.corp.example/tapd",
+                "serverName": "tapd_taihu",
+                "authMode": "bearer",
+                "token": "top_secret_upstream_bearer_tok"
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(set_res["saved"], true);
+        assert_eq!(set_res["cliSync"]["updated"].as_array().unwrap().len(), 5);
+        assert!(set_res["cliSync"]["errors"].as_array().unwrap().is_empty());
+
+        for (cli, cfg_path) in crate::headless_mcp::cli_named_mcp_config_targets(&home, None) {
+            let content = std::fs::read_to_string(&cfg_path)
+                .unwrap_or_else(|e| panic!("expected {cli} config at {}: {e}", cfg_path.display()));
+            assert!(content.contains("tapd_taihu"));
+            assert!(content.contains("--mcp-proxy"));
+            assert!(!content.contains("top_secret_upstream_bearer_tok"));
+            assert!(!content.contains("kmg_"));
+            if cli != "codex" {
+                assert!(
+                    content.contains("${env:KODE_MCP_GRANT_TOKEN_TAPD_TAIHU}"),
+                    "{cli} must include isolated grant token env placeholder"
+                );
+            }
+        }
+
+        // Corrupt `.codebuddy/mcp.json` and call explicit `sync-cli-configs` (`loopback-http`):
+        // error on `codebuddy` must NOT be swallowed while remaining 4 CLIs update cleanly!
+        std::fs::write(home.join(".codebuddy/mcp.json"), "{ broken_json").unwrap();
+        let explicit_sync = execute_admin_action(
+            &hub,
+            &headers,
+            json!({
+                "action": "sync-cli-configs",
+                "transport": "loopback-http",
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(explicit_sync["synced"], true);
+        assert_eq!(
+            explicit_sync["cliSync"]["updated"].as_array().unwrap().len(),
+            4
+        );
+        assert_eq!(
+            explicit_sync["cliSync"]["errors"].as_array().unwrap().len(),
+            1
+        );
+        assert!(explicit_sync["cliSync"]["errors"][0]
+            .as_str()
+            .unwrap()
+            .contains("codebuddy"));
+
+        // Fix `.codebuddy/mcp.json` back via `sync-cli-configs`, then `revoke`:
+        std::fs::remove_file(home.join(".codebuddy/mcp.json")).unwrap();
+        let resync = execute_admin_action(
+            &hub,
+            &headers,
+            json!({ "action": "sync-cli-configs" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resync["cliSync"]["updated"].as_array().unwrap().len(), 5);
+
+        let revoke_res = execute_admin_action(
+            &hub,
+            &headers,
+            json!({
+                "action": "revoke",
+                "endpoint": "https://mcp.corp.example/tapd"
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(revoke_res["revoked"], true);
+        assert_eq!(revoke_res["cliSync"]["removed"].as_array().unwrap().len(), 5);
+
+        for (cli, cfg_path) in crate::headless_mcp::cli_named_mcp_config_targets(&home, None) {
+            let content = std::fs::read_to_string(&cfg_path).unwrap();
+            assert!(
+                !content.contains("tapd_taihu"),
+                "managed tapd_taihu entry must be removed from {cli} on revoke"
+            );
+        }
+        let cursor_after: Value =
+            serde_json::from_str(&std::fs::read_to_string(home.join(".cursor/mcp.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            cursor_after["mcpServers"]["user_owned_tool"]["command"],
+            "node",
+            "foreign user entry must survive revoke untouched"
+        );
+        hub.mcp_broker.shutdown_proxy();
     }
 }

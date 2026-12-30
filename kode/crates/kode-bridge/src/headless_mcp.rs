@@ -345,6 +345,7 @@ fn register_codex(
 
 const RESERVED_BROKER_SYNC_NAMES: &[&str] = &[
     "kode",
+    "kode-messaging",
     "memory",
     "kode-shared-services",
     "kode-memory-mcp",
@@ -359,13 +360,53 @@ pub enum ProxySyncTransport {
     LoopbackHttp,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ProxySyncReport {
-    pub updated: Vec<PathBuf>,
-    pub skipped_foreign: Vec<PathBuf>,
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliTargetSyncStatus {
+    pub cli: String,
+    pub path: PathBuf,
+    pub status: String,
+    pub existed_before: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
-fn is_reserved_broker_sync_name(name: &str) -> bool {
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxySyncReport {
+    pub server_name: String,
+    pub grant_id: String,
+    pub updated: Vec<PathBuf>,
+    pub skipped_foreign: Vec<PathBuf>,
+    pub targets: Vec<CliTargetSyncStatus>,
+    pub errors: Vec<String>,
+    pub required_env: Vec<String>,
+    pub grant_token_env: String,
+    pub grant_id_token_env: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyRemoveReport {
+    pub server_name: String,
+    pub removed: Vec<PathBuf>,
+    pub missing: Vec<PathBuf>,
+    pub unchanged: Vec<PathBuf>,
+    pub targets: Vec<CliTargetSyncStatus>,
+    pub errors: Vec<String>,
+}
+
+impl ProxyRemoveReport {
+    pub fn len(&self) -> usize {
+        self.removed.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.removed.is_empty()
+    }
+}
+
+pub fn is_reserved_broker_sync_name(name: &str) -> bool {
     let trimmed = name.trim();
     RESERVED_BROKER_SYNC_NAMES
         .iter()
@@ -426,10 +467,9 @@ pub fn is_managed_broker_proxy_json(entry: &Value) -> bool {
             })
             .and_then(Value::as_str);
         return header_placeholder
-            == Some(&format!(
-                "${{env:{}}}",
-                crate::messaging::mcp_proxy::ENV_GRANT_TOKEN
-            ));
+            .and_then(|raw| raw.strip_prefix("${env:"))
+            .and_then(|rest| rest.strip_suffix('}'))
+            .is_some_and(crate::messaging::mcp_proxy::is_kode_grant_token_env_var);
     }
     false
 }
@@ -457,7 +497,7 @@ pub fn is_managed_broker_proxy_toml(entry: &toml_edit::Item) -> bool {
                     .or_else(|| h.get("x-kode-grant-token"))
             })
             .and_then(toml_edit::Item::as_str);
-        return env_hdr == Some(crate::messaging::mcp_proxy::ENV_GRANT_TOKEN);
+        return env_hdr.is_some_and(crate::messaging::mcp_proxy::is_kode_grant_token_env_var);
     }
     false
 }
@@ -476,12 +516,8 @@ fn validate_secret_free_definition(
     }
     for arg in &definition.args {
         anyhow::ensure!(
-            !arg.starts_with("kmg_")
-                && !arg.contains("Bearer ")
-                && !arg.starts_with("--token")
-                && !arg.starts_with("--grant-token")
-                && !arg.starts_with("--secret"),
-            "refusing to write secret-bearing argument into CLI MCP config"
+            !crate::messaging::mcp_proxy::is_forbidden_secret_cli_arg(arg),
+            "refusing to write secret-bearing argument `{arg}` into CLI MCP config"
         );
     }
     if let Some(ref url) = definition.http_url {
@@ -613,26 +649,35 @@ pub fn remove_managed_proxy_from_path(
     Ok(true)
 }
 
-pub fn cli_mcp_config_targets(
+pub fn cli_named_mcp_config_targets(
     home: &std::path::Path,
     codex_home: Option<&std::path::Path>,
-) -> [(PathBuf, bool); 5] {
+) -> [(&'static str, PathBuf); 5] {
     let codex_cfg = codex_home
         .map(std::path::Path::to_path_buf)
         .unwrap_or_else(|| home.join(".codex"))
         .join("config.toml");
     [
-        (home.join(".claude.json"), false),
-        (codex_cfg, true),
-        (home.join(".codebuddy/mcp.json"), false),
-        (home.join(".cursor/mcp.json"), true),
-        (home.join(".gemini/config/mcp_config.json"), true),
+        ("claude", home.join(".claude.json")),
+        ("codex", codex_cfg),
+        ("codebuddy", home.join(".codebuddy/mcp.json")),
+        ("cursor", home.join(".cursor/mcp.json")),
+        ("antigravity", home.join(".gemini/config/mcp_config.json")),
     ]
+}
+
+pub fn cli_mcp_config_targets(
+    home: &std::path::Path,
+    codex_home: Option<&std::path::Path>,
+) -> [(PathBuf, bool); 5] {
+    cli_named_mcp_config_targets(home, codex_home).map(|(_, path)| (path, true))
 }
 
 /// Builds a secret-free `ProxyDefinition` via `kode_bridge::messaging::proxy_definition`
 /// and syncs it across `.claude.json`, `.codex/config.toml`, `.codebuddy/mcp.json`,
 /// `.cursor/mcp.json`, and `.gemini/config/mcp_config.json` without clobbering user entries.
+/// Per-CLI target failures are captured in `ProxySyncReport.targets` / `ProxySyncReport.errors`
+/// instead of being swallowed or aborting remaining CLIs.
 #[allow(clippy::too_many_arguments)]
 pub fn sync_broker_proxy_configs(
     home: &std::path::Path,
@@ -652,12 +697,56 @@ pub fn sync_broker_proxy_configs(
         endpoints,
     );
     validate_secret_free_definition(&definition)?;
-    let mut report = ProxySyncReport::default();
-    for (path, isolated) in cli_mcp_config_targets(home, codex_home) {
-        if sync_proxy_to_path(&path, &definition, transport, isolated)? {
-            report.updated.push(path);
-        } else {
-            report.skipped_foreign.push(path);
+    let mut report = ProxySyncReport {
+        server_name: definition.name.clone(),
+        grant_id: definition.grant_id.clone(),
+        required_env: definition.env_vars.clone(),
+        grant_token_env: definition.bearer_token_env_var.clone(),
+        grant_id_token_env: crate::messaging::mcp_proxy::grant_scoped_token_env_var(
+            &definition.grant_id,
+        ),
+        ..Default::default()
+    };
+    for (cli, path) in cli_named_mcp_config_targets(home, codex_home) {
+        let existed_before = path.exists();
+        match sync_proxy_to_path(&path, &definition, transport, true) {
+            Ok(true) => {
+                report.updated.push(path.clone());
+                report.targets.push(CliTargetSyncStatus {
+                    cli: cli.to_owned(),
+                    path,
+                    status: if existed_before {
+                        "updated".into()
+                    } else {
+                        "created".into()
+                    },
+                    existed_before,
+                    error: None,
+                });
+            }
+            Ok(false) => {
+                report.skipped_foreign.push(path.clone());
+                report.targets.push(CliTargetSyncStatus {
+                    cli: cli.to_owned(),
+                    path,
+                    status: "skipped-foreign".into(),
+                    existed_before,
+                    error: None,
+                });
+            }
+            Err(err) => {
+                let msg = format!("{err:#}");
+                report
+                    .errors
+                    .push(format!("{cli} ({}): {msg}", path.display()));
+                report.targets.push(CliTargetSyncStatus {
+                    cli: cli.to_owned(),
+                    path,
+                    status: "error".into(),
+                    existed_before,
+                    error: Some(msg),
+                });
+            }
         }
     }
     Ok(report)
@@ -667,14 +756,66 @@ pub fn remove_broker_proxy_configs(
     home: &std::path::Path,
     codex_home: Option<&std::path::Path>,
     server_name: &str,
-) -> anyhow::Result<Vec<PathBuf>> {
-    let mut removed = Vec::new();
-    for (path, _) in cli_mcp_config_targets(home, codex_home) {
-        if remove_managed_proxy_from_path(&path, server_name)? {
-            removed.push(path);
+) -> anyhow::Result<ProxyRemoveReport> {
+    let valid_name = crate::messaging::mcp_proxy::validate_server_name(server_name)?;
+    anyhow::ensure!(
+        !is_reserved_broker_sync_name(&valid_name),
+        "refusing to remove reserved Kode MCP server name `{valid_name}`"
+    );
+    let mut report = ProxyRemoveReport {
+        server_name: valid_name.clone(),
+        ..Default::default()
+    };
+    for (cli, path) in cli_named_mcp_config_targets(home, codex_home) {
+        let existed_before = std::fs::symlink_metadata(&path).is_ok();
+        if !existed_before {
+            report.missing.push(path.clone());
+            report.targets.push(CliTargetSyncStatus {
+                cli: cli.to_owned(),
+                path,
+                status: "missing".into(),
+                existed_before: false,
+                error: None,
+            });
+            continue;
+        }
+        match remove_managed_proxy_from_path(&path, &valid_name) {
+            Ok(true) => {
+                report.removed.push(path.clone());
+                report.targets.push(CliTargetSyncStatus {
+                    cli: cli.to_owned(),
+                    path,
+                    status: "removed".into(),
+                    existed_before: true,
+                    error: None,
+                });
+            }
+            Ok(false) => {
+                report.unchanged.push(path.clone());
+                report.targets.push(CliTargetSyncStatus {
+                    cli: cli.to_owned(),
+                    path,
+                    status: "unchanged".into(),
+                    existed_before: true,
+                    error: None,
+                });
+            }
+            Err(err) => {
+                let msg = format!("{err:#}");
+                report
+                    .errors
+                    .push(format!("{cli} ({}): {msg}", path.display()));
+                report.targets.push(CliTargetSyncStatus {
+                    cli: cli.to_owned(),
+                    path,
+                    status: "error".into(),
+                    existed_before: true,
+                    error: Some(msg),
+                });
+            }
         }
     }
-    Ok(removed)
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -745,21 +886,33 @@ mod rollout_tests {
         assert_eq!(report.updated.len(), 5);
         assert!(report.skipped_foreign.is_empty());
 
-        for (path, isolated) in cli_mcp_config_targets(&home, None) {
+        for (path, _) in cli_mcp_config_targets(&home, None) {
             let text = std::fs::read_to_string(&path).unwrap();
             assert!(!text.contains("kmg_"), "grant_token leaked into {}", path.display());
             assert!(!text.contains("Bearer "), "bearer secret leaked into {}", path.display());
             assert!(text.contains("--mcp-proxy"), "missing --mcp-proxy in {}", path.display());
             assert!(text.contains("grant_0123456789abcdef"));
             if path.extension().is_some_and(|e| e == "toml") {
+                assert!(text.contains("KODE_MCP_GRANT_TOKEN_TAPD_TAIHU"));
+                assert!(text.contains("KODE_MCP_GRANT_TOKEN_GRANT_0123456789ABCDEF"));
                 assert!(text.contains("KODE_MCP_GRANT_TOKEN"));
                 assert!(text.contains("env_vars"));
-            } else if isolated {
+            } else {
+                // `[P2-4]`: ALL JSON CLI configs (including `.claude.json` and `.codebuddy/mcp.json`)
+                // must emit explicit `${env:...}` placeholders rather than empty `env: {}`.
+                assert!(
+                    text.contains("${env:KODE_MCP_GRANT_TOKEN_TAPD_TAIHU}"),
+                    "missing server-isolated placeholder in {}",
+                    path.display()
+                );
+                assert!(
+                    text.contains("${env:KODE_MCP_GRANT_TOKEN_GRANT_0123456789ABCDEF}"),
+                    "missing grant-isolated placeholder in {}",
+                    path.display()
+                );
                 assert!(text.contains("${env:KODE_MCP_GRANT_TOKEN}"));
                 assert!(text.contains("${env:KODE_MCP_BROKER_URL}"));
                 assert!(text.contains("${env:KODE_MCP_BROKER_SOCKET}"));
-            } else {
-                assert!(!text.contains("${env:KODE_MCP_GRANT_TOKEN}"));
             }
         }
         // User-owned sibling in `.cursor/mcp.json` is intact:
@@ -783,6 +936,7 @@ mod rollout_tests {
         for (path, _) in cli_mcp_config_targets(&home, None) {
             let text = std::fs::read_to_string(&path).unwrap();
             assert!(text.contains("http://127.0.0.1:43123/mcp/grant_fedcba9876543210/tapd_taihu"));
+            assert!(text.contains("KODE_MCP_GRANT_TOKEN_TAPD_TAIHU"));
             assert!(!text.contains("grant_0123456789abcdef"));
             assert!(!text.contains("kmg_"));
         }
@@ -815,8 +969,18 @@ mod rollout_tests {
         assert_eq!(std::fs::read_to_string(home.join(".claude.json")).unwrap(), foreign_claude);
         assert_eq!(std::fs::read_to_string(home.join(".codex/config.toml")).unwrap(), foreign_codex);
 
-        // 4) Guard rails: reserved names and secret `kmg_` grant_id tokens are rejected.
-        for reserved in ["kode", "memory", "kode-shared-services", "kode_sessions"] {
+        // 4) `[P3-7]` & `[P2-6]` Guard rails: reserved names (including `kode-messaging`),
+        //    `kmg_` substrings, and `--header` / `-H` / secret flags are strictly rejected.
+        for reserved in [
+            "kode",
+            "kode-messaging",
+            "KODE-MESSAGING",
+            "memory",
+            "kode-shared-services",
+            "kode-memory-mcp",
+            "kode-sessions-mcp",
+            "kode_sessions",
+        ] {
             assert!(sync_broker_proxy_configs(
                 &home,
                 None,
@@ -829,16 +993,158 @@ mod rollout_tests {
             )
             .is_err());
         }
-        assert!(sync_broker_proxy_configs(
+        for bad_grant in [
+            "kmg_secret_grant_token_must_fail",
+            "prefix_kmg_embedded_secret",
+            "PREFIX_KMG_UPPER_SECRET",
+        ] {
+            assert!(sync_broker_proxy_configs(
+                &home,
+                None,
+                "tapd_taihu",
+                bad_grant,
+                None,
+                Some(&kode_bin),
+                Some(&endpoints),
+                ProxySyncTransport::Stdio,
+            )
+            .is_err());
+        }
+        for bad_arg in [
+            "--header=Authorization: kmg_other_secret",
+            "--header=X-Custom: plain",
+            "--header",
+            "-H",
+            "-HAuthorization: secret",
+            "--authorization=token123",
+            "--auth=xyz",
+            "--token=abc",
+            "--api-key=key123",
+            "--secret=sec123",
+            "--password=pw123",
+            "embedded_kmg_other_secret",
+        ] {
+            let mut tampered = crate::messaging::proxy_definition(
+                "tapd_taihu",
+                "grant_1122334455667788",
+                Some("tapd_taihu"),
+                Some(&kode_bin),
+                Some(&endpoints),
+            );
+            tampered.args.push(bad_arg.to_owned());
+            assert!(
+                sync_proxy_to_path(
+                    &home.join(".cursor/mcp.json"),
+                    &tampered,
+                    ProxySyncTransport::Stdio,
+                    true,
+                )
+                .is_err(),
+                "expected secret-bearing arg `{bad_arg}` to be rejected"
+            );
+        }
+
+        // 5) `[P1-1]`: Per-CLI malformed/missing target reporting must never swallow errors.
+        std::fs::write(home.join(".codebuddy/mcp.json"), "{ invalid json").unwrap();
+        let err_report = sync_broker_proxy_configs(
             &home,
             None,
             "tapd_taihu",
-            "kmg_secret_grant_token_must_fail",
-            None,
+            "grant_9999888877776666",
+            Some("tapd_taihu"),
             Some(&kode_bin),
             Some(&endpoints),
             ProxySyncTransport::Stdio,
         )
-        .is_err());
+        .unwrap();
+        assert_eq!(err_report.errors.len(), 1);
+        let cb_target = err_report
+            .targets
+            .iter()
+            .find(|t| t.cli == "codebuddy")
+            .unwrap();
+        assert_eq!(cb_target.status, "error");
+        assert!(cb_target.error.is_some());
+    }
+
+    #[test]
+    fn multi_server_stdio_sync_isolates_token_env_vars_without_collision() {
+        use crate::messaging::mcp_proxy::{
+            parse_stdio_cli_args, resolve_stdio_env_config, McpProxyEndpoints, ENV_BROKER_URL,
+            ENV_GRANT_TOKEN,
+        };
+        use std::collections::HashMap;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let kode_bin = tmp.path().join("kode");
+        std::fs::write(&kode_bin, "").unwrap();
+        let endpoints = McpProxyEndpoints {
+            listen_addr: "127.0.0.1:43124".parse().unwrap(),
+            base_http_url: "http://127.0.0.1:43124".into(),
+            socket_path: None,
+        };
+
+        let rep_a = sync_broker_proxy_configs(
+            &home,
+            None,
+            "tapd_taihu",
+            "grant_aaaa1111bbbb2222",
+            Some("tapd_taihu"),
+            Some(&kode_bin),
+            Some(&endpoints),
+            ProxySyncTransport::Stdio,
+        )
+        .unwrap();
+        let rep_b = sync_broker_proxy_configs(
+            &home,
+            None,
+            "github_ent",
+            "grant_cccc3333dddd4444",
+            Some("github_ent"),
+            Some(&kode_bin),
+            Some(&endpoints),
+            ProxySyncTransport::Stdio,
+        )
+        .unwrap();
+        assert_ne!(rep_a.grant_token_env, rep_b.grant_token_env);
+        assert_ne!(rep_a.grant_id_token_env, rep_b.grant_id_token_env);
+
+        for (cli, path) in cli_named_mcp_config_targets(&home, None) {
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                text.contains("tapd_taihu") && text.contains("github_ent"),
+                "both servers must coexist in {cli} ({})",
+                path.display()
+            );
+            assert!(text.contains(&rep_a.grant_token_env));
+            assert!(text.contains(&rep_b.grant_token_env));
+        }
+
+        // Single shared parent process environment holding BOTH servers' isolated tokens
+        // (plus a legacy `KODE_MCP_GRANT_TOKEN` that must NOT override isolated tokens):
+        let mut shared_env = HashMap::new();
+        shared_env.insert(rep_a.grant_token_env.clone(), "kmg_isolated_tapd_tok".to_owned());
+        shared_env.insert(rep_b.grant_token_env.clone(), "kmg_isolated_github_tok".to_owned());
+        shared_env.insert(ENV_GRANT_TOKEN.to_owned(), "kmg_legacy_fallback_tok".to_owned());
+        shared_env.insert(ENV_BROKER_URL.to_owned(), "http://127.0.0.1:43124".to_owned());
+
+        let args_a =
+            parse_stdio_cli_args(["--grant", "grant_aaaa1111bbbb2222", "--server", "tapd_taihu"])
+                .unwrap();
+        let args_b =
+            parse_stdio_cli_args(["--grant", "grant_cccc3333dddd4444", "--server", "github_ent"])
+                .unwrap();
+        let args_single = parse_stdio_cli_args(["--grant", "grant_eeee5555ffff6666"]).unwrap();
+
+        let cfg_a = resolve_stdio_env_config(&args_a, |k| shared_env.get(k).cloned()).unwrap();
+        let cfg_b = resolve_stdio_env_config(&args_b, |k| shared_env.get(k).cloned()).unwrap();
+        let cfg_single =
+            resolve_stdio_env_config(&args_single, |k| shared_env.get(k).cloned()).unwrap();
+
+        assert_eq!(cfg_a.grant_token, "kmg_isolated_tapd_tok");
+        assert_eq!(cfg_b.grant_token, "kmg_isolated_github_tok");
+        assert_eq!(cfg_single.grant_token, "kmg_legacy_fallback_tok");
     }
 }

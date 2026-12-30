@@ -18,11 +18,18 @@ import {
   MCP_BROKER_PATH,
   acpPluginServers,
   canonicalizeBrokerEndpoint,
+  isReservedMcpServerName,
   mintBrokerMcpServers,
   proxyDefinitionToBrokerServer,
+  scopedBrokerGrantTokenEnvVar,
 } from '../src/bot-capabilities.js'
 import { ExtensionHub } from '../src/extension-hub.js'
-import { extractAllowedMcpServers, extractSessionReadOnly, resolveHostNativeProfile } from '../src/host.js'
+import {
+  extractAllowedMcpServers,
+  extractSessionReadOnly,
+  findParentGrantsByServer,
+  resolveHostNativeProfile,
+} from '../src/host.js'
 
 const kodeBinary = process.env.KODE_TEST_BACKEND_BINARY
   || fileURLToPath(new URL('../../../target/debug/kode', import.meta.url))
@@ -140,17 +147,45 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
 
   assert.equal(canonicalizeBrokerEndpoint('https://MCPGW.knot.woa.com:443/tapd/'), 'https://mcpgw.knot.woa.com/tapd')
 
-  // Reject any proxyDefinition that attempts to sneak grantToken or --token into argv.
+  // `[P2-6]` & `[P3-7]`: Reject any proxyDefinition with `kmg_` substrings, `--header` / `-H` / secret flags, or reserved `kode-messaging` name.
+  assert.equal(isReservedMcpServerName('kode-messaging'), true)
+  assert.equal(isReservedMcpServerName('KODE-MESSAGING'), true)
   assert.equal(proxyDefinitionToBrokerServer({
-    grantId: 'grant_bad',
+    grantId: 'grant_ok',
     grantToken: 'kmg_secret123',
-    brokerHttpUrl: 'http://127.0.0.1:41000/mcp/grant_bad/tapd_taihu',
+    brokerHttpUrl: 'http://127.0.0.1:41000/mcp/grant_ok/kode-messaging',
     proxyDefinition: {
-      name: 'tapd_taihu',
+      name: 'kode-messaging',
       command: '/usr/local/bin/kode',
-      args: ['--mcp-proxy', '--grant', 'grant_bad', '--token=kmg_secret123'],
+      args: ['--mcp-proxy', '--grant', 'grant_ok'],
     },
   }), null)
+
+  for (const badArg of [
+    '--token=kmg_secret123',
+    '--header=Authorization: kmg_other_secret',
+    '--header=X-Custom: plain',
+    '--header',
+    '-H',
+    '-HAuthorization: secret',
+    '--authorization=secret',
+    '--auth=secret',
+    '--api-key=secret',
+    '--secret=secret',
+    '--password=secret',
+    'prefix_kmg_other_secret',
+  ]) {
+    assert.equal(proxyDefinitionToBrokerServer({
+      grantId: 'grant_bad',
+      grantToken: 'kmg_secret123',
+      brokerHttpUrl: 'http://127.0.0.1:41000/mcp/grant_bad/tapd_taihu',
+      proxyDefinition: {
+        name: 'tapd_taihu',
+        command: '/usr/local/bin/kode',
+        args: ['--mcp-proxy', '--grant', 'grant_bad', badArg],
+      },
+    }), null, `expected secret-bearing arg ${badArg} to be rejected`)
+  }
 
   const hubSnapshot = {
     sources: [{
@@ -342,6 +377,241 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
   failRevoke = true
   const acpOfflineClose = new AcpSession(mainResolved, root)
   await acpOfflineClose.close()
+  failRevoke = false
+
+  // 4) `[P1-2]` Negative test: when `mint-grant` with `parentGrantId` fails for ANY reason,
+  //    it MUST strictly fail-closed — NEVER issue a second `mint-grant` against raw `endpoint`,
+  //    and return zero grants with the server added to `blockedServers`!
+  const p12Calls = []
+  const rejectingParentBackend = {
+    call: async (path, body) => {
+      if (path === '/api/v1/messaging/workbench/agent-hub') return hubSnapshot
+      if (path === MCP_BROKER_PATH) {
+        p12Calls.push(body)
+        if (body.action === 'list') {
+          return {
+            credentials: [{
+              canonicalEndpoint: 'https://mcpgw.knot.woa.com/tapd',
+              upstreamUrl: 'https://mcpgw.knot.woa.com/tapd/',
+              accountLabel: 'default',
+              authMode: 'oauth',
+              status: 'authorized',
+              shareable: true,
+            }],
+          }
+        }
+        if (body.action === 'mint-grant') {
+          if (body.parentGrantId) {
+            throw new Error(`parent grant ${body.parentGrantId} disables inheritToChildren`)
+          }
+          throw new Error('BUG: fallback root endpoint mint-grant should never be called!')
+        }
+      }
+      throw new Error(`unexpected path: ${path}`)
+    },
+  }
+  const deniedFromParent = await mintBrokerMcpServers({
+    backend: rejectingParentBackend,
+    hub: hubSnapshot,
+    profile: claudeBase,
+    context: { botId: 'violet', child: true },
+    parentGrantsByServer: new Map([['tapd_taihu', { grantId: 'grant_parent_no_inherit' }]]),
+  })
+  const p12MintCalls = p12Calls.filter(c => c.action === 'mint-grant')
+  assert.equal(p12MintCalls.length, 1, 'must NOT issue a second fallback mint-grant against raw endpoint')
+  assert.equal(p12MintCalls[0].parentGrantId, 'grant_parent_no_inherit')
+  assert.equal(p12MintCalls[0].endpoint, undefined)
+  assert.deepEqual(deniedFromParent.grantIds, [])
+  assert.deepEqual(deniedFromParent.brokerMcpServers, [])
+  assert.equal(deniedFromParent.blockedServers.has('tapd_taihu'), true)
+
+  // 5) `[P1-3]` Three-generation nested delegation (`root -> child(inheritToChildren:false / readOnly:true) -> grandchild`):
+  //    `findParentGrantsByServer` stops strictly at the direct parent (`child`) and never climbs back to `root`!
+  const treeGrants = new Map()
+  const treeGrantsMeta = new Map()
+  let treeSeq = 100
+  const treeCalls = []
+  const treeBackend = {
+    call: async (path, body) => {
+      if (path === '/api/v1/messaging/workbench/agent-hub') return hubSnapshot
+      if (path === MCP_BROKER_PATH) {
+        treeCalls.push(body)
+        if (body.action === 'list') {
+          return {
+            credentials: [{
+              canonicalEndpoint: 'https://mcpgw.knot.woa.com/tapd',
+              upstreamUrl: 'https://mcpgw.knot.woa.com/tapd/',
+              accountLabel: 'default',
+              authMode: 'oauth',
+              status: 'authorized',
+              shareable: true,
+            }],
+          }
+        }
+        if (body.action === 'mint-grant') {
+          if (body.parentGrantId) {
+            const pMeta = treeGrantsMeta.get(body.parentGrantId)
+            if (!pMeta || !pMeta.inheritToChildren) {
+              throw new Error(`parent grant ${body.parentGrantId} disables inheritToChildren`)
+            }
+            if (pMeta.readOnly && !body.readOnly) {
+              throw new Error('child grant cannot escalate a read_only parent grant')
+            }
+          }
+          const gid = `grant_tree_${treeSeq++}`
+          treeGrantsMeta.set(gid, {
+            inheritToChildren: Boolean(body.inheritToChildren),
+            readOnly: Boolean(body.readOnly),
+            parentGrantId: body.parentGrantId ?? null,
+          })
+          return {
+            grantId: gid,
+            grantToken: `kmg_tok_${gid}`,
+            parentGrantId: body.parentGrantId ?? null,
+            brokerHttpUrl: `http://127.0.0.1:45555/mcp/${gid}/tapd_taihu`,
+            proxyDefinition: {
+              name: 'tapd_taihu',
+              grantId: gid,
+              targetServer: 'tapd_taihu',
+              command: '/usr/local/bin/kode',
+              args: ['--mcp-proxy', '--grant', gid, '--server', 'tapd_taihu'],
+            },
+          }
+        }
+      }
+      throw new Error(`unexpected path: ${path}`)
+    },
+  }
+  const treeHub = new ExtensionHub(treeBackend)
+  const rootSess = {
+    id: 'sess-root',
+    session: { header: {}, snapshotEvents: () => [{ type: 'plugin:kode/bot-runtime', data: { botId: 'violet', child: false } }] },
+  }
+  await resolveHostNativeProfile({
+    hub: treeHub,
+    backend: treeBackend,
+    baseProfile: claudeBase,
+    agent: rootSess,
+    profile: claudeBase,
+    overlayContext: { botId: 'violet', child: false },
+    parentGrantsByServer: findParentGrantsByServer(rootSess, treeGrants),
+    onBrokerGrantsMinted: m => treeGrants.set('sess-root', { ...m, child: false }),
+  })
+  const rootGrantId = treeGrants.get('sess-root').grantsByServer.get('tapd_taihu').grantId
+
+  // Generation 2 (`child` with `inheritToChildren: false, readOnly: true`):
+  const childNoInheritSess = {
+    id: 'sess-child-no-inherit',
+    session: {
+      header: { parentSession: 'sess-root' },
+      snapshotEvents: () => [
+        { type: 'plugin:kode/bot-runtime', data: { botId: 'violet', child: true } },
+        { type: 'plugin:kode/role-permission', data: { roleReadOnly: true } },
+      ],
+    },
+  }
+  await resolveHostNativeProfile({
+    hub: treeHub,
+    backend: treeBackend,
+    baseProfile: claudeBase,
+    agent: childNoInheritSess,
+    profile: claudeBase,
+    overlayContext: { botId: 'violet', child: true },
+    parentGrantsByServer: findParentGrantsByServer(childNoInheritSess, treeGrants),
+    onBrokerGrantsMinted: m => treeGrants.set('sess-child-no-inherit', { ...m, child: true }),
+  })
+  const childNoInheritGrantId = treeGrants.get('sess-child-no-inherit').grantsByServer.get('tapd_taihu').grantId
+  assert.notEqual(childNoInheritGrantId, rootGrantId)
+
+  // Generation 3a (`grandchild` under `sess-child-no-inherit`): MUST hit `childNoInheritGrantId` (NOT `rootGrantId`!) and fail closed!
+  const grandchildBlockedSess = {
+    id: 'sess-grandchild-blocked',
+    session: {
+      header: { parentSession: 'sess-child-no-inherit' },
+      snapshotEvents: () => [{ type: 'plugin:kode/bot-runtime', data: { botId: 'violet', child: true } }],
+    },
+  }
+  const resolvedDirectParentMap = findParentGrantsByServer(grandchildBlockedSess, treeGrants)
+  assert.equal(resolvedDirectParentMap.get('tapd_taihu').grantId, childNoInheritGrantId)
+
+  const callsBeforeGrandchild = treeCalls.length
+  const grandchildBlockedProfile = await resolveHostNativeProfile({
+    hub: treeHub,
+    backend: treeBackend,
+    baseProfile: claudeBase,
+    agent: grandchildBlockedSess,
+    profile: claudeBase,
+    overlayContext: { botId: 'violet', child: true },
+    parentGrantsByServer: resolvedDirectParentMap,
+    onBrokerGrantsMinted: m => treeGrants.set('sess-grandchild-blocked', { ...m, child: true }),
+  })
+  const grandchildCalls = treeCalls.slice(callsBeforeGrandchild).filter(c => c.action === 'mint-grant')
+  assert.equal(grandchildCalls.length, 1)
+  assert.equal(grandchildCalls[0].parentGrantId, childNoInheritGrantId, 'grandchild must NOT climb past child to rootGrantId')
+  assert.deepEqual(acpPluginServers(grandchildBlockedProfile, { http: true }), [])
+
+  // Generation 3b (`child` with `inheritToChildren: true, readOnly: true` -> `grandchild` trying `readOnly: false` fails closed; `readOnly: true` inherits from `child`):
+  const childReadOnlySubdelegatingSess = {
+    id: 'sess-child-ro-sub',
+    session: {
+      header: { parentSession: 'sess-root' },
+      snapshotEvents: () => [
+        { type: 'plugin:kode/bot-runtime', data: { botId: 'violet', child: true } },
+        { type: 'plugin:kode/role-permission', data: { roleReadOnly: true } },
+      ],
+    },
+  }
+  await resolveHostNativeProfile({
+    hub: treeHub,
+    backend: treeBackend,
+    baseProfile: claudeBase,
+    agent: childReadOnlySubdelegatingSess,
+    profile: claudeBase,
+    overlayContext: { botId: 'violet', child: true, inheritToChildren: true },
+    parentGrantsByServer: findParentGrantsByServer(childReadOnlySubdelegatingSess, treeGrants),
+    onBrokerGrantsMinted: m => treeGrants.set('sess-child-ro-sub', { ...m, child: true }),
+  })
+  const childRoGrantId = treeGrants.get('sess-child-ro-sub').grantsByServer.get('tapd_taihu').grantId
+
+  const grandchildEscalateSess = {
+    id: 'sess-grandchild-escalate',
+    session: {
+      header: { parentSession: 'sess-child-ro-sub' },
+      snapshotEvents: () => [{ type: 'plugin:kode/bot-runtime', data: { botId: 'violet', child: true } }],
+    },
+  }
+  const escalatedProfile = await resolveHostNativeProfile({
+    hub: treeHub,
+    backend: treeBackend,
+    baseProfile: claudeBase,
+    agent: grandchildEscalateSess,
+    profile: claudeBase,
+    overlayContext: { botId: 'violet', child: true },
+    parentGrantsByServer: findParentGrantsByServer(grandchildEscalateSess, treeGrants),
+  })
+  assert.deepEqual(acpPluginServers(escalatedProfile, { http: true }), [], 'grandchild escalating readOnly:false over readOnly:true child must fail closed')
+
+  const grandchildRoSess = {
+    id: 'sess-grandchild-ro',
+    session: {
+      header: { parentSession: 'sess-child-ro-sub' },
+      snapshotEvents: () => [
+        { type: 'plugin:kode/bot-runtime', data: { botId: 'violet', child: true } },
+        { type: 'plugin:kode/role-permission', data: { roleReadOnly: true } },
+      ],
+    },
+  }
+  const grandchildRoProfile = await resolveHostNativeProfile({
+    hub: treeHub,
+    backend: treeBackend,
+    baseProfile: claudeBase,
+    agent: grandchildRoSess,
+    profile: claudeBase,
+    overlayContext: { botId: 'violet', child: true },
+    parentGrantsByServer: findParentGrantsByServer(grandchildRoSess, treeGrants),
+  })
+  assert.equal(acpPluginServers(grandchildRoProfile, { http: true }).length, 1)
+  assert.equal(treeCalls.findLast(c => c.action === 'mint-grant').parentGrantId, childRoGrantId)
 
   // Also test lazy `mintBrokerMcpServers` directly on AcpSession when `brokerBackend` is supplied on profile:
   failRevoke = false
@@ -543,12 +813,38 @@ test('E2E Broker <-> CLI / ACP wire: mock OAuth 2.1 upstream -> 1x Broker login 
   assert.ok(loginStart.oauth?.authorizationUrl)
   assert.equal(loginStart.oauth.redirectUri, `${hubProc.url}/api/v1/messaging/workbench/mcp-broker/oauth/callback`)
 
+  // Pre-seed a foreign user-owned MCP entry in `hubProc.home/.cursor/mcp.json` to verify `[P1-1]` preservation!
+  put(join(hubProc.home, '.cursor/mcp.json'), JSON.stringify({
+    mcpServers: {
+      user_foreign_server: { command: 'node', args: ['foreign.js'] },
+    },
+  }))
+
   const authResp = await fetch(loginStart.oauth.authorizationUrl).then(r => r.json())
   const callbackUrl = new URL(loginStart.oauth.redirectUri)
   callbackUrl.searchParams.set('code', authResp.code)
   callbackUrl.searchParams.set('state', authResp.state)
   const cbHttpResp = await fetch(callbackUrl)
   assert.equal(cbHttpResp.status, 200)
+
+  // `[P1-1]` & `[P2-4]`: Verify all 5 CLI config files in `hubProc.home` now contain zero-secret `tapd_taihu`
+  // proxy entries with isolated env placeholders, and foreign user entries are preserved!
+  const cliTargets = [
+    join(hubProc.home, '.claude.json'),
+    join(hubProc.home, '.codex/config.toml'),
+    join(hubProc.home, '.codebuddy/mcp.json'),
+    join(hubProc.home, '.cursor/mcp.json'),
+    join(hubProc.home, '.gemini/config/mcp_config.json'),
+  ]
+  for (const cfgFile of cliTargets) {
+    assert.equal(existsSync(cfgFile), true, `expected synced CLI config ${cfgFile}`)
+    const raw = await import('node:fs/promises').then(m => m.readFile(cfgFile, 'utf8'))
+    assert.equal(raw.includes('tapd_taihu'), true)
+    assert.equal(raw.includes('--mcp-proxy'), true)
+    assert.equal(raw.includes(upstreamSecret), false)
+    assert.equal(raw.includes('kmg_'), false)
+    assert.equal(raw.includes(scopedBrokerGrantTokenEnvVar('tapd_taihu')), true)
+  }
 
   // Step 2: `extension_auth` (`mcp-status`) reports `connected` + `brokerBacked: true` across ALL configured CLIs!
   for (const profileId of ['builtin-dsh', 'e2e-claude', 'e2e-codebuddy', 'e2e-cursor', 'e2e-agy']) {
@@ -654,6 +950,14 @@ test('E2E Broker <-> CLI / ACP wire: mock OAuth 2.1 upstream -> 1x Broker login 
   })
   assert.equal(revokeRes.revoked, true)
   assert.equal(revokeRes.credentialRemoved, true)
+  assert.equal(revokeRes.cliSync?.removed?.length, 5)
+
+  for (const cfgFile of cliTargets) {
+    const raw = await import('node:fs/promises').then(m => m.readFile(cfgFile, 'utf8'))
+    assert.equal(raw.includes('tapd_taihu'), false, `expected tapd_taihu removed from ${cfgFile} after revoke`)
+  }
+  const cursorAfterRevoke = JSON.parse(await import('node:fs/promises').then(m => m.readFile(join(hubProc.home, '.cursor/mcp.json'), 'utf8')))
+  assert.equal(cursorAfterRevoke.mcpServers?.user_foreign_server?.command, 'node')
 
   const afterRevoke = await rpcCall({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'get_story', arguments: {} } })
   assert.equal(afterRevoke.error?.code, -32001, `expected -32001 immediate rejection after parent credential revoke, got ${JSON.stringify(afterRevoke)}`)

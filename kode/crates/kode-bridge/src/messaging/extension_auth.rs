@@ -18,7 +18,7 @@ pub(super) struct StatusCache {
 }
 
 impl StatusCache {
-    fn entry(
+    pub(super) fn entry(
         &self,
         source: &Value,
         profile: &Value,
@@ -594,7 +594,7 @@ async fn release_package_root(hub: &Hub, source: &Value) -> Result<std::path::Pa
     Ok(tokio::task::spawn_blocking(move || release_root.canonicalize()).await??)
 }
 
-fn package_dir_in_release(release_root: &Path, pkg_key: &str) -> Option<std::path::PathBuf> {
+pub(super) fn package_dir_in_release(release_root: &Path, pkg_key: &str) -> Option<std::path::PathBuf> {
     let candidate = if pkg_key.is_empty() || pkg_key == "." {
         release_root.to_path_buf()
     } else {
@@ -863,14 +863,40 @@ async fn try_broker_mcp_login(
         }
         Some(BrokerServerState::Active {
             status: "connected",
-            ..
+            endpoint_info,
         }) => {
+            let cli_sync = super::mcp_auth_broker::canonicalize_endpoint(&endpoint_info.url)
+                .ok()
+                .and_then(|(can, _)| {
+                    let acct = super::mcp_auth_broker::normalize_account_label_for_hub(
+                        account_label.as_deref(),
+                    )
+                    .ok()?;
+                    Some((can, acct))
+                });
+            let cli_sync_report = if let Some((can, acct)) = cli_sync {
+                super::mcp_auth_broker::sync_hub_cli_configs_for_endpoint(
+                    hub,
+                    &can,
+                    &acct,
+                    Some(server_name),
+                    crate::headless_mcp::ProxySyncTransport::Stdio,
+                    false,
+                )
+                .await
+                .ok()
+            } else {
+                None
+            };
             let mut rows = request.rows(hub, input, bot.clone(), false).await?;
             strip_endpoints(&mut rows);
             let mut result = json!({
                 "brokerBacked": true,
                 "rows": rows,
             });
+            if let Some(report) = cli_sync_report {
+                result["cliSync"] = report;
+            }
             if input["partial"] == true {
                 result["partial"] = json!(true);
             }
@@ -961,6 +987,11 @@ async fn try_broker_mcp_login(
         info.allowed_oauth_hosts
     };
 
+    hub.mcp_broker.record_endpoint_server_name(
+        &info.url,
+        account_label.as_deref(),
+        server_name,
+    );
     let started = hub
         .mcp_broker
         .start_oauth_with_allowlist(
@@ -1007,6 +1038,26 @@ async fn try_broker_mcp_login(
         .context("等待浏览器 OAuth 2.1 授权回调超时")??;
 
         hub.extensions.auth_status.invalidate();
+        let cli_sync_report = if let Ok((can, _)) =
+            super::mcp_auth_broker::canonicalize_endpoint(&info.url)
+        {
+            let acct = super::mcp_auth_broker::normalize_account_label_for_hub(
+                account_label.as_deref(),
+            )
+            .unwrap_or_else(|_| "default".to_owned());
+            super::mcp_auth_broker::sync_hub_cli_configs_for_endpoint(
+                hub,
+                &can,
+                &acct,
+                Some(server_name),
+                crate::headless_mcp::ProxySyncTransport::Stdio,
+                false,
+            )
+            .await
+            .ok()
+        } else {
+            None
+        };
         let mut rows = request.rows(hub, input, bot.clone(), false).await?;
         strip_endpoints(&mut rows);
         let mut result = json!({
@@ -1014,6 +1065,9 @@ async fn try_broker_mcp_login(
             "loginCompleted": true,
             "rows": rows,
         });
+        if let Some(report) = cli_sync_report {
+            result["cliSync"] = report;
+        }
         if input["partial"] == true {
             result["partial"] = json!(true);
         }
@@ -1855,6 +1909,15 @@ esac
             .change(&hub, json!({"action": "sync-source", "id": "palm-device-toolkit"}))
             .unwrap();
 
+        // Pre-seed a foreign user-owned MCP entry in `home/.cursor/mcp.json` to verify `[P1-1]` preservation.
+        let home_dir = root.path().join("home");
+        fs::create_dir_all(home_dir.join(".cursor")).unwrap();
+        fs::write(
+            home_dir.join(".cursor/mcp.json"),
+            r#"{"mcpServers":{"user_owned_mcp":{"command":"npx","args":["-y","user-mcp"]}}}"#,
+        )
+        .unwrap();
+
         // 1) Trigger 1-time Broker OAuth 2.1 login from `p-codebuddy` (no native OAuth -> defaults to Broker!):
         let login_res = execute(
             &hub,
@@ -1885,6 +1948,36 @@ esac
             .await
             .unwrap();
         assert_eq!(summary.has_refresh_token, true);
+        assert!(
+            summary.cli_sync.is_some(),
+            "P1-1: OAuth callback must produce a cliSync report"
+        );
+
+        // `[P1-1]` & `[P2-4]`: Verify all 5 CLI config files on disk now contain zero-secret
+        // `tapd_taihu` proxy entries with explicit isolated env placeholders, zero upstream
+        // secrets, zero `kmg_` tokens, and intact foreign user entries!
+        for (cli, cfg_path) in
+            crate::headless_mcp::cli_named_mcp_config_targets(&home_dir, None)
+        {
+            let content = fs::read_to_string(&cfg_path).unwrap_or_else(|e| {
+                panic!("P1-1: expected {cli} config at {} after OAuth: {e}", cfg_path.display())
+            });
+            assert!(content.contains("tapd_taihu"), "missing tapd_taihu in {cli}");
+            assert!(content.contains("--mcp-proxy"), "missing --mcp-proxy in {cli}");
+            assert!(!content.contains("oauth_live_tapd_access_token_xyz"));
+            assert!(!content.contains("oauth_live_tapd_refresh_token_xyz"));
+            assert!(!content.contains("kmg_"));
+            if cli != "codex" {
+                assert!(
+                    content.contains("${env:KODE_MCP_GRANT_TOKEN_TAPD_TAIHU}"),
+                    "P2-4: {cli} must contain isolated env placeholder"
+                );
+            }
+        }
+        let cursor_seeded: Value =
+            serde_json::from_str(&fs::read_to_string(home_dir.join(".cursor/mcp.json")).unwrap())
+                .unwrap();
+        assert_eq!(cursor_seeded["mcpServers"]["user_owned_mcp"]["command"], "npx");
 
         // 2) Verify ALL 10 configured CLIs now report `brokerBacked: true, status: "connected"` for `tapd_taihu`,
         //    while `corp_native` (`native-only`) does NOT have `brokerBacked`!
@@ -2028,6 +2121,22 @@ esac
             .unwrap();
         assert!(tapd_native.get("brokerBacked").is_none());
         assert_eq!(tapd_native["status"], "manual");
+
+        // `[P1-1]`: Switching to `NativeOnly` (or calling `revoke_credential`) removes managed
+        // `tapd_taihu` proxy entries from all 5 CLI config files while preserving `user_owned_mcp`!
+        for (cli, cfg_path) in
+            crate::headless_mcp::cli_named_mcp_config_targets(&home_dir, None)
+        {
+            let content = fs::read_to_string(&cfg_path).unwrap();
+            assert!(
+                !content.contains("tapd_taihu"),
+                "P1-1: managed tapd_taihu must be cleaned from {cli} when no longer shareable"
+            );
+        }
+        let cursor_final: Value =
+            serde_json::from_str(&fs::read_to_string(home_dir.join(".cursor/mcp.json")).unwrap())
+                .unwrap();
+        assert_eq!(cursor_final["mcpServers"]["user_owned_mcp"]["command"], "npx");
 
         std::env::set_var("PATH", prev_path);
         oauth_srv.abort();
