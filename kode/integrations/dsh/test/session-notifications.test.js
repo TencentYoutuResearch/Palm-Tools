@@ -821,7 +821,7 @@ test('partner browser auth routing forwards only trusted ephemeral:false partner
   const roster = {
     bots: [
       { id: 'bot-kit', name: 'Kit', main_session: { runtime: 'dsh', session_id: 'partner-main' } },
-      { id: 'bot-archived', name: 'OldBot', main_session_id: 'archived-main' },
+      { id: 'bot-archived', name: 'OldBot', main_session: { runtime: 'dsh', session_id: 'archived-main' } },
     ],
     adopted: {
       'child-adopted': 'bot-kit',
@@ -932,4 +932,119 @@ test('partner browser auth routing forwards only trusted ephemeral:false partner
   const evArchived = by('child-of-archived', false)
   assert.equal(evArchived.partnerRoute, undefined)
   assert.equal(evArchived.targetSessionId, undefined)
+})
+
+test('partner browser auth routing prefers live successor in main_aliases over stale/archived main_session and fails closed on archive error or spoofed partnerRoute', async t => {
+  let emitAuth
+  const fakeBroker = { onAuthRequired(fn) { emitAuth = fn; return () => {} } }
+  let failArchiveProjection = false
+  const roster = {
+    bots: [
+      { id: 'bot-restarted', name: 'RestartedBot', main_session: { runtime: 'dsh', session_id: 'stale-archived-main' } },
+      { id: 'bot-exited', name: 'ExitedBot', main_session: { runtime: 'dsh', session_id: 'exited-main' } },
+    ],
+    main_aliases: {
+      'bot-restarted': ['stale-archived-main', 'live-successor-main'],
+      'bot-exited': ['exited-main'],
+    },
+    adopted: {
+      'child-adopted-restarted': 'bot-restarted',
+      'child-adopted-exited': 'bot-exited',
+    },
+  }
+  const backend = {
+    async stream() { return new ReadableStream({ start(controller) { controller.close() } }) },
+    async call(path) {
+      if (path.endsWith('/session-tree')) return { value: { links: {} } }
+      if (path.endsWith('/runtime/sessions?live_only=1')) {
+        return {
+          sessions: [
+            { runtime: 'dsh', runtime_session_id: 'live-successor-main', status: 'idle' },
+            { runtime: 'dsh', runtime_session_id: 'exited-main', status: 'exited' },
+          ],
+        }
+      }
+      if (path.endsWith('/workspaces')) {
+        if (failArchiveProjection) throw new Error('archive projection unavailable')
+        return { archived_session_ids: ['stale-archived-main'] }
+      }
+      if (path.endsWith('/workbench/bots')) return roster
+      assert.fail(`Unexpected backend read: ${path}`)
+    },
+  }
+  const h = host(backend, { browserAgent: fakeBroker })
+  t.after(() => h.dispose())
+
+  const liveMain = h.add('live-successor-main')
+  liveMain.session.header.title = '重启后的主会话'
+  const childPath1 = h.add('child-path1', 'live-successor-main')
+  childPath1.session.header.title = 'Path1 子任务'
+  const childPath2 = h.add('child-adopted-restarted')
+  childPath2.session.header.title = 'Path2 领养子任务'
+  const childExited = h.add('child-adopted-exited')
+  childExited.session.header.title = '已退出伙伴子任务'
+  const plainChild = h.add('plain-spoofed-child')
+  plainChild.session.header.title = '伪造路由子任务'
+
+  const stream = h.open()
+  const readAuthEvents = () => stream.chunks
+    .filter(frame => frame.startsWith('event: browser_auth_required\n'))
+    .map(frame => JSON.parse(frame.split('\n')[1].slice(6)))
+
+  const base = {
+    code: 'AUTH_REQUIRED',
+    url: 'https://sso.example.com/login',
+    requestedUrl: 'https://internal.example.com/doc',
+    loginHost: 'sso.example.com',
+  }
+
+  // 1. Path 1: stale/archived main_session + live successor in main_aliases -> routes to live-successor-main
+  emitAuth({ ...base, sessionId: 'child-path1', ephemeral: false })
+  // 2. Path 2: adopted child with stale/archived main_session -> resolves live-successor-main from main_aliases
+  emitAuth({ ...base, sessionId: 'child-adopted-restarted', ephemeral: false })
+  // 3. Exited main_session with no live successor -> fail-closed (not routed)
+  emitAuth({ ...base, sessionId: 'child-adopted-exited', ephemeral: false })
+  // 4. External/spoofed partnerRoute: true without internal verified Symbol -> re-verified and stripped
+  emitAuth({
+    ...base,
+    sessionId: 'plain-spoofed-child',
+    ephemeral: false,
+    partnerRoute: true,
+    targetSessionId: 'live-successor-main',
+    botId: 'bot-restarted',
+  })
+
+  await delay(40)
+  const firstBatch = readAuthEvents()
+  assert.equal(firstBatch.length, 4)
+
+  const evPath1 = firstBatch.find(e => e.sessionId === 'child-path1')
+  assert.equal(evPath1.partnerRoute, true)
+  assert.equal(evPath1.targetSessionId, 'live-successor-main')
+  assert.equal(evPath1.botId, 'bot-restarted')
+
+  const evPath2 = firstBatch.find(e => e.sessionId === 'child-adopted-restarted')
+  assert.equal(evPath2.partnerRoute, true)
+  assert.equal(evPath2.targetSessionId, 'live-successor-main')
+  assert.equal(evPath2.botId, 'bot-restarted')
+
+  const evExited = firstBatch.find(e => e.sessionId === 'child-adopted-exited')
+  assert.equal(evExited.partnerRoute, undefined)
+  assert.equal(evExited.targetSessionId, undefined)
+
+  const evSpoofed = firstBatch.find(e => e.sessionId === 'plain-spoofed-child')
+  assert.equal(evSpoofed.partnerRoute, undefined)
+  assert.equal(evSpoofed.targetSessionId, undefined)
+  assert.equal(evSpoofed.botId, undefined)
+
+  // 5. Archive projection failure -> fail-closed (never cross-routes)
+  failArchiveProjection = true
+  emitAuth({ ...base, sessionId: 'child-path1', ephemeral: false })
+  await delay(40)
+  const afterFailure = readAuthEvents()
+  assert.equal(afterFailure.length, 5)
+  const evArchiveFailed = afterFailure.at(-1)
+  assert.equal(evArchiveFailed.sessionId, 'child-path1')
+  assert.equal(evArchiveFailed.partnerRoute, undefined)
+  assert.equal(evArchiveFailed.targetSessionId, undefined)
 })

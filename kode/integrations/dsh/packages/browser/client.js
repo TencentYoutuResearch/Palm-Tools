@@ -910,7 +910,8 @@ function listen(sidebar, pages, selection) {
 function listenBackground(worker) {
   return listenLoop(worker, (command) => executeBackground(worker, command));
 }
-function installSidebarBrowserAgent(ctx, parseAddress) {
+function installSidebarBrowserAgent(ctx, parseAddress, { authQueueTtlMs = AUTH_QUEUE_TTL_MS } = {}) {
+  const queueTtlMs = Number.isFinite(authQueueTtlMs) && authQueueTtlMs > 0 ? authQueueTtlMs : AUTH_QUEUE_TTL_MS;
   const pages = /* @__PURE__ */ new Map();
   const localeBinding = bindKodeLocale(ctx);
   const partnerQueueMap = /* @__PURE__ */ new Map();
@@ -919,15 +920,39 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
   const EMPTY_QUEUE_ITEMS = Object.freeze([]);
   let partnerQueueRevision = 0;
   let partnerQueueSnapshot = Object.freeze({ revision: 0, host: "local" });
+  let partnerQueueEarliestExpiry = Infinity;
+  let partnerQueueExpiryTimer = null;
+  let partnerQueueNotifyScheduled = false;
   let activeTransport, resync, clearConflict;
   let partnerActions = null;
-  const publishPartnerQueue = () => {
-    partnerQueueRevision += 1;
-    partnerQueueItemsCache.clear();
-    partnerQueueSnapshot = Object.freeze({
-      revision: partnerQueueRevision,
-      host: activeTransport?.current ?? "local"
-    });
+  const clearPartnerQueueExpiryTimer = () => {
+    if (partnerQueueExpiryTimer !== null) {
+      clearTimeout(partnerQueueExpiryTimer);
+      partnerQueueExpiryTimer = null;
+    }
+  };
+  const recomputePartnerQueueExpiry = () => {
+    let earliest = Infinity;
+    for (const entry of partnerQueueMap.values()) {
+      const expiresAt = entry.updatedAt + queueTtlMs;
+      if (expiresAt < earliest) earliest = expiresAt;
+    }
+    partnerQueueEarliestExpiry = earliest;
+    return earliest;
+  };
+  const schedulePartnerQueueExpiry = () => {
+    clearPartnerQueueExpiryTimer();
+    const earliest = recomputePartnerQueueExpiry();
+    if (!Number.isFinite(earliest) || !partnerQueueMap.size) return;
+    const delayMs = Math.max(0, earliest - Date.now());
+    partnerQueueExpiryTimer = setTimeout(() => {
+      partnerQueueExpiryTimer = null;
+      if (prunePartnerQueue(Date.now())) publishPartnerQueue();
+      else schedulePartnerQueueExpiry();
+    }, delayMs);
+    partnerQueueExpiryTimer.unref?.();
+  };
+  const notifyPartnerQueueListeners = () => {
     for (const listener of partnerQueueListeners) {
       try {
         listener();
@@ -935,14 +960,25 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
       }
     }
   };
+  const publishPartnerQueue = () => {
+    partnerQueueRevision += 1;
+    partnerQueueItemsCache.clear();
+    partnerQueueSnapshot = Object.freeze({
+      revision: partnerQueueRevision,
+      host: activeTransport?.current ?? "local"
+    });
+    schedulePartnerQueueExpiry();
+    notifyPartnerQueueListeners();
+  };
   const prunePartnerQueue = (now = Date.now()) => {
     let removed = false;
     for (const [key, entry] of partnerQueueMap) {
-      if (now - entry.updatedAt >= AUTH_QUEUE_TTL_MS) {
+      if (now - entry.updatedAt >= queueTtlMs) {
         partnerQueueMap.delete(key);
         removed = true;
       }
     }
+    if (removed) recomputePartnerQueueExpiry();
     return removed;
   };
   const partnerAuthQueue = {
@@ -956,13 +992,29 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
     },
     getItems(sessionId) {
       if (typeof sessionId !== "string" || !sessionId) return EMPTY_QUEUE_ITEMS;
+      const now = Date.now();
+      if (partnerQueueMap.size > 0 && now >= partnerQueueEarliestExpiry && prunePartnerQueue(now)) {
+        partnerQueueRevision += 1;
+        partnerQueueItemsCache.clear();
+        partnerQueueSnapshot = Object.freeze({
+          revision: partnerQueueRevision,
+          host: activeTransport?.current ?? "local"
+        });
+        schedulePartnerQueueExpiry();
+        if (!partnerQueueNotifyScheduled) {
+          partnerQueueNotifyScheduled = true;
+          queueMicrotask(() => {
+            partnerQueueNotifyScheduled = false;
+            notifyPartnerQueueListeners();
+          });
+        }
+      }
       const host = activeTransport?.current ?? "local";
       const cacheKey = `${host}:${sessionId}`;
       if (partnerQueueItemsCache.has(cacheKey)) return partnerQueueItemsCache.get(cacheKey);
-      const now = Date.now();
       const list = [];
       for (const entry of partnerQueueMap.values()) {
-        if (now - entry.updatedAt >= AUTH_QUEUE_TTL_MS) continue;
+        if (now - entry.updatedAt >= queueTtlMs) continue;
         if (entry.host === host && entry.targetSessionId === sessionId) {
           list.push(Object.freeze({ ...entry }));
         }
@@ -1096,6 +1148,8 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
       const sessionId = current.getSnapshot().key;
       if (!host || !sessionId) return;
       const key = `${host}:${sessionId}`;
+      const now = Date.now();
+      pruneAuthMaps(now);
       const queuedForSource = partnerQueueMap.get(key);
       if (queuedForSource) {
         partnerQueueMap.delete(key);
@@ -1114,8 +1168,6 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
       const entry = pendingAuthReveals.get(key);
       if (entry) {
         pendingAuthReveals.delete(key);
-        const now = Date.now();
-        pruneAuthMaps(now);
         if (now - entry.receivedAt < AUTH_PENDING_TTL_MS && !recentAuthReveals.has(entry.dedupeKey)) {
           recordRecentAuthReveal(entry.dedupeKey, now);
           void revealAuthInSidebar(entry);
@@ -1207,6 +1259,7 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
     };
     partnerActions = {
       async openLogin(queueKey) {
+        if (prunePartnerQueue(Date.now())) publishPartnerQueue();
         const item = partnerQueueMap.get(queueKey);
         if (!item || disposed) return { ok: false };
         let validated;
@@ -1218,20 +1271,30 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
           publishPartnerQueue();
           return { ok: false, error: message };
         }
-        item.error = "";
-        item.opened = true;
-        item.target = validated;
-        item.displayUrl = sanitizeUrl(validated.url) ?? validated.url;
-        publishPartnerQueue();
-        await revealAuthInSidebar({
+        if (item.error) {
+          item.error = "";
+          publishPartnerQueue();
+        }
+        const revealed = await revealAuthInSidebar({
           sessionId: item.targetSessionId,
           host: item.host,
           target: validated,
           loginHost: item.loginHost || void 0
         });
+        if (!revealed) {
+          return { ok: false };
+        }
+        if (partnerQueueMap.get(queueKey) === item && !disposed) {
+          item.opened = true;
+          item.target = validated;
+          item.displayUrl = sanitizeUrl(validated.url) ?? validated.url;
+          item.error = "";
+          publishPartnerQueue();
+        }
         return { ok: true };
       },
       async resumeSession(queueKey) {
+        if (prunePartnerQueue(Date.now())) publishPartnerQueue();
         const item = partnerQueueMap.get(queueKey);
         if (!item || disposed) return { ok: false };
         if (item.resuming) return { ok: true, deduplicated: true };
@@ -1275,6 +1338,7 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
         }
       },
       async openSourceSession(queueKey) {
+        if (prunePartnerQueue(Date.now())) publishPartnerQueue();
         const item = partnerQueueMap.get(queueKey);
         if (!item || disposed) return { ok: false };
         if (item.openingSession) return { ok: true };
@@ -1466,6 +1530,7 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
       unbindNotifications();
       conflictedLease = void 0;
       partnerActions = null;
+      clearPartnerQueueExpiryTimer();
       partnerQueueMap.clear();
       publishPartnerQueue();
       pendingAuthReveals.clear();

@@ -261,6 +261,9 @@ export function createBrowserAgentBroker({
               const route = await Promise.resolve(resolveAuthRoute(authRequired, agent))
               if (route && route.partnerRoute === true && typeof route.targetSessionId === 'string' && route.targetSessionId && route.targetSessionId !== sessionId) {
                 Object.assign(authRequired, route)
+                for (const sym of Object.getOwnPropertySymbols(route)) {
+                  Object.defineProperty(authRequired, sym, { value: route[sym], enumerable: false })
+                }
               }
             } catch {}
           }

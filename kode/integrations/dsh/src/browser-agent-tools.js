@@ -80,7 +80,7 @@ export function registerBrowserAgentTools(agent, broker) {
           } else if (authRequired.partnerRoute === true && authRequired.targetSessionId && authRequired.targetSessionId !== authRequired.sessionId) {
             hint = ' 已向所属伙伴主会话的右侧浏览器栏发送待授权提示，请等待用户在伙伴主会话完成登录授权并点击「我已授权，继续」后重试。'
           } else {
-            hint = ' 已发送侧栏验证提示，请点击「去登录」并完成验证后重试。'
+            hint = ' 已自动在当前会话右侧浏览器栏打开登录/验证页面，请等待用户完成登录或验证后重试。'
           }
         }
         return { error: message + hint, code, ...(url ? { url } : {}), ...(loginHost ? { loginHost } : {}),

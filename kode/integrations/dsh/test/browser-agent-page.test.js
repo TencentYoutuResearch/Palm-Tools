@@ -1383,3 +1383,117 @@ test('partner main session queues multiple child auth requests in FIFO order, va
   assert.equal(openedTabs.some(tab => tab.sessionId === 'partner-main-conflict'), false, 'unfocused/409 window does not auto-open browser tab')
   assert.equal(pollCalls.filter(c => c.sessionId === 'partner-main-conflict').length, pollsBefore, '409 yield semantics remain intact')
 })
+
+test('partner auth queue expires items after TTL with no new events and openLogin only sets opened after reveal succeeds', { timeout: 5000 }, async t => {
+  const current = observable({ key: 'partner-main' })
+  const statusStore = observable(new Map([['partner-main', { running: false }]]))
+  const hostState = observable({ current: 'local', switching: false })
+  const doc = new EventTarget()
+  doc.visibilityState = 'visible'
+  doc.hasFocus = () => true
+  const win = new EventTarget()
+  Object.defineProperties(globalThis, {
+    document: { value: doc, configurable: true },
+    window: { value: win, configurable: true },
+    location: { value: new URL('https://dsh.example/'), configurable: true },
+  })
+  const authListeners = new Set()
+  const notifications = {
+    supports: () => false,
+    onBrowserAgentCommand: () => () => {},
+    onStreamState: () => () => {},
+    onBrowserAuthRequired: fn => { authListeners.add(fn); return () => authListeners.delete(fn) },
+  }
+  const emitAuth = (host, event) => { for (const fn of authListeners) fn(host, event) }
+  const resumeCalls = []
+  const transport = {
+    get current() { return hostState.getSnapshot().current },
+    getSnapshot: hostState.getSnapshot,
+    subscribe: hostState.subscribe,
+    async fetch(_path, init) {
+      const body = JSON.parse(init.body)
+      if (body.action === 'auth-resume') {
+        resumeCalls.push(body)
+        return Response.json({ ok: true })
+      }
+      return Response.json({ command: null, nonBlocking: true })
+    },
+  }
+  let allowOpenTab = false
+  const sidebarRight = {
+    commandTarget: () => ({ sessionId: current.getSnapshot().key }),
+    isExpanded: () => true,
+    toggleExpanded: () => {},
+    active: () => null,
+    tabsIn: () => [],
+    get openTab() {
+      return allowOpenTab ? () => {} : undefined
+    },
+  }
+  let cleanup
+  const scope = {
+    uiSession: { adapter: { current }, sessionStatus: statusStore },
+    kodeTransport: transport,
+    kodeNotifications: notifications,
+    effect(install) { cleanup = install() },
+  }
+  const bound = installSidebarBrowserAgent(
+    { inject(_names, install) { install(scope) }, sidebarRight },
+    href => ({ ok: true, target: { kind: 'https', url: href, title: new URL(href).hostname } }),
+    { authQueueTtlMs: 50 },
+  )
+  const queue = bound.partnerAuthQueue
+  t.after(() => {
+    cleanup?.()
+    delete globalThis.document
+    delete globalThis.window
+    delete globalThis.location
+  })
+
+  let notificationsCount = 0
+  const unsub = queue.subscribe(() => { notificationsCount += 1 })
+  t.after(unsub)
+
+  emitAuth('local', {
+    sessionId: 'child-ttl', sourceSessionId: 'child-ttl', targetSessionId: 'partner-main',
+    partnerRoute: true, sourceTitle: '过期测试', code: 'AUTH_REQUIRED', ephemeral: false,
+    url: 'https://sso.example.com/login', loginHost: 'sso.example.com',
+  })
+  // Warm the host:sessionId cache via getItems
+  const initialItems = queue.getItems('partner-main')
+  assert.equal(initialItems.length, 1)
+  assert.equal(initialItems[0].opened, false)
+
+  // P3: openLogin fails when revealAuthInSidebar cannot open tab -> opened stays false and returns { ok: false }
+  const failedOpen = await queue.openLogin('local:child-ttl')
+  assert.deepEqual(failedOpen, { ok: false })
+  assert.equal(queue.getItems('partner-main')[0].opened, false)
+
+  // When reveal succeeds, opened becomes true
+  allowOpenTab = true
+  const okOpen = await queue.openLogin('local:child-ttl')
+  assert.deepEqual(okOpen, { ok: true })
+  assert.equal(queue.getItems('partner-main')[0].opened, true)
+
+  // P2: with NO new events, the one-shot expiry timer removes the expired item and notifies subscribers
+  const revBeforeExpiry = queue.getSnapshot().revision
+  const countBeforeExpiry = notificationsCount
+  await new Promise(resolve => setTimeout(resolve, 90))
+  assert.ok(queue.getSnapshot().revision > revBeforeExpiry, 'expiry timer must publish queue update')
+  assert.ok(notificationsCount > countBeforeExpiry, 'expiry timer must notify subscribers')
+  assert.equal(queue.getItems('partner-main').length, 0, 'cached getItems must reflect expired removal')
+  assert.deepEqual(await queue.resumeSession('local:child-ttl'), { ok: false })
+  assert.equal(resumeCalls.length, 0, 'expired item cannot be resumed')
+
+  // P2: getItems also synchronously invalidates cache & drops expired entries when clock advances before timer fires
+  let fakeNow = Date.now()
+  t.mock.method(Date, 'now', () => fakeNow)
+  emitAuth('local', {
+    sessionId: 'child-clock', sourceSessionId: 'child-clock', targetSessionId: 'partner-main',
+    partnerRoute: true, sourceTitle: '缓存过期测试', code: 'AUTH_REQUIRED', ephemeral: false,
+    url: 'https://sso2.example.com/login', loginHost: 'sso2.example.com',
+  })
+  assert.equal(queue.getItems('partner-main').length, 1)
+  fakeNow += 60
+  assert.equal(queue.getItems('partner-main').length, 0, 'getItems must bypass stale cache once TTL elapsed')
+})

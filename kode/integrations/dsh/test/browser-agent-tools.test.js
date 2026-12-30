@@ -124,7 +124,7 @@ test('background challenge output accurately distinguishes ephemeral, partner-ro
     assert.match(result.error, /伙伴主会话.*右侧浏览器栏.*我已授权，继续/)
   }
 
-  // 3. Trusted non-partner / self-session keeps the direct sidebar verification hint
+  // 3. Trusted non-partner / self-session accurately describes auto-opening the sidebar browser
   {
     const authRequired = { sessionId: 'owner-1', code: 'AUTH_REQUIRED', ephemeral: false, url: 'https://app.example/' }
     const { agent, tool } = register(() => {
@@ -133,6 +133,7 @@ test('background challenge output accurately distinguishes ephemeral, partner-ro
       })
     })
     const result = await tool.execute({ action: 'navigate', url: authRequired.url }, { agent })
-    assert.match(result.error, /已发送侧栏验证提示.*去登录.*重试/)
+    assert.doesNotMatch(result.error, /点击「去登录」/)
+    assert.match(result.error, /已自动在当前会话右侧浏览器栏打开.*重试/)
   }
 })
