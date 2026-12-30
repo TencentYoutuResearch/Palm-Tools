@@ -219,7 +219,7 @@ export function extractSessionInheritToChildren(agent, profile, catalog, overlay
   const header = agent?.session?.header
   const inspect = obj => {
     if (!obj || typeof obj !== 'object') return
-    if (obj.delegationEnabled === false || obj.delegation_enabled === false) vetoed = true
+    if (obj.delegationEnabled === false || obj.delegation_enabled === false || obj.delegation?.enabled === false) vetoed = true
     if (obj.inheritToChildren === false || obj.inherit_to_children === false) vetoed = true
     if (obj.inheritToChildren === true || obj.inherit_to_children === true) authorized = true
     const rem = obj.remainingDepth ?? obj.remaining_depth
@@ -1081,14 +1081,19 @@ export async function apply(ctx, config = {}) {
       const hosts = ctx.get?.('kodeProjectHosts')
       const isRemoteHost = Boolean(args.host && !['local', '此计算机', '本机'].includes(args.host.trim()))
       if (isRemoteHost && args.runtime === 'tui' && (roleId || args.reasoning_effort !== undefined)) throw new Error('Remote delegated sessions require the DSH runtime.')
-      const catalog = roleId ? await readSessionCatalog(agent.id, signal) : null
+      const isCallerChild = Boolean(
+        childSession
+        || agent.session?.snapshotEvents?.().some(row => row?.type === 'plugin:kode/bot-runtime' && row?.data?.child),
+      )
+      const catalog = (roleId || isCallerChild) ? await readSessionCatalog(agent.id, signal) : null
       const selectedRole = catalog?.delegationRoles?.find(role => role.id === roleId)
       const isBotTarget = Boolean(botTarget?.botId) || selectedRole?.target_kind === 'bot' || selectedRole?.targetKind === 'bot'
       if (args.bot_session_mode !== undefined && !isBotTarget) throw new Error('bot_session_mode requires bot_id or a bot delegation role_id.')
       if (isRemoteHost && isBotTarget) throw new Error('Select the local Host for partner (bot) delegation.')
       const cappedRole = selectedRole && ['permissionCeiling', 'readOnly', 'maxDepth', 'maxChildren']
         .some(key => selectedRole[key] !== undefined)
-      const needsPermissionGate = cappedRole || (roleId && args.permission_mode !== undefined)
+      const callerHasDepthLimit = Number.isInteger(catalog?.remainingDepth) || Number.isInteger(catalog?.maxDepth)
+      const needsPermissionGate = cappedRole || callerHasDepthLimit || (roleId && args.permission_mode !== undefined)
       if (isRemoteHost && needsPermissionGate) throw new Error('Select the local Host for a delegation role with capability limits.')
       // Bridge validates task ownership before creating a worker and owns the
       // idempotency key for the complete task-backed dispatch.

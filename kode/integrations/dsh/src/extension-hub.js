@@ -41,7 +41,11 @@ function creationAllowedPluginIds(creation) {
 }
 
 function resolveChildInheritToChildren(bot, creation, header, link) {
-  if (bot?.delegation_enabled === false || bot?.delegationEnabled === false) return false
+  if (
+    bot?.delegation_enabled === false
+    || bot?.delegationEnabled === false
+    || bot?.delegation?.enabled === false
+  ) return false
   let vetoed = false
   let authorized = false
   for (const obj of [creation, header, header?.delegation, link]) {

@@ -476,8 +476,11 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
   assert.equal(deniedFromParent.blockedServers.has('tapd_taihu'), true)
 
   // 5) `[P1-3]` & `[P2-3]` & `[P1-1]` Three-generation nested delegation (`root -> child -> grandchild -> great-grandchild`)
-  //    driven through the REAL `sessionOverlayContext` (`treeHub.context(agent)` reading `bots` roster + `session-tree` links)
-  //    + `ensureDirectParentGrantsByServer` + `resolveHostNativeProfile` pipeline (ZERO manual `overlayContext` injection!):
+  //    driven through the REAL production contracts:
+  //    - `session-tree` links carry ONLY real `session_tree.rs` fields (`{ parent, kind, title, created }` — ZERO injected depth fields!)
+  //    - `GET /api/v1/messaging/session-tools/catalog?session_id=...` returns real `session_tools.rs` `session_policy` depth fields
+  //      (`delegationDepth` / `maxDepth` / `remainingDepth` from `role_session:*`, or omitted when no `role_session:*` record exists)
+  //    - `treeHub.context(agent)` (`sessionOverlayContext`) + `ensureDirectParentGrantsByServer` + `resolveHostNativeProfile`!
   const treeGrants = new Map()
   const pendingParentMints = new Map()
   const treeGrantsMeta = new Map()
@@ -487,7 +490,7 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
     bots: [{
       id: 'violet',
       name: 'Violet',
-      delegation_enabled: true,
+      delegation: { enabled: true },
       main_session: { session_id: 'sess-dsh-main' },
       skills: [],
       updated_at: 1,
@@ -496,14 +499,26 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
     main_aliases: { violet: ['sess-root'] },
     adopted: {},
   }
+  // Exact `session_tree.rs:55-99` `linked_value` shape — NO `maxDepth`/`delegationDepth`/`remainingDepth` on `treeLinks`!
   const treeLinks = {
-    'sess-1st-from-dsh': { parent: 'sess-dsh-main' },
-    'sess-child-no-inherit': { parent: 'sess-root', maxDepth: 1, delegationDepth: 1, remainingDepth: 0 },
-    'sess-grandchild-blocked': { parent: 'sess-child-no-inherit', delegationDepth: 2 },
-    'sess-child-ro-sub': { parent: 'sess-root', maxDepth: 2, delegationDepth: 1, remainingDepth: 1 },
-    'sess-grandchild-escalate': { parent: 'sess-child-ro-sub', maxDepth: 2, delegationDepth: 2, remainingDepth: 0 },
-    'sess-grandchild-ro': { parent: 'sess-child-ro-sub', maxDepth: 2, delegationDepth: 2, remainingDepth: 0 },
-    'sess-great-grandchild-blocked': { parent: 'sess-grandchild-ro', maxDepth: 2, delegationDepth: 3, remainingDepth: 0 },
+    'sess-1st-from-dsh': { parent: 'sess-dsh-main', kind: 'subtask', title: 'Feat-First Order', created: 1700000001 },
+    'sess-child-unrecorded': { parent: 'sess-root', kind: 'helper', title: 'Feat-Unrecorded Child', created: 1700000002 },
+    'sess-child-no-inherit': { parent: 'sess-root', kind: 'subtask', title: 'Bug-Single Hop', created: 1700000003 },
+    'sess-grandchild-blocked': { parent: 'sess-child-no-inherit', kind: 'helper', title: 'Bug-Blocked Hop', created: 1700000004 },
+    'sess-child-ro-sub': { parent: 'sess-root', kind: 'subtask', title: 'MR-Review Multi Hop', created: 1700000005 },
+    'sess-grandchild-escalate': { parent: 'sess-child-ro-sub', kind: 'helper', title: 'Bug-Escalate Hop', created: 1700000006 },
+    'sess-grandchild-ro': { parent: 'sess-child-ro-sub', kind: 'helper', title: 'MR-Audit Subtask', created: 1700000007 },
+    'sess-great-grandchild-blocked': { parent: 'sess-grandchild-ro', kind: 'helper', title: 'Bug-Too Deep', created: 1700000008 },
+  }
+  // Exact `session_tools.rs` `session-tools/catalog` response payloads backed by `role_session:*`
+  // (note `sess-1st-from-dsh`, `sess-root`, and `sess-child-unrecorded` intentionally have NO `role_session:*` depth fields -> fail-closed!):
+  const sessionCatalogBySessionId = {
+    'sess-child-no-inherit': { delegationDepth: 1, maxDepth: 1, remainingDepth: 0 },
+    'sess-grandchild-blocked': { delegationDepth: 2, maxDepth: 1, remainingDepth: 0 },
+    'sess-child-ro-sub': { delegationDepth: 1, maxDepth: 2, remainingDepth: 1 },
+    'sess-grandchild-escalate': { delegationDepth: 2, maxDepth: 2, remainingDepth: 0 },
+    'sess-grandchild-ro': { delegationDepth: 2, maxDepth: 2, remainingDepth: 0 },
+    'sess-great-grandchild-blocked': { delegationDepth: 3, maxDepth: 2, remainingDepth: 0 },
   }
   const treeConnectors = [
     { id: 'conn-private', bot_id: 'violet', type: 'mcp', name: 'PrivateOnly', enabled: true, inheritToChildren: false, config: { app_id: 'private_conn', url: 'https://private.corp.example/mcp' } },
@@ -514,6 +529,19 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
       if (path === '/api/v1/messaging/workbench/agent-hub') return hubSnapshot
       if (path === '/api/v1/messaging/workbench/bots') return treeRoster
       if (path === '/api/v1/messaging/workbench/documents/session-tree') return { value: { links: treeLinks } }
+      if (path.startsWith('/api/v1/messaging/session-tools/catalog')) {
+        const parsedUrl = new URL(path, 'http://127.0.0.1')
+        const sid = parsedUrl.searchParams.get('session_id') ?? ''
+        const bot = treeRoster.bots[0]
+        const delegationEnabled = bot?.delegation?.enabled !== false
+        const depthFields = sessionCatalogBySessionId[sid] ?? {}
+        return {
+          botId: 'violet',
+          delegationEnabled,
+          delegationRoles: [],
+          ...depthFields,
+        }
+      }
       if (path === MCP_BROKER_PATH) {
         treeCalls.push(body)
         if (body.action === 'list') {
@@ -583,6 +611,7 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
     },
   }
   const treeHub = new ExtensionHub(treeBackend)
+  const readTreeSessionCatalog = id => treeBackend.call(`/api/v1/messaging/session-tools/catalog?session_id=${encodeURIComponent(id)}`)
   const liveAgents = new Map()
 
   // Legitimate 1st-order ACP child whose parent is a live `dsh` partner main session (`sess-dsh-main`):
@@ -610,6 +639,7 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
     hub: treeHub,
     backend: treeBackend,
     readBotConnectors: async () => treeConnectors,
+    readSessionCatalog: readTreeSessionCatalog,
   })
   assert.equal(dshParentMap instanceof Map, true)
   assert.equal(dshParentMap.has('tapd_taihu'), true)
@@ -622,12 +652,13 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
     profile: claudeBase,
     overlayContext: firstOrderCtx,
     readBotConnectors: async () => treeConnectors,
+    readSessionCatalog: readTreeSessionCatalog,
     parentGrantsByServer: dshParentMap,
   })
   // `private_conn` (`inheritToChildren: false` on connector) fails closed on 1st-order child, while `shared_conn` & `tapd_taihu` inherit via `parentGrantId`!
   assert.deepEqual(acpPluginServers(firstOrderResolved, { http: true }).map(s => s.name), ['shared_conn', 'tapd_taihu'])
 
-  // Now test full 3-generation ACP tree via `treeHub.context(agent)` (`sessionOverlayContext`):
+  // Now test full 3-generation ACP tree via `treeHub.context(agent)` (`sessionOverlayContext`) + `readSessionCatalog`:
   const rootSess = {
     id: 'sess-root',
     session: { header: {}, snapshotEvents: () => [{ type: 'plugin:kode/bot-runtime', data: { botId: 'violet', child: false } }] },
@@ -643,12 +674,36 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
     profile: claudeBase,
     overlayContext: rootCtx,
     readBotConnectors: async () => treeConnectors,
+    readSessionCatalog: readTreeSessionCatalog,
     parentGrantsByServer: findParentGrantsByServer(rootSess, treeGrants),
     onBrokerGrantsMinted: m => treeGrants.set('sess-root', { ...m, child: false }),
   })
   const rootGrantId = treeGrants.get('sess-root').grantsByServer.get('tapd_taihu').grantId
 
-  // Generation 2 (`child` with `maxDepth: 1, remainingDepth: 0` -> `sessionOverlayContext` produces `inheritToChildren: false`):
+  // Unrecorded child (no `role_session:*` depth fields in `session-tools/catalog`) MUST default to `inheritToChildren: false` fail-closed!
+  const unrecordedChildSess = {
+    id: 'sess-child-unrecorded',
+    session: { header: { parentSession: 'sess-root' }, snapshotEvents: () => [] },
+  }
+  await resolveHostNativeProfile({
+    hub: treeHub,
+    backend: treeBackend,
+    baseProfile: claudeBase,
+    agent: unrecordedChildSess,
+    profile: claudeBase,
+    overlayContext: await treeHub.context(unrecordedChildSess),
+    readBotConnectors: async () => treeConnectors,
+    readSessionCatalog: readTreeSessionCatalog,
+    parentGrantsByServer: findParentGrantsByServer(unrecordedChildSess, treeGrants),
+    onBrokerGrantsMinted: m => treeGrants.set('sess-child-unrecorded', { ...m, child: true }),
+  })
+  assert.equal(
+    treeGrants.get('sess-child-unrecorded').grantsByServer.get('tapd_taihu').inheritToChildren,
+    false,
+    'child with no depth record in session-tools/catalog must fail-closed to inheritToChildren:false',
+  )
+
+  // Generation 2 (`child` with `maxDepth: 1, remainingDepth: 0` in `session-tools/catalog` -> `inheritToChildren: false`):
   const childNoInheritSess = {
     id: 'sess-child-no-inherit',
     session: {
@@ -658,7 +713,8 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
   }
   const childNoInheritCtx = await treeHub.context(childNoInheritSess)
   assert.equal(childNoInheritCtx.child, true)
-  assert.equal(childNoInheritCtx.inheritToChildren, false)
+  // Real `session-tree` link has no depth fields, so `sessionOverlayContext` leaves `inheritToChildren` undefined until `readSessionCatalog` resolves it:
+  assert.equal(childNoInheritCtx.inheritToChildren, undefined)
   await resolveHostNativeProfile({
     hub: treeHub,
     backend: treeBackend,
@@ -667,11 +723,13 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
     profile: claudeBase,
     overlayContext: childNoInheritCtx,
     readBotConnectors: async () => treeConnectors,
+    readSessionCatalog: readTreeSessionCatalog,
     parentGrantsByServer: findParentGrantsByServer(childNoInheritSess, treeGrants),
     onBrokerGrantsMinted: m => treeGrants.set('sess-child-no-inherit', { ...m, child: true }),
   })
   const childNoInheritGrantId = treeGrants.get('sess-child-no-inherit').grantsByServer.get('tapd_taihu').grantId
   assert.notEqual(childNoInheritGrantId, rootGrantId)
+  assert.equal(treeGrants.get('sess-child-no-inherit').grantsByServer.get('tapd_taihu').inheritToChildren, false)
 
   // Generation 3a (`grandchild` under `sess-child-no-inherit`): MUST hit `childNoInheritGrantId` (NOT `rootGrantId`!) and fail closed!
   const grandchildBlockedSess = {
@@ -694,6 +752,7 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
     profile: claudeBase,
     overlayContext: grandchildBlockedCtx,
     readBotConnectors: async () => treeConnectors,
+    readSessionCatalog: readTreeSessionCatalog,
     parentGrantsByServer: resolvedDirectParentMap,
     onBrokerGrantsMinted: m => treeGrants.set('sess-grandchild-blocked', { ...m, child: true }),
   })
@@ -702,8 +761,9 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
   assert.ok(grandchildCalls.every(c => c.parentGrantId !== rootGrantId), 'grandchild must NOT climb past child to rootGrantId')
   assert.deepEqual(acpPluginServers(grandchildBlockedProfile, { http: true }), [])
 
-  // Generation 3b (`child` with `maxDepth: 2, delegationDepth: 1, remainingDepth: 1` in `session-tree` ->
-  // REAL `sessionOverlayContext` produces `inheritToChildren: true` without any manual field injection!):
+  // Generation 3b (`child` with `delegationDepth: 1, maxDepth: 2, remainingDepth: 1` from `session-tools/catalog` ->
+  // `resolveHostNativeProfile` + `extractSessionInheritToChildren` derives `inheritToChildren: true` from real backend catalog,
+  // while `bot.delegation.enabled === false` or `catalog.delegationEnabled === false` vetoes it fail-closed!):
   const childReadOnlySubdelegatingSess = {
     id: 'sess-child-ro-sub',
     session: {
@@ -712,10 +772,30 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
     },
   }
   const childRoSubCtx = await sessionOverlayContext(treeRoster, treeLinks, childReadOnlySubdelegatingSess)
+  const childRoSubCatalog = await readTreeSessionCatalog('sess-child-ro-sub')
   assert.equal(childRoSubCtx.child, true)
-  assert.equal(childRoSubCtx.inheritToChildren, true, 'P2-3: real sessionOverlayContext must derive inheritToChildren:true from multi-hop delegation budget')
-  assert.equal(extractSessionInheritToChildren(childReadOnlySubdelegatingSess, claudeBase, { delegationEnabled: true }, childRoSubCtx), true)
-  assert.equal(extractSessionInheritToChildren(childReadOnlySubdelegatingSess, claudeBase, { delegationEnabled: false }, childRoSubCtx), false)
+  assert.equal(childRoSubCtx.inheritToChildren, undefined, 'real session-tree links contain no depth fields')
+  assert.equal(
+    extractSessionInheritToChildren(childReadOnlySubdelegatingSess, claudeBase, childRoSubCatalog, childRoSubCtx),
+    true,
+    'P2-3: real session-tools/catalog remainingDepth:1 / maxDepth:2 must authorize inheritToChildren:true',
+  )
+  assert.equal(
+    extractSessionInheritToChildren(childReadOnlySubdelegatingSess, claudeBase, { ...childRoSubCatalog, delegationEnabled: false }, childRoSubCtx),
+    false,
+    'P2-3: delegationEnabled:false must veto inheritToChildren fail-closed',
+  )
+  const disabledBotRoster = {
+    ...treeRoster,
+    bots: [{ ...treeRoster.bots[0], delegation: { enabled: false } }],
+  }
+  const disabledBotCtx = await sessionOverlayContext(disabledBotRoster, treeLinks, childReadOnlySubdelegatingSess)
+  assert.equal(disabledBotCtx.inheritToChildren, false)
+  assert.equal(
+    extractSessionInheritToChildren(childReadOnlySubdelegatingSess, claudeBase, childRoSubCatalog, disabledBotCtx),
+    false,
+    'P2-3: bot.delegation.enabled:false in roster must veto catalog remainingDepth:1 fail-closed',
+  )
 
   await resolveHostNativeProfile({
     hub: treeHub,
@@ -725,7 +805,7 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
     profile: claudeBase,
     overlayContext: await treeHub.context(childReadOnlySubdelegatingSess),
     readBotConnectors: async () => treeConnectors,
-    readSessionCatalog: async () => ({ delegationEnabled: true }),
+    readSessionCatalog: readTreeSessionCatalog,
     parentGrantsByServer: findParentGrantsByServer(childReadOnlySubdelegatingSess, treeGrants),
     onBrokerGrantsMinted: m => treeGrants.set('sess-child-ro-sub', { ...m, child: true }),
   })
@@ -747,6 +827,7 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
     profile: claudeBase,
     overlayContext: await treeHub.context(grandchildEscalateSess),
     readBotConnectors: async () => treeConnectors,
+    readSessionCatalog: readTreeSessionCatalog,
     parentGrantsByServer: findParentGrantsByServer(grandchildEscalateSess, treeGrants),
   })
   assert.deepEqual(acpPluginServers(escalatedProfile, { http: true }), [], 'grandchild escalating readOnly:false over readOnly:true child must fail closed')
@@ -759,7 +840,12 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
     },
   }
   const grandchildRoCtx = await treeHub.context(grandchildRoSess)
-  assert.equal(grandchildRoCtx.inheritToChildren, false, 'P2-3: grandchild at remainingDepth=0 must drop inheritToChildren back to false')
+  const grandchildRoCatalog = await readTreeSessionCatalog('sess-grandchild-ro')
+  assert.equal(
+    extractSessionInheritToChildren(grandchildRoSess, claudeBase, grandchildRoCatalog, grandchildRoCtx),
+    false,
+    'P2-3: grandchild at remainingDepth=0 in session-tools/catalog must drop inheritToChildren back to false',
+  )
   const grandchildRoProfile = await resolveHostNativeProfile({
     hub: treeHub,
     backend: treeBackend,
@@ -768,10 +854,12 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
     profile: claudeBase,
     overlayContext: grandchildRoCtx,
     readBotConnectors: async () => treeConnectors,
+    readSessionCatalog: readTreeSessionCatalog,
     parentGrantsByServer: findParentGrantsByServer(grandchildRoSess, treeGrants),
     onBrokerGrantsMinted: m => treeGrants.set('sess-grandchild-ro', { ...m, child: true }),
   })
   assert.deepEqual(acpPluginServers(grandchildRoProfile, { http: true }).map(s => s.name), ['shared_conn', 'tapd_taihu'])
+  assert.equal(treeGrants.get('sess-grandchild-ro').grantsByServer.get('tapd_taihu').inheritToChildren, false)
   assert.ok(treeCalls.filter(c => c.action === 'mint-grant').slice(-2).some(c => c.parentGrantId === childRoGrantId))
 
   // Generation 4 (`great-grandchild` under `sess-grandchild-ro` where `remainingDepth: 0`): blocked fail-closed!
@@ -790,6 +878,7 @@ test('DSH mintBrokerMcpServers, resolveHostNativeProfile, and AcpSession enforce
     profile: claudeBase,
     overlayContext: await treeHub.context(greatGrandchildSess),
     readBotConnectors: async () => treeConnectors,
+    readSessionCatalog: readTreeSessionCatalog,
     parentGrantsByServer: findParentGrantsByServer(greatGrandchildSess, treeGrants),
   })
   assert.deepEqual(acpPluginServers(greatGrandchildProfile, { http: true }), [], '4th-gen exceeding maxDepth=2 must fail closed')
@@ -1086,6 +1175,13 @@ test('E2E Broker <-> CLI / ACP wire: mock OAuth 2.1 upstream -> 1x Broker login 
   // Antigravity receives BOTH `tapd_taihu` and `palm-device-toolkit_tapd_taihu` zero-secret stdio proxy overrides!
   assert.deepEqual(parentServers.map(s => s.name), ['tapd_taihu', 'palm-device-toolkit_tapd_taihu'])
 
+  // `[P2-3]` Live Rust HTTP endpoint check: unrecorded session omits depth fields and succeeds with admin `?session_id=`!
+  const liveUnrecordedCat = await hubProc.client.call('/api/v1/messaging/session-tools/catalog?session_id=e2e-child-sess')
+  assert.equal(liveUnrecordedCat.delegationDepth, undefined)
+  assert.equal(liveUnrecordedCat.remainingDepth, undefined)
+  assert.equal(liveUnrecordedCat.maxDepth, undefined)
+
+  let childMinted = null
   const resolvedChild = await resolveHostNativeProfile({
     hub: extHub,
     backend: hubProc.client,
@@ -1102,8 +1198,11 @@ test('E2E Broker <-> CLI / ACP wire: mock OAuth 2.1 upstream -> 1x Broker login 
     },
     profile: profiles.find(p => p.id === 'e2e-claude'),
     overlayContext: { botId, child: true },
+    readSessionCatalog: id => hubProc.client.call(`/api/v1/messaging/session-tools/catalog?session_id=${encodeURIComponent(id)}`),
     parentGrantsByServer: parentMinted.grantsByServer,
+    onBrokerGrantsMinted: m => { childMinted = m },
   })
+  assert.equal(childMinted.grantsByServer.get('tapd_taihu').inheritToChildren, false)
   const childServers = acpPluginServers(resolvedChild, { http: true })
   assert.equal(childServers.length, 1)
   const childProxy = childServers[0]
