@@ -653,7 +653,12 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
         "snapshot": snapshot, "devices": devices,
         "pending_inbox_count": state.inbox.len().saturating_sub(state.receipts.len()), "pending_proposals_count": pending_proposals_count
     });
-    super::pa_identity::project(local.hub.as_deref(), &mut result);
+    let disk = if local.hub.is_none() {
+        super::pa_home::standalone_home(&ctx).ok()
+    } else {
+        None
+    };
+    super::pa_identity::project(local.hub.as_deref(), disk.as_deref(), &mut result);
     Ok(Json(result))
 }
 

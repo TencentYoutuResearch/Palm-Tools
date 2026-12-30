@@ -111,6 +111,23 @@ fn document_validators() {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct DocumentUpdate { expected_revision: u64, value: serde_json::Value }
+
+/// `pa_identity::project_scene` derives the mobile wallpaper fields from this
+/// one preference. Other session-index churn (tab/agent/workspace writes) must
+/// not wake the relay document sync.
+fn scene_mode(value: &serde_json::Value) -> Option<String> {
+    value
+        .pointer("/presentation/interface/avatarBackground")?
+        .as_str()
+        .map(str::to_owned)
+}
+fn shared_scene_mode(hub: &super::super::Hub) -> Option<String> {
+    hub.store
+        .shared_document("session-index")
+        .ok()
+        .and_then(|doc| scene_mode(&doc["value"]))
+}
+
 pub(super) async fn save_workbench_document(State(hub): State<Arc<Hub>>, h: HeaderMap, Path(key): Path<String>, Json(update): Json<DocumentUpdate>) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?; document_key(&key)?;
     if key == super::super::delegation_roles::KEY {
@@ -141,6 +158,19 @@ pub(super) async fn save_workbench_document(State(hub): State<Arc<Hub>>, h: Head
     }
     if key == "agents" {
         return Ok(Json(tokio::task::spawn_blocking(move || { let _gate=hub.gate.lock(); super::super::agents::save(&hub,update.expected_revision,update.value) }).await.map_err(anyhow::Error::from)??));
+    }
+    if key == "session-index" {
+        // The wallpaper toggle is written here, not through PUT /pa/config.
+        // Mirror its decorated PA config to the relay only when that mode
+        // actually changed, so mobile sees name/avatar/wallpaper updates.
+        let before = shared_scene_mode(&hub);
+        let saved = hub.store.save_document(&key, update.expected_revision, update.value)?;
+        if before != shared_scene_mode(&hub) {
+            if let Some(ctx) = hub.ctx.upgrade() {
+                tokio::spawn(async move { super::super::pa_home::sync(&ctx, &hub).await });
+            }
+        }
+        return Ok(Json(saved));
     }
     Ok(Json(hub.store.save_document(&key, update.expected_revision, update.value)?))
 }
@@ -526,5 +556,136 @@ mod transcript_tests {
         assert!(batch.tabs[0].session_id.is_none());
         assert!(batch.tabs[1].backend_key.is_none());
         assert_eq!(batch.tabs[2].session_id.as_deref(), Some("abc"));
+    }
+}
+
+#[cfg(test)]
+mod scene_sync_tests {
+    use super::*;
+    use axum::routing::{get, post};
+    use std::{path::Path, time::Duration};
+
+    fn fixture(base: &Path) -> (Arc<crate::Ctx>, Arc<Hub>) {
+        let ctx = crate::build_test_ctx(crate::Config::default(), "fixture".into());
+        let hub = Hub::open(
+            super::super::super::Config {
+                node_id: "pa-scene-sync".into(),
+                database: base.join("test.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+        (ctx, hub)
+    }
+
+    fn headers() -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert("authorization", "Bearer fixture".parse().unwrap());
+        h
+    }
+
+    fn index(background: &str, native: bool) -> serde_json::Value {
+        json!({
+            "version": 1,
+            "presentation": {"interface": {"avatarBackground": background}},
+            "native_sessions": if native { json!([{"session_id": "other"}]) } else { json!([]) }
+        })
+    }
+
+    async fn save(hub: &Arc<Hub>, revision: u64, value: serde_json::Value) {
+        let result = save_workbench_document(
+            State(hub.clone()),
+            headers(),
+            Path("session-index".to_owned()),
+            Json(DocumentUpdate { expected_revision: revision, value }),
+        )
+        .await;
+        assert!(result.is_ok(), "session-index write was rejected");
+    }
+
+    #[test]
+    fn scene_mode_only_tracks_the_wallpaper_toggle() {
+        assert_eq!(scene_mode(&index("off", false)).as_deref(), Some("off"));
+        assert_eq!(scene_mode(&index("motion", true)).as_deref(), Some("motion"));
+        assert_eq!(scene_mode(&json!({"version": 1})), None);
+        assert_eq!(scene_mode(&json!({"presentation": {"interface": {}}})), None);
+        assert_eq!(scene_mode(&json!({"presentation": {"interface": {"avatarBackground": 1}}})), None);
+    }
+
+    /// The DSH wallpaper toggle writes session-index, not /api/v1/pa/config.
+    /// Its decorated PA config (name + gallery/custom avatar + wallpaper) must
+    /// reach the relay's config document without waiting for a config edit.
+    #[tokio::test]
+    async fn wallpaper_toggle_mirrors_custom_identity_to_the_relay() {
+        use crate::messaging::pa_home;
+        let captured: Arc<parking_lot::Mutex<Vec<serde_json::Value>>> = Arc::new(Default::default());
+        let captured_post = captured.clone();
+        let app = axum::Router::new()
+            .route(
+                "/api/v1/pa/document-sync",
+                get(|| async { Json(json!({})) }).post(move |Json(body): Json<serde_json::Value>| {
+                    let captured_post = captured_post.clone();
+                    async move {
+                        captured_post.lock().push(body.clone());
+                        Json(body)
+                    }
+                }),
+            )
+            .route("/api/v1/pa/rehydrate", post(|| async { Json(json!({"ok": true})) }));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (ctx, hub) = fixture(tmp.path());
+        let dir = pa_home::ensure_pa_home(&hub).unwrap();
+        let mut c = pa_home::config(&dir).unwrap();
+        c["name"] = json!("智姬");
+        c["avatar"] = json!("gallery/Kode娘");
+        pa_home::persist(&dir, &c).unwrap();
+        hub.store.save_document("session-index", 0, index("still", false)).unwrap();
+
+        let cloud_cfg = tmp.path().join("cloud.json");
+        std::fs::write(
+            &cloud_cfg,
+            json!({
+                "installation_id": "pa-scene-sync",
+                "active_backend_id": "relay",
+                "backends": [{
+                    "id": "relay", "name": "test",
+                    "server_url": format!("http://127.0.0.1:{port}"),
+                    "kind": "account_relay",
+                    "account": {
+                        "issuer": "https://id.example.com", "user_id": "user",
+                        "access_token": "pa-token", "refresh_token": "r",
+                        "expires_at": crate::now_ms() + 3_600_000
+                    }
+                }]
+            }).to_string(),
+        ).unwrap();
+        let _manager = crate::cloud_sync::CloudSyncManager::isolated_for_test(ctx, cloud_cfg);
+
+        // A custom inline avatar also has to survive the projection.
+        c["avatar"] = json!("data:image/png;base64,YQ==");
+        pa_home::persist(&dir, &c).unwrap();
+        save(&hub, 1, index("off", false)).await;
+        for _ in 0..100 {
+            if !captured.lock().is_empty() { break; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let payload = captured.lock().first().cloned().expect("wallpaper toggle must mirror config");
+        let config = &payload["config"];
+        assert_eq!(config["name"], "智姬");
+        assert_eq!(config["avatar"], "data:image/png;base64,YQ==");
+        assert_eq!(config["avatar_image"]["id"].as_str().unwrap().len(), 32);
+        assert_eq!(config["background_display"], "off");
+        assert!(config["background_image"].is_null());
+
+        // Unrelated session-index churn must not wake the document sync.
+        save(&hub, 2, index("off", true)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(captured.lock().len(), 1);
+        server.abort();
     }
 }

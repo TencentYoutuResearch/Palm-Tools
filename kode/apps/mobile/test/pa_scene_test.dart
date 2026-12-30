@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -72,6 +73,84 @@ void main() {
       expect(paGalleryAsset('gallery/../bad'), isNull);
     },
   );
+
+  test(
+    'PA DTOs parse a custom portrait, gallery avatar and wallpaper together',
+    () {
+      const avatarId = 'abcdef0123456789abcdef0123456789';
+      final json = <String, dynamic>{
+        'name': '智姬',
+        'avatar': 'gallery/混元娘',
+        'avatar_image': {'id': avatarId, 'mime': 'image/png'},
+        'background_display': 'still',
+        'background_image': {'id': id, 'mime': 'image/webp'},
+        'sop_rules_count': 4,
+      };
+      final config = PaConfigInfo.fromJson(json);
+      expect(config.name, '智姬');
+      expect(config.avatar, 'gallery/混元娘');
+      expect(config.avatarImage?.id, avatarId);
+      expect(config.backgroundImage?.id, id);
+      expect(config.backgroundEnabled, isTrue);
+      expect(config.sopRulesCount, 4);
+      expect(
+        paGalleryAsset('gallery/混元娘', scene: true),
+        'assets/gallery/混元娘/background.webp',
+      );
+
+      final state = PaStateResponse.fromJson({
+        ...json,
+        'pa_state': {'primary_device_id': 'primary'},
+      }).paState;
+      expect(state.name, '智姬');
+      expect(state.avatarImage?.id, avatarId);
+      expect(state.backgroundImage?.id, id);
+      expect(state.backgroundEnabled, isTrue);
+
+      // An off toggle and an inline portrait must not resurrect a wallpaper.
+      final inline = PaConfigInfo.fromJson({
+        'name': '智姬',
+        'avatar_image': 'data:image/png;base64,YQ==',
+        'background_display': 'off',
+      });
+      expect(inline.avatar, 'data:image/png;base64,YQ==');
+      expect(inline.avatarImage, isNull);
+      expect(inline.backgroundEnabled, isFalse);
+      expect(paGalleryAsset(inline.avatar), isNull);
+    },
+  );
+
+  testWidgets('PaScene paints the bundled gallery wallpaper unless disabled', (
+    tester,
+  ) async {
+    const identity = (
+      name: '智姬',
+      avatar: 'gallery/混元娘' as String?,
+      avatarImage: null as SessionImageRef?,
+      backgroundImage: null as SessionImageRef?,
+      backgroundEnabled: true,
+      sopRulesCount: 0,
+    );
+    await tester.pumpWidget(const MaterialApp(home: PaScene(identity)));
+    final image = tester.widget<Image>(find.byType(Image));
+    expect(
+      (image.image as AssetImage).assetName,
+      'assets/gallery/混元娘/background.webp',
+    );
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: PaScene((
+          name: '智姬',
+          avatar: 'gallery/混元娘' as String?,
+          avatarImage: null as SessionImageRef?,
+          backgroundImage: null as SessionImageRef?,
+          backgroundEnabled: false,
+          sopRulesCount: 0,
+        )),
+      ),
+    );
+    expect(find.byType(Image), findsNothing);
+  });
 
   test('packaged PA stills match the desktop gallery', () async {
     for (final name in [
