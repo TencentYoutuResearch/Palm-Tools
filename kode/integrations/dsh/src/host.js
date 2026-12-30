@@ -136,6 +136,7 @@ export async function apply(ctx, config = {}) {
   ctx.provide?.('kodeBotTasks', kodeBotTasks)
   let activityChanged = () => {}
   let activityProcessed = () => []
+  const activityHost = {}
   const activityRegistry = createActivityRegistry({
     logger: ctx.logger,
     onChange: () => activityChanged(),
@@ -481,7 +482,7 @@ export async function apply(ctx, config = {}) {
     webCtx.effect(() => registerSharedSessionApi(webCtx, admin), 'kode.shared-session-api')
     installSessionCreator(webCtx, admin, node.node_id)
     const { registerBotsApi } = await import('./bots-api.js')
-    webCtx.effect(() => registerBotsApi(webCtx, admin, { wecom, tapd, storageDir: stateDir }), 'kode.bots-api')
+    webCtx.effect(() => registerBotsApi(webCtx, admin, { wecom, tapd, storageDir: stateDir, activityHost }), 'kode.bots-api')
     if (wecom) webCtx.effect(() => registerWeComApi(webCtx, wecom), 'kode.wecom-api')
     if (tapd) webCtx.effect(() => registerTapdApi(webCtx, tapd), 'kode.tapd-api')
     const { registerDirectoryEvents } = await import('./directory-events.js')
@@ -503,7 +504,7 @@ export async function apply(ctx, config = {}) {
   if (runtimeConfig.runtimeBridge !== false && ctx.inject) ctx.inject(['sessionController', 'kodeAgents', 'sessionPersistence'], async scope => {
     if (!scope.get?.('sessionController') || !scope.get?.('kodeAgents')) return
     const { installRuntimeBridge } = await import('./runtime-bridge.js')
-    installRuntimeBridge(scope, admin, { restartFile: `${stateFile}.restart.json` })
+    installRuntimeBridge(scope, admin, { activityHost, activityRegistry, restartFile: `${stateFile}.restart.json` })
   })
   // Saved delegation routes are re-checked against the model catalogs when
   // the Host starts and whenever a catalog changes.

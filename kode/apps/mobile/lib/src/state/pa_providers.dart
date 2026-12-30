@@ -792,3 +792,27 @@ int paReviewCount(PaStateResponse? state, List<BotTask> tasks) {
   return (state?.pendingProposalsCount ?? 0) +
       tasks.where((t) => t.status == BotTaskStatus.needsUser && !ids.contains(t.id)).length;
 }
+
+final activityPageProvider = FutureProvider.autoDispose
+    .family<Map<String, dynamic>, bool>((ref, completed) async {
+      final api = ref.watch(apiClientProvider);
+      ref.listen(eventStreamProvider, (_, next) {
+        next.whenData((env) {
+          if (const {
+            'activity.updated',
+            'pa.updated',
+            'bot.board.updated',
+            'connection.hello',
+          }.contains(env.type)) {
+            ref.invalidateSelf();
+          }
+        });
+      });
+      return api == null
+          ? {
+              'items': [],
+              'summary': {'action_count': 0},
+            }
+          : await api.getActivity(completed: completed);
+    });
+final activityProvider = activityPageProvider(false);

@@ -250,7 +250,7 @@ class PaEntryCard extends ConsumerWidget {
     final stateData = stateResult?.data;
     final unsupported = stateResult?.unsupported == true;
 
-    final totalPendingCount = paReviewCount(unsupported ? null : stateData, botTasks);
+    final totalPendingCount = ref.watch(activityProvider).valueOrNull?['summary']?['action_count'] as int? ?? paReviewCount(unsupported ? null : stateData, botTasks);
     final onlineCount = stateData?.onlineDeviceCount ?? 0;
     final isOnline =
         !unsupported &&

@@ -27,6 +27,7 @@ pub(crate) mod pa_local;
 mod pa_identity;
 mod pa_git_sync;
 pub(crate) mod pa_home;
+pub(crate) mod activity;
 mod pa_reflection;
 mod codebuddy_registry;
 mod link;

@@ -665,6 +665,12 @@ impl Store {
     }
 
     /// Mark this bot's finished runs as seen; true when the board actually changed.
+    pub fn set_activity_seen(&self, id: &str, seen: bool) -> Result<bool> {
+        Ok(self.db.lock().execute(
+            "UPDATE bot_watch_runs SET seen=?2 WHERE id=?1 AND finished IS NOT NULL AND seen!=?2",
+            params![id, seen],
+        )? == 1)
+    }
     pub fn mark_runs_seen(&self, bot: &str) -> Result<bool> {
         let changed = self.db.lock().execute("UPDATE bot_watch_runs SET seen=1 WHERE bot=?1 AND finished IS NOT NULL AND seen=0", [bot])?;
         Ok(changed > 0)

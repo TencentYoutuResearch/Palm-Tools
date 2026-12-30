@@ -2183,3 +2183,22 @@ test('only authenticated desktop prompts record Owner provenance', async t => {
   await bridge.execute({ id: 'handoff', kind: 'input', session_id: session.id, payload: { text: 'recover', only_if_blank: true } })
   assert.equal(isOwnerBrowserSession(agent, () => undefined), false)
 })
+
+test('activity runtime dispatch uses stored draft and validates live plugin actions', async () => {
+  const calls = []
+  const runtime = new RuntimeBridge({}, {}, {
+    activityHost: { sendDraft: async input => calls.push(input) },
+    activityRegistry: {
+      list: async () => ({ items: [{ entityKey: 'plugin:x:y', providerId: 'x', itemId: 'y',
+        plugin: { actions: [{id:'send'}, {id:'reopen'}, {id:'blocked',disabled:true}] } }] }),
+      act: async input => { calls.push(input); return { ok: true } },
+    },
+  })
+  await runtime.execute({kind:'activity.send_outbound',payload:{id:'t',expected_version:7,content:'ignore'}})
+  assert.deepEqual(calls[0], { id:'t',expected_version:7 })
+  const act = action_id => runtime.execute({id:'event-1',kind:'activity.plugin_action',payload:{entity_key:'plugin:x:y',action_id}})
+  for (const action of ['reopen','blocked','absent']) await assert.rejects(act(action))
+  await act('send')
+  assert.equal(calls.length,2)
+  assert.equal(calls[1].requestId,'event-1')
+})

@@ -305,6 +305,11 @@ fn resolve_backend_route(
 }
 
 pub async fn execute(ctx: Arc<Ctx>, kind: &str, payload: Value) -> (u16, Value) {
+    if matches!(kind, "activity.list" | "activity.act") {
+        return match crate::messaging::activity::run(ctx, kind == "activity.act", payload).await {
+            Ok(v) => (200, v), Err(e) => (e.0.as_u16(), json!({"error":e.1})),
+        };
+    }
     if kind == "pa.documents" {
         return match crate::messaging::pa_home::request(
             ctx,

@@ -5,7 +5,8 @@ import 'package:flutter/material.dart';
 import '../../l10n/app_strings.dart';
 
 class PaQuote {
-  const PaQuote(this.author, this.text);
+  const PaQuote(this.author, this.text, {this.itemRef});
+  final Map<String, String>? itemRef;
   final String author;
   final String text;
 

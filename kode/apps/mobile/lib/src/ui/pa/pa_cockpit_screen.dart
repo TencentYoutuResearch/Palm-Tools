@@ -11,17 +11,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../../api/api_client.dart';
 import '../../l10n/app_strings.dart';
-import '../../protocol/bot_tasks.dart';
 import '../../protocol/pa.dart';
 import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
-import '../bots/bot_tasks_screen.dart';
 import '../glass.dart';
-import 'pa_decisions.dart';
+import 'unified_activity_feed.dart';
+import 'pa_quote.dart';
 import '../sessions/session_detail_screen.dart';
-import '../theme.dart';
 import 'pa_chat_view.dart';
 import 'pa_alter_ego_sheet.dart';
 import 'pa_dispatches_sheet.dart';
@@ -34,7 +31,6 @@ enum PaCockpitTab { chat, tasks, partners, memory }
 /// tab (archive body + shared-memory jump entry); kept so old links still parse.
 enum PaMemorySubTab { pending, library, archive }
 
-enum UnifiedTaskFilter { pending, inProgress, waiting, all }
 
 PaCockpitTab parsePaCockpitTab(String? raw) => switch (raw?.trim()) {
   'chat' => PaCockpitTab.chat,
@@ -69,17 +65,10 @@ class PaCockpitScreen extends ConsumerStatefulWidget {
 class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
   late PaCockpitTab _tab;
   bool _chatVisited = false;
-  bool _showReflections = false;
-  UnifiedTaskFilter _taskFilter = UnifiedTaskFilter.pending;
-  PaProposal? _contextProposal;
+  PaQuote? _activityQuote;
   PaMentionDraft? _pendingMention;
   int _mentionNonce = 0;
   bool _rotatingTopic = false;
-  ({PaProposal proposal, PaReviewAction action})? _proposalConflict;
-  bool _retryingConflict = false;
-  final Set<String> _reviewingIds = <String>{};
-  final Set<String> _busyBotTaskIds = <String>{};
-
   @override
   void initState() {
     super.initState();
@@ -88,6 +77,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
   }
 
   Future<void> _refreshAll() async {
+    ref.invalidate(activityPageProvider);
     ref.invalidate(botRosterProvider);
     ref.invalidate(paConfigProvider);
     await Future.wait([
@@ -156,144 +146,6 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
     });
   }
 
-  void _selectTaskFilter(UnifiedTaskFilter next) {
-    setState(() => _taskFilter = next);
-    final desiredPaFilter = next == UnifiedTaskFilter.all
-        ? PaProposalFilter.all
-        : PaProposalFilter.pending;
-    if (ref.read(paProposalFilterProvider) != desiredPaFilter) {
-      ref.read(paProposalFilterProvider.notifier).state = desiredPaFilter;
-    }
-  }
-
-  Future<void> _runBotTaskAction(
-    String taskId,
-    Future<void> Function() action, {
-    required String fallback,
-  }) async {
-    if (_busyBotTaskIds.contains(taskId)) return;
-    setState(() => _busyBotTaskIds.add(taskId));
-    try {
-      await action();
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            error is ApiException
-                ? (error.detail.isNotEmpty ? error.detail : error.error)
-                : fallback,
-          ),
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _busyBotTaskIds.remove(taskId));
-    }
-  }
-
-  Future<void> _openBotTaskDetail(BotTask task) {
-    final router = GoRouter.maybeOf(context);
-    if (router != null) {
-      return router.push('/bots/tasks/${Uri.encodeComponent(task.id)}');
-    }
-    return Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => BotTaskDetailScreen(taskId: task.id),
-      ),
-    );
-  }
-
-  Future<void> _reviewProposal(
-    PaProposal proposal,
-    PaReviewAction action,
-  ) async {
-    if (_reviewingIds.contains(proposal.id)) return;
-    if (action == PaReviewAction.discussWithPa) {
-      setState(() {
-        _contextProposal = proposal;
-        _tab = PaCockpitTab.chat;
-      });
-      // Notify server in background if supported, but switch immediately for
-      // snappy mobile UX.
-      unawaited(
-        ref
-            .read(paProposalsProvider.notifier)
-            .review(proposal, action: action)
-            .catchError((_) => PaReviewResponse(proposal: proposal)),
-      );
-      return;
-    }
-
-    setState(() => _reviewingIds.add(proposal.id));
-    try {
-      await ref
-          .read(paProposalsProvider.notifier)
-          .review(proposal, action: action);
-      if (mounted && action == PaReviewAction.approveOnce) {
-        ScaffoldMessenger.of(context)
-          ..removeCurrentSnackBar()
-          ..showSnackBar(
-            SnackBar(content: Text(AppStrings.of(context).paApproved)),
-          );
-      }
-      if (mounted && _proposalConflict?.proposal.id == proposal.id) {
-        setState(() => _proposalConflict = null);
-      }
-    } on ApiException catch (error) {
-      if (!mounted) return;
-      final s = AppStrings.of(context);
-      if (error.status == 409) {
-        setState(() {
-          _proposalConflict = (proposal: proposal, action: action);
-        });
-      }
-      final msg = error.status == 409
-          ? s.paConflictRefreshed
-          : s.paReviewError(error.detail.isNotEmpty ? error.detail : error.error);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('$error')));
-    } finally {
-      if (mounted) setState(() => _reviewingIds.remove(proposal.id));
-    }
-  }
-
-  Future<void> _retryProposalConflict() async {
-    final conflict = _proposalConflict;
-    if (conflict == null || _retryingConflict) return;
-    setState(() => _retryingConflict = true);
-    try {
-      await ref.read(paProposalsProvider.notifier).refresh();
-      if (!mounted) return;
-      final latestList =
-          ref.read(paProposalsProvider).valueOrNull?.data ??
-          const <PaProposal>[];
-      PaProposal? latest;
-      for (final item in latestList) {
-        if (item.id == conflict.proposal.id) {
-          latest = item;
-          break;
-        }
-      }
-      if (latest == null || !latest.isPending) {
-        setState(() => _proposalConflict = null);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(AppStrings.of(context).paConflictResolvedElsewhere),
-          ),
-        );
-        return;
-      }
-      setState(() => _proposalConflict = null);
-      await _reviewProposal(latest, conflict.action);
-    } finally {
-      if (mounted) setState(() => _retryingConflict = false);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
@@ -306,7 +158,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
     final paUnsupported =
         stateResult?.unsupported == true ||
         proposalsAsync.valueOrNull?.unsupported == true;
-    final tasksPendingCount = paReviewCount(paUnsupported ? null : stateData, botTasks);
+    final tasksPendingCount = ref.watch(activityProvider).valueOrNull?['summary']?['action_count'] as int? ?? paReviewCount(paUnsupported ? null : stateData, botTasks);
     final devices = stateData?.devices ?? const <PaDeviceSummary>[];
 
     final tasksLabel = tasksPendingCount > 0
@@ -376,9 +228,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                         child: paUnsupported
                       ? _PaUnsupportedCard(onRetry: _refreshAll)
                       : PaChatStreamView(
-                          contextProposal: _contextProposal,
-                          onClearContextProposal: () =>
-                              setState(() => _contextProposal = null),
+                          activityQuote: _activityQuote,
                           pendingMention: _pendingMention,
                           onMentionConsumed: () {
                             if (mounted && _pendingMention != null) {
@@ -391,11 +241,13 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                   if (_tab != PaCockpitTab.chat)
                     switch (_tab) {
                       PaCockpitTab.chat => const SizedBox.shrink(),
-                      PaCockpitTab.tasks => _buildTasksTab(
-                        context,
-                        s,
-                        colors,
-                        paUnsupported: paUnsupported,
+                      PaCockpitTab.tasks => UnifiedActivityFeed(
+                        openSession: _openSessionById,
+                        discuss: (quote) => setState(() {
+                          _activityQuote = quote;
+                          _chatVisited = true;
+                          _tab = PaCockpitTab.chat;
+                        }),
                       ),
                       PaCockpitTab.partners =>
                         paUnsupported
@@ -644,238 +496,6 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
     );
   }
 
-  Widget _buildTasksTab(
-    BuildContext context,
-    AppStrings s,
-    ColorScheme colors, {
-    required bool paUnsupported,
-  }) {
-    final proposalsAsync = ref.watch(paProposalsProvider);
-    final botTasksAsync = ref.watch(botTasksProvider);
-
-    final paProposals = paUnsupported
-        ? const <PaProposal>[]
-        : (proposalsAsync.valueOrNull?.data ?? const <PaProposal>[]);
-
-    final proposalIds = paProposals.map((p) => p.id).toSet();
-    final allBotTasks = (botTasksAsync.valueOrNull ?? const <BotTask>[])
-        .where((t) => !proposalIds.contains(t.id))
-        .toList(growable: false);
-    final pendingPa = paProposals
-        .where((p) => p.isPending)
-        .toList(growable: false);
-    final pendingBotTasks = allBotTasks
-        .where((t) => t.status == BotTaskStatus.needsUser)
-        .toList(growable: false);
-    final inProgressBotTasks = allBotTasks
-        .where((t) => t.status == BotTaskStatus.inProgress)
-        .toList(growable: false);
-    final waitingBotTasks = allBotTasks
-        .where((t) => t.status == BotTaskStatus.waiting)
-        .toList(growable: false);
-
-    final pendingTotal = pendingPa.length + pendingBotTasks.length;
-    final inProgressTotal = inProgressBotTasks.length;
-    final waitingTotal = waitingBotTasks.length;
-    final allTotal = paProposals.length + allBotTasks.length;
-
-    final reflections = pendingPa.where((p) {
-      final evidence = p.payload['evidence'];
-      return p.id.startsWith('task-pa-') &&
-          (p.category == 'architecture_smell' || p.category == 'verification_dod') &&
-          evidence is Map && evidence['commits'] is List;
-    }).toSet();
-    final canFold = _taskFilter == UnifiedTaskFilter.pending && reflections.length > 1;
-    final visibleProposals = switch (_taskFilter) {
-      UnifiedTaskFilter.pending when canFold && !_showReflections =>
-        pendingPa.where((p) => !reflections.contains(p)).toList(growable: false),
-      UnifiedTaskFilter.pending => pendingPa,
-      UnifiedTaskFilter.inProgress => const <PaProposal>[],
-      UnifiedTaskFilter.waiting => const <PaProposal>[],
-      UnifiedTaskFilter.all => paProposals,
-    };
-    final visibleBotTasks = switch (_taskFilter) {
-      UnifiedTaskFilter.pending => pendingBotTasks,
-      UnifiedTaskFilter.inProgress => inProgressBotTasks,
-      UnifiedTaskFilter.waiting => waitingBotTasks,
-      UnifiedTaskFilter.all => allBotTasks,
-    };
-
-    String chipLabel(String base, int count) =>
-        count > 0 ? '$base $count' : base;
-
-    final isInitialLoading =
-        (proposalsAsync.isLoading && !paUnsupported && paProposals.isEmpty) &&
-        (botTasksAsync.isLoading && allBotTasks.isEmpty);
-    final devices =
-        ref.watch(
-          paStateProvider.select((v) => v.valueOrNull?.data?.devices),
-        ) ??
-        const <PaDeviceSummary>[];
-    final dispatchItems = paDispatchItemsFor(devices: devices);
-
-    return Column(
-      children: [
-        const PaDecisionBar(),
-        if (dispatchItems.isNotEmpty)
-          PaActiveDispatchesBar(
-            items: dispatchItems,
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            onTap: () => showPaDispatchesSheet(
-              context,
-              items: dispatchItems,
-              onOpenSession: _openSessionById,
-            ),
-          ),
-        if (_proposalConflict != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-            child: _PaCasConflictBanner(
-              bannerKey: const ValueKey('pa-proposal-conflict-banner'),
-              retryKey: const ValueKey('pa-proposal-conflict-retry'),
-              dismissKey: const ValueKey('pa-proposal-conflict-dismiss'),
-              subtitle: _proposalConflict!.proposal.title,
-              busy: _retryingConflict,
-              onRetry: _retryProposalConflict,
-              onDismiss: () => setState(() => _proposalConflict = null),
-            ),
-          ),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-          child: Row(
-            children: [
-              _FilterChipButton(
-                key: const ValueKey('pa-tasks-filter-pending'),
-                label: chipLabel(s.paTasksFilterPending, pendingTotal),
-                selected: _taskFilter == UnifiedTaskFilter.pending,
-                onTap: () => _selectTaskFilter(UnifiedTaskFilter.pending),
-              ),
-              const SizedBox(width: 7),
-              _FilterChipButton(
-                key: const ValueKey('pa-tasks-filter-in_progress'),
-                label: chipLabel(s.paTasksFilterInProgress, inProgressTotal),
-                selected: _taskFilter == UnifiedTaskFilter.inProgress,
-                onTap: () => _selectTaskFilter(UnifiedTaskFilter.inProgress),
-              ),
-              const SizedBox(width: 7),
-              _FilterChipButton(
-                key: const ValueKey('pa-tasks-filter-waiting'),
-                label: chipLabel(s.paTasksFilterWaiting, waitingTotal),
-                selected: _taskFilter == UnifiedTaskFilter.waiting,
-                onTap: () => _selectTaskFilter(UnifiedTaskFilter.waiting),
-              ),
-              const SizedBox(width: 7),
-              _FilterChipButton(
-                key: const ValueKey('pa-tasks-filter-all'),
-                label: chipLabel(s.paFilterAll, allTotal),
-                selected: _taskFilter == UnifiedTaskFilter.all,
-                onTap: () => _selectTaskFilter(UnifiedTaskFilter.all),
-              ),
-            ],
-          ),
-        ),
-        if (canFold)
-          TextButton.icon(
-            key: const ValueKey('pa-toggle-reflections'),
-            icon: Icon(_showReflections ? Icons.expand_less : Icons.expand_more),
-            label: Text(chipLabel(s.alter.daily, reflections.length)),
-            onPressed: () => setState(() => _showReflections = !_showReflections),
-          ),
-        Expanded(
-          child: isInitialLoading
-              ? const Center(child: CircularProgressIndicator())
-              : RefreshIndicator(
-                  onRefresh: _refreshAll,
-                  child: !canFold && visibleProposals.isEmpty && visibleBotTasks.isEmpty
-                      ? ListView(
-                          physics: const AlwaysScrollableScrollPhysics(),
-                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                          children: [
-                            GlassSurface(
-                              radius: 18,
-                              blur: false,
-                              padding: const EdgeInsets.all(18),
-                              child: Center(
-                                child: Text(
-                                  _taskFilter == UnifiedTaskFilter.pending
-                                      ? s.paTasksEmptyPending
-                                      : s.paTasksEmptyFiltered,
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    color: colors.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        )
-                      : ListView.separated(
-                          physics: const AlwaysScrollableScrollPhysics(),
-                          padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
-                          itemCount:
-                              visibleProposals.length + visibleBotTasks.length,
-                          separatorBuilder: (_, _) =>
-                              const SizedBox(height: 10),
-                          itemBuilder: (context, index) {
-                            if (index < visibleProposals.length) {
-                              final proposal = visibleProposals[index];
-                              return _PaProposalCard(
-                                proposal: proposal,
-                                busy: _reviewingIds.contains(proposal.id),
-                                onAction: (action) =>
-                                    _reviewProposal(proposal, action),
-                              );
-                            }
-                            final task =
-                                visibleBotTasks[index -
-                                    visibleProposals.length];
-                            return BotTaskCard(
-                              key: ValueKey('task-${task.id}'),
-                              task: task,
-                              busy: _busyBotTaskIds.contains(task.id),
-                              onProposal: (action) => _runBotTaskAction(
-                                task.id,
-                                () => ref
-                                    .read(botTasksProvider.notifier)
-                                    .reviewProposal(task.id, action),
-                                fallback: s.reviewFailed,
-                              ),
-                              onReview: (approve, note) => _runBotTaskAction(
-                                task.id,
-                                () => ref
-                                    .read(botTasksProvider.notifier)
-                                    .review(
-                                      task.id,
-                                      approve: approve,
-                                      note: note,
-                                    ),
-                                fallback: s.reviewFailed,
-                              ),
-                              onStatus: (status, reason) => _runBotTaskAction(
-                                task.id,
-                                () => ref
-                                    .read(botTasksProvider.notifier)
-                                    .updateStatus(
-                                      task.id,
-                                      status,
-                                      reason: reason,
-                                    ),
-                                fallback: s.updateFailed,
-                              ),
-                              onOpen: () => _openBotTaskDetail(task),
-                            );
-                          },
-                        ),
-                ),
-        ),
-      ],
-    );
-  }
-
-  /// `偏好与标准` tab: only PA Memory Archive (taste cards, DoD, evolution
-  /// evaluation / rollback). Shared memory pending review and library are no
-  /// longer mixed in; the jump entry opens the standalone `/memory` route.
   Widget _buildStandardsTab(AppStrings s) {
     return Column(
       children: [
@@ -964,359 +584,6 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
           ],
         );
       },
-    );
-  }
-}
-
-class _FilterChipButton extends StatelessWidget {
-  const _FilterChipButton({
-    super.key,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final dark = colors.brightness == Brightness.dark;
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(10),
-          color: selected
-              ? colors.primary.withValues(alpha: dark ? .20 : .12)
-              : (dark
-                    ? Colors.white.withValues(alpha: .05)
-                    : colors.onSurface.withValues(alpha: .04)),
-          border: Border.all(
-            color: selected
-                ? colors.primary.withValues(alpha: dark ? .36 : .28)
-                : Colors.transparent,
-            width: .7,
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-            color: selected ? colors.primary : colors.onSurfaceVariant,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _PaProposalCard extends StatelessWidget {
-  const _PaProposalCard({
-    required this.proposal,
-    required this.busy,
-    required this.onAction,
-  });
-
-  final PaProposal proposal;
-  final bool busy;
-  final ValueChanged<PaReviewAction> onAction;
-
-  @override
-  Widget build(BuildContext context) {
-    final s = AppStrings.of(context);
-    final colors = Theme.of(context).colorScheme;
-    final dark = colors.brightness == Brightness.dark;
-    final risk = proposal.riskLevel;
-    final isMediumOrHigh = risk == 'medium' || risk == 'high';
-    final dotColor = isMediumOrHigh
-        ? (dark ? KillLaColors.warning : KillLaColors.lightWarning)
-        : colors.primary;
-
-    final sourceParts = <String>[
-      if (proposal.partnerName != null) proposal.partnerName!,
-      if (proposal.targetDeviceId != null &&
-          proposal.targetDeviceId!.trim().isNotEmpty)
-        proposal.targetDeviceId!.trim(),
-      if (proposal.category.isNotEmpty)
-        s.paProposalCategoryLabel(proposal.category),
-    ];
-    final patchSummary = proposal.configPatchSummary;
-
-    return GlassSurface(
-      key: ValueKey('pa-proposal-card-${proposal.id}'),
-      radius: 18,
-      blur: false,
-      borderColor: proposal.isPending
-          ? colors.primary.withValues(alpha: dark ? .24 : .18)
-          : null,
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 11),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 6,
-                height: 6,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: dotColor,
-                ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  sourceParts.join(' · '),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                s.paProposalStatusLabel(
-                  proposal.status,
-                  proposal.payload['action_taken'],
-                ),
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w500,
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            proposal.title == proposal.category
-                ? s.paProposalCategoryLabel(proposal.category)
-                : proposal.title,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: colors.onSurface,
-              height: 1.35,
-            ),
-          ),
-          if (proposal.category == 'architecture_smell' &&
-              proposal.payload['evidence'] is Map)
-            Text(
-              [
-                for (final key in [
-                  'workspace',
-                  'module',
-                  'commits',
-                  'diagnosis',
-                ])
-                  if ((proposal.payload['evidence'] as Map)[key]
-                      case final Object value)
-                    value is List
-                        ? value.whereType<String>().join(' · ')
-                        : value.toString(),
-              ].join('\n'),
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          if (proposal.detail.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            Text(
-              proposal.detail,
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 12,
-                color: colors.onSurfaceVariant,
-                height: 1.4,
-              ),
-            ),
-          ],
-          if (proposal.evidence.isNotEmpty &&
-              proposal.evidence.trim() != proposal.detail) ...[
-            const SizedBox(height: 4),
-            Text(
-              proposal.evidence.trim(),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11,
-                color: colors.onSurfaceVariant.withValues(alpha: .82),
-              ),
-            ),
-          ],
-          if (patchSummary != null) ...[
-            const SizedBox(height: 7),
-            Container(
-              key: ValueKey('pa-proposal-patch-${proposal.id}'),
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-              decoration: BoxDecoration(
-                color: dark
-                    ? Colors.white.withValues(alpha: .04)
-                    : colors.onSurface.withValues(alpha: .035),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: dark
-                      ? Colors.white.withValues(alpha: .07)
-                      : colors.onSurface.withValues(alpha: .07),
-                  width: .6,
-                ),
-              ),
-              child: Text(
-                patchSummary,
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: 'Menlo',
-                  fontSize: 11,
-                  height: 1.4,
-                  color: colors.onSurface.withValues(alpha: .84),
-                ),
-              ),
-            ),
-          ],
-          if (proposal.isPending) ...[
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      _ActionPill(
-                        key: ValueKey('pa-act-approve-${proposal.id}'),
-                        label: s.paActionApproveOnce,
-                        style: _ActionPillStyle.primary,
-                        busy: busy,
-                        onTap: () => onAction(PaReviewAction.approveOnce),
-                      ),
-                      _ActionPill(
-                        key: ValueKey('pa-act-draft-${proposal.id}'),
-                        label: s.paActionDraftWorktree,
-                        style: _ActionPillStyle.secondary,
-                        busy: busy,
-                        onTap: () => onAction(PaReviewAction.draftWorktree),
-                      ),
-                      _ActionPill(
-                        key: ValueKey('pa-act-discuss-${proposal.id}'),
-                        label: s.paActionDiscuss,
-                        style: _ActionPillStyle.accentSoft,
-                        busy: busy,
-                        onTap: () => onAction(PaReviewAction.discussWithPa),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                _ActionPill(
-                  key: ValueKey('pa-act-trust-${proposal.id}'),
-                  label: s.paActionTrustCategory,
-                  style: _ActionPillStyle.subtleText,
-                  busy: busy,
-                  onTap: () => onAction(PaReviewAction.trustCategoryL3),
-                ),
-                const SizedBox(width: 8),
-                _ActionPill(
-                  key: ValueKey('pa-act-ignore-${proposal.id}'),
-                  label: s.paActionIgnoreDemote,
-                  style: _ActionPillStyle.subtleText,
-                  busy: busy,
-                  onTap: () => onAction(PaReviewAction.ignoreDemote),
-                ),
-              ],
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-enum _ActionPillStyle { primary, secondary, accentSoft, subtleText }
-
-class _ActionPill extends StatelessWidget {
-  const _ActionPill({
-    super.key,
-    required this.label,
-    required this.style,
-    required this.busy,
-    required this.onTap,
-  });
-
-  final String label;
-  final _ActionPillStyle style;
-  final bool busy;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final dark = colors.brightness == Brightness.dark;
-
-    final Color bg;
-    final Color fg;
-    final Color border;
-    switch (style) {
-      case _ActionPillStyle.primary:
-        bg = colors.primary;
-        fg = colors.onPrimary;
-        border = Colors.transparent;
-      case _ActionPillStyle.secondary:
-        bg = dark
-            ? Colors.white.withValues(alpha: .07)
-            : colors.onSurface.withValues(alpha: .05);
-        fg = colors.onSurface;
-        border = dark
-            ? Colors.white.withValues(alpha: .10)
-            : colors.onSurface.withValues(alpha: .08);
-      case _ActionPillStyle.accentSoft:
-        bg = colors.primary.withValues(alpha: dark ? .16 : .10);
-        fg = colors.primary;
-        border = colors.primary.withValues(alpha: dark ? .32 : .24);
-      case _ActionPillStyle.subtleText:
-        bg = Colors.transparent;
-        fg = colors.onSurfaceVariant;
-        border = Colors.transparent;
-    }
-
-    return InkWell(
-      borderRadius: BorderRadius.circular(9),
-      onTap: busy ? null : onTap,
-      child: Container(
-        padding: EdgeInsets.symmetric(
-          horizontal: style == _ActionPillStyle.subtleText ? 6 : 10,
-          vertical: 6,
-        ),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(9),
-          border: border == Colors.transparent
-              ? null
-              : Border.all(color: border, width: .7),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 11.5,
-            fontWeight: style == _ActionPillStyle.subtleText
-                ? FontWeight.w500
-                : FontWeight.w600,
-            color: busy ? fg.withValues(alpha: .45) : fg,
-          ),
-        ),
-      ),
     );
   }
 }
@@ -1632,116 +899,6 @@ class _PaUnsupportedCard extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _PaCasConflictBanner extends StatelessWidget {
-  const _PaCasConflictBanner({
-    required this.bannerKey,
-    required this.retryKey,
-    required this.dismissKey,
-    required this.subtitle,
-    required this.busy,
-    required this.onRetry,
-    required this.onDismiss,
-  });
-
-  final Key bannerKey;
-  final Key retryKey;
-  final Key dismissKey;
-  final String subtitle;
-  final bool busy;
-  final VoidCallback onRetry;
-  final VoidCallback onDismiss;
-
-  @override
-  Widget build(BuildContext context) {
-    final s = AppStrings.of(context);
-    final colors = Theme.of(context).colorScheme;
-    final dark = colors.brightness == Brightness.dark;
-    final accent = dark ? KillLaColors.warning : KillLaColors.lightWarning;
-
-    return GlassSurface(
-      key: bannerKey,
-      radius: 16,
-      blur: false,
-      borderColor: accent.withValues(alpha: dark ? .42 : .34),
-      padding: const EdgeInsets.fromLTRB(13, 11, 12, 11),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.sync_problem_rounded, size: 16, color: accent),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  s.paConflictTitle,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: colors.onSurface,
-                  ),
-                ),
-              ),
-              InkWell(
-                key: dismissKey,
-                borderRadius: BorderRadius.circular(10),
-                onTap: busy ? null : onDismiss,
-                child: Padding(
-                  padding: const EdgeInsets.all(2),
-                  child: Icon(
-                    Icons.close_rounded,
-                    size: 16,
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (subtitle.trim().isNotEmpty) ...[
-            const SizedBox(height: 3),
-            Text(
-              subtitle.trim(),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 11.5, color: colors.onSurfaceVariant),
-            ),
-          ],
-          const SizedBox(height: 9),
-          Row(
-            children: [
-              FilledButton.tonal(
-                key: retryKey,
-                style: FilledButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 8,
-                  ),
-                  minimumSize: const Size(0, 32),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                onPressed: busy ? null : onRetry,
-                child: busy
-                    ? const SizedBox(
-                        width: 13,
-                        height: 13,
-                        child: CircularProgressIndicator(strokeWidth: 1.8),
-                      )
-                    : Text(
-                        s.paConflictRefreshRetry,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-              ),
-            ],
-          ),
-        ],
-      ),
     );
   }
 }

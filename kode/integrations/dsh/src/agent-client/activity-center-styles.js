@@ -1,6 +1,14 @@
 ;(() => {
   const style = document.createElement('style')
   style.textContent = `
+.kode-unified-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));align-items:start;margin-top:12px}
+.kode-unified-card{display:grid;gap:9px;padding:14px;min-width:0;overflow-wrap:anywhere;border:1px solid color-mix(in srgb,currentColor 14%,transparent);border-inline-start:3px solid var(--bar);border-radius:12px;background:color-mix(in srgb,currentColor 4%,transparent);font-size:13px}
+.kode-unified-card header,.kode-unified-card footer{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.kode-unified-card header{justify-content:space-between;color:var(--bar);font-size:12px}
+.kode-unified-card p{margin:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;opacity:.8}
+.kode-unified-detail{position:fixed;inset:0 0 0 auto;width:min(440px,95vw);box-sizing:border-box;overflow:auto;padding:22px;background:var(--dsw-alias-bg-primary,Canvas);z-index:110;box-shadow:0 0 32px #0004}
+.kode-unified-detail pre{white-space:pre-wrap;overflow-wrap:anywhere}
+
 .kode-settings-main.kode-activity-main{padding:0;overflow:hidden;scrollbar-gutter:auto}
 .kode-activity-viewport{position:relative;display:flex;flex-direction:column;width:100%;height:100%;min-height:0;overflow:hidden;container-type:inline-size;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
 .kode-activity-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;scrollbar-gutter:stable;box-sizing:border-box;padding:24px clamp(16px,4vw,48px) 32px}

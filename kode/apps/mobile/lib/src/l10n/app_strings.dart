@@ -1022,7 +1022,15 @@ class AppStrings {
 
   /// Eight languages per key, in [languageCodes] order. Exposed so a unit test
   /// can prove that no key is left half-translated.
+  String get activityDone => _s('activityDone');
+  String get activityComplete => _s('activityComplete');
+  String get activityUndo => _s('activityUndo');
+  String get activityPa => _s('activityPa');
   static const localized = <String, List<String>>{
+    'activityPa': ['仅 PA', 'PA only', 'PA のみ', 'Solo PA', 'PA uniquement', 'Nur PA', 'Только PA', 'Somente PA'],
+    'activityUndo': ['撤销', 'Undo', '元に戻す', 'Deshacer', 'Annuler', 'Rückgängig', 'Отменить', 'Desfazer'],
+    'activityComplete': ['标记完成', 'Mark completed', '完了にする', 'Marcar como completado', 'Marquer comme terminé', 'Als erledigt markieren', 'Отметить выполненным', 'Marcar como concluído'],
+    'activityDone': ['已完成', 'Completed', '完了', 'Completado', 'Terminé', 'Erledigt', 'Завершено', 'Concluído'],
     // Existing copy used by the changed screens, now complete in eight languages.
     'devicesScreenTitle': [
       '设置与设备', 'Devices & Settings', '設定とデバイス', 'Ajustes y dispositivos',
