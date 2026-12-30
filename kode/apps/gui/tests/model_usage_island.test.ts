@@ -2,10 +2,11 @@
 // macOS 收起只认原生 `model-monitor-dismiss-requested` 而不再被失焦误触发。
 // 组件依赖 Tauri IPC,Node 测试不挂载组件,只断言源码调用形状与纯函数行为。
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import test from 'node:test'
 import vm from 'node:vm'
+import { backendIconProfile } from '../src/lib/backend_icons.ts'
 import { isMacPlatform } from '../src/lib/platform.ts'
 
 const island = readFileSync(new URL('../src/lib/ModelUsageIsland.svelte', import.meta.url), 'utf8')
@@ -126,4 +127,64 @@ test('desktop notch activity ignores child sessions while preserving main-sessio
     ]),
     { state: 'awaiting', label: '全局：1 个会话等待确认' },
   )
+})
+
+test('desktop notch resolves all 14 backends and kode to monochrome mask icons with matching GUI/DSH assets', () => {
+  const start = bridge.indexOf('export function resolveDesktopBackendAvatar(')
+  const end = bridge.indexOf('async function readDesktopQuota(')
+  assert.ok(start >= 0 && end > start, 'resolveDesktopBackendAvatar exists in desktop_usage_island.ts')
+  const js = stripTypeScriptTypes(
+    bridge.slice(start, end).replace('export function resolveDesktopBackendAvatar', 'function resolveDesktopBackendAvatar'),
+    { mode: 'transform' },
+  )
+  const { resolveDesktopBackendAvatar } = vm.runInNewContext(`${js}\n({ resolveDesktopBackendAvatar })`, { backendIconProfile })
+
+  const expected: Array<[string, string]> = [
+    ['codex', 'codex'],
+    ['tcodex', 'codex'],
+    ['claude', 'claudecode'],
+    ['tclaude', 'claudecode'],
+    ['claude-internal', 'claudecode'],
+    ['codebuddy', 'codebuddy'],
+    ['tcodebuddy', 'codebuddy'],
+    ['antigravity', 'antigravity'],
+    ['agy', 'antigravity'],
+    ['cursor', 'cursor'],
+    ['cursor-agent', 'cursor'],
+    ['copilot', 'githubcopilot'],
+    ['github-copilot', 'githubcopilot'],
+    ['gemini', 'gemini'],
+    ['kimi', 'kimi'],
+    ['opencode', 'opencode'],
+    ['pi', 'pi'],
+    ['amp', 'amp'],
+    ['grok', 'grok'],
+    ['kiro', 'kiro'],
+    ['kiro-cli', 'kiro'],
+    ['droid', 'droid'],
+    ['dsh', 'kode'],
+    ['kode', 'kode'],
+  ]
+
+  const seenAssets = new Set<string>()
+  for (const [key, asset] of expected) {
+    const resolved = resolveDesktopBackendAvatar(key)
+    assert.equal(resolved.url, `/backend-icons/mono/${asset}.png`, `${key} resolves to monochrome mask asset`)
+    assert.equal(resolved.mask, true, `${key} renders via CSS mask so dark/light notch stays unified`)
+    assert.equal(resolved.tint, null, `${key} defers tint color to theme-adaptive --nb-icon-ink`)
+    seenAssets.add(asset)
+  }
+
+  for (const asset of seenAssets) {
+    const guiPath = new URL(`../public/backend-icons/mono/${asset}.png`, import.meta.url)
+    const dshPath = new URL(`../../../integrations/dsh/assets/agents/mono/${asset}.png`, import.meta.url)
+    assert.equal(existsSync(guiPath), true, `GUI mono asset exists: ${asset}.png`)
+    assert.equal(existsSync(dshPath), true, `DSH mono asset exists: ${asset}.png`)
+    assert.deepEqual(readFileSync(guiPath), readFileSync(dshPath), `GUI and DSH mono assets stay byte-identical: ${asset}.png`)
+  }
+
+  const unknown = resolveDesktopBackendAvatar('my-custom-cli')
+  assert.equal(unknown.url, null)
+  assert.equal(unknown.mask, false)
+  assert.equal(unknown.fallback, 'MC')
 })

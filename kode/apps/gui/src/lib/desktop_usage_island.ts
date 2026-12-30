@@ -30,21 +30,6 @@ export interface ResolvedDesktopAvatar {
   fallback?: string
 }
 
-// Match DSH `builtinAvatarTypes` + `assets/agents/*.png` colorful built-in icons 100%.
-const DSH_COLORFUL_AGENT_ICONS: Record<string, string> = {
-  codex: '/agent-avatars/codex.png',
-  tcodex: '/agent-avatars/codex.png',
-  claude: '/agent-avatars/claudecode.png',
-  tclaude: '/agent-avatars/claudecode.png',
-  'claude-internal': '/agent-avatars/claudecode.png',
-  codebuddy: '/agent-avatars/codebuddy.png',
-  antigravity: '/agent-avatars/antigravity.png',
-  agy: '/agent-avatars/antigravity.png',
-  cursor: '/agent-avatars/cursor.png',
-  dsh: '/agent-avatars/kode.png',
-  kode: '/agent-avatars/kode.png',
-}
-
 let avatarCache: { expires: number; map: Record<string, { id: string; url: string }> } | null = null
 
 async function loadCustomDesktopAvatars(force = false): Promise<Record<string, { id: string; url: string }>> {
@@ -89,20 +74,12 @@ async function loadCustomDesktopAvatars(force = false): Promise<Record<string, {
 
 export function resolveDesktopBackendAvatar(backendKey: string): ResolvedDesktopAvatar {
   const key = String(backendKey ?? '').trim().toLowerCase()
-  const colorful = DSH_COLORFUL_AGENT_ICONS[key]
-  if (colorful) {
-    return {
-      url: colorful,
-      mask: false,
-      tint: null,
-      fallback: backendIconProfile(key).fallback,
-    }
-  }
   const profile = backendIconProfile(key)
+  const monoAsset = profile.asset ?? (key === 'dsh' || key === 'kode' || key === 'deepseek-harness' ? 'kode' : null)
   return {
-    url: profile.asset ? `/backend-icons/${profile.asset}.png` : null,
-    mask: profile.monochrome,
-    tint: profile.tint,
+    url: monoAsset ? `/backend-icons/mono/${monoAsset}.png` : null,
+    mask: Boolean(monoAsset),
+    tint: null,
     fallback: profile.fallback,
   }
 }

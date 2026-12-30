@@ -186,7 +186,36 @@ function buildQuotaRingPatch(preferences, backend, which, entryKey, entries = []
 const usagePalette = ['#88e5b2', '#78b8ff', '#e6a58b', '#bdabff', '#f1cd78', '#ef96bd', '#63d5d1', '#d5b899']
 const usageDimensions = { backend: 'Agent', model: '模型', source: '设备' }
 const usageBackendNames = {codex:'Codex',tcodex:'TCodex',claude:'Claude',tclaude:'TClaude','claude-internal':'Claude Int',codebuddy:'CodeBuddy',antigravity:'Antigravity',agy:'Antigravity',cursor:'Cursor',dsh:'DSH',opencode:'OpenCode',gemini:'Gemini',kimi:'Kimi',pi:'Pi',amp:'Amp',copilot:'Copilot',grok:'Grok',kiro:'Kiro',droid:'Droid'}
-const builtinAvatarTypes = {codex:'codex',tcodex:'codex',claude:'claude',tclaude:'claude','claude-internal':'claude',codebuddy:'codebuddy',antigravity:'antigravity',agy:'antigravity',cursor:'cursor',dsh:'dsh'}
+const builtinMonoAvatarTypes = {
+  codex: 'codex-mono',
+  tcodex: 'codex-mono',
+  claude: 'claude-mono',
+  tclaude: 'claude-mono',
+  'claude-code': 'claude-mono',
+  claudecode: 'claude-mono',
+  'claude-internal': 'claude-mono',
+  codebuddy: 'codebuddy-mono',
+  tcodebuddy: 'codebuddy-mono',
+  antigravity: 'antigravity-mono',
+  agy: 'antigravity-mono',
+  cursor: 'cursor-mono',
+  'cursor-agent': 'cursor-mono',
+  copilot: 'copilot-mono',
+  'github-copilot': 'copilot-mono',
+  githubcopilot: 'copilot-mono',
+  gemini: 'gemini-mono',
+  kimi: 'kimi-mono',
+  opencode: 'opencode-mono',
+  pi: 'pi-mono',
+  amp: 'amp-mono',
+  grok: 'grok-mono',
+  kiro: 'kiro-mono',
+  'kiro-cli': 'kiro-mono',
+  droid: 'droid-mono',
+  dsh: 'kode-mono',
+  kode: 'kode-mono',
+  'deepseek-harness': 'kode-mono',
+}
 const usageBackendMonograms = {copilot:'CP',gemini:'GM',kimi:'KM',opencode:'OC',pi:'PI',amp:'AM',grok:'GK',kiro:'KR',droid:'DR'}
 
 function usageGroupRows(rows, dimension) {
@@ -478,19 +507,24 @@ function formatQuotaReset(window, now = new Date()) {
 }
 
 function renderBackendAvatar(h, backend, quotaSnapshot, size = 16, dotLevel = null, resolveAvatar = null) {
-  const key = String(backend ?? '').toLowerCase()
-  const custom = quotaSnapshot?.avatars?.[key] ?? (key === 'agy' ? quotaSnapshot?.avatars?.antigravity : null) ?? resolveAvatar?.(key) ?? null
-  const builtin = !resolveAvatar ? builtinAvatarTypes[key] : null
-  const url = custom?.url ?? (builtin ? `/api/kode/avatars/media?type=${builtin}&state=idle` : null)
-  const isCustomGallery = Boolean(custom?.id)
-  const isMask = Boolean(custom?.mask && url)
+  const key = String(backend ?? '').trim().toLowerCase()
+  const snapshotAvatar = quotaSnapshot?.avatars?.[key] ?? (key === 'agy' ? quotaSnapshot?.avatars?.antigravity : null) ?? null
+  const isCustomGallery = Boolean(snapshotAvatar?.id && snapshotAvatar?.url)
+  const resolved = isCustomGallery ? null : (resolveAvatar?.(key) ?? null)
+  const builtinMono = !isCustomGallery && !resolveAvatar ? builtinMonoAvatarTypes[key] : null
+  const url = isCustomGallery
+    ? snapshotAvatar.url
+    : (resolved?.url ?? (builtinMono ? `/api/kode/avatars/media?type=${builtinMono}&state=idle` : (snapshotAvatar?.url ?? null)))
+  const isMask = !isCustomGallery && Boolean((resolved ? resolved.mask : builtinMono) && url)
+  const tint = resolved?.tint ?? null
   const name = usageBackendNames[key] ?? backend ?? '?'
-  const monogram = custom?.fallback ?? usageBackendMonograms[key] ?? String(name).slice(0, 2).toUpperCase()
+  const monogram = resolved?.fallback ?? usageBackendMonograms[key] ?? String(name).slice(0, 2).toUpperCase()
+  const maskStyle = { maskImage: `url("${url}")`, WebkitMaskImage: `url("${url}")`, ...(tint ? { '--kode-av-tint': tint } : {}) }
   return h('span', { className: 'kode-cli-avatar', 'data-backend': key, 'data-custom': isCustomGallery ? 'true' : undefined,
     style: { '--kode-av-size': size + 'px' }, 'aria-hidden': true },
     h('span', { className: 'kode-cli-avatar-art' },
       isMask
-        ? h('span', { className: 'kode-cli-avatar-mask', style: { '--kode-av-tint': custom.tint || '#dce3ee', maskImage: `url("${url}")`, WebkitMaskImage: `url("${url}")` } })
+        ? h('span', { className: 'kode-cli-avatar-mask', style: maskStyle })
         : url ? h('img', { src: url, alt: '' }) : h('span', { className: 'kode-cli-avatar-monogram' }, monogram)),
     dotLevel && h('i', { className: 'kode-cli-dot', 'data-level': dotLevel }))
 }
