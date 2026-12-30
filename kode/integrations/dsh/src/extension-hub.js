@@ -19,9 +19,38 @@ function sanitizeBotContext(context) {
   return sanitized
 }
 
-function contextOf(roster, botId, child) {
+function creationAllowedPluginIds(creation) {
+  if (!creation || typeof creation !== 'object') return undefined
+  const candidates = []
+  if (Object.hasOwn(creation, 'allowedPluginIds') && creation.allowedPluginIds !== undefined) {
+    candidates.push(resolveAllowedPluginIds({ allowedPluginIds: creation.allowedPluginIds }))
+  }
+  if (Object.hasOwn(creation, 'allowed_plugin_ids') && creation.allowed_plugin_ids !== undefined) {
+    candidates.push(resolveAllowedPluginIds({ allowedPluginIds: creation.allowed_plugin_ids }))
+  }
+  if (!candidates.length) return undefined
+  let intersection = new Set(candidates[0])
+  for (let i = 1; i < candidates.length; i++) {
+    const next = candidates[i]
+    intersection = new Set([...intersection].filter(id => next.has(id)))
+  }
+  return [...intersection]
+}
+
+function contextOf(roster, botId, child, allowedPluginIds) {
   const bot = roster.bots?.find(row => row.id === botId)
-  if (bot) return { botId, child, skills: bot.skills, home: roster.homes?.[botId], updatedAt: bot.updated_at }
+  if (!bot) return
+  const resolved = allowedPluginIds !== undefined
+    ? resolveAllowedPluginIds({ allowedPluginIds })
+    : null
+  return {
+    botId,
+    child,
+    skills: bot.skills,
+    home: roster.homes?.[botId],
+    updatedAt: bot.updated_at,
+    ...(resolved !== null ? { allowedPluginIds: [...resolved] } : {}),
+  }
 }
 
 // Never infer authorization from a project's cwd, even when it is a bot's
@@ -29,6 +58,7 @@ function contextOf(roster, botId, child) {
 export function sessionOverlayContext(roster, links, agent, alias) {
   const records = agent.session?.snapshotEvents?.() ?? []
   const creation = records.find(row => row.type === 'plugin:kode/bot-runtime')?.data
+  const allowedPluginIds = creationAllowedPluginIds(creation)
   const header = agent.session?.header
   const seen = new Set()
   let ids = [agent.id, alias].filter(Boolean)
@@ -39,10 +69,10 @@ export function sessionOverlayContext(roster, links, agent, alias) {
     const parent = link?.parent ?? (seen.size === 1 ? header?.parentSession ?? creation?.parent : undefined)
     child ||= Boolean(parent)
     const main = roster.bots?.find(bot => ids.some(id => bot.main_session?.session_id === id || roster.main_aliases?.[bot.id]?.includes(id)))
-    if (main) return contextOf(roster, main.id, child)
+    if (main) return contextOf(roster, main.id, child, allowedPluginIds)
     const adopted = ids.map(id => roster.adopted?.[id] ?? roster.adopted_aliases?.[id]).find(Boolean)
-    if (adopted) return contextOf(roster, adopted, true)
-    if (seen.size === 1 && creation?.botId) return contextOf(roster, creation.botId, child)
+    if (adopted) return contextOf(roster, adopted, true, allowedPluginIds)
+    if (seen.size === 1 && creation?.botId) return contextOf(roster, creation.botId, child, allowedPluginIds)
     ids = parent ? [parent] : []
   }
 }
