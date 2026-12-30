@@ -1676,12 +1676,12 @@ document.getElementById('out').textContent = JSON.stringify({
   }
 })
 
-test('built-in notch avatars render unified monochrome masks across all 14 providers while preserving custom gallery avatars', () => {
+test('built-in notch avatars keep transparent colorful marks for 8 colorful providers and monochrome masks for 7 white providers', () => {
   const usageIslandCss = readFileSync(new URL('../packages/chat/usage-island.css', import.meta.url), 'utf8')
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity).filter(Boolean) })
   const find = (node, pred) => node && typeof node === 'object' ? pred(node) ? node : (node.children ?? []).map(c => find(c, pred)).find(Boolean) : undefined
 
-  // Even when /api/kode/model-quota populates default built-in avatar URLs (id: null), built-in backends use -mono CSS masks.
+  // Even when /api/kode/model-quota populates default built-in boxed URLs (id: null), notch routes to transparent/mono assets.
   const quotaSnapshot = {
     avatars: {
       codex: { id: null, url: '/api/kode/avatars/media?type=codex&state=idle' },
@@ -1690,22 +1690,34 @@ test('built-in notch avatars render unified monochrome masks across all 14 provi
     },
   }
 
+  // 8 colorful transparent providers -> direct colorful <img> (no mask)
+  for (const [backend, expectedType] of [
+    ['codex', 'codex-transparent'],
+    ['tcodex', 'codex-transparent'],
+    ['codebuddy', 'codebuddy-transparent'],
+    ['kiro', 'kiro-transparent'],
+    ['dsh', 'kode-transparent'],
+    ['claude', 'claude'],
+    ['gemini', 'gemini'],
+    ['amp', 'amp'],
+  ]) {
+    const node = renderBackendAvatar(h, backend, quotaSnapshot, 14)
+    assert.equal(node.props['data-custom'], undefined, `${backend} is not marked custom`)
+    const img = find(node, n => n.type === 'img')
+    assert.ok(img, `${backend} renders full-color transparent <img>`)
+    assert.equal(img.props.src, `/api/kode/avatars/media?type=${expectedType}&state=idle`)
+    assert.equal(find(node, n => n.props?.className === 'kode-cli-avatar-mask'), undefined, `${backend} does not apply monochrome mask`)
+  }
+
+  // 7 originally pure-white monochrome providers -> theme-adaptive CSS mask
   for (const [backend, monoType] of [
-    ['codex', 'codex-mono'],
-    ['tcodex', 'codex-mono'],
     ['cursor', 'cursor-mono'],
-    ['claude', 'claude-mono'],
-    ['codebuddy', 'codebuddy-mono'],
-    ['kiro', 'kiro-mono'],
     ['copilot', 'copilot-mono'],
-    ['gemini', 'gemini-mono'],
     ['kimi', 'kimi-mono'],
     ['opencode', 'opencode-mono'],
     ['pi', 'pi-mono'],
-    ['amp', 'amp-mono'],
     ['grok', 'grok-mono'],
     ['droid', 'droid-mono'],
-    ['dsh', 'kode-mono'],
   ]) {
     const node = renderBackendAvatar(h, backend, quotaSnapshot, 14)
     assert.equal(node.props['data-custom'], undefined, `${backend} is not marked custom`)
@@ -1713,7 +1725,7 @@ test('built-in notch avatars render unified monochrome masks across all 14 provi
     assert.ok(mask, `${backend} renders via .kode-cli-avatar-mask`)
     assert.equal(mask.props.style.maskImage, `url("/api/kode/avatars/media?type=${monoType}&state=idle")`)
     assert.equal(mask.props.style['--kode-av-tint'], undefined, `${backend} inherits theme-adaptive --nb-icon-ink`)
-    assert.equal(find(node, n => n.type === 'img'), undefined, `${backend} does not render raw boxed PNG`)
+    assert.equal(find(node, n => n.type === 'img'), undefined, `${backend} does not render raw unmasked white PNG`)
   }
 
   // Custom gallery avatars remain full-color cover images.

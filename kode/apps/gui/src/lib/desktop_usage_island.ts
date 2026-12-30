@@ -72,13 +72,31 @@ async function loadCustomDesktopAvatars(force = false): Promise<Record<string, {
   }
 }
 
+// Boxed app-tile icons that have dedicated transparent-background colorful variants for the circular notch.
+const NOTCH_TRANSPARENT_COLORFUL_ASSETS = new Set(['codex', 'codebuddy', 'kiro', 'kode'])
+
 export function resolveDesktopBackendAvatar(backendKey: string): ResolvedDesktopAvatar {
   const key = String(backendKey ?? '').trim().toLowerCase()
   const profile = backendIconProfile(key)
-  const monoAsset = profile.asset ?? (key === 'dsh' || key === 'kode' || key === 'deepseek-harness' ? 'kode' : null)
+  const isKode = key === 'dsh' || key === 'kode' || key === 'deepseek-harness'
+  const asset = profile.asset ?? (isKode ? 'kode' : null)
+  if (!asset) {
+    return { url: null, mask: false, tint: null, fallback: profile.fallback }
+  }
+  if (profile.monochrome && !isKode) {
+    return {
+      url: `/backend-icons/mono/${asset}.png`,
+      mask: true,
+      tint: null,
+      fallback: profile.fallback,
+    }
+  }
+  const url = NOTCH_TRANSPARENT_COLORFUL_ASSETS.has(asset)
+    ? `/backend-icons/transparent/${asset}.png`
+    : `/backend-icons/${asset}.png`
   return {
-    url: monoAsset ? `/backend-icons/mono/${monoAsset}.png` : null,
-    mask: Boolean(monoAsset),
+    url,
+    mask: false,
     tint: null,
     fallback: profile.fallback,
   }
