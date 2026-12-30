@@ -308,11 +308,16 @@ fn resolve_backend_route(
     )))
 }
 
+/// Internal GUI runtime command. External setup routes do not dispatch this kind.
+#[doc(hidden)]
+pub const PARTNER_CREATE_SESSION: &str = "partner_create_session";
+
 pub async fn execute(ctx: Arc<Ctx>, kind: &str, payload: Value) -> (u16, Value) {
     execute_setup(ctx, kind, payload, false).await
 }
 
-pub(crate) async fn execute_partner_create(ctx: Arc<Ctx>, payload: Value) -> (u16, Value) {
+#[doc(hidden)]
+pub async fn execute_partner_create(ctx: Arc<Ctx>, payload: Value) -> (u16, Value) {
     execute_setup(ctx, "create_session", payload, true).await
 }
 

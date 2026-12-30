@@ -771,6 +771,7 @@ async fn create_hosted_session(ctx: Arc<Ctx>, input: HostedRequest<CreateSession
             ))?.to_owned())
         } else {
             let target = hosted_target(&ctx, &input.request)?;
+            validate_hosted_runtime(target, &input.options)?;
             hub.save_hosted_create_state(&state_key, &json!({
                 "fingerprint": fingerprint, "runtime": target, "receipt": null,
             })).map_err(create_internal)?;
@@ -806,6 +807,13 @@ fn hosted_target(ctx: &Ctx, req: &CreateSessionReq) -> Result<Option<&'static st
     ) }
 }
 
+fn validate_hosted_runtime(target: Option<&str>, options: &DshOptions) -> Result<(), ApiError> {
+    if target.is_none() && options.bot_runtime.is_some() {
+        return Err(ApiError::BadRequest("Hosted session creation with bot_runtime requires a frontend runtime".into()));
+    }
+    Ok(())
+}
+
 async fn create_hosted_inner(
     ctx: &Arc<Ctx>,
     HostedRequest { request: mut req, options, .. }: HostedRequest<CreateSessionReq>,
@@ -818,9 +826,7 @@ async fn create_hosted_inner(
     if req.runtime.as_deref().is_some_and(|runtime| runtime.trim().eq_ignore_ascii_case("headless")) {
         req.headless = true;
     }
-    if target.is_none() && options.bot_runtime.is_some() {
-        return Err(ApiError::BadRequest("Hosted session creation with bot_runtime requires a frontend runtime".into()));
-    }
+    validate_hosted_runtime(target, &options)?;
     if let Some(runtime) = target {
         let cwd = req
             .cwd
@@ -1463,4 +1469,14 @@ fn mobile_setup_dispatch_preserves_validated_child_context() {
     let expected = json!({"botId":"partner","child":true,"allowedPluginIds":[]});
     assert_eq!(fingerprint_input["bot_runtime"], expected);
     assert_eq!(runtime_payload["bot_runtime"], expected);
+}
+
+
+#[cfg(test)]
+#[test]
+fn hosted_sessions_bot_context_requires_frontend_before_reservation() {
+    let options: DshOptions = serde_json::from_value(json!({"bot_runtime":{"botId":"partner"}})).unwrap();
+    assert!(matches!(validate_hosted_runtime(None, &options), Err(ApiError::BadRequest(_))));
+    assert!(validate_hosted_runtime(Some("gui"), &options).is_ok());
+    assert!(validate_hosted_runtime(None, &serde_json::from_value(json!({})).unwrap()).is_ok());
 }

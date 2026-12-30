@@ -2501,9 +2501,14 @@ async fn exec_bot_delegation(
             await_dsh_registration(hub, &dsh_sid).await?;
             (dsh_sid.clone(), dsh_sid, pub_id, "dsh", dto)
         } else if requested_runtime != "local" && bridge_ctx.runtimes.available("gui") {
+            let kind = if is_main_bootstrap {
+                crate::mobile_setup::PARTNER_CREATE_SESSION
+            } else {
+                "create_session"
+            };
             let dto = bridge_ctx
                 .runtimes
-                .request("gui", None, "create_session", create_payload, &rid)
+                .request("gui", None, kind, create_payload, &rid)
                 .await
                 .map_err(|e| Error(StatusCode::BAD_GATEWAY, e.to_string()))?;
             if model.is_none() {
