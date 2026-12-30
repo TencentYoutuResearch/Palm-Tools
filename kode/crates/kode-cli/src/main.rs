@@ -102,6 +102,14 @@ enum Command {
         #[command(subcommand)]
         command: Memory,
     },
+    /// Bridge stdio JSON-RPC to the local Kode MCP Auth Broker (reads grant token from env).
+    #[command(name = "mcp-proxy")]
+    McpProxy {
+        #[arg(long)]
+        grant: String,
+        #[arg(long)]
+        server: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -387,6 +395,15 @@ fn main() -> Result<()> {
         return tokio::runtime::Builder::new_current_thread().enable_all().build()?
             .block_on(stdio_proxy::run());
     }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp-proxy")) {
+        let args = kode_bridge::messaging::mcp_proxy::parse_stdio_cli_args(
+            std::env::args().skip(2),
+        )?;
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(kode_bridge::messaging::mcp_proxy::run_stdio_from_process(args));
+    }
     // A serial stdio helper does not need a worker per logical CPU. Select
     // the runtime before starting any threads, including on multicall installs.
     let alias = detect_multicall(std::env::args().next().as_deref());
@@ -447,6 +464,16 @@ async fn run_cli() -> Result<()> {
         command,
     } = Cli::parse();
     let command = match command {
+        Command::McpProxy { grant, server } => {
+            let grant_id = kode_bridge::messaging::mcp_proxy::validate_grant_id_arg(&grant)?;
+            return kode_bridge::messaging::mcp_proxy::run_stdio_from_process(
+                kode_bridge::messaging::mcp_proxy::StdioProxyArgs {
+                    grant_id,
+                    server_name: server.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+                },
+            )
+            .await;
+        }
         Command::Bot { command } => {
             let remote = host.is_some() || ssh.is_some()
                 || std::env::var("KODE_HOST").is_ok_and(|host| !host.trim().is_empty());
@@ -513,7 +540,10 @@ async fn run_cli() -> Result<()> {
     };
     let bridge = Bridge::connect(host, node, ssh, ssh_port, remote_port).await?;
     match command {
-        Command::Headless { .. } | Command::SyncServer { .. } | Command::Bot { .. } => unreachable!(),
+        Command::Headless { .. }
+        | Command::SyncServer { .. }
+        | Command::Bot { .. }
+        | Command::McpProxy { .. } => unreachable!(),
         #[cfg(feature = "desktop-engine")]
         Command::DesktopEngine { .. } => unreachable!(),
         Command::Login { relay, palm } => {
@@ -961,5 +991,18 @@ mod multicall_tests {
         // 3A minimal set: no top-level `delegation` or `delegate` subcommands.
         assert!(Cli::try_parse_from(["kode", "delegation", "list"]).is_err());
         assert!(Cli::try_parse_from(["kode", "delegate", "--bot", "a"]).is_err());
+    }
+
+    #[test]
+    fn mcp_proxy_subcommand_accepts_grant_id_and_rejects_secret_flags_in_argv() {
+        let cli = Cli::try_parse_from(["kode", "mcp-proxy", "--grant", "grant_abc123", "--server", "tapd"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::McpProxy { ref grant, ref server }
+                if grant == "grant_abc123" && server.as_deref() == Some("tapd")
+        ));
+        assert!(Cli::try_parse_from(["kode", "mcp-proxy", "--grant", "grant_abc123", "--token", "secret"]).is_err());
+        assert!(Cli::try_parse_from(["kode", "mcp-proxy", "--grant", "grant_abc123", "--broker-url", "http://127.0.0.1:9999"]).is_err());
+        assert!(kode_bridge::messaging::mcp_proxy::validate_grant_id_arg("kmg_secret_token").is_err());
     }
 }
