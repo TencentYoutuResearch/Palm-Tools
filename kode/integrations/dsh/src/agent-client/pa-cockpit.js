@@ -2134,6 +2134,63 @@
   @media (prefers-reduced-motion: reduce) {
     .kode-pa-page *, .kode-pa-switch, .kode-pa-switch::after { transition: none; animation: none; }
   }
+  @media (prefers-reduced-transparency: reduce) {
+    .kode-pa-section,
+    .kode-pa-page[data-kode-scene-motion] .kode-pa-section,
+    .kode-pa-chat-panel[data-kode-scene] .kode-pa-suggestion-card,
+    .kode-pa-chat-panel[data-kode-scene] .kode-pa-action-card,
+    .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell,
+    .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-suggestion-card,
+    .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-action-card,
+    .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell {
+      background: var(--pa-surface);
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
+    .kode-pa-queue-dock {
+      background: var(--pa-subtle);
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
+  }
+  @media (prefers-contrast: more) {
+    :root, body[data-ds-dark-theme], .kode-pa-page {
+      --pa-muted: var(--pa-ink-2);
+      --pa-faint: var(--pa-ink-2);
+      --pa-border: var(--dsw-alias-appearance-selected-border, color-mix(in srgb, var(--pa-ink) 46%, var(--pa-surface)));
+      --pa-border-strong: var(--dsw-alias-appearance-selected-border, color-mix(in srgb, var(--pa-ink) 58%, var(--pa-surface)));
+      --pa-divider: var(--pa-border);
+      --pa-accent: color-mix(in srgb, var(--dsw-alias-state-business-primary, #3B66F5) 86%, #000000);
+    }
+    body[data-ds-dark-theme] .kode-pa-page, body[data-ds-dark-theme] {
+      --pa-accent: color-mix(in srgb, var(--dsw-alias-state-business-primary, #8AB4F8) 84%, #FFFFFF);
+    }
+    .kode-pa-send-btn { border: 1px solid var(--pa-border-strong); }
+    .kode-pa-section,
+    .kode-pa-page[data-kode-scene-motion] .kode-pa-section,
+    .kode-pa-chat-panel[data-kode-scene] .kode-pa-suggestion-card,
+    .kode-pa-chat-panel[data-kode-scene] .kode-pa-action-card,
+    .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell,
+    .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-suggestion-card,
+    .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-action-card,
+    .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell {
+      background: var(--pa-surface);
+      border: 1px solid var(--pa-border);
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
+    .kode-pa-queue-dock {
+      background: var(--pa-subtle);
+      border: 1px solid var(--pa-border);
+      border-bottom: 0;
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
+    .kode-pa-topbar { border-bottom: 1px solid var(--pa-border); }
+    .kode-pa-composer-shell, .kode-pa-mention-popover, .kode-pa-reflections, .kode-pa-suggestion-card, .kode-pa-action-card, .kode-pa-incognito-btn, .kode-pa-switch, .kode-pa-turn-user .kode-pa-user-bubble {
+      border: 1px solid var(--pa-border);
+    }
+  }
   `
 
   function installPaCockpitStyles(ctx) {
