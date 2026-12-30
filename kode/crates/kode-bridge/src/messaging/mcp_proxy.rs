@@ -52,6 +52,29 @@ pub const DEFAULT_MAX_NON_SSE_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_SSE_TOOLS_LIST_LINE_BYTES: usize = 1024 * 1024;
 const STDIO_MAX_CONCURRENT_REQUESTS: usize = 64;
+const STDIO_MAX_CONTROL_BYPASS_REQUESTS: usize = 32;
+const STDIO_MAX_QUEUED_REGULAR_REQUESTS: usize = 256;
+const STDIO_OUT_CHANNEL_CAPACITY: usize = 256;
+pub const DEFAULT_STDIO_EOF_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug)]
+pub struct StdioBridgeOptions {
+    pub max_concurrent_requests: usize,
+    pub out_channel_capacity: usize,
+    pub stream_idle_timeout: Duration,
+    pub eof_drain_timeout: Duration,
+}
+
+impl Default for StdioBridgeOptions {
+    fn default() -> Self {
+        Self {
+            max_concurrent_requests: STDIO_MAX_CONCURRENT_REQUESTS,
+            out_channel_capacity: STDIO_OUT_CHANNEL_CAPACITY,
+            stream_idle_timeout: DEFAULT_STREAM_IDLE_TIMEOUT,
+            eof_drain_timeout: DEFAULT_STDIO_EOF_DRAIN_TIMEOUT,
+        }
+    }
+}
 
 const JSONRPC_ERR_UNAUTHORIZED: i32 = -32001;
 const JSONRPC_ERR_READ_ONLY: i32 = -32003;
@@ -640,14 +663,7 @@ fn extract_grant_token<'a>(
     let bearer_tok = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| {
-            let trimmed = v.trim();
-            if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
-                Some(trimmed[7..].trim())
-            } else {
-                None
-            }
-        })
+        .and_then(parse_ascii_bearer_token)
         .filter(|s| !s.is_empty());
 
     match (x_tok, bearer_tok) {
@@ -659,6 +675,16 @@ fn extract_grant_token<'a>(
         }
         (Some(tok), None) | (None, Some(tok)) => Ok(tok),
         (None, None) => Err(GrantAuthError::MissingToken),
+    }
+}
+
+fn parse_ascii_bearer_token(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    let prefix = trimmed.get(..7)?;
+    if prefix.eq_ignore_ascii_case("bearer ") {
+        trimmed.get(7..).map(str::trim)
+    } else {
+        None
     }
 }
 
@@ -1627,19 +1653,35 @@ pub async fn run_stdio_from_process(args: StdioProxyArgs) -> Result<()> {
     run_stdio_bridge(args, env_cfg, stdin, stdout).await
 }
 
-/// `[P2-9]`: Concurrent per-message stdio JSON-RPC dispatcher with serialized stdout line writes.
-/// Long-running `tools/call` requests run on independent tasks so fast calls (`ping`, `tools/list`,
-/// `notifications/cancelled`) are forwarded and answered without head-of-line blocking.
+/// `[P2-9]` & `[P2-1]` & `[P3-2]`: Concurrent per-message stdio JSON-RPC dispatcher with
+/// non-blocking stdin ingestion, `ping`/`notifications/cancelled` permit bypass, bounded
+/// `mpsc` response channel backpressure, and bounded EOF drain timeout.
 pub async fn run_stdio_bridge<R, W>(
     args: StdioProxyArgs,
     config: StdioEnvConfig,
     input: R,
-    mut output: W,
+    output: W,
 ) -> Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    run_stdio_bridge_with_options(args, config, input, output, StdioBridgeOptions::default()).await
+}
+
+pub async fn run_stdio_bridge_with_options<R, W>(
+    args: StdioProxyArgs,
+    config: StdioEnvConfig,
+    input: R,
+    mut output: W,
+    options: StdioBridgeOptions,
+) -> Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     let _ = validate_grant_id_arg(&args.grant_id)?;
     if let Some(ref srv) = args.server_name {
         let _ = validate_server_name(srv)?;
@@ -1652,23 +1694,47 @@ where
         .build()?;
 
     let session_id = Arc::new(RwLock::new(None::<String>));
-    let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    // `[P3-2]`: Bounded response channel applies clean backpressure when stdout slows down.
+    let (out_tx, mut out_rx) =
+        tokio::sync::mpsc::channel::<Value>(options.out_channel_capacity.max(1));
 
-    let semaphore = Arc::new(Semaphore::new(STDIO_MAX_CONCURRENT_REQUESTS));
+    let regular_semaphore = Arc::new(Semaphore::new(options.max_concurrent_requests.max(1)));
+    let control_semaphore = Arc::new(Semaphore::new(STDIO_MAX_CONTROL_BYPASS_REQUESTS));
+    let inflight_regular = Arc::new(AtomicUsize::new(0));
+    let max_queued_regular = options
+        .max_concurrent_requests
+        .saturating_add(STDIO_MAX_QUEUED_REGULAR_REQUESTS);
+
     let args = Arc::new(args);
     let config = Arc::new(config);
+    let idle_timeout = options.stream_idle_timeout;
     let mut lines = input.lines();
     let mut jobs = JoinSet::new();
     let mut eof = false;
+    let mut eof_deadline: Option<tokio::time::Instant> = None;
 
     while !eof || !jobs.is_empty() {
         tokio::select! {
             Some(frame) = out_rx.recv() => {
                 write_jsonrpc_line(&mut output, &frame).await?;
             }
+            _ = async {
+                match eof_deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
+                }
+            }, if eof_deadline.is_some() => {
+                // `[P2-1]`: Bounded drain after stdin EOF so hung upstream calls never hang the CLI forever.
+                jobs.abort_all();
+                while jobs.join_next().await.is_some() {}
+                break;
+            }
             next_line = lines.next_line(), if !eof => {
                 let Some(line) = next_line? else {
                     eof = true;
+                    if !jobs.is_empty() {
+                        eof_deadline = Some(tokio::time::Instant::now() + options.eof_drain_timeout);
+                    }
                     continue;
                 };
                 let trimmed = line.trim();
@@ -1698,10 +1764,41 @@ where
                         .all(|item| item.as_object().is_some_and(|m| !m.contains_key("id"))),
                     _ => false,
                 };
+                let is_control = is_priority_control_message(&parsed);
                 let req_id = extract_jsonrpc_id(Some(&parsed));
                 let payload_bytes = trimmed.as_bytes().to_vec();
 
-                let permit = semaphore.clone().acquire_owned().await?;
+                if !is_control {
+                    let prev = inflight_regular.fetch_add(1, Ordering::SeqCst);
+                    if prev >= max_queued_regular {
+                        inflight_regular.fetch_sub(1, Ordering::SeqCst);
+                        if !is_notification {
+                            write_jsonrpc_line(
+                                &mut output,
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "id": req_id,
+                                    "error": {
+                                        "code": -32000,
+                                        "message": "too many concurrent in-flight MCP requests"
+                                    }
+                                }),
+                            )
+                            .await?;
+                        }
+                        continue;
+                    }
+                }
+
+                // `[P2-1]`: Acquire permit INSIDE the spawned task (never blocking the stdin reader),
+                // and route `ping` / `notifications/cancelled` through `control_semaphore` so they
+                // execute immediately even when all regular permits are saturated by slow `tools/call`s.
+                let sem = if is_control {
+                    control_semaphore.clone()
+                } else {
+                    regular_semaphore.clone()
+                };
+                let counter_opt = (!is_control).then(|| inflight_regular.clone());
                 let http_c = http_client.clone();
                 let args_c = args.clone();
                 let cfg_c = config.clone();
@@ -1709,7 +1806,18 @@ where
                 let tx_c = out_tx.clone();
 
                 jobs.spawn(async move {
-                    let _permit = permit;
+                    struct DecOnDrop(Option<Arc<AtomicUsize>>);
+                    impl Drop for DecOnDrop {
+                        fn drop(&mut self) {
+                            if let Some(ref c) = self.0 {
+                                c.fetch_sub(1, Ordering::SeqCst);
+                            }
+                        }
+                    }
+                    let _dec = DecOnDrop(counter_opt);
+                    let Ok(_permit) = sem.acquire_owned().await else {
+                        return;
+                    };
                     let current_sid = sid_c.read().clone();
                     forward_and_emit_stdio(
                         &http_c,
@@ -1720,13 +1828,18 @@ where
                         &payload_bytes,
                         is_notification,
                         req_id,
+                        idle_timeout,
                         &tx_c,
                     )
                     .await;
                 });
             }
             Some(joined) = jobs.join_next(), if !jobs.is_empty() => {
-                joined?;
+                if let Err(join_err) = joined {
+                    if !join_err.is_cancelled() {
+                        return Err(join_err.into());
+                    }
+                }
             }
         }
     }
@@ -1736,6 +1849,20 @@ where
         write_jsonrpc_line(&mut output, &frame).await?;
     }
     Ok(())
+}
+
+fn is_priority_control_message(parsed: &Value) -> bool {
+    let is_ctrl_obj = |item: &Value| {
+        matches!(
+            item.get("method").and_then(Value::as_str),
+            Some("ping" | "notifications/cancelled" | "notifications/initialized")
+        )
+    };
+    match parsed {
+        Value::Object(_) => is_ctrl_obj(parsed),
+        Value::Array(arr) => !arr.is_empty() && arr.iter().all(is_ctrl_obj),
+        _ => false,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1748,7 +1875,8 @@ async fn forward_and_emit_stdio(
     payload: &[u8],
     is_notification: bool,
     req_id: Value,
-    out_tx: &tokio::sync::mpsc::UnboundedSender<Value>,
+    idle_timeout: Duration,
+    out_tx: &tokio::sync::mpsc::Sender<Value>,
 ) {
     match &config.target {
         StdioBrokerTarget::HttpLoopback(url) => {
@@ -1766,14 +1894,16 @@ async fn forward_and_emit_stdio(
                 Ok(r) => r,
                 Err(_) => {
                     if !is_notification {
-                        let _ = out_tx.send(json!({
-                            "jsonrpc": "2.0",
-                            "id": req_id,
-                            "error": {
-                                "code": JSONRPC_ERR_UPSTREAM,
-                                "message": "failed to connect to local Kode MCP broker"
-                            }
-                        }));
+                        let _ = out_tx
+                            .send(json!({
+                                "jsonrpc": "2.0",
+                                "id": req_id,
+                                "error": {
+                                    "code": JSONRPC_ERR_UPSTREAM,
+                                    "message": "failed to connect to local Kode MCP broker"
+                                }
+                            }))
+                            .await;
                     }
                     return;
                 }
@@ -1792,88 +1922,197 @@ async fn forward_and_emit_stdio(
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
 
+            // `[P2-2]`: Stream HTTP SSE frames incrementally with idle timeout, and emit a
+            // JSON-RPC error frame for `!is_notification` if the stream errors or terminates
+            // prematurely without delivering a response for `req_id`.
             if is_sse && status.is_success() {
                 let mut stream = resp.bytes_stream();
                 let mut line_buf = Vec::new();
-                while let Some(Ok(chunk)) = stream.next().await {
-                    emit_sse_frames_from_chunk(&mut line_buf, &chunk, out_tx);
-                }
-                if !line_buf.is_empty() {
-                    emit_sse_frames_from_chunk(&mut line_buf, b"\n", out_tx);
-                }
-                return;
-            }
+                let mut saw_response = false;
+                let mut stream_failed = false;
 
-            let Ok(bytes) = resp.bytes().await else {
-                if !is_notification {
-                    let _ = out_tx.send(json!({
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "error": {
-                            "code": JSONRPC_ERR_UPSTREAM,
-                            "message": "interrupted response from local Kode MCP broker"
+                loop {
+                    match tokio::time::timeout(idle_timeout, stream.next()).await {
+                        Ok(Some(Ok(chunk))) => {
+                            if emit_sse_frames_from_chunk_async(
+                                &mut line_buf,
+                                &chunk,
+                                &req_id,
+                                &mut saw_response,
+                                out_tx,
+                            )
+                            .await
+                            .is_err()
+                            {
+                                return;
+                            }
                         }
-                    }));
-                }
-                return;
-            };
-            if is_notification && status.is_success() {
-                return;
-            }
-            for frame in decode_proxy_response_frames(status, &bytes, &req_id) {
-                let _ = out_tx.send(frame);
-            }
-        }
-        StdioBrokerTarget::UnixSocket(sock_path) => {
-            match forward_over_unix_socket(
-                sock_path,
-                &args.grant_id,
-                args.server_name.as_deref(),
-                &config.grant_token,
-                session_id,
-                payload,
-            )
-            .await
-            {
-                Ok((status, new_sid, resp_bytes)) => {
-                    if let Some(sid) = new_sid {
-                        *shared_sid.write() = Some(sid);
-                    }
-                    if is_notification && status.is_success() {
-                        return;
-                    }
-                    for frame in decode_proxy_response_frames(status, &resp_bytes, &req_id) {
-                        let _ = out_tx.send(frame);
+                        Ok(Some(Err(_))) | Err(_) => {
+                            stream_failed = true;
+                            break;
+                        }
+                        Ok(None) => break,
                     }
                 }
-                Err(_) => {
-                    if !is_notification {
-                        let _ = out_tx.send(json!({
+                if !stream_failed && !line_buf.is_empty() {
+                    let _ = emit_sse_frames_from_chunk_async(
+                        &mut line_buf,
+                        b"\n",
+                        &req_id,
+                        &mut saw_response,
+                        out_tx,
+                    )
+                    .await;
+                }
+                if !is_notification && !saw_response {
+                    let _ = out_tx
+                        .send(json!({
                             "jsonrpc": "2.0",
                             "id": req_id,
                             "error": {
                                 "code": JSONRPC_ERR_UPSTREAM,
-                                "message": "failed to connect to local Kode MCP broker socket"
+                                "message": if stream_failed {
+                                    "interrupted SSE stream from local Kode MCP broker"
+                                } else {
+                                    "SSE stream closed before delivering JSON-RPC response"
+                                }
                             }
-                        }));
+                        }))
+                        .await;
+                }
+                return;
+            }
+
+            let mut bytes = Vec::new();
+            let mut resp_stream = resp.bytes_stream();
+            while let Some(next_item) = match tokio::time::timeout(idle_timeout, resp_stream.next()).await {
+                Ok(v) => v,
+                Err(_) => {
+                    if !is_notification {
+                        let _ = out_tx
+                            .send(json!({
+                                "jsonrpc": "2.0",
+                                "id": req_id,
+                                "error": {
+                                    "code": JSONRPC_ERR_UPSTREAM,
+                                    "message": "local Kode MCP broker response timed out while idle"
+                                }
+                            }))
+                            .await;
                     }
+                    return;
+                }
+            } {
+                match next_item {
+                    Ok(chunk) => {
+                        if bytes.len().saturating_add(chunk.len()) > DEFAULT_MAX_NON_SSE_RESPONSE_BYTES {
+                            if !is_notification {
+                                let _ = out_tx
+                                    .send(json!({
+                                        "jsonrpc": "2.0",
+                                        "id": req_id,
+                                        "error": {
+                                            "code": JSONRPC_ERR_UPSTREAM,
+                                            "message": "local Kode MCP broker response exceeded size limit"
+                                        }
+                                    }))
+                                    .await;
+                            }
+                            return;
+                        }
+                        bytes.extend_from_slice(&chunk);
+                    }
+                    Err(_) => {
+                        if !is_notification {
+                            let _ = out_tx
+                                .send(json!({
+                                    "jsonrpc": "2.0",
+                                    "id": req_id,
+                                    "error": {
+                                        "code": JSONRPC_ERR_UPSTREAM,
+                                        "message": "interrupted response from local Kode MCP broker"
+                                    }
+                                }))
+                                .await;
+                        }
+                        return;
+                    }
+                }
+            }
+
+            if is_notification && status.is_success() {
+                return;
+            }
+            for frame in decode_proxy_response_frames(status, &bytes, &req_id) {
+                if out_tx.send(frame).await.is_err() {
+                    return;
+                }
+            }
+        }
+        StdioBrokerTarget::UnixSocket(sock_path) => {
+            let mut saw_response = false;
+            if let Err(err) = forward_and_stream_unix_socket(
+                sock_path,
+                &args.grant_id,
+                args.server_name.as_deref(),
+                &config.grant_token,
+                shared_sid,
+                session_id,
+                payload,
+                is_notification,
+                &req_id,
+                &mut saw_response,
+                idle_timeout,
+                out_tx,
+            )
+            .await
+            {
+                let _ = err;
+                if !is_notification && !saw_response {
+                    let _ = out_tx
+                        .send(json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "error": {
+                                "code": JSONRPC_ERR_UPSTREAM,
+                                "message": "failed or interrupted response on local Kode MCP broker socket"
+                            }
+                        }))
+                        .await;
                 }
             }
         }
     }
 }
 
-fn emit_sse_frames_from_chunk(
+async fn emit_sse_frames_from_chunk_async(
     line_buf: &mut Vec<u8>,
     chunk: &[u8],
-    out_tx: &tokio::sync::mpsc::UnboundedSender<Value>,
-) {
+    req_id: &Value,
+    saw_matching_response: &mut bool,
+    out_tx: &tokio::sync::mpsc::Sender<Value>,
+) -> std::result::Result<(), ()> {
+    let mut frames = Vec::new();
     for &b in chunk {
         if b == b'\n' {
             if let Ok(line) = std::str::from_utf8(line_buf) {
                 if let Some(data) = line.trim().strip_prefix("data:") {
                     if let Ok(json_val) = serde_json::from_str::<Value>(data.trim()) {
-                        let _ = out_tx.send(json_val);
+                        let matches_response = match &json_val {
+                            Value::Object(_) => {
+                                json_val.get("id") == Some(req_id)
+                                    && (json_val.get("result").is_some()
+                                        || json_val.get("error").is_some())
+                            }
+                            Value::Array(items) => items.iter().any(|item| {
+                                item.get("result").is_some() || item.get("error").is_some()
+                            }),
+                            _ => false,
+                        };
+                        if matches_response {
+                            *saw_matching_response = true;
+                        }
+                        frames.push(json_val);
                     }
                 }
             }
@@ -1882,6 +2121,12 @@ fn emit_sse_frames_from_chunk(
             line_buf.push(b);
         }
     }
+    for frame in frames {
+        if out_tx.send(frame).await.is_err() {
+            return Err(());
+        }
+    }
+    Ok(())
 }
 
 async fn write_jsonrpc_line<W: AsyncWrite + Unpin>(output: &mut W, value: &Value) -> Result<()> {
@@ -1946,17 +2191,25 @@ fn decode_proxy_response_frames(status: StatusCode, body: &[u8], req_id: &Value)
     })]
 }
 
+/// `[P2-2]` & `[P3-11]`: Connects to the validated `0600` UDS broker socket, streams
+/// `text/event-stream` responses chunk-by-chunk with per-chunk `idle_timeout`, and strictly
+/// fails closed with `Err` if a chunked transfer reaches EOF before the terminating `0` chunk.
 #[cfg(unix)]
-async fn forward_over_unix_socket(
+#[allow(clippy::too_many_arguments)]
+async fn forward_and_stream_unix_socket(
     sock_path: &Path,
     grant_id: &str,
     server_name: Option<&str>,
     grant_token: &str,
+    shared_sid: &RwLock<Option<String>>,
     session_id: Option<&str>,
     payload: &[u8],
-) -> Result<(StatusCode, Option<String>, Vec<u8>)> {
-    // `[P3-11]`: Re-validate non-symlink, socket type, UID ownership, and `0600` mode on every connect,
-    // and sanitize `grant_id` / `server_name` / `grant_token` against CRLF / path injection.
+    is_notification: bool,
+    req_id: &Value,
+    saw_response: &mut bool,
+    idle_timeout: Duration,
+    out_tx: &tokio::sync::mpsc::Sender<Value>,
+) -> Result<()> {
     validate_client_uds_socket(sock_path)?;
     let valid_gid = validate_grant_id_arg(grant_id)?;
     let valid_srv = server_name.map(validate_server_name).transpose()?;
@@ -1995,7 +2248,10 @@ async fn forward_over_unix_socket(
 
     let mut reader = BufReader::new(read_half);
     let mut status_line = String::new();
-    reader.read_line(&mut status_line).await?;
+    let status_n = tokio::time::timeout(idle_timeout, reader.read_line(&mut status_line))
+        .await
+        .context("UDS status line timed out")??;
+    ensure!(status_n > 0, "empty HTTP response on UDS");
     let code_u16 = status_line
         .split_whitespace()
         .nth(1)
@@ -2005,13 +2261,13 @@ async fn forward_over_unix_socket(
 
     let mut content_length: Option<usize> = None;
     let mut is_chunked = false;
-    let mut mcp_sid: Option<String> = None;
+    let mut is_sse = false;
     loop {
         let mut line = String::new();
-        let n = reader.read_line(&mut line).await?;
-        if n == 0 {
-            break;
-        }
+        let n = tokio::time::timeout(idle_timeout, reader.read_line(&mut line))
+            .await
+            .context("UDS response headers timed out")??;
+        ensure!(n > 0, "truncated HTTP headers on UDS");
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             break;
@@ -2020,75 +2276,221 @@ async fn forward_over_unix_socket(
             let k_trim = k.trim();
             let v_trim = v.trim();
             if k_trim.eq_ignore_ascii_case("content-length") {
-                content_length = v_trim.parse::<usize>().ok();
+                content_length = Some(
+                    v_trim
+                        .parse::<usize>()
+                        .context("invalid Content-Length on UDS")?,
+                );
             } else if k_trim.eq_ignore_ascii_case("transfer-encoding")
                 && v_trim.to_ascii_lowercase().contains("chunked")
             {
                 is_chunked = true;
+            } else if k_trim.eq_ignore_ascii_case("content-type")
+                && v_trim.to_ascii_lowercase().contains("text/event-stream")
+            {
+                is_sse = true;
             } else if k_trim.eq_ignore_ascii_case("mcp-session-id") {
-                mcp_sid = Some(v_trim.to_owned());
+                *shared_sid.write() = Some(v_trim.to_owned());
             }
         }
     }
 
-    let body = if is_chunked {
-        let mut out = Vec::new();
+    // Incremental SSE streaming over UDS (`[P2-2]`): emit SSE frames immediately per chunk!
+    if is_sse && status.is_success() {
+        let mut line_buf = Vec::new();
+        if is_chunked {
+            while let Some(chunk) = read_next_uds_chunk(&mut reader, idle_timeout).await? {
+                if emit_sse_frames_from_chunk_async(
+                    &mut line_buf,
+                    &chunk,
+                    req_id,
+                    saw_response,
+                    out_tx,
+                )
+                .await
+                .is_err()
+                {
+                    return Ok(());
+                }
+            }
+        } else {
+            let mut buf = [0u8; 4096];
+            let mut remaining = content_length;
+            loop {
+                if remaining == Some(0) {
+                    break;
+                }
+                let cap = remaining.map_or(buf.len(), |r| r.min(buf.len()));
+                let n = tokio::time::timeout(idle_timeout, reader.read(&mut buf[..cap]))
+                    .await
+                    .context("UDS SSE stream idle timeout")??;
+                if n == 0 {
+                    ensure!(
+                        remaining.is_none(),
+                        "truncated Content-Length SSE body on UDS"
+                    );
+                    break;
+                }
+                if let Some(ref mut rem) = remaining {
+                    *rem -= n;
+                }
+                if emit_sse_frames_from_chunk_async(
+                    &mut line_buf,
+                    &buf[..n],
+                    req_id,
+                    saw_response,
+                    out_tx,
+                )
+                .await
+                .is_err()
+                {
+                    return Ok(());
+                }
+            }
+        }
+        if !line_buf.is_empty() {
+            let _ = emit_sse_frames_from_chunk_async(
+                &mut line_buf,
+                b"\n",
+                req_id,
+                saw_response,
+                out_tx,
+            )
+            .await;
+        }
+        if !is_notification && !*saw_response {
+            bail!("UDS SSE stream closed before delivering JSON-RPC response");
+        }
+        return Ok(());
+    }
+
+    let body = read_uds_non_sse_body(&mut reader, content_length, is_chunked, idle_timeout).await?;
+    if is_notification && status.is_success() {
+        return Ok(());
+    }
+    for frame in decode_proxy_response_frames(status, &body, req_id) {
+        if out_tx.send(frame).await.is_err() {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+/// Reads the next HTTP/1.1 chunk from `reader` with `idle_timeout`.
+/// Strictly returns `Err` if EOF occurs before the terminating `0` chunk or trailing `\r\n` (`[P2-2]`).
+#[cfg(unix)]
+async fn read_next_uds_chunk<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    idle_timeout: Duration,
+) -> Result<Option<Vec<u8>>> {
+    let mut size_line = String::new();
+    let n = tokio::time::timeout(idle_timeout, reader.read_line(&mut size_line))
+        .await
+        .context("UDS chunk header timed out")??;
+    ensure!(
+        n > 0,
+        "truncated HTTP chunked stream on UDS (unexpected EOF before 0 terminator)"
+    );
+    let hex = size_line
+        .trim()
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim();
+    let chunk_len =
+        usize::from_str_radix(hex, 16).context("invalid chunked transfer size on UDS")?;
+    if chunk_len == 0 {
         loop {
-            let mut size_line = String::new();
-            let n = reader.read_line(&mut size_line).await?;
-            if n == 0 {
+            let mut trailer = String::new();
+            let tn = tokio::time::timeout(idle_timeout, reader.read_line(&mut trailer))
+                .await
+                .context("UDS chunk trailer timed out")??;
+            ensure!(tn > 0, "truncated HTTP chunked trailer on UDS");
+            if trailer.trim_end_matches(['\r', '\n']).is_empty() {
                 break;
             }
-            let hex = size_line
-                .trim()
-                .split(';')
-                .next()
-                .unwrap_or("")
-                .trim();
-            let chunk_len = usize::from_str_radix(hex, 16)
-                .context("invalid chunked transfer size on UDS")?;
-            if chunk_len == 0 {
-                let mut trailer = String::new();
-                let _ = reader.read_line(&mut trailer).await;
-                break;
-            }
+        }
+        return Ok(None);
+    }
+    ensure!(
+        chunk_len <= DEFAULT_MAX_NON_SSE_RESPONSE_BYTES,
+        "UDS chunk exceeds maximum frame size"
+    );
+    let mut chunk = vec![0u8; chunk_len];
+    tokio::time::timeout(idle_timeout, reader.read_exact(&mut chunk))
+        .await
+        .context("UDS chunk payload timed out")??;
+    let mut crlf = [0u8; 2];
+    tokio::time::timeout(idle_timeout, reader.read_exact(&mut crlf))
+        .await
+        .context("UDS chunk delimiter timed out")??;
+    ensure!(&crlf == b"\r\n", "corrupted HTTP chunk delimiter on UDS");
+    Ok(Some(chunk))
+}
+
+#[cfg(unix)]
+async fn read_uds_non_sse_body<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    content_length: Option<usize>,
+    is_chunked: bool,
+    idle_timeout: Duration,
+) -> Result<Vec<u8>> {
+    if is_chunked {
+        let mut out = Vec::new();
+        while let Some(chunk) = read_next_uds_chunk(reader, idle_timeout).await? {
             ensure!(
-                out.len().saturating_add(chunk_len) <= DEFAULT_MAX_NON_SSE_RESPONSE_BYTES,
+                out.len().saturating_add(chunk.len()) <= DEFAULT_MAX_NON_SSE_RESPONSE_BYTES,
                 "UDS chunked response exceeds size limit"
             );
-            let start = out.len();
-            out.resize(start + chunk_len, 0);
-            reader.read_exact(&mut out[start..]).await?;
-            let mut crlf = [0u8; 2];
-            reader.read_exact(&mut crlf).await?;
+            out.extend_from_slice(&chunk);
         }
-        out
+        Ok(out)
     } else if let Some(len) = content_length {
         ensure!(
             len <= DEFAULT_MAX_NON_SSE_RESPONSE_BYTES,
             "UDS response exceeds size limit"
         );
         let mut buf = vec![0u8; len];
-        reader.read_exact(&mut buf).await?;
-        buf
+        tokio::time::timeout(idle_timeout, reader.read_exact(&mut buf))
+            .await
+            .context("UDS response body timed out")??;
+        Ok(buf)
     } else {
-        let mut buf = Vec::new();
-        reader.read_to_end(&mut buf).await?;
-        buf
-    };
-
-    Ok((status, mcp_sid, body))
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = tokio::time::timeout(idle_timeout, reader.read(&mut buf))
+                .await
+                .context("UDS response body timed out")??;
+            if n == 0 {
+                break;
+            }
+            ensure!(
+                out.len().saturating_add(n) <= DEFAULT_MAX_NON_SSE_RESPONSE_BYTES,
+                "UDS response exceeds size limit"
+            );
+            out.extend_from_slice(&buf[..n]);
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(not(unix))]
-async fn forward_over_unix_socket(
+#[allow(clippy::too_many_arguments)]
+async fn forward_and_stream_unix_socket(
     _sock_path: &Path,
     _grant_id: &str,
     _server_name: Option<&str>,
     _grant_token: &str,
+    _shared_sid: &RwLock<Option<String>>,
     _session_id: Option<&str>,
     _payload: &[u8],
-) -> Result<(StatusCode, Option<String>, Vec<u8>)> {
+    _is_notification: bool,
+    _req_id: &Value,
+    _saw_response: &mut bool,
+    _idle_timeout: Duration,
+    _out_tx: &tokio::sync::mpsc::Sender<Value>,
+) -> Result<()> {
     bail!("Unix Domain Socket broker transport is only supported on Unix platforms")
 }
 
@@ -2853,6 +3255,568 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(parent_revoked.status(), StatusCode::UNAUTHORIZED);
+
+        proxy.shutdown();
+        upstream_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn authorization_header_non_ascii_prefix_never_panics_p3() {
+        let pepper = [0x42u8; 32];
+        for non_ascii_auth in [
+            "beareré",
+            "Bearer🚀",
+            "beareré kmg_some_token",
+            "é",
+            "Bearer ",
+            "   bearer\u{00e9}abc",
+        ] {
+            let mut headers = HeaderMap::new();
+            if let Ok(hv) = HeaderValue::from_str(non_ascii_auth) {
+                headers.insert(header::AUTHORIZATION, hv);
+            }
+            assert_eq!(
+                extract_grant_token(&pepper, &headers),
+                Err(GrantAuthError::MissingToken),
+                "non-ASCII or empty Authorization `{non_ascii_auth}` must fail closed without panicking"
+            );
+            assert_eq!(parse_ascii_bearer_token(non_ascii_auth).filter(|s| !s.is_empty()), None);
+        }
+
+        assert_eq!(
+            parse_ascii_bearer_token("bEaReR   kmg_valid_123  "),
+            Some("kmg_valid_123")
+        );
+
+        // Also send raw Latin-1 / UTF-8 `Authorization: beareré` bytes over TCP to live `McpProxyServer`
+        // to ensure HTTP dispatch returns 401 cleanly with zero panic.
+        let tmp = tempfile::tempdir().unwrap();
+        let broker = McpAuthBroker::with_vault_only(tmp.path().join("vault"));
+        broker
+            .set_credential(
+                "https://mcp.example.com/v1",
+                None,
+                CredentialSecret::Bearer {
+                    token: "up_secret".into(),
+                },
+            )
+            .unwrap();
+        let minted = broker
+            .mint_grant(
+                GrantSource::Endpoint {
+                    endpoint: "https://mcp.example.com/v1".into(),
+                    account_label: None,
+                    server_name: None,
+                    inherit_to_children: false,
+                    extra_servers: BTreeMap::new(),
+                },
+                GrantScope::default(),
+            )
+            .unwrap();
+        let mut proxy = McpProxyServer::start(broker, None).await.unwrap();
+        let addr = proxy.endpoints().listen_addr;
+
+        let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let raw_req = format!(
+            "POST /mcp/{} HTTP/1.1\r\n\
+             Host: 127.0.0.1:{}\r\n\
+             Authorization: bearer\u{00e9}\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: 36\r\n\
+             Connection: close\r\n\r\n\
+             {{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}}",
+            minted.grant_id,
+            addr.port()
+        );
+        // Recompute exact byte Content-Length for the JSON body:
+        let body = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}";
+        let raw_req = raw_req.replace("Content-Length: 36", &format!("Content-Length: {}", body.len()));
+        tcp.write_all(raw_req.as_bytes()).await.unwrap();
+        let mut raw_resp = Vec::new();
+        tcp.read_to_end(&mut raw_resp).await.unwrap();
+        let resp_str = String::from_utf8_lossy(&raw_resp);
+        assert!(
+            resp_str.starts_with("HTTP/1.1 401"),
+            "expected 401 Unauthorized, got: {resp_str}"
+        );
+
+        proxy.shutdown();
+    }
+
+    #[tokio::test]
+    async fn stdio_saturated_permits_allow_ping_and_cancel_bypass_plus_bounded_eof_drain_p2_1_p3_2() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let active_slow = Arc::new(AtomicUsize::new(0));
+        let both_saturated = Arc::new(tokio::sync::Notify::new());
+        let never_release = Arc::new(tokio::sync::Notify::new());
+        let cancel_seen = Arc::new(tokio::sync::Notify::new());
+
+        let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let upstream_url = format!("http://{upstream_addr}/mcp");
+
+        let slow_count = active_slow.clone();
+        let sat_notify = both_saturated.clone();
+        let hang_notify = never_release.clone();
+        let cancel_notify = cancel_seen.clone();
+        let upstream_app = Router::new().route(
+            "/mcp",
+            post(move |Json(req): Json<Value>| {
+                let sc = slow_count.clone();
+                let sat = sat_notify.clone();
+                let hang = hang_notify.clone();
+                let cn = cancel_notify.clone();
+                async move {
+                    match req.get("method").and_then(Value::as_str) {
+                        Some("notifications/cancelled") => {
+                            cn.notify_one();
+                            (StatusCode::ACCEPTED, Body::empty()).into_response()
+                        }
+                        Some("ping") => Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": req["id"],
+                            "result": {}
+                        }))
+                        .into_response(),
+                        _ => {
+                            if sc.fetch_add(1, Ordering::SeqCst) + 1 == 2 {
+                                sat.notify_one();
+                            }
+                            hang.notified().await;
+                            Json(json!({
+                                "jsonrpc": "2.0",
+                                "id": req["id"],
+                                "result": {"never": true}
+                            }))
+                            .into_response()
+                        }
+                    }
+                }
+            }),
+        );
+        let upstream_srv = tokio::spawn(async move {
+            let _ = axum::serve(upstream_listener, upstream_app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let broker = McpAuthBroker::with_vault_only(tmp.path().join("vault"));
+        broker
+            .set_credential(
+                &upstream_url,
+                None,
+                CredentialSecret::Bearer {
+                    token: "sat_token".into(),
+                },
+            )
+            .unwrap();
+        let minted = broker
+            .mint_grant(
+                GrantSource::Endpoint {
+                    endpoint: upstream_url,
+                    account_label: None,
+                    server_name: None,
+                    inherit_to_children: false,
+                    extra_servers: BTreeMap::new(),
+                },
+                GrantScope::default(),
+            )
+            .unwrap();
+
+        let mut proxy = McpProxyServer::start(broker, None).await.unwrap();
+        let ep = proxy.endpoints();
+
+        let (mut in_writer, in_reader) = tokio::io::duplex(16 * 1024);
+        let (out_writer, out_reader) = tokio::io::duplex(16 * 1024);
+        let stdio_args = parse_stdio_cli_args(["--grant", &minted.grant_id]).unwrap();
+        let stdio_cfg = resolve_stdio_env_config(&stdio_args, |k| match k {
+            ENV_GRANT_TOKEN => Some(minted.grant_token.clone()),
+            ENV_BROKER_URL => Some(ep.base_http_url.clone()),
+            _ => None,
+        })
+        .unwrap();
+
+        // Restrict regular concurrency to 2 permits and EOF drain timeout to 200ms!
+        let options = StdioBridgeOptions {
+            max_concurrent_requests: 2,
+            out_channel_capacity: 8,
+            eof_drain_timeout: Duration::from_millis(200),
+            stream_idle_timeout: Duration::from_secs(30),
+        };
+        let bridge_task = tokio::spawn(async move {
+            run_stdio_bridge_with_options(
+                stdio_args,
+                stdio_cfg,
+                BufReader::new(in_reader),
+                out_writer,
+                options,
+            )
+            .await
+            .unwrap();
+        });
+        let mut out_lines = BufReader::new(out_reader).lines();
+
+        // Saturate BOTH regular permits (id:1, id:2) AND queue a 3rd slow request (id:3) waiting on a permit!
+        for id in [1, 2, 3] {
+            let line = format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"tools/call\",\"params\":{{\"name\":\"hung\"}}}}\n"
+            );
+            in_writer.write_all(line.as_bytes()).await.unwrap();
+        }
+        in_writer.flush().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), both_saturated.notified())
+            .await
+            .expect("both regular permits must be occupied upstream");
+
+        // Now send `ping` (id:99) + `notifications/cancelled` while regular semaphore has 0 available permits!
+        in_writer
+            .write_all(
+                b"{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"ping\"}\n\
+                  {\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n",
+            )
+            .await
+            .unwrap();
+        in_writer.flush().await.unwrap();
+
+        let ping_line = tokio::time::timeout(Duration::from_secs(2), out_lines.next_line())
+            .await
+            .expect("P2-1: ping must bypass saturated regular permits and respond immediately")
+            .unwrap()
+            .unwrap();
+        let ping_val: Value = serde_json::from_str(&ping_line).unwrap();
+        assert_eq!(ping_val["id"], 99);
+        assert!(ping_val.get("result").is_some());
+
+        tokio::time::timeout(Duration::from_secs(2), cancel_seen.notified())
+            .await
+            .expect("P2-1: notifications/cancelled must bypass saturated regular permits");
+
+        // Close stdin while id:1, id:2, id:3 are STILL hung forever upstream -> bridge MUST exit within bounded time!
+        drop(in_writer);
+        tokio::time::timeout(Duration::from_secs(2), bridge_task)
+            .await
+            .expect("P2-1: stdio bridge must abort hung tasks and exit after bounded EOF drain timeout")
+            .unwrap();
+
+        proxy.shutdown();
+        upstream_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn stdio_sse_error_frames_and_uds_incremental_sse_plus_truncated_chunk_rejection_p2_2() {
+        let uds_sse_gate = Arc::new(tokio::sync::Notify::new());
+        let crash_sse_gate = Arc::new(tokio::sync::Notify::new());
+        let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let upstream_url = format!("http://{upstream_addr}/mcp");
+
+        let gate_for_srv = uds_sse_gate.clone();
+        let crash_for_srv = crash_sse_gate.clone();
+        let upstream_app = Router::new().route(
+            "/mcp",
+            post(move |Json(req): Json<Value>| {
+                let gate = gate_for_srv.clone();
+                let crash_gate = crash_for_srv.clone();
+                async move {
+                    let tool_name = req
+                        .pointer("/params/name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let req_id = req.get("id").cloned().unwrap_or(Value::Null);
+                    match tool_name {
+                        "incremental_sse" => {
+                            let stream = futures_util::stream::unfold(
+                                (0u8, gate, req_id),
+                                |(step, g, id)| async move {
+                                    match step {
+                                        0 => Some((
+                                            Ok::<Bytes, std::io::Error>(Bytes::from_static(
+                                                b"data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"phase\":\"chunk1\"}}\n\n",
+                                            )),
+                                            (1, g, id),
+                                        )),
+                                        1 => {
+                                            g.notified().await;
+                                            let final_frame = format!(
+                                                "data: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"ok\":true}}}}\n\n"
+                                            );
+                                            Some((Ok(Bytes::from(final_frame)), (2, g, id)))
+                                        }
+                                        _ => None,
+                                    }
+                                },
+                            );
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header(header::CONTENT_TYPE, "text/event-stream")
+                                .body(Body::from_stream(stream))
+                                .unwrap()
+                        }
+                        "broken_sse" => {
+                            let stream = futures_util::stream::unfold(
+                                (0u8, crash_gate),
+                                |(step, cg)| async move {
+                                    match step {
+                                        0 => Some((
+                                            Ok::<Bytes, std::io::Error>(Bytes::from_static(
+                                                b"data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"phase\":\"before_crash\"}}\n\n",
+                                            )),
+                                            (1, cg),
+                                        )),
+                                        1 => {
+                                            cg.notified().await;
+                                            Some((
+                                                Err(std::io::Error::new(
+                                                    std::io::ErrorKind::BrokenPipe,
+                                                    "simulated mid-stream disconnect",
+                                                )),
+                                                (2, cg),
+                                            ))
+                                        }
+                                        _ => None,
+                                    }
+                                },
+                            );
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header(header::CONTENT_TYPE, "text/event-stream")
+                                .body(Body::from_stream(stream))
+                                .unwrap()
+                        }
+                        _ => Json(json!({"jsonrpc": "2.0", "id": req_id, "result": {}}))
+                            .into_response(),
+                    }
+                }
+            }),
+        );
+        let upstream_srv = tokio::spawn(async move {
+            let _ = axum::serve(upstream_listener, upstream_app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let broker = McpAuthBroker::with_vault_only(tmp.path().join("vault"));
+        broker
+            .set_credential(
+                &upstream_url,
+                None,
+                CredentialSecret::Bearer {
+                    token: "sse_uds_secret".into(),
+                },
+            )
+            .unwrap();
+        let minted = broker
+            .mint_grant(
+                GrantSource::Endpoint {
+                    endpoint: upstream_url,
+                    account_label: None,
+                    server_name: None,
+                    inherit_to_children: false,
+                    extra_servers: BTreeMap::new(),
+                },
+                GrantScope::default(),
+            )
+            .unwrap();
+
+        let mut proxy = McpProxyServer::start(broker, Some(&tmp.path().join("uds")))
+            .await
+            .unwrap();
+        let ep = proxy.endpoints();
+
+        // 1) HTTP SSE mid-stream failure -> stdio bridge MUST emit a JSON-RPC error frame for `id: 41`!
+        {
+            let (mut in_w, in_r) = tokio::io::duplex(8192);
+            let (out_w, out_r) = tokio::io::duplex(8192);
+            let args = parse_stdio_cli_args(["--grant", &minted.grant_id]).unwrap();
+            let cfg = resolve_stdio_env_config(&args, |k| match k {
+                ENV_GRANT_TOKEN => Some(minted.grant_token.clone()),
+                ENV_BROKER_URL => Some(ep.base_http_url.clone()),
+                _ => None,
+            })
+            .unwrap();
+            let bridge = tokio::spawn(async move {
+                run_stdio_bridge(args, cfg, BufReader::new(in_r), out_w)
+                    .await
+                    .unwrap();
+            });
+            let mut out_lines = BufReader::new(out_r).lines();
+
+            in_w.write_all(
+                b"{\"jsonrpc\":\"2.0\",\"id\":41,\"method\":\"tools/call\",\"params\":{\"name\":\"broken_sse\"}}\n",
+            )
+            .await
+            .unwrap();
+            in_w.flush().await.unwrap();
+
+            let f1: Value = serde_json::from_str(&out_lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(f1["method"], "notifications/progress");
+            crash_sse_gate.notify_one();
+
+            let f2: Value = serde_json::from_str(&out_lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(f2["id"], 41);
+            assert_eq!(
+                f2["error"]["code"],
+                JSONRPC_ERR_UPSTREAM,
+                "P2-2: broken HTTP SSE stream must emit JSON-RPC error frame for req_id"
+            );
+            drop(in_w);
+            bridge.await.unwrap();
+        }
+
+        // 2) Unix Domain Socket: incremental SSE arrival BEFORE stream end + mid-stream SSE error + truncated chunked!
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let uds_sock = ep.socket_path.clone().expect("UDS socket bound");
+            let (mut in_w, in_r) = tokio::io::duplex(8192);
+            let (out_w, out_r) = tokio::io::duplex(8192);
+            let args = parse_stdio_cli_args(["--grant", &minted.grant_id]).unwrap();
+            let cfg = resolve_stdio_env_config(&args, |k| match k {
+                ENV_GRANT_TOKEN => Some(minted.grant_token.clone()),
+                ENV_BROKER_SOCKET => Some(uds_sock.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .unwrap();
+            let bridge = tokio::spawn(async move {
+                run_stdio_bridge(args, cfg, BufReader::new(in_r), out_w)
+                    .await
+                    .unwrap();
+            });
+            let mut out_lines = BufReader::new(out_r).lines();
+
+            // 2a) Incremental UDS SSE: chunk 1 MUST arrive on stdout BEFORE `uds_sse_gate` releases chunk 2 & `0\r\n\r\n`!
+            in_w.write_all(
+                b"{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"tools/call\",\"params\":{\"name\":\"incremental_sse\"}}\n",
+            )
+            .await
+            .unwrap();
+            in_w.flush().await.unwrap();
+
+            let first_uds_line = tokio::time::timeout(Duration::from_secs(2), out_lines.next_line())
+                .await
+                .expect("P2-2: UDS SSE first chunk must arrive incrementally before terminating 0 chunk")
+                .unwrap()
+                .unwrap();
+            let first_uds_val: Value = serde_json::from_str(&first_uds_line).unwrap();
+            assert_eq!(first_uds_val["params"]["phase"], "chunk1");
+
+            uds_sse_gate.notify_one();
+            let second_uds_line = tokio::time::timeout(Duration::from_secs(2), out_lines.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let second_uds_val: Value = serde_json::from_str(&second_uds_line).unwrap();
+            assert_eq!(second_uds_val["id"], 42);
+            assert_eq!(second_uds_val["result"]["ok"], true);
+
+            // 2b) Interrupted UDS SSE (upstream errors before `0\r\n\r\n`): emits progress then JSON-RPC error for `id: 43`!
+            in_w.write_all(
+                b"{\"jsonrpc\":\"2.0\",\"id\":43,\"method\":\"tools/call\",\"params\":{\"name\":\"broken_sse\"}}\n",
+            )
+            .await
+            .unwrap();
+            in_w.flush().await.unwrap();
+
+            let err_p1: Value = serde_json::from_str(&out_lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(err_p1["params"]["phase"], "before_crash");
+            crash_sse_gate.notify_one();
+
+            let err_p2: Value = serde_json::from_str(&out_lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(err_p2["id"], 43);
+            assert_eq!(
+                err_p2["error"]["code"],
+                JSONRPC_ERR_UPSTREAM,
+                "P2-2: truncated/interrupted UDS SSE must emit JSON-RPC error frame"
+            );
+            drop(in_w);
+            bridge.await.unwrap();
+
+            // 2c) Raw `0600` UDS server sending a chunked response WITHOUT terminating `0\r\n\r\n`:
+            //     Even though the first chunk itself is valid JSON, missing `0\r\n\r\n` MUST return `Err`!
+            let short_dir = tempfile::Builder::new()
+                .prefix("kmp-trunc-")
+                .tempdir_in("/tmp")
+                .unwrap();
+            std::fs::set_permissions(short_dir.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+            let raw_sock = short_dir.path().join("trunc.sock");
+            let raw_listener = tokio::net::UnixListener::bind(&raw_sock).unwrap();
+            std::fs::set_permissions(&raw_sock, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+            let raw_srv = tokio::spawn(async move {
+                for _ in 0..2 {
+                    let Ok((mut s, _)) = raw_listener.accept().await else {
+                        break;
+                    };
+                    let mut req_buf = [0u8; 1024];
+                    let _ = s.read(&mut req_buf).await;
+                    let json_chunk = b"{\"jsonrpc\":\"2.0\",\"id\":44,\"result\":{\"spoofed\":true}}";
+                    let partial_chunked = format!(
+                        "HTTP/1.1 200 OK\r\n\
+                         Content-Type: application/json\r\n\
+                         Transfer-Encoding: chunked\r\n\r\n\
+                         {:X}\r\n{}\r\n",
+                        json_chunk.len(),
+                        std::str::from_utf8(json_chunk).unwrap()
+                    );
+                    let _ = s.write_all(partial_chunked.as_bytes()).await;
+                    let _ = s.shutdown().await;
+                }
+            });
+
+            // Direct call to `forward_and_stream_unix_socket` MUST return `Err` on missing `0` chunk!
+            let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+            let mut saw_resp = false;
+            let direct_err = forward_and_stream_unix_socket(
+                &raw_sock,
+                "grant_abc123",
+                None,
+                "kmg_test_tok",
+                &RwLock::new(None),
+                None,
+                b"{\"jsonrpc\":\"2.0\",\"id\":44,\"method\":\"ping\"}",
+                false,
+                &json!(44),
+                &mut saw_resp,
+                Duration::from_secs(2),
+                &tx,
+            )
+            .await
+            .expect_err("P2-2: UDS chunked stream missing terminating 0 chunk must return Err");
+            assert!(
+                direct_err.to_string().contains("truncated HTTP chunked stream"),
+                "unexpected error: {direct_err:#}"
+            );
+            assert!(rx.try_recv().is_err(), "partial chunked JSON must never be emitted");
+
+            // And through `run_stdio_bridge`, `id: 44` receives a JSON-RPC error frame (never `spoofed: true`)!
+            let (mut t_in_w, t_in_r) = tokio::io::duplex(4096);
+            let (t_out_w, t_out_r) = tokio::io::duplex(4096);
+            let t_args = parse_stdio_cli_args(["--grant", "grant_abc123"]).unwrap();
+            let t_cfg = resolve_stdio_env_config(&t_args, |k| match k {
+                ENV_GRANT_TOKEN => Some("kmg_test_tok".into()),
+                ENV_BROKER_SOCKET => Some(raw_sock.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .unwrap();
+            t_in_w
+                .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":44,\"method\":\"ping\"}\n")
+                .await
+                .unwrap();
+            drop(t_in_w);
+            run_stdio_bridge(t_args, t_cfg, BufReader::new(t_in_r), t_out_w)
+                .await
+                .unwrap();
+            let mut t_lines = BufReader::new(t_out_r).lines();
+            let trunc_reply: Value =
+                serde_json::from_str(&t_lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(trunc_reply["id"], 44);
+            assert_eq!(trunc_reply["error"]["code"], JSONRPC_ERR_UPSTREAM);
+            assert!(trunc_reply.get("result").is_none());
+
+            raw_srv.abort();
+        }
 
         proxy.shutdown();
         upstream_srv.abort();

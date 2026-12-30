@@ -381,19 +381,43 @@ pub fn is_private_intranet_ip(ip: IpAddr) -> bool {
 }
 
 const MULTI_TENANT_OR_DYNAMIC_SUFFIXES: &[&str] = &[
-    "github.io",
-    "githubusercontent.com",
-    "herokuapp.com",
-    "vercel.app",
-    "netlify.app",
+    // 4-label service-scoped multi-tenant cloud domains
+    "blob.core.windows.net",
+    "file.core.windows.net",
+    "table.core.windows.net",
+    "queue.core.windows.net",
+    "dfs.core.windows.net",
+    "web.core.windows.net",
+    // 3-label service-scoped multi-tenant cloud domains
+    "s3.amazonaws.com",
+    "elb.amazonaws.com",
+    "compute.amazonaws.com",
+    "storage.googleapis.com",
+    "core.windows.net",
+    "azure-api.net",
+    "a.run.app",
+    // 2-label multi-tenant cloud / hosting / dynamic DNS domains
+    "amazonaws.com",
+    "appspot.com",
+    "web.app",
+    "firebaseapp.com",
     "pages.dev",
     "workers.dev",
-    "amazonaws.com",
+    "github.io",
+    "gitlab.io",
+    "githubusercontent.com",
+    "netlify.app",
+    "vercel.app",
     "azurewebsites.net",
     "cloudfront.net",
-    "appspot.com",
+    "aliyuncs.com",
+    "myqcloud.com",
+    "herokuapp.com",
     "run.app",
     "cloudfunctions.net",
+    "onrender.com",
+    "fly.dev",
+    "railway.app",
     "ngrok.io",
     "ngrok-free.app",
     "nip.io",
@@ -406,31 +430,70 @@ const SECOND_LEVEL_PUBLIC_REGISTRIES: &[&str] = &[
 ];
 
 /// Minimum number of trailing DNS labels that constitute the public/untrusted suffix of `labels`.
-/// Any trusted corporate parent domain shared between an MCP endpoint and its OAuth IdP must
-/// strictly exceed this label count (and contain at least 2 labels).
+/// Matches longest suffix first (`tail4` -> `tail3` -> `tail2`) so multi-level cloud service
+/// domains (e.g. `s3.amazonaws.com`, `storage.googleapis.com`, `blob.core.windows.net`, and
+/// regional endpoints like `s3.us-east-1.amazonaws.com` / `cos.ap-guangzhou.myqcloud.com`)
+/// are never short-circuited by a shorter 2-label entry (`[P1-1]`).
 fn public_suffix_label_count(labels: &[&str]) -> usize {
-    if labels.len() < 2 {
-        return labels.len();
+    let n = labels.len();
+    if n < 2 {
+        return n;
     }
-    let last = labels[labels.len() - 1];
-    let second_last = labels[labels.len() - 2];
+    let last = labels[n - 1];
+    let second_last = labels[n - 2];
     let tail2 = format!("{second_last}.{last}");
-    if MULTI_TENANT_OR_DYNAMIC_SUFFIXES
-        .iter()
-        .any(|s| s.eq_ignore_ascii_case(&tail2))
+
+    // Regional multi-level cloud service suffixes (5-label, 4-label & hyphenated 3-label patterns).
+    if n >= 5
+        && tail2.eq_ignore_ascii_case("amazonaws.com")
+        && labels[n - 4].eq_ignore_ascii_case("dualstack")
+        && labels[n - 5].eq_ignore_ascii_case("s3")
     {
-        return 2;
+        return 5;
     }
-    if labels.len() >= 3 {
-        let third_last = labels[labels.len() - 3];
-        let tail3 = format!("{third_last}.{second_last}.{last}");
-        if MULTI_TENANT_OR_DYNAMIC_SUFFIXES
-            .iter()
-            .any(|s| s.eq_ignore_ascii_case(&tail3))
+    if n >= 4 && tail2.eq_ignore_ascii_case("amazonaws.com") {
+        let svc = labels[n - 4];
+        if svc.eq_ignore_ascii_case("s3")
+            || svc.eq_ignore_ascii_case("execute-api")
+            || svc.eq_ignore_ascii_case("elb")
+            || svc.eq_ignore_ascii_case("lambda-url")
         {
+            return 4;
+        }
+    }
+    if n >= 3 && tail2.eq_ignore_ascii_case("amazonaws.com") {
+        let svc = labels[n - 3].to_ascii_lowercase();
+        if svc.starts_with("s3-") || svc.starts_with("s3.") {
             return 3;
         }
     }
+    if n >= 4 && tail2.eq_ignore_ascii_case("myqcloud.com") {
+        let svc = labels[n - 4];
+        if svc.eq_ignore_ascii_case("cos")
+            || svc.eq_ignore_ascii_case("file")
+            || svc.eq_ignore_ascii_case("apigw")
+        {
+            return 4;
+        }
+    }
+    if n >= 3 && tail2.eq_ignore_ascii_case("aliyuncs.com") {
+        let svc = labels[n - 3].to_ascii_lowercase();
+        if svc.starts_with("oss-") {
+            return 3;
+        }
+    }
+
+    // Longest-match-first scan across known multi-tenant and dynamic DNS suffixes.
+    for k in (2..=n.min(5)).rev() {
+        let candidate = labels[n - k..].join(".");
+        if MULTI_TENANT_OR_DYNAMIC_SUFFIXES
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(&candidate))
+        {
+            return k;
+        }
+    }
+
     // Two-letter ccTLD with standard registry second-level domain (e.g. `.com.cn`, `.co.uk`, `.co.jp`).
     if last.len() == 2
         && last.chars().all(|c| c.is_ascii_alphabetic())
@@ -1592,7 +1655,9 @@ impl TieredCredentialStore {
                                             self.read_keychain_index(kc.as_ref()).unwrap_or_default();
                                         idx.insert(slot.to_owned());
                                         if self.write_keychain_index(kc.as_ref(), &idx).is_ok() {
-                                            let _ = self.vault.remove_slot(slot);
+                                            self.vault.remove_slot(slot).context(
+                                                "failed to purge migrated fallback slot from MCP vault",
+                                            )?;
                                         }
                                     }
                                 }
@@ -1604,6 +1669,13 @@ impl TieredCredentialStore {
                     }
                     Some(v)
                 } else {
+                    // `[P3-1]`: Keychain wins (`k >= v`); synchronously purge any stale Active
+                    // fallback slot from Vault and propagate cleanup failures instead of ignoring them.
+                    if matches!(v.state, SlotState::Active(_)) {
+                        self.vault
+                            .remove_slot(slot)
+                            .context("failed to purge stale active fallback slot from MCP vault")?;
+                    }
                     if kc_online {
                         *self.last_backend.lock() = StorageBackendKind::OsKeychain;
                     }
@@ -1663,7 +1735,9 @@ impl TieredCredentialStore {
                 let mut idx = self.read_keychain_index(kc.as_ref()).unwrap_or_default();
                 idx.insert(slot.to_owned());
                 if self.write_keychain_index(kc.as_ref(), &idx).is_ok() {
-                    let _ = self.vault.remove_slot(slot);
+                    self.vault
+                        .remove_slot(slot)
+                        .context("failed to purge superseded fallback slot from MCP vault")?;
                     *self.last_backend.lock() = StorageBackendKind::OsKeychain;
                     return Ok(StorageBackendKind::OsKeychain);
                 }
@@ -1848,9 +1922,19 @@ impl TieredCredentialStore {
                 for slot in idx {
                     if let Ok(Some(bytes)) = kc.get_blob(&slot) {
                         if let Ok(kc_ver) = VersionedSlot::decode_compat(&bytes) {
+                            let existing_stale_active =
+                                merged.get(&slot).is_some_and(|existing| {
+                                    kc_ver.version_key() >= existing.version_key()
+                                        && matches!(existing.state, SlotState::Active(_))
+                                });
                             let replace = merged
                                 .get(&slot)
                                 .is_none_or(|existing| kc_ver.version_key() >= existing.version_key());
+                            if existing_stale_active {
+                                self.vault.remove_slot(&slot).context(
+                                    "failed to purge stale active fallback slot from MCP vault",
+                                )?;
+                            }
                             if replace {
                                 merged.insert(slot, kc_ver);
                             }
@@ -4977,6 +5061,100 @@ mod tests {
         assert_eq!(inj.headers[0].1.to_str().unwrap(), "Bearer vault_v2_fresh_token");
         assert_eq!(inj.generation, 2);
 
+        // `[P3-1]`: Seed a stale Active generation-1 slot directly in Vault while Keychain holds
+        // generation-2, then read: Keychain wins AND synchronously purges the stale Vault slot!
+        let stale_slot_id = slot_key("https://mcp.example.org/v1", "prod");
+        broker
+            .store
+            .vault
+            .put_slot(
+                &stale_slot_id,
+                &VersionedSlot {
+                    generation: 1,
+                    updated_at: 1,
+                    state: SlotState::Active(StoredRecord {
+                        canonical_endpoint: "https://mcp.example.org/v1".into(),
+                        upstream_url: "https://mcp.example.org/v1".into(),
+                        account_label: "prod".into(),
+                        updated_at: 1,
+                        secret: CredentialSecret::Bearer {
+                            token: "stale_vault_copy_must_be_purged".into(),
+                        },
+                    }),
+                },
+            )
+            .unwrap();
+        assert!(broker
+            .store
+            .vault
+            .get_slot(&stale_slot_id)
+            .unwrap()
+            .is_some());
+
+        // `[P3-1]` Verify cleanup failures propagate (never swallowed with `let _ =`):
+        // On macOS, temporarily mark `vault.v1.enc` user-immutable (`UF_IMMUTABLE = 0x2`) so
+        // `get_slot` succeeds while `remove_slot`'s atomic `rename` fails with `EPERM`.
+        #[cfg(target_os = "macos")]
+        {
+            use std::ffi::CString;
+            use std::os::unix::ffi::OsStrExt;
+            const UF_IMMUTABLE: libc::c_uint = 0x0000_0002;
+            let enc_cstr =
+                CString::new(broker.store.vault.vault_file().as_os_str().as_bytes()).unwrap();
+            struct ResetFlags(CString);
+            impl Drop for ResetFlags {
+                fn drop(&mut self) {
+                    // SAFETY: `self.0` is a valid NUL-terminated path owned by `ResetFlags`.
+                    unsafe {
+                        let _ = libc::chflags(self.0.as_ptr(), 0);
+                    }
+                }
+            }
+            let _reset = ResetFlags(enc_cstr.clone());
+            // SAFETY: `enc_cstr` is a valid NUL-terminated filesystem path.
+            let rc = unsafe { libc::chflags(enc_cstr.as_ptr(), UF_IMMUTABLE) };
+            assert_eq!(rc, 0, "chflags(UF_IMMUTABLE) must succeed on test file");
+
+            let cleanup_err = broker
+                .resolve_upstream_auth(
+                    &EndpointBinding {
+                        canonical_endpoint: "https://mcp.example.org/v1".into(),
+                        account_label: "prod".into(),
+                    },
+                    None,
+                )
+                .await
+                .expect_err("P3-1: stale Vault cleanup error must propagate instead of being swallowed");
+            assert!(
+                cleanup_err.to_string().contains("purge stale active fallback slot"),
+                "unexpected error: {cleanup_err:#}"
+            );
+        }
+
+        let inj_clean = broker
+            .resolve_upstream_auth(
+                &EndpointBinding {
+                    canonical_endpoint: "https://mcp.example.org/v1".into(),
+                    account_label: "prod".into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            inj_clean.headers[0].1.to_str().unwrap(),
+            "Bearer vault_v2_fresh_token"
+        );
+        assert!(
+            broker
+                .store
+                .vault
+                .get_slot(&stale_slot_id)
+                .unwrap()
+                .is_none(),
+            "P3-1: stale Active Vault slot must be synchronously deleted when Keychain wins"
+        );
+
         // 4) Keychain degrades again, user revokes credential -> tombstone generation 3 in Vault.
         //    When Keychain recovers again, revoked token MUST NOT resurrect!
         keychain.available.store(false, Ordering::SeqCst);
@@ -5247,6 +5425,61 @@ mod tests {
             "sso.corp.com.cn"
         ));
         assert!(!shares_trusted_parent_domain("a.github.io", "b.github.io"));
+        assert!(!shares_trusted_parent_domain("a.gitlab.io", "b.gitlab.io"));
+        assert!(!shares_trusted_parent_domain("a.web.app", "b.web.app"));
+        assert!(!shares_trusted_parent_domain(
+            "a.firebaseapp.com",
+            "b.firebaseapp.com"
+        ));
+        assert!(!shares_trusted_parent_domain(
+            "a.s3.amazonaws.com",
+            "b.s3.amazonaws.com"
+        ));
+        assert!(!shares_trusted_parent_domain(
+            "a.s3.us-east-1.amazonaws.com",
+            "b.s3.us-east-1.amazonaws.com"
+        ));
+        assert!(!shares_trusted_parent_domain(
+            "bucket1.storage.googleapis.com",
+            "bucket2.storage.googleapis.com"
+        ));
+        assert!(!shares_trusted_parent_domain(
+            "tenant1.blob.core.windows.net",
+            "tenant2.blob.core.windows.net"
+        ));
+        assert!(!shares_trusted_parent_domain(
+            "a.aliyuncs.com",
+            "b.aliyuncs.com"
+        ));
+        assert!(!shares_trusted_parent_domain(
+            "a.cos.ap-guangzhou.myqcloud.com",
+            "b.cos.ap-guangzhou.myqcloud.com"
+        ));
+        assert!(!shares_trusted_parent_domain(
+            "a.s3.dualstack.us-east-1.amazonaws.com",
+            "b.s3.dualstack.us-east-1.amazonaws.com"
+        ));
+        assert!(!shares_trusted_parent_domain(
+            "svc1.a.run.app",
+            "svc2.a.run.app"
+        ));
+        for suffix in [
+            "a.amazonaws.com",
+            "a.appspot.com",
+            "a.pages.dev",
+            "a.workers.dev",
+            "a.netlify.app",
+            "a.vercel.app",
+            "a.azurewebsites.net",
+            "a.cloudfront.net",
+            "a.myqcloud.com",
+        ] {
+            let peer = suffix.replacen("a.", "b.", 1);
+            assert!(
+                !shares_trusted_parent_domain(suffix, &peer),
+                "multi-tenant suffix pair `{suffix}` vs `{peer}` must return false"
+            );
+        }
         assert!(!shares_trusted_parent_domain("10.0.0.1", "10.0.0.2"));
 
         let origin = Url::parse("https://mcpgw.knot.woa.com/tapd/").unwrap();
