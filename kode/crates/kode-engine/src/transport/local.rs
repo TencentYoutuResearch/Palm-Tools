@@ -114,11 +114,59 @@ impl SessionTransport for LocalTransport {
             .clone()
             .unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("/")));
 
-        let memory_enabled = if self.use_persisted_memory_prompt_flag {
-            crate::workbench_state::connection().await.map_err(|e|TransportError::BadRequest(e.to_string()))?;
-            kode_bridge::session_mcp::reserve_gui_session(id,&spec.backend_key,&cwd_path,spec.model.as_deref(),spec.resume_session_uuid.as_deref()).await.map_err(|e|TransportError::BadRequest(e.to_string()))?
+        let (memory_enabled, broker_mcp_env) = if self.use_persisted_memory_prompt_flag {
+            let (wb_client, wb_doc_url, wb_token) = crate::workbench_state::connection()
+                .await
+                .map_err(|e| TransportError::BadRequest(e.to_string()))?;
+            let mem_ok = kode_bridge::session_mcp::reserve_gui_session(
+                id,
+                &spec.backend_key,
+                &cwd_path,
+                spec.model.as_deref(),
+                spec.resume_session_uuid.as_deref(),
+            )
+            .await
+            .map_err(|e| TransportError::BadRequest(e.to_string()))?;
+            let broker_url = format!(
+                "{}/mcp-broker",
+                wb_doc_url.trim_end_matches("/documents/session-index")
+            );
+            let mut mcp_env: Vec<(String, String)> = Vec::new();
+            if let Ok(resp) = wb_client
+                .post(&broker_url)
+                .bearer_auth(&wb_token)
+                .timeout(Duration::from_secs(2))
+                .json(&json!({
+                    "action": "sync-cli-configs",
+                    "includeProcessEnv": true,
+                }))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(payload) = resp.json::<serde_json::Value>().await {
+                        if let Some(obj) = payload
+                            .pointer("/cliSync/processEnv")
+                            .and_then(serde_json::Value::as_object)
+                        {
+                            for (k, v) in obj {
+                                if let Some(val) = v.as_str() {
+                                    if !k.is_empty()
+                                        && !val.is_empty()
+                                        && !val.contains('\r')
+                                        && !val.contains('\n')
+                                    {
+                                        mcp_env.push((k.clone(), val.to_owned()));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            (mem_ok, mcp_env)
         } else {
-            false
+            (false, Vec::new())
         };
         // 构建 extra_env:
         // - KODE_HOST 是 memory/hook 的宿主激活开关；外部 CLI 不会拥有它。
@@ -163,6 +211,7 @@ impl SessionTransport for LocalTransport {
         extra_env.extend(kode_core::pty::terminal_theme_env(
             spec.terminal_dark.unwrap_or(true),
         ));
+        extra_env.extend(broker_mcp_env);
 
         let mut session = Session::new(
             id,

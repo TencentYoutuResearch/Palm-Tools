@@ -395,7 +395,12 @@ impl Extensions {
         }
         drop(guard);
         super::agents::refresh_launch_catalog(hub)?;
-        self.view_with_agents(hub, agents)
+        let mut view = self.view_with_agents(hub, agents)?;
+        if matches!(action, "sync-source" | "set-package-enabled") {
+            let cli_sync = hub.mcp_broker.reconcile_attached_hub_cli_configs();
+            view["cliSync"] = cli_sync;
+        }
+        Ok(view)
     }
 }
 fn source_index(value: &Value, id: &str) -> Result<usize> {

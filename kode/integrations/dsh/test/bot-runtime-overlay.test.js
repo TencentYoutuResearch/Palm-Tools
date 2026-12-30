@@ -336,13 +336,50 @@ test('sessionOverlayContext preserves allowedPluginIds fail-closed for [], subse
     assert.deepEqual(ctx.allowedPluginIds, [], `malformed ${JSON.stringify(bad)} must fail closed to []`)
   }
 
-  // 4. Fixed subset trims valid strings and rejects noise.
+  // 4. Fixed subset trims valid strings and rejects noise (both camelCase and snake_case allowed_plugin_ids).
   const subsetCtx = sessionOverlayContext(roster, links, makeAgent('s-subset', {
     botId: 'owner',
     child: true,
     allowedPluginIds: ['  pkg-a  ', '', 99, 'pkg-a'],
   }))
   assert.deepEqual(subsetCtx.allowedPluginIds, ['pkg-a'])
+
+  const snakeSubsetCtx = sessionOverlayContext(roster, links, makeAgent('s-snake', {
+    botId: 'owner',
+    child: true,
+    allowed_plugin_ids: ['  pkg-b  ', '', null, 'pkg-b'],
+  }))
+  assert.deepEqual(snakeSubsetCtx.allowedPluginIds, ['pkg-b'])
+  assert.deepEqual(
+    sessionOverlayContext(roster, links, makeAgent('s-snake-empty', { botId: 'owner', child: true, allowed_plugin_ids: [] })).allowedPluginIds,
+    [],
+  )
+
+  // 4b. Dual-key intersection when both allowedPluginIds and allowed_plugin_ids are present (fail-closed).
+  const intersectedCtx = sessionOverlayContext(roster, links, makeAgent('s-dual', {
+    botId: 'owner',
+    child: true,
+    allowedPluginIds: ['pkg-a', 'pkg-b'],
+    allowed_plugin_ids: ['pkg-b', 'pkg-c'],
+  }))
+  assert.deepEqual(intersectedCtx.allowedPluginIds, ['pkg-b'])
+  const disjointCtx = sessionOverlayContext(roster, links, makeAgent('s-dual-disjoint', {
+    botId: 'owner',
+    child: true,
+    allowedPluginIds: ['pkg-a'],
+    allowed_plugin_ids: ['pkg-b'],
+  }))
+  assert.deepEqual(disjointCtx.allowedPluginIds, [])
+
+  // 4c. Pure main session branch (`main-1` -> child: false, preserving optional allowlist or unrestricted).
+  const pureMainUnrestricted = sessionOverlayContext(roster, links, makeAgent('main-1'))
+  assert.equal(pureMainUnrestricted.botId, 'owner')
+  assert.equal(pureMainUnrestricted.child, false)
+  assert.equal(Object.hasOwn(pureMainUnrestricted, 'allowedPluginIds'), false)
+  const pureMainRestricted = sessionOverlayContext(roster, links, makeAgent('main-1', { allowed_plugin_ids: ['pkg-a'] }))
+  assert.equal(pureMainRestricted.botId, 'owner')
+  assert.equal(pureMainRestricted.child, false)
+  assert.deepEqual(pureMainRestricted.allowedPluginIds, ['pkg-a'])
 
   // 5. End-to-end scope drift via ExtensionHub.context -> nativeProfile:
   //    (a) Empty [] denies all staged plugins even when bot has inheritToChildren:true grants.

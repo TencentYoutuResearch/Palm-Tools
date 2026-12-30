@@ -53,6 +53,7 @@ pub const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_SSE_TOOLS_LIST_LINE_BYTES: usize = 1024 * 1024;
 const STDIO_MAX_CONCURRENT_REQUESTS: usize = 64;
 const STDIO_MAX_CONTROL_BYPASS_REQUESTS: usize = 32;
+const STDIO_MAX_INFLIGHT_CONTROL_REQUESTS: usize = 64;
 const STDIO_MAX_QUEUED_REGULAR_REQUESTS: usize = 256;
 const STDIO_OUT_CHANNEL_CAPACITY: usize = 256;
 pub const DEFAULT_STDIO_EOF_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -150,12 +151,10 @@ impl ProxyDefinition {
         })
     }
 
-    pub fn to_cli_mcp_json(&self, isolated_env_placeholders: bool) -> Value {
+    pub fn to_cli_mcp_json(&self, _isolated_env_placeholders: bool) -> Value {
         let mut env = serde_json::Map::new();
-        if isolated_env_placeholders {
-            for var in &self.env_vars {
-                env.insert(var.clone(), json!(format!("${{env:{var}}}")));
-            }
+        for var in &self.env_vars {
+            env.insert(var.clone(), json!(format!("${{env:{var}}}")));
         }
         json!({
             "type": "stdio",
@@ -186,6 +185,105 @@ impl ProxyDefinition {
     }
 }
 
+fn resolve_default_kode_executable() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if exe.file_stem().and_then(|s| s.to_str()).is_some_and(|stem| {
+            matches!(
+                stem,
+                "kode" | "kode-gui" | "kode-session-server" | "kode-bridge" | "kode-engine"
+            )
+        }) {
+            return exe;
+        }
+    }
+    kode_memory::hook_setup::resolve_named_binary("kode")
+        .or_else(|| std::env::current_exe().ok())
+        .unwrap_or_else(|| PathBuf::from("kode"))
+}
+
+pub fn sanitize_env_var_suffix(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_uppercase());
+        } else {
+            out.push('_');
+        }
+    }
+    out.trim_matches('_').to_owned()
+}
+
+pub fn broker_env_hash8(raw: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(raw.trim().as_bytes());
+    format!(
+        "{:02X}{:02X}{:02X}{:02X}",
+        digest[0], digest[1], digest[2], digest[3]
+    )
+}
+
+/// `[P2-4]`: Server-scoped environment variable name with deterministic 8-hex SHA-256 suffix
+/// so distinct server names like `foo-bar`, `foo.bar`, `foo_bar`, and `Foo-Bar` never collide.
+pub fn scoped_server_broker_env_var(base: &str, server_name: &str) -> String {
+    let trimmed = server_name.trim();
+    if trimmed.is_empty() {
+        return base.to_owned();
+    }
+    let suffix = sanitize_env_var_suffix(trimmed);
+    let hash8 = broker_env_hash8(trimmed);
+    if suffix.is_empty() {
+        format!("{base}_{hash8}")
+    } else {
+        format!("{base}_{suffix}_{hash8}")
+    }
+}
+
+pub fn scoped_grant_broker_env_var(base: &str, grant_id: &str) -> String {
+    let trimmed = grant_id.trim();
+    if trimmed.is_empty() {
+        return base.to_owned();
+    }
+    let suffix = sanitize_env_var_suffix(trimmed);
+    let is_lossless_snake = trimmed
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if is_lossless_snake && !suffix.is_empty() {
+        format!("{base}_{suffix}")
+    } else {
+        let hash8 = broker_env_hash8(trimmed);
+        if suffix.is_empty() {
+            format!("{base}_{hash8}")
+        } else {
+            format!("{base}_{suffix}_{hash8}")
+        }
+    }
+}
+
+pub fn scoped_broker_env_var(base: &str, scope_id: &str) -> String {
+    scoped_server_broker_env_var(base, scope_id)
+}
+
+pub fn grant_scoped_token_env_var(grant_id: &str) -> String {
+    scoped_grant_broker_env_var(ENV_GRANT_TOKEN, grant_id)
+}
+
+pub fn server_scoped_token_env_var(server_name: &str) -> String {
+    scoped_server_broker_env_var(ENV_GRANT_TOKEN, server_name)
+}
+
+pub fn is_kode_grant_token_env_var(name: &str) -> bool {
+    if name == ENV_GRANT_TOKEN {
+        return true;
+    }
+    let prefix = format!("{ENV_GRANT_TOKEN}_");
+    name.strip_prefix(&prefix).is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    })
+}
+
 /// Builds a secret-free `ProxyDefinition` for Phase 2 CLI / ACP / Codex configuration writers.
 pub fn proxy_definition(
     server_name: &str,
@@ -196,8 +294,7 @@ pub fn proxy_definition(
 ) -> ProxyDefinition {
     let command = kode_executable
         .map(Path::to_path_buf)
-        .or_else(|| std::env::current_exe().ok())
-        .unwrap_or_else(|| PathBuf::from("kode"))
+        .unwrap_or_else(resolve_default_kode_executable)
         .to_string_lossy()
         .into_owned();
 
@@ -215,11 +312,29 @@ pub fn proxy_definition(
         args.push(srv.clone());
     }
 
-    let env_vars = vec![
-        ENV_GRANT_TOKEN.to_owned(),
-        ENV_BROKER_URL.to_owned(),
-        ENV_BROKER_SOCKET.to_owned(),
-    ];
+    let grant_token_var = grant_scoped_token_env_var(&clean_grant_id);
+    let server_key = clean_target.as_deref().or_else(|| {
+        let trimmed = server_name.trim();
+        (!trimmed.is_empty()).then_some(trimmed)
+    });
+    let server_token_var = server_key.map(server_scoped_token_env_var);
+    let primary_bearer_var = server_token_var
+        .clone()
+        .unwrap_or_else(|| grant_token_var.clone());
+
+    let mut env_vars = Vec::with_capacity(5);
+    let mut push_unique = |var: String| {
+        if !var.is_empty() && !env_vars.contains(&var) {
+            env_vars.push(var);
+        }
+    };
+    push_unique(grant_token_var);
+    if let Some(srv_var) = server_token_var {
+        push_unique(srv_var);
+    }
+    push_unique(ENV_GRANT_TOKEN.to_owned());
+    push_unique(ENV_BROKER_URL.to_owned());
+    push_unique(ENV_BROKER_SOCKET.to_owned());
 
     let http_url = endpoints.map(|ep| ep.grant_http_url(&clean_grant_id, clean_target.as_deref()));
     let socket_path = endpoints.and_then(|ep| ep.socket_path.clone());
@@ -233,7 +348,7 @@ pub fn proxy_definition(
         env_vars,
         http_url,
         socket_path,
-        bearer_token_env_var: ENV_GRANT_TOKEN.to_owned(),
+        bearer_token_env_var: primary_bearer_var,
     }
 }
 
@@ -1418,7 +1533,7 @@ pub fn validate_grant_id_arg(grant_id: &str) -> Result<String> {
         "--grant requires a valid non-empty grant_id"
     );
     ensure!(
-        !grant_id.starts_with("kmg_"),
+        !grant_id.to_ascii_lowercase().contains("kmg_"),
         "refusing grant_token in --grant argv; pass KODE_MCP_GRANT_TOKEN via environment variable only"
     );
     ensure!(
@@ -1528,23 +1643,50 @@ where
     })
 }
 
+const FORBIDDEN_SECRET_LONG_FLAGS: &[&str] = &[
+    "--header",
+    "--headers",
+    "--authorization",
+    "--auth",
+    "--token",
+    "--grant-token",
+    "--access-token",
+    "--refresh-token",
+    "--bearer",
+    "--api-key",
+    "--apikey",
+    "--secret",
+    "--client-secret",
+    "--password",
+    "--passwd",
+    "--credential",
+    "--url",
+    "--broker-url",
+    "--socket",
+    "--broker-socket",
+];
+
+/// Returns `true` if `arg` carries any `kmg_` token substring, `Bearer ` credential,
+/// `-H` short header flag, or secret/endpoint CLI flag (including `=<value>` forms).
+pub fn is_forbidden_secret_cli_arg(arg: &str) -> bool {
+    let trimmed = arg.trim();
+    if trimmed == "-H" || trimmed.starts_with("-H") {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("kmg_") || lower.contains("bearer ") {
+        return true;
+    }
+    FORBIDDEN_SECRET_LONG_FLAGS.iter().any(|flag| {
+        lower == *flag
+            || lower
+                .strip_prefix(flag)
+                .is_some_and(|rest| rest.starts_with('='))
+    })
+}
+
 fn is_forbidden_argv_secret_flag(arg: &str) -> bool {
-    matches!(
-        arg,
-        "--token"
-            | "--grant-token"
-            | "--secret"
-            | "--url"
-            | "--broker-url"
-            | "--socket"
-            | "--broker-socket"
-    ) || arg.starts_with("--token=")
-        || arg.starts_with("--grant-token=")
-        || arg.starts_with("--secret=")
-        || arg.starts_with("--url=")
-        || arg.starts_with("--broker-url=")
-        || arg.starts_with("--socket=")
-        || arg.starts_with("--broker-socket=")
+    is_forbidden_secret_cli_arg(arg)
 }
 
 pub fn validate_loopback_broker_url(
@@ -1582,8 +1724,44 @@ pub fn validate_loopback_broker_url(
     Ok(url)
 }
 
-/// Reads `KODE_MCP_GRANT_TOKEN` and `KODE_MCP_BROKER_SOCKET` / `KODE_MCP_BROKER_URL`
-/// exclusively from an environment lookup closure.
+fn lookup_resolved_env<F>(get_env: &F, keys: &[String]) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    for key in keys {
+        if let Some(val) = get_env(key)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty() && !(s.starts_with("${") && s.ends_with('}')))
+        {
+            return Some(val);
+        }
+    }
+    None
+}
+
+fn build_scoped_env_candidates(
+    base: &str,
+    grant_id: &str,
+    server_name: Option<&str>,
+) -> Vec<String> {
+    let mut keys = Vec::with_capacity(3);
+    let grant_key = scoped_grant_broker_env_var(base, grant_id);
+    if grant_key != base {
+        keys.push(grant_key);
+    }
+    if let Some(srv) = server_name {
+        let srv_key = scoped_server_broker_env_var(base, srv);
+        if srv_key != base && !keys.contains(&srv_key) {
+            keys.push(srv_key);
+        }
+    }
+    keys.push(base.to_owned());
+    keys
+}
+
+/// Reads isolated per-grant / per-server (`KODE_MCP_GRANT_TOKEN_<GRANT_ID_OR_SERVER>`) or
+/// single-server (`KODE_MCP_GRANT_TOKEN`) credentials and `KODE_MCP_BROKER_SOCKET` /
+/// `KODE_MCP_BROKER_URL` exclusively from an environment lookup closure.
 pub fn resolve_stdio_env_config<F>(
     args: &StdioProxyArgs,
     get_env: F,
@@ -1596,19 +1774,25 @@ where
         let _ = validate_server_name(srv)?;
     }
 
-    let grant_token = get_env(ENV_GRANT_TOKEN)
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .with_context(|| format!("missing required {ENV_GRANT_TOKEN} environment variable"))?;
+    let token_keys =
+        build_scoped_env_candidates(ENV_GRANT_TOKEN, &args.grant_id, args.server_name.as_deref());
+    let grant_token = lookup_resolved_env(&get_env, &token_keys).with_context(|| {
+        format!(
+            "missing required grant token environment variable (checked {})",
+            token_keys.join(", ")
+        )
+    })?;
     ensure!(
         !grant_token.contains('\r') && !grant_token.contains('\n'),
         "invalid control characters in KODE_MCP_GRANT_TOKEN"
     );
 
-    if let Some(sock) = get_env(ENV_BROKER_SOCKET)
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-    {
+    let socket_keys = build_scoped_env_candidates(
+        ENV_BROKER_SOCKET,
+        &args.grant_id,
+        args.server_name.as_deref(),
+    );
+    if let Some(sock) = lookup_resolved_env(&get_env, &socket_keys) {
         let sock_path = PathBuf::from(sock);
         validate_client_uds_socket(&sock_path)?;
         return Ok(StdioEnvConfig {
@@ -1617,10 +1801,9 @@ where
         });
     }
 
-    if let Some(raw_url) = get_env(ENV_BROKER_URL)
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-    {
+    let url_keys =
+        build_scoped_env_candidates(ENV_BROKER_URL, &args.grant_id, args.server_name.as_deref());
+    if let Some(raw_url) = lookup_resolved_env(&get_env, &url_keys) {
         let url =
             validate_loopback_broker_url(&raw_url, &args.grant_id, args.server_name.as_deref())?;
         return Ok(StdioEnvConfig {
@@ -1646,7 +1829,11 @@ pub async fn run_stdio_from_process(args: StdioProxyArgs) -> Result<()> {
     }
 
     let env_cfg = resolve_stdio_env_config(&args, |key| std::env::var(key).ok())?;
-    std::env::remove_var(ENV_GRANT_TOKEN);
+    for key in
+        build_scoped_env_candidates(ENV_GRANT_TOKEN, &args.grant_id, args.server_name.as_deref())
+    {
+        std::env::remove_var(&key);
+    }
 
     let stdin = BufReader::new(tokio::io::stdin());
     let stdout = tokio::io::stdout();
@@ -1701,6 +1888,7 @@ where
     let regular_semaphore = Arc::new(Semaphore::new(options.max_concurrent_requests.max(1)));
     let control_semaphore = Arc::new(Semaphore::new(STDIO_MAX_CONTROL_BYPASS_REQUESTS));
     let inflight_regular = Arc::new(AtomicUsize::new(0));
+    let inflight_control = Arc::new(AtomicUsize::new(0));
     let max_queued_regular = options
         .max_concurrent_requests
         .saturating_add(STDIO_MAX_QUEUED_REGULAR_REQUESTS);
@@ -1768,7 +1956,27 @@ where
                 let req_id = extract_jsonrpc_id(Some(&parsed));
                 let payload_bytes = trimmed.as_bytes().to_vec();
 
-                if !is_control {
+                if is_control {
+                    let prev = inflight_control.fetch_add(1, Ordering::SeqCst);
+                    if prev >= STDIO_MAX_INFLIGHT_CONTROL_REQUESTS {
+                        inflight_control.fetch_sub(1, Ordering::SeqCst);
+                        if !is_notification {
+                            write_jsonrpc_line(
+                                &mut output,
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "id": req_id,
+                                    "error": {
+                                        "code": -32000,
+                                        "message": "too many concurrent in-flight MCP control requests"
+                                    }
+                                }),
+                            )
+                            .await?;
+                        }
+                        continue;
+                    }
+                } else {
                     let prev = inflight_regular.fetch_add(1, Ordering::SeqCst);
                     if prev >= max_queued_regular {
                         inflight_regular.fetch_sub(1, Ordering::SeqCst);
@@ -1790,15 +1998,19 @@ where
                     }
                 }
 
-                // `[P2-1]`: Acquire permit INSIDE the spawned task (never blocking the stdin reader),
-                // and route `ping` / `notifications/cancelled` through `control_semaphore` so they
-                // execute immediately even when all regular permits are saturated by slow `tools/call`s.
+                // `[P2-1]` / `[P3-B]`: Acquire permit INSIDE the spawned task (never blocking the
+                // stdin reader), route `ping` / `notifications/cancelled` through `control_semaphore`
+                // with a bounded overall in-flight cap (`STDIO_MAX_INFLIGHT_CONTROL_REQUESTS`).
                 let sem = if is_control {
                     control_semaphore.clone()
                 } else {
                     regular_semaphore.clone()
                 };
-                let counter_opt = (!is_control).then(|| inflight_regular.clone());
+                let counter = if is_control {
+                    inflight_control.clone()
+                } else {
+                    inflight_regular.clone()
+                };
                 let http_c = http_client.clone();
                 let args_c = args.clone();
                 let cfg_c = config.clone();
@@ -1806,15 +2018,13 @@ where
                 let tx_c = out_tx.clone();
 
                 jobs.spawn(async move {
-                    struct DecOnDrop(Option<Arc<AtomicUsize>>);
+                    struct DecOnDrop(Arc<AtomicUsize>);
                     impl Drop for DecOnDrop {
                         fn drop(&mut self) {
-                            if let Some(ref c) = self.0 {
-                                c.fetch_sub(1, Ordering::SeqCst);
-                            }
+                            self.0.fetch_sub(1, Ordering::SeqCst);
                         }
                     }
-                    let _dec = DecOnDrop(counter_opt);
+                    let _dec = DecOnDrop(counter);
                     let Ok(_permit) = sem.acquire_owned().await else {
                         return;
                     };
@@ -3816,6 +4026,298 @@ mod tests {
             assert!(trunc_reply.get("result").is_none());
 
             raw_srv.abort();
+        }
+
+        proxy.shutdown();
+        upstream_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn stdio_control_bypass_enforces_inflight_cap_and_fast_rejects_p3_b() {
+        use axum::{routing::post, Json, Router};
+        use tokio::sync::Notify;
+
+        let hold = Arc::new(Notify::new());
+        let hold_srv = hold.clone();
+        let entered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let entered_srv = entered.clone();
+        let all_bypass_entered = Arc::new(Notify::new());
+        let all_bypass_entered_srv = all_bypass_entered.clone();
+
+        let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let upstream_url = format!("http://{upstream_addr}/mcp");
+        let upstream_app = Router::new().route(
+            "/mcp",
+            post(move |Json(body): Json<Value>| {
+                let hold = hold_srv.clone();
+                let entered = entered_srv.clone();
+                let notify = all_bypass_entered_srv.clone();
+                async move {
+                    if entered.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+                        == STDIO_MAX_CONTROL_BYPASS_REQUESTS
+                    {
+                        notify.notify_waiters();
+                    }
+                    hold.notified().await;
+                    Json(json!({"jsonrpc": "2.0", "id": body["id"], "result": {}}))
+                }
+            }),
+        );
+        let upstream_srv = tokio::spawn(async move {
+            let _ = axum::serve(upstream_listener, upstream_app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let broker = McpAuthBroker::with_vault_only(tmp.path().join("vault"));
+        broker
+            .set_credential(
+                &upstream_url,
+                None,
+                super::super::mcp_auth_broker::CredentialSecret::Bearer {
+                    token: "ctrl-cap-secret".into(),
+                },
+            )
+            .unwrap();
+        let grant = broker
+            .mint_grant(
+                super::super::mcp_auth_broker::GrantSource::Endpoint {
+                    endpoint: upstream_url,
+                    account_label: None,
+                    server_name: None,
+                    inherit_to_children: false,
+                    extra_servers: std::collections::BTreeMap::new(),
+                },
+                super::super::mcp_auth_broker::GrantScope::default(),
+            )
+            .unwrap();
+
+        let mut proxy = McpProxyServer::start(broker.clone(), None).await.unwrap();
+        let endpoints = proxy.endpoints();
+        let args = parse_stdio_cli_args(["--grant", &grant.grant_id]).unwrap();
+        let cfg = resolve_stdio_env_config(&args, |k| match k {
+            ENV_GRANT_TOKEN => Some(grant.grant_token.clone()),
+            ENV_BROKER_URL => Some(endpoints.base_http_url.clone()),
+            _ => None,
+        })
+        .unwrap();
+
+        let (mut in_w, in_r) = tokio::io::duplex(64 * 1024);
+        let (out_w, out_r) = tokio::io::duplex(64 * 1024);
+        let bridge_task = tokio::spawn(async move {
+            run_stdio_bridge_with_options(
+                args,
+                cfg,
+                BufReader::new(in_r),
+                out_w,
+                StdioBridgeOptions {
+                    eof_drain_timeout: Duration::from_secs(2),
+                    ..StdioBridgeOptions::default()
+                },
+            )
+            .await
+        });
+
+        let total_pings = STDIO_MAX_INFLIGHT_CONTROL_REQUESTS + 8;
+        for id in 1..=total_pings {
+            let line = format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"ping\"}}\n");
+            in_w.write_all(line.as_bytes()).await.unwrap();
+        }
+        in_w.flush().await.unwrap();
+        all_bypass_entered.notified().await;
+
+        let mut out_lines = BufReader::new(out_r).lines();
+        // Read at least the 8 fast-rejected excess control requests while the 64 accepted ones are still held!
+        let mut fast_rejected = Vec::new();
+        for _ in 0..8 {
+            let raw = tokio::time::timeout(Duration::from_secs(3), out_lines.next_line())
+                .await
+                .expect("excess control request must fast-reject immediately without blocking")
+                .unwrap()
+                .unwrap();
+            let parsed: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(parsed["error"]["code"], -32000);
+            fast_rejected.push(parsed["id"].as_u64().unwrap());
+        }
+        assert_eq!(fast_rejected.len(), 8);
+
+        hold.notify_waiters();
+        drop(in_w);
+        // Keep waking any queued control tasks that enter upstream after earlier permits drop.
+        let wake_loop = tokio::spawn({
+            let hold = hold.clone();
+            async move {
+                for _ in 0..40 {
+                    hold.notify_waiters();
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        });
+        let mut succeeded = 0usize;
+        while let Some(line) = out_lines.next_line().await.unwrap() {
+            let parsed: Value = serde_json::from_str(&line).unwrap();
+            if parsed.get("result").is_some() {
+                succeeded += 1;
+            }
+        }
+        wake_loop.abort();
+        bridge_task.await.unwrap().unwrap();
+        assert_eq!(succeeded, STDIO_MAX_INFLIGHT_CONTROL_REQUESTS);
+
+        proxy.shutdown();
+        upstream_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn multi_server_isolated_env_tokens_and_secret_flag_rejection() {
+        use axum::{routing::post, Json};
+        use std::collections::HashMap;
+
+        for bad_args in [
+            vec!["--grant", "grant_1", "--header=Authorization: kmg_other_secret"],
+            vec!["--grant", "grant_1", "--header", "X-Test: 1"],
+            vec!["--grant", "grant_1", "-H", "Authorization: secret"],
+            vec!["--grant", "grant_1", "-HAuthorization: secret"],
+            vec!["--grant", "grant_1", "--authorization=secret"],
+            vec!["--grant", "grant_1", "--auth=secret"],
+            vec!["--grant", "grant_1", "--api-key=secret"],
+            vec!["--grant", "grant_1", "--password=secret"],
+            vec!["--grant", "prefix_kmg_embedded_secret"],
+        ] {
+            assert!(
+                parse_stdio_cli_args(bad_args.clone()).is_err(),
+                "expected secret-bearing argv {bad_args:?} to be rejected"
+            );
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route(
+                "/tapd",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(
+                        headers.get(header::AUTHORIZATION).unwrap(),
+                        "Bearer upstream_tapd_secret"
+                    );
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": { "server": "tapd_taihu" }
+                    }))
+                }),
+            )
+            .route(
+                "/github",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(
+                        headers.get(header::AUTHORIZATION).unwrap(),
+                        "Bearer upstream_github_secret"
+                    );
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": { "server": "github_ent" }
+                    }))
+                }),
+            );
+        let upstream_srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let broker = McpAuthBroker::with_vault_only(tmp.path().join("vault"));
+        let ep_tapd = format!("http://{addr}/tapd");
+        let ep_gh = format!("http://{addr}/github");
+        broker
+            .set_credential(
+                &ep_tapd,
+                None,
+                super::super::mcp_auth_broker::CredentialSecret::Bearer {
+                    token: "upstream_tapd_secret".into(),
+                },
+            )
+            .unwrap();
+        broker
+            .set_credential(
+                &ep_gh,
+                None,
+                super::super::mcp_auth_broker::CredentialSecret::Bearer {
+                    token: "upstream_github_secret".into(),
+                },
+            )
+            .unwrap();
+
+        let grant_tapd = broker
+            .mint_grant(
+                super::super::mcp_auth_broker::GrantSource::Endpoint {
+                    endpoint: ep_tapd,
+                    account_label: None,
+                    server_name: Some("tapd_taihu".into()),
+                    inherit_to_children: false,
+                    extra_servers: Default::default(),
+                },
+                super::super::mcp_auth_broker::GrantScope {
+                    allowed_servers: vec!["tapd_taihu".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let grant_gh = broker
+            .mint_grant(
+                super::super::mcp_auth_broker::GrantSource::Endpoint {
+                    endpoint: ep_gh,
+                    account_label: None,
+                    server_name: Some("github_ent".into()),
+                    inherit_to_children: false,
+                    extra_servers: Default::default(),
+                },
+                super::super::mcp_auth_broker::GrantScope {
+                    allowed_servers: vec!["github_ent".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let mut proxy = McpProxyServer::start(broker.clone(), None).await.unwrap();
+        let endpoints = proxy.endpoints();
+
+        // Shared parent environment containing BOTH isolated per-server tokens simultaneously:
+        let mut shared_env = HashMap::new();
+        shared_env.insert(
+            server_scoped_token_env_var("tapd_taihu"),
+            grant_tapd.grant_token.clone(),
+        );
+        shared_env.insert(
+            server_scoped_token_env_var("github_ent"),
+            grant_gh.grant_token.clone(),
+        );
+        shared_env.insert(
+            ENV_GRANT_TOKEN.to_owned(),
+            "kmg_conflicting_shared_token".to_owned(),
+        );
+        shared_env.insert(ENV_BROKER_URL.to_owned(), endpoints.base_http_url.clone());
+
+        for (gid, srv) in [
+            (&grant_tapd.grant_id, "tapd_taihu"),
+            (&grant_gh.grant_id, "github_ent"),
+        ] {
+            let cli_args = parse_stdio_cli_args(["--grant", gid, "--server", srv]).unwrap();
+            let env_cfg =
+                resolve_stdio_env_config(&cli_args, |k| shared_env.get(k).cloned()).unwrap();
+            let (mut in_w, in_r) = tokio::io::duplex(8192);
+            let (out_w, out_r) = tokio::io::duplex(8192);
+            let bridge = tokio::spawn(async move {
+                run_stdio_bridge(cli_args, env_cfg, BufReader::new(in_r), out_w).await
+            });
+            in_w.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n")
+                .await
+                .unwrap();
+            drop(in_w);
+            let mut lines = BufReader::new(out_r).lines();
+            let resp: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(resp["result"]["server"], srv);
+            bridge.await.unwrap().unwrap();
         }
 
         proxy.shutdown();
