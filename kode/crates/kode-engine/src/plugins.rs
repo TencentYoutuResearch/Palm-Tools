@@ -389,6 +389,7 @@ fn cursor_cli_available(program: impl AsRef<std::ffi::OsStr>, timeout: Duration)
     loop {
         match child.try_wait() {
             Ok(Some(_)) => return true,
+            // subsecond-timer: bounded startup/shutdown retry - poll spawned CLI --version exit until the six-second timeout.
             Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(20)),
             _ => {
                 #[cfg(unix)]
