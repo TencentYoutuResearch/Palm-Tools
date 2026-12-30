@@ -129,58 +129,84 @@ test('desktop notch activity ignores child sessions while preserving main-sessio
   )
 })
 
-test('desktop notch resolves all 14 backends and kode to monochrome mask icons with matching GUI/DSH assets', () => {
-  const start = bridge.indexOf('export function resolveDesktopBackendAvatar(')
+test('desktop notch preserves transparent colorful marks, de-boxes boxed tiles, and masks only the 7 monochrome icons', () => {
+  const start = bridge.indexOf('const NOTCH_TRANSPARENT_COLORFUL_ASSETS')
   const end = bridge.indexOf('async function readDesktopQuota(')
-  assert.ok(start >= 0 && end > start, 'resolveDesktopBackendAvatar exists in desktop_usage_island.ts')
+  assert.ok(start >= 0 && end > start, 'resolveDesktopBackendAvatar block exists in desktop_usage_island.ts')
   const js = stripTypeScriptTypes(
     bridge.slice(start, end).replace('export function resolveDesktopBackendAvatar', 'function resolveDesktopBackendAvatar'),
     { mode: 'transform' },
   )
   const { resolveDesktopBackendAvatar } = vm.runInNewContext(`${js}\n({ resolveDesktopBackendAvatar })`, { backendIconProfile })
 
-  const expected: Array<[string, string]> = [
-    ['codex', 'codex'],
-    ['tcodex', 'codex'],
+  // 4 native transparent colorful icons -> direct /backend-icons/<asset>.png, mask=false
+  const nativeColorful: Array<[string, string]> = [
     ['claude', 'claudecode'],
     ['tclaude', 'claudecode'],
     ['claude-internal', 'claudecode'],
-    ['codebuddy', 'codebuddy'],
-    ['tcodebuddy', 'codebuddy'],
     ['antigravity', 'antigravity'],
     ['agy', 'antigravity'],
+    ['gemini', 'gemini'],
+    ['amp', 'amp'],
+  ]
+  for (const [key, asset] of nativeColorful) {
+    const resolved = resolveDesktopBackendAvatar(key)
+    assert.equal(resolved.url, `/backend-icons/${asset}.png`, `${key} keeps native transparent colorful mark`)
+    assert.equal(resolved.mask, false, `${key} does not wash out color with CSS mask`)
+    assert.equal(resolved.tint, null)
+    const guiPath = new URL(`../public/backend-icons/${asset}.png`, import.meta.url)
+    const dshPath = new URL(`../../../integrations/dsh/assets/agents/${asset}.png`, import.meta.url)
+    assert.equal(existsSync(guiPath), true, `GUI native asset exists: ${asset}.png`)
+    assert.equal(existsSync(dshPath), true, `DSH native asset exists: ${asset}.png`)
+    assert.deepEqual(readFileSync(guiPath), readFileSync(dshPath), `GUI/DSH native asset byte-identical: ${asset}.png`)
+  }
+
+  // 4 originally boxed icons -> /backend-icons/transparent/<asset>.png, mask=false (full-color, transparent bg)
+  const deboxedColorful: Array<[string, string]> = [
+    ['codex', 'codex'],
+    ['tcodex', 'codex'],
+    ['codebuddy', 'codebuddy'],
+    ['tcodebuddy', 'codebuddy'],
+    ['kiro', 'kiro'],
+    ['kiro-cli', 'kiro'],
+    ['dsh', 'kode'],
+    ['kode', 'kode'],
+  ]
+  for (const [key, asset] of deboxedColorful) {
+    const resolved = resolveDesktopBackendAvatar(key)
+    assert.equal(resolved.url, `/backend-icons/transparent/${asset}.png`, `${key} resolves to de-boxed transparent colorful mark`)
+    assert.equal(resolved.mask, false, `${key} preserves brand color`)
+    assert.equal(resolved.tint, null)
+    const guiPath = new URL(`../public/backend-icons/transparent/${asset}.png`, import.meta.url)
+    const dshPath = new URL(`../../../integrations/dsh/assets/agents/transparent/${asset}.png`, import.meta.url)
+    assert.equal(existsSync(guiPath), true, `GUI transparent asset exists: ${asset}.png`)
+    assert.equal(existsSync(dshPath), true, `DSH transparent asset exists: ${asset}.png`)
+    assert.deepEqual(readFileSync(guiPath), readFileSync(dshPath), `GUI/DSH transparent asset byte-identical: ${asset}.png`)
+    assert.equal(existsSync(new URL(`../public/backend-icons/mono/${asset}.png`, import.meta.url)), false, `no dead mono asset for colorful ${asset}`)
+  }
+
+  // 7 originally pure-white monochrome icons -> /backend-icons/mono/<asset>.png, mask=true, tint=null (theme-adaptive ink)
+  const monochromeIcons: Array<[string, string]> = [
     ['cursor', 'cursor'],
     ['cursor-agent', 'cursor'],
     ['copilot', 'githubcopilot'],
     ['github-copilot', 'githubcopilot'],
-    ['gemini', 'gemini'],
     ['kimi', 'kimi'],
     ['opencode', 'opencode'],
     ['pi', 'pi'],
-    ['amp', 'amp'],
     ['grok', 'grok'],
-    ['kiro', 'kiro'],
-    ['kiro-cli', 'kiro'],
     ['droid', 'droid'],
-    ['dsh', 'kode'],
-    ['kode', 'kode'],
   ]
-
-  const seenAssets = new Set<string>()
-  for (const [key, asset] of expected) {
+  for (const [key, asset] of monochromeIcons) {
     const resolved = resolveDesktopBackendAvatar(key)
     assert.equal(resolved.url, `/backend-icons/mono/${asset}.png`, `${key} resolves to monochrome mask asset`)
-    assert.equal(resolved.mask, true, `${key} renders via CSS mask so dark/light notch stays unified`)
-    assert.equal(resolved.tint, null, `${key} defers tint color to theme-adaptive --nb-icon-ink`)
-    seenAssets.add(asset)
-  }
-
-  for (const asset of seenAssets) {
+    assert.equal(resolved.mask, true, `${key} renders via theme-adaptive CSS mask`)
+    assert.equal(resolved.tint, null, `${key} defers tint color to --nb-icon-ink`)
     const guiPath = new URL(`../public/backend-icons/mono/${asset}.png`, import.meta.url)
     const dshPath = new URL(`../../../integrations/dsh/assets/agents/mono/${asset}.png`, import.meta.url)
     assert.equal(existsSync(guiPath), true, `GUI mono asset exists: ${asset}.png`)
     assert.equal(existsSync(dshPath), true, `DSH mono asset exists: ${asset}.png`)
-    assert.deepEqual(readFileSync(guiPath), readFileSync(dshPath), `GUI and DSH mono assets stay byte-identical: ${asset}.png`)
+    assert.deepEqual(readFileSync(guiPath), readFileSync(dshPath), `GUI/DSH mono asset byte-identical: ${asset}.png`)
   }
 
   const unknown = resolveDesktopBackendAvatar('my-custom-cli')
