@@ -122,6 +122,9 @@ fn link_task_session(hub: &Hub, task: &TaskRecord, session: &SessionRef, remote:
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct Input {
+    /// Set by the session tool dispatcher, never from partner JSON.
+    #[serde(skip)]
+    pub(super) decision_origin: Option<(String, Option<String>)>,
     pub(super) id: Option<String>,
     #[serde(skip)]
     pub(super) new_id: Option<String>,
@@ -448,6 +451,10 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         }
         task.payload = payload;
     }
+    if let Some((source, cwd)) = input.decision_origin {
+        task.payload["source_session_id"] = json!(source);
+        task.payload["source_workspace"] = json!(cwd);
+    }
     if let Some(dispatch) = input.dispatch {
         if dispatch["intent"] == true && dispatch["pinned"] != true
             && dispatch.to_string().len() > MAX_PAYLOAD_BYTES
@@ -564,6 +571,13 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
             );
         }
     }
+    if (was != task.status || input.id.is_none() || task.payload["decision"].is_object()) && matches!(task.status.as_str(), "needs_user" | "done")
+        && super::pa_proxy::route(hub, &task).unwrap_or_else(|error| {
+            tracing::warn!(reason=%error.1, "PA route unavailable, retaining owner inbox"); false
+        }) {
+        hub.ext.watches.changed(hub);
+        return Ok(store.task(&task.id)?.unwrap_or(task));
+    }
     if task.status == BotTaskStatus::Done.as_str() && was != task.status && task.kind != "proposal" {
         if let Err(error) = super::pa_audit::board_done(hub, &task) {
             tracing::warn!(%error, "could not queue PA board review");
@@ -614,6 +628,10 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
 
 fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord> {
     let _gate = hub.ext.approval_gate.lock();
+    approve_locked(hub, id, note, approved, true)
+}
+
+pub(super) fn approve_locked(hub:&Hub,id:&str,note:&str,approved:bool,owner:bool)->Result<TaskRecord> {
     let store = &hub.ext.store;
     let mut task = store.task(id)?.ok_or_else(|| Error(StatusCode::NOT_FOUND, "这个任务已不存在".into()))?;
     if task.kind == "proposal" {
@@ -623,7 +641,7 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
         return Err(bad("这件事已经处理过了"));
     }
     let note = note.trim().chars().take(2000).collect::<String>();
-    let said = if note.is_empty() { String::new() } else { format!("用户说：{note}\n") };
+    let said = if !owner { format!("PA policy: {note}\n") } else if note.is_empty() { String::new() } else { format!("用户说：{note}\n") };
     let now = crate::now_ms();
     let original = task.clone();
     let mut message = if task.kind == BotTaskKind::Plan.as_str() && task.payload["workspace_access"].is_object() {
@@ -716,7 +734,7 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
     task.closed = Some(now);
     task.updated = now;
     store.save_task(&task)?;
-    if original.kind == "plan" {
+    if owner && original.kind == "plan" {
         let kind = if original.payload["workspace_access"].is_object() { "workspace_access_decided" }
             else if approved { "plan_approved" } else { "plan_rejected" };
         super::pa_decision_journal::record(hub, &original, kind, if approved { "approve" } else { "reject" }, &note);

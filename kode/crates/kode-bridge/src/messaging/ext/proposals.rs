@@ -194,6 +194,9 @@ fn admit(history: &[TaskRecord], bot: &Bot, category: &str, dedup_key: &str, coo
 }
 
 pub(super) fn create(hub: &Hub, bot: &Bot, args: Value) -> Result<Value> {
+    create_from(hub,bot,args,None)
+}
+pub(super) fn create_from(hub:&Hub,bot:&Bot,args:Value,source:Option<(&str,Option<&str>)>)->Result<Value>{
     let input: Submission = serde_json::from_value(args).map_err(|err| denied(err.to_string()))?;
     let proposal = &input.proposal;
     if proposal.evidence.is_empty()
@@ -273,7 +276,7 @@ pub(super) fn create(hub: &Hub, bot: &Bot, args: Value) -> Result<Value> {
             kind: Some("proposal".into()),
             title: Some(input.title),
             status: Some(status.into()),
-            payload: Some(json!({"proposal": payload})),
+            payload: Some(json!({"proposal": payload,"source_session_id":source.map(|s|s.0),"source_workspace":source.and_then(|s|s.1)})),
             ..Default::default()
         },
     )?;
@@ -648,6 +651,7 @@ pub(super) fn review(hub: &Hub, id: &str, action: Review) -> Result<TaskRecord> 
 pub(super) fn review_at_version(
     hub: &Hub, id: &str, action: Review, expected: Option<i64>, pa_review: bool,
 ) -> Result<TaskRecord> {
+    let _gate=hub.ext.approval_gate.lock();
     let task = apply_review(hub, id, action, expected, pa_review)?;
     let action = match action {
         Review::Approve => "approve", Review::Ignore => "ignore_demote",
@@ -657,8 +661,7 @@ pub(super) fn review_at_version(
     Ok(task)
 }
 
-fn apply_review(hub: &Hub, id: &str, action: Review, expected: Option<i64>, pa_review: bool) -> Result<TaskRecord> {
-    let _gate = hub.ext.approval_gate.lock();
+pub(super) fn apply_review(hub: &Hub, id: &str, action: Review, expected: Option<i64>, pa_review: bool) -> Result<TaskRecord> {
     let store = &hub.ext.store;
     super::super::pa_git_sync::changed(hub);
     let mut task = store

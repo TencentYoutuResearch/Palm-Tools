@@ -2,6 +2,8 @@
 /// in the Sessions tab (Option B — soft-glow top card).
 library;
 
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -11,6 +13,44 @@ import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
 import '../glass.dart';
 import '../sessions/synced_image.dart';
+
+String? paGalleryAsset(Object? key, {bool scene = false}) {
+  if (key is! String || !RegExp(r'^gallery/[^./\\]+$').hasMatch(key)) {
+    return null;
+  }
+  final file = scene ? 'background.webp' : 'idle/frame-01.webp';
+  return 'assets/$key/$file';
+}
+
+class PaScene extends StatelessWidget {
+  const PaScene(this.identity, {super.key});
+  final PaIdentity identity;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!identity.backgroundEnabled || MediaQuery.highContrastOf(context)) {
+      return const SizedBox.shrink();
+    }
+    final asset = paGalleryAsset(identity.avatar, scene: true);
+    final opacity = Theme.of(context).brightness == Brightness.dark ? .30 : .24;
+    Widget bundled(BuildContext context) => asset == null
+        ? const SizedBox.shrink()
+        : Image.asset(
+            asset,
+            fit: BoxFit.cover,
+            opacity: AlwaysStoppedAnimation(opacity),
+            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+          );
+    final image = identity.backgroundImage;
+    return IgnorePointer(
+      child: SizedBox.expand(
+        child: image == null
+            ? bundled(context)
+            : SyncedImage(imageRef: image, opacity: opacity, fallback: bundled),
+      ),
+    );
+  }
+}
 
 /// Signature PA avatar badge: renders the synced custom avatar image when set,
 /// and falls back to the nebula-blue double-ring starburst vector icon.
@@ -31,18 +71,46 @@ class PaOrbBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final fallback = _PaStarburstIcon(size: size, radius: radius);
-    if (avatarImage == null) return fallback;
+    Widget local(BuildContext context) {
+      final asset = paGalleryAsset(retryToken);
+      if (asset != null) {
+        return Image.asset(
+          asset,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => fallback,
+        );
+      }
+      final value = retryToken;
+      if (value is String &&
+          value.length < 6 * 1024 * 1024 &&
+          value.startsWith('data:image/') &&
+          value.contains(';base64,')) {
+        try {
+          return Image.memory(
+            base64Decode(value.split(',').last),
+            fit: BoxFit.cover,
+            errorBuilder: (_, _, _) => fallback,
+          );
+        } on FormatException {
+          return fallback;
+        }
+      }
+      return fallback;
+    }
+
     return SizedBox(
       width: size,
       height: size,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(radius),
-        child: SyncedImage(
-          imageRef: avatarImage!,
-          fit: BoxFit.cover,
-          retryToken: retryToken,
-          fallback: (_) => fallback,
-        ),
+        child: avatarImage == null
+            ? local(context)
+            : SyncedImage(
+                imageRef: avatarImage!,
+                fit: BoxFit.cover,
+                retryToken: retryToken,
+                fallback: local,
+              ),
       ),
     );
   }

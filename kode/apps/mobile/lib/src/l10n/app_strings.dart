@@ -48,6 +48,25 @@ class AppStrings {
   static final _paEn = lookupPaStrings(const Locale('en'));
   PaStrings get alter => _zh ? _paZh : _paEn;
 
+  String get decisionProxy => _zh ? '启用 PA 代决策' : 'Enable PA decisions';
+  String get decisionCap => _zh ? '自主级别上限' : 'Autonomy cap';
+  String decisionCapLabel(String cap) => switch (cap) {
+    'L1' => _zh ? 'L1 · 命中已授权策略时自动代批' : 'L1 · Auto-approve under authorized policies',
+    'L2' => _zh ? 'L2 · PA 预审，由你拍板' : 'L2 · PA reviews, you decide',
+    _ => _zh ? '观察模式 · 仅记录' : 'Observe · Record only',
+  };
+  String get decisionQueue => _zh ? '决策与回执' : 'Decisions and receipts';
+  String get decisionEndorse => _zh ? '认可' : 'Endorse';
+  String get decisionOverride => _zh ? '推翻' : 'Override';
+  String get decisionApproved => _zh ? 'PA 已代批' : 'PA approved';
+  String get decisionReview => _zh ? 'L2 预审' : 'L2 review';
+  String get decisionWhy => _zh ? '理由：' : 'Why: ';
+  String get decisionPolicy => _zh ? '策略' : 'Policy';
+  String get decisionNote => _zh ? '补充理由（可选）' : 'Reason (optional)';
+  String get decisionPromote => _zh ? '确认晋升至 L1' : 'Promote to L1';
+  String get decisionConfirm => _zh ? '确认 L2 策略' : 'Confirm L2 policy';
+  String get decisionDismiss => _zh ? '忽略' : 'Dismiss';
+  String get decisionRetry => _zh ? '重试' : 'Retry';
   bool get _zh => languageCode == 'zh';
 
   String get glassSessions => _zh ? '会话' : 'Sessions';
@@ -228,8 +247,9 @@ class AppStrings {
   String get paActionTrustCategory => _zh ? '信任此类' : 'Trust Category';
   String get paActionIgnoreDemote => _zh ? '忽略降权' : 'Ignore';
   String get paActionDiscuss => _zh ? '跟 PA 聊聊' : 'Discuss with PA';
-  String get paChatPlaceholder =>
-      _zh ? '直接给 PA 发消息，或输入 @ 调度伙伴…' : 'Message PA, or type @ to mention a partner…';
+  String get paChatPlaceholder => paChatPlaceholderFor('PA');
+  String paChatPlaceholderFor(String name) =>
+      _zh ? '直接给 $name 发消息，或输入 @ 调度伙伴…' : 'Message $name, or type @ to mention a partner…';
   String get paChatEmptyTitle => _zh ? '随时与 PA 对话' : 'Start a conversation with PA';
   String get paChatEmptyBody => _zh
       ? '消息会自动路由至当前在线主设备；主设备离线时会进入离线队列并在上线后派发。'

@@ -360,6 +360,7 @@ pub fn build_router(state: RelayState) -> Router {
         .route("/api/v1/pa/messages", post(pa::message))
         .route("/api/v1/pa/git", get(pa::documents).put(pa::documents))
         .route("/api/v1/pa/git/sync", post(pa::documents))
+        .route("/api/v1/pa/decisions", get(pa::documents).post(pa::documents))
         .route("/api/v1/pa/config", get(pa::documents).put(pa::documents))
         .route("/api/v1/pa/files/:name", get(pa::documents).put(pa::documents))
         .route("/api/v1/pa/reflections", get(pa::documents))

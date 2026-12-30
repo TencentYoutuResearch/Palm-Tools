@@ -82,3 +82,27 @@ flutter:
     - ../gui/public/backend-icons/kiro.png
     - ../gui/public/backend-icons/opencode.png
     - ../gui/public/backend-icons/pi.png
+    - assets/gallery/Claude娘/idle/frame-01.webp
+    - assets/gallery/Claude娘/background.webp
+    - assets/gallery/DeepSeek娘/idle/frame-01.webp
+    - assets/gallery/DeepSeek娘/background.webp
+    - assets/gallery/GLM娘/idle/frame-01.webp
+    - assets/gallery/GLM娘/background.webp
+    - assets/gallery/GPT娘/idle/frame-01.webp
+    - assets/gallery/GPT娘/background.webp
+    - assets/gallery/Gemini娘/idle/frame-01.webp
+    - assets/gallery/Gemini娘/background.webp
+    - assets/gallery/Grok娘/idle/frame-01.webp
+    - assets/gallery/Grok娘/background.webp
+    - assets/gallery/Kimi娘/idle/frame-01.webp
+    - assets/gallery/Kimi娘/background.webp
+    - assets/gallery/Kode娘/idle/frame-01.webp
+    - assets/gallery/Kode娘/background.webp
+    - assets/gallery/MiniMax娘/idle/frame-01.webp
+    - assets/gallery/MiniMax娘/background.webp
+    - assets/gallery/Qwen娘/idle/frame-01.webp
+    - assets/gallery/Qwen娘/background.webp
+    - assets/gallery/混元娘/idle/frame-01.webp
+    - assets/gallery/混元娘/background.webp
+    - assets/gallery/豆包娘/idle/frame-01.webp
+    - assets/gallery/豆包娘/background.webp

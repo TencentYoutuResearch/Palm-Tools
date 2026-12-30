@@ -83,7 +83,7 @@ pub(crate) async fn state(
         "pending_proposals_count": pending_proposals_count,
     });
     let config=db.pa_document(&caller.user_id,"config",None).map_err(storage_error)?.unwrap_or_else(||json!({"name":"PA","sop_rules_count":0}));
-    for k in ["name","avatar","avatar_image","sop_rules_count"]{
+    for k in ["name","avatar","avatar_image","background_image","background_display","sop_rules_count"]{
         out[k]=config[k].clone();
         out["pa_state"][k]=config[k].clone();
     }

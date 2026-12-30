@@ -49,8 +49,10 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
 
   // Daily reflection policy draft state.
   PaConfigInfo? base;
-  String? cron, level, threshold, expanded;
+  String? cron, threshold, expanded;
   bool? auditGithubPrs;
+  bool? proxy;
+  String? cap;
   bool? autoAudit;
   bool? enabled;
 
@@ -89,8 +91,10 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
 
   void resetPolicy() {
     base = null;
-    cron = level = threshold = null;
+    cron = threshold = null;
     auditGithubPrs = null;
+    proxy = null;
+    cap = null;
     autoAudit = null;
     enabled = null;
   }
@@ -402,7 +406,7 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
     final s = strings.alter;
     final theme = Theme.of(context);
     final history = ref.watch(paReflectionsProvider);
-    final mode = level ?? c.autoDriveLevel;
+    final autonomy = cap ?? c.defaultAutonomyCap;
     return ListView(
       padding: const EdgeInsets.only(bottom: 24),
       children: [
@@ -412,6 +416,32 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
           child: Column(
             children: [
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(strings.decisionProxy),
+                value: proxy ?? c.proxyEnabled,
+                onChanged: busy ? null : (v) => setState(() {base=c; proxy=v;}),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(strings.decisionCap, style: theme.textTheme.titleMedium),
+              ),
+              DropdownButton<String>(
+                isExpanded: true,
+                itemHeight: null,
+                value: autonomy,
+                items: [
+                  for (final v in ['observe', 'L2', 'L1'])
+                    DropdownMenuItem(
+                      value: v,
+                      child: Text(strings.decisionCapLabel(v)),
+                    ),
+                ],
+                onChanged: busy ? null : (v) => setState(() {
+                  base = c;
+                  cap = v;
+                }),
+              ),
               Row(
                 children: [
                   Expanded(
@@ -456,12 +486,12 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
                 children: [
                   const Expanded(child: Text('Cron')),
                   SizedBox(
-                    width: 146,
+                    width: 112,
                     child: TextFormField(
                       initialValue: cron ?? c.reflectionCron,
                       decoration: const InputDecoration(isDense: true),
                       readOnly: busy,
-                      textAlign: TextAlign.end,
+                      textAlign: TextAlign.start,
                       onChanged: (v) {
                         base = c;
                         cron = v;
@@ -470,6 +500,7 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
                   ),
                 ],
               ),
+              const SizedBox(height: 8),
               Row(
                 children: [
                   Expanded(child: Text(s.threshold)),
@@ -493,22 +524,7 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
                   Text(' ${s.count}'),
                 ],
               ),
-              DropdownButton<String>(
-                isExpanded: true,
-                underline: const SizedBox.shrink(),
-                value: mode,
-                items: [
-                  DropdownMenuItem(value: 'l1_safe', child: Text(s.safe)),
-                  DropdownMenuItem(
-                    value: 'observe_only',
-                    child: Text(s.observe),
-                  ),
-                ],
-                onChanged: (v) => setState(() {
-                  base = c;
-                  level = v;
-                }),
-              ),
+              const SizedBox(height: 8),
               Row(
                 children: [
                   Expanded(
@@ -529,10 +545,14 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
                           await api.updatePaConfig(
                             expectedVersion: c.version,
                             auditGithubPrs: auditGithubPrs,
+                            proxyEnabled: proxy,
+                            defaultAutonomyCap: autonomy,
                             autoAuditOnDelivery: autoAudit,
                             enabled: enabled ?? c.reflectionEnabled,
                             cron: schedule,
-                            level: mode,
+                            level: autonomy == 'observe'
+                                ? 'observe_only'
+                                : 'l1_safe',
                             threshold: count,
                           );
                           if (!mounted) return;
@@ -593,7 +613,10 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
     if (selectedAvatar == null || selectedAvatar.isEmpty) {
       previewImage = null;
     } else if (selectedAvatar == c.avatar && c.avatarImage != null) {
-      previewImage = c.avatarImage;
+      final identity = ref.watch(paIdentityProvider);
+      previewImage = identity.avatar == selectedAvatar
+          ? identity.avatarImage ?? c.avatarImage
+          : c.avatarImage;
     } else {
       for (final opt in options) {
         if (opt.id == selectedAvatar) {

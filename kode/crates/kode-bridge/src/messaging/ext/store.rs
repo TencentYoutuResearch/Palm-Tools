@@ -444,6 +444,14 @@ impl Store {
         .collect()
     }
 
+    pub(super) fn decision_tx<T>(&self, f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>) -> Result<T> {
+        let mut db = self.db.lock();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let result = f(&tx)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
     pub fn state(&self, key: &str) -> Result<Option<Value>> {
         let raw: Option<String> = self
             .db
@@ -836,6 +844,10 @@ impl Store {
             params![t.id, t.bot, t.kind, t.title, t.detail, t.status, t.reason, serde_json::to_string(&t.payload)?, t.session_id, t.session_uuid, t.due, t.nudged, t.last_activity, t.created, t.updated, t.closed],
         )?;
         Ok(())
+    }
+
+    pub(super) fn decision_target(tx:&rusqlite::Transaction<'_>,id:&str)->Result<TaskRecord>{
+        Ok(tx.query_row(&format!("{TASK_SELECT} WHERE id=?1"),[id],task_row)?)
     }
 
     pub fn task(&self, id: &str) -> Result<Option<TaskRecord>> {

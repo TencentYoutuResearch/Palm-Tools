@@ -217,13 +217,7 @@ pub(super) async fn submit(
             }
         }
     }
-    let verified = signal.quote.clone();
     let result = agent_propose(&memory.store, &memory.budget, identity, args, signal).await?;
-    if let (Some(quote), Some(id), Some("auto_committed")) =
-        (verified, result["id"].as_str(), result["status"].as_str())
-    {
-        super::super::pa_local::learn(hub, source, &quote, id).await;
-    }
     Ok(result)
 }
 
@@ -895,11 +889,7 @@ mod tests {
             "{records:?}"
         );
         let profile = hub.store.document("pa-local").unwrap();
-        assert!(
-            profile["value"]["profile"]["taste_slots"]
-                .to_string()
-                .contains(quote),
-            "{profile}"
+        assert!(!profile["value"]["profile"]["taste_slots"].to_string().contains(quote)
         );
         let reverted = super::super::memory_revert(&hub, &fact.meta.id, "wrong project")
             .await

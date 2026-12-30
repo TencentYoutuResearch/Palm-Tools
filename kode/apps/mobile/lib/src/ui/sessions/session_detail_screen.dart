@@ -2965,7 +2965,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     onStop: _interrupt,
   );
 
-  Widget _voiceButton() => _ComposerIconButton(
+  Widget _voiceButton() => SessionComposerIconButton(
     key: const ValueKey('session-composer-voice'),
     icon: _listening ? Icons.stop_rounded : Icons.mic_none_rounded,
     label: _listening
@@ -2978,7 +2978,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     onLongPress: _toggleSpeechLanguage,
   );
 
-  Widget _attachButton() => _ComposerIconButton(
+  Widget _attachButton() => SessionComposerIconButton(
     key: const ValueKey('session-composer-attach'),
     icon: Icons.add_rounded,
     label: 'Add photos, videos or files',
@@ -3132,7 +3132,7 @@ class _GlyphButton extends StatelessWidget {
   }
 }
 
-class _ComposerIconButton extends StatelessWidget {
+class SessionComposerIconButton extends StatelessWidget {
   final IconData icon;
   final String label;
   final String? hint;
@@ -3141,7 +3141,7 @@ class _ComposerIconButton extends StatelessWidget {
   final VoidCallback onPressed;
   final VoidCallback? onLongPress;
 
-  const _ComposerIconButton({
+  const SessionComposerIconButton({
     super.key,
     required this.icon,
     required this.label,

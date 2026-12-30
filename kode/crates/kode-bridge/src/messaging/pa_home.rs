@@ -99,10 +99,13 @@ pub(super) fn sync_rules(dir: &Path, hub: &Hub) -> Result<()> {
         .and_then(|(before, body)| body.split_once(END_RULES).map(|(_, after)| (before, after)))
         .unwrap_or(("", original));
     let c = config(dir)?;
-    let settings = json!({"auto_drive_level": c["auto_drive_level"],
-        "auto_audit_on_delivery": c["auto_audit_on_delivery"], "audit_github_prs": c["audit_github_prs"],
-        "dod_rules": super::pa_local::effective_dod(hub)?});
     let sop = read(dir, "SOP.md")?;
+    let policies = ext::pa_proxy::project(hub, &sop)?;
+    let mut roster = super::bots::roster(hub)?.1.bots.into_iter().map(|b| (b.id,b.name)).collect::<Vec<_>>();
+    roster.sort();
+    let settings = json!({"decision_policy":policies,"partners":roster,
+        "proxy_enabled":c["proxy_enabled"],"default_autonomy_cap":c["default_autonomy_cap"],"auto_drive_level": c["auto_drive_level"],
+        "auto_audit_on_delivery": c["auto_audit_on_delivery"], "audit_github_prs": c["audit_github_prs"]});
     let rules = format!("{}\n{legacy}\n{settings}\n# SOP\n{sop}", super::pa_local::CHIEF_RULES)
         .replace(BEGIN, "&lt;!-- kode:pa-rules:start -->").replace(END_RULES, "&lt;!-- kode:pa-rules:end -->");
     if rules.len() > 512 * 1024 { return Err(bad("PA rules exceed 512 KiB")); }
@@ -151,7 +154,7 @@ pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
     if reports.canonicalize().map_err(io)? != reports {
         return Err(io("unsafe reflections directory"));
     }
-    seed(&dir,"pa.json",&json!({"name":"PA","avatar":DEFAULT_PA_AVATAR,"avatar_default_migrated":true,"auto_audit_on_delivery":false,"reflection_enabled":true,"reflection_cron":"0 23 * * *","auto_drive_level":"l1_safe","allow_auto_fix_tests":true,"allow_auto_small_patch":true,"architecture_smell_fix_threshold":2,"signal_batch_threshold":5,"last_reflection_date":null,"last_reflection_at_ms":null,"version":1,"updated_at_ms":now_ms()}).to_string())?;
+    seed(&dir,"pa.json",&json!({"name":"PA","avatar":DEFAULT_PA_AVATAR,"avatar_default_migrated":true,"auto_audit_on_delivery":false,"proxy_enabled":false,"default_autonomy_cap":"observe","reflection_enabled":true,"reflection_cron":"0 23 * * *","auto_drive_level":"l1_safe","allow_auto_fix_tests":true,"allow_auto_small_patch":true,"architecture_smell_fix_threshold":2,"signal_batch_threshold":5,"last_reflection_date":null,"last_reflection_at_ms":null,"version":1,"updated_at_ms":now_ms()}).to_string())?;
     seed(
         &dir,
         "SOP.md",
@@ -174,6 +177,8 @@ fn load_config(dir: &Path) -> Result<(Value, bool)> {
     super::pa_identity::normalize(&mut c)?;
     c.as_object_mut().unwrap().entry("auto_audit_on_delivery").or_insert(json!(false));
     c.as_object_mut().unwrap().entry("audit_github_prs").or_insert(json!(false));
+    c.as_object_mut().unwrap().entry("proxy_enabled").or_insert(json!(false));
+    c.as_object_mut().unwrap().entry("default_autonomy_cap").or_insert(json!("observe"));
     c["home_dir"] = json!(dir);
     Ok((c, migrated))
 }
@@ -188,7 +193,10 @@ pub(super) fn save_config(dir: &Path, c: &mut Value) -> Result<()> {
 }
 pub(super) fn persist(dir: &Path, c: &Value) -> Result<()> {
     let mut disk = c.clone();
-    for k in ["home_dir", "avatar_image", "sop_rules_count"] {
+    for k in [
+        "home_dir", "avatar_image", "background_image", "background_display", "sop_rules_count",
+        "taste_slots", "taste_meta", "episodes", "dod_rules", "active_threads",
+    ] {
         disk.as_object_mut().unwrap().remove(k);
     }
     write(dir, "pa.json", &disk.to_string())
@@ -259,7 +267,7 @@ pub(super) fn prompt(hub: &Hub) -> String {
     let Ok(dir) = ensure_pa_home(hub) else {
         return RULES.into();
     };
-    let mut out = String::new();
+    let mut out = super::ext::pa_proxy::brief(hub,None).unwrap_or_default();
     if let Ok(c) = config(&dir) {
         out.push_str(&format!(
             "\n你的显示名称为 {}。自驱级别 {}，自主补测 {}，小修 {}。observe_only 时仅观察汇报。\n",
@@ -308,18 +316,22 @@ pub(super) fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Re
     let dir = ensure_pa_home(hub)?;
     if path == "config" {
         let (mut c, migrated) = load_config(&dir)?;
+        let scopes=json!(super::pa_local::routing_profile(&hub.store).ok_or_else(||io("missing PA profile"))?.private_scopes);
+        let migrated=migrated || c["private_scopes"]!=scopes;
+        c["private_scopes"]=scopes;
         if let Some(input) = body {
             cas(&c, input)?;
             for (k, v) in input.as_object().ok_or_else(|| bad("expected object"))? {
                 match k.as_str() {
-                    "auto_audit_on_delivery" | "audit_github_prs" | "reflection_enabled" | "allow_auto_fix_tests" | "allow_auto_small_patch"
+                    "default_autonomy_cap" if matches!(v.as_str(),Some("observe"|"L1"|"L2")) => {}
+                    "proxy_enabled" | "auto_audit_on_delivery" | "audit_github_prs" | "reflection_enabled" | "allow_auto_fix_tests" | "allow_auto_small_patch"
                         if v.is_boolean() => {}
                     "auto_drive_level" if v == "l1_safe" || v == "observe_only" => {}
                     "architecture_smell_fix_threshold" | "signal_batch_threshold"
                         if v.as_u64().is_some_and(|n| n > 0 && n <= 10000) => {}
                     "reflection_cron" if Cron::parse(v.as_str().unwrap_or("")).is_ok() => {}
                     "name" | "avatar" => {}
-                    "avatar_image"
+                    "private_scopes" | "avatar_image" | "background_image" | "background_display"
                     | AVATAR_DEFAULT_MIGRATED
                     | "sop_rules_count"
                     | "home_dir"
@@ -340,6 +352,7 @@ pub(super) fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Re
             persist(&dir, &c)?;
         }
         super::pa_identity::decorate(&dir, &mut c);
+        super::pa_identity::project_scene(hub, &mut c);
         return Ok(c);
     }
     if let Some(name) = path.strip_prefix("files/") {
@@ -366,6 +379,9 @@ pub(crate) async fn request(ctx: Arc<Ctx>, method: &str, path: &str, body: Value
             "PA host unavailable".into(),
         )
     })?;
+    if path == "decisions" {
+        return ext::pa_proxy::owner(&hub,method,&body);
+    }
     if method == "PUT"
         && path.starts_with("files/")
         && body.get("expected_version").is_none()
@@ -604,6 +620,7 @@ pub(super) fn pristine(path: &str, v: &Value) -> bool {
         "config" => {
             v["name"] == "PA"
                 && (v["avatar"].is_null() || v["avatar"] == DEFAULT_PA_AVATAR)
+                && v["proxy_enabled"] != true && v["default_autonomy_cap"].as_str().is_none_or(|s|s=="observe")
                 && v["auto_audit_on_delivery"] != true
                 && v["reflection_enabled"] == true
                 && v["reflection_cron"] == "0 23 * * *"
@@ -639,7 +656,10 @@ fn fingerprint(v: &Value) -> String {
             v["name"],
             v["avatar"],
             v["avatar_image"],
+            v["background_display"],
+            v["background_image"],
             v["sop_rules_count"],
+            v["proxy_enabled"],v["default_autonomy_cap"],v["audit_github_prs"],
             v["auto_audit_on_delivery"],
             v["reflection_enabled"],
             v["reflection_cron"],
@@ -679,6 +699,7 @@ fn apply_remote(hub: &Hub, path: &str, sent: &Value, incoming: &Value, version: 
     };
     if path == "config" {
         super::pa_identity::decorate(&dir, &mut current);
+        super::pa_identity::project_scene(hub, &mut current);
     }
     if current == updated {
         current["version"] = json!(version.max(current["version"].as_i64().unwrap_or_default()));
@@ -695,6 +716,18 @@ fn apply_remote(hub: &Hub, path: &str, sent: &Value, incoming: &Value, version: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inline_avatar_uses_image_store_but_paths_are_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = json!({"avatar":"data:image/png;base64,iVBORw0KGgo="});
+        super::super::pa_identity::normalize(&mut config).unwrap();
+        super::super::pa_identity::decorate(tmp.path(), &mut config);
+        assert_eq!(config["avatar_image"]["mime"], "image/png");
+        for invalid in ["/private/file.png", "data:image/png;base64,!!!"] {
+            assert!(super::super::pa_identity::normalize(&mut json!({"avatar":invalid})).is_err());
+        }
+    }
+
     #[test]
     fn malformed_blocks_preserve_handwritten_content() {
         for raw in [
@@ -778,6 +811,12 @@ mod tests {
         assert_eq!(loaded["avatar"], DEFAULT_PA_AVATAR);
         assert_eq!(loaded[AVATAR_DEFAULT_MIGRATED], true);
         assert!(pristine("config", &loaded));
+        assert_eq!(loaded["background_display"], "still");
+        assert_eq!(loaded["background_image"]["mime"], "image/webp");
+        assert!(disk.get("background_image").is_none());
+        let index = hub.store.document("session-index").unwrap();
+        hub.store.save_documents([("session-index", index["revision"].as_u64().unwrap(),
+            json!({"presentation":{"interface":{"avatarBackground":"off"}}}))]).unwrap();
 
         let state = super::super::pa_local::state(axum::Extension(ctx))
             .await
@@ -785,6 +824,8 @@ mod tests {
             .0;
         assert_eq!(state["avatar"], DEFAULT_PA_AVATAR);
         assert_eq!(state["pa_state"]["avatar"], DEFAULT_PA_AVATAR);
+        assert_eq!(state["pa_state"]["background_display"], "off");
+        assert!(state["background_image"].is_null());
     }
 
     #[tokio::test]

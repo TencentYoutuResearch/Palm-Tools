@@ -10,10 +10,13 @@ class SessionGlassLayout extends StatefulWidget {
     required this.composer,
     required this.transcriptBuilder,
     this.aboveComposer,
+    this.embedded = false,
     this.jumpToLatest,
     this.onComposerResize,
   });
 
+  /// An enclosing SafeArea and composer already supply the outer margins.
+  final bool embedded;
   final Widget header;
   final Widget composer;
 
@@ -51,36 +54,16 @@ class _SessionGlassLayoutState extends State<SessionGlassLayout> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        // Fade the wallpaper independently so its outlines disappear before
-        // the final message ends, without washing out the message itself.
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 0,
-          child: IgnorePointer(
-            child: Column(
-              children: [
-                const _EdgeFade(height: 56, top: false),
-                ColoredBox(
-                  color: Theme.of(context).scaffoldBackgroundColor,
-                  child: SizedBox(
-                    width: double.infinity,
-                    height: _composerHeight + 20,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
         widget.transcriptBuilder(
           EdgeInsets.fromLTRB(16, _headerHeight + 14, 16, _composerHeight + 20),
         ),
-        Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          child: _EdgeFade(height: _headerHeight + 40, top: true),
-        ),
+        if (!widget.embedded)
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: _EdgeFade(height: _headerHeight + 40, top: true),
+          ),
         Positioned(
           bottom: 0,
           left: 0,
@@ -94,7 +77,9 @@ class _SessionGlassLayoutState extends State<SessionGlassLayout> {
           child: _MeasureSize(
             onChange: _measureHeader,
             child: Padding(
-              padding: EdgeInsets.fromLTRB(12, safe.top + 8, 12, 0),
+              padding: widget.embedded
+                  ? EdgeInsets.zero
+                  : EdgeInsets.fromLTRB(12, safe.top + 8, 12, 0),
               child: widget.header,
             ),
           ),
@@ -117,12 +102,14 @@ class _SessionGlassLayoutState extends State<SessionGlassLayout> {
           child: _MeasureSize(
             onChange: _measureComposer,
             child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                8,
-                16,
-                (keyboardOpen ? 0 : safe.bottom) + 10,
-              ),
+              padding: widget.embedded
+                  ? EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom)
+                  : EdgeInsets.fromLTRB(
+                      16,
+                      8,
+                      16,
+                      (keyboardOpen ? 0 : safe.bottom) + 10,
+                    ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -160,9 +147,11 @@ class _EdgeFade extends StatelessWidget {
                 end: top ? Alignment.bottomCenter : Alignment.topCenter,
                 stops: const [0, .4, .72, 1],
                 colors: [
-                  color,
-                  color.withValues(alpha: solid ? 1 : .92),
-                  color.withValues(alpha: .5),
+                  top ? color : color.withValues(alpha: solid ? .8 : .28),
+                  color.withValues(
+                    alpha: top ? (solid ? 1 : .92) : (solid ? .6 : .2),
+                  ),
+                  color.withValues(alpha: top ? .5 : .08),
                   color.withValues(alpha: 0),
                 ],
               ),

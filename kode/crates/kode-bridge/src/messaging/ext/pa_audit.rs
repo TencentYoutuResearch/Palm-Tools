@@ -158,6 +158,7 @@ fn direct_key_scopes() {
 
 mod board;
 mod evidence;
+pub(super) use evidence::verify;
 pub(super) use board::board_done;
 pub(in crate::messaging) use board::{board_claim, public_pair, NOTICE};
 

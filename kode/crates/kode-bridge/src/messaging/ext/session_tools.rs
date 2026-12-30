@@ -640,6 +640,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                     "additionalProperties": false
                 }
             }),
+            super::pa_proxy::ask_tool(),
             json!({
                 "name": "bot_plan_propose",
                 "description": "Propose a multi-step plan for the user to approve before you dispatch work. When approved, Kode creates one task per step and tells you to start (refer to plans and steps by title/content when talking to the user, not raw task-... IDs).",
@@ -1152,6 +1153,7 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Res
                 required.push(json!("bot_id"));
             }
         }
+        tools.extend(super::pa_proxy::tools());
         tools.push(json!({
             "name":"pa_delivery_review","description":"For pass, copy complete consecutive evidence lines verbatim from the original partner report or board detail/reason. Never invent commands or output. For missing proof use return with specific gaps.",
             "inputSchema":{"type":"object","properties":{
@@ -1294,6 +1296,8 @@ pub(super) async fn call(
     }
 
     let result = match req.name.as_str() {
+        "pa_partner_context" if is_pa(&bridge_ctx,&caller) => super::pa_proxy::context(&hub)?,
+        "pa_decision_act" if is_pa(&bridge_ctx,&caller) => super::pa_proxy::act(&hub,&args)?,
         "pa_delivery_review" if is_pa(&bridge_ctx, &caller) => pa_audit::resolve_delivery(&hub, &caller.session_id, &args)?,
         "pa_team_propose" if is_pa(&bridge_ctx, &caller) => super::proposals::team_propose(&hub, args)?,
         "pa_partner_dispatch" => partner_dispatch(&hub, &bridge_ctx, &caller, &args).await?,
@@ -1364,7 +1368,7 @@ pub(super) async fn call(
         }
         "bot_proposal_create" => {
             let bot = bot.ok_or_else(|| forbidden("bot_proposal_create is only available in bot sessions"))?;
-            super::proposals::create(&hub, &bot, args)?
+            super::proposals::create_from(&hub, &bot, args,Some((&caller.session_id,caller.cwd.as_deref())))?
         }
         "bot_task_update" => {
             let bot = bot.ok_or_else(|| forbidden("bot_task_update is only available in bot sessions"))?;
@@ -1375,9 +1379,13 @@ pub(super) async fn call(
             let bot = bot.ok_or_else(|| forbidden("bot_workspaces_propose is only available in bot sessions"))?;
             propose_workspaces(&hub, &bot, &args)?
         }
+        "bot_ask_decision" => {
+            let bot=bot.ok_or_else(||forbidden("partner session required"))?;
+            super::pa_proxy::ask(&hub,&bot.id,&caller.session_id,caller.cwd.as_deref(),&args)?
+        }
         "bot_plan_propose" => {
             let bot = bot.ok_or_else(|| forbidden("bot_plan_propose is only available in bot sessions"))?;
-            exec_bot_plan_propose(&hub, &bot, &args)?
+            exec_bot_plan_propose(&hub, &bot, &args,&caller)?
         }
         "bot_schedules_list" => {
             let bot = bot.ok_or_else(|| forbidden("bot_schedules_list is only available in bot sessions"))?;
@@ -4185,6 +4193,7 @@ pub(super) fn exec_bot_task_update(hub: &Hub, caller: &CallerCtx, bot: &bots::Bo
             id,
             bot: Some(bot.id.clone()),
             kind: Some("task".into()),
+            decision_origin: Some((caller.session_id.clone(), caller.cwd.clone())),
             title: args["title"].as_str().map(str::to_owned),
             detail: args["detail"].as_str().map(str::to_owned),
             status: args["status"].as_str().map(str::to_owned),
@@ -4301,7 +4310,7 @@ pub(super) fn propose_workspaces(hub: &Hub, bot: &bots::Bot, args: &Value) -> Re
     Ok(json!({"task": task, "status": "waiting_for_user"}))
 }
 
-fn exec_bot_plan_propose(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Value> {
+fn exec_bot_plan_propose(hub: &Hub, bot: &bots::Bot, args: &Value, source:&CallerCtx) -> Result<Value> {
     let title = args["title"].as_str().unwrap_or_default().trim();
     if title.is_empty() {
         return Err(bad("plan title is required"));
@@ -4335,7 +4344,7 @@ fn exec_bot_plan_propose(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Val
             title: Some(title.to_owned()),
             detail: Some(args["summary"].as_str().unwrap_or_default().to_owned()),
             status: Some("needs_user".into()),
-            payload: Some(json!({ "steps": clean_steps })),
+            payload: Some(json!({ "steps": clean_steps,"source_session_id":source.session_id,"source_workspace":source.cwd })),
             ..Default::default()
         },
     )?;

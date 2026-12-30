@@ -19,6 +19,7 @@ import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
 import '../bots/bot_tasks_screen.dart';
 import '../glass.dart';
+import 'pa_decisions.dart';
 import '../sessions/session_detail_screen.dart';
 import '../theme.dart';
 import 'pa_chat_view.dart';
@@ -88,6 +89,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
 
   Future<void> _refreshAll() async {
     ref.invalidate(botRosterProvider);
+    ref.invalidate(paConfigProvider);
     await Future.wait([
       ref.read(paStateProvider.notifier).refresh(),
       ref.read(paProposalsProvider.notifier).refresh(),
@@ -311,9 +313,15 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
         ? '${s.paTabTasks} $tasksPendingCount'
         : s.paTabTasks;
 
+    final identity = ref.watch(paIdentityProvider);
+    final scene = _tab == PaCockpitTab.chat && ref.watch(paIncognitoProvider) == null &&
+        identity.backgroundEnabled && (identity.backgroundImage != null ||
+        paGalleryAsset(identity.avatar, scene: true) != null);
     return GlassScaffold(
+      background: scene ? PaScene(identity) : null,
+      suppressOrbs: scene,
       body: SafeArea(
-        bottom: true,
+        bottom: _tab != PaCockpitTab.chat || paUnsupported,
         child: Column(
           children: [
             _buildTopBar(
@@ -708,6 +716,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
 
     return Column(
       children: [
+        const PaDecisionBar(),
         if (dispatchItems.isNotEmpty)
           PaActiveDispatchesBar(
             items: dispatchItems,

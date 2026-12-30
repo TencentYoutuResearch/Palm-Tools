@@ -29,6 +29,7 @@ import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
 import '../glass.dart';
 import '../sessions/backend_identity.dart';
+import '../sessions/session_glass_layout.dart';
 import '../sessions/message_link.dart';
 import '../sessions/message_markdown.dart';
 import '../sessions/session_detail_screen.dart';
@@ -1400,8 +1401,9 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     final showInitialLoader =
         activeSessionId != null && !_historyLoaded && merged.isEmpty;
 
-    return Column(
-      children: [
+    return SessionGlassLayout(
+      embedded: true,
+      header: Column(mainAxisSize: MainAxisSize.min, children: [
         if (privateId != null)
           Container(
             key: const ValueKey('pa-incognito-banner'),
@@ -1432,13 +1434,13 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                 ),
             ],
           ),
-        Expanded(
-          child: showInitialLoader
+      ]),
+      transcriptBuilder: (padding) => showInitialLoader
               ? const Center(child: CircularProgressIndicator())
               : transcriptEntries.isEmpty
               ? ListView(
                   key: const ValueKey('pa-chat-welcome'),
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                  padding: padding,
                   children: [
                     GlassSurface(
                       radius: 18,
@@ -1517,7 +1519,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                       reverse: true,
                       keyboardDismissBehavior:
                           ScrollViewKeyboardDismissBehavior.onDrag,
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+                      padding: padding,
                       itemCount: transcriptEntries.length,
                       itemBuilder: (context, index) {
                         final entry =
@@ -1533,7 +1535,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                     if (_showScrollToBottom)
                       Positioned(
                         right: 16,
-                        bottom: 10,
+                        bottom: padding.bottom,
                         child: GlassSurface(
                           key: const ValueKey('pa-chat-jump-bottom'),
                           radius: 999,
@@ -1572,7 +1574,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                       ),
                   ],
                 ),
-        ),
+      composer: Column(mainAxisSize: MainAxisSize.min, children: [
         if (activeSessionId != null)
           for (final item in fetched?.queuedInputs ?? const <QueuedInput>[])
             Row(
@@ -1766,7 +1768,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                         decoration: InputDecoration(
                           hintText: _listening
                               ? s.paVoiceListening
-                              : s.paChatPlaceholder,
+                              : s.paChatPlaceholderFor(ref.watch(paIdentityProvider).name),
                           hintStyle: TextStyle(
                             fontSize: 13.5,
                             color: colors.onSurfaceVariant.withValues(
@@ -1930,7 +1932,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
             ),
           ),
         ),
-      ],
+      ]),
     );
   }
 
@@ -2660,67 +2662,16 @@ class _PaVoiceButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final dark = colors.brightness == Brightness.dark;
-    return Semantics(
-      button: true,
-      label: tooltip,
-      child: Tooltip(
-        message: tooltip,
-        child: Material(
-          color: listening
-              ? colors.primary.withValues(alpha: dark ? .24 : .16)
-              : Colors.transparent,
-          shape: const CircleBorder(),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            key: const ValueKey('pa-chat-voice-button'),
-            onTap: onPressed,
-            onLongPress: onLongPress,
-            child: SizedBox(
-              width: 34,
-              height: 34,
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  Icon(
-                    listening ? Icons.stop_rounded : Icons.mic_none_rounded,
-                    size: 19,
-                    color: listening ? colors.primary : colors.onSurfaceVariant,
-                  ),
-                  Positioned(
-                    right: 2,
-                    bottom: 2,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 3,
-                        vertical: 0.5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: listening
-                            ? colors.primary
-                            : (dark
-                                  ? Colors.white.withValues(alpha: .12)
-                                  : Colors.black.withValues(alpha: .07)),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Text(
-                        badge,
-                        style: TextStyle(
-                          fontSize: 8.5,
-                          fontWeight: FontWeight.w700,
-                          color: listening
-                              ? colors.onPrimary
-                              : colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
+    return Tooltip(
+      message: tooltip,
+      child: SessionComposerIconButton(
+        key: const ValueKey('pa-chat-voice-button'),
+        icon: listening ? Icons.stop_rounded : Icons.mic_none_rounded,
+        label: tooltip,
+        badge: badge,
+        active: listening,
+        onPressed: onPressed,
+        onLongPress: onLongPress,
       ),
     );
   }

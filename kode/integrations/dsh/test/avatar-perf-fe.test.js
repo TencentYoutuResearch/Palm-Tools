@@ -485,6 +485,7 @@ test('P0-3: React.memo(AgentAvatar) object renders AgentAvatar in subagentRowLea
     between(paSource, '  function PaAlterPanel(', '  function KodePaPage('),
   ].join('\n')
   const { PaAvatar, PaAlterPanel: PaAlterView } = evalSnippet(paSlice, {
+    decisionCopy: zh => zh,
     h,
     useState: paHooks.useState,
     useEffect: paHooks.useEffect,
