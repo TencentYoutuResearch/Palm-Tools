@@ -45,7 +45,7 @@
   import KodeBrandLockup from './lib/KodeBrandLockup.svelte'
   import PairingDialog from './lib/PairingDialog.svelte'
   import BotManagerModal from './lib/BotManagerModal.svelte'
-  import ProposalInbox from './lib/ProposalInbox.svelte'
+  import UnifiedActivityFeed from './lib/UnifiedActivityFeed.svelte'
   import { botLaunchOptions, durableGuiMainSessionId, findPartnerTerminal, isBotInternalPath } from './lib/bot_sidebar'
   import ActivityRail from './lib/ActivityRail.svelte'
   import type { Tab as SettingsTab } from './lib/SettingsPanel.svelte'
@@ -77,7 +77,7 @@
   import AvatarSprite from './lib/AvatarSprite.svelte'
   import AvatarPicker from './lib/AvatarPicker.svelte'
   import BotRosterSection, { type BotEntry } from './lib/BotRosterSection.svelte'
-  import EventCenter from './lib/EventCenter.svelte'
+
   import ToastHost from './lib/ToastHost.svelte'
   import { createEmbedToastForwarder } from './lib/embed_toast'
   import ScreenshotEditor, { type ScreenshotDraft, type ScreenshotCrop } from './lib/ScreenshotEditor.svelte'
@@ -3256,7 +3256,11 @@
       </button>
     </div>
 
-    <ProposalInbox bots={botRoster.bots} compact={sidebarMode === 'compact'} onOpenBot={(bot) => void openBot(bot)} />
+    <UnifiedActivityFeed compact={sidebarMode === 'compact'} discuss={(quote) => {
+      if (!dshView) return false
+      void switchMode('view').then(() => postToHost({ type: 'kode-open-panel', panel: 'kode-pa', detail: { tab: 'chat', quote } }))
+      return true
+    }} />
     <div class="sidebar-panel">
     {#if sidebarMode === 'compact'}
       {@render modeSwitcher('icon', 'right')}
@@ -3479,7 +3483,7 @@
         <strong>{topbarTitle}</strong>
       </div>
       <div class="titlebar-actions">
-        <EventCenter />
+
         {#if terminalPosition === 'bottom' && $tabs.length > 0}
           <button
             class="titlebar-tool"
