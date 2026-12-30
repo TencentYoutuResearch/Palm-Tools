@@ -409,9 +409,16 @@ pub(crate) struct DshOptions {
     create_request_id: Option<String>,
     fast: Option<bool>,
     model_config: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bot_runtime: Option<crate::mobile_setup::BotRuntime>,
 }
 
 impl DshOptions {
+    pub(crate) fn with_bot_runtime(mut self, runtime: Option<crate::mobile_setup::BotRuntime>) -> Self {
+        self.bot_runtime = runtime;
+        self
+    }
+
     fn check_runtime(&self, dsh: bool) -> Result<(), ApiError> {
         if !dsh && (self.fast.is_some() || self.model_config.is_some()) {
             return Err(ApiError::BadRequest("Fast and model_config require the DSH runtime".into()));
@@ -420,6 +427,9 @@ impl DshOptions {
     }
 
     fn apply(self, payload: &mut Value) {
+        if let Some(runtime) = self.bot_runtime {
+            payload["bot_runtime"] = json!(runtime);
+        }
         if let Some(fast) = self.fast {
             payload["fast"] = json!(fast);
         }
@@ -728,6 +738,9 @@ pub(crate) async fn create_dispatched_session(ctx: Arc<Ctx>, payload: Value) -> 
 }
 
 async fn create_hosted_session(ctx: Arc<Ctx>, input: HostedRequest<CreateSessionReq>) -> Result<Value, ApiError> {
+    if input.options.bot_runtime.as_ref().is_some_and(|runtime| !runtime.child) {
+        return Err(ApiError::BadRequest("External session creation requires bot_runtime.child=true".into()));
+    }
     let Some(key) = input.idempotency_key.as_deref() else {
         return create_hosted_inner(&ctx, input, None).await;
     };
@@ -804,6 +817,9 @@ async fn create_hosted_inner(
     };
     if req.runtime.as_deref().is_some_and(|runtime| runtime.trim().eq_ignore_ascii_case("headless")) {
         req.headless = true;
+    }
+    if target.is_none() && options.bot_runtime.is_some() {
+        return Err(ApiError::BadRequest("Hosted session creation with bot_runtime requires a frontend runtime".into()));
     }
     if let Some(runtime) = target {
         let cwd = req
@@ -1430,4 +1446,21 @@ mod lifecycle_tests {
             &archived
         ));
     }
+}
+
+
+#[cfg(test)]
+#[test]
+fn mobile_setup_dispatch_preserves_validated_child_context() {
+    let input: HostedRequest<CreateSessionReq> = serde_json::from_value(json!({
+        "idempotency_key":"dispatch-fixture",
+        "backend_key":"gui:claude",
+        "bot_runtime":{"bot_id":"partner","allowed_plugin_ids":[]}
+    })).unwrap();
+    let fingerprint_input = serde_json::to_value(&input).unwrap();
+    let mut runtime_payload = json!({});
+    input.options.apply(&mut runtime_payload);
+    let expected = json!({"botId":"partner","child":true,"allowedPluginIds":[]});
+    assert_eq!(fingerprint_input["bot_runtime"], expected);
+    assert_eq!(runtime_payload["bot_runtime"], expected);
 }

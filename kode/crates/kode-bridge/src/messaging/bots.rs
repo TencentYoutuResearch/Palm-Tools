@@ -179,6 +179,8 @@ pub struct BotSkill {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default, rename = "inheritToChildren", alias = "inherit_to_children")]
+    pub inherit_to_children: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -1380,5 +1382,21 @@ pub fn schedule_watches(hub: &Hub, body: Option<Value>) -> Result<Value> {
         Some(body) => watches::apply_change(hub, serde_json::from_value(body)?)
             .map_err(|error| anyhow::anyhow!("{}", error.1)),
         None => watches::view(hub, None),
+    }
+}
+
+
+#[cfg(test)]
+#[test]
+fn bot_skill_inheritance_round_trips() {
+    let legacy = json!({"slug":"demo","source":"local","name":"Demo"});
+    assert!(!serde_json::from_value::<BotSkill>(legacy.clone()).unwrap().inherit_to_children);
+    for key in ["inheritToChildren", "inherit_to_children"] {
+        let mut input = legacy.clone();
+        input[key] = json!(true);
+        let skill = serde_json::from_value::<BotSkill>(input).unwrap();
+        let saved = serde_json::to_value(&skill).unwrap();
+        assert_eq!(saved["inheritToChildren"], true);
+        assert_eq!(serde_json::from_value::<BotSkill>(saved).unwrap(), skill);
     }
 }

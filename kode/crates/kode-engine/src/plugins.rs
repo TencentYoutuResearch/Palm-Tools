@@ -373,13 +373,15 @@ fn cursor_backend() -> NativeBackendInventory {
 }
 
 fn cursor_cli_available(program: impl AsRef<std::ffi::OsStr>, timeout: Duration) -> bool {
-    let Ok(mut child) = Command::new(program)
-        .hide_console()
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+    let mut command = Command::new(program).hide_console();
+    command.arg("--version")
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let Ok(mut child) = command.spawn()
     else {
         return false;
     };
@@ -389,6 +391,21 @@ fn cursor_cli_available(program: impl AsRef<std::ffi::OsStr>, timeout: Duration)
             Ok(Some(_)) => return true,
             Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(20)),
             _ => {
+                #[cfg(unix)]
+                {
+                    unsafe extern "C" {
+                        fn kill(pid: std::ffi::c_int, sig: std::ffi::c_int) -> std::ffi::c_int;
+                    }
+                    // The spawned child is the leader of its own process group.
+                    unsafe { kill(-(child.id() as std::ffi::c_int), 9); }
+                }
+                #[cfg(windows)]
+                {
+                    let _ = Command::new("taskkill.exe").hide_console()
+                        .args(["/T", "/F", "/PID", &child.id().to_string()])
+                        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+                        .status();
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 return false;
@@ -666,13 +683,26 @@ mod tests {
 
         let tmp = tempfile::tempdir().unwrap();
         let program = tmp.path().join("cursor-agent");
-        fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        let pid_file = tmp.path().join("descendant.pid");
+        let script = format!("#!/bin/sh\n/bin/sleep 30 &\nprintf '%s\\n' \"$!\" > '{}'\nwait\n", pid_file.display());
+        fs::write(&program, script).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
 
         let started = Instant::now();
-        assert!(!cursor_cli_available(&program, Duration::from_millis(100)));
-        assert!(started.elapsed() >= Duration::from_millis(100));
+        assert!(!cursor_cli_available(&program, Duration::from_secs(1)));
+        assert!(started.elapsed() >= Duration::from_secs(1));
         assert!(started.elapsed() < Duration::from_secs(5));
+        let pid = fs::read_to_string(pid_file).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let output = Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap();
+            let state = String::from_utf8_lossy(&output.stdout);
+            if state.trim().is_empty() || state.trim_start().starts_with('Z') {
+                break;
+            }
+            assert!(Instant::now() < deadline, "descendant {pid} still running");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

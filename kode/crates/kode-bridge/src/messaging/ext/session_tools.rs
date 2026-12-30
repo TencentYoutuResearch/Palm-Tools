@@ -2456,6 +2456,10 @@ async fn exec_bot_delegation(
             "child": !is_main_bootstrap,
         },
     });
+    if !is_main_bootstrap {
+        create_payload["bot_runtime"]["allowedPluginIds"] =
+            json!(super::super::extensions::child_plugin_ids(hub, &target_bot.id)?);
+    }
     if role_limits.is_some() {
         create_payload["rolePermissionCeiling"] = json!(permission_mode);
         if role_read_only {
@@ -2530,8 +2534,7 @@ async fn exec_bot_delegation(
             (sid, adopt_id, Some(pub_id), "gui", dto)
         } else {
             let (status, dto) =
-                crate::mobile_setup::execute(bridge_ctx.clone(), "create_session", create_payload)
-                    .await;
+                crate::mobile_setup::execute_partner_create(bridge_ctx.clone(), create_payload).await;
             if status >= 400 {
                 let msg = dto["detail"]
                     .as_str()
