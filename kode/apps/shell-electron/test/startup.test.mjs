@@ -10,12 +10,13 @@ import { compileFunction } from 'node:vm'
 const source = await readFile(new URL('../main.mjs', import.meta.url), 'utf8')
 const startup = source.slice(source.indexOf('function send('), source.indexOf('async function smoke('))
 
-function fixture() {
+function fixture({ dark = false } = {}) {
   const handshake = Promise.withResolvers()
   const rendered = Promise.withResolvers()
   const events = []
   const sent = []
   const handlers = new Map()
+  const windowOptions = []
   let owner = { extension: 'kode.new-ui', name: 'dsh' }
   const contents = {
     mainFrame: { url: 'kode-app://gui/' },
@@ -26,6 +27,7 @@ function fixture() {
   const mocks = {
     guardSubframeNavigation,
     app: { getPath: () => '.', getVersion: () => 'test' },
+    nativeTheme: { shouldUseDarkColors: dark },
     paths: { shell: '.' }, root: '.', join, existsSync: () => false,
     walkthrough: false,
     process: { env: {}, platform: 'darwin', resourcesPath: '.' },
@@ -39,6 +41,7 @@ function fixture() {
       invoke(command) { events.push(command); return command }
     },
     BrowserWindow: class {
+      constructor(options) { windowOptions.push(options) }
       webContents = contents
       on() {}
       isDestroyed() { return false }
@@ -50,7 +53,8 @@ function fixture() {
   const ready = start()
   const invoke = () => handlers.get('kode:invoke')({ sender: contents, senderFrame: contents.mainFrame }, 'list_backends')
   const viewRequest = (action, params = {}) => handlers.get('kode:view-request')({ sender: contents, senderFrame: contents.mainFrame }, action, params)
-  return { events, ready, handshake, rendered, invoke, viewRequest, sent, setOwner: value => { owner = value } }
+  return { events, ready, handshake, rendered, invoke, viewRequest, sent, windowOptions,
+    nativeTheme: mocks.nativeTheme, setOwner: value => { owner = value } }
 }
 
 test('GUI loads concurrently but early RPC and display wait for the engine', async () => {
@@ -96,4 +100,14 @@ test('DSH update actions are whitelisted for the DSH view only', async () => {
   handshake.resolve()
   rendered.resolve()
   await ready
+})
+
+test('BrowserWindow background follows the native theme at startup', async () => {
+  for (const [dark, expected] of [[false, '#FFFFFF'], [true, '#151517']]) {
+    const { windowOptions, ready, handshake, rendered } = fixture({ dark })
+    assert.equal(windowOptions[0].backgroundColor, expected)
+    handshake.resolve()
+    rendered.resolve()
+    await ready
+  }
 })
