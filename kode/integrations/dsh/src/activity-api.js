@@ -456,7 +456,39 @@ export function registerActivityApi(ctx, backend, {
     return run
   }
 
-  const snapshot = async ({ processedOffset = 0, processedLimit = 20 } = {}) => {
+  const snapshot = async (opts = {}) => {
+    if (!backend.request) return legacySnapshot(opts)
+    const cursor = Math.max(0, Number(opts.processedOffset) || 0)
+    const limit = Math.min(50, Math.max(1, Number(opts.processedLimit) || 20))
+    let pending, completed
+    try {
+      ;[pending, completed] = await Promise.all([
+        backend.request('GET', '/api/v1/activity?limit=100'),
+        backend.request('GET', '/api/v1/activity?status=completed&limit=' + limit + '&cursor=' + cursor),
+      ])
+    } catch (error) {
+      if ([404, 405, 501].includes(error.status)) return legacySnapshot(opts)
+      throw error
+    }
+    if (!Array.isArray(pending?.items) || !Array.isArray(completed?.items)) return legacySnapshot(opts)
+    const now = Date.now()
+    const plugins = await activityRegistry?.list({ now, signal: lifetime.signal })
+    const history = await activityRegistry?.listProcessed({ now, signal: lifetime.signal })
+    const adapt = row => ({ ...row, entityKey: row.entity_key, summary: row.excerpt,
+      updatedAt: row.updated_at, blocking: row.kind === 'blocking', sessionId: row.kind === 'blocking' ? row.data?.session_uuid || row.id : row.data?.session_uuid || row.data?.session_id })
+    const overlay = plugins?.items || []
+    const hidden = new Set(overlay.flatMap(item => [item.entityKey, ...(item.supersedes || [])]))
+    const attentionItems = [...pending.items.filter(r => !hidden.has(r.entity_key)).map(adapt), ...overlay]
+    const count = pending.summary.action_count + attentionItems.length - pending.items.length
+    const notifications = [...pending.items, ...completed.items].filter(r => r.kind === 'notice').map(r => ({ ...r.data, unread: !r.completed }))
+    return { unified: true, revision: ++memoRevision, attentionItems, notifications,
+      summary: { ...pending.summary, actionCount: count, badgeCount: count, blockingCount: pending.summary.blocking_count,
+        unreadNoticeCount: notifications.filter(n => n.unread).length },
+      processedItems: [...completed.items.map(adapt), ...(cursor ? [] : history?.items || [])],
+      processedHasMore: Boolean(completed.cursor), providerErrors: [...(plugins?.errors || []), ...(history?.errors || [])] }
+  }
+
+  const legacySnapshot = async ({ processedOffset = 0, processedLimit = 20 } = {}) => {
     const watchData = await backend.call(WATCHES)
     const roster = await backend.call(BOTS).catch(() => null)
     const doc = await readDocument()
@@ -624,6 +656,9 @@ export function registerActivityApi(ctx, backend, {
       let input
       try { input = JSON.parse(body || '{}') } catch { return send(res, 400, { error: 'Invalid JSON payload' }) }
       if (!object(input)) return send(res, 400, { error: 'Invalid JSON payload' })
+      if (input.action === 'activity_act') {
+        return send(res, 200, await backend.request('POST', '/api/v1/activity/act', input.body))
+      }
       if (input.action === 'viewing') {
         const clientId = clip(input.clientId, 120) || 'default'
         const sessionId = clip(input.sessionId, 160)

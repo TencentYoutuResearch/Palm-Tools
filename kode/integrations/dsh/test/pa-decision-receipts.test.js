@@ -12,44 +12,30 @@ test('decision queue admits only reads and owner actions', () => {
   assert.equal(resolvePaBackendRoute('DELETE', '/api/kode/pa/decisions'), null)
 })
 
-test('queue renders a recommended option, collapsible receipt and explicit promotion', async () => {
+test('unified cards route decisions, receipts and promotion through owner activity', async () => {
   const calls = []
-  const queue = {
-    requests: [{ request_id: 'q', review: { question: 'Which?', options: ['A', 'B'], recommended_option: 'B' } }],
-    receipts: [{ receipt_id: 'r', policy_id: 'pol_a', title: 'Tests' }, { receipt_id: 'old' }],
-    feedback: { old: 'endorse' }, policies: [{ promotable: true, policy: { policy_id: 'pol_b', decision_rule: 'Apply\nWhy: repeated' } }],
-  }
-  const state = [queue, false, '', { r: 'stop' }, 0]
-  const source = readFileSync(new URL('../src/agent-client/pa-decision-receipts.js', import.meta.url), 'utf8')
+  const source = readFileSync(new URL('../src/agent-client/activity-center.js', import.meta.url), 'utf8')
+  const render = new Function('useState', 'kodeT', 'activityCall', 'h', 'Button',
+    source.slice(source.indexOf('  function UnifiedActivityCard')) + ';return UnifiedActivityCard')
   const nodes = []
-  const module = `export function render({ useEffect, useState, kodeLocaleRuntime, paRequest, h }) {
-    const kodeT = (key, params) => params ? key.replace(/\\{(\\w+)\\}/g, (m, n) => n in params ? String(params[n]) : m) : key
-    ${source}
-    return PaDecisionReceipts({})
-  }`
-  const { render } = await import('data:text/javascript;base64,' + Buffer.from(module).toString('base64'))
-  render({
-    useEffect() {}, useState: () => [state.shift(), () => {}], kodeLocaleRuntime: null,
-    paRequest: async (_, opts) => calls.push(opts.body), h(type, props, ...children) { nodes.push({ type, props, children }) },
-  })
-  assert.equal(nodes.filter(n => n.type === 'details').length, 1)
-  for (const label of ['★ B', '推翻 ↩', '确认晋升至 L1']) nodes.find(n => n.children[0] === label).props.onClick()
-  assert.deepEqual(calls.map(c => c.action), ['choose', 'override', 'promote'])
-  assert.equal(calls[1].note, 'stop')
-  assert.equal(calls[2].policy_id, 'pol_b')
+  const card = render(x => [x, () => {}], key => key, async input => calls.push(input.body),
+    (type, props, ...children) => nodes.push({ type, props, children }), 'button')
+  for (const [kind, actions, data, label] of [
+    ['request', ['choose'], { review: { options: ['A','B'], recommended_option:'B' } }, '★ B'],
+    ['receipt', ['override','complete'], {}, '推翻 ↩'], ['promotion', ['promote'], {}, '确认晋升至 L1'],
+  ]) {
+    card({ item: { kind, entity_key: kind + ':1', data, actions }, refresh() {} })
+    await nodes.find(n => n.children[0] === label).props.onClick()
+  }
+  assert.deepEqual(calls.map(c => c.action), ['choose','override','promote'])
+  assert.equal(calls[0].choice, 'B')
+  assert.equal(calls[1].entity_key, 'receipt:1')
 })
 
-test('decision copy uses the shared eight-language table instead of a zh/en ternary', () => {
-  const source = readFileSync(new URL('../src/agent-client/pa-decision-receipts.js', import.meta.url), 'utf8')
+test('activity action copy has eight-language coverage', () => {
   const table = JSON.parse(readFileSync(new URL('../locale/table/messages.json', import.meta.url), 'utf8'))
-  const languages = table.$languages.filter(language => language !== table.$source)
-  assert.match(source, /function decisionCopy\(key, params\) \{\s*return kodeT\(key, params\)/)
-  assert.doesNotMatch(source, /startsWith\('zh'\)/)
-  const keys = [...source.matchAll(/\bt\('([^']+)'\s*\)/g)].map(match => match[1])
-  assert.ok(keys.length >= 10, 'decision copy keys are rendered through the locale wrapper')
-  for (const key of keys) {
-    assert.ok(table.messages[key], `"${key}" has no dictionary row`)
-    for (const language of languages) assert.ok(table.messages[key][language], `"${key}" has no ${language}`)
+  for (const key of ['仅 PA','和 PA 讨论','标记完成','推翻 ↩','认可 ✓','确认晋升至 L1','驳回']) {
+    for (const lang of table.$languages.filter(l => l !== table.$source)) assert.ok(table.messages[key][lang])
   }
 })
 

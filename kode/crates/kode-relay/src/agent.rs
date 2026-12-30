@@ -283,7 +283,7 @@ fn handle_frame(
                 return;
             }
             if local_session_id == 0
-                && matches!(event.kind.as_str(), "memory.pending" | "bot.board.updated")
+                && matches!(event.kind.as_str(), "memory.pending" | "bot.board.updated" | "activity.updated")
             {
                 if device.boot_id.as_deref() == Some(boot_id.as_str()) {
                     device.publish(CloudEnvelope::new(0, event.kind, event.payload, now));

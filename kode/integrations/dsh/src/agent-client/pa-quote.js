@@ -26,8 +26,8 @@
     useEffect(() => { setPending(value => value?.scope === scope ? value : null) }, [scope])
     return {
       quote,
-      insert(text, author) {
-        setPending({ text, author, scope })
+      insert(text, author, itemRef) {
+        setPending({ text, author, scope, itemRef })
         textarea.current?.focus()
       },
       clear() { setPending(null) },
