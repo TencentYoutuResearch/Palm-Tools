@@ -2490,6 +2490,12 @@
     }
   })
 
+  $effect(() => {
+    if (!isElectronHost) return
+    const dark = theme === 'dark' || (theme === 'system' && systemPrefersDark)
+    void invoke('window.setDarkBackground', { dark }).catch((e) => console.warn('Window background update failed', e))
+  })
+
   // Windows Electron uses the native Window Controls Overlay. Covers and Kode
   // chrome follow the app theme; the DSH view reports its own caption color.
   $effect(() => {
@@ -2529,14 +2535,12 @@
 
   /// 三态循环(命令面板 + PathsBanner 都用这个)。写盘失败也无妨,内存里照样切换。
   function cycleTheme() {
-    theme = theme === 'system' ? 'light' : theme === 'light' ? 'dark' : 'system'
-    ipc.setTheme(theme).catch((e) => console.warn('setTheme failed:', e))
+    setTheme(theme === 'system' ? 'light' : theme === 'light' ? 'dark' : 'system')
   }
 
   /// 反向(命令面板 ← 用)。
   function cycleThemePrev() {
-    theme = theme === 'system' ? 'dark' : theme === 'dark' ? 'light' : 'system'
-    ipc.setTheme(theme).catch((e) => console.warn('setTheme failed:', e))
+    setTheme(theme === 'system' ? 'dark' : theme === 'dark' ? 'light' : 'system')
   }
 
   /// PathsBanner 三态按钮组用 — 显式 set 到指定值。
@@ -3857,6 +3861,8 @@
 {#if settingsOpen}
   <SettingsPanel
     initialTab={settingsTab}
+    {theme}
+    onThemeChange={setTheme}
     mode={$uiMode}
     {dshIssue}
     onSwitchMode={(mode) => {

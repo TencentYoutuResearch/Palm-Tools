@@ -37,6 +37,7 @@
     BackendSaveRequest,
     MemoryMcpCheckResult,
     LocaleMode,
+    ThemeMode,
   } from './ipc'
   import type { UiMode } from './startup_mode'
   import type { UnlistenFn } from './host_bridge.ts'
@@ -65,7 +66,6 @@
     saveTerminalAppearance,
     type TerminalAppearance,
     type TerminalTarget,
-    type TerminalThemeMode,
   } from './terminal_settings'
   import { outsidePressClose } from './outside_close'
   import {
@@ -94,6 +94,8 @@
     onAccountChanged: () => void
     onOpenPlugins: () => void
     onTakeScreenshot: () => void | Promise<void>
+    theme: ThemeMode
+    onThemeChange: (theme: ThemeMode) => void
     locale: LocaleMode
     onLocaleChange: (locale: LocaleMode) => void
   }
@@ -112,6 +114,8 @@
     onAccountChanged,
     onOpenPlugins,
     onTakeScreenshot,
+    theme,
+    onThemeChange,
     locale,
     onLocaleChange,
   }: Props = $props()
@@ -413,16 +417,12 @@
     setAppearance(target, { ...appearanceFor(target), fontSize: value })
   }
 
-  function setTerminalThemeMode(target: TerminalTarget, value: TerminalThemeMode) {
-    setAppearance(target, { ...appearanceFor(target), themeMode: value })
-  }
-
   function resetTerminalAppearance(target: TerminalTarget) {
     const current = appearanceFor(target)
     const defaultFamily = target === 'pty'
       ? '"JetBrains Mono", "SF Mono", Menlo, monospace'
       : 'SF Mono'
-    setAppearance(target, { ...current, fontFamily: defaultFamily, fontSize: 13, themeMode: 'system' })
+    setAppearance(target, { ...current, fontFamily: defaultFamily, fontSize: 13 })
   }
 
   function terminalTargetLabel(target: TerminalTarget): string {
@@ -500,6 +500,20 @@
     return (key: string, params?: Parameters<typeof t>[1]) => t(key, params)
   })
 </script>
+
+{#snippet appearance()}
+  <section class="terminal-card appearance">
+    <h3>{tr('settings.terminal.themeMode')}</h3>
+    <div class="segmented">
+      {#each ['system', 'light', 'dark'] as mode}
+        <button data-app-theme={mode} aria-pressed={theme === mode} class:active={theme === mode}
+          onclick={() => onThemeChange(mode as ThemeMode)}>
+          {tr(mode === 'system' ? 'settings.language.system' : mode === 'light' ? 'settings.terminal.light' : 'settings.terminal.dark')}
+        </button>
+      {/each}
+    </div>
+  </section>
+{/snippet}
 
 <div class="backdrop" use:outsidePressClose={{ onClose }} role="presentation">
   <div
@@ -877,6 +891,7 @@
             <p class="sub">{tr('settings.account.description')}</p>
           </div>
         </div>
+        {@render appearance()}
         <AccountPane onSignedIn={onAccountChanged} />
       {:else if tab === 'relay'}
         <div class="content-head">
@@ -959,6 +974,7 @@
         </div>
 
         <div class="form terminal-form">
+          {@render appearance()}
           <section class="terminal-card">
             <div class="terminal-card-head">
               <div>
@@ -991,14 +1007,6 @@
                   oninput={(e) => setTerminalFontSize('pty', Number((e.target as HTMLInputElement).value))}
                 />
               </div>
-            </div>
-            <div class="field">
-              <label for="pty-theme">{tr('settings.terminal.themeMode')}</label>
-              <select id="pty-theme" value={ptyAppearance.themeMode} onchange={(e) => setTerminalThemeMode('pty', (e.target as HTMLSelectElement).value as TerminalThemeMode)}>
-                <option value="system">{tr('settings.terminal.followApp')}</option>
-                <option value="dark">{tr('settings.terminal.dark')}</option>
-                <option value="light">{tr('settings.terminal.light')}</option>
-              </select>
             </div>
           </section>
 
@@ -1034,14 +1042,6 @@
                   oninput={(e) => setTerminalFontSize('shell', Number((e.target as HTMLInputElement).value))}
                 />
               </div>
-            </div>
-            <div class="field">
-              <label for="shell-theme">{tr('settings.terminal.themeMode')}</label>
-              <select id="shell-theme" value={shellAppearance.themeMode} onchange={(e) => setTerminalThemeMode('shell', (e.target as HTMLSelectElement).value as TerminalThemeMode)}>
-                <option value="system">{tr('settings.terminal.followApp')}</option>
-                <option value="dark">{tr('settings.terminal.dark')}</option>
-                <option value="light">{tr('settings.terminal.light')}</option>
-              </select>
             </div>
           </section>
 
@@ -1511,6 +1511,7 @@
     color: var(--fg-tertiary);
     line-height: 1.4;
   }
+  .appearance .segmented button { align-items: center; padding: 8px; }
   .terminal-form { gap: var(--sp-3); }
   .terminal-card {
     display: flex;

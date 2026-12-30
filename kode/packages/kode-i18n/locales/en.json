@@ -346,7 +346,7 @@
   "settings.capture.handle.sw": { "message": "Resize from bottom left" },
   "settings.capture.handle.w": { "message": "Resize left edge" },
   "settings.terminal.description": {
-    "message": "Configure fonts and colors for the main PTY and workspace shell terminals.",
+    "message": "The theme applies to the entire workbench. Set fonts separately for each terminal.",
     "description": "Terminal settings description"
   },
   "settings.terminal.mainPty": {
@@ -374,7 +374,7 @@
     "description": "Terminal font size setting"
   },
   "settings.terminal.themeMode": {
-    "message": "Color theme",
+    "message": "App theme",
     "description": "Terminal theme mode setting"
   },
   "settings.terminal.followApp": {

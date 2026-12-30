@@ -221,7 +221,7 @@
         cursorBlink: true,
         allowProposedApi: true,
         scrollback: 5000,
-        theme: buildXtermTheme(isDark, appearance.themeMode),
+        theme: buildXtermTheme(isDark),
         convertEol: false,
         minimumContrastRatio: 4.5,
       })
@@ -440,7 +440,7 @@
       try {
         term.options.fontFamily = resolvedFontFamily(next.fontFamily)
         term.options.fontSize = next.fontSize
-        term.options.theme = buildXtermTheme(isDark, next.themeMode)
+        term.options.theme = buildXtermTheme(isDark)
         try { term.clearTextureAtlas?.() } catch {}
         term.refresh(0, term.rows - 1)
         tasks.timeout(syncSize, 0)

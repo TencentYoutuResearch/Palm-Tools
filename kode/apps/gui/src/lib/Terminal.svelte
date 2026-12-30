@@ -251,8 +251,8 @@
     await import('@xterm/xterm/css/xterm.css')
     if (destroyed) return
 
-    function resolveXtermTheme(mode = appearance.themeMode) {
-      const base = buildXtermTheme(isDark, mode)
+    function resolveXtermTheme() {
+      const base = buildXtermTheme(isDark)
       return transparentBackground ? { ...base, background: '#00000000' } : base
     }
 
@@ -1311,7 +1311,7 @@
       term.options.fontFamily = next.fontFamily
       term.options.fontSize = next.fontSize
       term.options.allowTransparency = transparentBackground
-      const base = buildXtermTheme(isDark, next.themeMode)
+      const base = buildXtermTheme(isDark)
       term.options.theme = transparentBackground ? { ...base, background: '#00000000' } : base
       try { term.clearTextureAtlas?.() } catch {}
       term.refresh(0, term.rows - 1)
