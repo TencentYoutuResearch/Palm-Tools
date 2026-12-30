@@ -186,6 +186,14 @@ async fn backend_routes(
     Ok(routes)
 }
 
+// Setup may pick an installed built-in before a desktop alias exists.
+// Keep these out of the generic mobile picker and require the live DSH row.
+pub(crate) fn pa_builtin(key: &str) -> Option<&str> {
+    let id = key.strip_prefix("dsh:")?;
+    matches!(id.strip_prefix("builtin-")?, "claude" | "codex" | "cursor" | "codebuddy"
+        | "gemini" | "opencode" | "kimi" | "antigravity").then_some(id)
+}
+
 pub(crate) async fn pa_backend(
     ctx: &Arc<Ctx>,
     requested: Option<&str>,
@@ -195,6 +203,12 @@ pub(crate) async fn pa_backend(
         runtime_backend_rows(ctx, "dsh"),
         runtime_backend_rows(ctx, "gui"),
     );
+    if let Some((key, id)) = requested.and_then(|key| pa_builtin(key).map(|id| (key, id))) {
+        let row = dsh.as_deref().unwrap_or_default().iter()
+            .find(|row| row["key"] == key && row["enabled"] != false)
+            .ok_or_else(|| ApiError::ServiceUnavailable(format!("DSH does not provide {id}")))?;
+        return Ok((id.to_owned(), Some("dsh"), row["default_model"].as_str().map(str::to_owned)));
+    }
     let local_rows = local["backends"].as_array().map(Vec::as_slice).unwrap_or_default();
     let mut routes = std::collections::BTreeMap::new();
     push_backend_rows(&mut routes, None, local_rows);
@@ -811,6 +825,17 @@ fn map_ext_error(err: crate::messaging::ext::Error) -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pa_setup_only_accepts_known_dsh_cli_profiles() {
+        for kind in ["claude", "codex", "cursor", "codebuddy", "gemini", "opencode", "kimi", "antigravity"] {
+            let id = format!("builtin-{kind}");
+            assert_eq!(pa_builtin(&format!("dsh:{id}")), Some(id.as_str()));
+        }
+        for key in ["gui:builtin-kimi", "dsh:builtin-dsh", "dsh:builtin-custom", "builtin-codebuddy"] {
+            assert_eq!(pa_builtin(key), None);
+        }
+    }
 
     #[test]
     fn canonical_backend_key_folds_runtime_prefixes_and_hides_builtins() {

@@ -31583,6 +31583,240 @@
       "de": "DeepSeek Harness-Einstellungen",
       "ru": "Настройки DeepSeek Harness",
       "pt": "Configurações do DeepSeek Harness"
+    },
+    "重新打开新手引导": {
+      "en": "Reopen setup",
+      "ja": "初期設定を再開",
+      "es": "Volver a la configuración",
+      "fr": "Rouvrir la configuration",
+      "de": "Einrichtung erneut öffnen",
+      "ru": "Открыть настройку",
+      "pt": "Reabrir configuração"
+    },
+    "日常办公": {
+      "en": "Office work",
+      "ja": "日常業務",
+      "es": "Oficina",
+      "fr": "Bureautique",
+      "de": "Büroarbeit",
+      "ru": "Офисная работа",
+      "pt": "Escritório"
+    },
+    "微信 · 飞书 · Word / Excel / PPT": {
+      "en": "WeChat · Feishu · Word / Excel / PPT",
+      "ja": "WeChat · Feishu · Word / Excel / PPT",
+      "es": "WeChat · Feishu · Word / Excel / PPT",
+      "fr": "WeChat · Feishu · Word / Excel / PPT",
+      "de": "WeChat · Feishu · Word / Excel / PPT",
+      "ru": "WeChat · Feishu · Word / Excel / PPT",
+      "pt": "WeChat · Feishu · Word / Excel / PPT"
+    },
+    "软件编码": {
+      "en": "Software development",
+      "ja": "ソフトウェア開発",
+      "es": "Desarrollo de software",
+      "fr": "Développement logiciel",
+      "de": "Softwareentwicklung",
+      "ru": "Разработка ПО",
+      "pt": "Desenvolvimento"
+    },
+    "架构设计 · 代码开发 · 审查发布": {
+      "en": "Architecture · Coding · Review & release",
+      "ja": "設計・実装・レビューと公開",
+      "es": "Diseño · Código · Revisión",
+      "fr": "Conception · Code · Livraison",
+      "de": "Entwurf · Code · Freigabe",
+      "ru": "Проектирование · Код · Релиз",
+      "pt": "Projeto · Código · Revisão"
+    },
+    "游戏制作": {
+      "en": "Game development",
+      "ja": "ゲーム制作",
+      "es": "Videojuegos",
+      "fr": "Création de jeux",
+      "de": "Spieleentwicklung",
+      "ru": "Создание игр",
+      "pt": "Criação de jogos"
+    },
+    "玩法策划 · 引擎脚本 · 数值测试": {
+      "en": "Gameplay · Scripting · Balance",
+      "ja": "企画・スクリプト・バランス調整",
+      "es": "Diseño · Scripts · Equilibrio",
+      "fr": "Gameplay · Scripts · Équilibrage",
+      "de": "Spielidee · Skripte · Balance",
+      "ru": "Дизайн · Скрипты · Баланс",
+      "pt": "Mecânicas · Scripts · Equilíbrio"
+    },
+    "视频创作": {
+      "en": "Video production",
+      "ja": "動画制作",
+      "es": "Creación de vídeos",
+      "fr": "Création vidéo",
+      "de": "Videoproduktion",
+      "ru": "Создание видео",
+      "pt": "Produção de vídeo"
+    },
+    "热点选题 · 分镜文案 · 剪辑分发": {
+      "en": "Topics · Storyboards · Editing",
+      "ja": "企画・絵コンテ・編集と配信",
+      "es": "Temas · Guion · Edición",
+      "fr": "Sujets · Scénario · Montage",
+      "de": "Themen · Drehbuch · Schnitt",
+      "ru": "Темы · Сценарий · Монтаж",
+      "pt": "Temas · Roteiro · Edição"
+    },
+    "一键绑定": {
+      "en": "Connect",
+      "ja": "接続",
+      "es": "Conectar",
+      "fr": "Connecter",
+      "de": "Verbinden",
+      "ru": "Подключить",
+      "pt": "Conectar"
+    },
+    "一键安装": {
+      "en": "Install",
+      "ja": "インストール",
+      "es": "Instalar",
+      "fr": "Installer",
+      "de": "Installieren",
+      "ru": "Установить",
+      "pt": "Instalar"
+    },
+    "连接你的 AI 引擎": {
+      "en": "Connect your AI engine",
+      "ja": "AI エンジンに接続",
+      "es": "Conecta tu motor de IA",
+      "fr": "Connectez votre moteur IA",
+      "de": "KI-Engine verbinden",
+      "ru": "Подключите ИИ",
+      "pt": "Conecte seu motor de IA"
+    },
+    "检测到即可开始，未安装可一键配置": {
+      "en": "Use an existing engine or install one here.",
+      "ja": "検出されたエンジンを使うか、ここでインストールできます。",
+      "es": "Usa un motor instalado o instala uno aquí.",
+      "fr": "Utilisez un moteur existant ou installez-en un ici.",
+      "de": "Vorhandene Engine nutzen oder hier installieren.",
+      "ru": "Выберите установленный движок или установите новый.",
+      "pt": "Use um motor instalado ou instale um aqui."
+    },
+    "更多 AI 引擎": {
+      "en": "More AI engines",
+      "ja": "他の AI エンジン",
+      "es": "Más motores de IA",
+      "fr": "Autres moteurs IA",
+      "de": "Weitere KI-Engines",
+      "ru": "Другие движки ИИ",
+      "pt": "Mais motores de IA"
+    },
+    "你的专属助理": {
+      "en": "Your personal assistant",
+      "ja": "専属アシスタント",
+      "es": "Tu asistente personal",
+      "fr": "Votre assistant personnel",
+      "de": "Dein persönlicher Assistent",
+      "ru": "Ваш личный помощник",
+      "pt": "Seu assistente pessoal"
+    },
+    "平时直接对她说话，她会帮你协调一切": {
+      "en": "Tell your assistant what you need. They'll coordinate your team.",
+      "ja": "話しかけるだけで、チームをまとめてくれます。",
+      "es": "Dile qué necesitas y coordinará tu equipo.",
+      "fr": "Décrivez vos besoins pour coordonner votre équipe.",
+      "de": "Sag, was du brauchst. Dein Assistent koordiniert das Team.",
+      "ru": "Расскажите о задаче, и помощник организует работу.",
+      "pt": "Diga o que precisa para coordenar a equipe."
+    },
+    "AI 引擎": {
+      "en": "AI engine",
+      "ja": "AI エンジン",
+      "es": "Motor de IA",
+      "fr": "Moteur IA",
+      "de": "KI-Engine",
+      "ru": "Движок ИИ",
+      "pt": "Motor de IA"
+    },
+    "你平时主要做什么？": {
+      "en": "What do you usually work on?",
+      "ja": "普段どんな作業をしますか？",
+      "es": "¿En qué trabajas normalmente?",
+      "fr": "Quelle est votre activité principale ?",
+      "de": "Woran arbeitest du meistens?",
+      "ru": "Чем вы обычно занимаетесь?",
+      "pt": "Com o que você trabalha?"
+    },
+    "{name} 会为你一键配好专属伙伴团队": {
+      "en": "{name} will set up your team.",
+      "ja": "{name} がチームを編成します。",
+      "es": "{name} configurará tu equipo.",
+      "fr": "{name} préparera votre équipe.",
+      "de": "{name} richtet dein Team ein.",
+      "ru": "{name} соберёт вашу команду.",
+      "pt": "{name} vai montar sua equipe."
+    },
+    "或者用一句话告诉 {name} 你的工作内容…": {
+      "en": "Or tell {name} what you do in one sentence…",
+      "ja": "または {name} に仕事の内容を一言で伝える…",
+      "es": "O describe tu trabajo a {name} en una frase…",
+      "fr": "Ou décrivez votre activité à {name} en une phrase…",
+      "de": "Oder beschreibe {name} deine Arbeit in einem Satz…",
+      "ru": "Или расскажите {name} о работе одной фразой…",
+      "pt": "Ou descreva seu trabalho para {name} em uma frase…"
+    },
+    "仅在本次运行中使用": {
+      "en": "Used only until the host restarts",
+      "ja": "ホストの再起動まで有効",
+      "es": "Solo hasta reiniciar el host",
+      "fr": "Valide jusqu’au redémarrage de l’hôte",
+      "de": "Nur bis zum Neustart des Hosts",
+      "ru": "До перезапуска хоста",
+      "pt": "Até reiniciar o host"
+    },
+    "请先安装支持 API Key 的引擎": {
+      "en": "First install an engine that supports API keys.",
+      "ja": "先に API キー対応のエンジンをインストールしてください。",
+      "es": "Instala un motor compatible con claves de API.",
+      "fr": "Installez un moteur acceptant les clés API.",
+      "de": "Installiere eine Engine mit API-Schlüssel-Unterstützung.",
+      "ru": "Установите движок с поддержкой ключей API.",
+      "pt": "Instale um motor compatível com chaves de API."
+    },
+    "跳过，直接开始": {
+      "en": "Skip setup",
+      "ja": "スキップして開始",
+      "es": "Omitir y comenzar",
+      "fr": "Passer et démarrer",
+      "de": "Überspringen",
+      "ru": "Пропустить",
+      "pt": "Pular e começar"
+    },
+    "返回": {
+      "en": "Back",
+      "ja": "戻る",
+      "es": "Volver",
+      "fr": "Retour",
+      "de": "Zurück",
+      "ru": "Назад",
+      "pt": "Voltar"
+    },
+    "使用 API Key…": {
+      "en": "Use an API key…",
+      "ja": "API キーを使用…",
+      "es": "Usar clave de API…",
+      "fr": "Utiliser une clé API…",
+      "de": "API-Schlüssel verwenden…",
+      "ru": "Использовать ключ API…",
+      "pt": "Usar chave de API…"
+    },
+    "一键开启 Kode": {
+      "en": "Start Kode",
+      "ja": "Kode を開始",
+      "es": "Iniciar Kode",
+      "fr": "Démarrer Kode",
+      "de": "Kode starten",
+      "ru": "Запустить Kode",
+      "pt": "Iniciar Kode"
     }
   }
 }

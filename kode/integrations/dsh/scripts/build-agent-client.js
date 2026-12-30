@@ -1,3 +1,4 @@
+import { shouldShowSetup, setupEngines } from '../src/setup-engines.js'
 import { createDelegationRolesProposalKit } from '../src/delegation-roles-card.js'
 import { desktopUpdateState } from '../src/desktop-update-contract.mjs'
 import { queueOrigin } from '../src/queue-steering.js'
@@ -31,6 +32,8 @@ export async function readAgentClientSource() {
   return source.replace(includes, () => bodies[index++])
     .replace('/* @localMarkdownFileLinks */', () => localFileLinksBody.trimEnd())
     .replace('/* @desktopUpdateState */ null', () => desktopUpdateState.toString())
+    .replace('/* @shouldShowSetup */ null', () => shouldShowSetup.toString())
+    .replace('/* @setupEngines */ null', () => setupEngines.toString())
     .replace('/* @queueOrigin */ null', () => queueOrigin.toString())
     .replace('/* @parseSessionIntentTitle */ null', () => parseSessionIntentTitle.toString())
     .replace('/* @relayPattern */ null', () => relayPattern.toString())

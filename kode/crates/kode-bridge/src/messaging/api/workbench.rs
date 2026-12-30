@@ -244,6 +244,9 @@ fn bots_with_unread(hub: &Hub, roster: &super::super::bots::Roster) -> Result<Ve
 }
 pub(super) async fn change_bots(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(body): Json<serde_json::Value>) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?;
+    if matches!(body["action"].as_str(), Some("onboarding_status" | "apply_team")) {
+        return Ok(Json(super::super::onboarding::run(&hub, body)?));
+    }
     if body["action"] == "notify_main" {
         let id = body["id"].as_str().ok_or_else(|| Error(StatusCode::BAD_REQUEST, "partner ID required".into()))?;
         let (bot, _) = super::super::bots::resolve(&hub, id)?;

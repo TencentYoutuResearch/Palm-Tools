@@ -12,6 +12,9 @@ export const AGENT_TYPES = Object.freeze({
   codebuddy: { name: 'CodeBuddy', executable: 'codebuddy' },
   cursor: { name: 'Cursor', executable: 'grok' },
   antigravity: { name: 'Antigravity', executable: 'agy' },
+  gemini: { name: 'Gemini CLI', executable: 'gemini' },
+  opencode: { name: 'OpenCode', executable: 'opencode' },
+  kimi: { name: 'Kimi Code', executable: 'kimi' },
   custom: { name: '自定义', executable: '' },
 })
 export const HOST_ONLY_ENV = new Set(['KODE_BRIDGE_TOKEN', 'KODE_MESSAGING_ADMIN_TOKEN_FILE', 'KODE_MESSAGING_TOKEN_FILE', 'KODE_SESSION_ID', 'KODE_HOOK_SOCK'])

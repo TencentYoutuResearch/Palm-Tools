@@ -1,3 +1,4 @@
+import { sessionKeyEnv } from './cli-provider-auth.js'
 import { grokProfileEnv } from './agent-session-isolation.js'
 import { isGrokExecutable } from './spawn-command.js'
 /** ACP v1 native conversations using the official SDK, shared by Cursor, Claude and custom Agents. */
@@ -93,13 +94,16 @@ export class AcpSession {
       await writeFile(launcher, `#!${node}\nimport {spawn} from 'node:child_process';\nimport {resolveSpawnInvocation} from ${JSON.stringify(spawnHelper)};\nconst env={...process.env};delete env.CLAUDE_CODE_EXECUTABLE;\nconst invocation=resolveSpawnInvocation(${JSON.stringify(this.profile.executable)},[...${JSON.stringify(this.profile.args ?? [])},...process.argv.slice(2)],{env});\nconst child=spawn(invocation.command,invocation.args,{env,stdio:'inherit',shell:false,windowsHide:invocation.batch,windowsVerbatimArguments:invocation.windowsVerbatimArguments});\nfor(const signal of ['SIGINT','SIGTERM','SIGHUP'])process.on(signal,()=>child.kill(signal));\nchild.on('error',()=>process.exit(1));child.on('exit',code=>process.exit(code??1));\n`, { mode: 0o700 })
       if (process.platform !== 'win32') await chmod(launcher, 0o700)
       this.lifetime.signal.throwIfAborted()
-      this.process = spawnAgent(process.execPath, [fileURLToPath(import.meta.resolve('@agentclientprotocol/claude-agent-acp/dist/index.js'))], this.cwd, { ...this.profile.env, CLAUDE_CODE_EXECUTABLE: launcher })
+      this.process = spawnAgent(process.execPath, [fileURLToPath(import.meta.resolve('@agentclientprotocol/claude-agent-acp/dist/index.js'))], this.cwd, { ...this.profile.env, ...sessionKeyEnv(this.profile), CLAUDE_CODE_EXECUTABLE: launcher })
     } else {
-      const resolveExecutable = this.profile.type === 'cursor' && ['grok', 'agent'].includes(this.profile.executable)
+      const resolveExecutable = ['kimi', 'opencode', 'gemini'].includes(this.profile.type) ||
+        (this.profile.type === 'cursor' && ['grok', 'agent'].includes(this.profile.executable))
       const executable = resolveExecutable
         ? await findExecutable(this.profile.executable, this.profile.env?.PATH, this.cwd, { ...process.env, ...this.profile.env })
         : this.profile.executable
-      const subcommandArgs = this.profile.type === 'antigravity'
+      const subcommandArgs = ['kimi', 'opencode', 'gemini'].includes(this.profile.type)
+        ? (this.profile.args?.some(arg => ['--acp', 'acp'].includes(arg)) ? [] : [this.profile.type === 'gemini' ? '--acp' : 'acp'])
+        : this.profile.type === 'antigravity'
         ? ['acp', ...(this.profile.geminiDir ? ['--gemini-dir', this.profile.geminiDir] : []),
           ...(this.profile.isolatedAppDataDir ? ['--app-data-dir', this.profile.isolatedAppDataDir] : [])]
         : this.profile.type === 'cursor'
@@ -108,7 +112,7 @@ export class AcpSession {
             ? ['--acp']
             : []
       if (!executable) throw new Error(`Executable not found: ${this.profile.executable}`)
-      this.process = spawnAgent(executable, [...(this.profile.args ?? []), ...subcommandArgs], this.cwd, grokProfileEnv({ ...this.profile, executable }))
+      this.process = spawnAgent(executable, [...(this.profile.args ?? []), ...subcommandArgs], this.cwd, { ...grokProfileEnv({ ...this.profile, executable }), ...sessionKeyEnv(this.profile) })
     }
     const app = client({ name: 'kode-dsh' })
     // Preserve native extension updates alongside the standard ACP updates.

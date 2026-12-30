@@ -20,7 +20,7 @@ test('Host defaults resolve installed CLIs and stay separate from custom configu
     assert.equal(types.antigravity.executable, join(root, executable('agy')))
     const profiles = await new AgentProfiles(join(root, 'profiles.json')).open()
     await profiles.ensureBuiltins(builtinProfiles(types))
-    assert.equal(profiles.list().filter(p => p.origin === 'builtin').length, 6)
+    assert.equal(profiles.list().filter(p => p.origin === 'builtin').length, 9)
     assert.equal(profiles.list().filter(p => p.origin === 'custom').length, 0)
     const custom = await profiles.save({ name: 'Company Codex', type: 'codex', executable: 'tcodex', origin: 'builtin' })
     assert.equal(custom.origin, 'custom', 'API inputs cannot grant built-in status')

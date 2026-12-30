@@ -9,6 +9,7 @@ mod wire;
 mod extensions;
 pub mod ext;
 pub mod bots;
+mod onboarding;
 pub mod bot_prompt;
 pub(crate) mod agent_authority;
 mod agent_updates;

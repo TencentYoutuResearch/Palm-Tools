@@ -152,6 +152,8 @@ impl KnownBackend {
     pub(crate) fn commands(&self) -> &[&'static str] {
         if self.key == "cursor" {
             &kode_core::config::CURSOR_COMMANDS
+        } else if self.key == "kimi" {
+            &["kimi", "kimi-code"]
         } else {
             std::slice::from_ref(&self.command)
         }
@@ -622,6 +624,9 @@ mod tests {
         assert_eq!(cursor.detect(|name| Some(name.into())).unwrap().0, "grok");
         let legacy = cursor.detect(|name| (name == "cursor-agent").then(|| name.into()));
         assert_eq!(legacy.unwrap().0, "cursor-agent");
+        assert_eq!(cursor.detect(|name| (name == "agent").then(|| name.into())).unwrap().0, "agent");
+        let kimi = KNOWN_CANDIDATES.iter().find(|row| row.key == "kimi").unwrap();
+        assert_eq!(kimi.detect(|name| (name == "kimi-code").then(|| name.into())).unwrap().0, "kimi-code");
         assert_eq!(cursor.suggested_setup_style, "json-merge");
         assert_eq!(cursor.suggested_setup_cli, "");
         assert_eq!(cursor.suggested_json_path, Some("~/.cursor/mcp.json"));

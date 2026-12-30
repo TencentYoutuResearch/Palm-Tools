@@ -846,7 +846,9 @@ fn routed_key(backend: &str, runtime: Option<&str>) -> String {
 
 fn session_backend(session: &Value) -> Option<String> {
     let backend = session["backend_key"].as_str()?;
-    crate::mobile_setup::canonical_backend_key(backend)?;
+    if crate::mobile_setup::pa_builtin(backend).is_none() {
+        crate::mobile_setup::canonical_backend_key(backend)?;
+    }
     let runtime = backend.split_once(':').map(|(runtime, _)| runtime)
         .or_else(|| session["runtime"].as_str())
         .filter(|runtime| matches!(*runtime, "dsh" | "gui"));
