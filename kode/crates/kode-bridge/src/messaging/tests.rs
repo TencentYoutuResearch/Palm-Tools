@@ -5,6 +5,7 @@ mod extension_scope;
 
 use super::*;
 use serde_json::{json, Value};
+use std::time::Duration;
 use tempfile::TempDir;
 const SECRET: &str = "test-peer-secret-at-least-32-bytes";
 
@@ -65,6 +66,46 @@ async fn memory_locale_http_contract() {
     let cleared: Value = post(json!({"locale":null})).await.unwrap()
         .error_for_status().unwrap().json().await.unwrap();
     assert_eq!(cleared, json!({"kode_locale":null,"effective_content_locale":"ja"}));
+}
+
+#[tokio::test]
+async fn session_directory_reports_archive_state_and_requires_opt_in() {
+    let left = server("directory-left", vec![]).await;
+    let right = server("directory-right", vec![]).await;
+    let active = register(&left, "active").await;
+    register(&left, "local-archived").await;
+    register(&right, "remote-archived").await;
+    // The same ID on a different host must retain its own visibility.
+    register(&right, "local-archived").await;
+    for (server, id) in [(&left, "local-archived"), (&right, "remote-archived")] {
+        let doc = server.hub.store.document("workspaces").unwrap();
+        server.hub.store.save_document("workspaces", doc["revision"].as_u64().unwrap(),
+            json!({"global":{"archivedSessionIds":[id]}})).unwrap();
+    }
+    right.hub.add_peer(peer("directory-left", None)).unwrap();
+    left.hub.add_peer(peer("directory-right", Some(right.url.clone()))).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !left.hub.directory().unwrap().iter().any(|row|
+            row.address.node_id == "directory-right" && row.archived)
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.unwrap();
+
+    let client = reqwest::Client::new();
+    for (query, expected_archived) in [
+        ("", 0),
+        ("?include_archived=true", 2),
+        ("?workspace_metadata=true&include_archived=true", 2),
+    ] {
+        let result: Value = client.get(format!("{}/api/v1/messaging/sessions{query}", left.url))
+            .bearer_auth(&active.owner_token).send().await.unwrap()
+            .error_for_status().unwrap().json().await.unwrap();
+        let rows = result["sessions"].as_array().unwrap();
+        assert_eq!(rows.len(), 2 + expected_archived);
+        assert_eq!(rows.iter().filter(|row| row["archived"] == true).count(), expected_archived);
+        assert_eq!(rows.iter().filter(|row| row["archived"] == false).count(), 2);
+    }
 }
 
 #[tokio::test]
@@ -1260,6 +1301,11 @@ async fn reply_chain_is_bounded_and_late_receipts_resolve_uncertainty() {
         .hub
         .send("alice", request("local", "bob", "root"))
         .unwrap();
+    register(&s, "observer").await;
+    let mut cross_level = request("local", "observer", "cross-level");
+    cross_level.in_reply_to = Some(message.id.clone());
+    let error = s.hub.send("bob", cross_level).unwrap_err().to_string();
+    assert!(error.contains("reply to the direct requester, or omit in_reply_to"));
     for hop in 1..=8 {
         let mut reply = request("local", &message.source.session_id, &format!("hop-{hop}"));
         reply.in_reply_to = Some(message.id.clone());

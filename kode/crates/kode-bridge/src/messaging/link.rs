@@ -125,7 +125,7 @@ const MAX_DIRECTORY_SESSIONS: usize = 4096;
 
 fn bounded_directory(sessions: Vec<SessionInfo>) -> Result<Vec<SessionInfo>> {
     let overhead = super::wire::encode(&Frame::Directory { sessions: vec![] }, 2)?.len();
-    // SessionInfo has the same fields on v1 and v2. Reserve one comma per row
+    // The serialized SessionInfo bounds both versions. Reserve one comma per row
     // (including the first) so either encoding fits the receiver's limit.
     let mut rows = sessions.into_iter()
         .map(|session| Ok((serde_json::to_vec(&session)?.len() + 1, session)))
@@ -147,9 +147,13 @@ fn bounded_directory(sessions: Vec<SessionInfo>) -> Result<Vec<SessionInfo>> {
     }).take(MAX_DIRECTORY_SESSIONS).collect())
 }
 
-fn frames(hub: &Hub, peer: &str, sent: &mut HashMap<String, Status>) -> Result<Vec<Frame>> {
+fn frames(hub: &Hub, peer: &str, sent: &mut HashMap<String, Status>, include_archived: bool) -> Result<Vec<Frame>> {
+    let mut sessions = hub.local_directory()?;
+    if !include_archived {
+        sessions.retain(|row| !row.archived);
+    }
     let mut out = vec![Frame::Directory {
-        sessions: bounded_directory(hub.store.sessions()?)?,
+        sessions: bounded_directory(sessions)?,
     }];
     for (id, (node, command, _)) in hub.workspace_pending.lock().iter() {
         if node == peer {
@@ -389,6 +393,7 @@ pub(super) const PA_DISPATCH_FEATURE: &str = "pa_dispatch_v1";
 pub(super) const PA_DISPATCH_RELATION_FEATURE: &str = "pa_dispatch_relation_v1";
 const SESSION_IMAGE_FEATURE: &str = "session_images_v1";
 const SESSION_ARCHIVE_FEATURE: &str = "session_archive_v1";
+const DIRECTORY_ARCHIVE_FEATURE: &str = "session_directory_archive_v1";
 #[derive(Default)]
 pub(super) struct DeliveryLink {
     enabled: bool,
@@ -403,6 +408,7 @@ pub(super) struct DeliveryLink {
     agent_configuration: bool,
     delegation_configuration: bool,
     session_archive: bool,
+    directory_archive: bool,
     queued_messages: bool,
     heartbeat: bool,
 }
@@ -417,6 +423,7 @@ impl DeliveryLink {
         self.pa_dispatch_relation = features.iter().any(|feature| feature == PA_DISPATCH_RELATION_FEATURE);
         self.session_images = features.iter().any(|feature| feature == SESSION_IMAGE_FEATURE);
         self.session_archive = features.iter().any(|feature| feature == SESSION_ARCHIVE_FEATURE);
+        self.directory_archive = features.iter().any(|feature| feature == DIRECTORY_ARCHIVE_FEATURE);
         self.message_relations = features.iter().any(|feature| feature == MESSAGE_RELATION_FEATURE);
         self.message_titles = features.iter().any(|feature| feature == MESSAGE_TITLE_FEATURE);
         self.heartbeat = features
@@ -430,7 +437,7 @@ impl DeliveryLink {
         peer: &str,
         sent: &mut HashMap<String, Status>,
     ) -> Result<Vec<Frame>> {
-        let mut frames = frames(hub, peer, sent)?;
+        let mut frames = frames(hub, peer, sent, self.directory_archive)?;
         // Fail immediately on a connected older peer; never send it an
         // unknown command or silently fall back to a similarly named session.
         if !self.session_archive || !self.delegation_configuration {
@@ -550,7 +557,7 @@ impl DeliveryLink {
 }
 fn capabilities() -> Frame {
     Frame::Capabilities {
-        features: vec![PA_DISPATCH_FEATURE.into(), PA_DISPATCH_RELATION_FEATURE.into(), MESSAGE_RELATION_FEATURE.into(), DELIVERY_FEATURE.into(), CANCEL_FEATURE.into(), MESSAGE_TITLE_FEATURE.into(), QUEUED_MESSAGE_FEATURE.into(), SESSION_IMAGE_FEATURE.into(), AGENT_CONFIGURATION_FEATURE.into(), SESSION_ARCHIVE_FEATURE.into(), DELEGATION_CONFIGURATION_FEATURE.into(), kode_protocol::FEATURE_STREAM_HEARTBEAT.into()],
+        features: vec![PA_DISPATCH_FEATURE.into(), PA_DISPATCH_RELATION_FEATURE.into(), MESSAGE_RELATION_FEATURE.into(), DELIVERY_FEATURE.into(), CANCEL_FEATURE.into(), MESSAGE_TITLE_FEATURE.into(), QUEUED_MESSAGE_FEATURE.into(), SESSION_IMAGE_FEATURE.into(), AGENT_CONFIGURATION_FEATURE.into(), SESSION_ARCHIVE_FEATURE.into(), DIRECTORY_ARCHIVE_FEATURE.into(), DELEGATION_CONFIGURATION_FEATURE.into(), kode_protocol::FEATURE_STREAM_HEARTBEAT.into()],
     }
 }
 fn check_capabilities(text: &str) -> Result<Vec<String>> {
@@ -900,7 +907,7 @@ mod protocol_tests {
         .is_err());
         assert_eq!(
             check_capabilities(&serde_json::to_string(&capabilities()).unwrap()).unwrap(),
-            [PA_DISPATCH_FEATURE, PA_DISPATCH_RELATION_FEATURE, MESSAGE_RELATION_FEATURE, DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
+            [PA_DISPATCH_FEATURE, PA_DISPATCH_RELATION_FEATURE, MESSAGE_RELATION_FEATURE, DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DIRECTORY_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
         );
         let mut negotiated = DeliveryLink::default();
         negotiated.negotiate(&check_capabilities(&serde_json::to_string(&capabilities()).unwrap()).unwrap());
@@ -915,6 +922,7 @@ mod protocol_tests {
             title: "目录会话".repeat(30),
             runtime: "dsh".into(),
             online: false,
+            archived: false,
             updated_at: id,
         }).collect();
         sessions[0].online = true;
@@ -943,7 +951,7 @@ mod protocol_tests {
         let changed = Frame::Directory {
             sessions: vec![SessionInfo {
                 address: Address { node_id: "new".into(), session_id: "worker".into() },
-                title: "Worker".into(), runtime: "dsh".into(), online: true, updated_at: 1,
+                title: "Worker".into(), runtime: "dsh".into(), online: true, archived: false, updated_at: 1,
             }],
         };
         assert_eq!(capable.filter(vec![changed.clone(), directory()]).len(), 2);
@@ -1053,7 +1061,7 @@ mod protocol_tests {
         .is_err());
 
         let mut sent = HashMap::new();
-        assert!(frames(&hub, "old", &mut sent)
+        assert!(frames(&hub, "old", &mut sent, false)
             .unwrap()
             .iter()
             .any(|f| matches!(
@@ -1063,11 +1071,11 @@ mod protocol_tests {
                     ..
                 }
             )));
-        assert!(!frames(&hub, "old", &mut sent)
+        assert!(!frames(&hub, "old", &mut sent, false)
             .unwrap()
             .iter()
             .any(|f| matches!(f, Frame::Receipt { .. })));
-        let replay = frames(&hub, "old", &mut HashMap::new()).unwrap();
+        let replay = frames(&hub, "old", &mut HashMap::new(), false).unwrap();
         assert!(replay.iter().any(|f| matches!(
             f,
             Frame::Receipt {
@@ -1186,7 +1194,7 @@ mod protocol_tests {
                 let caps = ws.next().await.unwrap().unwrap().into_text().unwrap();
                 assert_eq!(
                     check_capabilities(&caps).unwrap(),
-                    [PA_DISPATCH_FEATURE, PA_DISPATCH_RELATION_FEATURE, MESSAGE_RELATION_FEATURE, DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
+                    [PA_DISPATCH_FEATURE, PA_DISPATCH_RELATION_FEATURE, MESSAGE_RELATION_FEATURE, DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DIRECTORY_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
                 );
                 assert!(tokio::time::timeout(Duration::from_millis(50), ws.next())
                     .await

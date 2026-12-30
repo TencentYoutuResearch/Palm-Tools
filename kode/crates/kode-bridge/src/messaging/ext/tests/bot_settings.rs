@@ -239,7 +239,7 @@ async fn child_lists_and_executes_only_its_bots_roles_and_obeys_live_disable() {
     assert_eq!(catalog["delegationAutoTrigger"], false);
     assert!(catalog.get("delegationTrigger").is_none());
     assert_eq!(catalog["delegationRoles"], tools["delegationRoles"]);
-    assert_eq!(catalog["delegationRoles"].as_array().unwrap().len(), 1);
+    assert_eq!(catalog["delegationRoles"], json!([]));
     let create = tools["tools"]
         .as_array()
         .unwrap()
@@ -249,7 +249,7 @@ async fn child_lists_and_executes_only_its_bots_roles_and_obeys_live_disable() {
     let description = create["inputSchema"]["properties"]["role_id"]["description"]
         .as_str()
         .unwrap();
-    assert!(description.contains("Handle local") && !description.contains("Handle global"));
+    assert!(!description.contains("Configured roles"));
     let client = reqwest::Client::new();
     let call = |id: &str| {
         client
@@ -619,7 +619,7 @@ async fn child_sessions_never_receive_delegation_auto_trigger_in_catalog_or_tool
             assert_eq!(child_resp["delegationEnabled"], true);
             assert_eq!(child_resp["delegationAutoTrigger"], false);
             assert!(child_resp.get("delegationTrigger").is_none());
-            assert_eq!(child_resp["delegationRoles"].as_array().unwrap().len(), 1);
+            assert_eq!(child_resp["delegationRoles"], json!([]));
             assert_eq!(child_resp["memoryConfig"]["read_only"], true);
         }
     }
@@ -634,7 +634,7 @@ async fn child_sessions_never_receive_delegation_auto_trigger_in_catalog_or_tool
     assert_eq!(plain_child_cat["delegationAutoScope"], "all");
     assert_eq!(plain_child_cat["delegationAutoTrigger"], false);
     assert!(plain_child_cat.get("delegationTrigger").is_none());
-    assert_eq!(plain_child_cat["delegationRoles"].as_array().unwrap().len(), 1);
+    assert_eq!(plain_child_cat["delegationRoles"], json!([]));
 }
 
 #[tokio::test]
@@ -1682,13 +1682,15 @@ async fn session_tools_catalog_emits_real_delegation_depth_and_omits_when_absent
     let http = reqwest::Client::new();
     let work = tempfile::tempdir().unwrap();
 
-    let bot_mid = bots(&s, json!({"action":"upsert","bot":{
-        "name":"DepthMid","backend_key":"claude","permission_ceiling":"bypassPermissions",
-        "delegation":{"enabled":true}
-    }})).await["saved_id"].as_str().unwrap().to_owned();
     let bot_leaf = bots(&s, json!({"action":"upsert","bot":{
         "name":"DepthLeaf","backend_key":"claude","permission_ceiling":"bypassPermissions",
         "delegation":{"enabled":true}
+    }})).await["saved_id"].as_str().unwrap().to_owned();
+    let bot_mid = bots(&s, json!({"action":"upsert","bot":{
+        "name":"DepthMid","backend_key":"claude","permission_ceiling":"bypassPermissions",
+        "delegation":{"enabled":true,"roles":[
+            {"id":"hop-leaf","name":"Leaf","description":"Delegate to leaf","targetKind":"bot","botId":bot_leaf,"botSessionMode":"child","enabled":true}
+        ]}
     }})).await["saved_id"].as_str().unwrap().to_owned();
     let bot_extra = bots(&s, json!({"action":"upsert","bot":{
         "name":"DepthExtra","backend_key":"claude","permission_ceiling":"bypassPermissions"
@@ -1744,6 +1746,7 @@ async fn session_tools_catalog_emits_real_delegation_depth_and_omits_when_absent
     assert_eq!(child_cat_by_session["delegationEnabled"], true);
     assert_eq!(child_cat_by_session["delegationDepth"], 1);
     assert_eq!(child_cat_by_session["remainingDepth"], 1);
+    assert!(!child_cat_by_session["delegationRoles"].as_array().unwrap().is_empty());
     assert_eq!(child_cat_by_session["maxDepth"], 2);
 
     let child_cat_by_admin: Value = http
@@ -1803,6 +1806,7 @@ async fn session_tools_catalog_emits_real_delegation_depth_and_omits_when_absent
     let grandchild_cat = get(&s, &grandchild_token, "session-tools/catalog").await;
     assert_eq!(grandchild_cat["delegationDepth"], 2);
     assert_eq!(grandchild_cat["remainingDepth"], 0);
+    assert_eq!(grandchild_cat["delegationRoles"], json!([]));
     assert_eq!(grandchild_cat["maxDepth"], 2);
 
     // 4) 2nd-gen grandchild attempting 3rd-gen delegation is blocked with `ERR_MAX_DEPTH_EXCEEDED`:
