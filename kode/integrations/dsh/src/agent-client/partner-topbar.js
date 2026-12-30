@@ -82,13 +82,6 @@
     const ancestry = useSessions?.(state => derivePartnerAncestry(state, sessionId), equalPartnerAncestry) ?? []
     const catalogById = useSessions?.(state => state?.byId) ?? avatarContext?.sessions?.list?.getSnapshot?.()?.byId ?? {}
     const sessionStatus = useSessionStatus?.(snapshot => (sessionId ? snapshot?.get?.(sessionId) : undefined))
-    const workspaceDirectory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : { current: 'local', hosts: [] }
-    const roster = typeof useBotsData === 'function' ? useBotsData() : botsSnapshot?.data
-    const treeLinks = typeof useSessionTreeLinks === 'function'
-      ? useSessionTreeLinks()
-      : (typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : [])
-    const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules('local') : null
-    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
 
     const isPartnerMain = Boolean(bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId))
     const partnerVisualState = typeof useBotAvatarStatus === 'function' ? useBotAvatarStatus(bot, Boolean(bot && isPartnerMain)) : 'idle'
@@ -177,34 +170,9 @@
       }
     }, [overflowOpen])
 
-    const parentInfo = useMemo(() => {
-      if (isPartnerMain) return null
-      if (typeof resolveChildParentSession === 'function') {
-        const resolved = resolveChildParentSession({
-          sessionId,
-          host: 'local',
-          bot,
-          isPartnerMain,
-          links: treeLinks,
-          workspaceDirectory,
-          catalogById,
-          roster,
-          avatarRules: avatarRules?.rules,
-          avatars: avatarLibrary?.avatars,
-        })
-        if (resolved) return resolved
-      }
-      if (ancestry.length > 1) {
-        const parent = ancestry[ancestry.length - 2]
-        if (parent?.id && parent.id !== sessionId) return { id: parent.id, name: parent.displayTitle }
-      }
-      return null
-    }, [isPartnerMain, sessionId, bot, treeLinks, workspaceDirectory, catalogById, roster, avatarRules?.rules, avatarLibrary?.avatars, ancestry])
-
-    const currentCrumb = ancestry[ancestry.length - 1]
     const catalogRow = sessionId ? catalogById?.[sessionId] : undefined
-    const currentDisplayTitle = currentCrumb?.displayTitle || catalogRow?.displayTitle || catalogRow?.title || bot?.name || sessionId || ''
-    const mainDisplayName = (bot?.name && bot.name.trim()) || currentDisplayTitle
+    const partnerName = bot?.name && bot.name.trim() ? bot.name.trim() : ''
+    const fallbackTitle = (isPartnerMain && partnerName) || catalogRow?.displayTitle || catalogRow?.title || partnerName || sessionId || ''
     const statusBadge = layout
       ? layout.resolveStatusBadge({ isPartnerMain, sessionStatus, partnerVisualState })
       : null
@@ -231,26 +199,51 @@
         h(BotAvatar, { bot, size: avatarSize, showStatus: false }))
       : null
 
-    const sessionMenuTrigger = typeof getTriggerProps === 'function'
-      ? getTriggerProps({ kind: 'session', value: { sessionId, displayTitle: currentDisplayTitle } })
-      : null
-
-    const backLabel = parentInfo ? kodeT('返回母会话：{name}', { name: parentInfo.name }) : ''
-    const identityNode = parentInfo
-      ? h('nav', { className: 'kode-pg-identity kode-pg-is-child', 'aria-label': t?.('session.hierarchy') || kodeT('返回母会话：{name}', { name: parentInfo.name }), ...sessionMenuTrigger },
-        h('button', {
+    // Render the real DSH `conversation.session.header.lineage` slot with native ancestry
+    // and per-segment context-menu triggers (never binding current-session trigger onto nav).
+    const renderCrumbSegment = (summary, index, list) => {
+      const last = index === list.length - 1
+      const label = (last && isPartnerMain && partnerName) ? partnerName : summary.displayTitle
+      const titleNode = last
+        ? h('span', { className: 'kode-pg-name', title: label }, label)
+        : h('button', {
           type: 'button',
-          className: 'kode-pg-back',
-          title: backLabel,
-          'aria-label': backLabel,
-          onClick: () => { open?.(parentInfo.id) },
-        },
-          h('span', { className: 'kode-pg-back-arrow', 'aria-hidden': true }, '←'),
-          !fold.compactParent && h('span', { className: 'kode-pg-back-name' }, parentInfo.name)),
-        !fold.compactParent && h('span', { className: 'kode-pg-crumb-sep', 'aria-hidden': true }, '/'),
-        h('span', { className: 'kode-pg-name', title: currentDisplayTitle }, currentDisplayTitle))
-      : h('div', { className: 'kode-pg-identity', ...sessionMenuTrigger },
-        h('span', { className: 'kode-pg-name', title: mainDisplayName }, mainDisplayName))
+          className: 'kode-pg-crumb',
+          title: label,
+          onClick: () => { open?.(summary.id) },
+        }, label)
+      const lineage = last || summary.subagent
+      const lineageOwner = {
+        lineageSessionId: summary.id,
+        displayTitle: summary.displayTitle,
+        ...(last ? {} : { openTitle: () => { open?.(summary.id) } }),
+      }
+      const triggerProps = typeof getTriggerProps === 'function'
+        ? getTriggerProps({ kind: 'session', value: { sessionId: summary.id, displayTitle: summary.displayTitle } })
+        : null
+      return h('span', {
+        key: summary.id,
+        className: `kode-pg-crumb-seg${last ? ' is-current' : ' is-ancestor'}`,
+        ...(triggerProps ?? null),
+      },
+        index > 0 && h('span', { className: 'kode-pg-crumb-sep', 'aria-hidden': true }, '/'),
+        lineage
+          ? (summary.subagent
+            ? renderSlot('conversation.session.header.lineage', lineageOwner, { fallback: titleNode })
+            : h(React.Fragment, null,
+              titleNode,
+              renderSlot('conversation.session.header.lineage', lineageOwner, { fallback: null })))
+          : titleNode)
+    }
+
+    const effectiveAncestry = ancestry.length > 0
+      ? ancestry
+      : (sessionId ? [{ id: sessionId, displayTitle: fallbackTitle, subagent: false }] : [])
+
+    const identityNode = h('nav', {
+      className: `kode-pg-identity${isPartnerMain ? '' : ' kode-pg-is-child'}`,
+      'aria-label': t?.('session.hierarchy') || fallbackTitle,
+    }, effectiveAncestry.map((summary, index) => renderCrumbSegment(summary, index, effectiveAncestry)))
 
     const statusBadgeNode = statusBadge
       ? h('span', {

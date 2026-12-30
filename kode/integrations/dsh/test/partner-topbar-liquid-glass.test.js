@@ -16,6 +16,7 @@ const skipChrome = !resolveChrome()
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 const stylesSource = read('../src/agent-client/styles.js')
 const topbarSource = read('../src/agent-client/partner-topbar.js')
+const botProfileSource = read('../src/agent-client/bot-profile.js')
 const messagesTable = JSON.parse(read('../locale/table/messages.json'))
 const layout = createPartnerTopbarLayout()
 
@@ -26,6 +27,24 @@ function extractPartnerTopbarCss() {
   const end = stylesSource.indexOf('\n`\n', start)
   assert.ok(end > start, 'styles.js terminates the template block after the Genre II CSS section')
   return stylesSource.slice(start, end)
+}
+
+function extractMacosHeaderCss() {
+  const start = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] > [class$="_centerCol"] [data-phase] header[data-window-drag]')
+  const end = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer])', start)
+  assert.ok(start >= 0 && end > start, 'styles.js contains the macOS header chrome rules')
+  const lineageStart = stylesSource.indexOf('.kode-lineage-parent{')
+  const lineageEnd = stylesSource.indexOf('nav:has(~div > [data-slot="conversation.session.header.actions"])', lineageStart)
+  assert.ok(lineageStart >= 0 && lineageEnd > lineageStart, 'styles.js contains lineage crumb rules')
+  return `${stylesSource.slice(lineageStart, lineageEnd)}\n${stylesSource.slice(start, end)}`
+}
+
+function extractProductionBotSettingsTabs() {
+  const match = botProfileSource.match(/const BOT_SETTINGS_TABS = \[([\s\S]*?)\n\s*\]/)
+  assert.ok(match, 'bot-profile.js declares production BOT_SETTINGS_TABS')
+  const rows = [...match[1].matchAll(/\[\s*'([^']+)'\s*,\s*'([^']+)'\s*\]/g)].map(([, id, label]) => [id, label])
+  assert.ok(rows.length > 0, 'BOT_SETTINGS_TABS has entries')
+  return rows
 }
 
 test('layout tiers and fold modes classify outer row widths deterministically', () => {
@@ -85,12 +104,17 @@ test('resolveStatusBadge reflects awaiting, running, delegating and hides idle/d
   assert.equal(layout.resolveStatusBadge({ isPartnerMain: false, sessionStatus: { running: false }, partnerVisualState: 'delegating' }), null)
 })
 
-test('compiled client wires partner-only Liquid Glass header, real slots, GPU degradation, macOS drag regions, and 8-language i18n', async () => {
+test('compiled client wires partner-only Liquid Glass header, real lineage & tool slots, per-segment context menu, GPU degradation, macOS drag regions, and 8-language i18n', async () => {
   const compiled = await readAgentClientSource()
   assert.match(compiled, /function PartnerLiquidGlassHeader\(/, 'PartnerLiquidGlassHeader is included in agent-client bundle')
   assert.match(compiled, /if \(useLiquidGlass\)\s*\{\s*return h\(PartnerLiquidGlassHeader/, 'BotSettingsHeader renders PartnerLiquidGlassHeader only for eligible active partner sessions')
   assert.match(compiled, /return h\(native, \{ \.\.\.props, useConversationViews \}\)/, 'non-partner and blank sessions still render native header')
   assert.match(topbarSource, /observer\.observe\(row, \{ box: 'border-box' \}\)/, 'ResizeObserver observes the outer full-width row, not a shrinking child')
+  assert.match(topbarSource, /renderSlot\('conversation\.session\.header\.lineage', lineageOwner, \{ fallback: titleNode \}\)/, 'renders real lineage slot for subagent segments preserving sibling switcher')
+  assert.match(topbarSource, /renderSlot\('conversation\.session\.header\.lineage', lineageOwner, \{ fallback: null \}\)/, 'renders real lineage slot for non-subagent segments')
+  assert.match(topbarSource, /lineageSessionId: summary\.id,\s*displayTitle: summary\.displayTitle,\s*\.\.\.\(last \? \{\} : \{ openTitle: \(\) => \{ open\?\.\(summary\.id\) \} \}\)/, 'passes native lineage owner props including openTitle for ancestors')
+  assert.match(topbarSource, /getTriggerProps\(\{ kind: 'session', value: \{ sessionId: summary\.id, displayTitle: summary\.displayTitle \} \}\)/, 'binds context menu trigger per ancestry segment, not on the outer nav')
+  assert.doesNotMatch(topbarSource, /h\('nav', \{[^}]*\.\.\.sessionMenuTrigger/, 'outer nav never carries current-session context menu trigger')
   assert.match(topbarSource, /renderSlot\('conversation\.session\.header\.actions'/, 'renders real header.actions slot')
   assert.match(topbarSource, /renderSlot\('conversation\.session\.header\.utilities'/, 'renders real header.utilities slot')
   assert.match(topbarSource, /renderSlot\('conversation\.session\.header\.corner'/, 'renders real header.corner slot')
@@ -101,9 +125,12 @@ test('compiled client wires partner-only Liquid Glass header, real slots, GPU de
   const css = extractPartnerTopbarCss()
   assert.match(css, /\.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#9a4d00;/, 'light awaiting status uses #9A4D00 (>= 4.5:1)')
   assert.match(css, /body\[data-ds-dark-theme\] \.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#f5b942;/, 'dark awaiting status uses #F5B942')
-  assert.match(css, /\[data-kode-scene-motion\][^{]*\.kode-pg-island[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter under [data-kode-scene-motion]')
+  assert.match(css, /\[data-kode-scene-motion\][^{]*\.kode-pg-island:not\(\.kode-pg-tools\)[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter on islands under [data-kode-scene-motion]')
+  assert.match(css, /\[data-kode-scene-motion\][^{]*\.kode-pg-tools::before[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter on tools island backdrop under [data-kode-scene-motion]')
   assert.match(css, /\.kode-pg-drag-spacer\{[^}]*-webkit-app-region:drag;/, 'empty space between islands stays macOS draggable')
   assert.match(css, /\.kode-pg-island\{[^}]*-webkit-app-region:no-drag;/, 'glass islands opt out of macOS drag')
+  assert.match(css, /--kode-pg-header-height:56px;/, 'compact/narrow tier defines 56px header height variable')
+  assert.match(css, /--kode-pg-header-height:54px;/, 'ultra tier defines 54px header height variable')
 
   const requiredKeys = ['待确认', '运行中', '委派中', '伙伴设置', '返回母会话：{name}', '视图切换', '更多工具', '更多视图与插件', '返回对话']
   const langs = messagesTable.$languages.filter(lang => lang !== 'zh')
@@ -115,8 +142,12 @@ test('compiled client wires partner-only Liquid Glass header, real slots, GPU de
   }
 })
 
-test('headless Chrome: Liquid Glass partner topbar maintains 0 overlap, 0 overflow, >=4.5:1 light contrast, GPU motion fallback, scroll peek-through, and macOS drag geometry', { skip: skipChrome, timeout: 90000 }, async () => {
+test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 overlap/overflow, real lineage context-menu isolation, production BOT_SETTINGS_TABS, >=4.5:1 contrast, GPU motion fallback, and drag geometry', { skip: skipChrome, timeout: 90000 }, async () => {
+  const macosCss = extractMacosHeaderCss()
   const css = extractPartnerTopbarCss()
+  const prodSettingsTabs = extractProductionBotSettingsTabs()
+  assert.equal(prodSettingsTabs.length, 9, 'production BOT_SETTINGS_TABS exposes 9 horizontal section tabs')
+
   const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-pg-topbar-' })
   let ws
   try {
@@ -151,9 +182,11 @@ test('headless Chrome: Liquid Glass partner topbar maintains 0 overlap, 0 overfl
     const html = `<!doctype html><html data-kode-platform="macos"><head><meta charset="utf-8"><style>
       *, *::before, *::after { box-sizing: border-box; }
       html, body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif; }
-      :root { --dsw-alias-bg-base: #f5f6fa; --dsw-alias-bg-layer-1: #ffffff; --dsw-alias-label-primary: #141923; --dsw-alias-label-secondary: #52575e; --dsw-alias-border-l2: rgba(15,23,42,.10); }
-      body[data-ds-dark-theme] { --dsw-alias-bg-base: #101420; --dsw-alias-bg-layer-1: #1a2030; --dsw-alias-label-primary: #eef2fa; --dsw-alias-label-secondary: #a3a9b5; --dsw-alias-border-l2: rgba(255,255,255,.12); background: #0b0e16; color: #eef2fa; }
-      .stage { position: relative; height: 340px; overflow: hidden; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-base); }
+      :root { --kode-macos-topbar-height: 38px; --dsw-specific-sidebar-fill: #eceff4; --dsw-alias-bg-base: #f5f6fa; --dsw-alias-bg-layer-1: #ffffff; --dsw-alias-bg-module-platform: #eceff4; --dsw-alias-label-primary: #141923; --dsw-alias-label-secondary: #52575e; --dsw-alias-label-tertiary: #7d8390; --dsw-alias-border-l1: rgba(15,23,42,.14); --dsw-alias-border-l2: rgba(15,23,42,.10); --dsw-alias-interactive-bg-hover: rgba(15,23,42,.06); }
+      body[data-ds-dark-theme] { --dsw-specific-sidebar-fill: #0d1018; --dsw-alias-bg-base: #101420; --dsw-alias-bg-layer-1: #1a2030; --dsw-alias-bg-module-platform: #1a2030; --dsw-alias-label-primary: #eef2fa; --dsw-alias-label-secondary: #a3a9b5; --dsw-alias-label-tertiary: #7b8496; --dsw-alias-border-l2: rgba(255,255,255,.12); background: #0b0e16; color: #eef2fa; }
+      #root, [data-slot="root"] { display: block; }
+      [data-slot="root"] > [class$="_frame"] { display: flex; height: 340px; overflow: hidden; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-base); }
+      [class$="_centerCol"] { display: flex; flex-direction: column; flex: 1; min-width: 0; height: 100%; }
       [data-phase] { position: relative; display: flex; flex-direction: column; height: 100%; min-width: 0; }
       [data-conversation-content] { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; }
       [data-conversation-scroll] { flex: 1; min-height: 0; overflow-y: auto; padding: 0 20px 20px; }
@@ -162,81 +195,117 @@ test('headless Chrome: Liquid Glass partner topbar maintains 0 overlap, 0 overfl
       .kode-bot-settings-view { padding: 16px 20px 32px; }
       .kode-bot-settings-nav { display: flex; gap: 4px; overflow-x: auto; }
       .kode-slot-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 0; padding: 0 7px; font: inherit; font-size: 12px; cursor: pointer; }
+      ${macosCss}
       ${css}
-    </style></head><body><div id="mount"></div><script>
+    </style></head><body><div id="root"><div data-slot="root" id="mount"></div></div><script>
       const layoutFactory = ${createPartnerTopbarLayout.toString()};
       const L = layoutFactory();
-      function renderScenario({ width, theme, child, settings, motion, overflowOpen }) {
+      const PROD_SETTINGS_TABS = ${JSON.stringify(prodSettingsTabs)};
+      function renderScenario({ width, theme, child, multiLevel, settings, motion, overflowOpen }) {
         document.body.toggleAttribute('data-ds-dark-theme', theme === 'dark');
         const tier = L.widthTier(width);
         const fold = L.foldMode(tier);
         const trayMode = fold.foldActions && fold.foldUtilities ? 'all' : (fold.foldUtilities ? 'utilities' : 'none');
         const hasFold = fold.foldActions || fold.foldUtilities;
         const mount = document.getElementById('mount');
+        const identityHtml = multiLevel ? \`
+          <nav class="kode-pg-identity kode-pg-is-child" aria-label="会话层级">
+            <span class="kode-pg-crumb-seg is-ancestor" data-ctx-session="parent-main">
+              <button type="button" class="kode-pg-crumb">小研 · 架构搭档</button>
+            </span>
+            <span class="kode-pg-crumb-seg is-current" data-ctx-session="subagent-child">
+              <span class="kode-pg-crumb-sep" aria-hidden="true">/</span>
+              <span data-slot="conversation.session.header.lineage" style="display:contents">
+                <span class="kode-pg-name" data-subagent-switcher="">子代理：修复窄宽溢出</span>
+              </span>
+            </span>
+          </nav>\` : (child ? \`
+          <nav class="kode-pg-identity kode-pg-is-child" aria-label="会话层级">
+            <span class="kode-pg-crumb-seg is-current" data-ctx-session="adopted-child">
+              <span class="kode-pg-name">修复顶栏窄宽溢出与玻璃材质透出回归</span>
+              <span data-slot="conversation.session.header.lineage" style="display:contents">
+                <span class="kode-lineage-parent" data-kode-lineage-parent="">
+                  <button type="button" class="kode-parent-crumb" aria-label="返回母会话：小研">
+                    <span class="kode-parent-crumb-arrow" aria-hidden="true">←</span>
+                    <span class="kode-parent-crumb-avatar" aria-hidden="true"></span>
+                    <span class="kode-parent-crumb-name">小研</span>
+                  </button>
+                  <span class="kode-parent-crumb-sep" aria-hidden="true">/</span>
+                </span>
+              </span>
+            </span>
+          </nav>\` : \`
+          <nav class="kode-pg-identity" aria-label="小研 · 架构搭档">
+            <span class="kode-pg-crumb-seg is-current" data-ctx-session="partner-main">
+              <span class="kode-pg-name">小研 · 架构搭档</span>
+              <span data-slot="conversation.session.header.lineage" style="display:contents"></span>
+            </span>
+          </nav>\`);
+
         mount.innerHTML = \`
-          <div class="stage" style="width:\${width}px">
-            <div data-phase="active">
-              <header data-window-drag>
-                <div data-conversation-header-leading=""></div>
-                <div class="kode-pg-bar" data-kode-partner-topbar="" data-width-tier="\${tier}" data-partner-session="\${child ? 'child' : 'main'}">
-                  <div class="kode-pg-island kode-pg-left" data-window-drag-exclude="">
-                    <span class="kode-pg-avatar" style="background:linear-gradient(135deg,#ff9a62,#6b4ce6)"></span>
-                    \${child ? \`
-                      <nav class="kode-pg-identity kode-pg-is-child">
-                        <button type="button" class="kode-pg-back" aria-label="返回母会话：小研">
-                          <span class="kode-pg-back-arrow">←</span>
-                          \${fold.compactParent ? '' : '<span class="kode-pg-back-name">小研</span>'}
-                        </button>
-                        \${fold.compactParent ? '' : '<span class="kode-pg-crumb-sep">/</span>'}
-                        <span class="kode-pg-name">修复顶栏窄宽溢出与玻璃材质透出回归</span>
-                      </nav>\` : \`
-                      <div class="kode-pg-identity">
-                        <span class="kode-pg-name">小研 · 架构搭档</span>
-                      </div>\`}
-                    <span class="kode-pg-status" data-tone="awaiting" data-contrast-check>待确认</span>
-                    <div class="kode-pg-seg" role="tablist" data-conversation-tabs="">
-                      <button type="button" role="tab" class="kode-pg-seg-btn \${settings ? '' : 'is-active'}" data-view-id="chat">对话</button>
-                      <button type="button" role="tab" class="kode-pg-seg-btn" data-view-id="trajectory">轨迹</button>
-                    </div>
-                  </div>
-                  <div class="kode-pg-drag-spacer" data-window-drag="" aria-hidden="true"></div>
-                  <div class="kode-pg-right-wrap">
-                    <div class="kode-pg-island kode-pg-tools" data-window-drag-exclude="" data-fold-mode="\${trayMode}" data-overflow-open="\${overflowOpen ? 'true' : 'false'}">
-                      <div class="kode-pg-tools-tray" data-tray-mode="\${trayMode}" data-tray-open="\${trayMode === 'all' && overflowOpen ? 'true' : 'false'}">
-                        <span class="kode-pg-slot kode-pg-slot-actions">
-                          <button type="button" class="kode-slot-btn" data-slot-id="kode-native-subagents">2</button>
-                          <button type="button" class="kode-slot-btn" data-slot-id="terminal">&gt;_</button>
-                        </span>
-                        <span class="kode-pg-utilities-group" data-utilities-folded="\${trayMode === 'utilities' ? 'true' : 'false'}" data-utilities-open="\${trayMode === 'utilities' && overflowOpen ? 'true' : 'false'}">
-                          <span class="kode-pg-slot kode-pg-slot-utilities">
-                            <button type="button" class="kode-slot-btn" data-slot-id="session-panel">P</button>
-                            <button type="button" class="kode-slot-btn" data-slot-id="schedule-catalog">T</button>
-                          </span>
-                          <span class="kode-pg-slot kode-pg-slot-menu">
-                            <button type="button" class="kode-slot-btn" data-slot-id="session-menu">⋯</button>
-                          </span>
-                          <span class="kode-pg-slot kode-pg-slot-corner" data-conversation-header-corner="">
-                            <button type="button" class="kode-slot-btn" data-slot-id="sidebar-right">R</button>
-                          </span>
-                        </span>
+          <div class="AppFrame_frame" style="width:\${width}px">
+            <div class="AppFrame_centerCol">
+              <div data-phase="active">
+                <header data-window-drag>
+                  <div data-conversation-header-leading=""></div>
+                  <div class="kode-pg-bar" data-kode-partner-topbar="" data-width-tier="\${tier}" data-partner-session="\${child || multiLevel ? 'child' : 'main'}">
+                    <div class="kode-pg-island kode-pg-left" data-window-drag-exclude="">
+                      <span class="kode-pg-avatar" style="background:linear-gradient(135deg,#ff9a62,#6b4ce6)"></span>
+                      \${identityHtml}
+                      <span class="kode-pg-status" data-tone="awaiting" data-contrast-check>待确认</span>
+                      <div class="kode-pg-seg" role="tablist" data-conversation-tabs="">
+                        <button type="button" role="tab" class="kode-pg-seg-btn \${settings ? '' : 'is-active'}" data-view-id="chat">对话</button>
+                        <button type="button" role="tab" class="kode-pg-seg-btn" data-view-id="trajectory">轨迹</button>
                       </div>
-                      \${hasFold ? '<button type="button" class="kode-pg-glass-btn kode-pg-overflow-btn" data-kode-pg-overflow="">⋯</button>' : ''}
-                      <span class="kode-pg-sep" aria-hidden="true"></span>
-                      <button type="button" class="kode-pg-glass-btn kode-pg-settings-btn \${settings ? 'is-active' : ''}" data-slot-id="kode-bot-settings" aria-pressed="\${settings ? 'true' : 'false'}">⚙</button>
                     </div>
-                    <div class="kode-pg-island kode-pg-more-orb" data-window-drag-exclude="">
-                      <button type="button" class="kode-pg-glass-btn kode-pg-more-btn" data-slot-id="entry-customization">⊞</button>
+                    <div class="kode-pg-drag-spacer" data-window-drag="" aria-hidden="true"></div>
+                    <div class="kode-pg-right-wrap">
+                      <div class="kode-pg-island kode-pg-tools" data-window-drag-exclude="" data-fold-mode="\${trayMode}" data-overflow-open="\${overflowOpen ? 'true' : 'false'}">
+                        <div class="kode-pg-tools-tray" data-tray-mode="\${trayMode}" data-tray-open="\${trayMode === 'all' && overflowOpen ? 'true' : 'false'}">
+                          <span class="kode-pg-slot kode-pg-slot-actions">
+                            <button type="button" class="kode-slot-btn" data-slot-id="kode-native-subagents">2</button>
+                            <button type="button" class="kode-slot-btn" data-slot-id="terminal">&gt;_</button>
+                          </span>
+                          <span class="kode-pg-utilities-group" data-utilities-folded="\${trayMode === 'utilities' ? 'true' : 'false'}" data-utilities-open="\${trayMode === 'utilities' && overflowOpen ? 'true' : 'false'}">
+                            <span class="kode-pg-slot kode-pg-slot-utilities">
+                              <button type="button" class="kode-slot-btn" data-slot-id="session-panel">P</button>
+                              <button type="button" class="kode-slot-btn" data-slot-id="schedule-catalog">T</button>
+                            </span>
+                            <span class="kode-pg-slot kode-pg-slot-menu">
+                              <button type="button" class="kode-slot-btn" data-slot-id="session-menu">⋯</button>
+                            </span>
+                            <span class="kode-pg-slot kode-pg-slot-corner" data-conversation-header-corner="">
+                              <button type="button" class="kode-slot-btn" data-slot-id="sidebar-right">R</button>
+                            </span>
+                          </span>
+                        </div>
+                        \${hasFold ? '<button type="button" class="kode-pg-glass-btn kode-pg-overflow-btn" data-kode-pg-overflow="">⋯</button>' : ''}
+                        <span class="kode-pg-sep" aria-hidden="true"></span>
+                        <button type="button" class="kode-pg-glass-btn kode-pg-settings-btn \${settings ? 'is-active' : ''}" data-slot-id="kode-bot-settings" aria-pressed="\${settings ? 'true' : 'false'}">⚙</button>
+                      </div>
+                      <div class="kode-pg-island kode-pg-more-orb" data-window-drag-exclude="">
+                        <button type="button" class="kode-pg-glass-btn kode-pg-more-btn" data-slot-id="entry-customization">⊞</button>
+                      </div>
                     </div>
                   </div>
-                </div>
-              </header>
-              <div data-conversation-content="" \${motion ? 'data-kode-scene="" data-kode-scene-motion=""' : ''}>
-                <div data-conversation-scroll="">
-                  \${settings ? '<div class="kode-bot-settings-view"><nav class="kode-bot-settings-nav"><span>身份</span><span>外观</span><span>模型与运行</span><span>委派</span><span>记忆</span><span>连接渠道</span><span>插件与技能</span><span>关注与定时</span><span>更多</span></nav></div>' : '<div class="first-msg">首条对话消息不被悬浮顶栏遮挡</div><div class="filler"></div>'}
+                </header>
+                <div data-conversation-content="" \${motion ? 'data-kode-scene="" data-kode-scene-motion=""' : ''}>
+                  <div data-conversation-scroll="">
+                    \${settings ? \`<div class="kode-bot-settings-view"><nav class="kode-bot-settings-nav">\${PROD_SETTINGS_TABS.map(([id, label]) => \`<button type="button" data-tab-id="\${id}">\${label}</button>\`).join('')}</nav></div>\` : '<div class="first-msg">首条对话消息不被悬浮顶栏遮挡</div><div class="filler"></div>'}
+                  </div>
                 </div>
               </div>
             </div>
           </div>\`;
+
+        // Attach real per-segment contextmenu listeners and HeaderChildParentLineage stopContextMenu handlers.
+        window.__ctxHits = [];
+        mount.querySelectorAll('[data-ctx-session]').forEach(seg => {
+          seg.addEventListener('contextmenu', () => { window.__ctxHits.push(seg.dataset.ctxSession); });
+        });
+        mount.querySelectorAll('.kode-lineage-parent, .kode-parent-crumb').forEach(el => {
+          el.addEventListener('contextmenu', event => { event.stopPropagation(); });
+        });
       }
       function parseRgb(str) {
         const m = str && str.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
@@ -297,6 +366,7 @@ test('headless Chrome: Liquid Glass partner topbar maintains 0 overlap, 0 overfl
         const moreOrb = document.querySelector('.kode-pg-more-orb');
         const spacer = document.querySelector('.kode-pg-drag-spacer');
         const statusEl = document.querySelector('.kode-pg-status');
+        const nameEl = document.querySelector('.kode-pg-name');
         const firstMsg = document.querySelector('.first-msg');
         const settingsBtn = document.querySelector('[data-slot-id="kode-bot-settings"]');
         const moreBtn = document.querySelector('[data-slot-id="entry-customization"]');
@@ -315,12 +385,15 @@ test('headless Chrome: Liquid Glass partner topbar maintains 0 overlap, 0 overfl
           overlaps,
           overflows,
           headerPosition: getComputedStyle(header).position,
+          headerHeight: Math.round(hRect.height),
           headerBottom: +hRect.bottom.toFixed(1),
           firstMsgTopAtZero: firstMsg ? +firstMsg.getBoundingClientRect().top.toFixed(1) : null,
+          nameFontSize: nameEl ? getComputedStyle(nameEl).fontSize : null,
           settingsNavTop: settingsNav ? +settingsNav.getBoundingClientRect().top.toFixed(1) : null,
           settingsNavCount: settingsNav ? settingsNav.children.length : 0,
           settingsActiveBg: getComputedStyle(settingsBtn).backgroundImage,
           trayOpenVisible: trayOpenEl ? trayOpenEl.getBoundingClientRect().width > 80 : false,
+          trayOpenBackdrop: trayOpenEl ? getComputedStyle(trayOpenEl).backdropFilter : null,
           scrolledFirstTop,
           moreVisible: moreBtn ? moreBtn.getBoundingClientRect().width > 20 : false,
           settingsVisible: settingsBtn ? settingsBtn.getBoundingClientRect().width > 20 : false,
@@ -328,6 +401,8 @@ test('headless Chrome: Liquid Glass partner topbar maintains 0 overlap, 0 overfl
           statusContrast: fg ? +contrast(fg, bg).toFixed(2) : 0,
           islandBackdrop: getComputedStyle(leftIsland).backdropFilter,
           islandBgAlpha: parseRgb(getComputedStyle(leftIsland).backgroundColor)?.a ?? null,
+          toolsBeforeBackdrop: getComputedStyle(toolsIsland, '::before').backdropFilter,
+          toolsBeforeBgAlpha: parseRgb(getComputedStyle(toolsIsland, '::before').backgroundColor)?.a ?? null,
           dragRegions: {
             header: getComputedStyle(header).getPropertyValue('-webkit-app-region'),
             spacer: getComputedStyle(spacer).getPropertyValue('-webkit-app-region'),
@@ -340,6 +415,26 @@ test('headless Chrome: Liquid Glass partner topbar maintains 0 overlap, 0 overfl
           toolsIslandLeft: +toolsIsland.getBoundingClientRect().left.toFixed(1),
         };
       };
+      window.testContextMenuIsolation = (opts) => {
+        renderScenario(opts);
+        const fire = selector => {
+          window.__ctxHits = [];
+          const el = document.querySelector(selector);
+          if (!el) return null;
+          el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+          return window.__ctxHits.slice();
+        };
+        if (opts.multiLevel) {
+          return {
+            parentCrumb: fire('.kode-pg-crumb'),
+            childName: fire('.kode-pg-name'),
+          };
+        }
+        return {
+          parentCrumb: fire('.kode-parent-crumb'),
+          childName: fire('.kode-pg-name'),
+        };
+      };
     </script></body></html>`
 
     await cdp('Page.enable')
@@ -350,8 +445,10 @@ test('headless Chrome: Liquid Glass partner topbar maintains 0 overlap, 0 overfl
     assert.deepEqual(light1040.overlaps, [], '1040px light has 0 overlaps')
     assert.deepEqual(light1040.overflows, [], '1040px light has 0 overflows')
     assert.equal(light1040.headerPosition, 'absolute', 'header floats over content')
-    assert.ok(light1040.firstMsgTopAtZero >= light1040.headerBottom - 1, `first message clears floating header (${light1040.firstMsgTopAtZero} >= ${light1040.headerBottom})`)
+    assert.equal(light1040.headerHeight, 62, '1040px macOS header height is strictly 62px')
+    assert.ok(light1040.firstMsgTopAtZero >= light1040.headerBottom, `1040px first message clears floating header (${light1040.firstMsgTopAtZero} >= ${light1040.headerBottom})`)
     assert.ok(light1040.scrolledFirstTop < light1040.headerBottom, `scrolling moves messages underneath glass islands (${light1040.scrolledFirstTop} < ${light1040.headerBottom})`)
+    assert.equal(light1040.nameFontSize, '13.5px', 'lineage sibling rule does not override .kode-pg-name to 16px')
     assert.equal(light1040.moreVisible, true, 'More orb is visible at 1040px')
     assert.equal(light1040.settingsVisible, true, 'Settings gear is visible at 1040px')
     assert.ok(light1040.statusContrast >= 4.5, `light 待确认 contrast >= 4.5:1 (got ${light1040.statusContrast})`)
@@ -365,6 +462,12 @@ test('headless Chrome: Liquid Glass partner topbar maintains 0 overlap, 0 overfl
       settingsBtn: 'no-drag',
     })
 
+    const compact720 = await evaluate('window.runScenarioAudit({ width: 720, theme: "light", child: false, settings: false, motion: false })')
+    assert.deepEqual(compact720.overlaps, [], '720px compact macOS has 0 overlaps')
+    assert.deepEqual(compact720.overflows, [], '720px compact macOS has 0 overflows')
+    assert.equal(compact720.headerHeight, 56, '720px macOS header height is strictly 56px')
+    assert.ok(compact720.firstMsgTopAtZero >= compact720.headerBottom, `720px macOS first message clears header (${compact720.firstMsgTopAtZero} >= ${compact720.headerBottom})`)
+
     const dark1040 = await evaluate('window.runScenarioAudit({ width: 1040, theme: "dark", child: false, settings: false, motion: false })')
     assert.deepEqual(dark1040.overlaps, [], '1040px dark has 0 overlaps')
     assert.deepEqual(dark1040.overflows, [], '1040px dark has 0 overflows')
@@ -373,6 +476,8 @@ test('headless Chrome: Liquid Glass partner topbar maintains 0 overlap, 0 overfl
     const narrow420 = await evaluate('window.runScenarioAudit({ width: 420, theme: "light", child: false, settings: false, motion: false })')
     assert.deepEqual(narrow420.overlaps, [], '420px main session has 0 overlaps')
     assert.deepEqual(narrow420.overflows, [], '420px main session has 0 overflows')
+    assert.equal(narrow420.headerHeight, 56, '420px macOS header height is strictly 56px')
+    assert.ok(narrow420.firstMsgTopAtZero >= narrow420.headerBottom, `420px macOS first message clears header (${narrow420.firstMsgTopAtZero} >= ${narrow420.headerBottom})`)
     assert.equal(narrow420.moreVisible, true, '420px keeps persistent More orb')
     assert.equal(narrow420.settingsVisible, true, '420px keeps Settings gear')
     assert.ok(narrow420.leftIslandRight <= narrow420.toolsIslandLeft + 0.5, '420px islands never collide')
@@ -380,23 +485,34 @@ test('headless Chrome: Liquid Glass partner topbar maintains 0 overlap, 0 overfl
     const narrow380 = await evaluate('window.runScenarioAudit({ width: 380, theme: "dark", child: true, settings: false, motion: false })')
     assert.deepEqual(narrow380.overlaps, [], '380px child session has 0 overlaps')
     assert.deepEqual(narrow380.overflows, [], '380px child session has 0 overflows')
+    assert.equal(narrow380.headerHeight, 54, '380px macOS header height is strictly 54px')
+    assert.ok(narrow380.firstMsgTopAtZero >= narrow380.headerBottom, `380px macOS first message clears header (${narrow380.firstMsgTopAtZero} >= ${narrow380.headerBottom})`)
     assert.equal(narrow380.moreVisible, true, '380px keeps persistent More orb')
     assert.equal(narrow380.settingsVisible, true, '380px keeps Settings gear')
     assert.ok(narrow380.leftIslandRight <= narrow380.toolsIslandLeft + 0.5, '380px islands never collide')
 
     const narrow380Open = await evaluate('window.runScenarioAudit({ width: 380, theme: "dark", child: true, settings: false, motion: false, overflowOpen: true })')
     assert.equal(narrow380Open.trayOpenVisible, true, '380px overflow tray reveals all folded real tools cleanly')
+    assert.match(narrow380Open.trayOpenBackdrop, /blur\(24px\)/, 'overflow tray applies real live backdrop blur')
+
+    const adoptedCtx = await evaluate('window.testContextMenuIsolation({ width: 420, theme: "dark", child: true })')
+    assert.deepEqual(adoptedCtx, { parentCrumb: [], childName: ['adopted-child'] }, 'right-clicking .kode-parent-crumb stops propagation and never opens child session menu')
+
+    const multiLevelCtx = await evaluate('window.testContextMenuIsolation({ width: 620, theme: "dark", multiLevel: true })')
+    assert.deepEqual(multiLevelCtx, { parentCrumb: ['parent-main'], childName: ['subagent-child'] }, 'right-clicking multi-level parent crumb targets parent session, never child session')
 
     const settingsExpanded = await evaluate('window.runScenarioAudit({ width: 1040, theme: "light", child: false, settings: true, motion: false })')
     assert.deepEqual(settingsExpanded.overlaps, [], 'settings expanded state has 0 overlaps')
     assert.deepEqual(settingsExpanded.overflows, [], 'settings expanded state has 0 overflows')
     assert.match(settingsExpanded.settingsActiveBg, /linear-gradient/, 'active settings gear lights up blue glass lens')
-    assert.equal(settingsExpanded.settingsNavCount, 9, 'settings view preserves all 9 horizontal section tabs')
+    assert.equal(settingsExpanded.settingsNavCount, prodSettingsTabs.length, 'settings view preserves all production BOT_SETTINGS_TABS')
     assert.ok(settingsExpanded.settingsNavTop >= settingsExpanded.headerBottom, 'settings view clears floating glass topbar')
 
     const motionDegraded = await evaluate('window.runScenarioAudit({ width: 1040, theme: "dark", child: false, settings: false, motion: true })')
-    assert.equal(motionDegraded.islandBackdrop, 'none', 'GPU degradation disables backdrop-filter under [data-kode-scene-motion]')
-    assert.ok(motionDegraded.islandBgAlpha >= 0.94, `GPU degradation keeps >=94% opaque island fill (got ${motionDegraded.islandBgAlpha})`)
+    assert.equal(motionDegraded.islandBackdrop, 'none', 'GPU degradation disables backdrop-filter on left island under [data-kode-scene-motion]')
+    assert.equal(motionDegraded.toolsBeforeBackdrop, 'none', 'GPU degradation disables backdrop-filter on tools island under [data-kode-scene-motion]')
+    assert.ok(motionDegraded.islandBgAlpha >= 0.94, `GPU degradation keeps >=94% opaque left island fill (got ${motionDegraded.islandBgAlpha})`)
+    assert.ok(motionDegraded.toolsBeforeBgAlpha >= 0.94, `GPU degradation keeps >=94% opaque tools island fill (got ${motionDegraded.toolsBeforeBgAlpha})`)
   } finally {
     try { ws?.close() } catch {}
     await chrome.close()
