@@ -44,4 +44,30 @@ void main() {
       expect(tester.takeException(), isNull);
     }
   });
+  testWidgets('drawer badges stay centered on the first line after wrapping', (
+    tester,
+  ) async {
+    for (final width in [500.0, 200.0]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: width,
+              child: const SessionIntentTitle(
+                'Bug-Memory Graph Node Size',
+                maxLines: 2,
+                style: TextStyle(fontSize: 14, height: 1.5),
+              ),
+            ),
+          ),
+        ),
+      );
+      final title = tester.getRect(find.text('Memory Graph Node Size'));
+      expect(title.height, closeTo(width == 500 ? 21 : 42, 1));
+      expect(
+        tester.getCenter(find.text('BUG')).dy,
+        closeTo(title.top + 10.5, 1.5),
+      );
+    }
+  });
 }

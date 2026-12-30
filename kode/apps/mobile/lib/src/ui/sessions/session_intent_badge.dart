@@ -68,9 +68,14 @@ class SessionIntentTitle extends StatelessWidget {
     final ink = Color(
       Theme.of(context).brightness == Brightness.dark ? pair.$2 : pair.$1,
     );
+    // Keep the badge beside the first line when drawer titles wrap.
     return Row(
+      crossAxisAlignment: maxLines > 1
+          ? CrossAxisAlignment.start
+          : CrossAxisAlignment.center,
       children: [
         Container(
+          margin: maxLines > 1 ? const EdgeInsets.only(top: 2) : null,
           padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
           decoration: BoxDecoration(
             color: ink.withValues(alpha: .11),
