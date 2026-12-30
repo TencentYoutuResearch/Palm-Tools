@@ -126,12 +126,7 @@ impl Client {
             self.call("session-tools", None),
         );
         let (settings, capabilities) = (settings?, capabilities?);
-        let contributed: Vec<Value> = extensions
-            .map(|value| value["tools"].as_array().cloned().unwrap_or_default())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|tool| json!({"name":tool["name"],"description":tool["description"],"inputSchema":tool["inputSchema"],"x-kode-extension":true}))
-            .collect();
+        let contributed = extension_tools(extensions.unwrap_or_default());
         // Bridge owns orchestration schemas for both HTTP and STDIO clients,
         // including the optional Git checkout fields on bot_workspaces_propose.
         let orchestration: Vec<Value> = if settings["messaging_enabled"] == true {
@@ -202,7 +197,8 @@ impl Client {
                     }
                     return Ok(result);
                 }
-                let mut result=self.call("sessions",None).await?;
+                let endpoint = if args["include_archived"] == true { "sessions?include_archived=true" } else { "sessions" };
+                let mut result = self.call(endpoint, None).await?;
                 if let Some(query)=args["query"].as_str().map(|q|q.trim().to_lowercase()).filter(|q|!q.is_empty()){
                     if let Some(rows)=result["sessions"].as_array_mut(){rows.retain(|row|format!("{} {}",row["title"].as_str().unwrap_or_default(),row["address"]).to_lowercase().contains(&query));}
                 }
@@ -264,6 +260,14 @@ impl Client {
     }
 }
 
+fn extension_tools(manifest: Value) -> Vec<Value> {
+    manifest["tools"].as_array().into_iter().flatten()
+        // The native proposal schema owns this name in the aggregate catalog.
+        .filter(|tool| tool["name"] != "memory_propose")
+        .map(|tool| json!({"name":tool["name"],"description":tool["description"],"inputSchema":tool["inputSchema"],"x-kode-extension":true}))
+        .collect()
+}
+
 fn definition(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({"name":name,"description":description,"inputSchema":{"type":"object","additionalProperties":false,"properties":properties,"required":required}})
 }
@@ -286,7 +290,7 @@ fn tool_definitions(message_titles: bool, queued_messages: bool) -> Vec<Value> {
         });
     }
     let mut tools = vec![
-    definition("kode_sessions_list","Find local and SSH conversations by name, plus workspaces, enabled agents, available bots, delegationRoles, and the current delegationTrigger and sessionNaming rules for kode_sessions_create. Pass view='catalog' to read catalog metadata without fetching sessions. Inspect matches before sending; never guess addresses.",json!({"query":{"type":"string"},"view":{"type":"string","enum":["full","catalog"]}}),&[]),
+    definition("kode_sessions_list","Find local and SSH conversations by name, plus workspaces, enabled agents, available bots, delegationRoles, and the current delegationTrigger and sessionNaming rules for kode_sessions_create. Archived sessions are excluded by default. Pass include_archived=true to include them or view='catalog' to fetch only catalog metadata. Inspect matches before sending; never guess addresses.",json!({"query":{"type":"string"},"include_archived":{"type":"boolean","default":false},"view":{"type":"string","enum":["full","catalog"]}}),&[]),
     definition("kode_sessions_send",&send_description,send_properties,&["node_id","session_id","content","idempotency_key"]),
     definition("kode_sessions_archive","Archive an idle conversation and keep its history. Use only when the user asks. Use its exact address from kode_sessions_list. Cannot archive yourself or stop active work.",json!({"node_id":{"type":"string"},"session_id":{"type":"string"}}),&["node_id","session_id"]),
     definition("kode_sessions_message_read","Read authenticated full-message pages. Offset counts Unicode code points; follow next until null. A preview is not proof of consumption.",json!({"message_id":{"type":"string"},"offset":{"type":"integer","minimum":0}}),&["message_id"]),
@@ -556,6 +560,20 @@ mod transport_tests {
         assert_eq!(result["timed_out"], true);
         assert_eq!(requests.load(Ordering::Relaxed), 1);
         server.abort();
+    }
+
+    #[test]
+    fn extension_catalog_reserves_only_the_exact_memory_propose_name() {
+        let contributed = extension_tools(json!({"tools":[
+            {"name":"memory_propose","inputSchema":{"properties":{"body":{"type":"string"}}}},
+            {"name":"memory_propose_preview","description":"Preview","inputSchema":{"type":"object"}}
+        ]}));
+        assert_eq!(contributed.len(), 1);
+        assert_eq!(contributed[0]["name"], "memory_propose_preview");
+        assert_eq!(contributed[0]["x-kode-extension"], true);
+        let builtin = tool_definitions(true, true).into_iter()
+            .find(|tool| tool["name"] == "memory_propose").unwrap();
+        assert_eq!(builtin["inputSchema"]["required"], json!(["rule", "why"]));
     }
 
     #[tokio::test]

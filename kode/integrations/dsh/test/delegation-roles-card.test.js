@@ -8,6 +8,7 @@ import {
   parseDelegationRolesProposal,
   computeDelegationRolesDiff,
   mergeSelectedDelegationOperations,
+  buildBotDelegationPayload,
   matchServerErrorToEntry,
   buildDelegationRolesCardComponent,
 } from '../src/delegation-roles-card.js'
@@ -16,6 +17,7 @@ import { delegationEditorPrompt } from '../src/delegation-editor-prompt.js'
 const stylesSource = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
 const cardSource = readFileSync(new URL('../src/delegation-roles-card.js', import.meta.url), 'utf8')
 const editorSkillSource = readFileSync(new URL('../assets/skills/kode-delegation-editor/SKILL.md', import.meta.url), 'utf8')
+const builderSkillSource = readFileSync(new URL('../assets/skills/kode-bot-builder/SKILL.md', import.meta.url), 'utf8')
 const i18nTable = JSON.parse(readFileSync(new URL('../locale/table/messages.json', import.meta.url), 'utf8'))
 
 const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
@@ -301,7 +303,9 @@ test('protocol parser supports camelCase/snake_case compatibility, rejects fallb
 
   // Unknown fields, empty operations, invalid version/scope
   assert.throws(() => parseDelegationRolesProposal('{"version":2,"operations":[{"op":"delete","roleId":"a"}]}'), /version: 1/)
-  assert.throws(() => parseDelegationRolesProposal('{"version":1,"scope":"bot","operations":[{"op":"delete","roleId":"a"}]}'), /global/)
+  assert.throws(() => parseDelegationRolesProposal('{"version":1,"scope":"workspace","operations":[{"op":"delete","roleId":"a"}]}'), /global.*bot/)
+  assert.throws(() => parseDelegationRolesProposal('{"version":1,"scope":"bot","operations":[{"op":"delete","roleId":"a"}]}'), /botId/)
+  assert.throws(() => parseDelegationRolesProposal('{"version":1,"scope":"global","botId":"bot_1","operations":[{"op":"delete","roleId":"a"}]}'), /scope: "bot"/)
   assert.throws(() => parseDelegationRolesProposal('{"version":1,"operations":[]}'), /operations/)
   assert.throws(() => parseDelegationRolesProposal('{"version":1,"operations":[{"op":"update","roleId":"a","patch":{"unknownKey":1}}]}'), /不支持的字段/)
 })
@@ -766,22 +770,38 @@ test('client wiring, skill rules, delegationEditorPrompt, CSS token safety, and 
   assert.match(builtClient, /createDelegationRolesProposalKit/)
   assert.ok(!builtClient.includes('/* @delegationRolesProposalKit */ null'))
 
-  // SKILL.md enforces read-only, no fallback, and single kode-delegation-roles block
+  // SKILL.md enforces read-only, no fallback, single kode-delegation-roles block, bot scope, CLI path, snapshot pitfall & UI path
   assert.match(editorSkillSource, /name:\s*kode-delegation-editor/)
   assert.match(editorSkillSource, /严禁直接修改任何配置文件或调用写接口/)
   assert.match(editorSkillSource, /严禁输出 `fallback` 字段/)
   assert.match(editorSkillSource, /```kode-delegation-roles/)
+  for (const [label, doc] of [['kode-delegation-editor', editorSkillSource], ['kode-bot-builder', builderSkillSource]]) {
+    assert.match(doc, /scope:\s*"bot"/, `${label} SKILL.md must document scope: "bot"`)
+    assert.match(doc, /botId/, `${label} SKILL.md must document botId`)
+    assert.match(doc, /\/Applications\/Kode\.app\/Contents\/Resources\/bin\/kode/, `${label} SKILL.md must document built-in kode CLI path`)
+    assert.match(doc, /kode bot export[\s\S]*apply/, `${label} SKILL.md must recommend export before apply`)
+    assert.match(doc, /bot\.delegation\.roles/, `${label} SKILL.md must explain snapshot copy into bot.delegation.roles`)
+    assert.match(doc, /伙伴设置\s*→\s*委派/, `${label} SKILL.md must document partner delegation UI path`)
+    assert.match(doc, /委派模式.*独立开启.*触发规则提示词.*草稿/, `${label} SKILL.md must note mode/prompt update draft directly`)
+    assert.match(doc, /保存职责[\s\S]*保存更改/, `${label} SKILL.md must distinguish role editor draft save vs topbar Save Changes`)
+    assert.match(doc, /用对话配置职责/, `${label} SKILL.md must warn about global dialog editor scope`)
+  }
 
-  // delegationEditorPrompt injects context cleanly
+  // delegationEditorPrompt injects context cleanly including bot delegation override summary
   const prompt = await delegationEditorPrompt({
     profiles: [{ id: 'builtin-claude', name: 'Claude Code', type: 'claude' }],
-    bots: [{ id: 'bot_design_01', name: '小艺' }],
+    bots: [
+      { id: 'bot_design_01', name: '小艺', delegation: { enabled: true, triggerPrompt: '按职责拆派', roles: [{ id: 'r1', enabled: true }] } },
+      { id: 'bot_inherit_02', name: '继承伙伴', delegation: null },
+    ],
     roles: [{ id: 'code-review', name: '代码审查' }],
     revision: 7,
   })
   assert.match(prompt, /"revision":\s*7/)
   assert.match(prompt, /"profileId":\s*"builtin-claude"/)
   assert.match(prompt, /"botId":\s*"bot_design_01"/)
+  assert.match(prompt, /"mode":\s*"override"/)
+  assert.match(prompt, /"mode":\s*"inherit"/)
 
   // R1 CSS guards: no fake tokens, no transparent color-mix, 100% width, container queries, green/blue/red semantic bars
   const drStart = stylesSource.indexOf('/* ── Inline Chat Cards: R1 DelegationRolesProposalCard')
@@ -1323,6 +1343,328 @@ test('P3-3: matchServerErrorToEntry prioritizes structured role_id/roleId and ke
   harness.unmount()
 })
 
+test('scope: "bot" + botId parser, diff, payload builder, self-delegation guard, upsert & reset-to-global card lifecycle', async () => {
+  // 1) Parser accepts policy-only, trigger_prompt snake_case, role operations, and delegation: null reset
+  const policyAndRoles = parseDelegationRolesProposal(JSON.stringify({
+    version: 1,
+    scope: 'bot',
+    bot_id: 'bot_arch_01',
+    title: '调整架构伙伴委派策略',
+    enabled: true,
+    trigger_prompt: '  复杂实现与独立验证按职责拆派  ',
+    operations: [
+      { op: 'create', role: { id: 'sec-audit', name: '安全审计', description: '只读审计', profileId: 'builtin-claude', readOnly: true } },
+    ],
+  }))
+  assert.equal(policyAndRoles.scope, 'bot')
+  assert.equal(policyAndRoles.botId, 'bot_arch_01')
+  assert.equal(policyAndRoles.enabled, true)
+  assert.equal(policyAndRoles.triggerPrompt, '复杂实现与独立验证按职责拆派')
+  assert.equal(policyAndRoles.resetToGlobal, false)
+  assert.equal(policyAndRoles.operations.length, 1)
+
+  const resetProposal = parseDelegationRolesProposal(JSON.stringify({
+    version: 1,
+    scope: 'bot',
+    botId: 'bot_arch_01',
+    delegation: null,
+  }))
+  assert.equal(resetProposal.scope, 'bot')
+  assert.equal(resetProposal.resetToGlobal, true)
+  assert.equal(resetProposal.operations.length, 0)
+
+  // Strict rejection of invalid bot scope combinations
+  assert.throws(() => parseDelegationRolesProposal('{"version":1,"scope":"bot","botId":"bad id!","enabled":true}'), /botId/)
+  assert.throws(() => parseDelegationRolesProposal('{"version":1,"scope":"bot","botId":"bot_1"}'), /至少需包含 1 项变更/)
+  assert.throws(() => parseDelegationRolesProposal('{"version":1,"scope":"bot","botId":"bot_1","delegation":null,"enabled":true}'), /delegation: null/)
+  assert.throws(() => parseDelegationRolesProposal('{"version":1,"scope":"bot","botId":"bot_1","delegation":null,"operations":[{"op":"delete","roleId":"r1"}]}'), /delegation: null/)
+  assert.throws(() => parseDelegationRolesProposal('{"version":1,"scope":"bot","botId":"bot_1","enabled":"yes"}'), /enabled/)
+
+  // 2) Diff flags unknown/archived botId and self-delegation
+  const profiles = [{ id: 'builtin-claude', name: 'Claude Code', type: 'claude' }]
+  const sampleEvolution = {
+    charter: '主动发现性能回归并提出最小修复方案',
+    signals: [{ kind: 'git', reference: 'main' }],
+    trust_overrides: { perf: 'l2' },
+    daily_attention_cap: 3,
+    category_cooldown_ms: { perf: 3600000 },
+  }
+  const bots = [
+    {
+      id: 'bot_arch_01',
+      name: '架构师伙伴',
+      backend_key: 'claude',
+      evolution: structuredClone(sampleEvolution),
+      delegation: {
+        enabled: null,
+        triggerPrompt: null,
+        roles: [{ id: 'code-review', name: '代码审查', description: '审查', targetKind: 'agent', profileId: 'builtin-claude', enabled: true }],
+      },
+    },
+    { id: 'bot_archived', name: '旧伙伴', archived: true },
+  ]
+  const missingBotDiff = computeDelegationRolesDiff(
+    parseDelegationRolesProposal('{"version":1,"scope":"bot","botId":"bot_ghost","enabled":true}'),
+    [],
+    { profiles, bots, profilesLoaded: true, botsLoaded: true },
+  )
+  assert.match(missingBotDiff.scopeError, /ERR_BOT_UNAVAILABLE/)
+
+  const archivedBotDiff = computeDelegationRolesDiff(
+    parseDelegationRolesProposal('{"version":1,"scope":"bot","botId":"bot_archived","enabled":true}'),
+    [],
+    { profiles, bots, profilesLoaded: true, botsLoaded: true },
+  )
+  assert.match(archivedBotDiff.scopeError, /ERR_BOT_UNAVAILABLE/)
+
+  const selfDelegateProposal = parseDelegationRolesProposal(JSON.stringify({
+    version: 1,
+    scope: 'bot',
+    botId: 'bot_arch_01',
+    operations: [
+      { op: 'create', role: { id: 'loop-self', name: '委派自己', description: '测试', targetKind: 'bot', botId: 'bot_arch_01' } },
+    ],
+  }))
+  const selfDiff = computeDelegationRolesDiff(selfDelegateProposal, bots[0].delegation.roles, { profiles, bots })
+  assert.match(selfDiff.entries[0].validationError, /ERR_SELF_DELEGATION/)
+  assert.throws(() => buildBotDelegationPayload(selfDelegateProposal, bots[0], []), /ERR_SELF_DELEGATION/)
+
+  // 3) React card end-to-end: upsert enabled + triggerPrompt + role create, refreshes caches & opens bot settings
+  const upserts = []
+  let publishedBots = 0
+  let refreshedBotsArgs = null
+  let dirReloads = 0
+  let openedBotTarget = null
+  let auditCalls = 0
+  let currentBots = structuredClone(bots)
+  let botsRevision = 9
+
+  const harness = createStrictReactHarness()
+  const { DelegationRolesProposalCard } = buildDelegationRolesCardComponent({
+    React: harness.React,
+    h,
+    kodeT,
+    Button: 'Button',
+    Failure: 'Failure',
+    IconLoadingOutlineRegular: 'IconLoading',
+    directory: () => ({
+      subscribe: () => () => {},
+      getSnapshot: () => ({ data: { profiles }, busy: false, error: '' }),
+      load: async () => { dirReloads++ },
+    }),
+    useBotsData: () => ({ bots: currentBots }),
+    publishBots: () => { publishedBots++ },
+    refreshBots: args => { refreshedBotsArgs = args; return Promise.resolve() },
+    openBotSettings: (botId, tab) => { openedBotTarget = { botId, tab } },
+    parseHostJson: res => res.json(),
+    fetchHost: async (path, init) => {
+      if (path === '/api/kode/bots' && (!init?.method || init.method === 'GET')) {
+        return { ok: true, status: 200, json: async () => ({ revision: botsRevision, bots: structuredClone(currentBots) }) }
+      }
+      if (path === '/api/kode/delegation-roles' && (!init?.method || init.method === 'GET')) {
+        return { ok: true, status: 200, json: async () => ({ revision: 5, roles: [] }) }
+      }
+      if (path === '/api/kode/bots' && init?.method === 'POST') {
+        const body = JSON.parse(init.body)
+        upserts.push(body)
+        assert.equal(body.action, 'upsert')
+        botsRevision++
+        currentBots = currentBots.map(b => (b.id === body.bot.id ? { ...body.bot } : b))
+        return { ok: true, status: 200, json: async () => ({ revision: botsRevision, saved_id: body.bot.id, bots: structuredClone(currentBots) }) }
+      }
+      if (path === '/api/kode/delegation-roles/audit' && init?.method === 'POST') {
+        auditCalls++
+        return { ok: true, status: 200, json: async () => ({ checkedAt: Date.now(), routes: 2, issues: [] }) }
+      }
+      throw new Error(`unexpected fetchHost: ${init?.method ?? 'GET'} ${path}`)
+    },
+  })
+
+  const botUpdateCode = JSON.stringify({
+    version: 1,
+    scope: 'bot',
+    botId: 'bot_arch_01',
+    title: '启用架构伙伴独立委派',
+    enabled: true,
+    trigger_prompt: '遇到跨模块改造先拆派',
+    operations: [
+      { op: 'create', role: { id: 'sec-audit', name: '安全审计', description: '只读审计', profileId: 'builtin-claude', readOnly: true } },
+    ],
+  })
+
+  harness.render(DelegationRolesProposalCard, { code: botUpdateCode, streaming: false })
+  await flush()
+  let tree = harness.render(DelegationRolesProposalCard, { code: botUpdateCode, streaming: false })
+  assert.equal(tree.props['data-scope'], 'bot')
+  assert.equal(tree.props['data-bot-id'], 'bot_arch_01')
+  assert.match(textOf(tree), /伙伴：@架构师伙伴/)
+  assert.match(textOf(tree), /独立开启/)
+  assert.match(textOf(tree), /遇到跨模块改造先拆派/)
+
+  const applyBtn = collectNodes(tree, n => n.type === 'Button' && n.props?.variant === 'primary')[0]
+  assert.equal(applyBtn.props.disabled, false)
+  applyBtn.props.onClick()
+  await flush()
+  tree = harness.render(DelegationRolesProposalCard, { code: botUpdateCode, streaming: false })
+  assert.equal(tree.props['data-phase'], 'applied')
+  assert.equal(upserts.length, 1)
+  assert.equal(upserts[0].expected_version, 9)
+  assert.equal(upserts[0].bot.id, 'bot_arch_01')
+  assert.deepEqual(upserts[0].bot.evolution, sampleEvolution, 'scope: "bot" upsert must preserve evolution')
+  assert.equal(upserts[0].bot.delegation.enabled, true)
+  assert.equal(upserts[0].bot.delegation.triggerPrompt, '遇到跨模块改造先拆派')
+  assert.deepEqual(upserts[0].bot.delegation.roles.map(r => r.id), ['code-review', 'sec-audit'])
+  assert.equal(publishedBots, 1)
+  assert.deepEqual(refreshedBotsArgs, { minIntervalMs: 0 })
+  assert.ok(dirReloads >= 2)
+  assert.equal(auditCalls, 1)
+
+  const openBtn = collectNodes(tree, n => n.type === 'Button' && textOf(n).includes('去伙伴设置查看'))[0]
+  assert.ok(openBtn)
+  openBtn.props.onClick()
+  assert.deepEqual(openedBotTarget, { botId: 'bot_arch_01', tab: 'delegation' })
+
+  // 4) Switch same mounted card to reset-to-global (delegation: null)
+  const resetCode = JSON.stringify({
+    version: 1,
+    scope: 'bot',
+    botId: 'bot_arch_01',
+    delegation: null,
+  })
+  harness.render(DelegationRolesProposalCard, { code: resetCode, streaming: false })
+  await flush()
+  tree = harness.render(DelegationRolesProposalCard, { code: resetCode, streaming: false })
+  assert.match(textOf(tree), /重置为继承全局/)
+  const resetBtn = collectNodes(tree, n => n.type === 'Button' && n.props?.variant === 'primary')[0]
+  assert.equal(resetBtn.props.disabled, false)
+  resetBtn.props.onClick()
+  await flush()
+  tree = harness.render(DelegationRolesProposalCard, { code: resetCode, streaming: false })
+  assert.equal(tree.props['data-phase'], 'applied')
+  assert.equal(upserts.length, 2)
+  assert.equal(upserts[1].expected_version, 10)
+  assert.equal(Object.hasOwn(upserts[1].bot, 'delegation'), true)
+  assert.equal(upserts[1].bot.delegation, null)
+  assert.deepEqual(upserts[1].bot.evolution, sampleEvolution, 'delegation: null reset must preserve evolution')
+
+  // 5) Switch to unknown botId -> blocked with ERR_BOT_UNAVAILABLE and disabled confirm button
+  const unknownBotCode = JSON.stringify({
+    version: 1,
+    scope: 'bot',
+    botId: 'bot_missing_99',
+    enabled: true,
+  })
+  harness.render(DelegationRolesProposalCard, { code: unknownBotCode, streaming: false })
+  await flush()
+  tree = harness.render(DelegationRolesProposalCard, { code: unknownBotCode, streaming: false })
+  assert.match(textOf(tree), /ERR_BOT_UNAVAILABLE/)
+  const blockedBtn = collectNodes(tree, n => n.type === 'Button' && n.props?.variant === 'primary')[0]
+  assert.equal(blockedBtn.props.disabled, true)
+  harness.unmount()
+})
+
+test('scope: "bot" sends expected_version optimistic lock, handles HTTP 409 without overwriting, and retries cleanly after recompute', async () => {
+  const profiles = [{ id: 'builtin-claude', name: 'Claude Code', type: 'claude' }]
+  const evolution = { charter: '守住主干质量', signals: [], trust_overrides: {}, daily_attention_cap: 2, category_cooldown_ms: {} }
+  let serverRevision = 11
+  let serverBots = [
+    {
+      id: 'bot_arch_01',
+      name: '架构师伙伴',
+      backend_key: 'claude',
+      evolution: structuredClone(evolution),
+      delegation: {
+        enabled: null,
+        triggerPrompt: null,
+        roles: [{ id: 'code-review', name: '代码审查', description: '审查', targetKind: 'agent', profileId: 'builtin-claude', enabled: true }],
+      },
+    },
+  ]
+  const posted = []
+  let simulateConcurrentChange = true
+
+  const harness = createStrictReactHarness()
+  const { DelegationRolesProposalCard } = buildDelegationRolesCardComponent({
+    React: harness.React,
+    h,
+    kodeT,
+    Button: 'Button',
+    Failure: 'Failure',
+    IconLoadingOutlineRegular: 'IconLoading',
+    directory: () => ({ subscribe: () => () => {}, getSnapshot: () => ({ data: { profiles }, busy: false, error: '' }), load: async () => {} }),
+    useBotsData: () => ({ bots: serverBots }),
+    parseHostJson: res => res.json(),
+    fetchHost: async (path, init) => {
+      if (path === '/api/kode/bots' && (!init?.method || init.method === 'GET')) {
+        return { ok: true, status: 200, json: async () => ({ revision: serverRevision, bots: structuredClone(serverBots) }) }
+      }
+      if (path === '/api/kode/delegation-roles' && (!init?.method || init.method === 'GET')) {
+        return { ok: true, status: 200, json: async () => ({ revision: 3, roles: [] }) }
+      }
+      if (path === '/api/kode/bots' && init?.method === 'POST') {
+        const body = JSON.parse(init.body)
+        posted.push(body)
+        if (simulateConcurrentChange) {
+          simulateConcurrentChange = false
+          serverRevision = 12
+          serverBots[0].delegation.triggerPrompt = '别处刚刚更新的提示词'
+          return { ok: false, status: 409, json: async () => ({ error: '伙伴配置已在别处更新，请重新加载后再保存。', revision: serverRevision }) }
+        }
+        assert.equal(body.expected_version, serverRevision)
+        serverRevision++
+        serverBots = serverBots.map(b => (b.id === body.bot.id ? { ...body.bot } : b))
+        return { ok: true, status: 200, json: async () => ({ revision: serverRevision, saved_id: body.bot.id, bots: structuredClone(serverBots) }) }
+      }
+      return { ok: true, status: 200, json: async () => ({ checkedAt: Date.now(), routes: 1, issues: [] }) }
+    },
+  })
+
+  const code = JSON.stringify({
+    version: 1,
+    scope: 'bot',
+    botId: 'bot_arch_01',
+    enabled: true,
+    operations: [
+      { op: 'create', role: { id: 'sec-audit', name: '安全审计', description: '只读审计', profileId: 'builtin-claude', readOnly: true } },
+    ],
+  })
+
+  harness.render(DelegationRolesProposalCard, { code, streaming: false })
+  await flush()
+  let tree = harness.render(DelegationRolesProposalCard, { code, streaming: false })
+  assert.equal(tree.props['data-phase'], 'pending')
+
+  // First click sends expected_version: 11 -> server returns 409 -> card enters conflict phase without overwriting
+  collectNodes(tree, n => n.type === 'Button' && n.props?.variant === 'primary')[0].props.onClick()
+  await flush()
+  tree = harness.render(DelegationRolesProposalCard, { code, streaming: false })
+  assert.equal(tree.props['data-phase'], 'conflict')
+  assert.equal(posted.length, 1)
+  assert.equal(posted[0].expected_version, 11)
+  assert.match(textOf(tree), /版本冲突（409）/)
+  assert.match(textOf(tree), /重新加载伙伴配置并重算 Diff/)
+
+  // Click reload & recompute -> fetches revision 12 and keeps concurrent triggerPrompt intact
+  const reloadBtn = collectNodes(tree, n => n.type === 'Button' && textOf(n).includes('重新加载伙伴配置并重算 Diff'))[0]
+  assert.ok(reloadBtn)
+  reloadBtn.props.onClick()
+  await flush()
+  tree = harness.render(DelegationRolesProposalCard, { code, streaming: false })
+  assert.equal(tree.props['data-phase'], 'pending')
+  assert.match(textOf(tree), /r12/)
+
+  // Second click sends expected_version: 12 -> succeeds and preserves concurrent triggerPrompt + evolution
+  collectNodes(tree, n => n.type === 'Button' && n.props?.variant === 'primary')[0].props.onClick()
+  await flush()
+  tree = harness.render(DelegationRolesProposalCard, { code, streaming: false })
+  assert.equal(tree.props['data-phase'], 'applied')
+  assert.equal(posted.length, 2)
+  assert.equal(posted[1].expected_version, 12)
+  assert.equal(posted[1].bot.delegation.triggerPrompt, '别处刚刚更新的提示词')
+  assert.deepEqual(posted[1].bot.evolution, evolution)
+  harness.unmount()
+})
+
 test('Headless Chrome: R1 card zero horizontal overflow across 720/520/360px and 100% opaque backgrounds in dark & light themes over wallpaper', async t => {
   const chromePath = resolveChrome()
   if (!chromePath) return t.skip('headless Chrome is not installed')
@@ -1388,6 +1730,25 @@ test('Headless Chrome: R1 card zero horizontal overflow across 720/520/360px and
       slots: {},
       parseHostJson: res => res.json(),
       fetchHost: async (path, init) => {
+        if (path === '/api/kode/bots' && (!init?.method || init.method === 'GET')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              bots: [
+                {
+                  ...bots[0],
+                  delegation: {
+                    enabled: null,
+                    triggerPrompt: null,
+                    roles: structuredClone(serverDoc.roles),
+                  },
+                },
+                bots[1],
+              ],
+            }),
+          }
+        }
         if (path === '/api/kode/delegation-roles' && (!init?.method || init.method === 'GET')) {
           return { ok: true, status: 200, json: async () => structuredClone(serverDoc) }
         }
@@ -1484,6 +1845,17 @@ test('Headless Chrome: R1 card zero horizontal overflow across 720/520/360px and
     ],
   })
 
+  const botScopePolicyCode = JSON.stringify({
+    version: 1, scope: 'bot', botId: 'bot_design_01', title: '为小艺开启独立委派并微调职责',
+    enabled: true, triggerPrompt: '涉及双色视觉走查与对比度验收时自动拆派。',
+    operations: [
+      { op: 'update', roleId: 'code-review', patch: { model: 'claude-sonnet-4.6', reasoningEffort: 'high' } },
+    ],
+  })
+  const botScopeResetCode = JSON.stringify({
+    version: 1, scope: 'bot', botId: 'bot_design_01', delegation: null,
+  })
+
   const cardsHtml = (await Promise.all([
     renderScenarioHtml('card-streaming', '{"version":1', { streaming: true }),
     renderScenarioHtml('card-single-agent', singleAgentCode),
@@ -1493,6 +1865,8 @@ test('Headless Chrome: R1 card zero horizontal overflow across 720/520/360px and
     renderScenarioHtml('card-batch-conflict', batchValidCode, { postMode: '409', clickApply: true }),
     renderScenarioHtml('card-batch-applied', batchValidCode, { clickApply: true }),
     renderScenarioHtml('card-dismissed', batchValidCode, { clickDismiss: true }),
+    renderScenarioHtml('card-bot-scope-policy', botScopePolicyCode),
+    renderScenarioHtml('card-bot-scope-reset', botScopeResetCode),
   ])).join('\n')
 
   const wallpaperSvg = encodeURIComponent(
@@ -1651,7 +2025,7 @@ test('Headless Chrome: R1 card zero horizontal overflow across 720/520/360px and
         })()`)
 
         assert.equal(metrics.colOverflow, 0, `${theme} ${width}px: chat column must not overflow`)
-        assert.equal(metrics.cards.length, 8)
+        assert.equal(metrics.cards.length, 10)
         for (const card of metrics.cards) {
           assert.equal(card.overflow, 0, `${theme} ${width}px card(${card.phase}): zero horizontal overflow`)
           assert.equal(card.width, width, `${theme} ${width}px card(${card.phase}): fills 100% chat column width`)

@@ -66,7 +66,10 @@ async function execute(name, args, signal) {
         'delegationEnabled', 'delegationAutoScope', 'delegationAutoTrigger']
       return compactSessionCatalog(Object.fromEntries(keys.filter(key => catalog[key] !== undefined).map(key => [key, catalog[key]])))
     }
-    const endpoint = args.workspace ? 'sessions?workspace_metadata=true' : 'sessions'
+    const query = new URLSearchParams()
+    if (args.workspace) query.set('workspace_metadata', 'true')
+    if (args.include_archived === true) query.set('include_archived', 'true')
+    const endpoint = query.size ? `sessions?${query}` : 'sessions'
     return filterSessionDirectory(await client.call(prefix + endpoint, undefined, signal), args)
   }
   if (name === 'kode_sessions_archive' && capabilities.session_archive === true) {

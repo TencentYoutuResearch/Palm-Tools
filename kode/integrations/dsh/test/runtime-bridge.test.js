@@ -1530,6 +1530,7 @@ test('loaded live sessions skip redundant publications and incrementally project
   events[2] = { ...previous, data: { ...previous.data, message: { content: [{ type: 'text', text: 'rewritten' }] } } }
   await bridge.publish()
   const rebuilt = publications[2].sessions[0]
+  assert.equal(rebuilt.dto.dsh_history_replay.cold, false)
   assert.equal(rebuilt.dto.dsh_history_replay.start, true)
   assert.equal(rebuilt.dto.dsh_history_replay.finish, true)
   assert.deepEqual(rebuilt.events.map(event => event.payload.text), ['hello', 'hi', 'rewritten'])
@@ -1634,6 +1635,7 @@ test('oversized cold histories replay a bounded tail and publish later appends i
   assert.ok(firstChunks.length > 1, 'tail replay must span multiple publish chunks')
   const replayChunks = firstChunks.map(entry => entry.dto.dsh_history_replay)
   assert.ok(replayChunks.every(meta => meta.id === replayChunks[0].id), 'one replay id across all chunks')
+  assert.ok(replayChunks.every(meta => meta.cold === true), 'every cold chunk carries the history marker')
   assert.ok(replayChunks.every(meta => meta.tail_start === replayChunks[0].tail_start), 'one tail_start across all chunks')
   assert.deepEqual(replayChunks.map(meta => meta.start), replayChunks.map((_, index) => index === 0))
   assert.deepEqual(replayChunks.map(meta => meta.finish), replayChunks.map((_, index) => index === replayChunks.length - 1))
