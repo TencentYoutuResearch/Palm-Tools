@@ -422,6 +422,106 @@
             h(PanelList, { key: listKey, rows, renderFactorySlot, visibleLimit, renderRow }))
         : h('p', { className: 'kode-secondary kode-session-bot-empty' }, emptyText))
   }
+  const PANEL_FILTER_STORAGE_KEYS = {
+    botBoard: 'kode.panel.filter.botBoard',
+    tapd: 'kode.panel.filter.tapd',
+  }
+  const PANEL_FILTER_ALLOWED = {
+    botBoard: new Set(['', 'needs_user', 'in_progress', 'waiting']),
+    tapd: new Set(['', 'task', 'bug', 'story', 'other']),
+  }
+  function resolvePanelFilterStorage() {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) return localStorage
+    } catch {}
+    try {
+      if (typeof window !== 'undefined' && window?.localStorage) return window.localStorage
+    } catch {}
+    return null
+  }
+  function createPanelFilterStore(storageKey, allowed, defaultValue = '') {
+    const normalize = value => (typeof value === 'string' && allowed.has(value)) ? value : defaultValue
+    const read = () => {
+      try {
+        const storage = resolvePanelFilterStorage()
+        return storage && typeof storage.getItem === 'function' ? normalize(storage.getItem(storageKey)) : defaultValue
+      } catch {
+        return defaultValue
+      }
+    }
+    const write = value => {
+      try {
+        const storage = resolvePanelFilterStorage()
+        if (storage && typeof storage.setItem === 'function') storage.setItem(storageKey, value)
+      } catch {}
+    }
+    let current = read()
+    const listeners = new Set()
+    const notify = () => { for (const listener of listeners) listener() }
+    const onStorage = event => {
+      if (event && event.key !== null && event.key !== undefined && event.key !== storageKey) return
+      const next = event && event.key === storageKey && 'newValue' in event ? normalize(event.newValue) : read()
+      if (next === current) return
+      current = next
+      notify()
+    }
+    let listening = false
+    const startListening = () => {
+      if (listening) return
+      try {
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('storage', onStorage)
+          listening = true
+        }
+      } catch {}
+    }
+    const stopListening = () => {
+      if (!listening) return
+      listening = false
+      try {
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+          window.removeEventListener('storage', onStorage)
+        }
+      } catch {}
+    }
+    return {
+      key: storageKey,
+      getSnapshot: () => current,
+      subscribe(listener) {
+        listeners.add(listener)
+        if (listeners.size === 1) startListening()
+        return () => {
+          listeners.delete(listener)
+          if (!listeners.size) stopListening()
+        }
+      },
+      set(next) {
+        const value = normalize(next)
+        const changed = value !== current
+        current = value
+        write(value)
+        if (changed) notify()
+      },
+    }
+  }
+  const botBoardFilterStore = createPanelFilterStore(PANEL_FILTER_STORAGE_KEYS.botBoard, PANEL_FILTER_ALLOWED.botBoard, '')
+  const tapdFilterStore = createPanelFilterStore(PANEL_FILTER_STORAGE_KEYS.tapd, PANEL_FILTER_ALLOWED.tapd, '')
+  function usePanelFilter(store) {
+    const setFilter = typeof useCallback === 'function'
+      ? useCallback(next => store.set(next), [store])
+      : next => store.set(next)
+    if (typeof useSyncExternalStore === 'function') {
+      return [useSyncExternalStore(store.subscribe, store.getSnapshot), setFilter]
+    }
+    if (typeof useState === 'function') {
+      const [value, setValue] = useState(() => store.getSnapshot())
+      if (typeof useEffect === 'function') {
+        useEffect(() => store.subscribe(() => setValue(store.getSnapshot())), [store])
+      }
+      return [value, next => { store.set(next); setValue(store.getSnapshot()) }]
+    }
+    return [store.getSnapshot(), setFilter]
+  }
   function DisclosurePanelRows({ rows, renderFactorySlot, rowProps, content }) {
     const [selected, setSelected] = useState(null)
     return h(PanelList, { rows, renderFactorySlot, renderRow: row => {
@@ -1059,7 +1159,8 @@
     const [host, switchingFlag] = hostStateKey.split('\0')
     const switching = switchingFlag === '1'
     const scopeKey = `${host}:${sessionId}`
-    const [filterState, setFilterState] = useState({ key: scopeKey, value: '' })
+    const [persistedFilter, setPersistedFilter] = usePanelFilter(tapdFilterStore)
+    const prevOtherRef = useRef(null)
     const dismissal = useRowDismissal({
       sessionId, host, path: '/api/kode/tapd-dismiss', noun: kodeT('TAPD 单'),
       className: 'kode-tapd-remove', errorClassName: 'kode-tapd-remove-error',
@@ -1091,16 +1192,14 @@
     for (const entry of entries) groups[entry.type.key].push(entry)
     const hasOther = groups.other.length > 0
     useEffect(() => {
-      setFilterState(prior => {
-        if (prior.key !== scopeKey) return { key: scopeKey, value: '' }
-        if (prior.value === 'other' && !hasOther) return { key: scopeKey, value: '' }
-        return prior
-      })
-    }, [scopeKey, hasOther])
+      const prev = prevOtherRef.current
+      prevOtherRef.current = { scopeKey, hasOther, filter: persistedFilter }
+      if (prev && prev.scopeKey === scopeKey && prev.hasOther && prev.filter === 'other' && !hasOther && persistedFilter === 'other') {
+        setPersistedFilter('')
+      }
+    }, [scopeKey, hasOther, persistedFilter, setPersistedFilter])
     if (!entries.length) return null
-    const rawFilter = filterState.key === scopeKey ? filterState.value : ''
-    const activeFilter = rawFilter && (rawFilter !== 'other' || hasOther) ? rawFilter : ''
-    const selectFilter = next => setFilterState({ key: scopeKey, value: next })
+    const activeFilter = persistedFilter && (persistedFilter !== 'other' || hasOther) ? persistedFilter : ''
     const visibleDimensions = TAPD_BOARD_DIMENSIONS.filter(dim => !dim.optional || groups[dim.key].length > 0)
     const activeEntries = activeFilter ? groups[activeFilter] : entries
     const filters = [
@@ -1119,7 +1218,7 @@
       dataFilter: activeFilter || 'all',
       filterLabel: kodeT('按类型筛选'),
       filter: activeFilter,
-      onSelectFilter: selectFilter,
+      onSelectFilter: setPersistedFilter,
       filters,
       rows: activeEntries,
       listKey: `${scopeKey}:${activeFilter || 'all'}`,
@@ -1152,7 +1251,7 @@
     const host = useWorkspaceDirectory().current
     const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
     const watchData = useWatches().data
-    const [filter, setFilter] = useState(''), [busy, setBusy] = useState(false)
+    const [filter, setFilter] = usePanelFilter(botBoardFilterStore), [busy, setBusy] = useState(false)
     if (!bot) return null
     const tasks = (watchData?.tasks ?? []).filter(t => t.bot === bot.id && t.status !== 'cancelled')
     const seen = new Set(tasks.map(t => t.session_uuid).filter(Boolean))
