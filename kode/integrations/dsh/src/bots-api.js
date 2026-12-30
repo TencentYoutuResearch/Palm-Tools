@@ -56,7 +56,7 @@ const BUILDER_SKILL = new URL('../assets/skills/kode-bot-builder/SKILL.md', impo
 const BOT_FIELDS = [
   'id', 'name', 'avatar', 'banner', 'persona', 'tagline', 'skills', 'template',
   'outbound', 'backend_key', 'model', 'permission_ceiling', 'default_cwd',
-  'workspaces', 'auto_workspace_binding', 'dismissed_workspaces', 'main_session', 'pinned', 'pinned_at', 'policies', 'delegation', 'memory', 'created_at', 'updated_at',
+  'workspaces', 'auto_workspace_binding', 'dismissed_workspaces', 'main_session', 'pinned', 'pinned_at', 'policies', 'delegation', 'memory', 'evolution', 'created_at', 'updated_at',
 ]
 export const storedBot = bot => Object.fromEntries(Object.entries(bot).filter(([key]) => BOT_FIELDS.includes(key)))
 let catalog
@@ -355,6 +355,7 @@ export function botsView(roster, { runtime, hub, sessions, archived, workspaces,
         sessions: owned, connectors: botConnectors, ...voice,
       }
     }).sort(sortSidebar),
+    ...(Number.isSafeInteger(roster?.revision) ? { revision: roster.revision } : {}),
     root: roster.root ?? null,
     default_root: roster.default_root ?? null,
     agents: offered(runtime).map(profile => ({ profile_id: profile.id, name: profile.name, type: profile.type, backend_key: runtime.profiles.sharedState?.desktop_ids?.[profile.id] ?? profile.type })),
@@ -1118,13 +1119,32 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
   })
   mainConfigSync.set(backend, syncConfig)
   const saveBot = async input => {
+    const rawExpected = input.expected_version ?? input.expectedVersion
+    let expectedVersion
+    if (rawExpected !== undefined && rawExpected !== null) {
+      if (!Number.isSafeInteger(rawExpected) || rawExpected < 0) {
+        throw Object.assign(new Error('缺少有效的伙伴配置版本。'), { status: 400 })
+      }
+      expectedVersion = rawExpected
+    }
     const incoming = storedBot(input.bot)
-    const current = incoming.id ? (await backend.call(BOTS)).bots.find(row => row.id === incoming.id) : null
+    const currentRoster = incoming.id ? await backend.call(BOTS) : null
+    const current = currentRoster?.bots?.find(row => row.id === incoming.id) ?? null
+    if (expectedVersion !== undefined && Number.isSafeInteger(currentRoster?.revision) && currentRoster.revision !== expectedVersion) {
+      throw Object.assign(new Error('伙伴配置已在别处更新，请重新加载后再保存。'), { status: 409, revision: currentRoster.revision })
+    }
+    if (current && current.evolution !== undefined && !Object.hasOwn(input.bot, 'evolution')) {
+      incoming.evolution = current.evolution
+    }
     // The Kode service can only check the shape of a partner's roles. What an
     // Agent currently advertises is known here, so an added or changed route
     // is refused before anything is saved.
     await assertChangedRoleRoutes(ctx.get('kodeAgents'), incoming.delegation?.roles ?? [], current?.delegation?.roles ?? [])
-    const saved = await backend.call(BOTS, { action: 'upsert', bot: incoming })
+    const saved = await backend.call(BOTS, {
+      action: 'upsert',
+      bot: incoming,
+      ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
+    })
     const id = saved.saved_id ?? incoming.id
     if (!id) throw new Error('伙伴已保存，但 Kode 服务未返回编号，请更新 Kode 后再修改它的配置。')
     invalidateDetails()
@@ -1503,6 +1523,12 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       return send(res, 400, { error: 'Unknown bot action' })
     } catch (error) {
       if (error.status === 404) return send(res, 503, { code: 'KODE_SERVICE_UPDATE_REQUIRED', error: 'Kode 服务版本较旧，需要更新并重启后才能使用伙伴。' })
+      if (error.status === 409 || /configuration changed/.test(String(error.message ?? ''))) {
+        return send(res, 409, {
+          error: '伙伴配置已在别处更新，请重新加载后再保存。',
+          ...(Number.isSafeInteger(error.revision) ? { revision: error.revision } : {}),
+        })
+      }
       return send(res, 400, { error: error.message })
     }
   } })

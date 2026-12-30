@@ -32627,6 +32627,78 @@
       "de": "Delegationseinstellungen für @{name} gespeichert. {n} aktive Rolle(n); neue Delegationen greifen sofort.",
       "ru": "Настройки делегирования @{name} сохранены: активно ролей — {n}; новые делегирования применяются сразу.",
       "pt": "Configurações de delegação de @{name} salvas. {n} função(ões) ativa(s); novas delegações já usam esta configuração."
+    },
+    "伙伴配置已在别处更新，请重新加载后再保存。": {
+      "en": "Partner configuration was updated elsewhere. Reload before saving.",
+      "ja": "パートナー設定が別の場所で更新されました。再読み込みしてから保存してください。",
+      "es": "La configuración del compañero se actualizó en otro lugar. Recarga antes de guardar.",
+      "fr": "La configuration du partenaire a été modifiée ailleurs. Rechargez avant d'enregistrer.",
+      "de": "Die Partnerkonfiguration wurde anderswo aktualisiert. Bitte vor dem Speichern neu laden.",
+      "ru": "Настройки партнёра изменены в другом месте. Обновите данные перед сохранением.",
+      "pt": "A configuração do parceiro foi atualizada em outro lugar. Recarregue antes de salvar."
+    },
+    "伙伴配置已在别处更新，未覆盖最新保存。": {
+      "en": "Partner configuration was updated elsewhere; latest save was not overwritten.",
+      "ja": "パートナー設定が別の場所で更新されたため、最新の保存内容は上書きされませんでした。",
+      "es": "La configuración del compañero cambió en otro lugar; no se sobrescribió el último guardado.",
+      "fr": "La configuration du partenaire a changé ailleurs ; le dernier enregistrement n'a pas été écrasé.",
+      "de": "Die Partnerkonfiguration wurde anderswo geändert; der letzte Stand wurde nicht überschrieben.",
+      "ru": "Настройки партнёра были изменены в другом месте; последнее сохранение не перезаписано.",
+      "pt": "A configuração do parceiro foi alterada em outro lugar; a última gravação não foi sobrescrita."
+    },
+    "伙伴 @{name} 的配置已在别处更新，请重新加载最新配置并重算 Diff 后确认": {
+      "en": "Partner @{name}'s configuration was updated elsewhere. Reload latest settings and recompute diff before confirming.",
+      "ja": "パートナー @{name} の設定が別の場所で更新されました。最新設定を再読み込みして差分を再計算してから確定してください。",
+      "es": "La configuración de @{name} cambió en otro lugar. Recarga la configuración más reciente y recalcula las diferencias antes de confirmar.",
+      "fr": "La configuration de @{name} a changé ailleurs. Rechargez la dernière configuration et recalculez le diff avant de confirmer.",
+      "de": "Die Konfiguration von @{name} wurde anderswo geändert. Bitte aktuelle Konfiguration neu laden und Diff neu berechnen.",
+      "ru": "Настройки партнёра @{name} изменились в другом месте. Загрузите актуальную конфигурацию и пересчитайте diff перед подтверждением.",
+      "pt": "A configuração de @{name} foi alterada em outro lugar. Recarregue as configurações mais recentes e recalcule o diff antes de confirmar."
+    },
+    "去伙伴设置查看": {
+      "en": "View partner settings",
+      "ja": "パートナー設定で見る",
+      "es": "Ver ajustes del compañero",
+      "fr": "Voir les réglages du partenaire",
+      "de": "Partnereinstellungen öffnen",
+      "ru": "Открыть настройки партнёра",
+      "pt": "Ver configurações do parceiro"
+    },
+    "重新加载伙伴配置并重算 Diff": {
+      "en": "Reload partner settings & recompute diff",
+      "ja": "パートナー設定を再読み込みして差分を再計算",
+      "es": "Recargar configuración del compañero y recalcular diff",
+      "fr": "Recharger le partenaire et recalculer le diff",
+      "de": "Partnerkonfiguration neu laden & Diff neu berechnen",
+      "ru": "Обновить настройки партнёра и пересчитать diff",
+      "pt": "Recarregar configurações do parceiro e recalcular diff"
+    },
+    "伙伴配置已在别处更新，未覆盖最新保存。点击下方按钮将拉取最新伙伴配置并重新计算 Diff。": {
+      "en": "Partner configuration changed elsewhere; latest save was preserved. Click below to fetch the latest partner settings and recompute the diff.",
+      "ja": "パートナー設定が別の場所で更新されたため、最新の保存内容は保持されました。下のボタンから最新設定を取得して差分を再計算してください。",
+      "es": "La configuración del compañero cambió en otro lugar y se conservó el último guardado. Pulsa abajo para recargar y recalcular las diferencias.",
+      "fr": "La configuration du partenaire a changé ailleurs et le dernier enregistrement a été conservé. Cliquez ci-dessous pour recharger et recalculer le diff.",
+      "de": "Die Partnerkonfiguration wurde anderswo geändert; der letzte Stand blieb erhalten. Unten klicken, um neu zu laden und den Diff neu zu berechnen.",
+      "ru": "Настройки партнёра изменились в другом месте; последнее сохранение сохранено. Нажмите ниже, чтобы загрузить актуальные данные и пересчитать diff.",
+      "pt": "A configuração do parceiro mudou em outro lugar e a última gravação foi mantida. Clique abaixo para buscar os dados mais recentes e recalcular o diff."
+    },
+    "已基于伙伴最新配置（r{rev}）重算 Diff，确认无误后即可应用。": {
+      "en": "Diff recomputed from latest partner settings (r{rev}). Review and apply when ready.",
+      "ja": "最新のパートナー設定（r{rev}）に基づいて差分を再計算しました。確認のうえ適用できます。",
+      "es": "Diferencias recalculadas con la configuración más reciente del compañero (r{rev}). Revisa y aplica cuando estés listo.",
+      "fr": "Diff recalculé sur la dernière configuration du partenaire (r{rev}). Vérifiez puis appliquez.",
+      "de": "Diff anhand der neuesten Partnerkonfiguration (r{rev}) neu berechnet. Nach Prüfung anwenden.",
+      "ru": "Diff пересчитан на основе актуальных настроек партнёра (r{rev}). Проверьте и примените.",
+      "pt": "Diff recalculado a partir das configurações mais recentes do parceiro (r{rev}). Revise e aplique quando estiver pronto."
+    },
+    "已重新拉取伙伴最新配置并重算 Diff，确认无误后即可应用。": {
+      "en": "Fetched latest partner settings and recomputed diff. Review and apply when ready.",
+      "ja": "最新のパートナー設定を再取得して差分を再計算しました。確認のうえ適用できます。",
+      "es": "Se recargó la configuración más reciente del compañero y se recalculó el diff. Revisa y aplica cuando estés listo.",
+      "fr": "Dernière configuration du partenaire rechargée et diff recalculé. Vérifiez puis appliquez.",
+      "de": "Neueste Partnerkonfiguration geladen und Diff neu berechnet. Nach Prüfung anwenden.",
+      "ru": "Актуальные настройки партнёра загружены, diff пересчитан. Проверьте и примените.",
+      "pt": "Configurações mais recentes do parceiro carregadas e diff recalculado. Revise e aplique quando estiver pronto."
     }
   }
 }

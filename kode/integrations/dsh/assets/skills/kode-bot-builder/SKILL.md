@@ -55,8 +55,8 @@ description: Guide the user through creating a Kode 伙伴 (bot) by conversation
 1. **关键误区提示（快照拷贝机制）**：新建伙伴时，Kode 默认会把**当时**的全局职责快照拷贝进 `bot.delegation.roles`；之后再去修改全局委派职责，**不会自动同步到已建伙伴**。
 2. **对话提案卡方式（推荐）**：后续在对话中可直接生成 `kode-delegation-roles` 提案卡，并指定 `scope: "bot"` + `botId`（不再限于 `scope: "global"`），支持修改该伙伴的 `enabled`、`triggerPrompt`（兼容 `trigger_prompt`）、`roles` 增删改，或传 `"delegation": null` 将其重置回自动继承全局。
 3. **UI 精确操作路径**：
-   - `伙伴设置 → 委派 → 委派模式选「独立开启」→ 保存职责（只是草稿）→ 顶部栏点「保存更改」才落盘`。
-   - **避坑**：全局设置里的「用对话配置职责」默认只改全局，不会自动覆盖已保存独立快照的伙伴；伙伴设置里点单条职责的「保存职责」仅保存草稿，必须点击顶部栏「保存更改」才真正写入。
+   - 打开 `伙伴设置 → 委派`：切换「委派模式」（如选「独立开启」）与修改「触发规则提示词」会**直接修改页面草稿**；若在下方职责编辑器内新增或编辑职责，需先在编辑器内点击「保存职责」（**仅写入草稿**）；最后都**必须点击顶部栏的「保存更改」才真正落盘生效**。
+   - **避坑**：全局设置里的「用对话配置职责」默认只改全局，不会自动覆盖已保存独立快照的伙伴；伙伴委派页修改模式/提示词或点完「保存职责」后，务必点击顶部栏「保存更改」才真正写入。
 4. **官方内置 `kode` CLI 路径与安全用法**：
    - macOS 内置 CLI 路径：`/Applications/Kode.app/Contents/Resources/bin/kode`
    - 常用命令：`kode bot list` / `kode bot show <bot>` / `kode bot update <bot>` / `kode bot role list|upsert|remove <bot>` / `kode bot export <bot> -o backup.json` / `kode bot apply -f partner.json`。

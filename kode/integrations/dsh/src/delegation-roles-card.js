@@ -36,7 +36,7 @@ export function createDelegationRolesProposalKit() {
     'id', 'name', 'avatar', 'banner', 'persona', 'tagline', 'skills', 'template',
     'outbound', 'backend_key', 'model', 'permission_ceiling', 'default_cwd',
     'workspaces', 'auto_workspace_binding', 'dismissed_workspaces', 'main_session',
-    'pinned', 'pinned_at', 'policies', 'delegation', 'memory', 'created_at', 'updated_at',
+    'pinned', 'pinned_at', 'policies', 'delegation', 'memory', 'evolution', 'created_at', 'updated_at',
   ]
 
   const OP_ALIASES = Object.assign(Object.create(null), {
@@ -1103,6 +1103,7 @@ export function createDelegationRolesProposalKit() {
       const [serverState, setServerState] = useState({
         loading: true,
         revision: null,
+        botsRevision: null,
         roles: [],
         globalRoles: [],
         profiles: null,
@@ -1200,6 +1201,8 @@ export function createDelegationRolesProposalKit() {
                 if (Array.isArray(rolesBody?.profiles)) serverProfiles = rolesBody.profiles
               }
             }
+            const rawBotsRev = botsBody?.revision ?? botsBody?.version
+            const botsRevision = Number.isSafeInteger(rawBotsRev) && rawBotsRev >= 0 ? rawBotsRev : null
             const matchedBot = botsBody.bots.find(b => b?.id === activeProposal.botId) || null
             const effectiveRoles = Array.isArray(matchedBot?.delegation?.roles)
               ? matchedBot.delegation.roles
@@ -1207,6 +1210,7 @@ export function createDelegationRolesProposalKit() {
             const next = {
               loading: false,
               revision: globalRevision,
+              botsRevision,
               roles: effectiveRoles,
               globalRoles,
               profiles: serverProfiles,
@@ -1232,6 +1236,7 @@ export function createDelegationRolesProposalKit() {
           const next = {
             loading: false,
             revision: data.revision,
+            botsRevision: null,
             roles: data.roles,
             globalRoles: data.roles,
             profiles: Array.isArray(data.profiles) ? data.profiles : null,
@@ -1494,6 +1499,7 @@ export function createDelegationRolesProposalKit() {
               id: targetBot.id,
               delegation: built.delegation,
             }
+            const beforeBotsRevision = Number.isSafeInteger(serverState.botsRevision) ? serverState.botsRevision : null
             const res = await fetchHost('/api/kode/bots', {
               method: 'POST',
               credentials: 'same-origin',
@@ -1503,6 +1509,7 @@ export function createDelegationRolesProposalKit() {
               body: JSON.stringify({
                 action: 'upsert',
                 bot: nextBot,
+                ...(beforeBotsRevision !== null ? { expected_version: beforeBotsRevision } : {}),
               }),
             }, 'local')
             if (signal.aborted || !isCurrent(runCode)) {
@@ -1512,6 +1519,19 @@ export function createDelegationRolesProposalKit() {
             const result = await parseHostJson(res)
             if (signal.aborted || !isCurrent(runCode)) {
               dropTransientApplyingRun(runCode)
+              return
+            }
+            if (res.status === 409) {
+              const serverRev = Number.isSafeInteger(result?.revision)
+                ? result.revision
+                : (Number.isSafeInteger(result?.version) ? result.version : null)
+              publishRun({
+                phase: 'conflict',
+                scope: 'bot',
+                beforeRevision: beforeBotsRevision,
+                serverRevision: serverRev,
+                conflictMessage: result?.error || kodeT('伙伴配置已在别处更新，未覆盖最新保存。'),
+              }, runCode)
               return
             }
             if (!res.ok) {
@@ -1533,11 +1553,16 @@ export function createDelegationRolesProposalKit() {
             const savedRoles = built.delegation === null
               ? serverState.globalRoles
               : (Array.isArray(savedBot?.delegation?.roles) ? savedBot.delegation.roles : built.delegation.roles)
+            const rawAfterRev = result?.revision ?? result?.version
+            const afterBotsRevision = Number.isSafeInteger(rawAfterRev) && rawAfterRev >= 0
+              ? rawAfterRev
+              : (beforeBotsRevision !== null ? beforeBotsRevision + 1 : null)
 
             if (isCurrent(runCode)) {
               setServerState(prev => ({
                 ...prev,
                 loading: false,
+                botsRevision: afterBotsRevision,
                 roles: savedRoles,
                 bots: savedBots,
                 botsReady: true,
@@ -1739,7 +1764,11 @@ export function createDelegationRolesProposalKit() {
         if (signal.aborted || !isCurrent(runCode)) return
         setReloadingConflict(false)
         if (latest) {
-          publishRun({ phase: 'pending', recomputedRevision: latest.revision }, runCode)
+          publishRun({
+            phase: 'pending',
+            recomputedRevision: isBotScope ? latest.botsRevision : latest.revision,
+            ...(isBotScope ? { recomputedBot: true } : {}),
+          }, runCode)
         }
       }
 
@@ -2060,11 +2089,13 @@ export function createDelegationRolesProposalKit() {
           ? (runState.resetToGlobal
             ? kodeT('已将伙伴 @{name} 重置为继承全局委派配置', { name: targetBotName })
             : kodeT('已写入伙伴 @{name} 委派配置 · 共应用 {n} 项变更', { name: targetBotName, n: runState.appliedCount ?? 0 }))
-          : proposal.resetToGlobal
-            ? kodeT('作用域：伙伴 @{name}（{id}）· 将重置为继承全局委派配置', { name: targetBotName, id: proposal.botId })
-            : isSingleCreate
-              ? kodeT('将新增至伙伴 @{name}（{id}）委派职责 · role_id: {roleId}', { name: targetBotName, id: proposal.botId, roleId: entries[0].roleId })
-              : kodeT('作用域：伙伴 @{name}（{id}）· {mode}', { name: targetBotName, id: proposal.botId, mode: botModeLabel }))
+          : isConflict
+            ? kodeT('伙伴 @{name} 的配置已在别处更新，请重新加载最新配置并重算 Diff 后确认', { name: targetBotName })
+            : proposal.resetToGlobal
+              ? kodeT('作用域：伙伴 @{name}（{id}）· 将重置为继承全局委派配置', { name: targetBotName, id: proposal.botId })
+              : isSingleCreate
+                ? kodeT('将新增至伙伴 @{name}（{id}）委派职责 · role_id: {roleId}', { name: targetBotName, id: proposal.botId, roleId: entries[0].roleId })
+                : kodeT('作用域：伙伴 @{name}（{id}）· {mode}', { name: targetBotName, id: proposal.botId, mode: botModeLabel }))
         : (isApplied
           ? kodeT('已写入全局委派职责（r{from} → r{to}）· 共应用 {n} 项变更', {
             from: runState.beforeRevision ?? 0,
@@ -2142,9 +2173,12 @@ export function createDelegationRolesProposalKit() {
             isBotScope ? kodeT('去伙伴设置查看 ↗') : '去设置查看 ↗'))
         : isConflict
           ? h('div', { className: 'kode-dr-footer-actions' },
-            h(Button, { variant: 'outline', size: 'sm', onClick: openDelegationSettings }, '去设置查看'),
+            h(Button, { variant: 'outline', size: 'sm', onClick: openDelegationSettings },
+              isBotScope ? kodeT('去伙伴设置查看') : '去设置查看'),
             h(Button, { variant: 'primary', size: 'sm', disabled: reloadingConflict, onClick: () => void recomputeFromLatest() },
-              reloadingConflict ? '正在拉取…' : '基于最新 revision 重算 Diff'))
+              reloadingConflict
+                ? '正在拉取…'
+                : (isBotScope ? kodeT('重新加载伙伴配置并重算 Diff') : '基于最新 revision 重算 Diff')))
           : h('div', { className: 'kode-dr-footer-actions' },
             h(Button, {
               variant: 'outline',
@@ -2210,11 +2244,17 @@ export function createDelegationRolesProposalKit() {
           h('span', { 'aria-hidden': true }, '⚠'),
           h('div', { className: 'kode-dr-notice-copy' },
             h('strong', null, '版本冲突（409）：'),
-            runState.conflictMessage || '职责配置已更新，未覆盖最新保存。点击下方按钮将拉取最新职责列表并重新计算 Diff。')),
-        !isConflict && !isApplied && runState.recomputedRevision != null && h('div', { className: 'kode-dr-notice is-ok', role: 'status' },
+            runState.conflictMessage || (isBotScope
+              ? kodeT('伙伴配置已在别处更新，未覆盖最新保存。点击下方按钮将拉取最新伙伴配置并重新计算 Diff。')
+              : '职责配置已更新，未覆盖最新保存。点击下方按钮将拉取最新职责列表并重新计算 Diff。'))),
+        !isConflict && !isApplied && (runState.recomputedRevision != null || runState.recomputedBot) && h('div', { className: 'kode-dr-notice is-ok', role: 'status' },
           h('span', { 'aria-hidden': true }, '✓'),
           h('div', { className: 'kode-dr-notice-copy' },
-            kodeT('已基于服务端最新 r{rev} 重算 Diff，确认无误后即可应用。', { rev: runState.recomputedRevision }))),
+            isBotScope
+              ? (runState.recomputedRevision != null
+                ? kodeT('已基于伙伴最新配置（r{rev}）重算 Diff，确认无误后即可应用。', { rev: runState.recomputedRevision })
+                : kodeT('已重新拉取伙伴最新配置并重算 Diff，确认无误后即可应用。'))
+              : kodeT('已基于服务端最新 r{rev} 重算 Diff，确认无误后即可应用。', { rev: runState.recomputedRevision }))),
         !isConflict && !isApplied && runState.recomputedRevision == null && revisionChangedFromProposal && h('div', { className: 'kode-dr-notice is-warn', role: 'status' },
           h('span', { 'aria-hidden': true }, '⚠'),
           h('div', { className: 'kode-dr-notice-copy' },

@@ -781,7 +781,9 @@ test('client wiring, skill rules, delegationEditorPrompt, CSS token safety, and 
     assert.match(doc, /\/Applications\/Kode\.app\/Contents\/Resources\/bin\/kode/, `${label} SKILL.md must document built-in kode CLI path`)
     assert.match(doc, /kode bot export[\s\S]*apply/, `${label} SKILL.md must recommend export before apply`)
     assert.match(doc, /bot\.delegation\.roles/, `${label} SKILL.md must explain snapshot copy into bot.delegation.roles`)
-    assert.match(doc, /伙伴设置\s*→\s*委派\s*→\s*委派模式选「独立开启」→\s*保存职责（只是草稿）→\s*顶部栏点「保存更改」才落盘/, `${label} SKILL.md must document exact UI save path`)
+    assert.match(doc, /伙伴设置\s*→\s*委派/, `${label} SKILL.md must document partner delegation UI path`)
+    assert.match(doc, /委派模式.*独立开启.*触发规则提示词.*草稿/, `${label} SKILL.md must note mode/prompt update draft directly`)
+    assert.match(doc, /保存职责[\s\S]*保存更改/, `${label} SKILL.md must distinguish role editor draft save vs topbar Save Changes`)
     assert.match(doc, /用对话配置职责/, `${label} SKILL.md must warn about global dialog editor scope`)
   }
 
@@ -1380,11 +1382,19 @@ test('scope: "bot" + botId parser, diff, payload builder, self-delegation guard,
 
   // 2) Diff flags unknown/archived botId and self-delegation
   const profiles = [{ id: 'builtin-claude', name: 'Claude Code', type: 'claude' }]
+  const sampleEvolution = {
+    charter: '主动发现性能回归并提出最小修复方案',
+    signals: [{ kind: 'git', reference: 'main' }],
+    trust_overrides: { perf: 'l2' },
+    daily_attention_cap: 3,
+    category_cooldown_ms: { perf: 3600000 },
+  }
   const bots = [
     {
       id: 'bot_arch_01',
       name: '架构师伙伴',
       backend_key: 'claude',
+      evolution: structuredClone(sampleEvolution),
       delegation: {
         enabled: null,
         triggerPrompt: null,
@@ -1427,6 +1437,7 @@ test('scope: "bot" + botId parser, diff, payload builder, self-delegation guard,
   let openedBotTarget = null
   let auditCalls = 0
   let currentBots = structuredClone(bots)
+  let botsRevision = 9
 
   const harness = createStrictReactHarness()
   const { DelegationRolesProposalCard } = buildDelegationRolesCardComponent({
@@ -1448,7 +1459,7 @@ test('scope: "bot" + botId parser, diff, payload builder, self-delegation guard,
     parseHostJson: res => res.json(),
     fetchHost: async (path, init) => {
       if (path === '/api/kode/bots' && (!init?.method || init.method === 'GET')) {
-        return { ok: true, status: 200, json: async () => ({ bots: structuredClone(currentBots) }) }
+        return { ok: true, status: 200, json: async () => ({ revision: botsRevision, bots: structuredClone(currentBots) }) }
       }
       if (path === '/api/kode/delegation-roles' && (!init?.method || init.method === 'GET')) {
         return { ok: true, status: 200, json: async () => ({ revision: 5, roles: [] }) }
@@ -1457,8 +1468,9 @@ test('scope: "bot" + botId parser, diff, payload builder, self-delegation guard,
         const body = JSON.parse(init.body)
         upserts.push(body)
         assert.equal(body.action, 'upsert')
-        currentBots = currentBots.map(b => (b.id === body.bot.id ? { ...b, delegation: body.bot.delegation } : b))
-        return { ok: true, status: 200, json: async () => ({ saved_id: body.bot.id, bots: structuredClone(currentBots) }) }
+        botsRevision++
+        currentBots = currentBots.map(b => (b.id === body.bot.id ? { ...body.bot } : b))
+        return { ok: true, status: 200, json: async () => ({ revision: botsRevision, saved_id: body.bot.id, bots: structuredClone(currentBots) }) }
       }
       if (path === '/api/kode/delegation-roles/audit' && init?.method === 'POST') {
         auditCalls++
@@ -1496,7 +1508,9 @@ test('scope: "bot" + botId parser, diff, payload builder, self-delegation guard,
   tree = harness.render(DelegationRolesProposalCard, { code: botUpdateCode, streaming: false })
   assert.equal(tree.props['data-phase'], 'applied')
   assert.equal(upserts.length, 1)
+  assert.equal(upserts[0].expected_version, 9)
   assert.equal(upserts[0].bot.id, 'bot_arch_01')
+  assert.deepEqual(upserts[0].bot.evolution, sampleEvolution, 'scope: "bot" upsert must preserve evolution')
   assert.equal(upserts[0].bot.delegation.enabled, true)
   assert.equal(upserts[0].bot.delegation.triggerPrompt, '遇到跨模块改造先拆派')
   assert.deepEqual(upserts[0].bot.delegation.roles.map(r => r.id), ['code-review', 'sec-audit'])
@@ -1528,8 +1542,10 @@ test('scope: "bot" + botId parser, diff, payload builder, self-delegation guard,
   tree = harness.render(DelegationRolesProposalCard, { code: resetCode, streaming: false })
   assert.equal(tree.props['data-phase'], 'applied')
   assert.equal(upserts.length, 2)
+  assert.equal(upserts[1].expected_version, 10)
   assert.equal(Object.hasOwn(upserts[1].bot, 'delegation'), true)
   assert.equal(upserts[1].bot.delegation, null)
+  assert.deepEqual(upserts[1].bot.evolution, sampleEvolution, 'delegation: null reset must preserve evolution')
 
   // 5) Switch to unknown botId -> blocked with ERR_BOT_UNAVAILABLE and disabled confirm button
   const unknownBotCode = JSON.stringify({
@@ -1544,6 +1560,108 @@ test('scope: "bot" + botId parser, diff, payload builder, self-delegation guard,
   assert.match(textOf(tree), /ERR_BOT_UNAVAILABLE/)
   const blockedBtn = collectNodes(tree, n => n.type === 'Button' && n.props?.variant === 'primary')[0]
   assert.equal(blockedBtn.props.disabled, true)
+  harness.unmount()
+})
+
+test('scope: "bot" sends expected_version optimistic lock, handles HTTP 409 without overwriting, and retries cleanly after recompute', async () => {
+  const profiles = [{ id: 'builtin-claude', name: 'Claude Code', type: 'claude' }]
+  const evolution = { charter: '守住主干质量', signals: [], trust_overrides: {}, daily_attention_cap: 2, category_cooldown_ms: {} }
+  let serverRevision = 11
+  let serverBots = [
+    {
+      id: 'bot_arch_01',
+      name: '架构师伙伴',
+      backend_key: 'claude',
+      evolution: structuredClone(evolution),
+      delegation: {
+        enabled: null,
+        triggerPrompt: null,
+        roles: [{ id: 'code-review', name: '代码审查', description: '审查', targetKind: 'agent', profileId: 'builtin-claude', enabled: true }],
+      },
+    },
+  ]
+  const posted = []
+  let simulateConcurrentChange = true
+
+  const harness = createStrictReactHarness()
+  const { DelegationRolesProposalCard } = buildDelegationRolesCardComponent({
+    React: harness.React,
+    h,
+    kodeT,
+    Button: 'Button',
+    Failure: 'Failure',
+    IconLoadingOutlineRegular: 'IconLoading',
+    directory: () => ({ subscribe: () => () => {}, getSnapshot: () => ({ data: { profiles }, busy: false, error: '' }), load: async () => {} }),
+    useBotsData: () => ({ bots: serverBots }),
+    parseHostJson: res => res.json(),
+    fetchHost: async (path, init) => {
+      if (path === '/api/kode/bots' && (!init?.method || init.method === 'GET')) {
+        return { ok: true, status: 200, json: async () => ({ revision: serverRevision, bots: structuredClone(serverBots) }) }
+      }
+      if (path === '/api/kode/delegation-roles' && (!init?.method || init.method === 'GET')) {
+        return { ok: true, status: 200, json: async () => ({ revision: 3, roles: [] }) }
+      }
+      if (path === '/api/kode/bots' && init?.method === 'POST') {
+        const body = JSON.parse(init.body)
+        posted.push(body)
+        if (simulateConcurrentChange) {
+          simulateConcurrentChange = false
+          serverRevision = 12
+          serverBots[0].delegation.triggerPrompt = '别处刚刚更新的提示词'
+          return { ok: false, status: 409, json: async () => ({ error: '伙伴配置已在别处更新，请重新加载后再保存。', revision: serverRevision }) }
+        }
+        assert.equal(body.expected_version, serverRevision)
+        serverRevision++
+        serverBots = serverBots.map(b => (b.id === body.bot.id ? { ...body.bot } : b))
+        return { ok: true, status: 200, json: async () => ({ revision: serverRevision, saved_id: body.bot.id, bots: structuredClone(serverBots) }) }
+      }
+      return { ok: true, status: 200, json: async () => ({ checkedAt: Date.now(), routes: 1, issues: [] }) }
+    },
+  })
+
+  const code = JSON.stringify({
+    version: 1,
+    scope: 'bot',
+    botId: 'bot_arch_01',
+    enabled: true,
+    operations: [
+      { op: 'create', role: { id: 'sec-audit', name: '安全审计', description: '只读审计', profileId: 'builtin-claude', readOnly: true } },
+    ],
+  })
+
+  harness.render(DelegationRolesProposalCard, { code, streaming: false })
+  await flush()
+  let tree = harness.render(DelegationRolesProposalCard, { code, streaming: false })
+  assert.equal(tree.props['data-phase'], 'pending')
+
+  // First click sends expected_version: 11 -> server returns 409 -> card enters conflict phase without overwriting
+  collectNodes(tree, n => n.type === 'Button' && n.props?.variant === 'primary')[0].props.onClick()
+  await flush()
+  tree = harness.render(DelegationRolesProposalCard, { code, streaming: false })
+  assert.equal(tree.props['data-phase'], 'conflict')
+  assert.equal(posted.length, 1)
+  assert.equal(posted[0].expected_version, 11)
+  assert.match(textOf(tree), /版本冲突（409）/)
+  assert.match(textOf(tree), /重新加载伙伴配置并重算 Diff/)
+
+  // Click reload & recompute -> fetches revision 12 and keeps concurrent triggerPrompt intact
+  const reloadBtn = collectNodes(tree, n => n.type === 'Button' && textOf(n).includes('重新加载伙伴配置并重算 Diff'))[0]
+  assert.ok(reloadBtn)
+  reloadBtn.props.onClick()
+  await flush()
+  tree = harness.render(DelegationRolesProposalCard, { code, streaming: false })
+  assert.equal(tree.props['data-phase'], 'pending')
+  assert.match(textOf(tree), /r12/)
+
+  // Second click sends expected_version: 12 -> succeeds and preserves concurrent triggerPrompt + evolution
+  collectNodes(tree, n => n.type === 'Button' && n.props?.variant === 'primary')[0].props.onClick()
+  await flush()
+  tree = harness.render(DelegationRolesProposalCard, { code, streaming: false })
+  assert.equal(tree.props['data-phase'], 'applied')
+  assert.equal(posted.length, 2)
+  assert.equal(posted[1].expected_version, 12)
+  assert.equal(posted[1].bot.delegation.triggerPrompt, '别处刚刚更新的提示词')
+  assert.deepEqual(posted[1].bot.evolution, evolution)
   harness.unmount()
 })
 
