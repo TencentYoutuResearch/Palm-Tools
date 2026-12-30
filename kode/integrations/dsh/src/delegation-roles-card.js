@@ -14,11 +14,30 @@ export function createDelegationRolesProposalKit() {
   const ENVELOPE_ALIASES = Object.assign(Object.create(null), {
     version: 'version',
     scope: 'scope',
+    botId: 'botId',
+    bot_id: 'botId',
     baseRevision: 'baseRevision',
     base_revision: 'baseRevision',
     title: 'title',
+    enabled: 'enabled',
+    triggerPrompt: 'triggerPrompt',
+    trigger_prompt: 'triggerPrompt',
+    delegation: 'delegation',
     operations: 'operations',
   })
+
+  const BOT_DELEGATION_ALIASES = Object.assign(Object.create(null), {
+    enabled: 'enabled',
+    triggerPrompt: 'triggerPrompt',
+    trigger_prompt: 'triggerPrompt',
+  })
+
+  const BOT_STORAGE_FIELDS = [
+    'id', 'name', 'avatar', 'banner', 'persona', 'tagline', 'skills', 'template',
+    'outbound', 'backend_key', 'model', 'permission_ceiling', 'default_cwd',
+    'workspaces', 'auto_workspace_binding', 'dismissed_workspaces', 'main_session',
+    'pinned', 'pinned_at', 'policies', 'delegation', 'memory', 'created_at', 'updated_at',
+  ]
 
   const OP_ALIASES = Object.assign(Object.create(null), {
     op: 'op',
@@ -229,35 +248,31 @@ export function createDelegationRolesProposalKit() {
     return out
   }
 
-  /** Parse and strictly validate a ```kode-delegation-roles JSON proposal block. */
-  function parseDelegationRolesProposal(code) {
-    let raw
-    try { raw = JSON.parse(code) } catch {
-      throw new Error('提案数据不是有效的 JSON，请让对话重新输出委派职责提案卡。')
-    }
-    const env = mapAliasedObject(raw, ENVELOPE_ALIASES, '委派职责提案')
-    const version = env.version === undefined ? 1 : env.version
-    if (version !== 1) throw new Error(`不支持的提案版本：${String(version)}，当前仅支持 version: 1。`)
-    const scope = env.scope === undefined ? 'global' : env.scope
-    if (scope !== 'global') throw new Error('当前仅支持全局作用域（scope: "global"）的委派职责提案。')
-    let baseRevision = null
-    if (env.baseRevision !== undefined && env.baseRevision !== null) {
-      if (!Number.isSafeInteger(env.baseRevision) || env.baseRevision < 0) {
-        throw new Error('baseRevision 必须是非负整数。')
-      }
-      baseRevision = env.baseRevision
-    }
-    const title = env.title !== undefined && env.title !== null
-      ? normalizeText(env.title, 120, '提案标题', false)
-      : ''
-    if (!Array.isArray(env.operations) || env.operations.length === 0) {
-      throw new Error('提案缺少有效的 operations 变更列表（至少 1 项操作）。')
-    }
-    if (env.operations.length > MAX_ROLES) {
-      throw new Error(`单次提案最多包含 ${MAX_ROLES} 项操作。`)
-    }
+  function normalizeOptionalTriggerPrompt(raw) {
+    if (raw === null) return null
+    if (typeof raw !== 'string') throw new Error('triggerPrompt 必须是文本或 null。')
+    const trimmed = raw.trim()
+    if (!trimmed) return null
+    return normalizeText(trimmed, 4000, '触发规则提示词', true)
+  }
 
-    const operations = env.operations.map((rawOp, index) => {
+  function formatBotDelegationMode(value) {
+    if (value === true) return '独立开启'
+    if (value === false) return '停用委派'
+    return '跟随全局'
+  }
+
+  function pickStoredBotFields(bot) {
+    const out = {}
+    if (!bot || typeof bot !== 'object') return out
+    for (const key of BOT_STORAGE_FIELDS) {
+      if (Object.hasOwn(bot, key) && bot[key] !== undefined) out[key] = bot[key]
+    }
+    return out
+  }
+
+  function parseProposalOperations(rawOperations) {
+    return rawOperations.map((rawOp, index) => {
       const mapped = mapAliasedObject(rawOp, OP_ALIASES, `第 ${index + 1} 项操作`)
       const op = typeof mapped.op === 'string' ? mapped.op.trim().toLowerCase() : ''
       if (!VALID_OPS.has(op)) throw new Error(`第 ${index + 1} 项操作类型无效：${String(mapped.op ?? '')}`)
@@ -323,12 +338,134 @@ export function createDelegationRolesProposalKit() {
         roleId: outerId,
       }
     })
+  }
+
+  /** Parse and strictly validate a ```kode-delegation-roles JSON proposal block. */
+  function parseDelegationRolesProposal(code) {
+    let raw
+    try { raw = JSON.parse(code) } catch {
+      throw new Error('提案数据不是有效的 JSON，请让对话重新输出委派职责提案卡。')
+    }
+    const env = mapAliasedObject(raw, ENVELOPE_ALIASES, '委派职责提案')
+    const version = env.version === undefined ? 1 : env.version
+    if (version !== 1) throw new Error(`不支持的提案版本：${String(version)}，当前仅支持 version: 1。`)
+    const scope = env.scope === undefined ? 'global' : env.scope
+    if (scope !== 'global' && scope !== 'bot') {
+      throw new Error('不支持的作用域（scope），仅支持 "global" 或 "bot"。')
+    }
+    let baseRevision = null
+    if (env.baseRevision !== undefined && env.baseRevision !== null) {
+      if (!Number.isSafeInteger(env.baseRevision) || env.baseRevision < 0) {
+        throw new Error('baseRevision 必须是非负整数。')
+      }
+      baseRevision = env.baseRevision
+    }
+    const title = env.title !== undefined && env.title !== null
+      ? normalizeText(env.title, 120, '提案标题', false)
+      : ''
+
+    if (scope === 'global') {
+      if (
+        (Object.hasOwn(env, 'botId') && env.botId !== undefined)
+        || (Object.hasOwn(env, 'enabled') && env.enabled !== undefined)
+        || (Object.hasOwn(env, 'triggerPrompt') && env.triggerPrompt !== undefined)
+        || (Object.hasOwn(env, 'delegation') && env.delegation !== undefined)
+      ) {
+        throw new Error('全局作用域（scope: "global"）不支持 botId / enabled / triggerPrompt / delegation 字段，如需修改单伙伴配置请设置 scope: "bot"。')
+      }
+      if (!Array.isArray(env.operations) || env.operations.length === 0) {
+        throw new Error('提案缺少有效的 operations 变更列表（至少 1 项操作）。')
+      }
+      if (env.operations.length > MAX_ROLES) {
+        throw new Error(`单次提案最多包含 ${MAX_ROLES} 项操作。`)
+      }
+      return {
+        version: 1,
+        scope: 'global',
+        baseRevision,
+        title,
+        operations: parseProposalOperations(env.operations),
+      }
+    }
+
+    // scope === 'bot'
+    if (typeof env.botId !== 'string' || !VALID_ID.test(env.botId.trim())) {
+      throw new Error('伙伴作用域（scope: "bot"）必须指定有效的 botId。')
+    }
+    const botId = env.botId.trim()
+
+    let resetToGlobal = false
+    let nestedDelegation = null
+    if (Object.hasOwn(env, 'delegation') && env.delegation !== undefined) {
+      if (env.delegation === null) {
+        resetToGlobal = true
+      } else if (isPlainObject(env.delegation)) {
+        nestedDelegation = mapAliasedObject(env.delegation, BOT_DELEGATION_ALIASES, '伙伴委派配置')
+      } else {
+        throw new Error('delegation 必须是 JSON 对象或 null（重置为继承全局）。')
+      }
+    }
+
+    const hasTopEnabled = Object.hasOwn(env, 'enabled') && env.enabled !== undefined
+    const hasNestedEnabled = Boolean(nestedDelegation && Object.hasOwn(nestedDelegation, 'enabled') && nestedDelegation.enabled !== undefined)
+    let hasEnabled = false
+    let enabled
+    if (hasTopEnabled || hasNestedEnabled) {
+      const topVal = hasTopEnabled ? env.enabled : undefined
+      const nestedVal = hasNestedEnabled ? nestedDelegation.enabled : undefined
+      if (hasTopEnabled && hasNestedEnabled && topVal !== nestedVal) {
+        throw new Error('提案在顶层与 delegation 中重复指定了冲突的 enabled 值。')
+      }
+      const rawEnabled = hasTopEnabled ? topVal : nestedVal
+      if (rawEnabled !== null && typeof rawEnabled !== 'boolean') {
+        throw new Error('enabled 必须是布尔值或 null（跟随全局）。')
+      }
+      hasEnabled = true
+      enabled = rawEnabled
+    }
+
+    const hasTopPrompt = Object.hasOwn(env, 'triggerPrompt') && env.triggerPrompt !== undefined
+    const hasNestedPrompt = Boolean(nestedDelegation && Object.hasOwn(nestedDelegation, 'triggerPrompt') && nestedDelegation.triggerPrompt !== undefined)
+    let hasTriggerPrompt = false
+    let triggerPrompt
+    if (hasTopPrompt || hasNestedPrompt) {
+      const topVal = hasTopPrompt ? normalizeOptionalTriggerPrompt(env.triggerPrompt) : undefined
+      const nestedVal = hasNestedPrompt ? normalizeOptionalTriggerPrompt(nestedDelegation.triggerPrompt) : undefined
+      if (hasTopPrompt && hasNestedPrompt && topVal !== nestedVal) {
+        throw new Error('提案在顶层与 delegation 中重复指定了冲突的 triggerPrompt 值。')
+      }
+      hasTriggerPrompt = true
+      triggerPrompt = hasTopPrompt ? topVal : nestedVal
+    }
+
+    let rawOps = []
+    if (Object.hasOwn(env, 'operations') && env.operations !== undefined) {
+      if (!Array.isArray(env.operations)) {
+        throw new Error('提案的 operations 必须是数组。')
+      }
+      rawOps = env.operations
+    }
+    if (rawOps.length > MAX_ROLES) {
+      throw new Error(`单次提案最多包含 ${MAX_ROLES} 项操作。`)
+    }
+    if (resetToGlobal && (hasEnabled || hasTriggerPrompt || rawOps.length > 0)) {
+      throw new Error('将伙伴重置为继承全局（delegation: null）时，不能同时指定 enabled、triggerPrompt 或非空 operations。')
+    }
+
+    const operations = parseProposalOperations(rawOps)
+    if (!resetToGlobal && !hasEnabled && !hasTriggerPrompt && operations.length === 0) {
+      throw new Error('伙伴委派提案至少需包含 1 项变更（enabled / triggerPrompt / operations 或 delegation: null）。')
+    }
 
     return {
       version: 1,
-      scope: 'global',
+      scope: 'bot',
+      botId,
       baseRevision,
       title,
+      resetToGlobal,
+      ...(hasEnabled ? { enabled } : {}),
+      ...(hasTriggerPrompt ? { triggerPrompt } : {}),
       operations,
     }
   }
@@ -446,11 +583,14 @@ export function createDelegationRolesProposalKit() {
     return Object.hasOwn(CEILING_LABELS, value) ? CEILING_LABELS[value] : String(value)
   }
 
-  function validateRoleObject(role, { profileMap, profilesLoaded, botMap, botsLoaded, isBotUnavailable }) {
+  function validateRoleObject(role, { profileMap, profilesLoaded, botMap, botsLoaded, isBotUnavailable, ownerBotId = null }) {
     const targetKind = role.targetKind === 'bot' ? 'bot' : 'agent'
     if (targetKind === 'bot') {
       if (!role.botId || !VALID_ID.test(role.botId)) {
         return '伙伴委派职责必须指定有效的 botId。'
+      }
+      if (ownerBotId && role.botId === ownerBotId) {
+        return '不能将职责委派给当前伙伴自身（ERR_SELF_DELEGATION）。'
       }
       if (botsLoaded) {
         const bot = botMap.get(role.botId)
@@ -487,10 +627,63 @@ export function createDelegationRolesProposalKit() {
 
     const profileMap = new Map(profiles.map(p => [p.id, p]))
     const botMap = new Map(bots.map(b => [b.id, b]))
-    const existingById = new Map((Array.isArray(serverRoles) ? serverRoles : []).map(r => [r.id, r]))
+    const isBotScope = proposal.scope === 'bot'
+    const ownerBotId = isBotScope ? proposal.botId : null
+    const targetBot = isBotScope ? (catalog.targetBot ?? botMap.get(proposal.botId) ?? null) : null
+    let scopeError = null
+    if (isBotScope && botsLoaded && (!targetBot || isBotUnavailable(targetBot))) {
+      scopeError = `目标伙伴「${proposal.botId}」不存在或不可用（ERR_BOT_UNAVAILABLE）。`
+    }
+
+    const baselineRoles = isBotScope
+      ? (Array.isArray(serverRoles) && (serverRoles.length > 0 || !Array.isArray(targetBot?.delegation?.roles))
+        ? serverRoles
+        : (targetBot?.delegation?.roles ?? []))
+      : (Array.isArray(serverRoles) ? serverRoles : [])
+
+    const existingById = new Map(baselineRoles.map(r => [r.id, r]))
     const roleIdCounts = new Map()
     for (const op of proposal.operations) {
       roleIdCounts.set(op.roleId, (roleIdCounts.get(op.roleId) || 0) + 1)
+    }
+
+    const botPolicyDiffs = []
+    if (isBotScope) {
+      const currentDelegation = targetBot?.delegation ?? null
+      if (proposal.resetToGlobal) {
+        const alreadyInherited = Boolean(targetBot && currentDelegation == null)
+        botPolicyDiffs.push({
+          field: 'delegation',
+          label: '委派配置',
+          old: alreadyInherited ? '继承全局' : '伙伴独立配置',
+          next: '继承全局（delegation: null）',
+          noOp: alreadyInherited,
+        })
+      } else {
+        if (Object.hasOwn(proposal, 'enabled')) {
+          const oldEnabled = currentDelegation?.enabled ?? null
+          botPolicyDiffs.push({
+            field: 'enabled',
+            label: '委派模式',
+            old: formatBotDelegationMode(oldEnabled),
+            next: formatBotDelegationMode(proposal.enabled),
+            noOp: oldEnabled === proposal.enabled,
+          })
+        }
+        if (Object.hasOwn(proposal, 'triggerPrompt')) {
+          const oldPrompt = typeof currentDelegation?.triggerPrompt === 'string' && currentDelegation.triggerPrompt.trim()
+            ? currentDelegation.triggerPrompt.trim()
+            : null
+          const nextPrompt = proposal.triggerPrompt
+          botPolicyDiffs.push({
+            field: 'triggerPrompt',
+            label: '触发规则提示词',
+            old: oldPrompt || '继承全局默认',
+            next: nextPrompt || '继承全局默认',
+            noOp: oldPrompt === nextPrompt,
+          })
+        }
+      }
     }
 
     const entries = proposal.operations.map(op => {
@@ -508,7 +701,7 @@ export function createDelegationRolesProposalKit() {
         } else if (duplicateInServer) {
           validationError = `职责标识「${op.roleId}」已存在，请更换标识或改为修改操作。`
         } else {
-          validationError = validateRoleObject(role, { profileMap, profilesLoaded, botMap, botsLoaded, isBotUnavailable })
+          validationError = validateRoleObject(role, { profileMap, profilesLoaded, botMap, botsLoaded, isBotUnavailable, ownerBotId })
         }
         return {
           key: op.key,
@@ -630,7 +823,7 @@ export function createDelegationRolesProposalKit() {
           diffs.push({ field: 'maxChildren', label: 'maxChildren', old: before.maxChildren != null ? String(before.maxChildren) : '默认', next: after.maxChildren != null ? String(after.maxChildren) : '默认' })
         }
         const descChanged = (before.description || '') !== (after.description || '')
-        const validationError = duplicateError || validateRoleObject(after, { profileMap, profilesLoaded, botMap, botsLoaded, isBotUnavailable })
+        const validationError = duplicateError || validateRoleObject(after, { profileMap, profilesLoaded, botMap, botsLoaded, isBotUnavailable, ownerBotId })
         const noOp = diffs.length === 0
           && !descChanged
           && stableJson(cleanRoleForSubmit(before)) === stableJson(cleanRoleForSubmit(after))
@@ -674,8 +867,9 @@ export function createDelegationRolesProposalKit() {
       delete: entries.filter(e => e.op === 'delete').length,
       invalid: entries.filter(e => Boolean(e.validationError)).length,
     }
-    const isSingleCreate = entries.length === 1 && entries[0].op === 'create'
-    return { entries, counts, isSingleCreate }
+    const isSingleCreate = !proposal.resetToGlobal && botPolicyDiffs.length === 0 && entries.length === 1 && entries[0].op === 'create'
+    const hasPolicyChanges = botPolicyDiffs.some(d => !d.noOp)
+    return { entries, counts, isSingleCreate, scopeError, targetBot, botPolicyDiffs, hasPolicyChanges }
   }
 
   /**
@@ -730,6 +924,92 @@ export function createDelegationRolesProposalKit() {
     if (applied === 0) throw new Error('与当前服务端配置一致（无字段变化）')
     if (next.length > MAX_ROLES) throw new Error(`生效后职责总数超过上限（最多 ${MAX_ROLES} 项）。`)
     return { roles: next, applied, appliedCounts }
+  }
+
+  /**
+   * Build the updated `bot.delegation` payload (or `null` when resetting to inherit global)
+   * for a `scope: "bot"` proposal against the authoritative bot record and global roles fallback.
+   */
+  function buildBotDelegationPayload(proposal, currentBot, globalRoles = [], selectedKeys = null) {
+    if (!proposal || proposal.scope !== 'bot') {
+      throw new Error('仅伙伴作用域提案（scope: "bot"）可构建伙伴委派配置。')
+    }
+    if (!currentBot || typeof currentBot !== 'object' || currentBot.id !== proposal.botId) {
+      throw new Error(`目标伙伴「${proposal.botId}」不存在或不可用（ERR_BOT_UNAVAILABLE）。`)
+    }
+    const currentDelegation = currentBot.delegation ?? null
+    if (proposal.resetToGlobal) {
+      if (currentDelegation == null) {
+        throw new Error('当前伙伴已继承全局委派配置（无变化）')
+      }
+      return {
+        delegation: null,
+        applied: 1,
+        appliedCounts: { create: 0, update: 0, delete: 0, policy: 1, reset: 1 },
+      }
+    }
+
+    const baseRoles = Array.isArray(currentDelegation?.roles)
+      ? currentDelegation.roles
+      : (Array.isArray(globalRoles) ? globalRoles : [])
+    const curEnabled = currentDelegation?.enabled ?? null
+    const nextEnabled = Object.hasOwn(proposal, 'enabled') ? proposal.enabled : curEnabled
+    const curPrompt = typeof currentDelegation?.triggerPrompt === 'string' && currentDelegation.triggerPrompt.trim()
+      ? currentDelegation.triggerPrompt.trim()
+      : null
+    const nextPrompt = Object.hasOwn(proposal, 'triggerPrompt') ? proposal.triggerPrompt : curPrompt
+
+    const enabledChanged = Object.hasOwn(proposal, 'enabled') && curEnabled !== nextEnabled
+    const promptChanged = Object.hasOwn(proposal, 'triggerPrompt') && curPrompt !== nextPrompt
+    const policyApplied = (enabledChanged ? 1 : 0) + (promptChanged ? 1 : 0)
+
+    let nextRoles = baseRoles.map(role => cleanRoleForSubmit(role))
+    let roleApplied = 0
+    let roleCounts = { create: 0, update: 0, delete: 0 }
+
+    if (proposal.operations.length > 0) {
+      const selectedSet = selectedKeys instanceof Set
+        ? selectedKeys
+        : (Array.isArray(selectedKeys) ? new Set(selectedKeys) : new Set(proposal.operations.map(o => o.key)))
+      const hasSelectedOps = proposal.operations.some(op => selectedSet.has(op.key))
+      if (hasSelectedOps) {
+        try {
+          const merged = mergeSelectedDelegationOperations(proposal, baseRoles, selectedSet)
+          nextRoles = merged.roles
+          roleApplied = merged.applied
+          roleCounts = merged.appliedCounts
+        } catch (err) {
+          if (policyApplied > 0 && /无字段变化/.test(err?.message || '')) {
+            nextRoles = baseRoles.map(role => cleanRoleForSubmit(role))
+          } else {
+            throw err
+          }
+        }
+      } else if (policyApplied === 0) {
+        throw new Error('请至少勾选 1 项变更后再应用。')
+      }
+    }
+
+    for (const role of nextRoles) {
+      if (role.targetKind === 'bot' && role.botId === proposal.botId) {
+        throw new Error('不能将职责委派给当前伙伴自身（ERR_SELF_DELEGATION）。')
+      }
+    }
+
+    const totalApplied = roleApplied + policyApplied
+    if (totalApplied === 0) {
+      throw new Error('与当前服务端配置一致（无字段变化）')
+    }
+
+    return {
+      delegation: {
+        enabled: nextEnabled,
+        triggerPrompt: nextPrompt,
+        roles: nextRoles,
+      },
+      applied: totalApplied,
+      appliedCounts: { ...roleCounts, policy: policyApplied, reset: 0 },
+    }
   }
 
   function matchServerErrorToEntry(errorOrPayload, entries, checkedKeys, extraPayload = null) {
@@ -824,8 +1104,10 @@ export function createDelegationRolesProposalKit() {
         loading: true,
         revision: null,
         roles: [],
+        globalRoles: [],
         profiles: null,
         bots: null,
+        botsReady: false,
         error: '',
       })
       const [runState, setRunState] = useState(() => proposalRuns.get(code)?.state ?? { phase: 'pending' })
@@ -834,9 +1116,10 @@ export function createDelegationRolesProposalKit() {
       const [serverRowErrors, setServerRowErrors] = useState(() => ({}))
       const [reloadingConflict, setReloadingConflict] = useState(false)
 
-      const trackerRef = useRef({ code, mounted: true })
+      const trackerRef = useRef({ code, mounted: true, proposal: parsed.proposal })
       const abortRef = useRef(null)
       const applyGuardRef = useRef(false)
+      trackerRef.current.proposal = parsed.proposal
 
       const isCurrent = (targetCode = trackerRef.current.code) => (
         Boolean(trackerRef.current.mounted) && trackerRef.current.code === targetCode
@@ -878,8 +1161,9 @@ export function createDelegationRolesProposalKit() {
         return () => { cached.listeners.delete(listener) }
       }, [code, parsed.proposal])
 
-      const loadServerState = useCallback(async ({ signal, targetCode } = {}) => {
+      const loadServerState = useCallback(async ({ signal, targetCode, targetProposal } = {}) => {
         const activeCode = targetCode ?? trackerRef.current.code
+        const activeProposal = targetProposal ?? trackerRef.current.proposal
         const activeSignal = signal ?? ensureSignal()
         if (!trackerRef.current.mounted || trackerRef.current.code !== activeCode) return null
         if (typeof fetchHost !== 'function') {
@@ -888,6 +1172,52 @@ export function createDelegationRolesProposalKit() {
         }
         setServerState(prev => ({ ...prev, loading: true, error: '' }))
         try {
+          if (activeProposal?.scope === 'bot') {
+            const reqInit = {
+              method: 'GET', credentials: 'same-origin', cache: 'no-store',
+              ...(activeSignal ? { signal: activeSignal } : {}),
+            }
+            const [botsRes, rolesRes] = await Promise.all([
+              fetchHost('/api/kode/bots', reqInit, 'local'),
+              fetchHost('/api/kode/delegation-roles', reqInit, 'local').catch(() => null),
+            ])
+            if (activeSignal?.aborted || !trackerRef.current.mounted || trackerRef.current.code !== activeCode) return null
+            const botsBody = await parseHostJson(botsRes)
+            if (activeSignal?.aborted || !trackerRef.current.mounted || trackerRef.current.code !== activeCode) return null
+            if (!botsRes.ok) throw new Error(botsBody?.error || kodeT('读取伙伴列表失败，请重试。'))
+            if (!Array.isArray(botsBody?.bots)) {
+              throw new Error(kodeT('伙伴列表响应格式无效，请重试。'))
+            }
+            let globalRevision = null
+            let globalRoles = []
+            let serverProfiles = null
+            if (rolesRes) {
+              const rolesBody = await parseHostJson(rolesRes).catch(() => null)
+              if (activeSignal?.aborted || !trackerRef.current.mounted || trackerRef.current.code !== activeCode) return null
+              if (rolesRes.ok && Array.isArray(rolesBody?.roles)) {
+                globalRoles = rolesBody.roles
+                if (Number.isSafeInteger(rolesBody?.revision)) globalRevision = rolesBody.revision
+                if (Array.isArray(rolesBody?.profiles)) serverProfiles = rolesBody.profiles
+              }
+            }
+            const matchedBot = botsBody.bots.find(b => b?.id === activeProposal.botId) || null
+            const effectiveRoles = Array.isArray(matchedBot?.delegation?.roles)
+              ? matchedBot.delegation.roles
+              : globalRoles
+            const next = {
+              loading: false,
+              revision: globalRevision,
+              roles: effectiveRoles,
+              globalRoles,
+              profiles: serverProfiles,
+              bots: botsBody.bots,
+              botsReady: true,
+              error: '',
+            }
+            setServerState(next)
+            return next
+          }
+
           const res = await fetchHost('/api/kode/delegation-roles', {
             method: 'GET', credentials: 'same-origin', cache: 'no-store',
             ...(activeSignal ? { signal: activeSignal } : {}),
@@ -903,8 +1233,10 @@ export function createDelegationRolesProposalKit() {
             loading: false,
             revision: data.revision,
             roles: data.roles,
+            globalRoles: data.roles,
             profiles: Array.isArray(data.profiles) ? data.profiles : null,
             bots: Array.isArray(data.bots) ? data.bots : null,
+            botsReady: Array.isArray(data.bots),
             error: '',
           }
           setServerState(next)
@@ -919,7 +1251,8 @@ export function createDelegationRolesProposalKit() {
       useEffect(() => {
         trackerRef.current.mounted = true
         const effectCode = code
-        if (streaming || !parsed.proposal) {
+        const effectProposal = parsed.proposal
+        if (streaming || !effectProposal) {
           return () => {
             trackerRef.current.mounted = false
             applyGuardRef.current = false
@@ -933,7 +1266,7 @@ export function createDelegationRolesProposalKit() {
         abortRef.current = controller
         if (dirStore && typeof dirStore.load === 'function') void dirStore.load()
         if (typeof deps.refreshBots === 'function') void deps.refreshBots({ minIntervalMs: 30000 })
-        void loadServerState({ signal: controller.signal, targetCode: effectCode })
+        void loadServerState({ signal: controller.signal, targetCode: effectCode, targetProposal: effectProposal })
         return () => {
           trackerRef.current.mounted = false
           applyGuardRef.current = false
@@ -954,12 +1287,14 @@ export function createDelegationRolesProposalKit() {
       )
       const profilesLoaded = Boolean(dirSnap?.data || serverState.profiles !== null)
       const bots = useMemo(
-        () => (Array.isArray(botsData?.bots) && botsData.bots.length > 0
-          ? botsData.bots
-          : (serverState.bots ?? botsData?.bots ?? [])),
-        [botsData?.bots, serverState.bots],
+        () => (parsed.proposal?.scope === 'bot' && Array.isArray(serverState.bots)
+          ? serverState.bots
+          : (Array.isArray(botsData?.bots) && botsData.bots.length > 0
+            ? botsData.bots
+            : (serverState.bots ?? botsData?.bots ?? []))),
+        [parsed.proposal?.scope, botsData?.bots, serverState.bots],
       )
-      const botsLoaded = Boolean(botsData || serverState.bots !== null)
+      const botsLoaded = Boolean(serverState.bots !== null || botsData)
 
       const diffModel = useMemo(() => {
         if (!parsed.proposal) return null
@@ -985,9 +1320,17 @@ export function createDelegationRolesProposalKit() {
         for (const fn of entry.listeners) fn(next)
       }, [code])
 
+      const isInitialLoading = parsed.proposal
+        && serverState.loading
+        && (parsed.proposal.scope === 'bot' ? !serverState.botsReady : serverState.revision === null)
+        && runState.phase === 'pending'
+
       // 1) Streaming or initial server loading state
-      if (streaming || (parsed.proposal && serverState.loading && serverState.revision === null && runState.phase === 'pending')) {
+      if (streaming || isInitialLoading) {
         const loadingTitle = streaming ? '正在解析委派职责提案…' : '正在核对当前委派职责…'
+        const loadingNote = streaming
+          ? '正在等待完整提案并比对当前配置…'
+          : (parsed.proposal?.scope === 'bot' ? kodeT('正在拉取最新伙伴配置与职责…') : '正在拉取最新职责列表与版本…')
         return h('div', {
           className: 'kode-dr-card is-loading',
           'data-phase': streaming ? 'streaming' : 'loading',
@@ -1011,7 +1354,7 @@ export function createDelegationRolesProposalKit() {
           h('div', { className: 'kode-dr-skel is-row' }),
           h('div', { className: 'kode-dr-skel is-row' })),
         h('div', { className: 'kode-dr-footer' },
-          h('span', { className: 'kode-dr-footer-note' }, streaming ? '正在等待完整提案并比对当前配置…' : '正在拉取最新职责列表与版本…'),
+          h('span', { className: 'kode-dr-footer-note' }, loadingNote),
           h('div', { className: 'kode-dr-footer-actions' },
             h(Button, { variant: 'primary', size: 'sm', disabled: true }, streaming ? '解析中…' : '核对中…'))))
       }
@@ -1035,7 +1378,8 @@ export function createDelegationRolesProposalKit() {
       }
 
       const proposal = parsed.proposal
-      const { entries, counts, isSingleCreate } = diffModel
+      const isBotScope = proposal.scope === 'bot'
+      const { entries, counts, isSingleCreate, scopeError: rawScopeError, targetBot, botPolicyDiffs: rawPolicyDiffs, hasPolicyChanges: rawHasPolicyChanges } = diffModel
       const phase = runState.phase || 'pending'
       const isApplying = phase === 'applying'
       const isApplied = phase === 'applied'
@@ -1043,13 +1387,25 @@ export function createDelegationRolesProposalKit() {
       const isDismissed = phase === 'dismissed'
       const isEditable = !isApplying && !isApplied && !isConflict && !isDismissed
 
+      const targetBotName = targetBot?.name || runState.botName || (isBotScope ? proposal.botId : '')
+      const scopeError = isApplied ? null : rawScopeError
+      const displayPolicyDiffs = isApplied && Array.isArray(runState.appliedPolicyDiffs)
+        ? runState.appliedPolicyDiffs
+        : (rawPolicyDiffs || [])
+      const hasPolicyChanges = !isApplied && Boolean(rawHasPolicyChanges)
+      const serverReady = isBotScope ? serverState.botsReady : serverState.revision !== null
+
       const openDelegationSettings = () => {
+        if (isBotScope && typeof deps.openBotSettings === 'function') {
+          void deps.openBotSettings(proposal.botId, 'delegation')
+          return
+        }
         if (typeof deps.openSettings === 'function' && deps.slots) {
           deps.openSettings(deps.slots, 'kode-collab')
         }
       }
 
-      const displayEntries = isApplied && Array.isArray(runState.appliedEntries) && runState.appliedEntries.length > 0
+      const displayEntries = isApplied && Array.isArray(runState.appliedEntries)
         ? runState.appliedEntries
         : entries
       const effectiveEntryError = entry => (isApplied ? null : (entry.validationError || serverRowErrors[entry.key] || null))
@@ -1058,19 +1414,28 @@ export function createDelegationRolesProposalKit() {
       const checkedActionableEntries = checkedEntries.filter(e => !effectiveEntryError(e) && !e.noOp)
       const validUncheckedOrChecked = entries.filter(e => !effectiveEntryError(e) && !e.noOp)
       const hasAnyCheckedError = checkedInvalidEntries.length > 0
-      const allCheckedNoOp = checkedEntries.length > 0 && !hasAnyCheckedError && checkedActionableEntries.length === 0
+      const allCheckedNoOp = isBotScope
+        ? (!scopeError && !hasAnyCheckedError && !hasPolicyChanges && checkedActionableEntries.length === 0 && (proposal.resetToGlobal || displayPolicyDiffs.length > 0 || checkedEntries.length > 0))
+        : (checkedEntries.length > 0 && !hasAnyCheckedError && checkedActionableEntries.length === 0)
+      const hasSelection = isBotScope
+        ? (proposal.resetToGlobal || hasPolicyChanges || checkedEntries.length > 0)
+        : (checkedEntries.length > 0)
       const hasSubmitError = Boolean(runState.submitError)
       const hasLoadError = Boolean(serverState.error)
-      const showErrorVisual = !isApplied && !isConflict && !isDismissed && (hasAnyCheckedError || hasSubmitError || hasLoadError)
+      const showErrorVisual = !isApplied && !isConflict && !isDismissed && (Boolean(scopeError) || hasAnyCheckedError || hasSubmitError || hasLoadError)
 
-      const revisionChangedFromProposal = proposal.baseRevision !== null
+      const revisionChangedFromProposal = !isBotScope
+        && proposal.baseRevision !== null
         && serverState.revision !== null
         && proposal.baseRevision !== serverState.revision
 
       // 3) Dismissed compact non-destructive state
       if (isDismissed) {
-        const summaryTitle = proposal.title || (isSingleCreate ? entries[0].displayName : '批量更新委派职责列表')
-        return h('div', { className: 'kode-dr-card is-dismissed', 'data-phase': 'dismissed' },
+        const defaultDismissTitle = isBotScope
+          ? (proposal.resetToGlobal ? kodeT('重置伙伴委派为继承全局') : (isSingleCreate ? entries[0].displayName : kodeT('更新伙伴委派配置')))
+          : (isSingleCreate ? entries[0].displayName : '批量更新委派职责列表')
+        const summaryTitle = proposal.title || defaultDismissTitle
+        return h('div', { className: 'kode-dr-card is-dismissed', 'data-phase': 'dismissed', 'data-scope': proposal.scope, ...(isBotScope ? { 'data-bot-id': proposal.botId } : {}) },
           h('div', { className: 'kode-dr-topband is-muted', 'aria-hidden': true }),
           h('div', { className: 'kode-dr-head is-plain' },
             h('div', { className: 'kode-dr-head-id' },
@@ -1091,6 +1456,158 @@ export function createDelegationRolesProposalKit() {
       const executeApply = async keysToApply => {
         const runCode = code
         if (!isCurrent(runCode) || applyGuardRef.current || isApplying || isApplied) return
+
+        if (isBotScope) {
+          if (!serverState.botsReady) {
+            publishRun({ phase: 'pending', submitError: kodeT('尚未读取到最新伙伴配置，请先重新加载。') }, runCode)
+            return
+          }
+          if (scopeError || !targetBot) {
+            publishRun({ phase: 'pending', submitError: scopeError || `目标伙伴「${proposal.botId}」不存在或不可用（ERR_BOT_UNAVAILABLE）。` }, runCode)
+            return
+          }
+          const applySet = keysToApply instanceof Set ? keysToApply : new Set(checkedEntries.map(e => e.key))
+          const targetEntries = entries.filter(e => applySet.has(e.key))
+          const blocking = targetEntries.filter(e => Boolean(e.validationError))
+          if (blocking.length > 0) {
+            publishRun({ phase: 'pending', submitError: '所选变更中存在校验未通过项，请取消勾选异常项后再应用。' }, runCode)
+            return
+          }
+          const actionableTargetEntries = targetEntries.filter(e => !e.noOp)
+          let built
+          try {
+            built = buildBotDelegationPayload(proposal, targetBot, serverState.globalRoles, applySet)
+          } catch (err) {
+            publishRun({ phase: 'pending', submitError: err?.message || String(err) }, runCode)
+            return
+          }
+
+          const signal = ensureSignal()
+          if (!signal || signal.aborted || !isCurrent(runCode)) return
+          applyGuardRef.current = true
+          setServerRowErrors({})
+          publishRun({ phase: 'applying', applyingCount: built.applied }, runCode)
+
+          try {
+            const nextBot = {
+              ...pickStoredBotFields(targetBot),
+              id: targetBot.id,
+              delegation: built.delegation,
+            }
+            const res = await fetchHost('/api/kode/bots', {
+              method: 'POST',
+              credentials: 'same-origin',
+              cache: 'no-store',
+              headers: { 'content-type': 'application/json' },
+              signal,
+              body: JSON.stringify({
+                action: 'upsert',
+                bot: nextBot,
+              }),
+            }, 'local')
+            if (signal.aborted || !isCurrent(runCode)) {
+              dropTransientApplyingRun(runCode)
+              return
+            }
+            const result = await parseHostJson(res)
+            if (signal.aborted || !isCurrent(runCode)) {
+              dropTransientApplyingRun(runCode)
+              return
+            }
+            if (!res.ok) {
+              const msg = result?.error || kodeT('保存伙伴委派配置失败，请重试。')
+              const matchedKey = matchServerErrorToEntry(msg, entries, applySet, result)
+              if (matchedKey && isCurrent(runCode)) {
+                setServerRowErrors({ [matchedKey]: msg })
+              }
+              publishRun({ phase: 'pending', submitError: msg }, runCode)
+              return
+            }
+
+            const savedBots = Array.isArray(result?.bots)
+              ? result.bots
+              : (Array.isArray(serverState.bots)
+                ? serverState.bots.map(row => (row?.id === targetBot.id ? { ...row, delegation: built.delegation } : row))
+                : [{ ...targetBot, delegation: built.delegation }])
+            const savedBot = savedBots.find(row => row?.id === targetBot.id) || { ...targetBot, delegation: built.delegation }
+            const savedRoles = built.delegation === null
+              ? serverState.globalRoles
+              : (Array.isArray(savedBot?.delegation?.roles) ? savedBot.delegation.roles : built.delegation.roles)
+
+            if (isCurrent(runCode)) {
+              setServerState(prev => ({
+                ...prev,
+                loading: false,
+                roles: savedRoles,
+                bots: savedBots,
+                botsReady: true,
+                error: '',
+              }))
+            }
+
+            // Refresh / invalidate client bots & catalog caches
+            try {
+              if (typeof deps.publishBots === 'function' && Array.isArray(result?.bots)) {
+                deps.publishBots({ data: result, error: '' })
+              }
+              if (typeof deps.refreshBots === 'function') {
+                void deps.refreshBots({ minIntervalMs: 0 })
+              }
+              if (dirStore && typeof dirStore.load === 'function') {
+                void dirStore.load()
+              }
+              if (typeof window !== 'undefined' && typeof deps.kodeEmbedded === 'function' && deps.kodeEmbedded()) {
+                window.kodeHost?.request?.('bots-changed')
+              }
+            } catch { /* non-blocking cache refresh */ }
+
+            // Best-effort Host route audit refresh (audits both global and per-bot routes)
+            let auditIssues = null
+            try {
+              const auditRes = await fetchHost('/api/kode/delegation-roles/audit', {
+                method: 'POST', credentials: 'same-origin', cache: 'no-store', signal,
+              }, 'local')
+              if (!signal.aborted && isCurrent(runCode) && auditRes?.ok) {
+                const auditBody = await parseHostJson(auditRes)
+                if (!signal.aborted && isCurrent(runCode) && Array.isArray(auditBody?.issues)) {
+                  auditIssues = auditBody.issues.length
+                }
+              }
+            } catch { /* non-blocking */ }
+
+            if (signal.aborted || !isCurrent(runCode)) {
+              dropTransientApplyingRun(runCode)
+              return
+            }
+
+            publishRun({
+              phase: 'applied',
+              scope: 'bot',
+              botId: targetBot.id,
+              botName: savedBot.name || targetBot.name || targetBot.id,
+              resetToGlobal: proposal.resetToGlobal,
+              appliedCount: built.applied,
+              appliedCounts: built.appliedCounts,
+              appliedEntries: actionableTargetEntries.map(e => ({ ...e, validationError: null, noOp: false })),
+              appliedPolicyDiffs: (rawPolicyDiffs || []).filter(d => !d.noOp),
+              enabledTotal: Array.isArray(savedRoles) ? savedRoles.filter(r => r.enabled !== false).length : 0,
+              auditIssues,
+            }, runCode)
+          } catch (err) {
+            if (signal.aborted || !isCurrent(runCode)) {
+              dropTransientApplyingRun(runCode)
+              return
+            }
+            const msg = err?.message || String(err)
+            publishRun({ phase: 'pending', submitError: msg }, runCode)
+          } finally {
+            if (trackerRef.current.code === runCode) {
+              applyGuardRef.current = false
+            }
+          }
+          return
+        }
+
         if (serverState.revision === null) {
           publishRun({ phase: 'pending', submitError: '尚未读取到最新配置版本，请先重新加载。' }, runCode)
           return
@@ -1218,7 +1735,7 @@ export function createDelegationRolesProposalKit() {
         if (!signal) return
         setReloadingConflict(true)
         setServerRowErrors({})
-        const latest = await loadServerState({ signal, targetCode: runCode })
+        const latest = await loadServerState({ signal, targetCode: runCode, targetProposal: proposal })
         if (signal.aborted || !isCurrent(runCode)) return
         setReloadingConflict(false)
         if (latest) {
@@ -1268,9 +1785,16 @@ export function createDelegationRolesProposalKit() {
       const botMap = new Map(bots.map(b => [b.id, b]))
 
       const cardTone = isApplied ? ' is-done' : isConflict ? ' is-warn' : showErrorVisual ? ' is-error' : ''
-      const topBandTone = isApplied ? ' is-done' : isConflict ? ' is-warn' : showErrorVisual ? ' is-err' : (isSingleCreate && entries[0].targetKind === 'bot' ? ' is-bot-brand' : '')
-      const iconTone = isApplied ? ' is-ok' : isConflict ? ' is-warn' : showErrorVisual ? ' is-err' : (isSingleCreate && entries[0].targetKind === 'bot' ? ' is-bot' : '')
-      const iconGlyph = isApplied ? '✓' : isConflict ? '⚠' : showErrorVisual ? '!' : (isSingleCreate ? (entries[0].targetKind === 'bot' ? '✦' : '＋') : '⇄')
+      const topBandTone = isApplied ? ' is-done' : isConflict ? ' is-warn' : showErrorVisual ? ' is-err' : (isBotScope || (isSingleCreate && entries[0].targetKind === 'bot') ? ' is-bot-brand' : '')
+      const iconTone = isApplied ? ' is-ok' : isConflict ? ' is-warn' : showErrorVisual ? ' is-err' : (isBotScope || (isSingleCreate && entries[0].targetKind === 'bot') ? ' is-bot' : '')
+      const iconGlyph = isApplied ? '✓' : isConflict ? '⚠' : showErrorVisual ? '!' : (isBotScope && proposal.resetToGlobal ? '↺' : (isSingleCreate ? (entries[0].targetKind === 'bot' ? '✦' : '＋') : (isBotScope ? '✦' : '⇄')))
+
+      const scopeBadge = isBotScope
+        ? h('span', { className: 'kode-dr-badge is-bot' },
+          targetBot?.name
+            ? kodeT('伙伴：@{name}', { name: targetBot.name })
+            : kodeT('伙伴：{id}', { id: proposal.botId }))
+        : h('span', { className: 'kode-dr-badge' }, kodeT('全局作用域'))
 
       const phaseBadge = isApplying
         ? h('span', { className: 'kode-dr-badge is-accent', role: 'status', 'aria-live': 'polite' },
@@ -1281,10 +1805,10 @@ export function createDelegationRolesProposalKit() {
             ? h('span', { className: 'kode-dr-badge is-warn' }, '版本冲突 · 需重算')
             : showErrorVisual
               ? h('span', { className: 'kode-dr-badge is-err' },
-                checkedInvalidEntries.length > 0
+                !scopeError && checkedInvalidEntries.length > 0
                   ? kodeT('{n} 项校验未通过', { n: checkedInvalidEntries.length })
                   : '校验未通过')
-              : h('span', { className: `kode-dr-badge ${isSingleCreate && entries[0].targetKind === 'bot' ? 'is-bot' : 'is-accent'}` }, '待确认')
+              : h('span', { className: `kode-dr-badge ${isBotScope || (isSingleCreate && entries[0].targetKind === 'bot') ? 'is-bot' : 'is-accent'}` }, '待确认')
 
       const renderOpPill = op => {
         if (op === 'create') return h('span', { className: 'kode-dr-op-pill is-add' }, '+ 新增')
@@ -1392,6 +1916,44 @@ export function createDelegationRolesProposalKit() {
             h('div', { className: 'kode-dr-notice-copy' }, rowErr)))
       }
 
+      // ── Bot-Scope Policy Diff Block ──
+      const renderBotPolicyBlock = () => {
+        if (!isBotScope || displayPolicyDiffs.length === 0) return null
+        if (proposal.resetToGlobal) {
+          const resetDiff = displayPolicyDiffs[0]
+          return h('div', { className: 'kode-dr-item is-del', 'data-op': 'reset', 'data-bot-id': proposal.botId },
+            h('div', { className: 'kode-dr-item-main' },
+              h('div', { className: 'kode-dr-item-head' },
+                h('div', { className: 'kode-dr-item-title-group' },
+                  h('span', { className: 'kode-dr-op-pill is-del' }, kodeT('↺ 重置')),
+                  h('span', { className: 'kode-dr-item-name' }, kodeT('重置为继承全局')),
+                  h('span', { className: 'kode-dr-tag is-mono' }, 'delegation: null')),
+                h('div', { className: 'kode-dr-item-meta' },
+                  h('span', { className: 'kode-dr-tag is-bot' }, kodeT('伙伴委派策略')))),
+              h('div', { className: 'kode-dr-diff-list' },
+                h('div', { className: 'kode-dr-diff-line' },
+                  h('span', { className: 'kode-dr-diff-key' }, resetDiff.label),
+                  h('span', { className: 'kode-dr-diff-old', title: resetDiff.old }, resetDiff.old),
+                  h('span', { className: 'kode-dr-diff-arrow', 'aria-hidden': true }, '→'),
+                  h('span', { className: 'kode-dr-diff-new', title: resetDiff.next }, resetDiff.next))),
+              h('p', { className: 'kode-dr-desc-text' }, kodeT('确认后将清除该伙伴的独立委派覆写（delegation: null），恢复自动继承全局最新委派职责与触发规则。'))))
+        }
+        return h('div', { className: 'kode-dr-item is-mod', 'data-op': 'policy', 'data-bot-id': proposal.botId },
+          h('div', { className: 'kode-dr-item-main' },
+            h('div', { className: 'kode-dr-item-head' },
+              h('div', { className: 'kode-dr-item-title-group' },
+                h('span', { className: 'kode-dr-op-pill is-mod' }, kodeT('~ 策略')),
+                h('span', { className: 'kode-dr-item-name' }, kodeT('伙伴策略变更'))),
+              h('div', { className: 'kode-dr-item-meta' },
+                h('span', { className: 'kode-dr-tag is-bot' }, kodeT('伙伴委派策略')))),
+            h('div', { className: 'kode-dr-diff-list' },
+              ...displayPolicyDiffs.map(d => h('div', { key: d.field, className: 'kode-dr-diff-line' },
+                h('span', { className: 'kode-dr-diff-key' }, d.label),
+                h('span', { className: 'kode-dr-diff-old', title: d.old }, d.old),
+                h('span', { className: 'kode-dr-diff-arrow', 'aria-hidden': true }, '→'),
+                h('span', { className: 'kode-dr-diff-new', title: d.next }, d.next))))))
+      }
+
       // ── Batch / Mixed Semantic Diff Ledger Body ──
       const renderLedgerItem = entry => {
         const isChecked = checkedKeys.has(entry.key)
@@ -1488,18 +2050,32 @@ export function createDelegationRolesProposalKit() {
             entries.length > 1 && isChecked ? ' 可取消勾选此项以先应用其余有效变更。' : '')))
       }
 
-      const headTitle = proposal.title || (isSingleCreate ? entries[0].displayName : '批量更新委派职责列表')
-      const headSub = isApplied
-        ? kodeT('已写入全局委派职责（r{from} → r{to}）· 共应用 {n} 项变更', {
-          from: runState.beforeRevision ?? 0,
-          to: runState.afterRevision ?? 0,
-          n: runState.appliedCount ?? 0,
-        })
-        : isConflict
-          ? kodeT('提案基于 r{rev}，但委派设置已在别处更新，请重算 Diff 后确认', { rev: runState.beforeRevision ?? serverState.revision ?? 0 })
-          : isSingleCreate
-            ? kodeT('将新增至全局委派职责 · role_id: {id}', { id: entries[0].roleId })
-            : kodeT('作用域：全局委派职责 · 当前基准 {rev}', { rev: revLabel })
+      const defaultTitle = isBotScope
+        ? (proposal.resetToGlobal ? kodeT('重置伙伴委派为继承全局') : (isSingleCreate ? entries[0].displayName : kodeT('更新伙伴委派配置')))
+        : (isSingleCreate ? entries[0].displayName : '批量更新委派职责列表')
+      const headTitle = proposal.title || defaultTitle
+      const botModeLabel = targetBot?.delegation != null ? kodeT('伙伴独立配置') : kodeT('当前继承全局')
+      const headSub = isBotScope
+        ? (isApplied
+          ? (runState.resetToGlobal
+            ? kodeT('已将伙伴 @{name} 重置为继承全局委派配置', { name: targetBotName })
+            : kodeT('已写入伙伴 @{name} 委派配置 · 共应用 {n} 项变更', { name: targetBotName, n: runState.appliedCount ?? 0 }))
+          : proposal.resetToGlobal
+            ? kodeT('作用域：伙伴 @{name}（{id}）· 将重置为继承全局委派配置', { name: targetBotName, id: proposal.botId })
+            : isSingleCreate
+              ? kodeT('将新增至伙伴 @{name}（{id}）委派职责 · role_id: {roleId}', { name: targetBotName, id: proposal.botId, roleId: entries[0].roleId })
+              : kodeT('作用域：伙伴 @{name}（{id}）· {mode}', { name: targetBotName, id: proposal.botId, mode: botModeLabel }))
+        : (isApplied
+          ? kodeT('已写入全局委派职责（r{from} → r{to}）· 共应用 {n} 项变更', {
+            from: runState.beforeRevision ?? 0,
+            to: runState.afterRevision ?? 0,
+            n: runState.appliedCount ?? 0,
+          })
+          : isConflict
+            ? kodeT('提案基于 r{rev}，但委派设置已在别处更新，请重算 Diff 后确认', { rev: runState.beforeRevision ?? serverState.revision ?? 0 })
+            : isSingleCreate
+              ? kodeT('将新增至全局委派职责 · role_id: {id}', { id: entries[0].roleId })
+              : kodeT('作用域：全局委派职责 · 当前基准 {rev}', { rev: revLabel }))
 
       const displayCounts = isApplied && runState.appliedCounts ? runState.appliedCounts : counts
       const headRightPills = isSingleCreate
@@ -1510,37 +2086,60 @@ export function createDelegationRolesProposalKit() {
             displayEntries[0].after.enabled !== false ? '默认启用' : '默认停用'),
         ]
         : [
+          isBotScope && proposal.resetToGlobal && h('span', { key: 'rst', className: 'kode-dr-op-pill is-del' }, kodeT('↺ 重置')),
+          isBotScope && !proposal.resetToGlobal && displayPolicyDiffs.length > 0 && h('span', { key: 'pol', className: 'kode-dr-op-pill is-mod' }, kodeT('~ 策略')),
           displayCounts.create > 0 && h('span', { key: 'c', className: 'kode-dr-op-pill is-add' }, kodeT('+{n} 新增', { n: displayCounts.create })),
           displayCounts.update > 0 && h('span', { key: 'u', className: 'kode-dr-op-pill is-mod' }, kodeT('~{n} 修改', { n: displayCounts.update })),
           displayCounts.delete > 0 && h('span', { key: 'd', className: 'kode-dr-op-pill is-del' }, kodeT('-{n} 删除', { n: displayCounts.delete })),
         ].filter(Boolean)
 
-      const validSubsetCount = !isSingleCreate && hasAnyCheckedError
+      const validSubsetCount = !isSingleCreate && !scopeError && hasAnyCheckedError
         ? validUncheckedOrChecked.length
         : 0
 
       const footerNote = isApplied
         ? h('span', { className: 'kode-dr-footer-note is-ok' },
-          kodeT('✓ 职责列表已更新（r{rev}）', { rev: runState.afterRevision ?? serverState.revision ?? 0 }))
+          isBotScope
+            ? kodeT('✓ 伙伴 @{name} 委派配置已更新', { name: targetBotName })
+            : kodeT('✓ 职责列表已更新（r{rev}）', { rev: runState.afterRevision ?? serverState.revision ?? 0 }))
         : isApplying
           ? h('span', { className: 'kode-dr-footer-note', role: 'status', 'aria-live': 'polite' },
             h('span', { className: 'kode-dr-dot is-blue is-pulse', 'aria-hidden': true }),
-            kodeT('正在校验并写入 {rev}…', { rev: revLabel }))
+            isBotScope
+              ? kodeT('正在校验并写入伙伴 @{name} 配置…', { name: targetBotName })
+              : kodeT('正在校验并写入 {rev}…', { rev: revLabel }))
           : isConflict
             ? h('span', { className: 'kode-dr-footer-note is-warn' }, 'HTTP 409 · 乐观锁保护，未覆盖最新保存')
             : showErrorVisual
               ? h('span', { className: 'kode-dr-footer-note is-err' },
-                entries.length > 1 ? '存在校验异常项：可取消勾选异常项后应用有效项' : '校验失败 · 未写入配置')
+                !scopeError && entries.length > 1 ? '存在校验异常项：可取消勾选异常项后应用有效项' : '校验失败 · 未写入配置')
               : allCheckedNoOp
                 ? h('span', { className: 'kode-dr-footer-note' }, '与当前服务端配置一致（无字段变化）')
                 : h('span', { className: 'kode-dr-footer-note' },
-                  isSingleCreate
-                    ? kodeT('写入 /api/kode/delegation-roles（基于 {rev}）', { rev: revLabel })
-                    : kodeT('已选 {selected}/{total} 项 · 原子写入（基于 {rev}）', { selected: checkedEntries.length, total: entries.length, rev: revLabel }))
+                  isBotScope
+                    ? kodeT('写入伙伴 @{name} 配置（/api/kode/bots）', { name: targetBotName })
+                    : (isSingleCreate
+                      ? kodeT('写入 /api/kode/delegation-roles（基于 {rev}）', { rev: revLabel })
+                      : kodeT('已选 {selected}/{total} 项 · 原子写入（基于 {rev}）', { selected: checkedEntries.length, total: entries.length, rev: revLabel })))
+
+      const primaryActionLabel = isApplying
+        ? '应用中…'
+        : isBotScope
+          ? (proposal.resetToGlobal
+            ? kodeT('确认重置为继承全局')
+            : isSingleCreate
+              ? '确认添加职责'
+              : (entries.length === 0 || (checkedEntries.length === 0 && hasPolicyChanges))
+                ? kodeT('确认应用伙伴配置')
+                : kodeT('应用已选 ({n})', { n: checkedEntries.length }))
+          : (isSingleCreate
+            ? '确认添加职责'
+            : kodeT('应用已选 ({n})', { n: checkedEntries.length }))
 
       const footerActions = isApplied
         ? h('div', { className: 'kode-dr-footer-actions' },
-          h(Button, { variant: 'outline', size: 'sm', onClick: openDelegationSettings }, '去设置查看 ↗'))
+          h(Button, { variant: 'outline', size: 'sm', onClick: openDelegationSettings },
+            isBotScope ? kodeT('去伙伴设置查看 ↗') : '去设置查看 ↗'))
         : isConflict
           ? h('div', { className: 'kode-dr-footer-actions' },
             h(Button, { variant: 'outline', size: 'sm', onClick: openDelegationSettings }, '去设置查看'),
@@ -1561,18 +2160,30 @@ export function createDelegationRolesProposalKit() {
             h(Button, {
               variant: 'primary',
               size: 'sm',
-              disabled: isApplying || serverState.revision === null || checkedEntries.length === 0 || hasAnyCheckedError || allCheckedNoOp,
+              disabled: isApplying || !serverReady || Boolean(scopeError) || !hasSelection || hasAnyCheckedError || allCheckedNoOp,
               onClick: () => void executeApply(),
-            }, isApplying
-              ? '应用中…'
-              : (isSingleCreate
-                ? '确认添加职责'
-                : kodeT('应用已选 ({n})', { n: checkedEntries.length }))))
+            }, primaryActionLabel))
+
+      const appliedSuccessText = isBotScope
+        ? (runState.resetToGlobal
+          ? kodeT('已将伙伴 @{name} 重置为继承全局委派配置，后续将跟随全局职责与触发规则生效。', { name: targetBotName })
+          : runState.auditIssues === 0
+            ? kodeT('已写入伙伴 @{name} 最新委派配置，当前共 {n} 条启用职责，路由体检全部健康。', { name: targetBotName, n: runState.enabledTotal ?? 0 })
+            : runState.auditIssues > 0
+              ? kodeT('已写入伙伴 @{name} 最新委派配置，但路由体检发现 {n} 项告警，建议前往伙伴设置查看。', { name: targetBotName, n: runState.auditIssues })
+              : kodeT('已写入伙伴 @{name} 最新委派配置，当前共 {n} 条启用职责，后续新委派即时生效。', { name: targetBotName, n: runState.enabledTotal ?? 0 }))
+        : (runState.auditIssues === 0
+          ? kodeT('已原子写入最新职责配置，当前共 {n} 条启用职责，路由体检全部健康。', { n: runState.enabledTotal ?? 0 })
+          : runState.auditIssues > 0
+            ? kodeT('已原子写入最新职责配置，但路由体检发现 {n} 项告警，建议前往设置页查看。', { n: runState.auditIssues })
+            : kodeT('已原子写入最新职责配置，当前共 {n} 条启用职责，后续新委派即时生效。', { n: runState.enabledTotal ?? 0 }))
 
       return h('div', {
         className: `kode-dr-card${cardTone}`,
         'data-phase': phase,
         'data-mode': isSingleCreate ? 'single' : 'batch',
+        'data-scope': proposal.scope,
+        ...(isBotScope ? { 'data-bot-id': proposal.botId } : {}),
       },
       h('div', { className: `kode-dr-topband${topBandTone}`, 'aria-hidden': true }),
       isApplying && h('div', { className: 'kode-dr-progress', 'aria-hidden': true }, h('div', { className: 'kode-dr-progress-fill' })),
@@ -1583,6 +2194,7 @@ export function createDelegationRolesProposalKit() {
             h('div', { className: 'kode-dr-name-row' },
               h('h3', { className: 'kode-dr-name', title: headTitle }, headTitle),
               isSingleCreate && renderOpPill('create'),
+              scopeBadge,
               phaseBadge),
             h('p', { className: 'kode-dr-sub' }, headSub))),
         headRightPills.length > 0 && h('div', { className: 'kode-dr-head-right' }, ...headRightPills)),
@@ -1591,6 +2203,9 @@ export function createDelegationRolesProposalKit() {
           h('span', { 'aria-hidden': true }, '!'),
           h('div', { className: 'kode-dr-notice-copy' }, serverState.error),
           h(Button, { variant: 'outline', size: 'sm', onClick: () => void loadServerState() }, '重新加载')),
+        scopeError && h('div', { className: 'kode-dr-notice is-err', role: 'alert' },
+          h('span', { 'aria-hidden': true }, '!'),
+          h('div', { className: 'kode-dr-notice-copy' }, scopeError)),
         isConflict && h('div', { className: 'kode-dr-notice is-warn', role: 'alert' },
           h('span', { 'aria-hidden': true }, '⚠'),
           h('div', { className: 'kode-dr-notice-copy' },
@@ -1606,18 +2221,14 @@ export function createDelegationRolesProposalKit() {
             kodeT('提示：提案原基于 r{from}，当前已基于服务端最新 r{to} 重新比对 Diff。', { from: proposal.baseRevision, to: serverState.revision }))),
         isApplied && h('div', { className: 'kode-dr-notice is-ok', role: 'status' },
           h('span', { 'aria-hidden': true }, '✓'),
-          h('div', { className: 'kode-dr-notice-copy' },
-            runState.auditIssues === 0
-              ? kodeT('已原子写入最新职责配置，当前共 {n} 条启用职责，路由体检全部健康。', { n: runState.enabledTotal ?? 0 })
-              : runState.auditIssues > 0
-                ? kodeT('已原子写入最新职责配置，但路由体检发现 {n} 项告警，建议前往设置页查看。', { n: runState.auditIssues })
-                : kodeT('已原子写入最新职责配置，当前共 {n} 条启用职责，后续新委派即时生效。', { n: runState.enabledTotal ?? 0 }))),
+          h('div', { className: 'kode-dr-notice-copy' }, appliedSuccessText)),
         hasSubmitError && !Object.keys(serverRowErrors).length && h('div', { className: 'kode-dr-notice is-err', role: 'alert' },
           h('span', { 'aria-hidden': true }, '!'),
           h('div', { className: 'kode-dr-notice-copy' }, runState.submitError)),
         isSingleCreate
           ? renderSingleCreateBody()
           : h(React.Fragment, null,
+            renderBotPolicyBlock(),
             entries.length > 1 && isEditable && h('div', { className: 'kode-dr-toolbar' },
               h('span', { className: 'kode-dr-sec-label' },
                 kodeT('变更明细（已选 {selected}/{total}）', { selected: checkedEntries.length, total: entries.length })),
@@ -1626,7 +2237,7 @@ export function createDelegationRolesProposalKit() {
                 className: 'kode-dr-text-toggle',
                 onClick: toggleAll,
               }, checkedKeys.size === entries.length ? '全部取消勾选' : '全选全部变更')),
-            h('div', { className: 'kode-dr-list' }, ...displayEntries.map(renderLedgerItem)))),
+            displayEntries.length > 0 && h('div', { className: 'kode-dr-list' }, ...displayEntries.map(renderLedgerItem)))),
       h('div', { className: 'kode-dr-footer' }, footerNote, footerActions))
     }
 
@@ -1641,6 +2252,7 @@ export function createDelegationRolesProposalKit() {
     parseDelegationRolesProposal,
     computeDelegationRolesDiff,
     mergeSelectedDelegationOperations,
+    buildBotDelegationPayload,
     matchServerErrorToEntry,
     cleanRoleForSubmit,
     applyPatchToRole,
@@ -1653,6 +2265,7 @@ export const {
   parseDelegationRolesProposal,
   computeDelegationRolesDiff,
   mergeSelectedDelegationOperations,
+  buildBotDelegationPayload,
   matchServerErrorToEntry,
   cleanRoleForSubmit,
   applyPatchToRole,
