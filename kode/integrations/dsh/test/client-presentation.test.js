@@ -607,10 +607,10 @@ test('Plugin and Skills sources stay a multi-item list with an on-demand editor 
    {id:'acp-unknown',name:'Unconfigured ACP',type:'custom'},
  ],configuredDefaultProfileId:'codex'}
  const sessions={list:{getSnapshot:()=>({byId:{active:{retainedBy:{mainView:1},projectionValues:{kodeAgent:{profileId:'deepseek'}}}}})}}
- const scope={...SETTINGS_UI,directory:()=>({getSnapshot:()=>({data:agents})}),useSyncExternalStore:(_,get)=>get(),hubCall:async body=>{requests.push(body);return slots[0]},React:{Fragment:'fragment'},Button:'button',Modal:'modal',Failure:'failure',SelectField:'select',IconPlusOutlineRegular:'plus',IconChevronDownOutlineRegular:'chevron',IconCheckOutlineRegular:'check',IconClockOutlineRegular:'clock',transport:null,h:(type,props,...children)=>({type,props,children}),useEffect(){},AbortController,setTimeout:()=>0,clearTimeout(){},useRef:(()=>{const refs=[];let i=0;return value=>refs[i++%1]??=({current:value})})(),useState(initial){const at=index++;if(slots[at]===undefined)slots[at]=initial;return[slots[at],value=>{slots[at]=typeof value==='function'?value(slots[at]):value}]}}
+ const scope={...SETTINGS_UI,directory:()=>({getSnapshot:()=>({data:agents})}),useSyncExternalStore:(_,get)=>get(),hubCall:async body=>{requests.push(body);return slots[0]},React:{Fragment:'fragment'},Button:'button',Modal:'modal',Failure:'failure',SelectField:'select',IconPlusOutlineRegular:'plus',IconChevronDownOutlineRegular:'chevron',IconCheckOutlineRegular:'check',IconClockOutlineRegular:'clock',transport:null,h:(type,props,...children)=>({type,props,children}),useCallback:fn=>fn,useEffect(){},AbortController,setTimeout:()=>0,clearTimeout(){},useRef:(()=>{const refs=[];let i=0;return value=>refs[i++%1]??=({current:value})})(),useState(initial){const at=index++;if(slots[at]===undefined)slots[at]=initial;return[slots[at],value=>{slots[at]=typeof value==='function'?value(slots[at]):value}]}}
  vm.runInNewContext(source.slice(source.indexOf('  const hubTargetNames'),source.indexOf('  function GoalBar')),scope)
  const render=()=>{index=0;return scope.HubSettings({host:'local',sessions})}
- render();slots[0]={power:{supported:false},sources:[{id:'remote',kind:'git',location:'https://example.test/remote',subdir:'plugins/remote',targets:['dsh'],nativeStatus:{dsh:'skills-only'},updatedAt:1,release:'r1',packages:[{name:'remote',path:'.',displayName:'Remote Toolkit',description:'Remote summary',longDescription:'Long remote summary',version:'1.2.3',author:'team',category:'Engineering',logo:'assets/logo.png',skills:[{name:'example-skill',description:'Skill summary'}],agents:[{name:'reviewer',description:'Reviews changes'}],hooks:[{name:'PreToolUse',description:'Hook summary'}],commands:[{name:'build',description:'Build summary'}],rules:[{name:'discipline',description:'Rule summary'}],mcp:[{name:'remote-mcp',type:'http'}]}]},{id:'local',kind:'local',location:'/tmp/skills',targets:['dsh'],skills:['skills--local']}],targets:{dsh:'.agents/skills',codex:'.codex/skills',tclaude:'.tclaude/skills','directory-fixture':'/example/custom/skills'},profileTargets:{deepseek:'dsh',codex:'codex','codex-alt':'codex',tclaude:'tclaude','acp-with-skills':'directory-fixture'}}
+ render();scope.publishHubData('local',{power:{supported:false},sources:[{id:'remote',kind:'git',location:'https://example.test/remote',subdir:'plugins/remote',targets:['dsh'],nativeStatus:{dsh:'skills-only'},updatedAt:1,release:'r1',packages:[{name:'remote',path:'.',displayName:'Remote Toolkit',description:'Remote summary',longDescription:'Long remote summary',version:'1.2.3',author:'team',category:'Engineering',logo:'assets/logo.png',skills:[{name:'example-skill',description:'Skill summary'}],agents:[{name:'reviewer',description:'Reviews changes'}],hooks:[{name:'PreToolUse',description:'Hook summary'}],commands:[{name:'build',description:'Build summary'}],rules:[{name:'discipline',description:'Rule summary'}],mcp:[{name:'remote-mcp',type:'http'}]}]},{id:'local',kind:'local',location:'/tmp/skills',targets:['dsh'],skills:['skills--local']}],targets:{dsh:'.agents/skills',codex:'.codex/skills',tclaude:'.tclaude/skills','directory-fixture':'/example/custom/skills'},profileTargets:{deepseek:'dsh',codex:'codex','codex-alt':'codex',tclaude:'tclaude','acp-with-skills':'directory-fixture'}},{force:true})
  const closed=render(),text=JSON.stringify(closed)
  assert.match(visibleText(closed),/插件与技能来源/);assert.match(visibleText(closed),/Git 仓库 · 1 个插件/);assert.doesNotMatch(visibleText(closed),/Remote summary|Remote Toolkit|点击查看详情/)
  const card=findNode(closed,node=>node.props?.className?.includes('kode-hub-sources-card'));assert.ok(findNode(card,node=>node.type==='ul'))
@@ -705,8 +705,13 @@ test('plugin toggles preserve source boundaries and sequence MCP login with retr
     hubCall: async body => {
       requests.push(body)
       if (body.action === 'set-package-enabled') {
-        const source = slots[0].sources[0]
-        return { ...slots[0], sources: [{ ...source, release: body.enabled ? 'r3' : 'r2', packages: source.packages.map(pkg => pkg.key === body.packageKey ? { ...pkg, enabled: body.enabled } : pkg) }] }
+        const seedData = { sources: [{ id: 'team', kind: 'git', location: 'https://example.test/team', targets: ['codex'], syncedTargets: ['codex'], nativeStatus: { codex: 'installed' }, updatedAt: 1, release: 'r1', packages: [
+          { key: 'plugins/one', path: 'plugins/one', name: 'one', displayName: 'One', enabled: true, mcp: [{ name: 'one-mcp', type: 'http' }] },
+          { key: 'plugins/two', path: 'plugins/two', name: 'two', displayName: 'Two', enabled: true, mcp: [{ name: 'two-mcp', type: 'http' }, { name: 'second-mcp', type: 'http' }] },
+          { path: 'plugins/legacy', name: 'legacy', displayName: 'Legacy', skills: [] },
+        ] }], targets: { codex: '.codex/skills' }, profileTargets: { codex: 'codex' } }
+        const source = seedData.sources[0]
+        return { ...seedData, sources: [{ ...source, release: body.enabled ? 'r3' : 'r2', packages: source.packages.map(pkg => pkg.key === body.packageKey ? { ...pkg, enabled: body.enabled } : pkg) }] }
       }
       if (body.action === 'mcp-status') return { rows: [
         { packageKey: 'plugins/two', name: 'two-mcp', status: 'login-required' },
@@ -724,13 +729,13 @@ test('plugin toggles preserve source boundaries and sequence MCP login with retr
     },
     React: { Fragment: 'fragment' }, Button: 'button', Modal: 'modal', Failure: 'failure', SelectField: 'select',
     ...MCP_ICONS,
-    transport: null, h: (type, props, ...children) => ({ type, props, children }), useEffect() {}, AbortController, setTimeout: () => 0, clearTimeout() {}, useRef: value => refs[refIndex++] ??= { current: value },
-    useState(initial) { const at = index++; if (slots[at] === undefined) slots[at] = initial; return [slots[at], value => { slots[at] = typeof value === 'function' ? value(slots[at]) : value }] },
+    transport: null, h: (type, props, ...children) => ({ type, props, children }), useCallback: fn => fn, useEffect() {}, AbortController, setTimeout: () => 0, clearTimeout() {}, useRef: value => refs[refIndex++] ??= { current: value },
+    useState(initial) { const at = index++; if (slots[at] === undefined) slots[at] = typeof initial === 'function' ? initial() : initial; return [slots[at], value => { slots[at] = typeof value === 'function' ? value(slots[at]) : value }] },
   }
   vm.runInNewContext(source.slice(source.indexOf('  const hubTargetNames'), source.indexOf('  function GoalBar')), scope)
   const render = () => { index = refIndex = 0; return scope.HubSettings({ host: 'local', sessions }) }
   render()
-  slots[0] = {
+  const seedData = {
     sources: [{ id: 'team', kind: 'git', location: 'https://example.test/team', targets: ['codex'], syncedTargets: ['codex'], nativeStatus: { codex: 'installed' }, updatedAt: 1, release: 'r1', packages: [
       { key: 'plugins/one', path: 'plugins/one', name: 'one', displayName: 'One', enabled: true, mcp: [{ name: 'one-mcp', type: 'http' }] },
       { key: 'plugins/two', path: 'plugins/two', name: 'two', displayName: 'Two', enabled: true, mcp: [{ name: 'two-mcp', type: 'http' }, { name: 'second-mcp', type: 'http' }] },
@@ -738,6 +743,7 @@ test('plugin toggles preserve source boundaries and sequence MCP login with retr
     ] }],
     targets: { codex: '.codex/skills' }, profileTargets: { codex: 'codex' },
   }
+  scope.publishHubData('local', seedData, { force: true })
   let tree = render()
   findNode(tree, node => node.props?.className === 'kode-source-summary').props.onClick()
   tree = render()
@@ -788,7 +794,7 @@ test('plugin toggles preserve source boundaries and sequence MCP login with retr
 
   let manualRefresh
   const remote = scope.McpList({
-    source: slots[0].sources[0], current: slots[0].sources[0].packages[1], packageKey: 'plugins/two', host: 'ssh', mcpHostName: 'Build host',
+    source: seedData.sources[0], current: seedData.sources[0].packages[1], packageKey: 'plugins/two', host: 'ssh', mcpHostName: 'Build host',
     mcpProfiles: [{ profile: codex, target: 'codex' }],
     mcpStatuses: { ['team\0codex']: { rows: [{ packageKey: 'plugins/two', name: 'two-mcp', status: 'login-required' }] } },
     mcpErrors: {}, mcpPending: {},
@@ -868,13 +874,13 @@ test('MCP rows reuse the Agent sync tags and one-click authorization logs in eac
       throw new Error(`Unexpected action: ${body.action}`)
     },
     React: { Fragment: 'fragment' }, Button: 'button', Modal: 'modal', Failure: 'failure', SelectField: 'select', ...MCP_ICONS,
-    transport: null, h: (type, props, ...children) => ({ type, props, children }), useEffect() {}, AbortController, setTimeout: () => 0, clearTimeout() {}, useRef: value => refs[refIndex++] ??= { current: value },
+    transport: null, h: (type, props, ...children) => ({ type, props, children }), useCallback: fn => fn, useEffect() {}, AbortController, setTimeout: () => 0, clearTimeout() {}, useRef: value => refs[refIndex++] ??= { current: value },
     useState(initial) { const at = index++; if (slots[at] === undefined) slots[at] = typeof initial === 'function' ? initial() : initial; return [slots[at], value => { slots[at] = typeof value === 'function' ? value(slots[at]) : value }] },
   }
   vm.runInNewContext(source.slice(source.indexOf('  const hubTargetNames'), source.indexOf('  function GoalBar')), scope)
   const render = () => { index = refIndex = 0; return scope.HubSettings({ host: 'local', sessions: { list: { getSnapshot: () => ({ byId: {} }) } } }) }
   render()
-  slots[0] = {
+  const seedData = {
     capabilities: { packageToggle: true },
     sources: [{ id: 'team', kind: 'git', location: 'https://example.test/team', targets: ['codex', 'claude'], updatedAt: 1, release: 'r1', packages: [
       { key: 'kit', path: 'kit', name: 'kit', enabled: true, mcp: [{ name: 'docs', type: 'http' }, { name: 'figma', type: 'http' }, { name: 'local', type: 'stdio' }, { name: 'silent', type: 'http' }] },
@@ -882,6 +888,7 @@ test('MCP rows reuse the Agent sync tags and one-click authorization logs in eac
     ] }],
     targets: { codex: '.codex/skills', claude: '.claude/skills' }, profileTargets: { codex: 'codex', claude: 'claude' },
   }
+  scope.publishHubData('local', seedData, { force: true })
   findNode(render(), node => node.props?.className === 'kode-source-summary').props.onClick()
   // Seed the status the effect would have read for both CLIs.
   // HubSettings state order: data, error, busy, mcpStatuses, …
@@ -926,7 +933,7 @@ test('MCP rows reuse the Agent sync tags and one-click authorization logs in eac
   assert.match(visibleText(tree), /Codex 登录失败：浏览器登录被取消/)
   assert.deepEqual(findNode(tree, node => node.props?.className === 'kode-mcp-authorize-all').children, ['一键授权 1 项'])
   // Remote hosts never auto-login: no bulk action, pending pairs fall back to manual guidance.
-  const remote = expand(scope.McpList({ source: slots[0].sources[0], current: slots[0].sources[0].packages[0], packageKey: 'kit', host: 'ssh', mcpProfiles: [{ profile: codex }], mcpStatuses: { 'team\0codex': { rows: status.codex } }, onRefreshMcp() {}, onRetryMcp: () => assert.fail('remote must not login') }))
+  const remote = expand(scope.McpList({ source: seedData.sources[0], current: seedData.sources[0].packages[0], packageKey: 'kit', host: 'ssh', mcpProfiles: [{ profile: codex }], mcpStatuses: { 'team\0codex': { rows: status.codex } }, onRefreshMcp() {}, onRetryMcp: () => assert.fail('remote must not login') }))
   assert.equal(findNode(remote, node => node.props?.className === 'kode-mcp-authorize-all'), undefined)
   // Remote pairs only refresh: no tag on a remote host ever starts a login.
   const remoteTags = []; findNode(remote, node => { if (node.props?.className?.split(' ').includes('kode-mcp-agent')) remoteTags.push(node); return false })
