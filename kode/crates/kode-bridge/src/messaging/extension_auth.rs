@@ -559,15 +559,14 @@ async fn query(
             pkg["mcp"].as_array().into_iter().flatten().filter_map(move |server| {
                 let name = server["name"].as_str()?;
                 (server["type"] != "stdio" && (!single || input["name"] == name))
-                    .then_some((&pkg["path"], name))
+                    .then(|| (pkg["path"].as_str().unwrap_or_default().to_owned(), name.to_owned()))
             })
-        });
+        }).collect::<Vec<_>>();
         let mut probes = stream::iter(work).map(|(key, name)| {
             let release_root = &release_root;
             async move {
                 let plugin = source["plugins"][kind].as_array().into_iter().flatten().find(|plugin| {
-                    key.as_str().zip(plugin["path"].as_str())
-                        .is_some_and(|(key, path)| Path::new(path) == release_root.join(key))
+                    plugin["path"].as_str().is_some_and(|path| Path::new(path) == release_root.join(&key))
                 });
                 let Some(plugin) = plugin else { return Ok(None); };
                 let path = plugin["path"].as_str().context("插件路径缺失")?;
@@ -575,7 +574,7 @@ async fn query(
                 let identifier = format!("plugin:{}:{name}", plugin["name"].as_str().unwrap_or(""));
                 let mut get = args.clone();
                 get.extend(["mcp".into(), "get".into(), identifier.clone()]);
-                let endpoint = if wrapper { read_endpoint(path, kind, name).await? } else { None };
+                let endpoint = if wrapper { read_endpoint(path, kind, &name).await? } else { None };
                 let _permit = CLAUDE_PROBES.acquire().await?;
                 let status = cli(profile, &get, 15, true).await.ok().map(|text| {
                     if wrapper {
@@ -586,7 +585,7 @@ async fn query(
                     }
                     claude_status(&text)
                 }).unwrap_or("unknown");
-                Ok::<_, anyhow::Error>(Some(((key.as_str().unwrap_or_default(), name), (args, identifier, status))))
+                Ok::<_, anyhow::Error>(Some(((key, name), (args, identifier, status))))
             }
         }).buffer_unordered(4);
         while let Some(probe) = probes.try_next().await? {
@@ -704,7 +703,7 @@ async fn query(
                         };
                         status = cursor_status(list, name);
                     }
-                } else if let Some((get_args, id, result)) = claude_results.remove(&(key.as_str().unwrap_or_default(), name)) {
+                } else if let Some((get_args, id, result)) = claude_results.remove(&(key.as_str().unwrap_or_default().to_owned(), name.to_owned())) {
                     args = get_args;
                     identifier = id;
                     status = result;
