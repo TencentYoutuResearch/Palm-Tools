@@ -169,6 +169,13 @@
 @container (max-width:720px){.kode-activity-grid{grid-template-columns:minmax(0,1fr)}.kode-activity-drawer{width:100%;max-width:100%}}
 @media(max-width:720px){.kode-activity-scroll{padding:16px 14px 32px}.kode-activity-head{flex-direction:column;align-items:flex-start}.kode-activity-tools{width:100%;justify-content:flex-end}.kode-activity-grid{grid-template-columns:minmax(0,1fr)}.kode-activity-drawer{width:100%;max-width:100%}.kode-activity-drawer-head{padding:16px 16px 12px}.kode-activity-drawer-body{padding:14px 16px 20px}.kode-activity-drawer-foot{padding:12px 16px 14px}.kode-activity-detail-foot-note{flex-basis:100%}.kode-activity-detail-actions{width:100%;margin-inline-start:0;justify-content:flex-end}.kode-activity-drawer-actions{flex-wrap:wrap;justify-content:flex-end}.kode-activity-processed-row{align-items:flex-start}.kode-activity-processed-side{width:100%;justify-content:space-between;margin-inline-start:0}}
 @media(prefers-reduced-motion:reduce){.kode-activity-page *,.kode-activity-drawer,.kode-activity-scrim{animation:none!important;transition:none!important}}
+@media(prefers-contrast:more){
+  .kode-unified-detail,.kode-activity-drawer{border-inline-start:1px solid var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border,color-mix(in srgb,var(--dsw-alias-label-primary) 46%,var(--dsw-alias-bg-base))))}
+  .kode-activity-drawer-head,.kode-activity-tabs{border-bottom:1px solid var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border))}
+  .kode-activity-drawer-foot{border-top:1px solid var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border))}
+  .kode-activity-page .kode-activity-grid>.kode-memory-card,.kode-activity-processed-row,.kode-activity-detail-close,.kode-activity-textarea{border-color:var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border))}
+  :is(.kode-activity-section-desc,.kode-activity-grid .kode-memory-meta,.kode-activity-grid .kode-memory-tag,.kode-activity-processed-source,.kode-activity-processed-time,.kode-activity-processed-count,.kode-activity-processed-note,.kode-activity-detail-foot-note,.kode-activity-draft-foot){color:var(--dsw-alias-label-secondary)}
+}
 `
   document.head.append(style)
   ctx.effect(() => () => style.remove(), 'kode.activity-styles')

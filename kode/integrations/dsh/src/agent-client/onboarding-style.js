@@ -99,4 +99,18 @@
   .kode-setup .key-sheet :is(input,select) {width:100%;max-width:none;margin:0}
   .kode-setup .cli-logo {font-weight:700;color:#5255ab}
   @media(max-width:520px){.kode-setup .mode-grid {gap:7px}.kode-setup .mode-card {padding:12px}.kode-setup .mac-footer {padding:0 14px}.kode-setup .win-title{font-size:22px}}
+  @media(prefers-reduced-transparency:reduce){
+    .kode-setup .mac-window{background:var(--dsw-static-neutral-00,#FFFFFF);backdrop-filter:none;-webkit-backdrop-filter:none}
+    .kode-setup .mac-footer{background:var(--dsw-static-neutral-100,#F5F5F7)}
+    .kode-setup :is(.cli-card,.cli-card.is-ready,.mac-form,.mode-card,.mode-card.selected,.quick-input,.mini-kode-head){background:var(--dsw-static-neutral-00,#FFFFFF)}
+  }
+  @media(prefers-contrast:more){
+    .kode-setup{--apple-blue:#005BB5;--apple-blue-hover:#004999;--apple-green:#166534;--muted:var(--ink-2);--hairline:rgba(29,29,31,0.48)}
+    .kode-setup .mac-window{background:var(--dsw-static-neutral-00,#FFFFFF);border:1px solid var(--hairline);backdrop-filter:none;-webkit-backdrop-filter:none}
+    .kode-setup .mac-footer{background:var(--dsw-static-neutral-100,#F5F5F7);border-top:1px solid var(--hairline)}
+    .kode-setup :is(.cli-card,.mac-form,.mode-card,.quick-input,.pill-install,.pill-bind){background:var(--dsw-static-neutral-00,#FFFFFF);border:1px solid var(--hairline)}
+    .kode-setup .form-row:not(:last-child){border-bottom:1px solid var(--hairline)}
+    .kode-setup .link-quiet{padding:6px 12px;border-radius:999px;border:1px solid var(--hairline);color:var(--ink)}
+    .kode-setup .btn-primary{background:var(--apple-blue);border:1px solid #003E80;color:#FFFFFF}
+  }
   `

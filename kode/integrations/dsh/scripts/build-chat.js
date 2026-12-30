@@ -485,6 +485,16 @@ const layoutOverrides = `
 `
 source = source.slice(0, layoutStyle.index) + JSON.stringify(layoutStyles + layoutOverrides)
   + source.slice(layoutStyle.index + layoutStyle[0].length)
+const statDialogStyle = /(?<=const css\$4 = )"[^\n]+(?=;\n)/.exec(source)
+if (!statDialogStyle) throw new Error('Pinned Chat stat-dialog stylesheet contract changed')
+const statDialogA11y = `@media (prefers-reduced-transparency:reduce){.bRhRbq_panel{background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));backdrop-filter:none;-webkit-backdrop-filter:none}}@media (prefers-contrast:more){.bRhRbq_panel{background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));border:1px solid var(--dsw-alias-appearance-selected-border,color-mix(in srgb,var(--dsw-alias-label-primary) 46%,var(--dsw-alias-bg-base)));backdrop-filter:none;-webkit-backdrop-filter:none}.bRhRbq_titleRule{border-top:1px solid var(--dsw-alias-appearance-selected-border,color-mix(in srgb,var(--dsw-alias-label-primary) 46%,var(--dsw-alias-bg-base)))}.bRhRbq_details,.bRhRbq_reasoning{color:var(--dsw-alias-label-secondary)}}`
+source = source.slice(0, statDialogStyle.index) + JSON.stringify(JSON.parse(statDialogStyle[0]) + statDialogA11y)
+  + source.slice(statDialogStyle.index + statDialogStyle[0].length)
+const turnNavStyle = /(?<=const css\$17 = )"[^\n]+(?=;\n)/.exec(source)
+if (!turnNavStyle) throw new Error('Pinned Chat turn-navigator stylesheet contract changed')
+const turnNavA11y = `@media (prefers-contrast:more){.eGxaPq_preview{border:1px solid var(--dsw-alias-appearance-selected-border,color-mix(in srgb,var(--dsw-alias-label-primary) 46%,var(--dsw-alias-bg-base)))}.eGxaPq_previewResponse{color:var(--dsw-alias-label-secondary)}.eGxaPq_mark:before{background:var(--dsw-alias-label-secondary)}}`
+source = source.slice(0, turnNavStyle.index) + JSON.stringify(JSON.parse(turnNavStyle[0]) + turnNavA11y)
+  + source.slice(turnNavStyle.index + turnNavStyle[0].length)
 // A replacement factory may run while its previous stylesheet is still attached.
 const layoutStyleMount = `if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId$16) + "]") === null) {
 			const tag = document.createElement("style");

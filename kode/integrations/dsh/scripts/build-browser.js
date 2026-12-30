@@ -33,6 +33,14 @@ function replaceOnce(anchor, replacement) {
   source = source.replace(anchor, replacement)
 }
 source = source.replaceAll('@deepseek-ai/dsh-client-ui-sidebar-browser', '@kode/dsh-browser')
+const browserStyle = /(?<=Browser\.module\.css\.mjs\n\t\tconst css = )"[^\n]+(?=;\n)/.exec(source)
+if (!browserStyle) throw new Error('Pinned Browser stylesheet contract changed')
+const browserA11yMarker = '@media(prefers-reduced-transparency:reduce)'
+const browserA11y = `@media(prefers-reduced-transparency:reduce){.SB_kFW_root,.kode-browser-feedback{background:var(--dsw-alias-bg-base);backdrop-filter:none;-webkit-backdrop-filter:none}}@media(prefers-contrast:more){.SB_kFW_root{--kode-browser-hc-border:var(--dsw-alias-appearance-selected-border,color-mix(in srgb,var(--dsw-alias-label-primary) 46%,var(--dsw-alias-bg-base)))}.SB_kFW_toolbar{border-bottom:1px solid var(--kode-browser-hc-border)}.SB_kFW_address,.kode-browser-feedback{border:1px solid var(--kode-browser-hc-border)}.SB_kFW_limit{border-top:1px solid var(--kode-browser-hc-border)}.SB_kFW_tool{border:1px solid transparent;color:var(--dsw-alias-label-primary)}.SB_kFW_tool:hover:not(:disabled){border-color:var(--kode-browser-hc-border)}:is(.SB_kFW_addressUnknown,.SB_kFW_addressChanged,.SB_kFW_restoreLabel,.SB_kFW_start,.SB_kFW_limit){color:var(--dsw-alias-label-secondary)}}`
+const rawBrowserCss = JSON.parse(browserStyle[0])
+const baseBrowserCss = rawBrowserCss.includes(browserA11yMarker) ? rawBrowserCss.slice(0, rawBrowserCss.indexOf(browserA11yMarker)) : rawBrowserCss
+source = source.slice(0, browserStyle.index) + JSON.stringify(baseBrowserCss + browserA11y)
+  + source.slice(browserStyle.index + browserStyle[0].length)
 if (!source.includes('const registerAgentPage = ')) {
   const pageOptions = 'this.page = options.createPage({'
   replaceOnce(pageOptions, `${pageOptions} tabId: options.tabId, signal: options.signal,`)

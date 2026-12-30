@@ -469,6 +469,24 @@
 @media (prefers-reduced-motion: reduce) {
   .kode-inbox-drawer * { transition: none; animation: none; scroll-behavior: auto; }
 }
+@media (prefers-reduced-transparency: reduce) {
+  :root, body[data-ds-dark-theme] { --aui-overlay: var(--aui-surface); }
+  .kode-inbox-drawer .drawer-c-top { background: var(--aui-surface); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .kode-inbox-drawer::backdrop { background: rgba(15, 23, 42, .48); backdrop-filter: none; -webkit-backdrop-filter: none; }
+}
+@media (prefers-contrast: more) {
+  :root, body[data-ds-dark-theme] {
+    --aui-overlay: var(--aui-surface);
+    --aui-muted: var(--aui-ink-2);
+    --aui-placeholder: var(--aui-ink-2);
+    --aui-border: color-mix(in srgb, var(--aui-ink) 46%, var(--aui-surface));
+    --aui-border-strong: color-mix(in srgb, var(--aui-ink) 60%, var(--aui-surface));
+  }
+  .kode-inbox-drawer { border: 1px solid var(--aui-border-strong); }
+  .kode-inbox-drawer .drawer-c-top { background: var(--aui-surface); border-bottom: 1px solid var(--aui-border); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .kode-inbox-drawer::backdrop { background: rgba(15, 23, 42, .56); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .kode-inbox-drawer .inbox-filters button, .kode-inbox-drawer .aui-icon-btn { border: 1px solid var(--aui-border); color: var(--aui-ink); }
+}
 `
     document.head.append(style)
     ctx.effect(() => () => style.remove(), 'kode.proposal-inbox-styles')

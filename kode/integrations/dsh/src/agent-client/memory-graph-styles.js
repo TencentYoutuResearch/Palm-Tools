@@ -278,6 +278,11 @@ body[data-ds-dark-theme] .kode-memory-kind-key i[data-kind=preference]{backgroun
   .kode-memory-page .kode-memory-search-bar select{flex:1}
   .kode-memory-orbit:not([data-expanded]){height:clamp(410px,100dvh - 251px,760px)}
 }
+@media(prefers-contrast:more){
+  .kode-audit-select-bar,.kode-digest-trigger,.kode-digest-choices,.kode-digest-select,.kode-digest-capsule,.kode-audit-filter,.kode-memory-tools{border:1px solid var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border,color-mix(in srgb,var(--dsw-alias-label-primary) 46%,var(--dsw-alias-bg-base))));box-shadow:none}
+  .kode-host-memory-children .kode-digest-group,.kode-host-memory-children .kode-digest-language,.kode-host-memory-children+.kode-memory-approval-row{border-top:1px solid var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border))}
+  :is(.kode-digest-row-copy .kode-config-note,.kode-audit-summary,.kode-audit-count,.kode-audit-details,.kode-memory-neighbors-empty){color:var(--dsw-alias-label-secondary)}
+}
 `
     document.head.append(memoryGraphStyle)
     ctx.effect(() => () => memoryGraphStyle.remove(), 'kode.memory-graph-styles')
