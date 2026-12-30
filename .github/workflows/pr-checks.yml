@@ -192,8 +192,8 @@ jobs:
         if: steps.changes.outputs.gui == 'true'
         working-directory: kode
         env:
-          # Compile-only check: the release job supplies the actual sidecars.
-          TAURI_CONFIG: '{"bundle":{"externalBin":null}}'
+          # Compile-only check: frontend assets and sidecars are built in their own jobs.
+          TAURI_CONFIG: '{"build":{"frontendDist":null},"bundle":{"externalBin":null}}'
         run: cargo check --locked -p kode-gui --all-features --all-targets
       - name: Test the Bridge library
         if: steps.changes.outputs.bridge == 'true'
