@@ -10,7 +10,7 @@ test('visual name directory is owner-only and contains no backend credentials', 
   registerMessagingApi({
     webServer: { register: route => { handler = route.handler } },
     connection: { admit: req => req.headers['x-test-role'] === 'owner' ? { peer: { principal: { kind: 'owner' } } } : req.headers['x-test-role'] === 'guest' ? { peer: { principal: { kind: 'guest' } } } : { rejection: 401 } },
-  }, { call: async path => { calls++; assert.equal(path, '/api/v1/messaging/sessions'); return { sessions: [{ address: { node_id: 'remote', session_id: 'review' }, title: '评审会话', online: true, token: 'never-expose', runtime: 'external' }] } } }, 'local')
+  }, { call: async path => { calls++; assert.equal(path, '/api/v1/messaging/sessions?include_archived=true'); return { sessions: [{ address: { node_id: 'remote', session_id: 'review' }, title: '评审会话', online: true, token: 'never-expose', runtime: 'external' }] } } }, 'local')
   const server = http.createServer((req, res) => { void handler(req, res) })
   server.listen(0, '127.0.0.1'); await once(server, 'listening')
   const url = `http://127.0.0.1:${server.address().port}`
@@ -63,7 +63,7 @@ function directoryFixture(options) {
         return { archived_session_ids: [] }
       }
       assert.equal(body, undefined)
-      if (path === '/api/v1/messaging/sessions') return { sessions: rows.map(row => ({ ...row, token: 'private' })) }
+      if (path === '/api/v1/messaging/sessions?include_archived=true') return { sessions: rows.map(row => ({ ...row, token: 'private' })) }
       if (path.endsWith('/runtime/sessions?live_only=1')) {
         if (this.offline) throw new Error('runtime unavailable')
         return { sessions: [
@@ -212,7 +212,7 @@ test('messaging-api passes partnerAvatarId only for bot_kind === main, letting a
   }
   const client = {
     async call(path) {
-      if (path === '/api/v1/messaging/sessions') return { sessions: rows }
+      if (path === '/api/v1/messaging/sessions?include_archived=true') return { sessions: rows }
       if (path.endsWith('/runtime/sessions?live_only=1')) {
         return {
           sessions: [
