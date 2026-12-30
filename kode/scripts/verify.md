@@ -15,6 +15,28 @@ the changed projects. The all tier includes the Electron walkthrough when
 the Electron shell changed. Install each project's usual dependencies before
 executing its checks.
 
+# Cross-language guard tests
+
+`single-source-guard.test.js` and `subsecond-timers.test.js` scan the Rust
+crates, the DSH sources and both desktop shells for violations that a
+package-local suite cannot see. Auto plans both whenever the diff touches
+`kode/crates/`, `kode/integrations/dsh/`, `kode/apps/gui/` or
+`kode/apps/shell-electron/`. A DSH diff runs them as part of its `npm test`
+suite; any of the other three areas gets a targeted `node --test` command with
+just those two files. Mixed diffs still plan them once. A documentation-only
+diff (`*.md`, `kode/docs/**`, ...) plans neither guard.
+
+The check that runs the guards is marked with their file names in the JSON plan
+and receives `KODE_GUARD_BASE`, the same ref `--base` used for the merge-base
+diff. `single-source-guard.test.js` reads it to refuse a baseline that grew
+against anything but that commit; an inherited `KODE_GUARD_BASE` is overridden
+for these checks. In `--dry-run --json` the `env` field of the guard check shows
+the value that a real run would pass.
+
+    node kode/scripts/verify.mjs --base github/main --tier unit --dry-run --json
+    node --test kode/integrations/dsh/test/single-source-guard.test.js \
+      kode/integrations/dsh/test/subsecond-timers.test.js
+
 # Baseline before opening or merging a pull request
 
 Two gates run before the planned checks and stop them when they fail. Both

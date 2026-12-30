@@ -7,6 +7,11 @@ import { parseArgs } from 'node:util';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const tiers = ['lint', 'unit', 'contract', 'integration', 'e2e', 'formal'];
+const dsh = 'kode/integrations/dsh';
+// The guards read Rust crates, the DSH sources and both desktop shells, so a
+// change in any of them can add a violation outside the package that changed.
+const guardAreas = ['kode/crates/', 'kode/apps/gui/', 'kode/apps/shell-electron/', `${dsh}/`];
+const guardTests = Object.freeze(['test/single-source-guard.test.js', 'test/subsecond-timers.test.js']);
 
 export function rustEnvironment(environment) {
   const env = { ...environment, KODE_WORKBENCH_CONNECTION: '' };
@@ -45,18 +50,18 @@ export function baseline(directory, { main = 'github/main', fetch = true } = {})
 export function planVerification(paths, tier, crateName) {
   const checks = [];
   const include = (name) => tier === 'auto' || tier === 'all' || tier === name;
-  const add = (tier, cwd, command, args, environment = 'inherit') => {
-    if (include(tier)) checks.push({ tier, cwd, command, args, environment });
+  // `guards` declares which checks run the cross-language guards, so the
+  // selected diff base can be passed to them without guessing from `cwd`.
+  const add = (tier, cwd, command, args, environment = 'inherit', guards = undefined) => {
+    if (include(tier)) checks.push({ tier, cwd, command, args, environment, ...(guards ? { guards } : {}) });
   };
   const changed = (prefix) => paths.some((path) => path.startsWith(prefix));
 
-  if (changed('kode/integrations/dsh/')) {
-    add('unit', 'kode/integrations/dsh', 'npm', ['test'], 'rust');
-  } else if (['kode/crates/', 'kode/apps/shell-electron/', 'kode/apps/gui/'].some(changed)) {
-    // DSH's full npm suite above already includes both cross-package guards.
-    add('unit', 'kode/integrations/dsh', 'node', [
-      '--test', 'test/single-source-guard.test.js', 'test/subsecond-timers.test.js',
-    ], 'rust');
+  if (changed(`${dsh}/`)) {
+    // DSH's full npm suite already includes both guards.
+    add('unit', dsh, 'npm', ['test'], 'rust', guardTests);
+  } else if (guardAreas.some(changed)) {
+    add('unit', dsh, 'node', ['--test', ...guardTests], 'rust', guardTests);
   }
   if (changed('kode/apps/gui/')) {
     add('lint', 'kode/apps/gui', 'pnpm', ['check'], 'rust');
@@ -177,6 +182,8 @@ function main() {
   const checks = state?.ok === false ? [] : planVerification(paths, tier, readCrateName);
   for (const check of checks) {
     if (check.args[0] === 'scripts/ratchet.mjs') check.args.push('--base', base);
+    // single-source-guard.test.js compares its baseline against this commit.
+    if (check.guards) check.env = { KODE_GUARD_BASE: base };
   }
   if (values.ratchet) {
     checks.push({ tier: 'ratchet', cwd: 'kode', command: 'node',
@@ -195,7 +202,7 @@ function main() {
     const env = check.environment === 'rust' ? rustEnvironment(process.env) : process.env;
     const result = spawnSync(check.command, check.args, {
       cwd: resolve(root, check.cwd),
-      env: check.cwd === 'kode/integrations/dsh' ? { ...env, KODE_GUARD_BASE: base } : env,
+      env: check.env ? { ...env, ...check.env } : env,
       stdio: json ? ['inherit', 2, 2] : 'inherit',
     });
     results.push({ ...check, status: result.status, signal: result.signal, error: result.error?.message,
