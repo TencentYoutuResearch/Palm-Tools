@@ -43,6 +43,7 @@ import '../sessions/voice_input_effects.dart';
 import '../theme.dart';
 
 import 'pa_entry_card.dart';
+import 'pa_quote.dart';
 import 'pa_runtime_sheet.dart';
 
 class _PaTranscriptItem {
@@ -130,6 +131,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
   static const int _historyLimit = 1000;
 
   final TextEditingController _chatCtrl = TextEditingController();
+  PaQuote? _quote;
   final FocusNode _chatFocus = FocusNode();
   final ScrollController _scrollCtrl = ScrollController();
   final MessageMarkdownCache _markdownCache = MessageMarkdownCache();
@@ -460,6 +462,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     _liveFlushTimer = null;
     _pendingEvents.clear();
     setState(() {
+      _quote = null;
       _boundSessionId = sessionId;
       _compact = null;
       _items.clear();
@@ -863,7 +866,10 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
       await _dictation.stop();
     }
     if (!mounted) return;
-    final text = _chatCtrl.text.trim();
+    final draft = _chatCtrl.text.trim();
+    final quote = _quote;
+    final generation = _bindGeneration;
+    final text = quote?.prepend(draft) ?? draft;
     final privateId = ref.read(paIncognitoProvider);
     final files = privateId == null ? _mainFiles : _privateFiles;
     if (files != null &&
@@ -876,7 +882,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
       return;
     }
     if (files == null ||
-        (text.isEmpty && files.isEmpty) ||
+        (draft.isEmpty && files.isEmpty) ||
         _sending ||
         files.uploading ||
         files.failed) {
@@ -895,10 +901,19 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
       _mentionQuery = '';
       _mentionStartOffset = null;
       _mentionEndOffset = null;
+      _quote = null;
       _chatCtrl.clear();
     });
     if (privateId == null) widget.onClearContextProposal?.call();
     _scrollToBottom();
+    void restoreDraft() {
+      if (!mounted || generation != _bindGeneration ||
+          ref.read(paIncognitoProvider) != privateId || _chatCtrl.text.isNotEmpty || _quote != null) {
+        return;
+      }
+      _chatCtrl.text = draft;
+      _quote = quote;
+    }
     try {
       if (privateId != null) {
         await ref
@@ -938,6 +953,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                 ? preferred?.reasoningEffort
                 : null,
           );
+      if (receipt == null) restoreDraft();
       if (mounted && receipt != null && attachments.isNotEmpty) {
         files.commit(receipt.sessionId ?? 0);
       }
@@ -953,6 +969,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
         if (mode != null) unawaited(_refreshQueue(receipt.sessionId!));
       }
     } on ApiException catch (error) {
+      restoreDraft();
       if (!mounted) return;
       final s = AppStrings.of(context);
       final message = ApiClient.isPaUnsupportedError(error)
@@ -964,6 +981,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
         context,
       ).showSnackBar(SnackBar(content: Text(message)));
     } catch (error) {
+      restoreDraft();
       if (!mounted) return;
       ScaffoldMessenger.of(
         context,
@@ -1223,6 +1241,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     });
 
     ref.listen<int?>(paIncognitoProvider, (old, next) {
+      _quote = null;
       _privateFiles?.dispose();
       _privateFiles = null;
       if (next != null) {
@@ -1678,6 +1697,13 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (_quote case final quote?)
+                  PaQuoteCard(
+                    key: const ValueKey('pa-quote-preview'),
+                    text: quote.text,
+                    author: quote.author,
+                    onRemove: () => setState(() => _quote = null),
+                  ),
                 ListenableBuilder(
                   listenable: files,
                   builder: (_, _) =>
@@ -2005,6 +2031,13 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           );
         }
         return _PaMessageBubble(
+          onQuote: (text) {
+            final author = item.payload['role'] == 'user'
+                ? AppStrings.of(context).paQuoteYou
+                : ref.read(paIdentityProvider).name;
+            setState(() => _quote = PaQuote(author, text));
+            _chatFocus.requestFocus();
+          },
           privatePreviews: _privateFiles?.privatePreviews,
           role: item.payload['role'] as String? ?? 'assistant',
           text: item.payload['text'] as String? ?? '',
@@ -2037,6 +2070,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
 
 class _PaMessageBubble extends StatelessWidget {
   const _PaMessageBubble({
+    required this.onQuote,
     required this.role,
     required this.text,
     required this.streaming,
@@ -2049,6 +2083,7 @@ class _PaMessageBubble extends StatelessWidget {
     this.onOpenLink,
   });
 
+  final ValueChanged<String> onQuote;
   final String role;
   final String text;
   final bool streaming;
@@ -2140,6 +2175,7 @@ class _PaMessageBubble extends StatelessWidget {
         text,
         privatePaths: privatePreviews?.keys.toSet() ?? const {},
       );
+      final parts = splitPaQuote(message.text);
       final isQueuedOffline = localStatus == 'queued_offline';
       final isFailed = localStatus == 'failed';
       final statusLabel = switch (localStatus) {
@@ -2218,17 +2254,34 @@ class _PaMessageBubble extends StatelessWidget {
                           privatePreviews: privatePreviews,
                         ),
                       if (message.text.isNotEmpty)
-                        Text(
-                          message.text,
-                          style: TextStyle(
-                            fontSize: 14,
-                            height: 1.45,
-                            color: colors.onSurface,
+                        PaSelectableText(
+                          onQuote: onQuote,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (parts.excerpt.isNotEmpty)
+                                PaQuoteCard(text: parts.excerpt),
+                              if (parts.body.isNotEmpty)
+                                MarkdownBody(
+                                  data: markdownCache.normalize(parts.body),
+                                  styleSheet: _markdown(colors).copyWith(
+                                    p: TextStyle(fontSize: 14, height: 1.45, color: colors.onSurface),
+                                  ),
+                                  onTapLink: (_, href, _) {
+                                    if (href != null) onOpenLink?.call(href);
+                                  },
+                                ),
+                            ],
                           ),
                         ),
                     ],
                   ),
                 ),
+                if (message.text.isNotEmpty)
+                  Row(mainAxisSize: MainAxisSize.min, children: [
+                    CopyFeedbackButton(text: message.text, tooltip: MaterialLocalizations.of(context).copyButtonLabel),
+                    PaQuoteButton(onPressed: () => onQuote(message.text)),
+                  ]),
                 if (statusLabel != null) ...[
                   const SizedBox(height: 4),
                   Row(
@@ -2339,13 +2392,15 @@ class _PaMessageBubble extends StatelessWidget {
             ),
           ),
           if (text.isNotEmpty)
-            MarkdownBody(
+            PaSelectableText(
+              onQuote: onQuote,
+              child: MarkdownBody(
               data: markdownCache.normalize(text),
               onTapLink: (_, href, _) {
                 if (href != null) onOpenLink?.call(href);
               },
-              selectable: true,
               styleSheet: _markdown(colors),
+              ),
             ),
           Row(
             children: [
@@ -2366,6 +2421,8 @@ class _PaMessageBubble extends StatelessWidget {
                 ),
               if (!streaming && text.isNotEmpty)
                 CopyFeedbackButton(text: text, tooltip: 'Copy reply'),
+              if (!streaming && text.isNotEmpty)
+                PaQuoteButton(onPressed: () => onQuote(text)),
             ],
           ),
         ],
