@@ -31583,6 +31583,15 @@
       "de": "DeepSeek Harness-Einstellungen",
       "ru": "Настройки DeepSeek Harness",
       "pt": "Configurações do DeepSeek Harness"
+    },
+    "展开全部剩余 {n} 项": {
+      "en": "Show all {n} remaining",
+      "ja": "残り {n} 件をすべて表示",
+      "es": "Mostrar los {n} restantes",
+      "fr": "Afficher les {n} restants",
+      "de": "Alle {n} weiteren anzeigen",
+      "ru": "Показать все оставшиеся ({n})",
+      "pt": "Mostrar todos os {n} restantes"
     }
   }
 }

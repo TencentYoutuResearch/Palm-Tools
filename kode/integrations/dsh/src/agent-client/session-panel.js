@@ -335,9 +335,10 @@
       h(native, props))
   }
   function PanelList({ rows, renderFactorySlot, renderRow, visibleLimit = 3 }) {
-    const step = 5, limit = Math.max(0, visibleLimit), maxExtra = Math.max(0, rows.length - limit)
+    const step = 5, maxSteppedExtra = step * 2, limit = Math.max(0, visibleLimit), maxExtra = Math.max(0, rows.length - limit)
     // Store expansion offset above visibleLimit so async visibleLimit drops still fold unexpanded rows, and clamp on shrink.
     const [extraCount, setExtraCount] = useState(0)
+    const barRef = typeof useRef === 'function' ? useRef(null) : { current: null }
     const extra = Math.min(extraCount, maxExtra)
     const runEffect = typeof useEffect === 'function' ? useEffect : null
     if (runEffect) runEffect(() => {
@@ -346,18 +347,39 @@
     const visibleCount = Math.min(rows.length, limit + extra)
     const foldable = rows.length > limit, remaining = rows.length - visibleCount
     const expanded = foldable && remaining <= 0
-    const label = expanded ? kodeT('收起') : kodeT('显示另外 {n} 项', { n: Math.min(step, remaining) })
+    const expandAllNext = extra >= maxSteppedExtra
+    const collapseLabel = kodeT('收起')
+    const label = expanded
+      ? collapseLabel
+      : expandAllNext
+        ? kodeT('展开全部剩余 {n} 项', { n: remaining })
+        : kodeT('显示另外 {n} 项', { n: Math.min(step, remaining) })
+    const foldSlot = foldable && renderFactorySlot('conversation.session.panel.fold', {
+      expanded,
+      label,
+      name: label,
+      onToggle: () => setExtraCount(prior => {
+        const current = Math.min(prior, maxExtra)
+        if (current >= maxExtra) return 0
+        return current >= maxSteppedExtra ? maxExtra : Math.min(maxExtra, current + step)
+      }),
+    })
+    const canCollapseEarly = foldable && !expanded && extra > 0
+    const onCollapse = () => {
+      setExtraCount(0)
+      const foldBtn = barRef.current?.querySelector?.('[data-session-panel-row="fold"] button[data-row-part="body"], [data-session-panel-row="fold"] button, button[data-row-part="body"]')
+      foldBtn?.focus?.()
+    }
     return h(React.Fragment, null,
       rows.slice(0, visibleCount).map(renderRow),
-      foldable && renderFactorySlot('conversation.session.panel.fold', {
-        expanded,
-        label,
-        name: label,
-        onToggle: () => setExtraCount(prior => {
-          const current = Math.min(prior, maxExtra)
-          return current >= maxExtra ? 0 : Math.min(maxExtra, current + step)
-        }),
-      }))
+      foldable && h('div', { ref: barRef, className: 'kode-panel-fold-bar', 'data-kode-panel-fold-bar': '' },
+        foldSlot,
+        canCollapseEarly && h('button', {
+          type: 'button',
+          className: 'kode-panel-fold-collapse',
+          'aria-label': collapseLabel,
+          onClick: onCollapse,
+        }, collapseLabel)))
   }
   function DisclosurePanelRows({ rows, renderFactorySlot, rowProps, content }) {
     const [selected, setSelected] = useState(null)
