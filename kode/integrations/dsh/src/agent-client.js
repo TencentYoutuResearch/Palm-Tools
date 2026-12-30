@@ -41,6 +41,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     render() { return this.state.failed ? this.props.fallback : this.props.children }
   } : ({ children }) => children
   // @include composer-attachments.js
+  // @include pa-decision-receipts.js
   // @include pa-cockpit.js
   // @include activity-center.js
   let openHubPage

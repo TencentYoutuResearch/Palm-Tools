@@ -180,7 +180,7 @@ async fn alter_ego_local_documents_and_review() {
         crate::mobile_setup::execute(
             ctx.clone(),
             "pa.documents",
-            json!({"method":"POST","path":"reflections/run","body":{"dry_run":dry}}),
+            json!({"method":"POST","path":"reflections/run","body":{"dry_run":dry,"code_health":true}}),
         )
     };
     assert_eq!(run(true).await.0, 200);

@@ -48,6 +48,18 @@ class AppStrings {
   static final _paEn = lookupPaStrings(const Locale('en'));
   PaStrings get alter => _zh ? _paZh : _paEn;
 
+  String get decisionProxy => _zh ? '启用 PA 代决策' : 'Enable PA decisions';
+  String get decisionCap => _zh ? '自主级别上限' : 'Autonomy cap';
+  String get decisionObserve => _zh ? '仅观察' : 'Observe';
+  String get decisionQueue => _zh ? '决策与回执' : 'Decisions and receipts';
+  String get decisionEndorse => _zh ? '认可 ✓' : 'Endorse ✓';
+  String get decisionOverride => _zh ? '推翻 ↩' : 'Override ↩';
+  String get decisionApproved => _zh ? 'PA 已代批 · 策略' : 'PA approved · policy';
+  String get decisionNote => _zh ? '补充理由（可选）' : 'Reason (optional)';
+  String get decisionPromote => _zh ? '确认晋升至 L1' : 'Promote to L1';
+  String get decisionConfirm => _zh ? '确认 L2 策略' : 'Confirm L2 policy';
+  String get decisionDismiss => _zh ? '忽略' : 'Dismiss';
+  String get decisionRetry => _zh ? '重试' : 'Retry';
   bool get _zh => languageCode == 'zh';
 
   String get glassSessions => _zh ? '会话' : 'Sessions';

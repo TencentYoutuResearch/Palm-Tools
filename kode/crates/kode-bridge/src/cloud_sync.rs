@@ -4527,7 +4527,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
                             "create_session" => {
                                 assert_eq!(command["payload"]["permission_mode"], crate::messaging::pa_local::PA_SESSION_PERMISSION_MODE);
                                 let prompt = command["payload"]["system_prompt"].as_str().unwrap();
-                                assert!(prompt.contains("品位卡") && prompt.contains("DoD") && prompt.contains("伙伴花名册"));
+                                assert!(prompt.contains("pa_decision_act") && !prompt.contains("品位卡") && prompt.contains("DoD") && prompt.contains("伙伴花名册"));
                                 assert!(prompt.chars().count() <= 6000);
                                 draft["dto"]["model"] = command["payload"]["model"].clone();
                                 let published = publish(&ctx, json!([draft]));

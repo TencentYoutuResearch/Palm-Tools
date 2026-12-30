@@ -122,6 +122,9 @@ fn link_task_session(hub: &Hub, task: &TaskRecord, session: &SessionRef, remote:
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct Input {
+    /// Set by the session tool dispatcher, never from partner JSON.
+    #[serde(skip)]
+    pub(super) decision_origin: Option<(String, Option<String>)>,
     pub(super) id: Option<String>,
     #[serde(skip)]
     pub(super) new_id: Option<String>,
@@ -448,6 +451,10 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         }
         task.payload = payload;
     }
+    if let Some((source, cwd)) = input.decision_origin {
+        task.payload["source_session_id"] = json!(source);
+        task.payload["source_workspace"] = json!(cwd);
+    }
     if let Some(dispatch) = input.dispatch {
         if dispatch["intent"] == true && dispatch["pinned"] != true
             && dispatch.to_string().len() > MAX_PAYLOAD_BYTES
@@ -564,7 +571,7 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
             );
         }
     }
-    if (was != task.status || input.id.is_none()) && matches!(task.status.as_str(), "needs_user" | "done")
+    if (was != task.status || input.id.is_none() || task.payload["decision"].is_object()) && matches!(task.status.as_str(), "needs_user" | "done")
         && super::pa_proxy::route(hub, &task).unwrap_or_else(|error| {
             tracing::warn!(reason=%error.1, "PA route unavailable, retaining owner inbox"); false
         }) {

@@ -85,6 +85,8 @@ class _AlterApi extends _FakePaApi {
     required int expectedVersion,
     bool? enabled,
     bool? auditGithubPrs,
+    bool? proxyEnabled,
+    String? defaultAutonomyCap,
     bool? autoAuditOnDelivery,
     String? cron,
     String? level,
@@ -99,6 +101,10 @@ class _AlterApi extends _FakePaApi {
     }
     if (configConflict) throw ApiException(409, 'conflict', '');
     config['version'] = (config['version'] as int) + 1;
+    if (proxyEnabled != null) config['proxy_enabled'] = proxyEnabled;
+    if (defaultAutonomyCap != null) {
+      config['default_autonomy_cap'] = defaultAutonomyCap;
+    }
     if (cron != null) config['reflection_cron'] = cron;
     if (level != null) config['auto_drive_level'] = level;
     if (auditGithubPrs != null) config['audit_github_prs'] = auditGithubPrs;
@@ -392,6 +398,7 @@ void _alterCases() {
     expect(find.textContaining('用户意图', findRichText: true), findsWidgets);
     await tester.tap(find.byType(Switch).first);
     await tester.tap(find.byType(Switch).at(1));
+    await tester.tap(find.byType(Switch).at(2));
     await tester.tap(find.byType(Switch).last);
     await settle();
     await tester.enterText(find.byType(TextFormField).first, '0 22 * * *');
@@ -400,6 +407,7 @@ void _alterCases() {
     expect(find.text('Invalid policy schedule'), findsOneWidget);
     api.invalidPolicy = false;
     await tap('保存');
+    expect(api.config['proxy_enabled'], true);
     expect(api.config['reflection_enabled'], false);
     expect(api.config['audit_github_prs'], true);
     expect(api.config['auto_audit_on_delivery'], true);

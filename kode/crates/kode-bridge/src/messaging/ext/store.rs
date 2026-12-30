@@ -846,6 +846,10 @@ impl Store {
         Ok(())
     }
 
+    pub(super) fn decision_target(tx:&rusqlite::Transaction<'_>,id:&str)->Result<TaskRecord>{
+        Ok(tx.query_row(&format!("{TASK_SELECT} WHERE id=?1"),[id],task_row)?)
+    }
+
     pub fn task(&self, id: &str) -> Result<Option<TaskRecord>> {
         Ok(self.db.lock().query_row(&format!("{TASK_SELECT} WHERE id=?1"), [id], task_row).optional()?)
     }

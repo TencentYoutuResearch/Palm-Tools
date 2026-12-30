@@ -4401,6 +4401,7 @@
       const { reflection_enabled, reflection_cron, auto_drive_level, architecture_smell_fix_threshold, version } = config
       const { data } = await paRequest('/config', { method: 'PUT', body: {
         reflection_enabled, reflection_cron, auto_drive_level,
+        proxy_enabled: config.proxy_enabled, default_autonomy_cap: config.default_autonomy_cap,
         architecture_smell_fix_threshold: Number(architecture_smell_fix_threshold), expected_version: version,
       } })
       syncConfigState(data)
@@ -4542,6 +4543,11 @@
             h('span', { className: 'kode-pa-pane-sub' }, config.home_dir),
             action('保存策略', 'policy', savePolicy)),
           h('div', { className: 'kode-pa-policy' },
+            field(decisionCopy('启用 PA 代决策', 'Enable PA decisions'), h('button', { type: 'button', role: 'switch', className: 'kode-pa-switch',
+              'aria-checked': !!config.proxy_enabled, onClick: () => patch({ proxy_enabled: !config.proxy_enabled }) })),
+            field(decisionCopy('自主级别上限', 'Autonomy cap'), h('select', { className: 'kode-pa-inline-input', value: config.default_autonomy_cap || 'observe',
+              onChange: event => patch({ default_autonomy_cap: event.target.value }) },
+              ...['observe', 'L1', 'L2'].map(v => h('option', { key: v, value: v }, v === 'observe' ? decisionCopy('仅观察', 'Observe') : v)))),
             field('每日自动复盘', h('button', { type: 'button', role: 'switch', className: 'kode-pa-switch',
               'aria-checked': config.reflection_enabled, onClick: () => patch({ reflection_enabled: !config.reflection_enabled }) })),
             field('复盘 Cron', input('reflection_cron', 'text')),
@@ -6067,6 +6073,7 @@
         // Tab 2: Inbox (PA Proposals + Local Pending Proposals/Tasks)
         activeTab === 'inbox' && h('section', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('收件箱') },
           h('div', { className: 'kode-pa-tab-inner' },
+            h(PaDecisionReceipts, { revision: totalPendingCount }),
             h('div', { className: 'kode-pa-pane-head' },
               h('div', { className: 'kode-pa-pane-title' },
                 kodeT('收件箱'),

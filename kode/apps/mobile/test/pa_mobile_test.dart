@@ -31,6 +31,10 @@ import 'package:kode_mobile/src/ui/theme.dart';
 part 'pa_alter_ego_cases.dart';
 
 class _FakePaApi extends ApiClient {
+  @override
+  Future<PaDecisionQueue> getPaDecisions() async =>
+      PaDecisionQueue.fromJson({});
+
   _FakePaApi({this.unsupported = false})
     : super(
         Endpoint(

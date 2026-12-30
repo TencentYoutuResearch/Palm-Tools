@@ -20,6 +20,8 @@ pub(super) struct DecisionReceipt {
     action: String,
     reason: String,
     answer: String,
+    #[serde(default)]
+    evidence: String,
     timestamp_ms: u64,
     title: String,
 }
@@ -30,6 +32,7 @@ impl DecisionReceipt {
         action: &str,
         reason: &str,
         answer: &str,
+        evidence: &str,
     ) -> Self {
         Self {
             receipt_id: format!("rcpt_{}", uuid::Uuid::new_v4().simple()),
@@ -40,6 +43,7 @@ impl DecisionReceipt {
             action: action.into(),
             reason: reason.into(),
             answer: answer.into(),
+            evidence: evidence.chars().take(8000).collect(),
             timestamp_ms: crate::now_ms(),
             title: r.question.clone(),
         }
@@ -96,6 +100,13 @@ pub(super) fn commit(hub: &Hub, r: &DecisionReceipt) -> Result<()> {
             request.request_id == r.request_id && request.review.is_none(),
             "stale decision"
         );
+        if !request.target_id.starts_with("report:") {
+            let live = super::super::store::Store::decision_target(tx, &request.target_id)?;
+            anyhow::ensure!(
+                fingerprint(&live) == request.fingerprint,
+                "task changed during review"
+            );
+        }
         let p = s
             .policies
             .get_mut(&r.policy_id)
@@ -139,7 +150,7 @@ pub(super) fn view(hub: &Hub) -> Result<Value> {
         .collect::<Vec<_>>();
     Ok(
         json!({"receipts":receipts,"feedback":s.feedback,"requests":cards,
-        "policies":s.policies.values().map(|p|json!({"policy":p,"promotable":p.can_promote()})).collect::<Vec<_>>()}),
+        "policies":s.policies.values().map(|p|json!({"policy":p,"promotable":distill::eligible(p)})).collect::<Vec<_>>()}),
     )
 }
 pub(super) fn feedback(hub: &Hub, a: &Value) -> Result<Value> {

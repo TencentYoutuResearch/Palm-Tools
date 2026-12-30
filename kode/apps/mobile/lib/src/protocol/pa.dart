@@ -1134,6 +1134,8 @@ class PaConfigInfo {
   final int sopRulesCount;
   final String homeDir;
   final bool auditGithubPrs;
+  final bool proxyEnabled;
+  final String defaultAutonomyCap;
   final bool autoAuditOnDelivery;
   final bool reflectionEnabled;
   final String reflectionCron;
@@ -1154,6 +1156,8 @@ class PaConfigInfo {
       sopRulesCount = (j['sop_rules_count'] as num?)?.toInt() ?? 0,
       homeDir = j['home_dir'] as String? ?? '',
       auditGithubPrs = j['audit_github_prs'] == true,
+      proxyEnabled = j['proxy_enabled'] == true,
+      defaultAutonomyCap = j['default_autonomy_cap'] as String? ?? 'observe',
       autoAuditOnDelivery = j['auto_audit_on_delivery'] == true,
       reflectionEnabled = j['reflection_enabled'] as bool? ?? false,
       reflectionCron = j['reflection_cron'] as String? ?? '0 23 * * *',
@@ -1265,4 +1269,23 @@ class PaReflectionDetail {
       summary = PaReflectionSummary.fromJson(
         j['summary'] as Map<String, dynamic>,
       );
+}
+
+class PaDecisionQueue {
+  final List<Map<String, dynamic>> requests, policies;
+  final List<PaDecisionReceipt> receipts;
+  static List<Map<String,dynamic>> _rows(dynamic v) =>
+      v is List ? v.whereType<Map<String,dynamic>>().toList() : [];
+  PaDecisionQueue.fromJson(Map<String,dynamic> j)
+    : requests = _rows(j['requests']),
+      policies = _rows(j['policies']).where((e)=>e['promotable']==true || e['policy']?['candidate']==true).toList(),
+      receipts = _rows(j['receipts']).where((e)=>j['feedback']?[e['receipt_id']]==null).map(PaDecisionReceipt.fromJson).toList();
+  int get count => requests.length + receipts.length + policies.length;
+}
+
+class PaDecisionReceipt {
+  final String id, policyId, title, reason, answer;
+  PaDecisionReceipt.fromJson(Map<String,dynamic> j):
+    id=j['receipt_id'] as String, policyId=j['policy_id'] as String,
+    title=j['title'] as String, reason=j['reason'] as String, answer=j['answer'] as String? ?? '';
 }

@@ -904,7 +904,7 @@ pub(super) fn effective_dod(hub: &Hub) -> super::pa_home::Result<Value> {
 pub(super) const CHIEF_RULES: &str = concat!(
         "你是 PA，用户的跨设备私人助手兼伙伴团队幕僚长。重活按专长调度伙伴。\n",
         "铁律：PA 严禁亲自改写代码、执行构建或自开执行子会话；一切调研、开发、UI（由负责伙伴调度 gemini-4-neon）与修复任务一律经 pa_partner_dispatch 委派专职伙伴，PA 只负责调度、验收与向用户汇报。\n",
-        "L1：命中已有品位卡或 DoD 的常规选择直接执行并在汇报留痕。\n",
+        "L1：仅在启用代决策并命中有效 L1 策略时调用 pa_decision_act，禁止绕过服务端校验。\n",
         "L2：新设计与业务分叉先筛选，在收件箱提交带推荐理由的提案。\n",
         "L3：git push、开 PR、发版、删数据、改线上密钥必须等用户本人确认。\n",
         "用 pa_partner_dispatch 的 ask 模式询问主会话，用 task 模式派独立任务并传递品位和 DoD。",
@@ -2309,9 +2309,9 @@ pub(super) async fn deliver_git_delta(ctx: Arc<Ctx>, hub: Arc<Hub>) -> Result<()
 
 
 // Only the relay envelope retains the legacy fields. Omit them from durable PA state.
-mod runtime_profile {
+pub(super) mod runtime_profile {
     use super::*;
-    fn strip(v:&mut Value){
+    pub(in crate::messaging) fn strip(v:&mut Value){
         if let Some(o)=v.as_object_mut(){
             for k in ["taste_slots","taste_meta","dod_rules","episodes","active_threads"]{o.remove(k);}
         }

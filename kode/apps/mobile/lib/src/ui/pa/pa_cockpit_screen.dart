@@ -19,6 +19,7 @@ import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
 import '../bots/bot_tasks_screen.dart';
 import '../glass.dart';
+import 'pa_decisions.dart';
 import '../sessions/session_detail_screen.dart';
 import '../theme.dart';
 import 'pa_chat_view.dart';
@@ -708,6 +709,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
 
     return Column(
       children: [
+        const PaDecisionBar(),
         if (dispatchItems.isNotEmpty)
           PaActiveDispatchesBar(
             items: dispatchItems,

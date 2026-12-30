@@ -105,8 +105,7 @@ pub(super) fn sync_rules(dir: &Path, hub: &Hub) -> Result<()> {
     roster.sort();
     let settings = json!({"decision_policy":policies,"partners":roster,
         "proxy_enabled":c["proxy_enabled"],"default_autonomy_cap":c["default_autonomy_cap"],"auto_drive_level": c["auto_drive_level"],
-        "auto_audit_on_delivery": c["auto_audit_on_delivery"], "audit_github_prs": c["audit_github_prs"],
-        "dod_rules": super::pa_local::effective_dod(hub)?});
+        "auto_audit_on_delivery": c["auto_audit_on_delivery"], "audit_github_prs": c["audit_github_prs"]});
     let rules = format!("{}\n{legacy}\n{settings}\n# SOP\n{sop}", super::pa_local::CHIEF_RULES)
         .replace(BEGIN, "&lt;!-- kode:pa-rules:start -->").replace(END_RULES, "&lt;!-- kode:pa-rules:end -->");
     if rules.len() > 512 * 1024 { return Err(bad("PA rules exceed 512 KiB")); }

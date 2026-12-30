@@ -51,6 +51,8 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
   PaConfigInfo? base;
   String? cron, level, threshold, expanded;
   bool? auditGithubPrs;
+  bool? proxy;
+  String? cap;
   bool? autoAudit;
   bool? enabled;
 
@@ -91,6 +93,8 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
     base = null;
     cron = level = threshold = null;
     auditGithubPrs = null;
+    proxy = null;
+    cap = null;
     autoAudit = null;
     enabled = null;
   }
@@ -412,6 +416,22 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
           child: Column(
             children: [
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(strings.decisionProxy),
+                value: proxy ?? c.proxyEnabled,
+                onChanged: busy ? null : (v) => setState(() {base=c; proxy=v;}),
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(strings.decisionCap),
+                trailing: DropdownButton<String>(
+                  value: cap ?? c.defaultAutonomyCap,
+                  items: [for (final v in ['observe', 'L1', 'L2'])
+                    DropdownMenuItem(value: v, child: Text(v=='observe' ? strings.decisionObserve : v))],
+                  onChanged: busy ? null : (v) => setState(() {base=c; cap=v;}),
+                ),
+              ),
               Row(
                 children: [
                   Expanded(
@@ -529,6 +549,8 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
                           await api.updatePaConfig(
                             expectedVersion: c.version,
                             auditGithubPrs: auditGithubPrs,
+                            proxyEnabled: proxy,
+                            defaultAutonomyCap: cap,
                             autoAuditOnDelivery: autoAudit,
                             enabled: enabled ?? c.reflectionEnabled,
                             cron: schedule,

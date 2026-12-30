@@ -95,6 +95,7 @@ pub(super) fn public_scope(hub: &Hub, task: &TaskRecord) -> Option<Option<String
     for obj in [
         &task.payload,
         &task.payload["proposal"],
+        &task.payload["decision"],
         &task.payload["dispatch"],
         &task.payload["workspace_access"],
     ] {
@@ -111,12 +112,18 @@ pub(super) fn public_scope(hub: &Hub, task: &TaskRecord) -> Option<Option<String
                 ids.push(id.to_string());
             }
         }
-        for key in ["cwd", "workspace", "workspace_path", "repo_path"] {
+        for key in [
+            "source_workspace",
+            "cwd",
+            "workspace",
+            "workspace_path",
+            "repo_path",
+        ] {
             if let Some(path) = obj[key].as_str() {
                 paths.push(path);
             }
         }
-        for key in ["requested", "prev", "previous", "current"] {
+        for key in ["affected_files", "requested", "prev", "previous", "current"] {
             paths.extend(
                 obj[key]
                     .as_array()
@@ -126,6 +133,7 @@ pub(super) fn public_scope(hub: &Hub, task: &TaskRecord) -> Option<Option<String
             );
         }
     }
+    let trusted_paths = paths.len();
     for id in &ids {
         for alias in routing.session_aliases(id) {
             if pa_local::is_incognito(&alias)
@@ -150,14 +158,21 @@ pub(super) fn public_scope(hub: &Hub, task: &TaskRecord) -> Option<Option<String
     {
         return None;
     }
-    let project_scope = paths.first().and_then(|path| {
-        kode_memory::runtime_context::project_identity::registered_scope(
-            &crate::resolve_memory_root(),
-            Path::new(path),
-        )
-        .ok()
-        .flatten()
-    });
+    let project_scope = paths
+        .get(trusted_paths)
+        .copied()
+        .or_else(|| task.payload["source_workspace"].as_str())
+        .or_else(|| task.payload["workspace"].as_str())
+        .or_else(|| task.payload["cwd"].as_str())
+        .or_else(|| task.payload["dispatch"]["workspace"].as_str())
+        .and_then(|path| {
+            kode_memory::runtime_context::project_identity::registered_scope(
+                &crate::resolve_memory_root(),
+                Path::new(path),
+            )
+            .ok()
+            .flatten()
+        });
     Some(project_scope)
 }
 
@@ -203,6 +218,8 @@ pub(super) fn record(hub: &Hub, task: &TaskRecord, kind: &str, action: &str, not
     };
     if let Err(error) = state_dir(hub).and_then(|dir| append(&dir, &event, LIMIT)) {
         tracing::warn!(%error, "could not persist PA decision");
+    } else if let Err(error) = super::pa_proxy::distill::immediate(hub, &event) {
+        tracing::warn!(reason=%error.1,"PA draft skipped");
     }
 }
 
