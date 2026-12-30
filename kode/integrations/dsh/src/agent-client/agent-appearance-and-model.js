@@ -359,7 +359,7 @@
         h('span', { className: 'kode-identity-avatar' }, avatar),
         h('span', { className: 'kode-identity-lines' },
           h('span', { className: 'kode-identity-name' },
-            h('strong', { title: profile.name }, isPartnerMain ? profile.name : sessionIntentTitle(profile.name)),
+            h('strong', { title: profile.name }, sessionTitle ? sessionIntentTitle(sessionTitle) : profile.name),
             h(Tooltip, { label: '头像与背景', side: 'bottom', delayMs: 350, portal: true },
               h('button', { type: 'button', className: 'kode-identity-edit', 'aria-label': editLabel, onClick: choose }, h(IconEditOutlineRegular, { size: 14, 'aria-hidden': true })))),
           h('span', { className: 'kode-identity-type', title: type }, type)),
@@ -371,7 +371,7 @@
           : h(HandoffAction, { sessionId, sessions, panel: true, dismissOverlay })))
     }
     return h('span', { className: 'kode-agent-identity', title: isPartnerMain ? `${bot.name} · 伙伴（${base?.name ?? currentSession?.agent?.name ?? type ?? bot.agent_type ?? 'Agent'}）` : `${profile.name}${type ? ` · ${type}` : ''}` },
-      h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': '设置会话头像与背景', onClick: choose }, avatar), h('span', null, isPartnerMain ? profile.name : sessionIntentTitle(profile.name)))
+      h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': '设置会话头像与背景', onClick: choose }, avatar), h('span', null, sessionTitle ? sessionIntentTitle(sessionTitle) : profile.name))
   }
   // DSH only offers rows inside 环境, but identity belongs to the session, not its environment.
   // Lift it into a sibling just before that section of this panel instance; stay inline in hosts of another shape.
