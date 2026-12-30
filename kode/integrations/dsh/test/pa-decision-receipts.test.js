@@ -17,7 +17,7 @@ test('queue renders a recommended option, collapsible receipt and explicit promo
   const queue = {
     requests: [{ request_id: 'q', review: { question: 'Which?', options: ['A', 'B'], recommended_option: 'B' } }],
     receipts: [{ receipt_id: 'r', policy_id: 'pol_a', title: 'Tests' }, { receipt_id: 'old' }],
-    feedback: { old: 'endorse' }, policies: [{ promotable: true, policy: { policy_id: 'pol_b' } }],
+    feedback: { old: 'endorse' }, policies: [{ promotable: true, policy: { policy_id: 'pol_b', decision_rule: 'Apply\nWhy: repeated' } }],
   }
   const state = [queue, false, '', { r: 'stop' }, 0]
   const source = readFileSync(new URL('../src/agent-client/pa-decision-receipts.js', import.meta.url), 'utf8')

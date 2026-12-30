@@ -25,7 +25,7 @@ class PaDecisionBar extends ConsumerWidget {
         useSafeArea: true,
         isScrollControlled: true,
         builder: (_) =>
-            const FractionallySizedBox(heightFactor: .8, child: _QueueSheet()),
+            const FractionallySizedBox(heightFactor: .88, child: _QueueSheet()),
       ),
     );
   }
@@ -58,6 +58,9 @@ class _QueueState extends ConsumerState<_QueueSheet> {
       key: ValueKey(id),
       decoration: InputDecoration(labelText: s.decisionNote),
       maxLength: 2000,
+      buildCounter:
+          (_, {required currentLength, required isFocused, maxLength}) =>
+              isFocused ? Text('$currentLength/$maxLength') : null,
       onChanged: (v) => notes[id] = v,
     );
     Widget act(String label, String action, Map<String, dynamic> args) =>
@@ -84,7 +87,16 @@ class _QueueState extends ConsumerState<_QueueSheet> {
                     if (mounted) setState(() => busy = false);
                   }
                 },
-          child: Text(label),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (action == 'endorse' || action == 'override') ...[
+                Icon(action == 'endorse' ? Icons.check : Icons.undo, size: 18),
+                const SizedBox(width: 5),
+              ],
+              Flexible(child: Text(label)),
+            ],
+          ),
         );
     return ListView(
       padding: EdgeInsets.fromLTRB(
@@ -98,6 +110,7 @@ class _QueueState extends ConsumerState<_QueueSheet> {
           '${s.decisionQueue} (${q.count})',
           style: Theme.of(context).textTheme.titleLarge,
         ),
+        const SizedBox(height: 10),
         for (final r in q.requests)
           Builder(
             builder: (_) {
@@ -109,10 +122,22 @@ class _QueueState extends ConsumerState<_QueueSheet> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('${r["partner_id"]} · ${r["question"]}'),
-                      Text(c['question']),
+                      Text(
+                        '${s.decisionReview} · ${r["partner_id"]} · ${r["question"]}',
+                        style: Theme.of(context).textTheme.labelMedium,
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        c['question'],
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 4),
                       Text(c['reason']),
-                      Text(c['evidence']),
+                      Text(
+                        c['evidence'],
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 10),
                       note(id),
                       Wrap(
                         children: [
@@ -133,10 +158,24 @@ class _QueueState extends ConsumerState<_QueueSheet> {
         for (final r in q.receipts)
           ExpansionTile(
             key: ValueKey(r.id),
-            title: Text('${s.decisionApproved} ${r.policyId}'),
-            subtitle: Text(r.title),
+            title: Text(
+              'L1 · ${s.decisionApproved}',
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+            subtitle: Text(
+              r.title,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            childrenPadding: const EdgeInsets.symmetric(horizontal: 12),
+            expandedCrossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              SelectableText(
+                '${s.decisionPolicy} · ${r.policyId}',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 4),
               Text([r.answer, r.reason].where((v) => v.isNotEmpty).join(' · ')),
+              const SizedBox(height: 10),
               note(r.id),
               Wrap(
                 children: [
@@ -156,7 +195,12 @@ class _QueueState extends ConsumerState<_QueueSheet> {
                   subtitle: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(p['decision_rule']),
+                      Text(
+                        (p['decision_rule'] as String).replaceFirst(
+                          '\nWhy: ',
+                          '\n${s.decisionWhy}',
+                        ),
+                      ),
                       Wrap(
                         children: [
                           if (row['promotable'] == true)

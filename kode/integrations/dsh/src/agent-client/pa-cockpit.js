@@ -1814,9 +1814,10 @@
     border-radius: 14px; background: color-mix(in srgb, var(--pa-surface) 82%, transparent);
     backdrop-filter: blur(16px); overflow-wrap: anywhere;
   }
-  .kode-pa-policy { display: grid; grid-template-columns: 1fr 1.3fr 2fr 1fr; gap: 18px; margin-top: 14px; }
+  .kode-pa-policy { display: grid; grid-template-columns: 1fr minmax(210px, 1.4fr) 1fr; gap: 18px; margin-top: 14px; }
   .kode-pa-policy label { display: grid; align-items: center; gap: 8px; color: var(--pa-ink-2); min-width: 0; }
   .kode-pa-policy .kode-pa-inline-input { box-sizing: border-box; height: 32px; }
+  @media (max-width: 540px) { .kode-pa-page .kode-pa-policy { grid-template-columns: 1fr; } }
   .kode-pa-alter textarea {
     width: 100%; height: max(280px, calc(100vh - 440px)); margin-top: 12px; padding: 16px 0;
     background: transparent; color: var(--pa-ink); border: 0; border-top: 1px solid var(--pa-divider);

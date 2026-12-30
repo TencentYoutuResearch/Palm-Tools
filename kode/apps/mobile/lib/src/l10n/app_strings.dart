@@ -52,9 +52,12 @@ class AppStrings {
   String get decisionCap => _zh ? '自主级别上限' : 'Autonomy cap';
   String get decisionObserve => _zh ? '仅观察' : 'Observe';
   String get decisionQueue => _zh ? '决策与回执' : 'Decisions and receipts';
-  String get decisionEndorse => _zh ? '认可 ✓' : 'Endorse ✓';
-  String get decisionOverride => _zh ? '推翻 ↩' : 'Override ↩';
-  String get decisionApproved => _zh ? 'PA 已代批 · 策略' : 'PA approved · policy';
+  String get decisionEndorse => _zh ? '认可' : 'Endorse';
+  String get decisionOverride => _zh ? '推翻' : 'Override';
+  String get decisionApproved => _zh ? 'PA 已代批' : 'PA approved';
+  String get decisionReview => _zh ? 'L2 预审' : 'L2 review';
+  String get decisionWhy => _zh ? '理由：' : 'Why: ';
+  String get decisionPolicy => _zh ? '策略' : 'Policy';
   String get decisionNote => _zh ? '补充理由（可选）' : 'Reason (optional)';
   String get decisionPromote => _zh ? '确认晋升至 L1' : 'Promote to L1';
   String get decisionConfirm => _zh ? '确认 L2 策略' : 'Confirm L2 policy';
