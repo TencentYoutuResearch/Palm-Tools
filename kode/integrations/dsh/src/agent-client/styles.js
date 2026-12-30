@@ -129,6 +129,12 @@ body[data-ds-dark-theme] [data-ticket-tone=pending]{--kode-ticket-badge:#d29922}
 body[data-ds-dark-theme] .kode-relay-badge[data-badge=reply]{--kode-badge:#3fb950}body[data-ds-dark-theme] .kode-relay-badge[data-badge=unknown]{--kode-badge:#d29922}body[data-ds-dark-theme] .kode-relay-badge[data-badge=fail]{--kode-badge:#f85149}
 body[data-ds-dark-theme] .kode-relay-badge[data-badge=ring]{--kode-glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' fill='none' stroke='%23d29922' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='4' cy='4' r='3.25' stroke-width='1.35'/%3E%3Cpath d='M4 2.2V4l1.2.75' stroke-width='1.2'/%3E%3C/svg%3E")}
 .kode-panel-meta{color:var(--dsw-alias-label-tertiary)}
+.kode-panel-fold-bar{display:flex;align-items:center;gap:4px;min-width:0}
+.kode-panel-fold-bar>[data-session-panel-row=fold],.kode-panel-fold-bar>:first-child{flex:1 1 auto;min-width:0}
+.kode-panel-fold-collapse{flex:none;display:inline-flex;align-items:center;justify-content:center;height:28px;padding:0 8px;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-tertiary);font:var(--dsw-font-xxs-12);font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer}
+@media(hover:hover){.kode-panel-fold-collapse:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}}
+.kode-panel-fold-collapse:active{background:var(--dsw-alias-interactive-bg-active)}
+.kode-panel-fold-collapse:focus-visible{color:var(--dsw-alias-label-secondary);outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
 [data-kode-panel-row][data-kode-compact] [data-row-part=detail]{width:100%;min-width:0;max-width:none;justify-self:end;text-align:right}
 [data-kode-panel-row][data-kode-compact]:has(.kode-pa-switch)>[data-row-part=body]{align-items:center;height:28px;min-height:28px;padding:0}
 [data-kode-panel-row][data-kode-compact]:has(.kode-pa-switch)>[data-row-part=body]>[data-row-part=icon]{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px}

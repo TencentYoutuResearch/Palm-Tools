@@ -1093,6 +1093,28 @@ test('PanelList never calls setState or mutates committed state during render, i
   assert.equal(out3.children.filter(c => typeof c === 'string').length, 2)
   const out4 = hooks.runRender(() => PanelList({ rows: rows10, renderFactorySlot: renderFold, renderRow: r => r.id, visibleLimit: 3 }))
   assert.equal(out4.children.filter(c => typeof c === 'string').length, 3, 'committed shrink to <= visibleLimit clamps committed extraCount to 0')
+
+  // Long list: +5 (8) -> +5 (13) -> expand-all remaining (30) -> mid-way & full collapse stay render-pure.
+  const rows30 = Array.from({ length: 30 }, (_, i) => ({ id: `r${i}` }))
+  const l1 = hooks.runRender(() => PanelList({ rows: rows30, renderFactorySlot: renderFold, renderRow: r => r.id, visibleLimit: 3 }))
+  l1.children[l1.children.length - 1].onToggle()
+  const l2 = hooks.runRender(() => PanelList({ rows: rows30, renderFactorySlot: renderFold, renderRow: r => r.id, visibleLimit: 3 }))
+  assert.equal(l2.children.filter(c => typeof c === 'string').length, 8)
+  const bar2 = l2.children[l2.children.length - 1]
+  assert.equal(bar2.props?.className, 'kode-panel-fold-bar')
+  bar2.children[0].onToggle()
+  const l3 = hooks.runRender(() => PanelList({ rows: rows30, renderFactorySlot: renderFold, renderRow: r => r.id, visibleLimit: 3 }))
+  assert.equal(l3.children.filter(c => typeof c === 'string').length, 13)
+  const bar3 = l3.children[l3.children.length - 1]
+  assert.equal(bar3.children[0].label, '展开全部剩余 {n} 项')
+  bar3.children[0].onToggle()
+  const l4 = hooks.runRender(() => PanelList({ rows: rows30, renderFactorySlot: renderFold, renderRow: r => r.id, visibleLimit: 3 }))
+  assert.equal(l4.children.filter(c => typeof c === 'string').length, 30)
+  assert.equal(l4.children[l4.children.length - 1].expanded, true)
+  l4.children[l4.children.length - 1].onToggle()
+  const l5 = hooks.runRender(() => PanelList({ rows: rows30, renderFactorySlot: renderFold, renderRow: r => r.id, visibleLimit: 3 }))
+  assert.equal(l5.children.filter(c => typeof c === 'string').length, 3)
+
   assert.equal(hooks.stats().renderPhaseSetStateCalls, 0, 'PanelList must never call setState during render')
   hooks.unmount()
 })

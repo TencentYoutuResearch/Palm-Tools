@@ -5920,7 +5920,7 @@ test('active locale sync serializes concurrent switches, retries transient failu
   }
 })
 
-test('PanelList expands in fixed +5 steps across profile-card sections, collapses back to visibleLimit, clamps on shrink, and resets on session switch', () => {
+test('PanelList expands in +5 batches, switches to expand-all after two batches, supports mid-way collapse, clamps on shrink, and resets on session switch', () => {
   const dicts = {}
   let activeLang = 'zh'
   const locale = {
@@ -6022,32 +6022,50 @@ test('PanelList expands in fixed +5 steps across profile-card sections, collapse
       },
     }), { commit })
     const rows = collectRows(tree, n => n.props && Object.hasOwn(n.props, 'data-kode-panel-row'))
-    return { rows, fold: folds[0] }
+    const foldBar = collectRows(tree, n => n.props && Object.hasOwn(n.props, 'data-kode-panel-fold-bar'))[0]
+    const earlyCollapse = collectRows(tree, n => n.type === 'button' && n.props?.className === 'kode-panel-fold-collapse')[0]
+    return { rows, fold: folds[0], foldBar, earlyCollapse }
   }
 
-  // 1. 12 items (visibleLimit = 3): 3 (+5) -> 8 (+4) -> 12 (收起) -> 3 (+5).
+  // 1. 12 items (visibleLimit = 3): 3 (+5) -> 8 (+4 + mid-way 收起) -> 12 (收起) -> 3 (+5).
   let view = drawSubagents()
   assert.equal(view.rows.length, 3)
   assert.equal(view.fold.expanded, false)
   assert.equal(view.fold.label, '显示另外 5 项')
   assert.equal(view.fold.name, '显示另外 5 项')
+  assert.equal(view.foldBar, undefined, 'initial collapsed state renders native fold without bar wrapper')
+  assert.equal(view.earlyCollapse, undefined)
 
   view.fold.onToggle()
   view = drawSubagents()
   assert.equal(view.rows.length, 8)
   assert.equal(view.fold.expanded, false)
   assert.equal(view.fold.label, '显示另外 4 项')
+  assert.ok(view.foldBar, 'partially expanded state wraps fold + mid-way collapse button')
+  assert.ok(view.earlyCollapse, 'partially expanded state exposes one-click mid-way collapse')
+  assert.equal(view.earlyCollapse.props['aria-label'], '收起')
 
-  // Verify English i18n dictionary translation on intermediate step and Collapse state.
+  // Clicking mid-way collapse immediately returns to visibleLimit (3).
+  view.earlyCollapse.props.onClick()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 3)
+  assert.equal(view.fold.label, '显示另外 5 项')
+  assert.equal(view.earlyCollapse, undefined)
+
+  // Re-expand to 8 and verify English i18n on both primary fold and mid-way collapse.
+  view.fold.onToggle()
   activeLang = 'en'
   view = drawSubagents()
   assert.equal(view.fold.label, 'Show 4 more')
+  assert.equal(view.earlyCollapse.props['aria-label'], 'Collapse')
 
   view.fold.onToggle()
   view = drawSubagents()
   assert.equal(view.rows.length, 12)
   assert.equal(view.fold.expanded, true)
   assert.equal(view.fold.label, 'Collapse')
+  assert.equal(view.foldBar, undefined, 'fully expanded state renders single native Collapse fold')
+  assert.equal(view.earlyCollapse, undefined)
 
   activeLang = 'zh'
   view = drawSubagents()
@@ -6059,6 +6077,65 @@ test('PanelList expands in fixed +5 steps across profile-card sections, collapse
   assert.equal(view.fold.expanded, false)
   assert.equal(view.fold.label, '显示另外 5 项')
 
+  // 1b. Long list (35 items, visibleLimit = 3): +5 (8) -> +5 (13) -> expand-all remaining 22 (35) -> 收起 (3), with mid-way collapse at every step.
+  currentSessionId = 'sess-35'
+  subagentsState = makeSubagents(35)
+  view = drawSubagents()
+  assert.equal(view.rows.length, 3)
+  assert.equal(view.fold.label, '显示另外 5 项')
+  assert.equal(view.earlyCollapse, undefined)
+
+  // Step 1: 3 -> 8 (+5), mid-way collapse available.
+  view.fold.onToggle()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 8)
+  assert.equal(view.fold.expanded, false)
+  assert.equal(view.fold.label, '显示另外 5 项')
+  assert.ok(view.earlyCollapse)
+
+  // Step 2: 8 -> 13 (+5), threshold reached -> next click expands all remaining 22 items at once.
+  view.fold.onToggle()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 13)
+  assert.equal(view.fold.expanded, false)
+  assert.equal(view.fold.label, '展开全部剩余 22 项')
+  assert.equal(view.fold.name, '展开全部剩余 22 项')
+  assert.ok(view.earlyCollapse)
+
+  // Verify English localization of expand-all-remaining label.
+  activeLang = 'en'
+  view = drawSubagents()
+  assert.equal(view.fold.label, 'Show all 22 remaining')
+  activeLang = 'zh'
+
+  // Mid-way collapse from step 2 jumps straight back to 3.
+  view.earlyCollapse.props.onClick()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 3)
+  assert.equal(view.fold.label, '显示另外 5 项')
+  assert.equal(view.earlyCollapse, undefined)
+
+  // Expand all the way in 3 clicks: 3 -> 8 -> 13 -> 35.
+  view.fold.onToggle()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 8)
+  view.fold.onToggle()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 13)
+  assert.equal(view.fold.label, '展开全部剩余 22 项')
+  view.fold.onToggle()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 35)
+  assert.equal(view.fold.expanded, true)
+  assert.equal(view.fold.label, '收起')
+  assert.equal(view.earlyCollapse, undefined)
+
+  // Collapse from full 35 back to 3.
+  view.fold.onToggle()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 3)
+  assert.equal(view.fold.label, '显示另外 5 项')
+
   // 2. Boundary: total <= visibleLimit (1, 2, 3) renders no fold button.
   for (const total of [1, 2, 3]) {
     currentSessionId = `sess-le-${total}`
@@ -6066,9 +6143,10 @@ test('PanelList expands in fixed +5 steps across profile-card sections, collapse
     view = drawSubagents()
     assert.equal(view.rows.length, total)
     assert.equal(view.fold, undefined, `total=${total} <= visibleLimit renders no fold button`)
+    assert.equal(view.earlyCollapse, undefined)
   }
 
-  // 3. Boundary: total === visibleLimit + 5 (8 items) unfolds all in 1 click and shows 收起.
+  // 3. Boundary: total === visibleLimit + 5 (8 items) unfolds all in 1 click and shows 收起 without mid-way bar.
   currentSessionId = 'sess-8'
   subagentsState = makeSubagents(8)
   view = drawSubagents()
@@ -6081,6 +6159,7 @@ test('PanelList expands in fixed +5 steps across profile-card sections, collapse
   assert.equal(view.rows.length, 8)
   assert.equal(view.fold.expanded, true)
   assert.equal(view.fold.label, '收起')
+  assert.equal(view.earlyCollapse, undefined)
 
   view.fold.onToggle()
   view = drawSubagents()
@@ -6129,14 +6208,14 @@ test('PanelList expands in fixed +5 steps across profile-card sections, collapse
   assert.equal(view.rows.length, 3)
   assert.equal(view.fold.label, '显示另外 5 项')
 
-  // 6. Dynamic visibleLimit (SessionReviewLinks: visibleLimit drops to 0 when all reviews resolve as merged).
+  // 6. Dynamic visibleLimit (SessionReviewLinks: visibleLimit drops to 0 when all reviews resolve as merged, including long list).
   const ReviewSection = c.entryById('kode-review-links')
-  let reviews = Array.from({ length: 7 }, (_, i) => ({
+  let reviews = Array.from({ length: 22 }, (_, i) => ({
     url: `https://forge.example/team/repo/-/merge_requests/${i + 1}`,
     number: String(i + 1),
     repo: 'team/repo',
     kind: 'MR',
-    status: 'open',
+    status: i < 3 ? 'open' : 'merged',
   }))
   const drawReviews = () => {
     folds = []
@@ -6149,36 +6228,68 @@ test('PanelList expands in fixed +5 steps across profile-card sections, collapse
         return { type: name, props, children: [] }
       },
     }))
-    return { links: collectRows(tree, n => n.type === 'a'), fold: folds[0] }
+    return {
+      links: collectRows(tree, n => n.type === 'a'),
+      fold: folds[0],
+      earlyCollapse: collectRows(tree, n => n.type === 'button' && n.props?.className === 'kode-panel-fold-collapse')[0],
+    }
   }
   let revView = drawReviews()
   assert.equal(revView.links.length, 3)
-  assert.equal(revView.fold.label, '显示另外 4 项')
+  assert.equal(revView.fold.label, '显示另外 5 项')
+  assert.equal(revView.earlyCollapse, undefined)
 
-  // All 7 reviews become merged -> visibleLimit drops from 3 to 0; unexpanded list folds to 0 and expands +5 -> +2 -> 收起 -> 0.
+  // All 22 reviews become merged -> visibleLimit drops from 3 to 0; unexpanded list folds to 0 and expands +5 -> +5 -> expand-all 12 -> 收起 -> 0.
   reviews = reviews.map(row => ({ ...row, status: 'merged' }))
   revView = drawReviews()
   assert.equal(revView.links.length, 0)
   assert.equal(revView.fold.expanded, false)
   assert.equal(revView.fold.label, '显示另外 5 项')
+  assert.equal(revView.earlyCollapse, undefined)
 
   revView.fold.onToggle()
   revView = drawReviews()
   assert.equal(revView.links.length, 5)
   assert.equal(revView.fold.expanded, false)
-  assert.equal(revView.fold.label, '显示另外 2 项')
+  assert.equal(revView.fold.label, '显示另外 5 项')
+  assert.ok(revView.earlyCollapse)
 
   revView.fold.onToggle()
   revView = drawReviews()
-  assert.equal(revView.links.length, 7)
+  assert.equal(revView.links.length, 10)
+  assert.equal(revView.fold.expanded, false)
+  assert.equal(revView.fold.label, '展开全部剩余 12 项')
+  assert.ok(revView.earlyCollapse)
+
+  // Mid-way collapse from visibleLimit=0 returns cleanly to 0 rows.
+  revView.earlyCollapse.props.onClick()
+  revView = drawReviews()
+  assert.equal(revView.links.length, 0)
+  assert.equal(revView.fold.label, '显示另外 5 项')
+  assert.equal(revView.earlyCollapse, undefined)
+
+  // Full 3-click expand to all 22 rows, then collapse back to 0.
+  revView.fold.onToggle()
+  revView = drawReviews()
+  revView.fold.onToggle()
+  revView = drawReviews()
+  assert.equal(revView.fold.label, '展开全部剩余 12 项')
+  revView.fold.onToggle()
+  revView = drawReviews()
+  assert.equal(revView.links.length, 22)
   assert.equal(revView.fold.expanded, true)
   assert.equal(revView.fold.label, '收起')
+  assert.equal(revView.earlyCollapse, undefined)
 
   revView.fold.onToggle()
   revView = drawReviews()
   assert.equal(revView.links.length, 0)
   assert.equal(revView.fold.expanded, false)
   assert.equal(revView.fold.label, '显示另外 5 项')
+
+  // 7. Panel fold bar styles stay present in the built client bundle.
+  assert.match(source, /\.kode-panel-fold-bar\{[^}]*display:flex/)
+  assert.match(source, /\.kode-panel-fold-collapse\{[^}]*height:28px/)
 
   for (const dispose of c.disposers) dispose()
 })
