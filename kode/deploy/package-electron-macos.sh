@@ -11,12 +11,14 @@ case "$EXPECTED_MACHO" in
 esac
 VERSION="$(node -p 'require("./apps/shell-electron/package.json").version')"
 OUT="${KODE_ELECTRON_ASSETS_DIR:-$ROOT/target/electron-release}"
-mkdir -p "$OUT"
-NAME="kode_${VERSION}_${RELEASE_ARCH}"
-# Never leave old same-version outputs looking like a successful new build.
-for asset in "$OUT/$NAME.app.zip" "$OUT/$NAME.dmg" "$OUT/electron-mac-$RELEASE_ARCH.json"; do
-  if [[ -f "$asset" ]]; then unlink "$asset"; fi
-done
+if [[ "${KODE_FAST_APP:-0}" != 1 ]]; then
+  mkdir -p "$OUT"
+  NAME="kode_${VERSION}_${RELEASE_ARCH}"
+  # Never leave old same-version outputs looking like a successful new build.
+  for asset in "$OUT/$NAME.app.zip" "$OUT/$NAME.dmg" "$OUT/electron-mac-$RELEASE_ARCH.json"; do
+    if [[ -f "$asset" ]]; then unlink "$asset"; fi
+  done
+fi
 bash apps/shell-electron/build.sh --package
 APP="$ROOT/target/electron-app/Kode-darwin-$ELECTRON_ARCH/Kode.app"
 RES="$APP/Contents/Resources"
@@ -24,6 +26,10 @@ test -s "$RES/resources/kode-remote-memory-bridge-linux-musl.tar.gz"
 SIGNING=adhoc
 if [[ -n "${KODE_ELECTRON_SIGN_IDENTITY:-}" ]]; then SIGNING=developer-id; fi
 node deploy/verify-macos-bundle.mjs "$APP" "$EXPECTED_MACHO" "$SIGNING"
+if [[ "${KODE_FAST_APP:-0}" == 1 ]]; then
+  echo "Verified local app: $APP"
+  exit 0
+fi
 # zip retains a complete signed .app and resource forks; DMG provides the
 # standard drag-to-Applications installation experience.
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/$NAME.app.zip"

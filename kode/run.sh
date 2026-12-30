@@ -132,12 +132,24 @@ LINUX_BUNDLE="$ROOT_DIR/deploy/resources/kode-remote-memory-bridge-linux-musl.ta
 
 ensure_remote_bridge_bundle() {
   local freshness="$ROOT_DIR/deploy/linux-bundle-source.mjs"
-  if node "$freshness" check "$LINUX_BUNDLE"; then
-    info "远端 kode Linux musl 内置资源与当前源码一致"
-    return 0
-  fi
-  if [ "${KODE_USE_PREBUILT_LINUX_BUNDLES:-0}" = "1" ]; then
-    error "预编译 Linux bundle 与当前源码不一致(或缺失)。请使用本提交构建的产物,或去掉 KODE_USE_PREBUILT_LINUX_BUNDLES 重新构建;确认改动不影响 Linux 包时可设 KODE_ALLOW_STALE_LINUX_BUNDLE=1"
+  local name="${LINUX_BUNDLE##*/}" candidate
+  local installed="${KODE_INSTALLED_APP:-/Applications/Kode.app}/Contents/Resources/resources"
+  for candidate in "${KODE_LINUX_BUNDLE:-}" "$LINUX_BUNDLE" \
+      "$ROOT_DIR/apps/gui/src-tauri/resources/$name" \
+      "$ROOT_DIR"/target/electron-app/Kode-darwin-*/Kode.app/Contents/Resources/resources/"$name" \
+      "$installed/$name"; do
+    [[ -f "$candidate" ]] || continue
+    if node "$freshness" check "$candidate"; then
+      if [[ ! "$candidate" -ef "$LINUX_BUNDLE" ]]; then
+        mkdir -p "$(dirname "$LINUX_BUNDLE")"
+        cp "$candidate" "$LINUX_BUNDLE"
+      fi
+      info "复用 Linux musl 包 $candidate"
+      return 0
+    fi
+  done
+  if [[ "${KODE_BUILD_LINUX_BUNDLES:-0}" != 1 || "${KODE_USE_PREBUILT_LINUX_BUNDLES:-0}" == 1 ]]; then
+    error "Linux musl 包缺失或与源码不一致。用 KODE_LINUX_BUNDLE=/path/to/bundle.tar.gz 复用匹配包，或运行 ./run.sh app --with-linux 显式构建（需取消 KODE_USE_PREBUILT_LINUX_BUNDLES）。"
   fi
   command -v docker >/dev/null 2>&1 \
     || error "缺少 Docker,无法构建 SSH 远端 kode musl 包；安装 Docker 后重试"
@@ -291,6 +303,14 @@ case "$CMD" in
   # 打包 / 安装
   # ===========================================================
   app|release)
+    export KODE_FAST_APP=0
+    for option in "$@"; do
+      case "$option" in
+        --fast) export KODE_FAST_APP=1 ;;
+        --with-linux) export KODE_BUILD_LINUX_BUNDLES=1 ;;
+        *) error "未知参数 $option，见 ./run.sh --help" ;;
+      esac
+    done
     # Electron is the default app distribution. Tauri remains explicitly
     # buildable, including its original updater signing settings.
     ensure_remote_bridge_bundle
@@ -515,6 +535,8 @@ case "$CMD" in
     printf '%s打包 / 安装%s\n' "$C" "$N"
     printf '  %s./run.sh app%s            打 Electron .app + DMG/ZIP(macOS)\n' "$G" "$N"
     printf '  %s./run.sh open%s           打开 Electron .app(自动 kill 旧实例)\n' "$G" "$N"
+    printf '  ./run.sh app --fast       增量构建签名 Electron .app，跳过 DMG/ZIP（见 docs/FAST-APP-BUILDS.md）\n'
+    printf '  ./run.sh app [--fast] --with-linux  无匹配 musl 包时允许 Docker 构建（默认只复用，可指定 KODE_LINUX_BUNDLE）\n'
     printf '  %s./run.sh tauri-app%s      可选 Tauri .app/DMG\n' "$G" "$N"
     printf '  %s./run.sh tauri-open%s     打开 Tauri .app\n' "$G" "$N"
     printf '  %s./run.sh install-tui%s    把 TUI 装到 ~/.cargo/bin/kode\n\n' "$G" "$N"
