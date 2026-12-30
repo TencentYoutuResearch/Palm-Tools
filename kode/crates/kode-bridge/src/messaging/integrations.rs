@@ -942,6 +942,13 @@ pub async fn tool(hub: &Hub, source: &str, name: &str, mut args: Value) -> Resul
         // the parent. Account re-routing does not require a vault migration.
         memory.budget.lock().await.route_authors(|author| routing.resolve(author).0)?;
     }
+    if name == "memory_propose" {
+        return digest::submit(hub, source, &identity, &args, kode_memory::store::Signal {
+            trigger: kode_memory::Trigger::Agent,
+            workspace: routing.session_workspace(source).map(Into::into),
+            ..Default::default()
+        }).await;
+    }
     let mut output = kode_memory::mcp_server::agent_tool(
         name, &args, &memory.store, &memory.budget, &identity,
     ).await?;

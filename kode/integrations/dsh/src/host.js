@@ -1151,7 +1151,7 @@ export async function apply(ctx, config = {}) {
     readCatalog: readSessionCatalog,
     digest: (input, signal) => admin.call(PREFIX + 'memory/auto-digest/run', input, signal),
     // The user's own statements take the same host route without a model sample.
-    norm: (input, signal) => admin.call(PREFIX + 'memory/auto-digest/run', input, signal),
+    boundary: (input, signal) => admin.call(PREFIX + 'memory/auto-digest/run', input, signal),
     digestSettings: signal => admin.call(PREFIX + 'memory/auto-digest', undefined, signal),
     ensure: async (agent, { signal } = {}) => {
       if (!shouldInstall(agent) || stop.signal.aborted || agent.disposed) return

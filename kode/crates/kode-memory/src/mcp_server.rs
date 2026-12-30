@@ -274,7 +274,7 @@ pub fn tool_specs() -> &'static [Value] {
             definition("memory_list_recent","List recently reviewed facts available to this session.",
                 json!({"scope":scope,"since_hours":{"type":"integer"},"limit":{"type":"integer"}}), &[], true),
             definition("memory_propose","Propose reusable knowledge for owner review. Search for duplicates first. Include evidence and rationale, never credentials. Omit scope to use the current workspace. Only supersede a reviewed fact in the same scope.",
-                json!({"scope":scope,"rule":{"type":"string","minLength":1,"pattern":"\\S","description":"One actionable rule with clear boundaries."},"why":{"type":"string","minLength":1,"pattern":"\\S","description":"Concrete reason, risk, or evidence for the rule."},"how":{"type":"string","description":"Optional steps, commands, or fenced code blocks."},"title":{"type":"string","description":"Short topic phrase, up to 48 characters."},"tags":strings,
+                json!({"scope":scope,"quote":{"type":"string","description":"Only for an explicit durable rule or correction, copy a verbatim user excerpt including the directive, without translation. Resolve references in rule and why. Skip one-off decisions."},"rule":{"type":"string","minLength":1,"pattern":"\\S","description":"One actionable rule with clear boundaries."},"why":{"type":"string","minLength":1,"pattern":"\\S","description":"Concrete reason, risk, or evidence for the rule."},"how":{"type":"string","description":"Optional steps, commands, or fenced code blocks."},"title":{"type":"string","description":"Short topic phrase, up to 48 characters."},"tags":strings,
                     "kind":{"type":"string","enum":["gotcha","invariant","recipe","dead_end","preference"]},
                     "supersedes":{"type":"string"},"rationale":{"type":"string"},"confidence":{"type":"number","minimum":0,"maximum":1},
                     "force":{"type":"boolean"},"applies_to":strings,"related":strings,"contradicts":strings,"evidence":strings,"verified_by":strings,"ttl_days":{"type":"integer","minimum":1},"subsystem":{"type":"string"}
@@ -670,19 +670,10 @@ pub async fn agent_propose(
     if args["title"].as_str().is_none_or(|title| title.trim().is_empty()) {
         args["title"] = json!(rule.lines().next());
     }
-    propose_host_observation(store, budget, identity, &args, &body, signal).await
-}
-
-/// Submit text composed by the host from an observed user statement.
-pub async fn propose_host_observation(
-    store: &Mutex<MemoryStore>,
-    budget: &Mutex<BudgetStore>,
-    identity: &AgentIdentity,
-    args: &Value,
-    body: &str,
-    mut signal: Signal,
-) -> Result<Value> {
-    for field in ["signal", "trigger", "trigger_source", "quote", "topic_key"] {
+    // An excerpt is only a hint. Only the independent host signal is persisted.
+    args.as_object_mut().context("expected proposal object")?.remove("quote");
+    let mut signal = signal;
+    for field in ["signal", "trigger", "trigger_source", "topic_key"] {
         if args.get(field).is_some() {
             bail!("{field} is assigned by the host, not by the caller");
         }
@@ -690,7 +681,7 @@ pub async fn propose_host_observation(
     if body.len() > 6000 {
         bail!("Memory proposal is too long (maximum 6000 bytes)")
     }
-    let scopes = identity.restrict(args, None)?;
+    let scopes = identity.restrict(&args, None)?;
     let scope = Scope::parse(scopes.first().context("No proposal scope")?)?;
     let tags: Vec<String> = serde_json::from_value(args.get("tags").cloned().unwrap_or(json!([])))?;
     if tags.len() > 50 {
@@ -723,7 +714,7 @@ pub async fn propose_host_observation(
         author,
         Some(&identity.session),
         scope,
-        body,
+        &body,
         tags,
         args["supersedes"].as_str().map(Into::into),
         args["confidence"].as_f64().map(|v| v as f32),

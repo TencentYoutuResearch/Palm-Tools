@@ -256,18 +256,6 @@ pub(super) async fn compact(
         publish_status(ctx, id, &mut state, "compacting");
         save(&hub.store, revision, &state)?;
     }
-    if event.payload["settled"] != true {
-        let session = routing.canonical_session(&key);
-        if super::super::integrations::digest::flush(hub, session)
-            .await
-            .is_err()
-        {
-            let _write = WRITES.lock().await;
-            let (revision, mut state) = load(&hub.store)?;
-            publish_status(ctx, id, &mut state, "degraded");
-            save(&hub.store, revision, &state)?;
-        }
-    }
     Ok(())
 }
 pub(crate) async fn reconcile(
