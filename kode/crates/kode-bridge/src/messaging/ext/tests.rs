@@ -1393,6 +1393,66 @@ async fn dsh_replay_backfill_stays_behind_the_projector_checkpoint() {
 }
 
 #[tokio::test]
+async fn dsh_cold_replay_without_anchors_is_history_only() {
+    let s = unstarted_server().await;
+    let status = |seq, status| json!({"key":format!("log:{seq}"),"kind":"session.status","payload":{"status":status}});
+    let message = |seq| json!({
+        "key":format!("log:{seq}"),"kind":"message","payload":{"id":seq,"role":"assistant","text":"Conclusion"},
+    });
+    let events = vec![status(0, "busy"), message(1), status(2, "idle"), status(3, "busy"), message(4), status(5, "idle")];
+    let activity = json!({"status":"idle","dsh_activity":{"last_active_at":100}});
+    let original = publish_runtime(&s, "dsh", "historical-child", activity.clone(), json!(events)).await;
+    let id = original["sessions"][0]["id"].as_u64().unwrap();
+
+    // Use the same deletion shape as retention, leaving the runtime DTO and
+    // the projector's independently persisted checkpoint intact.
+    let db = rusqlite::Connection::open(s._root.path().join("messages.runtime.sqlite")).unwrap();
+    db.execute("UPDATE runtime_events SET ts=100+cursor WHERE session_id=?1", [id]).unwrap();
+    let mut cursor = s.ctx.runtimes.latest_event();
+    let checkpoint = cursor;
+    s.hub.ext.store.set_state("runtime_cursor", &json!(cursor)).unwrap();
+    assert_eq!(db.execute("DELETE FROM runtime_events WHERE session_id=?1 AND ts<=?2", (id, checkpoint)).unwrap(), 6);
+    assert_eq!(s.ctx.runtimes.latest_event(), 0);
+
+    let mut live = s.ctx.bus.subscribe();
+    let replay_id = uuid::Uuid::new_v4().to_string();
+    let mut dto = activity.clone();
+    dto["dsh_history_replay"] = json!({"id":replay_id,"start":true,"finish":false});
+    publish_runtime(&s, "dsh", "historical-child", dto.clone(), json!(&events[..3])).await;
+    dto["dsh_history_replay"] = json!({"id":replay_id,"start":false,"finish":true});
+    publish_runtime(&s, "dsh", "historical-child", dto, json!(&events[3..])).await;
+    let restored: Vec<u64> = db.prepare("SELECT ts FROM runtime_events WHERE session_id=?1 ORDER BY cursor")
+        .unwrap().query_map([id], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    assert_eq!(restored.len(), 6);
+    assert!(restored.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(restored[5] <= checkpoint);
+    assert!(std::iter::from_fn(|| live.try_recv().ok()).all(|event| {
+        !matches!(event.r#type.as_str(), "session.status" | "message")
+    }));
+
+    let mut projector = super::projector::Projector::new(std::time::Duration::ZERO);
+    let sequence = s.hub.ext.store.latest_seq();
+    assert!(super::project(&s.hub.ext, &s.ctx, &mut projector, &mut cursor).unwrap().is_empty());
+    assert_eq!(cursor, checkpoint);
+    assert_eq!(s.hub.ext.store.latest_seq(), sequence);
+    assert!(s.ctx.runtimes.events_after(0, 20).unwrap().is_empty());
+
+    let live_events = json!([status(6, "busy"), message(7), status(8, "idle")]);
+    publish_runtime(&s, "dsh", "historical-child", activity, live_events.clone()).await;
+    let completed = super::project(&s.hub.ext, &s.ctx, &mut projector, &mut cursor).unwrap();
+    assert_eq!(completed, vec![(id, cursor)]);
+    assert!(cursor > checkpoint);
+
+    let first_live = json!({"status":"idle","dsh_history_replay":{
+        "id":uuid::Uuid::new_v4().to_string(),"start":true,"finish":true,
+    }});
+    let fresh = publish_runtime(&s, "dsh", "new-child", first_live, live_events).await;
+    let fresh_id = fresh["sessions"][0]["id"].as_u64().unwrap();
+    let completed = super::project(&s.hub.ext, &s.ctx, &mut projector, &mut cursor).unwrap();
+    assert_eq!(completed, vec![(fresh_id, cursor)]);
+}
+
+#[tokio::test]
 async fn helper_idle_reports_each_final_message_id_once() {
     let s = unstarted_server().await;
     let lead = lead(&s).await;

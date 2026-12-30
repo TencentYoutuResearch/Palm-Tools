@@ -306,6 +306,15 @@ impl Registry {
             CREATE TABLE IF NOT EXISTS runtime_dsh_replay_state(
                 session_id INTEGER PRIMARY KEY, replay_id TEXT NOT NULL, finished INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS runtime_dsh_cold_replay(
+                session_id INTEGER PRIMARY KEY
+            );
+            CREATE TABLE IF NOT EXISTS runtime_dsh_history_only(
+                cursor INTEGER PRIMARY KEY REFERENCES runtime_events(cursor) ON DELETE CASCADE
+            );
+            CREATE TRIGGER IF NOT EXISTS runtime_dsh_history_only_delete
+                AFTER DELETE ON runtime_events
+                BEGIN DELETE FROM runtime_dsh_history_only WHERE cursor=OLD.cursor; END;
             CREATE TABLE IF NOT EXISTS runtime_dsh_replay_window(
                 session_id INTEGER PRIMARY KEY, tail_start INTEGER NOT NULL
             );
@@ -670,7 +679,9 @@ impl Registry {
             return Ok(vec![]);
         };
         let mut stmt = db.prepare(
-            "SELECT session_id,ts,kind,payload FROM runtime_events WHERE ts>?1 ORDER BY ts LIMIT ?2",
+            "SELECT session_id,ts,kind,payload FROM runtime_events WHERE ts>?1
+             AND NOT EXISTS(SELECT 1 FROM runtime_dsh_history_only WHERE cursor=runtime_events.cursor)
+             ORDER BY ts LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![after, limit.min(10000)], |r| {
             Ok((
@@ -815,6 +826,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         last_ts: &mut Option<u64>,
         emitted: &mut Vec<EventEnvelope>,
         tail_start: Option<u64>,
+        cold_checkpoint: Option<u64>,
     ) -> Result<()> {
         let mut old_stmt = db.prepare(
             "SELECT cursor,event_key,kind,payload,ts FROM runtime_events
@@ -855,7 +867,18 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
             .collect();
 
         let mut assigned = vec![None; desired.len()];
-        let mut before: Option<u64> = None;
+        let history_only = cold_checkpoint.is_some()
+            && !desired.iter().any(|(key, _, _)| old_by_key.contains_key(key));
+        // If there is no surviving timestamp, use the saved projector
+        // checkpoint. The durable marker also covers a fresh projector or
+        // a checkpoint that has not yet caught up to the retained history.
+        let mut before = cold_checkpoint.filter(|_| history_only).map(|checkpoint| {
+            if checkpoint == 0 {
+                Ok(crate::now_ms())
+            } else {
+                checkpoint.checked_add(1).context("DSH history timestamp exhausted")
+            }
+        }).transpose()?;
         // Walk backward from the last surviving key. Keep each old timestamp
         // when it fits, otherwise move left only as far as ordering requires.
         // Timestamps are global delivery cursors, so skip values owned by
@@ -914,6 +937,9 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     "INSERT INTO runtime_events(session_id,event_key,kind,payload,ts) VALUES(?1,?2,?3,?4,?5)",
                     params![id, key, kind, payload, event_ts],
                 )?;
+                if history_only {
+                    db.execute("INSERT INTO runtime_dsh_history_only VALUES(?1)", [db.last_insert_rowid()])?;
+                }
             }
             // Existing payload corrections reach live subscribers while
             // timestamp-based history reads keep their original watermark.
@@ -923,7 +949,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                 emitted.push(event);
             }
         }
-        if rewrote_timestamps {
+        if rewrote_timestamps || history_only {
             db.execute(
                 "INSERT INTO runtime_dsh_replay_clock VALUES(1,?1)
                  ON CONFLICT(singleton) DO UPDATE SET ts=excluded.ts",
@@ -947,6 +973,14 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         {
             bail!("invalid runtime publication")
         }
+        let projector_checkpoint = if input.runtime == "dsh" {
+            ctx.node_hub.lock().upgrade()
+                .map(|hub| hub.runtime_projector_checkpoint())
+                .transpose()?
+                .flatten()
+        } else {
+            None
+        };
         let mut emitted = vec![];
         let mut mapped = vec![];
         let mut updates = Vec::new();
@@ -982,7 +1016,9 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
             if flush {
                 tx.execute("INSERT INTO runtime_hosts VALUES(?1,?2,?3) ON CONFLICT(runtime) DO UPDATE SET boot=excluded.boot,seen=excluded.seen",params![input.runtime,input.boot_id,now])?;
             }
-            let mut last_event_ts: Option<u64> = None;
+            let mut last_event_ts = projector_checkpoint
+                .map(|checkpoint| Self::last_event_ts(&tx).map(|ts| ts.max(checkpoint)))
+                .transpose()?;
             for session in input.sessions {
                 if !crate::messaging::model::valid_id(&session.session_id)
                     || session.aliases.len() > 16
@@ -1037,10 +1073,12 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     let requested_window = replay.get("tail_start")
                         .map(|value| value.as_u64().context("invalid DSH replay tail_start"))
                         .transpose()?;
+                    let prior_session_dto = prior.as_ref().map(|(_, _, dto)| dto.as_str());
                     let prior: Option<(String, bool)> = tx.query_row(
                         "SELECT replay_id,finished FROM runtime_dsh_replay_state WHERE session_id=?1",
                         [id], |row| Ok((row.get(0)?, row.get(1)?)),
                     ).optional()?;
+                    let had_replay = prior.is_some();
                     match prior {
                         Some((prior_id, finished)) if prior_id == replay_id => {
                             replay_pending = !finished;
@@ -1063,6 +1101,16 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                                  ON CONFLICT(session_id) DO UPDATE SET replay_id=excluded.replay_id,finished=0",
                                 params![id, replay_id],
                             )?;
+                            tx.execute("DELETE FROM runtime_dsh_cold_replay WHERE session_id=?1", [id])?;
+                            let prior_activity = prior_session_dto
+                                .and_then(|dto| serde_json::from_str::<Value>(dto).ok())
+                                .is_some_and(|dto| dto["dsh_activity"]["last_active_at"].as_u64().unwrap_or(0) > 0
+                                    || dto["cold_cursor"].as_u64().is_some());
+                            if replay["cold"] == true || (replay.get("cold").is_none()
+                                && (prior_activity || had_replay || requested_window.is_some()))
+                            {
+                                tx.execute("INSERT INTO runtime_dsh_cold_replay VALUES(?1)", [id])?;
+                            }
                             if let Some(start) = requested_window {
                                 tx.execute(
                                     "INSERT INTO runtime_dsh_replay_window(session_id,tail_start) VALUES(?1,?2)
@@ -1212,7 +1260,12 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     }
                 }
                 if replay_pending && replay.is_some_and(|replay| replay["finish"] == true) {
-                    Self::finish_dsh_replay(&tx, id, &mut last_event_ts, &mut emitted, replay_window)?;
+                    let cold: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM runtime_dsh_cold_replay WHERE session_id=?1)",
+                        [id], |row| row.get(0),
+                    )?;
+                    Self::finish_dsh_replay(&tx, id, &mut last_event_ts, &mut emitted, replay_window,
+                        cold.then_some(projector_checkpoint.unwrap_or(0)))?;
                     tx.execute("UPDATE runtime_dsh_replay_state SET finished=1 WHERE session_id=?1", [id])?;
                 }
                 mapped.push(json!({"session_id":session.session_id,"id":id}));
@@ -2297,6 +2350,43 @@ mod tests {
         assert_eq!(tail[0].payload["seq"], 5);
         replay(reordered);
         assert!(ctx.runtimes.events_after(tail[0].ts, 20).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dsh_replay_timestamp_exhaustion_rolls_back_staging_and_prior_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let message = |seq| json!({
+            "key":format!("log:{seq}"), "kind":"message", "payload":{"id":seq,"role":"assistant","text":"Old"},
+        });
+        let initial = projection("dsh", "boot", "child", json!({"title":"Before","status":"idle"}),
+            vec![message(0), message(2)]);
+        let id = ctx.runtimes.publish(&ctx, initial).unwrap()["sessions"][0]["id"].as_u64().unwrap();
+        {
+            let guard = ctx.runtimes.db.lock();
+            guard.as_ref().unwrap().execute(
+                "UPDATE runtime_events SET ts=CASE event_key WHEN 'log:0' THEN 1 ELSE 2 END WHERE session_id=?1",
+                [id],
+            ).unwrap();
+        }
+        let mut live = ctx.bus.subscribe();
+        let marker = json!({"id":uuid::Uuid::new_v4().to_string(),"start":true,"finish":true});
+        let result = ctx.runtimes.publish(&ctx, projection("dsh", "boot", "child",
+            json!({"title":"After","status":"busy","dsh_history_replay":marker}),
+            vec![message(0), message(1), message(2)]));
+        assert!(result.unwrap_err().to_string().contains("DSH history timestamp exhausted"));
+        assert_eq!(ctx.runtimes.snapshot(id).unwrap()["title"], "Before");
+        let history = ctx.runtimes.history(id, 0, 10).unwrap();
+        assert_eq!(history.iter().map(|event| event.ts).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(history[1].payload["id"], 2);
+        assert!(live.try_recv().is_err());
+        let guard = ctx.runtimes.db.lock();
+        let counts: (u64, u64) = guard.as_ref().unwrap().query_row(
+            "SELECT (SELECT count(*) FROM runtime_dsh_replay), (SELECT count(*) FROM runtime_dsh_replay_state)",
+            [], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(counts, (0, 0));
     }
 
     #[tokio::test]
