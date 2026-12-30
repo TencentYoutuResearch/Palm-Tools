@@ -11,6 +11,7 @@ import { readWorkbenchUi } from '../scripts/read-workbench-ui.js'
 import {
   buildDshDotView,
   isAllGroupsSelected,
+  renderBackendAvatar,
   renderDshTopFilters,
   renderUsageIsland,
   renderUsageTable,
@@ -1676,7 +1677,7 @@ document.getElementById('out').textContent = JSON.stringify({
 })
 
 test('built-in notch avatars render unified monochrome masks across all 14 providers while preserving custom gallery avatars', () => {
-  const scope = vm.runInNewContext(source + '\n({ renderBackendAvatar, usageIslandStyle })', { Intl })
+  const usageIslandCss = readFileSync(new URL('../packages/chat/usage-island.css', import.meta.url), 'utf8')
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity).filter(Boolean) })
   const find = (node, pred) => node && typeof node === 'object' ? pred(node) ? node : (node.children ?? []).map(c => find(c, pred)).find(Boolean) : undefined
 
@@ -1706,7 +1707,7 @@ test('built-in notch avatars render unified monochrome masks across all 14 provi
     ['droid', 'droid-mono'],
     ['dsh', 'kode-mono'],
   ]) {
-    const node = scope.renderBackendAvatar(h, backend, quotaSnapshot, 14)
+    const node = renderBackendAvatar(h, backend, quotaSnapshot, 14)
     assert.equal(node.props['data-custom'], undefined, `${backend} is not marked custom`)
     const mask = find(node, n => n.props?.className === 'kode-cli-avatar-mask')
     assert.ok(mask, `${backend} renders via .kode-cli-avatar-mask`)
@@ -1716,14 +1717,14 @@ test('built-in notch avatars render unified monochrome masks across all 14 provi
   }
 
   // Custom gallery avatars remain full-color cover images.
-  const customAgy = scope.renderBackendAvatar(h, 'antigravity', quotaSnapshot, 14)
+  const customAgy = renderBackendAvatar(h, 'antigravity', quotaSnapshot, 14)
   assert.equal(customAgy.props['data-custom'], 'true')
   const img = find(customAgy, n => n.type === 'img')
   assert.equal(img?.props?.src, '/api/kode/avatars/media?avatar=gallery/owl&state=idle')
   assert.equal(find(customAgy, n => n.props?.className === 'kode-cli-avatar-mask'), undefined)
 
   // CSS defines dark/light --nb-icon-ink and locks the collapsed dark notch pill to light-on-dark ink.
-  assert.match(scope.usageIslandStyle, /--nb-avatar-bg:#171d26;--nb-icon-ink:#f1f5f9;/)
-  assert.match(scope.usageIslandStyle, /--nb-avatar-bg:#eef2f8;--nb-icon-ink:#1e293b;/)
-  assert.match(scope.usageIslandStyle, /\.kode-token-notch\{--nb-avatar-bg:#171d26;--nb-icon-ink:#f1f5f9;/)
+  assert.match(usageIslandCss, /--nb-avatar-bg:#171d26;--nb-icon-ink:#f1f5f9;/)
+  assert.match(usageIslandCss, /--nb-avatar-bg:#eef2f8;--nb-icon-ink:#1e293b;/)
+  assert.match(usageIslandCss, /\.kode-token-notch\{--nb-avatar-bg:#171d26;--nb-icon-ink:#f1f5f9;/)
 })

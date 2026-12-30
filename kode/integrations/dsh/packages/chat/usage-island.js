@@ -506,7 +506,7 @@ function formatQuotaReset(window, now = new Date()) {
   return { date, hasReset, resetTime, resetHint }
 }
 
-function renderBackendAvatar(h, backend, quotaSnapshot, size = 16, dotLevel = null, resolveAvatar = null) {
+export function renderBackendAvatar(h, backend, quotaSnapshot, size = 16, dotLevel = null, resolveAvatar = null) {
   const key = String(backend ?? '').trim().toLowerCase()
   const snapshotAvatar = quotaSnapshot?.avatars?.[key] ?? (key === 'agy' ? quotaSnapshot?.avatars?.antigravity : null) ?? null
   const isCustomGallery = Boolean(snapshotAvatar?.id && snapshotAvatar?.url)
