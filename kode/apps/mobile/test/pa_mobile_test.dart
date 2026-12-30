@@ -1524,6 +1524,85 @@ void main() {
   }
 
   testWidgets(
+    'PA quotes a selected word or a full message, cancels and sends a quote card',
+    (tester) async {
+      final api = _FakePaApi()
+        ..activeSessionCursor = '77'
+        ..historyBySession = {
+          77: [
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 77,
+              'ts': 1700000001000,
+              'payload': {
+                'id': 'u-hist-1',
+                'role': 'user',
+                'text': '帮我看下今天有哪些高优任务',
+                'timestamp_ms': 1700000001000,
+              },
+            }),
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 77,
+              'ts': 1700000002000,
+              'payload': {
+                'id': 'a-hist-1',
+                'role': 'assistant',
+                'text': 'Review release notes today.',
+                'timestamp_ms': 1700000002000,
+              },
+            }),
+          ],
+        };
+      final events = StreamController<Envelope>.broadcast();
+      addTearDown(events.close);
+
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        _wrapRouter(api, router: router, events: events.stream),
+      );
+      await tester.pumpAndSettle();
+
+
+      final preview = find.byKey(const ValueKey('pa-quote-preview'));
+      final composer = find.byKey(const ValueKey('pa-chat-composer'));
+      final input = find.byKey(const ValueKey('pa-chat-input'));
+      final height = tester.getSize(composer).height;
+      await tester.tap(find.byIcon(Icons.format_quote_rounded).first);
+      await tester.pumpAndSettle();
+      expect(preview, findsOneWidget);
+      expect(tester.getSize(composer).height, greaterThan(height));
+      expect(tester.widget<TextField>(input).focusNode!.hasFocus, isTrue);
+      await tester.tap(find.byKey(const ValueKey('pa-quote-remove')));
+      await tester.pumpAndSettle();
+      expect(preview, findsNothing);
+      final reply = find.text('Review release notes today.');
+      await tester.longPressAt(tester.getTopLeft(reply) + const Offset(12, 9));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('引用'));
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: preview, matching: find.text('Review')), findsOneWidget);
+      await tester.enterText(input, 'Please explain');
+      await tester.tap(find.byKey(const ValueKey('pa-chat-send')));
+      await tester.pumpAndSettle();
+      expect(api.sentMessages.single['text'], '> Review\n\nPlease explain');
+      expect(preview, findsNothing);
+      expect(find.text('Review'), findsOneWidget);
+      expect(find.text('Please explain'), findsOneWidget);
+      expect(find.textContaining('> Review'), findsNothing);
+    },
+  );
+
+  testWidgets(
     'PA Chat renders live streaming assistant replies, deduplicates user echoes, and switches session model',
     (tester) async {
       final api = _FakePaApi()

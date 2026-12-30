@@ -247,6 +247,8 @@ class AppStrings {
   String get paActionTrustCategory => _zh ? '信任此类' : 'Trust Category';
   String get paActionIgnoreDemote => _zh ? '忽略降权' : 'Ignore';
   String get paActionDiscuss => _zh ? '跟 PA 聊聊' : 'Discuss with PA';
+  String get paQuote => _zh ? '引用' : 'Quote';
+  String get paQuoteYou => _zh ? '你' : 'You';
   String get paChatPlaceholder => paChatPlaceholderFor('PA');
   String paChatPlaceholderFor(String name) =>
       _zh ? '直接给 $name 发消息，或输入 @ 调度伙伴…' : 'Message $name, or type @ to mention a partner…';

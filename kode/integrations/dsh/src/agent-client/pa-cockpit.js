@@ -2150,7 +2150,7 @@
 
   function installPaCockpitStyles(ctx) {
     const style = document.createElement('style')
-    style.textContent = PA_STYLES
+    style.textContent = PA_STYLES + PA_QUOTE_STYLES
     document.head.append(style)
     ctx.effect(() => () => style.remove(), 'kode.pa-cockpit-styles')
   }
@@ -3924,7 +3924,7 @@
             label, '\n', typeof value === 'string' ? value : JSON.stringify(value, null, 2)))))))
   }
 
-  function PaAssistantTurn({ turn, sessionId, addReference, fallbackModel, busy, onRetry }) {
+  function PaAssistantTurn({ onQuote, author, turn, sessionId, addReference, fallbackModel, busy, onRetry }) {
     const [copied, setCopied] = useState(false)
     const tools = turn.tools.filter(tool => !tool.relayTool)
     const communications = turn.tools.filter(tool => tool.relayTool)
@@ -3975,7 +3975,8 @@
             onClick: copyText,
           }, copied
             ? h(IconCheckOutlineRegular, { size: 16 })
-            : h(IconCopyOutlineRegular, { size: 16 }))),
+            : h(IconCopyOutlineRegular, { size: 16 })),
+          h(PaQuoteAction, { text: turn.text, author, insert: onQuote })),
         (clock || modelLabel) && h('span', null, [clock, modelLabel].filter(Boolean).join(' · '))))
   }
 
@@ -4749,6 +4750,7 @@
 
     const activePaSessionId = incognito || resolvePaSessionId(paState, lastReceipt)
 
+    const reply = usePaQuote(JSON.stringify([incognito, activePaSessionId]), textareaRef)
     // Subscribe to local agent directory for available backends.
     useEffect(() => {
       if (typeof directory !== 'function') return
@@ -4954,7 +4956,7 @@
         if (timelineTurns.length > 0) chatForceScrollRef.current = false
       })
       return () => cancelAnimationFrame(frame)
-    }, [timelineTurns.length, streamEvents.length, localMessages.length, activeTab, activePaSessionId])
+    }, [timelineTurns.length, streamEvents.length, localMessages.length, activeTab, activePaSessionId, reply.quote])
 
     // Auto-resize composer textarea cleanly.
     useEffect(() => {
@@ -5098,9 +5100,10 @@
     }
 
     const sendMessage = async (overrideText = null, mode = isRunning ? 'queue' : undefined) => {
-      const text = String(overrideText ?? draft).trim()
+      const body = String(overrideText ?? draft).trim()
+      const text = paQuotedPrompt(body, overrideText === null ? reply.quote : null)
       const attachments = overrideText === null ? files.items.map(item => item.ref) : []
-      if ((!text && !attachments.length) || (attachments.length && files.blocked) || sendingRef.current || rotating) return
+      if ((!body && !attachments.length) || (attachments.length && files.blocked) || sendingRef.current || rotating) return
       if (attachments.length && !incognito && (paState?.devices?.length && !paState.devices.some(device => device.online && (!paState.pa_state?.primary_device_id || device.device_id === paState.pa_state.primary_device_id)))) {
         setNotice({ tone: 'warn', text: kodeT('主设备离线时暂不支持发送附件') })
         return
@@ -5109,7 +5112,7 @@
       setSubmitting(true)
       const clientMsgId = typeof crypto?.randomUUID === 'function' ? crypto.randomUUID() : `pa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       const ctxProp = incognito ? null : contextProposal
-      if (overrideText === null) setDraft('')
+      if (overrideText === null) { setDraft(''); reply.clear() }
       setLocalMessages(prev => [...prev, {
         id: clientMsgId,
         kind: 'message',
@@ -5163,7 +5166,7 @@
       } catch (error) {
         if (privateRef.current !== incognito) return
         setLocalMessages(rows => rows.filter(row => row.id !== clientMsgId))
-        if (overrideText === null) setDraft(current => current || text)
+        if (overrideText === null) { setDraft(current => current || body); reply.restore() }
         setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
       } finally {
         sendingRef.current = false
@@ -5840,12 +5843,14 @@
                                 attachments: split.attachments, side: 'user', sessionId: activePaSessionId,
                                 renderFileIcon: item => h(FileTypeIcon, item.kind === 'directory' ? { kind: 'folder' } : { path: item.name }),
                               }),
-                              split.text && h(UserMessageBubble, { className: 'kode-pa-user-bubble' }, split.text))
+                              split.text && h(UserMessageBubble, { className: 'kode-pa-user-bubble' }, h(PaQuotedBody, { text: split.text })),
+                              split.text && h(PaQuoteAction, { text: split.text, author: kodeT('你'), insert: reply.insert }))
                           }
                           if (turn.kind === 'notice') {
                             return h('div', { key: turn.id, className: 'kode-pa-inline-notice', role: 'status' }, turn.text)
                           }
                           return h(PaAssistantTurn, {
+                            onQuote: reply.insert, author: paIdentity.name,
                             key: turn.id,
                             turn,
                             sessionId: activePaSessionId,
@@ -5888,6 +5893,7 @@
                     ...[['edit', kodeT('编辑')], ['steer', kodeT('插话')], ['remove', kodeT('撤回')]].map(([action, label]) =>
                       h('button', { type: 'button', className: 'kode-pa-btn-txt', key: action, onClick: () => void queueAction(item, action) }, label)))),
                   h(ComposerShell, { files },
+                    h(PaQuotePreview, reply),
                     mentionOpen && h('div', {
                       className: 'kode-pa-mention-popover',
                       role: 'listbox',
