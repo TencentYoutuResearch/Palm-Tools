@@ -1,5 +1,6 @@
 import { shouldShowSetup, setupEngines } from '../src/setup-engines.js'
 import { createDelegationRolesProposalKit } from '../src/delegation-roles-card.js'
+import { createPartnerTopbarLayout } from '../src/partner-topbar-layout.js'
 import { desktopUpdateState } from '../src/desktop-update-contract.mjs'
 import { queueOrigin } from '../src/queue-steering.js'
 import { parseSessionIntentTitle } from '../src/session-intent.js'
@@ -39,6 +40,7 @@ export async function readAgentClientSource() {
     .replace('/* @relayPattern */ null', () => relayPattern.toString())
     .replace('/* @resolveKodeSessionTool */ null', () => resolveKodeSessionTool.toString())
     .replace('/* @delegationRolesProposalKit */ null', () => createDelegationRolesProposalKit.toString())
+    .replace('/* @partnerTopbarLayout */ null', () => createPartnerTopbarLayout.toString())
     .replace('/* @localeTable */ null', () => JSON.stringify(dictionaries(table)))
 }
 
