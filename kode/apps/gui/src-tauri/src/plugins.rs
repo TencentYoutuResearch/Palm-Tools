@@ -29,8 +29,10 @@ pub fn plugin_create(name: String, description: String) -> Result<String, String
 }
 
 #[tauri::command]
-pub fn plugin_overview() -> Result<PluginOverview, String> {
-    kode_engine::plugins::plugin_overview()
+pub async fn plugin_overview() -> Result<PluginOverview, String> {
+    tauri::async_runtime::spawn_blocking(kode_engine::plugins::plugin_overview)
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

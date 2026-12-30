@@ -358,14 +358,7 @@ fn cursor_backend() -> NativeBackendInventory {
         }
     }
     plugins.sort_by(|a, b| a.name.cmp(&b.name));
-    let cli_available = Command::new("cursor-agent")
-        .hide_console()
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok();
+    let cli_available = cursor_cli_available("cursor-agent", Duration::from_secs(6));
     NativeBackendInventory {
         backend: "cursor".into(),
         cli_available,
@@ -379,18 +372,42 @@ fn cursor_backend() -> NativeBackendInventory {
     }
 }
 
+fn cursor_cli_available(program: impl AsRef<std::ffi::OsStr>, timeout: Duration) -> bool {
+    let Ok(mut child) = Command::new(program)
+        .hide_console()
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
 pub async fn native_plugin_overview() -> Result<NativePluginOverview, String> {
-    crate::runtime::spawn_blocking(|| NativePluginOverview {
+    let codex = crate::runtime::spawn_blocking(|| cli_backend("codex", "codex"));
+    let claude = crate::runtime::spawn_blocking(|| cli_backend("claude", "claude"));
+    let cursor = crate::runtime::spawn_blocking(cursor_backend);
+    let codebuddy = crate::runtime::spawn_blocking(|| cli_backend("codebuddy", "codebuddy"));
+    let (codex, claude, cursor, codebuddy) =
+        tokio::try_join!(codex, claude, cursor, codebuddy).map_err(|error| error.to_string())?;
+    Ok(NativePluginOverview {
         read_only: true,
-        backends: vec![
-            cli_backend("codex", "codex"),
-            cli_backend("claude", "claude"),
-            cursor_backend(),
-            cli_backend("codebuddy", "codebuddy"),
-        ],
+        backends: vec![codex, claude, cursor, codebuddy],
     })
-    .await
-    .map_err(|error| error.to_string())
 }
 
 pub fn plugin_set_enabled(name: String, enabled: bool) -> Result<(), String> {
@@ -642,6 +659,22 @@ pub async fn plugin_sync_now() -> Result<PluginSyncReport, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn cursor_version_probe_kills_unresponsive_process() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let program = tmp.path().join("cursor-agent");
+        fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let started = Instant::now();
+        assert!(!cursor_cli_available(&program, Duration::from_millis(100)));
+        assert!(started.elapsed() >= Duration::from_millis(100));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
     #[test]
     fn platform_compatibility_is_explicit() {
         let tmp = tempfile::tempdir().unwrap();
