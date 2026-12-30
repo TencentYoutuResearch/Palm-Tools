@@ -13,6 +13,9 @@ pub struct Extensions {
     pub home: PathBuf,
     pub gate: Mutex<()>,
     power: Mutex<Power>,
+    active_sources: Mutex<std::collections::HashSet<String>>,
+    native_gate: Mutex<()>,
+    pub(super) auth_status: super::extension_auth::StatusCache,
 }
 #[derive(Default)]
 struct Power {
@@ -86,6 +89,17 @@ impl Drop for Power {
         self.close()
     }
 }
+struct SourceOperation<'a> {
+    active: &'a Mutex<std::collections::HashSet<String>>,
+    id: String,
+}
+
+impl Drop for SourceOperation<'_> {
+    fn drop(&mut self) {
+        self.active.lock().remove(&self.id);
+    }
+}
+
 impl Extensions {
     pub fn new(root: PathBuf, home: PathBuf) -> Self {
         Self {
@@ -93,6 +107,9 @@ impl Extensions {
             home,
             gate: Mutex::new(()),
             power: Mutex::new(Power::default()),
+            active_sources: Mutex::default(),
+            native_gate: Mutex::default(),
+            auth_status: Default::default(),
         }
     }
     pub fn restore(&self, hub: &Hub) -> Result<()> {
@@ -152,9 +169,24 @@ impl Extensions {
         self.change_with_agents(hub, input, None)
     }
     pub fn change_with_agents(&self, hub: &Hub, input: Value, agents: Option<&Value>) -> Result<Value> {
-        let _guard = self.gate.lock();
+        let action = input["action"].as_str().context("action required")?;
+        let source_id = match action {
+            "save-source" => input["source"]["id"].as_str(),
+            "sync-source" | "set-package-enabled" | "set-source-scope" | "set-package-scope" | "remove-source" =>
+                input["id"].as_str().or(input["sourceId"].as_str()),
+            _ => None,
+        };
+        let _operation = if let Some(id) = source_id {
+            if !self.active_sources.lock().insert(id.to_owned()) {
+                bail!("此来源正在同步，请稍后重试");
+            }
+            Some(SourceOperation { active: &self.active_sources, id: id.to_owned() })
+        } else {
+            None
+        };
+        let mut guard = Some(self.gate.lock());
         let mut value = state(hub)?;
-        match input["action"].as_str().context("action required")? {
+        match action {
             "power" => {
                 let enabled = input["enabled"]
                     .as_bool()
@@ -221,7 +253,7 @@ impl Extensions {
             "resolve-skill-conflict" => scope::resolve(hub, &value, &input)?,
             action @ ("sync-source" | "set-package-enabled" | "set-source-scope" | "set-package-scope") => {
                 let id = input["id"].as_str().or(input["sourceId"].as_str()).context("source identity required")?;
-                let index = value["sources"]
+                let mut index = value["sources"]
                     .as_array()
                     .unwrap()
                     .iter()
@@ -263,7 +295,15 @@ impl Extensions {
                         config["disabledPackages"] = json!(disabled);
                         files::inspect_release(&self.root, &config, release, before["revision"].as_str().map(str::to_owned))?
                     } else if action == "sync-source" {
-                        files::snapshot(&self.root, &config)?
+                        drop(guard.take());
+                        let snapshot = files::snapshot(&self.root, &config);
+                        guard = Some(self.gate.lock());
+                        value = state(hub)?;
+                        index = source_index(&value, id)?;
+                        if value["sources"][index] != before {
+                            bail!("来源已变更，请刷新后重试");
+                        }
+                        snapshot?
                     } else {
                         files::inspect_release(&self.root, &config, before["release"].as_str().unwrap(), before["revision"].as_str().map(str::to_owned))?
                     };
@@ -291,12 +331,23 @@ impl Extensions {
                         value["sources"][index] = before.clone();
                         return Err(error);
                     }
-                    let native = files::native_sync(
-                        &self.root,
-                        &mut value["sources"][index],
-                        &catalog.native_launch,
-                    );
-                    extension_antigravity::sync(&self.root, &self.home, &mut value["sources"][index], &catalog.antigravity)?;
+                    let mut source = value["sources"][index].clone();
+                    drop(guard.take());
+                    let native = {
+                        let _native = self.native_gate.lock();
+                        let codex = files::native_sync(&self.root, &mut source, &catalog.native_launch);
+                        extension_antigravity::sync(&self.root, &self.home, &mut source, &catalog.antigravity)
+                            .and(codex)
+                    };
+                    guard = Some(self.gate.lock());
+                    value = state(hub)?;
+                    index = source_index(&value, id)?;
+                    for key in ["nativeStatus", "codexInstalled", "codexMarketplace", "tcodexNative", "antigravityInstalls"] {
+                        match source.get(key) {
+                            Some(field) => value["sources"][index][key] = field.clone(),
+                            None => { value["sources"][index].as_object_mut().unwrap().remove(key); }
+                        }
+                    }
                     native?;
                     save(hub, &value)?;
                     Ok(())
@@ -317,9 +368,18 @@ impl Extensions {
                     .position(|row| row["id"].as_str() == Some(id))
                     .context("source not found")?;
                 let catalog = extension_targets::catalog(hub, agents)?;
-                let source = &mut value["sources"][index];
-                if let Err(error) = extension_antigravity::remove(source, &catalog.antigravity)
-                    .and_then(|_| files::native_remove(&self.root, source)) {
+                let mut source = value["sources"][index].clone();
+                drop(guard.take());
+                let result = {
+                    let _native = self.native_gate.lock();
+                    extension_antigravity::remove(&mut source, &catalog.antigravity)
+                        .and_then(|_| files::native_remove(&self.root, &mut source))
+                };
+                guard = Some(self.gate.lock());
+                value = state(hub)?;
+                let index = source_index(&value, id)?;
+                if let Err(error) = result {
+                    value["sources"][index] = source;
                     save(hub, &value)?;
                     return Err(error);
                 }
@@ -333,10 +393,17 @@ impl Extensions {
             }
             _ => bail!("unknown extension operation"),
         }
+        drop(guard);
         super::agents::refresh_launch_catalog(hub)?;
         self.view_with_agents(hub, agents)
     }
 }
+fn source_index(value: &Value, id: &str) -> Result<usize> {
+    value["sources"].as_array().unwrap().iter()
+        .position(|source| source["id"] == id)
+        .context("source not found")
+}
+
 pub fn state(hub: &Hub) -> Result<Value> {
     let value = hub.store.document("agent-hub")?["value"].clone();
     if value.is_null() {
@@ -354,12 +421,20 @@ pub fn save(hub: &Hub, value: &Value) -> Result<()> {
         stored["revision"].as_u64().unwrap(),
         value.clone(),
     )?;
+    hub.extensions.auth_status.invalidate();
     Ok(())
 }
 pub fn launch_args(hub: &Hub, profile: &Value) -> Result<Vec<String>> {
     launch_args_for_bot(hub, profile, None, false)
 }
 pub fn launch_args_for_bot(hub: &Hub, profile: &Value, bot: Option<&str>, child: bool) -> Result<Vec<String>> {
+    launch_args_filtered(hub, profile, bot, child, None, false)
+}
+
+pub(super) fn launch_args_filtered(
+    hub: &Hub, profile: &Value, bot: Option<&str>, child: bool,
+    allowed_plugins: Option<&[String]>, staged_only: bool,
+) -> Result<Vec<String>> {
     let Some(kind) = extension_targets::launch_kind_for_profile(profile) else {
         return Ok(vec![]);
     };
@@ -377,10 +452,17 @@ pub fn launch_args_for_bot(hub: &Hub, profile: &Value, bot: Option<&str>, child:
         {
             continue;
         }
-        let fields: &[&str] = if bot.is_some() { &["plugins", "stagedPlugins"] } else { &["plugins"] };
+        let fields: &[&str] = if staged_only { &["stagedPlugins"] } else if bot.is_some() { &["plugins", "stagedPlugins"] } else { &["plugins"] };
         for plugin in fields.iter()
             .flat_map(|key| source[*key][kind].as_array().into_iter().flatten()) {
             if !scope::allowed(scope::effective(source, plugin["packageKey"].as_str()), bot, child) { continue; }
+            if let Some(allowed) = allowed_plugins {
+                let key = plugin["packageKey"].as_str().unwrap_or(".");
+                let id = format!("{}:{key}", source["id"].as_str().unwrap_or_default());
+                if !allowed.iter().any(|value| value == &id || value == key || plugin["name"] == *value) {
+                    continue;
+                }
+            }
             if let Some(path) = plugin["path"].as_str() {
                 if paths.insert(path.to_string()) {
                     args.push("--plugin-dir".into());
@@ -390,4 +472,22 @@ pub fn launch_args_for_bot(hub: &Hub, profile: &Value, bot: Option<&str>, child:
         }
     }
     Ok(args)
+}
+
+pub(super) fn child_plugin_ids(hub: &Hub, bot: &str) -> Result<Vec<String>> {
+    let value = state(hub)?;
+    let mut ids = Vec::new();
+    for source in value["sources"].as_array().into_iter().flatten() {
+        let id = source["id"].as_str().context("invalid source id")?;
+        for package in source["packages"].as_array().into_iter().flatten() {
+            let Some(key) = package["path"].as_str() else { continue };
+            let policy = scope::effective(source, Some(key));
+            if policy["mode"] == "selected" && scope::allowed(policy, Some(bot), true)
+                && package["enabled"] != false
+            {
+                ids.push(format!("{id}:{key}"));
+            }
+        }
+    }
+    Ok(ids)
 }

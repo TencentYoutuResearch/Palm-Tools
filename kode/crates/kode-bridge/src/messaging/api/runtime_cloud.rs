@@ -142,6 +142,9 @@ pub(super) async fn runtime_recovery_check(
 pub(super) struct RuntimeCommand { session_id:u64, kind:String, payload:serde_json::Value, request_id:String }
 pub(super) async fn runtime_command(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<RuntimeCommand>) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?; let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
+    if input.kind == crate::mobile_setup::PARTNER_CREATE_SESSION {
+        return Err(Error(StatusCode::BAD_REQUEST, "unsupported runtime command".into()));
+    }
     if input.kind == "interrupt" && ctx.sessions.lock().contains_key(&input.session_id) {
         crate::interrupt_session(&ctx, input.session_id).map_err(|_| Error(StatusCode::CONFLICT, "Session unavailable".into()))?;
         return Ok(Json(json!({"status":"interrupted"})));
