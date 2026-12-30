@@ -183,7 +183,7 @@ function publicationChunk(entry, events, start, finish) {
         id: entry.replayId,
         start,
         finish,
-        ...(entry.coldReplay && { cold: true }),
+        cold: Boolean(entry.coldReplay),
         ...(entry.replayTailStart !== undefined ? { tail_start: entry.replayTailStart } : {}),
       },
     } : dto,

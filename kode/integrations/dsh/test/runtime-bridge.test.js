@@ -1530,7 +1530,7 @@ test('loaded live sessions skip redundant publications and incrementally project
   events[2] = { ...previous, data: { ...previous.data, message: { content: [{ type: 'text', text: 'rewritten' }] } } }
   await bridge.publish()
   const rebuilt = publications[2].sessions[0]
-  assert.equal(rebuilt.dto.dsh_history_replay.cold, undefined)
+  assert.equal(rebuilt.dto.dsh_history_replay.cold, false)
   assert.equal(rebuilt.dto.dsh_history_replay.start, true)
   assert.equal(rebuilt.dto.dsh_history_replay.finish, true)
   assert.deepEqual(rebuilt.events.map(event => event.payload.text), ['hello', 'hi', 'rewritten'])

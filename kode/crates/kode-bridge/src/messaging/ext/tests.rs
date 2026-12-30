@@ -1453,6 +1453,33 @@ async fn dsh_cold_replay_without_anchors_is_history_only() {
 }
 
 #[tokio::test]
+async fn dsh_explicit_live_replay_without_anchors_reaches_the_projector() {
+    let s = unstarted_server().await;
+    let activity = json!({"status":"idle","dsh_activity":{"last_active_at":100}});
+    let prior = publish_runtime(&s, "dsh", "active-child", activity.clone(), json!([])).await;
+    let id = prior["sessions"][0]["id"].as_u64().unwrap();
+    assert!(s.ctx.runtimes.events_after(0, 10).unwrap().is_empty());
+
+    let mut live = activity;
+    live["dsh_history_replay"] = json!({
+        "id":uuid::Uuid::new_v4().to_string(),"start":true,"finish":true,"cold":false,
+    });
+    publish_runtime(&s, "dsh", "active-child", live, json!([
+        {"key":"log:0","kind":"session.status","payload":{"status":"busy"}},
+        {"key":"log:1","kind":"message","payload":{"id":"reply","role":"assistant","text":"Done"}},
+        {"key":"log:2","kind":"session.status","payload":{"status":"idle"}},
+    ])).await;
+
+    let events = s.ctx.runtimes.events_after(0, 10).unwrap();
+    assert_eq!(events.len(), 3);
+    let mut projector = super::projector::Projector::new(std::time::Duration::ZERO);
+    let mut cursor = 0;
+    let completed = super::project(&s.hub.ext, &s.ctx, &mut projector, &mut cursor).unwrap();
+    assert_eq!(cursor, events[2].ts);
+    assert_eq!(completed, vec![(id, cursor)]);
+}
+
+#[tokio::test]
 async fn helper_idle_reports_each_final_message_id_once() {
     let s = unstarted_server().await;
     let lead = lead(&s).await;
