@@ -417,6 +417,8 @@ async fn native_credential(
 struct DirectoryQuery {
     #[serde(default)]
     workspace_metadata: bool,
+    #[serde(default)]
+    include_archived: bool,
 }
 
 async fn directory(
@@ -426,14 +428,18 @@ async fn directory(
 ) -> Result<Json<serde_json::Value>> {
     auth(&hub, &h)?;
     let sessions = hub.directory()?;
-    if !query.workspace_metadata {
-        return Ok(Json(json!({"sessions":sessions})));
-    }
-    let routing = super::memory_routing::Routing::new(&hub, &crate::resolve_memory_root());
-    let workspaces = hub.store.shared_document("workspaces")?;
-    let rows: Vec<_> = sessions.into_iter().map(|session| {
+    let metadata = if query.workspace_metadata {
+        Some((
+            super::memory_routing::Routing::new(&hub, &crate::resolve_memory_root()),
+            hub.store.shared_document("workspaces")?,
+        ))
+    } else {
+        None
+    };
+    let rows: Vec<_> = sessions.into_iter().filter(|row| query.include_archived || !row.archived).map(|session| {
         let mut row = json!(session);
-        if session.address.node_id == hub.node_id() {
+        row["archived"] = json!(session.archived);
+        if let Some((routing, workspaces)) = metadata.as_ref().filter(|_| session.address.node_id == hub.node_id()) {
             if let Some(cwd) = routing.session_workspace(&session.address.session_id) {
                 row["cwd"] = json!(cwd);
                 if let Some(workspace) = workspaces.pointer("/value/tables/workspaces")

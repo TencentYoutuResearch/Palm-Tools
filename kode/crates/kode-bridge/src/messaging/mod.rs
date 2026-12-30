@@ -584,8 +584,47 @@ impl Hub {
         });
     }
 
+    fn local_directory(&self) -> Result<Vec<SessionInfo>> {
+        let mut sessions = self.store.sessions()?;
+        let archived = self.reconcile_archive_visibility()?.ids.clone();
+        if archived.is_empty() {
+            return Ok(sessions);
+        }
+        let gui_prefix = "kode:runtime:gui:";
+        fn native_thread(id: &str) -> Option<(&str, &str)> {
+            id.strip_prefix("kode:")
+                .and_then(|id| id.split_once(':'))
+                .filter(|(backend, _)| *backend != "runtime")
+        }
+        let mut seeds: Vec<_> = archived.iter().cloned().collect();
+        for id in archived.iter() {
+            // Saved numeric IDs can predate the runtime publication.
+            if let Some(id) = id.strip_prefix(gui_prefix) {
+                if id.parse::<u64>().is_ok() {
+                    seeds.push(id.to_owned());
+                }
+            } else if id.parse::<u64>().is_ok() {
+                seeds.push(format!("{gui_prefix}{id}"));
+            }
+        }
+        for row in sessions.iter().filter(|row| row.runtime == "kode") {
+            if let Some((backend, thread)) = native_thread(&row.address.session_id) {
+                if archived.contains(&session_catalog::native_archive_id(backend, thread)) {
+                    seeds.push(thread.to_owned());
+                }
+            }
+        }
+        let archived: HashSet<_> = session_lifecycle::expand_ids(self, &seeds).into_iter().collect();
+        for row in &mut sessions {
+            let id = &row.address.session_id;
+            row.archived = archived.contains(id) || (row.runtime == "kode"
+                && native_thread(id).is_some_and(|(_, thread)| archived.contains(thread)));
+        }
+        Ok(sessions)
+    }
+
     fn directory(&self) -> Result<Vec<SessionInfo>> {
-        let mut all = self.store.sessions()?;
+        let mut all = self.local_directory()?;
         for sessions in self.remote.lock().values() {
             all.extend(sessions.clone());
         }
@@ -702,7 +741,7 @@ impl Hub {
                 || (original.target.session_id != source && pa_local::accepted_child(&original) != Some(source))
                 || original.source != req.target
             {
-                bail!("reply does not match request participants")
+                bail!("reply does not match request participants: please reply to the direct requester, or omit in_reply_to to send a new message")
             }
             if !original.delegation_chain.is_empty() {
                 if !delegation_chain.is_empty() && delegation_chain != original.delegation_chain {
