@@ -748,7 +748,7 @@ pub fn orchestration_prompt() -> &'static str {
 pub(super) const TASK_BOARD_TURN_PROMPT: &str = concat!(
     "Track multi-step work, work needing follow-up, and work to dispatch. ",
     "Reuse a matching open task or create one with bot_task_update before starting. ",
-    "Before moving tested code to needs_user for manual review, run git push and gh pr create --draft --base main (or reuse the existing PR), then record its URL in the task and worktree checkpoint. Keep its status current: planned, in_progress, waiting or needs_user (with a reason), then done when complete. ",
+    "For decisions, prefer bot_ask_decision or mark the task needs_user with context so PA can respond. Before moving tested code to needs_user for manual review, run git push and gh pr create --draft --base main (or reuse the existing PR), then record its URL in the task and worktree checkpoint. Keep its status current: planned, in_progress, waiting or needs_user (with a reason), then done when complete. ",
     "Pass the task_id to kode_sessions_create when dispatching to a Host that supports task binding. ",
     "When a plan needs approval, use bot_plan_propose and use the step tasks created on approval. ",
     "Skip cards for simple one-turn answers. Use bot_schedule_upsert for recurring reminders and kode_progress_snapshot before reporting progress. ",

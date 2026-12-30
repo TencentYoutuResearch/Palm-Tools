@@ -14,10 +14,11 @@ fn scope(e: &Event) -> String {
 // Only actions the executor can replay. A rejection is a boundary, not an option.
 fn domain(e: &Event) -> Option<Domain> {
     match (e.decision_kind.as_str(), e.user_action.trim()) {
+        ("proposal_reviewed", "approve_once" | "draft_worktree" | "approve" | "draft") => Some(Domain::Tooling),
         ("plan_approved", "approve") => Some(Domain::PlanApproval),
         (
             "task_needs_user_resolved",
-            "" | "resume" | "reject" | "override" | "approve" | "choose" | "note" | "cancel"
+            "" | "reject" | "override" | "choose" | "note" | "cancel"
             | "ignore_demote" | "endorse",
         ) => None,
         ("task_needs_user_resolved", choice) if !choice.contains(['\r', '\n']) => {

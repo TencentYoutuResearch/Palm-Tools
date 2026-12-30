@@ -190,7 +190,7 @@ class _QueueState extends ConsumerState<_QueueSheet> {
               collapsedShape: const Border(),
               tilePadding: const EdgeInsets.symmetric(horizontal: 12),
               title: Text(
-                'L1 · ${s.decisionApproved}',
+                r.basis == 'alter_ego' ? s.proactiveTitle : 'L1 · ${s.decisionApproved}',
                 style: Theme.of(context).textTheme.labelLarge,
               ),
               subtitle: Text(
@@ -201,7 +201,9 @@ class _QueueState extends ConsumerState<_QueueSheet> {
               expandedCrossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 SelectableText(
-                  '${s.decisionPolicy} · ${r.policyId}',
+                  r.basis == 'alter_ego'
+                      ? [r.partner, ...r.memoryIds].join(' · ')
+                      : '${s.decisionPolicy} · ${r.policyId}',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 4),

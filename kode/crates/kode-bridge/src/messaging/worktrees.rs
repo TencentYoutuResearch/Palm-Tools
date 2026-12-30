@@ -1948,6 +1948,15 @@ fn views(hub: &Hub, repo: Option<&Path>) -> Result<Vec<Arc<View>>> {
     hub.worktree_cache.read(hub, repo, false, None)
 }
 
+/// Recheck live Git state before PA delegates a cleanup. Never trust a partner's
+/// assertion that a checkout is merged or that its owner has gone away.
+pub(super) fn pa_cleanup_ready(hub: &Hub, path: &Path) -> bool {
+    if !path.is_absolute() { return false; }
+    view_of(hub, path).is_ok_and(|view| view.worktrees.iter().any(|w|
+        Path::new(&w.path) == path && w.cleanable && !w.is_primary && !w.session_online
+        && !w.dirty && !w.locked && w.unpushed_count == 0 && w.merge_evidence.is_some()))
+}
+
 fn view_of(hub: &Hub, path: &Path) -> Result<View> {
     read_views(hub, Some(path), None)?.into_iter().next().context("repository not found")
 }
