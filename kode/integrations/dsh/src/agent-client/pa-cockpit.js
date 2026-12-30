@@ -1814,7 +1814,7 @@
     border-radius: 14px; background: color-mix(in srgb, var(--pa-surface) 82%, transparent);
     backdrop-filter: blur(16px); overflow-wrap: anywhere;
   }
-  .kode-pa-policy { display: grid; grid-template-columns: 1fr minmax(210px, 1.4fr) 1fr; gap: 18px; margin-top: 14px; }
+  .kode-pa-policy { display: grid; grid-template-columns: 1fr minmax(268px, 1.65fr) 1fr; gap: 18px; margin-top: 14px; }
   .kode-pa-policy label { display: grid; align-items: center; gap: 8px; color: var(--pa-ink-2); min-width: 0; }
   .kode-pa-policy .kode-pa-inline-input { box-sizing: border-box; height: 32px; }
   @media (max-width: 540px) { .kode-pa-page .kode-pa-policy { grid-template-columns: 1fr; } }
@@ -4399,10 +4399,10 @@
     }
 
     async function savePolicy() {
-      const { reflection_enabled, reflection_cron, auto_drive_level, architecture_smell_fix_threshold, version } = config
+      const { reflection_enabled, reflection_cron, default_autonomy_cap = 'observe', architecture_smell_fix_threshold, version } = config
       const { data } = await paRequest('/config', { method: 'PUT', body: {
-        reflection_enabled, reflection_cron, auto_drive_level,
-        proxy_enabled: config.proxy_enabled, default_autonomy_cap: config.default_autonomy_cap,
+        reflection_enabled, reflection_cron, default_autonomy_cap, proxy_enabled: config.proxy_enabled,
+        auto_drive_level: default_autonomy_cap === 'observe' ? 'observe_only' : 'l1_safe',
         architecture_smell_fix_threshold: Number(architecture_smell_fix_threshold), expected_version: version,
       } })
       syncConfigState(data)
@@ -4548,14 +4548,12 @@
               'aria-checked': !!config.proxy_enabled, onClick: () => patch({ proxy_enabled: !config.proxy_enabled }) })),
             field(decisionCopy('自主级别上限', 'Autonomy cap'), h('select', { className: 'kode-pa-inline-input', value: config.default_autonomy_cap || 'observe',
               onChange: event => patch({ default_autonomy_cap: event.target.value }) },
-              ...['observe', 'L1', 'L2'].map(v => h('option', { key: v, value: v }, v === 'observe' ? decisionCopy('仅观察', 'Observe') : v)))),
+              h('option', { value: 'observe' }, decisionCopy('观察模式 · 仅记录', 'Observe · Record only')),
+              h('option', { value: 'L2' }, decisionCopy('L2 · PA 预审，由你拍板', 'L2 · PA reviews, you decide')),
+              h('option', { value: 'L1' }, decisionCopy('L1 · 命中已授权策略时自动代批', 'L1 · Auto-approve per policy')))),
             field('每日自动复盘', h('button', { type: 'button', role: 'switch', className: 'kode-pa-switch',
               'aria-checked': config.reflection_enabled, onClick: () => patch({ reflection_enabled: !config.reflection_enabled }) })),
             field('复盘 Cron', input('reflection_cron', 'text')),
-            field('自驱级别', h('select', { className: 'kode-pa-inline-input', value: config.auto_drive_level,
-              onChange: event => patch({ auto_drive_level: event.target.value }) },
-              h('option', { value: 'l1_safe' }, kodeT('L1 简单任务直接指导伙伴闭环')),
-              h('option', { value: 'observe_only' }, kodeT('仅观察并生成提案')))),
             field('架构告警阈值（次）', input('architecture_smell_fix_threshold', 'number')))),
         !reports && file && h('div', { className: 'kode-pa-section' },
           h('div', { className: 'kode-pa-pane-head' },

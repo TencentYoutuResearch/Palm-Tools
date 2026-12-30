@@ -63,41 +63,62 @@ class _QueueState extends ConsumerState<_QueueSheet> {
               isFocused ? Text('$currentLength/$maxLength') : null,
       onChanged: (v) => notes[id] = v,
     );
-    Widget act(String label, String action, Map<String, dynamic> args) =>
-        TextButton(
-          onPressed: busy
-              ? null
-              : () async {
-                  setState(() => busy = true);
-                  try {
-                    await ref.read(apiClientProvider)!.decidePa({
-                      'action': action,
-                      ...args,
-                      'note':
-                          notes[args['receipt_id'] ?? args['request_id']] ?? '',
-                    });
-                    if (mounted) ref.invalidate(_queue);
-                  } catch (e) {
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(
-                        context,
-                      ).showSnackBar(SnackBar(content: Text(e.toString())));
-                    }
-                  } finally {
-                    if (mounted) setState(() => busy = false);
-                  }
-                },
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (action == 'endorse' || action == 'override') ...[
-                Icon(action == 'endorse' ? Icons.check : Icons.undo, size: 18),
-                const SizedBox(width: 5),
-              ],
-              Flexible(child: Text(label)),
-            ],
-          ),
-        );
+    Widget act(
+      String label,
+      String action,
+      Map<String, dynamic> args, {
+      bool primary = false,
+    }) {
+      final onPressed = busy
+          ? null
+          : () async {
+              setState(() => busy = true);
+              try {
+                await ref.read(apiClientProvider)!.decidePa({
+                  'action': action,
+                  ...args,
+                  'note': notes[args['receipt_id'] ?? args['request_id']] ?? '',
+                });
+                if (mounted) ref.invalidate(_queue);
+              } catch (e) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(SnackBar(content: Text(e.toString())));
+                }
+              } finally {
+                if (mounted) setState(() => busy = false);
+              }
+            };
+      final child = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (action == 'endorse' || action == 'override') ...[
+            Icon(action == 'endorse' ? Icons.check : Icons.undo, size: 18),
+            const SizedBox(width: 5),
+          ],
+          Flexible(child: Text(label)),
+        ],
+      );
+      return primary
+          ? FilledButton(
+              onPressed: onPressed,
+              style: FilledButton.styleFrom(
+                shape: const StadiumBorder(),
+                minimumSize: const Size(84, 40),
+              ),
+              child: child,
+            )
+          : OutlinedButton(
+              onPressed: onPressed,
+              style: OutlinedButton.styleFrom(
+                shape: const StadiumBorder(),
+                minimumSize: const Size(84, 40),
+              ),
+              child: child,
+            );
+    }
+
     return ListView(
       padding: EdgeInsets.fromLTRB(
         16,
@@ -116,6 +137,7 @@ class _QueueState extends ConsumerState<_QueueSheet> {
             builder: (_) {
               final c = r['review'], id = r['request_id'] as String;
               return Card(
+                margin: const EdgeInsets.only(bottom: 10),
                 key: ValueKey(id),
                 child: Padding(
                   padding: const EdgeInsets.all(12),
@@ -139,13 +161,16 @@ class _QueueState extends ConsumerState<_QueueSheet> {
                       ),
                       const SizedBox(height: 10),
                       note(id),
+                      const SizedBox(height: 6),
                       Wrap(
+                        spacing: 8,
                         children: [
                           for (final o in c['options'])
                             act(
                               o == c['recommended_option'] ? '★ $o' : o,
                               'choose',
                               {'request_id': id, 'choice': o},
+                              primary: o == c['recommended_option'],
                             ),
                         ],
                       ),
@@ -156,41 +181,57 @@ class _QueueState extends ConsumerState<_QueueSheet> {
             },
           ),
         for (final r in q.receipts)
-          ExpansionTile(
+          Card(
+            margin: const EdgeInsets.only(bottom: 10),
             key: ValueKey(r.id),
-            title: Text(
-              'L1 · ${s.decisionApproved}',
-              style: Theme.of(context).textTheme.labelLarge,
-            ),
-            subtitle: Text(
-              r.title,
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            childrenPadding: const EdgeInsets.symmetric(horizontal: 12),
-            expandedCrossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SelectableText(
-                '${s.decisionPolicy} · ${r.policyId}',
-                style: Theme.of(context).textTheme.bodySmall,
+            clipBehavior: Clip.antiAlias,
+            child: ExpansionTile(
+              shape: const Border(),
+              collapsedShape: const Border(),
+              tilePadding: const EdgeInsets.symmetric(horizontal: 12),
+              title: Text(
+                'L1 · ${s.decisionApproved}',
+                style: Theme.of(context).textTheme.labelLarge,
               ),
-              const SizedBox(height: 4),
-              Text([r.answer, r.reason].where((v) => v.isNotEmpty).join(' · ')),
-              const SizedBox(height: 10),
-              note(r.id),
-              Wrap(
-                children: [
-                  act(s.decisionEndorse, 'endorse', {'receipt_id': r.id}),
-                  act(s.decisionOverride, 'override', {'receipt_id': r.id}),
-                ],
+              subtitle: Text(
+                r.title,
+                style: Theme.of(context).textTheme.titleMedium,
               ),
-            ],
+              childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              expandedCrossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SelectableText(
+                  '${s.decisionPolicy} · ${r.policyId}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  [r.answer, r.reason].where((v) => v.isNotEmpty).join(' · '),
+                ),
+                const SizedBox(height: 10),
+                note(r.id),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    act(s.decisionEndorse, 'endorse', {'receipt_id': r.id}),
+                    act(s.decisionOverride, 'override', {'receipt_id': r.id}),
+                  ],
+                ),
+              ],
+            ),
           ),
         for (final row in q.policies)
           Builder(
             builder: (_) {
               final p = row['policy'], args = {'policy_id': p['policy_id']};
               return Card(
+                margin: const EdgeInsets.only(bottom: 10),
                 child: ListTile(
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 4,
+                  ),
                   title: Text('${p["scope"]} · ${p["trigger_condition"]}'),
                   subtitle: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -201,12 +242,24 @@ class _QueueState extends ConsumerState<_QueueSheet> {
                           '\n${s.decisionWhy}',
                         ),
                       ),
+                      const SizedBox(height: 6),
                       Wrap(
+                        spacing: 8,
                         children: [
                           if (row['promotable'] == true)
-                            act(s.decisionPromote, 'promote', args)
+                            act(
+                              s.decisionPromote,
+                              'promote',
+                              args,
+                              primary: true,
+                            )
                           else ...[
-                            act(s.decisionConfirm, 'confirm', args),
+                            act(
+                              s.decisionConfirm,
+                              'confirm',
+                              args,
+                              primary: true,
+                            ),
                             act(s.decisionDismiss, 'dismiss', args),
                           ],
                         ],

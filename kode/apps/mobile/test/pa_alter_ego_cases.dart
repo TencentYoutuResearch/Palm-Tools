@@ -412,6 +412,17 @@ void _alterCases() {
     expect(api.config['audit_github_prs'], true);
     expect(api.config['auto_audit_on_delivery'], true);
     expect(api.config['reflection_cron'], '0 22 * * *');
+    expect(api.config['default_autonomy_cap'], 'observe');
+    expect(api.config['auto_drive_level'], 'observe_only');
+    for (final cap in ['L2', 'L1']) {
+      final dropdown = find.byType(DropdownButton<String>);
+      expect(dropdown, findsOneWidget);
+      tester.widget<DropdownButton<String>>(dropdown).onChanged!(cap);
+      await settle();
+      await tap('保存');
+      expect(api.config['default_autonomy_cap'], cap);
+      expect(api.config['auto_drive_level'], 'l1_safe');
+    }
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

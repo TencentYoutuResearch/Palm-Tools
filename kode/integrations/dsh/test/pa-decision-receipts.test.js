@@ -37,3 +37,23 @@ test('queue renders a recommended option, collapsible receipt and explicit promo
   assert.equal(calls[1].note, 'stop')
   assert.equal(calls[2].policy_id, 'pol_b')
 })
+
+test('saving the single autonomy control derives the legacy drive level', async () => {
+  const source = readFileSync(new URL('../src/agent-client/pa-cockpit.js', import.meta.url), 'utf8')
+  const save = source.slice(source.indexOf('async function savePolicy()'), source.indexOf('async function saveFile()'))
+  const module = `export async function submit(config, paRequest) {
+    const syncConfigState = () => {}, setNotice = () => {}, kodeT = k => k
+    ${save}
+    await savePolicy()
+  }`
+  const { submit } = await import('data:text/javascript;base64,' + Buffer.from(module).toString('base64'))
+  for (const cap of ['observe', 'L2', 'L1']) {
+    let payload
+    await submit({ default_autonomy_cap: cap, auto_drive_level: 'stale', version: 7 }, async (_, { body }) => {
+      payload = body
+      return { data: body }
+    })
+    assert.equal(payload.default_autonomy_cap, cap)
+    assert.equal(payload.auto_drive_level, cap === 'observe' ? 'observe_only' : 'l1_safe')
+  }
+})

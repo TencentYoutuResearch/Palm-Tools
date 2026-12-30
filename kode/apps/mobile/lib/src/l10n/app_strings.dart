@@ -50,7 +50,11 @@ class AppStrings {
 
   String get decisionProxy => _zh ? '启用 PA 代决策' : 'Enable PA decisions';
   String get decisionCap => _zh ? '自主级别上限' : 'Autonomy cap';
-  String get decisionObserve => _zh ? '仅观察' : 'Observe';
+  String decisionCapLabel(String cap) => switch (cap) {
+    'L1' => _zh ? 'L1 · 命中已授权策略时自动代批' : 'L1 · Auto-approve under authorized policies',
+    'L2' => _zh ? 'L2 · PA 预审，由你拍板' : 'L2 · PA reviews, you decide',
+    _ => _zh ? '观察模式 · 仅记录' : 'Observe · Record only',
+  };
   String get decisionQueue => _zh ? '决策与回执' : 'Decisions and receipts';
   String get decisionEndorse => _zh ? '认可' : 'Endorse';
   String get decisionOverride => _zh ? '推翻' : 'Override';
