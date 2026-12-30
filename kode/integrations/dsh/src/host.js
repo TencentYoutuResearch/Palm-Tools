@@ -22,6 +22,7 @@ import { registerIntegrationApi, memoryTools } from './integration-api.js'
 import { registerDelegationRolesApi } from './delegation-roles.js'
 import { delegationTriggerPolicy } from './delegation-trigger.js'
 import { ExtensionHub } from './extension-hub.js'
+import { resolveAllowedPluginIds } from './native-extensions.js'
 import { registerAgentHubApi } from './agent-hub-api.js'
 import { registerSharedSessionApi } from './shared-session-api.js'
 import { installSessionRecovery } from './session-recovery.js'
@@ -99,6 +100,67 @@ const output = {
   render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
 }
 
+export function extractAllowedPluginIds(agent, profile, catalog) {
+  const candidates = []
+  const collect = obj => {
+    if (!obj || typeof obj !== 'object') return
+    if (Object.hasOwn(obj, 'allowedPluginIds') && obj.allowedPluginIds !== undefined) {
+      candidates.push(resolveAllowedPluginIds({ allowedPluginIds: obj.allowedPluginIds }))
+    }
+    if (Object.hasOwn(obj, 'allowed_plugin_ids') && obj.allowed_plugin_ids !== undefined) {
+      candidates.push(resolveAllowedPluginIds({ allowedPluginIds: obj.allowed_plugin_ids }))
+    }
+  }
+  const records = agent?.session?.snapshotEvents?.() ?? []
+  const creation = records.find(row => row?.type === 'plugin:kode/bot-runtime')?.data
+  collect(creation)
+  const header = agent?.session?.header
+  collect(header)
+  collect(header?.delegation)
+  collect(profile?.overlayContext)
+  collect(catalog)
+  collect(catalog?.delegation)
+  if (!candidates.length) return undefined
+  let intersection = new Set(candidates[0])
+  for (let i = 1; i < candidates.length; i++) {
+    const next = candidates[i]
+    intersection = new Set([...intersection].filter(id => next.has(id)))
+  }
+  return [...intersection]
+}
+
+export function botConnectorMcpServers(connectors, botId) {
+  const owner = typeof botId === 'string' ? botId.trim() : ''
+  if (!owner || !Array.isArray(connectors)) return []
+  return connectors
+    .filter(row => row && typeof row === 'object' && row.type === 'mcp' && row.enabled !== false && (row.bot_id === owner || row.botId === owner))
+    .map(row => ({
+      ...row,
+      // Fail-closed: MCP connectors do not inherit to child sessions unless explicitly opted in.
+      inheritToChildren: row.inheritToChildren === true || row.scope?.inheritToChildren === true || row.config?.inheritToChildren === true,
+    }))
+}
+
+export async function resolveHostNativeProfile({ hub, baseProfile, agent, profile, threadId, overlayContext, readBotConnectors, readSessionCatalog }) {
+  const rawContext = overlayContext ?? profile?.overlayContext
+  if (!rawContext?.botId) {
+    return hub.nativeProfile(baseProfile, rawContext, undefined, threadId)
+  }
+  const catalog = agent?.id && typeof readSessionCatalog === 'function'
+    ? await Promise.resolve(readSessionCatalog(agent.id)).catch(() => null)
+    : null
+  const allowedPluginIds = extractAllowedPluginIds(agent, profile, catalog)
+  const enrichedContext = allowedPluginIds !== undefined
+    ? { ...rawContext, allowedPluginIds }
+    : rawContext
+  const allConnectors = typeof readBotConnectors === 'function'
+    ? await Promise.resolve(readBotConnectors()).catch(() => [])
+    : []
+  const connectorMcpServers = botConnectorMcpServers(allConnectors, enrichedContext.botId)
+  const options = connectorMcpServers.length ? { connectorMcpServers } : undefined
+  return hub.nativeProfile(baseProfile, enrichedContext, undefined, threadId, options)
+}
+
 export async function apply(ctx, config = {}) {
   startupTrace('host apply-start')
   armStartupPriority()
@@ -166,21 +228,24 @@ export async function apply(ctx, config = {}) {
       return provider.spawnTerminal(spec)
     },
   })
+  let botConnectorsCache = { at: 0, rows: [] }
+  const invalidateBotConnectors = () => { botConnectorsCache = { at: 0, rows: botConnectorsCache.rows } }
+  const disposeConnectorInvalidation = ctx.on?.('kode/bot-connectors-changed', invalidateBotConnectors)
+  if (disposeConnectorInvalidation) ctx.effect?.(() => disposeConnectorInvalidation, 'kode.bot-connectors-cache')
+  const readBotConnectors = async () => {
+    if (Date.now() - botConnectorsCache.at < 3_000) return botConnectorsCache.rows
+    try {
+      const row = await admin.call('/api/v1/messaging/workbench/documents/bot-connectors')
+      const rows = Array.isArray(row?.value?.connectors) ? row.value.connectors : []
+      botConnectorsCache = { at: Date.now(), rows }
+      return rows
+    } catch {
+      return botConnectorsCache.rows
+    }
+  }
   if (wecom) {
     void wecom.start().catch(error => ctx.logger?.warn?.('WeCom bridge start failed: %s', error.message))
     ctx.effect(() => () => wecom.stop(), 'kode.wecom-bridge')
-    let botInfoCache = { at: 0, rows: [] }
-    const readBotConnectors = async () => {
-      if (Date.now() - botInfoCache.at < 10_000) return botInfoCache.rows
-      try {
-        const row = await admin.call('/api/v1/messaging/workbench/documents/bot-connectors')
-        const rows = Array.isArray(row?.value?.connectors) ? row.value.connectors : []
-        botInfoCache = { at: Date.now(), rows }
-        return rows
-      } catch {
-        return botInfoCache.rows
-      }
-    }
     const publicWeCom = createKodeWeComBridge(wecom, {
       resolveBotInfo: async botId => {
         const id = String(botId ?? '')
@@ -1198,10 +1263,27 @@ export async function apply(ctx, config = {}) {
     service.adapter.resolveProfile = async (profile, agent) => {
       const threadId = agent ? service.profiles.binding(agent.id)?.threadId : undefined
       const context = agent ? await service.adapter.overlayContext(agent) : profile.overlayContext
-      return hub.nativeProfile(await resolveProfile(profile, agent), context, undefined, threadId)
+      const baseProfile = await resolveProfile(profile, agent)
+      const shouldReadCatalog = Boolean(agent?.id && context?.botId && (context.child || active.has(agent.id) || tokens[agent.id]))
+      return resolveHostNativeProfile({
+        hub,
+        baseProfile,
+        agent,
+        profile,
+        threadId,
+        overlayContext: context,
+        readBotConnectors,
+        readSessionCatalog: shouldReadCatalog
+          ? id => readSessionCatalog(id, AbortSignal.timeout(2000))
+          : undefined,
+      })
     }
     service.adapter.resetExtensionRevision = () => { revision.at = 0 }
-    service.refreshBotOverlays = botId => service.adapter.invalidateExtensions(botId)
+    service.adapter.syncExtensionRevision = value => { if (Number.isFinite(value)) revision = { value, at: Date.now() } }
+    service.refreshBotOverlays = botId => {
+      invalidateBotConnectors()
+      return service.adapter.invalidateExtensions(botId)
+    }
     runtimeReady = true
     if (runtimeConfig.sharedBackendState) {
       runtimeCtx.effect(() => {

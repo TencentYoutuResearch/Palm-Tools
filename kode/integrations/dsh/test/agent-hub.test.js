@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { ExtensionHub, HUB_PATH } from '../src/extension-hub.js'
 import { withNativePlugins } from '../src/native-extensions.js'
-import { goalSnapshot, registerAgentHubApi } from '../src/agent-hub-api.js'
+import { computeExtensionInvalidation, goalSnapshot, registerAgentHubApi } from '../src/agent-hub-api.js'
+import { AgentRuntimeAdapter } from '../src/agent-runtime.js'
 import { CodexSession } from '../src/codex-session.js'
 import { projectSessionEvent } from '../src/runtime-bridge.js'
 
@@ -355,6 +356,9 @@ test('Plugin-Bot Hub frontend: 3-state scope switching, remembered botIds, zero-
   const botRequests = []
 
   const intervalCallbacks = []
+  const timeoutEntries = []
+  let customHubHandler = null
+  let customBotsHandler = null
   const docListeners = new Map()
   const emitDoc = (type, event) => {
     for (const fn of [...(docListeners.get(type) ?? [])]) fn(event)
@@ -363,10 +367,16 @@ test('Plugin-Bot Hub frontend: 3-state scope switching, remembered botIds, zero-
     React: { Fragment: 'fragment', ...hooks },
     ...hooks,
     h, kodeT,
-    AbortController, AbortSignal, URLSearchParams, setTimeout: () => 1, clearTimeout: () => {}, setInterval: fn => { intervalCallbacks.push(fn); return intervalCallbacks.length }, clearInterval: () => {},
+    AbortController, AbortSignal, URLSearchParams,
+    setTimeout: (fn, ms) => { const id = timeoutEntries.length + 1; timeoutEntries.push({ id, fn, ms, cleared: false }); return id },
+    clearTimeout: id => { const row = timeoutEntries.find(item => item.id === id); if (row) row.cleared = true },
+    setInterval: (fn, ms) => { intervalCallbacks.push({ fn, ms, cleared: false }); return intervalCallbacks.length },
+    clearInterval: id => { if (intervalCallbacks[id - 1]) intervalCallbacks[id - 1].cleared = true },
     window: { addEventListener() {}, removeEventListener() {}, dispatchEvent() {} },
     document: {
       hidden: false,
+      head: { append() {} },
+      createElement() { return { remove() {} } },
       addEventListener(type, fn) {
         if (!docListeners.has(type)) docListeners.set(type, new Set())
         docListeners.get(type).add(fn)
@@ -547,13 +557,13 @@ test('Plugin-Bot Hub frontend: 3-state scope switching, remembered botIds, zero-
   assert.equal(hubRequests.at(-1).scope, 'disabled')
   assert.deepEqual(Array.from(hubRequests.at(-1).botIds), [])
 
-  // Active partner session reload notice appears and triggers sync_main with reload_process: true
+  // Active partner session reload notice appears and triggers sync_bot_sessions with reload_process: true
   tree = renderPage()
   const reloadBtn = findAll(tree, n => n.type === 'Button' && textOf(n) === '重载会话进程')[0]
   assert.ok(reloadBtn, 'active partner session change renders 重载会话进程 button')
   await reloadBtn.props.onClick()
   await new Promise(r => setImmediate(r))
-  assert.equal(botRequests.at(-1).action, 'sync_main')
+  assert.equal(botRequests.at(-1).action, 'sync_bot_sessions')
   assert.equal(botRequests.at(-1).id, 'violet')
   assert.equal(botRequests.at(-1).reload_process, true)
 
@@ -662,11 +672,11 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
     useCallback: fn => fn,
     useEffect: (fn, deps) => {
       const i = current.cursor++
-      const prev = current.states[i]
-      const changed = !prev || !deps || deps.length !== prev.deps?.length || deps.some((d, idx) => !Object.is(d, prev.deps[idx]))
+      const slot = current.states[i] ?? (current.states[i] = { deps: null, cleanup: null })
+      const changed = !slot.deps || !deps || deps.length !== slot.deps.length || deps.some((d, idx) => !Object.is(d, slot.deps[idx]))
       if (changed) {
-        current.states[i] = { deps }
-        effects.push(fn)
+        slot.deps = deps ?? null
+        effects.push({ fn, slot })
       }
     },
     useSyncExternalStore: (_sub, get) => get(),
@@ -687,8 +697,14 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   }
   const flushEffects = async () => {
     while (effects.length) {
-      const fn = effects.shift()
-      fn()
+      const { fn, slot } = effects.shift()
+      if (typeof slot.cleanup === 'function') {
+        const prevCleanup = slot.cleanup
+        slot.cleanup = null
+        prevCleanup()
+      }
+      const nextCleanup = fn()
+      if (typeof nextCleanup === 'function') slot.cleanup = nextCleanup
     }
     await new Promise(r => setImmediate(r))
   }
@@ -788,6 +804,9 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
     { id: 'p_codex', name: 'Codex', type: 'codex' },
   ]
   const intervalCallbacks = []
+  const timeoutEntries = []
+  let customHubHandler = null
+  let customBotsHandler = null
   const docListeners = new Map()
   const emitDoc = (type, event) => {
     for (const fn of [...(docListeners.get(type) ?? [])]) fn(event)
@@ -796,10 +815,16 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
     React: { Fragment: 'fragment', ...hooks },
     ...hooks,
     h, kodeT,
-    AbortController, AbortSignal, URLSearchParams, setTimeout: () => 1, clearTimeout: () => {}, setInterval: fn => { intervalCallbacks.push(fn); return intervalCallbacks.length }, clearInterval: () => {},
+    AbortController, AbortSignal, URLSearchParams,
+    setTimeout: (fn, ms) => { const id = timeoutEntries.length + 1; timeoutEntries.push({ id, fn, ms, cleared: false }); return id },
+    clearTimeout: id => { const row = timeoutEntries.find(item => item.id === id); if (row) row.cleared = true },
+    setInterval: (fn, ms) => { intervalCallbacks.push({ fn, ms, cleared: false }); return intervalCallbacks.length },
+    clearInterval: id => { if (intervalCallbacks[id - 1]) intervalCallbacks[id - 1].cleared = true },
     window: { addEventListener() {}, removeEventListener() {}, dispatchEvent() {} },
     document: {
       hidden: false,
+      head: { append() {} },
+      createElement() { return { remove() {} } },
       addEventListener(type, fn) {
         if (!docListeners.has(type)) docListeners.set(type, new Set())
         docListeners.get(type).add(fn)
@@ -820,6 +845,10 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
       const targetHost = host || 'local'
       const body = options.body ? JSON.parse(options.body) : null
       fetchCalls.push({ path, body, host: targetHost })
+      if (path.startsWith('/api/kode/agent-hub') && typeof customHubHandler === 'function') {
+        const overridden = await customHubHandler(body, targetHost, options)
+        if (overridden) return overridden
+      }
       if (path.startsWith('/api/kode/agent-hub')) {
         const state = hubByHost[targetHost]
         if (body?.action === 'mcp-status') {
@@ -858,6 +887,10 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
         return { ok: true, status: 200, json: async () => ({ skills: [] }) }
       }
       if (path === '/api/kode/bots') {
+        if (typeof customBotsHandler === 'function') {
+          const overridden = await customBotsHandler(body, targetHost, options)
+          if (overridden) return overridden
+        }
         const list = targetHost === 'ssh-dev' ? remoteBots : localBots
         if (body?.action === 'skill_install') {
           if (body.scope === 'global') {
@@ -907,7 +940,7 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
     integrationHubSrc,
     agyMcpSrc,
     capabilityHubSrc,
-    'Object.assign(globalThis, { publishHubData, updateMcpStatusCache, publishBots, botsCall, botsQuery, useBots, sourceMcpProfilesForScope, computePendingMcpCount, mergeMcpLoginRows, mcpRowKey, mcpStatusKey, buildHubCapabilities, KodeHubPage, HubSettings, SourcePreview, AgyMcpTerminal, BotCapabilitiesPanel, HubSourcesCapsule, HubRulesPopover, ScopeInstallPopover, rememberedScopeBots })',
+    'Object.assign(globalThis, { publishHubData, subscribeHubData, useHubData, hubPollers, updateMcpStatusCache, mcpStatusCache, reloadActiveBotSessions, publishBots, botsCall, botsQuery, useBots, sourceMcpProfilesForScope, computePendingMcpCount, mergeMcpLoginRows, mcpRowKey, mcpStatusKey, buildHubCapabilities, KodeHubPage, HubSettings, SourcePreview, AgyMcpTerminal, BotCapabilitiesPanel, HubSourcesCapsule, HubRulesPopover, ScopeInstallPopover, rememberedScopeBots })',
   ].join('\n'), scope)
 
   scope.publishHubData('local', structuredClone(hubByHost.local))
@@ -1280,7 +1313,7 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   assert.equal(findAll(embTree, n => n.type === 'Button' && textOf(n).includes('添加来源'))[0].props.disabled, true, '添加来源 disabled while editing')
   const savedLocalHub = structuredClone(hubByHost.local)
   hubByHost.local.sources = []
-  const pollTick = intervalCallbacks.at(-1)
+  const pollTick = intervalCallbacks.findLast(item => !item.cleared)?.fn
   assert.equal(typeof pollTick, 'function', 'HubSettings registers background poll tick')
   pollTick()
   await new Promise(r => setImmediate(r))
@@ -1591,6 +1624,521 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   assert.equal(agyModal.props['data-description'], '此计算机 · team-workflow · tapd-mcp')
   assert.ok(findAll(agyTree, n => n.props?.className === 'kode-agy-mcp-banner').length === 1, 'AgyMcpTerminal renders structured status banner')
   assert.ok(findAll(agyTree, n => n.props?.className === 'kode-hub-dialog-footer').length === 1, 'AgyMcpTerminal renders unified modal footer')
+
+  // 10. P0+P1 UI unblocking:
+  // (a) publishHubData revision diff skips redundant subscriber notifications when revision is unchanged
+  let hubNotifyCount = 0
+  const unsubHub = scope.subscribeHubData(() => { hubNotifyCount++ })
+  scope.publishHubData('rev-host', { revision: 10, keepAwake: false, power: { active: false }, sources: [] })
+  assert.equal(hubNotifyCount, 1)
+  scope.publishHubData('rev-host', { revision: 10, keepAwake: false, power: { active: false }, sources: [] })
+  assert.equal(hubNotifyCount, 1, 'same revision does not trigger redundant subscriber notification')
+  scope.publishHubData('rev-host', { revision: 11, keepAwake: false, power: { active: false }, sources: [] })
+  assert.equal(hubNotifyCount, 2, 'incremented revision notifies subscribers')
+  unsubHub()
+
+  // (b) 「插件来源」Tab keeps HubSettings mounted (hidden instead of unmounted) + single unified poller per host
+  const activeTimersBefore = intervalCallbacks.filter(item => !item.cleared).length
+  const renderKeepMounted = () => expand(h(scope.KodeHubPage, {
+    slots: {},
+    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
+  }), 'hub-keep-mounted')
+  let kmTree = renderKeepMounted()
+  await flushEffects()
+  const sourcesTabBtn = findAll(kmTree, n => n.type === 'button' && textOf(n).includes('插件来源'))[0]
+  assert.ok(sourcesTabBtn)
+  sourcesTabBtn.props.onClick()
+  kmTree = renderKeepMounted()
+  await flushEffects()
+  const activeTimersWithSources = intervalCallbacks.filter(item => !item.cleared).length
+  assert.ok(activeTimersWithSources <= activeTimersBefore + 1, 'embedded HubSettings shares KodeHubPage poller without spawning a duplicate 5s interval')
+  const sourcesSectionVisible = findAll(kmTree, n => n.type === 'section' && n.props?.['aria-label'] === '插件来源')[0]
+  assert.ok(sourcesSectionVisible && !sourcesSectionVisible.props.hidden)
+  const installedTabBtn = findAll(kmTree, n => n.type === 'button' && textOf(n).includes('已安装与分配'))[0]
+  installedTabBtn.props.onClick()
+  kmTree = renderKeepMounted()
+  const sourcesSectionHidden = findAll(kmTree, n => n.type === 'section' && n.props?.['aria-label'] === '插件来源')[0]
+  assert.ok(sourcesSectionHidden, 'switching away from 插件来源 keeps HubSettings mounted')
+  assert.equal(sourcesSectionHidden.props.hidden, true, 'hidden plugins sources section carries hidden=true')
+
+  // (c) operate() unlocks global busy immediately on sync-source while MCP login runs in background with local cancel button
+  let resolveSlowLogin
+  let slowLoginAborted = false
+  customHubHandler = async (body, targetHost, options) => {
+    if (body?.action === 'sync-source') {
+      const next = structuredClone(hubByHost[targetHost])
+      next.revision = 99
+      return { ok: true, status: 200, json: async () => next }
+    }
+    if (body?.action === 'mcp-login') {
+      return new Promise((resolve, reject) => {
+        resolveSlowLogin = () => resolve({ ok: true, status: 200, json: async () => ({ partial: true, rows: [{ packageKey: body.packageKey, name: body.name, status: 'authorized' }] }) })
+        options?.signal?.addEventListener('abort', () => { slowLoginAborted = true; reject(new Error('aborted')) }, { once: true })
+      })
+    }
+    return null
+  }
+  const renderAsyncHub = () => expand(h(scope.HubSettings, {
+    host: 'local',
+    hosts: [{ id: 'local', name: '此计算机' }],
+    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
+    slots: {},
+    embedded: true,
+    bots: localBots,
+    botAgents: agentsList,
+  }), 'hub-nonblocking-operate')
+  let asyncTree = renderAsyncHub()
+  await flushEffects()
+  const syncSourceBtn = findAll(asyncTree, n => n.type === 'Button' && textOf(n) === '同步')[0]
+  assert.ok(syncSourceBtn)
+  await syncSourceBtn.props.onClick()
+  await new Promise(r => setImmediate(r))
+  asyncTree = renderAsyncHub()
+  // Global busy MUST already be released even while mcp-login is still pending!
+  const syncBtnAfter = findAll(asyncTree, n => n.type === 'Button' && textOf(n) === '同步')[0]
+  assert.equal(syncBtnAfter.props.disabled, false, 'operate() unlocks global busy immediately after sync-source response')
+  const progressBar = findAll(asyncTree, n => String(n.props?.className || '').includes('kode-mcp-auth-progress'))[0]
+  assert.ok(progressBar, 'background MCP login shows per-source local loading bar')
+  const cancelAuthBtn = findAll(progressBar, n => n.type === 'Button' && textOf(n) === '取消')[0]
+  assert.ok(cancelAuthBtn, 'background MCP login renders cancel button')
+  cancelAuthBtn.props.onClick()
+  await new Promise(r => setImmediate(r))
+  assert.equal(slowLoginAborted, true, 'clicking 取消 aborts in-flight background MCP login')
+  asyncTree = renderAsyncHub()
+  assert.equal(findAll(asyncTree, n => String(n.props?.className || '').includes('kode-mcp-auth-progress')).length, 0, 'cancelling clears per-source loading bar')
+
+  // (d) grok unknown + canLogin:true is authorized when user clicks 一键授权 (not silently skipped)
+  const grokLogins = []
+  customHubHandler = async body => {
+    if (body?.action === 'mcp-status') {
+      return { ok: true, status: 200, json: async () => ({ rows: [{ packageKey: 'pkg-global', name: 'gongfeng', status: 'unknown', canLogin: true }] }) }
+    }
+    if (body?.action === 'mcp-login') {
+      grokLogins.push(body)
+      return { ok: true, status: 200, json: async () => ({ partial: true, rows: [{ packageKey: body.packageKey, name: body.name, status: 'authorized' }] }) }
+    }
+    return null
+  }
+  scope.updateMcpStatusCache('local', {
+    [scope.mcpStatusKey('global-first-src', 'p_claude')]: {
+      busy: false,
+      error: '',
+      rows: [{ packageKey: 'pkg-global', name: 'gongfeng', status: 'unknown', canLogin: true }],
+    },
+  })
+  asyncTree = renderAsyncHub()
+  findAll(asyncTree, n => n.type === 'Button' && textOf(n) === '详情')[0].props.onClick()
+  asyncTree = renderAsyncHub()
+  const authAllBtn = findAll(asyncTree, n => String(n.props?.className || '').includes('kode-mcp-authorize-all'))[0]
+  assert.ok(authAllBtn, 'unknown + canLogin:true shows 一键授权 button')
+  await authAllBtn.props.onClick()
+  await new Promise(r => setImmediate(r))
+  assert.equal(grokLogins.length, 1, 'user-triggered 一键授权 initiates login for grok unknown+canLogin:true')
+  assert.equal(grokLogins[0].name, 'gongfeng')
+
+  // (e) refreshDetailMcp 30s timeout settles mcpStatusCache busy:false instead of wedging
+  customHubHandler = async (body, _targetHost, options) => {
+    if (body?.action === 'mcp-status') {
+      return new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      })
+    }
+    return null
+  }
+  const detailTimeoutKey = scope.mcpStatusKey('global-first-src', 'p_claude')
+  scope.updateMcpStatusCache('local', {})
+  timeoutEntries.length = 0
+  const renderDetailTimeout = () => expand(h(scope.KodeHubPage, {
+    slots: {},
+    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
+  }), 'hub-detail-timeout')
+  let dtTree = renderDetailTimeout()
+  const detailTimeoutBtn = findAll(dtTree, n => n.type === 'Button' && textOf(n) === '详情')[0]
+  assert.ok(detailTimeoutBtn)
+  detailTimeoutBtn.props.onClick()
+  dtTree = renderDetailTimeout()
+  await flushEffects()
+  assert.equal(scope.mcpStatusCache.get('local')?.[detailTimeoutKey]?.busy, true, 'detail mcp-status starts busy')
+  const timer30s = timeoutEntries.find(item => item.ms === 30000 && !item.cleared)
+  assert.ok(timer30s, 'refreshDetailMcp schedules 30s AbortController timeout')
+  timer30s.fn()
+  await new Promise(r => setImmediate(r))
+  const settledEntry = scope.mcpStatusCache.get('local')?.[detailTimeoutKey]
+  assert.equal(settledEntry?.busy, false, 'timeout settles mcpStatusCache busy:false')
+  assert.match(settledEntry?.error || '', /30 秒/)
+
+  // (f) AgyMcpTerminal launches directly from KodeHubPage detail modal (no longer throws error)
+  let detailRefreshedAfterClose = 0
+  customHubHandler = async body => {
+    if (body?.action === 'mcp-login') {
+      return { ok: true, status: 200, json: async () => ({ interactive: { id: 'term-detail-1', plugin: 'global-first-src' } }) }
+    }
+    if (body?.action === 'mcp-status') {
+      detailRefreshedAfterClose++
+      return { ok: true, status: 200, json: async () => ({ rows: [{ packageKey: 'pkg-global', name: 'gongfeng', status: 'authorized' }] }) }
+    }
+    return null
+  }
+  scope.updateMcpStatusCache('local', {
+    [detailTimeoutKey]: {
+      busy: false,
+      error: '',
+      rows: [{ packageKey: 'pkg-global', name: 'gongfeng', status: 'interactive' }],
+    },
+  })
+  dtTree = renderDetailTimeout()
+  const agyTagBtn = findAll(dtTree, n => n.type === 'button' && n.props?.['data-status'] === 'interactive')[0]
+  assert.ok(agyTagBtn, 'detail modal renders interactive agy MCP tag')
+  await agyTagBtn.props.onClick()
+  await new Promise(r => setImmediate(r))
+  dtTree = renderDetailTimeout()
+  const detailAgyModal = findAll(dtTree, n => String(n.props?.className || '').includes('kode-agy-mcp-dialog'))[0]
+  assert.ok(detailAgyModal, 'clicking interactive tag in detail modal directly launches AgyMcpTerminal')
+  const detailDialogWhileAgyOpen = findAll(dtTree, n => String(n.props?.className || '').includes('kode-source-dialog'))[0]
+  assert.equal(detailDialogWhileAgyOpen, undefined, 'detail modal temporarily hides while AgyMcpTerminal is open')
+  const closeAgyBtn = findAll(detailAgyModal, n => n.type === 'Button' && textOf(n) === '关闭')[0]
+  closeAgyBtn.props.onClick()
+  await new Promise(r => setImmediate(r))
+  assert.ok(detailRefreshedAfterClose >= 1, 'closing AgyMcpTerminal refreshes detail MCP status')
+  customHubHandler = null
+
+  // 11. MR-Review P2 fixes:
+  // (P2-3) Legacy host returning 400 {"error":"Unknown bot action"} falls back from sync_bot_sessions to sync_main
+  const legacySyncCalls = []
+  customBotsHandler = async body => {
+    legacySyncCalls.push(body)
+    if (body?.action === 'sync_bot_sessions') {
+      return { ok: false, status: 400, json: async () => ({ error: 'Unknown bot action' }) }
+    }
+    if (body?.action === 'sync_main') {
+      return { ok: true, status: 200, json: async () => ({ bots: structuredClone(localBots), agents: agentsList, sessionId: body.session_id }) }
+    }
+    return null
+  }
+  const fallbackRes = await scope.reloadActiveBotSessions([localBots[0]], 'local')
+  assert.equal(fallbackRes.ok.length, 1)
+  assert.equal(fallbackRes.failed.length, 0)
+  assert.deepEqual(legacySyncCalls.map(c => c.action), ['sync_bot_sessions', 'sync_main'])
+  assert.equal(legacySyncCalls[1].reload_process, true)
+  customBotsHandler = null
+
+  // (P2-4) useHubData distinguishes pollMs > 0 vs pollMs = 0 consumers and recomputes min interval on mount/unmount
+  {
+    const hostKey = 'mixed-poll-host'
+    scope.publishHubData(hostKey, { revision: 1, sources: [] })
+    const mountHook = (id, pollMs) => {
+      const slot = { deps: null, cleanup: null }
+      const savedCurrent = current
+      const savedEffectsLen = effects.length
+      current = getHost(`mixed-poll-${id}`)
+      current.cursor = 0
+      scope.useHubData(hostKey, { load: true, pollMs })
+      current = savedCurrent
+      const added = effects.splice(savedEffectsLen)
+      const cleanups = []
+      for (const eff of added) {
+        const ret = eff.fn()
+        if (typeof ret === 'function') {
+          eff.slot.cleanup = ret
+          cleanups.push(ret)
+        }
+      }
+      return () => { for (const fn of cleanups) fn() }
+    }
+    const unmountSlow = mountHook('slow', 8000)
+    const unmountZero = mountHook('zero', 0)
+    assert.equal(scope.hubPollers.get(hostKey).pollRefs, 1)
+    assert.equal(scope.hubPollers.get(hostKey).pollMs, 8000)
+    const unmountFast = mountHook('fast', 3000)
+    assert.equal(scope.hubPollers.get(hostKey).pollRefs, 2)
+    assert.equal(scope.hubPollers.get(hostKey).pollMs, 3000, 'uses smallest positive pollMs across consumers')
+    unmountFast()
+    assert.equal(scope.hubPollers.get(hostKey).pollRefs, 1)
+    assert.equal(scope.hubPollers.get(hostKey).pollMs, 8000, 'recomputes interval back to 8000ms when faster consumer unmounts')
+    unmountSlow()
+    assert.equal(scope.hubPollers.get(hostKey).pollRefs, 0)
+    assert.equal(scope.hubPollers.get(hostKey).timer, null, 'clears timer when only pollMs=0 consumers remain')
+    unmountZero()
+    assert.equal(scope.hubPollers.has(hostKey), false, 'removes poller when all consumers unmount')
+  }
+
+  // (P2-5) Queued background sync -> direct 一键授权 -> cancel preserves single controller ownership
+  {
+    const secondSource = structuredClone(hubByHost.local.sources[0])
+    secondSource.id = 'queued-src'
+    secondSource.packages = [structuredClone(hubByHost.local.sources[0].packages[0])]
+    secondSource.packages[0].key = 'pkg-queued'
+    secondSource.packages[0].path = 'pkg-queued'
+    secondSource.packages[0].name = 'QueuedPkg'
+    secondSource.packages[0].displayName = 'QueuedPkg'
+    const twoSourceHub = structuredClone(hubByHost.local)
+    twoSourceHub.sources = [structuredClone(hubByHost.local.sources[0]), secondSource]
+    scope.publishHubData('local', twoSourceHub)
+
+    let releaseFirstLogin
+    const queuedSrcCalls = []
+    customHubHandler = async (body, _targetHost, options) => {
+      if (body?.action === 'sync-source' || body?.action === 'set-package-enabled') {
+        return { ok: true, status: 200, json: async () => structuredClone(twoSourceHub) }
+      }
+      if (body?.action === 'mcp-status') {
+        if (body.id === 'queued-src') queuedSrcCalls.push(body)
+        return { ok: true, status: 200, json: async () => ({ rows: [{ packageKey: body.id === 'queued-src' ? 'pkg-queued' : 'pkg-global', name: 'gongfeng', status: 'login-required' }] }) }
+      }
+      if (body?.action === 'mcp-login') {
+        if (body.id === 'queued-src') queuedSrcCalls.push(body)
+        if (body.id === 'global-first-src') {
+          return new Promise((resolve, reject) => {
+            releaseFirstLogin = () => resolve({ ok: true, status: 200, json: async () => ({ partial: true, rows: [{ packageKey: 'pkg-global', name: 'gongfeng', status: 'authorized' }] }) })
+            options?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+          })
+        }
+        return { ok: true, status: 200, json: async () => ({ partial: true, rows: [{ packageKey: 'pkg-queued', name: 'gongfeng', status: 'authorized' }] }) }
+      }
+      return null
+    }
+    const renderRace = () => expand(h(scope.HubSettings, {
+      host: 'local',
+      hosts: [{ id: 'local', name: '此计算机' }],
+      sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
+      slots: {},
+      embedded: true,
+      bots: localBots,
+      botAgents: agentsList,
+    }), 'hub-queue-race')
+    let raceTree = renderRace()
+    await flushEffects()
+    queuedSrcCalls.length = 0
+    // 1. Trigger sync on source 1 (occupies queue)
+    const syncBtns = findAll(raceTree, n => n.type === 'Button' && textOf(n) === '同步')
+    await syncBtns[0].props.onClick()
+    await new Promise(r => setImmediate(r))
+    raceTree = renderRace()
+    // 2. Trigger set-package-enabled on queued-src/pkg-queued (queued behind source 1 with package-level bulkKey)
+    const detailBtns = findAll(raceTree, n => n.type === 'Button' && textOf(n) === '详情')
+    detailBtns[1].props.onClick()
+    raceTree = renderRace()
+    const pkgSwitch = findAll(raceTree, n => n.type === 'input' && n.props?.role === 'switch')[0]
+    assert.ok(pkgSwitch)
+    await pkgSwitch.props.onChange({ target: { checked: true } })
+    await new Promise(r => setImmediate(r))
+    raceTree = renderRace()
+    // 3. While queued, directly invoke the 一键授权 button handler on the SAME packageKey
+    const previewNode = findAll(raceTree, n => String(n.props?.className || '').includes('kode-mcp-authorize-all'))[0]
+    assert.ok(previewNode, 'queued package renders authorize button in preview')
+    assert.equal(previewNode.props.disabled, true, 'authorize button is disabled while queued')
+    await previewNode.props.onClick()
+    await new Promise(r => setImmediate(r))
+    assert.equal(queuedSrcCalls.length, 0, 'direct authorizeMcp during queued state must NOT start a second run or overwrite controller')
+    // 4. Cancel while queued -> must abort the queued controller cleanly
+    const cancelModalBtn = findAll(raceTree, n => String(n.props?.className || '').includes('kode-mcp-authorize-cancel'))[0]
+    assert.ok(cancelModalBtn, 'queued package renders cancel button in preview')
+    cancelModalBtn.props.onClick()
+    await new Promise(r => setImmediate(r))
+    // 5. Finish source 1 -> cancelled queued-src must NOT execute mcp-status/mcp-login
+    releaseFirstLogin?.()
+    await new Promise(r => setImmediate(r))
+    await new Promise(r => setImmediate(r))
+    assert.equal(queuedSrcCalls.length, 0, 'cancelled queued package never executes after predecessor completes')
+    customHubHandler = null
+    scope.publishHubData('local', structuredClone(hubByHost.local))
+  }
+
+  // (P2-7) loginDetailMcp aborts on host switch, closes orphaned terminal on old host, and does not pollute new host state
+  {
+    let resolveDelayedLogin
+    let loginSignalAborted = false
+    const terminalCloses = []
+    customHubHandler = async (body, targetHost, options) => {
+      if (body?.action === 'mcp-login' && targetHost === 'local') {
+        options?.signal?.addEventListener('abort', () => { loginSignalAborted = true }, { once: true })
+        return new Promise(resolve => {
+          resolveDelayedLogin = () => resolve({ ok: true, status: 200, json: async () => ({ interactive: { id: 'orphan-term-local', plugin: 'global-first-src' } }) })
+        })
+      }
+      if (body?.action === 'mcp-terminal-close') {
+        terminalCloses.push({ host: targetHost, terminalId: body.terminalId })
+        return { ok: true, status: 200, json: async () => ({ closed: true }) }
+      }
+      return null
+    }
+    scope.updateMcpStatusCache('local', {
+      [detailTimeoutKey]: {
+        busy: false,
+        error: '',
+        rows: [{ packageKey: 'pkg-global', name: 'gongfeng', status: 'interactive' }],
+      },
+    })
+    const renderHostSwitch = () => expand(h(scope.KodeHubPage, {
+      slots: {},
+      sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
+    }), 'hub-login-host-switch')
+    let hsTree = renderHostSwitch()
+    await flushEffects()
+    findAll(hsTree, n => n.type === 'Button' && textOf(n) === '详情')[0].props.onClick()
+    hsTree = renderHostSwitch()
+    const tagBtn = findAll(hsTree, n => n.type === 'button' && n.props?.['data-status'] === 'interactive')[0]
+    assert.ok(tagBtn)
+    const loginPromise = tagBtn.props.onClick()
+    await new Promise(r => setImmediate(r))
+    // Switch host from local -> ssh-dev while local login is still in flight
+    hsTree = renderHostSwitch()
+    const hostPicker = findAll(hsTree, n => n.type === 'SelectField' && n.props?.label === '主机')[0]
+    hostPicker.props.onChange('ssh-dev')
+    hsTree = renderHostSwitch()
+    await flushEffects()
+    assert.equal(loginSignalAborted, true, 'switching hosts aborts in-flight loginDetailMcp AbortController')
+    // Delayed response from old host resolves AFTER host switch
+    resolveDelayedLogin()
+    await loginPromise
+    await new Promise(r => setImmediate(r))
+    hsTree = renderHostSwitch()
+    assert.equal(findAll(hsTree, n => String(n.props?.className || '').includes('kode-agy-mcp-dialog')).length, 0, 'stale login response from old host must NOT open AgyMcpTerminal on new host')
+    assert.deepEqual(terminalCloses, [{ host: 'local', terminalId: 'orphan-term-local' }], 'orphaned interactive terminal is closed on originating host')
+    customHubHandler = null
+  }
+})
+
+test('agent-hub-api and agent-runtime avoid global catalog clears on no-op/scoped edits and accurately mark running main+child sessions stale', async () => {
+  const beforeHub = {
+    revision: 1,
+    sources: [{
+      id: 'suite',
+      release: 'r1',
+      targets: ['claude'],
+      packages: [{
+        key: 'pkg-a',
+        enabled: true,
+        scope: 'bots',
+        botIds: ['bot-a', 'bot-b'],
+        inheritToChildren: false,
+        installScope: { mode: 'selected', botIds: ['bot-a', 'bot-b'], inheritToChildren: false },
+        mcp: [{ name: 'tapd_taihu', type: 'http', url: 'https://mcp.example/tapd' }],
+      }],
+    }],
+  }
+
+  // 1. No-op scope / note change produces empty invalidation plan.
+  const sameAfter = structuredClone(beforeHub)
+  sameAfter.sources[0].note = 'updated note'
+  assert.deepEqual(computeExtensionInvalidation(beforeHub, sameAfter, { action: 'set-package-scope', id: 'suite', packageKey: 'pkg-a' }), [])
+
+  // 2. Revoking bot-b while keeping bot-a invalidates ONLY bot-b (never bot-a or global).
+  const revokedAfter = structuredClone(beforeHub)
+  revokedAfter.sources[0].packages[0].botIds = ['bot-a']
+  revokedAfter.sources[0].packages[0].installScope.botIds = ['bot-a']
+  const revokePlans = computeExtensionInvalidation(beforeHub, revokedAfter, { action: 'set-package-scope', id: 'suite', packageKey: 'pkg-a' })
+  assert.equal(revokePlans.length, 1)
+  assert.deepEqual([...revokePlans[0].owners], ['bot-b'])
+  assert.equal(revokePlans[0].childOnly, false)
+
+  // 3. Toggling inheritToChildren only invalidates child sessions of kept bots.
+  const inheritAfter = structuredClone(beforeHub)
+  inheritAfter.sources[0].packages[0].inheritToChildren = true
+  inheritAfter.sources[0].packages[0].installScope.inheritToChildren = true
+  const inheritPlans = computeExtensionInvalidation(beforeHub, inheritAfter, { action: 'set-package-scope', id: 'suite', packageKey: 'pkg-a' })
+  assert.equal(inheritPlans.length, 1)
+  assert.deepEqual([...inheritPlans[0].owners], ['bot-a', 'bot-b'])
+  assert.equal(inheritPlans[0].childOnly, true)
+
+  // 4. End-to-end AgentRuntimeAdapter.invalidateExtensions keeps global model catalogs intact and marks running main+child sessions stale.
+  const adapter = new AgentRuntimeAdapter({}, {})
+  const globalCommands = new Map([['/cwd', ['cmd']]])
+  adapter.catalogs.set('kode-agent-claude:rev:1:', { readyModels: [{ id: 'sonnet' }], commands: globalCommands })
+  adapter.catalogs.set('kode-agent-claude:rev:1:bot-b:main:0:', { readyModels: [{ id: 'sonnet' }], commands: new Map() })
+  adapter.catalogs.set('kode-agent-claude:rev:1:bot-a:main:0:', { readyModels: [{ id: 'sonnet' }], commands: new Map() })
+  adapter.diskCatalog.set('kode-agent-claude:rev:1:', { models: [{ id: 'sonnet' }], savedAt: Date.now() })
+  adapter.catalogFailures.set('kode-agent-other', { error: new Error('offline'), at: Date.now() })
+
+  const closed = []
+  adapter.live.set('bot-b-main-busy', { profile: { botContext: { botId: 'bot-b', child: false } }, close: () => closed.push('bot-b-main-busy') })
+  adapter.live.set('bot-b-child-busy', { profile: { botContext: { botId: 'bot-b', child: true } }, close: () => closed.push('bot-b-child-busy') })
+  adapter.live.set('bot-b-child-idle', { profile: { botContext: { botId: 'bot-b', child: true } }, close: () => closed.push('bot-b-child-idle') })
+  adapter.live.set('bot-a-main-idle', { profile: { botContext: { botId: 'bot-a', child: false } }, close: () => closed.push('bot-a-main-idle') })
+  adapter.live.set('ordinary-idle', { profile: {}, close: () => closed.push('ordinary-idle') })
+  adapter.busy.add('bot-b-main-busy')
+  adapter.busy.add('bot-b-child-busy')
+
+  let syncedRev = null
+  adapter.syncExtensionRevision = rev => { syncedRev = rev }
+
+  let currentHub = structuredClone(beforeHub)
+  const apiHub = {
+    read: async () => structuredClone(currentHub),
+    change: async input => {
+      if (input.action === 'set-package-scope' && input.botIds?.includes('bot-a') && !input.botIds?.includes('bot-b')) {
+        currentHub = structuredClone(revokedAfter)
+        currentHub.revision = 2
+      }
+      return structuredClone(currentHub)
+    },
+  }
+  let apiHandler
+  registerAgentHubApi(
+    {
+      webServer: { register: route => { apiHandler = route.handler; return () => {} } },
+      connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+    },
+    { hub: apiHub, backend: { call: async () => ({}) }, service: { profiles: { list: () => [] }, adapter } },
+  )
+  const postHub = async body => {
+    const req = { method: 'POST', url: '/api/kode/agent-hub', headers: { 'content-type': 'application/json' }, async *[Symbol.asyncIterator]() { yield JSON.stringify(body) } }
+    const res = { headers: {}, setHeader(k, v) { this.headers[k] = v }, end(text) { this.body = JSON.parse(text) } }
+    await apiHandler(req, res)
+    return res
+  }
+
+  // No-op call must leave everything untouched.
+  await postHub({ action: 'set-package-scope', id: 'suite', packageKey: 'pkg-a', scope: 'bots', botIds: ['bot-a', 'bot-b'], inheritToChildren: false })
+  assert.deepEqual(closed, [])
+  assert.equal(adapter.catalogs.size, 3)
+  assert.equal(adapter.diskCatalog.size, 1)
+
+  // Revoking bot-b closes bot-b idle child, marks bot-b busy main + busy child stale, and preserves global & bot-a catalogs + idle CLIs.
+  await postHub({ action: 'set-package-scope', id: 'suite', packageKey: 'pkg-a', scope: 'bots', botIds: ['bot-a'], inheritToChildren: false })
+  assert.deepEqual(closed, ['bot-b-child-idle'])
+  assert.equal(adapter.live.get('bot-b-main-busy').extensionsStale, true)
+  assert.equal(adapter.live.get('bot-b-child-busy').extensionsStale, true)
+  assert.ok(!adapter.live.get('bot-a-main-idle').extensionsStale)
+  assert.ok(!adapter.live.get('ordinary-idle').extensionsStale)
+  assert.equal(adapter.catalogs.has('kode-agent-claude:rev:1:'), true, 'global model catalog preserved')
+  assert.equal(adapter.catalogs.has('kode-agent-claude:rev:1:bot-a:main:0:'), true, 'unrelated bot catalog preserved')
+  assert.equal(adapter.catalogs.has('kode-agent-claude:rev:1:bot-b:main:0:'), false, 'revoked bot catalog evicted')
+  assert.equal(adapter.diskCatalog.size, 1, 'disk model catalog preserved')
+  assert.equal(adapter.catalogFailures.size, 1, 'catalogFailures preserved')
+  assert.equal(syncedRev, 2, 'host extensionRevision synced to avoid delayed global wipe')
+
+  // (P2-2) When hub.read() fails before a successful install/revocation write, conservatively invalidate all extensions
+  assert.deepEqual(
+    computeExtensionInvalidation(undefined, revokedAfter, { action: 'remove-source', id: 'suite' }),
+    [{ owners: null, childOnly: false }],
+    'missing beforeHub conservatively falls back to full invalidation',
+  )
+  const failReadClosed = []
+  const failReadAdapter = new AgentRuntimeAdapter({}, {})
+  failReadAdapter.live.set('bot-a-idle', { profile: { botContext: { botId: 'bot-a', child: false } }, close: () => failReadClosed.push('bot-a-idle') })
+  failReadAdapter.live.set('bot-b-busy', { profile: { botContext: { botId: 'bot-b', child: true } }, close: () => failReadClosed.push('bot-b-busy') })
+  failReadAdapter.busy.add('bot-b-busy')
+  let failReadHandler
+  registerAgentHubApi(
+    {
+      webServer: { register: route => { failReadHandler = route.handler; return () => {} } },
+      connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+    },
+    {
+      hub: {
+        read: async () => { throw new Error('transient read error') },
+        change: async () => ({ revision: 3, sources: [] }),
+      },
+      backend: { call: async () => ({}) },
+      service: { profiles: { list: () => [] }, adapter: failReadAdapter },
+    },
+  )
+  const failReadReq = { method: 'POST', url: '/api/kode/agent-hub', headers: { 'content-type': 'application/json' }, async *[Symbol.asyncIterator]() { yield JSON.stringify({ action: 'remove-source', id: 'suite' }) } }
+  const failReadRes = { headers: {}, setHeader(k, v) { this.headers[k] = v }, end(text) { this.body = JSON.parse(text) } }
+  await failReadHandler(failReadReq, failReadRes)
+  assert.deepEqual(failReadClosed, ['bot-a-idle'], 'pre-change hub.read() failure triggers conservative full invalidation on idle sessions')
+  assert.equal(failReadAdapter.live.get('bot-b-busy').extensionsStale, true, 'pre-change hub.read() failure marks busy sessions stale')
 })
 
 test('real Bridge releases mount partner capabilities without a native plugin registry', { skip: !process.env.KODE_TEST_BACKEND_URL }, async t => {

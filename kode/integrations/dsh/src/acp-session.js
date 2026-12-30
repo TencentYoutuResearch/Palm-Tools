@@ -3,7 +3,7 @@ import { isGrokExecutable } from './spawn-command.js'
 /** ACP v1 native conversations using the official SDK, shared by Cursor, Claude and custom Agents. */
 import { z } from 'zod'
 import { acpSubagents, acpTaskSubagents, isActiveSubagent, subagentStatus } from './native-subagents.js'
-import { acpPluginServers } from './bot-capabilities.js'
+import { acpPluginServers, canonicalMcpServerName, formatAcpMcpServer, isReservedMcpServerName, matchesMcpServerName, resolveAllowedMcpServers } from './bot-capabilities.js'
 import { client, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { Readable, Writable } from 'node:stream'
 import { randomUUID } from 'node:crypto'
@@ -177,6 +177,25 @@ export class AcpSession {
       if (this.info.protocolVersion !== 1) throw new Error('Agent did not negotiate ACP v1')
     })()
   }
+  resolveMcpServers() {
+    const capabilities = this.info?.agentCapabilities?.mcpCapabilities
+    const base = acpPluginServers(this.profile, capabilities)
+    if (typeof this.handlers.resolveMcpServers !== 'function') return base
+    const hooked = this.handlers.resolveMcpServers(base, capabilities, this.profile)
+    if (!Array.isArray(hooked)) return base
+    const allowedList = resolveAllowedMcpServers(this.profile)
+    const merged = new Map()
+    for (const entry of hooked) {
+      if (!entry || typeof entry !== 'object') continue
+      if (isReservedMcpServerName(entry.name)) continue
+      const key = canonicalMcpServerName(entry.name, entry.sourceId)
+      if (!key || isReservedMcpServerName(key)) continue
+      if (allowedList !== null && !allowedList.some(allowed => matchesMcpServerName(allowed, key, entry))) continue
+      const formatted = formatAcpMcpServer({ brokerProxy: true, ...entry }, capabilities)
+      if (formatted) merged.set(key, formatted)
+    }
+    return [...merged.values()]
+  }
   async listSessions(cursor, signal) {
     await this.initialize(signal)
     const capabilities = this.info.agentCapabilities
@@ -221,7 +240,7 @@ export class AcpSession {
     } }
     try {
       if (this.profile.type === 'cursor' && !isGrokExecutable(this.profile.executable, this.profile.env)) await ensureCursorAcpSession(threadId, this.cwd, { ...process.env, ...this.profile.env })
-      await this.request('session/load', { sessionId: threadId, cwd: this.cwd, mcpServers: acpPluginServers(this.profile, this.info.agentCapabilities?.mcpCapabilities) }, signal)
+      await this.request('session/load', { sessionId: threadId, cwd: this.cwd, mcpServers: this.resolveMcpServers() }, signal)
       const timeline = messages.map(row => row.role === 'user' ? { ...row, text: stripTaskBoardInput(row.text) } : row).filter(row => row.text)
       return { available: true, timeline, history_window: { count: timeline.length, truncated } }
     } finally { this.replay = undefined }
@@ -258,12 +277,12 @@ export class AcpSession {
       else row.text += update.content.text
     } }
     try {
-      await this.request('session/load', { sessionId: threadId, cwd: this.cwd, mcpServers: acpPluginServers(this.profile, this.info.agentCapabilities?.mcpCapabilities) }, signal)
+      await this.request('session/load', { sessionId: threadId, cwd: this.cwd, mcpServers: this.resolveMcpServers() }, signal)
       settle()
       if (matches !== 1 || !found) return
       // The pinned Claude adapter resolves this ACP message ID to an
       // inclusive native checkpoint. Generic ACP fork copies the entire log.
-      const { sessionId } = await this.request('session/fork', { sessionId: threadId, cwd: this.cwd, mcpServers: acpPluginServers(this.profile, this.info.agentCapabilities?.mcpCapabilities),
+      const { sessionId } = await this.request('session/fork', { sessionId: threadId, cwd: this.cwd, mcpServers: this.resolveMcpServers(),
         _meta: { jetbrains: { air: { fork: { version: 1, messageId: found } } } } }, signal)
       if (typeof sessionId === 'string' && sessionId && sessionId !== threadId) return sessionId
     } catch (error) {
@@ -307,7 +326,7 @@ export class AcpSession {
         else row.text += update.content.text
       } }
       try {
-        await this.request('session/load', { sessionId: sourceThreadId, cwd: this.cwd, mcpServers: acpPluginServers(this.profile, this.info.agentCapabilities?.mcpCapabilities) }, signal)
+        await this.request('session/load', { sessionId: sourceThreadId, cwd: this.cwd, mcpServers: this.resolveMcpServers() }, signal)
         settle()
       } catch (error) {
         if (error.name === 'TimeoutError') throw error
@@ -343,7 +362,7 @@ export class AcpSession {
         },
       }
     }
-    const mcpServers = acpPluginServers(this.profile, this.info.agentCapabilities?.mcpCapabilities)
+    const mcpServers = this.resolveMcpServers()
     if (tools.length) {
       this.proxy = await createToolProxy(tools, async (name, args) => {
         if (!this.active) throw new Error('Agent tools require an active conversation turn')
@@ -392,7 +411,7 @@ export class AcpSession {
     signal.throwIfAborted()
     await this.initialize(signal)
     this.tools = tools
-    const mcpServers = acpPluginServers(this.profile, this.info.agentCapabilities?.mcpCapabilities)
+    const mcpServers = this.resolveMcpServers()
     if (tools.length) {
       this.proxy = await createToolProxy(tools, async (name, args) => {
         if (!this.active) throw new Error('Agent tools require an active conversation turn')
