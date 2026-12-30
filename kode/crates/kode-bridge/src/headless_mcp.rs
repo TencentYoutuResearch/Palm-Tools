@@ -424,16 +424,29 @@ pub fn is_reserved_broker_sync_name(name: &str) -> bool {
 }
 
 fn is_kode_proxy_binary_stem(command: Option<&str>) -> bool {
-    command
+    let Some(stem) = command
         .and_then(|cmd| std::path::Path::new(cmd).file_stem())
         .and_then(|stem| stem.to_str())
-        .is_some_and(|stem| {
-            let lower = stem.to_ascii_lowercase();
-            matches!(
-                lower.as_str(),
-                "kode" | "kode-gui" | "kode-session-server" | "kode-bridge" | "kode-engine"
-            )
-        })
+    else {
+        return false;
+    };
+    let lower = stem.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "kode" | "kode-gui" | "kode-session-server" | "kode-bridge" | "kode-engine"
+    ) {
+        return true;
+    }
+    // `resolve_default_kode_executable` falls back to `current_exe()` when no
+    // installed `kode` binary can be found (portable builds and cargo tests).
+    // Entries written by that exact executable must stay recognizable, or a
+    // later transport switch would skip them as foreign and `revoke` could not
+    // remove the stale proxy. Only the running binary's own stem is accepted;
+    // arbitrary foreign commands remain untouched.
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .is_some_and(|current| current.eq_ignore_ascii_case(stem))
 }
 
 fn is_controlled_loopback_proxy_url(raw: Option<&str>) -> bool {
@@ -1229,5 +1242,84 @@ mod rollout_tests {
             );
             assert!(text.contains(&k_dash) && text.contains(&k_dot));
         }
+    }
+
+    #[test]
+    fn broker_proxy_entries_written_by_the_running_binary_stay_managed() {
+        use crate::messaging::mcp_proxy::McpProxyEndpoints;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // When no installed `kode` binary is found, `proxy_definition` writes the
+        // running executable's path (e.g. `kode_bridge-<hash>` in cargo tests or a
+        // portable build). Those entries must still be updatable and revocable.
+        let running = std::env::current_exe().unwrap();
+        let stem = running.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        assert!(
+            !matches!(
+                stem.to_ascii_lowercase().as_str(),
+                "kode" | "kode-gui" | "kode-session-server" | "kode-bridge" | "kode-engine"
+            ),
+            "this test must exercise the non-standard current-exe stem"
+        );
+        let endpoints = McpProxyEndpoints {
+            listen_addr: "127.0.0.1:43124".parse().unwrap(),
+            base_http_url: "http://127.0.0.1:43124".into(),
+            socket_path: Some(tmp.path().join("proxy.sock")),
+        };
+        let stdio = sync_broker_proxy_configs(
+            &home,
+            None,
+            "portable_srv",
+            "grant_aaaabbbbccccdddd",
+            Some("portable_srv"),
+            Some(&running),
+            Some(&endpoints),
+            ProxySyncTransport::Stdio,
+        )
+        .unwrap();
+        assert_eq!(stdio.updated.len(), 5);
+
+        let http = sync_broker_proxy_configs(
+            &home,
+            None,
+            "portable_srv",
+            "grant_aaaabbbbccccdddd",
+            Some("portable_srv"),
+            Some(&running),
+            Some(&endpoints),
+            ProxySyncTransport::LoopbackHttp,
+        )
+        .unwrap();
+        assert_eq!(http.updated.len(), 5, "transport switch must rotate, not skip as foreign");
+        assert!(http.skipped_foreign.is_empty());
+
+        let removed = remove_broker_proxy_configs(&home, None, "portable_srv").unwrap();
+        assert_eq!(removed.removed.len(), 5, "revoke must clean up its own proxy entries");
+        for (cli, path) in cli_named_mcp_config_targets(&home, None) {
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(!text.contains("portable_srv"), "{cli} retained a stale proxy entry");
+        }
+
+        // Guard: a foreign command that merely mimics `--mcp-proxy` stays foreign.
+        let foreign = home.join(".cursor/mcp.json");
+        let original = r#"{"mcpServers":{"foreign_srv":{"command":"/opt/third-party/bin/proxy","args":["--mcp-proxy","--grant","grant_x"]}}}"#;
+        std::fs::write(&foreign, original).unwrap();
+        let blocked = sync_broker_proxy_configs(
+            &home,
+            None,
+            "foreign_srv",
+            "grant_aaaabbbbccccdddd",
+            Some("foreign_srv"),
+            Some(&running),
+            Some(&endpoints),
+            ProxySyncTransport::Stdio,
+        )
+        .unwrap();
+        assert!(blocked.skipped_foreign.contains(&foreign));
+        assert_eq!(std::fs::read_to_string(&foreign).unwrap(), original);
+        remove_broker_proxy_configs(&home, None, "foreign_srv").unwrap();
+        assert_eq!(std::fs::read_to_string(&foreign).unwrap(), original);
     }
 }

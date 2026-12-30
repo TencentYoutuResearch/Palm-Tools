@@ -1794,10 +1794,12 @@ esac
         let agy_state = root.path().join("agy-registry.json");
         fs::write(&agy_state, "[]").unwrap();
         let agy_bin = bin_dir.join("agy");
+        // GNU cp treats `src/` as a directory to copy into dest, while BSD cp copies its
+        // contents. `src/.` installs the staged ownership marker on both platforms.
         fs::write(
             &agy_bin,
             format!(
-                "#!/bin/sh\nif [ \"$2\" = \"list\" ]; then /bin/cat \"{}\"; exit 0; fi\nif [ \"$2\" = \"install\" ]; then SRC=\"$3\"; DEST=\"$HOME/.gemini/config/plugins/palm-device-toolkit\"; /bin/rm -rf \"$DEST\"; /bin/mkdir -p \"$DEST\"; /bin/cp -R \"$SRC/\" \"$DEST/\"; printf '[%s]' '{{\"name\":\"palm-device-toolkit\",\"path\":\"'\"$DEST\"'\",\"enabled\":true,\"mcpServers\":[\"tapd_taihu\",\"corp_native\"]}}' > \"{}\"; exit 0; fi\nexit 0\n",
+                "#!/bin/sh\nif [ \"$2\" = \"list\" ]; then /bin/cat \"{}\"; exit 0; fi\nif [ \"$2\" = \"install\" ]; then SRC=\"$3\"; DEST=\"$HOME/.gemini/config/plugins/palm-device-toolkit\"; /bin/rm -rf \"$DEST\"; /bin/mkdir -p \"$DEST\"; /bin/cp -R \"$SRC/.\" \"$DEST/\"; printf '[%s]' '{{\"name\":\"palm-device-toolkit\",\"path\":\"'\"$DEST\"'\",\"enabled\":true,\"mcpServers\":[\"tapd_taihu\",\"corp_native\"]}}' > \"{}\"; exit 0; fi\nexit 0\n",
                 agy_state.display(),
                 agy_state.display()
             ),
