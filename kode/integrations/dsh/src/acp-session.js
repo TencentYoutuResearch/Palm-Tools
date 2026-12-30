@@ -3,7 +3,7 @@ import { isGrokExecutable } from './spawn-command.js'
 /** ACP v1 native conversations using the official SDK, shared by Cursor, Claude and custom Agents. */
 import { z } from 'zod'
 import { acpSubagents, acpTaskSubagents, isActiveSubagent, subagentStatus } from './native-subagents.js'
-import { acpPluginServers, canonicalMcpServerName, formatAcpMcpServer, isReservedMcpServerName } from './bot-capabilities.js'
+import { acpPluginServers, canonicalMcpServerName, formatAcpMcpServer, isReservedMcpServerName, matchesMcpServerName, resolveAllowedMcpServers } from './bot-capabilities.js'
 import { client, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { Readable, Writable } from 'node:stream'
 import { randomUUID } from 'node:crypto'
@@ -183,12 +183,14 @@ export class AcpSession {
     if (typeof this.handlers.resolveMcpServers !== 'function') return base
     const hooked = this.handlers.resolveMcpServers(base, capabilities, this.profile)
     if (!Array.isArray(hooked)) return base
+    const allowedList = resolveAllowedMcpServers(this.profile)
     const merged = new Map()
     for (const entry of hooked) {
       if (!entry || typeof entry !== 'object') continue
       if (isReservedMcpServerName(entry.name)) continue
       const key = canonicalMcpServerName(entry.name, entry.sourceId)
       if (!key || isReservedMcpServerName(key)) continue
+      if (allowedList !== null && !allowedList.some(allowed => matchesMcpServerName(allowed, key, entry))) continue
       const formatted = formatAcpMcpServer({ brokerProxy: true, ...entry }, capabilities)
       if (formatted) merged.set(key, formatted)
     }

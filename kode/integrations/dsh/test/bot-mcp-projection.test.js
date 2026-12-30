@@ -1022,4 +1022,30 @@ test('acpPluginServers passes through Broker local proxies (HTTP/SSE and stdio -
     args: ['--mcp-proxy', '--server', 'tapd_taihu'],
     env: [{ name: 'KODE_TOKEN', value: '1' }],
   })
+
+  // (P2-6) Broker HTTP/SSE passthrough MUST respect mcpCapabilities (never return bare HTTP/SSE when unsupported).
+  const noHttpServers = acpPluginServers(profile, { http: false })
+  assert.equal(noHttpServers[0].name, 'tapd_taihu')
+  assert.equal(noHttpServers[0].url, undefined, 'never returns bare HTTP URL when transports.http is false')
+  assert.equal(noHttpServers[0].command, process.execPath, 'falls back to plugin-mcp-relay when no stdioProxy is provided')
+  assert.match(noHttpServers[0].args[0], /plugin-mcp-relay\.js$/)
+
+  const undefTransportsServers = acpPluginServers(profile, undefined)
+  assert.equal(undefTransportsServers[0].url, undefined, 'never returns bare HTTP URL when transports is omitted')
+  assert.equal(undefTransportsServers[0].command, process.execPath)
+
+  const withStdioFallback = acpPluginServers({
+    brokerMcpServers: [{
+      name: 'tapd_taihu',
+      type: 'http',
+      url: 'http://127.0.0.1:43120/mcp/tapd_taihu',
+      stdioProxy: { command: '/usr/local/bin/kode', args: ['--mcp-proxy', '--url', 'http://127.0.0.1:43120/mcp/tapd_taihu'], env: { BROKER: '1' } },
+    }],
+  }, { http: false })
+  assert.deepEqual(withStdioFallback, [{
+    name: 'tapd_taihu',
+    command: '/usr/local/bin/kode',
+    args: ['--mcp-proxy', '--url', 'http://127.0.0.1:43120/mcp/tapd_taihu'],
+    env: [{ name: 'BROKER', value: '1' }],
+  }])
 })

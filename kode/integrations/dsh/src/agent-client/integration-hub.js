@@ -158,8 +158,40 @@
     return req
   }
   const subscribeHubData = fn => { hubStoreListeners.add(fn); return () => hubStoreListeners.delete(fn) }
+  function reconcileHubPollerTimer(key, poller) {
+    let pollRefs = 0
+    let minPollMs = 0
+    for (const sub of poller.listeners) {
+      if (sub.pollMs > 0) {
+        pollRefs++
+        if (!minPollMs || sub.pollMs < minPollMs) minPollMs = sub.pollMs
+      }
+    }
+    poller.pollRefs = pollRefs
+    if (pollRefs === 0) {
+      if (poller.timer) {
+        clearInterval(poller.timer)
+        poller.timer = null
+      }
+      poller.pollMs = 0
+      return
+    }
+    if (!poller.timer || poller.pollMs !== minPollMs) {
+      if (poller.timer) clearInterval(poller.timer)
+      poller.pollMs = minPollMs
+      poller.timer = setInterval(() => {
+        if (poller.pausedCount > 0) return
+        if (typeof document !== 'undefined' && document.hidden) return
+        void refreshHubData(key).then(
+          () => { for (const sub of poller.listeners) sub.onOk() },
+          err => { for (const sub of poller.listeners) sub.onError(err) },
+        )
+      }, minPollMs)
+    }
+  }
   function useHubData(host = 'local', { load = true, pollMs = 0, paused = false } = {}) {
     const key = host || 'local'
+    const normalizedPollMs = Number.isFinite(pollMs) && pollMs > 0 ? pollMs : 0
     const getSnapshot = useCallback(() => hubSettingsCache.get(key) ?? null, [key])
     const data = useSyncExternalStore(subscribeHubData, getSnapshot)
     const [error, setError] = useState('')
@@ -172,36 +204,26 @@
       let poller = hubPollers.get(key)
       const isFirst = !poller
       if (!poller) {
-        poller = { refs: 0, pausedCount: 0, pollMs: 0, timer: null, listeners: new Set() }
+        poller = { refs: 0, pollRefs: 0, pausedCount: 0, pollMs: 0, timer: null, listeners: new Set() }
         hubPollers.set(key, poller)
       }
-      const listener = { onOk, onError }
+      const listener = { onOk, onError, pollMs: normalizedPollMs }
       poller.refs++
       poller.listeners.add(listener)
       if (paused) poller.pausedCount++
-      if (pollMs > 0 && !poller.timer) {
-        poller.pollMs = pollMs
-        poller.timer = setInterval(() => {
-          if (poller.pausedCount > 0) return
-          if (typeof document !== 'undefined' && document.hidden) return
-          void refreshHubData(key).then(
-            () => { for (const sub of poller.listeners) sub.onOk() },
-            err => { for (const sub of poller.listeners) sub.onError(err) },
-          )
-        }, pollMs)
-      }
+      reconcileHubPollerTimer(key, poller)
       if (isFirst || !hubSettingsCache.has(key)) runRead()
       return () => {
         alive = false
         poller.listeners.delete(listener)
         if (paused) poller.pausedCount = Math.max(0, poller.pausedCount - 1)
         poller.refs = Math.max(0, poller.refs - 1)
-        if (poller.refs === 0) {
-          if (poller.timer) clearInterval(poller.timer)
-          if (hubPollers.get(key) === poller) hubPollers.delete(key)
+        reconcileHubPollerTimer(key, poller)
+        if (poller.refs === 0 && hubPollers.get(key) === poller) {
+          hubPollers.delete(key)
         }
       }
-    }, [key, load, pollMs, paused])
+    }, [key, load, normalizedPollMs, paused])
     return { data, error, refresh: () => refreshHubData(key) }
   }
   const rememberedScopeBots = new Map()
@@ -565,15 +587,22 @@
       })
     }
     // Logs in every MCP × CLI (× botId) pair that freshly reports login-required (plus grok unknown+canLogin on explicit user authorize), one at a time.
-    const authorizeMcp = async (source, profiles, packageKey, { includeCanLogin = false, signal } = {}) => {
+    const authorizeMcp = async (source, profiles, packageKey, { includeCanLogin = false, signal, queuedCtrl = null } = {}) => {
       const bulkKey = mcpBulkKey(source.id, packageKey), run = host + '\0' + bulkKey
       if (host !== 'local' || mcpAuthorizeRuns.has(run)) return undefined
+      if (queuedCtrl) {
+        if (queuedCtrl.signal.aborted || mcpBulkControllers.current.get(bulkKey) !== queuedCtrl) return undefined
+      } else {
+        if (mcpBulkControllers.current.has(bulkKey)) return undefined
+      }
       if (signal?.aborted) return undefined
       mcpAuthorizeRuns.add(run)
-      const ctrl = new AbortController()
+      const ctrl = queuedCtrl ?? new AbortController()
       const onExternalAbort = () => ctrl.abort()
-      signal?.addEventListener('abort', onExternalAbort, { once: true })
-      mcpBulkControllers.current.set(bulkKey, ctrl)
+      if (!queuedCtrl) {
+        signal?.addEventListener('abort', onExternalAbort, { once: true })
+        mcpBulkControllers.current.set(bulkKey, ctrl)
+      }
       const report = value => setMcpBulk(current => ({ ...current, [bulkKey]: value }))
       const seen = new Set(), results = []
       report({ running: true })
@@ -600,16 +629,16 @@
           }
         }
       } finally {
-        signal?.removeEventListener('abort', onExternalAbort)
+        if (!queuedCtrl) signal?.removeEventListener('abort', onExternalAbort)
         if (mcpBulkControllers.current.get(bulkKey) === ctrl) mcpBulkControllers.current.delete(bulkKey)
         mcpAuthorizeRuns.delete(run)
         report(ctrl.signal.aborted ? { cancelled: true, results } : { results })
       }
       return results
     }
-    const completeMcpLogins = async (next, body, signal) => {
+    const completeMcpLogins = async (next, body, queuedCtrl) => {
       const source = next.sources?.find(row => row.id === body.id)
-      if (!source || signal?.aborted) return
+      if (!source || queuedCtrl?.signal.aborted) return
       const targetPkg = body.packageKey ? (source.packages ?? []).find(pkg => sourcePackageKey(pkg, Boolean(next?.capabilities?.packageToggle)) === body.packageKey || pkg.path === body.packageKey) : null
       const entries = targetPkg
         ? sourceMcpProfilesForScope(source, targetPkg, next, choices, effectiveBots ?? [], effectiveBotAgents ?? []).filter(row => !row.syncState)
@@ -619,7 +648,7 @@
         setMcpBulk(current => current[bulkKey]?.queued ? { ...current, [bulkKey]: { results: [] } } : current)
         return
       }
-      await authorizeMcp(source, entries, body.packageKey, { includeCanLogin: false, signal })
+      await authorizeMcp(source, entries, body.packageKey, { includeCanLogin: false, queuedCtrl })
     }
     const enqueueMcpLogins = (next, body) => {
       if (host !== 'local' || !body?.id) return
@@ -631,11 +660,11 @@
       mcpBulkControllers.current.set(bulkKey, ctrl)
       setMcpBulk(current => ({ ...current, [bulkKey]: { running: true, queued: true } }))
       const task = mcpAuthQueue.current.catch(() => {}).then(async () => {
-        if (ctrl.signal.aborted || !hubAlive.current) {
+        if (ctrl.signal.aborted || !hubAlive.current || mcpBulkControllers.current.get(bulkKey) !== ctrl) {
           setMcpBulk(current => current[bulkKey]?.running ? { ...current, [bulkKey]: { cancelled: true, results: [] } } : current)
           return
         }
-        await completeMcpLogins(next, body, ctrl.signal)
+        await completeMcpLogins(next, body, ctrl)
       }).finally(() => {
         if (mcpBulkControllers.current.get(bulkKey) === ctrl) mcpBulkControllers.current.delete(bulkKey)
       })

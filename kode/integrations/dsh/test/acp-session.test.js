@@ -453,4 +453,24 @@ test('ACP resolveMcpServers supports Broker proxy passthrough and palm-device-to
     { name: 'tapd_taihu', type: 'http', url: 'http://127.0.0.1:49999/mcp/tapd', headers: [{ name: 'X-Broker', value: '1' }] },
     { name: 'local_stdio', command: '/usr/local/bin/kode', args: ['--mcp-proxy', '--id', 'local_stdio'], env: [{ name: 'FOO', value: 'bar' }] },
   ])
+
+  // (P3-8) resolveMcpServers filters hook-added entries against profile.allowedMcpServers (including legacy alias matching).
+  const restrictedCaptured = []
+  const restricted = new AcpSession({
+    ...profile,
+    allowedMcpServers: ['palm-device-toolkit_tapd_taihu'],
+  }, tmpdir(), {
+    resolveMcpServers: base => [
+      ...base,
+      { name: 'palm-device-toolkit_tapd_taihu', type: 'http', url: 'http://127.0.0.1:49999/mcp/tapd', headers: { 'X-Broker': '1' } },
+      { name: 'unlisted_hook_srv', command: '/usr/local/bin/kode', args: ['--mcp-proxy', '--id', 'unlisted'] },
+    ],
+  })
+  restricted.initialize = async () => { restricted.info = { agentCapabilities: { mcpCapabilities: { http: true } } } }
+  restricted.request = async (method, params) => {
+    restrictedCaptured.push({ method, params })
+    return { sessionId: 'acp-broker-2' }
+  }
+  await restricted.open({}, [])
+  assert.deepEqual(restrictedCaptured[0].params.mcpServers.map(s => s.name), ['tapd_taihu'], 'hook-injected server outside allowedMcpServers is rejected fail-closed')
 })

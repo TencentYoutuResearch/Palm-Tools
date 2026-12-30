@@ -687,7 +687,7 @@ export function formatAcpMcpServer(server, transports) {
   const passthrough = isBrokerProxyServer(server)
   if (url) {
     const resolvedType = type === 'sse' ? 'sse' : 'http'
-    if (transports?.[resolvedType] || (passthrough && !stdioProxy?.command)) {
+    if (transports?.[resolvedType]) {
       return { name: canonicalName, type: resolvedType, url, headers: pairs(headers ?? {}) }
     }
     if (stdioProxy && typeof stdioProxy.command === 'string' && stdioProxy.command.trim()) {
@@ -719,7 +719,7 @@ export function formatAcpMcpServer(server, transports) {
   return null
 }
 
-function resolveAllowedMcpServers(profile) {
+export function resolveAllowedMcpServers(profile) {
   const hasProfile = profile && typeof profile === 'object' && Object.hasOwn(profile, 'allowedMcpServers') && profile.allowedMcpServers !== undefined
   const hasContext = profile?.botContext && typeof profile.botContext === 'object' && Object.hasOwn(profile.botContext, 'allowedMcpServers') && profile.botContext.allowedMcpServers !== undefined
   if (!hasProfile && !hasContext) return null

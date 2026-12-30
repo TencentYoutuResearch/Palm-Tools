@@ -94,6 +94,9 @@ export function computeExtensionInvalidation(beforeHub, afterHub, input) {
       ? [{ owners: new Set([input.botId.trim()]), childOnly: false }]
       : []
   }
+  // Fail-safe: if reading the pre-change hub snapshot failed, conservatively
+  // invalidate all extensions rather than risking a missed revocation.
+  if (beforeHub == null) return [{ owners: null, childOnly: false }]
   const sourceId = input.id ?? input.sourceId
   const beforeSrc = beforeHub?.sources?.find(row => row.id === sourceId)
   const afterSrc = afterHub?.sources?.find(row => row.id === sourceId)

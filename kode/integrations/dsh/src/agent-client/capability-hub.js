@@ -489,7 +489,7 @@
             reload_process: true,
           }, host)
         } catch (err) {
-          if (bot.main_session_id && /Unknown action|未知|不支持|404/i.test(String(err?.message || ''))) {
+          if (bot.main_session_id && /Unknown (?:bot )?action|未知|不支持|404/i.test(String(err?.message || ''))) {
             view = await botsCall({ action: 'sync_main', id: bot.id, session_id: bot.main_session_id, reload_process: true }, host)
           } else {
             throw err
@@ -1074,13 +1074,18 @@
     const [detailAgyTerminal, setDetailAgyTerminal] = useState(null)
     const [sourcesMounted, setSourcesMounted] = useState(() => tab === 'sources')
     const pageAlive = useRef(true)
+    const hostGenRef = useRef(0)
     const detailMcpReads = useRef(new Map())
+    const detailMcpLogins = useRef(new Map())
     useEffect(() => {
       pageAlive.current = true
       return () => {
         pageAlive.current = false
+        hostGenRef.current += 1
         for (const row of detailMcpReads.current.values()) row.stop.abort()
         detailMcpReads.current.clear()
+        for (const row of detailMcpLogins.current.values()) row.stop.abort()
+        detailMcpLogins.current.clear()
       }
     }, [])
     useEffect(() => { if (tab === 'sources') setSourcesMounted(true) }, [tab])
@@ -1117,6 +1122,7 @@
     useEffect(() => {
       if (previousHost.current === host) return
       previousHost.current = host
+      hostGenRef.current += 1
       marketSeq.current += 1
       setMarketCategories([])
       setMarketResults(null)
@@ -1133,6 +1139,8 @@
       setSourcesMounted(tab === 'sources')
       for (const row of detailMcpReads.current.values()) row.stop.abort()
       detailMcpReads.current.clear()
+      for (const row of detailMcpLogins.current.values()) row.stop.abort()
+      detailMcpLogins.current.clear()
       setPendingConfirm(null)
       setDraftSelectingIds({})
       setErrorByItemBot({})
@@ -1566,39 +1574,61 @@
       }
     }
     const loginDetailMcp = async (source, profileId, row, botId) => {
+      const reqHost = host
+      const reqHostName = currentHostName
+      const reqGen = hostGenRef.current
       const effectiveBotId = botId ?? row?.botId ?? undefined
       const statusKey = mcpStatusKey(source.id, profileId, effectiveBotId)
       const unscopedKey = mcpStatusKey(source.id, profileId)
       const rowKey = mcpRowKey(source.id, profileId, row, effectiveBotId)
-      const flight = host + '\0' + rowKey
+      const flight = reqHost + '\0' + rowKey
       if (typeof mcpLoginsInFlight !== 'undefined' && mcpLoginsInFlight.has(flight)) return null
       if (typeof mcpLoginsInFlight !== 'undefined') mcpLoginsInFlight.add(flight)
+      const ticket = {}
+      const stop = new AbortController()
+      detailMcpLogins.current.get(rowKey)?.stop.abort()
+      detailMcpLogins.current.set(rowKey, { ticket, stop })
+      const isCurrent = () => pageAlive.current
+        && hostGenRef.current === reqGen
+        && detailMcpLogins.current.get(rowKey)?.ticket === ticket
+        && !stop.signal.aborted
       setMcpPending(cur => ({ ...cur, [rowKey]: true }))
       setMcpErrors(cur => { const next = { ...cur }; delete next[rowKey]; return next })
       try {
-        const result = await hubCall({ action: 'mcp-login', id: source.id, profileId, ...(effectiveBotId ? { botId: effectiveBotId } : {}), packageKey: row.packageKey, name: row.name, partial: true }, host)
-        if (result.interactive?.id) {
-          if (!pageAlive.current) {
-            void hubCall({ action: 'mcp-terminal-close', terminalId: result.interactive.id }, host).catch(() => {})
+        const abandoned = new Promise((_, reject) => stop.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }))
+        abandoned.catch(() => {})
+        const request = hubCall({ action: 'mcp-login', id: source.id, profileId, ...(effectiveBotId ? { botId: effectiveBotId } : {}), packageKey: row.packageKey, name: row.name, partial: true }, reqHost, undefined, stop.signal)
+        let closedOrphan = false
+        const closeOrphanTerminal = terminalId => {
+          if (!terminalId || closedOrphan) return
+          closedOrphan = true
+          void hubCall({ action: 'mcp-terminal-close', terminalId }, reqHost).catch(() => {})
+        }
+        void request.then(res => { if (res?.interactive?.id && !isCurrent()) closeOrphanTerminal(res.interactive.id) }, () => {})
+        const result = await Promise.race([request, abandoned])
+        if (result?.interactive?.id) {
+          if (!isCurrent()) {
+            closeOrphanTerminal(result.interactive.id)
           } else {
             setDetailAgyTerminal({
               ...result.interactive,
-              host,
+              host: reqHost,
               name: row.name,
               profileId,
               botId: result.interactive.botId ?? effectiveBotId,
               source,
-              hostName: currentHostName,
+              hostName: reqHostName,
             })
           }
           return null
         }
+        if (!isCurrent()) return null
         if (result.interactive) throw new Error('更新目标主机的 Kode 插件后即可打开 agy 授权终端。')
         const normalizedResult = effectiveBotId && Array.isArray(result?.rows)
           ? { ...result, rows: result.rows.map(item => (item.botId ? item : { ...item, botId: effectiveBotId })) }
           : result
         if (typeof updateMcpStatusCache === 'function') {
-          updateMcpStatusCache(host, cur => {
+          updateMcpStatusCache(reqHost, cur => {
             const next = { ...cur }
             if (cur[statusKey] || !effectiveBotId || !cur[unscopedKey]) {
               next[statusKey] = { ...cur[statusKey], rows: mergeMcpLoginRows(cur[statusKey]?.rows, normalizedResult), error: '' }
@@ -1611,11 +1641,15 @@
         }
         return true
       } catch (err) {
+        if (!isCurrent()) return null
         setMcpErrors(cur => ({ ...cur, [rowKey]: err?.message || '登录失败' }))
         return false
       } finally {
         if (typeof mcpLoginsInFlight !== 'undefined') mcpLoginsInFlight.delete(flight)
-        setMcpPending(cur => { const next = { ...cur }; delete next[rowKey]; return next })
+        if (detailMcpLogins.current.get(rowKey)?.ticket === ticket) detailMcpLogins.current.delete(rowKey)
+        if (pageAlive.current && hostGenRef.current === reqGen) {
+          setMcpPending(cur => { const next = { ...cur }; delete next[rowKey]; return next })
+        }
       }
     }
     useEffect(() => {
