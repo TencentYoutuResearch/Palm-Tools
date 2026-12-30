@@ -7,7 +7,7 @@
   import { selectTab } from './sessions'
   import Icon from './Icon.svelte'
 
-  type Item = { entity_key:string; title:string; excerpt:string; updated_at:number; kind:string; id:string; actions:string[]
+  type Item = { legacy?:boolean; entity_key:string; title:string; excerpt:string; updated_at:number; kind:string; id:string; actions:string[]
     data:{bot?:string; category?:string; session_id?:number; review?:{options:string[];recommended_option:string}} }
   let {compact,discuss}:{compact:boolean;discuss:(quote:object)=>boolean}=$props()
   let open=$state(false), done=$state(false), busy=$state(false)
@@ -24,11 +24,28 @@
   }))])
   $effect(()=>{if(open)return holdOverlay()})
   $effect(()=>{if(undo){const timer=setTimeout(()=>undo=null,4000);return ()=>clearTimeout(timer)}})
+  // Older engines expose only the owner bot board. Never retry failed writes
+  // through an alternate endpoint.
+  async function legacyPage() {
+    type Task = Item['data'] & {id:string; kind:string; status:string; updated:number; title:string; detail:string; payload?:{workspace_access?:unknown}}
+    const {tasks}=await invoke<{tasks:Task[]}>('integration_action',{action:'bot_tasks'})
+    return {summary:{action_count:tasks.filter(t=>t.status==='needs_user').length},
+      items:tasks.filter(t=>done?['done','cancelled'].includes(t.status):t.status==='needs_user').map((task):Item=>{
+        const kind=task.payload?.workspace_access?'workspace':task.kind
+        const actions=kind==='proposal'?['approve','reject','draft_worktree','trust_category_l3','ignore_demote']
+          :kind==='task'?['complete']:kind==='outbound'?['reject']:['approve','reject']
+        return {legacy:true,entity_key:'task:'+task.id,id:task.id,kind,title:task.title,excerpt:task.detail,
+          data:task,updated_at:task.updated,actions:done?[]:actions}
+      })}
+  }
   async function refresh(){
     const generation=++epoch
     try{
-      const result=await invoke<{items:Item[];summary:{action_count:number}}>('integration_action',{action:'activity',payload:{status:done?'completed':'pending'}})
-      if(generation===epoch){items=result.items;count=result.summary.action_count}
+      const result=await invoke<{items:Item[];summary:{action_count:number}}>('integration_action',{action:'activity',payload:{status:done?'completed':'pending'}}).catch(e=>{
+        if(/older than this app|unsupported integration action|404|405|501/i.test(String(e)))return legacyPage()
+        throw e
+      })
+      if(generation===epoch){items=result.items;count=result.summary.action_count;error=''}
     }catch(e){if(open&&generation===epoch)error=String(e)}
   }
   onMount(()=>{void refresh();const timer=setInterval(()=>{if(!document.hidden)void refresh()},15000);return ()=>clearInterval(timer)})
@@ -39,8 +56,12 @@
       if(r.kind==='local'){
         if(action==='complete')resolveAppEvents(e=>e.id===r.id)
         else appEvents.update(events=>events.map(e=>e.id===r.id?{...e,status:'active'}:e))
-      }else await invoke('integration_action',{action:'activity_act',payload:{entity_key:r.entity_key,action,choice}})
-      undo=action==='complete'&&r.kind!=='receipt'?r:null
+      }else if(r.legacy){
+        const operation=r.kind==='proposal'?(action==='approve'?'approve_once':action==='reject'?'ignore_demote':action):action
+        const payload=operation==='complete'?{action:'upsert',task:{id:r.id,status:'done'}}:{action:operation,id:r.id}
+        await invoke('integration_action',{action:'bot_tasks',payload})
+      }else await invoke('integration_action',{action:'activity_act',payload:{entity_key:r.entity_key,action,choice,expected_version:r.updated_at}})
+      undo=!r.legacy&&action==='complete'&&r.kind!=='receipt'?r:null
       await refresh()
     }catch(e){error=String(e)}finally{busy=false}
   }
@@ -57,7 +78,7 @@
       draft='';quote=''
     }catch(e){error=String(e)}finally{busy=false}
   }
-  function tone(r:Item){return r.kind==='receipt'?'#ab8af3':['blocking','attention','request'].includes(r.kind)?'#edb439':['local','task','notice'].includes(r.kind)?'#22bfa8':'#568bff'}
+  function tone(r:Item){return r.kind==='receipt'?'#ab8af3':['blocking','attention','request'].includes(r.kind)?'#edb439':['local','task','notice','watch'].includes(r.kind)?'#22bfa8':'#568bff'}
 </script>
 <svelte:window onkeydown={e=>{if(open&&e.key==='Escape')open=false}}/>
 <button type="button" class="entry" class:compact title={tr('title')} onclick={()=>{open=!open;void refresh()}}>
@@ -90,8 +111,8 @@
                   {#each r.data.review?.options||[] as choice}
                     <button type="button" disabled={busy} onclick={()=>act(r,action,choice)}>{r.data.review?.recommended_option===choice?'★ ':''}{choice}</button>
                   {/each}
-                {:else if action!=='send_outbound'}
-                  <button type="button" disabled={busy} onclick={()=>act(r,action)}>{tr(action==='complete'&&r.kind==='receipt'?'endorse':action)}</button>
+                {:else}
+                  <button type="button" disabled={busy} onclick={()=>act(r,action)}>{tr(action==='send_outbound'?'send':action==='complete'&&r.kind==='receipt'?'endorse':action)}</button>
                 {/if}
               {/each}
             {/if}
@@ -107,18 +128,18 @@
   </aside>
 {/if}
 <style>
-  button{display:inline-flex;gap:6px;align-items:center;padding:5px 9px;border:1px solid var(--border);border-radius:7px;color:inherit;background:transparent;font:inherit;cursor:pointer}
+  button{display:inline-flex;gap:6px;align-items:center;padding:5px 9px;border:1px solid var(--bd-default, #414653);border-radius:7px;color:inherit;background:transparent;font:inherit;cursor:pointer}
   button:hover,button[aria-pressed=true]{background:color-mix(in srgb,currentColor 10%,transparent)}
-  .entry{position:relative;margin:6px 10px;min-height:36px;color:var(--fg);font-size:13px}
-  .entry.compact{width:36px;margin:auto;justify-content:center}
+  .entry{position:relative;margin:6px 10px;min-height:36px;color:var(--fg-primary,inherit);font-size:13px}
+  .entry.compact{width:36px;margin:6px auto;justify-content:center}
   b{margin-left:auto;border-radius:12px;background:#edb439;color:#282114;padding:1px 5px;font-size:11px}
   .compact b{position:absolute;top:-3px;right:-5px}
-  aside{position:fixed;inset:42px auto 0 var(--sidebar-width,240px);z-index:120;width:min(450px,calc(100vw - 245px));background:var(--bg,Canvas);color:var(--fg,CanvasText);padding:16px;overflow:auto;box-shadow:0 0 16px #0003;font-size:13px}
-  aside.compact{left:56px}
-  article{margin:12px 0;border:1px solid var(--border);border-left:3px solid;border-radius:12px;padding:14px;overflow-wrap:anywhere;background:color-mix(in srgb,currentColor 4%,transparent)}
+  aside{position:fixed;inset:42px auto 0 calc(var(--rail-w,52px) + var(--sidebar-w,232px));z-index:120;width:min(450px,calc(100vw - var(--rail-w,52px) - var(--sidebar-w,232px)));background:var(--bg-sidebar,Canvas);color:var(--fg-primary,CanvasText);padding:16px;overflow:auto;box-shadow:0 0 16px #0003;font-size:13px}
+  aside.compact{max-width:calc(100vw - 130px)}
+  article{margin:12px 0;border:1px solid var(--bd-default, #414653);border-left:3px solid;border-radius:12px;padding:14px;overflow-wrap:anywhere;background:color-mix(in srgb,currentColor 4%,transparent)}
   header,footer,nav{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
   header{justify-content:space-between;margin-bottom:10px}
   footer{justify-content:flex-end;font-size:12px}
-  p{opacity:.8;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  p{opacity:.8;display:-webkit-box;line-clamp:2;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
   pre{white-space:pre-wrap}textarea{display:block;width:100%;min-height:90px}
 </style>
