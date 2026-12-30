@@ -27892,7 +27892,13 @@
       "en": "PA Cockpit"
     },
     "视图切换": {
-      "en": "Switch view"
+      "en": "Switch view",
+      "ja": "ビューを切り替え",
+      "es": "Cambiar vista",
+      "fr": "Changer de vue",
+      "de": "Ansicht wechseln",
+      "ru": "Переключить вид",
+      "pt": "Alternar visualização"
     },
     "PA 服务暂未就绪": {
       "en": "PA service unavailable"
@@ -32303,6 +32309,42 @@
       "de": "Ablehnen",
       "ru": "Отклонить",
       "pt": "Rejeitar"
+    },
+    "委派中": {
+      "en": "Delegating",
+      "ja": "委任中",
+      "es": "Delegando",
+      "fr": "Délégation",
+      "de": "Delegiert",
+      "ru": "Делегирование",
+      "pt": "Delegando"
+    },
+    "更多工具": {
+      "en": "More tools",
+      "ja": "その他のツール",
+      "es": "Más herramientas",
+      "fr": "Plus d’outils",
+      "de": "Weitere Werkzeuge",
+      "ru": "Ещё инструменты",
+      "pt": "Mais ferramentas"
+    },
+    "更多视图与插件": {
+      "en": "More views and plugins",
+      "ja": "その他のビューとプラグイン",
+      "es": "Más vistas y plugins",
+      "fr": "Plus de vues et de plugins",
+      "de": "Weitere Ansichten und Plugins",
+      "ru": "Ещё виды и плагины",
+      "pt": "Mais visualizações e plugins"
+    },
+    "返回对话": {
+      "en": "Back to chat",
+      "ja": "チャットに戻る",
+      "es": "Volver al chat",
+      "fr": "Retour au chat",
+      "de": "Zurück zum Chat",
+      "ru": "Вернуться в чат",
+      "pt": "Voltar ao chat"
     }
   }
 }

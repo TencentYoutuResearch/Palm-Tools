@@ -1,0 +1,404 @@
+/**
+ * Genre II · Liquid Glass floating dual-island partner topbar contract & Chromium geometry suite.
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import * as headlessChrome from './headless-chrome.js'
+import { readAgentClientSource } from '../scripts/build-agent-client.js'
+import { createPartnerTopbarLayout } from '../src/partner-topbar-layout.js'
+
+const { launchHeadlessChrome, resolveChrome } = headlessChrome
+const skipChrome = !resolveChrome()
+  ? 'headless Chrome is not installed'
+  : launchHeadlessChrome ? false : 'test/headless-chrome.js does not export launchHeadlessChrome() yet'
+
+const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
+const stylesSource = read('../src/agent-client/styles.js')
+const topbarSource = read('../src/agent-client/partner-topbar.js')
+const messagesTable = JSON.parse(read('../locale/table/messages.json'))
+const layout = createPartnerTopbarLayout()
+
+function extractPartnerTopbarCss() {
+  const marker = '/* Genre II · Liquid Glass floating dual-island partner topbar (partner sessions only). */'
+  const start = stylesSource.indexOf(marker)
+  assert.ok(start >= 0, 'styles.js contains the Genre II partner topbar CSS section')
+  const end = stylesSource.indexOf('\n`\n', start)
+  assert.ok(end > start, 'styles.js terminates the template block after the Genre II CSS section')
+  return stylesSource.slice(start, end)
+}
+
+test('layout tiers and fold modes classify outer row widths deterministically', () => {
+  assert.equal(layout.widthTier(null), 'full')
+  assert.equal(layout.widthTier(0), 'full')
+  assert.equal(layout.widthTier(1040), 'full')
+  assert.equal(layout.widthTier(721), 'full')
+  assert.equal(layout.widthTier(720), 'compact')
+  assert.equal(layout.widthTier(576), 'compact')
+  assert.equal(layout.widthTier(540), 'narrow')
+  assert.equal(layout.widthTier(420), 'narrow')
+  assert.equal(layout.widthTier(400), 'ultra')
+  assert.equal(layout.widthTier(380), 'ultra')
+
+  assert.deepEqual(layout.foldMode('full'), { foldActions: false, foldUtilities: false, compactParent: false, maxSegTabs: 4 })
+  assert.deepEqual(layout.foldMode('compact'), { foldActions: false, foldUtilities: true, compactParent: false, maxSegTabs: 2 })
+  assert.deepEqual(layout.foldMode('narrow'), { foldActions: true, foldUtilities: true, compactParent: false, maxSegTabs: 2 })
+  assert.deepEqual(layout.foldMode('ultra'), { foldActions: true, foldUtilities: true, compactParent: true, maxSegTabs: 2 })
+})
+
+test('partitionViews keeps kode-bot-settings out of segmented tabs and keeps More orb persistent at 0 overflow tabs', () => {
+  const tabs = [
+    { id: 'chat', label: '对话' },
+    { id: 'trajectory', label: '轨迹' },
+    { id: 'kode-bot-settings', label: '设置' },
+  ]
+  const normal = layout.partitionViews({ tabs, selectedId: 'chat', unpinned: [], hasEntryActions: true, maxSegTabs: 4 })
+  assert.equal(normal.active.id, 'chat')
+  assert.equal(normal.isSettingsActive, false)
+  assert.equal(normal.settingsTab?.id, 'kode-bot-settings')
+  assert.deepEqual(normal.visibleTabs.map(t => t.id), ['chat', 'trajectory'])
+  assert.deepEqual(normal.moreEntries, [], 'no overflow views when chat and trajectory fit')
+  assert.equal(normal.showMoreOrb, true, 'More (entry-customization) orb stays visible even when overflow tabs === 0')
+
+  const settingsActive = layout.partitionViews({ tabs, selectedId: 'kode-bot-settings', unpinned: [], hasEntryActions: true, maxSegTabs: 2 })
+  assert.equal(settingsActive.active.id, 'kode-bot-settings')
+  assert.equal(settingsActive.isSettingsActive, true)
+  assert.deepEqual(settingsActive.visibleTabs.map(t => t.id), ['chat', 'trajectory'])
+  assert.equal(settingsActive.showMoreOrb, true)
+
+  const extraTabs = [...tabs, { id: 'custom-board', label: '看板' }]
+  const overflowed = layout.partitionViews({ tabs: extraTabs, selectedId: 'custom-board', unpinned: [], hasEntryActions: true, maxSegTabs: 2 })
+  assert.deepEqual(overflowed.visibleTabs.map(t => t.id), ['chat', 'trajectory'])
+  assert.deepEqual(overflowed.moreEntries.map(t => t.id), ['custom-board'])
+  assert.equal(overflowed.currentInMore, true)
+  assert.equal(overflowed.showMoreOrb, true)
+})
+
+test('resolveStatusBadge reflects awaiting, running, delegating and hides idle/done', () => {
+  assert.deepEqual(layout.resolveStatusBadge({ isPartnerMain: true, sessionStatus: { pendingInteraction: { kind: 'approval' } } }), { state: 'awaiting', labelKey: '待确认' })
+  assert.deepEqual(layout.resolveStatusBadge({ isPartnerMain: true, partnerVisualState: 'awaiting' }), { state: 'awaiting', labelKey: '待确认' })
+  assert.deepEqual(layout.resolveStatusBadge({ isPartnerMain: true, sessionStatus: { running: true } }), { state: 'running', labelKey: '运行中' })
+  assert.deepEqual(layout.resolveStatusBadge({ isPartnerMain: true, partnerVisualState: 'delegating' }), { state: 'delegating', labelKey: '委派中' })
+  assert.equal(layout.resolveStatusBadge({ isPartnerMain: true, partnerVisualState: 'done' }), null)
+  assert.equal(layout.resolveStatusBadge({ isPartnerMain: true, partnerVisualState: 'idle' }), null)
+  assert.deepEqual(layout.resolveStatusBadge({ isPartnerMain: false, sessionStatus: { pendingInteraction: { kind: 'question' } }, partnerVisualState: 'idle' }), { state: 'awaiting', labelKey: '待确认' })
+  assert.equal(layout.resolveStatusBadge({ isPartnerMain: false, sessionStatus: { running: false }, partnerVisualState: 'delegating' }), null)
+})
+
+test('compiled client wires partner-only Liquid Glass header, real slots, GPU degradation, macOS drag regions, and 8-language i18n', async () => {
+  const compiled = await readAgentClientSource()
+  assert.match(compiled, /function PartnerLiquidGlassHeader\(/, 'PartnerLiquidGlassHeader is included in agent-client bundle')
+  assert.match(compiled, /if \(useLiquidGlass\)\s*\{\s*return h\(PartnerLiquidGlassHeader/, 'BotSettingsHeader renders PartnerLiquidGlassHeader only for eligible active partner sessions')
+  assert.match(compiled, /return h\(native, \{ \.\.\.props, useConversationViews \}\)/, 'non-partner and blank sessions still render native header')
+  assert.match(topbarSource, /observer\.observe\(row, \{ box: 'border-box' \}\)/, 'ResizeObserver observes the outer full-width row, not a shrinking child')
+  assert.match(topbarSource, /renderSlot\('conversation\.session\.header\.actions'/, 'renders real header.actions slot')
+  assert.match(topbarSource, /renderSlot\('conversation\.session\.header\.utilities'/, 'renders real header.utilities slot')
+  assert.match(topbarSource, /renderSlot\('conversation\.session\.header\.corner'/, 'renders real header.corner slot')
+  assert.match(topbarSource, /renderSlot\('conversation\.session\.header\.views\.actions'/, 'renders real entry-customization More slot')
+  assert.doesNotMatch(topbarSource, /会话日志|session-log/i, 'never renders a mock session log icon')
+  assert.doesNotMatch(topbarSource, /kode-pa-brand/, 'never reuses PA flex:none brand class')
+
+  const css = extractPartnerTopbarCss()
+  assert.match(css, /\.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#9a4d00;/, 'light awaiting status uses #9A4D00 (>= 4.5:1)')
+  assert.match(css, /body\[data-ds-dark-theme\] \.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#f5b942;/, 'dark awaiting status uses #F5B942')
+  assert.match(css, /\[data-kode-scene-motion\][^{]*\.kode-pg-island[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter under [data-kode-scene-motion]')
+  assert.match(css, /\.kode-pg-drag-spacer\{[^}]*-webkit-app-region:drag;/, 'empty space between islands stays macOS draggable')
+  assert.match(css, /\.kode-pg-island\{[^}]*-webkit-app-region:no-drag;/, 'glass islands opt out of macOS drag')
+
+  const requiredKeys = ['待确认', '运行中', '委派中', '伙伴设置', '返回母会话：{name}', '视图切换', '更多工具', '更多视图与插件', '返回对话']
+  const langs = messagesTable.$languages.filter(lang => lang !== 'zh')
+  for (const key of requiredKeys) {
+    assert.ok(messagesTable.messages[key], `messages.json contains "${key}"`)
+    for (const lang of langs) {
+      assert.ok(typeof messagesTable.messages[key][lang] === 'string' && messagesTable.messages[key][lang].trim().length > 0, `"${key}" has ${lang} translation`)
+    }
+  }
+})
+
+test('headless Chrome: Liquid Glass partner topbar maintains 0 overlap, 0 overflow, >=4.5:1 light contrast, GPU motion fallback, scroll peek-through, and macOS drag geometry', { skip: skipChrome, timeout: 90000 }, async () => {
+  const css = extractPartnerTopbarCss()
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-pg-topbar-' })
+  let ws
+  try {
+    const targets = await fetch(`http://127.0.0.1:${chrome.port}/json/list`).then(r => r.json())
+    const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true })
+      ws.addEventListener('error', reject, { once: true })
+    })
+    let nextId = 1
+    const pending = new Map()
+    ws.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data))
+      if (!msg.id || !pending.has(msg.id)) return
+      const { resolve, reject } = pending.get(msg.id)
+      pending.delete(msg.id)
+      if (msg.error) reject(new Error(msg.error.message))
+      else resolve(msg.result)
+    })
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = nextId++
+      pending.set(id, { resolve, reject })
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+    const evaluate = async expression => {
+      const res = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+      assert.equal(res.exceptionDetails, undefined, JSON.stringify(res.exceptionDetails))
+      return res.result.value
+    }
+
+    const html = `<!doctype html><html data-kode-platform="macos"><head><meta charset="utf-8"><style>
+      *, *::before, *::after { box-sizing: border-box; }
+      html, body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif; }
+      :root { --dsw-alias-bg-base: #f5f6fa; --dsw-alias-bg-layer-1: #ffffff; --dsw-alias-label-primary: #141923; --dsw-alias-label-secondary: #52575e; --dsw-alias-border-l2: rgba(15,23,42,.10); }
+      body[data-ds-dark-theme] { --dsw-alias-bg-base: #101420; --dsw-alias-bg-layer-1: #1a2030; --dsw-alias-label-primary: #eef2fa; --dsw-alias-label-secondary: #a3a9b5; --dsw-alias-border-l2: rgba(255,255,255,.12); background: #0b0e16; color: #eef2fa; }
+      .stage { position: relative; height: 340px; overflow: hidden; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-base); }
+      [data-phase] { position: relative; display: flex; flex-direction: column; height: 100%; min-width: 0; }
+      [data-conversation-content] { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; }
+      [data-conversation-scroll] { flex: 1; min-height: 0; overflow-y: auto; padding: 0 20px 20px; }
+      .first-msg { padding: 12px 16px; border-radius: 12px; background: rgba(37,99,235,.12); margin-bottom: 14px; font-size: 13px; }
+      .filler { height: 700px; background: linear-gradient(180deg, rgba(59,130,246,.14), rgba(168,85,247,.14)); border-radius: 12px; }
+      .kode-bot-settings-view { padding: 16px 20px 32px; }
+      .kode-bot-settings-nav { display: flex; gap: 4px; overflow-x: auto; }
+      .kode-slot-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 0; padding: 0 7px; font: inherit; font-size: 12px; cursor: pointer; }
+      ${css}
+    </style></head><body><div id="mount"></div><script>
+      const layoutFactory = ${createPartnerTopbarLayout.toString()};
+      const L = layoutFactory();
+      function renderScenario({ width, theme, child, settings, motion, overflowOpen }) {
+        document.body.toggleAttribute('data-ds-dark-theme', theme === 'dark');
+        const tier = L.widthTier(width);
+        const fold = L.foldMode(tier);
+        const trayMode = fold.foldActions && fold.foldUtilities ? 'all' : (fold.foldUtilities ? 'utilities' : 'none');
+        const hasFold = fold.foldActions || fold.foldUtilities;
+        const mount = document.getElementById('mount');
+        mount.innerHTML = \`
+          <div class="stage" style="width:\${width}px">
+            <div data-phase="active">
+              <header data-window-drag>
+                <div data-conversation-header-leading=""></div>
+                <div class="kode-pg-bar" data-kode-partner-topbar="" data-width-tier="\${tier}" data-partner-session="\${child ? 'child' : 'main'}">
+                  <div class="kode-pg-island kode-pg-left" data-window-drag-exclude="">
+                    <span class="kode-pg-avatar" style="background:linear-gradient(135deg,#ff9a62,#6b4ce6)"></span>
+                    \${child ? \`
+                      <nav class="kode-pg-identity kode-pg-is-child">
+                        <button type="button" class="kode-pg-back" aria-label="返回母会话：小研">
+                          <span class="kode-pg-back-arrow">←</span>
+                          \${fold.compactParent ? '' : '<span class="kode-pg-back-name">小研</span>'}
+                        </button>
+                        \${fold.compactParent ? '' : '<span class="kode-pg-crumb-sep">/</span>'}
+                        <span class="kode-pg-name">修复顶栏窄宽溢出与玻璃材质透出回归</span>
+                      </nav>\` : \`
+                      <div class="kode-pg-identity">
+                        <span class="kode-pg-name">小研 · 架构搭档</span>
+                      </div>\`}
+                    <span class="kode-pg-status" data-tone="awaiting" data-contrast-check>待确认</span>
+                    <div class="kode-pg-seg" role="tablist" data-conversation-tabs="">
+                      <button type="button" role="tab" class="kode-pg-seg-btn \${settings ? '' : 'is-active'}" data-view-id="chat">对话</button>
+                      <button type="button" role="tab" class="kode-pg-seg-btn" data-view-id="trajectory">轨迹</button>
+                    </div>
+                  </div>
+                  <div class="kode-pg-drag-spacer" data-window-drag="" aria-hidden="true"></div>
+                  <div class="kode-pg-right-wrap">
+                    <div class="kode-pg-island kode-pg-tools" data-window-drag-exclude="" data-fold-mode="\${trayMode}" data-overflow-open="\${overflowOpen ? 'true' : 'false'}">
+                      <div class="kode-pg-tools-tray" data-tray-mode="\${trayMode}" data-tray-open="\${trayMode === 'all' && overflowOpen ? 'true' : 'false'}">
+                        <span class="kode-pg-slot kode-pg-slot-actions">
+                          <button type="button" class="kode-slot-btn" data-slot-id="kode-native-subagents">2</button>
+                          <button type="button" class="kode-slot-btn" data-slot-id="terminal">&gt;_</button>
+                        </span>
+                        <span class="kode-pg-utilities-group" data-utilities-folded="\${trayMode === 'utilities' ? 'true' : 'false'}" data-utilities-open="\${trayMode === 'utilities' && overflowOpen ? 'true' : 'false'}">
+                          <span class="kode-pg-slot kode-pg-slot-utilities">
+                            <button type="button" class="kode-slot-btn" data-slot-id="session-panel">P</button>
+                            <button type="button" class="kode-slot-btn" data-slot-id="schedule-catalog">T</button>
+                          </span>
+                          <span class="kode-pg-slot kode-pg-slot-menu">
+                            <button type="button" class="kode-slot-btn" data-slot-id="session-menu">⋯</button>
+                          </span>
+                          <span class="kode-pg-slot kode-pg-slot-corner" data-conversation-header-corner="">
+                            <button type="button" class="kode-slot-btn" data-slot-id="sidebar-right">R</button>
+                          </span>
+                        </span>
+                      </div>
+                      \${hasFold ? '<button type="button" class="kode-pg-glass-btn kode-pg-overflow-btn" data-kode-pg-overflow="">⋯</button>' : ''}
+                      <span class="kode-pg-sep" aria-hidden="true"></span>
+                      <button type="button" class="kode-pg-glass-btn kode-pg-settings-btn \${settings ? 'is-active' : ''}" data-slot-id="kode-bot-settings" aria-pressed="\${settings ? 'true' : 'false'}">⚙</button>
+                    </div>
+                    <div class="kode-pg-island kode-pg-more-orb" data-window-drag-exclude="">
+                      <button type="button" class="kode-pg-glass-btn kode-pg-more-btn" data-slot-id="entry-customization">⊞</button>
+                    </div>
+                  </div>
+                </div>
+              </header>
+              <div data-conversation-content="" \${motion ? 'data-kode-scene="" data-kode-scene-motion=""' : ''}>
+                <div data-conversation-scroll="">
+                  \${settings ? '<div class="kode-bot-settings-view"><nav class="kode-bot-settings-nav"><span>身份</span><span>外观</span><span>模型与运行</span><span>委派</span><span>记忆</span><span>连接渠道</span><span>插件与技能</span><span>关注与定时</span><span>更多</span></nav></div>' : '<div class="first-msg">首条对话消息不被悬浮顶栏遮挡</div><div class="filler"></div>'}
+                </div>
+              </div>
+            </div>
+          </div>\`;
+      }
+      function parseRgb(str) {
+        const m = str && str.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
+        if (m) return { r: +m[1], g: +m[2], b: +m[3], a: m[4] === undefined ? 1 : +m[4] };
+        const s = str && str.match(/color\\(srgb\\s+([\\d.]+)\\s+([\\d.]+)\\s+([\\d.]+)(?:\\s*\\/\\s*([\\d.]+))?\\)/);
+        return s ? { r: Math.round(+s[1] * 255), g: Math.round(+s[2] * 255), b: Math.round(+s[3] * 255), a: s[4] === undefined ? 1 : +s[4] } : null;
+      }
+      function relLum({ r, g, b }) {
+        const f = v => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+      }
+      function contrast(fg, bg) {
+        const l1 = relLum(fg), l2 = relLum(bg);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      }
+      function effectiveBg(el) {
+        const layers = [];
+        for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+          const c = parseRgb(getComputedStyle(cur).backgroundColor);
+          if (c && c.a > 0) layers.push(c);
+          if (c && c.a >= 0.99) break;
+        }
+        let out = { r: 255, g: 255, b: 255 };
+        for (let i = layers.length - 1; i >= 0; i--) {
+          const l = layers[i];
+          out = { r: Math.round(l.r * l.a + out.r * (1 - l.a)), g: Math.round(l.g * l.a + out.g * (1 - l.a)), b: Math.round(l.b * l.a + out.b * (1 - l.a)) };
+        }
+        return out;
+      }
+      window.runScenarioAudit = (opts) => {
+        renderScenario(opts);
+        const header = document.querySelector('header[data-window-drag]');
+        const hRect = header.getBoundingClientRect();
+        const items = [...header.querySelectorAll('button, .kode-pg-name, .kode-pg-status')].filter(el => {
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden') return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 0.5 && r.height > 0.5 && r.top >= -10 && r.left >= -10;
+        });
+        const overlaps = [];
+        for (let i = 0; i < items.length; i++) {
+          for (let j = i + 1; j < items.length; j++) {
+            if (items[i].contains(items[j]) || items[j].contains(items[i])) continue;
+            const a = items[i].getBoundingClientRect(), b = items[j].getBoundingClientRect();
+            const dx = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+            const dy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+            if (dx > 0.5 && dy > 0.5) overlaps.push({ a: items[i].dataset.slotId || items[i].className, b: items[j].dataset.slotId || items[j].className, dx: +dx.toFixed(1) });
+          }
+        }
+        const overflows = [];
+        if (header.scrollWidth > header.clientWidth + 1) overflows.push({ target: 'header', sw: header.scrollWidth, cw: header.clientWidth });
+        for (const el of items) {
+          const r = el.getBoundingClientRect();
+          if (r.right > hRect.right + 1 || r.left < hRect.left - 1) overflows.push({ target: el.dataset.slotId || el.className, left: +(r.left - hRect.left).toFixed(1), rightDelta: +(r.right - hRect.right).toFixed(1) });
+        }
+        const leftIsland = document.querySelector('.kode-pg-left');
+        const toolsIsland = document.querySelector('.kode-pg-tools');
+        const moreOrb = document.querySelector('.kode-pg-more-orb');
+        const spacer = document.querySelector('.kode-pg-drag-spacer');
+        const statusEl = document.querySelector('.kode-pg-status');
+        const firstMsg = document.querySelector('.first-msg');
+        const settingsBtn = document.querySelector('[data-slot-id="kode-bot-settings"]');
+        const moreBtn = document.querySelector('[data-slot-id="entry-customization"]');
+        const fg = parseRgb(getComputedStyle(statusEl).color);
+        const bg = effectiveBg(statusEl);
+        const scroller = document.querySelector('[data-conversation-scroll]');
+        let scrolledFirstTop = null;
+        if (firstMsg) {
+          scroller.scrollTop = 44;
+          scrolledFirstTop = +firstMsg.getBoundingClientRect().top.toFixed(1);
+          scroller.scrollTop = 0;
+        }
+        const settingsNav = document.querySelector('.kode-bot-settings-nav');
+        const trayOpenEl = document.querySelector('.kode-pg-tools-tray[data-tray-mode="all"][data-tray-open="true"]');
+        return {
+          overlaps,
+          overflows,
+          headerPosition: getComputedStyle(header).position,
+          headerBottom: +hRect.bottom.toFixed(1),
+          firstMsgTopAtZero: firstMsg ? +firstMsg.getBoundingClientRect().top.toFixed(1) : null,
+          settingsNavTop: settingsNav ? +settingsNav.getBoundingClientRect().top.toFixed(1) : null,
+          settingsNavCount: settingsNav ? settingsNav.children.length : 0,
+          settingsActiveBg: getComputedStyle(settingsBtn).backgroundImage,
+          trayOpenVisible: trayOpenEl ? trayOpenEl.getBoundingClientRect().width > 80 : false,
+          scrolledFirstTop,
+          moreVisible: moreBtn ? moreBtn.getBoundingClientRect().width > 20 : false,
+          settingsVisible: settingsBtn ? settingsBtn.getBoundingClientRect().width > 20 : false,
+          statusColor: getComputedStyle(statusEl).color,
+          statusContrast: fg ? +contrast(fg, bg).toFixed(2) : 0,
+          islandBackdrop: getComputedStyle(leftIsland).backdropFilter,
+          islandBgAlpha: parseRgb(getComputedStyle(leftIsland).backgroundColor)?.a ?? null,
+          dragRegions: {
+            header: getComputedStyle(header).getPropertyValue('-webkit-app-region'),
+            spacer: getComputedStyle(spacer).getPropertyValue('-webkit-app-region'),
+            leftIsland: getComputedStyle(leftIsland).getPropertyValue('-webkit-app-region'),
+            toolsIsland: getComputedStyle(toolsIsland).getPropertyValue('-webkit-app-region'),
+            moreOrb: getComputedStyle(moreOrb).getPropertyValue('-webkit-app-region'),
+            settingsBtn: getComputedStyle(settingsBtn).getPropertyValue('-webkit-app-region'),
+          },
+          leftIslandRight: +leftIsland.getBoundingClientRect().right.toFixed(1),
+          toolsIslandLeft: +toolsIsland.getBoundingClientRect().left.toFixed(1),
+        };
+      };
+    </script></body></html>`
+
+    await cdp('Page.enable')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1200, height: 600, deviceScaleFactor: 2, mobile: false })
+    await cdp('Page.setDocumentContent', { frameId: pageTarget.id, html })
+
+    const light1040 = await evaluate('window.runScenarioAudit({ width: 1040, theme: "light", child: false, settings: false, motion: false })')
+    assert.deepEqual(light1040.overlaps, [], '1040px light has 0 overlaps')
+    assert.deepEqual(light1040.overflows, [], '1040px light has 0 overflows')
+    assert.equal(light1040.headerPosition, 'absolute', 'header floats over content')
+    assert.ok(light1040.firstMsgTopAtZero >= light1040.headerBottom - 1, `first message clears floating header (${light1040.firstMsgTopAtZero} >= ${light1040.headerBottom})`)
+    assert.ok(light1040.scrolledFirstTop < light1040.headerBottom, `scrolling moves messages underneath glass islands (${light1040.scrolledFirstTop} < ${light1040.headerBottom})`)
+    assert.equal(light1040.moreVisible, true, 'More orb is visible at 1040px')
+    assert.equal(light1040.settingsVisible, true, 'Settings gear is visible at 1040px')
+    assert.ok(light1040.statusContrast >= 4.5, `light 待确认 contrast >= 4.5:1 (got ${light1040.statusContrast})`)
+    assert.match(light1040.islandBackdrop, /blur\(22px\)/, 'standard mode uses live frosted glass blur')
+    assert.deepEqual(light1040.dragRegions, {
+      header: 'drag',
+      spacer: 'drag',
+      leftIsland: 'no-drag',
+      toolsIsland: 'no-drag',
+      moreOrb: 'no-drag',
+      settingsBtn: 'no-drag',
+    })
+
+    const dark1040 = await evaluate('window.runScenarioAudit({ width: 1040, theme: "dark", child: false, settings: false, motion: false })')
+    assert.deepEqual(dark1040.overlaps, [], '1040px dark has 0 overlaps')
+    assert.deepEqual(dark1040.overflows, [], '1040px dark has 0 overflows')
+    assert.equal(dark1040.statusColor, 'rgb(245, 185, 66)', 'dark 待确认 uses #F5B942')
+
+    const narrow420 = await evaluate('window.runScenarioAudit({ width: 420, theme: "light", child: false, settings: false, motion: false })')
+    assert.deepEqual(narrow420.overlaps, [], '420px main session has 0 overlaps')
+    assert.deepEqual(narrow420.overflows, [], '420px main session has 0 overflows')
+    assert.equal(narrow420.moreVisible, true, '420px keeps persistent More orb')
+    assert.equal(narrow420.settingsVisible, true, '420px keeps Settings gear')
+    assert.ok(narrow420.leftIslandRight <= narrow420.toolsIslandLeft + 0.5, '420px islands never collide')
+
+    const narrow380 = await evaluate('window.runScenarioAudit({ width: 380, theme: "dark", child: true, settings: false, motion: false })')
+    assert.deepEqual(narrow380.overlaps, [], '380px child session has 0 overlaps')
+    assert.deepEqual(narrow380.overflows, [], '380px child session has 0 overflows')
+    assert.equal(narrow380.moreVisible, true, '380px keeps persistent More orb')
+    assert.equal(narrow380.settingsVisible, true, '380px keeps Settings gear')
+    assert.ok(narrow380.leftIslandRight <= narrow380.toolsIslandLeft + 0.5, '380px islands never collide')
+
+    const narrow380Open = await evaluate('window.runScenarioAudit({ width: 380, theme: "dark", child: true, settings: false, motion: false, overflowOpen: true })')
+    assert.equal(narrow380Open.trayOpenVisible, true, '380px overflow tray reveals all folded real tools cleanly')
+
+    const settingsExpanded = await evaluate('window.runScenarioAudit({ width: 1040, theme: "light", child: false, settings: true, motion: false })')
+    assert.deepEqual(settingsExpanded.overlaps, [], 'settings expanded state has 0 overlaps')
+    assert.deepEqual(settingsExpanded.overflows, [], 'settings expanded state has 0 overflows')
+    assert.match(settingsExpanded.settingsActiveBg, /linear-gradient/, 'active settings gear lights up blue glass lens')
+    assert.equal(settingsExpanded.settingsNavCount, 9, 'settings view preserves all 9 horizontal section tabs')
+    assert.ok(settingsExpanded.settingsNavTop >= settingsExpanded.headerBottom, 'settings view clears floating glass topbar')
+
+    const motionDegraded = await evaluate('window.runScenarioAudit({ width: 1040, theme: "dark", child: false, settings: false, motion: true })')
+    assert.equal(motionDegraded.islandBackdrop, 'none', 'GPU degradation disables backdrop-filter under [data-kode-scene-motion]')
+    assert.ok(motionDegraded.islandBgAlpha >= 0.94, `GPU degradation keeps >=94% opaque island fill (got ${motionDegraded.islandBgAlpha})`)
+  } finally {
+    try { ws?.close() } catch {}
+    await chrome.close()
+  }
+})

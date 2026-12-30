@@ -1265,6 +1265,31 @@
   function BotSettingsHeader({ native, ...props }) {
     usePartnerSettingsTick()
     const useConversationViews = usePartnerConversationViews(props.sessionId, props.useConversationViews)
+    const { data } = useBots()
+    const catalog = useSessionCatalog()
+    const links = useSessionTreeLinks()
+    const lastPartnerBot = useRef(null)
+    const local = (transport?.current ?? 'local') === 'local'
+    const matched = props.sessionId && botOfSession(data, props.sessionId, catalog, links)
+    const pendingBot = !matched && props.sessionId && pendingBotSettings?.sessionId === props.sessionId && pendingBotSettings?.botId
+      ? (data?.bots ?? []).find(row => row.id === pendingBotSettings.botId)
+      : undefined
+    const partnerBot = local ? (matched ?? pendingBot) : undefined
+    useEffect(() => {
+      if (local && partnerBot && props.sessionId) lastPartnerBot.current = { sessionId: props.sessionId, bot: partnerBot }
+      else if (!local || !props.sessionId || lastPartnerBot.current?.sessionId !== props.sessionId) lastPartnerBot.current = null
+    }, [local, partnerBot, props.sessionId])
+    const activePartnerBot = partnerBot ?? (local && data?.partial && lastPartnerBot.current?.sessionId === props.sessionId ? lastPartnerBot.current.bot : undefined)
+    const useLiquidGlass = Boolean(
+      activePartnerBot
+      && !props.hideChrome
+      && typeof PartnerLiquidGlassHeader === 'function'
+      && typeof props.renderSlot === 'function'
+      && typeof props.selectView === 'function',
+    )
+    if (useLiquidGlass) {
+      return h(PartnerLiquidGlassHeader, { ...props, bot: activePartnerBot, useConversationViews })
+    }
     return h(native, { ...props, useConversationViews })
   }
 
