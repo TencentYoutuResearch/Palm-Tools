@@ -5,8 +5,8 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { validate } from '../../../contracts/validate.mjs'
-import { apply } from '../src/host.js'
-import { compactSessionCatalog } from '../src/session-search.js'
+import { apply, annotateSessionCreateTimeout } from '../src/host.js'
+import { compactSessionCatalog, sessionListParameters, summarizeBotDelegation } from '../src/session-search.js'
 import { requestedBotTarget, requestedRoleId, roleCatalogSummary } from '../src/session-create.js'
 
 test('requestedBotTarget, requestedRoleId and roleCatalogSummary handle bot targets and reject conflicts', () => {
@@ -64,7 +64,31 @@ test('host kode_sessions_list(view=catalog) and kode_sessions_create route bot r
   await writeFile(tokenFile, 'admin-secret')
 
   const calls = []
+  const sessionListUrls = []
   let mockError = null
+  const botsRosterPayload = {
+    bots: [
+      {
+        id: 'bot_arch_00',
+        name: '主架构师',
+        backend_key: 'claude',
+        delegation: {
+          enabled: true,
+          triggerPrompt: '优先拆派前端走查',
+          roles: [
+            { id: 'design-child', enabled: true },
+            { id: 'disabled-role', enabled: false },
+          ],
+        },
+      },
+      {
+        id: 'bot_design_01',
+        name: '小艺（设计）',
+        backend_key: 'claude',
+        delegation: null,
+      },
+    ],
+  }
   const catalogPayload = {
     botId: 'bot_arch_00',
     delegationEnabled: true,
@@ -91,6 +115,13 @@ test('host kode_sessions_list(view=catalog) and kode_sessions_create route bot r
     }
     if (req.url === '/api/v1/messaging/sessions' && req.method === 'POST') {
       return send(200, { owner_token: 'session-token', session: { address: { node_id: 'local-node', session_id: body.session_id }, title: body.title } })
+    }
+    if (req.url?.startsWith('/api/v1/messaging/sessions') && req.method === 'GET') {
+      sessionListUrls.push(req.url)
+      return send(200, { sessions: [] })
+    }
+    if (req.url === '/api/v1/messaging/workbench/bots' && req.method === 'GET') {
+      return send(200, botsRosterPayload)
     }
     if (req.url?.startsWith('/api/v1/messaging/events')) return send(200, { events: [], cursor: 0 })
     if (req.url?.startsWith('/api/v1/messaging/integrations')) return send(200, { messaging_enabled: true })
@@ -184,11 +215,56 @@ test('host kode_sessions_list(view=catalog) and kode_sessions_create route bot r
   try {
     await apply(ctx, { url, tokenFile, stateFile: join(root, 'state.json'), pollMs: 5000, resumeInactive: false })
 
-    // 1) kode_sessions_list(view='catalog') exposes bots summary and bot-targeted delegationRoles.
-    const catalog = await tools.get('kode_sessions_list').execute({ view: 'catalog' }, { agent })
+    // 1) kode_sessions_list description advertises scope: "bot" + botId, schema exposes include_archived,
+    // and view='catalog' exposes bots delegation override summary (inherit vs override) + callerBot.
+    const listTool = tools.get('kode_sessions_list')
+    assert.match(listTool.description, /scope:\s*"bot"/)
+    assert.match(listTool.description, /botId/)
+    assert.equal(listTool.parameters.properties.include_archived.type, 'boolean')
+    assert.equal(sessionListParameters.include_archived.type, 'boolean')
+
+    const catalog = await listTool.execute({ view: 'catalog' }, { agent })
     assert.deepEqual(validate('sessions-list-catalog', catalog), { ok: true, errors: [] })
     assert.equal(catalog.bots.length, 1)
     assert.equal(catalog.bots[0].id, 'bot_design_01')
+    assert.deepEqual(catalog.bots[0].delegation, { mode: 'inherit' })
+    assert.deepEqual(catalog.callerBot, {
+      id: 'bot_arch_00',
+      name: '主架构师',
+      delegation: {
+        mode: 'override',
+        enabled: true,
+        hasTriggerPrompt: true,
+        roleCount: 2,
+        enabledRoleCount: 1,
+        roleIds: ['design-child', 'disabled-role'],
+      },
+    })
+    assert.deepEqual(summarizeBotDelegation(null), { mode: 'inherit' })
+
+    // include_archived defaults to omitted (legacy-backend safe) and passes through when true
+    await listTool.execute({}, { agent })
+    await listTool.execute({ include_archived: false }, { agent })
+    await listTool.execute({ include_archived: true }, { agent })
+    await listTool.execute({ workspace: 'kode', include_archived: true }, { agent })
+    assert.deepEqual(sessionListUrls, [
+      '/api/v1/messaging/sessions',
+      '/api/v1/messaging/sessions',
+      '/api/v1/messaging/sessions?include_archived=true',
+      '/api/v1/messaging/sessions?workspace_metadata=true&include_archived=true',
+    ])
+
+    // annotateSessionCreateTimeout enriches timeout errors with dedup & idempotency_key guidance
+    const timeoutErr = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+    const annotated = annotateSessionCreateTimeout(timeoutErr, { idempotencyKey: 'create-key-42' })
+    assert.match(annotated.message, /kode_sessions_list/)
+    assert.match(annotated.message, /create-key-42/)
+    assert.equal(annotated.timedOut, true)
+    const aborted = new AbortController()
+    aborted.abort()
+    assert.equal(annotateSessionCreateTimeout(timeoutErr, { signal: aborted.signal, idempotencyKey: 'k' }), timeoutErr)
+    const regularErr = new Error('ERR_BOT_UNAVAILABLE')
+    assert.equal(annotateSessionCreateTimeout(regularErr, { idempotencyKey: 'k' }), regularErr)
     const designRole = catalog.delegationRoles.find(r => r.id === 'design-child')
     assert.equal(designRole.target_kind, 'bot')
     assert.equal(designRole.bot_id, 'bot_design_01')

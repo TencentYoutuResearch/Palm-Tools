@@ -16,7 +16,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { BackendClient } from './backend-client.js'
 import { connectBackend } from './service-launcher.js'
-import { compactSessionCatalog, filterSessionDirectory, sessionListParameters } from './session-search.js'
+import { compactSessionCatalog, filterSessionDirectory, sessionListParameters, summarizeBotDelegation } from './session-search.js'
 import { installAgentRuntime, installModelCatalogGuard, profileRoute, runInCatalogEnumeration } from './agent-runtime.js'
 import { prepareRuntimeConfig } from './bundle-runtime.js'
 import { registerIntegrationApi, memoryTools } from './integration-api.js'
@@ -100,6 +100,23 @@ const sleep = (ms, signal) => new Promise(resolve => {
 const output = {
   schema: { type: 'object', additionalProperties: true },
   render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+}
+
+export function isSessionCreateTimeoutError(error, callerSignal) {
+  if (!error || callerSignal?.aborted) return false
+  if (error.name === 'TimeoutError' || error.code === 'ETIMEDOUT') return true
+  const msg = String(error.message ?? '')
+  return /\btimed?\s*out\b|aborted due to timeout/i.test(msg)
+}
+
+export function annotateSessionCreateTimeout(error, { signal, idempotencyKey } = {}) {
+  if (!isSessionCreateTimeoutError(error, signal)) return error
+  const keyHint = idempotencyKey ? `（idempotency_key: ${idempotencyKey}）` : ''
+  const detail = error.message ? `（原始错误：${error.message}）` : ''
+  return Object.assign(
+    new Error(`创建会话请求超时，后台可能已完成创建：请先用 kode_sessions_list 查重，或复用同一 idempotency_key${keyHint} 重试，避免重复创建空会话。${detail}`, { cause: error }),
+    { name: error.name || 'TimeoutError', code: error.code || 'ETIMEDOUT', timedOut: true },
+  )
 }
 
 export function extractAllowedPluginIds(agent, profile, catalog) {
@@ -1028,13 +1045,48 @@ export async function apply(ctx, config = {}) {
         },
       }))
     }
-    add('kode_sessions_list', 'Find local and SSH-connected conversations by human-readable title. Read saved execution Hosts, enabled delegationRoles, and the current delegationTrigger and sessionNaming rules before creating a helper. Inspect matches and disambiguate duplicate names before sending; never guess addresses. Use the address returned with the selected session. When the user asks to create, edit, or delete delegationRoles, inspect delegationRoles, agentConfigurations, and bots first, do not write config files directly, and reply with a single ```kode-delegation-roles JSON proposal block ({ version: 1, scope: "global", operations }) for the user to confirm.', sessionListParameters, async (args, signal, settings) => {
+    add('kode_sessions_list', 'Find local and SSH-connected conversations by human-readable title. Read saved execution Hosts, enabled delegationRoles, and the current delegationTrigger and sessionNaming rules before creating a helper. Inspect matches and disambiguate duplicate names before sending; never guess addresses. Use the address returned with the selected session. When the user asks to create, edit, or delete delegationRoles (global or for a specific partner), inspect delegationRoles, agentConfigurations, and bots first, do not write config files directly, and reply with a single ```kode-delegation-roles JSON proposal block ({ version: 1, scope: "global", operations } for global roles, or { version: 1, scope: "bot", botId, enabled?, triggerPrompt?, operations? } / { version: 1, scope: "bot", botId, delegation: null } for a single partner) for the user to confirm.', sessionListParameters, async (args, signal, settings) => {
       const sessionCatalog = await readSessionCatalog(agent.id, signal).catch(() => null)
       const delegationTrigger = delegationTriggerPolicy(settings, sessionCatalog)
+      const needBotRoster = args.view === 'catalog' || Array.isArray(sessionCatalog?.bots)
+      const botRoster = needBotRoster
+        ? await admin.call(`${PREFIX}workbench/bots`, undefined, signal).catch(() => null)
+        : null
+      const rosterBots = Array.isArray(botRoster?.bots) ? botRoster.bots : null
+      const rosterById = rosterBots ? new Map(rosterBots.map(row => [row.id, row])) : null
+      const catalogBots = Array.isArray(sessionCatalog?.bots)
+        ? sessionCatalog.bots.map(bot => {
+          const rosterBot = rosterById?.get(bot.id)
+          const rawDelegation = rosterBot
+            ? rosterBot.delegation
+            : (Object.hasOwn(bot, 'delegation') ? bot.delegation : null)
+          return {
+            ...bot,
+            delegation: summarizeBotDelegation(rawDelegation),
+          }
+        })
+        : (args.view === 'catalog' && rosterBots && rosterBots.length > 0
+          ? rosterBots
+            .filter(row => !sessionCatalog?.botId || row.id !== sessionCatalog.botId)
+            .map(row => ({
+              id: row.id,
+              name: row.name,
+              ...(row.tagline ? { tagline: row.tagline } : {}),
+              ...(row.backend_key ? { backend_key: row.backend_key } : {}),
+              ...(row.model ? { model: row.model } : {}),
+              has_main_session: Boolean(row.main_session),
+              status: 'available',
+              delegation: summarizeBotDelegation(row.delegation),
+            }))
+          : undefined)
+      const callerRosterBot = args.view === 'catalog' && sessionCatalog?.botId
+        ? rosterById?.get(sessionCatalog.botId)
+        : null
       const catalog = {
         hosts: await (ctx.get?.('kodeProjectHosts')?.workspaceCatalog?.() ?? [{ name: '此计算机', kind: 'local', workspaces: [] }]),
         agentConfigurations: ctx.get?.('kodeAgents')?.profiles.list().filter(profile => ctx.get('kodeAgents').hasRuntime(profile.type)).map(profile => ({ name: profile.name, type: profile.type })) ?? [],
-        ...(Array.isArray(sessionCatalog?.bots) ? { bots: sessionCatalog.bots } : {}),
+        ...(Array.isArray(catalogBots) ? { bots: catalogBots } : {}),
+        ...(callerRosterBot ? { callerBot: { id: callerRosterBot.id, name: callerRosterBot.name, delegation: summarizeBotDelegation(callerRosterBot.delegation) } } : {}),
         ...(await getRoles({ callerCatalog: sessionCatalog }).then(delegationRoles => ({ delegationRoles }), () => ({ delegationRoles: [], delegationRolesError: 'Cannot read delegation roles; retry before selecting a role.' }))),
         ...(typeof sessionCatalog?.delegationEnabled === 'boolean' ? { delegationEnabled: sessionCatalog.delegationEnabled } : {}),
         ...(typeof sessionCatalog?.delegationAutoScope === 'string' ? { delegationAutoScope: sessionCatalog.delegationAutoScope } : {}),
@@ -1045,7 +1097,10 @@ export async function apply(ctx, config = {}) {
       if (args.view === 'catalog') {
         return compactSessionCatalog({ ...catalog, workspaces: sessionCatalog?.workspaces ?? [] })
       }
-      const endpoint = args.workspace ? 'sessions?workspace_metadata=true' : 'sessions'
+      const query = new URLSearchParams()
+      if (args.workspace) query.set('workspace_metadata', 'true')
+      if (args.include_archived === true) query.set('include_archived', 'true')
+      const endpoint = query.size ? `sessions?${query}` : 'sessions'
       const directory = await client.call(PREFIX + endpoint, undefined, signal)
       return { ...filterSessionDirectory(directory, args), ...catalog }
     })
@@ -1115,29 +1170,34 @@ export async function apply(ctx, config = {}) {
         }
         const mode = agent.ctx.get('sandboxPolicy')?.resolve({ session: agent.session })?.mode ?? 'read-only'
         const mappedPerm = mode === 'read-only' ? 'plan' : mode === 'danger-full-access' ? 'bypassPermissions' : 'acceptEdits'
-        const res = await admin.call(`${PREFIX}session-tools/call`, {
-          caller_session: String(agent.id),
-          name: 'kode_sessions_create',
-          arguments: {
-            title: args.title,
-            ...(args.intent ? { intent: args.intent } : {}),
-            task: args.task,
-            idempotency_key: args.idempotency_key,
-            runtime: args.runtime === 'tui' || args.runtime === 'gui' ? 'tui' : 'dsh',
-            ...(args.permission_mode !== undefined || (!roleId && !botTarget?.botId) ? { permission_mode: args.permission_mode ?? mappedPerm } : {}),
-            ...(args.agent ? { agent: args.agent } : {}),
-            ...(args.model ? { model: args.model } : {}),
-            ...(roleId ? { role_id: roleId } : {}),
-            ...(botTarget?.botId ? { bot_id: botTarget.botId } : {}),
-            ...(args.bot_session_mode !== undefined ? { bot_session_mode: args.bot_session_mode } : {}),
-            ...(Array.isArray(args.delegation_chain) ? { delegation_chain: args.delegation_chain } : {}),
-            ...(args.reasoning_effort !== undefined ? { reasoning_effort: args.reasoning_effort } : {}),
-            ...(args.workspace_id || args.workspace ? { workspace: args.workspace_id ?? args.workspace } : {}),
-            ...(args.cwd ? { cwd: args.cwd } : {}),
-            ...(taskId ? { task_id: taskId } : {}),
-            ...(args.worktree !== undefined ? { worktree: args.worktree } : {}),
-          },
-        }, signal)
+        let res
+        try {
+          res = await admin.call(`${PREFIX}session-tools/call`, {
+            caller_session: String(agent.id),
+            name: 'kode_sessions_create',
+            arguments: {
+              title: args.title,
+              ...(args.intent ? { intent: args.intent } : {}),
+              task: args.task,
+              idempotency_key: args.idempotency_key,
+              runtime: args.runtime === 'tui' || args.runtime === 'gui' ? 'tui' : 'dsh',
+              ...(args.permission_mode !== undefined || (!roleId && !botTarget?.botId) ? { permission_mode: args.permission_mode ?? mappedPerm } : {}),
+              ...(args.agent ? { agent: args.agent } : {}),
+              ...(args.model ? { model: args.model } : {}),
+              ...(roleId ? { role_id: roleId } : {}),
+              ...(botTarget?.botId ? { bot_id: botTarget.botId } : {}),
+              ...(args.bot_session_mode !== undefined ? { bot_session_mode: args.bot_session_mode } : {}),
+              ...(Array.isArray(args.delegation_chain) ? { delegation_chain: args.delegation_chain } : {}),
+              ...(args.reasoning_effort !== undefined ? { reasoning_effort: args.reasoning_effort } : {}),
+              ...(args.workspace_id || args.workspace ? { workspace: args.workspace_id ?? args.workspace } : {}),
+              ...(args.cwd ? { cwd: args.cwd } : {}),
+              ...(taskId ? { task_id: taskId } : {}),
+              ...(args.worktree !== undefined ? { worktree: args.worktree } : {}),
+            },
+          }, signal)
+        } catch (error) {
+          throw annotateSessionCreateTimeout(error, { signal, idempotencyKey: args.idempotency_key })
+        }
         entry.delegatedTo.set(`${res.target.node_id}/${res.target.session_id}`, {
           assignmentId: res.message_id,
           title: res.title,
@@ -1165,34 +1225,39 @@ export async function apply(ctx, config = {}) {
         }
       }
       let created
-      if (isRemoteHost) {
-        if (!hosts) throw new Error('SSH Host service is unavailable')
-        await hosts.load()
-        const normalize = text => text.normalize('NFKC').toLocaleLowerCase().replace(/[\p{P}\p{S}\s]+/gu, '')
-        const query = normalize(args.host), matches = hosts.hosts.filter(host => normalize(host.name) === query || normalize(host.host) === query)
-        if (matches.length !== 1) throw new Error(`Host is ambiguous or unavailable. Available names: ${hosts.hosts.map(host => host.name).join(', ')}`)
-        const mode = agent.ctx.get('sandboxPolicy')?.resolve({ session: agent.session })?.mode ?? 'read-only'
-        if (roleId && !creator) throw new Error('Delegation catalog is unavailable')
-        const portal = await hosts.connect(matches[0].id)
-        const delegationRoute = roleId && await creator.roleForRemote(args, agent.id, matches[0].id)
-        created = await portal.createSession({ ...args, host: undefined, ...(delegationRoute ? { delegationRoute } : {}), permission: mode, requester: `${node.node_id}/${agent.id}` }, signal)
-      } else {
-        if (!creator) throw new Error('Session creation service is unavailable')
-        created = await creator.create(args, agent)
+      let assignment
+      try {
+        if (isRemoteHost) {
+          if (!hosts) throw new Error('SSH Host service is unavailable')
+          await hosts.load()
+          const normalize = text => text.normalize('NFKC').toLocaleLowerCase().replace(/[\p{P}\p{S}\s]+/gu, '')
+          const query = normalize(args.host), matches = hosts.hosts.filter(host => normalize(host.name) === query || normalize(host.host) === query)
+          if (matches.length !== 1) throw new Error(`Host is ambiguous or unavailable. Available names: ${hosts.hosts.map(host => host.name).join(', ')}`)
+          const mode = agent.ctx.get('sandboxPolicy')?.resolve({ session: agent.session })?.mode ?? 'read-only'
+          if (roleId && !creator) throw new Error('Delegation catalog is unavailable')
+          const portal = await hosts.connect(matches[0].id)
+          const delegationRoute = roleId && await creator.roleForRemote(args, agent.id, matches[0].id)
+          created = await portal.createSession({ ...args, host: undefined, ...(delegationRoute ? { delegationRoute } : {}), permission: mode, requester: `${node.node_id}/${agent.id}` }, signal)
+        } else {
+          if (!creator) throw new Error('Session creation service is unavailable')
+          created = await creator.create(args, agent)
+        }
+        const assignmentClient = node.session_archive === true ? admin : client
+        assignment = await assignCreatedSession({
+          admin, prefix: PREFIX, nodeId: node.node_id, callerId: agent.id, created,
+          signal,
+          archive: id => archiveDshSession(ctx, id),
+          attach: isRemoteHost ? undefined : () => creator.attachAssigned?.(created),
+          send: () => assignmentClient.call(`${PREFIX}messages`, {
+            ...(node.session_archive === true ? { source: String(agent.id), managed_assignment: true } : {}),
+            target: created.address, content: args.task, in_reply_to: null,
+            idempotency_key: `create:${createHash('sha256').update(args.idempotency_key).digest('hex')}`,
+            ...(node.message_titles === true ? { title: sessionAssignmentTitle(created.title) } : {}),
+          }, signal),
+        })
+      } catch (error) {
+        throw annotateSessionCreateTimeout(error, { signal, idempotencyKey: args.idempotency_key })
       }
-      const assignmentClient = node.session_archive === true ? admin : client
-      const assignment = await assignCreatedSession({
-        admin, prefix: PREFIX, nodeId: node.node_id, callerId: agent.id, created,
-        signal,
-        archive: id => archiveDshSession(ctx, id),
-        attach: isRemoteHost ? undefined : () => creator.attachAssigned?.(created),
-        send: () => assignmentClient.call(`${PREFIX}messages`, {
-          ...(node.session_archive === true ? { source: String(agent.id), managed_assignment: true } : {}),
-          target: created.address, content: args.task, in_reply_to: null,
-          idempotency_key: `create:${createHash('sha256').update(args.idempotency_key).digest('hex')}`,
-          ...(node.message_titles === true ? { title: sessionAssignmentTitle(created.title) } : {}),
-        }, signal),
-      })
       entry.delegatedTo.set(`${created.address.node_id}/${created.address.session_id}`, {
         assignmentId: assignment.id,
         title: created.title,

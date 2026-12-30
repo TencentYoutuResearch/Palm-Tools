@@ -21,7 +21,7 @@ export function registerMessagingApi(ctx, client, nodeId) {
     if (admitted.peer.principal.kind !== 'owner') return json(403, { error: 'Host owner required' })
     if (req.method !== 'GET') return json(405, { error: 'GET required' })
     try {
-      const directory = await boundedRead(signal => client.call('/api/v1/messaging/sessions', undefined, signal))
+      const directory = await boundedRead(signal => client.call('/api/v1/messaging/sessions?include_archived=true', undefined, signal))
       const sessions = directory.sessions.map(({ address, title, online }) => ({ address, title, online }))
       if (sessions.some(row => row.address?.node_id === nodeId)) {
         await enrichDirectory(ctx, client, nodeId, sessions).catch(() => {})

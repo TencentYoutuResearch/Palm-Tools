@@ -183,6 +183,7 @@ function publicationChunk(entry, events, start, finish) {
         id: entry.replayId,
         start,
         finish,
+        cold: Boolean(entry.coldReplay),
         ...(entry.replayTailStart !== undefined ? { tail_start: entry.replayTailStart } : {}),
       },
     } : dto,
@@ -1239,7 +1240,7 @@ export class RuntimeBridge {
       }
       const dtoJson = JSON.stringify(dto)
       const dtoBytes = Buffer.byteLength(dtoJson, 'utf8')
-      const entry = { row, baseDto, dto, dtoJson, dtoBytes, publication, stamp, oversized, extra, replayId, replayTailStart, coldTailState, liveState: nextLiveState }
+      const entry = { row, baseDto, dto, dtoJson, dtoBytes, publication, stamp, oversized, extra, replayId, replayTailStart, coldReplay: !agent, coldTailState, liveState: nextLiveState }
       if (initial) {
         stagedLive.push(entry)
       } else if (!replayId && publication.length === 1 && streamSizes.get(publication[0]) <= PUBLISH_EVENT_MAX_BYTES) {

@@ -32402,6 +32402,402 @@
       "de": "Diese Anmelde-URL ist unsicher oder wird im Seitenleisten-Browser nicht unterstützt.",
       "ru": "Этот URL входа небезопасен или не поддерживается во встроенном браузере.",
       "pt": "Esta URL de login não é segura ou não é suportada no navegador lateral."
+    },
+    "委派配置": {
+      "en": "Delegation config",
+      "ja": "委任設定",
+      "es": "Configuración de delegación",
+      "fr": "Configuration de délégation",
+      "de": "Delegationskonfiguration",
+      "ru": "Настройка делегирования",
+      "pt": "Configuração de delegação"
+    },
+    "继承全局": {
+      "en": "Inherit global",
+      "ja": "グローバルを継承",
+      "es": "Heredar global",
+      "fr": "Hériter du global",
+      "de": "Global erben",
+      "ru": "Наследовать глобальные",
+      "pt": "Herdar global"
+    },
+    "继承全局（delegation: null）": {
+      "en": "Inherit global (delegation: null)",
+      "ja": "グローバルを継承（delegation: null）",
+      "es": "Heredar global (delegation: null)",
+      "fr": "Hériter du global (delegation: null)",
+      "de": "Global erben (delegation: null)",
+      "ru": "Наследовать глобальные (delegation: null)",
+      "pt": "Herdar global (delegation: null)"
+    },
+    "读取伙伴列表失败，请重试。": {
+      "en": "Failed to load partners. Please try again.",
+      "ja": "パートナー一覧の読み込みに失敗しました。再試行してください。",
+      "es": "No se pudo cargar la lista de compañeros. Inténtalo de nuevo.",
+      "fr": "Impossible de charger la liste des partenaires. Veuillez réessayer.",
+      "de": "Partnerliste konnte nicht geladen werden. Bitte erneut versuchen.",
+      "ru": "Не удалось загрузить список партнёров. Повторите попытку.",
+      "pt": "Falha ao carregar a lista de parceiros. Tente novamente."
+    },
+    "伙伴列表响应格式无效，请重试。": {
+      "en": "Invalid partner list response format. Please try again.",
+      "ja": "パートナー一覧の応答形式が無効です。再試行してください。",
+      "es": "El formato de respuesta de la lista de compañeros no es válido. Inténtalo de nuevo.",
+      "fr": "Format de réponse de la liste des partenaires invalide. Veuillez réessayer.",
+      "de": "Ungültiges Antwortformat der Partnerliste. Bitte erneut versuchen.",
+      "ru": "Некорректный формат ответа списка партнёров. Повторите попытку.",
+      "pt": "Formato de resposta da lista de parceiros inválido. Tente novamente."
+    },
+    "正在拉取最新伙伴配置与职责…": {
+      "en": "Fetching latest partner settings and roles…",
+      "ja": "最新のパートナー設定とロールを取得しています…",
+      "es": "Obteniendo la configuración y los roles más recientes del compañero…",
+      "fr": "Récupération de la dernière configuration et des rôles du partenaire…",
+      "de": "Aktuelle Partnerkonfiguration und Rollen werden abgerufen…",
+      "ru": "Загрузка актуальных настроек и ролей партнёра…",
+      "pt": "Buscando as configurações e funções mais recentes do parceiro…"
+    },
+    "重置伙伴委派为继承全局": {
+      "en": "Reset partner delegation to inherit global",
+      "ja": "パートナーの委任設定をグローバル継承にリセット",
+      "es": "Restablecer la delegación del compañero a herencia global",
+      "fr": "Réinitialiser la délégation du partenaire sur l'héritage global",
+      "de": "Partner-Delegation auf globale Vererbung zurücksetzen",
+      "ru": "Сбросить делегирование партнёра на глобальное наследование",
+      "pt": "Redefinir delegação do parceiro para herdar global"
+    },
+    "更新伙伴委派配置": {
+      "en": "Update partner delegation settings",
+      "ja": "パートナーの委任設定を更新",
+      "es": "Actualizar la configuración de delegación del compañero",
+      "fr": "Mettre à jour la délégation du partenaire",
+      "de": "Partner-Delegationseinstellungen aktualisieren",
+      "ru": "Обновить настройки делегирования партнёра",
+      "pt": "Atualizar configurações de delegação do parceiro"
+    },
+    "尚未读取到最新伙伴配置，请先重新加载。": {
+      "en": "Latest partner configuration has not loaded yet. Please reload first.",
+      "ja": "最新のパートナー設定をまだ読み込めていません。先に再読み込みしてください。",
+      "es": "Aún no se ha cargado la configuración más reciente del compañero. Recarga primero.",
+      "fr": "La dernière configuration du partenaire n'est pas encore chargée. Veuillez recharger d'abord.",
+      "de": "Die aktuelle Partnerkonfiguration wurde noch nicht geladen. Bitte zuerst neu laden.",
+      "ru": "Актуальные настройки партнёра ещё не загружены. Сначала обновите данные.",
+      "pt": "A configuração mais recente do parceiro ainda não foi carregada. Recarregue primeiro."
+    },
+    "保存伙伴委派配置失败，请重试。": {
+      "en": "Failed to save partner delegation settings. Please try again.",
+      "ja": "パートナーの委任設定の保存に失敗しました。再試行してください。",
+      "es": "No se pudo guardar la configuración de delegación del compañero. Inténtalo de nuevo.",
+      "fr": "Échec de l'enregistrement de la délégation du partenaire. Veuillez réessayer.",
+      "de": "Partner-Delegationseinstellungen konnten nicht gespeichert werden. Bitte erneut versuchen.",
+      "ru": "Не удалось сохранить настройки делегирования партнёра. Повторите попытку.",
+      "pt": "Falha ao salvar as configurações de delegação do parceiro. Tente novamente."
+    },
+    "伙伴：@{name}": {
+      "en": "Partner: @{name}",
+      "ja": "パートナー: @{name}",
+      "es": "Compañero: @{name}",
+      "fr": "Partenaire : @{name}",
+      "de": "Partner: @{name}",
+      "ru": "Партнёр: @{name}",
+      "pt": "Parceiro: @{name}"
+    },
+    "伙伴：{id}": {
+      "en": "Partner: {id}",
+      "ja": "パートナー: {id}",
+      "es": "Compañero: {id}",
+      "fr": "Partenaire : {id}",
+      "de": "Partner: {id}",
+      "ru": "Партнёр: {id}",
+      "pt": "Parceiro: {id}"
+    },
+    "全局作用域": {
+      "en": "Global scope",
+      "ja": "グローバルスコープ",
+      "es": "Ámbito global",
+      "fr": "Portée globale",
+      "de": "Globaler Bereich",
+      "ru": "Глобальная область",
+      "pt": "Escopo global"
+    },
+    "↺ 重置": {
+      "en": "↺ Reset",
+      "ja": "↺ リセット",
+      "es": "↺ Restablecer",
+      "fr": "↺ Réinitialiser",
+      "de": "↺ Zurücksetzen",
+      "ru": "↺ Сброс",
+      "pt": "↺ Redefinir"
+    },
+    "重置为继承全局": {
+      "en": "Reset to inherit global",
+      "ja": "グローバル継承にリセット",
+      "es": "Restablecer a herencia global",
+      "fr": "Réinitialiser sur l'héritage global",
+      "de": "Auf globale Vererbung zurücksetzen",
+      "ru": "Сбросить на глобальное наследование",
+      "pt": "Redefinir para herdar global"
+    },
+    "伙伴委派策略": {
+      "en": "Partner delegation policy",
+      "ja": "パートナー委任ポリシー",
+      "es": "Política de delegación del compañero",
+      "fr": "Politique de délégation du partenaire",
+      "de": "Partner-Delegationsrichtlinie",
+      "ru": "Политика делегирования партнёра",
+      "pt": "Política de delegação do parceiro"
+    },
+    "确认后将清除该伙伴的独立委派覆写（delegation: null），恢复自动继承全局最新委派职责与触发规则。": {
+      "en": "Confirming clears this partner's custom delegation override (delegation: null) and restores automatic inheritance of the latest global delegation roles and trigger rules.",
+      "ja": "確定するとこのパートナーの独自委任設定（delegation: null）が解除され、最新のグローバル委任ロールとトリガールールを自動継承します。",
+      "es": "Al confirmar se eliminará la sobrescritura independiente de delegación de este compañero (delegation: null) y volverá a heredar automáticamente los roles y reglas globales más recientes.",
+      "fr": "La confirmation efface la surcharge de délégation de ce partenaire (delegation: null) et rétablit l'héritage automatique des derniers rôles et règles globales.",
+      "de": "Beim Bestätigen wird die eigene Delegationsüberschreibung dieses Partners entfernt (delegation: null), sodass wieder automatisch die neuesten globalen Rollen und Regeln geerbt werden.",
+      "ru": "Подтверждение очистит индивидуальные настройки делегирования партнёра (delegation: null) и вернёт автоматическое наследование актуальных глобальных ролей и правил.",
+      "pt": "Ao confirmar, a sobrescrita de delegação deste parceiro será removida (delegation: null), restaurando a herança automática das funções e regras globais mais recentes."
+    },
+    "~ 策略": {
+      "en": "~ Policy",
+      "ja": "~ ポリシー",
+      "es": "~ Política",
+      "fr": "~ Politique",
+      "de": "~ Richtlinie",
+      "ru": "~ Политика",
+      "pt": "~ Política"
+    },
+    "伙伴策略变更": {
+      "en": "Partner policy changes",
+      "ja": "パートナーポリシーの変更",
+      "es": "Cambios de política del compañero",
+      "fr": "Modifications de politique du partenaire",
+      "de": "Änderungen der Partnerrichtlinie",
+      "ru": "Изменения политики партнёра",
+      "pt": "Alterações na política do parceiro"
+    },
+    "伙伴独立配置": {
+      "en": "Custom partner config",
+      "ja": "パートナー独自設定",
+      "es": "Configuración propia del compañero",
+      "fr": "Configuration propre du partenaire",
+      "de": "Eigene Partnerkonfiguration",
+      "ru": "Собственная настройка партнёра",
+      "pt": "Configuração própria do parceiro"
+    },
+    "当前继承全局": {
+      "en": "Currently inheriting global",
+      "ja": "現在はグローバルを継承中",
+      "es": "Heredando global actualmente",
+      "fr": "Hérite actuellement du global",
+      "de": "Erbt derzeit global",
+      "ru": "Сейчас наследует глобальные",
+      "pt": "Herdando global atualmente"
+    },
+    "已将伙伴 @{name} 重置为继承全局委派配置": {
+      "en": "Reset partner @{name} to inherit global delegation settings",
+      "ja": "パートナー @{name} をグローバル委任設定の継承にリセットしました",
+      "es": "Se restableció a @{name} para heredar la delegación global",
+      "fr": "Le partenaire @{name} a été réinitialisé sur l'héritage global",
+      "de": "Partner @{name} wurde auf globale Delegationsvererbung zurückgesetzt",
+      "ru": "Партнёр @{name} сброшен на наследование глобального делегирования",
+      "pt": "Parceiro @{name} redefinido para herdar a delegação global"
+    },
+    "已写入伙伴 @{name} 委派配置 · 共应用 {n} 项变更": {
+      "en": "Saved delegation settings for @{name} · {n} change(s) applied",
+      "ja": "パートナー @{name} の委任設定を保存しました・{n} 件の変更を適用",
+      "es": "Configuración de delegación guardada para @{name} · {n} cambio(s) aplicados",
+      "fr": "Délégation enregistrée pour @{name} · {n} modification(s) appliquée(s)",
+      "de": "Delegationseinstellungen für @{name} gespeichert · {n} Änderung(en) angewendet",
+      "ru": "Настройки делегирования @{name} сохранены · применено изменений: {n}",
+      "pt": "Configurações de delegação salvas para @{name} · {n} alteração(ões) aplicada(s)"
+    },
+    "作用域：伙伴 @{name}（{id}）· 将重置为继承全局委派配置": {
+      "en": "Scope: partner @{name} ({id}) · will reset to inherit global delegation",
+      "ja": "スコープ: パートナー @{name}（{id}）・グローバル委任設定の継承にリセット",
+      "es": "Ámbito: compañero @{name} ({id}) · se restablecerá a herencia global",
+      "fr": "Portée : partenaire @{name} ({id}) · réinitialisation sur l'héritage global",
+      "de": "Bereich: Partner @{name} ({id}) · wird auf globale Vererbung zurückgesetzt",
+      "ru": "Область: партнёр @{name} ({id}) · сброс на глобальное делегирование",
+      "pt": "Escopo: parceiro @{name} ({id}) · será redefinido para herdar global"
+    },
+    "将新增至伙伴 @{name}（{id}）委派职责 · role_id: {roleId}": {
+      "en": "Will be added to partner @{name} ({id}) delegation roles · role_id: {roleId}",
+      "ja": "パートナー @{name}（{id}）の委任ロールに追加・role_id: {roleId}",
+      "es": "Se añadirá a los roles de delegación de @{name} ({id}) · role_id: {roleId}",
+      "fr": "Sera ajouté aux rôles de délégation de @{name} ({id}) · role_id: {roleId}",
+      "de": "Wird zu den Delegationsrollen von @{name} ({id}) hinzugefügt · role_id: {roleId}",
+      "ru": "Будет добавлено в роли делегирования партнёра @{name} ({id}) · role_id: {roleId}",
+      "pt": "Será adicionado às funções de delegação de @{name} ({id}) · role_id: {roleId}"
+    },
+    "作用域：伙伴 @{name}（{id}）· {mode}": {
+      "en": "Scope: partner @{name} ({id}) · {mode}",
+      "ja": "スコープ: パートナー @{name}（{id}）・{mode}",
+      "es": "Ámbito: compañero @{name} ({id}) · {mode}",
+      "fr": "Portée : partenaire @{name} ({id}) · {mode}",
+      "de": "Bereich: Partner @{name} ({id}) · {mode}",
+      "ru": "Область: партнёр @{name} ({id}) · {mode}",
+      "pt": "Escopo: parceiro @{name} ({id}) · {mode}"
+    },
+    "✓ 伙伴 @{name} 委派配置已更新": {
+      "en": "✓ Partner @{name} delegation settings updated",
+      "ja": "✓ パートナー @{name} の委任設定を更新しました",
+      "es": "✓ Configuración de delegación de @{name} actualizada",
+      "fr": "✓ Délégation du partenaire @{name} mise à jour",
+      "de": "✓ Delegationseinstellungen von @{name} aktualisiert",
+      "ru": "✓ Настройки делегирования @{name} обновлены",
+      "pt": "✓ Configurações de delegação de @{name} atualizadas"
+    },
+    "正在校验并写入伙伴 @{name} 配置…": {
+      "en": "Validating and saving @{name} settings…",
+      "ja": "パートナー @{name} の設定を検証して保存しています…",
+      "es": "Validando y guardando la configuración de @{name}…",
+      "fr": "Validation et enregistrement de la configuration de @{name}…",
+      "de": "Konfiguration von @{name} wird geprüft und gespeichert…",
+      "ru": "Проверка и сохранение настроек партнёра @{name}…",
+      "pt": "Validando e salvando configurações de @{name}…"
+    },
+    "写入伙伴 @{name} 配置（/api/kode/bots）": {
+      "en": "Writes to partner @{name} (/api/kode/bots)",
+      "ja": "パートナー @{name} の設定に書き込み（/api/kode/bots）",
+      "es": "Escribe en la configuración de @{name} (/api/kode/bots)",
+      "fr": "Écriture dans la configuration de @{name} (/api/kode/bots)",
+      "de": "Schreibt in die Konfiguration von @{name} (/api/kode/bots)",
+      "ru": "Запись в настройки партнёра @{name} (/api/kode/bots)",
+      "pt": "Grava nas configurações de @{name} (/api/kode/bots)"
+    },
+    "确认重置为继承全局": {
+      "en": "Confirm reset to global",
+      "ja": "グローバル継承にリセット",
+      "es": "Confirmar restablecimiento global",
+      "fr": "Confirmer la réinitialisation globale",
+      "de": "Auf global zurücksetzen",
+      "ru": "Подтвердить сброс на глобальные",
+      "pt": "Confirmar redefinição global"
+    },
+    "确认应用伙伴配置": {
+      "en": "Apply partner settings",
+      "ja": "パートナー設定を適用",
+      "es": "Aplicar configuración del compañero",
+      "fr": "Appliquer la configuration du partenaire",
+      "de": "Partnerkonfiguration anwenden",
+      "ru": "Применить настройки партнёра",
+      "pt": "Aplicar configurações do parceiro"
+    },
+    "去伙伴设置查看 ↗": {
+      "en": "View partner settings ↗",
+      "ja": "パートナー設定で見る ↗",
+      "es": "Ver ajustes del compañero ↗",
+      "fr": "Voir les réglages du partenaire ↗",
+      "de": "Partnereinstellungen öffnen ↗",
+      "ru": "Открыть настройки партнёра ↗",
+      "pt": "Ver configurações do parceiro ↗"
+    },
+    "已将伙伴 @{name} 重置为继承全局委派配置，后续将跟随全局职责与触发规则生效。": {
+      "en": "Partner @{name} has been reset to inherit global delegation settings and will follow global roles and trigger rules.",
+      "ja": "パートナー @{name} をグローバル委任設定の継承にリセットしました。以降はグローバルのロールとトリガールールに従います。",
+      "es": "El compañero @{name} se ha restablecido para heredar la delegación global y seguirá los roles y reglas globales.",
+      "fr": "Le partenaire @{name} a été réinitialisé sur l'héritage global et suivra désormais les rôles et règles globales.",
+      "de": "Partner @{name} wurde auf globale Delegationsvererbung zurückgesetzt und folgt ab sofort den globalen Rollen und Regeln.",
+      "ru": "Партнёр @{name} сброшен на наследование глобального делегирования и далее будет использовать глобальные роли и правила.",
+      "pt": "O parceiro @{name} foi redefinido para herdar a delegação global e seguirá as funções e regras globais."
+    },
+    "已写入伙伴 @{name} 最新委派配置，当前共 {n} 条启用职责，路由体检全部健康。": {
+      "en": "Saved delegation settings for @{name}. {n} role(s) enabled and all route checks passed.",
+      "ja": "パートナー @{name} の最新委任設定を保存しました。有効ロールは {n} 件、ルート診断はすべて正常です。",
+      "es": "Se guardó la configuración de delegación de @{name}. Hay {n} rol(es) activo(s) y todas las rutas están sanas.",
+      "fr": "Délégation enregistrée pour @{name}. {n} rôle(s) actif(s), tous les contrôles de routage sont sains.",
+      "de": "Delegationseinstellungen für @{name} gespeichert. {n} aktive Rolle(n), alle Routenprüfungen bestanden.",
+      "ru": "Настройки делегирования @{name} сохранены: активно ролей — {n}, все маршруты исправны.",
+      "pt": "Configurações de delegação de @{name} salvas. {n} função(ões) ativa(s) e todas as verificações de rota passaram."
+    },
+    "已写入伙伴 @{name} 最新委派配置，但路由体检发现 {n} 项告警，建议前往伙伴设置查看。": {
+      "en": "Saved delegation settings for @{name}, but route audit found {n} warning(s). Check partner settings.",
+      "ja": "パートナー @{name} の最新委任設定を保存しましたが、ルート診断で {n} 件の警告が見つかりました。パートナー設定で確認してください。",
+      "es": "Se guardó la configuración de delegación de @{name}, pero la auditoría detectó {n} aviso(s). Revisa los ajustes del compañero.",
+      "fr": "Délégation enregistrée pour @{name}, mais l'audit de routage a détecté {n} avertissement(s). Vérifiez les réglages du partenaire.",
+      "de": "Delegationseinstellungen für @{name} gespeichert, aber die Routenprüfung meldete {n} Warnung(en). Bitte in den Partnereinstellungen prüfen.",
+      "ru": "Настройки делегирования @{name} сохранены, но проверка маршрутов выявила предупреждений: {n}. Проверьте настройки партнёра.",
+      "pt": "Configurações de delegação de @{name} salvas, mas a auditoria encontrou {n} alerta(s). Verifique nas configurações do parceiro."
+    },
+    "已写入伙伴 @{name} 最新委派配置，当前共 {n} 条启用职责，后续新委派即时生效。": {
+      "en": "Saved delegation settings for @{name}. {n} role(s) enabled; new delegations take effect immediately.",
+      "ja": "パートナー @{name} の最新委任設定を保存しました。有効ロールは {n} 件で、今後の委任に即時反映されます。",
+      "es": "Se guardó la configuración de delegación de @{name}. Hay {n} rol(es) activo(s); se aplican de inmediato a nuevas delegaciones.",
+      "fr": "Délégation enregistrée pour @{name}. {n} rôle(s) actif(s) ; les nouvelles délégations en tiennent compte immédiatement.",
+      "de": "Delegationseinstellungen für @{name} gespeichert. {n} aktive Rolle(n); neue Delegationen greifen sofort.",
+      "ru": "Настройки делегирования @{name} сохранены: активно ролей — {n}; новые делегирования применяются сразу.",
+      "pt": "Configurações de delegação de @{name} salvas. {n} função(ões) ativa(s); novas delegações já usam esta configuração."
+    },
+    "伙伴配置已在别处更新，请重新加载后再保存。": {
+      "en": "Partner configuration was updated elsewhere. Reload before saving.",
+      "ja": "パートナー設定が別の場所で更新されました。再読み込みしてから保存してください。",
+      "es": "La configuración del compañero se actualizó en otro lugar. Recarga antes de guardar.",
+      "fr": "La configuration du partenaire a été modifiée ailleurs. Rechargez avant d'enregistrer.",
+      "de": "Die Partnerkonfiguration wurde anderswo aktualisiert. Bitte vor dem Speichern neu laden.",
+      "ru": "Настройки партнёра изменены в другом месте. Обновите данные перед сохранением.",
+      "pt": "A configuração do parceiro foi atualizada em outro lugar. Recarregue antes de salvar."
+    },
+    "伙伴配置已在别处更新，未覆盖最新保存。": {
+      "en": "Partner configuration was updated elsewhere; latest save was not overwritten.",
+      "ja": "パートナー設定が別の場所で更新されたため、最新の保存内容は上書きされませんでした。",
+      "es": "La configuración del compañero cambió en otro lugar; no se sobrescribió el último guardado.",
+      "fr": "La configuration du partenaire a changé ailleurs ; le dernier enregistrement n'a pas été écrasé.",
+      "de": "Die Partnerkonfiguration wurde anderswo geändert; der letzte Stand wurde nicht überschrieben.",
+      "ru": "Настройки партнёра были изменены в другом месте; последнее сохранение не перезаписано.",
+      "pt": "A configuração do parceiro foi alterada em outro lugar; a última gravação não foi sobrescrita."
+    },
+    "伙伴 @{name} 的配置已在别处更新，请重新加载最新配置并重算 Diff 后确认": {
+      "en": "Partner @{name}'s configuration was updated elsewhere. Reload latest settings and recompute diff before confirming.",
+      "ja": "パートナー @{name} の設定が別の場所で更新されました。最新設定を再読み込みして差分を再計算してから確定してください。",
+      "es": "La configuración de @{name} cambió en otro lugar. Recarga la configuración más reciente y recalcula las diferencias antes de confirmar.",
+      "fr": "La configuration de @{name} a changé ailleurs. Rechargez la dernière configuration et recalculez le diff avant de confirmer.",
+      "de": "Die Konfiguration von @{name} wurde anderswo geändert. Bitte aktuelle Konfiguration neu laden und Diff neu berechnen.",
+      "ru": "Настройки партнёра @{name} изменились в другом месте. Загрузите актуальную конфигурацию и пересчитайте diff перед подтверждением.",
+      "pt": "A configuração de @{name} foi alterada em outro lugar. Recarregue as configurações mais recentes e recalcule o diff antes de confirmar."
+    },
+    "去伙伴设置查看": {
+      "en": "View partner settings",
+      "ja": "パートナー設定で見る",
+      "es": "Ver ajustes del compañero",
+      "fr": "Voir les réglages du partenaire",
+      "de": "Partnereinstellungen öffnen",
+      "ru": "Открыть настройки партнёра",
+      "pt": "Ver configurações do parceiro"
+    },
+    "重新加载伙伴配置并重算 Diff": {
+      "en": "Reload partner settings & recompute diff",
+      "ja": "パートナー設定を再読み込みして差分を再計算",
+      "es": "Recargar configuración del compañero y recalcular diff",
+      "fr": "Recharger le partenaire et recalculer le diff",
+      "de": "Partnerkonfiguration neu laden & Diff neu berechnen",
+      "ru": "Обновить настройки партнёра и пересчитать diff",
+      "pt": "Recarregar configurações do parceiro e recalcular diff"
+    },
+    "伙伴配置已在别处更新，未覆盖最新保存。点击下方按钮将拉取最新伙伴配置并重新计算 Diff。": {
+      "en": "Partner configuration changed elsewhere; latest save was preserved. Click below to fetch the latest partner settings and recompute the diff.",
+      "ja": "パートナー設定が別の場所で更新されたため、最新の保存内容は保持されました。下のボタンから最新設定を取得して差分を再計算してください。",
+      "es": "La configuración del compañero cambió en otro lugar y se conservó el último guardado. Pulsa abajo para recargar y recalcular las diferencias.",
+      "fr": "La configuration du partenaire a changé ailleurs et le dernier enregistrement a été conservé. Cliquez ci-dessous pour recharger et recalculer le diff.",
+      "de": "Die Partnerkonfiguration wurde anderswo geändert; der letzte Stand blieb erhalten. Unten klicken, um neu zu laden und den Diff neu zu berechnen.",
+      "ru": "Настройки партнёра изменились в другом месте; последнее сохранение сохранено. Нажмите ниже, чтобы загрузить актуальные данные и пересчитать diff.",
+      "pt": "A configuração do parceiro mudou em outro lugar e a última gravação foi mantida. Clique abaixo para buscar os dados mais recentes e recalcular o diff."
+    },
+    "已基于伙伴最新配置（r{rev}）重算 Diff，确认无误后即可应用。": {
+      "en": "Diff recomputed from latest partner settings (r{rev}). Review and apply when ready.",
+      "ja": "最新のパートナー設定（r{rev}）に基づいて差分を再計算しました。確認のうえ適用できます。",
+      "es": "Diferencias recalculadas con la configuración más reciente del compañero (r{rev}). Revisa y aplica cuando estés listo.",
+      "fr": "Diff recalculé sur la dernière configuration du partenaire (r{rev}). Vérifiez puis appliquez.",
+      "de": "Diff anhand der neuesten Partnerkonfiguration (r{rev}) neu berechnet. Nach Prüfung anwenden.",
+      "ru": "Diff пересчитан на основе актуальных настроек партнёра (r{rev}). Проверьте и примените.",
+      "pt": "Diff recalculado a partir das configurações mais recentes do parceiro (r{rev}). Revise e aplique quando estiver pronto."
+    },
+    "已重新拉取伙伴最新配置并重算 Diff，确认无误后即可应用。": {
+      "en": "Fetched latest partner settings and recomputed diff. Review and apply when ready.",
+      "ja": "最新のパートナー設定を再取得して差分を再計算しました。確認のうえ適用できます。",
+      "es": "Se recargó la configuración más reciente del compañero y se recalculó el diff. Revisa y aplica cuando estés listo.",
+      "fr": "Dernière configuration du partenaire rechargée et diff recalculé. Vérifiez puis appliquez.",
+      "de": "Neueste Partnerkonfiguration geladen und Diff neu berechnet. Nach Prüfung anwenden.",
+      "ru": "Актуальные настройки партнёра загружены, diff пересчитан. Проверьте и примените.",
+      "pt": "Configurações mais recentes do parceiro carregadas e diff recalculado. Revise e aplique quando estiver pronto."
     }
   }
 }

@@ -273,8 +273,8 @@ pub fn tool_specs() -> &'static [Value] {
                 json!({"id":{"type":"string"},"from_id":{"type":"string"}}), &["id"], true),
             definition("memory_list_recent","List recently reviewed facts available to this session.",
                 json!({"scope":scope,"since_hours":{"type":"integer"},"limit":{"type":"integer"}}), &[], true),
-            definition("memory_propose","Propose reusable knowledge for owner review. Search for duplicates first. Include evidence and rationale, never credentials. Omit scope to use the current workspace. Only supersede a reviewed fact in the same scope.",
-                json!({"scope":scope,"quote":{"type":"string","description":"Only for an explicit durable rule or correction, copy a verbatim user excerpt including the directive, without translation. Resolve references in rule and why. Skip one-off decisions."},"rule":{"type":"string","minLength":1,"pattern":"\\S","description":"One actionable rule with clear boundaries."},"why":{"type":"string","minLength":1,"pattern":"\\S","description":"Concrete reason, risk, or evidence for the rule."},"how":{"type":"string","description":"Optional steps, commands, or fenced code blocks."},"title":{"type":"string","description":"Short topic phrase, up to 48 characters."},"tags":strings,
+            definition("memory_propose","Propose reusable knowledge for owner review. Search for duplicates first. Supply non-empty rule and why strings, with optional how and evidence. The server renders the Markdown body. Keep section headings out of the fields and close all code fences. Never include credentials. Omit scope to use the current workspace. Only supersede a reviewed fact in the same scope.",
+                json!({"scope":scope,"quote":{"type":"string","description":"Only for an explicit durable rule or correction, copy a verbatim user excerpt including the directive, without translation. Resolve references in rule and why. Skip one-off decisions."},"rule":{"type":"string","minLength":1,"pattern":"\\S","description":"One actionable rule with clear boundaries."},"why":{"type":"string","minLength":1,"pattern":"\\S","description":"Concrete reason, risk, or evidence for the rule."},"how":{"type":["string","null"],"description":"Optional steps, commands, or fenced code blocks."},"title":{"type":"string","description":"Short topic phrase, up to 48 characters."},"tags":strings,
                     "kind":{"type":"string","enum":["gotcha","invariant","recipe","dead_end","preference"]},
                     "supersedes":{"type":"string"},"rationale":{"type":"string"},"confidence":{"type":"number","minimum":0,"maximum":1},
                     "force":{"type":"boolean"},"applies_to":strings,"related":strings,"contradicts":strings,"evidence":strings,"verified_by":strings,"ttl_days":{"type":"integer","minimum":1},"subsystem":{"type":"string"}
@@ -645,6 +645,9 @@ pub async fn agent_propose(
     args: &Value,
     signal: Signal,
 ) -> Result<Value> {
+    if args.get("body").is_some() {
+        bail!("Pass rule and why with optional how. The body parameter is unsupported.");
+    }
     let required = |field: &str| {
         args[field]
             .as_str()
@@ -656,9 +659,6 @@ pub async fn agent_propose(
     };
     let rule = required("rule")?;
     let why = required("why")?;
-    if args.get("body").is_some() {
-        bail!("Pass rule and why with optional how. The body parameter is unsupported.");
-    }
     let how = args
         .get("how")
         .filter(|value| !value.is_null())
@@ -960,7 +960,6 @@ mod tests {
             json!({"rule":"Refresh before reading."}),
             json!({"rule":" \t", "why":"Prevent stale reads."}),
             json!({"rule":"Refresh before reading.", "why":" \n"}),
-            json!({"body":"Refresh before reading."}),
         ] {
             let error = invoke(args).await.unwrap_err();
             assert!(error.to_string().contains("non-empty rule and why"), "{error}");
@@ -992,6 +991,10 @@ mod tests {
         let before_count = state.store.lock().await.list_staged().unwrap().len();
         let before_energy = state.budget.lock().await.peek_energy(&state.identity.author);
         for (invalid_args, needle) in [
+            (
+                json!({"body":"Refresh before reading.", "rationale":"Prevent stale reads."}),
+                "The body parameter is unsupported",
+            ),
             (
                 json!({"rule":"Valid rule.", "why":"Valid why.", "how": 42}),
                 "how must be a string",
@@ -1306,7 +1309,10 @@ mod tests {
             .find(|tool| tool["name"] == "memory_propose")
             .unwrap();
         assert_eq!(propose["inputSchema"]["required"], json!(["rule", "why"]));
-        assert!(propose["inputSchema"]["properties"].get("body").is_none());
+        let properties = &propose["inputSchema"]["properties"];
+        assert!(properties.get("body").is_none());
+        assert_eq!(properties["quote"]["type"], "string");
+        assert_eq!(properties["evidence"]["items"]["type"], "string");
         assert_eq!(propose["annotations"]["readOnlyHint"], false);
         assert_eq!(propose["annotations"]["destructiveHint"], false);
     }
