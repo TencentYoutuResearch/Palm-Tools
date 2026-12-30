@@ -151,7 +151,9 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
     final kind = r['kind'];
     final title = r['title'] as String;
     final excerpt = r['excerpt'] as String;
-    final label = data['category'] is String
+    final label = data['basis'] == 'alter_ego'
+        ? s.proactiveTitle
+        : data['category'] is String
         ? s.paProposalCategoryLabel(data['category'])
         : (data['category'] ??
                   data['bot'] ??
@@ -161,13 +163,14 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
               .toString();
     final color = switch (kind) {
       'receipt' => const Color(0xffa88bf5),
-      'task' || 'notice' => const Color(0xff20b9a6),
+      'task' || 'notice' || 'watch' => const Color(0xff20b9a6),
       'blocking' || 'request' => const Color(0xffe8a52c),
       _ => const Color(0xff558afa),
     };
     final sid = kind == 'blocking' ? int.tryParse(r['id']) : data['session_id'];
     final stamp = r['updated_at'] as int? ?? 0;
     final labels = {
+      'send_outbound': s.sendMessage,
       'complete': kind == 'receipt' ? s.decisionEndorse : s.activityComplete,
       'approve': s.memoryApprove,
       'approve_once': s.paActionApproveOnce,

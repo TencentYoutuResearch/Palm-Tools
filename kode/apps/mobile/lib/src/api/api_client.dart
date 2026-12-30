@@ -1145,65 +1145,207 @@ class ApiClient {
     return Map<String, dynamic>.from(response.data as Map);
   }
 
-  Future<Map<String,dynamic>> getActivity({bool completed=false}) async {
+  Future<Map<String, dynamic>> getActivity({bool completed = false}) async {
     try {
-      return await _paJson(_get('/api/v1/activity',queryParameters:{'status':completed?'completed':'pending','limit':50}));
-    } catch(e) {
-      if(!isPaUnsupportedError(e)) rethrow;
+      return await _paJson(
+        _get(
+          '/api/v1/activity',
+          queryParameters: {
+            'status': completed ? 'completed' : 'pending',
+            'limit': 50,
+          },
+        ),
+      );
+    } catch (e) {
+      if (!isPaUnsupportedError(e)) rethrow;
     }
-    return legacyActivity(completed:completed);
+    return legacyActivity(completed: completed);
   }
 
-  Future<Map<String,dynamic>> legacyActivity({required bool completed}) async {
-    Future<T> optional<T>(Future<T> future,T empty) async {
-      try{return await future;} catch(e){if(!isPaUnsupportedError(e)) rethrow;return empty;}
+  Future<Map<String, dynamic>> legacyActivity({required bool completed}) async {
+    Future<T> optional<T>(Future<T> future, T empty) async {
+      try {
+        return await future;
+      } catch (e) {
+        if (!isPaUnsupportedError(e)) rethrow;
+        return empty;
+      }
     }
-    final proposals=await optional(listPaProposals(status:'all'),<PaProposal>[]);
-    final tasks=await optional(listBotTasks(),<BotTask>[]);
-    final queue=await optional(getPaDecisions(),PaDecisionQueue.fromJson({}));
-    final items=<Map<String,dynamic>>[];
-    final seen=<String>{};
-    void add(String kind,String id,String title,String excerpt,List<String> actions,Map data,{bool done=false,String? key}){
-      key??='$kind:$id';
-      if(done!=completed||!seen.add(key))return;
-      items.add({'entity_key':key,'id':id,'kind':kind,'title':title,'excerpt':excerpt,'data':data,'actions':done?[]:actions,'legacy':true});
+
+    final proposals = await optional(
+      listPaProposals(status: 'all'),
+      <PaProposal>[],
+    );
+    final tasks = await optional(listBotTasks(), <BotTask>[]);
+    final queue = await optional(
+      getPaDecisions(),
+      PaDecisionQueue.fromJson({}),
+    );
+    final items = <Map<String, dynamic>>[];
+    final seen = <String>{};
+    void add(
+      String kind,
+      String id,
+      String title,
+      String excerpt,
+      List<String> actions,
+      Map data, {
+      bool done = false,
+      String? key,
+    }) {
+      key ??= '$kind:$id';
+      if (done != completed || !seen.add(key)) return;
+      items.add({
+        'entity_key': key,
+        'id': id,
+        'kind': kind,
+        'title': title,
+        'excerpt': excerpt,
+        'data': data,
+        'actions': done ? [] : actions,
+        'legacy': true,
+      });
     }
-    for(final p in proposals){
-      add('proposal',p.id,p.title,p.evidence,['approve','reject','draft_worktree','trust_category_l3','ignore_demote'],{'version':p.version,'category':p.category,'payload':p.payload},done:!p.isPending,key:p.payload['entity_key'] as String?);
+
+    for (final p in proposals) {
+      add(
+        'proposal',
+        p.id,
+        p.title,
+        p.evidence,
+        [
+          'approve',
+          'reject',
+          'draft_worktree',
+          'trust_category_l3',
+          'ignore_demote',
+        ],
+        {'version': p.version, 'category': p.category, 'payload': p.payload},
+        done: !p.isPending,
+        key: p.payload['entity_key'] as String?,
+      );
     }
-    for(final t in tasks){
-      if(proposals.any((p)=>p.id==t.id)||!['needs_user','done','cancelled'].contains(t.status))continue;
-      final kind=t.payload['workspace_access']!=null?'workspace':t.kind;
-      add(kind,t.id,t.title,t.reason.isEmpty?t.detail:t.reason,switch(kind){'task'=>['complete'],'outbound'=>['reject'],'proposal'=>['approve_once','ignore_demote'],_=>['approve','reject']},{'bot':t.bot,'session_id':t.sessionId,'payload':t.payload,'local':true},done:t.status!='needs_user');
+    for (final t in tasks) {
+      if (proposals.any((p) => p.id == t.id) ||
+          !['needs_user', 'done', 'cancelled'].contains(t.status)) {
+        continue;
+      }
+      final kind = t.payload['workspace_access'] != null ? 'workspace' : t.kind;
+      add(
+        kind,
+        t.id,
+        t.title,
+        t.reason.isEmpty ? t.detail : t.reason,
+        switch (kind) {
+          'task' => ['complete'],
+          'outbound' => ['reject'],
+          'proposal' => ['approve_once', 'ignore_demote'],
+          _ => ['approve', 'reject'],
+        },
+        {
+          'bot': t.bot,
+          'session_id': t.sessionId,
+          'payload': t.payload,
+          'local': true,
+        },
+        done: t.status != 'needs_user',
+      );
     }
-    for(final r in queue.requests){
-      add('request',r['request_id'],r['review']['question'],r['review']['reason']??'',['choose'],r);
+    for (final r in queue.requests) {
+      add(
+        'request',
+        r['request_id'],
+        r['review']['question'],
+        r['review']['reason'] ?? '',
+        ['choose'],
+        r,
+      );
     }
-    for(final r in queue.receipts){
-      add('receipt',r.id,r.title,r.reason,['override','complete'],{'policy_id':r.policyId,'answer':r.answer});
+    for (final r in queue.receipts) {
+      add(
+        'receipt',
+        r.id,
+        r.title,
+        r.reason,
+        ['override', 'complete'],
+        {
+          'policy_id': r.policyId,
+          'answer': r.answer,
+          'basis': r.basis,
+          'partner_id': r.partner,
+          'memory_ids': r.memoryIds,
+        },
+      );
     }
-    for(final row in queue.policies){
-      final p=row['policy'];
-      add('policy',p['policy_id'],p['trigger_condition'],p['decision_rule'],row['promotable']==true?['promote']:['confirm','dismiss'],p);
+    for (final row in queue.policies) {
+      final p = row['policy'];
+      add(
+        'policy',
+        p['policy_id'],
+        p['trigger_condition'],
+        p['decision_rule'],
+        row['promotable'] == true ? ['promote'] : ['confirm', 'dismiss'],
+        p,
+      );
     }
-    return {'items':items,'summary':{'action_count':items.length}};
+    return {
+      'items': items,
+      'summary': {'action_count': items.length},
+    };
   }
 
-  Future<void> actActivity(Map item,String action,{String? choice}) async {
-    if(item['legacy']!=true){
-      await _paJson(_dio.post('/api/v1/activity/act',data:{'action':action,'entity_key':item['entity_key'],'choice':?choice}));
+  Future<void> actActivity(Map item, String action, {String? choice}) async {
+    if (item['legacy'] != true) {
+      await _paJson(
+        _dio.post(
+          '/api/v1/activity/act',
+          data: {
+            'action': action,
+            'entity_key': item['entity_key'],
+            'expected_version': ?item['updated_at'],
+            'choice': ?choice,
+          },
+        ),
+      );
       return;
     }
-    final id=item['id'] as String;
-    final kind=item['kind'];
-    if(item['data']['local']==true && (action=='approve'||action=='reject')){
-      await changeBotTask(id,approve:action=='approve');
-    }else if(item['data']['local']==true){
-      await _paJson(_dio.post('/api/v1/messaging/workbench/bot-tasks',data:action=='complete'?{'action':'upsert','task':{'id':id,'status':'done'}}:{'action':action,'id':id}));
-    }else if(kind=='proposal'){
-      await reviewPaProposal(id,action:PaReviewAction.values.firstWhere((a)=>a.wireValue==switch(action){'approve'=>'approve_once','reject'=>'ignore_demote',_=>action}),expectedVersion:item['data']['version']);
-    }else{
-      await decidePa({'action':action=='complete'?'endorse':action,'${kind}_id':id,'choice':?choice});
+    final id = item['id'] as String;
+    final kind = item['kind'];
+    if (item['data']['local'] == true &&
+        (action == 'approve' || action == 'reject')) {
+      await changeBotTask(id, approve: action == 'approve');
+    } else if (item['data']['local'] == true) {
+      await _paJson(
+        _dio.post(
+          '/api/v1/messaging/workbench/bot-tasks',
+          data: action == 'complete'
+              ? {
+                  'action': 'upsert',
+                  'task': {'id': id, 'status': 'done'},
+                }
+              : {'action': action, 'id': id},
+        ),
+      );
+    } else if (kind == 'proposal') {
+      await reviewPaProposal(
+        id,
+        action: PaReviewAction.values.firstWhere(
+          (a) =>
+              a.wireValue ==
+              switch (action) {
+                'approve' => 'approve_once',
+                'reject' => 'ignore_demote',
+                _ => action,
+              },
+        ),
+        expectedVersion: item['data']['version'],
+      );
+    } else {
+      await decidePa({
+        'action': action == 'complete' ? 'endorse' : action,
+        '${kind}_id': id,
+        'choice': ?choice,
+      });
     }
   }
 
