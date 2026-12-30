@@ -236,15 +236,29 @@ fn find_session_file_by_id(backend: Backend, session_id: &str) -> Option<PathBuf
     None
 }
 
+// Windows resolves the profile through Known Folders, independently of HOME.
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_PROFILE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+fn codex_profile_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(root) = TEST_PROFILE.with_borrow(Clone::clone) {
+        return Some(root);
+    }
+    dirs::home_dir()
+}
+
 /// 在 `~/.codex/sessions/**` 中按 Codex session uuid 找 rollout jsonl。
 pub fn codex_home(backend: Backend) -> Option<PathBuf> {
     if backend == Backend::Tcodex {
-        return dirs::home_dir().map(|home| home.join(".tcodex"));
+        return codex_profile_dir().map(|home| home.join(".tcodex"));
     }
     if let Some(home) = std::env::var_os("CODEX_HOME").filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(home));
     }
-    dirs::home_dir().map(|home| home.join(".codex"))
+    codex_profile_dir().map(|home| home.join(".codex"))
 }
 
 pub fn codex_state_path(backend: Backend) -> Option<PathBuf> {
