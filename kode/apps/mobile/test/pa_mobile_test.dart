@@ -2799,6 +2799,8 @@ void main() {
       await tester.pumpAndSettle();
 
       // Tapping attachment originating from session 42 while active session is 77 must fail closed.
+      await tester.ensureVisible(find.text('other_session.mp4'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('other_session.mp4'));
       await tester.pumpAndSettle();
       expect(api.statCalls, isEmpty);
@@ -2809,6 +2811,8 @@ void main() {
       );
 
       // Tapping attachment originating from another node must also fail closed.
+      await tester.ensureVisible(find.text('other_node.mp4'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('other_node.mp4'));
       await tester.pumpAndSettle();
       expect(api.statCalls, isEmpty);
