@@ -17,7 +17,7 @@ pub(super) fn agent_type(agents: &Value, backend: &str) -> Option<String> {
         .and_then(|profile| profile["type"].as_str())
         .or_else(|| {
             let kind = backend.strip_prefix("builtin-").unwrap_or(backend);
-            matches!(kind, "claude" | "codex" | "cursor" | "codebuddy" | "antigravity").then_some(kind)
+            matches!(kind, "claude" | "codex" | "cursor" | "codebuddy" | "antigravity" | "gemini" | "opencode" | "kimi").then_some(kind)
         })
         .map(str::to_owned)
 }

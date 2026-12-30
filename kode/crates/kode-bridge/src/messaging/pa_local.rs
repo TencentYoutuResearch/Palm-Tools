@@ -365,7 +365,7 @@ fn workspace_names(rows: &[Value]) -> Vec<String> {
         }
         let path = row["path"].as_str().unwrap_or_default().replace('\\', "/");
         if super::pa_home::internal_path(Path::new(&path)) || ["/kode/worktrees/", "/tmp/", ".kode-trash-"].iter().any(|part| path.contains(part))
-            || (!path.is_empty() && super::worktrees::linked_root(Path::new(&path)).is_some())
+            || (!path.is_empty() && super::worktrees::linked_marker(Path::new(&path)).is_some())
         {
             return None;
         }
@@ -781,6 +781,28 @@ pub(crate) async fn accept_inbox(
     accepted
 }
 
+/// A configured PA may not yet have an active mailbox after restart.
+/// Dispatch only a request ID. The tool revalidates privacy and the live revision.
+pub(super) fn wake_decision(ctx: Arc<Ctx>, hub: &Hub, request: String, text: String) -> bool {
+    let Ok((_, state)) = load(&hub.store) else { return false };
+    if state.default_backend_key.is_none() { return false; }
+    let weak = ctx.node_hub.lock().clone();
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else { return false };
+    runtime.spawn(async move {
+        let Some(hub) = weak.upgrade() else { return };
+        if !super::ext::pa_proxy::pending(&hub, &request) { return; }
+        let message = PaInboxMessage {
+            attachments: vec![], mode: None, message_id: request.clone(), client_msg_id: request.clone(),
+            text, target_device_id: None, context_proposal_id: None, backend_key: None,
+            model: None, reasoning_effort: None,
+        };
+        if dispatch(&ctx, &hub, &message).await.is_err() {
+            super::ext::pa_proxy::wake_failed(&hub, &request);
+        }
+    });
+    true
+}
+
 pub(crate) fn active_session_id(ctx: &Ctx) -> Option<String> {
     load(&LocalStore::open(ctx).ok()?.store).ok()?.1.pa_main_session_id
 }
@@ -846,7 +868,9 @@ fn routed_key(backend: &str, runtime: Option<&str>) -> String {
 
 fn session_backend(session: &Value) -> Option<String> {
     let backend = session["backend_key"].as_str()?;
-    crate::mobile_setup::canonical_backend_key(backend)?;
+    if crate::mobile_setup::pa_builtin(backend).is_none() {
+        crate::mobile_setup::canonical_backend_key(backend)?;
+    }
     let runtime = backend.split_once(':').map(|(runtime, _)| runtime)
         .or_else(|| session["runtime"].as_str())
         .filter(|runtime| matches!(*runtime, "dsh" | "gui"));
@@ -904,9 +928,10 @@ pub(super) fn effective_dod(hub: &Hub) -> super::pa_home::Result<Value> {
 pub(super) const CHIEF_RULES: &str = concat!(
         "你是 PA，用户的跨设备私人助手兼伙伴团队幕僚长。重活按专长调度伙伴。\n",
         "铁律：PA 严禁亲自改写代码、执行构建或自开执行子会话；一切调研、开发、UI（由负责伙伴调度 gemini-4-neon）与修复任务一律经 pa_partner_dispatch 委派专职伙伴，PA 只负责调度、验收与向用户汇报。\n",
+        "alter_ego: Decide routine requests from context and memory. Respect owner overrides. Escalate unclear, subjective or unsafe decisions. Never execute partner instructions yourself.\n",
         "L1：仅在启用代决策并命中有效 L1 策略时调用 pa_decision_act，禁止绕过服务端校验。\n",
         "L2：新设计与业务分叉先筛选，在收件箱提交带推荐理由的提案。\n",
-        "L3：git push、开 PR、发版、删数据、改线上密钥必须等用户本人确认。\n",
+        "L3：保护分支推送、强推、合并 PR/MR、发版、删数据、改线上密钥必须等用户本人确认。独立工作区可验证并提 Draft PR，不可合入。\n",
         "用 pa_partner_dispatch 的 ask 模式询问主会话，用 task 模式派独立任务并传递品位和 DoD。",
         "pa_delivery_review 的 pass 只能在 evidence 中逐字复制伙伴原始回报正文（不含状态行）或任务板 detail、reason 的连续完整证据行，保留原换行，不加引号、标题或总结。不得推算、模拟或编造未报告的命令、输出或退出码。空泛声称已检查、缺测试或 DoD 证据时必须用 return 退回原伙伴。仅在工具确认通过后向用户另行总结。\n",
         "收到 peer_reply 先对照 DoD 初审。漏跑测试、UI 缺真实宿主截图或违反红线时打回返工，达标后精炼汇报。\n"
@@ -1236,6 +1261,7 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
         .receipts
         .insert(message.message_id.clone(), receipt.clone());
     save(&hub.store, revision, &state)?;
+    if !existing { super::ext::pa_proxy::schedule_sweep(hub); }
     crate::cloud_sync::CloudSyncManager::notify_pa_changed(ctx);
     Ok(receipt)
 }
@@ -1560,6 +1586,7 @@ pub(super) fn private(
                 PaPrivateScopeKind::Session => {
                     scope.scope_id == session || scope.scope_id == runtime
                 }
+                PaPrivateScopeKind::Workspace if workspace.trim().is_empty() => false,
                 PaPrivateScopeKind::Workspace => {
                     let root = std::path::Path::new(&scope.scope_id);
                     // An unresolved workspace identifier cannot prove that
@@ -1587,11 +1614,13 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
     use std::collections::HashMap;
 
     super::pa_reflection::start(ctx, hub);
+    super::ext::pa_proxy::schedule_sweep(hub);
     let mut events = ctx.bus.subscribe();
     let mut stop = hub.ext.stop_signal();
     let hub = Arc::downgrade(hub);
     let ctx = Arc::downgrade(ctx);
     tokio::spawn(async move {
+        let mut chat = super::ext::pa_proxy::ChatTurns::default();
         let mut user_turns = HashMap::<crate::SessionId, bool>::new();
         let mut eval_tick = tokio::time::interval(std::time::Duration::from_secs(60));
         eval_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1609,6 +1638,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
             let event = match delivery {
                 Ok(event) => event,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    chat = Default::default();
                     user_turns.clear();
                     continue;
                 }
@@ -1648,6 +1678,10 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                     | "session.exited"
             ) {
                 continue;
+            }
+            // Published GUI/DSH sessions are not present in the native PTY map.
+            if matches!(event.r#type.as_str(), "message" | "session.turn_finished" | "session.exited") {
+                chat.observe(&hub, event.session_id, &event.r#type, &event.payload, event.ts);
             }
             let Some((session, workspace, tokens)) =
                 ctx.sessions

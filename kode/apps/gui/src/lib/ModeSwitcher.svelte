@@ -232,9 +232,9 @@
     white-space: normal;
     padding: 6px;
     color: var(--fg-primary);
-    background: var(--bg-elevated);
+    background: color-mix(in srgb, var(--bg-dialog) 92%, transparent); backdrop-filter: var(--blur-modal);
     border: 1px solid var(--bd-default);
-    border-radius: var(--rad-md);
+    border-radius: 11px;
     box-shadow: var(--sh-lg);
   }
   .menu-label {

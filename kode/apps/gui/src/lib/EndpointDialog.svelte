@@ -539,8 +539,8 @@
   .dialog {
     width: 540px;
     max-width: 92vw;
-    background: var(--bg-elevated);
-    border-radius: var(--rad-lg);
+    background: var(--bg-dialog);
+    border-radius: var(--rad-xl);
     box-shadow: var(--sh-modal);
     color: var(--fg-primary);
     font-family: var(--font-ui);
@@ -633,7 +633,7 @@
     flex-shrink: 0;
   }
   .status.on {
-    background: var(--st-ok, #4ade80);
+    background: var(--st-ok);
   }
   .name-input {
     width: 160px;
@@ -692,8 +692,8 @@
     font-size: var(--fs-xs);
   }
   .seg.active {
-    background: var(--acc);
-    color: var(--bg-primary);
+    background: var(--action);
+    color: var(--fg-on-accent);
   }
   .seg:not(.active):hover {
     background: var(--bg-tab-hover);
@@ -722,8 +722,8 @@
     margin-top: var(--sp-2);
   }
   button.primary {
-    background: var(--acc);
-    color: var(--bg-primary);
+    background: var(--action);
+    color: var(--fg-on-accent);
     border: none;
     border-radius: var(--rad-sm);
     padding: var(--sp-2) var(--sp-3);
@@ -747,7 +747,7 @@
     background: var(--bg-tab-hover);
   }
   button.danger {
-    background: var(--st-err, #ef4444);
+    background: var(--st-err);
     color: white;
     border: none;
     border-radius: var(--rad-sm);
@@ -757,17 +757,17 @@
   }
 
   .ok {
-    color: var(--st-ok, #4ade80);
+    color: var(--st-ok);
     margin: var(--sp-2) 0 0;
     font-size: var(--fs-xs);
   }
   .err {
-    color: var(--st-err, #ef4444);
+    color: var(--st-err);
     margin: var(--sp-2) 0 0;
     font-size: var(--fs-xs);
   }
   .warning {
-    color: var(--st-warn, #f59e0b);
+    color: var(--st-warn);
     background: var(--bg-input);
     border: 1px solid var(--bd-default);
     border-radius: var(--rad-sm);
@@ -786,4 +786,5 @@
     color: var(--fg-tertiary);
     font-size: var(--fs-xs);
   }
+  .list, .form { margin: 8px 14px; border-radius: 14px; background: var(--bg-card); }
 </style>

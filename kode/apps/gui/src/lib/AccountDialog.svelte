@@ -53,8 +53,8 @@
     flex-direction: column;
     overflow: hidden;
     border: 1px solid var(--bd-default);
-    border-radius: var(--rad-lg);
-    background: var(--bg-elevated);
+    border-radius: var(--rad-xl);
+    background: var(--bg-dialog);
     box-shadow: var(--sh-modal);
     color: var(--fg-primary);
   }

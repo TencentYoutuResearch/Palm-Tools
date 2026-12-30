@@ -513,7 +513,7 @@ test('P2: PA summary recovers after status-less network drop, 5xx backoff/reconn
 })
 
 test('P0-6: BotsSidebarSection caches signature by reference without JSON.stringify and skips local subscriptions for remote hosts', () => {
-  const sidebarSlice = between(botProfileSource, '  function BotsSidebarSection(', '  function botBannerStyle(')
+  const sidebarSlice = between(botProfileSource, '  function useActivePanelId(', '  function botChildSessions(') + between(botProfileSource, '  function BotsSidebarSection(', '  function botBannerStyle(')
   assert.doesNotMatch(sidebarSlice, /JSON\.stringify/, 'BotsSidebarSection must not call JSON.stringify inside getSnapshot')
 
   const hooks = createStrictHooksHarness()

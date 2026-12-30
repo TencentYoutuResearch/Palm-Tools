@@ -21,7 +21,7 @@
     resolveGalleryAvatarFallback,
     type AvatarStatus,
   } from './avatars'
-  import { currentLocale } from './i18n'
+  import { currentLocale, t, type Params } from './i18n'
   import { renderToastInlineMarkdown, toastMarkdownToPlainText } from './toast_markdown'
   import AvatarSprite from './AvatarSprite.svelte'
   import BackendIcon from './BackendIcon.svelte'
@@ -40,7 +40,10 @@
   let resolvedAvatarUrls = $state<Record<string, string | null>>({})
   const pendingGalleryFallbacks = new Set<string>()
 
-  let isZh = $derived($currentLocale === 'zh-CN')
+  const tr = (key: string, params?: Params) => {
+    void $currentLocale
+    return t(key, params)
+  }
 
   onMount(() => {
     now = Date.now()
@@ -148,43 +151,43 @@
     return 'terminal'
   }
 
-  function relativeTimeLabel(createdAt: number, currentNow: number, zh: boolean): string {
+  function relativeTimeLabel(createdAt: number, currentNow: number): string {
     const elapsedSec = Math.max(0, Math.floor((currentNow - createdAt) / 1000))
-    if (elapsedSec < 45) return zh ? '刚刚' : 'now'
+    if (elapsedSec < 45) return tr('event_center.time.now')
     if (elapsedSec < 3600) return `${Math.max(1, Math.floor(elapsedSec / 60))}m`
     return `${Math.floor(elapsedSec / 3600)}h`
   }
 
-  function openActionLabel(toast: Toast, zh: boolean): string {
+  function openActionLabel(toast: Toast): string {
     const targetsMain = toast.sourceKind === 'subagent' || toast.parentSessionId != null || Boolean(toast.botId)
-    if (targetsMain) return zh ? '回主会话' : 'Main'
-    return zh ? '打开' : 'Open'
+    if (targetsMain) return tr('toast.action.main')
+    return tr('settings.memory.open')
   }
 
-  function dismissActionLabel(zh: boolean): string {
-    return zh ? '忽略' : 'Dismiss'
+  function dismissActionLabel(): string {
+    return tr('settings.dismiss')
   }
 
-  function cardAriaLabel(toast: Toast, displayTitle: string, zh: boolean): string {
-    const action = openActionLabel(toast, zh)
+  function cardAriaLabel(toast: Toast, displayTitle: string): string {
+    const action = openActionLabel(toast)
     const parentTitle = toast.parentSessionTitle
       ? formatToastSingleLine(toast.parentSessionTitle, TOAST_TITLE_MAX_LENGTH)
       : ''
     if (parentTitle) {
-      return zh
-        ? `${displayTitle}，${action}「${parentTitle}」`
-        : `${displayTitle}, open ${parentTitle}`
+      return tr('toast.aria.cardWithParent', { title: displayTitle, action, parent: parentTitle })
     }
-    return `${displayTitle} (${action})`
+    return tr('toast.aria.card', { title: displayTitle, action })
   }
 
-  function subagentPrefix(toast: Toast, zh: boolean): string {
+  function subagentPrefix(toast: Toast): string {
     return toast.sourceLabel?.trim()
-      || (toast.childSessionTitle ? (zh ? `子会话 · ${toast.childSessionTitle}` : `Subagent · ${toast.childSessionTitle}`) : (zh ? '子会话' : 'Subagent'))
+      || (toast.childSessionTitle
+        ? tr('toast.subagentPrefixNamed', { title: toast.childSessionTitle })
+        : tr('toast.subagentPrefix'))
   }
 
-  function subagentTarget(parentTitle: string, zh: boolean): string {
-    return zh ? `回主会话「${parentTitle}」` : `Main "${parentTitle}"`
+  function subagentTarget(parentTitle: string): string {
+    return tr('toast.subagentTarget', { parent: parentTitle })
   }
 
   function handleActivate(toast: Toast) {
@@ -231,7 +234,7 @@
   }
 </script>
 
-<div class="toast-host" role="region" aria-live="polite" aria-label={isZh ? '应用内通知' : 'Notifications'}>
+<div class="toast-host" role="region" aria-live="polite" aria-label={tr('toast.region')}>
   {#each $toasts as t (t.id)}
     {@const clickable = isToastClickable(t)}
     {@const imageUrl = resolveToastImageUrl(t, resolvedAvatarUrls)}
@@ -267,7 +270,7 @@
         <button
           type="button"
           class="toast-card-hit"
-          aria-label={cardAriaLabel(t, displayTitle, isZh)}
+          aria-label={cardAriaLabel(t, displayTitle)}
           onclick={() => handleActivate(t)}
         ></button>
       {/if}
@@ -321,8 +324,8 @@
           <strong class="toast-title">{displayTitle}</strong>
         </div>
         {#if showLineage && t.parentSessionTitle}
-          {@const lineagePrefix = formatToastSingleLine(subagentPrefix(t, isZh), TOAST_TITLE_MAX_LENGTH)}
-          {@const lineageTarget = subagentTarget(formatToastSingleLine(t.parentSessionTitle, TOAST_TITLE_MAX_LENGTH), isZh)}
+          {@const lineagePrefix = formatToastSingleLine(subagentPrefix(t), TOAST_TITLE_MAX_LENGTH)}
+          {@const lineageTarget = subagentTarget(formatToastSingleLine(t.parentSessionTitle, TOAST_TITLE_MAX_LENGTH))}
           <div class="toast-sub toast-lineage">
             <span class="toast-lineage-prefix">{lineagePrefix}</span><span class="toast-arrow">→</span><span class="toast-lineage-target">{lineageTarget}</span>
           </div>
@@ -338,15 +341,15 @@
       <div class="toast-right">
         <div class="toast-idle-meta">
           {#if t.paused && !clickable}
-            <span class="toast-pause-tag">{isZh ? '暂停' : 'Paused'}</span>
+            <span class="toast-pause-tag">{tr('toast.paused')}</span>
           {:else if !isSystemPill}
-            <span class="toast-time">{relativeTimeLabel(t.createdAt, now, isZh)}</span>
+            <span class="toast-time">{relativeTimeLabel(t.createdAt, now)}</span>
           {/if}
           <button
             type="button"
             class="toast-close"
-            title={isZh ? '关闭通知' : 'Dismiss'}
-            aria-label={isZh ? '关闭通知' : 'Dismiss notification'}
+            title={tr('settings.dismiss')}
+            aria-label={tr('toast.dismissNotification')}
             onclick={(e) => onClose(e, t)}
           >
             <Icon name="x" size={12} />
@@ -360,14 +363,14 @@
               class="toast-act primary"
               onclick={(e) => onOpenClick(e, t)}
             >
-              {openActionLabel(t, isZh)}
+              {openActionLabel(t)}
             </button>
             <button
               type="button"
               class="toast-act"
               onclick={(e) => onClose(e, t)}
             >
-              {dismissActionLabel(isZh)}
+              {dismissActionLabel()}
             </button>
           </div>
         {/if}
@@ -385,40 +388,34 @@
 <style>
   /* ── Theme Tokens (Dark default, Light via [data-theme="light"] or system preference) ── */
   .toast-host {
-    --toast-glass: rgba(24, 29, 41, 0.86);
-    --toast-glass-hover: rgba(30, 37, 52, 0.94);
-    --toast-actions-bg: #1e2534;
-    --toast-border: rgba(255, 255, 255, 0.12);
-    --toast-border-strong: rgba(255, 255, 255, 0.18);
-    --toast-highlight: rgba(255, 255, 255, 0.07);
-    --toast-surface-3: #202737;
-    --toast-hover: rgba(255, 255, 255, 0.075);
-    --toast-text: var(--fg-primary, #eef2f8);
-    --toast-text-2: var(--fg-secondary, #a0aac0);
-    --toast-text-3: var(--fg-tertiary, #6e7991);
-    --toast-dot-seam: #181d29;
-    --toast-shadow: 0 8px 26px rgba(0, 0, 0, 0.44), 0 1px 4px rgba(0, 0, 0, 0.25);
-
-    --toast-running: #5596ff;
-    --toast-running-tx: #7cb0ff;
-    --toast-running-soft: rgba(85, 150, 255, 0.16);
-
-    --toast-done: #4ed17e;
-    --toast-done-tx: #5ee08e;
-    --toast-done-soft: rgba(78, 209, 126, 0.15);
-
-    --toast-awaiting: #f7ad31;
-    --toast-awaiting-tx: #fbbf24;
-    --toast-awaiting-soft: rgba(247, 173, 49, 0.17);
-
-    --toast-failed: #ef4444;
-    --toast-failed-tx: #f87171;
-    --toast-failed-soft: rgba(239, 68, 68, 0.16);
-
-    --toast-system: #8a95ab;
-    --toast-system-tx: #a9b3c7;
-    --toast-system-soft: rgba(138, 149, 171, 0.15);
-
+    --toast-glass: color-mix(in srgb, var(--bg-dialog) 87%, transparent);
+    --toast-glass-hover: var(--bg-dialog);
+    --toast-actions-bg: var(--bg-card);
+    --toast-border: var(--bd-default);
+    --toast-border-strong: var(--bd-strong);
+    --toast-highlight: var(--bg-hover);
+    --toast-surface-3: var(--bg-elevated);
+    --toast-hover: var(--bg-hover);
+    --toast-text: var(--fg-primary);
+    --toast-text-2: var(--fg-secondary);
+    --toast-text-3: var(--fg-tertiary);
+    --toast-dot-seam: var(--bg-dialog);
+    --toast-shadow: var(--sh-md);
+    --toast-running: var(--acc);
+    --toast-running-tx: var(--acc);
+    --toast-running-soft: color-mix(in srgb, var(--acc) 12%, transparent);
+    --toast-done: var(--st-ok);
+    --toast-done-tx: var(--st-ok);
+    --toast-done-soft: color-mix(in srgb, var(--st-ok) 12%, transparent);
+    --toast-awaiting: var(--st-warn);
+    --toast-awaiting-tx: var(--st-warn);
+    --toast-awaiting-soft: color-mix(in srgb, var(--st-warn) 12%, transparent);
+    --toast-failed: var(--st-err);
+    --toast-failed-tx: var(--st-err);
+    --toast-failed-soft: color-mix(in srgb, var(--st-err) 12%, transparent);
+    --toast-system: var(--fg-secondary);
+    --toast-system-tx: var(--fg-secondary);
+    --toast-system-soft: color-mix(in srgb, var(--fg-secondary) 12%, transparent);
     position: fixed;
     bottom: 16px;
     right: 16px;
@@ -429,80 +426,6 @@
     gap: 9px;
     max-width: calc(100vw - 32px);
     pointer-events: none;
-  }
-
-  @media (prefers-color-scheme: light) {
-    :global(:root:not([data-theme="dark"])) .toast-host {
-      --toast-glass: rgba(255, 255, 255, 0.90);
-      --toast-glass-hover: rgba(255, 255, 255, 0.98);
-      --toast-actions-bg: #ffffff;
-      --toast-border: rgba(15, 23, 42, 0.11);
-      --toast-border-strong: rgba(15, 23, 42, 0.18);
-      --toast-highlight: rgba(255, 255, 255, 0.92);
-      --toast-surface-3: #e7ecf5;
-      --toast-hover: rgba(15, 23, 42, 0.055);
-      --toast-text: var(--fg-primary, #141926);
-      --toast-text-2: var(--fg-secondary, #4e5970);
-      --toast-text-3: var(--fg-tertiary, #7c879e);
-      --toast-dot-seam: #ffffff;
-      --toast-shadow: 0 8px 24px rgba(15, 23, 42, 0.12), 0 1px 4px rgba(15, 23, 42, 0.06);
-
-      --toast-running: #3b71e8;
-      --toast-running-tx: #1d4ed8;
-      --toast-running-soft: rgba(59, 113, 232, 0.11);
-
-      --toast-done: #16a34a;
-      --toast-done-tx: #15803d;
-      --toast-done-soft: rgba(22, 163, 74, 0.11);
-
-      --toast-awaiting: #d97706;
-      --toast-awaiting-tx: #b45309;
-      --toast-awaiting-soft: rgba(217, 119, 6, 0.12);
-
-      --toast-failed: #dc2626;
-      --toast-failed-tx: #b91c1c;
-      --toast-failed-soft: rgba(220, 38, 38, 0.11);
-
-      --toast-system: #64748b;
-      --toast-system-tx: #475569;
-      --toast-system-soft: rgba(100, 116, 139, 0.11);
-    }
-  }
-
-  :global(:root[data-theme="light"]) .toast-host {
-    --toast-glass: rgba(255, 255, 255, 0.90);
-    --toast-glass-hover: rgba(255, 255, 255, 0.98);
-    --toast-actions-bg: #ffffff;
-    --toast-border: rgba(15, 23, 42, 0.11);
-    --toast-border-strong: rgba(15, 23, 42, 0.18);
-    --toast-highlight: rgba(255, 255, 255, 0.92);
-    --toast-surface-3: #e7ecf5;
-    --toast-hover: rgba(15, 23, 42, 0.055);
-    --toast-text: var(--fg-primary, #141926);
-    --toast-text-2: var(--fg-secondary, #4e5970);
-    --toast-text-3: var(--fg-tertiary, #7c879e);
-    --toast-dot-seam: #ffffff;
-    --toast-shadow: 0 8px 24px rgba(15, 23, 42, 0.12), 0 1px 4px rgba(15, 23, 42, 0.06);
-
-    --toast-running: #3b71e8;
-    --toast-running-tx: #1d4ed8;
-    --toast-running-soft: rgba(59, 113, 232, 0.11);
-
-    --toast-done: #16a34a;
-    --toast-done-tx: #15803d;
-    --toast-done-soft: rgba(22, 163, 74, 0.11);
-
-    --toast-awaiting: #d97706;
-    --toast-awaiting-tx: #b45309;
-    --toast-awaiting-soft: rgba(217, 119, 6, 0.12);
-
-    --toast-failed: #dc2626;
-    --toast-failed-tx: #b91c1c;
-    --toast-failed-soft: rgba(220, 38, 38, 0.11);
-
-    --toast-system: #64748b;
-    --toast-system-tx: #475569;
-    --toast-system-soft: rgba(100, 116, 139, 0.11);
   }
 
   .toast-host,

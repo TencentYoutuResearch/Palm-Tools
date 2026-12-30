@@ -57,7 +57,7 @@ test('the partner sidebar renders as a peer section, remembers its disclosure st
     useWatches: () => ({ data: { unseen: { b1: 5 } } }),
     emptyAvatarStatuses: new Map(), avatarContext: {}, botsCall: async () => ({ bots: [] }), publishBots: () => {},
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) } }
-  vm.runInNewContext(`${statusSource}\n${between('  const BOTS_COLLAPSED_KEY', '  function botBannerStyle(')}`, scope)
+  vm.runInNewContext(`${statusSource}\n${between('  function useActivePanelId(', '  function botChildSessions(')}\n${between('  const BOTS_COLLAPSED_KEY', '  function botBannerStyle(')}`, scope)
   const openSession = id => opened.push(id)
   const render = (extra = {}) => scope.BotsSidebarSection({ wide: true, openSession, ...extra })
   const expandedTree = render()

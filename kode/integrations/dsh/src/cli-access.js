@@ -1,3 +1,4 @@
+import { providerLogin } from './cli-provider-auth.js'
 import { grokProfileEnv } from './agent-session-isolation.js'
 /** Host-local CLI operations. The web client supplies a profile ID, never a command. */
 import { randomUUID } from 'node:crypto'
@@ -19,6 +20,11 @@ const recipes = new Map([
   ['agent-host', cursor],
   ['gork', cursor],
   ['cursor-agent', cursor],
+  ['agent', cursor],
+  ['gemini', { pkg: '@google/gemini-cli', manual: 'gemini' }],
+  ['opencode', { pkg: 'opencode-ai', manual: 'opencode auth login' }],
+  ['kimi', { pkg: '@moonshot-ai/kimi-code', manual: 'kimi' }],
+  ['kimi-code', { pkg: '@moonshot-ai/kimi-code', manual: 'kimi-code' }],
   ['codebuddy', { pkg: '@tencent-ai/codebuddy-code', login: [] }],
   ['agy', { installer: 'https://antigravity.google/cli/install.sh', login: ['acp', '--login'], hosts: ['accounts.google.com'], paste: true }],
   ['tclaude', { ...tencent, pkg: '@tencent/tclaude' }],
@@ -67,7 +73,7 @@ function loginCode(value, agy) {
 async function readLogin(profile, executable, launch) {
   const name = isGrokExecutable(executable, profile.env) ? 'grok' : executableName(profile.executable)
   if (name === 'codebuddy') return readCodeBuddyLogin(profile, executable, launch)
-  const isCursor = isGrokExecutable(name) || name === 'cursor-agent'
+  const isCursor = isGrokExecutable(name) || name === 'cursor-agent' || (name === 'agent' && (profile.origin === 'builtin' || profile.id === 'kode-cursor'))
   let args
   if (['claude', 'tclaude', 'tcodex'].includes(name)) args = ['auth', 'status']
   else if (isCursor) args = ['status', '--format', 'json']
@@ -153,12 +159,12 @@ export function createCliAccess({ locate = findExecutable, launch = spawnAgent, 
       canInstall: !resolved && automaticInstall,
       canLogin: Boolean(resolved && recipe?.login),
       ...(name === 'agy' && { acceptsCallbackUrl: true }),
-      authMode: !recipe ? 'terminal' : name === 'codex' ? 'device-code' : 'browser',
-      loginCommand: recipe ? [name, ...recipe.login].join(' ') : undefined,
+      authMode: !recipe?.login ? 'terminal' : name === 'codex' ? 'device-code' : 'browser',
+      loginCommand: recipe?.manual ?? (recipe ? [name, ...recipe.login].join(' ') : undefined),
       ...(!recipe && { manual: '请在目标主机终端使用该 CLI 的登录方式。' }),
     }
     if (closed) throw new Error('Host 已关闭。')
-    if (operation === 'cli-auth-status') return { ...info, login: resolved ? await readLogin(profile, resolved, launch) : 'unknown' }
+    if (operation === 'cli-auth-status') return { ...info, login: resolved ? (await providerLogin(profile, home) ?? await readLogin(profile, resolved, launch)) : 'unknown' }
     if (operation === 'cli-access') return { ...info, job: jobs.get(profile.id)?.view }
     if (operation === 'cli-cancel') {
       const job = jobs.get(profile.id)

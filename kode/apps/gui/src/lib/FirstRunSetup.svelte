@@ -1,6 +1,5 @@
 <script lang="ts">
   import Icon from './Icon.svelte'
-  import KodeBrandLockup from './KodeBrandLockup.svelte'
   import { currentLocale, t } from './i18n'
   import type { UiMode } from './startup_mode'
 
@@ -13,8 +12,8 @@
   } = $props()
 
   const modes = [
-    { id: 'tui', name: 'tui', icon: 'terminal' },
     { id: 'view', name: 'dsh', icon: 'message-square' },
+    { id: 'tui', name: 'tui', icon: 'terminal' },
   ] as const
   const tr = (key: string) => {
     void $currentLocale
@@ -35,7 +34,7 @@
   <div class="scroll">
     <div class="panel">
       <header>
-        <KodeBrandLockup height={36} />
+        <span class="kode-mark" aria-hidden="true"></span>
         <h1 id="setup-title">{tr('firstRun.title')}</h1>
         <p>{tr('firstRun.hint')}</p>
       </header>
@@ -63,7 +62,7 @@
               {:else}
                 <span class="chat">
                   <span class="request">{tr('firstRun.preview.request')}</span>
-                  <span class="tool">
+                  <span class="tool"><img src="/agent-avatars/kode.png" alt="" width="22" height="22" />
                     <Icon name="terminal" size={13} /> pnpm test
                     <Icon name="check" size={13} />
                   </span>
@@ -78,6 +77,7 @@
             <span class="title" id={`title-${mode.id}`}>
               <Icon name={mode.icon} size={17} />
               {tr(`firstRun.${mode.name}.title`)}
+              {#if mode.id === 'view'}<span class="recommended">{tr('firstRun.recommended')}</span>{/if}
               <span class="next"><Icon name="arrow-right" size={16} /></span>
             </span>
             <span class="detail" id={`detail-${mode.id}`}>{tr(`firstRun.${mode.name}.description`)}</span>
@@ -204,4 +204,9 @@
     button { border-color: ButtonText; }
     button:focus-visible { outline-color: Highlight; }
   }
+  .kode-mark { width: 54px; height: 54px; }
+  .choices button:first-child:enabled { border-color: color-mix(in srgb,var(--acc) 65%, transparent); background: color-mix(in srgb,var(--acc) 7%,var(--bg-card)); }
+  .recommended { padding: 2px 7px; border-radius: 99px; color: white; background: var(--action); font-size: 10px; }
+  .tool img { border-radius: 50%; }
+  @media (max-width: 600px) { .choices { grid-template-columns: 1fr; } }
 </style>

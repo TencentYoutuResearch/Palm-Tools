@@ -221,7 +221,7 @@
   .panel {
     width: min(540px, 88vw);
     height: 100vh;
-    background: var(--bg-elevated);
+    background: var(--bg-dialog);
     color: var(--fg-primary);
     display: flex;
     flex-direction: column;
@@ -378,7 +378,7 @@
     transition: background var(--t-fast);
   }
   .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-  .btn-primary { background: var(--acc); color: var(--fg-on-accent); box-shadow: 0 0 10px color-mix(in srgb, var(--acc) 20%, transparent); }
+  .btn-primary { background: var(--action); color: var(--fg-on-accent); box-shadow: 0 0 10px color-mix(in srgb, var(--acc) 20%, transparent); }
   .btn-primary:hover:not(:disabled) { background: var(--acc-hover); box-shadow: 0 0 16px color-mix(in srgb, var(--acc) 28%, transparent); }
   .btn-secondary {
     background: var(--bg-tab-hover);

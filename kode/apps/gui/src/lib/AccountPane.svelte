@@ -613,7 +613,7 @@
   .pane { display: grid; gap: var(--sp-3); color: var(--fg-primary); font: var(--fs-md) var(--font-ui); }
   h3 { margin: 0 0 var(--sp-2); font-size: var(--fs-sm); font-weight: 600; color: var(--fg-secondary); }
   .card { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3); border: 1px solid var(--bd-default); border-radius: var(--rad-md); background: var(--bg-input); }
-  .avatar { display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; border-radius: var(--rad-sm); background: var(--acc); color: var(--fg-on-accent); font-weight: 700; object-fit: cover; }
+  .avatar { display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; border-radius: var(--rad-sm); background: var(--action); color: var(--fg-on-accent); font-weight: 700; object-fit: cover; }
   .rename { display: flex; gap: var(--sp-2); align-items: center; }
   .rename input { min-width: 0; flex: 1; height: 26px; border: 1px solid var(--bd-default); border-radius: var(--rad-sm); background: var(--bg-elevated); padding: 0 var(--sp-2); color: var(--fg-primary); font: var(--fs-sm) var(--font-ui); outline: none; }
   .rename input:focus-visible { border-color: var(--acc); }
@@ -634,7 +634,7 @@
   .methods button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 var(--sp-3); border: 0; border-radius: var(--rad-sm); background: transparent; color: var(--fg-secondary); font: var(--fs-sm) var(--font-ui); cursor: pointer; }
   .methods button.active { background: var(--bg-elevated); color: var(--fg-primary); box-shadow: 0 1px 2px rgb(0 0 0 / 0.12); }
   .palmx { display: flex; gap: var(--sp-4); align-items: center; }
-  .qr-frame { display: grid; width: 216px; height: 216px; flex: 0 0 auto; place-items: center; border-radius: var(--rad-md); background: #fff; }
+  .qr-frame { display: grid; width: 216px; height: 216px; flex: 0 0 auto; place-items: center; border-radius: 16px; background: white; }
   .palmx-copy { display: grid; gap: var(--sp-2); }
   .palmx-copy span { color: var(--fg-secondary); font-size: var(--fs-sm); line-height: 1.5; }
   .row, .actions { display: flex; gap: var(--sp-2); }
@@ -649,13 +649,14 @@
   .inline-error { display: flex; gap: var(--sp-2); border-left: 3px solid var(--st-err); padding: var(--sp-2) var(--sp-3); background: var(--bg-input); color: var(--st-err); font-size: var(--fs-sm); overflow-wrap: anywhere; }
   .button { display: inline-flex; height: 32px; align-items: center; gap: 6px; border-radius: var(--rad-sm); padding: 0 var(--sp-3); font: var(--fs-sm) var(--font-ui); cursor: pointer; }
   .button:disabled { opacity: 0.55; cursor: default; }
-  .button.primary { border: 1px solid var(--acc); background: var(--acc); color: var(--fg-on-accent); }
+  .button.primary { border: 1px solid var(--acc); background: var(--action); color: var(--fg-on-accent); }
   .button.secondary { border: 1px solid var(--bd-default); background: var(--bg-input); color: var(--fg-secondary); }
   .text-button { display: inline-flex; width: fit-content; align-items: center; gap: 6px; border: 0; background: transparent; padding: 0; color: var(--fg-secondary); font: var(--fs-sm) var(--font-ui); cursor: pointer; }
   .text-button:hover:not(:disabled) { color: var(--acc); }
   .spinner { width: 13px; height: 13px; box-sizing: border-box; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin 700ms linear infinite; }
-  .qr-frame .spinner { color: #555; width: 20px; height: 20px; }
+  .qr-frame .spinner { color: var(--action); width: 20px; height: 20px; }
   @keyframes spin { to { transform: rotate(360deg); } }
+  .methods, .methods button { border-radius: 99px; }
 </style>
 
 {#if palmConsentOpen}

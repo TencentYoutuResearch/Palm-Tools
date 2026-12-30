@@ -1111,10 +1111,12 @@ class ApiClient {
     String id, {
     String? status,
     String? reason,
+    String? note,
   }) async {
     final update = <String, dynamic>{'id': id};
     if (status != null) update['status'] = status;
     if (reason != null) update['reason'] = reason;
+    if (note != null) update['note'] = note;
     final resp = await _dio.post(
       '/api/v1/messaging/workbench/bot-tasks',
       data: {'action': 'upsert', 'task': update},

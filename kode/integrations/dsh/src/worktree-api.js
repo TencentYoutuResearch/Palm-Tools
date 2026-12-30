@@ -31,7 +31,7 @@ export class WorktreeCreator {
     const asOptions = root && typeof root === 'object' ? root : options
     const explicit = typeof root === 'string' && root.trim() ? root : asOptions?.worktreeDirectory
     this.explicitRoot = typeof explicit === 'string' && explicit.trim() ? expandWorktreeRoot(explicit) : null
-    this.root = this.explicitRoot ?? DEFAULT_WORKTREE_ROOT
+    this.root = this.explicitRoot ?? asOptions?.fallbackWorktreeDirectory ?? DEFAULT_WORKTREE_ROOT
     this.backendClient = asOptions?.backendClient ?? null
     this.jobs = new Map()
     this.closed = false
@@ -244,7 +244,7 @@ async function remoteHeadBranch(cwd) {
   return branch ? branch.replace(/^[^/]+\//, '') : ''
 }
 export function registerWorktreeApi(ctx, config = {}) {
-  const creator = new WorktreeCreator(config.worktreeDirectory, { backendClient: config.backendClient })
+  const creator = new WorktreeCreator(config.worktreeDirectory, config)
   const inflightLedgers = new Map()
   const ledgerCache = new Map()
   const defaultLedgerCacheMs = Number.isFinite(config.ledgerCacheMs) && config.ledgerCacheMs > 0 ? config.ledgerCacheMs : 0

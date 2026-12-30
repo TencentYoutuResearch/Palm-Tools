@@ -519,6 +519,8 @@ impl Routing {
             .filter_map(|id| doc["tables"]["workspaces"][id.as_str()?]["path"].as_str())
             .chain(self.roster.bots.iter().flat_map(|bot| bot.authorized_workspaces()));
         for bot in &self.roster.bots {
+            if bot.authorized_workspaces().any(|path| private(profile, "", "", path)
+                || Path::new(path).canonicalize().is_ok_and(|p| excluded.contains(&p))) { continue; }
             if bot.main_session.as_ref().is_some_and(|main|
                 hidden(&main.session_id, self.session_workspace(&main.session_id).unwrap_or(""))) { continue; }
             scopes.insert(format!("bot:{}", bot.id));
@@ -996,10 +998,20 @@ mod tests {
             "scope_kind":"workspace", "scope_id":secret, "pa_private":true
         })).unwrap());
         let doc = json!({"global":{"workspaceIds":["a","b"]},"tables":{"workspaces":{"a":{"path":public},"b":{"path":secret}}}});
+        for bot in [
+            json!({"id":"bot_offline","main_session":{"runtime":"dsh","session_id":"offline"}}),
+            json!({"id":"bot_bound","workspaces":[public,secret]}),
+            json!({"id":"bot_default","default_cwd":secret}),
+        ] {
+            let mut row = bot;
+            row["name"] = row["id"].clone();
+            row["backend_key"] = json!("codex");
+            Arc::get_mut(&mut routing.directory).unwrap().roster.bots.push(serde_json::from_value(row).unwrap());
+        }
         let scopes = routing.pa_scopes("42", &profile, &doc);
         let mut identity = routing.identity("42", None);
         identity.authorized_scopes = scopes;
-        assert_eq!(identity.scopes(), ["bot:pa", "shared", "bot:bot_demo", "project:visible"]);
+        assert_eq!(identity.scopes(), ["bot:pa", "shared", "bot:bot_demo", "bot:bot_offline", "project:visible"]);
         assert_eq!(identity.default_scope.as_deref(), Some("bot:pa"));
         assert!(identity.project_scope.is_none() && identity.bot_scope.is_none());
         profile.private_scopes.push(serde_json::from_value(json!({

@@ -198,7 +198,7 @@
 
 <style>
   .backdrop { position: fixed; inset: 0; z-index: 1100; display: grid; place-items: center; padding: 20px; background: var(--bg-modal-backdrop); backdrop-filter: var(--blur-modal); }
-  .dialog { display: flex; flex-direction: column; width: min(620px, 94vw); max-height: min(760px, 86vh); overflow: hidden; border: 1px solid var(--bd-default); border-radius: var(--rad-lg); background: var(--bg-elevated); box-shadow: var(--sh-modal); color: var(--fg-primary); font: var(--fs-md) var(--font-ui); }
+  .dialog { display: flex; flex-direction: column; width: min(620px, 94vw); max-height: min(760px, 86vh); overflow: hidden; border: 1px solid var(--bd-default); border-radius: var(--rad-xl); background: var(--bg-dialog); box-shadow: var(--sh-modal); color: var(--fg-primary); font: var(--fs-md) var(--font-ui); }
   header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 18px; border-bottom: 1px solid var(--bd-default); }
   .title { display: flex; align-items: center; gap: 10px; min-width: 0; }
   .title > div { min-width: 0; }
@@ -225,7 +225,7 @@
   .button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 0 12px; border: 1px solid var(--bd-default); border-radius: var(--rad-sm); font: var(--fs-sm) var(--font-ui); cursor: pointer; }
   .button.secondary { background: transparent; color: var(--fg-secondary); }
   .button.secondary:hover:not(:disabled) { background: var(--bg-hover); color: var(--fg-primary); }
-  .button.primary { border-color: var(--acc); background: var(--acc); color: var(--fg-on-accent); }
+  .button.primary { border-color: var(--acc); background: var(--action); color: var(--fg-on-accent); }
   .button:disabled { opacity: .45; cursor: default; }
   .icon-button { display: grid; place-items: center; width: 32px; height: 32px; flex: none; padding: 0; border: 0; border-radius: var(--rad-sm); background: transparent; color: var(--fg-secondary); cursor: pointer; }
   .icon-button.bordered { border: 1px solid var(--bd-default); }

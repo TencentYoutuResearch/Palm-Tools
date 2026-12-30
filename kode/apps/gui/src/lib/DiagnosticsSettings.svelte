@@ -54,4 +54,5 @@
   .status { margin-top: 16px; font-size: var(--fs-sm); overflow-wrap: anywhere; }
   .error { margin-top: 16px; font-size: var(--fs-sm); color: var(--st-err); overflow-wrap: anywhere; }
   .hint { display: block; margin-top: 8px; font-size: 12px; }
+  .actions { padding: 14px; border: 1px solid var(--bd-default); background: var(--bg-card); border-radius: 14px; }
 </style>

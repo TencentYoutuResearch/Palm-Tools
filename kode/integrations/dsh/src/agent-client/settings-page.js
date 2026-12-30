@@ -412,7 +412,7 @@
           action: typeof openMemoryPage === 'function' && h(Button, { size: 'sm', variant: 'outline', onClick: () => openMemoryPage({ host: 'local', tab: 'facts' }) }, kodeT('打开共享记忆 ↗')) })),
       sessions: () => h(React.Fragment, null,
         h('div', { className: 'kode-settings-group', 'aria-label': '会话生命周期' },
-          h(SessionBehaviorSettings, { host: 'local', slots })),
+          h(SessionBehaviorSettings, { host: 'local', slots, close })),
         h('div', { className: 'kode-settings-group', 'aria-label': 'Git Worktree' },
           h(WorktreeSettings, { host: 'local', slots,
             action: typeof openWorktreesPage === 'function' && h(Button, { size: 'sm', variant: 'outline', onClick: () => openWorktreesPage() }, kodeT('打开 Worktree 管理 ↗')) }))),

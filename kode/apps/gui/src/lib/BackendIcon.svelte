@@ -75,7 +75,7 @@
     background: color-mix(in srgb, var(--fg-secondary) 12%, transparent);
     color: var(--fg-secondary);
     font-size: 9px;
-    font-weight: var(--fw-bold);
+    font-weight: var(--fw-semi);
     line-height: 1;
     font-family: var(--font-ui);
   }

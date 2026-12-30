@@ -196,7 +196,7 @@
   .pill { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 12px; border: 1px solid var(--bd-default); border-radius: 999px; background: var(--bg-card); color: var(--fg-primary); font: var(--fs-xs) var(--font-ui); font-variant-numeric: tabular-nums; cursor: pointer; box-shadow: 0 2px 8px rgb(0 0 0 / 10%); }
   .pill:hover, .pill.active { border-color: var(--acc-soft); }
   .live { width: 6px; height: 6px; border-radius: 50%; background: var(--st-busy); animation: pulse 1.4s ease-in-out infinite; }
-  .panel { position: absolute; bottom: calc(100% + 2px); left: 50%; z-index: 5; box-sizing: border-box; width: min(520px, calc(100% - 40px)); max-height: min(380px, 55vh); overflow: auto; padding: 8px; border: 1px solid var(--bd-default); border-radius: var(--rad-lg); background: var(--bg-card); box-shadow: 0 10px 28px rgb(0 0 0 / 18%); transform: translateX(-50%); }
+  .panel { position: absolute; bottom: calc(100% + 2px); left: 50%; z-index: 5; box-sizing: border-box; width: min(520px, calc(100% - 40px)); max-height: min(380px, 55vh); overflow: auto; padding: 8px; border: 1px solid var(--bd-default); border-radius: var(--rad-xl); background: var(--bg-card); box-shadow: 0 10px 28px rgb(0 0 0 / 18%); transform: translateX(-50%); }
   h4 { margin: 6px 8px 4px; color: var(--fg-tertiary); font-size: var(--fs-xs); font-weight: 500; }
   .row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; align-items: center; gap: 10px; width: 100%; padding: 8px; border: 0; border-radius: var(--rad-md); background: none; color: var(--fg-primary); font: var(--fs-sm) var(--font-ui); text-align: left; cursor: pointer; }
   .row:hover { background: var(--bg-chip); }

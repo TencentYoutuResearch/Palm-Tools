@@ -41,6 +41,7 @@
   import BackendIcon from './BackendIcon.svelte'
   import KodeBrandLockup from './KodeBrandLockup.svelte'
   import { isAbsoluteSessionCwd } from './session_history_path'
+  import { currentLocale, t } from './i18n'
 
   type Props = {
     backends: BackendInfo[]
@@ -64,6 +65,10 @@
   }
   let { backends, onSubmit, errorMessage = null, workspaceCwd, workspaceEndpoint }: Props = $props()
   const lastSelection = rememberedSelection()
+  const tr = (key: string) => {
+    void $currentLocale
+    return t(key)
+  }
 
   /// 单视图下拉的一个选项。value 是复合值:local 与 remote 会有同名 key
   /// (claude / codex 等),只用 b.key 会串台,所以带上 endpoint 维度。
@@ -582,9 +587,9 @@
     <div class="setup-scroll">
       {#if errorMessage}
         <div class="start-error" role="alert">
-          <strong>无法启动会话</strong>
+          <strong>{tr('app.sessionStart.title')}</strong>
           <span>{errorMessage}</span>
-          <small>检查命令路径或工作目录后重试；这不会影响左侧已有会话。</small>
+          <small>{tr('app.sessionStart.hint')}</small>
         </div>
       {/if}
 
@@ -908,21 +913,21 @@
     color: var(--fg-secondary);
   }
   .ep-msg.ep-err {
-    color: var(--st-err, #ef4444);
+    color: var(--st-err);
   }
 
   /* === 单视图表单 === */
   .badge {
     margin: 0 0 var(--sp-2);
     font-size: var(--fs-xs);
-    color: var(--st-info, #8FD3FF);
+    color: var(--st-info);
     display: inline-flex;
     align-items: center;
     gap: 6px;
     padding: 4px 10px;
-    border: 1px solid color-mix(in srgb, var(--st-info, #8FD3FF) 36%, transparent);
+    border: 1px solid color-mix(in srgb, var(--st-info) 36%, transparent);
     border-radius: 999px;
-    background: color-mix(in srgb, var(--st-info, #8FD3FF) 10%, transparent);
+    background: color-mix(in srgb, var(--st-info) 10%, transparent);
     align-self: flex-start;
     font-family: var(--font-mono);
     letter-spacing: 0.02em;
@@ -932,8 +937,8 @@
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--st-info, #8FD3FF);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--st-info, #8FD3FF) 24%, transparent);
+    background: var(--st-info);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--st-info) 24%, transparent);
     flex-shrink: 0;
   }
   .badge code {
@@ -1041,13 +1046,13 @@
     gap: 4px;
     margin: 0 0 var(--sp-4);
     padding: 10px 12px;
-    border: 1px solid color-mix(in srgb, var(--st-err, #ef4444) 34%, transparent);
+    border: 1px solid color-mix(in srgb, var(--st-err) 34%, transparent);
     border-radius: var(--rad-md);
-    background: color-mix(in srgb, var(--st-err, #ef4444) 8%, var(--bg-elevated));
+    background: color-mix(in srgb, var(--st-err) 8%, var(--bg-elevated));
     color: var(--fg-secondary);
     font-size: var(--fs-sm);
   }
-  .start-error strong { color: var(--st-err, #ef4444); }
+  .start-error strong { color: var(--st-err); }
   .start-error small { color: var(--fg-tertiary); }
   @keyframes model-spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .model-refresh .spinning { animation: none; } }
@@ -1161,7 +1166,7 @@
   }
   .btn:hover { background: var(--bg-tab-hover); color: var(--fg-primary); }
   .btn.primary {
-    background: var(--acc);
+    background: var(--action);
     color: var(--fg-on-accent);
     border-color: var(--acc);
     font-weight: var(--fw-med);
@@ -1178,7 +1183,7 @@
   }
   .btn.primary:disabled,
   .btn.primary:disabled:hover {
-    background: var(--acc);
+    background: var(--action);
     color: var(--fg-on-accent);
     filter: none;
   }
@@ -1213,7 +1218,7 @@
     color: var(--fg-secondary);
   }
   .sh-msg.sh-err {
-    color: var(--st-err, #ef4444);
+    color: var(--st-err);
   }
   .sh-msg.sh-muted {
     color: var(--fg-tertiary);

@@ -140,19 +140,19 @@
 </dialog>
 
 <style>
-  dialog { width: min(660px, 90vw); max-height: 80vh; overflow-y: auto; color: var(--fg, #ddd); background: var(--bg, #242424); border: 1px solid var(--border-subtle, #484848); border-radius: 12px; padding: 20px; }
-  dialog::backdrop { background: #0008; }
+  dialog { width: min(660px, 90vw); max-height: 80vh; overflow-y: auto; color: var(--fg-primary); background: var(--bg-dialog); border: 1px solid var(--bd-default); border-radius: 18px; padding: 20px; }
+  dialog::backdrop { background: var(--bg-modal-backdrop); }
   header, footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   h2 { margin: 0; font-size: 17px; }
   .layout { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 3fr); gap: 18px; margin-top: 18px; }
   nav, fieldset, label { display: grid; align-content: start; gap: 8px; }
   fieldset { border: 0; padding: 0; margin: 0; min-width: 0; gap: 12px; }
-  button, input, select, textarea { font: inherit; color: inherit; background: var(--surface, #303030); border: 1px solid var(--border-subtle, #515151); border-radius: 5px; padding: 6px 8px; }
+  button, input, select, textarea { font: inherit; color: inherit; background: var(--bg-card); border: 1px solid var(--bd-default); border-radius: 9px; padding: 6px 8px; }
   button { cursor: pointer; }
-  button[aria-pressed="true"] { background: var(--surface-active, #454545); }
+  button[aria-pressed="true"] { background: var(--acc-soft); }
   .binding-toggle { display: flex; align-items: center; }
-  .inferred { border: 1px dashed var(--border-subtle, #515151); border-radius: 5px; padding: 8px; }
+  .inferred { border: 1px dashed var(--bd-default); border-radius: 9px; padding: 8px; }
   .inferred-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .inferred-row span { flex: 1 1 100%; overflow-wrap: anywhere; }
-  .danger { color: var(--error, #ff8989); }
+  .danger { color: var(--st-err); }
 </style>

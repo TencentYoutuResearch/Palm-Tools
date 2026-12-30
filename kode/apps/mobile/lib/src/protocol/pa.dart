@@ -1186,8 +1186,8 @@ class PaConfigInfo {
       sopRulesCount = (j['sop_rules_count'] as num?)?.toInt() ?? 0,
       homeDir = j['home_dir'] as String? ?? '',
       auditGithubPrs = j['audit_github_prs'] == true,
-      proxyEnabled = j['proxy_enabled'] == true,
-      defaultAutonomyCap = j['default_autonomy_cap'] as String? ?? 'observe',
+      proxyEnabled = j['proxy_enabled'] != false,
+      defaultAutonomyCap = j['default_autonomy_cap'] as String? ?? 'alter_ego',
       autoAuditOnDelivery = j['auto_audit_on_delivery'] == true,
       reflectionEnabled = j['reflection_enabled'] as bool? ?? false,
       reflectionCron = j['reflection_cron'] as String? ?? '0 23 * * *',
@@ -1314,8 +1314,12 @@ class PaDecisionQueue {
 }
 
 class PaDecisionReceipt {
-  final String id, policyId, title, reason, answer;
+  final String id, policyId, title, reason, answer, basis, partner;
+  final List<String> memoryIds;
   PaDecisionReceipt.fromJson(Map<String,dynamic> j):
+    basis = j['basis'] as String? ?? 'policy',
+    partner = j['partner_id'] as String? ?? '',
+    memoryIds = (j['memory_ids'] as List? ?? []).whereType<String>().toList(),
     id=j['receipt_id'] as String, policyId=j['policy_id'] as String,
     title=j['title'] as String, reason=j['reason'] as String, answer=j['answer'] as String? ?? '';
 }

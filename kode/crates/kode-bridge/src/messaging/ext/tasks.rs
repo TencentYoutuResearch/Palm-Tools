@@ -136,6 +136,7 @@ pub(crate) struct Input {
     pub(super) detail: Option<String>,
     pub(super) status: Option<String>,
     pub(super) reason: Option<String>,
+    pub(super) note: Option<String>,
     #[serde(deserialize_with = "task_payload")]
     pub(super) payload: Option<Value>,
     /// Milliseconds; `0` clears it.
@@ -431,7 +432,7 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
     }
     let original_reason = task.reason.clone();
     let reason_supplied = input.reason.is_some();
-    let decision_note = input.reason.as_deref().map(str::trim).unwrap_or("").chars().take(500).collect::<String>();
+    let decision_note = input.note.as_deref().or(input.reason.as_deref()).map(str::trim).unwrap_or("").chars().take(500).collect::<String>();
     if let Some(reason) = text(input.reason, 500, "原因")? {
         task.reason = reason;
     }
@@ -543,7 +544,7 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         && was == BotTaskStatus::NeedsUser.as_str()
         && (task.status == BotTaskStatus::InProgress.as_str()
             || task.status == BotTaskStatus::Cancelled.as_str());
-    if is_user_decision && reason_supplied && decision_note.is_empty() {
+    if is_user_decision && reason_supplied && task.reason.trim().is_empty() {
         // Older clients sent an empty reason when accepting a task. Preserve
         // the context that explained why the task was waiting.
         task.reason = original_reason;
@@ -1103,12 +1104,12 @@ pub(crate) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
         Change::Upsert { task } => {
             // Only this owner endpoint may attribute an edit to the human.
             let before = task.id.as_deref().map(|id| hub.ext.store.task(id)).transpose()?.flatten();
-            let note = task.reason.as_ref().or(task.detail.as_ref()).cloned().unwrap_or_default();
+            let note = task.note.clone().unwrap_or_default();
             let saved = upsert(hub, task)?;
             if let Some(old) = before.filter(|old| old.status == "needs_user") {
                 let action = match saved.status.as_str() {
                     "cancelled" => "cancel",
-                    "needs_user" if old.reason == saved.reason && old.detail == saved.detail => "",
+                    "needs_user" if note.trim().is_empty() && old.reason == saved.reason && old.detail == saved.detail => "",
                     "needs_user" => "note",
                     "in_progress" => "resume",
                     _ => "",

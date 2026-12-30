@@ -5,6 +5,7 @@
   import { BOT_CHILD_PAGE_SIZE, childSessionPage } from './bot_sidebar'
   import type { TabInfo } from './sessions'
   import type { BotRecord } from './ipc'
+  import { currentLocale, t, type Params } from './i18n'
 
   export type BotEntry = {
     bot: BotRecord
@@ -24,12 +25,16 @@
   }
 
   let { entries, compact = false, canManage = false, onSelect, onSelectSession, onManage }: Props = $props()
+  const tr = (key: string, params?: Params) => {
+    void $currentLocale
+    return t(key, params)
+  }
   let collapsed = $state(false)
   let expandedLimits = $state<Record<string, number>>({})
 </script>
 
 {#if entries.length > 0 || (canManage && !compact)}
-  <section class="bot-nest" class:compact aria-label="伙伴">
+  <section class="bot-nest" class:compact aria-label={tr('botRoster.partners')}>
     {#if !compact}
       <div class="bot-nest-head">
         <button
@@ -41,15 +46,15 @@
           <span class="bot-nest-chevron">
             <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} size={12} />
           </span>
-          <span class="bot-nest-title">伙伴</span>
+          <span class="bot-nest-title">{tr('botRoster.partners')}</span>
           <span class="bot-nest-count">{entries.length}</span>
         </button>
         {#if canManage && onManage}
           <button
             type="button"
             class="bot-nest-manage"
-            title="管理伙伴"
-            aria-label="管理伙伴"
+            title={tr('desktopBots.manage')}
+            aria-label={tr('desktopBots.manage')}
             onclick={onManage}
           >
             <Icon name="settings" size={12} />
@@ -108,8 +113,8 @@
                   {#if (entry.bot.notification_unread ?? 0) > 0}
                     <span
                       class="bot-unread"
-                      title={`${entry.bot.notification_unread} 条未读通知`}
-                      aria-label={`${entry.bot.notification_unread} 条未读通知`}
+                      title={tr('botRoster.unread', { count: entry.bot.notification_unread })}
+                      aria-label={tr('botRoster.unread', { count: entry.bot.notification_unread })}
                     >{entry.bot.notification_unread! > 99 ? '99+' : entry.bot.notification_unread}</span>
                   {/if}
                 </span>
@@ -120,8 +125,8 @@
             {:else if (entry.bot.notification_unread ?? 0) > 0}
               <span
                 class="bot-unread compact"
-                title={`${entry.bot.notification_unread} 条未读通知`}
-                aria-label={`${entry.bot.notification_unread} 条未读通知`}
+                title={tr('botRoster.unread', { count: entry.bot.notification_unread })}
+                aria-label={tr('botRoster.unread', { count: entry.bot.notification_unread })}
               >{entry.bot.notification_unread! > 99 ? '99+' : entry.bot.notification_unread}</span>
             {/if}
           </button>
@@ -136,16 +141,16 @@
                   <button
                     type="button"
                     class="bot-child-more"
-                    title={`再显示 ${page.nextStep} 条，剩余 ${page.remaining} 条`}
+                    title={tr('botRoster.showMore', { next: page.nextStep, remaining: page.remaining })}
                     onclick={() => (expandedLimits[entry.bot.id] = page.nextLimit)}
-                  >更多 ({page.shown}/{page.total})</button>
+                  >{tr('botRoster.more', { shown: page.shown, total: page.total })}</button>
                 {/if}
                 {#if page.canCollapse}
                   <button
                     type="button"
                     class="bot-child-more bot-child-collapse"
                     onclick={() => (expandedLimits[entry.bot.id] = BOT_CHILD_PAGE_SIZE)}
-                  >收起</button>
+                  >{tr('botRoster.collapse')}</button>
                 {/if}
               </div>
             {/if}
@@ -160,7 +165,7 @@
   .bot-child { margin-left: 24px; text-align: left; color: inherit; background: transparent; border: 0; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; padding: 2px 4px; border-radius: 5px; }
   .bot-child:hover { text-decoration: underline; background: var(--bg-hover, rgba(128, 128, 128, 0.1)); }
   .bot-child-actions { display: flex; align-items: center; gap: 8px; margin-left: 24px; padding: 2px 4px; }
-  .bot-child-more { background: transparent; border: 0; padding: 1px 0; cursor: pointer; font-size: 11px; color: var(--text-muted, #8b949e); font-variant-numeric: tabular-nums; }
+  .bot-child-more { background: transparent; border: 0; padding: 1px 0; cursor: pointer; font-size: 11px; color: var(--fg-tertiary); font-variant-numeric: tabular-nums; }
   .bot-child-more:hover { color: var(--text-primary, inherit); text-decoration: underline; }
   .bot-child-collapse { opacity: 0.85; }
 
@@ -185,7 +190,7 @@
     gap: 5px;
     background: none;
     border: none;
-    color: var(--text-muted, #8b949e);
+    color: var(--fg-tertiary);
     font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.04em;
@@ -215,7 +220,7 @@
     border: none;
     border-radius: 6px;
     background: transparent;
-    color: var(--text-muted, #8b949e);
+    color: var(--fg-tertiary);
     cursor: pointer;
   }
   .bot-nest-manage:hover {
@@ -251,8 +256,8 @@
     background: var(--bg-hover, rgba(128, 128, 128, 0.12));
   }
   .bot-card.active {
-    border-color: color-mix(in srgb, var(--accent, #5b8def) 55%, transparent);
-    background: color-mix(in srgb, var(--accent, #5b8def) 14%, transparent);
+    border-color: color-mix(in srgb, var(--acc) 55%, transparent);
+    background: color-mix(in srgb, var(--acc) 14%, transparent);
   }
   .bot-card.has-banner {
     border-color: rgba(255, 255, 255, 0.08);
@@ -275,9 +280,9 @@
     inset: 0;
     background: linear-gradient(
       90deg,
-      color-mix(in srgb, var(--bg-sidebar, #16181d) 82%, transparent) 0%,
-      color-mix(in srgb, var(--bg-sidebar, #16181d) 58%, transparent) 55%,
-      color-mix(in srgb, var(--bg-sidebar, #16181d) 36%, transparent) 100%
+      color-mix(in srgb, var(--bg-sidebar) 82%, transparent) 0%,
+      color-mix(in srgb, var(--bg-sidebar) 58%, transparent) 55%,
+      color-mix(in srgb, var(--bg-sidebar) 36%, transparent) 100%
     );
     pointer-events: none;
   }
@@ -294,14 +299,14 @@
     width: 8px;
     height: 8px;
     border-radius: 999px;
-    border: 1.5px solid var(--bg-sidebar, #16181d);
-    background: #6b7280;
+    border: 1.5px solid var(--bg-sidebar);
+    background: var(--fg-tertiary);
   }
   .bot-dot.running {
-    background: #22c55e;
+    background: var(--st-ok);
   }
   .bot-dot.awaiting {
-    background: #f59e0b;
+    background: var(--st-warn);
   }
   .bot-meta {
     position: relative;
@@ -331,7 +336,7 @@
     padding: 0 5px;
     border-radius: 999px;
     background: rgba(128, 128, 128, 0.2);
-    color: var(--text-muted, #9ca3af);
+    color: var(--fg-tertiary);
     flex-shrink: 0;
   }
   .bot-unread {
@@ -341,7 +346,7 @@
     min-width: 15px;
     padding: 0 4px;
     border-radius: 999px;
-    background: var(--accent, #5b8def);
+    background: var(--acc);
     color: #fff;
     text-align: center;
     flex-shrink: 0;
@@ -354,7 +359,7 @@
   }
   .bot-sub {
     font-size: 11px;
-    color: var(--text-muted, #8b949e);
+    color: var(--fg-tertiary);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

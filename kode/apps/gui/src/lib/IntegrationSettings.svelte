@@ -313,7 +313,7 @@
   section { max-width: 680px; }
   h2 { margin: 0 0 8px; font-size: 19px; font-weight: 600; }
   .description { margin: 0 0 24px; color: var(--fg-tertiary); line-height: 1.6; }
-  .feature { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 18px 0; border-bottom: 1px solid var(--bd-default); }
+  .feature { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 14px; margin-bottom: 10px; border-radius: 14px; background: var(--bg-card); border: 1px solid var(--bd-default); }
   .feature.stack { flex-direction: column; align-items: stretch; gap: 12px; }
   .feature > div { min-width: 0; }
   .digest-heading, .digest-row { display: flex; justify-content: space-between; align-items: center; gap: 12px 24px; }
@@ -343,10 +343,10 @@
   .ttl-select { flex: none; padding: 6px 10px; border: 1px solid var(--bd-default); border-radius: 6px; background: var(--bg-elevated); color: inherit; font-size: 13px; }
   h3 { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
   .feature p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--fg-tertiary); }
-  .toggle { flex: none; display: flex; align-items: center; width: 38px; height: 22px; padding: 3px; border: 1px solid var(--bd-default); border-radius: 12px; background: var(--bg-elevated); cursor: pointer; }
+  .toggle { flex: none; display: flex; align-items: center; width: 34px; height: 18px; padding: 1px; border: 1px solid var(--bd-default); border-radius: 12px; background: var(--bg-elevated); cursor: pointer; }
   .toggle span { width: 14px; height: 14px; border-radius: 50%; background: var(--fg-tertiary); }
-  .toggle.enabled { background: var(--acc); border-color: var(--acc); justify-content: flex-end; }
-  .toggle.enabled span { background: var(--bg-base); }
+  .toggle.enabled { background: var(--action); border-color: var(--action); justify-content: flex-end; }
+  .toggle.enabled span { background: white; }
   button:focus-visible { outline: 2px solid var(--acc); outline-offset: 3px; }
   button:disabled { opacity: .55; cursor: wait; }
   .error { color: var(--st-err); overflow-wrap: anywhere; }

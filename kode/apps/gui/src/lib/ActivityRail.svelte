@@ -245,7 +245,7 @@
     padding: 0 4px;
     box-sizing: border-box;
     border-radius: 8px;
-    background: var(--acc);
+    background: var(--action);
     color: var(--fg-on-accent);
     font: 600 9.5px/15px var(--font-ui);
     text-align: center;
@@ -257,7 +257,7 @@
     place-items: center;
     overflow: hidden;
     border-radius: 50%;
-    background: var(--acc);
+    background: var(--action);
     color: var(--fg-on-accent);
     font: 700 var(--fs-sm) var(--font-ui);
   }

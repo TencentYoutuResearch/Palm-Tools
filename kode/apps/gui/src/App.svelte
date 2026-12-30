@@ -436,15 +436,15 @@
     const detail = error instanceof Error ? error.message : String(error)
     const normalized = detail.toLowerCase()
     if (normalized.includes('spawn child failed') || normalized.includes('enoent') || normalized.includes('not found')) {
-      return '找不到 Codex CLI。请确认已安装 Codex CLI，并在 设置 → Backends 中检查命令路径；如果刚安装过 CLI，请重启应用后再试。'
+      return tr('app.sessionStart.notFound')
     }
     if (normalized.includes('permission denied') || normalized.includes('access is denied')) {
-      return 'Codex CLI 没有启动权限。请检查 CLI 文件权限，或在 设置 → Backends 中改用可执行文件的完整路径。'
+      return tr('app.sessionStart.permission')
     }
     if (normalized.includes('cwd') || normalized.includes('working directory') || normalized.includes('directory')) {
-      return '工作目录不可用。请返回并选择一个存在且有权限访问的目录后重试。'
+      return tr('app.sessionStart.cwd')
     }
-    return 'Codex 会话启动失败。请检查 CLI 配置、模型和工作目录后重试。'
+    return tr('app.sessionStart.fallback')
   }
   /** Phase 11.6:已配置的远端 endpoint 列表(含 connected 状态),用于状态栏指示器。
    * 不轮询 —— endpoint 变化时 EndpointDialog 关闭时手动刷新;connected 指向 WS 上线。
@@ -1260,10 +1260,10 @@
     }
     if (anchorEl) {
       const r = anchorEl.getBoundingClientRect()
-      // 菜单宽度约 168px,高度约 120px(3 项 + padding)。右侧对齐锚点右边缘。
+      // Reserve room for the optional restore action and keep the menu onscreen.
       const menuW = 168
-      const menuH = 130
-      const right = window.innerWidth - r.right
+      const menuH = 164
+      const right = Math.min(window.innerWidth - menuW - 4, window.innerWidth - r.right)
       const spaceBelow = window.innerHeight - r.bottom
       const flipUp = spaceBelow < menuH + 8 && r.top > menuH + 8
       const top = flipUp ? r.top - menuH - 4 : r.bottom + 4
@@ -2361,6 +2361,14 @@
         extensions: () => startExtensionWatch(onExtensionViewAction),
       }, advanceBoot, waitForInitializationRetry)
       if (needsSetup) await runSetup()
+      // Probe only a first-time terminal choice. Custom engines may not be in the catalog.
+      if (needsSetup && $uiMode === 'tui') {
+        const catalog = await backendAdminIpc.catalog().catch(() => null)
+        if (!backends.length || (catalog?.length && backends.every(b =>
+          catalog.some(entry => entry.key === b.key && !entry.command_path)))) {
+          openSettings('backends')
+        }
+      }
       launchingView = $uiMode === 'view'
       advanceBoot(workspaceSteps.length)
       const viewRestore = launchingView ? startInitialView() : null
@@ -2482,6 +2490,12 @@
     }
   })
 
+  $effect(() => {
+    if (!isElectronHost) return
+    const dark = theme === 'dark' || (theme === 'system' && systemPrefersDark)
+    void invoke('window.setDarkBackground', { dark }).catch((e) => console.warn('Window background update failed', e))
+  })
+
   // Windows Electron uses the native Window Controls Overlay. Covers and Kode
   // chrome follow the app theme; the DSH view reports its own caption color.
   $effect(() => {
@@ -2489,8 +2503,8 @@
     const dark = theme === 'dark' || (theme === 'system' && systemPrefersDark)
     const cover = bootLoading || !!modeTarget || setupPanel === 'mode' || !!$switchProgress
     const palette = cover
-      ? { color: dark ? '#0d0f0e' : '#f7f7f3', symbolColor: dark ? '#edefeb' : '#171a18' }
-      : { color: dark ? '#111413' : '#ecede8', symbolColor: dark ? '#edefeb' : '#171a18' }
+      ? { color: dark ? '#151517' : '#FFFFFF', symbolColor: dark ? '#F2F3F5' : '#17191F' }
+      : { color: dark ? '#1B1B1C' : '#F9FAFB', symbolColor: dark ? '#F2F3F5' : '#17191F' }
     void invoke('window.setTitleBarOverlay', { ...palette, height: 32 }).catch(() => {})
   })
 
@@ -2521,14 +2535,12 @@
 
   /// 三态循环(命令面板 + PathsBanner 都用这个)。写盘失败也无妨,内存里照样切换。
   function cycleTheme() {
-    theme = theme === 'system' ? 'light' : theme === 'light' ? 'dark' : 'system'
-    ipc.setTheme(theme).catch((e) => console.warn('setTheme failed:', e))
+    setTheme(theme === 'system' ? 'light' : theme === 'light' ? 'dark' : 'system')
   }
 
   /// 反向(命令面板 ← 用)。
   function cycleThemePrev() {
-    theme = theme === 'system' ? 'dark' : theme === 'dark' ? 'light' : 'system'
-    ipc.setTheme(theme).catch((e) => console.warn('setTheme failed:', e))
+    setTheme(theme === 'system' ? 'dark' : theme === 'dark' ? 'light' : 'system')
   }
 
   /// PathsBanner 三态按钮组用 — 显式 set 到指定值。
@@ -2557,7 +2569,7 @@
           : tr('tab.status.exited'),
       }
     }
-    if (t.cold) return { cls: 'idle', text: '未启动' }
+    if (t.cold) return { cls: 'idle', text: tr('tab.status.notStarted') }
     // 等待用户操作覆盖 idle/busy(语义上"需要你");business 颜色用 attention
     if (t.attention) {
       return {
@@ -3088,7 +3100,6 @@
         {/if}
       </div>
     </div>
-    <div class="close-mask" aria-hidden="true"></div>
     <button
       class="more-btn"
       title={tr('tab.action.moreActions')}
@@ -3099,7 +3110,20 @@
     >
       <Icon name="more-horizontal" size={14} />
     </button>
-    {#if menuOpenId === t.id}
+    <button
+      class="close-btn"
+      title={tr('tab.action.closeTabTooltip')}
+      aria-label={tr('tab.action.closeTab')}
+      onclick={(e) => { e.stopPropagation(); requestCloseTab(t.id, t.title) }}
+    >
+      <Icon name="x" size={12} />
+    </button>
+  </div>
+{/snippet}
+
+{#if menuOpenId != null}
+  {@const t = $tabs.find(tab => tab.id === menuOpenId)}
+  {#if t}
       <div class="tab-menu" role="menu" style={menuStyle}>
         <button
           role="menuitem"
@@ -3141,16 +3165,7 @@
         </button>
       </div>
     {/if}
-    <button
-      class="close-btn"
-      title={tr('tab.action.closeTabTooltip')}
-      aria-label={tr('tab.action.closeTab')}
-      onclick={(e) => { e.stopPropagation(); requestCloseTab(t.id, t.title) }}
-    >
-      <Icon name="x" size={12} />
-    </button>
-  </div>
-{/snippet}
+{/if}
 
 <svelte:window ondragover={(event) => { if (hasExternalFileDrag([...(event.dataTransfer?.types ?? [])])) event.preventDefault() }} ondrop={(event) => { if (!event.defaultPrevented) onOverlayDrop(event) }} ondragend={() => { dragOver = false }} onmousemove={settleDragOver} onpointerdown={settleDragOver} onfocus={settleDragOver} onkeydown={onKey} oncontextmenu={onContextMenu} onmessage={onSpecOpsMessage} onclick={onGlobalClick} />
 
@@ -3540,9 +3555,9 @@
     {/if}
     {#if bootError}
       <div class="main-error">
-        <strong>部分功能暂时不可用</strong>
-        <span>应用初始化没有完成，但你仍可以使用左侧栏并重试新建会话。</span>
-        <button class="btn-ghost" onclick={() => (bootError = null)}>关闭提示</button>
+        <strong>{tr('app.bootError.title')}</strong>
+        <span>{tr('app.bootError.detail')}</span>
+        <button class="btn-ghost" onclick={() => (bootError = null)}>{tr('app.bootError.dismiss')}</button>
       </div>
     {/if}
     {/if}
@@ -3623,8 +3638,8 @@
                Rust IPC for a session that does not exist yet. -->
           <div class="cold-session" role="status">
             <span class="parked-spinner" aria-hidden="true"></span>
-            <strong>会话已保存，点开后按需恢复</strong>
-            <span>恢复前不会常驻 CLI 进程</span>
+            <strong>{tr('app.coldSession.title')}</strong>
+            <span>{tr('app.coldSession.detail')}</span>
           </div>
         {:else if tab?.transportKind === 'acp'}
           <StructuredSession
@@ -3781,7 +3796,7 @@
     {#if customWindowsCaption}<WindowsWindowControls />{/if}
     {#if isWindows}{@render windowsCaption(isElectronHost)}{/if}
     {#if !switchFailure}
-      <SwitchProgressOverlay progress={coverProgress} launch={launchingView} />
+      <SwitchProgressOverlay progress={coverProgress} launch={launchingView} retry={coverProgress.to === 'view' ? retryViewSwitch : undefined} />
     {/if}
   </div>
 {:else if bootLoading}
@@ -3795,7 +3810,6 @@
         <button class="btn-ghost retry-setup" onclick={retryInitialization}>{tr('extensions.switch.retry')}</button>
       </section>
     {:else}
-      <span role="status">{tr(bootStep < workspaceSteps.length ? 'app.startup.preparing' : 'app.startup.tui')}</span>
       <StartupProgress steps={bootSteps} current={bootStep} />
     {/if}
   </div>
@@ -3847,6 +3861,8 @@
 {#if settingsOpen}
   <SettingsPanel
     initialTab={settingsTab}
+    {theme}
+    onThemeChange={setTheme}
     mode={$uiMode}
     {dshIssue}
     onSwitchMode={(mode) => {
@@ -3987,20 +4003,20 @@
     <div
       class="prompt-preview-dialog"
       role="dialog"
-      aria-label="kode-memory prompt 预览"
+      aria-label={tr('app.memoryPrompt.dialogAria')}
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => e.stopPropagation()}
       tabindex="-1"
     >
       <header>
-        <strong>kode-memory 注入预览</strong>
+        <strong>{tr('app.memoryPrompt.title')}</strong>
         <span class="meta">
           {#if memoryPromptEnabled}
-            <Icon name="check" /> 启用中
+            <Icon name="check" /> {tr('app.memoryPrompt.enabled')}
           {:else}
-            <Icon name="x" /> 已禁用
+            <Icon name="x" /> {tr('app.memoryPrompt.disabled')}
           {/if}
-          · {memoryPromptBytes} B · 下次新建 tab 生效
+          · {memoryPromptBytes} B · {tr('app.memoryPrompt.nextTabHint')}
         </span>
         <button onclick={() => (memoryPromptPreviewText = null)} aria-label="close">×</button>
       </header>
@@ -4023,7 +4039,7 @@
 <!-- 文件拖入窗口时的高亮遮罩(覆盖整个窗口:sidebar + 终端 + inspector) -->
 {#if dragOver}
   <div class="drag-drop-overlay" aria-hidden="true">
-    <span>松开以插入 @path 到当前会话</span>
+    <span>{tr('app.dragOverlay.hint')}</span>
   </div>
 {/if}
 
@@ -4140,7 +4156,7 @@
     box-shadow: var(--sh-lg);
   }
   .specops-error strong { grid-column: 1; color: var(--st-err); }
-  .specops-error span { grid-column: 1; color: var(--fg-muted); font-size: var(--fs-sm); }
+  .specops-error span { grid-column: 1; color: var(--fg-tertiary); font-size: var(--fs-sm); }
   .specops-error button { grid-column: 2; grid-row: 1 / 3; align-self: center; }
   /* 宽度由 inline style(--inspector-w,拖拽状态)驱动;这里留个兜底默认值 */
   .root.inspector-open { --inspector-w: 420px; }
@@ -4654,7 +4670,7 @@
     color: color-mix(in srgb, var(--acc) 70%, var(--fg-secondary));
   }
   .ws-group-header .ws-icon.remote {
-    color: color-mix(in srgb, var(--st-info, #8fd3ff) 82%, var(--fg-secondary));
+    color: color-mix(in srgb, var(--st-info) 82%, var(--fg-secondary));
   }
   .ws-group-header .ws-icon.remote::after {
     content: '';
@@ -4665,7 +4681,7 @@
     height: 5px;
     border: 1px solid var(--bg-sidebar);
     border-radius: 999px;
-    background: color-mix(in srgb, var(--st-info, #8fd3ff) 92%, var(--acc));
+    background: color-mix(in srgb, var(--st-info) 92%, var(--acc));
   }
   .ws-group-header .ws-title {
     flex: 1;
@@ -4905,7 +4921,6 @@
   }
   .sidebar.compact .tab-body { display: none; }
   .sidebar.compact .close-btn { display: none; }
-  .sidebar.compact .close-mask { display: none; }
   .sidebar.compact .compact-only { display: none; }
   .sidebar.compact .status-dot { margin-top: 0; }
   /* tile-idx:浮在 tile 左下角的小 chip,不挡 icon 中心像素。
@@ -4950,7 +4965,7 @@
     align-items: center;
     justify-content: center;
     font-size: 7.5px;
-    font-weight: var(--fw-bold);
+    font-weight: var(--fw-semi);
     color: var(--fg-on-accent);
     border: 1px solid var(--bg-sidebar);
     z-index: 3;
@@ -5033,9 +5048,8 @@
     justify-content: center; /* 46px 整体行高内对齐 34px avatar 与两行信息 */
     gap: 0;
   }
-  /* close-btn 浮在 .tab-title-row 右侧(absolute),不再给 title-row 恒定 padding-right。
-   * 标题可延伸到完整宽度,空间利用率最大化;hover/active 时 close-btn 淡入并遮住标题尾部
-   * (标题本身有 ellipsis,被遮的几个字在 hover 态下不影响识别)。*/
+  /* Reserve the trailing controls only while they are visible. */
+  .tab:hover .tab-body, .tab:has(.more-btn[aria-expanded="true"]) .tab-body { padding-right: 56px; }
   .tab-title-row {
     display: flex;
     align-items: center;
@@ -5114,7 +5128,7 @@
     white-space: nowrap;
     border: 1px solid transparent;
   }
-  .chip-codebuddy { background: rgba(159, 232, 112, 0.12); color: var(--acc); border-color: rgba(159, 232, 112, 0.25); }
+  .chip-codebuddy { background: rgba(138, 180, 248, 0.12); color: var(--acc); border-color: rgba(138, 180, 248, 0.25); }
   .chip-claude    { background: rgba(230, 180, 80, 0.12); color: var(--st-warn); border-color: rgba(230, 180, 80, 0.25); }
   .chip-other     { background: var(--bg-tab-hover); color: var(--fg-secondary); border-color: var(--bd-default); }
   .chip-model {
@@ -5150,42 +5164,6 @@
   }
   .exited-tag { color: var(--st-warn); margin-left: auto; font-size: var(--fs-xs); }
 
-  /* 右侧渐变蒙版 + 关闭按钮。
-   * 设计意图:
-   *   - 默认完全不显示(包括 active tab),只在 hover 这个 tab 时淡入
-   *   - X 落在 tab 最右侧,会盖住标题尾部/chips —— 渐变蒙版托底,让 X 浮在
-   *     "干净背景"上,而不是直接叠在文字上读不清
-   *   - 蒙版与按钮解耦:.close-mask 只负责视觉(70px 渐变,pointer-events:none);
-   *     .close-btn 缩到 icon 本身大小(18×18),可点区域 = 图标本身
-   *   - X 本体:18×18 方形圆角(rad-sm)的 svg,hover button 时 svg 变红底反色
-   *   - 标题尾部在 hover 时被蒙版盖住是 OK 的:标题有 ellipsis,hover 态下用户关注关闭操作
-   *     鼠标移开蒙版消失,标题恢复完整
-   *
-   * 层叠(从底到顶):.close-mask(70px 渐变,pointer-events:none)
-   *                 → .close-btn(18×18 按钮,可点) → svg(hover 变红)
-   */
-  .close-mask {
-    position: absolute;
-    right: 0;
-    top: 0;
-    bottom: 0;
-    width: 60px;
-    background: linear-gradient(
-      to left,
-      var(--tab-mask-base) 0%,
-      color-mix(in srgb, var(--tab-mask-base) 94%, transparent) 48%,
-      color-mix(in srgb, var(--tab-mask-base) 58%, transparent) 78%,
-      transparent 100%
-    );
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity var(--t-fast);
-    z-index: 2;
-    border-radius: 0 calc(var(--rad-md) + 2px) calc(var(--rad-md) + 2px) 0;
-  }
-  .tab:hover .close-mask {
-    opacity: 1;
-  }
   .close-btn {
     position: absolute;
     right: 6px;
@@ -5227,10 +5205,6 @@
     color: var(--fg-on-accent);
   }
 
-  /* ===== ⋯ overflow 按钮 + 菜单 =====
-   * .more-btn 不单独画渐变 —— 右侧统一由 .close-mask 的 70px 渐变蒙版覆盖,
-   * 同时托住 ⋯ 和 X,避免两个渐变叠出断层。
-   */
   .more-btn {
     position: absolute;
     right: 36px;
@@ -5268,7 +5242,7 @@
   .more-btn:hover :global(svg),
   .more-btn[aria-expanded="true"] :global(svg) {
     background: color-mix(in srgb, var(--acc) 18%, transparent);
-    color: var(--fg-base);
+    color: var(--fg-primary);
     transform: translateY(-1px);
   }
   /* 菜单展开时锁定 ⋯ 可见,否则鼠标移到菜单时按钮会消失 */
@@ -5284,13 +5258,9 @@
     min-width: 168px;
     padding: 6px;
     overflow: visible;
-    border: 1px solid color-mix(in srgb, var(--acc) 18%, var(--bd-default));
-    border-radius: calc(var(--rad-lg) + 2px);
-    background:
-      linear-gradient(145deg,
-        color-mix(in srgb, var(--bg-sidebar) 92%, var(--fg-primary) 8%) 0%,
-        color-mix(in srgb, var(--bg-sidebar) 98%, black 8%) 100%),
-      var(--bg-sidebar);
+    border: 1px solid var(--bd-default);
+    border-radius: 11px;
+    background: color-mix(in srgb, var(--bg-dialog) 90%, transparent);
     box-shadow:
       0 18px 42px rgba(0, 0, 0, 0.38),
       0 4px 14px rgba(0, 0, 0, 0.28),
@@ -5328,12 +5298,12 @@
   .tab-menu button:hover {
     background: color-mix(in srgb, var(--acc) 13%, transparent);
     border-color: color-mix(in srgb, var(--acc) 22%, transparent);
-    color: var(--fg-base);
+    color: var(--fg-primary);
     transform: translateX(1px);
   }
   .tab-menu button:hover :global(svg) {
     background: color-mix(in srgb, var(--acc) 22%, transparent);
-    color: var(--fg-base);
+    color: var(--fg-primary);
   }
   .tab-menu button.danger:hover {
     background: color-mix(in srgb, var(--st-err) 16%, transparent);
@@ -5366,7 +5336,7 @@
     background: transparent;
     border: none;
     outline: none;
-    color: var(--fg-base);
+    color: var(--fg-primary);
     font: inherit;
     border-bottom: 1px solid var(--acc);
     padding: 0 2px;
@@ -5622,11 +5592,11 @@
     gap: var(--sp-3);
     padding: var(--sp-3) var(--sp-4);
     color: var(--fg-secondary);
-    background: color-mix(in srgb, var(--st-warn, #eab308) 8%, var(--bg-base));
-    border-bottom: 1px solid color-mix(in srgb, var(--st-warn, #eab308) 28%, transparent);
+    background: color-mix(in srgb, var(--st-warn) 8%, var(--bg-base));
+    border-bottom: 1px solid color-mix(in srgb, var(--st-warn) 28%, transparent);
     font-size: var(--fs-sm);
   }
-  .main-error strong { color: var(--st-warn, #eab308); }
+  .main-error strong { color: var(--st-warn); }
   .main-error span { flex: 1; }
 
   /* paths banner 浮层模式(有 tab 时)— 不挡住 term 太多 */
@@ -5718,7 +5688,7 @@
     transition: background var(--t-fast), border-color var(--t-fast);
   }
   .btn-primary {
-    background: var(--acc);
+    background: var(--action);
     color: var(--fg-on-accent);
     border-color: var(--acc);
     font-weight: var(--fw-semi);
@@ -5818,8 +5788,8 @@
     inset: 0;
     background: linear-gradient(
       180deg,
-      color-mix(in srgb, var(--bg-main, #101216) 76%, transparent) 0%,
-      color-mix(in srgb, var(--bg-main, #101216) 88%, transparent) 100%
+      color-mix(in srgb, var(--bg-base) 76%, transparent) 0%,
+      color-mix(in srgb, var(--bg-base) 88%, transparent) 100%
     );
     pointer-events: none;
     z-index: 0;

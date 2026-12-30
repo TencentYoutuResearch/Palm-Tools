@@ -387,3 +387,13 @@ fn tree_folds_children_hides_archived_and_applies_recent_window() {
     assert_eq!(view.archived[0].id, "archived");
     assert_eq!(view.total, 4);
 }
+
+#[test]
+fn archived_owner_alone_schedules_worktree_cleanup() {
+    let mut owner = session("settled");
+    owner.state = State::Archived;
+    owner.worktree = Some(Worktree { path: "/fixture/merged".into(), state: WorktreeState::Merged, ..Default::default() });
+    let planned = plan(&[owner], &policy(), 1_000, Mode::Apply);
+    assert!(has_work(&planned));
+    assert_eq!(planned.actions[0].kind, ActionKind::CleanupWorktree);
+}

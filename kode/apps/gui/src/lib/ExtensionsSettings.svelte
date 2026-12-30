@@ -183,7 +183,7 @@
     padding: var(--sp-2) var(--sp-3);
     background: var(--bg-card);
     border: 1px solid var(--bd-muted);
-    border-radius: var(--rad-md);
+    border-radius: var(--rad-lg);
     transition: border-color var(--t-fast), opacity var(--t-fast);
   }
   .item:hover {
@@ -307,7 +307,7 @@
     font-size: var(--fs-sm);
   }
   .btn.primary {
-    background: var(--acc);
+    background: var(--action);
     color: var(--fg-on-accent);
   }
   .btn.primary:hover:not(:disabled) {

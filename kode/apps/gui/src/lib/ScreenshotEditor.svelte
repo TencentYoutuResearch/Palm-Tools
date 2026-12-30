@@ -206,7 +206,7 @@
 <style>
   .backdrop { position: fixed; inset: 0; z-index: 1200; display: grid; place-items: center; padding: 0; background: var(--bg-modal-backdrop); }
   .dialog { position: relative; width: 100%; height: 100%; max-height: none; overflow: hidden; color: var(--fg-primary); background: #000; border: 0; border-radius: 0; }
-  header, footer { position: absolute; z-index: 3; display: flex; align-items: center; gap: 16px; padding: 10px 12px; border: 1px solid var(--bd-default); border-radius: var(--rad-lg); background: color-mix(in srgb, var(--bg-elevated) 92%, transparent); box-shadow: var(--sh-popover); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+  header, footer { position: absolute; z-index: 3; display: flex; align-items: center; gap: 16px; padding: 10px 12px; border: 1px solid var(--bd-default); border-radius: var(--rad-lg); background: color-mix(in srgb, var(--bg-elevated) 92%, transparent); box-shadow: var(--sh-md); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
   header { top: 12px; left: 50%; width: min(620px, calc(100% - 24px)); justify-content: space-between; transform: translateX(-50%); }
   h2 { margin: 0; font-size: var(--fs-md); }
   p { margin: 3px 0 0; color: var(--fg-secondary); font-size: var(--fs-xs); }
@@ -228,8 +228,8 @@
   footer button { min-width: 82px; padding: var(--sp-2) var(--sp-3); border: 1px solid var(--bd-default); border-radius: var(--rad-md); color: var(--fg-primary); background: var(--bg-input); font: inherit; cursor: pointer; }
   footer button:hover:not(:disabled) { background: var(--bg-tab-hover); } footer button:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
   footer button:disabled { opacity: .55; cursor: default; }
-  footer .primary { border-color: var(--acc); color: var(--fg-on-accent); background: var(--acc); font-weight: var(--fw-med); }
-  @media (max-width: 620px) { .backdrop { padding: 0; } .dialog { width: 100%; max-height: 100vh; height: 100vh; border-radius: 0; } header { top: 8px; width: calc(100% - 16px); } footer { right: 8px; bottom: 8px; left: 8px; align-items: stretch; flex-direction: column; } .actions button { flex: 1; } }
+  footer .primary { border-color: var(--acc); color: var(--fg-on-accent); background: var(--action); font-weight: var(--fw-med); }
+  @media (max-width: 620px) { .backdrop { padding: 0; } .dialog { width: 100%; max-height: 100vh; height: 100vh; border-radius: var(--rad-xl); } header { top: 8px; width: calc(100% - 16px); } footer { right: 8px; bottom: 8px; left: 8px; align-items: stretch; flex-direction: column; } .actions button { flex: 1; } }
   @media (prefers-reduced-motion: reduce) { .dialog { animation: none; } }
   @media (forced-colors: active) { .selection { border-color: Highlight; box-shadow: 0 0 0 9999px Canvas; } .handle { background: Highlight; border-color: Canvas; } }
 </style>

@@ -37,6 +37,7 @@
     BackendSaveRequest,
     MemoryMcpCheckResult,
     LocaleMode,
+    ThemeMode,
   } from './ipc'
   import type { UiMode } from './startup_mode'
   import type { UnlistenFn } from './host_bridge.ts'
@@ -65,7 +66,6 @@
     saveTerminalAppearance,
     type TerminalAppearance,
     type TerminalTarget,
-    type TerminalThemeMode,
   } from './terminal_settings'
   import { outsidePressClose } from './outside_close'
   import {
@@ -94,6 +94,8 @@
     onAccountChanged: () => void
     onOpenPlugins: () => void
     onTakeScreenshot: () => void | Promise<void>
+    theme: ThemeMode
+    onThemeChange: (theme: ThemeMode) => void
     locale: LocaleMode
     onLocaleChange: (locale: LocaleMode) => void
   }
@@ -112,6 +114,8 @@
     onAccountChanged,
     onOpenPlugins,
     onTakeScreenshot,
+    theme,
+    onThemeChange,
     locale,
     onLocaleChange,
   }: Props = $props()
@@ -413,16 +417,12 @@
     setAppearance(target, { ...appearanceFor(target), fontSize: value })
   }
 
-  function setTerminalThemeMode(target: TerminalTarget, value: TerminalThemeMode) {
-    setAppearance(target, { ...appearanceFor(target), themeMode: value })
-  }
-
   function resetTerminalAppearance(target: TerminalTarget) {
     const current = appearanceFor(target)
     const defaultFamily = target === 'pty'
       ? '"JetBrains Mono", "SF Mono", Menlo, monospace'
       : 'SF Mono'
-    setAppearance(target, { ...current, fontFamily: defaultFamily, fontSize: 13, themeMode: 'system' })
+    setAppearance(target, { ...current, fontFamily: defaultFamily, fontSize: 13 })
   }
 
   function terminalTargetLabel(target: TerminalTarget): string {
@@ -501,6 +501,20 @@
   })
 </script>
 
+{#snippet appearance()}
+  <section class="terminal-card appearance">
+    <h3>{tr('settings.terminal.themeMode')}</h3>
+    <div class="segmented">
+      {#each ['system', 'light', 'dark'] as mode}
+        <button data-app-theme={mode} aria-pressed={theme === mode} class:active={theme === mode}
+          onclick={() => onThemeChange(mode as ThemeMode)}>
+          {tr(mode === 'system' ? 'settings.language.system' : mode === 'light' ? 'settings.terminal.light' : 'settings.terminal.dark')}
+        </button>
+      {/each}
+    </div>
+  </section>
+{/snippet}
+
 <div class="backdrop" use:outsidePressClose={{ onClose }} role="presentation">
   <div
     class="dialog"
@@ -513,6 +527,7 @@
     <!-- ============ 左侧导航 ============ -->
     <nav class="nav">
       <div class="nav-brand">{tr('settings.title')}</div>
+      <div class="nav-group">{tr('settings.group.basic')}</div>
       <button class="nav-item" class:active={tab === 'account'} onclick={() => (tab = 'account')}>
         <Icon name="user" size={16} />
         <span>{tr('settings.account.title')}</span>
@@ -525,11 +540,26 @@
         <Icon name="server" size={16} />
         <span>{tr('settings.remote.title')}</span>
       </button>
-      <div class="nav-divider" aria-hidden="true"></div>
+
       <button class="nav-item mode-tab" class:active={tab === 'mode'} onclick={() => (tab = 'mode')}>
         <Icon name="monitor" size={16} />
         <span>{tr('settings.mode.title')}</span>
       </button>
+      <button class="nav-item" class:active={tab === 'language'} onclick={() => (tab = 'language')}>
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 5h10M9 3v2m1.5 0a12 12 0 0 1-5 9M6 9a12 12 0 0 0 5 5M14 19l4-9 4 9M15.5 16h5" />
+        </svg>
+        <span>{tr('settings.language.title')}</span>
+      </button>
+      <button class="nav-item" class:active={tab === 'updates'} onclick={() => (tab = 'updates')}>
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M5 20h14" /></svg>
+        <span>{tr('settings.updates.title')}</span>
+      </button>
+      <button class="nav-item" class:active={tab === 'diagnostics'} onclick={() => (tab = 'diagnostics')}>
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16M4 10h16M4 15h10M4 20h6" /></svg>
+        <span>{tr('settings.diagnostics.title')}</span>
+      </button>
+      <div class="nav-group">{tr('settings.group.workflow')}</div>
       <button class="nav-item" class:active={tab === 'backends'} onclick={() => (tab = 'backends')}>
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="4" width="18" height="6" rx="1.5" /><rect x="3" y="14" width="18" height="6" rx="1.5" />
@@ -552,14 +582,6 @@
         </svg>
         <span>{tr('settings.memory.title')}</span>
       </button>
-      <button class="nav-item" class:active={tab === 'plugins'} onclick={() => (tab = 'plugins')}>
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v6l4-2 4 4-4 4 2 4h-6l-2 4-4-4 2-4-4-2 4-4Z"/></svg>
-        <span>{tr('plugins.title')}</span>
-      </button>
-      <button class="nav-item" class:active={tab === 'extensions'} onclick={() => (tab = 'extensions')}>
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7M14 17.5h7"/></svg>
-        <span>{tr('extensions.title')}</span>
-      </button>
       <button class="nav-item" class:active={tab === 'terminal'} onclick={() => (tab = 'terminal')}>
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="4 17 10 11 4 5" />
@@ -574,19 +596,14 @@
         </svg>
         <span>{tr('settings.capture.title')}</span>
       </button>
-      <button class="nav-item" class:active={tab === 'language'} onclick={() => (tab = 'language')}>
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M4 5h10M9 3v2m1.5 0a12 12 0 0 1-5 9M6 9a12 12 0 0 0 5 5M14 19l4-9 4 9M15.5 16h5" />
-        </svg>
-        <span>{tr('settings.language.title')}</span>
+      <div class="nav-group">{tr('settings.group.extensions')}</div>
+      <button class="nav-item" class:active={tab === 'plugins'} onclick={() => (tab = 'plugins')}>
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v6l4-2 4 4-4 4 2 4h-6l-2 4-4-4 2-4-4-2 4-4Z"/></svg>
+        <span>{tr('plugins.title')}</span>
       </button>
-      <button class="nav-item" class:active={tab === 'updates'} onclick={() => (tab = 'updates')}>
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M5 20h14" /></svg>
-        <span>{tr('settings.updates.title')}</span>
-      </button>
-      <button class="nav-item" class:active={tab === 'diagnostics'} onclick={() => (tab = 'diagnostics')}>
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16M4 10h16M4 15h10M4 20h6" /></svg>
-        <span>{tr('settings.diagnostics.title')}</span>
+      <button class="nav-item" class:active={tab === 'extensions'} onclick={() => (tab = 'extensions')}>
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7M14 17.5h7"/></svg>
+        <span>{tr('extensions.title')}</span>
       </button>
       <div class="nav-spacer"></div>
       <button class="nav-close" onclick={onClose} aria-label={tr('settings.close')}>
@@ -874,6 +891,7 @@
             <p class="sub">{tr('settings.account.description')}</p>
           </div>
         </div>
+        {@render appearance()}
         <AccountPane onSignedIn={onAccountChanged} />
       {:else if tab === 'relay'}
         <div class="content-head">
@@ -956,6 +974,7 @@
         </div>
 
         <div class="form terminal-form">
+          {@render appearance()}
           <section class="terminal-card">
             <div class="terminal-card-head">
               <div>
@@ -988,14 +1007,6 @@
                   oninput={(e) => setTerminalFontSize('pty', Number((e.target as HTMLInputElement).value))}
                 />
               </div>
-            </div>
-            <div class="field">
-              <label for="pty-theme">{tr('settings.terminal.themeMode')}</label>
-              <select id="pty-theme" value={ptyAppearance.themeMode} onchange={(e) => setTerminalThemeMode('pty', (e.target as HTMLSelectElement).value as TerminalThemeMode)}>
-                <option value="system">{tr('settings.terminal.followApp')}</option>
-                <option value="dark">{tr('settings.terminal.dark')}</option>
-                <option value="light">{tr('settings.terminal.light')}</option>
-              </select>
             </div>
           </section>
 
@@ -1031,14 +1042,6 @@
                   oninput={(e) => setTerminalFontSize('shell', Number((e.target as HTMLInputElement).value))}
                 />
               </div>
-            </div>
-            <div class="field">
-              <label for="shell-theme">{tr('settings.terminal.themeMode')}</label>
-              <select id="shell-theme" value={shellAppearance.themeMode} onchange={(e) => setTerminalThemeMode('shell', (e.target as HTMLSelectElement).value as TerminalThemeMode)}>
-                <option value="system">{tr('settings.terminal.followApp')}</option>
-                <option value="dark">{tr('settings.terminal.dark')}</option>
-                <option value="light">{tr('settings.terminal.light')}</option>
-              </select>
             </div>
           </section>
 
@@ -1150,12 +1153,12 @@
     display: grid;
     grid-template-columns: 184px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
-    width: 760px;
+    width: 900px;
     max-width: 94vw;
-    height: 560px;
+    height: 680px;
     max-height: 88vh;
-    background: var(--bg-elevated);
-    border-radius: var(--rad-lg);
+    background: var(--bg-dialog);
+    border-radius: var(--rad-xl);
     box-shadow: var(--sh-lg);
     color: var(--fg-primary);
     font-family: var(--font-ui);
@@ -1166,7 +1169,7 @@
   .nav {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 1px;
     min-height: 0;
     overflow-y: auto;
     padding: var(--sp-3);
@@ -1182,12 +1185,12 @@
     color: var(--fg-tertiary);
     padding: var(--sp-2) var(--sp-2) var(--sp-3);
   }
-  .nav-divider { height: 1px; margin: 6px 8px; background: var(--bd-default); }
+
   .nav-item {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    padding: var(--sp-2) var(--sp-2);
+    padding: 5px 8px; min-height: 28px;
     border: none;
     background: transparent;
     border-radius: var(--rad-md);
@@ -1203,8 +1206,8 @@
     color: var(--fg-primary);
   }
   .nav-item.active {
-    background: var(--bg-selected);
-    color: var(--fg-primary);
+    background: var(--acc-soft);
+    color: var(--acc);
     font-weight: var(--fw-med);
   }
   .nav-item svg { flex-shrink: 0; opacity: 0.85; }
@@ -1300,7 +1303,7 @@
     padding: var(--sp-2) var(--sp-3);
     background: var(--bg-card);
     border: 1px solid var(--bd-muted);
-    border-radius: var(--rad-md);
+    border-radius: var(--rad-lg);
     transition: border-color var(--t-fast), opacity var(--t-fast);
   }
   .item:hover { border-color: var(--bd-strong); }
@@ -1414,8 +1417,8 @@
   /* ---- toggle switch ---- */
   .switch {
     position: relative;
-    width: 36px;
-    height: 20px;
+    width: 34px;
+    height: 18px;
     border-radius: 999px;
     border: none;
     background: var(--bd-strong);
@@ -1424,14 +1427,14 @@
     flex-shrink: 0;
     transition: background var(--t-base);
   }
-  .switch.on { background: var(--acc); }
+  .switch.on { background: var(--action); }
   .switch:disabled { opacity: 0.5; cursor: not-allowed; }
   .knob {
     position: absolute;
     top: 2px;
     left: 2px;
-    width: 16px;
-    height: 16px;
+    width: 14px;
+    height: 14px;
     border-radius: 50%;
     background: #fff;
     box-shadow: var(--sh-sm);
@@ -1508,6 +1511,7 @@
     color: var(--fg-tertiary);
     line-height: 1.4;
   }
+  .appearance .segmented button { align-items: center; padding: 8px; }
   .terminal-form { gap: var(--sp-3); }
   .terminal-card {
     display: flex;
@@ -1599,7 +1603,7 @@
   }
   .btn.sm { padding: 5px 11px; font-size: var(--fs-sm); }
   .btn.primary {
-    background: var(--acc);
+    background: var(--action);
     color: var(--fg-on-accent);
   }
   .btn.primary:hover:not(:disabled) { background: var(--acc-hover); }
@@ -1678,4 +1682,5 @@
     white-space: nowrap;
     pointer-events: none;
   }
+  .nav-group { padding: 7px 8px 3px; font-size: 11px; color: var(--fg-tertiary); font-weight: 600; }
 </style>

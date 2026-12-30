@@ -431,7 +431,7 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
                 itemHeight: null,
                 value: autonomy,
                 items: [
-                  for (final v in ['observe', 'L2', 'L1'])
+                  for (final v in ['observe', 'L2', 'L1', 'alter_ego'])
                     DropdownMenuItem(
                       value: v,
                       child: Text(strings.decisionCapLabel(v)),
@@ -442,6 +442,8 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
                   cap = v;
                 }),
               ),
+              if (autonomy == 'alter_ego')
+                Text(strings.proactiveHint, style: theme.textTheme.bodySmall),
               Row(
                 children: [
                   Expanded(

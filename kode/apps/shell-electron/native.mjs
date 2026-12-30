@@ -66,6 +66,7 @@ export function nativeCommands(window, send, updater, installUpdate) {
     'window.toggleMaximize': () => window.isMaximized() ? window.unmaximize() : window.maximize(),
     'window.minimize': () => window.minimize(),
     'window.close': () => window.close(),
+    'window.setDarkBackground': ({ dark }) => window.setBackgroundColor(dark ? '#151517' : '#FFFFFF'),
     'window.setTitleBarOverlay': ({ color, symbolColor, height } = {}) => {
       if (process.platform !== 'win32' || typeof window.setTitleBarOverlay !== 'function') return
       const overlay = {}

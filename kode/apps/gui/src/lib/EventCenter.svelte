@@ -233,7 +233,7 @@
     flex-direction: column;
     overflow: hidden;
     border: 1px solid var(--bd-default);
-    border-radius: var(--rad-lg);
+    border-radius: 11px;
     background: color-mix(in srgb, var(--bg-elevated) 96%, var(--bg-base));
     box-shadow: var(--sh-lg);
     color: var(--fg-primary);

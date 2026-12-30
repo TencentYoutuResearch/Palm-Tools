@@ -306,7 +306,7 @@
     cursor: not-allowed;
   }
   .btn.primary {
-    background: var(--acc);
+    background: var(--action);
     color: var(--fg-on-accent);
     border-color: var(--acc);
   }

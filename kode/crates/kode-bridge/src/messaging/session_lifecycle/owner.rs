@@ -126,7 +126,7 @@ fn read_inventory(hub: &super::super::Hub, now: u64, inventory: Inventory<'_>) -
         if let Ok(scanned) = scan {
             for repo in scanned["repositories"].as_array().into_iter().flatten() {
                 for row in repo["worktrees"].as_array().into_iter().flatten() {
-                    if let Some(owner) = row["owner_session_id"].as_str() {
+                    if let Some(owner) = row["owner_session_id"].as_str().filter(|_| row["is_kode_managed"] == true) {
                         worktrees.insert(owner.into(), worktree_from_scan_row(row));
                     }
                 }
@@ -439,7 +439,7 @@ pub fn execute(hub: &super::super::Hub, mode: Mode, release: bool, cleanup_workt
         for item in planned.actions.iter().filter(|a| a.kind == ActionKind::CleanupWorktree) {
             let Some(path) = item.alias_of.as_deref() else { continue };
             let outcome = match super::super::worktrees::cleanup(hub, super::super::worktrees::CleanupInput {
-                worktree_path: Some(path.into()), ..Default::default()
+                worktree_path: Some(path.into()), discard_ignored: true, ..Default::default()
             }) {
                 Ok(value) => json!({"kind":"cleanup_worktree","session_id":item.session_id,"target":path,"result":value}),
                 Err(error) => json!({"kind":"cleanup_worktree","session_id":item.session_id,"target":path,"error":error.to_string()}),
@@ -796,8 +796,7 @@ pub const MAINTENANCE_DELAY: std::time::Duration = std::time::Duration::from_sec
 pub const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(900);
 
 /// Background pass, as the lifecycle settings allow: archive and release idle
-/// processes like `prune --apply --release`. Never purges records or removes
-/// worktrees (those stay explicit) and writes nothing when there is no work.
+/// processes and reclaim settled worktrees when automatic cleanup is enabled.
 pub fn maintain(hub: &super::super::Hub) -> Result<Option<Value>> {
     #[cfg(test)]
     hub.maintenance_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -830,7 +829,7 @@ pub fn maintain(hub: &super::super::Hub) -> Result<Option<Value>> {
     }
     let planned = plan(&snapshot.sessions, &snapshot.policy, now, Mode::DryRun);
     let result = if has_work(&planned) {
-        Some(execute(hub, Mode::Apply, true, false)?)
+        Some(execute(hub, Mode::Apply, true, super::super::integrations::settings(hub)?.worktree_auto_cleanup)?)
     } else {
         None
     };
@@ -850,7 +849,7 @@ pub(super) fn has_work(planned: &Plan) -> bool {
     planned
         .actions
         .iter()
-        .any(|a| matches!(a.kind, ActionKind::Archive | ActionKind::ReleaseProcess))
+        .any(|a| matches!(a.kind, ActionKind::Archive | ActionKind::ReleaseProcess | ActionKind::CleanupWorktree))
 }
 
 /// Explicitly release idle agent processes through the runtime command mailbox,

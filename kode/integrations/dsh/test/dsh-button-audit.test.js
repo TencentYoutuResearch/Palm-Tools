@@ -409,6 +409,7 @@ test('PendingBadge renders a semantic <button> when interactive and BotsNest nev
     h, kodeT, ...botHooks,
     useBotsSidebarStyle: () => sidebarStyle,
     useCurrentSessionId: () => 'm1',
+    useActivePanelId: () => null,
     useAvatarLibrary: () => ({ avatars: [] }),
     botBannerStyle: () => ({ kind: 'gradient', css: 'linear-gradient(red, blue)' }),
     botPendingSessions: () => [{ id: 'pending-sess', kind: 'approval' }],
@@ -425,7 +426,7 @@ test('PendingBadge renders a semantic <button> when interactive and BotsNest nev
     publishBots() {},
     createPortal: child => child,
   }
-  const nestSlice = source.slice(source.indexOf('  function BotsNest('), source.indexOf('  function BotModelPicker('))
+  const nestSlice = source.slice(source.indexOf('  function selectedPartner('), source.indexOf('  function botChildSessions(')) + source.slice(source.indexOf('  function BotsNest('), source.indexOf('  function BotModelPicker('))
   vm.runInNewContext(`${statusSource}\n${nestSlice}\nglobalThis.BotsNest = BotsNest`, nestScope)
 
   const bots = [{ id: 'b1', name: 'Alpha', main_session_id: 'm1', sessions: [{ id: 'm1' }, { id: 'pending-sess' }], last_active_at: 100 }]

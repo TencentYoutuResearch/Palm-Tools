@@ -285,6 +285,7 @@ async fn merged_upstream_but_not_in_primary_is_merged_until_synced() {
     assert_eq!(w["merge_evidence"]["source"], "merge_tree");
     assert_eq!(w["primary_synced"], false);
     assert_eq!(w["orphan_attention"], true);
+    assert_eq!(w["cleanable"], true);
     assert_eq!(scanned["repositories"][0]["primary"]["unsynced_merged_count"], 1);
     assert_eq!(scanned["repositories"][0]["primary"]["behind_upstream"], 1);
     assert_eq!(scanned["repositories"][0]["counts"]["merged_unsynced"], 1);
@@ -641,8 +642,8 @@ async fn policy_records_mr_state_and_expected_primary_branch() {
 
     let merged = policy(&f.hub, PolicyInput { worktree_path: Some(path.to_string_lossy().into()), merge_policy: Some("mr_only".into()), mr: Some(MrInput { iid: None, url: "https://git.example.com/app/-/merge_requests/42".into(), state: Some("merged".into()) }), ..Default::default() }).unwrap();
     let w = &merged["worktree"];
-    assert_eq!(w["merge_evidence"]["source"], "mr", "{w}");
-    assert_eq!(w["lifecycle"], "merged");
+    assert!(w["merge_evidence"].is_null(), "{w}");
+    assert_eq!(w["cleanable"], false, "MR status alone cannot certify the local HEAD");
     assert_eq!(w["merge_policy"], "mr_only");
     assert_eq!(w["orphan_attention"], false, "mr_only worktrees wait for their MR");
     assert_eq!(w["mr"]["iid"], "42", "an update without iid keeps the known one");
@@ -1109,12 +1110,12 @@ async fn registered_managed_workspaces_are_folded_under_their_primary_project() 
     }},"global":{"initialized":true,"workspaceIds":["root","wt","foreign"],"archivedSessionIds":[],"pinnedSessionIds":[]}});
     f.hub.store.save_document("workspaces", 0, catalog).unwrap();
     let folded = fold_workspaces_once(&f.hub).unwrap();
-    assert_eq!(folded["folded"].as_array().unwrap().len(), 1, "{folded}");
-    assert_eq!(folded["folded"][0]["workspace_id"], "wt");
+    assert_eq!(folded["folded"].as_array().unwrap().len(), 2, "{folded}");
+
     assert_eq!(folded["folded"][0]["parent"], "root");
     let index = f.hub.store.document("session-index").unwrap();
     assert_eq!(index["value"]["worktreeParents"]["wt"], "root");
-    assert_eq!(index["value"]["worktreeParents"]["foreign"], Value::Null, "external worktrees stay top-level");
+    assert_eq!(index["value"]["worktreeParents"]["foreign"], "root");
     assert_eq!(fold_workspaces_once(&f.hub).unwrap()["already_done"], true);
     assert_eq!(ledger(&f)["migrations"]["worktree_workspaces"], true);
 }
@@ -1907,7 +1908,15 @@ async fn dsh_worktree_cleanup_follows_runtime_activity() {
         f._ctx.runtimes.publish(&f._ctx, publication).unwrap();
     };
     let clean = || cleanup(&f.hub, CleanupInput { worktree_path: Some(key(&path)), ..Default::default() }).unwrap();
+    let cached = || scan(&f.hub, &ScanQuery { repo: Some(key(&repo)), session_id: Some(owner.into()) })
+        .unwrap()["repositories"][0]["worktrees"][0].clone();
     publish("busy", &repo);
+    assert_eq!(cached()["session_online"], true);
+    publish("idle", &repo);
+    assert_eq!(cached()["cleanable"], true, "idle worker no longer occupies its prior execution cwd");
+    assert_eq!(cached()["session_online"], false);
+    publish("busy", &repo);
+    assert_eq!(cached()["cleanable"], false);
     assert_eq!(f.worktree(&repo, &path)["session_online"], true);
     assert_eq!(f.worktree(&repo, &path)["cleanable"], false);
     assert_eq!(clean()["skipped"][0]["reason"], "session_online");
@@ -2012,6 +2021,9 @@ async fn github_requires_exact_head_and_reachable_main_merge() {
     sh(&repo, &["update-ref","refs/remotes/github/main",&start]);
     assert_eq!(scan()["cleanable"], false);
     sh(&repo, &["update-ref","refs/remotes/github/main",&merge]);
+    github::seed(slug, vec![]);
+    assert_eq!(scan()["cleanable"], true, "remote squash, offline");
+    seed("MERGED", "main");
     let w = scan();
     assert_eq!(w["merge_evidence"],json!({"source":"github_pr_squash","pr_number":42,
         "base_ref":"main","head_ref_oid":head,"merge_commit":merge}),"{w}");
@@ -2021,7 +2033,7 @@ async fn github_requires_exact_head_and_reachable_main_merge() {
     commit_all(&path,"new work");
     assert_eq!(scan()["cleanable"],false);
     sh(&path, &["revert","--no-edit","HEAD"]);
-    assert_eq!(scan()["cleanable"],false, "even a net-zero follow-up changes HEAD");
+    assert_eq!(scan()["cleanable"],true, "the remote tree contains the complete net change");
 }
 
 #[tokio::test]
@@ -2050,4 +2062,107 @@ async fn github_rebase_and_merge_commit_survive_offline_fallback() {
     let w = f.worktree(&repo,&path);
     assert_eq!(w["merge_evidence"]["source"],"git_ancestor","{w}");
     assert_eq!(w["cleanable"],true);
+}
+
+#[tokio::test]
+async fn github_dirty_base_and_extra_local_commit_are_never_reclaimed() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/combined");
+    sh(&repo, &["remote","add","github","https://github.com/fixtures/combined.git"]);
+    github::seed("fixtures/combined", vec![]);
+    sh(&repo, &["update-ref","refs/remotes/github/main","HEAD"]);
+    assert_eq!(f.worktree(&repo,&path)["lifecycle"], "clean");
+    write(&path,"local","first");
+    let dirty = f.worktree(&repo,&path);
+    assert_eq!(dirty["lifecycle"],"active");
+    assert!(dirty["merge_evidence"].is_null());
+    assert!(dirty["dirty_files"].to_string().contains("local"));
+    commit_all(&path,"first");
+    write(&path,"second","second");
+    commit_all(&path,"second");
+    sh(&repo,&["checkout","-qb","dev"]);
+    sh(&repo,&["merge","--squash","feat/combined"]);
+    write(&repo,"combined","other feature");
+    commit_all(&repo,"integrate");
+    sh(&repo,&["checkout","-qb","release","main"]);
+    sh(&repo,&["merge","--squash","dev"]);
+    let merged = commit_all(&repo,"release");
+    sh(&repo,&["update-ref","refs/remotes/github/main",&merged]);
+    sh(&repo,&["checkout","main"]);
+    write(&repo,"README.md","unsaved");
+    let w = f.worktree(&repo,&path);
+    assert_eq!(w["lifecycle"],"merged_pending_sync","{w}");
+    assert_eq!(w["cleanable"],true);
+    write(&path,"unpublished","never shipped");
+    commit_all(&path,"local only");
+    assert_ne!(sh(&repo,&["merge-tree","--write-tree",&merged,"feat/combined"]),sh(&repo,&["rev-parse","release^{tree}"]));
+    let w = f.worktree(&repo,&path);
+    assert_eq!(w["cleanable"],false,"{w}");
+    assert!(w["merge_evidence"].is_null());
+}
+
+pub(in crate::messaging) fn create_live_checkout(root: &Path) {
+    let repo = root.parent().unwrap().join("source");
+    std::fs::create_dir_all(&repo).unwrap();
+    sh(&repo, &["init", "-q"]);
+    configure(&repo);
+    write(&repo, "tracked", "initial");
+    commit_all(&repo, "initial");
+    sh(&repo, &["worktree", "add", "--detach", "-q", root.join("live").to_str().unwrap()]);
+}
+
+#[tokio::test]
+async fn maintenance_prunes_dead_links_and_parents_but_preserves_user_files_and_online_shells() {
+    let f = Fixture::new();
+    let root = f.path("managed");
+    let shell = root.join("project/stale");
+    let busy = root.join("project/busy");
+    let personal = root.join("project/personal");
+    std::fs::create_dir_all(&busy).unwrap();
+    write(&personal, "notes", "private");
+    write(&shell, ".git", &format!("gitdir: {}/.tmp-lost/source/.git/worktrees/stale\n", f.dir.path().display()));
+    let mut live = Live::default();
+    live.cwds.push(busy.clone());
+    let catalog = json!({"version":2,"tables":{"workspaces":{"stale":{"path":shell},"source":{"path":f.path("source")}}},
+        "global":{"workspaceIds":["stale","source"]}});
+    f.hub.store.save_document("workspaces", 0, catalog).unwrap();
+    f.hub.store.save_document("session-index", 0, json!({"worktreeParents":{"stale":"source","gone":"source","source":"gone"},"other":1})).unwrap();
+    super::super::workspaces::unregister_missing_worktrees(&f.hub, &root, &[]).unwrap();
+    assert_eq!(f.hub.store.document("workspaces").unwrap()["value"]["global"]["workspaceIds"],json!(["source"]));
+    assert_eq!(f.hub.store.document("session-index").unwrap()["value"],json!({"worktreeParents":{},"other":1}));
+    removal::sweep_shells(&root, &live);
+    assert!(!shell.exists());
+    assert!(busy.exists() && personal.join("notes").exists());
+}
+
+#[tokio::test]
+async fn remote_integration_branch_without_local_checkout_can_settle() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/remote-only");
+    sh(&path, &["config", "--worktree", "kode.baseBranch", "feat/v1.1"]);
+    write(&path, "remote-only", "change");
+    let tip = commit_all(&path, "feature");
+    sh(&repo, &["update-ref", "refs/remotes/origin/feat/v1.1", &tip]);
+    let w = f.worktree(&repo, &path);
+    assert_eq!(w["base_branch"], "feat/v1.1", "{w}");
+    assert_eq!(w["cleanable"], true, "{w}");
+    assert_eq!(w["primary_synced"], false);
+    assert!(resolve(&repo, "refs/heads/feat/v1.1").is_none());
+}
+
+#[tokio::test]
+async fn reverted_cherry_pick_is_not_a_tree_proof() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/reverted");
+    write(&path, "unique", "only in worktree");
+    let tip = commit_all(&path, "feature");
+    write(&repo, "other", "different history");
+    commit_all(&repo, "advance");
+    sh(&repo, &["cherry-pick", &tip]);
+    sh(&repo, &["revert", "--no-edit", "HEAD"]);
+    assert!(sh(&repo, &["cherry", "main", &tip]).starts_with("- "));
+    assert_eq!(f.worktree(&repo, &path)["cleanable"], false);
 }
