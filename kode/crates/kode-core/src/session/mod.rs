@@ -1379,6 +1379,16 @@ mod tests {
         );
     }
 
+    fn noop_cli() -> (String, Vec<String>) {
+        // The session appends agent flags after the exit command.
+        let (command, args) = if cfg!(windows) {
+            ("cmd.exe", vec!["/D", "/C", "exit", "0", "--no-daemon"])
+        } else {
+            ("/bin/sh", vec!["-c", "exit 0", "--no-daemon"])
+        };
+        (command.into(), args.into_iter().map(String::from).collect())
+    }
+
     #[tokio::test]
     async fn t_cli_session_restore_keeps_uuid_model_and_requested_permission() {
         let config = crate::config::Config::default();
@@ -1387,9 +1397,9 @@ mod tests {
         for key in ["tcodex", "tclaude"] {
             for mode in [None, Some("default"), Some("bypass")] {
                 let mut backend = config.backend(key).unwrap().clone();
-                // A shell fixture exits without starting a real agent or network call.
-                backend.command = "/bin/sh".into();
-                backend.args = vec!["-c".into(), "exit 0".into(), "--no-daemon".into()];
+                let (command, args) = noop_cli();
+                backend.command = command;
+                backend.args = args;
                 let (events, rx) = mpsc::unbounded_channel();
                 let mut session = Session::new(
                     501,
