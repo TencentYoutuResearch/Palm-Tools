@@ -64,7 +64,7 @@ test('PA composer wires the shared guard, composition events and the multiline c
   assert.match(pa, /if \(mentionOpen && !composition\.isComposing\(event\)\)/)
   assert.doesNotMatch(pa, /!event\.isComposing\) \{\s*event\.preventDefault\(\)/)
   assert.doesNotMatch(pa, /kode-pa-comp-hint|Enter 发送 · Shift/)
-  assert.match(pa, /h\(UserMessageBubble, [^\n]+, split.text\)/, 'preserve multiline text in the DSH bubble')
+  assert.match(pa, /h\(UserMessageBubble, [^\n]+h\(PaQuotedBody, \{ text: split.text \}\)/, 'preserve multiline text in the DSH bubble')
   assert.match(pa, /h\(AttachmentPreviews,[\s\S]{0,350}h\(FileTypeIcon,[\s\S]{0,200}h\(UserMessageBubble,/)
   assert.equal((pa.match(/h\(PaRuntimeMenu,/g) || []).length, 2)
   assert.equal((pa.match(/h\(PaPlusMenu,/g) || []).length, 1)

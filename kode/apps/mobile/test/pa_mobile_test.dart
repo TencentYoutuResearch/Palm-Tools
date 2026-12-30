@@ -36,6 +36,10 @@ import 'package:video_player/video_player.dart';
 part 'pa_alter_ego_cases.dart';
 
 class _FakePaApi extends ApiClient {
+  @override
+  Future<PaDecisionQueue> getPaDecisions() async =>
+      PaDecisionQueue.fromJson({});
+
   _FakePaApi({this.unsupported = false})
     : super(
         Endpoint(
@@ -1237,6 +1241,7 @@ void main() {
       await tester.tap(toggle);
       await tester.pumpAndSettle();
       expect(find.text('Review verification_dod'), findsOneWidget);
+      expect(find.text('Review architecture_smell'), findsOneWidget);
 
       // Filter chips switch between 进行中, 等待中, 全部.
       await tester.tap(
@@ -1541,6 +1546,85 @@ void main() {
   }
 
   testWidgets(
+    'PA quotes a selected word or a full message, cancels and sends a quote card',
+    (tester) async {
+      final api = _FakePaApi()
+        ..activeSessionCursor = '77'
+        ..historyBySession = {
+          77: [
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 77,
+              'ts': 1700000001000,
+              'payload': {
+                'id': 'u-hist-1',
+                'role': 'user',
+                'text': '帮我看下今天有哪些高优任务',
+                'timestamp_ms': 1700000001000,
+              },
+            }),
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 77,
+              'ts': 1700000002000,
+              'payload': {
+                'id': 'a-hist-1',
+                'role': 'assistant',
+                'text': 'Review release notes today.',
+                'timestamp_ms': 1700000002000,
+              },
+            }),
+          ],
+        };
+      final events = StreamController<Envelope>.broadcast();
+      addTearDown(events.close);
+
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        _wrapRouter(api, router: router, events: events.stream),
+      );
+      await tester.pumpAndSettle();
+
+
+      final preview = find.byKey(const ValueKey('pa-quote-preview'));
+      final composer = find.byKey(const ValueKey('pa-chat-composer'));
+      final input = find.byKey(const ValueKey('pa-chat-input'));
+      final height = tester.getSize(composer).height;
+      await tester.tap(find.byIcon(Icons.format_quote_rounded).first);
+      await tester.pumpAndSettle();
+      expect(preview, findsOneWidget);
+      expect(tester.getSize(composer).height, greaterThan(height));
+      expect(tester.widget<TextField>(input).focusNode!.hasFocus, isTrue);
+      await tester.tap(find.byKey(const ValueKey('pa-quote-remove')));
+      await tester.pumpAndSettle();
+      expect(preview, findsNothing);
+      final reply = find.text('Review release notes today.');
+      await tester.longPressAt(tester.getTopLeft(reply) + const Offset(12, 9));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('引用'));
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: preview, matching: find.text('Review')), findsOneWidget);
+      await tester.enterText(input, 'Please explain');
+      await tester.tap(find.byKey(const ValueKey('pa-chat-send')));
+      await tester.pumpAndSettle();
+      expect(api.sentMessages.single['text'], '> Review\n\nPlease explain');
+      expect(preview, findsNothing);
+      expect(find.text('Review'), findsOneWidget);
+      expect(find.text('Please explain'), findsOneWidget);
+      expect(find.textContaining('> Review'), findsNothing);
+    },
+  );
+
+  testWidgets(
     'PA Chat renders live streaming assistant replies, deduplicates user echoes, and switches session model',
     (tester) async {
       final api = _FakePaApi()
@@ -1810,7 +1894,9 @@ void main() {
       expect(find.text('旧线程回复内容'), findsOneWidget);
 
       // Open frosted-glass Backend + Model sheet.
-      await tester.tap(find.byKey(const ValueKey('pa-chat-model-button')));
+      await tester.tap(find.byKey(const ValueKey('pa-plus')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('pa-cli')));
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey('pa-runtime-sheet')), findsOneWidget);
@@ -1872,7 +1958,9 @@ void main() {
       await tester.pumpWidget(_wrapRouter(api, router: router));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('pa-chat-model-button')));
+      await tester.tap(find.byKey(const ValueKey('pa-plus')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('pa-cli')));
       await tester.pumpAndSettle();
       await tester.tap(
         find.byKey(const ValueKey('pa-backend-option-antigravity')),
@@ -1934,7 +2022,9 @@ void main() {
       await tester.pumpWidget(_wrapRouter(api, router: router));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('pa-chat-model-button')));
+      await tester.tap(find.byKey(const ValueKey('pa-plus')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('pa-cli')));
       await tester.pumpAndSettle();
       await tester.tap(
         find.byKey(const ValueKey('pa-backend-option-antigravity')),
@@ -2040,6 +2130,10 @@ void main() {
       await tester.pumpAndSettle();
 
       // Tap @ trigger button to open picker.
+      await tester.tap(find.byKey(const ValueKey('pa-plus')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('pa-cli')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-attach')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('pa-chat-mention-button')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('pa-mention-picker')), findsOneWidget);
@@ -2205,7 +2299,16 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const ValueKey('pa-chat-voice-button')), findsOneWidget);
+      final voice = find.byKey(const ValueKey('pa-chat-voice-button'));
+      expect(tester.getSize(voice), const Size(44, 46));
+      final mic = tester.getRect(find.descendant(
+        of: voice, matching: find.byIcon(Icons.mic_none_rounded),
+      ));
+      final badge = tester.getRect(find.descendant(
+        of: voice, matching: find.byType(Text),
+      ));
+      expect(badge.left, greaterThan(mic.center.dx + 4));
+      expect(badge.top, greaterThan(mic.center.dy + 4));
       await tester.tap(find.byKey(const ValueKey('pa-chat-voice-button')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
@@ -2233,75 +2336,59 @@ void main() {
     },
   );
 
-  testWidgets(
-    'PA Chat shows active partner contact bar, opens dispatches sheet, and navigates to target session',
-    (tester) async {
-      final api = _FakePaApi()
-        ..activeSessionCursor = '77'
-        ..activeContacts = const [
-          PaActiveContact(
-            dispatchId: 'disp-1',
-            botId: 'bot-builder',
-            botName: 'kode builder',
-            deviceId: 'Mac-Studio',
-            mode: 'task',
-            summary: '执行 M3 移动端验收与构建检查',
-            status: 'in_progress',
-            targetSessionId: '305',
-            updatedAtMs: 1700000100000,
+  testWidgets('PA Chat omits the redundant dispatch bar', (tester) async {
+    final api = _FakePaApi()
+      ..activeSessionCursor = '77'
+      ..activeContacts = const [
+        PaActiveContact(
+          dispatchId: 'disp-1',
+          botId: 'bot-builder',
+          botName: 'kode builder',
+          deviceId: 'Mac-Studio',
+          mode: 'task',
+          summary: '执行 M3 移动端验收与构建检查',
+          status: 'in_progress',
+          targetSessionId: '305',
+          updatedAtMs: 1700000100000,
+        ),
+        PaActiveContact(
+          dispatchId: 'disp-2',
+          botId: 'bot-mobile',
+          botName: '小M',
+          deviceId: 'Mac-Studio',
+          mode: 'ask',
+          summary: '确认 4 张高保真截图路径',
+          status: 'contacting',
+          targetSessionId: '306',
+          updatedAtMs: 1700000090000,
+        ),
+      ];
+
+    final router = GoRouter(
+      initialLocation: '/pa',
+      routes: [
+        GoRoute(
+          path: '/pa',
+          builder: (_, _) =>
+              const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+        ),
+        GoRoute(
+          path: '/sessions/:id',
+          builder: (_, state) => Scaffold(
+            body: Text('Opened Session ${state.pathParameters['id']}'),
           ),
-          PaActiveContact(
-            dispatchId: 'disp-2',
-            botId: 'bot-mobile',
-            botName: '小M',
-            deviceId: 'Mac-Studio',
-            mode: 'ask',
-            summary: '确认 4 张高保真截图路径',
-            status: 'contacting',
-            targetSessionId: '306',
-            updatedAtMs: 1700000090000,
-          ),
-        ];
+        ),
+      ],
+    );
+    await tester.pumpWidget(_wrapRouter(api, router: router));
+    await tester.pumpAndSettle();
 
-      final router = GoRouter(
-        initialLocation: '/pa',
-        routes: [
-          GoRoute(
-            path: '/pa',
-            builder: (_, _) =>
-                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
-          ),
-          GoRoute(
-            path: '/sessions/:id',
-            builder: (_, state) =>
-                Scaffold(body: Text('Opened Session ${state.pathParameters['id']}')),
-          ),
-        ],
-      );
-      await tester.pumpWidget(_wrapRouter(api, router: router));
-      await tester.pumpAndSettle();
-
-      expect(
-        find.byKey(const ValueKey('pa-active-dispatches-bar')),
-        findsOneWidget,
-      );
-      expect(find.textContaining('正在联系 kode builder'), findsOneWidget);
-
-      await tester.tap(find.byKey(const ValueKey('pa-active-dispatches-bar')));
-      await tester.pumpAndSettle();
-
-      expect(find.byKey(const ValueKey('pa-dispatches-sheet')), findsOneWidget);
-      expect(find.text('正在联系的伙伴与在途派单'), findsOneWidget);
-      expect(find.text('执行 M3 移动端验收与构建检查'), findsOneWidget);
-
-      await tester.tap(
-        find.byKey(const ValueKey('pa-dispatch-row-contact:disp-1')),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text('Opened Session 305'), findsOneWidget);
-    },
-  );
+    expect(find.textContaining('条待处理 · 去处理'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('pa-active-dispatches-bar')),
+      findsNothing,
+    );
+  });
 
   testWidgets(
     'PA Proposals & Memory Archive show 409 CAS conflict banner and retry with fresh version',
@@ -2341,6 +2428,7 @@ void main() {
         findsNothing,
       );
       expect(api.reviewCalls.length, 2);
+      expect(find.text('提案已批准'), findsOneWidget);
 
       // Switch to Preferences & Standards, verify v3 badge and 409 conflict retry on taste slot.
       await tester.tap(find.byKey(const ValueKey('pa-seg-memory')));

@@ -58,7 +58,7 @@ test('English action labels wrap instead of squeezing the partner name', () => {
 })
 
 test('truncated partner names keep title/aria-label tooltips', () => {
-  assert.match(identity, /h\('strong', \{ title: profile\.name \}, profile\.name\)/, 'the identity name has a full-name tooltip')
+  assert.match(identity, /h\('strong', \{ title: profile\.name \}, sessionTitle \? sessionIntentTitle\(sessionTitle\) : profile\.name\)/, 'the identity name has a full-name tooltip')
   assert.match(identity, /className: 'kode-identity-type', title: type/, 'the second line has a full Agent-type tooltip')
   assert.match(board, /className: 'kode-partner-board-name', title: bot\.name/, 'the board avatar name has a tooltip')
   assert.match(board, /'aria-label': \[bot\.name, attention, working\]\.join/, 'the board filter names the partner for assistive tech')

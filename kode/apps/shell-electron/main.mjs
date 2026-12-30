@@ -149,6 +149,7 @@ async function start() {
 
 async function loadGui(engineReady, guiReady, renderAvatar, botNotices, registerDesktop) {
   window = new BrowserWindow({
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#151517' : '#FFFFFF',
     width: 1280, height: 820, minWidth: 700, minHeight: 420, show: false,
     title: 'Kode', titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
     ...(process.platform === 'win32' ? { titleBarOverlay: windowsTitleBarOverlayForTheme(nativeTheme.shouldUseDarkColors) } : {}),
@@ -349,7 +350,7 @@ async function smoke(contents, browser, desktop) {
     await dsh.view.webContents.executeJavaScript("window.kodeHost.request('interface-preferences-changed', {tokenIsland:true,tokenPeriod:'today'})")
     // Exercise the real Promise bridge from the extension renderer, and a
     // Chromium page sandbox with no Kode desktop API.
-    const nativePage = new URL('/browser', dsh.origin).href
+    const nativePage = process.env.KODE_ELECTRON_SMOKE_BROWSER_URL
     await dsh.view.webContents.executeJavaScript(`window.kodeDesktop.browser.request('create', {id:'smoke',url:${JSON.stringify(nativePage)}})`)
     await dsh.view.webContents.executeJavaScript(`window.kodeDesktop.browser.request('bounds', {id:'smoke',rect:{x:400,y:100,width:380,height:500}})`)
     const page = browser.pages.get('smoke')

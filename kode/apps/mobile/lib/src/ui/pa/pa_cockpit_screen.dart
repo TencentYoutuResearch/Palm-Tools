@@ -19,6 +19,7 @@ import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
 import '../bots/bot_tasks_screen.dart';
 import '../glass.dart';
+import 'pa_decisions.dart';
 import '../sessions/session_detail_screen.dart';
 import '../theme.dart';
 import 'pa_chat_view.dart';
@@ -88,6 +89,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
 
   Future<void> _refreshAll() async {
     ref.invalidate(botRosterProvider);
+    ref.invalidate(paConfigProvider);
     await Future.wait([
       ref.read(paStateProvider.notifier).refresh(),
       ref.read(paProposalsProvider.notifier).refresh(),
@@ -227,6 +229,13 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
       await ref
           .read(paProposalsProvider.notifier)
           .review(proposal, action: action);
+      if (mounted && action == PaReviewAction.approveOnce) {
+        ScaffoldMessenger.of(context)
+          ..removeCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(content: Text(AppStrings.of(context).paApproved)),
+          );
+      }
       if (mounted && _proposalConflict?.proposal.id == proposal.id) {
         setState(() => _proposalConflict = null);
       }
@@ -240,7 +249,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
       }
       final msg = error.status == 409
           ? s.paConflictRefreshed
-          : (error.detail.isNotEmpty ? error.detail : error.error);
+          : s.paReviewError(error.detail.isNotEmpty ? error.detail : error.error);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
     } catch (error) {
       if (!mounted) return;
@@ -304,9 +313,15 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
         ? '${s.paTabTasks} $tasksPendingCount'
         : s.paTabTasks;
 
+    final identity = ref.watch(paIdentityProvider);
+    final scene = _tab == PaCockpitTab.chat && ref.watch(paIncognitoProvider) == null &&
+        identity.backgroundEnabled && (identity.backgroundImage != null ||
+        paGalleryAsset(identity.avatar, scene: true) != null);
     return GlassScaffold(
+      background: scene ? PaScene(identity) : null,
+      suppressOrbs: scene,
       body: SafeArea(
-        bottom: true,
+        bottom: _tab != PaCockpitTab.chat || paUnsupported,
         child: Column(
           children: [
             _buildTopBar(
@@ -361,11 +376,6 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                         child: paUnsupported
                       ? _PaUnsupportedCard(onRetry: _refreshAll)
                       : PaChatStreamView(
-                          reviewCount: tasksPendingCount,
-                          onReview: () => setState(() {
-                            _taskFilter = UnifiedTaskFilter.pending;
-                            _tab = PaCockpitTab.tasks;
-                          }),
                           contextProposal: _contextProposal,
                           onClearContextProposal: () =>
                               setState(() => _contextProposal = null),
@@ -706,6 +716,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
 
     return Column(
       children: [
+        const PaDecisionBar(),
         if (dispatchItems.isNotEmpty)
           PaActiveDispatchesBar(
             items: dispatchItems,
@@ -1071,7 +1082,10 @@ class _PaProposalCard extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               Text(
-                s.paProposalStatusLabel(proposal.status),
+                s.paProposalStatusLabel(
+                  proposal.status,
+                  proposal.payload['action_taken'],
+                ),
                 style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w500,
@@ -1082,8 +1096,8 @@ class _PaProposalCard extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            proposal.category == 'architecture_smell'
-                ? s.alter.architecture
+            proposal.title == proposal.category
+                ? s.paProposalCategoryLabel(proposal.category)
                 : proposal.title,
             style: TextStyle(
               fontSize: 14,
@@ -1346,7 +1360,7 @@ class _PaDeviceCard extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  device.displayName,
+                  [device.displayName, ?device.osArch].join(' · '),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(

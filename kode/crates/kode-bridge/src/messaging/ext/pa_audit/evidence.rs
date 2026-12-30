@@ -21,7 +21,7 @@ static FAILURE: LazyLock<Regex> = LazyLock::new(|| {
 ).unwrap()
 });
 
-pub(super) fn verify(source: &str, quote: &str) -> Result<()> {
+pub(in crate::messaging::ext) fn verify(source: &str, quote: &str) -> Result<()> {
     let reject = |reason: &str| {
         Error(
             StatusCode::UNPROCESSABLE_ENTITY,

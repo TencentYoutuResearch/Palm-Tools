@@ -323,6 +323,10 @@ impl Routing {
         hash.finish()
     }
 
+    pub fn local_session_id(&self, source: &str) -> Option<u64> {
+        self.sessions.get(source)?["id"].as_u64()
+    }
+
     pub fn session_workspace(&self, source: &str) -> Option<&str> {
         self.sessions.get(source)?["cwd"].as_str()
     }
@@ -488,9 +492,49 @@ impl Routing {
             identity.default_scope = Some("bot:pa".into());
             identity.project_scope = None;
             identity.bot_scope = None;
-            identity.authorized_scopes.clear();
+            identity.authorized_scopes = self.store.upgrade().and_then(|store| {
+                let profile = super::pa_local::routing_profile(&store)?;
+                let doc = store.document("workspaces").ok()?;
+                Some(self.pa_scopes(source, &profile, &doc["value"]))
+            }).unwrap_or_default();
         }
         identity
+    }
+
+    fn pa_scopes(&self, source: &str, profile: &kode_relay_protocol::PaCognitiveProfile, doc: &Value) -> Vec<String> {
+        use super::pa_local::{is_incognito, private};
+        let hidden = |id: &str, path: &str| self.session_aliases(id).iter()
+            .any(|alias| is_incognito(alias) || private(profile, alias, alias, path));
+        if hidden(source, self.session_workspace(source).unwrap_or("")) { return vec![]; }
+        let mut scopes = std::collections::BTreeSet::new();
+        let mut excluded = std::collections::HashSet::new();
+        for (id, row) in &self.sessions {
+            for path in ["cwd", "execution_cwd"].into_iter().filter_map(|key| row[key].as_str()) {
+                if hidden(id, path) {
+                    if let Ok(path) = Path::new(path).canonicalize() { excluded.insert(path); }
+                }
+            }
+        }
+        let paths = doc["global"]["workspaceIds"].as_array().into_iter().flatten()
+            .filter_map(|id| doc["tables"]["workspaces"][id.as_str()?]["path"].as_str())
+            .chain(self.roster.bots.iter().flat_map(|bot| bot.authorized_workspaces()));
+        for bot in &self.roster.bots {
+            if bot.authorized_workspaces().any(|path| private(profile, "", "", path)
+                || Path::new(path).canonicalize().is_ok_and(|p| excluded.contains(&p))) { continue; }
+            if bot.main_session.as_ref().is_some_and(|main|
+                hidden(&main.session_id, self.session_workspace(&main.session_id).unwrap_or(""))) { continue; }
+            scopes.insert(format!("bot:{}", bot.id));
+        }
+        for path in paths {
+            let Ok(real) = Path::new(path).canonicalize() else { continue };
+            if excluded.contains(&real) || private(profile, "", "", path) || super::pa_home::internal_path(&real) { continue; }
+            // Looking through a partner's workspace must never claim a project slug.
+            if self.is_bot_home(path) { continue; }
+            if let Ok(Some(scope)) = kode_memory::runtime_context::project_identity::registered_scope(&self.root, &real) {
+                if scope.starts_with("project:") { scopes.insert(scope); }
+            }
+        }
+        scopes.into_iter().collect()
     }
 
     pub fn session_bot(&self, source: &str) -> Option<&bots::Bot> {
@@ -933,6 +977,47 @@ mod tests {
         directory.sessions.insert("alias".into(), Arc::new(json!({"pa_main":true})));
         let routing = Routing { directory: Arc::new(directory), ..Default::default() };
         assert_eq!(routing.resolve("alias").0, "bot:pa");
+    }
+
+    #[test]
+    fn pa_read_scopes_exclude_private_workspaces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let public = tmp.path().join("visible");
+        let secret = tmp.path().join("hidden");
+        for dir in [&public, &secret] { std::fs::create_dir(dir).unwrap(); }
+        let mut routing = Routing { root: tmp.path().into(), ..Default::default() };
+        Arc::get_mut(&mut routing.directory).unwrap().roster.bots.push(serde_json::from_value(json!({
+            "id":"bot_demo", "name":"demo", "backend_key":"codex"
+        })).unwrap());
+        Arc::get_mut(&mut routing.directory).unwrap().sessions.insert("42".into(), Arc::new(json!({"id":42,"cwd":tmp.path(),"pa_main":true})));
+        for path in [&public, &secret] {
+            kode_memory::runtime_context::project_scope(tmp.path(), path).unwrap();
+        }
+        let mut profile = kode_relay_protocol::PaCognitiveProfile::default();
+        profile.private_scopes.push(serde_json::from_value(json!({
+            "scope_kind":"workspace", "scope_id":secret, "pa_private":true
+        })).unwrap());
+        let doc = json!({"global":{"workspaceIds":["a","b"]},"tables":{"workspaces":{"a":{"path":public},"b":{"path":secret}}}});
+        for bot in [
+            json!({"id":"bot_offline","main_session":{"runtime":"dsh","session_id":"offline"}}),
+            json!({"id":"bot_bound","workspaces":[public,secret]}),
+            json!({"id":"bot_default","default_cwd":secret}),
+        ] {
+            let mut row = bot;
+            row["name"] = row["id"].clone();
+            row["backend_key"] = json!("codex");
+            Arc::get_mut(&mut routing.directory).unwrap().roster.bots.push(serde_json::from_value(row).unwrap());
+        }
+        let scopes = routing.pa_scopes("42", &profile, &doc);
+        let mut identity = routing.identity("42", None);
+        identity.authorized_scopes = scopes;
+        assert_eq!(identity.scopes(), ["bot:pa", "shared", "bot:bot_demo", "bot:bot_offline", "project:visible"]);
+        assert_eq!(identity.default_scope.as_deref(), Some("bot:pa"));
+        assert!(identity.project_scope.is_none() && identity.bot_scope.is_none());
+        profile.private_scopes.push(serde_json::from_value(json!({
+            "scope_kind":"session", "scope_id":"42", "pa_private":true
+        })).unwrap());
+        assert!(routing.pa_scopes("42", &profile, &doc).is_empty());
     }
 
     #[test]

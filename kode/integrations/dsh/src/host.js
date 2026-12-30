@@ -1,3 +1,4 @@
+import { registerOnboarding } from './onboarding-api.js'
 import { installOwnerNativeCommands } from './native-commands.js'
 import { cleanToolResult } from './tool-result.js'
 import { createDeliveryTracker, deliveryInputId, DeliveryEvidenceUnavailable } from './delivery-tracker.js'
@@ -1044,7 +1045,8 @@ export async function apply(ctx, config = {}) {
       return { ...filterSessionDirectory(directory, args), ...catalog }
     })
     add('kode_sessions_create', 'Create a new local or SSH Agent conversation and give it a task. Use when the user asks to delegate or when the active session enables a delegationTrigger rule. First read kode_sessions_list. Match the task to an enabled delegationRoles description, then pass its role_id. For explicit Agent/model choices, omit role_id. Use sessionNaming for the title. Select an existing Host by human name; omitted Host means this computer. Returns the session address for follow-up. Reuse the creation key only when retrying this exact task.', {
-      title: { type: 'string', required: true, description: `Write a single line of at most ${sessionNamingPolicy().maxWords} words, counting the intent prefix. Follow the active naming prompt from kode_sessions_list. Default: ${sessionNamingPolicy().prompt}` }, task: { type: 'string', required: true, description: 'Task to give the new helper, written as a normal request.' },
+      title: { type: 'string', required: true, description: `Prefer 20–32 columns excluding intent (48 maximum). ${sessionNamingPolicy().prompt}` },
+      intent: { type: 'string', description: 'Optional intent: feat, bug, mr, ops, spec, audit.' }, task: { type: 'string', required: true, description: 'Task to give the new helper, written as a normal request.' },
       host: { type: 'string', description: 'Saved SSH Host name; omit to create on this Host.' }, agent: { type: 'string', description: 'An existing Agent configuration name, such as tcodex.' },
       role_id: { type: 'string', description: 'Enabled responsibility from delegationRoles. Omit bot_id, agent, model and reasoning_effort when using a role.' + roleHint },
       bot_id: { type: 'string', description: 'Target partner (bot) ID from kode_sessions_list(view="catalog") to delegate directly without a role_id. Omit role_id, agent, model and reasoning_effort when using bot_id.' },
@@ -1113,6 +1115,7 @@ export async function apply(ctx, config = {}) {
           name: 'kode_sessions_create',
           arguments: {
             title: args.title,
+            ...(args.intent ? { intent: args.intent } : {}),
             task: args.task,
             idempotency_key: args.idempotency_key,
             runtime: args.runtime === 'tui' || args.runtime === 'gui' ? 'tui' : 'dsh',
@@ -1561,7 +1564,7 @@ export async function apply(ctx, config = {}) {
     readCatalog: readSessionCatalog,
     digest: (input, signal) => admin.call(PREFIX + 'memory/auto-digest/run', input, signal),
     // The user's own statements take the same host route without a model sample.
-    norm: (input, signal) => admin.call(PREFIX + 'memory/auto-digest/run', input, signal),
+    boundary: (input, signal) => admin.call(PREFIX + 'memory/auto-digest/run', input, signal),
     digestSettings: signal => admin.call(PREFIX + 'memory/auto-digest', undefined, signal),
     ensure: async (agent, { signal } = {}) => {
       if (!shouldInstall(agent) || stop.signal.aborted || agent.disposed) return
@@ -1700,6 +1703,7 @@ export async function apply(ctx, config = {}) {
     runtimeCtx.inject(['webServer', 'connection', 'agentDefaultModel'], async webCtx => {
       const { registerAgentApi } = await import('./agent-api.js')
       webCtx.effect(() => registerAgentHubApi(webCtx, { hub, backend: admin, service }), 'kode.agent-hub-api')
+      webCtx.effect(() => registerOnboarding(webCtx, admin, service), 'kode.onboarding')
       webCtx.effect(() => registerAgentApi(webCtx, service), 'kode.agent-api')
       if (service.appearance) {
         const { registerAvatarApi, registerInterfacePreferencesApi } = await import('./session-appearance.js')

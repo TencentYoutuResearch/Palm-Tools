@@ -370,11 +370,6 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
                 archived.insert(s.id.clone());
                 archived_at.insert(s.id.clone(), now);
                 push(&mut actions, &mut counts, action(ActionKind::Archive, "cascade", &s.id, "parent archived"));
-                if let Some(w) = s.worktree.as_ref().filter(|w| w.merged()) {
-                    let mut item = action(ActionKind::CleanupWorktree, "worktree", &s.id, "merged or settled worktree");
-                    item.alias_of = Some(w.path.clone());
-                    push(&mut actions, &mut counts, item);
-                }
                 changed = true;
             }
             if !changed {
@@ -424,6 +419,14 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
             }
             archived.insert(s.id.clone());
             push(&mut actions, &mut counts, action(ActionKind::Archive, "stale_archive", &s.id, "finished session past the retention window"));
+        }
+        // Include direct archives as well as children archived in this pass.
+        for s in sessions.iter().filter(|s| archived.contains(&s.id) && !s.bot_main && safe_to_close(s)) {
+            if let Some(w) = s.worktree.as_ref().filter(|w| w.merged()) {
+                let mut item = action(ActionKind::CleanupWorktree, "worktree", &s.id, "merged or settled worktree");
+                item.alias_of = Some(w.path.clone());
+                push(&mut actions, &mut counts, item);
+            }
         }
         // Archiving is the default; purging needs an explicit flag and an
         // archived session with no incomplete descendants.

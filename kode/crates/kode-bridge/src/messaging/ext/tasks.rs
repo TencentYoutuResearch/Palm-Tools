@@ -122,6 +122,9 @@ fn link_task_session(hub: &Hub, task: &TaskRecord, session: &SessionRef, remote:
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct Input {
+    /// Set by the session tool dispatcher, never from partner JSON.
+    #[serde(skip)]
+    pub(super) decision_origin: Option<(String, Option<String>)>,
     pub(super) id: Option<String>,
     #[serde(skip)]
     pub(super) new_id: Option<String>,
@@ -135,6 +138,7 @@ pub(crate) struct Input {
     pub(super) detail: Option<String>,
     pub(super) status: Option<String>,
     pub(super) reason: Option<String>,
+    pub(super) note: Option<String>,
     #[serde(deserialize_with = "task_payload")]
     pub(super) payload: Option<Value>,
     /// Milliseconds; `0` clears it.
@@ -430,7 +434,7 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
     }
     let original_reason = task.reason.clone();
     let reason_supplied = input.reason.is_some();
-    let decision_note = input.reason.as_deref().map(str::trim).unwrap_or("").chars().take(500).collect::<String>();
+    let decision_note = input.note.as_deref().or(input.reason.as_deref()).map(str::trim).unwrap_or("").chars().take(500).collect::<String>();
     if let Some(reason) = text(input.reason, 500, "原因")? {
         task.reason = reason;
     }
@@ -449,6 +453,10 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
             }
         }
         task.payload = payload;
+    }
+    if let Some((source, cwd)) = input.decision_origin {
+        task.payload["source_session_id"] = json!(source);
+        task.payload["source_workspace"] = json!(cwd);
     }
     if let Some(dispatch) = input.dispatch {
         if dispatch["intent"] == true && dispatch["pinned"] != true
@@ -539,7 +547,7 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         && was == BotTaskStatus::NeedsUser.as_str()
         && (task.status == BotTaskStatus::InProgress.as_str()
             || task.status == BotTaskStatus::Cancelled.as_str());
-    if is_user_decision && reason_supplied && decision_note.is_empty() {
+    if is_user_decision && reason_supplied && task.reason.trim().is_empty() {
         // Older clients sent an empty reason when accepting a task. Preserve
         // the context that explained why the task was waiting.
         task.reason = original_reason;
@@ -566,6 +574,13 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
                 &format!("restart.forget.{}.{now}", task.id),
             );
         }
+    }
+    if (was != task.status || input.id.is_none() || task.payload["decision"].is_object()) && matches!(task.status.as_str(), "needs_user" | "done")
+        && super::pa_proxy::route(hub, &task).unwrap_or_else(|error| {
+            tracing::warn!(reason=%error.1, "PA route unavailable, retaining owner inbox"); false
+        }) {
+        hub.ext.watches.changed(hub);
+        return Ok(store.task(&task.id)?.unwrap_or(task));
     }
     if task.status == BotTaskStatus::Done.as_str() && was != task.status && task.kind != "proposal" {
         if let Err(error) = super::pa_audit::board_done(hub, &task) {
@@ -617,6 +632,10 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
 
 fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord> {
     let _gate = hub.ext.approval_gate.lock();
+    approve_locked(hub, id, note, approved, true)
+}
+
+pub(super) fn approve_locked(hub:&Hub,id:&str,note:&str,approved:bool,owner:bool)->Result<TaskRecord> {
     let store = &hub.ext.store;
     let mut task = store.task(id)?.ok_or_else(|| Error(StatusCode::NOT_FOUND, "这个任务已不存在".into()))?;
     if task.kind == "proposal" {
@@ -626,8 +645,9 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
         return Err(bad("这件事已经处理过了"));
     }
     let note = note.trim().chars().take(2000).collect::<String>();
-    let said = if note.is_empty() { String::new() } else { format!("用户说：{note}\n") };
+    let said = if !owner { format!("PA policy: {note}\n") } else if note.is_empty() { String::new() } else { format!("用户说：{note}\n") };
     let now = crate::now_ms();
+    let original = task.clone();
     let mut message = if task.kind == BotTaskKind::Plan.as_str() && task.payload["workspace_access"].is_object() {
         let access = &task.payload["workspace_access"];
         let outcome = if approved {
@@ -718,6 +738,11 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
     task.closed = Some(now);
     task.updated = now;
     store.save_task(&task)?;
+    if owner && original.kind == "plan" {
+        let kind = if original.payload["workspace_access"].is_object() { "workspace_access_decided" }
+            else if approved { "plan_approved" } else { "plan_rejected" };
+        super::pa_decision_journal::record(hub, &original, kind, if approved { "approve" } else { "reject" }, &note);
+    }
     crate::messaging::session_lifecycle::forget_restart_intent(
         hub,
         task.session_uuid.as_deref(),
@@ -1081,8 +1106,24 @@ pub(crate) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
     let task = match change {
         Change::Upsert { mut task } => {
             task.user_initiated = true;
-            upsert(hub, task)?
-        }
+            // Only this owner endpoint may attribute an edit to the human.
+            let before = task.id.as_deref().map(|id| hub.ext.store.task(id)).transpose()?.flatten();
+            let note = task.note.clone().unwrap_or_default();
+            let saved = upsert(hub, task)?;
+            if let Some(old) = before.filter(|old| old.status == "needs_user") {
+                let action = match saved.status.as_str() {
+                    "cancelled" => "cancel",
+                    "needs_user" if note.trim().is_empty() && old.reason == saved.reason && old.detail == saved.detail => "",
+                    "needs_user" => "note",
+                    "in_progress" => "resume",
+                    _ => "",
+                };
+                if !action.is_empty() {
+                    super::pa_decision_journal::record(hub, &old, "task_needs_user_resolved", action, &note);
+                }
+            }
+            saved
+        },
         Change::Approve { id, note } => approve(hub, &id, &note, true)?,
         Change::Reject { id, note } => approve(hub, &id, &note, false)?,
         Change::ApproveOnce { id } => super::proposals::review(hub, &id, super::proposals::Review::Approve)?,

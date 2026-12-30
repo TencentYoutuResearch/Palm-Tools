@@ -49,7 +49,10 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
 
   // Daily reflection policy draft state.
   PaConfigInfo? base;
-  String? cron, level, threshold, expanded;
+  String? cron, threshold, expanded;
+  bool? auditGithubPrs;
+  bool? proxy;
+  String? cap;
   bool? autoAudit;
   bool? enabled;
 
@@ -88,7 +91,10 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
 
   void resetPolicy() {
     base = null;
-    cron = level = threshold = null;
+    cron = threshold = null;
+    auditGithubPrs = null;
+    proxy = null;
+    cap = null;
     autoAudit = null;
     enabled = null;
   }
@@ -128,7 +134,11 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
       if (saving && ApiClient.isPaConflict(error)) {
         conflicts.add(section);
       } else {
-        notify(strings.alter.failed);
+        notify(
+          error is ApiException && error.detail.trim().isNotEmpty
+              ? error.detail
+              : strings.alter.failed,
+        );
       }
     } finally {
       if (mounted) setState(() => busy = false);
@@ -158,6 +168,7 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
         }
       }
     }
+    addOption('gallery/Kode娘', null);
     return options;
   }
 
@@ -395,7 +406,7 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
     final s = strings.alter;
     final theme = Theme.of(context);
     final history = ref.watch(paReflectionsProvider);
-    final mode = level ?? c.autoDriveLevel;
+    final autonomy = cap ?? c.defaultAutonomyCap;
     return ListView(
       padding: const EdgeInsets.only(bottom: 24),
       children: [
@@ -405,6 +416,34 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
           child: Column(
             children: [
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(strings.decisionProxy),
+                value: proxy ?? c.proxyEnabled,
+                onChanged: busy ? null : (v) => setState(() {base=c; proxy=v;}),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(strings.decisionCap, style: theme.textTheme.titleMedium),
+              ),
+              DropdownButton<String>(
+                isExpanded: true,
+                itemHeight: null,
+                value: autonomy,
+                items: [
+                  for (final v in ['observe', 'L2', 'L1', 'alter_ego'])
+                    DropdownMenuItem(
+                      value: v,
+                      child: Text(strings.decisionCapLabel(v)),
+                    ),
+                ],
+                onChanged: busy ? null : (v) => setState(() {
+                  base = c;
+                  cap = v;
+                }),
+              ),
+              if (autonomy == 'alter_ego')
+                Text(strings.proactiveHint, style: theme.textTheme.bodySmall),
               Row(
                 children: [
                   Expanded(
@@ -423,25 +462,38 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: Text(Localizations.localeOf(context).languageCode == 'zh'
-                    ? '伙伴交付后自动初审'
-                    : 'Review partner deliveries automatically'),
+                title: Text(
+                  Localizations.localeOf(context).languageCode == 'zh'
+                      ? '伙伴交付后自动初审'
+                      : 'Review partner deliveries automatically',
+                ),
                 value: autoAudit ?? c.autoAuditOnDelivery,
                 onChanged: (v) => setState(() {
                   base = c;
                   autoAudit = v;
                 }),
               ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(strings.paAuditGithubPrs),
+                value: auditGithubPrs ?? c.auditGithubPrs,
+                onChanged: busy
+                    ? null
+                    : (v) => setState(() {
+                        base = c;
+                        auditGithubPrs = v;
+                      }),
+              ),
               Row(
                 children: [
                   const Expanded(child: Text('Cron')),
                   SizedBox(
-                    width: 146,
+                    width: 112,
                     child: TextFormField(
                       initialValue: cron ?? c.reflectionCron,
                       decoration: const InputDecoration(isDense: true),
                       readOnly: busy,
-                      textAlign: TextAlign.end,
+                      textAlign: TextAlign.start,
                       onChanged: (v) {
                         base = c;
                         cron = v;
@@ -450,6 +502,7 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
                   ),
                 ],
               ),
+              const SizedBox(height: 8),
               Row(
                 children: [
                   Expanded(child: Text(s.threshold)),
@@ -473,22 +526,7 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
                   Text(' ${s.count}'),
                 ],
               ),
-              DropdownButton<String>(
-                isExpanded: true,
-                underline: const SizedBox.shrink(),
-                value: mode,
-                items: [
-                  DropdownMenuItem(value: 'l1_safe', child: Text(s.safe)),
-                  DropdownMenuItem(
-                    value: 'observe_only',
-                    child: Text(s.observe),
-                  ),
-                ],
-                onChanged: (v) => setState(() {
-                  base = c;
-                  level = v;
-                }),
-              ),
+              const SizedBox(height: 8),
               Row(
                 children: [
                   Expanded(
@@ -508,10 +546,15 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
                         perform((api) async {
                           await api.updatePaConfig(
                             expectedVersion: c.version,
+                            auditGithubPrs: auditGithubPrs,
+                            proxyEnabled: proxy,
+                            defaultAutonomyCap: autonomy,
                             autoAuditOnDelivery: autoAudit,
                             enabled: enabled ?? c.reflectionEnabled,
                             cron: schedule,
-                            level: mode,
+                            level: autonomy == 'observe'
+                                ? 'observe_only'
+                                : 'l1_safe',
                             threshold: count,
                           );
                           if (!mounted) return;
@@ -572,7 +615,10 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
     if (selectedAvatar == null || selectedAvatar.isEmpty) {
       previewImage = null;
     } else if (selectedAvatar == c.avatar && c.avatarImage != null) {
-      previewImage = c.avatarImage;
+      final identity = ref.watch(paIdentityProvider);
+      previewImage = identity.avatar == selectedAvatar
+          ? identity.avatarImage ?? c.avatarImage
+          : c.avatarImage;
     } else {
       for (final opt in options) {
         if (opt.id == selectedAvatar) {
@@ -681,7 +727,7 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
                     onTap: () => setState(() {
                       identityBase = c;
                       draftAvatarEdited = true;
-                      draftAvatar = null;
+                      draftAvatar = 'gallery/Kode娘';
                     }),
                     child: const PaOrbBadge(size: 38, radius: 11),
                   ),
@@ -706,7 +752,11 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
               ),
               const SizedBox(height: 12),
               TextFormField(
-                key: ValueKey(('pa-identity-avatar', c.version, selectedAvatar)),
+                key: ValueKey((
+                  'pa-identity-avatar',
+                  c.version,
+                  selectedAvatar,
+                )),
                 initialValue: selectedAvatar ?? '',
                 readOnly: busy,
                 decoration: InputDecoration(

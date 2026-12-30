@@ -2,6 +2,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'session_intent_badge.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -328,6 +329,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
     final q = _query.trim().toLowerCase();
     if (q.isEmpty) return true;
     return s.title.toLowerCase().contains(q) ||
+        parseSessionIntentTitle(s.title).cleanTitle.toLowerCase().contains(q) ||
         (s.botName?.toLowerCase().contains(q) ?? false) ||
         (s.botTagline?.toLowerCase().contains(q) ?? false) ||
         (s.cwd?.toLowerCase().contains(q) ?? false) ||
@@ -1463,12 +1465,12 @@ class _SessionTile extends ConsumerWidget {
                         crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
                           Expanded(
-                            child: Text(
+                            child: SessionIntentTitle(
                               s.title.trim().isEmpty
                                   ? 'Untitled session'
                                   : s.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                              intent: s.intent,
+                              partnerMain: s.botKind == 'main',
                               style: TextStyle(
                                 fontSize: compact ? 13.5 : 14.5,
                                 height: 1.2,

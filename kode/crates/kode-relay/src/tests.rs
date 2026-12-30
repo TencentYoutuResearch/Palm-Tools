@@ -2296,7 +2296,9 @@ async fn pa_document_mirror_is_monotonic_and_account_scoped() {
     let h = harness_with_db(Some(std::path::Path::new(":memory:"))).await;
     let url = format!("{}/api/v1/pa/document-sync", h.base);
     for version in [5, 1] {
-        let row = json!({"config":{"version":version, "reflection_cron":"0 23 * * *","reflection_enabled":true}});
+        let row = json!({"config":{"version":version, "reflection_cron":"0 23 * * *","reflection_enabled":true,
+            "name":"Nova","avatar":"gallery/Kode娘","background_display":"still",
+            "background_image":{"id":"0123456789abcdef0123456789abcdef","mime":"image/webp"}}});
         let response: Value = h.http.post(&url).bearer_auth(ALICE).json(&row).send().await.unwrap()
             .error_for_status().unwrap().json().await.unwrap();
         assert_eq!(response["config"]["version"],5);
@@ -2305,6 +2307,11 @@ async fn pa_document_mirror_is_monotonic_and_account_scoped() {
     let local:Value = h.http.get(&get).bearer_auth(ALICE_PHONE).send().await.unwrap()
         .error_for_status().unwrap().json().await.unwrap();
     assert_eq!(local["version"],5);
+    let (_, state) = h.get("/api/v1/pa/state", ALICE_PHONE, "desktop").await;
+    for key in ["name", "avatar", "background_display", "background_image"] {
+        assert_eq!(state["pa_state"][key], local[key]);
+        assert_eq!(state[key], local[key]);
+    }
     assert_eq!(h.http.get(&get).bearer_auth(BOB).send().await.unwrap().status(),503);
     let invalid = json!({"files/AGENT.md":{"version":6,"content":"","sha256":"bad"}});
     assert_eq!(h.http.post(&url).bearer_auth(ALICE).json(&invalid).send().await.unwrap().status(),400);

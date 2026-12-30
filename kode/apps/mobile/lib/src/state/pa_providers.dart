@@ -130,6 +130,9 @@ class PaStateNotifier extends AsyncNotifier<PaLoadResult<PaStateResponse>> {
             clearAvatar: config.avatar == null,
             avatarImage: config.avatarImage,
             clearAvatarImage: config.avatarImage == null,
+            backgroundImage: config.backgroundImage,
+            clearBackgroundImage: config.backgroundImage == null,
+            backgroundEnabled: config.backgroundEnabled,
             sopRulesCount: config.sopRulesCount,
           ),
         ),
@@ -717,7 +720,21 @@ final paChatProvider = NotifierProvider<PaChatNotifier, List<PaChatEntry>>(
 );
 
 final paConfigProvider = FutureProvider.autoDispose(
-  (ref) => ref.watch(apiClientProvider)!.getPaConfig(),
+  (ref) {
+    // Re-fetch on identity changes or handoff, not on every lease heartbeat.
+    ref.watch(paStateProvider.select((value) {
+      final state = value.valueOrNull?.data?.paState;
+      return (
+        state?.primaryDeviceId,
+        state?.name,
+        state?.avatar,
+        state?.avatarImage,
+        state?.backgroundImage,
+        state?.backgroundEnabled,
+      );
+    }));
+    return ref.watch(apiClientProvider)!.getPaConfig();
+  },
 );
 final paGitConfigProvider = FutureProvider.autoDispose<PaGitSyncInfo>(
   (ref) => ref.watch(apiClientProvider)!.getPaGitConfig(),
@@ -739,6 +756,8 @@ typedef PaIdentity = ({
   String name,
   String? avatar,
   SessionImageRef? avatarImage,
+  SessionImageRef? backgroundImage,
+  bool backgroundEnabled,
   int sopRulesCount,
 });
 
@@ -746,12 +765,27 @@ final paIdentityProvider = Provider<PaIdentity>((ref) {
   final paState = ref.watch(
     paStateProvider.select((v) => v.valueOrNull?.data?.paState),
   );
-  final name = paState?.name.trim() ?? '';
+  // Relay state can carry stale/default identity. Its config route targets
+  // the primary, which may differ from the currently selected device.
+  final api = ref.watch(apiClientProvider);
+  final useConfig = api != null && paState != null &&
+      (api.endpoint.isRelay ||
+          (paState.name == 'PA' && paState.avatar == null &&
+              paState.avatarImage == null));
+  final config = useConfig ? ref.watch(paConfigProvider).valueOrNull : null;
+  SessionImageRef? routed(SessionImageRef? image) {
+    if (image == null || image.deviceId != null || api?.endpoint.isRelay != true) return image;
+    return SessionImageRef(id: image.id, mime: image.mime, size: image.size,
+        deviceId: paState?.primaryDeviceId);
+  }
+  final name = (config?.name ?? paState?.name)?.trim() ?? '';
   return (
     name: name.isNotEmpty ? name : defaultPaName,
-    avatar: paState?.avatar,
-    avatarImage: paState?.avatarImage,
-    sopRulesCount: paState?.sopRulesCount ?? 0,
+    avatar: config != null ? config.avatar : paState?.avatar,
+    avatarImage: routed(config != null ? config.avatarImage : paState?.avatarImage),
+    backgroundImage: routed(config != null ? config.backgroundImage : paState?.backgroundImage),
+    backgroundEnabled: config?.backgroundEnabled ?? paState?.backgroundEnabled ?? true,
+    sopRulesCount: config?.sopRulesCount ?? paState?.sopRulesCount ?? 0,
   );
 });
 

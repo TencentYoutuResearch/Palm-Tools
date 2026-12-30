@@ -247,9 +247,9 @@
     max-height: 64vh;
     display: flex;
     flex-direction: column;
-    background: var(--bg-elevated);
+    background: var(--bg-dialog);
     border: 1px solid var(--bd-strong);
-    border-radius: var(--rad-lg);
+    border-radius: var(--rad-xl);
     box-shadow: var(--sh-modal);
     overflow: hidden;
     color: var(--fg-primary);

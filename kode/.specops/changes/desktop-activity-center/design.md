@@ -1,6 +1,6 @@
 # 设计说明
 
-> **v2 最终收敛（2026-12-28）**：用户已确认 v2 设计稿（`desktop-activity-v2.html/.png`）
+> **v2 最终收敛（2026-12-28）**：用户已确认 v2 设计稿
 > 并要求 spec first 落地。**第 13 节为最新权威设计**；第 12 节及以前为 v1 探索与
 > 已确认决策，保留作历史对照，与第 13 节冲突处以第 13 节为准。
 >
@@ -559,20 +559,7 @@ Task Center 不实现活动提醒 UI、未读数或审批状态；它向活动�
 
 ### 8.4 移动端设计稿
 
-设计稿文件：
-
-- `docs/design/activity-center/activity-center.html`、`activity-center.png`、
-  `activity-center-notifications.png`、`activity-center-wecom-detail.png`、
-  `activity-center-wecom-needs-review.png`：桌面活动提醒交互稿、两层截图与企微回复
-  草稿详情/结果待确认截图；
-- `docs/design/activity-center/activity-center-mobile.png`：桌面窄视口（430px）响应式截图；
-- `docs/design/activity-center/activity-center-mobile-app.html` 与
-  `activity-center-mobile-app.png`：移动端 App 对齐稿，展示「活动提醒」AppBar 角标、
-  `需要你处理 / 通知/动态` 两层、复用 `BotTasksScreen` 的 `_TaskCard` 与 Task Center
-  同步通知卡，以及桌面/手机同步状态与未读数变化说明；同一组设计稿还包含
-  `BotTaskDetailScreen` 风格的企微回复草稿只读详情
-  `activity-center-mobile-app-detail.png`（完整上下文、背景折叠、建议输入、仅拒绝和
-  桌面发送引导，不含移动端编辑/发送）。
+移动端沿用活动提醒角标、任务卡片和跨端同步状态。企微回复草稿详情只读，支持拒绝并引导到桌面发送。
 
 ## 9. 页面结构与交互
 
@@ -926,9 +913,7 @@ Task Center 不实现活动提醒 UI、未读数或审批状态；它向活动�
 
 ### 13.9 样式、无障碍与验证
 
-- 视觉基线：`desktop-activity-v2.html/.png`（待你处理）、
-  `desktop-activity-v2-processed.png`（已处理）、`desktop-activity-v2-drawer.png`（插件抽屉）、
-  `desktop-activity-v2-task-drawer.png`（任务抽屉）、插件状态图与 `narrow.png`。
+- 视觉基线见 `docs/design/activity-center/final/README.md`，覆盖待处理、已处理、插件和任务抽屉及窄屏布局。
 - 两列网格、同行顶部对齐、12px 间距/圆角、3px 色条、28px 按钮、窄屏单列；无截断/重叠。
 - 顶部仅两个 tab；阻塞项警示条/胶囊/仅导航；异步与插件项共享抽屉壳；摘要纯文本；
   focus-visible、键盘 Enter/Space、Escape/遮罩关闭与焦点恢复、reduced motion、8 语言文案。

@@ -1,3 +1,4 @@
+import { parseSessionIntentTitle } from '../src/session-intent.js'
 /** Exercise the registered client seats without a browser or backend credentials. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -1696,7 +1697,7 @@ test('running sessions use one steady avatar marker for default and custom artwo
  assert.doesNotMatch(css,/@keyframes kode-(?:aura-(?:orbit|breathe)|beacon|serene)-[^\{]*\{[^}]*(scale|inset|outline-offset|width)/,'status motion keyframes animate angle and opacity only, nothing grows')
  // The pause/reduced selectors must match the active rules so motion halts cleanly.
  assert.match(css,/prefers-reduced-motion:reduce\)\{[^}]*\.kode-agent-avatar\[data-avatar-state\]>\.kode-agent-avatar-face,\.kode-agent-avatar\[data-avatar-state\]>\.kode-agent-avatar-dot,\.kode-agent-avatar\[data-avatar-state\]>\.kode-agent-avatar-dot::before\{animation:none\}/)
- assert.match(css,/\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-face,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-dot,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-face::before,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-dot::before,\.kode-motion-paused \.kode-bot-outer-aura,\.kode-motion-paused \.kode-bot-outer-aura::before,\.kode-motion-paused \.kode-bot-outer-aura::after,\.kode-motion-paused \.kode-bot-aura-glow::before\{animation-play-state:paused !important\}/)
+ assert.match(css,/\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-face,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-dot,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-face::before,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-dot::before\{animation-play-state:paused !important\}/)
  assert.match(css,/\.kode-status-avatar-body::after\{content:none\}/,'the sidebar overlay adds no second frame')
  assert.match(css,/\.kode-workspace-status\[data-status=ongoing\]\{background:#3b82f6;/,'workspace summary dots keep their own semantics')
  // v6 C1 GPU spin / linear stream and Plan A stationary pulse keyframes never animate border-color or color-mix.
@@ -1834,7 +1835,7 @@ test('background video pauses when hidden or reduced motion is enabled', async (
 })
 
 test('existing session identity remains visible when its runtime is idle or unloaded',()=>{
- const h=(type,props,...children)=>({type,props,children}),scope=vm.createContext({h,kodeT,AgentAvatar:'avatar',useDirectory:()=>({data:{currentProfile:{name:'Codex',type:'codex'},types:{codex:{name:'Codex'}},canChangeAgent:true}}),useAvatarStatus:()=>undefined,useWorkspaceDirectory:()=>({current:'local',hosts:[]}),catalogBlank:()=>false,useBotsData:()=>undefined,botOfSession:()=>undefined})
+ const h=(type,props,...children)=>({type,props,children}),scope=vm.createContext({sessionIntentTitle: value => value, h,kodeT,AgentAvatar:'avatar',useDirectory:()=>({data:{currentProfile:{name:'Codex',type:'codex'},types:{codex:{name:'Codex'}},canChangeAgent:true}}),useAvatarStatus:()=>undefined,useWorkspaceDirectory:()=>({current:'local',hosts:[]}),catalogBlank:()=>false,useBotsData:()=>undefined,botOfSession:()=>undefined})
  const start=source.indexOf('  function AgentIdentity('),end=source.indexOf('  function SessionAvatarMenuItem(',start)
  vm.runInContext(source.slice(start,end),scope)
  const props={sessionId:'saved-session',sessions:{}}
@@ -1917,6 +1918,7 @@ test('AgentIdentity and SidebarAgentAvatar show partner identity only for main_s
   ]
   const clicks = []
   const scope = vm.createContext({
+    parseSessionIntentTitle, sessionIntentTitle: value => value,
     h, kodeT,
     AgentAvatar: 'AgentAvatar',
     SessionPanelRow: 'panel-row',
@@ -2574,7 +2576,7 @@ test('Session messaging and shared memory are separate cards, and missing naming
  const shared = { messaging_enabled: false, memory_enabled: true, auto_resume_interrupted: true }
  let data
  const openedMemory = []
- const scope = { ...SETTINGS_UI, kodeT, MemoryNavIcon: 'MemoryNavIcon',
+ const scope = { ...SETTINGS_UI, intentPalette: {}, sessionIntentBadge: key => key, kodeT, MemoryNavIcon: 'MemoryNavIcon',
   h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
   React: { Fragment: 'fragment' }, Button: 'button', FastSwitch: 'FastSwitch', DigestSettings: () => {}, useState: value => [value, () => {}],
   useIntegrationSettings: () => ({ data, update() {}, busy: false, error: '' }),
@@ -2618,13 +2620,13 @@ test('Session messaging and shared memory are separate cards, and missing naming
 })
 
 for (const rule of [
-  { component: 'SessionNamingSettings', setting: 'session_naming_prompt', title: '自定义会话命名规则', defaultPrompt: 'Summarize the task as Intent-Detail.', custom: '评审时以 Review- 开头，使用中文细节', note: /用于新会话的 AI 命名 · 最多 4 词/ },
+  { component: 'SessionNamingSettings', setting: 'session_naming_prompt', title: '自定义会话命名规则', defaultPrompt: 'Summarize the task as Intent-Detail.', custom: '评审时以 Review- 开头，使用中文细节', note: /建议宽度 20–32/ },
   { component: 'DelegationTriggerSettings', setting: 'delegation_trigger_prompt', title: '委派触发规则', defaultPrompt: 'Delegate bug diagnosis.', custom: '功能验收交给 QA；简单追问当前回答。', note: /新任务和运行中插入的用户指令都会使用新规则/ },
 ]) test(`${rule.title} shows the effective rule, edits it in place, saves and restores the default`, async () => {
   const { setting, title, defaultPrompt, custom, note } = rule
   const state = [], writes = []
   let cursor = 0, prompt = ''
-  const scope = { kodeT,
+  const scope = { kodeT, intentPalette: {}, sessionIntentBadge: key => key,
     h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
     useState: initial => {
       const index = cursor++
@@ -4068,6 +4070,7 @@ test('sidebar session rows show a colored pending badge in place of the timestam
   const statuses = new Map([['a', { pendingInteraction: { kind: 'approval' } }], ['p', { pendingInteraction: { kind: 'plan-review' } }], ['r', { running: true }]])
   const scope = {
     h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    kodeT: (key, params) => params ? key.replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match)) : key,
     useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
     avatarContext: { get: () => ({ sessionStatus: { subscribe: () => () => {}, getSnapshot: () => statuses } }) },
     emptyAvatarSubscribe: () => () => {}, emptyAvatarSnapshot: () => new Map(),
@@ -4083,6 +4086,30 @@ test('sidebar session rows show a colored pending badge in place of the timestam
   // The native row hook wins over the shared status store.
   assert.equal(badge({ sessionId: 'r', useSessionStatus: select => select(new Map([['r', { pendingInteraction: { kind: 'question' } }]])) }).props['data-kind'], 'question')
   assert.deepEqual(scope.PendingBadge({ kind: 'approval', count: 3 }).children, ['3 待确认'])
+  assert.deepEqual(scope.PendingBadge({ kind: 'plan-review', count: 7 }).children, ['7 计划待审'])
+  assert.deepEqual(scope.PendingBadge({ kind: 'approval', count: 1 }).children, ['待确认'])
+  // Counts ride a parameterized key, and the aria-label is one localized template.
+  assert.match(source, /count > 1 \? kodeT\(badge\.countLabel, \{ n: count \}\) : kodeT\(badge\.label\)/)
+  assert.match(source, /'aria-label': kodeT\('待办：\{label\}，\{title\}'/)
+  assert.doesNotMatch(source.slice(source.indexOf('  // Codex-style trailing badge'), source.indexOf('  function SessionStatusAvatars(')), /\$\{count\} \$\{badge\.label\}/)
+})
+
+test('counted pending badge copy is translated in every client language', () => {
+  const table = JSON.parse(readFileSync(new URL('../locale/table/messages.json', import.meta.url), 'utf8'))
+  const keys = ['{n} 待确认', '{n} 计划待审', '{n} 待回答', '待办：{label}，{title}']
+  const languages = table.$languages.filter(language => language !== table.$source)
+  for (const key of keys) {
+    assert.ok(table.messages[key], `"${key}" has no dictionary row`)
+    assert.ok(source.includes(`'${key}'`), `"${key}" is not reachable from the sidebar source`)
+    for (const language of languages) assert.ok(table.messages[key][language], `"${key}" has no ${language} column`)
+  }
+  assert.equal(table.messages['{n} 计划待审'].en, '{n} pending', 'the English pill stays short enough for a 240px sidebar')
+  // A long translation must ellipsize instead of wrapping or squeezing the name.
+  const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  assert.match(styles, /\.kode-pending-badge\{[^}]*flex:0 1 auto/)
+  assert.match(styles, /\.kode-pending-badge\{[^}]*max-width:min\(56%,112px\)/)
+  assert.match(styles, /\.kode-pending-badge\{[^}]*text-overflow:ellipsis/)
+  assert.match(styles, /\.kode-pending-badge\{[^}]*white-space:nowrap/)
 })
 
 test('bot rows surface the pending badge of any bot session and jump to it', () => {

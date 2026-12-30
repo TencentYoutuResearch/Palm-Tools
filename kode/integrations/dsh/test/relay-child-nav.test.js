@@ -1,3 +1,4 @@
+import { parseSessionIntentTitle } from '../src/session-intent.js'
 import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -1263,6 +1264,7 @@ test('Scheme A child navigation & identity: HeaderChildParentLineage on left, no
   const sessionsApi = { list: { subscribe() {}, getSnapshot: () => ({ byId: catalogById }) } }
   const nativeUseSessions = select => select({ byId: catalogById, projectionsBySession: {} })
   const scope = {
+    parseSessionIntentTitle, sessionIntentTitle: value => value,
     h, kodeT, React: { Fragment: 'fragment', useCallback: fn => fn },
     useState: v => [typeof v === 'function' ? v() : v, () => {}],
     useEffect() {},

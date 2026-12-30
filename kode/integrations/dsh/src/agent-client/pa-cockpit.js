@@ -1815,9 +1815,10 @@
     border-radius: 14px; background: color-mix(in srgb, var(--pa-surface) 82%, transparent);
     backdrop-filter: blur(16px); overflow-wrap: anywhere;
   }
-  .kode-pa-policy { display: grid; grid-template-columns: 1fr 1.3fr 2fr 1fr; gap: 18px; margin-top: 14px; }
+  .kode-pa-policy { display: grid; grid-template-columns: 1fr minmax(268px, 1.65fr) 1fr; gap: 18px; margin-top: 14px; }
   .kode-pa-policy label { display: grid; align-items: center; gap: 8px; color: var(--pa-ink-2); min-width: 0; }
   .kode-pa-policy .kode-pa-inline-input { box-sizing: border-box; height: 32px; }
+  @media (max-width: 540px) { .kode-pa-page .kode-pa-policy { grid-template-columns: 1fr; } }
   .kode-pa-alter textarea {
     width: 100%; height: max(280px, calc(100vh - 440px)); margin-top: 12px; padding: 16px 0;
     background: transparent; color: var(--pa-ink); border: 0; border-top: 1px solid var(--pa-divider);
@@ -1849,9 +1850,6 @@
   .kode-pa-sidebar-entry {
     order: -1;
     flex: none;
-  }
-  .kode-pa-sidebar-entry > .kode-bots-list.is-sections {
-    padding: 4px 16px 6px 4px;
   }
   .kode-pa-sidebar-entry > .kode-bots-list.is-rail {
     padding-bottom: 2px;
@@ -2160,7 +2158,7 @@
 
   function installPaCockpitStyles(ctx) {
     const style = document.createElement('style')
-    style.textContent = PA_STYLES
+    style.textContent = PA_STYLES + PA_QUOTE_STYLES
     document.head.append(style)
     ctx.effect(() => () => style.remove(), 'kode.pa-cockpit-styles')
   }
@@ -2409,8 +2407,8 @@
               })
             } else if (category === 'delegation_route_revision' || item.role || item.bot_id || item.keywords) {
               const parts = [
-                item.bot_id ? `伙伴 ${item.bot_id}` : '',
-                item.model ? `模型 ${item.model}` : '',
+                item.bot_id ? kodeT('伙伴 {id}', { id: item.bot_id }) : '',
+                item.model ? kodeT('模型 {model}', { model: item.model }) : '',
                 item.description || item.summary || item.prompt || (Array.isArray(item.keywords) ? item.keywords.join(', ') : ''),
               ].filter(Boolean)
               rows.push({
@@ -3934,7 +3932,7 @@
             label, '\n', typeof value === 'string' ? value : JSON.stringify(value, null, 2)))))))
   }
 
-  function PaAssistantTurn({ turn, sessionId, addReference, fallbackModel, busy, onRetry }) {
+  function PaAssistantTurn({ onQuote, author, turn, sessionId, addReference, fallbackModel, busy, onRetry }) {
     const [copied, setCopied] = useState(false)
     const tools = turn.tools.filter(tool => !tool.relayTool)
     const communications = turn.tools.filter(tool => tool.relayTool)
@@ -3985,7 +3983,8 @@
             onClick: copyText,
           }, copied
             ? h(IconCheckOutlineRegular, { size: 16 })
-            : h(IconCopyOutlineRegular, { size: 16 }))),
+            : h(IconCopyOutlineRegular, { size: 16 })),
+          h(PaQuoteAction, { text: turn.text, author, insert: onQuote })),
         (clock || modelLabel) && h('span', null, [clock, modelLabel].filter(Boolean).join(' · '))))
   }
 
@@ -4409,9 +4408,10 @@
     }
 
     async function savePolicy() {
-      const { reflection_enabled, reflection_cron, auto_drive_level, architecture_smell_fix_threshold, version } = config
+      const { reflection_enabled, reflection_cron, default_autonomy_cap = 'alter_ego', architecture_smell_fix_threshold, version } = config
       const { data } = await paRequest('/config', { method: 'PUT', body: {
-        reflection_enabled, reflection_cron, auto_drive_level,
+        reflection_enabled, reflection_cron, default_autonomy_cap, proxy_enabled: config.proxy_enabled,
+        auto_drive_level: default_autonomy_cap === 'observe' ? 'observe_only' : 'l1_safe',
         architecture_smell_fix_threshold: Number(architecture_smell_fix_threshold), expected_version: version,
       } })
       syncConfigState(data)
@@ -4553,13 +4553,19 @@
             h('span', { className: 'kode-pa-pane-sub' }, config.home_dir),
             action('保存策略', 'policy', savePolicy)),
           h('div', { className: 'kode-pa-policy' },
+            field(decisionCopy('启用 PA 代决策'), h('button', { type: 'button', role: 'switch', className: 'kode-pa-switch',
+              'aria-checked': !!config.proxy_enabled, onClick: () => patch({ proxy_enabled: !config.proxy_enabled }) })),
+            field(decisionCopy('自主级别上限'), h('select', { className: 'kode-pa-inline-input', value: config.default_autonomy_cap || 'alter_ego',
+              onChange: event => patch({ default_autonomy_cap: event.target.value }) },
+              h('option', { value: 'observe' }, decisionCopy('观察模式 · 仅记录')),
+              h('option', { value: 'L2' }, decisionCopy('L2 · PA 预审，由你拍板')),
+              h('option', { value: 'L1' }, decisionCopy('L1 · 命中已授权策略时自动代批')),
+              h('option', { value: 'alter_ego' }, kodeT('主动托管（默认）')))),
+            config.default_autonomy_cap === 'alter_ego' && h('p', { className: 'kode-pa-pane-sub' },
+              kodeT('在安全边界内，PA 结合跨项目记忆与上下文代你答复伙伴。每次决定都有回执，你可随时推翻。')),
             field('每日自动复盘', h('button', { type: 'button', role: 'switch', className: 'kode-pa-switch',
               'aria-checked': config.reflection_enabled, onClick: () => patch({ reflection_enabled: !config.reflection_enabled }) })),
             field('复盘 Cron', input('reflection_cron', 'text')),
-            field('自驱级别', h('select', { className: 'kode-pa-inline-input', value: config.auto_drive_level,
-              onChange: event => patch({ auto_drive_level: event.target.value }) },
-              h('option', { value: 'l1_safe' }, kodeT('L1 简单任务直接指导伙伴闭环')),
-              h('option', { value: 'observe_only' }, kodeT('仅观察并生成提案')))),
             field('架构告警阈值（次）', input('architecture_smell_fix_threshold', 'number')))),
         !reports && file && h('div', { className: 'kode-pa-section' },
           h('div', { className: 'kode-pa-pane-head' },
@@ -4755,6 +4761,7 @@
 
     const activePaSessionId = incognito || resolvePaSessionId(paState, lastReceipt)
 
+    const reply = usePaQuote(JSON.stringify([incognito, activePaSessionId]), textareaRef)
     // Subscribe to local agent directory for available backends.
     useEffect(() => {
       if (typeof directory !== 'function') return
@@ -4960,7 +4967,7 @@
         if (timelineTurns.length > 0) chatForceScrollRef.current = false
       })
       return () => cancelAnimationFrame(frame)
-    }, [timelineTurns.length, streamEvents.length, localMessages.length, activeTab, activePaSessionId])
+    }, [timelineTurns.length, streamEvents.length, localMessages.length, activeTab, activePaSessionId, reply.quote])
 
     // Auto-resize composer textarea cleanly.
     useEffect(() => {
@@ -5104,9 +5111,10 @@
     }
 
     const sendMessage = async (overrideText = null, mode = isRunning ? 'queue' : undefined) => {
-      const text = String(overrideText ?? draft).trim()
+      const body = String(overrideText ?? draft).trim()
+      const text = paQuotedPrompt(body, overrideText === null ? reply.quote : null)
       const attachments = overrideText === null ? files.items.map(item => item.ref) : []
-      if ((!text && !attachments.length) || (attachments.length && files.blocked) || sendingRef.current || rotating) return
+      if ((!body && !attachments.length) || (attachments.length && files.blocked) || sendingRef.current || rotating) return
       if (attachments.length && !incognito && (paState?.devices?.length && !paState.devices.some(device => device.online && (!paState.pa_state?.primary_device_id || device.device_id === paState.pa_state.primary_device_id)))) {
         setNotice({ tone: 'warn', text: kodeT('主设备离线时暂不支持发送附件') })
         return
@@ -5115,7 +5123,7 @@
       setSubmitting(true)
       const clientMsgId = typeof crypto?.randomUUID === 'function' ? crypto.randomUUID() : `pa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       const ctxProp = incognito ? null : contextProposal
-      if (overrideText === null) setDraft('')
+      if (overrideText === null) { setDraft(''); reply.clear() }
       setLocalMessages(prev => [...prev, {
         id: clientMsgId,
         kind: 'message',
@@ -5169,7 +5177,7 @@
       } catch (error) {
         if (privateRef.current !== incognito) return
         setLocalMessages(rows => rows.filter(row => row.id !== clientMsgId))
-        if (overrideText === null) setDraft(current => current || text)
+        if (overrideText === null) { setDraft(current => current || body); reply.restore() }
         setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
       } finally {
         sendingRef.current = false
@@ -5846,12 +5854,14 @@
                                 attachments: split.attachments, side: 'user', sessionId: activePaSessionId,
                                 renderFileIcon: item => h(FileTypeIcon, item.kind === 'directory' ? { kind: 'folder' } : { path: item.name }),
                               }),
-                              split.text && h(UserMessageBubble, { className: 'kode-pa-user-bubble' }, split.text))
+                              split.text && h(UserMessageBubble, { className: 'kode-pa-user-bubble' }, h(PaQuotedBody, { text: split.text })),
+                              split.text && h(PaQuoteAction, { text: split.text, author: kodeT('你'), insert: reply.insert }))
                           }
                           if (turn.kind === 'notice') {
                             return h('div', { key: turn.id, className: 'kode-pa-inline-notice', role: 'status' }, turn.text)
                           }
                           return h(PaAssistantTurn, {
+                            onQuote: reply.insert, author: paIdentity.name,
                             key: turn.id,
                             turn,
                             sessionId: activePaSessionId,
@@ -5894,6 +5904,7 @@
                     ...[['edit', kodeT('编辑')], ['steer', kodeT('插话')], ['remove', kodeT('撤回')]].map(([action, label]) =>
                       h('button', { type: 'button', className: 'kode-pa-btn-txt', key: action, onClick: () => void queueAction(item, action) }, label)))),
                   h(ComposerShell, { files },
+                    h(PaQuotePreview, reply),
                     mentionOpen && h('div', {
                       className: 'kode-pa-mention-popover',
                       role: 'listbox',
@@ -6078,6 +6089,7 @@
         // Tab 2: Inbox (PA Proposals + Local Pending Proposals/Tasks)
         activeTab === 'inbox' && h('section', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('收件箱') },
           h('div', { className: 'kode-pa-tab-inner' },
+            h(PaDecisionReceipts, { revision: totalPendingCount }),
             h('div', { className: 'kode-pa-pane-head' },
               h('div', { className: 'kode-pa-pane-title' },
                 kodeT('收件箱'),

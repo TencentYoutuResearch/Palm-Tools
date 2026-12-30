@@ -8,6 +8,7 @@
 </script>
 
 <script lang="ts">
+  import StartupProgress from './StartupProgress.svelte'
   import { onDestroy, untrack } from 'svelte'
   import { describeError, diag, diagError } from './diagnostics'
   import { extensionIpc } from './ipc'
@@ -219,14 +220,8 @@
 <div class="ext-port" bind:this={host}>
   {#if phase === 'starting'}
     <div class="ext-state">
-      <span class="spinner" aria-hidden="true"></span>
-      <span>{tr('extensions.view.starting', { name: target.extensionName })}</span>
-      {#if startup}
-        <small>
-          {#if startup.step && startup.total}<b>{startup.step}/{startup.total}</b>{/if}
-          {startup.message}
-        </small>
-      {/if}
+      <StartupProgress {retry} detail={startup?.message || tr('extensions.view.starting', { name: target.extensionName })}
+        percent={startup?.percent ?? (startup?.total ? 100 * (startup.step ?? 0) / startup.total : 10)} />
     </div>
   {:else if phase === 'error'}
     <div class="ext-state error" role="alert">
@@ -260,14 +255,6 @@
     color: var(--fg-secondary);
     font-size: var(--fs-sm);
   }
-  .ext-state small {
-    color: var(--fg-tertiary);
-    font-size: var(--fs-xs);
-  }
-  .ext-state small b {
-    margin-right: 4px;
-    font-weight: var(--fw-med);
-  }
   .ext-state.error pre {
     max-width: min(640px, 90%);
     max-height: 40%;
@@ -295,18 +282,5 @@
     background: var(--bg-elevated);
     color: var(--fg-primary);
     cursor: pointer;
-  }
-  .spinner {
-    width: 18px;
-    height: 18px;
-    border: 2px solid var(--bd-default);
-    border-top-color: var(--acc);
-    border-radius: 50%;
-    animation: spin 0.9s linear infinite;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
   }
 </style>

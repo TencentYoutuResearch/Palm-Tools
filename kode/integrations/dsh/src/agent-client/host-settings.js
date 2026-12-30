@@ -27,7 +27,7 @@
   }
   const integrationSettingsCache = new Map()
   // Same length and word breaks as the Kode service's built-in naming rule (session-create.js); only sizes a placeholder.
-  const SESSION_NAMING_RULE_SIZER = 'Summarize the task as Intent-Detail. Use Feat for changes or new work, Bug for diagnosis or fixes, and MR for pull or merge request work. Choose a specific detail. Examples: Feat-Session Panel, Bug-SSH Workspace Resume, MR-Review Mobile Sync.'
+  const SESSION_NAMING_RULE_SIZER = 'Use Intent-Detail (Feat, Bug, MR, Ops, Spec or Audit) when applicable. Prefer 20–32 display columns (3–6 English words or 10–15 Chinese characters), excluding the prefix. Details over 48 columns are shortened.'
   function useIntegrationSettings(host) {
     const [entry, setEntry] = useState(() => ({ host, value: integrationSettingsCache.get(host) ?? null }))
     // Reads are keyed by host so a late answer, or the previous host's cache, never renders for another host.
@@ -188,7 +188,7 @@
       data && h('div', { className: 'kode-settings-card' },
         h('div', { className: 'kode-messaging-settings', role: 'group', 'aria-label': kodeT('会话通信') },
           communication(),
-          typeof namingPrompt === 'string' ? h(SessionNamingSettings, { prompt: namingPrompt, defaultPrompt: data.sessionNaming?.defaultPrompt, maxWords: data.sessionNaming?.maxWords, busy, update })
+          typeof namingPrompt === 'string' ? h(SessionNamingSettings, { prompt: namingPrompt, defaultPrompt: data.sessionNaming?.defaultPrompt, busy, update })
             : h('div', { className: 'kode-session-naming' },
               h('strong', null, kodeT('自定义会话命名规则')),
               h('p', { className: 'kode-config-note' }, kodeT('当前 Kode 服务不支持自定义命名。更新服务后即可设置。')),
@@ -247,10 +247,11 @@
           kodeT('审批通过的提议会加入共享记忆。'))),
       h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => openMemoryPage?.({ host, tab: 'pending' }) }, '打开审批'))
   }
-  function SessionNamingSettings({ maxWords = 4, ...props }) {
+  function SessionNamingSettings(props) {
     return h(SessionRuleSettings, { ...props, setting: 'session_naming_prompt', labelId: 'kode-session-naming-label',
       title: '自定义会话命名规则', editTitle: '编辑自定义会话命名规则',
-      note: kodeT('用于新会话的 AI 命名 · 最多 {n} 词', { n: maxWords }),
+      note: h('span', null, kodeT('建议宽度 20–32，超过 48 自动缩短，标签不计入宽度'),
+        h('span', { className: 'kode-intent-samples' }, ...Object.keys(intentPalette).map(sessionIntentBadge))),
       editHint: kodeT('用自然语言描述格式与示例；与默认相同即使用默认。'),
     })
   }
@@ -334,9 +335,10 @@
             disabled: busy || !data || drafts[field.key] === undefined || String(drafts[field.key]) === String(configured(field)) }, '保存')))),
       error && h('p', { className: 'kode-config-note', role: 'status' }, error))
   }
-  function SessionBehaviorSettings({ host, slots }) {
+  function SessionBehaviorSettings({ host, slots, close }) {
     const settings = useIntegrationSettings(host), { data, busy, error, update } = settings
     return h(React.Fragment, null,
+      host === 'local' && h(Button, { onClick: () => { close?.(); window.dispatchEvent(new Event('kode-open-setup')) } }, kodeT('重新打开新手引导')),
       h(SettingsTitle, { icon: IconClockOutlineRegular, note: '管理任务中断续接、协作会话自动清理与归档保留阈值。' }, '会话生命周期'),
       // The row's wording is fixed, so it renders at once; only the switch waits for the host.
       !error || data ? h('div', { className: 'kode-settings-card', 'aria-busy': !data || undefined },

@@ -21,15 +21,15 @@
         --sp-5: 24px;
         --sp-6: 32px;
 
-        /* radius —— 12px 给卡片/panel,16px 给大 modal,对齐 Linear/Vercel/Raycast */
-        --rad-sm: 4px;
-        --rad-md: 6px;
-        --rad-lg: 12px;
-        --rad-xl: 16px;
+        /* radius —— 14px 给卡片/panel,18px 给大 modal,对齐 Linear/Vercel/Raycast */
+        --rad-sm: 9px;
+        --rad-md: 10px;
+        --rad-lg: 14px;
+        --rad-xl: 18px;
 
         /* typography */
         --font-ui:
-          'Avenir Next', 'SF Pro Text', -apple-system, BlinkMacSystemFont,
+          -apple-system, 'SF Pro Text', BlinkMacSystemFont,
           'Segoe UI', system-ui, sans-serif;
         --font-mono:
           ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
@@ -43,42 +43,45 @@
         --fw-semi: 700;
 
         /* dark theme */
-        --bg-base: #0D0F0E;
-        --bg-sidebar: #111413;
-        --bg-elevated: #181B19;
-        --bg-input: #0A0C0B;
-        --bg-tab-hover: rgba(238, 240, 235, 0.055);
-        --bg-tab-active: rgba(165, 214, 167, 0.105);
-        --bg-tab-glass: rgba(238, 240, 235, 0.16);
-        --bg-status: rgba(238, 240, 235, 0.035);
+        --bg-base: #151517;
+        --bg-dialog: #1B1C20;
+        --action: #3B66F5;
+        --kode-icon: url('../../docs/images/kode-icon-dark.svg');
+        --bg-sidebar: #1B1B1C;
+        --bg-elevated: #1D1E22;
+        --bg-input: #151517;
+        --bg-tab-hover: rgba(255, 255, 255, 0.055);
+        --bg-tab-active: rgba(138, 180, 248, 0.105);
+        --bg-tab-glass: rgba(255, 255, 255, 0.16);
+        --bg-status: rgba(255, 255, 255, 0.035);
         --bg-modal-backdrop: rgba(4, 5, 5, 0.72);
-        --bg-hover: rgba(238, 240, 235, 0.045);
-        --bg-selected: rgba(159, 232, 112, 0.08);
-        --bg-chip: rgba(238, 240, 235, 0.045);
-        --bg-pre: rgba(238, 240, 235, 0.025);
-        --bg-card: #15171a;
+        --bg-hover: rgba(255, 255, 255, 0.045);
+        --bg-selected: rgba(138, 180, 248, 0.08);
+        --bg-chip: rgba(255, 255, 255, 0.045);
+        --bg-pre: rgba(255, 255, 255, 0.025);
+        --bg-card: #1D1E22;
 
-        --fg-primary: #EDEFEB;
-        --fg-secondary: #A8AEA7;
-        --fg-tertiary: #70776F;
-        --fg-on-accent: #07100B;
+        --fg-primary: #F2F3F5;
+        --fg-secondary: #B6BAC3;
+        --fg-tertiary: #8E929B;
+        --fg-on-accent: #FFFFFF;
 
-        --bd-default: #262B28;
-        --bd-strong: #3A413C;
-        --bd-muted: #1E2320;
+        --bd-default: rgba(255,255,255,0.08);
+        --bd-strong: rgba(255,255,255,0.17);
+        --bd-muted: rgba(255,255,255,0.06);
         --bd-focus: var(--acc);
 
-        --acc: #9FE870;
-        --acc-hover: #B7F397;
-        --acc-soft: rgba(159, 232, 112, 0.14);
+        --acc: #8AB4F8;
+        --acc-hover: #A6C8FF;
+        --acc-soft: rgba(138, 180, 248, 0.14);
 
-        --st-ok: #9FE870;
-        --st-idle: #71D47D;
+        --st-ok: #63C49A;
+        --st-idle: #63C49A;
         --st-busy: #E6B450;
         --st-warn: #E6B450;
         --st-err: #FF6B6B;
         --st-info: #8FD3FF;
-        --st-accent: #9FE870;
+        --st-accent: #8AB4F8;
         --st-tokens: #E6B450;
 
         /* 双层 soft shadow —— modern elevation:contact + ambient + 1px ring */
@@ -94,7 +97,7 @@
         --sh-modal:
           0 30px 90px rgba(0, 0, 0, 0.52),
           0 0 0 1px var(--bd-strong),
-          0 0 0 1px rgba(159, 232, 112, 0.10) inset;
+          0 0 0 1px rgba(138, 180, 248, 0.10) inset;
 
         /* modal backdrop 玻璃感 —— 统一所有 modal 的 backdrop-filter 引用 */
         --blur-modal: blur(20px) saturate(1.5);
@@ -115,41 +118,43 @@
        */
       @media (prefers-color-scheme: light) {
         :root:not([data-theme="dark"]) {
-          --bg-base: #F7F7F3;
-          --bg-sidebar: #ECEDE8;
-          --bg-elevated: #FFFFFF;
-          --bg-input: #FBFBF8;
-          --bg-tab-hover: rgba(22, 28, 24, 0.055);
-          --bg-tab-active: rgba(32, 110, 69, 0.105);
+          --bg-base: #FFFFFF;
+          --bg-dialog: #FFFFFF;
+          --kode-icon: url('../../docs/images/kode-icon-light.svg');
+          --bg-sidebar: #F9FAFB;
+          --bg-elevated: #F3F4F6;
+          --bg-input: #FFFFFF;
+          --bg-tab-hover: rgba(15, 23, 42, 0.055);
+          --bg-tab-active: rgba(59, 102, 245, 0.105);
         --bg-tab-glass: rgba(255, 255, 255, 0.78);
-          --bg-status: rgba(22, 28, 24, 0.035);
+          --bg-status: rgba(15, 23, 42, 0.035);
           --bg-modal-backdrop: rgba(12, 14, 13, 0.34);
-          --bg-hover: rgba(22, 28, 24, 0.04);
-          --bg-selected: rgba(33, 110, 69, 0.08);
-          --bg-chip: rgba(22, 28, 24, 0.04);
-          --bg-pre: rgba(22, 28, 24, 0.02);
-          --bg-card: #ffffff;
+          --bg-hover: rgba(15, 23, 42, 0.04);
+          --bg-selected: rgba(59, 102, 245, 0.08);
+          --bg-chip: rgba(15, 23, 42, 0.04);
+          --bg-pre: rgba(15, 23, 42, 0.02);
+          --bg-card: #F3F4F6;
 
-          --fg-primary: #171A18;
-          --fg-secondary: #4F5750;
-          --fg-tertiary: #7A827B;
+          --fg-primary: #17191F;
+          --fg-secondary: #475569;
+          --fg-tertiary: #6B7280;
           --fg-on-accent: #FFFFFF;
 
-          --bd-default: #D9DDD5;
-          --bd-strong: #AEB7AE;
-          --bd-muted: #E4E8E2;
+          --bd-default: rgba(15,23,42,0.08);
+          --bd-strong: #BDC5D2;
+          --bd-muted: rgba(15,23,42,0.06);
 
-          --acc: #216E45;
-          --acc-hover: #1A5C39;
-          --acc-soft: rgba(33, 110, 69, 0.12);
+          --acc: #3B66F5;
+          --acc-hover: #2953DB;
+          --acc-soft: rgba(59, 102, 245, 0.12);
 
-          --st-ok: #216E45;
+          --st-ok: #167650;
           --st-idle: #2F8F58;
           --st-busy: #B7791F;
           --st-warn: #B7791F;
           --st-err: #C24141;
           --st-info: #146C94;
-          --st-accent: #216E45;
+          --st-accent: #3B66F5;
           --st-tokens: #9A6700;
 
           --sh-sm: 0 1px 2px rgba(0, 0, 0, 0.08);
@@ -164,7 +169,7 @@
           --sh-modal:
             0 28px 80px rgba(25, 30, 26, 0.20),
             0 0 0 1px var(--bd-strong),
-            0 0 0 1px rgba(33, 110, 69, 0.08) inset;
+            0 0 0 1px rgba(59, 102, 245, 0.08) inset;
 
           /* light 下 saturate 略低,避免过饱和 */
           --blur-modal: blur(20px) saturate(1.4);
@@ -174,40 +179,42 @@
       /* 用户显式选 light:无视系统偏好,强制 light token(高于 :root 的 dark 默认 + media)。
        * `:root[data-theme="light"]` 特异性 (0,2,0) > media 内 (0,2,0) 平手时由源码后置规则胜出。 */
       :root[data-theme="light"] {
-        --bg-base: #F7F7F3;
-        --bg-sidebar: #ECEDE8;
-        --bg-elevated: #FFFFFF;
-        --bg-input: #FBFBF8;
-        --bg-tab-hover: rgba(22, 28, 24, 0.055);
-        --bg-tab-active: rgba(32, 110, 69, 0.105);
+        --bg-base: #FFFFFF;
+        --bg-dialog: #FFFFFF;
+        --kode-icon: url('../../docs/images/kode-icon-light.svg');
+        --bg-sidebar: #F9FAFB;
+        --bg-elevated: #F3F4F6;
+        --bg-input: #FFFFFF;
+        --bg-tab-hover: rgba(15, 23, 42, 0.055);
+        --bg-tab-active: rgba(59, 102, 245, 0.105);
           --bg-tab-glass: rgba(255, 255, 255, 0.78);
-        --bg-status: rgba(22, 28, 24, 0.035);
+        --bg-status: rgba(15, 23, 42, 0.035);
         --bg-modal-backdrop: rgba(12, 14, 13, 0.34);
-        --bg-hover: rgba(22, 28, 24, 0.04);
-        --bg-selected: rgba(33, 110, 69, 0.08);
-        --bg-chip: rgba(22, 28, 24, 0.04);
-        --bg-pre: rgba(22, 28, 24, 0.02);
-        --bg-card: #ffffff;
+        --bg-hover: rgba(15, 23, 42, 0.04);
+        --bg-selected: rgba(59, 102, 245, 0.08);
+        --bg-chip: rgba(15, 23, 42, 0.04);
+        --bg-pre: rgba(15, 23, 42, 0.02);
+        --bg-card: #F3F4F6;
 
-        --fg-primary: #171A18;
-        --fg-secondary: #4F5750;
-        --fg-tertiary: #7A827B;
+        --fg-primary: #17191F;
+        --fg-secondary: #475569;
+        --fg-tertiary: #6B7280;
         --fg-on-accent: #FFFFFF;
 
-        --bd-default: #D9DDD5;
-        --bd-strong: #AEB7AE;
-        --bd-muted: #E4E8E2;
-        --acc: #216E45;
-        --acc-hover: #1A5C39;
-        --acc-soft: rgba(33, 110, 69, 0.12);
+        --bd-default: rgba(15,23,42,0.08);
+        --bd-strong: #BDC5D2;
+        --bd-muted: rgba(15,23,42,0.06);
+        --acc: #3B66F5;
+        --acc-hover: #2953DB;
+        --acc-soft: rgba(59, 102, 245, 0.12);
 
-        --st-ok: #216E45;
+        --st-ok: #167650;
         --st-idle: #2F8F58;
         --st-busy: #B7791F;
         --st-warn: #B7791F;
         --st-err: #C24141;
         --st-info: #146C94;
-        --st-accent: #216E45;
+        --st-accent: #3B66F5;
         --st-tokens: #9A6700;
 
         --sh-sm: 0 1px 2px rgba(0, 0, 0, 0.08);
@@ -222,7 +229,7 @@
         --sh-modal:
           0 28px 80px rgba(25, 30, 26, 0.20),
           0 0 0 1px var(--bd-strong),
-          0 0 0 1px rgba(33, 110, 69, 0.08) inset;
+          0 0 0 1px rgba(59, 102, 245, 0.08) inset;
 
         /* light 下 saturate 略低,避免过饱和 */
         --blur-modal: blur(20px) saturate(1.4);
@@ -233,15 +240,11 @@
        * 系统偏好 light 时强制 dark 也能保持。 */
 
       /* 阻塞首屏渲染,避免 FOUC;xterm 的 css 在组件 onMount 后再加 */
-      /* 透明窗口(tauri transparent:true)+ 原生圆角:
-       * html/body 必须透明,否则方角实底会盖住 .root 的圆角,露出黑/白方角。
-       * 实际背景 + noise/grid overlay 都搬到 .root 内(随 .root 的 border-radius
-       * + overflow:hidden 一起被裁成圆角),见 App.svelte 的 .root::before/::after。 */
       html, body {
         margin: 0;
         padding: 0;
         height: 100%;
-        background: transparent;
+        background: var(--bg-base);
         color: var(--fg-primary);
         font-family: var(--font-ui);
         font-size: var(--fs-md);
@@ -250,6 +253,7 @@
         -moz-osx-font-smoothing: grayscale;
         position: relative;
       }
+      .kode-mark { display: block; background: var(--kode-icon) center / contain no-repeat; }
       #app { height: 100%; position: relative; z-index: 1; background: transparent; }
 
       /* 全局:任何 button / input 字体继承 UI 字体,避免 Tauri webview 默认 Times/serif */

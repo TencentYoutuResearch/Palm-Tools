@@ -180,13 +180,21 @@ fn canonical(word: &str) -> Option<&'static str> {
 pub(crate) struct Tokens {
     /// Words and Han bigrams in the language the text is written in.
     local: HashSet<String>,
+    local_ordered: Vec<String>,
     /// Language-independent engineering concepts, both translated and native.
     concepts: HashSet<String>,
+    concepts_ordered: Vec<String>,
     han: usize,
     other: usize,
 }
 
 impl Tokens {
+    fn add_concept(&mut self, concept: &str) {
+        if self.concepts.insert(concept.to_owned()) {
+            self.concepts_ordered.push(concept.to_owned());
+        }
+    }
+
     pub(crate) fn parse(text: &str) -> Self {
         let mut tokens = Self::default();
         let mut word = String::new();
@@ -197,40 +205,51 @@ impl Tokens {
                 return;
             }
             if let Some(concept) = canonical(&word) {
-                tokens.concepts.insert(concept.to_owned());
+                tokens.add_concept(concept);
             }
             let word = stem(&word);
             if STOPWORDS.contains(&word.as_str()) {
                 return;
             }
             if let Some(concept) = canonical(&word) {
-                tokens.concepts.insert(concept.to_owned());
+                tokens.add_concept(concept);
             }
-            tokens.local.insert(word);
+            if tokens.local.insert(word.clone()) {
+                tokens.local_ordered.push(word);
+            }
         };
         let add_run = |run: &mut Vec<char>, tokens: &mut Self| {
             let run = std::mem::take(run);
             if run.is_empty() {
                 return;
             }
-            for pair in run.windows(2) {
+            // Longer names participate at their start position, not in dictionary order.
+            let mut longer = Vec::new();
+            for group in CONCEPTS {
+                for name in group
+                    .iter()
+                    .filter(|name| name.chars().count() > 2 && name.chars().all(is_han))
+                {
+                    let chars: Vec<_> = name.chars().collect();
+                    if let Some(start) = run.windows(chars.len()).position(|part| part == chars) {
+                        longer.push((start, group[0]));
+                    }
+                }
+            }
+            for (index, pair) in run.windows(2).enumerate() {
+                for &(_, concept) in longer.iter().filter(|(start, _)| *start == index) {
+                    tokens.add_concept(concept);
+                }
                 let pair: String = pair.iter().collect();
                 if let Some(concept) = canonical(&pair) {
-                    tokens.concepts.insert(concept.to_owned());
+                    tokens.add_concept(concept);
                 }
                 if STOPWORDS.contains(&pair.as_str()) || matches!(pair.as_str(), "为何" | "有什")
                 {
                     continue;
                 }
-                tokens.local.insert(pair);
-            }
-            // Multi-character names such as 工作树 are one concept, not two bigrams.
-            for group in CONCEPTS {
-                for name in group.iter().filter(|name| name.chars().all(is_han)) {
-                    let name: String = name.chars().collect();
-                    if name.chars().count() > 2 && run.iter().collect::<String>().contains(&name) {
-                        tokens.concepts.insert(group[0].to_owned());
-                    }
+                if tokens.local.insert(pair.clone()) {
+                    tokens.local_ordered.push(pair);
                 }
             }
         };
@@ -316,7 +335,7 @@ pub(crate) fn similarity(a: &str, b: &str) -> Similarity {
 /// Chinese rule can also reach the English note that states it.
 pub(crate) fn concept_words(text: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
-    for concept in Tokens::parse(text).concepts {
+    for concept in Tokens::parse(text).concepts_ordered {
         if concept.is_ascii() && !words.contains(&concept) && words.len() < 12 {
             words.push(concept);
         }
@@ -346,10 +365,10 @@ pub(crate) fn subject_tokens(text: &str) -> Vec<String> {
     let tokens = Tokens::parse(text);
     let mut out: Vec<String> = Vec::new();
     for token in tokens
-        .concepts
+        .concepts_ordered
         .iter()
         .filter(|c| c.is_ascii())
-        .chain(tokens.local.iter())
+        .chain(tokens.local_ordered.iter())
     {
         if !out.contains(token) && out.len() < 12 {
             out.push(token.clone());
@@ -361,6 +380,14 @@ pub(crate) fn subject_tokens(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordered_unique_subjects() {
+        assert_eq!(subject_tokens("zebra panda zebra"), ["zebra", "panda"]);
+        assert_eq!(concept_words("工作树提交工作树"), ["worktree", "commit"]);
+        let words = concept_words("commit branch commit");
+        assert_eq!(words, ["commit", "branch"]);
+    }
 
     fn hybrid(a: &str, b: &str) -> f32 {
         similarity(a, b).hybrid

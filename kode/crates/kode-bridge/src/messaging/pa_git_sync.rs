@@ -291,7 +291,7 @@ impl Repo<'_> {
         let _gate = hub.ext.approval_gate.lock();
         let state = self.0.join("state");
         let (tasks, revisions) = ext::git_records(hub)?;
-        if json!(pa_local::git_profile(hub)?) != load_json(&state.join("profile.json"))?
+        if portable_profile(hub)? != load_json(&state.join("profile.json"))?
             || tasks != load_json(&state.join("proposals.json"))?
             || revisions != load_json(&state.join("revisions.json"))?
         {
@@ -331,6 +331,12 @@ fn load_json(path: &Path) -> Result<Value> {
     }
     serde_json::from_slice(&fs::read(path).map_err(io)?).map_err(|_| io("invalid PA Git JSON"))
 }
+fn portable_profile(hub:&Hub)->Result<Value>{
+    let mut profile=json!(pa_local::git_profile(hub)?);
+    pa_local::runtime_profile::strip(&mut profile);
+    profile["delivery_policies"]=json!(ext::pa_proxy::portable_rules(hub)?);
+    Ok(profile)
+}
 fn snapshot(dir: &Path, hub: &Hub) -> Result<bool> {
     let state = safe_dir(dir, "state")?;
     safe_dir(dir, "avatars")?;
@@ -344,6 +350,7 @@ fn snapshot(dir: &Path, hub: &Hub) -> Result<bool> {
         && tasks == json!([])
         && revisions == json!([])
         && profile == Default::default()
+        && ext::pa_proxy::portable_rules(hub)?.is_empty()
         && fs::read_dir(dir.join("reflections"))
             .map_err(io)?
             .next()
@@ -352,7 +359,7 @@ fn snapshot(dir: &Path, hub: &Hub) -> Result<bool> {
         clean &= pristine(path, &resource_locked(hub, path, None)?);
     }
     for (name, value) in [
-        ("profile.json", json!(profile)),
+        ("profile.json", portable_profile(hub)?),
         ("proposals.json", tasks),
         ("revisions.json", revisions),
     ] {
@@ -365,7 +372,11 @@ fn snapshot(dir: &Path, hub: &Hub) -> Result<bool> {
 }
 fn import(dir: &Path, hub: &Hub) -> Result<()> {
     let state = safe_dir(dir, "state")?;
-    let profile = serde_json::from_value(load_json(&state.join("profile.json"))?).map_err(io)?;
+    let mut raw=load_json(&state.join("profile.json"))?;
+    let fields=raw.as_object_mut().ok_or_else(||io("invalid PA profile"))?;
+    let portable=fields.remove("delivery_policies").or_else(||fields.remove("dod_rules"));
+    let rules:Vec<kode_relay_protocol::PaDodRule>=serde_json::from_value(portable.unwrap_or(json!([]))).map_err(io)?;
+    let profile = pa_local::runtime_profile::deserialize(raw).map_err(io)?;
     let agent = managed(&read(dir, "AGENT.md")?);
     let c = config(dir)?;
     ext::restore_git_records(
@@ -374,9 +385,12 @@ fn import(dir: &Path, hub: &Hub) -> Result<()> {
         load_json(&state.join("revisions.json"))?,
     )?;
     pa_local::restore_git_profile(hub, profile)?;
+    if !rules.is_empty() && ext::pa_proxy::portable_rules(hub)?!=rules {
+        ext::pa_proxy::import_owner(hub,&rules,false,Default::default())?;
+    }
     persist(dir, &c)?;
     write(dir, "AGENT.md", &agent)?;
-    super::pa_home::sync_rules(dir)
+    super::pa_home::sync_rules(dir, hub)
 }
 // Compare destinations only. Never rewrite the transport used by Git.
 fn repository_identity(remote: &str) -> String {
@@ -778,15 +792,14 @@ mod tests {
         resource(&ha, "files/AGENT.md", Some(&json!({"content":"notes"}))).unwrap();
         fs::write(dir.join("reflections/2026-12-20.md"), "report").unwrap();
         fs::write(dir.join("reflections/2026-12-20.json"), "{}").unwrap();
-        let mut profile = pa_local::git_profile(&ha).unwrap();
-        profile.dod_rules.push(kode_relay_protocol::PaDodRule {
+        let rule=kode_relay_protocol::PaDodRule {
             meta: None,
             id: "test".into(),
             task_type: "test".into(),
             rule: "verify".into(),
-        });
+        };
         let h = ha.clone();
-        tokio::task::spawn_blocking(move || pa_local::restore_git_profile(&h, profile))
+        tokio::task::spawn_blocking(move || ext::pa_proxy::import_owner(&h,&[rule],false,Default::default()))
             .await
             .unwrap()
             .unwrap();
@@ -819,7 +832,7 @@ mod tests {
             assert_eq!(v["sop_rules_count"], 1);
         }
         assert_eq!(
-            pa_local::git_profile(&hb).unwrap().dod_rules[0].rule,
+            ext::pa_proxy::portable_rules(&hb).unwrap()[0].rule,
             "verify"
         );
         for path in [

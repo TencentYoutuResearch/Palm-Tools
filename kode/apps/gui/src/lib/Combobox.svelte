@@ -230,9 +230,9 @@
     list-style: none;
     margin: 0;
     padding: 4px;
-    background: var(--bg-elevated);
+    background: color-mix(in srgb, var(--bg-dialog) 92%, transparent); backdrop-filter: var(--blur-modal);
     border: 1px solid var(--bd-strong);
-    border-radius: var(--rad-md);
+    border-radius: 11px;
     box-shadow: var(--sh-md, 0 4px 16px rgba(0, 0, 0, 0.18));
     max-height: 240px;
     overflow-y: auto;

@@ -52,8 +52,44 @@ impl Github {
         None
     }
 
-    pub fn evidence(&self, dir: &Path, head: &str, base: &str, target: &str) -> Option<Value> {
-        let rows = self.rows.get_or_init(|| cached(&self.repo, &self.heads));
+    pub fn evidence(
+        &self,
+        dir: &Path,
+        head: &str,
+        base: &str,
+        target: &str,
+        scan: &ScanEnv<'_>,
+        refs: &RepoRefs,
+        listed: &[Listed],
+    ) -> Option<Value> {
+        let rows = self.rows.get_or_init(|| {
+            let mut queries = self.heads.clone();
+            for entry in listed.iter().skip(1).take(100) {
+                let meta = scan
+                    .configs
+                    .get(&entry.path)
+                    .map(|pair| pair.1.clone())
+                    .unwrap_or_default()
+                    .or(&row(scan.ledger, &key(&entry.path)).unwrap_or_default().meta);
+                if let Some(id) = meta.mr_iid.and_then(|id| id.parse::<u32>().ok()) {
+                    queries.push(format!("#{id}"));
+                }
+                if let Some(branch) = &entry.branch {
+                    queries.push(format!(":{branch}"));
+                    if let Some(upstream) = refs.upstream_of(Some(branch)) {
+                        if let Some(name) = upstream
+                            .trim_start_matches("refs/remotes/")
+                            .strip_prefix(&format!("{}/", self.remote))
+                        {
+                            if name != branch {
+                                queries.push(format!(":{name}"));
+                            }
+                        }
+                    }
+                }
+            }
+            cached(&self.repo, &queries)
+        });
         rows.iter()
             .find_map(|pr| verify(dir, pr, head, base, target))
     }
@@ -64,11 +100,20 @@ fn oid(s: &str) -> bool {
 }
 
 fn verify(dir: &Path, pr: &Value, head: &str, base: &str, target: &str) -> Option<Value> {
-    if pr["state"] != "MERGED" || pr["baseRefName"] != base || pr["headRefOid"] != head {
+    if pr["state"] != "MERGED" || pr["baseRefName"] != base {
+        return None;
+    }
+    let published = pr["headRefOid"].as_str()?;
+    if !oid(published) || (published != head && !is_ancestor(dir, head, published)) {
         return None;
     }
     let merge = pr["mergeCommit"]["oid"].as_str()?;
     if !oid(merge) || !is_ancestor(dir, merge, target) {
+        return None;
+    }
+    // A combined PR may also have reverted the original branch. Verify its
+    // content against the historical merge, before later edits on main.
+    if published != head && merged_into_cached(dir, head, merge, None, None).is_none() {
         return None;
     }
     // GitHub doesn't publish a merge method. A rebase preserves individual
@@ -119,8 +164,24 @@ fn cached(repo: &str, heads: &[String]) -> Vec<Value> {
 fn lookup(program: &str, repo: &str, heads: &[String]) -> Option<Vec<Value>> {
     let (owner, name) = repo.split_once('/')?;
     let mut query = format!("{{repository(owner:\"{owner}\",name:\"{name}\"){{");
-    for (i, h) in heads.iter().take(100).enumerate() {
-        query.push_str(&format!(r#" h{i}:object(oid:"{h}"){{... on Commit{{associatedPullRequests(first:5){{nodes{{number state baseRefName headRefOid mergeCommit{{oid}} commits{{totalCount}}}}}}}}}}"#));
+    let fields = "number state baseRefName headRefOid mergeCommit{oid} commits{totalCount}";
+    for (i, h) in heads.iter().take(160).enumerate() {
+        let lookup = if let Some(id) = h.strip_prefix('#') {
+            format!(
+                "pullRequest(number:{}){{{fields}}}",
+                id.parse::<u32>().ok()?
+            )
+        } else if let Some(branch) = h.strip_prefix(':') {
+            format!(
+                "pullRequests(headRefName:{},states:[MERGED],first:5){{nodes{{{fields}}}}}",
+                json!(branch)
+            )
+        } else if oid(h) {
+            format!("object(oid:\"{h}\"){{... on Commit{{associatedPullRequests(first:5){{nodes{{{fields}}}}}}}}}")
+        } else {
+            continue;
+        };
+        query.push_str(&format!(" h{i}:{lookup}"));
     }
     query.push_str("}}");
     let mut child = Command::new(program)
@@ -166,8 +227,14 @@ fn lookup(program: &str, repo: &str, heads: &[String]) -> Option<Vec<Value>> {
         data["data"]["repository"]
             .as_object()?
             .values()
-            .filter_map(|o| o["associatedPullRequests"]["nodes"].as_array())
-            .flatten()
+            .flat_map(|o| {
+                o["associatedPullRequests"]["nodes"]
+                    .as_array()
+                    .or_else(|| o["nodes"].as_array())
+                    .into_iter()
+                    .flatten()
+                    .chain(o["number"].is_number().then_some(o))
+            })
             .cloned()
             .collect(),
     )

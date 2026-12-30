@@ -210,7 +210,7 @@ impl Default for UiConfig {
 }
 
 /// Match DSH's executable order, including installations exposing only the old name.
-pub const CURSOR_COMMANDS: [&str; 2] = ["grok", "cursor-agent"];
+pub const CURSOR_COMMANDS: [&str; 3] = ["grok", "cursor-agent", "agent"];
 
 fn cursor_command(mut installed: impl FnMut(&str) -> bool) -> &'static str {
     CURSOR_COMMANDS

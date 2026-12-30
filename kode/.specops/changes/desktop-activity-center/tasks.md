@@ -20,9 +20,7 @@
   - 版本化插件 ActivityItem 扩展点 + `dsh-wecom-chat` provider；删除 Kode 侧 WeCom 硬编码；
   - 已处理只读回查（24h/50 + 加载更多），不建第二真相源、不计角标、无撤销；
   - P1/P2 可靠性项纳入 spec。
-- [x] 设计基线：`docs/design/activity-center/final/desktop-activity-v2.html/.png`、
-      `desktop-activity-v2-processed.png`、`desktop-activity-v2-drawer.png`、
-      `desktop-activity-v2-task-drawer.png`、插件状态/窄屏验证图及 `final/README.md`。
+- [x] 设计基线：待处理、已处理、插件状态、任务抽屉及窄屏布局见 `docs/design/activity-center/final/README.md`。
 - [x] 实现后对照 v2 spec 复核 SpecOps 文档与实现一致；标注被取代/不再适用的 v1 条目。
 
 ## 1. 宿主 ActivityItem 扩展点与活动 API

@@ -8,11 +8,13 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   const { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } = React
   const CARD_SECTIONS = 'conversation.session.panel.section'
   const CARD_ENVIRONMENT = 'conversation.session.panel.environment.row'
-  const { UserMessageBubble, DisclosureRow, TextShimmer, FileTypeIcon, IconEyeOffOutlineRegular, IconCopyOutlineRegular, IconPaperclipOutlineRegular, ReferenceChip, UserTextRun, IconMicrophoneOutlineRegular, Menu, Modal, Button, Toast, Tooltip, useModalLayer, MarkdownDelegateProvider, useMarkdownDelegate, MarkdownText, extractMarkdownPlainText, TerminalBlock, FishLogo, BrandWordmark, StateDot, IconApiOutlineRegular, IconEditOutlineRegular, IconChevronDownOutlineRegular, IconChevronLeftOutlineRegular, IconAgentPresetOutlineRegular, IconAgentPresetOutlineMedium, IconSparkleRegular, IconSparkleMedium, IconShieldOutlineRegular, IconShieldOutlineMedium, IconNewChatOutlineMedium, IconHubOutlineMedium, MenuItemButton, IconFolderCloseRegular, IconFolderOpenRegular, IconPlusOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconMailReadOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconCloseOutlineRegular, IconGoalOutlineRegular, IconCheckOutlineRegular, IconClockOutlineRegular, IconSearchOutlineRegular, IconLoadingOutlineRegular, IconUsersOutlineRegular, IconWarningOutlineRegular, IconBranchOutlineRegular, IconBranchOutlineMedium, IconChevronRightOutlineRegular, IconDatabaseOutlineRegular, IconDataOutlineMedium, IconSkillOutlineRegular, IconLinkOutlineRegular, IconGaugeOutlineRegular, IconInfoOutlineRegular, IconRemoteConnectionOutlineRegular, IconRemoteConnectionOutlineMedium, IconPersonalizationOutlineRegular, IconPersonalizationOutlineMedium, IconArchiveOutlineMedium, IconPluginPinwheelOutlineRegular, IconUserOutlineRegular, IconUserOutlineMedium, IconRefreshOutlineRegular, IconDownloadOutlineRegular, IconSettingsOutlineRegular, IconSettingsOutlineMedium, IconCheckCircleOutlineRegular, IconTrashOutlineRegular, IconSlidersTwoOutlineRegular, IconChecklistOutlineRegular, IconHubOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
+  const { QuotePreview, UserMessageBubble, DisclosureRow, TextShimmer, FileTypeIcon, IconEyeOffOutlineRegular, IconCopyOutlineRegular, IconPaperclipOutlineRegular, ReferenceChip, UserTextRun, IconMicrophoneOutlineRegular, Menu, Modal, Button, Toast, Tooltip, useModalLayer, MarkdownDelegateProvider, useMarkdownDelegate, MarkdownText, extractMarkdownPlainText, TerminalBlock, FishLogo, BrandWordmark, StateDot, IconApiOutlineRegular, IconEditOutlineRegular, IconChevronDownOutlineRegular, IconChevronLeftOutlineRegular, IconAgentPresetOutlineRegular, IconAgentPresetOutlineMedium, IconSparkleRegular, IconSparkleMedium, IconShieldOutlineRegular, IconShieldOutlineMedium, IconNewChatOutlineMedium, IconHubOutlineMedium, MenuItemButton, IconFolderCloseRegular, IconFolderOpenRegular, IconPlusOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconMailReadOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconCloseOutlineRegular, IconGoalOutlineRegular, IconCheckOutlineRegular, IconClockOutlineRegular, IconSearchOutlineRegular, IconLoadingOutlineRegular, IconUsersOutlineRegular, IconWarningOutlineRegular, IconBranchOutlineRegular, IconBranchOutlineMedium, IconChevronRightOutlineRegular, IconDatabaseOutlineRegular, IconDataOutlineMedium, IconSkillOutlineRegular, IconLinkOutlineRegular, IconGaugeOutlineRegular, IconInfoOutlineRegular, IconRemoteConnectionOutlineRegular, IconRemoteConnectionOutlineMedium, IconPersonalizationOutlineRegular, IconPersonalizationOutlineMedium, IconArchiveOutlineMedium, IconPluginPinwheelOutlineRegular, IconUserOutlineRegular, IconUserOutlineMedium, IconRefreshOutlineRegular, IconDownloadOutlineRegular, IconSettingsOutlineRegular, IconSettingsOutlineMedium, IconCheckCircleOutlineRegular, IconTrashOutlineRegular, IconSlidersTwoOutlineRegular, IconChecklistOutlineRegular, IconHubOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
   // MarkdownDelegateProvider reads these lazily; getters keep the object identity stable
   // while every read observes the active locale instead of the boot-time language.
   const markdownToolbarLabels = { get codeLabel() { return kodeT('代码') }, get wrapLabel() { return kodeT('自动换行') }, get unwrapLabel() { return kodeT('取消自动换行') } }
   const markdownLabels = { code: { get copyLabel() { return kodeT('复制') }, get copiedLabel() { return kodeT('已复制') }, toolbarLabels: markdownToolbarLabels }, get footnotes() { return kodeT('脚注') } }
+  const parseSessionIntentTitle = /* @parseSessionIntentTitle */ null
+  // @include session-intent-badge.js
   // @include agent-directory.js
   // @include composer-height-guard.js
   // @include composer.js
@@ -41,7 +43,11 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     render() { return this.state.failed ? this.props.fallback : this.props.children }
   } : ({ children }) => children
   // @include composer-attachments.js
+  // @include pa-decision-receipts.js
+  // @include pa-quote.js
   // @include pa-cockpit.js
+  // @include onboarding-style.js
+  // @include onboarding.js
   // @include activity-center.js
   let openHubPage
   // @include bots-page.js
@@ -83,6 +89,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     installGlobalActivitySubscriptions(ctx)
     avatarContext = ctx
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-media-preview' }, FloatingMediaPreview))
+    ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-setup' }, OnboardingRoot))
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-external-open-notice' }, ExternalOpenNotice))
     installKodeImageZoom(ctx)
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-avatar-dialog' }, AvatarDialog))

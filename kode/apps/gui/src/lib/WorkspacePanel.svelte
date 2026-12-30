@@ -2167,13 +2167,13 @@
     border: 1px solid var(--acc);
     border-radius: 3px;
     padding: 2px 4px;
-    background: var(--bg-primary);
+    background: var(--bg-base);
     color: var(--fg-primary);
     font: inherit;
   }
-  .inline-name-input[aria-invalid="true"] { border-color: var(--st-error, #e06c75); }
+  .inline-name-input[aria-invalid="true"] { border-color: var(--st-err); }
   .inline-name-actions { display: flex; align-items: center; }
-  .inline-name-error { grid-column: 3 / -1; max-width: 260px; white-space: normal; overflow-wrap: anywhere; color: var(--st-error, #e06c75); }
+  .inline-name-error { grid-column: 3 / -1; max-width: 260px; white-space: normal; overflow-wrap: anywhere; color: var(--st-err); }
   .search-row .twisty,
   .search-row .file-icon,
   .search-row .file-name {

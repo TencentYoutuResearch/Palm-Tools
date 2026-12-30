@@ -22,6 +22,7 @@ import '../../protocol/session_setup.dart';
 import 'voice_input_effects.dart';
 
 import 'package:flutter/material.dart';
+import 'session_intent_badge.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -743,11 +744,13 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                 text: messageText,
               );
         }
+        final payload = visibleMessagePayload(env.payload);
+        if (payload['hidden'] == true) break;
         final incoming = _Item(
           key: 'm-${env.payload['id'] ?? env.ts}',
           type: 'message',
           ts: env.ts,
-          payload: env.payload,
+          payload: payload,
         );
         if (env.payload['role'] != 'user' ||
             !_replaceOptimisticUserMessage(incoming)) {
@@ -770,11 +773,21 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           });
           _replaceItem(
             existing,
-            _Item(key: old.key, type: old.type, ts: old.ts, payload: merged),
+            _Item(
+              key: old.key,
+              type: old.type,
+              ts: old.ts,
+              payload: sessionToolPayload(merged),
+            ),
           );
         } else {
           _upsert(
-            _Item(key: key, type: 'tool_use', ts: env.ts, payload: env.payload),
+            _Item(
+              key: key,
+              type: 'tool_use',
+              ts: env.ts,
+              payload: sessionToolPayload(env.payload),
+            ),
           );
         }
         break;
@@ -2862,7 +2875,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     onStop: _interrupt,
   );
 
-  Widget _voiceButton() => _ComposerIconButton(
+  Widget _voiceButton() => SessionComposerIconButton(
     key: const ValueKey('session-composer-voice'),
     icon: _listening ? Icons.stop_rounded : Icons.mic_none_rounded,
     label: _listening
@@ -2875,7 +2888,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     onLongPress: _toggleSpeechLanguage,
   );
 
-  Widget _attachButton() => _ComposerIconButton(
+  Widget _attachButton() => SessionComposerIconButton(
     key: const ValueKey('session-composer-attach'),
     icon: Icons.add_rounded,
     label: 'Add photos, videos or files',
@@ -3029,7 +3042,7 @@ class _GlyphButton extends StatelessWidget {
   }
 }
 
-class _ComposerIconButton extends StatelessWidget {
+class SessionComposerIconButton extends StatelessWidget {
   final IconData icon;
   final String label;
   final String? hint;
@@ -3038,7 +3051,7 @@ class _ComposerIconButton extends StatelessWidget {
   final VoidCallback onPressed;
   final VoidCallback? onLongPress;
 
-  const _ComposerIconButton({
+  const SessionComposerIconButton({
     super.key,
     required this.icon,
     required this.label,
@@ -3285,10 +3298,11 @@ class _SessionHeaderTitle extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
+              SessionIntentTitle(
                 headerTitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+                intent: session?.title == title ? session?.intent : null,
+                partnerMain: isBotMain,
+                showBadge: MediaQuery.sizeOf(context).width >= 340,
                 style: TextStyle(
                   color: colors.onSurface,
                   fontSize: 15.5,

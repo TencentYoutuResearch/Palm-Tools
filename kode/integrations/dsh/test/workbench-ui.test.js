@@ -83,7 +83,8 @@ test('worktree search lives inside the dropdown and preserves selection while fi
   const client = await readAgentClientSource()
   let cursor = 0, value = 'refs/heads/main'
   const state = [], info = { branch: 'main', commit: '1234567890', branches: [{ name: 'main', ref: value, commit: '1234567890' }, { name: 'origin/FEATURE', ref: 'refs/remotes/origin/FEATURE', commit: '2345678901' }] }
-  const scope = { h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }), Menu: 'menu', IconChevronDownOutlineRegular: 'chevron', IconSearchOutlineRegular: 'search', IconCheckOutlineRegular: 'check',
+  const scope = { h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }), kodeT: (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key,
+    Menu: 'menu', IconChevronDownOutlineRegular: 'chevron', IconSearchOutlineRegular: 'search', IconCheckOutlineRegular: 'check',
     useState(initial) { const i = cursor++; if (!(i in state)) state[i] = initial; return [state[i], next => { state[i] = next }] } }
   vm.runInNewContext(client.slice(client.indexOf('  function BranchPicker('), client.indexOf('  function WorktreeForm(')), scope)
   const render = () => { cursor = 0; return scope.BranchPicker({ info, value, disabled: false, onChange: next => { value = next } }) }

@@ -1254,7 +1254,7 @@ async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
     let edge = &tree["value"]["links"][canonical];
     assert_eq!(edge["parent"], main_principal.as_str(), "{tree}");
     assert_eq!(edge["kind"], "helper");
-    assert_eq!(edge["title"], "调研-构建");
+    assert_eq!(edge["title"], "Audit-构建");
     assert_eq!(edge["agent"], "claude");
     assert_eq!(edge["model"], "fixture-model");
     assert_eq!(edge["child_id"], helper_id);
@@ -1271,7 +1271,7 @@ async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
     let reply = messages_to(&s, &main_principal, "the helper's conclusion", |m| m.source.session_id == helper).await;
     assert_eq!(reply.in_reply_to.as_deref(), Some(assignment.as_str()), "the conclusion replies to the assignment");
     assert_eq!(reply.content, "CI waits on a cold cache.");
-    assert_eq!(reply.title.as_deref(), Some("回复：调研-构建"));
+    assert_eq!(reply.title.as_deref(), Some("回复：Audit-构建"));
     inputs_containing(&recorded, "CI waits on a cold cache.").await;
 
     // A helper that replied by itself is not echoed.
@@ -1515,13 +1515,13 @@ async fn a_helper_a_restart_cut_off_is_reported_to_its_parent_and_still_conclude
     ]));
     let blocked = messages_to(&s, &lead.principal, "the blocked receipt", |m| m.source.session_id == cut.key).await;
     assert_eq!(blocked.in_reply_to.as_deref(), Some(cut.assignment.as_str()), "the receipt answers the assignment");
-    assert_eq!(blocked.title.as_deref(), Some("子会话受阻 · 调研-构建"));
-    assert_eq!(blocked.content, "【子会话受阻 · 调研-构建】应用重启打断了执行它的会话「Fixture」的这一轮，它还没有结论。\n应用启动后 Kode 会让它续跑，完成后会再回报；如果它一直没有回报，请重新派发或自行接手。");
+    assert_eq!(blocked.title.as_deref(), Some("子会话受阻 · Audit-构建"));
+    assert_eq!(blocked.content, "【子会话受阻 · Audit-构建】应用重启打断了执行它的会话「Fixture」的这一轮，它还没有结论。\n应用启动后 Kode 会让它续跑，完成后会再回报；如果它一直没有回报，请重新派发或自行接手。");
     // The continued turn concludes and is relayed as before, as a second reply to the same assignment.
     publish_as(&s.ctx, &cut.native, "claude", "idle", json!(turn("r2", Some("Resumed after the restart."))));
     let conclusion = messages_to(&s, &lead.principal, "the conclusion", |m| m.source.session_id == cut.key && m.content == "Resumed after the restart.").await;
     assert_eq!(conclusion.in_reply_to.as_deref(), Some(cut.assignment.as_str()));
-    assert_eq!(conclusion.title.as_deref(), Some("回复：调研-构建"));
+    assert_eq!(conclusion.title.as_deref(), Some("回复：Audit-构建"));
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert_eq!(reports(&s, &cut).len(), 2, "{:?}", reports(&s, &cut));
 
@@ -1531,7 +1531,7 @@ async fn a_helper_a_restart_cut_off_is_reported_to_its_parent_and_still_conclude
         {"key":"log:9","kind":"session.status","payload":{"status":"idle","restart_interrupted":"resume_failed","error":"no rollout found for thread id 7"}}
     ]));
     let blocked = messages_to(&s, &lead.principal, "the failed continuation", |m| m.source.session_id == failed.key).await;
-    assert_eq!(blocked.content, "【子会话受阻 · 调研-构建】应用重启后 Kode 试图让「Fixture」继续被中断的这一轮，但没有成功：no rollout found for thread id 7\nKode 已记录这次失败；可以先用 kode_sessions_send 让它继续，或重新派发、自行接手。");
+    assert_eq!(blocked.content, "【子会话受阻 · Audit-构建】应用重启后 Kode 试图让「Fixture」继续被中断的这一轮，但没有成功：no rollout found for thread id 7\nKode 已记录这次失败；可以先用 kode_sessions_send 让它继续，或重新派发、自行接手。");
 
     // With automatic continuation off, the receipt does not promise one.
     crate::messaging::integrations::change(&s.hub, crate::messaging::integrations::Change { auto_resume_interrupted: Some(false), ..Default::default() }).unwrap();
@@ -1540,7 +1540,7 @@ async fn a_helper_a_restart_cut_off_is_reported_to_its_parent_and_still_conclude
         {"key":"log:10","kind":"session.status","payload":{"status":"idle","restart_interrupted":"restart"}}
     ]));
     let blocked = messages_to(&s, &lead.principal, "the receipt without continuation", |m| m.source.session_id == manual.key).await;
-    assert_eq!(blocked.content, "【子会话受阻 · 调研-构建】应用重启打断了执行它的会话「Fixture」的这一轮，它还没有结论。\n自动续跑已关闭，可以用 kode_sessions_send 让它继续；如果它一直没有回报，请重新派发或自行接手。");
+    assert_eq!(blocked.content, "【子会话受阻 · Audit-构建】应用重启打断了执行它的会话「Fixture」的这一轮，它还没有结论。\n自动续跑已关闭，可以用 kode_sessions_send 让它继续；如果它一直没有回报，请重新派发或自行接手。");
 }
 
 #[tokio::test]
@@ -1553,12 +1553,12 @@ async fn a_helper_turn_that_ends_without_a_conclusion_is_reported_as_blocked() {
     publish_as(&s.ctx, &helper.native, "claude", "idle", json!(turn("s1", None)));
     let blocked = messages_to(&s, &lead.principal, "the blocked receipt", |m| m.source.session_id == helper.key).await;
     assert_eq!(blocked.in_reply_to.as_deref(), Some(helper.assignment.as_str()));
-    assert_eq!(blocked.title.as_deref(), Some("子会话受阻 · 调研-构建"));
-    assert_eq!(blocked.content, "【子会话受阻 · 调研-构建】执行它的会话「Fixture」结束了这一轮，但没有留下文字结论。\n请用 kode_sessions_send 问它结果，或重新派发。");
+    assert_eq!(blocked.title.as_deref(), Some("子会话受阻 · Audit-构建"));
+    assert_eq!(blocked.content, "【子会话受阻 · Audit-构建】执行它的会话「Fixture」结束了这一轮，但没有留下文字结论。\n请用 kode_sessions_send 问它结果，或重新派发。");
     // A turn that does conclude is relayed unchanged.
     publish_as(&s.ctx, &helper.native, "claude", "idle", json!(turn("s2", Some("CI waits on a cold cache."))));
     let conclusion = messages_to(&s, &lead.principal, "the conclusion", |m| m.source.session_id == helper.key && m.content == "CI waits on a cold cache.").await;
-    assert_eq!(conclusion.title.as_deref(), Some("回复：调研-构建"));
+    assert_eq!(conclusion.title.as_deref(), Some("回复：Audit-构建"));
     inputs_containing(&recorded, "CI waits on a cold cache.").await;
 }
 
@@ -1577,7 +1577,7 @@ async fn a_continuation_the_host_could_not_run_is_deduplicated_by_error_fingerpr
     report(&helper.native, 7, 0).send().await.unwrap().error_for_status().unwrap();
     let receipt = messages_to(&s, &lead.principal, "the unfinished continuation", |m| m.source.session_id == helper.key).await;
     assert_eq!(receipt.in_reply_to.as_deref(), Some(helper.assignment.as_str()));
-    assert_eq!(receipt.content, "【子会话受阻 · 调研-构建】应用重启后 Kode 试图让「Fixture」继续被中断的这一轮，但没有成功：cannot open the session\nKode 已记录这次失败；可以先用 kode_sessions_send 让它继续，或重新派发、自行接手。");
+    assert_eq!(receipt.content, "【子会话受阻 · Audit-构建】应用重启后 Kode 试图让「Fixture」继续被中断的这一轮，但没有成功：cannot open the session\nKode 已记录这次失败；可以先用 kode_sessions_send 让它继续，或重新派发、自行接手。");
     assert_eq!(s.hub.ext.store.last_lifecycle_event(helper.id).unwrap().unwrap().kind, "session.resume_failed", "the attempt is part of the session's event log");
     // A new Host boot with the same error fingerprint is still the same failure.
     report(&helper.native, 8, 0).send().await.unwrap().error_for_status().unwrap();
@@ -1785,7 +1785,7 @@ async fn a_helper_that_stopped_without_reporting_is_raised_once_and_a_stalled_on
     assert!(reports(&s, &stalled).is_empty(), "the full stall window must elapse");
     check(first_stall);
     let stuck = messages_to(&s, &lead.principal, "the stalled helper", |m| m.source.session_id == stalled.key).await;
-    assert_eq!(stuck.content, "【子会话卡住 · 调研-构建】执行它的会话「Fixture」正在运行，但已经 2 小时没有动静。\n请用 kode_sessions_send 问问进展或换个办法推进；需要用户的话请告诉用户。");
+    assert_eq!(stuck.content, "【子会话卡住 · Audit-构建】执行它的会话「Fixture」正在运行，但已经 2 小时没有动静。\n请用 kode_sessions_send 问问进展或换个办法推进；需要用户的话请告诉用户。");
     check(first_stall + stall - 1);
     assert_eq!(reports(&s, &stalled).len(), 1);
     check(first_stall + stall);
@@ -2002,6 +2002,10 @@ async fn a_bot_follows_the_conversation_doing_its_task_and_plans_wait_for_approv
     assert_eq!(status, 400, "a finished task is not approvable");
     let (status, body) = tasks(&s, json!({"action":"approve","id":plan_id,"note":"先做迁移"})).await;
     assert!(status.is_success(), "{body}");
+    let decisions = super::pa_decision_journal::recent(&s.hub, 2, |e| e.target_id == plan_id).unwrap();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].decision_kind, "plan_approved");
+    assert_eq!(decisions[0].user_note, "先做迁移");
     let started = inputs_containing(&recorded, "【计划已批准 · Ship v2】").await;
     assert!(started.contains("先做迁移") && started.contains("Write migration") && started.contains("task_id=") && started.contains("README") && started.contains("不要直接报 task_id"), "{started}");
     let view = until(&s, "the plan's steps", |v| v["tasks"].as_array().unwrap().iter().filter(|t| t["status"] == "planned").count() == 2).await;
@@ -2047,7 +2051,7 @@ async fn accepting_or_rejecting_a_needs_user_task_wakes_the_partner_and_resets_s
     stored.nudged = 1;
     s.hub.ext.store.save_task(&stored).unwrap();
 
-    let (status, accepted) = tasks(&s, json!({"action":"upsert","task":{"id":task_id,"status":"in_progress","reason":""}})).await;
+    let (status, accepted) = tasks(&s, json!({"action":"upsert","task":{"id":task_id,"status":"in_progress","reason":"","detail":"old detail"}})).await;
     assert!(status.is_success(), "{accepted}");
     assert_eq!(accepted["task"]["status"], "in_progress");
     assert_eq!(accepted["task"]["reason"], "等待客户补日志");
@@ -2064,10 +2068,26 @@ async fn accepting_or_rejecting_a_needs_user_task_wakes_the_partner_and_resets_s
         "reason": "等待用户决定",
     }})).await;
     let reject_id = created["task"]["id"].as_str().unwrap().to_owned();
-    let (status, rejected) = tasks(&s, json!({"action":"upsert","task":{"id":reject_id,"status":"cancelled","reason":"不需要了"}})).await;
+    let (status, rejected) = tasks(&s, json!({"action":"upsert","task":{"id":reject_id,"status":"cancelled","reason":"Rejected","note":"不需要了"}})).await;
     assert!(status.is_success(), "{rejected}");
     assert_eq!(rejected["task"]["status"], "cancelled");
-    assert_eq!(rejected["task"]["reason"], "不需要了");
+    assert_eq!(rejected["task"]["reason"], "Rejected");
+    let events = super::pa_decision_journal::recent(&s.hub, 10, |e| e.bot_id == kit_id).unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].user_action, "cancel");
+    assert_eq!(events[0].user_note, "不需要了");
+    assert_eq!(events[1].user_action, "resume");
+    assert!(events[1].user_note.is_empty());
+    let mut profile = kode_relay_protocol::PaCognitiveProfile::default();
+    profile.private_scopes.push(kode_relay_protocol::PaPrivateScope {
+        scope_kind: kode_relay_protocol::PaPrivateScopeKind::Session,
+        scope_id: "42".into(), pa_private: true,
+    });
+    let doc = s.hub.store.document("pa-local").unwrap();
+    s.hub.store.save_document("pa-local", doc["revision"].as_u64().unwrap_or_default(),
+        json!({"profile":profile})).unwrap();
+    super::pa_decision_journal::record(&s.hub, &stored, "task_needs_user_resolved", "note", "private");
+    assert_eq!(super::pa_decision_journal::recent(&s.hub, 10, |e| e.bot_id == kit_id).unwrap().len(), 2);
     let told = inputs_containing(&recorded, "【用户已拒绝 · Cancel this request】").await;
     assert!(told.contains(&format!("task_id={reject_id}")) && told.contains("用户备注：不需要了") && told.contains("不要直接报 task_id"), "{told}");
 }
@@ -2375,6 +2395,7 @@ async fn missing_worktree_catalog_entries_are_filtered_and_unregistered() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("worktrees");
     let orphan = root.join("orphan");
+    crate::messaging::worktrees::tests::create_live_checkout(&root);
     let live = root.join("live");
     let outside = temp.path().join("unrelated");
     let mut ids = vec![];
@@ -4020,10 +4041,11 @@ async fn role_eval_route_requires_admin_and_filters_repo() {
 mod proposal_tests;
 
 #[tokio::test]
-#[ignore = "requires isolated HOME, audit helper and a fixture gh on PATH"]
 async fn pa_audit_bridge_replay() {
     use super::session_tools::{CallerCtx, exec_bot_task_update};
-    let s = server().await;
+    // Drive reflection explicitly without racing the scheduled catch-up run.
+    let s = unstarted_server().await;
+    crate::messaging::pa_home::resource(&s.hub,"config",Some(&json!({"audit_github_prs":true}))).unwrap();
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
     let bot = crate::messaging::bots::resolve(&s.hub, kit["saved_id"].as_str().unwrap()).unwrap().0;
     let mut caller = CallerCtx {
@@ -4039,16 +4061,25 @@ async fn pa_audit_bridge_replay() {
     let missing = update(&caller,json!({"task_id":id,"status":"needs_user","detail":"PR Ready"}));
     assert_eq!(missing["missing"][0],"GitHub PR URL");
     assert_eq!(s.hub.ext.store.task(id.as_str().unwrap()).unwrap().unwrap().status,"in_progress");
-    let done = json!({"task_id":id,"status":"done","detail":"https://github.com/TencentYoutuResearch/Palm-Tools/pull/388"});
-    assert_eq!(update(&caller,done.clone())["task"]["status"],"done");
-    update(&caller,done);
-    let preview = || super::pa_audit::invoke(&["preview"]).unwrap();
+    let store = &s.hub.ext.store;
+    let preview = || store.preview_prs().unwrap();
+    store.confirm_pr("first").unwrap();
+    store.confirm_pr("first").unwrap();
+    let snapshot = preview();
+    store.confirm_pr("late").unwrap();
+    store.ack_prs(snapshot["through"].as_u64().unwrap()).unwrap();
+    store.ack_prs(999).unwrap();
     assert_eq!(preview()["verified"],1);
     let before = s.hub.ext.store.states_with_prefix("pa_direct:").unwrap().len();
     caller.session_id = "audit-incognito".into();
-    crate::messaging::pa_local::register_incognito(99887766,Some(&caller.session_id));
+    let privacy_guard = crate::messaging::pa_local::INCOGNITO_TEST_LOCK.lock().await;
+    crate::messaging::pa_local::register_incognito(99887767, Some(&caller.session_id));
     update(&caller,json!({"title":"Private","status":"in_progress"}));
     assert_eq!(s.hub.ext.store.states_with_prefix("pa_direct:").unwrap().len(),before);
+    let _ = crate::messaging::pa_local::close_incognito(
+        axum::Extension(s.ctx.clone()), axum::extract::Path(99887767),
+    ).await.unwrap();
+    drop(privacy_guard);
     let run = |dry| crate::messaging::pa_reflection::run(&s.ctx,&s.hub,json!({"dry_run":dry}),false);
     assert_eq!(run(true).await.unwrap()["verified_deliveries"]["verified"],1);
     assert_eq!(preview()["verified"],1);

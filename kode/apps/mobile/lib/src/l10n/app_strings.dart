@@ -49,6 +49,50 @@ class AppStrings {
   static final _paEn = lookupPaStrings(const Locale('en'));
   PaStrings get alter => _zh ? _paZh : _paEn;
 
+  String get decisionProxy => _zh ? '启用 PA 代决策' : 'Enable PA decisions';
+  String get decisionCap => _zh ? '自主级别上限' : 'Autonomy cap';
+  String get proactiveTitle => const [
+    '主动托管', 'Proactive decisions', 'おまかせ判断', 'Decisiones proactivas',
+    'Décisions proactives', 'Proaktive Entscheidungen', 'Автоматические решения',
+    'Decisões proativas',
+  ][languageCodes.indexOf(languageCode)];
+  String get proactiveHint => const [
+      '在安全边界内，PA 结合跨项目记忆与上下文代你答复伙伴。每次决定都有回执，你可随时推翻。',
+      'Within safety limits, PA uses shared memory and context to answer partners for you. You can override any decision from its receipt.',
+      '安全な範囲内で、PA が共有メモリと文脈を基に代理で回答します。記録からいつでも判断を取り消せます。',
+      'Dentro de los límites de seguridad, PA responde según la memoria global y el contexto. Puedes revocar cada decisión desde su registro.',
+      'Dans les limites de sécurité, PA répond selon la mémoire globale et le contexte. Chaque décision est révocable depuis son reçu.',
+      'PA antwortet im sicheren Rahmen anhand von globalem Speicher und Kontext. Jede Entscheidung ist im Protokoll widerrufbar.',
+      'В безопасных пределах PA отвечает за вас с учётом общей памяти и контекста. Любое решение можно отменить в журнале.',
+      'Dentro dos limites de segurança, o PA responde com base na memória global e no contexto. Você pode reverter cada decisão pelo registro.',
+    ][languageCodes.indexOf(languageCode)];
+  String decisionCapLabel(String cap) => switch (cap) {
+    'alter_ego' => const [
+      '主动托管（默认）',
+      'Proactive decisions (default)',
+      'おまかせ判断（既定）',
+      'Decisiones proactivas (predeterminado)',
+      'Décisions proactives (par défaut)',
+      'Proaktive Entscheidungen (Standard)',
+      'Автоматические решения (по умолчанию)',
+      'Decisões proativas (padrão)',
+    ][languageCodes.indexOf(languageCode)],
+    'L1' => _zh ? 'L1 · 命中已授权策略时自动代批' : 'L1 · Auto-approve under authorized policies',
+    'L2' => _zh ? 'L2 · PA 预审，由你拍板' : 'L2 · PA reviews, you decide',
+    _ => _zh ? '观察模式 · 仅记录' : 'Observe · Record only',
+  };
+  String get decisionQueue => _zh ? '决策与回执' : 'Decisions and receipts';
+  String get decisionEndorse => _zh ? '认可' : 'Endorse';
+  String get decisionOverride => _zh ? '推翻' : 'Override';
+  String get decisionApproved => _zh ? 'PA 已代批' : 'PA approved';
+  String get decisionReview => _zh ? 'L2 预审' : 'L2 review';
+  String get decisionWhy => _zh ? '理由：' : 'Why: ';
+  String get decisionPolicy => _zh ? '策略' : 'Policy';
+  String get decisionNote => _zh ? '补充理由（可选）' : 'Reason (optional)';
+  String get decisionPromote => _zh ? '确认晋升至 L1' : 'Promote to L1';
+  String get decisionConfirm => _zh ? '确认 L2 策略' : 'Confirm L2 policy';
+  String get decisionDismiss => _zh ? '忽略' : 'Dismiss';
+  String get decisionRetry => _zh ? '重试' : 'Retry';
   bool get _zh => languageCode == 'zh';
 
   String get glassSessions => _zh ? '会话' : 'Sessions';
@@ -145,8 +189,6 @@ class AppStrings {
   String paOfflineQueue(int n) => _zh
       ? '$n 条消息离线排队中，主设备恢复在线后自动派发'
       : '$n messages queued until the primary device reconnects';
-  String paReviewInbox(int n) =>
-      _zh ? '收件箱有 $n 条待处理 · 去处理 →' : '$n pending in Inbox · Review →';
   String get paTabTasks => _zh ? '任务' : 'Tasks';
   String get paTabPartners => _zh ? '伙伴' : 'Partners';
   String get paTabStandards => _zh ? '偏好与标准' : 'Preferences & Standards';
@@ -259,8 +301,11 @@ class AppStrings {
   String get paActionTrustCategory => _zh ? '信任此类' : 'Trust Category';
   String get paActionIgnoreDemote => _zh ? '忽略降权' : 'Ignore';
   String get paActionDiscuss => _zh ? '跟 PA 聊聊' : 'Discuss with PA';
-  String get paChatPlaceholder =>
-      _zh ? '直接给 PA 发消息，或输入 @ 调度伙伴…' : 'Message PA, or type @ to mention a partner…';
+  String get paQuote => _zh ? '引用' : 'Quote';
+  String get paQuoteYou => _zh ? '你' : 'You';
+  String get paChatPlaceholder => paChatPlaceholderFor('PA');
+  String paChatPlaceholderFor(String name) =>
+      _zh ? '直接给 $name 发消息，或输入 @ 调度伙伴…' : 'Message $name, or type @ to mention a partner…';
   String get paChatEmptyTitle => _zh ? '随时与 PA 对话' : 'Start a conversation with PA';
   String get paChatEmptyBody => _zh
       ? '消息会自动路由至当前在线主设备；主设备离线时会进入离线队列并在上线后派发。'
@@ -302,7 +347,7 @@ class AppStrings {
   String get paOpenSessionStream => _zh ? '查看 PA 会话流' : 'Open PA session';
   String get paDefaultModel => _zh ? '默认模型' : 'Default model';
   String get paChooseModelTooltip =>
-      _zh ? '切换 PA 运行时与模型' : 'Choose PA runtime & model';
+      _zh ? '切换 PA 模型' : 'Choose PA model';
   String get paRuntimeSheetTitle => _zh ? '运行时与模型' : 'Runtime & Model';
   String get paRuntimeBackendSection =>
       _zh ? '运行时 · Agent' : 'Runtime · Agent';
@@ -372,15 +417,43 @@ class AppStrings {
     _ => wireKey,
   };
 
-  String paProposalStatusLabel(String status) => switch (status) {
-    'pending' => _zh ? '待拍板' : 'Pending',
-    'approved' || 'approved_once' => _zh ? '已批准' : 'Approved',
-    'drafted' || 'draft_worktree' => _zh ? '草稿试跑' : 'Drafted',
-    'trusted' || 'trust_category_l3' => _zh ? '已信任此类' : 'Trusted',
-    'ignored' || 'ignore_demote' => _zh ? '已忽略' : 'Ignored',
-    'discussed' || 'discuss_with_pa' => _zh ? '已带入对话' : 'Discussed',
-    _ => status,
-  };
+  String get paAuditGithubPrs => _zh ? '核验 GitHub PR' : 'Verify GitHub PRs';
+  String get paApproved => _zh ? '提案已批准' : 'Proposal approved';
+  String paReviewError(String detail) =>
+      !_zh || !detail.startsWith('L3 requires')
+      ? detail
+      : detail.contains('policy ceiling')
+      ? 'L3 需要已获批的低风险类别，且策略允许编辑'
+      : 'L3 需要低风险提案';
+  String paProposalStatusLabel(String status, [Object? action]) {
+    if (status == 'done' || status == 'cancelled') {
+      switch (action) {
+        case 'approve_once':
+          return _zh ? '已批准' : 'Approved';
+        case 'l3_draft':
+        case 'draft_worktree':
+          return _zh ? '草稿试跑' : 'Drafted';
+        case 'trust_category_l3':
+          return _zh ? '已信任此类' : 'Trusted';
+        case 'ignore_demote':
+          return _zh ? '已忽略' : 'Ignored';
+        case 'discuss_with_pa':
+          return _zh ? '已带入对话' : 'Discussed';
+      }
+      return status == 'done'
+          ? (_zh ? '已完成' : 'Completed')
+          : (_zh ? '已取消' : 'Cancelled');
+    }
+    return switch (status) {
+      'pending' => _zh ? '待拍板' : 'Pending',
+      'approved' || 'approved_once' => _zh ? '已批准' : 'Approved',
+      'drafted' || 'draft_worktree' => _zh ? '草稿试跑' : 'Drafted',
+      'trusted' || 'trust_category_l3' => _zh ? '已信任此类' : 'Trusted',
+      'ignored' || 'ignore_demote' => _zh ? '已忽略' : 'Ignored',
+      'discussed' || 'discuss_with_pa' => _zh ? '已带入对话' : 'Discussed',
+      _ => status,
+    };
+  }
 
   String paProposalCategoryLabel(String category) => switch (category) {
     'architecture_smell' => alter.architecture,
@@ -428,6 +501,9 @@ class AppStrings {
   }
 
   String paContactStatusLabel(String status) => switch (status.toLowerCase()) {
+    'return' => _zh ? '初审退回' : 'Review returned',
+    'pass' => _zh ? '初审通过' : 'Review passed',
+    'decision' => _zh ? '初审待拍板' : 'Review needs a decision',
     'contacting' => _zh ? '联络中' : 'Contacting',
     'queued_offline' => _zh ? '离线排队' : 'Queued offline',
     'in_progress' || 'running' || 'working' || 'busy' =>

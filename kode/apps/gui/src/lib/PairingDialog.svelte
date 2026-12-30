@@ -406,6 +406,32 @@
 
 {#snippet body()}
     <div class="body">
+      {#if view === 'deploy' || (view === 'pair' && activeBackend)}
+        <div class="deploy-mode" aria-label={tr('pairing.deploy.modeLabel')}>
+          {#if activeBackend}
+            <button type="button" class:active={view === 'pair'} aria-pressed={view === 'pair'} onclick={showPair} disabled={Boolean(busy)}>{tr('pairing.scanTitle')}</button>
+          {/if}
+          <button
+            type="button"
+            class:active={view === 'deploy' && deployMode === 'ssh'}
+            aria-pressed={view === 'deploy' && deployMode === 'ssh'}
+            onclick={() => { if (view !== 'deploy') showDeploy(); deployMode = 'ssh' }}
+            disabled={Boolean(busy)}
+          >
+            <Icon name="terminal" size={14} /> {tr('pairing.deploy.modeSsh')}
+          </button>
+          <button
+            type="button"
+            class:active={view === 'deploy' && deployMode === 'existing'}
+            aria-pressed={view === 'deploy' && deployMode === 'existing'}
+            onclick={() => { if (view !== 'deploy') showDeploy(); deployMode = 'existing' }}
+            disabled={Boolean(busy)}
+          >
+            <Icon name="link" size={14} /> {tr('pairing.deploy.modeExisting')}
+          </button>
+        </div>
+
+      {/if}
       <p id="cloud-relay-description" class="intro">
         {view === 'pair'
           ? tr('pairing.readyDescription')
@@ -609,27 +635,6 @@
           </button>
         </div>
       {:else if view === 'deploy'}
-        <div class="deploy-mode" aria-label={tr('pairing.deploy.modeLabel')}>
-          <button
-            type="button"
-            class:active={deployMode === 'ssh'}
-            aria-pressed={deployMode === 'ssh'}
-            onclick={() => (deployMode = 'ssh')}
-            disabled={Boolean(busy)}
-          >
-            <Icon name="terminal" size={14} /> {tr('pairing.deploy.modeSsh')}
-          </button>
-          <button
-            type="button"
-            class:active={deployMode === 'existing'}
-            aria-pressed={deployMode === 'existing'}
-            onclick={() => (deployMode = 'existing')}
-            disabled={Boolean(busy)}
-          >
-            <Icon name="link" size={14} /> {tr('pairing.deploy.modeExisting')}
-          </button>
-        </div>
-
         <div class="join-hint">
           <Icon name="link" size={14} />
           <div>
@@ -969,8 +974,8 @@
     flex-direction: column;
     overflow: hidden;
     border: 1px solid var(--bd-default);
-    border-radius: var(--rad-lg);
-    background: var(--bg-elevated);
+    border-radius: var(--rad-xl);
+    background: var(--bg-dialog);
     box-shadow: var(--sh-modal);
     color: var(--fg-primary);
     font: var(--fs-md) var(--font-ui);
@@ -1116,11 +1121,11 @@
   .text-button.paired-device-revoke { flex: none; }
   .backend-actions { display: flex; flex-wrap: wrap; gap: var(--sp-3); }
   .qr-column { display: flex; flex-direction: column; gap: var(--sp-2); }
-  .qr-frame { display: grid; width: 100%; aspect-ratio: 1; place-items: center; border-radius: var(--rad-md); background: #fff; padding: var(--sp-2); }
+  .qr-frame { display: grid; width: 100%; aspect-ratio: 1; place-items: center; border-radius: 16px; background: white; padding: var(--sp-2); }
   .qr-frame.loading { background: color-mix(in srgb, #fff 88%, var(--fg-tertiary)); }
   .qr-frame img,
   .qr-placeholder { width: 100%; height: 100%; }
-  .qr-placeholder { display: grid; place-items: center; color: #202522; }
+  .qr-placeholder { display: grid; place-items: center; color: var(--action); }
   .qr-meta { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: var(--sp-2); color: var(--fg-tertiary); font-size: var(--fs-xs); }
   .qr-meta code { max-width: 150px; }
   .expired { color: var(--st-err); }
@@ -1139,7 +1144,7 @@
     font: 600 var(--fs-sm) var(--font-ui);
     cursor: pointer;
   }
-  .button.primary { border: 1px solid var(--acc); background: var(--acc); color: var(--fg-on-accent); }
+  .button.primary { border: 1px solid var(--acc); background: var(--action); color: var(--fg-on-accent); }
   .button.primary:hover:not(:disabled) { filter: brightness(1.05); }
   .button.secondary { border: 1px solid var(--bd-default); background: var(--bg-input); color: var(--fg-secondary); }
   .button.secondary:hover:not(:disabled) { border-color: var(--bd-strong); color: var(--fg-primary); }
@@ -1238,4 +1243,11 @@
   @media (prefers-reduced-motion: reduce) {
     .spinner { animation-duration: 1400ms; }
   }
+  .qr-frame img { object-fit: contain; }
+  .qr-meta { border-radius: 99px; padding: 5px 9px; background: var(--acc-soft); color: var(--acc); flex-wrap: wrap; }
+  .paired-devices { padding: 12px; background: var(--bg-card); border-radius: 14px; }
+  .deploy-mode, .deploy-mode button { border-radius: 99px; }
+  .deploy-mode { flex-wrap: wrap; max-width: 100%; }
+  .deploy-mode button.active { color: var(--acc); background: var(--acc-soft); }
+  .qr-frame { box-sizing: border-box; max-width: 240px; justify-self: center; align-self: center; }
 </style>

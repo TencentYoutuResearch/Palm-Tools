@@ -90,6 +90,7 @@ fn profile(key: &str, config: &BackendConfig) -> Option<Value> {
         "claude" | "tclaude" | "claude-internal" => "claude",
         "cursor" => "cursor",
         "codebuddy" => "codebuddy",
+        "gemini" | "opencode" | "kimi" => protocol,
         "antigravity" | "agy" => "antigravity",
         _ => match config.mcp_setup {
             Some(McpSetupSpec::Codex { .. }) => "codex",
@@ -158,6 +159,7 @@ fn backend(profile: &Value, previous: Option<&BackendConfig>) -> Result<BackendC
             "cursor" => "cursor",
             "codebuddy" => "codebuddy",
             "antigravity" => "antigravity",
+            "gemini" | "opencode" | "kimi" => kind,
             "custom" if profile["protocol"] == "codex" => "codex",
             "dsh" | "custom" => "raw",
             _ => bail!("unsupported Agent type"),
@@ -400,7 +402,7 @@ pub(crate) fn desktop_profile_key(value: &Value, id: &str) -> Result<String> {
         catalog.ids.get(id).map(String::as_str)
     } else {
         // DSH synthesizes these built-ins before saving its first Agent document.
-        id.strip_prefix("builtin-").filter(|k| matches!(*k, "claude" | "codex" | "cursor" | "codebuddy" | "antigravity"))
+        id.strip_prefix("builtin-").filter(|k| matches!(*k, "claude" | "codex" | "cursor" | "codebuddy" | "antigravity" | "gemini" | "opencode" | "kimi"))
     }.with_context(|| format!("delegation Agent profile '{id}' is unavailable in the desktop runtime"))?;
     let key = catalog.canonical_key(key);
     if !catalog.backends.get(key).is_some_and(BackendConfig::is_enabled) {
@@ -760,6 +762,7 @@ pub(super) fn change(hub: &Hub, command: Change) -> Result<Catalog> {
                     "codebuddy",
                     "cursor",
                     "antigravity",
+                    "gemini", "opencode", "kimi",
                     "raw",
                 ]
                 .contains(&protocol)

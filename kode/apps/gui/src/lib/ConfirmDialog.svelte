@@ -93,8 +93,8 @@
   .dlg {
     width: 400px;
     max-width: 90vw;
-    background: var(--bg-elevated);
-    border-radius: var(--rad-lg);
+    background: var(--bg-dialog);
+    border-radius: var(--rad-xl);
     box-shadow: var(--sh-modal);
     color: var(--fg-primary);
     padding: var(--sp-4);
@@ -143,7 +143,7 @@
     outline-offset: 1px;
   }
   .confirm {
-    background: var(--acc);
+    background: var(--action);
     border-color: var(--acc);
     color: var(--fg-on-accent);
     font-weight: var(--fw-med);

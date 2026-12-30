@@ -1111,10 +1111,12 @@ class ApiClient {
     String id, {
     String? status,
     String? reason,
+    String? note,
   }) async {
     final update = <String, dynamic>{'id': id};
     if (status != null) update['status'] = status;
     if (reason != null) update['reason'] = reason;
+    if (note != null) update['note'] = note;
     final resp = await _dio.post(
       '/api/v1/messaging/workbench/bot-tasks',
       data: {'action': 'upsert', 'task': update},
@@ -1143,11 +1145,19 @@ class ApiClient {
     return Map<String, dynamic>.from(response.data as Map);
   }
 
+  Future<PaDecisionQueue> getPaDecisions() async =>
+      PaDecisionQueue.fromJson(await _paJson(_get('/api/v1/pa/decisions')));
+  Future<void> decidePa(Map<String, dynamic> body) async {
+    await _paJson(_dio.post('/api/v1/pa/decisions', data: body));
+  }
   Future<PaConfigInfo> getPaConfig() async =>
       PaConfigInfo.fromJson(await _paJson(_get('/api/v1/pa/config')));
   Future<PaConfigInfo> updatePaConfig({
     required int expectedVersion,
     bool? enabled,
+    bool? auditGithubPrs,
+    bool? proxyEnabled,
+    String? defaultAutonomyCap,
     bool? autoAuditOnDelivery,
     String? cron,
     String? level,
@@ -1162,6 +1172,9 @@ class ApiClient {
         data: {
           'expected_version': expectedVersion,
           'reflection_enabled': ?enabled,
+          'audit_github_prs': ?auditGithubPrs,
+          'proxy_enabled': ?proxyEnabled,
+          'default_autonomy_cap': ?defaultAutonomyCap,
           'auto_audit_on_delivery': ?autoAuditOnDelivery,
           'reflection_cron': ?cron,
           'auto_drive_level': ?level,

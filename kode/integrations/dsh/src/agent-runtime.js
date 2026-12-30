@@ -174,7 +174,7 @@ export class AgentRuntimeAdapter {
     const messages = rows.filter(row => row.type === 'user/message').map(row => row.data)
     const conclusion = rows.findLast(row => row.type === 'assistant/message')?.data.message.content
       .filter(part => part.type === 'text').map(part => part.text).join(' ') ?? ''
-    this.scheduleDigest(agent, { profile: { id: 'dsh', type: 'dsh' }, messages, conclusion, events: rows }, catalog)
+    this.scheduleDigest(agent, { profile: { id: 'dsh', type: 'dsh' }, messages, conclusion, events: rows, missedProposal: missedProposal(requestsMemory(messages), rows) }, catalog)
   }
   scheduleDigest(agent, turn, catalog) {
     this.digests.schedule({
@@ -1066,6 +1066,11 @@ export class AgentRuntimeAdapter {
         cwd: root.header.cwd ?? process.cwd(), scope: bootstrap?.scope ?? preferredScope, hits: bootstrap?.hits,
         hasContext, readOnlyMemory, backend: profile.type || 'dsh', codex,
       })
+      // Keep bootstrap instructions out of the conversation and native history replay.
+      const systemContext = !command && !options.nativeContinuation && !binding.systemContextSent
+        && agent.session.snapshotEvents?.()?.find(event => event.type === 'plugin:kode/system-context')
+      if (systemContext) input.unshift({ type: 'text', text: systemContext.data.text,
+        ...(!codex ? { annotations: { audience: ['assistant'] } } : {}) })
       if (memoryPrompt) input.push(memoryPrompt)
       if (checkMemory && !readOnlyMemory) {
         const text = memoryLanguageInstruction(toolsCatalog?.memoryContentLocale)
@@ -1144,6 +1149,7 @@ export class AgentRuntimeAdapter {
         ...(binding.historyEditBootstrap ? { historyEditBootstrap: false } : {}),
         ...(binding.forkBootstrap ? { forkBootstrap: false } : {}),
         ...(!edit && !binding.forkBootstrap && history.length ? { historyBootstrapped: true } : {}),
+        ...(systemContext ? { systemContextSent: true } : {}),
         ...(memoryPrompt ? { memoryPromptThreadId: binding.threadId } : {}),
         seenInputs: [...seen, ...inputIds], inFlight: { inputIds, startedAt: Date.now() },
       })
@@ -1287,7 +1293,7 @@ export class AgentRuntimeAdapter {
       })
       completed = true
       if (checkMemory && !readOnlyMemory && turnCompleted && toolsCatalog?.memoryConfig?.auto_digest?.enabled) {
-        this.scheduleDigest(agent, { profile: runtime.profile, model: options.model, messages, conclusion, compacted }, toolsCatalog)
+        this.scheduleDigest(agent, { profile: runtime.profile, model: options.model, messages, conclusion, compacted, missedProposal: missed }, toolsCatalog)
       } else if (compacted) this.digests.compact(agent.id, this.ctx.get?.('kodeMessagingTools'))
       else if (command) this.digests.command(agent.id, command.name)
       else this.digests.drop(agent.id)

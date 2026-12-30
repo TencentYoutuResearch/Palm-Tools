@@ -254,6 +254,7 @@ fn docs_rules_and_symlinks_stay_in_sync() {
 
     let stack = fs::read_to_string(root.join(".specops/specs/json-protocol-stack.md"))
         .expect("protocol stack spec exists");
+    assert_eq!(stack.lines().next(), Some("---"), "missing frontmatter delimiter");
     for key in [
         "schema_version: 1",
         "id: protocol/json-stack",
@@ -262,7 +263,7 @@ fn docs_rules_and_symlinks_stay_in_sync() {
         "verifies:",
         "paths:",
     ] {
-        assert!(stack.starts_with("---\n") && stack.contains(key), "frontmatter missing {key}");
+        assert!(stack.contains(key), "frontmatter missing {key}");
     }
     assert!(stack.contains("旧兼容路径观测、退役条件与存量数据"));
 
@@ -283,6 +284,17 @@ fn docs_rules_and_symlinks_stay_in_sync() {
     for name in ["AGENTS.md", "CLAUDE.md"] {
         let path = root.join(name);
         let meta = fs::symlink_metadata(&path).unwrap_or_else(|e| panic!("{name} exists: {e}"));
+        // Git for Windows with core.symlinks=false writes the literal link target.
+        if cfg!(windows) && meta.is_file() {
+            assert_eq!(fs::read(&path).unwrap(), b"CODEBUDDY.md");
+            let entry = std::process::Command::new("git")
+                .current_dir(&root)
+                .args(["ls-files", "--stage", "--", name])
+                .output()
+                .expect("check tracked symlink mode");
+            assert!(entry.status.success() && entry.stdout.starts_with(b"120000 "), "{name} must be tracked as a symlink");
+            continue;
+        }
         assert!(meta.file_type().is_symlink(), "{name} must stay a symlink");
         assert_eq!(
             fs::read_link(&path).unwrap(),

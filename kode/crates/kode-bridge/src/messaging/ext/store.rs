@@ -444,6 +444,14 @@ impl Store {
         .collect()
     }
 
+    pub(super) fn decision_tx<T>(&self, f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>) -> Result<T> {
+        let mut db = self.db.lock();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let result = f(&tx)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
     pub fn state(&self, key: &str) -> Result<Option<Value>> {
         let raw: Option<String> = self
             .db
@@ -838,6 +846,10 @@ impl Store {
         Ok(())
     }
 
+    pub(super) fn decision_target(tx:&rusqlite::Transaction<'_>,id:&str)->Result<TaskRecord>{
+        Ok(tx.query_row(&format!("{TASK_SELECT} WHERE id=?1"),[id],task_row)?)
+    }
+
     pub fn task(&self, id: &str) -> Result<Option<TaskRecord>> {
         Ok(self.db.lock().query_row(&format!("{TASK_SELECT} WHERE id=?1"), [id], task_row).optional()?)
     }
@@ -1121,4 +1133,54 @@ mod notification_tests {
         assert_eq!(reports.as_array().unwrap().len(), 1);
         assert_eq!(reports[0]["title"], "Report");
     }
+}
+
+// SQLite serializes each insert with its sequence allocation, including retries.
+impl Store {
+    pub fn confirm_pr(&self, digest: &str) -> Result<()> {
+        self.db.lock().execute(
+            "INSERT INTO ext_state(key,value)
+             SELECT ?1,coalesce(max(CAST(value AS INTEGER)),0)+1 FROM ext_state
+             WHERE key GLOB 'pa-pr:*' ON CONFLICT(key) DO NOTHING",
+            [format!("pa-pr:{digest}")],
+        )?;
+        Ok(())
+    }
+
+    pub fn preview_prs(&self) -> Result<Value> {
+        Ok(self.db.lock().query_row(
+            "SELECT count(*),coalesce(max(CAST(value AS INTEGER)),0) FROM ext_state
+             WHERE key GLOB 'pa-pr:*' AND CAST(value AS INTEGER) >
+             coalesce((SELECT CAST(value AS INTEGER) FROM ext_state WHERE key='pa-pr-cursor'),0)",
+            [], |row| Ok(json!({"verified":row.get::<_,u64>(0)?,"through":row.get::<_,u64>(1)?})),
+        )?)
+    }
+
+    pub fn ack_prs(&self, through: u64) -> Result<()> {
+        self.db.lock().execute(
+            "INSERT INTO ext_state(key,value) SELECT 'pa-pr-cursor',?1
+             WHERE EXISTS(SELECT 1 FROM ext_state WHERE key GLOB 'pa-pr:*' AND CAST(value AS INTEGER)=?1)
+             ON CONFLICT(key) DO UPDATE SET value=?1 WHERE CAST(value AS INTEGER) < ?1",
+            [through],
+        )?;
+        Ok(())
+    }
+}
+
+#[test]
+fn pa_audit_confirmations_and_cursor_survive_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("ext.sqlite");
+    {
+        let store = Store::open(&path).unwrap();
+        store.confirm_pr("a").unwrap();
+        store.ack_prs(1).unwrap();
+        store.confirm_pr("b").unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    store.confirm_pr("a").unwrap();
+    assert_eq!(store.preview_prs().unwrap(), json!({"verified":1,"through":2}));
+    store.ack_prs(2).unwrap();
+    store.ack_prs(1).unwrap();
+    assert_eq!(store.preview_prs().unwrap(), json!({"verified":0,"through":0}));
 }

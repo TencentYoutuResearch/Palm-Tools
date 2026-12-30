@@ -33,7 +33,7 @@ export function firstTaskTitle(agent, messages, { provider, model }) {
     async save(value, generated = false) {
       if (!accepts(generated)) return
       const safe = safeTitle(value)
-      const title = generated ? shortenGeneratedTitle(safe) : safe
+      const title = generated ? shortenGeneratedTitle(value) : safe
       if (!title) {
         if (generated) throw new Error('Provide a short, single-line session title.')
         return
@@ -53,8 +53,8 @@ export function firstTaskTitle(agent, messages, { provider, model }) {
 }
 
 export function namingInstruction(settings) {
-  const { prompt, maxWords } = sessionNamingPolicy(settings)
-  return `Summarize the user's task in a single session title of at most ${maxWords} words. ${prompt}`
+  const { prompt, maxDisplayWidth } = sessionNamingPolicy(settings)
+  return `Summarize the user's task in a single session title of at most ${maxDisplayWidth} columns excluding the intent. ${prompt}`
 }
 
 export const nameSessionTool = {

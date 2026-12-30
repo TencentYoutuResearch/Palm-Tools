@@ -1262,6 +1262,7 @@ pub(crate) fn build_router_with_pairings(
         .route("/api/v1/pa/messages/:id", get(messaging::pa_local::message_state))
         .route("/api/v1/pa/git", get(messaging::pa_home::api).put(messaging::pa_home::api))
         .route("/api/v1/pa/git/sync", post(messaging::pa_home::api))
+        .route("/api/v1/pa/decisions", get(messaging::pa_home::api).post(messaging::pa_home::api))
         .route("/api/v1/pa/config", get(messaging::pa_home::api).put(messaging::pa_home::api))
         .route("/api/v1/pa/files/:name", get(messaging::pa_home::api).put(messaging::pa_home::api))
         .route("/api/v1/pa/reflections", get(messaging::pa_home::api))
@@ -1612,6 +1613,8 @@ struct SessionDto {
     id: SessionId,
     backend_key: String,
     title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    intent: Option<&'static str>,
     model: String,
     reasoning_effort: Option<String>,
     status: &'static str,
@@ -1648,6 +1651,7 @@ fn session_to_dto(s: &Session) -> SessionDto {
         id: s.id,
         backend_key: s.backend_key.clone(),
         title: s.state.title.clone(),
+        intent: session_naming::intent_of(&s.state.title),
         model: s.state.model.clone(),
         reasoning_effort: s.state.reasoning_effort.clone(),
         status: status_label(s.state.status),

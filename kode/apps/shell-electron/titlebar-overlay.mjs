@@ -14,8 +14,8 @@ export function parseCssRgb(value) {
 /** Initial/base caption surface (startup cover, TUI fallback). */
 export function windowsTitleBarOverlayForTheme(dark) {
   return {
-    color: dark ? '#0d0f0e' : '#f7f7f3',
-    symbolColor: dark ? '#edefeb' : '#171a18',
+    color: dark ? '#151517' : '#FFFFFF',
+    symbolColor: dark ? '#F2F3F5' : '#17191F',
     height: WINDOWS_TITLEBAR_OVERLAY_HEIGHT,
   }
 }
@@ -27,7 +27,7 @@ export function windowsTitleBarOverlayForColor(value) {
   const luminance = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b
   return {
     color: `rgb(${rgb.r}, ${rgb.g}, ${rgb.b})`,
-    symbolColor: luminance > 150 ? '#0f1115' : '#edefeb',
+    symbolColor: luminance > 150 ? '#0f1115' : '#F2F3F5',
     height: WINDOWS_TITLEBAR_OVERLAY_HEIGHT,
   }
 }

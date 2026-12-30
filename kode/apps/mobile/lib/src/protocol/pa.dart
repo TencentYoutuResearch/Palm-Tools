@@ -224,6 +224,7 @@ class PaPartnerSummary {
 }
 
 class PaDeviceSummary {
+  final String? osArch;
   final String? deviceName;
   final String deviceId;
   final bool online;
@@ -234,6 +235,7 @@ class PaDeviceSummary {
   final Object? quotas;
 
   const PaDeviceSummary({
+    this.osArch,
     this.deviceName,
     required this.deviceId,
     required this.online,
@@ -245,6 +247,7 @@ class PaDeviceSummary {
   });
 
   factory PaDeviceSummary.fromJson(Map<String, dynamic> j) => PaDeviceSummary(
+    osArch: _nonEmptyString(j['os_arch']),
     deviceName: _deviceName(j),
     deviceId: j['device_id'] as String? ?? '',
     online: j['online'] as bool? ?? false,
@@ -314,6 +317,21 @@ int? _parseSessionId(Object? raw) {
   return null;
 }
 
+String? _inlineAvatar(Object? value) =>
+    value is String && value.startsWith('data:image/') ? value : null;
+
+// Never forward endpoint credentials to an artwork-supplied host. Extract
+// only the image ID and use the authenticated Bridge/Relay image transport.
+SessionImageRef? _paImageRef(Object? raw) {
+  final url = raw is Map ? raw['url'] : raw;
+  if (url is String) {
+    final path = Uri.tryParse(url)?.path;
+    final match = RegExp(r'^/api/v1/images/([0-9a-f]{32})$').firstMatch(path ?? '');
+    if (match != null) return SessionImageRef.tryParse({'id': match[1]});
+  }
+  return SessionImageRef.tryParse(raw);
+}
+
 class PaStateInfo {
   final String? primaryDeviceId;
   final int paEpoch;
@@ -325,6 +343,8 @@ class PaStateInfo {
   final String name;
   final String? avatar;
   final SessionImageRef? avatarImage;
+  final SessionImageRef? backgroundImage;
+  final bool backgroundEnabled;
   final int sopRulesCount;
 
   const PaStateInfo({
@@ -338,6 +358,8 @@ class PaStateInfo {
     this.name = defaultPaName,
     this.avatar,
     this.avatarImage,
+    this.backgroundImage,
+    this.backgroundEnabled = true,
     this.sopRulesCount = 0,
   });
 
@@ -350,8 +372,10 @@ class PaStateInfo {
     model: _nonEmptyString(j['model']),
     reasoningEffort: _nonEmptyString(j['reasoning_effort']),
     name: _nonEmptyString(j['name']) ?? defaultPaName,
-    avatar: _nonEmptyString(j['avatar']),
-    avatarImage: SessionImageRef.tryParse(j['avatar_image']),
+    avatar: _nonEmptyString(j['avatar']) ?? _inlineAvatar(j['avatar_image']),
+    avatarImage: _paImageRef(j['avatar_image']) ?? _paImageRef(j['avatar']),
+    backgroundImage: _paImageRef(j['background_image'] ?? j['background']),
+    backgroundEnabled: j['background_display'] != 'off',
     sopRulesCount: (j['sop_rules_count'] as num?)?.toInt() ?? 0,
   );
 
@@ -369,6 +393,9 @@ class PaStateInfo {
     bool clearAvatar = false,
     SessionImageRef? avatarImage,
     bool clearAvatarImage = false,
+    SessionImageRef? backgroundImage,
+    bool clearBackgroundImage = false,
+    bool? backgroundEnabled,
     int? sopRulesCount,
   }) => PaStateInfo(
     primaryDeviceId: primaryDeviceId ?? this.primaryDeviceId,
@@ -382,6 +409,8 @@ class PaStateInfo {
     reasoningEffort: reasoningEffort ?? this.reasoningEffort,
     name: (name != null && name.trim().isNotEmpty) ? name.trim() : this.name,
     avatar: clearAvatar ? null : (avatar ?? this.avatar),
+    backgroundImage: clearBackgroundImage ? null : backgroundImage ?? this.backgroundImage,
+    backgroundEnabled: backgroundEnabled ?? this.backgroundEnabled,
     avatarImage: clearAvatarImage ? null : (avatarImage ?? this.avatarImage),
     sopRulesCount: sopRulesCount ?? this.sopRulesCount,
   );
@@ -505,7 +534,7 @@ class PaStateResponse {
     final paStateMap = j['pa_state'] is Map
         ? Map<String, dynamic>.from(j['pa_state'] as Map)
         : <String, dynamic>{};
-    for (final k in const ['name', 'avatar', 'avatar_image', 'sop_rules_count']) {
+    for (final k in const ['name', 'avatar', 'avatar_image', 'background_image', 'background_display', 'sop_rules_count']) {
       if (paStateMap[k] == null && j[k] != null) {
         paStateMap[k] = j[k];
       }
@@ -1131,8 +1160,13 @@ class PaConfigInfo {
   final String name;
   final String? avatar;
   final SessionImageRef? avatarImage;
+  final SessionImageRef? backgroundImage;
+  final bool backgroundEnabled;
   final int sopRulesCount;
   final String homeDir;
+  final bool auditGithubPrs;
+  final bool proxyEnabled;
+  final String defaultAutonomyCap;
   final bool autoAuditOnDelivery;
   final bool reflectionEnabled;
   final String reflectionCron;
@@ -1148,10 +1182,15 @@ class PaConfigInfo {
 
   PaConfigInfo.fromJson(Map<String, dynamic> j)
     : name = _nonEmptyString(j['name']) ?? defaultPaName,
-      avatar = _nonEmptyString(j['avatar']),
-      avatarImage = SessionImageRef.tryParse(j['avatar_image']),
+      avatar = _nonEmptyString(j['avatar']) ?? _inlineAvatar(j['avatar_image']),
+      avatarImage = _paImageRef(j['avatar_image']) ?? _paImageRef(j['avatar']),
+      backgroundImage = _paImageRef(j['background_image'] ?? j['background']),
+      backgroundEnabled = j['background_display'] != 'off',
       sopRulesCount = (j['sop_rules_count'] as num?)?.toInt() ?? 0,
       homeDir = j['home_dir'] as String? ?? '',
+      auditGithubPrs = j['audit_github_prs'] == true,
+      proxyEnabled = j['proxy_enabled'] != false,
+      defaultAutonomyCap = j['default_autonomy_cap'] as String? ?? 'alter_ego',
       autoAuditOnDelivery = j['auto_audit_on_delivery'] == true,
       reflectionEnabled = j['reflection_enabled'] as bool? ?? false,
       reflectionCron = j['reflection_cron'] as String? ?? '0 23 * * *',
@@ -1263,4 +1302,27 @@ class PaReflectionDetail {
       summary = PaReflectionSummary.fromJson(
         j['summary'] as Map<String, dynamic>,
       );
+}
+
+class PaDecisionQueue {
+  final List<Map<String, dynamic>> requests, policies;
+  final List<PaDecisionReceipt> receipts;
+  static List<Map<String,dynamic>> _rows(dynamic v) =>
+      v is List ? v.whereType<Map<String,dynamic>>().toList() : [];
+  PaDecisionQueue.fromJson(Map<String,dynamic> j)
+    : requests = _rows(j['requests']),
+      policies = _rows(j['policies']).where((e)=>e['promotable']==true || e['policy']?['candidate']==true).toList(),
+      receipts = _rows(j['receipts']).where((e)=>j['feedback']?[e['receipt_id']]==null).map(PaDecisionReceipt.fromJson).toList();
+  int get count => requests.length + receipts.length + policies.length;
+}
+
+class PaDecisionReceipt {
+  final String id, policyId, title, reason, answer, basis, partner;
+  final List<String> memoryIds;
+  PaDecisionReceipt.fromJson(Map<String,dynamic> j):
+    basis = j['basis'] as String? ?? 'policy',
+    partner = j['partner_id'] as String? ?? '',
+    memoryIds = (j['memory_ids'] as List? ?? []).whereType<String>().toList(),
+    id=j['receipt_id'] as String, policyId=j['policy_id'] as String,
+    title=j['title'] as String, reason=j['reason'] as String, answer=j['answer'] as String? ?? '';
 }

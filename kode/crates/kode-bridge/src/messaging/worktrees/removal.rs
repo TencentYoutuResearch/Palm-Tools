@@ -189,7 +189,12 @@ fn advance(hub: &Hub, intent: &Removal) -> std::result::Result<Value, String> {
 
 /// `git worktree unlock`, but only Kode's own locks unless everything is being
 /// discarded anyway (the old removal path behaved that way).
-fn unlock(intent: &Removal, locked: bool, reason: Option<&str>, force: Force) -> std::result::Result<(), String> {
+fn unlock(
+    intent: &Removal,
+    locked: bool,
+    reason: Option<&str>,
+    force: Force,
+) -> std::result::Result<(), String> {
     if !locked {
         return Ok(());
     }
@@ -291,8 +296,11 @@ pub(super) fn remove(
         if resolve(path, "HEAD").as_deref() != Some(&worktree.head) {
             return Err("head_changed".into());
         }
-        if force != Force::All && !git(path, &["status", "--porcelain", "--untracked-files=all"])
-            .map_err(|e| e.to_string())?.is_empty() {
+        if force != Force::All
+            && !git(path, &["status", "--porcelain", "--untracked-files=all"])
+                .map_err(|e| e.to_string())?
+                .is_empty()
+        {
             return Err("dirty".into());
         }
         // Steps 3–4: unlock, then move the checkout aside on the same volume.
@@ -406,4 +414,69 @@ pub(super) fn maintain(hub: &Hub, root: &Path) -> Value {
         }
     }
     json!({"finished": finished, "failed": failed})
+}
+
+// Never recurse into checkouts or remove a nonempty directory. A lost test
+// gitfile is the sole exception, provided its temporary admin path is gone.
+pub(super) fn sweep_shells(root: &Path, live: &Live) {
+    let dirs = |parent: &Path| {
+        std::fs::read_dir(parent)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                e.file_type().is_ok_and(|t| t.is_dir())
+                    && !e.file_name().to_string_lossy().starts_with('.')
+            })
+            .map(|e| e.path())
+            .collect::<Vec<_>>()
+    };
+    let temps = temp_roots();
+    for group in dirs(root) {
+        let mut candidates = if group.join(".git").symlink_metadata().is_ok() {
+            vec![]
+        } else {
+            dirs(&group)
+        };
+        candidates.push(group);
+        for path in candidates {
+            if live.online(None, &path) {
+                continue;
+            }
+            let git = path.join(".git");
+            if git
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() < 4096)
+                && std::fs::read_dir(&path).is_ok_and(|mut it| {
+                    it.next().is_some_and(|e| e.is_ok_and(|e| e.path() == git))
+                        && it.next().is_none()
+                })
+            {
+                let Ok(text) = std::fs::read_to_string(&git) else {
+                    continue;
+                };
+                let Some(target) = text.trim().strip_prefix("gitdir: ").map(Path::new) else {
+                    continue;
+                };
+                if is_ephemeral(target, &temps)
+                    && target
+                        .parent()
+                        .is_some_and(|p| p.ends_with(".git/worktrees"))
+                    && target.file_name() == path.file_name()
+                    && target
+                        .symlink_metadata()
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                    && target.ancestors().any(|p| {
+                        p.file_name().is_some_and(|n| {
+                            n.to_string_lossy().starts_with(".tmp")
+                                || n.to_string_lossy().starts_with("kode-wt-lifecycle-")
+                        })
+                    })
+                {
+                    let _ = std::fs::remove_file(git);
+                }
+            }
+            let _ = std::fs::remove_dir(path);
+        }
+    }
 }

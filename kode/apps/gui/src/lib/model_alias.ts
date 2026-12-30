@@ -188,7 +188,7 @@ export function contextWindow(model: string): number | null {
 export function backendChip(key: string): { label: string; cls: string; tint: string } {
   const k = (key ?? '').toLowerCase()
   if (k === 'dsh' || k === 'deepseek-harness') return { label: 'dsh', cls: 'chip-other', tint: '#5688E9' }
-  if (k === 'codebuddy') return { label: 'codebuddy', cls: 'chip-codebuddy', tint: '#9FE870' }
+  if (k === 'codebuddy') return { label: 'codebuddy', cls: 'chip-codebuddy', tint: '#8AB4F8' }
   if (k === 'claude') return { label: 'claude', cls: 'chip-claude', tint: '#D97757' }
   if (k === 'claude-internal') return { label: 'claude-int', cls: 'chip-claude', tint: '#D97757' }
   if (k.startsWith('claude-')) return { label: `claude-${k.slice('claude-'.length, 'claude-'.length + 3)}`, cls: 'chip-claude', tint: '#D97757' }

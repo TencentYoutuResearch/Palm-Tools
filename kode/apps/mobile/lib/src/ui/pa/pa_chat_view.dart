@@ -31,6 +31,7 @@ import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
 import '../glass.dart';
 import '../sessions/backend_identity.dart';
+import '../sessions/session_glass_layout.dart';
 import '../sessions/message_link.dart';
 import '../sessions/message_markdown.dart';
 import '../sessions/session_detail_screen.dart';
@@ -42,43 +43,10 @@ import '../sessions/transcript_turns.dart';
 import '../sessions/transcript_widgets.dart';
 import '../sessions/voice_input_effects.dart';
 import '../theme.dart';
-import 'pa_dispatches_sheet.dart';
-import 'pa_entry_card.dart';
-import 'pa_runtime_sheet.dart';
 
-Map<String, dynamic> _messagePayload(Map<String, dynamic> source) {
-  final data = Map<String, dynamic>.of(source);
-  if (data['role'] != 'user' || data['relay'] is Map) return data;
-  final text = (data['text'] as String? ?? '')
-      .replaceAll(
-        RegExp(
-          r'<(pa-profile-delta|pa-profile-full|pa-task-reconcile|pa-reflection)\b[^>]*>[\s\S]*?</\1>\s*',
-        ),
-        '',
-      )
-      .replaceFirst(RegExp(r'^Proposal context:[^\r\n]*(?:\r?\n\s*|$)'), '');
-  data['text'] = text;
-  if (!text.startsWith('Kode session message ')) return data;
-  final head = RegExp(
-    r'^Kode session message \S+ from (\S+?)(?: \(reply to ([^)]+)\))?:\r?\n',
-  ).firstMatch(text);
-  if (head == null) return data;
-  final body = text
-      .substring(head.end)
-      .split(
-        RegExp(
-          r'\r?\n(?:This is a reply:|If the peer asked for work,|Reply using kode_sessions_send|This is a Kode notice \(|<kode-memory|\[Kode delegation rule)',
-        ),
-      )
-      .first
-      .trim();
-  data['relay'] = {
-    'from_session': head[1]!.split('/').last,
-    'reply_to': head[2],
-    'content': body,
-  };
-  return data;
-}
+import 'pa_entry_card.dart';
+import 'pa_quote.dart';
+import 'pa_runtime_sheet.dart';
 
 class _PaTranscriptItem {
   final String key;
@@ -119,16 +87,12 @@ typedef _PaMentionCandidate = ({
 class PaChatStreamView extends ConsumerStatefulWidget {
   const PaChatStreamView({
     super.key,
-    this.reviewCount = 0,
-    this.onReview,
     this.contextProposal,
     this.onClearContextProposal,
     this.pendingMention,
     this.onMentionConsumed,
   });
 
-  final int reviewCount;
-  final VoidCallback? onReview;
   final PaProposal? contextProposal;
   final VoidCallback? onClearContextProposal;
   final PaMentionDraft? pendingMention;
@@ -173,6 +137,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
   static const int _historyLimit = 1000;
 
   final TextEditingController _chatCtrl = TextEditingController();
+  PaQuote? _quote;
   final FocusNode _chatFocus = FocusNode();
   final ScrollController _scrollCtrl = ScrollController();
   final MessageMarkdownCache _markdownCache = MessageMarkdownCache();
@@ -503,6 +468,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     _liveFlushTimer = null;
     _pendingEvents.clear();
     setState(() {
+      _quote = null;
       _boundSessionId = sessionId;
       _compact = null;
       _items.clear();
@@ -705,7 +671,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           key: 'm-${env.payload['id'] ?? env.ts}',
           type: 'message',
           ts: env.ts,
-          payload: _messagePayload(env.payload),
+          payload: visibleMessagePayload(env.payload),
           sessionId: env.sessionId,
           nodeId: env.nodeId,
         );
@@ -734,7 +700,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               key: old.key,
               type: old.type,
               ts: old.ts,
-              payload: merged,
+              payload: sessionToolPayload(merged),
             ),
           );
         } else {
@@ -743,7 +709,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               key: key,
               type: 'tool_use',
               ts: env.ts,
-              payload: Map<String, dynamic>.from(env.payload),
+              payload: sessionToolPayload(env.payload),
             ),
           );
         }
@@ -912,7 +878,10 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
       await _dictation.stop();
     }
     if (!mounted) return;
-    final text = _chatCtrl.text.trim();
+    final draft = _chatCtrl.text.trim();
+    final quote = _quote;
+    final generation = _bindGeneration;
+    final text = quote?.prepend(draft) ?? draft;
     final privateId = ref.read(paIncognitoProvider);
     final files = privateId == null ? _mainFiles : _privateFiles;
     if (files != null &&
@@ -925,7 +894,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
       return;
     }
     if (files == null ||
-        (text.isEmpty && files.isEmpty) ||
+        (draft.isEmpty && files.isEmpty) ||
         _sending ||
         files.uploading ||
         files.failed) {
@@ -944,10 +913,19 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
       _mentionQuery = '';
       _mentionStartOffset = null;
       _mentionEndOffset = null;
+      _quote = null;
       _chatCtrl.clear();
     });
     if (privateId == null) widget.onClearContextProposal?.call();
     _scrollToBottom();
+    void restoreDraft() {
+      if (!mounted || generation != _bindGeneration ||
+          ref.read(paIncognitoProvider) != privateId || _chatCtrl.text.isNotEmpty || _quote != null) {
+        return;
+      }
+      _chatCtrl.text = draft;
+      _quote = quote;
+    }
     try {
       if (privateId != null) {
         await ref
@@ -988,6 +966,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                 ? preferred?.reasoningEffort
                 : null,
           );
+      if (receipt == null) restoreDraft();
       if (mounted && receipt != null && attachments.isNotEmpty) {
         files.commit(receipt.sessionId ?? 0);
       }
@@ -1003,6 +982,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
         if (mode != null) unawaited(_refreshQueue(receipt.sessionId!));
       }
     } on ApiException catch (error) {
+      restoreDraft();
       if (!mounted) return;
       final s = AppStrings.of(context);
       final message = ApiClient.isPaUnsupportedError(error)
@@ -1014,6 +994,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
         context,
       ).showSnackBar(SnackBar(content: Text(message)));
     } catch (error) {
+      restoreDraft();
       if (!mounted) return;
       ScaffoldMessenger.of(
         context,
@@ -1034,6 +1015,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
   }
 
   Future<void> _chooseRuntime({
+    bool showBackends = false,
     required int? activeSessionId,
     required String? resolvedBackendKey,
     required String currentModel,
@@ -1077,6 +1059,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               floating: true,
               prominent: true,
               child: PaRuntimeSheet(
+                showBackends: showBackends,
                 initialBackendKey: resolvedBackendKey,
                 initialModel: currentModel,
                 initialReasoningEffort: currentEffort,
@@ -1387,6 +1370,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     });
 
     ref.listen<int?>(paIncognitoProvider, (old, next) {
+      _quote = null;
       _privateFiles?.dispose();
       _privateFiles = null;
       if (next != null) {
@@ -1430,7 +1414,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     final mentionCandidates = _mentionMenuOpen
         ? _filteredMentionCandidates(devices)
         : const <_PaMentionCandidate>[];
-    final hasAnyPartners = devices.any((d) => d.partners.isNotEmpty);
+
     final summary = activeSessionId == null
         ? null
         : ref.watch(
@@ -1565,8 +1549,9 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     final showInitialLoader =
         activeSessionId != null && !_historyLoaded && merged.isEmpty;
 
-    return Column(
-      children: [
+    return SessionGlassLayout(
+      embedded: true,
+      header: Column(mainAxisSize: MainAxisSize.min, children: [
         if (privateId != null)
           Container(
             key: const ValueKey('pa-incognito-banner'),
@@ -1597,13 +1582,13 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                 ),
             ],
           ),
-        Expanded(
-          child: showInitialLoader
+      ]),
+      transcriptBuilder: (padding) => showInitialLoader
               ? const Center(child: CircularProgressIndicator())
               : transcriptEntries.isEmpty
               ? ListView(
                   key: const ValueKey('pa-chat-welcome'),
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                  padding: padding,
                   children: [
                     GlassSurface(
                       radius: 18,
@@ -1682,7 +1667,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                       reverse: true,
                       keyboardDismissBehavior:
                           ScrollViewKeyboardDismissBehavior.onDrag,
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+                      padding: padding,
                       itemCount: transcriptEntries.length,
                       itemBuilder: (context, index) {
                         final entry =
@@ -1698,7 +1683,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                     if (_showScrollToBottom)
                       Positioned(
                         right: 16,
-                        bottom: 10,
+                        bottom: padding.bottom,
                         child: GlassSurface(
                           key: const ValueKey('pa-chat-jump-bottom'),
                           radius: 999,
@@ -1737,7 +1722,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                       ),
                   ],
                 ),
-        ),
+      composer: Column(mainAxisSize: MainAxisSize.min, children: [
         if (activeSessionId != null)
           for (final item in fetched?.queuedInputs ?? const <QueuedInput>[])
             Row(
@@ -1765,37 +1750,10 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                   ),
               ],
             ),
-        if (privateId == null)
-          _PaChatDispatchesSlot(
-            devices: devices,
-            activeSessionId: activeSessionId,
-            fetchedSession: fetched,
-            onOpenSession: _openTargetSession,
-          ),
         if (privateId == null && offlineCount > 0)
           Text(
             s.paOfflineQueue(offlineCount),
             style: Theme.of(context).textTheme.bodySmall,
-          ),
-        if (privateId == null &&
-            widget.contextProposal == null &&
-            widget.reviewCount > 0)
-          Center(
-            child: GlassSurface(
-              radius: 999,
-              blur: false,
-              subtle: true,
-              child: SizedBox(
-                height: 30,
-                child: TextButton(
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                  ),
-                  onPressed: widget.onReview,
-                  child: Text(s.paReviewInbox(widget.reviewCount)),
-                ),
-              ),
-            ),
           ),
         if (privateId == null && widget.contextProposal != null)
           Padding(
@@ -1868,6 +1826,13 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (_quote case final quote?)
+                  PaQuoteCard(
+                    key: const ValueKey('pa-quote-preview'),
+                    text: quote.text,
+                    author: quote.author,
+                    onRemove: () => setState(() => _quote = null),
+                  ),
                 ListenableBuilder(
                   listenable: files,
                   builder: (_, _) =>
@@ -1888,13 +1853,15 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                 ),
                 Row(
                   children: [
-                    IconButton(
-                      key: const ValueKey('pa-attach'),
-                      icon: const Icon(Icons.attach_file),
-                      tooltip: s.paAddAttachments,
-                      onPressed: _sending
-                          ? null
-                          : () {
+                    SizedBox.square(
+                      dimension: 32,
+                      child: PopupMenuButton<String>(
+                        key: const ValueKey('pa-plus'),
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(Icons.add, size: 20),
+                        onSelected: (value) {
+                          switch (value) {
+                            case 'attach':
                               if (privateId == null && _primaryOffline) {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
@@ -1904,48 +1871,44 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                                 return;
                               }
                               _pickFiles(files);
-                            },
-                    ),
-                    if (privateId == null)
-                      Tooltip(
-                        message: s.paMentionTriggerTooltip,
-                        child: InkWell(
-                          key: const ValueKey('pa-chat-mention-button'),
-                          borderRadius: BorderRadius.circular(14),
-                          onTap: _toggleMentionPicker,
-                          child: Container(
-                            width: 28,
-                            height: 28,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: _mentionMenuOpen
-                                  ? colors.primary.withValues(
-                                      alpha: dark ? .24 : .14,
-                                    )
-                                  : (hasAnyPartners
-                                        ? (dark
-                                              ? Colors.white.withValues(
-                                                  alpha: .06,
-                                                )
-                                              : colors.onSurface.withValues(
-                                                  alpha: .05,
-                                                ))
-                                        : Colors.transparent),
-                            ),
-                            child: Text(
-                              '@',
-                              style: TextStyle(
-                                fontSize: 14.5,
-                                fontWeight: FontWeight.w700,
-                                color: _mentionMenuOpen
-                                    ? colors.primary
-                                    : colors.onSurfaceVariant,
-                              ),
-                            ),
+
+                              break;
+                            case 'mention':
+                              _toggleMentionPicker();
+                              break;
+                            case 'cli':
+                              _chooseRuntime(
+                                showBackends: true,
+                                activeSessionId: activeSessionId,
+                                resolvedBackendKey: resolvedBackendKey,
+                                currentModel: model,
+                                currentEffort: effort,
+                              );
+                              break;
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                            key: const ValueKey('pa-attach'),
+                            value: 'attach',
+                            enabled: !_sending,
+                            child: Text(s.paAddAttachments),
                           ),
-                        ),
+                          if (privateId == null)
+                            PopupMenuItem(
+                              key: const ValueKey('pa-chat-mention-button'),
+                              value: 'mention',
+                              child: Text('@ ${s.paMentionTriggerTooltip}'),
+                            ),
+                          PopupMenuItem(
+                            key: const ValueKey('pa-cli'),
+                            value: 'cli',
+                            enabled: !_modelApplying,
+                            child: Text('CLI · ${s.paRuntimeBackendSection}'),
+                          ),
+                        ],
                       ),
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: TextField(
@@ -1960,7 +1923,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                         decoration: InputDecoration(
                           hintText: _listening
                               ? s.paVoiceListening
-                              : s.paChatPlaceholder,
+                              : s.paChatPlaceholderFor(ref.watch(paIdentityProvider).name),
                           hintStyle: TextStyle(
                             fontSize: 13.5,
                             color: colors.onSurfaceVariant.withValues(
@@ -2059,7 +2022,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                                   if (backendLabel != null) ...[
                                     ConstrainedBox(
                                       constraints: const BoxConstraints(
-                                        maxWidth: 130,
+                                        maxWidth: 90,
                                       ),
                                       child: Text(
                                         backendLabel,
@@ -2124,7 +2087,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
             ),
           ),
         ),
-      ],
+      ]),
     );
   }
 
@@ -2235,6 +2198,13 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
         final originSessionId = item.sessionId;
         final originNodeId = item.nodeId;
         return _PaMessageBubble(
+          onQuote: (text) {
+            final author = item.payload['role'] == 'user'
+                ? AppStrings.of(context).paQuoteYou
+                : ref.read(paIdentityProvider).name;
+            setState(() => _quote = PaQuote(author, text));
+            _chatFocus.requestFocus();
+          },
           privatePreviews: _privateFiles?.privatePreviews,
           role: item.payload['role'] as String? ?? 'assistant',
           text: item.payload['text'] as String? ?? '',
@@ -2286,6 +2256,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
 
 class _PaMessageBubble extends StatelessWidget {
   const _PaMessageBubble({
+    required this.onQuote,
     required this.role,
     required this.text,
     required this.streaming,
@@ -2299,6 +2270,7 @@ class _PaMessageBubble extends StatelessWidget {
     this.onOpenRemote,
   });
 
+  final ValueChanged<String> onQuote;
   final String role;
   final String text;
   final bool streaming;
@@ -2391,9 +2363,13 @@ class _PaMessageBubble extends StatelessWidget {
         text,
         privatePaths: privatePreviews?.keys.toSet() ?? const {},
       );
+      final parts = splitPaQuote(message.text);
       final isQueuedOffline = localStatus == 'queued_offline';
       final isFailed = localStatus == 'failed';
       final statusLabel = switch (localStatus) {
+        'return' ||
+        'pass' ||
+        'decision' => s.paContactStatusLabel(localStatus!),
         'sending' => s.paStatusSending,
         'dispatched' => s.paStatusDispatched,
         'queued_offline' => s.paStatusQueuedOfflineDetail,
@@ -2467,17 +2443,34 @@ class _PaMessageBubble extends StatelessWidget {
                           openRemote: onOpenRemote,
                         ),
                       if (message.text.isNotEmpty)
-                        Text(
-                          message.text,
-                          style: TextStyle(
-                            fontSize: 14,
-                            height: 1.45,
-                            color: colors.onSurface,
+                        PaSelectableText(
+                          onQuote: onQuote,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (parts.excerpt.isNotEmpty)
+                                PaQuoteCard(text: parts.excerpt),
+                              if (parts.body.isNotEmpty)
+                                MarkdownBody(
+                                  data: markdownCache.normalize(parts.body),
+                                  styleSheet: _markdown(colors).copyWith(
+                                    p: TextStyle(fontSize: 14, height: 1.45, color: colors.onSurface),
+                                  ),
+                                  onTapLink: (_, href, _) {
+                                    if (href != null) onOpenLink?.call(href);
+                                  },
+                                ),
+                            ],
                           ),
                         ),
                     ],
                   ),
                 ),
+                if (message.text.isNotEmpty)
+                  Row(mainAxisSize: MainAxisSize.min, children: [
+                    CopyFeedbackButton(text: message.text, tooltip: MaterialLocalizations.of(context).copyButtonLabel),
+                    PaQuoteButton(onPressed: () => onQuote(message.text)),
+                  ]),
                 if (statusLabel != null) ...[
                   const SizedBox(height: 4),
                   Row(
@@ -2588,13 +2581,15 @@ class _PaMessageBubble extends StatelessWidget {
             ),
           ),
           if (text.isNotEmpty)
-            MarkdownBody(
+            PaSelectableText(
+              onQuote: onQuote,
+              child: MarkdownBody(
               data: markdownCache.normalize(text),
               onTapLink: (_, href, _) {
                 if (href != null) onOpenLink?.call(href);
               },
-              selectable: true,
               styleSheet: _markdown(colors),
+              ),
             ),
           Row(
             children: [
@@ -2615,6 +2610,8 @@ class _PaMessageBubble extends StatelessWidget {
                 ),
               if (!streaming && text.isNotEmpty)
                 CopyFeedbackButton(text: text, tooltip: 'Copy reply'),
+              if (!streaming && text.isNotEmpty)
+                PaQuoteButton(onPressed: () => onQuote(text)),
             ],
           ),
         ],
@@ -2894,58 +2891,6 @@ class _PaMentionPickerPanel extends StatelessWidget {
   }
 }
 
-/// Isolated slot that aggregates active partner contacts, partner tasks, and
-/// child sessions / subagents without rebuilding the parent PA transcript on
-/// unrelated session updates.
-class _PaChatDispatchesSlot extends ConsumerWidget {
-  const _PaChatDispatchesSlot({
-    required this.devices,
-    required this.activeSessionId,
-    required this.fetchedSession,
-    required this.onOpenSession,
-  });
-
-  final List<PaDeviceSummary> devices;
-  final int? activeSessionId;
-  final SessionDto? fetchedSession;
-  final ValueChanged<int> onOpenSession;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final sessions = activeSessionId == null
-        ? const <SessionDto>[]
-        : ref.watch(
-            sessionsProvider.select(
-              (asyncValue) => asyncValue.valueOrNull ?? const <SessionDto>[],
-            ),
-          );
-    SessionDto? activeSession = fetchedSession;
-    if (activeSessionId != null) {
-      for (final item in sessions) {
-        if (item.id == activeSessionId) {
-          activeSession = item;
-          break;
-        }
-      }
-    }
-    final items = paDispatchItemsFor(
-      devices: devices,
-      activeSession: activeSession,
-      activeSessionId: activeSessionId,
-      sessions: sessions,
-    );
-    if (!items.any((item) => item.active)) return const SizedBox.shrink();
-    return PaActiveDispatchesBar(
-      items: items,
-      onTap: () => showPaDispatchesSheet(
-        context,
-        items: items,
-        onOpenSession: onOpenSession,
-      ),
-    );
-  }
-}
-
 class _PaVoiceButton extends StatelessWidget {
   const _PaVoiceButton({
     required this.listening,
@@ -2963,67 +2908,16 @@ class _PaVoiceButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final dark = colors.brightness == Brightness.dark;
-    return Semantics(
-      button: true,
-      label: tooltip,
-      child: Tooltip(
-        message: tooltip,
-        child: Material(
-          color: listening
-              ? colors.primary.withValues(alpha: dark ? .24 : .16)
-              : Colors.transparent,
-          shape: const CircleBorder(),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            key: const ValueKey('pa-chat-voice-button'),
-            onTap: onPressed,
-            onLongPress: onLongPress,
-            child: SizedBox(
-              width: 34,
-              height: 34,
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  Icon(
-                    listening ? Icons.stop_rounded : Icons.mic_none_rounded,
-                    size: 19,
-                    color: listening ? colors.primary : colors.onSurfaceVariant,
-                  ),
-                  Positioned(
-                    right: 2,
-                    bottom: 2,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 3,
-                        vertical: 0.5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: listening
-                            ? colors.primary
-                            : (dark
-                                  ? Colors.white.withValues(alpha: .12)
-                                  : Colors.black.withValues(alpha: .07)),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Text(
-                        badge,
-                        style: TextStyle(
-                          fontSize: 8.5,
-                          fontWeight: FontWeight.w700,
-                          color: listening
-                              ? colors.onPrimary
-                              : colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
+    return Tooltip(
+      message: tooltip,
+      child: SessionComposerIconButton(
+        key: const ValueKey('pa-chat-voice-button'),
+        icon: listening ? Icons.stop_rounded : Icons.mic_none_rounded,
+        label: tooltip,
+        badge: badge,
+        active: listening,
+        onPressed: onPressed,
+        onLongPress: onLongPress,
       ),
     );
   }

@@ -69,6 +69,37 @@ test('built TUI settings at desktop and short window sizes', async t => {
     await t.test(engine.name(), async t => {
       const browser = await engine.launch()
       t.after(() => browser.close())
+      for (const installed of [false, true]) {
+        await t.test(`first terminal launch, CLI installed: ${installed}`, async t => {
+          const page = await browser.newPage({ locale: 'en-US' })
+          t.after(() => page.close())
+          page.setDefaultTimeout(5000)
+          await page.addInitScript(installed => {
+            const backend = { key: 'codex', command: 'codex', name: 'Codex', enabled: true }
+            const replies = {
+              get_startup_mode: 'choose', get_locale: 'en', get_theme: 'dark',
+              list_backends: [backend], list_all_backends: [backend],
+              backend_catalog: [{ ...backend, command_path: installed ? '/fixture/codex' : null }],
+              cloud_sync_status: { backends: [] }, cloud_sync_workers: { workers: [] },
+              list_bots: { bots: [] }, shared_runtime_sessions: { sessions: [], runtimes: {} },
+              memory_mcp_check: { backends: {} }, get_home_dir: '/fixture',
+            }
+            window.kodeShell = {
+              invoke: async (command, args) => {
+                if (command === 'set_session_view') window.chosen = args.mode
+                if (command === 'integration_action') return { tasks: [] }
+                return replies[command] ?? []
+              },
+              onEvent: () => () => {}, onChannel: () => () => {},
+            }
+          }, installed)
+          await page.goto(server.resolvedUrls.local[0])
+          await page.locator('.choices button').last().click()
+          await page.locator('.startup-overlay, .first-run').first().waitFor({ state: 'hidden' })
+          assert.equal(await page.evaluate(() => window.chosen), 'tui')
+          assert.equal(await page.locator('.nav-close').count(), installed ? 0 : 1)
+        })
+      }
       for (const [width, height] of [[1280, 820], [900, 600], [900, 420]]) {
         await t.test(`${width}x${height}`, async t => {
           const page = await browser.newPage({ viewport: { width, height }, locale: 'en-US' })
@@ -97,6 +128,7 @@ test('built TUI settings at desktop and short window sizes', async t => {
             window.kodeShell = {
               invoke: async (command, args) => {
                 if (command === 'integration_action') {
+                  if (args.action === 'bot_tasks') return { tasks: [] }
                   return args.action === 'auto_digest'
                     ? { enabled: true, bot_overrides: {}, idle_minutes: 15, max_daily_proposals: 4, ...args.payload }
                     : { settings: { messaging_enabled: true, memory_enabled: true, session_lifecycle_enabled: true } }
@@ -115,6 +147,7 @@ test('built TUI settings at desktop and short window sizes', async t => {
           const nav = settings.locator('.nav')
           const tabs = nav.locator('.nav-item')
           await tabs.first().waitFor()
+          assert.deepEqual(await nav.locator('.nav-group').allTextContents(), ['Basics', 'Workflow', 'Extensions'])
           assert.equal(await tabs.count(), 15)
           for (const tab of await tabs.all()) {
             const label = (await tab.locator('span').first().innerText()).trim()

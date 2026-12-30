@@ -325,14 +325,14 @@
     line-height: normal;
     color-scheme: dark;
     scrollbar-width: thin;
-    scrollbar-color: #41464e transparent;
+    scrollbar-color: var(--bd-strong) transparent;
   }
   :global(html[data-window='model-monitor'] ::-webkit-scrollbar) {
     width: 6px;
     height: 6px;
   }
   :global(html[data-window='model-monitor'] ::-webkit-scrollbar-thumb) {
-    background: #41464e;
+    background: var(--bd-strong);
     border-radius: 3px;
     border: 0;
   }

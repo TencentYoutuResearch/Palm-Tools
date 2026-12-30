@@ -94,8 +94,8 @@
   .dlg {
     width: 400px;
     max-width: 90vw;
-    background: var(--bg-elevated);
-    border-radius: var(--rad-lg);
+    background: var(--bg-dialog);
+    border-radius: var(--rad-xl);
     box-shadow: var(--sh-modal);
     color: var(--fg-primary);
     padding: var(--sp-4);

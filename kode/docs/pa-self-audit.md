@@ -1,64 +1,36 @@
-# PA delivery audit beta
+# PA delivery audit
 
-From the kode directory, use a disposable home and a trusted, fixed checkout of this helper.
-Use Node 24+ with SQLite, Git and authenticated GitHub CLI on PATH.
+## Optional GitHub PR checks
 
-```sh
-export HOME="$(mktemp -d)"
-export KODE_PA_AUDIT_HELPER="$PWD/scripts/pa-self-audit.mjs"
-node "$KODE_PA_AUDIT_HELPER" preview
-```
-
-Start a test bridge with the same environment. Unset KODE_PA_AUDIT_HELPER to disable.
-The ledger under HOME/.kode/pa-audit is local to that environment. Give each test
-profile a separate HOME. Never point the helper at an untrusted PR checkout.
+Set `audit_github_prs` to true with `PUT /api/v1/pa/config` (default off).
+The bridge uses Git and authenticated GitHub CLI on PATH. It stores confirmed
+delivery digests and the reflection cursor in its extension state. Existing
+standalone audit databases are neither read nor migrated.
 
 1. Register a direct assignment with bot_task_update. For a local PA dispatch
    use the same message as the board title, in the same Git repository with
    the same partner. Whitespace is folded. Linked worktrees share identity.
    Use distinct titles for independent work. An existing task_id takes priority.
 2. On transition to done or needs_user put the GitHub PR URL in detail.
-   Use a reason for an owner decision. The helper reads GitHub metadata,
+   Use a reason for an owner decision. The bridge reads GitHub metadata,
    checks repository, published HEAD for open PRs, changed files, state and
    Local validation. Merged PRs use GitHub's merge record. No PR code or
    commands from the body are executed. A missing list returns to the calling
    partner before the board write. Resubmit after correcting the evidence.
-3. Preview with the command above or POST reflections/run with dry_run=true.
-   The existing daily reflection includes verified_deliveries. A successful
-   non-dry report consumes only its snapshot. Model prompts and SOP stay unchanged.
+3. POST to `/api/v1/pa/reflections/run` with `{"dry_run":true}`.
+   `verified_deliveries` shows the distinct confirmed count and snapshot
+   sequence. A successful daily run consumes only that snapshot. A failed
+   confirmation after a board write can leave a delivery uncounted.
 
-Scope is local board updates. Free-form chat without a board task, remote
-dispatch and external GitHub webhooks are outside this beta. A missing URL
-is flagged for explicit PR Ready text. Other non-PR work retains its workflow.
-The count reflects distinct confirmed verdicts. Evidence is checked structurally,
-without rerunning the reported commands. A failed confirmation after a board
-write can leave a delivery uncounted.
-
-## Historical replay
-
-Use public PRs independently classified as valid deliveries. The replay checks
-verdicts against saved metadata and three injected defects per snapshot.
-It does not estimate recall over unobserved tasks.
-
-```sh
-samples=$(mktemp -d)
-for n in 369 378 380 381 388 392; do
-  gh pr view "$n" -R TencentYoutuResearch/Palm-Tools \
-    --json number,body,title,files,state,isDraft,headRefOid,baseRefOid,mergeCommit >"$samples/$n.json"
-done
-HOME="$samples" node scripts/pa-audit-replay.mjs "$samples"/*.json
-```
-
-For the opt-in bridge test, put a fixture gh executable on PATH that prints
-the saved #388 JSON. Use a fresh HOME, set the helper as above, and run
-`cargo test -p kode-bridge --lib pa_audit_bridge_replay -- --ignored`
-from a checkout containing #388 and a GitHub remote for this repository.
+These checks cover public local board updates. Remote dispatch, private
+sessions and free-form chat are excluded. Run the offline tests with
+`cargo test -p kode-bridge --lib pa_audit`.
 
 ## Review partner deliveries automatically
 
 In PA policy settings, turn on **Review partner deliveries automatically** and save.
 The versioned PA config API stores `auto_audit_on_delivery` in pa.json. Old
-configs default to off. This review runs independently of the optional PR helper.
+configs default to off. This review runs independently of the optional GitHub PR checks.
 
 For a task sent with `pa_partner_dispatch`, reply to the **original dispatch ID**
 using `kode_sessions_send`. Put `状态：完成` or `Status: complete` alone on the

@@ -126,6 +126,7 @@ test('Scheme B static contract: zero .kode-bot-busy, amber plan-review, achromat
 
 test('Scheme B component contract: wide single-slot Pending > Unread, inline pin, rail micro-pin, narrow pin group divider, zero busy dot', () => {
   const storage = new Map()
+  let activePanelId = null
   const scope = {
     h,
     kodeT,
@@ -151,7 +152,7 @@ test('Scheme B component contract: wide single-slot Pending > Unread, inline pin
     emptyAvatarStatuses: new Map(),
     avatarContext: {
       sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: { m1: { retainedBy: { mainView: 1 } } } }) } },
-      get: () => ({ sessionStatus: { subscribe: () => () => {}, getSnapshot: () => currentStatuses } }),
+      get: key => key === 'layout' ? { panelInfo: { getSnapshot: () => ({ activePanelId }) } } : ({ sessionStatus: { subscribe: () => () => {}, getSnapshot: () => currentStatuses } }),
     },
     watchesStore: { subscribe: () => () => {}, getSnapshot: () => ({ data: currentWatches, error: '' }) },
     localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) },
@@ -224,6 +225,18 @@ test('Scheme B component contract: wide single-slot Pending > Unread, inline pin
   // b3: unpinned -> no inline pin, aria-pressed=false
   assert.equal(findAll(lines[2], n => n.props?.className === 'kode-pin-inline').length, 0, 'unpinned b3 renders no inline micro-pin')
   assert.equal(findAll(lines[2], n => n.props?.className?.includes?.('kode-bot-pin') && n.type === 'button')[0]?.props['aria-pressed'], false)
+
+  const pa = readFileSync(new URL('../src/agent-client/pa-cockpit.js', import.meta.url), 'utf8')
+  const panelSelected = new Function(...scopeKeys, pa.slice(pa.indexOf('  function usePaPanelSelected('), pa.indexOf('  function PaSidebarCard(')) + '\nreturn usePaPanelSelected')(...scopeKeys.map(k => scope[k]))
+  for (activePanelId of [null, 'kode-pa', 'kode-hub', 'kode-memory', 'kode-worktrees', 'kode-activity', null]) {
+    const wide = scope.BotsNest({ data: { bots: currentBots }, watches: currentWatches, statuses: currentStatuses, catalogById: {} })
+    const compact = scope.BotsSidebarSection({ wide: false })
+    for (const view of [wide, compact]) {
+      const selectedCount = findAll(view, n => n.props?.className?.split?.(' ').includes('is-selected')).length
+      assert.equal(selectedCount, activePanelId ? 0 : 1)
+      assert.equal(selectedCount + Number(panelSelected()), !activePanelId || activePanelId === 'kode-pa' ? 1 : 0)
+    }
+  }
 
   // 2. Compact grid rail
   scope.toggleBotsSidebarStyle()
@@ -306,7 +319,6 @@ test('headless Chrome: Scheme B dark & light × wide/rail/narrow × short/long �
 
     const wideCard = ({ id, name, state, pinned, selected, time, banner, trailingHtml }) => `
       <div class="kode-bot-line" id="line-${id}" data-bot-state="${state}"${selected ? ' data-selected="true"' : ''}${pinned ? ' data-pinned="true"' : ''}>
-        <div class="kode-bot-aura-glow" aria-hidden="true"><div class="kode-bot-outer-aura"></div></div>
         <div class="kode-bot-row kode-bot-item${banner ? ` has-banner is-${banner}` : ''}${selected ? ' is-selected' : ''}" id="row-${id}"${banner === 'gradient' ? ' style="--kode-bot-banner-bg:linear-gradient(105deg,rgba(88,101,242,.24),rgba(168,85,247,.52))"' : banner === 'image' ? ' style="--kode-bot-banner-img:linear-gradient(115deg,#0e1118 0%,#1f2940 52%,#111827 100%)"' : ''}>
           <button type="button" class="kode-bot-open" aria-label="${name}"></button>
           <span class="kode-bot-avatar-frame">${avatarHtml(32, state)}</span>
@@ -710,5 +722,19 @@ test('headless Chrome: Scheme B dark & light × wide/rail/narrow × short/long �
   } finally {
     try { ws?.close() } catch {}
     await chrome.close()
+  }
+})
+
+test('partner navigation clears PA before opening a chat, including the workspace fallback', () => {
+  const sidebar = readFileSync(new URL('../src/agent-client/workspace-sidebar.js', import.meta.url), 'utf8')
+  const source = sidebar.slice(sidebar.indexOf('    const openPartnerSession ='), sidebar.indexOf('    const waitingForTree ='))
+  for (const direct of [true, false]) {
+    const events = []
+    const layout = { selectPanel: id => events.push(['panel', id]) }
+    const navigate = new Function('avatarContext', 'openBotChat', 'open', 'closeLocalRemoteView', 'currentHost',
+      source + '\nreturn openPartnerSession')({ get: () => layout }, direct ? id => events.push(['chat', id]) : undefined,
+      id => events.push(['fallback', id]), () => {}, 'local')
+    navigate('kode-host:local/foo%2Fbar')
+    assert.deepEqual(events, [['panel', null], [direct ? 'chat' : 'fallback', 'foo/bar']])
   }
 })

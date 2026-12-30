@@ -180,7 +180,7 @@ async fn alter_ego_local_documents_and_review() {
         crate::mobile_setup::execute(
             ctx.clone(),
             "pa.documents",
-            json!({"method":"POST","path":"reflections/run","body":{"dry_run":dry}}),
+            json!({"method":"POST","path":"reflections/run","body":{"dry_run":dry,"code_health":true}}),
         )
     };
     assert_eq!(run(true).await.0, 200);
@@ -248,7 +248,9 @@ async fn reflection_never_writes_sop_without_approval() {
         pa_private: true,
     });
     save(&hub.store, revision, &state).unwrap();
+    let privacy_guard = super::INCOGNITO_TEST_LOCK.lock().await;
     assert_eq!(super::super::pa_local::private_session_ids(&hub), vec!["runtime".to_owned()]);
+    drop(privacy_guard);
     // The reflection lock still guards concurrent runs.
     let _busy = hub.reflection_lock.lock().await;
     assert_eq!(
@@ -313,12 +315,6 @@ async fn pa_reconnect_rehydrates_empty_relay() {
     saved.default_model = Some("fixture-model".into());
     saved.profile.version = 7;
     saved.relay_profile_version = Some(7);
-    saved.profile.dod_rules.push(PaDodRule {
-            meta: None,
-        id: "test".into(),
-        task_type: "rust".into(),
-        rule: "verify".into(),
-    });
     saved
         .profile
         .episode_tombstones
@@ -367,7 +363,7 @@ async fn pa_reconnect_rehydrates_empty_relay() {
         assert_eq!(get("state").await["pa_state"]["model"], "fixture-model");
         let profile = get("profile").await;
         assert_eq!(profile["version"], 7, "{profile}");
-        assert_eq!(profile["dod_rules"][0]["rule"], "verify");
+        assert!(profile["dod_rules"].as_array().is_none_or(Vec::is_empty));
         assert_eq!(profile["episode_tombstones"][0]["episode_id"], "deleted");
         assert_eq!(get("config").await["name"], "阿诺");
         assert_eq!(get("files/SOP.md").await["content"], "- verify");

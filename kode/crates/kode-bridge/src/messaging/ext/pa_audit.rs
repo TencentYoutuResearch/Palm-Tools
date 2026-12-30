@@ -1,4 +1,3 @@
-//! Beta is enabled only with an operator-provided absolute helper path.
 use super::{
     session_tools::{session_keys, CallerCtx},
     Error, Result,
@@ -6,33 +5,12 @@ use super::{
 use crate::messaging::{pa_home::hash, pa_local, Hub};
 use axum::http::StatusCode;
 use serde_json::{json, Value};
-use std::{path::PathBuf, process::Command};
-
-pub(crate) fn helper() -> Option<PathBuf> {
-    std::env::var_os("KODE_PA_AUDIT_HELPER")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-}
-
-pub(crate) fn invoke(args: &[&str]) -> Result<Value> {
-    let unavailable = || {
-        Error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "PA audit helper unavailable".into(),
-        )
-    };
-    let out = Command::new("node")
-        .arg(helper().ok_or_else(unavailable)?)
-        .args(args)
-        .output()
-        .map_err(|_| unavailable())?;
-    if !out.status.success() {
-        return Err(unavailable());
-    }
-    if out.stdout.is_empty() {
-        return Ok(Value::Null);
-    }
-    serde_json::from_slice(&out.stdout).map_err(|_| unavailable())
+mod github;
+pub(in crate::messaging) fn pr_enabled(hub: &Hub) -> bool {
+    crate::messaging::pa_home::home_path(hub).ok()
+        .and_then(|dir| dir.canonicalize().ok())
+        .and_then(|dir| crate::messaging::pa_home::config(&dir).ok())
+        .is_some_and(|c| c["audit_github_prs"] == true)
 }
 
 fn public(hub: &Hub, session: &str, workspace: &str) -> bool {
@@ -63,7 +41,7 @@ pub(super) fn association(
     let Some(cwd) = caller.cwd.as_deref() else {
         return Ok(None);
     };
-    if helper().is_none()
+    if !pr_enabled(hub)
         || !public(hub, &caller.session_id, cwd)
         || caller
             .runtime_id
@@ -165,12 +143,7 @@ pub(super) fn inspect(
             json!({"missing":["owner decision or SOP approval reason"]}),
         ));
     }
-    Ok(Some(invoke(&[
-        "check",
-        &hash(id.unwrap_or(identity)),
-        &url,
-        cwd,
-    ])?))
+    github::check(id.unwrap_or(identity), &url, cwd).map(Some)
 }
 
 #[test]
@@ -185,6 +158,7 @@ fn direct_key_scopes() {
 
 mod board;
 mod evidence;
+pub(super) use evidence::verify;
 pub(super) use board::board_done;
 pub(in crate::messaging) use board::{board_claim, public_pair, NOTICE};
 

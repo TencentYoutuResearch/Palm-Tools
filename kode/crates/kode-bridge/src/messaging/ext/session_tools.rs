@@ -26,18 +26,6 @@ use std::{
 };
 
 const DAY_HOURS: f64 = 24.0;
-const GENERIC_TITLES: &[&str] = &[
-    "session",
-    "new session",
-    "task",
-    "new task",
-    "chat",
-    "new chat",
-    "untitled",
-    "worker",
-    "subtask",
-];
-
 #[derive(Clone, Debug)]
 pub(super) struct CallerCtx {
     pub(super) session_id: String,
@@ -360,26 +348,8 @@ fn permission_rank(mode: &str) -> usize {
     }
 }
 
-fn validate_session_title(raw: &str) -> Result<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.chars().count() > 80
-        || trimmed.chars().any(|c| matches!(c, '\r' | '\n' | '/' | '\\'))
-    {
-        return Err(bad(
-            "title must be a concise single-line 1-4 word title without path separators",
-        ));
-    }
-    if GENERIC_TITLES.contains(&trimmed.to_ascii_lowercase().as_str()) {
-        return Err(bad(
-            "title must describe the specific task rather than a generic placeholder",
-        ));
-    }
-    let words: Vec<&str> = trimmed.split_whitespace().collect();
-    if words.len() > 6 {
-        return Err(bad("title must be concise (at most 4-6 words)"));
-    }
-    Ok(trimmed.to_owned())
+fn validate_session_title(raw: &str, intent: Option<&str>) -> Result<String> {
+    crate::session_naming::normalize(raw, intent).ok_or_else(|| bad("title is required"))
 }
 
 pub(super) fn workspace_catalog(hub: &Hub) -> Vec<Value> {
@@ -464,7 +434,8 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "title": {"type": "string", "description": "Concise 1-4 word title describing the subtask"},
+                    "title": {"type": "string", "description": "Prefer 20–32 columns excluding intent. Details over 48 columns are shortened."},
+                    "intent": {"type":"string","enum":["feat","bug","mr","ops","spec","audit"]},
                     "node_id": {"type":"string","description":"Optional target node ID or display name from kode_nodes_list for cross-device session dispatch (omit or 'local' for this machine)"},
                     "task": {"type": "string", "description": "Clear assignment, context, acceptance criteria, and expected deliverable"},
                     "idempotency_key": {"type": "string", "description": "Unique key for safe retry without spawning duplicate sessions"},
@@ -648,6 +619,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                     "additionalProperties": false
                 }
             }),
+            super::pa_proxy::ask_tool(),
             json!({
                 "name": "bot_plan_propose",
                 "description": "Propose a multi-step plan for the user to approve before you dispatch work. When approved, Kode creates one task per step and tells you to start (refer to plans and steps by title/content when talking to the user, not raw task-... IDs).",
@@ -876,6 +848,7 @@ async fn session_policy(
         "memoryConfig": bots::memory_policy(bot, settings.memory_enabled),
         "delegationEnabled": enabled,
         "delegationRoles": [],
+        "sessionNaming": crate::session_naming::policy(Some(&settings.session_naming_prompt)),
     });
     let depth_meta = read_session_depth_metadata(hub, bridge_ctx, caller);
     if let Some(depth) = depth_meta.delegation_depth {
@@ -1258,6 +1231,7 @@ pub(super) async fn list(
                 required.push(json!("bot_id"));
             }
         }
+        tools.extend(super::pa_proxy::tools());
         tools.push(json!({
             "name":"pa_delivery_review","description":"For pass, copy complete consecutive evidence lines verbatim from the original partner report or board detail/reason. Never invent commands or output. For missing proof use return with specific gaps.",
             "inputSchema":{"type":"object","properties":{
@@ -1321,7 +1295,6 @@ pub(super) async fn catalog(
     value["workspaces"] = json!(workspace_catalog(&hub));
     value["agentConfigurations"] = json!(agents);
     value["bots"] = json!(bot_catalog(&hub, bot.as_ref()));
-    value["sessionNaming"] = json!(crate::session_naming::naming_rule(Some(&settings.session_naming_prompt)));
     Ok(Json(value))
 }
 
@@ -1408,6 +1381,8 @@ pub(super) async fn call(
     }
 
     let result = match req.name.as_str() {
+        "pa_partner_context" if is_pa(&bridge_ctx,&caller) => super::pa_proxy::context(&hub)?,
+        "pa_decision_act" if is_pa(&bridge_ctx,&caller) => super::pa_proxy::act(&hub,&args)?,
         "pa_delivery_review" if is_pa(&bridge_ctx, &caller) => pa_audit::resolve_delivery(&hub, &caller.session_id, &args)?,
         "pa_team_propose" if is_pa(&bridge_ctx, &caller) => super::proposals::team_propose(&hub, args)?,
         "pa_partner_dispatch" => partner_dispatch(&hub, &bridge_ctx, &caller, &args).await?,
@@ -1478,7 +1453,7 @@ pub(super) async fn call(
         }
         "bot_proposal_create" => {
             let bot = bot.ok_or_else(|| forbidden("bot_proposal_create is only available in bot sessions"))?;
-            super::proposals::create(&hub, &bot, args)?
+            super::proposals::create_from(&hub, &bot, args,Some((&caller.session_id,caller.cwd.as_deref())))?
         }
         "bot_task_update" => {
             let bot = bot.ok_or_else(|| forbidden("bot_task_update is only available in bot sessions"))?;
@@ -1489,9 +1464,13 @@ pub(super) async fn call(
             let bot = bot.ok_or_else(|| forbidden("bot_workspaces_propose is only available in bot sessions"))?;
             propose_workspaces(&hub, &bot, &args)?
         }
+        "bot_ask_decision" => {
+            let bot=bot.ok_or_else(||forbidden("partner session required"))?;
+            super::pa_proxy::ask(&hub,&bot.id,&caller.session_id,caller.cwd.as_deref(),&args)?
+        }
         "bot_plan_propose" => {
             let bot = bot.ok_or_else(|| forbidden("bot_plan_propose is only available in bot sessions"))?;
-            exec_bot_plan_propose(&hub, &bot, &args)?
+            exec_bot_plan_propose(&hub, &bot, &args,&caller)?
         }
         "bot_schedules_list" => {
             let bot = bot.ok_or_else(|| forbidden("bot_schedules_list is only available in bot sessions"))?;
@@ -3020,7 +2999,7 @@ async fn exec_sessions_create_inner(
     if is_pa(bridge_ctx, caller) {
         require_pa_partner(args)?;
     }
-    let title = validate_session_title(args["title"].as_str().unwrap_or_default())?;
+    let title = validate_session_title(args["title"].as_str().unwrap_or_default(), args["intent"].as_str())?;
     let task_text = args["task"].as_str().unwrap_or_default().trim();
     if task_text.is_empty() && !allow_empty_task {
         return Err(bad("task must be a non-empty string"));
@@ -4040,7 +4019,7 @@ pub(crate) async fn create_delegated_session_from_http(
                     .map(|b| b.name)
             })
             .unwrap_or_else(|| "Partner-Task".into());
-        if validate_session_title(&candidate).is_ok() {
+        if validate_session_title(&candidate, None).is_ok() {
             candidate
         } else {
             "Partner-Task".into()
@@ -4051,7 +4030,7 @@ pub(crate) async fn create_delegated_session_from_http(
             .ok()
             .and_then(|roles| roles.into_iter().find(|r| r.id == rid).map(|r| r.name))
             .unwrap_or_else(|| "Delegated-Task".into());
-        if validate_session_title(&candidate).is_ok() {
+        if validate_session_title(&candidate, None).is_ok() {
             candidate
         } else {
             "Delegated-Task".into()
@@ -4288,7 +4267,7 @@ pub(super) fn exec_bot_task_update(hub: &Hub, caller: &CallerCtx, bot: &bots::Bo
         .map(str::to_owned);
     // Serialize creation and registration for concurrent no-id retries.
     static CREATION: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-    let _creation = (id.is_none() && pa_audit::helper().is_some()).then(|| CREATION.lock());
+    let _creation = (id.is_none() && pa_audit::pr_enabled(hub)).then(|| CREATION.lock());
     let association = pa_audit::association(hub, caller, &bot.id, args,
         args["title"].as_str().or(id.as_deref()).unwrap_or_default())?;
     let id = id.or_else(|| association.as_ref()?.1.clone());
@@ -4324,6 +4303,7 @@ pub(super) fn exec_bot_task_update(hub: &Hub, caller: &CallerCtx, bot: &bots::Bo
             id,
             bot: Some(bot.id.clone()),
             kind: Some("task".into()),
+            decision_origin: Some((caller.session_id.clone(), caller.cwd.clone())),
             title: args["title"].as_str().map(str::to_owned),
             detail: args["detail"].as_str().map(str::to_owned),
             status: args["status"].as_str().map(str::to_owned),
@@ -4347,7 +4327,7 @@ pub(super) fn exec_bot_task_update(hub: &Hub, caller: &CallerCtx, bot: &bots::Bo
     }
     if matches!(record.status.as_str(), "done" | "needs_user") {
         if let Some(key) = review.as_ref().and_then(|r| r["key"].as_str()) {
-            pa_audit::invoke(&["confirm",key])?;
+            hub.ext.store.confirm_pr(key)?;
         }
     }
     Ok(json!({
@@ -4440,7 +4420,7 @@ pub(super) fn propose_workspaces(hub: &Hub, bot: &bots::Bot, args: &Value) -> Re
     Ok(json!({"task": task, "status": "waiting_for_user"}))
 }
 
-fn exec_bot_plan_propose(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Value> {
+fn exec_bot_plan_propose(hub: &Hub, bot: &bots::Bot, args: &Value, source:&CallerCtx) -> Result<Value> {
     let title = args["title"].as_str().unwrap_or_default().trim();
     if title.is_empty() {
         return Err(bad("plan title is required"));
@@ -4474,7 +4454,7 @@ fn exec_bot_plan_propose(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Val
             title: Some(title.to_owned()),
             detail: Some(args["summary"].as_str().unwrap_or_default().to_owned()),
             status: Some("needs_user".into()),
-            payload: Some(json!({ "steps": clean_steps })),
+            payload: Some(json!({ "steps": clean_steps,"source_session_id":source.session_id,"source_workspace":source.cwd })),
             ..Default::default()
         },
     )?;

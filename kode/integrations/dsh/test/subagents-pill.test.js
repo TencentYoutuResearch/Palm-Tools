@@ -331,8 +331,8 @@ test('unopened running and awaiting child sessions reflect live status instead o
   assert.deepEqual(rows.map(row => row.props['data-state']), ['awaiting', 'running', 'running', 'running'])
   assert.equal(findAll(tree, node => node.type === 'small').length, 0)
   assert.match(collectText(rows[0]), /Needs approval[\s\S]*待审核[\s\S]*子会话[\s\S]*去审核 ↗/)
-  assert.match(collectText(rows[1]), /Feat-Console 用量页[\s\S]*运行中[\s\S]*子会话[\s\S]*进入会话 ↗/)
-  assert.match(collectText(rows[2]), /Feat-SuperAdmin Portal[\s\S]*运行中[\s\S]*子会话[\s\S]*进入会话 ↗/)
+  assert.match(collectText(rows[1]), /FEAT\s*Console 用量页[\s\S]*运行中[\s\S]*子会话[\s\S]*进入会话 ↗/)
+  assert.match(collectText(rows[2]), /FEAT\s*SuperAdmin Portal[\s\S]*运行中[\s\S]*子会话[\s\S]*进入会话 ↗/)
   assert.equal(findAll(tree, n => className(n).includes('kode-subagents-spinner')).length, 0)
 })
 

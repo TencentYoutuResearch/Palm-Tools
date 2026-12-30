@@ -1244,7 +1244,7 @@ class _BotTaskDetailScreenState extends ConsumerState<BotTaskDetailScreen> {
       _submit(
         () => ref
             .read(botTasksProvider.notifier)
-            .updateStatus(task.id, status, reason: reason),
+            .updateStatus(task.id, status, reason: reason, note: _noteText),
       ),
     );
   }

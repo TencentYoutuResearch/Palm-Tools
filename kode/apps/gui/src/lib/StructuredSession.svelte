@@ -166,21 +166,21 @@
     <button type="submit" disabled={sending || busy || exited || !draft.trim()}>{tr('acp.send')}</button>{#if busy}<button type="button" disabled={sending} onclick={() => void act('interrupt',{})}>{tr('acp.stop')}</button>{/if}</form>
 </section>
 <style>
-  .structured-session {height:100%;display:flex;flex-direction:column;color:var(--fg-primary);background:var(--bg-primary)}
+  .structured-session {height:100%;display:flex;flex-direction:column;color:var(--fg-primary);background:var(--bg-base)}
   .structured-session.transparent-bg {background:transparent}
-  .structured-session.transparent-bg article {background:color-mix(in srgb, var(--bg-secondary) 84%, transparent);backdrop-filter:blur(8px)}
-  .structured-session.transparent-bg article.user {background:color-mix(in srgb, var(--bg-primary) 84%, transparent)}
+  .structured-session.transparent-bg article {background:color-mix(in srgb, var(--bg-sidebar) 84%, transparent);backdrop-filter:blur(8px)}
+  .structured-session.transparent-bg article.user {background:color-mix(in srgb, var(--bg-base) 84%, transparent)}
   .transcript {flex:1;min-height:0;overflow:auto;padding:24px}
   .report {max-width:860px;margin:0 auto 12px;padding:8px 14px;border:1px dashed var(--bd-default);border-radius:12px;color:var(--fg-secondary)}
   .report summary {cursor:pointer}
-  article {max-width:900px;margin:0 auto 20px;padding:20px;border:1px solid var(--bd-default);border-radius:16px;background:var(--bg-secondary)}
-  article.user {background:var(--bg-primary)}
+  article {max-width:900px;margin:0 auto 20px;padding:20px;border:1px solid var(--bd-default);border-radius:16px;background:var(--bg-sidebar)}
+  article.user {background:var(--bg-base)}
   .content {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;margin-top:12px}
   pre {max-height:320px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;padding:12px;border:1px solid var(--bd-default);border-radius:8px}
   fieldset {border:0;padding:0;min-width:0} label {display:block;margin:16px 0 8px} .check {display:flex;align-items:center;gap:8px}
-  textarea,select,input[type=number] {width:100%;box-sizing:border-box;padding:12px;border:1px solid var(--bd-default);border-radius:8px;color:inherit;background:var(--bg-primary);font:inherit}
-  textarea.resize-none {resize: none;min-height:100px;overflow:auto} button {padding:10px 16px;border:1px solid var(--bd-default);border-radius:10px;color:inherit;background:var(--bg-secondary);cursor:pointer}
-  button:disabled {opacity:.5;cursor:default} button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
-  .actions {display:flex;flex-wrap:wrap;gap:10px;margin-top:16px} .muted {opacity:.75;line-height:1.5} .error {padding:0 24px;color:var(--st-danger)}
+  textarea,select,input[type=number] {width:100%;box-sizing:border-box;padding:12px;border:1px solid var(--bd-default);border-radius:8px;color:inherit;background:var(--bg-base);font:inherit}
+  textarea.resize-none {resize: none;min-height:100px;overflow:auto} button {padding:10px 16px;border:1px solid var(--bd-default);border-radius:10px;color:inherit;background:var(--bg-sidebar);cursor:pointer}
+  button:disabled {opacity:.5;cursor:default} button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible {outline:2px solid var(--acc);outline-offset:2px}
+  .actions {display:flex;flex-wrap:wrap;gap:10px;margin-top:16px} .muted {opacity:.75;line-height:1.5} .error {padding:0 24px;color:var(--st-err)}
   .composer {display:flex;align-items:center;gap:12px;padding:16px 24px;border-top:1px solid var(--bd-default)}
 </style>

@@ -57,7 +57,7 @@ test('the partner sidebar renders as a peer section, remembers its disclosure st
     useWatches: () => ({ data: { unseen: { b1: 5 } } }),
     emptyAvatarStatuses: new Map(), avatarContext: {}, botsCall: async () => ({ bots: [] }), publishBots: () => {},
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) } }
-  vm.runInNewContext(`${statusSource}\n${between('  const BOTS_COLLAPSED_KEY', '  function botBannerStyle(')}`, scope)
+  vm.runInNewContext(`${statusSource}\n${between('  function useActivePanelId(', '  function botChildSessions(')}\n${between('  const BOTS_COLLAPSED_KEY', '  function botBannerStyle(')}`, scope)
   const openSession = id => opened.push(id)
   const render = (extra = {}) => scope.BotsSidebarSection({ wide: true, openSession, ...extra })
   const expandedTree = render()
@@ -313,7 +313,7 @@ test('the integrations GET exposes the default rules and supports older services
   assert.equal(res.statusCode, 200)
   assert.equal(payload.kodeVersion,'1.2.3')
   assert.deepEqual(payload.settings,{messaging_enabled:true})
-  assert.deepEqual(payload.sessionNaming, { defaultPrompt: sessionNamingPolicy().prompt, maxWords: sessionNamingPolicy().maxWords })
+  assert.deepEqual(payload.sessionNaming, sessionNamingPolicy(payload.settings))
   assert.ok(payload.sessionNaming.defaultPrompt.length > 0)
   assert.equal(payload.delegationTrigger, undefined)
   Object.assign(settings, { delegation_trigger_prompt: 'Custom delegation rule', default_delegation_trigger_prompt: 'Built-in delegation rule' })

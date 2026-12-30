@@ -392,7 +392,7 @@ test('worktree-api proxies ledger/create/action to kode-bridge and degrades grac
         }
         return undefined
       },
-    }, { backendClient })
+    }, { backendClient, fallbackWorktreeDirectory: join(root, 'fallback-only') })
 
     const invoke = async (pathname, { method = 'GET', query = '', json } = {}) => {
       const handler = routes.get(pathname)

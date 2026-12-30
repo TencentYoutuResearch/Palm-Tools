@@ -61,7 +61,7 @@
   h2 { margin: 0 0 8px; font-size: 18px; color: var(--fg-primary); }
   p { color: var(--fg-secondary); line-height: 1.6; }
   .version { margin: 24px 0; color: var(--fg-primary); }
-  .beta { display: flex; align-items: flex-start; gap: 12px; padding: 18px; border: 1px solid var(--bd-default); border-radius: var(--rad-md); background: var(--bg-elevated); cursor: pointer; }
+  .beta { display: flex; align-items: flex-start; gap: 12px; padding: 18px; border: 1px solid var(--bd-default); border-radius: var(--rad-lg); background: var(--bg-card); cursor: pointer; }
   input { margin-top: 3px; accent-color: var(--acc); }
   .debug { margin-top: 12px; }
   strong { display: block; font-weight: 500; }
@@ -75,4 +75,8 @@
   button:disabled { opacity: .5; cursor: default; }
   button:hover:not(:disabled) { background: color-mix(in srgb, var(--acc) 10%, var(--bg-elevated)); }
   button:focus-visible, input:focus-visible { outline: 2px solid var(--acc); outline-offset: 3px; }
+  input[role="switch"] { appearance: none; flex: none; width: 34px; height: 18px; border: 0; border-radius: 99px; background: var(--bd-strong); padding: 2px; cursor: pointer; }
+  input[role="switch"]::before { content: ''; display: block; width: 14px; height: 14px; border-radius: 50%; background: white; transition: transform var(--t-base); }
+  input[role="switch"]:checked { background: var(--action); }
+  input[role="switch"]:checked::before { transform: translateX(16px); }
 </style>

@@ -23,6 +23,7 @@
   import { ipc, type PathsConfig, type ThemeMode } from './ipc'
   import { open } from './host_bridge.ts'
   import Icon from './Icon.svelte'
+  import { currentLocale, t } from './i18n'
 
   type Props = {
     onClose?: () => void
@@ -39,6 +40,10 @@
   let draft = $state('')
   let err: string | null = $state(null)
   let restartHint = $state(false)
+  const tr = (key: string) => {
+    void $currentLocale
+    return t(key)
+  }
 
   async function refresh() {
     try {
@@ -225,7 +230,7 @@
 
     {#if restartHint}
       <div class="restart-hint">
-        config.toml 路径已切换 — 重启 GUI 后 backends 列表才会刷新。
+        {tr('app.paths.restartHint')}
       </div>
     {/if}
 
@@ -393,7 +398,7 @@
   }
   .btn:hover { background: var(--bg-tab-hover); color: var(--fg-primary); }
   .btn.primary {
-    background: var(--acc);
+    background: var(--action);
     color: var(--fg-on-accent);
     border-color: var(--acc);
   }
@@ -425,7 +430,7 @@
   }
   .seg-btn:hover { background: var(--bg-tab-hover); color: var(--fg-primary); }
   .seg-btn.active {
-    background: var(--acc);
+    background: var(--action);
     color: var(--fg-on-accent);
     border-color: var(--acc);
     font-weight: var(--fw-med);

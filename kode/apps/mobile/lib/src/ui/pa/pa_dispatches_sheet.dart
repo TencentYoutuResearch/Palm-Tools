@@ -20,7 +20,8 @@ class PaDispatchItem {
   final String key;
   final String partnerName;
   final String deviceLabel;
-  final String kind; // 'ask' | 'task' | 'pa_ask' | 'pa_task' | 'child_session' | 'partner_task' | 'subagent'
+  final String
+  kind; // 'ask' | 'task' | 'pa_ask' | 'pa_task' | 'child_session' | 'partner_task' | 'subagent'
   final String status;
   final String summary;
   final int? targetSessionId;
@@ -43,7 +44,9 @@ class PaDispatchItem {
 
   bool get active {
     final s = status.trim().toLowerCase();
-    return s == 'contacting' ||
+    return s == 'return' ||
+        s == 'decision' ||
+        s == 'contacting' ||
         s == 'queued_offline' ||
         s == 'in_progress' ||
         s == 'running' ||
@@ -80,10 +83,10 @@ List<PaDispatchItem> paDispatchItemsFor({
       items.add(
         PaDispatchItem(
           key: dedupKey,
-          partnerName: contact.botName.isNotEmpty ? contact.botName : contact.botId,
-          deviceLabel: contact.deviceId.isNotEmpty
-              ? _compactDevice(contact.deviceId)
-              : device.displayName,
+          partnerName: contact.botName.isNotEmpty
+              ? contact.botName
+              : contact.botId,
+          deviceLabel: device.displayName,
           kind: contact.mode.isNotEmpty ? contact.mode : 'task',
           status: contact.status,
           summary: contact.summary,
@@ -98,7 +101,10 @@ List<PaDispatchItem> paDispatchItemsFor({
   // 2. Non-idle partner_tasks from devices[].partner_tasks
   for (final device in devices) {
     for (final task in device.partnerTasks) {
-      if (!task.isActive) continue;
+      if (!task.isActive &&
+          !const {'return', 'pass', 'decision'}.contains(task.status)) {
+        continue;
+      }
       final sessionNum = task.sessionNumericId;
       if (sessionNum != null && seenSessions.contains(sessionNum)) continue;
       final dedupKey = task.taskId != null
@@ -110,9 +116,7 @@ List<PaDispatchItem> paDispatchItemsFor({
         PaDispatchItem(
           key: dedupKey,
           partnerName: task.botName ?? task.label,
-          deviceLabel: task.deviceId != null
-              ? _compactDevice(task.deviceId!)
-              : device.displayName,
+          deviceLabel: device.displayName,
           kind: task.kind ?? 'partner_task',
           status: task.status ?? 'in_progress',
           summary: task.botName != null ? task.label : '',
@@ -164,20 +168,19 @@ List<PaDispatchItem> paDispatchItemsFor({
   return items;
 }
 
-String _compactDevice(String raw) {
-  final trimmed = raw.trim();
-  if (trimmed.length <= 24) return trimmed;
-  return '${trimmed.substring(0, 12)}…${trimmed.substring(trimmed.length - 6)}';
-}
-
 Color paDispatchStatusColor(ColorScheme colors, String status) {
   final dark = colors.brightness == Brightness.dark;
   return switch (status.trim().toLowerCase()) {
-    'contacting' || 'in_progress' || 'running' || 'working' || 'busy' =>
-      colors.primary,
-    'queued_offline' || 'waiting' =>
-      dark ? KillLaColors.warning : KillLaColors.lightWarning,
-    'rejected' || 'expired' || 'failed' => colors.error,
+    'contacting' ||
+    'in_progress' ||
+    'running' ||
+    'working' ||
+    'busy' => colors.primary,
+    'decision' ||
+    'queued_offline' ||
+    'waiting' => dark ? KillLaColors.warning : KillLaColors.lightWarning,
+    'pass' => colors.primary,
+    'return' || 'rejected' || 'expired' || 'failed' => colors.error,
     _ => colors.onSurfaceVariant,
   };
 }
@@ -203,11 +206,18 @@ class PaActiveDispatchesBar extends StatelessWidget {
     final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
     final activeItems = items.where((i) => i.active).toList(growable: false);
-    if (activeItems.isEmpty) return const SizedBox.shrink();
-    final primary = activeItems.first;
+    final primary =
+        activeItems.firstOrNull ??
+        items.where((item) => item.status == 'pass').firstOrNull;
+    if (primary == null) return const SizedBox.shrink();
     final statusColor = paDispatchStatusColor(colors, primary.status);
 
-    final label = activeItems.isNotEmpty && primary.partnerName.isNotEmpty
+    final label = const {'return', 'pass', 'decision'}.contains(primary.status)
+        ? [
+            if (primary.partnerName.isNotEmpty) primary.partnerName,
+            s.paContactStatusLabel(primary.status),
+          ].join(' · ')
+        : activeItems.isNotEmpty && primary.partnerName.isNotEmpty
         ? s.paContactingBanner(
             primary.partnerName,
             s.paContactStatusLabel(primary.status),
@@ -364,11 +374,7 @@ class PaDispatchesSheet extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(16, 4, 10, 8),
                 child: Row(
                   children: [
-                    Icon(
-                      Icons.hub_outlined,
-                      size: 18,
-                      color: colors.primary,
-                    ),
+                    Icon(Icons.hub_outlined, size: 18, color: colors.primary),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(

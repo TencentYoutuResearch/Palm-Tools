@@ -37,6 +37,9 @@ test('ownership is durable in the existing document and merges concurrent edits 
   assert.deepEqual(value.worktreeParents, { other: 'project', checkout: 'project' })
   await rememberWorktreeProject(client, 'nested', 'checkout')
   assert.equal(value.worktreeParents.nested, 'project')
+  const persisted = value
+  await rememberWorktreeProject(client, 'nested', 'checkout')
+  assert.equal(value, persisted, 'repeat registration makes no write')
   assert.equal(value.imports.original.threadId, 'original-thread')
   await assert.rejects(rememberWorktreeProject(client, 'project', 'checkout'), /parent project|cyclic/)
   await assert.rejects(rememberWorktreeProject(client, 'checkout', 'unrelated'), /another project/)

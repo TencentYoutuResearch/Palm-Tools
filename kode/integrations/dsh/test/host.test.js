@@ -56,7 +56,7 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
     assert.equal(creationSchema.properties.reasoning_effort.type, 'string')
     assert.equal(creationSchema.properties.model.type, 'string')
     assert.ok(!creationSchema.required.includes('model'))
-    assert.match(creationSchema.properties.title.description, /at most 4 words/)
+    assert.match(creationSchema.properties.title.description, /20–32 columns/)
     assert.match(creationSchema.properties.title.description, /kode_sessions_list/)
     const directory = await tools.get('kode_sessions_list').execute({}, { agent })
     assert.deepEqual(directory.delegationRoles, roles)
@@ -67,7 +67,7 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
     const own = directory.sessions.find(s => s.address.session_id === id)
     assert.equal(own.runtime, 'dsh')
     assert.equal(own.title, 'Implementation session')
-    assert.equal(directory.sessionNaming.maxWords, 4)
+    assert.equal(directory.sessionNaming.maxWords, 8)
     assert.match(directory.sessionNaming.prompt, /Feat.*Bug.*MR/)
     const namingPath = '/api/v1/messaging/integrations'
     const customPrompt = '用中文概括任务。\n评审名称以 Review- 开头。'
@@ -75,7 +75,7 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
       await admin.call(namingPath, { session_naming_prompt: ` ${customPrompt} ` })
       await assert.rejects(admin.call(namingPath, { session_naming_prompt: '规'.repeat(2001) }), /2000/)
       const fresh = await tools.get('kode_sessions_list').execute({}, { agent })
-      assert.deepEqual(fresh.sessionNaming, { prompt: customPrompt, maxWords: 4 })
+      assert.deepEqual(fresh.sessionNaming, { ...directory.sessionNaming, prompt: customPrompt })
     } finally {
       await admin.call(namingPath, { session_naming_prompt: '' })
     }
@@ -92,7 +92,7 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
     const peer = admin.forSession(other.owner_token)
     assignedAddress = other.session.address
     const create = tools.get('kode_sessions_create')
-    const taskRequest = { title: 'Fix the task', task: 'Review', task_id: 'task-missing', idempotency_key: randomUUID() }
+    const taskRequest = { title: 'Fix the task', intent: 'bug', task: 'Review', task_id: 'task-missing', idempotency_key: randomUUID() }
     let supportsTaskId = false
     let bridgeAttempts = 0
     BackendClient.prototype.call = async function (path, body, signal) {
@@ -105,6 +105,7 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
         bridgeAttempts++
         assert.equal(body.caller_session, id)
         assert.equal(body.arguments.runtime, 'dsh')
+        assert.equal(body.arguments.intent, 'bug')
         assert.equal(body.arguments.task_id, taskRequest.task_id)
         assert.equal(body.arguments.idempotency_key, taskRequest.idempotency_key)
         throw Object.assign(new Error('task not found'), { status: 404 })

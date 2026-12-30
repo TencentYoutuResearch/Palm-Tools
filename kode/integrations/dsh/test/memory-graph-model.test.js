@@ -104,3 +104,10 @@ test('tag links are deterministic and capped at both ends, with stronger overlap
     assert.ok(degree > 0 && degree <= 4)
   }
 })
+
+test('graph accepts either recall field and treats missing or invalid counts as cold', () => {
+  const facts = [{}, { recall_count: 'oops' }, { recallCount: -1 }, { recallCount: '35' },
+    { recall_count: 0, recallCount: 70 }, { recall_count: 64 }]
+  const graph = model(facts.map((fact, i) => ({ ...fact, id: String(i) })))
+  assert.deepEqual(graph.nodes.map(node => node.recallCount), [0, 0, 0, 35, 0, 64])
+})

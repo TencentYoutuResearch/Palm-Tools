@@ -17,7 +17,7 @@ pub(super) fn agent_type(agents: &Value, backend: &str) -> Option<String> {
         .and_then(|profile| profile["type"].as_str())
         .or_else(|| {
             let kind = backend.strip_prefix("builtin-").unwrap_or(backend);
-            matches!(kind, "claude" | "codex" | "cursor" | "codebuddy" | "antigravity").then_some(kind)
+            matches!(kind, "claude" | "codex" | "cursor" | "codebuddy" | "antigravity" | "gemini" | "opencode" | "kimi").then_some(kind)
         })
         .map(str::to_owned)
 }
@@ -801,6 +801,9 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
         if let Some(bot) = roster.bots.iter().find(|b| &b.id == id) {
             super::bot_prompt::refresh_bot_rule_files(hub, bot, &roster.root());
         }
+    }
+    if super::pa_home::home_path(hub).is_ok_and(|dir|dir.join("AGENTS.md").is_file()) {
+        super::pa_home::refresh_rules(hub);
     }
     Ok(ChangeResult { roster, saved_id, warnings: vec![] })
 }

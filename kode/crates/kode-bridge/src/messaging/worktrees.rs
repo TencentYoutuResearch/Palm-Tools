@@ -4,9 +4,7 @@
 //! Repositories come from workspace directories, session cwds and the
 //! `worktree-ledger` document, deduplicated by `git rev-parse
 //! --git-common-dir`. Whether a worktree's work already reached its base is
-//! decided on GitHub by ancestry or verified PR evidence. Other repositories
-//! use four layers, cheapest first, so squash, cherry-pick and rebase
-//! merges that rewrite SHAs are still recognised: a merged MR, plain ancestry,
+//! decided by verified GitHub PR evidence or immutable Git facts: ancestry,
 //! `git cherry` patch ids, and finally `git merge-tree --write-tree`, whose
 //! result equals the base tree when the base already holds every change (also
 //! after the base moved on). Only a conflicting merge-tree falls back to one
@@ -486,8 +484,7 @@ fn squash_patch_merged(dir: &Path, head: &str, target: &str, cache: Option<&Repo
     Ok(range_patch_ids(dir, &mb, &target_oid)?.contains(&combined_id))
 }
 
-/// The four-layer "already merged" test of `head` against `target`. MR state
-/// is the caller's first layer; this is ancestry, patch ids, then the tree a
+/// Check `head` against `target` by ancestry, patch ids, then the tree a
 /// three-way merge would produce (plus combined squash patch-id when later
 /// base commits touched the same files). Definitive verdicts are cached in
 /// process memory by `(head_oid, target_oid, skip_ancestor)`.
@@ -529,19 +526,23 @@ fn merge_verdict(dir: &Path, head_oid: &str, target_oid: &str, skip_ancestor: bo
             _ => cacheable = false,
         }
     }
+    let mut cherry = false;
     match run(dir, &["cherry", target_oid, head_oid]) {
         Ok(out) if out.ok() => {
             let lines: Vec<&str> = out.stdout.lines().filter(|l| !l.trim().is_empty()).collect();
             if !lines.is_empty() && lines.iter().all(|l| l.starts_with("- ")) {
-                return store(cacheable, Some("cherry"));
+                cherry = true;
             }
         }
         _ => cacheable = false,
     }
+    // Patch IDs ignore whitespace and can also match reverted patches.
+    // A clean three-way merge that would add content must veto a cherry hit.
+    let evidence = if cherry { "cherry" } else { "merge_tree" };
     let head_tree = commit_tree(dir, head_oid, cache);
     let target_tree = commit_tree(dir, target_oid, cache);
     match (&head_tree, &target_tree) {
-        (Some(ht), Some(tt)) if ht == tt => return store(cacheable, Some("merge_tree")),
+        (Some(ht), Some(tt)) if ht == tt => return store(cacheable, Some(evidence)),
         (Some(_), Some(_)) => {}
         _ => cacheable = false,
     }
@@ -549,7 +550,7 @@ fn merge_verdict(dir: &Path, head_oid: &str, target_oid: &str, skip_ancestor: bo
         Ok(out) => {
             let tree = out.stdout.lines().next().map(str::trim).unwrap_or_default();
             if out.code == Some(0) && !tree.is_empty() && target_tree.as_deref() == Some(tree) {
-                return store(cacheable, Some("merge_tree"));
+                return store(cacheable, Some(evidence));
             }
             // A clean merge whose tree still differs has work that is not in
             // `target`. The combined patch-id walk is only for a 3-way conflict
@@ -566,6 +567,7 @@ fn merge_verdict(dir: &Path, head_oid: &str, target_oid: &str, skip_ancestor: bo
         }
         Err(_) => return Err(None),
     }
+    if cherry { return store(cacheable, Some("cherry")); }
     match squash_patch_merged(dir, head_oid, target_oid, cache) {
         Ok(true) => store(cacheable, Some("merge_tree")),
         Ok(false) => store(cacheable, None),
@@ -659,11 +661,17 @@ fn slug(text: &str, fallback: &str) -> String {
     if out.is_empty() { fallback.to_owned() } else { out }
 }
 
-/// The linked worktree `path` lives in: the nearest ancestor whose `.git` is
-/// a file. `None` for primary checkouts and non-repositories.
+/// A stale gitfile still identifies a checkout for display filtering.
+pub(super) fn linked_marker(path: &Path) -> Option<&Path> {
+    let root = path.ancestors().find(|dir| dir.join(".git").exists())?;
+    root.join(".git").is_file().then_some(root)
+}
+
+/// Only a live linked checkout qualifies for registration and Git operations.
 pub(crate) fn linked_root(path: &Path) -> Option<PathBuf> {
-    let dot_git = path.ancestors().map(|dir| dir.join(".git")).find(|git| git.exists())?;
-    dot_git.is_file().then(|| dot_git.parent().map(Path::to_path_buf)).flatten()
+    let root = linked_marker(path)?;
+    let gitdir = PathBuf::from(removal::gitdir(root)?);
+    (gitdir.join("HEAD").is_file() && gitdir.join("commondir").is_file()).then(|| root.to_owned())
 }
 
 // ---- metadata and ledger ---------------------------------------------------
@@ -1258,6 +1266,8 @@ pub struct Worktree {
     pub primary_synced: bool,
     pub dirty: bool,
     pub dirty_count: usize,
+    #[serde(default)]
+    pub dirty_files: Vec<String>,
     pub unpushed_count: u64,
     pub ahead_of_base: u64,
     pub behind_base: u64,
@@ -1595,13 +1605,14 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan
     let meta = configs[&entry.path].1.clone().or(&ledger_row.meta);
     let removal = removal::state_for(ledger, &path);
     let prunable = entry.prunable.is_some() || !entry.path.is_dir();
-    let dirty_count = if prunable || entry.bare {
-        0
+    let files = if prunable || entry.bare {
+        Arc::default()
     } else if is_primary {
-        view.primary_dirty.len()
+        view.primary_dirty.clone()
     } else {
-        scan::status(cache, &view.repo, entry).len()
+        scan::status(cache, &view.repo, entry)
     };
+    let dirty_count = files.len();
     let dirty = dirty_count > 0;
     let lock_owner = entry.locked.as_deref().and_then(|r| r.strip_prefix("kode:")).map(str::to_owned);
     let owner = meta.owner_session_id.clone().or(lock_owner);
@@ -1611,7 +1622,9 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan
     let base_branch = if is_primary { Some(view.expected_branch.clone()) } else { meta.base_branch.clone().or_else(|| Some(view.expected_branch.clone())) };
     let base = base_branch.clone().unwrap_or_default();
     let local_base_name = format!("refs/heads/{base}");
-    let remote_base_name = format!("refs/remotes/origin/{base}");
+    let tracking = refs.upstream_of(Some(&base));
+    let remote_base_name = tracking.filter(|name| name.starts_with("refs/remotes/") && name.ends_with(&format!("/{base}")))
+        .unwrap_or_else(|| format!("refs/remotes/{}/{base}", view.repo.github.as_ref().map_or("origin", |gh| &gh.remote)));
     let local_base_oid = refs.resolve_oid(dir, &local_base_name);
     let remote_base_oid = refs.resolve_oid(dir, &remote_base_name);
     let local_base = local_base_oid.as_ref().map(|_| local_base_name);
@@ -1633,9 +1646,12 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan
     if is_primary {
         unpushed_count = view.primary.ahead_upstream;
         lifecycle = if dirty || unpushed_count > 0 { "active" } else { "clean" };
+    } else if meta.base_commit.as_deref() == Some(head.as_str()) {
+        unpushed_count = 0;
+        primary_synced = !dirty;
+        lifecycle = if dirty { "active" } else { "clean" };
+        merge_evidence = (!dirty).then_some("unmodified");
     } else if let Some(gh) = &view.repo.github {
-        // Never let a feature's configured integration base, a stale MR flag
-        // or an equivalent tree substitute for the main branch on GitHub.
         let main = &view.expected_branch;
         let remote = format!("refs/remotes/{}/{main}", gh.remote);
         let target = refs.oids.get(&remote).or_else(|| refs.oids.get(&format!("refs/heads/{main}")));
@@ -1644,7 +1660,13 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan
                 Some(json!({"source":"git_ancestor","base_ref":main,"head_ref_oid":head,
                     "merge_commit":head,"pr_number":null}))
             } else {
-                gh.evidence(dir, &head, main, oid)
+                gh.evidence(dir, &head, main, oid, scan, refs, &view.repo.listed).or_else(|| {
+                    // Only the remote default branch can prove a rewritten integration.
+                    let remote_oid = refs.oids.get(&remote)?;
+                    let source = merged_into_cached(dir, &head, remote_oid, meta.base_commit.as_deref(), Some(refs))?;
+                    Some(json!({"source":source,"base_ref":main,"head_ref_oid":head,
+                        "merge_commit":remote_oid,"pr_number":null}))
+                })
             }
         });
         primary_synced = proof.as_ref().and_then(|p| p["merge_commit"].as_str()).is_some_and(|commit|
@@ -1654,7 +1676,7 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan
         if proof.is_some() {
             unpushed_count = 0;
             lifecycle = if primary_synced {
-                if !dirty && meta.base_commit.as_deref() == Some(&head) { "clean" } else { "synced" }
+                "synced"
             } else { "merged_pending_sync" };
         } else {
             unpushed_count = refs.unpushed(&view.repo, &head, branch_upstream.as_deref(), target.map(String::as_str));
@@ -1683,16 +1705,9 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan
                 checked.insert(cache_key.to_owned(), res);
                 res
             };
-            merge_evidence = if mr.as_ref().is_some_and(|mr| mr.state.as_deref() == Some("merged")) {
-                Some("mr")
-            } else {
-                remote_base
-                    .as_deref()
-                    .map(|r| (r, remote_base_oid.as_deref()))
-                    .into_iter()
-                    .chain(local_base.as_deref().map(|l| (l, local_base_oid.as_deref())))
-                    .find_map(|(target, oid)| check_target(target, oid))
-            };
+            // MR state alone may refer to an older head.
+            merge_evidence = remote_base.as_deref().and_then(|r| check_target(r, remote_base_oid.as_deref()))
+                .or_else(|| local_base.as_deref().and_then(|l| check_target(l, local_base_oid.as_deref())));
             let primary_evidence = check_target(&view.primary.head, Some(view.primary.head.as_str()));
             let stale_index = view.primary.branch.as_deref() == Some(base.as_str())
                 && view.primary.dirty && primary_evidence == Some("ancestor")
@@ -1705,7 +1720,7 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan
                 // Remote/MR evidence alone cannot certify a local checkout.
                 let integrated = !primary_synced && view.primary.branch.as_deref().is_some_and(|b| b != base)
                     && meta.base_branch.is_some() && view.repo.primary_error.is_none()
-                    && local_base_oid.as_deref().is_some_and(|oid| {
+                    && local_base_oid.as_deref().or(remote_base_oid.as_deref()).is_some_and(|oid| {
                         check_target(&base, Some(oid)) == Some("ancestor")
                             && view.repo.listed.iter().filter(|w| w.branch.as_deref() == Some(base.as_str()))
                                 .all(|w| w.head == oid && base_commit.is_some_and(|start| index_matches_child(&w.path, oid, start, &head)))
@@ -1733,7 +1748,9 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan
             merge_evidence = merge_evidence.or(primary_evidence);
         }
     }
-    let settled = matches!(lifecycle, "synced" | "clean");
+    let settled = matches!(lifecycle, "synced" | "clean" | "merged" | "merged_pending_sync")
+        && (!matches!(lifecycle, "merged" | "merged_pending_sync") || proof.is_some() || remote_base_oid.as_deref()
+            .is_some_and(|oid| merged_into_cached(dir, &head, oid, meta.base_commit.as_deref(), Some(refs)).is_some()));
     // Identity, not location, decides management: a foreign checkout inside
     // the managed root stays unmanaged until `adopt` gives it an instance_id.
     let is_kode_managed = !meta.is_empty();
@@ -1757,6 +1774,7 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan
         primary_synced,
         dirty,
         dirty_count,
+        dirty_files: files.iter().take(12).map(|p| p.chars().take(240).collect()).collect(),
         unpushed_count,
         ahead_of_base,
         behind_base,
@@ -1772,7 +1790,7 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan
         created_at: meta.created_at,
         updated_at: ledger_row.updated_at.or(meta.created_at),
         cleanable: !is_primary && !dirty && unpushed_count == 0 && !session_online && settled,
-        orphan_attention: !is_primary && !session_online && merge_policy != "mr_only" && (dirty || !settled),
+        orphan_attention: !is_primary && !session_online && merge_policy != "mr_only" && (dirty || !matches!(lifecycle, "clean" | "synced")),
         instance_id: meta.instance_id,
         parent_path: meta.parent_path,
         parent_instance_id: meta.parent_instance_id,
@@ -1930,6 +1948,15 @@ fn views(hub: &Hub, repo: Option<&Path>) -> Result<Vec<Arc<View>>> {
     hub.worktree_cache.read(hub, repo, false, None)
 }
 
+/// Recheck live Git state before PA delegates a cleanup. Never trust a partner's
+/// assertion that a checkout is merged or that its owner has gone away.
+pub(super) fn pa_cleanup_ready(hub: &Hub, path: &Path) -> bool {
+    if !path.is_absolute() { return false; }
+    view_of(hub, path).is_ok_and(|view| view.worktrees.iter().any(|w|
+        Path::new(&w.path) == path && w.cleanable && !w.is_primary && !w.session_online
+        && !w.dirty && !w.locked && w.unpushed_count == 0 && w.merge_evidence.is_some()))
+}
+
 fn view_of(hub: &Hub, path: &Path) -> Result<View> {
     read_views(hub, Some(path), None)?.into_iter().next().context("repository not found")
 }
@@ -1968,7 +1995,17 @@ fn scan_with(hub: &Hub, query: &ScanQuery, read: impl FnOnce(&Hub, Option<&Path>
     if repo.as_ref().is_some_and(|r| !r.is_absolute()) {
         bail!("repo must be an absolute path");
     }
-    let views = read(hub, repo.as_deref())?;
+    let mut views = read(hub, repo.as_deref())?;
+    // Runtime transitions do not mutate Git or the ledger. A warm view can
+    // still say busy after an idle worker has returned to its primary cwd.
+    // Revalidate changed repositories before granting cleanup eligibility.
+    let live = Live::collect(hub);
+    for view in &mut views {
+        if view.worktrees.iter().any(|w| !w.is_primary && w.session_online != live.online(w.owner_session_id.as_deref(), Path::new(&w.path))) {
+            hub.worktree_cache.invalidate(&view.repo.primary_path);
+            *view = Arc::new(view_of(hub, view.repo.dir())?);
+        }
+    }
     let session = query.session_id.as_deref().filter(|s| !s.is_empty());
     let repositories: Vec<_> = views.iter().filter_map(|view| {
         if let Some(session) = session {
@@ -2345,6 +2382,12 @@ pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
     let settings = integrations::settings(hub)?;
     let root = normal(&effective_root_dir(&settings));
     let removal = removal::maintain(hub, &root);
+    if settings.worktree_auto_cleanup {
+        removal::sweep_shells(&root, &Live::collect(hub));
+    }
+    let mut gone: Vec<String> = removal["finished"].as_array().into_iter().flatten()
+        .filter_map(|row| row["path"].as_str().map(str::to_owned)).collect();
+    super::workspaces::unregister_missing_worktrees(hub, &root, &gone)?;
     if !settings.worktree_auto_prune && !settings.worktree_auto_cleanup {
         return Ok(json!({"pruned": [], "removed": [], "skipped": [], "recovered": recovered, "migration": migration["folded"], "removal_finished": removal["finished"], "removal_failed": removal["failed"]}));
     }
@@ -2378,6 +2421,9 @@ pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
             }
         }
     }
+    gone.extend(pruned.iter().cloned());
+    gone.extend(removed.iter().filter_map(|row| row["path"].as_str().map(str::to_owned)));
+    super::workspaces::unregister_missing_worktrees(hub, &root, &gone)?;
     Ok(json!({"pruned": pruned, "removed": removed, "skipped": skipped, "recovered": recovered, "migration": migration["folded"], "removal_finished": removal["finished"], "removal_failed": removal["failed"]}))
 }
 
@@ -2442,9 +2488,7 @@ pub fn fold_registered_workspaces(hub: &Hub) -> Result<Value> {
         .filter(|(_, row)| row["instance_id"].is_string())
         .filter_map(|(path, row)| row["primary_path"].as_str().map(|p| (path.clone(), p.to_owned())))
         .collect();
-    if managed.is_empty() {
-        return Ok(json!({"folded": []}));
-    }
+
     let workspaces = hub.store.document("workspaces")?;
     let index = hub.store.document("session-index")?;
     let mut value = index["value"].clone();
@@ -2458,13 +2502,16 @@ pub fn fold_registered_workspaces(hub: &Hub) -> Result<Value> {
     for (id, row) in workspaces.pointer("/value/tables/workspaces").and_then(Value::as_object).into_iter().flat_map(|t| t.iter()) {
         let Some(worktree) = row["path"].as_str().map(PathBuf::from) else { continue };
         let Some(root) = linked_root(&worktree) else { continue };
-        let Some(primary) = managed.get(&key(&root)) else { continue };
+        let Some(primary) = managed.get(&key(&root)).cloned().or_else(|| {
+            let common = repository_common_dir(&root).ok()?;
+            (common.file_name()? == ".git").then(|| key(common.parent().unwrap()))
+        }) else { continue };
         let parent = workspaces
             .pointer("/value/tables/workspaces")
             .and_then(Value::as_object)
             .into_iter()
             .flat_map(|t| t.iter())
-            .find(|(other, row)| *other != id && row["path"].as_str().is_some_and(|p| normal(Path::new(p)) == Path::new(primary)))
+            .find(|(other, row)| *other != id && row["path"].as_str().is_some_and(|p| normal(Path::new(p)) == Path::new(&primary)))
             .map(|(id, _)| id.clone());
         let Some(parent) = parent else { continue };
         if value["worktreeParents"][id] == json!(parent) {
@@ -2482,7 +2529,9 @@ pub fn fold_registered_workspaces(hub: &Hub) -> Result<Value> {
 pub fn fold_workspaces_once(hub: &Hub) -> Result<Value> {
     let (_, ledger) = read_ledger(hub)?;
     if ledger["migrations"]["worktree_workspaces"] == true {
-        return Ok(json!({"folded": [], "already_done": true}));
+        let mut result = fold_registered_workspaces(hub)?;
+        result["already_done"] = json!(true);
+        return Ok(result);
     }
     let result = fold_registered_workspaces(hub)?;
     update_ledger(hub, |ledger| ledger["migrations"]["worktree_workspaces"] = json!(true))?;
@@ -2521,7 +2570,7 @@ pub(crate) fn link_workspace_parent(hub: &Hub, primary: &Path, worktree: &Path) 
 
 #[cfg(test)]
 #[path = "worktrees_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 pub(super) fn memory_worktree_paths(hub: &Hub) -> Vec<(String, String)> {
     let Ok((_, ledger)) = read_ledger(hub) else { return Vec::new() };

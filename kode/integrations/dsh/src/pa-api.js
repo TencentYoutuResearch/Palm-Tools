@@ -36,6 +36,9 @@ export function resolvePaBackendRoute(method, pathname, searchParams) {
   if (method === 'POST' && ['incognito', 'reconcile'].includes(tail)) {
     return { method, path: '/api/v1/pa/' + tail, hasBody: false }
   }
+  if (tail === 'decisions' && ['GET', 'POST'].includes(method)) {
+    return { method, path: '/api/v1/pa/decisions', hasBody: method === 'POST' }
+  }
   const incognito = /^incognito\/(\d+)(\/messages)?$/.exec(tail)
   if (incognito && method === (incognito[2] ? 'POST' : 'DELETE')) {
     return { method, path: '/api/v1/pa/' + tail, hasBody: method === 'POST' }

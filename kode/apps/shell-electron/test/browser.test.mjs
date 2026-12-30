@@ -1,3 +1,4 @@
+import { startBrowserFixture } from './browser-fixture.mjs'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { readFile } from 'node:fs/promises'
@@ -262,6 +263,21 @@ test('sidebar browser hides a page whose scaled bounds fall outside its owner', 
   })
 
   assert.equal(h.page.view.visible, false)
+})
+
+test('smoke browser loads on a separate origin while DSH paths remain blocked', async t => {
+  const fixture = await startBrowserFixture()
+  t.after(fixture.close)
+  const h = createHarness()
+  for (const path of ['/browser', '/api/token']) {
+    await assert.rejects(
+      () => h.browser.command(h.owner, 'create', { id: 'blocked', url: h.owner.origin + path }),
+      /FORBIDDEN_ORIGIN/,
+    )
+  }
+  await h.browser.command(h.owner, 'create', { id: 'smoke', url: fixture.url })
+  assert.match(await (await fetch(fixture.url)).text(), /id="smoke">\/browser</)
+  assert.equal((await fetch(new URL('/api/token', fixture.url))).status, 404)
 })
 
 test('foreground create, navigate, will-navigate, will-redirect, and window.open all block DSH ownerOrigins', async () => {

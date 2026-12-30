@@ -70,9 +70,9 @@ preserve_branch    bool     复用了已存在的本地分支时为 true，删�
 
 ## 5. 删除（意图表 + rename-aside）
 
-GitHub 仓库（`github` 或 `origin`）优先检查目标主分支远端跟踪引用，缺失时使用本地主分支。直接祖先记为 `git_ancestor`。重写历史的 PR 必须同时满足 MERGED、目标主分支一致、PR HEAD 与本地 HEAD 相同、合入提交可从主分支到达。主检出未同步时保留 `merged_pending_sync`。其他仓库仍沿用原合入判定。
+GitHub 仓库优先核对远端默认分支。创建后没有独立提交的工作树只看自身状态，有未提交文件时保持 `active`，不使用基底提交查 PR。扫描按 HEAD、已记录的 PR 号、本地及跟踪分支名批量查询。只接受已合入默认分支、合入提交可达且 PR HEAD 包含本地 HEAD 的记录。未命中时对远端默认分支验证补丁、三路合并树和 squash 等价性。MR 状态本身不证明当前 HEAD 已合入。
 
-`merge_evidence` 为 null 或含 `source`、`pr_number`、`merge_commit`、`base_ref`、`head_ref_oid` 的对象。PR 来源根据父提交数量和末次提交的 patch-id 推断，单提交 rebase 可能与 squash 无法区分，按 squash 展示。推断不影响清理资格。每个仓库每分钟最多进行一次批量查询（至多 100 个 HEAD，每个最多 5 个关联 PR，超时 4 秒），查询失败或无匹配时仅采信直接祖先证据。
+`merge_evidence` 记录来源、目标分支、HEAD 和对应的 PR 或 Git 提交。主检出待同步时保留 `merged` 或 `merged_pending_sync` 提示。只要已证明远端包含当前工作，主检出的本地修改不会阻止干净且无人占用的工作树回收。`dirty_files` 最多列出 12 个路径，每项最多 240 个字符，`dirty_count` 保留总数。
 
 会话锁记录归属。未归档的在线会话以当前 cwd 判定占用，工作中的 execution_cwd 也受保护。idle 会话已有当前 cwd 时忽略旧 execution_cwd。在线运行时尚未发布任何目录时，暂时保护它拥有的工作树。
 
@@ -141,7 +141,7 @@ MCP（`ext/session_tools.rs`，与 `kode_sessions_*` 同权限模型）：
 - **DSH**：`worktree-api.js` 的创建改为调用 `/api/v1/messaging/worktrees/create`（已有 `backendClient`），删除本地 `git worktree add` 与 `prune`；保留 inspect（只读）。`session-create.js` 传 `source: "dsh"`。**设计修正**：DSH 的 404/离线回退与 `prune` 回退现有测试仍要覆盖，因此移到 `src/worktree-local.js` 并加入 ratchet 白名单（与 SpecOps 同策略），`worktree-api.js` 本身只剩 bridge 调用；`createWithFallback` 也显式传 `source: "dsh"`。
 - **SpecOps**：`run.ts` 的 add/remove 改走 `KodeClient`（`KODE_BRIDGE_URL`/`KODE_BRIDGE_TOKEN` 已存在）：创建传 `branch=specops/run-<id8>`、`base_ref=<baseCommit>`、`merge_policy=mr_only`、`source=specops`、`purpose=<run title>`；`cleanupRun` 改调 cleanup（单路径、`confirm_discard: true`）。`worktree_path` 采用 bridge 返回值，不再自己拼平台缓存路径。无 bridge 环境（独立运行/测试）保留现有本地 git 实现作为 fallback，放在单独文件并加入 ratchet 白名单。
 - **GUI 设置页**：`IntegrationSettings.svelte` 不变；扫描页（若有）显示新字段即可。
-- **workspace 折叠迁移**：`fold_registered_workspaces` 遍历 `workspaces` 表，对 `linked_root` 命中带 `instance_id` 的 Kode-managed worktree 的条目，按 ledger 的 `primary_path` 找到主项目 workspace，写 `session-index.worktreeParents[child] = parent`；一次性由 `maintain` 首轮触发（ledger 的 `migrations.worktree_workspaces` 标记），并提供 `POST /api/v1/messaging/worktrees/migrate-workspaces` 显式重试。找不到主项目 workspace 时跳过，绝不删除任何 workspace 条目。
+- **workspace 归组与注销**。每轮维护按 ledger 的 `primary_path` 或外部工作树的 Git 公共目录补齐 `session-index.worktreeParents`，已有映射一致时不写入。删除工作树后同步注销工作区和失效映射。托管目录内的失效 Git 链接也会注销。归组不会授予外部工作树自动回收资格。
 
 ## 10. 分期与验收
 

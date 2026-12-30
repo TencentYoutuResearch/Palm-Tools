@@ -1,3 +1,4 @@
+import { startBrowserFixture } from './browser-fixture.mjs'
 /** Real Electron/engine smoke in a disposable profile, no live Kode data. */
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
 import { join, dirname, resolve, sep } from 'node:path'
@@ -22,7 +23,7 @@ const hardTimeout = setTimeout(() => {
   process.exit(1)
 }, actualDsh ? 780000 : 180000)
 hardTimeout.unref()
-let child, daemon
+let child, daemon, browserFixture
 try {
   await mkdir(join(dir, 'empty-bundle'))
   await mkdir(fixture)
@@ -68,8 +69,10 @@ try {
   `, { mode: 0o700 })
   const inherited = walkthrough ? Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     /^(PATH|LANG|LC_ALL|TMPDIR|TEMP|TMP|SystemRoot|ComSpec|PATHEXT|WINDIR|KODE_ENGINE_BIN|KODE_GUI_DIST|KODE_BUNDLED_EXTENSIONS_DIR)$/i.test(key))) : process.env
+  if (!actualDsh) browserFixture = await startBrowserFixture()
   const env = {
     ...inherited, KODE_ELECTRON_SMOKE: '1', KODE_ELECTRON_SMOKE_CWD: workspace,
+    KODE_ELECTRON_SMOKE_BROWSER_URL: browserFixture?.url ?? '',
     KODE_ELECTRON_SMOKE_FIXTURE: actualDsh ? '' : fixture, KODE_ELECTRON_SMOKE_DSH: actualDsh ? '1' : '0',
     KODE_DISABLE_SINGLE_INSTANCE: '1', KODE_DISABLE_AUTO_SETUP: '1', KODE_GUI_STATE_PATH: join(dir, 'state.json'),
     KODE_EXTENSIONS_DIR: join(dir, 'extensions'), KODE_MEMORY_ROOT: join(dir, 'memory'),
@@ -156,6 +159,7 @@ try {
     } finally { await client.stop() }
   }
 } finally {
+  browserFixture?.close()
   if (child && child.exitCode == null && child.signalCode == null) child.kill('SIGTERM')
   if (daemon && daemon.exitCode == null && daemon.signalCode == null) {
     daemon.kill('SIGTERM')

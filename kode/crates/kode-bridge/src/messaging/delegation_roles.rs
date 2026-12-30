@@ -369,6 +369,9 @@ pub(super) async fn catalog(hub: &Arc<Hub>, bot: Option<&super::bots::Bot>) -> R
                         "builtin-dsh" => Some("DeepSeek Harness"),
                         "builtin-claude" => Some("Claude Code"),
                         "builtin-codebuddy" => Some("CodeBuddy"),
+                        "builtin-gemini" => Some("Gemini CLI"),
+                        "builtin-opencode" => Some("OpenCode"),
+                        "builtin-kimi" => Some("Kimi Code"),
                         "builtin-cursor" => Some("Cursor"),
                         "builtin-antigravity" => Some("Antigravity"),
                         _ => None,
@@ -649,5 +652,6 @@ pub(super) fn apply_pa_config_mode(
         (key, current["revision"].as_u64().unwrap_or(0), payload),
         (&version_key, version["revision"].as_u64().unwrap_or(0), json!(if local { previous_version + 1 } else { patch.version })),
     ])?;
+    if key == "pa-dod" { super::pa_home::refresh_rules(hub); }
     Ok(())
 }

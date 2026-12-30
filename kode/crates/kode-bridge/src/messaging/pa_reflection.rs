@@ -424,7 +424,9 @@ fn reviewed_keys(
     Ok(keys)
 }
 
-fn aggregate(hub: &Arc<Hub>, dry: bool) -> Result<Value> {
+#[cfg(test)]
+fn aggregate(hub:&Arc<Hub>,dry:bool)->Result<Value>{aggregate_with_health(hub,dry,true)}
+fn aggregate_with_health(hub: &Arc<Hub>, dry: bool,health:bool) -> Result<Value> {
     let since = now_ms().saturating_sub(DAY);
     let profile = pa_local::reflection_profile(hub).ok_or_else(|| io("missing profile"))?;
     let c = pa_home::resource(hub, "config", None)?;
@@ -446,7 +448,7 @@ fn aggregate(hub: &Arc<Hub>, dry: bool) -> Result<Value> {
     let mut unique = BTreeMap::new();
     let threshold = c["architecture_smell_fix_threshold"].as_u64().unwrap_or(2) as usize;
     let home = ensure_pa_home(hub)?;
-    for row in crate::node_directory::local_workspaces(Some(hub)).1 {
+    for row in health.then(||crate::node_directory::local_workspaces(Some(hub)).1).unwrap_or_default() {
         let Some(path) = row["path"].as_str() else {
             continue;
         };
@@ -564,7 +566,7 @@ pub(super) async fn run(
         .try_lock_owned()
         .map_err(|_| ext::Error(StatusCode::CONFLICT, "reflection in progress".into()))?;
     if !body.is_object()
-        || ["dry_run", "dispatch_actions"]
+        || ["dry_run", "dispatch_actions","code_health"]
             .iter()
             .any(|k| body.get(k).is_some_and(|v| !v.is_boolean()))
     {
@@ -575,13 +577,21 @@ pub(super) async fn run(
     if scheduled && !due(&pa_home::resource(hub, "config", None)?) {
         return Ok(json!({}));
     }
-    let (_permit, result) = tokio::task::spawn_blocking(move || (_guard, aggregate(&worker, dry)))
+    let health=!scheduled && body["code_health"]==true;
+    let (_permit, result) = tokio::task::spawn_blocking(move || (_guard, aggregate_with_health(&worker, dry,health)))
         .await
         .map_err(io)?;
     let mut report = result?;
-    if ext::pa_audit::helper().is_some() {
-        report["verified_deliveries"] = tokio::task::spawn_blocking(|| ext::pa_audit::invoke(&["preview"]))
-            .await.map_err(io)??;
+    let count=ext::pa_proxy::distill::daily(hub,dry)?;
+    report["summary"]["decision_candidates"]=json!(count);
+    let headline=format!("从用户拍板记录提取 {count} 条新策略候选，用户批准后生效。");
+    if !health {
+        report["summary"]["summary"]=json!(headline);
+        let bill=report["markdown"].as_str().and_then(|m|m.split_once("## 四维 Token 账单")).map(|(_,b)|b).unwrap_or("");
+        report["markdown"]=json!(format!("# PA 每日复盘 {}\n\n## 用户决策\n{headline}\n\n## 四维 Token 账单{bill}",plain(&report["date"])));
+    }
+    if ext::pa_audit::pr_enabled(hub) {
+        report["verified_deliveries"] = hub.ext.store.preview_prs()?;
     }
     if dry {
         return Ok(report);
@@ -623,8 +633,7 @@ pub(super) async fn run(
         super::pa_git_sync::changed(hub);
     }
     if let Some(seq) = report["verified_deliveries"]["through"].as_u64().filter(|n| *n > 0) {
-        tokio::task::spawn_blocking(move || ext::pa_audit::invoke(&["ack", &seq.to_string()]))
-            .await.map_err(io)??;
+        hub.ext.store.ack_prs(seq)?;
     }
     if claim
         && c["auto_drive_level"] == "l1_safe"

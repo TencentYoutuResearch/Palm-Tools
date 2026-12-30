@@ -1,5 +1,5 @@
 use super::*;
-use kode_relay_protocol::{PaRuleMeta, PaRuleSource, PaTasteMeta};
+
 use parking_lot::RwLock;
 use std::{
     collections::{HashMap, HashSet},
@@ -103,53 +103,6 @@ pub(crate) async fn close_incognito(
     PRIVATE_DIRS.write().remove(&id);
     INCOGNITO_SESSIONS.write().retain(|key| !keys.contains(key));
     Ok(Json(json!({"closed":true})))
-}
-
-pub(super) fn rule_meta(
-    old: Option<&PaRuleMeta>,
-    incoming: Option<PaRuleMeta>,
-    before: &str,
-    after: &str,
-) -> Result<PaRuleMeta, ApiError> {
-    if incoming.is_none() && before == after {
-        return Ok(old.cloned().unwrap_or_default());
-    }
-    let mut meta = incoming.unwrap_or_else(|| PaRuleMeta {
-        locked: old.is_some_and(|m| m.locked),
-        ..Default::default()
-    });
-    if meta.source == PaRuleSource::Auto && old.is_some_and(|m| m.locked) && before != after {
-        return Err(ApiError::Conflict("Locked PA rule".into()));
-    }
-    if before != after {
-        meta.previous_value = Some(before.to_owned());
-        meta.updated_at_ms = crate::now_ms() as i64;
-        meta.revision_id = Some(uuid::Uuid::new_v4().to_string());
-    }
-    Ok(meta)
-}
-pub(super) fn apply_tastes(
-    profile: &mut PaCognitiveProfile,
-    tastes: &PaTasteProfile,
-    mut meta: PaTasteMeta,
-) -> Result<(), ApiError> {
-    for (slot, value) in tastes {
-        let before = profile
-            .taste_slots
-            .get(slot)
-            .map(String::as_str)
-            .unwrap_or_default();
-        let next = rule_meta(
-            profile.taste_meta.get(slot),
-            meta.remove(slot),
-            before,
-            value,
-        )?;
-        profile.taste_meta.insert(*slot, next);
-        profile.taste_slots.insert(*slot, value.clone());
-    }
-    profile.taste_meta.extend(meta);
-    Ok(())
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -256,18 +209,6 @@ pub(super) async fn compact(
         publish_status(ctx, id, &mut state, "compacting");
         save(&hub.store, revision, &state)?;
     }
-    if event.payload["settled"] != true {
-        let session = routing.canonical_session(&key);
-        if super::super::integrations::digest::flush(hub, session)
-            .await
-            .is_err()
-        {
-            let _write = WRITES.lock().await;
-            let (revision, mut state) = load(&hub.store)?;
-            publish_status(ctx, id, &mut state, "degraded");
-            save(&hub.store, revision, &state)?;
-        }
-    }
     Ok(())
 }
 pub(crate) async fn reconcile(
@@ -319,85 +260,6 @@ pub(crate) async fn reconcile(
     save(&hub.store, revision, &state)?;
     result?;
     Ok(Json(json!(state.last_compact_summary)))
-}
-
-// Only already admitted, explicitly stated rules can populate an empty category.
-pub(in crate::messaging) async fn learn(hub: &Hub, session: &str, quote: &str, evidence: &str) {
-    use kode_relay_protocol::PaTasteSlot::*;
-    let Some(ctx) = hub.ctx.upgrade() else { return };
-    let text = quote.to_lowercase();
-    let Some((slot, _)) = [
-        (
-            VerificationRigor,
-            ["验收", "单测", "verification", "run tests"],
-        ),
-        (
-            CodeStyle,
-            ["代码风格", "命名规范", "code style", "naming convention"],
-        ),
-        (
-            CommunicationTone,
-            ["回复", "语气", "reply in", "respond in"],
-        ),
-        (UiVisual, ["配色", "视觉", "color scheme", "theme"]),
-        (LayoutAlignment, ["布局", "对齐", "layout", "alignment"]),
-        (ToolPreference, ["工具", "远端", "tooling", "use git"]),
-        (SafetyBoundary, ["安全边界", "权限", "permission", "safety"]),
-        (
-            ArchitectureBias,
-            ["架构", "分层", "architecture", "layering"],
-        ),
-    ]
-    .into_iter()
-    .find(|(_, words)| words.iter().any(|w| text.contains(w))) else {
-        return;
-    };
-    let Ok((_, state)) = load(&hub.store) else {
-        return;
-    };
-    let routing = super::super::memory_routing::Routing::new(hub, &crate::resolve_memory_root());
-    if routing.canonical_session(state.pa_main_session_id.as_deref().unwrap_or(""))
-        != routing.canonical_session(session)
-        || private_host_session(
-            hub,
-            &routing.session_aliases(session),
-            routing.session_workspace(session).unwrap_or(""),
-        )
-        || state
-            .profile
-            .taste_meta
-            .get(&slot)
-            .is_some_and(|m| m.locked || m.source != PaRuleSource::Auto)
-        || state
-            .profile
-            .taste_slots
-            .get(&slot)
-            .is_some_and(|s| !s.is_empty())
-    {
-        return;
-    }
-    let _ = update_profile(
-        Extension(ctx),
-        Json(ProfileInput {
-            expected_version: Some(state.profile.version),
-            taste_slots: Some([(slot, quote.to_owned())].into()),
-            taste_meta: Some(
-                [(
-                    slot,
-                    PaRuleMeta {
-                        source: PaRuleSource::Auto,
-                        evidence: evidence.to_owned(),
-                        ..Default::default()
-                    },
-                )]
-                .into(),
-            ),
-            dod_rules: None,
-            replace_dod: false,
-            private_scopes: None,
-        }),
-    )
-    .await;
 }
 
 // Keep the read guard throughout I/O so a late chunk cannot recreate a closed TempDir.
@@ -468,6 +330,7 @@ async fn private_attachment_lifetime() {
     };
     assert_eq!(upload().unwrap().0, 200);
     assert_eq!(std::fs::read(&path).unwrap(), b"a");
+    let _privacy_guard = INCOGNITO_TEST_LOCK.lock().await;
     register_incognito(id, None);
     let ctx = crate::build_test_ctx(Default::default(), "test".into());
     let _ = close_incognito(Extension(ctx), Path(id)).await.unwrap();
@@ -478,40 +341,6 @@ async fn private_attachment_lifetime() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn clear_and_lock() {
-        let mut p = PaCognitiveProfile::default();
-        let slot = kode_relay_protocol::PaTasteSlot::CodeStyle;
-        apply_tastes(
-            &mut p,
-            &[(slot, "style".into())].into(),
-            [(
-                slot,
-                PaRuleMeta {
-                    locked: true,
-                    ..Default::default()
-                },
-            )]
-            .into(),
-        )
-        .unwrap();
-        assert!(apply_tastes(
-            &mut p,
-            &[(slot, "auto".into())].into(),
-            [(
-                slot,
-                PaRuleMeta {
-                    source: PaRuleSource::Auto,
-                    ..Default::default()
-                }
-            )]
-            .into()
-        )
-        .is_err());
-        apply_tastes(&mut p, &[(slot, String::new())].into(), Default::default()).unwrap();
-        assert_eq!(p.taste_meta[&slot].previous_value.as_deref(), Some("style"));
-        assert_eq!(p.taste_slots[&slot], "");
-    }
     #[tokio::test]
     async fn private_and_compact_boundaries() {
         let dir = tempfile::tempdir().unwrap();
@@ -530,6 +359,7 @@ mod tests {
         state.pa_main_session_id = Some(id.to_string());
         state.injected_profile_snapshot = Some(Default::default());
         save(&hub.store, 0, &state).unwrap();
+        let _privacy_guard = INCOGNITO_TEST_LOCK.lock().await;
         register_incognito(id, Some("incog-uuid"));
         assert!(private_host_session(&hub, &["incog-uuid".into()], ""));
         observe(&hub, &ctx);
