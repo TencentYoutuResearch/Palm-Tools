@@ -52,6 +52,11 @@ export function planVerification(paths, tier, crateName) {
 
   if (changed('kode/integrations/dsh/')) {
     add('unit', 'kode/integrations/dsh', 'npm', ['test'], 'rust');
+  } else if (['kode/crates/', 'kode/apps/shell-electron/', 'kode/apps/gui/'].some(changed)) {
+    // DSH's full npm suite above already includes both cross-package guards.
+    add('unit', 'kode/integrations/dsh', 'node', [
+      '--test', 'test/single-source-guard.test.js', 'test/subsecond-timers.test.js',
+    ], 'rust');
   }
   if (changed('kode/apps/gui/')) {
     add('lint', 'kode/apps/gui', 'pnpm', ['check'], 'rust');
@@ -187,9 +192,10 @@ function main() {
     if (!json) console.log(`[${check.tier}] ${check.cwd} $ ${[check.command, ...check.args].join(' ')}`);
     if (dryRun) continue;
     const checkStarted = performance.now();
+    const env = check.environment === 'rust' ? rustEnvironment(process.env) : process.env;
     const result = spawnSync(check.command, check.args, {
       cwd: resolve(root, check.cwd),
-      env: check.environment === 'rust' ? rustEnvironment(process.env) : process.env,
+      env: check.cwd === 'kode/integrations/dsh' ? { ...env, KODE_GUARD_BASE: base } : env,
       stdio: json ? ['inherit', 2, 2] : 'inherit',
     });
     results.push({ ...check, status: result.status, signal: result.signal, error: result.error?.message,

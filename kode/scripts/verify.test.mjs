@@ -29,6 +29,20 @@ test('maps diff paths to package checks and gates Electron walkthrough', () => {
   assert.equal(planVerification(['README.md'], 'all', crateName).length, 0);
 });
 
+test('runs both cross-package guards once for each affected package and skips docs', () => {
+  const guards = paths => planVerification(paths, 'auto', () => 'kode-relay')
+    .filter(check => check.cwd === 'kode/integrations/dsh')
+    .map(({ command, args }) => [command, ...args]);
+  const paths = ['kode/crates/kode-relay/src/lib.rs', 'kode/apps/shell-electron/main.mjs', 'kode/apps/gui/src/App.svelte'];
+  for (const files of [...paths.map(path => [path]), paths]) {
+    assert.deepEqual(guards(files), [
+      ['node', '--test', 'test/single-source-guard.test.js', 'test/subsecond-timers.test.js'],
+    ]);
+  }
+  assert.deepEqual(guards([...paths, 'kode/integrations/dsh/src/index.js']), [['npm', 'test']]);
+  assert.deepEqual(guards(['kode/docs/guide.md']), []);
+});
+
 test('plans PR check script unit tests when their sources change', () => {
   assert.deepEqual(planVerification(['kode/scripts/check-bare-cjk.mjs'], 'auto').map(check => check.args), [
     ['--test', 'scripts/check-pr-local-validation.test.mjs', 'scripts/check-bare-cjk.test.mjs'],
@@ -53,6 +67,30 @@ test('isolates runtime configuration without mutating the parent environment', (
   };
   assert.deepEqual(rustEnvironment(env), { KODE_WORKBENCH_CONNECTION: '', PATH: '/mock/bin' });
   assert.equal(env.KODE_WORKBENCH_CONNECTION, 'mock');
+});
+
+test('passes the selected diff base to guards even with a stale inherited base', t => {
+  const root = mkdtempSync(join(tmpdir(), 'kode-guard-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null',
+    '-c', 'user.name=Verify', '-c', 'user.email=verify@example.com', ...args], { cwd: root });
+  git('init', '-q');
+  git('commit', '--allow-empty', '-qm', 'base');
+  mkdirSync(join(root, 'kode/apps/gui'), { recursive: true });
+  writeFileSync(join(root, 'kode/apps/gui/app.js'), '');
+  git('add', 'kode');
+  git('commit', '-qm', 'GUI change');
+  const script = join(root, 'kode/scripts/verify.mjs');
+  mkdirSync(join(root, 'kode/scripts'));
+  copyFileSync(fileURLToPath(new URL('./verify.mjs', import.meta.url)), script);
+  const dir = join(root, 'kode/integrations/dsh/test');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'single-source-guard.test.js'),
+    "if (process.env.KODE_GUARD_BASE !== 'HEAD^') throw Error('wrong base')");
+  writeFileSync(join(dir, 'subsecond-timers.test.js'), '');
+  const output = execFileSync(process.execPath, [script, '--base', 'HEAD^', '--tier', 'unit', '--json'],
+    { encoding: 'utf8', env: { ...process.env, KODE_GUARD_BASE: 'stale' }, stdio: 'pipe' });
+  assert.equal(JSON.parse(output).results.length, 1);
 });
 
 test('dry-run emits a committed diff plan as JSON without running it', () => {
@@ -117,7 +155,7 @@ test('maps contract, invariant ledger, role evaluation and formal paths to order
     'kode/apps/gui/src/App.svelte',
   ];
   assert.deepEqual(planVerification(paths, 'all').map(check => check.tier), [
-    'lint', 'lint', 'unit', 'unit', 'unit', 'contract', 'integration', 'e2e', 'formal',
+    'lint', 'lint', 'unit', 'unit', 'unit', 'unit', 'contract', 'integration', 'e2e', 'formal',
   ]);
   assert.deepEqual(planVerification(paths, 'formal')[0].args, ['--test', 'formal/checker/*.test.mjs']);
   assert.deepEqual(planVerification(paths, 'contract')[0].args, ['--test', 'contracts/validate.test.mjs']);
@@ -225,10 +263,10 @@ test('Rust closure covers lockfiles, GUI, desktop consumers and protocol integra
   }
   assert.ok(plan('apps/gui/src-tauri/build.rs').some(c => c.args.includes('kode-gui') && c.args.includes('-p') && c.args.includes('--all-features')));
   for (const name of ['kode-cli', 'kode-engine']) {
-    const args = plan('crates/' + name + '/src/main.rs').find(c => c.tier === 'unit').args;
+    const args = plan('crates/' + name + '/src/main.rs').find(c => c.tier === 'unit' && c.command === 'cargo').args;
     if (name === 'kode-cli') assert.ok(!args.includes('--lib'));
     assert.ok(args.includes('kode-cli') && args.includes('kode-cli/desktop-engine') && args.includes('--bins'));
   }
-  assert.ok(plan('crates/kode-protocol/src/lib.rs').find(c => c.tier === 'unit').args.includes('--tests'));
+  assert.ok(plan('crates/kode-protocol/src/lib.rs').find(c => c.tier === 'unit' && c.command === 'cargo').args.includes('--tests'));
   assert.deepEqual(rustEnvironment({ KODE_ENGINE_LOG_DIR: 'x', KODE_ENGINE_RESOURCES: 'y' }), { KODE_WORKBENCH_CONNECTION: '' });
 });
