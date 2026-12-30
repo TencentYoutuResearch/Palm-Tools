@@ -332,7 +332,7 @@ test('registers kode-tapd-links slot at order 60 and silences legacy palm-tapd-l
   assert.equal(legacyPostCalls, 0, 'late-loaded legacy TapdSection is also silenced immediately')
 })
 
-test('renders kodeTapdLinks grouped by dimension, recognizes /bugtrace/bugs/view?bug_id=, filters unsafe URLs and folds past 3 items per group', async () => {
+test('renders kodeTapdLinks in shared flat partner-board list, recognizes /bugtrace/bugs/view?bug_id=, filters unsafe URLs and reuses PanelList 2x+5 folding', async () => {
   const transport = makeTransport('local', async () => response(200, { rows: [] }))
   const h = createHarness({ transport })
   const TapdSection = h.entryById('kode-tapd-links').component
@@ -364,39 +364,97 @@ test('renders kodeTapdLinks grouped by dimension, recognizes /bugtrace/bugs/view
   let tree = draw()
   await flush()
 
-  // Grouped by dimension (task -> bug -> story), newest first within each group, bug group folds past 3.
-  const groups = findAll(tree, n => n.props && 'data-tapd-group' in n.props)
-  assert.deepEqual(groups.map(g => g.props['data-tapd-group']), ['task', 'bug', 'story'])
+  // Reuses shared partner-board flat structure with zero colored group boxes.
+  assert.equal(tree.props.className, 'kode-session-bot-board')
+  assert.equal(findAll(tree, n => n.props && 'data-tapd-group' in n.props).length, 0, 'no colored group containers')
+  assert.equal(findAll(tree, n => /\bkode-tapd-group\b/.test(n.props?.className ?? '')).length, 0)
+  const listWrap = findOne(tree, n => n.props?.className === 'kode-session-bot-list')
+  assert.ok(listWrap, 'renders flat rows inside shared .kode-session-bot-list')
 
-  const taskAnchors = findAll(groups[0], n => n.type === 'a')
-  assert.equal(taskAnchors.length, 1)
-  assert.equal(taskAnchors[0].props.href, taskViewUrl)
-  assert.equal(textOf(taskAnchors[0]), '任务 #9988')
-
-  const bugAnchors = findAll(groups[1], n => n.type === 'a')
-  assert.equal(bugAnchors.length, 3, 'bug group folds past 3 items')
-  assert.equal(bugAnchors[0].props.href, bugtraceUrl)
-  assert.equal(textOf(bugAnchors[0]), '缺陷 #1170139249001001234')
-  assert.equal(bugAnchors[0].props['aria-label'], '缺陷 #1170139249001001234')
+  // Newest first, folding past visibleLimit=3 via PanelList.
+  const anchors = findAll(listWrap, n => n.type === 'a')
+  assert.equal(anchors.length, 3, 'flat list folds past 3 items')
+  assert.equal(anchors[0].props.href, bugtraceUrl)
+  assert.equal(textOf(anchors[0]), '缺陷 #1170139249001001234')
+  assert.equal(anchors[0].props['aria-label'], '缺陷 #1170139249001001234')
   // Bug icon is inline SVG inside .kode-tapd-symbol.
-  const bugSymbol = findOne(bugAnchors[0], n => n.props?.className === 'kode-tapd-symbol')
+  const bugSymbol = findOne(anchors[0], n => n.props?.className === 'kode-tapd-symbol')
   assert.equal(findOne(bugSymbol, n => n.type === 'svg')?.type, 'svg')
-  assert.equal(bugAnchors[1].props.href, bugDetailUrl2)
-  assert.equal(bugAnchors[2].props.href, bugDetailUrl1)
+  assert.equal(anchors[1].props.href, bugDetailUrl2)
+  assert.equal(anchors[2].props.href, storyFeUrl)
+  assert.equal(textOf(anchors[2]), '需求 #1170139249001002222')
 
-  const storyAnchors = findAll(groups[2], n => n.type === 'a')
-  assert.equal(storyAnchors.length, 1)
-  assert.equal(storyAnchors[0].props.href, storyFeUrl)
-  assert.equal(textOf(storyAnchors[0]), '需求 #1170139249001002222')
-
-  assert.equal(folds.at(-1).label, '显示另外 1 项')
+  assert.equal(folds.at(-1).label, '显示另外 3 项')
   folds.at(-1).onToggle()
   tree = draw()
-  const expandedBugGroup = findOne(tree, n => n.props?.['data-tapd-group'] === 'bug')
-  const expandedBugAnchors = findAll(expandedBugGroup, n => n.type === 'a')
-  assert.equal(expandedBugAnchors.length, 4)
-  assert.equal(textOf(expandedBugAnchors[3]), '缺陷 #789')
+  const expandedAnchors = findAll(tree, n => n.type === 'a')
+  assert.equal(expandedAnchors.length, 6)
+  assert.deepEqual(expandedAnchors.map(a => textOf(a)), [
+    '缺陷 #1170139249001001234',
+    '缺陷 #102',
+    '需求 #1170139249001002222',
+    '任务 #9988',
+    '缺陷 #101',
+    '缺陷 #789',
+  ])
   assert.equal(folds.at(-1).label, '收起')
+
+  draw.unmount()
+  h.restore()
+})
+
+test('reuses PanelList 2x+5 progressive expansion and early collapse on flat TAPD list', async () => {
+  const transport = makeTransport('local', async () => response(200, { rows: [] }))
+  const h = createHarness({ transport })
+  const TapdSection = h.entryById('kode-tapd-links').component
+  const folds = []
+  const links = Array.from({ length: 16 }, (_, idx) => {
+    const kind = ['task', 'bug', 'story'][idx % 3]
+    return { url: `https://tapd.cn/123/${kind}/detail/${idx + 1}`, title: `单据 ${idx + 1}`, devices: [] }
+  })
+  const draw = h.mount(TapdSection, {
+    sessionId: 'sess-fold-2x5',
+    useProjection: key => key === 'kodeTapdLinks' ? links : undefined,
+    renderFactorySlot: (name, p) => (folds.push(p), { type: name, props: p, children: [] }),
+  })
+  let tree = draw()
+  await flush()
+
+  const collapseBtn = root => findOne(root, n => n.type === 'button' && n.props?.className === 'kode-panel-fold-collapse')
+  assert.equal(findAll(tree, n => n.type === 'a').length, 3)
+  assert.equal(folds.at(-1).label, '显示另外 5 项')
+  assert.equal(collapseBtn(tree), undefined)
+
+  // Step 1: 3 -> 8 with early collapse button.
+  folds.at(-1).onToggle()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.type === 'a').length, 8)
+  assert.equal(folds.at(-1).label, '显示另外 5 项')
+  assert.ok(collapseBtn(tree), 'early collapse button appears after first +5 step')
+
+  // Step 2: 8 -> 13 with "展开全部剩余 3 项" + early collapse button.
+  folds.at(-1).onToggle()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.type === 'a').length, 13)
+  assert.equal(folds.at(-1).label, '展开全部剩余 3 项')
+  assert.ok(collapseBtn(tree), 'early collapse button remains available before full expansion')
+
+  // Early collapse returns immediately to 3 rows.
+  collapseBtn(tree).props.onClick()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.type === 'a').length, 3)
+  assert.equal(folds.at(-1).label, '显示另外 5 项')
+
+  // Expand all the way: 3 -> 8 -> 13 -> 16.
+  folds.at(-1).onToggle()
+  tree = draw()
+  folds.at(-1).onToggle()
+  tree = draw()
+  folds.at(-1).onToggle()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.type === 'a').length, 16)
+  assert.equal(folds.at(-1).label, '收起')
+  assert.equal(collapseBtn(tree), undefined)
 
   draw.unmount()
   h.restore()
@@ -423,9 +481,9 @@ test('strips markdown decorators and placeholders, and immediately overrides wit
   })
 
   // Before metadata returns: placeholders fall back consistently; markdown decorators stripped from real title.
-  // Ordered by dimension groups: task -> bug -> story.
+  // Ordered newest first in the flat list: bug -> story -> task.
   let anchors = findAll(draw(), n => n.type === 'a')
-  assert.deepEqual(anchors.map(a => textOf(a)), ['修复 构建 脚本', '缺陷 #556677', '需求 #456'])
+  assert.deepEqual(anchors.map(a => textOf(a)), ['缺陷 #556677', '需求 #456', '修复 构建 脚本'])
 
   // Metadata returns real titles for placeholders, and an empty/placeholder title for taskUrl (must not erase real title).
   resolveMeta(response(200, {
@@ -443,9 +501,9 @@ test('strips markdown decorators and placeholders, and immediately overrides wit
   assert.deepEqual(
     anchors.map(a => [textOf(a), a.props['aria-label']]),
     [
-      ['修复 构建 脚本', '任务，修复 构建 脚本，开发中'],
       ['登录态过期偶发白屏', '缺陷，登录态过期偶发白屏，已解决'],
       ['资料卡 TAPD 状态对齐', '需求，资料卡 TAPD 状态对齐，已实现'],
+      ['修复 构建 脚本', '任务，修复 构建 脚本，开发中'],
     ],
   )
 
@@ -839,7 +897,7 @@ test('works with same-origin fetch when transport is absent and clears stale dis
   h.restore()
 })
 
-test('supports top dimension filter pills with toggle/all reset, empty dimension copy, and partner-board semantics', async () => {
+test('supports top dimension filter pills with toggle/all reset, empty dimension copy, and shared partner-board structure', async () => {
   const transport = makeTransport('local', async () => response(200, { rows: [] }))
   const h = createHarness({ transport })
   const TapdSection = h.entryById('kode-tapd-links').component
@@ -857,26 +915,29 @@ test('supports top dimension filter pills with toggle/all reset, empty dimension
   let tree = draw()
   await flush()
 
+  assert.equal(tree.props.className, 'kode-session-bot-board')
   const filterBar = findOne(tree, n => n.props?.role === 'group' && n.props?.['aria-label'] === '按类型筛选')
   assert.ok(filterBar, 'filter bar exposes role=group and accessible label')
+  assert.equal(filterBar.props.className, 'kode-session-bot-counts')
   const pills = root => findAll(root, n => n.type === 'button' && n.props && 'data-tapd-filter' in n.props)
   const pillByKey = (root, key) => pills(root).find(p => p.props['data-tapd-filter'] === key)
 
   // Initial state: 全部 active, 任务=0 / 缺陷=2 / 需求=1, and no 其他 pill when no unknown types exist.
-  assert.deepEqual(pills(tree).map(p => [p.props['data-tapd-filter'], textOf(p), p.props['aria-pressed']]), [
-    ['all', '全部 3', true],
-    ['task', '任务 0', false],
-    ['bug', '缺陷 2', false],
-    ['story', '需求 1', false],
+  assert.deepEqual(pills(tree).map(p => [p.props['data-tapd-filter'], textOf(p), p.props['aria-pressed'], p.props.className]), [
+    ['all', '全部 3', true, 'kode-kanban-pill is-filter-btn is-slate'],
+    ['task', '任务 0', false, 'kode-kanban-pill is-filter-btn is-blue'],
+    ['bug', '缺陷 2', false, 'kode-kanban-pill is-filter-btn is-rose'],
+    ['story', '需求 1', false, 'kode-kanban-pill is-filter-btn is-green'],
   ])
-  assert.deepEqual(findAll(tree, n => n.props && 'data-tapd-group' in n.props).map(g => g.props['data-tapd-group']), ['bug', 'story'])
+  assert.equal(findAll(tree, n => n.props && 'data-tapd-group' in n.props).length, 0)
+  assert.ok(findOne(tree, n => n.props?.className === 'kode-session-bot-list'))
+  assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['内存泄漏', '看板改造需求', '白屏问题'])
 
   // Click 缺陷 -> filters to bug only.
   pillByKey(tree, 'bug').props.onClick()
   tree = draw()
   assert.equal(pillByKey(tree, 'all').props['aria-pressed'], false)
   assert.equal(pillByKey(tree, 'bug').props['aria-pressed'], true)
-  assert.deepEqual(findAll(tree, n => n.props && 'data-tapd-group' in n.props).map(g => g.props['data-tapd-group']), ['bug'])
   assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['内存泄漏', '白屏问题'])
 
   // Click 缺陷 again -> toggles back to 全部.
@@ -884,16 +945,17 @@ test('supports top dimension filter pills with toggle/all reset, empty dimension
   tree = draw()
   assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true)
   assert.equal(pillByKey(tree, 'bug').props['aria-pressed'], false)
-  assert.deepEqual(findAll(tree, n => n.props && 'data-tapd-group' in n.props).map(g => g.props['data-tapd-group']), ['bug', 'story'])
+  assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['内存泄漏', '看板改造需求', '白屏问题'])
 
-  // Click empty dimension 任务 0 -> shows empty state copy.
+  // Click empty dimension 任务 0 -> shows shared .kode-session-bot-empty empty state.
   pillByKey(tree, 'task').props.onClick()
   tree = draw()
   assert.equal(pillByKey(tree, 'task').props['aria-pressed'], true)
   assert.equal(findAll(tree, n => n.type === 'a').length, 0)
-  assert.equal(textOf(findOne(tree, n => /\bkode-tapd-empty\b/.test(n.props?.className ?? ''))), '当前筛选条件下暂无单据。')
+  const emptyNode = findOne(tree, n => n.props?.className === 'kode-secondary kode-session-bot-empty')
+  assert.equal(textOf(emptyNode), '当前筛选条件下暂无单据。')
 
-  // Click 全部 -> restores full grouped view.
+  // Click 全部 -> restores flat list.
   pillByKey(tree, 'all').props.onClick()
   tree = draw()
   assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true)
@@ -903,7 +965,7 @@ test('supports top dimension filter pills with toggle/all reset, empty dimension
   h.restore()
 })
 
-test('classifies unknown/custom TAPD types into 其他 fallback dimension and recovers cleanly when last 其他 ticket is dismissed', async () => {
+test('classifies unknown/custom TAPD types into 其他 fallback dimension and sync-resets filterState via effect when last 其他 ticket disappears', async () => {
   const transport = makeTransport('local', async url => {
     if (String(url).startsWith('/api/kode/tapd-dismiss')) return response(200, { removed: true })
     return response(200, { rows: [] })
@@ -914,16 +976,17 @@ test('classifies unknown/custom TAPD types into 其他 fallback dimension and re
   const iterationUrl = 'https://tapd.woa.com/70139249/iterations/card_view/42'
   const epicUrl = 'https://tapd.cn/123/story/detail/88'
   const taskUrl = 'https://tapd.cn/123/task/detail/7'
-  const links = [
+  let links = [
     { url: taskUrl, title: '构建流水线', status: 'developing', devices: [] },
     { url: iterationUrl, devices: [] },
     { url: epicUrl, type: 'epic', title: '年度路线图', status: 'planning', devices: [] },
   ]
-  const draw = h.mount(TapdSection, {
+  const makeProps = () => ({
     sessionId: 'sess-other',
     useProjection: key => key === 'kodeTapdLinks' ? links : undefined,
     renderFactorySlot: () => null,
   })
+  const draw = h.mount(TapdSection, makeProps())
   let tree = draw()
   await flush()
 
@@ -944,7 +1007,7 @@ test('classifies unknown/custom TAPD types into 其他 fallback dimension and re
   assert.equal(pillByKey(tree, 'other').props['aria-pressed'], true)
   assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['年度路线图', '其他 #42'])
 
-  // Dismiss both 其他 items while filtered to 其他 -> pill disappears and filter falls back to 全部 without orphaned state.
+  // Dismiss both 其他 items while filtered to 其他 -> pill disappears and effect resets filterState to all.
   findAll(tree, n => n.props?.['data-row-part'] === 'remove')[0].props.onClick({})
   await flush()
   tree = draw()
@@ -956,6 +1019,98 @@ test('classifies unknown/custom TAPD types into 其他 fallback dimension and re
   assert.equal(pillByKey(tree, 'other'), undefined, '其他 pill hides when count drops to 0')
   assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true, 'activeFilter resets to all cleanly')
   assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['构建流水线'])
+
+  // P3 regression: when a brand-new unknown ticket arrives later in the same session, filter stays on 全部
+  // rather than snapping back to 其他 (proving filterState was actually reset by effect, not merely masked).
+  links = [
+    ...links,
+    { url: 'https://tapd.woa.com/70139249/iterations/card_view/99', title: '新迭代卡片', devices: [] },
+  ]
+  tree = draw(makeProps())
+  assert.equal(textOf(pillByKey(tree, 'other')), '其他 1', '其他 pill reappears for newly arrived unknown ticket')
+  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true, 'filter remains on 全部 after new 其他 ticket arrives')
+  assert.equal(pillByKey(tree, 'other').props['aria-pressed'], false, 'does not auto-snap back to 其他')
+  assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['新迭代卡片', '构建流水线'])
+
+  draw.unmount()
+  h.restore()
+})
+
+test('flat list preserves cross-dimension sibling focus handoff on row dismissal', async () => {
+  const transport = makeTransport('local', async url => {
+    if (String(url).startsWith('/api/kode/tapd-dismiss')) return response(200, { removed: true })
+    return response(200, { rows: [] })
+  })
+  const h = createHarness({ transport })
+  const TapdSection = h.entryById('kode-tapd-links').component
+
+  const links = [
+    { url: 'https://tapd.cn/123/task/detail/1', title: '跨维度任务', devices: [] },
+    { url: 'https://tapd.cn/123/bug/detail/2', title: '跨维度缺陷', devices: [] },
+    { url: 'https://tapd.cn/123/story/detail/3', title: '跨维度需求', devices: [] },
+  ]
+  const draw = h.mount(TapdSection, {
+    sessionId: 'sess-focus',
+    useProjection: key => key === 'kodeTapdLinks' ? links : undefined,
+    renderFactorySlot: () => null,
+  })
+  let tree = draw()
+  await flush()
+
+  // Extract direct panel-row children from the real rendered .kode-session-bot-list (unwrapping Fragments only).
+  const unwrapFragments = node => {
+    if (node == null || typeof node !== 'object') return []
+    if (Array.isArray(node)) return node.flatMap(unwrapFragments)
+    if (node.type === Symbol.for('react.fragment')) return (node.children ?? []).flatMap(unwrapFragments)
+    return [node]
+  }
+  const buildSiblingDom = root => {
+    const listWrap = findOne(root, n => n.props?.className === 'kode-session-bot-list')
+    assert.ok(listWrap, 'flat .kode-session-bot-list exists')
+    const directChildren = (listWrap.children ?? []).flatMap(unwrapFragments)
+    const rowNodes = directChildren.filter(n => n.props && 'data-kode-panel-row' in n.props)
+    assert.equal(rowNodes.length, findAll(root, n => n.type === 'a').length, 'all rows are direct siblings inside .kode-session-bot-list')
+    const focused = []
+    const domRows = rowNodes.map(rowNode => {
+      const label = textOf(findOne(rowNode, n => n.type === 'a'))
+      const removeBtn = findOne(rowNode, n => n.props?.['data-row-part'] === 'remove')
+      return {
+        label,
+        removeBtn,
+        nextElementSibling: null,
+        previousElementSibling: null,
+        matches: sel => /data-kode-panel-row|data-session-panel-row/.test(sel),
+        querySelector: sel => sel === '[data-row-part=body]' ? { focus() { focused.push(label) } } : null,
+      }
+    })
+    for (let i = 0; i < domRows.length; i++) {
+      domRows[i].previousElementSibling = domRows[i - 1] ?? null
+      domRows[i].nextElementSibling = domRows[i + 1] ?? null
+    }
+    return { domRows, focused }
+  }
+
+  // Rendered newest-first across dimensions: 跨维度需求 (story) -> 跨维度缺陷 (bug) -> 跨维度任务 (task).
+  let dom = buildSiblingDom(tree)
+  assert.deepEqual(dom.domRows.map(r => r.label), ['跨维度需求', '跨维度缺陷', '跨维度任务'])
+
+  // Dismissing the first row (story) shifts focus across dimensions to nextElementSibling (bug).
+  dom.domRows[0].removeBtn.props.onClick({
+    currentTarget: { closest: () => dom.domRows[0] },
+  })
+  await flush()
+  assert.deepEqual(dom.focused, ['跨维度缺陷'], 'deleting story focuses adjacent bug row via nextElementSibling')
+
+  tree = draw()
+  dom = buildSiblingDom(tree)
+  assert.deepEqual(dom.domRows.map(r => r.label), ['跨维度缺陷', '跨维度任务'])
+
+  // Dismissing the last row (task) shifts focus across dimensions to previousElementSibling (bug).
+  dom.domRows[1].removeBtn.props.onClick({
+    currentTarget: { closest: () => dom.domRows[1] },
+  })
+  await flush()
+  assert.deepEqual(dom.focused, ['跨维度缺陷'], 'deleting trailing task focuses preceding bug row via previousElementSibling')
 
   draw.unmount()
   h.restore()
@@ -1017,7 +1172,7 @@ test('resets active dimension filter immediately on session switch and host swit
   h.restore()
 })
 
-test('bundled client stylesheet includes light/dark [data-ticket-tone], .kode-tapd-remove*, and kanban board styles', () => {
+test('bundled client stylesheet includes light/dark [data-ticket-tone], .kode-tapd-remove*, shared partner-board styles, and removes TAPD group box styles', () => {
   assert.match(source, /\.kode-tapd-symbol\{position:relative;display:inline-flex\}/)
   assert.match(source, /\[data-ticket-tone=pending\]\{--kode-ticket-badge:#bf8700\}/)
   assert.match(source, /\[data-ticket-tone=verify\]\{--kode-ticket-badge:#0969da;/)
@@ -1028,11 +1183,12 @@ test('bundled client stylesheet includes light/dark [data-ticket-tone], .kode-ta
   assert.match(source, /body\[data-ds-dark-theme\] :is\(\[data-ticket-tone=closed\],\[data-ticket-tone=custom\]\)\{--kode-ticket-badge:#7d8590\}/)
   assert.match(source, /\.kode-tapd-remove\{z-index:2\}/)
   assert.match(source, /\.kode-tapd-remove-error\{[^}]*color:var\(--dsw-alias-state-error-primary\)\}/)
-  assert.match(source, /\.kode-tapd-board\{display:flex;flex-direction:column;gap:8px;min-width:0\}/)
-  assert.match(source, /\.kode-tapd-counts\{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:0 6px\}/)
-  assert.match(source, /\.kode-tapd-group\{[^}]*background:var\(--dsw-alias-bg-module-platform\)/)
-  assert.match(source, /\.kode-tapd-group\.is-blue\{/)
-  assert.match(source, /\.kode-tapd-group\.is-rose\{/)
-  assert.match(source, /\.kode-tapd-group\.is-green\{/)
-  assert.match(source, /body\[data-ds-dark-theme\] \.kode-tapd-filter-pill\.is-blue\{/)
+  // Reuses shared partner-board flat layout & filter pills directly.
+  assert.match(source, /\.kode-session-bot-board,\.kode-session-bot-connectors\{display:flex;flex-direction:column;gap:8px\}/)
+  assert.match(source, /\.kode-session-bot-counts\{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:0 6px\}/)
+  assert.match(source, /\.kode-session-bot-list\{display:flex;flex-direction:column;gap:0;min-width:0\}/)
+  assert.match(source, /\.kode-session-bot-empty\{margin:0;padding:0 6px;font-size:12px\}/)
+  assert.match(source, /\.kode-kanban-pill\.is-filter-btn\{/)
+  // No duplicate colored TAPD group boxes or TAPD-specific board styles remain.
+  assert.doesNotMatch(source, /\.kode-tapd-board\b|\.kode-tapd-counts\b|\.kode-tapd-filter-pill\b|\.kode-tapd-groups?\b|\.kode-tapd-group-|\.kode-tapd-empty\b/)
 })
