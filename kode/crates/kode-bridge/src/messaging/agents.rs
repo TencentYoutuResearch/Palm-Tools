@@ -370,6 +370,27 @@ fn catalog_document(hub: &Hub, value: &Value) -> Result<Catalog> {
     Ok(catalog)
 }
 
+pub(crate) async fn bot_extension_args(
+    hub: &Arc<Hub>, backend: &str, profile_id: Option<&str>, bot: &str, child: bool,
+    allowed_plugins: Option<&[String]>,
+) -> Result<Vec<String>> {
+    let (_, roster) = super::bots::roster(hub)?;
+    if !roster.bots.iter().any(|entry| entry.id == bot) {
+        bail!("unknown bot");
+    }
+    let document = super::agent_authority::document(hub).await?;
+    let Some(profile) = document["value"]["profiles"].as_array().into_iter().flatten()
+        .find(|profile| match profile_id {
+            Some(id) => profile["id"] == id,
+            None => profile["id"] == backend || document["value"]["desktop_ids"]
+                .get(profile["id"].as_str().unwrap_or_default()).is_some_and(|key| key == backend),
+        })
+    else {
+        return Ok(Vec::new());
+    };
+    super::extensions::launch_args_filtered(hub, profile, Some(bot), child, allowed_plugins, true)
+}
+
 /// Resolve an exact active profile ID. desktop_ids retains old IDs after
 /// deletion, so the mapping by itself cannot establish a current identity.
 pub(crate) fn desktop_profile_key(value: &Value, id: &str) -> Result<String> {

@@ -11,6 +11,31 @@ use tokio::{process::Command, sync::Mutex, time::timeout};
 
 static LOGIN: Mutex<()> = Mutex::const_new(());
 
+type Probe = Arc<Mutex<Option<(std::time::Instant, Vec<Value>)>>>;
+
+#[derive(Default)]
+pub(super) struct StatusCache(parking_lot::Mutex<std::collections::HashMap<[u8; 32], Probe>>);
+
+impl StatusCache {
+    fn entry(&self, source: &Value, profile: &Value, target: &str, input: &Value) -> Probe {
+        use sha2::{Digest, Sha256};
+        let key = Sha256::digest(json!([source, profile, target, input["packageKey"]]).to_string()).into();
+        let mut entries = self.0.lock();
+        entries.retain(|_, probe| {
+            Arc::strong_count(probe) > 1 || probe.try_lock().is_ok_and(|value| {
+                value.as_ref().is_some_and(|(time, _)| time.elapsed() < Duration::from_secs(10))
+            })
+        });
+        entries.entry(key).or_default().clone()
+    }
+
+    pub(super) fn invalidate(&self) {
+        self.0.lock().clear();
+    }
+}
+
+static CLAUDE_PROBES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
 #[cfg(target_os = "macos")]
 fn authorization_url(line: &str) -> Option<url::Url> {
     let url = url::Url::parse(line.trim()).ok()?;
@@ -275,7 +300,9 @@ pub(super) async fn execute(hub: &Arc<Hub>, input: &Value) -> Result<Value> {
         return Ok(json!({"interactive":interactive}));
     }
     let _lease = LOGIN.try_lock().context("另一个 MCP 授权正在进行")?;
-    let attempted = request.rows(hub, input, bot.clone(), true).await?;
+    let attempted = request.rows(hub, input, bot.clone(), true).await;
+    hub.extensions.auth_status.invalidate();
+    let attempted = attempted?;
     // A changed grant must not let a different registry confirm this login.
     let agents = if agent_authority::node(hub)?.is_some() {
         agent_authority::document(hub).await?
@@ -430,44 +457,28 @@ impl McpRequest {
                         || p["path"] == input["packageKey"])
             });
         }
-        let kind = profile["type"].as_str().context("Agent 类型缺失")?;
-        let mut rows = if kind == "antigravity" {
-            let mut global = source.clone();
-            if let Some(packages) = global["packages"].as_array_mut() {
-                packages.retain(|pkg| {
-                    extensions::scope::effective(&self.source, pkg["path"].as_str())["mode"]
-                        != "selected"
-                });
+        for plugins in source["stagedPlugins"].as_object_mut().into_iter().flat_map(|m| m.values_mut()) {
+            if let Some(plugins) = plugins.as_array_mut() {
+                plugins.retain(|p| allowed(p["packageKey"].as_str()));
             }
-            let home = hub.extensions.home.clone();
-            let profile = profile.clone();
-            let target = self.target.clone();
-            let mut rows = tokio::task::spawn_blocking(move || {
-                extension_antigravity::mcp_rows(&profile, &home, &target, &global)
-            })
-            .await??;
-            if !login && bot.is_some() {
-                if let Some(packages) = source["packages"].as_array_mut() {
-                    packages.retain(|pkg| {
-                        extensions::scope::effective(&self.source, pkg["path"].as_str())["mode"]
-                            == "selected"
-                    });
-                }
-                rows.extend(query(hub, &source, &self.profile, input, false).await?);
-            }
+        }
+        let cache = (!login && input["action"] != "mcp-login")
+            .then(|| hub.extensions.auth_status.entry(&source, profile, &self.target, input));
+        let mut cached = match &cache {
+            Some(entry) => Some(entry.lock().await),
+            None => None,
+        };
+        let existing = cached.as_ref().and_then(|entry| entry.as_ref())
+            .filter(|(time, _)| time.elapsed() < Duration::from_secs(10))
+            .map(|(_, rows)| rows.clone());
+        let mut rows = if let Some(rows) = existing {
             rows
         } else {
-            let mut plugins = source["plugins"][kind].as_array().cloned().unwrap_or_default();
-            plugins.extend(
-                source["stagedPlugins"][kind]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|p| allowed(p["packageKey"].as_str()))
-                    .cloned(),
-            );
-            source["plugins"][kind] = json!(plugins);
-            query(hub, &source, profile, input, login).await?
+            let rows = self.probe(hub, input, source, &allowed, login).await?;
+            if let Some(entry) = &mut cached {
+                **entry = Some((std::time::Instant::now(), rows.clone()));
+            }
+            rows
         };
         if let Some(id) = bot {
             for row in &mut rows {
@@ -476,6 +487,42 @@ impl McpRequest {
         }
         Ok(rows)
     }
+
+    async fn probe(
+        &self, hub: &Hub, input: &Value, mut source: Value,
+        allowed: &impl Fn(Option<&str>) -> bool, login: bool,
+    ) -> Result<Vec<Value>> {
+        let profile = &self.profile;
+        let kind = profile_kind(profile);
+        if kind == "antigravity" {
+            let home = hub.extensions.home.clone();
+            let profile = profile.clone();
+            let target = self.target.clone();
+            return tokio::task::spawn_blocking(move || {
+                extension_antigravity::mcp_rows(&profile, &home, &target, &source)
+            }).await?;
+        }
+        let mut plugins = source["plugins"][kind].as_array().cloned().unwrap_or_default();
+        plugins.extend(source["stagedPlugins"][kind].as_array().into_iter().flatten()
+            .filter(|p| allowed(p["packageKey"].as_str())).cloned());
+        source["plugins"][kind] = json!(plugins);
+        query(hub, &source, profile, input, login).await
+    }
+
+}
+
+fn profile_kind(profile: &Value) -> &str {
+    let kind = profile["type"].as_str().unwrap_or("");
+    if kind == "custom" && profile["protocol"] == "codex" {
+        "codex"
+    } else {
+        kind
+    }
+}
+
+async fn read_endpoint(path: &str, kind: &str, name: &str) -> Result<Option<String>> {
+    let (path, kind, name) = (path.to_owned(), kind.to_owned(), name.to_owned());
+    Ok(tokio::task::spawn_blocking(move || extension_files::mcp_endpoint(Path::new(&path), &kind, &name)).await?)
 }
 
 async fn query(
@@ -485,7 +532,7 @@ async fn query(
     input: &Value,
     login: bool,
 ) -> Result<Vec<Value>> {
-    let kind = profile["type"].as_str().unwrap_or("");
+    let kind = profile_kind(profile);
     let release_root = hub
         .extensions
         .root
@@ -493,14 +540,61 @@ async fn query(
         .join(source["id"].as_str().context("missing source id")?)
         .join("releases")
         .join(source["release"].as_str().context("请先同步此来源")?)
-        .join("package")
-        .canonicalize()?;
+        .join("package");
+    let release_root = tokio::task::spawn_blocking(move || release_root.canonicalize()).await??;
     let mut catalog: Option<Vec<Value>> = None;
     let mut cursor_list: Option<String> = None;
     let mut rows = vec![];
     let single = login || (input["action"] == "mcp-login" && input["partial"] == true);
     let mut matched = false;
     let grok = is_grok(profile);
+    // Both profiles and individual servers may share the same provider process limit.
+    let mut claude_results = std::collections::HashMap::new();
+    if matches!(kind, "claude" | "codebuddy") {
+        let wrapper = profile["executable"].as_str().and_then(|exe| Path::new(exe).file_stem())
+            .is_some_and(|name| name == "tclaude");
+        let work = source["packages"].as_array().into_iter().flatten().filter(|pkg| {
+            pkg["enabled"] != false && (!single || input["packageKey"] == pkg["path"])
+        }).flat_map(|pkg| {
+            pkg["mcp"].as_array().into_iter().flatten().filter_map(move |server| {
+                let name = server["name"].as_str()?;
+                (server["type"] != "stdio" && (!single || input["name"] == name))
+                    .then_some((&pkg["path"], name))
+            })
+        });
+        let mut probes = stream::iter(work).map(|(key, name)| {
+            let release_root = &release_root;
+            async move {
+                let plugin = source["plugins"][kind].as_array().into_iter().flatten().find(|plugin| {
+                    key.as_str().zip(plugin["path"].as_str())
+                        .is_some_and(|(key, path)| Path::new(path) == release_root.join(key))
+                });
+                let Some(plugin) = plugin else { return Ok(None); };
+                let path = plugin["path"].as_str().context("插件路径缺失")?;
+                let args = if wrapper { vec![] } else { vec!["--plugin-dir".into(), path.to_owned()] };
+                let identifier = format!("plugin:{}:{name}", plugin["name"].as_str().unwrap_or(""));
+                let mut get = args.clone();
+                get.extend(["mcp".into(), "get".into(), identifier.clone()]);
+                let endpoint = if wrapper { read_endpoint(path, kind, name).await? } else { None };
+                let _permit = CLAUDE_PROBES.acquire().await?;
+                let status = cli(profile, &get, 15, true).await.ok().map(|text| {
+                    if wrapper {
+                        let url = text.lines().find_map(|line| line.trim().strip_prefix("URL:")).map(str::trim);
+                        if endpoint.is_none() || url != endpoint.as_deref() {
+                            return "manual";
+                        }
+                    }
+                    claude_status(&text)
+                }).unwrap_or("unknown");
+                Ok::<_, anyhow::Error>(Some(((key.as_str().unwrap_or_default(), name), (args, identifier, status))))
+            }
+        }).buffer_unordered(4);
+        while let Some(probe) = probes.try_next().await? {
+            if let Some((key, result)) = probe {
+                claude_results.insert(key, result);
+            }
+        }
+    }
     for pkg in source["packages"].as_array().into_iter().flatten() {
         let key = &pkg["path"];
         if pkg["enabled"] == false || single && input["packageKey"] != *key {
@@ -529,6 +623,7 @@ async fn query(
             } else if let Some(plugin) = plugin {
                 let path = plugin["path"].as_str().context("插件路径缺失")?;
                 if kind == "codex" {
+                    status = "unregistered";
                     let entries = match &catalog {
                         Some(items) => items,
                         None => catalog.insert(
@@ -544,7 +639,7 @@ async fn query(
                             .unwrap_or_default(),
                         ),
                     };
-                    let endpoint = extension_files::mcp_endpoint(Path::new(path), kind, name);
+                    let endpoint = read_endpoint(path, kind, name).await?;
                     if let Some(row) = entries.iter().find(|r| {
                         r["name"] == name
                             && endpoint
@@ -556,9 +651,9 @@ async fn query(
                 } else if kind == "cursor" && grok {
                     let [(_, dir), _] = grok_environment(profile, &hub.extensions.home);
                     let dir = std::path::PathBuf::from(dir);
-                    let endpoint = extension_files::mcp_endpoint(Path::new(path), kind, name);
+                    let endpoint = read_endpoint(path, kind, name).await?;
                     if let (Some(url), Ok(config)) =
-                        (endpoint, std::fs::read_to_string(dir.join("config.toml")))
+                        (endpoint, tokio::fs::read_to_string(dir.join("config.toml")).await)
                     {
                         let entries = match &catalog {
                             Some(items) => items,
@@ -590,10 +685,10 @@ async fn query(
                         .as_str()
                         .map(std::path::PathBuf::from)
                         .unwrap_or_else(|| home.join(".cursor"));
-                    let config = std::fs::read(dir.join("mcp.json"))
+                    let config = tokio::fs::read(dir.join("mcp.json")).await
                         .ok()
                         .and_then(|s| serde_json::from_slice::<Value>(&s).ok());
-                    let endpoint = extension_files::mcp_endpoint(Path::new(path), kind, name);
+                    let endpoint = read_endpoint(path, kind, name).await?;
                     if endpoint.as_ref().is_some_and(|url| {
                         config
                             .as_ref()
@@ -609,43 +704,15 @@ async fn query(
                         };
                         status = cursor_status(list, name);
                     }
-                } else if kind == "claude" {
-                    // TClaude only dispatches its MCP command if "mcp" is argv[1].
-                    // For that registry, check the reported URL before authenticating.
-                    let wrapper = profile["executable"]
-                        .as_str()
-                        .and_then(|exe| Path::new(exe).file_stem())
-                        .is_some_and(|name| name == "tclaude");
-                    if !wrapper {
-                        args = vec!["--plugin-dir".into(), path.to_owned()];
-                    }
-                    identifier =
-                        format!("plugin:{}:{}", plugin["name"].as_str().unwrap_or(""), name);
-                    let mut get = args.clone();
-                    get.extend(["mcp".into(), "get".into(), identifier.clone()]);
-                    status = cli(profile, &get, 15, true)
-                        .await
-                        .ok()
-                        .map(|s| {
-                            if wrapper {
-                                let endpoint =
-                                    extension_files::mcp_endpoint(Path::new(path), kind, name);
-                                let url = s
-                                    .lines()
-                                    .find_map(|line| line.trim().strip_prefix("URL:"))
-                                    .map(str::trim);
-                                if endpoint.is_none() || url != endpoint.as_deref() {
-                                    return "manual";
-                                }
-                            }
-                            claude_status(&s)
-                        })
-                        .unwrap_or("unknown");
+                } else if let Some((get_args, id, result)) = claude_results.remove(&(key.as_str().unwrap_or_default(), name)) {
+                    args = get_args;
+                    identifier = id;
+                    status = result;
                 }
             }
             if login {
                 matched = true;
-                if status == "login-required" || grok_endpoint.is_some() {
+                if (status == "login-required" && kind != "codebuddy") || grok_endpoint.is_some() {
                     args.extend(["mcp".into(), "login".into(), "--".into(), identifier]);
                     cli(profile, &args, 120, false).await?;
                 } else if !matches!(status, "authorized" | "connected" | "not-required") {
@@ -655,6 +722,7 @@ async fn query(
             let mut row = json!({"packageKey":key,"name":name,"status":status});
             if let Some(url) = grok_endpoint {
                 row["canLogin"] = json!(true);
+                row["detail"] = json!("Grok CLI does not report OAuth status. Use the login action to authorize interactively.");
                 row["_endpoint"] = json!(url);
             }
             rows.push(row);
@@ -669,6 +737,20 @@ async fn query(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn status_cache_shares_live_probe_and_invalidates() {
+        let cache = StatusCache::default();
+        let source = json!({"id":"example"});
+        let profile = json!({"env":{"CODEX_HOME":"/fixture"}});
+        let input = json!({"packageKey":"."});
+        let entry = cache.entry(&source, &profile, "directory-fixture", &input);
+        let lease = entry.lock().await;
+        assert!(Arc::ptr_eq(&entry, &cache.entry(&source, &profile, "directory-fixture", &input)));
+        cache.invalidate();
+        assert!(!Arc::ptr_eq(&entry, &cache.entry(&source, &profile, "directory-fixture", &input)));
+        drop(lease);
+    }
 
     #[cfg(unix)]
     #[tokio::test]

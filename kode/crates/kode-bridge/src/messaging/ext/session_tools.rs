@@ -3435,6 +3435,14 @@ async fn exec_sessions_create_inner(
     if role_request.is_some() || effort.is_some() {
         create_payload["strict_selection"] = json!(true);
     }
+    if let Some(bot) = bot {
+        let allowed = super::super::extensions::child_plugin_ids(hub, &bot.id)?;
+        create_payload["bot_runtime"] = json!({
+            "botId": bot.id,
+            "child": true,
+            "allowedPluginIds": allowed,
+        });
+    }
     create_payload.as_object_mut().unwrap().extend(options);
 
     let (target_session_id, adopt_key, runtime_public_id, actual_runtime, dto) = if requested_runtime == "dsh" {

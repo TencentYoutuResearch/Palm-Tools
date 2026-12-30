@@ -21,6 +21,23 @@ struct MobileCreate {
     title: Option<String>,
     #[serde(default)]
     runtime: Option<String>,
+    #[serde(default)]
+    bot_runtime: Option<BotRuntime>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct BotRuntime {
+    #[serde(alias = "bot_id")]
+    bot_id: String,
+    #[serde(default = "default_child")]
+    child: bool,
+    #[serde(alias = "allowed_plugin_ids")]
+    allowed_plugin_ids: Option<Vec<String>>,
+}
+
+fn default_child() -> bool {
+    true
 }
 
 /// Build arguments only from the configured protocol and the target CLI's own catalogue.
@@ -684,7 +701,7 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
-            let (_, cfg, _, _) = ctx.launch_backend(&req.backend_key, resume_uuid.as_deref()).await
+            let (backend, cfg, _, profile_id) = ctx.launch_backend(&req.backend_key, resume_uuid.as_deref()).await
                 .map_err(|error| ApiError::BadRequest(format!("Backend is unavailable on this desktop: {error}")))?;
             if !cfg.is_enabled() || backend_probe::which(&cfg.command).is_none() {
                 return Err(ApiError::BadRequest("Backend is unavailable on this desktop".into()));
@@ -729,6 +746,15 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
                 .map(str::trim)
                 .filter(|s| !s.is_empty() && s.chars().count() <= 200)
                 .map(str::to_owned);
+            let extra_args = if let Some(runtime) = req.bot_runtime {
+                let hub = require_messaging_hub(&ctx)?;
+                Some(messaging::agents::bot_extension_args(
+                    &hub, &backend, profile_id.as_deref(), &runtime.bot_id, runtime.child,
+                    runtime.allowed_plugin_ids.as_deref(),
+                ).await.map_err(|error| ApiError::BadRequest(error.to_string()))?)
+            } else {
+                None
+            };
             let Json(mut dto) = create_session(
                 Extension(ctx.clone()),
                 Json(CreateSessionReq {
@@ -743,7 +769,7 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
                     permission_mode: req.permission_mode,
                     model: req.model,
                     memory_context: None,
-                    extra_args: None,
+                    extra_args,
                     reasoning_effort: req.reasoning_effort,
                     prompt: None,
                     headless: false,
@@ -806,6 +832,19 @@ fn map_ext_error(err: crate::messaging::ext::Error) -> ApiError {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => ApiError::Unauthorized,
         _ => ApiError::Internal(err.1),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn mobile_setup_bot_runtime_defaults_to_child_and_preserves_explicit_allowlist() {
+    let request: MobileCreate = serde_json::from_value(json!({
+        "backend_key":"claude",
+        "bot_runtime":{"botId":"partner","allowed_plugin_ids":[]}
+    })).unwrap();
+    let runtime = request.bot_runtime.unwrap();
+    assert_eq!(runtime.bot_id, "partner");
+    assert!(runtime.child);
+    assert_eq!(runtime.allowed_plugin_ids, Some(Vec::new()));
 }
 
 #[cfg(test)]
