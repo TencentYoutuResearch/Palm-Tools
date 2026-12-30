@@ -36,7 +36,7 @@ test('cold directory resolves projected, observed, indexed and registered local 
   let requests = 0
   const backendClient = { call: async (path, body, signal) => {
     if (path.endsWith('/node')) return { node_id: 'local' }
-    if (path.endsWith('/sessions')) {
+    if (path === '/api/v1/messaging/sessions?include_archived=true') {
       requests++
       assert.equal(body, undefined)
       assert.ok(signal instanceof AbortSignal)
@@ -305,4 +305,33 @@ test('deferred sidebar transcript checks batch via transcripts/check when suppor
   assert.equal(calls.filter(c => c.path.endsWith('/transcript')).length, 0)
   const listedIds = settled.hosts[0].sessions.map(s => s.nativeThreadId).filter(Boolean).sort()
   assert.deepEqual(listedIds, ['batch-0', 'batch-2', 'batch-4', 'batch-6', 'batch-8'])
+})
+
+test('fillMissingTitles requests /api/v1/messaging/sessions?include_archived=true so archived session titles do not degrade to fallback', async () => {
+  const archivedId = 'archived-session-1'
+  const ctx = context(true)
+  ctx.sessionController.list = async () => ({
+    items: [row(archivedId, 'deepseek', { projections: { values: { title: '未命名会话', modelSelection: { lastUsed: { provider: 'deepseek' } } } } })],
+  })
+  const calls = []
+  const backendClient = {
+    async call(path) {
+      calls.push(path)
+      if (path.endsWith('/session-index')) return { revision: 1, value: { gui: { tabs: [] } } }
+      if (path.endsWith('/workspaces')) return { revision: 1, value: { global: { archivedSessionIds: [archivedId], pinnedSessionIds: [] } } }
+      if (path.endsWith('/node')) return { node_id: 'here' }
+      if (path === '/api/v1/messaging/sessions?include_archived=true') {
+        return {
+          sessions: [
+            { address: { node_id: 'here', session_id: archivedId }, title: '历史归档会话真实标题', online: false },
+          ],
+        }
+      }
+      throw new Error(`unexpected call: ${path}`)
+    },
+  }
+  const dir = await hostDirectory(ctx, { backendClient })
+  assert.ok(calls.includes('/api/v1/messaging/sessions?include_archived=true'))
+  const found = dir.sessions.find(s => s.id === archivedId)
+  assert.equal(found?.title, '历史归档会话真实标题')
 })

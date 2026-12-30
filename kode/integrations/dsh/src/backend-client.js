@@ -55,6 +55,12 @@ export class BackendClient {
     const timeoutMs = path.startsWith('/api/v1/hosts/') && path.endsWith('/exec') ? 900000
       : path.startsWith('/api/v1/hosts/') && path.endsWith('/upload') ? 600000
       : path === '/api/v1/messaging/workbench/bot-tasks' && body?.action === 'approve' ? 330000
+      : path === '/api/v1/messaging/workbench/bot-tasks' && body?.action === 'upsert' ? 30000
+      // Creating a session (optionally with a fresh git worktree + agent startup) can
+      // legitimately exceed 15 s; aborting too early causes duplicate 0-turn retries.
+      : path === '/api/v1/messaging/session-tools/call' && body?.name === 'kode_sessions_create' ? (body?.arguments?.worktree ? 90000 : 60000)
+      : path === '/api/v1/messaging/session-tools/call' && body?.name === 'bot_task_update' ? 30000
+      : path === '/api/v1/messaging/messages' && body?.managed_assignment === true ? 30000
       : path === '/api/v1/messaging/memory/git/sync' ? 180000
       : path === '/api/v1/messaging/workbench/agent-hub' ? 600000
       : ['/api/v1/messaging/workbench/documents/agents', '/api/v1/messaging/workbench/agent-bindings'].includes(path) ? 45_000
@@ -68,6 +74,7 @@ export class BackendClient {
       // A full ledger scan can outlive the usual timeout. Keep its single-flight
       // request alive rather than repeatedly starting scans on the Rust server.
       : body === undefined && path.split('?')[0] === '/api/v1/messaging/worktrees' ? 180000
+      : path === '/api/v1/messaging/worktrees/create' ? 60000
       : path.startsWith('/api/v1/messaging/worktrees') ? 45000
       // The first runtime publication carries the whole directory in one batch.
       : path === '/api/v1/messaging/runtime/publish' ? 60000

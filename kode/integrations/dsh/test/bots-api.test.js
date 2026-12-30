@@ -1856,3 +1856,88 @@ test('sync_main respects reload_process:true and sync_bot_sessions reloads activ
   assert.equal(permissionWrites.some(w => w.sessionId === childBusyReadOnlyId), false)
   assert.equal(prompted.some(p => p.sessionId === childBusyReadOnlyId), false)
 })
+
+test('bots API exposes roster revision, preserves evolution on upsert/delegation-reset, and enforces expected_version with HTTP 409', async () => {
+  const evolution = {
+    charter: '持续监控代码质量与回归风险',
+    signals: [{ kind: 'git', reference: 'main' }],
+    trust_overrides: { docs: 'l3' },
+    daily_attention_cap: 4,
+    category_cooldown_ms: { docs: 600000 },
+  }
+  let revision = 7
+  let bot = {
+    id: 'b-evo',
+    name: 'Evo Partner',
+    backend_key: 'claude',
+    delegation: { enabled: true, triggerPrompt: '自定义规则', roles: [] },
+    evolution: structuredClone(evolution),
+  }
+  const forwarded = []
+  let forceBackendConflict = false
+  const request = botsRequest({ kodeAgents: runtime }, {
+    call: async (_path, body) => {
+      if (body?.action === 'upsert') {
+        forwarded.push(structuredClone(body))
+        if (forceBackendConflict || (body.expected_version !== undefined && body.expected_version !== revision)) {
+          throw Object.assign(new Error('kode backend (409): configuration changed; reload before saving'), { status: 409 })
+        }
+        revision++
+        bot = { ...body.bot }
+        return { saved_id: bot.id }
+      }
+      return { revision, bots: [structuredClone(bot)], workspaces: {}, effective_prompts: {} }
+    },
+  })
+
+  // 1) GET /api/kode/bots exposes roster revision and evolution
+  const initial = await request(null)
+  assert.equal(initial.statusCode, 200)
+  assert.equal(initial.body.revision, 7)
+  assert.deepEqual(initial.body.bots[0].evolution, evolution)
+
+  // 2) Stale expected_version is rejected with HTTP 409 before overwriting
+  const stale = await request({
+    action: 'upsert',
+    expected_version: 6,
+    bot: { ...bot, delegation: null },
+  })
+  assert.equal(stale.statusCode, 409)
+  assert.equal(stale.body.revision, 7)
+  assert.match(stale.body.error, /伙伴配置已在别处更新/)
+  assert.equal(forwarded.length, 0)
+
+  // 3) Matching expected_version resets delegation to null while preserving evolution
+  const reset = await request({
+    action: 'upsert',
+    expected_version: 7,
+    bot: { id: bot.id, name: bot.name, backend_key: bot.backend_key, delegation: null, evolution },
+  })
+  assert.equal(reset.statusCode, 200)
+  assert.equal(reset.body.revision, 8)
+  assert.equal(forwarded.length, 1)
+  assert.equal(forwarded[0].expected_version, 7)
+  assert.equal(forwarded[0].bot.delegation, null)
+  assert.deepEqual(forwarded[0].bot.evolution, evolution)
+  assert.deepEqual(reset.body.bots[0].evolution, evolution)
+
+  // 4) Legacy/partial upsert omitting evolution still preserves existing evolution on the server
+  const omitted = await request({
+    action: 'upsert',
+    expected_version: 8,
+    bot: { id: bot.id, name: 'Evo Renamed', backend_key: bot.backend_key },
+  })
+  assert.equal(omitted.statusCode, 200)
+  assert.equal(omitted.body.revision, 9)
+  assert.deepEqual(forwarded[1].bot.evolution, evolution)
+
+  // 5) Backend-level 409 race (between pre-read and commit) propagates cleanly as HTTP 409
+  forceBackendConflict = true
+  const raced = await request({
+    action: 'upsert',
+    expected_version: 9,
+    bot: { id: bot.id, name: 'Race', backend_key: bot.backend_key, evolution },
+  })
+  assert.equal(raced.statusCode, 409)
+  assert.match(raced.body.error, /伙伴配置已在别处更新/)
+})
