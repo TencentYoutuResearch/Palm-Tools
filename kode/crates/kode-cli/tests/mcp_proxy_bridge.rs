@@ -117,15 +117,21 @@ async fn cli_mcp_proxy_reads_env_never_leaks_argv_and_propagates_live_cascade_re
         .unwrap();
     let endpoints = proxy.endpoints();
 
-    // Passing token or URL in argv must fail immediately with non-zero exit code.
-    let bad_status = Command::new(env!("CARGO_BIN_EXE_kode"))
-        .args(["--mcp-proxy", "--grant", &child.grant_id, "--token", &child.grant_token])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .unwrap();
-    assert!(!bad_status.success());
+    // Passing token, URL, or `-`-prefixed flag in `--server` argv must fail immediately.
+    for bad_args in [
+        vec!["--mcp-proxy", "--grant", &child.grant_id, "--token", &child.grant_token],
+        vec!["--mcp-proxy", "--grant", &child.grant_id, "--server", "--token=leak"],
+        vec!["mcp-proxy", "--grant", &child.grant_id, "--server=-bad"],
+    ] {
+        let bad_status = Command::new(env!("CARGO_BIN_EXE_kode"))
+            .args(&bad_args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!bad_status.success(), "bad argv {bad_args:?} must exit non-zero");
+    }
 
     // Spawn real `kode --mcp-proxy --grant <child_grant_id>` using env vars (preferring 0600 UDS on Unix).
     let broker_clone = broker.clone();

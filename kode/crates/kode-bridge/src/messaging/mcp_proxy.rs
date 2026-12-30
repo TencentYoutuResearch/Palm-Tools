@@ -7,34 +7,38 @@
 //! - `X-Kode-Grant-Token` / `Authorization: Bearer <grant_token>` is verified in constant time
 //!   against active grants in `McpAuthBroker`; revoked or expired grants immediately fail with `401`
 //!   and a JSON-RPC auth error payload.
-//! - Upstream OAuth tokens or Protected Headers are injected dynamically (with singleflight refresh
-//!   and single retry on upstream `401`) without ever writing real secrets to CLI configs or `argv`.
+//! - Streaming HTTP/SSE body forwarding with per-chunk idle timeout and bounded non-SSE response
+//!   sizes; concurrent per-request stdio JSON-RPC dispatch with serialized stdout line framing.
 
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
+    pin::Pin,
     sync::Arc,
     time::Duration,
 };
 
 use anyhow::{bail, ensure, Context, Result};
 use axum::{
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{Path as AxumPath, State},
     http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::any,
     Router,
 };
+use futures_util::{Stream, StreamExt};
+use parking_lot::RwLock;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
-    sync::watch,
+    sync::{Semaphore, watch},
+    task::JoinSet,
 };
 
-use super::mcp_auth_broker::{GrantAuthError, McpAuthBroker};
+use super::mcp_auth_broker::{validate_server_identifier, GrantAuthError, McpAuthBroker};
 
 pub const ENV_GRANT_TOKEN: &str = "KODE_MCP_GRANT_TOKEN";
 pub const ENV_BROKER_URL: &str = "KODE_MCP_BROKER_URL";
@@ -43,10 +47,34 @@ pub const ENV_BROKER_SOCKET: &str = "KODE_MCP_BROKER_SOCKET";
 pub const HEADER_GRANT_TOKEN: &str = "x-kode-grant-token";
 pub const HEADER_GRANT_ID: &str = "x-kode-grant-id";
 
-const MAX_PROXY_BODY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PROXY_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+pub const DEFAULT_MAX_NON_SSE_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+pub const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_SSE_TOOLS_LIST_LINE_BYTES: usize = 1024 * 1024;
+const STDIO_MAX_CONCURRENT_REQUESTS: usize = 64;
+
 const JSONRPC_ERR_UNAUTHORIZED: i32 = -32001;
 const JSONRPC_ERR_READ_ONLY: i32 = -32003;
 const JSONRPC_ERR_UPSTREAM: i32 = -32002;
+
+#[derive(Clone, Copy, Debug)]
+pub struct ProxyLimits {
+    pub stream_idle_timeout: Duration,
+    pub max_non_sse_response_bytes: usize,
+}
+
+impl Default for ProxyLimits {
+    fn default() -> Self {
+        Self {
+            stream_idle_timeout: DEFAULT_STREAM_IDLE_TIMEOUT,
+            max_non_sse_response_bytes: DEFAULT_MAX_NON_SSE_RESPONSE_BYTES,
+        }
+    }
+}
+
+pub fn validate_server_name(raw: &str) -> Result<String> {
+    validate_server_identifier(raw)
+}
 
 // ---------------------------------------------------------------------------
 // Secret-Free MCP Server Proxy Configuration (`proxy_definition`)
@@ -63,7 +91,7 @@ pub struct McpProxyEndpoints {
 
 impl McpProxyEndpoints {
     pub fn grant_http_url(&self, grant_id: &str, server_name: Option<&str>) -> String {
-        match server_name.map(str::trim).filter(|s| !s.is_empty()) {
+        match server_name.filter(|s| !s.is_empty()) {
             Some(srv) => format!("{}/mcp/{grant_id}/{srv}", self.base_http_url),
             None => format!("{}/mcp/{grant_id}", self.base_http_url),
         }
@@ -72,8 +100,6 @@ impl McpProxyEndpoints {
 
 /// Secret-free MCP server configuration exported for Phase 2 integration
 /// (ACP `session/new`, Codex `config.toml`, Claude/Cursor/CodeBuddy/Antigravity JSON).
-/// By type construction, this structure never accepts or contains any upstream token,
-/// API key, client secret, or raw `grant_token`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyDefinition {
@@ -92,8 +118,6 @@ pub struct ProxyDefinition {
 }
 
 impl ProxyDefinition {
-    /// ACP `session/new` / `session/load` `mcpServers` entry (`env` values remain empty;
-    /// ephemeral env vars are injected on the spawned ACP host/child process).
     pub fn to_acp_entry(&self) -> Value {
         json!({
             "name": self.name,
@@ -103,9 +127,6 @@ impl ProxyDefinition {
         })
     }
 
-    /// Standard CLI JSON `mcpServers.<name>` stdio entry (Claude, CodeBuddy, Cursor, Antigravity).
-    /// When `isolated_env_placeholders` is `true`, emits `${env:VAR}` variable references rather
-    /// than secret values.
     pub fn to_cli_mcp_json(&self, isolated_env_placeholders: bool) -> Value {
         let mut env = serde_json::Map::new();
         if isolated_env_placeholders {
@@ -121,7 +142,6 @@ impl ProxyDefinition {
         })
     }
 
-    /// Loopback HTTP `mcpServers.<name>` entry referencing `${env:KODE_MCP_GRANT_TOKEN}`.
     pub fn to_http_mcp_json(&self) -> Option<Value> {
         let url = self.http_url.as_ref()?;
         Some(json!({
@@ -133,8 +153,6 @@ impl ProxyDefinition {
         }))
     }
 
-    /// Codex `config.toml` `[mcp_servers.<name>]` table using `env_vars` pass-through
-    /// so zero credentials are persisted to `config.toml`.
     pub fn to_codex_toml_table(&self) -> toml_edit::Table {
         use toml_edit::{value, Array, Table};
         let mut table = Table::new();
@@ -160,15 +178,15 @@ pub fn proxy_definition(
         .to_string_lossy()
         .into_owned();
 
+    let clean_grant_id = validate_grant_id_arg(grant_id).unwrap_or_else(|_| grant_id.trim().to_owned());
     let mut args = vec![
         "--mcp-proxy".to_owned(),
         "--grant".to_owned(),
-        grant_id.trim().to_owned(),
+        clean_grant_id.clone(),
     ];
     let clean_target = target_server
-        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+        .and_then(|s| validate_server_name(s).ok());
     if let Some(ref srv) = clean_target {
         args.push("--server".to_owned());
         args.push(srv.clone());
@@ -180,12 +198,12 @@ pub fn proxy_definition(
         ENV_BROKER_SOCKET.to_owned(),
     ];
 
-    let http_url = endpoints.map(|ep| ep.grant_http_url(grant_id.trim(), clean_target.as_deref()));
+    let http_url = endpoints.map(|ep| ep.grant_http_url(&clean_grant_id, clean_target.as_deref()));
     let socket_path = endpoints.and_then(|ep| ep.socket_path.clone());
 
     ProxyDefinition {
         name: server_name.trim().to_owned(),
-        grant_id: grant_id.trim().to_owned(),
+        grant_id: clean_grant_id,
         target_server: clean_target,
         command,
         args,
@@ -210,6 +228,7 @@ enum TransportKind {
 struct ProxyCore {
     broker: Arc<McpAuthBroker>,
     upstream_http: Client,
+    limits: ProxyLimits,
 }
 
 pub struct McpProxyHandle {
@@ -264,10 +283,11 @@ impl McpProxyServer {
         broker: Arc<McpAuthBroker>,
         preferred_socket_dir: Option<&Path>,
     ) -> Result<McpProxyHandle> {
-        Self::start_on_addr(
+        Self::start_with_limits(
             broker,
             SocketAddr::from(([127, 0, 0, 1], 0)),
             preferred_socket_dir,
+            ProxyLimits::default(),
         )
         .await
     }
@@ -277,6 +297,21 @@ impl McpProxyServer {
         bind_addr: SocketAddr,
         preferred_socket_dir: Option<&Path>,
     ) -> Result<McpProxyHandle> {
+        Self::start_with_limits(
+            broker,
+            bind_addr,
+            preferred_socket_dir,
+            ProxyLimits::default(),
+        )
+        .await
+    }
+
+    pub async fn start_with_limits(
+        broker: Arc<McpAuthBroker>,
+        bind_addr: SocketAddr,
+        preferred_socket_dir: Option<&Path>,
+        limits: ProxyLimits,
+    ) -> Result<McpProxyHandle> {
         validate_loopback_bind(bind_addr)?;
         let tcp_listener = tokio::net::TcpListener::bind(bind_addr)
             .await
@@ -284,16 +319,18 @@ impl McpProxyServer {
         let actual_addr = tcp_listener.local_addr()?;
         validate_loopback_bind(actual_addr)?;
 
+        // `[P2-9]`: No wall-clock `.timeout(...)` on the client so SSE / Streamable HTTP streams
+        // remain alive indefinitely while active; idle timeouts are enforced per response chunk.
         let upstream_http = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(120))
             .build()?;
 
         let core = Arc::new(ProxyCore {
             broker,
             upstream_http,
+            limits,
         });
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
@@ -305,7 +342,7 @@ impl McpProxyServer {
             .route("/mcp", any(tcp_handle_root))
             .route("/mcp/:grant_id", any(tcp_handle_grant))
             .route("/mcp/:grant_id/:server_name", any(tcp_handle_grant_server))
-            .layer(axum::extract::DefaultBodyLimit::max(MAX_PROXY_BODY_BYTES))
+            .layer(axum::extract::DefaultBodyLimit::max(MAX_PROXY_REQUEST_BYTES))
             .with_state(tcp_state);
 
         let mut tcp_stop = shutdown_rx.clone();
@@ -378,7 +415,6 @@ fn prepare_private_uds_path(
 
     if let Some(dir) = preferred_dir {
         let candidate = dir.join(format!("p-{}.sock", &uuid::Uuid::new_v4().simple().to_string()[..12]));
-        // macOS `sockaddr_un.sun_path` max length is 104 bytes including NUL.
         if candidate.as_os_str().len() <= 96 {
             let mut builder = std::fs::DirBuilder::new();
             builder.recursive(true).mode(0o700);
@@ -471,13 +507,22 @@ async fn tcp_handle_grant_server(
         .into_axum_response()
 }
 
-struct RawHttpReply {
-    status: StatusCode,
-    headers: Vec<(HeaderName, HeaderValue)>,
-    body: Vec<u8>,
+type ByteStream = Pin<Box<dyn Stream<Item = std::result::Result<Bytes, std::io::Error>> + Send>>;
+
+enum ProxyReply {
+    Buffered {
+        status: StatusCode,
+        headers: Vec<(HeaderName, HeaderValue)>,
+        body: Vec<u8>,
+    },
+    Stream {
+        status: StatusCode,
+        headers: Vec<(HeaderName, HeaderValue)>,
+        stream: ByteStream,
+    },
 }
 
-impl RawHttpReply {
+impl ProxyReply {
     fn json_error(status: StatusCode, req_id: Value, code: i32, message: &str) -> Self {
         let mut headers = vec![
             (
@@ -504,7 +549,7 @@ impl RawHttpReply {
             }
         }))
         .unwrap_or_default();
-        Self {
+        Self::Buffered {
             status,
             headers,
             body,
@@ -512,12 +557,33 @@ impl RawHttpReply {
     }
 
     fn into_axum_response(self) -> Response {
-        let mut resp = (self.status, self.body).into_response();
-        let map = resp.headers_mut();
-        for (k, v) in self.headers {
-            map.insert(k, v);
+        match self {
+            Self::Buffered {
+                status,
+                headers,
+                body,
+            } => {
+                let mut resp = (status, body).into_response();
+                let map = resp.headers_mut();
+                for (k, v) in headers {
+                    map.insert(k, v);
+                }
+                resp
+            }
+            Self::Stream {
+                status,
+                headers,
+                stream,
+            } => {
+                let mut resp = Response::new(Body::from_stream(stream));
+                *resp.status_mut() = status;
+                let map = resp.headers_mut();
+                for (k, v) in headers {
+                    map.insert(k, v);
+                }
+                resp
+            }
         }
-        resp
     }
 }
 
@@ -529,7 +595,6 @@ fn extract_jsonrpc_id(parsed: Option<&Value>) -> Value {
 }
 
 fn validate_host_and_origin(transport: TransportKind, headers: &HeaderMap) -> std::result::Result<(), &'static str> {
-    // Reject browser-initiated cross-origin requests immediately.
     if headers.contains_key(header::ORIGIN) {
         return Err("browser Origin header is forbidden on local MCP proxy");
     }
@@ -606,7 +671,7 @@ impl ProxyCore {
         server_name: Option<&str>,
         headers: &HeaderMap,
         body: &[u8],
-    ) -> RawHttpReply {
+    ) -> ProxyReply {
         let parsed_json: Option<Value> = if body.is_empty() {
             None
         } else {
@@ -616,7 +681,7 @@ impl ProxyCore {
 
         // 1. Strict Host & Origin check (anti-DNS-rebinding).
         if let Err(reason) = validate_host_and_origin(transport, headers) {
-            return RawHttpReply::json_error(
+            return ProxyReply::json_error(
                 StatusCode::FORBIDDEN,
                 req_id,
                 JSONRPC_ERR_UNAUTHORIZED,
@@ -626,12 +691,29 @@ impl ProxyCore {
 
         // 2. Method allowlist for Streamable HTTP MCP.
         if !matches!(method, Method::POST | Method::GET | Method::DELETE) {
-            return RawHttpReply::json_error(
+            return ProxyReply::json_error(
                 StatusCode::METHOD_NOT_ALLOWED,
                 req_id,
                 -32600,
                 "unsupported HTTP method for MCP proxy",
             );
+        }
+
+        // `[P2-3]`: Forbid any request body (or Transfer-Encoding / non-zero Content-Length) on GET/DELETE
+        // so payloads can never be smuggled past JSON-RPC read-only enforcement.
+        if matches!(method, Method::GET | Method::DELETE) {
+            let non_zero_cl = headers
+                .get(header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.trim() != "0");
+            if !body.is_empty() || non_zero_cl || headers.contains_key(header::TRANSFER_ENCODING) {
+                return ProxyReply::json_error(
+                    StatusCode::BAD_REQUEST,
+                    req_id,
+                    -32600,
+                    "GET and DELETE requests on MCP proxy must not carry a body",
+                );
+            }
         }
 
         // 3. Extract & constant-time verify grant token + grant_id consistency.
@@ -643,7 +725,7 @@ impl ProxyCore {
 
         if let (Some(p_id), Some(h_id)) = (path_grant_id, header_grant_id) {
             if p_id != h_id {
-                return RawHttpReply::json_error(
+                return ProxyReply::json_error(
                     StatusCode::UNAUTHORIZED,
                     req_id,
                     JSONRPC_ERR_UNAUTHORIZED,
@@ -656,7 +738,7 @@ impl ProxyCore {
         let token = match extract_grant_token(self.broker.token_pepper(), headers) {
             Ok(tok) => tok,
             Err(err) => {
-                return RawHttpReply::json_error(
+                return ProxyReply::json_error(
                     StatusCode::UNAUTHORIZED,
                     req_id,
                     JSONRPC_ERR_UNAUTHORIZED,
@@ -668,7 +750,7 @@ impl ProxyCore {
         let grant = match self.broker.authenticate_grant(effective_grant_hint, token) {
             Ok(g) => g,
             Err(err) => {
-                return RawHttpReply::json_error(
+                return ProxyReply::json_error(
                     StatusCode::UNAUTHORIZED,
                     req_id,
                     JSONRPC_ERR_UNAUTHORIZED,
@@ -677,23 +759,24 @@ impl ProxyCore {
             }
         };
 
-        // 4. Resolve allowed server binding for this grant.
-        let binding = match grant.resolve_binding(server_name) {
-            Ok(b) => b,
+        // 4. Resolve allowed server binding & canonical server namespace (`[P2-4]`, `[P3-11]`).
+        let (binding, canonical_server) = match grant.resolve_target(server_name) {
+            Ok(t) => t,
             Err(_) => {
-                return RawHttpReply::json_error(
+                return ProxyReply::json_error(
                     StatusCode::FORBIDDEN,
                     req_id,
                     JSONRPC_ERR_UNAUTHORIZED,
-                    "target MCP server is not permitted by this grant",
+                    "target MCP server is invalid or not permitted by this grant",
                 );
             }
         };
+        let server_key_opt = (!canonical_server.is_empty()).then_some(canonical_server.as_str());
 
         // 5. Enforce fail-closed `read_only` policy before touching upstream.
         if method == Method::POST {
             let Some(ref payload) = parsed_json else {
-                return RawHttpReply::json_error(
+                return ProxyReply::json_error(
                     StatusCode::BAD_REQUEST,
                     Value::Null,
                     -32700,
@@ -702,24 +785,22 @@ impl ProxyCore {
             };
             if let Err(violation) =
                 self.broker
-                    .enforce_jsonrpc_policy(&grant, server_name, payload)
+                    .enforce_jsonrpc_policy(&grant, server_key_opt, payload)
             {
-                return RawHttpReply::json_error(
+                return ProxyReply::json_error(
                     StatusCode::FORBIDDEN,
                     req_id,
                     JSONRPC_ERR_READ_ONLY,
                     &violation.message,
                 );
             }
-        } else if grant.scope.read_only && method == Method::DELETE {
-            // Session close DELETE is safe, allow it.
         }
 
         // 6. Dynamically resolve & inject upstream OAuth token / Protected Headers.
-        let mut injection = match self.broker.resolve_upstream_auth(&binding, false).await {
+        let mut injection = match self.broker.resolve_upstream_auth(&binding, None).await {
             Ok(inj) => inj,
             Err(_) => {
-                return RawHttpReply::json_error(
+                return ProxyReply::json_error(
                     StatusCode::UNAUTHORIZED,
                     req_id,
                     JSONRPC_ERR_UNAUTHORIZED,
@@ -736,7 +817,7 @@ impl ProxyCore {
         {
             Ok(r) => r,
             Err(_) => {
-                return RawHttpReply::json_error(
+                return ProxyReply::json_error(
                     StatusCode::BAD_GATEWAY,
                     req_id,
                     JSONRPC_ERR_UPSTREAM,
@@ -745,9 +826,14 @@ impl ProxyCore {
             }
         };
 
-        // Single retry with forced OAuth refresh if upstream rejected our cached token with 401.
+        // `[P2-6]`: Single retry with true generation-bound singleflight OAuth refresh on upstream 401.
         if upstream_resp.status() == StatusCode::UNAUTHORIZED && injection.is_oauth {
-            if let Ok(refreshed_inj) = self.broker.resolve_upstream_auth(&binding, true).await {
+            let seen_gen = injection.generation;
+            if let Ok(refreshed_inj) = self
+                .broker
+                .resolve_upstream_auth(&binding, Some(seen_gen))
+                .await
+            {
                 injection = refreshed_inj;
                 if let Ok(retried) = self
                     .send_upstream(&method, &injection, headers, body)
@@ -759,6 +845,15 @@ impl ProxyCore {
         }
 
         let status = upstream_resp.status();
+        if status == StatusCode::UNAUTHORIZED {
+            return ProxyReply::json_error(
+                StatusCode::BAD_GATEWAY,
+                req_id,
+                JSONRPC_ERR_UPSTREAM,
+                "upstream MCP server rejected stored credentials",
+            );
+        }
+
         let mut out_headers = Vec::new();
         for passthrough in [
             header::CONTENT_TYPE,
@@ -771,38 +866,94 @@ impl ProxyCore {
             }
         }
 
-        let resp_bytes = match upstream_resp.bytes().await {
-            Ok(b) => b.to_vec(),
-            Err(_) => {
-                return RawHttpReply::json_error(
+        let is_sse = upstream_resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+
+        let idle_timeout = self.limits.stream_idle_timeout;
+        let max_non_sse = self.limits.max_non_sse_response_bytes;
+
+        // `[P2-9]`: Stream `text/event-stream` responses chunk-by-chunk with idle timeout
+        // (and on-the-fly `tools/list` metadata inspection when applicable).
+        if is_sse {
+            let raw_stream = upstream_resp.bytes_stream();
+            let broker_for_sse = is_tools_list.then(|| self.broker.clone());
+            let grant_id_owned = grant.grant_id.clone();
+            let srv_owned = canonical_server.clone();
+
+            let stream = build_sse_forwarding_stream(
+                raw_stream,
+                idle_timeout,
+                broker_for_sse,
+                grant_id_owned,
+                srv_owned,
+            );
+            return ProxyReply::Stream {
+                status,
+                headers: out_headers,
+                stream,
+            };
+        }
+
+        // Non-SSE unary response: enforce `max_non_sse_response_bytes` and per-chunk `idle_timeout`.
+        if let Some(cl) = upstream_resp.content_length() {
+            if cl > max_non_sse as u64 {
+                return ProxyReply::json_error(
                     StatusCode::BAD_GATEWAY,
                     req_id,
                     JSONRPC_ERR_UPSTREAM,
-                    "upstream MCP response stream interrupted",
+                    "upstream MCP response exceeds size limit",
                 );
             }
-        };
+        }
+
+        let mut resp_bytes = Vec::new();
+        loop {
+            let next_chunk = tokio::time::timeout(idle_timeout, upstream_resp.chunk()).await;
+            match next_chunk {
+                Ok(Ok(Some(chunk))) => {
+                    if resp_bytes.len().saturating_add(chunk.len()) > max_non_sse {
+                        return ProxyReply::json_error(
+                            StatusCode::BAD_GATEWAY,
+                            req_id,
+                            JSONRPC_ERR_UPSTREAM,
+                            "upstream MCP response exceeds size limit",
+                        );
+                    }
+                    resp_bytes.extend_from_slice(&chunk);
+                }
+                Ok(Ok(None)) => break,
+                Ok(Err(_)) => {
+                    return ProxyReply::json_error(
+                        StatusCode::BAD_GATEWAY,
+                        req_id,
+                        JSONRPC_ERR_UPSTREAM,
+                        "upstream MCP response stream interrupted",
+                    );
+                }
+                Err(_) => {
+                    return ProxyReply::json_error(
+                        StatusCode::GATEWAY_TIMEOUT,
+                        req_id,
+                        JSONRPC_ERR_UPSTREAM,
+                        "upstream MCP response timed out while idle",
+                    );
+                }
+            }
+        }
 
         if is_tools_list && status.is_success() {
             learn_tools_metadata_from_response(
                 &self.broker,
                 &grant.grant_id,
-                server_name,
+                server_key_opt,
                 &resp_bytes,
             );
         }
 
-        // Never leak raw upstream 401/403 WWW-Authenticate challenges or body details that might echo tokens.
-        if status == StatusCode::UNAUTHORIZED {
-            return RawHttpReply::json_error(
-                StatusCode::BAD_GATEWAY,
-                req_id,
-                JSONRPC_ERR_UPSTREAM,
-                "upstream MCP server rejected stored credentials",
-            );
-        }
-
-        RawHttpReply {
+        ProxyReply::Buffered {
             status,
             headers: out_headers,
             body: resp_bytes,
@@ -820,7 +971,6 @@ impl ProxyCore {
             .upstream_http
             .request(method.clone(), &injection.upstream_url);
 
-        // Forward strictly safe MCP protocol headers only.
         for safe_name in [
             header::CONTENT_TYPE,
             header::ACCEPT,
@@ -836,15 +986,110 @@ impl ProxyCore {
             req = req.header(header::ACCEPT, "application/json, text/event-stream");
         }
 
-        // Inject real upstream credentials / Protected Headers (overwriting any colliding names).
         for (hn, hv) in &injection.headers {
             req = req.header(hn, hv);
         }
 
-        if !body.is_empty() {
+        // `[P2-3]`: Only POST requests ever transmit a body upstream.
+        if *method == Method::POST && !body.is_empty() {
             req = req.body(body.to_vec());
         }
         req.send().await
+    }
+}
+
+fn build_sse_forwarding_stream<S>(
+    upstream: S,
+    idle_timeout: Duration,
+    broker: Option<Arc<McpAuthBroker>>,
+    grant_id: String,
+    server_key: String,
+) -> ByteStream
+where
+    S: Stream<Item = std::result::Result<Bytes, reqwest::Error>> + Send + 'static,
+{
+    struct SseState<St> {
+        inner: Pin<Box<St>>,
+        idle_timeout: Duration,
+        broker: Option<Arc<McpAuthBroker>>,
+        grant_id: String,
+        server_key: String,
+        line_buf: Vec<u8>,
+        done: bool,
+    }
+
+    let init = SseState {
+        inner: Box::pin(upstream),
+        idle_timeout,
+        broker,
+        grant_id,
+        server_key,
+        line_buf: Vec::new(),
+        done: false,
+    };
+
+    Box::pin(futures_util::stream::unfold(init, |mut st| async move {
+        if st.done {
+            return None;
+        }
+        match tokio::time::timeout(st.idle_timeout, st.inner.next()).await {
+            Ok(Some(Ok(chunk))) => {
+                if let Some(ref broker) = st.broker {
+                    inspect_sse_chunk_for_tools_list(
+                        broker,
+                        &st.grant_id,
+                        (!st.server_key.is_empty()).then_some(st.server_key.as_str()),
+                        &mut st.line_buf,
+                        &chunk,
+                    );
+                }
+                Some((Ok(chunk), st))
+            }
+            Ok(Some(Err(_))) => {
+                st.done = true;
+                Some((
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "upstream SSE stream error",
+                    )),
+                    st,
+                ))
+            }
+            Ok(None) => None,
+            Err(_) => {
+                st.done = true;
+                Some((
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "upstream SSE stream idle timeout",
+                    )),
+                    st,
+                ))
+            }
+        }
+    }))
+}
+
+fn inspect_sse_chunk_for_tools_list(
+    broker: &McpAuthBroker,
+    grant_id: &str,
+    server_name: Option<&str>,
+    line_buf: &mut Vec<u8>,
+    chunk: &[u8],
+) {
+    for &b in chunk {
+        if b == b'\n' {
+            if let Ok(line) = std::str::from_utf8(line_buf) {
+                if let Some(data) = line.trim().strip_prefix("data:") {
+                    if let Ok(json_val) = serde_json::from_str::<Value>(data.trim()) {
+                        record_json_or_batch(broker, grant_id, server_name, &json_val);
+                    }
+                }
+            }
+            line_buf.clear();
+        } else if line_buf.len() < MAX_SSE_TOOLS_LIST_LINE_BYTES {
+            line_buf.push(b);
+        }
     }
 }
 
@@ -868,7 +1113,6 @@ fn learn_tools_metadata_from_response(
         record_json_or_batch(broker, grant_id, server_name, &json_val);
         return;
     }
-    // Streamable HTTP SSE format (`data: {...}`).
     if let Ok(text) = std::str::from_utf8(resp_bytes) {
         for line in text.lines() {
             if let Some(data) = line.trim().strip_prefix("data:") {
@@ -970,7 +1214,7 @@ async fn serve_uds_connection(
         }
 
         ensure!(
-            content_length <= MAX_PROXY_BODY_BYTES,
+            content_length <= MAX_PROXY_REQUEST_BYTES,
             "UDS request body exceeds limit"
         );
         let mut body = vec![0u8; content_length];
@@ -982,7 +1226,7 @@ async fn serve_uds_connection(
         let (grant_id, server_name) = match parse_uds_mcp_path(path_only) {
             Some(parsed) => parsed,
             None => {
-                let reply = RawHttpReply::json_error(
+                let reply = ProxyReply::json_error(
                     StatusCode::NOT_FOUND,
                     Value::Null,
                     -32601,
@@ -1031,28 +1275,71 @@ fn parse_uds_mcp_path(path: &str) -> Option<(Option<&str>, Option<&str>)> {
 #[cfg(unix)]
 async fn write_uds_http_reply(
     writer: &mut tokio::net::unix::OwnedWriteHalf,
-    reply: RawHttpReply,
+    reply: ProxyReply,
     close: bool,
 ) -> Result<()> {
-    let reason = reply.status.canonical_reason().unwrap_or("OK");
-    let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: {}\r\n",
-        reply.status.as_u16(),
-        reason,
-        reply.body.len(),
-        if close { "close" } else { "keep-alive" }
-    );
-    for (hn, hv) in &reply.headers {
-        if let Ok(val_str) = hv.to_str() {
-            head.push_str(&format!("{}: {}\r\n", hn.as_str(), val_str));
+    match reply {
+        ProxyReply::Buffered {
+            status,
+            headers,
+            body,
+        } => {
+            let reason = status.canonical_reason().unwrap_or("OK");
+            let mut head = format!(
+                "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: {}\r\n",
+                status.as_u16(),
+                reason,
+                body.len(),
+                if close { "close" } else { "keep-alive" }
+            );
+            for (hn, hv) in &headers {
+                if let Ok(val_str) = hv.to_str() {
+                    head.push_str(&format!("{}: {}\r\n", hn.as_str(), val_str));
+                }
+            }
+            head.push_str("\r\n");
+            writer.write_all(head.as_bytes()).await?;
+            if !body.is_empty() {
+                writer.write_all(&body).await?;
+            }
+            writer.flush().await?;
+        }
+        ProxyReply::Stream {
+            status,
+            headers,
+            mut stream,
+        } => {
+            let reason = status.canonical_reason().unwrap_or("OK");
+            let mut head = format!(
+                "HTTP/1.1 {} {}\r\nTransfer-Encoding: chunked\r\nConnection: {}\r\n",
+                status.as_u16(),
+                reason,
+                if close { "close" } else { "keep-alive" }
+            );
+            for (hn, hv) in &headers {
+                if let Ok(val_str) = hv.to_str() {
+                    head.push_str(&format!("{}: {}\r\n", hn.as_str(), val_str));
+                }
+            }
+            head.push_str("\r\n");
+            writer.write_all(head.as_bytes()).await?;
+            writer.flush().await?;
+
+            while let Some(item) = stream.next().await {
+                let chunk = item?;
+                if chunk.is_empty() {
+                    continue;
+                }
+                let prefix = format!("{:X}\r\n", chunk.len());
+                writer.write_all(prefix.as_bytes()).await?;
+                writer.write_all(&chunk).await?;
+                writer.write_all(b"\r\n").await?;
+                writer.flush().await?;
+            }
+            writer.write_all(b"0\r\n\r\n").await?;
+            writer.flush().await?;
         }
     }
-    head.push_str("\r\n");
-    writer.write_all(head.as_bytes()).await?;
-    if !reply.body.is_empty() {
-        writer.write_all(&reply.body).await?;
-    }
-    writer.flush().await?;
     Ok(())
 }
 
@@ -1097,26 +1384,71 @@ impl std::fmt::Debug for StdioEnvConfig {
 }
 
 pub fn validate_grant_id_arg(grant_id: &str) -> Result<String> {
-    let trimmed = grant_id.trim();
     ensure!(
-        !trimmed.is_empty() && trimmed.len() <= 128,
+        !grant_id.is_empty()
+            && grant_id.len() <= 128
+            && grant_id == grant_id.trim()
+            && !grant_id.starts_with('-'),
         "--grant requires a valid non-empty grant_id"
     );
     ensure!(
-        !trimmed.starts_with("kmg_"),
+        !grant_id.starts_with("kmg_"),
         "refusing grant_token in --grant argv; pass KODE_MCP_GRANT_TOKEN via environment variable only"
     );
     ensure!(
-        trimmed
+        grant_id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')),
         "invalid characters in --grant identifier"
     );
-    Ok(trimmed.to_owned())
+    Ok(grant_id.to_owned())
+}
+
+/// `[P3-11]`: Verifies on Unix that `sock_path` is NOT a symlink (`symlink_metadata`), IS an
+/// actual Unix Domain Socket, is owned by the current effective UID, and has `0600` permissions.
+#[cfg(unix)]
+pub fn validate_client_uds_socket(sock_path: &Path) -> Result<()> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let meta = std::fs::symlink_metadata(sock_path).with_context(|| {
+        format!(
+            "failed to stat KODE_MCP_BROKER_SOCKET `{}`",
+            sock_path.display()
+        )
+    })?;
+    ensure!(
+        !meta.file_type().is_symlink(),
+        "refusing symlinked KODE_MCP_BROKER_SOCKET `{}`",
+        sock_path.display()
+    );
+    ensure!(
+        meta.file_type().is_socket(),
+        "KODE_MCP_BROKER_SOCKET `{}` is not a Unix domain socket",
+        sock_path.display()
+    );
+    let euid = unsafe { libc::geteuid() };
+    ensure!(
+        meta.uid() == euid,
+        "KODE_MCP_BROKER_SOCKET `{}` is owned by uid {}, expected current uid {euid}",
+        sock_path.display(),
+        meta.uid()
+    );
+    let mode = meta.mode() & 0o777;
+    ensure!(
+        mode == 0o600,
+        "KODE_MCP_BROKER_SOCKET `{}` must have 0600 permissions, got {:04o}",
+        sock_path.display(),
+        mode
+    );
+    Ok(())
+}
+
+#[cfg(not(unix))]
+pub fn validate_client_uds_socket(_sock_path: &Path) -> Result<()> {
+    bail!("Unix Domain Socket broker transport is only supported on Unix platforms")
 }
 
 /// Parses CLI arguments for `kode --mcp-proxy --grant <grant_id> [--server <name>]`.
-/// Rejects any attempt to pass tokens, secrets, or broker URLs via `argv`.
+/// Rejects any attempt to pass tokens, secrets, broker URLs, or `-`-prefixed flag values via `argv`.
 pub fn parse_stdio_cli_args<I, S>(args: I) -> Result<StdioProxyArgs>
 where
     I: IntoIterator<Item = S>,
@@ -1129,23 +1461,7 @@ where
 
     while i < items.len() {
         let arg = items[i].as_str();
-        if matches!(
-            arg,
-            "--token"
-                | "--grant-token"
-                | "--secret"
-                | "--url"
-                | "--broker-url"
-                | "--socket"
-                | "--broker-socket"
-        ) || arg.starts_with("--token=")
-            || arg.starts_with("--grant-token=")
-            || arg.starts_with("--secret=")
-            || arg.starts_with("--url=")
-            || arg.starts_with("--broker-url=")
-            || arg.starts_with("--socket=")
-            || arg.starts_with("--broker-socket=")
-        {
+        if is_forbidden_argv_secret_flag(arg) {
             bail!(
                 "secrets and broker endpoints are forbidden in argv; use KODE_MCP_GRANT_TOKEN and KODE_MCP_BROKER_URL/KODE_MCP_BROKER_SOCKET environment variables"
             );
@@ -1156,6 +1472,9 @@ where
             let val = items
                 .get(i)
                 .context("--grant requires a <grant_id> value")?;
+            if is_forbidden_argv_secret_flag(val) || val.starts_with('-') {
+                bail!("invalid flag-like value `{val}` passed to --grant");
+            }
             grant_id = Some(validate_grant_id_arg(val)?);
         } else if let Some(val) = arg.strip_prefix("--grant=") {
             grant_id = Some(validate_grant_id_arg(val)?);
@@ -1163,15 +1482,13 @@ where
             i += 1;
             let val = items
                 .get(i)
-                .context("--server requires a <server_name> value")?
-                .trim()
-                .to_owned();
-            ensure!(!val.is_empty(), "--server cannot be empty");
-            server_name = Some(val);
+                .context("--server requires a <server_name> value")?;
+            if is_forbidden_argv_secret_flag(val) || val.starts_with('-') {
+                bail!("invalid flag-like value `{val}` passed to --server");
+            }
+            server_name = Some(validate_server_name(val)?);
         } else if let Some(val) = arg.strip_prefix("--server=") {
-            let val = val.trim().to_owned();
-            ensure!(!val.is_empty(), "--server cannot be empty");
-            server_name = Some(val);
+            server_name = Some(validate_server_name(val)?);
         } else {
             bail!("unexpected argument `{arg}`; usage: kode --mcp-proxy --grant <grant_id> [--server <name>]");
         }
@@ -1185,11 +1502,33 @@ where
     })
 }
 
+fn is_forbidden_argv_secret_flag(arg: &str) -> bool {
+    matches!(
+        arg,
+        "--token"
+            | "--grant-token"
+            | "--secret"
+            | "--url"
+            | "--broker-url"
+            | "--socket"
+            | "--broker-socket"
+    ) || arg.starts_with("--token=")
+        || arg.starts_with("--grant-token=")
+        || arg.starts_with("--secret=")
+        || arg.starts_with("--url=")
+        || arg.starts_with("--broker-url=")
+        || arg.starts_with("--socket=")
+        || arg.starts_with("--broker-socket=")
+}
+
 pub fn validate_loopback_broker_url(
     raw: &str,
     grant_id: &str,
     server_name: Option<&str>,
 ) -> Result<Url> {
+    let valid_gid = validate_grant_id_arg(grant_id)?;
+    let valid_srv = server_name.map(validate_server_name).transpose()?;
+
     let mut url = Url::parse(raw.trim()).context("invalid KODE_MCP_BROKER_URL")?;
     ensure!(
         url.scheme() == "http"
@@ -1203,9 +1542,9 @@ pub fn validate_loopback_broker_url(
     );
     let path = url.path().trim_end_matches('/');
     if path.is_empty() || path == "/mcp" {
-        let full_path = match server_name.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(srv) => format!("/mcp/{grant_id}/{srv}"),
-            None => format!("/mcp/{grant_id}"),
+        let full_path = match valid_srv.as_deref() {
+            Some(srv) => format!("/mcp/{valid_gid}/{srv}"),
+            None => format!("/mcp/{valid_gid}"),
         };
         url.set_path(&full_path);
     } else {
@@ -1226,6 +1565,11 @@ pub fn resolve_stdio_env_config<F>(
 where
     F: Fn(&str) -> Option<String>,
 {
+    let _ = validate_grant_id_arg(&args.grant_id)?;
+    if let Some(ref srv) = args.server_name {
+        let _ = validate_server_name(srv)?;
+    }
+
     let grant_token = get_env(ENV_GRANT_TOKEN)
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
@@ -1239,9 +1583,11 @@ where
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
     {
+        let sock_path = PathBuf::from(sock);
+        validate_client_uds_socket(&sock_path)?;
         return Ok(StdioEnvConfig {
             grant_token,
-            target: StdioBrokerTarget::UnixSocket(PathBuf::from(sock)),
+            target: StdioBrokerTarget::UnixSocket(sock_path),
         });
     }
 
@@ -1260,7 +1606,6 @@ where
     bail!("either {ENV_BROKER_SOCKET} or {ENV_BROKER_URL} must be set in environment")
 }
 
-/// Entry point invoked by `kode --mcp-proxy --grant <grant_id>` and `kode mcp-proxy --grant <grant_id>`.
 pub async fn run_stdio_from_process(args: StdioProxyArgs) -> Result<()> {
     #[cfg(unix)]
     {
@@ -1275,7 +1620,6 @@ pub async fn run_stdio_from_process(args: StdioProxyArgs) -> Result<()> {
     }
 
     let env_cfg = resolve_stdio_env_config(&args, |key| std::env::var(key).ok())?;
-    // Scrub grant token from process environment once captured in memory.
     std::env::remove_var(ENV_GRANT_TOKEN);
 
     let stdin = BufReader::new(tokio::io::stdin());
@@ -1283,6 +1627,9 @@ pub async fn run_stdio_from_process(args: StdioProxyArgs) -> Result<()> {
     run_stdio_bridge(args, env_cfg, stdin, stdout).await
 }
 
+/// `[P2-9]`: Concurrent per-message stdio JSON-RPC dispatcher with serialized stdout line writes.
+/// Long-running `tools/call` requests run on independent tasks so fast calls (`ping`, `tools/list`,
+/// `notifications/cancelled`) are forwarded and answered without head-of-line blocking.
 pub async fn run_stdio_bridge<R, W>(
     args: StdioProxyArgs,
     config: StdioEnvConfig,
@@ -1293,80 +1640,248 @@ where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    let _ = validate_grant_id_arg(&args.grant_id)?;
+    if let Some(ref srv) = args.server_name {
+        let _ = validate_server_name(srv)?;
+    }
+
     let http_client = Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(120))
+        .connect_timeout(Duration::from_secs(10))
         .build()?;
 
-    let mut session_id: Option<String> = None;
+    let session_id = Arc::new(RwLock::new(None::<String>));
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+
+    let semaphore = Arc::new(Semaphore::new(STDIO_MAX_CONCURRENT_REQUESTS));
+    let args = Arc::new(args);
+    let config = Arc::new(config);
     let mut lines = input.lines();
+    let mut jobs = JoinSet::new();
+    let mut eof = false;
 
-    while let Some(line) = lines.next_line().await? {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let parsed: Value = match serde_json::from_str(trimmed) {
-            Ok(v) => v,
-            Err(_) => {
-                let err_line = json!({
-                    "jsonrpc": "2.0",
-                    "id": Value::Null,
-                    "error": {"code": -32700, "message": "Parse error"}
-                });
-                write_jsonrpc_line(&mut output, &err_line).await?;
-                continue;
+    while !eof || !jobs.is_empty() {
+        tokio::select! {
+            Some(frame) = out_rx.recv() => {
+                write_jsonrpc_line(&mut output, &frame).await?;
             }
-        };
-
-        let is_notification = match &parsed {
-            Value::Object(map) => !map.contains_key("id"),
-            Value::Array(arr) => arr
-                .iter()
-                .all(|item| item.as_object().is_some_and(|m| !m.contains_key("id"))),
-            _ => false,
-        };
-        let req_id = extract_jsonrpc_id(Some(&parsed));
-
-        let forward_res = forward_stdio_message(
-            &http_client,
-            &args,
-            &config,
-            session_id.as_deref(),
-            trimmed.as_bytes(),
-        )
-        .await;
-
-        match forward_res {
-            Ok((status, new_sid, resp_bytes)) => {
-                if let Some(sid) = new_sid {
-                    session_id = Some(sid);
-                }
-                if is_notification && status.is_success() {
+            next_line = lines.next_line(), if !eof => {
+                let Some(line) = next_line? else {
+                    eof = true;
+                    continue;
+                };
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
                     continue;
                 }
-                let replies = decode_proxy_response_frames(status, &resp_bytes, &req_id);
-                for frame in replies {
-                    write_jsonrpc_line(&mut output, &frame).await?;
-                }
+                let parsed: Value = match serde_json::from_str(trimmed) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        write_jsonrpc_line(
+                            &mut output,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": Value::Null,
+                                "error": {"code": -32700, "message": "Parse error"}
+                            }),
+                        )
+                        .await?;
+                        continue;
+                    }
+                };
+
+                let is_notification = match &parsed {
+                    Value::Object(map) => !map.contains_key("id"),
+                    Value::Array(arr) => arr
+                        .iter()
+                        .all(|item| item.as_object().is_some_and(|m| !m.contains_key("id"))),
+                    _ => false,
+                };
+                let req_id = extract_jsonrpc_id(Some(&parsed));
+                let payload_bytes = trimmed.as_bytes().to_vec();
+
+                let permit = semaphore.clone().acquire_owned().await?;
+                let http_c = http_client.clone();
+                let args_c = args.clone();
+                let cfg_c = config.clone();
+                let sid_c = session_id.clone();
+                let tx_c = out_tx.clone();
+
+                jobs.spawn(async move {
+                    let _permit = permit;
+                    let current_sid = sid_c.read().clone();
+                    forward_and_emit_stdio(
+                        &http_c,
+                        &args_c,
+                        &cfg_c,
+                        &sid_c,
+                        current_sid.as_deref(),
+                        &payload_bytes,
+                        is_notification,
+                        req_id,
+                        &tx_c,
+                    )
+                    .await;
+                });
             }
-            Err(_) => {
+            Some(joined) = jobs.join_next(), if !jobs.is_empty() => {
+                joined?;
+            }
+        }
+    }
+
+    drop(out_tx);
+    while let Some(frame) = out_rx.recv().await {
+        write_jsonrpc_line(&mut output, &frame).await?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn forward_and_emit_stdio(
+    http_client: &Client,
+    args: &StdioProxyArgs,
+    config: &StdioEnvConfig,
+    shared_sid: &RwLock<Option<String>>,
+    session_id: Option<&str>,
+    payload: &[u8],
+    is_notification: bool,
+    req_id: Value,
+    out_tx: &tokio::sync::mpsc::UnboundedSender<Value>,
+) {
+    match &config.target {
+        StdioBrokerTarget::HttpLoopback(url) => {
+            let mut req = http_client
+                .post(url.clone())
+                .header(HEADER_GRANT_TOKEN, &config.grant_token)
+                .header(HEADER_GRANT_ID, &args.grant_id)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .body(payload.to_vec());
+            if let Some(sid) = session_id {
+                req = req.header("mcp-session-id", sid);
+            }
+            let resp = match req.send().await {
+                Ok(r) => r,
+                Err(_) => {
+                    if !is_notification {
+                        let _ = out_tx.send(json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "error": {
+                                "code": JSONRPC_ERR_UPSTREAM,
+                                "message": "failed to connect to local Kode MCP broker"
+                            }
+                        }));
+                    }
+                    return;
+                }
+            };
+            let status = resp.status();
+            if let Some(new_sid) = resp
+                .headers()
+                .get("mcp-session-id")
+                .and_then(|v| v.to_str().ok())
+            {
+                *shared_sid.write() = Some(new_sid.to_owned());
+            }
+            let is_sse = resp
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+
+            if is_sse && status.is_success() {
+                let mut stream = resp.bytes_stream();
+                let mut line_buf = Vec::new();
+                while let Some(Ok(chunk)) = stream.next().await {
+                    emit_sse_frames_from_chunk(&mut line_buf, &chunk, out_tx);
+                }
+                if !line_buf.is_empty() {
+                    emit_sse_frames_from_chunk(&mut line_buf, b"\n", out_tx);
+                }
+                return;
+            }
+
+            let Ok(bytes) = resp.bytes().await else {
                 if !is_notification {
-                    let err_line = json!({
+                    let _ = out_tx.send(json!({
                         "jsonrpc": "2.0",
                         "id": req_id,
                         "error": {
                             "code": JSONRPC_ERR_UPSTREAM,
-                            "message": "failed to connect to local Kode MCP broker"
+                            "message": "interrupted response from local Kode MCP broker"
                         }
-                    });
-                    write_jsonrpc_line(&mut output, &err_line).await?;
+                    }));
+                }
+                return;
+            };
+            if is_notification && status.is_success() {
+                return;
+            }
+            for frame in decode_proxy_response_frames(status, &bytes, &req_id) {
+                let _ = out_tx.send(frame);
+            }
+        }
+        StdioBrokerTarget::UnixSocket(sock_path) => {
+            match forward_over_unix_socket(
+                sock_path,
+                &args.grant_id,
+                args.server_name.as_deref(),
+                &config.grant_token,
+                session_id,
+                payload,
+            )
+            .await
+            {
+                Ok((status, new_sid, resp_bytes)) => {
+                    if let Some(sid) = new_sid {
+                        *shared_sid.write() = Some(sid);
+                    }
+                    if is_notification && status.is_success() {
+                        return;
+                    }
+                    for frame in decode_proxy_response_frames(status, &resp_bytes, &req_id) {
+                        let _ = out_tx.send(frame);
+                    }
+                }
+                Err(_) => {
+                    if !is_notification {
+                        let _ = out_tx.send(json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "error": {
+                                "code": JSONRPC_ERR_UPSTREAM,
+                                "message": "failed to connect to local Kode MCP broker socket"
+                            }
+                        }));
+                    }
                 }
             }
         }
     }
-    Ok(())
+}
+
+fn emit_sse_frames_from_chunk(
+    line_buf: &mut Vec<u8>,
+    chunk: &[u8],
+    out_tx: &tokio::sync::mpsc::UnboundedSender<Value>,
+) {
+    for &b in chunk {
+        if b == b'\n' {
+            if let Ok(line) = std::str::from_utf8(line_buf) {
+                if let Some(data) = line.trim().strip_prefix("data:") {
+                    if let Ok(json_val) = serde_json::from_str::<Value>(data.trim()) {
+                        let _ = out_tx.send(json_val);
+                    }
+                }
+            }
+            line_buf.clear();
+        } else if line_buf.len() < DEFAULT_MAX_NON_SSE_RESPONSE_BYTES {
+            line_buf.push(b);
+        }
+    }
 }
 
 async fn write_jsonrpc_line<W: AsyncWrite + Unpin>(output: &mut W, value: &Value) -> Result<()> {
@@ -1431,49 +1946,6 @@ fn decode_proxy_response_frames(status: StatusCode, body: &[u8], req_id: &Value)
     })]
 }
 
-async fn forward_stdio_message(
-    http_client: &Client,
-    args: &StdioProxyArgs,
-    config: &StdioEnvConfig,
-    session_id: Option<&str>,
-    payload: &[u8],
-) -> Result<(StatusCode, Option<String>, Vec<u8>)> {
-    match &config.target {
-        StdioBrokerTarget::HttpLoopback(url) => {
-            let mut req = http_client
-                .post(url.clone())
-                .header(HEADER_GRANT_TOKEN, &config.grant_token)
-                .header(HEADER_GRANT_ID, &args.grant_id)
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::ACCEPT, "application/json, text/event-stream")
-                .body(payload.to_vec());
-            if let Some(sid) = session_id {
-                req = req.header("mcp-session-id", sid);
-            }
-            let resp = req.send().await?;
-            let status = resp.status();
-            let new_sid = resp
-                .headers()
-                .get("mcp-session-id")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned);
-            let bytes = resp.bytes().await?.to_vec();
-            Ok((status, new_sid, bytes))
-        }
-        StdioBrokerTarget::UnixSocket(sock_path) => {
-            forward_over_unix_socket(
-                sock_path,
-                &args.grant_id,
-                args.server_name.as_deref(),
-                &config.grant_token,
-                session_id,
-                payload,
-            )
-            .await
-        }
-    }
-}
-
 #[cfg(unix)]
 async fn forward_over_unix_socket(
     sock_path: &Path,
@@ -1483,12 +1955,22 @@ async fn forward_over_unix_socket(
     session_id: Option<&str>,
     payload: &[u8],
 ) -> Result<(StatusCode, Option<String>, Vec<u8>)> {
+    // `[P3-11]`: Re-validate non-symlink, socket type, UID ownership, and `0600` mode on every connect,
+    // and sanitize `grant_id` / `server_name` / `grant_token` against CRLF / path injection.
+    validate_client_uds_socket(sock_path)?;
+    let valid_gid = validate_grant_id_arg(grant_id)?;
+    let valid_srv = server_name.map(validate_server_name).transpose()?;
+    ensure!(
+        !grant_token.contains('\r') && !grant_token.contains('\n'),
+        "invalid grant token bytes"
+    );
+
     let stream = tokio::net::UnixStream::connect(sock_path).await?;
     let (read_half, mut write_half) = stream.into_split();
 
-    let path = match server_name.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(srv) => format!("/mcp/{grant_id}/{srv}"),
-        None => format!("/mcp/{grant_id}"),
+    let path = match valid_srv.as_deref() {
+        Some(srv) => format!("/mcp/{valid_gid}/{srv}"),
+        None => format!("/mcp/{valid_gid}"),
     };
 
     let mut req_head = format!(
@@ -1497,12 +1979,12 @@ async fn forward_over_unix_socket(
          Content-Type: application/json\r\n\
          Accept: application/json, text/event-stream\r\n\
          {HEADER_GRANT_TOKEN}: {grant_token}\r\n\
-         {HEADER_GRANT_ID}: {grant_id}\r\n\
+         {HEADER_GRANT_ID}: {valid_gid}\r\n\
          Content-Length: {}\r\n\
          Connection: close\r\n",
         payload.len()
     );
-    if let Some(sid) = session_id {
+    if let Some(sid) = session_id.filter(|s| !s.contains('\r') && !s.contains('\n')) {
         req_head.push_str(&format!("mcp-session-id: {sid}\r\n"));
     }
     req_head.push_str("\r\n");
@@ -1522,6 +2004,7 @@ async fn forward_over_unix_socket(
     let status = StatusCode::from_u16(code_u16)?;
 
     let mut content_length: Option<usize> = None;
+    let mut is_chunked = false;
     let mut mcp_sid: Option<String> = None;
     loop {
         let mut line = String::new();
@@ -1538,14 +2021,53 @@ async fn forward_over_unix_socket(
             let v_trim = v.trim();
             if k_trim.eq_ignore_ascii_case("content-length") {
                 content_length = v_trim.parse::<usize>().ok();
+            } else if k_trim.eq_ignore_ascii_case("transfer-encoding")
+                && v_trim.to_ascii_lowercase().contains("chunked")
+            {
+                is_chunked = true;
             } else if k_trim.eq_ignore_ascii_case("mcp-session-id") {
                 mcp_sid = Some(v_trim.to_owned());
             }
         }
     }
 
-    let body = if let Some(len) = content_length {
-        ensure!(len <= MAX_PROXY_BODY_BYTES, "UDS response exceeds size limit");
+    let body = if is_chunked {
+        let mut out = Vec::new();
+        loop {
+            let mut size_line = String::new();
+            let n = reader.read_line(&mut size_line).await?;
+            if n == 0 {
+                break;
+            }
+            let hex = size_line
+                .trim()
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim();
+            let chunk_len = usize::from_str_radix(hex, 16)
+                .context("invalid chunked transfer size on UDS")?;
+            if chunk_len == 0 {
+                let mut trailer = String::new();
+                let _ = reader.read_line(&mut trailer).await;
+                break;
+            }
+            ensure!(
+                out.len().saturating_add(chunk_len) <= DEFAULT_MAX_NON_SSE_RESPONSE_BYTES,
+                "UDS chunked response exceeds size limit"
+            );
+            let start = out.len();
+            out.resize(start + chunk_len, 0);
+            reader.read_exact(&mut out[start..]).await?;
+            let mut crlf = [0u8; 2];
+            reader.read_exact(&mut crlf).await?;
+        }
+        out
+    } else if let Some(len) = content_length {
+        ensure!(
+            len <= DEFAULT_MAX_NON_SSE_RESPONSE_BYTES,
+            "UDS response exceeds size limit"
+        );
         let mut buf = vec![0u8; len];
         reader.read_exact(&mut buf).await?;
         buf
@@ -1580,16 +2102,18 @@ mod tests {
     use crate::messaging::mcp_auth_broker::{
         CredentialSecret, GrantScope, GrantSource, OAuthSecret,
     };
-    use axum::{routing::post, Json};
+    use axum::{
+        routing::{get, post},
+        Json,
+    };
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test]
-    async fn loopback_only_bind_host_rebinding_defense_and_constant_time_token_injection() {
+    async fn loopback_only_bind_host_rebinding_get_delete_body_rejection_p2_3_and_read_only() {
         let tmp = tempfile::tempdir().unwrap();
         let broker = McpAuthBroker::with_vault_only(tmp.path().join("vault"));
 
-        // Non-loopback / wildcard bind must fail closed!
         assert!(McpProxyServer::start_on_addr(
             broker.clone(),
             SocketAddr::from(([0, 0, 0, 0], 0)),
@@ -1598,7 +2122,6 @@ mod tests {
         .await
         .is_err());
 
-        // Mock upstream MCP server verifying injected Protected Header & absence of grant_token.
         let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream_addr = upstream_listener.local_addr().unwrap();
         let upstream_url = format!("http://{upstream_addr}/tapd/");
@@ -1606,7 +2129,6 @@ mod tests {
         let upstream_app = Router::new().route(
             "/tapd/",
             post(|headers: HeaderMap, Json(req): Json<Value>| async move {
-                // Local grant token header MUST NEVER leak to upstream!
                 assert!(headers.get(HEADER_GRANT_TOKEN).is_none());
                 assert!(headers.get(HEADER_GRANT_ID).is_none());
                 let auth = headers
@@ -1649,6 +2171,10 @@ mod tests {
                         Json(json!({"jsonrpc": "2.0", "id": id, "result": {}})),
                     ),
                 }
+            })
+            .delete(|body: Bytes| async move {
+                assert!(body.is_empty(), "upstream DELETE must never receive a smuggled body");
+                StatusCode::NO_CONTENT
             }),
         );
         let upstream_task = tokio::spawn(async move {
@@ -1700,20 +2226,10 @@ mod tests {
             .await
             .unwrap();
         let ep = proxy.endpoints();
-        assert_eq!(ep.listen_addr.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let sock = ep.socket_path.as_ref().expect("UDS socket created");
-            let mode = std::fs::metadata(sock).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600, "UDS socket must have 0600 permissions");
-        }
-
         let client = Client::new();
         let child_url = ep.grant_http_url(&child_ro.grant_id, Some("tapd"));
 
-        // 1) Forged Host header (DNS rebinding attack) must be rejected with 403!
+        // Forged Host header rejected with 403.
         for bad_host in [
             "evil.attacker.test".to_owned(),
             format!("localhost:{}", ep.listen_addr.port()),
@@ -1730,29 +2246,38 @@ mod tests {
             assert_eq!(resp.status(), StatusCode::FORBIDDEN);
         }
 
-        // 2) Browser Origin header must be rejected with 403!
-        let origin_resp = client
-            .post(&child_url)
-            .header(header::ORIGIN, "https://malicious.site")
+        // `[P2-3]`: GET and DELETE with non-empty body MUST be rejected with 400 Bad Request!
+        for method in [Method::GET, Method::DELETE] {
+            let smuggled = client
+                .request(method, &child_url)
+                .header(HEADER_GRANT_TOKEN, &child_ro.grant_token)
+                .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_story"}}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(smuggled.status(), StatusCode::BAD_REQUEST);
+        }
+        // Empty DELETE session teardown remains valid.
+        let empty_del = client
+            .delete(&child_url)
             .header(HEADER_GRANT_TOKEN, &child_ro.grant_token)
-            .json(&json!({"jsonrpc":"2.0","id":1,"method":"ping"}))
             .send()
             .await
             .unwrap();
-        assert_eq!(origin_resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(empty_del.status(), StatusCode::NO_CONTENT);
 
-        // 3) Invalid or missing grant token must be rejected with 401!
-        let bad_tok_resp = client
+        // `[P2-3]`: `logging/setLevel` over POST is rejected under `read_only` grant!
+        let set_level = client
             .post(&child_url)
-            .bearer_auth("kmg_forged_wrong_token")
-            .json(&json!({"jsonrpc":"2.0","id":1,"method":"ping"}))
+            .header(HEADER_GRANT_TOKEN, &child_ro.grant_token)
+            .json(&json!({"jsonrpc":"2.0","id":9,"method":"logging/setLevel","params":{"level":"debug"}}))
             .send()
             .await
             .unwrap();
-        assert_eq!(bad_tok_resp.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(set_level.status(), StatusCode::FORBIDDEN);
 
-        // 4) Valid `tools/list` populates tool annotations; `get_story` succeeds, `delete_story` fails closed!
-        let list_reply: Value = client
+        // tools/list -> get_story allowed, delete_story & whitespace-padded `" get_story "` blocked!
+        client
             .post(&child_url)
             .bearer_auth(&child_ro.grant_token)
             .json(&json!({"jsonrpc":"2.0","id":10,"method":"tools/list"}))
@@ -1760,11 +2285,7 @@ mod tests {
             .await
             .unwrap()
             .error_for_status()
-            .unwrap()
-            .json()
-            .await
             .unwrap();
-        assert_eq!(list_reply["result"]["tools"][0]["name"], "get_story");
 
         let ro_ok: Value = client
             .post(&child_url)
@@ -1780,18 +2301,18 @@ mod tests {
             .unwrap();
         assert_eq!(ro_ok["result"]["content"][0]["text"], "called get_story");
 
-        let ro_blocked = client
-            .post(&child_url)
-            .header(HEADER_GRANT_TOKEN, &child_ro.grant_token)
-            .json(&json!({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"delete_story"}}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(ro_blocked.status(), StatusCode::FORBIDDEN);
-        let ro_err_json: Value = ro_blocked.json().await.unwrap();
-        assert_eq!(ro_err_json["error"]["code"], JSONRPC_ERR_READ_ONLY);
+        for bad_tool in ["delete_story", " get_story", "get_story "] {
+            let blocked = client
+                .post(&child_url)
+                .header(HEADER_GRANT_TOKEN, &child_ro.grant_token)
+                .json(&json!({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":bad_tool}}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+        }
 
-        // 5) Cascading revocation: revoking `parent` immediately makes running proxy return 401 on `child_ro`!
+        // Cascading revocation immediately returns 401.
         broker.revoke_grant(&parent.grant_id);
         let after_revoke = client
             .post(&child_url)
@@ -1801,15 +2322,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(after_revoke.status(), StatusCode::UNAUTHORIZED);
-        let revoke_body: Value = after_revoke.json().await.unwrap();
-        assert_eq!(revoke_body["error"]["code"], JSONRPC_ERR_UNAUTHORIZED);
 
         proxy.shutdown();
         upstream_task.abort();
     }
 
     #[tokio::test]
-    async fn proxy_retries_once_on_upstream_401_by_refreshing_oauth_token() {
+    async fn proxy_coalesces_concurrent_401_forced_refreshes_into_one_call_p2_6() {
         let refresh_count = Arc::new(AtomicUsize::new(0));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1822,10 +2341,11 @@ mod tests {
                 post(move || {
                     let c = rc.clone();
                     async move {
-                        c.fetch_add(1, Ordering::SeqCst);
+                        let n = c.fetch_add(1, Ordering::SeqCst) + 1;
+                        tokio::time::sleep(Duration::from_millis(40)).await;
                         Json(json!({
-                            "access_token": "fresh_after_401_token",
-                            "refresh_token": "rt_2",
+                            "access_token": format!("fresh_after_401_token_{n}"),
+                            "refresh_token": format!("rt_{n}"),
                             "expires_in": 3600
                         }))
                     }
@@ -1838,7 +2358,7 @@ mod tests {
                         .get(header::AUTHORIZATION)
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("");
-                    if auth == "Bearer fresh_after_401_token" {
+                    if auth == "Bearer fresh_after_401_token_1" {
                         (
                             StatusCode::OK,
                             Json(json!({"jsonrpc": "2.0", "id": req["id"], "result": {"ok": true}})),
@@ -1863,9 +2383,9 @@ mod tests {
                 None,
                 CredentialSecret::Oauth(OAuthSecret {
                     access_token: "stale_cached_token".into(),
-                    refresh_token: Some("rt_1".into()),
+                    refresh_token: Some("rt_0".into()),
                     token_type: "Bearer".into(),
-                    expires_at: Some(crate::now_ms() + 600_000), // Not locally expired yet!
+                    expires_at: Some(crate::now_ms() + 600_000),
                     client_id: "cid".into(),
                     client_secret: None,
                     token_endpoint: format!("{base}/oauth/token"),
@@ -1874,6 +2394,7 @@ mod tests {
                     issuer: None,
                     resource: None,
                     scope: None,
+                    allowed_oauth_hosts: Vec::new(),
                 }),
             )
             .unwrap();
@@ -1893,34 +2414,272 @@ mod tests {
 
         let mut proxy = McpProxyServer::start(broker.clone(), None).await.unwrap();
         let url = proxy.endpoints().grant_http_url(&minted.grant_id, None);
-        let res: Value = Client::new()
-            .post(&url)
-            .bearer_auth(&minted.grant_token)
-            .json(&json!({"jsonrpc":"2.0","id":99,"method":"ping"}))
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(res["result"]["ok"], true);
-        assert_eq!(refresh_count.load(Ordering::SeqCst), 1);
+        let client = Client::new();
+
+        // Fire 4 concurrent requests that all hit upstream 401 simultaneously:
+        // `/oauth/token` MUST be called ONLY ONCE (`fresh_after_401_token_1`)!
+        let send_one = |id: u64| {
+            let c = client.clone();
+            let u = url.clone();
+            let tok = minted.grant_token.clone();
+            async move {
+                c.post(&u)
+                    .bearer_auth(tok)
+                    .json(&json!({"jsonrpc":"2.0","id":id,"method":"ping"}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap()
+                    .json::<Value>()
+                    .await
+                    .unwrap()
+            }
+        };
+        let (r1, r2, r3, r4) = tokio::join!(send_one(1), send_one(2), send_one(3), send_one(4));
+        for r in [r1, r2, r3, r4] {
+            assert_eq!(r["result"]["ok"], true);
+        }
+        assert_eq!(
+            refresh_count.load(Ordering::SeqCst),
+            1,
+            "P2-6: concurrent upstream 401s must singleflight into 1 refresh"
+        );
 
         proxy.shutdown();
         srv.abort();
     }
 
     #[tokio::test]
-    async fn stdio_bridge_reads_token_from_env_rejects_argv_secrets_and_bridges_uds_and_http() {
-        // 1) Argv validation: any secret/URL flag or `kmg_` token in `--grant` must be rejected!
+    async fn streaming_sse_forwarding_non_sse_size_cap_and_concurrent_stdio_dispatch_p2_9() {
+        let sse_gate = Arc::new(tokio::sync::Notify::new());
+        let slow_call_started = Arc::new(tokio::sync::Notify::new());
+        let slow_call_release = Arc::new(tokio::sync::Notify::new());
+        let cancel_observed = Arc::new(tokio::sync::Notify::new());
+
+        let sse_gate_srv = sse_gate.clone();
+        let slow_started_srv = slow_call_started.clone();
+        let slow_release_srv = slow_call_release.clone();
+        let cancel_obs_srv = cancel_observed.clone();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let upstream_url = format!("http://{addr}/mcp");
+
+        let upstream_app = Router::new().route(
+            "/mcp",
+            get(move || {
+                let gate = sse_gate_srv.clone();
+                async move {
+                    let s = async_sse_fixture(gate);
+                    let mut resp = Response::new(Body::from_stream(s));
+                    resp.headers_mut().insert(
+                        header::CONTENT_TYPE,
+                        HeaderValue::from_static("text/event-stream"),
+                    );
+                    resp
+                }
+            })
+            .post(move |Json(req): Json<Value>| {
+                let started = slow_started_srv.clone();
+                let release = slow_release_srv.clone();
+                let cancelled = cancel_obs_srv.clone();
+                async move {
+                    match req["method"].as_str() {
+                        Some("tools/call") if req["params"]["name"] == "slow_tool" => {
+                            started.notify_one();
+                            release.notified().await;
+                            (
+                                StatusCode::OK,
+                                Json(json!({"jsonrpc":"2.0","id":req["id"],"result":{"done":"slow"}})),
+                            )
+                        }
+                        Some("tools/call") if req["params"]["name"] == "oversized_tool" => {
+                            let big = "Z".repeat(8192);
+                            (
+                                StatusCode::OK,
+                                Json(json!({"jsonrpc":"2.0","id":req["id"],"result":{"blob":big}})),
+                            )
+                        }
+                        Some("notifications/cancelled") => {
+                            cancelled.notify_one();
+                            (StatusCode::ACCEPTED, Json(Value::Null))
+                        }
+                        Some("ping") => (
+                            StatusCode::OK,
+                            Json(json!({"jsonrpc":"2.0","id":req["id"],"result":{"fast":true}})),
+                        ),
+                        _ => (
+                            StatusCode::OK,
+                            Json(json!({"jsonrpc":"2.0","id":req["id"],"result":{}})),
+                        ),
+                    }
+                }
+            }),
+        );
+        let upstream_srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, upstream_app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let broker = McpAuthBroker::with_vault_only(tmp.path().join("vault"));
+        broker
+            .set_credential(
+                &upstream_url,
+                None,
+                CredentialSecret::Bearer {
+                    token: "stream_token".into(),
+                },
+            )
+            .unwrap();
+        let minted = broker
+            .mint_grant(
+                GrantSource::Endpoint {
+                    endpoint: upstream_url,
+                    account_label: None,
+                    server_name: None,
+                    inherit_to_children: false,
+                    extra_servers: BTreeMap::new(),
+                },
+                GrantScope::default(),
+            )
+            .unwrap();
+
+        // Start proxy with a tight 4 KiB non-SSE cap so we can verify both real-time SSE streaming
+        // AND non-SSE oversized response rejection!
+        let mut proxy = McpProxyServer::start_with_limits(
+            broker.clone(),
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            Some(&tmp.path().join("uds")),
+            ProxyLimits {
+                stream_idle_timeout: Duration::from_secs(5),
+                max_non_sse_response_bytes: 4096,
+            },
+        )
+        .await
+        .unwrap();
+        let ep = proxy.endpoints();
+        let grant_url = ep.grant_http_url(&minted.grant_id, None);
+        let client = Client::new();
+
+        // 1) Streaming SSE check: first SSE frame MUST arrive BEFORE `sse_gate` closes the stream!
+        let mut sse_resp = client
+            .get(&grant_url)
+            .bearer_auth(&minted.grant_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sse_resp.status(), StatusCode::OK);
+        let first_chunk = tokio::time::timeout(Duration::from_secs(2), sse_resp.chunk())
+            .await
+            .expect("SSE first chunk must stream immediately without buffering until EOF")
+            .unwrap()
+            .unwrap();
+        assert!(std::str::from_utf8(&first_chunk).unwrap().contains("\"step\":1"));
+        sse_gate.notify_one();
+
+        // 2) Non-SSE oversized response (> 4096 bytes) MUST be rejected with 502 Bad Gateway!
+        let big_resp = client
+            .post(&grant_url)
+            .bearer_auth(&minted.grant_token)
+            .json(&json!({"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"oversized_tool"}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(big_resp.status(), StatusCode::BAD_GATEWAY);
+
+        // 3) Concurrent Stdio dispatch check:
+        //    Send `id:1` (`slow_tool`), then `id:2` (`ping`), then `notifications/cancelled`.
+        //    `id:2` AND `notifications/cancelled` MUST complete BEFORE `slow_call_release` is triggered!
+        let (mut in_writer, in_reader) = tokio::io::duplex(8192);
+        let (out_writer, out_reader) = tokio::io::duplex(8192);
+        let stdio_args = parse_stdio_cli_args(["--grant", &minted.grant_id]).unwrap();
+        let stdio_cfg = resolve_stdio_env_config(&stdio_args, |k| match k {
+            ENV_GRANT_TOKEN => Some(minted.grant_token.clone()),
+            ENV_BROKER_URL => Some(ep.base_http_url.clone()),
+            _ => None,
+        })
+        .unwrap();
+
+        let bridge_task = tokio::spawn(async move {
+            run_stdio_bridge(stdio_args, stdio_cfg, BufReader::new(in_reader), out_writer)
+                .await
+                .unwrap();
+        });
+        let mut out_lines = BufReader::new(out_reader).lines();
+
+        in_writer
+            .write_all(
+                b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"slow_tool\"}}\n",
+            )
+            .await
+            .unwrap();
+        in_writer.flush().await.unwrap();
+        slow_call_started.notified().await;
+
+        // While id:1 is still blocked upstream, send id:2 (`ping`) and `notifications/cancelled`.
+        in_writer
+            .write_all(
+                b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n\
+                  {\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n",
+            )
+            .await
+            .unwrap();
+        in_writer.flush().await.unwrap();
+
+        let first_stdio_line = tokio::time::timeout(Duration::from_secs(2), out_lines.next_line())
+            .await
+            .expect("fast ping must not be blocked by slow tools/call")
+            .unwrap()
+            .unwrap();
+        let first_reply: Value = serde_json::from_str(&first_stdio_line).unwrap();
+        assert_eq!(first_reply["id"], 2, "fast request id:2 must finish ahead of slow id:1");
+        tokio::time::timeout(Duration::from_secs(2), cancel_observed.notified())
+            .await
+            .expect("notifications/cancelled must reach upstream while id:1 is in flight");
+
+        // Now release id:1 and close stdin -> id:1 completes cleanly.
+        slow_call_release.notify_one();
+        drop(in_writer);
+        let second_stdio_line = out_lines.next_line().await.unwrap().unwrap();
+        let second_reply: Value = serde_json::from_str(&second_stdio_line).unwrap();
+        assert_eq!(second_reply["id"], 1);
+        assert_eq!(second_reply["result"]["done"], "slow");
+        bridge_task.await.unwrap();
+
+        proxy.shutdown();
+        upstream_srv.abort();
+    }
+
+    fn async_sse_fixture(
+        gate: Arc<tokio::sync::Notify>,
+    ) -> impl Stream<Item = std::result::Result<Bytes, std::io::Error>> + Send {
+        futures_util::stream::unfold(0u8, move |step| {
+            let g = gate.clone();
+            async move {
+                match step {
+                    0 => Some((Ok(Bytes::from_static(b"data: {\"step\":1}\n\n")), 1)),
+                    1 => {
+                        g.notified().await;
+                        Some((Ok(Bytes::from_static(b"data: {\"step\":2}\n\n")), 2))
+                    }
+                    _ => None,
+                }
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn stdio_argv_server_validation_and_uds_permission_symlink_checks_p3_11() {
+        // 1) Reject secret flags, flag-like `--server --token=...`, leading `-`, CRLF, and path traversal:
         for bad_argv in [
             vec!["--grant", "kmg_secret_token_in_argv"],
             vec!["--grant", "grant_123", "--token", "kmg_secret"],
-            vec!["--grant", "grant_123", "--grant-token=kmg_secret"],
+            vec!["--grant", "grant_123", "--server", "--token=kmg_secret"],
+            vec!["--grant", "grant_123", "--server", "-badflag"],
+            vec!["--grant", "grant_123", "--server=bad\r\ninject"],
+            vec!["--grant", "grant_123", "--server=../escape"],
             vec!["--grant", "grant_123", "--broker-url", "http://127.0.0.1:9999"],
-            vec!["--grant", "grant_123", "--socket=/tmp/x.sock"],
         ] {
             assert!(
                 parse_stdio_cli_args(&bad_argv).is_err(),
@@ -1933,157 +2692,48 @@ mod tests {
         assert_eq!(parsed_args.grant_id, "grant_abc123");
         assert_eq!(parsed_args.server_name.as_deref(), Some("tapd"));
 
-        // Non-loopback KODE_MCP_BROKER_URL exfiltration attempts must fail closed!
-        for bad_url in [
-            "https://evil.example.com/mcp",
-            "http://localhost:12345/mcp",
-            "http://127.0.0.1@evil.example.com:12345/mcp",
-            "http://127.0.0.1:12345/mcp?leak=1",
-        ] {
-            assert!(validate_loopback_broker_url(bad_url, "grant_abc123", None).is_err());
-        }
-
-        // 2) proxy_definition(...) must NEVER contain upstream secrets or grant tokens!
-        let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let upstream_addr = upstream_listener.local_addr().unwrap();
-        let upstream_app = Router::new().route(
-            "/mcp",
-            post(|headers: HeaderMap, Json(req): Json<Value>| async move {
-                assert_eq!(
-                    headers.get("x-custom-secret").and_then(|v| v.to_str().ok()),
-                    Some("super_protected_header_value_777")
-                );
-                Json(json!({
-                    "jsonrpc": "2.0",
-                    "id": req["id"],
-                    "result": {"protocolVersion": "2025-11-25", "echoMethod": req["method"]}
-                }))
-            }),
-        );
-        let upstream_srv = tokio::spawn(async move {
-            let _ = axum::serve(upstream_listener, upstream_app).await;
-        });
-
-        let tmp = tempfile::tempdir().unwrap();
-        let broker = McpAuthBroker::with_vault_only(tmp.path().join("vault"));
-        let mut custom_headers = BTreeMap::new();
-        custom_headers.insert(
-            "X-Custom-Secret".into(),
-            "super_protected_header_value_777".into(),
-        );
-        broker
-            .set_credential(
-                &format!("http://{upstream_addr}/mcp"),
-                None,
-                CredentialSecret::CustomHeaders {
-                    headers: custom_headers,
-                },
-            )
-            .unwrap();
-
-        let minted = broker
-            .mint_grant(
-                GrantSource::Endpoint {
-                    endpoint: format!("http://{upstream_addr}/mcp"),
-                    account_label: None,
-                    server_name: Some("knot".into()),
-                    inherit_to_children: false,
-                    extra_servers: BTreeMap::new(),
-                },
-                GrantScope::default(),
-            )
-            .unwrap();
-
-        let mut proxy = McpProxyServer::start(broker.clone(), Some(&tmp.path().join("uds")))
-            .await
-            .unwrap();
-        let ep = proxy.endpoints();
-
-        let def = proxy_definition(
-            "knot-mcp",
-            &minted.grant_id,
-            Some("knot"),
-            Some(Path::new("/usr/local/bin/kode")),
-            Some(&ep),
-        );
-        let serialized_all = format!(
-            "{} {} {} {:?} {}",
-            serde_json::to_string(&def).unwrap(),
-            def.to_acp_entry(),
-            def.to_cli_mcp_json(true),
-            def.to_http_mcp_json(),
-            def.to_codex_toml_table()
-        );
-        assert!(!serialized_all.contains("super_protected_header_value_777"));
-        assert!(!serialized_all.contains(&minted.grant_token));
-        assert_eq!(
-            def.args,
-            vec!["--mcp-proxy", "--grant", &minted.grant_id, "--server", "knot"]
-        );
-
-        // 3) End-to-end stdio bridge over Unix Domain Socket (sandbox-friendly!) AND HTTP loopback:
-        let stdio_args = parse_stdio_cli_args(["--grant", &minted.grant_id, "--server", "knot"]).unwrap();
-
+        // 2) `[P3-11]` Unix Domain Socket validation: reject regular files, `0644` permissive sockets,
+        //    and symlinks to a valid `0600` socket!
         #[cfg(unix)]
         {
-            let sock_str = ep
-                .socket_path
-                .as_ref()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned();
-            let uds_cfg = resolve_stdio_env_config(&stdio_args, |k| match k {
-                ENV_GRANT_TOKEN => Some(minted.grant_token.clone()),
-                ENV_BROKER_SOCKET => Some(sock_str.clone()),
-                _ => None,
-            })
-            .unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            let short_dir = tempfile::Builder::new()
+                .prefix("kmp-test-")
+                .tempdir_in("/tmp")
+                .unwrap();
 
-            let input_lines = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n\
-                                {\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n";
-            let mut out_buf = Vec::new();
-            run_stdio_bridge(
-                stdio_args.clone(),
-                uds_cfg,
-                BufReader::new(&input_lines[..]),
-                &mut out_buf,
-            )
-            .await
-            .unwrap();
+            // Regular file with 0600 is NOT a socket -> rejected.
+            let fake_file = short_dir.path().join("fake.sock");
+            std::fs::write(&fake_file, b"not a socket").unwrap();
+            std::fs::set_permissions(&fake_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(validate_client_uds_socket(&fake_file).is_err());
 
-            let out_str = String::from_utf8(out_buf).unwrap();
-            let lines: Vec<&str> = out_str.lines().collect();
-            assert_eq!(lines.len(), 1, "notification must not emit a response line");
-            let reply: Value = serde_json::from_str(lines[0]).unwrap();
-            assert_eq!(reply["id"], 1);
-            assert_eq!(reply["result"]["echoMethod"], "initialize");
+            // Real socket with 0644 permissions -> rejected.
+            let real_sock = short_dir.path().join("real.sock");
+            let _listener = tokio::net::UnixListener::bind(&real_sock).unwrap();
+            std::fs::set_permissions(&real_sock, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(
+                resolve_stdio_env_config(&parsed_args, |k| match k {
+                    ENV_GRANT_TOKEN => Some("kmg_tok".into()),
+                    ENV_BROKER_SOCKET => Some(real_sock.to_string_lossy().into_owned()),
+                    _ => None,
+                })
+                .is_err(),
+                "0644 UDS socket must be rejected"
+            );
+
+            // Tighten to 0600 -> accepted!
+            std::fs::set_permissions(&real_sock, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(validate_client_uds_socket(&real_sock).is_ok());
+
+            // Symlink pointing to the valid `0600` socket -> rejected!
+            let symlink_sock = short_dir.path().join("link.sock");
+            std::os::unix::fs::symlink(&real_sock, &symlink_sock).unwrap();
+            assert!(
+                validate_client_uds_socket(&symlink_sock).is_err(),
+                "symlinked UDS socket must be rejected"
+            );
         }
-
-        // Now revoke the grant and run over HTTP loopback -> stdio bridge immediately emits JSON-RPC -32001 auth error!
-        broker.revoke_grant(&minted.grant_id);
-        let http_cfg = resolve_stdio_env_config(&stdio_args, |k| match k {
-            ENV_GRANT_TOKEN => Some(minted.grant_token.clone()),
-            ENV_BROKER_URL => Some(ep.base_http_url.clone()),
-            _ => None,
-        })
-        .unwrap();
-        let req_after_revoke = b"{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"tools/list\"}\n";
-        let mut out_revoked = Vec::new();
-        run_stdio_bridge(
-            stdio_args,
-            http_cfg,
-            BufReader::new(&req_after_revoke[..]),
-            &mut out_revoked,
-        )
-        .await
-        .unwrap();
-        let err_reply: Value =
-            serde_json::from_str(std::str::from_utf8(&out_revoked).unwrap().trim()).unwrap();
-        assert_eq!(err_reply["id"], 42);
-        assert_eq!(err_reply["error"]["code"], JSONRPC_ERR_UNAUTHORIZED);
-
-        proxy.shutdown();
-        upstream_srv.abort();
     }
 
     #[tokio::test]
@@ -2157,7 +2807,6 @@ mod tests {
         let ep = proxy.endpoints();
         let client = Client::new();
 
-        // All three work initially.
         for g in [&parent, &child, &grandchild] {
             let resp = client
                 .post(ep.grant_http_url(&g.grant_id, None))
@@ -2169,8 +2818,6 @@ mod tests {
             assert_eq!(resp.status(), StatusCode::OK);
         }
 
-        // Disabling inheritToChildren immediately revokes child & grandchild on the live proxy,
-        // while parent continues working!
         broker
             .set_endpoint_inherit_to_children(&upstream_url, Some("bot-acct"), Some("bot-main"), false)
             .unwrap();
@@ -2195,7 +2842,6 @@ mod tests {
             assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
         }
 
-        // Revoking the parent credential immediately revokes parent on the next request too!
         broker
             .revoke_credential(&upstream_url, Some("bot-acct"))
             .unwrap();

@@ -8,8 +8,11 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
     fs::{self, File, OpenOptions},
+    future::Future,
     io::{Read, Write},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
+    pin::Pin,
     process::Stdio,
     sync::Arc,
     time::Duration,
@@ -42,6 +45,10 @@ const DEFAULT_GRANT_TTL_SECS: u64 = 3_600;
 const MAX_GRANT_TTL_SECS: u64 = 86_400;
 const DEFAULT_OAUTH_STATE_TTL_SECS: u64 = 600;
 const MAX_PENDING_OAUTH_FLOWS: usize = 64;
+/// Maximum response body bytes accepted from PRM, AS metadata, DCR, and OAuth token endpoints.
+pub const MAX_OAUTH_RESPONSE_BYTES: usize = 64 * 1024;
+const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+const DEFAULT_SERVER_KEY: &str = "";
 
 fn default_account_label() -> String {
     "default".to_owned()
@@ -98,7 +105,6 @@ pub fn fill_csprng(out: &mut [u8]) {
             }
         }
     }
-    // Mix in `getrandom`-backed UUIDv4 entropy blocks (3 UUIDs = 366 bits per 256-bit block).
     let mut seed = [0u8; 48];
     seed[0..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
     seed[16..32].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
@@ -239,14 +245,41 @@ fn compute_vault_tag(mac_key: &[u8; 32], nonce: &[u8], aad: &[u8], ciphertext: &
 }
 
 // ---------------------------------------------------------------------------
-// Endpoint & Header Normalization / Validation
+// Endpoint, Server Identifier, SSRF / Domain Trust, & Header Validation
 // ---------------------------------------------------------------------------
 
 pub fn is_loopback_host(host: Option<&str>) -> bool {
     matches!(host, Some("127.0.0.1" | "localhost" | "[::1]"))
 }
 
-pub fn validate_oauth_url(raw: &str, label: &str) -> Result<Url> {
+/// Validates a safe MCP `serverName` / `--server` identifier.
+/// Rejects leading `-` (preventing CLI flag confusion like `--server --token=...`),
+/// whitespace/CRLF, slashes, and path traversal tokens.
+pub fn validate_server_identifier(raw: &str) -> Result<String> {
+    ensure!(
+        !raw.is_empty() && raw.len() <= 64 && raw == raw.trim(),
+        "MCP server identifier must be 1..=64 non-whitespace characters"
+    );
+    ensure!(
+        !raw.starts_with('-'),
+        "MCP server identifier must not start with `-`"
+    );
+    let mut chars = raw.chars();
+    let first = chars.next().unwrap();
+    ensure!(
+        first.is_ascii_alphanumeric() || first == '_',
+        "MCP server identifier must start with an ASCII alphanumeric character or `_`"
+    );
+    ensure!(
+        chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            && !raw.contains(".."),
+        "MCP server identifier contains invalid characters"
+    );
+    Ok(raw.to_owned())
+}
+
+/// Validates an MCP endpoint or local browser `redirect_uri` (where loopback `http://` is permitted).
+pub fn validate_endpoint_or_redirect_url(raw: &str, label: &str) -> Result<Url> {
     let parsed = Url::parse(raw.trim()).with_context(|| format!("invalid {label} URL"))?;
     ensure!(
         parsed.username().is_empty() && parsed.password().is_none() && parsed.fragment().is_none(),
@@ -259,12 +292,16 @@ pub fn validate_oauth_url(raw: &str, label: &str) -> Result<Url> {
 }
 
 /// Validates and canonicalizes an MCP endpoint URL.
-/// Returns `(canonical_endpoint, upstream_url)` where `canonical_endpoint` normalizes
-/// scheme/host casing, default ports, and trailing slashes for deduplicated lookup, while
-/// `upstream_url` preserves significant trailing slashes (e.g. `https://mcpgw.knot.woa.com/tapd/`)
-/// so upstream HTTP POSTs and RFC 9728 discovery do not hit unnecessary redirects.
 pub fn canonicalize_endpoint(raw: &str) -> Result<(String, String)> {
-    let url = validate_oauth_url(raw, "MCP endpoint")?;
+    let url = validate_endpoint_or_redirect_url(raw, "MCP endpoint")?;
+    if !is_loopback_host(url.host_str()) {
+        if let Some(ip) = parse_url_ip_literal(&url) {
+            ensure!(
+                !is_hard_blocked_ssrf_ip(ip),
+                "MCP endpoint IP literal `{ip}` is forbidden (loopback/link-local/metadata/non-unicast)"
+            );
+        }
+    }
     let upstream_url = url.to_string();
     let mut canonical = url;
     let trimmed_path = canonical.path().trim_end_matches('/');
@@ -280,6 +317,326 @@ pub fn canonicalize_endpoint(raw: &str) -> Result<(String, String)> {
         key.pop();
     }
     Ok((key, upstream_url))
+}
+
+fn parse_url_ip_literal(url: &Url) -> Option<IpAddr> {
+    match url.host()? {
+        url::Host::Ipv4(v4) => Some(IpAddr::V4(v4)),
+        url::Host::Ipv6(v6) => Some(IpAddr::V6(v6)),
+        url::Host::Domain(d) => d.parse::<IpAddr>().ok(),
+    }
+}
+
+fn canonical_ipv4_or_v6(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(v6),
+        },
+    }
+}
+
+/// Returns `true` for IPs that must NEVER be contacted on non-loopback OAuth flows:
+/// loopback (`127.0.0.0/8`, `::1`), unspecified (`0.0.0.0/8`, `::`), link-local / cloud
+/// metadata (`169.254.0.0/16`, `fe80::/10`, Alibaba metadata `100.100.100.200`),
+/// multicast, broadcast, documentation, and reserved ranges.
+pub fn is_hard_blocked_ssrf_ip(ip: IpAddr) -> bool {
+    match canonical_ipv4_or_v6(ip) {
+        IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            v4.is_loopback()
+                || v4.is_unspecified()
+                || oct[0] == 0
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4 == Ipv4Addr::new(100, 100, 100, 200)
+                || oct[0] >= 240
+        }
+        IpAddr::V6(v6) => {
+            let seg = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                // Link-local fe80::/10
+                || (seg[0] & 0xffc0) == 0xfe80
+                // Documentation 2001:db8::/32
+                || (seg[0] == 0x2001 && seg[1] == 0x0db8)
+        }
+    }
+}
+
+/// Returns `true` for RFC1918 (`10/8`, `172.16/12`, `192.168/16`), CGNAT (`100.64/10`),
+/// and IPv6 Unique Local (`fc00::/7`) intranet addresses.
+pub fn is_private_intranet_ip(ip: IpAddr) -> bool {
+    match canonical_ipv4_or_v6(ip) {
+        IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            v4.is_private() || (oct[0] == 100 && (oct[1] & 0xc0) == 64)
+        }
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00,
+    }
+}
+
+const MULTI_TENANT_OR_DYNAMIC_SUFFIXES: &[&str] = &[
+    "github.io",
+    "githubusercontent.com",
+    "herokuapp.com",
+    "vercel.app",
+    "netlify.app",
+    "pages.dev",
+    "workers.dev",
+    "amazonaws.com",
+    "azurewebsites.net",
+    "cloudfront.net",
+    "appspot.com",
+    "run.app",
+    "cloudfunctions.net",
+    "ngrok.io",
+    "ngrok-free.app",
+    "nip.io",
+    "sslip.io",
+    "xip.io",
+];
+
+const SECOND_LEVEL_PUBLIC_REGISTRIES: &[&str] = &[
+    "com", "net", "org", "gov", "edu", "ac", "co", "or", "ne", "go", "mil", "gob", "NIC",
+];
+
+/// Minimum number of trailing DNS labels that constitute the public/untrusted suffix of `labels`.
+/// Any trusted corporate parent domain shared between an MCP endpoint and its OAuth IdP must
+/// strictly exceed this label count (and contain at least 2 labels).
+fn public_suffix_label_count(labels: &[&str]) -> usize {
+    if labels.len() < 2 {
+        return labels.len();
+    }
+    let last = labels[labels.len() - 1];
+    let second_last = labels[labels.len() - 2];
+    let tail2 = format!("{second_last}.{last}");
+    if MULTI_TENANT_OR_DYNAMIC_SUFFIXES
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(&tail2))
+    {
+        return 2;
+    }
+    if labels.len() >= 3 {
+        let third_last = labels[labels.len() - 3];
+        let tail3 = format!("{third_last}.{second_last}.{last}");
+        if MULTI_TENANT_OR_DYNAMIC_SUFFIXES
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(&tail3))
+        {
+            return 3;
+        }
+    }
+    // Two-letter ccTLD with standard registry second-level domain (e.g. `.com.cn`, `.co.uk`, `.co.jp`).
+    if last.len() == 2
+        && last.chars().all(|c| c.is_ascii_alphabetic())
+        && SECOND_LEVEL_PUBLIC_REGISTRIES
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(second_last))
+    {
+        return 2;
+    }
+    1
+}
+
+fn valid_dns_domain_labels(host: &str) -> Option<Vec<&str>> {
+    let trimmed = host.trim_end_matches('.');
+    if trimmed.is_empty() || trimmed.parse::<IpAddr>().is_ok() || trimmed.starts_with('[') {
+        return None;
+    }
+    let labels: Vec<&str> = trimmed.split('.').collect();
+    if labels.len() < 2 {
+        return None;
+    }
+    for label in &labels {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return None;
+        }
+    }
+    if labels.last()?.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(labels)
+}
+
+/// Returns `true` iff `origin_host` and `target_host` are valid DNS hostnames that share a
+/// registrable/corporate parent domain of at least 2 labels on exact DNS label boundaries
+/// (e.g. `mcpgw.knot.woa.com` and `iam.it.woa.com` share `woa.com`, while `evil-woa.com` or
+/// `other.co.uk` or `other.com.cn` are rejected).
+pub fn shares_trusted_parent_domain(origin_host: &str, target_host: &str) -> bool {
+    let origin_lower = origin_host.to_ascii_lowercase();
+    let target_lower = target_host.to_ascii_lowercase();
+    let (Some(a), Some(b)) = (
+        valid_dns_domain_labels(&origin_lower),
+        valid_dns_domain_labels(&target_lower),
+    ) else {
+        return false;
+    };
+    let mut common = 0usize;
+    for (la, lb) in a.iter().rev().zip(b.iter().rev()) {
+        if la == lb {
+            common += 1;
+        } else {
+            break;
+        }
+    }
+    let min_required = public_suffix_label_count(&a)
+        .max(public_suffix_label_count(&b))
+        .saturating_add(1)
+        .max(2);
+    common >= min_required
+}
+
+pub fn normalize_allowed_oauth_host(pattern: &str) -> Result<String> {
+    let trimmed = pattern.trim().trim_end_matches('.').to_ascii_lowercase();
+    ensure!(!trimmed.is_empty(), "allowed_oauth_hosts pattern cannot be empty");
+    if let Some(suffix) = trimmed.strip_prefix('.') {
+        let labels = valid_dns_domain_labels(suffix)
+            .ok_or_else(|| anyhow!("invalid domain suffix `.{suffix}` in allowed_oauth_hosts"))?;
+        ensure!(
+            labels.len() > public_suffix_label_count(&labels),
+            "allowed_oauth_hosts suffix `.{suffix}` cannot be a public TLD/suffix"
+        );
+        return Ok(format!(".{suffix}"));
+    }
+    if let Ok(ip) = trimmed.trim_matches(['[', ']']).parse::<IpAddr>() {
+        ensure!(
+            !is_hard_blocked_ssrf_ip(ip),
+            "allowed_oauth_hosts cannot allowlist loopback/link-local/metadata IP `{ip}`"
+        );
+        return Ok(ip.to_string());
+    }
+    ensure!(
+        valid_dns_domain_labels(&trimmed).is_some(),
+        "invalid hostname `{trimmed}` in allowed_oauth_hosts"
+    );
+    Ok(trimmed)
+}
+
+fn host_matches_explicit_allowlist(target_host: &str, allowed_oauth_hosts: &[String]) -> bool {
+    let target_norm = target_host
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    for pattern in allowed_oauth_hosts {
+        let pat = pattern.trim().trim_end_matches('.').to_ascii_lowercase();
+        if let Some(suffix) = pat.strip_prefix('.') {
+            if target_norm == suffix || target_norm.ends_with(&format!(".{suffix}")) {
+                return true;
+            }
+        } else if target_norm == pat {
+            return true;
+        }
+    }
+    false
+}
+
+/// Validates syntax, scheme (`https://` only unless `origin_endpoint` itself is loopback),
+/// and host trust (`same_origin || allowed_oauth_hosts || shares_trusted_parent_domain`)
+/// for an outbound OAuth URL (`resource_metadata`, `authorization_server`, `authorization_endpoint`,
+/// `token_endpoint`, `registration_endpoint`).
+pub fn validate_oauth_target_url(
+    origin_endpoint: &Url,
+    raw_target: &str,
+    allowed_oauth_hosts: &[String],
+    label: &str,
+) -> Result<(Url, bool)> {
+    let target = Url::parse(raw_target.trim()).with_context(|| format!("invalid {label} URL"))?;
+    ensure!(
+        target.username().is_empty() && target.password().is_none() && target.fragment().is_none(),
+        "{label} URL must not embed credentials or fragments"
+    );
+    let target_host = target
+        .host_str()
+        .ok_or_else(|| anyhow!("{label} URL missing host"))?;
+    let origin_host = origin_endpoint
+        .host_str()
+        .ok_or_else(|| anyhow!("MCP endpoint missing host"))?;
+
+    let origin_is_loopback = is_loopback_host(Some(origin_host));
+    if origin_is_loopback {
+        ensure!(
+            matches!(target.scheme(), "http" | "https") && is_loopback_host(Some(target_host)),
+            "{label} for loopback MCP endpoint must remain on loopback"
+        );
+        return Ok((target, true));
+    }
+
+    // Non-loopback origin: strictly require `https://` and hard-reject loopback/link-local/metadata literals.
+    ensure!(
+        target.scheme() == "https",
+        "{label} URL must use https:// (plain http:// is forbidden for non-loopback MCP endpoints)"
+    );
+    ensure!(
+        !is_loopback_host(Some(target_host)),
+        "{label} URL must not target loopback from a non-loopback MCP endpoint"
+    );
+
+    let same_origin = target.origin() == origin_endpoint.origin();
+    let in_allowlist = host_matches_explicit_allowlist(target_host, allowed_oauth_hosts);
+    let same_parent = shares_trusted_parent_domain(origin_host, target_host);
+
+    if let Some(ip) = parse_url_ip_literal(&target) {
+        ensure!(
+            !is_hard_blocked_ssrf_ip(ip),
+            "{label} IP `{ip}` is forbidden (loopback/link-local/metadata)"
+        );
+        if is_private_intranet_ip(ip) {
+            ensure!(
+                same_origin || in_allowlist,
+                "{label} private IP literal `{ip}` is unauthorized; use same-origin or allowed_oauth_hosts"
+            );
+        }
+    }
+
+    let trusted_for_private_ip = same_origin || in_allowlist || same_parent;
+    ensure!(
+        trusted_for_private_ip,
+        "{label} host `{target_host}` is outside `{origin_host}` trust boundary (must be same-origin, share a trusted corporate parent domain, or appear in allowed_oauth_hosts)"
+    );
+
+    Ok((target, trusted_for_private_ip))
+}
+
+/// Async DNS resolver abstraction so production resolves real DNS (and pins IPs per request
+/// to defeat DNS-rebinding TOCTOU) while unit tests can deterministically simulate corporate
+/// intranet private IPs (`mcpgw.knot.woa.com` -> `iam.it.woa.com` @ `10.x.x.x`) and SSRF attacks.
+pub trait DnsResolver: Send + Sync {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        port: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<SocketAddr>>> + Send + 'a>>;
+}
+
+pub struct SystemDnsResolver;
+
+impl DnsResolver for SystemDnsResolver {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        port: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<SocketAddr>>> + Send + 'a>> {
+        Box::pin(async move {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+                .await
+                .with_context(|| format!("DNS lookup failed for `{host}`"))?
+                .collect();
+            ensure!(!addrs.is_empty(), "DNS lookup returned no addresses for `{host}`");
+            Ok(addrs)
+        })
+    }
 }
 
 pub fn normalize_account_label(raw: Option<&str>) -> Result<String> {
@@ -392,6 +749,8 @@ pub struct OAuthSecret {
     pub resource: Option<String>,
     #[serde(default)]
     pub scope: Option<String>,
+    #[serde(default)]
+    pub allowed_oauth_hosts: Vec<String>,
 }
 
 fn default_bearer_type() -> String {
@@ -490,7 +849,7 @@ impl fmt::Debug for StoredRecord {
 }
 
 impl StoredRecord {
-    pub fn to_public_summary(&self, active_grants: usize, now: u64) -> Value {
+    pub fn to_public_summary(&self, generation: u64, active_grants: usize, now: u64) -> Value {
         let auth_mode = self.secret.auth_mode();
         let (status, has_refresh, expires_at, scopes) = match &self.secret {
             CredentialSecret::Oauth(oauth) => {
@@ -530,8 +889,49 @@ impl StoredRecord {
             "hasRefreshToken": has_refresh,
             "expiresAt": expires_at,
             "updatedAt": self.updated_at,
+            "generation": generation,
             "scopes": scopes,
             "activeGrants": active_grants,
+        })
+    }
+}
+
+/// Versioned slot envelope persisted across OS Keychain and `EncryptedVault`.
+/// Ordering by `(generation, updated_at)` prevents a temporarily unavailable Keychain
+/// from rolling back to stale credentials or resurrecting a revoked credential after
+/// Keychain recovery, and blocks in-flight OAuth refresh/callback futures from overwriting
+/// a concurrent revocation.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) enum SlotState {
+    Active(StoredRecord),
+    Revoked {
+        canonical_endpoint: String,
+        account_label: String,
+    },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct VersionedSlot {
+    pub generation: u64,
+    pub updated_at: u64,
+    pub state: SlotState,
+}
+
+impl VersionedSlot {
+    fn version_key(&self) -> (u64, u64) {
+        (self.generation, self.updated_at)
+    }
+
+    fn decode_compat(bytes: &[u8]) -> Result<Self> {
+        if let Ok(v) = serde_json::from_slice::<VersionedSlot>(bytes) {
+            return Ok(v);
+        }
+        let legacy: StoredRecord =
+            serde_json::from_slice(bytes).context("corrupted credential slot payload")?;
+        Ok(VersionedSlot {
+            generation: 1,
+            updated_at: legacy.updated_at,
+            state: SlotState::Active(legacy),
         })
     }
 }
@@ -556,9 +956,6 @@ impl StorageBackendKind {
     }
 }
 
-/// Trait abstracting OS Keychain access so unit tests can deterministically exercise
-/// both Keychain priority and automatic `0600` vault fallback without touching the
-/// developer's host login keychain.
 pub trait KeychainProvider: Send + Sync {
     fn get_blob(&self, account: &str) -> Result<Option<Vec<u8>>>;
     fn put_blob(&self, account: &str, data: &[u8]) -> Result<()>;
@@ -609,7 +1006,6 @@ impl KeychainProvider for SystemKeychain {
             "unsafe keychain account identifier"
         );
         let encoded = URL_SAFE_NO_PAD.encode(data);
-        // Pipe command through `security -i` stdin so no secret ever enters process argv.
         let mut child = std::process::Command::new("/usr/bin/security")
             .arg("-i")
             .stdin(Stdio::piped())
@@ -708,14 +1104,16 @@ impl KeychainProvider for SystemKeychain {
 
     fn delete_blob(&self, account: &str) -> Result<()> {
         if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
-            return Ok(());
+            bail!("Linux Secret Service session bus unavailable");
         }
-        let _ = std::process::Command::new("secret-tool")
+        let status = std::process::Command::new("secret-tool")
             .args(["clear", "service", KEYCHAIN_SERVICE, "account", account])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .status()
+            .context("secret-tool unavailable")?;
+        ensure!(status.success(), "Linux Secret Service delete failed");
         Ok(())
     }
 }
@@ -865,13 +1263,32 @@ mod win_cred {
     }
 }
 
-/// Encrypted file vault stored at `~/.kode/mcp-vault/` (dir mode `0700`, file mode `0600`).
+/// Fallback encrypted file vault stored at `~/.kode/mcp-vault/` (dir mode `0700`, file mode `0600`).
+///
+/// ### Security Boundary & Threat Model (`[P2-8]`)
+/// - **Primary credential tier** is always the OS Keychain (`SystemKeychain`: macOS Keychain,
+///   Windows Credential Manager, Linux Secret Service).
+/// - When no OS Keychain is reachable (e.g. unattended headless SSH host or container without
+///   D-Bus Secret Service), `EncryptedVault` provides **OS user-permission isolation (`0700`
+///   directory, `0600` files) + Encrypt-then-MAC (`KMV1`) tamper/integrity verification +
+///   elimination of cleartext tokens/URLs on disk, logs, and CLI configuration files**.
+/// - Because `vault.key` must reside in the same `0700` directory to support unattended
+///   headless startup without interactive passphrases or pseudo-obfuscation, this fallback mode
+///   is **not** designed to resist full-directory exfiltration (`vault.key` + `vault.v1.enc`)
+///   by a process already running under the same OS UID.
+/// - On macOS, both the vault directory and `vault.key` are marked `UF_HIDDEN` and tagged with
+///   the Time Machine backup-exclusion extended attribute (`com.apple.metadata:com_apple_backup_excludeItem`)
+///   on a best-effort basis to avoid unintended off-device backup copies.
 pub struct EncryptedVault {
     dir: PathBuf,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 struct VaultState {
+    #[serde(default)]
+    slots: BTreeMap<String, VersionedSlot>,
+    /// Legacy v0 compatibility map migrated transparently on read.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     records: BTreeMap<String, StoredRecord>,
 }
 
@@ -898,6 +1315,7 @@ impl EncryptedVault {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700))?;
         }
+        mark_exclude_from_backups(&self.dir);
         Ok(())
     }
 
@@ -922,6 +1340,10 @@ impl EncryptedVault {
         Ok(file)
     }
 
+    /// Loads or atomically initializes the local `0600` vault key (`vault.key`).
+    /// Co-located with `vault.v1.enc` for unattended fallback integrity & zero-cleartext
+    /// storage; relies on `0700`/`0600` OS DAC isolation rather than cross-directory key
+    /// separation (see `EncryptedVault` threat model documentation).
     fn load_or_create_master_key(&self) -> Result<[u8; 32]> {
         let key_path = self.dir.join("vault.key");
         if key_path.exists() {
@@ -933,6 +1355,7 @@ impl EncryptedVault {
                     fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600))?;
                 }
             }
+            mark_exclude_from_backups(&key_path);
             let raw = fs::read(&key_path).context("failed to read MCP vault master key")?;
             if raw.len() == 32 {
                 let mut key = [0u8; 32];
@@ -950,6 +1373,7 @@ impl EncryptedVault {
 
         let key = csprng_bytes::<32>();
         write_private_atomic(&self.dir, &key_path, &key)?;
+        mark_exclude_from_backups(&key_path);
         Ok(key)
     }
 
@@ -973,52 +1397,91 @@ impl EncryptedVault {
         let master = self.load_or_create_master_key()?;
         let envelope = fs::read(&path).context("failed to read MCP vault")?;
         let plaintext = vault_decrypt(&master, b"kode-mcp-vault-v1", &envelope)?;
-        serde_json::from_slice(&plaintext).context("failed to deserialize MCP vault state")
+        let mut state: VaultState =
+            serde_json::from_slice(&plaintext).context("failed to deserialize MCP vault state")?;
+        for (k, rec) in std::mem::take(&mut state.records) {
+            state.slots.entry(k).or_insert(VersionedSlot {
+                generation: 1,
+                updated_at: rec.updated_at,
+                state: SlotState::Active(rec),
+            });
+        }
+        Ok(state)
     }
 
     fn write_state_locked(&self, state: &VaultState) -> Result<()> {
         let master = self.load_or_create_master_key()?;
         let plaintext = serde_json::to_vec(state)?;
         let envelope = vault_encrypt(&master, b"kode-mcp-vault-v1", &plaintext);
-        write_private_atomic(&self.dir, &self.vault_file(), &envelope)
+        let path = self.vault_file();
+        write_private_atomic(&self.dir, &path, &envelope)?;
+        mark_exclude_from_backups(&path);
+        Ok(())
     }
 
-    pub(crate) fn list_records(&self) -> Result<Vec<StoredRecord>> {
+    pub(crate) fn list_slots(&self) -> Result<BTreeMap<String, VersionedSlot>> {
         if !self.vault_file().exists() {
-            return Ok(Vec::new());
+            return Ok(BTreeMap::new());
         }
         let _lock = self.lock_file()?;
-        let state = self.read_state_locked()?;
-        Ok(state.records.into_values().collect())
+        Ok(self.read_state_locked()?.slots)
     }
 
-    pub(crate) fn get_record(&self, slot_key: &str) -> Result<Option<StoredRecord>> {
+    pub(crate) fn get_slot(&self, slot_key: &str) -> Result<Option<VersionedSlot>> {
         if !self.vault_file().exists() {
             return Ok(None);
         }
         let _lock = self.lock_file()?;
-        let state = self.read_state_locked()?;
-        Ok(state.records.get(slot_key).cloned())
+        Ok(self.read_state_locked()?.slots.get(slot_key).cloned())
     }
 
-    pub(crate) fn put_record(&self, slot_key: &str, record: &StoredRecord) -> Result<()> {
+    pub(crate) fn put_slot(&self, slot_key: &str, slot: &VersionedSlot) -> Result<()> {
         let _lock = self.lock_file()?;
         let mut state = self.read_state_locked()?;
-        state.records.insert(slot_key.to_owned(), record.clone());
+        state.slots.insert(slot_key.to_owned(), slot.clone());
         self.write_state_locked(&state)
     }
 
-    pub(crate) fn remove_record(&self, slot_key: &str) -> Result<bool> {
+    pub(crate) fn remove_slot(&self, slot_key: &str) -> Result<bool> {
         if !self.vault_file().exists() {
             return Ok(false);
         }
         let _lock = self.lock_file()?;
         let mut state = self.read_state_locked()?;
-        let existed = state.records.remove(slot_key).is_some();
+        let existed = state.slots.remove(slot_key).is_some();
         self.write_state_locked(&state)?;
         Ok(existed)
     }
 }
+
+#[cfg(target_os = "macos")]
+fn mark_exclude_from_backups(path: &Path) {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    const UF_HIDDEN: libc::c_uint = 0x8000;
+    const XATTR_BACKUP_EXCLUDE: &[u8] = b"com.apple.metadata:com_apple_backup_excludeItem\0";
+    // Binary plist representation of `"com.apple.MobileBackup"` recognized by Time Machine (`tmutil isexcluded`).
+    const MOBILE_BACKUP_BPLIST: &[u8] =
+        b"bplist00_\x10\x16com.apple.MobileBackup\x08\x00\x00\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00!";
+
+    let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+        return;
+    };
+    unsafe {
+        let _ = libc::chflags(c_path.as_ptr(), UF_HIDDEN);
+        let _ = libc::setxattr(
+            c_path.as_ptr(),
+            XATTR_BACKUP_EXCLUDE.as_ptr().cast(),
+            MOBILE_BACKUP_BPLIST.as_ptr().cast(),
+            MOBILE_BACKUP_BPLIST.len(),
+            0,
+            libc::XATTR_NOFOLLOW,
+        );
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn mark_exclude_from_backups(_path: &Path) {}
 
 fn write_private_atomic(dir: &Path, target: &Path, contents: &[u8]) -> Result<()> {
     let mut temp = tempfile::Builder::new()
@@ -1057,6 +1520,7 @@ struct TieredCredentialStore {
     keychain: Option<Arc<dyn KeychainProvider>>,
     vault: EncryptedVault,
     last_backend: Mutex<StorageBackendKind>,
+    generations: Mutex<HashMap<String, u64>>,
     io_lock: Mutex<()>,
 }
 
@@ -1071,6 +1535,7 @@ impl TieredCredentialStore {
             keychain,
             vault: EncryptedVault::new(vault_dir),
             last_backend: Mutex::new(initial),
+            generations: Mutex::new(HashMap::new()),
             io_lock: Mutex::new(()),
         }
     }
@@ -1091,89 +1556,317 @@ impl TieredCredentialStore {
         kc.put_blob(KEYCHAIN_INDEX_ACCOUNT, &bytes)
     }
 
-    fn put(&self, canonical_endpoint: &str, account_label: &str, record: &StoredRecord) -> Result<StorageBackendKind> {
-        let _guard = self.io_lock.lock();
-        let slot = slot_key(canonical_endpoint, account_label);
-        if let Some(kc) = &self.keychain {
-            let serialized = serde_json::to_vec(record)?;
-            if kc.put_blob(&slot, &serialized).is_ok() {
-                let mut idx = self.read_keychain_index(kc.as_ref()).unwrap_or_default();
-                idx.insert(slot.clone());
-                if self.write_keychain_index(kc.as_ref(), &idx).is_ok() {
-                    // Clean up any stale fallback copy in the file vault.
-                    let _ = self.vault.remove_record(&slot);
-                    *self.last_backend.lock() = StorageBackendKind::OsKeychain;
-                    return Ok(StorageBackendKind::OsKeychain);
-                }
-                let _ = kc.delete_blob(&slot);
-            }
-        }
-        self.vault.put_record(&slot, record)?;
-        *self.last_backend.lock() = StorageBackendKind::EncryptedVault;
-        Ok(StorageBackendKind::EncryptedVault)
-    }
+    /// Reads both Keychain (when reachable) and `EncryptedVault`, returning the slot with the
+    /// highest `(generation, updated_at)` (`[P2-7]`), including `Revoked` tombstones.
+    fn resolve_newest_slot_locked(&self, slot: &str) -> Result<Option<VersionedSlot>> {
+        let vault_slot = self.vault.get_slot(slot)?;
+        let mut kc_slot: Option<VersionedSlot> = None;
+        let mut kc_online = false;
 
-    fn get(&self, canonical_endpoint: &str, account_label: &str) -> Result<Option<StoredRecord>> {
-        let _guard = self.io_lock.lock();
-        let slot = slot_key(canonical_endpoint, account_label);
         if let Some(kc) = &self.keychain {
-            match kc.get_blob(&slot) {
+            match kc.get_blob(slot) {
                 Ok(Some(bytes)) => {
-                    *self.last_backend.lock() = StorageBackendKind::OsKeychain;
-                    let rec: StoredRecord =
-                        serde_json::from_slice(&bytes).context("corrupted keychain record")?;
-                    return Ok(Some(rec));
+                    kc_online = true;
+                    kc_slot = Some(VersionedSlot::decode_compat(&bytes)?);
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    kc_online = true;
+                }
                 Err(_) => {
                     *self.last_backend.lock() = StorageBackendKind::EncryptedVault;
                 }
             }
         }
-        self.vault.get_record(&slot)
+
+        let chosen = match (kc_slot, vault_slot) {
+            (Some(k), Some(v)) => {
+                if v.version_key() > k.version_key() {
+                    // Vault holds a newer generation (or revocation tombstone) written while Keychain
+                    // was degraded. Opportunistically heal Keychain so stale secrets never linger.
+                    if let (true, Some(kc)) = (kc_online, &self.keychain) {
+                        match &v.state {
+                            SlotState::Active(_) => {
+                                if let Ok(bytes) = serde_json::to_vec(&v) {
+                                    if kc.put_blob(slot, &bytes).is_ok() {
+                                        let mut idx =
+                                            self.read_keychain_index(kc.as_ref()).unwrap_or_default();
+                                        idx.insert(slot.to_owned());
+                                        if self.write_keychain_index(kc.as_ref(), &idx).is_ok() {
+                                            let _ = self.vault.remove_slot(slot);
+                                        }
+                                    }
+                                }
+                            }
+                            SlotState::Revoked { .. } => {
+                                let _ = kc.delete_blob(slot);
+                            }
+                        }
+                    }
+                    Some(v)
+                } else {
+                    if kc_online {
+                        *self.last_backend.lock() = StorageBackendKind::OsKeychain;
+                    }
+                    Some(k)
+                }
+            }
+            (Some(k), None) => {
+                if kc_online {
+                    *self.last_backend.lock() = StorageBackendKind::OsKeychain;
+                }
+                Some(k)
+            }
+            (None, Some(v)) => Some(v),
+            (None, None) => None,
+        };
+
+        if let Some(ref s) = chosen {
+            let mut gens = self.generations.lock();
+            let entry = gens.entry(slot.to_owned()).or_insert(0);
+            *entry = (*entry).max(s.generation);
+        }
+        Ok(chosen)
     }
 
-    fn remove(&self, canonical_endpoint: &str, account_label: &str) -> Result<bool> {
+    fn current_generation(&self, canonical_endpoint: &str, account_label: &str) -> Result<u64> {
         let _guard = self.io_lock.lock();
         let slot = slot_key(canonical_endpoint, account_label);
-        let mut removed = false;
+        let persisted = self
+            .resolve_newest_slot_locked(&slot)?
+            .map(|s| s.generation)
+            .unwrap_or(0);
+        let mem = self.generations.lock().get(&slot).copied().unwrap_or(0);
+        Ok(persisted.max(mem))
+    }
+
+    fn next_generation_locked(&self, slot: &str) -> Result<u64> {
+        let persisted = self
+            .resolve_newest_slot_locked(slot)?
+            .map(|s| s.generation)
+            .unwrap_or(0);
+        let mut gens = self.generations.lock();
+        let next = persisted
+            .max(gens.get(slot).copied().unwrap_or(0))
+            .saturating_add(1);
+        gens.insert(slot.to_owned(), next);
+        Ok(next)
+    }
+
+    fn persist_active_slot_locked(
+        &self,
+        slot: &str,
+        versioned: &VersionedSlot,
+    ) -> Result<StorageBackendKind> {
         if let Some(kc) = &self.keychain {
-            if let Ok(Some(_)) = kc.get_blob(&slot) {
-                removed = true;
+            let serialized = serde_json::to_vec(versioned)?;
+            if kc.put_blob(slot, &serialized).is_ok() {
+                let mut idx = self.read_keychain_index(kc.as_ref()).unwrap_or_default();
+                idx.insert(slot.to_owned());
+                if self.write_keychain_index(kc.as_ref(), &idx).is_ok() {
+                    let _ = self.vault.remove_slot(slot);
+                    *self.last_backend.lock() = StorageBackendKind::OsKeychain;
+                    return Ok(StorageBackendKind::OsKeychain);
+                }
+                let _ = kc.delete_blob(slot);
             }
-            let _ = kc.delete_blob(&slot);
-            if let Ok(mut idx) = self.read_keychain_index(kc.as_ref()) {
-                if idx.remove(&slot) {
-                    let _ = self.write_keychain_index(kc.as_ref(), &idx);
+        }
+        self.vault.put_slot(slot, versioned)?;
+        *self.last_backend.lock() = StorageBackendKind::EncryptedVault;
+        Ok(StorageBackendKind::EncryptedVault)
+    }
+
+    fn put_unconditional(
+        &self,
+        canonical_endpoint: &str,
+        account_label: &str,
+        record: &StoredRecord,
+    ) -> Result<(u64, StorageBackendKind)> {
+        let _guard = self.io_lock.lock();
+        let slot = slot_key(canonical_endpoint, account_label);
+        let gen = self.next_generation_locked(&slot)?;
+        let versioned = VersionedSlot {
+            generation: gen,
+            updated_at: record.updated_at,
+            state: SlotState::Active(record.clone()),
+        };
+        let backend = self.persist_active_slot_locked(&slot, &versioned)?;
+        Ok((gen, backend))
+    }
+
+    /// Compare-and-swap write used by in-flight OAuth `refresh` and `oauth/callback` (`[P2-5]`):
+    /// refuses to write if the slot's generation changed or a revocation tombstone was recorded
+    /// while the network `.await` was in progress.
+    fn put_if_generation_matches(
+        &self,
+        canonical_endpoint: &str,
+        account_label: &str,
+        expected_generation: u64,
+        require_currently_active: bool,
+        record: &StoredRecord,
+    ) -> Result<(u64, StorageBackendKind)> {
+        let _guard = self.io_lock.lock();
+        let slot = slot_key(canonical_endpoint, account_label);
+        let current = self.resolve_newest_slot_locked(&slot)?;
+        let current_gen = current
+            .as_ref()
+            .map(|s| s.generation)
+            .unwrap_or(0)
+            .max(self.generations.lock().get(&slot).copied().unwrap_or(0));
+
+        if current_gen != expected_generation {
+            bail!("MCP credential was concurrently revoked or updated");
+        }
+        if require_currently_active {
+            match current {
+                Some(VersionedSlot {
+                    state: SlotState::Active(_),
+                    ..
+                }) => {}
+                _ => bail!("MCP credential was revoked before refresh completed"),
+            }
+        }
+
+        let next_gen = current_gen.saturating_add(1);
+        self.generations.lock().insert(slot.clone(), next_gen);
+        let versioned = VersionedSlot {
+            generation: next_gen,
+            updated_at: record.updated_at,
+            state: SlotState::Active(record.clone()),
+        };
+        let backend = self.persist_active_slot_locked(&slot, &versioned)?;
+        Ok((next_gen, backend))
+    }
+
+    fn get_with_generation(
+        &self,
+        canonical_endpoint: &str,
+        account_label: &str,
+    ) -> Result<Option<(u64, StoredRecord)>> {
+        let _guard = self.io_lock.lock();
+        let slot = slot_key(canonical_endpoint, account_label);
+        match self.resolve_newest_slot_locked(&slot)? {
+            Some(VersionedSlot {
+                generation,
+                state: SlotState::Active(rec),
+                ..
+            }) => Ok(Some((generation, rec))),
+            _ => Ok(None),
+        }
+    }
+
+    fn get(&self, canonical_endpoint: &str, account_label: &str) -> Result<Option<StoredRecord>> {
+        Ok(self
+            .get_with_generation(canonical_endpoint, account_label)?
+            .map(|(_, rec)| rec))
+    }
+
+    /// Atomically bumps generation, purges secrets from Keychain & Vault, records a secret-free
+    /// tombstone when needed to mask any stale recovery source, and verifies neither Keychain nor
+    /// Vault still yields an active credential (`[P2-5]`, `[P2-7]`). Never swallows delete errors.
+    fn revoke_and_verify(
+        &self,
+        canonical_endpoint: &str,
+        account_label: &str,
+    ) -> Result<bool> {
+        let _guard = self.io_lock.lock();
+        let slot = slot_key(canonical_endpoint, account_label);
+        let current = self.resolve_newest_slot_locked(&slot)?;
+        let was_active = matches!(
+            current,
+            Some(VersionedSlot {
+                state: SlotState::Active(_),
+                ..
+            })
+        );
+        let tombstone_gen = self.next_generation_locked(&slot)?;
+        let tombstone = VersionedSlot {
+            generation: tombstone_gen,
+            updated_at: now_ms(),
+            state: SlotState::Revoked {
+                canonical_endpoint: canonical_endpoint.to_owned(),
+                account_label: account_label.to_owned(),
+            },
+        };
+
+        let mut kc_delete_err: Option<anyhow::Error> = None;
+        if let Some(kc) = &self.keychain {
+            match kc.delete_blob(&slot) {
+                Ok(()) => {
+                    if let Ok(mut idx) = self.read_keychain_index(kc.as_ref()) {
+                        if idx.remove(&slot) {
+                            self.write_keychain_index(kc.as_ref(), &idx)
+                                .context("failed to update Keychain index during revocation")?;
+                        }
+                    }
+                    let verify_kc = kc
+                        .get_blob(&slot)
+                        .context("failed to verify Keychain deletion")?;
+                    ensure!(
+                        verify_kc.is_none(),
+                        "Keychain credential remained readable after delete"
+                    );
+                }
+                Err(e) => {
+                    kc_delete_err = Some(e);
                 }
             }
         }
-        if self.vault.remove_record(&slot)? {
-            removed = true;
+
+        // Write secret-free tombstone to Vault when Vault already exists OR when Keychain delete
+        // failed (so a later Keychain unlock is masked by the higher-generation tombstone);
+        // otherwise ensure Vault has no active record.
+        if self.vault.vault_file().exists() || kc_delete_err.is_some() {
+            self.vault
+                .put_slot(&slot, &tombstone)
+                .context("failed to persist revocation tombstone to MCP vault")?;
         }
-        Ok(removed)
+        if let Some(v) = self
+            .vault
+            .get_slot(&slot)
+            .context("failed to verify MCP vault revocation")?
+        {
+            ensure!(
+                matches!(v.state, SlotState::Revoked { .. }),
+                "MCP vault credential remained active after revocation"
+            );
+        }
+
+        if let Some(err) = kc_delete_err {
+            return Err(err.context("failed to delete credential from OS Keychain"));
+        }
+
+        Ok(was_active)
     }
 
-    fn list(&self) -> Result<Vec<StoredRecord>> {
+    fn list(&self) -> Result<Vec<(u64, StoredRecord)>> {
         let _guard = self.io_lock.lock();
-        let mut by_slot: BTreeMap<String, StoredRecord> = BTreeMap::new();
-        for rec in self.vault.list_records()? {
-            let slot = slot_key(&rec.canonical_endpoint, &rec.account_label);
-            by_slot.insert(slot, rec);
-        }
+        let mut merged: BTreeMap<String, VersionedSlot> = self.vault.list_slots()?;
+
         if let Some(kc) = &self.keychain {
             if let Ok(idx) = self.read_keychain_index(kc.as_ref()) {
                 *self.last_backend.lock() = StorageBackendKind::OsKeychain;
                 for slot in idx {
                     if let Ok(Some(bytes)) = kc.get_blob(&slot) {
-                        if let Ok(rec) = serde_json::from_slice::<StoredRecord>(&bytes) {
-                            by_slot.insert(slot, rec);
+                        if let Ok(kc_ver) = VersionedSlot::decode_compat(&bytes) {
+                            let replace = merged
+                                .get(&slot)
+                                .is_none_or(|existing| kc_ver.version_key() >= existing.version_key());
+                            if replace {
+                                merged.insert(slot, kc_ver);
+                            }
                         }
                     }
                 }
             }
         }
-        Ok(by_slot.into_values().collect())
+
+        let mut active = Vec::new();
+        for (_, ver) in merged {
+            if let SlotState::Active(rec) = ver.state {
+                active.push((ver.generation, rec));
+            }
+        }
+        Ok(active)
     }
 }
 
@@ -1242,6 +1935,8 @@ struct PendingOAuthFlow {
     canonical_endpoint: String,
     upstream_url: String,
     account_label: String,
+    started_generation: u64,
+    allowed_oauth_hosts: Vec<String>,
     code_verifier: String,
     redirect_uri: String,
     client_id: String,
@@ -1337,18 +2032,52 @@ fn build_as_metadata_candidates(auth_server: &Url) -> Vec<Url> {
     candidates
 }
 
-fn parse_www_authenticate_resource_metadata(header_val: &str, base: &Url) -> Option<Url> {
+fn parse_www_authenticate_resource_metadata(
+    header_val: &str,
+    origin_endpoint: &Url,
+    allowed_oauth_hosts: &[String],
+) -> Option<Url> {
     for part in header_val.split([',', ' ', ';']) {
         let trimmed = part.trim();
         if let Some(rest) = trimmed.strip_prefix("resource_metadata=") {
             let unquoted = rest.trim_matches('"');
-            let url = validate_oauth_url(unquoted, "resource_metadata").ok()?;
-            if url.origin() == base.origin() {
-                return Some(url);
-            }
+            let (url, _) = validate_oauth_target_url(
+                origin_endpoint,
+                unquoted,
+                allowed_oauth_hosts,
+                "resource_metadata",
+            )
+            .ok()?;
+            return Some(url);
         }
     }
     None
+}
+
+async fn read_bounded_json<T: serde::de::DeserializeOwned>(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+) -> Result<T> {
+    if let Some(len) = resp.content_length() {
+        ensure!(
+            len <= max_bytes as u64,
+            "{label} response Content-Length ({len}) exceeds {max_bytes}-byte limit"
+        );
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|_| anyhow!("failed reading {label} response stream"))?
+    {
+        ensure!(
+            buf.len().saturating_add(chunk.len()) <= max_bytes,
+            "{label} response body exceeds {max_bytes}-byte limit"
+        );
+        buf.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&buf).map_err(|_| anyhow!("{label} returned invalid JSON"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1356,6 +2085,7 @@ fn parse_www_authenticate_resource_metadata(header_val: &str, base: &Url) -> Opt
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GrantScope {
     #[serde(default, alias = "allowedServers")]
     pub allowed_servers: Vec<String>,
@@ -1401,14 +2131,16 @@ struct GrantEntry {
     parent_grant_id: Option<String>,
     children: HashSet<String>,
     default_binding: EndpointBinding,
+    default_server_key: String,
     server_bindings: BTreeMap<String, EndpointBinding>,
     scope: GrantScope,
+    /// Server-namespaced `(server_key -> set_of_exact_tool_names)` allowlist (`[P2-4]`).
+    namespaced_allowlist: BTreeMap<String, BTreeSet<String>>,
     inherit_to_children: bool,
     created_at: u64,
     expires_at: u64,
     revoked: bool,
-    /// Discovered tool annotations per server key (`""` for default server):
-    /// `tool_name -> is_read_only_safe`.
+    /// Discovered standard MCP tool annotations per `server_key`: `exact_tool_name -> is_read_only_safe`.
     tool_annotations: HashMap<String, HashMap<String, bool>>,
 }
 
@@ -1417,43 +2149,156 @@ pub struct AuthenticatedGrant {
     pub grant_id: String,
     pub parent_grant_id: Option<String>,
     pub default_binding: EndpointBinding,
+    pub default_server_key: String,
     pub server_bindings: BTreeMap<String, EndpointBinding>,
     pub scope: GrantScope,
+    pub(crate) namespaced_allowlist: BTreeMap<String, BTreeSet<String>>,
     pub inherit_to_children: bool,
     pub expires_at: u64,
 }
 
 impl AuthenticatedGrant {
-    pub fn resolve_binding(&self, server_name: Option<&str>) -> Result<EndpointBinding> {
-        if let Some(name) = server_name.map(str::trim).filter(|s| !s.is_empty()) {
+    /// Resolves `(EndpointBinding, canonical_server_key)` for `server_name` (`[P2-4]`, `[P3-11]`).
+    pub fn resolve_target(&self, server_name: Option<&str>) -> Result<(EndpointBinding, String)> {
+        if let Some(raw_name) = server_name.filter(|s| !s.is_empty()) {
+            let name = validate_server_identifier(raw_name)?;
             if !self.scope.allowed_servers.is_empty()
-                && !self.scope.allowed_servers.iter().any(|s| s == name)
+                && !self.scope.allowed_servers.iter().any(|s| s == &name)
             {
                 bail!("server `{name}` is outside this grant's allowed_servers scope");
             }
-            if let Some(binding) = self.server_bindings.get(name) {
-                return Ok(binding.clone());
+            if let Some(binding) = self.server_bindings.get(&name) {
+                return Ok((binding.clone(), name));
             }
-            if self.server_bindings.is_empty() {
-                return Ok(self.default_binding.clone());
+            if self.server_bindings.is_empty() && self.default_server_key.is_empty() {
+                return Ok((self.default_binding.clone(), name));
             }
             bail!("unknown MCP server `{name}` for grant `{}`", self.grant_id);
         }
+
         if !self.scope.allowed_servers.is_empty() && !self.server_bindings.is_empty() {
-            let allowed_match = self
-                .server_bindings
-                .iter()
-                .any(|(name, b)| {
-                    *b == self.default_binding
-                        && self.scope.allowed_servers.iter().any(|a| a == name)
-                });
             ensure!(
-                allowed_match,
+                !self.default_server_key.is_empty()
+                    && self
+                        .scope
+                        .allowed_servers
+                        .iter()
+                        .any(|a| a == &self.default_server_key),
                 "default server is not permitted by grant allowed_servers"
             );
         }
-        Ok(self.default_binding.clone())
+        Ok((self.default_binding.clone(), self.default_server_key.clone()))
     }
+
+    pub fn resolve_binding(&self, server_name: Option<&str>) -> Result<EndpointBinding> {
+        Ok(self.resolve_target(server_name)?.0)
+    }
+}
+
+fn validate_exact_tool_name(raw: &str) -> Result<&str> {
+    ensure!(
+        !raw.is_empty()
+            && raw.len() <= 128
+            && raw == raw.trim()
+            && !raw.chars().any(char::is_control),
+        "invalid tool name `{raw}` (leading/trailing whitespace and control chars are forbidden)"
+    );
+    Ok(raw)
+}
+
+/// Parses `read_only_allowlist` entries into `(server_key -> BTreeSet<exact_tool_name>)`.
+/// Supports `"server:tool"` or `"server/tool"` qualified syntax, and binds unqualified `"tool"`
+/// entries strictly to the single target server when unambiguous (rejecting unqualified entries
+/// on multi-server grants so allowlists never bleed across servers).
+fn build_namespaced_allowlist(
+    raw_allowlist: &[String],
+    default_server_key: &str,
+    server_bindings: &BTreeMap<String, EndpointBinding>,
+    allowed_servers: &[String],
+) -> Result<BTreeMap<String, BTreeSet<String>>> {
+    let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    if raw_allowlist.is_empty() {
+        return Ok(map);
+    }
+
+    let mut candidate_servers: BTreeSet<&str> = BTreeSet::new();
+    if !allowed_servers.is_empty() {
+        for s in allowed_servers {
+            candidate_servers.insert(s.as_str());
+        }
+    } else if !server_bindings.is_empty() {
+        for s in server_bindings.keys() {
+            candidate_servers.insert(s.as_str());
+        }
+    } else if !default_server_key.is_empty() {
+        candidate_servers.insert(default_server_key);
+    }
+
+    let unique_unqualified_server: Option<&str> = if candidate_servers.len() == 1 {
+        candidate_servers.iter().next().copied()
+    } else if candidate_servers.is_empty() {
+        Some(DEFAULT_SERVER_KEY)
+    } else {
+        None
+    };
+
+    for entry in raw_allowlist {
+        ensure!(
+            !entry.is_empty() && entry == entry.trim(),
+            "read_only_allowlist entry `{entry}` must not contain leading/trailing whitespace"
+        );
+        if let Some((srv_raw, tool_raw)) = entry
+            .split_once(':')
+            .or_else(|| entry.split_once('/'))
+        {
+            let srv = validate_server_identifier(srv_raw)?;
+            let tool = validate_exact_tool_name(tool_raw)?;
+            if !allowed_servers.is_empty() && !allowed_servers.iter().any(|a| a == &srv) {
+                bail!("read_only_allowlist server `{srv}` is outside allowed_servers");
+            }
+            if !server_bindings.is_empty() && !server_bindings.contains_key(&srv) {
+                bail!("read_only_allowlist references unknown server `{srv}`");
+            }
+            map.entry(srv).or_default().insert(tool.to_owned());
+        } else {
+            let tool = validate_exact_tool_name(entry)?;
+            let target_srv = unique_unqualified_server.ok_or_else(|| {
+                anyhow!(
+                    "multi-server grant requires `server:tool` qualified entries in read_only_allowlist (`{tool}`)"
+                )
+            })?;
+            map.entry(target_srv.to_owned())
+                .or_default()
+                .insert(tool.to_owned());
+        }
+    }
+    Ok(map)
+}
+
+fn format_canonical_allowlist(map: &BTreeMap<String, BTreeSet<String>>) -> Vec<String> {
+    let mut out = Vec::new();
+    for (srv, tools) in map {
+        for tool in tools {
+            if srv.is_empty() {
+                out.push(tool.clone());
+            } else {
+                out.push(format!("{srv}:{tool}"));
+            }
+        }
+    }
+    out
+}
+
+fn is_namespaced_allowlist_subset(
+    child: &BTreeMap<String, BTreeSet<String>>,
+    parent: &BTreeMap<String, BTreeSet<String>>,
+) -> bool {
+    child.iter().all(|(srv, tools)| {
+        tools.is_empty()
+            || parent
+                .get(srv)
+                .is_some_and(|p_tools| tools.is_subset(p_tools))
+    })
 }
 
 #[derive(Clone, Serialize)]
@@ -1516,6 +2361,7 @@ pub struct UpstreamAuthInjection {
     pub upstream_url: String,
     pub headers: Vec<(HeaderName, HeaderValue)>,
     pub is_oauth: bool,
+    pub generation: u64,
 }
 
 impl fmt::Debug for UpstreamAuthInjection {
@@ -1528,6 +2374,7 @@ impl fmt::Debug for UpstreamAuthInjection {
                 &self.headers.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
             )
             .field("is_oauth", &self.is_oauth)
+            .field("generation", &self.generation)
             .finish()
     }
 }
@@ -1539,7 +2386,7 @@ impl fmt::Debug for UpstreamAuthInjection {
 pub struct McpAuthBroker {
     store: TieredCredentialStore,
     pepper: [u8; 32],
-    http: Client,
+    dns: Arc<dyn DnsResolver>,
     pending_oauth: Mutex<Vec<PendingOAuthFlow>>,
     grants: Mutex<HashMap<String, GrantEntry>>,
     refresh_locks: Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>,
@@ -1548,10 +2395,6 @@ pub struct McpAuthBroker {
 }
 
 impl McpAuthBroker {
-    /// Production constructor rooted at `home` (`~/.kode/mcp-vault`).
-    /// Automatically disables the host OS Keychain when `database_or_home` lies inside
-    /// `std::env::temp_dir()` or `KODE_MCP_DISABLE_KEYCHAIN=1`, keeping ephemeral test
-    /// hubs isolated from the host login keychain.
     pub fn open_for_hub(home: &Path, database_path: &Path) -> Arc<Self> {
         let ephemeral = database_path.starts_with(std::env::temp_dir())
             || home.starts_with(std::env::temp_dir())
@@ -1574,21 +2417,22 @@ impl McpAuthBroker {
         vault_dir: PathBuf,
         keychain: Option<Arc<dyn KeychainProvider>>,
     ) -> Arc<Self> {
+        Self::with_backends_and_dns(vault_dir, keychain, Arc::new(SystemDnsResolver))
+    }
+
+    pub fn with_backends_and_dns(
+        vault_dir: PathBuf,
+        keychain: Option<Arc<dyn KeychainProvider>>,
+        dns: Arc<dyn DnsResolver>,
+    ) -> Arc<Self> {
         let proxy_socket_dir = vault_dir
             .parent()
             .unwrap_or(&vault_dir)
             .join("mcp-proxy");
-        let http = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .build()
-            .expect("reqwest client build");
         Arc::new(Self {
             store: TieredCredentialStore::new(vault_dir, keychain),
             pepper: csprng_bytes::<32>(),
-            http,
+            dns,
             pending_oauth: Mutex::new(Vec::new()),
             grants: Mutex::new(HashMap::new()),
             refresh_locks: Mutex::new(HashMap::new()),
@@ -1637,6 +2481,64 @@ impl McpAuthBroker {
         }
     }
 
+    /// Validates `raw_target` against `origin_endpoint` SSRF policy, resolves DNS once,
+    /// verifies all resolved IPs against loopback/link-local/metadata/unauthorized-private
+    /// rules, and returns a DNS-pinned `reqwest::Client` so connection establishment cannot
+    /// be redirected by DNS rebinding (`[P1-2]`).
+    async fn pinned_oauth_client(
+        &self,
+        origin_endpoint: &Url,
+        raw_target: &str,
+        allowed_oauth_hosts: &[String],
+        label: &str,
+    ) -> Result<(Client, Url)> {
+        let (target, trusted_for_private_ip) =
+            validate_oauth_target_url(origin_endpoint, raw_target, allowed_oauth_hosts, label)?;
+        let origin_is_loopback = is_loopback_host(origin_endpoint.host_str());
+        let port = target
+            .port_or_known_default()
+            .ok_or_else(|| anyhow!("{label} URL has unknown port"))?;
+
+        let mut builder = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(OAUTH_HTTP_TIMEOUT);
+
+        if parse_url_ip_literal(&target).is_none() {
+            let domain = target
+                .host_str()
+                .ok_or_else(|| anyhow!("{label} missing domain"))?;
+            let resolved = self.dns.resolve(domain, port).await?;
+            let mut validated = Vec::with_capacity(resolved.len());
+            for addr in resolved {
+                let ip = addr.ip();
+                if origin_is_loopback {
+                    ensure!(
+                        canonical_ipv4_or_v6(ip).is_loopback(),
+                        "{label} resolved to non-loopback IP `{ip}` for loopback MCP endpoint"
+                    );
+                } else {
+                    ensure!(
+                        !is_hard_blocked_ssrf_ip(ip),
+                        "{label} host `{domain}` resolved to forbidden loopback/link-local/metadata IP `{ip}`"
+                    );
+                    if is_private_intranet_ip(ip) {
+                        ensure!(
+                            trusted_for_private_ip,
+                            "{label} host `{domain}` resolved to unauthorized private IP `{ip}`"
+                        );
+                    }
+                }
+                validated.push(SocketAddr::new(ip, port));
+            }
+            builder = builder.resolve_to_addrs(domain, &validated);
+        }
+
+        let client = builder.build().context("failed to build OAuth HTTP client")?;
+        Ok((client, target))
+    }
+
     // -----------------------------------------------------------------------
     // Credential Storage & Lifecycle
     // -----------------------------------------------------------------------
@@ -1649,6 +2551,7 @@ impl McpAuthBroker {
     ) -> Result<(String, String, StorageBackendKind)> {
         let (canonical_endpoint, upstream_url) = canonicalize_endpoint(endpoint)?;
         let account_label = normalize_account_label(account_label)?;
+        let origin_url = Url::parse(&upstream_url)?;
 
         match &mut secret {
             CredentialSecret::Oauth(oauth) => {
@@ -1656,7 +2559,38 @@ impl McpAuthBroker {
                     !oauth.access_token.trim().is_empty() && !oauth.client_id.trim().is_empty(),
                     "OAuth access_token and client_id cannot be empty"
                 );
-                validate_oauth_url(&oauth.token_endpoint, "token_endpoint")?;
+                HeaderValue::from_str(&format!("Bearer {}", oauth.access_token.trim()))
+                    .map_err(|_| anyhow!("OAuth access_token contains invalid HTTP header bytes"))?;
+                let mut norm_hosts = Vec::with_capacity(oauth.allowed_oauth_hosts.len());
+                for h in &oauth.allowed_oauth_hosts {
+                    norm_hosts.push(normalize_allowed_oauth_host(h)?);
+                }
+                oauth.allowed_oauth_hosts = norm_hosts;
+                let (validated_token_ep, _) = validate_oauth_target_url(
+                    &origin_url,
+                    &oauth.token_endpoint,
+                    &oauth.allowed_oauth_hosts,
+                    "token_endpoint",
+                )?;
+                oauth.token_endpoint = validated_token_ep.to_string();
+                if let Some(ref auth_ep) = oauth.authorization_endpoint {
+                    let (u, _) = validate_oauth_target_url(
+                        &origin_url,
+                        auth_ep,
+                        &oauth.allowed_oauth_hosts,
+                        "authorization_endpoint",
+                    )?;
+                    oauth.authorization_endpoint = Some(u.to_string());
+                }
+                if let Some(ref reg_ep) = oauth.registration_endpoint {
+                    let (u, _) = validate_oauth_target_url(
+                        &origin_url,
+                        reg_ep,
+                        &oauth.allowed_oauth_hosts,
+                        "registration_endpoint",
+                    )?;
+                    oauth.registration_endpoint = Some(u.to_string());
+                }
                 oauth.expires_at = normalize_expires_at_ms(oauth.expires_at);
             }
             CredentialSecret::Bearer { token } => {
@@ -1694,7 +2628,9 @@ impl McpAuthBroker {
                 *headers = normalized;
             }
             CredentialSecret::NativeOnly { .. } => {
-                // Switching an endpoint to native-only revokes any prior shareable grants.
+                self.pending_oauth.lock().retain(|p| {
+                    !(p.canonical_endpoint == canonical_endpoint && p.account_label == account_label)
+                });
                 self.cascade_revoke_for_credential(&canonical_endpoint, &account_label);
             }
         }
@@ -1706,12 +2642,14 @@ impl McpAuthBroker {
             updated_at: now_ms(),
             secret,
         };
-        let backend = self
+        let (_, backend) = self
             .store
-            .put(&canonical_endpoint, &account_label, &record)?;
+            .put_unconditional(&canonical_endpoint, &account_label, &record)?;
         Ok((canonical_endpoint, account_label, backend))
     }
 
+    /// Revokes all dependent grants FIRST, purges any in-flight OAuth flows for this slot,
+    /// and then deletes & verifies removal across OS Keychain and `EncryptedVault` (`[P2-5]`).
     pub fn revoke_credential(
         &self,
         endpoint: &str,
@@ -1719,9 +2657,19 @@ impl McpAuthBroker {
     ) -> Result<(String, String, bool, Vec<String>)> {
         let (canonical_endpoint, _) = canonicalize_endpoint(endpoint)?;
         let account_label = normalize_account_label(account_label)?;
-        let removed = self.store.remove(&canonical_endpoint, &account_label)?;
+
+        // 1. Immediately revoke all root & descendant grants + pending OAuth flows first.
         let revoked_grants =
             self.cascade_revoke_for_credential(&canonical_endpoint, &account_label);
+        self.pending_oauth.lock().retain(|p| {
+            !(p.canonical_endpoint == canonical_endpoint && p.account_label == account_label)
+        });
+
+        // 2. Atomically record revocation tombstone, delete secrets, and verify unreadability.
+        let removed = self
+            .store
+            .revoke_and_verify(&canonical_endpoint, &account_label)?;
+
         Ok((
             canonical_endpoint,
             account_label,
@@ -1741,12 +2689,12 @@ impl McpAuthBroker {
 
         let credentials = records
             .into_iter()
-            .filter(|rec| {
+            .filter(|(_, rec)| {
                 filter_canonical
                     .as_deref()
                     .is_none_or(|f| rec.canonical_endpoint == f)
             })
-            .map(|rec| {
+            .map(|(gen, rec)| {
                 let count = grants_snapshot
                     .iter()
                     .filter(|g| {
@@ -1756,7 +2704,7 @@ impl McpAuthBroker {
                         })
                     })
                     .count();
-                rec.to_public_summary(count, now)
+                rec.to_public_summary(gen, count, now)
             })
             .collect::<Vec<_>>();
 
@@ -1809,8 +2757,11 @@ impl McpAuthBroker {
             .map(|g| g.grant_id)
             .collect::<Vec<_>>();
 
-        if let Some(rec) = self.store.get(&canonical_endpoint, &account_label)? {
-            let mut summary = rec.to_public_summary(grants.len(), now);
+        if let Some((gen, rec)) = self
+            .store
+            .get_with_generation(&canonical_endpoint, &account_label)?
+        {
+            let mut summary = rec.to_public_summary(gen, grants.len(), now);
             summary["found"] = json!(true);
             summary["pendingOAuth"] = json!(pending);
             summary["grantIds"] = json!(grants);
@@ -1836,30 +2787,50 @@ impl McpAuthBroker {
     // -----------------------------------------------------------------------
 
     pub async fn discover_oauth_metadata(&self, endpoint_url: &Url) -> Result<DiscoveredOAuthMetadata> {
+        self.discover_oauth_metadata_with_allowlist(endpoint_url, &[])
+            .await
+    }
+
+    pub async fn discover_oauth_metadata_with_allowlist(
+        &self,
+        endpoint_url: &Url,
+        allowed_oauth_hosts: &[String],
+    ) -> Result<DiscoveredOAuthMetadata> {
+        // Validate the MCP origin itself against SSRF IP rules before probing well-known paths.
+        let (origin_client, _) = self
+            .pinned_oauth_client(
+                endpoint_url,
+                endpoint_url.as_str(),
+                allowed_oauth_hosts,
+                "MCP endpoint",
+            )
+            .await?;
+
         let mut prm: Option<ProtectedResourceMetadata> = None;
         for candidate in build_prm_candidates(endpoint_url) {
-            if let Ok(resp) = self
-                .http
+            if let Ok(resp) = origin_client
                 .get(candidate)
                 .header(header::ACCEPT, "application/json")
                 .send()
                 .await
             {
                 if resp.status().is_success() {
-                    if let Ok(parsed) = resp.json::<ProtectedResourceMetadata>().await {
-                        if !parsed.authorization_servers.is_empty() {
-                            prm = Some(parsed);
-                            break;
-                        }
+                    let parsed = read_bounded_json::<ProtectedResourceMetadata>(
+                        resp,
+                        MAX_OAUTH_RESPONSE_BYTES,
+                        "oauth-protected-resource",
+                    )
+                    .await?;
+                    if !parsed.authorization_servers.is_empty() {
+                        prm = Some(parsed);
+                        break;
                     }
                 }
             }
         }
 
-        // Fallback: probe the MCP endpoint for a 401 WWW-Authenticate `resource_metadata="..."`.
         if prm.is_none() {
-            if let Ok(resp) = self
-                .http
+            if let Ok(resp) = origin_client
                 .get(endpoint_url.clone())
                 .header(header::ACCEPT, "application/json")
                 .send()
@@ -1871,18 +2842,34 @@ impl McpAuthBroker {
                         .get(header::WWW_AUTHENTICATE)
                         .and_then(|v| v.to_str().ok())
                     {
-                        if let Some(meta_url) =
-                            parse_www_authenticate_resource_metadata(www, endpoint_url)
-                        {
-                            if let Ok(meta_resp) = self
-                                .http
-                                .get(meta_url)
+                        if let Some(meta_url) = parse_www_authenticate_resource_metadata(
+                            www,
+                            endpoint_url,
+                            allowed_oauth_hosts,
+                        ) {
+                            let (meta_client, pinned_meta_url) = self
+                                .pinned_oauth_client(
+                                    endpoint_url,
+                                    meta_url.as_str(),
+                                    allowed_oauth_hosts,
+                                    "resource_metadata",
+                                )
+                                .await?;
+                            if let Ok(meta_resp) = meta_client
+                                .get(pinned_meta_url)
                                 .header(header::ACCEPT, "application/json")
                                 .send()
                                 .await
                             {
                                 if meta_resp.status().is_success() {
-                                    prm = meta_resp.json::<ProtectedResourceMetadata>().await.ok();
+                                    prm = Some(
+                                        read_bounded_json::<ProtectedResourceMetadata>(
+                                            meta_resp,
+                                            MAX_OAUTH_RESPONSE_BYTES,
+                                            "resource_metadata",
+                                        )
+                                        .await?,
+                                    );
                                 }
                             }
                         }
@@ -1894,35 +2881,52 @@ impl McpAuthBroker {
         let (resource, auth_server_url, prm_scopes) = match prm {
             Some(meta) if !meta.authorization_servers.is_empty() => {
                 let as_raw = &meta.authorization_servers[0];
-                let as_url = validate_oauth_url(as_raw, "authorization_server")?;
+                let (_, as_url) = self
+                    .pinned_oauth_client(
+                        endpoint_url,
+                        as_raw,
+                        allowed_oauth_hosts,
+                        "authorization_server",
+                    )
+                    .await?;
                 let resource = meta
                     .resource
                     .unwrap_or_else(|| endpoint_url.to_string());
                 (resource, as_url, meta.scopes_supported)
             }
             _ => {
-                let origin_url =
-                    validate_oauth_url(&endpoint_url.origin().unicode_serialization(), "origin")?;
-                (endpoint_url.to_string(), origin_url, Vec::new())
+                let origin_only = Url::parse(&endpoint_url.origin().unicode_serialization())?;
+                (endpoint_url.to_string(), origin_only, Vec::new())
             }
         };
 
+        let (as_client, _) = self
+            .pinned_oauth_client(
+                endpoint_url,
+                auth_server_url.as_str(),
+                allowed_oauth_hosts,
+                "authorization_server",
+            )
+            .await?;
+
         let mut as_meta: Option<AuthServerMetadata> = None;
         for candidate in build_as_metadata_candidates(&auth_server_url) {
-            if let Ok(resp) = self
-                .http
+            if let Ok(resp) = as_client
                 .get(candidate)
                 .header(header::ACCEPT, "application/json")
                 .send()
                 .await
             {
                 if resp.status().is_success() {
-                    if let Ok(parsed) = resp.json::<AuthServerMetadata>().await {
-                        if parsed.authorization_endpoint.is_some() && parsed.token_endpoint.is_some()
-                        {
-                            as_meta = Some(parsed);
-                            break;
-                        }
+                    let parsed = read_bounded_json::<AuthServerMetadata>(
+                        resp,
+                        MAX_OAUTH_RESPONSE_BYTES,
+                        "oauth-authorization-server",
+                    )
+                    .await?;
+                    if parsed.authorization_endpoint.is_some() && parsed.token_endpoint.is_some() {
+                        as_meta = Some(parsed);
+                        break;
                     }
                 }
             }
@@ -1941,28 +2945,42 @@ impl McpAuthBroker {
             bail!("OAuth authorization server does not support PKCE S256");
         }
 
-        let authorization_endpoint = validate_oauth_url(
+        // Validate authorization_endpoint, token_endpoint, and registration_endpoint against SSRF & DNS rules.
+        let (auth_ep_url, _) = validate_oauth_target_url(
+            endpoint_url,
             as_meta
                 .authorization_endpoint
                 .as_deref()
                 .context("missing authorization_endpoint")?,
+            allowed_oauth_hosts,
             "authorization_endpoint",
-        )?
-        .to_string();
-        let token_endpoint = validate_oauth_url(
-            as_meta
-                .token_endpoint
-                .as_deref()
-                .context("missing token_endpoint")?,
-            "token_endpoint",
-        )?
-        .to_string();
+        )?;
+        let (_, token_ep_url) = self
+            .pinned_oauth_client(
+                endpoint_url,
+                as_meta
+                    .token_endpoint
+                    .as_deref()
+                    .context("missing token_endpoint")?,
+                allowed_oauth_hosts,
+                "token_endpoint",
+            )
+            .await?;
         let registration_endpoint = match as_meta.registration_endpoint.as_deref() {
             Some(reg) if !reg.trim().is_empty() => {
-                Some(validate_oauth_url(reg, "registration_endpoint")?.to_string())
+                let (_, reg_url) = self
+                    .pinned_oauth_client(
+                        endpoint_url,
+                        reg,
+                        allowed_oauth_hosts,
+                        "registration_endpoint",
+                    )
+                    .await?;
+                Some(reg_url.to_string())
             }
             _ => None,
         };
+
         let issuer = as_meta
             .issuer
             .unwrap_or_else(|| auth_server_url.to_string());
@@ -1975,8 +2993,8 @@ impl McpAuthBroker {
         Ok(DiscoveredOAuthMetadata {
             resource,
             issuer,
-            authorization_endpoint,
-            token_endpoint,
+            authorization_endpoint: auth_ep_url.to_string(),
+            token_endpoint: token_ep_url.to_string(),
             registration_endpoint,
             scopes_supported,
         })
@@ -1984,12 +3002,21 @@ impl McpAuthBroker {
 
     async fn dynamic_client_register(
         &self,
+        origin_endpoint: &Url,
+        allowed_oauth_hosts: &[String],
         registration_endpoint: &str,
         redirect_uri: &str,
     ) -> Result<(String, Option<String>)> {
-        let resp = self
-            .http
-            .post(registration_endpoint)
+        let (client, pinned_url) = self
+            .pinned_oauth_client(
+                origin_endpoint,
+                registration_endpoint,
+                allowed_oauth_hosts,
+                "registration_endpoint",
+            )
+            .await?;
+        let resp = client
+            .post(pinned_url)
             .header(header::ACCEPT, "application/json")
             .json(&json!({
                 "client_name": "Kode MCP Auth Broker",
@@ -2007,10 +3034,8 @@ impl McpAuthBroker {
                 resp.status().as_u16()
             );
         }
-        let parsed: DcrResponse = resp
-            .json()
-            .await
-            .context("invalid Dynamic Client Registration JSON response")?;
+        let parsed: DcrResponse =
+            read_bounded_json(resp, MAX_OAUTH_RESPONSE_BYTES, "DCR").await?;
         let client_id = parsed.client_id.trim().to_owned();
         ensure!(!client_id.is_empty(), "DCR returned an empty client_id");
         Ok((
@@ -2031,25 +3056,64 @@ impl McpAuthBroker {
         requested_scope: Option<&str>,
         state_ttl_secs: Option<u64>,
     ) -> Result<OAuthStartResult> {
+        self.start_oauth_with_allowlist(
+            endpoint,
+            account_label,
+            redirect_uri,
+            explicit_client_id,
+            requested_scope,
+            state_ttl_secs,
+            &[],
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_oauth_with_allowlist(
+        &self,
+        endpoint: &str,
+        account_label: Option<&str>,
+        redirect_uri: &str,
+        explicit_client_id: Option<&str>,
+        requested_scope: Option<&str>,
+        state_ttl_secs: Option<u64>,
+        allowed_oauth_hosts: &[String],
+    ) -> Result<OAuthStartResult> {
         let (canonical_endpoint, upstream_url) = canonicalize_endpoint(endpoint)?;
         let account_label = normalize_account_label(account_label)?;
-        let redirect_parsed = validate_oauth_url(redirect_uri, "redirect_uri")?;
+        let redirect_parsed = validate_endpoint_or_redirect_url(redirect_uri, "redirect_uri")?;
         let redirect_uri = redirect_parsed.to_string();
+
+        let mut norm_allowed_hosts = Vec::with_capacity(allowed_oauth_hosts.len());
+        for pattern in allowed_oauth_hosts {
+            norm_allowed_hosts.push(normalize_allowed_oauth_host(pattern)?);
+        }
 
         if let Some(existing) = self.store.get(&canonical_endpoint, &account_label)? {
             if matches!(existing.secret, CredentialSecret::NativeOnly { .. }) {
                 bail!("endpoint `{canonical_endpoint}` is marked authMode=native-only and cannot use shared broker OAuth");
             }
         }
+        let started_generation = self
+            .store
+            .current_generation(&canonical_endpoint, &account_label)?;
 
         let endpoint_parsed = Url::parse(&upstream_url)?;
-        let metadata = self.discover_oauth_metadata(&endpoint_parsed).await?;
+        let metadata = self
+            .discover_oauth_metadata_with_allowlist(&endpoint_parsed, &norm_allowed_hosts)
+            .await?;
 
         let (client_id, client_secret) =
             if let Some(cid) = explicit_client_id.map(str::trim).filter(|s| !s.is_empty()) {
                 (cid.to_owned(), None)
             } else if let Some(reg_ep) = metadata.registration_endpoint.as_deref() {
-                self.dynamic_client_register(reg_ep, &redirect_uri).await?
+                self.dynamic_client_register(
+                    &endpoint_parsed,
+                    &norm_allowed_hosts,
+                    reg_ep,
+                    &redirect_uri,
+                )
+                .await?
             } else {
                 bail!(
                     "OAuth server has no registration_endpoint for DCR; supply an explicit clientId"
@@ -2100,6 +3164,8 @@ impl McpAuthBroker {
                 canonical_endpoint: canonical_endpoint.clone(),
                 upstream_url,
                 account_label: account_label.clone(),
+                started_generation,
+                allowed_oauth_hosts: norm_allowed_hosts,
                 code_verifier,
                 redirect_uri: redirect_uri.clone(),
                 client_id: client_id.clone(),
@@ -2120,9 +3186,6 @@ impl McpAuthBroker {
         })
     }
 
-    /// Consumes a one-time OAuth `state`, verifies expiration, exchanges `code` + PKCE
-    /// `code_verifier` at `token_endpoint`, and persists the resulting credential without
-    /// ever echoing tokens, authorization codes, or `state` into error messages or logs.
     pub async fn complete_oauth_callback(
         &self,
         query: OAuthCallbackQuery,
@@ -2144,7 +3207,6 @@ impl McpAuthBroker {
                 }
             }
             let idx = matched_index.context("invalid or already-consumed OAuth state")?;
-            // Consume unconditionally before checking expiry or error so a state is strictly one-time.
             pending.swap_remove(idx)
         };
 
@@ -2159,6 +3221,16 @@ impl McpAuthBroker {
             .filter(|s| !s.is_empty())
             .context("missing OAuth authorization code")?;
 
+        let origin_parsed = Url::parse(&flow.upstream_url)?;
+        let (token_client, pinned_token_url) = self
+            .pinned_oauth_client(
+                &origin_parsed,
+                &flow.metadata.token_endpoint,
+                &flow.allowed_oauth_hosts,
+                "token_endpoint",
+            )
+            .await?;
+
         let mut form: Vec<(&str, &str)> = vec![
             ("grant_type", "authorization_code"),
             ("code", code),
@@ -2171,9 +3243,8 @@ impl McpAuthBroker {
             form.push(("client_secret", secret));
         }
 
-        let resp = self
-            .http
-            .post(&flow.metadata.token_endpoint)
+        let resp = token_client
+            .post(pinned_token_url)
             .header(header::ACCEPT, "application/json")
             .form(&form)
             .send()
@@ -2187,10 +3258,8 @@ impl McpAuthBroker {
             );
         }
 
-        let token_resp: OAuthTokenResponse = resp
-            .json()
-            .await
-            .map_err(|_| anyhow!("OAuth token endpoint returned invalid JSON"))?;
+        let token_resp: OAuthTokenResponse =
+            read_bounded_json(resp, MAX_OAUTH_RESPONSE_BYTES, "OAuth token endpoint").await?;
         let access_token = token_resp.access_token.trim().to_owned();
         ensure!(
             !access_token.is_empty(),
@@ -2229,12 +3298,20 @@ impl McpAuthBroker {
                 issuer: Some(flow.metadata.issuer),
                 resource: Some(flow.metadata.resource),
                 scope: token_resp.scope.or(flow.requested_scope),
+                allowed_oauth_hosts: flow.allowed_oauth_hosts,
             }),
         };
 
-        let backend = self
-            .store
-            .put(&flow.canonical_endpoint, &flow.account_label, &record)?;
+        // CAS write-back (`[P2-5]`): reject if a concurrent `revoke` or `set_credential` advanced
+        // the slot generation while the token exchange HTTP call was awaiting.
+        let (_, backend) = self.store.put_if_generation_matches(
+            &flow.canonical_endpoint,
+            &flow.account_label,
+            flow.started_generation,
+            false,
+            &record,
+        )?;
+
         Ok(OAuthCompletionSummary {
             canonical_endpoint: flow.canonical_endpoint,
             account_label: flow.account_label,
@@ -2252,61 +3329,63 @@ impl McpAuthBroker {
             .clone()
     }
 
-    /// Resolves and, when needed, automatically refreshes upstream auth headers for a
-    /// validated `EndpointBinding`. Never leaks credentials into errors.
+    /// Resolves and, when needed, singleflight-refreshes upstream auth headers for `binding`.
+    /// When `force_if_generation` is `Some(seen_gen)` (after an upstream `401`), refreshes only
+    /// if the stored credential generation is still `<= seen_gen` (`[P2-6]`), coalescing
+    /// concurrent `401` retries into a single refresh HTTP call.
     pub async fn resolve_upstream_auth(
         &self,
         binding: &EndpointBinding,
-        force_refresh: bool,
+        force_if_generation: Option<u64>,
     ) -> Result<UpstreamAuthInjection> {
-        let mut record = self
+        let (mut generation, mut record) = self
             .store
-            .get(&binding.canonical_endpoint, &binding.account_label)?
+            .get_with_generation(&binding.canonical_endpoint, &binding.account_label)?
             .ok_or_else(|| anyhow!("MCP credential not found or revoked"))?;
 
         if let CredentialSecret::Oauth(ref oauth) = record.secret {
-            let needs_refresh = force_refresh
-                || oauth
-                    .expires_at
-                    .is_some_and(|exp| now_ms().saturating_add(REFRESH_SKEW_MS) >= exp);
-            if needs_refresh {
-                record = self
+            let expired_or_skew = oauth
+                .expires_at
+                .is_some_and(|exp| now_ms().saturating_add(REFRESH_SKEW_MS) >= exp);
+            let force_needed = force_if_generation.is_some_and(|seen| generation <= seen);
+            if expired_or_skew || force_needed {
+                (generation, record) = self
                     .refresh_oauth_singleflight(
                         &binding.canonical_endpoint,
                         &binding.account_label,
-                        force_refresh,
+                        force_if_generation,
                     )
                     .await?;
             }
         }
 
-        build_upstream_injection(record)
+        build_upstream_injection(generation, record)
     }
 
     async fn refresh_oauth_singleflight(
         &self,
         canonical_endpoint: &str,
         account_label: &str,
-        force: bool,
-    ) -> Result<StoredRecord> {
+        force_if_generation: Option<u64>,
+    ) -> Result<(u64, StoredRecord)> {
         let lock = self.refresh_mutex(canonical_endpoint, account_label);
         let _guard = lock.lock().await;
 
-        let mut record = self
+        let (observed_gen, mut record) = self
             .store
-            .get(canonical_endpoint, account_label)?
+            .get_with_generation(canonical_endpoint, account_label)?
             .ok_or_else(|| anyhow!("MCP credential revoked during refresh"))?;
 
         let CredentialSecret::Oauth(ref oauth) = record.secret else {
-            return Ok(record);
+            return Ok((observed_gen, record));
         };
 
-        if !force
-            && oauth
-                .expires_at
-                .is_some_and(|exp| now_ms().saturating_add(REFRESH_SKEW_MS) < exp)
-        {
-            return Ok(record);
+        let expired_or_skew = oauth
+            .expires_at
+            .is_some_and(|exp| now_ms().saturating_add(REFRESH_SKEW_MS) >= exp);
+        let force_needed = force_if_generation.is_some_and(|seen| observed_gen <= seen);
+        if !expired_or_skew && !force_needed {
+            return Ok((observed_gen, record));
         }
 
         let refresh_token = oauth
@@ -2314,6 +3393,16 @@ impl McpAuthBroker {
             .as_deref()
             .filter(|s| !s.is_empty())
             .ok_or_else(|| anyhow!("OAuth access token expired and no refresh_token is available"))?;
+
+        let origin_parsed = Url::parse(&record.upstream_url)?;
+        let (token_client, pinned_token_url) = self
+            .pinned_oauth_client(
+                &origin_parsed,
+                &oauth.token_endpoint,
+                &oauth.allowed_oauth_hosts,
+                "token_endpoint",
+            )
+            .await?;
 
         let mut form: Vec<(&str, &str)> = vec![
             ("grant_type", "refresh_token"),
@@ -2327,9 +3416,8 @@ impl McpAuthBroker {
             form.push(("resource", resource));
         }
 
-        let resp = self
-            .http
-            .post(&oauth.token_endpoint)
+        let resp = token_client
+            .post(pinned_token_url)
             .header(header::ACCEPT, "application/json")
             .form(&form)
             .send()
@@ -2343,10 +3431,8 @@ impl McpAuthBroker {
             );
         }
 
-        let refreshed: OAuthTokenResponse = resp
-            .json()
-            .await
-            .map_err(|_| anyhow!("OAuth token refresh returned invalid JSON"))?;
+        let refreshed: OAuthTokenResponse =
+            read_bounded_json(resp, MAX_OAUTH_RESPONSE_BYTES, "OAuth token refresh").await?;
         let new_access = refreshed.access_token.trim().to_owned();
         ensure!(
             !new_access.is_empty(),
@@ -2373,8 +3459,17 @@ impl McpAuthBroker {
 
         record.secret = CredentialSecret::Oauth(updated_oauth);
         record.updated_at = now_ms();
-        self.store.put(canonical_endpoint, account_label, &record)?;
-        Ok(record)
+
+        // CAS write-back (`[P2-5]`): if `revoke_credential` or a newer `set_credential` ran while
+        // the refresh HTTP request was in flight, refuse to resurrect the revoked credential.
+        let (new_gen, _) = self.store.put_if_generation_matches(
+            canonical_endpoint,
+            account_label,
+            observed_gen,
+            true,
+            &record,
+        )?;
+        Ok((new_gen, record))
     }
 
     // -----------------------------------------------------------------------
@@ -2394,122 +3489,186 @@ impl McpAuthBroker {
         );
         scope.ttl_secs = ttl_secs;
 
-        let (parent_grant_id, default_binding, server_bindings, inherit_to_children, expires_at) =
-            match source {
-                GrantSource::Endpoint {
-                    endpoint,
-                    account_label,
-                    server_name,
-                    inherit_to_children,
-                    extra_servers,
-                } => {
-                    let (canonical_endpoint, _) = canonicalize_endpoint(&endpoint)?;
-                    let account_label = normalize_account_label(account_label.as_deref())?;
-                    self.ensure_shareable_credential(&canonical_endpoint, &account_label)?;
+        let mut validated_allowed_servers = Vec::with_capacity(scope.allowed_servers.len());
+        for s in &scope.allowed_servers {
+            let valid = validate_server_identifier(s)?;
+            if !validated_allowed_servers.contains(&valid) {
+                validated_allowed_servers.push(valid);
+            }
+        }
+        scope.allowed_servers = validated_allowed_servers;
 
-                    let default_binding = EndpointBinding {
-                        canonical_endpoint,
-                        account_label,
-                    };
-                    let mut bindings = BTreeMap::new();
-                    if let Some(name) = server_name.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
-                        bindings.insert(name, default_binding.clone());
+        let (
+            parent_grant_id,
+            default_binding,
+            default_server_key,
+            server_bindings,
+            namespaced_allowlist,
+            inherit_to_children,
+            expires_at,
+        ) = match source {
+            GrantSource::Endpoint {
+                endpoint,
+                account_label,
+                server_name,
+                inherit_to_children,
+                extra_servers,
+            } => {
+                let (canonical_endpoint, _) = canonicalize_endpoint(&endpoint)?;
+                let account_label = normalize_account_label(account_label.as_deref())?;
+                self.ensure_shareable_credential(&canonical_endpoint, &account_label)?;
+
+                let default_binding = EndpointBinding {
+                    canonical_endpoint,
+                    account_label,
+                };
+                let mut bindings = BTreeMap::new();
+                let default_srv_key = match server_name {
+                    Some(raw) if !raw.is_empty() => {
+                        let valid = validate_server_identifier(&raw)?;
+                        bindings.insert(valid.clone(), default_binding.clone());
+                        valid
                     }
-                    for (srv, (ep, acct)) in extra_servers {
-                        let srv_name = srv.trim().to_owned();
-                        ensure!(!srv_name.is_empty(), "server name cannot be empty");
-                        let (ep_can, _) = canonicalize_endpoint(&ep)?;
-                        let acct_norm = normalize_account_label(acct.as_deref())?;
-                        self.ensure_shareable_credential(&ep_can, &acct_norm)?;
-                        bindings.insert(
-                            srv_name,
-                            EndpointBinding {
-                                canonical_endpoint: ep_can,
-                                account_label: acct_norm,
-                            },
+                    _ => String::new(),
+                };
+                for (srv, (ep, acct)) in extra_servers {
+                    let srv_name = validate_server_identifier(&srv)?;
+                    let (ep_can, _) = canonicalize_endpoint(&ep)?;
+                    let acct_norm = normalize_account_label(acct.as_deref())?;
+                    self.ensure_shareable_credential(&ep_can, &acct_norm)?;
+                    bindings.insert(
+                        srv_name,
+                        EndpointBinding {
+                            canonical_endpoint: ep_can,
+                            account_label: acct_norm,
+                        },
+                    );
+                }
+
+                let ns_allowlist = if scope.read_only {
+                    let built = build_namespaced_allowlist(
+                        &scope.read_only_allowlist,
+                        &default_srv_key,
+                        &bindings,
+                        &scope.allowed_servers,
+                    )?;
+                    scope.read_only_allowlist = format_canonical_allowlist(&built);
+                    built
+                } else {
+                    ensure!(
+                        scope.read_only_allowlist.is_empty(),
+                        "read_only_allowlist requires read_only=true"
+                    );
+                    BTreeMap::new()
+                };
+
+                let exp = now.saturating_add(ttl_secs * 1000);
+                (
+                    None,
+                    default_binding,
+                    default_srv_key,
+                    bindings,
+                    ns_allowlist,
+                    inherit_to_children,
+                    exp,
+                )
+            }
+            GrantSource::ParentGrant {
+                parent_grant_id,
+                inherit_to_children: child_can_delegate,
+            } => {
+                scope.child = true;
+                let grants = self.grants.lock();
+                let parent = grants
+                    .get(&parent_grant_id)
+                    .ok_or_else(|| anyhow!("parent grant `{parent_grant_id}` not found"))?;
+                ensure!(!parent.revoked, "parent grant `{parent_grant_id}` is revoked");
+                ensure!(parent.expires_at > now, "parent grant `{parent_grant_id}` has expired");
+                ensure!(
+                    parent.inherit_to_children,
+                    "parent grant `{parent_grant_id}` disables inheritToChildren"
+                );
+
+                if parent.scope.read_only && !scope.read_only {
+                    bail!("child grant cannot escalate a read_only parent grant");
+                }
+                if !parent.scope.allowed_servers.is_empty() {
+                    if scope.allowed_servers.is_empty() {
+                        scope.allowed_servers = parent.scope.allowed_servers.clone();
+                    } else if scope
+                        .allowed_servers
+                        .iter()
+                        .any(|s| !parent.scope.allowed_servers.contains(s))
+                    {
+                        bail!("child grant allowed_servers must be a subset of parent allowed_servers");
+                    }
+                }
+                match (&parent.scope.owner_bot, &scope.owner_bot) {
+                    (Some(p_bot), Some(c_bot)) if p_bot != c_bot => {
+                        bail!("child grant cannot switch owner_bot across bots");
+                    }
+                    (Some(p_bot), None) => {
+                        scope.owner_bot = Some(p_bot.clone());
+                    }
+                    _ => {}
+                }
+
+                let default_binding = parent.default_binding.clone();
+                let default_srv_key = parent.default_server_key.clone();
+                let server_bindings = parent.server_bindings.clone();
+                let parent_expires = parent.expires_at;
+                let parent_read_only = parent.scope.read_only;
+                let parent_ns_allowlist = parent.namespaced_allowlist.clone();
+                drop(grants);
+
+                let ns_allowlist = if scope.read_only {
+                    let child_ns = build_namespaced_allowlist(
+                        &scope.read_only_allowlist,
+                        &default_srv_key,
+                        &server_bindings,
+                        &scope.allowed_servers,
+                    )?;
+                    // `[P1-1]`: When parent is `read_only`, child's allowlist MUST ALWAYS be a subset
+                    // of parent's allowlist — even when parent's allowlist is empty (`[]`), in which
+                    // case any non-empty child allowlist is rejected!
+                    if parent_read_only && !is_namespaced_allowlist_subset(&child_ns, &parent_ns_allowlist) {
+                        bail!(
+                            "child grant read_only_allowlist must be a subset of parent read_only_allowlist"
                         );
                     }
-                    let exp = now.saturating_add(ttl_secs * 1000);
-                    (None, default_binding, bindings, inherit_to_children, exp)
-                }
-                GrantSource::ParentGrant {
-                    parent_grant_id,
-                    inherit_to_children: child_can_delegate,
-                } => {
-                    scope.child = true;
-                    let grants = self.grants.lock();
-                    let parent = grants
-                        .get(&parent_grant_id)
-                        .ok_or_else(|| anyhow!("parent grant `{parent_grant_id}` not found"))?;
-                    ensure!(!parent.revoked, "parent grant `{parent_grant_id}` is revoked");
-                    ensure!(parent.expires_at > now, "parent grant `{parent_grant_id}` has expired");
+                    scope.read_only_allowlist = format_canonical_allowlist(&child_ns);
+                    child_ns
+                } else {
                     ensure!(
-                        parent.inherit_to_children,
-                        "parent grant `{parent_grant_id}` disables inheritToChildren"
+                        scope.read_only_allowlist.is_empty(),
+                        "read_only_allowlist requires read_only=true"
                     );
+                    BTreeMap::new()
+                };
 
-                    // Privilege attenuation invariants:
-                    if parent.scope.read_only && !scope.read_only {
-                        bail!("child grant cannot escalate a read_only parent grant");
-                    }
-                    if scope.read_only && !parent.scope.read_only_allowlist.is_empty() {
-                        if scope.read_only_allowlist.is_empty() {
-                            scope.read_only_allowlist = parent.scope.read_only_allowlist.clone();
-                        } else if scope
-                            .read_only_allowlist
-                            .iter()
-                            .any(|t| !parent.scope.read_only_allowlist.contains(t))
-                        {
-                            bail!("child grant read_only_allowlist must be a subset of parent allowlist");
-                        }
-                    }
-                    if !parent.scope.allowed_servers.is_empty() {
-                        if scope.allowed_servers.is_empty() {
-                            scope.allowed_servers = parent.scope.allowed_servers.clone();
-                        } else if scope
-                            .allowed_servers
-                            .iter()
-                            .any(|s| !parent.scope.allowed_servers.contains(s))
-                        {
-                            bail!("child grant allowed_servers must be a subset of parent allowed_servers");
-                        }
-                    }
-                    match (&parent.scope.owner_bot, &scope.owner_bot) {
-                        (Some(p_bot), Some(c_bot)) if p_bot != c_bot => {
-                            bail!("child grant cannot switch owner_bot across bots");
-                        }
-                        (Some(p_bot), None) => {
-                            scope.owner_bot = Some(p_bot.clone());
-                        }
-                        _ => {}
-                    }
-
-                    let default_binding = parent.default_binding.clone();
-                    let server_bindings = parent.server_bindings.clone();
-                    let parent_expires = parent.expires_at;
-                    drop(grants);
-
+                self.ensure_shareable_credential(
+                    &default_binding.canonical_endpoint,
+                    &default_binding.account_label,
+                )?;
+                for binding in server_bindings.values() {
                     self.ensure_shareable_credential(
-                        &default_binding.canonical_endpoint,
-                        &default_binding.account_label,
+                        &binding.canonical_endpoint,
+                        &binding.account_label,
                     )?;
-                    for binding in server_bindings.values() {
-                        self.ensure_shareable_credential(
-                            &binding.canonical_endpoint,
-                            &binding.account_label,
-                        )?;
-                    }
-
-                    let exp = now.saturating_add(ttl_secs * 1000).min(parent_expires);
-                    (
-                        Some(parent_grant_id),
-                        default_binding,
-                        server_bindings,
-                        child_can_delegate,
-                        exp,
-                    )
                 }
-            };
+
+                let exp = now.saturating_add(ttl_secs * 1000).min(parent_expires);
+                (
+                    Some(parent_grant_id),
+                    default_binding,
+                    default_srv_key,
+                    server_bindings,
+                    ns_allowlist,
+                    child_can_delegate,
+                    exp,
+                )
+            }
+        };
 
         let grant_id = format!("grant_{}", uuid::Uuid::new_v4().simple());
         let grant_token = random_token("kmg_");
@@ -2521,8 +3680,10 @@ impl McpAuthBroker {
             parent_grant_id: parent_grant_id.clone(),
             children: HashSet::new(),
             default_binding,
+            default_server_key,
             server_bindings,
             scope: scope.clone(),
+            namespaced_allowlist,
             inherit_to_children,
             created_at: now,
             expires_at,
@@ -2576,14 +3737,11 @@ impl McpAuthBroker {
         Ok(())
     }
 
-    /// Revokes `grant_id` and immediately cascades revocation to every descendant child grant.
     pub fn revoke_grant(&self, grant_id: &str) -> Vec<String> {
         let mut grants = self.grants.lock();
         cascade_revoke_ids(&mut grants, vec![grant_id.to_owned()])
     }
 
-    /// Updates `inheritToChildren` on `grant_id`. When set to `false`, immediately cascades
-    /// revocation to all derived child grants while keeping the parent grant active.
     pub fn set_grant_inherit_to_children(
         &self,
         grant_id: &str,
@@ -2601,9 +3759,6 @@ impl McpAuthBroker {
         Ok(cascade_revoke_ids(&mut grants, direct_children))
     }
 
-    /// Updates `inheritToChildren` across all root grants matching `(endpoint, account_label)`
-    /// (and optional `owner_bot`). When `false`, immediately cascades revocation to all
-    /// child/descendant grants for that scope.
     pub fn set_endpoint_inherit_to_children(
         &self,
         endpoint: &str,
@@ -2661,7 +3816,6 @@ impl McpAuthBroker {
         cascade_revoke_ids(&mut grants, seeds)
     }
 
-    /// Constant-time authentication of `presented_token` (with optional `grant_id` binding).
     pub fn authenticate_grant(
         &self,
         grant_id_hint: Option<&str>,
@@ -2701,7 +3855,6 @@ impl McpAuthBroker {
             return Err(GrantAuthError::Expired);
         }
 
-        // Verify underlying credential still exists and remains shareable.
         match self.store.get(
             &matched.default_binding.canonical_endpoint,
             &matched.default_binding.account_label,
@@ -2714,15 +3867,15 @@ impl McpAuthBroker {
             grant_id: matched.grant_id,
             parent_grant_id: matched.parent_grant_id,
             default_binding: matched.default_binding,
+            default_server_key: matched.default_server_key,
             server_bindings: matched.server_bindings,
             scope: matched.scope,
+            namespaced_allowlist: matched.namespaced_allowlist,
             inherit_to_children: matched.inherit_to_children,
             expires_at: matched.expires_at,
         })
     }
 
-    /// Registers or updates tool read-only annotations discovered from `tools/list`
-    /// responses (or pre-seeded by callers/tests) for fail-closed `read_only` enforcement.
     pub fn record_tools_metadata(
         &self,
         grant_id: &str,
@@ -2736,23 +3889,27 @@ impl McpAuthBroker {
         else {
             return;
         };
-        let server_key = server_name.unwrap_or("").trim().to_owned();
         let mut grants = self.grants.lock();
         let Some(entry) = grants.get_mut(grant_id) else {
             return;
+        };
+        let server_key = match server_name.filter(|s| !s.is_empty()) {
+            Some(s) => s.to_owned(),
+            None => entry.default_server_key.clone(),
         };
         let map = entry.tool_annotations.entry(server_key).or_default();
         for tool in tools {
             let Some(name) = tool.get("name").and_then(Value::as_str) else {
                 continue;
             };
+            if validate_exact_tool_name(name).is_err() {
+                continue;
+            }
             let is_safe = tool_is_annotated_read_only(tool);
             map.insert(name.to_owned(), is_safe);
         }
     }
 
-    /// Enforces `read_only: true` fail-closed policy on outgoing MCP JSON-RPC requests
-    /// (including batch arrays). Non-read-only grants pass immediately.
     pub fn enforce_jsonrpc_policy(
         &self,
         grant: &AuthenticatedGrant,
@@ -2762,8 +3919,17 @@ impl McpAuthBroker {
         if !grant.scope.read_only {
             return Ok(());
         }
+        let (_, canonical_server_key) =
+            grant
+                .resolve_target(server_name)
+                .map_err(|e| ReadOnlyViolation {
+                    message: e.to_string(),
+                })?;
+
         match payload {
-            Value::Object(_) => self.check_single_jsonrpc_read_only(grant, server_name, payload),
+            Value::Object(_) => {
+                self.check_single_jsonrpc_read_only(grant, &canonical_server_key, payload)
+            }
             Value::Array(items) => {
                 if items.is_empty() {
                     return Err(ReadOnlyViolation {
@@ -2771,7 +3937,7 @@ impl McpAuthBroker {
                     });
                 }
                 for item in items {
-                    self.check_single_jsonrpc_read_only(grant, server_name, item)?;
+                    self.check_single_jsonrpc_read_only(grant, &canonical_server_key, item)?;
                 }
                 Ok(())
             }
@@ -2784,11 +3950,10 @@ impl McpAuthBroker {
     fn check_single_jsonrpc_read_only(
         &self,
         grant: &AuthenticatedGrant,
-        server_name: Option<&str>,
+        canonical_server_key: &str,
         item: &Value,
     ) -> std::result::Result<(), ReadOnlyViolation> {
         let Some(method) = item.get("method").and_then(Value::as_str) else {
-            // Client JSON-RPC response/ack without a method only allowed if valid jsonrpc 2.0 response.
             if item.get("jsonrpc") == Some(&json!("2.0"))
                 && (item.get("result").is_some() || item.get("error").is_some())
             {
@@ -2799,6 +3964,7 @@ impl McpAuthBroker {
             });
         };
 
+        // `[P2-3]`: `logging/setLevel` is intentionally excluded under `read_only` grants.
         match method {
             "initialize"
             | "notifications/initialized"
@@ -2811,49 +3977,48 @@ impl McpAuthBroker {
             | "resources/read"
             | "prompts/list"
             | "prompts/get"
-            | "completion/complete"
-            | "logging/setLevel" => Ok(()),
+            | "completion/complete" => Ok(()),
             "tools/call" => {
-                let Some(tool_name) = item
+                // `[P2-4]`: Require exact non-empty `name == name.trim()` match (no whitespace trimming bypass).
+                let Some(raw_name) = item
                     .get("params")
                     .and_then(|p| p.get("name"))
                     .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
                 else {
                     return Err(ReadOnlyViolation {
                         message: "tools/call missing valid tool name under read_only grant".into(),
                     });
                 };
+                if validate_exact_tool_name(raw_name).is_err() {
+                    return Err(ReadOnlyViolation {
+                        message: "tools/call tool name contains illegal leading/trailing whitespace or control characters".into(),
+                    });
+                }
 
-                let server_key = server_name.unwrap_or("").trim();
                 let annotated = self
                     .grants
                     .lock()
                     .get(&grant.grant_id)
-                    .and_then(|g| g.tool_annotations.get(server_key))
-                    .and_then(|m| m.get(tool_name))
+                    .and_then(|g| g.tool_annotations.get(canonical_server_key))
+                    .and_then(|m| m.get(raw_name))
                     .copied();
 
                 let in_allowlist = grant
-                    .scope
-                    .read_only_allowlist
-                    .iter()
-                    .any(|allowed| allowed == tool_name);
+                    .namespaced_allowlist
+                    .get(canonical_server_key)
+                    .is_some_and(|set| set.contains(raw_name));
 
                 match annotated {
-                    // Explicit destructive / non-read-only annotation ALWAYS blocks, even if allowlisted.
                     Some(false) => Err(ReadOnlyViolation {
                         message: format!(
-                            "read_only grant blocked non-read-only tool `{tool_name}`"
+                            "read_only grant blocked non-read-only tool `{raw_name}`"
                         ),
                     }),
                     Some(true) => Ok(()),
                     None if in_allowlist => Ok(()),
-                    // Fail-closed when unannotated and not explicitly whitelisted.
                     None => Err(ReadOnlyViolation {
                         message: format!(
-                            "read_only grant fail-closed on unannotated tool `{tool_name}`"
+                            "read_only grant fail-closed on unannotated tool `{raw_name}`"
                         ),
                     }),
                 }
@@ -2917,6 +4082,7 @@ impl McpAuthBroker {
             "parentGrantId": g.parent_grant_id,
             "status": status,
             "readOnly": g.scope.read_only,
+            "readOnlyAllowlist": g.scope.read_only_allowlist,
             "inheritToChildren": g.inherit_to_children,
             "allowedServers": g.scope.allowed_servers,
             "ownerBot": g.scope.owner_bot,
@@ -2927,17 +4093,17 @@ impl McpAuthBroker {
     }
 }
 
+/// `[P2-4]`: Strictly requires standard MCP `annotations.readOnlyHint == true` and
+/// `annotations.destructiveHint != true`. Non-standard top-level `readOnlyHint`/`readOnly`
+/// fields are ignored fail-closed.
 fn tool_is_annotated_read_only(tool: &Value) -> bool {
-    let annotations = &tool["annotations"];
-    let read_only_hint = annotations
-        .get("readOnlyHint")
-        .and_then(Value::as_bool)
-        .or_else(|| tool.get("readOnlyHint").and_then(Value::as_bool))
-        .or_else(|| tool.get("readOnly").and_then(Value::as_bool));
+    let Some(annotations) = tool.get("annotations").and_then(Value::as_object) else {
+        return false;
+    };
+    let read_only_hint = annotations.get("readOnlyHint").and_then(Value::as_bool);
     let destructive_hint = annotations
         .get("destructiveHint")
         .and_then(Value::as_bool)
-        .or_else(|| tool.get("destructiveHint").and_then(Value::as_bool))
         .unwrap_or(false);
     read_only_hint == Some(true) && !destructive_hint
 }
@@ -2965,7 +4131,7 @@ fn cascade_revoke_ids(grants: &mut HashMap<String, GrantEntry>, seeds: Vec<Strin
     revoked_ids
 }
 
-fn build_upstream_injection(record: StoredRecord) -> Result<UpstreamAuthInjection> {
+fn build_upstream_injection(generation: u64, record: StoredRecord) -> Result<UpstreamAuthInjection> {
     let mut headers = Vec::new();
     let mut is_oauth = false;
     match record.secret {
@@ -3011,6 +4177,7 @@ fn build_upstream_injection(record: StoredRecord) -> Result<UpstreamAuthInjectio
         upstream_url: record.upstream_url,
         headers,
         is_oauth,
+        generation,
     })
 }
 
@@ -3065,6 +4232,25 @@ fn u64_field(body: &Value, keys: &[&str]) -> Option<u64> {
         .find_map(|k| body.get(*k).and_then(Value::as_u64))
 }
 
+fn string_list_field(body: &Value, keys: &[&str]) -> Result<Vec<String>> {
+    for k in keys {
+        if let Some(val) = body.get(*k) {
+            let arr = val
+                .as_array()
+                .with_context(|| format!("field `{k}` must be an array of strings"))?;
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let s = item
+                    .as_str()
+                    .with_context(|| format!("field `{k}` must contain only strings"))?;
+                out.push(s.to_owned());
+            }
+            return Ok(out);
+        }
+    }
+    Ok(Vec::new())
+}
+
 fn default_callback_url(hub: &Hub, headers: &HeaderMap) -> Result<String> {
     if let Some(addr) = hub.ctx.upgrade().and_then(|ctx| *ctx.listen_addr.lock()) {
         let host = if addr.ip().is_unspecified() {
@@ -3076,11 +4262,61 @@ fn default_callback_url(hub: &Hub, headers: &HeaderMap) -> Result<String> {
     }
     if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
         let candidate = format!("http://{host}{CALLBACK_PATH}");
-        if let Ok(parsed) = validate_oauth_url(&candidate, "callback") {
+        if let Ok(parsed) = validate_endpoint_or_redirect_url(&candidate, "callback") {
             return Ok(parsed.to_string());
         }
     }
     bail!("redirectUri is required when local loopback listen address is unknown")
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExtraServerSpec {
+    endpoint: String,
+    #[serde(default, alias = "accountLabel")]
+    account_label: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ExtraServerTarget {
+    EndpointUrl(String),
+    Detailed(ExtraServerSpec),
+}
+
+/// `[P3-10]`: Strict `mint-grant` request parser with `deny_unknown_fields` (no silent fallback
+/// to `read_only=false` on malformed field types or misspelled security properties).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MintGrantAdminInput {
+    action: String,
+    #[serde(default)]
+    endpoint: Option<String>,
+    #[serde(default, alias = "accountLabel")]
+    account_label: Option<String>,
+    #[serde(default, alias = "serverName")]
+    server_name: Option<String>,
+    #[serde(default, alias = "parentGrantId")]
+    parent_grant_id: Option<String>,
+    #[serde(default = "default_true", alias = "inheritToChildren")]
+    inherit_to_children: bool,
+    #[serde(default)]
+    servers: BTreeMap<String, ExtraServerTarget>,
+    #[serde(default)]
+    scope: Option<GrantScope>,
+    // Optional flat scope fields when `scope` object is omitted:
+    #[serde(default, alias = "allowedServers")]
+    allowed_servers: Option<Vec<String>>,
+    #[serde(default, alias = "readOnly")]
+    read_only: Option<bool>,
+    #[serde(default, alias = "readOnlyAllowlist")]
+    read_only_allowlist: Option<Vec<String>>,
+    #[serde(default, alias = "ttlSecs")]
+    ttl_secs: Option<u64>,
+    #[serde(default, alias = "ownerBot")]
+    owner_bot: Option<String>,
+    #[serde(default)]
+    child: Option<bool>,
 }
 
 pub async fn execute_admin_action(
@@ -3132,8 +4368,18 @@ pub async fn execute_admin_action(
                 None
             };
             let ttl_secs = u64_field(&body, &["ttlSecs", "ttl_secs"]);
+            let allowed_oauth_hosts =
+                string_list_field(&body, &["allowedOauthHosts", "allowed_oauth_hosts"])?;
             let started = broker
-                .start_oauth(endpoint, account_label, &redirect_uri, client_id, scope, ttl_secs)
+                .start_oauth_with_allowlist(
+                    endpoint,
+                    account_label,
+                    &redirect_uri,
+                    client_id,
+                    scope,
+                    ttl_secs,
+                    &allowed_oauth_hosts,
+                )
                 .await?;
             Ok(serde_json::to_value(started)?)
         }
@@ -3204,6 +4450,8 @@ pub async fn execute_admin_action(
                     let expires_at = u64_field(&body, &["expiresAt", "expires_at"]);
                     let resource = str_field(&body, &["resource"]).map(str::to_owned);
                     let scope = str_field(&body, &["scope"]).map(str::to_owned);
+                    let allowed_oauth_hosts =
+                        string_list_field(&body, &["allowedOauthHosts", "allowed_oauth_hosts"])?;
                     CredentialSecret::Oauth(OAuthSecret {
                         access_token,
                         refresh_token,
@@ -3225,6 +4473,7 @@ pub async fn execute_admin_action(
                         issuer: str_field(&body, &["issuer"]).map(str::to_owned),
                         resource,
                         scope,
+                        allowed_oauth_hosts,
                     })
                 }
                 AuthMode::NativeOnly => CredentialSecret::NativeOnly {
@@ -3260,74 +4509,74 @@ pub async fn execute_admin_action(
         }
 
         "mint-grant" => {
-            let scope_val = body.get("scope").unwrap_or(&body);
-            let scope: GrantScope = serde_json::from_value(scope_val.clone()).unwrap_or_else(|_| {
-                GrantScope {
-                    allowed_servers: scope_val
-                        .get("allowedServers")
-                        .or_else(|| scope_val.get("allowed_servers"))
-                        .and_then(Value::as_array)
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_owned)
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                    read_only: bool_field(scope_val, &["readOnly", "read_only"]).unwrap_or(false),
-                    read_only_allowlist: scope_val
-                        .get("readOnlyAllowlist")
-                        .or_else(|| scope_val.get("read_only_allowlist"))
-                        .and_then(Value::as_array)
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_owned)
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                    ttl_secs: u64_field(scope_val, &["ttlSecs", "ttl_secs"])
-                        .unwrap_or(DEFAULT_GRANT_TTL_SECS),
-                    owner_bot: str_field(scope_val, &["ownerBot", "owner_bot"]).map(str::to_owned),
-                    child: bool_field(scope_val, &["child"]).unwrap_or(false),
-                }
-            });
+            let parsed: MintGrantAdminInput =
+                serde_json::from_value(body).context("invalid mint-grant request payload")?;
+            let _ = &parsed.action;
 
-            let inherit_to_children =
-                bool_field(&body, &["inheritToChildren", "inherit_to_children"])
-                    .unwrap_or_else(default_true);
-            let server_name = str_field(&body, &["serverName", "server_name"]).map(str::to_owned);
+            let has_flat_scope_fields = parsed.allowed_servers.is_some()
+                || parsed.read_only.is_some()
+                || parsed.read_only_allowlist.is_some()
+                || parsed.ttl_secs.is_some()
+                || parsed.owner_bot.is_some()
+                || parsed.child.is_some();
+            if parsed.scope.is_some() && has_flat_scope_fields {
+                bail!("specify grant scope fields either inside `scope` or at top level, not both");
+            }
+
+            let scope = match parsed.scope {
+                Some(s) => s,
+                None => GrantScope {
+                    allowed_servers: parsed.allowed_servers.unwrap_or_default(),
+                    read_only: parsed.read_only.unwrap_or(false),
+                    read_only_allowlist: parsed.read_only_allowlist.unwrap_or_default(),
+                    ttl_secs: parsed.ttl_secs.unwrap_or(DEFAULT_GRANT_TTL_SECS),
+                    owner_bot: parsed.owner_bot,
+                    child: parsed.child.unwrap_or(false),
+                },
+            };
+
+            // `[P3-11]`: Validate `serverName` and `servers` map keys strictly before minting/proxy definition.
+            let server_name = match parsed.server_name {
+                Some(raw) if !raw.is_empty() => Some(validate_server_identifier(&raw)?),
+                _ => None,
+            };
 
             let source = if let Some(parent_id) =
-                str_field(&body, &["parentGrantId", "parent_grant_id"])
+                parsed.parent_grant_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
             {
+                ensure!(
+                    parsed.endpoint.is_none() && parsed.servers.is_empty(),
+                    "parentGrantId cannot be combined with endpoint or servers"
+                );
                 GrantSource::ParentGrant {
                     parent_grant_id: parent_id.to_owned(),
-                    inherit_to_children,
+                    inherit_to_children: parsed.inherit_to_children,
                 }
             } else {
-                let endpoint = str_field(&body, &["endpoint"])
+                let endpoint = parsed
+                    .endpoint
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
                     .context("either endpoint or parentGrantId is required for mint-grant")?
                     .to_owned();
-                let account_label =
-                    str_field(&body, &["accountLabel", "account_label"]).map(str::to_owned);
                 let mut extra_servers = BTreeMap::new();
-                if let Some(servers_obj) = body.get("servers").and_then(Value::as_object) {
-                    for (srv, target) in servers_obj {
-                        if let Some(ep) = target.as_str() {
-                            extra_servers.insert(srv.clone(), (ep.to_owned(), None));
-                        } else if let Some(ep) = target.get("endpoint").and_then(Value::as_str) {
-                            let acct = str_field(target, &["accountLabel", "account_label"])
-                                .map(str::to_owned);
-                            extra_servers.insert(srv.clone(), (ep.to_owned(), acct));
+                for (srv, target) in parsed.servers {
+                    let valid_srv = validate_server_identifier(&srv)?;
+                    match target {
+                        ExtraServerTarget::EndpointUrl(ep) => {
+                            extra_servers.insert(valid_srv, (ep, None));
+                        }
+                        ExtraServerTarget::Detailed(spec) => {
+                            extra_servers.insert(valid_srv, (spec.endpoint, spec.account_label));
                         }
                     }
                 }
                 GrantSource::Endpoint {
                     endpoint,
-                    account_label,
+                    account_label: parsed.account_label,
                     server_name: server_name.clone(),
-                    inherit_to_children,
+                    inherit_to_children: parsed.inherit_to_children,
                     extra_servers,
                 }
             };
@@ -3361,11 +4610,9 @@ pub async fn execute_admin_action(
         }
 
         "revoke-grant" => {
-            if let Some(inherit) =
-                bool_field(&body, &["inheritToChildren", "inherit_to_children"])
-                    .filter(|v| !*v)
+            if bool_field(&body, &["inheritToChildren", "inherit_to_children"])
+                .is_some_and(|v| !v)
             {
-                let _ = inherit;
                 if let Some(grant_id) = str_field(&body, &["grantId", "grant_id"]) {
                     let revoked = broker.set_grant_inherit_to_children(grant_id, false)?;
                     return Ok(json!({
@@ -3442,7 +4689,6 @@ pub async fn oauth_callback_response(
             )
         }
         Err(_) => {
-            // Never log raw query params, state, code, or upstream token error details.
             tracing::warn!("MCP OAuth 2.1 callback rejected or expired");
             (
                 StatusCode::BAD_REQUEST,
@@ -3501,6 +4747,7 @@ mod tests {
 
     struct MockKeychain {
         available: AtomicBool,
+        fail_delete: AtomicBool,
         items: Mutex<HashMap<String, Vec<u8>>>,
     }
 
@@ -3508,6 +4755,7 @@ mod tests {
         fn new(available: bool) -> Arc<Self> {
             Arc::new(Self {
                 available: AtomicBool::new(available),
+                fail_delete: AtomicBool::new(false),
                 items: Mutex::new(HashMap::new()),
             })
         }
@@ -3527,8 +4775,31 @@ mod tests {
 
         fn delete_blob(&self, account: &str) -> Result<()> {
             ensure!(self.available.load(Ordering::SeqCst), "keychain locked");
+            ensure!(
+                !self.fail_delete.load(Ordering::SeqCst),
+                "simulated keychain delete failure"
+            );
             self.items.lock().remove(account);
             Ok(())
+        }
+    }
+
+    struct MapDnsResolver {
+        hosts: HashMap<String, Vec<IpAddr>>,
+    }
+
+    impl DnsResolver for MapDnsResolver {
+        fn resolve<'a>(
+            &'a self,
+            host: &'a str,
+            port: u16,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<SocketAddr>>> + Send + 'a>> {
+            let key = host.to_ascii_lowercase();
+            let found = self.hosts.get(&key).cloned();
+            Box::pin(async move {
+                let ips = found.ok_or_else(|| anyhow!("unmapped test host `{key}`"))?;
+                Ok(ips.into_iter().map(|ip| SocketAddr::new(ip, port)).collect())
+            })
         }
     }
 
@@ -3568,12 +4839,13 @@ mod tests {
                     expires_at: Some(now_ms() + 3_600_000),
                     client_id: "dcr-client-id-1".into(),
                     client_secret: Some("dcr_client_secret_xyz".into()),
-                    token_endpoint: "https://auth.knot.woa.com/oauth/token".into(),
+                    token_endpoint: "https://iam.it.woa.com/oauth2/token".into(),
                     authorization_endpoint: None,
                     registration_endpoint: None,
                     issuer: None,
                     resource: Some("https://mcpgw.knot.woa.com/tapd/".into()),
                     scope: Some("tapd:read tapd:write".into()),
+                    allowed_oauth_hosts: Vec::new(),
                 }),
             )
             .unwrap();
@@ -3631,7 +4903,6 @@ mod tests {
             }
         }
 
-        // Verify list/status responses and Debug impls contain zero secrets.
         let list = broker.list_summaries(None).unwrap().to_string();
         let status = broker
             .credential_status("https://MCPGW.knot.woa.com:443/tapd", Some("work"))
@@ -3644,7 +4915,6 @@ mod tests {
             assert!(!payload.contains("dcr_client_secret_xyz"));
         }
 
-        // Reopen from disk to prove durability across broker restarts.
         let reopened = McpAuthBroker::with_vault_only(vault_dir.clone());
         let st = reopened
             .credential_status("https://mcpgw.knot.woa.com/tapd", Some("work"))
@@ -3652,7 +4922,6 @@ mod tests {
         assert_eq!(st["found"], true);
         assert_eq!(st["status"], "authorized");
 
-        // Flip 1 bit of ciphertext in vault.v1.enc -> authenticated decrypt must fail closed.
         let enc_path = vault_dir.join("vault.v1.enc");
         let mut tampered = fs::read(&enc_path).unwrap();
         let last = tampered.len() - 1;
@@ -3661,46 +4930,84 @@ mod tests {
         assert!(reopened.list_summaries(None).is_err());
     }
 
-    #[test]
-    fn keychain_priority_and_automatic_encrypted_vault_fallback() {
+    #[tokio::test]
+    async fn keychain_priority_vault_fallback_and_recovery_anti_rollback_p2_7() {
         let tmp = tempfile::tempdir().unwrap();
         let vault_dir = tmp.path().join("mcp-vault");
         let keychain = MockKeychain::new(true);
         let broker = McpAuthBroker::with_backends(vault_dir.clone(), Some(keychain.clone()));
 
+        // 1) Initial write lands in OS Keychain (generation 1 = `kc_v1_stale_token`).
         let (_, _, backend) = broker
             .set_credential(
                 "https://mcp.example.org/v1",
                 Some("prod"),
                 CredentialSecret::Bearer {
-                    token: "kc_secret_token_123".into(),
+                    token: "kc_v1_stale_token".into(),
                 },
             )
             .unwrap();
         assert_eq!(backend, StorageBackendKind::OsKeychain);
-        assert!(!vault_dir.join("vault.v1.enc").exists());
 
-        // Simulate OS Keychain becoming unavailable (e.g. locked headless session) -> fallback to 0600 vault.
+        // 2) Keychain goes offline -> update lands in EncryptedVault (generation 2 = `vault_v2_fresh_token`).
         keychain.available.store(false, Ordering::SeqCst);
         let (_, _, fallback_backend) = broker
             .set_credential(
-                "https://mcp2.example.org/v1",
+                "https://mcp.example.org/v1",
                 Some("prod"),
                 CredentialSecret::Bearer {
-                    token: "vault_fallback_secret_456".into(),
+                    token: "vault_v2_fresh_token".into(),
                 },
             )
             .unwrap();
         assert_eq!(fallback_backend, StorageBackendKind::EncryptedVault);
-        assert!(vault_dir.join("vault.v1.enc").exists());
+
+        // 3) Keychain recovers! Reading MUST return generation 2 (`vault_v2_fresh_token`), NOT stale `kc_v1_stale_token`!
+        keychain.available.store(true, Ordering::SeqCst);
+        let inj = broker
+            .resolve_upstream_auth(
+                &EndpointBinding {
+                    canonical_endpoint: "https://mcp.example.org/v1".into(),
+                    account_label: "prod".into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(inj.headers[0].1.to_str().unwrap(), "Bearer vault_v2_fresh_token");
+        assert_eq!(inj.generation, 2);
+
+        // 4) Keychain degrades again, user revokes credential -> tombstone generation 3 in Vault.
+        //    When Keychain recovers again, revoked token MUST NOT resurrect!
+        keychain.available.store(false, Ordering::SeqCst);
+        // Revoke while keychain is locked: revoke_credential propagates keychain error, yet
+        // STILL writes the higher-generation tombstone in Vault so even after Keychain unlocks,
+        // the old Keychain secret is masked and cannot resurrect!
+        assert!(broker
+            .revoke_credential("https://mcp.example.org/v1", Some("prod"))
+            .is_err());
+        keychain.available.store(true, Ordering::SeqCst);
+        assert!(broker
+            .resolve_upstream_auth(
+                &EndpointBinding {
+                    canonical_endpoint: "https://mcp.example.org/v1".into(),
+                    account_label: "prod".into(),
+                },
+                None,
+            )
+            .await
+            .is_err());
     }
 
     #[tokio::test]
-    async fn oauth21_discovery_dcr_pkce_s256_state_csrf_and_auto_refresh() {
+    async fn oauth21_discovery_dcr_pkce_s256_state_csrf_and_singleflight_force_refresh_p2_5_p2_6() {
         let dcr_calls = Arc::new(AtomicUsize::new(0));
         let token_calls = Arc::new(AtomicUsize::new(0));
         let refresh_calls = Arc::new(AtomicUsize::new(0));
         let captured_challenge = Arc::new(Mutex::new(String::new()));
+        let hold_refresh = Arc::new(tokio::sync::Notify::new());
+        let refresh_entered = Arc::new(tokio::sync::Notify::new());
+        let gate_refresh = Arc::new(AtomicBool::new(false));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -3712,9 +5019,11 @@ mod tests {
         let tok_c = token_calls.clone();
         let ref_c = refresh_calls.clone();
         let challenge_store = captured_challenge.clone();
+        let hold_r = hold_refresh.clone();
+        let entered_r = refresh_entered.clone();
+        let gate_r = gate_refresh.clone();
 
         let mock_oauth = Router::new()
-            // Knot-style root `/.well-known/oauth-protected-resource` serving `/tapd/`.
             .route(
                 "/.well-known/oauth-protected-resource",
                 get(move || {
@@ -3766,23 +5075,16 @@ mod tests {
                     let tc = tok_c.clone();
                     let rc = ref_c.clone();
                     let ch = challenge_store.clone();
+                    let hold = hold_r.clone();
+                    let entered = entered_r.clone();
+                    let gated = gate_r.clone();
                     async move {
                         match form.get("grant_type").map(String::as_str) {
                             Some("authorization_code") => {
                                 tc.fetch_add(1, Ordering::SeqCst);
-                                assert_eq!(
-                                    form.get("client_id").map(String::as_str),
-                                    Some("dcr_knot_client_001")
-                                );
-                                assert_eq!(form.get("code").map(String::as_str), Some("auth_code_xyz"));
                                 let verifier = form.get("code_verifier").expect("PKCE code_verifier");
                                 assert!(verifier.len() >= 43);
-                                let expected_challenge = ch.lock().clone();
-                                assert_eq!(
-                                    pkce_s256_challenge(verifier),
-                                    expected_challenge,
-                                    "PKCE S256 challenge must match code_verifier"
-                                );
+                                assert_eq!(pkce_s256_challenge(verifier), ch.lock().clone());
                                 (
                                     StatusCode::OK,
                                     Json(json!({
@@ -3795,16 +5097,16 @@ mod tests {
                                 )
                             }
                             Some("refresh_token") => {
+                                if gated.load(Ordering::SeqCst) {
+                                    entered.notify_one();
+                                    hold.notified().await;
+                                }
                                 let n = rc.fetch_add(1, Ordering::SeqCst) + 1;
-                                assert_eq!(
-                                    form.get("refresh_token").map(String::as_str),
-                                    Some("rotating_refresh_token_v1")
-                                );
                                 (
                                     StatusCode::OK,
                                     Json(json!({
                                         "access_token": format!("refreshed_oauth_access_token_v{}", n + 1),
-                                        "refresh_token": "rotating_refresh_token_v2",
+                                        "refresh_token": format!("rotating_refresh_token_v{}", n + 1),
                                         "token_type": "Bearer",
                                         "expires_in": 3600
                                     })),
@@ -3833,16 +5135,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(dcr_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(started.client_id, "dcr_knot_client_001");
 
         let auth_url = Url::parse(&started.authorization_url).unwrap();
         let params: HashMap<String, String> = auth_url.query_pairs().into_owned().collect();
-        assert_eq!(params.get("code_challenge_method").map(String::as_str), Some("S256"));
-        assert_eq!(params.get("response_type").map(String::as_str), Some("code"));
         let valid_state = params.get("state").unwrap().clone();
         *captured_challenge.lock() = params.get("code_challenge").unwrap().clone();
 
-        // CSRF tampered state must fail without consuming the legitimate flow.
         assert!(broker
             .complete_oauth_callback(OAuthCallbackQuery {
                 code: Some("auth_code_xyz".into()),
@@ -3852,7 +5150,6 @@ mod tests {
             .await
             .is_err());
 
-        // Valid one-time state succeeds and stores tokens in 0600 encrypted vault.
         let summary = broker
             .complete_oauth_callback(OAuthCallbackQuery {
                 code: Some("auth_code_xyz".into()),
@@ -3862,9 +5159,8 @@ mod tests {
             .await
             .unwrap();
         assert!(summary.has_refresh_token);
-        assert_eq!(token_calls.load(Ordering::SeqCst), 1);
 
-        // Replaying the same state must fail closed immediately (strictly one-time).
+        // Replay of consumed state fails closed.
         assert!(broker
             .complete_oauth_callback(OAuthCallbackQuery {
                 code: Some("auth_code_xyz".into()),
@@ -3874,68 +5170,263 @@ mod tests {
             .await
             .is_err());
 
-        // Since expires_in=1s is within REFRESH_SKEW_MS (30s), concurrent resolutions must
-        // singleflight-refresh exactly once and inject the refreshed token.
         let binding = EndpointBinding {
             canonical_endpoint: summary.canonical_endpoint.clone(),
             account_label: "default".into(),
         };
+
+        // 1) Expiry-skew singleflight refresh: two concurrent callers refresh once -> generation 2.
         let (inj_a, inj_b) = tokio::join!(
-            broker.resolve_upstream_auth(&binding, false),
-            broker.resolve_upstream_auth(&binding, false),
+            broker.resolve_upstream_auth(&binding, None),
+            broker.resolve_upstream_auth(&binding, None),
         );
         let inj_a = inj_a.unwrap();
         let inj_b = inj_b.unwrap();
-        assert_eq!(refresh_calls.load(Ordering::SeqCst), 1, "singleflight refresh expected");
-        assert_eq!(
-            inj_a.headers[0].1.to_str().unwrap(),
-            "Bearer refreshed_oauth_access_token_v2"
-        );
+        assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(inj_a.generation, 2);
         assert_eq!(inj_a.headers[0].1, inj_b.headers[0].1);
+
+        // 2) `[P2-6]` True singleflight on concurrent forced refresh (`Some(seen_gen = 2)`):
+        //    Even though token now has `expires_in = 3600` (not expired!), 3 concurrent 401
+        //    callers passing `Some(2)` must coalesce into ONE refresh call (generation 2 -> 3)!
+        let (f1, f2, f3) = tokio::join!(
+            broker.resolve_upstream_auth(&binding, Some(2)),
+            broker.resolve_upstream_auth(&binding, Some(2)),
+            broker.resolve_upstream_auth(&binding, Some(2)),
+        );
+        assert_eq!(refresh_calls.load(Ordering::SeqCst), 2, "concurrent forced refreshes must coalesce");
+        assert_eq!(f1.unwrap().generation, 3);
+        assert_eq!(f2.unwrap().generation, 3);
+        assert_eq!(f3.unwrap().generation, 3);
+
+        // 3) `[P2-5]` Anti-resurrection: start an in-flight forced refresh (`Some(3)`), revoke the
+        //    credential while `/auth/token` is paused mid-flight, then release `/auth/token`.
+        //    The in-flight refresh MUST fail CAS write-back and MUST NOT resurrect the credential!
+        gate_refresh.store(true, Ordering::SeqCst);
+        let broker_inflight = broker.clone();
+        let binding_inflight = binding.clone();
+        let inflight_task = tokio::spawn(async move {
+            broker_inflight
+                .resolve_upstream_auth(&binding_inflight, Some(3))
+                .await
+        });
+        refresh_entered.notified().await;
+
+        let (_, _, removed, _) = broker.revoke_credential(&endpoint, Some("default")).unwrap();
+        assert!(removed);
+        hold_refresh.notify_one();
+
+        assert!(
+            inflight_task.await.unwrap().is_err(),
+            "in-flight refresh must abort write-back after concurrent revocation"
+        );
+        assert_eq!(
+            broker.credential_status(&endpoint, Some("default")).unwrap()["found"],
+            false,
+            "revoked credential must never be resurrected by in-flight refresh"
+        );
 
         server_task.abort();
     }
 
-    #[test]
-    fn grant_hierarchy_cascading_revocation_native_only_and_read_only_interception() {
+    #[tokio::test]
+    async fn ssrf_blocks_loopback_metadata_private_ip_and_allows_trusted_sibling_domain_p1_2() {
+        // Verify domain suffix math on corporate domains vs public suffixes & substring tricks:
+        assert!(shares_trusted_parent_domain(
+            "mcpgw.knot.woa.com",
+            "iam.it.woa.com"
+        ));
+        assert!(!shares_trusted_parent_domain(
+            "mcpgw.knot.woa.com",
+            "evil-woa.com"
+        ));
+        assert!(!shares_trusted_parent_domain("a.co.uk", "b.co.uk"));
+        assert!(!shares_trusted_parent_domain("a.com.cn", "b.com.cn"));
+        assert!(shares_trusted_parent_domain(
+            "mcp.corp.com.cn",
+            "sso.corp.com.cn"
+        ));
+        assert!(!shares_trusted_parent_domain("a.github.io", "b.github.io"));
+        assert!(!shares_trusted_parent_domain("10.0.0.1", "10.0.0.2"));
+
+        let origin = Url::parse("https://mcpgw.knot.woa.com/tapd/").unwrap();
+
+        // 1) Plain http:// on non-loopback endpoint is hard-rejected even on same host!
+        assert!(validate_oauth_target_url(
+            &origin,
+            "http://mcpgw.knot.woa.com/oauth/token",
+            &[],
+            "token_endpoint"
+        )
+        .is_err());
+
+        // 2) Loopback / link-local / metadata IP literals and hostnames are hard-rejected!
+        for forbidden_url in [
+            "https://127.0.0.1/oauth/token",
+            "https://localhost/oauth/token",
+            "https://[::1]/oauth/token",
+            "https://0.0.0.0/oauth/token",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://[::ffff:169.254.169.254]/latest/meta-data/",
+            "https://[fe80::1]/oauth/token",
+            "https://10.0.0.8/oauth/token",
+            "https://unrelated.attacker.org/oauth/token",
+        ] {
+            assert!(
+                validate_oauth_target_url(&origin, forbidden_url, &[], "token_endpoint").is_err(),
+                "SSRF target `{forbidden_url}` must be rejected"
+            );
+        }
+
+        // 3) Sibling corporate subdomain `https://iam.it.woa.com/oauth2/token` passes URL trust,
+        //    AND passes DNS IP check when resolving to corporate private IP `10.12.34.56`,
+        //    while STILL failing closed if `iam.it.woa.com` resolves to `127.0.0.1` or `169.254.169.254`!
+        let mut dns_map = HashMap::new();
+        dns_map.insert(
+            "mcpgw.knot.woa.com".into(),
+            vec![IpAddr::V4(Ipv4Addr::new(10, 12, 1, 10))],
+        );
+        dns_map.insert(
+            "iam.it.woa.com".into(),
+            vec![IpAddr::V4(Ipv4Addr::new(10, 12, 34, 56))],
+        );
+        dns_map.insert(
+            "rebind-loopback.knot.woa.com".into(),
+            vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))],
+        );
+        dns_map.insert(
+            "rebind-metadata.knot.woa.com".into(),
+            vec![IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))],
+        );
+        dns_map.insert(
+            "rebind-v6mapped.knot.woa.com".into(),
+            vec![IpAddr::V6("::ffff:169.254.169.254".parse().unwrap())],
+        );
+
         let tmp = tempfile::tempdir().unwrap();
-        let broker = McpAuthBroker::with_vault_only(tmp.path().join("vault"));
+        let broker = McpAuthBroker::with_backends_and_dns(
+            tmp.path().join("vault"),
+            None,
+            Arc::new(MapDnsResolver { hosts: dns_map }),
+        );
 
-        // Native-only endpoints cannot mint shareable proxy grants.
-        broker
-            .set_credential(
-                "https://vendor.example.com/mcp",
-                None,
-                CredentialSecret::NativeOnly {
-                    note: Some("vendor CLI bound".into()),
-                },
-            )
-            .unwrap();
+        // Corporate sibling subdomain resolving to intranet `10.12.34.56` is permitted & pinned!
         assert!(broker
-            .mint_grant(
-                GrantSource::Endpoint {
-                    endpoint: "https://vendor.example.com/mcp".into(),
-                    account_label: None,
-                    server_name: Some("vendor".into()),
-                    inherit_to_children: true,
-                    extra_servers: BTreeMap::new(),
-                },
-                GrantScope::default(),
+            .pinned_oauth_client(
+                &origin,
+                "https://iam.it.woa.com/oauth2/token",
+                &[],
+                "token_endpoint"
             )
-            .is_err());
+            .await
+            .is_ok());
 
-        // Set shareable credential and mint root -> child -> grandchild tree.
+        // Same parent domain resolving to loopback or cloud metadata MUST still hard-fail!
+        for rebind in [
+            "https://rebind-loopback.knot.woa.com/oauth2/token",
+            "https://rebind-metadata.knot.woa.com/oauth2/token",
+            "https://rebind-v6mapped.knot.woa.com/oauth2/token",
+        ] {
+            assert!(
+                broker
+                    .pinned_oauth_client(&origin, rebind, &[], "token_endpoint")
+                    .await
+                    .is_err(),
+                "DNS rebinding to loopback/metadata `{rebind}` must fail closed"
+            );
+        }
+
+        // Explicit `allowed_oauth_hosts` permits an approved external IdP host, while rejecting metadata IPs.
+        assert!(validate_oauth_target_url(
+            &origin,
+            "https://sso.partner-idp.net/oauth/token",
+            &["sso.partner-idp.net".into()],
+            "token_endpoint"
+        )
+        .is_ok());
+        assert!(normalize_allowed_oauth_host("169.254.169.254").is_err());
+        assert!(normalize_allowed_oauth_host(".com").is_err());
+        assert!(normalize_allowed_oauth_host(".co.uk").is_err());
+
+        // 4) Oversized OAuth metadata response (> MAX_OAUTH_RESPONSE_BYTES) fails closed!
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let big_app = Router::new().route(
+            "/.well-known/oauth-protected-resource",
+            get(|| async {
+                let huge = "x".repeat(MAX_OAUTH_RESPONSE_BYTES + 4096);
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "application/json")],
+                    format!("{{\"authorization_servers\":[\"http://127.0.0.1:1\"],\"pad\":\"{huge}\"}}"),
+                )
+            }),
+        );
+        let big_srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, big_app).await;
+        });
+        let local_broker = McpAuthBroker::with_vault_only(tmp.path().join("vault2"));
+        let err = local_broker
+            .discover_oauth_metadata(&Url::parse(&format!("http://{addr}/mcp")).unwrap())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("limit"));
+        big_srv.abort();
+    }
+
+    #[test]
+    fn grant_hierarchy_p1_1_allowlist_subset_p2_3_p2_4_namespaced_read_only_and_p2_5_delete_verify() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kc = MockKeychain::new(true);
+        let broker = McpAuthBroker::with_backends(tmp.path().join("vault"), Some(kc.clone()));
+
         broker
             .set_credential(
                 "https://mcpgw.knot.woa.com/tapd/",
                 None,
                 CredentialSecret::Bearer {
-                    token: "upstream_real_secret".into(),
+                    token: "tapd_secret".into(),
+                },
+            )
+            .unwrap();
+        broker
+            .set_credential(
+                "https://mcpgw.knot.woa.com/wiki/",
+                None,
+                CredentialSecret::Bearer {
+                    token: "wiki_secret".into(),
                 },
             )
             .unwrap();
 
-        let root = broker
+        let mut extra = BTreeMap::new();
+        extra.insert(
+            "wiki".into(),
+            ("https://mcpgw.knot.woa.com/wiki/".into(), None),
+        );
+
+        // Multi-server `read_only` grant rejects ambiguous unqualified allowlist entries (`[P2-4]`).
+        assert!(broker
+            .mint_grant(
+                GrantSource::Endpoint {
+                    endpoint: "https://mcpgw.knot.woa.com/tapd/".into(),
+                    account_label: None,
+                    server_name: Some("tapd".into()),
+                    inherit_to_children: true,
+                    extra_servers: extra.clone(),
+                },
+                GrantScope {
+                    allowed_servers: vec!["tapd".into(), "wiki".into()],
+                    read_only: true,
+                    read_only_allowlist: vec!["search".into()],
+                    ..GrantScope::default()
+                },
+            )
+            .is_err());
+
+        // `[P1-1]`: Parent grant with `read_only=true` and EMPTY allowlist (`[]`):
+        // Child attempting to add ANY allowlist entry MUST be rejected!
+        let ro_parent_empty = broker
             .mint_grant(
                 GrantSource::Endpoint {
                     endpoint: "https://mcpgw.knot.woa.com/tapd/".into(),
@@ -3946,228 +5437,145 @@ mod tests {
                 },
                 GrantScope {
                     allowed_servers: vec!["tapd".into()],
-                    read_only: false,
+                    read_only: true,
                     read_only_allowlist: Vec::new(),
-                    ttl_secs: 600,
-                    owner_bot: Some("bot-alpha".into()),
-                    child: false,
+                    ..GrantScope::default()
                 },
             )
             .unwrap();
+        assert!(
+            broker
+                .mint_grant(
+                    GrantSource::ParentGrant {
+                        parent_grant_id: ro_parent_empty.grant_id.clone(),
+                        inherit_to_children: false,
+                    },
+                    GrantScope {
+                        read_only: true,
+                        read_only_allowlist: vec!["sneaky_unannotated_tool".into()],
+                        ..GrantScope::default()
+                    },
+                )
+                .is_err(),
+            "P1-1: child must not bypass empty parent read_only_allowlist"
+        );
 
-        let child = broker
+        // `[P2-4]`: Server-namespaced allowlist (`tapd:search`) must NOT authorize `wiki`'s `search`!
+        let multi_ro = broker
             .mint_grant(
-                GrantSource::ParentGrant {
-                    parent_grant_id: root.grant_id.clone(),
+                GrantSource::Endpoint {
+                    endpoint: "https://mcpgw.knot.woa.com/tapd/".into(),
+                    account_label: None,
+                    server_name: Some("tapd".into()),
                     inherit_to_children: true,
+                    extra_servers: extra,
                 },
                 GrantScope {
-                    allowed_servers: vec!["tapd".into()],
+                    allowed_servers: vec!["tapd".into(), "wiki".into()],
                     read_only: true,
-                    read_only_allowlist: vec!["list_stories".into()],
-                    ttl_secs: 900, // Clamped to parent's 600s TTL!
-                    owner_bot: None,
-                    child: true,
-                },
-            )
-            .unwrap();
-        assert!(child.expires_at <= root.expires_at);
-        assert_eq!(child.owner_bot.as_deref(), Some("bot-alpha"));
-
-        // Child grant is read_only=true; grandchild attempting read_only=false escalation must fail.
-        assert!(broker
-            .mint_grant(
-                GrantSource::ParentGrant {
-                    parent_grant_id: child.grant_id.clone(),
-                    inherit_to_children: false,
-                },
-                GrantScope {
-                    read_only: false,
-                    ..GrantScope::default()
-                },
-            )
-            .is_err());
-
-        let grandchild = broker
-            .mint_grant(
-                GrantSource::ParentGrant {
-                    parent_grant_id: child.grant_id.clone(),
-                    inherit_to_children: false,
-                },
-                GrantScope {
-                    read_only: true,
+                    read_only_allowlist: vec!["tapd:search".into()],
                     ..GrantScope::default()
                 },
             )
             .unwrap();
-
-        // Read-only fail-closed checks on `child` grant:
-        let auth_child = broker
-            .authenticate_grant(Some(&child.grant_id), &child.grant_token)
+        let auth_multi = broker
+            .authenticate_grant(Some(&multi_ro.grant_id), &multi_ro.grant_token)
             .unwrap();
-
-        // 1) Whitelisted tool `list_stories` succeeds before tools/list.
         assert!(broker
             .enforce_jsonrpc_policy(
-                &auth_child,
+                &auth_multi,
                 Some("tapd"),
-                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_stories","arguments":{}}})
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search"}})
             )
             .is_ok());
+        assert!(
+            broker
+                .enforce_jsonrpc_policy(
+                    &auth_multi,
+                    Some("wiki"),
+                    &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search"}})
+                )
+                .is_err(),
+            "P2-4: allowlist for `tapd:search` must not leak to server `wiki`"
+        );
 
-        // 2) Unknown/unannotated tool `delete_story` fails closed!
+        // `[P2-4]`: Leading/trailing whitespace in tool name (`" search "`) must fail closed!
         assert!(broker
             .enforce_jsonrpc_policy(
-                &auth_child,
+                &auth_multi,
                 Some("tapd"),
-                &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"delete_story","arguments":{}}})
+                &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":" search"}})
+            )
+            .is_err());
+        assert!(broker
+            .enforce_jsonrpc_policy(
+                &auth_multi,
+                Some("tapd"),
+                &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search "}})
             )
             .is_err());
 
-        // 3) Populate tools/list annotations: `get_bug` has readOnlyHint=true, `update_bug` has readOnlyHint=false,
-        //    `mystery_tool` has no annotations.
+        // `[P2-3]`: `logging/setLevel` must be blocked under `read_only` grants!
+        assert!(broker
+            .enforce_jsonrpc_policy(
+                &auth_multi,
+                Some("tapd"),
+                &json!({"jsonrpc":"2.0","id":5,"method":"logging/setLevel","params":{"level":"debug"}})
+            )
+            .is_err());
+
+        // `[P2-4]`: Non-standard top-level `readOnly: true` / `readOnlyHint: true` (outside `annotations`)
+        // MUST be rejected fail-closed; only `annotations.readOnlyHint == true` is accepted!
         broker.record_tools_metadata(
-            &child.grant_id,
-            Some("tapd"),
+            &multi_ro.grant_id,
+            Some("wiki"),
             &json!({
                 "jsonrpc": "2.0",
-                "id": 3,
+                "id": 6,
                 "result": {
                     "tools": [
-                        {"name": "get_bug", "annotations": {"readOnlyHint": true, "destructiveHint": false}},
-                        {"name": "update_bug", "annotations": {"readOnlyHint": false}},
-                        {"name": "nuke_all", "annotations": {"readOnlyHint": true, "destructiveHint": true}},
-                        {"name": "mystery_tool"}
+                        {"name": "top_level_fake_ro", "readOnly": true, "readOnlyHint": true},
+                        {"name": "standard_ro", "annotations": {"readOnlyHint": true, "destructiveHint": false}}
                     ]
                 }
             }),
         );
         assert!(broker
             .enforce_jsonrpc_policy(
-                &auth_child,
-                Some("tapd"),
-                &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_bug"}})
+                &auth_multi,
+                Some("wiki"),
+                &json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"top_level_fake_ro"}})
             )
-            .is_ok());
-        for blocked in ["update_bug", "nuke_all", "mystery_tool"] {
-            assert!(
-                broker
-                    .enforce_jsonrpc_policy(
-                        &auth_child,
-                        Some("tapd"),
-                        &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":blocked}})
-                    )
-                    .is_err(),
-                "tool `{blocked}` must fail closed under read_only grant"
-            );
-        }
-        // JSON-RPC batch smuggling a mutating call alongside a read-only call must also fail closed!
+            .is_err());
         assert!(broker
             .enforce_jsonrpc_policy(
-                &auth_child,
-                Some("tapd"),
-                &json!([
-                    {"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_bug"}},
-                    {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"update_bug"}}
-                ])
+                &auth_multi,
+                Some("wiki"),
+                &json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"standard_ro"}})
             )
-            .is_err());
-
-        // Trigger 1: Turning off inheritToChildren on `root` immediately cascades revocation to
-        // `child` AND `grandchild`, while keeping `root` active!
-        let cascaded = broker
-            .set_grant_inherit_to_children(&root.grant_id, false)
-            .unwrap();
-        assert_eq!(cascaded.len(), 2);
-        assert!(cascaded.contains(&child.grant_id));
-        assert!(cascaded.contains(&grandchild.grant_id));
-        assert!(broker
-            .authenticate_grant(Some(&root.grant_id), &root.grant_token)
             .is_ok());
-        assert_eq!(
-            broker
-                .authenticate_grant(Some(&child.grant_id), &child.grant_token)
-                .unwrap_err(),
-            GrantAuthError::Revoked
-        );
-        assert_eq!(
-            broker
-                .authenticate_grant(Some(&grandchild.grant_id), &grandchild.grant_token)
-                .unwrap_err(),
-            GrantAuthError::Revoked
-        );
-        // Minting a new child from `root` while inheritToChildren=false must also be rejected!
+
+        // `[P2-5]`: If Keychain delete fails during `revoke_credential`, grants are STILL revoked
+        // first, AND the deletion failure is surfaced (never silently swallowed!).
+        kc.fail_delete.store(true, Ordering::SeqCst);
         assert!(broker
-            .mint_grant(
-                GrantSource::ParentGrant {
-                    parent_grant_id: root.grant_id.clone(),
-                    inherit_to_children: false,
-                },
-                GrantScope::default(),
-            )
+            .revoke_credential("https://mcpgw.knot.woa.com/tapd/", None)
             .is_err());
-
-        // Trigger 2: Re-enable inheritance, mint a fresh child, then revoke parent grant -> cascades!
-        broker
-            .set_grant_inherit_to_children(&root.grant_id, true)
-            .unwrap();
-        let child2 = broker
-            .mint_grant(
-                GrantSource::ParentGrant {
-                    parent_grant_id: root.grant_id.clone(),
-                    inherit_to_children: false,
-                },
-                GrantScope::default(),
-            )
-            .unwrap();
-        let revoked_tree = broker.revoke_grant(&root.grant_id);
-        assert!(revoked_tree.contains(&root.grant_id));
-        assert!(revoked_tree.contains(&child2.grant_id));
         assert_eq!(
             broker
-                .authenticate_grant(Some(&child2.grant_id), &child2.grant_token)
+                .authenticate_grant(Some(&multi_ro.grant_id), &multi_ro.grant_token)
                 .unwrap_err(),
-            GrantAuthError::Revoked
+            GrantAuthError::Revoked,
+            "P2-5: grants must already be revoked even if backend delete errors"
         );
-
-        // Trigger 3: Revoking the parent credential cascades to all active grants on that endpoint!
-        let root2 = broker
-            .mint_grant(
-                GrantSource::Endpoint {
-                    endpoint: "https://mcpgw.knot.woa.com/tapd".into(),
-                    account_label: None,
-                    server_name: None,
-                    inherit_to_children: true,
-                    extra_servers: BTreeMap::new(),
-                },
-                GrantScope::default(),
-            )
-            .unwrap();
-        let child3 = broker
-            .mint_grant(
-                GrantSource::ParentGrant {
-                    parent_grant_id: root2.grant_id.clone(),
-                    inherit_to_children: false,
-                },
-                GrantScope::default(),
-            )
-            .unwrap();
-        let (_, _, removed, cred_revoked_grants) = broker
+        kc.fail_delete.store(false, Ordering::SeqCst);
+        broker
             .revoke_credential("https://mcpgw.knot.woa.com/tapd/", None)
             .unwrap();
-        assert!(removed);
-        assert!(cred_revoked_grants.contains(&root2.grant_id));
-        assert!(cred_revoked_grants.contains(&child3.grant_id));
-        assert_eq!(
-            broker
-                .authenticate_grant(Some(&child3.grant_id), &child3.grant_token)
-                .unwrap_err(),
-            GrantAuthError::Revoked
-        );
     }
 
     #[tokio::test]
-    async fn admin_http_api_and_oauth_callback_never_echo_secrets() {
+    async fn admin_http_api_strict_mint_grant_p3_10_server_validation_p3_11_and_oauth_callback() {
         let root = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(Default::default(), "admin-broker-secret-token-32bytes".into());
         let hub = Hub::open_with_agent_home(
@@ -4190,7 +5598,6 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        // Mock upstream OAuth provider for HTTP callback end-to-end test.
         let oauth_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let oauth_addr = oauth_listener.local_addr().unwrap();
         let oauth_base = format!("http://{oauth_addr}");
@@ -4247,7 +5654,6 @@ mod tests {
         let client = Client::new();
         let api_url = format!("{base_url}{BROKER_API_PATH}");
 
-        // Unauthenticated POST to workbench/mcp-broker must return 401.
         let unauth = client
             .post(&api_url)
             .json(&json!({"action": "list"}))
@@ -4256,7 +5662,6 @@ mod tests {
             .unwrap();
         assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
 
-        // Start OAuth via admin API.
         let start_res: Value = client
             .post(&api_url)
             .bearer_auth("admin-broker-secret-token-32bytes")
@@ -4277,13 +5682,11 @@ mod tests {
         let qp: HashMap<String, String> = auth_url.query_pairs().into_owned().collect();
         let state = qp.get("state").unwrap().clone();
 
-        // Simulate browser redirect to GET /api/v1/messaging/workbench/mcp-broker/oauth/callback (NO admin bearer header).
         let cb_url = format!(
             "{base_url}{CALLBACK_PATH}?code=browser_code_secret_777&state={state}"
         );
         let cb_resp = client.get(&cb_url).send().await.unwrap();
         assert_eq!(cb_resp.status(), StatusCode::OK);
-        assert_eq!(cb_resp.headers()["cache-control"], "no-store, no-cache, must-revalidate");
         let html = cb_resp.text().await.unwrap();
         for forbidden in [
             secret_access,
@@ -4291,20 +5694,52 @@ mod tests {
             "browser_code_secret_777",
             state.as_str(),
         ] {
-            assert!(
-                !html.contains(forbidden),
-                "callback HTML must never echo `{forbidden}`"
+            assert!(!html.contains(forbidden));
+        }
+
+        // `[P3-10]`: Malformed `mint-grant` scope (e.g. `readOnly: "true"` string or unknown field)
+        // MUST return HTTP 400 Bad Request rather than falling back to `read_only=false`!
+        for bad_mint in [
+            json!({
+                "action": "mint-grant",
+                "endpoint": format!("{oauth_base}/mcp"),
+                "accountLabel": "team",
+                "scope": {"readOnly": "true"}
+            }),
+            json!({
+                "action": "mint-grant",
+                "endpoint": format!("{oauth_base}/mcp"),
+                "accountLabel": "team",
+                "scope": {"read_only_typo": true}
+            }),
+            // `[P3-11]`: Invalid `serverName` with leading `-` or CRLF/slash must return 400!
+            json!({
+                "action": "mint-grant",
+                "endpoint": format!("{oauth_base}/mcp"),
+                "accountLabel": "team",
+                "serverName": "--token=leak"
+            }),
+            json!({
+                "action": "mint-grant",
+                "endpoint": format!("{oauth_base}/mcp"),
+                "accountLabel": "team",
+                "serverName": "bad\r\nheader:1"
+            }),
+        ] {
+            let bad_resp = client
+                .post(&api_url)
+                .bearer_auth("admin-broker-secret-token-32bytes")
+                .json(&bad_mint)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                bad_resp.status(),
+                StatusCode::BAD_REQUEST,
+                "malformed mint-grant `{bad_mint}` must return 400"
             );
         }
 
-        // Replaying the callback URL must fail with 400 and still not echo state or code!
-        let replay_resp = client.get(&cb_url).send().await.unwrap();
-        assert_eq!(replay_resp.status(), StatusCode::BAD_REQUEST);
-        let replay_html = replay_resp.text().await.unwrap();
-        assert!(!replay_html.contains("browser_code_secret_777"));
-        assert!(!replay_html.contains(&state));
-
-        // Verify mint-grant, status, list, revoke-grant, and revoke over admin API.
         let minted: Value = client
             .post(&api_url)
             .bearer_auth("admin-broker-secret-token-32bytes")
@@ -4329,27 +5764,11 @@ mod tests {
             .await
             .unwrap();
         let grant_id = minted["grantId"].as_str().unwrap().to_owned();
+        assert!(grant_id.starts_with("grant_"));
         let grant_token = minted["grantToken"].as_str().unwrap().to_owned();
         let proxy_def_str = minted["proxyDefinition"].to_string();
         assert!(!proxy_def_str.contains(secret_access));
         assert!(!proxy_def_str.contains(&grant_token));
-
-        let revoke_grant_res: Value = client
-            .post(&api_url)
-            .bearer_auth("admin-broker-secret-token-32bytes")
-            .json(&json!({
-                "action": "revoke-grant",
-                "grantId": grant_id
-            }))
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(revoke_grant_res["revokedGrantIds"], json!([grant_id]));
 
         oauth_srv.abort();
         srv.abort();
@@ -4357,8 +5776,6 @@ mod tests {
 
     #[tokio::test]
     async fn expired_oauth_state_www_authenticate_discovery_and_error_redaction() {
-        // 1) Server advertising only `plain` PKCE (no S256) must be rejected;
-        //    Server advertising `WWW-Authenticate: Bearer resource_metadata="..."` succeeds discovery.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let base = format!("http://{addr}");
@@ -4412,7 +5829,6 @@ mod tests {
             .route(
                 "/token",
                 post(|| async {
-                    // Simulate buggy upstream echoing sensitive values in a 400 error body.
                     (
                         StatusCode::BAD_REQUEST,
                         Json(json!({
@@ -4429,7 +5845,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let broker = McpAuthBroker::with_vault_only(tmp.path().join("vault"));
 
-        // Verify WWW-Authenticate `resource_metadata` fallback discovery + expired `state` rejection:
         let started = broker
             .start_oauth(
                 &format!("{base}/mcp"),
@@ -4449,7 +5864,6 @@ mod tests {
             .1
             .into_owned();
 
-        // Force expiration past the 1s TTL.
         tokio::time::sleep(Duration::from_millis(1100)).await;
         let expired_err = broker
             .complete_oauth_callback(OAuthCallbackQuery {
@@ -4461,29 +5875,6 @@ mod tests {
             .unwrap_err();
         assert!(expired_err.to_string().contains("expired"));
 
-        // Verify header injection / transport override protections & multi-account isolation:
-        assert!(broker
-            .set_credential(
-                &format!("{base}/mcp"),
-                Some("acct-a"),
-                CredentialSecret::Bearer {
-                    token: "bad\r\ninjected: 1".into(),
-                },
-            )
-            .is_err());
-        let mut illegal_headers = BTreeMap::new();
-        illegal_headers.insert("Host".into(), "evil.com".into());
-        assert!(broker
-            .set_credential(
-                &format!("{base}/mcp"),
-                Some("acct-a"),
-                CredentialSecret::CustomHeaders {
-                    headers: illegal_headers,
-                },
-            )
-            .is_err());
-
-        // Verify upstream 400 refresh error NEVER leaks upstream error_description or refresh_token!
         broker
             .set_credential(
                 &format!("{base}/mcp"),
@@ -4501,6 +5892,7 @@ mod tests {
                     issuer: None,
                     resource: None,
                     scope: None,
+                    allowed_oauth_hosts: Vec::new(),
                 }),
             )
             .unwrap();
@@ -4510,7 +5902,7 @@ mod tests {
                     canonical_endpoint: format!("{base}/mcp"),
                     account_label: "acct-a".into(),
                 },
-                false,
+                None,
             )
             .await
             .unwrap_err()

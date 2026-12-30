@@ -466,10 +466,14 @@ async fn run_cli() -> Result<()> {
     let command = match command {
         Command::McpProxy { grant, server } => {
             let grant_id = kode_bridge::messaging::mcp_proxy::validate_grant_id_arg(&grant)?;
+            let server_name = server
+                .as_deref()
+                .map(kode_bridge::messaging::mcp_proxy::validate_server_name)
+                .transpose()?;
             return kode_bridge::messaging::mcp_proxy::run_stdio_from_process(
                 kode_bridge::messaging::mcp_proxy::StdioProxyArgs {
                     grant_id,
-                    server_name: server.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+                    server_name,
                 },
             )
             .await;
@@ -1002,7 +1006,9 @@ mod multicall_tests {
                 if grant == "grant_abc123" && server.as_deref() == Some("tapd")
         ));
         assert!(Cli::try_parse_from(["kode", "mcp-proxy", "--grant", "grant_abc123", "--token", "secret"]).is_err());
+        assert!(Cli::try_parse_from(["kode", "mcp-proxy", "--grant", "grant_abc123", "--server", "--token=secret"]).is_err());
         assert!(Cli::try_parse_from(["kode", "mcp-proxy", "--grant", "grant_abc123", "--broker-url", "http://127.0.0.1:9999"]).is_err());
         assert!(kode_bridge::messaging::mcp_proxy::validate_grant_id_arg("kmg_secret_token").is_err());
+        assert!(kode_bridge::messaging::mcp_proxy::validate_server_name("--token=secret").is_err());
     }
 }
