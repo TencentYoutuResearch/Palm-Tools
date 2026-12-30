@@ -1638,11 +1638,7 @@ pub(crate) async fn update_profile(
             "PA rule text and identifiers are required".into(),
         ));
     }
-    let mut newly_private = Vec::new();
     for scope in input.private_scopes.unwrap_or_default() {
-        if scope.pa_private && scope.scope_kind == kode_relay_protocol::PaPrivateScopeKind::Session {
-            newly_private.push(scope.scope_id.clone());
-        }
         if scope.scope_id.trim().is_empty() {
             return Err(ApiError::BadRequest("private scope id is required".into()));
         }
@@ -1695,12 +1691,6 @@ pub(crate) async fn update_profile(
     let hub = ctx.node_hub.lock().upgrade();
     if let Some(hub) = hub {
         if dod_changed { super::pa_home::refresh_rules(&hub); }
-        if !newly_private.is_empty() {
-            let routing = super::memory_routing::Routing::new(&hub, &crate::resolve_memory_root());
-            for id in newly_private {
-                super::integrations::digest::forget_sessions(&routing.session_aliases(&id));
-            }
-        }
         super::pa_git_sync::changed(&hub);
     }
     let mut profile = sync_profile(&ctx, &local.store).await?;

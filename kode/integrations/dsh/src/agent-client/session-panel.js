@@ -131,7 +131,8 @@
   }
   function useSlotEntry(slots, seat, id) {
     const subscribe = useCallback(listener => slots.subscribe(seat, listener), [slots, seat])
-    return useSyncExternalStore(subscribe, () => slots.entries(seat).some(entry => entry.options.id === id))
+    const getSnapshot = useCallback(() => slots.entries(seat).some(entry => entry.options.id === id), [slots, seat, id])
+    return useSyncExternalStore(subscribe, getSnapshot)
   }
   function legacyHeader(Component) {
     return function LegacyHeaderControl({ slots, ...props }) {
@@ -338,7 +339,10 @@
     // Store expansion offset above visibleLimit so async visibleLimit drops still fold unexpanded rows, and clamp on shrink.
     const [extraCount, setExtraCount] = useState(0)
     const extra = Math.min(extraCount, maxExtra)
-    if (extraCount !== extra) setExtraCount(extra)
+    const runEffect = typeof useEffect === 'function' ? useEffect : null
+    if (runEffect) runEffect(() => {
+      if (extraCount > maxExtra) setExtraCount(maxExtra)
+    }, [extraCount, maxExtra])
     const visibleCount = Math.min(rows.length, limit + extra)
     const foldable = rows.length > limit, remaining = rows.length - visibleCount
     const expanded = foldable && remaining <= 0

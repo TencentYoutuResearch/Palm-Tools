@@ -323,6 +323,10 @@ impl Routing {
         hash.finish()
     }
 
+    pub fn local_session_id(&self, source: &str) -> Option<u64> {
+        self.sessions.get(source)?["id"].as_u64()
+    }
+
     pub fn session_workspace(&self, source: &str) -> Option<&str> {
         self.sessions.get(source)?["cwd"].as_str()
     }

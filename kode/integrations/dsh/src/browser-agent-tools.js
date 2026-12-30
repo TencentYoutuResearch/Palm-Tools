@@ -72,8 +72,12 @@ export function registerBrowserAgentTools(agent, broker) {
       try { result = await broker.call(agent, request, signal) } catch (error) {
         signal?.throwIfAborted()
         if (!['FORBIDDEN_ORIGIN', 'INVALID_URL', 'AUTH_REQUIRED', 'CAPTCHA_REQUIRED', 'NAV_TIMEOUT', 'OP_TIMEOUT', 'NAV_FORBIDDEN', 'NAV_NETWORK', 'NAV_CERTIFICATE', 'NO_TAB', 'NO_HOST_BROWSER'].includes(error.code)) throw error
-        const { code, message, url, loginHost } = error
-        return { error: message, code, ...(url ? { url } : {}), ...(loginHost ? { loginHost } : {}) }
+        const { code, message, url, loginHost, visibility, authRequired } = error
+        const hint = authRequired && visibility === 'background'
+          ? ' 已发送侧栏验证提示，请点击「去登录」并完成验证后重试。'
+          : ''
+        return { error: message + hint, code, ...(url ? { url } : {}), ...(loginHost ? { loginHost } : {}),
+          ...(visibility ? { visibility } : {}), ...(authRequired ? { authRequired } : {}) }
       }
       signal?.throwIfAborted()
       if (request.action !== 'screenshot') return result ?? {}

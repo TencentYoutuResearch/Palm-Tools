@@ -197,6 +197,7 @@ export function projectSessionEvent(event, messageId, interruption) {
     if (!message) return []
     const text = textOf(message.content)
     return [{ key, kind: 'message', payload: { id: messageId ?? message.id ?? key, role: event.type === 'user/message' ? 'user' : 'assistant', text, content: message.content, source_kind: message.source?.kind,
+      ...(message.source?.form === 'relay' && { source_form: 'relay' }),
       ...(message.source?.kind === 'agent-message' && { images: relayImages(text) }),
       ...(message.source?.reportKind ? { source_report_kind: message.source.reportKind, source_title: message.source.title } : {}), streaming: false } }]
   }

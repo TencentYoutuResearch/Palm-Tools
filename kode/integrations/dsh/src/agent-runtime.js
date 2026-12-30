@@ -174,7 +174,7 @@ export class AgentRuntimeAdapter {
     const messages = rows.filter(row => row.type === 'user/message').map(row => row.data)
     const conclusion = rows.findLast(row => row.type === 'assistant/message')?.data.message.content
       .filter(part => part.type === 'text').map(part => part.text).join(' ') ?? ''
-    this.scheduleDigest(agent, { profile: { id: 'dsh', type: 'dsh' }, messages, conclusion, events: rows }, catalog)
+    this.scheduleDigest(agent, { profile: { id: 'dsh', type: 'dsh' }, messages, conclusion, events: rows, missedProposal: missedProposal(requestsMemory(messages), rows) }, catalog)
   }
   scheduleDigest(agent, turn, catalog) {
     this.digests.schedule({
@@ -1293,7 +1293,7 @@ export class AgentRuntimeAdapter {
       })
       completed = true
       if (checkMemory && !readOnlyMemory && turnCompleted && toolsCatalog?.memoryConfig?.auto_digest?.enabled) {
-        this.scheduleDigest(agent, { profile: runtime.profile, model: options.model, messages, conclusion, compacted }, toolsCatalog)
+        this.scheduleDigest(agent, { profile: runtime.profile, model: options.model, messages, conclusion, compacted, missedProposal: missed }, toolsCatalog)
       } else if (compacted) this.digests.compact(agent.id, this.ctx.get?.('kodeMessagingTools'))
       else if (command) this.digests.command(agent.id, command.name)
       else this.digests.drop(agent.id)

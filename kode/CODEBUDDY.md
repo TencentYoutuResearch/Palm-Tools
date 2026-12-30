@@ -115,8 +115,8 @@ Token 用量历史由 `crates/kode-bridge/src/usage_ledger.rs` 记进按年分�
 
 - 共享 memory root 默认 `~/.kode-memory`,可用 `KODE_MEMORY_ROOT` 覆盖。
 - 模型侧通过 MCP server:`kode-memory-mcp`;GUI/CLI 也读同一套 SQLite + markdown fact 文件。
-- memory 按来源分档入库(见 `.specops/specs/memory-design.md` §3.1):用户在真实消息里说出的规范/纠偏/决策由宿主直接写入 `facts/`(`review_mode: auto_committed`,可一键 Revert);agent 的 `memory_propose` 与自动提炼进入 `vault/staged/` 观察池,二次复现或有用反馈后转正;`shared` 规则、高危动作和推翻核心规范仍进 `pending/` 等审核。
-- 不要重新引入绕过分档的直接写入接口;`memory_write` 这类接口违反审核模型。来源信号(`trigger_source`/`quote`/`topic_key`)只能由宿主填写,不接受模型输出;无法归属的记忆不得默认写入 `shared`。
+- memory 按来源分档入库(见 `.specops/specs/memory-design.md` §3.1):模型成稿且经宿主核实原话的长期规范和纠偏写入 `facts/`(`review_mode: auto_committed`,可一键 Revert);未经核实的 `memory_propose` 与自动提炼进入 `vault/staged/` 观察池,二次复现或有用反馈后转正;`shared` 规则、高危动作和推翻核心规范仍进 `pending/` 等审核。
+- 不要重新引入绕过分档的直接写入接口;`memory_write` 这类接口违反审核模型。来源信号(`trigger_source`/`quote`/`topic_key`)只能由宿主填写,模型提供的 quote 必须先核实;无法归属的记忆不得默认写入 `shared`。
 - 改 memory 相关代码前先看 [`.specops/specs/memory-design.md`](./.specops/specs/memory-design.md) 和 [`.specops/specs/memory-git-sync.md`](./.specops/specs/memory-git-sync.md)。
 - 在 kode 内工作时,改模块前先搜 MCP memory:模块名、错误文本、设计关键词都要搜一次。
 

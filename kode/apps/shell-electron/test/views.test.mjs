@@ -7,6 +7,7 @@ import test from 'node:test'
 import { guardSubframeNavigation } from '../web-policy.mjs'
 import { compileFunction, runInNewContext } from 'node:vm'
 import {
+  CONSOLE_ERROR_MAX_FRAMES,
   FIRST_INTERACTION_EVENTS,
   RENDERER_ERROR_EVENTS,
   WALLPAPER_DIAGNOSTIC_EVENT,
@@ -162,6 +163,7 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
     },
     join,
     homedir: () => '/tmp',
+    CONSOLE_ERROR_MAX_FRAMES,
     FIRST_INTERACTION_EVENTS,
     RENDERER_ERROR_EVENTS,
     WALLPAPER_DIAGNOSTIC_EVENT,
@@ -937,7 +939,15 @@ test('console-message error diagnostics preserve subscriber label, React error c
   const wc = h.createdViews[0].webContents
   wc.emit('console-message', {
     level: 'error',
-    message: '[session-controller] subscriber failed: Error: Minified React error #185; secret-user-text',
+    message: [
+      '[session-controller] subscriber failed: Error: Minified React error #185; secret-user-text',
+      '    at getRootForUpdatedFiber (http://127.0.0.1:6712/plugins/??client.react-dom-client.js?token=tok_secret:29:48340)',
+      '    at forceStoreRerender (http://127.0.0.1:6712/plugins/??client.react-dom-client.js:29:108610)',
+      '    at useDirectory (http://127.0.0.1:6712/combo?token=tok_secret:747:12)',
+      '    at notifySubscribers (http://127.0.0.1:6712/assets/index-DhwETCdw.js:88:14)',
+      '    at ClientSessions.emit (http://127.0.0.1:6712/plugins/??dsh-api-session-controller.js:120:4)',
+      '    at droppedSixthFrame (http://127.0.0.1:6712/plugins/??extra.js:1:1)',
+    ].join('\n'),
     lineNumber: 88,
     sourceId: 'http://127.0.0.1:6712/plugins/??dsh-api-session-controller.js?token=tok_secret',
   })
@@ -948,7 +958,20 @@ test('console-message error diagnostics preserve subscriber label, React error c
   assert.equal(errEvents[0].errorClass, 'Error')
   assert.equal(errEvents[0].line, 88)
   assert.equal(errEvents[0].source, diagnosticId('dsh-api-session-controller.js'))
-  assert.doesNotMatch(JSON.stringify(errEvents[0]), /secret-user-text|tok_secret|127\.0\.0\.1/)
+  assert.equal(errEvents[0].frames.length, 5)
+  assert.deepEqual(errEvents[0].frames[0], {
+    fn: diagnosticId('getRootForUpdatedFiber'),
+    source: diagnosticId('client.react-dom-client.js'),
+    line: 29,
+    column: 48340,
+  })
+  assert.deepEqual(errEvents[0].frames[2], {
+    fn: diagnosticId('useDirectory'),
+    source: diagnosticId('combo'),
+    line: 747,
+    column: 12,
+  })
+  assert.doesNotMatch(JSON.stringify(errEvents[0]), /secret-user-text|tok_secret|127\.0\.0\.1|droppedSixthFrame|getRootForUpdatedFiber|useDirectory/)
 
   // Storm cap prevents runaway React #185 loops from flooding disk I/O.
   for (let i = 0; i < 100; i += 1) {

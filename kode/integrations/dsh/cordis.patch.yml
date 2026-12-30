@@ -54,6 +54,11 @@
 # Keep the official sidebar chrome with a private top-level Chromium page provider.
 - id: ui-sidebar-browser
   disabled: true
+# Limit background kept-alive idle session views (default 10) to bound
+# concurrent client-store / session-controller subscribers and memory pressure.
+- id: ui-workspace
+  config:
+    recentViewLimit: 3
 # A local Host can briefly be busy loading the session directory.
 - id: typert-gateway
   config:

@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import {
+  CONSOLE_ERROR_MAX_FRAMES,
   FIRST_INTERACTION_EVENTS,
   RENDERER_ERROR_EVENTS,
   WALLPAPER_DIAGNOSTIC_EVENT,
@@ -262,7 +263,7 @@ export class Views {
     })
     contents.on('console-message', ({ level, message, lineNumber, sourceId }) => {
       if (level === 'error' && allowConsoleErrorDiagnostic(current, this.now())) {
-        this.log('console-error', current, { ...rendererError(message, sourceId), line: lineNumber })
+        this.log('console-error', current, { ...rendererError(message, sourceId, { maxFrames: CONSOLE_ERROR_MAX_FRAMES }), line: lineNumber })
       }
     })
     const allowed = candidate => { try { return new URL(candidate).origin === current.origin } catch { return false } }

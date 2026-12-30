@@ -99,7 +99,8 @@
     const store = target ? directory(undefined, host, true, target) : null
     const empty = React.useMemo(() => ({ data: undefined, busy: false, error: '' }), [])
     const subscribe = React.useCallback(fn => store?.subscribe(fn) ?? (() => {}), [store])
-    const targetState = useSyncExternalStore(subscribe, () => store?.getSnapshot() ?? empty)
+    const getSnapshot = React.useCallback(() => store?.getSnapshot() ?? empty, [store, empty])
+    const targetState = useSyncExternalStore(subscribe, getSnapshot)
     useEffect(() => { if (store) void store.load() }, [store])
     // The store is keyed by profile, but a fast switch can still render the previous target for a frame.
     const targetData = targetState.data && (targetState.data.selectedProfileId ?? target) === target ? targetState.data : undefined
