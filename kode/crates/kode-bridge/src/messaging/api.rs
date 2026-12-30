@@ -439,16 +439,18 @@ async fn directory(
     let rows: Vec<_> = sessions.into_iter().filter(|row| query.include_archived || !row.archived).map(|session| {
         let mut row = json!(session);
         row["archived"] = json!(session.archived);
-        if let Some((routing, workspaces)) = metadata.as_ref().filter(|_| session.address.node_id == hub.node_id()) {
-            if let Some(cwd) = routing.session_workspace(&session.address.session_id) {
-                row["cwd"] = json!(cwd);
-                if let Some(workspace) = workspaces.pointer("/value/tables/workspaces")
-                    .and_then(serde_json::Value::as_object).into_iter().flat_map(|rows| rows.values())
-                    .filter_map(|workspace| Some((workspace["path"].as_str()?, &workspace["title"])))
-                    .filter(|(path, _)| std::path::Path::new(cwd).starts_with(path))
-                    .max_by_key(|(path, _)| path.len())
-                {
-                    row["workspace_name"] = workspace.1.clone();
+        if let Some((routing, workspaces)) = metadata.as_ref() {
+            if session.address.node_id == hub.node_id() {
+                if let Some(cwd) = routing.session_workspace(&session.address.session_id) {
+                    row["cwd"] = json!(cwd);
+                    if let Some(workspace) = workspaces.pointer("/value/tables/workspaces")
+                        .and_then(serde_json::Value::as_object).into_iter().flat_map(|rows| rows.values())
+                        .filter_map(|workspace| Some((workspace["path"].as_str()?, &workspace["title"])))
+                        .filter(|(path, _)| std::path::Path::new(cwd).starts_with(path))
+                        .max_by_key(|(path, _)| path.len())
+                    {
+                        row["workspace_name"] = workspace.1.clone();
+                    }
                 }
             }
         }
