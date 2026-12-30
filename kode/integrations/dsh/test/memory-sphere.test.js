@@ -19,7 +19,8 @@ test('spherical slots are stable, distinct and finite even at the owner query li
   }
 })
 
-function chart({ reduced = true } = {}) {
+function chart({ reduced = true, dark = false, nodes = makeNodes(3), links } = {}) {
+  const fills = [], outlines = []
   const draws = [], paths = [], frames = new Map(), picked = [], labels = []
   const noop = () => {}
   let serial = 0, disconnected = 0
@@ -33,7 +34,10 @@ function chart({ reduced = true } = {}) {
   }
   const context = new Proxy({
     arc(x, y, r) { draws.push({x, y, r}) },
-    clearRect() { draws.length = paths.length = labels.length = 0 },
+    createRadialGradient() { return { addColorStop: noop } },
+    fill() { fills.push({ ...draws.at(-1), ink: this.fillStyle }) },
+    stroke(path) { if (!path) outlines.push({ ...draws.at(-1), ink: this.strokeStyle, width: this.lineWidth }) },
+    clearRect() { fills.length = outlines.length = draws.length = paths.length = labels.length = 0 },
     measureText(text) { return { width: text.length * 7 } },
     fillText(text) { labels.push(text) },
     ellipse() { assert.fail('no globe outline or guide rings') },
@@ -47,14 +51,14 @@ function chart({ reduced = true } = {}) {
   const { mountMemorySphere, memorySphereCamera } = runInNewContext(sphere + '\n({ mountMemorySphere, memorySphereCamera })', {
     AbortController, Path2D: MockPath,
     document:new EventTarget(), window:{ devicePixelRatio: 2, matchMedia: () => ({ matches: reduced }) },
-    getComputedStyle: () => ({ getPropertyValue: () => '0' }),
+    getComputedStyle: () => ({ getPropertyValue: key => key === '--memory-dark' ? String(+dark) : '' }),
     MutationObserver:Observer, ResizeObserver:Observer,
     requestAnimationFrame(fn) { frames.set(++serial, fn); return serial },
     cancelAnimationFrame(id) { frames.delete(id) },
   })
   const camera = memorySphereCamera()
   const edges = [{ source:0, target:1, kind:'related' }, { source:1, target:2, kind:'tag' }]
-  const api = mountMemorySphere(canvas, { nodes:makeNodes(3), edges }, camera, id => picked.push(id))
+  const api = mountMemorySphere(canvas, { nodes, edges: links ?? edges }, camera, id => picked.push(id))
   function draw(now = 0, allowMotion = false) {
     assert.equal(frames.size, 1)
     const callback = [...frames.values()][0]
@@ -69,7 +73,7 @@ function chart({ reduced = true } = {}) {
     Object.defineProperty(event, 'timeStamp', { value:at })
     return canvas.dispatchEvent(event)
   }
-  return { canvas, api, paths, frames, camera, picked, draws, labels, draw, send, disconnected:() => disconnected }
+  return { canvas, api, fills, outlines, paths, frames, camera, picked, draws, labels, draw, send, disconnected:() => disconnected }
 }
 
 test('hover and keyboard show the focused node and its direct neighbors only, without pinning titles', () => {
@@ -191,4 +195,48 @@ test('direction keys and enter reach every memory; pinch has no click side effec
   assert.equal(ui.camera.zoom, 2)
   assert.equal(ui.picked.length, 3)
   ui.api.destroy()
+})
+
+test('tag hints change both endpoint weights without moving nodes or changing explicit links', () => {
+  const ui = chart()
+  ui.draw()
+  const before = [...ui.fills]
+  ui.api.configure(-1, false)
+  ui.draw()
+  const ratios = ui.fills.map(({ x, y, r }, i) => {
+    assert.deepEqual([x, y], [before[i].x, before[i].y])
+    return before[i].r / r
+  }).sort((a, b) => a - b)
+  const expected = [1, (0.8 + Math.sqrt(1.3) * 0.31) / 1.11, (0.8 + Math.sqrt(0.3) * 0.31) / 0.8]
+  ratios.forEach((value, i) => assert.ok(Math.abs(value - expected[i]) < 1e-9))
+  ui.api.configure(-1, true)
+  ui.draw()
+  assert.deepEqual(ui.fills, before)
+})
+
+test('recall boosts saturate at 64, with distinct gold rings and highlighted hubs in both themes', () => {
+  for (const dark of [false, true]) {
+    function render(recallCount, degree) {
+      const nodes = makeNodes(26)
+      nodes[0].kind = 'recipe'
+      nodes[0].recallCount = recallCount
+      const links = nodes.slice(1, degree + 1).map(({ index }) => ({ source: 0, target: index, kind: 'related' }))
+      const ui = chart({ nodes, links, dark })
+      ui.draw()
+      const core = ui.fills.find(p => p.ink === (dark ? '#4dd9bd' : '#008978'))
+      return { ...ui, radius: core.r }
+    }
+    const cold = render(undefined, 0)
+    assert.equal(cold.radius, render(0, 0).radius)
+    assert.equal(render(34, 0).outlines.length, 0)
+    const warm = render(35, 0)
+    assert.equal(warm.outlines[0].ink, dark ? '#ffd479' : '#ac6505')
+    assert.ok(warm.radius > cold.radius)
+    assert.equal(warm.fills.some(p => p.ink === '#fff9e6'), false)
+    const hub = render(64, 25)
+    assert.equal(hub.radius, render(10000, 25).radius)
+    assert.ok(Math.abs(hub.radius / render(0, 25).radius - 2.63 / 2.25) < 1e-9)
+    assert.ok(hub.outlines.some(p => p.width === 1.15 && p.ink === (dark ? '#151515' : '#fff')))
+    assert.ok(hub.fills.some(p => p.ink === '#fff9e6'))
+  }
 })

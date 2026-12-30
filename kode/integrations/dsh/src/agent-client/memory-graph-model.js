@@ -24,7 +24,8 @@
     for (const fact of array(facts)) {
       const id = fact?.id
       if (typeof id !== 'string' || !id.trim() || byId.has(id)) continue
-      const node = { id, fact, label: labelFor(fact), kind: fact.kind || 'gotcha', index: nodes.length }
+      const recallCount = Math.max(0, Number(fact.recall_count ?? fact.recallCount ?? 0) || 0)
+      const node = { id, fact, recallCount, label: labelFor(fact), kind: fact.kind || 'gotcha', index: nodes.length }
       nodes.push(node)
       byId.set(id, node)
     }
