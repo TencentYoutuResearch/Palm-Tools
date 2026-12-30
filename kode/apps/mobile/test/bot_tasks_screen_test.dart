@@ -96,10 +96,12 @@ class _BoardApi extends ApiClient {
     String id, {
     String? status,
     String? reason,
+    String? note,
   }) async {
     final update = <String, dynamic>{'id': id};
     if (status != null) update['status'] = status;
     if (reason != null) update['reason'] = reason;
+    if (note != null) update['note'] = note;
     updates.add(update);
     final index = tasks.indexWhere((item) => item.id == id);
     if (index < 0) return null;
@@ -460,6 +462,7 @@ void main() {
       'id': 'generic-needs',
       'status': 'in_progress',
       'reason': '先补账号',
+      'note': '先补账号',
     });
 
     expect(find.text('No tasks with this status'), findsOneWidget);

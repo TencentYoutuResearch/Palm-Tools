@@ -1560,6 +1560,7 @@ pub(super) fn private(
                 PaPrivateScopeKind::Session => {
                     scope.scope_id == session || scope.scope_id == runtime
                 }
+                PaPrivateScopeKind::Workspace if workspace.trim().is_empty() => false,
                 PaPrivateScopeKind::Workspace => {
                     let root = std::path::Path::new(&scope.scope_id);
                     // An unresolved workspace identifier cannot prove that

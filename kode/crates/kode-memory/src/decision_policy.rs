@@ -57,6 +57,52 @@ pub struct DecisionPolicy {
     pub candidate: bool,
 }
 pub type Policies = BTreeMap<String, DecisionPolicy>;
+/// Match conservative paraphrases, preserving option names, numbers and negation.
+/// Shared by journal grouping and live authorization so a draft can be replayed.
+pub fn same_trigger(a: &str, b: &str) -> bool {
+    use std::collections::BTreeSet;
+    fn terms(text: &str) -> BTreeSet<String> {
+        let mut normalized = text.to_lowercase();
+        for filler in [
+            "请选择",
+            "选择",
+            "还是",
+            "工具",
+            "选用",
+            "选",
+            "代码",
+            "请问",
+        ] {
+            normalized = normalized.replace(filler, " ");
+        }
+        normalized
+            .trim_end_matches('.')
+            .split(|c: char| c.is_whitespace() || "？，。,?:：".contains(c))
+            .filter(|s| {
+                !matches!(
+                    *s,
+                    "" | "选" | "还是" | "the" | "which" | "should" | "we" | "or"
+                )
+            })
+            .map(String::from)
+            .collect()
+    }
+    if a.trim() == b.trim() {
+        return !a.trim().is_empty();
+    }
+    let (left, right) = (terms(a), terms(b));
+    // Never infer consent from changed options, environments or polarity.
+    let shared = left.intersection(&right).count();
+    shared >= 2
+        && shared * 4 >= left.union(&right).count() * 3
+        && left.symmetric_difference(&right).all(|s| {
+            matches!(
+                s.as_str(),
+                "use" | "choose" | "select" | "tool" | "please" | "选择" | "工具" | "请"
+            )
+        })
+}
+
 impl DecisionPolicy {
     pub fn draft(
         scope: String,
@@ -105,7 +151,7 @@ impl DecisionPolicy {
             && (self.scope == "global"
                 || self.scope == format!("bot:{bot}")
                 || Some(self.scope.as_str()) == project)
-            && self.trigger_condition.trim() == trigger.trim()
+            && same_trigger(&self.trigger_condition, trigger)
     }
     pub fn can_promote(&self) -> bool {
         self.active()
@@ -119,21 +165,51 @@ impl DecisionPolicy {
         self.stats.consecutive += 1;
         self.confidence = (self.confidence + 0.1).min(1.0);
     }
+    pub fn record_boundary(&mut self, note: &str) {
+        self.stats.consecutive = 0;
+        let note = note.trim().chars().take(2000).collect::<String>();
+        if !note.is_empty() && !self.counterexamples.contains(&note) {
+            self.counterexamples.push(note);
+        }
+    }
     pub fn overturn(&mut self, note: &str) {
         self.stats.user_overridden += 1;
         self.stats.consecutive = 0;
         self.confidence = (self.confidence - 0.25).max(0.0);
         self.autonomy = Autonomy::Review;
         self.paused |= self.stats.user_overridden >= 2;
-        if !note.trim().is_empty() {
-            self.counterexamples.push(note.chars().take(2000).collect());
-        }
+        self.record_boundary(note);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn similar_questions_keep_scope_option_and_polarity_boundaries() {
+        let mut p = DecisionPolicy::draft(
+            "project:demo".into(),
+            Domain::Tooling,
+            "格式化工具选 rustfmt 还是 skip",
+            "rustfmt",
+            "standard",
+            vec!["test".into()],
+        )
+        .unwrap();
+        p.candidate = false;
+        let q = "代码格式化选 rustfmt 还是 skip";
+        assert!(p.matches("bot", Some("project:demo"), Domain::Tooling, q));
+        assert!(!p.matches("bot", Some("project:other"), Domain::Tooling, q));
+        assert!(!p.matches("bot", Some("project:demo"), Domain::PlanApproval, q));
+        for other in [
+            "不要格式化选 rustfmt 还是 skip",
+            "代码格式化选 prettier 还是 skip",
+            "检查选 rustfmt 还是 skip",
+        ] {
+            assert!(!same_trigger(q, other));
+        }
+    }
+
     #[test]
     fn policy_needs_owner_confirmation_and_loses_authority_immediately() {
         let mut p = DecisionPolicy::draft(

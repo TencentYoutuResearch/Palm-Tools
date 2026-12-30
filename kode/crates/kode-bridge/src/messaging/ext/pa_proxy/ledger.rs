@@ -9,6 +9,8 @@ pub(super) struct State {
     pub requests: BTreeMap<String, DecisionRequest>,
     pub migrated: BTreeSet<String>,
     pub feedback: BTreeMap<String, String>,
+    #[serde(default)]
+    pub override_delivery: BTreeMap<String, String>,
 }
 #[derive(Serialize, Deserialize)]
 pub(super) struct DecisionReceipt {
@@ -149,10 +151,46 @@ pub(super) fn view(hub: &Hub) -> Result<Value> {
         .filter(|r| r.review.is_some() && current(hub, r).is_ok())
         .collect::<Vec<_>>();
     Ok(
-        json!({"receipts":receipts,"feedback":s.feedback,"requests":cards,
+        json!({"receipts":receipts,"feedback":s.feedback,"override_delivery":s.override_delivery,"requests":cards,
         "policies":s.policies.values().map(|p|json!({"policy":p,"promotable":distill::eligible(p)})).collect::<Vec<_>>()}),
     )
 }
+// Owner feedback and the affected task tree must commit together. A stale
+// receipt must never revoke a newer report for the same dispatch.
+fn rollback(tx: &Transaction<'_>, t: &TaskRecord, note: &str) -> anyhow::Result<()> {
+    if t.kind == "report" {
+        let dispatch = t.payload["dispatch_id"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("missing dispatch"))?;
+        let changed = tx.execute(
+            "UPDATE ext_state SET value=json_remove(value,'$.verdict','$.evidence')
+             WHERE key=?1 AND json_extract(value,'$.report')=?2 AND json_extract(value,'$.verdict')='pass'",
+            [format!("pa-review:{dispatch}"), t.id.trim_start_matches("report:").to_owned()])?;
+        anyhow::ensure!(changed == 1, "superseded report");
+        return Ok(());
+    }
+    let live = super::super::store::Store::decision_target(tx, &t.id)?;
+    anyhow::ensure!(
+        fingerprint(&live) == fingerprint(t),
+        "target changed during override"
+    );
+    if live.status == "cancelled" {
+        return Ok(());
+    }
+    let now = crate::now_ms();
+    tx.execute(
+        "UPDATE bot_tasks SET status='needs_user',closed=NULL,updated=?2,nudged=0,
+        reason=CASE WHEN ?3='' THEN reason ELSE ?3 END WHERE id=?1",
+        rusqlite::params![t.id, now, note],
+    )?;
+    if live.kind == "plan" {
+        tx.execute("UPDATE bot_tasks SET status='needs_user',closed=NULL,updated=?2,nudged=0
+            WHERE bot=?3 AND json_extract(payload,'$.parent_task_id')=?1 AND status NOT IN ('done','cancelled')",
+            rusqlite::params![t.id,now,t.bot])?;
+    }
+    Ok(())
+}
+
 pub(super) fn feedback(hub: &Hub, a: &Value) -> Result<Value> {
     let action = required(a, "action")?;
     let note = a["note"]
@@ -181,39 +219,112 @@ pub(super) fn feedback(hub: &Hub, a: &Value) -> Result<Value> {
                 .transpose()?)
         })?
         .ok_or_else(|| invalid("receipt"))?;
-    let mut t = delivery::target(hub, &receipt.target_id)?
+    let t = delivery::target(hub, &receipt.target_id)?
         .filter(|t| t.bot == receipt.partner_id && journal::public_scope(hub, t).is_some())
         .ok_or_else(|| invalid("private or missing target"))?;
-    let policy = change(hub, |s| {
-        if s.feedback.contains_key(id) {
-            return Err(invalid("already reviewed"));
-        }
-        let p = s
-            .policies
-            .get_mut(&receipt.policy_id)
-            .ok_or_else(|| invalid("policy"))?;
-        if action == "endorse" {
-            p.endorse()
-        } else {
-            p.overturn(&note)
-        }
-        s.feedback.insert(id.into(), action.into());
-        Ok(p.clone())
-    })?;
+    let policy = hub
+        .ext
+        .store
+        .decision_tx(|tx| -> anyhow::Result<Result<DecisionPolicy>> {
+            let mut s = load(tx)?;
+            if s.feedback.contains_key(id) {
+                return Ok(Err(invalid("already reviewed")));
+            }
+            let Some(p) = s.policies.get_mut(&receipt.policy_id) else {
+                return Ok(Err(invalid("policy")));
+            };
+            if action == "endorse" {
+                p.endorse()
+            } else {
+                rollback(tx, &t, &note)?;
+                p.overturn(&note);
+                s.requests.remove(&t.id);
+                s.override_delivery.insert(id.into(), "pending".into());
+            }
+            let policy = p.clone();
+            s.feedback.insert(id.into(), action.into());
+            save(tx, &s)?;
+            Ok(Ok(policy))
+        })??;
     if action == "override" {
-        send(
+        hub.ext.watches.changed(hub);
+        let sent = send(
             hub,
             &t,
             format!("用户推翻 PA 决策 {}。中止相关工作并等待确认。{note}", t.id),
             format!("override-{id}"),
         );
-        if !matches!(t.status.as_str(), "done" | "cancelled") {
-            t.status = "needs_user".into();
-            t.reason = note.clone();
-            t.updated = crate::now_ms();
-            hub.ext.store.save_task(&t)?;
-        }
+        change(hub, |s| {
+            s.override_delivery
+                .insert(id.into(), if sent { "sent" } else { "failed" }.into());
+            Ok(())
+        })?;
     }
     journal::record(hub, &t, "decision_feedback", action, &note);
     Ok(json!(policy))
+}
+
+#[tokio::test]
+async fn rollback_only_suspends_unfinished_steps_and_revokes_matching_report() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ctx = crate::build_test_ctx(Default::default(), "proxy".into());
+    let h = Hub::open(
+        crate::messaging::Config {
+            node_id: "proxy".into(),
+            database: tmp.path().join("db"),
+            peers: vec![],
+        },
+        &ctx,
+    )
+    .unwrap();
+    let mut task = TaskRecord {
+        id: "task".into(),
+        bot: "partner".into(),
+        title: "Verify tests".into(),
+        detail: "12 tests passed".into(),
+        reason: "original".into(),
+        kind: "plan".into(),
+        status: "done".into(),
+        payload: json!({}),
+        session_id: None,
+        session_uuid: None,
+        due: None,
+        nudged: 0,
+        last_activity: 0,
+        created: 1,
+        updated: 2,
+        closed: Some(2),
+    };
+
+    let store = &h.ext.store;
+    store.save_task(&task).unwrap();
+    for (id, status) in [("open", "in_progress"), ("complete", "done")] {
+        let mut child = task.clone();
+        child.id = id.into();
+        child.kind = "task".into();
+        child.status = status.into();
+        child.payload = json!({"parent_task_id":task.id});
+        store.save_task(&child).unwrap();
+    }
+    store.decision_tx(|tx| rollback(tx, &task, "")).unwrap();
+    let lookup = |id| store.task(id).unwrap().unwrap();
+    assert_eq!(lookup("task").reason, "original");
+    assert_eq!(lookup("open").status, "needs_user");
+    assert_eq!(lookup("complete").status, "done");
+    task.kind = "report".into();
+    task.payload = json!({"dispatch_id":"dispatch"});
+    store
+        .set_state(
+            "pa-review:dispatch",
+            &json!({"report":"current","verdict":"pass","evidence":"ok"}),
+        )
+        .unwrap();
+    task.id = "report:old".into();
+    assert!(store.decision_tx(|tx| rollback(tx, &task, "")).is_err());
+    task.id = "report:current".into();
+    store.decision_tx(|tx| rollback(tx, &task, "")).unwrap();
+    assert_eq!(
+        store.state("pa-review:dispatch").unwrap(),
+        Some(json!({"report":"current"}))
+    );
 }

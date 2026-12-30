@@ -2046,7 +2046,7 @@ async fn accepting_or_rejecting_a_needs_user_task_wakes_the_partner_and_resets_s
     stored.nudged = 1;
     s.hub.ext.store.save_task(&stored).unwrap();
 
-    let (status, accepted) = tasks(&s, json!({"action":"upsert","task":{"id":task_id,"status":"in_progress","reason":""}})).await;
+    let (status, accepted) = tasks(&s, json!({"action":"upsert","task":{"id":task_id,"status":"in_progress","reason":"","detail":"old detail"}})).await;
     assert!(status.is_success(), "{accepted}");
     assert_eq!(accepted["task"]["status"], "in_progress");
     assert_eq!(accepted["task"]["reason"], "等待客户补日志");
@@ -2063,15 +2063,16 @@ async fn accepting_or_rejecting_a_needs_user_task_wakes_the_partner_and_resets_s
         "reason": "等待用户决定",
     }})).await;
     let reject_id = created["task"]["id"].as_str().unwrap().to_owned();
-    let (status, rejected) = tasks(&s, json!({"action":"upsert","task":{"id":reject_id,"status":"cancelled","reason":"不需要了"}})).await;
+    let (status, rejected) = tasks(&s, json!({"action":"upsert","task":{"id":reject_id,"status":"cancelled","reason":"Rejected","note":"不需要了"}})).await;
     assert!(status.is_success(), "{rejected}");
     assert_eq!(rejected["task"]["status"], "cancelled");
-    assert_eq!(rejected["task"]["reason"], "不需要了");
+    assert_eq!(rejected["task"]["reason"], "Rejected");
     let events = super::pa_decision_journal::recent(&s.hub, 10, |e| e.bot_id == kit_id).unwrap();
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].user_action, "cancel");
     assert_eq!(events[0].user_note, "不需要了");
     assert_eq!(events[1].user_action, "resume");
+    assert!(events[1].user_note.is_empty());
     let mut profile = kode_relay_protocol::PaCognitiveProfile::default();
     profile.private_scopes.push(kode_relay_protocol::PaPrivateScope {
         scope_kind: kode_relay_protocol::PaPrivateScopeKind::Session,

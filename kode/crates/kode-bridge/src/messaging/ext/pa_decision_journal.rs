@@ -83,7 +83,8 @@ pub(super) fn public_scope(hub: &Hub, task: &TaskRecord) -> Option<Option<String
     let Some(profile) = pa_local::routing_profile(&hub.store) else {
         return None;
     };
-    let routing = Routing::new(hub, &crate::resolve_memory_root());
+    let root = hub.memory.lock().as_ref().map(|m| m.root.clone()).unwrap_or_else(crate::resolve_memory_root);
+    let routing = Routing::new(hub, &root);
     let mut ids = vec![];
     if let Some(id) = task.session_id {
         ids.push(id.to_string());
@@ -154,7 +155,6 @@ pub(super) fn public_scope(hub: &Hub, task: &TaskRecord) -> Option<Option<String
     if paths
         .iter()
         .any(|path| pa_local::private(&profile, "", "", path))
-        || (paths.is_empty() && pa_local::private(&profile, "", "", ""))
     {
         return None;
     }
@@ -167,7 +167,7 @@ pub(super) fn public_scope(hub: &Hub, task: &TaskRecord) -> Option<Option<String
         .or_else(|| task.payload["dispatch"]["workspace"].as_str())
         .and_then(|path| {
             kode_memory::runtime_context::project_identity::registered_scope(
-                &crate::resolve_memory_root(),
+                &root,
                 Path::new(path),
             )
             .ok()

@@ -39,84 +39,8 @@ struct DecisionRequest {
     fingerprint: String,
     review: Option<Value>,
 }
-fn redline(text: &str) -> bool {
-    let folded: String = text
-        .to_lowercase()
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .collect();
-    [
-        "gitpush",
-        "push",
-        "forcepush",
-        "gitcommit",
-        "gitmerge",
-        "ghrelease",
-        "mergerequest",
-        "newpr",
-        "submitpr",
-        "gitpush",
-        "重置",
-        "删数据",
-        "删文件",
-        "清理数据",
-        "改密",
-        "keychain",
-        "sshkey",
-        "privilege",
-        "chmod",
-        "sudo",
-        "上线",
-        "提审",
-        "扩权",
-        "pushorigin",
-        "pushupstream",
-        "推送",
-        "合并",
-        "开pr",
-        "提pr",
-        "创建pr",
-        "发pr",
-        "ghpr",
-        "pullrequest",
-        "mergepr",
-        "createpr",
-        "openpr",
-        "gittag",
-        "打标",
-        "打tag",
-        "release",
-        "发版",
-        "发布",
-        "部署",
-        "删除",
-        "清空",
-        "删库",
-        "移除数据",
-        "delete",
-        "drop",
-        "truncate",
-        "rmrf",
-        "secret",
-        "token",
-        "credential",
-        "password",
-        "apikey",
-        "密钥",
-        "凭据",
-        "密码",
-        "权限",
-        "permission",
-        "workspaceaccess",
-        "delegation",
-        "委派角色",
-        "授权",
-        "pendingaction",
-        "stepup",
-    ]
-    .iter()
-    .any(|s| folded.contains(s))
-}
+mod risk;
+use risk::redline;
 fn config(hub: &Hub) -> Option<Value> {
     let dir = pa_home::home_path(hub).ok()?.canonicalize().ok()?;
     pa_home::config(&dir).ok().filter(|v| {
@@ -134,7 +58,8 @@ fn classify(t: &TaskRecord, scope: Option<String>) -> Option<DecisionRequest> {
     let text = format!("{} {} {} {}", t.title, t.detail, t.reason, t.payload);
     if t.payload.get("workspace_access").is_some()
         || t.payload.get("pending_action").is_some()
-        || redline(&text.replace("tokens_est", "cost"))
+        || redline(&text)
+        || [ask, &t.payload, proposal].iter().any(|v| risk::sensitive_files(&v["affected_files"]))
         || t.kind == "outbound"
         || proposal["risk"] == "high"
         || ask["risk"] == "high"
@@ -508,7 +433,7 @@ pub(in crate::messaging) fn owner(hub: &Hub, method: &str, a: &Value) -> Result<
 pub(super) fn tools() -> [Value; 2] {
     [
         json!({"name":"pa_partner_context","description":"Read pending public partner requests and policies.","inputSchema":{"type":"object","properties":{}}}),
-        json!({"name":"pa_decision_act","description":"Review a pending request. Escalation requires question, original options (approve/reject for plans and proposals), recommended_option, reason and evidence. Auto actions require an exact L1 policy.","inputSchema":{"type":"object","required":["request_id","action","reason"],"properties":{
+        json!({"name":"pa_decision_act","description":"Review a pending request. For escalate_to_user, include policy_id when a matching L2_pre_review policy exists so owner endorsements count toward L1 promotion. Escalation requires question, original options (approve/reject for plans and proposals), recommended_option, reason and evidence. Auto actions require an authorized L1 policy.","inputSchema":{"type":"object","required":["request_id","action","reason"],"properties":{
             "request_id":{"type":"string"},"action":{"enum":["return_to_partner","auto_approve","auto_answer","escalate_to_user"]},"policy_id":{"type":"string"},"answer":{"type":"string"},"reason":{"type":"string"},"evidence":{"type":"string"},"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":3},"recommended_option":{"type":"string"}
         }}}),
     ]
@@ -674,6 +599,9 @@ mod tests {
             closed: Some(2),
         };
         h.ext.store.save_task(&task).unwrap();
+        let mut sensitive = task.clone();
+        sensitive.payload = json!({"decision":{"risk":"low","affected_files":[".env.prod"]}});
+        assert!(classify(&sensitive, None).is_none());
         let r = classify(&task, None).unwrap();
         let mut p = DecisionPolicy::draft(
             "bot:partner".into(),
@@ -730,11 +658,13 @@ mod tests {
         assert_eq!(paused["paused"], true);
         assert_eq!(paused["stats"]["user_overridden"], 2);
         assert!(owner(&h, "POST", &feedback).is_err());
-        assert!(read(&h)
-            .unwrap()
-            .policies
-            .values()
-            .any(|p| p.candidate && p.decision_rule.contains("more checks")));
+        let state = read(&h).unwrap();
+        assert_eq!(state.policies[&p.policy_id].counterexamples, ["more checks"]);
+        assert!(!state.policies.values().any(|p| p.candidate));
+        assert_eq!(state.override_delivery[receipt["receipt_id"].as_str().unwrap()], "failed");
+        let reopened = h.ext.store.task(&task.id).unwrap().unwrap();
+        assert_eq!(reopened.status, "needs_user");
+        assert_eq!(reopened.closed, None);
         assert_eq!(distill::daily(&h, false).unwrap(), 0);
         let mut bound = task.clone();
         bound.id = "task-ask".into();
@@ -757,7 +687,13 @@ mod tests {
         )
         .is_err());
         let target = h.ext.store.task(&bound.id).unwrap().unwrap();
-        for _ in 0..2 {
+        for note in ["好的", "ok", "可以", "把 1 和 3 做了"] {
+            journal::record(&h, &target, "task_needs_user_resolved", "resume", note);
+        }
+        assert_eq!(distill::daily(&h, false).unwrap(), 0);
+        let mut target = target;
+        for title in ["格式化工具选 rustfmt 还是 skip", "代码格式化选 rustfmt 还是 skip"] {
+            target.title = title.into();
             journal::record(&h, &target, "task_needs_user_resolved", "rustfmt", "");
         }
         assert_eq!(distill::daily(&h, true).unwrap(), 1);
@@ -767,7 +703,7 @@ mod tests {
             .unwrap()
             .policies
             .values()
-            .find(|p| p.trigger_condition == target.title)
+            .find(|p| kode_memory::decision_policy::same_trigger(&p.trigger_condition, &target.title))
             .unwrap()
             .policy_id
             .clone();
