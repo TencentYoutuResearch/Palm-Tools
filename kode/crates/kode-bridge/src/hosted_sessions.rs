@@ -1473,10 +1473,21 @@ fn mobile_setup_dispatch_preserves_validated_child_context() {
 
 
 #[cfg(test)]
-#[test]
-fn hosted_sessions_bot_context_requires_frontend_before_reservation() {
-    let options: DshOptions = serde_json::from_value(json!({"bot_runtime":{"botId":"partner"}})).unwrap();
-    assert!(matches!(validate_hosted_runtime(None, &options), Err(ApiError::BadRequest(_))));
-    assert!(validate_hosted_runtime(Some("gui"), &options).is_ok());
-    assert!(validate_hosted_runtime(None, &serde_json::from_value(json!({})).unwrap()).is_ok());
+#[tokio::test]
+async fn hosted_sessions_bot_context_requires_frontend_before_reservation() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = crate::build_test_ctx(Default::default(), "hosted-test".into());
+    let hub = crate::messaging::Hub::open(crate::messaging::Config {
+        node_id: "hosted-regression".into(), database: dir.path().join("messages.sqlite"), peers: vec![],
+    }, &ctx).unwrap();
+    let key = "hosted-context-fixture";
+    let state_key = format!("hosted-create:{:x}", Sha256::digest(key.as_bytes()));
+    let payload = json!({"idempotency_key":key,"backend_key":"claude","headless":true,
+        "bot_runtime":{"botId":"partner","child":true}});
+    for _ in 0..2 {
+        let input = serde_json::from_value(payload.clone()).unwrap();
+        assert!(matches!(create_hosted_session(ctx.clone(), input).await,
+            Err(ApiError::BadRequest(detail)) if detail.contains("requires a frontend runtime")));
+        assert!(hub.hosted_create_state(&state_key).unwrap().is_none());
+    }
 }

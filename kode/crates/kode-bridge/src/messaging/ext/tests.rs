@@ -95,8 +95,13 @@ fn host_with_prompt_settle(
             let batch = ctx.runtimes.claim_wait("gui", BOOT, std::time::Duration::from_secs(5)).await.unwrap();
             for command in batch["commands"].as_array().unwrap() {
                 let value = match command["kind"].as_str().unwrap() {
-                    "create_session" => {
+                    kind @ ("create_session" | crate::mobile_setup::PARTNER_CREATE_SESSION) => {
                         let payload = command["payload"].clone();
+                        if kind == crate::mobile_setup::PARTNER_CREATE_SESSION {
+                            assert_eq!(payload["bot_runtime"]["child"], false);
+                        } else if payload.get("bot_runtime").is_some() {
+                            assert_eq!(payload["bot_runtime"]["child"], true);
+                        }
                         let native = {
                             let mut recorded = recorded.lock();
                             recorded.creates.push(payload.clone());
