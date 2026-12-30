@@ -12,15 +12,25 @@ import '../protocol/protocol.dart' show SessionImageRef;
 import 'providers.dart';
 
 /// Wraps a PA payload with graceful 404/unsupported degradation.
+/// `endpointKey` identifies which desktop produced it, so a host switch never
+/// paints the previous desktop's PA identity while the new one is loading.
 class PaLoadResult<T> {
   final T? data;
   final bool unsupported;
+  final String? endpointKey;
 
-  const PaLoadResult._({this.data, this.unsupported = false});
+  const PaLoadResult._({
+    this.data,
+    this.unsupported = false,
+    this.endpointKey,
+  });
 
-  const PaLoadResult.ready(T value) : this._(data: value);
-  const PaLoadResult.unsupported() : this._(unsupported: true);
-  const PaLoadResult.empty() : this._();
+  const PaLoadResult.ready(T value, {String? endpointKey})
+    : this._(data: value, endpointKey: endpointKey);
+  const PaLoadResult.unsupported({String? endpointKey})
+    : this._(unsupported: true, endpointKey: endpointKey);
+  const PaLoadResult.empty({String? endpointKey})
+    : this._(endpointKey: endpointKey);
 }
 
 /// Live PA state (`GET /api/v1/pa/state`).
@@ -33,12 +43,13 @@ class PaStateNotifier extends AsyncNotifier<PaLoadResult<PaStateResponse>> {
   }
 
   Future<PaLoadResult<PaStateResponse>> _fetch(ApiClient api) async {
+    final endpointKey = api.endpoint.storageKey;
     try {
       final res = await api.getPaState();
-      return PaLoadResult.ready(res);
+      return PaLoadResult.ready(res, endpointKey: endpointKey);
     } catch (error) {
       if (ApiClient.isPaUnsupportedError(error)) {
-        return const PaLoadResult.unsupported();
+        return PaLoadResult.unsupported(endpointKey: endpointKey);
       }
       rethrow;
     }
@@ -50,7 +61,8 @@ class PaStateNotifier extends AsyncNotifier<PaLoadResult<PaStateResponse>> {
       state = const AsyncData(PaLoadResult.empty());
       return;
     }
-    state = await AsyncValue.guard(() => _fetch(api));
+    final result = await AsyncValue.guard(() => _fetch(api));
+    if (identical(api, ref.read(apiClientProvider))) state = result;
   }
 
   /// Updates PA runtime (`PUT /api/v1/pa/runtime`). When the server rotates to
@@ -70,6 +82,7 @@ class PaStateNotifier extends AsyncNotifier<PaLoadResult<PaStateResponse>> {
       model: model,
       reasoningEffort: reasoningEffort,
     );
+    if (!identical(api, ref.read(apiClientProvider))) return res;
     final effectiveBackend = res.backendKey ?? backendKey;
     final effectiveModel = res.model ?? model ?? '';
     final effectiveEffort = res.reasoningEffort ?? reasoningEffort;
@@ -95,6 +108,7 @@ class PaStateNotifier extends AsyncNotifier<PaLoadResult<PaStateResponse>> {
                   : existing.paState.activeSessionCursor,
             ),
           ),
+          endpointKey: state.valueOrNull?.endpointKey,
         ),
       );
     }
@@ -112,6 +126,7 @@ class PaStateNotifier extends AsyncNotifier<PaLoadResult<PaStateResponse>> {
         existing.copyWith(
           paState: existing.paState.copyWith(clearActiveSessionCursor: true),
         ),
+        endpointKey: state.valueOrNull?.endpointKey,
       ),
     );
   }
@@ -136,6 +151,7 @@ class PaStateNotifier extends AsyncNotifier<PaLoadResult<PaStateResponse>> {
             sopRulesCount: config.sopRulesCount,
           ),
         ),
+        endpointKey: state.valueOrNull?.endpointKey,
       ),
     );
   }
@@ -762,17 +778,20 @@ typedef PaIdentity = ({
 });
 
 final paIdentityProvider = Provider<PaIdentity>((ref) {
-  final paState = ref.watch(
-    paStateProvider.select((v) => v.valueOrNull?.data?.paState),
-  );
+  final result = ref.watch(paStateProvider.select((v) => v.valueOrNull));
   // Relay state can carry stale/default identity. Its config route targets
   // the primary, which may differ from the currently selected device.
   final api = ref.watch(apiClientProvider);
+  // AsyncLoading retains the previous AsyncValue. Only use identity that was
+  // fetched for the currently selected desktop.
+  final paState = result?.endpointKey == api?.endpoint.storageKey
+      ? result?.data?.paState
+      : null;
   final useConfig = api != null && paState != null &&
       (api.endpoint.isRelay ||
           (paState.name == 'PA' && paState.avatar == null &&
               paState.avatarImage == null));
-  final config = useConfig ? ref.watch(paConfigProvider).valueOrNull : null;
+  final config = useConfig ? ref.watch(paConfigProvider).asData?.value : null;
   SessionImageRef? routed(SessionImageRef? image) {
     if (image == null || image.deviceId != null || api?.endpoint.isRelay != true) return image;
     return SessionImageRef(id: image.id, mime: image.mime, size: image.size,

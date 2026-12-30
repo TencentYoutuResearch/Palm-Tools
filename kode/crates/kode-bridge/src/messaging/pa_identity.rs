@@ -101,8 +101,10 @@ pub(super) fn decorate(dir: &Path, c: &mut Value) {
 
 /// DSH stores scene visibility in the shared session index, independently
 /// of PA settings. Only project a still via the authenticated image store.
-pub(super) fn project_scene(hub: &Hub, c: &mut Value) {
-    let index = hub.store.shared_document("session-index").ok();
+/// A standalone bridge has no Hub to read that document from, so it keeps the
+/// default "still" mode while still projecting the gallery/session artwork.
+pub(super) fn project_scene(hub: Option<&Hub>, c: &mut Value) {
+    let index = hub.and_then(|hub| hub.store.shared_document("session-index").ok());
     let mode = index.as_ref()
         .and_then(|doc| doc["value"]["presentation"]["interface"]["avatarBackground"].as_str())
         .filter(|mode| matches!(*mode, "off" | "still" | "motion"))
@@ -121,17 +123,24 @@ pub(super) fn project_scene(hub: &Hub, c: &mut Value) {
 }
 
 pub(super) fn name(ctx: &crate::Ctx) -> String {
-    ctx.node_hub
-        .lock()
-        .upgrade()
-        .and_then(|hub| super::pa_home::ensure_pa_home(&hub).ok())
+    let hub = ctx.node_hub.lock().upgrade();
+    let dir = match hub {
+        Some(hub) => super::pa_home::ensure_pa_home(&hub),
+        None => super::pa_home::standalone_home(ctx),
+    };
+    dir.ok()
         .and_then(|dir| super::pa_home::config(&dir).ok())
         .and_then(|c| c["name"].as_str().map(str::to_owned))
         .unwrap_or_else(|| DEFAULT_PA_NAME.into())
 }
-pub(super) fn project(hub: Option<&Hub>, out: &mut Value) {
+/// A desktop-engine bridge can serve `/api/v1/pa/state` before (or without) a
+/// messaging Hub. Its identity is still `~/.kode/pa/pa.json`, so never let a
+/// missing Hub replace the owner's name/avatar/wallpaper with hard-coded
+/// defaults on the wire.
+pub(super) fn project(hub: Option<&Hub>, disk_dir: Option<&Path>, out: &mut Value) {
     let c = hub
         .and_then(|h| super::pa_home::resource(h, "config", None).ok())
+        .or_else(|| disk_dir.and_then(|dir| super::pa_home::disk_config(dir).ok()))
         .unwrap_or_else(|| {
             json!({"name":DEFAULT_PA_NAME,"avatar":DEFAULT_PA_AVATAR,"sop_rules_count":0})
         });
