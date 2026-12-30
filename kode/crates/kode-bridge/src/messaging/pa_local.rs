@@ -986,8 +986,19 @@ fn needs_migration(dto: &Value, home: &std::path::Path, active: bool) -> bool {
             && std::path::Path::new(cwd) != home && std::fs::canonicalize(cwd).ok().as_deref() != Some(home))
 }
 
-async fn compile_pa_system_prompt(ctx: &Ctx, profile: &PaCognitiveProfile) -> String {
-    let mut prompt = String::from(concat!(
+fn prompt_confirmed(receipt: &Value) -> bool {
+    receipt["runtime"] != "dsh" || receipt["system_prompt_applied"] == true
+}
+
+pub(super) fn routing_profile(store: &super::store::Store) -> Option<PaCognitiveProfile> {
+    Some(load(store).ok()?.1.profile)
+}
+
+pub(super) fn effective_dod(hub: &Hub) -> super::pa_home::Result<Value> {
+    Ok(json!(PaProfilePromptSlice::capture(&git_profile(hub)?, &hub.store).dod_rules))
+}
+
+pub(super) const CHIEF_RULES: &str = concat!(
         "你是 PA，用户的跨设备私人助手兼伙伴团队幕僚长。重活按专长调度伙伴。\n",
         "铁律：PA 严禁亲自改写代码、执行构建或自开执行子会话；一切调研、开发、UI（由负责伙伴调度 gemini-4-neon）与修复任务一律经 pa_partner_dispatch 委派专职伙伴，PA 只负责调度、验收与向用户汇报。\n",
         "L1：命中已有品位卡或 DoD 的常规选择直接执行并在汇报留痕。\n",
@@ -996,7 +1007,10 @@ async fn compile_pa_system_prompt(ctx: &Ctx, profile: &PaCognitiveProfile) -> St
         "用 pa_partner_dispatch 的 ask 模式询问主会话，用 task 模式派独立任务并传递品位和 DoD。",
         "pa_delivery_review 的 pass 只能在 evidence 中逐字复制伙伴原始回报正文（不含状态行）或任务板 detail、reason 的连续完整证据行，保留原换行，不加引号、标题或总结。不得推算、模拟或编造未报告的命令、输出或退出码。空泛声称已检查、缺测试或 DoD 证据时必须用 return 退回原伙伴。仅在工具确认通过后向用户另行总结。\n",
         "收到 peer_reply 先对照 DoD 初审。漏跑测试、UI 缺真实宿主截图或违反红线时打回返工，达标后精炼汇报。\n"
-    ));
+    );
+
+async fn compile_pa_system_prompt(ctx: &Ctx, profile: &PaCognitiveProfile) -> String {
+    let mut prompt = String::from(CHIEF_RULES);
     let hub = ctx.node_hub.lock().upgrade();
     if let Some(hub) = hub.as_ref() {
         prompt.push_str(&super::pa_home::prompt(hub).replace('\0', ""));
@@ -1133,7 +1147,7 @@ async fn apply_runtime(
         let slice = PaProfilePromptSlice::capture(&previous.profile, store);
         let mut prompt_profile = previous.profile.clone();
         prompt_profile.dod_rules.clone_from(&slice.dod_rules);
-        snapshot = Some(slice);
+
         let receipt = hosted::create_dispatched_session(ctx.clone(), json!({
             "idempotency_key": remote_revision.as_ref().map(|revision| format!("pa-runtime-{revision}")),
             "title": super::pa_identity::name(ctx),
@@ -1145,12 +1159,14 @@ async fn apply_runtime(
             "cwd": pa_cwd(ctx)?,
             "system_prompt": compile_pa_system_prompt(ctx, &prompt_profile).await,
         })).await?;
+        if prompt_confirmed(&receipt) { snapshot = Some(slice); }
         session_id = Some(receipt["id"].as_u64().ok_or_else(|| fail("missing PA session id"))?.to_string());
     }
     let _write = WRITES.lock().await;
     let (revision, mut state) = load(store)?;
     state.pa_session_marker = session_id.clone();
     state.pa_main_session_id = session_id;
+    if rotated && snapshot.is_none() { state.injected_profile_snapshot = None; state.injected_profile_version = 0; }
     if let Some(snapshot) = snapshot {
         state.injected_profile_snapshot = Some(snapshot);
         state.injected_profile_version = previous.profile.version;
@@ -1221,6 +1237,7 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
         let routing = super::memory_routing::Routing::new(hub, &crate::resolve_memory_root());
         !private_host_session(hub, &routing.session_aliases(id), routing.session_workspace(id).unwrap_or(""))
     });
+    let existing = current.is_some();
     let receipt = if let Some(id) = current {
         let previous = state.injected_profile_snapshot.unwrap_or_default();
         let prompt = if reinject {
@@ -1307,8 +1324,13 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
     state.pa_session_marker = Some(session_id.to_string());
     state.pa_main_session_id = Some(session_id.to_string());
     state.awaiting_rotated_turn = false;
-    state.injected_profile_version = injected_version;
-    state.injected_profile_snapshot = Some(injected);
+    if existing || prompt_confirmed(&receipt) {
+        state.injected_profile_version = injected_version;
+        state.injected_profile_snapshot = Some(injected);
+    } else {
+        state.injected_profile_snapshot = None;
+        state.injected_profile_version = 0;
+    }
     if state.default_backend_key.is_none() {
         state.default_backend_key = session_backend(&receipt);
     }
@@ -1481,6 +1503,7 @@ async fn sync_profile(ctx: &Ctx, store: &super::store::Store) -> Result<PaCognit
                 || before.private_scopes != state.profile.private_scopes
                 || before.episode_tombstones != state.profile.episode_tombstones
             {
+                if before.dod_rules != state.profile.dod_rules { super::pa_home::refresh_rules(&hub); }
                 super::pa_git_sync::changed(&hub);
             }
         }
@@ -1605,6 +1628,7 @@ pub(crate) async fn update_profile(
     }
     PaCognitiveProfile::validate_taste_slots(&state.profile.taste_slots)
         .map_err(|error| ApiError::BadRequest(error.into()))?;
+    let dod_changed = input.dod_rules.is_some();
     let rules = input.dod_rules.unwrap_or_default();
     if rules.iter().any(|r| {
         r.id.trim().is_empty() || r.task_type.trim().is_empty() || r.rule.trim().is_empty()
@@ -1666,6 +1690,7 @@ pub(crate) async fn update_profile(
     drop(_write);
     let hub = ctx.node_hub.lock().upgrade();
     if let Some(hub) = hub {
+        if dod_changed { super::pa_home::refresh_rules(&hub); }
         super::pa_git_sync::changed(&hub);
     }
     let mut profile = sync_profile(&ctx, &local.store).await?;
@@ -2562,6 +2587,12 @@ pub(crate) async fn activity_batch(ctx: &Ctx) -> Option<ActivityBatch> {
 mod profile_delta_tests {
     use super::*;
     use kode_relay_protocol::PaTasteSlot;
+
+    #[test]
+    fn confirms_only_acknowledged_dsh_context() {
+        assert!(!prompt_confirmed(&json!({"runtime":"dsh"})));
+        assert!(prompt_confirmed(&json!({"runtime":"dsh","system_prompt_applied":true})));
+    }
 
     #[test]
     fn emits_changed_rules_once() {

@@ -6,6 +6,7 @@
 mod projector;
 pub(super) mod pa_audit;
 mod store;
+pub(super) mod pa_decision_journal;
 mod tools;
 mod fswatch;
 mod ui;

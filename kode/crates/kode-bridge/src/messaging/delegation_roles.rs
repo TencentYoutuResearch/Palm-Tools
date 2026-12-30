@@ -649,5 +649,6 @@ pub(super) fn apply_pa_config_mode(
         (key, current["revision"].as_u64().unwrap_or(0), payload),
         (&version_key, version["revision"].as_u64().unwrap_or(0), json!(if local { previous_version + 1 } else { patch.version })),
     ])?;
+    if key == "pa-dod" { super::pa_home::refresh_rules(hub); }
     Ok(())
 }

@@ -648,6 +648,16 @@ pub(super) fn review(hub: &Hub, id: &str, action: Review) -> Result<TaskRecord> 
 pub(super) fn review_at_version(
     hub: &Hub, id: &str, action: Review, expected: Option<i64>, pa_review: bool,
 ) -> Result<TaskRecord> {
+    let task = apply_review(hub, id, action, expected, pa_review)?;
+    let action = match action {
+        Review::Approve => "approve", Review::Ignore => "ignore_demote",
+        Review::Trust => "trust_category_l3", Review::Draft => "draft_worktree",
+    };
+    super::pa_decision_journal::record(hub, &task, "proposal_reviewed", action, "");
+    Ok(task)
+}
+
+fn apply_review(hub: &Hub, id: &str, action: Review, expected: Option<i64>, pa_review: bool) -> Result<TaskRecord> {
     let _gate = hub.ext.approval_gate.lock();
     let store = &hub.ext.store;
     super::super::pa_git_sync::changed(hub);
