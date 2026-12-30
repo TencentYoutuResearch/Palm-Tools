@@ -33,6 +33,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include desktop-navigation.js
   // @include bot-status.js
   // @include bot-profile.js
+  // @include partner-topbar.js
   // @include bot-watches.js
   // @include bot-connectors.js
   // @include bot-board.js

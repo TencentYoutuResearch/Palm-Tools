@@ -98,6 +98,8 @@ pub struct SessionInfo {
     pub title: String,
     pub runtime: String,
     pub online: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
     pub updated_at: u64,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]

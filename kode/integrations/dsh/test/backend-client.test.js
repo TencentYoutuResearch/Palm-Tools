@@ -62,8 +62,57 @@ test('worktree ledger and sync endpoints receive an extended timeout budget', as
     await api.call('/api/v1/messaging/worktrees')
     await api.call('/api/v1/messaging/worktrees?repo=%2Ftmp%2Frepo')
     await api.call('/api/v1/messaging/worktrees/sync-primary', { repo_path: '/tmp/repo' })
+    await api.call('/api/v1/messaging/worktrees/create', { repo_path: '/tmp/repo' })
     await api.call(path)
-    assert.deepEqual(seen, [180000, 180000, 45000, 15000])
+    assert.deepEqual(seen, [180000, 180000, 45000, 60000, 15000])
+  } finally {
+    AbortSignal.timeout = originalTimeout
+  }
+})
+
+test('kode_sessions_create and bot_task_update receive aligned extended timeout budgets', async () => {
+  const seen = []
+  const originalTimeout = AbortSignal.timeout
+  AbortSignal.timeout = ms => {
+    seen.push(ms)
+    return originalTimeout(ms)
+  }
+  try {
+    const api = new BackendClient('http://localhost:47870', 'test-token', {
+      fetch: async () => Response.json({ ok: true }),
+    })
+    await api.call('/api/v1/messaging/session-tools/call', {
+      name: 'kode_sessions_create',
+      arguments: { title: 'Feat-Test', task: 'Run', idempotency_key: 'k1' },
+    })
+    await api.call('/api/v1/messaging/session-tools/call', {
+      name: 'kode_sessions_create',
+      arguments: { title: 'Feat-WT', task: 'Run', worktree: true, idempotency_key: 'k2' },
+    })
+    await api.call('/api/v1/messaging/session-tools/call', {
+      name: 'bot_task_update',
+      arguments: { title: 'Track', status: 'in_progress' },
+    })
+    await api.call('/api/v1/messaging/workbench/bot-tasks', {
+      action: 'upsert',
+      task: { bot: 'bot_1', title: 'Track', status: 'in_progress' },
+    })
+    await api.call('/api/v1/messaging/workbench/bot-tasks', {
+      action: 'approve',
+      id: 'task-1',
+    })
+    await api.call('/api/v1/messaging/messages', {
+      managed_assignment: true,
+      target: { node_id: 'local', session_id: 's1' },
+      content: 'Task',
+      idempotency_key: 'k3',
+    })
+    await api.call('/api/v1/messaging/messages', {
+      target: { node_id: 'local', session_id: 's1' },
+      content: 'Regular',
+      idempotency_key: 'k4',
+    })
+    assert.deepEqual(seen, [60000, 90000, 30000, 30000, 330000, 30000, 15000])
   } finally {
     AbortSignal.timeout = originalTimeout
   }

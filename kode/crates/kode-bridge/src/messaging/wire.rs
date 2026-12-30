@@ -74,6 +74,7 @@ mod tests {
             title: "Title".into(),
             runtime: "dsh".into(),
             online: true,
+            archived: false,
             updated_at: 42,
         };
         let value: Value = serde_json::from_str(

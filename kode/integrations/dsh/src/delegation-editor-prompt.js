@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { summarizeBotDelegation } from './session-search.js'
 
 export const DELEGATION_EDITOR_SKILL = new URL('../assets/skills/kode-delegation-editor/SKILL.md', import.meta.url)
 
@@ -19,9 +20,10 @@ export async function delegationEditorPrompt({ profiles = [], bots = [], roles =
       name: row.name,
       ...(row.tagline ? { tagline: row.tagline } : {}),
       available: !(row.archived === true || row.disabled === true || row.deleted === true || row.unavailable === true),
+      delegation: summarizeBotDelegation(row.delegation),
     })),
     roles,
   }
-  const opening = '我想通过对话配置或调整当前的委派职责列表，请先简述现有配置概况，再帮我整理变更提案。'
+  const opening = '我想通过对话配置或调整全局或单个伙伴的委派职责配置，请先简述现有配置概况，再帮我整理变更提案。'
   return `${skill.replace(/^---[\s\S]*?---\s*/, '')}\n\n## 上下文\n\n\`\`\`json\n${JSON.stringify(context, null, 2)}\n\`\`\`\n\n${opening}`
 }

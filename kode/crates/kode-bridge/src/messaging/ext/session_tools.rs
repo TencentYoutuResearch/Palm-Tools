@@ -904,7 +904,12 @@ async fn session_policy(
     let (roles, policy) = tokio::join!(delegation_roles::catalog(hub, bot), settings.delegation_policy(hub));
     if let (Ok(roles), Ok(policy)) = (roles, policy) {
         let auto_trigger = !roles.is_empty() && !child && policy.auto_scope.auto_triggers_session(bot.is_some(), bot_override);
-        value["delegationRoles"] = json!(roles);
+        // A positive inherited budget explicitly allows another delegation hop.
+        if !child || (depth_meta.remaining_depth.is_some_and(|rem| rem > 0)
+            && depth_meta.delegation_depth.is_some_and(|depth| depth < MAX_DELEGATION_DEPTH))
+        {
+            value["delegationRoles"] = json!(roles);
+        }
         value["delegationAutoScope"] = json!(policy.auto_scope);
         value["delegationAutoTrigger"] = json!(auto_trigger);
         if auto_trigger {
