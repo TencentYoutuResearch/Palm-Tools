@@ -753,7 +753,8 @@ mod tests {
         request(&disabled, "PUT", json!({"remote":remote,"inherit_memory_remote":false})).await.unwrap();
         let status = request(&disabled, "PUT", json!({"backup_pa":false})).await.unwrap();
         assert_eq!(status["inherit_memory_remote"], false);
-        assert_eq!(status["remote"], json!(remote));
+        let reported = std::path::Path::new(status["remote"].as_str().unwrap());
+        assert_eq!(reported.canonicalize().unwrap(), remote.canonicalize().unwrap());
         assert!(request(&disabled, "POST", Value::Null).await.unwrap_err().1.contains("disabled"));
         for branch in ["-upload-pack", "bad branch", "a..b", "a~1", "a:b"] {
             assert_eq!(

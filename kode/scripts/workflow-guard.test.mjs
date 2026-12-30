@@ -26,6 +26,13 @@ test('the committed workflows pass the guard', () => {
   assert.deepEqual(guard(), []);
 });
 
+test('only Windows gets the longer headless CLI timeout', () => {
+  const timeout = committed.ci.jobs.headless['timeout-minutes'];
+  for (const [os, minutes] of [['windows-latest', 75], ['ubuntu-latest', 45], ['macos-15', 45]]) {
+    assert.equal(value(timeout, { matrix: { os } }), minutes);
+  }
+});
+
 // Ground truth for the expression evaluator: these are the `needs` results of
 // runs 51756612793, 51764300333, 51740724243 and 51769796887 and whether the
 // notice job of that time ran, read from the jobs and step logs.
