@@ -33,6 +33,7 @@ import '../../l10n/app_strings.dart';
 import '../../platform/app_version.dart';
 import '../../protocol/attachments.dart';
 import '../../protocol/protocol.dart';
+import '../../state/pa_providers.dart' show paIdentityProvider;
 import '../../state/providers.dart';
 import '../theme.dart';
 import '../glass.dart';
@@ -63,10 +64,12 @@ import 'transcript_widgets.dart';
 /// What communication cards need from the screen: names and incoming envelopes.
 class _RelayContext {
   final String currentTitle;
+  final bool isPaSession;
   final List<SessionDto> sessions;
   final List<String> incomingTexts;
   const _RelayContext({
     required this.currentTitle,
+    this.isPaSession = false,
     required this.sessions,
     required this.incomingTexts,
   });
@@ -1920,10 +1923,16 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     final modelLabel = effort == null || effort.isEmpty
         ? model
         : '$model · ${ReasoningEffortOption.displayLabel(effort)}';
-    final summaryTitle = summary?.title ?? '';
+    final summaryTitle = summary?.title.trim() ?? '';
+    final isPaSession = summary?.paMain == true;
+    final paFallbackTitle = isPaSession
+        ? ref.watch(paIdentityProvider.select((id) => id.name))
+        : null;
     final displayTitle = metaTitle.isNotEmpty
         ? metaTitle
-        : (summaryTitle.isNotEmpty ? summaryTitle : 'Untitled session');
+        : (summaryTitle.isNotEmpty
+              ? summaryTitle
+              : (paFallbackTitle ?? 'Untitled session'));
     final cwd = summary?.cwd?.trim();
     // One semantic state for the header, avatar, composer and list; the live WS
     // status only overrides the reported wire status.
@@ -2013,6 +2022,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         ref.read(sessionsProvider).valueOrNull ?? const <SessionDto>[];
     final relay = _RelayContext(
       currentTitle: displayTitle,
+      isPaSession: isPaSession,
       sessions: sessionList,
       incomingTexts: _cachedIncomingTexts,
     );
@@ -2461,6 +2471,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           return RelayMessageCard(
             relay: Map<String, dynamic>.from(incoming),
             currentTitle: relay.currentTitle,
+            isPaSession: relay.isPaSession,
             sessions: relay.sessions,
             timestamp: (item.payload['timestamp_ms'] as num?)?.toInt(),
           );
@@ -2506,6 +2517,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           return SessionToolCard(
             payload: item.payload,
             currentTitle: relay.currentTitle,
+            isPaSession: relay.isPaSession,
             sessions: relay.sessions,
           );
         }

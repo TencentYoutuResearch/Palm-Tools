@@ -17,6 +17,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../../l10n/app_strings.dart';
+import '../../protocol/pa.dart' show defaultPaName;
 import '../../protocol/protocol.dart';
 
 const unavailableSessionName = 'Session name unavailable';
@@ -127,6 +128,7 @@ Map<String, dynamic>? _resultJson(Map<String, dynamic> payload) {
 class RelayMessageCard extends StatelessWidget {
   final Map<String, dynamic> relay;
   final String currentTitle;
+  final bool isPaSession;
   final List<SessionDto> sessions;
   final int? timestamp;
 
@@ -135,6 +137,7 @@ class RelayMessageCard extends StatelessWidget {
     required this.relay,
     required this.currentTitle,
     required this.sessions,
+    this.isPaSession = false,
     this.timestamp,
   });
 
@@ -144,6 +147,10 @@ class RelayMessageCard extends StatelessWidget {
     final copy = AppStrings.of(context).alter;
     final sender = sessionNameFor(relay['from_session'] as String?, sessions);
     final content = relay['content'] as String? ?? '';
+    final trimmedTitle = currentTitle.trim();
+    final resolvedTitle = trimmedTitle.isEmpty
+        ? (isPaSession ? defaultPaName : unavailableSessionName)
+        : trimmedTitle;
     final time = timestamp == null || timestamp! <= 0
         ? null
         : MaterialLocalizations.of(context).formatTimeOfDay(
@@ -156,9 +163,7 @@ class RelayMessageCard extends StatelessWidget {
       children: [
         _Heading(
           from: sender == unavailableSessionName ? copy.unknown : sender,
-          to: currentTitle == 'PA'
-              ? currentTitle
-              : '${currentTitle.isEmpty ? unavailableSessionName : currentTitle} (current)',
+          to: isPaSession ? resolvedTitle : '$resolvedTitle (current)',
           trailing: time,
         ),
         const SizedBox(height: 4),
@@ -176,6 +181,7 @@ class RelayMessageCard extends StatelessWidget {
 class SessionToolCard extends StatefulWidget {
   final Map<String, dynamic> payload;
   final String currentTitle;
+  final bool isPaSession;
   final List<SessionDto> sessions;
 
   const SessionToolCard({
@@ -183,6 +189,7 @@ class SessionToolCard extends StatefulWidget {
     required this.payload,
     required this.currentTitle,
     required this.sessions,
+    this.isPaSession = false,
   });
 
   @override
@@ -213,9 +220,10 @@ class _SessionToolCardState extends State<SessionToolCard> {
               .toString()
         : relay['content'] as String? ?? '';
     final target = relay['session_id'] as String?;
-    final current = widget.currentTitle.isEmpty
-        ? unavailableSessionName
-        : widget.currentTitle;
+    final trimmedCurrent = widget.currentTitle.trim();
+    final current = trimmedCurrent.isEmpty
+        ? (widget.isPaSession ? defaultPaName : unavailableSessionName)
+        : trimmedCurrent;
     final result = _resultJson(widget.payload);
     final created = relay['op'] == 'create'
         ? (result?['title'] as String? ??
@@ -266,7 +274,7 @@ class _SessionToolCardState extends State<SessionToolCard> {
         if (target != null) ...[
           const SizedBox(height: 6),
           _Heading(
-            from: '$current (current)',
+            from: widget.isPaSession ? current : '$current (current)',
             to: sessionNameFor(target, widget.sessions),
           ),
         ],

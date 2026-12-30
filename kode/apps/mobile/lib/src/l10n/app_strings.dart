@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../../l10n/pa_strings.dart';
 import '../protocol/bot_tasks.dart';
+import '../protocol/pa.dart' show defaultPaName;
 
 /// Mobile copy selected from the device language.
 ///
@@ -220,7 +221,8 @@ class AppStrings {
   String get paAlterTabIdentity => _zh ? '形象与同步' : 'Identity & Git';
   String get paIdentitySectionTitle => _zh ? '替身形象' : 'Identity';
   String get paIdentityNameLabel => _zh ? '替身名称' : 'Display name';
-  String get paIdentityNameHint => _zh ? '留空重置为 PA' : 'Leave empty for PA';
+  String get paIdentityNameHint =>
+      _zh ? '留空重置为 $defaultPaName' : 'Leave empty for $defaultPaName';
   String get paIdentityAvatarLabel => _zh ? '头像选择' : 'Avatar';
   String get paIdentityAvatarDefault => _zh ? '默认星芒' : 'Starburst';
   String get paIdentityAvatarCustomHint =>
