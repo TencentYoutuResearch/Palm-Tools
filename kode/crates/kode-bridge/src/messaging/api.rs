@@ -96,6 +96,8 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
 
         .route("/api/v1/messaging/workbench/agent-versions", post(agent_versions))
         .route("/api/v1/messaging/workbench/agent-hub", get(agent_hub).post(change_agent_hub))
+        .route(super::mcp_auth_broker::BROKER_API_PATH, post(mcp_broker))
+        .route(super::mcp_auth_broker::CALLBACK_PATH, get(mcp_broker_oauth_callback))
         .route("/api/v1/messaging/workbench/handoff", post(handoff))
         .route("/api/v1/messaging/workbench/handoff/history", post(handoff_history))
         .route("/api/v1/messaging/workbench/handoff/pending", get(handoff_pending))
@@ -347,6 +349,22 @@ async fn model_quota(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Qu
 async fn model_usage(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<crate::model_usage::ModelUsageQuery>) -> Response {
     if let Err(error) = admin(&hub, &h) { return error.into_response(); }
     crate::get_model_usage(Query(query)).await.into_response()
+}
+async fn mcp_broker(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    Ok(Json(
+        super::mcp_auth_broker::execute_admin_action(&hub, &h, body).await?,
+    ))
+}
+async fn mcp_broker_oauth_callback(
+    State(hub): State<Arc<Hub>>,
+    Query(query): Query<super::mcp_auth_broker::OAuthCallbackQuery>,
+) -> Response {
+    super::mcp_auth_broker::oauth_callback_response(&hub, query).await
 }
 async fn own_session(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
     let Principal::Session(id) = auth(&hub, &h)? else {
