@@ -1389,6 +1389,17 @@ mod tests {
         (command.into(), args.into_iter().map(String::from).collect())
     }
 
+    #[test]
+    fn noop_cli_accepts_appended_resume_flags() {
+        let (command, args) = noop_cli();
+        let status = std::process::Command::new(command)
+            .args(args)
+            .args(["--model", "gpt-test", "resume", "fixture"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
     #[tokio::test]
     async fn t_cli_session_restore_keeps_uuid_model_and_requested_permission() {
         let config = crate::config::Config::default();
