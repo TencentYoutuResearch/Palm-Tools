@@ -2194,7 +2194,16 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const ValueKey('pa-chat-voice-button')), findsOneWidget);
+      final voice = find.byKey(const ValueKey('pa-chat-voice-button'));
+      expect(tester.getSize(voice), const Size(44, 46));
+      final mic = tester.getRect(find.descendant(
+        of: voice, matching: find.byIcon(Icons.mic_none_rounded),
+      ));
+      final badge = tester.getRect(find.descendant(
+        of: voice, matching: find.byType(Text),
+      ));
+      expect(badge.left, greaterThan(mic.center.dx + 4));
+      expect(badge.top, greaterThan(mic.center.dy + 4));
       await tester.tap(find.byKey(const ValueKey('pa-chat-voice-button')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
