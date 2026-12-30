@@ -193,7 +193,10 @@ pub(super) fn save_config(dir: &Path, c: &mut Value) -> Result<()> {
 }
 pub(super) fn persist(dir: &Path, c: &Value) -> Result<()> {
     let mut disk = c.clone();
-    for k in ["home_dir", "avatar_image", "sop_rules_count","taste_slots","taste_meta","episodes","dod_rules","active_threads"] {
+    for k in [
+        "home_dir", "avatar_image", "background_image", "background_display", "sop_rules_count",
+        "taste_slots", "taste_meta", "episodes", "dod_rules", "active_threads",
+    ] {
         disk.as_object_mut().unwrap().remove(k);
     }
     write(dir, "pa.json", &disk.to_string())
@@ -328,7 +331,7 @@ pub(super) fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Re
                         if v.as_u64().is_some_and(|n| n > 0 && n <= 10000) => {}
                     "reflection_cron" if Cron::parse(v.as_str().unwrap_or("")).is_ok() => {}
                     "name" | "avatar" => {}
-                    "private_scopes" | "avatar_image"
+                    "private_scopes" | "avatar_image" | "background_image" | "background_display"
                     | AVATAR_DEFAULT_MIGRATED
                     | "sop_rules_count"
                     | "home_dir"
@@ -349,6 +352,7 @@ pub(super) fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Re
             persist(&dir, &c)?;
         }
         super::pa_identity::decorate(&dir, &mut c);
+        super::pa_identity::project_scene(hub, &mut c);
         return Ok(c);
     }
     if let Some(name) = path.strip_prefix("files/") {
@@ -652,6 +656,8 @@ fn fingerprint(v: &Value) -> String {
             v["name"],
             v["avatar"],
             v["avatar_image"],
+            v["background_display"],
+            v["background_image"],
             v["sop_rules_count"],
             v["proxy_enabled"],v["default_autonomy_cap"],v["audit_github_prs"],
             v["auto_audit_on_delivery"],
@@ -693,6 +699,7 @@ fn apply_remote(hub: &Hub, path: &str, sent: &Value, incoming: &Value, version: 
     };
     if path == "config" {
         super::pa_identity::decorate(&dir, &mut current);
+        super::pa_identity::project_scene(hub, &mut current);
     }
     if current == updated {
         current["version"] = json!(version.max(current["version"].as_i64().unwrap_or_default()));
@@ -709,6 +716,18 @@ fn apply_remote(hub: &Hub, path: &str, sent: &Value, incoming: &Value, version: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inline_avatar_uses_image_store_but_paths_are_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = json!({"avatar":"data:image/png;base64,iVBORw0KGgo="});
+        super::super::pa_identity::normalize(&mut config).unwrap();
+        super::super::pa_identity::decorate(tmp.path(), &mut config);
+        assert_eq!(config["avatar_image"]["mime"], "image/png");
+        for invalid in ["/private/file.png", "data:image/png;base64,!!!"] {
+            assert!(super::super::pa_identity::normalize(&mut json!({"avatar":invalid})).is_err());
+        }
+    }
+
     #[test]
     fn malformed_blocks_preserve_handwritten_content() {
         for raw in [
@@ -792,6 +811,12 @@ mod tests {
         assert_eq!(loaded["avatar"], DEFAULT_PA_AVATAR);
         assert_eq!(loaded[AVATAR_DEFAULT_MIGRATED], true);
         assert!(pristine("config", &loaded));
+        assert_eq!(loaded["background_display"], "still");
+        assert_eq!(loaded["background_image"]["mime"], "image/webp");
+        assert!(disk.get("background_image").is_none());
+        let index = hub.store.document("session-index").unwrap();
+        hub.store.save_documents([("session-index", index["revision"].as_u64().unwrap(),
+            json!({"presentation":{"interface":{"avatarBackground":"off"}}}))]).unwrap();
 
         let state = super::super::pa_local::state(axum::Extension(ctx))
             .await
@@ -799,6 +824,8 @@ mod tests {
             .0;
         assert_eq!(state["avatar"], DEFAULT_PA_AVATAR);
         assert_eq!(state["pa_state"]["avatar"], DEFAULT_PA_AVATAR);
+        assert_eq!(state["pa_state"]["background_display"], "off");
+        assert!(state["background_image"].is_null());
     }
 
     #[tokio::test]

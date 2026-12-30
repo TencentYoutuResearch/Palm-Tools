@@ -244,7 +244,7 @@ impl AvatarImages {
         cached_image_ref(&path)
     }
 
-    fn named_image(&self, id: &str, stem: &str) -> Option<Value> {
+    pub(super) fn named_image(&self, id: &str, stem: &str) -> Option<Value> {
         self.roots(id).find_map(|root| {
             let base = root.join(id);
             STILL_EXTENSIONS.iter().find_map(|ext| {

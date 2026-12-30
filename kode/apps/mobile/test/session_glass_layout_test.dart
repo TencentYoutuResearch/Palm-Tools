@@ -6,7 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kode_mobile/src/ui/sessions/session_glass_layout.dart';
 
 void main() {
-  testWidgets('bottom fade covers the child bar and growing composer', (
+  testWidgets('wallpaper remains visible behind the child bar and growing composer', (
     tester,
   ) async {
     for (final height in [60.0, 132.0]) {
@@ -54,7 +54,11 @@ void main() {
       });
       int pixel(int x, int y) =>
           image!.getUint32(4 * (y * scene.size.width.toInt() + x));
-      expect(pixel(100, barTop - 24), 0xffffffff);
+      for (var y = barTop - 40; y < scene.size.height; y++) {
+        final tint = pixel(100, y) >> 24;
+        expect(tint, lessThan(80));
+        expect((tint - (pixel(100, y - 1) >> 24)).abs(), lessThan(4));
+      }
       // The final message still paints above the wallpaper mask.
       expect(pixel(20, barTop - 30), isNot(pixel(100, barTop - 30)));
     }
