@@ -2265,9 +2265,8 @@ mod tests {
     fn tcodex_resume_lookup_and_history_use_the_separate_root() {
         let root = std::env::temp_dir().join(format!("kode-tcodex-home-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
-        let old_home = std::env::var_os("HOME");
+        let old_home = jsonl_tail::TEST_PROFILE.replace(Some(root.clone()));
         let old_codex_home = std::env::var_os("CODEX_HOME");
-        std::env::set_var("HOME", &root);
         std::env::remove_var("CODEX_HOME");
         let sid = "11111111-1111-4111-8111-111111111111";
         let cwd = Path::new("/tmp/example-workspace");
@@ -2295,11 +2294,7 @@ mod tests {
         let tcodex_history = tcodex.list_sessions(cwd);
         let codex_history = codex.list_sessions(cwd);
         let name = codex_title::read_thread_name(&root.join(".tcodex/state_5.sqlite"), sid);
-        // Restore HOME before asserting, so failures don't leak into other tests.
-        match old_home {
-            Some(home) => std::env::set_var("HOME", home),
-            None => std::env::remove_var("HOME"),
-        }
+        jsonl_tail::TEST_PROFILE.replace(old_home);
         match old_codex_home {
             Some(home) => std::env::set_var("CODEX_HOME", home),
             None => std::env::remove_var("CODEX_HOME"),
