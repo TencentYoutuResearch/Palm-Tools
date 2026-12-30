@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
     sync::Mutex,
 };
@@ -255,7 +255,7 @@ fn command(path: PathBuf) -> Command {
     c
 }
 async fn rpc_read(
-    lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    lines: &mut tokio::io::Lines<impl tokio::io::AsyncBufRead + Unpin>,
     id: i64,
 ) -> Option<Value> {
     while let Ok(Some(line)) = lines.next_line().await {
@@ -394,18 +394,222 @@ fn rollout_cache(backend: &str, home: &Path) -> Option<BackendQuota> {
     }
     None
 }
-async fn agy_probe(path: PathBuf) -> Option<BackendQuota> {
-    let out = command(path)
+fn agy_unavailable(message: &str) -> BackendQuota {
+    let mut q = quota("antigravity", "cli");
+    q.status = "unavailable".into();
+    q.message = Some(message.into());
+    q
+}
+
+fn agy_failure(stderr: &[u8]) -> BackendQuota {
+    // Map known diagnostics to fixed messages so provider output (including
+    // account identifiers or credentials) never reaches the quota endpoint.
+    let diagnostic =
+        String::from_utf8_lossy(&stderr[..stderr.len().min(4096)]).to_ascii_lowercase();
+    let message = if diagnostic.contains("not currently available in your location") {
+        "Antigravity is not currently available in your location."
+    } else if diagnostic.contains("eligibility check failed")
+        || diagnostic.contains("not eligible for antigravity")
+    {
+        "Antigravity account eligibility check failed."
+    } else {
+        "Antigravity CLI could not retrieve quota."
+    };
+    agy_unavailable(message)
+}
+
+fn agy_acp_parse(text: &str) -> Option<BackendQuota> {
+    let (_, section) = text.split_once("\n### Quota\n")?;
+    let mut q = quota("antigravity", "acp");
+    let mut group = None;
+    for line in section.lines() {
+        if line.starts_with("### ") {
+            break;
+        }
+        let line = line.trim();
+        if let Some(heading) = line.strip_prefix("- **").and_then(|s| s.strip_suffix("**")) {
+            group = match heading {
+                "Gemini Models" => Some(("gemini", heading)),
+                "Claude and GPT models" => Some(("claude-gpt", heading)),
+                _ => None,
+            };
+            continue;
+        }
+        let Some((group_id, group_label)) = group else {
+            continue;
+        };
+        for (prefix, label, minutes) in [
+            ("- Weekly Limit Remaining: ", "Weekly", 10080),
+            ("- Five Hour Limit Remaining: ", "5h", 300),
+        ] {
+            let Some((percent, _)) = line.strip_prefix(prefix).and_then(|s| s.split_once('%'))
+            else {
+                continue;
+            };
+            let Ok(percent) = percent.parse::<f64>() else {
+                continue;
+            };
+            let id = format!("{group_id}-{minutes}");
+            if (0.0..=100.0).contains(&percent) && !q.windows.iter().any(|w| w.id == id) {
+                // The human-readable reset suffix can have ambiguous zone abbreviations.
+                q.windows.push(window(
+                    id,
+                    label.into(),
+                    Some(group_label.into()),
+                    100.0 - percent,
+                    Some(minutes),
+                    None,
+                ));
+            }
+        }
+    }
+    (!q.windows.is_empty()).then_some(q)
+}
+
+#[cfg(unix)]
+struct AgyProcessGroup(Option<u32>);
+
+#[cfg(unix)]
+impl Drop for AgyProcessGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            // SAFETY: This PID leads the dedicated group created below.
+            unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+        }
+    }
+}
+
+async fn agy_acp_probe(path: PathBuf) -> Option<BackendQuota> {
+    let cwd = tempfile::tempdir().ok()?;
+    let mut cmd = command(path);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let mut child = cmd
+        .arg("acp")
+        .current_dir(cwd.path())
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    #[cfg(unix)]
+    let group = AgyProcessGroup(child.id());
+
+    let result = tokio::time::timeout(Duration::from_secs(8), async {
+        let mut input = child.stdin.take()?;
+        let mut lines = BufReader::new(child.stdout.take()?.take(1024 * 1024)).lines();
+        for (id, method, params) in [
+            (
+                1,
+                "initialize",
+                json!({"protocolVersion":1,"clientCapabilities":{}}),
+            ),
+            (2, "session/new", json!({"cwd":cwd.path(),"mcpServers":[]})),
+        ] {
+            let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+            input
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .ok()?;
+            if id == 1 && rpc_read(&mut lines, id).await?["protocolVersion"].as_i64() != Some(1) {
+                return None;
+            }
+        }
+        let mut session_id = None;
+        let mut commands_session = None;
+        let mut sent = false;
+        let mut report = String::new();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            match v["id"].as_i64() {
+                Some(2) => session_id = Some(string(&v["result"]["sessionId"])?),
+                Some(3) if sent => {
+                    return (v["result"]["stopReason"].as_str() == Some("end_turn"))
+                        .then(|| agy_acp_parse(&report))
+                        .flatten();
+                }
+                _ if v.get("id").is_some() && v.get("method").is_some() => return None,
+                _ => {}
+            }
+            if v["method"] == "session/update" {
+                let params = &v["params"];
+                let update = &params["update"];
+                match update["sessionUpdate"].as_str() {
+                    Some("available_commands_update") if !sent => {
+                        if update["availableCommands"]
+                            .as_array()?
+                            .iter()
+                            .any(|command| {
+                                command["name"] == "usage"
+                                    && command["description"]
+                                        == "Show session token usage and account quota"
+                            })
+                        {
+                            commands_session = string(&params["sessionId"]);
+                        }
+                    }
+                    Some("agent_message_chunk")
+                        if sent && params["sessionId"].as_str() == session_id.as_deref() =>
+                    {
+                        if let Some(text) = update["content"]["text"].as_str() {
+                            report.push_str(text);
+                        }
+                    }
+                    Some("tool_call") if sent => return None,
+                    _ => {}
+                }
+            }
+            if !sent && session_id.is_some() && session_id == commands_session {
+                let request = json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{
+                    "sessionId":session_id,"prompt":[{"type":"text","text":"/usage"}]
+                }});
+                input
+                    .write_all(format!("{request}\n").as_bytes())
+                    .await
+                    .ok()?;
+                sent = true;
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten();
+
+    #[cfg(unix)]
+    drop(group);
+    let _ = child.kill().await;
+    result
+}
+
+async fn agy_probe(path: PathBuf) -> BackendQuota {
+    let output = command(path.clone())
         .args(["usage", "--json"])
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         .stdin(std::process::Stdio::null())
-        .output()
-        .await
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    agy_parse(&serde_json::from_slice(&out.stdout).ok()?)
+        .stderr(std::process::Stdio::piped())
+        .output();
+    let failure = match tokio::time::timeout(Duration::from_secs(8), output).await {
+        Ok(Ok(out)) if out.status.success() => {
+            if let Some(q) = serde_json::from_slice(&out.stdout)
+                .ok()
+                .and_then(|v| agy_parse(&v))
+            {
+                return q;
+            }
+            if out.stderr.is_empty() {
+                agy_unavailable("Antigravity CLI returned no usable quota data.")
+            } else {
+                agy_failure(&out.stderr)
+            }
+        }
+        Ok(Ok(out)) => agy_failure(&out.stderr),
+        Ok(Err(_)) => agy_unavailable("Could not run the Antigravity CLI."),
+        Err(_) => agy_unavailable("Antigravity quota request timed out."),
+    };
+    agy_acp_probe(path).await.unwrap_or(failure)
 }
 fn copilot_probe_path(
     config: &Config,
@@ -881,15 +1085,7 @@ pub async fn collect(force: bool) -> BackendQuotaSnapshot {
         .filter(|p| p.is_file())
         .or_else(|| backend_executable(&config, "antigravity", "agy", executable))
     {
-        jobs.spawn(async move {
-            (
-                "antigravity",
-                tokio::time::timeout(Duration::from_secs(8), agy_probe(path))
-                    .await
-                    .ok()
-                    .flatten(),
-            )
-        });
+        jobs.spawn(async move { ("antigravity", Some(agy_probe(path).await)) });
     }
     let copilot_gh = copilot_probe_path(
         &config,
@@ -1139,6 +1335,50 @@ mod tests {
         assert_eq!(q.windows[0].window_minutes, Some(43200));
         assert_eq!(q.windows[0].remaining_percent, 99.);
     }
+    #[test]
+    fn agy_acp_parses_account_windows_only() {
+        let report = "### Session\n- Context: 0 / 1048576 tokens (0%)\n\n### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: 82% (resets 2027-01-05 20:08 CST)\n  - Five Hour Limit Remaining: 87%\n- **Claude and GPT models**\n  - Weekly Limit Remaining: 100%\n  - Five Hour Limit Remaining: 101%";
+        let q = agy_acp_parse(report).unwrap();
+        assert_eq!(q.method, "acp");
+        assert_eq!(q.windows.len(), 3);
+        assert_eq!(q.windows[0].remaining_percent, 82.0);
+        assert_eq!(q.windows[0].window_minutes, Some(10080));
+        assert_eq!(q.windows[1].remaining_percent, 87.0);
+        assert_eq!(q.windows[1].window_minutes, Some(300));
+        assert_eq!(q.windows[2].group.as_deref(), Some("Claude and GPT models"));
+        assert!(agy_acp_parse("### Session\n- Context: 0 / 1048576 tokens (0%)").is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a locally authenticated Antigravity CLI"]
+    async fn agy_live_quota_probe() {
+        let path = executable("agy").expect("agy installed");
+        let q = agy_probe(path).await;
+        assert_eq!(q.status, "ok", "{:?}", q.message);
+        assert!(!q.windows.is_empty());
+        eprintln!(
+            "Antigravity quota method: {}; windows: {}",
+            q.method,
+            q.windows.len()
+        );
+    }
+
+    #[test]
+    fn agy_failure_preserves_region_reason_without_exposing_stderr() {
+        let q = agy_failure(b"Error: Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location. token=secret");
+        assert_eq!(q.backend, "antigravity");
+        assert_eq!(q.status, "unavailable");
+        assert!(q.windows.is_empty());
+        assert_eq!(
+            q.message.as_deref(),
+            Some("Antigravity is not currently available in your location.")
+        );
+        assert_eq!(
+            agy_failure(b"token=secret").message.as_deref(),
+            Some("Antigravity CLI could not retrieve quota.")
+        );
+    }
+
     #[test]
     fn agy_exhausted_default() {
         let q=agy_parse(&json!({"command":{"data":{"groups":[{"name":"Gemini","buckets":[{"id":"a","remaining_fraction":0.5},{"id":"b","reset_time":"2026-12-06T00:00:00Z"},{}]}]}}})).unwrap();
