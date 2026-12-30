@@ -365,6 +365,14 @@ test('selection is independent of activity and avatar motion', () => {
   // Motion guards cover every restored layer.
   assert.match(stylesSource, /\.kode-motion-paused \.kode-bot-work-ring,[\s\S]*?\.kode-motion-paused \.kode-bot-row\.is-selected::after\{animation-play-state:paused !important\}/)
   assert.match(stylesSource, /@media\(prefers-reduced-motion:reduce\)\{\.kode-bot-work-ring,\.kode-bot-work-ring::before,[\s\S]*?\.kode-bot-line\[data-selected=true\]::before\{opacity:0 !important\}/)
+  // Avatar-frame cues: expanded cards keep the status ring, notch it for the dot and tint the frame halo.
+  assert.doesNotMatch(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar>\.kode-agent-avatar-face\{display:none/)
+  assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar\[data-avatar-state=idle\]>\.kode-agent-avatar-face\{display:none;animation:none\}/)
+  assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar\[data-avatar-state=idle\]>\.kode-agent-avatar-face::before\{content:none;animation:none\}/)
+  assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar:not\(\[data-avatar-state=idle\]\)>\.kode-agent-avatar-face\{[^}]*radial-gradient/)
+  assert.match(stylesSource, /\.kode-bot-line:not\(\[data-selected=true\]\):is\(\[data-bot-state=running\],\[data-bot-state=delegating\],\[data-bot-state=awaiting\],\[data-bot-state=done\],\[data-bot-state=failed\]\) \.kode-bot-avatar-frame\{box-shadow:[^}]*color-mix\(in srgb,var\(--kode-bot-ring-base\) 38%,transparent\)\}/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\] \.kode-bot-avatar-frame\{box-shadow:[^}]*color-mix\(in srgb,var\(--kode-bot-ring-base,transparent\) 45%,transparent\)\}/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]:hover \.kode-bot-avatar-frame\{box-shadow:[^}]*0 3px 9px/)
 })
 
 const CHROME_PATH = resolveChrome()
@@ -687,10 +695,10 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
       assert.equal(m0[key].animationName, 'none', `${key} has no animation`)
     }
 
-    // 2b. Expanded .kode-bot-row internal avatar suppresses redundant inner orbit ring while preserving unclipped corner status dot AND its Plan A motion
+    // 2b. Expanded cards keep BOTH the card aura and the avatar status ring, with the corner dot notched in.
     const cardAvatarAudit = await evalJs(`(() => {
       const ids = ['running-sel', 'delegating', 'awaiting-sel', 'done'];
-      return Object.fromEntries(ids.map(id => {
+      const entries = Object.fromEntries(ids.map(id => {
         const row = document.getElementById('row-' + id);
         const av = document.getElementById('card-av-' + id);
         const art = av.querySelector('.kode-agent-avatar-art');
@@ -713,6 +721,8 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
           faceWidth: fr.width,
           faceHeight: fr.height,
           faceRunningAnims: face.getAnimations().length,
+          faceHasNotch: (fcs.maskImage || fcs.webkitMaskImage || '').includes('radial-gradient'),
+          frameShadow: getComputedStyle(row.querySelector('.kode-bot-avatar-frame')).boxShadow,
           artHasNotch: (acs.maskImage || acs.webkitMaskImage || '').includes('radial-gradient'),
           dotDisplay: dcs.display,
           dotAnim: dcs.animationName,
@@ -731,6 +741,8 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
           dotOnAvatarCorner: dr.right >= ar.right - 0.5 && dr.bottom >= ar.bottom - 0.5 && dr.left < ar.right && dr.top < ar.bottom,
         }];
       }));
+      entries.idleFrameShadow = getComputedStyle(document.querySelector('#line-idle-sel .kode-bot-avatar-frame')).boxShadow;
+      return entries;
     })()`)
 
     const expectedCardDotMotion = {
@@ -739,15 +751,23 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
       'awaiting-sel': { anim: 'kode-beacon-double-dot', dur: '2s' },
       done: { anim: 'kode-serene-twinkle-dot', dur: '3.6s' },
     }
+    const expectedCardFaceMotion = {
+      'running-sel': { faceAnim: 'none', beforeContent: '""', beforeAnim: 'kode-aura-gpu-spin' },
+      delegating: { faceAnim: 'none', beforeContent: '""', beforeAnim: 'kode-aura-gpu-spin' },
+      'awaiting-sel': { faceAnim: 'kode-beacon-double', beforeContent: 'none', beforeAnim: 'none' },
+      done: { faceAnim: 'none', beforeContent: '""', beforeAnim: 'kode-serene-twinkle' },
+    }
     for (const id of ['running-sel', 'delegating', 'awaiting-sel', 'done']) {
       const item = cardAvatarAudit[id]
-      assert.equal(item.faceDisplay, 'none', `${id} expanded card hides inner .kode-agent-avatar-face ring`)
-      assert.equal(item.faceAnim, 'none', `${id} expanded card has no face ring animation`)
-      assert.equal(item.faceBeforeContent, 'none', `${id} expanded card suppresses face ::before orbital ring`)
-      assert.equal(item.faceBeforeAnim, 'none', `${id} expanded card has no face ::before animation`)
-      assert.equal(item.faceWidth, 0, `${id} hidden face takes 0px`)
-      assert.equal(item.faceHeight, 0, `${id} hidden face takes 0px`)
-      assert.equal(item.faceRunningAnims, 0, `${id} hidden face has zero active Web Animations`)
+      assert.equal(item.faceDisplay, 'block', `${id} expanded card restores its avatar status ring`)
+      assert.equal(item.faceAnim, expectedCardFaceMotion[id].faceAnim, `${id} avatar ring keeps its original animation`)
+      assert.equal(item.faceBeforeContent, expectedCardFaceMotion[id].beforeContent, `${id} avatar ring ::before layer matches the state`)
+      assert.equal(item.faceBeforeAnim, expectedCardFaceMotion[id].beforeAnim, `${id} avatar ring ::before keeps the original motion`)
+      assert.ok(item.faceWidth > 32 && item.faceHeight > 32, `${id} restored avatar ring surrounds the 32px artwork`)
+      assert.ok(item.faceRunningAnims >= 1 || item.faceBeforeAnim !== 'none', `${id} restored avatar ring has an active CSS animation`)
+      assert.equal(item.faceHasNotch, true, `${id} avatar ring notches around the corner status dot`)
+      assert.match(item.frameShadow, /0px 0px 0px 1px$/, `${id} avatar frame carries its status halo`)
+      assert.notEqual(item.frameShadow, cardAvatarAudit.idleFrameShadow, `${id} avatar frame halo is tinted, not the idle frame`)
       assert.equal(item.artHasNotch, true, `${id} expanded card avatar artwork preserves corner radial notch mask`)
       assert.notEqual(item.dotDisplay, 'none', `${id} expanded card keeps corner status dot visible`)
       assert.equal(item.dotAnim, expectedCardDotMotion[id].anim, `${id} expanded card corner status dot enables Plan A animation`)
@@ -784,6 +804,8 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
         botsDone: read('#bots-dot-done'),
         pausedCardDot: read('#card-av-paused-del > .kode-agent-avatar-dot'),
         pausedCardDotBefore: read('#card-av-paused-del > .kode-agent-avatar-dot', '::before'),
+        pausedCardFace: read('#card-av-paused-del > .kode-agent-avatar-face'),
+        pausedCardFaceBefore: read('#card-av-paused-del > .kode-agent-avatar-face', '::before'),
         pausedRing: read('#line-paused-del > .kode-bot-work-ring'),
         pausedRingBefore: read('#line-paused-del > .kode-bot-work-ring', '::before'),
         pausedRingAfter: read('#line-paused-del > .kode-bot-work-ring', '::after'),
@@ -804,7 +826,7 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
     assert.equal(sidebarDotAudit.botsDelegating.anim, 'kode-workspace-delegating-calm')
     assert.equal(sidebarDotAudit.botsAwaiting.anim, 'kode-beacon-double-dot')
     assert.equal(sidebarDotAudit.botsDone.anim, 'kode-serene-twinkle-dot')
-    for (const k of ['pausedCardDot', 'pausedCardDotBefore', 'pausedRing', 'pausedRingBefore', 'pausedRingAfter', 'pausedWashBefore', 'pausedGhost', 'pausedArrow', 'pausedPill', 'pausedWsDone', 'pausedBotsDel']) {
+    for (const k of ['pausedCardDot', 'pausedCardDotBefore', 'pausedCardFace', 'pausedCardFaceBefore', 'pausedRing', 'pausedRingBefore', 'pausedRingAfter', 'pausedWashBefore', 'pausedGhost', 'pausedArrow', 'pausedPill', 'pausedWsDone', 'pausedBotsDel']) {
       assert.equal(sidebarDotAudit[k].playState, 'paused', `.kode-motion-paused pauses ${k}`)
     }
 
@@ -869,11 +891,13 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
       ghostAnim: getComputedStyle(document.querySelector('#line-running-sel'), '::before').animationName,
       ghostOpacity: parseFloat(getComputedStyle(document.querySelector('#line-running-sel'), '::before').opacity),
       pillAnim: getComputedStyle(document.querySelector('#row-running-sel'), '::after').animationName,
+      cardFaceAnim: getComputedStyle(document.querySelector('#card-av-running-sel > .kode-agent-avatar-face')).animationName,
+      cardFaceBeforeAnim: getComputedStyle(document.querySelector('#card-av-running-sel > .kode-agent-avatar-face'), '::before').animationName,
     }))()`)
     for (const k of [
       'cardRunningDotAnim', 'cardDelegatingDotAnim', 'cardDelegatingDotBeforeAnim', 'cardAwaitingDotAnim', 'cardDoneDotAnim',
       'wsAwaitingAnim', 'wsDoneAnim', 'botsDoneAnim', 'ringBeforeAnim', 'ringAfterAnim', 'ringAnim', 'washBeforeAnim',
-      'arrowAnim', 'ghostAnim', 'pillAnim',
+      'arrowAnim', 'ghostAnim', 'pillAnim', 'cardFaceAnim', 'cardFaceBeforeAnim',
       'avRunningBeforeAnim', 'avDelegatingBeforeAnim', 'avAwaitingFaceAnim', 'avAwaitingDotAnim', 'avDoneBeforeAnim', 'avDoneDotAnim',
     ]) {
       assert.equal(reducedAudit[k], 'none', `prefers-reduced-motion stops ${k}`)

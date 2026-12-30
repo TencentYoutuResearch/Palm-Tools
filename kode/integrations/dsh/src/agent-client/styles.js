@@ -2543,7 +2543,7 @@ body[data-ds-dark-theme] .kode-bot-line[data-bot-state=failed]{--kode-bot-ring-b
 @keyframes kode-bot-pill-breathe{0%,100%{opacity:.82}50%{opacity:1}}
 @keyframes kode-bot-pill-appear{from{transform:scaleY(.55)}to{transform:scaleY(1)}}
 .kode-motion-paused .kode-bot-work-ring,.kode-motion-paused .kode-bot-work-ring::before,.kode-motion-paused .kode-bot-work-ring::after,.kode-motion-paused .kode-bot-work-wash,.kode-motion-paused .kode-bot-work-wash::before,.kode-motion-paused .kode-bot-line[data-selected=true]::before,.kode-motion-paused .kode-bot-line[data-selected=true]::after,.kode-motion-paused .kode-bot-row.is-selected::after{animation-play-state:paused !important}
-@media(prefers-reduced-motion:reduce){.kode-bot-work-ring,.kode-bot-work-ring::before,.kode-bot-work-ring::after,.kode-bot-work-wash,.kode-bot-work-wash::before,.kode-bot-line[data-selected=true]::before,.kode-bot-line[data-selected=true]::after,.kode-bot-row.is-selected::after{animation:none !important;will-change:auto}.kode-bot-line[data-selected=true]::before{opacity:0 !important}.kode-bot-line[data-selected=true] .kode-bot-avatar-frame,.kode-bot-line[data-selected=true]>.kode-bot-item.has-banner.is-image::before,.kode-bot-line[data-selected=true]::after,.kode-bot-row.is-selected::after{transition:none}}
+@media(prefers-reduced-motion:reduce){.kode-bot-work-ring,.kode-bot-work-ring::before,.kode-bot-work-ring::after,.kode-bot-work-wash,.kode-bot-work-wash::before,.kode-bot-line[data-selected=true]::before,.kode-bot-line[data-selected=true]::after,.kode-bot-row.is-selected::after{animation:none !important;will-change:auto}.kode-bot-line[data-selected=true]::before{opacity:0 !important}.kode-bot-line .kode-bot-avatar-frame,.kode-bot-line[data-selected=true] .kode-bot-avatar-frame,.kode-bot-line[data-selected=true]>.kode-bot-item.has-banner.is-image::before,.kode-bot-line[data-selected=true]::after,.kode-bot-row.is-selected::after{transition:none}}
 .kode-bot-line[data-selected=true]{--kode-selection-ink:var(--dsw-alias-state-business-primary,#2563EB);--kode-selection-shadow:0 0 6px rgba(37,99,235,.25),-1px 0 0 rgba(255,255,255,.85)}
 body[data-ds-dark-theme] .kode-bot-line[data-selected=true]{--kode-selection-ink:#F1F5FF;--kode-selection-shadow:0 0 8px rgba(205,224,255,.48),-1px 0 0 rgba(12,15,22,.55)}
 .kode-bot-line[data-selected=true]>.kode-bot-row{color:var(--dsw-alias-label-primary);border-color:rgba(59,113,232,.52)}
@@ -2560,8 +2560,11 @@ body[data-ds-dark-theme] .kode-bot-item.has-banner.is-image::before{background:l
 .kode-bot-line[data-selected=true]>.kode-bot-item.has-banner.is-image::before{opacity:.92;filter:brightness(1.05) saturate(1.06);transition:opacity 160ms ease,filter 160ms ease}
 .kode-bot-item.has-banner.is-image.is-selected:hover::before{opacity:.94}
 .kode-bot-line .kode-bot-avatar-frame{transition:box-shadow 150ms ease}
-.kode-bot-line[data-selected=true] .kode-bot-avatar-frame{box-shadow:0 2px 6px rgba(0,0,0,.24)}
-body[data-ds-dark-theme] .kode-bot-line[data-selected=true] .kode-bot-avatar-frame{box-shadow:0 2px 6px rgba(0,0,0,.36)}
+.kode-bot-line:not([data-selected=true]):is([data-bot-state=running],[data-bot-state=delegating],[data-bot-state=awaiting],[data-bot-state=done],[data-bot-state=failed]) .kode-bot-avatar-frame{box-shadow:0 1px 4px rgba(0,0,0,.18),0 0 0 1px color-mix(in srgb,var(--kode-bot-ring-base) 38%,transparent)}
+.kode-bot-line[data-selected=true] .kode-bot-avatar-frame{box-shadow:0 2px 6px rgba(0,0,0,.24),0 0 0 1px color-mix(in srgb,var(--kode-bot-ring-base,transparent) 45%,transparent)}
+body[data-ds-dark-theme] .kode-bot-line[data-selected=true] .kode-bot-avatar-frame{box-shadow:0 2px 6px rgba(0,0,0,.36),0 0 0 1px color-mix(in srgb,var(--kode-bot-ring-base,transparent) 55%,transparent)}
+.kode-bot-line[data-selected=true]:hover .kode-bot-avatar-frame{box-shadow:0 3px 9px rgba(0,0,0,.28),0 0 0 1px color-mix(in srgb,var(--kode-bot-ring-base,transparent) 62%,transparent)}
+body[data-ds-dark-theme] .kode-bot-line[data-selected=true]:hover .kode-bot-avatar-frame{box-shadow:0 3px 9px rgba(0,0,0,.42),0 0 0 1px color-mix(in srgb,var(--kode-bot-ring-base,transparent) 70%,transparent)}
 .kode-bot-line[data-selected=true] .kode-bot-time{color:var(--dsw-alias-label-secondary)}
 .kode-bot-line[data-selected=true] .kode-bot-name{font-weight:600;color:var(--dsw-alias-label-primary)}
 .kode-bots-list.is-sections .kode-bot-item.has-banner.is-image:not(.is-selected)::before{opacity:.42}
@@ -2572,9 +2575,11 @@ body[data-ds-dark-theme] .kode-bot-line[data-selected=true] .kode-bot-avatar-fra
 .kode-bots-list.is-sections .kode-bot-line .kode-agent-avatar-art{transition:opacity 150ms ease}
 .kode-bots-list.is-sections .kode-bot-line:not([data-selected=true]):not(:hover) .kode-agent-avatar-art{opacity:.88}
 @media(prefers-reduced-motion:reduce){.kode-bot-line,.kode-bot-line>.kode-bot-row,.kode-bot-item.has-banner.is-image::before,.kode-bots-list.is-sections .kode-bot-line .kode-agent-avatar-art{transition:none}}
-/* Expanded cards use the avatar corner dot for activity. */
-.kode-bot-row .kode-bot-avatar-frame .kode-agent-avatar>.kode-agent-avatar-face{display:none;animation:none}
-.kode-bot-row .kode-bot-avatar-frame .kode-agent-avatar>.kode-agent-avatar-face::before{content:none;animation:none}
+/* Expanded cards keep BOTH cues: the card aura and the avatar status ring (orbit / beacon / twinkle).
+   Only idle avatars hide the ring; the corner dot is notched into both artwork and ring layers. */
+.kode-bot-row .kode-bot-avatar-frame .kode-agent-avatar[data-avatar-state=idle]>.kode-agent-avatar-face{display:none;animation:none}
+.kode-bot-row .kode-bot-avatar-frame .kode-agent-avatar[data-avatar-state=idle]>.kode-agent-avatar-face::before{content:none;animation:none}
+.kode-bot-row .kode-bot-avatar-frame .kode-agent-avatar:not([data-avatar-state=idle])>.kode-agent-avatar-face{--kode-avatar-notch:radial-gradient(circle at calc(100% - var(--kode-avatar-dot) / 2 + 1px) calc(100% - var(--kode-avatar-dot) / 2 + 1px),transparent calc(var(--kode-avatar-dot) / 2 + 1.75px),#000 calc(var(--kode-avatar-dot) / 2 + 2.25px));-webkit-mask:var(--kode-avatar-notch);mask:var(--kode-avatar-notch)}
 .kode-bot-row .kode-bot-avatar-frame .kode-agent-avatar:not([data-avatar-state=idle])>.kode-agent-avatar-art{--kode-avatar-notch:radial-gradient(circle at calc(100% - var(--kode-avatar-dot) / 2 + 1px) calc(100% - var(--kode-avatar-dot) / 2 + 1px),transparent calc(var(--kode-avatar-dot) / 2 + 1.75px),#000 calc(var(--kode-avatar-dot) / 2 + 2.25px));-webkit-mask:var(--kode-avatar-notch);mask:var(--kode-avatar-notch)}
 .kode-bot-row .kode-bot-avatar-frame .kode-agent-avatar>.kode-agent-avatar-dot{right:-1px;bottom:-1px;box-shadow:0 0 0 1.5px var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-base))}
 .kode-bot-row .kode-bot-avatar-frame .kode-agent-avatar[data-avatar-state=awaiting]>.kode-agent-avatar-dot{background:color-mix(in srgb,var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-base)) 88%,transparent);box-shadow:inset 0 0 0 1.75px var(--kode-avatar-ring),0 0 0 1.5px var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-base))}
