@@ -425,6 +425,12 @@ body[data-ds-dark-theme] .kode-subagents-panel{--kode-st-running:#5596ff;--kode-
 .kode-subagents-icon .kode-agent-avatar[data-avatar-state=awaiting]>.kode-agent-avatar-dot{background:var(--kode-row-seam,var(--dsw-alias-bg-layer-1));box-shadow:inset 0 0 0 1.75px var(--kode-avatar-ring),0 0 0 1.5px var(--kode-row-seam,var(--dsw-alias-bg-layer-1))}
 .kode-subagents-icon .kode-agent-avatar-monogram{font-size:11px}
 .kode-subagents-text{display:grid;gap:4px;min-width:0}
+.kode-intent-title{display:flex;align-items:center;gap:6px;min-width:0;max-width:100%;overflow:hidden}
+.kode-intent-detail{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.kode-intent-badge{flex:none;display:inline-flex;align-items:center;color:var(--light-ink);background:color-mix(in srgb,currentColor 11%,transparent);border:.65px solid color-mix(in srgb,currentColor 28%,transparent);border-radius:4px;padding:0 4px;font:700 9.5px/14px system-ui;letter-spacing:.2px;white-space:nowrap}
+[data-ds-dark-theme] .kode-intent-badge{color:var(--dark-ink)}
+.kode-intent-samples{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}
+span[data-kode-intent-slot]>span:first-child:has(+.kode-intent-title){display:none}
 .kode-subagents-title{display:block;min-width:0;overflow:hidden;font-size:13px;font-weight:560;line-height:18px;color:var(--dsw-alias-label-primary);text-overflow:ellipsis;white-space:nowrap}
 .kode-subagents-row[data-state=idle] .kode-subagents-title{font-weight:500;color:var(--dsw-alias-label-secondary)}
 .kode-subagents-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px;min-width:0}

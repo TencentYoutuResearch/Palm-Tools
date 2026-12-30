@@ -14,6 +14,7 @@ const panelSlice = source.slice(source.indexOf('  // ── Profile-card child r
 /** One context per row: the helpers read their hooks from the context they were evaluated in. */
 function panelScope({ directory = { hosts: [] }, roster, statuses = new Map() } = {}) {
   const scope = {
+    sessionIntentTitle: value => value,
     h, kodeT, SettingsTag: 'SettingsTag', AgentAvatar: 'AgentAvatar', SessionPanelRow: 'SessionPanelRow',
     useWorkspaceDirectory: () => directory, useBotsData: () => roster, useSessionStatuses: () => statuses,
   }

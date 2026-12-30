@@ -29,14 +29,14 @@
     const children = (Array.isArray(childSessions) ? childSessions : []).filter(session => session?.id != null)
     const sessionIds = new Set(children.map(session => String(session.id)))
     const rows = [
-      ...children.map(session => ({ key: `session:${session.id}`, type: 'session', id: session.id, title: session.title || '未命名会话', kind: session.child_kind ?? 'helper',
+      ...children.map(session => ({ key: `session:${session.id}`, type: 'session', id: session.id, intent: session.intent, title: session.title || '未命名会话', kind: session.child_kind ?? 'helper',
         status: sessionEntryStatus(session), unread: session.unread === true,
         agent: session.agent ?? session.backend_key ?? undefined, agent_id: session.agent_id ?? undefined, agent_type: session.agent_type ?? undefined, model: session.model ?? undefined,
         ...(session.stage ? { stage: session.stage } : {}), ...(session.summary ? { summary: session.summary } : {}),
         started_at: session.child_started_at ?? session.started_at, updated_at: session.updated_at,
         last_active_at: session.child_last_active_at ?? session.last_active_at, archived: session.child_archived ?? session.archived, recent_floor: session.child_recent_floor ?? session.recent_floor, childSessionId: session.id })),
       ...(Array.isArray(subagents) ? subagents : []).filter(child => child?.id && !(child.child_session_id != null && sessionIds.has(String(child.child_session_id))))
-        .map(child => ({ key: `agent:${child.id}`, type: child.child_session_id != null ? 'session' : 'subagent', id: child.id, title: child.title || 'Subagent', kind: child.kind ?? 'agent',
+        .map(child => ({ key: `agent:${child.id}`, type: child.child_session_id != null ? 'session' : 'subagent', id: child.id, intent: child.intent, title: child.title || 'Subagent', kind: child.kind ?? 'agent',
           status: subagentStatusLabels[child.status] ? child.status : 'working', unread: child.unread === true,
           agent: child.agent ?? undefined, agent_id: child.agent_id ?? undefined, agent_type: child.agent_type ?? undefined, model: child.model,
           ...(child.stage ? { stage: child.stage } : {}), ...(child.summary ? { summary: child.summary } : {}),
@@ -439,7 +439,7 @@
               },
               h('span', { className: 'kode-subagents-icon', 'data-avatar': leading.isAvatar ? '' : undefined, 'data-state': rowState, 'aria-hidden': true }, leading.node),
               h('span', { className: 'kode-subagents-text' },
-                h('strong', { className: 'kode-subagents-title', title: entry.title }, entry.title),
+                h('strong', { className: 'kode-subagents-title', title: entry.title }, sessionIntentTitle(entry.title, entry.intent)),
                 h('span', { className: 'kode-subagents-meta' },
                   subagentMetaTag(stateMeta.label, 'kode-subagents-tag kode-subagents-state-tag', stateMeta.tone, undefined, { 'data-state': rowState }),
                   subagentMetaTag(typeLabel, 'kode-subagents-tag kode-subagents-type-tag', entry.type === 'subagent' ? 'subagent' : 'session', undefined, { 'data-type': entry.type }),

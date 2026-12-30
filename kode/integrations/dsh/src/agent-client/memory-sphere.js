@@ -78,7 +78,16 @@
     const positions = memorySphereLayout(nodes, edges)
     const count = nodes.length
     const maxScale = Math.max(3, Math.min(9, Math.sqrt(count) / 3))
-    const points = nodes.map(({ index, kind, label }) => ({ index, kind, label, degree: 0 }))
+    // Count both endpoints once. Toggling hints changes size, never layout.
+    const points = nodes.map(({ index, kind, label, recallCount = 0 }) => ({
+      index, kind, label, recallCount, explicit: 0, tags: 0,
+      heat: Math.min(1, Math.log1p(recallCount) / Math.log1p(64)),
+    }))
+    for (const edge of edges) {
+      const field = edge.kind === 'tag' ? 'tags' : 'explicit'
+      points[edge.source][field]++
+      points[edge.target][field]++
+    }
     const pointers = new Map()
     let width = 0, height = 0, ratio = 1, frame = 0, selected = -1, hovered = -1
     let visibleEdges = [], active = true, drag = null, pinch = 0
@@ -115,9 +124,43 @@
     }
     function updateEdges(withTags) {
       visibleEdges = withTags ? edges : edges.filter(e => e.kind !== 'tag')
-      for (const p of points) p.degree = 0
-      for (const e of visibleEdges) { points[e.source].degree++; points[e.target].degree++ }
+      for (const p of points) {
+        p.weight = p.explicit + (withTags ? 0.30 * p.tags : 0)
+        p.multiplier = 0.80 + Math.min(1.45, Math.sqrt(p.weight) * 0.31) + 0.38 * p.heat
+      }
       invalidate()
+    }
+    function drawPoint(p, alpha) {
+      const hot = p.recallCount >= 35
+      const intensity = clamp((p.recallCount - 30) / 45, 0, 1)
+      const gold = dark ? '#ffd479' : '#ac6505'
+      if (hot) {
+        const glow = ctx.createRadialGradient(p.x, p.y, p.r * 0.85, p.x, p.y, p.r * 1.78)
+        glow.addColorStop(0, gold)
+        glow.addColorStop(1, gold + '00')
+        ctx.globalAlpha = 0.24 * intensity * alpha
+        ctx.fillStyle = glow
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.r * 1.78, 0, Math.PI * 2); ctx.fill()
+      }
+      ctx.fillStyle = color(p)
+      ctx.globalAlpha = alpha
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill()
+      if (p.multiplier >= 1.75) {
+        ctx.globalAlpha = 0.65 * alpha
+        ctx.strokeStyle = paper
+        ctx.lineWidth = 1.15
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.r + 0.4, 0, Math.PI * 2); ctx.stroke()
+      }
+      if (!hot) return
+      ctx.globalAlpha = (0.42 + 0.42 * intensity) * alpha
+      ctx.strokeStyle = gold
+      ctx.lineWidth = 1.25
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r + 2.6, 0, Math.PI * 2); ctx.stroke()
+      if (p.weight >= 8 && p.recallCount >= 40) {
+        ctx.globalAlpha = 0.40 * intensity * alpha
+        ctx.fillStyle = '#fff9e6'
+        ctx.beginPath(); ctx.arc(p.x - p.r * 0.2, p.y - p.r * 0.2, Math.max(1.5, p.r * 0.26), 0, Math.PI * 2); ctx.fill()
+      }
     }
     function screenRadius() {
       return Math.max(30, Math.min(width - 52, height - 56) * 0.485) * camera.zoom
@@ -154,7 +197,7 @@
         const scale = focal / (distance - p.z)
         p.x = cx + p.x * radius * scale
         p.y = cy + p.y * radius * scale
-        p.r = (0.86 + p.z * 0.12) * scale * base * (1 + Math.min(0.62, Math.log2(1 + p.degree) * 0.23))
+        p.r = (0.86 + p.z * 0.12) * scale * base * p.multiplier
         p.near = p.index === focus
         if (p.near) p.r += Math.max(2, p.r * 0.24) * emphasis
       }
@@ -197,9 +240,7 @@
       for (const p of sorted) {
         if (!inFrame(p)) continue
         const opacity = Math.min(1, 0.76 + p.z * 0.33)
-        ctx.fillStyle = color(p)
-        ctx.globalAlpha = p.near ? 1 : opacity * (1 - 0.78 * emphasis)
-        ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2); ctx.fill()
+        drawPoint(p, p.near ? 1 : opacity * (1 - 0.78 * emphasis))
       }
       ctx.globalAlpha = 1
       // A click opens the inspector, but should never pin canvas labels.

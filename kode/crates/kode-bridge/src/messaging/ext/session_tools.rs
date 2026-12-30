@@ -26,18 +26,6 @@ use std::{
 };
 
 const DAY_HOURS: f64 = 24.0;
-const GENERIC_TITLES: &[&str] = &[
-    "session",
-    "new session",
-    "task",
-    "new task",
-    "chat",
-    "new chat",
-    "untitled",
-    "worker",
-    "subtask",
-];
-
 #[derive(Clone, Debug)]
 pub(super) struct CallerCtx {
     pub(super) session_id: String,
@@ -352,26 +340,8 @@ fn permission_rank(mode: &str) -> usize {
     }
 }
 
-fn validate_session_title(raw: &str) -> Result<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.chars().count() > 80
-        || trimmed.chars().any(|c| matches!(c, '\r' | '\n' | '/' | '\\'))
-    {
-        return Err(bad(
-            "title must be a concise single-line 1-4 word title without path separators",
-        ));
-    }
-    if GENERIC_TITLES.contains(&trimmed.to_ascii_lowercase().as_str()) {
-        return Err(bad(
-            "title must describe the specific task rather than a generic placeholder",
-        ));
-    }
-    let words: Vec<&str> = trimmed.split_whitespace().collect();
-    if words.len() > 6 {
-        return Err(bad("title must be concise (at most 4-6 words)"));
-    }
-    Ok(trimmed.to_owned())
+fn validate_session_title(raw: &str, intent: Option<&str>) -> Result<String> {
+    crate::session_naming::normalize(raw, intent).ok_or_else(|| bad("title is required"))
 }
 
 pub(super) fn workspace_catalog(hub: &Hub) -> Vec<Value> {
@@ -456,7 +426,8 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "title": {"type": "string", "description": "Concise 1-4 word title describing the subtask"},
+                    "title": {"type": "string", "description": "Prefer 20–32 columns excluding intent. Details over 48 columns are shortened."},
+                    "intent": {"type":"string","enum":["feat","bug","mr","ops","spec","audit"]},
                     "node_id": {"type":"string","description":"Optional target node ID or display name from kode_nodes_list for cross-device session dispatch (omit or 'local' for this machine)"},
                     "task": {"type": "string", "description": "Clear assignment, context, acceptance criteria, and expected deliverable"},
                     "idempotency_key": {"type": "string", "description": "Unique key for safe retry without spawning duplicate sessions"},
@@ -789,6 +760,7 @@ async fn session_policy(
         "memoryConfig": bots::memory_policy(bot, settings.memory_enabled),
         "delegationEnabled": enabled,
         "delegationRoles": [],
+        "sessionNaming": crate::session_naming::policy(Some(&settings.session_naming_prompt)),
     });
     let digest = kode_memory::runtime_context::AutoDigest::load();
     value["memoryContentLocale"] = json!(digest.content_locale());
@@ -1209,7 +1181,6 @@ pub(super) async fn catalog(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> 
     value["workspaces"] = json!(workspace_catalog(&hub));
     value["agentConfigurations"] = json!(agents);
     value["bots"] = json!(bot_catalog(&hub, bot.as_ref()));
-    value["sessionNaming"] = json!(crate::session_naming::naming_rule(Some(&settings.session_naming_prompt)));
     Ok(Json(value))
 }
 
@@ -2901,7 +2872,7 @@ async fn exec_sessions_create_inner(
     if is_pa(bridge_ctx, caller) {
         require_pa_partner(args)?;
     }
-    let title = validate_session_title(args["title"].as_str().unwrap_or_default())?;
+    let title = validate_session_title(args["title"].as_str().unwrap_or_default(), args["intent"].as_str())?;
     let task_text = args["task"].as_str().unwrap_or_default().trim();
     if task_text.is_empty() && !allow_empty_task {
         return Err(bad("task must be a non-empty string"));
@@ -3909,7 +3880,7 @@ pub(crate) async fn create_delegated_session_from_http(
                     .map(|b| b.name)
             })
             .unwrap_or_else(|| "Partner-Task".into());
-        if validate_session_title(&candidate).is_ok() {
+        if validate_session_title(&candidate, None).is_ok() {
             candidate
         } else {
             "Partner-Task".into()
@@ -3920,7 +3891,7 @@ pub(crate) async fn create_delegated_session_from_http(
             .ok()
             .and_then(|roles| roles.into_iter().find(|r| r.id == rid).map(|r| r.name))
             .unwrap_or_else(|| "Delegated-Task".into());
-        if validate_session_title(&candidate).is_ok() {
+        if validate_session_title(&candidate, None).is_ok() {
             candidate
         } else {
             "Delegated-Task".into()

@@ -22,6 +22,7 @@ import '../../protocol/session_setup.dart';
 import 'voice_input_effects.dart';
 
 import 'package:flutter/material.dart';
+import 'session_intent_badge.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -3388,10 +3389,11 @@ class _SessionHeaderTitle extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
+              SessionIntentTitle(
                 headerTitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+                intent: session?.title == title ? session?.intent : null,
+                partnerMain: isBotMain,
+                showBadge: MediaQuery.sizeOf(context).width >= 340,
                 style: TextStyle(
                   color: colors.onSurface,
                   fontSize: 15.5,

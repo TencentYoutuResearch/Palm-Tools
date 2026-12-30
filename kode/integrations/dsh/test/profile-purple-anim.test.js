@@ -1,3 +1,4 @@
+import { parseSessionIntentTitle } from '../src/session-intent.js'
 import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -149,6 +150,7 @@ test('AgentIdentity (panel card & header), SidebarAgentAvatar, and SessionParent
     list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: catalogById }) },
   }
   const scope = {
+    parseSessionIntentTitle, sessionIntentTitle: value => value,
     React: { Fragment: 'fragment', useRef: value => ({ current: value }), useLayoutEffect() {} },
     h,
     kodeT,

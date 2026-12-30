@@ -313,7 +313,7 @@ test('the integrations GET exposes the default rules and supports older services
   assert.equal(res.statusCode, 200)
   assert.equal(payload.kodeVersion,'1.2.3')
   assert.deepEqual(payload.settings,{messaging_enabled:true})
-  assert.deepEqual(payload.sessionNaming, { defaultPrompt: sessionNamingPolicy().prompt, maxWords: sessionNamingPolicy().maxWords })
+  assert.deepEqual(payload.sessionNaming, sessionNamingPolicy(payload.settings))
   assert.ok(payload.sessionNaming.defaultPrompt.length > 0)
   assert.equal(payload.delegationTrigger, undefined)
   Object.assign(settings, { delegation_trigger_prompt: 'Custom delegation rule', default_delegation_trigger_prompt: 'Built-in delegation rule' })

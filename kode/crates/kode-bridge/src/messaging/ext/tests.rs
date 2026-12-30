@@ -1249,7 +1249,7 @@ async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
     let edge = &tree["value"]["links"][canonical];
     assert_eq!(edge["parent"], main_principal.as_str(), "{tree}");
     assert_eq!(edge["kind"], "helper");
-    assert_eq!(edge["title"], "调研-构建");
+    assert_eq!(edge["title"], "Audit-构建");
     assert_eq!(edge["agent"], "claude");
     assert_eq!(edge["model"], "fixture-model");
     assert_eq!(edge["child_id"], helper_id);
@@ -1266,7 +1266,7 @@ async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
     let reply = messages_to(&s, &main_principal, "the helper's conclusion", |m| m.source.session_id == helper).await;
     assert_eq!(reply.in_reply_to.as_deref(), Some(assignment.as_str()), "the conclusion replies to the assignment");
     assert_eq!(reply.content, "CI waits on a cold cache.");
-    assert_eq!(reply.title.as_deref(), Some("回复：调研-构建"));
+    assert_eq!(reply.title.as_deref(), Some("回复：Audit-构建"));
     inputs_containing(&recorded, "CI waits on a cold cache.").await;
 
     // A helper that replied by itself is not echoed.
@@ -1510,13 +1510,13 @@ async fn a_helper_a_restart_cut_off_is_reported_to_its_parent_and_still_conclude
     ]));
     let blocked = messages_to(&s, &lead.principal, "the blocked receipt", |m| m.source.session_id == cut.key).await;
     assert_eq!(blocked.in_reply_to.as_deref(), Some(cut.assignment.as_str()), "the receipt answers the assignment");
-    assert_eq!(blocked.title.as_deref(), Some("子会话受阻 · 调研-构建"));
-    assert_eq!(blocked.content, "【子会话受阻 · 调研-构建】应用重启打断了执行它的会话「Fixture」的这一轮，它还没有结论。\n应用启动后 Kode 会让它续跑，完成后会再回报；如果它一直没有回报，请重新派发或自行接手。");
+    assert_eq!(blocked.title.as_deref(), Some("子会话受阻 · Audit-构建"));
+    assert_eq!(blocked.content, "【子会话受阻 · Audit-构建】应用重启打断了执行它的会话「Fixture」的这一轮，它还没有结论。\n应用启动后 Kode 会让它续跑，完成后会再回报；如果它一直没有回报，请重新派发或自行接手。");
     // The continued turn concludes and is relayed as before, as a second reply to the same assignment.
     publish_as(&s.ctx, &cut.native, "claude", "idle", json!(turn("r2", Some("Resumed after the restart."))));
     let conclusion = messages_to(&s, &lead.principal, "the conclusion", |m| m.source.session_id == cut.key && m.content == "Resumed after the restart.").await;
     assert_eq!(conclusion.in_reply_to.as_deref(), Some(cut.assignment.as_str()));
-    assert_eq!(conclusion.title.as_deref(), Some("回复：调研-构建"));
+    assert_eq!(conclusion.title.as_deref(), Some("回复：Audit-构建"));
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert_eq!(reports(&s, &cut).len(), 2, "{:?}", reports(&s, &cut));
 
@@ -1526,7 +1526,7 @@ async fn a_helper_a_restart_cut_off_is_reported_to_its_parent_and_still_conclude
         {"key":"log:9","kind":"session.status","payload":{"status":"idle","restart_interrupted":"resume_failed","error":"no rollout found for thread id 7"}}
     ]));
     let blocked = messages_to(&s, &lead.principal, "the failed continuation", |m| m.source.session_id == failed.key).await;
-    assert_eq!(blocked.content, "【子会话受阻 · 调研-构建】应用重启后 Kode 试图让「Fixture」继续被中断的这一轮，但没有成功：no rollout found for thread id 7\nKode 已记录这次失败；可以先用 kode_sessions_send 让它继续，或重新派发、自行接手。");
+    assert_eq!(blocked.content, "【子会话受阻 · Audit-构建】应用重启后 Kode 试图让「Fixture」继续被中断的这一轮，但没有成功：no rollout found for thread id 7\nKode 已记录这次失败；可以先用 kode_sessions_send 让它继续，或重新派发、自行接手。");
 
     // With automatic continuation off, the receipt does not promise one.
     crate::messaging::integrations::change(&s.hub, crate::messaging::integrations::Change { auto_resume_interrupted: Some(false), ..Default::default() }).unwrap();
@@ -1535,7 +1535,7 @@ async fn a_helper_a_restart_cut_off_is_reported_to_its_parent_and_still_conclude
         {"key":"log:10","kind":"session.status","payload":{"status":"idle","restart_interrupted":"restart"}}
     ]));
     let blocked = messages_to(&s, &lead.principal, "the receipt without continuation", |m| m.source.session_id == manual.key).await;
-    assert_eq!(blocked.content, "【子会话受阻 · 调研-构建】应用重启打断了执行它的会话「Fixture」的这一轮，它还没有结论。\n自动续跑已关闭，可以用 kode_sessions_send 让它继续；如果它一直没有回报，请重新派发或自行接手。");
+    assert_eq!(blocked.content, "【子会话受阻 · Audit-构建】应用重启打断了执行它的会话「Fixture」的这一轮，它还没有结论。\n自动续跑已关闭，可以用 kode_sessions_send 让它继续；如果它一直没有回报，请重新派发或自行接手。");
 }
 
 #[tokio::test]
@@ -1548,12 +1548,12 @@ async fn a_helper_turn_that_ends_without_a_conclusion_is_reported_as_blocked() {
     publish_as(&s.ctx, &helper.native, "claude", "idle", json!(turn("s1", None)));
     let blocked = messages_to(&s, &lead.principal, "the blocked receipt", |m| m.source.session_id == helper.key).await;
     assert_eq!(blocked.in_reply_to.as_deref(), Some(helper.assignment.as_str()));
-    assert_eq!(blocked.title.as_deref(), Some("子会话受阻 · 调研-构建"));
-    assert_eq!(blocked.content, "【子会话受阻 · 调研-构建】执行它的会话「Fixture」结束了这一轮，但没有留下文字结论。\n请用 kode_sessions_send 问它结果，或重新派发。");
+    assert_eq!(blocked.title.as_deref(), Some("子会话受阻 · Audit-构建"));
+    assert_eq!(blocked.content, "【子会话受阻 · Audit-构建】执行它的会话「Fixture」结束了这一轮，但没有留下文字结论。\n请用 kode_sessions_send 问它结果，或重新派发。");
     // A turn that does conclude is relayed unchanged.
     publish_as(&s.ctx, &helper.native, "claude", "idle", json!(turn("s2", Some("CI waits on a cold cache."))));
     let conclusion = messages_to(&s, &lead.principal, "the conclusion", |m| m.source.session_id == helper.key && m.content == "CI waits on a cold cache.").await;
-    assert_eq!(conclusion.title.as_deref(), Some("回复：调研-构建"));
+    assert_eq!(conclusion.title.as_deref(), Some("回复：Audit-构建"));
     inputs_containing(&recorded, "CI waits on a cold cache.").await;
 }
 
@@ -1572,7 +1572,7 @@ async fn a_continuation_the_host_could_not_run_is_deduplicated_by_error_fingerpr
     report(&helper.native, 7, 0).send().await.unwrap().error_for_status().unwrap();
     let receipt = messages_to(&s, &lead.principal, "the unfinished continuation", |m| m.source.session_id == helper.key).await;
     assert_eq!(receipt.in_reply_to.as_deref(), Some(helper.assignment.as_str()));
-    assert_eq!(receipt.content, "【子会话受阻 · 调研-构建】应用重启后 Kode 试图让「Fixture」继续被中断的这一轮，但没有成功：cannot open the session\nKode 已记录这次失败；可以先用 kode_sessions_send 让它继续，或重新派发、自行接手。");
+    assert_eq!(receipt.content, "【子会话受阻 · Audit-构建】应用重启后 Kode 试图让「Fixture」继续被中断的这一轮，但没有成功：cannot open the session\nKode 已记录这次失败；可以先用 kode_sessions_send 让它继续，或重新派发、自行接手。");
     assert_eq!(s.hub.ext.store.last_lifecycle_event(helper.id).unwrap().unwrap().kind, "session.resume_failed", "the attempt is part of the session's event log");
     // A new Host boot with the same error fingerprint is still the same failure.
     report(&helper.native, 8, 0).send().await.unwrap().error_for_status().unwrap();
@@ -1780,7 +1780,7 @@ async fn a_helper_that_stopped_without_reporting_is_raised_once_and_a_stalled_on
     assert!(reports(&s, &stalled).is_empty(), "the full stall window must elapse");
     check(first_stall);
     let stuck = messages_to(&s, &lead.principal, "the stalled helper", |m| m.source.session_id == stalled.key).await;
-    assert_eq!(stuck.content, "【子会话卡住 · 调研-构建】执行它的会话「Fixture」正在运行，但已经 2 小时没有动静。\n请用 kode_sessions_send 问问进展或换个办法推进；需要用户的话请告诉用户。");
+    assert_eq!(stuck.content, "【子会话卡住 · Audit-构建】执行它的会话「Fixture」正在运行，但已经 2 小时没有动静。\n请用 kode_sessions_send 问问进展或换个办法推进；需要用户的话请告诉用户。");
     check(first_stall + stall - 1);
     assert_eq!(reports(&s, &stalled).len(), 1);
     check(first_stall + stall);

@@ -29,28 +29,14 @@ function parseWorktreeInput(raw) {
   }
 }
 
-const maxTitleWords = 4
-const titleWords = new Intl.Segmenter(undefined, { granularity: 'word' })
-const defaultTitlePrompt = 'Summarize the task as Intent-Detail. Use Feat for changes or new work, Bug for diagnosis or fixes, and MR for pull or merge request work. Choose a specific detail. Examples: Feat-Session Panel, Bug-SSH Workspace Resume, MR-Review Mobile Sync.'
+import { normalizeSessionTitle, parseSessionIntentTitle } from './session-intent.js'
+const defaultPrompt = 'Use Intent-Detail (Feat, Bug, MR, Ops, Spec or Audit) when applicable. Prefer 20–32 display columns (3–6 English words or 10–15 Chinese characters), excluding the prefix. Details over 48 columns are shortened.'
 
 export function sessionNamingPolicy(settings) {
-  return { prompt: settings?.session_naming_prompt?.trim() || defaultTitlePrompt, maxWords: maxTitleWords }
+  return { prompt: settings?.session_naming_prompt?.trim() || defaultPrompt, defaultPrompt,
+    preferredWidth: [20, 32], maxDisplayWidth: 48, intents: ['feat', 'bug', 'mr', 'ops', 'spec', 'audit'], maxWords: 8 }
 }
-
-export function shortenGeneratedTitle(title) {
-  const words = Array.from(titleWords.segment(title)).filter(segment => segment.isWordLike)
-  if (!words.length) return ''
-  if (words.length <= maxTitleWords) return title
-  const last = words[maxTitleWords - 1]
-  return title.slice(0, last.index + last.segment.length)
-}
-
-function validateAgentTitle(title) {
-  const count = Array.from(titleWords.segment(title)).filter(segment => segment.isWordLike).length
-  if (count < 1 || count > maxTitleWords || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(title)) {
-    throw new Error(`Use a single-line session title with 1–${maxTitleWords} words including any intent prefix. Read sessionNaming from kode_sessions_list and revise the title.`)
-  }
-}
+export const shortenGeneratedTitle = normalizeSessionTitle
 
 const required = (value, name, max = 4096) => { if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) throw new Error(`Invalid ${name}`); return value.trim() }
 export function roleCatalogSummary(roles) {
@@ -207,13 +193,15 @@ export function installSessionCreator(ctx, backend, nodeId) {
   }
   const jobs = new Map()
   const create = (input, source, forwardedRole, { ownerInteractive = false } = {}) => {
-    const title = required(input.title, 'title', 160), task = required(input.task, 'task', 64000)
+    const title = normalizeSessionTitle(input.title, input.intent), task = required(input.task, 'task', 64000)
     const key = creationKey(source?.id ?? input.requester ?? 'owner', input.idempotency_key)
     const roleId = requestedRoleId(input)
     const modelRequest = input.model === undefined ? undefined : required(input.model, 'model', 256)
     const effortRequest = input.reasoning_effort === undefined ? undefined : required(input.reasoning_effort, 'reasoning_effort', 64)
     if (forwardedRole !== undefined && (!roleId || source)) throw new Error('Invalid forwarded delegation role')
     const worktreeRequest = parseWorktreeInput(input.worktree)
+    if (!title) throw Object.assign(new Error('Invalid title'), { status: 400, statusCode: 400 })
+    const { intent } = parseSessionIntentTitle(title)
     const identity = { title, task, cwd: input.cwd, workspace: input.workspace, workspace_id: input.workspace_id, agent: input.agent, permission: input.permission, initial_message_source: input.initial_message_source }
     const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
     const fingerprint = digest({ ...identity, model: modelRequest, ...(roleId ? { roleId } : {}), ...(effortRequest ? { reasoningEffort: effortRequest } : {}), ...(worktreeRequest ? { worktree: worktreeRequest } : {}), ...(input.bot_main_prompt ? { botMainPrompt: input.bot_main_prompt } : {}) })
@@ -226,7 +214,6 @@ export function installSessionCreator(ctx, backend, nodeId) {
       const record = await update(async state => {
         if (state.forwardedRoleRoutes?.[key]) throw new Error('Creation key already belongs to a different Host')
         const prior = state.creations[key]
-        if (!prior && (source || input.requester)) validateAgentTitle(title)
         if (prior && prior.fingerprint !== fingerprint) {
           // Older tools could not express model. Only an unsubmitted legacy
           // request may add it while retaining the original session/input IDs.
@@ -396,7 +383,7 @@ export function installSessionCreator(ctx, backend, nodeId) {
       await agent.ctx.sessions.flush(agent.session)
       const created = {
         address: { node_id: nodeId, session_id: agent.id },
-        title,
+        title, ...(intent ? { intent } : {}),
         agent: profile.name,
         model,
         ...(selection.reasoningEffort ? { reasoning_effort: selection.reasoningEffort } : {}),

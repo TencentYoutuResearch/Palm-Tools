@@ -1680,6 +1680,13 @@
       void mutate(id, operation, { sessionId: route.id }).catch(error => notify(error.message, true))
     }
     const renderSlot = (name, owner, options) => {
+      if (name === 'sidebar.session.row.trailing') {
+        const row = decorated.sessions.byId[owner.sessionId]
+        const raw = row?.title || row?.displayTitle
+        const original = merged.routes.has(owner.sessionId) ? null : props.renderSlot(name, owner, options)
+        if (!parseSessionIntentTitle(raw, row?.intent).intent) return original
+        return h(React.Fragment, null, original, h(SidebarIntentTitle, { raw, intent: row?.intent }))
+      }
       const route = merged.routes.get(owner?.sessionId)
       if (!route || !name.startsWith('sidebar.')) return props.renderSlot(name, owner, options)
       if (name === 'sidebar.session.row.leading') return h(SidebarAgentAvatar, { ...owner, useSessionStatus: props.useSessionStatus })
@@ -2799,4 +2806,22 @@
       h('p', { className: 'kode-worktree-conflict-title' }, conflict.message || '主目录存在未提交冲突文件，已中止自动同步：'),
       files.length > 0 && h('div', { className: 'kode-worktree-conflict-files' },
         ...files.map(file => h('code', { key: file, className: 'kode-worktree-conflict-file' }, file))))
+  }
+
+  // The native trailing slot follows MarqueeText. Keep its double-click handler,
+  // raw text, search index and rename target under the workspace owner's control.
+  function SidebarIntentTitle({ raw, intent }) {
+    const anchor = useRef(null), [target, setTarget] = useState(null)
+    React.useLayoutEffect(() => {
+      const title = anchor.current?.parentElement?.previousElementSibling
+      if (!title || !raw || title.firstElementChild?.textContent !== raw) {
+        setTarget(null)
+        return
+      }
+      title.setAttribute('data-kode-intent-slot', '')
+      setTarget(title)
+      return () => title.removeAttribute('data-kode-intent-slot')
+    }, [raw])
+    return h(React.Fragment, null, h('span', { hidden: true, ref: anchor }),
+      target && createPortal(sessionIntentTitle(raw, intent), target))
   }

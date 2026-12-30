@@ -19333,14 +19333,14 @@
       "pt": "Escaneie com o PalmX para confirmar o login",
       "ru": "Отсканируйте QR-код PalmX для подтверждения входа"
     },
-    "用于新会话的 AI 命名 · 最多 {n} 词": {
-      "en": "AI naming for new sessions · up to {n} words",
-      "ja": "新規セッションの AI 命名 · 最大 {n} 語",
-      "es": "Nombres con IA para sesiones nuevas · máximo {n} palabras",
-      "fr": "Nommage par IA des nouvelles sessions · {n} mots maximum",
-      "de": "KI-Namen für neue Sitzungen · maximal {n} Wörter",
-      "ru": "Названия новых сеансов от ИИ · не более {n} слов",
-      "pt": "Nomes de novas sessões com IA · até {n} palavras"
+    "建议宽度 20–32，超过 48 自动缩短，标签不计入宽度": {
+      "en": "Aim for 20–32 columns. Titles over 48 are shortened. Badges do not count.",
+      "ja": "推奨幅は20～32。48を超えると短縮します。ラベルは除外します。",
+      "es": "Se recomiendan 20–32 columnas. Se acorta al superar 48, sin contar la etiqueta.",
+      "fr": "Largeur conseillée de 20 à 32 colonnes. Au-delà de 48, le titre est raccourci, hors étiquette.",
+      "de": "20–32 Spalten empfohlen. Über 48 wird gekürzt. Das Label zählt nicht mit.",
+      "ru": "Рекомендуется 20–32 колонки. Заголовки длиннее 48 сокращаются. Метка не учитывается.",
+      "pt": "Recomendam-se 20–32 colunas. Acima de 48, o título é encurtado, sem contar a etiqueta."
     },
     "用于项目发版建版本或无 MCP 环境": {
       "en": "Used for release versions or environments without MCP",

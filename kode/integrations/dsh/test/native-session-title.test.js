@@ -72,7 +72,7 @@ test('long model-generated titles retain complete words and the configured prefi
   const { agent, message, titles } = conversation('/tmp', 'Explain how workspace inheritance works')
   await firstTaskTitle(agent, [message], { provider: 'kode-agent-x', model: 'fixture' })
     .save('Feat-Workspace Folder Selection Behavior', true)
-  assert.equal(titles.get().title, 'Feat-Workspace Folder Selection')
+  assert.equal(titles.get().title, 'Feat-Workspace Folder Selection Behavior')
 })
 
 test('official DSH factory titles its first human turn with its selected provider and no tools', async () => {

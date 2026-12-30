@@ -1,3 +1,4 @@
+import { parseSessionIntentTitle } from '../src/session-intent.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
@@ -72,6 +73,7 @@ function clientScope(treeLinks) {
   }
   const catalogById = { 'session-new': { title: '刷掌PM' }, 'session-child': { title: '调研' } }
   const scope = {
+    parseSessionIntentTitle,
     h, kodeT, React: { Fragment: 'fragment', useLayoutEffect: undefined, useEffect() {} },
     useState: v => [typeof v === 'function' ? v() : v, () => {}],
     useEffect() {}, useCallback: fn => fn, useRef: () => ({ current: null }),

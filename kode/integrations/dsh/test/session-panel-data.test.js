@@ -272,6 +272,7 @@ test('panelAvatarState downgrades stale running snapshot when live running is fa
   const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
   const makeScope = ({ directory = { current: 'local', hosts: [] }, roster, statuses = new Map(), catalog = {} } = {}) => {
     const scope = {
+    sessionIntentTitle: value => value,
       h, kodeT, SettingsTag: 'SettingsTag', AgentAvatar: 'AgentAvatar', SessionPanelRow: 'SessionPanelRow',
       useWorkspaceDirectory: () => directory,
       useBotsData: () => roster,
