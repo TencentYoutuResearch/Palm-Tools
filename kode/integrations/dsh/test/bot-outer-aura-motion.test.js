@@ -288,6 +288,12 @@ test('BotsNest mounts aligned card DOM, data-bot-state, data-selected, and syncs
     assert.match(line.children[0].props.className, /kode-bot-row/)
     const botAvatar = findAll(line, n => n.type === env.scope.BotAvatar)[0]
     assert.equal(botAvatar.props.status, expectedState, 'BotAvatar status stays locked to card data-bot-state')
+    const ring = findAll(line, n => n.props?.className === 'kode-bot-work-ring')
+    assert.equal(ring.length, ['running', 'delegating'].includes(expectedState) ? 1 : 0, `${expectedState} renders the working ring only while working`)
+    if (ring.length) {
+      assert.equal(ring[0].props['aria-hidden'], true, 'working ring is decorative')
+      assert.equal(line.children.at(-1), ring[0], 'working ring is the last flex child, after the row and pin button')
+    }
   }
 })
 
@@ -320,6 +326,15 @@ test('selection is independent of activity and avatar motion', () => {
   assert.match(stylesSource, /\.kode-bots-activity-dot\[data-status=awaiting\]\{background:#f0bd55;animation:kode-beacon-double-dot 2000ms ease-in-out infinite\}/)
   assert.match(stylesSource, /\.kode-bots-activity-dot\[data-status=done\]\{background:#65c799;animation:kode-serene-twinkle-dot 3600ms ease-in-out infinite\}/)
   assert.match(stylesSource, /\.kode-bot-line:has\(>\.kode-bot-row>\.kode-bot-open:focus-visible\)\{[^}]*outline-offset:1px\}/)
+  // Working blue ring: tight inner rim, zero outer growth, 180° point-symmetric GPU stream, both themes.
+  assert.match(stylesSource, /\.kode-bot-work-ring\{[^}]*position:absolute;inset:0;z-index:2;box-sizing:border-box;padding:1\.75px;border-radius:inherit/)
+  assert.match(stylesSource, /\.kode-bot-work-ring\{[^}]*mask:linear-gradient\(#000 0 0\) content-box,linear-gradient\(#000 0 0\);mask-composite:exclude/)
+  assert.match(stylesSource, /\.kode-bot-work-ring::before,\.kode-bot-work-ring::after\{[^}]*animation:kode-aura-stream-260 2600ms linear infinite\}/)
+  assert.match(stylesSource, /\.kode-bot-work-ring::after\{transform:rotate\(180deg\);animation-name:kode-aura-stream-260-rev\}/)
+  assert.doesNotMatch(stylesSource, /@keyframes kode-bot-ring[^{]*\{[^}]*background-position/, 'working ring never repaints background-position on the main thread')
+  assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\)[^}]*--kode-bot-ring-stream:linear-gradient\(90deg,rgba\(85,150,255/)
+  assert.match(stylesSource, /\.kode-motion-paused \.kode-bot-work-ring::before,\.kode-motion-paused \.kode-bot-work-ring::after\{animation-play-state:paused !important\}/)
+  assert.match(stylesSource, /@media\(prefers-reduced-motion:reduce\)\{\.kode-bot-work-ring::before,\.kode-bot-work-ring::after\{animation:none !important;will-change:auto\}\}/)
 })
 
 const CHROME_PATH = resolveChrome()
@@ -378,6 +393,7 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
           </span>
         </div>
         <button type="button" class="kode-bot-pin" aria-pressed="false" aria-label="置顶">P</button>
+        ${['running', 'delegating'].includes(state) ? '<div class="kode-bot-work-ring" aria-hidden="true"></div>' : ''}
       </div>`
 
     const railItemHtml = (id, state, selected = false) => `
@@ -476,6 +492,7 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
       return res.result.value
     }
 
+    const ringInkByTheme = []
     for (const dark of [true, false]) {
       const cards = await evalJs(`(() => {
         document.body.toggleAttribute('data-ds-dark-theme', ${dark})
@@ -486,10 +503,21 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
             bar: [bar.width, bar.top, bar.bottom, bar.right, bar.backgroundColor], padding: getComputedStyle(row).paddingRight,
             transform: getComputedStyle(line).transform, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
             shadow: getComputedStyle(row).boxShadow, radius: getComputedStyle(row).borderRadius,
+            ring: (() => {
+              const el = line.querySelector('.kode-bot-work-ring')
+              if (!el) return null
+              const r = el.getBoundingClientRect(), cs = getComputedStyle(el)
+              return { left: r.left, right: r.right, top: r.top, bottom: r.bottom,
+                radius: cs.borderRadius, padding: cs.paddingTop, position: cs.position, zIndex: cs.zIndex,
+                pointerEvents: cs.pointerEvents, background: cs.backgroundColor,
+                beforeAnim: getComputedStyle(el, '::before').animationName,
+                afterAnim: getComputedStyle(el, '::after').animationName }
+            })(),
             decoration: [getComputedStyle(line, '::before'), getComputedStyle(line, '::after'), getComputedStyle(row, '::after')].map(s => s.content) }
         })
       })()`)
       assert.equal(cards.length, 5)
+      const ringInk = []
       for (const [index, card] of cards.entries()) {
         assert.equal(card.left, cards[0].left)
         assert.equal(card.right, cards[0].right)
@@ -500,13 +528,38 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
         assert.equal(card.shadow, 'none')
         assert.equal(card.transform, 'none')
         assert.equal(card.padding, '14px')
+        if (index <= 1) {
+          assert.ok(card.ring, `card ${index} is working and shows the blue ring`)
+          assert.equal(card.ring.left, card.left)
+          assert.equal(card.ring.right, card.right)
+          assert.equal(card.ring.top, card.top)
+          assert.equal(card.ring.bottom, card.bottom)
+          assert.equal(card.ring.radius, '10px', 'ring hugs the card rounding')
+          assert.equal(card.ring.padding, '1.75px')
+          assert.equal(card.ring.position, 'absolute')
+          assert.equal(card.ring.zIndex, '2')
+          assert.equal(card.ring.pointerEvents, 'none')
+          assert.equal(card.ring.beforeAnim, 'kode-aura-stream-260')
+          assert.equal(card.ring.afterAnim, 'kode-aura-stream-260-rev')
+          const rgb = card.ring.background.match(/[\d.]+/g).map(Number)
+          assert.ok(rgb[2] > rgb[0], `card ${index} ring is blue in ${dark ? 'dark' : 'light'} theme`)
+          ringInk.push(card.ring.background)
+        } else assert.equal(card.ring, null, `card ${index} is not working and stays clean`)
         if (index % 2 === 0) {
           const ink = dark ? 'rgb(241, 245, 255)' : 'rgb(37, 99, 235)'
           assert.deepEqual(card.arrow, ['6.5px', '15px', ink, 4.5])
           assert.deepEqual(card.bar, ['3px', '10px', '10px', '3px', ink])
+          assert.ok(card.arrow[3] > 1.75, 'centered arrow sits outside the 1.75px ring')
+          assert.ok(parseFloat(card.bar[3]) - 1.75 >= 1, 'right-edge selection pill stays clear of the ring')
         }
       }
+      // The first two cards are adjacent working cards: both rims must keep the full 8px gap.
+      assert.equal(cards[1].ring.top - cards[0].ring.bottom, 8)
+      assert.equal(ringInk[0], ringInk[1], 'both working states share one blue ring ink')
+      ringInkByTheme.push(ringInk[0])
     }
+    assert.notEqual(ringInkByTheme[0], ringInkByTheme[1], 'the ring ink is tuned for light and dark themes')
+
     const sampleMotion = () => evalJs(`(() => {
       const read = (el, pseudo) => {
         const cs = pseudo ? getComputedStyle(el, pseudo) : getComputedStyle(el);
@@ -688,6 +741,8 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
         botsDone: read('#bots-dot-done'),
         pausedCardDot: read('#card-av-paused-del > .kode-agent-avatar-dot'),
         pausedCardDotBefore: read('#card-av-paused-del > .kode-agent-avatar-dot', '::before'),
+        pausedRingBefore: read('#line-paused-del > .kode-bot-work-ring', '::before'),
+        pausedRingAfter: read('#line-paused-del > .kode-bot-work-ring', '::after'),
         pausedWsDone: read('#paused-ws-done'),
         pausedBotsDel: read('#paused-bots-del'),
       };
@@ -701,7 +756,7 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
     assert.equal(sidebarDotAudit.botsDelegating.anim, 'kode-workspace-delegating-calm')
     assert.equal(sidebarDotAudit.botsAwaiting.anim, 'kode-beacon-double-dot')
     assert.equal(sidebarDotAudit.botsDone.anim, 'kode-serene-twinkle-dot')
-    for (const k of ['pausedCardDot', 'pausedCardDotBefore', 'pausedWsDone', 'pausedBotsDel']) {
+    for (const k of ['pausedCardDot', 'pausedCardDotBefore', 'pausedRingBefore', 'pausedRingAfter', 'pausedWsDone', 'pausedBotsDel']) {
       assert.equal(sidebarDotAudit[k].playState, 'paused', `.kode-motion-paused pauses ${k}`)
     }
 
@@ -758,10 +813,12 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
       avAwaitingDotAnim: getComputedStyle(document.querySelector('#av-32-await > .kode-agent-avatar-dot')).animationName,
       avDoneBeforeAnim: getComputedStyle(document.querySelector('#av-20-done > .kode-agent-avatar-face'), '::before').animationName,
       avDoneDotAnim: getComputedStyle(document.querySelector('#av-20-done > .kode-agent-avatar-dot')).animationName,
+      ringBeforeAnim: getComputedStyle(document.querySelector('#line-running-sel > .kode-bot-work-ring'), '::before').animationName,
+      ringAfterAnim: getComputedStyle(document.querySelector('#line-running-sel > .kode-bot-work-ring'), '::after').animationName,
     }))()`)
     for (const k of [
       'cardRunningDotAnim', 'cardDelegatingDotAnim', 'cardDelegatingDotBeforeAnim', 'cardAwaitingDotAnim', 'cardDoneDotAnim',
-      'wsAwaitingAnim', 'wsDoneAnim', 'botsDoneAnim',
+      'wsAwaitingAnim', 'wsDoneAnim', 'botsDoneAnim', 'ringBeforeAnim', 'ringAfterAnim',
       'avRunningBeforeAnim', 'avDelegatingBeforeAnim', 'avAwaitingFaceAnim', 'avAwaitingDotAnim', 'avDoneBeforeAnim', 'avDoneDotAnim',
     ]) {
       assert.equal(reducedAudit[k], 'none', `prefers-reduced-motion stops ${k}`)

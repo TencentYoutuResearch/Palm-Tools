@@ -557,6 +557,11 @@ test('PaSidebarCard reuses Scheme B DOM across wide sections, wide rail, and nar
     'running',
     'PaSidebarCard shows running when main PA session is streaming',
   )
+  assert.equal(
+    findAll(mainStreamingCardTree, n => n.props?.className === 'kode-bot-work-ring').length,
+    1,
+    'working PA card reuses the shared working blue ring overlay',
+  )
 
   // 6. React #185 safety: repeated re-renders do not churn subscriptions
   const beforeSubs = harness.getSubscribeCounts()
