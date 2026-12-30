@@ -968,7 +968,12 @@ pub(super) async fn launch(hub: &Arc<Hub>, bot: &crate::messaging::bots::Bot, wo
     crate::messaging::bot_prompt::repair_bot_skill_links(&bot.home(&root), &bot.skills);
     crate::messaging::bot_prompt::refresh_bot_rule_files(hub, bot, &root);
     let persona = crate::messaging::bot_prompt::effective_prompt(hub, bot);
-    let payload = json!({"backend_key":bot.backend_key,"cwd":cwd,"model":bot.model,"permission_mode":permission,"system_prompt":persona,"title":title});
+    let allowed = crate::messaging::extensions::child_plugin_ids(hub, &bot.id)?;
+    let payload = json!({
+        "backend_key":bot.backend_key,"cwd":cwd,"model":bot.model,"permission_mode":permission,
+        "system_prompt":persona,"title":title,
+        "bot_runtime":{"botId":bot.id,"child":true,"allowedPluginIds":allowed}
+    });
     let dto = request_patiently(&ctx, "gui", "create_session", payload, &rid).await?;
     let id = dto["id"].as_u64().ok_or_else(|| anyhow::anyhow!("runtime did not return a session"))?;
     let uuid = dto["session_uuid"].as_str().or_else(|| dto["runtime_session_id"].as_str()).map(str::to_owned);

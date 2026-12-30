@@ -364,6 +364,10 @@ pub(super) fn sync(
                             rows.iter()
                                 .any(|pkg| pkg["path"] == old.key && pkg["enabled"] == false)
                         });
+                    if !registry(profile, &old.home)?.iter().any(|row| registered(row, old)) {
+                        installed.retain(|row| row != old);
+                        continue;
+                    }
                     let action = if disabled { "disable" } else { "uninstall" };
                     cli(profile, &old.home, &["plugin", action, &old.name])?;
                     if disabled {
@@ -452,10 +456,7 @@ pub(super) fn mcp_rows(
         .filter(|row| row.target == target && ownership(row, id).is_some()
             && same_path(&expected_dir(row), &home.join(PLUGINS).join(&row.name)))
         .collect::<Vec<_>>();
-    if owned.is_empty() {
-        return Ok(vec![]);
-    }
-    let list = registry(profile, &home)?;
+    let list = if owned.is_empty() { Vec::new() } else { registry(profile, &home)? };
     let mut rows = vec![];
     for install in owned {
         let Some(entry) = list
@@ -486,6 +487,18 @@ pub(super) fn mcp_rows(
                 rows.push(json!({"packageKey":install.key,"name":name,"status":"interactive","plugin":install.name}));
             } else if kind == Some("stdio") {
                 rows.push(json!({"packageKey":install.key,"name":name,"status":"not-required"}));
+            }
+        }
+    }
+    for package in source["packages"].as_array().into_iter().flatten().filter(|pkg| {
+        pkg["enabled"] != false
+            && super::extensions::scope::effective(source, pkg["path"].as_str())["mode"] == "selected"
+    }) {
+        for server in package["mcp"].as_array().into_iter().flatten() {
+            if !rows.iter().any(|row| row["packageKey"] == package["path"] && row["name"] == server["name"]) {
+                let status = if server["type"] == "stdio" { "not-required" } else { "manual" };
+                rows.push(json!({"packageKey":package["path"],"name":server["name"],"status":status,
+                    "detail":"This package is scoped to partners and has no verified native agy registration."}));
             }
         }
     }

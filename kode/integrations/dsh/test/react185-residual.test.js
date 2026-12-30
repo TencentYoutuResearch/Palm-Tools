@@ -1072,10 +1072,15 @@ test('PanelList never calls setState or mutates committed state during render, i
   })
 
   const renderFold = (_name, props) => props
+  const foldOf = out => {
+    const bar = out.children[out.children.length - 1]
+    assert.equal(bar?.props?.className, 'kode-panel-fold-bar', 'PanelList keeps a persistent fold bar wrapper whenever foldable')
+    return { bar, fold: bar.children[0], earlyCollapse: bar.children[1] }
+  }
   const rows10 = Array.from({ length: 10 }, (_, i) => ({ id: `r${i}` }))
   const out1 = hooks.runRender(() => PanelList({ rows: rows10, renderFactorySlot: renderFold, renderRow: r => r.id, visibleLimit: 3 }))
   assert.equal(hooks.stats().renderPhaseSetStateCalls, 0)
-  out1.children[out1.children.length - 1].onToggle()
+  foldOf(out1).fold.onToggle()
   const out2 = hooks.runRender(() => PanelList({ rows: rows10, renderFactorySlot: renderFold, renderRow: r => r.id, visibleLimit: 3 }))
   assert.equal(out2.children.filter(c => typeof c === 'string').length, 8)
 
@@ -1093,6 +1098,32 @@ test('PanelList never calls setState or mutates committed state during render, i
   assert.equal(out3.children.filter(c => typeof c === 'string').length, 2)
   const out4 = hooks.runRender(() => PanelList({ rows: rows10, renderFactorySlot: renderFold, renderRow: r => r.id, visibleLimit: 3 }))
   assert.equal(out4.children.filter(c => typeof c === 'string').length, 3, 'committed shrink to <= visibleLimit clamps committed extraCount to 0')
+
+  // Long list: +5 (8) -> +5 (13) -> expand-all remaining (30) -> mid-way & full collapse stay render-pure with persistent wrapper.
+  const rows30 = Array.from({ length: 30 }, (_, i) => ({ id: `r${i}` }))
+  const l1 = hooks.runRender(() => PanelList({ rows: rows30, renderFactorySlot: renderFold, renderRow: r => r.id, visibleLimit: 3 }))
+  const f1 = foldOf(l1)
+  assert.equal(Boolean(f1.earlyCollapse), false)
+  f1.fold.onToggle()
+  const l2 = hooks.runRender(() => PanelList({ rows: rows30, renderFactorySlot: renderFold, renderRow: r => r.id, visibleLimit: 3 }))
+  assert.equal(l2.children.filter(c => typeof c === 'string').length, 8)
+  const f2 = foldOf(l2)
+  assert.equal(f2.earlyCollapse?.props?.className, 'kode-panel-fold-collapse')
+  f2.fold.onToggle()
+  const l3 = hooks.runRender(() => PanelList({ rows: rows30, renderFactorySlot: renderFold, renderRow: r => r.id, visibleLimit: 3 }))
+  assert.equal(l3.children.filter(c => typeof c === 'string').length, 13)
+  const f3 = foldOf(l3)
+  assert.equal(f3.fold.label, '展开全部剩余 {n} 项')
+  f3.fold.onToggle()
+  const l4 = hooks.runRender(() => PanelList({ rows: rows30, renderFactorySlot: renderFold, renderRow: r => r.id, visibleLimit: 3 }))
+  assert.equal(l4.children.filter(c => typeof c === 'string').length, 30)
+  const f4 = foldOf(l4)
+  assert.equal(f4.fold.expanded, true)
+  assert.equal(Boolean(f4.earlyCollapse), false)
+  f4.fold.onToggle()
+  const l5 = hooks.runRender(() => PanelList({ rows: rows30, renderFactorySlot: renderFold, renderRow: r => r.id, visibleLimit: 3 }))
+  assert.equal(l5.children.filter(c => typeof c === 'string').length, 3)
+
   assert.equal(hooks.stats().renderPhaseSetStateCalls, 0, 'PanelList must never call setState during render')
   hooks.unmount()
 })

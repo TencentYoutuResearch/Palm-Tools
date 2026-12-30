@@ -30,21 +30,6 @@ export interface ResolvedDesktopAvatar {
   fallback?: string
 }
 
-// Match DSH `builtinAvatarTypes` + `assets/agents/*.png` colorful built-in icons 100%.
-const DSH_COLORFUL_AGENT_ICONS: Record<string, string> = {
-  codex: '/agent-avatars/codex.png',
-  tcodex: '/agent-avatars/codex.png',
-  claude: '/agent-avatars/claudecode.png',
-  tclaude: '/agent-avatars/claudecode.png',
-  'claude-internal': '/agent-avatars/claudecode.png',
-  codebuddy: '/agent-avatars/codebuddy.png',
-  antigravity: '/agent-avatars/antigravity.png',
-  agy: '/agent-avatars/antigravity.png',
-  cursor: '/agent-avatars/cursor.png',
-  dsh: '/agent-avatars/kode.png',
-  kode: '/agent-avatars/kode.png',
-}
-
 let avatarCache: { expires: number; map: Record<string, { id: string; url: string }> } | null = null
 
 async function loadCustomDesktopAvatars(force = false): Promise<Record<string, { id: string; url: string }>> {
@@ -87,22 +72,32 @@ async function loadCustomDesktopAvatars(force = false): Promise<Record<string, {
   }
 }
 
+// Boxed app-tile icons that have dedicated transparent-background colorful variants for the circular notch.
+const NOTCH_TRANSPARENT_COLORFUL_ASSETS = new Set(['codex', 'codebuddy', 'kiro', 'kode'])
+
 export function resolveDesktopBackendAvatar(backendKey: string): ResolvedDesktopAvatar {
   const key = String(backendKey ?? '').trim().toLowerCase()
-  const colorful = DSH_COLORFUL_AGENT_ICONS[key]
-  if (colorful) {
+  const profile = backendIconProfile(key)
+  const isKode = key === 'dsh' || key === 'kode' || key === 'deepseek-harness'
+  const asset = profile.asset ?? (isKode ? 'kode' : null)
+  if (!asset) {
+    return { url: null, mask: false, tint: null, fallback: profile.fallback }
+  }
+  if (profile.monochrome && !isKode) {
     return {
-      url: colorful,
-      mask: false,
+      url: `/backend-icons/mono/${asset}.png`,
+      mask: true,
       tint: null,
-      fallback: backendIconProfile(key).fallback,
+      fallback: profile.fallback,
     }
   }
-  const profile = backendIconProfile(key)
+  const url = NOTCH_TRANSPARENT_COLORFUL_ASSETS.has(asset)
+    ? `/backend-icons/transparent/${asset}.png`
+    : `/backend-icons/${asset}.png`
   return {
-    url: profile.asset ? `/backend-icons/${profile.asset}.png` : null,
-    mask: profile.monochrome,
-    tint: profile.tint,
+    url,
+    mask: false,
+    tint: null,
     fallback: profile.fallback,
   }
 }

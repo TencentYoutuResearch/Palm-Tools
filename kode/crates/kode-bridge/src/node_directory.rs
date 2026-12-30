@@ -7,7 +7,7 @@ use crate::{
 };
 use axum::{
     extract::{OriginalUri, Path, Query},
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    http::{header, HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Extension, Json, Router,
@@ -1351,7 +1351,7 @@ async fn proxy(
         &uri,
         method,
         body.map(|b| b.0),
-        headers.get(header::RANGE),
+        artifact_headers(uri.path(), &headers),
     )
     .await?;
     Ok(decorate_response(transport, &path, response).await?)
@@ -1423,6 +1423,20 @@ fn rest_request(
     }
     req
 }
+fn forward_media_headers(
+    mut req: reqwest::RequestBuilder,
+    headers: Option<&HeaderMap>,
+) -> reqwest::RequestBuilder {
+    if let Some(headers) = headers {
+        for name in [header::RANGE, header::IF_NONE_MATCH] {
+            for value in headers.get_all(&name) {
+                req = req.header(&name, value);
+            }
+        }
+    }
+    req
+}
+
 /// `Ok(None)` means the endpoint was unreachable, so dispatch tries the next
 /// transport. A 401 from an un-upgraded remote is retried once with the GUI
 /// endpoint credentials that the hub peer displaced.
@@ -1436,18 +1450,15 @@ async fn send_node_request(
     body: Option<&Value>,
     url: &str,
     token: &str,
-    range: Option<&HeaderValue>,
+    headers: Option<&HeaderMap>,
 ) -> Result<Option<Response>, Error> {
     let calling_node = ctx
         .node_hub
         .lock()
         .upgrade()
         .map(|hub| hub.node_id().to_owned());
-    let ranged = |req: reqwest::RequestBuilder| match range {
-        Some(value) => req.header(header::RANGE, value),
-        None => req,
-    };
-    let first = match ranged(rest_request(client, method, path, url, token, calling_node.as_deref(), body))
+    let forward = |req| forward_media_headers(req, headers);
+    let first = match forward(rest_request(client, method, path, url, token, calling_node.as_deref(), body))
         .send()
         .await
     {
@@ -1461,7 +1472,7 @@ async fn send_node_request(
     let Some((legacy_url, legacy_token)) = legacy_endpoint(ctx, n, transport).await else {
         return Ok(Some(response(first).await?));
     };
-    match ranged(rest_request(client, method, path, &legacy_url, &legacy_token, None, body))
+    match forward(rest_request(client, method, path, &legacy_url, &legacy_token, None, body))
         .send()
         .await
     {
@@ -1479,9 +1490,9 @@ async fn dispatch(
     uri: &axum::http::Uri,
     method: Method,
     body: Option<Value>,
-    range: Option<&HeaderValue>,
+    headers: Option<&HeaderMap>,
 ) -> Result<(&'static str, Response), Error> {
-    let is_media = uri.path().ends_with("/media") || uri.path().ends_with("/fs-download") || uri.path().ends_with("/fs-archive");
+    let is_media = is_media_path(uri.path());
     let client = if is_media { media_client() } else { client };
     let path = uri.to_string();
     for &transport in if n.info.is_local {
@@ -1525,7 +1536,7 @@ async fn dispatch(
                 body.as_ref(),
                 &url,
                 token,
-                range,
+                headers,
             )
             .await?
             {
@@ -1557,12 +1568,12 @@ async fn dispatch(
             let (server, token, worker) = manager.monitor_http_context(&c.device_id).await.map_err(bad_gateway)?;
             (server, token, worker, "X-Kode-Worker-Id")
         };
-        let mut req = client.request(method, format!("{server}{path}"))
-            .bearer_auth(token)
-            .header(device_header, device);
-        if let Some(value) = range {
-            req = req.header(header::RANGE, value);
-        }
+        let req = forward_media_headers(
+            client.request(method, format!("{server}{path}"))
+                .bearer_auth(token)
+                .header(device_header, device),
+            headers,
+        );
         return Ok(("cloud", response(req.send().await.map_err(bad_gateway)?).await?));
     }
     let id = &c.device_id;
@@ -1714,8 +1725,16 @@ fn is_artifact_json(path: &str) -> bool {
         || path.ends_with("/fs-stat") || path.ends_with("/fs-list")
 }
 
+fn artifact_headers<'a>(path: &str, headers: &'a HeaderMap) -> Option<&'a HeaderMap> {
+    (is_media_path(path) || is_artifact_json(path)).then_some(headers)
+}
+
+fn is_media_path(path: &str) -> bool {
+    path.ends_with("/media") || path.ends_with("/fs-download") || path.ends_with("/fs-archive")
+}
+
 async fn response(r: reqwest::Response) -> Result<Response, Error> {
-    if !is_artifact_json(r.url().path()) && !r.url().path().ends_with("/media") && !r.url().path().ends_with("/fs-download") && !r.url().path().ends_with("/fs-archive") {
+    if !is_artifact_json(r.url().path()) && !is_media_path(r.url().path()) {
         let status = r.status();
         let mime = r.headers().get(header::CONTENT_TYPE).cloned();
         let mut out = (status, r.bytes().await.map_err(bad_gateway)?).into_response();
@@ -1728,12 +1747,27 @@ async fn response(r: reqwest::Response) -> Result<Response, Error> {
     let mut out = Response::builder().status(status);
     for name in [
         header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_RANGE,
-        header::ACCEPT_RANGES, header::CACHE_CONTROL, header::CONTENT_DISPOSITION,
+        header::ACCEPT_RANGES, header::CACHE_CONTROL, header::CONTENT_DISPOSITION, header::ETAG,
         header::HeaderName::from_static("x-content-type-options"),
     ] {
         if let Some(value) = r.headers().get(&name) {
             out = out.header(name, value);
         }
+    }
+    let mut vary = Vec::new();
+    for value in r.headers().get_all(header::VARY) {
+        for field in value.as_bytes().split(|&byte| byte == b',') {
+            let field = field.trim_ascii();
+            if !field.is_empty() && !vary.iter().any(|seen: &&[u8]| seen.eq_ignore_ascii_case(field)) {
+                vary.push(field);
+            }
+        }
+    }
+    if vary.contains(&b"*".as_slice()) {
+        out = out.header(header::VARY, "*");
+    } else if !vary.is_empty() {
+        let fields = vary.join(b", ".as_slice());
+        out = out.header(header::VARY, axum::http::HeaderValue::from_bytes(&fields).unwrap());
     }
     Ok(out.body(axum::body::Body::from_stream(r.bytes_stream())).unwrap())
 }
@@ -1741,6 +1775,78 @@ async fn response(r: reqwest::Response) -> Result<Response, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn media_proxy_preserves_conditional_and_range_headers() {
+        let app = Router::new().route("/media", get(|headers: HeaderMap| async move {
+            assert_eq!(headers[header::RANGE], "bytes=1-2");
+            let etag = "W/\"4-1.00000000\"";
+            let mut response = Response::builder()
+                .header(header::ETAG, etag)
+                .header(header::VARY, "Authorization, X-Kode-Device")
+                .header(header::VARY, "authorization, X-Kode-Node-Id")
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CACHE_CONTROL, "private, max-age=0, must-revalidate");
+            if headers.get(header::IF_NONE_MATCH).is_some_and(|value| value == etag) {
+                response.status(304).body(axum::body::Body::empty()).unwrap()
+            } else {
+                response = response.status(206)
+                    .header(header::CONTENT_RANGE, "bytes 1-2/4")
+                    .header(header::CONTENT_LENGTH, "2");
+                response.body(axum::body::Body::from("bc")).unwrap()
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/media", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let mut headers = HeaderMap::new();
+        headers.insert(header::RANGE, "bytes=1-2".parse().unwrap());
+        let client = media_client();
+        let first = response(forward_media_headers(client.get(&url), Some(&headers))
+            .send().await.unwrap()).await.unwrap();
+        assert_eq!(first.status(), 206);
+        assert_eq!(first.headers()[header::ACCEPT_RANGES], "bytes");
+        assert_eq!(first.headers()[header::CONTENT_RANGE], "bytes 1-2/4");
+        assert_eq!(first.headers()[header::CONTENT_LENGTH], "2");
+        let etag = first.headers()[header::ETAG].clone();
+        assert_eq!(axum::body::to_bytes(first.into_body(), 2).await.unwrap(), "bc");
+
+        headers.insert(header::IF_NONE_MATCH, etag.clone());
+        let cached = response(forward_media_headers(client.get(&url), Some(&headers))
+            .send().await.unwrap()).await.unwrap();
+        assert_eq!(cached.status(), 304);
+        assert_eq!(cached.headers()[header::VARY], "Authorization, X-Kode-Device, X-Kode-Node-Id");
+        assert_eq!(cached.headers()[header::ETAG], etag);
+        assert!(axum::body::to_bytes(cached.into_body(), 0).await.unwrap().is_empty());
+        server.abort();
+    }
+
+    #[test]
+    fn conditional_headers_are_gated_to_artifact_paths() {
+        let client = media_client();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::RANGE, "bytes=0-1".parse().unwrap());
+        headers.insert(header::IF_NONE_MATCH, "\"tag\"".parse().unwrap());
+        for (path, expected) in [
+            ("/api/v1/sessions/1/media", true),
+            ("/api/v1/sessions/1/fs-download", true),
+            ("/api/v1/sessions/1/fs-archive", true),
+            ("/api/v1/sessions/1/fs-stat", true),
+            ("/api/v1/sessions/1/file-preview", true),
+            ("/api/v1/images/1", true),
+            ("/api/v1/backends", false),
+            ("/api/v1/sessions/1/history", false),
+        ] {
+            let request = forward_media_headers(
+                client.get(format!("http://example.com{path}")),
+                artifact_headers(path, &headers),
+            ).build().unwrap();
+            for name in [header::RANGE, header::IF_NONE_MATCH] {
+                assert_eq!(request.headers().contains_key(name), expected, "{path}");
+            }
+        }
+    }
 
     fn status(backends: Value, device_id: Option<&str>) -> CloudSyncStatus {
         serde_json::from_value(json!({

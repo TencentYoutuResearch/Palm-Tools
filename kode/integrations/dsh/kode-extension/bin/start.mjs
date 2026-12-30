@@ -315,8 +315,9 @@ async function ensureProfile(dsh) {
   await runDsh(dsh, ['--profile', PROFILE, '--from-default-profile', 'web', '--dump-config'], { quiet: true })
 }
 
-// Only a complete install on the pinned runtime may serve before hashing
-// the vendor archive. Never swap dependencies underneath a running Host.
+// Reuse the installed plugin only when its stamp matches the current vendor
+// archive sha256 and no staged pending tarball is waiting. Never swap
+// dependencies underneath a running Host.
 async function preparePlugin(dsh) {
   const stampFile = join(data, 'plugin.stamp')
   const pending = join(data, 'plugin.pending.tgz')
@@ -327,11 +328,14 @@ async function preparePlugin(dsh) {
   })).trim()
   if (installed.startsWith(`${dshVersion}:`) && /^[a-f0-9]{64}$/.test(installed.slice(dshVersion.length + 1))
     && !existsSync(pending) && existsSync(tgz)) {
-    await withProfileLock(recoverPluginOperation)
-    if (await integrationReady(join(profileDirectory, 'node_modules', '@kode', 'dsh', 'package.json'))) {
-      progress(4, '会话插件校验通过，直接使用已安装的版本', 'Verified the installed session plugin and will reuse it')
-      dsh.installedStamp = installed
-      return () => stageUpgrade(data, tgz, installed, lifetime.signal, log)
+    const vendorSha = createHash('sha256').update(await readFile(tgz)).digest('hex')
+    if (installed === `${dshVersion}:${vendorSha}`) {
+      await withProfileLock(recoverPluginOperation)
+      if (await integrationReady(join(profileDirectory, 'node_modules', '@kode', 'dsh', 'package.json'))) {
+        progress(4, '会话插件校验通过，直接使用已安装的版本', 'Verified the installed session plugin and will reuse it')
+        dsh.installedStamp = installed
+        return () => stageUpgrade(data, tgz, installed, lifetime.signal, log)
+      }
     }
   }
   await installPlugin(dsh)

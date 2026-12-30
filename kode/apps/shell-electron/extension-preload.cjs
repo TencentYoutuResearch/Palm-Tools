@@ -30,7 +30,7 @@ const reportWallpaperTiming = entry => {
   for (const key of ['navId', 'elapsedMs', 'rendererElapsedMs', 'pageMs', 'readyState']) {
     if (typeof entry[key] === 'number' && Number.isFinite(entry[key])) payload[key] = entry[key]
   }
-  for (const key of ['hintUsed', 'cacheLikely', 'partnerMain']) {
+  for (const key of ['hintUsed', 'cacheLikely', 'partnerMain', 'pooledHit']) {
     if (typeof entry[key] === 'boolean') payload[key] = entry[key]
   }
   for (const key of ['hostKind', 'mode', 'errorKind']) {

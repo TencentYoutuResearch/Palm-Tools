@@ -335,9 +335,10 @@
       h(native, props))
   }
   function PanelList({ rows, renderFactorySlot, renderRow, visibleLimit = 3 }) {
-    const step = 5, limit = Math.max(0, visibleLimit), maxExtra = Math.max(0, rows.length - limit)
+    const step = 5, maxSteppedExtra = step * 2, limit = Math.max(0, visibleLimit), maxExtra = Math.max(0, rows.length - limit)
     // Store expansion offset above visibleLimit so async visibleLimit drops still fold unexpanded rows, and clamp on shrink.
     const [extraCount, setExtraCount] = useState(0)
+    const barRef = typeof useRef === 'function' ? useRef(null) : { current: null }
     const extra = Math.min(extraCount, maxExtra)
     const runEffect = typeof useEffect === 'function' ? useEffect : null
     if (runEffect) runEffect(() => {
@@ -346,18 +347,202 @@
     const visibleCount = Math.min(rows.length, limit + extra)
     const foldable = rows.length > limit, remaining = rows.length - visibleCount
     const expanded = foldable && remaining <= 0
-    const label = expanded ? kodeT('收起') : kodeT('显示另外 {n} 项', { n: Math.min(step, remaining) })
+    const expandAllNext = extra >= maxSteppedExtra
+    const collapseLabel = kodeT('收起')
+    const label = expanded
+      ? collapseLabel
+      : expandAllNext
+        ? kodeT('展开全部剩余 {n} 项', { n: remaining })
+        : kodeT('显示另外 {n} 项', { n: Math.min(step, remaining) })
+    const foldSlot = foldable && renderFactorySlot('conversation.session.panel.fold', {
+      expanded,
+      label,
+      name: label,
+      onToggle: () => setExtraCount(prior => {
+        const current = Math.min(prior, maxExtra)
+        if (current >= maxExtra) return 0
+        return current >= maxSteppedExtra ? maxExtra : Math.min(maxExtra, current + step)
+      }),
+    })
+    const canCollapseEarly = foldable && !expanded && extra > 0
+    const onCollapse = () => {
+      setExtraCount(0)
+      const foldBtn = barRef.current?.querySelector?.('[data-session-panel-row="fold"] button[data-row-part="body"], [data-session-panel-row="fold"] button, button[data-row-part="body"]')
+      foldBtn?.focus?.()
+    }
     return h(React.Fragment, null,
       rows.slice(0, visibleCount).map(renderRow),
-      foldable && renderFactorySlot('conversation.session.panel.fold', {
-        expanded,
-        label,
-        name: label,
-        onToggle: () => setExtraCount(prior => {
-          const current = Math.min(prior, maxExtra)
-          return current >= maxExtra ? 0 : Math.min(maxExtra, current + step)
-        }),
-      }))
+      foldable && h('div', { ref: barRef, className: 'kode-panel-fold-bar', 'data-kode-panel-fold-bar': '' },
+        foldSlot,
+        canCollapseEarly && h('button', {
+          type: 'button',
+          className: 'kode-panel-fold-collapse',
+          'aria-label': collapseLabel,
+          onClick: onCollapse,
+        }, collapseLabel)))
+  }
+  /** Shared flat filter-pill + PanelList board reused by 伙伴看板 and TAPD in the session panel. */
+  function PanelFilterBoard({
+    busy,
+    filterAttr,
+    dataFilter,
+    filterLabel,
+    filters,
+    filter,
+    onSelectFilter,
+    loading,
+    rows,
+    listKey,
+    visibleLimit = 3,
+    renderFactorySlot,
+    renderRow,
+    emptyText,
+  }) {
+    return h('div', {
+      className: 'kode-session-bot-board',
+      'aria-busy': busy || undefined,
+      ...(filterAttr && dataFilter !== undefined ? { [filterAttr]: dataFilter } : null),
+    },
+    h('div', { className: 'kode-session-bot-counts', role: 'group', 'aria-label': filterLabel },
+      filters.map(item => {
+        const id = item.id, tone = item.tone
+        return h('button', {
+          key: id || 'all',
+          type: 'button',
+          className: `kode-kanban-pill is-filter-btn${tone ? ` ${tone}` : ''}`,
+          'aria-pressed': filter === id,
+          ...(filterAttr ? { [filterAttr]: item.attrValue ?? (id || 'all') } : null),
+          onClick: () => onSelectFilter(item.resetOnActive && filter === id ? '' : id),
+        }, `${kodeT(item.label)} ${item.count}`)
+      })),
+    loading
+      ? loading
+      : rows.length > 0
+        ? h('div', { className: 'kode-session-bot-list' },
+            h(PanelList, { key: listKey, rows, renderFactorySlot, visibleLimit, renderRow }))
+        : h('p', { className: 'kode-secondary kode-session-bot-empty' }, emptyText))
+  }
+  const PANEL_FILTER_STORAGE_KEYS = {
+    botBoard: 'kode.panel.filter.botBoard',
+    tapd: 'kode.panel.filter.tapd',
+  }
+  const PANEL_FILTER_ALLOWED = {
+    botBoard: new Set(['', 'needs_user', 'in_progress', 'waiting']),
+    tapd: new Set(['', 'task', 'bug', 'story', 'other']),
+  }
+  function resolvePanelFilterStorage() {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) return localStorage
+    } catch {}
+    try {
+      if (typeof window !== 'undefined' && window?.localStorage) return window.localStorage
+    } catch {}
+    return null
+  }
+  function createPanelFilterStore(storageKey, allowed, defaultValue = '') {
+    const normalize = value => (typeof value === 'string' && allowed.has(value)) ? value : defaultValue
+    const readFromStorage = () => {
+      try {
+        const storage = resolvePanelFilterStorage()
+        if (!storage || typeof storage.getItem !== 'function') return { ok: false, value: defaultValue }
+        return { ok: true, value: normalize(storage.getItem(storageKey)) }
+      } catch {
+        return { ok: false, value: defaultValue }
+      }
+    }
+    const read = () => readFromStorage().value
+    let lastWriteFailed = false
+    const write = value => {
+      try {
+        const storage = resolvePanelFilterStorage()
+        if (storage && typeof storage.setItem === 'function') {
+          storage.setItem(storageKey, value)
+          lastWriteFailed = false
+          return
+        }
+      } catch {}
+      lastWriteFailed = true
+    }
+    let current = read()
+    const listeners = new Set()
+    const notify = () => { for (const listener of listeners) listener() }
+    const syncFromStorage = () => {
+      if (lastWriteFailed) return
+      const result = readFromStorage()
+      if (!result.ok || result.value === current) return
+      current = result.value
+      notify()
+    }
+    const onStorage = event => {
+      if (!event) return
+      if (event.key !== null && event.key !== undefined && event.key !== storageKey) return
+      const next = event.key === null
+        ? defaultValue
+        : (event.key === storageKey && 'newValue' in event ? normalize(event.newValue) : read())
+      lastWriteFailed = false
+      if (next === current) return
+      current = next
+      notify()
+    }
+    let listening = false
+    const startListening = () => {
+      if (listening) return
+      try {
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('storage', onStorage)
+          listening = true
+        }
+      } catch {}
+    }
+    const stopListening = () => {
+      if (!listening) return
+      listening = false
+      try {
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+          window.removeEventListener('storage', onStorage)
+        }
+      } catch {}
+    }
+    return {
+      key: storageKey,
+      getSnapshot: () => current,
+      subscribe(listener) {
+        listeners.add(listener)
+        if (listeners.size === 1) {
+          startListening()
+          syncFromStorage()
+        }
+        return () => {
+          listeners.delete(listener)
+          if (!listeners.size) stopListening()
+        }
+      },
+      set(next) {
+        const value = normalize(next)
+        const changed = value !== current
+        current = value
+        write(value)
+        if (changed) notify()
+      },
+    }
+  }
+  const botBoardFilterStore = createPanelFilterStore(PANEL_FILTER_STORAGE_KEYS.botBoard, PANEL_FILTER_ALLOWED.botBoard, '')
+  const tapdFilterStore = createPanelFilterStore(PANEL_FILTER_STORAGE_KEYS.tapd, PANEL_FILTER_ALLOWED.tapd, '')
+  function usePanelFilter(store) {
+    const setFilter = typeof useCallback === 'function'
+      ? useCallback(next => store.set(next), [store])
+      : next => store.set(next)
+    if (typeof useSyncExternalStore === 'function') {
+      return [useSyncExternalStore(store.subscribe, store.getSnapshot), setFilter]
+    }
+    if (typeof useState === 'function') {
+      const [value, setValue] = useState(() => store.getSnapshot())
+      if (typeof useEffect === 'function') {
+        useEffect(() => store.subscribe(() => setValue(store.getSnapshot())), [store])
+      }
+      return [value, next => { store.set(next); setValue(store.getSnapshot()) }]
+    }
+    return [store.getSnapshot(), setFilter]
   }
   function DisclosurePanelRows({ rows, renderFactorySlot, rowProps, content }) {
     const [selected, setSelected] = useState(null)
@@ -757,11 +942,31 @@
       h('path', { d: 'M12 12v6' }))
   }
   const TapdStoryIcon = (typeof require === 'function' && require('@deepseek-ai/dsh-client-ui-primitives')?.IconListPenOutlineRegular) || IconEditOutlineRegular
-  function tapdTicketType(path) {
+  const TAPD_BOARD_DIMENSIONS = [
+    { key: 'task', label: '任务', tone: 'is-blue' },
+    { key: 'bug', label: '缺陷', tone: 'is-rose' },
+    { key: 'story', label: '需求', tone: 'is-green' },
+    { key: 'other', label: '其他', tone: 'is-slate', optional: true },
+  ]
+  const TAPD_TYPE_DEFS = {
+    bug: { key: 'bug', name: '缺陷', icon: TapdBugIcon },
+    task: { key: 'task', name: '任务', icon: IconChecklistOutlineRegular },
+    story: { key: 'story', name: '需求', icon: TapdStoryIcon },
+    other: { key: 'other', name: '其他', icon: IconLinkOutlineRegular },
+  }
+  function tapdTicketType(path, explicitType) {
+    const rawType = tapdText(explicitType)?.toLowerCase()
+    if (rawType) {
+      if (/^(?:bugs?|bugtrace|defect)$/.test(rawType)) return TAPD_TYPE_DEFS.bug
+      if (/^tasks?$/.test(rawType)) return TAPD_TYPE_DEFS.task
+      if (/^(?:stor(?:y|ies)|requirement)$/.test(rawType)) return TAPD_TYPE_DEFS.story
+      return TAPD_TYPE_DEFS.other
+    }
     const value = String(path ?? '').toLowerCase()
-    if (/(?:^|\/)(?:bugtrace|bugs?(?:_|\/|$))|[?&]bug_id=/.test(value)) return { name: '缺陷', icon: TapdBugIcon }
-    if (/(?:^|\/)tasks?(?:_|\/|$)|[?&]task_id=/.test(value)) return { name: '任务', icon: IconChecklistOutlineRegular }
-    return { name: '需求', icon: TapdStoryIcon }
+    if (/(?:^|\/)(?:bugtrace|bugs?(?:_|\/|$))|[?&]bug_id=/.test(value)) return TAPD_TYPE_DEFS.bug
+    if (/(?:^|\/)tasks?(?:_|\/|$)|[?&]task_id=/.test(value)) return TAPD_TYPE_DEFS.task
+    if (/(?:^|\/)(?:prong\/)?stor(?:y|ies)(?:_|\/|$)|[?&]story_id=/.test(value)) return TAPD_TYPE_DEFS.story
+    return TAPD_TYPE_DEFS.other
   }
   function tapdTicketId(url) {
     for (const param of ['bug_id', 'story_id', 'task_id', 'id']) {
@@ -782,13 +987,13 @@
   function isPlaceholderTapdTitle(raw) {
     const cleaned = cleanTapdTitle(raw)
     if (!cleaned) return true
-    return /^(?:https?:\/\/\S+|#?\d+|tapd(?:\s*[:：\-]?\s*#?\s*\d*)?|(?:缺陷|需求|任务|bug|story|task)\s*#?\d+|查看(?:详情)?|点击查看|打开(?:链接)?|链接|详情|open|view|link|details?)$/i.test(cleaned)
+    return /^(?:https?:\/\/\S+|#?\d+|tapd(?:\s*[:：\-]?\s*#?\s*\d*)?|(?:缺陷|需求|任务|其他|bug|story|task|other)\s*#?\d+|查看(?:详情)?|点击查看|打开(?:链接)?|链接|详情|open|view|link|details?)$/i.test(cleaned)
   }
   function tapdTicketName(row) {
     const title = cleanTapdTitle(row?.title)
     if (title && !isPlaceholderTapdTitle(title)) return title
     const url = new URL(row.url)
-    const type = tapdTicketType(url.pathname + url.search)
+    const type = tapdTicketType(url.pathname + url.search, row?.type)
     const id = tapdTicketId(url)
     const typeName = kodeT(type.name)
     return id ? `${typeName} #${id}` : typeName
@@ -975,6 +1180,9 @@
     )
     const [host, switchingFlag] = hostStateKey.split('\0')
     const switching = switchingFlag === '1'
+    const scopeKey = `${host}:${sessionId}`
+    const [persistedFilter, setPersistedFilter] = usePanelFilter(tapdFilterStore)
+    const prevOtherRef = useRef(null)
     const dismissal = useRowDismissal({
       sessionId, host, path: '/api/kode/tapd-dismiss', noun: kodeT('TAPD 单'),
       className: 'kode-tapd-remove', errorClassName: 'kode-tapd-remove-error',
@@ -998,16 +1206,48 @@
       .filter(row => !dismissal.hidden.has(row.url))
       .map(row => mergeTapdRow(row, metadata))
       .filter(row => !tapdDeferredTicket(row.status))
-    if (!rows.length) return null
-    const sorted = rows.slice().reverse()
-    return h(PanelList, {
-      key: `${host}:${sessionId}`,
-      rows: sorted,
+    const entries = rows.slice().reverse().map(row => {
+      const url = new URL(row.url)
+      return { row, type: tapdTicketType(url.pathname + url.search, row.type) }
+    })
+    const groups = { task: [], bug: [], story: [], other: [] }
+    for (const entry of entries) groups[entry.type.key].push(entry)
+    const hasOther = groups.other.length > 0
+    useEffect(() => {
+      const prev = prevOtherRef.current
+      prevOtherRef.current = { scopeKey, hasOther, filter: persistedFilter }
+      if (prev && prev.scopeKey === scopeKey && prev.hasOther && prev.filter === 'other' && !hasOther && persistedFilter === 'other') {
+        setPersistedFilter('')
+      }
+    }, [scopeKey, hasOther, persistedFilter, setPersistedFilter])
+    if (!entries.length) return null
+    const activeFilter = persistedFilter && (persistedFilter !== 'other' || hasOther) ? persistedFilter : ''
+    const visibleDimensions = TAPD_BOARD_DIMENSIONS.filter(dim => !dim.optional || groups[dim.key].length > 0)
+    const activeEntries = activeFilter ? groups[activeFilter] : entries
+    const filters = [
+      { id: '', attrValue: 'all', label: '全部', tone: 'is-slate', count: entries.length },
+      ...visibleDimensions.map(dim => ({
+        id: dim.key,
+        attrValue: dim.key,
+        label: dim.label,
+        tone: dim.tone,
+        count: groups[dim.key].length,
+        resetOnActive: true,
+      })),
+    ]
+    return h(PanelFilterBoard, {
+      filterAttr: 'data-tapd-filter',
+      dataFilter: activeFilter || 'all',
+      filterLabel: kodeT('按类型筛选'),
+      filter: activeFilter,
+      onSelectFilter: setPersistedFilter,
+      filters,
+      rows: activeEntries,
+      listKey: `${scopeKey}:${activeFilter || 'all'}`,
       visibleLimit: 3,
       renderFactorySlot,
-      renderRow: row => {
-        const url = new URL(row.url)
-        const type = tapdTicketType(url.pathname + url.search)
+      emptyText: kodeT('当前筛选条件下暂无单据。'),
+      renderRow: ({ row, type }) => {
         const title = tapdTicketName(row)
         const status = tapdTicketStatus(row.status)
         const typeName = kodeT(type.name)
@@ -1033,7 +1273,7 @@
     const host = useWorkspaceDirectory().current
     const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
     const watchData = useWatches().data
-    const [filter, setFilter] = useState(''), [busy, setBusy] = useState(false)
+    const [filter, setFilter] = usePanelFilter(botBoardFilterStore), [busy, setBusy] = useState(false)
     if (!bot) return null
     const tasks = (watchData?.tasks ?? []).filter(t => t.bot === bot.id && t.status !== 'cancelled')
     const seen = new Set(tasks.map(t => t.session_uuid).filter(Boolean))
@@ -1059,32 +1299,38 @@
     const rows = filter ? groups[filter] ?? [] : all
     // Before the shared board store first answers, counts read "—" and the list keeps one line, not a false "暂无待办".
     const count = value => watchData ? value : '—'
-    const pill = (id, label, tone) => h('button', {
-      type: 'button',
-      className: `kode-kanban-pill is-filter-btn${tone ? ` ${tone}` : ''}`,
-      'aria-pressed': filter === id,
-      onClick: () => setFilter(filter === id ? '' : id),
-    }, `${kodeT(label)} ${count(groups[id].length)}`)
-    return h('div', { className: 'kode-session-bot-board', 'aria-busy': !watchData || undefined },
-      h('div', { className: 'kode-session-bot-counts', role: 'group', 'aria-label': '按看板状态筛选' },
-        pill('needs_user', '待处理', 'is-amber'), pill('in_progress', '进行中', 'is-blue'), pill('waiting', '计划', 'is-slate')),
-      !watchData ? h('p', { className: 'kode-secondary kode-session-bot-empty kode-skeleton' }, h(LoadingStatus, { label: '正在读取看板' }), h(SkeletonBar, { width: '70%' }))
-      : rows.length > 0
-        ? h('div', { className: 'kode-session-bot-list' }, h(PanelList, { key: `${cardKey(sessionId)}:${filter}`, rows, renderFactorySlot, visibleLimit: 3, renderRow: item => {
-          const typeLabel = boardItemLabels[item.itemType] ?? boardItemLabels.task
-          return h(SessionPanelRow, { key: item.key, compact: true, onClick: openFullBoard,
-            icon: h(PanelRowSymbol, { icon: boardItemIcon(item.itemType), state: panelAvatarState(item.status) }),
-            hint: `${typeLabel} · ${item.status === 'needs_user' ? '待你处理' : item.status === 'in_progress' ? '进行中' : '计划中'}`,
-            label: item.title, detail: typeLabel, detailTitle: typeLabel,
-            actionLabel: kodeT('在完整看板中打开「{name}」', { name: item.title }),
-            trailing: item.task?.status === 'needs_user' && item.task?.kind === 'task' && h('button', {
-              type: 'button',
-              className: 'kode-session-bot-item-act',
-              disabled: busy,
-              onClick: event => { event.stopPropagation(); void taskAct({ action: 'task_upsert', task: { id: item.task.id, status: 'in_progress' } }) },
-            }, '继续') })
-        } }))
-        : h('p', { className: 'kode-secondary kode-session-bot-empty' }, filter ? '当前筛选状态下没有条目。' : '看板暂无待办。'))
+    return h(PanelFilterBoard, {
+      busy: !watchData,
+      filterLabel: '按看板状态筛选',
+      filter,
+      onSelectFilter: setFilter,
+      filters: [
+        { id: 'needs_user', label: '待处理', tone: 'is-amber', count: count(needs.length), resetOnActive: true },
+        { id: 'in_progress', label: '进行中', tone: 'is-blue', count: count(working.length), resetOnActive: true },
+        { id: 'waiting', label: '计划', tone: 'is-slate', count: count(waiting.length), resetOnActive: true },
+      ],
+      loading: !watchData && h('p', { className: 'kode-secondary kode-session-bot-empty kode-skeleton' },
+        h(LoadingStatus, { label: '正在读取看板' }), h(SkeletonBar, { width: '70%' })),
+      rows,
+      listKey: `${cardKey(sessionId)}:${filter}`,
+      visibleLimit: 3,
+      renderFactorySlot,
+      emptyText: filter ? '当前筛选状态下没有条目。' : '看板暂无待办。',
+      renderRow: item => {
+        const typeLabel = boardItemLabels[item.itemType] ?? boardItemLabels.task
+        return h(SessionPanelRow, { key: item.key, compact: true, onClick: openFullBoard,
+          icon: h(PanelRowSymbol, { icon: boardItemIcon(item.itemType), state: panelAvatarState(item.status) }),
+          hint: `${typeLabel} · ${item.status === 'needs_user' ? '待你处理' : item.status === 'in_progress' ? '进行中' : '计划中'}`,
+          label: item.title, detail: typeLabel, detailTitle: typeLabel,
+          actionLabel: kodeT('在完整看板中打开「{name}」', { name: item.title }),
+          trailing: item.task?.status === 'needs_user' && item.task?.kind === 'task' && h('button', {
+            type: 'button',
+            className: 'kode-session-bot-item-act',
+            disabled: busy,
+            onClick: event => { event.stopPropagation(); void taskAct({ action: 'task_upsert', task: { id: item.task.id, status: 'in_progress' } }) },
+          }, '继续') })
+      },
+    })
   }
   function BotSessionBoardAction({ sessionId, dismissOverlay }) {
     const host = useWorkspaceDirectory().current

@@ -14,6 +14,7 @@ import 'package:video_player/video_player.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 
+import '../../l10n/app_strings.dart';
 import '../../protocol/attachments.dart';
 import '../../storage/attachment_previews.dart';
 import 'markdown_image.dart';
@@ -996,23 +997,45 @@ class _SessionDirectoryBrowserScreenState
   }
 }
 
+typedef NetworkVideoControllerFactory =
+    VideoPlayerController Function(Uri uri, Map<String, String> headers);
+
+typedef FileVideoControllerFactory = VideoPlayerController Function(File file);
+
+const _defaultSlowStreamThreshold = Duration(seconds: 12);
+const _defaultNetworkVideoTimeout = Duration(seconds: 45);
+
 Future<void> openNetworkVideo(
   BuildContext context, {
   required String name,
   required Uri uri,
   required Future<Map<String, String>> Function() headers,
   required Future<String> Function() localFallback,
+  String? cachedFilePath,
+  Future<void> Function()? onEvictCache,
+  Future<String> Function()? forcedLocalFallback,
+  Duration slowStreamThreshold = _defaultSlowStreamThreshold,
+  Duration networkTimeout = _defaultNetworkVideoTimeout,
+  NetworkVideoControllerFactory? networkControllerFactory,
+  FileVideoControllerFactory? fileControllerFactory,
 }) => Navigator.of(context).push(
   MaterialPageRoute<void>(
     builder: (_) => Scaffold(
-      appBar: AppBar(title: Text(name)),
+      appBar: AppBar(title: Text(name, overflow: TextOverflow.ellipsis)),
       body: SafeArea(
-        child: _ContentPreview(
-          path: '',
-          video: true,
+        child: _VideoPlayerPreview(
+          initialLocalPath: cachedFilePath,
+          initialLocalIsCache:
+              cachedFilePath != null && cachedFilePath.isNotEmpty,
           mediaUri: uri,
           mediaHeaders: headers,
           localFallback: localFallback,
+          forcedLocalFallback: forcedLocalFallback,
+          onEvictCache: onEvictCache,
+          slowStreamThreshold: slowStreamThreshold,
+          networkTimeout: networkTimeout,
+          networkControllerFactory: networkControllerFactory,
+          fileControllerFactory: fileControllerFactory,
         ),
       ),
     ),
@@ -1025,106 +1048,459 @@ String _videoTime(Duration duration) {
   return '$minutes:$seconds';
 }
 
-class _ContentPreview extends StatefulWidget {
-  final String path;
-  final bool video;
-  final bool markdown;
-  final PreviewLines? lines;
-  final int? sessionId;
-  final String? remoteBaseDirectory;
+enum _VideoLoadPhase {
+  openingCache,
+  retryingAfterCacheError,
+  streaming,
+  streamingSlow,
+  downloadingFallback,
+  downloadingTimeoutFallback,
+  downloadingManual,
+  ready,
+  error,
+}
+
+class _VideoPlayerPreview extends StatefulWidget {
+  final String? initialLocalPath;
+  final bool initialLocalIsCache;
   final Uri? mediaUri;
   final Future<Map<String, String>> Function()? mediaHeaders;
   final Future<String> Function()? localFallback;
+  final Future<String> Function()? forcedLocalFallback;
+  final Future<void> Function()? onEvictCache;
+  final Duration slowStreamThreshold;
+  final Duration networkTimeout;
+  final NetworkVideoControllerFactory? networkControllerFactory;
+  final FileVideoControllerFactory? fileControllerFactory;
 
-  const _ContentPreview({
-    required this.path,
-    required this.video,
-    this.markdown = false,
-    this.lines,
-    this.sessionId,
-    this.remoteBaseDirectory,
+  const _VideoPlayerPreview({
+    this.initialLocalPath,
+    this.initialLocalIsCache = false,
     this.mediaUri,
     this.mediaHeaders,
     this.localFallback,
+    this.forcedLocalFallback,
+    this.onEvictCache,
+    this.slowStreamThreshold = _defaultSlowStreamThreshold,
+    this.networkTimeout = _defaultNetworkVideoTimeout,
+    this.networkControllerFactory,
+    this.fileControllerFactory,
   });
 
   @override
-  State<_ContentPreview> createState() => _ContentPreviewState();
+  State<_VideoPlayerPreview> createState() => _VideoPlayerPreviewState();
 }
 
-class _ContentPreviewState extends State<_ContentPreview> {
+class _VideoPlayerPreviewState extends State<_VideoPlayerPreview> {
+  final Set<VideoPlayerController> _disposedControllers = {};
   VideoPlayerController? _video;
-  late final Future<String> _ready = _load();
+  VideoPlayerController? _initializingVideo;
+  VoidCallback? _runtimeErrorListener;
+  Timer? _slowStreamTimer;
 
-  Future<String> _load() async {
-    if (widget.video) {
-      var path = widget.path;
-      final uri = widget.mediaUri;
-      if (uri != null) {
-        try {
-          final headers = await widget.mediaHeaders!();
-          if (!mounted) return '';
-          final player = _video = VideoPlayerController.networkUrl(
-            uri,
-            httpHeaders: headers,
-          );
-          await player.initialize().timeout(const Duration(seconds: 15));
-          return '';
-        } catch (_) {
-          final player = _video;
-          _video = null;
-          if (player != null) unawaited(player.dispose());
-          if (!mounted) return '';
-          path = await widget.localFallback!();
+  _VideoLoadPhase _phase = _VideoLoadPhase.streaming;
+  bool _playingFromCache = false;
+  bool _retriedAfterCacheError = false;
+  bool _disposed = false;
+  int _loadToken = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _phase = (widget.initialLocalPath != null &&
+            widget.initialLocalPath!.isNotEmpty)
+        ? _VideoLoadPhase.openingCache
+        : _VideoLoadPhase.streaming;
+    unawaited(_startLoad());
+  }
+
+  bool _isStale(int token) => _disposed || !mounted || token != _loadToken;
+
+  void _cancelSlowStreamTimer() {
+    _slowStreamTimer?.cancel();
+    _slowStreamTimer = null;
+  }
+
+  void _disposeController(VideoPlayerController? controller) {
+    if (controller == null) return;
+    final listener = _runtimeErrorListener;
+    if (listener != null) {
+      try {
+        controller.removeListener(listener);
+      } catch (_) {}
+    }
+    if (_disposedControllers.add(controller)) {
+      unawaited(controller.dispose().catchError((Object _) {}));
+    }
+  }
+
+  void _setPhase(_VideoLoadPhase phase) {
+    if (_disposed || !mounted) return;
+    setState(() => _phase = phase);
+  }
+
+  VideoPlayerController _createNetworkController(
+    Uri uri,
+    Map<String, String> headers,
+  ) =>
+      widget.networkControllerFactory?.call(uri, headers) ??
+      VideoPlayerController.networkUrl(uri, httpHeaders: headers);
+
+  VideoPlayerController _createFileController(File file) =>
+      widget.fileControllerFactory?.call(file) ??
+      VideoPlayerController.file(file);
+
+  Future<bool> _initializeController(
+    VideoPlayerController player,
+    int token, {
+    Duration? timeout,
+  }) async {
+    _initializingVideo = player;
+    try {
+      final init = player.initialize();
+      if (timeout != null) {
+        await init.timeout(timeout);
+      } else {
+        await init;
+      }
+    } catch (_) {
+      if (identical(_initializingVideo, player)) {
+        _initializingVideo = null;
+      }
+      _disposeController(player);
+      rethrow;
+    }
+    if (identical(_initializingVideo, player)) {
+      _initializingVideo = null;
+    }
+    if (_isStale(token)) {
+      _disposeController(player);
+      return false;
+    }
+    _video = player;
+    return true;
+  }
+
+  Future<void> _startLoad() async {
+    final token = ++_loadToken;
+    _cancelSlowStreamTimer();
+    _disposeController(_initializingVideo);
+    _initializingVideo = null;
+    _disposeController(_video);
+    _video = null;
+
+    final localPath = widget.initialLocalPath;
+    if (localPath != null &&
+        localPath.isNotEmpty &&
+        !_retriedAfterCacheError) {
+      await _openLocalFile(
+        localPath,
+        token,
+        isCache: widget.initialLocalIsCache,
+      );
+      return;
+    }
+    if (widget.mediaUri != null) {
+      await _loadFromNetworkThenFallback(
+        token,
+        forceRefreshFallback: _retriedAfterCacheError,
+      );
+      return;
+    }
+    _setPhase(_VideoLoadPhase.error);
+  }
+
+  Future<void> _openLocalFile(
+    String path,
+    int token, {
+    required bool isCache,
+  }) async {
+    _setPhase(_VideoLoadPhase.openingCache);
+    try {
+      final player = _createFileController(File(path));
+      final ok = await _initializeController(player, token);
+      if (!ok || _isStale(token)) return;
+      _playingFromCache = isCache;
+      if (isCache && widget.mediaUri != null) {
+        void onControllerChanged() {
+          if (_isStale(token) || !identical(_video, player)) return;
+          if (player.value.hasError &&
+              _playingFromCache &&
+              !_retriedAfterCacheError) {
+            unawaited(_recoverFromCorruptCache());
+          }
+        }
+
+        _runtimeErrorListener = onControllerChanged;
+        player.addListener(onControllerChanged);
+        if (player.value.hasError && !_retriedAfterCacheError) {
+          await _recoverFromCorruptCache();
+          return;
         }
       }
-      if (!mounted) return '';
-      final player = _video = VideoPlayerController.file(File(path));
-      await player.initialize();
-      return '';
+      _setPhase(_VideoLoadPhase.ready);
+    } catch (_) {
+      if (_isStale(token)) return;
+      if (isCache && !_retriedAfterCacheError && widget.mediaUri != null) {
+        await _recoverFromCorruptCache();
+        return;
+      }
+      _setPhase(_VideoLoadPhase.error);
     }
-    final file = File(widget.path);
-    if (await file.length() > 4 * 1024 * 1024) {
-      throw const FormatException('Document exceeds the 4 MB preview limit.');
+  }
+
+  Future<void> _recoverFromCorruptCache() async {
+    if (_disposed || !mounted || _retriedAfterCacheError) return;
+    _retriedAfterCacheError = true;
+    _playingFromCache = false;
+    final token = ++_loadToken;
+    _cancelSlowStreamTimer();
+    _disposeController(_initializingVideo);
+    _initializingVideo = null;
+    _disposeController(_video);
+    _video = null;
+    _setPhase(_VideoLoadPhase.retryingAfterCacheError);
+    try {
+      await widget.onEvictCache?.call();
+    } catch (_) {}
+    if (_isStale(token)) return;
+    await _loadFromNetworkThenFallback(token, forceRefreshFallback: true);
+  }
+
+  Future<void> _loadFromNetworkThenFallback(
+    int token, {
+    required bool forceRefreshFallback,
+  }) async {
+    final uri = widget.mediaUri;
+    if (uri == null || widget.mediaHeaders == null) {
+      await _downloadAndPlay(
+        token,
+        phase: _VideoLoadPhase.downloadingFallback,
+        forceRefresh: forceRefreshFallback,
+      );
+      return;
     }
-    final content = await file.readAsString();
-    if (content.contains(String.fromCharCode(0))) {
-      throw const FormatException('Preview requires a UTF-8 text file.');
+
+    _setPhase(_VideoLoadPhase.streaming);
+    _cancelSlowStreamTimer();
+    _slowStreamTimer = Timer(widget.slowStreamThreshold, () {
+      if (!_isStale(token) && _phase == _VideoLoadPhase.streaming) {
+        _setPhase(_VideoLoadPhase.streamingSlow);
+      }
+    });
+
+    try {
+      final headers = await widget.mediaHeaders!();
+      if (_isStale(token)) return;
+      final player = _createNetworkController(uri, headers);
+      final ok = await _initializeController(
+        player,
+        token,
+        timeout: widget.networkTimeout,
+      );
+      if (!ok || _isStale(token)) return;
+      _playingFromCache = false;
+      _setPhase(_VideoLoadPhase.ready);
+      return;
+    } on TimeoutException {
+      if (_isStale(token)) return;
+      await _downloadAndPlay(
+        token,
+        phase: _VideoLoadPhase.downloadingTimeoutFallback,
+        forceRefresh: forceRefreshFallback,
+      );
+    } catch (_) {
+      if (_isStale(token)) return;
+      await _downloadAndPlay(
+        token,
+        phase: _VideoLoadPhase.downloadingFallback,
+        forceRefresh: forceRefreshFallback,
+      );
+    } finally {
+      if (token == _loadToken) {
+        _cancelSlowStreamTimer();
+      }
     }
-    return content;
+  }
+
+  void _switchToFullDownload() {
+    if (_disposed || !mounted) return;
+    final token = ++_loadToken;
+    _cancelSlowStreamTimer();
+    _disposeController(_initializingVideo);
+    _initializingVideo = null;
+    _disposeController(_video);
+    _video = null;
+    unawaited(
+      _downloadAndPlay(
+        token,
+        phase: _VideoLoadPhase.downloadingManual,
+        forceRefresh: _retriedAfterCacheError,
+      ),
+    );
+  }
+
+  Future<void> _downloadAndPlay(
+    int token, {
+    required _VideoLoadPhase phase,
+    required bool forceRefresh,
+  }) async {
+    final fallback =
+        (forceRefresh ? widget.forcedLocalFallback : null) ??
+        widget.localFallback;
+    if (fallback == null) {
+      _setPhase(_VideoLoadPhase.error);
+      return;
+    }
+    _setPhase(phase);
+    try {
+      final path = await fallback();
+      if (_isStale(token)) return;
+      final player = _createFileController(File(path));
+      final ok = await _initializeController(player, token);
+      if (!ok || _isStale(token)) return;
+      _playingFromCache = false;
+      _setPhase(_VideoLoadPhase.ready);
+    } catch (_) {
+      if (_isStale(token)) return;
+      _setPhase(_VideoLoadPhase.error);
+    }
   }
 
   @override
   void dispose() {
-    _video?.dispose();
+    _disposed = true;
+    _loadToken++;
+    _cancelSlowStreamTimer();
+    _disposeController(_initializingVideo);
+    _initializingVideo = null;
+    _disposeController(_video);
+    _video = null;
     super.dispose();
   }
 
+  Widget _buildStatusView(
+    BuildContext context, {
+    required String message,
+    String? detail,
+    Widget? action,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(height: 16),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+            if (detail != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                detail,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ],
+            if (action != null) ...[const SizedBox(height: 16), action],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildErrorView(BuildContext context, AppStrings s) {
+    final canDownload =
+        (widget.forcedLocalFallback ?? widget.localFallback) != null;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(s.videoUnavailable, textAlign: TextAlign.center),
+            const SizedBox(height: 16),
+            Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: [
+                FilledButton.tonal(
+                  onPressed: () => unawaited(_startLoad()),
+                  child: Text(s.videoRetry),
+                ),
+                if (canDownload)
+                  OutlinedButton(
+                    onPressed: _switchToFullDownload,
+                    child: Text(s.videoDownloadToPlay),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
-  Widget build(BuildContext context) => FutureBuilder<String>(
-    future: _ready,
-    builder: (context, snapshot) {
-      if (snapshot.hasError) {
-        return Center(
-          child: Text(
-            widget.video
-                ? 'Video unavailable or format unsupported.'
-                : 'Preview unavailable: ${snapshot.error}',
-          ),
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    switch (_phase) {
+      case _VideoLoadPhase.openingCache:
+        return _buildStatusView(context, message: s.videoLoadingCache);
+      case _VideoLoadPhase.retryingAfterCacheError:
+        return _buildStatusView(context, message: s.videoCacheRetryLoading);
+      case _VideoLoadPhase.streaming:
+        return _buildStatusView(context, message: s.videoStreamingLoading);
+      case _VideoLoadPhase.streamingSlow:
+        final canDownload =
+            (widget.forcedLocalFallback ?? widget.localFallback) != null;
+        return _buildStatusView(
+          context,
+          message: s.videoStreamingLoading,
+          detail: s.videoStreamingSlowHint,
+          action: canDownload
+              ? FilledButton.tonalIcon(
+                  onPressed: _switchToFullDownload,
+                  icon: const Icon(Icons.download_outlined, size: 18),
+                  label: Text(s.videoSwitchToDownload),
+                )
+              : null,
         );
-      }
-      if (!snapshot.hasData) {
-        return const Center(child: CircularProgressIndicator());
-      }
-      final player = _video;
-      if (player != null) {
+      case _VideoLoadPhase.downloadingFallback:
+        return _buildStatusView(context, message: s.videoFallbackDownloading);
+      case _VideoLoadPhase.downloadingTimeoutFallback:
+        return _buildStatusView(
+          context,
+          message: s.videoTimeoutFallbackDownloading,
+        );
+      case _VideoLoadPhase.downloadingManual:
+        return _buildStatusView(context, message: s.videoManualDownloading);
+      case _VideoLoadPhase.error:
+        return _buildErrorView(context, s);
+      case _VideoLoadPhase.ready:
+        final player = _video;
+        if (player == null) return _buildErrorView(context, s);
         return ValueListenableBuilder<VideoPlayerValue>(
           valueListenable: player,
-          builder: (_, value, child) {
+          builder: (context, value, child) {
             if (value.hasError) {
-              return const Center(
-                child: Text('Video unavailable or format unsupported.'),
-              );
+              if (_playingFromCache &&
+                  !_retriedAfterCacheError &&
+                  widget.mediaUri != null) {
+                return _buildStatusView(
+                  context,
+                  message: s.videoCacheRetryLoading,
+                );
+              }
+              return _buildErrorView(context, s);
             }
             return Column(
               children: [
@@ -1165,25 +1541,84 @@ class _ContentPreviewState extends State<_ContentPreview> {
           },
           child: VideoPlayer(player),
         );
-      }
-      if (!widget.markdown) {
-        return TextFilePreview(content: snapshot.data!, lines: widget.lines);
-      }
-      return Markdown(
-        data: snapshot.data!,
-        selectable: true,
-        imageBuilder: (uri, title, alt) => widget.sessionId != null
-            ? SessionMarkdownImage(
-                uri: uri,
-                sessionId: widget.sessionId,
-                title: title,
-                alt: alt,
-                baseDirectory: widget.remoteBaseDirectory,
-              )
-            : Text(alt ?? uri.toString()),
+    }
+  }
+}
+
+class _ContentPreview extends StatefulWidget {
+  final String path;
+  final bool video;
+  final bool markdown;
+  final PreviewLines? lines;
+  final int? sessionId;
+  final String? remoteBaseDirectory;
+
+  const _ContentPreview({
+    required this.path,
+    required this.video,
+    this.markdown = false,
+    this.lines,
+    this.sessionId,
+    this.remoteBaseDirectory,
+  });
+
+  @override
+  State<_ContentPreview> createState() => _ContentPreviewState();
+}
+
+class _ContentPreviewState extends State<_ContentPreview> {
+  late final Future<String>? _ready = widget.video ? null : _loadText();
+
+  Future<String> _loadText() async {
+    final file = File(widget.path);
+    if (await file.length() > 4 * 1024 * 1024) {
+      throw const FormatException('Document exceeds the 4 MB preview limit.');
+    }
+    final content = await file.readAsString();
+    if (content.contains(String.fromCharCode(0))) {
+      throw const FormatException('Preview requires a UTF-8 text file.');
+    }
+    return content;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.video) {
+      return _VideoPlayerPreview(
+        initialLocalPath: widget.path,
+        initialLocalIsCache: false,
       );
-    },
-  );
+    }
+    return FutureBuilder<String>(
+      future: _ready,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Center(
+            child: Text('Preview unavailable: ${snapshot.error}'),
+          );
+        }
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (!widget.markdown) {
+          return TextFilePreview(content: snapshot.data!, lines: widget.lines);
+        }
+        return Markdown(
+          data: snapshot.data!,
+          selectable: true,
+          imageBuilder: (uri, title, alt) => widget.sessionId != null
+              ? SessionMarkdownImage(
+                  uri: uri,
+                  sessionId: widget.sessionId,
+                  title: title,
+                  alt: alt,
+                  baseDirectory: widget.remoteBaseDirectory,
+                )
+              : Text(alt ?? uri.toString()),
+        );
+      },
+    );
+  }
 }
 
 class TextFilePreview extends StatefulWidget {

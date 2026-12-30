@@ -264,8 +264,9 @@ test('the board retains semantic glyphs and round state dots while parent row re
 
 test('the board card filters, folds past three and hides itself when empty', () => {
   assert.match(source, /if \(watchData && !all\.length\) return null/, 'an empty board hides the whole block')
-  assert.match(source, /'aria-pressed': filter === id,\n {6}onClick: \(\) => setFilter\(filter === id \? '' : id\)/, 'the pills filter and toggle off')
-  assert.match(source, /h\(PanelList, \{ key: `\$\{cardKey\(sessionId\)\}:\$\{filter\}`, rows, renderFactorySlot, visibleLimit: 3, renderRow: item =>/)
+  assert.match(source, /'aria-pressed': filter === id,[\s\S]*?onClick: \(\) => onSelectFilter\(item\.resetOnActive && filter === id \? '' : id\)/, 'the pills filter and toggle off')
+  assert.match(source, /h\(PanelList, \{ key: listKey, rows, renderFactorySlot, visibleLimit, renderRow \}\)/)
+  assert.match(source, /function BotSessionBoardSection[\s\S]*?h\(PanelFilterBoard, \{[\s\S]*?listKey: `\$\{cardKey\(sessionId\)\}:\$\{filter\}`,[\s\S]*?visibleLimit: 3,/)
   assert.match(source, /className: 'kode-section-icon-button', title: '打开完整看板'/)
   assert.doesNotMatch(source, /kode-session-bot-add/, 'the quick-add row is gone')
   assert.match(source, /const connectors = \(bot\.connectors \?\? \[\]\)\.filter\(row => row\.enabled !== false\)\n {4}\/\/ An empty connector list hides the whole block here[\s\S]*?if \(!connectors\.length\) return null/)
@@ -1201,10 +1202,11 @@ test('Bug-Bot Board Fix: right-panel board rows sit in a zero-gap list, counts/e
     'Object.assign(globalThis, { BotSessionBoardSection })',
   ].join('\n'), scope)
 
-  const boardTree = scope.BotSessionBoardSection({
+  let boardTree = scope.BotSessionBoardSection({
     sessionId: 's1',
     renderFactorySlot: (name, props) => h('button', { type: 'button', 'data-fold-slot': name, 'data-expanded': String(props.expanded) }, props.label),
   })
+  while (typeof boardTree?.type === 'function') boardTree = boardTree.type(boardTree.props ?? {})
   assert.equal(boardTree.props.className, 'kode-session-bot-board')
   const directChildren = boardTree.children.filter(Boolean)
   assert.equal(directChildren.length, 2, '.kode-session-bot-board has only filter bar and list wrapper as direct flex children')

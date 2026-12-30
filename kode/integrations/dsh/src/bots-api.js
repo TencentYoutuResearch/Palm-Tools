@@ -1219,6 +1219,52 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     greetings.set(input.id, task)
     return task
   }
+  const reloadSessions = async ({ botId, sessionIds, includeBotOwner = false }) => {
+    const adapter = ctx.get('kodeAgents')?.adapter
+    if (!adapter) return { closed: [], stale: [] }
+    const ids = [...new Set([...(sessionIds ?? [])].filter(Boolean))]
+    if (typeof adapter.invalidateExtensions === 'function') {
+      const result = await adapter.invalidateExtensions({
+        ...(includeBotOwner && botId ? { botIds: [botId] } : {}),
+        ...(botId ? { catalogBotId: botId } : {}),
+        sessionIds: ids,
+      })
+      return { closed: result?.closed ?? [], stale: result?.stale ?? [] }
+    }
+    const closed = [], stale = []
+    for (const sid of ids) {
+      const runtime = adapter.live?.get?.(sid)
+      if (!runtime) continue
+      if (adapter.busy?.has?.(sid)) {
+        runtime.extensionsStale = true
+        stale.push(sid)
+      } else if (typeof adapter.closeSession === 'function') {
+        await adapter.closeSession(sid)
+        closed.push(sid)
+      }
+    }
+    return { closed, stale }
+  }
+  const readOwnedBotState = async (roster, source) => {
+    const controller = ctx.get('sessionController')
+    const list = controller ? readSessionList(controller, undefined, { source }) : Promise.resolve(null)
+    const [page, sessionLinks, watchData] = await Promise.all([
+      list,
+      readSessionTree(ctx, backend, list).catch(() => []),
+      source === 'partners:sync-bot-sessions' ? backend.call(WATCHES).catch(() => null) : Promise.resolve(null),
+    ])
+    const sessions = page?.items ?? []
+    const archived = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])
+    const { bots } = botsView(roster, {
+      runtime: ctx.get('kodeAgents'),
+      sessions,
+      sessionLinks,
+      runs: watchData?.runs ?? [],
+      archived,
+      workspaces: [],
+    })
+    return { sessions, archived, bots }
+  }
   const disposeWebhooks = ctx.webServer.register({ kind: 'prefix', path: '/api/kode/bot-webhooks', auth: 'anonymous', handler: async (req, res) => {
     await connectorsStore.handleWebhook(req, res)
   } })
@@ -1307,18 +1353,66 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
           const bot = roster.bots.find(row => row.id === input.id)
           if (!bot) throw new Error('这个伙伴已不存在')
           const sessionId = await mainConfig(bot, roster, { injectPrompt: true, expectedSessionId: input.session_id })
-          return { ...await viewAfterWrite(), sessionId }
+          let reload
+          if (input.reload_process === true && sessionId) {
+            reload = await reloadSessions({ botId: bot.id, sessionIds: [sessionId], includeBotOwner: false })
+          }
+          return {
+            ...await viewAfterWrite(),
+            sessionId,
+            ...(reload ? { reloaded: reload.closed, stale: reload.stale } : {}),
+          }
+        }))
+      }
+      if (input?.action === 'sync_bot_sessions') {
+        return send(res, 200, await withBot(input.id, async () => {
+          const roster = await backend.call(BOTS)
+          const bot = roster.bots.find(row => row.id === input.id)
+          if (!bot) throw new Error('这个伙伴已不存在')
+          const { archived, bots } = await readOwnedBotState(roster, 'partners:sync-bot-sessions')
+          const botView = bots.find(row => row.id === bot.id)
+          const activeSessionIds = new Set(
+            (botView?.sessions ?? []).map(row => row.id).filter(id => id && !archived.has(id)),
+          )
+          const adapter = ctx.get('kodeAgents')?.adapter
+          for (const [sid, runtime] of adapter?.live ?? []) {
+            if (archived.has(sid)) continue
+            const botCtx = runtime.profile?.botContext
+              ?? ctx.get?.('agents')?.get?.(sid)?.session?.snapshotEvents?.().find(row => row.type === 'plugin:kode/bot-runtime')?.data
+            if (botCtx?.botId === bot.id) activeSessionIds.add(sid)
+          }
+          // Only update config/prompt on the main session. Child, watch, and externally
+          // triggered read-only sessions keep their existing permission ceiling fail-closed.
+          const mainRow = await liveMainRow(ctx, bot, roster)
+          if (input.session_id !== undefined && mainRow?.sessionId !== input.session_id) {
+            throw new Error('伙伴的主对话已变更，请刷新后重试。')
+          }
+          let mainSessionId = mainRow?.sessionId ?? null
+          if (mainRow) {
+            mainSessionId = await mainConfig(bot, roster, {
+              injectPrompt: input.inject_prompt !== false,
+              expectedSessionId: input.session_id,
+            })
+            if (mainSessionId) activeSessionIds.add(mainSessionId)
+          } else if (roster.homes?.[bot.id]) {
+            await refreshHome(bot.id).catch(() => {})
+          }
+          const reload = input.reload_process !== false
+            ? await reloadSessions({ botId: bot.id, sessionIds: activeSessionIds, includeBotOwner: true })
+            : { closed: [], stale: [] }
+          return {
+            ...await viewAfterWrite(),
+            sessionId: mainSessionId,
+            syncedSessionIds: [...activeSessionIds],
+            reloaded: reload.closed,
+            stale: reload.stale,
+          }
         }))
       }
       if (input?.action === 'restore_main') {
         return send(res, 200, await withBot(input.id, async () => {
           const roster = await backend.call(BOTS)
-          const controller = ctx.get('sessionController')
-          const list = controller ? readSessionList(controller, undefined, { source: 'partners:restore-main' }) : Promise.resolve(null)
-          const [page, sessionLinks] = await Promise.all([list, readSessionTree(ctx, backend, list).catch(() => [])])
-          const sessions = page?.items ?? []
-          const archived = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])
-          const { bots } = botsView(roster, { runtime: ctx.get('kodeAgents'), sessions, sessionLinks, archived, workspaces: [] })
+          const { sessions, bots } = await readOwnedBotState(roster, 'partners:restore-main')
           const bot = bots.find(row => row.id === input.id)
           if (!sessions.some(row => row.sessionId === input.session && !row.blank) || !bot?.sessions.some(row => row.id === input.session)) {
             throw new Error('只能选择此伙伴未归档的会话。')
@@ -1357,16 +1451,22 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
           { botHome, root: roster.root ?? roster.default_root ?? null, workspaces: candidateWorkspaces },
         )
         await refreshBotHome(bot.id)
+        ctx.emit?.('kode/bot-connectors-changed', bot.id)
+        if (connector?.type === 'mcp') await ctx.get('kodeAgents')?.refreshBotOverlays?.(bot.id)
         return send(res, 200, { ...await viewAfterWrite(), connector })
       }
       if (input?.action === 'connector_toggle') {
         const toggled = await connectorsStore.toggle(input.id, input.enabled)
         await refreshBotHome(toggled?.bot_id)
+        ctx.emit?.('kode/bot-connectors-changed', toggled?.bot_id)
+        if (toggled?.type === 'mcp' && toggled?.bot_id) await ctx.get('kodeAgents')?.refreshBotOverlays?.(toggled.bot_id)
         return send(res, 200, await viewAfterWrite())
       }
       if (input?.action === 'connector_delete') {
         const removed = await connectorsStore.remove(input.id)
         await refreshBotHome(removed?.bot_id)
+        ctx.emit?.('kode/bot-connectors-changed', removed?.bot_id)
+        if (removed?.type === 'mcp' && removed?.bot_id) await ctx.get('kodeAgents')?.refreshBotOverlays?.(removed.bot_id)
         return send(res, 200, await viewAfterWrite())
       }
       if (input?.action === 'connector_wecom_members') {

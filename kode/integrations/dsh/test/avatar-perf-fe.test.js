@@ -490,6 +490,7 @@ test('P0-3: React.memo(AgentAvatar) object renders AgentAvatar in subagentRowLea
     h,
     useState: paHooks.useState,
     useEffect: paHooks.useEffect,
+    DEFAULT_PA_NAME: 'Kira',
     AgentAvatar: MemoAgentAvatar,
     botProfile: d => ({ type: 'custom', avatar: d?.avatar ? { id: d.avatar } : null }),
     useAvatarLibrary: () => ({ loaded: true, avatars: paAvatars, error: '' }),

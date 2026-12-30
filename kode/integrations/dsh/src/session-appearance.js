@@ -62,7 +62,15 @@ const interfaceFields = {
   avatarBackground: value => value === 'off' || value === 'still' || value === 'motion',
 }
 const MAX_INTERFACE_PREFERENCES_BYTES = 4096
-const icons = { brand: 'kode-logo.png', 'brand-ink': 'kode-wordmark-ink.png', 'brand-red': 'kode-wordmark-red.png', dsh: 'kode.png', kode: 'kode.png', codex: 'codex.png', claude: 'claudecode.png', codebuddy: 'codebuddy.png', cursor: 'cursor.png', antigravity: 'antigravity.png' }
+const icons = {
+  brand: 'kode-logo.png', 'brand-ink': 'kode-wordmark-ink.png', 'brand-red': 'kode-wordmark-red.png',
+  dsh: 'kode.png', kode: 'kode.png', codex: 'codex.png', claude: 'claudecode.png', codebuddy: 'codebuddy.png',
+  cursor: 'cursor.png', antigravity: 'antigravity.png', gemini: 'gemini.png', amp: 'amp.png',
+  'codex-transparent': 'transparent/codex.png', 'codebuddy-transparent': 'transparent/codebuddy.png',
+  'kiro-transparent': 'transparent/kiro.png', 'kode-transparent': 'transparent/kode.png',
+  'cursor-mono': 'mono/cursor.png', 'copilot-mono': 'mono/githubcopilot.png', 'kimi-mono': 'mono/kimi.png',
+  'opencode-mono': 'mono/opencode.png', 'pi-mono': 'mono/pi.png', 'grok-mono': 'mono/grok.png', 'droid-mono': 'mono/droid.png',
+}
 const validAvatarId = id => typeof id === 'string' && /^gallery\/[^/\\\x00]+$/.test(id) && !id.includes('..') && id !== 'gallery/.'
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 

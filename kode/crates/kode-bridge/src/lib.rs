@@ -1798,7 +1798,10 @@ async fn launch_session(ctx: Arc<Ctx>, mut req: CreateSessionReq, incognito: boo
             persona,
         ) {
             backend.args = args;
-        } else if req.title.as_deref() == Some("PA") {
+        } else if matches!(
+            req.title.as_deref(),
+            Some(avatar_assets::DEFAULT_PA_NAME | avatar_assets::LEGACY_DEFAULT_PA_NAME)
+        ) {
             if let Some(prompt) = req.prompt.as_mut() {
                 *prompt = format!("<pa-brief>\n{persona}\n</pa-brief>\n\n{prompt}");
             }
@@ -2194,6 +2197,7 @@ async fn session_media(
     Path(id): Path<SessionId>,
     Query(query): Query<kode_relay_protocol::FilePreviewQuery>,
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    method: axum::http::Method,
     headers: HeaderMap,
 ) -> Response {
     if query.chunk {
@@ -2203,7 +2207,7 @@ async fn session_media(
     if uri.path().ends_with("/fs-archive") {
         return workspace_archive::download(&ctx, id, query.path, owner).await;
     }
-    file_preview::media(&ctx, id, query.path, headers, uri.path().ends_with("/fs-download"), owner).await
+    file_preview::media(&ctx, id, query.path, headers, method == axum::http::Method::HEAD, uri.path().ends_with("/fs-download"), owner).await
 }
 
 async fn get_image(Path(id): Path<String>, Query(q): Query<ImageQuery>) -> Response {

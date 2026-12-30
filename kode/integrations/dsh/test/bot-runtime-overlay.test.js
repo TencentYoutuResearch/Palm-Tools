@@ -293,3 +293,153 @@ test('botPluginView retains safe commands/agents/rules/hooks for selected packag
   const denied = botPluginView(hub, { id: 'unrelated', skills: [] }, { type: 'codex' })
   assert.equal(denied.effectivePlugins.length, 0)
 })
+
+test('sessionOverlayContext preserves allowedPluginIds fail-closed for [], subset, malformed inputs, and scope drift', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'kode-overlay-allow-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const pkgADir = join(root, 'releases/v1/pkg-a')
+  const pkgBDir = join(root, 'releases/v1/pkg-b')
+  put(join(pkgADir, 'skills/skill-a/SKILL.md'), '---\nname: skill-a\ndescription: Skill A\n---\nA')
+  put(join(pkgBDir, 'skills/skill-b/SKILL.md'), '---\nname: skill-b\ndescription: Skill B\n---\nB')
+  put(join(pkgADir, '.mcp.json'), JSON.stringify({ mcpServers: { srv_a: { url: 'https://mcp.a.example/mcp' } } }))
+  put(join(pkgBDir, '.mcp.json'), JSON.stringify({ mcpServers: { srv_b: { url: 'https://mcp.b.example/mcp' } } }))
+
+  const roster = {
+    bots: [{ id: 'owner', main_session: { session_id: 'main-1' }, skills: [], updated_at: 100 }],
+    homes: { owner: join(root, 'home-owner') },
+    adopted: { 'adopted-1': 'owner' },
+  }
+  const links = { 'child-linked': { parent: 'main-1' } }
+  const makeAgent = (id, data) => ({
+    id,
+    session: {
+      header: { cwd: root },
+      snapshotEvents: () => (data ? [{ type: 'plugin:kode/bot-runtime', data }] : []),
+    },
+  })
+
+  // 1. Omitted allowedPluginIds -> key omitted (no allowlist restriction).
+  const unrestricted = sessionOverlayContext(roster, links, makeAgent('s-unrestricted', { botId: 'owner', child: true }))
+  assert.equal(Object.hasOwn(unrestricted, 'allowedPluginIds'), false)
+
+  // 2. Empty array [] is preserved verbatim (never collapsed to undefined/null) across creation, linked child, and adopted paths.
+  const emptyViaCreation = sessionOverlayContext(roster, links, makeAgent('s-empty', { botId: 'owner', child: true, allowedPluginIds: [] }))
+  assert.deepEqual(emptyViaCreation.allowedPluginIds, [])
+  const emptyViaLink = sessionOverlayContext(roster, links, makeAgent('child-linked', { botId: 'owner', child: true, allowedPluginIds: [] }))
+  assert.deepEqual(emptyViaLink.allowedPluginIds, [])
+  const emptyViaAdopted = sessionOverlayContext(roster, links, makeAgent('adopted-1', { botId: 'owner', child: true, allowedPluginIds: [] }))
+  assert.deepEqual(emptyViaAdopted.allowedPluginIds, [])
+
+  // 3. Non-array / malformed values fail closed to [].
+  for (const bad of [null, 'pkg-a', 42, { id: 'pkg-a' }, ['  ', 123, null]]) {
+    const ctx = sessionOverlayContext(roster, links, makeAgent('s-bad', { botId: 'owner', child: true, allowedPluginIds: bad }))
+    assert.deepEqual(ctx.allowedPluginIds, [], `malformed ${JSON.stringify(bad)} must fail closed to []`)
+  }
+
+  // 4. Fixed subset trims valid strings and rejects noise (both camelCase and snake_case allowed_plugin_ids).
+  const subsetCtx = sessionOverlayContext(roster, links, makeAgent('s-subset', {
+    botId: 'owner',
+    child: true,
+    allowedPluginIds: ['  pkg-a  ', '', 99, 'pkg-a'],
+  }))
+  assert.deepEqual(subsetCtx.allowedPluginIds, ['pkg-a'])
+
+  const snakeSubsetCtx = sessionOverlayContext(roster, links, makeAgent('s-snake', {
+    botId: 'owner',
+    child: true,
+    allowed_plugin_ids: ['  pkg-b  ', '', null, 'pkg-b'],
+  }))
+  assert.deepEqual(snakeSubsetCtx.allowedPluginIds, ['pkg-b'])
+  assert.deepEqual(
+    sessionOverlayContext(roster, links, makeAgent('s-snake-empty', { botId: 'owner', child: true, allowed_plugin_ids: [] })).allowedPluginIds,
+    [],
+  )
+
+  // 4b. Dual-key intersection when both allowedPluginIds and allowed_plugin_ids are present (fail-closed).
+  const intersectedCtx = sessionOverlayContext(roster, links, makeAgent('s-dual', {
+    botId: 'owner',
+    child: true,
+    allowedPluginIds: ['pkg-a', 'pkg-b'],
+    allowed_plugin_ids: ['pkg-b', 'pkg-c'],
+  }))
+  assert.deepEqual(intersectedCtx.allowedPluginIds, ['pkg-b'])
+  const disjointCtx = sessionOverlayContext(roster, links, makeAgent('s-dual-disjoint', {
+    botId: 'owner',
+    child: true,
+    allowedPluginIds: ['pkg-a'],
+    allowed_plugin_ids: ['pkg-b'],
+  }))
+  assert.deepEqual(disjointCtx.allowedPluginIds, [])
+
+  // 4c. Pure main session branch (`main-1` -> child: false, preserving optional allowlist or unrestricted).
+  const pureMainUnrestricted = sessionOverlayContext(roster, links, makeAgent('main-1'))
+  assert.equal(pureMainUnrestricted.botId, 'owner')
+  assert.equal(pureMainUnrestricted.child, false)
+  assert.equal(Object.hasOwn(pureMainUnrestricted, 'allowedPluginIds'), false)
+  const pureMainRestricted = sessionOverlayContext(roster, links, makeAgent('main-1', { allowed_plugin_ids: ['pkg-a'] }))
+  assert.equal(pureMainRestricted.botId, 'owner')
+  assert.equal(pureMainRestricted.child, false)
+  assert.deepEqual(pureMainRestricted.allowedPluginIds, ['pkg-a'])
+
+  // 5. End-to-end scope drift via ExtensionHub.context -> nativeProfile:
+  //    (a) Empty [] denies all staged plugins even when bot has inheritToChildren:true grants.
+  //    (b) Fixed subset ['pkg-a'] prevents upward drift when pkg-b is later granted to the bot with inheritToChildren:true.
+  //    (c) Downward drift (revoking pkg-a from the bot) still revokes pkg-a even though it remains in allowedPluginIds.
+  const hubState = {
+    sources: [{
+      id: 'suite',
+      release: 'v1',
+      releaseRoot: join(root, 'releases/v1'),
+      targets: ['claude'],
+      syncedTargets: ['claude'],
+      plugins: {},
+      packageScopes: {
+        'pkg-a': { mode: 'selected', botIds: ['owner'], inheritToChildren: true },
+        'pkg-b': { mode: 'selected', botIds: ['owner'], inheritToChildren: true },
+      },
+      stagedPlugins: {
+        claude: [
+          { name: 'pkg-a', packageKey: 'pkg-a', path: pkgADir },
+          { name: 'pkg-b', packageKey: 'pkg-b', path: pkgBDir },
+        ],
+      },
+      stagedSkills: [
+        { name: 'skill-a', packageKey: 'pkg-a', path: join(pkgADir, 'skills/skill-a') },
+        { name: 'skill-b', packageKey: 'pkg-b', path: join(pkgBDir, 'skills/skill-b') },
+      ],
+    }],
+    profileTargets: { 'p-claude': 'claude' },
+  }
+  const extHub = new ExtensionHub({
+    call: async path => {
+      if (path.endsWith('/bots')) return roster
+      if (path.endsWith('/session-tree')) return { value: { links } }
+      return hubState
+    },
+  })
+  const baseProfile = { id: 'p-claude', type: 'claude', args: [], env: {} }
+
+  // (a) Empty [] blocks both pkg-a and pkg-b.
+  const emptyResolved = await extHub.nativeProfile(
+    baseProfile,
+    await extHub.context(makeAgent('s-empty', { botId: 'owner', child: true, allowedPluginIds: [] })),
+    hubState,
+  )
+  assert.deepEqual(emptyResolved.args, [])
+  assert.deepEqual([...emptyResolved.botCapabilities.servers.keys()], [])
+  assert.deepEqual([...emptyResolved.botCapabilities.skills.keys()], [])
+
+  // (b) Fixed subset ['pkg-a'] ignores newly added pkg-b (no upward scope drift).
+  const pinnedContext = await extHub.context(makeAgent('child-linked', { botId: 'owner', child: true, allowedPluginIds: ['pkg-a'] }))
+  const pinnedResolved = await extHub.nativeProfile(baseProfile, pinnedContext, hubState)
+  assert.deepEqual(pinnedResolved.args, ['--plugin-dir', pkgADir])
+  assert.deepEqual([...pinnedResolved.botCapabilities.servers.keys()], ['srv_a'])
+  assert.deepEqual([...pinnedResolved.botCapabilities.skills.keys()], ['suite--skill-a'])
+
+  // (c) Downward scope drift: revoking pkg-a revokes it even for the pinned session.
+  hubState.sources[0].packageScopes['pkg-a'].botIds = []
+  const revokedResolved = await extHub.nativeProfile(baseProfile, pinnedContext, hubState)
+  assert.deepEqual(revokedResolved.args, [])
+  assert.deepEqual([...revokedResolved.botCapabilities.servers.keys()], [])
+  assert.deepEqual([...revokedResolved.botCapabilities.skills.keys()], [])
+})

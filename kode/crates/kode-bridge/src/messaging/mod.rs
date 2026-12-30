@@ -17,6 +17,9 @@ mod extension_auth;
 mod extension_antigravity;
 mod extension_files;
 mod extension_targets;
+pub mod mcp_auth_broker;
+pub mod mcp_proxy;
+pub use mcp_proxy::proxy_definition;
 mod handoff;
 mod integrations;
 mod memory_routing;
@@ -99,6 +102,7 @@ pub struct Hub {
     reflection_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     ext: ext::Gateway,
     extensions: extensions::Extensions,
+    pub mcp_broker: Arc<mcp_auth_broker::McpAuthBroker>,
     agent_updates: agent_updates::AgentUpdates,
     handoff_gate: tokio::sync::Mutex<()>,
     memory: Mutex<Option<Arc<crate::MemoryHandle>>>,
@@ -208,12 +212,14 @@ impl Hub {
         *ctx.runtimes.workbench_store.lock() = Arc::downgrade(&store);
         ctx.runtimes.open(&config.database.with_extension("runtime.sqlite"))?;
         let peers = peers::load(&store, &config)?;
+        let mcp_broker = mcp_auth_broker::McpAuthBroker::open_for_hub(&home, &config.database);
         let hub = Arc::new(Self {
             git_changed: Default::default(),
             document_sync: Default::default(),
             reflection_lock: Default::default(),
             ext: ext::Gateway::open(&config.database.with_extension("ext.sqlite"))?,
             extensions: extensions::Extensions::new(config.database.with_extension("agent-hub"), home),
+            mcp_broker,
             agent_updates: Default::default(),
             handoff_gate: tokio::sync::Mutex::new(()),
             memory: Mutex::new(ctx.memory.clone()),
@@ -241,6 +247,7 @@ impl Hub {
         });
         agents::initialize(&hub)?;
         hub.extensions.restore(&hub)?;
+        hub.mcp_broker.attach_hub(&hub);
         *ctx.node_hub.lock() = Arc::downgrade(&hub);
         Ok(hub)
     }
@@ -494,6 +501,7 @@ impl Hub {
         self.link_wake.notify_waiters();
         self.ext.stop();
         self.extensions.close();
+        self.mcp_broker.shutdown_proxy();
         let pool = self.ctx.upgrade()?.ssh_pool.clone();
         let runtime = tokio::runtime::Handle::try_current().ok()?;
         Some(runtime.spawn(async move { pool.close_all().await }))

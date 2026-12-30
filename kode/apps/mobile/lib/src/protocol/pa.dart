@@ -6,6 +6,9 @@ library;
 
 import 'protocol.dart' show SessionImageRef;
 
+/// Default user-facing partner display name for PA.
+const defaultPaName = 'Kira';
+
 /// Fixed 8-slot taste profile keys matching `PaTasteSlot` on the wire.
 enum PaTasteSlot {
   uiVisual('ui_visual'),
@@ -352,7 +355,7 @@ class PaStateInfo {
     this.backendKey,
     this.model,
     this.reasoningEffort,
-    this.name = 'PA',
+    this.name = defaultPaName,
     this.avatar,
     this.avatarImage,
     this.backgroundImage,
@@ -368,7 +371,7 @@ class PaStateInfo {
     backendKey: _nonEmptyString(j['backend_key']),
     model: _nonEmptyString(j['model']),
     reasoningEffort: _nonEmptyString(j['reasoning_effort']),
-    name: _nonEmptyString(j['name']) ?? 'PA',
+    name: _nonEmptyString(j['name']) ?? defaultPaName,
     avatar: _nonEmptyString(j['avatar']) ?? _inlineAvatar(j['avatar_image']),
     avatarImage: _paImageRef(j['avatar_image']) ?? _paImageRef(j['avatar']),
     backgroundImage: _paImageRef(j['background_image'] ?? j['background']),
@@ -1178,7 +1181,7 @@ class PaConfigInfo {
   final int updatedAtMs;
 
   PaConfigInfo.fromJson(Map<String, dynamic> j)
-    : name = _nonEmptyString(j['name']) ?? 'PA',
+    : name = _nonEmptyString(j['name']) ?? defaultPaName,
       avatar = _nonEmptyString(j['avatar']) ?? _inlineAvatar(j['avatar_image']),
       avatarImage = _paImageRef(j['avatar_image']) ?? _paImageRef(j['avatar']),
       backgroundImage = _paImageRef(j['background_image'] ?? j['background']),

@@ -1,5 +1,6 @@
 import { appendPluginRecord } from './session-store-compat.js'
 import { randomUUID } from 'node:crypto'
+import { runBrowserUse, supportsBrowserUse } from './browser-use-adapter.js'
 import { admitHostRequest } from './host-admission.js'
 
 const PATH = '/api/kode/browser-agent'
@@ -21,6 +22,7 @@ const messages = {
   NAV_CERTIFICATE: '目标页面的 HTTPS 证书或 TLS 连接异常。',
   OP_TIMEOUT: '浏览器操作超时，请稍后重试。',
   NAV_TIMEOUT: '浏览器导航超时，请稍后重试。',
+  BROWSER_USE_FAILED: 'Browser Use 操作失败，请检查当前页面后重试。',
   NO_TAB: '当前会话没有可用的浏览器标签页，请先打开网页。',
   NO_HOST_BROWSER: '当前主机没有可用的浏览器，请安装 Chrome 或 Chromium 后重试。',
 }
@@ -141,7 +143,7 @@ export function isOwnerBrowserSession(agent, findSession) {
 
 export function createBrowserAgentBroker({
   pollMs = 20000, commandMs = 30000, graceMs = 3000, idleMs = 45000,
-  fallbackExecutor, isTrusted = () => false, logger,
+  fallbackExecutor, browserUse = runBrowserUse, isTrusted = () => false, logger,
 } = {}) {
   const background = new Map()
   const queues = new Map()
@@ -287,19 +289,22 @@ export function createBrowserAgentBroker({
   function commandFor(lease, request, signal, sessionId, ephemeral) {
     clearTimeout(lease.expiry)
     return new Promise((resolve, reject) => {
-      const command = { id: randomUUID(), request, sessionId, ...(lease.scope === 'background' ? { targetSessionId: sessionId, leaseSessionId: lease.sessionId } : {}), ephemeral, expiresAt: Date.now() + commandMs }
+      const canUseCli = !ephemeral && lease.scope !== 'background' && supportsBrowserUse(request.action)
+      const operation = new AbortController()
+      const command = { id: randomUUID(), request, sessionId, ...(canUseCli ? { browserUse: true } : {}), ...(lease.scope === 'background' ? { targetSessionId: sessionId, leaseSessionId: lease.sessionId } : {}), ephemeral, expiresAt: Date.now() + commandMs }
       const abort = () => finish(signal.reason)
       const timer = setTimeout(() => finish(browserError(timeoutCode(request.action))), commandMs)
       function finish(error, result) {
         clearTimeout(timer)
         signal?.removeEventListener('abort', abort)
+        operation.abort()
         lease.pending = undefined
         expire(lease)
         if (signal.aborted) reject(signal.reason)
         else if (error) reject(error)
         else resolve(result)
       }
-      lease.pending = { command, finish, delivered: false }
+      lease.pending = { command, finish, signal: operation.signal, delivered: false }
       signal?.addEventListener('abort', abort, { once: true })
       dispatch(lease)
     })
@@ -308,14 +313,40 @@ export function createBrowserAgentBroker({
   function result(sessionId, clientId, id, value, error, targetSessionId, scope) {
     const lease = byClient.get(clientId)
     if (lease?.sessionId !== sessionId || lease?.clientId !== clientId || !lease.pending?.delivered || lease.pending.command.id !== id) return false
+    if (lease.pending.cliRunning) return false
     if ((scope !== undefined && scope !== lease.scope) ||
         (targetSessionId !== undefined && targetSessionId !== lease.pending.command.sessionId)) return false
     lease.pending.finish(error ? remoteError(error, lease.pending.command.request.action) : undefined, value)
     return true
   }
 
+  async function useBrowserCli(sessionId, clientId, id, endpoint) {
+    const lease = bySession.get(sessionId)
+    const pending = lease?.pending
+    if (lease?.clientId !== clientId || !pending?.delivered || pending.command.id !== id ||
+        pending.command.ephemeral || pending.command.browserUse !== true || pending.cliAttempted) return undefined
+    pending.cliAttempted = true
+    const timeoutMs = Math.min(15000, pending.command.expiresAt - Date.now() - 3500)
+    if (timeoutMs <= 0) return false
+    pending.cliRunning = true
+    try {
+      const value = await browserUse(sessionId, pending.command.request, {
+        ephemeral: false, wsUrl: endpoint?.wsUrl, targetId: endpoint?.targetId, signal: pending.signal, timeoutMs,
+      })
+      if (lease.pending !== pending) return true
+      if (value === undefined) return false
+      pending.finish(undefined, value)
+    } catch (error) {
+      if (lease.pending !== pending) return true
+      pending.finish(remoteError(error, pending.command.request.action))
+    } finally {
+      pending.cliRunning = false
+    }
+    return true
+  }
+
   const broker = {
-    poll, call, result,
+    poll, call, result, useBrowserCli,
     /** `fn({ sessionId, clientId })` when a command waits for a non-blocking renderer. */
     onWake(fn) { wakeListeners.add(fn); return () => wakeListeners.delete(fn) },
     onAuthRequired(fn) { authListeners.add(fn); return () => authListeners.delete(fn) },
@@ -363,7 +394,7 @@ export function registerBrowserAgentApi(ctx, broker) {
     }
     if (Number(req.headers['content-length']) > MAX_RESULT_BYTES) return send(413, { error: '侧栏浏览器响应过大。' })
     try {
-      const { action, sessionId, clientId, id, result, error, nonBlocking, waitMs, scope, leaseSessionId, targetSessionId } = await readInput(req)
+      const { action, sessionId, clientId, id, result, error, nonBlocking, waitMs, scope, leaseSessionId, targetSessionId, endpoint } = await readInput(req)
       if ((targetSessionId !== undefined && (typeof targetSessionId !== 'string' || !SESSION_ID.test(targetSessionId))) ||
           (leaseSessionId !== undefined && (typeof leaseSessionId !== 'string' || !SESSION_ID.test(leaseSessionId)))) {
         return send(400, { error: '侧栏浏览器租约或目标会话无效。' })
@@ -387,6 +418,15 @@ export function registerBrowserAgentApi(ctx, broker) {
       if (action === 'release') {
         broker.release(sessionId, clientId)
         return send(200, {})
+      }
+      if (action === 'browser-use' && typeof id === 'string' && CLIENT_ID.test(id)) {
+        // The renderer and DSH must be on the same host as Electron's loopback listener.
+        if (req.socket?.remoteAddress !== '127.0.0.1' && req.socket?.remoteAddress !== '::ffff:127.0.0.1' &&
+            req.socket?.remoteAddress !== '::1') return send(200, { handled: false })
+        const handled = scope === undefined && leaseSessionId === undefined && targetSessionId === undefined &&
+          await broker.useBrowserCli(sessionId, clientId, id, endpoint)
+        if (handled === undefined) return send(409, { error: '侧栏浏览器操作已结束。' })
+        return send(200, { handled })
       }
       if (action === 'result' && typeof id === 'string' && CLIENT_ID.test(id)) {
         const hasResult = result !== null && typeof result === 'object' && !Array.isArray(result)

@@ -18,10 +18,140 @@ const validRequestId = id => typeof id === 'string' && /^[A-Za-z0-9_.:-]{1,128}$
 const terminalActions = ['mcp-terminal-read', 'mcp-terminal-write', 'mcp-terminal-resize', 'mcp-terminal-close']
 const installs = ['sync-source', 'set-package-enabled', 'remove-source', 'set-source-scope', 'set-package-scope', 'resolve-skill-conflict']
 const hubActions = ['mcp-status', 'mcp-login', 'power', 'save-source', ...installs]
-function changedScope(value, input) {
-  const source = value?.sources?.find(row => row.id === (input.id ?? input.sourceId))
-  const pkg = source?.packages?.find(row => row.key === input.packageKey)
-  return pkg?.installScope ?? source?.installScope
+function normalizeScopeSpec(source, pkg, packageKey) {
+  if (!source && !pkg) return { mode: 'disabled', botIds: [], inheritToChildren: false }
+  const key = packageKey ?? pkg?.key ?? pkg?.path
+  const disabled = Boolean(
+    (key != null && Array.isArray(source?.disabledPackages) && source.disabledPackages.includes(key))
+    || pkg?.enabled === false
+    || pkg?.scope === 'disabled'
+    || source?.scope === 'disabled',
+  )
+  const override = key != null && source?.packageScopes && Object.hasOwn(source.packageScopes, key)
+    ? source.packageScopes[key]
+    : null
+  const raw = override?.installScope ?? override ?? pkg?.installScope ?? source?.installScope
+  const rawMode = raw?.mode ?? pkg?.scope ?? source?.scope
+  const mode = disabled ? 'disabled' : (rawMode === 'selected' || rawMode === 'bots' ? 'selected' : 'all')
+  const rawBots = raw?.botIds ?? pkg?.botIds ?? source?.botIds ?? []
+  const botIds = mode === 'selected'
+    ? [...new Set((Array.isArray(rawBots) ? rawBots : []).filter(id => typeof id === 'string' && id.trim()))].sort()
+    : []
+  const inheritToChildren = (raw?.inheritToChildren ?? pkg?.inheritToChildren ?? source?.inheritToChildren) === true
+  return { mode, botIds, inheritToChildren }
+}
+
+function sourceFingerprint(source) {
+  if (!source) return null
+  const sortStrings = list => [...(Array.isArray(list) ? list : [])].filter(Boolean).sort()
+  return JSON.stringify({
+    id: source.id,
+    release: source.release ?? null,
+    releaseRoot: source.releaseRoot ?? null,
+    targets: sortStrings(source.targets),
+    syncedTargets: sortStrings(source.syncedTargets),
+    disabledPackages: sortStrings(source.disabledPackages),
+    installScope: source.installScope ?? null,
+    packageScopes: source.packageScopes ?? null,
+    plugins: source.plugins ?? null,
+    stagedPlugins: source.stagedPlugins ?? null,
+    stagedSkills: source.stagedSkills ?? null,
+    skills: sortStrings(source.skills),
+    packages: (source.packages ?? []).map(pkg => ({
+      key: pkg.key ?? pkg.path ?? pkg.name ?? null,
+      enabled: pkg.enabled !== false,
+      scope: pkg.scope ?? null,
+      botIds: sortStrings(pkg.botIds),
+      inheritToChildren: pkg.inheritToChildren === true,
+      installScope: pkg.installScope ?? null,
+      skills: sortStrings((pkg.skills ?? []).map(s => (typeof s === 'string' ? s : s?.slug ?? s?.name))),
+      mcp: (pkg.mcp ?? []).map(m => ({ name: m?.name ?? null, type: m?.type ?? null, url: m?.url ?? null, command: m?.command ?? null })),
+      agents: sortStrings((pkg.agents ?? []).map(a => (typeof a === 'string' ? a : a?.name))),
+      commands: sortStrings((pkg.commands ?? []).map(c => (typeof c === 'string' ? c : c?.name))),
+      hooks: sortStrings((pkg.hooks ?? []).map(hk => (typeof hk === 'string' ? hk : hk?.name))),
+      rules: sortStrings((pkg.rules ?? []).map(r => (typeof r === 'string' ? r : r?.name))),
+    })),
+  })
+}
+
+function sourceBotScope(source) {
+  const botIds = new Set()
+  if (!source) return { global: false, botIds }
+  const pkgs = Array.isArray(source.packages) && source.packages.length ? source.packages : [null]
+  for (const pkg of pkgs) {
+    const spec = normalizeScopeSpec(source, pkg, pkg?.key ?? pkg?.path)
+    if (spec.mode === 'disabled') continue
+    if (spec.mode === 'all') return { global: true, botIds }
+    for (const id of spec.botIds) botIds.add(id)
+  }
+  return { global: false, botIds }
+}
+
+export function computeExtensionInvalidation(beforeHub, afterHub, input) {
+  if (!input?.action || !installs.includes(input.action)) return []
+  if (input.action === 'resolve-skill-conflict') {
+    return typeof input.botId === 'string' && input.botId.trim()
+      ? [{ owners: new Set([input.botId.trim()]), childOnly: false }]
+      : []
+  }
+  // Fail-safe: if reading the pre-change hub snapshot failed, conservatively
+  // invalidate all extensions rather than risking a missed revocation.
+  if (beforeHub == null) return [{ owners: null, childOnly: false }]
+  const sourceId = input.id ?? input.sourceId
+  const beforeSrc = beforeHub?.sources?.find(row => row.id === sourceId)
+  const afterSrc = afterHub?.sources?.find(row => row.id === sourceId)
+  if (['set-source-scope', 'set-package-scope', 'set-package-enabled'].includes(input.action)) {
+    const findPkg = src => src?.packages?.find(row => row.key === input.packageKey || row.path === input.packageKey)
+    const before = normalizeScopeSpec(beforeSrc, findPkg(beforeSrc), input.packageKey)
+    const after = normalizeScopeSpec(afterSrc, findPkg(afterSrc), input.packageKey)
+    if (before.mode === after.mode
+      && before.inheritToChildren === after.inheritToChildren
+      && JSON.stringify(before.botIds) === JSON.stringify(after.botIds)) {
+      return []
+    }
+    if (before.mode === 'selected' && after.mode === 'selected') {
+      const beforeSet = new Set(before.botIds)
+      const afterSet = new Set(after.botIds)
+      const changed = new Set([
+        ...before.botIds.filter(id => !afterSet.has(id)),
+        ...after.botIds.filter(id => !beforeSet.has(id)),
+      ])
+      const kept = before.botIds.filter(id => afterSet.has(id))
+      const plans = []
+      if (changed.size > 0) plans.push({ owners: changed, childOnly: false })
+      if (before.inheritToChildren !== after.inheritToChildren && kept.length > 0) {
+        plans.push({ owners: new Set(kept), childOnly: true })
+      }
+      return plans
+    }
+    if ((before.mode === 'selected' && after.mode === 'disabled')
+      || (before.mode === 'disabled' && after.mode === 'selected')) {
+      const affected = new Set([...before.botIds, ...after.botIds])
+      return affected.size ? [{ owners: affected, childOnly: false }] : []
+    }
+    if (before.mode === 'disabled' && after.mode === 'disabled') return []
+    if (before.mode === 'all' && after.mode === 'all') {
+      return [{ owners: null, childOnly: true }]
+    }
+    return [{ owners: null, childOnly: false }]
+  }
+  if (input.action === 'remove-source') {
+    if (!beforeSrc) return []
+    const scope = sourceBotScope(beforeSrc)
+    if (!scope.global) return scope.botIds.size ? [{ owners: scope.botIds, childOnly: false }] : []
+    return [{ owners: null, childOnly: false }]
+  }
+  if (input.action === 'sync-source') {
+    if (sourceFingerprint(beforeSrc) === sourceFingerprint(afterSrc)) return []
+    const beforeScope = sourceBotScope(beforeSrc)
+    const afterScope = sourceBotScope(afterSrc)
+    if (!beforeScope.global && !afterScope.global) {
+      const affected = new Set([...beforeScope.botIds, ...afterScope.botIds])
+      return affected.size ? [{ owners: affected, childOnly: false }] : []
+    }
+    return [{ owners: null, childOnly: false }]
+  }
+  return [{ owners: null, childOnly: false }]
 }
 const terminalAssets = {
   js: ['@xterm/xterm', 'lib/xterm.mjs', 'text/javascript; charset=utf-8'],
@@ -131,18 +261,20 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
         }
         if (hubActions.includes(input.action)) {
           let value
-          const scoped = ['set-source-scope', 'set-package-scope'].includes(input.action)
-          const before = scoped ? changedScope(await hub.read(), input) : undefined
+          const isInstall = installs.includes(input.action)
+          const beforeHub = isInstall ? await hub.read().catch(() => undefined) : undefined
           try { value = await hub.change(input) }
-          finally {
-            invalidateHub()
-            if (installs.includes(input.action)) {
-              const after = changedScope(value, input)
-              const owners = input.action === 'resolve-skill-conflict' ? input.botId
-                : before?.mode === 'selected' && after?.mode === 'selected' ? new Set([...before.botIds, ...after.botIds]) : undefined
-              if (service.adapter.invalidateExtensions) await service.adapter.invalidateExtensions(owners)
-              else service.adapter.catalogs.clear()
+          finally { invalidateHub() }
+          if (isInstall) {
+            const plans = computeExtensionInvalidation(beforeHub, value, input)
+            for (const plan of plans) {
+              if (service.adapter.invalidateExtensions) {
+                await service.adapter.invalidateExtensions(plan.owners ?? undefined, plan.childOnly ? { childOnly: true } : undefined)
+              } else if (plan.owners === null) {
+                service.adapter.catalogs.clear()
+              }
             }
+            service.adapter.syncExtensionRevision?.(value?.revision)
           }
           if (input.action === 'resolve-skill-conflict') await service.refreshBotOverlays?.(input.botId)
           if (input.action === 'mcp-login' && value.interactive?.plugin) {

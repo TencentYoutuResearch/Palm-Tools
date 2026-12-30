@@ -149,6 +149,7 @@ function createHarness(options = {}) {
     session: { fromPartition: getSession },
     dialog: { showMessageBox: async () => ({ response: 0 }) },
     viewBounds,
+    startBrowserCdpProxy: options.startBrowserCdpProxy,
   }
   const compiled = compileFunction(
     `${body}\nreturn { SidebarBrowser, browserUrl, detectAuthUrlSignal, fixedPageOperation, fixedAuthProbe }`,
@@ -927,4 +928,84 @@ test('browser.mjs returns unified Simplified Chinese errors for invalid owner, p
     () => h.browser.command(h.owner, 'unknown-op', { id: h.page.id }),
     /不支持的侧栏浏览器操作/,
   )
+})
+
+test('CDP actions share startup and isolate the binding by view and session', async () => {
+  let starts = 0
+  let stops = 0
+  const { browser, owner, page } = createHarness({
+    async startBrowserCdpProxy(contents, { onStop, validateUrl }) {
+      starts++
+      assert.equal(contents, page.view.webContents)
+      assert.throws(() => validateUrl(owner.origin), /FORBIDDEN_ORIGIN/)
+      return {
+        endpoint: { wsUrl: 'ws://127.0.0.1:123/token', targetId: 'target' },
+        stop() { stops++; onStop() },
+      }
+    },
+  })
+  const data = { id: page.id, sessionId: 'owner-session' }
+  assert.equal(await browser.command(owner, 'cdp-get', data), null)
+  await assert.rejects(browser.command(owner, 'cdp-start', { id: page.id }), { code: 'INVALID_REQUEST' })
+  const [first, second] = await Promise.all([
+    browser.command(owner, 'cdp-start', data),
+    browser.command(owner, 'cdp-start', data),
+  ])
+  assert.equal(starts, 1)
+  assert.equal(first, second)
+  assert.equal(await browser.command(owner, 'cdp-get', data), first)
+  await assert.rejects(browser.command({ ...owner }, 'cdp-get', data), { code: 'FORBIDDEN_OWNER' })
+  await assert.rejects(browser.command(owner, 'cdp-stop', { ...data, sessionId: 'other' }), { code: 'FORBIDDEN_OWNER' })
+  await browser.command(owner, 'cdp-stop', data)
+  assert.equal(stops, 1)
+  assert.equal(await browser.command(owner, 'cdp-get', data), null)
+  await browser.command(owner, 'cdp-start', data)
+  await browser.command(owner, 'close', { id: page.id })
+  assert.equal(stops, 2)
+})
+
+test('created tabs retain their Owner session for CDP start and lookup', async () => {
+  const { browser, owner } = createHarness()
+  await browser.command(owner, 'create', { id: 'bound', sessionId: 'owner-session', url: 'https://example.com/' })
+  for (const action of ['cdp-start', 'cdp-get']) {
+    await assert.rejects(browser.command(owner, action, {
+      id: 'bound', sessionId: 'other-session',
+    }), { code: 'FORBIDDEN_OWNER' })
+  }
+  assert.equal(await browser.command(owner, 'cdp-get', { id: 'bound', sessionId: 'owner-session' }), null)
+  await browser.command(owner, 'close', { id: 'bound' })
+})
+
+test('blocks forbidden DSH loopback aliases on the same port', () => {
+  const { browserUrl } = createHarness()
+  const hosts = ['127.0.0.1', 'localhost', 'localhost.', 'localhost%2e', '[::1]', '[::ffff:127.0.0.1]']
+  for (const forbidden of hosts) {
+    for (const host of hosts) {
+      assert.throws(() => browserUrl('http://' + host + ':43100/path', ['http://' + forbidden + ':43100']), {
+        code: 'FORBIDDEN_ORIGIN',
+      })
+    }
+  }
+  assert.equal(browserUrl('http://localhost:43101/', ['http://127.0.0.1:43100']), 'http://localhost:43101/')
+  assert.throws(() => browserUrl('http://localhost/', ['http://[::1]:80']), { code: 'FORBIDDEN_ORIGIN' })
+})
+
+
+test('idempotent create requires the existing tab session to match', async () => {
+  const { browser, owner, createdViews } = createHarness()
+  const url = 'https://example.com/'
+  for (const sessionId of [undefined, 'owner-session']) {
+    const id = sessionId ?? 'legacy'
+    const data = { id, url, sessionId }
+    const first = await browser.command(owner, 'create', data)
+    assert.equal((await browser.command(owner, 'create', data)).id, first.id)
+    await assert.rejects(browser.command(owner, 'create', {
+      ...data, sessionId: 'other-session',
+    }), { code: 'FORBIDDEN_OWNER' })
+    if (sessionId) {
+      await assert.rejects(browser.command(owner, 'create', { id, url }), { code: 'FORBIDDEN_OWNER' })
+    }
+    await browser.command(owner, 'close', { id })
+  }
+  assert.equal(createdViews.length, 2)
 })

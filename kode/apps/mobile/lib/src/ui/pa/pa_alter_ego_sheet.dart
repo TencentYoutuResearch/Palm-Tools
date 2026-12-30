@@ -609,7 +609,7 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
 
     final options = _collectGalleryOptions(c);
     final effectiveName = (draftName ?? c.name).trim();
-    final previewName = effectiveName.isEmpty ? 'PA' : effectiveName;
+    final previewName = effectiveName.isEmpty ? defaultPaName : effectiveName;
     final selectedAvatar = draftAvatarEdited ? draftAvatar : c.avatar;
     SessionImageRef? previewImage;
     if (selectedAvatar == null || selectedAvatar.isEmpty) {
@@ -777,12 +777,11 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
                   key: const ValueKey('pa-identity-save-button'),
                   onPressed: () {
                     final rawName = (draftName ?? c.name).trim();
-                    final nextName = rawName.isEmpty ? 'PA' : rawName;
                     final rawAvatar = (selectedAvatar ?? '').trim();
                     perform((api) async {
                       final updated = await api.updatePaConfig(
                         expectedVersion: c.version,
-                        name: nextName,
+                        name: rawName,
                         avatar: rawAvatar.isEmpty ? null : rawAvatar,
                         clearAvatar: rawAvatar.isEmpty,
                       );

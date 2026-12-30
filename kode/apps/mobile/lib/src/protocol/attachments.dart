@@ -100,6 +100,8 @@ class SessionFsEntry {
   final String? mime;
   final int size;
   final String? absolutePath;
+  final String? mtime;
+  final String? etag;
 
   const SessionFsEntry({
     required this.name,
@@ -107,11 +109,28 @@ class SessionFsEntry {
     this.mime,
     required this.size,
     this.absolutePath,
+    this.mtime,
+    this.etag,
   });
 
   bool get isDirectory => kind == 'directory';
   bool get isImage => kind == 'image';
   bool get isVideo => kind == 'video';
+
+  static String? _metadataToken(Object? raw) {
+    if (raw == null) return null;
+    if (raw is String) {
+      final trimmed = raw.trim();
+      return trimmed.isEmpty ? null : trimmed;
+    }
+    if (raw is int) return raw.toString();
+    if (raw is num) {
+      return raw == raw.truncateToDouble()
+          ? raw.toInt().toString()
+          : raw.toString();
+    }
+    return null;
+  }
 
   factory SessionFsEntry.fromJson(Map<String, dynamic> json) => SessionFsEntry(
     name: json['name'] as String? ?? '',
@@ -119,6 +138,16 @@ class SessionFsEntry {
     mime: json['mime'] as String?,
     size: (json['size'] as num?)?.toInt() ?? 0,
     absolutePath: json['absolutePath'] as String?,
+    mtime: _metadataToken(
+      json['mtime'] ??
+          json['mtimeMs'] ??
+          json['mtime_ms'] ??
+          json['modifiedMs'] ??
+          json['modified_ms'] ??
+          json['modifiedSecs'] ??
+          json['modified_secs'],
+    ),
+    etag: _metadataToken(json['etag'] ?? json['eTag']),
   );
 }
 

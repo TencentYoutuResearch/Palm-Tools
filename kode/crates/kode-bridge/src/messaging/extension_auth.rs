@@ -9,7 +9,52 @@ use serde_json::{json, Value};
 use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
 use tokio::{process::Command, sync::Mutex, time::timeout};
 
-static LOGIN: Mutex<()> = Mutex::const_new(());
+type Probe = Arc<Mutex<Option<(std::time::Instant, Vec<Value>)>>>;
+
+#[derive(Default)]
+pub(super) struct StatusCache {
+    entries: parking_lot::Mutex<std::collections::HashMap<[u8; 32], Probe>>,
+    login: Mutex<()>,
+}
+
+impl StatusCache {
+    pub(super) fn entry(
+        &self,
+        source: &Value,
+        profile: &Value,
+        target: &str,
+        input: &Value,
+        broker_rev: u64,
+    ) -> Probe {
+        use sha2::{Digest, Sha256};
+        let key = Sha256::digest(
+            json!([
+                source,
+                profile,
+                target,
+                input["packageKey"],
+                input["accountLabel"],
+                input["account_label"],
+                broker_rev
+            ])
+            .to_string(),
+        )
+        .into();
+        let mut entries = self.entries.lock();
+        entries.retain(|_, probe| {
+            Arc::strong_count(probe) > 1 || probe.try_lock().is_ok_and(|value| {
+                value.as_ref().is_some_and(|(time, _)| time.elapsed() < Duration::from_secs(10))
+            })
+        });
+        entries.entry(key).or_default().clone()
+    }
+
+    pub(super) fn invalidate(&self) {
+        self.entries.lock().clear();
+    }
+}
+
+static CLAUDE_PROBES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 #[cfg(target_os = "macos")]
 fn authorization_url(line: &str) -> Option<url::Url> {
@@ -259,6 +304,9 @@ pub(super) async fn execute(hub: &Arc<Hub>, input: &Value) -> Result<Value> {
     let [bot] = request.bots.as_slice() else {
         bail!("多个伙伴可使用此插件，请指定 botId 后授权");
     };
+    if let Some(broker_result) = try_broker_mcp_login(hub, &request, input, bot).await? {
+        return Ok(broker_result);
+    }
     let matches_server =
         |row: &Value| row["packageKey"] == input["packageKey"] && row["name"] == input["name"];
     if request.profile["type"] == "antigravity" {
@@ -274,8 +322,10 @@ pub(super) async fn execute(hub: &Arc<Hub>, input: &Value) -> Result<Value> {
         }
         return Ok(json!({"interactive":interactive}));
     }
-    let _lease = LOGIN.try_lock().context("另一个 MCP 授权正在进行")?;
-    let attempted = request.rows(hub, input, bot.clone(), true).await?;
+    let _lease = hub.extensions.auth_status.login.try_lock().context("另一个 MCP 授权正在进行")?;
+    let attempted = request.rows(hub, input, bot.clone(), true).await;
+    hub.extensions.auth_status.invalidate();
+    let attempted = attempted?;
     // A changed grant must not let a different registry confirm this login.
     let agents = if agent_authority::node(hub)?.is_some() {
         agent_authority::document(hub).await?
@@ -430,44 +480,35 @@ impl McpRequest {
                         || p["path"] == input["packageKey"])
             });
         }
-        let kind = profile["type"].as_str().context("Agent 类型缺失")?;
-        let mut rows = if kind == "antigravity" {
-            let mut global = source.clone();
-            if let Some(packages) = global["packages"].as_array_mut() {
-                packages.retain(|pkg| {
-                    extensions::scope::effective(&self.source, pkg["path"].as_str())["mode"]
-                        != "selected"
-                });
+        for plugins in source["stagedPlugins"].as_object_mut().into_iter().flat_map(|m| m.values_mut()) {
+            if let Some(plugins) = plugins.as_array_mut() {
+                plugins.retain(|p| allowed(p["packageKey"].as_str()));
             }
-            let home = hub.extensions.home.clone();
-            let profile = profile.clone();
-            let target = self.target.clone();
-            let mut rows = tokio::task::spawn_blocking(move || {
-                extension_antigravity::mcp_rows(&profile, &home, &target, &global)
-            })
-            .await??;
-            if !login && bot.is_some() {
-                if let Some(packages) = source["packages"].as_array_mut() {
-                    packages.retain(|pkg| {
-                        extensions::scope::effective(&self.source, pkg["path"].as_str())["mode"]
-                            == "selected"
-                    });
-                }
-                rows.extend(query(hub, &source, &self.profile, input, false).await?);
-            }
+        }
+        let cache = (!login && input["action"] != "mcp-login").then(|| {
+            hub.extensions.auth_status.entry(
+                &source,
+                profile,
+                &self.target,
+                input,
+                hub.mcp_broker.state_revision(),
+            )
+        });
+        let mut cached = match &cache {
+            Some(entry) => Some(entry.lock().await),
+            None => None,
+        };
+        let existing = cached.as_ref().and_then(|entry| entry.as_ref())
+            .filter(|(time, _)| time.elapsed() < Duration::from_secs(10))
+            .map(|(_, rows)| rows.clone());
+        let mut rows = if let Some(rows) = existing {
             rows
         } else {
-            let mut plugins = source["plugins"][kind].as_array().cloned().unwrap_or_default();
-            plugins.extend(
-                source["stagedPlugins"][kind]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|p| allowed(p["packageKey"].as_str()))
-                    .cloned(),
-            );
-            source["plugins"][kind] = json!(plugins);
-            query(hub, &source, profile, input, login).await?
+            let rows = self.probe(hub, input, source, &allowed, login).await?;
+            if let Some(entry) = &mut cached {
+                **entry = Some((std::time::Instant::now(), rows.clone()));
+            }
+            rows
         };
         if let Some(id) = bot {
             for row in &mut rows {
@@ -476,6 +517,588 @@ impl McpRequest {
         }
         Ok(rows)
     }
+
+    async fn probe(
+        &self, hub: &Hub, input: &Value, mut source: Value,
+        allowed: &impl Fn(Option<&str>) -> bool, login: bool,
+    ) -> Result<Vec<Value>> {
+        let profile = &self.profile;
+        let kind = profile_kind(profile);
+        if kind == "antigravity" {
+            let home = hub.extensions.home.clone();
+            let profile = profile.clone();
+            let target = self.target.clone();
+            let source_for_agy = source.clone();
+            let agy_res = tokio::task::spawn_blocking(move || {
+                extension_antigravity::mcp_rows(&profile, &home, &target, &source_for_agy)
+            })
+            .await?;
+            if login {
+                return agy_res;
+            }
+            let broker_map = collect_active_broker_rows(hub, &source, kind, input).await;
+            if broker_map.is_empty() {
+                return agy_res;
+            }
+            let mut rows = agy_res.unwrap_or_default();
+            overlay_broker_rows_for_source(&source, &broker_map, &mut rows);
+            return Ok(rows);
+        }
+        let mut plugins = source["plugins"][kind].as_array().cloned().unwrap_or_default();
+        plugins.extend(source["stagedPlugins"][kind].as_array().into_iter().flatten()
+            .filter(|p| allowed(p["packageKey"].as_str())).cloned());
+        source["plugins"][kind] = json!(plugins);
+        query(hub, &source, profile, input, login).await
+    }
+
+}
+
+fn profile_kind(profile: &Value) -> &str {
+    let kind = profile["type"].as_str().unwrap_or("");
+    if kind == "custom" && profile["protocol"] == "codex" {
+        "codex"
+    } else {
+        kind
+    }
+}
+
+enum BrokerServerState {
+    Active {
+        status: &'static str,
+        endpoint_info: extension_files::PackageMcpEndpointInfo,
+    },
+    NativeOnly,
+    Unconfigured {
+        endpoint_info: extension_files::PackageMcpEndpointInfo,
+    },
+}
+
+fn input_account_label(input: &Value) -> Option<&str> {
+    input
+        .get("accountLabel")
+        .or_else(|| input.get("account_label"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+async fn release_package_root(hub: &Hub, source: &Value) -> Result<std::path::PathBuf> {
+    let release_root = hub
+        .extensions
+        .root
+        .join("sources")
+        .join(source["id"].as_str().context("missing source id")?)
+        .join("releases")
+        .join(source["release"].as_str().context("请先同步此来源")?)
+        .join("package");
+    Ok(tokio::task::spawn_blocking(move || release_root.canonicalize()).await??)
+}
+
+pub(super) fn package_dir_in_release(release_root: &Path, pkg_key: &str) -> Option<std::path::PathBuf> {
+    let candidate = if pkg_key.is_empty() || pkg_key == "." {
+        release_root.to_path_buf()
+    } else {
+        release_root.join(pkg_key)
+    };
+    let canonical = std::fs::canonicalize(candidate).ok()?;
+    canonical.starts_with(release_root).then_some(canonical)
+}
+
+fn resolve_broker_server_state(
+    hub: &Hub,
+    release_root: &Path,
+    pkg_key: &str,
+    preferred_kind: &str,
+    server_name: &str,
+    account_label: Option<&str>,
+) -> Option<BrokerServerState> {
+    let pkg_dir = package_dir_in_release(release_root, pkg_key)?;
+    let info = extension_files::package_mcp_endpoint_info(&pkg_dir, preferred_kind, server_name)?;
+    if info.native_only {
+        return Some(BrokerServerState::NativeOnly);
+    }
+    let summary = hub
+        .mcp_broker
+        .credential_status(&info.url, account_label)
+        .ok()?;
+    if summary["found"] == true {
+        if summary["shareable"] == false || summary["authMode"] == "native-only" {
+            return Some(BrokerServerState::NativeOnly);
+        }
+        let status = if summary["status"] == "expired" {
+            "login-required"
+        } else {
+            "connected"
+        };
+        return Some(BrokerServerState::Active {
+            status,
+            endpoint_info: info,
+        });
+    }
+    Some(BrokerServerState::Unconfigured {
+        endpoint_info: info,
+    })
+}
+
+async fn collect_active_broker_rows(
+    hub: &Hub,
+    source: &Value,
+    preferred_kind: &str,
+    input: &Value,
+) -> std::collections::HashMap<(String, String), &'static str> {
+    let Ok(release_root) = release_package_root(hub, source).await else {
+        return std::collections::HashMap::new();
+    };
+    let account = input_account_label(input).map(str::to_owned);
+    let preferred_kind = preferred_kind.to_owned();
+    let pairs = source["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|pkg| pkg["enabled"] != false)
+        .flat_map(|pkg| {
+            let pkg_key = pkg["path"].as_str().unwrap_or_default().to_owned();
+            pkg["mcp"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(move |srv| {
+                    let name = srv["name"].as_str()?;
+                    (srv["type"] != "stdio").then(|| (pkg_key.clone(), name.to_owned()))
+                })
+        })
+        .collect::<Vec<_>>();
+    if pairs.is_empty() {
+        return std::collections::HashMap::new();
+    }
+    let broker = hub.mcp_broker.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut map = std::collections::HashMap::new();
+        for (pkg_key, server_name) in pairs {
+            let Some(pkg_dir) = package_dir_in_release(&release_root, &pkg_key) else {
+                continue;
+            };
+            let Some(info) =
+                extension_files::package_mcp_endpoint_info(&pkg_dir, &preferred_kind, &server_name)
+            else {
+                continue;
+            };
+            if info.native_only {
+                continue;
+            }
+            let Ok(summary) = broker.credential_status(&info.url, account.as_deref()) else {
+                continue;
+            };
+            if summary["found"] == true
+                && summary["shareable"] != false
+                && summary["authMode"] != "native-only"
+            {
+                let status = if summary["status"] == "expired" {
+                    "login-required"
+                } else {
+                    "connected"
+                };
+                map.insert((pkg_key, server_name), status);
+            }
+        }
+        map
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn overlay_broker_rows_for_source(
+    source: &Value,
+    broker_map: &std::collections::HashMap<(String, String), &'static str>,
+    rows: &mut Vec<Value>,
+) {
+    for row in rows.iter_mut() {
+        let Some(pkg_key) = row["packageKey"].as_str() else {
+            continue;
+        };
+        let Some(name) = row["name"].as_str() else {
+            continue;
+        };
+        if let Some(&status) = broker_map.get(&(pkg_key.to_owned(), name.to_owned())) {
+            row["status"] = json!(status);
+            row["brokerBacked"] = json!(true);
+            if row["detail"].as_str()
+                == Some("This package is scoped to partners and has no verified native agy registration.")
+            {
+                if let Some(obj) = row.as_object_mut() {
+                    obj.remove("detail");
+                }
+            }
+        }
+    }
+    for pkg in source["packages"].as_array().into_iter().flatten() {
+        if pkg["enabled"] == false {
+            continue;
+        }
+        let Some(pkg_key) = pkg["path"].as_str() else {
+            continue;
+        };
+        for server in pkg["mcp"].as_array().into_iter().flatten() {
+            let Some(name) = server["name"].as_str() else {
+                continue;
+            };
+            if rows
+                .iter()
+                .any(|r| r["packageKey"] == pkg_key && r["name"] == name)
+            {
+                continue;
+            }
+            if server["type"] == "stdio" {
+                rows.push(json!({
+                    "packageKey": pkg_key,
+                    "name": name,
+                    "status": "not-required",
+                }));
+            } else if let Some(&status) = broker_map.get(&(pkg_key.to_owned(), name.to_owned())) {
+                rows.push(json!({
+                    "packageKey": pkg_key,
+                    "name": name,
+                    "status": status,
+                    "brokerBacked": true,
+                }));
+            }
+        }
+    }
+}
+
+fn default_broker_redirect_uri(hub: &Hub, input: &Value) -> String {
+    if let Some(explicit) = input
+        .get("redirectUri")
+        .or_else(|| input.get("redirect_uri"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return explicit.to_owned();
+    }
+    if let Some(addr) = hub.ctx.upgrade().and_then(|ctx| *ctx.listen_addr.lock()) {
+        let host = if addr.ip().is_unspecified() {
+            std::net::SocketAddr::from(([127, 0, 0, 1], addr.port()))
+        } else {
+            addr
+        };
+        return format!("http://{host}{}", super::mcp_auth_broker::CALLBACK_PATH);
+    }
+    format!(
+        "http://127.0.0.1:47870{}",
+        super::mcp_auth_broker::CALLBACK_PATH
+    )
+}
+
+async fn try_broker_mcp_login(
+    hub: &Arc<Hub>,
+    request: &McpRequest,
+    input: &Value,
+    bot: &Option<String>,
+) -> Result<Option<Value>> {
+    let explicit_use_broker = input
+        .get("useBroker")
+        .or_else(|| input.get("use_broker"))
+        .and_then(Value::as_bool);
+    let Some(pkg_key) = input["packageKey"].as_str() else {
+        return Ok(None);
+    };
+    let Some(server_name) = input["name"].as_str() else {
+        if explicit_use_broker == Some(true) {
+            bail!("未找到已启用的 MCP");
+        }
+        return Ok(None);
+    };
+
+    let scope_allowed = extensions::scope::allowed(
+        extensions::scope::effective(&request.source, Some(pkg_key)),
+        bot.as_deref(),
+        false,
+    );
+    let server = request.source["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|pkg| pkg["path"].as_str() == Some(pkg_key) && pkg["enabled"] != false && scope_allowed)
+        .and_then(|pkg| {
+            pkg["mcp"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|srv| srv["name"].as_str() == Some(server_name))
+        });
+    let Some(server) = server else {
+        if explicit_use_broker == Some(true) {
+            bail!("未找到已启用的 MCP");
+        }
+        return Ok(None);
+    };
+    if server["type"] == "stdio" {
+        return Ok(None);
+    }
+
+    let release_root = release_package_root(hub, &request.source).await?;
+    let kind = profile_kind(&request.profile).to_owned();
+    let account_label = input_account_label(input).map(str::to_owned);
+    let hub_clone = hub.clone();
+    let pkg_key_owned = pkg_key.to_owned();
+    let srv_name_owned = server_name.to_owned();
+    let account_owned = account_label.clone();
+    let state = tokio::task::spawn_blocking(move || {
+        resolve_broker_server_state(
+            &hub_clone,
+            &release_root,
+            &pkg_key_owned,
+            &kind,
+            &srv_name_owned,
+            account_owned.as_deref(),
+        )
+    })
+    .await?;
+
+    let endpoint_info = match state {
+        None | Some(BrokerServerState::NativeOnly) => {
+            // `native-only` explicitly preserves the original CLI login path.
+            return Ok(None);
+        }
+        Some(BrokerServerState::Active {
+            status: "connected",
+            endpoint_info,
+        }) => {
+            let cli_sync_report = match super::mcp_auth_broker::canonicalize_endpoint(
+                &endpoint_info.url,
+            )
+            .and_then(|(can, _)| {
+                let acct = super::mcp_auth_broker::normalize_account_label_for_hub(
+                    account_label.as_deref(),
+                )?;
+                Ok((can, acct))
+            }) {
+                Ok((can, acct)) => {
+                    match super::mcp_auth_broker::sync_hub_cli_configs_for_endpoint(
+                        hub,
+                        &can,
+                        &acct,
+                        Some(server_name),
+                        crate::headless_mcp::ProxySyncTransport::Stdio,
+                        false,
+                    )
+                    .await
+                    {
+                        Ok(report) => report,
+                        Err(err) => super::mcp_auth_broker::cli_sync_error_report("sync", &err),
+                    }
+                }
+                Err(err) => super::mcp_auth_broker::cli_sync_error_report("sync", &err),
+            };
+            let mut rows = request.rows(hub, input, bot.clone(), false).await?;
+            strip_endpoints(&mut rows);
+            let mut result = json!({
+                "brokerBacked": true,
+                "rows": rows,
+                "cliSync": cli_sync_report,
+            });
+            if input["partial"] == true {
+                result["partial"] = json!(true);
+            }
+            return Ok(Some(result));
+        }
+        Some(BrokerServerState::Active {
+            status,
+            endpoint_info,
+        }) => (endpoint_info, status == "login-required"),
+        Some(BrokerServerState::Unconfigured { endpoint_info }) => (endpoint_info, false),
+    };
+    let (info, expired_broker_cred) = endpoint_info;
+
+    let exe_stem = request.profile["executable"]
+        .as_str()
+        .and_then(|e| Path::new(e).file_stem())
+        .and_then(|s| s.to_str());
+    let default_broker_for_profile = match request.profile["type"].as_str() {
+        Some("dsh" | "codebuddy") => true,
+        Some("antigravity") => {
+            extensions::scope::effective(&request.source, Some(pkg_key))["mode"] == "selected"
+        }
+        Some("custom") => {
+            profile_kind(&request.profile) == "custom"
+                && !matches!(
+                    exe_stem,
+                    Some("tclaude" | "tcodex" | "claude" | "codex" | "cursor-agent")
+                )
+        }
+        _ => false,
+    };
+    let use_broker = explicit_use_broker.unwrap_or(default_broker_for_profile || expired_broker_cred);
+    if !use_broker {
+        return Ok(None);
+    }
+
+    let _lease = hub
+        .extensions
+        .auth_status
+        .login
+        .try_lock()
+        .context("另一个 MCP 授权正在进行")?;
+
+    let redirect_uri = default_broker_redirect_uri(hub, input);
+    let client_id = input
+        .get("clientId")
+        .or_else(|| input.get("client_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or(info.client_id);
+    let scope = input
+        .get("scope")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            input.get("scopes").and_then(Value::as_array).map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }).filter(|s| !s.is_empty())
+        })
+        .or(info.scope);
+    let ttl_secs = input
+        .get("ttlSecs")
+        .or_else(|| input.get("ttl_secs"))
+        .and_then(Value::as_u64);
+    let allowed_oauth_hosts = if let Some(arr) = input
+        .get("allowedOauthHosts")
+        .or_else(|| input.get("allowed_oauth_hosts"))
+        .and_then(Value::as_array)
+    {
+        let mut hosts = Vec::with_capacity(arr.len());
+        for item in arr {
+            let s = item
+                .as_str()
+                .context("allowedOauthHosts must contain strings")?;
+            hosts.push(s.to_owned());
+        }
+        hosts
+    } else {
+        info.allowed_oauth_hosts
+    };
+
+    hub.mcp_broker.record_endpoint_server_name(
+        &info.url,
+        account_label.as_deref(),
+        server_name,
+    );
+    let started = hub
+        .mcp_broker
+        .start_oauth_with_allowlist(
+            &info.url,
+            account_label.as_deref(),
+            &redirect_uri,
+            client_id.as_deref(),
+            scope.as_deref(),
+            ttl_secs,
+            &allowed_oauth_hosts,
+        )
+        .await?;
+
+    #[cfg(target_os = "macos")]
+    if input["openBrowser"] == true {
+        if let Some(url) = authorization_url(&started.authorization_url) {
+            let _ = Command::new("/usr/bin/open")
+                .arg(url.as_str())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+        }
+    }
+
+    if input["wait"] == true {
+        let wait_secs = input["timeoutSecs"].as_u64().unwrap_or(120).clamp(1, 600);
+        timeout(Duration::from_secs(wait_secs), async {
+            loop {
+                let notified = hub.mcp_broker.oauth_completed_notify().notified();
+                let st = hub
+                    .mcp_broker
+                    .credential_status(&info.url, account_label.as_deref())?;
+                if st["found"] == true
+                    && matches!(st["status"].as_str(), Some("authorized" | "refreshable"))
+                {
+                    return Ok::<(), anyhow::Error>(());
+                }
+                notified.await;
+            }
+        })
+        .await
+        .context("等待浏览器 OAuth 2.1 授权回调超时")??;
+
+        hub.extensions.auth_status.invalidate();
+        let cli_sync_report = match super::mcp_auth_broker::canonicalize_endpoint(&info.url)
+            .and_then(|(can, _)| {
+                let acct = super::mcp_auth_broker::normalize_account_label_for_hub(
+                    account_label.as_deref(),
+                )?;
+                Ok((can, acct))
+            }) {
+            Ok((can, acct)) => match super::mcp_auth_broker::sync_hub_cli_configs_for_endpoint(
+                hub,
+                &can,
+                &acct,
+                Some(server_name),
+                crate::headless_mcp::ProxySyncTransport::Stdio,
+                false,
+            )
+            .await
+            {
+                Ok(report) => report,
+                Err(err) => super::mcp_auth_broker::cli_sync_error_report("sync", &err),
+            },
+            Err(err) => super::mcp_auth_broker::cli_sync_error_report("sync", &err),
+        };
+        let mut rows = request.rows(hub, input, bot.clone(), false).await?;
+        strip_endpoints(&mut rows);
+        let mut result = json!({
+            "brokerBacked": true,
+            "loginCompleted": true,
+            "rows": rows,
+            "cliSync": cli_sync_report,
+        });
+        if input["partial"] == true {
+            result["partial"] = json!(true);
+        }
+        return Ok(Some(result));
+    }
+
+    hub.extensions.auth_status.invalidate();
+    let mut row = json!({
+        "packageKey": pkg_key,
+        "name": server_name,
+        "status": "login-required",
+        "brokerBacked": true,
+    });
+    if let Some(id) = bot {
+        row["botId"] = json!(id);
+    }
+    let mut result = json!({
+        "brokerBacked": true,
+        "oauth": started,
+        "rows": [row],
+    });
+    if input["partial"] == true {
+        result["partial"] = json!(true);
+    }
+    Ok(Some(result))
+}
+
+async fn read_endpoint(path: &str, kind: &str, name: &str) -> Result<Option<String>> {
+    let (path, kind, name) = (path.to_owned(), kind.to_owned(), name.to_owned());
+    Ok(tokio::task::spawn_blocking(move || extension_files::mcp_endpoint(Path::new(&path), &kind, &name)).await?)
 }
 
 async fn query(
@@ -485,7 +1108,7 @@ async fn query(
     input: &Value,
     login: bool,
 ) -> Result<Vec<Value>> {
-    let kind = profile["type"].as_str().unwrap_or("");
+    let kind = profile_kind(profile);
     let release_root = hub
         .extensions
         .root
@@ -493,14 +1116,69 @@ async fn query(
         .join(source["id"].as_str().context("missing source id")?)
         .join("releases")
         .join(source["release"].as_str().context("请先同步此来源")?)
-        .join("package")
-        .canonicalize()?;
+        .join("package");
+    let release_root = tokio::task::spawn_blocking(move || release_root.canonicalize()).await??;
     let mut catalog: Option<Vec<Value>> = None;
     let mut cursor_list: Option<String> = None;
     let mut rows = vec![];
     let single = login || (input["action"] == "mcp-login" && input["partial"] == true);
     let mut matched = false;
     let grok = is_grok(profile);
+    let broker_overrides = if login {
+        std::collections::HashMap::new()
+    } else {
+        collect_active_broker_rows(hub, source, kind, input).await
+    };
+    // Both profiles and individual servers may share the same provider process limit.
+    let mut claude_results = std::collections::HashMap::new();
+    if matches!(kind, "claude" | "codebuddy") {
+        let wrapper = profile["executable"].as_str().and_then(|exe| Path::new(exe).file_stem())
+            .is_some_and(|name| name == "tclaude");
+        let work = source["packages"].as_array().into_iter().flatten().filter(|pkg| {
+            pkg["enabled"] != false && (!single || input["packageKey"] == pkg["path"])
+        }).flat_map(|pkg| {
+            let broker_overrides = &broker_overrides;
+            pkg["mcp"].as_array().into_iter().flatten().filter_map(move |server| {
+                let name = server["name"].as_str()?;
+                let pkg_key = pkg["path"].as_str().unwrap_or_default().to_owned();
+                (server["type"] != "stdio"
+                    && (!single || input["name"] == name)
+                    && !broker_overrides.contains_key(&(pkg_key.clone(), name.to_owned())))
+                    .then(|| (pkg_key, name.to_owned()))
+            })
+        }).collect::<Vec<_>>();
+        let mut probes = stream::iter(work).map(|(key, name)| {
+            let release_root = &release_root;
+            async move {
+                let plugin = source["plugins"][kind].as_array().into_iter().flatten().find(|plugin| {
+                    plugin["path"].as_str().is_some_and(|path| Path::new(path) == release_root.join(&key))
+                });
+                let Some(plugin) = plugin else { return Ok(None); };
+                let path = plugin["path"].as_str().context("插件路径缺失")?;
+                let args = if wrapper { vec![] } else { vec!["--plugin-dir".into(), path.to_owned()] };
+                let identifier = format!("plugin:{}:{name}", plugin["name"].as_str().unwrap_or(""));
+                let mut get = args.clone();
+                get.extend(["mcp".into(), "get".into(), identifier.clone()]);
+                let endpoint = if wrapper { read_endpoint(path, kind, &name).await? } else { None };
+                let _permit = CLAUDE_PROBES.acquire().await?;
+                let status = cli(profile, &get, 15, true).await.ok().map(|text| {
+                    if wrapper {
+                        let url = text.lines().find_map(|line| line.trim().strip_prefix("URL:")).map(str::trim);
+                        if endpoint.is_none() || url != endpoint.as_deref() {
+                            return "manual";
+                        }
+                    }
+                    claude_status(&text)
+                }).unwrap_or("unknown");
+                Ok::<_, anyhow::Error>(Some(((key, name), (args, identifier, status))))
+            }
+        }).buffer_unordered(4);
+        while let Some(probe) = probes.try_next().await? {
+            if let Some((key, result)) = probe {
+                claude_results.insert(key, result);
+            }
+        }
+    }
     for pkg in source["packages"].as_array().into_iter().flatten() {
         let key = &pkg["path"];
         if pkg["enabled"] == false || single && input["packageKey"] != *key {
@@ -526,9 +1204,20 @@ async fn query(
             let mut grok_endpoint = None;
             if server["type"] == "stdio" {
                 status = "not-required";
+            } else if let Some(&broker_status) =
+                broker_overrides.get(&(key.as_str().unwrap_or_default().to_owned(), name.to_owned()))
+            {
+                rows.push(json!({
+                    "packageKey": key,
+                    "name": name,
+                    "status": broker_status,
+                    "brokerBacked": true,
+                }));
+                continue;
             } else if let Some(plugin) = plugin {
                 let path = plugin["path"].as_str().context("插件路径缺失")?;
                 if kind == "codex" {
+                    status = "unregistered";
                     let entries = match &catalog {
                         Some(items) => items,
                         None => catalog.insert(
@@ -544,7 +1233,7 @@ async fn query(
                             .unwrap_or_default(),
                         ),
                     };
-                    let endpoint = extension_files::mcp_endpoint(Path::new(path), kind, name);
+                    let endpoint = read_endpoint(path, kind, name).await?;
                     if let Some(row) = entries.iter().find(|r| {
                         r["name"] == name
                             && endpoint
@@ -556,9 +1245,9 @@ async fn query(
                 } else if kind == "cursor" && grok {
                     let [(_, dir), _] = grok_environment(profile, &hub.extensions.home);
                     let dir = std::path::PathBuf::from(dir);
-                    let endpoint = extension_files::mcp_endpoint(Path::new(path), kind, name);
+                    let endpoint = read_endpoint(path, kind, name).await?;
                     if let (Some(url), Ok(config)) =
-                        (endpoint, std::fs::read_to_string(dir.join("config.toml")))
+                        (endpoint, tokio::fs::read_to_string(dir.join("config.toml")).await)
                     {
                         let entries = match &catalog {
                             Some(items) => items,
@@ -590,10 +1279,10 @@ async fn query(
                         .as_str()
                         .map(std::path::PathBuf::from)
                         .unwrap_or_else(|| home.join(".cursor"));
-                    let config = std::fs::read(dir.join("mcp.json"))
+                    let config = tokio::fs::read(dir.join("mcp.json")).await
                         .ok()
                         .and_then(|s| serde_json::from_slice::<Value>(&s).ok());
-                    let endpoint = extension_files::mcp_endpoint(Path::new(path), kind, name);
+                    let endpoint = read_endpoint(path, kind, name).await?;
                     if endpoint.as_ref().is_some_and(|url| {
                         config
                             .as_ref()
@@ -609,43 +1298,15 @@ async fn query(
                         };
                         status = cursor_status(list, name);
                     }
-                } else if kind == "claude" {
-                    // TClaude only dispatches its MCP command if "mcp" is argv[1].
-                    // For that registry, check the reported URL before authenticating.
-                    let wrapper = profile["executable"]
-                        .as_str()
-                        .and_then(|exe| Path::new(exe).file_stem())
-                        .is_some_and(|name| name == "tclaude");
-                    if !wrapper {
-                        args = vec!["--plugin-dir".into(), path.to_owned()];
-                    }
-                    identifier =
-                        format!("plugin:{}:{}", plugin["name"].as_str().unwrap_or(""), name);
-                    let mut get = args.clone();
-                    get.extend(["mcp".into(), "get".into(), identifier.clone()]);
-                    status = cli(profile, &get, 15, true)
-                        .await
-                        .ok()
-                        .map(|s| {
-                            if wrapper {
-                                let endpoint =
-                                    extension_files::mcp_endpoint(Path::new(path), kind, name);
-                                let url = s
-                                    .lines()
-                                    .find_map(|line| line.trim().strip_prefix("URL:"))
-                                    .map(str::trim);
-                                if endpoint.is_none() || url != endpoint.as_deref() {
-                                    return "manual";
-                                }
-                            }
-                            claude_status(&s)
-                        })
-                        .unwrap_or("unknown");
+                } else if let Some((get_args, id, result)) = claude_results.remove(&(key.as_str().unwrap_or_default().to_owned(), name.to_owned())) {
+                    args = get_args;
+                    identifier = id;
+                    status = result;
                 }
             }
             if login {
                 matched = true;
-                if status == "login-required" || grok_endpoint.is_some() {
+                if (status == "login-required" && kind != "codebuddy") || grok_endpoint.is_some() {
                     args.extend(["mcp".into(), "login".into(), "--".into(), identifier]);
                     cli(profile, &args, 120, false).await?;
                 } else if !matches!(status, "authorized" | "connected" | "not-required") {
@@ -655,6 +1316,7 @@ async fn query(
             let mut row = json!({"packageKey":key,"name":name,"status":status});
             if let Some(url) = grok_endpoint {
                 row["canLogin"] = json!(true);
+                row["detail"] = json!("Grok CLI does not report OAuth status. Use the login action to authorize interactively.");
                 row["_endpoint"] = json!(url);
             }
             rows.push(row);
@@ -669,6 +1331,21 @@ async fn query(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn status_cache_shares_live_probe_and_invalidates() {
+        let cache = StatusCache::default();
+        let source = json!({"id":"example"});
+        let profile = json!({"env":{"CODEX_HOME":"/fixture"}});
+        let input = json!({"packageKey":"."});
+        let entry = cache.entry(&source, &profile, "directory-fixture", &input, 1);
+        let lease = entry.lock().await;
+        assert!(Arc::ptr_eq(&entry, &cache.entry(&source, &profile, "directory-fixture", &input, 1)));
+        assert!(!Arc::ptr_eq(&entry, &cache.entry(&source, &profile, "directory-fixture", &input, 2)));
+        cache.invalidate();
+        assert!(!Arc::ptr_eq(&entry, &cache.entry(&source, &profile, "directory-fixture", &input, 1)));
+        drop(lease);
+    }
 
     #[cfg(unix)]
     #[tokio::test]
@@ -935,5 +1612,582 @@ esac
             claude_status("  Status: ⚠ Needs authentication"),
             "login-required"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn broker_oauth_once_connects_all_configured_clis_and_preserves_native_only() {
+        use crate::messaging::{
+            mcp_auth_broker::{
+                pkce_s256_challenge, AuthMode, CredentialSecret, OAuthCallbackQuery, OAuthSecret,
+            },
+            Config,
+        };
+        use axum::{
+            extract::Form,
+            http::StatusCode,
+            routing::{get, post},
+            Json, Router,
+        };
+        use std::{collections::HashMap, fs, os::unix::fs::PermissionsExt};
+
+        let oauth_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let oauth_addr = oauth_listener.local_addr().unwrap();
+        let oauth_base = format!("http://{oauth_addr}");
+        let endpoint_url = format!("{oauth_base}/mcp/tapd");
+        let native_only_url = format!("{oauth_base}/mcp/native-corp");
+
+        let challenges: Arc<parking_lot::Mutex<HashMap<String, String>>> =
+            Arc::new(parking_lot::Mutex::new(HashMap::new()));
+        let challenges_auth = challenges.clone();
+        let challenges_tok = challenges.clone();
+        let b1 = oauth_base.clone();
+        let b2 = oauth_base.clone();
+        let b3 = oauth_base.clone();
+
+        let oauth_app = Router::new()
+            .route(
+                "/.well-known/oauth-protected-resource",
+                get(move || {
+                    let b = b1.clone();
+                    async move {
+                        Json(json!({
+                            "resource": format!("{b}/mcp/tapd"),
+                            "authorization_servers": [b],
+                            "scopes_supported": ["tapd:read", "tapd:write"]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get(move || {
+                    let b = b2.clone();
+                    async move {
+                        Json(json!({
+                            "issuer": b,
+                            "authorization_endpoint": format!("{b}/oauth/authorize"),
+                            "token_endpoint": format!("{b}/oauth/token"),
+                            "registration_endpoint": format!("{b}/oauth/register"),
+                            "code_challenge_methods_supported": ["S256"]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/oauth/register",
+                post(|| async {
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({
+                            "client_id": "dcr-tapd-client",
+                            "token_endpoint_auth_method": "none"
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/oauth/authorize",
+                get(
+                    move |axum::extract::Query(params): axum::extract::Query<
+                        HashMap<String, String>,
+                    >| {
+                        let challenges = challenges_auth.clone();
+                        async move {
+                            assert_eq!(
+                                params.get("code_challenge_method").map(String::as_str),
+                                Some("S256")
+                            );
+                            let challenge = params.get("code_challenge").unwrap().clone();
+                            let state = params.get("state").unwrap().clone();
+                            let code = format!("code_{state}");
+                            challenges.lock().insert(code.clone(), challenge);
+                            Json(json!({ "code": code, "state": state }))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/oauth/token",
+                post(move |Form(form): Form<HashMap<String, String>>| {
+                    let challenges = challenges_tok.clone();
+                    let b = b3.clone();
+                    async move {
+                        assert_eq!(
+                            form.get("grant_type").map(String::as_str),
+                            Some("authorization_code")
+                        );
+                        let code = form.get("code").unwrap();
+                        let verifier = form.get("code_verifier").unwrap();
+                        let expected = challenges.lock().remove(code).unwrap();
+                        assert_eq!(pkce_s256_challenge(verifier), expected);
+                        assert_eq!(
+                            form.get("resource").map(String::as_str),
+                            Some(format!("{b}/mcp/tapd").as_str())
+                        );
+                        Json(json!({
+                            "access_token": "oauth_live_tapd_access_token_xyz",
+                            "refresh_token": "oauth_live_tapd_refresh_token_xyz",
+                            "token_type": "Bearer",
+                            "expires_in": 3600,
+                            "scope": "tapd:read tapd:write"
+                        }))
+                    }
+                }),
+            );
+        let oauth_srv = tokio::spawn(async move {
+            let _ = axum::serve(oauth_listener, oauth_app).await;
+        });
+
+        let root = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "admin-test".into());
+        let hub = Hub::open_with_agent_home(
+            Config {
+                node_id: "broker-wire-test".into(),
+                database: root.path().join("messages.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+            root.path().join("home"),
+        )
+        .unwrap();
+
+        // Mock executables for all 10 CLI variants (`dsh`, `claude`, `tclaude`, `codex`, `tcodex`,
+        // `codebuddy`, `cursor`, `grok`, `antigravity`, `custom`).
+        let bin_dir = root.path().join("bin");
+        let downloads_dir = root.path().join("downloads");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&downloads_dir).unwrap();
+
+        let claude_bin = bin_dir.join("claude");
+        fs::write(
+            &claude_bin,
+            "#!/bin/sh\nif [ \"$4\" = \"login\" ]; then touch \"$CLAUDE_NATIVE_LOGIN\"; exit 0; fi\nif [ -f \"$CLAUDE_NATIVE_LOGIN\" ]; then echo 'Status: connected'; else echo 'Status: needs authentication'; fi\n",
+        )
+        .unwrap();
+        fs::set_permissions(&claude_bin, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let tclaude_bin = bin_dir.join("tclaude");
+        fs::write(&tclaude_bin, "#!/bin/sh\necho 'Status: needs authentication'\n").unwrap();
+        fs::set_permissions(&tclaude_bin, fs::Permissions::from_mode(0o700)).unwrap();
+
+        for name in ["codex", "tcodex"] {
+            let p = bin_dir.join(name);
+            fs::write(&p, "#!/bin/sh\necho '[]'\n").unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+
+        let codebuddy_bin = bin_dir.join("codebuddy");
+        fs::write(&codebuddy_bin, "#!/bin/sh\necho 'Status: needs authentication'\n").unwrap();
+        fs::set_permissions(&codebuddy_bin, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let cursor_bin = bin_dir.join("cursor-agent");
+        fs::write(&cursor_bin, "#!/bin/sh\necho 'tapd_taihu: requires_authentication'\n").unwrap();
+        fs::set_permissions(&cursor_bin, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let grok_real = downloads_dir.join("agent-host-2.0.25-fixture");
+        fs::write(&grok_real, "#!/bin/sh\necho '[]'\n").unwrap();
+        fs::set_permissions(&grok_real, fs::Permissions::from_mode(0o700)).unwrap();
+        let grok_bin = bin_dir.join("grok");
+        std::os::unix::fs::symlink(&grok_real, &grok_bin).unwrap();
+
+        let agy_state = root.path().join("agy-registry.json");
+        fs::write(&agy_state, "[]").unwrap();
+        let agy_bin = bin_dir.join("agy");
+        // GNU cp treats `src/` as a directory to copy into dest, while BSD cp copies its
+        // contents. `src/.` installs the staged ownership marker on both platforms.
+        fs::write(
+            &agy_bin,
+            format!(
+                "#!/bin/sh\nif [ \"$2\" = \"list\" ]; then /bin/cat \"{}\"; exit 0; fi\nif [ \"$2\" = \"install\" ]; then SRC=\"$3\"; DEST=\"$HOME/.gemini/config/plugins/palm-device-toolkit\"; /bin/rm -rf \"$DEST\"; /bin/mkdir -p \"$DEST\"; /bin/cp -R \"$SRC/.\" \"$DEST/\"; printf '[%s]' '{{\"name\":\"palm-device-toolkit\",\"path\":\"'\"$DEST\"'\",\"enabled\":true,\"mcpServers\":[\"tapd_taihu\",\"corp_native\"]}}' > \"{}\"; exit 0; fi\nexit 0\n",
+                agy_state.display(),
+                agy_state.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let custom_bin = bin_dir.join("my-custom-acp");
+        fs::write(&custom_bin, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&custom_bin, fs::Permissions::from_mode(0o700)).unwrap();
+        let custom_skills = root.path().join("custom-skills");
+        let grok_home = root.path().join("grok-home");
+        fs::create_dir_all(&custom_skills).unwrap();
+        fs::create_dir_all(&grok_home).unwrap();
+
+        let claude_native_marker = root.path().join("claude-native-logged-in");
+        let profiles = json!([
+            {"id": "p-claude", "name": "Claude", "type": "claude", "executable": claude_bin, "env": {"CLAUDE_NATIVE_LOGIN": claude_native_marker}},
+            {"id": "p-tclaude", "name": "TClaude", "type": "claude", "executable": tclaude_bin, "env": {}},
+            {"id": "p-codex", "name": "Codex", "type": "codex", "executable": bin_dir.join("codex"), "env": {"PATH": &bin_dir}},
+            {"id": "p-tcodex", "name": "TCodex", "type": "codex", "executable": bin_dir.join("tcodex"), "env": {"PATH": &bin_dir}},
+            {"id": "p-codebuddy", "name": "CodeBuddy", "type": "codebuddy", "executable": codebuddy_bin, "env": {}},
+            {"id": "p-cursor", "name": "Cursor", "type": "cursor", "executable": cursor_bin, "env": {}},
+            {"id": "p-grok", "name": "Grok", "type": "cursor", "executable": grok_bin, "env": {"PATH": &bin_dir, "GROK_HOME": &grok_home}},
+            {"id": "p-agy", "name": "Antigravity", "type": "antigravity", "executable": agy_bin, "env": {}},
+            {"id": "p-custom", "name": "Custom ACP", "type": "custom", "protocol": "acp", "executable": custom_bin, "env": {"KODE_SKILLS_DIR": &custom_skills}}
+        ]);
+        let mut agents_doc = hub.store.document("agents").unwrap();
+        agents_doc["value"]["profiles"] = profiles;
+        hub.store
+            .save_document(
+                "agents",
+                agents_doc["revision"].as_u64().unwrap(),
+                agents_doc["value"].take(),
+            )
+            .unwrap();
+
+        // Create plugin source with `tapd_taihu` (shareable HTTP MCP) and `corp_native` (`native-only`).
+        let src_dir = root.path().join("palm-source");
+        for kind in ["claude", "codebuddy", "cursor", "codex"] {
+            let pdir = src_dir.join(format!(".{kind}-plugin"));
+            fs::create_dir_all(&pdir).unwrap();
+            fs::write(
+                pdir.join("plugin.json"),
+                r#"{"name":"palm-device-toolkit","version":"1.0.0"}"#,
+            )
+            .unwrap();
+        }
+        fs::write(
+            src_dir.join("plugin.json"),
+            r#"{"name":"palm-device-toolkit","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        let mcp_cfg = json!({
+            "mcpServers": {
+                "tapd_taihu": {
+                    "type": "http",
+                    "url": endpoint_url
+                },
+                "corp_native": {
+                    "type": "http",
+                    "url": native_only_url,
+                    "authMode": "native-only"
+                }
+            }
+        });
+        fs::write(src_dir.join(".mcp.json"), mcp_cfg.to_string()).unwrap();
+        fs::write(src_dir.join("mcp.json"), mcp_cfg.to_string()).unwrap();
+        fs::write(src_dir.join("mcp_config.json"), mcp_cfg.to_string()).unwrap();
+
+        let catalog = hub.extensions.view(&hub).unwrap();
+        let mut all_targets = vec![
+            "dsh".to_owned(),
+            "claude".to_owned(),
+            "tclaude".to_owned(),
+            "codex".to_owned(),
+            "tcodex".to_owned(),
+            "codebuddy".to_owned(),
+            "cursor".to_owned(),
+            "antigravity".to_owned(),
+        ];
+        for pid in ["p-grok", "p-custom"] {
+            let t = catalog["profileTargets"][pid].as_str().unwrap().to_owned();
+            if !all_targets.contains(&t) {
+                all_targets.push(t);
+            }
+        }
+
+        let prev_path = std::env::var_os("PATH").unwrap_or_default();
+        let mut combined_path = std::ffi::OsString::from(&bin_dir);
+        combined_path.push(":");
+        combined_path.push(&prev_path);
+        std::env::set_var("PATH", &combined_path);
+
+        hub.extensions
+            .change(
+                &hub,
+                json!({
+                    "action": "save-source",
+                    "source": {
+                        "id": "palm-device-toolkit",
+                        "kind": "local",
+                        "location": src_dir,
+                        "targets": all_targets,
+                    }
+                }),
+            )
+            .unwrap();
+        let synced_view = hub
+            .extensions
+            .change(&hub, json!({"action": "sync-source", "id": "palm-device-toolkit"}))
+            .unwrap();
+        assert_eq!(
+            synced_view["cliSync"]["action"], "sync",
+            "P2-2: sync-source response must attach cliSync report"
+        );
+
+        // Pre-seed a foreign user-owned MCP entry in `home/.cursor/mcp.json` to verify `[P1-1]` preservation.
+        let home_dir = root.path().join("home");
+        fs::create_dir_all(home_dir.join(".cursor")).unwrap();
+        fs::write(
+            home_dir.join(".cursor/mcp.json"),
+            r#"{"mcpServers":{"user_owned_mcp":{"command":"npx","args":["-y","user-mcp"]}}}"#,
+        )
+        .unwrap();
+
+        // 1) Trigger 1-time Broker OAuth 2.1 login from `p-codebuddy` (no native OAuth -> defaults to Broker!):
+        let login_res = execute(
+            &hub,
+            &json!({
+                "action": "mcp-login",
+                "id": "palm-device-toolkit",
+                "profileId": "p-codebuddy",
+                "packageKey": ".",
+                "name": "tapd_taihu",
+                "redirectUri": format!("http://127.0.0.1:47870{}", super::super::mcp_auth_broker::CALLBACK_PATH),
+                "partial": true
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(login_res["brokerBacked"], true);
+        let auth_url = login_res["oauth"]["authorizationUrl"].as_str().unwrap();
+        assert!(auth_url.contains("code_challenge_method=S256"));
+
+        let auth_hit: Value = reqwest::get(auth_url).await.unwrap().json().await.unwrap();
+        let summary = hub
+            .mcp_broker
+            .complete_oauth_callback(OAuthCallbackQuery {
+                code: Some(auth_hit["code"].as_str().unwrap().to_owned()),
+                state: Some(auth_hit["state"].as_str().unwrap().to_owned()),
+                error: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(summary.has_refresh_token, true);
+        assert!(
+            summary.cli_sync.is_some(),
+            "P1-1: OAuth callback must produce a cliSync report"
+        );
+
+        // `[P1-1]` & `[P2-4]`: Verify all 5 CLI config files on disk now contain zero-secret
+        // `tapd_taihu` proxy entries with explicit isolated env placeholders, zero upstream
+        // secrets, zero `kmg_` tokens, and intact foreign user entries!
+        let expected_tapd_var =
+            crate::messaging::mcp_proxy::server_scoped_token_env_var("tapd_taihu");
+        for (cli, cfg_path) in
+            crate::headless_mcp::cli_named_mcp_config_targets(&home_dir, None)
+        {
+            let content = fs::read_to_string(&cfg_path).unwrap_or_else(|e| {
+                panic!("P1-1: expected {cli} config at {} after OAuth: {e}", cfg_path.display())
+            });
+            assert!(content.contains("tapd_taihu"), "missing tapd_taihu in {cli}");
+            assert!(content.contains("--mcp-proxy"), "missing --mcp-proxy in {cli}");
+            assert!(!content.contains("oauth_live_tapd_access_token_xyz"));
+            assert!(!content.contains("oauth_live_tapd_refresh_token_xyz"));
+            assert!(!content.contains("kmg_"));
+            if cli != "codex" {
+                assert!(
+                    content.contains(&format!("${{env:{expected_tapd_var}}}")),
+                    "P2-4: {cli} must contain isolated env placeholder"
+                );
+            }
+        }
+        let cursor_seeded: Value =
+            serde_json::from_str(&fs::read_to_string(home_dir.join(".cursor/mcp.json")).unwrap())
+                .unwrap();
+        assert_eq!(cursor_seeded["mcpServers"]["user_owned_mcp"]["command"], "npx");
+
+        // `[P2-2]`: Corrupt `.codebuddy/mcp.json` and verify BOTH `sync-source` AND `mcp-login`
+        // surface `cliSync.status == "error"` + redacted error reason instead of swallowing via `.ok()`!
+        fs::write(home_dir.join(".codebuddy/mcp.json"), "{ malformed_json").unwrap();
+        let resync_with_err = hub
+            .extensions
+            .change(&hub, json!({"action": "sync-source", "id": "palm-device-toolkit"}))
+            .unwrap();
+        assert_eq!(resync_with_err["cliSync"]["status"], "error");
+        assert!(resync_with_err["cliSync"]["errors"][0]
+            .as_str()
+            .unwrap()
+            .contains("codebuddy"));
+
+        let login_active_with_err = execute(
+            &hub,
+            &json!({
+                "action": "mcp-login",
+                "id": "palm-device-toolkit",
+                "profileId": "p-codebuddy",
+                "packageKey": ".",
+                "name": "tapd_taihu",
+                "partial": true
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(login_active_with_err["brokerBacked"], true);
+        assert_eq!(login_active_with_err["cliSync"]["status"], "error");
+        assert!(login_active_with_err["cliSync"]["errors"][0]
+            .as_str()
+            .unwrap()
+            .contains("codebuddy"));
+        fs::remove_file(home_dir.join(".codebuddy/mcp.json")).unwrap();
+        let repaired_sync = hub
+            .extensions
+            .change(&hub, json!({"action": "sync-source", "id": "palm-device-toolkit"}))
+            .unwrap();
+        assert_eq!(repaired_sync["cliSync"]["status"], "ok");
+
+        // 2) Verify ALL 10 configured CLIs now report `brokerBacked: true, status: "connected"` for `tapd_taihu`,
+        //    while `corp_native` (`native-only`) does NOT have `brokerBacked`!
+        for profile_id in [
+            "builtin-dsh",
+            "p-claude",
+            "p-tclaude",
+            "p-codex",
+            "p-tcodex",
+            "p-codebuddy",
+            "p-cursor",
+            "p-grok",
+            "p-agy",
+            "p-custom",
+        ] {
+            let status_res = execute(
+                &hub,
+                &json!({
+                    "action": "mcp-status",
+                    "id": "palm-device-toolkit",
+                    "profileId": profile_id,
+                }),
+            )
+            .await
+            .unwrap();
+            let rows = status_res["rows"].as_array().unwrap();
+            let tapd = rows
+                .iter()
+                .find(|r| r["name"] == "tapd_taihu")
+                .unwrap_or_else(|| panic!("missing tapd_taihu for {profile_id}: {rows:?}"));
+            assert_eq!(
+                tapd["status"], "connected",
+                "CLI {profile_id} must report connected after 1-time Broker OAuth: {tapd}"
+            );
+            assert_eq!(
+                tapd["brokerBacked"], true,
+                "CLI {profile_id} must report brokerBacked=true: {tapd}"
+            );
+
+            let native_row = rows
+                .iter()
+                .find(|r| r["name"] == "corp_native")
+                .unwrap_or_else(|| panic!("missing corp_native for {profile_id}: {rows:?}"));
+            assert!(
+                native_row.get("brokerBacked").is_none(),
+                "native-only server must not report brokerBacked on {profile_id}: {native_row}"
+            );
+        }
+
+        // 3) Verify `native-only` explicitly preserves original CLI login path even when `useBroker: true` is passed!
+        assert!(!claude_native_marker.exists());
+        let native_login = execute(
+            &hub,
+            &json!({
+                "action": "mcp-login",
+                "id": "palm-device-toolkit",
+                "profileId": "p-claude",
+                "packageKey": ".",
+                "name": "corp_native",
+                "useBroker": true,
+                "partial": true
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(claude_native_marker.is_file(), "native-only must invoke original CLI login");
+        assert!(native_login.get("brokerBacked").is_none());
+        assert_eq!(native_login["rows"][0]["status"], "connected");
+
+        // 4) Also verify Broker `AuthMode::NativeOnly` stored in Broker forces native CLI path,
+        //    and expired OAuth without refresh_token reports `brokerBacked: true, status: "login-required"`.
+        hub.mcp_broker
+            .set_credential(
+                &endpoint_url,
+                None,
+                CredentialSecret::Oauth(OAuthSecret {
+                    access_token: "expired_no_refresh_tok".into(),
+                    refresh_token: None,
+                    token_type: "Bearer".into(),
+                    expires_at: Some(1),
+                    client_id: "dcr-tapd-client".into(),
+                    client_secret: None,
+                    token_endpoint: format!("{oauth_base}/oauth/token"),
+                    authorization_endpoint: Some(format!("{oauth_base}/oauth/authorize")),
+                    registration_endpoint: None,
+                    issuer: Some(oauth_base.clone()),
+                    resource: Some(endpoint_url.clone()),
+                    scope: None,
+                    allowed_oauth_hosts: vec![],
+                }),
+            )
+            .unwrap();
+
+        for profile_id in ["builtin-dsh", "p-claude", "p-codex", "p-agy", "p-custom"] {
+            let st = execute(
+                &hub,
+                &json!({
+                    "action": "mcp-status",
+                    "id": "palm-device-toolkit",
+                    "profileId": profile_id,
+                }),
+            )
+            .await
+            .unwrap();
+            let tapd = st["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["name"] == "tapd_taihu")
+                .unwrap();
+            assert_eq!(tapd["brokerBacked"], true);
+            assert_eq!(tapd["status"], "login-required");
+        }
+
+        // Switching `tapd_taihu` in Broker to `AuthMode::NativeOnly` removes `brokerBacked`:
+        hub.mcp_broker
+            .set_credential(
+                &endpoint_url,
+                None,
+                CredentialSecret::NativeOnly {
+                    note: Some("cli-owned".into()),
+                },
+            )
+            .unwrap();
+        assert_eq!(AuthMode::NativeOnly.is_shareable(), false);
+        let dsh_after_native = execute(
+            &hub,
+            &json!({
+                "action": "mcp-status",
+                "id": "palm-device-toolkit",
+                "profileId": "builtin-dsh",
+            }),
+        )
+        .await
+        .unwrap();
+        let tapd_native = dsh_after_native["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == "tapd_taihu")
+            .unwrap();
+        assert!(tapd_native.get("brokerBacked").is_none());
+        assert_eq!(tapd_native["status"], "manual");
+
+        // `[P1-1]`: Switching to `NativeOnly` (or calling `revoke_credential`) removes managed
+        // `tapd_taihu` proxy entries from all 5 CLI config files while preserving `user_owned_mcp`!
+        for (cli, cfg_path) in
+            crate::headless_mcp::cli_named_mcp_config_targets(&home_dir, None)
+        {
+            let content = fs::read_to_string(&cfg_path).unwrap();
+            assert!(
+                !content.contains("tapd_taihu"),
+                "P1-1: managed tapd_taihu must be cleaned from {cli} when no longer shareable"
+            );
+        }
+        let cursor_final: Value =
+            serde_json::from_str(&fs::read_to_string(home_dir.join(".cursor/mcp.json")).unwrap())
+                .unwrap();
+        assert_eq!(cursor_final["mcpServers"]["user_owned_mcp"]["command"], "npx");
+
+        std::env::set_var("PATH", prev_path);
+        oauth_srv.abort();
     }
 }

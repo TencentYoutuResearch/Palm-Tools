@@ -34,12 +34,14 @@ import '../../l10n/app_strings.dart';
 import '../../platform/app_version.dart';
 import '../../protocol/attachments.dart';
 import '../../protocol/protocol.dart';
+import '../../state/pa_providers.dart' show paIdentityProvider;
 import '../../state/providers.dart';
 import '../theme.dart';
 import '../glass.dart';
 import '../bots/bot_tasks_screen.dart';
 import 'attachment_views.dart';
 import 'markdown_image.dart';
+import 'session_file_opener.dart';
 import 'session_images_view.dart';
 import 'backend_identity.dart';
 import 'session_appearance.dart';
@@ -63,10 +65,12 @@ import 'transcript_widgets.dart';
 /// What communication cards need from the screen: names and incoming envelopes.
 class _RelayContext {
   final String currentTitle;
+  final bool isPaSession;
   final List<SessionDto> sessions;
   final List<String> incomingTexts;
   const _RelayContext({
     required this.currentTitle,
+    this.isPaSession = false,
     required this.sessions,
     required this.incomingTexts,
   });
@@ -1932,10 +1936,16 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     final modelLabel = effort == null || effort.isEmpty
         ? model
         : '$model · ${ReasoningEffortOption.displayLabel(effort)}';
-    final summaryTitle = summary?.title ?? '';
+    final summaryTitle = summary?.title.trim() ?? '';
+    final isPaSession = summary?.paMain == true;
+    final paFallbackTitle = isPaSession
+        ? ref.watch(paIdentityProvider.select((id) => id.name))
+        : null;
     final displayTitle = metaTitle.isNotEmpty
         ? metaTitle
-        : (summaryTitle.isNotEmpty ? summaryTitle : 'Untitled session');
+        : (summaryTitle.isNotEmpty
+              ? summaryTitle
+              : (paFallbackTitle ?? 'Untitled session'));
     final cwd = summary?.cwd?.trim();
     // One semantic state for the header, avatar, composer and list; the live WS
     // status only overrides the reported wire status.
@@ -2025,6 +2035,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         ref.read(sessionsProvider).valueOrNull ?? const <SessionDto>[];
     final relay = _RelayContext(
       currentTitle: displayTitle,
+      isPaSession: isPaSession,
       sessions: sessionList,
       incomingTexts: _cachedIncomingTexts,
     );
@@ -2412,14 +2423,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       );
     } catch (e) {
       if (mounted) {
-        final message = switch (e) {
-          ApiException() when e.detail.trim().isNotEmpty => e.detail,
-          FormatException() => e.message,
-          _ => 'Could not download or open this file.',
-        };
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(message)));
+        showRemoteFileOpenError(context, e);
       }
     }
   }
@@ -2437,119 +2441,22 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         'Connect to the desktop to preview this file.',
       );
     }
-
-    SessionFsEntry? stat;
-    try {
-      stat = await api.statSessionFile(id, path);
-    } on ApiException catch (error) {
-      if (error.error != 'unsupported') rethrow;
-    }
-
-    if (!mounted ||
-        widget.sessionId != id ||
-        !identical(ref.read(apiClientProvider), api)) {
-      return;
-    }
-
-    if (stat?.isDirectory == true || (stat == null && isDirectoryHint)) {
-      await openSessionDirectoryBrowser(
-        context,
-        initialPath: path,
-        loadDirectory: (dirPath) => api.listSessionFiles(id, dirPath),
-        onOpenFile: (childPath) async {
-          final childName = childPath.split(RegExp(r'[\\/]')).last;
-          try {
-            await _openWorkspaceFile(
-              id,
-              path: childPath,
-              name: childName.isEmpty ? childPath : childName,
-            );
-          } catch (e) {
-            if (!mounted) return;
-            final message = switch (e) {
-              ApiException() when e.detail.trim().isNotEmpty => e.detail,
-              FormatException() => e.message,
-              _ => 'Could not download or open this file.',
-            };
-            ScaffoldMessenger.of(
-              context,
-            ).showSnackBar(SnackBar(content: Text(message)));
-          }
-        },
-      );
-      return;
-    }
-
-    final displayName = (stat != null && stat.name.isNotEmpty)
-        ? stat.name
-        : name;
-    final cache = ref.read(sessionArtifactCacheProvider);
-    final isVideo =
-        stat?.isVideo == true ||
-        attachmentKindOf(displayName) == AttachmentKind.video;
-    if (isVideo) {
-      Future<String>? fallback;
-      try {
-        await openNetworkVideo(
-          context,
-          name: displayName,
-          uri: api.mediaUri(id, path),
-          headers: api.mediaHeaders,
-          localFallback: () => fallback ??= cache
-              .fetch(
-                api,
-                sessionId: id,
-                remotePath: path,
-                preferredName: displayName,
-                preferPreview: false,
-                previewMedia: true,
-                forceRefresh: true,
-              )
-              .then((res) => res.file.path),
-        );
-      } finally {
-        // A dismissed player may still have a legacy transfer in progress.
-        await fallback?.then<void>(
-          (_) {},
-          onError: (Object _, StackTrace _) {},
-        );
-      }
-      return;
-    }
-
-    final isImage =
-        stat?.isImage == true ||
-        attachmentKindOf(displayName) == AttachmentKind.image;
-    final isHtml = isHtmlFileName(displayName);
-    final wantsTextPreview =
-        !isImage &&
-        !isHtml &&
-        (lines != null || isPreviewableDocumentName(displayName));
-
-    final result = await cache.fetch(
-      api,
-      sessionId: id,
-      remotePath: path,
-      preferredName: displayName,
-      preferPreview: wantsTextPreview,
-      previewMedia: isImage,
-      forceRefresh: true,
-    );
-    final size = await result.file.length();
-    if (!mounted ||
-        widget.sessionId != id ||
-        !identical(ref.read(apiClientProvider), api)) {
-      return;
-    }
-    await openLocalAttachment(
+    final factories = ref.read(videoPreviewFactoriesProvider);
+    await openSessionRemoteFile(
       context,
-      path: result.file.path,
-      name: displayName,
-      size: size,
-      documentPreview: wantsTextPreview && !result.usedBinaryDownload,
-      lines: lines,
+      api: api,
+      cache: ref.read(sessionArtifactCacheProvider),
       sessionId: id,
-      remoteBaseDirectory: parentRemotePath(path),
+      path: path,
+      name: name,
+      lines: lines,
+      isDirectoryHint: isDirectoryHint,
+      isStillActive: () =>
+          mounted &&
+          widget.sessionId == id &&
+          identical(ref.read(apiClientProvider), api),
+      networkControllerFactory: factories?.network,
+      fileControllerFactory: factories?.file,
     );
   }
 
@@ -2577,6 +2484,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           return RelayMessageCard(
             relay: Map<String, dynamic>.from(incoming),
             currentTitle: relay.currentTitle,
+            isPaSession: relay.isPaSession,
             sessions: relay.sessions,
             timestamp: (item.payload['timestamp_ms'] as num?)?.toInt(),
           );
@@ -2622,6 +2530,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           return SessionToolCard(
             payload: item.payload,
             currentTitle: relay.currentTitle,
+            isPaSession: relay.isPaSession,
             sessions: relay.sessions,
           );
         }

@@ -19,7 +19,7 @@ class _AlterApi extends _FakePaApi {
     'MEMORY.md': '# 记忆',
   };
   final config = <String, dynamic>{
-    'name': 'PA',
+    'name': defaultPaName,
     'avatar': null,
     'avatar_image': null,
     'sop_rules_count': 12,
@@ -62,13 +62,14 @@ class _AlterApi extends _FakePaApi {
   bool configConflict = false;
   bool invalidPolicy = false;
   int runs = 0, loads = 0, gitSyncRuns = 0;
+  String? lastSubmittedName;
 
   @override
   Future<PaStateResponse> getPaState() async {
     final base = await super.getPaState();
     return base.copyWith(
       paState: base.paState.copyWith(
-        name: config['name'] as String? ?? 'PA',
+        name: config['name'] as String? ?? defaultPaName,
         avatar: config['avatar'] as String?,
         clearAvatar: config['avatar'] == null,
         avatarImage: SessionImageRef.tryParse(config['avatar_image']),
@@ -115,7 +116,10 @@ class _AlterApi extends _FakePaApi {
     if (threshold != null) {
       config['architecture_smell_fix_threshold'] = threshold;
     }
-    if (name != null) config['name'] = name.trim().isEmpty ? 'PA' : name.trim();
+    if (name != null) {
+      lastSubmittedName = name;
+      config['name'] = name.trim().isEmpty ? defaultPaName : name.trim();
+    }
     if (clearAvatar) {
       config['avatar'] = null;
       config['avatar_image'] = null;
@@ -347,6 +351,14 @@ void _alterCases() {
     await capture('01-mobile-pa-chat-relay');
     expect(find.byType(RelayMessageCard), findsNWidgets(2));
     expect(find.byType(SessionToolCard), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(RelayMessageCard).first,
+        matching: find.text('Kira'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Kira (current)'), findsNothing);
     expect(find.text(body, findRichText: true), findsOneWidget);
     expect(find.textContaining('hidden'), findsNothing);
     await tester.tap(find.byTooltip('替身'));
@@ -589,6 +601,8 @@ void _alterCases() {
       await capture('02-mobile-pa-identity-git-$mode');
 
       if (brightness == Brightness.light) {
+        // Test editing PA name + saving + live identity linkage.
+        expect(find.text('留空重置为 Kira'), findsOneWidget);
         expect(
           find.byKey(const ValueKey('pa-avatar-option-gallery/Kode娘')),
           findsOneWidget,
@@ -600,9 +614,18 @@ void _alterCases() {
         await tester.enterText(find.byType(TextFormField).first, '阿诺');
         await tester.tap(find.byKey(const ValueKey('pa-identity-save-button')));
         await settle();
+        expect(api.lastSubmittedName, '阿诺');
         expect(api.config['name'], '阿诺');
         expect(api.config['avatar'], 'gallery/Kode娘');
         expect(find.text('阿诺 · 替身'), findsOneWidget);
+
+        // Clearing the name input submits an empty string (never `'PA'`) so backend normalizes to `'Kira'`.
+        await tester.enterText(find.byType(TextFormField).first, '   ');
+        await tester.tap(find.byKey(const ValueKey('pa-identity-save-button')));
+        await settle();
+        expect(api.lastSubmittedName, '');
+        expect(api.config['name'], 'Kira');
+        expect(find.text('Kira · 替身'), findsOneWidget);
 
         // Test Git sync button.
         await tester.drag(find.byType(ListView).first, const Offset(0, -320));
@@ -611,8 +634,8 @@ void _alterCases() {
         await settle();
         expect(api.gitSyncRuns, 1);
 
-        // Reset back to PA for dark capture parity.
-        api.config['name'] = 'PA';
+        // Keep default Kira for dark capture parity.
+        api.config['name'] = defaultPaName;
       }
 
       await tester.pumpWidget(const SizedBox.shrink());

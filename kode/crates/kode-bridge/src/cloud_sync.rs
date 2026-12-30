@@ -2470,6 +2470,9 @@ impl CloudSyncManager {
         S: SinkExt<Message> + Unpin,
         S::Error: std::fmt::Display,
     {
+        if kind == crate::mobile_setup::PARTNER_CREATE_SESSION {
+            return self.send_command_result(socket, &command_id, "failed", Some("unsupported runtime command")).await;
+        }
         if expires_at < now_ms() {
             return self
                 .send_command_result(socket, &command_id, "expired", Some("command expired"))
@@ -4131,7 +4134,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
         let session: Value = http.get(format!("{base}/api/v1/sessions/{id}"))
             .header("X-Kode-Device", "pa-desktop").bearer_auth("pa-token").send().await.unwrap()
             .error_for_status().unwrap().json().await.unwrap();
-        assert_eq!(session["title"], "PA");
+        assert_eq!(session["title"], "Kira");
         assert_eq!(session["model"], "pa-initial");
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -4979,4 +4982,26 @@ pub async fn execute_local_command(
         },
         _ => Err(format!("unsupported cloud command: {kind}")),
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn cloud_sync_rejects_internal_partner_create_command() {
+    use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = crate::build_test_ctx(Default::default(), "cloud-test".into());
+    let manager = CloudSyncManager::with_config_path(ctx, dir.path().join("sync.json"));
+    let (client, server) = tokio::io::duplex(4096);
+    let mut socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+    let mut relay = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+    manager.handle_command(
+        &mut socket, "internal-create".into(), 1,
+        crate::mobile_setup::PARTNER_CREATE_SESSION.into(), json!({}), now_ms() + 30_000,
+    ).await.unwrap();
+    let message = relay.next().await.unwrap().unwrap();
+    let result: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+    assert_eq!(result["status"], "failed");
+    assert_eq!(result["command_id"], "internal-create");
+    assert!(result.to_string().contains("unsupported runtime command"));
 }

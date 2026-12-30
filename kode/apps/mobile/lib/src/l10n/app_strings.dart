@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../../l10n/pa_strings.dart';
 import '../protocol/bot_tasks.dart';
+import '../protocol/pa.dart' show defaultPaName;
 
 /// Mobile copy selected from the device language.
 ///
@@ -150,6 +151,33 @@ class AppStrings {
   String glassCachedAt(String time) => _zh ? '已缓存 · $time' : 'Cached · $time';
   String glassResetIn(String time) => _zh ? '$time 后重置' : 'Resets in $time';
 
+  // ---- Video preview & cache playback ----
+  String get videoLoadingCache =>
+      _zh ? '正在打开本地缓存视频…' : 'Opening cached video…';
+  String get videoStreamingLoading =>
+      _zh ? '正在流式加载视频…' : 'Streaming video…';
+  String get videoStreamingSlowHint => _zh
+      ? '当前网络或中继较慢，仍在流式缓冲中，可继续等待或切换为整包下载播放'
+      : 'Network or relay is slow; still buffering. Keep waiting or switch to full download.';
+  String get videoSwitchToDownload =>
+      _zh ? '切换整包下载' : 'Download full video';
+  String get videoFallbackDownloading =>
+      _zh ? '流式播放暂不可用，正在回退整包下载…' : 'Streaming unavailable, downloading full video…';
+  String get videoTimeoutFallbackDownloading =>
+      _zh ? '流式缓冲超时，正在回退整包下载…' : 'Streaming timed out, downloading full video…';
+  String get videoManualDownloading =>
+      _zh ? '正在下载完整视频到本地缓存…' : 'Downloading full video to cache…';
+  String get videoCacheRetryLoading =>
+      _zh ? '本地缓存播放异常，已清理并尝试重新加载…' : 'Cached video failed to play; cleared cache and retrying…';
+  String get videoUnavailable =>
+      _zh ? '视频暂时无法播放或格式不受支持' : 'Video unavailable or format unsupported.';
+  String get videoRetry => _zh ? '重试' : 'Retry';
+  String get videoDownloadToPlay =>
+      _zh ? '下载到本地播放' : 'Download to play';
+  String get videoOfflineCacheHint => _zh
+      ? '网络较慢或离线，正在播放本地缓存视频'
+      : 'Slow network or offline — playing cached video';
+
   // ---- PA & Memory Archive (strictly no "全局" / "Global") ----
   String get paTitle => 'PA';
   String get paTabChat => _zh ? '对话' : 'Chat';
@@ -235,7 +263,8 @@ class AppStrings {
   String get paAlterTabIdentity => _zh ? '形象与同步' : 'Identity & Git';
   String get paIdentitySectionTitle => _zh ? '替身形象' : 'Identity';
   String get paIdentityNameLabel => _zh ? '替身名称' : 'Display name';
-  String get paIdentityNameHint => _zh ? '留空重置为 PA' : 'Leave empty for PA';
+  String get paIdentityNameHint =>
+      _zh ? '留空重置为 $defaultPaName' : 'Leave empty for $defaultPaName';
   String get paIdentityAvatarLabel => _zh ? '头像选择' : 'Avatar';
   String get paIdentityAvatarDefault => _zh ? '默认星芒' : 'Starburst';
   String get paIdentityAvatarCustomHint =>

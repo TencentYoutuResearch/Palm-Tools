@@ -9,6 +9,7 @@ export const usesNativePluginArgs = profile => Object.hasOwn(nativeEnv, profile.
 
 export const RESERVED_MCP_SERVER_NAMES = Object.freeze([
   'kode',
+  'kode-messaging',
   'memory',
   'kode-shared-services',
   'kode-memory-mcp',

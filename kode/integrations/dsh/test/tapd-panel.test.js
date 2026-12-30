@@ -37,12 +37,23 @@ function textOf(node) {
   return (node.children ?? []).map(textOf).join('')
 }
 
+function makeStorage(initial = {}) {
+  const data = new Map(Object.entries(initial))
+  return {
+    getItem(key) { return data.has(key) ? data.get(key) : null },
+    setItem(key, value) { data.set(String(key), String(value)) },
+    removeItem(key) { data.delete(String(key)) },
+    clear() { data.clear() },
+    snapshot() { return Object.fromEntries(data.entries()) },
+  }
+}
+
 /**
  * Mounts the real @kode/dsh client bundle inside a lightweight React hooks + slots harness
- * so TapdSection, useTapdMetadata, useRowDismissal, SessionPanelRow, PanelList, and
- * installSessionPanel run end-to-end without a browser.
+ * so TapdSection, BotSessionBoardSection, useTapdMetadata, useRowDismissal, SessionPanelRow,
+ * PanelList, and installSessionPanel run end-to-end without a browser.
  */
-function createHarness({ transport = null, fetch: customFetch = null, preSlots = [] } = {}) {
+function createHarness({ transport = null, fetch: customFetch = null, preSlots = [], localStorage: storage = undefined, localStorageThrows = false } = {}) {
   const timers = []
   const timeouts = []
   const docListeners = new Set()
@@ -128,7 +139,7 @@ function createHarness({ transport = null, fetch: customFetch = null, preSlots =
     URLSearchParams,
     AbortController,
     AbortSignal,
-    Date: Object.assign(function (...args) { return new Date(...args) }, { now: () => now }),
+    Date: Object.assign(function (...args) { return new Date(...args) }, { now: () => now, parse: Date.parse, UTC: Date.UTC }),
     setInterval(fn, ms) {
       const handle = { fn, ms, live: true }
       timers.push(handle)
@@ -159,6 +170,14 @@ function createHarness({ transport = null, fetch: customFetch = null, preSlots =
     fetch: customFetch ?? (async () => response(200, { rows: [] })),
   }
   sandbox.globalThis = sandbox
+  if (localStorageThrows) {
+    const throwStorage = () => { throw new Error('SecurityError: storage unavailable') }
+    Object.defineProperty(sandbox, 'localStorage', { configurable: true, get: throwStorage })
+    Object.defineProperty(sandbox.window, 'localStorage', { configurable: true, get: throwStorage })
+  } else if (storage !== undefined) {
+    sandbox.localStorage = storage
+    sandbox.window.localStorage = storage
+  }
 
   vm.runInNewContext(source, sandbox)
 
@@ -275,6 +294,9 @@ function createHarness({ transport = null, fetch: customFetch = null, preSlots =
       doc.visibilityState = 'visible'
       for (const fn of docListeners) fn()
     },
+    dispatchWindowEvent(type, event = {}) {
+      for (const fn of winListeners.get(type) ?? []) fn(event)
+    },
     entryById: id => registry.find(row => row.options.id === id),
     mount,
     restore() { Date.now = origDateNow },
@@ -332,7 +354,7 @@ test('registers kode-tapd-links slot at order 60 and silences legacy palm-tapd-l
   assert.equal(legacyPostCalls, 0, 'late-loaded legacy TapdSection is also silenced immediately')
 })
 
-test('renders kodeTapdLinks, recognizes /bugtrace/bugs/view?bug_id=, filters unsafe URLs and folds past 3 items', async () => {
+test('renders kodeTapdLinks in shared flat partner-board list, recognizes /bugtrace/bugs/view?bug_id=, filters unsafe URLs and reuses PanelList 2x+5 folding', async () => {
   const transport = makeTransport('local', async () => response(200, { rows: [] }))
   const h = createHarness({ transport })
   const TapdSection = h.entryById('kode-tapd-links').component
@@ -341,14 +363,18 @@ test('renders kodeTapdLinks, recognizes /bugtrace/bugs/view?bug_id=, filters uns
   const storyFeUrl = 'https://tapd.woa.com/tapd_fe/70139249/prong/stories/view/1170139249001002222'
   const taskViewUrl = 'https://tapd.cn/123/task_view?id=9988'
   const bugViewUrl = 'https://www.tapd.cn/123/bug_view?id=789'
+  const bugDetailUrl1 = 'https://tapd.cn/123/bug/detail/101'
+  const bugDetailUrl2 = 'https://tapd.cn/123/bug/detail/102'
 
   const links = [
     { url: 'javascript:alert(1)', title: 'bad', devices: [] },
     { url: 'https://user:pass@tapd.cn/123/bug/detail/1', title: 'creds', devices: [] },
     { url: 'https://evil.example/123/bug/detail/2', title: 'wrong host', devices: [] },
     { url: bugViewUrl, devices: [] },
+    { url: bugDetailUrl1, devices: [] },
     { url: taskViewUrl, devices: [] },
     { url: storyFeUrl, devices: [] },
+    { url: bugDetailUrl2, devices: [] },
     { url: bugtraceUrl, devices: [] },
   ]
   const props = {
@@ -360,28 +386,97 @@ test('renders kodeTapdLinks, recognizes /bugtrace/bugs/view?bug_id=, filters uns
   let tree = draw()
   await flush()
 
-  // Newest first (reversed), first 3 visible: bugtraceUrl, storyFeUrl, taskViewUrl; 4th folded.
-  const anchors = findAll(tree, n => n.type === 'a')
-  assert.equal(anchors.length, 3)
+  // Reuses shared partner-board flat structure with zero colored group boxes.
+  assert.equal(tree.props.className, 'kode-session-bot-board')
+  assert.equal(findAll(tree, n => n.props && 'data-tapd-group' in n.props).length, 0, 'no colored group containers')
+  assert.equal(findAll(tree, n => /\bkode-tapd-group\b/.test(n.props?.className ?? '')).length, 0)
+  const listWrap = findOne(tree, n => n.props?.className === 'kode-session-bot-list')
+  assert.ok(listWrap, 'renders flat rows inside shared .kode-session-bot-list')
+
+  // Newest first, folding past visibleLimit=3 via PanelList.
+  const anchors = findAll(listWrap, n => n.type === 'a')
+  assert.equal(anchors.length, 3, 'flat list folds past 3 items')
   assert.equal(anchors[0].props.href, bugtraceUrl)
   assert.equal(textOf(anchors[0]), '缺陷 #1170139249001001234')
   assert.equal(anchors[0].props['aria-label'], '缺陷 #1170139249001001234')
   // Bug icon is inline SVG inside .kode-tapd-symbol.
   const bugSymbol = findOne(anchors[0], n => n.props?.className === 'kode-tapd-symbol')
   assert.equal(findOne(bugSymbol, n => n.type === 'svg')?.type, 'svg')
+  assert.equal(anchors[1].props.href, bugDetailUrl2)
+  assert.equal(anchors[2].props.href, storyFeUrl)
+  assert.equal(textOf(anchors[2]), '需求 #1170139249001002222')
 
-  assert.equal(anchors[1].props.href, storyFeUrl)
-  assert.equal(textOf(anchors[1]), '需求 #1170139249001002222')
-
-  assert.equal(anchors[2].props.href, taskViewUrl)
-  assert.equal(textOf(anchors[2]), '任务 #9988')
-
-  assert.equal(folds.at(-1).label, '显示另外 1 项')
+  assert.equal(folds.at(-1).label, '显示另外 3 项')
   folds.at(-1).onToggle()
   tree = draw()
-  assert.equal(findAll(tree, n => n.type === 'a').length, 4)
-  assert.equal(textOf(findAll(tree, n => n.type === 'a')[3]), '缺陷 #789')
+  const expandedAnchors = findAll(tree, n => n.type === 'a')
+  assert.equal(expandedAnchors.length, 6)
+  assert.deepEqual(expandedAnchors.map(a => textOf(a)), [
+    '缺陷 #1170139249001001234',
+    '缺陷 #102',
+    '需求 #1170139249001002222',
+    '任务 #9988',
+    '缺陷 #101',
+    '缺陷 #789',
+  ])
   assert.equal(folds.at(-1).label, '收起')
+
+  draw.unmount()
+  h.restore()
+})
+
+test('reuses PanelList 2x+5 progressive expansion and early collapse on flat TAPD list', async () => {
+  const transport = makeTransport('local', async () => response(200, { rows: [] }))
+  const h = createHarness({ transport })
+  const TapdSection = h.entryById('kode-tapd-links').component
+  const folds = []
+  const links = Array.from({ length: 16 }, (_, idx) => {
+    const kind = ['task', 'bug', 'story'][idx % 3]
+    return { url: `https://tapd.cn/123/${kind}/detail/${idx + 1}`, title: `单据 ${idx + 1}`, devices: [] }
+  })
+  const draw = h.mount(TapdSection, {
+    sessionId: 'sess-fold-2x5',
+    useProjection: key => key === 'kodeTapdLinks' ? links : undefined,
+    renderFactorySlot: (name, p) => (folds.push(p), { type: name, props: p, children: [] }),
+  })
+  let tree = draw()
+  await flush()
+
+  const collapseBtn = root => findOne(root, n => n.type === 'button' && n.props?.className === 'kode-panel-fold-collapse')
+  assert.equal(findAll(tree, n => n.type === 'a').length, 3)
+  assert.equal(folds.at(-1).label, '显示另外 5 项')
+  assert.equal(collapseBtn(tree), undefined)
+
+  // Step 1: 3 -> 8 with early collapse button.
+  folds.at(-1).onToggle()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.type === 'a').length, 8)
+  assert.equal(folds.at(-1).label, '显示另外 5 项')
+  assert.ok(collapseBtn(tree), 'early collapse button appears after first +5 step')
+
+  // Step 2: 8 -> 13 with "展开全部剩余 3 项" + early collapse button.
+  folds.at(-1).onToggle()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.type === 'a').length, 13)
+  assert.equal(folds.at(-1).label, '展开全部剩余 3 项')
+  assert.ok(collapseBtn(tree), 'early collapse button remains available before full expansion')
+
+  // Early collapse returns immediately to 3 rows.
+  collapseBtn(tree).props.onClick()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.type === 'a').length, 3)
+  assert.equal(folds.at(-1).label, '显示另外 5 项')
+
+  // Expand all the way: 3 -> 8 -> 13 -> 16.
+  folds.at(-1).onToggle()
+  tree = draw()
+  folds.at(-1).onToggle()
+  tree = draw()
+  folds.at(-1).onToggle()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.type === 'a').length, 16)
+  assert.equal(folds.at(-1).label, '收起')
+  assert.equal(collapseBtn(tree), undefined)
 
   draw.unmount()
   h.restore()
@@ -408,6 +503,7 @@ test('strips markdown decorators and placeholders, and immediately overrides wit
   })
 
   // Before metadata returns: placeholders fall back consistently; markdown decorators stripped from real title.
+  // Ordered newest first in the flat list: bug -> story -> task.
   let anchors = findAll(draw(), n => n.type === 'a')
   assert.deepEqual(anchors.map(a => textOf(a)), ['缺陷 #556677', '需求 #456', '修复 构建 脚本'])
 
@@ -823,7 +919,715 @@ test('works with same-origin fetch when transport is absent and clears stale dis
   h.restore()
 })
 
-test('bundled client stylesheet includes light/dark [data-ticket-tone] and .kode-tapd-remove* rules', () => {
+test('supports top dimension filter pills with toggle/all reset, empty dimension copy, and shared partner-board structure', async () => {
+  const transport = makeTransport('local', async () => response(200, { rows: [] }))
+  const h = createHarness({ transport })
+  const TapdSection = h.entryById('kode-tapd-links').component
+
+  const links = [
+    { url: 'https://tapd.cn/123/bug/detail/10', title: '白屏问题', status: 'open', devices: [] },
+    { url: 'https://tapd.cn/123/story/detail/20', title: '看板改造需求', status: 'developing', devices: [] },
+    { url: 'https://tapd.cn/123/bug/detail/11', title: '内存泄漏', status: 'resolved', devices: [] },
+  ]
+  const draw = h.mount(TapdSection, {
+    sessionId: 'sess-filter',
+    useProjection: key => key === 'kodeTapdLinks' ? links : undefined,
+    renderFactorySlot: () => null,
+  })
+  let tree = draw()
+  await flush()
+
+  assert.equal(tree.props.className, 'kode-session-bot-board')
+  const filterBar = findOne(tree, n => n.props?.role === 'group' && n.props?.['aria-label'] === '按类型筛选')
+  assert.ok(filterBar, 'filter bar exposes role=group and accessible label')
+  assert.equal(filterBar.props.className, 'kode-session-bot-counts')
+  const pills = root => findAll(root, n => n.type === 'button' && n.props && 'data-tapd-filter' in n.props)
+  const pillByKey = (root, key) => pills(root).find(p => p.props['data-tapd-filter'] === key)
+
+  // Initial state: 全部 active, 任务=0 / 缺陷=2 / 需求=1, and no 其他 pill when no unknown types exist.
+  assert.deepEqual(pills(tree).map(p => [p.props['data-tapd-filter'], textOf(p), p.props['aria-pressed'], p.props.className]), [
+    ['all', '全部 3', true, 'kode-kanban-pill is-filter-btn is-slate'],
+    ['task', '任务 0', false, 'kode-kanban-pill is-filter-btn is-blue'],
+    ['bug', '缺陷 2', false, 'kode-kanban-pill is-filter-btn is-rose'],
+    ['story', '需求 1', false, 'kode-kanban-pill is-filter-btn is-green'],
+  ])
+  assert.equal(findAll(tree, n => n.props && 'data-tapd-group' in n.props).length, 0)
+  assert.ok(findOne(tree, n => n.props?.className === 'kode-session-bot-list'))
+  assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['内存泄漏', '看板改造需求', '白屏问题'])
+
+  // Click 缺陷 -> filters to bug only.
+  pillByKey(tree, 'bug').props.onClick()
+  tree = draw()
+  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], false)
+  assert.equal(pillByKey(tree, 'bug').props['aria-pressed'], true)
+  assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['内存泄漏', '白屏问题'])
+
+  // Click 缺陷 again -> toggles back to 全部.
+  pillByKey(tree, 'bug').props.onClick()
+  tree = draw()
+  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true)
+  assert.equal(pillByKey(tree, 'bug').props['aria-pressed'], false)
+  assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['内存泄漏', '看板改造需求', '白屏问题'])
+
+  // Click empty dimension 任务 0 -> shows shared .kode-session-bot-empty empty state.
+  pillByKey(tree, 'task').props.onClick()
+  tree = draw()
+  assert.equal(pillByKey(tree, 'task').props['aria-pressed'], true)
+  assert.equal(findAll(tree, n => n.type === 'a').length, 0)
+  const emptyNode = findOne(tree, n => n.props?.className === 'kode-secondary kode-session-bot-empty')
+  assert.equal(textOf(emptyNode), '当前筛选条件下暂无单据。')
+
+  // Click 全部 -> restores flat list.
+  pillByKey(tree, 'all').props.onClick()
+  tree = draw()
+  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true)
+  assert.equal(findAll(tree, n => n.type === 'a').length, 3)
+
+  draw.unmount()
+  h.restore()
+})
+
+test('classifies unknown/custom TAPD types into 其他 fallback dimension and sync-resets persisted filter when last 其他 ticket disappears', async () => {
+  const storage = makeStorage()
+  const transport = makeTransport('local', async url => {
+    if (String(url).startsWith('/api/kode/tapd-dismiss')) return response(200, { removed: true })
+    return response(200, { rows: [] })
+  })
+  const h = createHarness({ transport, localStorage: storage })
+  const TapdSection = h.entryById('kode-tapd-links').component
+
+  const iterationUrl = 'https://tapd.woa.com/70139249/iterations/card_view/42'
+  const epicUrl = 'https://tapd.cn/123/story/detail/88'
+  const taskUrl = 'https://tapd.cn/123/task/detail/7'
+  let links = [
+    { url: taskUrl, title: '构建流水线', status: 'developing', devices: [] },
+    { url: iterationUrl, devices: [] },
+    { url: epicUrl, type: 'epic', title: '年度路线图', status: 'planning', devices: [] },
+  ]
+  const makeProps = () => ({
+    sessionId: 'sess-other',
+    useProjection: key => key === 'kodeTapdLinks' ? links : undefined,
+    renderFactorySlot: () => null,
+  })
+  const draw = h.mount(TapdSection, makeProps())
+  let tree = draw()
+  await flush()
+
+  const pills = root => findAll(root, n => n.type === 'button' && n.props && 'data-tapd-filter' in n.props)
+  const pillByKey = (root, key) => pills(root).find(p => p.props['data-tapd-filter'] === key)
+
+  // Both unknown URL path (iterations/card_view/42) and explicit custom type ('epic') land in 其他, not 需求.
+  assert.deepEqual(pills(tree).map(p => [p.props['data-tapd-filter'], textOf(p)]), [
+    ['all', '全部 3'],
+    ['task', '任务 1'],
+    ['bug', '缺陷 0'],
+    ['story', '需求 0'],
+    ['other', '其他 2'],
+  ])
+
+  pillByKey(tree, 'other').props.onClick()
+  tree = draw()
+  assert.equal(pillByKey(tree, 'other').props['aria-pressed'], true)
+  assert.equal(storage.getItem('kode.panel.filter.tapd'), 'other', 'selecting 其他 persists to localStorage')
+  assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['年度路线图', '其他 #42'])
+
+  // Dismiss both 其他 items while filtered to 其他 -> pill disappears and effect resets & persists filter to ''.
+  findAll(tree, n => n.props?.['data-row-part'] === 'remove')[0].props.onClick({})
+  await flush()
+  tree = draw()
+  assert.equal(storage.getItem('kode.panel.filter.tapd'), 'other', 'still persisted as other while one 其他 ticket remains')
+  assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['其他 #42'])
+
+  findAll(tree, n => n.props?.['data-row-part'] === 'remove')[0].props.onClick({})
+  await flush()
+  tree = draw()
+  assert.equal(pillByKey(tree, 'other'), undefined, '其他 pill hides when count drops to 0')
+  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true, 'activeFilter resets to all cleanly')
+  assert.equal(storage.getItem('kode.panel.filter.tapd'), '', 'removing last 其他 ticket resets and persists empty filter')
+  assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['构建流水线'])
+
+  // P3 regression: when a brand-new unknown ticket arrives later in the same session, filter stays on 全部
+  // rather than snapping back to 其他 (proving persisted filter was actually reset by effect, not merely masked).
+  links = [
+    ...links,
+    { url: 'https://tapd.woa.com/70139249/iterations/card_view/99', title: '新迭代卡片', devices: [] },
+  ]
+  tree = draw(makeProps())
+  assert.equal(textOf(pillByKey(tree, 'other')), '其他 1', '其他 pill reappears for newly arrived unknown ticket')
+  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true, 'filter remains on 全部 after new 其他 ticket arrives')
+  assert.equal(pillByKey(tree, 'other').props['aria-pressed'], false, 'does not auto-snap back to 其他')
+  assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['新迭代卡片', '构建流水线'])
+
+  draw.unmount()
+  h.restore()
+})
+
+test('flat list preserves cross-dimension sibling focus handoff on row dismissal', async () => {
+  const transport = makeTransport('local', async url => {
+    if (String(url).startsWith('/api/kode/tapd-dismiss')) return response(200, { removed: true })
+    return response(200, { rows: [] })
+  })
+  const h = createHarness({ transport })
+  const TapdSection = h.entryById('kode-tapd-links').component
+
+  const links = [
+    { url: 'https://tapd.cn/123/task/detail/1', title: '跨维度任务', devices: [] },
+    { url: 'https://tapd.cn/123/bug/detail/2', title: '跨维度缺陷', devices: [] },
+    { url: 'https://tapd.cn/123/story/detail/3', title: '跨维度需求', devices: [] },
+  ]
+  const draw = h.mount(TapdSection, {
+    sessionId: 'sess-focus',
+    useProjection: key => key === 'kodeTapdLinks' ? links : undefined,
+    renderFactorySlot: () => null,
+  })
+  let tree = draw()
+  await flush()
+
+  // Extract direct panel-row children from the real rendered .kode-session-bot-list (unwrapping Fragments only).
+  const unwrapFragments = node => {
+    if (node == null || typeof node !== 'object') return []
+    if (Array.isArray(node)) return node.flatMap(unwrapFragments)
+    if (node.type === Symbol.for('react.fragment')) return (node.children ?? []).flatMap(unwrapFragments)
+    return [node]
+  }
+  const buildSiblingDom = root => {
+    const listWrap = findOne(root, n => n.props?.className === 'kode-session-bot-list')
+    assert.ok(listWrap, 'flat .kode-session-bot-list exists')
+    const directChildren = (listWrap.children ?? []).flatMap(unwrapFragments)
+    const rowNodes = directChildren.filter(n => n.props && 'data-kode-panel-row' in n.props)
+    assert.equal(rowNodes.length, findAll(root, n => n.type === 'a').length, 'all rows are direct siblings inside .kode-session-bot-list')
+    const focused = []
+    const domRows = rowNodes.map(rowNode => {
+      const label = textOf(findOne(rowNode, n => n.type === 'a'))
+      const removeBtn = findOne(rowNode, n => n.props?.['data-row-part'] === 'remove')
+      return {
+        label,
+        removeBtn,
+        nextElementSibling: null,
+        previousElementSibling: null,
+        matches: sel => /data-kode-panel-row|data-session-panel-row/.test(sel),
+        querySelector: sel => sel === '[data-row-part=body]' ? { focus() { focused.push(label) } } : null,
+      }
+    })
+    for (let i = 0; i < domRows.length; i++) {
+      domRows[i].previousElementSibling = domRows[i - 1] ?? null
+      domRows[i].nextElementSibling = domRows[i + 1] ?? null
+    }
+    return { domRows, focused }
+  }
+
+  // Rendered newest-first across dimensions: 跨维度需求 (story) -> 跨维度缺陷 (bug) -> 跨维度任务 (task).
+  let dom = buildSiblingDom(tree)
+  assert.deepEqual(dom.domRows.map(r => r.label), ['跨维度需求', '跨维度缺陷', '跨维度任务'])
+
+  // Dismissing the first row (story) shifts focus across dimensions to nextElementSibling (bug).
+  dom.domRows[0].removeBtn.props.onClick({
+    currentTarget: { closest: () => dom.domRows[0] },
+  })
+  await flush()
+  assert.deepEqual(dom.focused, ['跨维度缺陷'], 'deleting story focuses adjacent bug row via nextElementSibling')
+
+  tree = draw()
+  dom = buildSiblingDom(tree)
+  assert.deepEqual(dom.domRows.map(r => r.label), ['跨维度缺陷', '跨维度任务'])
+
+  // Dismissing the last row (task) shifts focus across dimensions to previousElementSibling (bug).
+  dom.domRows[1].removeBtn.props.onClick({
+    currentTarget: { closest: () => dom.domRows[1] },
+  })
+  await flush()
+  assert.deepEqual(dom.focused, ['跨维度缺陷'], 'deleting trailing task focuses preceding bug row via previousElementSibling')
+
+  draw.unmount()
+  h.restore()
+})
+
+test('preserves active TAPD dimension filter across session switch and host switch while safely falling back for absent 其他 without clearing persisted preference', async () => {
+  const storage = makeStorage()
+  const transport = makeTransport('local', async () => response(200, { rows: [] }))
+  const h = createHarness({ transport, localStorage: storage })
+  const TapdSection = h.entryById('kode-tapd-links').component
+
+  const bySession = {
+    'sess-a': [
+      { url: 'https://tapd.cn/123/bug/detail/1', title: '会话A缺陷', devices: [] },
+      { url: 'https://tapd.cn/123/task/detail/2', title: '会话A任务', devices: [] },
+    ],
+    'sess-b': [
+      { url: 'https://tapd.cn/123/story/detail/3', title: '会话B需求', devices: [] },
+    ],
+    'sess-other': [
+      { url: 'https://tapd.woa.com/70139249/iterations/card_view/42', title: '迭代单据', devices: [] },
+      { url: 'https://tapd.cn/123/bug/detail/9', title: '其他会话缺陷', devices: [] },
+    ],
+  }
+  const makeProps = sessionId => ({
+    sessionId,
+    useProjection: key => key === 'kodeTapdLinks' ? bySession[sessionId] : undefined,
+    renderFactorySlot: () => null,
+  })
+  const pillByKey = (root, key) => findAll(root, n => n.type === 'button' && n.props?.['data-tapd-filter'] === key)[0]
+
+  const draw = h.mount(TapdSection, makeProps('sess-a'))
+  let tree = draw()
+  await flush()
+
+  // Filter to 缺陷 in sess-a.
+  pillByKey(tree, 'bug').props.onClick()
+  tree = draw()
+  assert.equal(pillByKey(tree, 'bug').props['aria-pressed'], true)
+  assert.equal(storage.getItem('kode.panel.filter.tapd'), 'bug')
+  assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['会话A缺陷'])
+
+  // Switch to sess-b (which has 0 bugs): bug filter stays active and shows empty-state copy cleanly.
+  tree = draw(makeProps('sess-b'))
+  assert.equal(pillByKey(tree, 'bug').props['aria-pressed'], true, 'session switch preserves persisted bug filter')
+  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], false)
+  assert.equal(findAll(tree, n => n.type === 'a').length, 0)
+  assert.equal(textOf(findOne(tree, n => n.props?.className === 'kode-secondary kode-session-bot-empty')), '当前筛选条件下暂无单据。')
+
+  // Switch back to sess-a: bug filter remains active.
+  tree = draw(makeProps('sess-a'))
+  assert.equal(pillByKey(tree, 'bug').props['aria-pressed'], true)
+  assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['会话A缺陷'])
+
+  // Filter to 任务 on local, then switch host to ssh-m4 on same sessionId -> 任务 filter stays active.
+  pillByKey(tree, 'task').props.onClick()
+  tree = draw(makeProps('sess-a'))
+  assert.equal(pillByKey(tree, 'task').props['aria-pressed'], true)
+  transport.current = 'ssh-m4'
+  transport.emit()
+  tree = draw(makeProps('sess-a'))
+  assert.equal(pillByKey(tree, 'task').props['aria-pressed'], true, 'host switch preserves persisted task filter')
+  assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['会话A任务'])
+
+  // Persisted 'other' safely falls back to 全部 on a session without 其他 tickets WITHOUT wiping storage.
+  transport.current = 'local'
+  transport.emit()
+  tree = draw(makeProps('sess-other'))
+  pillByKey(tree, 'other').props.onClick()
+  tree = draw(makeProps('sess-other'))
+  assert.equal(pillByKey(tree, 'other').props['aria-pressed'], true)
+  assert.equal(storage.getItem('kode.panel.filter.tapd'), 'other')
+  assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['迭代单据'])
+
+  // Switch to sess-b (hasOther === false): view falls back to 全部 instead of empty list with missing pill,
+  // while keeping 'other' persisted in localStorage.
+  tree = draw(makeProps('sess-b'))
+  assert.equal(pillByKey(tree, 'other'), undefined)
+  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true, 'absent 其他 safely displays 全部')
+  assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['会话B需求'])
+  assert.equal(storage.getItem('kode.panel.filter.tapd'), 'other', 'visiting session without 其他 does not wipe persisted other preference')
+
+  // Switching back to sess-other restores the persisted 'other' preference automatically.
+  tree = draw(makeProps('sess-other'))
+  assert.equal(pillByKey(tree, 'other').props['aria-pressed'], true, 'returning to session with 其他 restores other preference')
+  assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['迭代单据'])
+
+  draw.unmount()
+  h.restore()
+
+  // Simulated restart opening directly on sess-b (hasOther === false) while storage holds 'other':
+  // safely displays 全部 without clearing 'other', and switching to sess-other restores 'other'.
+  const hRestart = createHarness({ transport: makeTransport('local', async () => response(200, { rows: [] })), localStorage: storage })
+  const TapdRestart = hRestart.entryById('kode-tapd-links').component
+  const drawRestart = hRestart.mount(TapdRestart, makeProps('sess-b'))
+  tree = drawRestart()
+  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true)
+  assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['会话B需求'])
+  assert.equal(storage.getItem('kode.panel.filter.tapd'), 'other')
+  tree = drawRestart(makeProps('sess-other'))
+  assert.equal(pillByKey(tree, 'other').props['aria-pressed'], true)
+  assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['迭代单据'])
+  drawRestart.unmount()
+  hRestart.restore()
+})
+
+test('persists 伙伴看板 and TAPD filters independently across remount, session switch, simulated restart, and cross-window storage events', async () => {
+  const storage = makeStorage()
+  const botsFixture = {
+    bots: [
+      { id: 'bot-a', name: '伙伴A', main_session_id: 'sess-bot-a', sessions: [{ id: 'sess-bot-a-child', title: '子任务A' }] },
+      { id: 'bot-b', name: '伙伴B', main_session_id: 'sess-bot-b', sessions: [{ id: 'sess-bot-b-child', title: '子任务B' }] },
+    ],
+  }
+  const watchesFixture = {
+    revision: 1,
+    watches: [],
+    runs: [],
+    tasks: [
+      { id: 't-a1', bot: 'bot-a', kind: 'task', status: 'needs_user', title: 'A待处理' },
+      { id: 't-a2', bot: 'bot-a', kind: 'task', status: 'in_progress', title: 'A进行中' },
+      { id: 't-a3', bot: 'bot-a', kind: 'task', status: 'waiting', title: 'A计划中' },
+      { id: 't-b1', bot: 'bot-b', kind: 'task', status: 'needs_user', title: 'B待处理' },
+      { id: 't-b2', bot: 'bot-b', kind: 'task', status: 'in_progress', title: 'B进行中' },
+      { id: 't-b3', bot: 'bot-b', kind: 'task', status: 'waiting', title: 'B计划中' },
+    ],
+  }
+  const tapdLinks = [
+    { url: 'https://tapd.cn/123/bug/detail/10', title: '核心缺陷', status: 'open', devices: [] },
+    { url: 'https://tapd.cn/123/story/detail/20', title: '核心需求', status: 'developing', devices: [] },
+    { url: 'https://tapd.cn/123/task/detail/30', title: '核心任务', status: 'developing', devices: [] },
+  ]
+  const makePanelFetch = () => (url, init) => {
+    const str = String(url)
+    if (str.startsWith('/api/kode/bots?watches=1')) {
+      if (str.includes('&after=')) {
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          if (init?.signal?.aborted) { onAbort(); return }
+          init?.signal?.addEventListener?.('abort', onAbort, { once: true })
+        })
+      }
+      return Promise.resolve(response(200, watchesFixture))
+    }
+    if (str.startsWith('/api/kode/bots')) return Promise.resolve(response(200, botsFixture))
+    if (str.startsWith('/api/kode/project-hosts')) return Promise.resolve(response(200, { current: 'local', hosts: [{ id: 'local', name: '此计算机', sessions: [] }] }))
+    if (str.startsWith('/api/kode/tapd-metadata')) return Promise.resolve(response(200, { rows: [] }))
+    return Promise.resolve(response(200, {}))
+  }
+  const botPillByPrefix = (root, prefix) => findAll(root, n => n.type === 'button' && /\bkode-kanban-pill\b/.test(n.props?.className ?? ''))
+    .find(btn => textOf(btn).startsWith(prefix))
+  const botRowLabels = root => findAll(root, n => n.props?.['data-row-part'] === 'content').map(textOf)
+  const tapdPill = (root, key) => findAll(root, n => n.type === 'button' && n.props?.['data-tapd-filter'] === key)[0]
+
+  async function mountBoth(harness, botSessionId = 'sess-bot-a', tapdSessionId = 'sess-tapd-a') {
+    const BotSessionsSection = harness.entryById('kode-bot-sessions').component
+    const BotBoard = harness.entryById('kode-bot-board').component
+    const TapdSection = harness.entryById('kode-tapd-links').component
+    // Mounting BotSessionsSection triggers refreshBots() to populate botsStore.
+    const drawBotsSeed = harness.mount(BotSessionsSection, { sessionId: botSessionId, renderFactorySlot: () => null })
+    const drawBoard = harness.mount(BotBoard, { sessionId: botSessionId, renderFactorySlot: () => null })
+    const drawTapd = harness.mount(TapdSection, {
+      sessionId: tapdSessionId,
+      useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
+      renderFactorySlot: () => null,
+    })
+    drawBotsSeed()
+    drawBoard()
+    drawTapd()
+    harness.flushTimeouts()
+    await flush()
+    await flush()
+    return {
+      drawBoard,
+      drawTapd,
+      unmount() {
+        drawBotsSeed.unmount()
+        drawBoard.unmount()
+        drawTapd.unmount()
+      },
+    }
+  }
+
+  // First session / initial app launch: select 伙伴看板「进行中」 and TAPD「缺陷」.
+  const h1 = createHarness({ fetch: makePanelFetch(), localStorage: storage })
+  const m1 = await mountBoth(h1, 'sess-bot-a', 'sess-tapd-a')
+  let boardTree = m1.drawBoard()
+  let tapdTree = m1.drawTapd()
+  assert.deepEqual(botRowLabels(boardTree), ['A待处理', 'A进行中', 'A计划中'])
+  assert.equal(tapdPill(tapdTree, 'all').props['aria-pressed'], true)
+
+  botPillByPrefix(boardTree, '进行中').props.onClick()
+  tapdPill(tapdTree, 'bug').props.onClick()
+  boardTree = m1.drawBoard()
+  tapdTree = m1.drawTapd()
+  assert.equal(botPillByPrefix(boardTree, '进行中').props['aria-pressed'], true)
+  assert.deepEqual(botRowLabels(boardTree), ['A进行中'])
+  assert.equal(tapdPill(tapdTree, 'bug').props['aria-pressed'], true)
+  assert.deepEqual(findAll(tapdTree, n => n.type === 'a').map(textOf), ['核心缺陷'])
+  assert.equal(storage.getItem('kode.panel.filter.botBoard'), 'in_progress')
+  assert.equal(storage.getItem('kode.panel.filter.tapd'), 'bug')
+
+  // Switch partner session to bot-b: 伙伴看板 filter stays「进行中」 and filters bot-b's tasks.
+  boardTree = m1.drawBoard({ sessionId: 'sess-bot-b', renderFactorySlot: () => null })
+  assert.equal(botPillByPrefix(boardTree, '进行中').props['aria-pressed'], true)
+  assert.deepEqual(botRowLabels(boardTree), ['B进行中'])
+
+  // Unmount and remount within the same page: both filters stay preserved.
+  m1.unmount()
+  const m1Remount = await mountBoth(h1, 'sess-bot-a', 'sess-tapd-b')
+  boardTree = m1Remount.drawBoard()
+  tapdTree = m1Remount.drawTapd()
+  assert.equal(botPillByPrefix(boardTree, '进行中').props['aria-pressed'], true)
+  assert.deepEqual(botRowLabels(boardTree), ['A进行中'])
+  assert.equal(tapdPill(tapdTree, 'bug').props['aria-pressed'], true)
+  assert.deepEqual(findAll(tapdTree, n => n.type === 'a').map(textOf), ['核心缺陷'])
+
+  // Cross-window storage event updates each board independently and ignores unknown values safely.
+  h1.dispatchWindowEvent('storage', { key: 'kode.panel.filter.botBoard', newValue: 'waiting' })
+  h1.dispatchWindowEvent('storage', { key: 'kode.panel.filter.tapd', newValue: 'story' })
+  boardTree = m1Remount.drawBoard()
+  tapdTree = m1Remount.drawTapd()
+  assert.equal(botPillByPrefix(boardTree, '计划').props['aria-pressed'], true)
+  assert.deepEqual(botRowLabels(boardTree), ['A计划中'])
+  assert.equal(tapdPill(tapdTree, 'story').props['aria-pressed'], true)
+  assert.deepEqual(findAll(tapdTree, n => n.type === 'a').map(textOf), ['核心需求'])
+
+  // Restore selections before simulating full app restart.
+  botPillByPrefix(boardTree, '进行中').props.onClick()
+  tapdPill(tapdTree, 'bug').props.onClick()
+  m1Remount.unmount()
+  h1.restore()
+
+  // Simulated app restart: brand-new VM harness sharing only localStorage restores both filters immediately.
+  const h2 = createHarness({ fetch: makePanelFetch(), localStorage: storage })
+  const m2 = await mountBoth(h2, 'sess-bot-b', 'sess-tapd-z')
+  boardTree = m2.drawBoard()
+  tapdTree = m2.drawTapd()
+  assert.equal(botPillByPrefix(boardTree, '进行中').props['aria-pressed'], true, 'bot board restores 进行中 after restart')
+  assert.deepEqual(botRowLabels(boardTree), ['B进行中'])
+  assert.equal(tapdPill(tapdTree, 'bug').props['aria-pressed'], true, 'TAPD restores 缺陷 after restart')
+  assert.deepEqual(findAll(tapdTree, n => n.type === 'a').map(textOf), ['核心缺陷'])
+
+  // Invalid storage event value safely resets to default without throwing.
+  h2.dispatchWindowEvent('storage', { key: 'kode.panel.filter.tapd', newValue: '__proto__' })
+  tapdTree = m2.drawTapd()
+  assert.equal(tapdPill(tapdTree, 'all').props['aria-pressed'], true)
+
+  m2.unmount()
+  h2.restore()
+})
+
+test('falls back safely on invalid persisted filter values and throwing localStorage', async () => {
+  const botsFixture = { bots: [{ id: 'bot-a', name: '伙伴A', main_session_id: 'sess-bot-a', sessions: [] }] }
+  const watchesFixture = {
+    revision: 1,
+    watches: [],
+    runs: [],
+    tasks: [
+      { id: 't1', bot: 'bot-a', kind: 'task', status: 'needs_user', title: '待处理任务' },
+      { id: 't2', bot: 'bot-a', kind: 'task', status: 'in_progress', title: '进行中任务' },
+    ],
+  }
+  const tapdLinks = [
+    { url: 'https://tapd.cn/123/bug/detail/1', title: '缺陷一', devices: [] },
+    { url: 'https://tapd.cn/123/task/detail/2', title: '任务一', devices: [] },
+  ]
+  const makePanelFetch = () => (url, init) => {
+    const str = String(url)
+    if (str.startsWith('/api/kode/bots?watches=1')) {
+      if (str.includes('&after=')) {
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          if (init?.signal?.aborted) { onAbort(); return }
+          init?.signal?.addEventListener?.('abort', onAbort, { once: true })
+        })
+      }
+      return Promise.resolve(response(200, watchesFixture))
+    }
+    if (str.startsWith('/api/kode/bots')) return Promise.resolve(response(200, botsFixture))
+    if (str.startsWith('/api/kode/project-hosts')) return Promise.resolve(response(200, { current: 'local', hosts: [{ id: 'local', name: '此计算机', sessions: [] }] }))
+    if (str.startsWith('/api/kode/tapd-metadata')) return Promise.resolve(response(200, { rows: [] }))
+    return Promise.resolve(response(200, {}))
+  }
+  const botPills = root => findAll(root, n => n.type === 'button' && /\bkode-kanban-pill\b/.test(n.props?.className ?? ''))
+  const tapdPill = (root, key) => findAll(root, n => n.type === 'button' && n.props?.['data-tapd-filter'] === key)[0]
+
+  // Case 1: invalid/corrupted stored values (including prototype keys) fall back silently to defaults.
+  for (const corrupted of ['bogus', '__proto__', 'constructor']) {
+    const badStorage = makeStorage({
+      'kode.panel.filter.botBoard': corrupted,
+      'kode.panel.filter.tapd': corrupted,
+    })
+    const h = createHarness({ fetch: makePanelFetch(), localStorage: badStorage })
+    const seed = h.mount(h.entryById('kode-bot-sessions').component, { sessionId: 'sess-bot-a', renderFactorySlot: () => null })
+    const drawBoard = h.mount(h.entryById('kode-bot-board').component, { sessionId: 'sess-bot-a', renderFactorySlot: () => null })
+    const drawTapd = h.mount(h.entryById('kode-tapd-links').component, {
+      sessionId: 'sess-1',
+      useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
+      renderFactorySlot: () => null,
+    })
+    seed(); drawBoard(); drawTapd()
+    h.flushTimeouts(); await flush(); await flush()
+
+    const boardTree = drawBoard()
+    const tapdTree = drawTapd()
+    assert.ok(botPills(boardTree).every(p => p.props['aria-pressed'] === false), `botBoard ignores corrupted "${corrupted}"`)
+    assert.equal(findAll(boardTree, n => n.props?.['data-row-part'] === 'content').length, 2)
+    assert.equal(tapdPill(tapdTree, 'all').props['aria-pressed'], true, `tapd ignores corrupted "${corrupted}"`)
+    assert.equal(findAll(tapdTree, n => n.type === 'a').length, 2)
+
+    seed.unmount(); drawBoard.unmount(); drawTapd.unmount(); h.restore()
+  }
+
+  // Case 2: localStorage methods throw (e.g. private mode / quota error) -> no crash, in-memory sync still works across sessions.
+  const throwingStorage = {
+    getItem() { throw new Error('SecurityError: getItem blocked') },
+    setItem() { throw new Error('QuotaExceededError: setItem blocked') },
+  }
+  const hThrowMethods = createHarness({ fetch: makePanelFetch(), localStorage: throwingStorage })
+  const drawTapdThrow = hThrowMethods.mount(hThrowMethods.entryById('kode-tapd-links').component, {
+    sessionId: 'sess-1',
+    useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
+    renderFactorySlot: () => null,
+  })
+  let tree = drawTapdThrow()
+  assert.equal(tapdPill(tree, 'all').props['aria-pressed'], true)
+  tapdPill(tree, 'bug').props.onClick()
+  tree = drawTapdThrow({
+    sessionId: 'sess-2',
+    useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
+    renderFactorySlot: () => null,
+  })
+  assert.equal(tapdPill(tree, 'bug').props['aria-pressed'], true, 'in-memory sync preserves selection even when localStorage.setItem throws')
+  assert.deepEqual(findAll(tree, n => n.type === 'a').map(textOf), ['缺陷一'])
+  drawTapdThrow.unmount()
+  hThrowMethods.restore()
+
+  // Case 3: accessing global localStorage getter itself throws SecurityError -> falls back cleanly without throwing.
+  const hThrowGetter = createHarness({ fetch: makePanelFetch(), localStorageThrows: true })
+  const drawTapdGetter = hThrowGetter.mount(hThrowGetter.entryById('kode-tapd-links').component, {
+    sessionId: 'sess-1',
+    useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
+    renderFactorySlot: () => null,
+  })
+  tree = drawTapdGetter()
+  assert.equal(tapdPill(tree, 'all').props['aria-pressed'], true)
+  tapdPill(tree, 'task').props.onClick()
+  tree = drawTapdGetter()
+  assert.equal(tapdPill(tree, 'task').props['aria-pressed'], true)
+  drawTapdGetter.unmount()
+  hThrowGetter.restore()
+
+  // Case 4: read-only storage (getItem returns null, setItem throws) keeps in-memory state across 1 -> 0 -> 1 remount.
+  const readOnlyStorage = {
+    getItem() { return null },
+    setItem() { throw new Error('QuotaExceededError: read-only storage') },
+  }
+  const hReadOnly = createHarness({ fetch: makePanelFetch(), localStorage: readOnlyStorage })
+  const drawRo1 = hReadOnly.mount(hReadOnly.entryById('kode-tapd-links').component, {
+    sessionId: 'sess-1',
+    useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
+    renderFactorySlot: () => null,
+  })
+  tree = drawRo1()
+  tapdPill(tree, 'bug').props.onClick()
+  tree = drawRo1()
+  assert.equal(tapdPill(tree, 'bug').props['aria-pressed'], true)
+  drawRo1.unmount()
+  const drawRo2 = hReadOnly.mount(hReadOnly.entryById('kode-tapd-links').component, {
+    sessionId: 'sess-2',
+    useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
+    renderFactorySlot: () => null,
+  })
+  tree = drawRo2()
+  assert.equal(tapdPill(tree, 'bug').props['aria-pressed'], true, 'remounting after setItem failure preserves in-memory selection')
+  drawRo2.unmount()
+  hReadOnly.restore()
+})
+
+test('resyncs latest localStorage values on 0->1 subscribe (window B mounts after window A writes) and handles storage newValue:null / key:null clears', async () => {
+  const storage = makeStorage()
+  const botsFixture = { bots: [{ id: 'bot-a', name: '伙伴A', main_session_id: 'sess-bot-a', sessions: [] }] }
+  const watchesFixture = {
+    revision: 1,
+    watches: [],
+    runs: [],
+    tasks: [
+      { id: 't1', bot: 'bot-a', kind: 'task', status: 'needs_user', title: '待处理项' },
+      { id: 't2', bot: 'bot-a', kind: 'task', status: 'in_progress', title: '进行中项' },
+      { id: 't3', bot: 'bot-a', kind: 'task', status: 'waiting', title: '计划中项' },
+    ],
+  }
+  const tapdLinks = [
+    { url: 'https://tapd.cn/123/bug/detail/1', title: '缺陷条目', devices: [] },
+    { url: 'https://tapd.cn/123/story/detail/2', title: '需求条目', devices: [] },
+    { url: 'https://tapd.cn/123/task/detail/3', title: '任务条目', devices: [] },
+  ]
+  const makePanelFetch = () => (url, init) => {
+    const str = String(url)
+    if (str.startsWith('/api/kode/bots?watches=1')) {
+      if (str.includes('&after=')) {
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          if (init?.signal?.aborted) { onAbort(); return }
+          init?.signal?.addEventListener?.('abort', onAbort, { once: true })
+        })
+      }
+      return Promise.resolve(response(200, watchesFixture))
+    }
+    if (str.startsWith('/api/kode/bots')) return Promise.resolve(response(200, botsFixture))
+    if (str.startsWith('/api/kode/project-hosts')) return Promise.resolve(response(200, { current: 'local', hosts: [{ id: 'local', name: '此计算机', sessions: [] }] }))
+    if (str.startsWith('/api/kode/tapd-metadata')) return Promise.resolve(response(200, { rows: [] }))
+    return Promise.resolve(response(200, {}))
+  }
+  const botPills = root => findAll(root, n => n.type === 'button' && /\bkode-kanban-pill\b/.test(n.props?.className ?? ''))
+  const botPillByPrefix = (root, prefix) => botPills(root).find(btn => textOf(btn).startsWith(prefix))
+  const botRowLabels = root => findAll(root, n => n.props?.['data-row-part'] === 'content').map(textOf)
+  const tapdPill = (root, key) => findAll(root, n => n.type === 'button' && n.props?.['data-tapd-filter'] === key)[0]
+
+  // Scenario 1: Window B loads BEFORE Window A writes to localStorage (right panel not mounted yet in B).
+  const winB = createHarness({ fetch: makePanelFetch(), localStorage: storage })
+  // Window A updates localStorage while Window B has 0 subscribers (no storage listener attached yet).
+  storage.setItem('kode.panel.filter.botBoard', 'in_progress')
+  storage.setItem('kode.panel.filter.tapd', 'bug')
+
+  // Window B now mounts its right panel (0 -> 1 subscribe): must immediately resync from localStorage.
+  const mountWinB = async () => {
+    const seed = winB.mount(winB.entryById('kode-bot-sessions').component, { sessionId: 'sess-bot-a', renderFactorySlot: () => null })
+    const drawBoard = winB.mount(winB.entryById('kode-bot-board').component, { sessionId: 'sess-bot-a', renderFactorySlot: () => null })
+    const drawTapd = winB.mount(winB.entryById('kode-tapd-links').component, {
+      sessionId: 'sess-1',
+      useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
+      renderFactorySlot: () => null,
+    })
+    seed(); drawBoard(); drawTapd()
+    winB.flushTimeouts(); await flush(); await flush()
+    return {
+      drawBoard,
+      drawTapd,
+      unmount() { seed.unmount(); drawBoard.unmount(); drawTapd.unmount() },
+    }
+  }
+
+  let mounted = await mountWinB()
+  let boardTree = mounted.drawBoard()
+  let tapdTree = mounted.drawTapd()
+  assert.equal(botPillByPrefix(boardTree, '进行中').props['aria-pressed'], true, 'window B syncs botBoard on 0->1 subscribe')
+  assert.deepEqual(botRowLabels(boardTree), ['进行中项'])
+  assert.equal(tapdPill(tapdTree, 'bug').props['aria-pressed'], true, 'window B syncs tapd on 0->1 subscribe')
+  assert.deepEqual(findAll(tapdTree, n => n.type === 'a').map(textOf), ['缺陷条目'])
+
+  // Unmount Window B right panel (1 -> 0), Window A updates again while B is unmounted, then B remounts (0 -> 1).
+  mounted.unmount()
+  storage.setItem('kode.panel.filter.botBoard', 'waiting')
+  storage.setItem('kode.panel.filter.tapd', 'story')
+  mounted = await mountWinB()
+  boardTree = mounted.drawBoard()
+  tapdTree = mounted.drawTapd()
+  assert.equal(botPillByPrefix(boardTree, '计划').props['aria-pressed'], true, 'window B resyncs botBoard after 1->0->1 remount')
+  assert.deepEqual(botRowLabels(boardTree), ['计划中项'])
+  assert.equal(tapdPill(tapdTree, 'story').props['aria-pressed'], true, 'window B resyncs tapd after 1->0->1 remount')
+  assert.deepEqual(findAll(tapdTree, n => n.type === 'a').map(textOf), ['需求条目'])
+
+  // Scenario 2a: storage event with newValue: null (removeItem on single key) resets only that board.
+  storage.removeItem('kode.panel.filter.tapd')
+  winB.dispatchWindowEvent('storage', { key: 'kode.panel.filter.tapd', newValue: null })
+  boardTree = mounted.drawBoard()
+  tapdTree = mounted.drawTapd()
+  assert.equal(tapdPill(tapdTree, 'all').props['aria-pressed'], true, 'newValue:null resets tapd to 全部')
+  assert.equal(findAll(tapdTree, n => n.type === 'a').length, 3)
+  assert.equal(botPillByPrefix(boardTree, '计划').props['aria-pressed'], true, 'botBoard unaffected by tapd key removal')
+
+  // Scenario 2b: storage event with key: null (localStorage.clear()) resets both boards to defaults.
+  tapdPill(tapdTree, 'task').props.onClick()
+  tapdTree = mounted.drawTapd()
+  assert.equal(tapdPill(tapdTree, 'task').props['aria-pressed'], true)
+  storage.clear()
+  winB.dispatchWindowEvent('storage', { key: null, newValue: null })
+  boardTree = mounted.drawBoard()
+  tapdTree = mounted.drawTapd()
+  assert.ok(botPills(boardTree).every(p => p.props['aria-pressed'] === false), 'key:null clears botBoard filter to default')
+  assert.equal(botRowLabels(boardTree).length, 3)
+  assert.equal(tapdPill(tapdTree, 'all').props['aria-pressed'], true, 'key:null clears tapd filter to 全部')
+  assert.equal(findAll(tapdTree, n => n.type === 'a').length, 3)
+
+  mounted.unmount()
+  winB.restore()
+})
+
+test('bundled client stylesheet includes light/dark [data-ticket-tone], .kode-tapd-remove*, shared partner-board styles, and removes TAPD group box styles', () => {
   assert.match(source, /\.kode-tapd-symbol\{position:relative;display:inline-flex\}/)
   assert.match(source, /\[data-ticket-tone=pending\]\{--kode-ticket-badge:#bf8700\}/)
   assert.match(source, /\[data-ticket-tone=verify\]\{--kode-ticket-badge:#0969da;/)
@@ -834,4 +1638,12 @@ test('bundled client stylesheet includes light/dark [data-ticket-tone] and .kode
   assert.match(source, /body\[data-ds-dark-theme\] :is\(\[data-ticket-tone=closed\],\[data-ticket-tone=custom\]\)\{--kode-ticket-badge:#7d8590\}/)
   assert.match(source, /\.kode-tapd-remove\{z-index:2\}/)
   assert.match(source, /\.kode-tapd-remove-error\{[^}]*color:var\(--dsw-alias-state-error-primary\)\}/)
+  // Reuses shared partner-board flat layout & filter pills directly.
+  assert.match(source, /\.kode-session-bot-board,\.kode-session-bot-connectors\{display:flex;flex-direction:column;gap:8px\}/)
+  assert.match(source, /\.kode-session-bot-counts\{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:0 6px\}/)
+  assert.match(source, /\.kode-session-bot-list\{display:flex;flex-direction:column;gap:0;min-width:0\}/)
+  assert.match(source, /\.kode-session-bot-empty\{margin:0;padding:0 6px;font-size:12px\}/)
+  assert.match(source, /\.kode-kanban-pill\.is-filter-btn\{/)
+  // No duplicate colored TAPD group boxes or TAPD-specific board styles remain.
+  assert.doesNotMatch(source, /\.kode-tapd-board\b|\.kode-tapd-counts\b|\.kode-tapd-filter-pill\b|\.kode-tapd-groups?\b|\.kode-tapd-group-|\.kode-tapd-empty\b/)
 })
