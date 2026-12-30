@@ -1,5 +1,6 @@
   // PA Native Cockpit & Cognitive Profile (Plan A — Native Top Tabs + 100% Native DSH Chat).
   const PA_API_BASE = '/api/kode/pa'
+  const DEFAULT_PA_NAME = 'Kira'
   const DEFAULT_PA_AVATAR = 'gallery/Kode娘'
 
   const PA_TABS = [
@@ -3164,7 +3165,7 @@
   }
   function resolvePaIdentity(state, config) {
     const rawName = config?.name ?? state?.name ?? state?.pa_state?.name ?? ''
-    const name = typeof rawName === 'string' && rawName.trim() ? rawName.trim() : 'PA'
+    const name = typeof rawName === 'string' && rawName.trim() ? rawName.trim() : DEFAULT_PA_NAME
     const hasConfigAvatar = Boolean(config && Object.prototype.hasOwnProperty.call(config, 'avatar'))
     const hasStateAvatar = Boolean(state && Object.prototype.hasOwnProperty.call(state, 'avatar'))
     const hasNestedAvatar = Boolean(state?.pa_state && Object.prototype.hasOwnProperty.call(state.pa_state, 'avatar'))
@@ -4333,7 +4334,7 @@
 
     function syncConfigState(data) {
       setConfig(data)
-      setNameDraft(data?.name ?? 'PA')
+      setNameDraft(data?.name ?? DEFAULT_PA_NAME)
       publishPaIdentityConfig(data)
     }
 
@@ -4491,12 +4492,12 @@
                 className: 'kode-pa-inline-input',
                 type: 'text',
                 maxLength: 80,
-                placeholder: 'PA',
+                placeholder: DEFAULT_PA_NAME,
                 'aria-label': kodeT('替身名称'),
                 value: nameDraft,
                 onChange: event => setNameDraft(event.target.value),
               }),
-              h('span', { className: 'kode-pa-identity-hint' }, kodeT('1–80 字符，留空保存将恢复默认名称 PA')))),
+              h('span', { className: 'kode-pa-identity-hint' }, kodeT('1–80 字符，留空保存将恢复默认名称 Kira')))),
           h('div', { className: 'kode-avatar-grid kode-bot-avatar-grid kode-pa-avatar-grid', 'aria-label': kodeT('替身头像选择') },
             h('button', {
               type: 'button',
@@ -5656,7 +5657,7 @@
         h('div', { className: 'kode-pa-prop-meta' },
           h('span', { className: 'kode-pa-prop-src' },
             h('span', { className: `kode-pa-dot ${isPending ? 'amber' : 'offline'}`.trim() }),
-            h('span', null, proposal.target_device_id || 'PA'),
+            h('span', null, proposal.target_device_id || paIdentity.name),
             categoryBadge && h('span', { className: 'kode-pa-hairline-tag' }, kodeT(categoryBadge.label))),
           h('span', null, isDiscussing ? kodeT('正在讨论') : paStatusText(proposal.status))),
         h('div', { className: 'kode-pa-prop-title' }, proposalDisplayTitle(proposal)),

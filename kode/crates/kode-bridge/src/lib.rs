@@ -1794,7 +1794,10 @@ async fn launch_session(ctx: Arc<Ctx>, mut req: CreateSessionReq, incognito: boo
             persona,
         ) {
             backend.args = args;
-        } else if req.title.as_deref() == Some("PA") {
+        } else if matches!(
+            req.title.as_deref(),
+            Some(avatar_assets::DEFAULT_PA_NAME | avatar_assets::LEGACY_DEFAULT_PA_NAME)
+        ) {
             if let Some(prompt) = req.prompt.as_mut() {
                 *prompt = format!("<pa-brief>\n{persona}\n</pa-brief>\n\n{prompt}");
             }

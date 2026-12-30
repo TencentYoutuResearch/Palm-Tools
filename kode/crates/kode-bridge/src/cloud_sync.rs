@@ -4132,7 +4132,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
         let session: Value = http.get(format!("{base}/api/v1/sessions/{id}"))
             .header("X-Kode-Device", "pa-desktop").bearer_auth("pa-token").send().await.unwrap()
             .error_for_status().unwrap().json().await.unwrap();
-        assert_eq!(session["title"], "PA");
+        assert_eq!(session["title"], "Kira");
         assert_eq!(session["model"], "pa-initial");
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {

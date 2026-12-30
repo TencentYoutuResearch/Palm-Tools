@@ -861,7 +861,7 @@ mod tests {
             .to_string_lossy()
             .starts_with(".conflict-git-")));
         let reset = resource(&hb, "config", Some(&json!({"name":"  ","avatar":null}))).unwrap();
-        assert_eq!(reset["name"], "PA");
+        assert_eq!(reset["name"], "Kira");
         assert!(reset["avatar"].is_null());
     }
 }

@@ -602,7 +602,10 @@ test('PA consumes adjacent relay echoes once and preserves tool and attachment t
 
 test('PA identity and Git sync payload helpers follow Option B contract', async () => {
   assert.deepEqual(mod.resolvePaIdentity(null, null), {
-    name: 'PA', avatar: 'gallery/Kode娘', avatarImage: null, sopRulesCount: 0,
+    name: 'Kira', avatar: 'gallery/Kode娘', avatarImage: null, sopRulesCount: 0,
+  })
+  assert.deepEqual(mod.resolvePaIdentity({ name: '   ' }, null), {
+    name: 'Kira', avatar: 'gallery/Kode娘', avatarImage: null, sopRulesCount: 0,
   })
   assert.deepEqual(mod.resolvePaIdentity({ name: 'PA' }, null), {
     name: 'PA', avatar: 'gallery/Kode娘', avatarImage: null, sopRulesCount: 0,
