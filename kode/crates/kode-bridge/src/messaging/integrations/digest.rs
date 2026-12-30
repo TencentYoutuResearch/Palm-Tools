@@ -1,30 +1,21 @@
 //! Only the host can select the separate digest account. Never accept tool
 //! names, author, scope, replacement IDs or force flags from model output.
 //!
-//! Two kinds of memory come out of a conversation. Knowledge that an agent
-//! inferred is sampled by a model from finished turns and enters the
-//! observation pool. A rule the user stated is read from the user's own
-//! message by [`kode_memory::signals`] and admitted at once; no model sits
-//! between the user's words and the vault.
+//! Both model paths share the same host-side evidence check.
 use super::{memory_vault, settings};
 use crate::messaging::{bots, ext::session_tools, memory_routing::Routing, Hub};
-use crate::MemoryHandle;
+
 use anyhow::Result;
 use kode_memory::{
-    mcp_server::{agent_propose, agent_tool, propose_host_observation, AgentIdentity},
+    mcp_server::{agent_propose, agent_tool, AgentIdentity},
     runtime_context::AutoDigest,
-    signals::{self, NormTracker, Slot},
+    signals,
     store::Signal,
     Trigger,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{
-    collections::HashMap,
-    io::BufRead,
-    path::PathBuf,
-    sync::{Arc, LazyLock},
-};
+use std::{collections::HashMap, io::BufRead};
 
 const WINDOW_SECONDS: i64 = 86_400;
 const SESSION_MAX: usize = 2;
@@ -39,16 +30,15 @@ pub struct Request {
     report_node: Option<String>,
     report_task: Option<String>,
     draft: Option<Draft>,
-    /// One finished turn, for the rules the user stated in it.
-    norm: Option<signals::Window>,
-    /// Hold on a conversation event (idle, close, compaction): settle the
-    /// statements still waiting for their subject to calm down.
+    // Compaction also notifies PA when no sample is due.
     norm_flush: Option<String>,
 }
 
 #[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Draft {
+    quote: Option<String>,
+    kind: Option<String>,
     title: Option<String>,
     rule: Option<String>,
     why: Option<String>,
@@ -91,7 +81,7 @@ fn limit(
         let recent = now.saturating_sub(ts) < WINDOW_SECONDS;
         let fact_id = row["fact_id"].as_str().filter(|id| !id.is_empty());
         match row["kind"].as_str() {
-            Some("stage") if recent => samples.push(ts),
+            Some("stage" | "auto_commit") if recent => samples.push(ts),
             Some("propose") if recent => {
                 samples.push(ts);
                 let same_session = row["session_id"] == session;
@@ -148,38 +138,116 @@ fn limit(
     })
 }
 
-/// One slot per conversation for the statements still under discussion.
-static NORMS: LazyLock<std::sync::Mutex<NormTracker>> =
-    LazyLock::new(|| std::sync::Mutex::new(NormTracker::new()));
-
-fn with_norms<T>(update: impl FnOnce(&mut NormTracker) -> T) -> T {
-    update(&mut NORMS.lock().unwrap_or_else(|error| error.into_inner()))
+fn human(event: &crate::EventEnvelope) -> Option<&str> {
+    let p = &event.payload;
+    if !matches!(p["source"]["kind"].as_str(), None | Some("human" | "user"))
+        || event.r#type != "message"
+        || p["role"] != "user"
+        || !matches!(p["source_kind"].as_str(), None | Some("human" | "user"))
+        || !matches!(p["source"].as_str(), None | Some("human" | "user"))
+        || p.get("relay").is_some()
+        || p.get("source_report_kind").is_some()
+        || p["source"]["form"] == "relay"
+        || p["source_form"] == "relay"
+        || [
+            "system",
+            "injected",
+            "reflection",
+            "is_system",
+            "is_injected",
+            "system_injected",
+            "pa_reflection",
+        ]
+        .iter()
+        .any(|key| !p[*key].is_null() && p[*key] != false)
+    {
+        return None;
+    }
+    p["text"].as_str()
 }
 
-pub(in crate::messaging) fn forget_sessions(aliases: &[String]) {
-    with_norms(|tracker| {
-        for alias in aliases {
-            tracker.forget(alias);
-        }
+fn verified(hub: &Hub, routing: &Routing, source: &str, quote: &str) -> bool {
+    let Some(ctx) = hub.ctx.upgrade() else {
+        return false;
+    };
+    let matches = |events: &[crate::EventEnvelope]| {
+        events
+            .iter()
+            .rev()
+            .filter_map(human)
+            .take(12)
+            .any(|text| signals::verifies(text, quote))
+    };
+    if let Some(id) = routing.local_session_id(source) {
+        return ctx
+            .runtimes
+            .history_before(id, 0, None, 256)
+            .is_ok_and(|rows| matches(&rows));
+    }
+    // CLI sessions keep their semantic messages on the bridge bus.
+    let id = ctx.sessions.lock().iter().find_map(|(id, session)| {
+        (session.session_id.as_deref() == Some(source) || id.to_string() == source).then_some(*id)
     });
+    id.is_some_and(|id| ctx.bus.with_history(id, matches))
 }
 
-pub(in crate::messaging) async fn flush(hub: &Hub, session: &str) -> Result<Value> {
-    run_with_config(hub, serde_json::from_value(json!({"session":session,"backend":"pa","norm_flush":"compact_boundary"}))?, AutoDigest::load()).await
+pub(super) async fn submit(
+    hub: &Hub,
+    source: &str,
+    identity: &AgentIdentity,
+    args: &Value,
+    mut signal: Signal,
+) -> Result<Value> {
+    let memory = memory_vault(hub)?;
+    if signal.trigger != Trigger::ChildReport {
+        if let Some(quote) = args["quote"].as_str().filter(|q| q.len() <= 4000) {
+            let routing = Routing::new(hub, &memory.root);
+            let topic = signals::topic_key(quote);
+            if !topic.is_empty()
+                && !super::super::pa_local::private_host_session(
+                    hub,
+                    &routing.session_aliases(source),
+                    routing.session_workspace(source).unwrap_or(""),
+                )
+                && verified(hub, &routing, source, quote)
+            {
+                signal.trigger = Trigger::ExplicitNorm;
+                signal.quote = Some(quote.into());
+                signal.topic_key = Some(topic);
+            }
+        }
+    }
+    let verified = signal.quote.clone();
+    let result = agent_propose(&memory.store, &memory.budget, identity, args, signal).await?;
+    if let (Some(quote), Some(id), Some("auto_committed")) =
+        (verified, result["id"].as_str(), result["status"].as_str())
+    {
+        super::super::pa_local::learn(hub, source, &quote, id).await;
+    }
+    Ok(result)
 }
 
 pub async fn run(hub: &Hub, input: Request) -> Result<Value> {
     if super::super::pa_local::is_incognito(&input.session) {
         return Ok(json!({"reason":"pa_private"}));
     }
-    let compact = (input.norm_flush.as_deref() == Some("compact_boundary")).then(|| input.session.clone());
+    let compact =
+        (input.norm_flush.as_deref() == Some("compact_boundary")).then(|| input.session.clone());
     static WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _writer = WRITER.lock().await;
     let result = run_with_config(hub, input, AutoDigest::load()).await;
     if let (Some(session), Some(ctx)) = (compact, hub.ctx.upgrade()) {
         let routing = Routing::new(hub, &crate::resolve_memory_root());
-        if let Some(id) = routing.session_aliases(&session).iter().find_map(|s| s.parse::<u64>().ok()) {
-            ctx.bus.emit(crate::EventEnvelope::new(id, "compact_boundary", json!({"settled":true})));
+        if let Some(id) = routing
+            .session_aliases(&session)
+            .iter()
+            .find_map(|s| s.parse::<u64>().ok())
+        {
+            ctx.bus.emit(crate::EventEnvelope::new(
+                id,
+                "compact_boundary",
+                json!({"settled":true}),
+            ));
         }
     }
     result
@@ -252,34 +320,18 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     if crate::messaging::pa_local::private_host_session(
         hub,
         &aliases,
-        workspace.as_deref().and_then(|path| path.to_str()).unwrap_or(""),
+        workspace
+            .as_deref()
+            .and_then(|path| path.to_str())
+            .unwrap_or(""),
     ) {
-        // Drop any draft statements still held for this conversation.
-        forget_sessions(&aliases);
         return Ok(json!({"reason":"pa_private"}));
     }
     let mut identity = routing.identity(&input.session, bot);
     identity.author = format!("auto_digest:{}", identity.author);
     identity.record_usage = false;
-    if input.norm.is_some() || input.norm_flush.is_some() {
-        // The user's words need no sampling and no sample quota. Energy still
-        // applies, and the vault decides the tier from the scope and subject.
-        identity.session = input.session.clone();
-        let settled = if let Some(window) = &input.norm {
-            with_norms(|tracker| tracker.ingest(&input.session, window))
-        } else {
-            with_norms(|tracker| tracker.release(&input.session))
-        };
-        if input.norm_flush.as_deref() == Some("close") {
-            with_norms(|tracker| tracker.forget(&input.session));
-        }
-        let outcomes = commit_norms(hub, &memory, &identity, &input.session, &workspace, settled).await;
-        let held = with_norms(|tracker| tracker.held(&input.session));
-        return Ok(json!({
-            "reason": if outcomes.is_empty() { "norm_held" } else { "norm_committed" },
-            "held": held,
-            "outcomes": outcomes,
-        }));
+    if input.norm_flush.is_some() {
+        return Ok(json!({"reason":"boundary"}));
     }
     // Attribute proposal metrics to the validated child when present. Review
     // cooldown and the rolling quota still follow the digest author.
@@ -318,11 +370,9 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
         tracing::warn!("Skipping auto_digest draft with missing or blank rule or why");
         return Ok(json!({"reason":"invalid_schema"}));
     };
-    if let Err(error) = kode_memory::mcp_server::validate_structured_memory_fields(
-        rule,
-        why,
-        draft.how.as_deref(),
-    ) {
+    if let Err(error) =
+        kode_memory::mcp_server::validate_structured_memory_fields(rule, why, draft.how.as_deref())
+    {
         tracing::warn!(%error, "Skipping auto_digest draft with invalid structured markdown");
         return Ok(json!({"reason":"invalid_schema"}));
     }
@@ -354,9 +404,9 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     // Inferred knowledge: the vault observes it before it joins the pool.
     let mut args = serde_json::to_value(&draft)?;
     args["tags"] = json!(["auto_digest"]);
-    let result = agent_propose(
-        &memory.store,
-        &memory.budget,
+    let result = submit(
+        hub,
+        &input.session,
         &identity,
         &args,
         Signal {
@@ -393,53 +443,30 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
         "quota_bucket": identity.author}))
 }
 
-/// Admit the user's settled statements. Each becomes one note whose body keeps
-/// the user's words and whose evidence names the conversation and messages.
-async fn commit_norms(
-    hub: &Hub,
-    memory: &Arc<MemoryHandle>,
-    identity: &AgentIdentity,
-    session: &str,
-    workspace: &Option<PathBuf>,
-    settled: Vec<Slot>,
-) -> Vec<Value> {
-    let mut outcomes = Vec::new();
-    for slot in settled {
-        let composed = signals::compose(&slot);
-        let scope = identity.scopes().first().cloned().unwrap_or_default();
-        let mut signal = signals::signal(&slot);
-        signal.duplicate_scopes = identity.scopes();
-        signal.workspace = workspace.clone();
-        let args = json!({
-            "title": composed.title, "kind": composed.kind.as_str(),
-            "tags": ["user_norm"], "confidence": 0.9,
-            "evidence": signals::evidence(session, &slot, &scope),
-        });
-        let result = propose_host_observation(&memory.store, &memory.budget, identity, &args, &composed.body, signal).await;
-        if let Ok(value) = &result {
-            if value["status"] == "auto_committed" {
-                super::super::pa_local::learn(hub, session, &slot.quote, value["id"].as_str().unwrap_or("")).await;
-            }
-        }
-        outcomes.push(match result {
-            Ok(ref value) => json!({
-                "trigger": slot.trigger.as_str(), "flips": slot.flips,
-                "reason": value["status"].as_str().or(value["error"].as_str()).unwrap_or("error"),
-                "id": value["id"], "exclusion": value["reason"],
-            }),
-            Err(error) => json!({"trigger": slot.trigger.as_str(), "reason": "error", "error": error.to_string()}),
-        });
-    }
-    outcomes
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    fn link_child(hub: &Hub, parent: &str, child: &str, node: Option<&str>) {
+        crate::messaging::session_tree::link(
+            &hub.store,
+            crate::messaging::session_tree::Link {
+                child,
+                child_id: None,
+                child_node_id: node,
+                parent,
+                parent_id: None,
+                kind: "subtask",
+                title: "Digest fixture",
+                agent: None,
+                model: None,
+            },
+        );
+    }
+
     #[tokio::test]
     async fn isolated_vault_review() {
         use crate::messaging::Config;
-        use std::sync::Arc;
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(Default::default(), "test".into());
         let hub = Hub::open(
@@ -487,16 +514,19 @@ mod tests {
             report_sources: vec![],
             report_node: None,
             report_task: None,
-            norm: None,
             norm_flush: None,
             draft: Some(Draft {
+                quote: None,
+                kind: None,
                 title: None,
-                rule: Some(concat!(
+                rule: Some(
+                    concat!(
                     "For concurrent JSON settings writers, lock the complete read-modify-write ",
                     "cycle including the rename; atomic rename alone lets two writers read the ",
                     "same snapshot and lose updates."
                 )
-                .into()),
+                    .into(),
+                ),
                 why: Some("Interleaved writers can lose updates.".into()),
                 how: Some("1. Lock the file.\n2. Write and rename.".into()),
                 evidence: vec!["Concurrent writer fixture passed".into()],
@@ -528,7 +558,10 @@ mod tests {
         ] {
             let mut input = request();
             input.draft = Some(serde_json::from_value(invalid).unwrap());
-            assert_eq!(run_with_config(&hub, input, config.clone()).await.unwrap()["reason"], "invalid_schema");
+            assert_eq!(
+                run_with_config(&hub, input, config.clone()).await.unwrap()["reason"],
+                "invalid_schema"
+            );
         }
         assert!(mem.store.lock().await.list_pending().unwrap().is_empty());
         let query = request().draft.unwrap().rule.unwrap();
@@ -627,7 +660,8 @@ mod tests {
         assert_eq!(mem.store.lock().await.count().unwrap(), 2);
         let mut scoped = request();
         let draft = scoped.draft.as_mut().unwrap();
-        draft.rule = Some("Preserve the original file mode on replacement of managed preferences.".into());
+        draft.rule =
+            Some("Preserve the original file mode on replacement of managed preferences.".into());
         draft.applies_to = vec!["src/settings.rs".into()];
         assert_eq!(
             run_with_config(&hub, scoped, config.clone()).await.unwrap()["reason"],
@@ -653,20 +687,7 @@ mod tests {
                 "Close the database connection before removing temporary fixtures on Windows.",
             ),
         ] {
-            crate::messaging::session_tree::link(
-                &hub.store,
-                crate::messaging::session_tree::Link {
-                    child,
-                    child_id: None,
-                    child_node_id: node,
-                    parent: "test-session",
-                    parent_id: None,
-                    kind: "subtask",
-                    title: "Digest fixture",
-                    agent: None,
-                    model: None,
-                },
-            );
+            link_child(&hub, "test-session", child, node);
             let child_request = |body: &str| {
                 let mut input = request();
                 input.report_sources = vec![child.rsplit(':').next().unwrap().into()];
@@ -721,7 +742,8 @@ mod tests {
         ctx.runtimes.publish(&ctx, input).unwrap();
         let mut observed = request();
         observed.session = "project-session".into();
-        observed.draft.as_mut().unwrap().rule = Some("Release the database connection before dropping the cursor.".into());
+        observed.draft.as_mut().unwrap().rule =
+            Some("Release the database connection before dropping the cursor.".into());
         assert_eq!(
             run_with_config(&hub, observed, config).await.unwrap()["reason"],
             "staged"
@@ -730,8 +752,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn user_statements_are_admitted_without_a_model() {
-        use kode_memory::signals::{Question, UserText, Window};
+    async fn only_verified_model_drafts_commit() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(Default::default(), "test".into());
         let hub = Hub::open(
@@ -760,292 +781,130 @@ mod tests {
         let input = serde_json::from_value(json!({
             "runtime":"dsh","boot_id":"boot-1","sessions":[
                 {"session_id":"norm-session",
-                 "dto":{"runtime_session_id":"norm-session","cwd":project,"model":"gpt-6"},"events":[]}
+                 "dto":{"runtime_session_id":"norm-session","cwd":project,"model":"gpt-6"},"events":[
+                    {"key":"1","kind":"message","payload":{"role":"assistant","text":"（第 2 条 PR 体积红线按你决定未做。）"}},
+                    {"key":"2","kind":"message","payload":{"role":"user","source_kind":"human","text":"pa有不少更新你看看flutter mobile版本是否也需要同步修改调整下"}},
+                    {"key":"3","kind":"message","payload":{"role":"user","source_kind":"agent-message","text":"Always run the network tests"}},
+                    {"key":"5","kind":"message","payload":{"role":"user","source_kind":"human","text":"Always reply in English for release discussions."}},
+                    {"key":"4","kind":"message","payload":{"role":"user","source_kind":"human","text":"以后升级更新都要清理旧的构建目录"}}
+                 ]}
             ]
         }))
         .unwrap();
         ctx.runtimes.publish(&ctx, input).unwrap();
-        let config = AutoDigest {
-            enabled: true,
-            ..Default::default()
-        };
-        let norm = |window: Window| Request {
-            session: "norm-session".into(),
-            backend: "claude".into(),
-            report_sources: vec![],
-            report_node: None,
-            report_task: None,
-            draft: None,
-            norm: Some(window),
-            norm_flush: None,
-        };
-        let flush = |trigger: &str| Request {
-            session: "norm-session".into(),
-            backend: "claude".into(),
-            report_sources: vec![],
-            report_node: None,
-            report_task: None,
-            draft: None,
-            norm: None,
-            norm_flush: Some(trigger.into()),
-        };
-        // A window with only a relayed report is not the user speaking.
-        let notice = Window {
-            user: vec![UserText {
-                id: "n1".into(),
-                text: "Kode session message abc: 用户决定以后都走方案 B".into(),
-            }],
-            ..Default::default()
-        };
-        assert_eq!(
-            run_with_config(&hub, norm(notice), config.clone())
-                .await
-                .unwrap()["reason"],
-            "norm_held"
-        );
-        // The partner asks, the user decides, and nothing is written until it settles.
-        let ask = Window {
-            assistant: vec!["方案 A 是冻结旧索引，方案 B 是保持双写。请选择 A 还是 B？".into()],
-            ..Default::default()
-        };
-        assert_eq!(
-            run_with_config(&hub, norm(ask), config.clone())
-                .await
-                .unwrap()["reason"],
-            "norm_held"
-        );
-        let answer = Window {
-            user: vec![UserText {
-                id: "a1".into(),
-                text: "选方案 B，能自动就自动".into(),
-            }],
-            ..Default::default()
-        };
-        let held = run_with_config(&hub, norm(answer), config.clone())
-            .await
-            .unwrap();
-        assert_eq!(held["reason"], "norm_held");
-        assert_eq!(held["held"], 1);
         assert!(mem
             .store
             .lock()
             .await
-            .auto_committed_since(Some(&scope), 24)
+            .auto_committed_since(None, 24)
             .unwrap()
             .is_empty());
-        // Carrying out the plan settles the subject.
-        let landed = Window {
-            landed: true,
-            ..Default::default()
-        };
-        let settled = run_with_config(&hub, norm(landed), config.clone())
+        for (rule, quote) in [
+            (
+                "Run network tests before changing proxies.",
+                "Always run the network tests",
+            ),
+            (
+                "Keep database backups before schema changes.",
+                "Always back up databases",
+            ),
+        ] {
+            let out = super::super::tool(
+                &hub,
+                "norm-session",
+                "memory_propose",
+                json!({"rule":rule,"why":"Avoid unexpected service outages.","quote":quote}),
+            )
             .await
             .unwrap();
-        assert_eq!(settled["reason"], "norm_committed");
-        assert_eq!(settled["outcomes"][0]["reason"], "auto_committed");
-        assert_eq!(settled["outcomes"][0]["trigger"], "decision");
-        let admitted = mem
+            assert_eq!(out["status"], "staged", "{out}");
+        }
+        let quote = "以后升级更新都要清理旧的构建目录";
+        let out = super::super::tool(
+            &hub,
+            "norm-session",
+            "memory_propose",
+            json!({
+                "rule":"Clean old build directories before upgrading.",
+                "why":"Stale artifacts cause incompatible builds.",
+                "quote":quote
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out["status"], "auto_committed", "{out}");
+        let fact = mem
             .store
             .lock()
             .await
-            .auto_committed_since(Some(&scope), 24)
+            .read(out["id"].as_str().unwrap())
             .unwrap();
-        assert_eq!(admitted.len(), 1);
-        let fact = mem.store.lock().await.read(&admitted[0].id).unwrap();
-        assert_eq!(
-            fact.body,
-            "**Rule:**\n选方案 B\n\n**Why:**\n能自动就自动\n\n**How:**\n再遇到「方案 A 是冻结旧索引，方案 B 是保持双写。请选择 A 还是 B？」时按此结论执行，除非用户明确改口。"
-        );
-        assert!(!fact.body.contains("**决策：**") && !fact.body.contains("**How to apply:**"));
         assert_eq!(fact.meta.scope, scope);
-        assert_eq!(fact.meta.evidence[0], "session:norm-session");
-        assert_eq!(fact.meta.evidence[1], "message:a1");
-        // Idle releases what is still held, and closing forgets the conversation.
-        let rule = Window {
-            user: vec![UserText {
-                id: "r1".into(),
-                text: "记住：发布说明一律用英文".into(),
-            }],
-            ..Default::default()
-        };
-        run_with_config(&hub, norm(rule), config.clone())
-            .await
-            .unwrap();
-        let released = run_with_config(&hub, flush("idle"), config.clone())
-            .await
-            .unwrap();
-        assert_eq!(released["outcomes"][0]["trigger"], "user_norm");
-        assert_eq!(released["held"], 0);
-        // Approving a memory proposal is never learned as a preference.
-        let review = Window {
-            user: vec![UserText {
-                id: "v1".into(),
-                text: "approve".into(),
-            }],
-            questions: vec![Question {
-                tool: "mcp__kode__memory_review".into(),
-                text: "{}".into(),
-            }],
-            review_action: true,
-            ..Default::default()
-        };
-        let outcome = run_with_config(&hub, norm(review), config.clone())
-            .await
-            .unwrap();
-        assert_eq!(outcome["reason"], "norm_held");
-        assert_eq!(outcome["held"], 0);
-        run_with_config(&hub, flush("close"), config.clone())
-            .await
-            .unwrap();
-        assert_eq!(
-            mem.store
-                .lock()
-                .await
-                .auto_committed_since(None, 24)
-                .unwrap()
-                .len(),
-            2
-        );
-        assert!(mem.store.lock().await.list_pending().unwrap().is_empty());
-        // A revert below pauses the shared digest account, so the partner
-        // scenario runs first.
-        // A partner's main conversation runs in the partner's home and has no
-        // project. The user's decisions there are admitted the same way.
-        let roster = hub.store.document("bots").unwrap();
+        assert_eq!(fact.meta.quote.as_deref(), Some(quote));
+        assert_eq!(fact.meta.trigger_source.as_deref(), Some("user_norm"));
+        let quote = "Always reply in English for release discussions.";
         hub.store
-            .save_document(
-                "bots",
-                roster["revision"].as_u64().unwrap(),
-                json!({
-                    // The roster root is what tells routing that the directory is a
-                    // partner's home rather than a project.
-                    "root": dir.path().join("bots"),
-                    "bots": [{"id": "bot_demo", "name": "Demo", "backend_key": "codex",
-                              "main_session": {"runtime": "dsh", "session_id": "bot-session"}}]
-                }),
-            )
+            .save_document("pa-local", 0, json!({"pa_main_session_id":"norm-session"}))
             .unwrap();
-        let home = dir.path().join("bots").join("bot_demo");
-        std::fs::create_dir_all(&home).unwrap();
-        let input = serde_json::from_value(json!({
-            "runtime":"dsh","boot_id":"boot-1","sessions":[
-                {"session_id":"bot-session",
-                 "dto":{"runtime_session_id":"bot-session","cwd":home,"model":"gpt-6"},"events":[]}
-            ]
-        }))
-        .unwrap();
-        ctx.runtimes.publish(&ctx, input).unwrap();
-        let bot_norm = |window: Window| Request {
-            session: "bot-session".into(),
-            backend: "codex".into(),
-            report_sources: vec![],
-            report_node: None,
-            report_task: None,
-            draft: None,
-            norm: Some(window),
-            norm_flush: None,
-        };
-        let ask = Window {
-            assistant: vec!["发布说明用中文还是英文？请选择".into()],
+        let config = AutoDigest {
+            enabled: true,
+            on_child_report: true,
             ..Default::default()
         };
-        assert_eq!(
-            run_with_config(&hub, bot_norm(ask), config.clone())
-                .await
-                .unwrap()["reason"],
-            "norm_held"
-        );
-        let answer = Window {
-            user: vec![UserText {
-                id: "b1".into(),
-                text: "以后都用英文写".into(),
-            }],
-            ..Default::default()
+        let request = |sources: Vec<&str>, rule: &str, why: &str| {
+            serde_json::from_value(json!({
+            "session":"norm-session","backend":"claude","report_sources":sources,
+            "draft":{"quote":quote,"kind":"preference","rule":rule,"why":why,"confidence":0.95,"evidence":["Release discussion"]}
+        })).unwrap()
         };
-        assert_eq!(
-            run_with_config(&hub, bot_norm(answer), config.clone())
-                .await
-                .unwrap()["held"],
-            1
-        );
-        let landed = run_with_config(
+        link_child(&hub, "norm-session", "reporter", None);
+        let child = run_with_config(
             &hub,
-            bot_norm(Window {
-                landed: true,
-                ..Default::default()
-            }),
+            request(
+                vec!["reporter"],
+                "Check migration ordering before opening a database.",
+                "Older schemas may lack required columns.",
+            ),
             config.clone(),
         )
         .await
         .unwrap();
-        assert_eq!(
-            landed["outcomes"][0]["reason"], "auto_committed",
-            "{landed}"
-        );
-        {
-            let store = mem.store.lock().await;
-            let partner_admitted = store
-                .auto_committed_since(Some("bot:bot_demo"), 24)
-                .unwrap();
-            assert_eq!(partner_admitted.len(), 1);
-            assert!(
-                matches!(
-                    partner_admitted[0].trigger_source.as_deref(),
-                    Some("decision" | "user_norm" | "correction")
-                ),
-                "{partner_admitted:?}"
-            );
-            assert!(store.list_staged().unwrap().is_empty());
-            assert!(store.list_pending().unwrap().is_empty());
-        }
-        // The owner can take an admission back; the partner's budget pauses.
-        let reverted = super::super::memory_revert(&hub, &admitted[0].id, "wrong choice")
-            .await
-            .unwrap();
-        assert_eq!(reverted["automatic"], true);
-        let trail = mem
+        assert_eq!(child["reason"], "staged", "{child}");
+        let digest = run_with_config(
+            &hub,
+            request(
+                vec![],
+                "Use English when discussing releases.",
+                "Keep release discussions accessible across regions.",
+            ),
+            config,
+        )
+        .await
+        .unwrap();
+        assert_eq!(digest["reason"], "auto_committed", "{digest}");
+        let records = mem
             .store
             .lock()
             .await
             .auto_committed_since(None, 24)
             .unwrap();
         assert!(
-            trail
+            records
                 .iter()
-                .find(|r| r.id == admitted[0].id)
-                .unwrap()
-                .reverted
+                .any(|r| r.trigger_source.as_deref() == Some("user_norm") && r.id != fact.meta.id),
+            "{records:?}"
         );
+        let profile = hub.store.document("pa-local").unwrap();
         assert!(
-            trail
-                .iter()
-                .find(|r| r.id != admitted[0].id)
-                .unwrap()
-                .reverted
-                == false
+            profile["value"]["profile"]["taste_slots"]
+                .to_string()
+                .contains(quote),
+            "{profile}"
         );
-        let author = &fact.meta.author;
-        let energy = mem.budget.lock().await.peek_energy(author);
-        assert!(
-            (kode_memory::budget::MAX_ENERGY
-                - energy
-                // Three admissions share the digest account: two in the
-                // project and one in the partner's scope.
-                - kode_memory::budget::COST_AUTO_COMMIT * 3.0
-                - kode_memory::budget::PENALTY_REVERT)
-                .abs()
-                < 1e-3
-        );
-        assert!(matches!(
-            mem.budget.lock().await.try_charge(author, 1.0).unwrap_err(),
-            kode_memory::budget::BudgetError::Suspended { .. }
-        ));
-        let audit = super::super::memory_auto_committed(&hub, 24 * 7, None)
+        let reverted = super::super::memory_revert(&hub, &fact.meta.id, "wrong project")
             .await
             .unwrap();
-        assert_eq!(audit["counts"]["auto_committed"], 2);
-        assert_eq!(audit["counts"]["reverted"], 1);
-        assert_eq!(audit["auto_committed"][0]["revert_id"], admitted[0].id);
+        assert_eq!(reverted["automatic"], true);
     }
 
     #[test]
@@ -1113,7 +972,6 @@ mod tests {
 
     #[tokio::test]
     async fn pa_private_session_skips_digest_and_user_norms() {
-        use kode_memory::signals::{UserText, Window};
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(Default::default(), "test".into());
         let hub = Hub::open(
@@ -1137,14 +995,11 @@ mod tests {
                 {"session_id":"private-session","dto":{"runtime_session_id":"private-session","cwd":dir.path()},"events":[]}
             ]
         })).unwrap()).unwrap();
-        let local_id = ctx.runtimes.resolve_any("dsh", "private-session", &[]).unwrap().to_string();
-        with_norms(|tracker| {
-            tracker.ingest("private-session", &Window {
-                user: vec![UserText { id: "before".into(), text: "以后都从 github 远端推送代码".into() }],
-                ..Default::default()
-            });
-            assert_eq!(tracker.held("private-session"), 1);
-        });
+        let local_id = ctx
+            .runtimes
+            .resolve_any("dsh", "private-session", &[])
+            .unwrap()
+            .to_string();
         let _ = crate::messaging::pa_local::update_profile(
             axum::extract::Extension(ctx.clone()),
             axum::Json(serde_json::from_value(json!({
@@ -1153,7 +1008,6 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(with_norms(|tracker| tracker.held("private-session")), 0);
         let aliases = crate::messaging::pa_local::private_session_ids(&hub);
         assert!(aliases.contains(&local_id));
         assert!(aliases.contains(&format!("kode:runtime:gui:{local_id}")));
@@ -1165,18 +1019,22 @@ mod tests {
             report_node: None,
             report_task: None,
             draft: None,
-            norm: Some(Window {
-                user: vec![UserText { id: "m1".into(), text: "记住以后都用方案 B".into() }],
-                ..Default::default()
-            }),
             norm_flush: None,
         };
-        let config = AutoDigest { enabled: true, ..Default::default() };
+        let config = AutoDigest {
+            enabled: true,
+            ..Default::default()
+        };
         assert_eq!(
             run_with_config(&hub, request, config).await.unwrap()["reason"],
             "pa_private"
         );
-        assert!(mem.store.lock().await.auto_committed_since(None, 24).unwrap().is_empty());
-        assert_eq!(with_norms(|tracker| tracker.held("private-session")), 0);
+        assert!(mem
+            .store
+            .lock()
+            .await
+            .auto_committed_since(None, 24)
+            .unwrap()
+            .is_empty());
     }
 }

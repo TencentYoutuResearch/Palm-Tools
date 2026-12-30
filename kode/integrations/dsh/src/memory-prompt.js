@@ -97,7 +97,7 @@ export function memoryPromptInput({ cwd, scope = memoryScope(cwd), backend = 'ds
     '按实际使用结果调用 memory_feedback(id=..., useful=true/false)。',
     ...(readOnlyMemory ? ['子会话只查询记忆，将结论交给父会话判断是否送审。'] : [
       '长期规则先查重，再用 memory_propose(title=短标题, rule=结论, why=原因, how=可选步骤, evidence=[依据], applies_to=[路径]) 提交。勿保存凭据或临时细节。单次 PR 或 commit 摘要、工具自带的报错、进行中的 WIP、已经写在 CLAUDE.md / SKILL.md / 派单配置里的规则不要提交。status 为 staged 表示进入观察池，再次遇到同一经验时重新提交即可促成转正；pending_review 表示等待所有者审核。',
-      '双写：用户明确的规范、纠偏和拍板结论既要提交给 memory_propose，也要写进本地 MEMORY.md，两处标题和措辞保持一致。',
+      '双写：用户明确的长期规范和纠偏（附未翻译的逐字 quote，正文消解指代，跳过单次拍板）既要提交给 memory_propose，也要写进本地 MEMORY.md，两处标题和措辞保持一致。',
       '维护本地 MEMORY.md 时，每条用 - [短标题](file.md) — 一句提示，保留已有文件链接。',
       'duplicate 且 pending=true 表示已在待审。否则看 candidates，同义跳过，过时用 supersedes 指定已审核的旧 ID。仅确认不同经验时可用 force=true。out_of_energy 时停止提议。',
     ]),
@@ -110,7 +110,8 @@ export function memoryPromptInput({ cwd, scope = memoryScope(cwd), backend = 'ds
 
 export function requestsMemory(messages) {
   return messages.some(m => ['human', 'user'].includes(m.source?.kind)
-    && m.content.some(p => p.type === 'text' && /记住|以后都|以后用|以后不要|别再|不要再|这是规范|这个规范|就这么定|用户拍板|remember|always use|never again/i.test(p.text)))
+    && m.source.form !== 'relay' && !m.source.reportKind
+    && m.content.some(p => p.type === 'text' && /记住|以后.{0,32}都要|以后都(?!报错|失败|崩溃)|以后用|以后不要|别再|不要再|这是规范|这个规范|就这么定|用户拍板|remember|always use|never again/i.test(p.text)))
 }
 
 export function compactBoundary({ method, params }) {
@@ -126,7 +127,7 @@ export function appendMemoryReminder(input, codex, missed) {
   const text = [
     '<kode-memory-reminder>',
     (missed ? '上轮有记忆请求未见提议，若仍适用请核对。' : '') +
-      '用户说“记住/以后都/这是规范/remember”时，先 memory_search 查重，再用 memory_propose 传入 rule 和 why 提交新规则，同时写进本地 MEMORY.md（双写）。跳过重复、敏感或临时内容。',
+      '用户说“记住/以后都/这是规范/remember”时，先 memory_search 查重，再用 memory_propose 传入 rule 和 why 提交新规则，附逐字原话 quote，同时写进本地 MEMORY.md（双写）。跳过重复、敏感或临时内容。',
     '</kode-memory-reminder>',
   ].join('\n')
   input.push({ type: 'text', text, ...(!codex ? { annotations: { audience: ['assistant'] } } : {}) })

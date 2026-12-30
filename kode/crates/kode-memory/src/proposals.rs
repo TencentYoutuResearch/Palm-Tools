@@ -142,7 +142,13 @@ impl MemoryStore {
             rationale.as_deref(),
             &details.evidence,
             signal.trigger.automatic(),
-        ) {
+        )
+        .or_else(|| {
+            signal
+                .quote
+                .as_deref()
+                .and_then(|quote| exclusion::exclude(quote, None, None, &[], false))
+        }) {
             self.metrics.append(
                 &MetricsEvent::new(EventKind::Excluded)
                     .author(author)
@@ -247,7 +253,6 @@ impl MemoryStore {
             })
         };
         let hits = search_scope(&scope_str)?;
-        let mut supersedes = supersedes;
         let mut related = details.related.clone();
         let mut dispute = !details.contradicts.is_empty();
         let mut replaces_approved_core = false;
@@ -270,15 +275,7 @@ impl MemoryStore {
                         candidates: near,
                     }));
                 }
-                if signal.trigger == Trigger::Correction {
-                    // A correction replaces the rule the user just overruled,
-                    // unless the owner approved that rule as a core invariant.
-                    if let Some(core) = self.replacement_target(&top.id, &scope_str)? {
-                        replaces_approved_core = core;
-                        related.retain(|peer| peer != &top.id);
-                        supersedes = Some(top.id.clone());
-                    }
-                } else if same_rule {
+                if same_rule {
                     return self.absorb(&top.id, author, session, &details);
                 } else if !related.contains(&top.id) {
                     related.push(top.id.clone());
@@ -813,7 +810,9 @@ impl ProposalDetails {
             peers.dedup();
         }
         anyhow::ensure!(
-            self.related.iter().all(|peer| !self.contradicts.contains(peer)),
+            self.related
+                .iter()
+                .all(|peer| !self.contradicts.contains(peer)),
             "a fact cannot be both related and contradicting"
         );
         anyhow::ensure!(self.ttl_days != Some(0), "ttl_days must be positive");

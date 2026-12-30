@@ -37,8 +37,6 @@ pub enum Trigger {
     ExplicitNorm,
     /// The user rejected what the agent did and chose something else.
     Correction,
-    /// The user's final answer to a decision a partner raised.
-    Decision,
 }
 
 impl Trigger {
@@ -50,13 +48,12 @@ impl Trigger {
             Self::ChildReport => "child_report",
             Self::ExplicitNorm => "user_norm",
             Self::Correction => "correction",
-            Self::Decision => "decision",
         }
     }
 
     /// The user's own words are the confirmation; nothing else has to review them.
     pub fn user_sourced(self) -> bool {
-        matches!(self, Self::ExplicitNorm | Self::Correction | Self::Decision)
+        matches!(self, Self::ExplicitNorm | Self::Correction)
     }
 
     /// Everything except an explicit request for review arrives without the
@@ -695,7 +692,11 @@ pub(super) fn route(
     dispute: bool,
     replaces_approved_core: bool,
 ) -> Tier {
-    if scope == "shared" || dispute || high_risk(text).is_some() {
+    if scope == "shared"
+        || dispute
+        || high_risk(text).is_some()
+        || signal.quote.as_deref().and_then(high_risk).is_some()
+    {
         return Tier::Review;
     }
     // Retiring a rule the owner approved is the owner's decision, even when

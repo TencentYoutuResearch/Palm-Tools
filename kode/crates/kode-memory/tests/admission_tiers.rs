@@ -2,8 +2,8 @@
 //! These tests walk the three tiers, the observation pool's lifecycle, the
 //! duplicate rules across scopes and languages, and the owner's way back.
 use kode_memory::{
-    budget, parity, signals, store::ProposeResult, store::Verdict, Kind, MemoryStore,
-    ProposalDetails, ReviewMode, Scope, SearchOpts, Signal, Tier, Trigger,
+    budget, store::ProposeResult, store::Verdict, Kind, MemoryStore, ProposalDetails, ReviewMode,
+    Scope, SearchOpts, Signal, Tier, Trigger,
 };
 use std::path::Path;
 use tempfile::tempdir;
@@ -35,6 +35,37 @@ fn propose(
             body,
             vec![],
             None,
+            None,
+            None,
+            false,
+            None,
+            None,
+            ProposalDetails {
+                evidence: vec![format!("session:{session}")],
+                ..Default::default()
+            },
+            signal,
+        )
+        .unwrap()
+}
+
+fn replace(
+    old: &str,
+    store: &mut MemoryStore,
+    author: &str,
+    session: &str,
+    scope: Scope,
+    body: &str,
+    signal: Signal,
+) -> ProposeResult {
+    store
+        .propose_with_signal(
+            author,
+            Some(session),
+            scope,
+            body,
+            vec![],
+            Some(old.into()),
             None,
             None,
             false,
@@ -339,24 +370,7 @@ fn a_rule_the_user_stated_in_a_partners_scope_is_admitted_at_once() {
             ..Default::default()
         },
     ));
-    let decision = id_of(&propose(
-        &mut store,
-        "bot:bot_demo",
-        "s",
-        partner.clone(),
-        "**Rule:**\n选方案 B\n\n**Why:**\n能自动就自动\n\n**How:**\n再遇到「记忆分流方案」时按此结论执行。",
-        Signal {
-            trigger: Trigger::Decision,
-            topic_key: Some("memory-routing".into()),
-            quote: Some("选方案 B，能自动就自动".into()),
-            ..Default::default()
-        },
-    ));
-    for (id, trigger) in [
-        (&norm, "user_norm"),
-        (&correction, "correction"),
-        (&decision, "decision"),
-    ] {
+    for (id, trigger) in [(&norm, "user_norm"), (&correction, "correction")] {
         let fact = store.read(id).unwrap();
         assert_eq!(
             fact.meta.review_mode,
@@ -380,7 +394,7 @@ fn a_rule_the_user_stated_in_a_partners_scope_is_admitted_at_once() {
         .memory_context(&scopes, Some("推送分支"), None, 5)
         .unwrap();
     assert!(snapshot.iter().any(|hit| hit.id == norm), "{snapshot:?}");
-    assert_eq!(store.auto_committed_since(None, 24).unwrap().len(), 3);
+    assert_eq!(store.auto_committed_since(None, 24).unwrap().len(), 2);
     // A session that belongs to neither a project nor a partner still needs a review.
     let unattributed = propose(
         &mut store,
@@ -500,7 +514,7 @@ fn tier_zero_stores_nothing_on_any_path() {
         None,
         ProposalDetails::default(),
         Signal {
-            trigger: Trigger::Decision,
+            trigger: Trigger::ExplicitNorm,
             ..Default::default()
         },
     );
@@ -843,6 +857,43 @@ fn interactive_proposals_still_receive_candidates_and_decide_themselves() {
 }
 
 #[test]
+fn a_gray_correction_only_relates_the_old_rule() {
+    let root = tempdir().unwrap();
+    let mut store = MemoryStore::open(root.path()).unwrap();
+    let scope = Scope::Project("palm-tools".into());
+    let old = store
+        .write_for_test_full(
+            "owner",
+            None,
+            scope.clone(),
+            "推送代码时使用 origin 远端",
+            vec![],
+            Some(0.9),
+            Kind::Invariant,
+            None,
+            vec![],
+            vec![],
+        )
+        .unwrap();
+    let quote = "推送代码时不要用 origin，一律改用 github 远端";
+    let id = id_of(&propose(
+        &mut store,
+        "bot:bot_demo",
+        "s",
+        scope,
+        quote,
+        Signal {
+            quote: Some(quote.into()),
+            ..signal(Trigger::Correction)
+        },
+    ));
+    let fact = store.read(&id).unwrap();
+    assert!(fact.meta.related.contains(&old));
+    assert!(fact.meta.supersedes.is_none());
+    assert!(!store.read(&old).unwrap().meta.deprecated);
+}
+
+#[test]
 fn a_correction_replaces_the_rule_it_overrules() {
     let root = tempdir().unwrap();
     let mut store = MemoryStore::open(root.path()).unwrap();
@@ -861,7 +912,8 @@ fn a_correction_replaces_the_rule_it_overrules() {
         )
         .unwrap();
     let quote = "推送代码时不要用 origin，一律改用 github 远端";
-    let corrected = propose(
+    let corrected = replace(
+        &old,
         &mut store,
         "bot:bot_demo",
         "s",
@@ -1007,7 +1059,8 @@ fn reverting_restores_what_an_admission_retired() {
             vec![],
         )
         .unwrap();
-    let replacement = id_of(&propose(
+    let replacement = id_of(&replace(
+        &old,
         &mut store,
         "bot:bot_demo",
         "s",
@@ -1306,68 +1359,6 @@ fn a_disputed_admission_leaves_the_startup_snapshot_and_drops_in_rank() {
 }
 
 #[test]
-fn decisions_reach_the_vault_with_their_origin() {
-    let root = tempdir().unwrap();
-    let mut store = MemoryStore::open(root.path()).unwrap();
-    let mut tracker = signals::NormTracker::new();
-    tracker.ingest(
-        "session-9",
-        &signals::Window {
-            assistant: vec![
-                "方案 A 是冻结旧索引，方案 B 是保持双写并做漂移检测。请选择 A 还是 B？".into(),
-            ],
-            ..Default::default()
-        },
-    );
-    tracker.ingest(
-        "session-9",
-        &signals::Window {
-            user: vec![signals::UserText {
-                id: "m-7".into(),
-                text: "选方案 B，能自动就自动".into(),
-            }],
-            ..Default::default()
-        },
-    );
-    let slot = tracker.release("session-9").remove(0);
-    let composed = signals::compose(&slot);
-    let admitted = store
-        .propose_with_signal(
-            "auto_digest:bot:bot_demo",
-            Some("session-9"),
-            Scope::Project("palm-tools".into()),
-            &composed.body,
-            vec![],
-            None,
-            Some(0.9),
-            None,
-            false,
-            Some(composed.kind),
-            Some(composed.title.clone()),
-            ProposalDetails {
-                evidence: signals::evidence("session-9", &slot, "project:palm-tools"),
-                ..Default::default()
-            },
-            signals::signal(&slot),
-        )
-        .unwrap();
-    let id = id_of(&admitted);
-    let fact = store.read(&id).unwrap();
-    assert_eq!(fact.meta.kind, Kind::Preference);
-    assert_eq!(fact.meta.title.as_deref(), Some(composed.title.as_str()));
-    assert!(fact.body.starts_with("**Rule:**\n选方案 B\n\n**Why:**\n能自动就自动\n\n**How:**\n"));
-    assert!(!fact.body.contains("**决策：**") && !fact.body.contains("**How to apply:**"));
-    assert_eq!(fact.meta.quote.as_deref(), Some("选方案 B，能自动就自动"));
-    assert_eq!(
-        fact.meta.evidence,
-        ["session:session-9", "message:m-7", "project:palm-tools"]
-    );
-    assert!(fact.meta.auto_committed_at.is_some());
-    assert_eq!(store.auto_committed_since(None, 24).unwrap()[0].id, id);
-    let _ = parity::parse_memory_index("");
-}
-
-#[test]
 fn the_budget_charges_by_tier_and_pauses_after_a_revert() {
     let root = tempdir().unwrap();
     let mut budget = budget::BudgetStore::open(root.path()).unwrap();
@@ -1447,8 +1438,6 @@ fn tier_labels_match_the_destination() {
     assert_eq!(Tier::AutoCommit.as_u8(), 1);
     assert_eq!(Tier::Staged.as_u8(), 2);
     assert_eq!(Tier::Review.as_u8(), 3);
-    assert_eq!(Trigger::Decision.as_str(), "decision");
-    assert!(Trigger::Decision.user_sourced() && Trigger::Decision.automatic());
     assert!(!Trigger::Agent.user_sourced() && Trigger::Agent.automatic());
     assert!(!Trigger::Review.automatic());
     assert!(kode_memory::high_risk("在远端主机上执行部署脚本").is_some());
