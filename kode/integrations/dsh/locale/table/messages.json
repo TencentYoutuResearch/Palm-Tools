@@ -31619,6 +31619,87 @@
       "de": "Autorisierung abgebrochen.",
       "ru": "Авторизация отменена.",
       "pt": "Autorização cancelada."
+    },
+    "暂不可用": {
+      "en": "Unavailable",
+      "ja": "利用不可",
+      "es": "No disponible",
+      "fr": "Indisponible",
+      "de": "Nicht verfügbar",
+      "ru": "Недоступно",
+      "pt": "Indisponível"
+    },
+    "Antigravity 当前在您所在地区不可用。": {
+      "en": "Antigravity is not currently available in your location.",
+      "ja": "Antigravity は現在お住まいの地域では利用できません。",
+      "es": "Antigravity no está disponible actualmente en tu ubicación.",
+      "fr": "Antigravity n’est pas disponible dans votre région pour le moment.",
+      "de": "Antigravity ist an deinem Standort derzeit nicht verfügbar.",
+      "ru": "Antigravity сейчас недоступен в вашем регионе.",
+      "pt": "O Antigravity não está disponível na sua região no momento."
+    },
+    "Antigravity 账号资格校验失败。": {
+      "en": "Antigravity account eligibility check failed.",
+      "ja": "Antigravity アカウントの利用資格確認に失敗しました。",
+      "es": "Falló la verificación de elegibilidad de la cuenta de Antigravity.",
+      "fr": "Échec de la vérification d’éligibilité du compte Antigravity.",
+      "de": "Die Berechtigungsprüfung für das Antigravity-Konto ist fehlgeschlagen.",
+      "ru": "Не удалось проверить соответствие аккаунта требованиям Antigravity.",
+      "pt": "Falha na verificação de elegibilidade da conta do Antigravity."
+    },
+    "Antigravity CLI 暂时无法读取额度。": {
+      "en": "Antigravity CLI could not retrieve quota.",
+      "ja": "Antigravity CLI で現在残量を読み取れません。",
+      "es": "Antigravity CLI no pudo obtener la cuota.",
+      "fr": "Antigravity CLI n’a pas pu récupérer le quota.",
+      "de": "Antigravity CLI konnte das Kontingent derzeit nicht abrufen.",
+      "ru": "Antigravity CLI временно не удаётся получить квоту.",
+      "pt": "A CLI do Antigravity não conseguiu obter a cota no momento."
+    },
+    "Antigravity CLI 未返回可用的额度数据。": {
+      "en": "Antigravity CLI returned no usable quota data.",
+      "ja": "Antigravity CLI から利用可能な残量データが返されませんでした。",
+      "es": "Antigravity CLI no devolvió datos de cuota utilizables.",
+      "fr": "Antigravity CLI n’a renvoyé aucune donnée de quota exploitable.",
+      "de": "Antigravity CLI hat keine verwertbaren Kontingentdaten zurückgegeben.",
+      "ru": "Antigravity CLI не вернул пригодных данных о квоте.",
+      "pt": "A CLI do Antigravity não retornou dados de cota utilizáveis."
+    },
+    "Antigravity CLI 输出超出上限。": {
+      "en": "Antigravity CLI exceeded its output limit.",
+      "ja": "Antigravity CLI の出力が上限を超えました。",
+      "es": "Antigravity CLI superó el límite de salida.",
+      "fr": "Antigravity CLI a dépassé sa limite de sortie.",
+      "de": "Antigravity CLI hat das Ausgabelimit überschritten.",
+      "ru": "Вывод Antigravity CLI превысил допустимый лимит.",
+      "pt": "A CLI do Antigravity excedeu o limite de saída."
+    },
+    "无法读取 Antigravity CLI 输出。": {
+      "en": "Could not read Antigravity CLI output.",
+      "ja": "Antigravity CLI の出力を読み取れませんでした。",
+      "es": "No se pudo leer la salida de Antigravity CLI.",
+      "fr": "Impossible de lire la sortie d’Antigravity CLI.",
+      "de": "Die Ausgabe von Antigravity CLI konnte nicht gelesen werden.",
+      "ru": "Не удалось прочитать вывод Antigravity CLI.",
+      "pt": "Não foi possível ler a saída da CLI do Antigravity."
+    },
+    "Antigravity 额度查询超时。": {
+      "en": "Antigravity quota request timed out.",
+      "ja": "Antigravity の残量照会がタイムアウトしました。",
+      "es": "La solicitud de cuota de Antigravity agotó el tiempo de espera.",
+      "fr": "La requête de quota Antigravity a expiré.",
+      "de": "Zeitüberschreitung bei der Antigravity-Kontingentabfrage.",
+      "ru": "Время ожидания запроса квоты Antigravity истекло.",
+      "pt": "A consulta de cota do Antigravity atingiu o tempo limite."
+    },
+    "无法运行 Antigravity CLI。": {
+      "en": "Could not run the Antigravity CLI.",
+      "ja": "Antigravity CLI を実行できませんでした。",
+      "es": "No se pudo ejecutar Antigravity CLI.",
+      "fr": "Impossible d’exécuter Antigravity CLI.",
+      "de": "Antigravity CLI konnte nicht ausgeführt werden.",
+      "ru": "Не удалось запустить Antigravity CLI.",
+      "pt": "Não foi possível executar a CLI do Antigravity."
     }
   }
 }

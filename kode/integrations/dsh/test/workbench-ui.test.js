@@ -7,6 +7,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
+import { dictionaries, readTable } from '../scripts/i18n-table.js'
 import { readWorkbenchUi } from '../scripts/read-workbench-ui.js'
 import {
   buildDshDotView,
@@ -1739,4 +1740,260 @@ test('built-in notch avatars keep transparent colorful marks for 8 colorful prov
   assert.match(usageIslandCss, /--nb-avatar-bg:#171d26;--nb-icon-ink:#f1f5f9;/)
   assert.match(usageIslandCss, /--nb-avatar-bg:#eef2f8;--nb-icon-ink:#1e293b;/)
   assert.match(usageIslandCss, /\.kode-token-notch\{--nb-avatar-bg:#171d26;--nb-icon-ink:#f1f5f9;/)
+})
+
+test('unavailable Antigravity quota renders 暂不可用 instead of 未登录, maps all 8 sanitized notes, and stays synced in client.js', async () => {
+  const builtClient = await readFile(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
+  assert.ok(builtClient.includes(source), 'packages/chat/client.js embeds the exact readWorkbenchUi() output')
+
+  const dicts = dictionaries(await readTable())
+  const sanitizedCases = [
+    [
+      'Antigravity is not currently available in your location.',
+      'Antigravity 当前在您所在地区不可用。',
+      'Antigravity は現在お住まいの地域では利用できません。',
+    ],
+    [
+      'Antigravity account eligibility check failed.',
+      'Antigravity 账号资格校验失败。',
+      'Antigravity アカウントの利用資格確認に失敗しました。',
+    ],
+    [
+      'Antigravity CLI could not retrieve quota.',
+      'Antigravity CLI 暂时无法读取额度。',
+      'Antigravity CLI で現在残量を読み取れません。',
+    ],
+    [
+      'Antigravity CLI returned no usable quota data.',
+      'Antigravity CLI 未返回可用的额度数据。',
+      'Antigravity CLI から利用可能な残量データが返されませんでした。',
+    ],
+    [
+      'Antigravity CLI exceeded its output limit.',
+      'Antigravity CLI 输出超出上限。',
+      'Antigravity CLI の出力が上限を超えました。',
+    ],
+    [
+      'Could not read Antigravity CLI output.',
+      '无法读取 Antigravity CLI 输出。',
+      'Antigravity CLI の出力を読み取れませんでした。',
+    ],
+    [
+      'Antigravity quota request timed out.',
+      'Antigravity 额度查询超时。',
+      'Antigravity の残量照会がタイムアウトしました。',
+    ],
+    [
+      'Could not run the Antigravity CLI.',
+      '无法运行 Antigravity CLI。',
+      'Antigravity CLI を実行できませんでした。',
+    ],
+  ]
+
+  const h = (type, props, ...children) => ({
+    type,
+    props: props ?? {},
+    children: children.flat(Infinity).filter(v => v !== false && v != null),
+  })
+  const find = (node, pred) => node && typeof node === 'object'
+    ? (pred(node) ? node : (node.children ?? []).map(c => find(c, pred)).find(Boolean))
+    : undefined
+  const findAll = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out
+    if (pred(node)) out.push(node)
+    for (const child of node.children ?? []) findAll(child, pred, out)
+    return out
+  }
+  const textOf = node => {
+    if (node == null || typeof node === 'boolean') return ''
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (node.type === 'svg') return ''
+    return (node.children ?? []).map(textOf).join('')
+  }
+
+  const state = [], effects = []
+  let cursor = 0
+  let lang = 'zh'
+  let localeRevision = 0
+  let currentMessage = sanitizedCases[0][0]
+  let agyPlan = null
+  const react = {
+    Fragment: 'fragment',
+    createElement: h,
+    useState(initial) {
+      const i = cursor++
+      if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial
+      return [state[i], next => { state[i] = typeof next === 'function' ? next(state[i]) : next }]
+    },
+    useEffect(fn, deps) {
+      const i = cursor++, prior = state[i]
+      if (!prior || !deps || deps.some((v, idx) => !Object.is(v, prior.deps?.[idx]))) {
+        effects.push(() => { prior?.cleanup?.(); state[i] = { deps, cleanup: fn() } })
+      }
+    },
+    useRef(initial) { const i = cursor++; return state[i] ??= { current: initial } },
+    useId: () => 'agy-unavailable-panel',
+    useMemo: fn => fn(),
+    useSyncExternalStore: (_sub, get) => get(),
+  }
+  const locale = {
+    subscribe: () => () => {},
+    revision: () => localeRevision,
+    t: (key, params) => {
+      const template = dicts[lang]?.[key] ?? key
+      return params
+        ? template.replace(/\{(\w+)\}/g, (m, name) => name in params ? String(params[name]) : m)
+        : template
+    },
+  }
+  const desktopControls = {
+    open: true,
+    present: true,
+    setOpen() {},
+    panelRef() {},
+    onPanelAnimationEnd() {},
+    updatePreferences() {},
+    readUsage: async () => ({ totals: { total_tokens: 0 }, devices: [], rows: [], timeline: [], daily: [] }),
+    readQuota: async () => ({
+      fetched_at_ms: 1798622000000,
+      backends: [
+        {
+          backend: 'antigravity',
+          source: 'local',
+          plan: agyPlan,
+          status: 'unavailable',
+          method: 'cli',
+          windows: [],
+          message: currentMessage,
+        },
+        {
+          backend: 'codex',
+          source: 'local',
+          status: 'ok',
+          windows: [],
+        },
+      ],
+    }),
+  }
+
+  const run = () => {
+    cursor = 0
+    const t = renderUsageIsland(react, { createPortal: c => c }, {}, { desktop: desktopControls, locale })
+    effects.splice(0).forEach(fn => fn())
+    return t
+  }
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+
+  const prevDocument = globalThis.document
+  globalThis.document = {
+    documentElement: { dataset: {} },
+    querySelector: () => null,
+    hidden: false,
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  try {
+    let tree = run()
+    await settle()
+    tree = run()
+    // Force a fresh quota read so any prior module-level quotaClientCache entry is replaced.
+    find(tree, n => n.props?.className === 'kode-token-refresh').props.onClick()
+    tree = run()
+    await settle()
+    tree = run()
+
+    // Open the CLI picker popover to verify status labels (:889).
+    find(tree, n => n.props?.className === 'kode-n1-manage-btn').props.onClick()
+    tree = run()
+
+    const cliOptionStatus = name => {
+      const popover = find(tree, n => n.props?.className === 'kode-n1-cli-popover')
+      const opt = find(popover, n => n.props?.className === 'kode-n1-cli-option'
+        && textOf(find(n, c => c.props?.className === 'kode-n1-cli-name')) === name)
+      return {
+        option: opt,
+        status: textOf(find(opt, c => c.props?.className === 'kode-n1-cli-status')),
+        dot: find(opt, c => c.props?.className === 'kode-cli-dot')?.props?.['data-level'],
+      }
+    }
+
+    const agyOpt = cliOptionStatus('Antigravity')
+    assert.equal(agyOpt.status, '暂不可用', 'windowless unavailable Antigravity renders 暂不可用 instead of 未登录')
+    assert.notEqual(agyOpt.status, '未登录')
+    assert.equal(agyOpt.option.props['data-absent'], undefined)
+    assert.equal(agyOpt.dot, 'warning')
+
+    const codexOpt = cliOptionStatus('Codex')
+    assert.equal(codexOpt.status, '未登录', 'windowless account without unavailable status still renders 未登录')
+
+    const claudeOpt = cliOptionStatus('Claude')
+    assert.equal(claudeOpt.status, '未检出', 'absent provider still renders 未检出')
+
+    // Even when an unavailable account carries a plan string, unavailable takes priority in CLI status.
+    agyPlan = 'Pro'
+    find(tree, n => n.props?.className === 'kode-token-refresh').props.onClick()
+    tree = run()
+    await settle()
+    tree = run()
+    assert.equal(cliOptionStatus('Antigravity').status, '暂不可用')
+    agyPlan = null
+
+    // Verify all 3 fixed sanitized error messages across halo HUD, detail view, all-grid view, and locales.
+    for (const [rawEn, expectedZh, expectedJa] of sanitizedCases) {
+      currentMessage = rawEn
+      lang = 'zh'
+      localeRevision++
+      find(tree, n => n.props?.className === 'kode-token-refresh').props.onClick()
+      tree = run()
+      await settle()
+      tree = run()
+
+      // Switch to Antigravity tab for single-CLI detail assertions.
+      const agyTab = find(tree, n => n.props?.role === 'tab' && n.props?.['data-backend'] === 'antigravity')
+      agyTab.props.onClick()
+      tree = run()
+
+      const expectedHudZh = `Antigravity · 暂不可用\n${expectedZh}`
+      const halo = find(tree, n => n.props?.className === 'kode-c2-halo' && n.props?.['data-backend'] === 'antigravity')
+      assert.equal(halo.props['data-kode-hud'], expectedHudZh)
+      assert.equal(halo.props.title, expectedHudZh)
+
+      const detailMeta = textOf(find(tree, n => n.props?.className === 'kode-n1-account-meta'))
+      assert.match(detailMeta, /^Antigravity · 暂不可用 · /)
+      const detailNotes = findAll(find(tree, n => n.props?.className === 'kode-n1-meters'), n => n.props?.className === 'kode-quota-note')
+      assert.deepEqual(detailNotes.map(textOf), [expectedZh])
+
+      // Switch to side-by-side "all" grid and verify mini-card copy and HUD.
+      const allTab = find(tree, n => n.props?.className === 'kode-n1-tab kode-n1-tab-all')
+      allTab.props.onClick()
+      tree = run()
+      const miniCard = find(tree, n => n.props?.className === 'kode-n1-mini-card' && textOf(find(n, c => c.type === 'strong')) === 'Antigravity')
+      assert.equal(miniCard.props['data-kode-hud'], expectedHudZh)
+      assert.equal(textOf(find(miniCard, c => c.props?.className === 'kode-quota-note')), expectedZh)
+
+      // Verify English and Japanese i18n translations via messages.json dictionary.
+      for (const [targetLang, expectedStatus, expectedNote] of [
+        ['en', 'Unavailable', rawEn],
+        ['ja', '利用不可', expectedJa],
+      ]) {
+        lang = targetLang
+        localeRevision++
+        const localizedTab = find(tree, n => n.props?.role === 'tab' && n.props?.['data-backend'] === 'antigravity')
+        localizedTab.props.onClick()
+        tree = run()
+
+        assert.equal(cliOptionStatus('Antigravity').status, expectedStatus)
+        assert.notEqual(cliOptionStatus('Antigravity').status, dicts[targetLang]['未登录'])
+        const localizedHalo = find(tree, n => n.props?.className === 'kode-c2-halo' && n.props?.['data-backend'] === 'antigravity')
+        assert.equal(localizedHalo.props['data-kode-hud'], `Antigravity · ${expectedStatus}\n${expectedNote}`)
+        assert.match(textOf(find(tree, n => n.props?.className === 'kode-n1-account-meta')), new RegExp(`^Antigravity · ${expectedStatus} · `))
+        const localizedNotes = findAll(find(tree, n => n.props?.className === 'kode-n1-meters'), n => n.props?.className === 'kode-quota-note')
+        assert.deepEqual(localizedNotes.map(textOf), [expectedNote])
+      }
+    }
+  } finally {
+    for (const value of state) value?.cleanup?.()
+    if (prevDocument === undefined) delete globalThis.document
+    else globalThis.document = prevDocument
+  }
 })

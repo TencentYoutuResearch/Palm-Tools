@@ -6539,8 +6539,19 @@ function usageDefaultStart(snapshot, period, end) {
 const islandExactNumber = new Intl.NumberFormat()
 const islandClock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 const quotaGroupNames = { 'gemini models': 'Gemini', 'claude and gpt models': 'Claude / GPT' }
-const quotaStatusNames = { stale: '数据待更新', rate_limited: '刷新受限' }
-const quotaStatusNotes = { 'Refresh unavailable': '暂时无法刷新额度。', 'Rate limited; retry in 5 minutes': '查询受限，5 分钟后可重试。' }
+const quotaStatusNames = { stale: '数据待更新', rate_limited: '刷新受限', unavailable: '暂不可用' }
+const quotaStatusNotes = {
+  'Refresh unavailable': '暂时无法刷新额度。',
+  'Rate limited; retry in 5 minutes': '查询受限，5 分钟后可重试。',
+  'Antigravity is not currently available in your location.': 'Antigravity 当前在您所在地区不可用。',
+  'Antigravity account eligibility check failed.': 'Antigravity 账号资格校验失败。',
+  'Antigravity CLI could not retrieve quota.': 'Antigravity CLI 暂时无法读取额度。',
+  'Antigravity CLI returned no usable quota data.': 'Antigravity CLI 未返回可用的额度数据。',
+  'Antigravity CLI exceeded its output limit.': 'Antigravity CLI 输出超出上限。',
+  'Could not read Antigravity CLI output.': '无法读取 Antigravity CLI 输出。',
+  'Antigravity quota request timed out.': 'Antigravity 额度查询超时。',
+  'Could not run the Antigravity CLI.': '无法运行 Antigravity CLI。',
+}
 
 function quotaGroups(windows = [], backend = '', name = '') {
   const groups = new Map()
@@ -6951,7 +6962,7 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
           const checked = isQuotaBackendVisible(key, preferences)
           const label = usageBackendNames[key] ?? key
           const dot = account ? accountDotTone(account) : 'muted'
-          const status = account ? (account.plan || ((account.windows ?? []).length ? '已就绪' : '未登录')) : '未检出'
+          const status = account ? (account.status === 'unavailable' ? quotaStatusNames.unavailable : (account.plan || ((account.windows ?? []).length ? '已就绪' : '未登录'))) : '未检出'
           return h('button', {
             key, type: 'button', role: 'checkbox', className: 'kode-n1-cli-option',
             'aria-checked': checked, 'data-absent': !account ? 'true' : undefined,

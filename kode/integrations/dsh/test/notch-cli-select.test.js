@@ -150,3 +150,108 @@ test('NotchCliSelector renders 17px stacked trigger avatars and 18px popover lis
   const absentDot = findAll(absentOption, n => n.props?.className === 'kode-notch-cli-dot')[0]
   assert.equal(absentDot?.props['data-level'], 'absent')
 })
+
+test('NotchCliSelector renders 暂不可用 with warn dot for windowless unavailable accounts instead of 未登录, and translates via kodeT', () => {
+  const renderWithQuota = (quotaData, kodeTOverride) => {
+    let stateIndex = 0
+    const states = [true, quotaData]
+    const { NotchCliSelector } = loadNotchCliHelpers({
+      useState: () => [states[stateIndex++], () => {}],
+      ...(kodeTOverride ? { kodeT: kodeTOverride } : {}),
+    })
+    return NotchCliSelector({
+      snapshot: { quotaMode: 'auto', autoIncludeNew: true },
+      disabled: false,
+      onChange: () => {},
+    })
+  }
+  const inspectOption = (tree, key) => {
+    const list = findAll(tree, n => n.props?.className === 'kode-notch-cli-list')[0]
+    const option = findAll(list, n => n.props?.className === 'kode-notch-cli-option' && n.props?.key === key)[0]
+    const tag = findAll(option, n => n.type === 'SettingsTag')[0]
+    const dot = findAll(option, n => n.props?.className === 'kode-notch-cli-dot')[0]
+    return {
+      option,
+      absent: option?.props?.['data-absent'],
+      tagTone: tag?.props?.tone,
+      tagText: tag?.children?.join(''),
+      dotLevel: dot?.props?.['data-level'],
+    }
+  }
+
+  // 1. Windowless & planless unavailable Antigravity renders 暂不可用 + warn dot, while unauth Codex keeps 未登录 + muted dot.
+  const quotaData = {
+    backends: [
+      {
+        backend: 'antigravity',
+        source: 'local',
+        status: 'unavailable',
+        windows: [],
+        message: 'Antigravity is not currently available in your location.',
+      },
+      {
+        backend: 'codex',
+        source: 'local',
+        status: 'ok',
+        windows: [],
+      },
+      {
+        backend: 'claude',
+        source: 'local',
+        plan: 'Max',
+        status: 'stale',
+        windows: [{ remaining_percent: 80 }],
+      },
+    ],
+  }
+  const tree = renderWithQuota(quotaData)
+
+  const agy = inspectOption(tree, 'antigravity')
+  assert.equal(agy.absent, undefined, 'unavailable provider is still detected rather than absent')
+  assert.equal(agy.tagTone, 'warning')
+  assert.equal(agy.tagText, '暂不可用', 'windowless unavailable account renders 暂不可用 instead of 未登录')
+  assert.equal(agy.dotLevel, 'warn', 'unavailable account uses warn dot aligned with island warning tone')
+
+  const codex = inspectOption(tree, 'codex')
+  assert.equal(codex.absent, undefined)
+  assert.equal(codex.tagTone, 'warning')
+  assert.equal(codex.tagText, '未登录')
+  assert.equal(codex.dotLevel, 'muted')
+
+  const claude = inspectOption(tree, 'claude')
+  assert.equal(claude.tagTone, 'kind')
+  assert.equal(claude.tagText, 'Max')
+  assert.equal(claude.dotLevel, 'warn', 'stale account uses warn dot aligned with island warning tone')
+
+  const cursor = inspectOption(tree, 'cursor')
+  assert.equal(cursor.absent, 'true')
+  assert.equal(cursor.tagTone, 'kind')
+  assert.equal(cursor.tagText, '未检出')
+  assert.equal(cursor.dotLevel, 'absent')
+
+  // 2. Even with plan set or agy alias, status === 'unavailable' prioritizes 暂不可用 and passes through kodeT.
+  const dictEn = {
+    '暂不可用': 'Unavailable',
+    '未登录': 'Not signed in',
+    '已就绪': 'Ready',
+    '未检出': 'Not detected',
+  }
+  const treeEn = renderWithQuota(
+    {
+      backends: [
+        { backend: 'agy', source: 'local', plan: 'Pro', status: 'unavailable', windows: [] },
+        { backend: 'codex', source: 'local', windows: [] },
+      ],
+    },
+    (key, params) => {
+      const template = dictEn[key] ?? key
+      return params ? template.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : template
+    },
+  )
+  const agyEn = inspectOption(treeEn, 'antigravity')
+  assert.equal(agyEn.tagTone, 'warning')
+  assert.equal(agyEn.tagText, 'Unavailable')
+  assert.equal(agyEn.dotLevel, 'warn')
+  assert.equal(inspectOption(treeEn, 'codex').tagText, 'Not signed in')
+  assert.equal(inspectOption(treeEn, 'cursor').tagText, 'Not detected')
+})
