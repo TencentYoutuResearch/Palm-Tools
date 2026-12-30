@@ -419,6 +419,10 @@ pub(crate) fn project(
         let dto = &mut snapshot["dto"];
         dto["parent_session_id"] = json!(parent);
         dto["child_kind"] = row["kind"].clone();
+        let title = dto["title"].as_str().filter(|s| !s.trim().is_empty()).or_else(|| row["title"].as_str());
+        if let Some(intent) = title.and_then(crate::session_naming::intent_of) {
+            dto["intent"] = json!(intent);
+        }
         // Shared child-session view: real activity, archive state and the
         // recent-turn window. Consumers must not invent their own clocks.
         let act = activity.get(&id).copied().unwrap_or_default();
@@ -573,7 +577,7 @@ mod tests {
         let store_dir = tempfile::tempdir().unwrap();
         let store = Store::open(&store_dir.path().join("workbench.sqlite"), "node-a").unwrap();
         link(&store, Link { child: "session-child", child_id: None, child_node_id: None,
-            parent: "session-parent", parent_id: None, kind: "helper", title: "调研", agent: None, model: None });
+            parent: "session-parent", parent_id: None, kind: "helper", title: "调研-构建耗时", agent: None, model: None });
         let document = store.document(DOCUMENT).unwrap();
         let activity = HashMap::from([
             (7u64, crate::runtime::Activity { started_at: 1_000, last_active_at: 5_000, recent_turn_floor: Some(2_000) }),
@@ -589,6 +593,7 @@ mod tests {
         project(&mut single, &keys[1..], &document, &HashMap::new(), &activity,
             &HashSet::new(), &HashMap::from([("session-parent".to_owned(), 7)]));
         assert_eq!(single[0]["dto"]["parent_session_id"], 7);
+        assert_eq!(single[0]["dto"]["intent"], "audit");
         assert_eq!(single[0]["dto"]["child_recent_floor"], 2_000);
         let child = &snapshots[1]["dto"];
         assert_eq!(child["parent_session_id"], 7);

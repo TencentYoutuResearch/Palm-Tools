@@ -387,6 +387,7 @@ class SessionDto {
   final int id;
   final String backendKey;
   final String title;
+  final String? intent;
   final String model;
   final String status; // starting / idle / busy / exited
   final String? cwd;
@@ -442,6 +443,7 @@ class SessionDto {
     required this.id,
     required this.backendKey,
     required this.title,
+    this.intent,
     required this.model,
     required this.status,
     this.cwd,
@@ -482,6 +484,7 @@ class SessionDto {
     reasoningEffort: j['reasoning_effort'] as String?,
     backendKey: j['backend_key'] as String? ?? '?',
     title: j['title'] as String? ?? '',
+    intent: j['intent'] as String?,
     model: j['model'] as String? ?? 'auto',
     status: j['status'] as String? ?? 'starting',
     cwd: j['cwd'] as String?,
@@ -548,6 +551,7 @@ class SessionDto {
     id: id,
     backendKey: backendKey,
     title: title ?? this.title,
+    intent: title == null || title == this.title ? intent : null,
     model: model ?? this.model,
     reasoningEffort: clearReasoningEffort
         ? null

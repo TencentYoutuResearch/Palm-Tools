@@ -1613,6 +1613,8 @@ struct SessionDto {
     id: SessionId,
     backend_key: String,
     title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    intent: Option<&'static str>,
     model: String,
     reasoning_effort: Option<String>,
     status: &'static str,
@@ -1649,6 +1651,7 @@ fn session_to_dto(s: &Session) -> SessionDto {
         id: s.id,
         backend_key: s.backend_key.clone(),
         title: s.state.title.clone(),
+        intent: session_naming::intent_of(&s.state.title),
         model: s.state.model.clone(),
         reasoning_effort: s.state.reasoning_effort.clone(),
         status: status_label(s.state.status),

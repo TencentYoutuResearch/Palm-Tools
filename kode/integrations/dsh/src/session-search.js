@@ -1,5 +1,14 @@
+import { parseSessionIntentTitle } from './session-intent.js'
 /** Human-name discovery. Routing always uses an address returned by the directory. */
 export function searchSessions(directory, query) {
+  let changed = false
+  const rows = directory.sessions.map(row => {
+    const { intent } = parseSessionIntentTitle(row.title, row.intent)
+    if (!intent || row.intent === intent) return row
+    changed = true
+    return { ...row, intent }
+  })
+  if (changed) directory = { ...directory, sessions: rows }
   if (!query?.trim()) return directory
   const normalize = text => String(text ?? '').normalize('NFKC').toLocaleLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '')
   const needle = normalize(query)

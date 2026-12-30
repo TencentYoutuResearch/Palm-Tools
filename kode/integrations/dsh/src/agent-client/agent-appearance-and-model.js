@@ -220,7 +220,7 @@
       !current && h('p', { className: 'kode-config-note' }, '打开会话后即可为当前会话单独覆盖头像与背景。'),
       profile && h('div', { className: 'kode-personalization-session' },
         h('span', { className: 'kode-personalization-session-label' }, '当前会话'),
-        h('strong', null, current?.title || row?.title || '未命名会话')),
+        h('strong', null, sessionIntentTitle(current?.title || row?.title || '未命名会话'))),
       h(Failure, { text: state.error }), notice && h('p', { className: 'kode-config-note', role: 'status' }, notice),
       current && !profile && !state.error && h(AvatarChoicesPlaceholder),
       (!current || profile) && h(AvatarChoices, { key: `${current?.id}:${revision}`, profile: profile ?? { type: 'dsh', name: 'DeepSeek Harness' }, sessionId: current?.id, host, canApply: Boolean(current?.id && profile), onChoose: async avatarId => { await saveAvatarChoice(target, avatarId); setNotice('已应用头像与背景') }, onCancel: () => { setRevision(value => value + 1); setNotice('') }, onGenerated: close }))
@@ -242,20 +242,6 @@
     const base = data?.currentProfile
     if (catalogBlank(sessions, sessionId)) return null
     const catalogById = sessions?.list?.getSnapshot?.()?.byId
-    const parentInfo = !panel
-      ? resolveChildParentSession({
-        sessionId,
-        host,
-        bot,
-        isPartnerMain,
-        links: treeLinks,
-        workspaceDirectory,
-        catalogById,
-        roster,
-        avatarRules: avatarRules?.rules,
-        avatars: avatarLibrary?.avatars,
-      })
-      : null
     const catalogRow = catalogById?.[sessionId]
     const botSession = bot && !isPartnerMain ? bot.sessions?.find(row => String(row?.id) === String(sessionId)) : undefined
     const treeLink = (treeLinks ?? []).find(row => row?.child === sessionId && row.parent && row.parent !== sessionId)
@@ -316,7 +302,7 @@
       const sessionAvatar = ruleProfile?.avatar ?? rawSessionAvatar
       resolvedAvatar = isPartnerMain && bot.avatar ? { id: bot.avatar } : sessionAvatar
     }
-    const sessionTitle = !isPartnerMain && (bot || parentInfo)
+    const sessionTitle = !isPartnerMain
       ? [currentSession?.title, catalogRow?.title, catalogRow?.displayTitle, botSession?.title, treeLink?.title].find(value => typeof value === 'string' && value.trim())?.trim()
       : undefined
     const resolvedName = isPartnerMain ? (bot.name ?? earlyProfile.name) : (sessionTitle || earlyProfile.name)
@@ -373,7 +359,7 @@
         h('span', { className: 'kode-identity-avatar' }, avatar),
         h('span', { className: 'kode-identity-lines' },
           h('span', { className: 'kode-identity-name' },
-            h('strong', { title: profile.name }, profile.name),
+            h('strong', { title: profile.name }, isPartnerMain ? profile.name : sessionIntentTitle(profile.name)),
             h(Tooltip, { label: '头像与背景', side: 'bottom', delayMs: 350, portal: true },
               h('button', { type: 'button', className: 'kode-identity-edit', 'aria-label': editLabel, onClick: choose }, h(IconEditOutlineRegular, { size: 14, 'aria-hidden': true })))),
           h('span', { className: 'kode-identity-type', title: type }, type)),
@@ -385,7 +371,7 @@
           : h(HandoffAction, { sessionId, sessions, panel: true, dismissOverlay })))
     }
     return h('span', { className: 'kode-agent-identity', title: isPartnerMain ? `${bot.name} · 伙伴（${base?.name ?? currentSession?.agent?.name ?? type ?? bot.agent_type ?? 'Agent'}）` : `${profile.name}${type ? ` · ${type}` : ''}` },
-      h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': '设置会话头像与背景', onClick: choose }, avatar), h('span', null, profile.name))
+      h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': '设置会话头像与背景', onClick: choose }, avatar), h('span', null, isPartnerMain ? profile.name : sessionIntentTitle(profile.name)))
   }
   // DSH only offers rows inside 环境, but identity belongs to the session, not its environment.
   // Lift it into a sibling just before that section of this panel instance; stay inline in hosts of another shape.
@@ -535,7 +521,7 @@
       },
         h('span', { className: 'kode-parent-crumb-arrow', 'aria-hidden': true }, '←'),
         h('span', { className: 'kode-parent-crumb-avatar', 'aria-hidden': true }, parentAvatar),
-        h('span', { className: 'kode-parent-crumb-name' }, parentInfo.name)),
+        h('span', { className: 'kode-parent-crumb-name' }, parentInfo.isPartnerMain ? parentInfo.name : parseSessionIntentTitle(parentInfo.name).cleanTitle)),
       h('span', { className: 'kode-parent-crumb-sep', 'aria-hidden': true }, '/'))
     return nativeNode ? h(React.Fragment, null, parentCrumb, nativeNode) : parentCrumb
   }

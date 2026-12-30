@@ -125,7 +125,7 @@
     const model = row.model ?? null, relative = panelRelativeTime(row.updated_at ?? row.last_active_at ?? catalogRow?.updatedAt)
     return h(SessionPanelRow, { compact: true, onClick: onOpen, remove,
       icon: h(AgentAvatar, { profile: resolvedProfile, size: 18, status: state, compact: true }),
-      hint: kind, label: title, detail: panelDetailTag(state, model, kind), detailTitle: '',
+      hint: kind, label: sessionIntentTitle(title, row.intent), detail: panelDetailTag(state, model, kind), detailTitle: '',
       preview: [title, [agent.name, model].filter(Boolean).join(' · '), [kind, panelStateLabels[state], relative].filter(Boolean).join(' · ')],
       actionLabel: kodeT('打开{kind}「{name}」', { kind, name: title }) })
   }
@@ -1298,7 +1298,7 @@
       parentReported = 'delegating'
     }
     const state = panelAvatarState(parentReported, { pending: status?.pendingInteraction, running: status?.running ?? byId?.[parentInfo.id]?.running ?? dirRow?.running, unread: status?.completionUnread })
-    const title = parentInfo.name
+    const title = parentInfo.isPartnerMain ? parentInfo.name : parseSessionIntentTitle(parentInfo.name).cleanTitle
     return h(SessionPanelRow, {
       compact: true,
       onClick: () => {

@@ -1,3 +1,4 @@
+import { parseSessionIntentTitle } from '../src/session-intent.js'
 /** Regression tests for FE avatar & background performance optimizations (P0-3, P0-4, P1-6, P2-8):
  * 1. P0-3: Stable subscribe callbacks in useAvatarStatus / useBotAvatarStatus / useCurrentSessionId / useBotsData / useBots;
  *          memoized parent->children, dirSessionsById, and O(1) avatar library Map lookup; React.memo on AgentAvatar preserving redrawn URL updates;
@@ -1050,6 +1051,7 @@ test('Instant switch: PanelAgentRow & SessionParentSection parallelize useAvatar
   const panelRowSlice = between(panelSource, '  function PanelAgentRow(', '  function useSlotEntry(')
   const libEnabledCalls = []
   const { PanelAgentRow } = evalSnippet(panelRowSlice, {
+    sessionIntentTitle: value => value,
     h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
     useWorkspaceDirectory: () => ({ current: 'local', hosts: [{ id: 'local', sessions: [] }] }),
     useBotsData: () => ({ bots: [], agents: [] }),
@@ -1095,6 +1097,7 @@ test('Instant switch: PanelAgentRow & SessionParentSection parallelize useAvatar
   const parentLibCalls = []
   const parentOrder = []
   const { SessionParentSection } = evalSnippet(parentSlice, {
+    parseSessionIntentTitle,
     h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
     useWorkspaceDirectory: () => ({ current: 'local', hosts: [{ id: 'local', sessions: [{ id: 's-parent', agent: { avatar: { id: 'gallery/kanade' } } }] }] }),
     useBotsData: () => ({ bots: [{ id: 'b1', name: '小奏', main_session_id: 's-parent', avatar: 'gallery/kanade', sessions: [{ id: 's-child' }] }] }),

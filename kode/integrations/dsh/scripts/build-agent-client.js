@@ -1,6 +1,7 @@
 import { createDelegationRolesProposalKit } from '../src/delegation-roles-card.js'
 import { desktopUpdateState } from '../src/desktop-update-contract.mjs'
 import { queueOrigin } from '../src/queue-steering.js'
+import { parseSessionIntentTitle } from '../src/session-intent.js'
 import { relayPattern } from '../src/relay-pattern.js'
 import { resolveKodeSessionTool } from '../src/session-tool-name.js'
 import { check, dictionaries, readTable } from './i18n-table.js'
@@ -31,6 +32,7 @@ export async function readAgentClientSource() {
     .replace('/* @localMarkdownFileLinks */', () => localFileLinksBody.trimEnd())
     .replace('/* @desktopUpdateState */ null', () => desktopUpdateState.toString())
     .replace('/* @queueOrigin */ null', () => queueOrigin.toString())
+    .replace('/* @parseSessionIntentTitle */ null', () => parseSessionIntentTitle.toString())
     .replace('/* @relayPattern */ null', () => relayPattern.toString())
     .replace('/* @resolveKodeSessionTool */ null', () => resolveKodeSessionTool.toString())
     .replace('/* @delegationRolesProposalKit */ null', () => createDelegationRolesProposalKit.toString())

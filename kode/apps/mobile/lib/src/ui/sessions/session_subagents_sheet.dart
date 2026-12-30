@@ -9,6 +9,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'session_intent_badge.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
@@ -20,6 +21,7 @@ import 'visible_clock.dart';
 class SubagentItem {
   final String key;
   final String title;
+  final String? intent;
   final String kind;
   final String status;
   final int? childSessionId;
@@ -33,6 +35,7 @@ class SubagentItem {
   const SubagentItem({
     required this.key,
     required this.title,
+    this.intent,
     required this.kind,
     required this.status,
     this.childSessionId,
@@ -101,6 +104,7 @@ List<SubagentItem> subagentItemsFor(
       SubagentItem(
         key: 'session:${s.id}',
         title: s.title.trim().isEmpty ? 'Untitled session' : s.title.trim(),
+        intent: s.intent,
         kind: s.childKind ?? 'helper',
         status: _sessionStatus(s),
         childSessionId: s.id,
@@ -476,10 +480,10 @@ class _SubagentRow extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
+                  SessionIntentTitle(
                     item.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    intent: item.intent,
+                    maxLines: 2,
                     style: TextStyle(
                       fontSize: 14.5,
                       fontWeight: FontWeight.w600,
