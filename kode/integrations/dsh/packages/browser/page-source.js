@@ -1,6 +1,6 @@
 /** BrowserPage provider for the stock dsh browser chrome; pixels and input stay in an owner-authenticated channel. */
-export function createBrowserPage(options) {
-  if (globalThis.kodeDesktop?.browser) return createNativeBrowserPage(options, globalThis.kodeDesktop.browser)
+export function createBrowserPage(options, sessionId) {
+  if (globalThis.kodeDesktop?.browser) return createNativeBrowserPage(options, globalThis.kodeDesktop.browser, sessionId)
   const id = crypto.randomUUID(), listeners = new Set()
   let snapshot = { target: undefined, address: 'empty', loading: false, canGoBack: false, canGoForward: false, error: undefined, sandboxEnabled: undefined }
   let ready = false, creating, disposed = false, host, root, image, input, stream, observer, size = { width: 800, height: 900, pixelRatio: Math.max(1, Math.min(2, globalThis.devicePixelRatio || 1)) }, revision = 0, inputChain = Promise.resolve(), inputQueue = [], drainingInput = false, navigationChain = Promise.resolve(), frameRequest, moveData, resizeTimer, densityQuery, densityListener, recovering, touch, frameViewport, feedback, feedbackTimer, composing = false
@@ -194,7 +194,10 @@ export function createBrowserPage(options) {
 /** Chromium is the actual page surface in the unified desktop shell. The
  * browser chrome remains DSH's existing UI; remote/web clients keep the
  * existing authenticated frame transport. */
-function createNativeBrowserPage(options, native) {
+export const createBrowserPageFactory = register => sessionId => options =>
+  register(sessionId, options, createBrowserPage(options, sessionId))
+
+function createNativeBrowserPage(options, native, sessionId) {
   const id = crypto.randomUUID(), listeners = new Set()
   let snapshot = { target: undefined, address: 'empty', loading: false, canGoBack: false, canGoForward: false, error: undefined, sandboxEnabled: true, navState: undefined }
   let host, disposed = false, created = false, chain = Promise.resolve(), revision = 0, frameRequest, observer, mutations, intersection, lastRect
@@ -256,13 +259,15 @@ function createNativeBrowserPage(options, native) {
       if (!frame.agentReady) throw new Error('侧栏浏览器页面当前不可用。')
       return request('agent', { kind, ...data })
     },
+    startAgentCdp(sessionId) { return frame.agentReady ? request('cdp-start', { sessionId }) : null },
+    stopAgentCdp(sessionId) { return request('cdp-stop', { sessionId }) },
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) },
     loadUrl(target) {
       publish({ target, address: 'requested', loading: true, error: undefined, navState: undefined })
       chain = chain.catch(() => {}).then(async () => {
         if (disposed) return
         if (!created) {
-          const value = await request('create', { url: target.url })
+          const value = await request('create', { url: target.url, ...(sessionId ? { sessionId } : {}) })
           if (disposed) { await request('close'); return }
           created = true; update(value); schedule()
         } else update(await request('navigate', { url: target.url }))

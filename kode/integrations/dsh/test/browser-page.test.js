@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
-const source=(await readFile(new URL('../packages/browser/page-source.js',import.meta.url),'utf8')).replace('export function','function')
+const source=(await readFile(new URL('../packages/browser/page-source.js',import.meta.url),'utf8')).replace(/^export /gm,'')
 const tick=()=>new Promise(resolve=>setImmediate(resolve))
 test('an expired sidebar lease is recreated on reload instead of remaining in an unrecoverable error state',async()=>{
  const calls=[],streams=[],nodes=[];let alive=false
@@ -142,4 +142,27 @@ test('Electron sidebar mounts native pages, enables restricted agent IPC, propag
   assert.ok(calls.some(call => call.action === 'close'))
   assert.equal(state.size, 0)
   assert.equal(documentListeners.size, 0)
+})
+
+
+test('the session-bound browser factory passes the session ID to native create IPC', async t => {
+  const { createBrowserPageFactory } = await import('../packages/browser/page-source.js')
+  const calls = []
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'kodeDesktop')
+  Object.defineProperty(globalThis, 'kodeDesktop', { configurable: true, value: { browser: {
+    onState: () => () => {},
+    async request(action, data) { calls.push({ action, ...data }) },
+  } } })
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'kodeDesktop', previous)
+    else delete globalThis.kodeDesktop
+  })
+  const factory = createBrowserPageFactory((sessionId, options, page) => page)
+  const page = factory('session-owner')({ persist() {} })
+  const url = 'https://example.com/'
+  page.frame.loadUrl({ url })
+  await tick()
+  assert.equal(calls[0]?.action, 'create')
+  assert.equal(calls[0]?.sessionId, 'session-owner')
+  assert.equal(calls[0]?.url, url)
 })

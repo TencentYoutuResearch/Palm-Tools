@@ -2190,6 +2190,7 @@ async fn session_media(
     Path(id): Path<SessionId>,
     Query(query): Query<kode_relay_protocol::FilePreviewQuery>,
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    method: axum::http::Method,
     headers: HeaderMap,
 ) -> Response {
     if query.chunk {
@@ -2199,7 +2200,7 @@ async fn session_media(
     if uri.path().ends_with("/fs-archive") {
         return workspace_archive::download(&ctx, id, query.path, owner).await;
     }
-    file_preview::media(&ctx, id, query.path, headers, uri.path().ends_with("/fs-download"), owner).await
+    file_preview::media(&ctx, id, query.path, headers, method == axum::http::Method::HEAD, uri.path().ends_with("/fs-download"), owner).await
 }
 
 async fn get_image(Path(id): Path<String>, Query(q): Query<ImageQuery>) -> Response {

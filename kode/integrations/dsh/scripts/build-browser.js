@@ -38,7 +38,7 @@ if (!source.includes('const registerAgentPage = ')) {
   replaceOnce(pageOptions, `${pageOptions} tabId: options.tabId, signal: options.signal,`)
   const factory = refreshing ? 'createIframePage' : 'kodeBrowserPage.createBrowserPage'
   replaceOnce(`if (desktop === void 0) installFrames(ctx, () => ${factory});`, `const registerAgentPage = kodeBrowserPage.installSidebarBrowserAgent(ctx, parseBrowserAddress);
-			if (desktop === void 0) installFrames(ctx, sessionId => options => registerAgentPage(sessionId, options, kodeBrowserPage.createBrowserPage(options)));`)
+			if (desktop === void 0) installFrames(ctx, kodeBrowserPage.createBrowserPageFactory(registerAgentPage));`)
   const createGuest = 'createElectronPage(options, desktop, (signal) => browserWorkspace(scope.workspaces.list, sessionId, signal))'
   replaceOnce(createGuest, `registerAgentPage(sessionId, options, ${createGuest})`)
 }

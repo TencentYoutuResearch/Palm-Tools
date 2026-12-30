@@ -26,7 +26,7 @@ test('sidebar polling owns its host and tab, discards old references, reports Ch
     document: { value: doc, configurable: true },
     location: { value: new URL('https://dsh.example/'), configurable: true },
   })
-  const calls = [], seenAgent = []
+  const calls = [], seenAgent = [], cdp = []
   let pendingPoll, resolveResult, cleanup
   const transport = {
     get current() { return hostState.getSnapshot().current },
@@ -47,6 +47,7 @@ test('sidebar polling owns its host and tab, discards old references, reports Ch
           }
         })
       }
+      if (body.action === 'browser-use') return Response.json({ handled: false })
       if (body.action === 'result') resolveResult(body)
       return new Response(null, { status: 204 })
     },
@@ -71,6 +72,11 @@ test('sidebar polling owns its host and tab, discards old references, reports Ch
   const fakePage = name => ({ frame: {
     agentReady: true,
     getSnapshot: () => ({ target: { url }, loading: false }),
+    async startAgentCdp(sessionId) {
+      cdp.push(['start', sessionId])
+      return { wsUrl: 'ws://127.0.0.1:9876/one-shot', targetId: 'target' }
+    },
+    async stopAgentCdp(sessionId) { cdp.push(['stop', sessionId]) },
     agent(kind, data) {
       seenAgent.push({ name, kind, data })
       if (data.input?.action === 'snapshot') return { title: name, text: name, url, documentId: 42, elements: [{ label: 'Open', role: 'button', identity: 'button' }] }
@@ -82,12 +88,12 @@ test('sidebar polling owns its host and tab, discards old references, reports Ch
   const a = new AbortController(), b = new AbortController()
   bind('session-a', { tabId: 'tab-a', signal: a.signal }, fakePage('first page'))
   bind('session-a', { tabId: 'tab-b', signal: b.signal }, fakePage('second tab'))
-  const send = async (request, expiresAt = Date.now() + 5000) => {
+  const send = async (request, expiresAt = Date.now() + 5000, metadata = {}) => {
     while (!pendingPoll) await new Promise(resolve => setImmediate(resolve))
     const delivered = new Promise(resolve => { resolveResult = resolve })
     const poll = pendingPoll
     pendingPoll = undefined
-    poll({ id: 'command-1', request, expiresAt })
+    poll({ id: 'command-1', request, expiresAt, ...metadata })
     return delivered
   }
   assert.deepEqual(calls, [])
@@ -116,6 +122,13 @@ test('sidebar polling owns its host and tab, discards old references, reports Ch
   assert.match((await send({ action: 'click', ref: reopened.elements[0].ref })).error, /重新获取侧栏浏览器页面快照/)
   assert.equal((await send({ action: 'snapshot' })).result.title, 'second tab')
   assert.match((await send({ action: 'screenshot' })).error, /页面已发生变化/)
+  assert.match((await send({ action: 'screenshot' }, undefined, { browserUse: true, ephemeral: false })).error, /页面已发生变化/)
+  assert.deepEqual(cdp, [['start', 'session-a'], ['stop', 'session-a']])
+  assert.deepEqual(calls.find(call => call.action === 'browser-use').endpoint,
+    { wsUrl: 'ws://127.0.0.1:9876/one-shot', targetId: 'target' })
+  assert.match((await send({ action: 'screenshot' }, undefined, { browserUse: true, ephemeral: true })).error, /页面已发生变化/)
+  assert.equal(cdp.length, 2)
+  assert.equal(calls.filter(call => call.action === 'browser-use').length, 1)
   pressChanged = true
   assert.match((await send({ action: 'press', key: 'Enter' })).error, /页面已发生变化/)
   // Known expired timeout returns structured error object

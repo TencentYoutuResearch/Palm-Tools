@@ -4,6 +4,7 @@
 import { pageOperation } from './agent-page-dom.js'
 
 const endpoint = '/api/kode/browser-agent'
+const cliHandled = Symbol('browser-use-handled')
 const BACKGROUND_WORKER_SESSION_ID = '__kode_desktop_background__'
 const SESSION_ID_RE = /^[\w-]{1,160}$/
 const AUTH_CHALLENGE_CODES = new Set(['AUTH_REQUIRED', 'CAPTCHA_REQUIRED'])
@@ -495,6 +496,31 @@ async function runCommand(sidebar, pages, selection, command) {
         throw new Error('侧栏浏览器页面已发生变化，请重新获取快照或重试。')
       }
     }
+    if (command.browserUse === true && command.ephemeral === false && selection.host === 'local' && page.frame.startAgentCdp) {
+      const starting = Promise.resolve().then(() => page.frame.startAgentCdp(selection.sessionId))
+      let descriptor
+      try {
+        descriptor = await raceWithSignal(starting, signal)
+      } catch {
+        if (signal.aborted) {
+          void starting.then(value => value && page.frame.stopAgentCdp(selection.sessionId)).catch(() => {})
+          signal.throwIfAborted()
+        }
+      }
+      if (descriptor) {
+        try {
+          assertPage()
+          if (descriptor.wsUrl && descriptor.targetId) {
+            const endpoint = { wsUrl: descriptor.wsUrl, targetId: descriptor.targetId }
+            const { handled } = await send(selection, 'browser-use', { id: command.id, endpoint }, signal)
+            if (handled) return cliHandled
+          }
+        } finally {
+          await page.frame.stopAgentCdp(selection.sessionId).catch(() => {})
+        }
+        assertPage()
+      }
+    }
     if (request.action === 'screenshot') {
       const { changed, data, mimeType } = await raceWithSignal(guest.screenshot({ url }), signal)
       assertPage()
@@ -634,13 +660,15 @@ async function send(selection, action, data, signal) {
     signal, keepalive: action === 'release',
   })
   if (!response.ok) throw Object.assign(new Error('侧栏浏览器连接当前不可用。'), { status: response.status })
-  return action === 'poll' ? response.json() : undefined
+  return action === 'poll' || action === 'browser-use' ? response.json() : undefined
 }
 
 async function execute(sidebar, pages, selection, command) {
   let completed
   try {
-    completed = { result: await runCommand(sidebar, pages, selection, command) }
+    const result = await runCommand(sidebar, pages, selection, command)
+    if (result === cliHandled) return
+    completed = { result }
   } catch (error) {
     completed = { error: formatBrowserErrorPayload(error, { stage: command?.request?.action, url: command?.request?.url }) }
   }

@@ -314,7 +314,7 @@ for (const handoff of [false, true]) test(handoff
     [join(profile, 'cordis.yml'), '[]'],
     [join(profile, 'node_modules/@kode/dsh/package.json'), '{"name":"@kode/dsh"}'],
     [join(profile, 'node_modules/@kode/dsh/src/host.js'), ''],
-    [join(edition, 'vendor/kode-dsh.tgz'), handoff ? 'updated' : 'archive'],
+    [join(edition, 'vendor/kode-dsh.tgz'), 'archive'],
     ...(handoff ? [
       [join(data, 'runtime/node_modules/pnpm/package.json'), JSON.stringify({ version: kodeNewUi.pnpm })],
       [join(data, 'runtime/node_modules/pnpm/bin/pnpm.mjs'), ''],
@@ -326,6 +326,7 @@ for (const handoff of [false, true]) test(handoff
       import fs from 'node:fs'
       import http from 'node:http'
       export async function runCli({ packageManager } = {}) {
+        if (${handoff}) fs.writeFileSync(${JSON.stringify(join(edition, 'vendor/kode-dsh.tgz'))}, 'updated')
         fs.writeFileSync(process.env.KODE_EXTENSION_DATA + '/served.json', JSON.stringify({ pid: process.pid, home: process.env.DSH_HOME, execArgv: process.execArgv, args: process.argv.slice(2), packageManager }))
         const server = http.createServer((req, res) => {
           if (req.url === '/fixture.css') return res.writeHead(200, { 'content-type': 'text/css' }).end('body{}')

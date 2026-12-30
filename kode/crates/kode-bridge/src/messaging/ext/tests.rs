@@ -2068,6 +2068,148 @@ async fn accepting_or_rejecting_a_needs_user_task_wakes_the_partner_and_resets_s
 }
 
 #[tokio::test]
+async fn bot_task_update_from_needs_user_does_not_self_echo_user_decision_notices() {
+    use super::session_tools::{CallerCtx, exec_bot_task_update};
+
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let work = tempfile::tempdir().unwrap();
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","workspaces":[work.path()]}})).await;
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
+    let main = publish_runtime(
+        &s,
+        "gui",
+        "gui:main",
+        json!({"title":"Kit","backend_key":"claude","status":"idle","cwd":work.path()}),
+        json!([]),
+    )
+    .await;
+    let main_id = main["sessions"][0]["id"].as_u64().unwrap();
+    let main_principal = format!("kode:runtime:gui:{main_id}");
+    bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"gui","session_id":"gui:main"}})).await;
+    let bot = crate::messaging::bots::resolve(&s.hub, &kit_id).unwrap().0;
+    let caller = CallerCtx {
+        session_id: "gui:main".into(),
+        runtime: "gui".into(),
+        runtime_id: Some(main_id),
+        cwd: None,
+        backend_key: Some("claude".into()),
+        permission_mode: None,
+    };
+
+    // External HTTP JSON must still reject unknown fields, including the internal flag.
+    let spoof = reqwest::Client::new()
+        .post(format!("{}/api/v1/messaging/workbench/bot-tasks", s.url))
+        .bearer_auth(ADMIN)
+        .json(&json!({
+            "action": "upsert",
+            "task": {"bot": kit_id, "title": "Spoof", "user_initiated": true}
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        spoof.status(),
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+        "user_initiated must not deserialize from external JSON"
+    );
+
+    // Partner MCP `exec_bot_task_update` moving `needs_user -> in_progress / cancelled`
+    // must NOT emit any `user_decision` notice (nor preserve a cleared reason via UI fallback).
+    let waiting_resume = exec_bot_task_update(
+        &s.hub,
+        &caller,
+        &bot,
+        &json!({"title":"Partner resumes itself","status":"needs_user","reason":"等待用户提供密钥"}),
+    )
+    .unwrap();
+    let resume_id = waiting_resume["task_id"].as_str().unwrap().to_owned();
+    let resumed = exec_bot_task_update(
+        &s.hub,
+        &caller,
+        &bot,
+        &json!({"task_id":resume_id,"status":"in_progress","reason":""}),
+    )
+    .unwrap();
+    assert_eq!(resumed["task"]["status"], "in_progress");
+    assert_eq!(resumed["task"]["reason"], "", "internal empty reason clears the waiting note");
+
+    let waiting_cancel = exec_bot_task_update(
+        &s.hub,
+        &caller,
+        &bot,
+        &json!({"title":"Partner cancels itself","status":"needs_user","reason":"等待用户拍板"}),
+    )
+    .unwrap();
+    let cancel_id = waiting_cancel["task_id"].as_str().unwrap().to_owned();
+    let cancelled = exec_bot_task_update(
+        &s.hub,
+        &caller,
+        &bot,
+        &json!({"task_id":cancel_id,"status":"cancelled","reason":"伙伴已确认无需执行"}),
+    )
+    .unwrap();
+    assert_eq!(cancelled["task"]["status"], "cancelled");
+    assert_eq!(cancelled["task"]["reason"], "伙伴已确认无需执行");
+
+    let user_decisions = || {
+        s.hub
+            .store
+            .messages()
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.idempotency_key.contains(".user_decision."))
+            .collect::<Vec<_>>()
+    };
+    assert!(user_decisions().is_empty(), "partner MCP updates must not emit user_decision notices");
+    assert!(
+        recorded.lock().inputs.iter().all(|t| !t.contains("【用户已同意") && !t.contains("【用户已拒绝")),
+        "no fallback runtime input may carry a fake user decision: {:?}",
+        recorded.lock().inputs
+    );
+
+    // User HTTP `Change::Upsert` moving `needs_user -> in_progress / cancelled` still emits `user_decision`.
+    let (_, user_waiting_accept) = tasks(&s, json!({
+        "action": "upsert",
+        "task": {"bot": kit_id, "title": "User approves task", "status": "needs_user", "reason": "待用户确认"}
+    })).await;
+    let user_accept_id = user_waiting_accept["task"]["id"].as_str().unwrap().to_owned();
+    let (status, user_accepted) = tasks(&s, json!({
+        "action": "upsert",
+        "task": {"id": user_accept_id, "status": "in_progress", "reason": ""}
+    })).await;
+    assert!(status.is_success(), "{user_accepted}");
+    assert_eq!(user_accepted["task"]["reason"], "待用户确认");
+
+    let (_, user_waiting_reject) = tasks(&s, json!({
+        "action": "upsert",
+        "task": {"bot": kit_id, "title": "User cancels task", "status": "needs_user", "reason": "待用户确认"}
+    })).await;
+    let user_reject_id = user_waiting_reject["task"]["id"].as_str().unwrap().to_owned();
+    let (status, user_rejected) = tasks(&s, json!({
+        "action": "upsert",
+        "task": {"id": user_reject_id, "status": "cancelled", "reason": "暂不推进"}
+    })).await;
+    assert!(status.is_success(), "{user_rejected}");
+    assert_eq!(user_rejected["task"]["reason"], "暂不推进");
+
+    let decisions = user_decisions();
+    assert_eq!(decisions.len(), 2, "{decisions:?}");
+    assert!(decisions.iter().any(|m| {
+        m.target.session_id == main_principal
+            && m.idempotency_key.starts_with(&format!("task.{user_accept_id}.user_decision.in_progress."))
+            && m.content.contains("【用户已同意 · User approves task】")
+    }));
+    assert!(decisions.iter().any(|m| {
+        m.target.session_id == main_principal
+            && m.idempotency_key.starts_with(&format!("task.{user_reject_id}.user_decision.cancelled."))
+            && m.content.contains("【用户已拒绝 · User cancels task】")
+            && m.content.contains("用户备注：暂不推进")
+    }));
+}
+
+#[tokio::test]
 async fn notify_main_api_queues_a_keyed_message_to_the_partner_main() {
     let s = server().await;
     let recorded = Arc::new(Mutex::new(Recorded::default()));

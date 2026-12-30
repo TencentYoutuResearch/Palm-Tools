@@ -141,7 +141,7 @@ export function wallpaperDiagnostics(params) {
   if (typeof params.pageMs === 'number' && Number.isFinite(params.pageMs) && params.pageMs >= 0 && valueSafeMs(params.pageMs)) {
     result.pageMs = Math.max(0, Math.round(params.pageMs))
   }
-  for (const flag of ['hintUsed', 'cacheLikely', 'partnerMain']) {
+  for (const flag of ['hintUsed', 'cacheLikely', 'partnerMain', 'pooledHit']) {
     if (typeof params[flag] === 'boolean') result[flag] = params[flag]
   }
   if (typeof params.hostKind === 'string' && WALLPAPER_HOST_KINDS.has(params.hostKind)) {

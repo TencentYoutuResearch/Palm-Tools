@@ -7,7 +7,7 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { workspaceArchive } from './workspace-archive.js'
-import { pipeMedia } from './nodes-api.js'
+import { mergeVary, pipeMedia } from './nodes-api.js'
 import { admitHostRequest } from './host-admission.js'
 import { openHtmlInBrowser } from './html-opener.js'
 
@@ -43,21 +43,34 @@ export function attachmentTarget(name, uploadId, root = join(tmpdir(), ROOT_NAME
   return { path, mime }
 }
 
-export function rangeOf(header, size) {
-  const match = /^bytes=(\d*)-(\d*)$/.exec(header ?? '')
-  if (!match || (!match[1] && !match[2])) return null
-  const first = Number(match[1]), last = Number(match[2])
-  const start = match[1] ? first : Math.max(size - last, 0)
-  const end = !match[1] || !match[2] ? size - 1 : Math.min(last, size - 1)
-  return start <= end && start < size ? { start, end } : null
+function parseByteRange(header, size) {
+  if (typeof header !== 'string') return { kind: 'ignore' }
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim())
+  if (!match || (!match[1] && !match[2])) return { kind: 'ignore' }
+  if (!match[1]) {
+    const suffix = Number(match[2])
+    if (suffix <= 0 || size <= 0) return { kind: 'unsatisfiable' }
+    return { kind: 'range', start: Math.max(size - suffix, 0), end: size - 1 }
+  }
+  const start = Number(match[1])
+  const end = match[2] ? Number(match[2]) : size - 1
+  if (match[2] && start > end) return { kind: 'ignore' }
+  if (start >= size) return { kind: 'unsatisfiable' }
+  return { kind: 'range', start, end: Math.min(end, size - 1) }
 }
 
-function revalidationHeaders(req, info, variant) {
+export function rangeOf(header, size) {
+  const parsed = parseByteRange(header, size)
+  return parsed.kind === 'range' ? { start: parsed.start, end: parsed.end } : null
+}
+
+function revalidationHeaders(req, info, variant, existingVary) {
   const tag = `"${info.dev}-${info.ino}-${info.size}-${info.mtimeMs}-${variant}"`
   const headers = {
     'cache-control': 'private, max-age=0, must-revalidate',
     'x-content-type-options': 'nosniff',
     etag: 'W/' + tag,
+    vary: mergeVary(existingVary, 'Authorization'),
   }
   const matches = req.headers['if-none-match']?.split(',').some(value => {
     const token = value.trim()
@@ -87,21 +100,22 @@ async function serve(req, res, path, mime, roots, limit = Infinity, disposition,
   }
   if (signal?.aborted) return file.close()
   const { size } = info
-  const range = req.headers.range === undefined ? null : rangeOf(req.headers.range, size)
+  const parsedRange = req.headers.range === undefined ? { kind: 'ignore' } : parseByteRange(req.headers.range, size)
+  const range = parsedRange.kind === 'range' ? parsedRange : null
   const headers = {
     'accept-ranges': 'bytes',
     'cache-control': 'private, no-store',
     'x-content-type-options': 'nosniff',
   }
   if (signal && !disposition) {
-    const validation = revalidationHeaders(req, info, 'media')
+    const validation = revalidationHeaders(req, info, 'media', headers.vary)
     Object.assign(headers, validation.headers)
     if (validation.matches) {
       await file.close()
       return res.writeHead(304, headers).end()
     }
   }
-  if (req.headers.range !== undefined && !range) {
+  if (parsedRange.kind === 'unsatisfiable') {
     await file.close()
     res.writeHead(416, { ...headers, 'content-range': `bytes */${size}` }).end()
     return
@@ -424,7 +438,7 @@ export function registerWorkspacePreviewApi(ctx, readSession, backend, registere
           const headers = { 'content-type': 'application/json', 'cache-control': 'no-store' }
           if (action === 'stat' && info.isFile()) {
             const pathTag = createHash('sha256').update(canonical).digest('base64url')
-            const validation = revalidationHeaders(req, info, pathTag)
+            const validation = revalidationHeaders(req, info, pathTag, headers.vary)
             Object.assign(headers, validation.headers)
             if (validation.matches) return res.writeHead(304, headers).end()
           }
@@ -446,6 +460,9 @@ export function registerAttachmentPreviewApi(ctx, deps = {}) {
     kind: 'exact',
     path: '/api/kode/attachment',
     handler: async (req, res, peer) => {
+      const controller = new AbortController()
+      const { signal } = controller
+      res.once?.('close', () => { if (!res.writableEnded) controller.abort() })
       const admitted = admitHostRequest(ctx, req, peer)
       if ('rejection' in admitted || admitted.peer?.principal?.kind !== 'owner') return send(res, 403, { error: 'Host owner required' })
       if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'GET required' })
@@ -455,8 +472,9 @@ export function registerAttachmentPreviewApi(ctx, deps = {}) {
       const target = attachmentTarget(name, id, root)
       if (!target) return send(res, 400, { error: 'Unsupported attachment' })
       const canonicalRoot = await realpath(root).catch(() => null)
+      if (signal.aborted) return
       if (!canonicalRoot) return send(res, 404, { error: 'Attachment unavailable' })
-      return serve(req, res, target.path, target.mime, [canonicalRoot])
+      return serve(req, res, target.path, target.mime, [canonicalRoot], Infinity, undefined, signal)
     },
   })
 }
