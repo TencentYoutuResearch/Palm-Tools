@@ -9,8 +9,205 @@ import { readSessionTree, resolveSessionRoute } from './messaging-api.js'
 import { clipNotificationText, sessionNoticeSubtitle } from '../packages/transport/notifications.js'
 
 const BOARD = '/api/v1/messaging/workbench/watches'
+const BOTS = '/api/v1/messaging/workbench/bots'
+const WORKSPACES = '/api/v1/messaging/workbench/workspaces'
 const RESOLVED_RETAIN_MS = 24 * 3600 * 1000
 const MAX_RECENT_RESOLVED = 50
+const PARTNER_AUTH_ROUTE_TIMEOUT_MS = 750
+
+function boundedAuthLookup(read, ms = PARTNER_AUTH_ROUTE_TIMEOUT_MS) {
+  return new Promise(resolve => {
+    let settled = false
+    const done = value => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(value)
+    }
+    const timer = setTimeout(() => done(null), ms)
+    timer.unref?.()
+    Promise.resolve().then(read).then(done, () => done(null))
+  })
+}
+
+function sanitizeEphemeralAuthEvent(data) {
+  const { sessionId, code, url, requestedUrl, loginHost, ephemeral } = data
+  return { sessionId, code, url, requestedUrl, loginHost, ephemeral }
+}
+
+function botMainSessionId(bot) {
+  if (typeof bot?.main_session_id === 'string' && bot.main_session_id.trim()) return bot.main_session_id.trim()
+  const main = bot?.main_session
+  if (main && typeof main.session_id === 'string' && main.session_id.trim() && (!main.runtime || main.runtime === 'dsh')) {
+    return main.session_id.trim()
+  }
+  return null
+}
+
+function sessionObjectOf(ctx, sessionId) {
+  return ctx?.agents?.get?.(sessionId)?.session ?? ctx?.get?.('sessions')?.get?.(sessionId) ?? ctx?.sessions?.get?.(sessionId)
+}
+
+function botRuntimeRecordOf(session) {
+  const events = session?.snapshotEvents?.()
+  if (!Array.isArray(events)) return null
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (events[i]?.type === 'plugin:kode/bot-runtime' && events[i]?.data && typeof events[i].data === 'object') {
+      return events[i].data
+    }
+  }
+  return null
+}
+
+function threadIdOf(ctx, sessionId) {
+  const bindings = ctx?.get?.('kodeAgents')?.bindings
+  const threadId = bindings?.get?.(sessionId)?.threadId
+  return typeof threadId === 'string' && threadId.trim() ? threadId.trim() : null
+}
+
+function authSourceTitle(ctx, sourceSessionId, links) {
+  const session = sessionObjectOf(ctx, sourceSessionId)
+  const projected = ctx?.get?.('sessionProjections')?.stateOf?.(session, 'title')
+  const fromTitleService = ctx?.get?.('sessionTitle')?.get?.(session)?.title
+  const fromHeader = session?.header?.title
+  const fromLink = Array.isArray(links) ? links.find(link => String(link?.child ?? '') === sourceSessionId)?.title : undefined
+  const raw = [projected, fromTitleService, fromHeader, fromLink].find(value => typeof value === 'string' && value.trim())
+  return clipNotificationText(String(raw ?? '').trim() || '未命名会话', 80)
+}
+
+/**
+ * Fail-closed partner parent-child route resolver for background browser auth challenges.
+ * Never routes `ephemeral !== false` events or ordinary non-partner child sessions.
+ */
+export async function resolvePartnerBrowserAuthRoute(ctx, data, { readLinks, readRoster, readArchived, timeoutMs = PARTNER_AUTH_ROUTE_TIMEOUT_MS } = {}) {
+  if (!data || typeof data !== 'object' || data.ephemeral !== false) return null
+  const sourceSessionId = typeof data.sessionId === 'string' && data.sessionId.trim() ? data.sessionId.trim() : ''
+  if (!sourceSessionId || typeof readRoster !== 'function') return null
+
+  const linksPromise = typeof readLinks === 'function'
+    ? boundedAuthLookup(() => readLinks(), timeoutMs).then(value => Array.isArray(value) ? value : [])
+    : Promise.resolve([])
+  const rosterPromise = boundedAuthLookup(() => readRoster(), timeoutMs)
+  const archivedPromise = typeof readArchived === 'function'
+    ? boundedAuthLookup(() => readArchived(), timeoutMs).then(value => Array.isArray(value) ? value : [])
+    : Promise.resolve([])
+  const [links, roster, archivedIds] = await Promise.all([linksPromise, rosterPromise, archivedPromise])
+  if (!roster || !Array.isArray(roster.bots) || !roster.bots.length) return null
+
+  const archived = new Set(archivedIds.map(String))
+  const safeReadLinks = async () => links
+  const baseRoute = await resolveSessionRoute(ctx, sourceSessionId, safeReadLinks).catch(() => ({
+    sourceSessionId, parentSessionId: null, rootSessionId: sourceSessionId, targetSessionId: sourceSessionId,
+  }))
+  const sourceSession = sessionObjectOf(ctx, sourceSessionId)
+  const runtimeRecord = botRuntimeRecordOf(sourceSession)
+
+  let parentSessionId = baseRoute.parentSessionId ?? null
+  let rootSessionId = baseRoute.rootSessionId ?? sourceSessionId
+  if (!parentSessionId && runtimeRecord?.child === true && typeof runtimeRecord.parent === 'string' && runtimeRecord.parent.trim() && runtimeRecord.parent.trim() !== sourceSessionId) {
+    parentSessionId = runtimeRecord.parent.trim()
+    const parentRoute = await resolveSessionRoute(ctx, parentSessionId, safeReadLinks).catch(() => ({ rootSessionId: parentSessionId }))
+    rootSessionId = parentRoute.rootSessionId ?? parentSessionId
+  }
+
+  const botAliases = new Map()
+  for (const bot of roster.bots) {
+    const mainId = botMainSessionId(bot)
+    const aliases = new Set([
+      mainId,
+      ...(Array.isArray(roster.main_aliases?.[bot.id]) ? roster.main_aliases[bot.id] : []),
+      ...(mainId ? [threadIdOf(ctx, mainId)] : []),
+    ].filter(Boolean).map(String))
+    botAliases.set(bot.id, { bot, mainId, aliases })
+  }
+
+  const sourceKeys = [sourceSessionId, threadIdOf(ctx, sourceSessionId)].filter(Boolean).map(String)
+  // If the triggering session is itself a partner main session, keep normal self-session handling.
+  for (const { aliases } of botAliases.values()) {
+    if (sourceKeys.some(key => aliases.has(key))) return null
+  }
+
+  let matchedBot = null
+  let targetSessionId = null
+
+  // Path 1: verified parent-child chain via resolveSessionRoute() / bot-runtime parent.
+  if (rootSessionId && rootSessionId !== sourceSessionId) {
+    const rootKeys = [rootSessionId, threadIdOf(ctx, rootSessionId)].filter(Boolean).map(String)
+    const parentKeys = parentSessionId && parentSessionId !== sourceSessionId
+      ? [parentSessionId, threadIdOf(ctx, parentSessionId)].filter(Boolean).map(String)
+      : []
+    for (const { bot, mainId, aliases } of botAliases.values()) {
+      const rootMatched = rootKeys.some(key => aliases.has(key))
+      const parentMatched = !rootMatched && parentKeys.some(key => aliases.has(key))
+      if (!rootMatched && !parentMatched) continue
+      const candidate = rootMatched
+        ? (mainId && aliases.has(mainId) ? mainId : rootSessionId)
+        : mainId
+      if (candidate && candidate !== sourceSessionId && !archived.has(candidate)) {
+        matchedBot = bot
+        targetSessionId = candidate
+        break
+      }
+    }
+  }
+
+  // Path 2: bot.main_session_id fallback for partner child sessions explicitly adopted or tagged via bot-runtime.
+  if (!matchedBot) {
+    const adoptedMap = { ...(roster.adopted ?? {}), ...(roster.adopted_aliases ?? {}) }
+    const adoptedBotId = sourceKeys.map(key => adoptedMap[key]).find(id => typeof id === 'string' && botAliases.has(id))
+    const runtimeBotId = runtimeRecord?.child === true && typeof runtimeRecord.botId === 'string' && botAliases.has(runtimeRecord.botId)
+      ? runtimeRecord.botId
+      : null
+    const listedBotId = roster.bots.find(bot => Array.isArray(bot.sessions) && bot.sessions.some(row => String(row?.id ?? '') === sourceSessionId))?.id ?? null
+    const candidateBotId = adoptedBotId ?? runtimeBotId ?? listedBotId
+    if (candidateBotId) {
+      const entry = botAliases.get(candidateBotId)
+      if (entry?.mainId && entry.mainId !== sourceSessionId && !archived.has(entry.mainId)) {
+        matchedBot = entry.bot
+        targetSessionId = entry.mainId
+      }
+    }
+  }
+
+  if (!matchedBot || !targetSessionId || targetSessionId === sourceSessionId) return null
+
+  return {
+    sourceSessionId,
+    sourceTitle: authSourceTitle(ctx, sourceSessionId, links),
+    parentSessionId: parentSessionId ?? targetSessionId,
+    rootSessionId: targetSessionId,
+    targetSessionId,
+    botId: matchedBot.id,
+    ...(typeof matchedBot.name === 'string' && matchedBot.name.trim() ? { botName: clipNotificationText(matchedBot.name.trim(), 80) } : {}),
+    partnerRoute: true,
+  }
+}
+
+export function createPartnerBrowserAuthResolver(ctx, backend) {
+  let treeRead
+  let rosterRead
+  let archivedRead
+  const readLinks = () => {
+    if (!backend?.call) return []
+    return treeRead ??= readSessionTree(ctx, backend, undefined, { source: 'notifications:browser-auth-tree' })
+      .catch(error => { ctx?.logger?.debug?.('Kode browser auth session tree unavailable: %s', error.message); return [] })
+      .finally(() => { treeRead = undefined })
+  }
+  const readRoster = () => {
+    if (!backend?.call) return null
+    return rosterRead ??= backend.call(BOTS)
+      .catch(error => { ctx?.logger?.debug?.('Kode browser auth roster unavailable: %s', error.message); return null })
+      .finally(() => { rosterRead = undefined })
+  }
+  const readArchived = () => {
+    if (!backend?.call) return []
+    return archivedRead ??= backend.call(WORKSPACES, { action: 'archive-projection' })
+      .then(value => Array.isArray(value?.archived_session_ids) ? value.archived_session_ids : [])
+      .catch(error => { ctx?.logger?.debug?.('Kode browser auth archive projection unavailable: %s', error.message); return [] })
+      .finally(() => { archivedRead = undefined })
+  }
+  return data => resolvePartnerBrowserAuthRoute(ctx, data, { readLinks, readRoster, readArchived })
+}
 
 function requestActivitySummary(kind, request) {
   if (!request || typeof request !== 'object') return ''
@@ -117,13 +314,26 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
   let sequence = 0, closed = false
   const boot = randomUUID()
   const registered = agent => agent && ctx.agents.get(agent.id) === agent
-  let treeRead
+  let treeRead, rosterRead, archivedRead
   const readLinks = () => {
     if (!backend?.call) return []
     // Share in-flight reads across notices and read fresh links on the next event.
     return treeRead ??= readSessionTree(ctx, backend, undefined, { source: 'notifications:session-tree' })
       .catch(error => { ctx.logger?.debug?.('Kode notification session tree unavailable: %s', error.message); return [] })
       .finally(() => { treeRead = undefined })
+  }
+  const readRoster = () => {
+    if (!backend?.call) return null
+    return rosterRead ??= backend.call(BOTS)
+      .catch(error => { ctx.logger?.debug?.('Kode notification roster unavailable: %s', error.message); return null })
+      .finally(() => { rosterRead = undefined })
+  }
+  const readArchived = () => {
+    if (!backend?.call) return []
+    return archivedRead ??= backend.call(WORKSPACES, { action: 'archive-projection' })
+      .then(value => Array.isArray(value?.archived_session_ids) ? value.archived_session_ids : [])
+      .catch(error => { ctx.logger?.debug?.('Kode notification archive projection unavailable: %s', error.message); return [] })
+      .finally(() => { archivedRead = undefined })
   }
   // Keep the legacy sessionId on the triggering session. Clicks use targetSessionId.
   const sessionFields = async agent => ({ sessionId: agent.id, ...await resolveSessionRoute(ctx, agent.id, readLinks) })
@@ -234,7 +444,28 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
     if (!closed) broadcastNamed('browser_agent_command', { sessionId, clientId, ...(scope ? { scope } : {}) })
   })
   const stopAuthRequired = browserAgent?.onAuthRequired?.(data => {
-    if (!closed) broadcastNamed('browser_auth_required', data)
+    if (closed || !data || typeof data !== 'object') return
+    // Fail-closed: never route ephemeral/untrusted auth events to any partner main browser.
+    if (data.ephemeral !== false) {
+      broadcastNamed('browser_auth_required', sanitizeEphemeralAuthEvent(data))
+      return
+    }
+    if (data.partnerRoute === true && typeof data.targetSessionId === 'string' && data.targetSessionId && data.targetSessionId !== data.sessionId) {
+      broadcastNamed('browser_auth_required', data)
+      return
+    }
+    if (!backend?.call) {
+      broadcastNamed('browser_auth_required', data)
+      return
+    }
+    void resolvePartnerBrowserAuthRoute(ctx, data, { readLinks, readRoster, readArchived })
+      .then(route => {
+        if (closed) return
+        broadcastNamed('browser_auth_required', route ? { ...data, ...route } : data)
+      })
+      .catch(() => {
+        if (!closed) broadcastNamed('browser_auth_required', data)
+      })
   })
   const notice = (kind, fields, agent, key, startedAt = Date.now(), activitySummary = '') => ({
     kind, ...fields, key, id: key,

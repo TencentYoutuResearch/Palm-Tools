@@ -7,6 +7,9 @@ const PATH = '/api/kode/browser-agent'
 const MAX_RESULT_BYTES = 8 * 1024 * 1024
 const CLIENT_ID = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i
 const SESSION_ID = /^[\w-]{1,160}$/
+const IDEMPOTENCY_KEY = /^[A-Za-z0-9_.:-]{8,160}$/
+const LOGIN_HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i
+const MAX_RESUMED_AUTH_KEYS = 256
 
 function fail(status, message) {
   return Object.assign(new Error(message), { status })
@@ -143,7 +146,7 @@ export function isOwnerBrowserSession(agent, findSession) {
 
 export function createBrowserAgentBroker({
   pollMs = 20000, commandMs = 30000, graceMs = 3000, idleMs = 45000,
-  fallbackExecutor, browserUse = runBrowserUse, isTrusted = () => false, logger,
+  fallbackExecutor, browserUse = runBrowserUse, isTrusted = () => false, resolveAuthRoute, logger,
 } = {}) {
   const background = new Map()
   const queues = new Map()
@@ -253,6 +256,14 @@ export function createBrowserAgentBroker({
           requestedUrl: requestedUrl ?? null, loginHost: loginHost ?? null, ephemeral,
         }
         if (!foreground) {
+          if (ephemeral === false && typeof resolveAuthRoute === 'function') {
+            try {
+              const route = await Promise.resolve(resolveAuthRoute(authRequired, agent))
+              if (route && route.partnerRoute === true && typeof route.targetSessionId === 'string' && route.targetSessionId && route.targetSessionId !== sessionId) {
+                Object.assign(authRequired, route)
+              }
+            } catch {}
+          }
           for (const fn of authListeners) try { fn(authRequired) } catch {}
         }
         throw browserError(code, { url: authRequired.url, loginHost, visibility, authRequired })
@@ -347,6 +358,7 @@ export function createBrowserAgentBroker({
 
   const broker = {
     poll, call, result, useBrowserCli,
+    isTrusted: agent => Promise.resolve().then(() => isTrusted(agent)).catch(() => false),
     /** `fn({ sessionId, clientId })` when a command waits for a non-blocking renderer. */
     onWake(fn) { wakeListeners.add(fn); return () => wakeListeners.delete(fn) },
     onAuthRequired(fn) { authListeners.add(fn); return () => authListeners.delete(fn) },
@@ -377,7 +389,32 @@ async function readInput(req) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
+function authResumePromptText(code, loginHost) {
+  const safeHost = typeof loginHost === 'string' && LOGIN_HOST.test(loginHost) ? loginHost : ''
+  const hostNote = safeHost ? `（${safeHost}）` : ''
+  return code === 'CAPTCHA_REQUIRED'
+    ? `我已在侧栏浏览器完成${hostNote}人工验证，请继续之前的浏览器操作。`
+    : `我已在侧栏浏览器完成${hostNote}登录授权，请继续之前的浏览器操作。`
+}
+
+function sessionHasPromptId(session, requestId) {
+  const events = session?.snapshotEvents?.()
+  if (!Array.isArray(events)) return false
+  return events.some(event =>
+    (event.type === 'user/message' && event.data?.source?.rpcId === requestId) ||
+    (event.type === 'agent/inbox/spliced' && Array.isArray(event.data?.inserted) && event.data.inserted.some(message => message.source?.rpcId === requestId)))
+}
+
 export function registerBrowserAgentApi(ctx, broker) {
+  const resumedAuth = new Map()
+  const rememberResumed = key => {
+    resumedAuth.delete(key)
+    resumedAuth.set(key, true)
+    while (resumedAuth.size > MAX_RESUMED_AUTH_KEYS) {
+      resumedAuth.delete(resumedAuth.keys().next().value)
+    }
+  }
+  const resumingAuth = new Map()
   return ctx.webServer.register({ kind: 'exact', path: PATH, handler: async (req, res, peer) => {
     const send = (status, value) => {
       if (res.destroyed || res.writableEnded) return
@@ -394,10 +431,67 @@ export function registerBrowserAgentApi(ctx, broker) {
     }
     if (Number(req.headers['content-length']) > MAX_RESULT_BYTES) return send(413, { error: '侧栏浏览器响应过大。' })
     try {
-      const { action, sessionId, clientId, id, result, error, nonBlocking, waitMs, scope, leaseSessionId, targetSessionId, endpoint } = await readInput(req)
+      const { action, sessionId, clientId, id, result, error, nonBlocking, waitMs, scope, leaseSessionId, targetSessionId, endpoint, idempotencyKey, code, loginHost } = await readInput(req)
       if ((targetSessionId !== undefined && (typeof targetSessionId !== 'string' || !SESSION_ID.test(targetSessionId))) ||
           (leaseSessionId !== undefined && (typeof leaseSessionId !== 'string' || !SESSION_ID.test(leaseSessionId)))) {
         return send(400, { error: '侧栏浏览器租约或目标会话无效。' })
+      }
+      if (action === 'auth-resume') {
+        const target = targetSessionId ?? sessionId
+        if (typeof target !== 'string' || !SESSION_ID.test(target) || typeof idempotencyKey !== 'string' || !IDEMPOTENCY_KEY.test(idempotencyKey)) {
+          return send(400, { error: '无效的授权恢复请求参数。' })
+        }
+        const controller = ctx.get?.('sessionController') ?? ctx.sessionController
+        if (!controller?.resolveAgent || !controller?.prompt) {
+          return send(503, { error: '当前主机暂不支持唤醒原任务会话，请手动打开原任务会话继续。' })
+        }
+        const dedupeKey = `${target}:${idempotencyKey}`
+        if (resumedAuth.has(dedupeKey)) {
+          return send(200, { ok: true, deduplicated: true })
+        }
+        const inflight = resumingAuth.get(dedupeKey)
+        if (inflight) {
+          await inflight
+          return send(200, { ok: true, deduplicated: true })
+        }
+        const task = (async () => {
+          const resolved = await controller.resolveAgent(target)
+          if (resolved?.error || !resolved?.agent) {
+            throw fail(404, resolved?.error?.message || '找不到原任务会话，请手动打开原任务会话继续。')
+          }
+          const { agent } = resolved
+          // Fail-closed: never allow auth-resume to elevate an untrusted/ephemeral session.
+          const trusted = typeof broker?.isTrusted === 'function' ? await broker.isTrusted(agent) : false
+          if (trusted !== true) {
+            throw fail(403, '该会话不属于可信的主机浏览器会话，无法从共享侧栏浏览器唤醒。')
+          }
+          if (sessionHasPromptId(agent.session, idempotencyKey)) {
+            rememberResumed(dedupeKey)
+            return { ok: true, deduplicated: true }
+          }
+          await recordOwnerBrowserPrompt(controller, target, idempotencyKey)
+          const text = authResumePromptText(code, loginHost)
+          const promptSignal = AbortSignal.timeout(15000)
+          try {
+            await controller.prompt({
+              sessionId: target,
+              requestId: idempotencyKey,
+              mode: 'queue',
+              content: [{ type: 'text', text }],
+            }, promptSignal)
+          } catch (promptError) {
+            throw fail(promptError?.status ?? 502, '通知原任务会话失败，请重试或打开原任务会话。')
+          }
+          rememberResumed(dedupeKey)
+          return { ok: true, deduplicated: false }
+        })()
+        resumingAuth.set(dedupeKey, task)
+        try {
+          const outcome = await task
+          return send(200, outcome)
+        } finally {
+          if (resumingAuth.get(dedupeKey) === task) resumingAuth.delete(dedupeKey)
+        }
       }
       if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId) || typeof clientId !== 'string' || !CLIENT_ID.test(clientId)) {
         return send(400, { error: '侧栏浏览器会话无效。' })

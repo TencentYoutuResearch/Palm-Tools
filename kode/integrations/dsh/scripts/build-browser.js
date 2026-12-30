@@ -42,5 +42,23 @@ if (!source.includes('const registerAgentPage = ')) {
   const createGuest = 'createElectronPage(options, desktop, (signal) => browserWorkspace(scope.workspaces.list, sessionId, signal))'
   replaceOnce(createGuest, `registerAgentPage(sessionId, options, ${createGuest})`)
 }
+if (!source.includes('kodeBrowserPage.renderPartnerAuthQueue')) {
+  replaceOnce(
+    '\t\t\t\t\t(0, react_jsx_runtime.jsxs)("div", {\n\t\t\t\t\t\tclassName: Browser_module_css_default.content,',
+    '\t\t\t\t\tprops.partnerAuthQueue && kodeBrowserPage.renderPartnerAuthQueue(react, _deepseek_ai_dsh_client_ui_primitives, props.partnerAuthQueue, props.sessionId),\n\t\t\t\t\t(0, react_jsx_runtime.jsxs)("div", {\n\t\t\t\t\t\tclassName: Browser_module_css_default.content,',
+  )
+  replaceOnce(
+    '\t\t\t\t\t\tconst controller = createBrowserControllers(actions, factory(sessionId), (tabId) => openTabs.getSnapshot().some((tab) => tab.sessionId === sessionId && tab.tabId === tabId));\n\t\t\t\t\t\tcontrollers.set(sessionId, controller);\n\t\t\t\t\t\treturn controller;',
+    '\t\t\t\t\t\tconst controller = createBrowserControllers(actions, factory(sessionId), (tabId) => openTabs.getSnapshot().some((tab) => tab.sessionId === sessionId && tab.tabId === tabId));\n\t\t\t\t\t\tcontroller.sessionId = sessionId;\n\t\t\t\t\t\tcontroller.partnerAuthQueue = registerAgentPage.partnerAuthQueue;\n\t\t\t\t\t\tcontrollers.set(sessionId, controller);\n\t\t\t\t\t\treturn controller;',
+  )
+  replaceOnce(
+    '\t\t\tconst installFrames = (scope, factory) => {',
+    '\t\t\tconst registerAgentPage = kodeBrowserPage.installSidebarBrowserAgent(ctx, parseBrowserAddress);\n\t\t\tconst installFrames = (scope, factory) => {',
+  )
+  replaceOnce(
+    '\t\t\tconst registerAgentPage = kodeBrowserPage.installSidebarBrowserAgent(ctx, parseBrowserAddress);\n\t\t\tif (desktop === void 0) installFrames(ctx, kodeBrowserPage.createBrowserPageFactory(registerAgentPage));',
+    '\t\t\tif (desktop === void 0) installFrames(ctx, kodeBrowserPage.createBrowserPageFactory(registerAgentPage));',
+  )
+}
 replaceOnce(moduleMarker, `${providerMarker} const exports = module.exports;\n${provider.outputFiles[0].text}\nreturn module.exports; })();\n${moduleMarker}`)
 await writeFile(output, header + source)

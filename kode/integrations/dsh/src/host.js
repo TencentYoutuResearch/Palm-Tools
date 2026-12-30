@@ -31,7 +31,7 @@ import { installSessionRecovery } from './session-recovery.js'
 import { installNativeStartupBarrier } from './native-startup.js'
 import { registerSessionReadiness } from './host-admission.js'
 import { reapOrphanAgentGroups } from './managed-agent-process.js'
-import { registerSessionNotifications, registerNotificationSettings } from './session-notifications.js'
+import { createPartnerBrowserAuthResolver, registerSessionNotifications, registerNotificationSettings } from './session-notifications.js'
 import { registerActivityApi } from './activity-api.js'
 import { createActivityRegistry } from './activity-registry.js'
 import { sessionMessagePreview } from './session-message-preview.js'
@@ -626,9 +626,11 @@ export async function apply(ctx, config = {}) {
     sessionBrokerGrants.delete(id)
     void Promise.resolve(tracked.revoke?.()).catch(() => {})
   }
+  let resolvePartnerAuthRoute = null
   const browserAgent = createBrowserAgentBroker({
     logger: ctx.logger,
     isTrusted: agent => isOwnerBrowserSession(agent, id => active.get(id)?.agent.session ?? ctx.sessions?.get?.(id)),
+    resolveAuthRoute: data => resolvePartnerAuthRoute?.(data),
   })
   ctx.inject?.(['sessionController'], scope => scope.effect(() => installOwnerBrowserPrompt(scope.sessionController), 'kode.browser-owner-prompt'))
   ctx.inject?.(['commands'], scope => scope.effect(() => installOwnerNativeCommands(scope.commands), 'kode.browser-owner-command'))
@@ -866,6 +868,7 @@ export async function apply(ctx, config = {}) {
       }
     }, 'kode.activity-api')
     webCtx.effect(() => {
+      resolvePartnerAuthRoute = createPartnerBrowserAuthResolver(webCtx, admin)
       const dispose = registerSessionNotifications(webCtx, {
         backend: admin, browserAgent, boardWatch: true,
         deliverActivity: notice => activityDeliver(notice),
@@ -876,6 +879,7 @@ export async function apply(ctx, config = {}) {
       activityProcessed = () => typeof dispose.activityProcessed === 'function' ? dispose.activityProcessed() : []
       activityChanged = () => { if (typeof dispose.activityChanged === 'function') dispose.activityChanged() }
       return () => {
+        resolvePartnerAuthRoute = null
         activityPending = () => []
         activityProcessed = () => []
         activityChanged = () => {}

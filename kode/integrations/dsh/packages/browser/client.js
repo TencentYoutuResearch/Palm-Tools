@@ -25,7 +25,8 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 var client_provider_exports = {};
 __export(client_provider_exports, {
   createBrowserPageFactory: () => createBrowserPageFactory,
-  installSidebarBrowserAgent: () => installSidebarBrowserAgent
+  installSidebarBrowserAgent: () => installSidebarBrowserAgent,
+  renderPartnerAuthQueue: () => renderPartnerAuthQueue
 });
 module.exports = __toCommonJS(client_provider_exports);
 
@@ -97,10 +98,14 @@ var endpoint = "/api/kode/browser-agent";
 var cliHandled = Symbol("browser-use-handled");
 var BACKGROUND_WORKER_SESSION_ID = "__kode_desktop_background__";
 var SESSION_ID_RE = /^[\w-]{1,160}$/;
+var LOGIN_HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 var AUTH_CHALLENGE_CODES = /* @__PURE__ */ new Set(["AUTH_REQUIRED", "CAPTCHA_REQUIRED"]);
 var AUTH_REVEAL_COOLDOWN_MS = 3e4;
 var AUTH_PENDING_TTL_MS = 5 * 60 * 1e3;
+var AUTH_QUEUE_TTL_MS = 30 * 60 * 1e3;
+var AUTH_QUEUE_MAX_ITEMS = 64;
 var AUTH_REVEAL_TIMEOUT_MS = 1e4;
+var AUTH_RESUME_TIMEOUT_MS = 15e3;
 var captureLimit = Math.ceil(4 * 1024 * 1024 / 3) * 4;
 var keyCodes = {
   Enter: "Enter",
@@ -343,6 +348,34 @@ function resolveAuthRevealTarget(event, parseAddress) {
     }
   }
   return void 0;
+}
+function bindKodeLocale(ctx) {
+  const locale = ctx?.locale;
+  if (!locale || typeof locale.bind !== "function") return null;
+  return {
+    t: locale.bind("kode"),
+    subscribe: typeof locale.subscribe === "function" ? locale.subscribe.bind(locale) : () => () => {
+    },
+    revision: () => locale.getSnapshot?.()?.revision ?? 0
+  };
+}
+function translateAuthCopy(locale, key, params) {
+  if (typeof locale?.t === "function") {
+    try {
+      const text = locale.t(key, params);
+      if (typeof text === "string" && text) return text;
+    } catch {
+    }
+  }
+  return params ? String(key).replace(/\{(\w+)\}/g, (match, name) => Object.hasOwn(params, name) ? String(params[name]) : match) : String(key);
+}
+function sanitizeLoginHost(value, fallbackUrl) {
+  if (typeof value === "string" && LOGIN_HOST_RE.test(value.trim())) return value.trim();
+  return hostOf(fallbackUrl) ?? "";
+}
+function sanitizeSourceTitle(value) {
+  if (typeof value !== "string") return "";
+  return value.replace(/\s+/g, " ").trim().slice(0, 80);
 }
 function findAuthRevealTab(sidebar, pages, sessionId, host) {
   if (typeof sidebar?.commandTarget === "function" && sidebar.commandTarget(null)?.sessionId !== sessionId) {
@@ -879,7 +912,78 @@ function listenBackground(worker) {
 }
 function installSidebarBrowserAgent(ctx, parseAddress) {
   const pages = /* @__PURE__ */ new Map();
+  const localeBinding = bindKodeLocale(ctx);
+  const partnerQueueMap = /* @__PURE__ */ new Map();
+  const partnerQueueListeners = /* @__PURE__ */ new Set();
+  const partnerQueueItemsCache = /* @__PURE__ */ new Map();
+  const EMPTY_QUEUE_ITEMS = Object.freeze([]);
+  let partnerQueueRevision = 0;
+  let partnerQueueSnapshot = Object.freeze({ revision: 0, host: "local" });
   let activeTransport, resync, clearConflict;
+  let partnerActions = null;
+  const publishPartnerQueue = () => {
+    partnerQueueRevision += 1;
+    partnerQueueItemsCache.clear();
+    partnerQueueSnapshot = Object.freeze({
+      revision: partnerQueueRevision,
+      host: activeTransport?.current ?? "local"
+    });
+    for (const listener of partnerQueueListeners) {
+      try {
+        listener();
+      } catch {
+      }
+    }
+  };
+  const prunePartnerQueue = (now = Date.now()) => {
+    let removed = false;
+    for (const [key, entry] of partnerQueueMap) {
+      if (now - entry.updatedAt >= AUTH_QUEUE_TTL_MS) {
+        partnerQueueMap.delete(key);
+        removed = true;
+      }
+    }
+    return removed;
+  };
+  const partnerAuthQueue = {
+    locale: localeBinding,
+    subscribe(listener) {
+      partnerQueueListeners.add(listener);
+      return () => partnerQueueListeners.delete(listener);
+    },
+    getSnapshot() {
+      return partnerQueueSnapshot;
+    },
+    getItems(sessionId) {
+      if (typeof sessionId !== "string" || !sessionId) return EMPTY_QUEUE_ITEMS;
+      const host = activeTransport?.current ?? "local";
+      const cacheKey = `${host}:${sessionId}`;
+      if (partnerQueueItemsCache.has(cacheKey)) return partnerQueueItemsCache.get(cacheKey);
+      const now = Date.now();
+      const list = [];
+      for (const entry of partnerQueueMap.values()) {
+        if (now - entry.updatedAt >= AUTH_QUEUE_TTL_MS) continue;
+        if (entry.host === host && entry.targetSessionId === sessionId) {
+          list.push(Object.freeze({ ...entry }));
+        }
+      }
+      const frozen = list.length ? Object.freeze(list) : EMPTY_QUEUE_ITEMS;
+      partnerQueueItemsCache.set(cacheKey, frozen);
+      return frozen;
+    },
+    openLogin(queueKey) {
+      return partnerActions ? partnerActions.openLogin(queueKey) : Promise.resolve({ ok: false });
+    },
+    resumeSession(queueKey) {
+      return partnerActions ? partnerActions.resumeSession(queueKey) : Promise.resolve({ ok: false });
+    },
+    openSourceSession(queueKey) {
+      return partnerActions ? partnerActions.openSourceSession(queueKey) : Promise.resolve({ ok: false });
+    },
+    dismiss(queueKey) {
+      partnerActions?.dismiss(queueKey);
+    }
+  };
   ctx.inject(["uiSession", "uiSession.sessionStatus", "kodeTransport"], (scope) => scope.effect(() => {
     const { kodeTransport: transport } = scope;
     const current = scope.uiSession?.adapter?.current;
@@ -894,6 +998,7 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
     let boundNotifications;
     let offStreamState;
     let offAuthRequired;
+    let lastObservedHost = transport.current ?? "local";
     const pendingAuthReveals = /* @__PURE__ */ new Map();
     const recentAuthReveals = /* @__PURE__ */ new Map();
     const revealingAuth = /* @__PURE__ */ new Set();
@@ -904,6 +1009,7 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
       for (const [key, entry] of pendingAuthReveals) {
         if (now - entry.receivedAt >= AUTH_PENDING_TTL_MS) pendingAuthReveals.delete(key);
       }
+      if (prunePartnerQueue(now)) publishPartnerQueue();
     };
     const recordRecentAuthReveal = (dedupeKey, now) => {
       recentAuthReveals.delete(dedupeKey);
@@ -912,12 +1018,11 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
         recentAuthReveals.delete(recentAuthReveals.keys().next().value);
       }
     };
-    const revealAuthInSidebar = async ({ sessionId, host, target, loginHost }) => {
+    const revealPartnerQueuePane = async (host, sessionId) => {
       const sidebar = ctx.sidebarRight;
-      if (!sidebar || disposed || revealingAuth.has(sessionId)) return;
-      revealingAuth.add(sessionId);
+      if (!sidebar || disposed) return;
       const revealSignal = AbortSignal.any([effectController.signal, AbortSignal.timeout(AUTH_REVEAL_TIMEOUT_MS)]);
-      const matchesSession = () => !disposed && !revealSignal.aborted && document.visibilityState === "visible" && !transport.getSnapshot().switching && transport.current === host && current.getSnapshot().key === sessionId;
+      const matchesSession = () => !disposed && !revealSignal.aborted && document.visibilityState === "visible" && isWindowFocused() && !transport.getSnapshot().switching && transport.current === host && current.getSnapshot().key === sessionId && !(conflictedLease && conflictedLease.host === host && conflictedLease.sessionId === sessionId);
       try {
         await until(() => {
           if (!matchesSession()) return true;
@@ -928,14 +1033,41 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
         const existing = findAuthRevealTab(sidebar, pages, sessionId, host);
         if (!existing) {
           if (typeof sidebar.openTab !== "function") return;
-          sidebar.openTab("browser", { params: { url: target.url } });
+          sidebar.openTab("browser", { params: {} });
           ensureExpanded(sidebar);
           return;
         }
         if (sidebar.active?.()?.id !== existing.id && typeof sidebar.focus === "function") {
           sidebar.focus(existing.id);
+        }
+        ensureExpanded(sidebar);
+      } catch {
+      }
+    };
+    const revealAuthInSidebar = async ({ sessionId, host, target, loginHost }) => {
+      const sidebar = ctx.sidebarRight;
+      if (!sidebar || disposed || revealingAuth.has(sessionId)) return false;
+      revealingAuth.add(sessionId);
+      const revealSignal = AbortSignal.any([effectController.signal, AbortSignal.timeout(AUTH_REVEAL_TIMEOUT_MS)]);
+      const matchesSession = () => !disposed && !revealSignal.aborted && document.visibilityState === "visible" && !transport.getSnapshot().switching && transport.current === host && current.getSnapshot().key === sessionId;
+      try {
+        await until(() => {
+          if (!matchesSession()) return true;
+          return typeof sidebar.commandTarget !== "function" || sidebar.commandTarget(null)?.sessionId === sessionId;
+        }, revealSignal);
+        if (!matchesSession()) return false;
+        ensureExpanded(sidebar);
+        const existing = findAuthRevealTab(sidebar, pages, sessionId, host);
+        if (!existing) {
+          if (typeof sidebar.openTab !== "function") return false;
+          sidebar.openTab("browser", { params: { url: target.url } });
+          ensureExpanded(sidebar);
+          return true;
+        }
+        if (sidebar.active?.()?.id !== existing.id && typeof sidebar.focus === "function") {
+          sidebar.focus(existing.id);
           await until(() => !matchesSession() || sidebar.active?.()?.id === existing.id, revealSignal);
-          if (!matchesSession()) return;
+          if (!matchesSession()) return false;
         }
         ensureExpanded(sidebar);
         const page = await until(() => {
@@ -943,7 +1075,7 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
           const entry = pages.get(sessionId)?.get(existing.id);
           return entry?.host === host ? entry.page : void 0;
         }, revealSignal);
-        if (!page || !matchesSession()) return;
+        if (!page || !matchesSession()) return false;
         const currentUrl = page.frame?.getSnapshot?.()?.target?.url;
         const alreadyOnTarget = Boolean(
           currentUrl && (sanitizeUrl(currentUrl) === sanitizeUrl(target.url) || loginHost && hostOf(currentUrl) === loginHost)
@@ -951,7 +1083,9 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
         if (!alreadyOnTarget) {
           page.frame.loadUrl(target);
         }
+        return true;
       } catch {
+        return false;
       } finally {
         revealingAuth.delete(sessionId);
       }
@@ -962,32 +1096,104 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
       const sessionId = current.getSnapshot().key;
       if (!host || !sessionId) return;
       const key = `${host}:${sessionId}`;
+      const queuedForSource = partnerQueueMap.get(key);
+      if (queuedForSource) {
+        partnerQueueMap.delete(key);
+        publishPartnerQueue();
+        if (!pendingAuthReveals.has(key)) {
+          pendingAuthReveals.set(key, {
+            host,
+            sessionId,
+            target: queuedForSource.target,
+            loginHost: queuedForSource.loginHost || void 0,
+            dedupeKey: `${host}:${sessionId}:${queuedForSource.displayUrl}`,
+            receivedAt: queuedForSource.updatedAt
+          });
+        }
+      }
       const entry = pendingAuthReveals.get(key);
-      if (!entry) return;
-      pendingAuthReveals.delete(key);
-      const now = Date.now();
-      pruneAuthMaps(now);
-      if (now - entry.receivedAt >= AUTH_PENDING_TTL_MS) return;
-      if (recentAuthReveals.has(entry.dedupeKey)) return;
-      recordRecentAuthReveal(entry.dedupeKey, now);
-      void revealAuthInSidebar(entry);
+      if (entry) {
+        pendingAuthReveals.delete(key);
+        const now = Date.now();
+        pruneAuthMaps(now);
+        if (now - entry.receivedAt < AUTH_PENDING_TTL_MS && !recentAuthReveals.has(entry.dedupeKey)) {
+          recordRecentAuthReveal(entry.dedupeKey, now);
+          void revealAuthInSidebar(entry);
+        }
+      }
+      const canAutoRevealPane = isWindowFocused() && !(conflictedLease && conflictedLease.host === host && conflictedLease.sessionId === sessionId);
+      if (canAutoRevealPane) {
+        let needsReveal = false;
+        for (const item of partnerQueueMap.values()) {
+          if (item.host === host && item.targetSessionId === sessionId && !item.autoRevealed) {
+            item.autoRevealed = true;
+            needsReveal = true;
+          }
+        }
+        if (needsReveal) void revealPartnerQueuePane(host, sessionId);
+      }
     };
     const handleAuthRequired = (host, event) => {
       if (disposed || !event || typeof event !== "object") return;
       if (event.ephemeral !== false) return;
       if (!AUTH_CHALLENGE_CODES.has(event.code)) return;
-      if (typeof event.sessionId !== "string" || !SESSION_ID_RE.test(event.sessionId)) return;
+      const sourceSessionId = typeof event.sourceSessionId === "string" && SESSION_ID_RE.test(event.sourceSessionId) ? event.sourceSessionId : typeof event.sessionId === "string" && SESSION_ID_RE.test(event.sessionId) ? event.sessionId : "";
+      if (!sourceSessionId) return;
       const target = resolveAuthRevealTarget(event, parseAddress);
       if (!target) return;
       const now = Date.now();
       pruneAuthMaps(now);
-      const dedupeKey = `${host}:${event.sessionId}:${sanitizeUrl(target.url) ?? target.url}`;
+      const loginHost = sanitizeLoginHost(event.loginHost, target.url) || void 0;
+      const displayUrl = sanitizeUrl(target.url) ?? target.url;
+      const targetSessionId = event.partnerRoute === true && typeof event.targetSessionId === "string" && SESSION_ID_RE.test(event.targetSessionId) && event.targetSessionId !== sourceSessionId ? event.targetSessionId : void 0;
+      const isSourceVisible = host === transport.current && document.visibilityState === "visible" && !transport.getSnapshot().switching && current.getSnapshot().key === sourceSessionId;
+      if (targetSessionId && !isSourceVisible) {
+        const queueKey = `${host}:${sourceSessionId}`;
+        const existing = partnerQueueMap.get(queueKey);
+        const sameChallenge = Boolean(
+          existing && existing.targetSessionId === targetSessionId && existing.code === event.code && existing.displayUrl === displayUrl && existing.loginHost === (loginHost ?? "")
+        );
+        const nextEntry = {
+          key: queueKey,
+          host,
+          targetSessionId,
+          sourceSessionId,
+          sourceTitle: sanitizeSourceTitle(event.sourceTitle) || existing?.sourceTitle || "",
+          botId: typeof event.botId === "string" && event.botId ? event.botId : existing?.botId,
+          botName: typeof event.botName === "string" && event.botName ? sanitizeSourceTitle(event.botName) : existing?.botName,
+          code: event.code,
+          target,
+          displayUrl,
+          loginHost: loginHost ?? "",
+          idempotencyKey: sameChallenge && existing?.idempotencyKey ? existing.idempotencyKey : `partner-auth:${sourceSessionId}:${crypto.randomUUID()}`,
+          opened: sameChallenge ? Boolean(existing?.opened) : false,
+          resuming: Boolean(existing?.resuming),
+          openingSession: Boolean(existing?.openingSession),
+          error: sameChallenge ? existing?.error ?? "" : "",
+          autoRevealed: sameChallenge ? Boolean(existing?.autoRevealed) : false,
+          receivedAt: existing?.receivedAt ?? now,
+          updatedAt: now
+        };
+        partnerQueueMap.set(queueKey, nextEntry);
+        while (partnerQueueMap.size > AUTH_QUEUE_MAX_ITEMS) {
+          partnerQueueMap.delete(partnerQueueMap.keys().next().value);
+        }
+        const isTargetVisible = host === transport.current && document.visibilityState === "visible" && !transport.getSnapshot().switching && current.getSnapshot().key === targetSessionId && isWindowFocused() && !(conflictedLease && conflictedLease.host === host && conflictedLease.sessionId === targetSessionId);
+        if (isTargetVisible && !nextEntry.autoRevealed) {
+          nextEntry.autoRevealed = true;
+          publishPartnerQueue();
+          void revealPartnerQueuePane(host, targetSessionId);
+        } else {
+          publishPartnerQueue();
+        }
+        return;
+      }
+      const dedupeKey = `${host}:${sourceSessionId}:${displayUrl}`;
       if (recentAuthReveals.has(dedupeKey)) return;
-      const loginHost = typeof event.loginHost === "string" && event.loginHost ? event.loginHost : void 0;
-      const entry = { host, sessionId: event.sessionId, target, loginHost, dedupeKey, receivedAt: now };
-      const isCurrentVisible = host === transport.current && document.visibilityState === "visible" && !transport.getSnapshot().switching && current.getSnapshot().key === event.sessionId;
-      const pendingKey = `${host}:${event.sessionId}`;
-      if (!isCurrentVisible) {
+      const entry = { host, sessionId: sourceSessionId, target, loginHost, dedupeKey, receivedAt: now };
+      const pendingKey = `${host}:${sourceSessionId}`;
+      if (partnerQueueMap.delete(pendingKey)) publishPartnerQueue();
+      if (!isSourceVisible) {
         pendingAuthReveals.delete(pendingKey);
         pendingAuthReveals.set(pendingKey, entry);
         while (pendingAuthReveals.size > 32) {
@@ -998,6 +1204,121 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
       pendingAuthReveals.delete(pendingKey);
       recordRecentAuthReveal(dedupeKey, now);
       void revealAuthInSidebar(entry);
+    };
+    partnerActions = {
+      async openLogin(queueKey) {
+        const item = partnerQueueMap.get(queueKey);
+        if (!item || disposed) return { ok: false };
+        let validated;
+        try {
+          validated = validateNavigateUrl(item.target?.url, parseAddress);
+        } catch {
+          const message = translateAuthCopy(localeBinding, "\u767B\u5F55\u5730\u5740\u4E0D\u5B89\u5168\u6216\u4E0D\u652F\u6301\u5728\u4FA7\u680F\u6D4F\u89C8\u5668\u4E2D\u6253\u5F00\u3002");
+          item.error = message;
+          publishPartnerQueue();
+          return { ok: false, error: message };
+        }
+        item.error = "";
+        item.opened = true;
+        item.target = validated;
+        item.displayUrl = sanitizeUrl(validated.url) ?? validated.url;
+        publishPartnerQueue();
+        await revealAuthInSidebar({
+          sessionId: item.targetSessionId,
+          host: item.host,
+          target: validated,
+          loginHost: item.loginHost || void 0
+        });
+        return { ok: true };
+      },
+      async resumeSession(queueKey) {
+        const item = partnerQueueMap.get(queueKey);
+        if (!item || disposed) return { ok: false };
+        if (item.resuming) return { ok: true, deduplicated: true };
+        item.resuming = true;
+        item.error = "";
+        publishPartnerQueue();
+        try {
+          const signal = AbortSignal.any([effectController.signal, AbortSignal.timeout(AUTH_RESUME_TIMEOUT_MS)]);
+          const response = await transport.fetch(endpoint, {
+            method: "POST",
+            credentials: "same-origin",
+            cache: "no-store",
+            headers: { "content-type": "application/json", "x-kode-browser-agent": "1" },
+            body: JSON.stringify({
+              action: "auth-resume",
+              sessionId: item.targetSessionId,
+              targetSessionId: item.sourceSessionId,
+              idempotencyKey: item.idempotencyKey,
+              code: item.code,
+              ...item.loginHost ? { loginHost: item.loginHost } : {}
+            }),
+            signal
+          }, item.host);
+          const payload = await response.json().catch(() => ({}));
+          if (!response.ok) {
+            throw new Error(
+              typeof payload?.error === "string" && payload.error.trim() || translateAuthCopy(localeBinding, "\u65E0\u6CD5\u901A\u77E5\u539F\u4EFB\u52A1\u4F1A\u8BDD\u7EE7\u7EED\uFF0C\u8BF7\u91CD\u8BD5\u6216\u6253\u5F00\u539F\u4EFB\u52A1\u4F1A\u8BDD\u3002")
+            );
+          }
+          if (partnerQueueMap.get(queueKey) === item) partnerQueueMap.delete(queueKey);
+          pendingAuthReveals.delete(queueKey);
+          publishPartnerQueue();
+          return { ok: true, deduplicated: Boolean(payload?.deduplicated) };
+        } catch (error) {
+          if (partnerQueueMap.get(queueKey) === item) {
+            item.resuming = false;
+            item.error = typeof error?.message === "string" && error.message.trim() || translateAuthCopy(localeBinding, "\u65E0\u6CD5\u901A\u77E5\u539F\u4EFB\u52A1\u4F1A\u8BDD\u7EE7\u7EED\uFF0C\u8BF7\u91CD\u8BD5\u6216\u6253\u5F00\u539F\u4EFB\u52A1\u4F1A\u8BDD\u3002");
+            publishPartnerQueue();
+          }
+          return { ok: false, error: item.error };
+        }
+      },
+      async openSourceSession(queueKey) {
+        const item = partnerQueueMap.get(queueKey);
+        if (!item || disposed) return { ok: false };
+        if (item.openingSession) return { ok: true };
+        if (typeof transport.select !== "function") {
+          const message = translateAuthCopy(localeBinding, "\u65E0\u6CD5\u6253\u5F00\u539F\u4EFB\u52A1\u4F1A\u8BDD\uFF0C\u8BF7\u91CD\u8BD5\u3002");
+          item.error = message;
+          publishPartnerQueue();
+          return { ok: false, error: message };
+        }
+        item.openingSession = true;
+        item.error = "";
+        publishPartnerQueue();
+        const seededReveal = {
+          host: item.host,
+          sessionId: item.sourceSessionId,
+          target: item.target,
+          loginHost: item.loginHost || void 0,
+          dedupeKey: `${item.host}:${item.sourceSessionId}:${item.displayUrl}`,
+          receivedAt: Date.now()
+        };
+        const hadPending = pendingAuthReveals.has(queueKey);
+        if (!hadPending) pendingAuthReveals.set(queueKey, seededReveal);
+        try {
+          await transport.select(item.host, { sessionId: item.sourceSessionId, resume: true });
+          if (partnerQueueMap.get(queueKey) === item) {
+            partnerQueueMap.delete(queueKey);
+            publishPartnerQueue();
+          }
+          return { ok: true };
+        } catch (error) {
+          if (pendingAuthReveals.get(queueKey) === seededReveal) pendingAuthReveals.delete(queueKey);
+          if (partnerQueueMap.get(queueKey) === item) {
+            item.openingSession = false;
+            item.error = typeof error?.message === "string" && error.message.trim() || translateAuthCopy(localeBinding, "\u65E0\u6CD5\u6253\u5F00\u539F\u4EFB\u52A1\u4F1A\u8BDD\uFF0C\u8BF7\u91CD\u8BD5\u3002");
+            publishPartnerQueue();
+          }
+          return { ok: false, error: item.error };
+        }
+      },
+      dismiss(queueKey) {
+        const removed = partnerQueueMap.delete(queueKey);
+        pendingAuthReveals.delete(queueKey);
+        if (removed) publishPartnerQueue();
+      }
     };
     const unbindNotifications = () => {
       offStreamState?.();
@@ -1056,6 +1377,10 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
     const syncForeground = () => {
       bindNotifications();
       const host = transport.current;
+      if ((host ?? "local") !== lastObservedHost) {
+        lastObservedHost = host ?? "local";
+        publishPartnerQueue();
+      }
       const browserVisible = document.visibilityState === "visible" && !transport.getSnapshot().switching;
       const candidate = browserVisible ? current.getSnapshot().key : void 0;
       if (conflictedLease && (conflictedLease.sessionId !== candidate || conflictedLease.host !== host)) {
@@ -1140,6 +1465,9 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
       notificationsFork?.dispose?.();
       unbindNotifications();
       conflictedLease = void 0;
+      partnerActions = null;
+      partnerQueueMap.clear();
+      publishPartnerQueue();
       pendingAuthReveals.clear();
       recentAuthReveals.clear();
       revealingAuth.clear();
@@ -1153,12 +1481,14 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
       if (activeTransport === transport) activeTransport = void 0;
     };
   }, "kode.browser-agent"));
-  return (sessionId, { tabId, signal }, page) => {
+  const register = (sessionId, { tabId, signal }, page) => {
     if (!tabId || !signal || signal.aborted) return page;
     let tabs = pages.get(sessionId);
     if (!tabs) pages.set(sessionId, tabs = /* @__PURE__ */ new Map());
-    const entry = { page, host: activeTransport?.current ?? "local" };
+    const host = activeTransport?.current ?? "local";
+    const entry = { page, host };
     tabs.set(tabId, entry);
+    if (partnerQueueMap.delete(`${host}:${sessionId}`)) publishPartnerQueue();
     clearConflict?.(sessionId);
     resync?.();
     signal.addEventListener("abort", () => {
@@ -1169,6 +1499,8 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
     }, { once: true });
     return page;
   };
+  register.partnerAuthQueue = partnerAuthQueue;
+  return register;
 }
 
 // packages/browser/page-source.js
@@ -1712,6 +2044,216 @@ function createNativeBrowserPage(options, native, sessionId) {
   return { frame, presentation };
 }
 
+// packages/browser/partner-auth-queue.js
+var STYLE_TAG_ID = "@kode/dsh-browser/PartnerAuthQueue.css";
+var PARTNER_AUTH_QUEUE_CSS = [
+  ".kode-browser-auth-queue{flex:none;display:flex;flex-direction:column;gap:6px;padding:8px 10px;border-bottom:.5px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);max-height:220px;overflow-y:auto}",
+  ".kode-browser-auth-head{display:flex;align-items:center;gap:6px;font:var(--dsw-font-xxs-12);font-weight:500;color:var(--dsw-alias-label-primary)}",
+  ".kode-browser-auth-dot{width:6px;height:6px;border-radius:999px;flex:none;background:var(--dsw-alias-state-warn-primary, var(--dsw-alias-state-business-primary))}",
+  ".kode-browser-auth-list{display:flex;flex-direction:column;gap:6px}",
+  ".kode-browser-auth-item{display:flex;flex-direction:column;gap:5px;padding:7px 8px;border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-base);border:.5px solid var(--dsw-alias-border-l2)}",
+  '.kode-browser-auth-item[data-opened="1"]{border-color:color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, var(--dsw-alias-border-l2))}',
+  ".kode-browser-auth-row{display:flex;align-items:center;gap:6px;min-width:0}",
+  ".kode-browser-auth-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--dsw-font-xxs-12);font-weight:500;color:var(--dsw-alias-label-primary)}",
+  ".kode-browser-auth-badge{flex:none;font:var(--dsw-font-xxxs-11);padding:1px 6px;border-radius:999px;background:var(--dsw-alias-state-warn-tertiary);color:var(--dsw-alias-label-secondary)}",
+  ".kode-browser-auth-dismiss{flex:none;width:20px;height:20px;padding:0;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:14px;line-height:1}",
+  ".kode-browser-auth-dismiss:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}",
+  ".kode-browser-auth-target{font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+  ".kode-browser-auth-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding-top:1px}",
+  ".kode-browser-auth-btn{height:24px;padding:0 8px;border-radius:var(--dsw-radius-sm);font:var(--dsw-font-xxxs-11);cursor:pointer;border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}",
+  '.kode-browser-auth-btn[data-variant="primary"]{background:var(--dsw-alias-state-business-primary);border-color:transparent;color:#fff}',
+  '.kode-browser-auth-btn[data-variant="ghost"]{background:transparent;border-color:transparent;color:var(--dsw-alias-label-secondary)}',
+  ".kode-browser-auth-btn:disabled{opacity:.55;cursor:default}",
+  ".kode-browser-auth-error{font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);padding:4px 6px;border-radius:var(--dsw-radius-sm);overflow-wrap:anywhere}"
+].join("");
+function ensurePartnerAuthQueueStyle() {
+  if (typeof document === "undefined" || !document.head) return;
+  if (document.querySelector(`style[data-plugin-css=${JSON.stringify(STYLE_TAG_ID)}]`) !== null) return;
+  const tag = document.createElement("style");
+  tag.dataset.plugin = "@kode/dsh-browser";
+  tag.dataset.pluginCss = STYLE_TAG_ID;
+  tag.textContent = PARTNER_AUTH_QUEUE_CSS;
+  document.head.appendChild(tag);
+}
+function interpolateCopy(template, params) {
+  return params ? String(template).replace(/\{(\w+)\}/g, (match, key) => Object.hasOwn(params, key) ? String(params[key]) : match) : String(template);
+}
+function createCopyTranslator(locale) {
+  return (key, params) => {
+    if (typeof locale?.t === "function") {
+      try {
+        const translated = locale.t(key, params);
+        if (typeof translated === "string" && translated) return translated;
+      } catch {
+      }
+    }
+    return interpolateCopy(key, params);
+  };
+}
+function formatTargetLabel(item) {
+  const host = typeof item.loginHost === "string" ? item.loginHost.trim() : "";
+  const url = typeof item.displayUrl === "string" ? item.displayUrl.trim() : "";
+  if (host && url) {
+    try {
+      const parsed = new URL(url);
+      if (parsed.hostname === host) return url;
+    } catch {
+    }
+    return `${host} \xB7 ${url}`;
+  }
+  return host || url;
+}
+function emptySubscribe() {
+  return () => {
+  };
+}
+function zeroRevision() {
+  return 0;
+}
+function createPartnerAuthQueueComponent(React, defaultPrimitives) {
+  const h = React.createElement;
+  return function PartnerAuthQueue({ controller, sessionId, primitives = defaultPrimitives }) {
+    const Button = primitives?.Button;
+    const renderActionButton = ({ variant, disabled, action, onClick, label }) => {
+      if (typeof Button === "function") {
+        return h(Button, {
+          type: "button",
+          size: "sm",
+          variant,
+          disabled,
+          "data-kode-partner-auth-action": action,
+          onClick
+        }, label);
+      }
+      return h("button", {
+        type: "button",
+        className: "kode-browser-auth-btn",
+        "data-variant": variant,
+        "data-kode-partner-auth-action": action,
+        disabled,
+        onClick
+      }, label);
+    };
+    ensurePartnerAuthQueueStyle();
+    React.useSyncExternalStore(
+      controller?.subscribe ?? emptySubscribe,
+      controller?.getSnapshot ?? zeroRevision,
+      controller?.getSnapshot ?? zeroRevision
+    );
+    React.useSyncExternalStore(
+      controller?.locale?.subscribe ?? emptySubscribe,
+      controller?.locale?.revision ?? zeroRevision,
+      controller?.locale?.revision ?? zeroRevision
+    );
+    const items = typeof controller?.getItems === "function" ? controller.getItems(sessionId) : [];
+    if (!items.length) return null;
+    const t = createCopyTranslator(controller?.locale);
+    return h(
+      "section",
+      {
+        className: "kode-browser-auth-queue",
+        role: "region",
+        "aria-label": t("\u5B50\u4F1A\u8BDD\u6D4F\u89C8\u5668\u5F85\u6388\u6743\u961F\u5217"),
+        "data-kode-partner-auth-queue": "",
+        "data-count": String(items.length)
+      },
+      h(
+        "div",
+        { className: "kode-browser-auth-head" },
+        h("span", { className: "kode-browser-auth-dot", "aria-hidden": true }),
+        h("span", null, t("\u5B50\u4F1A\u8BDD\u5F85\u6388\u6743\uFF08{count}\uFF09", { count: items.length }))
+      ),
+      h(
+        "div",
+        { className: "kode-browser-auth-list" },
+        items.map((item) => {
+          const title = item.sourceTitle || t("\u672A\u547D\u540D\u4F1A\u8BDD");
+          const targetLabel = formatTargetLabel(item);
+          const busy = Boolean(item.resuming || item.openingSession);
+          return h(
+            "div",
+            {
+              key: item.key,
+              className: "kode-browser-auth-item",
+              "data-kode-partner-auth-item": item.sourceSessionId,
+              "data-opened": item.opened ? "1" : "0"
+            },
+            h(
+              "div",
+              { className: "kode-browser-auth-row" },
+              h("span", { className: "kode-browser-auth-title", title }, title),
+              h(
+                "span",
+                { className: "kode-browser-auth-badge" },
+                item.code === "CAPTCHA_REQUIRED" ? t("\u9700\u5B8C\u6210\u9A8C\u8BC1") : t("\u9700\u767B\u5F55\u6388\u6743")
+              ),
+              h("button", {
+                type: "button",
+                className: "kode-browser-auth-dismiss",
+                "aria-label": t("\u5FFD\u7565"),
+                title: t("\u5FFD\u7565"),
+                "data-kode-partner-auth-action": "dismiss",
+                disabled: busy,
+                onClick: () => controller.dismiss(item.key)
+              }, "\xD7")
+            ),
+            targetLabel && h("div", {
+              className: "kode-browser-auth-target",
+              title: item.displayUrl || targetLabel
+            }, targetLabel),
+            h(
+              "div",
+              { className: "kode-browser-auth-actions" },
+              renderActionButton({
+                variant: item.opened ? "outline" : "primary",
+                disabled: busy,
+                action: "login",
+                onClick: () => {
+                  void controller.openLogin(item.key);
+                },
+                label: t("\u53BB\u767B\u5F55/\u6388\u6743")
+              }),
+              renderActionButton({
+                variant: item.opened ? "primary" : "outline",
+                disabled: busy,
+                action: "resume",
+                onClick: () => {
+                  void controller.resumeSession(item.key);
+                },
+                label: item.resuming ? t("\u6B63\u5728\u901A\u77E5\u7EE7\u7EED\u2026") : t("\u6211\u5DF2\u6388\u6743\uFF0C\u7EE7\u7EED")
+              }),
+              renderActionButton({
+                variant: "ghost",
+                disabled: busy,
+                action: "open-session",
+                onClick: () => {
+                  void controller.openSourceSession(item.key);
+                },
+                label: t("\u6253\u5F00\u539F\u4EFB\u52A1\u4F1A\u8BDD")
+              })
+            ),
+            item.error && h("div", {
+              className: "kode-browser-auth-error",
+              role: "alert",
+              "data-kode-partner-auth-error": ""
+            }, item.error)
+          );
+        })
+      )
+    );
+  };
+}
+var componentCache = /* @__PURE__ */ new WeakMap();
+function renderPartnerAuthQueue(React, primitives, controller, sessionId) {
+  if (!React || !controller || !sessionId) return null;
+  let Component = componentCache.get(React);
+  if (!Component) {
+    Component = createPartnerAuthQueueComponent(React, primitives);
+    componentCache.set(React, Component);
+  }
+  return React.createElement(Component, { controller, sessionId, primitives });
+}
+
 return module.exports; })();
 var module = { exports: {} };
 		var exports = module.exports;
@@ -2006,6 +2548,7 @@ var module = { exports: {} };
 						role: "alert",
 						children: t(`error.${failure}`)
 					}),
+					props.partnerAuthQueue && kodeBrowserPage.renderPartnerAuthQueue(react, _deepseek_ai_dsh_client_ui_primitives, props.partnerAuthQueue, props.sessionId),
 					(0, react_jsx_runtime.jsxs)("div", {
 						className: Browser_module_css_default.content,
 						"aria-busy": frame.loading,
@@ -3316,6 +3859,7 @@ var module = { exports: {} };
 				...browserDefinition(t),
 				keepMounted: desktop !== void 0
 			}), "ui-sidebar-browser.type");
+			const registerAgentPage = kodeBrowserPage.installSidebarBrowserAgent(ctx, parseBrowserAddress);
 			const installFrames = (scope, factory) => {
 				const controllers = /* @__PURE__ */ new Map();
 				scope.effect(() => async () => {
@@ -3335,12 +3879,13 @@ var module = { exports: {} };
 							return existing;
 						}
 						const controller = createBrowserControllers(actions, factory(sessionId), (tabId) => openTabs.getSnapshot().some((tab) => tab.sessionId === sessionId && tab.tabId === tabId));
+						controller.sessionId = sessionId;
+						controller.partnerAuthQueue = registerAgentPage.partnerAuthQueue;
 						controllers.set(sessionId, controller);
 						return controller;
 					}
 				}, BrowserBody)), "ui-sidebar-browser.body");
 			};
-			const registerAgentPage = kodeBrowserPage.installSidebarBrowserAgent(ctx, parseBrowserAddress);
 			if (desktop === void 0) installFrames(ctx, kodeBrowserPage.createBrowserPageFactory(registerAgentPage));
 			else ctx.inject(["workspaces"], (scope) => {
 				installFrames(scope, (sessionId) => (options) => registerAgentPage(sessionId, options, createElectronPage(options, desktop, (signal) => browserWorkspace(scope.workspaces.list, sessionId, signal))));

@@ -1124,3 +1124,262 @@ test('legacy web host without SSE wake channel or desktop browser does not start
   tab.abort()
   assert.deepEqual(calls, ['poll', 'release'])
 })
+
+test('partner main session queues multiple child auth requests in FIFO order, validates URLs, resumes idempotently, supports fallback open-session, and preserves 409 yield', { timeout: 5000 }, async t => {
+  const current = observable({ key: 'partner-main' })
+  const statusStore = observable(new Map([['partner-main', { running: false }]]))
+  const hostState = observable({ current: 'local', switching: false })
+  let focused = true
+  const doc = new EventTarget()
+  doc.visibilityState = 'visible'
+  doc.hasFocus = () => focused
+  const win = new EventTarget()
+  Object.defineProperties(globalThis, {
+    document: { value: doc, configurable: true },
+    window: { value: win, configurable: true },
+    location: { value: new URL('https://dsh.example/'), configurable: true },
+  })
+  const authListeners = new Set()
+  const notifications = {
+    supports: () => false,
+    onBrowserAgentCommand: () => () => {},
+    onStreamState: () => () => {},
+    onBrowserAuthRequired: fn => { authListeners.add(fn); return () => authListeners.delete(fn) },
+  }
+  const emitAuth = (host, event) => { for (const fn of authListeners) fn(host, event) }
+
+  let failResumeOnce = true
+  let deferResume = null
+  let failSelectOnce = false
+  let pollConflict = false
+  const resumeCalls = []
+  const pollCalls = []
+  const selectedSessions = []
+  const transport = {
+    get current() { return hostState.getSnapshot().current },
+    getSnapshot: hostState.getSnapshot,
+    subscribe: hostState.subscribe,
+    async select(host, target) {
+      if (failSelectOnce) {
+        failSelectOnce = false
+        throw new Error('目标会话暂不可用')
+      }
+      selectedSessions.push({ host, ...target })
+      current.set({ key: target.sessionId })
+    },
+    async fetch(_path, init, host) {
+      const body = JSON.parse(init.body)
+      if (body.action === 'poll') {
+        pollCalls.push(body)
+        if (pollConflict) return new Response(JSON.stringify({ error: 'conflict' }), { status: 409 })
+        return Response.json({ command: null, nonBlocking: true })
+      }
+      if (body.action === 'auth-resume') {
+        resumeCalls.push({ host, ...body })
+        if (deferResume) await deferResume.promise
+        if (failResumeOnce) {
+          failResumeOnce = false
+          return Response.json({ error: '原任务会话暂时不可达' }, { status: 502 })
+        }
+        return Response.json({ ok: true, deduplicated: false })
+      }
+      return new Response(null, { status: 204 })
+    },
+  }
+  const openedTabs = []
+  const loadedUrls = []
+  const bySession = new Map()
+  const sessionState = sid => {
+    let s = bySession.get(sid)
+    if (!s) bySession.set(sid, s = { expanded: false, tabs: [], active: null })
+    return s
+  }
+  let boundRef
+  const sidebarRight = {
+    commandTarget: () => ({ sessionId: current.getSnapshot().key }),
+    isExpanded: () => sessionState(current.getSnapshot().key).expanded,
+    toggleExpanded: () => { const s = sessionState(current.getSnapshot().key); s.expanded = !s.expanded },
+    active: () => sessionState(current.getSnapshot().key).active,
+    tabsIn: sid => sessionState(sid).tabs,
+    focus: id => {
+      const s = sessionState(current.getSnapshot().key)
+      s.active = s.tabs.find(tab => tab.id === id) ?? s.active
+    },
+    openTab(kind, opts = {}) {
+      const sid = current.getSnapshot().key
+      const s = sessionState(sid)
+      const next = { id: `browser-${s.tabs.length + 1}`, kind }
+      s.tabs.push(next)
+      s.active = next
+      let currentUrl = opts?.params?.url
+      openedTabs.push({ sessionId: sid, kind, url: currentUrl })
+      boundRef(sid, { tabId: next.id, signal: new AbortController().signal }, {
+        frame: {
+          agentReady: true,
+          getSnapshot: () => ({ target: currentUrl ? { url: currentUrl } : undefined, loading: false }),
+          loadUrl(target) {
+            currentUrl = target.url
+            loadedUrls.push({ sessionId: sid, tabId: next.id, url: target.url })
+          },
+        },
+      })
+    },
+  }
+  let cleanup
+  const scope = {
+    uiSession: { adapter: { current }, sessionStatus: statusStore },
+    kodeTransport: transport,
+    kodeNotifications: notifications,
+    effect(install) { cleanup = install() },
+  }
+  let blockHost = ''
+  const parseAddress = (href, origin) => {
+    const parsed = new URL(href)
+    if (parsed.origin === origin || (blockHost && parsed.hostname === blockHost)) return { ok: false, reason: 'application-origin' }
+    return { ok: true, target: { kind: parsed.protocol === 'https:' ? 'https' : 'http', url: parsed.href, title: parsed.hostname } }
+  }
+  boundRef = installSidebarBrowserAgent(
+    { inject(_names, install) { install(scope) }, sidebarRight },
+    parseAddress,
+  )
+  const queue = boundRef.partnerAuthQueue
+  t.after(() => {
+    cleanup?.()
+    delete globalThis.document
+    delete globalThis.window
+    delete globalThis.location
+  })
+  const flush = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)) }
+
+  // 1. Ephemeral or forbidden-origin partner events are ignored fail-closed
+  emitAuth('local', {
+    sessionId: 'child-ephemeral', sourceSessionId: 'child-ephemeral', targetSessionId: 'partner-main',
+    partnerRoute: true, code: 'AUTH_REQUIRED', ephemeral: true,
+    url: 'https://sso.example.com/login', loginHost: 'sso.example.com',
+  })
+  emitAuth('local', {
+    sessionId: 'child-dsh', sourceSessionId: 'child-dsh', targetSessionId: 'partner-main',
+    partnerRoute: true, code: 'AUTH_REQUIRED', ephemeral: false,
+    url: 'https://dsh.example/secret', loginHost: 'dsh.example',
+  })
+  await flush()
+  assert.equal(queue.getItems('partner-main').length, 0)
+
+  // 2. Two child sessions queue in FIFO order without overwriting; repeat for child-1 dedupes in place
+  emitAuth('local', {
+    sessionId: 'child-1', sourceSessionId: 'child-1', targetSessionId: 'partner-main',
+    partnerRoute: true, sourceTitle: '拉取需求单', code: 'AUTH_REQUIRED', ephemeral: false,
+    url: 'https://sso-a.example.com/login?ticket=secret',
+    requestedUrl: 'https://wiki.example.com/doc?token=secret',
+    loginHost: 'sso-a.example.com',
+  })
+  emitAuth('local', {
+    sessionId: 'child-2', sourceSessionId: 'child-2', targetSessionId: 'partner-main',
+    partnerRoute: true, sourceTitle: '核对审批流', code: 'CAPTCHA_REQUIRED', ephemeral: false,
+    url: 'https://verify-b.example.com/captcha',
+    requestedUrl: null,
+    loginHost: 'verify-b.example.com',
+  })
+  emitAuth('local', {
+    sessionId: 'child-1', sourceSessionId: 'child-1', targetSessionId: 'partner-main',
+    partnerRoute: true, sourceTitle: '拉取需求单', code: 'AUTH_REQUIRED', ephemeral: false,
+    url: 'https://sso-a.example.com/login?ticket=secret2',
+    requestedUrl: 'https://wiki.example.com/doc?token=secret2',
+    loginHost: 'sso-a.example.com',
+  })
+  await flush()
+  const items = queue.getItems('partner-main')
+  assert.deepEqual(items.map(i => i.sourceSessionId), ['child-1', 'child-2'])
+  assert.equal(items[0].displayUrl, 'https://wiki.example.com/doc')
+  assert.equal(items[0].loginHost, 'sso-a.example.com')
+  assert.equal(sessionState('partner-main').expanded, true)
+  // Auto-revealing the queue pane opens an idle browser tab without navigating away prematurely
+  assert.equal(openedTabs.length, 1)
+  assert.equal(openedTabs[0].url, undefined)
+  assert.equal(loadedUrls.length, 0)
+
+  // 3. "去登录/授权" re-validates URL safety, then loads login URL in partner main shared browser & marks opened
+  blockHost = 'wiki.example.com'
+  const blockedRes = await queue.openLogin('local:child-1')
+  assert.equal(blockedRes.ok, false)
+  assert.match(queue.getItems('partner-main')[0].error, /不安全|不支持/)
+  assert.equal(loadedUrls.length, 0)
+
+  blockHost = ''
+  const openRes = await queue.openLogin('local:child-1')
+  assert.equal(openRes.ok, true)
+  assert.equal(loadedUrls.at(-1).sessionId, 'partner-main')
+  assert.equal(loadedUrls.at(-1).url, 'https://wiki.example.com/doc?token=secret2')
+  assert.equal(queue.getItems('partner-main')[0].opened, true)
+
+  // 4. "我已授权，继续" fails -> retains item with error; retry uses SAME idempotencyKey and concurrent clicks dedupe
+  const firstKey = queue.getItems('partner-main')[0].idempotencyKey
+  const failedResume = await queue.resumeSession('local:child-1')
+  assert.equal(failedResume.ok, false)
+  assert.match(queue.getItems('partner-main')[0].error, /不可达/)
+  assert.equal(queue.getItems('partner-main').length, 2)
+
+  let releaseDefer
+  deferResume = { promise: new Promise(resolve => { releaseDefer = resolve }) }
+  const firstAttempt = queue.resumeSession('local:child-1')
+  const secondClick = await queue.resumeSession('local:child-1')
+  assert.deepEqual(secondClick, { ok: true, deduplicated: true })
+  releaseDefer()
+  deferResume = null
+  const succeeded = await firstAttempt
+  assert.equal(succeeded.ok, true)
+  assert.equal(resumeCalls.length, 2)
+  assert.equal(resumeCalls[0].idempotencyKey, firstKey)
+  assert.equal(resumeCalls[1].idempotencyKey, firstKey)
+  assert.deepEqual(queue.getItems('partner-main').map(i => i.sourceSessionId), ['child-2'])
+
+  // 5. "打开原任务会话" fallback: error keeps item, success calls transport.select and clears queue
+  failSelectOnce = true
+  const failedOpen = await queue.openSourceSession('local:child-2')
+  assert.equal(failedOpen.ok, false)
+  assert.match(queue.getItems('partner-main')[0].error, /暂不可用/)
+  assert.equal(queue.getItems('partner-main').length, 1)
+
+  const openedOrig = await queue.openSourceSession('local:child-2')
+  assert.equal(openedOrig.ok, true)
+  assert.deepEqual(selectedSessions, [{ host: 'local', sessionId: 'child-2', resume: true }])
+  assert.equal(queue.getItems('partner-main').length, 0)
+
+  // 6. Direct switch to sourceSessionId & manual dismiss both clear partner main queue
+  current.set({ key: 'partner-main' })
+  await flush()
+  emitAuth('local', {
+    sessionId: 'child-3', sourceSessionId: 'child-3', targetSessionId: 'partner-main',
+    partnerRoute: true, sourceTitle: '直接切入测试', code: 'AUTH_REQUIRED', ephemeral: false,
+    url: 'https://sso-c.example.com/login', loginHost: 'sso-c.example.com',
+  })
+  emitAuth('local', {
+    sessionId: 'child-4', sourceSessionId: 'child-4', targetSessionId: 'partner-main',
+    partnerRoute: true, sourceTitle: '手动忽略测试', code: 'AUTH_REQUIRED', ephemeral: false,
+    url: 'https://sso-d.example.com/login', loginHost: 'sso-d.example.com',
+  })
+  await flush()
+  assert.deepEqual(queue.getItems('partner-main').map(i => i.sourceSessionId), ['child-3', 'child-4'])
+  queue.dismiss('local:child-4')
+  assert.deepEqual(queue.getItems('partner-main').map(i => i.sourceSessionId), ['child-3'])
+
+  current.set({ key: 'child-3' })
+  await flush()
+  assert.equal(queue.getItems('partner-main').length, 0, 'switching directly into child-3 clears it from partner main queue')
+
+  // 7. Partner auth event on unfocused/409-yielded window does NOT break 409 yield
+  pollConflict = true
+  current.set({ key: 'partner-main-conflict' })
+  await flush()
+  const pollsBefore = pollCalls.filter(c => c.sessionId === 'partner-main-conflict').length
+  focused = false
+  emitAuth('local', {
+    sessionId: 'child-5', sourceSessionId: 'child-5', targetSessionId: 'partner-main-conflict',
+    partnerRoute: true, sourceTitle: '失焦冲突窗口', code: 'AUTH_REQUIRED', ephemeral: false,
+    url: 'https://sso-e.example.com/login', loginHost: 'sso-e.example.com',
+  })
+  await flush()
+  assert.equal(queue.getItems('partner-main-conflict').length, 1, 'still enqueues for when user views window')
+  assert.equal(openedTabs.some(tab => tab.sessionId === 'partner-main-conflict'), false, 'unfocused/409 window does not auto-open browser tab')
+  assert.equal(pollCalls.filter(c => c.sessionId === 'partner-main-conflict').length, pollsBefore, '409 yield semantics remain intact')
+})
