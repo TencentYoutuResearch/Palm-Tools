@@ -125,14 +125,14 @@
   .inbox-trigger:hover, .inbox-trigger[aria-expanded="true"] { background: color-mix(in srgb, currentColor 8%, transparent); }
   .inbox-trigger.compact { width: 36px; height: 36px; justify-content: center; padding: 0; }
   .compact .badge { position: absolute; top: 7px; right: 7px; width: 7px; height: 7px;
-    padding: 0; font-size: 0; background: var(--accent, #6088ed); box-shadow: 0 0 0 2px var(--bg, Canvas); }
+    padding: 0; font-size: 0; background: var(--acc); box-shadow: 0 0 0 2px var(--bg-dialog); }
   .badge { margin-inline-start: auto; border-radius: 999px; padding: 0 7px; line-height: 18px;
-    background: color-mix(in srgb, var(--accent, #6088ed) 18%, transparent); font-variant-numeric: tabular-nums; }
+    background: color-mix(in srgb, var(--acc) 18%, transparent); font-variant-numeric: tabular-nums; }
   .drawer { position: fixed; z-index: 30; top: 52px; left: 8px; width: min(430px, calc(100vw - 16px)); max-height: calc(100vh - 65px); overflow: auto;
-    padding: 14px; border: 1px solid var(--border, #777); border-radius: 10px; background: var(--bg, Canvas); color: var(--fg, CanvasText);
+    padding: 14px; border: 1px solid var(--bd-default); border-radius: 10px; background: var(--bg-dialog); color: var(--fg-primary);
     box-shadow: 0 8px 30px #0004; }
   header { display: flex; justify-content: space-between; align-items: center; }
-  article { display: grid; gap: 7px; padding: 12px 0; border-bottom: 1px solid var(--border, #777); overflow-wrap: anywhere; }
+  article { display: grid; gap: 7px; padding: 12px 0; border-bottom: 1px solid var(--bd-default); overflow-wrap: anywhere; }
   article > button { justify-self: start; }
   small, li span { opacity: .75; }
   p, ul { margin: 0; }

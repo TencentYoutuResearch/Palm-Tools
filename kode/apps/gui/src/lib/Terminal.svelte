@@ -1832,7 +1832,7 @@
   }
   /*
    * xterm.css 默认给 .xterm-viewport 设 background-color:#000(纯黑),
-   * 与本应用 dark 底色 var(--bg-base)=#0D0F0E 不完全一致,且 canvas 只覆盖
+   * 与本应用 dark 底色 var(--bg-base)=#151517 不完全一致,且 canvas 只覆盖
    * 字符单元格区域、不覆盖 viewport 全部像素 —— gutter / 边缘缝隙会露底。
    * 显式对齐成 var(--bg-base),消除缝隙处的色差与潜在网格泄漏。
    */
@@ -2014,6 +2014,6 @@
   .term-search .nav:hover,
   .term-search .close:hover {
     background: color-mix(in srgb, var(--fg-secondary) 12%, transparent);
-    color: var(--fg);
+    color: var(--fg-primary);
   }
 </style>

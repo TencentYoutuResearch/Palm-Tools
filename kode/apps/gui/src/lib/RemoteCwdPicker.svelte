@@ -172,8 +172,8 @@
     max-height: 78vh;
     display: flex;
     flex-direction: column;
-    background: var(--bg-elevated);
-    border-radius: var(--rad-lg);
+    background: var(--bg-dialog);
+    border-radius: var(--rad-xl);
     box-shadow: var(--sh-modal);
     color: var(--fg-primary);
     font-family: var(--font-ui);
@@ -286,7 +286,7 @@
     font-size: var(--fs-sm);
   }
   .err {
-    color: var(--st-err, #ef4444);
+    color: var(--st-err);
     margin: var(--sp-2);
     font-size: var(--fs-sm);
   }
@@ -309,8 +309,8 @@
     gap: 6px;
   }
   button.primary {
-    background: var(--acc);
-    color: var(--bg-primary);
+    background: var(--action);
+    color: var(--fg-on-accent);
     border: none;
     border-radius: var(--rad-sm);
     padding: 6px 12px;

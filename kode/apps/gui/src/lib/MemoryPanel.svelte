@@ -868,7 +868,7 @@
   .panel {
     width: min(1080px, 92vw);
     height: 100vh;
-    background: var(--bg-elevated);
+    background: var(--bg-dialog);
     color: var(--fg-primary);
     display: flex;
     flex-direction: column;

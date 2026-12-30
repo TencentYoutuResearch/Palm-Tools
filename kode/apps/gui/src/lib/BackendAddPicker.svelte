@@ -279,7 +279,7 @@
     border: 1px solid transparent;
     transition: all var(--t-fast);
   }
-  .btn.primary { background: var(--acc); color: var(--fg-on-accent); }
+  .btn.primary { background: var(--action); color: var(--fg-on-accent); }
   .btn.primary:hover:not(:disabled) { background: var(--acc-hover); }
   .btn.ghost {
     background: transparent;

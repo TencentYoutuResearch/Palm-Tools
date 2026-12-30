@@ -393,7 +393,7 @@
   }
   .btn:hover { background: var(--bg-tab-hover); color: var(--fg-primary); }
   .btn.primary {
-    background: var(--acc);
+    background: var(--action);
     color: var(--fg-on-accent);
     border-color: var(--acc);
   }
@@ -425,7 +425,7 @@
   }
   .seg-btn:hover { background: var(--bg-tab-hover); color: var(--fg-primary); }
   .seg-btn.active {
-    background: var(--acc);
+    background: var(--action);
     color: var(--fg-on-accent);
     border-color: var(--acc);
     font-weight: var(--fw-med);

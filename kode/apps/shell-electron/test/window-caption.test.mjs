@@ -99,14 +99,14 @@ test('DSH caption color drives native caption buttons with a readable symbol col
   })
   assert.deepEqual(windowsTitleBarOverlayForColor('rgb(27, 27, 28)'), {
     color: 'rgb(27, 27, 28)',
-    symbolColor: '#edefeb',
+    symbolColor: '#F2F3F5',
     height: 32,
   })
   assert.equal(windowsTitleBarOverlayForColor('transparent'), null)
   assert.equal(windowsTitleBarOverlayForColor('rgba(0, 0, 0, 0)'), null)
   assert.deepEqual(windowsTitleBarOverlayForTheme(false), {
-    color: '#f7f7f3',
-    symbolColor: '#171a18',
+    color: '#FFFFFF',
+    symbolColor: '#17191F',
     height: 32,
   })
 })

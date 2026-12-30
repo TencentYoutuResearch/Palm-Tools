@@ -1160,7 +1160,7 @@
   button.icon { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; background: transparent; }
   button.icon.danger:hover:not(:disabled) { color: var(--st-err); }
   button.selected { border-color: var(--acc); background: var(--acc-soft); }
-  button.primary { border-color: var(--acc); background: var(--acc); color: var(--fg-on-accent); }
+  button.primary { border-color: var(--acc); background: var(--action); color: var(--fg-on-accent); }
   button:focus-visible, textarea:focus-visible { outline: 2px solid var(--bd-focus); outline-offset: 2px; }
   .error { margin: 0; padding: 6px 20px; color: var(--st-err); font-size: var(--fs-sm); }
   .composer { display: flex; flex-direction: column; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--bd-default); }

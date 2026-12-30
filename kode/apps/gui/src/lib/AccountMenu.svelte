@@ -111,8 +111,8 @@
     width: 248px;
     padding: 6px;
     border: 1px solid var(--bd-default);
-    border-radius: var(--rad-md);
-    background: var(--bg-elevated);
+    border-radius: 11px;
+    background: color-mix(in srgb, var(--bg-dialog) 92%, transparent); backdrop-filter: var(--blur-modal);
     box-shadow: var(--sh-modal);
     color: var(--fg-primary);
     font: var(--fs-sm) var(--font-ui);
@@ -120,7 +120,7 @@
     outline: none;
   }
   .identity { display: flex; align-items: center; gap: 10px; padding: 8px; }
-  .avatar { display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; border-radius: var(--rad-sm); background: var(--acc); color: var(--fg-on-accent); font-weight: 700; object-fit: cover; }
+  .avatar { display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; border-radius: var(--rad-sm); background: var(--action); color: var(--fg-on-accent); font-weight: 700; object-fit: cover; }
   .avatar.empty { background: var(--bg-input); color: var(--fg-tertiary); }
   .identity-copy { display: grid; min-width: 0; gap: 2px; }
   .identity-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

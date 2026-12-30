@@ -232,7 +232,7 @@
   .retry { margin-top: 6px; }
   .meta { font-size: 12px; color: var(--fg-tertiary); margin: 0 0 14px; }
   .columns { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 14px; }
-  .column { min-width: 0; padding: 14px; border: 1px solid var(--bd-default); border-radius: var(--rad-md); background: var(--bg-elevated); }
+  .column { min-width: 0; padding: 14px; border: 1px solid var(--bd-default); border-radius: var(--rad-lg); background: var(--bg-card); }
   .tree, .children, .counts { list-style: none; margin: 0; padding: 0; }
   .tree li { font-size: 13px; }
   .node { display: flex; align-items: center; gap: 7px; padding: 4px 0; min-width: 0; }

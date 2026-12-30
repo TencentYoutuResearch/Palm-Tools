@@ -171,9 +171,9 @@
     z-index: 1101;
     display: flex;
     flex-direction: column;
-    background: var(--bg-elevated);
+    background: color-mix(in srgb, var(--bg-dialog) 92%, transparent); backdrop-filter: var(--blur-modal);
     border: 1px solid var(--bd-default);
-    border-radius: var(--rad-lg);
+    border-radius: 11px;
     box-shadow: var(--sh-lg);
     overflow: hidden;
     user-select: none;

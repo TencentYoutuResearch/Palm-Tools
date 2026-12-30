@@ -81,7 +81,7 @@
     flex-basis: 32px;
     border: 0;
     border-radius: 50%;
-    background: var(--acc);
+    background: var(--action);
     color: var(--fg-on-accent);
   }
   .update-button.rail:hover:not(:disabled) {

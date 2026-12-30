@@ -54,7 +54,7 @@
 <style>
   .images { min-height: 80px; display: flex; flex-wrap: wrap; gap: 8px; }
   .images img { width: 112px; height: 80px; object-fit: contain; }
-  dialog { width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; background: #171717; color: white; text-align: center; }
+  dialog { width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; background: var(--bg-base); color: var(--fg-primary); text-align: center; }
   dialog a { color: inherit; margin-inline: 12px; }
   dialog img { display: block; max-width: 95vw; max-height: 86vh; margin: auto; object-fit: contain; }
 </style>

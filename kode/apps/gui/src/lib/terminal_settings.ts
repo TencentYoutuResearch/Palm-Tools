@@ -133,23 +133,23 @@ export function buildXtermTheme(appIsDark: boolean, mode: TerminalThemeMode = 's
   const ansiDark = {
     black: '#1A1D1B', red: '#FF6B6B', green: '#71D47D', yellow: '#E6B450',
     blue: '#8FD3FF', magenta: '#D8B4FE', cyan: '#7DD3C7', white: '#C9CEC8',
-    brightBlack: '#70776F', brightRed: '#FF8585', brightGreen: '#9FE870',
+    brightBlack: '#8E929B', brightRed: '#FF8585', brightGreen: '#74D9A6',
     brightYellow: '#F0C96A', brightBlue: '#A9DEFF', brightMagenta: '#E4C7FF',
-    brightCyan: '#99E5DB', brightWhite: '#EDEFEB',
+    brightCyan: '#99E5DB', brightWhite: '#F2F3F5',
   }
   const ansiLight = {
-    black: '#171A18', red: '#C24141', green: '#216E45', yellow: '#9A6700',
+    black: '#17191F', red: '#C24141', green: '#167650', yellow: '#9A6700',
     blue: '#146C94', magenta: '#7E4CB8', cyan: '#087A6D', white: '#5F675F',
-    brightBlack: '#7A827B', brightRed: '#D95656', brightGreen: '#2F8F58',
+    brightBlack: '#6B7280', brightRed: '#D95656', brightGreen: '#2F8F58',
     brightYellow: '#B7791F', brightBlue: '#1D84B5', brightMagenta: '#935FD0',
-    brightCyan: '#0F9486', brightWhite: '#171A18',
+    brightCyan: '#0F9486', brightWhite: '#17191F',
   }
   return dark
-    ? { background: '#0D0F0E', foreground: '#EDEFEB', cursor: '#9FE870',
-        cursorAccent: '#0D0F0E', selectionBackground: 'rgba(159, 232, 112, 0.48)',
+    ? { background: '#151517', foreground: '#F2F3F5', cursor: '#8AB4F8',
+        cursorAccent: '#151517', selectionBackground: 'rgba(138, 180, 248, 0.48)',
         extendedAnsi: terminalSurfacePalette(true), ...ansiDark }
-    : { background: '#F7F7F3', foreground: '#171A18', cursor: '#216E45',
-        cursorAccent: '#F7F7F3', selectionBackground: 'rgba(33, 110, 69, 0.42)',
+    : { background: '#FFFFFF', foreground: '#17191F', cursor: '#3B66F5',
+        cursorAccent: '#FFFFFF', selectionBackground: 'rgba(59, 102, 245, 0.42)',
         extendedAnsi: terminalSurfacePalette(false), ...ansiLight }
 }
 

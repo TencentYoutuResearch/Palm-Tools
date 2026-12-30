@@ -149,6 +149,7 @@ async function start() {
 
 async function loadGui(engineReady, guiReady, renderAvatar, botNotices, registerDesktop) {
   window = new BrowserWindow({
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#151517' : '#FFFFFF',
     width: 1280, height: 820, minWidth: 700, minHeight: 420, show: false,
     title: 'Kode', titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
     ...(process.platform === 'win32' ? { titleBarOverlay: windowsTitleBarOverlayForTheme(nativeTheme.shouldUseDarkColors) } : {}),

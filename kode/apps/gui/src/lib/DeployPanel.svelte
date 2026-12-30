@@ -170,7 +170,7 @@
       </div>
     {/if}
 
-    <section class="section">
+    <section class="section connection">
       <h3>{tr('deploy.ssh.title')}</h3>
       <div class="field">
         <label for="deploy-ssh-host">user@host</label>
@@ -277,11 +277,12 @@
     justify-content: center;
   }
   .dialog {
-    width: 580px;
+    box-sizing: border-box;
+    width: 840px;
     max-width: 92vw;
     max-height: 88vh;
     overflow-y: auto;
-    background: var(--bg-elevated);
+    background: var(--bg-dialog);
     border: 1px solid var(--bd-default);
     border-radius: var(--rad-xl);
     padding: var(--sp-5);
@@ -406,7 +407,7 @@
     color: var(--fg-primary);
   }
   .btn.primary {
-    background: var(--acc);
+    background: var(--action);
     color: var(--fg-on-accent);
     border-color: var(--acc);
     font-weight: var(--fw-med);
@@ -420,9 +421,9 @@
   }
 
   .err {
-    background: rgba(193, 18, 31, 0.16);
-    color: #c1121f;
-    border: 1px solid rgba(193, 18, 31, 0.32);
+    background: color-mix(in srgb, var(--st-err) 10%, transparent);
+    color: var(--st-err);
+    border: 1px solid color-mix(in srgb, var(--st-err) 10%, transparent);
     padding: 8px 12px;
     border-radius: var(--rad-sm);
     font-size: var(--fs-sm);
@@ -435,9 +436,9 @@
     display: flex;
     gap: var(--sp-2);
     align-items: flex-start;
-    background: rgba(38, 166, 91, 0.12);
-    color: #26a65b;
-    border: 1px solid rgba(38, 166, 91, 0.32);
+    background: color-mix(in srgb, var(--st-ok) 10%, transparent);
+    color: var(--st-ok);
+    border: 1px solid color-mix(in srgb, var(--st-ok) 10%, transparent);
     padding: 10px 12px;
     border-radius: var(--rad-sm);
     font-size: var(--fs-sm);
@@ -451,13 +452,13 @@
   }
   .success code {
     font-family: var(--font-mono);
-    background: rgba(38, 166, 91, 0.16);
+    background: color-mix(in srgb, var(--st-ok) 10%, transparent);
     padding: 1px 4px;
     border-radius: 3px;
   }
   .success .hint {
     margin-top: 4px;
-    color: rgba(38, 166, 91, 0.8);
+    color: color-mix(in srgb, var(--st-ok) 10%, transparent);
   }
 
   .steps {
@@ -485,10 +486,10 @@
     height: 16px;
   }
   .step.done .step-icon {
-    color: #26a65b;
+    color: var(--st-ok);
   }
   .step.failed .step-icon {
-    color: #c1121f;
+    color: var(--st-err);
   }
   .step.running .step-icon {
     color: var(--acc);
@@ -539,6 +540,18 @@
     white-space: nowrap;
   }
   .step.failed .step-msg {
-    color: #c1121f;
+    color: var(--st-err);
+  }
+  .section { background: var(--bg-card); border: 1px solid var(--bd-default); border-radius: 14px; padding: 14px; margin-top: 12px; }
+  .steps { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(240px,100%),1fr)); gap: 8px; }
+  .step { background: var(--bg-hover); padding: 9px 12px; border-radius: 10px; min-width: 0; }
+  .step.running { background: var(--acc-soft); }
+  .step-body { min-width: 0; overflow-wrap: anywhere; }
+  .actions .btn { border-radius: 99px; }
+  @media (min-width: 760px) {
+    .connection { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 90px; gap: 12px; align-items: start; }
+    .connection > h3, .connection > .actions { grid-column: 1 / -1; margin: 0; }
+    .connection > .field, .connection > .field-row { min-width: 0; margin: 0; }
+    .connection input { min-width: 0; box-sizing: border-box; width: 100%; }
   }
 </style>

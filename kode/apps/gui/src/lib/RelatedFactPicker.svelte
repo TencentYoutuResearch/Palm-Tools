@@ -174,7 +174,7 @@
     flex-direction: column;
     gap: 6px;
     padding: 8px;
-    border: 1px dashed var(--border-muted, #444);
+    border: 1px dashed var(--bd-muted);
     border-radius: 6px;
     background: var(--bg-subtle, rgba(255, 255, 255, 0.02));
   }
@@ -196,7 +196,7 @@
   .input {
     background: var(--bg-input, transparent);
     color: inherit;
-    border: 1px solid var(--border, #444);
+    border: 1px solid var(--bd-default);
     border-radius: 4px;
     padding: 5px 8px;
     font-size: 13px;
@@ -204,7 +204,7 @@
     outline: none;
   }
   .input:focus {
-    border-color: var(--accent, #6cf);
+    border-color: var(--acc);
   }
   .status {
     font-size: 11px;
@@ -219,7 +219,7 @@
     gap: 4px;
   }
   .hit {
-    border: 1px solid var(--border-muted, #333);
+    border: 1px solid var(--bd-muted);
     border-radius: 4px;
     padding: 6px 8px;
     display: flex;
@@ -254,7 +254,7 @@
   }
   .mini {
     background: transparent;
-    border: 1px solid var(--border, #444);
+    border: 1px solid var(--bd-default);
     border-radius: 3px;
     padding: 2px 8px;
     font-size: 11px;
@@ -268,10 +268,10 @@
     background: var(--bg-hover, rgba(255, 255, 255, 0.05));
   }
   .mini.ok {
-    color: var(--text-ok, #6c6);
+    color: var(--st-ok);
   }
   .mini.warn {
-    color: var(--text-warn, #fc6);
+    color: var(--st-warn);
   }
   .selections {
     display: flex;
@@ -287,7 +287,7 @@
   }
   .sel-lbl {
     font-size: 11px;
-    color: var(--text-muted, #888);
+    color: var(--fg-tertiary);
     margin-right: 4px;
   }
   .chip {
@@ -300,10 +300,10 @@
     border: 1px solid currentColor;
   }
   .chip.ok {
-    color: var(--text-ok, #6c6);
+    color: var(--st-ok);
   }
   .chip.warn {
-    color: var(--text-warn, #fc6);
+    color: var(--st-warn);
   }
   .chip code {
     font-family: ui-monospace, monospace;
@@ -318,6 +318,6 @@
     line-height: 1;
   }
   .muted {
-    color: var(--text-muted, #888);
+    color: var(--fg-tertiary);
   }
 </style>
