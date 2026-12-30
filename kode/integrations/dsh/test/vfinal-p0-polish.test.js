@@ -40,12 +40,14 @@ function extractTemplateBlocks(source) {
 
 test('compiled agent-client bundle contains V-Final P0 corridor scrim, motion composer solid lift, and underline partner tabs', async () => {
   const built = await readAgentClientSource()
-  assert.match(built, /--kode-scene-corridor-edge:color-mix\(in srgb,var\(--kode-scene-base,var\(--dsw-alias-bg-base\)\) 80%,transparent\)/)
+  assert.match(built, /--kode-scene-corridor-edge:color-mix\(in srgb,var\(--kode-scene-base,var\(--dsw-alias-bg-base\)\),transparent var\(--kode-scene-opacity,24%\)\)/)
   assert.match(built, /--kode-scene-corridor-center:color-mix\(in srgb,var\(--kode-scene-base,var\(--dsw-alias-bg-base\)\) 96%,transparent\)/)
   assert.match(built, /\[data-conversation-content\]\[data-kode-scene\]\[data-kode-scene-motion\] \[data-composer-seat\] \[data-composer-card\]/)
   assert.match(built, /transition:background 200ms ease,border-color 200ms ease,box-shadow 200ms ease/)
   assert.match(built, /\.kode-settings-page \.kode-settings-nav\.kode-bot-settings-nav>button\[aria-current=page\]\{[^}]*border-bottom-color:/)
   assert.match(built, /\[data-session-panel\]\{[^}]*backdrop-filter:none/)
+  assert.match(built, /\[data-conversation-content\] \[data-markdown-variant\]:not\(\[data-markdown-variant="compact"\]\)/)
+  assert.match(built, /font-size:var\(--dsh-code-font-size,12px\);line-height:calc\(19px \+ var\(--dsh-code-font-delta,0px\)\)/)
 })
 
 test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, typography, de-boxed surfaces, WCAG AA badges, and settings polish across light & dark', { skip: !CHROME_PATH, timeout: 60000 }, async () => {
@@ -147,9 +149,9 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
     --dsw-alias-state-warning-primary: #f59e0b;
     --dsw-alias-state-error-primary: #f85149;
   }
-  [data-session-panel] { position: absolute; top: 66px; right: 8px; width: 300px; }
-  [data-composer-card] { padding: 12px; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l2); background: rgba(255,255,255,0.72); }
-  body[data-ds-dark-theme] [data-composer-card] { background: rgba(20,20,25,0.72); }
+  [data-session-panel] { position: absolute; top: 66px; right: 8px; width: 300px; max-height: calc(var(--dsh-conversation-viewport-height, 620px) - var(--dsh-composer-height, 152px) - 78px); overflow-y: auto; z-index: 15; padding: 6px 8px; border-radius: 16px; }
+  [data-composer-card] { padding: 12px; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-specific-input-major); }
+  [data-markdown-variant="compact"] { font-size: 13px; line-height: 20px; }
   .sidebar-mock { background: var(--dsw-specific-sidebar-fill); padding: 12px; display: flex; gap: 10px; align-items: center; }
   ${fullCss}
 </style>
@@ -174,9 +176,19 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
         </div>
       </div>
     </header>
-    <div id="conv" data-conversation-content="" data-kode-scene="aurora" style="--kode-scene-image:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E');height:620px;position:relative">
-      <aside id="floating-panel" data-session-panel="">资料卡内容</aside>
+    <div id="conv" data-conversation-content="" data-kode-scene="aurora" style="--dsh-conversation-viewport-height:620px;--dsh-composer-height:152px;--kode-scene-image:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E');height:620px;position:relative">
+      <aside id="floating-panel" data-session-panel="docked">
+        <section class="kode-session-identity" data-kode-session-identity="">
+          <div class="kode-environment-identity">
+            <span class="kode-identity-lines"><span class="kode-identity-name"><strong>小研 · 架构搭档</strong></span><span class="kode-identity-type">Claude Code · sonnet-4.6</span></span>
+          </div>
+        </section>
+        <section data-session-panel-section="environment"><h2>环境</h2><div style="height:120px">feat-dsh-vfinal-p0 → main · kode</div></section>
+        <section data-session-panel-section="kode-bot-board"><h2>伙伴看板</h2><div style="height:160px">待处理 1 · 进行中 2 · 计划 1</div></section>
+        <section data-session-panel-section="kode-bot-sessions"><h2>子任务与会话</h2><div style="height:180px">MR-Review · 样式回归审查</div></section>
+      </aside>
       <div id="prose" data-markdown-variant="assistant">正文阅读规格验证</div>
+      <div id="prose-compact" data-markdown-variant="compact">推理/紧缩 Markdown 保持 13/20</div>
       <pre id="code-pre"><code id="code-el">const x = 1</code></pre>
       <pre id="file-code" class="kode-file-code">code block</pre>
       <div id="user-bubble" data-kode-user-bubble="">用户消息气泡</div>
@@ -313,8 +325,22 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
             sbPending: info('sb-pending'),
             sbBotCount: info('sb-bot-count'),
             sbActivityCount: info('sb-activity-count'),
-            floatingPanel: info('floating-panel'),
+            floatingPanel: {
+              ...info('floating-panel'),
+              overflowY: cs('floating-panel').overflowY,
+              maxHeight: cs('floating-panel').maxHeight,
+              scrollHeight: document.getElementById('floating-panel').scrollHeight,
+              clientHeight: document.getElementById('floating-panel').clientHeight,
+              scrollWidth: document.getElementById('floating-panel').scrollWidth,
+              clientWidth: document.getElementById('floating-panel').clientWidth,
+              hitSelf: (() => {
+                const r = document.getElementById('floating-panel').getBoundingClientRect()
+                const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(40, r.height / 2))
+                return Boolean(hit && document.getElementById('floating-panel').contains(hit))
+              })(),
+            },
             prose: info('prose'),
+            proseCompact: info('prose-compact'),
             codeEl: info('code-el'),
             fileCode: info('file-code'),
             userBubble: info('user-bubble'),
@@ -346,11 +372,13 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
 
         const tag = `${theme}${motion ? '+motion' : '+static'}`
 
-        // 1. Reading corridor scrim in static mode (0.80/0.82 -> 0.96 -> 0.96 -> 0.80/0.82)
+        // 1. Reading corridor scrim in static mode (outer edge bound to --kode-scene-opacity, center 20%..80% holds 96%)
         if (!motion) {
           assert.match(snap.convBg, /linear-gradient\(90deg,/, `${tag}: static wallpaper uses 90deg reading corridor`)
-          assert.match(snap.convBg, /\/ 0\.96\) 14%/, `${tag}: corridor reaches 0.96 opacity at 14%`)
-          assert.match(snap.convBg, /\/ 0\.96\) 86%/, `${tag}: corridor holds 0.96 opacity to 86%`)
+          assert.match(snap.convBg, /8%,/, `${tag}: corridor preserves outer edge to 8% for side-framed artwork`)
+          assert.match(snap.convBg, /\/ 0\.96\) 20%/, `${tag}: corridor reaches 0.96 opacity at 20%`)
+          assert.match(snap.convBg, /\/ 0\.96\) 80%/, `${tag}: corridor holds 0.96 opacity to 80%`)
+          assert.match(snap.convBg, /92%,/, `${tag}: corridor returns to --kode-scene-opacity outer edge at 92%`)
           assert.match(snap.pgLeft.backdrop, /blur\(22px\)/, `${tag}: topbar left island keeps Liquid Glass blur`)
           assert.match(snap.pgToolsBefore.backdrop, /blur\(22px\)/, `${tag}: topbar tools island keeps Liquid Glass blur`)
         } else {
@@ -372,6 +400,11 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
         }
         assert.equal(snap.floatingPanel.position, 'absolute', `${tag}: floating session panel remains position:absolute overlay`)
         assert.equal(snap.floatingPanel.bgAlpha, 1, `${tag}: floating session panel is 100% solid opaque`)
+        assert.equal(snap.floatingPanel.overflowY, 'auto', `${tag}: floating session panel keeps overflow-y: auto scroll constraint`)
+        assert.notEqual(snap.floatingPanel.maxHeight, 'none', `${tag}: floating session panel keeps bounded max-height`)
+        assert.ok(snap.floatingPanel.scrollHeight > snap.floatingPanel.clientHeight, `${tag}: tall floating panel scrolls inside max-height instead of overflowing`)
+        assert.ok(snap.floatingPanel.scrollWidth <= snap.floatingPanel.clientWidth + 1, `${tag}: floating panel has zero horizontal overflow`)
+        assert.equal(snap.floatingPanel.hitSelf, true, `${tag}: floating panel hit-test resolves to panel itself`)
         assert.equal(snap.globalPanel.bgAlpha, 1, `${tag}: global settings modal is 100% solid opaque`)
         assert.equal(snap.globalPanel.width, 824, `${tag}: global settings modal retains 824px width`)
         assert.equal(snap.globalRail.width, 220, `${tag}: global settings rail retains 220px width`)
@@ -379,12 +412,14 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
         assert.equal(snap.globalHeader.borderBottomWidth, 1, `${tag}: global settings header has crisp bottom hairline`)
         assert.match(snap.globalRailActive.boxShadow, /inset/, `${tag}: active rail item shows left accent bar`)
 
-        // 3. Typography & 36px form controls
+        // 3. Typography (14/24 standard prose, compact excluded, 12/19 code default) & 36px form controls
         assert.equal(snap.prose.fontSize, '14px', `${tag}: body prose is 14px`)
         assert.equal(snap.prose.lineHeight, '24px', `${tag}: body prose line-height is 24px`)
-        assert.equal(snap.codeEl.fontSize, '12px', `${tag}: code block is 12px`)
-        assert.equal(snap.codeEl.lineHeight, '19px', `${tag}: code block line-height is 19px`)
-        assert.equal(snap.fileCode.lineHeight, '19px', `${tag}: file code line-height is 19px`)
+        assert.equal(snap.proseCompact.fontSize, '13px', `${tag}: compact markdown keeps upstream 13px font-size`)
+        assert.equal(snap.proseCompact.lineHeight, '20px', `${tag}: compact markdown keeps upstream 20px line-height`)
+        assert.equal(snap.codeEl.fontSize, '12px', `${tag}: code block defaults to 12px`)
+        assert.equal(snap.codeEl.lineHeight, '19px', `${tag}: code block defaults to 19px line-height`)
+        assert.equal(snap.fileCode.lineHeight, '19px', `${tag}: file code defaults to 19px line-height`)
         for (const ctrl of ['botInput', 'notchTrigger', 'delSelect', 'delTrigger']) {
           assert.ok(snap[ctrl].height >= 36, `${tag}: ${ctrl} height >= 36px (got ${snap[ctrl].height}px)`)
         }
@@ -409,6 +444,52 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
         assert.equal(snap.dangerCard.borderTopWidth, 1, `${tag}: danger zone card has explicit 1px isolation border`)
       }
     }
+
+    // 6. Custom code font variables (--dsh-code-font-size / --dsh-code-font-delta) override defaults cleanly
+    const customCode = await evalJson(`(() => {
+      const conv = document.getElementById('conv')
+      conv.style.setProperty('--dsh-code-font-size', '14px')
+      conv.style.setProperty('--dsh-code-font-delta', '2px')
+      const s = getComputedStyle(document.getElementById('code-el'))
+      const fc = getComputedStyle(document.getElementById('file-code'))
+      const out = { codeSize: s.fontSize, codeLine: s.lineHeight, fileLine: fc.lineHeight }
+      conv.style.removeProperty('--dsh-code-font-size')
+      conv.style.removeProperty('--dsh-code-font-delta')
+      return out
+    })()`)
+    assert.equal(customCode.codeSize, '14px', 'custom --dsh-code-font-size takes effect on code blocks')
+    assert.equal(customCode.codeLine, '21px', 'custom --dsh-code-font-delta adjusts code line-height')
+    assert.equal(customCode.fileLine, '21px', 'custom --dsh-code-font-delta adjusts file-code line-height')
+
+    // 7. Accessibility fallback combinations: prefers-reduced-transparency: reduce & prefers-contrast: more
+    for (const [featureName, featureValue] of [['prefers-reduced-transparency', 'reduce'], ['prefers-contrast', 'more']]) {
+      await cdp('Emulation.setEmulatedMedia', { features: [{ name: featureName, value: featureValue }] })
+      const a11y = await evalJson(`(() => {
+        document.body.setAttribute('data-ds-dark-theme', '')
+        document.getElementById('conv').removeAttribute('data-kode-scene-motion')
+        document.body.offsetHeight
+        const pg = getComputedStyle(document.getElementById('pg-left'))
+        const panel = getComputedStyle(document.getElementById('floating-panel'))
+        const composer = getComputedStyle(document.getElementById('composer-card'))
+        return {
+          pgBackdrop: pg.backdropFilter,
+          pgBg: pg.backgroundColor,
+          panelBg: panel.backgroundColor,
+          panelBorderWidth: parseFloat(panel.borderTopWidth) || 0,
+          composerBg: composer.backgroundColor,
+          composerBorderWidth: parseFloat(composer.borderTopWidth) || 0,
+        }
+      })()`)
+      assert.equal(a11y.pgBackdrop, 'none', `${featureName}:${featureValue} disables topbar island backdrop-filter`)
+      assert.doesNotMatch(a11y.pgBg, /rgba\([^,]+,[^,]+,[^,]+,\s*0\./, `${featureName}:${featureValue} lifts topbar island to solid fill`)
+      assert.doesNotMatch(a11y.panelBg, /rgba\([^,]+,[^,]+,[^,]+,\s*0\./, `${featureName}:${featureValue} keeps floating panel solid`)
+      assert.doesNotMatch(a11y.composerBg, /rgba\([^,]+,[^,]+,[^,]+,\s*0\./, `${featureName}:${featureValue} keeps composer solid`)
+      if (featureName === 'prefers-contrast') {
+        assert.ok(a11y.panelBorderWidth >= 1, 'prefers-contrast:more keeps >=1px border on floating panel')
+        assert.ok(a11y.composerBorderWidth >= 1, 'prefers-contrast:more keeps >=1px border on composer card')
+      }
+    }
+    await cdp('Emulation.setEmulatedMedia', { features: [] })
   } finally {
     try { ws?.close() } catch {}
     await chrome.close()

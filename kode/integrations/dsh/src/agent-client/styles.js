@@ -853,15 +853,11 @@ nav:has(~div > [data-slot="conversation.session.header.actions"])~div:has(>[data
   background-size:cover;
   background-position:center;
 }
-/* V-Final center reading corridor scrim (0.80 -> 0.96 -> 0.96 -> 0.80) prevents wallpaper lines from crossing prose/composer. */
+/* V-Final center reading corridor scrim: outer gutters follow --kode-scene-opacity so side-framed artwork stays visible, while the 20%..80% center corridor holds 96% quiet base. */
 [data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]){
-  --kode-scene-corridor-edge:color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) 82%,transparent);
+  --kode-scene-corridor-edge:color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)),transparent var(--kode-scene-opacity,24%));
   --kode-scene-corridor-center:color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) 96%,transparent);
-  background-image:linear-gradient(90deg,var(--kode-scene-corridor-edge) 0%,var(--kode-scene-corridor-center) 14%,var(--kode-scene-corridor-center) 86%,var(--kode-scene-corridor-edge) 100%),var(--kode-scene-image,none);
-}
-body[data-ds-dark-theme] [data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]){
-  --kode-scene-corridor-edge:color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) 80%,transparent);
-  --kode-scene-corridor-center:color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) 96%,transparent);
+  background-image:linear-gradient(90deg,var(--kode-scene-corridor-edge) 0%,var(--kode-scene-corridor-edge) 8%,var(--kode-scene-corridor-center) 20%,var(--kode-scene-corridor-center) 80%,var(--kode-scene-corridor-edge) 92%,var(--kode-scene-corridor-edge) 100%),var(--kode-scene-image,none);
 }
 [data-conversation-content]:has(>.kode-scene-video){position:relative;isolation:isolate}
 .kode-scene-video{position:absolute;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background-color:var(--kode-scene-base,var(--dsw-alias-bg-base));background-image:var(--kode-scene-image,none);background-size:cover;background-position:center;background-repeat:no-repeat}
@@ -4135,8 +4131,8 @@ body[data-ds-dark-theme] [data-conversation-content][data-kode-scene][data-kode-
 }
 /* V-Final P0: Content typography (14/24 prose, 12/19 code), solid floating session panel, and de-boxed surfaces. */
 [data-session-panel]{background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));border:1px solid var(--dsw-alias-border-l2);backdrop-filter:none;-webkit-backdrop-filter:none}
-[data-conversation-content] [data-markdown-variant]{font-size:var(--dsh-content-font-size,14px);line-height:calc(24px + var(--dsh-content-font-delta,0px))}
-.kode-file-code,.kode-native-output,.kode-session-naming-rule,[data-conversation-content] pre,[data-conversation-content] pre code{font-size:12px;line-height:19px}
+[data-conversation-content] [data-markdown-variant]:not([data-markdown-variant="compact"]){font-size:var(--dsh-content-font-size,14px);line-height:calc(24px + var(--dsh-content-font-delta,0px))}
+.kode-file-code,.kode-native-output,.kode-session-naming-rule,[data-conversation-content] pre,[data-conversation-content] pre code{font-size:var(--dsh-code-font-size,12px);line-height:calc(19px + var(--dsh-code-font-delta,0px))}
 .kode-file-code,.kode-internal-message,.kode-permission-card{border-color:transparent;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}
 .kode-settings-page .kode-settings-card{box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}
 .kode-settings-card>.kode-integration-row{min-height:44px}
