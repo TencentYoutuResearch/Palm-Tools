@@ -1048,7 +1048,7 @@
         h('span', { className: 'kode-config-note' }, '同步后即可查看这些 Agent 的授权状态。'),
         h(Button, { size: 'sm', variant: 'outline', disabled: syncBusy, onClick: onSyncSource }, '更新并同步')),
       enabled && bulk && h('p', { className: 'kode-mcp-bulk-result', role: 'status', 'data-failed': Boolean(bulk.results?.some(row => row.ok === false)) },
-        bulk.running ? kodeT('正在登录 {name}', { name: bulk.current ?? '…' }) : bulk.cancelled ? '已取消授权。' : mcpBulkSummary(bulk.results ?? [])),
+        bulk.running ? kodeT('正在登录 {name}', { name: bulk.current ?? '…' }) : bulk.cancelled ? kodeT('已取消授权。') : mcpBulkSummary(bulk.results ?? [])),
       names.length > 0 && h('ul', { className: 'kode-source-preview-list kode-mcp-list' }, ...names.map(name => {
         const spec = declared.find(item => item.name === name), own = pairs.filter(pair => pair.name === name)
         const failures = own.filter(pair => ['login', 'interactive'].includes(pair.tag) && pair.failure)

@@ -31610,6 +31610,15 @@
       "de": "Keine Tickets entsprechen dem aktuellen Filter.",
       "ru": "Нет тикетов, соответствующих текущему фильтру.",
       "pt": "Nenhum ticket corresponde ao filtro atual."
+    },
+    "已取消授权。": {
+      "en": "Authorization cancelled.",
+      "ja": "認可をキャンセルしました。",
+      "es": "Autorización cancelada.",
+      "fr": "Autorisation annulée.",
+      "de": "Autorisierung abgebrochen.",
+      "ru": "Авторизация отменена.",
+      "pt": "Autorização cancelada."
     }
   }
 }
