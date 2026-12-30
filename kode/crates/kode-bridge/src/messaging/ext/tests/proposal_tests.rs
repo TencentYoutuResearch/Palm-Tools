@@ -114,6 +114,10 @@ async fn proposal_budget_pauses_before_watch_and_l3_respects_ceiling() {
 #[tokio::test]
 async fn code_drafts_are_isolated_and_other_categories_cannot_gain_l3() {
     let s = server().await;
+    let trees = s._root.path().join("worktrees");
+    crate::messaging::integrations::change(&s.hub, crate::messaging::integrations::Change {
+        worktree_root_dir: Some(trees.to_string_lossy().into()), ..Default::default()
+    }).unwrap();
     let repo = s._root.path().join("project");
     std::fs::create_dir(&repo).unwrap();
     let git = |args: &[&str]| {
@@ -164,6 +168,7 @@ async fn code_drafts_are_isolated_and_other_categories_cannot_gain_l3() {
     let draft = &body["task"]["payload"]["proposal"]["draft_ref"];
     assert_eq!(draft["merge_policy"], "mr_only");
     assert!(std::path::Path::new(draft["path"].as_str().unwrap()).is_dir());
+    assert!(std::path::Path::new(draft["path"].as_str().unwrap()).starts_with(trees.canonicalize().unwrap()));
     assert_ne!(draft["path"], json!(repo));
     assert_eq!(git(&["rev-parse", "main"]), initial);
     tokio::time::timeout(std::time::Duration::from_secs(3), async {

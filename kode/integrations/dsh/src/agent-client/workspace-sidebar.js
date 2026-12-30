@@ -2433,7 +2433,8 @@
       try {
         const result = await call({ workspaceId: workspace.workspaceId, requestId, branch, baseRef, mergePolicy })
         void refreshWorktreeLedger(host, { force: true })
-        const created = await workspaces.create({ path: result.path })
+        // The create endpoint already persisted rememberWorktreeProject for this ID.
+        const created = result.workspaceId ? result : await workspaces.create({ path: result.path })
         await workspaces.rename(created.workspaceId, `${workspace.title} · ${result.branch}`)
         if ((transport?.current ?? 'local') !== host) throw new Error('worktree 已创建；主机已切换，请返回原主机继续。')
         onCreated(created.workspaceId)

@@ -1436,6 +1436,7 @@ async fn workspace_endpoint_omits_missing_paths_and_prunes_only_managed_worktree
         worktree_root_dir: root.to_string_lossy().into_owned(),
         ..Default::default()
     }).unwrap();
+    super::worktrees::tests::create_live_checkout(&root);
     let client = reqwest::Client::new();
     let url = format!("{}/api/v1/messaging/workbench/workspaces", s.url);
     let mut ids = Vec::new();

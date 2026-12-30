@@ -2248,6 +2248,7 @@ async fn missing_worktree_catalog_entries_are_filtered_and_unregistered() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("worktrees");
     let orphan = root.join("orphan");
+    crate::messaging::worktrees::tests::create_live_checkout(&root);
     let live = root.join("live");
     let outside = temp.path().join("unrelated");
     let mut ids = vec![];

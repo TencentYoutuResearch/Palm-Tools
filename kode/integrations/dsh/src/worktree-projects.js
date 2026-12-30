@@ -29,6 +29,7 @@ export async function rememberWorktreeProject(client, childId, parentId) {
     }
     if (parentId === childId) throw new Error('Worktree cannot own its parent project')
     if (parents[childId] && parents[childId] !== parentId) throw new Error('Worktree already belongs to another project')
+    if (parents[childId] === parentId) return parents
     index.worktreeParents = { ...parents, [childId]: parentId }
     try { await document.write(index); return index.worktreeParents }
     catch (error) { if (attempt === 5 || !/configuration changed/.test(error.message)) throw error }

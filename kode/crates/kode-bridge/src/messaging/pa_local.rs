@@ -365,7 +365,7 @@ fn workspace_names(rows: &[Value]) -> Vec<String> {
         }
         let path = row["path"].as_str().unwrap_or_default().replace('\\', "/");
         if super::pa_home::internal_path(Path::new(&path)) || ["/kode/worktrees/", "/tmp/", ".kode-trash-"].iter().any(|part| path.contains(part))
-            || (!path.is_empty() && super::worktrees::linked_root(Path::new(&path)).is_some())
+            || (!path.is_empty() && super::worktrees::linked_marker(Path::new(&path)).is_some())
         {
             return None;
         }

@@ -158,6 +158,7 @@ pub(super) fn read_catalog(hub: &Hub) -> Result<Vec<Value>> {
     if remove_missing_worktrees(&mut value, &root, &[]) {
         hub.store.save_document("workspaces", stored["revision"].as_u64().unwrap(), value.clone())?;
     }
+    prune_parents(hub, &value)?;
     let mut rows = catalog_rows(&value);
     sort_live_catalog(&mut rows, &root);
     Ok(rows)
@@ -199,6 +200,7 @@ pub(super) fn local(hub: &Hub, command: Command) -> Result<Value> {
         Command::Delete{id}=>{value["tables"]["workspaces"].as_object_mut().unwrap().remove(&id);value["global"]["workspaceIds"].as_array_mut().unwrap().retain(|row|row.as_str()!=Some(&id));Some(id)},
     };
     let stored=if value!=stored["value"] { validate(&value)?; hub.store.save_document("workspaces",stored["revision"].as_u64().unwrap(),value.clone())? } else {stored};
+    prune_parents(hub, &value)?;
     let mut items = catalog_rows(&value);
     if let Some(root) = root { sort_live_catalog(&mut items, &root); }
     Ok(json!({"node_id":hub.node_id(),"revision":stored["revision"],"workspaces":items,"workspace_id":id}))
@@ -226,7 +228,20 @@ pub(super) fn unregister_missing_worktrees(hub: &Hub, root: &Path, removed: &[St
     let stored = hub.store.document("workspaces")?;
     let mut value = stored["value"].clone();
     if remove_missing_worktrees(&mut value, root, removed) {
-        hub.store.save_document("workspaces", stored["revision"].as_u64().unwrap(), value)?;
+        hub.store.save_document("workspaces", stored["revision"].as_u64().unwrap(), value.clone())?;
+    }
+    prune_parents(hub, &value)
+}
+
+fn prune_parents(hub: &Hub, value: &Value) -> Result<()> {
+    let Some(rows) = value["tables"]["workspaces"].as_object() else { return Ok(()) };
+    let index = hub.store.document("session-index")?;
+    let mut data = index["value"].clone();
+    let Some(parents) = data.get_mut("worktreeParents").and_then(Value::as_object_mut) else { return Ok(()) };
+    let before = parents.len();
+    parents.retain(|id, parent| rows.contains_key(id) && parent.as_str().is_some_and(|p| rows.contains_key(p)));
+    if parents.len() != before {
+        hub.store.save_document("session-index", index["revision"].as_u64().unwrap(), data)?;
     }
     Ok(())
 }
@@ -243,7 +258,10 @@ fn remove_missing_worktrees(value: &mut Value, root: &Path, removed: &[String]) 
         let managed = removed.contains(&key) || roots.iter().any(|root| {
             key != *root && Path::new(&key).starts_with(root)
         });
-        if managed && std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        if managed && match std::fs::symlink_metadata(path) {
+            Ok(_) => super::worktrees::linked_root(Path::new(path)).is_none(),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        } {
             deleted.insert(id.clone());
             false
         } else {
