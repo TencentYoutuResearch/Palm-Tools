@@ -1360,6 +1360,215 @@ fn reports(s: &Server, helper: &Helper) -> Vec<crate::messaging::model::Message>
 }
 
 #[tokio::test]
+async fn dsh_replay_backfill_stays_behind_the_projector_checkpoint() {
+    let s = unstarted_server().await;
+    let publish = |events, replay: bool| {
+        let mut dto = json!({"status":"idle"});
+        if replay {
+            dto["dsh_history_replay"] = json!({
+                "id":uuid::Uuid::new_v4().to_string(), "start":true, "finish":true,
+            });
+        }
+        let publication = serde_json::from_value(json!({
+            "runtime":"dsh","boot_id":BOOT,"sessions":[{"session_id":"child","dto":dto,"events":events}],
+        })).unwrap();
+        s.ctx.runtimes.publish(&s.ctx, publication).unwrap();
+    };
+    let busy = json!({"key":"log:2","kind":"session.status","payload":{"status":"busy"}});
+    let idle = json!({"key":"log:3","kind":"session.status","payload":{"status":"idle"}});
+    // Only the later turn survives retention.
+    publish(vec![busy.clone(), idle.clone()], false);
+    let mut cursor = s.ctx.runtimes.events_after(0, 10).unwrap().last().unwrap().ts;
+    let checkpoint = cursor;
+    publish(vec![
+        json!({"key":"log:0","kind":"session.status","payload":{"status":"busy"}}),
+        json!({"key":"log:1","kind":"session.status","payload":{"status":"idle"}}),
+        busy, idle,
+    ], true);
+    let mut projector = super::projector::Projector::new(super::projector::COMPLETION_GRACE);
+    let completed = super::project(&s.hub.ext, &s.ctx, &mut projector, &mut cursor).unwrap();
+    assert_eq!(cursor, checkpoint);
+    assert!(completed.is_empty());
+    assert!(projector.due(std::time::Instant::now() + std::time::Duration::from_secs(2)).is_empty());
+}
+
+#[tokio::test]
+async fn dsh_cold_replay_without_anchors_is_history_only() {
+    let s = unstarted_server().await;
+    let status = |seq, status| json!({"key":format!("log:{seq}"),"kind":"session.status","payload":{"status":status}});
+    let message = |seq| json!({
+        "key":format!("log:{seq}"),"kind":"message","payload":{"id":seq,"role":"assistant","text":"Conclusion"},
+    });
+    let events = vec![status(0, "busy"), message(1), status(2, "idle"), status(3, "busy"), message(4), status(5, "idle")];
+    let activity = json!({"status":"idle","dsh_activity":{"last_active_at":100}});
+    let original = publish_runtime(&s, "dsh", "historical-child", activity.clone(), json!(events)).await;
+    let id = original["sessions"][0]["id"].as_u64().unwrap();
+
+    // Use the same deletion shape as retention, leaving the runtime DTO and
+    // the projector's independently persisted checkpoint intact.
+    let db = rusqlite::Connection::open(s._root.path().join("messages.runtime.sqlite")).unwrap();
+    db.execute("UPDATE runtime_events SET ts=100+cursor WHERE session_id=?1", [id]).unwrap();
+    let mut cursor = s.ctx.runtimes.latest_event();
+    let checkpoint = cursor;
+    s.hub.ext.store.set_state("runtime_cursor", &json!(cursor)).unwrap();
+    assert_eq!(db.execute("DELETE FROM runtime_events WHERE session_id=?1 AND ts<=?2", (id, checkpoint)).unwrap(), 6);
+    assert_eq!(s.ctx.runtimes.latest_event(), 0);
+
+    let mut live = s.ctx.bus.subscribe();
+    let replay_id = uuid::Uuid::new_v4().to_string();
+    let mut dto = activity.clone();
+    dto["dsh_history_replay"] = json!({"id":replay_id,"start":true,"finish":false});
+    publish_runtime(&s, "dsh", "historical-child", dto.clone(), json!(&events[..3])).await;
+    dto["dsh_history_replay"] = json!({"id":replay_id,"start":false,"finish":true});
+    publish_runtime(&s, "dsh", "historical-child", dto, json!(&events[3..])).await;
+    let restored: Vec<u64> = db.prepare("SELECT ts FROM runtime_events WHERE session_id=?1 ORDER BY cursor")
+        .unwrap().query_map([id], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    assert_eq!(restored.len(), 6);
+    assert!(restored.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(restored[5] <= checkpoint);
+    assert!(std::iter::from_fn(|| live.try_recv().ok()).all(|event| {
+        !matches!(event.r#type.as_str(), "session.status" | "message")
+    }));
+
+    let mut projector = super::projector::Projector::new(std::time::Duration::ZERO);
+    let sequence = s.hub.ext.store.latest_seq();
+    assert!(super::project(&s.hub.ext, &s.ctx, &mut projector, &mut cursor).unwrap().is_empty());
+    assert_eq!(cursor, checkpoint);
+    assert_eq!(s.hub.ext.store.latest_seq(), sequence);
+    assert!(s.ctx.runtimes.events_after(0, 20).unwrap().is_empty());
+
+    let live_events = json!([status(6, "busy"), message(7), status(8, "idle")]);
+    publish_runtime(&s, "dsh", "historical-child", activity, live_events.clone()).await;
+    let completed = super::project(&s.hub.ext, &s.ctx, &mut projector, &mut cursor).unwrap();
+    assert_eq!(completed, vec![(id, cursor)]);
+    assert!(cursor > checkpoint);
+
+    let first_live = json!({"status":"idle","dsh_history_replay":{
+        "id":uuid::Uuid::new_v4().to_string(),"start":true,"finish":true,
+    }});
+    let fresh = publish_runtime(&s, "dsh", "new-child", first_live, live_events).await;
+    let fresh_id = fresh["sessions"][0]["id"].as_u64().unwrap();
+    let completed = super::project(&s.hub.ext, &s.ctx, &mut projector, &mut cursor).unwrap();
+    assert_eq!(completed, vec![(fresh_id, cursor)]);
+}
+
+#[tokio::test]
+async fn dsh_explicit_live_replay_without_anchors_reaches_the_projector() {
+    let s = unstarted_server().await;
+    let activity = json!({"status":"idle","dsh_activity":{"last_active_at":100}});
+    let prior = publish_runtime(&s, "dsh", "active-child", activity.clone(), json!([])).await;
+    let id = prior["sessions"][0]["id"].as_u64().unwrap();
+    assert!(s.ctx.runtimes.events_after(0, 10).unwrap().is_empty());
+
+    let mut live = activity;
+    live["dsh_history_replay"] = json!({
+        "id":uuid::Uuid::new_v4().to_string(),"start":true,"finish":true,"cold":false,
+    });
+    publish_runtime(&s, "dsh", "active-child", live, json!([
+        {"key":"log:0","kind":"session.status","payload":{"status":"busy"}},
+        {"key":"log:1","kind":"message","payload":{"id":"reply","role":"assistant","text":"Done"}},
+        {"key":"log:2","kind":"session.status","payload":{"status":"idle"}},
+    ])).await;
+
+    let events = s.ctx.runtimes.events_after(0, 10).unwrap();
+    assert_eq!(events.len(), 3);
+    let mut projector = super::projector::Projector::new(std::time::Duration::ZERO);
+    let mut cursor = 0;
+    let completed = super::project(&s.hub.ext, &s.ctx, &mut projector, &mut cursor).unwrap();
+    assert_eq!(cursor, events[2].ts);
+    assert_eq!(completed, vec![(id, cursor)]);
+}
+
+#[tokio::test]
+async fn helper_idle_reports_each_final_message_id_once() {
+    let s = unstarted_server().await;
+    let lead = lead(&s).await;
+    let native = "dsh-replay-child";
+    let published = publish_runtime(&s, "dsh", native, json!({"status":"idle"}), json!([])).await;
+    let id = published["sessions"][0]["id"].as_u64().unwrap();
+    let key = format!("kode:runtime:gui:{id}");
+    s.hub.store.register(crate::messaging::model::RegisterRequest {
+        session_id: key.clone(), runtime: "dsh".into(), title: "Replay child".into(), owner_token: None,
+    }).unwrap();
+    use crate::messaging::model::{Address, SendRequest};
+    let assignment = s.hub.send_assignment(&lead.principal, SendRequest {
+        relation: None,
+        source: Some(lead.principal.clone()),
+        target: Address { node_id: s.hub.node_id().into(), session_id: key.clone() },
+        content: "Do work".into(),
+        title: Some("Replay assignment".into()),
+        idempotency_key: "replay-assignment".into(),
+        in_reply_to: None,
+        interrupt: false,
+        ttl_seconds: 600,
+    }).unwrap().id;
+    super::relay::remember_helper(&s.hub, &key, &lead.principal, &assignment, "Replay child", Some(id));
+    let helper = Helper { key, id, native: native.into(), assignment };
+    let state_key = format!("helper:{}", helper.key);
+    assert!(s.hub.ext.store.state(&state_key).unwrap().unwrap()["handled_final_messages"].is_null());
+    let start = crate::now_ms();
+    let complete = |offset: u64, id: &str| {
+        super::relay::observe_helper(&s.hub, helper.id, "session.turn_completed", &json!({
+            "outcome": "idle",
+            "turn_id": format!("{}:{}", helper.id, start + offset),
+            "final_message": {"id":id,"text":"Same conclusion"},
+        }));
+    };
+
+    own_report(&s, &helper.key, &lead.principal, "first-turn-report", "状态：完成");
+    complete(0, "reported");
+    complete(60_000, "reported");
+    assert_eq!(reports(&s, &helper).len(), 1);
+
+    complete(60_001, "relayed");
+    complete(60_002, "relayed");
+    assert_eq!(reports(&s, &helper).len(), 2);
+
+    complete(60_003, "new");
+    complete(60_004, "relayed");
+    assert_eq!(reports(&s, &helper).len(), 3);
+    let long_id = "界".repeat(86);
+    for (offset, invalid) in [(60_005, ""), (60_006, ""), (60_007, long_id.as_str()), (60_008, long_id.as_str())] {
+        complete(offset, invalid);
+    }
+    assert_eq!(reports(&s, &helper).len(), 7);
+    assert_eq!(s.hub.ext.store.state(&state_key).unwrap().unwrap()["handled_final_messages"],
+        json!(["reported", "relayed", "new"]));
+
+    for i in 0..64 {
+        complete(61_000 + i, &format!("id-{i}"));
+    }
+    let window = s.hub.ext.store.state(&state_key).unwrap().unwrap();
+    assert_eq!(window["handled_final_messages"], json!((0..64).map(|i| format!("id-{i}")).collect::<Vec<_>>()));
+    complete(62_000, "id-63");
+    complete(62_001, "reported");
+    assert_eq!(reports(&s, &helper).len(), 72);
+}
+
+#[tokio::test]
+async fn gui_helper_relays_identical_content_ids_from_distinct_turns() {
+    let s = server().await;
+    let _host = host(s.ctx.clone(), Arc::new(Mutex::new(Recorded::default())));
+    let lead = lead(&s).await;
+    let helper = dispatch(&s, &lead, "same-content-gui").await;
+    let key = format!("helper:{}", helper.key);
+    let mut legacy = s.hub.ext.store.state(&key).unwrap().unwrap();
+    legacy["handled_final_messages"] = json!({"same-hash": true});
+    s.hub.ext.store.set_state(&key, &legacy).unwrap();
+    let start = crate::now_ms();
+    for offset in 0..2 {
+        super::relay::observe_helper(&s.hub, helper.id, "session.turn_completed", &json!({
+            "outcome":"idle", "turn_id":format!("{}:{}", helper.id, start + offset),
+            "final_message":{"id":"same-hash","text":"OK"},
+        }));
+    }
+    let messages = reports(&s, &helper);
+    assert_eq!(messages.len(), 2);
+    assert!(messages.iter().all(|message| message.content == "OK"
+        && message.title.as_deref().is_some_and(|title| title.starts_with("回复："))));
+}
+
+#[tokio::test]
 async fn a_reported_helper_never_echoes_its_conclusion_on_exit() {
     let s = server().await;
     let _host = host(s.ctx.clone(), Arc::new(Mutex::new(Recorded::default())));

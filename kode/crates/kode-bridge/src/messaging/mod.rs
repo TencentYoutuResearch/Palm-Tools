@@ -185,6 +185,10 @@ impl Hub {
     pub(crate) fn unregister_peer(&self, node: &str) -> Result<()> { self.remove_peer(node) }
     pub(crate) fn register_peer(self: &Arc<Self>, peer: Peer) -> Result<()> { self.add_peer(peer) }
 
+    pub(crate) fn runtime_projector_checkpoint(&self) -> Result<Option<u64>> {
+        Ok(self.ext.store.state("runtime_cursor")?.and_then(|value| value.as_u64()))
+    }
+
     pub fn open(config: Config, ctx: &Arc<crate::Ctx>) -> Result<Arc<Self>> {
         let home = std::env::var_os("KODE_AGENT_HUB_HOME").map(PathBuf::from).or_else(dirs::home_dir).ok_or_else(||anyhow::anyhow!("Host home unavailable"))?;
         Self::open_with_agent_home(config, ctx, home)
