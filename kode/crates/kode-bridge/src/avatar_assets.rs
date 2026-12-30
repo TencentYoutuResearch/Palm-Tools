@@ -1,6 +1,10 @@
 //! Shared desktop gallery locations. Only the user root is writable.
 use std::path::PathBuf;
 
+/// Default partner display name for Personal Assistant (PA), and legacy default for one-time migration.
+pub const DEFAULT_PA_NAME: &str = "Kira";
+pub const LEGACY_DEFAULT_PA_NAME: &str = "PA";
+
 /// Default avatar gallery id for Personal Assistant (PA).
 pub const DEFAULT_PA_AVATAR: &str = "gallery/Kode娘";
 

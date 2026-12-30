@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kode_mobile/src/api/api_client.dart';
+import 'package:kode_mobile/src/protocol/pa.dart' show defaultPaName;
 import 'package:kode_mobile/src/protocol/protocol.dart';
 
 void main() {
@@ -88,9 +89,10 @@ void main() {
         }
         request.response.headers.contentType = ContentType.json;
         if (request.uri.path == '/api/v1/pa/config') {
+          final rawName = ((body as Map?)?['name'] as String?)?.trim() ?? '';
           request.response.write(
             jsonEncode({
-              'name': (body as Map?)?['name'] ?? 'PA',
+              'name': rawName.isEmpty ? defaultPaName : rawName,
               'avatar': body?['avatar'],
               'avatar_image': body?['avatar'] == 'gallery/fox'
                   ? {
@@ -156,11 +158,19 @@ void main() {
 
       final cleared = await api.updatePaConfig(
         expectedVersion: 8,
+        name: '',
+        clearAvatar: true,
+      );
+      expect(cleared.name, 'Kira');
+      expect(cleared.avatar, isNull);
+      expect(cleared.avatarImage, isNull);
+
+      final explicitPa = await api.updatePaConfig(
+        expectedVersion: 8,
         name: 'PA',
         clearAvatar: true,
       );
-      expect(cleared.avatar, isNull);
-      expect(cleared.avatarImage, isNull);
+      expect(explicitPa.name, 'PA');
 
       final git = await api.getPaGitConfig();
       expect(git.branch, 'kode-pa');
@@ -188,12 +198,17 @@ void main() {
       });
       expect(requests[1]['body'], {
         'expected_version': 8,
+        'name': '',
+        'avatar': null,
+      });
+      expect(requests[2]['body'], {
+        'expected_version': 8,
         'name': 'PA',
         'avatar': null,
       });
-      expect(requests[4]['method'], 'POST');
-      expect(requests[4]['path'], '/api/v1/pa/git/sync');
-      expect(requests[4]['body'], <String, dynamic>{});
+      expect(requests[5]['method'], 'POST');
+      expect(requests[5]['path'], '/api/v1/pa/git/sync');
+      expect(requests[5]['body'], <String, dynamic>{});
     },
   );
 }

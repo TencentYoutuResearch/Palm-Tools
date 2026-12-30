@@ -2309,3 +2309,12 @@ async fn pa_document_mirror_is_monotonic_and_account_scoped() {
     let invalid = json!({"files/AGENT.md":{"version":6,"content":"","sha256":"bad"}});
     assert_eq!(h.http.post(&url).bearer_auth(ALICE).json(&invalid).send().await.unwrap().status(),400);
 }
+
+#[tokio::test]
+async fn pa_state_defaults_unseeded_name_to_kira() {
+    let h = harness_with_db(Some(std::path::Path::new(":memory:"))).await;
+    let (status, state) = h.get("/api/v1/pa/state", ALICE_PHONE, "desktop").await;
+    assert_eq!(status, 200);
+    assert_eq!(state["name"], "Kira");
+    assert_eq!(state["pa_state"]["name"], "Kira");
+}

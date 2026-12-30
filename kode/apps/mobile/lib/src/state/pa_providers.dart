@@ -748,7 +748,7 @@ final paIdentityProvider = Provider<PaIdentity>((ref) {
   );
   final name = paState?.name.trim() ?? '';
   return (
-    name: name.isNotEmpty ? name : 'PA',
+    name: name.isNotEmpty ? name : defaultPaName,
     avatar: paState?.avatar,
     avatarImage: paState?.avatarImage,
     sopRulesCount: paState?.sopRulesCount ?? 0,

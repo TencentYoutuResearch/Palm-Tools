@@ -2162,11 +2162,45 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           ),
         );
       case RunningEntry():
-        return _PaLiveStep(
-          start: entry.startTs,
-          steps: merged.where((item) => item.type == 'tool_use').toList(),
+        final steps = merged.where((item) => item.type == 'tool_use').toList();
+        return Consumer(
+          builder: (context, ref, _) {
+            final sessions =
+                ref.watch(sessionsProvider).valueOrNull ?? const <SessionDto>[];
+            return _PaLiveStep(
+              start: entry.startTs,
+              steps: steps,
+              fallbackLabel: _currentPaTitle(ref, sessions),
+            );
+          },
         );
     }
+  }
+
+  String _currentPaTitle(WidgetRef ref, List<SessionDto> sessions) {
+    final paStateName = ref.watch(
+      paStateProvider.select((v) => v.valueOrNull?.data?.paState.name.trim()),
+    );
+    if (paStateName != null && paStateName.isNotEmpty) {
+      return paStateName;
+    }
+    final boundId = _boundSessionId;
+    if (boundId != null) {
+      for (final item in sessions) {
+        if (item.id == boundId && item.title.trim().isNotEmpty) {
+          return item.title.trim();
+        }
+      }
+    }
+    final fetchedTitle = _fetchedSession?.title.trim();
+    if (fetchedTitle != null && fetchedTitle.isNotEmpty) {
+      return fetchedTitle;
+    }
+    final metaTitle = (_meta['title'] as String?)?.trim();
+    if (metaTitle != null && metaTitle.isNotEmpty) {
+      return metaTitle;
+    }
+    return ref.watch(paIdentityProvider.select((id) => id.name));
   }
 
   Widget _buildItem(_PaTranscriptItem item, {int? turnDurationMs}) {
@@ -2178,6 +2212,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               final sessions =
                   ref.watch(sessionsProvider).valueOrNull ??
                   const <SessionDto>[];
+              final currentTitle = _currentPaTitle(ref, sessions);
               final target = relaySession(
                 relay['from_session'] as String?,
                 sessions,
@@ -2188,7 +2223,8 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                     : () => _openTargetSession(target.id),
                 child: RelayMessageCard(
                   relay: Map<String, dynamic>.from(relay),
-                  currentTitle: 'PA',
+                  currentTitle: currentTitle,
+                  isPaSession: true,
                   sessions: sessions,
                   timestamp: item.ts,
                 ),
@@ -2224,10 +2260,18 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
         );
       case 'tool_use':
         if (item.payload['relay_tool'] is Map) {
-          return SessionToolCard(
-            payload: item.payload,
-            currentTitle: 'PA',
-            sessions: ref.read(sessionsProvider).valueOrNull ?? const [],
+          return Consumer(
+            builder: (context, ref, _) {
+              final sessions =
+                  ref.watch(sessionsProvider).valueOrNull ??
+                  const <SessionDto>[];
+              return SessionToolCard(
+                payload: item.payload,
+                currentTitle: _currentPaTitle(ref, sessions),
+                isPaSession: true,
+                sessions: sessions,
+              );
+            },
           );
         }
         return ToolStepRow(payload: item.payload);
@@ -3081,9 +3125,14 @@ class _PaVoiceInputRail extends StatelessWidget {
 }
 
 class _PaLiveStep extends StatefulWidget {
-  const _PaLiveStep({required this.start, required this.steps});
+  const _PaLiveStep({
+    required this.start,
+    required this.steps,
+    this.fallbackLabel = defaultPaName,
+  });
   final int start;
   final List<_PaTranscriptItem> steps;
+  final String fallbackLabel;
   @override
   State<_PaLiveStep> createState() => _PaLiveStepState();
 }
@@ -3132,7 +3181,12 @@ class _PaLiveStepState extends State<_PaLiveStep>
           0,
           86400,
         );
-    final stage = steps.isEmpty ? 'PA' : steps.last.payload['name'] ?? 'PA';
+    final lastStepName = steps.isEmpty
+        ? null
+        : steps.last.payload['name']?.toString().trim();
+    final stage = (lastStepName != null && lastStepName.isNotEmpty)
+        ? lastStepName
+        : widget.fallbackLabel;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -3174,7 +3228,11 @@ class _PaLiveStepState extends State<_PaLiveStep>
                   left: BorderSide(color: Theme.of(context).dividerColor),
                 ),
               ),
-              child: Text(step.payload['name']?.toString() ?? 'PA'),
+              child: Text(
+                (step.payload['name']?.toString().trim().isNotEmpty == true)
+                    ? step.payload['name']!.toString().trim()
+                    : widget.fallbackLabel,
+              ),
             ),
       ],
     );

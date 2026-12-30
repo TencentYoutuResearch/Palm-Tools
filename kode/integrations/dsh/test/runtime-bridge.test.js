@@ -622,6 +622,9 @@ test('mobile session creation applies the shared default model, effort and Fast'
   await bridge.execute({ id: 'create-full-access', kind: 'create_session',
     payload: { backend_key: 'dsh:worker', cwd: '/tmp', pa_main: true, title: 'Atlas', permission_mode: 'bypassPermissions' } })
   assert.equal(workspaceTitle, 'Atlas')
+  await bridge.execute({ id: 'create-pa-default-title', kind: 'create_session',
+    payload: { backend_key: 'dsh:worker', cwd: '/tmp', pa_main: true, title: '   ', permission_mode: 'bypassPermissions' } })
+  assert.equal(workspaceTitle, 'Kira', 'blank PA session title falls back to default PA name Kira')
   assert.equal(preset, 'danger-full-access', 'a hosted PA session starts in full access')
   const capped = await bridge.execute({ id: 'read-only-role', kind: 'create_session',
     payload: { backend_key: 'dsh:worker', cwd: '/tmp', rolePermissionCeiling: 'plan', roleReadOnly: true } })
