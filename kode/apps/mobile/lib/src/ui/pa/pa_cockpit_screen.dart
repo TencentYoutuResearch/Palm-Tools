@@ -88,6 +88,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
 
   Future<void> _refreshAll() async {
     ref.invalidate(botRosterProvider);
+    ref.invalidate(paConfigProvider);
     await Future.wait([
       ref.read(paStateProvider.notifier).refresh(),
       ref.read(paProposalsProvider.notifier).refresh(),
@@ -311,9 +312,15 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
         ? '${s.paTabTasks} $tasksPendingCount'
         : s.paTabTasks;
 
+    final identity = ref.watch(paIdentityProvider);
+    final scene = _tab == PaCockpitTab.chat && ref.watch(paIncognitoProvider) == null &&
+        identity.backgroundEnabled && (identity.backgroundImage != null ||
+        paGalleryAsset(identity.avatar, scene: true) != null);
     return GlassScaffold(
+      background: scene ? PaScene(identity) : null,
+      suppressOrbs: scene,
       body: SafeArea(
-        bottom: true,
+        bottom: _tab != PaCockpitTab.chat || paUnsupported,
         child: Column(
           children: [
             _buildTopBar(

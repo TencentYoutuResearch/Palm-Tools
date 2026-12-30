@@ -593,7 +593,10 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
     if (selectedAvatar == null || selectedAvatar.isEmpty) {
       previewImage = null;
     } else if (selectedAvatar == c.avatar && c.avatarImage != null) {
-      previewImage = c.avatarImage;
+      final identity = ref.watch(paIdentityProvider);
+      previewImage = identity.avatar == selectedAvatar
+          ? identity.avatarImage ?? c.avatarImage
+          : c.avatarImage;
     } else {
       for (final opt in options) {
         if (opt.id == selectedAvatar) {

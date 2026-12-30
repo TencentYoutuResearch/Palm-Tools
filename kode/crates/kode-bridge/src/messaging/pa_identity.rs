@@ -22,7 +22,13 @@ pub(super) fn normalize(c: &mut Value) -> Result<()> {
         Some(Value::String(s)) => s.trim(),
         Some(_) => return Err(bad("invalid avatar")),
     };
-    if !avatar.is_empty()
+    // Gallery uploads stay opaque keys. Never accept a host file path from
+    // a config patch. Small inline avatars use the same bounded image store.
+    if avatar.starts_with("data:image/") {
+        if avatar.len() > 512 * 1024 || crate::session_images::from_data_url(avatar).is_none() {
+            return Err(bad("invalid inline avatar"));
+        }
+    } else if !avatar.is_empty()
         && (avatar.len() > 256 || !valid_gallery_id(avatar) || avatar.chars().any(char::is_control))
     {
         return Err(bad("invalid gallery avatar"));
@@ -92,6 +98,27 @@ pub(super) fn decorate(dir: &Path, c: &mut Value) {
         .count());
 }
 
+/// DSH stores scene visibility in the shared session index, independently
+/// of PA settings. Only project a still via the authenticated image store.
+pub(super) fn project_scene(hub: &Hub, c: &mut Value) {
+    let index = hub.store.shared_document("session-index").ok();
+    let mode = index.as_ref()
+        .and_then(|doc| doc["value"]["presentation"]["interface"]["avatarBackground"].as_str())
+        .filter(|mode| matches!(*mode, "off" | "still" | "motion"))
+        .unwrap_or("still");
+    c["background_display"] = json!(mode);
+    c["background_image"] = if mode == "off" {
+        Value::Null
+    } else {
+        let images = AvatarImages::configured();
+        c["avatar"].as_str()
+            .filter(|key| valid_gallery_id(key))
+            .and_then(|key| images.resolve(key).0)
+            .and_then(|id| images.named_image(&id, "background"))
+            .unwrap_or(Value::Null)
+    };
+}
+
 pub(super) fn name(ctx: &crate::Ctx) -> String {
     ctx.node_hub
         .lock()
@@ -107,7 +134,7 @@ pub(super) fn project(hub: Option<&Hub>, out: &mut Value) {
         .unwrap_or_else(|| {
             json!({"name":"PA","avatar":crate::avatar_assets::DEFAULT_PA_AVATAR,"sop_rules_count":0})
         });
-    for k in ["name", "avatar", "avatar_image", "sop_rules_count"] {
+    for k in ["name", "avatar", "avatar_image", "background_image", "background_display", "sop_rules_count"] {
         out[k] = c[k].clone();
         out["pa_state"][k] = c[k].clone();
     }

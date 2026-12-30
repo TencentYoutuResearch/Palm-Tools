@@ -228,8 +228,9 @@ class AppStrings {
   String get paActionTrustCategory => _zh ? '信任此类' : 'Trust Category';
   String get paActionIgnoreDemote => _zh ? '忽略降权' : 'Ignore';
   String get paActionDiscuss => _zh ? '跟 PA 聊聊' : 'Discuss with PA';
-  String get paChatPlaceholder =>
-      _zh ? '直接给 PA 发消息，或输入 @ 调度伙伴…' : 'Message PA, or type @ to mention a partner…';
+  String get paChatPlaceholder => paChatPlaceholderFor('PA');
+  String paChatPlaceholderFor(String name) =>
+      _zh ? '直接给 $name 发消息，或输入 @ 调度伙伴…' : 'Message $name, or type @ to mention a partner…';
   String get paChatEmptyTitle => _zh ? '随时与 PA 对话' : 'Start a conversation with PA';
   String get paChatEmptyBody => _zh
       ? '消息会自动路由至当前在线主设备；主设备离线时会进入离线队列并在上线后派发。'

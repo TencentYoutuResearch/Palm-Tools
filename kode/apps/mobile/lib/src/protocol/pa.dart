@@ -314,6 +314,21 @@ int? _parseSessionId(Object? raw) {
   return null;
 }
 
+String? _inlineAvatar(Object? value) =>
+    value is String && value.startsWith('data:image/') ? value : null;
+
+// Never forward endpoint credentials to an artwork-supplied host. Extract
+// only the image ID and use the authenticated Bridge/Relay image transport.
+SessionImageRef? _paImageRef(Object? raw) {
+  final url = raw is Map ? raw['url'] : raw;
+  if (url is String) {
+    final path = Uri.tryParse(url)?.path;
+    final match = RegExp(r'^/api/v1/images/([0-9a-f]{32})$').firstMatch(path ?? '');
+    if (match != null) return SessionImageRef.tryParse({'id': match[1]});
+  }
+  return SessionImageRef.tryParse(raw);
+}
+
 class PaStateInfo {
   final String? primaryDeviceId;
   final int paEpoch;
@@ -325,6 +340,8 @@ class PaStateInfo {
   final String name;
   final String? avatar;
   final SessionImageRef? avatarImage;
+  final SessionImageRef? backgroundImage;
+  final bool backgroundEnabled;
   final int sopRulesCount;
 
   const PaStateInfo({
@@ -338,6 +355,8 @@ class PaStateInfo {
     this.name = 'PA',
     this.avatar,
     this.avatarImage,
+    this.backgroundImage,
+    this.backgroundEnabled = true,
     this.sopRulesCount = 0,
   });
 
@@ -350,8 +369,10 @@ class PaStateInfo {
     model: _nonEmptyString(j['model']),
     reasoningEffort: _nonEmptyString(j['reasoning_effort']),
     name: _nonEmptyString(j['name']) ?? 'PA',
-    avatar: _nonEmptyString(j['avatar']),
-    avatarImage: SessionImageRef.tryParse(j['avatar_image']),
+    avatar: _nonEmptyString(j['avatar']) ?? _inlineAvatar(j['avatar_image']),
+    avatarImage: _paImageRef(j['avatar_image']) ?? _paImageRef(j['avatar']),
+    backgroundImage: _paImageRef(j['background_image'] ?? j['background']),
+    backgroundEnabled: j['background_display'] != 'off',
     sopRulesCount: (j['sop_rules_count'] as num?)?.toInt() ?? 0,
   );
 
@@ -369,6 +390,9 @@ class PaStateInfo {
     bool clearAvatar = false,
     SessionImageRef? avatarImage,
     bool clearAvatarImage = false,
+    SessionImageRef? backgroundImage,
+    bool clearBackgroundImage = false,
+    bool? backgroundEnabled,
     int? sopRulesCount,
   }) => PaStateInfo(
     primaryDeviceId: primaryDeviceId ?? this.primaryDeviceId,
@@ -382,6 +406,8 @@ class PaStateInfo {
     reasoningEffort: reasoningEffort ?? this.reasoningEffort,
     name: (name != null && name.trim().isNotEmpty) ? name.trim() : this.name,
     avatar: clearAvatar ? null : (avatar ?? this.avatar),
+    backgroundImage: clearBackgroundImage ? null : backgroundImage ?? this.backgroundImage,
+    backgroundEnabled: backgroundEnabled ?? this.backgroundEnabled,
     avatarImage: clearAvatarImage ? null : (avatarImage ?? this.avatarImage),
     sopRulesCount: sopRulesCount ?? this.sopRulesCount,
   );
@@ -505,7 +531,7 @@ class PaStateResponse {
     final paStateMap = j['pa_state'] is Map
         ? Map<String, dynamic>.from(j['pa_state'] as Map)
         : <String, dynamic>{};
-    for (final k in const ['name', 'avatar', 'avatar_image', 'sop_rules_count']) {
+    for (final k in const ['name', 'avatar', 'avatar_image', 'background_image', 'background_display', 'sop_rules_count']) {
       if (paStateMap[k] == null && j[k] != null) {
         paStateMap[k] = j[k];
       }
@@ -1131,6 +1157,8 @@ class PaConfigInfo {
   final String name;
   final String? avatar;
   final SessionImageRef? avatarImage;
+  final SessionImageRef? backgroundImage;
+  final bool backgroundEnabled;
   final int sopRulesCount;
   final String homeDir;
   final bool auditGithubPrs;
@@ -1149,8 +1177,10 @@ class PaConfigInfo {
 
   PaConfigInfo.fromJson(Map<String, dynamic> j)
     : name = _nonEmptyString(j['name']) ?? 'PA',
-      avatar = _nonEmptyString(j['avatar']),
-      avatarImage = SessionImageRef.tryParse(j['avatar_image']),
+      avatar = _nonEmptyString(j['avatar']) ?? _inlineAvatar(j['avatar_image']),
+      avatarImage = _paImageRef(j['avatar_image']) ?? _paImageRef(j['avatar']),
+      backgroundImage = _paImageRef(j['background_image'] ?? j['background']),
+      backgroundEnabled = j['background_display'] != 'off',
       sopRulesCount = (j['sop_rules_count'] as num?)?.toInt() ?? 0,
       homeDir = j['home_dir'] as String? ?? '',
       auditGithubPrs = j['audit_github_prs'] == true,
