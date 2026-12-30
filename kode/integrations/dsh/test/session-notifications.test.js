@@ -807,3 +807,258 @@ test('background login and CAPTCHA notices are owner-only, named, and stripped o
   assert.deepEqual(denied.chunks, [])
   assert.equal(h.open().chunks.some(frame => frame.startsWith('event: browser_auth_required\n')), false)
 })
+
+test('partner browser auth routing forwards only trusted ephemeral:false partner children and stays fail-closed for ephemeral and non-partner sessions', async t => {
+  let emitAuth
+  const fakeBroker = { onAuthRequired(fn) { emitAuth = fn; return () => {} } }
+  const linksDoc = {
+    links: {
+      'child-tree': { parent: 'partner-main', child: 'child-tree', kind: 'helper', title: '子任务-树路由' },
+      'grandchild-tree': { parent: 'child-tree', child: 'grandchild-tree', kind: 'subtask', title: '孙任务-多跳路由' },
+      'plain-child': { parent: 'plain-main', child: 'plain-child', kind: 'helper', title: '普通子任务' },
+    },
+  }
+  const roster = {
+    bots: [
+      { id: 'bot-kit', name: 'Kit', main_session: { runtime: 'dsh', session_id: 'partner-main' } },
+      { id: 'bot-archived', name: 'OldBot', main_session: { runtime: 'dsh', session_id: 'archived-main' } },
+    ],
+    adopted: {
+      'child-adopted': 'bot-kit',
+      'child-of-archived': 'bot-archived',
+    },
+  }
+  const backend = {
+    async stream() { return new ReadableStream({ start(controller) { controller.close() } }) },
+    async call(path) {
+      if (path.endsWith('/session-tree')) return { value: linksDoc }
+      if (path.endsWith('/runtime/sessions?live_only=1') || path.endsWith('/runtime/sessions?runtime=dsh')) return { sessions: [] }
+      if (path.endsWith('/workspaces')) return { archived_session_ids: ['archived-main'] }
+      if (path.endsWith('/workbench/bots')) return roster
+      assert.fail(`Unexpected backend read: ${path}`)
+    },
+  }
+  const h = host(backend, { browserAgent: fakeBroker })
+  t.after(() => h.dispose())
+
+  const partnerMain = h.add('partner-main')
+  partnerMain.session.header.title = 'Kit 主对话'
+  const directChild = h.add('child-header', 'partner-main')
+  directChild.session.header.title = '排查 SSO 登录'
+  const treeChild = h.add('child-tree')
+  treeChild.session.header.title = '子任务-树路由'
+  const grandChild = h.add('grandchild-tree')
+  grandChild.session.header.title = '孙任务-多跳路由'
+  const adoptedChild = h.add('child-adopted')
+  adoptedChild.session.header.title = '领养子任务'
+  const plainMain = h.add('plain-main')
+  plainMain.session.header.title = '普通主会话'
+  const plainChild = h.add('plain-child', 'plain-main')
+  plainChild.session.header.title = '普通子任务'
+  const archivedChild = h.add('child-of-archived')
+  archivedChild.session.header.title = '归档伙伴子任务'
+
+  const stream = h.open()
+  const readAuthEvents = () => stream.chunks
+    .filter(frame => frame.startsWith('event: browser_auth_required\n'))
+    .map(frame => JSON.parse(frame.split('\n')[1].slice(6)))
+
+  const base = {
+    code: 'AUTH_REQUIRED',
+    url: 'https://sso.example.com/login',
+    requestedUrl: 'https://internal.example.com/doc',
+    loginHost: 'sso.example.com',
+  }
+
+  // 1. Trusted partner child via header.parentSession -> routed to partner-main
+  emitAuth({ ...base, sessionId: 'child-header', ephemeral: false })
+  // 2. Trusted partner grandchild via session-tree -> routed to partner-main
+  emitAuth({ ...base, sessionId: 'grandchild-tree', ephemeral: false })
+  // 3. Trusted partner child via bot.main_session_id / adopted fallback -> routed to partner-main
+  emitAuth({ ...base, sessionId: 'child-adopted', ephemeral: false })
+  // 4. Partner child with ephemeral:true (even with spoofed targetSessionId/partnerRoute!) -> NEVER routed
+  emitAuth({ ...base, sessionId: 'child-header', ephemeral: true, targetSessionId: 'partner-main', partnerRoute: true })
+  // 5. Partner child with non-boolean ephemeral -> NEVER routed
+  emitAuth({ ...base, sessionId: 'child-header', ephemeral: null, targetSessionId: 'partner-main', partnerRoute: true })
+  // 6. Ordinary non-partner child with ephemeral:false -> stays in plain-child, never cross-routed
+  emitAuth({ ...base, sessionId: 'plain-child', ephemeral: false })
+  // 7. Partner main session itself -> stays self-session, not routed as child
+  emitAuth({ ...base, sessionId: 'partner-main', ephemeral: false })
+  // 8. Child of archived partner main session -> fail-closed, never routed
+  emitAuth({ ...base, sessionId: 'child-of-archived', ephemeral: false })
+
+  await delay(40)
+  const events = readAuthEvents()
+  assert.equal(events.length, 8)
+
+  const by = (sid, ephemeral) => events.find(e => e.sessionId === sid && e.ephemeral === ephemeral)
+  const evHeader = by('child-header', false)
+  assert.equal(evHeader.partnerRoute, true)
+  assert.equal(evHeader.sessionId, 'child-header')
+  assert.equal(evHeader.sourceSessionId, 'child-header')
+  assert.equal(evHeader.targetSessionId, 'partner-main')
+  assert.equal(evHeader.parentSessionId, 'partner-main')
+  assert.equal(evHeader.botId, 'bot-kit')
+  assert.equal(evHeader.sourceTitle, '排查 SSO 登录')
+
+  const evGrand = by('grandchild-tree', false)
+  assert.equal(evGrand.partnerRoute, true)
+  assert.equal(evGrand.sourceSessionId, 'grandchild-tree')
+  assert.equal(evGrand.parentSessionId, 'child-tree')
+  assert.equal(evGrand.targetSessionId, 'partner-main')
+  assert.equal(evGrand.botId, 'bot-kit')
+
+  const evAdopted = by('child-adopted', false)
+  assert.equal(evAdopted.partnerRoute, true)
+  assert.equal(evAdopted.targetSessionId, 'partner-main')
+  assert.equal(evAdopted.botId, 'bot-kit')
+
+  const evEphemeralTrue = by('child-header', true)
+  assert.equal(evEphemeralTrue.partnerRoute, undefined)
+  assert.equal(evEphemeralTrue.targetSessionId, undefined)
+
+  const evEphemeralNull = by('child-header', null)
+  assert.equal(evEphemeralNull.partnerRoute, undefined)
+  assert.equal(evEphemeralNull.targetSessionId, undefined)
+
+  const evPlainChild = by('plain-child', false)
+  assert.equal(evPlainChild.partnerRoute, undefined)
+  assert.equal(evPlainChild.targetSessionId, undefined)
+
+  const evPartnerMain = by('partner-main', false)
+  assert.equal(evPartnerMain.partnerRoute, undefined)
+  assert.equal(evPartnerMain.targetSessionId, undefined)
+
+  const evArchived = by('child-of-archived', false)
+  assert.equal(evArchived.partnerRoute, undefined)
+  assert.equal(evArchived.targetSessionId, undefined)
+})
+
+test('partner browser auth routing prefers live successor in main_aliases over stale/archived main_session and fails closed on archive/runtime error or spoofed partnerRoute', async t => {
+  let emitAuth
+  const fakeBroker = { onAuthRequired(fn) { emitAuth = fn; return () => {} } }
+  let failArchiveProjection = false
+  let failRuntimeSessions = false
+  const roster = {
+    bots: [
+      { id: 'bot-restarted', name: 'RestartedBot', main_session: { runtime: 'dsh', session_id: 'stale-archived-main' } },
+      { id: 'bot-exited', name: 'ExitedBot', main_session: { runtime: 'dsh', session_id: 'exited-main' } },
+    ],
+    main_aliases: {
+      'bot-restarted': ['stale-archived-main', 'live-successor-main'],
+      'bot-exited': ['exited-main'],
+    },
+    adopted: {
+      'child-adopted-restarted': 'bot-restarted',
+      'child-adopted-exited': 'bot-exited',
+    },
+  }
+  const backend = {
+    async stream() { return new ReadableStream({ start(controller) { controller.close() } }) },
+    async call(path) {
+      if (path.endsWith('/session-tree')) return { value: { links: {} } }
+      if (path.endsWith('/runtime/sessions?runtime=dsh')) {
+        if (failRuntimeSessions) throw new Error('runtime sessions unavailable')
+        return {
+          sessions: [
+            { runtime: 'dsh', runtime_session_id: 'live-successor-main', status: 'idle' },
+            { runtime: 'dsh', runtime_session_id: 'exited-main', status: 'exited' },
+          ],
+        }
+      }
+      if (path.endsWith('/workspaces')) {
+        if (failArchiveProjection) throw new Error('archive projection unavailable')
+        return { archived_session_ids: ['stale-archived-main'] }
+      }
+      if (path.endsWith('/workbench/bots')) return roster
+      assert.fail(`Unexpected backend read: ${path}`)
+    },
+  }
+  const h = host(backend, { browserAgent: fakeBroker })
+  t.after(() => h.dispose())
+
+  const liveMain = h.add('live-successor-main')
+  liveMain.session.header.title = '重启后的主会话'
+  const childPath1 = h.add('child-path1', 'live-successor-main')
+  childPath1.session.header.title = 'Path1 子任务'
+  const childPath2 = h.add('child-adopted-restarted')
+  childPath2.session.header.title = 'Path2 领养子任务'
+  const childExited = h.add('child-adopted-exited')
+  childExited.session.header.title = '已退出伙伴子任务'
+  const plainChild = h.add('plain-spoofed-child')
+  plainChild.session.header.title = '伪造路由子任务'
+
+  const stream = h.open()
+  const readAuthEvents = () => stream.chunks
+    .filter(frame => frame.startsWith('event: browser_auth_required\n'))
+    .map(frame => JSON.parse(frame.split('\n')[1].slice(6)))
+
+  const base = {
+    code: 'AUTH_REQUIRED',
+    url: 'https://sso.example.com/login',
+    requestedUrl: 'https://internal.example.com/doc',
+    loginHost: 'sso.example.com',
+  }
+
+  // 1. Path 1: stale/archived main_session + live successor in main_aliases -> routes to live-successor-main
+  emitAuth({ ...base, sessionId: 'child-path1', ephemeral: false })
+  // 2. Path 2: adopted child with stale/archived main_session -> resolves live-successor-main from main_aliases
+  emitAuth({ ...base, sessionId: 'child-adopted-restarted', ephemeral: false })
+  // 3. Exited main_session with no live successor -> fail-closed (not routed)
+  emitAuth({ ...base, sessionId: 'child-adopted-exited', ephemeral: false })
+  // 4. External/spoofed partnerRoute: true without internal verified Symbol -> re-verified and stripped
+  emitAuth({
+    ...base,
+    sessionId: 'plain-spoofed-child',
+    ephemeral: false,
+    partnerRoute: true,
+    targetSessionId: 'live-successor-main',
+    botId: 'bot-restarted',
+  })
+
+  await delay(40)
+  const firstBatch = readAuthEvents()
+  assert.equal(firstBatch.length, 4)
+
+  const evPath1 = firstBatch.find(e => e.sessionId === 'child-path1')
+  assert.equal(evPath1.partnerRoute, true)
+  assert.equal(evPath1.targetSessionId, 'live-successor-main')
+  assert.equal(evPath1.botId, 'bot-restarted')
+
+  const evPath2 = firstBatch.find(e => e.sessionId === 'child-adopted-restarted')
+  assert.equal(evPath2.partnerRoute, true)
+  assert.equal(evPath2.targetSessionId, 'live-successor-main')
+  assert.equal(evPath2.botId, 'bot-restarted')
+
+  const evExited = firstBatch.find(e => e.sessionId === 'child-adopted-exited')
+  assert.equal(evExited.partnerRoute, undefined)
+  assert.equal(evExited.targetSessionId, undefined)
+
+  const evSpoofed = firstBatch.find(e => e.sessionId === 'plain-spoofed-child')
+  assert.equal(evSpoofed.partnerRoute, undefined)
+  assert.equal(evSpoofed.targetSessionId, undefined)
+  assert.equal(evSpoofed.botId, undefined)
+
+  // 5. Archive projection failure -> fail-closed (never cross-routes)
+  failArchiveProjection = true
+  emitAuth({ ...base, sessionId: 'child-path1', ephemeral: false })
+  await delay(40)
+  const afterArchiveFailure = readAuthEvents()
+  assert.equal(afterArchiveFailure.length, 5)
+  const evArchiveFailed = afterArchiveFailure.at(-1)
+  assert.equal(evArchiveFailed.sessionId, 'child-path1')
+  assert.equal(evArchiveFailed.partnerRoute, undefined)
+  assert.equal(evArchiveFailed.targetSessionId, undefined)
+
+  // 6. Runtime sessions failure -> fail-closed (never cross-routes to a possibly exited main)
+  failArchiveProjection = false
+  failRuntimeSessions = true
+  emitAuth({ ...base, sessionId: 'child-path1', ephemeral: false })
+  await delay(40)
+  const afterRuntimeFailure = readAuthEvents()
+  assert.equal(afterRuntimeFailure.length, 6)
+  const evRuntimeFailed = afterRuntimeFailure.at(-1)
+  assert.equal(evRuntimeFailed.sessionId, 'child-path1')
+  assert.equal(evRuntimeFailed.partnerRoute, undefined)
+  assert.equal(evRuntimeFailed.targetSessionId, undefined)
+})

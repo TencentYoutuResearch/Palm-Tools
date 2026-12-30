@@ -73,9 +73,16 @@ export function registerBrowserAgentTools(agent, broker) {
         signal?.throwIfAborted()
         if (!['FORBIDDEN_ORIGIN', 'INVALID_URL', 'AUTH_REQUIRED', 'CAPTCHA_REQUIRED', 'BROWSER_USE_FAILED', 'NAV_TIMEOUT', 'OP_TIMEOUT', 'NAV_FORBIDDEN', 'NAV_NETWORK', 'NAV_CERTIFICATE', 'NO_TAB', 'NO_HOST_BROWSER'].includes(error.code)) throw error
         const { code, message, url, loginHost, visibility, authRequired } = error
-        const hint = authRequired && visibility === 'background'
-          ? ' 已发送侧栏验证提示，请点击「去登录」并完成验证后重试。'
-          : ''
+        let hint = ''
+        if (authRequired && visibility === 'background') {
+          if (authRequired.ephemeral !== false) {
+            hint = ' 当前会话使用隔离的外部/临时浏览器，未向桌面侧栏浏览器发送验证提示；请在当前入口引导用户完成登录验证或提供登录态后再重试。'
+          } else if (authRequired.partnerRoute === true && authRequired.targetSessionId && authRequired.targetSessionId !== authRequired.sessionId) {
+            hint = ' 已向所属伙伴主会话的右侧浏览器栏发送待授权提示，请等待用户在伙伴主会话完成登录授权并点击「我已授权，继续」后重试。'
+          } else {
+            hint = ' 已自动在当前会话右侧浏览器栏打开登录/验证页面，请等待用户完成登录或验证后重试。'
+          }
+        }
         return { error: message + hint, code, ...(url ? { url } : {}), ...(loginHost ? { loginHost } : {}),
           ...(visibility ? { visibility } : {}), ...(authRequired ? { authRequired } : {}) }
       }

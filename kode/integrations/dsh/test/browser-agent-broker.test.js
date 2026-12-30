@@ -3,6 +3,8 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { createBrowserAgentBroker, DESKTOP_BROWSER_LEASE, OWNER_BROWSER_INPUT, isOwnerBrowserSession, registerBrowserAgentApi } from '../src/browser-agent-broker.js'
+import { appendPluginRecord } from '../src/session-store-compat.js'
+import { createTestSession } from './session-fixture.js'
 
 const session = 'session-first'
 const otherSession = 'session-second'
@@ -319,4 +321,152 @@ test('the CLI handoff accepts only the active trusted foreground command and fal
   assert.equal(calls.length, 1)
   assert.equal(broker.result(DESKTOP_BROWSER_LEASE, otherClient, isolated.id, { ok: true }), true)
   assert.deepEqual(await ephemeral, { ok: true })
+})
+
+test('auth-resume wakes trusted owner child sessions idempotently, preserves owner trust, and fails closed on untrusted sessions', async t => {
+  const ownerSession = createTestSession('partner-main', [])
+  appendPluginRecord(ownerSession, OWNER_BROWSER_INPUT, { inputId: 'initial-owner' })
+  ownerSession.append('user/message', {
+    id: 'initial-owner',
+    role: 'user',
+    source: { kind: 'user', rpcId: 'initial-owner' },
+    content: [{ type: 'text', text: 'start' }],
+  }, { surfaceOp: 'append' })
+
+  const childBase = createTestSession('child-trusted', [])
+  const childSession = createTestSession('child-trusted', [], {
+    ...childBase.header,
+    origin: 'subagent',
+    parentSession: 'partner-main',
+  })
+  appendPluginRecord(childSession, 'plugin:kode/bot-runtime', {
+    child: true,
+    parent: 'partner-main',
+    botId: 'bot-kit',
+  })
+
+  const untrustedSession = createTestSession('child-untrusted', [])
+  untrustedSession.append('user/message', {
+    id: 'wecom-1',
+    role: 'user',
+    source: { kind: 'agent-message', form: 'relay' },
+    content: [{ type: 'text', text: 'external message' }],
+  }, { surfaceOp: 'append' })
+  const agents = new Map([
+    ['child-trusted', { id: 'child-trusted', session: childSession }],
+    ['child-untrusted', { id: 'child-untrusted', session: untrustedSession }],
+  ])
+  const sessions = new Map([['partner-main', ownerSession], ['child-trusted', childSession], ['child-untrusted', untrustedSession]])
+  let failNextPrompt = false
+  const prompted = []
+  const sessionController = {
+    async resolveAgent(id) {
+      const agent = agents.get(id)
+      return agent ? { agent } : { error: { message: '会话不存在' } }
+    },
+    async prompt(request) {
+      prompted.push(request)
+      if (failNextPrompt) {
+        failNextPrompt = false
+        throw new Error('temporary failure')
+      }
+      const target = sessions.get(request.sessionId)
+      target.append('user/message', {
+        id: `msg-${request.requestId}`,
+        role: 'user',
+        source: { kind: 'user', rpcId: request.requestId },
+        content: request.content,
+      }, { surfaceOp: 'append' })
+      return { accepted: true }
+    },
+  }
+  const broker = createBrowserAgentBroker({
+    isTrusted: agent => isOwnerBrowserSession(agent, id => sessions.get(id)),
+  })
+  let handle
+  registerBrowserAgentApi({
+    get: name => name === 'sessionController' ? sessionController : undefined,
+    webServer: { register(route) { handle = route.handler; return () => {} } },
+    connection: { admit: req => ({ peer: { principal: { kind: req.headers.authorization === 'Bearer test-owner' ? 'owner' : 'agent' } } }) },
+  }, broker)
+  const server = createServer(handle)
+  server.listen(0, '127.0.0.1')
+  t.after(() => { broker.close(); server.closeAllConnections(); server.close() })
+  await once(server, 'listening')
+  const url = `http://127.0.0.1:${server.address().port}/api/kode/browser-agent`
+  const post = (body, headers = {}) => fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-kode-browser-agent': '1', authorization: 'Bearer test-owner', ...headers },
+    body: JSON.stringify(body),
+  })
+
+  // 1. Untrusted/ephemeral session is rejected 403 fail-closed without recording OWNER_BROWSER_INPUT
+  const denied = await post({
+    action: 'auth-resume',
+    sessionId: 'partner-main',
+    targetSessionId: 'child-untrusted',
+    idempotencyKey: 'partner-auth:child-untrusted:1',
+    code: 'AUTH_REQUIRED',
+    loginHost: 'sso.example.com',
+  })
+  assert.equal(denied.status, 403)
+  assert.equal(prompted.length, 0)
+  assert.equal(untrustedSession.snapshotEvents().some(e => e.type === OWNER_BROWSER_INPUT), false)
+
+  // 2. Non-owner caller is rejected 403
+  assert.equal((await post({
+    action: 'auth-resume',
+    sessionId: 'partner-main',
+    targetSessionId: 'child-trusted',
+    idempotencyKey: 'partner-auth:child-trusted:1',
+  }, { authorization: 'Bearer guest' })).status, 403)
+
+  // 3. Invalid idempotencyKey is rejected 400
+  assert.equal((await post({
+    action: 'auth-resume',
+    sessionId: 'partner-main',
+    targetSessionId: 'child-trusted',
+    idempotencyKey: 'bad',
+  })).status, 400)
+
+  // 4. Prompt failure returns 502 and allows clean retry with the SAME idempotencyKey
+  failNextPrompt = true
+  const failed = await post({
+    action: 'auth-resume',
+    sessionId: 'partner-main',
+    targetSessionId: 'child-trusted',
+    idempotencyKey: 'partner-auth:child-trusted:retryable',
+    code: 'AUTH_REQUIRED',
+    loginHost: 'sso.example.com',
+  })
+  assert.equal(failed.status, 502)
+  assert.equal(prompted.length, 1)
+
+  const retried = await post({
+    action: 'auth-resume',
+    sessionId: 'partner-main',
+    targetSessionId: 'child-trusted',
+    idempotencyKey: 'partner-auth:child-trusted:retryable',
+    code: 'AUTH_REQUIRED',
+    loginHost: 'sso.example.com',
+  })
+  assert.equal(retried.status, 200)
+  assert.deepEqual(await retried.json(), { ok: true, deduplicated: false })
+  assert.equal(prompted.length, 2)
+  assert.match(prompted[1].content[0].text, /sso\.example\.com.*登录授权/)
+  // Crucially, the woken child session remains a trusted owner browser session!
+  assert.equal(await broker.isTrusted(agents.get('child-trusted')), true)
+
+  // 5. Repeated request with same idempotencyKey deduplicates without re-prompting
+  const dup = await post({
+    action: 'auth-resume',
+    sessionId: 'partner-main',
+    targetSessionId: 'child-trusted',
+    idempotencyKey: 'partner-auth:child-trusted:retryable',
+    code: 'AUTH_REQUIRED',
+    loginHost: 'sso.example.com',
+  })
+  assert.equal(dup.status, 200)
+  assert.deepEqual(await dup.json(), { ok: true, deduplicated: true })
+  assert.equal(prompted.length, 2)
 })

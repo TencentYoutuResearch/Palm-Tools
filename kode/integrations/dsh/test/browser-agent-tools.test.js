@@ -93,15 +93,47 @@ test('structured login failures are rendered as text even for screenshot request
   assert.equal(tool.output.render(args, result)[0].type, 'text')
 })
 
-test('background challenge output tells the model to wait for owner verification', async () => {
-  const authRequired = { code: 'CAPTCHA_REQUIRED', ephemeral: true, url: 'https://app.example/' }
-  const { agent, tool } = register(() => {
-    throw Object.assign(new Error('页面需要人工完成验证码。'), {
-      code: authRequired.code, visibility: 'background', authRequired,
+test('background challenge output accurately distinguishes ephemeral, partner-routed, and self-session prompts', async () => {
+  // 1. Ephemeral / untrusted session must NEVER claim a desktop sidebar prompt was sent
+  for (const ephemeral of [true, undefined]) {
+    const authRequired = { sessionId: 'ext-1', code: 'CAPTCHA_REQUIRED', ephemeral, url: 'https://app.example/' }
+    const { agent, tool } = register(() => {
+      throw Object.assign(new Error('页面需要人工完成验证码。'), {
+        code: authRequired.code, visibility: 'background', authRequired,
+      })
     })
-  })
-  const result = await tool.execute({ action: 'navigate', url: authRequired.url }, { agent })
-  assert.equal(result.visibility, 'background')
-  assert.deepEqual(result.authRequired, authRequired)
-  assert.match(result.error, /去登录.*重试/)
+    const result = await tool.execute({ action: 'navigate', url: authRequired.url }, { agent })
+    assert.equal(result.visibility, 'background')
+    assert.deepEqual(result.authRequired, authRequired)
+    assert.doesNotMatch(result.error, /已发送侧栏验证提示|点击「去登录」/)
+    assert.match(result.error, /隔离.*临时浏览器/)
+  }
+
+  // 2. Trusted partner child session routed to partner main session explains partner main authorization
+  {
+    const authRequired = {
+      sessionId: 'child-1', sourceSessionId: 'child-1', targetSessionId: 'partner-main',
+      partnerRoute: true, botId: 'bot-kit', code: 'AUTH_REQUIRED', ephemeral: false, url: 'https://app.example/',
+    }
+    const { agent, tool } = register(() => {
+      throw Object.assign(new Error('页面需要登录。'), {
+        code: authRequired.code, visibility: 'background', authRequired,
+      })
+    })
+    const result = await tool.execute({ action: 'navigate', url: authRequired.url }, { agent })
+    assert.match(result.error, /伙伴主会话.*右侧浏览器栏.*我已授权，继续/)
+  }
+
+  // 3. Trusted non-partner / self-session accurately describes auto-opening the sidebar browser
+  {
+    const authRequired = { sessionId: 'owner-1', code: 'AUTH_REQUIRED', ephemeral: false, url: 'https://app.example/' }
+    const { agent, tool } = register(() => {
+      throw Object.assign(new Error('页面需要登录。'), {
+        code: authRequired.code, visibility: 'background', authRequired,
+      })
+    })
+    const result = await tool.execute({ action: 'navigate', url: authRequired.url }, { agent })
+    assert.doesNotMatch(result.error, /点击「去登录」/)
+    assert.match(result.error, /已自动在当前会话右侧浏览器栏打开.*重试/)
+  }
 })

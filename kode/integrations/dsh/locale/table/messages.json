@@ -32310,6 +32310,105 @@
       "ru": "Отклонить",
       "pt": "Rejeitar"
     },
+    "子会话浏览器待授权队列": {
+      "en": "Subsession browser authorization queue",
+      "ja": "サブセッションのブラウザ認証待ちキュー",
+      "es": "Cola de autorización del navegador de subsesiones",
+      "fr": "File d'autorisation navigateur des sous-sessions",
+      "de": "Browser-Autorisierungswarteschlange für Untersitzungen",
+      "ru": "Очередь авторизации браузера для подсессий",
+      "pt": "Fila de autorização do navegador de subsessões"
+    },
+    "子会话待授权（{count}）": {
+      "en": "Subsession sign-ins pending ({count})",
+      "ja": "サブセッションの認証待ち（{count}）",
+      "es": "Autorizaciones pendientes ({count})",
+      "fr": "Autorisations en attente ({count})",
+      "de": "Ausstehende Autorisierungen ({count})",
+      "ru": "Ожидают авторизации ({count})",
+      "pt": "Autorizações pendentes ({count})"
+    },
+    "需登录授权": {
+      "en": "Sign-in required",
+      "ja": "ログインが必要",
+      "es": "Requiere inicio de sesión",
+      "fr": "Connexion requise",
+      "de": "Anmeldung erforderlich",
+      "ru": "Требуется вход",
+      "pt": "Login necessário"
+    },
+    "需完成验证": {
+      "en": "Verification required",
+      "ja": "認証が必要",
+      "es": "Verificación requerida",
+      "fr": "Vérification requise",
+      "de": "Bestätigung erforderlich",
+      "ru": "Требуется проверка",
+      "pt": "Verificação necessária"
+    },
+    "去登录/授权": {
+      "en": "Sign in on web page",
+      "ja": "ログイン／認証へ",
+      "es": "Iniciar sesión / autorizar",
+      "fr": "Se connecter / autoriser",
+      "de": "Anmelden / autorisieren",
+      "ru": "Войти / авторизоваться",
+      "pt": "Entrar / autorizar"
+    },
+    "我已授权，继续": {
+      "en": "I'm done, continue",
+      "ja": "認証完了・続行",
+      "es": "Ya autoricé, continuar",
+      "fr": "C'est fait, continuer",
+      "de": "Fertig, fortfahren",
+      "ru": "Готово, продолжить",
+      "pt": "Já autorizei, continuar"
+    },
+    "正在通知继续…": {
+      "en": "Resuming…",
+      "ja": "再開を通知中…",
+      "es": "Reanudando…",
+      "fr": "Reprise en cours…",
+      "de": "Wird fortgesetzt…",
+      "ru": "Возобновление…",
+      "pt": "Retomando…"
+    },
+    "打开原任务会话": {
+      "en": "Open original session",
+      "ja": "元のタスクセッションを開く",
+      "es": "Abrir sesión original",
+      "fr": "Ouvrir la session d'origine",
+      "de": "Ursprüngliche Sitzung öffnen",
+      "ru": "Открыть исходную сессию",
+      "pt": "Abrir sessão original"
+    },
+    "无法通知原任务会话继续，请重试或打开原任务会话。": {
+      "en": "Could not resume the original session. Retry or open the original session.",
+      "ja": "元のタスクセッションへ続行通知を送れませんでした。再試行するか元のセッションを開いてください。",
+      "es": "No se pudo reanudar la sesión original. Reintenta o ábrela directamente.",
+      "fr": "Impossible de reprendre la session d'origine. Réessayez ou ouvrez-la directement.",
+      "de": "Die ursprüngliche Sitzung konnte nicht fortgesetzt werden. Bitte erneut versuchen oder direkt öffnen.",
+      "ru": "Не удалось продолжить исходную сессию. Повторите попытку или откройте её вручную.",
+      "pt": "Não foi possível retomar a sessão original. Tente novamente ou abra a sessão original."
+    },
+    "无法打开原任务会话，请重试。": {
+      "en": "Could not open the original session. Please try again.",
+      "ja": "元のタスクセッションを開けませんでした。再試行してください。",
+      "es": "No se pudo abrir la sesión original. Inténtalo de nuevo.",
+      "fr": "Impossible d'ouvrir la session d'origine. Veuillez réessayer.",
+      "de": "Die ursprüngliche Sitzung konnte nicht geöffnet werden. Bitte erneut versuchen.",
+      "ru": "Не удалось открыть исходную сессию. Повторите попытку.",
+      "pt": "Não foi possível abrir a sessão original. Tente novamente."
+    },
+    "登录地址不安全或不支持在侧栏浏览器中打开。": {
+      "en": "This sign-in URL is unsafe or unsupported in the sidebar browser.",
+      "ja": "このログイン URL は安全でないか、サイドバーブラウザで開けません。",
+      "es": "Esta URL de inicio de sesión no es segura o no es compatible con el navegador lateral.",
+      "fr": "Cette URL de connexion n'est pas sûre ou n'est pas prise en charge dans le navigateur latéral.",
+      "de": "Diese Anmelde-URL ist unsicher oder wird im Seitenleisten-Browser nicht unterstützt.",
+      "ru": "Этот URL входа небезопасен или не поддерживается во встроенном браузере.",
+      "pt": "Esta URL de login não é segura ou não é suportada no navegador lateral."
+    },
     "委派中": {
       "en": "Delegating",
       "ja": "委任中",

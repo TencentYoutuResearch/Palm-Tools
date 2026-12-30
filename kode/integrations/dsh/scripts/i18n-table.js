@@ -20,7 +20,7 @@ const clientFiles = ['src/agent-client.js', ...readdirSync(new URL('../src/agent
 // Sources inlined into the Chat bundle by scripts/read-workbench-ui.js. Their
 // `h` is not the Client's locale wrapper, so their copy is checked here too:
 // exact Chinese sources are dictionary keys and composite copy uses kodeT.
-const inlineClientFiles = ['packages/chat/usage-island.js']
+const inlineClientFiles = ['packages/chat/usage-island.js', 'packages/browser/partner-auth-queue.js']
 const copyFiles = [...clientFiles, ...inlineClientFiles]
 const LOCALE_ID = /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/u
 const PLACEHOLDER = /\{(\w+)\}/g
