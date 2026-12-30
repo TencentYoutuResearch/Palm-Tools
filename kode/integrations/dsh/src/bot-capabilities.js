@@ -14,6 +14,69 @@ const id = value => typeof value === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$
 const manifests = ['plugin.json', ...['codex', 'claude', 'cursor', 'codebuddy'].map(kind => `.${kind}-plugin/plugin.json`)]
 const configs = ['mcp.json', '.mcp.json', 'mcp_config.json']
 
+export const LEGACY_MCP_SERVER_NAME_MAP = Object.freeze({
+  'palm-device-toolkit_tapd_taihu': 'tapd_taihu',
+})
+
+const LEGACY_MCP_ALIASES_BY_CANONICAL = Object.freeze({
+  tapd_taihu: Object.freeze(['palm-device-toolkit_tapd_taihu']),
+})
+
+export function canonicalMcpServerName(name, sourceId) {
+  if (typeof name !== 'string') return ''
+  const trimmed = name.trim()
+  if (!trimmed) return ''
+  if (Object.hasOwn(LEGACY_MCP_SERVER_NAME_MAP, trimmed)) return LEGACY_MCP_SERVER_NAME_MAP[trimmed]
+  const src = typeof sourceId === 'string' ? sourceId.trim() : ''
+  if (src && trimmed.startsWith(`${src}_`)) {
+    const bare = trimmed.slice(src.length + 1)
+    if (id(bare)) return bare
+  }
+  return trimmed
+}
+
+export function mcpServerNameAliases(name, meta = {}) {
+  const trimmed = typeof name === 'string' ? name.trim() : ''
+  if (!trimmed) return []
+  const canonical = canonicalMcpServerName(trimmed, meta?.sourceId)
+  const aliases = new Set([canonical, trimmed])
+  for (const legacy of LEGACY_MCP_ALIASES_BY_CANONICAL[canonical] ?? []) aliases.add(legacy)
+  const src = typeof meta?.sourceId === 'string' ? meta.sourceId.trim() : ''
+  if (src && !canonical.startsWith(`${src}_`)) aliases.add(`${src}_${canonical}`)
+  if (Array.isArray(meta?.aliases)) {
+    for (const alias of meta.aliases) {
+      if (typeof alias === 'string' && alias.trim()) aliases.add(alias.trim())
+    }
+  }
+  return [...aliases]
+}
+
+export function matchesMcpServerName(candidate, target, meta = {}) {
+  if (typeof candidate !== 'string' || typeof target !== 'string') return false
+  const left = candidate.trim()
+  const right = target.trim()
+  if (!left || !right) return false
+  if (left === right) return true
+  const leftAliases = new Set(mcpServerNameAliases(left, meta))
+  for (const alias of mcpServerNameAliases(right, meta)) {
+    if (leftAliases.has(alias)) return true
+  }
+  return false
+}
+
+export function isBrokerProxyServer(server) {
+  if (!server || typeof server !== 'object') return false
+  if (server.brokerProxy === true || server.passthrough === true) return true
+  if (typeof server.command === 'string' && Array.isArray(server.args)) {
+    return server.args.some(arg => {
+      const text = String(arg ?? '')
+      return text === '--mcp-proxy' || text === '--stdio-mcp-proxy'
+        || text.startsWith('--mcp-proxy=') || text.startsWith('--stdio-mcp-proxy=')
+    })
+  }
+  return false
+}
+
 export { RESERVED_MCP_SERVER_NAMES, isReservedMcpServerName }
 
 export const REDACTED_VALUE = '[REDACTED]'
@@ -347,7 +410,8 @@ function normalizeConnectorServer(entry, botId, child) {
   if (ownerBotId && ownerBotId !== botId) {
     return { blocked: { name: String(entry.serverName ?? entry.name ?? entry.config?.app_id ?? 'unknown'), reason: 'unauthorized_bot', source: 'connector' } }
   }
-  if (child && (entry.inheritToChildren === false || entry.scope?.inheritToChildren === false)) {
+  const inherited = entry.inheritToChildren === true || entry.scope?.inheritToChildren === true || entry.config?.inheritToChildren === true
+  if (child && !inherited) {
     return { blocked: { name: String(entry.serverName ?? entry.name ?? entry.config?.app_id ?? 'unknown'), reason: 'child_not_inherited', source: 'connector' } }
   }
 
@@ -423,21 +487,23 @@ export function projectBotMcpServers(hub, context, options = {}) {
   }
 
   const registerServer = (server, meta) => {
-    const name = server?.name
-    if (isReservedMcpServerName(name)) {
-      recordBlocked({ name, reason: 'reserved_name', ...meta })
+    const rawName = server?.name
+    const name = canonicalMcpServerName(rawName, meta?.sourceId)
+    if (isReservedMcpServerName(rawName) || isReservedMcpServerName(name)) {
+      recordBlocked({ name: rawName ?? name, reason: 'reserved_name', ...meta })
       return
     }
     if (!id(name)) {
-      recordBlocked({ name: String(name ?? ''), reason: 'invalid_name', ...meta })
+      recordBlocked({ name: String(rawName ?? ''), reason: 'invalid_name', ...meta })
       return
     }
     if (servers.has(name)) {
       recordBlocked({ name, reason: 'duplicate_name', ...meta })
       return
     }
-    const sensitiveHeaders = server.url ? detectSensitiveHeaders(server.headers) : []
-    const sensitiveEnv = server.url ? [] : detectSensitiveHeaders(server.env)
+    const normalizedServer = name === rawName ? server : { ...server, name }
+    const sensitiveHeaders = normalizedServer.url ? detectSensitiveHeaders(normalizedServer.headers) : []
+    const sensitiveEnv = normalizedServer.url ? [] : detectSensitiveHeaders(normalizedServer.env)
     if (sensitiveHeaders.length) {
       warnings.push({
         code: 'literal_sensitive_header',
@@ -456,9 +522,9 @@ export function projectBotMcpServers(hub, context, options = {}) {
         message: `MCP server "${name}" contains literal sensitive env key(s): ${sensitiveEnv.join(', ')}.`,
       })
     }
-    servers.set(name, server)
+    servers.set(name, normalizedServer)
     redactedServers.push({
-      ...redactMcpServer(server),
+      ...redactMcpServer(normalizedServer),
       source: meta.source,
       ...(meta.sourceId ? { sourceId: meta.sourceId } : {}),
       ...(meta.packageKey ? { packageKey: meta.packageKey } : {}),
@@ -523,6 +589,12 @@ export function botCapabilities(hub, context, options = {}) {
     skills.set(name, { root, description })
     skillRoots.add(root)
   }
+  const skillMetaBySlug = new Map()
+  for (const skill of normalizedContext.skills ?? []) {
+    if (skill && typeof skill.slug === 'string' && skill.slug.trim()) {
+      skillMetaBySlug.set(skill.slug.trim(), skill)
+    }
+  }
   if (normalizedContext.home) {
     try {
       const home = realpathSync(normalizedContext.home)
@@ -530,6 +602,10 @@ export function botCapabilities(hub, context, options = {}) {
       const entries = new Set([...(normalizedContext.skills ?? []).map(skill => skill.slug), ...readdirSync(directory)])
       for (const name of entries) {
         if (!id(name)) continue
+        if (normalizedContext.child) {
+          const meta = skillMetaBySlug.get(name)
+          if (!(meta?.inheritToChildren === true || meta?.inherit_to_children === true)) continue
+        }
         try { addSkill(name, contained(directory, join(directory, name))) } catch {}
       }
     } catch {}
@@ -573,29 +649,106 @@ export function readBotSkill(skills, { skill, path = 'SKILL.md' } = {}) {
   return readInside(entry.root, path)
 }
 
-const pairs = values => Object.entries(values).map(([name, value]) => ({ name, value }))
+const pairs = values => {
+  if (!values) return []
+  if (Array.isArray(values)) {
+    return values
+      .filter(row => row && typeof row.name === 'string' && row.value != null)
+      .map(row => ({ name: row.name, value: String(row.value) }))
+  }
+  if (values instanceof Map) {
+    return [...values.entries()]
+      .filter(([name, value]) => typeof name === 'string' && value != null)
+      .map(([name, value]) => ({ name, value: String(value) }))
+  }
+  if (typeof values === 'object') {
+    return Object.entries(values)
+      .filter(([, value]) => value != null)
+      .map(([name, value]) => ({ name, value: String(value) }))
+  }
+  return []
+}
 
 const relayEnvironment = () => process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}
 const relay = fileURLToPath(new URL('./plugin-mcp-relay.js', import.meta.url))
 
 function remoteEnvironment(server) {
-  return { ...relayEnvironment(), KODE_PLUGIN_MCP_REMOTE: JSON.stringify({ type: server.type, url: server.url, headers: server.headers }) }
+  const headers = Array.isArray(server.headers)
+    ? Object.fromEntries(pairs(server.headers).map(({ name, value }) => [name, value]))
+    : server.headers
+  return { ...relayEnvironment(), KODE_PLUGIN_MCP_REMOTE: JSON.stringify({ type: server.type, url: server.url, headers }) }
+}
+
+export function formatAcpMcpServer(server, transports) {
+  if (!server || typeof server !== 'object') return null
+  const canonicalName = server.preserveName === true ? String(server.name ?? '').trim() : canonicalMcpServerName(server.name, server.sourceId)
+  if (!canonicalName || isReservedMcpServerName(server.name) || isReservedMcpServerName(canonicalName)) return null
+  const { url, type, headers, command, args, env, cwd, stdioProxy } = server
+  const passthrough = isBrokerProxyServer(server)
+  if (url) {
+    const resolvedType = type === 'sse' ? 'sse' : 'http'
+    if (transports?.[resolvedType] || (passthrough && !stdioProxy?.command)) {
+      return { name: canonicalName, type: resolvedType, url, headers: pairs(headers ?? {}) }
+    }
+    if (stdioProxy && typeof stdioProxy.command === 'string' && stdioProxy.command.trim()) {
+      return {
+        name: canonicalName,
+        command: stdioProxy.command.trim(),
+        args: Array.isArray(stdioProxy.args) ? stdioProxy.args.map(String) : [],
+        env: pairs(stdioProxy.env ?? {}),
+      }
+    }
+    return { name: canonicalName, command: process.execPath, args: [relay], env: pairs(remoteEnvironment(server)) }
+  }
+  if (typeof command === 'string' && command.trim()) {
+    if (passthrough) {
+      return {
+        name: canonicalName,
+        command: command.trim(),
+        args: Array.isArray(args) ? args.map(String) : [],
+        env: pairs(env ?? {}),
+      }
+    }
+    return {
+      name: canonicalName,
+      command: process.execPath,
+      args: [relay, command, cwd, ...(Array.isArray(args) ? args : [])],
+      env: pairs({ ...env, ...relayEnvironment() }),
+    }
+  }
+  return null
+}
+
+function resolveAllowedMcpServers(profile) {
+  const hasProfile = profile && typeof profile === 'object' && Object.hasOwn(profile, 'allowedMcpServers') && profile.allowedMcpServers !== undefined
+  const hasContext = profile?.botContext && typeof profile.botContext === 'object' && Object.hasOwn(profile.botContext, 'allowedMcpServers') && profile.botContext.allowedMcpServers !== undefined
+  if (!hasProfile && !hasContext) return null
+  const raw = hasProfile ? profile.allowedMcpServers : profile.botContext.allowedMcpServers
+  if (!Array.isArray(raw) && !(raw instanceof Set)) return []
+  return [...raw].filter(item => typeof item === 'string' && item.trim()).map(item => item.trim())
 }
 
 export function acpPluginServers(profile, transports) {
-  return [...(profile.botCapabilities?.servers.values() ?? [])]
-    .filter(server => server && !isReservedMcpServerName(server.name))
-    .map(server => {
-      const { name, url, type, headers, command, args, env, cwd } = server
-      if (url) return transports?.[type] ? { name, type, url, headers: pairs(headers ?? {}) }
-        : { name, command: process.execPath, args: [relay], env: pairs(remoteEnvironment(server)) }
-      return {
-        name,
-        command: process.execPath,
-        args: [relay, command, cwd, ...args],
-        env: pairs({ ...env, ...relayEnvironment() }),
-      }
-    })
+  const merged = new Map()
+  const allowedList = resolveAllowedMcpServers(profile)
+  const addEntry = (server, { broker = false } = {}) => {
+    if (!server || typeof server !== 'object') return
+    if (isReservedMcpServerName(server.name)) return
+    const key = canonicalMcpServerName(server.name, server.sourceId)
+    if (!key || isReservedMcpServerName(key)) return
+    if (allowedList !== null && !allowedList.some(allowed => matchesMcpServerName(allowed, key, server))) return
+    const formatted = formatAcpMcpServer(broker ? { brokerProxy: true, ...server } : server, transports)
+    if (!formatted) return
+    merged.set(key, formatted)
+  }
+  for (const server of profile?.botCapabilities?.servers?.values?.() ?? []) {
+    addEntry(server)
+  }
+  const brokerEntries = profile?.brokerMcpServers ?? profile?.mcpProxyServers
+  if (Array.isArray(brokerEntries)) {
+    for (const server of brokerEntries) addEntry(server, { broker: true })
+  }
+  return [...merged.values()]
 }
 
 export function codexPluginServers(profile) {

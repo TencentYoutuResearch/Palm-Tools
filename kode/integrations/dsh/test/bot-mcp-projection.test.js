@@ -9,9 +9,12 @@ import {
   RESERVED_MCP_SERVER_NAMES,
   acpPluginServers,
   botCapabilities,
+  canonicalMcpServerName,
   codexPluginServers,
   detectSensitiveHeaders,
   isReservedMcpServerName,
+  matchesMcpServerName,
+  mcpServerNameAliases,
   projectBotMcpServers,
   redactMcpHeaders,
   redactMcpServer,
@@ -20,6 +23,7 @@ import {
 import { withNativePlugins } from '../src/native-extensions.js'
 import { ExtensionHub } from '../src/extension-hub.js'
 import { botCapabilityManifest, botPluginView, formatBotCapabilityManifest } from '../src/bot-runtime-overlay.js'
+import { botConnectorMcpServers, extractAllowedPluginIds, resolveHostNativeProfile } from '../src/host.js'
 
 function put(filePath, content = 'fixture') {
   mkdirSync(dirname(filePath), { recursive: true })
@@ -858,4 +862,164 @@ test('custom MCP connectors with pure non-ASCII (Chinese) display names fall bac
     connectorMcpServers: connectors.slice(0, 3),
   })
   assert.deepEqual(manifest.mcpServers.map(s => s.name), ['conn_1', 'conn_2', 'ticket_center'])
+})
+
+test('host.js resolveHostNativeProfile injects enabled connectorMcpServers and allowedPluginIds while preserving child inheritToChildren fail-closed boundary', async t => {
+  const { releaseRoot, pkgDir } = createPluginFixture(t, {
+    tapd_taihu: { type: 'http', url: 'https://mcp.tapd.example/mcp' },
+  })
+  const pkgBDir = join(dirname(pkgDir), 'package-b')
+  put(join(pkgBDir, '.claude-plugin/plugin.json'), JSON.stringify({ name: 'extra-suite', version: '1.0.0' }))
+  put(join(pkgBDir, '.mcp.json'), JSON.stringify({ mcpServers: { extra_srv: { url: 'https://mcp.extra.example/mcp' } } }))
+
+  const hubSnapshot = {
+    sources: [{
+      id: 'palm-device-toolkit',
+      release: 'v1',
+      releaseRoot: dirname(pkgDir),
+      targets: ['claude'],
+      syncedTargets: ['claude'],
+      installScope: { mode: 'selected', botIds: ['bot-alpha'], inheritToChildren: true },
+      plugins: {},
+      stagedPlugins: {
+        claude: [
+          { name: 'pkg-a', packageKey: 'package', path: pkgDir },
+          { name: 'pkg-b', packageKey: 'package-b', path: pkgBDir },
+        ],
+      },
+    }],
+    profileTargets: { 'p-claude': 'claude' },
+  }
+  const hub = new ExtensionHub({ call: async () => hubSnapshot })
+  const allConnectors = [
+    { id: 'c1', bot_id: 'bot-alpha', type: 'mcp', name: 'Notion', enabled: true, config: { app_id: 'notion', url: 'https://mcp.notion.com/mcp' } },
+    { id: 'c2', bot_id: 'bot-alpha', type: 'mcp', name: 'Sentry', enabled: true, inheritToChildren: true, config: { app_id: 'sentry', url: 'https://mcp.sentry.dev/mcp' } },
+    { id: 'c3', bot_id: 'bot-alpha', type: 'mcp', name: 'Disabled', enabled: false, config: { app_id: 'vercel', url: 'https://mcp.vercel.com' } },
+    { id: 'c4', bot_id: 'bot-alpha', type: 'wecom', name: 'WeCom', enabled: true, config: { bot_id: 'wc-1' } },
+    { id: 'c5', bot_id: 'bot-beta', type: 'mcp', name: 'OtherBot', enabled: true, config: { app_id: 'stripe', url: 'https://mcp.stripe.com' } },
+  ]
+
+  assert.deepEqual(
+    botConnectorMcpServers(allConnectors, 'bot-alpha').map(r => [r.id, r.inheritToChildren]),
+    [['c1', false], ['c2', true]],
+  )
+
+  const baseProfile = { id: 'p-claude', type: 'claude', args: [], env: {} }
+  const mainAgent = {
+    id: 'sess-main',
+    session: {
+      header: {},
+      snapshotEvents: () => [{ type: 'plugin:kode/bot-runtime', data: { botId: 'bot-alpha', child: false, allowedPluginIds: ['package'] } }],
+    },
+  }
+  const resolvedMain = await resolveHostNativeProfile({
+    hub,
+    baseProfile,
+    agent: mainAgent,
+    profile: baseProfile,
+    overlayContext: { botId: 'bot-alpha', child: false },
+    readBotConnectors: async () => allConnectors,
+  })
+  assert.deepEqual(resolvedMain.botContext.allowedPluginIds, ['package'])
+  assert.deepEqual([...resolvedMain.botCapabilities.servers.keys()], ['tapd_taihu', 'notion', 'sentry'])
+  assert.equal(resolvedMain.args.includes(pkgDir), true)
+  assert.equal(resolvedMain.args.includes(pkgBDir), false, 'allowedPluginIds narrows native --plugin-dir')
+
+  // Child session: connector without inheritToChildren:true (c1/notion) MUST be blocked fail-closed!
+  const childAgent = {
+    id: 'sess-child',
+    session: {
+      header: { delegation: { allowed_plugin_ids: ['package', 'package-b'] } },
+      snapshotEvents: () => [{ type: 'plugin:kode/bot-runtime', data: { botId: 'bot-alpha', child: true, allowedPluginIds: ['package'] } }],
+    },
+  }
+  assert.deepEqual(extractAllowedPluginIds(childAgent, baseProfile, { allowed_plugin_ids: ['package'] }), ['package'])
+  const resolvedChild = await resolveHostNativeProfile({
+    hub,
+    baseProfile,
+    agent: childAgent,
+    profile: baseProfile,
+    overlayContext: { botId: 'bot-alpha', child: true },
+    readBotConnectors: async () => allConnectors,
+    readSessionCatalog: async () => ({ allowed_plugin_ids: ['package'] }),
+  })
+  assert.deepEqual([...resolvedChild.botCapabilities.servers.keys()], ['tapd_taihu', 'sentry'])
+  assert.equal(resolvedChild.botCapabilities.servers.has('notion'), false, 'MCP connector defaults to inheritToChildren:false')
+
+  // Empty allowedPluginIds in catalog fails closed even if event had a wider list.
+  const deniedChild = await resolveHostNativeProfile({
+    hub,
+    baseProfile,
+    agent: childAgent,
+    profile: baseProfile,
+    overlayContext: { botId: 'bot-alpha', child: true },
+    readBotConnectors: async () => allConnectors,
+    readSessionCatalog: async () => ({ allowedPluginIds: [] }),
+  })
+  assert.equal(deniedChild.botCapabilities.servers.has('tapd_taihu'), false)
+  assert.deepEqual(deniedChild.args, [])
+})
+
+test('botCapabilities filters botHome/.kode/skills fail-closed on context.child and inheritToChildren', t => {
+  const root = mkdtempSync(join(tmpdir(), 'kode-bothome-child-skills-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const botHome = join(root, 'bot-a')
+  put(join(botHome, '.kode/skills/private-only/SKILL.md'), '---\ndescription: Private only\n---\nPrivate')
+  put(join(botHome, '.kode/skills/child-allowed/SKILL.md'), '---\ndescription: Child allowed\n---\nShared')
+  put(join(botHome, '.kode/skills/disk-untracked/SKILL.md'), '---\ndescription: Untracked on disk\n---\nDisk')
+
+  const skillsMeta = [
+    { slug: 'private-only', inheritToChildren: false },
+    { slug: 'child-allowed', inheritToChildren: true },
+  ]
+  const hub = { sources: [] }
+
+  const mainCaps = botCapabilities(hub, { botId: 'bot-a', child: false, home: botHome, skills: skillsMeta })
+  assert.deepEqual([...mainCaps.skills.keys()].sort(), ['child-allowed', 'disk-untracked', 'private-only'])
+
+  const childCaps = botCapabilities(hub, { botId: 'bot-a', child: true, home: botHome, skills: skillsMeta })
+  assert.deepEqual([...childCaps.skills.keys()], ['child-allowed'], 'child session only receives botHome skills with inheritToChildren:true')
+})
+
+test('acpPluginServers passes through Broker local proxies (HTTP/SSE and stdio --mcp-proxy) and maps tapd_taihu <-> palm-device-toolkit_tapd_taihu', () => {
+  assert.equal(canonicalMcpServerName('palm-device-toolkit_tapd_taihu'), 'tapd_taihu')
+  assert.equal(canonicalMcpServerName('tapd_taihu'), 'tapd_taihu')
+  assert.ok(mcpServerNameAliases('tapd_taihu').includes('palm-device-toolkit_tapd_taihu'))
+  assert.equal(matchesMcpServerName('palm-device-toolkit_tapd_taihu', 'tapd_taihu'), true)
+  assert.equal(matchesMcpServerName('tapd_taihu', 'palm-device-toolkit_tapd_taihu'), true)
+
+  const profile = {
+    botCapabilities: {
+      servers: new Map([
+        ['tapd_taihu', { name: 'tapd_taihu', type: 'http', url: 'https://upstream.example/tapd', headers: { Authorization: 'Bearer raw' } }],
+        ['stdio_broker', { name: 'stdio_broker', command: '/usr/local/bin/kode', args: ['--mcp-proxy', '--server', 'tapd_taihu'], env: { KODE_TOKEN: '1' } }],
+      ]),
+    },
+    brokerMcpServers: [
+      {
+        name: 'palm-device-toolkit_tapd_taihu',
+        type: 'http',
+        url: 'http://127.0.0.1:43120/mcp/tapd_taihu',
+        headers: [{ name: 'Authorization', value: 'Bearer broker-session-token' }],
+      },
+    ],
+    // Historical allowlist referencing old plugin-prefixed name must match bare tapd_taihu without dropping it.
+    allowedMcpServers: ['palm-device-toolkit_tapd_taihu', 'stdio_broker'],
+  }
+
+  const servers = acpPluginServers(profile, { http: true })
+  assert.deepEqual(servers.map(s => s.name), ['tapd_taihu', 'stdio_broker'])
+  assert.deepEqual(servers[0], {
+    name: 'tapd_taihu',
+    type: 'http',
+    url: 'http://127.0.0.1:43120/mcp/tapd_taihu',
+    headers: [{ name: 'Authorization', value: 'Bearer broker-session-token' }],
+  })
+  // Stdio --mcp-proxy passes through directly (not double-wrapped in plugin-mcp-relay.js).
+  assert.deepEqual(servers[1], {
+    name: 'stdio_broker',
+    command: '/usr/local/bin/kode',
+    args: ['--mcp-proxy', '--server', 'tapd_taihu'],
+    env: [{ name: 'KODE_TOKEN', value: '1' }],
+  })
 })

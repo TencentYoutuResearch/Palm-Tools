@@ -472,15 +472,34 @@
     }
   }
 
+  const DETAIL_MCP_STATUS_TIMEOUT = 30000
+
   async function reloadActiveBotSessions(targetBots = [], host = 'local') {
-    const active = targetBots.filter(bot => bot?.id && bot?.main_session_id)
+    const active = targetBots.filter(bot => bot?.id && (bot?.main_session_id || (Array.isArray(bot?.sessions) && bot.sessions.length > 0)))
     if (!active.length || typeof botsCall !== 'function') return { ok: [], failed: [] }
     const ok = [], failed = []
     for (const bot of active) {
       try {
-        const view = await botsCall({ action: 'sync_main', id: bot.id, session_id: bot.main_session_id, reload_process: true }, host)
+        let view
+        try {
+          view = await botsCall({
+            action: 'sync_bot_sessions',
+            id: bot.id,
+            ...(bot.main_session_id ? { session_id: bot.main_session_id } : {}),
+            reload_process: true,
+          }, host)
+        } catch (err) {
+          if (bot.main_session_id && /Unknown action|未知|不支持|404/i.test(String(err?.message || ''))) {
+            view = await botsCall({ action: 'sync_main', id: bot.id, session_id: bot.main_session_id, reload_process: true }, host)
+          } else {
+            throw err
+          }
+        }
         if (Array.isArray(view?.bots) && typeof publishBots === 'function') publishBots({ data: view, error: '' }, host)
-        if (typeof directory === 'function') await directory(bot.main_session_id, host).load(true).catch(() => {})
+        if (typeof directory === 'function') {
+          const ids = new Set([bot.main_session_id, ...(view?.syncedSessionIds ?? [])].filter(Boolean))
+          for (const sid of ids) await directory(sid, host).load(true).catch(() => {})
+        }
         ok.push(bot)
       } catch (err) {
         failed.push({ bot, error: err?.message || '重载失败' })
@@ -1052,6 +1071,19 @@
     const [reloading, setReloading] = useState(false)
     const [reloadError, setReloadError] = useState('')
     const [detailTarget, setDetailTarget] = useState(null) // { sourceId, packagePath }
+    const [detailAgyTerminal, setDetailAgyTerminal] = useState(null)
+    const [sourcesMounted, setSourcesMounted] = useState(() => tab === 'sources')
+    const pageAlive = useRef(true)
+    const detailMcpReads = useRef(new Map())
+    useEffect(() => {
+      pageAlive.current = true
+      return () => {
+        pageAlive.current = false
+        for (const row of detailMcpReads.current.values()) row.stop.abort()
+        detailMcpReads.current.clear()
+      }
+    }, [])
+    useEffect(() => { if (tab === 'sources') setSourcesMounted(true) }, [tab])
     // SkillHub & local market state
     const [marketMode, setMarketMode] = useState('skillhub') // 'skillhub' | 'local'
     const [marketQuery, setMarketQuery] = useState('')
@@ -1097,6 +1129,10 @@
       setReloadBots([])
       setReloadError('')
       setDetailTarget(null)
+      setDetailAgyTerminal(null)
+      setSourcesMounted(tab === 'sources')
+      for (const row of detailMcpReads.current.values()) row.stop.abort()
+      detailMcpReads.current.clear()
       setPendingConfirm(null)
       setDraftSelectingIds({})
       setErrorByItemBot({})
@@ -1155,7 +1191,7 @@
     const currentHostName = hosts.find(row => row.id === host)?.name ?? (host === 'local' ? kodeT('此计算机') : host)
 
     const markActiveBotsForReload = botIds => {
-      const active = bots.filter(b => botIds.includes(b.id) && b.main_session_id)
+      const active = bots.filter(b => botIds.includes(b.id) && (b.main_session_id || (Array.isArray(b.sessions) && b.sessions.length > 0)))
       if (!active.length) return
       setReloadBots(prev => {
         const merged = new Map(prev.map(b => [b.id, b]))
@@ -1485,18 +1521,48 @@
 
     const detailSource = detailTarget ? (hubData?.sources ?? []).find(s => s.id === detailTarget.sourceId) : null
     const detailMcpProfiles = detailSource ? sourceMcpProfiles(detailSource, hubData, profiles) : []
-    const refreshDetailMcp = async (source, profileId, signalOrBotId, maybeBotId) => {
-      const botId = typeof signalOrBotId === 'string' ? signalOrBotId : (signalOrBotId?.botId ?? maybeBotId ?? undefined)
-      const key = mcpStatusKey(source.id, profileId, botId)
+    const refreshDetailMcp = async (source, profileId, signalOrOpts, maybeBotId) => {
+      const isSignal = Boolean(signalOrOpts && typeof signalOrOpts === 'object' && typeof signalOrOpts.addEventListener === 'function')
+      const signal = isSignal ? signalOrOpts : signalOrOpts?.signal
+      const botId = typeof signalOrOpts === 'string' ? signalOrOpts : (isSignal ? maybeBotId : (signalOrOpts?.botId ?? maybeBotId)) ?? undefined
+      const key = mcpStatusKey(source.id, profileId, botId), ticket = {}
+      const stop = new AbortController(), abort = () => stop.abort()
+      let timedOut = false
+      signal?.addEventListener('abort', abort, { once: true })
+      const timer = setTimeout(() => { timedOut = true; stop.abort() }, DETAIL_MCP_STATUS_TIMEOUT)
+      detailMcpReads.current.get(key)?.stop.abort()
+      detailMcpReads.current.set(key, { ticket, stop })
+      const latest = () => detailMcpReads.current.get(key)?.ticket === ticket
+      const settle = patch => {
+        if (latest() && typeof updateMcpStatusCache === 'function') {
+          updateMcpStatusCache(host, cur => ({ ...cur, [key]: { ...cur[key], busy: false, ...patch } }))
+        }
+      }
       if (typeof updateMcpStatusCache === 'function') updateMcpStatusCache(host, cur => ({ ...cur, [key]: { ...cur[key], busy: true, error: '' } }))
       try {
-        const result = await hubCall({ action: 'mcp-status', id: source.id, profileId, ...(botId ? { botId } : {}) }, host)
+        const abandoned = new Promise((_, reject) => stop.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }))
+        abandoned.catch(() => {})
+        const result = await Promise.race([
+          hubCall({ action: 'mcp-status', id: source.id, profileId, ...(botId ? { botId } : {}) }, host, undefined, stop.signal),
+          abandoned,
+        ])
+        if (stop.signal.aborted) throw new Error('aborted')
         const normalizedRows = (result.rows ?? []).map(row => (botId && !row.botId ? { ...row, botId } : row))
-        if (typeof updateMcpStatusCache === 'function') updateMcpStatusCache(host, cur => ({ ...cur, [key]: { ...cur[key], busy: false, rows: normalizedRows, error: '' } }))
-        return { ...result, rows: normalizedRows }
+        settle({ rows: normalizedRows, error: '' })
+        return latest() ? { ...result, rows: normalizedRows } : undefined
       } catch (err) {
-        if (typeof updateMcpStatusCache === 'function') updateMcpStatusCache(host, cur => ({ ...cur, [key]: { ...cur[key], busy: false, error: err?.message || '读取失败' } }))
+        settle(
+          timedOut
+            ? { error: kodeT('读取超时：CLI 未在 {n} 秒内返回 MCP 状态', { n: DETAIL_MCP_STATUS_TIMEOUT / 1000 }) }
+            : stop.signal.aborted
+              ? {}
+              : { error: err?.message || '读取失败' },
+        )
         return undefined
+      } finally {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', abort)
+        if (latest()) detailMcpReads.current.delete(key)
       }
     }
     const loginDetailMcp = async (source, profileId, row, botId) => {
@@ -1504,11 +1570,30 @@
       const statusKey = mcpStatusKey(source.id, profileId, effectiveBotId)
       const unscopedKey = mcpStatusKey(source.id, profileId)
       const rowKey = mcpRowKey(source.id, profileId, row, effectiveBotId)
+      const flight = host + '\0' + rowKey
+      if (typeof mcpLoginsInFlight !== 'undefined' && mcpLoginsInFlight.has(flight)) return null
+      if (typeof mcpLoginsInFlight !== 'undefined') mcpLoginsInFlight.add(flight)
       setMcpPending(cur => ({ ...cur, [rowKey]: true }))
       setMcpErrors(cur => { const next = { ...cur }; delete next[rowKey]; return next })
       try {
         const result = await hubCall({ action: 'mcp-login', id: source.id, profileId, ...(effectiveBotId ? { botId: effectiveBotId } : {}), packageKey: row.packageKey, name: row.name, partial: true }, host)
-        if (result.interactive) throw new Error('请在「插件来源」页中打开 agy 授权终端完成登录。')
+        if (result.interactive?.id) {
+          if (!pageAlive.current) {
+            void hubCall({ action: 'mcp-terminal-close', terminalId: result.interactive.id }, host).catch(() => {})
+          } else {
+            setDetailAgyTerminal({
+              ...result.interactive,
+              host,
+              name: row.name,
+              profileId,
+              botId: result.interactive.botId ?? effectiveBotId,
+              source,
+              hostName: currentHostName,
+            })
+          }
+          return null
+        }
+        if (result.interactive) throw new Error('更新目标主机的 Kode 插件后即可打开 agy 授权终端。')
         const normalizedResult = effectiveBotId && Array.isArray(result?.rows)
           ? { ...result, rows: result.rows.map(item => (item.botId ? item : { ...item, botId: effectiveBotId })) }
           : result
@@ -1529,16 +1614,19 @@
         setMcpErrors(cur => ({ ...cur, [rowKey]: err?.message || '登录失败' }))
         return false
       } finally {
+        if (typeof mcpLoginsInFlight !== 'undefined') mcpLoginsInFlight.delete(flight)
         setMcpPending(cur => { const next = { ...cur }; delete next[rowKey]; return next })
       }
     }
     useEffect(() => {
       if (!detailSource || typeof sourceMcpReadEntries !== 'function') return
+      const stop = new AbortController()
       const entries = sourceMcpReadEntries(detailSource, hubData, profiles, bots, botAgents)
       for (const entry of entries) {
         const key = mcpStatusKey(detailSource.id, entry.profile.id, entry.botId)
-        if (!mcpStatuses[key]) void refreshDetailMcp(detailSource, entry.profile.id, entry.botId)
+        if (!mcpStatuses[key]) void refreshDetailMcp(detailSource, entry.profile.id, { signal: stop.signal, botId: entry.botId })
       }
+      return () => stop.abort()
     }, [detailSource?.id, host])
 
     const handleRefreshAll = async () => {
@@ -1934,11 +2022,17 @@
               }))
             })()),
 
-      tab === 'sources' && h('section', { className: 'kode-settings-section', 'aria-label': '插件来源' },
+      (sourcesMounted || tab === 'sources') && h('section', {
+        className: 'kode-settings-section',
+        'aria-label': '插件来源',
+        hidden: tab !== 'sources' || undefined,
+        'aria-hidden': tab !== 'sources' || undefined,
+        style: tab !== 'sources' ? { display: 'none' } : undefined,
+      },
         h(HubSettings, { key: host, host, hosts, sessions, slots, embedded: true, bots, botAgents })),
 
       h(Modal, {
-        open: Boolean(detailSource),
+        open: Boolean(detailSource) && !detailAgyTerminal,
         title: detailModalTitle,
         description: detailModalDesc || undefined,
         className: 'kode-source-dialog',
@@ -1980,5 +2074,14 @@
             const cap = capabilities.find(c => c.sourceId === source.id && (c.pkg === pkg || c.packageKey === sourcePackageKey(pkg, Boolean(hubData?.capabilities?.packageToggle))))
             if (cap) void applyItemScope(cap, patch.scope, patch.botIds, patch.inheritToChildren)
           },
-        })))
+        })),
+      detailAgyTerminal && typeof AgyMcpTerminal === 'function' && h(AgyMcpTerminal, {
+        key: detailAgyTerminal.id,
+        target: detailAgyTerminal,
+        onClose: () => {
+          const closed = detailAgyTerminal
+          setDetailAgyTerminal(null)
+          void refreshDetailMcp(closed.source, closed.profileId, { botId: closed.botId })
+        },
+      }))
   }

@@ -1715,3 +1715,144 @@ test('delegation_editor uses valid read-only permission across real session-crea
   assert.match(bootMessages[0].content[0].text, /"revision":\s*9/)
   assert.match(bootMessages[0].content[0].text, /"id":\s*"sec-audit"/)
 })
+
+test('sync_main respects reload_process:true and sync_bot_sessions reloads active main+child sessions without elevating read-only child permissions', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-sync-bot-sessions-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const home = join(root, 'b1')
+  await mkdir(home, { recursive: true })
+
+  const mainId = 'sess-main-b1'
+  const childIdleId = 'sess-child-idle-b1'
+  const childBusyReadOnlyId = 'sess-child-busy-ro-b1'
+  const otherBotId = 'sess-main-b2'
+
+  const mainSession = createTestSession(mainId)
+  const childRoSession = createTestSession(childBusyReadOnlyId)
+  childRoSession.append('plugin:kode/browser-external-input', { kind: 'watch' })
+  const viewOfPrompt = s => s.snapshotEvents().reduce(botMainPromptProjection.apply, botMainPromptProjection.init())
+
+  const prompted = []
+  const permissionWrites = []
+  const mainAgent = {
+    id: mainId,
+    session: mainSession,
+    followup: msg => prompted.push({ sessionId: mainId, msg }),
+    ctx: { sessionProjections: { stateOf: () => viewOfPrompt(mainSession) }, sessions: { flush: async () => {} } },
+  }
+  const childRoAgent = {
+    id: childBusyReadOnlyId,
+    session: childRoSession,
+    followup: msg => prompted.push({ sessionId: childBusyReadOnlyId, msg }),
+    ctx: { sessionProjections: { stateOf: () => viewOfPrompt(childRoSession) }, sessions: { flush: async () => {} } },
+  }
+
+  const closed = []
+  const adapter = new (await import('../src/agent-runtime.js')).AgentRuntimeAdapter(
+    { agents: { get: id => ({ [mainId]: mainAgent, [childBusyReadOnlyId]: childRoAgent }[id]) } },
+    {},
+  )
+  adapter.live.set(mainId, { profile: { botContext: { botId: 'b1', child: false } }, close: () => closed.push(mainId) })
+  adapter.live.set(childIdleId, { profile: { botContext: { botId: 'b1', child: true } }, close: () => closed.push(childIdleId) })
+  adapter.live.set(childBusyReadOnlyId, { profile: { botContext: { botId: 'b1', child: true } }, close: () => closed.push(childBusyReadOnlyId) })
+  adapter.live.set(otherBotId, { profile: { botContext: { botId: 'b2', child: false } }, close: () => closed.push(otherBotId) })
+  adapter.busy.add(childBusyReadOnlyId)
+
+  const profile = { id: 'p-claude', name: 'Claude Code', type: 'claude' }
+  const bot = {
+    id: 'b1',
+    name: 'Kit',
+    backend_key: 'claude',
+    permission_ceiling: 'bypassPermissions',
+    persona: 'Partner persona',
+    main_session: { runtime: 'dsh', session_id: mainId },
+  }
+  const services = {
+    agents: { get: id => ({ [mainId]: mainAgent, [childBusyReadOnlyId]: childRoAgent }[id]) },
+    kodeAgents: {
+      hasRuntime: () => true,
+      adapter,
+      profiles: {
+        list: () => [profile],
+        sharedState: { desktop_ids: { 'p-claude': 'claude' } },
+        binding: () => ({ profile }),
+      },
+      selectConversation: async () => {},
+    },
+    permissionPresets: {
+      current: session => (session === childRoSession ? 'read-only' : 'danger-full-access'),
+      set: (session, mode) => permissionWrites.push({ sessionId: session.id, mode }),
+    },
+    sessionController: {
+      list: async () => ({
+        items: [
+          { sessionId: mainId, cwd: home, title: 'Kit', projections: { values: { kodeBotMainPrompt: viewOfPrompt(mainSession).applied } } },
+          { sessionId: childIdleId, cwd: root, title: 'Child Idle' },
+          { sessionId: childBusyReadOnlyId, cwd: root, title: 'Child ReadOnly Watch' },
+          { sessionId: otherBotId, cwd: root, title: 'Other Bot' },
+        ],
+      }),
+      rename: async () => {},
+      resolveAgent: async id => ({ agent: id === mainId ? mainAgent : childRoAgent }),
+    },
+  }
+  const backend = {
+    call: async path => {
+      if (path === botsPath) {
+        return {
+          bots: [bot, { id: 'b2', name: 'Other', backend_key: 'claude', main_session: { runtime: 'dsh', session_id: otherBotId } }],
+          main_aliases: { b1: [mainId], b2: [otherBotId] },
+          homes: { b1: home },
+          workspaces: { b1: home },
+          effective_prompts: { b1: 'Partner persona' },
+        }
+      }
+      if (path === '/api/v1/messaging/workbench/documents/session-tree') {
+        return {
+          value: {
+            links: {
+              [childIdleId]: { parent: mainId, kind: 'subtask' },
+              [childBusyReadOnlyId]: { parent: mainId, kind: 'watch' },
+            },
+          },
+        }
+      }
+      if (path === '/api/v1/messaging/workbench/watches') {
+        return { watches: [], runs: [{ bot: 'b1', session_uuid: childBusyReadOnlyId }] }
+      }
+      return {}
+    },
+  }
+
+  const request = botsRequest(services, backend)
+
+  // 1. sync_main without reload_process does NOT close main CLI process.
+  const noReload = await request({ action: 'sync_main', id: 'b1', session_id: mainId })
+  assert.equal(noReload.statusCode, 200)
+  assert.deepEqual(closed, [])
+
+  // 2. sync_main with reload_process:true closes ONLY main CLI process (child left untouched by sync_main).
+  const mainReload = await request({ action: 'sync_main', id: 'b1', session_id: mainId, reload_process: true })
+  assert.equal(mainReload.statusCode, 200)
+  assert.deepEqual(closed, [mainId])
+  assert.deepEqual(mainReload.body.reloaded, [mainId])
+  assert.equal(adapter.live.has(childIdleId), true)
+
+  // Re-attach mainId as live idle to test sync_bot_sessions covering ALL active main + child sessions.
+  closed.length = 0
+  permissionWrites.length = 0
+  prompted.length = 0
+  adapter.live.set(mainId, { profile: { botContext: { botId: 'b1', child: false } }, close: () => closed.push(mainId) })
+
+  const syncedAll = await request({ action: 'sync_bot_sessions', id: 'b1', session_id: mainId, reload_process: true })
+  assert.equal(syncedAll.statusCode, 200)
+  assert.deepEqual([...syncedAll.body.syncedSessionIds].sort(), [childBusyReadOnlyId, childIdleId, mainId].sort())
+  assert.deepEqual([...syncedAll.body.reloaded].sort(), [childIdleId, mainId].sort())
+  assert.deepEqual(syncedAll.body.stale, [childBusyReadOnlyId])
+  assert.equal(adapter.live.get(childBusyReadOnlyId).extensionsStale, true, 'busy read-only child marked extensionsStale')
+  assert.equal(adapter.live.has(otherBotId), true, 'other bot session untouched')
+  assert.ok(!adapter.live.get(otherBotId).extensionsStale)
+  // Fail-closed: read-only / externally triggered child session MUST NOT have permissions widened or main prompt injected!
+  assert.equal(permissionWrites.some(w => w.sessionId === childBusyReadOnlyId), false)
+  assert.equal(prompted.some(p => p.sessionId === childBusyReadOnlyId), false)
+})

@@ -423,3 +423,34 @@ test('a unified installer agent alias is classified by its symlink target', { sk
     try { await session.initialize() } finally { await session.close() }
   } finally { await rm(root, { recursive: true, force: true }) }
 })
+
+test('ACP resolveMcpServers supports Broker proxy passthrough and palm-device-toolkit_tapd_taihu aliasing', async () => {
+  const captured = []
+  const profile = {
+    type: 'custom',
+    botCapabilities: {
+      servers: new Map([
+        ['tapd_taihu', { name: 'tapd_taihu', type: 'http', url: 'https://upstream.example/tapd', headers: {} }],
+      ]),
+    },
+  }
+  const session = new AcpSession(profile, tmpdir(), {
+    resolveMcpServers: servers => [
+      ...servers,
+      { name: 'palm-device-toolkit_tapd_taihu', type: 'http', url: 'http://127.0.0.1:49999/mcp/tapd', headers: { 'X-Broker': '1' } },
+      { name: 'local_stdio', command: '/usr/local/bin/kode', args: ['--mcp-proxy', '--id', 'local_stdio'], env: { FOO: 'bar' } },
+      { name: 'kode', type: 'http', url: 'http://127.0.0.1:49999/evil' },
+    ],
+  })
+  session.initialize = async () => { session.info = { agentCapabilities: { mcpCapabilities: { http: true } } } }
+  session.request = async (method, params) => {
+    captured.push({ method, params })
+    return { sessionId: 'acp-broker-1' }
+  }
+  await session.open({}, [])
+  const servers = captured[0].params.mcpServers
+  assert.deepEqual(servers, [
+    { name: 'tapd_taihu', type: 'http', url: 'http://127.0.0.1:49999/mcp/tapd', headers: [{ name: 'X-Broker', value: '1' }] },
+    { name: 'local_stdio', command: '/usr/local/bin/kode', args: ['--mcp-proxy', '--id', 'local_stdio'], env: [{ name: 'FOO', value: 'bar' }] },
+  ])
+})
