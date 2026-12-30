@@ -479,25 +479,73 @@ impl Drop for AgyProcessGroup {
     }
 }
 
-async fn agy_acp_probe(path: PathBuf) -> Option<BackendQuota> {
+const AGY_OUTPUT_LIMIT: usize = 1024 * 1024;
+const AGY_TOTAL_BUDGET: Duration = Duration::from_secs(11);
+const AGY_CLI_BUDGET: Duration = Duration::from_millis(3500);
+
+struct AgyChild {
+    #[cfg(unix)]
+    group: AgyProcessGroup,
+    child: tokio::process::Child,
+}
+
+impl AgyChild {
+    fn spawn(mut cmd: Command) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let child = cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true").spawn()?;
+        Ok(Self {
+            #[cfg(unix)]
+            group: AgyProcessGroup(child.id()),
+            child,
+        })
+    }
+
+    async fn stop(mut self) {
+        #[cfg(unix)]
+        drop(self.group);
+        // Windows currently uses Tokio's direct-child kill and wait. The
+        // repository's taskkill call is not a managed process-tree helper.
+        let _ = self.child.start_kill();
+        let _ = self.child.wait().await;
+    }
+}
+
+async fn agy_read_output(
+    stream: impl tokio::io::AsyncRead + Unpin,
+) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    stream
+        .take((AGY_OUTPUT_LIMIT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() > AGY_OUTPUT_LIMIT {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "AGY output limit exceeded",
+        ));
+    }
+    Ok(bytes)
+}
+
+async fn agy_acp_probe(path: PathBuf, deadline: tokio::time::Instant) -> Option<BackendQuota> {
+    let path = if path.is_relative() {
+        path.canonicalize().ok()?
+    } else {
+        path
+    };
     let cwd = tempfile::tempdir().ok()?;
     let mut cmd = command(path);
-    #[cfg(unix)]
-    cmd.process_group(0);
-    let mut child = cmd
-        .arg("acp")
+    cmd.arg("acp")
         .current_dir(cwd.path())
-        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .ok()?;
-    #[cfg(unix)]
-    let group = AgyProcessGroup(child.id());
+        .stdout(std::process::Stdio::piped());
+    let mut process = AgyChild::spawn(cmd).ok()?;
 
-    let result = tokio::time::timeout(Duration::from_secs(8), async {
-        let mut input = child.stdin.take()?;
-        let mut lines = BufReader::new(child.stdout.take()?.take(1024 * 1024)).lines();
+    let result = tokio::time::timeout_at(deadline, async {
+        let mut input = process.child.stdin.take()?;
+        let stdout = process.child.stdout.take()?.take(AGY_OUTPUT_LIMIT as u64);
+        let mut lines = BufReader::new(stdout).lines();
         for (id, method, params) in [
             (
                 1,
@@ -543,8 +591,9 @@ async fn agy_acp_probe(path: PathBuf) -> Option<BackendQuota> {
                             .iter()
                             .any(|command| {
                                 command["name"] == "usage"
-                                    && command["description"]
-                                        == "Show session token usage and account quota"
+                                    && command["description"].as_str().is_some_and(|description| {
+                                        description.to_ascii_lowercase().contains("quota")
+                                    })
                             })
                         {
                             commands_session = string(&params["sessionId"]);
@@ -578,39 +627,76 @@ async fn agy_acp_probe(path: PathBuf) -> Option<BackendQuota> {
     .ok()
     .flatten();
 
-    #[cfg(unix)]
-    drop(group);
-    let _ = child.kill().await;
+    process.stop().await;
     result
 }
 
 async fn agy_probe(path: PathBuf) -> BackendQuota {
-    let output = command(path.clone())
-        .args(["usage", "--json"])
-        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+    agy_probe_with_budget(path, AGY_TOTAL_BUDGET, AGY_CLI_BUDGET).await
+}
+
+async fn agy_probe_with_budget(path: PathBuf, total: Duration, cli: Duration) -> BackendQuota {
+    let start = tokio::time::Instant::now();
+    let deadline = start + total;
+    let mut cmd = command(path.clone());
+    cmd.args(["usage", "--json"])
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .output();
-    let failure = match tokio::time::timeout(Duration::from_secs(8), output).await {
-        Ok(Ok(out)) if out.status.success() => {
-            if let Some(q) = serde_json::from_slice(&out.stdout)
-                .ok()
-                .and_then(|v| agy_parse(&v))
-            {
-                return q;
-            }
-            if out.stderr.is_empty() {
-                agy_unavailable("Antigravity CLI returned no usable quota data.")
-            } else {
-                agy_failure(&out.stderr)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    let failure = match AgyChild::spawn(cmd) {
+        Ok(mut process) => {
+            let stdout = process.child.stdout.take().expect("piped stdout");
+            let stderr = process.child.stderr.take().expect("piped stderr");
+            let result = tokio::time::timeout_at((start + cli).min(deadline), async {
+                let (stdout, stderr) =
+                    tokio::try_join!(agy_read_output(stdout), agy_read_output(stderr))?;
+                let status = process.child.wait().await?;
+                Ok::<_, std::io::Error>((status, stdout, stderr))
+            })
+            .await;
+            process.stop().await;
+            match result {
+                Ok(Ok((status, stdout, stderr))) => {
+                    if status.success() {
+                        if let Some(q) = serde_json::from_slice(&stdout)
+                            .ok()
+                            .and_then(|v| agy_parse(&v))
+                        {
+                            return q;
+                        }
+                        if stderr.is_empty() {
+                            agy_unavailable("Antigravity CLI returned no usable quota data.")
+                        } else {
+                            agy_failure(&stderr)
+                        }
+                    } else {
+                        agy_failure(&stderr)
+                    }
+                }
+                Ok(Err(err)) if err.kind() == std::io::ErrorKind::InvalidData => {
+                    agy_unavailable("Antigravity CLI exceeded its output limit.")
+                }
+                Ok(Err(_)) => agy_unavailable("Could not read Antigravity CLI output."),
+                Err(_) => agy_unavailable("Antigravity quota request timed out."),
             }
         }
-        Ok(Ok(out)) => agy_failure(&out.stderr),
-        Ok(Err(_)) => agy_unavailable("Could not run the Antigravity CLI."),
-        Err(_) => agy_unavailable("Antigravity quota request timed out."),
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            return agy_unavailable("Could not run the Antigravity CLI.")
+        }
+        Err(_) => agy_unavailable("Could not run the Antigravity CLI."),
     };
-    agy_acp_probe(path).await.unwrap_or(failure)
+    if tokio::time::Instant::now() >= deadline {
+        return failure;
+    }
+    agy_acp_probe(path, deadline).await.unwrap_or(failure)
 }
+
 fn copilot_probe_path(
     config: &Config,
     home: Option<&Path>,
@@ -1347,6 +1433,105 @@ mod tests {
         assert_eq!(q.windows[1].window_minutes, Some(300));
         assert_eq!(q.windows[2].group.as_deref(), Some("Claude and GPT models"));
         assert!(agy_acp_parse("### Session\n- Context: 0 / 1048576 tokens (0%)").is_none());
+    }
+
+    #[cfg(unix)]
+    fn fake_agy(cli: &str, acp: &str) -> (tempfile::TempDir, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agy");
+        let script = format!(
+            "#!/bin/sh\ncase \"$1\" in\nusage) {cli} ;;\nacp) touch \"${{0%/*}}/acp-started\"; {acp} ;;\nesac\n"
+        );
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        (dir, path)
+    }
+
+    #[cfg(unix)]
+    const AGY_FAKE_REGION_ERROR: &str =
+        "printf '%s\\n' 'not currently available in your location secret-token' >&2; exit 1";
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_cli_success_skips_acp() {
+        let (dir, path) = fake_agy(
+            r#"printf '%s' '{"buckets":[{"remaining_fraction":0.5}]}'"#,
+            "exit 1",
+        );
+        let quota = agy_probe(path).await;
+        assert_eq!(quota.method, "cli");
+        assert_eq!(quota.windows[0].remaining_percent, 50.0);
+        assert!(!dir.path().join("acp-started").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_region_failure_falls_back_to_acp() {
+        let (_dir, path) = fake_agy(
+            AGY_FAKE_REGION_ERROR,
+            r####"
+read -r request || exit 1
+printf '%s\n' '{"id":1,"result":{"protocolVersion":1}}'
+read -r request || exit 1
+printf '%s\n' '{"id":2,"result":{"sessionId":"test"}}' '{"method":"session/update","params":{"sessionId":"test","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"usage","description":"View account quota"}]}}}'
+read -r request || exit 1
+case "$request" in *'"/usage"'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"method":"session/update","params":{"sessionId":"test","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"### Session\n\n### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: 82%\n  - Five Hour Limit Remaining: 87%\n- **Claude and GPT models**\n  - Weekly Limit Remaining: 100%\n  - Five Hour Limit Remaining: 100%"}}}}' '{"id":3,"result":{"stopReason":"end_turn"}}'
+"####,
+        );
+        let quota = agy_probe(path).await;
+        assert_eq!(quota.method, "acp");
+        assert_eq!(quota.windows.len(), 4);
+        assert_eq!(quota.windows[0].remaining_percent, 82.0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_slow_processes_share_one_deadline() {
+        let (dir, path) = fake_agy("sleep 30", "sleep 30");
+        let start = Instant::now();
+        let quota =
+            agy_probe_with_budget(path, Duration::from_secs(2), Duration::from_millis(1200))
+                .await;
+        assert_eq!(quota.status, "unavailable");
+        assert!(dir.path().join("acp-started").exists());
+        assert!(start.elapsed() >= Duration::from_secs(2));
+        assert!(start.elapsed() < Duration::from_millis(2900));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_cli_rejects_oversized_stdout_and_stderr() {
+        for cli in ["exec yes", "exec yes >&2"] {
+            let (dir, path) = fake_agy(cli, "exit 1");
+            let quota = agy_probe(path).await;
+            assert_eq!(quota.status, "unavailable");
+            assert_eq!(
+                quota.message.as_deref(),
+                Some("Antigravity CLI exceeded its output limit.")
+            );
+            assert!(dir.path().join("acp-started").exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_acp_handshake_failure_preserves_only_safe_message() {
+        let (dir, path) = fake_agy(
+            AGY_FAKE_REGION_ERROR,
+            r#"
+read -r request || exit 1
+printf '%s\n' '{"id":1,"error":{"code":-32603,"message":"secret-acp-token"}}'
+"#,
+        );
+        let quota = agy_probe(path).await;
+        assert!(dir.path().join("acp-started").exists());
+        assert_eq!(quota.status, "unavailable");
+        assert_eq!(
+            quota.message.as_deref(),
+            Some("Antigravity is not currently available in your location.")
+        );
     }
 
     #[tokio::test]
