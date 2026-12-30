@@ -154,7 +154,7 @@ pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
     if reports.canonicalize().map_err(io)? != reports {
         return Err(io("unsafe reflections directory"));
     }
-    seed(&dir,"pa.json",&json!({"name":"PA","avatar":DEFAULT_PA_AVATAR,"avatar_default_migrated":true,"auto_audit_on_delivery":false,"proxy_enabled":false,"default_autonomy_cap":"observe","reflection_enabled":true,"reflection_cron":"0 23 * * *","auto_drive_level":"l1_safe","allow_auto_fix_tests":true,"allow_auto_small_patch":true,"architecture_smell_fix_threshold":2,"signal_batch_threshold":5,"last_reflection_date":null,"last_reflection_at_ms":null,"version":1,"updated_at_ms":now_ms()}).to_string())?;
+    seed(&dir,"pa.json",&json!({"name":"PA","avatar":DEFAULT_PA_AVATAR,"avatar_default_migrated":true,"auto_audit_on_delivery":false,"config_version":PA_CONFIG_VERSION,"proxy_enabled":true,"default_autonomy_cap":"alter_ego","reflection_enabled":true,"reflection_cron":"0 23 * * *","auto_drive_level":"l1_safe","allow_auto_fix_tests":true,"allow_auto_small_patch":true,"architecture_smell_fix_threshold":2,"signal_batch_threshold":5,"last_reflection_date":null,"last_reflection_at_ms":null,"version":1,"updated_at_ms":now_ms()}).to_string())?;
     seed(
         &dir,
         "SOP.md",
@@ -168,6 +168,7 @@ pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
     sync_rules(&dir, hub)?;
     Ok(dir)
 }
+const PA_CONFIG_VERSION: u64 = 9;
 fn load_config(dir: &Path) -> Result<(Value, bool)> {
     let mut c: Value = serde_json::from_str(&read(dir, "pa.json")?).map_err(io)?;
     if !c.is_object() {
@@ -179,8 +180,23 @@ fn load_config(dir: &Path) -> Result<(Value, bool)> {
     c.as_object_mut().unwrap().entry("audit_github_prs").or_insert(json!(false));
     c.as_object_mut().unwrap().entry("proxy_enabled").or_insert(json!(false));
     c.as_object_mut().unwrap().entry("default_autonomy_cap").or_insert(json!("observe"));
+    let old = c["config_version"].as_u64().unwrap_or_default() < PA_CONFIG_VERSION;
+    if old {
+        if c["proxy_enabled"] == false && c["default_autonomy_cap"] == "observe" {
+            c["proxy_enabled"] = json!(true);
+            c["default_autonomy_cap"] = json!("alter_ego");
+            c["auto_drive_level"] = json!("l1_safe");
+        }
+        c["config_version"] = json!(PA_CONFIG_VERSION);
+    }
+    let migrated = migrated || old;
     c["home_dir"] = json!(dir);
     Ok((c, migrated))
+}
+pub(super) fn migrate_proxy(dir: &Path) -> Result<()> {
+    let (c, migrated) = load_config(dir)?;
+    if migrated { persist(dir, &c)?; }
+    Ok(())
 }
 pub(super) fn config(dir: &Path) -> Result<Value> {
     Ok(load_config(dir)?.0)
@@ -320,10 +336,11 @@ pub(super) fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Re
         let migrated=migrated || c["private_scopes"]!=scopes;
         c["private_scopes"]=scopes;
         if let Some(input) = body {
+            let was = (c["proxy_enabled"] == true, c["default_autonomy_cap"].clone());
             cas(&c, input)?;
             for (k, v) in input.as_object().ok_or_else(|| bad("expected object"))? {
                 match k.as_str() {
-                    "default_autonomy_cap" if matches!(v.as_str(),Some("observe"|"L1"|"L2")) => {}
+                    "default_autonomy_cap" if matches!(v.as_str(),Some("observe"|"L1"|"L2"|"alter_ego")) => {}
                     "proxy_enabled" | "auto_audit_on_delivery" | "audit_github_prs" | "reflection_enabled" | "allow_auto_fix_tests" | "allow_auto_small_patch"
                         if v.is_boolean() => {}
                     "auto_drive_level" if v == "l1_safe" || v == "observe_only" => {}
@@ -331,7 +348,7 @@ pub(super) fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Re
                         if v.as_u64().is_some_and(|n| n > 0 && n <= 10000) => {}
                     "reflection_cron" if Cron::parse(v.as_str().unwrap_or("")).is_ok() => {}
                     "name" | "avatar" => {}
-                    "private_scopes" | "avatar_image" | "background_image" | "background_display"
+                    "config_version" | "private_scopes" | "avatar_image" | "background_image" | "background_display"
                     | AVATAR_DEFAULT_MIGRATED
                     | "sop_rules_count"
                     | "home_dir"
@@ -346,7 +363,13 @@ pub(super) fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Re
                 c[k] = v.clone();
             }
             super::pa_identity::normalize(&mut c)?;
+            if input.get("default_autonomy_cap").is_some() {
+                c["auto_drive_level"] = json!(if c["default_autonomy_cap"] == "observe" { "observe_only" } else { "l1_safe" });
+            }
             save_config(&dir, &mut c)?;
+            if c["proxy_enabled"] == true && (!was.0 || was.1 != c["default_autonomy_cap"]) {
+                ext::pa_proxy::schedule_sweep(hub);
+            }
             sync_rules(&dir, hub)?;
         } else if migrated {
             persist(&dir, &c)?;
@@ -620,7 +643,8 @@ pub(super) fn pristine(path: &str, v: &Value) -> bool {
         "config" => {
             v["name"] == "PA"
                 && (v["avatar"].is_null() || v["avatar"] == DEFAULT_PA_AVATAR)
-                && v["proxy_enabled"] != true && v["default_autonomy_cap"].as_str().is_none_or(|s|s=="observe")
+                && ((v["proxy_enabled"] == true && v["default_autonomy_cap"] == "alter_ego")
+                    || (v["config_version"].is_null() && v["proxy_enabled"].is_null() && v["default_autonomy_cap"].is_null()))
                 && v["auto_audit_on_delivery"] != true
                 && v["reflection_enabled"] == true
                 && v["reflection_cron"] == "0 23 * * *"
@@ -715,6 +739,27 @@ fn apply_remote(hub: &Hub, path: &str, sent: &Value, incoming: &Value, version: 
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn proactive_defaults_migrate_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_ctx, hub) = open_test_hub(tmp.path(), "pa-proactive");
+        let dir = ensure_pa_home(&hub).unwrap();
+        let mut c = config(&dir).unwrap();
+        assert_eq!((c["proxy_enabled"].clone(), c["default_autonomy_cap"].clone()), (json!(true), json!("alter_ego")));
+        c["config_version"]=json!(8);
+        c["proxy_enabled"]=json!(false);
+        c["default_autonomy_cap"]=json!("observe");
+        persist(&dir,&c).unwrap();
+        resource(&hub,"config",None).unwrap();
+        let disk: Value=serde_json::from_str(&read(&dir,"pa.json").unwrap()).unwrap();
+        assert_eq!(disk["config_version"],9);
+        assert_eq!(disk["proxy_enabled"],true);
+        assert_eq!(disk["default_autonomy_cap"],"alter_ego");
+        resource(&hub,"config",Some(&json!({"proxy_enabled":false,"default_autonomy_cap":"observe"}))).unwrap();
+        assert_eq!(config(&dir).unwrap()["proxy_enabled"],false);
+        assert_eq!(config(&dir).unwrap()["default_autonomy_cap"],"observe");
+    }
+
     use super::*;
     #[test]
     fn inline_avatar_uses_image_store_but_paths_are_rejected() {

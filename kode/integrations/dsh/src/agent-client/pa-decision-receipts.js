@@ -45,8 +45,8 @@
           (review.recommended_option === choice ? '★ ' : '') + choice, 'choose', { request_id, choice })))))
     const receipts = (queue.receipts || []).filter(r => !queue.feedback?.[r.receipt_id]).map(r =>
       h('details', { key: r.receipt_id, className: 'kode-pa-section' },
-        h('summary', null, t('L1 · PA 已代批 · ') + r.title),
-        h('small', null, t('策略 · ') + r.policy_id),
+        h('summary', null, (r.basis === 'alter_ego' ? kodeT('主动托管') + ' · ' : t('L1 · PA 已代批 · ')) + r.title),
+        h('small', null, r.basis === 'alter_ego' ? [r.partner_id, ...(r.memory_ids || [])].join(' · ') : t('策略 · ') + r.policy_id),
         h('p', null, [r.answer, r.reason].filter(Boolean).join(' · ')), note(r.receipt_id),
         button(t('认可 ✓'), 'endorse', { receipt_id: r.receipt_id }),
         button(t('推翻 ↩'), 'override', { receipt_id: r.receipt_id })))

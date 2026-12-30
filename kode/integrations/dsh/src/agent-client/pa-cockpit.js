@@ -4397,7 +4397,7 @@
     }
 
     async function savePolicy() {
-      const { reflection_enabled, reflection_cron, default_autonomy_cap = 'observe', architecture_smell_fix_threshold, version } = config
+      const { reflection_enabled, reflection_cron, default_autonomy_cap = 'alter_ego', architecture_smell_fix_threshold, version } = config
       const { data } = await paRequest('/config', { method: 'PUT', body: {
         reflection_enabled, reflection_cron, default_autonomy_cap, proxy_enabled: config.proxy_enabled,
         auto_drive_level: default_autonomy_cap === 'observe' ? 'observe_only' : 'l1_safe',
@@ -4544,11 +4544,14 @@
           h('div', { className: 'kode-pa-policy' },
             field(decisionCopy('启用 PA 代决策'), h('button', { type: 'button', role: 'switch', className: 'kode-pa-switch',
               'aria-checked': !!config.proxy_enabled, onClick: () => patch({ proxy_enabled: !config.proxy_enabled }) })),
-            field(decisionCopy('自主级别上限'), h('select', { className: 'kode-pa-inline-input', value: config.default_autonomy_cap || 'observe',
+            field(decisionCopy('自主级别上限'), h('select', { className: 'kode-pa-inline-input', value: config.default_autonomy_cap || 'alter_ego',
               onChange: event => patch({ default_autonomy_cap: event.target.value }) },
               h('option', { value: 'observe' }, decisionCopy('观察模式 · 仅记录')),
               h('option', { value: 'L2' }, decisionCopy('L2 · PA 预审，由你拍板')),
-              h('option', { value: 'L1' }, decisionCopy('L1 · 命中已授权策略时自动代批')))),
+              h('option', { value: 'L1' }, decisionCopy('L1 · 命中已授权策略时自动代批')),
+              h('option', { value: 'alter_ego' }, kodeT('主动托管（默认）')))),
+            config.default_autonomy_cap === 'alter_ego' && h('p', { className: 'kode-pa-pane-sub' },
+              kodeT('在安全边界内，PA 结合跨项目记忆与上下文代你答复伙伴。每次决定都有回执，你可随时推翻。')),
             field('每日自动复盘', h('button', { type: 'button', role: 'switch', className: 'kode-pa-switch',
               'aria-checked': config.reflection_enabled, onClick: () => patch({ reflection_enabled: !config.reflection_enabled }) })),
             field('复盘 Cron', input('reflection_cron', 'text')),

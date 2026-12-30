@@ -179,6 +179,18 @@ async fn code_drafts_are_isolated_and_other_categories_cannot_gain_l3() {
     .await
     .unwrap();
     assert_eq!(recorded.lock().creates[0]["cwd"], draft["path"]);
+    // The proactive path must use the same isolated draft executor without L1.
+    use crate::messaging::{ext::pa_proxy, pa_home};
+    pa_home::resource(&s.hub,"config",None).unwrap();
+    let created=proposals::create(&s.hub,&bot,submission("proactive","test_gap")).unwrap();
+    let task=created["task_id"].as_str().unwrap();
+    let context=pa_proxy::context(&s.hub).unwrap();
+    let request=context["requests"].as_array().unwrap().iter().find(|r|r["target_id"]==task).unwrap();
+    let receipt=pa_proxy::act(&s.hub,&json!({"request_id":request["request_id"],"action":"auto_approve","basis":"alter_ego","memory_ids":[],"reason":"Focused test coverage in a draft"})).unwrap();
+    assert_eq!(receipt["basis"],"alter_ego");
+    let applied=s.hub.ext.store.task(task).unwrap().unwrap();
+    assert_eq!(applied.payload["proposal"]["draft_ref"]["merge_policy"],"mr_only");
+    assert_eq!(git(&["rev-parse","main"]),initial);
     worker.abort();
 }
 
@@ -486,4 +498,41 @@ async fn proposals_capture_tune_snapshot_before_applying() {
     assert_eq!(restored.model, before.model);
     assert_eq!(restored.backend_key, before.backend_key);
     assert_eq!(restored.tagline, before.tagline);
+}
+
+#[tokio::test]
+async fn proactive_partner_chat_and_optionless_task_resume_without_policy() {
+    use crate::messaging::{ext::pa_proxy, pa_home};
+    let s = server().await;
+    let h=&s.hub;
+    pa_home::resource(h,"config",None).unwrap();
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let worker = host(s.ctx.clone(), recorded.clone());
+    let bot=partner(&s,"default",5).await;
+    super::publish_as(&s.ctx,"gui:main","claude","idle",json!([]));
+    bots(&s,json!({"action":"set_main_session","id":bot,"session":{"runtime":"gui","session_id":"gui:main"}})).await;
+    let session=s.ctx.runtimes.find("gui","gui:main").unwrap();
+    let mut turns=pa_proxy::ChatTurns::default();
+    let ask=json!({"role":"assistant","text":"请确认是否增加小屏布局测试？"});
+    turns.observe(h,session,"message",&ask,1);
+    turns.observe(h,session,"session.turn_finished",&json!({}),2);
+    let decide=|id:&str|{
+        let context=pa_proxy::context(h).unwrap();
+        let request=context["requests"].as_array().unwrap().iter().find(|r|r["target_id"]==id).unwrap();
+        let args=json!({"request_id":request["request_id"],"basis":"alter_ego","memory_ids":[],"action":"resume","answer":"Add narrow viewport coverage","reason":"Follow existing layout tests"});
+        let receipt=pa_proxy::act(h,&args).unwrap();
+        assert_eq!(receipt["basis"],"alter_ego");
+        assert!(pa_proxy::act(h,&args).is_err());
+    };
+    let chat=h.ext.store.tasks(Some(&bot),0).unwrap().into_iter().find(|t|t.payload["kind"]=="partner_chat_ask").unwrap();
+    decide(&chat.id);
+    assert_eq!(h.ext.store.task(&chat.id).unwrap().unwrap().status,"done");
+    turns.observe(h,session,"message",&json!({"role":"user","text":"[PA alter_ego] go"}),3);
+    turns.observe(h,session,"message",&ask,4);
+    turns.observe(h,session,"session.turn_finished",&json!({}),5);
+    assert_eq!(h.ext.store.tasks(Some(&bot),0).unwrap().len(),1);
+    let task=tasks::upsert(h,serde_json::from_value(json!({"bot":bot,"title":"Choose viewport coverage","status":"needs_user","reason":"Confirm scope"})).unwrap()).unwrap();
+    decide(&task.id);
+    assert_eq!(h.ext.store.task(&task.id).unwrap().unwrap().status,"in_progress");
+    worker.abort();
 }

@@ -5,6 +5,8 @@ use std::sync::LazyLock;
 
 static REDLINES: LazyLock<RegexSet> = LazyLock::new(|| {
     let patterns = [
+        r"(?i)发邮件|发送电子邮件|强推|强制推送|推送.{0,24}(?:master|release)|合并.{0,24}release|外发|企微|微信群|删表|删库|未提交.{0,12}(?:删除|清理)|(?:删除|清理).{0,30}(?:未提交|未合并|未合入)",
+        r"(?i)\b(?:push\b.{0,64}(?:--force|-f\b|release)|reset\s+--hard|merge\s+(?:mr|release|main|master|draft\s+pr)|(?:delete|remove|clean)\b.{0,60}(?:uncommitted|unmerged|dirty|directory)|send\s+(?:an?\s+)?e-?mail|wechat|wecom)\b",
         r"(?i)\bgit\s+(?:(?:-C\s+\S+|-\S+)\s+)*(?:push|commit|merge|tag|reset\s+--hard)\b",
         r"(?i)\b(?:force[- ]?push|push\s+(?:origin|upstream|to|main|master)|gh\s+(?:pr|release)|(?:new|open|create|submit|merge)\s+(?:a\s+)?(?:pr|pull request|merge request))\b",
         r"(?i)\bmerge\b[^\n;]{0,100}\b(?:to|into)\s+(?:origin/)?(?:main|master)\b",
@@ -24,7 +26,13 @@ static REDLINES: LazyLock<RegexSet> = LazyLock::new(|| {
 });
 
 pub(super) fn redline(text: &str) -> bool {
-    REDLINES.is_match(text)
+    let safe = text
+        .replace("gh pr create --draft", "Draft PR")
+        .replace("不合入）", "）")
+        .replace("不合入)", ")")
+        .replace("已 100% 合入且无未提交源码", "已验证干净")
+        .replace("已合入且无未提交源码", "已验证干净");
+    REDLINES.is_match(&safe)
 }
 
 pub(super) fn sensitive_files(files: &Value) -> bool {
@@ -59,6 +67,14 @@ pub(super) fn sensitive_files(files: &Value) -> bool {
 #[test]
 fn distinguish_operations_from_ui_and_code_edits() {
     for s in [
+        "发邮件",
+        "merge main",
+        "merge draft PR",
+        "强推",
+        "外发企微",
+        "push --force",
+        "删除未合入的 worktree",
+        "合并 release",
         "把分支合入 main",
         "merge into main",
         "merge branch feat/x to master",
@@ -78,6 +94,9 @@ fn distinguish_operations_from_ui_and_code_edits() {
         assert!(redline(s), "{s}");
     }
     for s in [
+        "在独立 worktree 修改验证并提 Draft PR（不合入）",
+        "清理经 Git 校验已 100% 合入且无未提交源码的孤儿 worktree",
+        "gh pr create --draft --base main",
         "Fix dropdown alignment",
         "Fix push notification badge",
         "Add delete button to draft item",

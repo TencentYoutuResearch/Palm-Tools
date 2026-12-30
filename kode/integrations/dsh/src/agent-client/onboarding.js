@@ -86,7 +86,6 @@
         setStep(1)
       } else if (step === 1) {
         const identity = buildPaIdentityUpdate(config, { name, avatar })
-        if (!manual) Object.assign(identity, { proxy_enabled: false, default_autonomy_cap: 'observe' })
         const { data } = await paRequest('/config', { method: 'PUT', body: identity })
         setConfig(data)
         await paRequest('/runtime', { method: 'PUT', body: buildPaRuntimeUpdateRequest({ backendKey: 'dsh:' + engine.id, model }) })

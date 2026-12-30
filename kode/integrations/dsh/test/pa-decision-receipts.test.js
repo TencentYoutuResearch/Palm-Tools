@@ -62,7 +62,7 @@ test('saving the single autonomy control derives the legacy drive level', async 
     await savePolicy()
   }`
   const { submit } = await import('data:text/javascript;base64,' + Buffer.from(module).toString('base64'))
-  for (const cap of ['observe', 'L2', 'L1']) {
+  for (const cap of ['observe', 'L2', 'L1', 'alter_ego']) {
     let payload
     await submit({ default_autonomy_cap: cap, auto_drive_level: 'stale', version: 7 }, async (_, { body }) => {
       payload = body

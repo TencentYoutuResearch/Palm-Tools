@@ -50,7 +50,32 @@ class AppStrings {
 
   String get decisionProxy => _zh ? '启用 PA 代决策' : 'Enable PA decisions';
   String get decisionCap => _zh ? '自主级别上限' : 'Autonomy cap';
+  String get proactiveTitle => const [
+    '主动托管', 'Proactive decisions', 'おまかせ判断', 'Decisiones proactivas',
+    'Décisions proactives', 'Proaktive Entscheidungen', 'Автоматические решения',
+    'Decisões proativas',
+  ][languageCodes.indexOf(languageCode)];
+  String get proactiveHint => const [
+      '在安全边界内，PA 结合跨项目记忆与上下文代你答复伙伴。每次决定都有回执，你可随时推翻。',
+      'Within safety limits, PA uses shared memory and context to answer partners for you. You can override any decision from its receipt.',
+      '安全な範囲内で、PA が共有メモリと文脈を基に代理で回答します。記録からいつでも判断を取り消せます。',
+      'Dentro de los límites de seguridad, PA responde según la memoria global y el contexto. Puedes revocar cada decisión desde su registro.',
+      'Dans les limites de sécurité, PA répond selon la mémoire globale et le contexte. Chaque décision est révocable depuis son reçu.',
+      'PA antwortet im sicheren Rahmen anhand von globalem Speicher und Kontext. Jede Entscheidung ist im Protokoll widerrufbar.',
+      'В безопасных пределах PA отвечает за вас с учётом общей памяти и контекста. Любое решение можно отменить в журнале.',
+      'Dentro dos limites de segurança, o PA responde com base na memória global e no contexto. Você pode reverter cada decisão pelo registro.',
+    ][languageCodes.indexOf(languageCode)];
   String decisionCapLabel(String cap) => switch (cap) {
+    'alter_ego' => const [
+      '主动托管（默认）',
+      'Proactive decisions (default)',
+      'おまかせ判断（既定）',
+      'Decisiones proactivas (predeterminado)',
+      'Décisions proactives (par défaut)',
+      'Proaktive Entscheidungen (Standard)',
+      'Автоматические решения (по умолчанию)',
+      'Decisões proativas (padrão)',
+    ][languageCodes.indexOf(languageCode)],
     'L1' => _zh ? 'L1 · 命中已授权策略时自动代批' : 'L1 · Auto-approve under authorized policies',
     'L2' => _zh ? 'L2 · PA 预审，由你拍板' : 'L2 · PA reviews, you decide',
     _ => _zh ? '观察模式 · 仅记录' : 'Observe · Record only',

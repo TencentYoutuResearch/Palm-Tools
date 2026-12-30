@@ -22,6 +22,33 @@
     "pt": "Português (Brasil)"
   },
   "messages": {
+    "主动托管": {
+      "en": "Proactive decisions",
+      "ja": "おまかせ判断",
+      "es": "Decisiones proactivas",
+      "fr": "Décisions proactives",
+      "de": "Proaktive Entscheidungen",
+      "ru": "Автоматические решения",
+      "pt": "Decisões proativas"
+    },
+    "主动托管（默认）": {
+      "en": "Proactive decisions (default)",
+      "ja": "おまかせ判断（既定）",
+      "es": "Decisiones proactivas (predeterminado)",
+      "fr": "Décisions proactives (par défaut)",
+      "de": "Proaktive Entscheidungen (Standard)",
+      "ru": "Автоматические решения (по умолчанию)",
+      "pt": "Decisões proativas (padrão)"
+    },
+    "在安全边界内，PA 结合跨项目记忆与上下文代你答复伙伴。每次决定都有回执，你可随时推翻。": {
+      "en": "Within safety limits, PA uses shared memory and context to answer partners for you. You can override any decision from its receipt.",
+      "ja": "安全な範囲内で、PA が共有メモリと文脈を基に代理で回答します。記録からいつでも判断を取り消せます。",
+      "es": "Dentro de los límites de seguridad, PA responde según la memoria global y el contexto. Puedes revocar cada decisión desde su registro.",
+      "fr": "Dans les limites de sécurité, PA répond selon la mémoire globale et le contexte. Chaque décision est révocable depuis son reçu.",
+      "de": "PA antwortet im sicheren Rahmen anhand von globalem Speicher und Kontext. Jede Entscheidung ist im Protokoll widerrufbar.",
+      "ru": "В безопасных пределах PA отвечает за вас с учётом общей памяти и контекста. Любое решение можно отменить в журнале.",
+      "pt": "Dentro dos limites de segurança, o PA responde com base na memória global e no contexto. Você pode reverter cada decisão pelo registro."
+    },
     "查看共享记忆库": {
       "en": "Open shared memory",
       "ja": "共有メモリを開く",

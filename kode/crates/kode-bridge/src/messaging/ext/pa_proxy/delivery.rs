@@ -73,6 +73,10 @@ pub(in crate::messaging) fn ingest(hub: &Hub, reply: &mut Message) -> anyhow::Re
         return Ok(false);
     };
     if pa_audit::verify(&t.detail, &t.detail).is_err() {
+        // Leave the explicit delivery-audit workflow in control of incomplete reports.
+        if config(hub).is_some_and(|c| c["default_autonomy_cap"] == "alter_ego") {
+            return Ok(false);
+        }
         // Mailbox claim owns hub.gate. Defer the reply until that lock is released.
         if let Some(h) = hub
             .ctx
