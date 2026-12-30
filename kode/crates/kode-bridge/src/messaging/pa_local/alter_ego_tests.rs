@@ -315,12 +315,6 @@ async fn pa_reconnect_rehydrates_empty_relay() {
     saved.default_model = Some("fixture-model".into());
     saved.profile.version = 7;
     saved.relay_profile_version = Some(7);
-    saved.profile.dod_rules.push(PaDodRule {
-            meta: None,
-        id: "test".into(),
-        task_type: "rust".into(),
-        rule: "verify".into(),
-    });
     saved
         .profile
         .episode_tombstones
@@ -369,7 +363,7 @@ async fn pa_reconnect_rehydrates_empty_relay() {
         assert_eq!(get("state").await["pa_state"]["model"], "fixture-model");
         let profile = get("profile").await;
         assert_eq!(profile["version"], 7, "{profile}");
-        assert_eq!(profile["dod_rules"][0]["rule"], "verify");
+        assert!(profile["dod_rules"].as_array().is_none_or(Vec::is_empty));
         assert_eq!(profile["episode_tombstones"][0]["episode_id"], "deleted");
         assert_eq!(get("config").await["name"], "阿诺");
         assert_eq!(get("files/SOP.md").await["content"], "- verify");

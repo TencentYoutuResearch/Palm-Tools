@@ -1152,6 +1152,7 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Res
                 required.push(json!("bot_id"));
             }
         }
+        tools.extend(super::pa_proxy::tools());
         tools.push(json!({
             "name":"pa_delivery_review","description":"For pass, copy complete consecutive evidence lines verbatim from the original partner report or board detail/reason. Never invent commands or output. For missing proof use return with specific gaps.",
             "inputSchema":{"type":"object","properties":{
@@ -1294,6 +1295,8 @@ pub(super) async fn call(
     }
 
     let result = match req.name.as_str() {
+        "pa_partner_context" if is_pa(&bridge_ctx,&caller) => super::pa_proxy::context(&hub)?,
+        "pa_decision_act" if is_pa(&bridge_ctx,&caller) => super::pa_proxy::act(&hub,&args)?,
         "pa_delivery_review" if is_pa(&bridge_ctx, &caller) => pa_audit::resolve_delivery(&hub, &caller.session_id, &args)?,
         "pa_team_propose" if is_pa(&bridge_ctx, &caller) => super::proposals::team_propose(&hub, args)?,
         "pa_partner_dispatch" => partner_dispatch(&hub, &bridge_ctx, &caller, &args).await?,

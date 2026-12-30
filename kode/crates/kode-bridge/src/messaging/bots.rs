@@ -800,6 +800,9 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
             super::bot_prompt::refresh_bot_rule_files(hub, bot, &roster.root());
         }
     }
+    if super::pa_home::home_path(hub).is_ok_and(|dir|dir.join("AGENTS.md").is_file()) {
+        super::pa_home::refresh_rules(hub);
+    }
     Ok(ChangeResult { roster, saved_id, warnings: vec![] })
 }
 

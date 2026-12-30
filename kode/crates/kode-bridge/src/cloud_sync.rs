@@ -3247,9 +3247,8 @@ mod tests {
         let manager = CloudSyncManager::isolated_for_test(ctx.clone(), config_path);
         let axum::Json(profile) = crate::messaging::pa_local::profile(axum::Extension(ctx.clone()))
             .await.unwrap();
-        assert_eq!(profile.taste_slots[&kode_relay_protocol::PaTasteSlot::CommunicationTone], "Concise");
-        assert_eq!(profile.episodes.len(), 1);
-        assert_eq!(profile.episodes[0].pointer.device_id, "second-device");
+        assert!(profile.taste_slots.values().all(String::is_empty));
+        assert!(profile.episodes.is_empty() && profile.active_threads.is_empty());
         let stored = crate::messaging::pa_local::read_cached_profile(&ctx);
         assert_eq!(stored, profile);
 
@@ -4121,7 +4120,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
             .bearer_auth("pa-token")
             .json(&json!({
                 "expected_version": 0,
-                "taste_slots": {"communication_tone": "Use a concise tone in PA fixture turns"},
+                "private_scopes": [{"scope_kind":"session","scope_id":"fixture-private","pa_private":true}],
             }))
             .send().await.unwrap().error_for_status().unwrap();
         let second = send("second", "second PA turn").await;
@@ -4146,11 +4145,8 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         }).await.unwrap();
-        // PA preferences live in the authoritative account profile, not in
-        // read-only kode-memory mirror facts.
         let cached = crate::messaging::pa_local::read_cached_profile(&ctx);
-        assert!(cached.taste_slots.values().any(|text|
-            text.contains("Use a concise tone in PA fixture turns")));
+        assert!(cached.private_scopes.iter().any(|s|s.scope_id=="fixture-private"));
         let local_id = crate::messaging::pa_local::active_session_id(&ctx).unwrap().parse().unwrap();
         assert_eq!(ctx.sessions.lock().len(), 1);
 
@@ -4609,7 +4605,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
             .bearer_auth("pa-token").json(&json!({})).send().await.unwrap()
             .error_for_status().unwrap().json().await.unwrap();
         assert_eq!(thread["rotated"], true);
-        assert!(thread["archived_episode_id"].is_string(), "{thread}");
+        assert!(thread["archived_episode_id"].is_null(), "{thread}");
         assert!(thread["active_session_cursor"].is_null());
         // Rotation updates the desktop immediately. The Relay cursor follows
         // when the desktop publishes its next PA summary.

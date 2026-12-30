@@ -444,6 +444,14 @@ impl Store {
         .collect()
     }
 
+    pub(super) fn decision_tx<T>(&self, f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>) -> Result<T> {
+        let mut db = self.db.lock();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let result = f(&tx)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
     pub fn state(&self, key: &str) -> Result<Option<Value>> {
         let raw: Option<String> = self
             .db

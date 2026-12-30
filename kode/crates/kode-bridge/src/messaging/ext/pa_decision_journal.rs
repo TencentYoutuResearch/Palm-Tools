@@ -72,16 +72,16 @@ pub(in crate::messaging) fn recent(
         .collect())
 }
 
-pub(super) fn record(hub: &Hub, task: &TaskRecord, kind: &str, action: &str, note: &str) {
+pub(super) fn public_scope(hub: &Hub, task: &TaskRecord) -> Option<Option<String>> {
     if task.payload["session_node_id"]
         .as_str()
         .is_some_and(|node| !hub.is_local_node(Some(node)))
     {
         // This node cannot verify a remote session’s incognito registry.
-        return;
+        return None;
     }
     let Some(profile) = pa_local::routing_profile(&hub.store) else {
-        return;
+        return None;
     };
     let routing = Routing::new(hub, &crate::resolve_memory_root());
     let mut ids = vec![];
@@ -136,7 +136,7 @@ pub(super) fn record(hub: &Hub, task: &TaskRecord, kind: &str, action: &str, not
                     routing.session_workspace(&alias).unwrap_or(""),
                 )
             {
-                return;
+                return None;
             }
             if let Some(path) = routing.session_workspace(&alias) {
                 paths.push(path);
@@ -148,7 +148,7 @@ pub(super) fn record(hub: &Hub, task: &TaskRecord, kind: &str, action: &str, not
         .any(|path| pa_local::private(&profile, "", "", path))
         || (paths.is_empty() && pa_local::private(&profile, "", "", ""))
     {
-        return;
+        return None;
     }
     let project_scope = paths.first().and_then(|path| {
         kode_memory::runtime_context::project_identity::registered_scope(
@@ -158,6 +158,13 @@ pub(super) fn record(hub: &Hub, task: &TaskRecord, kind: &str, action: &str, not
         .ok()
         .flatten()
     });
+    Some(project_scope)
+}
+
+pub(super) fn record(hub: &Hub, task: &TaskRecord, kind: &str, action: &str, note: &str) {
+    let Some(project_scope) = public_scope(hub, task) else {
+        return;
+    };
     let evidence = task.payload["proposal"]["evidence"]
         .as_array()
         .into_iter()
@@ -166,8 +173,14 @@ pub(super) fn record(hub: &Hub, task: &TaskRecord, kind: &str, action: &str, not
         .take(4)
         .collect::<Vec<_>>()
         .join("\n");
-    let steps = task.payload["steps"].as_array().into_iter().flatten()
-        .filter_map(|row| row["title"].as_str()).take(12).collect::<Vec<_>>().join(", ");
+    let steps = task.payload["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["title"].as_str())
+        .take(12)
+        .collect::<Vec<_>>()
+        .join(", ");
     let question = task.payload["workspace_access"]["reason"]
         .as_str()
         .unwrap_or(&task.reason);

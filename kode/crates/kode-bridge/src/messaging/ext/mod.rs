@@ -6,6 +6,7 @@
 mod projector;
 pub(super) mod pa_audit;
 mod store;
+pub(super) mod pa_proxy;
 pub(super) mod pa_decision_journal;
 mod tools;
 mod fswatch;
@@ -1198,35 +1199,6 @@ pub(super) fn pa_review(
         _ => return Err(Error(StatusCode::BAD_REQUEST, "Unknown PA review action".into())),
     };
     proposals::review_at_version(hub, id, action, expected, true).map(pa_proposal)
-}
-
-pub(super) fn pa_reflect(hub: &Hub, session: &str, evidence: &[String; 2]) -> Result<()> {
-    let Some(bot) = session_tools::session_owner(hub, session)? else {
-        return Ok(());
-    };
-    let task_type = super::pa_local::reflection_task_type(hub, evidence);
-    let evidence = evidence.iter().map(|id| json!({
-        "kind": "pa_episode", "ref": id, "summary": "Token audit: repeated correction consumed additional model turns. Check for missing acceptance criteria or verification evidence."
-    })).collect::<Vec<_>>();
-    proposals::create(hub, &bot, json!({
-        "title": "Review verification after repeated corrections",
-        "proposal": {
-            "category": "verification_dod",
-            "config_mode": "merge",
-            "config": [{
-                "id": format!("pa-verification-{task_type}"),
-                "task_type": task_type,
-                "rule": "Record acceptance criteria before delegating. Before reporting completion, verify each criterion and include the corresponding test or review evidence."
-            }],
-            "evidence": evidence,
-            "impact": "Repeated corrections indicate a missing verification step",
-            "plan": [{"title": "Put the missing verification in the task brief and require evidence before reporting completion"}],
-            "risk": "low",
-            "cost": {"tokens_est": 800, "duration_min": 5, "needs_worktree": false},
-            "dedup_key": format!("pa-verification-{session}")
-        }
-    }))?;
-    Ok(())
 }
 
 pub(super) fn pa_reflect_rework(hub: &Hub, session: &str, seq: u64, now: u64) -> Result<()> {
