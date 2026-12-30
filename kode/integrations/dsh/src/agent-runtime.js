@@ -1323,20 +1323,72 @@ export class AgentRuntimeAdapter {
     }
   }
   async closeSession(id) { this.digests.close(id); const runtime = this.live.get(id); this.live.delete(id); await runtime?.close() }
-  async invalidateExtensions(botId) {
+  async invalidateExtensions(botId, options = {}) {
+    const opts = botId && typeof botId === 'object' && !(botId instanceof Set) && !Array.isArray(botId)
+      ? botId
+      : { ...options, ...(botId !== undefined ? { botIds: botId } : {}) }
+    const rawOwners = opts.botIds ?? opts.botId
+    const owners = rawOwners == null
+      ? null
+      : rawOwners instanceof Set
+        ? new Set([...rawOwners].filter(Boolean))
+        : Array.isArray(rawOwners)
+          ? new Set(rawOwners.filter(Boolean))
+          : new Set([rawOwners].filter(Boolean))
+    const sessionIds = opts.sessionIds
+      ? new Set([...opts.sessionIds].filter(Boolean))
+      : null
+    const catalogOwners = opts.catalogBotId
+      ? new Set([opts.catalogBotId, ...(owners ?? [])].filter(Boolean))
+      : owners
+    if (owners && owners.size === 0 && (!sessionIds || sessionIds.size === 0)) return { closed: [], stale: [] }
+    const childOnly = opts.childOnly === true
+    const closeIdle = opts.closeIdle !== false
+    const clearModelCatalog = opts.clearModelCatalog === true
+
     this.extensionGeneration = (this.extensionGeneration ?? 0) + 1
-    this.resetExtensionRevision?.()
-    this.catalogs.clear()
-    this.catalogFailures.clear()
-    this.diskCatalog.clear()
+    if (!owners && !sessionIds) this.resetExtensionRevision?.()
+
+    if (clearModelCatalog) {
+      this.catalogs.clear()
+      this.catalogFailures.clear()
+      this.diskCatalog.clear()
+    } else if (catalogOwners && catalogOwners.size > 0) {
+      for (const key of [...this.catalogs.keys()]) {
+        const matched = [...catalogOwners].some(id =>
+          childOnly ? key.includes(`:${id}:child:`) : (key.includes(`:${id}:main:`) || key.includes(`:${id}:child:`)),
+        )
+        if (matched) this.catalogs.delete(key)
+      }
+    } else if (!sessionIds) {
+      // Global extension change: invalidate cached skill/command tables without
+      // clearing warm global model catalogs or persisted disk cache.
+      for (const entry of this.catalogs.values()) entry.commands?.clear?.()
+    }
+
     const closing = []
+    const closed = []
+    const stale = []
     for (const [id, runtime] of this.live) {
-      const owner = runtime.profile?.botContext?.botId
-      if (botId instanceof Set ? !botId.has(owner) : botId && owner !== botId) continue
-      if (this.busy.has(id)) runtime.extensionsStale = true
-      else closing.push(this.closeSession(id))
+      const botCtx = runtime.profile?.botContext
+        ?? this.ctx?.agents?.get?.(id)?.session?.snapshotEvents?.().find(row => row.type === 'plugin:kode/bot-runtime')?.data
+      const owner = botCtx?.botId
+      const isChild = Boolean(botCtx?.child)
+      const matchedBySession = Boolean(sessionIds?.has(id))
+      const matchedByOwner = owners
+        ? Boolean(owner && owners.has(owner) && (!childOnly || isChild))
+        : (!sessionIds && (!childOnly || isChild))
+      if (!matchedBySession && !matchedByOwner) continue
+      if (this.busy.has(id) || !closeIdle) {
+        runtime.extensionsStale = true
+        stale.push(id)
+      } else {
+        closed.push(id)
+        closing.push(this.closeSession(id))
+      }
     }
     await Promise.allSettled([...closing, this.refreshScopedCommands?.()])
+    return { closed, stale }
   }
   supportsSteering(agent) {
     const profile = this.profiles.binding(agent.id)?.profile ?? this.profiles.list().find(profile => profileRoute(profile.id) === agent.options?.provider)

@@ -1363,3 +1363,77 @@ async fn workbench_ctx_serves_memory_counts_without_eager_vault_open() {
     assert!(status["memory"]["pending"].is_number() || status["memory"]["pending"].is_null());
     assert!(ctx.active_memory_if_open().is_some(), "watcher observes the opened handle");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn create_session_pa_brief_persona_fallback_accepts_kira_and_legacy_pa_titles() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let cli = tmp.path().join("pa-brief-cli");
+    let log_dir = tmp.path().join("logs");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    std::fs::write(
+        &cli,
+        format!(
+            "#!/bin/sh\nout=\"{}/$KODE_SESSION_ID.log\"\nprintf '%s\\n' \"$@\" > \"$out\"\nhead -n 8 >> \"$out\" 2>/dev/null &\nsleep 1\n",
+            log_dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut config = Config::default();
+    let mut backend = config.backends["codex"].clone();
+    backend.command = cli.to_string_lossy().into_owned();
+    backend.args.clear();
+    backend.model_flag = None;
+    backend.permission_mode_flag = None;
+    backend.default_model = None;
+    backend.acp = None;
+    config.backends.insert("pa-brief-fixture".into(), backend);
+
+    let ctx = build_test_ctx(config, "test-pa-brief-fallback".into());
+    for (title, expect_brief) in [("Kira", true), ("PA", true), ("Ordinary", false)] {
+        let req = CreateSessionReq {
+            agent_authority_node_id: None,
+            naming_prompt: None,
+            transport: Some("pty".into()),
+            backend_key: "pa-brief-fixture".into(),
+            cwd: Some(tmp.path().to_string_lossy().into_owned()),
+            cols: Some(80),
+            rows: Some(24),
+            permission_mode: None,
+            model: None,
+            reasoning_effort: None,
+            resume_session_uuid: None,
+            memory_context: None,
+            extra_args: None,
+            prompt: Some("hello world".into()),
+            headless: false,
+            runtime: None,
+            title: Some(title.into()),
+            term_theme: None,
+            system_prompt: Some("alter-ego persona".into()),
+        };
+        let Json(dto) = create_session(axum::Extension(Arc::clone(&ctx)), axum::Json(req))
+            .await
+            .expect("create_session should succeed");
+        let log_file = log_dir.join(format!("{}.log", dto.id));
+        let captured = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let text = std::fs::read_to_string(&log_file).unwrap_or_default();
+                if text.contains("hello world") {
+                    break text;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("captured prompt");
+        assert_eq!(
+            captured.contains("<pa-brief>") && captured.contains("alter-ego persona"),
+            expect_brief,
+            "title={title} captured={captured}"
+        );
+    }
+}

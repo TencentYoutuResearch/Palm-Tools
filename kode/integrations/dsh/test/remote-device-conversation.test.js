@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
-function createHarness({ layout, historyEvents = [], devices = [], sessions = [], nodes, accountStatus, fetchNode, documentHidden = false } = {}) {
+function createHarness({ layout, historyEvents = [], devices = [], sessions = [], nodes, accountStatus, fetchNode, fetchCustom, urlApi, documentHidden = false } = {}) {
   // The Client reads the unified node directory. The first node is local; the
   // rest are relay-cloud devices so image previews keep their old endpoint.
   const nodeDirectory = () => nodes ?? [
@@ -111,7 +111,13 @@ function createHarness({ layout, historyEvents = [], devices = [], sessions = []
         CustomEvent: class {},
         requestAnimationFrame() {},
         AbortController,
+        Blob,
+        URL: urlApi ?? URL,
         URLSearchParams,
+        Uint8Array,
+        TextDecoder,
+        atob,
+        CSS: { escape: value => String(value) },
         setTimeout: () => 0,
         clearTimeout() {},
         setInterval: fn => { intervals.push(fn); return intervals.length },
@@ -120,6 +126,8 @@ function createHarness({ layout, historyEvents = [], devices = [], sessions = []
           const body = init?.body ? JSON.parse(init.body) : null
           urls.push(String(url))
           if (body) requests.push({ url: String(url), body })
+          const custom = fetchCustom?.(url, init, body)
+          if (custom) return custom
           if (String(url).includes('/api/kode/account/status')) {
             return { ok: true, json: async () => accountStatus ?? ({ account_name: 'Alice', connected: true, backends: [{ id: 'b1', kind: 'account_relay', active: true }] }) }
           }
@@ -148,6 +156,7 @@ function createHarness({ layout, historyEvents = [], devices = [], sessions = []
         sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
         remote: { $host: { isLoopback: true } },
         workspaces: {},
+        sidebarRightTabs: { register: () => () => {} },
         layout,
         slots: {
           entries: name => [
@@ -180,7 +189,12 @@ function createHarness({ layout, historyEvents = [], devices = [], sessions = []
       return expandWithPath(fn(), scope)
     },
     resetRender(fn, scope = 'view') {
-      for (const k of stateMap.keys()) if (k.startsWith(scope)) stateMap.delete(k)
+      for (const [k, v] of stateMap.entries()) {
+        if (k.startsWith(scope)) {
+          v?.cleanup?.()
+          stateMap.delete(k)
+        }
+      }
       activeKey = scope; hookCursor = 0
       return expandWithPath(fn(), scope)
     },
@@ -1077,4 +1091,103 @@ test('parseRemoteTool rejects spoofed relay_tool on non-kode namespaces, preserv
   for (let idx = 0; idx < 4; idx++) {
     assert.match(expandedText, new RegExp(`custom_probe_${idx}`))
   }
+})
+
+test('ConversationFilePreview loads legacy file.device video via chunked file_preview Blob without text download and falls back on relay video error', async () => {
+  const source = await readAgentClientSource()
+  const createdBlobs = []
+  const revokedUrls = []
+  class CustomURL extends URL {
+    static createObjectURL(blob) {
+      const url = `blob:kode-test/${createdBlobs.length}`
+      createdBlobs.push({ url, blob })
+      return url
+    }
+    static revokeObjectURL(url) {
+      revokedUrls.push(url)
+    }
+  }
+  const mp4Bytes = Buffer.from('00000018667479706d703432', 'hex')
+  const h = createHarness({
+    urlApi: CustomURL,
+    fetchCustom(url, _init, body) {
+      if (String(url) === '/api/kode/devices' && body?.action === 'file_preview') {
+        const slice = mp4Bytes.subarray(body.offset, body.offset + 6)
+        const complete = body.offset + slice.length === mp4Bytes.length
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            size: mp4Bytes.length,
+            offset: body.offset,
+            data: slice.toString('base64'),
+            complete,
+          }),
+        })
+      }
+      if (String(url).startsWith('/api/kode/fs/download')) {
+        return Promise.resolve({
+          ok: false,
+          status: 404,
+          headers: new Headers(),
+          body: null,
+        })
+      }
+    },
+  })
+  await h.mount(source)
+  const PreviewTab = h.registry.find(
+    r => r.options.name === 'sidebar.right.pane.tab' && r.options.key === 'kode-video-preview',
+  )?.component
+  assert.ok(PreviewTab, 'kode-video-preview tab component is registered')
+
+  // 1) Legacy file.device path WITHOUT file.node must stream chunks via /api/kode/devices file_preview, never readWorkspaceText
+  const legacyVideoFile = { path: '/Phone/Captures/demo.mp4', sessionId: '42', host: 'local', device: 'phone-legacy' }
+  const initialTree = h.resetRender(() => PreviewTab({ useTabInfo: () => ({ tab: { navigation: { params: legacyVideoFile } } }) }), 'legacy-mp4')
+  assert.match(collectText(initialTree), /正在读取/)
+  await tick()
+  await tick()
+  const loadedTree = h.render(() => PreviewTab({ useTabInfo: () => ({ tab: { navigation: { params: legacyVideoFile } } }) }), 'legacy-mp4')
+  const videoEl = findAll(loadedTree, n => n.type === 'video')[0]
+  assert.ok(videoEl, 'renders <video> element for legacy file.device mp4')
+  assert.equal(videoEl.props.src, 'blob:kode-test/0')
+  assert.equal(videoEl.props.controls, true)
+  assert.equal(videoEl.props.playsInline, true)
+  assert.equal(videoEl.props.preload, 'metadata')
+  assert.equal(createdBlobs.length, 1)
+  assert.equal(createdBlobs[0].blob.type, 'video/mp4')
+  assert.deepEqual(Buffer.from(await createdBlobs[0].blob.arrayBuffer()), mp4Bytes)
+  assert.equal(
+    h.urls.filter(u => u.startsWith('/api/kode/fs/download')).length,
+    0,
+    'legacy file.device video must never fall through to readWorkspaceText /api/kode/fs/download',
+  )
+  const previewCalls = h.requests.filter(r => r.url === '/api/kode/devices' && r.body.action === 'file_preview')
+  assert.equal(previewCalls.length, 2, 'fetches both chunks until offset === size')
+  assert.deepEqual(previewCalls.map(c => c.body.offset), [0, 6])
+
+  // Switching to a .mov legacy file maps QuickTime MIME, and unmounting revokes created object URLs
+  const movFile = { path: '/Phone/Captures/clip.mov', sessionId: '42', host: 'local', device: 'phone-legacy' }
+  h.resetRender(() => PreviewTab({ useTabInfo: () => ({ tab: { navigation: { params: movFile } } }) }), 'legacy-mp4')
+  assert.ok(revokedUrls.includes('blob:kode-test/0'), 'previous objectUrl is revoked on unmount cleanup')
+  await tick()
+  await tick()
+  const movTree = h.render(() => PreviewTab({ useTabInfo: () => ({ tab: { navigation: { params: movFile } } }) }), 'legacy-mp4')
+  assert.equal(findAll(movTree, n => n.type === 'video')[0]?.props.src, 'blob:kode-test/1')
+  assert.equal(createdBlobs[1].blob.type, 'video/quicktime')
+  h.resetRender(() => null, 'legacy-mp4')
+  assert.ok(revokedUrls.includes('blob:kode-test/1'), 'mov objectUrl is revoked on unmount cleanup')
+
+  // 2) Relay node with BOTH file.node and file.device uses direct node media URL first, and falls back to file_preview on <video> error
+  const relayVideoFile = { path: 'captures/walkthrough.mp4', sessionId: '42', host: 'local', node: { device_id: 'relay-node' }, device: 'phone-relay' }
+  const directTree = h.resetRender(() => PreviewTab({ useTabInfo: () => ({ tab: { navigation: { params: relayVideoFile } } }) }), 'relay-mp4')
+  const directVideo = findAll(directTree, n => n.type === 'video')[0]
+  assert.ok(directVideo)
+  assert.equal(directVideo.props.src, '/api/kode/nodes/relay-node/sessions/42/media?path=captures%2Fwalkthrough.mp4')
+  directVideo.props.onError()
+  const fallbackLoading = h.render(() => PreviewTab({ useTabInfo: () => ({ tab: { navigation: { params: relayVideoFile } } }) }), 'relay-mp4')
+  assert.match(collectText(fallbackLoading), /正在读取/)
+  await tick()
+  await tick()
+  const fallbackLoaded = h.render(() => PreviewTab({ useTabInfo: () => ({ tab: { navigation: { params: relayVideoFile } } }) }), 'relay-mp4')
+  assert.equal(findAll(fallbackLoaded, n => n.type === 'video')[0]?.props.src, 'blob:kode-test/2')
 })

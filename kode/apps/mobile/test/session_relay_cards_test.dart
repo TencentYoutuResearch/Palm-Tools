@@ -139,4 +139,38 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('PA session flag governs (current) suffix instead of title == PA', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        Column(
+          children: [
+            RelayMessageCard(
+              relay: const {
+                'from_session': 'kode:tclaude:abc',
+                'content': 'Custom PA target',
+              },
+              currentTitle: '阿诺',
+              isPaSession: true,
+              sessions: sessions,
+            ),
+            RelayMessageCard(
+              relay: const {
+                'from_session': 'kode:tclaude:abc',
+                'content': 'Ordinary session named PA',
+              },
+              currentTitle: 'PA',
+              isPaSession: false,
+              sessions: sessions,
+            ),
+          ],
+        ),
+      ),
+    );
+    expect(find.text('阿诺'), findsOneWidget);
+    expect(find.text('阿诺 (current)'), findsNothing);
+    expect(find.text('PA (current)'), findsOneWidget);
+  });
 }

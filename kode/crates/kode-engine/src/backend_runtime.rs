@@ -191,6 +191,16 @@ async fn publish(
     Ok(mapped)
 }
 
+async fn execute_setup_command(
+    ctx: &Arc<kode_bridge::Ctx>, kind: &str, payload: Value,
+) -> (u16, Value) {
+    if kind == kode_bridge::mobile_setup::PARTNER_CREATE_SESSION {
+        kode_bridge::mobile_setup::execute_partner_create(ctx.clone(), payload).await
+    } else {
+        kode_bridge::mobile_setup::execute(ctx.clone(), kind, payload).await
+    }
+}
+
 async fn execute(
     ctx: &Arc<kode_bridge::Ctx>,
     boot: &str,
@@ -200,10 +210,8 @@ async fn execute(
 ) -> Result<Value, String> {
     let kind = command["kind"].as_str().ok_or("Missing operation")?;
     let mut payload = command["payload"].clone();
-    if matches!(
-        kind,
-        "backends" | "models" | "directories" | "create_session"
-    ) {
+    let creating = matches!(kind, "create_session" | kode_bridge::mobile_setup::PARTNER_CREATE_SESSION);
+    if creating || matches!(kind, "backends" | "models" | "directories") {
         let catalog: kode_bridge::messaging::agents::Catalog =
             serde_json::from_value(call("/workbench/agents", None).await?)
                 .map_err(|e| e.to_string())?;
@@ -215,7 +223,7 @@ async fn execute(
             payload["backend_key"] = json!(key);
         }
         let (status, mut body) =
-            kode_bridge::mobile_setup::execute(ctx.clone(), kind, payload).await;
+            execute_setup_command(ctx, kind, payload).await;
         if status >= 400 {
             return Err(body["detail"]
                 .as_str()
@@ -234,7 +242,7 @@ async fn execute(
                 }
             }
         }
-        if kind == "create_session" {
+        if creating {
             let id = body["id"]
                 .as_u64()
                 .ok_or("GUI creation did not return a session")?;
@@ -523,4 +531,17 @@ pub async fn agent_hub_action(payload: Option<Value>) -> Result<Value, String> {
 }
 pub async fn shared_session_handoff(payload: Value) -> Result<Value, String> {
     call("/workbench/handoff", Some(payload)).await
+}
+
+
+#[cfg(test)]
+#[tokio::test]
+async fn backend_runtime_partner_main_uses_trusted_setup_only() {
+    let ctx = kode_bridge::build_runtime_ctx(Default::default(), "backend-runtime-test".into());
+    let payload = json!({"backend_key":"missing-fixture","bot_runtime":{"botId":"partner","child":false}});
+    let (status, external) = execute_setup_command(&ctx, "create_session", payload.clone()).await;
+    assert_eq!(status, 400);
+    assert_eq!(external["detail"], "External session creation requires bot_runtime.child=true");
+    let (_, internal) = execute_setup_command(&ctx, kode_bridge::mobile_setup::PARTNER_CREATE_SESSION, payload).await;
+    assert!(internal["detail"].as_str().unwrap_or_default().contains("Backend is unavailable on this desktop"), "{internal}");
 }

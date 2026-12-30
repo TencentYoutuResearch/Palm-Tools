@@ -27,20 +27,117 @@ pub fn mime(path: &std::path::Path) -> Option<&'static str> {
     )
 }
 
+#[derive(Clone, Copy)]
+pub enum ByteRange {
+    From { start: u64, end: Option<u64> },
+    Suffix(u64),
+}
+
+impl ByteRange {
+    pub fn parse(value: &str) -> Option<Self> {
+        let (unit, spec) = value.split_once('=')?;
+        if !unit.eq_ignore_ascii_case("bytes") {
+            return None;
+        }
+        let (start, end) = spec.split_once('-')?;
+        if !start
+            .bytes()
+            .chain(end.bytes())
+            .all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        if start.is_empty() {
+            return Some(Self::Suffix(end.parse().ok()?));
+        }
+        let start = start.parse().ok()?;
+        let end = if end.is_empty() {
+            None
+        } else {
+            Some(end.parse().ok()?)
+        };
+        if end.is_some_and(|end| end < start) {
+            return None;
+        }
+        Some(Self::From { start, end })
+    }
+
+    pub fn resolve(self, size: u64) -> Option<(u64, u64)> {
+        let (start, end) = match self {
+            Self::From { start, end } => (
+                start,
+                end.map_or(size, |end| end.saturating_add(1).min(size)),
+            ),
+            Self::Suffix(length) => (size.saturating_sub(length), size),
+        };
+        (start < end).then_some((start, end))
+    }
+}
+
 /// Return the requested half-open byte interval, or None for an invalid range.
 pub fn range(value: &str, size: u64) -> Option<(u64, u64)> {
-    let (start, end) = value.strip_prefix("bytes=")?.split_once('-')?;
-    if start.is_empty() {
-        let length = end.parse::<u64>().ok()?;
-        return (length > 0 && size > 0).then(|| (size.saturating_sub(length), size));
+    ByteRange::parse(value)?.resolve(size)
+}
+
+pub const REVALIDATE: &str = "private, max-age=0, must-revalidate";
+pub const VARY: &str =
+    "Authorization, X-Kode-Node-Id, X-Kode-Device, X-Kode-Device-Id, X-Kode-Worker-Id";
+pub const NO_STORE: &str = "private, no-store";
+
+/// Optional additions to the file preview setup payload. Legacy readers ignore
+/// them, and legacy callers get the original full chunk.
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize, serde::Serialize)]
+pub struct ReadOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stat_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunk_limit: Option<u64>,
+}
+
+impl ReadOptions {
+    pub(crate) fn apply(self, payload: &mut serde_json::Value) {
+        if let Some(stat_only) = self.stat_only {
+            payload["stat_only"] = serde_json::json!(stat_only);
+        }
+        if let Some(chunk_limit) = self.chunk_limit {
+            payload["chunk_limit"] = serde_json::json!(chunk_limit);
+        }
     }
-    let start = start.parse::<u64>().ok()?;
-    let end = if end.is_empty() {
-        size
-    } else {
-        end.parse::<u64>().ok()?.saturating_add(1).min(size)
-    };
-    (start < end).then_some((start, end))
+}
+
+pub fn modified_time(metadata: &std::fs::Metadata) -> Option<std::time::Duration> {
+    metadata
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+}
+
+pub fn modified_stamp(metadata: &std::fs::Metadata) -> Option<String> {
+    let duration = modified_time(metadata)?;
+    Some(format!(
+        "{:x}.{:08x}",
+        duration.as_secs(),
+        duration.subsec_nanos()
+    ))
+}
+
+pub fn weak_etag(size: u64, mtime: &str) -> Option<String> {
+    let (seconds, nanos) = mtime.split_once('.')?;
+    u64::from_str_radix(seconds, 16).ok()?;
+    if u32::from_str_radix(nanos, 16).ok()? >= 1_000_000_000 {
+        return None;
+    }
+    Some(format!("W/\"{size:x}-{mtime}\""))
+}
+
+pub fn etag_matches(value: &str, etag: &str) -> bool {
+    value.trim() == "*"
+        || value.split(',').any(|candidate| {
+            let candidate = candidate.trim();
+            let candidate = candidate.strip_prefix("W/").unwrap_or(candidate);
+            Some(candidate) == etag.strip_prefix("W/")
+        })
 }
 
 /// RFC 5987 filename for downloads returned from a workspace.
@@ -58,110 +155,36 @@ pub fn download_disposition(path: &str) -> String {
     format!("attachment; filename*=UTF-8''{encoded}")
 }
 
-/// Convert bounded desktop replies into a backpressured HTTP body.
 #[cfg(feature = "media-http")]
-pub fn stream<F, Fut>(
-    headers: &axum::http::HeaderMap,
-    path: &str,
-    first: serde_json::Value,
-    read: F,
-    download: bool,
-) -> axum::response::Response
-where
-    F: FnMut(u64) -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = std::io::Result<(u16, serde_json::Value)>> + Send,
-{
-    use axum::{
-        body::Body,
-        http::{StatusCode, header},
-        response::{IntoResponse, Response},
-    };
-    let expected = if download {
-        Some("application/octet-stream")
-    } else {
-        mime(path.as_ref())
-    };
-    let (Some(size), Some(mime)) = (first["size"].as_u64(), expected) else {
-        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
-    };
-    if first["mime"].as_str() != Some(mime) {
-        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
-    }
-    let mut out = Response::builder()
-        .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CONTENT_TYPE, mime)
-        .header(header::CACHE_CONTROL, "private, no-store")
-        .header("x-content-type-options", "nosniff");
-    if download {
-        out = out.header(header::CONTENT_DISPOSITION, download_disposition(path));
-    }
-    let (start, end) = if let Some(value) = headers.get(header::RANGE) {
-        match value.to_str().ok().and_then(|value| range(value, size)) {
-            Some((start, end)) => {
-                out = out.status(206).header(
-                    header::CONTENT_RANGE,
-                    format!("bytes {start}-{}/{size}", end - 1),
-                );
-                (start, end)
-            }
-            None => {
-                return out
-                    .status(416)
-                    .header(header::CONTENT_RANGE, format!("bytes */{size}"))
-                    .body(Body::empty())
-                    .unwrap();
-            }
-        }
-    } else {
-        (0, size)
-    };
-    let stream = futures_util::stream::try_unfold(
-        (start, Some(first), read),
-        move |(offset, first, mut read)| async move {
-            use base64::Engine;
-            let invalid = || std::io::Error::other("desktop media read failed");
-            if offset >= end {
-                return Ok(None);
-            }
-            let part = match first.filter(|_| offset == 0) {
-                Some(part) => part,
-                None => {
-                    let (status, part) = read(offset).await?;
-                    if status != 200 {
-                        return Err(invalid());
-                    }
-                    part
-                }
-            };
-            if part["size"].as_u64() != Some(size)
-                || part["offset"].as_u64() != Some(offset)
-                || part["mime"].as_str() != Some(mime)
-            {
-                return Err(invalid());
-            }
-            let mut bytes = base64::engine::general_purpose::STANDARD
-                .decode(part["data"].as_str().ok_or_else(invalid)?)
-                .map_err(|_| invalid())?;
-            if bytes.is_empty()
-                || bytes.len() > (crate::IMAGE_CHUNK_BYTES as u64).min(size - offset) as usize
-            {
-                return Err(invalid());
-            }
-            bytes.truncate((end - offset).min(bytes.len() as u64) as usize);
-            let next = offset + bytes.len() as u64;
-            Ok(Some((bytes, (next, None, read))))
-        },
-    );
-    out.header(header::CONTENT_LENGTH, end - start)
-        .body(Body::from_stream(stream))
-        .unwrap()
-}
+mod http;
+#[cfg(feature = "media-http")]
+pub use http::serve;
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn media_ranges_and_types() {
+        for (value, size, expected) in [
+            ("bytes=0-", 0, None),
+            ("bytes=-1", 0, None),
+            ("bytes=-0", 10, None),
+            (
+                "bytes=0-18446744073709551615",
+                u64::MAX,
+                Some((0, u64::MAX)),
+            ),
+            ("bytes=18446744073709551615-", u64::MAX, None),
+            ("bytes=0-18446744073709551616", u64::MAX, None),
+        ] {
+            assert_eq!(range(value, size), expected, "{value}");
+        }
+        let vary: std::collections::HashSet<_> = VARY.split(", ").collect();
+        assert_eq!(vary.len(), VARY.split(", ").count());
+        for name in std::iter::once(crate::NODE_HEADER).chain(crate::LEGACY_NODE_HEADERS) {
+            assert!(vary.contains(name), "{name}");
+        }
         assert_eq!(range("bytes=3-5", 10), Some((3, 6)));
         assert_eq!(range("bytes=3-", 10), Some((3, 10)));
         assert_eq!(range("bytes=-3", 10), Some((7, 10)));

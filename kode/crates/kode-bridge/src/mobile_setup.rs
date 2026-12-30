@@ -21,6 +21,24 @@ struct MobileCreate {
     title: Option<String>,
     #[serde(default)]
     runtime: Option<String>,
+    #[serde(default)]
+    #[serde(rename = "bot_runtime")]
+    _bot_runtime: Option<BotRuntime>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct BotRuntime {
+    #[serde(alias = "bot_id")]
+    bot_id: String,
+    #[serde(default = "default_child")]
+    pub(crate) child: bool,
+    #[serde(alias = "allowed_plugin_ids", skip_serializing_if = "Option::is_none")]
+    allowed_plugin_ids: Option<Vec<String>>,
+}
+
+fn default_child() -> bool {
+    true
 }
 
 /// Build arguments only from the configured protocol and the target CLI's own catalogue.
@@ -304,12 +322,25 @@ fn resolve_backend_route(
     )))
 }
 
+/// Internal GUI runtime command. External setup routes do not dispatch this kind.
+#[doc(hidden)]
+pub const PARTNER_CREATE_SESSION: &str = "partner_create_session";
+
 pub async fn execute(ctx: Arc<Ctx>, kind: &str, payload: Value) -> (u16, Value) {
     if matches!(kind, "activity.list" | "activity.act") {
         return match crate::messaging::activity::run(ctx, kind == "activity.act", payload).await {
             Ok(v) => (200, v), Err(e) => (e.0.as_u16(), json!({"error":e.1})),
         };
     }
+    execute_setup(ctx, kind, payload, false).await
+}
+
+#[doc(hidden)]
+pub async fn execute_partner_create(ctx: Arc<Ctx>, payload: Value) -> (u16, Value) {
+    execute_setup(ctx, "create_session", payload, true).await
+}
+
+async fn execute_setup(ctx: Arc<Ctx>, kind: &str, payload: Value, trusted_partner: bool) -> (u16, Value) {
     if kind == "pa.documents" {
         return match crate::messaging::pa_home::request(
             ctx,
@@ -385,7 +416,7 @@ pub async fn execute(ctx: Arc<Ctx>, kind: &str, payload: Value) -> (u16, Value) 
     if kind == kode_relay_protocol::SETUP_KIND_IMAGE {
         return crate::file_preview::remote::image(&ctx, payload).await;
     }
-    match execute_inner(ctx, kind, payload).await {
+    match execute_inner(ctx, kind, payload, trusted_partner).await {
         Ok(value) => (200, value),
         Err(error) => {
             let response = error.into_response();
@@ -514,7 +545,22 @@ fn dispatch_create(payload: &Value) -> bool {
     payload["idempotency_key"].as_str().is_some_and(|key| key.starts_with(kode_relay_protocol::DISPATCH_CREATE_KEY_PREFIX))
 }
 
-async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Value, ApiError> {
+fn validate_bot_runtime(value: &Value, trusted_partner: bool) -> Result<BotRuntime, ApiError> {
+    let runtime: BotRuntime = serde_json::from_value(value.clone())
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+    if !runtime.child && !trusted_partner {
+        return Err(ApiError::BadRequest("External session creation requires bot_runtime.child=true".into()));
+    }
+    Ok(runtime)
+}
+
+async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value, trusted_partner: bool) -> Result<Value, ApiError> {
+    let bot_runtime = if kind == "create_session" {
+        payload.get("bot_runtime").filter(|value| !value.is_null())
+            .map(|value| validate_bot_runtime(value, trusted_partner)).transpose()?
+    } else {
+        None
+    };
     if kind == "create_session" && dispatch_create(&payload) {
         // Cloud setup has a narrower contract than the admin hosted route.
         // Carry only the dispatch fields across this boundary.
@@ -524,7 +570,7 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
             return Err(ApiError::BadRequest("Unsupported permission mode".into()));
         }
         let mut request = json!({});
-        for field in ["idempotency_key", "backend_key", "cwd", "title", "prompt", "permission_mode"] {
+        for field in ["idempotency_key", "backend_key", "cwd", "title", "prompt", "permission_mode", "bot_runtime"] {
             if let Some(value) = payload.get(field) {
                 request[field] = value.clone();
             }
@@ -554,7 +600,8 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
                     payload["model"].as_str(),
                     payload["reasoning_effort"].as_str(),
                     crate::hosted_sessions::DshOptions::deserialize(&payload)
-                        .map_err(|error| ApiError::BadRequest(error.to_string()))?,
+                        .map_err(|error| ApiError::BadRequest(error.to_string()))?
+                        .with_bot_runtime(bot_runtime),
                     payload["title"].as_str(),
                     payload["prompt"].as_str(),
                     payload["system_prompt"].as_str(),
@@ -703,7 +750,7 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
-            let (_, cfg, _, _) = ctx.launch_backend(&req.backend_key, resume_uuid.as_deref()).await
+            let (backend, cfg, _, profile_id) = ctx.launch_backend(&req.backend_key, resume_uuid.as_deref()).await
                 .map_err(|error| ApiError::BadRequest(format!("Backend is unavailable on this desktop: {error}")))?;
             if !cfg.is_enabled() || backend_probe::which(&cfg.command).is_none() {
                 return Err(ApiError::BadRequest("Backend is unavailable on this desktop".into()));
@@ -748,6 +795,15 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
                 .map(str::trim)
                 .filter(|s| !s.is_empty() && s.chars().count() <= 200)
                 .map(str::to_owned);
+            let extra_args = if let Some(runtime) = bot_runtime {
+                let hub = require_messaging_hub(&ctx)?;
+                Some(messaging::agents::bot_extension_args(
+                    &hub, &backend, profile_id.as_deref(), &runtime.bot_id, runtime.child,
+                    runtime.allowed_plugin_ids.as_deref(),
+                ).await.map_err(|error| ApiError::BadRequest(error.to_string()))?)
+            } else {
+                None
+            };
             let Json(mut dto) = create_session(
                 Extension(ctx.clone()),
                 Json(CreateSessionReq {
@@ -762,7 +818,7 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
                     permission_mode: req.permission_mode,
                     model: req.model,
                     memory_context: None,
-                    extra_args: None,
+                    extra_args,
                     reasoning_effort: req.reasoning_effort,
                     prompt: None,
                     headless: false,
@@ -825,6 +881,27 @@ fn map_ext_error(err: crate::messaging::ext::Error) -> ApiError {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => ApiError::Unauthorized,
         _ => ApiError::Internal(err.1),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn mobile_setup_external_bot_runtime_cannot_request_main_scope() {
+    let value = json!({"botId":"partner","child":false});
+    assert!(validate_bot_runtime(&value, false).is_err());
+    assert!(!validate_bot_runtime(&value, true).unwrap().child);
+}
+
+#[cfg(test)]
+#[test]
+fn mobile_setup_bot_runtime_defaults_to_child_and_preserves_explicit_allowlist() {
+    let request: MobileCreate = serde_json::from_value(json!({
+        "backend_key":"claude",
+        "bot_runtime":{"botId":"partner","allowed_plugin_ids":[]}
+    })).unwrap();
+    let runtime = request._bot_runtime.unwrap();
+    assert_eq!(runtime.bot_id, "partner");
+    assert!(runtime.child);
+    assert_eq!(runtime.allowed_plugin_ids, Some(Vec::new()));
 }
 
 #[cfg(test)]

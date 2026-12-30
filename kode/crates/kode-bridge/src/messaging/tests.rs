@@ -1811,6 +1811,8 @@ esac
     assert_eq!(super::extension_auth::execute(hub,&request).await.unwrap(), expected("connected"));
     let script = std::fs::read_to_string(&wrapper).unwrap();
     std::fs::write(&wrapper, script.replace("example.com/calendar", "example.com/other")).unwrap();
+    assert_eq!(super::extension_auth::execute(hub,&request).await.unwrap(), expected("connected"));
+    hub.extensions.auth_status.invalidate();
     assert_eq!(super::extension_auth::execute(hub,&request).await.unwrap(), expected("manual"));
     request["action"] = json!("mcp-status");
     request["profileId"] = json!("builtin-dsh");

@@ -23,6 +23,8 @@ import { registerIntegrationApi, memoryTools } from './integration-api.js'
 import { registerDelegationRolesApi } from './delegation-roles.js'
 import { delegationTriggerPolicy } from './delegation-trigger.js'
 import { ExtensionHub } from './extension-hub.js'
+import { matchesMcpServerName, mintBrokerMcpServers } from './bot-capabilities.js'
+import { resolveAllowedPluginIds } from './native-extensions.js'
 import { registerAgentHubApi } from './agent-hub-api.js'
 import { registerSharedSessionApi } from './shared-session-api.js'
 import { installSessionRecovery } from './session-recovery.js'
@@ -100,6 +102,397 @@ const output = {
   render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
 }
 
+export function extractAllowedPluginIds(agent, profile, catalog) {
+  const candidates = []
+  const collect = obj => {
+    if (!obj || typeof obj !== 'object') return
+    if (Object.hasOwn(obj, 'allowedPluginIds') && obj.allowedPluginIds !== undefined) {
+      candidates.push(resolveAllowedPluginIds({ allowedPluginIds: obj.allowedPluginIds }))
+    }
+    if (Object.hasOwn(obj, 'allowed_plugin_ids') && obj.allowed_plugin_ids !== undefined) {
+      candidates.push(resolveAllowedPluginIds({ allowedPluginIds: obj.allowed_plugin_ids }))
+    }
+  }
+  const records = agent?.session?.snapshotEvents?.() ?? []
+  const creation = records.find(row => row?.type === 'plugin:kode/bot-runtime')?.data
+  collect(creation)
+  const header = agent?.session?.header
+  collect(header)
+  collect(header?.delegation)
+  collect(profile?.overlayContext)
+  collect(catalog)
+  collect(catalog?.delegation)
+  if (!candidates.length) return undefined
+  let intersection = new Set(candidates[0])
+  for (let i = 1; i < candidates.length; i++) {
+    const next = candidates[i]
+    intersection = new Set([...intersection].filter(id => next.has(id)))
+  }
+  return [...intersection]
+}
+
+export function botConnectorMcpServers(connectors, botId) {
+  const owner = typeof botId === 'string' ? botId.trim() : ''
+  if (!owner || !Array.isArray(connectors)) return []
+  return connectors
+    .filter(row => row && typeof row === 'object' && row.type === 'mcp' && row.enabled !== false && (row.bot_id === owner || row.botId === owner))
+    .map(row => ({
+      ...row,
+      // Fail-closed: MCP connectors do not inherit to child sessions unless explicitly opted in.
+      inheritToChildren: row.inheritToChildren === true || row.scope?.inheritToChildren === true || row.config?.inheritToChildren === true,
+    }))
+}
+
+export function extractSessionReadOnly(agent, profile, catalog, overlayContext) {
+  let readOnly = false
+  const inspect = obj => {
+    if (!obj || typeof obj !== 'object') return
+    if (obj.readOnly === true || obj.read_only === true || obj.roleReadOnly === true || obj.role_read_only === true) {
+      readOnly = true
+    }
+    if (obj.fixedPolicy?.mode === 'read-only' || obj.permissionCeiling === 'plan' || obj.permissionCeiling === 'read-only') {
+      readOnly = true
+    }
+  }
+  const records = agent?.session?.snapshotEvents?.() ?? []
+  for (const row of records) {
+    if (row?.type === 'plugin:kode/bot-runtime' || row?.type === 'plugin:kode/role-permission') {
+      inspect(row.data)
+    }
+  }
+  const header = agent?.session?.header
+  inspect(header)
+  inspect(header?.delegation)
+  inspect(overlayContext)
+  inspect(profile)
+  inspect(profile?.overlayContext)
+  inspect(profile?.botContext)
+  inspect(catalog)
+  inspect(catalog?.delegation)
+  return readOnly
+}
+
+export function extractAllowedMcpServers(agent, profile, catalog, overlayContext) {
+  const candidates = []
+  const parseList = raw => {
+    if (!Array.isArray(raw) && !(raw instanceof Set)) return []
+    return [...raw].filter(item => typeof item === 'string' && item.trim()).map(item => item.trim())
+  }
+  const collect = obj => {
+    if (!obj || typeof obj !== 'object') return
+    if (Object.hasOwn(obj, 'allowedMcpServers') && obj.allowedMcpServers !== undefined) {
+      candidates.push(parseList(obj.allowedMcpServers))
+    }
+    if (Object.hasOwn(obj, 'allowed_mcp_servers') && obj.allowed_mcp_servers !== undefined) {
+      candidates.push(parseList(obj.allowed_mcp_servers))
+    }
+  }
+  const records = agent?.session?.snapshotEvents?.() ?? []
+  const creation = records.find(row => row?.type === 'plugin:kode/bot-runtime')?.data
+  collect(creation)
+  const header = agent?.session?.header
+  collect(header)
+  collect(header?.delegation)
+  collect(overlayContext)
+  collect(profile)
+  collect(profile?.overlayContext)
+  collect(profile?.botContext)
+  collect(catalog)
+  collect(catalog?.delegation)
+  if (!candidates.length) return undefined
+  let intersection = candidates[0]
+  for (let i = 1; i < candidates.length; i++) {
+    const next = candidates[i]
+    intersection = intersection.filter(left => next.some(right => matchesMcpServerName(left, right)))
+  }
+  return [...new Set(intersection)]
+}
+
+/**
+ * `[P2-3]`: Fail-closed extraction of child sub-delegation (`inheritToChildren`) authority
+ * across creation records, session headers, overlayContext (`sessionOverlayContext`), profile,
+ * and backend session catalog. Defaults strictly to `false` unless positively authorized
+ * without any layer vetoing sub-delegation.
+ */
+export function extractSessionInheritToChildren(agent, profile, catalog, overlayContext) {
+  let vetoed = false
+  let authorized = false
+  const header = agent?.session?.header
+  const inspect = obj => {
+    if (!obj || typeof obj !== 'object') return
+    if (obj.delegationEnabled === false || obj.delegation_enabled === false || obj.delegation?.enabled === false) vetoed = true
+    if (obj.inheritToChildren === false || obj.inherit_to_children === false) vetoed = true
+    if (obj.inheritToChildren === true || obj.inherit_to_children === true) authorized = true
+    const rem = obj.remainingDepth ?? obj.remaining_depth
+    if (Number.isInteger(rem)) {
+      if (rem <= 0) vetoed = true
+      else authorized = true
+    }
+    const maxD = obj.maxDepth ?? obj.max_depth
+    if (Number.isInteger(maxD)) {
+      const rawDepth = obj.delegationDepth ?? obj.delegation_depth ?? header?.delegationDepth
+      const curD = Number.isInteger(rawDepth) && rawDepth > 0 ? rawDepth : 1
+      if (curD >= maxD) vetoed = true
+      else authorized = true
+    }
+  }
+  const records = agent?.session?.snapshotEvents?.() ?? []
+  for (const row of records) {
+    if (row?.type === 'plugin:kode/bot-runtime' || row?.type === 'plugin:kode/role-permission') {
+      inspect(row.data)
+    }
+  }
+  inspect(header)
+  inspect(header?.delegation)
+  inspect(overlayContext)
+  inspect(profile)
+  inspect(profile?.overlayContext)
+  inspect(profile?.botContext)
+  inspect(catalog)
+  inspect(catalog?.delegation)
+  return !vetoed && authorized
+}
+
+/**
+ * `[P1-3]`: Resolves parent Broker grants strictly from the **direct parent session** only.
+ * Never skips a direct child/intermediate session (`inheritToChildren: false` or `readOnly: true`)
+ * to climb up to an ancestor/root grant.
+ */
+export function findParentGrantsByServer(agent, sessionBrokerGrants) {
+  if (!agent || !(sessionBrokerGrants instanceof Map)) return undefined
+  const creation = agent.session?.snapshotEvents?.().find(row => row?.type === 'plugin:kode/bot-runtime')?.data
+  const parentId = agent.session?.header?.parentSession ?? creation?.parent
+  if (!parentId) return undefined
+  const parentTracked = sessionBrokerGrants.get(String(parentId))
+  if (!parentTracked) return undefined
+  return parentTracked.grantsByServer instanceof Map ? parentTracked.grantsByServer : new Map()
+}
+
+/**
+ * `[P1-1]` & `[P1-3]`: Resolves the direct parent's grant Map for a child session.
+ * - If the direct parent already has a tracked entry in `sessionBrokerGrants`, returns it directly.
+ * - If the direct parent is a live, non-disposed **partner root/main session** (`!parentContext.child`,
+ *   e.g. a `dsh` or `codex` main conversation or a resumed main session after Host restart), mints
+ *   and tracks the root parent's grants first so legitimate 1st-order children derive via `parentGrantId`.
+ * - Never climbs past an intermediate child session and never mints for a disposed/missing parent.
+ */
+export async function ensureDirectParentGrantsByServer(agent, {
+  sessionBrokerGrants,
+  pendingParentMints,
+  lookupParentAgent,
+  resolveOverlayContext,
+  resolveParentBaseProfile,
+  hub,
+  backend,
+  readBotConnectors,
+  readSessionCatalog,
+  logger,
+} = {}) {
+  if (!agent || !(sessionBrokerGrants instanceof Map)) return undefined
+  const existing = findParentGrantsByServer(agent, sessionBrokerGrants)
+  if (existing !== undefined) return existing
+
+  const creation = agent.session?.snapshotEvents?.().find(row => row?.type === 'plugin:kode/bot-runtime')?.data
+  const parentId = agent.session?.header?.parentSession ?? creation?.parent
+  if (!parentId || typeof lookupParentAgent !== 'function') return undefined
+  const key = String(parentId)
+  const parentAgent = lookupParentAgent(key)
+  if (!parentAgent || parentAgent.disposed) return undefined
+
+  const inflight = pendingParentMints?.get(key)
+  if (inflight) return inflight
+
+  const task = (async () => {
+    const rechecked = sessionBrokerGrants.get(key)
+    if (rechecked) {
+      return rechecked.grantsByServer instanceof Map ? rechecked.grantsByServer : new Map()
+    }
+    const parentContext = typeof resolveOverlayContext === 'function'
+      ? await resolveOverlayContext(parentAgent)
+      : parentAgent.session?.snapshotEvents?.().find(row => row?.type === 'plugin:kode/bot-runtime')?.data
+    if (!parentContext?.botId || parentContext.child) return undefined
+
+    const parentProfile = (typeof resolveParentBaseProfile === 'function'
+      ? await resolveParentBaseProfile(parentAgent)
+      : undefined) ?? { id: 'parent-main', type: 'dsh', args: [], env: {} }
+
+    const [catalog, allConnectors, hubSnapshot] = await Promise.all([
+      typeof readSessionCatalog === 'function'
+        ? Promise.resolve(readSessionCatalog(key)).catch(() => null)
+        : Promise.resolve(null),
+      typeof readBotConnectors === 'function'
+        ? Promise.resolve(readBotConnectors()).catch(() => [])
+        : Promise.resolve([]),
+      typeof hub?.read === 'function'
+        ? Promise.resolve(hub.read()).catch(() => undefined)
+        : Promise.resolve(undefined),
+    ])
+    const allowedPluginIds = extractAllowedPluginIds(parentAgent, parentProfile, catalog)
+    const readOnly = extractSessionReadOnly(parentAgent, parentProfile, catalog, parentContext)
+    const allowedMcpServers = extractAllowedMcpServers(parentAgent, parentProfile, catalog, parentContext)
+    const enrichedParentContext = {
+      ...parentContext,
+      child: false,
+      ...(allowedPluginIds !== undefined ? { allowedPluginIds } : {}),
+      ...(readOnly ? { readOnly: true } : {}),
+      ...(allowedMcpServers !== undefined ? { allowedMcpServers } : {}),
+    }
+    const connectorMcpServers = botConnectorMcpServers(allConnectors, enrichedParentContext.botId)
+    const options = connectorMcpServers.length ? { connectorMcpServers } : undefined
+    let resolvedParent = typeof hub?.nativeProfile === 'function'
+      ? await hub.nativeProfile(parentProfile, enrichedParentContext, hubSnapshot, undefined, options)
+      : parentProfile
+    if (allowedMcpServers !== undefined) {
+      resolvedParent = { ...resolvedParent, allowedMcpServers }
+    }
+    const minted = await mintBrokerMcpServers({
+      backend: backend ?? hub?.backend,
+      hub: hubSnapshot,
+      profile: resolvedParent,
+      context: enrichedParentContext,
+      connectorMcpServers,
+      readOnly,
+      allowNonAcpRootMint: true,
+      logger,
+    })
+    if (!parentAgent.disposed) {
+      sessionBrokerGrants.set(key, {
+        ...minted,
+        child: false,
+      })
+      return minted.grantsByServer
+    }
+    void minted.revoke?.().catch(() => {})
+    return undefined
+  })()
+
+  pendingParentMints?.set(key, task)
+  try {
+    return await task
+  } finally {
+    if (pendingParentMints?.get(key) === task) pendingParentMints.delete(key)
+  }
+}
+
+export async function resolveHostNativeProfile({
+  hub,
+  backend,
+  baseProfile,
+  agent,
+  profile,
+  threadId,
+  overlayContext,
+  readBotConnectors,
+  readSessionCatalog,
+  mintBrokerGrants = true,
+  parentGrantsByServer,
+  onBrokerGrantsMinted,
+  logger,
+}) {
+  const rawContext = overlayContext ?? profile?.overlayContext
+  const brokerClient = backend ?? hub?.backend
+  const isAcpCandidate = Boolean(
+    mintBrokerGrants !== false
+    && brokerClient?.call
+    && baseProfile
+    && baseProfile.type !== 'dsh'
+    && baseProfile.type !== 'codex'
+    && baseProfile.protocol !== 'codex',
+  )
+
+  if (!rawContext?.botId) {
+    let hubSnapshot
+    if (isAcpCandidate && typeof hub?.read === 'function') {
+      hubSnapshot = await Promise.resolve(hub.read()).catch(() => undefined)
+    }
+    const resolved = await hub.nativeProfile(baseProfile, rawContext, hubSnapshot, threadId)
+    if (!isAcpCandidate) return resolved
+    const readOnly = extractSessionReadOnly(agent, profile ?? baseProfile, null, rawContext)
+    const allowedMcpServers = extractAllowedMcpServers(agent, profile ?? baseProfile, null, rawContext)
+    const inheritToChildren = rawContext?.child
+      ? extractSessionInheritToChildren(agent, profile ?? baseProfile, null, rawContext)
+      : undefined
+    const effectiveRawContext = rawContext?.child
+      ? { ...rawContext, inheritToChildren }
+      : rawContext
+    const withAllow = allowedMcpServers !== undefined ? { ...resolved, allowedMcpServers } : resolved
+    const minted = await mintBrokerMcpServers({
+      backend: brokerClient,
+      hub: hubSnapshot,
+      profile: withAllow,
+      context: effectiveRawContext,
+      readOnly,
+      parentGrantsByServer,
+      logger,
+    })
+    onBrokerGrantsMinted?.(minted)
+    if (!minted.brokerMcpServers.length && !minted.blockedServers.size && !minted.grantIds.length) {
+      return withAllow
+    }
+    return {
+      ...withAllow,
+      ...(minted.brokerMcpServers.length ? { brokerMcpServers: minted.brokerMcpServers } : {}),
+      ...(minted.blockedServers.size ? { blockedBrokerMcpServers: minted.blockedServers } : {}),
+      brokerGrantIds: minted.grantIds,
+      revokeBrokerMcpGrants: minted.revoke,
+    }
+  }
+
+  const [catalog, allConnectors, hubSnapshot] = await Promise.all([
+    agent?.id && typeof readSessionCatalog === 'function'
+      ? Promise.resolve(readSessionCatalog(agent.id)).catch(() => null)
+      : Promise.resolve(null),
+    typeof readBotConnectors === 'function'
+      ? Promise.resolve(readBotConnectors()).catch(() => [])
+      : Promise.resolve([]),
+    typeof hub?.read === 'function'
+      ? Promise.resolve(hub.read()).catch(() => undefined)
+      : Promise.resolve(undefined),
+  ])
+  const allowedPluginIds = extractAllowedPluginIds(agent, profile, catalog)
+  const readOnly = extractSessionReadOnly(agent, profile ?? baseProfile, catalog, rawContext)
+  const allowedMcpServers = extractAllowedMcpServers(agent, profile ?? baseProfile, catalog, rawContext)
+  const inheritToChildren = rawContext.child
+    ? extractSessionInheritToChildren(agent, profile ?? baseProfile, catalog, rawContext)
+    : undefined
+  const enrichedContext = {
+    ...rawContext,
+    ...(allowedPluginIds !== undefined ? { allowedPluginIds } : {}),
+    ...(readOnly ? { readOnly: true } : {}),
+    ...(allowedMcpServers !== undefined ? { allowedMcpServers } : {}),
+    ...(rawContext.child ? { inheritToChildren } : {}),
+  }
+  const connectorMcpServers = botConnectorMcpServers(allConnectors, enrichedContext.botId)
+  const options = connectorMcpServers.length ? { connectorMcpServers } : undefined
+  let resolved = await hub.nativeProfile(baseProfile, enrichedContext, hubSnapshot, threadId, options)
+  if (allowedMcpServers !== undefined) {
+    resolved = { ...resolved, allowedMcpServers }
+  }
+  if (!isAcpCandidate) return resolved
+
+  const minted = await mintBrokerMcpServers({
+    backend: brokerClient,
+    hub: hubSnapshot,
+    profile: resolved,
+    context: enrichedContext,
+    connectorMcpServers,
+    readOnly,
+    parentGrantsByServer,
+    logger,
+  })
+  onBrokerGrantsMinted?.(minted)
+  if (!minted.brokerMcpServers.length && !minted.blockedServers.size && !minted.grantIds.length) {
+    return resolved
+  }
+  return {
+    ...resolved,
+    ...(minted.brokerMcpServers.length ? { brokerMcpServers: minted.brokerMcpServers } : {}),
+    ...(minted.blockedServers.size ? { blockedBrokerMcpServers: minted.blockedServers } : {}),
+    brokerGrantIds: minted.grantIds,
+    revokeBrokerMcpGrants: minted.revoke,
+  }
+}
+
 export async function apply(ctx, config = {}) {
   startupTrace('host apply-start')
   armStartupPriority()
@@ -168,21 +561,24 @@ export async function apply(ctx, config = {}) {
       return provider.spawnTerminal(spec)
     },
   })
+  let botConnectorsCache = { at: 0, rows: [] }
+  const invalidateBotConnectors = () => { botConnectorsCache = { at: 0, rows: botConnectorsCache.rows } }
+  const disposeConnectorInvalidation = ctx.on?.('kode/bot-connectors-changed', invalidateBotConnectors)
+  if (disposeConnectorInvalidation) ctx.effect?.(() => disposeConnectorInvalidation, 'kode.bot-connectors-cache')
+  const readBotConnectors = async () => {
+    if (Date.now() - botConnectorsCache.at < 3_000) return botConnectorsCache.rows
+    try {
+      const row = await admin.call('/api/v1/messaging/workbench/documents/bot-connectors')
+      const rows = Array.isArray(row?.value?.connectors) ? row.value.connectors : []
+      botConnectorsCache = { at: Date.now(), rows }
+      return rows
+    } catch {
+      return botConnectorsCache.rows
+    }
+  }
   if (wecom) {
     void wecom.start().catch(error => ctx.logger?.warn?.('WeCom bridge start failed: %s', error.message))
     ctx.effect(() => () => wecom.stop(), 'kode.wecom-bridge')
-    let botInfoCache = { at: 0, rows: [] }
-    const readBotConnectors = async () => {
-      if (Date.now() - botInfoCache.at < 10_000) return botInfoCache.rows
-      try {
-        const row = await admin.call('/api/v1/messaging/workbench/documents/bot-connectors')
-        const rows = Array.isArray(row?.value?.connectors) ? row.value.connectors : []
-        botInfoCache = { at: Date.now(), rows }
-        return rows
-      } catch {
-        return botInfoCache.rows
-      }
-    }
     const publicWeCom = createKodeWeComBridge(wecom, {
       resolveBotInfo: async botId => {
         const id = String(botId ?? '')
@@ -222,6 +618,14 @@ export async function apply(ctx, config = {}) {
   let tokens = Object.create(null)
   try { tokens = Object.assign(Object.create(null), JSON.parse(await readFile(stateFile, 'utf8'))) } catch (e) { if (e.code !== 'ENOENT') throw e }
   const active = new Map()
+  const sessionBrokerGrants = new Map()
+  const pendingParentMints = new Map()
+  const revokeSessionBrokerGrants = id => {
+    const tracked = sessionBrokerGrants.get(id)
+    if (!tracked) return
+    sessionBrokerGrants.delete(id)
+    void Promise.resolve(tracked.revoke?.()).catch(() => {})
+  }
   const browserAgent = createBrowserAgentBroker({
     logger: ctx.logger,
     isTrusted: agent => isOwnerBrowserSession(agent, id => active.get(id)?.agent.session ?? ctx.sessions?.get?.(id)),
@@ -680,14 +1084,19 @@ export async function apply(ctx, config = {}) {
       const hosts = ctx.get?.('kodeProjectHosts')
       const isRemoteHost = Boolean(args.host && !['local', '此计算机', '本机'].includes(args.host.trim()))
       if (isRemoteHost && args.runtime === 'tui' && (roleId || args.reasoning_effort !== undefined)) throw new Error('Remote delegated sessions require the DSH runtime.')
-      const catalog = roleId ? await readSessionCatalog(agent.id, signal) : null
+      const isCallerChild = Boolean(
+        childSession
+        || agent.session?.snapshotEvents?.().some(row => row?.type === 'plugin:kode/bot-runtime' && row?.data?.child),
+      )
+      const catalog = (roleId || isCallerChild) ? await readSessionCatalog(agent.id, signal) : null
       const selectedRole = catalog?.delegationRoles?.find(role => role.id === roleId)
       const isBotTarget = Boolean(botTarget?.botId) || selectedRole?.target_kind === 'bot' || selectedRole?.targetKind === 'bot'
       if (args.bot_session_mode !== undefined && !isBotTarget) throw new Error('bot_session_mode requires bot_id or a bot delegation role_id.')
       if (isRemoteHost && isBotTarget) throw new Error('Select the local Host for partner (bot) delegation.')
       const cappedRole = selectedRole && ['permissionCeiling', 'readOnly', 'maxDepth', 'maxChildren']
         .some(key => selectedRole[key] !== undefined)
-      const needsPermissionGate = cappedRole || (roleId && args.permission_mode !== undefined)
+      const callerHasDepthLimit = Number.isInteger(catalog?.remainingDepth) || Number.isInteger(catalog?.maxDepth)
+      const needsPermissionGate = cappedRole || callerHasDepthLimit || (roleId && args.permission_mode !== undefined)
       if (isRemoteHost && needsPermissionGate) throw new Error('Select the local Host for a delegation role with capability limits.')
       // Bridge validates task ownership before creating a worker and owns the
       // idempotency key for the complete task-backed dispatch.
@@ -1138,6 +1547,7 @@ export async function apply(ctx, config = {}) {
     await wakeTask
     if (prunedTokens) await persist().catch(error => ctx.logger.warn('Kode could not save inactive token cleanup: %s', error.message))
     const entries = [...active.values()]; active.clear(); installRetryAt.clear()
+    for (const id of [...sessionBrokerGrants.keys()]) revokeSessionBrokerGrants(id)
     for (const entry of entries) disposeEntry(entry)
     await Promise.allSettled(entries.map(async entry => { await Promise.allSettled([entry.task, entry.controlTask]); await entry.client.call(`${PREFIX}sessions/${encodeURIComponent(entry.agent.id)}/offline`, {}) }))
     await saving.catch(() => {})
@@ -1173,6 +1583,7 @@ export async function apply(ctx, config = {}) {
   ctx.on('agent/created', async ({ agent }) => { await safeInstall(agent) })
   ctx.on('agent/disposed', ({ agent }) => {
     installRetryAt.delete(agent.id)
+    revokeSessionBrokerGrants(String(agent.id))
     const entry = active.get(agent.id)
     if (tokens[agent.id] && (!entry || entry.agent === agent)) scheduleDisposedInactive(agent.id)
     if (!entry || entry.agent !== agent) return
@@ -1198,14 +1609,73 @@ export async function apply(ctx, config = {}) {
       return revision.value
     }
     const resolveProfile = service.adapter.resolveProfile
+    const baseInvalidateExtensions = service.adapter.invalidateExtensions?.bind(service.adapter)
+    if (baseInvalidateExtensions) {
+      service.adapter.invalidateExtensions = async (...args) => {
+        const result = await baseInvalidateExtensions(...args)
+        for (const id of [...(result?.closed ?? []), ...(result?.stale ?? [])]) {
+          revokeSessionBrokerGrants(String(id))
+        }
+        return result
+      }
+    }
     service.adapter.overlayContext = agent => hub.context(agent, service.profiles.binding(agent.id)?.threadId)
     service.adapter.resolveProfile = async (profile, agent) => {
       const threadId = agent ? service.profiles.binding(agent.id)?.threadId : undefined
       const context = agent ? await service.adapter.overlayContext(agent) : profile.overlayContext
-      return hub.nativeProfile(await resolveProfile(profile, agent), context, undefined, threadId)
+      const baseProfile = await resolveProfile(profile, agent)
+      const shouldReadCatalog = Boolean(agent?.id && context?.botId && (context.child || active.has(agent.id) || tokens[agent.id]))
+      const parentGrantsByServer = agent && context?.child
+        ? await ensureDirectParentGrantsByServer(agent, {
+            sessionBrokerGrants,
+            pendingParentMints,
+            lookupParentAgent: id => active.get(id)?.agent ?? runtimeCtx.agents?.get?.(id) ?? ctx.agents?.get?.(id),
+            resolveOverlayContext: parentAgent => service.adapter.overlayContext(parentAgent),
+            resolveParentBaseProfile: async parentAgent => {
+              const bound = service.profiles.binding(parentAgent.id)?.profile
+              return bound ? resolveProfile(bound, parentAgent) : undefined
+            },
+            hub,
+            backend: admin,
+            readBotConnectors,
+            readSessionCatalog: id => readSessionCatalog(id, AbortSignal.timeout(2000)),
+            logger: ctx.logger,
+          })
+        : undefined
+      return resolveHostNativeProfile({
+        hub,
+        backend: admin,
+        baseProfile,
+        agent,
+        profile,
+        threadId,
+        overlayContext: context,
+        readBotConnectors,
+        readSessionCatalog: shouldReadCatalog
+          ? id => readSessionCatalog(id, AbortSignal.timeout(2000))
+          : undefined,
+        parentGrantsByServer,
+        onBrokerGrantsMinted: agent?.id
+          ? minted => {
+              const key = String(agent.id)
+              revokeSessionBrokerGrants(key)
+              if (minted && (minted.grantIds?.length || minted.blockedServers?.size || minted.grantsByServer instanceof Map)) {
+                sessionBrokerGrants.set(key, {
+                  ...minted,
+                  child: Boolean(context?.child),
+                })
+              }
+            }
+          : undefined,
+        logger: ctx.logger,
+      })
     }
     service.adapter.resetExtensionRevision = () => { revision.at = 0 }
-    service.refreshBotOverlays = botId => service.adapter.invalidateExtensions(botId)
+    service.adapter.syncExtensionRevision = value => { if (Number.isFinite(value)) revision = { value, at: Date.now() } }
+    service.refreshBotOverlays = botId => {
+      invalidateBotConnectors()
+      return service.adapter.invalidateExtensions(botId)
+    }
     runtimeReady = true
     if (runtimeConfig.sharedBackendState) {
       runtimeCtx.effect(() => {

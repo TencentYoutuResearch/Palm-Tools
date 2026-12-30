@@ -619,6 +619,7 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
     List<Map<String, dynamic>> attachments = const [],
     String? mode,
     required String text,
+    int? sessionId,
     PaProposal? contextProposal,
     String? targetDeviceId,
     String? backendKey,
@@ -633,6 +634,7 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
     final effectiveBackendKey = backendKey ?? preferred?.backendKey;
     final effectiveModel = model ?? preferred?.model;
     final effectiveEffort = reasoningEffort ?? preferred?.reasoningEffort;
+    final boundSessionId = sessionId ?? ref.read(paVisibleSessionProvider);
     final clientMsgId = ApiClient.newRequestId();
     final pending = PaChatEntry(
       clientMsgId: clientMsgId,
@@ -641,6 +643,7 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
         for (final file in attachments) 'Attached file: ${file["path"]}',
       ].join('\n'),
       status: 'sending',
+      sessionId: boundSessionId,
       contextProposalId: contextProposal?.id,
       contextProposalTitle: contextProposal?.title,
       createdAt: DateTime.now(),
@@ -777,7 +780,7 @@ final paIdentityProvider = Provider<PaIdentity>((ref) {
   }
   final name = (config?.name ?? paState?.name)?.trim() ?? '';
   return (
-    name: name.isNotEmpty ? name : 'PA',
+    name: name.isNotEmpty ? name : defaultPaName,
     avatar: config != null ? config.avatar : paState?.avatar,
     avatarImage: routed(config != null ? config.avatarImage : paState?.avatarImage),
     backgroundImage: routed(config != null ? config.backgroundImage : paState?.backgroundImage),

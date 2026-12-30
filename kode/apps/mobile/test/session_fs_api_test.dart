@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kode_mobile/src/api/api_client.dart';
+import 'package:kode_mobile/src/protocol/attachments.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
 import 'package:kode_mobile/src/storage/session_artifacts.dart';
 
@@ -308,6 +310,447 @@ void main() {
     expect(requests.first.path, '/api/v1/sessions/5/fs-download');
     expect(requests.last.path, '/api/v1/sessions/5/file-preview');
     expect(requests.last.queryParameters['media'], '1');
+  });
+
+  test('statSessionFile parses optional mtime and etag metadata', () async {
+    final (_, api) = await _serve((req) async {
+      final path = req.uri.queryParameters['path'];
+      if (path == 'clips/demo.mp4') {
+        await _json(req, 200, {
+          'name': 'demo.mp4',
+          'mime': 'video/mp4',
+          'kind': 'video',
+          'size': 4096,
+          'mtimeMs': 1767050000123,
+          'etag': '"abc-123"',
+        });
+        return;
+      }
+      await _json(req, 200, {
+        'name': 'legacy.mp4',
+        'mime': 'video/mp4',
+        'kind': 'video',
+        'size': 2048,
+        'modified_secs': 1767050000,
+      });
+    });
+
+    final entry = await api.statSessionFile(9, 'clips/demo.mp4');
+    expect(entry.isVideo, isTrue);
+    expect(entry.size, 4096);
+    expect(entry.mtime, '1767050000123');
+    expect(entry.etag, '"abc-123"');
+
+    final legacy = await api.statSessionFile(9, 'clips/legacy.mp4');
+    expect(legacy.mtime, '1767050000');
+    expect(legacy.etag, isNull);
+
+    // Weak ETag format from server (`W/"..."`) is preserved verbatim alongside mtimeMs.
+    final weakEntry = SessionFsEntry.fromJson({
+      'name': 'weak.mp4',
+      'mime': 'video/mp4',
+      'kind': 'video',
+      'size': 8192,
+      'mtimeMs': 1767050000999,
+      'etag': 'W/"2000-19b6f0c1a2b"',
+    });
+    expect(weakEntry.mtime, '1767050000999');
+    expect(weakEntry.etag, 'W/"2000-19b6f0c1a2b"');
+  });
+
+  test('SessionArtifactCache validates size, mtime, etag and reuses unchanged cache', () async {
+    var payload = [0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70];
+    var downloads = 0;
+    final (_, api) = await _serve((req) async {
+      if (req.uri.path.endsWith('/fs-download')) {
+        downloads++;
+        req.response.statusCode = 200;
+        req.response.add(payload);
+        await req.response.close();
+        return;
+      }
+      req.response.statusCode = 404;
+      await req.response.close();
+    });
+
+    final tmp = Directory.systemTemp.createTempSync('kode-artifact-meta-');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final cache = SessionArtifactCache.withCacheDirectory(tmp);
+
+    // Cold lookup returns null without creating a file.
+    expect(
+      await cache.lookup(
+        api,
+        sessionId: 3,
+        remotePath: 'clips/a.mp4',
+        preferredName: 'a.mp4',
+        expectedSize: payload.length,
+        expectedMtime: '1000',
+        expectedEtag: 'etag-1',
+      ),
+      isNull,
+    );
+
+    // First fetch downloads and stores sidecar metadata.
+    final first = await cache.fetch(
+      api,
+      sessionId: 3,
+      remotePath: 'clips/a.mp4',
+      preferredName: 'a.mp4',
+      expectedSize: payload.length,
+      expectedMtime: '1000',
+      expectedEtag: 'etag-1',
+    );
+    expect(downloads, 1);
+    expect(first.file.readAsBytesSync(), payload);
+
+    // Unchanged metadata hits lookup and fetch without downloading again.
+    final hit = await cache.lookup(
+      api,
+      sessionId: 3,
+      remotePath: 'clips/a.mp4',
+      preferredName: 'a.mp4',
+      expectedSize: payload.length,
+      expectedMtime: '1000',
+      expectedEtag: 'etag-1',
+    );
+    expect(hit?.path, first.file.path);
+
+    final second = await cache.fetch(
+      api,
+      sessionId: 3,
+      remotePath: 'clips/a.mp4',
+      preferredName: 'a.mp4',
+      expectedSize: payload.length,
+      expectedMtime: '1000',
+      expectedEtag: 'etag-1',
+    );
+    expect(second.file.path, first.file.path);
+    expect(downloads, 1);
+
+    // Size-only servers (no mtime/etag) also hit cache when size matches.
+    expect(
+      await cache.lookup(
+        api,
+        sessionId: 3,
+        remotePath: 'clips/a.mp4',
+        preferredName: 'a.mp4',
+        expectedSize: payload.length,
+      ),
+      isNotNull,
+    );
+
+    // Mtime change invalidates cache even when size is identical.
+    expect(
+      await cache.lookup(
+        api,
+        sessionId: 3,
+        remotePath: 'clips/a.mp4',
+        preferredName: 'a.mp4',
+        expectedSize: payload.length,
+        expectedMtime: '2000',
+        expectedEtag: 'etag-1',
+      ),
+      isNull,
+    );
+
+    // Etag change invalidates cache and fetch re-downloads automatically.
+    payload = [0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70];
+    final refreshed = await cache.fetch(
+      api,
+      sessionId: 3,
+      remotePath: 'clips/a.mp4',
+      preferredName: 'a.mp4',
+      expectedSize: payload.length,
+      expectedMtime: '1000',
+      expectedEtag: 'etag-2',
+    );
+    expect(downloads, 2);
+    expect(refreshed.file.readAsBytesSync(), payload);
+
+    // Truncated local file on disk fails validation and triggers re-download.
+    refreshed.file.writeAsBytesSync([1, 2]);
+    expect(
+      await cache.lookup(
+        api,
+        sessionId: 3,
+        remotePath: 'clips/a.mp4',
+        preferredName: 'a.mp4',
+        expectedSize: payload.length,
+        expectedMtime: '1000',
+        expectedEtag: 'etag-2',
+      ),
+      isNull,
+    );
+
+    // Evict deletes both artifact and metadata sidecar.
+    await cache.evict(
+      api,
+      sessionId: 3,
+      remotePath: 'clips/a.mp4',
+      preferredName: 'a.mp4',
+    );
+    expect(await refreshed.file.exists(), isFalse);
+    expect(await File('${refreshed.file.path}.meta.json').exists(), isFalse);
+  });
+
+  test('SessionArtifactCache rejects corrupt sidecar, isolates inflight keys by validator, and serializes concurrent forceRefresh', () async {
+    final firstDownloadStarted = Completer<void>();
+    final releaseFirstDownload = Completer<void>();
+    var requestSeq = 0;
+    final v1Bytes = [1, 2, 3, 4, 5, 6];
+    final v2Bytes = [9, 8, 7, 6, 5, 4, 3, 2];
+
+    final (_, api) = await _serve((req) async {
+      if (!req.uri.path.endsWith('/fs-download')) {
+        req.response.statusCode = 404;
+        await req.response.close();
+        return;
+      }
+      final seq = ++requestSeq;
+      if (seq == 1) {
+        firstDownloadStarted.complete();
+        await releaseFirstDownload.future;
+        req.response.statusCode = 200;
+        req.response.add(v1Bytes);
+        await req.response.close();
+        return;
+      }
+      req.response.statusCode = 200;
+      req.response.add(v2Bytes);
+      await req.response.close();
+    });
+
+    final tmp = Directory.systemTemp.createTempSync('kode-artifact-race-');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final cache = SessionArtifactCache.withCacheDirectory(tmp);
+
+    // Start normal fetch for v1 and concurrent forceRefresh for v2 on same slot.
+    final v1Future = cache.fetch(
+      api,
+      sessionId: 11,
+      remotePath: 'clips/race.mp4',
+      preferredName: 'race.mp4',
+      expectedSize: v1Bytes.length,
+      expectedMtime: '1000',
+      expectedEtag: 'W/"v1"',
+    );
+    await firstDownloadStarted.future;
+
+    final v2Future = cache.fetch(
+      api,
+      sessionId: 11,
+      remotePath: 'clips/race.mp4',
+      preferredName: 'race.mp4',
+      forceRefresh: true,
+      expectedSize: v2Bytes.length,
+      expectedMtime: '2000',
+      expectedEtag: 'W/"v2"',
+    );
+
+    // Because slot writes are serialized, the second download has not started yet.
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(requestSeq, 1);
+
+    releaseFirstDownload.complete();
+    await v1Future;
+    final v2Result = await v2Future;
+    expect(requestSeq, 2);
+
+    // Disk file and sidecar metadata remain strictly consistent (both v2).
+    expect(v2Result.file.readAsBytesSync(), v2Bytes);
+    final hitV2 = await cache.lookup(
+      api,
+      sessionId: 11,
+      remotePath: 'clips/race.mp4',
+      preferredName: 'race.mp4',
+      expectedSize: v2Bytes.length,
+      expectedMtime: '2000',
+      expectedEtag: 'W/"v2"',
+    );
+    expect(hitV2?.path, v2Result.file.path);
+
+    // Corrupt sidecar JSON must fail validation rather than silently hitting cache.
+    final metaFile = File('${v2Result.file.path}.meta.json');
+    metaFile.writeAsStringSync('{not-valid-json');
+    expect(
+      await cache.lookup(
+        api,
+        sessionId: 11,
+        remotePath: 'clips/race.mp4',
+        preferredName: 'race.mp4',
+      ),
+      isNull,
+    );
+  });
+
+  test('SessionArtifactCache isolates concurrent non-forceRefresh fetches by validator, coalesces identical validators, and releases slot lock on error', () async {
+    final firstStarted = Completer<void>();
+    final releaseFirst = Completer<void>();
+    final sameValidatorStarted = Completer<void>();
+    final releaseSameValidator = Completer<void>();
+    final failingStarted = Completer<void>();
+    final releaseFailing = Completer<void>();
+    var diffSeq = 0;
+    var sameSeq = 0;
+    var errSeq = 0;
+    final v1Bytes = [1, 1, 1, 1];
+    final v2Bytes = [2, 2, 2, 2, 2];
+    final sameBytes = [3, 3, 3];
+    final recoveredBytes = [4, 4, 4, 4];
+
+    final (_, api) = await _serve((req) async {
+      final path = req.uri.queryParameters['path'];
+      if (path == 'clips/diff.mp4') {
+        final seq = ++diffSeq;
+        if (seq == 1) {
+          firstStarted.complete();
+          await releaseFirst.future;
+          req.response.statusCode = 200;
+          req.response.add(v1Bytes);
+          await req.response.close();
+          return;
+        }
+        req.response.statusCode = 200;
+        req.response.add(v2Bytes);
+        await req.response.close();
+        return;
+      }
+      if (path == 'clips/same.mp4') {
+        sameSeq++;
+        sameValidatorStarted.complete();
+        await releaseSameValidator.future;
+        req.response.statusCode = 200;
+        req.response.add(sameBytes);
+        await req.response.close();
+        return;
+      }
+      if (path == 'clips/err.mp4') {
+        final seq = ++errSeq;
+        if (seq == 1) {
+          failingStarted.complete();
+          await releaseFailing.future;
+          await _json(req, 500, {'detail': 'transient server error'});
+          return;
+        }
+        req.response.statusCode = 200;
+        req.response.add(recoveredBytes);
+        await req.response.close();
+        return;
+      }
+      if (path == 'missing_session') {
+        await _json(req, 404, {'detail': 'session unavailable'});
+        return;
+      }
+      req.response.statusCode = 404;
+      await req.response.close();
+    });
+
+    // Verify JSON 404 `{"detail":"session unavailable"}` maps to ApiException(404), NOT unsupported.
+    await expectLater(
+      api.statSessionFile(99, 'missing_session'),
+      throwsA(
+        isA<ApiException>()
+            .having((e) => e.status, 'status', 404)
+            .having((e) => e.error, 'error', isNot('unsupported'))
+            .having((e) => e.detail, 'detail', 'session unavailable'),
+      ),
+    );
+
+    final tmp = Directory.systemTemp.createTempSync('kode-artifact-inflight-');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final cache = SessionArtifactCache.withCacheDirectory(tmp);
+
+    // 1. Two concurrent non-forceRefresh fetches with DIFFERENT validators must NOT coalesce.
+    final diff1 = cache.fetch(
+      api,
+      sessionId: 12,
+      remotePath: 'clips/diff.mp4',
+      preferredName: 'diff.mp4',
+      expectedSize: v1Bytes.length,
+      expectedMtime: '1000',
+      expectedEtag: 'W/"v1"',
+    );
+    await firstStarted.future;
+    final diff2 = cache.fetch(
+      api,
+      sessionId: 12,
+      remotePath: 'clips/diff.mp4',
+      preferredName: 'diff.mp4',
+      expectedSize: v2Bytes.length,
+      expectedMtime: '2000',
+      expectedEtag: 'W/"v2"',
+    );
+    releaseFirst.complete();
+    await diff1;
+    final res2 = await diff2;
+    expect(diffSeq, 2);
+    expect(res2.file.readAsBytesSync(), v2Bytes);
+    expect(
+      await cache.lookup(
+        api,
+        sessionId: 12,
+        remotePath: 'clips/diff.mp4',
+        preferredName: 'diff.mp4',
+        expectedSize: v2Bytes.length,
+        expectedMtime: '2000',
+        expectedEtag: 'W/"v2"',
+      ),
+      isNotNull,
+    );
+
+    // 2. Two concurrent non-forceRefresh fetches with the SAME validator coalesce to 1 download.
+    final same1 = cache.fetch(
+      api,
+      sessionId: 12,
+      remotePath: 'clips/same.mp4',
+      preferredName: 'same.mp4',
+      expectedSize: sameBytes.length,
+      expectedMtime: '3000',
+      expectedEtag: 'W/"same"',
+    );
+    await sameValidatorStarted.future;
+    final same2 = cache.fetch(
+      api,
+      sessionId: 12,
+      remotePath: 'clips/same.mp4',
+      preferredName: 'same.mp4',
+      expectedSize: sameBytes.length,
+      expectedMtime: '3000',
+      expectedEtag: 'W/"same"',
+    );
+    releaseSameValidator.complete();
+    final sameResults = await Future.wait([same1, same2]);
+    expect(sameSeq, 1);
+    expect(sameResults[0].file.path, sameResults[1].file.path);
+    expect(sameResults[1].file.readAsBytesSync(), sameBytes);
+
+    // 3. A failing download releases _serializedForSlot so the next queued download succeeds.
+    final err1 = cache.fetch(
+      api,
+      sessionId: 12,
+      remotePath: 'clips/err.mp4',
+      preferredName: 'err.mp4',
+      expectedSize: recoveredBytes.length,
+      expectedEtag: 'W/"err-1"',
+    );
+    await failingStarted.future;
+    final err2 = cache.fetch(
+      api,
+      sessionId: 12,
+      remotePath: 'clips/err.mp4',
+      preferredName: 'err.mp4',
+      expectedSize: recoveredBytes.length,
+      expectedEtag: 'W/"err-2"',
+    );
+    releaseFailing.complete();
+    await expectLater(
+      err1,
+      throwsA(isA<ApiException>().having((e) => e.status, 'status', 500)),
+    );
+    final recovered = await err2;
+    expect(errSeq, 2);
+    expect(recovered.file.readAsBytesSync(), recoveredBytes);
   });
 }
 

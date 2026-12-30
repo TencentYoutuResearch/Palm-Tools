@@ -409,9 +409,16 @@ pub(crate) struct DshOptions {
     create_request_id: Option<String>,
     fast: Option<bool>,
     model_config: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bot_runtime: Option<crate::mobile_setup::BotRuntime>,
 }
 
 impl DshOptions {
+    pub(crate) fn with_bot_runtime(mut self, runtime: Option<crate::mobile_setup::BotRuntime>) -> Self {
+        self.bot_runtime = runtime;
+        self
+    }
+
     fn check_runtime(&self, dsh: bool) -> Result<(), ApiError> {
         if !dsh && (self.fast.is_some() || self.model_config.is_some()) {
             return Err(ApiError::BadRequest("Fast and model_config require the DSH runtime".into()));
@@ -420,6 +427,9 @@ impl DshOptions {
     }
 
     fn apply(self, payload: &mut Value) {
+        if let Some(runtime) = self.bot_runtime {
+            payload["bot_runtime"] = json!(runtime);
+        }
         if let Some(fast) = self.fast {
             payload["fast"] = json!(fast);
         }
@@ -729,6 +739,9 @@ pub(crate) async fn create_dispatched_session(ctx: Arc<Ctx>, payload: Value) -> 
 }
 
 async fn create_hosted_session(ctx: Arc<Ctx>, input: HostedRequest<CreateSessionReq>) -> Result<Value, ApiError> {
+    if input.options.bot_runtime.as_ref().is_some_and(|runtime| !runtime.child) {
+        return Err(ApiError::BadRequest("External session creation requires bot_runtime.child=true".into()));
+    }
     let Some(key) = input.idempotency_key.as_deref() else {
         return create_hosted_inner(&ctx, input, None).await;
     };
@@ -759,6 +772,7 @@ async fn create_hosted_session(ctx: Arc<Ctx>, input: HostedRequest<CreateSession
             ))?.to_owned())
         } else {
             let target = hosted_target(&ctx, &input.request)?;
+            validate_hosted_runtime(target, &input.options)?;
             hub.save_hosted_create_state(&state_key, &json!({
                 "fingerprint": fingerprint, "runtime": target, "receipt": null,
             })).map_err(create_internal)?;
@@ -794,6 +808,13 @@ fn hosted_target(ctx: &Ctx, req: &CreateSessionReq) -> Result<Option<&'static st
     ) }
 }
 
+fn validate_hosted_runtime(target: Option<&str>, options: &DshOptions) -> Result<(), ApiError> {
+    if target.is_none() && options.bot_runtime.is_some() {
+        return Err(ApiError::BadRequest("Hosted session creation with bot_runtime requires a frontend runtime".into()));
+    }
+    Ok(())
+}
+
 async fn create_hosted_inner(
     ctx: &Arc<Ctx>,
     HostedRequest { request: mut req, options, .. }: HostedRequest<CreateSessionReq>,
@@ -806,6 +827,7 @@ async fn create_hosted_inner(
     if req.runtime.as_deref().is_some_and(|runtime| runtime.trim().eq_ignore_ascii_case("headless")) {
         req.headless = true;
     }
+    validate_hosted_runtime(target, &options)?;
     if let Some(runtime) = target {
         let cwd = req
             .cwd
@@ -1430,5 +1452,43 @@ mod lifecycle_tests {
             &json!({"status": "idle", "runtime": "gui", "runtime_online": false}),
             &archived
         ));
+    }
+}
+
+
+#[cfg(test)]
+#[test]
+fn mobile_setup_dispatch_preserves_validated_child_context() {
+    let input: HostedRequest<CreateSessionReq> = serde_json::from_value(json!({
+        "idempotency_key":"dispatch-fixture",
+        "backend_key":"gui:claude",
+        "bot_runtime":{"bot_id":"partner","allowed_plugin_ids":[]}
+    })).unwrap();
+    let fingerprint_input = serde_json::to_value(&input).unwrap();
+    let mut runtime_payload = json!({});
+    input.options.apply(&mut runtime_payload);
+    let expected = json!({"botId":"partner","child":true,"allowedPluginIds":[]});
+    assert_eq!(fingerprint_input["bot_runtime"], expected);
+    assert_eq!(runtime_payload["bot_runtime"], expected);
+}
+
+
+#[cfg(test)]
+#[tokio::test]
+async fn hosted_sessions_bot_context_requires_frontend_before_reservation() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = crate::build_test_ctx(Default::default(), "hosted-test".into());
+    let hub = crate::messaging::Hub::open(crate::messaging::Config {
+        node_id: "hosted-regression".into(), database: dir.path().join("messages.sqlite"), peers: vec![],
+    }, &ctx).unwrap();
+    let key = "hosted-context-fixture";
+    let state_key = format!("hosted-create:{:x}", Sha256::digest(key.as_bytes()));
+    let payload = json!({"idempotency_key":key,"backend_key":"claude","headless":true,
+        "bot_runtime":{"botId":"partner","child":true}});
+    for _ in 0..2 {
+        let input = serde_json::from_value(payload.clone()).unwrap();
+        assert!(matches!(create_hosted_session(ctx.clone(), input).await,
+            Err(ApiError::BadRequest(detail)) if detail.contains("requires a frontend runtime")));
+        assert!(hub.hosted_create_state(&state_key).unwrap().is_none());
     }
 }

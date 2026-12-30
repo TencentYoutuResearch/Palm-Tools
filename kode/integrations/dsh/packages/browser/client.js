@@ -24,7 +24,7 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 // packages/browser/client-provider.js
 var client_provider_exports = {};
 __export(client_provider_exports, {
-  createBrowserPage: () => createBrowserPage,
+  createBrowserPageFactory: () => createBrowserPageFactory,
   installSidebarBrowserAgent: () => installSidebarBrowserAgent
 });
 module.exports = __toCommonJS(client_provider_exports);
@@ -94,6 +94,7 @@ function pageOperation({ action, expected, ref, snapshotId, text, direction }) {
 
 // packages/browser/agent-page.js
 var endpoint = "/api/kode/browser-agent";
+var cliHandled = Symbol("browser-use-handled");
 var BACKGROUND_WORKER_SESSION_ID = "__kode_desktop_background__";
 var SESSION_ID_RE = /^[\w-]{1,160}$/;
 var AUTH_CHALLENGE_CODES = /* @__PURE__ */ new Set(["AUTH_REQUIRED", "CAPTCHA_REQUIRED"]);
@@ -565,6 +566,33 @@ async function runCommand(sidebar, pages, selection, command) {
         throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u9875\u9762\u5DF2\u53D1\u751F\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u83B7\u53D6\u5FEB\u7167\u6216\u91CD\u8BD5\u3002");
       }
     };
+    if (command.browserUse === true && command.ephemeral === false && selection.host === "local" && page.frame.startAgentCdp) {
+      const starting = Promise.resolve().then(() => page.frame.startAgentCdp(selection.sessionId));
+      let descriptor;
+      try {
+        descriptor = await raceWithSignal(starting, signal);
+      } catch {
+        if (signal.aborted) {
+          void starting.then((value) => value && page.frame.stopAgentCdp(selection.sessionId)).catch(() => {
+          });
+          signal.throwIfAborted();
+        }
+      }
+      if (descriptor) {
+        try {
+          assertPage();
+          if (descriptor.wsUrl && descriptor.targetId) {
+            const endpoint2 = { wsUrl: descriptor.wsUrl, targetId: descriptor.targetId };
+            const { handled } = await send(selection, "browser-use", { id: command.id, endpoint: endpoint2 }, signal);
+            if (handled) return cliHandled;
+          }
+        } finally {
+          await page.frame.stopAgentCdp(selection.sessionId).catch(() => {
+          });
+        }
+        assertPage();
+      }
+    }
     if (request.action === "screenshot") {
       const { changed, data, mimeType } = await raceWithSignal(guest.screenshot({ url }), signal);
       assertPage();
@@ -701,12 +729,14 @@ async function send(selection, action, data, signal) {
     keepalive: action === "release"
   });
   if (!response.ok) throw Object.assign(new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u8FDE\u63A5\u5F53\u524D\u4E0D\u53EF\u7528\u3002"), { status: response.status });
-  return action === "poll" ? response.json() : void 0;
+  return action === "poll" || action === "browser-use" ? response.json() : void 0;
 }
 async function execute(sidebar, pages, selection, command) {
   let completed;
   try {
-    completed = { result: await runCommand(sidebar, pages, selection, command) };
+    const result = await runCommand(sidebar, pages, selection, command);
+    if (result === cliHandled) return;
+    completed = { result };
   } catch (error) {
     completed = { error: formatBrowserErrorPayload(error, { stage: command?.request?.action, url: command?.request?.url }) };
   }
@@ -1142,8 +1172,8 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
 }
 
 // packages/browser/page-source.js
-function createBrowserPage(options) {
-  if (globalThis.kodeDesktop?.browser) return createNativeBrowserPage(options, globalThis.kodeDesktop.browser);
+function createBrowserPage(options, sessionId) {
+  if (globalThis.kodeDesktop?.browser) return createNativeBrowserPage(options, globalThis.kodeDesktop.browser, sessionId);
   const id = crypto.randomUUID(), listeners = /* @__PURE__ */ new Set();
   let snapshot = { target: void 0, address: "empty", loading: false, canGoBack: false, canGoForward: false, error: void 0, sandboxEnabled: void 0 };
   let ready = false, creating, disposed = false, host, root, image, input, stream, observer, size = { width: 800, height: 900, pixelRatio: Math.max(1, Math.min(2, globalThis.devicePixelRatio || 1)) }, revision = 0, inputChain = Promise.resolve(), inputQueue = [], drainingInput = false, navigationChain = Promise.resolve(), frameRequest, moveData, resizeTimer, densityQuery, densityListener, recovering, touch, frameViewport, feedback, feedbackTimer, composing = false;
@@ -1529,7 +1559,8 @@ function createBrowserPage(options) {
   } };
   return { frame, presentation };
 }
-function createNativeBrowserPage(options, native) {
+var createBrowserPageFactory = (register) => (sessionId) => (options) => register(sessionId, options, createBrowserPage(options, sessionId));
+function createNativeBrowserPage(options, native, sessionId) {
   const id = crypto.randomUUID(), listeners = /* @__PURE__ */ new Set();
   let snapshot = { target: void 0, address: "empty", loading: false, canGoBack: false, canGoForward: false, error: void 0, sandboxEnabled: true, navState: void 0 };
   let host, disposed = false, created = false, chain = Promise.resolve(), revision = 0, frameRequest, observer, mutations, intersection, lastRect;
@@ -1611,6 +1642,12 @@ function createNativeBrowserPage(options, native) {
       if (!frame.agentReady) throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u9875\u9762\u5F53\u524D\u4E0D\u53EF\u7528\u3002");
       return request("agent", { kind, ...data });
     },
+    startAgentCdp(sessionId2) {
+      return frame.agentReady ? request("cdp-start", { sessionId: sessionId2 }) : null;
+    },
+    stopAgentCdp(sessionId2) {
+      return request("cdp-stop", { sessionId: sessionId2 });
+    },
     subscribe: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -1621,7 +1658,7 @@ function createNativeBrowserPage(options, native) {
       }).then(async () => {
         if (disposed) return;
         if (!created) {
-          const value = await request("create", { url: target.url });
+          const value = await request("create", { url: target.url, ...sessionId ? { sessionId } : {} });
           if (disposed) {
             await request("close");
             return;
@@ -3304,7 +3341,7 @@ var module = { exports: {} };
 				}, BrowserBody)), "ui-sidebar-browser.body");
 			};
 			const registerAgentPage = kodeBrowserPage.installSidebarBrowserAgent(ctx, parseBrowserAddress);
-			if (desktop === void 0) installFrames(ctx, sessionId => options => registerAgentPage(sessionId, options, kodeBrowserPage.createBrowserPage(options)));
+			if (desktop === void 0) installFrames(ctx, kodeBrowserPage.createBrowserPageFactory(registerAgentPage));
 			else ctx.inject(["workspaces"], (scope) => {
 				installFrames(scope, (sessionId) => (options) => registerAgentPage(sessionId, options, createElectronPage(options, desktop, (signal) => browserWorkspace(scope.workspaces.list, sessionId, signal))));
 			});

@@ -86,33 +86,75 @@ async function pipeStream(req, res, backend, path) {
   res.end()
 }
 
+const VARY_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
+
+export function mergeVary(existing, ...required) {
+  const seen = new Set()
+  const tokens = []
+  for (const source of [existing, ...required]) {
+    if (!source) continue
+    for (const raw of String(source).split(',')) {
+      const token = raw.trim()
+      if (!token) continue
+      if (token === '*') return '*'
+      if (!VARY_TOKEN.test(token)) continue
+      const key = token.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      tokens.push(key === 'authorization' ? 'Authorization' : token)
+    }
+  }
+  return tokens.length ? tokens.join(', ') : undefined
+}
+
 export async function pipeMedia(req, res, backend, path, download = false) {
   const abort = new AbortController()
   const close = () => abort.abort()
   res.once('close', close)
   try {
-    const response = await backend.media(path, req.method, req.headers.range, abort.signal)
-    const headers = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' }
-    for (const name of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+    const rawIfNoneMatch = req.headers?.['if-none-match']
+    const ifNoneMatch = (Array.isArray(rawIfNoneMatch) ? rawIfNoneMatch.join(', ') : rawIfNoneMatch)?.trim() || undefined
+    const response = await backend.media(path, req.method, req.headers?.range, abort.signal, ifNoneMatch)
+    const etag = response.headers.get('etag')?.trim() || undefined
+    const vary = mergeVary(response.headers.get('vary'), ...(etag || response.status === 304 ? ['Authorization'] : []))
+    const headers = {
+      'cache-control': etag ? 'private, max-age=0, must-revalidate' : 'private, no-store',
+      'x-content-type-options': 'nosniff',
+      ...(etag ? { etag } : {}),
+      ...(vary ? { vary } : {}),
+    }
+    const forwarded = response.status === 304
+      ? ['content-range', 'accept-ranges']
+      : ['content-type', 'content-length', 'content-range', 'accept-ranges']
+    for (const name of forwarded) {
       const value = response.headers.get(name)
       if (value !== null) headers[name] = value
     }
+    const upstreamType = response.headers.get('content-type')
     if (download && response.ok) {
       headers['content-type'] = 'application/octet-stream'
       const disposition = response.headers.get('content-disposition')
       headers['content-disposition'] = disposition?.startsWith("attachment; filename*=UTF-8''") ? disposition : 'attachment'
     }
     // A node may be older or misconfigured. Serve only media on this origin.
-    if (!download && response.ok && !/^(?:(?:video|audio)\/[a-z0-9.+-]+|image\/(?:avif|bmp|gif|hei[cf]|jpeg|png|webp))$/i.test(headers['content-type'] ?? '')) {
+    if (!download && (response.ok || (response.status === 304 && upstreamType !== null))
+      && !/^(?:(?:video|audio)\/[a-z0-9.+-]+|image\/(?:avif|bmp|gif|hei[cf]|jpeg|png|webp))$/i.test(upstreamType ?? '')) {
       await response.body?.cancel()
       return res.writeHead(415).end()
+    }
+    if (response.status === 304) {
+      await response.body?.cancel()
+      return res.writeHead(304, headers).end()
     }
     if (!response.ok && response.status !== 416) {
       await response.body?.cancel()
       return res.writeHead(response.status).end()
     }
     res.writeHead(response.status, headers)
-    if (!response.body) return res.end()
+    if (req.method === 'HEAD' || !response.body) {
+      await response.body?.cancel()
+      return res.end()
+    }
     await pipeline(Readable.fromWeb(response.body), res)
   } catch (error) {
     if (abort.signal.aborted || res.headersSent) return res.destroy()

@@ -287,3 +287,36 @@ test('a foreground lease never overrides external provenance, including queued i
     assert.equal(broker.poll(session, client, undefined, { nonBlocking: true }).command, null)
   }
 })
+
+test('the CLI handoff accepts only the active trusted foreground command and falls back when CLI is unavailable', async t => {
+  const calls = []
+  const broker = createBrowserAgentBroker({
+    isTrusted: agent => agent.trusted,
+    browserUse: async (...args) => { calls.push(args) },
+  })
+  t.after(() => broker.close())
+  const request = { action: 'type', text: 'hello' }
+  const endpoint = { wsUrl: 'ws://127.0.0.1:4444/capability', targetId: 'one' }
+  const poll = broker.poll(session, client)
+  const result = broker.call({ id: session, trusted: true }, request)
+  const { command } = await poll
+  assert.equal(command.browserUse, true)
+  assert.equal(await broker.useBrowserCli(session, otherClient, command.id, endpoint), undefined)
+  assert.equal(await broker.useBrowserCli(session, client, command.id, endpoint), false)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0][2].wsUrl, endpoint.wsUrl)
+  assert.equal(broker.result(session, client, command.id, { ok: true }), true)
+  assert.deepEqual(await result, { ok: true })
+  assert.equal(calls[0][2].signal.aborted, true)
+
+  const background = broker.poll(DESKTOP_BROWSER_LEASE, otherClient, undefined, { scope: 'background' })
+  const ephemeral = broker.call({ id: session, trusted: false }, request)
+  const isolated = (await background).command
+  assert.equal(isolated.ephemeral, true)
+  assert.equal(isolated.browserUse, undefined)
+  assert.equal(await broker.useBrowserCli(session, client, isolated.id, endpoint), undefined)
+  assert.equal(await broker.useBrowserCli(DESKTOP_BROWSER_LEASE, otherClient, isolated.id, endpoint), undefined)
+  assert.equal(calls.length, 1)
+  assert.equal(broker.result(DESKTOP_BROWSER_LEASE, otherClient, isolated.id, { ok: true }), true)
+  assert.deepEqual(await ephemeral, { ok: true })
+})

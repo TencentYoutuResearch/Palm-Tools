@@ -109,6 +109,7 @@ pub(crate) async fn media(
     Path(session_id): Path<i64>,
     Query(query): Query<kode_relay_protocol::FilePreviewQuery>,
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    method: axum::http::Method,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     if query.chunk {
@@ -124,22 +125,15 @@ pub(crate) async fn media(
             .map(|entry| entry.local_id)
             .ok_or_else(|| ApiError::NotFound(format!("session {session_id}")))?
     };
+    let kind = kode_relay_protocol::SETUP_KIND_FILE_PREVIEW;
     let archive = uri.path().ends_with("/fs-archive");
     let download = uri.path().ends_with("/fs-download") || archive;
     let operation = if archive { Some("archive") } else { download.then_some("download") };
     let archive_id = archive.then(|| uuid::Uuid::new_v4().to_string());
     let payload = json!({"local_session_id":local_session_id,"path":query.path,"offset":0,"media":true,"operation":operation,"archive_id":archive_id});
-    let (status, first) = request(&state, &caller, &device_id,
-        kode_relay_protocol::SETUP_KIND_FILE_PREVIEW, payload.clone()).await?;
-    if status != 200 { return Ok(response((status, first))); }
-    let read = move |offset| {
-        let mut payload = payload.clone();
-        payload["offset"] = json!(offset);
+    let read = move |payload| {
         let (state, caller, device_id) = (state.clone(), caller.clone(), device_id.clone());
-        async move {
-            request(&state, &caller, &device_id, kode_relay_protocol::SETUP_KIND_FILE_PREVIEW, payload)
-                .await.map_err(|_| std::io::Error::other("desktop media request failed"))
-        }
+        async move { request(&state, &caller, &device_id, kind, payload).await }
     };
     let path = if archive {
         let name = query.path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|name| !matches!(*name, "" | "." | "..")).unwrap_or("workspace");
@@ -147,8 +141,7 @@ pub(crate) async fn media(
     } else {
         query.path
     };
-    let headers = if archive { HeaderMap::new() } else { headers };
-    Ok(kode_relay_protocol::media::stream(&headers, &path, first, read, download))
+    kode_relay_protocol::media::serve(&headers, method, &path, payload, read, download).await
 }
 
 

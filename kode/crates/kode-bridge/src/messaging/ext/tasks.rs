@@ -130,6 +130,8 @@ pub(crate) struct Input {
     pub(super) new_id: Option<String>,
     #[serde(skip)]
     pub(super) dispatch: Option<Value>,
+    #[serde(skip)]
+    pub(super) user_initiated: bool,
     pub(super) bot: Option<String>,
     pub(super) kind: Option<String>,
     pub(super) title: Option<String>,
@@ -540,7 +542,8 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
     if task.status == BotTaskStatus::NeedsUser.as_str() && was != task.status {
         task.nudged = now;
     }
-    let is_user_decision = task.kind == BotTaskKind::Task.as_str()
+    let is_user_decision = input.user_initiated
+        && task.kind == BotTaskKind::Task.as_str()
         && was == BotTaskStatus::NeedsUser.as_str()
         && (task.status == BotTaskStatus::InProgress.as_str()
             || task.status == BotTaskStatus::Cancelled.as_str());
@@ -1101,7 +1104,8 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(q): Qu
 
 pub(crate) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
     let task = match change {
-        Change::Upsert { task } => {
+        Change::Upsert { mut task } => {
+            task.user_initiated = true;
             // Only this owner endpoint may attribute an edit to the human.
             let before = task.id.as_deref().map(|id| hub.ext.store.task(id)).transpose()?.flatten();
             let note = task.note.clone().unwrap_or_default();

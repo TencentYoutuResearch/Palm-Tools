@@ -153,6 +153,7 @@ pub(super) async fn media(
     Path(id): Path<i64>,
     Query(query): Query<kode_relay_protocol::FilePreviewQuery>,
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    method: axum::http::Method,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     if query.chunk {
@@ -169,17 +170,10 @@ pub(super) async fn media(
     let operation = if archive { Some("archive") } else { download.then_some("download") };
     let archive_id = archive.then(|| uuid::Uuid::new_v4().to_string());
     let payload = json!({"local_session_id":local_id,"path":query.path,"offset":0,"media":true,"operation":operation,"archive_id":archive_id});
-    let (status, first) = dispatch_reply(&state, &headers, kind, payload.clone()).await?;
-    if status != 200 { return Ok(response((status, first))); }
     let request_headers = headers.clone();
-    let read = move |offset| {
-        let mut payload = payload.clone();
-        payload["offset"] = json!(offset);
+    let read = move |payload| {
         let (state, headers) = (state.clone(), request_headers.clone());
-        async move {
-            dispatch_reply(&state, &headers, kind, payload)
-                .await.map_err(|_| std::io::Error::other("desktop media request failed"))
-        }
+        async move { dispatch_reply(&state, &headers, kind, payload).await }
     };
     let path = if archive {
         let name = query.path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|name| !matches!(*name, "" | "." | "..")).unwrap_or("workspace");
@@ -187,8 +181,7 @@ pub(super) async fn media(
     } else {
         query.path
     };
-    let headers = if archive { HeaderMap::new() } else { headers };
-    Ok(kode_relay_protocol::media::stream(&headers, &path, first, read, download))
+    kode_relay_protocol::media::serve(&headers, method, &path, payload, read, download).await
 }
 
 /// One chunk of a transcript image the desktop cached for phones. The center

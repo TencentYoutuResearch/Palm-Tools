@@ -603,7 +603,10 @@ test('PA consumes adjacent relay echoes once and preserves tool and attachment t
 
 test('PA identity and Git sync payload helpers follow Option B contract', async () => {
   assert.deepEqual(mod.resolvePaIdentity(null, null), {
-    name: 'PA', avatar: 'gallery/Kode娘', avatarImage: null, sopRulesCount: 0,
+    name: 'Kira', avatar: 'gallery/Kode娘', avatarImage: null, sopRulesCount: 0,
+  })
+  assert.deepEqual(mod.resolvePaIdentity({ name: '   ' }, null), {
+    name: 'Kira', avatar: 'gallery/Kode娘', avatarImage: null, sopRulesCount: 0,
   })
   assert.deepEqual(mod.resolvePaIdentity({ name: 'PA' }, null), {
     name: 'PA', avatar: 'gallery/Kode娘', avatarImage: null, sopRulesCount: 0,
@@ -1018,4 +1021,105 @@ test('PA plus menu shares one trigger with the CLI badge and limits private chat
   privateMenu.onSelect('backend:two')
   privateMenu.onSelect('attach')
   assert.deepEqual(calls, [false, false, 'file'])
+})
+
+test('PA scene chat panel keeps composer dock transparent, hides ::before fade bar, masks scroll bottom, and preserves semi-transparent composer shell in light and dark themes', { skip: !chrome }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'kode-pa-scene-dock-'))
+  try {
+    const page = join(dir, 'scene-dock.html')
+    await writeFile(page, `<!doctype html><meta charset="utf-8">
+      <style>${mod.PA_STYLES}</style>
+      <div class="kode-pa-page" style="width:1200px;height:680px">
+        <section id="scene-filled" class="kode-pa-chat-panel" data-kode-scene data-empty="false">
+          <div class="kode-pa-chat-scroll"><div class="kode-pa-chat-column"><div>Message</div></div></div>
+          <div class="kode-pa-composer-dock"><div class="kode-pa-composer-shell"><textarea class="kode-pa-textarea"></textarea></div></div>
+        </section>
+        <section id="scene-motion" class="kode-pa-chat-panel" data-kode-scene data-kode-scene-motion data-empty="false">
+          <div class="kode-pa-chat-scroll"><div class="kode-pa-chat-column"><div>Message</div></div></div>
+          <div class="kode-pa-composer-dock"><div class="kode-pa-composer-shell"><textarea class="kode-pa-textarea"></textarea></div></div>
+        </section>
+        <section id="scene-empty" class="kode-pa-chat-panel" data-kode-scene data-empty="true">
+          <div class="kode-pa-chat-scroll"><div class="kode-pa-chat-column"></div></div>
+          <div class="kode-pa-composer-dock"><div class="kode-pa-composer-shell"><textarea class="kode-pa-textarea"></textarea></div></div>
+        </section>
+        <section id="plain-filled" class="kode-pa-chat-panel" data-empty="false">
+          <div class="kode-pa-chat-scroll"><div class="kode-pa-chat-column"><div>Message</div></div></div>
+          <div class="kode-pa-composer-dock"><div class="kode-pa-composer-shell"><textarea class="kode-pa-textarea"></textarea></div></div>
+        </section>
+      </div>
+      <output></output>
+      <script>
+        const inspectPanel = id => {
+          const panel = document.getElementById(id)
+          const scroll = panel.querySelector('.kode-pa-chat-scroll')
+          const dock = panel.querySelector('.kode-pa-composer-dock')
+          const shell = panel.querySelector('.kode-pa-composer-shell')
+          const dockStyle = getComputedStyle(dock)
+          const dockBefore = getComputedStyle(dock, '::before')
+          const scrollStyle = getComputedStyle(scroll)
+          const shellStyle = getComputedStyle(shell)
+          return {
+            dockBg: dockStyle.backgroundColor,
+            beforeDisplay: dockBefore.display,
+            beforeContent: dockBefore.content,
+            scrollMask: scrollStyle.maskImage !== 'none' ? scrollStyle.maskImage : scrollStyle.webkitMaskImage,
+            shellBg: shellStyle.backgroundColor,
+            shellBackdrop: shellStyle.backdropFilter !== 'none' ? shellStyle.backdropFilter : (shellStyle.webkitBackdropFilter || 'none'),
+          }
+        }
+        const runTheme = dark => {
+          document.body.toggleAttribute('data-ds-dark-theme', dark)
+          return {
+            sceneFilled: inspectPanel('scene-filled'),
+            sceneMotion: inspectPanel('scene-motion'),
+            sceneEmpty: inspectPanel('scene-empty'),
+            plainFilled: inspectPanel('plain-filled'),
+          }
+        }
+        document.querySelector('output').textContent = JSON.stringify({
+          light: runTheme(false),
+          dark: runTheme(true),
+        })
+      </script>`)
+    const { stdout } = await promisify(execFile)(chrome, [...headlessArgs, '--dump-dom', `--user-data-dir=${dir}`, `file://${page}`], { timeout: 15000 })
+    const report = JSON.parse(stdout.match(/<output>(.*?)<\/output>/)?.[1] ?? 'null')
+    assert.ok(report, 'expected computed style payload from headless Chrome')
+
+    const parseAlpha = color => {
+      if (color === 'rgba(0, 0, 0, 0)' || color === 'transparent') return 0
+      const slash = /\/\s*([0-9.]+)\s*\)/.exec(color)
+      if (slash) return Number(slash[1])
+      const rgba = /^rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\)$/.exec(color)
+      if (rgba) return Number(rgba[1])
+      return 1
+    }
+
+    for (const theme of ['light', 'dark']) {
+      const t = report[theme]
+      // [data-kode-scene][data-empty=false]: dock is transparent, ::before is display:none, scroll has bottom fade mask, shell is ~0.90 semi-transparent
+      assert.equal(t.sceneFilled.dockBg, 'rgba(0, 0, 0, 0)', `${theme}: scene composer dock background is transparent`)
+      assert.equal(t.sceneFilled.beforeDisplay, 'none', `${theme}: scene composer dock ::before is hidden`)
+      assert.match(t.sceneFilled.scrollMask, /linear-gradient/, `${theme}: non-empty scene chat scroll masks bottom 24px`)
+      const stillShellAlpha = parseAlpha(t.sceneFilled.shellBg)
+      assert.ok(Math.abs(stillShellAlpha - 0.9) < 0.02, `${theme}: still scene composer shell keeps ~90% readable surface alpha (got ${t.sceneFilled.shellBg})`)
+      assert.equal(t.sceneFilled.shellBackdrop, 'blur(10px)', `${theme}: still scene composer shell keeps blur(10px)`)
+
+      // [data-kode-scene][data-kode-scene-motion][data-empty=false]: dock stays transparent, ::before hidden, shell ~0.95 semi-transparent without backdrop-filter
+      assert.equal(t.sceneMotion.dockBg, 'rgba(0, 0, 0, 0)', `${theme}: motion scene composer dock background is transparent`)
+      assert.equal(t.sceneMotion.beforeDisplay, 'none', `${theme}: motion scene composer dock ::before is hidden`)
+      const motionShellAlpha = parseAlpha(t.sceneMotion.shellBg)
+      assert.ok(Math.abs(motionShellAlpha - 0.95) < 0.02, `${theme}: motion scene composer shell keeps ~95% readable surface alpha (got ${t.sceneMotion.shellBg})`)
+      assert.equal(t.sceneMotion.shellBackdrop, 'none', `${theme}: motion scene composer shell disables backdrop-filter`)
+
+      // [data-kode-scene][data-empty=true]: dock is transparent, empty hero scroll is not masked
+      assert.equal(t.sceneEmpty.dockBg, 'rgba(0, 0, 0, 0)', `${theme}: empty scene composer dock background is transparent`)
+      assert.equal(t.sceneEmpty.scrollMask, 'none', `${theme}: empty scene chat scroll does not apply bottom fade mask`)
+
+      // Non-scene chat panel preserves opaque --pa-canvas dock and ::before fade
+      assert.equal(parseAlpha(t.plainFilled.dockBg), 1, `${theme}: non-scene composer dock retains opaque canvas background`)
+      assert.notEqual(t.plainFilled.beforeDisplay, 'none', `${theme}: non-scene composer dock keeps ::before fade`)
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

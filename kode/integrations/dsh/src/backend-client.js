@@ -119,11 +119,15 @@ export class BackendClient {
     if (workspaceRead && result?.revision) this.workspaceWire = { revision: String(result.revision), text }
     return result
   }
-  media(path, method, range, signal) {
+  media(path, method, range, signal, ifNoneMatch) {
     if (!/^\/api\/v1\/(?:nodes\/[^/?#]+\/)?sessions\/[^/?#]+\/(?:media|fs-download|fs-archive)\?/.test(path)) throw new Error('unsupported backend path')
     return this.fetch(`${this.url}${path}`, {
       method,
-      headers: { authorization: `Bearer ${this.token}`, ...(range ? { range } : {}) },
+      headers: {
+        authorization: `Bearer ${this.token}`,
+        ...(range ? { range } : {}),
+        ...(ifNoneMatch ? { 'if-none-match': ifNoneMatch } : {}),
+      },
       signal, redirect: 'error',
     })
   }

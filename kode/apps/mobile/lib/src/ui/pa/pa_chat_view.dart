@@ -20,6 +20,8 @@ import '../../protocol/attachments.dart';
 import '../../storage/attachment_previews.dart';
 import '../sessions/attachment_views.dart';
 import '../sessions/composer_attachments.dart';
+import '../sessions/markdown_image.dart';
+import '../sessions/session_file_opener.dart';
 import '../../l10n/app_strings.dart';
 import '../../protocol/pa.dart';
 import '../../protocol/protocol.dart';
@@ -51,12 +53,16 @@ class _PaTranscriptItem {
   final String type;
   final int ts;
   final Map<String, dynamic> payload;
+  final int? sessionId;
+  final String? nodeId;
 
   const _PaTranscriptItem({
     required this.key,
     required this.type,
     required this.ts,
     required this.payload,
+    this.sessionId,
+    this.nodeId,
   });
 }
 
@@ -666,6 +672,8 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
       case 'meta':
         _meta = {
           ..._meta,
+          if (env.nodeId != null && env.nodeId!.trim().isNotEmpty)
+            'node_id': env.nodeId!.trim(),
           for (final entry in env.payload.entries)
             if (entry.value != null || entry.key == 'reasoning_effort')
               entry.key: entry.value,
@@ -677,6 +685,8 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           type: 'message',
           ts: env.ts,
           payload: visibleMessagePayload(env.payload),
+          sessionId: env.sessionId,
+          nodeId: env.nodeId,
         );
         if (incoming.payload['role'] == 'user' &&
             incoming.payload['text'] == '' &&
@@ -774,6 +784,8 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     if (old.key == item.key &&
         old.type == item.type &&
         old.ts == item.ts &&
+        old.sessionId == item.sessionId &&
+        old.nodeId == item.nodeId &&
         protocolValuesEqual(old.payload, item.payload)) {
       return;
     }
@@ -958,6 +970,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
             attachments: attachments,
             mode: mode,
             text: text,
+            sessionId: _boundSessionId,
             contextProposal: contextProposal,
             targetDeviceId: targetDeviceId,
             backendKey: _boundSessionId == null ? preferred?.backendKey : null,
@@ -1208,6 +1221,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           key: 'pa-local-${entry.clientMsgId}',
           type: 'message',
           ts: entry.createdAt.millisecondsSinceEpoch,
+          sessionId: entry.sessionId,
           payload: {
             'role': 'user',
             'text': entry.text,
@@ -1230,14 +1244,129 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     });
   }
 
-  Future<void> _openLink(String raw) async {
+  String? _targetSessionNodeId(int sessionId) {
+    final metaNode = (_meta['node_id'] as String?)?.trim();
+    if (metaNode != null && metaNode.isNotEmpty) return metaNode;
+    final state = ref.read(paStateProvider).valueOrNull?.data;
+    if (state != null) {
+      final key = '$sessionId';
+      for (final device in state.devices) {
+        for (final partner in device.partners) {
+          if (partner.mainSessionId == key) {
+            final node = partner.messagingNodeId?.trim();
+            if (node != null && node.isNotEmpty) return node;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  Future<void> _openRemoteWorkspaceFile({
+    required int? originSessionId,
+    String? originNodeId,
+    required String path,
+    required String name,
+    PreviewLines? lines,
+    bool isDirectoryHint = false,
+  }) async {
+    final activeSessionId =
+        _boundSessionId ?? ref.read(paVisibleSessionProvider);
+    if (originSessionId == null || activeSessionId == null) {
+      throw const FormatException(
+        'Connect to the desktop to preview this file.',
+      );
+    }
+    // Fail-closed: never silently open an attachment against a different
+    // visible session than the message's originating session.
+    if (originSessionId != activeSessionId) {
+      throw const FormatException(
+        'This attachment belongs to a different session and cannot be opened here.',
+      );
+    }
+    final normalizedOriginNode = originNodeId?.trim();
+    if (normalizedOriginNode != null && normalizedOriginNode.isNotEmpty) {
+      final targetNode = _targetSessionNodeId(originSessionId);
+      if (targetNode == null ||
+          targetNode.isEmpty ||
+          normalizedOriginNode != targetNode) {
+        throw const FormatException(
+          'This attachment belongs to a different device and cannot be opened here.',
+        );
+      }
+    }
+    final api = ref.read(apiClientProvider);
+    if (api == null) {
+      throw const FormatException(
+        'Connect to the desktop to preview this file.',
+      );
+    }
+    final factories = ref.read(videoPreviewFactoriesProvider);
+    await openSessionRemoteFile(
+      context,
+      api: api,
+      cache: ref.read(sessionArtifactCacheProvider),
+      sessionId: originSessionId,
+      path: path,
+      name: name,
+      lines: lines,
+      isDirectoryHint: isDirectoryHint,
+      isStillActive: () =>
+          mounted &&
+          (_boundSessionId ?? ref.read(paVisibleSessionProvider)) ==
+              originSessionId &&
+          identical(ref.read(apiClientProvider), api),
+      networkControllerFactory: factories?.network,
+      fileControllerFactory: factories?.file,
+    );
+  }
+
+  Future<void> _openRemoteAttachment(
+    String path, {
+    required int? originSessionId,
+    String? originNodeId,
+  }) async {
+    final name = path.split(RegExp(r'[\\/]')).last;
+    try {
+      await _openRemoteWorkspaceFile(
+        originSessionId: originSessionId,
+        originNodeId: originNodeId,
+        path: path,
+        name: name.isEmpty ? path : name,
+      );
+    } catch (e) {
+      if (mounted) showRemoteFileOpenError(context, e);
+    }
+  }
+
+  Future<void> _openLink(
+    String raw, {
+    required int? originSessionId,
+    String? originNodeId,
+  }) async {
     try {
       final link = MessageLink.parse(raw);
       if (link is WebsiteLink) {
         await launchUrl(link.uri, mode: LaunchMode.externalApplication);
+        return;
       }
-    } catch (_) {
-      // Ignore unlaunchable links inside PA chat.
+      final file = link as WorkspaceFileLink;
+      if (originSessionId == null ||
+          (_boundSessionId ?? ref.read(paVisibleSessionProvider)) == null) {
+        return;
+      }
+      await _openRemoteWorkspaceFile(
+        originSessionId: originSessionId,
+        originNodeId: originNodeId,
+        path: file.path,
+        name: file.name,
+        lines: file.lines,
+        isDirectoryHint: file.isDirectoryHint,
+      );
+    } catch (e) {
+      if (mounted && (e is ApiException || e is FormatException)) {
+        showRemoteFileOpenError(context, e);
+      }
     }
   }
 
@@ -1965,11 +2094,45 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           ),
         );
       case RunningEntry():
-        return _PaLiveStep(
-          start: entry.startTs,
-          steps: merged.where((item) => item.type == 'tool_use').toList(),
+        final steps = merged.where((item) => item.type == 'tool_use').toList();
+        return Consumer(
+          builder: (context, ref, _) {
+            final sessions =
+                ref.watch(sessionsProvider).valueOrNull ?? const <SessionDto>[];
+            return _PaLiveStep(
+              start: entry.startTs,
+              steps: steps,
+              fallbackLabel: _currentPaTitle(ref, sessions),
+            );
+          },
         );
     }
+  }
+
+  String _currentPaTitle(WidgetRef ref, List<SessionDto> sessions) {
+    final paStateName = ref.watch(
+      paStateProvider.select((v) => v.valueOrNull?.data?.paState.name.trim()),
+    );
+    if (paStateName != null && paStateName.isNotEmpty) {
+      return paStateName;
+    }
+    final boundId = _boundSessionId;
+    if (boundId != null) {
+      for (final item in sessions) {
+        if (item.id == boundId && item.title.trim().isNotEmpty) {
+          return item.title.trim();
+        }
+      }
+    }
+    final fetchedTitle = _fetchedSession?.title.trim();
+    if (fetchedTitle != null && fetchedTitle.isNotEmpty) {
+      return fetchedTitle;
+    }
+    final metaTitle = (_meta['title'] as String?)?.trim();
+    if (metaTitle != null && metaTitle.isNotEmpty) {
+      return metaTitle;
+    }
+    return ref.watch(paIdentityProvider.select((id) => id.name));
   }
 
   Widget _buildItem(_PaTranscriptItem item, {int? turnDurationMs}) {
@@ -1981,6 +2144,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               final sessions =
                   ref.watch(sessionsProvider).valueOrNull ??
                   const <SessionDto>[];
+              final currentTitle = _currentPaTitle(ref, sessions);
               final target = relaySession(
                 relay['from_session'] as String?,
                 sessions,
@@ -1991,7 +2155,8 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                     : () => _openTargetSession(target.id),
                 child: RelayMessageCard(
                   relay: Map<String, dynamic>.from(relay),
-                  currentTitle: 'PA',
+                  currentTitle: currentTitle,
+                  isPaSession: true,
                   sessions: sessions,
                   timestamp: item.ts,
                 ),
@@ -1999,6 +2164,8 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
             },
           );
         }
+        final originSessionId = item.sessionId;
+        final originNodeId = item.nodeId;
         return _PaMessageBubble(
           onQuote: (text) {
             final author = item.payload['role'] == 'user'
@@ -2017,14 +2184,33 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           contextProposalTitle:
               item.payload['pa_context_proposal_title'] as String?,
           markdownCache: _markdownCache,
-          onOpenLink: _openLink,
+          onOpenLink: (raw) => _openLink(
+            raw,
+            originSessionId: originSessionId,
+            originNodeId: originNodeId,
+          ),
+          onOpenRemote: originSessionId == null
+              ? null
+              : (path) => _openRemoteAttachment(
+                  path,
+                  originSessionId: originSessionId,
+                  originNodeId: originNodeId,
+                ),
         );
       case 'tool_use':
         if (item.payload['relay_tool'] is Map) {
-          return SessionToolCard(
-            payload: item.payload,
-            currentTitle: 'PA',
-            sessions: ref.read(sessionsProvider).valueOrNull ?? const [],
+          return Consumer(
+            builder: (context, ref, _) {
+              final sessions =
+                  ref.watch(sessionsProvider).valueOrNull ??
+                  const <SessionDto>[];
+              return SessionToolCard(
+                payload: item.payload,
+                currentTitle: _currentPaTitle(ref, sessions),
+                isPaSession: true,
+                sessions: sessions,
+              );
+            },
           );
         }
         return ToolStepRow(payload: item.payload);
@@ -2050,6 +2236,7 @@ class _PaMessageBubble extends StatelessWidget {
     this.contextProposalTitle,
     this.privatePreviews,
     this.onOpenLink,
+    this.onOpenRemote,
   });
 
   final ValueChanged<String> onQuote;
@@ -2063,6 +2250,7 @@ class _PaMessageBubble extends StatelessWidget {
   final Map<String, AttachmentPreview>? privatePreviews;
   final MessageMarkdownCache markdownCache;
   final ValueChanged<String>? onOpenLink;
+  final ValueChanged<String>? onOpenRemote;
 
   MarkdownStyleSheet _markdown(ColorScheme colors) {
     final textColor = colors.onSurface;
@@ -2221,6 +2409,7 @@ class _PaMessageBubble extends StatelessWidget {
                         MessageAttachments(
                           attachments: message.attachments,
                           privatePreviews: privatePreviews,
+                          openRemote: onOpenRemote,
                         ),
                       if (message.text.isNotEmpty)
                         PaSelectableText(
@@ -2799,9 +2988,14 @@ class _PaVoiceInputRail extends StatelessWidget {
 }
 
 class _PaLiveStep extends StatefulWidget {
-  const _PaLiveStep({required this.start, required this.steps});
+  const _PaLiveStep({
+    required this.start,
+    required this.steps,
+    this.fallbackLabel = defaultPaName,
+  });
   final int start;
   final List<_PaTranscriptItem> steps;
+  final String fallbackLabel;
   @override
   State<_PaLiveStep> createState() => _PaLiveStepState();
 }
@@ -2850,7 +3044,12 @@ class _PaLiveStepState extends State<_PaLiveStep>
           0,
           86400,
         );
-    final stage = steps.isEmpty ? 'PA' : steps.last.payload['name'] ?? 'PA';
+    final lastStepName = steps.isEmpty
+        ? null
+        : steps.last.payload['name']?.toString().trim();
+    final stage = (lastStepName != null && lastStepName.isNotEmpty)
+        ? lastStepName
+        : widget.fallbackLabel;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -2892,7 +3091,11 @@ class _PaLiveStepState extends State<_PaLiveStep>
                   left: BorderSide(color: Theme.of(context).dividerColor),
                 ),
               ),
-              child: Text(step.payload['name']?.toString() ?? 'PA'),
+              child: Text(
+                (step.payload['name']?.toString().trim().isNotEmpty == true)
+                    ? step.payload['name']!.toString().trim()
+                    : widget.fallbackLabel,
+              ),
             ),
       ],
     );

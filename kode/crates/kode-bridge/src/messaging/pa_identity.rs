@@ -1,3 +1,4 @@
+use crate::avatar_assets::{DEFAULT_PA_AVATAR, DEFAULT_PA_NAME};
 use super::{
     pa_home::{bad, hash, read, Result},
     session_visibility::{valid_gallery_id, AvatarImages},
@@ -9,15 +10,15 @@ use std::{fs, path::Path};
 pub(super) fn normalize(c: &mut Value) -> Result<()> {
     let name = c
         .get("name")
-        .map_or(Some("PA"), Value::as_str)
+        .map_or(Some(DEFAULT_PA_NAME), Value::as_str)
         .ok_or_else(|| bad("invalid name"))?
         .trim();
     if name.chars().count() > 80 {
         return Err(bad("name exceeds 80 characters"));
     }
-    c["name"] = json!(if name.is_empty() { "PA" } else { name });
+    c["name"] = json!(if name.is_empty() { DEFAULT_PA_NAME } else { name });
     let avatar = match c.get("avatar") {
-        None => crate::avatar_assets::DEFAULT_PA_AVATAR,
+        None => DEFAULT_PA_AVATAR,
         Some(Value::Null) => "",
         Some(Value::String(s)) => s.trim(),
         Some(_) => return Err(bad("invalid avatar")),
@@ -126,13 +127,13 @@ pub(super) fn name(ctx: &crate::Ctx) -> String {
         .and_then(|hub| super::pa_home::ensure_pa_home(&hub).ok())
         .and_then(|dir| super::pa_home::config(&dir).ok())
         .and_then(|c| c["name"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| "PA".into())
+        .unwrap_or_else(|| DEFAULT_PA_NAME.into())
 }
 pub(super) fn project(hub: Option<&Hub>, out: &mut Value) {
     let c = hub
         .and_then(|h| super::pa_home::resource(h, "config", None).ok())
         .unwrap_or_else(|| {
-            json!({"name":"PA","avatar":crate::avatar_assets::DEFAULT_PA_AVATAR,"sop_rules_count":0})
+            json!({"name":DEFAULT_PA_NAME,"avatar":DEFAULT_PA_AVATAR,"sop_rules_count":0})
         });
     for k in ["name", "avatar", "avatar_image", "background_image", "background_display", "sop_rules_count"] {
         out[k] = c[k].clone();

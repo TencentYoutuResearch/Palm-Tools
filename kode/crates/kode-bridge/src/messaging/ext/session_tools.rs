@@ -13,7 +13,7 @@ use crate::messaging::{
     worktrees, Hub,
 };
 use axum::{
-    extract::State,
+    extract::{Query, State},
     http::{HeaderMap, StatusCode},
     Json,
 };
@@ -34,6 +34,14 @@ pub(super) struct CallerCtx {
     pub(super) cwd: Option<String>,
     pub(super) backend_key: Option<String>,
     pub(super) permission_mode: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct SessionQuery {
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    caller_session: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -747,6 +755,86 @@ fn is_child_session(hub: &Hub, bridge_ctx: &crate::Ctx, caller: &CallerCtx) -> b
     })
 }
 
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+struct SessionDepthMetadata {
+    delegation_depth: Option<usize>,
+    remaining_depth: Option<usize>,
+    max_depth: Option<usize>,
+}
+
+fn read_session_depth_metadata(
+    hub: &Hub,
+    bridge_ctx: &crate::Ctx,
+    caller: &CallerCtx,
+) -> SessionDepthMetadata {
+    let mut keys = session_keys(hub, &caller.session_id);
+    if !keys.iter().any(|existing| existing == &caller.session_id) {
+        keys.push(caller.session_id.clone());
+    }
+    if let Some(num) = caller
+        .session_id
+        .strip_prefix("kode:runtime:gui:")
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+    {
+        if !keys.iter().any(|existing| existing == num) {
+            keys.push(num.to_owned());
+        }
+    }
+    if let Some(id) = caller.runtime_id {
+        let id_str = id.to_string();
+        if !keys.iter().any(|existing| existing == &id_str) {
+            keys.push(id_str);
+        }
+        let gui_key = format!("kode:runtime:gui:{id}");
+        if !keys.iter().any(|existing| existing == &gui_key) {
+            keys.push(gui_key);
+        }
+        if let Some(dto) = bridge_ctx.runtimes.snapshot(id) {
+            for field in ["runtime_session_id", "session_uuid", "native_thread_id"] {
+                if let Some(v) = dto[field].as_str().filter(|s| !s.is_empty()) {
+                    if !keys.iter().any(|existing| existing == v) {
+                        keys.push(v.to_owned());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = SessionDepthMetadata::default();
+    for key in &keys {
+        let Ok(Some(meta)) = hub.ext.store.state(&format!("role_session:{key}")) else {
+            continue;
+        };
+        if meta["botSessionMode"] == "main" {
+            continue;
+        }
+        let d_opt = meta["delegationDepth"].as_u64().map(|v| v as usize);
+        let r_opt = meta["remainingDepth"].as_u64().map(|v| v as usize);
+        let m_opt = meta["maxDepth"]
+            .as_u64()
+            .map(|v| v as usize)
+            .or_else(|| match (d_opt, r_opt) {
+                (Some(d), Some(r)) => Some(d.saturating_add(r)),
+                _ => None,
+            });
+        if let Some(d) = d_opt {
+            out.delegation_depth = Some(out.delegation_depth.map_or(d, |cur| cur.max(d)));
+        }
+        if let Some(r) = r_opt {
+            out.remaining_depth = Some(out.remaining_depth.map_or(r, |cur| cur.min(r)));
+        }
+        if let Some(m) = m_opt {
+            out.max_depth = Some(out.max_depth.map_or(m, |cur| cur.min(m)));
+        }
+    }
+    if out.max_depth.is_none() {
+        if let (Some(d), Some(r)) = (out.delegation_depth, out.remaining_depth) {
+            out.max_depth = Some(d.saturating_add(r));
+        }
+    }
+    out
+}
+
 async fn session_policy(
     hub: &Arc<Hub>,
     bridge_ctx: &crate::Ctx,
@@ -762,6 +850,16 @@ async fn session_policy(
         "delegationRoles": [],
         "sessionNaming": crate::session_naming::policy(Some(&settings.session_naming_prompt)),
     });
+    let depth_meta = read_session_depth_metadata(hub, bridge_ctx, caller);
+    if let Some(depth) = depth_meta.delegation_depth {
+        value["delegationDepth"] = json!(depth);
+    }
+    if let Some(rem) = depth_meta.remaining_depth {
+        value["remainingDepth"] = json!(rem);
+    }
+    if let Some(max) = depth_meta.max_depth {
+        value["maxDepth"] = json!(max);
+    }
     let digest = kode_memory::runtime_context::AutoDigest::load();
     value["memoryContentLocale"] = json!(digest.content_locale());
     let child = is_child_session(hub, bridge_ctx, caller);
@@ -1108,8 +1206,16 @@ async fn partner_dispatch(
 }
 
 /// `GET /api/v1/messaging/session-tools`: dynamic tool descriptors for the caller session.
-pub(super) async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Result<Json<Value>> {
-    let Ok(caller) = resolve_caller(&hub, &headers, None) else {
+pub(super) async fn list(
+    State(hub): State<Arc<Hub>>,
+    Query(query): Query<SessionQuery>,
+    headers: HeaderMap,
+) -> Result<Json<Value>> {
+    let explicit = query
+        .session_id
+        .as_deref()
+        .or(query.caller_session.as_deref());
+    let Ok(caller) = resolve_caller(&hub, &headers, explicit) else {
         return Ok(Json(json!({"tools": []})));
     };
     let bridge_ctx = ctx(&hub)?;
@@ -1172,8 +1278,16 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Res
 }
 
 /// `GET /api/v1/messaging/session-tools/catalog`: workspaces, enabled agents, and session policies.
-pub(super) async fn catalog(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Result<Json<Value>> {
-    let caller = resolve_caller(&hub, &headers, None)?;
+pub(super) async fn catalog(
+    State(hub): State<Arc<Hub>>,
+    Query(query): Query<SessionQuery>,
+    headers: HeaderMap,
+) -> Result<Json<Value>> {
+    let explicit = query
+        .session_id
+        .as_deref()
+        .or(query.caller_session.as_deref());
+    let caller = resolve_caller(&hub, &headers, explicit)?;
     let bridge_ctx = ctx(&hub)?;
     let bot = owner_bot(&hub, &bridge_ctx, &caller)?;
     let settings = integrations::settings(&hub)?;
@@ -1680,6 +1794,7 @@ fn record_main_delegation_lineage(
     });
     if let Some(rem) = next_remaining {
         edge["remainingDepth"] = json!(rem);
+        edge["maxDepth"] = json!(next_depth.saturating_add(rem));
     }
 
     let mut unique_aliases: Vec<String> = Vec::new();
@@ -2435,6 +2550,11 @@ async fn exec_bot_delegation(
             "child": !is_main_bootstrap,
         },
     });
+    if !is_main_bootstrap {
+        create_payload["bot_runtime"]["parent"] = json!(caller.session_id);
+        create_payload["bot_runtime"]["allowedPluginIds"] =
+            json!(super::super::extensions::child_plugin_ids(hub, &target_bot.id)?);
+    }
     if role_limits.is_some() {
         create_payload["rolePermissionCeiling"] = json!(permission_mode);
         if role_read_only {
@@ -2476,9 +2596,14 @@ async fn exec_bot_delegation(
             await_dsh_registration(hub, &dsh_sid).await?;
             (dsh_sid.clone(), dsh_sid, pub_id, "dsh", dto)
         } else if requested_runtime != "local" && bridge_ctx.runtimes.available("gui") {
+            let kind = if is_main_bootstrap {
+                crate::mobile_setup::PARTNER_CREATE_SESSION
+            } else {
+                "create_session"
+            };
             let dto = bridge_ctx
                 .runtimes
-                .request("gui", None, "create_session", create_payload, &rid)
+                .request("gui", None, kind, create_payload, &rid)
                 .await
                 .map_err(|e| Error(StatusCode::BAD_GATEWAY, e.to_string()))?;
             if model.is_none() {
@@ -2509,8 +2634,7 @@ async fn exec_bot_delegation(
             (sid, adopt_id, Some(pub_id), "gui", dto)
         } else {
             let (status, dto) =
-                crate::mobile_setup::execute(bridge_ctx.clone(), "create_session", create_payload)
-                    .await;
+                crate::mobile_setup::execute_partner_create(bridge_ctx.clone(), create_payload).await;
             if status >= 400 {
                 let msg = dto["detail"]
                     .as_str()
@@ -2609,6 +2733,9 @@ async fn exec_bot_delegation(
         }
         if let Some(rem) = next_remaining {
             metadata["remainingDepth"] = json!(rem);
+            metadata["maxDepth"] = json!(next_depth.saturating_add(rem));
+        } else if let Some(max) = role_limits.as_ref().and_then(|r| r.max_depth) {
+            metadata["maxDepth"] = json!(usize::from(max));
         }
         for alias in [&target_session_id, &adopt_key] {
             hub.ext
@@ -3414,6 +3541,15 @@ async fn exec_sessions_create_inner(
     if role_request.is_some() || effort.is_some() {
         create_payload["strict_selection"] = json!(true);
     }
+    if let Some(bot) = bot {
+        let allowed = super::super::extensions::child_plugin_ids(hub, &bot.id)?;
+        create_payload["bot_runtime"] = json!({
+            "botId": bot.id,
+            "child": true,
+            "parent": caller.session_id,
+            "allowedPluginIds": allowed,
+        });
+    }
     create_payload.as_object_mut().unwrap().extend(options);
 
     let (target_session_id, adopt_key, runtime_public_id, actual_runtime, dto) = if requested_runtime == "dsh" {
@@ -3514,6 +3650,9 @@ async fn exec_sessions_create_inner(
         }
         if let Some(rem) = next_remaining {
             metadata["remainingDepth"] = json!(rem);
+            metadata["maxDepth"] = json!(next_depth.saturating_add(rem));
+        } else if let Some(max) = role_limits.as_ref().and_then(|r| r.max_depth) {
+            metadata["maxDepth"] = json!(usize::from(max));
         }
         for alias in [&target_session_id, &adopt_key] {
             hub.ext.store.set_state(&format!("role_session:{alias}"), &metadata)?;
