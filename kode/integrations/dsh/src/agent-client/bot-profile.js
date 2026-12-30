@@ -1778,6 +1778,12 @@
             !pending && unread > 0 && h('span', { className: 'kode-bot-badge', title: unreadTitle ?? kodeT('{n} 条伙伴通知', { n: unread }) }, unread > 99 ? '99+' : unread)))),
     ]
     if (pinButton) lineChildren.push(pinButton)
+    // Activity aura layers are decorative, absolutely positioned overlays. Keep them last so the row and
+    // pin button stay the first flex children and neither layer takes part in card layout.
+    if (['running', 'delegating', 'awaiting', 'done', 'failed'].includes(state)) {
+      lineChildren.push(h('div', { className: 'kode-bot-work-wash', 'aria-hidden': true }))
+      lineChildren.push(h('div', { className: 'kode-bot-work-ring', 'aria-hidden': true }))
+    }
     return h('div', {
       ...(key !== undefined ? { key } : null),
       className: 'kode-bot-line',

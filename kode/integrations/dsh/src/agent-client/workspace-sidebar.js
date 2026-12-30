@@ -547,10 +547,12 @@
     // Counted labels must be one dictionary key: a runtime count prefix would
     // not be an exact key and would ship the Chinese source copy in every locale.
     const label = count > 1 ? kodeT(badge.countLabel, { n: count }) : kodeT(badge.label)
+    // The hover title is a dictionary key too: a raw Chinese key would ship in every locale.
+    const title = kodeT(badge.title)
     if (onClick) {
-      return h('button', { type: 'button', className: 'kode-pending-badge', 'data-kind': kind, title: badge.title, 'aria-label': kodeT('待办：{label}，{title}', { label, title: kodeT(badge.title) }), onClick }, label)
+      return h('button', { type: 'button', className: 'kode-pending-badge', 'data-kind': kind, title, 'aria-label': kodeT('待办：{label}，{title}', { label, title }), onClick }, label)
     }
-    return h('span', { className: 'kode-pending-badge', 'data-kind': kind, title: badge.title }, label)
+    return h('span', { className: 'kode-pending-badge', 'data-kind': kind, title }, label)
   }
   function SessionPendingBadge({ sessionId, useSessionStatus }) {
     const rendered = useSessionStatus?.(snapshot => snapshot.get(sessionId)?.pendingInteraction?.kind)
