@@ -23,6 +23,7 @@ test('queue renders a recommended option, collapsible receipt and explicit promo
   const source = readFileSync(new URL('../src/agent-client/pa-decision-receipts.js', import.meta.url), 'utf8')
   const nodes = []
   const module = `export function render({ useEffect, useState, kodeLocaleRuntime, paRequest, h }) {
+    const kodeT = (key, params) => params ? key.replace(/\\{(\\w+)\\}/g, (m, n) => n in params ? String(params[n]) : m) : key
     ${source}
     return PaDecisionReceipts({})
   }`
@@ -36,6 +37,20 @@ test('queue renders a recommended option, collapsible receipt and explicit promo
   assert.deepEqual(calls.map(c => c.action), ['choose', 'override', 'promote'])
   assert.equal(calls[1].note, 'stop')
   assert.equal(calls[2].policy_id, 'pol_b')
+})
+
+test('decision copy uses the shared eight-language table instead of a zh/en ternary', () => {
+  const source = readFileSync(new URL('../src/agent-client/pa-decision-receipts.js', import.meta.url), 'utf8')
+  const table = JSON.parse(readFileSync(new URL('../locale/table/messages.json', import.meta.url), 'utf8'))
+  const languages = table.$languages.filter(language => language !== table.$source)
+  assert.match(source, /function decisionCopy\(key, params\) \{\s*return kodeT\(key, params\)/)
+  assert.doesNotMatch(source, /startsWith\('zh'\)/)
+  const keys = [...source.matchAll(/\bt\('([^']+)'\s*\)/g)].map(match => match[1])
+  assert.ok(keys.length >= 10, 'decision copy keys are rendered through the locale wrapper')
+  for (const key of keys) {
+    assert.ok(table.messages[key], `"${key}" has no dictionary row`)
+    for (const language of languages) assert.ok(table.messages[key][language], `"${key}" has no ${language}`)
+  }
 })
 
 test('saving the single autonomy control derives the legacy drive level', async () => {

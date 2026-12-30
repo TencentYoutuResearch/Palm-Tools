@@ -14,6 +14,7 @@ const messagesTable = JSON.parse(await readFile(new URL('../locale/table/message
 const messaging = await readFile(new URL('../src/agent-client/session-messaging.js', import.meta.url), 'utf8')
 const { relayPattern } = await import('../src/relay-pattern.js')
 const moduleSource = 'const kodeRelayPattern = ' + relayPattern + '\n'
+  + 'const kodeT = (key, params) => params ? key.replace(/\\{(\\w+)\\}/g, (m, n) => n in params ? String(params[n]) : m) : key\n'
   + messaging.slice(messaging.indexOf('  function relayTitlePrefix'), messaging.indexOf('  let namesSnapshot'))
   + messaging.slice(messaging.indexOf('  function matchesRelayEcho'), messaging.indexOf('  function RelayEchoVisibility'))
   + source + `

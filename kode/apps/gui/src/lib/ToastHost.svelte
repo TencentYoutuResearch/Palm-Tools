@@ -21,7 +21,7 @@
     resolveGalleryAvatarFallback,
     type AvatarStatus,
   } from './avatars'
-  import { currentLocale } from './i18n'
+  import { currentLocale, t, type Params } from './i18n'
   import { renderToastInlineMarkdown, toastMarkdownToPlainText } from './toast_markdown'
   import AvatarSprite from './AvatarSprite.svelte'
   import BackendIcon from './BackendIcon.svelte'
@@ -40,7 +40,10 @@
   let resolvedAvatarUrls = $state<Record<string, string | null>>({})
   const pendingGalleryFallbacks = new Set<string>()
 
-  let isZh = $derived($currentLocale === 'zh-CN')
+  const tr = (key: string, params?: Params) => {
+    void $currentLocale
+    return t(key, params)
+  }
 
   onMount(() => {
     now = Date.now()
@@ -148,43 +151,43 @@
     return 'terminal'
   }
 
-  function relativeTimeLabel(createdAt: number, currentNow: number, zh: boolean): string {
+  function relativeTimeLabel(createdAt: number, currentNow: number): string {
     const elapsedSec = Math.max(0, Math.floor((currentNow - createdAt) / 1000))
-    if (elapsedSec < 45) return zh ? '刚刚' : 'now'
+    if (elapsedSec < 45) return tr('event_center.time.now')
     if (elapsedSec < 3600) return `${Math.max(1, Math.floor(elapsedSec / 60))}m`
     return `${Math.floor(elapsedSec / 3600)}h`
   }
 
-  function openActionLabel(toast: Toast, zh: boolean): string {
+  function openActionLabel(toast: Toast): string {
     const targetsMain = toast.sourceKind === 'subagent' || toast.parentSessionId != null || Boolean(toast.botId)
-    if (targetsMain) return zh ? '回主会话' : 'Main'
-    return zh ? '打开' : 'Open'
+    if (targetsMain) return tr('toast.action.main')
+    return tr('settings.memory.open')
   }
 
-  function dismissActionLabel(zh: boolean): string {
-    return zh ? '忽略' : 'Dismiss'
+  function dismissActionLabel(): string {
+    return tr('settings.dismiss')
   }
 
-  function cardAriaLabel(toast: Toast, displayTitle: string, zh: boolean): string {
-    const action = openActionLabel(toast, zh)
+  function cardAriaLabel(toast: Toast, displayTitle: string): string {
+    const action = openActionLabel(toast)
     const parentTitle = toast.parentSessionTitle
       ? formatToastSingleLine(toast.parentSessionTitle, TOAST_TITLE_MAX_LENGTH)
       : ''
     if (parentTitle) {
-      return zh
-        ? `${displayTitle}，${action}「${parentTitle}」`
-        : `${displayTitle}, open ${parentTitle}`
+      return tr('toast.aria.cardWithParent', { title: displayTitle, action, parent: parentTitle })
     }
-    return `${displayTitle} (${action})`
+    return tr('toast.aria.card', { title: displayTitle, action })
   }
 
-  function subagentPrefix(toast: Toast, zh: boolean): string {
+  function subagentPrefix(toast: Toast): string {
     return toast.sourceLabel?.trim()
-      || (toast.childSessionTitle ? (zh ? `子会话 · ${toast.childSessionTitle}` : `Subagent · ${toast.childSessionTitle}`) : (zh ? '子会话' : 'Subagent'))
+      || (toast.childSessionTitle
+        ? tr('toast.subagentPrefixNamed', { title: toast.childSessionTitle })
+        : tr('toast.subagentPrefix'))
   }
 
-  function subagentTarget(parentTitle: string, zh: boolean): string {
-    return zh ? `回主会话「${parentTitle}」` : `Main "${parentTitle}"`
+  function subagentTarget(parentTitle: string): string {
+    return tr('toast.subagentTarget', { parent: parentTitle })
   }
 
   function handleActivate(toast: Toast) {
@@ -231,7 +234,7 @@
   }
 </script>
 
-<div class="toast-host" role="region" aria-live="polite" aria-label={isZh ? '应用内通知' : 'Notifications'}>
+<div class="toast-host" role="region" aria-live="polite" aria-label={tr('toast.region')}>
   {#each $toasts as t (t.id)}
     {@const clickable = isToastClickable(t)}
     {@const imageUrl = resolveToastImageUrl(t, resolvedAvatarUrls)}
@@ -267,7 +270,7 @@
         <button
           type="button"
           class="toast-card-hit"
-          aria-label={cardAriaLabel(t, displayTitle, isZh)}
+          aria-label={cardAriaLabel(t, displayTitle)}
           onclick={() => handleActivate(t)}
         ></button>
       {/if}
@@ -321,8 +324,8 @@
           <strong class="toast-title">{displayTitle}</strong>
         </div>
         {#if showLineage && t.parentSessionTitle}
-          {@const lineagePrefix = formatToastSingleLine(subagentPrefix(t, isZh), TOAST_TITLE_MAX_LENGTH)}
-          {@const lineageTarget = subagentTarget(formatToastSingleLine(t.parentSessionTitle, TOAST_TITLE_MAX_LENGTH), isZh)}
+          {@const lineagePrefix = formatToastSingleLine(subagentPrefix(t), TOAST_TITLE_MAX_LENGTH)}
+          {@const lineageTarget = subagentTarget(formatToastSingleLine(t.parentSessionTitle, TOAST_TITLE_MAX_LENGTH))}
           <div class="toast-sub toast-lineage">
             <span class="toast-lineage-prefix">{lineagePrefix}</span><span class="toast-arrow">→</span><span class="toast-lineage-target">{lineageTarget}</span>
           </div>
@@ -338,15 +341,15 @@
       <div class="toast-right">
         <div class="toast-idle-meta">
           {#if t.paused && !clickable}
-            <span class="toast-pause-tag">{isZh ? '暂停' : 'Paused'}</span>
+            <span class="toast-pause-tag">{tr('toast.paused')}</span>
           {:else if !isSystemPill}
-            <span class="toast-time">{relativeTimeLabel(t.createdAt, now, isZh)}</span>
+            <span class="toast-time">{relativeTimeLabel(t.createdAt, now)}</span>
           {/if}
           <button
             type="button"
             class="toast-close"
-            title={isZh ? '关闭通知' : 'Dismiss'}
-            aria-label={isZh ? '关闭通知' : 'Dismiss notification'}
+            title={tr('settings.dismiss')}
+            aria-label={tr('toast.dismissNotification')}
             onclick={(e) => onClose(e, t)}
           >
             <Icon name="x" size={12} />
@@ -360,14 +363,14 @@
               class="toast-act primary"
               onclick={(e) => onOpenClick(e, t)}
             >
-              {openActionLabel(t, isZh)}
+              {openActionLabel(t)}
             </button>
             <button
               type="button"
               class="toast-act"
               onclick={(e) => onClose(e, t)}
             >
-              {dismissActionLabel(isZh)}
+              {dismissActionLabel()}
             </button>
           </div>
         {/if}

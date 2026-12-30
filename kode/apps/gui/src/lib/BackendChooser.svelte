@@ -41,6 +41,7 @@
   import BackendIcon from './BackendIcon.svelte'
   import KodeBrandLockup from './KodeBrandLockup.svelte'
   import { isAbsoluteSessionCwd } from './session_history_path'
+  import { currentLocale, t } from './i18n'
 
   type Props = {
     backends: BackendInfo[]
@@ -64,6 +65,10 @@
   }
   let { backends, onSubmit, errorMessage = null, workspaceCwd, workspaceEndpoint }: Props = $props()
   const lastSelection = rememberedSelection()
+  const tr = (key: string) => {
+    void $currentLocale
+    return t(key)
+  }
 
   /// 单视图下拉的一个选项。value 是复合值:local 与 remote 会有同名 key
   /// (claude / codex 等),只用 b.key 会串台,所以带上 endpoint 维度。
@@ -582,9 +587,9 @@
     <div class="setup-scroll">
       {#if errorMessage}
         <div class="start-error" role="alert">
-          <strong>无法启动会话</strong>
+          <strong>{tr('app.sessionStart.title')}</strong>
           <span>{errorMessage}</span>
-          <small>检查命令路径或工作目录后重试；这不会影响左侧已有会话。</small>
+          <small>{tr('app.sessionStart.hint')}</small>
         </div>
       {/if}
 

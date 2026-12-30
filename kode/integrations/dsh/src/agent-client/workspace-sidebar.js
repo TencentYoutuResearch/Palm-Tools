@@ -537,16 +537,18 @@
   }
   // Codex-style trailing badge: a session waiting on the user replaces its timestamp with a colored prompt.
   const pendingBadges = {
-    approval: { label: '待确认', title: '等待你确认操作' },
-    'plan-review': { label: '计划待审', title: '计划等待你审阅' },
-    question: { label: '待回答', title: '等待你回答问题' },
+    approval: { label: '待确认', countLabel: '{n} 待确认', title: '等待你确认操作' },
+    'plan-review': { label: '计划待审', countLabel: '{n} 计划待审', title: '计划等待你审阅' },
+    question: { label: '待回答', countLabel: '{n} 待回答', title: '等待你回答问题' },
   }
   function PendingBadge({ kind, count = 1, onClick }) {
     const badge = pendingBadges[kind]
     if (!badge) return null
-    const label = count > 1 ? `${count} ${badge.label}` : badge.label
+    // Counted labels must be one dictionary key: a runtime count prefix would
+    // not be an exact key and would ship the Chinese source copy in every locale.
+    const label = count > 1 ? kodeT(badge.countLabel, { n: count }) : kodeT(badge.label)
     if (onClick) {
-      return h('button', { type: 'button', className: 'kode-pending-badge', 'data-kind': kind, title: badge.title, 'aria-label': `${label}，${badge.title}`, onClick }, label)
+      return h('button', { type: 'button', className: 'kode-pending-badge', 'data-kind': kind, title: badge.title, 'aria-label': kodeT('待办：{label}，{title}', { label, title: kodeT(badge.title) }), onClick }, label)
     }
     return h('span', { className: 'kode-pending-badge', 'data-kind': kind, title: badge.title }, label)
   }
@@ -2409,7 +2411,7 @@
       onChange: event => setQuery(event.target.value), onKeyDown: event => { if (event.key === 'ArrowDown') { event.preventDefault(); event.stopPropagation(); event.currentTarget.closest('[role=menu]')?.querySelector('.kode-branch-option')?.focus() } },
     })), h('div', { className: 'kode-branch-results' },
       !query.trim() && row('HEAD', '当前提交', `${info?.branch || '分离的 HEAD'} · ${info?.commit?.slice(0,8) ?? ''}`),
-      ...matches.map(branch => row(branch.ref, branch.name, `${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)}`)),
+      ...matches.map(branch => row(branch.ref, branch.name, `${branch.ref.startsWith('refs/remotes/') ? kodeT('远端') : kodeT('本地')} · ${branch.commit.slice(0,8)}`)),
       !matches.length && query.trim() && h('p', { className: 'kode-branch-empty', role: 'status' }, '没有匹配的分支'))))
   }
   function WorktreeForm({ open, workspace, workspaceOptions, onSelectWorkspace, workspaces, onClose, onCreated }) {

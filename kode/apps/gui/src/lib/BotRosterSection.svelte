@@ -5,6 +5,7 @@
   import { BOT_CHILD_PAGE_SIZE, childSessionPage } from './bot_sidebar'
   import type { TabInfo } from './sessions'
   import type { BotRecord } from './ipc'
+  import { currentLocale, t, type Params } from './i18n'
 
   export type BotEntry = {
     bot: BotRecord
@@ -24,12 +25,16 @@
   }
 
   let { entries, compact = false, canManage = false, onSelect, onSelectSession, onManage }: Props = $props()
+  const tr = (key: string, params?: Params) => {
+    void $currentLocale
+    return t(key, params)
+  }
   let collapsed = $state(false)
   let expandedLimits = $state<Record<string, number>>({})
 </script>
 
 {#if entries.length > 0 || (canManage && !compact)}
-  <section class="bot-nest" class:compact aria-label="伙伴">
+  <section class="bot-nest" class:compact aria-label={tr('botRoster.partners')}>
     {#if !compact}
       <div class="bot-nest-head">
         <button
@@ -41,15 +46,15 @@
           <span class="bot-nest-chevron">
             <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} size={12} />
           </span>
-          <span class="bot-nest-title">伙伴</span>
+          <span class="bot-nest-title">{tr('botRoster.partners')}</span>
           <span class="bot-nest-count">{entries.length}</span>
         </button>
         {#if canManage && onManage}
           <button
             type="button"
             class="bot-nest-manage"
-            title="管理伙伴"
-            aria-label="管理伙伴"
+            title={tr('desktopBots.manage')}
+            aria-label={tr('desktopBots.manage')}
             onclick={onManage}
           >
             <Icon name="settings" size={12} />
@@ -108,8 +113,8 @@
                   {#if (entry.bot.notification_unread ?? 0) > 0}
                     <span
                       class="bot-unread"
-                      title={`${entry.bot.notification_unread} 条未读通知`}
-                      aria-label={`${entry.bot.notification_unread} 条未读通知`}
+                      title={tr('botRoster.unread', { count: entry.bot.notification_unread })}
+                      aria-label={tr('botRoster.unread', { count: entry.bot.notification_unread })}
                     >{entry.bot.notification_unread! > 99 ? '99+' : entry.bot.notification_unread}</span>
                   {/if}
                 </span>
@@ -120,8 +125,8 @@
             {:else if (entry.bot.notification_unread ?? 0) > 0}
               <span
                 class="bot-unread compact"
-                title={`${entry.bot.notification_unread} 条未读通知`}
-                aria-label={`${entry.bot.notification_unread} 条未读通知`}
+                title={tr('botRoster.unread', { count: entry.bot.notification_unread })}
+                aria-label={tr('botRoster.unread', { count: entry.bot.notification_unread })}
               >{entry.bot.notification_unread! > 99 ? '99+' : entry.bot.notification_unread}</span>
             {/if}
           </button>
@@ -136,16 +141,16 @@
                   <button
                     type="button"
                     class="bot-child-more"
-                    title={`再显示 ${page.nextStep} 条，剩余 ${page.remaining} 条`}
+                    title={tr('botRoster.showMore', { next: page.nextStep, remaining: page.remaining })}
                     onclick={() => (expandedLimits[entry.bot.id] = page.nextLimit)}
-                  >更多 ({page.shown}/{page.total})</button>
+                  >{tr('botRoster.more', { shown: page.shown, total: page.total })}</button>
                 {/if}
                 {#if page.canCollapse}
                   <button
                     type="button"
                     class="bot-child-more bot-child-collapse"
                     onclick={() => (expandedLimits[entry.bot.id] = BOT_CHILD_PAGE_SIZE)}
-                  >收起</button>
+                  >{tr('botRoster.collapse')}</button>
                 {/if}
               </div>
             {/if}
