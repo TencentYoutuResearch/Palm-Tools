@@ -117,9 +117,25 @@
       const account = accountByKey.get(item.key)
       const values = (account?.windows ?? []).map(w => w.remaining_percent).filter(Number.isFinite)
       const minRem = values.length ? Math.max(0, Math.min(100, Math.min(...values))) : null
-      const probeState = !account ? 'absent' : (values.length > 0 || account.plan) ? 'ready' : 'unauth'
-      const dotLevel = probeState === 'absent' ? 'absent' : probeState === 'unauth' ? 'muted' : minRem != null && minRem <= 15 ? 'danger' : minRem != null && minRem <= 35 ? 'warn' : 'ok'
-      const tag = probeState === 'ready' ? { tone: 'kind', text: account.plan || '已就绪' } : probeState === 'unauth' ? { tone: 'warning', text: '未登录' } : { tone: 'kind', text: '未检出' }
+      const probeState = !account ? 'absent' : account.status === 'unavailable' ? 'unavailable' : (values.length > 0 || account.plan) ? 'ready' : 'unauth'
+      const dotLevel = probeState === 'absent'
+        ? 'absent'
+        : probeState === 'unavailable'
+          ? 'warn'
+          : probeState === 'unauth'
+            ? 'muted'
+            : minRem != null && minRem <= 15
+              ? 'danger'
+              : ((minRem != null && minRem <= 35) || account.status === 'stale' || account.status === 'rate_limited')
+                ? 'warn'
+                : 'ok'
+      const tag = probeState === 'unavailable'
+        ? { tone: 'warning', text: kodeT('暂不可用') }
+        : probeState === 'ready'
+          ? { tone: 'kind', text: account.plan || kodeT('已就绪') }
+          : probeState === 'unauth'
+            ? { tone: 'warning', text: kodeT('未登录') }
+            : { tone: 'kind', text: kodeT('未检出') }
       return { ...item, account, probeState, dotLevel, tag }
     })
     const detectedRows = providerRows.filter(row => row.probeState !== 'absent')

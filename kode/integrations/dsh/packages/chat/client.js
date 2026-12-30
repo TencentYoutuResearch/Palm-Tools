@@ -6546,6 +6546,11 @@ const quotaStatusNotes = {
   'Antigravity is not currently available in your location.': 'Antigravity 当前在您所在地区不可用。',
   'Antigravity account eligibility check failed.': 'Antigravity 账号资格校验失败。',
   'Antigravity CLI could not retrieve quota.': 'Antigravity CLI 暂时无法读取额度。',
+  'Antigravity CLI returned no usable quota data.': 'Antigravity CLI 未返回可用的额度数据。',
+  'Antigravity CLI exceeded its output limit.': 'Antigravity CLI 输出超出上限。',
+  'Could not read Antigravity CLI output.': '无法读取 Antigravity CLI 输出。',
+  'Antigravity quota request timed out.': 'Antigravity 额度查询超时。',
+  'Could not run the Antigravity CLI.': '无法运行 Antigravity CLI。',
 }
 
 function quotaGroups(windows = [], backend = '', name = '') {

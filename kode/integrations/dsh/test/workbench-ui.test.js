@@ -1742,7 +1742,7 @@ test('built-in notch avatars keep transparent colorful marks for 8 colorful prov
   assert.match(usageIslandCss, /\.kode-token-notch\{--nb-avatar-bg:#171d26;--nb-icon-ink:#f1f5f9;/)
 })
 
-test('unavailable Antigravity quota renders 暂不可用 instead of 未登录, maps all 3 sanitized notes, and stays synced in client.js', async () => {
+test('unavailable Antigravity quota renders 暂不可用 instead of 未登录, maps all 8 sanitized notes, and stays synced in client.js', async () => {
   const builtClient = await readFile(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
   assert.ok(builtClient.includes(source), 'packages/chat/client.js embeds the exact readWorkbenchUi() output')
 
@@ -1762,6 +1762,31 @@ test('unavailable Antigravity quota renders 暂不可用 instead of 未登录, m
       'Antigravity CLI could not retrieve quota.',
       'Antigravity CLI 暂时无法读取额度。',
       'Antigravity CLI で現在残量を読み取れません。',
+    ],
+    [
+      'Antigravity CLI returned no usable quota data.',
+      'Antigravity CLI 未返回可用的额度数据。',
+      'Antigravity CLI から利用可能な残量データが返されませんでした。',
+    ],
+    [
+      'Antigravity CLI exceeded its output limit.',
+      'Antigravity CLI 输出超出上限。',
+      'Antigravity CLI の出力が上限を超えました。',
+    ],
+    [
+      'Could not read Antigravity CLI output.',
+      '无法读取 Antigravity CLI 输出。',
+      'Antigravity CLI の出力を読み取れませんでした。',
+    ],
+    [
+      'Antigravity quota request timed out.',
+      'Antigravity 额度查询超时。',
+      'Antigravity の残量照会がタイムアウトしました。',
+    ],
+    [
+      'Could not run the Antigravity CLI.',
+      '无法运行 Antigravity CLI。',
+      'Antigravity CLI を実行できませんでした。',
     ],
   ]
 
