@@ -2097,10 +2097,13 @@ impl CloudSyncManager {
                                     ).await?;
                                 }
                                 ServerFrame::SetupRequest { request_id, kind, payload, expires_at } => {
-                                    let pa_setup = matches!(kind.as_str(),
+                                    let mobile_pa = kind == kode_relay_protocol::SETUP_KIND_PA_MOBILE;
+                                    let pa_setup = mobile_pa || matches!(kind.as_str(),
                                         "pa.team.proposals.list" | "pa.team.proposals.review"
                                         | "pa.documents" | "pa.revisions.list" | "pa.revisions.revert" | "pa.threads.rotate");
-                                    if (!sync_enabled && kind != "worker_inventory" && !pa_setup)
+                                    if (mobile_pa && (!sync_enabled || self.inner.config.lock().active_backend()
+                                        .is_none_or(|backend| backend.kind != BackendKind::SelfHosted)))
+                                        || (!sync_enabled && kind != "worker_inventory" && !pa_setup)
                                         || expires_at <= now_ms()
                                         || setup_tasks.len() >= MAX_SETUP_TASKS
                                     {
@@ -2389,6 +2392,9 @@ impl CloudSyncManager {
     fn agent_capabilities(&self) -> Vec<String> {
         let mut capabilities = machine_capabilities();
         capabilities.push(kode_relay_protocol::FEATURE_SETUP_HISTORY.into());
+        if self.inner.config.lock().active_backend().is_some_and(|backend| backend.kind == BackendKind::SelfHosted) {
+            capabilities.push(kode_relay_protocol::FEATURE_PA_MOBILE_PROXY.into());
+        }
         if self.inner.ctx.node_hub.lock().upgrade().is_some() {
             capabilities.push(kode_relay_protocol::FEATURE_DISPATCH_CREATE.into());
             capabilities.push(kode_relay_protocol::FEATURE_PA_HOST.into());

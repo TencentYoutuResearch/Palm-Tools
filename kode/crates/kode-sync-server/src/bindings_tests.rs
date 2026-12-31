@@ -1024,6 +1024,7 @@ async fn sweep_trims_the_oldest_events_once_the_database_exceeds_its_budget() {
 /// Where a client exercises a declared capability.
 fn capability_route(capability: &str) -> (reqwest::Method, &'static str) {
     match capability {
+        kode_relay_protocol::FEATURE_PA_MOBILE_PROXY => (reqwest::Method::GET, "/api/v1/pa/state"),
         kode_relay_protocol::FEATURE_PA_GIT => (reqwest::Method::GET,"/api/v1/pa/git"),
         kode_relay_protocol::FEATURE_PA_CONFIG => (reqwest::Method::GET,"/api/v1/pa/config"),
         kode_relay_protocol::FEATURE_PA_REFLECTIONS => (reqwest::Method::GET,"/api/v1/pa/reflections"),
@@ -1101,4 +1102,158 @@ async fn healthz_declares_capabilities_whose_routes_exist() {
         .await
         .unwrap();
     assert_eq!(alias["capabilities"], json!(CAPABILITIES));
+}
+
+#[tokio::test]
+async fn paired_pa_routes_preserve_method_query_body_and_response() {
+    use reqwest::Method;
+    let h = Harness::new().await;
+    let claim = h.pair(json!(["sessions.send"]), "PA phone").await;
+    let mut agent = h.agent().await;
+    agent.send(Message::Text(json!({
+        "type":"hello", "boot_id":"boot", "sessions":[],
+        "capabilities":[kode_relay_protocol::FEATURE_PA_MOBILE_PROXY],
+    }).to_string())).await.unwrap();
+    let cloud_session_id = {
+        let mut db = h.state.inner.db.lock();
+        let tx = db.transaction().unwrap();
+        let (id, _, _) = upsert_session_tx(&tx, &h.device_id, "boot", 480, json!({"id":480})).unwrap();
+        tx.commit().unwrap();
+        id
+    };
+    // Wait for the server to record the capability before making HTTP requests.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if h.state.inner.agents.lock()[&h.device_id].capabilities
+                .iter().any(|cap| cap == kode_relay_protocol::FEATURE_PA_MOBILE_PROXY)
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+
+    for (method, path, body, legacy, status) in [
+        (Method::GET, "/api/v1/pa/state", None, false, 200),
+        (Method::PUT, "/api/v1/pa/runtime", Some(json!({"backend_key":"codex"})), false, 409),
+        (Method::GET, "/api/v1/pa/proposals?status=all", None, false, 200),
+        (Method::POST, "/api/v1/pa/proposals/example/review", Some(json!({"action":"discuss_with_pa"})), false, 200),
+        (Method::POST, "/api/v1/pa/proposals/missing/review", Some(json!({"action":"discuss_with_pa"})), false, 200),
+        (Method::GET, "/api/v1/pa/messages/example", None, false, 200),
+        (Method::GET, "/api/v1/pa/messages/missing", None, false, 200),
+        (Method::POST, "/api/v1/pa/messages", Some(json!({"text":"hi","client_msg_id":"one"})), false, 202),
+        (Method::DELETE, "/api/v1/pa/profile/episodes/one", None, false, 200),
+        (Method::GET, "/api/v1/activity?status=pending&limit=50", None, false, 200),
+        (Method::GET, "/api/v1/pa/config", None, true, 200),
+        (Method::PUT, "/api/v1/pa/git", Some(json!({"branch":"main"})), true, 200),
+        (Method::GET, "/api/v1/pa/reflections", None, true, 200),
+    ] {
+        let request = Harness::client().request(method.clone(), h.url(path)).bearer_auth(token(&claim));
+        let request = if let Some(body) = &body { request.json(body) } else { request };
+        let response = tokio::spawn(request.send());
+        let frame = next_setup(&mut agent).await;
+        if legacy {
+            assert_eq!(frame["kind"], "pa.documents");
+            assert_eq!(frame["payload"]["path"], path.trim_start_matches("/api/v1/pa/"));
+            assert_eq!(frame["payload"]["body"], body.unwrap_or(json!({})));
+        } else {
+            assert_eq!(frame["kind"], kode_relay_protocol::SETUP_KIND_PA_MOBILE);
+            assert_eq!(frame["payload"]["uri"], path);
+            assert_eq!(frame["payload"]["body"], body.unwrap_or(Value::Null));
+        }
+        assert_eq!(frame["payload"]["method"], method.as_str());
+        let fixture = |id: Value, missing: Value, from_bridge: bool| match path {
+            "/api/v1/pa/state" => {
+                let devices = json!([
+                    {"device_id":"installation", "active_contacts":[
+                        {"device_id":"messaging-node","target_session_id":id},
+                        {"device_id":"self","target_session_id":missing},
+                        {"device_id":"remote","target_session_id":"480"}
+                    ], "partner_tasks":[
+                        {"device_id":"installation","session_id":id},
+                        {"device_id":"installation","session_id":missing},
+                        {"device_id":"remote","session_id":"480"}
+                    ]},
+                    {"device_id":"remote","active_contacts":[{"device_id":"remote","target_session_id":"480"}],
+                        "partner_tasks":[{"device_id":"remote","session_id":"480"}]}
+                ]);
+                let mut state = json!({"pa_state":{"primary_device_id":"installation","active_session_cursor":id},
+                    "devices":devices,"snapshot":{"devices":devices}});
+                if from_bridge {
+                    state["_sync_local_messaging_node"] = json!("messaging-node");
+                }
+                state
+            }
+            "/api/v1/pa/proposals/example/review" => json!({"session_id":id}),
+            "/api/v1/pa/proposals/missing/review" => json!({"session_id":missing}),
+            "/api/v1/pa/messages/example" => json!({"session":{"id":id.as_str().unwrap().parse::<i64>().unwrap()}}),
+            "/api/v1/pa/messages/missing" => json!({"session":{"id":if from_bridge { json!(481) } else { Value::Null }}}),
+            "/api/v1/activity?status=pending&limit=50" => json!({"items":[
+                {"kind":"blocking","id":id,"entity_key":"blocking:480"},
+                {"kind":"blocking","id":missing},
+                {"kind":"task","id":"480","data":{"session_id":id.as_str().unwrap().parse::<i64>().unwrap()}},
+                {"kind":"plan","data":{"session_id":if from_bridge { json!(481) } else { Value::Null }}},
+                {"kind":"workspace","data":{"session_id":480,"payload":{"session_node_id":"remote"}}},
+                {"kind":"outbound","data":{"session_id":480,"session_node_id":"remote","payload":{"session_node_id":"local"}}},
+                {"kind":"notice","data":{"session_id":480}}
+            ]}),
+            _ => json!({"fixture":path,"version":7}),
+        };
+        let reply = fixture(json!("480"), json!("481"), true);
+        agent.send(Message::Text(json!({
+            "type":"setup.result", "request_id":frame["request_id"],
+            "boot_id":"boot", "status":status, "body":reply,
+        }).to_string())).await.unwrap();
+        let response = response.await.unwrap().unwrap();
+        assert_eq!(response.status().as_u16(), status);
+        let expected = fixture(json!(cloud_session_id.to_string()), Value::Null, false);
+        assert_eq!(response.json::<Value>().await.unwrap(), expected);
+    }
+}
+
+#[tokio::test]
+async fn paired_pa_routes_refuse_unbound_offline_and_legacy_desktops() {
+    let h = Harness::new().await;
+    let claim = h.pair(json!(["sessions.send"]), "PA phone").await;
+    let reader = h.pair(json!(["sessions.content.read"]), "Reader").await;
+    h.insert_binding("desktop-monitor-test", "monitor-token", &["sessions.send", "workers.monitor"], Some(now_ms() as i64 + 60_000));
+    let client = Harness::client();
+    let other: Value = client.post(h.url("/api/v1/devices/register"))
+        .json(&json!({"installation_id":"another","name":"Other Mac"}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let other_id = other["device_id"].as_str().unwrap();
+    for path in ["/api/v1/pa/state", "/api/v1/pa/document-sync"] {
+        let url = h.url(path);
+        assert_eq!(client.get(&url).send().await.unwrap().status(), 401);
+        assert_eq!(client.get(&url).bearer_auth(token(&reader)).send().await.unwrap().status(), 403);
+        for bearer in [token(&claim), "monitor-token"] {
+            let response = client.get(&url).bearer_auth(bearer)
+                .header(kode_relay_protocol::NODE_HEADER, other_id)
+                .send().await.unwrap();
+            assert_eq!(response.status(), 403);
+        }
+        let expected = if path.ends_with("/state") { 409 } else { 501 };
+        assert_eq!(client.get(&url).bearer_auth(token(&claim)).send().await.unwrap().status(), expected);
+    }
+    let _legacy = h.agent().await;
+    for path in ["/api/v1/pa/state", "/api/v1/pa/document-sync"] {
+        let response = client.get(h.url(path)).bearer_auth(token(&claim)).send().await.unwrap();
+        assert_eq!(response.status(), 501);
+        assert_eq!(response.json::<Value>().await.unwrap()["error"], "pa_unsupported");
+    }
+    for (method, path, detail) in [
+        (reqwest::Method::POST, "/api/v1/pa/document-sync", "Document sync"),
+        (reqwest::Method::POST, "/api/v1/pa/incognito", "Incognito"),
+        (reqwest::Method::DELETE, "/api/v1/pa/incognito/1", "Incognito"),
+        (reqwest::Method::POST, "/api/v1/pa/incognito/1/messages", "Incognito"),
+        (reqwest::Method::POST, "/api/v1/pa/incognito/1/attachments", "Incognito"),
+        (reqwest::Method::POST, "/api/v1/pa/incognito/1/attachments/preview", "Incognito"),
+    ] {
+        let response = client.request(method, h.url(path)).bearer_auth(token(&claim))
+            .json(&json!({})).send().await.unwrap();
+        assert_eq!(response.status(), 501);
+        assert!(response.json::<Value>().await.unwrap()["detail"].as_str().unwrap().starts_with(detail));
+    }
+    assert_eq!(client.put(h.url("/api/v1/pa/document-sync")).bearer_auth(token(&claim))
+        .json(&json!({})).send().await.unwrap().status(), 405);
 }

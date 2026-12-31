@@ -54,7 +54,8 @@ use bindings::{
 /// an old deployment from a broken route before it sends a request. A client
 /// treats a missing name as "not available" and an absent list as an older
 /// server it must probe as before.
-pub const CAPABILITIES: [&str; 12] = [
+pub const CAPABILITIES: [&str; 13] = [
+    kode_relay_protocol::FEATURE_PA_MOBILE_PROXY,
     kode_relay_protocol::FEATURE_PA_GIT, kode_relay_protocol::FEATURE_PA_CONFIG, kode_relay_protocol::FEATURE_PA_REFLECTIONS,
     // A pairing claim issues exactly the scopes the pairing requested.
     "pairing.scopes",
@@ -582,6 +583,28 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/v1/pa/reflections", get(mobile_setup::pa_documents))
         .route("/api/v1/pa/reflections/run", post(mobile_setup::pa_documents))
         .route("/api/v1/pa/reflections/:date", get(mobile_setup::pa_documents))
+        .route("/api/v1/activity", get(mobile_setup::pa_mobile))
+        .route("/api/v1/activity/act", post(mobile_setup::pa_mobile))
+        .route("/api/v1/pa/state", get(mobile_setup::pa_mobile))
+        .route("/api/v1/pa/document-sync", get(mobile_setup::pa_mobile).post(mobile_setup::pa_mobile).layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024)))
+        .route("/api/v1/pa/runtime", axum::routing::put(mobile_setup::pa_mobile))
+        .route("/api/v1/pa/decisions", get(mobile_setup::pa_mobile).post(mobile_setup::pa_mobile))
+        .route("/api/v1/pa/incognito", post(mobile_setup::pa_mobile))
+        .route("/api/v1/pa/incognito/:id", axum::routing::delete(mobile_setup::pa_mobile))
+        .route("/api/v1/pa/incognito/:id/messages", post(mobile_setup::pa_mobile))
+        .route("/api/v1/pa/incognito/:id/attachments/preview", post(mobile_setup::pa_mobile))
+        .route("/api/v1/pa/incognito/:id/attachments", post(mobile_setup::pa_mobile).layer(axum::extract::DefaultBodyLimit::max(mobile_setup::MAX_ATTACHMENT_REQUEST_BYTES)))
+        .route("/api/v1/pa/reconcile", post(mobile_setup::pa_mobile))
+        .route("/api/v1/pa/threads/rotate", post(mobile_setup::pa_mobile))
+        .route("/api/v1/pa/messages", post(mobile_setup::pa_mobile))
+        .route("/api/v1/pa/messages/:id", get(mobile_setup::pa_mobile))
+        .route("/api/v1/pa/proposals", get(mobile_setup::pa_mobile))
+        .route("/api/v1/pa/proposals/:id/review", post(mobile_setup::pa_mobile))
+        .route("/api/v1/pa/profile", get(mobile_setup::pa_mobile).put(mobile_setup::pa_mobile))
+        .route("/api/v1/pa/profile/episodes", axum::routing::delete(mobile_setup::pa_mobile))
+        .route("/api/v1/pa/profile/episodes/:id", axum::routing::delete(mobile_setup::pa_mobile))
+        .route("/api/v1/pa/revisions", get(mobile_setup::pa_mobile))
+        .route("/api/v1/pa/revisions/:id/revert", post(mobile_setup::pa_mobile))
         .route("/api/v1/backends", get(mobile_setup::backends))
         .route("/api/v1/backends/:key/models", get(mobile_setup::models))
         .route("/api/v1/fs/list", get(mobile_setup::directories))

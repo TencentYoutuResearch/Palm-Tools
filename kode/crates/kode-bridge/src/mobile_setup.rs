@@ -340,7 +340,69 @@ pub async fn execute_partner_create(ctx: Arc<Ctx>, payload: Value) -> (u16, Valu
     execute_setup(ctx, "create_session", payload, true).await
 }
 
+// The dedicated router contains only the PA operations exposed to paired phones.
+async fn pa_mobile(ctx: Arc<Ctx>, payload: Value) -> (u16, Value) {
+    use axum::body::{to_bytes, Body};
+    use tower::ServiceExt;
+
+    let Some(method) = payload["method"].as_str() else {
+        return (400, json!({"error":"invalid_method"}));
+    };
+    let Some(uri) = payload["uri"].as_str().and_then(|uri| uri.parse::<axum::http::Uri>().ok())
+        .filter(|uri| uri.scheme().is_none() && uri.authority().is_none())
+    else {
+        return (400, json!({"error":"invalid_pa_path"}));
+    };
+    if !payload["binding_id"].as_str().is_some_and(|id| !id.is_empty()) {
+        return (403, json!({"error":"binding_required"}));
+    }
+    if let Some(detail) = kode_relay_protocol::self_hosted_pa_unsupported(uri.path()) {
+        return (501, json!({"error":"pa_unsupported","detail":detail}));
+    }
+    if uri.path() == "/api/v1/activity/act" && payload["body"]["action"] == "plugin_action" {
+        return (403, json!({"error":"unsupported_mobile_activity_action"}));
+    }
+    let state_request = uri.path() == "/api/v1/pa/state";
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {}", ctx.token))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(payload["body"].to_string()));
+    let Ok(request) = request else {
+        return (400, json!({"error":"invalid_pa_request"}));
+    };
+    let router = crate::pa_mobile_routes().layer(Extension(ctx.clone()));
+    let response = match router.oneshot(request).await {
+        Ok(response) => response,
+        Err(never) => match never {},
+    };
+    let status = response.status();
+    if status.is_server_error() {
+        return (503, json!({"error":"pa_unavailable"}));
+    }
+    let body = to_bytes(response.into_body(), 8 * 1024 * 1024).await.ok();
+    let mut value: Value = match body.as_deref().and_then(|bytes| serde_json::from_slice(bytes).ok()) {
+        Some(value) => value,
+        None if status == StatusCode::NO_CONTENT => Value::Null,
+        None if status.is_success() => return (502, json!({"error":"invalid_pa_response"})),
+        None => json!({"error":"invalid_pa_request"}),
+    };
+    if state_request && status.is_success() {
+        // Contacts can use the messaging node ID or a local alias rather than
+        // the installation ID carried by the enclosing device summary.
+        let hub = ctx.node_hub.lock().upgrade();
+        if let Some(hub) = hub {
+            value["_sync_local_messaging_node"] = json!(hub.node_id());
+        }
+    }
+    (status.as_u16(), value)
+}
+
 async fn execute_setup(ctx: Arc<Ctx>, kind: &str, payload: Value, trusted_partner: bool) -> (u16, Value) {
+    if kind == kode_relay_protocol::SETUP_KIND_PA_MOBILE {
+        return pa_mobile(ctx, payload).await;
+    }
     if kind == "pa.documents" {
         return match crate::messaging::pa_home::request(
             ctx,
@@ -907,6 +969,27 @@ fn mobile_setup_bot_runtime_defaults_to_child_and_preserves_explicit_allowlist()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pa_mobile_router_disallows_unrelated_and_unsupported_routes() {
+        let ctx = build_test_ctx(Config::default(), "pa-proxy-test".into());
+        for (method, uri, status) in [
+            ("GET", "/api/v1/sessions", 404),
+            ("PUT", "/api/v1/pa/state", 405),
+            ("POST", "/api/v1/pa/incognito", 501),
+            ("DELETE", "/api/v1/pa/incognito/100", 501),
+            ("POST", "/api/v1/pa/incognito/100/messages", 501),
+            ("POST", "/api/v1/pa/incognito/100/attachments", 501),
+            ("GET", "/api/v1/pa/document-sync", 501),
+            ("POST", "/api/v1/pa/document-sync", 501),
+        ] {
+            let (actual, body) = execute_hosted(
+                ctx.clone(), kode_relay_protocol::SETUP_KIND_PA_MOBILE,
+                json!({"method":method,"uri":uri,"binding_id":"phone"}),
+            ).await;
+            assert_eq!(actual, status, "{uri}: {body}");
+        }
+    }
 
     #[test]
     fn pa_setup_only_accepts_known_dsh_cli_profiles() {
