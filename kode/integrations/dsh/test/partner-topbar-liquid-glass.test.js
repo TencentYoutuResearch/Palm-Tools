@@ -93,6 +93,26 @@ function decodePngPixel(pngBuffer, sampleX, sampleY) {
   return { r: pixels[i], g: pixels[i + 1], b: pixels[i + 2] }
 }
 
+function contrastRatioRgb(fg, bg) {
+  const lum = ({ r, g, b }) => {
+    const f = v => {
+      const s = v / 255
+      return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
+    }
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+  }
+  const l1 = lum(fg)
+  const l2 = lum(bg)
+  return +((Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)).toFixed(2)
+}
+
+function parseCssColor(str) {
+  const m = str && str.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/)
+  if (m) return { r: +m[1], g: +m[2], b: +m[3], a: m[4] === undefined ? 1 : +m[4] }
+  const s = str && str.match(/color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)/)
+  return s ? { r: Math.round(+s[1] * 255), g: Math.round(+s[2] * 255), b: Math.round(+s[3] * 255), a: s[4] === undefined ? 1 : +s[4] } : null
+}
+
 function extractProductionBotSettingsTabs() {
   const match = botProfileSource.match(/const BOT_SETTINGS_TABS = \[([\s\S]*?)\n\s*\]/)
   assert.ok(match, 'bot-profile.js declares production BOT_SETTINGS_TABS')
@@ -632,10 +652,11 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
       :root, body {
         --kode-macos-topbar-height: 38px;
         --dsw-specific-sidebar-fill: rgb(243, 244, 246);
-        --dsw-alias-bg-base: rgb(255, 255, 255);
+        --dsw-alias-bg-base: rgb(245, 246, 250);
         --dsw-alias-bg-layer-1: rgb(255, 255, 255);
         --dsw-alias-border-l2: rgba(15, 23, 42, .10);
         --dsw-alias-border-l3: rgba(15, 23, 42, .08);
+        --dsw-alias-appearance-selected-border: rgb(97, 102, 107);
         --dsw-alias-label-primary: rgb(15, 17, 21);
         --dsw-alias-label-secondary: rgb(82, 87, 94);
       }
@@ -645,6 +666,7 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
         --dsw-alias-bg-layer-1: rgb(35, 35, 36);
         --dsw-alias-border-l2: rgba(255, 255, 255, .12);
         --dsw-alias-border-l3: rgba(255, 255, 255, .08);
+        --dsw-alias-appearance-selected-border: rgb(148, 163, 184);
         --dsw-alias-label-primary: rgb(238, 242, 250);
         --dsw-alias-label-secondary: rgb(163, 169, 181);
       }
@@ -662,14 +684,19 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
       ${css}
     </style></head><body><div id="root"><div data-slot="root" id="mount"></div></div><script>
       const SAKURA = ${JSON.stringify(sakuraUrl)};
-      window.renderScene = ({ theme, phase, partner, scene, motion }) => {
+      window.renderScene = ({ theme, phase, partner, scene, motion, bgUrl = SAKURA, opacity = '60%', layer1, openTrays = false, videoFrameBg }) => {
         document.body.toggleAttribute('data-ds-dark-theme', theme === 'dark');
+        if (layer1) document.body.style.setProperty('--dsw-alias-bg-layer-1', layer1);
+        else document.body.style.removeProperty('--dsw-alias-bg-layer-1');
         const headerInner = partner ? \`
           <div data-slot="conversation.session.header" style="display:contents">
             <div class="kode-pg-bar" data-kode-partner-topbar="" data-width-tier="full" data-partner-session="main">
               <div class="kode-pg-island kode-pg-left" data-window-drag-exclude="">
                 <span class="kode-pg-name">小奏-Kode</span>
                 <span class="kode-pg-status" data-tone="awaiting">待确认</span>
+                <span class="kode-pg-status" data-tone="running">运行中</span>
+                <span class="kode-pg-status" data-tone="delegating">委派中</span>
+                <span id="pg-left-probe" style="display:inline-block;width:16px;height:16px;flex:none"></span>
                 <div class="kode-pg-seg" role="tablist" data-conversation-tabs="">
                   <button type="button" role="tab" class="kode-pg-seg-btn is-active">对话</button>
                   <button type="button" role="tab" class="kode-pg-seg-btn">轨迹</button>
@@ -677,7 +704,13 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
               </div>
               <div class="kode-pg-drag-spacer" data-window-drag=""></div>
               <div class="kode-pg-right-wrap">
-                <div class="kode-pg-island kode-pg-tools" data-window-drag-exclude=""><button type="button" class="kode-pg-glass-btn">⚙</button></div>
+                <div class="kode-pg-island kode-pg-tools" data-window-drag-exclude="">
+                  \${openTrays ? \`
+                    <div id="pg-tray" class="kode-pg-tools-tray" data-tray-mode="all" data-tray-open="true"><button type="button" class="kode-pg-glass-btn">T</button></div>
+                    <div id="pg-utilities" class="kode-pg-utilities-group" data-utilities-folded="true" data-utilities-open="true"><button type="button" class="kode-pg-glass-btn">U</button></div>
+                  \` : ''}
+                  <button type="button" class="kode-pg-glass-btn">⚙</button>
+                </div>
                 <div class="kode-pg-island kode-pg-more-orb" data-window-drag-exclude=""><button type="button" class="kode-pg-glass-btn">⊞</button></div>
               </div>
             </div>
@@ -700,8 +733,8 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
                         <div data-conversation-content="" data-conversation-variant="main"
                           \${scene ? 'data-kode-scene=""' : ''}
                           \${motion ? 'data-kode-scene-motion=""' : ''}
-                          style="\${scene ? \`--kode-scene-image:url('\${SAKURA}');--kode-scene-opacity:60%;\` : ''}">
-                          \${motion ? '<div class="kode-scene-video" data-scene-mode="motion" aria-hidden="true"></div>' : ''}
+                          style="\${scene ? \`--kode-scene-image:url('\${bgUrl}');--kode-scene-opacity:\${opacity};\` : ''}">
+                          \${motion ? \`<div class="kode-scene-video" data-scene-mode="motion" aria-hidden="true" style="\${videoFrameBg ? \`background-color:\${videoFrameBg};background-image:none;\` : ''}"></div>\` : ''}
                           <div data-slot="conversation.hero.frame" style="display:contents">
                             <div data-conversation-scroll="">
                               <div class="first-msg">首条消息</div>
@@ -794,6 +827,90 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
     assert.equal(normalPlain.headerPosition, 'static', 'normal non-partner session keeps static header in flex flow')
     assert.ok(normalPlain.contentTop >= normalPlain.headerBottom - 1, 'normal non-partner session content starts below header')
     assert.equal(normalPlain.contentRadius, '16px 0px 0px 16px', 'normal non-partner session preserves macOS 16px rounded card')
+
+    // 6. P1: prefers-reduced-transparency: reduce, prefers-contrast: more, and both combined MUST beat dark & light motion wallpaper rules on all 4 surfaces (including .kode-pg-tools::before, tray, and utilities).
+    const a11yModes = [
+      { label: 'reduce', features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }], expectBorder: false },
+      { label: 'more', features: [{ name: 'prefers-contrast', value: 'more' }], expectBorder: true },
+      { label: 'reduce+more', features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }, { name: 'prefers-contrast', value: 'more' }], expectBorder: true },
+    ]
+    for (const mode of a11yModes) {
+      await cdp('Emulation.setEmulatedMedia', { features: mode.features })
+      for (const theme of ['dark', 'light']) {
+        const expectedBg = theme === 'dark' ? 'rgb(35, 35, 36)' : 'rgb(255, 255, 255)'
+        const expectedBorder = theme === 'dark' ? 'rgb(148, 163, 184)' : 'rgb(97, 102, 107)'
+        const audit = await evaluate(`(() => {
+          window.renderScene({ theme: ${JSON.stringify(theme)}, phase: 'active', partner: true, scene: true, motion: true, openTrays: true });
+          document.body.offsetHeight;
+          for (const a of document.getAnimations()) { if ('transitionProperty' in a) a.finish(); }
+          const read = (el, pseudo) => {
+            const s = getComputedStyle(el, pseudo);
+            return { bg: s.backgroundColor, backdrop: s.backdropFilter, borderColor: s.borderTopColor, borderWidth: parseFloat(s.borderTopWidth) || 0 };
+          };
+          return {
+            left: read(document.querySelector('.kode-pg-left')),
+            toolsBefore: read(document.querySelector('.kode-pg-tools'), '::before'),
+            tray: read(document.querySelector('#pg-tray')),
+            utilities: read(document.querySelector('#pg-utilities')),
+          };
+        })()`)
+        for (const [surface, st] of Object.entries(audit)) {
+          const parsed = parseCssColor(st.bg)
+          assert.equal(st.backdrop, 'none', `${theme} motion + ${mode.label}: ${surface} disables backdrop-filter`)
+          assert.equal(parsed?.a, 1, `${theme} motion + ${mode.label}: ${surface} lifts to 100% solid fill (got ${st.bg})`)
+          assert.equal(st.bg, expectedBg, `${theme} motion + ${mode.label}: ${surface} uses solid layer-1 token`)
+          if (mode.expectBorder) {
+            assert.ok(st.borderWidth >= 1, `${theme} motion + ${mode.label}: ${surface} keeps >=1px high-contrast border`)
+            assert.equal(st.borderColor, expectedBorder, `${theme} motion + ${mode.label}: ${surface} uses --kode-a11y-border (got ${st.borderColor})`)
+          }
+        }
+      }
+    }
+    await cdp('Emulation.setEmulatedMedia', { features: [] })
+
+    // 7. P2: Real worst-case video frame + real .kode-scene-video[data-scene-mode="motion"]::after scrim composited PNG pixel contrast audit.
+    const worstCases = [
+      { label: 'light+blackFrame(whiteLayer)', theme: 'light', videoFrameBg: '#000000', layer1: null, minRatio: 4.8 },
+      { label: 'light+blackFrame(baseLayer)', theme: 'light', videoFrameBg: '#000000', layer1: 'rgb(245, 246, 250)', minRatio: 4.5 },
+      { label: 'dark+whiteFrame(layer1)', theme: 'dark', videoFrameBg: '#ffffff', layer1: null, minRatio: 4.8 },
+    ]
+    for (const wc of worstCases) {
+      const info = await evaluate(`(() => {
+        window.renderScene({
+          theme: ${JSON.stringify(wc.theme)},
+          phase: 'active',
+          partner: true,
+          scene: true,
+          motion: true,
+          opacity: '24%',
+          layer1: ${JSON.stringify(wc.layer1)},
+          videoFrameBg: ${JSON.stringify(wc.videoFrameBg)},
+        });
+        document.body.offsetHeight;
+        for (const a of document.getAnimations()) { if ('transitionProperty' in a) a.finish(); }
+        const probe = document.getElementById('pg-left-probe').getBoundingClientRect();
+        return {
+          probeX: Math.round((probe.left + probe.right) / 2),
+          probeY: Math.round((probe.top + probe.bottom) / 2),
+          nameColor: getComputedStyle(document.querySelector('.kode-pg-name')).color,
+          awaitingColor: getComputedStyle(document.querySelector('.kode-pg-status[data-tone="awaiting"]')).color,
+          runningColor: getComputedStyle(document.querySelector('.kode-pg-status[data-tone="running"]')).color,
+          delegatingColor: getComputedStyle(document.querySelector('.kode-pg-status[data-tone="delegating"]')).color,
+        };
+      })()`)
+      const actualPillBg = await capturePixel(info.probeX, info.probeY)
+      for (const [tokenName, fgCss] of [
+        ['name', info.nameColor],
+        ['awaiting', info.awaitingColor],
+        ['running', info.runningColor],
+        ['delegating', info.delegatingColor],
+      ]) {
+        const fgRgb = parseCssColor(fgCss)
+        assert.ok(fgRgb, `${wc.label}: parsed ${tokenName} color (${fgCss})`)
+        const ratio = contrastRatioRgb(fgRgb, actualPillBg)
+        assert.ok(ratio >= wc.minRatio, `${wc.label}: ${tokenName} (${fgCss}) vs composited pill bg ${JSON.stringify(actualPillBg)} must be >= ${wc.minRatio}:1 (got ${ratio}:1)`)
+      }
+    }
   } finally {
     try { ws?.close() } catch {}
     await chrome.close()
