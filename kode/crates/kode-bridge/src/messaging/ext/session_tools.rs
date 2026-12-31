@@ -1281,8 +1281,9 @@ pub(super) async fn partner_dispatch_inner(
         messaging_session_id: None,
         updated_at_ms: 0,
     };
-    if mode == "task" && local_target {
-        let create = pa_child_args(key, &target.bot_id, &target.name, &content, &lineage.chain, worktree, Some(args));
+    if local_target && (mode == "task" || target.main_session_id.is_none()) {
+        let mut create = pa_child_args(key, &target.bot_id, &target.name, &content, &lineage.chain, worktree, Some(args));
+        if mode == "ask" { create["bot_session_mode"] = json!("main"); }
         let mut created = exec_sessions_create(hub, ctx, caller, owner.as_ref(), &create, Some("default")).await?;
         contact.dispatch_id = created["message_id"].as_str().unwrap_or(key).into();
         contact.target_session_id = created["runtime_session_id"].as_u64().map(|id| id.to_string());
@@ -1440,11 +1441,13 @@ pub(super) async fn list(
         tools.push(json!({
             "name":"pa_team_propose","description":"Submit a team evolution proposal for user approval.",
             "inputSchema":{"type":"object","properties":{
-                "evolution_action":{"type":"string","enum":["evolve_partner_memory","tune_partner_config","tune_delegation_role","create_partner"]},
+                "evolution_action":{"type":"string","enum":["evolve_partner_memory","tune_partner_config","tune_delegation_role","create_partner","equip_partner","archive_partner"]},
                 "title":{"type":"string"},"evidence":{"type":"string"},"idempotency_key":{"type":"string"},
                 "bot_id":{"type":"string"},"rule":{"type":"string"},"name":{"type":"string"},
                 "backend_key":{"type":"string"},"tagline":{"type":"string"},"model":{"type":"string"},
-                "system_prompt":{"type":"string"},
+                "system_prompt":{"type":"string"},"gap_reason":{"type":"string","description":"Required for create_partner. Explain why equip_partner cannot cover this gap."},
+                "allow_overlap":{"type":"boolean"},"outbound":{"enum":["draft","direct"]},
+                "delegation":{"oneOf":[{"const":"inherit"},{"type":"object"}]},
                 "scope":{"enum":["global","bot"]},"inherit":{"type":"boolean"},
                 "role_id":{"type":"string"},"profile_id":{"type":"string"},"agent":{"type":"string"},
                 "description":{"type":"string"},"enabled":{"type":"boolean"},
@@ -1453,6 +1456,15 @@ pub(super) async fn list(
                 "dedup_key":{"type":"string"},"cooldown_ms":{"type":"integer"}
             },"required":["evolution_action","title","evidence","idempotency_key"]}
         }));
+        let properties = &mut tools.last_mut().unwrap()["inputSchema"]["properties"];
+        for key in ["bot_ids","workspaces","skills","add_skills","remove_skills","add_workspaces","remove_workspaces","remove_schedules"] {
+            properties[key] = json!({"type":"array","items":{"type":"string"}});
+        }
+        for key in ["schedules","upsert_schedules"] {
+            properties[key] = json!({"type":"array","items":{"type":"object","properties":{
+                "name":{"type":"string"},"cron":{"type":"string"},"instructions":{"type":"string"},
+                "schedule_id":{"type":"string"},"enabled":{"type":"boolean"}},"required":["name","cron","instructions"]}});
+        }
         tools.push(json!({
             "name":"pa_fleet_snapshot","description":"Read-only fleet portrait: local and cross-device partners (persona, workspaces, skills, connectors, delegation, online main session, load and role_eval performance), global/partner delegationRoles, backend model catalogs with supportedReasoningEfforts, and quota pressure/reset/429 state.",
             "inputSchema":{"type":"object","properties":{

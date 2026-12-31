@@ -794,10 +794,25 @@ impl Store {
         &self,
         key: &str,
         value: &Value,
+        schedules: Option<(&[WatchRecord], &[WatchRecord])>,
         outgoing: Option<(&[String; 3], &kode_relay_protocol::PaGlobalProposal)>,
     ) -> Result<()> {
         let mut db = self.db.lock();
         let tx = db.transaction()?;
+        if let Some((before,after)) = schedules.filter(|(a,b)|a!=b) {
+            for w in before {
+                anyhow::ensure!(tx.execute("DELETE FROM bot_watches WHERE id=?1 AND bot=?2 AND updated=?3",
+                    params![w.id,w.bot,w.updated])? == 1, "Schedule changed");
+            }
+            for w in after {
+                tx.execute("INSERT INTO bot_watches VALUES(?1,?2,?3,?4,?5,?5)",
+                    params![w.id,w.bot,serde_json::to_string(&w.spec)?,w.enabled,w.updated])?;
+                if !before.contains(w) {
+                    tx.execute("INSERT INTO ext_state VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        params![format!("schedule:{}",w.id),crate::now_ms().to_string()])?;
+                }
+            }
+        }
         tx.execute(
             "INSERT INTO ext_state VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![key, serde_json::to_string(value)?],

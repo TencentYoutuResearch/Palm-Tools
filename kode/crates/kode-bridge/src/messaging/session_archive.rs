@@ -379,7 +379,7 @@ impl Drop for ArchiveGuard<'_> {
     }
 }
 
-async fn local(
+pub(super) async fn local(
     hub: &Hub,
     source: &Address,
     session: &str,
