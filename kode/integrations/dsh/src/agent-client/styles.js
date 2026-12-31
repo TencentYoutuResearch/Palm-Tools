@@ -3503,6 +3503,9 @@ html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] > [class$=
 [data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]) [data-conversation-scroll]{
   padding-top:var(--kode-pg-scroll-top,66px);
   scroll-padding-top:var(--kode-pg-scroll-pad-top,72px);
+}
+/* Scope top scroll-fade mask out of settings/preview views so [data-conversation-scroll] does not become a backdrop root blocking .kode-bot-settings-topbar / .kode-preview-glass blur over wallpaper. */
+[data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]) [data-conversation-scroll]:not(:has(.kode-bot-settings-view, .kode-preview-glass)){
   -webkit-mask-image:linear-gradient(to bottom,transparent 0px,transparent 14px,rgba(0,0,0,.32) 40px,#000 var(--kode-pg-scroll-top,66px));
   mask-image:linear-gradient(to bottom,transparent 0px,transparent 14px,rgba(0,0,0,.32) 40px,#000 var(--kode-pg-scroll-top,66px));
 }

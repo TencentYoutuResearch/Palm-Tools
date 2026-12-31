@@ -205,7 +205,7 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.match(css, /\.kode-pg-island\{[^}]*-webkit-app-region:no-drag;/, 'glass islands opt out of macOS drag')
   assert.match(css, /--kode-pg-header-height:56px;/, 'compact/narrow tier defines 56px header height variable')
   assert.match(css, /--kode-pg-header-height:54px;/, 'ultra tier defines 54px header height variable')
-  assert.match(css, /mask-image:linear-gradient\(to bottom,transparent 0px,transparent 14px,rgba\(0,0,0,\.32\) 40px,#000 var\(--kode-pg-scroll-top,66px\)\);/, 'applies top scroll mask fade to prevent prose bleed-through')
+  assert.match(css, /\[data-conversation-scroll\]:not\(:has\(\.kode-bot-settings-view,\s*\.kode-preview-glass\)\)\{[^}]*mask-image:linear-gradient\(to bottom,transparent 0px,transparent 14px,rgba\(0,0,0,\.32\) 40px,#000 var\(--kode-pg-scroll-top,66px\)\);/, 'applies top scroll mask fade to chat scrollport while keeping settings/preview subtrees free of backdrop-root isolation')
   assert.match(css, /\.kode-bot-settings-view\{[^}]*height:auto;[^}]*overflow:visible;/, 'removes nested scroll container on .kode-bot-settings-view to eliminate double sticky offset')
   assert.match(css, /\.kode-bot-settings-topbar\{[^}]*top:4px;/, 'pins .kode-bot-settings-topbar at top:4px inside padded scrollport')
   assert.match(css, /\[data-conversation-scroll\] \[data-chat-aside\] \[data-session-panel\]\{[^}]*top:0;/, 'removes double top offset on [data-session-panel] inside sticky [data-chat-aside]')
@@ -1020,12 +1020,12 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
     </style></head><body><div id="root"><div data-slot="root" id="mount"></div></div><script>
       const SAKURA = ${JSON.stringify(sakuraUrl)};
       const TABS = ${JSON.stringify(prodSettingsTabs)};
-      window.renderRealDom = ({ theme = 'dark', collapsed = false, scene = true, motion = false, mode = 'chat', scrollTop = 0 }) => {
+      window.renderRealDom = ({ theme = 'dark', collapsed = false, scene = true, motion = false, striped = false, mode = 'chat', scrollTop = 0 }) => {
         document.body.toggleAttribute('data-ds-dark-theme', theme === 'dark');
         const settingsHtml = \`
           <div class="kode-settings-main kode-bot-settings-view">
             <div class="kode-settings-page kode-agent-settings kode-bot-settings">
-              <header class="kode-bot-settings-topbar" style="background:rgb(36,40,51);backdrop-filter:none;-webkit-backdrop-filter:none">
+              <header class="kode-bot-settings-topbar">
                 <div class="kode-bot-brand-left"><div class="kode-bot-brand-meta"><div class="kode-bot-brand-title"><h2>小奏 · Kode</h2></div><p class="kode-bot-brand-sub">伙伴设置</p></div></div>
                 <div class="kode-bot-top-actions"><button type="button">保存更改</button></div>
               </header>
@@ -1034,7 +1034,10 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
                   \${TABS.map(([id, label], idx) => \`<button type="button" data-tab-id="\${id}" \${idx === 0 ? 'aria-current="page"' : ''}>\${label}</button>\`).join('')}
                 </nav>
               </div>
-              <section class="kode-settings-section kode-bot-settings-pane"><div class="tall-body"></div></section>
+              <section class="kode-settings-section kode-bot-settings-pane">
+                \${striped ? '<div style="height:260px;background:repeating-linear-gradient(90deg,#ff0066 0px,#ff0066 6px,#00ffff 6px,#00ffff 12px)"></div>' : ''}
+                <div class="tall-body"></div>
+              </section>
             </div>
           </div>\`;
         const chatHtml = \`
@@ -1079,7 +1082,7 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
                         <div data-conversation-content="" data-conversation-variant="main"
                           \${scene ? 'data-kode-scene=""' : ''}
                           \${motion ? 'data-kode-scene-motion=""' : ''}
-                          style="\${scene ? \`--kode-scene-image:url('\${SAKURA}');--kode-scene-opacity:100%;\` : ''}">
+                          style="\${striped ? 'background:repeating-linear-gradient(90deg,#ff0066 0px,#ff0066 6px,#00ffff 6px,#00ffff 12px);' : (scene ? \`--kode-scene-image:url('\${SAKURA}');--kode-scene-opacity:100%;\` : '')}">
                           \${motion ? '<div class="kode-scene-video" data-scene-mode="motion" style="background:#ec4899"></div>' : ''}
                           <div data-slot="conversation.hero.frame" style="display:contents">
                             <div data-conversation-scroll="">
@@ -1128,10 +1131,14 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
           leftIslandBg: getComputedStyle(leftIsland).backgroundColor,
           toolsBeforeBg: getComputedStyle(toolsIsland, '::before').backgroundColor,
           scrollMask: scrollStyle.maskImage || scrollStyle.webkitMaskImage || '',
+          scrollHeight: scroller.scrollHeight,
+          clientHeight: scroller.clientHeight,
+          scrollTop: scroller.scrollTop,
           panel: rect(document.querySelector('[data-session-panel]')),
           aside: rect(document.querySelector('[data-chat-aside]')),
           settingsViewOverflow: settingsView ? getComputedStyle(settingsView).overflowY : null,
           settingsTopbar: rect(settingsTopbar),
+          settingsTopbarBackdrop: settingsTopbar ? getComputedStyle(settingsTopbar).backdropFilter : null,
           settingsNav: rect(settingsNav),
           settingsTabCount: settingsNav ? settingsNav.children.length : 0,
           identityHit,
@@ -1143,33 +1150,57 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
     await cdp('Emulation.setDeviceMetricsOverride', { width: 1100, height: 620, deviceScaleFactor: 1, mobile: false })
     await cdp('Page.setDocumentContent', { frameId: pageTarget.id, html })
 
-    const capturePixel = async (x, y) => {
+    const capturePng = async () => {
       await evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
       const { data } = await cdp('Page.captureScreenshot', { format: 'png' })
-      return decodePngPixel(Buffer.from(data, 'base64'), x, y)
+      return Buffer.from(data, 'base64')
+    }
+    const capturePixel = async (x, y) => decodePngPixel(await capturePng(), x, y)
+    const scanlineRedVariance = (pngBuf, x0, x1, y) => {
+      const reds = []
+      for (let x = x0; x <= x1; x++) reds.push(decodePngPixel(pngBuf, x, y).r)
+      const mean = reds.reduce((sum, v) => sum + v, 0) / reds.length
+      return +(reds.reduce((sum, v) => sum + (v - mean) ** 2, 0) / reds.length).toFixed(2)
     }
 
-    // 1. #4 Partner Settings 9 Tabs: scrollTop = 0 and scrollTop = 200
-    const settingsAt0 = await evaluate('window.renderRealDom({ theme: "dark", mode: "settings", scrollTop: 0 })')
+    // 1. #4 Partner Settings 9 Tabs + P2 real backdrop-filter blur over striped wallpaper & scrolled content
+    const settingsAt0 = await evaluate('window.renderRealDom({ theme: "dark", mode: "settings", scene: false, striped: true, scrollTop: 0 })')
+    assert.ok(settingsAt0.scrollHeight > settingsAt0.clientHeight, `#4 scrollTop=0: settings scrollport is scrollable (${settingsAt0.scrollHeight} > ${settingsAt0.clientHeight})`)
+    assert.equal(settingsAt0.scrollTop, 0, '#4 scrollTop=0: scrollTop is 0')
+    assert.equal(settingsAt0.scrollMask, 'none', '#4: settings view drops scrollport mask-image so [data-conversation-scroll] is not a backdrop root')
     assert.equal(settingsAt0.settingsViewOverflow, 'visible', '#4: .kode-bot-settings-view disables nested overflow scroll')
     assert.equal(settingsAt0.settingsTabCount, 9, '#4: all 9 production BOT_SETTINGS_TABS render')
+    assert.match(settingsAt0.settingsTopbarBackdrop, /blur\(12px\)/, '#4: .kode-bot-settings-topbar keeps live backdrop-filter: blur(12px)')
     assert.ok(settingsAt0.settingsTopbar.top >= settingsAt0.leftIsland.bottom + 14, `#4 scrollTop=0: settings topbar (${settingsAt0.settingsTopbar.top}) clears floating island bottom (${settingsAt0.leftIsland.bottom})`)
     assert.ok(settingsAt0.settingsNav.top >= settingsAt0.settingsTopbar.bottom, `#4 scrollTop=0: 9-tab nav (${settingsAt0.settingsNav.top}) is completely uncovered by settings topbar bottom (${settingsAt0.settingsTopbar.bottom})`)
     assert.equal(settingsAt0.identityHit, true, '#4 scrollTop=0: elementFromPoint hits <button>身份</button>')
 
-    const settingsAt200 = await evaluate('window.renderRealDom({ theme: "dark", mode: "settings", scrollTop: 200 })')
+    const settingsAt0Png = await capturePng()
+    const rawStripeVar = scanlineRedVariance(settingsAt0Png, Math.round(settingsAt0.settingsTopbar.left + 260), Math.round(settingsAt0.settingsTopbar.left + 380), Math.round(settingsAt0.settingsTopbar.bottom + 6))
+    const blurredTopbarVar0 = scanlineRedVariance(settingsAt0Png, Math.round(settingsAt0.settingsTopbar.left + 260), Math.round(settingsAt0.settingsTopbar.left + 380), Math.round(settingsAt0.settingsTopbar.top + 28))
+    assert.ok(rawStripeVar >= 1000, `P2 backdrop-filter: unblurred striped wallpaper has high pixel variance (got ${rawStripeVar})`)
+    assert.ok(blurredTopbarVar0 <= 25 && blurredTopbarVar0 < rawStripeVar * 0.05, `P2 backdrop-filter (scrollTop=0): .kode-bot-settings-topbar genuinely blurs striped wallpaper behind [data-conversation-scroll] (raw=${rawStripeVar}, blurred=${blurredTopbarVar0})`)
+
+    const settingsAt200 = await evaluate('window.renderRealDom({ theme: "dark", mode: "settings", scene: false, striped: true, scrollTop: 200 })')
+    assert.ok(settingsAt200.scrollHeight > settingsAt200.clientHeight, `#4 scrollTop=200: settings scrollport is scrollable (${settingsAt200.scrollHeight} > ${settingsAt200.clientHeight})`)
+    assert.equal(settingsAt200.scrollTop, 200, '#4 scrollTop=200: scrollTop applied genuinely (200)')
     assert.equal(settingsAt200.settingsTopbar.top, settingsAt0.settingsTopbar.top, '#4 scrollTop=200: settings topbar stays rock-steady sticky without jumping')
     assert.ok(settingsAt200.settingsTopbar.top >= 66 && settingsAt200.settingsTopbar.top >= settingsAt200.leftIsland.bottom + 14, `#4 scrollTop=200: settings topbar (${settingsAt200.settingsTopbar.top}) never collides with floating island bottom (${settingsAt200.leftIsland.bottom})`)
-    const topbarTopPx = await capturePixel(settingsAt200.settingsTopbar.left + 80, settingsAt200.settingsTopbar.top + 4)
-    assert.ok(Math.abs(topbarTopPx.r - 36) <= 4 && Math.abs(topbarTopPx.g - 40) <= 4 && Math.abs(topbarTopPx.b - 51) <= 4, `#4 scrollTop=200: settings topbar top edge is 100% opaque (unmasked, got ${JSON.stringify(topbarTopPx)})`)
+    const settingsAt200Png = await capturePng()
+    const blurredTopbarVar200 = scanlineRedVariance(settingsAt200Png, Math.round(settingsAt200.settingsTopbar.left + 260), Math.round(settingsAt200.settingsTopbar.left + 380), Math.round(settingsAt200.settingsTopbar.top + 28))
+    assert.ok(blurredTopbarVar200 <= 25 && blurredTopbarVar200 < rawStripeVar * 0.05, `P2 backdrop-filter (scrollTop=200): .kode-bot-settings-topbar genuinely blurs scrolled striped content (raw=${rawStripeVar}, blurred=${blurredTopbarVar200})`)
 
     // 2. #6 (F3) Floating Session Panel inside sticky [data-chat-aside]: scrollTop = 0 and scrollTop = 200
     const panelAt0 = await evaluate('window.renderRealDom({ theme: "dark", mode: "chat", scrollTop: 0 })')
+    assert.ok(panelAt0.scrollHeight > panelAt0.clientHeight, `#6 (F3) scrollTop=0: chat scrollport is scrollable (${panelAt0.scrollHeight} > ${panelAt0.clientHeight})`)
+    assert.equal(panelAt0.scrollTop, 0, '#6 (F3) scrollTop=0: scrollTop is 0')
     const gapAt0 = panelAt0.panel.top - panelAt0.toolsIsland.bottom
     assert.ok(gapAt0 >= 15 && gapAt0 <= 22, `#6 (F3) scrollTop=0: session panel sits snug below floating island (gap=${gapAt0}px, top=${panelAt0.panel.top}, islandBottom=${panelAt0.toolsIsland.bottom})`)
     assert.ok(panelAt0.panel.bottom <= 620 - 152, `#6 (F3) scrollTop=0: session panel stops above composer (bottom=${panelAt0.panel.bottom})`)
 
     const panelAt200 = await evaluate('window.renderRealDom({ theme: "dark", mode: "chat", scrollTop: 200 })')
+    assert.ok(panelAt200.scrollHeight > panelAt200.clientHeight, `#6 (F3) scrollTop=200: chat scrollport is scrollable (${panelAt200.scrollHeight} > ${panelAt200.clientHeight})`)
+    assert.equal(panelAt200.scrollTop, 200, '#6 (F3) scrollTop=200: scrollTop applied genuinely (200)')
     assert.equal(panelAt200.panel.top, panelAt0.panel.top, `#6 (F3) scrollTop=200: session panel stays rock-steady with 0px jump (0->${panelAt0.panel.top}, 200->${panelAt200.panel.top})`)
     const panelTopPx = await capturePixel(panelAt200.panel.left + 40, panelAt200.panel.top + 4)
     assert.ok(Math.abs(panelTopPx.r - 32) <= 4 && Math.abs(panelTopPx.g - 36) <= 4 && Math.abs(panelTopPx.b - 46) <= 4, `#6 (F3) scrollTop=200: session panel top edge is 100% opaque (unmasked, got ${JSON.stringify(panelTopPx)})`)
@@ -1186,6 +1217,8 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
 
     // 4. #7 (F2) Scroll mask eliminates white text bleed-through in topbar gap while keeping wallpaper to y=0 & refined island opacities
     const bleedCheck = await evaluate('window.renderRealDom({ theme: "dark", collapsed: false, scene: true, motion: true, mode: "chat", scrollTop: 120 })')
+    assert.ok(bleedCheck.scrollHeight > bleedCheck.clientHeight, `#7 (F2): chat scrollport is scrollable (${bleedCheck.scrollHeight} > ${bleedCheck.clientHeight})`)
+    assert.equal(bleedCheck.scrollTop, 120, '#7 (F2): scrollTop applied genuinely (120)')
     assert.match(bleedCheck.scrollMask, /linear-gradient\(/, '#7 (F2): [data-conversation-scroll] applies top fade mask-image')
     const gapPx = await capturePixel(Math.round((bleedCheck.spacer.left + bleedCheck.spacer.right) / 2), 10)
     assert.ok(gapPx.r > 200 && gapPx.g < 110 && gapPx.b > 120, `#7 (F2): y=10 blank topbar gap shows pure sakura wallpaper with zero white prose bleed-through and zero black bar (got ${JSON.stringify(gapPx)})`)
