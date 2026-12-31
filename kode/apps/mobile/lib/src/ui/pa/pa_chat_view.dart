@@ -46,6 +46,7 @@ import '../theme.dart';
 
 import 'pa_entry_card.dart';
 import 'pa_quote.dart';
+import 'pa_system_input.dart';
 import 'pa_runtime_sheet.dart';
 
 class _PaTranscriptItem {
@@ -680,11 +681,16 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
         };
         break;
       case 'message':
+        final event = env.payload['role'] == 'user'
+            ? parsePaSystemInput(env.payload['text'] as String? ?? '', env.payload)
+            : null;
         final incoming = _PaTranscriptItem(
           key: 'm-${env.payload['id'] ?? env.ts}',
           type: 'message',
           ts: env.ts,
-          payload: visibleMessagePayload(env.payload),
+          payload: event?.kind != null
+              ? {'role': 'user', 'pa_event': event}
+              : visibleMessagePayload({...env.payload, if (event != null) 'text': event.text}),
           sessionId: env.sessionId,
           nodeId: env.nodeId,
         );
@@ -857,7 +863,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
       } else if (action == 'steer') {
         await api.steerQueuedMessage(id, item.id);
       } else {
-        var value = item.text;
+        var value = parsePaQueueItem(item).text;
         final text = await showDialog<String>(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -1570,7 +1576,9 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
             padding: const EdgeInsets.all(8),
             width: double.infinity,
             child: Text(
-              s.paPrivateSessionSubtitle,
+              merged.isEmpty
+                  ? '${s.paBlankContext}\n${s.paPrivateSessionSubtitle}'
+                  : s.paPrivateSessionSubtitle,
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,
             ),
@@ -1735,32 +1743,11 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                 ),
       composer: Column(mainAxisSize: MainAxisSize.min, children: [
         if (activeSessionId != null)
-          for (final item in fetched?.queuedInputs ?? const <QueuedInput>[])
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    item.text.isEmpty ? item.textPreview : item.text,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                for (final action in ['edit', 'steer', 'remove'])
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () =>
-                        _queueAction(activeSessionId, item, action),
-                    icon: Icon(
-                      action == 'edit'
-                          ? Icons.edit_outlined
-                          : action == 'steer'
-                          ? Icons.bolt
-                          : Icons.close,
-                      size: 17,
-                    ),
-                  ),
-              ],
-            ),
+          PaQueueTray(
+            key: ValueKey(activeSessionId),
+            items: fetched?.queuedInputs ?? const [],
+            onAction: (item, action) => _queueAction(activeSessionId, item, action),
+          ),
         if (privateId == null && offlineCount > 0)
           Text(
             s.paOfflineQueue(offlineCount),
@@ -2138,6 +2125,9 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
   Widget _buildItem(_PaTranscriptItem item, {int? turnDurationMs}) {
     switch (item.type) {
       case 'message':
+        if (item.payload['pa_event'] case final PaInput event) {
+          return PaSystemEventCard(event);
+        }
         if (item.payload['relay'] case final Map relay) {
           return Consumer(
             builder: (context, ref, _) {

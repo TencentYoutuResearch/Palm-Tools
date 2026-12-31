@@ -16,6 +16,8 @@ import '../../protocol/pa.dart';
 import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
 import '../glass.dart';
+import '../bots/bot_avatar.dart';
+import 'pa_system_input.dart';
 import 'unified_activity_feed.dart';
 import 'pa_quote.dart';
 import '../sessions/session_detail_screen.dart';
@@ -160,10 +162,6 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
         proposalsAsync.valueOrNull?.unsupported == true;
     final tasksPendingCount = ref.watch(activityProvider).valueOrNull?['summary']?['action_count'] as int? ?? paReviewCount(paUnsupported ? null : stateData, botTasks);
     final devices = stateData?.devices ?? const <PaDeviceSummary>[];
-    final collabs = paUnsupported || ref.watch(paIncognitoProvider) != null
-        ? const <PaCollabEntry>[]
-        : (stateData?.recentCollabs ?? const <PaCollabEntry>[]);
-
     final tasksLabel = tasksPendingCount > 0
         ? '${s.paTabTasks} $tasksPendingCount'
         : s.paTabTasks;
@@ -232,16 +230,6 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                       ? _PaUnsupportedCard(onRetry: _refreshAll)
                       : Column(
                           children: [
-                            if (collabs.isNotEmpty)
-                              PaCollabSummaryBar(
-                                collabs: collabs,
-                                onTap: () => showPaDispatchesSheet(
-                                  context,
-                                  items: paDispatchItemsFor(devices: devices),
-                                  collabs: collabs,
-                                  onOpenSession: _openSessionById,
-                                ),
-                              ),
                             Expanded(
                               child: PaChatStreamView(
                                 activityQuote: _activityQuote,
@@ -427,16 +415,31 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (showNewTopic && !incognito)
+                  IconButton(
+                    key: const ValueKey('pa-open-collaboration'),
+                    tooltip: s.paActiveDispatchesTitle,
+                    icon: const Icon(Icons.hub_outlined, size: 20),
+                    onPressed: () => showPaDispatchesSheet(
+                      context,
+                      devices: devices,
+                      items: paDispatchItemsFor(devices: devices),
+                      collabs: ref.read(paStateProvider).valueOrNull?.data?.recentCollabs ?? const [],
+                      onPartner: _commandPartnerInChat,
+                      onOpenSession: _openSessionById,
+                    ),
+                  ),
                 IconButton(
                   tooltip: s.alter.ego,
-                  icon: Icon(
-                    Icons.tune_rounded,
-                    color: colors.primary,
-                    size: 21,
-                  ),
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const PaAlterEgoScreen(),
+                  icon: Icon(Icons.tune_rounded, color: colors.primary, size: 21),
+                  onPressed: () => showModalBottomSheet<void>(
+                    context: context,
+                    isScrollControlled: true,
+                    useSafeArea: true,
+                    clipBehavior: Clip.antiAlias,
+                    builder: (_) => const FractionallySizedBox(
+                      heightFactor: .94,
+                      child: ScaffoldMessenger(child: PaAlterEgoScreen()),
                     ),
                   ),
                 ),
@@ -583,6 +586,8 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                 onTap: () => showPaDispatchesSheet(
                   context,
                   items: dispatchItems,
+                  devices: devices,
+                  collabs: result.data?.recentCollabs ?? const [],
                   onOpenSession: _openSessionById,
                 ),
               ),
@@ -722,7 +727,7 @@ class _PaDeviceCard extends StatelessWidget {
                     const SizedBox(width: 7),
                     Expanded(
                       child: Text(
-                        task.label,
+                        cleanPaSummary(task.label),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -767,7 +772,6 @@ class _PaPartnerRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
-    final dark = colors.brightness == Brightness.dark;
     final subtitle = partner.subtitle;
     final isBusy = partner.isBusy;
     final statusText = partner.busyTasks > 0
@@ -786,27 +790,7 @@ class _PaPartnerRow extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
         child: Row(
           children: [
-            Container(
-              width: 34,
-              height: 34,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: colors.primary.withValues(alpha: dark ? .18 : .11),
-                border: Border.all(
-                  color: colors.primary.withValues(alpha: dark ? .30 : .20),
-                  width: .7,
-                ),
-              ),
-              child: Text(
-                partner.initial,
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w700,
-                  color: colors.primary,
-                ),
-              ),
-            ),
+            BotAvatar(botId: partner.botId, size: 34),
             const SizedBox(width: 10),
             Expanded(
               child: Column(
