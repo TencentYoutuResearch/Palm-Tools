@@ -107,8 +107,9 @@
     }
     return Math.max(defaultVisibleLimit, activeCount)
   }
+  const runPanelTransition = fn => (typeof React !== 'undefined' && typeof React?.startTransition === 'function' ? React.startTransition(fn) : fn())
   /** One profile-card row, shared by 子任务与会话 and 子会话. */
-  function PanelAgentRow({ row, title, kind, onOpen, remove }) {
+  function PanelAgentRowInner({ row, title, kind, onOpen, remove }) {
     const directory = useWorkspaceDirectory(), roster = useBotsData(), statuses = useSessionStatuses()
     const byId = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
     const host = directory.current ?? 'local'
@@ -148,6 +149,7 @@
       preview: [title, [agent.name, model].filter(Boolean).join(' · '), [kind, panelStateLabels[state], relative].filter(Boolean).join(' · ')],
       actionLabel: kodeT('打开{kind}「{name}」', { kind, name: title }) })
   }
+  const PanelAgentRow = typeof React !== 'undefined' && typeof React?.memo === 'function' ? React.memo(PanelAgentRowInner) : PanelAgentRowInner
   function useSlotEntry(slots, seat, id) {
     const subscribe = useCallback(listener => slots.subscribe(seat, listener), [slots, seat])
     const getSnapshot = useCallback(() => slots.entries(seat).some(entry => entry.options.id === id), [slots, seat, id])
@@ -263,7 +265,11 @@
     const key = JSON.stringify([host, sessionId, cwd]), [snapshot, setSnapshotState] = useState(() => sessionGitCache.has(key) ? { key, git: getBoundedCache(sessionGitCache, key) } : null)
     const [branchDisclosure, setBranchDisclosure] = useState({ key: '', open: false })
     const branchOpen = branchDisclosure.key === key ? branchDisclosure.open : false
-    const setSnapshot = next => { setBoundedCache(sessionGitCache, next.key, next.git ?? null); if (cwd) setBoundedCache(sessionGitPresence, JSON.stringify([host, cwd]), Boolean(next.git?.root)); setSnapshotState(next) }
+    const setSnapshot = next => {
+      setBoundedCache(sessionGitCache, next.key, next.git ?? null)
+      if (cwd) setBoundedCache(sessionGitPresence, JSON.stringify([host, cwd]), Boolean(next.git?.root))
+      runPanelTransition(() => { setSnapshotState(next) })
+    }
     useEffect(() => {
       if (!sessionId) return
       const lifetime = new AbortController()
@@ -997,7 +1003,7 @@
             const response=await fetchHost('/api/kode/review-status?'+params,{credentials:'same-origin',signal:stop.signal},host)
             if (!response.ok) continue
             const states=await response.json()
-            if(active) setProvider(prior=>({host,states:{...(prior.host===host?prior.states:{}),...states}}))
+            if(active) runPanelTransition(() => setProvider(prior=>({host,states:{...(prior.host===host?prior.states:{}),...states}})))
           }
         } catch {} finally { busy=false }
       }
@@ -1220,16 +1226,18 @@
         const result = await requestTapdMetadata(sessionId, host, { refresh: forceRefresh })
         // Unmounted, superseded, another Host, or failed: keep what is on screen.
         if (!alive || mine !== latest || result.stale || result.error || result.host !== host) return
-        setMetadata(prior => {
-          const base = prior.key === key ? prior.rows : {}, rows = { ...base }
-          for (const [url, fields] of Object.entries(result.rows)) {
-            rows[url] = {
-              ...base[url],
-              ...fields,
-              ...('status' in fields ? { projectedStatus: snapshotAtFetch[url] } : {}),
+        runPanelTransition(() => {
+          setMetadata(prior => {
+            const base = prior.key === key ? prior.rows : {}, rows = { ...base }
+            for (const [url, fields] of Object.entries(result.rows)) {
+              rows[url] = {
+                ...base[url],
+                ...fields,
+                ...('status' in fields ? { projectedStatus: snapshotAtFetch[url] } : {}),
+              }
             }
-          }
-          return { key, rows }
+            return { key, rows }
+          })
         })
       }
       refreshRef.current = refresh
@@ -1793,9 +1801,9 @@
       void fetchHost(`${API}?session_id=${encodeURIComponent(sessionId)}&skills=1`, { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(8000)]) }, host)
         .then(async response => {
           const value = response.ok ? await parseHostJson(response) : null
-          if (!lifetime.signal.aborted) setState({ key, rows: value?.skills ?? [], error: response.ok ? '' : '技能暂不可用' })
+          if (!lifetime.signal.aborted) runPanelTransition(() => setState({ key, rows: value?.skills ?? [], error: response.ok ? '' : '技能暂不可用' }))
         })
-        .catch(() => { if (!lifetime.signal.aborted) setState({ key, rows: [], error: '' }) })
+        .catch(() => { if (!lifetime.signal.aborted) runPanelTransition(() => setState({ key, rows: [], error: '' })) })
       return () => lifetime.abort()
     }, [key, host, sessionId])
     const rows = state.key === key ? state.rows : null

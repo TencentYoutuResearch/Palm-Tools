@@ -448,10 +448,12 @@ test('headless Chrome Emulation.setEmulatedMedia disables blur/translucent glass
       const paPage = document.getElementById('pa-page')
       const paChat = document.getElementById('pa-chat')
       if (${motion}) {
+        document.body.setAttribute('data-kode-scene-motion', '')
         conv.setAttribute('data-kode-scene-motion', 'true')
         paPage.setAttribute('data-kode-scene-motion', 'true')
         paChat.setAttribute('data-kode-scene-motion', 'true')
       } else {
+        document.body.removeAttribute('data-kode-scene-motion')
         conv.removeAttribute('data-kode-scene-motion')
         paPage.removeAttribute('data-kode-scene-motion')
         paChat.removeAttribute('data-kode-scene-motion')

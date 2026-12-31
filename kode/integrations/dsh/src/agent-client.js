@@ -99,7 +99,12 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       if (document.documentElement?.hasAttribute?.('data-windows-titlebar')) return
       const SLOT_ROOT_SELECTOR = '[data-slot="root"]'
       const FRAME_SELECTOR = '[data-slot="root"] > [class$="_frame"]'
-      let slotRoot = null, frame = null, frameObserver = null, rootObserver = null, mountObserver = null
+      let slotRoot = null, frame = null, frameObserver = null, rootObserver = null, mountObserver = null, syncRafId = 0
+      const cancelScheduledSync = () => {
+        if (!syncRafId) return
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(syncRafId)
+        syncRafId = 0
+      }
       const sync = () => {
         const next = parseFloatingSidebarExpandedWidth(frame)
         if (!next) return
@@ -107,14 +112,26 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
           frame.style.setProperty('--kode-float-sidebar-expanded-width', next)
         }
       }
+      const scheduleSync = () => {
+        if (typeof requestAnimationFrame !== 'function') {
+          sync()
+          return
+        }
+        if (syncRafId) return
+        syncRafId = requestAnimationFrame(() => {
+          syncRafId = 0
+          sync()
+        })
+      }
       const attachFrame = target => {
         if (target === frame) return
+        cancelScheduledSync()
         frameObserver?.disconnect()
         frameObserver = null
         frame = target || null
         if (!frame) return
         sync()
-        frameObserver = new MutationObserver(sync)
+        frameObserver = new MutationObserver(scheduleSync)
         frameObserver.observe(frame, { attributes: true, attributeFilter: ['style', 'data-sidebar-collapsed', 'data-sidebar-drawer'] })
       }
       const syncFromRoot = () => {
@@ -141,6 +158,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         mountObserver.observe(document.body || document.documentElement, { childList: true, subtree: true })
       }
       return () => {
+        cancelScheduledSync()
         frameObserver?.disconnect()
         rootObserver?.disconnect()
         mountObserver?.disconnect()

@@ -5954,6 +5954,14 @@
     const paHasScene = Boolean(!incognito && (paBgImage || paBgVideo))
     const paShowVideo = Boolean(paHasScene && paBgVideo && (paBgDisplay === 'motion' || !paBgImage))
     const paMotionActive = Boolean(paShowVideo && paBgDisplay === 'motion')
+    const paMotionOwnerRef = useRef(null)
+    if (!paMotionOwnerRef.current) paMotionOwnerRef.current = {}
+    const paChatMotionActive = Boolean(activeTab === 'chat' && paMotionActive)
+    useEffect(() => {
+      if (typeof setBodySceneMotionActive !== 'function') return undefined
+      setBodySceneMotionActive(paMotionOwnerRef.current, paChatMotionActive)
+      return () => { setBodySceneMotionActive(paMotionOwnerRef.current, false) }
+    }, [paChatMotionActive])
     const botNameFor = task => botsSnap?.data?.bots?.find(bot => bot.id === task.bot)?.name ?? task.bot ?? paIdentity.name
     const displayModelName = modelCatalog.options.find(opt => opt.id === (streamState.latestModel || effectiveModel))?.label
       || streamState.latestModel

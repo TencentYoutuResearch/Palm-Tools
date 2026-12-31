@@ -111,10 +111,11 @@
     const partnerVisualState = typeof useBotAvatarStatus === 'function' ? useBotAvatarStatus(bot, Boolean(bot && isPartnerMain)) : 'idle'
 
     // Observe ONLY the full outer row width, never a self-shrinking child container.
+    // Only commit state when crossing a widthTier boundary to avoid per-pixel re-renders during drag/resize.
     const rowRef = useRef(null)
     const toolsRef = useRef(null)
     const segRef = useRef(null)
-    const [rowWidth, setRowWidth] = useState(null)
+    const [tier, setTier] = useState('full')
     const [moreOpen, setMoreOpen] = useState(false)
     const [overflowOpen, setOverflowOpen] = useState(false)
 
@@ -123,19 +124,22 @@
       if (!row || typeof ResizeObserver === 'undefined') return
       const start = typeof React.startTransition === 'function' ? React.startTransition : fn => fn()
       const observer = new ResizeObserver(entries => {
-        start(() => {
-          for (const entry of entries) {
-            const box = Array.isArray(entry.borderBoxSize) ? entry.borderBoxSize[0] : entry.borderBoxSize
-            const next = Math.round(box?.inlineSize ?? entry.contentRect?.width ?? 0)
-            if (next > 0) setRowWidth(prev => (prev === next ? prev : next))
-          }
-        })
+        let nextTier = null
+        for (const entry of entries) {
+          const box = Array.isArray(entry.borderBoxSize) ? entry.borderBoxSize[0] : entry.borderBoxSize
+          const next = Math.round(box?.inlineSize ?? entry.contentRect?.width ?? 0)
+          if (next > 0) nextTier = layout ? layout.widthTier(next) : 'full'
+        }
+        if (nextTier !== null) {
+          start(() => {
+            setTier(prev => (prev === nextTier ? prev : nextTier))
+          })
+        }
       })
       observer.observe(row, { box: 'border-box' })
       return () => observer.disconnect()
-    }, [])
+    }, [layout])
 
-    const tier = layout ? layout.widthTier(rowWidth) : 'full'
     const fold = layout ? layout.foldMode(tier) : { foldActions: false, foldUtilities: false, compactParent: false, maxSegTabs: 2 }
     const hasFoldedTools = Boolean(fold.foldActions || fold.foldUtilities)
 
@@ -208,7 +212,9 @@
     const handleSelectView = useCallback(viewId => {
       setMoreOpen(false)
       setOverflowOpen(false)
-      selectView?.(viewId)
+      const commit = () => { selectView?.(viewId) }
+      if (typeof React.startTransition === 'function') React.startTransition(commit)
+      else commit()
     }, [selectView])
 
     const handleSegKeyDown = useCallback(event => {

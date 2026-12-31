@@ -1564,6 +1564,44 @@
     }
     return { avatarId: null, authoritative: authoritativeSettled, hintUsed: false, deferPartnerMain: false, source: 'none' }
   }
+  const bodySceneMotionOwners = new Set()
+  let bodySceneMotionClearTimer = null
+  let bodySceneMotionClearKind = null
+  function cancelBodySceneMotionClear(win) {
+    if (bodySceneMotionClearTimer === null) return
+    const handle = bodySceneMotionClearTimer
+    const kind = bodySceneMotionClearKind
+    bodySceneMotionClearTimer = null
+    bodySceneMotionClearKind = null
+    if (kind === 'raf') (win?.cancelAnimationFrame ?? globalThis.cancelAnimationFrame)?.(handle)
+    else (win?.clearTimeout ?? globalThis.clearTimeout)?.(handle)
+  }
+  function setBodySceneMotionActive(owner, active, doc = (typeof document !== 'undefined' ? document : null)) {
+    const body = doc?.body
+    if (!owner || !body) return
+    const win = doc?.defaultView ?? (typeof window !== 'undefined' ? window : null)
+    if (active) {
+      cancelBodySceneMotionClear(win)
+      bodySceneMotionOwners.add(owner)
+      if (!body.hasAttribute('data-kode-scene-motion')) body.setAttribute('data-kode-scene-motion', '')
+      return
+    }
+    bodySceneMotionOwners.delete(owner)
+    if (bodySceneMotionOwners.size > 0 || bodySceneMotionClearTimer !== null) return
+    const finalize = () => {
+      bodySceneMotionClearTimer = null
+      bodySceneMotionClearKind = null
+      if (bodySceneMotionOwners.size === 0) body.removeAttribute('data-kode-scene-motion')
+    }
+    const raf = win?.requestAnimationFrame ?? (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null)
+    if (typeof raf === 'function') {
+      bodySceneMotionClearKind = 'raf'
+      bodySceneMotionClearTimer = raf(finalize)
+    } else {
+      bodySceneMotionClearKind = 'timeout'
+      bodySceneMotionClearTimer = setTimeout(finalize, 0)
+    }
+  }
   function ConversationBackground({ sessionId, sessions }) {
     const { data } = useDirectory(sessionId, sessions), library = useAvatarLibrary(), [display] = useBackgroundPreference(), directory = useWorkspaceDirectory()
     const host = (typeof transport === 'object' && transport?.current) || directory.current || 'local'
@@ -1713,17 +1751,27 @@
     }, [root, activeBackground, video])
     const showVideo = root && video && !avatarState.deferPartnerMain && (display === 'motion' || !activeBackground)
     const sceneMotionActive = Boolean(showVideo && display === 'motion')
+    const motionOwnerRef = useSceneRef(null)
+    if (!motionOwnerRef.current) motionOwnerRef.current = {}
     useSceneLayoutEffect(() => {
       if (!root) return
-      if (sceneMotionActive) root.setAttribute('data-kode-scene-motion', '')
-      else root.removeAttribute('data-kode-scene-motion')
+      const doc = root.ownerDocument
+      if (sceneMotionActive) {
+        root.setAttribute('data-kode-scene-motion', '')
+        setBodySceneMotionActive(motionOwnerRef.current, true, doc)
+      } else {
+        root.removeAttribute('data-kode-scene-motion')
+        setBodySceneMotionActive(motionOwnerRef.current, false, doc)
+      }
     }, [root, sceneMotionActive])
     useSceneLayoutEffect(() => {
       if (!root) return
+      const doc = root.ownerDocument
       return () => {
         root.style.removeProperty('--kode-scene-image')
         root.removeAttribute('data-kode-scene')
         root.removeAttribute('data-kode-scene-motion')
+        setBodySceneMotionActive(motionOwnerRef.current, false, doc)
       }
     }, [root])
     const activeNavId = typeof activeWallpaperTiming === 'object' && activeWallpaperTiming?.key === sessionSceneKey
