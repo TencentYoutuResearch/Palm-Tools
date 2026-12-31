@@ -178,6 +178,7 @@ test('host kode_sessions_list(view=catalog) and kode_sessions_create route bot r
           bot_session_mode: 'main',
           delegation_chain: ['bot_arch_00', 'bot_design_01'],
           message_id: 'msg-main-1',
+          short_id: '0123456789',
           delivery_status: 'queued',
         })
       }
@@ -307,6 +308,7 @@ test('host kode_sessions_list(view=catalog) and kode_sessions_create route bot r
     }, { agent })
     assert.equal(mainResult.status, 'delivered')
     assert.equal(mainResult.delivered_to_main, true)
+    assert.equal(mainResult.short_id, '0123456789')
     assert.equal(mainResult.bot_session_mode, 'main')
     assert.equal(mainResult.address.session_id, 'session-bot-main-1')
     assert.equal(calls.at(-1).arguments.bot_id, 'bot_design_01')

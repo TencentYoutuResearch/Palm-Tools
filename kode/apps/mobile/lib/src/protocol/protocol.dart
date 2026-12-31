@@ -319,6 +319,7 @@ class SessionImageRef {
 
 /// 协议 §4.1 / §5.3 session 对象。
 class QueuedInput {
+  final Map<String, dynamic> meta;
   final String id;
   final String text;
   final String textPreview;
@@ -326,6 +327,7 @@ class QueuedInput {
   final Object? createdAt;
 
   const QueuedInput.fromFields({
+    this.meta = const {},
     required this.id,
     required this.text,
     required this.textPreview,
@@ -335,6 +337,11 @@ class QueuedInput {
 
   factory QueuedInput.fromJson(Map<String, dynamic> json) =>
       QueuedInput.fromFields(
+        meta: {
+          if (json['meta'] case final Map meta) ...Map<String, dynamic>.from(meta),
+          for (final key in ['pa_system', 'source_kind'])
+            if (json.containsKey(key)) key: json[key],
+        },
         id: json['id'] as String,
         text: json['text'] as String? ?? '',
         textPreview:

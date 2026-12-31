@@ -64,6 +64,8 @@
     evolve_partner_memory: '伙伴记忆进化',
     tune_partner_config: '伙伴配置调优',
     create_partner: '新建伙伴提案',
+    equip_partner: '增强伙伴能力',
+    archive_partner: '归档伙伴',
     verification_dod: '验证规则补丁',
     delegation_route_revision: '路由规则修订',
     evolution_revert_or_tune: '进化回滚 / 调优',
@@ -2610,7 +2612,16 @@
     const evolution = inner?.evolution && typeof inner.evolution === 'object' ? inner.evolution : null
     if (evolution) {
       const rows = []
-      if (evolution.action) rows.push({ key: 'action', value: String(evolution.action) })
+      if (evolution.evolution_action || evolution.action) rows.push({ key: 'action', value: String(evolution.evolution_action || evolution.action) })
+      if (['create_partner', 'equip_partner', 'archive_partner'].includes(evolution.evolution_action)) {
+        rows.push({ key: 'approval', value: inner.risk === 'high' ? 'L3' : 'L2' })
+        for (const key of ['gap_reason', 'allow_overlap', 'bot_ids', 'backend_key', 'reasoning_effort', 'persona', 'system_prompt',
+          'permission_ceiling', 'outbound', 'delegation', 'workspaces', 'skills', 'schedules', 'add_workspaces', 'remove_workspaces',
+          'add_skills', 'remove_skills', 'upsert_schedules', 'remove_schedules']) {
+          const value = evolution[key]
+          if (value != null) rows.push({ key, value: typeof value === 'string' ? value : JSON.stringify(value) })
+        }
+      }
       if (evolution.bot_id || evolution.name) rows.push({ key: 'partner', value: String(evolution.name || evolution.bot_id) })
       if (evolution.model) rows.push({ key: 'model', value: String(evolution.model) })
       if (evolution.tagline || evolution.summary) rows.push({ key: 'summary', value: String(evolution.tagline || evolution.summary) })
@@ -2858,6 +2869,7 @@
     const sessionDto = receipt?.session ?? paState?.pa_state?.active_session ?? paState?.session ?? null
     add(paSessionId)
     add(cursorId)
+    add(paState?.pa_state?.runtime_session_id)
     add(paState?.pa_state?.active_runtime_session_id)
     add(paState?.pa_state?.active_session_uuid)
     add(paState?.pa_state?.session_uuid)
@@ -2900,6 +2912,8 @@
     if (!sid) return null
     const host = options.host ?? 'local'
     if (host !== 'local') return null
+    if (options.catalogById?.[sid]?.pa_incognito) return 'incognito'
+    if (options.catalogById?.[sid]?.pa_main) return 'main'
     if (isPartnerOwnedSession(sid, options)) return null
     if (resolvePaIncognitoAliases(options).includes(sid)) return 'incognito'
     if (resolvePaSessionAliases(options).includes(sid)) return 'main'
@@ -3089,6 +3103,7 @@
           key,
           kind: 'message',
           id: payload.id ?? key,
+          meta: payload.meta ?? prior?.meta,
           relay: payload.relay ?? prior?.relay ?? null,
           ...(prior?.hasExtras || payload.tool_use || payload.attachments?.length || payload.tools?.length ||
             Array.isArray(payload.content) ? { hasExtras: true } : {}),
@@ -3147,6 +3162,7 @@
     const streamUserCounts = new Map()
     const normalizedStream = (Array.isArray(streamRows) ? streamRows : []).map(row => {
       if (row.kind === 'message' && row.role === 'user') {
+        if (row.meta?.pa_system || /^\s*<pa-reflection\b/.test(row.text)) return row
         const stripped = stripPaProposalPrefix(row.text)
         const key = stripped.text.trim()
         streamUserCounts.set(key, (streamUserCounts.get(key) ?? 0) + 1)
@@ -3196,13 +3212,14 @@
           if (match) relay = { id: match[1], address: match[2], replyTo: match[3], ...relayTitlePrefix(match[4]) }
         }
         if (relay?.address && typeof relay.content === 'string') {
+          relay = { ...relay, content: relay.content.replace(/\r?\n\r?\n\[PA delivery audit\][\s\S]*$/, '') }
           envelopes.push([lastUserText, relay.content])
           lastUserText = ''
           turns.push({ kind: 'relay', id: row.id ?? row.key, relay, ts: row.ts })
           continue
         }
         envelopes.length = 0
-        turns.push({ kind: 'user', id: row.id ?? row.key, text: row.text ?? '', proposalId: row.proposalId ?? null, ts: row.ts ?? 0 })
+        turns.push({ kind: 'user', id: row.id ?? row.key, meta: row.meta, text: row.text ?? '', proposalId: row.proposalId ?? null, ts: row.ts ?? 0 })
         continue
       }
       if (envelopes.length && row.kind === 'message' && ['pa', 'assistant'].includes(row.role) && !row.hasExtras &&
@@ -3356,6 +3373,12 @@
     const sopRulesCount = Number.isFinite(Number(rawSop)) && Number(rawSop) > 0 ? Math.floor(Number(rawSop)) : 0
     return { name, avatar, avatarImage, sopRulesCount }
   }
+  function paAsPartnerSubject(summary) {
+    const identity = resolvePaIdentity(summary?.state, summary?.config)
+    return { ...identity, id: 'pa', kind: 'pa', avatar_image: identity.avatarImage,
+      main_session_id: resolvePaSessionId(summary?.state) }
+  }
+
   function buildPaIdentityUpdate(config, { name, avatar } = {}) {
     const body = {}
     if (name !== undefined) body.name = String(name ?? '').trim().slice(0, 80)
@@ -3652,6 +3675,7 @@
     contacts.sort((a, b) => b.updatedAtMs - a.updatedAtMs)
     tasks.sort((a, b) => b.updatedAtMs - a.updatedAtMs)
     const items = [...contacts, ...tasks]
+    for (const item of items) item.summary = item.summary.replace(/task-[0-9a-f]{24,}/gi, '').replace(/^\s*请只读核对\s*[:：]?\s*/, '').trim()
     return {
       contacts,
       tasks,
@@ -3693,8 +3717,9 @@
           botName: String(raw.bot_name ?? raw.bot_id ?? '').trim(),
           deviceId: String(raw.device_id ?? ''),
           mode: String(raw.mode ?? 'task'),
-          summary: String(raw.summary ?? '').trim().slice(0, 80),
-          reason: String(raw.reason ?? raw.evidence ?? raw.summary ?? '').trim(),
+          dispatchId: raw.dispatch_id || null,
+          summary: String(raw.task_title || raw.summary || '').replace(/task-[0-9a-f]{24,}/gi, '').replace(/^\s*请只读核对\s*[:：]?\s*/, '').trim(),
+          reason: String(raw.reason ?? raw.evidence ?? raw.summary ?? '').replace(/task-[0-9a-f]{24,}/gi, '').replace(/^\s*请只读核对\s*[:：]?\s*/, '').trim(),
           targetSessionId: normalizePaSessionId(raw.target_session_id ?? raw.session_id),
           taskId: raw.task_id == null ? null : String(raw.task_id),
           updatedAtMs,
@@ -3704,7 +3729,14 @@
     }
     rows.sort((a, b) => b.updatedAtMs - a.updatedAtMs ||
       (a.state === 'in_progress' ? -1 : 0) - (b.state === 'in_progress' ? -1 : 0))
-    return rows.slice(0, 50)
+    const taskByDispatch = new Map(rows.filter(r => r.taskId && r.dispatchId).map(r => [r.dispatchId, r.taskId]))
+    const groups = new Map()
+    for (const row of rows) {
+      const key = row.taskId || taskByDispatch.get(row.dispatchId) || row.dispatchId || row.id
+      if (!groups.has(key)) groups.set(key, row)
+      else (groups.get(key).history ??= []).push(row)
+    }
+    return [...groups.values()].slice(0, 50)
   }
 
   function paCollabCounts(rows) {
@@ -3751,8 +3783,7 @@
 
   function PaCollabTimelineList({ rows, onOpen, limit = 15, footer = true, now = Date.now() } = {}) {
     const items = (Array.isArray(rows) ? rows : []).slice()
-      .sort((a, b) => (a.state === 'in_progress' ? -1 : 0) - (b.state === 'in_progress' ? -1 : 0)
-        || b.updatedAtMs - a.updatedAtMs)
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
       .slice(0, limit)
     return h('div', { className: 'kode-pa-collab-list' },
       ...items.map(row => h('div', {
@@ -3775,30 +3806,6 @@
       footer && h('div', { className: 'kode-pa-collab-foot' },
         h('span', null, kodeT('仅保留最近 24 小时协同轨迹')),
         h('span', null, kodeT('在收件箱查看完整回执 →'))))
-  }
-
-  function PaCollabStrip({ rows, expanded = false, onToggle, onOpen, onInbox, now = Date.now() } = {}) {
-    const list = Array.isArray(rows) ? rows : []
-    if (!list.length) return null
-    const counts = paCollabCounts(list)
-    const tone = counts.inProgress > 0 ? 'active' : counts.returned > 0 ? 'returned' : ''
-    const latest = list[0]
-    return h(React.Fragment, null,
-      h('div', { className: 'kode-pa-collab-strip', 'data-pa-collab': counts.total },
-        h('button', {
-          type: 'button',
-          className: 'kode-pa-collab-pill',
-          'aria-expanded': expanded,
-          'aria-label': kodeT('今日协同 {n}', { n: counts.total }),
-          onClick: () => onToggle?.(),
-        },
-          h('span', { className: 'kode-pa-collab-tone', 'data-tone': tone }),
-          h('span', null, paCollabSummary(counts)),
-          h('span', { className: 'kode-pa-collab-chevron', 'aria-hidden': true }, expanded ? '⌃' : '⌄')),
-        h('span', { className: 'kode-pa-collab-latest' },
-          kodeT('最新：{summary} · {time}', { summary: latest.summary, time: paCollabRelativeTime(latest.updatedAtMs, now) }))),
-      expanded && h('div', { className: 'kode-pa-collab-panel', role: 'region', 'aria-label': kodeT('PA 协同与回执') },
-        h(PaCollabTimelineList, { rows: list, onOpen: row => row.canOverride ? onInbox?.(row) : onOpen?.(row), now })))
   }
 
   function resolvePaSidebarStatus({
@@ -3974,6 +3981,10 @@
     })
     const selected = usePaPanelSelected()
     const openPa = tab => {
+      const target = snap.incognitoRuntimeSessionId || (!snap.incognitoSessionId && paMainRuntime(snap, catalogSourceRef.current?.getSnapshot?.()?.byId))
+      if (!tab && target && typeof openBotChat === 'function' && (transport?.current ?? 'local') === 'local') {
+        return openBotChat(target)
+      }
       if (tab) {
         requestedPaTab = tab
         window.dispatchEvent?.(new CustomEvent('kode-pa-open-tab', { detail: { tab } }))
@@ -4622,8 +4633,8 @@
       })
   }
 
-  function PaAlterPanel({ refresh }) {
-    const [reports, setReports] = useState(false)
+  function PaAlterPanel({ refresh, section }) {
+    const [reports, setReports] = useState(section === 'routines')
     const [config, setConfig] = useState(null)
     const [nameDraft, setNameDraft] = useState('')
     const [gitState, setGitState] = useState(null)
@@ -4690,7 +4701,7 @@
       if (gitRes?.data) syncGitState(gitRes.data)
       setLegacyMemoryHint(hasPaLegacyMemoryContent(legacyMemoryRes?.data?.content))
     }
-    useEffect(() => { void perform('load', load) }, [])
+    useEffect(() => { void perform('load', async () => { await load(); if (section === 'routines') await archive(false) }) }, [])
 
     async function saveIdentity(overrides = {}) {
       const body = buildPaIdentityUpdate(config, {
@@ -4790,7 +4801,7 @@
           tab(kodeT('替身准则与配置'), !reports, () => { setReports(false); setNotice('') }),
           tab(kodeT('每日深度复盘'), reports, () => { setReports(true); void perform('archive', () => archive(false)) })),
         notice && h('div', { className: 'kode-pa-notice', role: 'status', style: { width: '100%', maxWidth: 'none', margin: 0 } }, notice),
-        !reports && config && h('fieldset', { className: 'kode-pa-section', 'data-pa-section': 'identity', disabled: !!busy },
+        !reports && (!section || section === 'appearance') && config && h('fieldset', { className: 'kode-pa-section', 'data-pa-section': 'identity', disabled: !!busy },
           h('div', { className: 'kode-pa-pane-head' },
             h('div', null,
               h('div', { className: 'kode-pa-pane-title' }, kodeT('替身形象')),
@@ -4843,7 +4854,7 @@
               type: 'button', className: 'kode-pa-btn-txt', disabled: !!busy,
               onClick: () => void loadAvatars(true),
             }, kodeT('刷新头像库')))),
-        !reports && gitDraft && h('fieldset', { className: 'kode-pa-section', 'data-pa-section': 'git-sync', disabled: !!busy },
+        !reports && (!section || section === 'advanced') && gitDraft && h('fieldset', { className: 'kode-pa-section', 'data-pa-section': 'git-sync', disabled: !!busy },
           h('div', { className: 'kode-pa-pane-head' },
             h('div', null,
               h('div', { className: 'kode-pa-pane-title' }, kodeT('Git 版本同步')),
@@ -4860,7 +4871,7 @@
           gitNotice && h('div', { className: 'kode-pa-git-hint-row', role: 'status' }, gitNotice),
           gitState?.last_error && h('div', { className: 'kode-pa-git-error', role: 'status' },
             kodeT('最近同步提示：{error}', { error: gitState.last_error }))),
-        !reports && config && h('fieldset', { className: 'kode-pa-section', disabled: !!busy },
+        !reports && (!section || section === 'delegation' || section === 'routines') && config && h('fieldset', { className: 'kode-pa-section', disabled: !!busy },
           h('div', { className: 'kode-pa-pane-head' },
             h('span', { className: 'kode-pa-pane-sub' }, config.home_dir),
             action('保存策略', 'policy', savePolicy)),
@@ -4879,7 +4890,7 @@
               'aria-checked': config.reflection_enabled, onClick: () => patch({ reflection_enabled: !config.reflection_enabled }) })),
             field('复盘 Cron', input('reflection_cron', 'text')),
             field('架构告警阈值（次）', input('architecture_smell_fix_threshold', 'number')))),
-        !reports && file && h('div', { className: 'kode-pa-section' },
+        !reports && (!section || section === 'identity' || section === 'delegation') && file && h('div', { className: 'kode-pa-section' },
           h('div', { className: 'kode-pa-pane-head' },
             h('nav', { className: 'kode-pa-tabs', role: 'tablist' },
               ...['AGENT.md', 'SOP.md'].map(key => tab(key, key === name, () => perform('file', async () => {
@@ -4909,7 +4920,7 @@
   }
 
   function paRailItems(turns, privateMedia) {
-    return turns.filter(row => row.kind === 'user').map((row, index) => {
+    return turns.filter(row => row.kind === 'user' && !paDisplayInput(row.text, row.meta).event).map((row, index) => {
       const { text, attachments } = splitPaUserMessage(row.text, privateMedia)
       return {
         turn: index + 1,
@@ -4976,7 +4987,7 @@
 
   function KodePaPage({ sessions } = {}) {
     const [activeTab, setActiveTab] = useState(() => {
-      const next = requestedPaTab
+      const next = paSummarySnap.incognitoSessionId ? 'chat' : requestedPaTab
       requestedPaTab = null
       return PA_TABS.some(tab => tab.id === next) ? next : 'chat'
     })
@@ -4984,13 +4995,13 @@
       const onOpenTab = event => {
         const next = event?.detail?.tab ?? requestedPaTab
         requestedPaTab = null
-        if (PA_TABS.some(tab => tab.id === next)) setActiveTab(next)
+        if (!paSummarySnap.incognitoSessionId && PA_TABS.some(tab => tab.id === next)) setActiveTab(next)
       }
       window.addEventListener?.('kode-pa-open-tab', onOpenTab)
       return () => window.removeEventListener?.('kode-pa-open-tab', onOpenTab)
     }, [])
     const [paState, setPaState] = useState(null)
-    const [collabExpanded, setCollabExpanded] = useState(false)
+    const [showPanel, setShowPanel] = useState(false)
     const [proposals, setProposals] = useState([])
     const [profile, setProfile] = useState(null)
     const [revisions, setRevisions] = useState([])
@@ -5002,12 +5013,15 @@
     const [busy, setBusy] = useState(false)
     const [runtimeBusy, setRuntimeBusy] = useState(false)
     const [rotating, setRotating] = useState(false)
-    const [incognito, setIncognito] = useState('')
+    const [incognito, setIncognito] = useState(() => paSummarySnap.incognitoSessionId || '')
     const [queue, setQueue] = useState([])
     const [submitting, setSubmitting] = useState(false)
     const mainDraft = useRef(null)
+    if (incognito && mainDraft.current === null) {
+      try { mainDraft.current = { draft: localStorage.getItem('kode.pa.draft') ?? '' } } catch {}
+    }
     const restoreScroll = useRef(null)
-    const privateRef = useRef('')
+    const privateRef = useRef(incognito)
     const sendingRef = useRef(false)
     useEffect(() => {
       const close = () => {
@@ -5028,6 +5042,7 @@
     const [notice, setNotice] = useState(null)
     const [memoryNotice, setMemoryNotice] = useState(null)
     const [draft, setDraft] = useState(() => {
+      if (incognito) return ''
       try { return localStorage.getItem('kode.pa.draft') ?? '' } catch { return '' }
     })
     useEffect(() => {
@@ -5240,9 +5255,8 @@
       if (paSummarySnap.streaming) publishPaSummary({ streaming: false })
     }, [])
     const compact = incognito ? null : streamEvents.findLast(e => e.type === 'pa.compact_status')?.payload ?? paState?.compact_status
-    const queueAction = async (item, action) => {
+    const queueAction = async (item, action, text) => {
       const path = '/sessions/' + activePaSessionId + '/queue/' + encodeURIComponent(item.id ?? item.item_id)
-      const text = action === 'edit' ? window.prompt(kodeT('编辑'), item.text) : null
       if (action === 'edit' && !text?.trim()) return
       try {
         await paRequest(path + (action === 'steer' ? '/steer' : ''), {
@@ -5630,6 +5644,18 @@
       })
     }
 
+    useEffect(() => {
+      const consume = () => {
+        if (!pendingPaCommand || incognito) return
+        const { name, deviceId } = pendingPaCommand
+        pendingPaCommand = null
+        commandPartner(name, deviceId)
+      }
+      consume()
+      window.addEventListener?.('kode-pa-command', consume)
+      return () => window.removeEventListener?.('kode-pa-command', consume)
+    }, [incognito, draft])
+
     const toggleIncognito = async () => {
       if (submitting || rotating) return
       setRotating(true)
@@ -5640,11 +5666,14 @@
           privateRef.current = ''
           setIncognito('')
           publishPaSummary({ incognitoSessionId: null, incognitoRuntimeSessionId: null })
+          const main = paMainRuntime(paSummarySnap, avatarContext?.sessions?.list?.getSnapshot?.()?.byId)
           const saved = mainDraft.current
           setDraft(saved?.draft ?? '')
           setLocalMessages(saved?.messages ?? [])
           restoreScroll.current = saved?.scroll ?? 0
           mainDraft.current = null
+          setStreamEvents([])
+          if (main && typeof openBotChat === 'function') await openBotChat(main)
         } else {
           const { data } = await paRequest('/incognito', { method: 'POST' })
           if (!data?.incognito_session_id) throw new Error(kodeT('服务暂不可用'))
@@ -5804,6 +5833,7 @@
     }
 
     const devices = Array.isArray(paState?.devices) ? paState.devices : []
+    const onlineCount = devices.filter(d => d.online).length
     const collabRows = useMemo(() => incognito ? [] : collectPaCollabTimeline(paState), [paState, incognito])
     const openCollabRow = row => {
       if (!row) return
@@ -5817,7 +5847,6 @@
         insertComposerSnippet(`@${row.botName} `)
       }
     }
-    const onlineCount = devices.filter(d => d.online).length
     const allMentionItems = useMemo(() => collectPaMentionItems(devices), [devices])
     const mentionTrigger = useMemo(() => findPaMentionTrigger(draft, caretPos), [draft, caretPos])
     const mentionOpen = !incognito && Boolean(mentionTrigger && mentionTrigger.start !== mentionDismissedStart)
@@ -5890,52 +5919,21 @@
     const paHasScene = Boolean(!incognito && (paBgImage || paBgVideo))
     const paShowVideo = Boolean(paHasScene && paBgVideo && (paBgDisplay === 'motion' || !paBgImage))
     const paMotionActive = Boolean(paShowVideo && paBgDisplay === 'motion')
-    const totalPartnerCount = devices.reduce((sum, device) => sum + resolveDevicePartnerRoster(device).partners.length, 0)
     const botNameFor = task => botsSnap?.data?.bots?.find(bot => bot.id === task.bot)?.name ?? task.bot ?? paIdentity.name
     const displayModelName = modelCatalog.options.find(opt => opt.id === (streamState.latestModel || effectiveModel))?.label
       || streamState.latestModel
       || effectiveModel
       || ''
 
+    const subject = { ...paAsPartnerSubject(paSummary), main_session_id: activePaSessionId || 'pa', privateChat: !!incognito,
+      summary: { ...paSummary, state: paState ?? paSummary.state }, openBoard: () => setActiveTab('kode-bot-settings'), commandPartner }
+    const renderFold = (_, props) => h('button', { type: 'button', onClick: props.onToggle }, props.label)
     return h('div', {
       className: incognito ? 'kode-pa-page is-incognito' : 'kode-pa-page',
       'data-kode-scene-motion': activeTab === 'chat' && paMotionActive ? '' : undefined,
     },
-      // Plan A Native Isomorphic Top Header Bar (clean, zero topbar selects)
-      h('header', { className: 'kode-pa-topbar', 'data-window-drag': '' },
-        h('div', { className: 'kode-pa-topbar-left' },
-          h('span', { className: 'kode-pa-brand' },
-            h(PaAvatar, { avatar: paIdentity.avatar, size: 22, orb: true, compact: true }),
-            h('span', { className: 'kode-pa-brand-name' }, paIdentity.name),
-            incognito && h('span', { className: 'kode-pa-incognito-status' },
-              h(IconEyeOffOutlineRegular, { size: 12 }), kodeT('无痕中'))),
-          h('nav', { className: 'kode-pa-tabs', role: 'tablist', 'aria-label': kodeT('PA 视图') },
-            ...PA_TABS.map(tab => h('button', {
-              key: tab.id,
-              type: 'button',
-              role: 'tab',
-              className: 'kode-pa-tab',
-              'data-pa-tab': tab.id,
-              'aria-selected': activeTab === tab.id,
-              onClick: () => setActiveTab(tab.id),
-            },
-              kodeT(tab.label),
-              tab.id === 'inbox' && totalPendingCount > 0 && h('span', { className: 'kode-pa-tab-count' }, totalPendingCount > 99 ? '99+' : totalPendingCount))))),
-
-        h('div', { className: 'kode-pa-topbar-right' },
-          devices.length > 0 && h('span', { className: 'kode-pa-device-summary' },
-            onlineCount > 0 && h('span', { className: 'kode-pa-dot' }),
-            kodeT('已连 {n} 台设备', { n: onlineCount || devices.length })),
-          h('button', {
-            type: 'button',
-            className: 'kode-pa-incognito-btn',
-            'data-pa-action': 'incognito-toggle',
-            disabled: submitting || rotating || unavailable,
-            'data-window-drag-exclude': '',
-            title: incognito ? kodeT('退出无痕会话并返回主线（临时记录将被清除）') : kodeT('无痕会话'),
-            onClick: () => void toggleIncognito(),
-          }, paSvgIcon(['M3 12.5h18', 'M5.5 12.5l2.5-7.2h8l2.5 7.2', 'M5.5 16.3a2.7 2.7 0 1 0 5.4 0a2.7 2.7 0 1 0-5.4 0', 'M13.1 16.3a2.7 2.7 0 1 0 5.4 0a2.7 2.7 0 1 0-5.4 0', 'M10.9 16.3h2.2'], 14, 1.5),
-            h('span', null, incognito ? kodeT('退出无痕') : kodeT('无痕会话'))))),
+      h(PaSessionTransportAdapter, { bot: subject, activeTab, select: setActiveTab, busy: submitting || rotating || unavailable,
+        toggle: toggleIncognito, panel: showPanel, togglePanel: () => setShowPanel(value => !value) }),
       incognito && activeTab === 'chat' && h('div', { className: 'kode-pa-incognito-banner' },
         kodeT('当前为无痕会话 · 不参与记忆提炼与活动记录，退出后自动清除')),
 
@@ -5943,8 +5941,10 @@
         h('span', null, notice.text),
         h('button', { type: 'button', className: 'kode-pa-btn-txt', 'aria-label': kodeT('关闭提示'), onClick: () => setNotice(null) }, '×')),
 
-      h('div', { className: 'kode-pa-body' },
-        // Tab 1: Native-Style PA Chat View
+      h('div', { className: 'kode-pa-body', style: { flexDirection: 'row' } },
+        !incognito && activeTab === 'kode-bot-settings' && h(BotSettingsPage, { bot: subject, initialTab: 'board', data: botsSnap.data ?? { agents: [], bots: [] } }),
+        !incognito && activeTab === 'trajectory' && h('section', { className: 'kode-pa-tab-scroll' },
+          h(PaCollabTimelineList, { rows: collabRows, onOpen: openCollabRow, limit: 50 })),
         activeTab === 'chat' && h('section', {
           className: 'kode-pa-chat-panel',
           'data-empty': !timelineTurns.length,
@@ -5954,13 +5954,6 @@
           'data-kode-scene-motion': paMotionActive ? '' : undefined,
           style: paHasScene && paBgImage ? { '--kode-scene-image': `url(${JSON.stringify(paBgImage)})` } : undefined,
         },
-          h(PaCollabStrip, {
-            rows: collabRows,
-            expanded: collabExpanded,
-            onToggle: () => setCollabExpanded(value => !value),
-            onOpen: openCollabRow,
-            onInbox: () => setActiveTab('inbox'),
-          }),
           paShowVideo && typeof BackgroundVideo === 'function' && h('div', {
             className: 'kode-scene-video kode-pa-scene-video',
             'data-scene-mode': paBgDisplay === 'motion' ? 'motion' : 'still',
@@ -6002,9 +5995,16 @@
                   h('div', { className: 'kode-pa-chat-column' },
                     timelineTurns.length > 0
                       ? timelineTurns.map(turn => {
+                          if (turn.kind === 'relay' && turn.relay.address?.includes('/kode:notice:')) {
+                            const { event } = paDisplayInput(turn.relay.content)
+                            if (event) return h(PaSystemEvent, { key: turn.id, event })
+                          }
                           if (turn.kind === 'relay') return h(HistoricalRelay, { key: turn.id, sessions, allowRemote: true, relay: turn.relay, time: turn.ts })
                           if (turn.kind === 'user') {
-                            const split = splitPaUserMessage(turn.text, incognito ? files.privateMedia : null)
+                            const input = paDisplayInput(turn.text, turn.meta)
+                            if (input.event) return h(PaSystemEvent, { key: turn.id, event: input.event })
+                            if (!input.text) return null
+                            const split = splitPaUserMessage(input.text, incognito ? files.privateMedia : null)
                             return h('div', { key: turn.id, className: 'kode-pa-turn-user' },
                               turn.proposalId && h('span', { className: 'kode-pa-user-prop-tag' }, kodeT('关联提案 #{id}', { id: turn.proposalId })),
                               split.attachments.length > 0 && h(AttachmentPreviews, {
@@ -6056,10 +6056,7 @@
                 h('div', { className: 'kode-pa-composer-dock' },
                   !incognito && paOfflineQueueCount(paState) > 0 && h('small', { role: 'status' },
                     kodeT('{n} 条消息离线排队中，主设备恢复在线后自动派发', { n: paOfflineQueueCount(paState) })),
-                  ...queue.map(item => h('div', { key: item.id ?? item.item_id, className: 'kode-pa-queue-dock' },
-                    h('span', null, item.text),
-                    ...[['edit', kodeT('编辑')], ['steer', kodeT('插话')], ['remove', kodeT('撤回')]].map(([action, label]) =>
-                      h('button', { type: 'button', className: 'kode-pa-btn-txt', key: action, onClick: () => void queueAction(item, action) }, label)))),
+                  !incognito && queue.length > 0 && h(PaQueueDock, { queue, queueAction }),
                   h(ComposerShell, { files },
                     h(PaQuotePreview, reply),
                     mentionOpen && h('div', {
@@ -6243,101 +6240,17 @@
                               onClick: () => void sendMessage(),
                             }, h(IconPaperPlaneOutlineRegular, { size: 16 }))))))))),
 
-        activeTab === 'inbox' && h('section', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('收件箱') },
+        !incognito && activeTab === 'inbox' && h('section', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('收件箱') },
           h(UnifiedActivityFeed, { embedded: true, openSession: openBotChat, proposals, reload: loadAll })),
 
-        // Tab 3: Partners (Cross-device Online Status & Real Partner Roster)
-        activeTab === 'partners' && h('section', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('伙伴') },
-          h('div', { className: 'kode-pa-tab-inner' },
-            h('div', { className: 'kode-pa-pane-head' },
-              h('div', { className: 'kode-pa-pane-title' },
-                kodeT('伙伴看板'),
-                h('span', { className: 'kode-pa-tab-count' }, totalPartnerCount > 0 ? totalPartnerCount : devices.length)),
-              h('span', { className: 'kode-pa-pane-sub' }, kodeT('跨设备伙伴状态'))),
-            devices.length > 0
-              ? h('div', { className: 'kode-pa-list' },
-                  ...devices.map(device => {
-                    const { partners, tasks } = resolveDevicePartnerRoster(device)
-                    return h('section', { key: device.device_id, className: 'kode-pa-board-card', 'data-pa-device': device.device_id },
-                      h('div', { className: 'kode-pa-board-head' },
-                        h('span', { className: 'kode-pa-dev-node' },
-                          h('strong', null, paDeviceDisplayName(device)),
-                          device.os_arch && h('span', { className: 'kode-pa-board-count' }, device.os_arch),
-                          partners.length > 0 && h('span', { className: 'kode-pa-board-count' }, kodeT('{n} 位伙伴', { n: partners.length }))),
-                        h('span', { className: `kode-pa-dev-status ${device.online ? 'online' : ''}`.trim() },
-                          h('span', { className: `kode-pa-dot ${device.online ? '' : 'offline'}`.trim() }),
-                          device.online ? kodeT('在线') : kodeT('离线'))),
-                      partners.length > 0
-                        ? h('div', { className: 'kode-pa-board-grid' },
-                            ...partners.map(partner => {
-                              const dotCls = !device.online ? 'offline' : partner.status === 'busy' ? 'amber' : ''
-                              const modelSig = [partner.model, partner.backend_key].filter(Boolean).join(' · ')
-                              return h('button', {
-                                key: partner.bot_id || partner.name,
-                                type: 'button',
-                                className: 'kode-pa-partner-tile',
-                                'data-pa-partner': partner.bot_id || partner.name,
-                                onClick: () => commandPartner(partner.name, device.device_id),
-                              },
-                                h('div', { className: 'kode-pa-partner-top' },
-                                  h('span', { className: 'kode-pa-partner-identity' },
-                                    h('span', { className: `kode-pa-dot ${dotCls}`.trim() }),
-                                    h('span', { className: 'kode-pa-partner-name' }, partner.name)),
-                                  h('span', { className: 'kode-pa-partner-right' },
-                                    h('span', { className: 'kode-pa-partner-status' },
-                                      partner.busy_tasks > 0
-                                        ? kodeT('忙碌 · {n}', { n: partner.busy_tasks })
-                                        : device.online ? kodeT('待命') : kodeT('离线')),
-                                    h('span', { className: 'kode-pa-partner-cmd', 'aria-hidden': true }, kodeT('指挥 →')))),
-                                partner.tagline && h('div', { className: 'kode-pa-partner-tagline' }, partner.tagline),
-                                modelSig && h('div', { className: 'kode-pa-partner-meta' }, modelSig),
-                                ...(() => {
-                                  const rows = collabRows.filter(row => row.botId === String(partner.bot_id ?? ''))
-                                  const counts = paCollabCounts(rows)
-                                  return counts.total ? [h('div', {
-                                    className: 'kode-pa-partner-collab',
-                                    'data-pa-partner-collab': counts.total,
-                                  }, paCollabSummary(counts))] : []
-                                })())
-                            }))
-                        : tasks.length > 0
-                          ? h('div', { className: 'kode-pa-board-grid' },
-                              ...tasks.map((task, idx) => h('button', {
-                                key: `${task.label}-${idx}`,
-                                type: 'button',
-                                className: 'kode-pa-task-tile',
-                                onClick: () => {
-                                  setTargetDevice(device.device_id)
-                                  setActiveTab('chat')
-                                  insertComposerSnippet(kodeT('同步设备 {device} 上伙伴「{partner}」的最新进展：', { device: device.device_id, partner: task.label }))
-                                },
-                              },
-                                h('div', { className: 'kode-pa-task-name' }, task.label),
-                                h('div', { className: 'kode-pa-task-sub' }, task.detail || (task.idle ? kodeT('空闲') : kodeT('运行中'))))))
-                          : h('div', { className: 'kode-pa-lr-sub' }, kodeT('暂无伙伴与活跃任务')),
-                      partners.length > 0 && tasks.length > 0 && h('div', { className: 'kode-pa-board-tasks-wrap' },
-                        h('div', { className: 'kode-pa-board-tasks-head' }, kodeT('活跃任务')),
-                        h('div', { className: 'kode-pa-board-tasks-list' },
-                          ...tasks.map((task, idx) => h('button', {
-                            key: `${task.label}-${idx}`,
-                            type: 'button',
-                            className: 'kode-pa-board-task-row',
-                            onClick: () => {
-                              setTargetDevice(device.device_id)
-                              setActiveTab('chat')
-                              insertComposerSnippet(kodeT('同步设备 {device} 上伙伴「{partner}」的最新进展：', { device: device.device_id, partner: task.label }))
-                            },
-                          },
-                            h('span', { className: 'kode-pa-board-task-label' }, task.label),
-                            h('span', { className: 'kode-pa-board-task-state' }, task.idle ? kodeT('等待中') : kodeT('运行中')))))))
-                  }))
-              : h('div', { className: 'kode-pa-empty' },
-                  h('h4', null, kodeT('暂无在线设备')),
-                  h('p', null, kodeT('设备上线后，将在此展示伙伴任务与工作区摘要。'))))),
-
+        !incognito && activeTab === 'partners' && h(BotSettingsPage, { bot: subject, initialTab: 'board', data: botsSnap.data ?? { agents: [], bots: [] } }),
+        !incognito && showPanel && activeTab === 'chat' && h('aside', { 'data-session-panel': '', style: { width: 'min(34%, 320px)', overflow: 'auto', padding: 12 } },
+          h('button', { className: 'kode-pa-btn-txt', type: 'button', onClick: () => setActiveTab('inbox') }, kodeT('收件箱'), ' · ', totalPendingCount),
+          h(PaPanelBoard, { bot: subject, renderFactorySlot: renderFold }),
+          h(PaPanelPartners, { bot: subject, roster: botsSnap.data, renderFactorySlot: renderFold })),
         // Tab 4: Memory (Profile Version, Stage 3 Revisions, 8-slot Taste Profile, DoD Rules, Active Threads, Distilled Episodes)
-        activeTab === 'alter' && h(PaAlterPanel, { refresh: loadAll }),
-        activeTab === 'memory' && h(PaMemoryPanel, {
+        !incognito && activeTab === 'alter' && h(PaAlterPanel, { refresh: loadAll }),
+        !incognito && activeTab === 'memory' && h(PaMemoryPanel, {
           profile,
           revisions,
           revertingRevisionId,
@@ -6358,7 +6271,7 @@
   const PA_PENDING_IDS_BASE_DELAY_MS = 400
   const paPendingIdsRetry = { cursor: '', attempts: 0, timer: 0, watchers: 0 }
 
-  // PA session "Private Session" switch (panel section + header quick toggle; strictly PA-only).
+  // Only the PA header can switch between the durable and private contexts.
   function useSessionPaPrivacy(sessionId, sessions) {
     const directoryState = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
     const transportHost = useSyncExternalStore(
@@ -6387,8 +6300,8 @@
     const sessionKind = resolvePaPrivacySessionKind(sessionId, context)
     const isPaSession = sessionKind !== null
     const isIncognito = sessionKind === 'incognito'
-    const locked = isIncognito
-    const mainAliases = sessionKind === 'main' ? resolvePaSessionAliases(context) : []
+
+
     const pendingRuntimeIds = Boolean(
       sessionId
       && host === 'local'
@@ -6441,81 +6354,54 @@
       }
     }, [pendingCursor, snap.state])
 
-    useEffect(() => {
-      if (sessionKind === 'main' && !snap.profile && !snap.unavailable && typeof refreshPaSummary === 'function') {
-        void refreshPaSummary({ includeProfile: true })
-      }
-    }, [sessionKind, snap.profile, snap.unavailable])
-
-    const isPrivate = isIncognito
-      ? true
-      : (sessionKind === 'main' && isSessionPaPrivate(snap.profile, sessionId, mainAliases))
-
-    const toggle = useCallback(async () => {
-      if (!sessionId || sessionKind !== 'main' || busy || snap.unavailable) return
+    const toggle = async () => {
+      if (!sessionKind || busy || snap.unavailable) return
       setBusy(true)
-      const nextValue = !isPrivate
       try {
-        const latest = snap.profile ?? (await paRequest('/profile')).data
-        const { data } = await paRequest('/profile', {
-          method: 'PUT',
-          body: buildPrivateScopeUpdate(latest, sessionId, nextValue, mainAliases),
-        })
-        publishPaSummary({ profile: data })
-      } catch (error) {
-        if (error?.status === 409) {
-          try {
-            const fresh = (await paRequest('/profile')).data
-            const { data } = await paRequest('/profile', {
-              method: 'PUT',
-              body: buildPrivateScopeUpdate(fresh, sessionId, nextValue, mainAliases),
-            })
-            publishPaSummary({ profile: data })
-          } catch { /* graceful degrade */ }
+        if (isIncognito) {
+          const main = paMainRuntime(snap, catalogById)
+          if (!main || !snap.incognitoSessionId) throw new Error(kodeT('服务暂不可用'))
+          await openBotChat(main)
+          await closePaPrivate(snap.incognitoSessionId)
+        } else {
+          if (!snap.incognitoSessionId) {
+            const { data } = await paRequest('/incognito', { method: 'POST' })
+            if (!data?.incognito_session_id) throw new Error(kodeT('服务暂不可用'))
+            publishPaSummary({ incognitoSessionId: String(data.incognito_session_id),
+              incognitoRuntimeSessionId: data.incognito_runtime_session_id || null })
+            if (data.incognito_runtime_session_id && !data.incognito_runtime_session_id.startsWith('kode:runtime:gui:')) window.addEventListener?.('pagehide', releasePaPrivate, { once: true })
+          }
+          const target = paSummarySnap.incognitoRuntimeSessionId
+          if (target && typeof openBotChat === 'function') await openBotChat(target)
+          else {
+            requestedPaTab = 'chat'
+            openPaPage?.()
+          }
         }
-      } finally {
-        setBusy(false)
-      }
-    }, [sessionId, sessionKind, busy, snap.unavailable, snap.profile, isPrivate, mainAliases])
+      } catch (error) {
+        showPeerNavigationError(paErrorMessage(error, kodeT))
+      } finally { setBusy(false) }
+    }
+    return { isPaSession, isIncognito, busy, unavailable: snap.unavailable, toggle }
+  }
 
-    return { isPaSession, isIncognito, isPrivate, locked, busy, unavailable: snap.unavailable, toggle }
+  function releasePaPrivate() {
+    if (paSummarySnap.incognitoSessionId) void closePaPrivate(paSummarySnap.incognitoSessionId).catch(() => {})
+  }
+
+  async function closePaPrivate(id) {
+    await paRequest('/incognito/' + encodeURIComponent(id), { method: 'DELETE', keepalive: true })
+    if (paSummarySnap.incognitoSessionId === id) publishPaSummary({ incognitoSessionId: null, incognitoRuntimeSessionId: null })
+    window.removeEventListener?.('pagehide', releasePaPrivate)
   }
 
   function SessionPaPrivacyAction({ sessionId, sessions }) {
-    const { isPaSession, isPrivate, locked, busy, unavailable, toggle } = useSessionPaPrivacy(sessionId, sessions)
-    if (!sessionId || !isPaSession || unavailable || (typeof catalogBlank === 'function' && catalogBlank(sessions, sessionId))) return null
-    return h('button', {
-      type: 'button',
-      className: 'kode-pa-privacy-pill',
-      'aria-pressed': isPrivate,
-      disabled: busy || locked,
-      title: kodeT('私密会话（不参与记忆提炼与 PA 活动记录）'),
-      onClick: () => { if (!locked) void toggle() },
-    }, isPrivate ? kodeT('私密已开启') : kodeT('私密会话'))
-  }
-
-  function SessionPaPrivacySection({ sessionId, sessions }) {
-    const { isPaSession, isPrivate, locked, busy, unavailable, toggle } = useSessionPaPrivacy(sessionId, sessions)
+    const { isPaSession, isIncognito, busy, unavailable, toggle } = useSessionPaPrivacy(sessionId, sessions)
     if (!sessionId || !isPaSession || unavailable) return null
-    const ShieldIcon = typeof IconShieldOutlineRegular !== 'undefined' && IconShieldOutlineRegular
-      ? IconShieldOutlineRegular
-      : IconShieldOutlineMedium
-    return h(SessionPanelRow, {
-      compact: true,
-      detailInteractive: true,
-      icon: h(ShieldIcon, { size: 16 }),
-      label: kodeT('私密会话'),
-      detail: h('button', {
-        type: 'button',
-        role: 'switch',
-        className: 'kode-pa-switch',
-        'aria-checked': isPrivate,
-        'aria-label': kodeT('私密会话（不参与记忆提炼与 PA 活动记录）'),
-        disabled: busy || locked,
-        onClick: event => { event.stopPropagation(); if (!locked) void toggle() },
-      }),
-      detailTitle: kodeT('私密会话（不参与记忆提炼与 PA 活动记录）'),
-      onClick: locked ? undefined : () => void toggle(),
-      actionLabel: kodeT('切换私密会话'),
-    })
+    const title = isIncognito ? kodeT('退出无痕会话并返回主线（临时记录将被清除）') : kodeT('无痕会话')
+    return h('button', {
+      type: 'button', className: 'kode-pa-privacy-pill', title, 'aria-label': title,
+      'aria-pressed': isIncognito, disabled: busy, onClick: toggle,
+      style: { width: 30, height: 30, padding: 0, justifyContent: 'center', background: isIncognito ? 'rgba(155, 112, 244, .18)' : 'transparent' },
+    }, h(IconEyeOffOutlineRegular, { size: 16 }))
   }

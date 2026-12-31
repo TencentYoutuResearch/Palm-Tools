@@ -17,6 +17,12 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../state/pa_providers.dart';
+import '../../state/providers.dart';
+import '../bots/bot_avatar.dart';
+import '../pa/pa_entry_card.dart';
 import '../../l10n/app_strings.dart';
 import '../../protocol/pa.dart' show defaultPaName;
 import '../../protocol/protocol.dart';
@@ -33,7 +39,7 @@ Map<String, dynamic> visibleMessagePayload(Map<String, dynamic> source) {
     return {...data, 'text': '', 'relay': null, 'hidden': true};
   }
   String clean(String text) =>
-      text.split(RegExp(r'\r?\n\r?\n\[PA delivery audit\]')).first;
+      text.split(RegExp(r'\r?\n\s*\[PA delivery audit\]')).first;
   if (data['report'] case final Map report) {
     data['report'] = {
       ...report,
@@ -90,6 +96,87 @@ const _previewLines = 3;
 bool isKodeNoticeAddress(String? address) =>
     address != null && address.startsWith('kode:notice:');
 
+bool _isPa(String? address, List<SessionDto> sessions, String? cursor) {
+  if (address == null || address.isEmpty) return false;
+  final id = address.split('/').last;
+  final session = relaySession(id, sessions);
+  return session?.paMain == true ||
+      id == 'pa_main' ||
+      id == 'kode:pa' ||
+      id.startsWith('kode:pa:') ||
+      (cursor != null &&
+          cursor.isNotEmpty &&
+          (id == cursor ||
+              session?.id.toString() == cursor ||
+              session?.sessionUuid == cursor)) ||
+      (session == null && id.startsWith('mobile-open-'));
+}
+
+Widget _identity(
+  BuildContext context,
+  String? address,
+  List<SessionDto> sessions,
+  String fallback, {
+  bool avatarOnly = false,
+  bool forcePa = false,
+}) {
+  Widget show(String name, Widget avatar) => avatarOnly
+      ? ClipOval(child: avatar)
+      : Text(
+          name,
+          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          overflow: TextOverflow.ellipsis,
+        );
+  Widget initial() => show(
+    fallback,
+    CircleAvatar(
+      radius: 9,
+      child: Text(
+        fallback.characters.take(1).toString(),
+        style: const TextStyle(fontSize: 10),
+      ),
+    ),
+  );
+  if (context.getInheritedWidgetOfExactType<UncontrolledProviderScope>() ==
+      null) {
+    return initial();
+  }
+  return Consumer(
+    builder: (context, ref, _) {
+      final cursor = ref.watch(
+        paStateProvider.select(
+          (v) => v.valueOrNull?.data?.paState.activeSessionCursor,
+        ),
+      );
+      if (forcePa || _isPa(address, sessions, cursor)) {
+        final pa = ref.watch(paIdentityProvider);
+        return show(
+          pa.name,
+          PaOrbBadge(
+            size: 18,
+            radius: 9,
+            avatarImage: pa.avatarImage,
+            retryToken: pa.avatar,
+          ),
+        );
+      }
+      if (address == null) return initial();
+      final roster = ref.watch(botRosterProvider).valueOrNull;
+      final id =
+          relaySession(address, sessions)?.botId ??
+          roster?.mainAliases.entries
+              .where((e) => e.value.contains(address))
+              .firstOrNull
+              ?.key ??
+          address;
+      if (roster?.byId(id) != null) {
+        return show(botDisplayName(roster, id), BotAvatar(botId: id, size: 18));
+      }
+      return initial();
+    },
+  );
+}
+
 /// Resolves a messaging address to a session title. Legacy Kode-native
 /// addresses are `kode:<backend>:<uuid>`; DSH / relay addresses
 /// (`mobile-<hex>`, `session-<uuid>`, `session-kode-<hex>`) are the session
@@ -98,13 +185,14 @@ String sessionNameFor(
   String? address,
   List<SessionDto> sessions, {
   AppStrings? strings,
+  String? paName,
+  String? cursor,
 }) {
   final copy = strings ?? AppStrings.english;
+  if (_isPa(address, sessions, cursor)) return paName ?? defaultPaName;
   if (isKodeNoticeAddress(address)) return copy.kodeNotice;
   final title = relaySession(address, sessions)?.title.trim();
-  return title == null || title.isEmpty
-      ? copy.sessionNameUnavailable
-      : title;
+  return title == null || title.isEmpty ? copy.sessionNameUnavailable : title;
 }
 
 SessionDto? relaySession(String? sessionId, List<SessionDto> sessions) {
@@ -250,6 +338,9 @@ class RelayMessageCard extends StatelessWidget {
       children: [
         _Heading(
           from: sender,
+          sender: relay['from_session'] as String?,
+          sessions: sessions,
+          toPa: isPaSession,
           to: isPaSession ? resolvedTitle : '$resolvedTitle (current)',
           trailing: time,
         ),
@@ -325,7 +416,14 @@ class _SessionToolCardState extends State<SessionToolCard> {
           onTap: () => setState(() => _open = !_open),
           child: Row(
             children: [
-              Icon(Icons.send_rounded, size: 15, color: colors.primary),
+              _identity(
+                context,
+                widget.isPaSession ? null : target,
+                widget.sessions,
+                current,
+                avatarOnly: true,
+                forcePa: widget.isPaSession || dispatch,
+              ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
@@ -362,6 +460,9 @@ class _SessionToolCardState extends State<SessionToolCard> {
         if (target != null) ...[
           const SizedBox(height: 6),
           _Heading(
+            recipient: target,
+            sessions: widget.sessions,
+            fromPa: widget.isPaSession,
             from: widget.isPaSession ? current : '$current (current)',
             to: sessionNameFor(target, widget.sessions, strings: strings),
           ),
@@ -507,25 +608,44 @@ class _Heading extends StatelessWidget {
   final String from;
   final String to;
   final String? trailing;
-  const _Heading({required this.from, required this.to, this.trailing});
+  final String? sender, recipient;
+  final List<SessionDto> sessions;
+  final bool fromPa, toPa;
+  const _Heading({
+    required this.from,
+    required this.to,
+    this.trailing,
+    required this.sessions,
+    this.sender,
+    this.recipient,
+    this.fromPa = false,
+    this.toPa = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    const strong = TextStyle(fontSize: 13, fontWeight: FontWeight.w600);
+
     return Row(
       children: [
-        Icon(Icons.forum_outlined, size: 15, color: colors.primary),
+        _identity(
+          context,
+          sender,
+          sessions,
+          from,
+          avatarOnly: true,
+          forcePa: fromPa,
+        ),
         const SizedBox(width: 6),
         Flexible(
-          child: Text(from, style: strong, overflow: TextOverflow.ellipsis),
+          child: _identity(context, sender, sessions, from, forcePa: fromPa),
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 6),
           child: Text('→', style: TextStyle(color: colors.onSurfaceVariant)),
         ),
         Flexible(
-          child: Text(to, style: strong, overflow: TextOverflow.ellipsis),
+          child: _identity(context, recipient, sessions, to, forcePa: toPa),
         ),
         if (trailing != null) ...[
           const SizedBox(width: 8),

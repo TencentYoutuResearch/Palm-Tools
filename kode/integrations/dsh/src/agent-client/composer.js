@@ -591,6 +591,16 @@
     }
     // QueueDock is a pinned function component; retain its hooks and existing controls.
     const rows = props.useProjection('inbox')?.['next-turn'] ?? []
+    const paRows = new Map()
+    const paCursor = typeof paSummarySnap === 'object' && typeof paMainRuntime === 'function'
+      && props.sessionId && props.sessionId === paMainRuntime(paSummarySnap)
+      ? resolvePaSessionId(paSummarySnap.state) : null
+    if (paCursor) for (const row of rows) {
+      if (origin(row) !== 'user') continue
+      const text = textContent(row.content)
+      const parsed = paDisplayInput(text, row.meta ?? row.source?.meta)
+      if (parsed.event || (!parsed.text && text.trim())) paRows.set(row.id, { ...row, text })
+    }
     const protectedRows = new Map(rows.filter(row => ['notice', 'relay'].includes(origin(row))).map(row => [row.id, row]))
     const tree = native(props)
     const tr = typeof kodeT === 'function' ? kodeT : text => text
@@ -705,7 +715,18 @@
     }
     const adaptQueue = node => {
       if (!node || typeof node !== 'object') return node
-      if (Array.isArray(node)) return node.map(adaptQueue)
+      if (Array.isArray(node)) {
+        const system = paRows.size ? node.filter(child => child?.type === 'li' && paRows.has(child.key)) : []
+        if (!system.length) return node.map(adaptQueue)
+        const queue = system.map(child => paRows.get(child.key))
+        const queueAction = async item => {
+          try {
+            await paRequest('/sessions/' + paCursor + '/queue/' + encodeURIComponent(item.id), { method: 'DELETE' })
+          } catch (error) { showPeerNavigationError(paErrorMessage(error, kodeT)) }
+        }
+        return [...node.filter(child => !system.includes(child)).map(adaptQueue),
+          h('li', { key: 'pa-system' }, h(PaQueueDock, { queue, queueAction }))]
+      }
       if (!React.isValidElement(node)) return node
       const children = node.props.children
       const row = node.type === 'li' && protectedRows.get(node.key)
@@ -723,7 +744,7 @@
       }
       return React.cloneElement(node, {}, adaptQueue(children))
     }
-    return capable && !protectedRows.size ? tree : adaptQueue(tree)
+    return capable && !protectedRows.size && !paRows.size ? tree : adaptQueue(tree)
   }
   function queueRelayMeta(row, notice) {
     const relay = typeof parseRelay === 'function' ? parseRelay(row) : undefined

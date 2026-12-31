@@ -10,6 +10,7 @@
   }
   // Optional `[Kode message title: "<JSON string>"]` first line; anything malformed stays plain content.
   function relayTitlePrefix(text) {
+    text = text.replace(/\r?\n\r?\n\[PA delivery audit\][\s\S]*$/, '')
     const match = /^\[Kode message title: ("(?:[^"\\\n]|\\.)*")\]\n/.exec(text)
     let title
     try { title = match && JSON.parse(match[1]) } catch {}
@@ -62,6 +63,7 @@
     return read.promise
   }
   function useNames(sessions) {
+    const paSummary = typeof usePaSummary === "function" ? usePaSummary() : null
     const emptyTreeLinks = useNames._emptyTreeLinks ??= Object.freeze([])
     const subscribeTreeFallback = useNames._subscribeTree ??= fn => {
       if (typeof sessionTreeStore !== 'object' || !sessionTreeStore?.listeners) return () => {}
@@ -205,6 +207,9 @@
       )) ?? (directory?.nodeId == null && isCurrentHost
         ? dirSessions.find(s => String(s?.address?.session_id) === sid)
         : undefined)
+      if (paSummary && isPaPeerSession(paSummary, sid, row, localRow, local)) {
+        return { name: paAsPartnerSubject(paSummary).name, known: true, resolved: true }
+      }
       const rowTitle = cleanSessionTitle(row?.title, sid)
 
       // 3. Local host, current transport host, or matching remote host in `workspaceDirectory`
@@ -272,7 +277,7 @@
     nameOf.avatar = (nodeId, sessionId) => resolveRelayPeerAvatar({
       nodeId,
       sessionId,
-      names: directory,
+      names: directory, paSummary,
       local,
       workspaceDirectory,
       roster,
@@ -494,7 +499,12 @@
     }
     return null
   }
-  function resolveRelayPeerAvatar({ nodeId, sessionId, names, local, workspaceDirectory, roster, avatarRules, avatars, onWatchLocal }) {
+  function isPaPeerSession(summary, sid, row, localRow, local) {
+    return row?.pa_main === true || localRow?.pa_main === true || row?.delegation_chain?.includes('pa')
+      || resolvePaSessionAliases({ paState: summary.state, catalogById: local?.byId }).includes(sid)
+  }
+
+  function resolveRelayPeerAvatar({ paSummary, nodeId, sessionId, names, local, workspaceDirectory, roster, avatarRules, avatars, onWatchLocal }) {
     if (!sessionId || String(sessionId).startsWith('kode:notice:')) return null
     const hostScope = resolvePeerHostScope(nodeId, { directory: names, workspaceDirectory })
     const { isLocalHost, isCurrentHost, viewingLocalHost, currentHostId, targetNode, rawNode } = hostScope
@@ -516,6 +526,9 @@
     const localRow = isLocalHost && viewingLocalHost && local?.byId && Object.hasOwn(local.byId, sid) ? local.byId[sid] : undefined
     if (isLocalHost && viewingLocalHost && sid && typeof onWatchLocal === 'function') {
       onWatchLocal(sid, localRowIdentitySignature(localRow))
+    }
+    if (paSummary && isPaPeerSession(paSummary, sid, row, localRow, local)) {
+      return { kind: 'bot', bot: paAsPartnerSubject(paSummary) }
     }
     const bot = isLocalHost && typeof botOfSession === 'function' ? botOfSession(roster, sessionId) : undefined
     if (bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId)) return { kind: 'bot', bot }
@@ -749,6 +762,11 @@
             botsData,
           })
           : null)
+        const peer = typeof namesSnapshot === 'object' && namesSnapshot.sessions?.find(row => String(row.address?.session_id) === String(sessionId)
+          && (row.address?.node_id === targetHost || (targetHost === 'local' && row.address?.node_id === namesSnapshot.nodeId)))
+        if (typeof paSummarySnap === 'object' && isPaPeerSession(paSummarySnap, String(sessionId), peer)) {
+          hintInfo = { avatarId: paAsPartnerSubject(paSummarySnap).avatar, partnerMain: true, botId: 'pa', source: 'peer', rowKnown: true }
+        }
         if ((!hintInfo || (!hintInfo.avatarId && !hintInfo.partnerMain)) && typeof resolveSessionAvatarState === 'function') {
           const dirRow = directorySnap?.hosts?.find?.(item => item.id === targetHost)?.sessions?.find?.(item => String(item?.id) === String(sessionId))
           const treeLinks = typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : []

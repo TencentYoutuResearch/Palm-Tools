@@ -4,6 +4,7 @@ import { usageRecord } from '../src/dsh-usage-recorder.js'
 test('disjoint native usage excludes external agents',()=>{
   const event={type:'assistant/message',time:1700000000000,data:{message:{id:'id',source:{provider:'native',model:'example'}},usage:{inputTokens:10,outputTokens:5,cacheReadTokens:3,cacheWriteTokens:2,reasoningTokens:1}}}
   assert.deepEqual(usageRecord(event),{backend:'dsh',model:'example',generation_id:'id',timestamp:1700000000000,input_tokens:15,output_tokens:6,cached_tokens:5,total_tokens:21})
+  assert.equal(usageRecord(event,'session-7').session_id,'session-7')
   event.data.message.source.provider='kode-agent-codex'
   assert.equal(usageRecord(event),null)
 })

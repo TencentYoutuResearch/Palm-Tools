@@ -475,6 +475,15 @@ impl Store {
         .collect()
     }
 
+    pub(super) fn claim_degradation(&self, key: &str, now: u64) -> Result<bool> {
+        Ok(self.db.lock().execute(
+            "INSERT INTO ext_state(key,value) VALUES(?1,?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value
+             WHERE CAST(value AS INTEGER) + 21600000 <= ?3",
+            params![key, now.to_string(), now],
+        )? == 1)
+    }
+
     pub fn set_state(&self, key: &str, value: &Value) -> Result<()> {
         self.db.lock().execute(
             "INSERT INTO ext_state VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -704,6 +713,7 @@ const TASK_SELECT: &str = "SELECT id,bot,kind,title,detail,status,reason,payload
 #[derive(serde::Serialize)]
 pub(super) struct OpenTaskSummary {
     id: String,
+    short_id: String,
     title: String,
     status: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -784,10 +794,25 @@ impl Store {
         &self,
         key: &str,
         value: &Value,
+        schedules: Option<(&[WatchRecord], &[WatchRecord])>,
         outgoing: Option<(&[String; 3], &kode_relay_protocol::PaGlobalProposal)>,
     ) -> Result<()> {
         let mut db = self.db.lock();
         let tx = db.transaction()?;
+        if let Some((before,after)) = schedules.filter(|(a,b)|a!=b) {
+            for w in before {
+                anyhow::ensure!(tx.execute("DELETE FROM bot_watches WHERE id=?1 AND bot=?2 AND updated=?3",
+                    params![w.id,w.bot,w.updated])? == 1, "Schedule changed");
+            }
+            for w in after {
+                tx.execute("INSERT INTO bot_watches VALUES(?1,?2,?3,?4,?5,?5)",
+                    params![w.id,w.bot,serde_json::to_string(&w.spec)?,w.enabled,w.updated])?;
+                if !before.contains(w) {
+                    tx.execute("INSERT INTO ext_state VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        params![format!("schedule:{}",w.id),crate::now_ms().to_string()])?;
+                }
+            }
+        }
         tx.execute(
             "INSERT INTO ext_state VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![key, serde_json::to_string(value)?],
@@ -876,8 +901,10 @@ impl Store {
             } else {
                 String::new()
             };
+            let id: String = row.get(0)?;
             Ok(OpenTaskSummary {
-                id: row.get(0)?,
+                short_id: super::tasks::short_id(&id),
+                id,
                 title: compact_task_text(&title, 100),
                 status,
                 wait_reason,
@@ -904,6 +931,19 @@ impl Store {
         ))?;
         let rows = stmt.query_map(params![since, until], task_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(super) fn scan_task_ids(&self, mut visit: impl FnMut(String, String, String, bool)) -> Result<()> {
+        let db = self.db.lock();
+        let mut stmt = db.prepare_cached(
+            "SELECT id, bot, title, closed IS NULL AND status NOT IN ('done','cancelled')
+             FROM bot_tasks ORDER BY id",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            visit(row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+        }
+        Ok(())
     }
 
     pub fn tasks(&self, bot: Option<&str>, closed_since: u64) -> Result<Vec<TaskRecord>> {

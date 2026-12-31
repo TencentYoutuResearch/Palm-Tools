@@ -6,7 +6,8 @@ import { runInNewContext } from 'node:vm'
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8')
 const source = read('src/agent-client/pa-cockpit.js')
 const split = read('src/agent-client/composer-attachments.js').match(/function splitPaUserMessage[^]+?\n  }/)[0]
-const rail = source.slice(source.indexOf('function paRailItems'), source.indexOf('function KodePaPage'))
+const display = read('src/agent-client/internal-messages.js').match(/function paDisplayInput[^]+?\n  }/)[0]
+const rail = display + source.slice(source.indexOf('function paRailItems'), source.indexOf('function KodePaPage'))
 const user = text => ({ kind: 'user', text })
 
 test('PA uses the chat export and isolates private previews from main history', () => {
@@ -23,7 +24,7 @@ test('PA uses the chat export and isolates private previews from main history', 
   const scrollRef = { current: { ...box(100), scrollTop: 20,
     querySelectorAll: () => [box(104), box(504)], scrollTo: options => { jump = options } } }
   for (const turns of [[], [user('one'), { kind: 'assistant' }]]) assert.equal(PaTurnRail({ turns }), null)
-  const main = PaTurnRail({ turns: [user('one'), { kind: 'relay' }, { kind: 'notice' }, user('two\nlines')], scrollRef })
+  const main = PaTurnRail({ turns: [user('one'), user('[PA delivery audit] hidden'), { kind: 'relay' }, { kind: 'notice' }, user('two\nlines')], scrollRef })
   assert.equal(main.items.length, 2)
   assert.equal(main.items[1].prompt, 'Turn 2')
   assert.equal(main.items[1].response, 'two lines')

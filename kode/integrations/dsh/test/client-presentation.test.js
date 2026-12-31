@@ -1992,7 +1992,7 @@ test('AgentIdentity and SidebarAgentAvatar show partner identity only for main_s
   assert.deepEqual(headerEntries(), ['kode-native-subagents', 'kode-partner-pa-collab', 'kode-agent-identity', 'kode-pa-privacy', 'kode-handoff'], 'no kode-child-nav header entry')
   const sections = wiring.ctx.slots.entries('conversation.session.panel.section').map(entry => entry.options.id)
   assert.ok(sections.includes('kode-shared-memory'))
-  assert.ok(sections.includes('kode-pa-privacy'), 'the privacy slot filters by PA session at render time')
+  assert.ok(!sections.includes('kode-pa-privacy'), 'privacy belongs only in the PA topbar')
   const headerIdentity = wiring.entryById('kode-agent-identity')
   const headerProps = { sessionId: 'fixture', sessions: wiring.ctx.sessions, slots: wiring.ctx.slots }
   assert.equal(headerIdentity(headerProps)?.type.name, 'AgentIdentity', 'legacy header identity stays for hosts without the details card')
@@ -6992,8 +6992,9 @@ test('Agent version check reports after.issue as failure instead of up-to-date, 
   for (const dispose of c.disposers) dispose()
 })
 
-test('kode-pa-privacy profile card section and legacy header action render only for PA sessions, react to transportListeners and clean up subscriptions, and isolate incognito from main PA scopes', async () => {
+test('kode-pa-privacy header action render only for PA sessions, react to transportListeners and clean up subscriptions, and isolate incognito from main PA scopes', async () => {
   const putRequests = []
+  const opened = [], closed = []
   let activeHost = 'local'
   const transportListeners = new Set()
   const bots = [
@@ -7022,6 +7023,7 @@ test('kode-pa-privacy profile card section and legacy header action render only 
       }
     }
     if (u.includes('/api/kode/pa/incognito/') && options?.method === 'DELETE') {
+      closed.push(u)
       return { ok: true, json: async () => ({ ok: true }) }
     }
     if (u.includes('/api/kode/pa/state')) {
@@ -7081,6 +7083,7 @@ test('kode-pa-privacy profile card section and legacy header action render only 
     {},
     {
       kodeTransport,
+      uiWorkspace: { openSession: id => { assert.ok(id); opened.push(id) } },
       layout: { selectPanel() {} },
       sessions: {
         list: {
@@ -7173,106 +7176,50 @@ test('kode-pa-privacy profile card section and legacy header action render only 
   }
 
   try {
-    const cardSection = c.ctx.slots.entries('conversation.session.panel.section').find(row => row.options.id === 'kode-pa-privacy').component
     const headerAction = c.ctx.slots.entries('conversation.session.header.actions').find(row => row.options.id === 'kode-pa-privacy').component
 
     // Prime PA summary & bots stores
-    cardSection({ sessionId: 'dsh-pa-uuid-42', sessions: c.ctx.sessions, slots: c.ctx.slots })
+    headerAction({ sessionId: 'dsh-pa-uuid-42', sessions: c.ctx.sessions, slots: c.ctx.slots })
     await new Promise(resolve => setImmediate(resolve))
     await new Promise(resolve => setImmediate(resolve))
 
     // 1. Partner main session, partner child session, partner home-cwd session, and ordinary non-PA session all hide privacy card & header pill
     for (const nonPaId of ['bot-main-1', 'bot-child-1', 'bot-home-orphan', 'ordinary-1']) {
-      assert.equal(cardSection({ sessionId: nonPaId, sessions: c.ctx.sessions, slots: c.ctx.slots }), null, `privacy section must be hidden for ${nonPaId}`)
       assert.equal(expand(headerAction({ sessionId: nonPaId, sessions: c.ctx.sessions, slots: c.ctx.slots })), null, `privacy header pill must be hidden for ${nonPaId}`)
     }
 
     // 2. Live transport subscription: firing transportListeners on remote switch immediately hides both card & header, and unmount unsubscribes cleanly
     const baseTransportListeners = transportListeners.size
-    const liveCard = mountLive(() => cardSection({ sessionId: '42', sessions: c.ctx.sessions, slots: c.ctx.slots }))
     const liveHeader = mountLive(() => headerAction({ sessionId: '42', sessions: c.ctx.sessions, slots: c.ctx.slots }))
-    assert.equal(transportListeners.size, baseTransportListeners + 2, 'mounted cardSection and headerAction each subscribe to kodeTransport')
-    assert.ok(liveCard.tree, 'PA privacy card visible on local host before transport switch')
+    assert.equal(transportListeners.size, baseTransportListeners + 1, 'mounted headerAction subscribes to kodeTransport')
     assert.ok(liveHeader.tree, 'PA privacy pill visible on local host before transport switch')
 
-    const beforeSwitchCardNotifs = liveCard.notifications
     const beforeSwitchHeaderNotifs = liveHeader.notifications
     activeHost = 'remote-box'
     for (const notifyTransport of [...transportListeners]) notifyTransport()
-    assert.ok(liveCard.notifications > beforeSwitchCardNotifs, 'transportListeners notification triggers cardSection re-render')
     assert.ok(liveHeader.notifications > beforeSwitchHeaderNotifs, 'transportListeners notification triggers headerAction re-render')
-    assert.equal(liveCard.tree, null, 'remote host immediately hides PA privacy card upon transport notification')
     assert.equal(liveHeader.tree, null, 'remote host immediately hides PA privacy pill upon transport notification')
 
     activeHost = 'local'
     for (const notifyTransport of [...transportListeners]) notifyTransport()
-    assert.ok(liveCard.tree, 'switching back to local restores PA privacy card')
     assert.ok(liveHeader.tree, 'switching back to local restores PA privacy pill')
 
-    liveCard.unmount()
     liveHeader.unmount()
     assert.equal(transportListeners.size, baseTransportListeners, 'unmounting privacy controls cleanly unsubscribes component transportListeners')
 
-    // 3. PA session (both bridged DSH UUID and numeric PA cursor) renders privacy card with IconShieldOutlineRegular(16) and zero nested buttons
-    for (const paId of ['dsh-pa-uuid-42', '42']) {
-      const rendered = expand(cardSection({ sessionId: paId, sessions: c.ctx.sessions, slots: c.ctx.slots }))
-      assert.ok(rendered, `privacy section must render for PA session ${paId}`)
-      assert.equal(rendered.props['data-kode-panel-row'], '')
-      assert.equal(rendered.props['data-kode-compact'], '')
-      const iconPart = findDeep(rendered, node => node?.props?.['data-row-part'] === 'icon')
-      assert.equal(iconPart?.children?.[0]?.type, 'IconShieldOutlineRegular')
-      assert.equal(iconPart?.children?.[0]?.props?.size, 16)
-      const nestedButton = findDeep(rendered, node => node?.type === 'button' && Boolean(findDeep(node.children, child => child?.type === 'button')))
-      assert.equal(nestedButton, undefined, 'privacy row must never nest <button> elements')
-      const pill = expand(headerAction({ sessionId: paId, sessions: c.ctx.sessions, slots: c.ctx.slots }))
-      assert.equal(pill?.props?.className, 'kode-pa-privacy-pill')
-    }
-
-    // 4. Turn ON main PA privacy via cursor alias '42' -> updates main PA private_scopes
-    const paRow = expand(cardSection({ sessionId: '42', sessions: c.ctx.sessions, slots: c.ctx.slots }))
-    const switchBtn = findDeep(paRow, node => node?.props?.role === 'switch')
-    switchBtn.props.onClick({ stopPropagation() {} })
-    await new Promise(resolve => setImmediate(resolve))
-    assert.equal(putRequests.length, 1)
-    assert.deepEqual(putRequests[0].private_scopes, [
-      { scope_kind: 'session', scope_id: '42', pa_private: true },
-    ])
-
-    // 5. Enter PA incognito mode via KodePaPage -> incognito privacy switch is locked ON and isolated from main PA private_scopes
-    const paMainTree = expand(c.entry('main', 'kode-pa')())
-    const incognitoBtn = findDeep(paMainTree, node => node?.props?.['data-pa-action'] === 'incognito-toggle')
-    assert.ok(incognitoBtn, 'PA cockpit renders incognito-toggle button')
-    incognitoBtn.props.onClick()
-    await new Promise(resolve => setImmediate(resolve))
-    await new Promise(resolve => setImmediate(resolve))
-
-    for (const incogId of ['108', 'dsh-incog-uuid-108']) {
-      const incogRow = expand(cardSection({ sessionId: incogId, sessions: c.ctx.sessions, slots: c.ctx.slots }))
-      assert.ok(incogRow, `incognito session ${incogId} renders locked PA privacy card`)
-      const incogSwitch = findDeep(incogRow, node => node?.props?.role === 'switch')
-      assert.equal(incogSwitch?.props?.['aria-checked'], true)
-      assert.equal(incogSwitch?.props?.disabled, true)
-      incogSwitch.props.onClick({ stopPropagation() {} })
-      await new Promise(resolve => setImmediate(resolve))
-      assert.equal(putRequests.length, 1, 'clicking locked incognito switch must never write /api/kode/pa/profile')
-    }
-
-    // Main PA remains private and turning main PA OFF never writes incognito IDs into private_scopes
-    const mainRowWhileIncog = expand(cardSection({ sessionId: 'dsh-pa-uuid-42', sessions: c.ctx.sessions, slots: c.ctx.slots }))
-    const mainSwitchWhileIncog = findDeep(mainRowWhileIncog, node => node?.props?.role === 'switch')
-    assert.equal(mainSwitchWhileIncog?.props?.['aria-checked'], true, 'main PA privacy state stays intact during incognito')
-    assert.equal(mainSwitchWhileIncog?.props?.disabled, false)
-    mainSwitchWhileIncog.props.onClick({ stopPropagation() {} })
-    await new Promise(resolve => setImmediate(resolve))
-    assert.equal(putRequests.length, 2)
-    assert.deepEqual(putRequests[1].private_scopes, [
-      { scope_kind: 'session', scope_id: 'dsh-pa-uuid-42', pa_private: false },
-      { scope_kind: 'session', scope_id: '42', pa_private: false },
-    ])
+    const button = sessionId => expand(headerAction({ sessionId, sessions: c.ctx.sessions, slots: c.ctx.slots }))
+    assert.equal(button('42').props['aria-pressed'], false)
+    await button('dsh-pa-uuid-42').props.onClick()
+    assert.deepEqual(opened, ['dsh-incog-uuid-108'])
+    assert.equal(button('108').props['aria-pressed'], true)
+    assert.equal(button('dsh-pa-uuid-42').props['aria-pressed'], false)
+    await button('dsh-incog-uuid-108').props.onClick()
+    assert.deepEqual(opened, ['dsh-incog-uuid-108', 'dsh-pa-uuid-42'])
+    assert.ok(closed.some(url => url.endsWith('/incognito/108')))
+    assert.equal(putRequests.length, 0)
   } finally {
     for (const dispose of c.disposers) dispose()
   }
-  assert.equal(transportListeners.size, 0, 'disposing plugin effects clears remaining transportListeners')
 })
 
 test('kode-pa-privacy retries /api/kode/pa/state with bounded backoff when active_runtime_ids_pending is true on cold start', async () => {
@@ -7331,16 +7278,16 @@ test('kode-pa-privacy retries /api/kode/pa/state with bounded backoff when activ
     },
   )
   try {
-    const cardSection = c.ctx.slots.entries('conversation.session.panel.section').find(row => row.options.id === 'kode-pa-privacy').component
+    const headerAction = c.ctx.slots.entries('conversation.session.header.actions').find(row => row.options.id === 'kode-pa-privacy').component
 
     // First render triggers cold-start /state fetch -> returns active_runtime_ids_pending: true
-    assert.equal(cardSection({ sessionId: 'dsh-pa-cold-42', sessions: c.ctx.sessions, slots: c.ctx.slots }), null)
+    assert.equal(headerAction({ sessionId: 'dsh-pa-cold-42', sessions: c.ctx.sessions, slots: c.ctx.slots }), null)
     await new Promise(resolve => setImmediate(resolve))
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(stateCalls, 1)
 
     // Render while pending schedules bounded 400ms retry
-    assert.equal(cardSection({ sessionId: 'dsh-pa-cold-42', sessions: c.ctx.sessions, slots: c.ctx.slots }), null)
+    assert.equal(headerAction({ sessionId: 'dsh-pa-cold-42', sessions: c.ctx.sessions, slots: c.ctx.slots }), null)
     const retryTimer = scheduledTimers.find(item => item.delay === 400 && !item.cleared)
     assert.ok(retryTimer, 'expected 400ms backoff retry timer for pending runtime IDs')
 
@@ -7350,9 +7297,9 @@ test('kode-pa-privacy retries /api/kode/pa/state with bounded backoff when activ
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(stateCalls, 2)
 
-    const rendered = expand(cardSection({ sessionId: 'dsh-pa-cold-42', sessions: c.ctx.sessions, slots: c.ctx.slots }))
+    const rendered = expand(headerAction({ sessionId: 'dsh-pa-cold-42', sessions: c.ctx.sessions, slots: c.ctx.slots }))
     assert.ok(rendered, 'privacy card renders once retry resolves active_runtime_session_id')
-    assert.equal(rendered.props['data-kode-panel-row'], '')
+    assert.equal(rendered.props['aria-pressed'], false)
   } finally {
     for (const dispose of c.disposers) dispose()
   }

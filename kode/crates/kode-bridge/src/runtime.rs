@@ -973,6 +973,12 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         {
             bail!("invalid runtime publication")
         }
+        // Resolve PA ownership before taking the runtime database lock.
+        let pa_id = (input.runtime == "dsh" && input.sessions.iter().any(|s| {
+            s.dto["queued_inputs"].as_array().is_some_and(|rows| !rows.is_empty())
+                || s.events.iter().any(|e| e.kind == "message" && e.payload["role"] == "user")
+        })).then(|| crate::messaging::pa_local::active_session_id(ctx))
+            .flatten().and_then(|id| id.parse::<u64>().ok());
         let projector_checkpoint = if input.runtime == "dsh" {
             ctx.node_hub.lock().upgrade()
                 .map(|hub| hub.runtime_projector_checkpoint())
@@ -1063,6 +1069,13 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     }
                 };
                 let mut dto = session.dto;
+                if pa_id == Some(id) {
+                    if let Some(rows) = dto["queued_inputs"].as_array_mut() {
+                        for row in rows {
+                            crate::messaging::pa_local::system_input::annotate(row);
+                        }
+                    }
+                }
                 let replay = dto.as_object_mut().and_then(|dto| dto.remove("dsh_history_replay"));
                 let replay = replay.as_ref().filter(|_| input.runtime == "dsh");
                 let mut replay_pending = false;
@@ -1192,7 +1205,10 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                         dto,
                     ));
                 }
-                for event in session.events {
+                for mut event in session.events {
+                    if pa_id == Some(id) && event.kind == "message" && event.payload["role"] == "user" {
+                        crate::messaging::pa_local::system_input::annotate(&mut event.payload);
+                    }
                     if event.key.len() > 256
                         || event.key.is_empty()
                         || !EVENT_KINDS.contains(&event.kind.as_str())

@@ -1117,7 +1117,7 @@ export async function apply(ctx, config = {}) {
       workspace: { type: 'string', description: 'Workspace name or path returned for the selected execution Host by kode_sessions_list. Required when more than one target workspace exists.' },
       workspace_id: { type: 'string', description: 'Exact workspace identity returned for the selected Host; never copy one from a different Host.' },
       cwd: { type: 'string', description: 'Existing registered Kode workspace path on the selected Host. Does not create a workspace.' }, idempotency_key: { type: 'string', required: true },
-      task_id: { type: 'string', description: 'On the local Host, bind an existing bot task or pass the ID returned by bot_task_update.' },
+      task_id: { type: 'string', description: 'On the local Host, pass the 10-character short_id returned by bot_task_update, or the full task ID.' },
       permission_mode: { type: 'string', enum: ['plan', 'default', 'acceptEdits', 'bypassPermissions'], description: 'Optional permission for a delegated role.' },
       runtime: { type: 'string', enum: ['dsh', 'tui'], description: "Target local runtime surface: 'dsh' (default structured chat view) or 'tui' (native Kode terminal tab)." },
       worktree: {
@@ -1143,11 +1143,8 @@ export async function apply(ctx, config = {}) {
       const hosts = ctx.get?.('kodeProjectHosts')
       const isRemoteHost = Boolean(args.host && !['local', '此计算机', '本机'].includes(args.host.trim()))
       if (isRemoteHost && args.runtime === 'tui' && (roleId || args.reasoning_effort !== undefined)) throw new Error('Remote delegated sessions require the DSH runtime.')
-      const isCallerChild = Boolean(
-        childSession
-        || agent.session?.snapshotEvents?.().some(row => row?.type === 'plugin:kode/bot-runtime' && row?.data?.child),
-      )
-      const catalog = (roleId || isCallerChild) ? await readSessionCatalog(agent.id, signal) : null
+      const catalog = await readSessionCatalog(agent.id, signal)
+      const pa = catalog?.isPaCaller === true || catalog?.delegationTrigger?.readOnly === true
       const selectedRole = catalog?.delegationRoles?.find(role => role.id === roleId)
       const isBotTarget = Boolean(botTarget?.botId) || selectedRole?.target_kind === 'bot' || selectedRole?.targetKind === 'bot'
       if (args.bot_session_mode !== undefined && !isBotTarget) throw new Error('bot_session_mode requires bot_id or a bot delegation role_id.')
@@ -1160,7 +1157,7 @@ export async function apply(ctx, config = {}) {
       // Bridge validates task ownership before creating a worker and owns the
       // idempotency key for the complete task-backed dispatch.
       const taskId = args.task_id?.trim()
-      if (!isRemoteHost && (taskId || needsPermissionGate || isBotTarget || args.runtime === 'tui' || args.runtime === 'gui')) {
+      if (pa || !isRemoteHost && (taskId || needsPermissionGate || isBotTarget || args.runtime === 'tui' || args.runtime === 'gui')) {
         if (taskId || roleId || isBotTarget || args.reasoning_effort !== undefined) {
           const catalog = await client.call(`${PREFIX}session-tools`, undefined, signal)
           const parameters = catalog.tools?.find(tool => tool.name === 'kode_sessions_create')?.inputSchema?.properties
@@ -1221,6 +1218,7 @@ export async function apply(ctx, config = {}) {
           ...(res.roleReadOnly ? { roleReadOnly: true } : {}),
           status: res.delivered_to_main ? 'delivered' : 'assigned',
           ...(res.worktree ? { worktree: res.worktree } : {}),
+          ...(res.short_id ? { short_id: res.short_id } : {}),
           assignment: { id: res.message_id, status: res.delivery_status },
         }
       }

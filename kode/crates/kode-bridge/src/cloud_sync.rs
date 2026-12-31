@@ -4153,7 +4153,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
             async move { request.send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap() }
         };
         let first = send("first", "first PA turn").await;
-        let id = first["session_id"].as_str().expect("first ACK includes the Relay session ID");
+        let id = first["session_id"].as_str().unwrap_or_else(||panic!("first ACK missing Relay session ID: {first}"));
         http.put(format!("{base}/api/v1/pa/profile"))
             .bearer_auth("pa-token")
             .json(&json!({
@@ -4381,7 +4381,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
         let proposal: Value = tool("pa_team_propose", json!({
             "evolution_action":"create_partner","title":"Add reviewer","evidence":"Reviews need ownership",
             "idempotency_key":"new-reviewer","name":"Reviewer","backend_key":"codex",
-            "system_prompt":"Check verification evidence."
+            "gap_reason":"No reviewer","system_prompt":"Check verification evidence."
         })).await.unwrap().error_for_status().unwrap().json().await.unwrap();
         let proposal_id = proposal["task_id"].as_str().unwrap();
         let pending: Value = http.get(format!("{base}/api/v1/pa/proposals"))

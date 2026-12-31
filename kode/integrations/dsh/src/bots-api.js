@@ -55,7 +55,7 @@ const BUILDER_SKILL = new URL('../assets/skills/kode-bot-builder/SKILL.md', impo
 // Fields accepted by the Rust Bot record.
 const BOT_FIELDS = [
   'id', 'name', 'avatar', 'banner', 'persona', 'tagline', 'skills', 'template',
-  'outbound', 'backend_key', 'model', 'permission_ceiling', 'default_cwd',
+  'outbound', 'backend_key', 'model', 'reasoning_effort', 'permission_ceiling', 'default_cwd',
   'workspaces', 'auto_workspace_binding', 'dismissed_workspaces', 'main_session', 'pinned', 'pinned_at', 'policies', 'delegation', 'memory', 'evolution', 'created_at', 'updated_at',
 ]
 export const storedBot = bot => Object.fromEntries(Object.entries(bot).filter(([key]) => BOT_FIELDS.includes(key)))
@@ -427,7 +427,8 @@ export async function launchBot(ctx, roster, bot, { task, workspace, permission,
     task: [intro, task.trim()].filter(Boolean).join('\n\n'),
     agent: agent.id,
     workspace,
-    ...(bot.model ? { model: bot.model } : {}),
+    ...(bot.model || bot.reasoning_effort ? { model: bot.model || configuredModel(bot, runtime, agent) || undefined } : {}),
+    ...(bot.reasoning_effort ? { reasoning_effort: bot.reasoning_effort } : {}),
     permission,
     idempotency_key: key,
     bot_runtime: { botId: bot.id, child: !main },
@@ -1060,7 +1061,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     if (!promptOnly && (selectionChanged || wrongAgent || wrongModel || (injectPrompt && !execution.profile))) {
       if (!agent || !runtime.selectConversation) throw new Error('此 Agent 暂不可用，请稍后重试。')
       await runtime.selectConversation({
-        sessionId, profileId: agent.id, model: bot.model || undefined,
+        sessionId, profileId: agent.id, model: bot.model || undefined, ...(bot.reasoning_effort ? { reasoningEffort: bot.reasoning_effort } : {}),
       }, { allowAgentSwitch: true, resetModel: !bot.model })
       switchedAgent = true
     }
@@ -1154,7 +1155,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     if (!bot) throw new Error('这个伙伴已不存在')
     const nameChanged = Boolean(current && current.name !== bot.name)
     const ceilingChanged = Boolean(current && current.permission_ceiling !== bot.permission_ceiling)
-    const selectionChanged = Boolean(current && (current.backend_key !== bot.backend_key || (current.model ?? null) !== (bot.model ?? null)))
+    const selectionChanged = Boolean(current && (current.reasoning_effort !== bot.reasoning_effort || current.backend_key !== bot.backend_key || (current.model ?? null) !== (bot.model ?? null)))
     if (current) await mainConfig(bot, roster, { nameChanged, ceilingChanged, selectionChanged })
     if ('tone' in input.bot || 'tone_note' in input.bot) {
       await voiceStore.set(id, { tone: input.bot.tone, tone_note: input.bot.tone_note })

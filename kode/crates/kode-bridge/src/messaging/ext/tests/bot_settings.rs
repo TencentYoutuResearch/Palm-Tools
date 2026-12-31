@@ -84,9 +84,9 @@ async fn session_policy_summarizes_only_recent_open_tasks_for_the_session_bot() 
     let ids: Vec<_> = tasks.iter().map(|task| task["id"].as_str().unwrap()).collect();
     assert_eq!(ids, (1..=12).rev().map(|i| format!("open-{i}")).collect::<Vec<_>>());
     assert_eq!(tasks[0], json!({
-        "id":"open-12","title":"Follow up open-12","status":"waiting","wait_reason":"Waiting for verification"
+        "id":"open-12","short_id":super::super::tasks::short_id("open-12"),"title":"Follow up open-12","status":"waiting","wait_reason":"Waiting for verification"
     }));
-    assert_eq!(tasks[1], json!({"id":"open-11","title":"Follow up open-11","status":"planned"}));
+    assert_eq!(tasks[1], json!({"id":"open-11","short_id":super::super::tasks::short_id("open-11"),"title":"Follow up open-11","status":"planned"}));
     assert!(get(&s, &plain, "session-tools/catalog").await.get("taskBoard").is_none());
 
     crate::messaging::integrations::change(
@@ -1399,9 +1399,10 @@ async fn bot_delegation_with_task_id_registers_child_relation_once_and_guards_lo
     let tree_rev_before = s.hub.store.document("session-tree").unwrap()["revision"].as_u64().unwrap_or(0);
     let bots_rev_before = s.hub.store.document("bots").unwrap()["revision"].as_u64().unwrap();
 
+    let code = super::super::tasks::short_id("task-pr280-p1");
     let created: Value = call(json!({
         "title":"Delegated-Subtask","task":"implement fix","idempotency_key":"task-child-install-node",
-        "bot_id":bot_target,"bot_session_mode":"child","task_id":"task-pr280-p1",
+        "bot_id":bot_target,"bot_session_mode":"child","task_id":code,
         "node_id":install_id,"runtime":"tui","cwd":work.path()
     }))
     .await
@@ -1414,6 +1415,7 @@ async fn bot_delegation_with_task_id_registers_child_relation_once_and_guards_lo
     assert_eq!(created["created"], true);
     assert_eq!(created["bot_id"], bot_target);
     assert_eq!(created["task_id"], "task-pr280-p1");
+    assert_eq!(created["short_id"], code);
     let pub_id = created["runtime_session_id"].as_u64().unwrap();
     let target_sid = created["target"]["session_id"].as_str().unwrap();
 
@@ -1508,7 +1510,7 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
     })).unwrap();
     let client = reqwest::Client::new();
     let endpoint = format!("{}/api/v1/messaging/session-tools", s.url);
-    for args in [json!({"role_id":"worker"}), json!({}), json!({"bot_id":" "})] {
+    for args in [json!({"agent":"codex"}), json!({"role_id":"worker"}), json!({}), json!({"bot_id":" "})] {
         let response = client.post(format!("{endpoint}/call")).bearer_auth(&pa_token)
             .json(&json!({"name":"kode_sessions_create","arguments":args})).send().await.unwrap();
         assert_eq!(response.status(), 403);
@@ -1516,6 +1518,7 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
     }
     let catalog: Value = client.get(format!("{endpoint}/catalog")).bearer_auth(&pa_token)
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(catalog["isPaCaller"], true);
     assert_eq!(catalog["delegationRoles"], json!([]));
     assert_eq!(catalog["delegationAutoTrigger"], false);
     let tools: Value = client.get(&endpoint).bearer_auth(&pa_token)
@@ -1530,7 +1533,7 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
         .bearer_auth(&pa_token)
         .json(&json!({"name":"pa_partner_dispatch","arguments":{
             "bot_id":bot_id,"message":"Verify local routing","mode":"ask",
-            "idempotency_key":"ask","inject_taste_dod":false,"delegation_chain":[bot_id]
+            "idempotency_key":"ask","inject_taste_dod":false,"inject_memory":false,"delegation_chain":[bot_id]
         }}))
         .send();
     assert!(pa_local::dispatch_main(&s.hub, &s.ctx, bot_id).is_err());
@@ -1628,21 +1631,29 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
     let dispatched: Value = client.post(format!("{endpoint}/call")).bearer_auth(&pa_token)
         .json(&json!({"name":"pa_partner_dispatch","arguments":{
             "bot_id":bot_id,"mode":"task","message":"Review the change",
-            "inject_taste_dod":false,"idempotency_key":"local-pa-task"
+            "inject_taste_dod":false,"inject_memory":false,"idempotency_key":"local-pa-task"
         }})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     let id = dispatched["runtime_session_id"].as_u64().unwrap();
     let axum::Json(state) = read_state().await.unwrap();
     let child = &state["devices"][0]["active_contacts"][0];
     assert_eq!(child["target_session_id"], id.to_string());
     assert_eq!(child["status"], "in_progress");
+    for payload in [json!({"reason":"lifecycle"}), json!({"reason":"archived"}), json!({"messaging_session_id":"another-child"})] {
+        s.ctx.bus.emit(crate::EventEnvelope::new(id, "session.exited", payload));
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(pa_local::contacts(&s.hub)[0].status, "in_progress");
     s.ctx.bus.emit(crate::EventEnvelope::new(id, "session.exited", json!({})));
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
             let axum::Json(state) = read_state().await.unwrap();
-            if state["devices"][0]["active_contacts"][0]["status"] == "completed" { break; }
+            if state["devices"][0]["active_contacts"][0]["status"] == "interrupted" { break; }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     }).await.unwrap();
+    // An unreported exit wakes PA once with a durable dedup key.
+    let interruption = format!("pa-contact-interrupted:{}", dispatched["message_id"].as_str().unwrap());
+    assert!(s.hub.ext.store.state(&interruption).unwrap().is_some());
 
     // Even an exited child is not proof of delivery. Drain the earlier ask,
     // enable review and run the real PA tool route with the scripted host.
@@ -1664,14 +1675,59 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
     let turn = s.hub.claim(pa).unwrap().pop().unwrap();
     assert!(turn.content.contains("PA delivery audit") && turn.content.contains("Review the change"));
     s.hub.settle(pa, &turn.id, Status::Accepted, None).unwrap();
+    let other = bots(&s, json!({"action":"upsert","bot":{"name":"Follow-up partner","backend_key":"claude"}})).await;
+    let queued: Value = client.post(format!("{endpoint}/call")).bearer_auth(&pa_token)
+        .json(&json!({"name":"pa_partner_dispatch","arguments":{
+            "bot_id":other["saved_id"],"mode":"task","message":"Check downstream",
+            "depends_on":[dispatched["task_id"]],"idempotency_key":"dag-follow"
+        }})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(queued["status"], "waiting");
+    let up = || s.hub.ext.store.task(dispatched["task_id"].as_str().unwrap()).unwrap().unwrap();
+    let down = || s.hub.ext.store.task(queued["task"]["task_id"].as_str().unwrap()).unwrap().unwrap();
+    let before = recorded.lock().creates.len();
+    client.post(format!("{endpoint}/call")).bearer_auth(&pa_token)
+        .json(&json!({"name":"pa_delivery_review","arguments":{
+            "dispatch_id":dispatch,"report_id":report.id,"verdict":"return","evidence":"Recheck fixture"
+        }})).send().await.unwrap().error_for_status().unwrap();
+    assert_eq!(up().payload["pa_review_rejected"], true);
+    assert_ne!(up().status, "done");
+    assert_eq!(down().status, "waiting");
+    assert_eq!(recorded.lock().creates.len(), before);
+    let report = s.hub.send(&assigned.target.session_id, crate::messaging::SendRequest {
+        source: None, relation: None, target: s.hub.store.get(dispatch).unwrap().unwrap().source,
+        content: "状态：完成\nReviewed local change v3, fixture test 2/2 passed".into(),
+        title: None, idempotency_key: "local-pa-report-updated".into(),
+        in_reply_to: Some(dispatch.into()), interrupt: false, ttl_seconds: 300,
+    }).unwrap();
+    let turn = s.hub.claim(pa).unwrap().pop().unwrap();
+    s.hub.settle(pa, &turn.id, Status::Accepted, None).unwrap();
     let review = |token: &str| client.post(format!("{endpoint}/call")).bearer_auth(token)
         .json(&json!({"name":"pa_delivery_review","arguments":{
             "dispatch_id":dispatch,"report_id":report.id,"verdict":"pass",
-            "evidence":"Reviewed local change v2, fixture test 1/1 passed"
+            "evidence":"Reviewed local change v3, fixture test 2/2 passed"
         }})).send();
     assert!(!review(&main_token).await.unwrap().status().is_success());
-    review(&pa_token).await.unwrap().error_for_status().unwrap();
+    let (first, second) = tokio::join!(review(&pa_token), review(&pa_token));
+    for reply in [first, second] {
+        let res = reply.unwrap();
+        assert!(res.status().is_success(), "{}", res.text().await.unwrap());
+    }
+    assert_eq!(up().status, "done");
+    assert_eq!(up().payload["pa_dispatch"]["review_verdict"], "pass");
+    assert_eq!(down().payload["pa_dispatch"]["state"], "dispatched", "{:?}", down().payload);
+    assert_eq!(recorded.lock().creates.len(), before + 1);
     assert!(s.hub.claim(pa).unwrap().is_empty());
+
+    // Replay a persisted intent against the now online partner through the real scheduler.
+    let key = "queued-partner";
+    let intent = json!({"caller":pa,"device_id":s.hub.node_id(),"bot_id":bot_id,
+        "arguments":{"mode":"task","message":"Retry once","idempotency_key":key}});
+    crate::messaging::ext::pa_dispatch::queue_cold_intent(&s.hub, key, &intent).unwrap();
+    for _ in 0..2 {
+        crate::messaging::ext::scheduler::tick(&s.hub).await;
+    }
+    assert!(s.hub.ext.store.state("pa-cold-intent:queued-partner").unwrap().is_none());
+    assert_eq!(recorded.lock().creates.len(), before + 2);
 }
 
 #[tokio::test]
@@ -1851,4 +1907,141 @@ async fn verify_delegation_depth_catalog(max_depth: u64) {
         assert_eq!(catalog["remainingDepth"], 0);
         assert_eq!(catalog["delegationRoles"], json!([]));
     }
+}
+
+#[tokio::test]
+async fn pa_fleet_snapshot_is_read_only_and_hides_private_workspaces() {
+    use kode_relay_protocol::{PaCognitiveProfile, PaPrivateScope, PaPrivateScopeKind};
+    let s = server().await;
+    let http = reqwest::Client::new();
+    let endpoint = format!("{}/api/v1/messaging/session-tools", s.url);
+    let public_work = tempfile::tempdir().unwrap();
+    let private_work = tempfile::tempdir().unwrap();
+    let saved = bots(&s, json!({"action":"upsert","bot":{
+        "name":"Fleet partner","backend_key":"claude","tagline":"QA owner",
+        "persona":"负责验收与回归测试",
+        "workspaces":[public_work.path(),private_work.path()],
+        "skills":[{"slug":"review","source":"local","name":"Review","description":"check diffs"}],
+        "delegation":{"enabled":true,"roles":[]}
+    }})).await;
+    let bot_id = saved["saved_id"].as_str().unwrap().to_owned();
+    s.hub.store.save_document("bot-connectors", 0, json!({"connectors":[
+        {"id":"c1","bot_id":bot_id,"type":"wecom","name":"研发群","enabled":true,"config":{"chat_id":"secret"}},
+        {"id":"c2","bot_id":bot_id,"type":"github","name":"Off","enabled":false}
+    ]})).unwrap();
+    s.hub.store.save_document("delegation-roles", 0, json!({"version":1,"roles":[
+        {"id":"review","name":"Review","description":"Check","profileId":"builtin-claude","enabled":true}
+    ]})).unwrap();
+
+    let pa = "gui:fleet-pa";
+    let publication: Publication = serde_json::from_value(json!({
+        "runtime":"gui","boot_id":BOOT,"sessions":[{"session_id":pa,"dto":{
+            "title":"PA","backend_key":"claude","status":"idle","native_process_id":std::process::id()
+        }}]
+    })).unwrap();
+    let pa_id = s.ctx.runtimes.publish(&s.ctx, publication).unwrap()["sessions"][0]["id"].as_u64().unwrap();
+    let pa_token = register(&s, pa);
+    let mut profile = PaCognitiveProfile::default();
+    profile.private_scopes.push(PaPrivateScope {
+        scope_kind: PaPrivateScopeKind::Workspace,
+        scope_id: private_work.path().to_str().unwrap().into(),
+        pa_private: true,
+    });
+    s.hub.store.save_document("pa-local", 0, json!({
+        "pa_main_session_id": pa_id.to_string(), "profile": profile,
+    })).unwrap();
+
+    // PA can now read the global role catalog, but only as supervision data.
+    let catalog = get(&s, &pa_token, "session-tools/catalog").await;
+    assert_eq!(catalog["delegationRoles"].as_array().unwrap().len(), 1);
+    assert_eq!(catalog["delegationAutoTrigger"], false);
+    assert!(catalog["delegationTrigger"]["prompt"].as_str().unwrap().contains("Never spawn a direct worker"));
+    let entry = catalog["bots"].as_array().unwrap().iter().find(|row| row["id"] == bot_id).unwrap();
+    assert!(entry["persona_summary"].as_str().unwrap().contains("负责验收"));
+    assert_eq!(entry["skills"], json!(["review"]));
+    assert_eq!(entry["skill_details"][0]["slug"], "review");
+    assert_eq!(entry["connectors"].as_array().unwrap().len(), 1);
+    assert!(!entry.to_string().contains("secret"), "connector config is never published");
+    assert!(entry["workspaces"].as_array().unwrap().iter().all(|w| w != private_work.path().to_str().unwrap()));
+
+    let tools = get(&s, &pa_token, "session-tools").await;
+    assert!(tools["tools"].as_array().unwrap().iter().any(|t| t["name"] == "pa_fleet_snapshot"));
+    let create = tools["tools"].as_array().unwrap().iter()
+        .find(|t| t["name"] == "kode_sessions_create").unwrap();
+    assert!(create["inputSchema"]["properties"].get("role_id").is_none());
+    let rejected = http.post(format!("{endpoint}/call")).bearer_auth(&pa_token)
+        .json(&json!({"name":"kode_sessions_create","arguments":{
+            "role_id":"review","bot_id":bot_id,"title":"Illegal","task":"work","idempotency_key":"illegal-role"
+        }})).send().await.unwrap();
+    assert_eq!(rejected.status(), 403);
+    assert!(rejected.text().await.unwrap().contains("PA sessions cannot spawn direct"));
+
+    let post = |args: Value| http.post(format!("{endpoint}/call")).bearer_auth(&pa_token)
+        .json(&json!({"name":"pa_fleet_snapshot","arguments":args})).send();
+    let snapshot: Value = post(json!({"include_models":false,"include_quota":false})).await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    let partner = snapshot["partners"].as_array().unwrap().iter().find(|p| p["id"] == bot_id).unwrap();
+    for key in ["id","name","tagline","persona_summary","workspaces","skills","connectors",
+        "delegation","main_session","load","performance"] {
+        assert!(partner.get(key).is_some(), "missing fleet dimension {key}");
+    }
+    assert_eq!(partner["profile_complete"], true);
+    assert_eq!(partner["connectors"].as_array().unwrap().len(), 1);
+    assert!(partner["workspaces"].as_array().unwrap().iter()
+        .any(|w| w["path"] == public_work.path().canonicalize().unwrap().to_str().unwrap()),
+        "public workspace missing: {:?}", partner["workspaces"]);
+    assert!(!snapshot.to_string().contains(private_work.path().to_str().unwrap()),
+        "private workspace must be filtered from the fleet portrait");
+    assert_eq!(snapshot["delegationRoles"]["global"].as_array().unwrap().len(), 1);
+    assert!(snapshot["delegationRoles"]["partners"][&bot_id].is_array());
+    assert!(snapshot["roleEval"]["partners"].is_array());
+
+    let filtered: Value = post(json!({"partner":bot_id,"include_models":false,"include_quota":false})).await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(filtered["partners"].as_array().unwrap().len(), 1);
+    let quota: Value = post(json!({"include_models":false,"include_quota":true})).await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    assert!(quota["quota"]["pressure"].is_number());
+    assert!(quota["quota"]["backends"].is_array());
+    assert!(quota["models"].is_null(), "include_models=false skips model probes");
+    let plain = register(&s, "plain-fleet-reader");
+    assert_eq!(post(json!({"include_models":false,"include_quota":false})).await.unwrap().status(), 200);
+    let denied = http.post(format!("{endpoint}/call")).bearer_auth(&plain)
+        .json(&json!({"name":"pa_fleet_snapshot","arguments":{}})).send().await.unwrap();
+    assert_eq!(denied.status(), reqwest::StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn lifecycle_owner_approval_allows_immediate_pa_dispatch() {
+    use crate::messaging::{bots, ext::proposals};
+    let s = unstarted_server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    s.hub.store.save_document(bots::DOCUMENT, 0, json!({"root":s._root.path().join("homes")})).unwrap();
+    let pa = "gui:provisioning-pa";
+    let publication = serde_json::from_value(json!({
+        "runtime":"gui","boot_id":BOOT,"sessions":[{"session_id":pa,"dto":{
+            "title":"PA","backend_key":"claude","status":"idle","native_process_id":std::process::id()
+        }}]
+    })).unwrap();
+    let result = s.ctx.runtimes.publish(&s.ctx, publication).unwrap();
+    let token = register(&s, pa);
+    s.hub.store.save_document("pa-local", 0, json!({
+        "pa_main_session_id":result["sessions"][0]["id"].as_u64().unwrap().to_string()
+    })).unwrap();
+    let proposal = proposals::team_propose(&s.hub, json!({
+        "evolution_action":"create_partner","name":"Reviewer","backend_key":"claude",
+        "persona":"Review changes","gap_reason":"No reviewer","evidence":"Backlog",
+        "idempotency_key":"provision","title":"Create reviewer"
+    })).unwrap();
+    proposals::review(&s.hub, proposal["task_id"].as_str().unwrap(), proposals::Review::Approve).unwrap();
+    let id = bots::roster(&s.hub).unwrap().1.bots[0].id.clone();
+    let response = reqwest::Client::new().post(format!("{}/api/v1/messaging/session-tools/call",s.url))
+        .bearer_auth(token).json(&json!({"name":"pa_partner_dispatch","arguments":{
+            "bot_id":id,"mode":"ask","message":"Review this change","idempotency_key":"first-ask",
+            "inject_taste_dod":false,"inject_memory":false
+        }})).send().await.unwrap();
+    assert!(response.status().is_success(),"{}",response.text().await.unwrap());
+    assert_eq!(recorded.lock().creates[0]["bot_runtime"]["botId"], id);
+    assert!(bots::resolve(&s.hub,&id).unwrap().0.main_session.is_some());
 }

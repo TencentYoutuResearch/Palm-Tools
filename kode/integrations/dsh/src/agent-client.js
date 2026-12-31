@@ -47,6 +47,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include pa-decision-receipts.js
   // @include pa-quote.js
   // @include pa-cockpit.js
+  // @include pa-partner.js
   // @include onboarding-style.js
   // @include onboarding.js
   // @include activity-center.js
@@ -640,6 +641,12 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       // A delegation-roles edit/create proposal ends with a kode-delegation-roles block: show R1 ledger card to confirm.
       scope.slots.inject('conversation.chat.markdown.fence', () => scope.slots.register({ name: 'conversation.chat.markdown.fence', key: 'kode-delegation-roles', id: 'kode-delegation-roles-proposal' }, DelegationRolesProposalCard))
       const openBotSession = async id => {
+        // The bridge owns temporary PTYs. Never persist them as DSH workspaces.
+        if (id === paSummarySnap.incognitoRuntimeSessionId && id?.startsWith?.('kode:runtime:gui:')) {
+          requestedPaTab = 'chat'
+          scope.layout.selectPanel('kode-pa')
+          return
+        }
         scope.layout.selectPanel(null)
         if ((transport?.current ?? 'local') !== 'local') {
           await switchHost('local', { sessionId: id })

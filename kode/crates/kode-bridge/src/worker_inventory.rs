@@ -30,6 +30,10 @@ pub async fn collect(ctx: Arc<Ctx>) -> Value {
         .await
         .unwrap_or_else(|error| json!({"error": error.to_string()}));
     let (agents, adb) = tokio::join!(agent_inventory(backends), adb_inventory());
+    // Single-flight refresh never blocks inventory probes.
+    #[cfg(not(test))]
+    crate::quota_usage::refresh_in_background();
+    let quota = quota_state(crate::quota_usage::cached_snapshot().as_ref());
     let mut capabilities = capabilities(&adb);
     if !capabilities.iter().any(|c| c == "backend.caps.v1") {
         capabilities.push("backend.caps.v1".into());
@@ -49,7 +53,66 @@ pub async fn collect(ctx: Arc<Ctx>) -> Value {
         "adb": adb,
         "capabilities": capabilities,
         "backends": backend_caps,
+        // Additive quota facts. `quota["pressure"]` and `quota_pressure` are
+        // read by scheduler::gather_candidates; `quota_usage` keeps the
+        // per-backend detail (including 429 state) for the fleet snapshot.
+        "quota": {
+            "pressure": quota.pressure,
+            "fetched_at_ms": quota.fetched_at_ms,
+            "backends": quota.backends,
+        },
+        "quota_pressure": quota.pressure,
+        "quota_usage": quota.backends,
     })
+}
+
+/// Additive quota facts derived from the cached provider snapshot. Missing or
+/// unusable data degrades to zero pressure rather than an optimistic guess.
+#[derive(Debug, Default)]
+pub(crate) struct QuotaState {
+    pub(crate) pressure: f64,
+    pub(crate) fetched_at_ms: i64,
+    pub(crate) backends: Vec<Value>,
+}
+
+pub(crate) fn quota_state(snapshot: Option<&crate::quota_usage::BackendQuotaSnapshot>) -> QuotaState {
+    let Some(snapshot) = snapshot else {
+        return QuotaState::default();
+    };
+    let mut out = QuotaState {
+        fetched_at_ms: snapshot.fetched_at_ms,
+        ..Default::default()
+    };
+    for quota in &snapshot.backends {
+        let rate_limited = quota.status == "rate_limited";
+        let window_pressure = quota.windows.iter().map(|w| {
+            let used = w.used_percent / 100.0;
+            let remaining = w.remaining_percent / 100.0;
+            used.max(1.0 - remaining).clamp(0.0, 1.0)
+        }).fold(0.0_f64, f64::max);
+        let credit_pressure = quota.credits.as_ref().filter(|c| !c.unlimited)
+            .and_then(|c| match (c.used, c.limit) {
+                (Some(used), Some(limit)) if limit > 0.0 => Some((used / limit).clamp(0.0, 1.0)),
+                _ => None,
+            }).unwrap_or(0.0);
+        let pressure = if rate_limited { 1.0 } else { window_pressure.max(credit_pressure).clamp(0.0, 1.0) };
+        out.pressure = out.pressure.max(pressure);
+        out.backends.push(json!({
+            "backend": quota.backend,
+            "source": quota.source,
+            "status": quota.status,
+            "method": quota.method,
+            "plan": quota.plan,
+            "pressure": pressure,
+            "rateLimited": rate_limited,
+            "used_percent": (pressure * 100.0).round(),
+            "remaining_percent": ((1.0 - pressure) * 100.0).round(),
+            "resets_at_ms": quota.windows.iter().filter_map(|w| w.resets_at_ms).min(),
+            "updated_at_ms": quota.updated_at_ms,
+            "message": quota.message,
+        }));
+    }
+    out
 }
 
 fn system_inventory() -> Value {
@@ -234,6 +297,41 @@ mod tests {
         assert_eq!(rows[0]["connection"], "usb");
         assert_eq!(rows[1]["connection"], "network");
         assert_eq!(rows[1]["state"], "unauthorized");
+    }
+
+    #[test]
+    fn quota_state_normalizes_windows_and_rate_limits() {
+        use crate::quota_usage::{BackendQuota, BackendQuotaSnapshot, QuotaWindow};
+        let window = |used: f64, resets_at_ms: Option<i64>| QuotaWindow {
+            id: "five_hour".into(), label: "5h".into(), group: None,
+            used_percent: used, remaining_percent: 100.0 - used,
+            used: None, limit: None, window_minutes: Some(300), resets_at_ms,
+        };
+        let quota = |backend: &str, status: &str, used: f64| BackendQuota {
+            backend: backend.into(), source: "oauth".into(), plan: None,
+            status: status.into(), method: "probe".into(), windows: vec![window(used, Some(1_800_000_000_000))],
+            credits: None, message: None, updated_at_ms: 1_700_000_000_000,
+        };
+        let absent = quota_state(None);
+        assert_eq!(absent.pressure, 0.0);
+        assert!(absent.backends.is_empty());
+
+        let healthy = quota_state(Some(&BackendQuotaSnapshot {
+            fetched_at_ms: 1_700_000_000_000,
+            backends: vec![quota("claude", "ok", 40.0), quota("codex", "ok", 85.0)],
+        }));
+        assert_eq!(healthy.pressure, 0.85);
+        assert_eq!(healthy.backends.len(), 2);
+        assert_eq!(healthy.backends[1]["rateLimited"], false);
+        assert_eq!(healthy.backends[1]["resets_at_ms"], 1_800_000_000_000_i64);
+
+        let limited = quota_state(Some(&BackendQuotaSnapshot {
+            fetched_at_ms: 1_700_000_000_000,
+            backends: vec![quota("claude", "ok", 10.0), quota("gemini", "rate_limited", 0.0)],
+        }));
+        assert_eq!(limited.pressure, 1.0, "429 saturates quota_pressure");
+        assert_eq!(limited.backends[1]["rateLimited"], true);
+        assert_eq!(limited.backends[1]["pressure"], 1.0);
     }
 
     #[test]

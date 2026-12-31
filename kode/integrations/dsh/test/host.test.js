@@ -93,9 +93,13 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
     assignedAddress = other.session.address
     const create = tools.get('kode_sessions_create')
     const taskRequest = { title: 'Fix the task', intent: 'bug', task: 'Review', task_id: 'task-missing', idempotency_key: randomUUID() }
+    let paCaller = false
     let supportsTaskId = false
     let bridgeAttempts = 0
     BackendClient.prototype.call = async function (path, body, signal) {
+      if (paCaller && path.includes('/session-tools/catalog')) return { isPaCaller: true, delegationRoles: [{ id: 'worker' }] }
+      if (paCaller && path.endsWith('/session-tools')) return { tools: [{ name: 'kode_sessions_create', inputSchema: { properties: { role_id: {} } } }] }
+      if (paCaller && path.endsWith('/session-tools/call')) throw new Error('PA bridge denied worker')
       if (path.endsWith('/session-tools')) {
         return { tools: [{ name: 'kode_sessions_create', inputSchema: {
           properties: supportsTaskId ? { task_id: { type: 'string' } } : {},
@@ -119,6 +123,11 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
         await assert.rejects(create.execute(taskRequest, { agent }), /task not found/)
       }
       assert.equal(bridgeAttempts, 2)
+      paCaller = true
+      for (const target of [{ agent: 'raw' }, { role_id: 'worker' }]) {
+        await assert.rejects(create.execute({ title: 'Review', task: 'Review', idempotency_key: randomUUID(), ...target }, { agent }), /PA bridge denied worker/)
+      }
+      paCaller = false
       assert.equal(localCreates, 0)
     } finally {
       BackendClient.prototype.call = originalCall

@@ -57,6 +57,10 @@ impl PaTasteSlot {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PaPartnerSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_tokens_24h: Option<u64>,
     pub bot_id: String,
     pub name: String,
     pub tagline: String,
@@ -64,12 +68,23 @@ pub struct PaPartnerSummary {
     pub backend_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub messaging_node_id: Option<String>,
     pub busy_tasks: u32,
+    /// Additive fleet portrait (older desktops/relays ignore these).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona_summary: Option<String>,
+    /// Authorized, non-private workspace paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<String>,
+    /// Installed skill slugs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skill_slugs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

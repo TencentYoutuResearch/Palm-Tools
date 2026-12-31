@@ -132,6 +132,8 @@ pub struct Bot {
     pub backend_key: String,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     #[serde(default = "default_ceiling")]
     pub permission_ceiling: String,
     #[serde(default)]
@@ -418,7 +420,7 @@ impl Bot {
         json!({
             "id": self.id, "name": self.name, "avatar": self.avatar, "banner": self.banner,
             "tagline": self.tagline, "skills": self.skills.iter().map(|s| &s.slug).collect::<Vec<_>>(),
-            "backend_key": self.backend_key, "model": self.model,
+            "backend_key": self.backend_key, "model": self.model, "reasoning_effort": self.reasoning_effort,
             "permission_ceiling": self.permission_ceiling, "memory_scope": self.memory_scope(),
             "main_session": self.main_session,
         })
@@ -437,6 +439,9 @@ impl Bot {
         }
         if !valid_id(&self.backend_key) {
             bail!("invalid backend_key")
+        }
+        if self.reasoning_effort.as_ref().is_some_and(|v| v.trim().is_empty() || v.len() > 64 || v.chars().any(char::is_control)) {
+            bail!("invalid reasoning effort")
         }
         if !PERMISSION_MODES.contains(&self.permission_ceiling.as_str()) {
             bail!("permission_ceiling must be one of {}", PERMISSION_MODES.join(", "))
@@ -676,8 +681,15 @@ pub fn follow_main_sessions(hub: &Hub) -> Result<Vec<String>> {
     Ok(followed)
 }
 
+pub(super) fn replace_at(hub: &Hub, bot: Bot, revision: u64) -> Result<()> {
+    // Both nulls are explicit clears, including a return to inherited roles.
+    let fields = serde_json::json!({"delegation":bot.delegation,"reasoning_effort":bot.reasoning_effort});
+    change_with_saved_id(hub, Change::Upsert { bot }, Some(&fields), Some(revision), None)?;
+    Ok(())
+}
+
 pub fn change(hub: &Hub, change: Change) -> Result<Roster> {
-    change_with_saved_id(hub, change, None, None, None, None).map(|result| result.roster)
+    change_with_saved_id(hub, change, None, None, None).map(|result| result.roster)
 }
 
 pub struct ChangeResult {
@@ -704,16 +716,10 @@ pub async fn change_request(hub: &std::sync::Arc<Hub>, mut body: Value) -> Resul
         None
     };
     let change = Change::deserialize(&body)?;
-    change_with_saved_id(hub, change, Some(&body["bot"]), expected, pinned, None)
+    change_with_saved_id(hub, change, Some(&body["bot"]), expected, pinned)
 }
 
-pub(super) fn create_for_evolution(hub: &Hub, bot: Bot, id: &str) -> Result<()> {
-    require_explicit_id(id)?;
-    change_with_saved_id(hub, Change::Upsert { bot }, None, None, None, Some(id))?;
-    Ok(())
-}
-
-fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, expected: Option<u64>, pinned: Option<bool>, create_id: Option<&str>) -> Result<ChangeResult> {
+fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, expected: Option<u64>, pinned: Option<bool>) -> Result<ChangeResult> {
     if let Change::MarkNotificationsRead { id } = change {
         let roster = super::ext::attention::mark_read(hub, &id)?;
         return Ok(ChangeResult { roster, saved_id: None, warnings: vec![] });
@@ -726,11 +732,6 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
     if expected.is_some_and(|expected| expected != revision) {
         return Err(RevisionConflict.into());
     }
-    if let Some(id) = create_id {
-        if roster.bots.iter().any(|bot| bot.id == id) {
-            return Ok(ChangeResult { roster, saved_id: Some(id.into()), warnings: vec![] });
-        }
-    }
     let mut delegation_explicit = false;
     if let Change::Upsert { bot } = &mut change {
         // Merge under the same lock as the write. JSON null deliberately
@@ -738,6 +739,9 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
         let omitted = |key: &str| payload.is_some_and(|v| v.get(key).is_none());
         delegation_explicit = payload.map_or(bot.delegation.is_some(), |v| v.get("delegation").is_some_and(|d| !d.is_null()));
         if let Some(existing) = roster.bots.iter().find(|row| row.id == bot.id) {
+            if omitted("reasoning_effort") {
+                bot.reasoning_effort.clone_from(&existing.reasoning_effort);
+            }
             if omitted("default_cwd") {
                 bot.default_cwd.clone_from(&existing.default_cwd);
             }
@@ -765,13 +769,7 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
     }
     let prepare_only = match &change { Change::PrepareHome { id } => Some(id.clone()), _ => None };
     let upsert = matches!(&change, Change::Upsert { .. });
-    let mut saved_id = apply_with_options(&mut roster, change, crate::now_ms(), delegation_explicit)?;
-    if let (Some(id), Some(generated)) = (create_id, saved_id.as_deref()) {
-        if let Some(bot) = roster.bots.iter_mut().find(|bot| bot.id == generated) {
-            bot.id = id.into();
-            saved_id = Some(id.into());
-        }
-    }
+    let saved_id = apply_with_options(&mut roster, change, crate::now_ms(), delegation_explicit)?;
     if let Some(id) = prepare_only {
         if let Some(bot) = roster.bots.iter().find(|b| b.id == id) {
             super::bot_prompt::prepare_bot_home(hub, bot, &roster.root())?;

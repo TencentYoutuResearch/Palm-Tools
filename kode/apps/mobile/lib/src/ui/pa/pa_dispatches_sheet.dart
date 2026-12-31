@@ -11,6 +11,8 @@ import '../../l10n/app_strings.dart';
 import '../../protocol/pa.dart';
 import '../../protocol/protocol.dart';
 import '../glass.dart';
+import '../bots/bot_avatar.dart';
+import 'pa_system_input.dart';
 import '../sessions/session_subagents_sheet.dart';
 import '../theme.dart';
 
@@ -19,6 +21,8 @@ import '../theme.dart';
 class PaDispatchItem {
   final String key;
   final String partnerName;
+  final String? botId;
+  final String? deviceId;
   final String deviceLabel;
   final String
   kind; // 'ask' | 'task' | 'pa_ask' | 'pa_task' | 'child_session' | 'partner_task' | 'subagent'
@@ -32,6 +36,8 @@ class PaDispatchItem {
   const PaDispatchItem({
     required this.key,
     required this.partnerName,
+    this.botId,
+    this.deviceId,
     required this.deviceLabel,
     required this.kind,
     required this.status,
@@ -69,7 +75,7 @@ List<PaDispatchItem> paDispatchItemsFor({
 }) {
   final items = <PaDispatchItem>[];
   final seenKeys = <String>{};
-  final seenSessions = <int>{};
+  final seenSessions = <(String, int)>{};
 
   // 1. Active partner contacts from devices[].active_contacts (highest priority)
   for (final device in devices) {
@@ -79,17 +85,19 @@ List<PaDispatchItem> paDispatchItemsFor({
           ? 'contact:${contact.dispatchId}'
           : 'contact:${device.deviceId}:${contact.botId}:${contact.summary}';
       if (!seenKeys.add(dedupKey)) continue;
-      if (sessionNum != null) seenSessions.add(sessionNum);
+      if (sessionNum != null) seenSessions.add((device.deviceId, sessionNum));
       items.add(
         PaDispatchItem(
           key: dedupKey,
+          botId: contact.botId,
+          deviceId: device.deviceId,
           partnerName: contact.botName.isNotEmpty
               ? contact.botName
               : contact.botId,
           deviceLabel: device.displayName,
           kind: contact.mode.isNotEmpty ? contact.mode : 'task',
           status: contact.status,
-          summary: contact.summary,
+          summary: cleanPaSummary(contact.summary),
           targetSessionId: sessionNum,
           updatedAtMs: contact.updatedAtMs,
           isContact: true,
@@ -106,20 +114,25 @@ List<PaDispatchItem> paDispatchItemsFor({
         continue;
       }
       final sessionNum = task.sessionNumericId;
-      if (sessionNum != null && seenSessions.contains(sessionNum)) continue;
+      if (sessionNum != null &&
+          seenSessions.contains((device.deviceId, sessionNum))) {
+        continue;
+      }
       final dedupKey = task.taskId != null
           ? 'task:${task.taskId}'
           : 'task:${device.deviceId}:${task.label}';
       if (!seenKeys.add(dedupKey)) continue;
-      if (sessionNum != null) seenSessions.add(sessionNum);
+      if (sessionNum != null) seenSessions.add((device.deviceId, sessionNum));
       items.add(
         PaDispatchItem(
           key: dedupKey,
-          partnerName: task.botName ?? task.label,
+          botId: task.botId,
+          deviceId: device.deviceId,
+          partnerName: task.botName ?? cleanPaSummary(task.label),
           deviceLabel: device.displayName,
           kind: task.kind ?? 'partner_task',
           status: task.status ?? 'in_progress',
-          summary: task.botName != null ? task.label : '',
+          summary: task.botName != null ? cleanPaSummary(task.label) : '',
           targetSessionId: sessionNum,
           updatedAtMs: task.updatedAtMs ?? 0,
         ),
@@ -136,12 +149,14 @@ List<PaDispatchItem> paDispatchItemsFor({
     );
     for (final sub in subagents) {
       if (sub.childSessionId != null &&
-          seenSessions.contains(sub.childSessionId)) {
+          seenSessions.any((s) => s.$2 == sub.childSessionId)) {
         continue;
       }
       final dedupKey = 'sub:${sub.key}';
       if (!seenKeys.add(dedupKey)) continue;
-      if (sub.childSessionId != null) seenSessions.add(sub.childSessionId!);
+      if (sub.childSessionId != null) {
+        seenSessions.add(('', sub.childSessionId!));
+      }
       items.add(
         PaDispatchItem(
           key: dedupKey,
@@ -339,14 +354,20 @@ class PaCollabSummaryBar extends StatelessWidget {
               borderRadius: BorderRadius.circular(999),
               onTap: onTap,
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7.5),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 13,
+                  vertical: 7.5,
+                ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Container(
                       width: 7,
                       height: 7,
-                      decoration: BoxDecoration(shape: BoxShape.circle, color: tone),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: tone,
+                      ),
                     ),
                     const SizedBox(width: 8),
                     Flexible(
@@ -363,7 +384,11 @@ class PaCollabSummaryBar extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 4),
-                    Icon(Icons.chevron_right_rounded, size: 17, color: colors.onSurfaceVariant),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 17,
+                      color: colors.onSurfaceVariant,
+                    ),
                   ],
                 ),
               ),
@@ -382,6 +407,8 @@ Future<void> showPaDispatchesSheet(
   BuildContext context, {
   required List<PaDispatchItem> items,
   required ValueChanged<int> onOpenSession,
+  void Function(PaDeviceSummary, PaPartnerSummary)? onPartner,
+  List<PaDeviceSummary> devices = const [],
   List<PaCollabEntry> collabs = const [],
 }) {
   return showModalBottomSheet<void>(
@@ -392,6 +419,8 @@ Future<void> showPaDispatchesSheet(
     backgroundColor: Colors.transparent,
     builder: (sheetCtx) => PaDispatchesSheet(
       items: items,
+      devices: devices,
+      onPartner: onPartner,
       collabs: collabs,
       onOpenSession: onOpenSession,
       onChoose: (item) {
@@ -412,11 +441,13 @@ Future<void> showPaDispatchesSheet(
   );
 }
 
-class PaDispatchesSheet extends StatelessWidget {
+class PaDispatchesSheet extends StatefulWidget {
   const PaDispatchesSheet({
     super.key,
     required this.items,
     required this.onChoose,
+    this.devices = const [],
+    this.onPartner,
     this.collabs = const [],
     this.onOpenSession,
   });
@@ -426,15 +457,84 @@ class PaDispatchesSheet extends StatelessWidget {
   final ValueChanged<PaDispatchItem> onChoose;
   final ValueChanged<int>? onOpenSession;
 
+  final void Function(PaDeviceSummary, PaPartnerSummary)? onPartner;
+  final List<PaDeviceSummary> devices;
+  @override
+  State<PaDispatchesSheet> createState() => _PaDispatchesSheetState();
+}
+
+class _PaDispatchesSheetState extends State<PaDispatchesSheet> {
+  String? device;
+  int? status;
+  bool partners = false;
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
     final dark = colors.brightness == Brightness.dark;
-    final activeItems = items.where((i) => i.active).toList(growable: false);
-    final recentItems = items.where((i) => !i.active).toList(growable: false);
-    final collabActive = collabs.where((c) => c.inProgress).take(15).toList(growable: false);
-    final collabRecent = collabs.where((c) => !c.inProgress).take(15).toList(growable: false);
+    final names = {
+      for (final d in widget.devices) d.deviceId: d.displayName,
+      for (final i in widget.items)
+        if (i.deviceId != null) i.deviceId!: i.deviceLabel,
+    };
+    final roster = [
+      for (final d in widget.devices)
+        if (device == null || d.deviceId == device)
+          for (final p in d.partners) (d, p),
+    ];
+    final groups = [
+      s.paFilterPending,
+      s.paCollabSectionActive,
+      s.paCollabSectionRecent,
+    ];
+    final rows = <({int group, int time, Widget child})>[];
+    int group(String value, bool active) =>
+        const {
+          'decision',
+          'pending',
+          'returned',
+          'return',
+          'waiting',
+          'queued_offline',
+          'needs_user',
+        }.contains(value)
+        ? 0
+        : active
+        ? 1
+        : 2;
+    final seen = <String>{};
+    final timeline = [...widget.collabs]
+      ..sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
+    for (final c in timeline) {
+      if (device != null && c.deviceId != device || !seen.add(c.groupKey)) {
+        continue;
+      }
+      rows.add((
+        group: group(c.state, c.inProgress),
+        time: c.updatedAtMs,
+        child: _PaCollabRow(
+          key: ValueKey(c.id),
+          row: c,
+          device: names[c.deviceId],
+          onOpenSession: widget.onOpenSession,
+        ),
+      ));
+    }
+    for (final item in widget.items) {
+      if (device != null && device != item.deviceId ||
+          seen.contains(
+            item.key.replaceFirst(RegExp(r'^(task|contact):'), ''),
+          )) {
+        continue;
+      }
+      rows.add((
+        group: group(item.status, item.active),
+        time: item.updatedAtMs,
+        child: _PaDispatchRow(item: item, onTap: () => widget.onChoose(item)),
+      ));
+    }
+    rows.removeWhere((r) => status != null && r.group != status);
+    rows.sort((a, b) => b.time.compareTo(a.time));
     final maxHeight = MediaQuery.sizeOf(context).height * 0.62;
 
     return Padding(
@@ -479,7 +579,7 @@ class PaDispatchesSheet extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      '${items.length}',
+                      '${partners ? roster.length : rows.length}',
                       style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
@@ -506,7 +606,68 @@ class PaDispatchesSheet extends StatelessWidget {
                     ? Colors.white.withValues(alpha: .08)
                     : Colors.black.withValues(alpha: .06),
               ),
-              if (items.isEmpty && collabs.isEmpty)
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    if (names.length > 1)
+                      for (final id in <String?>[null, ...names.keys])
+                        ChoiceChip(
+                          label: Text(names[id] ?? s.paFilterAll),
+                          selected: device == id,
+                          onSelected: (_) => setState(() => device = id),
+                        ),
+                    if (widget.onPartner != null)
+                      ChoiceChip(
+                        label: Text(s.paTabPartners),
+                        selected: partners,
+                        onSelected: (value) => setState(() {
+                          partners = value;
+                          status = null;
+                        }),
+                      ),
+                    for (var i = 0; i < groups.length; i++)
+                      FilterChip(
+                        label: Text(groups[i]),
+                        selected: status == i,
+                        onSelected: (v) => setState(() {
+                          partners = false;
+                          status = v ? i : null;
+                        }),
+                      ),
+                  ],
+                ),
+              ),
+              if (partners)
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      if (roster.isEmpty)
+                        ListTile(title: Text(s.paPartnersEmpty)),
+                      for (final (d, p) in roster)
+                        ListTile(
+                          leading: BotAvatar(botId: p.botId, size: 32),
+                          title: Text(p.name),
+                          subtitle: Text(
+                            [
+                              d.displayName,
+                              !d.online
+                                  ? s.paDeviceOffline
+                                  : p.isBusy
+                                  ? s.paTaskActive
+                                  : s.paPartnerIdle,
+                            ].join(' · '),
+                          ),
+                          onTap: () {
+                            Navigator.of(context).pop();
+                            widget.onPartner!(d, p);
+                          },
+                        ),
+                    ],
+                  ),
+                )
+              else if (rows.isEmpty)
                 Padding(
                   padding: const EdgeInsets.all(20),
                   child: Center(
@@ -525,39 +686,12 @@ class PaDispatchesSheet extends StatelessWidget {
                     shrinkWrap: true,
                     padding: const EdgeInsets.fromLTRB(0, 6, 0, 12),
                     children: [
-                      if (collabActive.isNotEmpty || collabRecent.isNotEmpty) ...[
-                        if (collabActive.isNotEmpty) ...[
-                          _groupHeader(context, s.paCollabSectionActive),
-                          for (final row in collabActive) _PaCollabRow(row: row, onOpenSession: onOpenSession),
+                      for (var i = 0; i < groups.length; i++)
+                        if (rows.any((r) => r.group == i)) ...[
+                          _groupHeader(context, groups[i]),
+                          for (final row in rows)
+                            if (row.group == i) row.child,
                         ],
-                        if (collabRecent.isNotEmpty) ...[
-                          _groupHeader(context, s.paCollabSectionRecent),
-                          for (final row in collabRecent) _PaCollabRow(row: row, onOpenSession: onOpenSession),
-                        ],
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 6, 16, 4),
-                          child: Text(s.paCollabOnlyRecent, style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant)),
-                        ),
-                      ],
-                      if (activeItems.isNotEmpty) ...[
-                        _groupHeader(context, s.paTaskActive),
-                        for (final item in activeItems)
-                          _PaDispatchRow(
-                            item: item,
-                            onTap: () => onChoose(item),
-                          ),
-                      ],
-                      if (recentItems.isNotEmpty) ...[
-                        _groupHeader(
-                          context,
-                          s.paContactStatusLabel('completed'),
-                        ),
-                        for (final item in recentItems)
-                          _PaDispatchRow(
-                            item: item,
-                            onTap: () => onChoose(item),
-                          ),
-                      ],
                     ],
                   ),
                 ),
@@ -585,16 +719,30 @@ class PaDispatchesSheet extends StatelessWidget {
   }
 }
 
-class _PaCollabRow extends StatelessWidget {
-  const _PaCollabRow({required this.row, this.onOpenSession});
+class _PaCollabRow extends StatefulWidget {
+  final String? device;
+  const _PaCollabRow({
+    super.key,
+    this.device,
+    required this.row,
+    this.onOpenSession,
+  });
 
   final PaCollabEntry row;
   final ValueChanged<int>? onOpenSession;
 
   @override
+  State<_PaCollabRow> createState() => _PaCollabRowState();
+}
+
+class _PaCollabRowState extends State<_PaCollabRow> {
+  bool expanded = false;
+  PaCollabEntry get row => widget.row;
+  @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
+    final onOpenSession = widget.onOpenSession;
     final label = s.paCollabKindLabel(row.kind, state: row.state);
     final tone = row.inProgress
         ? colors.primary
@@ -605,26 +753,49 @@ class _PaCollabRow extends StatelessWidget {
     return ListTile(
       dense: true,
       visualDensity: VisualDensity.compact,
-      leading: Container(width: 7, height: 7, decoration: BoxDecoration(shape: BoxShape.circle, color: tone)),
+      leading: row.botId.isNotEmpty
+          ? BotAvatar(botId: row.botId, size: 28)
+          : Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(shape: BoxShape.circle, color: tone),
+            ),
       title: Text(
-        [label, row.botName].where((part) => part.isNotEmpty).join(' · '),
+        [
+          label,
+          row.botName,
+          widget.device ?? '',
+        ].where((part) => part.isNotEmpty).join(' · '),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: colors.onSurface),
+        style: TextStyle(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+          color: colors.onSurface,
+        ),
       ),
-      subtitle: Text(
-        row.summary.isEmpty ? row.reason : row.summary,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(fontSize: 11.5, color: colors.onSurfaceVariant),
+      subtitle: GestureDetector(
+        onTap: () => setState(() => expanded = !expanded),
+        child: Text(
+          cleanPaSummary(
+            row.reason.startsWith(row.summary) ? row.reason : row.summary,
+          ),
+          maxLines: expanded ? null : 2,
+          overflow: expanded ? TextOverflow.visible : TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 11.5, color: colors.onSurfaceVariant),
+        ),
       ),
       trailing: sessionId != null && onOpenSession != null
-          ? Icon(Icons.chevron_right_rounded, size: 17, color: colors.onSurfaceVariant)
+          ? Icon(
+              Icons.chevron_right_rounded,
+              size: 17,
+              color: colors.onSurfaceVariant,
+            )
           : null,
       onTap: sessionId != null && onOpenSession != null
           ? () {
               Navigator.of(context).pop();
-              onOpenSession!(sessionId);
+              onOpenSession(sessionId);
             }
           : null,
     );
@@ -665,15 +836,18 @@ class _PaDispatchRow extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                color: tone.withValues(alpha: 0.13),
-                borderRadius: BorderRadius.circular(10),
+            if (item.botId?.isNotEmpty == true)
+              BotAvatar(botId: item.botId!, size: 34)
+            else
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: tone.withValues(alpha: 0.13),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(_iconForKind(item.kind), size: 18, color: tone),
               ),
-              child: Icon(_iconForKind(item.kind), size: 18, color: tone),
-            ),
             const SizedBox(width: 11),
             Expanded(
               child: Column(

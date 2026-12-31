@@ -85,8 +85,8 @@ pub(super) fn definitions(has_bot: bool) -> Vec<Value> {
                         "task": {"type": "string", "description": "Initial assignment text"},
                         "task_type": {"type": "string", "description": "Task type for applicable verification rules"},
                         "idempotency_key": {"type": "string", "description": "Reuse this key to check or retry the same dispatch. Supply a key when dispatching without a task_id if the call may need to be retried."},
-                        "task_id": {"type": "string", "description": "Existing or new board task id to bind"},
-                        "depends_on": {"type": "array", "items": {"type": "string"}, "description": "Task ids that must be done first"},
+                        "task_id": {"type": "string", "description": "Existing board task short_id or full task ID; omit to create a task"},
+                        "depends_on": {"type": "array", "items": {"type": "string"}, "description": "Existing task short IDs or full task IDs that must be done first"},
                         "trace_id": {"type": "string"},
                         "queue_if_offline": {"type": "boolean"},
                         "preferred_node": {"type": "string"},
@@ -120,7 +120,7 @@ pub(super) fn definitions(has_bot: bool) -> Vec<Value> {
                         "target_backend": {"type": "string"},
                         "target_cwd": {"type": "string"},
                         "include_git_context": {"type": "boolean"},
-                        "task_id": {"type": "string"},
+                        "task_id": {"type": "string", "description": "Existing task short_id or full task ID to associate with the handoff"},
                         "trace_id": {"type": "string"},
                         "approval_id": {"type": "string", "description": "Approved policy ticket id for step-up replay"}
                     },
@@ -353,7 +353,8 @@ mod tests {
         let port = listener.local_addr().unwrap();
         let app = axum::Router::new().route("/api/v1/sessions", axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
             let handoff = body["idempotency_key"].as_str().is_some_and(|key| key.starts_with("handoff:"));
-            axum::Json(json!({"id": if handoff { 43 } else { 42 }, "runtime": "gui"}))
+            let linked = body["idempotency_key"] == "remote-create-linked";
+            axum::Json(json!({"id": if handoff { 43 } else if linked { 44 } else { 42 }, "runtime": "gui"}))
         }));
         let worker = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let hub = Hub::open_with_agent_home(crate::messaging::Config {
@@ -397,10 +398,51 @@ mod tests {
         assert_eq!(edge["parent"], "source-session");
         assert_eq!(edge["child_node_id"], "creation-target");
         assert_eq!(edge["kind"], "helper");
+        let bot = dispatch_bot(&hub);
+        let task = tasks::upsert(&hub, tasks::Input {
+            bot: Some(bot.id.clone()),
+            title: Some("Remote board task".into()),
+            ..Default::default()
+        }).unwrap_or_else(|error| panic!("task setup failed: {} {}", error.0, error.1));
+        let short_id = tasks::short_id(&task.id);
+        let mut linked = arguments.clone();
+        linked["idempotency_key"] = json!("remote-create-linked");
+        linked["task_id"] = json!(&short_id);
+        let linked_result = super::super::session_tools::exec_sessions_create(
+            &hub, &ctx, &caller, Some(&bot), &linked, None,
+        ).await.unwrap_or_else(|error| panic!("linked create failed: {} {}", error.0, error.1));
+        assert_eq!(linked_result["task_id"], task.id);
+        assert_eq!(linked_result["short_id"], short_id);
+        let saved = hub.ext.store.task(&task.id).unwrap().unwrap();
+        assert_eq!(saved.payload["session_node_id"], "creation-target");
+        assert_eq!(saved.session_uuid.as_deref(), Some("44"));
+        let handoff = exec_handoff(&hub, &caller, Some(&bot), &json!({
+            "source_cwd": root.path(), "target_cwd": root.path(),
+            "target_node_id": "creation-target", "target_backend": "codex",
+            "profile_id": "builtin-codex", "request_id": "short-id-handoff",
+            "brief": "Continue the board task", "task_id": short_id,
+            "trace_id": "trace-short-handoff",
+        })).await.unwrap_or_else(|error| panic!("handoff failed: {} {}", error.0, error.1));
+        assert_eq!(handoff["handoff"]["task_id"], task.id);
+        let saved = hub.ext.store.task(&task.id).unwrap().unwrap();
+        assert_eq!(saved.payload["trace_id"], "trace-short-handoff");
+        assert_eq!(saved.payload["session_node_id"], "creation-target");
+
+        let queued = tasks::upsert(&hub, tasks::Input {
+            bot: Some(bot.id.clone()), title: Some("Queue board task".into()), ..Default::default()
+        }).unwrap_or_else(|error| panic!("task setup failed: {} {}", error.0, error.1));
+        let dispatch = exec_dispatch_task(&hub, Some(&bot), &json!({
+            "task_id": tasks::short_id(&queued.id), "depends_on": [short_id],
+            "preferred_node": "creation-target", "title": "Queue board task",
+        })).await.unwrap_or_else(|error| panic!("dispatch failed: {} {}", error.0, error.1));
+        assert_eq!(dispatch["task_id"], queued.id);
+        let saved = hub.ext.store.task(&queued.id).unwrap().unwrap();
+        assert_eq!(saved.payload["depends_on"], json!([task.id]));
+        assert_eq!(saved.payload["dispatch"]["state"], "blocked");
         worker.abort();
     }
 
-    fn dispatch_fixture(dir: &std::path::Path) -> (Arc<crate::Ctx>, Arc<Hub>) {
+    fn dispatch_fixture(dir: &std::path::Path) -> (Arc<crate::Ctx>, Arc<Hub>, crate::cloud_sync::CloudSyncManager) {
         let ctx = crate::build_test_ctx(Default::default(), "test".into());
         let hub = Hub::open_with_agent_home(
             crate::messaging::Config {
@@ -411,10 +453,12 @@ mod tests {
             &ctx,
             dir.join("agent-home"),
         ).unwrap();
-        let _ = crate::cloud_sync::CloudSyncManager::isolated_for_test(
+        // Ctx holds only a Weak. Keep this manager alive so the test cannot
+        // discover live account devices and dispatch outside its local server.
+        let cloud = crate::cloud_sync::CloudSyncManager::isolated_for_test(
             ctx.clone(), dir.join("cloud.json"),
         );
-        (ctx, hub)
+        (ctx, hub, cloud)
     }
 
     fn dispatch_bot(hub: &Hub) -> bots::Bot {
@@ -428,7 +472,7 @@ mod tests {
     #[tokio::test]
     async fn dispatch_check_binds_durable_receipt_after_restart_once() {
         let dir = tempfile::tempdir().unwrap();
-        let (ctx, hub) = dispatch_fixture(dir.path());
+        let (ctx, hub, _cloud) = dispatch_fixture(dir.path());
         let bot = dispatch_bot(&hub);
         let key = "dispatch-create-repair";
         let published = ctx.runtimes.publish(&ctx, serde_json::from_value(json!({
@@ -453,7 +497,7 @@ mod tests {
         drop(hub);
         drop(ctx);
 
-        let (_ctx, hub) = dispatch_fixture(dir.path());
+        let (_ctx, hub, _cloud) = dispatch_fixture(dir.path());
         tasks::check(&hub, crate::now_ms());
         let task = hub.ext.store.task(&task.id).unwrap().unwrap();
         assert_eq!(task.session_id, Some(id));
@@ -475,7 +519,7 @@ mod tests {
         use std::time::Duration;
 
         let dir = tempfile::tempdir().unwrap();
-        let (ctx, hub) = dispatch_fixture(dir.path());
+        let (ctx, hub, _cloud) = dispatch_fixture(dir.path());
         let bot = dispatch_bot(&hub);
         ctx.runtimes.publish(&ctx, serde_json::from_value(json!({
             "runtime": "dsh", "boot_id": "test-boot", "sessions": [],
@@ -805,26 +849,20 @@ mod tests {
 /// never make the caller retry creation (which would spawn a second session).
 pub(super) fn bind_remote_task(
     hub: &Arc<Hub>,
-    args: &Value,
+    task_id: Option<&str>,
+    runtime: &str,
     node_id: &str,
     transport: &str,
     created: &Value,
     trace_id: &str,
 ) -> Option<String> {
-    let task_id = args["task_id"].as_str().filter(|s| !s.is_empty())?;
+    let task_id = task_id?;
     let sid = session_id_from_created(created)?;
-    let existing = hub.ext.store.task(task_id).ok().flatten();
     let input = tasks::Input {
-        id: existing.as_ref().map(|_| task_id.to_owned()),
-        bot: if existing.is_none() {
-            Some("default".to_owned())
-        } else {
-            None
-        },
+        id: Some(task_id.to_owned()),
         kind: Some("task".into()),
-        title: (existing.is_none()).then(|| args["title"].as_str().unwrap_or("远端会话").chars().take(200).collect()),
         session: Some(tasks::SessionRef {
-            runtime: args["runtime"].as_str().unwrap_or("gui").to_owned(),
+            runtime: runtime.to_owned(),
             session_id: sid,
             node_id: Some(node_id.to_owned()),
             relation_registered: true,
@@ -942,9 +980,22 @@ pub(super) async fn call(
     Ok(Some(result))
 }
 
+fn canonical_task_args(
+    hub: &Hub, bot: Option<&bots::Bot>, args: &Value,
+) -> Result<(Value, Option<String>)> {
+    let task_id = args["task_id"].as_str().map(str::trim).filter(|id| !id.is_empty())
+        .map(|id| tasks::resolve_owned_id(hub, id, bot.map(|bot| bot.id.as_str())))
+        .transpose()?;
+    let mut args = args.clone();
+    if let Some(id) = &task_id {
+        args["task_id"] = json!(id);
+    }
+    Ok((args, task_id))
+}
+
 async fn exec_dispatch_task(hub: &Arc<Hub>, bot: Option<&bots::Bot>, args: &Value) -> Result<Value> {
     let constraints = parse_constraints(args);
-    let task_id = args["task_id"].as_str().map(str::to_owned).filter(|s| !s.is_empty());
+    let (args, task_id) = canonical_task_args(hub, bot, args)?;
     let trace_id = args["trace_id"]
         .as_str()
         .map(str::to_owned)
@@ -1036,7 +1087,7 @@ async fn exec_dispatch_task(hub: &Arc<Hub>, bot: Option<&bots::Bot>, args: &Valu
                     "receipt": null,
                     "queue_if_offline": queue_if_offline,
                 })),
-                depends_on: depends_on(args),
+                depends_on: depends_on(&args),
                 trace_id: Some(trace_id.clone()),
                 ..Default::default()
             })?;
@@ -1069,12 +1120,13 @@ async fn exec_handoff(
     bot: Option<&bots::Bot>,
     args: &Value,
 ) -> Result<Value> {
+    let (args, task_id) = canonical_task_args(hub, bot, args)?;
     let target_node = args["target_node_id"].as_str().unwrap_or_default();
     if let GateOutcome::Ticket(ticket) = gate(
         hub,
         bot,
         target_node,
-        workspace_of(args),
+        workspace_of(&args),
         "kode_handoff",
         None,
         args.clone(),
@@ -1107,18 +1159,18 @@ async fn exec_handoff(
         "target_backend": args["target_backend"],
         "target_cwd": args["target_cwd"],
         "include_git_context": args["include_git_context"].as_bool(),
-        "task_id": args["task_id"],
+        "task_id": task_id,
         "trace_id": trace_id,
     });
     let parsed: handoff::Request = serde_json::from_value(request).map_err(|e| bad(e.to_string()))?;
     let result = handoff::execute_with_owner(hub.clone(), parsed, bot.map(|owner| owner.id.as_str())).await?;
-    if let Some(task_id) = args["task_id"].as_str().filter(|s| !s.is_empty()) {
+    if let Some(task_id) = task_id.as_deref() {
         let patch = json!({
             "trace_id": trace_id,
             "session_node_id": result["node_id"],
             "dispatch": {"state": "dispatched", "transport": result["transport"]},
         });
-        let _ = tasks::patch_payload(hub, task_id, patch);
+        tasks::patch_payload(hub, task_id, patch).map_err(gateway)?;
     }
     Ok(json!({
         "handoff": result,

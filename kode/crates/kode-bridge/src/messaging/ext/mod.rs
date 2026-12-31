@@ -15,6 +15,8 @@ pub(super) mod attention;
 mod progress;
 pub(super) mod relay;
 mod role_eval;
+pub(super) mod pa_fleet;
+pub(super) mod pa_dispatch;
 pub(super) mod schedule;
 mod scheduler;
 mod remote_watch;
@@ -508,6 +510,7 @@ struct CreateRequest {
 
 /// What the runtime is asked to start, after a bot (if any) is applied.
 struct Launch {
+    reasoning_effort: Option<String>,
     backend_key: String,
     cwd: String,
     model: Option<String>,
@@ -521,7 +524,7 @@ fn launch(hub: &Hub, caller: &Caller, req: &CreateRequest) -> Result<Launch> {
     let Some(bot) = req.bot.as_deref() else {
         let backend_key = req.backend_key.clone().ok_or_else(|| Error(StatusCode::BAD_REQUEST, "backend_key or bot is required".into()))?;
         let cwd = req.cwd.clone().ok_or_else(|| Error(StatusCode::BAD_REQUEST, "cwd is required".into()))?;
-        return Ok(Launch { backend_key, cwd, model: req.model.clone(), permission_mode: req.permission_mode.clone(), persona: None, labels });
+        return Ok(Launch { reasoning_effort: None, backend_key, cwd, model: req.model.clone(), permission_mode: req.permission_mode.clone(), persona: None, labels });
     };
     caller.require("bots.read")?;
     let (bot, root) = super::bots::resolve(hub, bot).map_err(|e| Error(StatusCode::NOT_FOUND, e.to_string()))?;
@@ -543,7 +546,7 @@ fn launch(hub: &Hub, caller: &Caller, req: &CreateRequest) -> Result<Launch> {
         persona: Some(bot.persona_prompt()),
         backend_key: bot.backend_key,
         cwd,
-        model: req.model.clone().or(bot.model),
+        model: req.model.clone().or(bot.model), reasoning_effort: bot.reasoning_effort,
         permission_mode: Some(permission),
         labels,
     })
@@ -586,7 +589,7 @@ async fn create(
         return Err(Error(StatusCode::SERVICE_UNAVAILABLE, "Open Kode on this computer before creating a session".into()));
     }
     let rid = request_id(&caller.extension, &req.idempotency_key, "");
-    let payload = json!({"backend_key":launch.backend_key,"cwd":launch.cwd,"model":launch.model,"permission_mode":launch.permission_mode,"system_prompt":launch.persona});
+    let payload = json!({"backend_key":launch.backend_key,"cwd":launch.cwd,"model":launch.model,"reasoning_effort":launch.reasoning_effort,"permission_mode":launch.permission_mode,"system_prompt":launch.persona});
     let dto = ctx.runtimes.request("gui", None, "create_session", payload, &rid).await?;
     let id = dto["id"]
         .as_u64()

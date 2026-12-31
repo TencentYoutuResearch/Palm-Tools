@@ -319,6 +319,29 @@ where
     }
 }
 
+/// Quota pressure from a worker inventory. Older workers only had scalar
+/// fields; the additive `quota` object carries the normalized pressure and
+/// per-backend 429 state written by `worker_inventory::collect`.
+fn quota_pressure(inventory: &Value) -> f64 {
+    [
+        &inventory["quota"]["pressure"],
+        &inventory["quota_pressure"],
+        &inventory["quota_usage"],
+    ]
+    .iter()
+    .find_map(|v| number(v))
+    .unwrap_or_else(|| {
+        // A scalar-less snapshot still saturates when any backend is 429.
+        let rows = inventory["quota"]["backends"]
+            .as_array()
+            .or_else(|| inventory["quota_usage"].as_array());
+        rows.filter(|rows| rows.iter().any(|row| row["rateLimited"] == true))
+            .map(|_| 1.0)
+            .unwrap_or(0.0)
+    })
+    .clamp(0.0, 1.0)
+}
+
 fn active_task_counts(tasks: &[TaskRecord]) -> BTreeMap<String, usize> {
     let mut counts = BTreeMap::new();
     for task in tasks {
@@ -336,7 +359,17 @@ fn active_task_counts(tasks: &[TaskRecord]) -> BTreeMap<String, usize> {
     counts
 }
 
-async fn gather_candidates(hub: &Arc<Hub>, ctx: &Arc<crate::Ctx>) -> Vec<NodeCandidate> {
+fn backend_pressure(inventory: &Value, backend: Option<&str>) -> f64 {
+    if let Some(key) = backend.filter(|s| !s.is_empty()) {
+        if let Some(rows) = inventory["quota"]["backends"].as_array().or_else(|| inventory["quota_usage"].as_array()).filter(|rows| !rows.is_empty()) {
+            return rows.iter().filter(|row| row["backend"].as_str().is_some_and(|b| b.eq_ignore_ascii_case(key)))
+                .map(|row| if row["rateLimited"] == true || row["status"] == "rate_limited" { 1.0 } else { row["pressure"].as_f64().unwrap_or_default() }).fold(0.0, f64::max);
+        }
+    }
+    quota_pressure(inventory)
+}
+
+async fn gather_candidates(hub: &Arc<Hub>, ctx: &Arc<crate::Ctx>, backend: Option<&str>) -> Vec<NodeCandidate> {
     let nodes = crate::node_directory::list_public_nodes(ctx, Some(hub)).await;
     let counts = active_task_counts(&super::tasks::view(hub, None).unwrap_or_default());
     let futures = nodes.into_iter().filter(|n| n.online).map(|node| {
@@ -350,15 +383,7 @@ async fn gather_candidates(hub: &Arc<Hub>, ctx: &Arc<crate::Ctx>) -> Vec<NodeCan
                 probe(crate::node_directory::list_node_backends(&ctx, Some(&hub), &node.node_id)),
             );
             let (backends, capabilities) = collect_backends(&backends);
-            let quota_pressure = [
-                &inventory["quota"]["pressure"],
-                &inventory["quota_pressure"],
-                &inventory["quota_usage"],
-            ]
-            .iter()
-            .find_map(|v| number(v))
-            .unwrap_or(0.0)
-            .clamp(0.0, 1.0);
+            let quota_pressure = backend_pressure(&inventory, backend);
             NodeCandidate {
                 node_id: node.node_id.clone(),
                 transport: node.preferred_transport.clone(),
@@ -445,7 +470,7 @@ pub(super) async fn dispatch(
     queue_if_offline: bool,
 ) -> Result<Value, String> {
     let ctx = hub.ctx.upgrade().ok_or_else(|| "backend stopping".to_owned())?;
-    let candidates = gather_candidates(hub, &ctx).await;
+    let candidates = gather_candidates(hub, &ctx, constraints.backend.as_deref().or(request["backend_key"].as_str())).await;
     let trace_id = request["trace_id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned)
         .unwrap_or_else(|| format!("trace-{}", task_id.unwrap_or("dispatch")));
     let Some(decision) = select_node(&candidates, constraints) else {
@@ -516,7 +541,8 @@ pub(super) async fn run_intent(hub: &Arc<Hub>, id: &str, notify: bool) -> Result
     if dispatch["pinned"] != true {
         let constraints: DispatchConstraints = serde_json::from_value(dispatch["constraints"].clone())
             .map_err(|error| error.to_string())?;
-        let candidates = gather_candidates(hub, &ctx).await;
+        let owner = crate::messaging::bots::roster(hub).ok().and_then(|(_, r)| r.bots.into_iter().find(|b| b.id == task.bot));
+        let candidates = gather_candidates(hub, &ctx, constraints.backend.as_deref().or_else(|| owner.as_ref().map(|b| b.backend_key.as_str()))).await;
         task = read()?;
         let intent = &task.payload["dispatch"];
         if task.closed.is_some() || intent["state"] == TaskDispatchState::Blocked.as_str() {
@@ -685,6 +711,7 @@ fn retry_at(now: u64, attempts: u64) -> u64 {
 /// Claim queued work and release DAG-blocked work. Idempotent: only tasks
 /// whose retry time arrived or whose gate just opened are touched.
 pub(super) async fn tick(hub: &Arc<Hub>) {
+    super::pa_dispatch::retry_pending(hub).await;
     let Ok(tasks) = tasks::view(hub, None) else {
         tracing::debug!("bot dispatch tick could not read tasks");
         return;
@@ -838,6 +865,38 @@ mod tests {
     fn empty_candidates_have_no_decision() {
         assert!(select_node(&[], &DispatchConstraints::default()).is_none());
         assert_eq!(rejection_reasons(&[], &DispatchConstraints::default()), vec!["没有在线节点"]);
+    }
+
+    #[test]
+    fn worker_inventory_quota_pressure_drives_node_selection() {
+        // Shape written by worker_inventory::collect for a healthy node.
+        let healthy = json!({
+            "quota": {"pressure": 0.4, "backends": [{"backend": "claude", "rateLimited": false, "pressure": 0.4}]},
+            "quota_pressure": 0.4,
+            "quota_usage": [{"backend": "claude", "rateLimited": false, "pressure": 0.4}],
+        });
+        // A 429 backend saturates pressure even if no scalar was written.
+        let limited = json!({
+            "quota": {"pressure": 1.0, "backends": [{"backend": "gemini", "rateLimited": true, "pressure": 1.0}]},
+            "quota_pressure": 1.0,
+            "quota_usage": [{"backend": "gemini", "rateLimited": true, "pressure": 1.0}],
+        });
+        let mixed = json!({"quota":{"pressure":1.0,"backends":[{"backend":"gemini","rateLimited":true},{"backend":"codex","pressure":0.2}]}});
+        assert_eq!(backend_pressure(&mixed, Some("codex")), 0.2);
+        assert_eq!(backend_pressure(&mixed, Some("gemini")), 1.0);
+        assert_eq!(quota_pressure(&healthy), 0.4);
+        assert_eq!(quota_pressure(&limited), 1.0);
+        assert_eq!(quota_pressure(&json!({"quota": {"backends": [{"rateLimited": true}]}})), 1.0);
+        assert_eq!(quota_pressure(&json!({})), 0.0);
+
+        let mut hot = candidate("hot");
+        hot.quota_pressure = quota_pressure(&healthy);
+        let mut blocked = candidate("rate-limited");
+        blocked.quota_pressure = quota_pressure(&limited);
+        assert!(hard_reject(&blocked, &DispatchConstraints::default()).unwrap().contains("配额已用尽"));
+        let d = select_node(&[blocked, hot.clone()], &DispatchConstraints::default()).unwrap();
+        assert_eq!(d.node_id, "hot");
+        assert!(d.reasons.iter().any(|r| r.contains("配额压力 0.40 扣 120 分")));
     }
 
     #[test]

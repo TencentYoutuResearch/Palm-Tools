@@ -285,7 +285,7 @@ pub(super) fn feedback(hub: &Hub, a: &Value) -> Result<Value> {
                     return Ok(Err(invalid("already reviewed")));
                 }
                 let mut policy = s.policies.get_mut(&receipt.policy_id);
-                if policy.is_none() && receipt.basis != "alter_ego" {
+                if policy.is_none() && !matches!(receipt.basis.as_str(), "alter_ego" | "partner_relay") {
                     return Ok(Err(invalid("policy")));
                 };
                 if action == "endorse" {
@@ -391,4 +391,31 @@ async fn rollback_only_suspends_unfinished_steps_and_revokes_matching_report() {
         store.state("pa-review:dispatch").unwrap(),
         Some(json!({"report":"current"}))
     );
+}
+
+// A relay has no pending question to consume. Bind feedback to the new task,
+// so an override suspends the replacement and leaves the original history intact.
+pub(super) fn relay(hub: &Hub, task: &TaskRecord, source: &str) -> Result<String> {
+    let request = format!("relay:{}", task.id);
+    let receipt = DecisionReceipt {
+        receipt_id: format!("rcpt_{}", uuid::Uuid::new_v4().simple()),
+        request_id: request.clone(),
+        target_id: task.id.clone(),
+        partner_id: task.bot.clone(),
+        policy_id: String::new(),
+        basis: "partner_relay".into(),
+        memory_ids: vec![],
+        action: "pa_partner_dispatch".into(),
+        reason: format!("Continue interrupted task {source}"),
+        answer: String::new(),
+        evidence: source.into(),
+        timestamp_ms: crate::now_ms(),
+        title: task.title.clone(),
+    };
+    Ok(hub.ext.store.decision_tx(|tx| {
+        schema(tx)?;
+        tx.execute("INSERT INTO pa_receipts VALUES(?1,?2,?3) ON CONFLICT(request) DO NOTHING",
+            [&receipt.receipt_id, &request, &serde_json::to_string(&receipt)?])?;
+        Ok(tx.query_row("SELECT id FROM pa_receipts WHERE request=?1", [request], |row| row.get::<_, String>(0))?)
+    })?)
 }

@@ -231,6 +231,21 @@ class AppStrings {
       ? '使用中自动沉淀，无需手动填写'
       : 'Preferences are learned as you work. No setup needed.';
   String get paManualAdd => _zh ? '手动补充偏好' : 'Add preferences manually';
+  String paEvent(String kind) => switch (kind) {
+    'wake_patrol' => _zh ? '自动巡检' : 'Automatic patrol',
+    'wake_decision' => _zh ? '决策代审' : 'Decision review',
+    'wake_delivery_audit' => _zh ? '交付初审' : 'Delivery review',
+    'reflection' => _zh ? '每日复盘' : 'Daily reflection',
+    _ => _zh ? '系统事件' : 'System event',
+  };
+  String paEventReason(String reason) => switch (reason) {
+    'stalled' => _zh ? '进度停滞' : 'Stalled',
+    'unclosed' => _zh ? '待跟进' : 'Follow-up needed',
+    _ => reason,
+  };
+  String get paSkip => _zh ? '跳过' : 'Skip';
+  String paBackgroundCount(int count) => _zh ? '后台任务 · $count' : 'Background tasks · $count';
+  String get paBlankContext => _zh ? '无痕会话 · 独立空白上下文' : 'Incognito · Separate, empty context';
   String get paQueue => _zh ? '排队发送' : 'Queue message';
   String get paSteerFallback =>
       _zh ? '不支持插话，已排队' : 'Steering unavailable. Message queued.';

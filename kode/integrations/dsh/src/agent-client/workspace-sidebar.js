@@ -3,9 +3,11 @@
     const cursor = String(state?.active_session_cursor ?? '')
     const home = summary?.config?.home_dir?.replace(/\\/g, '/').replace(/\/+$/, '')
     if (home) folders.add(home)
+    const incognitoIds = [summary?.incognitoSessionId, summary?.incognitoRuntimeSessionId].filter(Boolean).map(String)
+    for (const id of incognitoIds) sessions.add(id)
     if (state?.runtime_session_id) sessions.add(state.runtime_session_id)
     for (const [id, row] of Object.entries(byId)) {
-      if (row?.pa_main || (cursor && String(row?.sharedSessionId ?? row?.shared_session_id ?? id) === cursor)) {
+      if (row?.pa_main || row?.pa_incognito || incognitoIds.includes(String(row?.sharedSessionId ?? row?.shared_session_id ?? id)) || (cursor && String(row?.sharedSessionId ?? row?.shared_session_id ?? id) === cursor)) {
         sessions.add(id)
         for (const alias of [row?.session_uuid, row?.runtime_session_id]) if (alias) sessions.add(alias)
       }
