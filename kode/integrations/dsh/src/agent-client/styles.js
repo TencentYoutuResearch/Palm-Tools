@@ -1265,7 +1265,7 @@ body[data-ds-dark-theme] [data-kode-scene] .kode-dr-card{--kode-card-border:var(
 :is(.kode-board-filter-trigger,.kode-board-dot-chip,.kode-board-menu-dot).is-amber{--kb-dot:#d97706;--kb-ink:#92400e;--kb-bg:rgba(217,119,6,.11);--kb-bd:rgba(217,119,6,.28)}
 :is(.kode-board-filter-trigger,.kode-board-dot-chip,.kode-board-menu-dot).is-blue{--kb-dot:#2563eb;--kb-ink:#1d4ed8;--kb-bg:rgba(37,99,235,.10);--kb-bd:rgba(37,99,235,.26)}
 :is(.kode-board-filter-trigger,.kode-board-dot-chip,.kode-board-menu-dot).is-violet{--kb-dot:#7c3aed;--kb-ink:#6d28d9;--kb-bg:rgba(124,58,237,.11);--kb-bd:rgba(124,58,237,.28)}
-:is(.kode-board-filter-trigger,.kode-board-dot-chip,.kode-board-menu-dot).is-green{--kb-dot:#16a34a;--kb-ink:#15803d;--kb-bg:rgba(22,163,74,.10);--kb-bd:rgba(22,163,74,.26)}
+:is(.kode-board-filter-trigger,.kode-board-dot-chip,.kode-board-menu-dot).is-green{--kb-dot:#16a34a;--kb-ink:#116b32;--kb-bg:rgba(22,163,74,.10);--kb-bd:rgba(22,163,74,.26)}
 :is(.kode-board-filter-trigger,.kode-board-dot-chip,.kode-board-menu-dot).is-rose{--kb-dot:#e11d48;--kb-ink:#be123c;--kb-bg:rgba(225,29,72,.10);--kb-bd:rgba(225,29,72,.26)}
 body[data-ds-dark-theme] :is(.kode-board-filter-trigger,.kode-board-dot-chip,.kode-board-menu-dot).is-slate{--kb-dot:#94a3b8;--kb-ink:#cbd5e1;--kb-bg:rgba(255,255,255,.07);--kb-bd:rgba(255,255,255,.14)}
 body[data-ds-dark-theme] :is(.kode-board-filter-trigger,.kode-board-dot-chip,.kode-board-menu-dot).is-amber{--kb-dot:#f59e0b;--kb-ink:#fbbf24;--kb-bg:rgba(245,158,11,.15);--kb-bd:rgba(245,158,11,.32)}
