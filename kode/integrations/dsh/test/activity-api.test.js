@@ -20,22 +20,26 @@ function harness({
   revision = 7,
   owner = true,
   bridgeRequest,
+  documentCall = null,
+  logger = null,
 } = {}) {
   let handler
   let pendingRows = pending
   let processedRows = processed
   const calls = []
   const ctx = {
+    ...(logger ? { logger } : {}),
     connection: { admit: () => owner ? { peer: { principal: { kind: 'owner' } } } : { rejection: 403 } },
     webServer: { register: route => { handler = route.handler; return () => { handler = null } } },
   }
   const backend = {
     request: bridgeRequest,
-    call: async path => {
+    call: async (path, body) => {
       calls.push(path)
       if (path === WATCHES) return { revision, watches, tasks, runs }
       if (path === BOTS) return { bots }
       if (String(path).includes('/documents/')) {
+        if (documentCall) return documentCall(path, body)
         throw Object.assign(new Error('unknown workbench document'), { status: 404 })
       }
       throw new Error(`unexpected backend path: ${path}`)
@@ -559,7 +563,8 @@ test('unified activity forwards owner actions and overlays native blocking appro
   const { body } = await h.request('GET')
   assert.equal(body.summary.badgeCount, 2)
   assert.equal(body.attentionItems.find(r => r.blocking).sessionId, 'local')
-  assert.deepEqual(h.calls, [])
+  assert.equal(h.calls.includes(WATCHES), false)
+  assert.equal(h.calls.includes(BOTS), false)
   const action = { action:'approve', entity_key:'proposal:one' }
   await h.request('POST', { action:'activity_act', body:action })
   assert.deepEqual(calls.at(-1), { method:'POST',path:'/api/v1/activity/act',body:action })
@@ -690,4 +695,113 @@ test('unified snapshot separates unread notifications from completed read notice
   assert.equal(body.notifications[0].unread, true)
   assert.equal(body.summary.unreadNoticeCount, 1)
   assert.equal(body.summary.readNoticeCount, 1)
+})
+
+test('unified snapshot reads global notice counts from activity-notifications beyond 24h and off-page, with safe fallback on read error', async t => {
+  const now = Date.now()
+  let docRev = 3
+  let docValue = {
+    version: 1,
+    revision: 3,
+    notifications: [
+      { id: 'old-read', dedupeKey: 'old-read', subjectKey: 's:1', title: '超过 24 小时已读', createdAt: now - 48 * 3600 * 1000, readAt: now - 36 * 3600 * 1000, retractedAt: null, expiresAt: null },
+      { id: 'offpage-read', dedupeKey: 'offpage-read', subjectKey: 's:2', title: '被挤出分页已读', createdAt: now - 2 * 3600 * 1000, readAt: now - 3600 * 1000, retractedAt: null, expiresAt: null },
+      { id: 'expired-read', dedupeKey: 'expired-read', subjectKey: 's:3', title: '已过期', createdAt: now - 5 * 3600 * 1000, readAt: now - 4 * 3600 * 1000, retractedAt: null, expiresAt: now - 1000 },
+      { id: 'retracted-read', dedupeKey: 'retracted-read', subjectKey: 's:4', title: '已撤回', createdAt: now - 5 * 3600 * 1000, readAt: now - 4 * 3600 * 1000, retractedAt: now - 2000, expiresAt: null },
+      { id: 'still-unread', dedupeKey: 'still-unread', subjectKey: 's:5', title: '未读', createdAt: now - 1000, readAt: null, retractedAt: null, expiresAt: null },
+    ],
+    acks: [],
+  }
+  const h = harness({
+    bridgeRequest: async (_method, path) => {
+      if (path.includes('completed')) {
+        // Simulate page 1 / 24h filter containing zero notice items even though doc has 2 live read notices.
+        return { summary: { action_count: 1, blocking_count: 0 }, items: [], cursor: '20' }
+      }
+      const unread = docValue.notifications.filter(n => !n.readAt && !n.retractedAt && !(n.expiresAt && n.expiresAt <= now))
+      return {
+        summary: { action_count: unread.length, blocking_count: 0 },
+        items: unread.map(n => ({ entity_key: `notice:${n.id}`, id: n.id, kind: 'notice', title: n.title, excerpt: '', updated_at: n.createdAt, completed: false, data: n, actions: ['complete'] })),
+      }
+    },
+    documentCall: async (_path, body) => {
+      if (body === undefined) return { revision: docRev, value: structuredClone(docValue) }
+      docRev += 1
+      docValue = structuredClone(body.value)
+      return { revision: docRev, value: structuredClone(docValue) }
+    },
+  })
+  t.after((await h.register()).dispose)
+
+  const initial = await h.request('GET')
+  assert.equal(initial.statusCode, 200)
+  assert.equal(initial.body.summary.unreadNoticeCount, 1)
+  assert.equal(initial.body.summary.readNoticeCount, 2, 'counts both >24h and off-page read notices while excluding expired and retracted')
+
+  const cleared = await h.request('POST', { action: 'clear_all' })
+  assert.equal(cleared.statusCode, 200)
+  assert.equal(cleared.body.clearedCount, 3, 'clears 1 unread + 2 live read notices')
+  assert.equal(cleared.body.summary.unreadNoticeCount, 0)
+  assert.equal(cleared.body.summary.readNoticeCount, 0)
+
+  // Document read error safely falls back to current page counts and logs a debug message.
+  const debugLogs = []
+  const fallbackHarness = harness({
+    logger: { debug: (...args) => debugLogs.push(args.join(' ')) },
+    bridgeRequest: async (_method, path) => {
+      if (path.includes('completed')) {
+        return {
+          summary: { action_count: 0, blocking_count: 0 },
+          items: [{ entity_key: 'notice:r1', id: 'r1', kind: 'notice', title: '已读', excerpt: '', updated_at: now - 500, completed: true, data: { id: 'r1', readAt: now - 500 } }],
+        }
+      }
+      return { summary: { action_count: 0, blocking_count: 0 }, items: [] }
+    },
+    documentCall: async () => { throw Object.assign(new Error('backend busy'), { status: 503 }) },
+  })
+  t.after((await fallbackHarness.register()).dispose)
+  const fallback = await fallbackHarness.request('GET')
+  assert.equal(fallback.statusCode, 200)
+  assert.equal(fallback.body.summary.readNoticeCount, 1, 'falls back to page count when document read fails')
+  assert.ok(debugLogs.some(line => line.includes('backend busy')), 'logs debug message on document read fallback')
+})
+
+test('mutate retries up to 3 times on 409 document conflicts and fails cleanly when conflicts persist', async t => {
+  let docRev = 1
+  let docValue = { version: 1, revision: 1, notifications: [], acks: [] }
+  let failWrites = 3
+  let writeAttempts = 0
+  const h = harness({
+    bots: [bot],
+    documentCall: async (_path, body) => {
+      if (body === undefined) return { revision: docRev, value: structuredClone(docValue) }
+      writeAttempts += 1
+      if (failWrites > 0) {
+        failWrites -= 1
+        docRev += 1
+        throw Object.assign(new Error('configuration changed (409)'), { status: 409 })
+      }
+      docRev += 1
+      docValue = structuredClone(body.value)
+      return { revision: docRev, value: structuredClone(docValue) }
+    },
+  })
+  t.after((await h.register()).dispose)
+
+  const delivered = await h.request('POST', {
+    action: 'deliver',
+    notice: {
+      schemaVersion: 1, kind: 'watch_report', source: { type: 'extension', label: 'Watch' },
+      subjectKey: 'watch:retry', dedupeKey: 'retry:1', title: '409 重试测试', createdAt: Date.now(),
+    },
+  })
+  assert.equal(delivered.statusCode, 200, 'succeeds on the 4th write attempt after 3 consecutive 409 conflicts')
+  assert.equal(writeAttempts, 4)
+  assert.equal(delivered.body.summary.unreadNoticeCount, 1)
+
+  failWrites = 5
+  writeAttempts = 0
+  const exhausted = await h.request('POST', { action: 'clear_all' })
+  assert.equal(exhausted.statusCode, 409, 'returns 409 once 3 retries are exhausted')
+  assert.equal(writeAttempts, 4, 'performs 1 initial write + 3 retries')
 })

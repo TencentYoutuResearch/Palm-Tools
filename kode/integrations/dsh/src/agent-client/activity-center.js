@@ -888,6 +888,10 @@
     const processed = (data?.processedItems ?? []).filter(item => !collabOnly || ['collab', 'receipt'].includes(item.kind))
     const summary = data?.summary ?? { badgeCount: 0, actionCount: 0, unreadNoticeCount: 0 }
     const noticeTargets = activityNoticeTargets(data)
+    const snapshotRevision = data?.revision ?? null
+    useEffect(() => {
+      if (confirmClear) setConfirmClear(false)
+    }, [snapshotRevision, noticeTargets.canClearAll])
     const clearConfirming = confirmClear && noticeTargets.canClearAll && !noticeBusy
     const runBulkNoticeAction = async mode => {
       if (noticeBusy || !data) return
@@ -1009,15 +1013,28 @@
       setLoadingMore(true)
       setActionError('')
       try {
-        const offset = processed.length
+        const current = activitySnapshot.data ?? data
+        const baseProcessed = Array.isArray(current?.processedItems) ? current.processedItems : processed
+        const offset = baseProcessed.length
         const next = await activityCall({ action: 'processed_page', offset, limit: 20 })
-        const seen = new Set(processed.map(item => item.entityKey))
+        const seen = new Set(baseProcessed.map(item => item.entityKey))
         const appended = (next.processedItems ?? []).filter(item => !seen.has(item.entityKey))
+        const prevSummary = current?.summary ?? {}
+        const nextSummary = next?.summary ?? {}
+        // Preserve global summary counts across processed pagination so page-scoped
+        // responses never jitter action/unread/read counters or disable bulk clear.
+        const summary = {
+          ...nextSummary,
+          ...(prevSummary.actionCount !== undefined ? { actionCount: prevSummary.actionCount } : {}),
+          ...(prevSummary.unreadNoticeCount !== undefined ? { unreadNoticeCount: prevSummary.unreadNoticeCount } : {}),
+          ...(prevSummary.readNoticeCount !== undefined ? { readNoticeCount: prevSummary.readNoticeCount } : {}),
+        }
         applyActivitySnapshot({
           ...next,
-          processedItems: processed.concat(appended),
+          summary,
+          processedItems: baseProcessed.concat(appended),
           processedOffset: 0,
-          processedLimit: processed.length + appended.length,
+          processedLimit: baseProcessed.length + appended.length,
         })
       } catch (failure) {
         setActionError(failure.message || kodeT('加载已处理记录失败'))

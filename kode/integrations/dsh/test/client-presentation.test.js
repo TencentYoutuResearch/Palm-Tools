@@ -8292,3 +8292,139 @@ test('活动提醒 toolbar exposes read-all and confirmed clear-all with empty/a
   assert.equal(findNode(uTree, node => node.props?.['data-activity-tool'] === 'clear-all').props.disabled, true)
   for (const dispose of cUnified.disposers) dispose()
 })
+
+test('活动提醒 preserves global readNoticeCount across processed pagination and resets clear confirmation on refresh', async () => {
+  // Effect-aware hook harness to verify useEffect resets confirmClear on snapshot refresh / empty transition.
+  const effectHarness = () => {
+    const slots = []
+    const effects = []
+    let cursor = 0
+    let effectCursor = 0
+    return {
+      reset() { cursor = 0; effectCursor = 0 },
+      hooks: {
+        useState(initial) {
+          const index = cursor++
+          if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial
+          return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value }]
+        },
+        useEffect(fn, deps) {
+          const index = effectCursor++
+          const prev = effects[index]
+          const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length
+            || deps.some((dep, idx) => !Object.is(dep, prev.deps[idx]))
+          if (changed) {
+            prev?.cleanup?.()
+            const cleanup = fn()
+            effects[index] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined }
+          }
+        },
+      },
+    }
+  }
+
+  // 1. Unified mode with >24h / off-page read notices (completed page has zero notices, summary.readNoticeCount = 2):
+  //    loadMoreProcessed must not overwrite global actionCount / unreadNoticeCount / readNoticeCount,
+  //    and clear-all stays enabled until cleared.
+  let currentSnapshot = {
+    unified: true,
+    revision: 20,
+    summary: { badgeCount: 1, actionCount: 1, unreadNoticeCount: 0, readNoticeCount: 2 },
+    attentionItems: [
+      { entity_key: 'plan:p1', entityKey: 'plan:p1', id: 'p1', kind: 'plan', title: '待批计划', excerpt: 'review', updated_at: 100, completed: false, data: {}, actions: ['approve', 'reject'] },
+    ],
+    processedItems: [
+      { entity_key: 'task:done-1', entityKey: 'task:done-1', id: 'done-1', kind: 'task', title: '已完成 1', excerpt: 'ok', updated_at: 90, completed: true, data: {}, actions: [] },
+    ],
+    processedHasMore: true,
+    notifications: [],
+  }
+  const posts = []
+  const hooks = effectHarness()
+  const c = client(undefined, undefined, { layout: { selectPanel() {} } }, {
+    fetch: async (url, init) => {
+      if (!String(url).includes('/api/kode/activity')) return { ok: true, json: async () => ({}) }
+      if (init?.body) {
+        const body = JSON.parse(init.body)
+        if (body.action !== 'viewing') posts.push(body)
+        if (body.action === 'processed_page') {
+          // Simulate page 2 returning zeroed/different summary counts.
+          return {
+            ok: true,
+            json: async () => ({
+              ...currentSnapshot,
+              revision: 21,
+              summary: { badgeCount: 0, actionCount: 0, unreadNoticeCount: 0, readNoticeCount: 0 },
+              processedItems: [
+                { entity_key: 'task:done-2', entityKey: 'task:done-2', id: 'done-2', kind: 'task', title: '已完成 2', excerpt: 'ok', updated_at: 80, completed: true, data: {}, actions: [] },
+              ],
+              processedHasMore: false,
+            }),
+          }
+        }
+        if (body.action === 'clear_all') {
+          currentSnapshot = {
+            ...currentSnapshot,
+            revision: 22,
+            summary: { ...currentSnapshot.summary, unreadNoticeCount: 0, readNoticeCount: 0 },
+          }
+          return { ok: true, json: async () => ({ ...currentSnapshot, clearedCount: 2 }) }
+        }
+      }
+      return { ok: true, json: async () => currentSnapshot }
+    },
+  }, hooks.hooks)
+  const render = () => {
+    hooks.reset()
+    return expand(c.entry('main', 'kode-activity')().children[0])
+  }
+  c.ctx.slots.entries('sidebar.panellist.trailing').find(entry => entry.options.id === 'kode-activity').component()
+  await new Promise(resolve => setTimeout(resolve, 15))
+
+  let tree = render()
+  // Switch to completed tab and load page 2.
+  findNode(tree, node => node.props?.role === 'tab' && visibleText(node).includes('已完成')).props.onClick()
+  tree = render()
+  const loadMore = findNode(tree, node => node.type === 'Button' && visibleText(node).trim() === '加载更多')
+  assert.ok(loadMore)
+  loadMore.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  tree = render()
+  // Global actionCount (1) and readNoticeCount (2) must survive processed_page merge so clear-all stays enabled!
+  const pendingTab = findNode(tree, node => node.props?.role === 'tab' && visibleText(node).includes('待处理'))
+  assert.match(visibleText(pendingTab), /待处理\s*1/, 'loadMoreProcessed preserves global actionCount')
+  const clearBtn = findNode(tree, node => node.props?.['data-activity-tool'] === 'clear-all')
+  assert.equal(clearBtn.props.disabled, false, 'loadMoreProcessed preserves global readNoticeCount so off-page/>24h notices remain clearable')
+
+  // Arm confirmation, then simulate snapshot refreshing to empty and later receiving a new notice:
+  // confirmClear must auto-reset so the button does not re-appear already armed.
+  clearBtn.props.onClick()
+  tree = render()
+  assert.ok(findNode(tree, node => node.props?.['data-activity-tool'] === 'clear-confirm'))
+
+  currentSnapshot = {
+    ...currentSnapshot,
+    revision: 23,
+    summary: { ...currentSnapshot.summary, unreadNoticeCount: 0, readNoticeCount: 0 },
+  }
+  findNode(tree, node => node.props?.['aria-label'] === '刷新活动提醒').props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  tree = render()
+  assert.equal(findNode(tree, node => node.props?.['data-activity-tool'] === 'clear-all').props.disabled, true)
+
+  currentSnapshot = {
+    ...currentSnapshot,
+    revision: 24,
+    summary: { ...currentSnapshot.summary, unreadNoticeCount: 1, readNoticeCount: 0 },
+    notifications: [{ id: 'fresh-1', title: '新通知', unread: true }],
+  }
+  findNode(tree, node => node.props?.['aria-label'] === '刷新活动提醒').props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  tree = render()
+  assert.equal(findNode(tree, node => node.props?.['data-activity-tool'] === 'clear-confirm'), undefined,
+    'confirmClear resets on snapshot refresh / empty transition and does not jump straight to confirm when a new notice arrives')
+  const freshClearBtn = findNode(tree, node => node.props?.['data-activity-tool'] === 'clear-all')
+  assert.equal(freshClearBtn.props.disabled, false)
+  for (const dispose of c.disposers) dispose()
+})

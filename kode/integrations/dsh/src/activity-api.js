@@ -465,7 +465,7 @@ export function registerActivityApi(ctx, backend, {
         try {
           await document.write(draft)
         } catch (error) {
-          if (attempt < 2 && isDocumentConflictError(error)) continue
+          if (attempt < 3 && isDocumentConflictError(error)) continue
           throw error
         }
         try { onChange?.() } catch {}
@@ -474,6 +474,23 @@ export function registerActivityApi(ctx, backend, {
     })
     writes = run.catch(() => {})
     return run
+  }
+
+  const readUnifiedNoticeCounts = async now => {
+    try {
+      const rawDoc = await document.read()
+      const doc = cleanDocument(rawDoc)
+      const liveDocNotices = doc.notifications.filter(
+        notice => !notice.retractedAt && !(notice.expiresAt && integer(notice.expiresAt) <= now),
+      )
+      return {
+        unreadNoticeCount: liveDocNotices.filter(notice => !notice.readAt).length,
+        readNoticeCount: liveDocNotices.filter(notice => Boolean(notice.readAt)).length,
+      }
+    } catch (error) {
+      ctx?.logger?.debug?.('activity unified snapshot document read fallback: %s', error?.message ?? String(error))
+      return null
+    }
   }
 
   const snapshot = async (opts = {}) => {
@@ -492,8 +509,11 @@ export function registerActivityApi(ctx, backend, {
     }
     if (!Array.isArray(pending?.items) || !Array.isArray(completed?.items)) return legacySnapshot(opts)
     const now = Date.now()
-    const plugins = await activityRegistry?.list({ now, signal: lifetime.signal })
-    const history = await activityRegistry?.listProcessed({ now, signal: lifetime.signal })
+    const [plugins, history, docNoticeCounts] = await Promise.all([
+      activityRegistry?.list({ now, signal: lifetime.signal }),
+      activityRegistry?.listProcessed({ now, signal: lifetime.signal }),
+      readUnifiedNoticeCounts(now),
+    ])
     const adapt = row => ({ ...row, entityKey: row.entity_key, summary: row.excerpt,
       updatedAt: row.updated_at, blocking: row.kind === 'blocking', sessionId: row.kind === 'blocking' ? row.data?.session_uuid || row.id : row.data?.session_uuid || row.data?.session_id })
     const overlay = [...(plugins?.items || [])]
@@ -509,15 +529,19 @@ export function registerActivityApi(ctx, backend, {
     const count = pending.summary.action_count + attentionItems.length - pending.items.length
     // Unified `/api/v1/activity` projects unread `activity-notifications` rows into
     // `pending.items` (`kind === 'notice', completed === false`) and recently read ones
-    // into `completed.items`. Keep `notifications` strictly unread so it matches
-    // `summary.unreadNoticeCount`, and expose `readNoticeCount` for read history.
+    // (24h window, paginated) into `completed.items`. Read global unread/read counts
+    // directly from `activity-notifications` (with safe fallback to page counts) so
+    // read notices older than 24h or pushed off page 1 never disable bulk clear.
     const notifications = pending.items
       .filter(r => r.kind === 'notice' && !r.completed)
       .map(r => ({ ...r.data, unread: true }))
-    const readNoticeCount = completed.items.filter(r => r.kind === 'notice').length
+    const pageUnreadCount = notifications.length
+    const pageReadCount = completed.items.filter(r => r.kind === 'notice').length
+    const unreadNoticeCount = docNoticeCounts ? Math.max(docNoticeCounts.unreadNoticeCount, pageUnreadCount) : pageUnreadCount
+    const readNoticeCount = docNoticeCounts ? docNoticeCounts.readNoticeCount : pageReadCount
     return { unified: true, revision: ++memoRevision, attentionItems, notifications,
       summary: { ...pending.summary, actionCount: count, badgeCount: count, blockingCount: pending.summary.blocking_count + overlay.filter(r => r.blocking).length,
-        unreadNoticeCount: notifications.length, readNoticeCount },
+        unreadNoticeCount, readNoticeCount },
       processedItems: [...completed.items.map(adapt), ...(cursor ? [] : history?.items || [])],
       processedHasMore: Boolean(completed.cursor), providerErrors: [...(plugins?.errors || []), ...(history?.errors || [])] }
   }
