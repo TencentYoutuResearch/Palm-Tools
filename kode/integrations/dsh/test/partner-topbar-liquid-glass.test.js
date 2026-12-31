@@ -205,7 +205,9 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.match(css, /\.kode-pg-island\{[^}]*-webkit-app-region:no-drag;/, 'glass islands opt out of macOS drag')
   assert.match(css, /--kode-pg-header-height:56px;/, 'compact/narrow tier defines 56px header height variable')
   assert.match(css, /--kode-pg-header-height:54px;/, 'ultra tier defines 54px header height variable')
-  assert.match(css, /\[data-conversation-scroll\]:not\(:has\(\.kode-bot-settings-view,\s*\.kode-preview-glass\)\)\{[^}]*mask-image:linear-gradient\(to bottom,transparent 0px,transparent 14px,rgba\(0,0,0,\.32\) 40px,#000 var\(--kode-pg-scroll-top,66px\)\);/, 'applies top scroll mask fade to chat scrollport while keeping settings/preview subtrees free of backdrop-root isolation')
+  assert.match(css, /\[data-conversation-content\]:not\(\[data-kode-scene-motion\]\)::after\{[^}]*background-image:inherit;[^}]*mask-image:linear-gradient\(to bottom,#000 0px,#000 14px,rgba\(0,0,0,\.68\) 40px,transparent var\(--kode-pg-scroll-top,66px\)\);/, 'static/plain scenes fade scrolled text via sibling [data-conversation-content]::after veil so [data-conversation-scroll] never becomes a backdrop root')
+  assert.match(css, /\[data-conversation-content\]\[data-kode-scene-motion\] \[data-conversation-scroll\]\{[^}]*mask-image:linear-gradient\(to bottom,transparent 0px,transparent 14px,rgba\(0,0,0,\.32\) 40px,#000 var\(--kode-pg-scroll-top,66px\)\);/, 'motion scenes keep top scrollport mask-image over live video wallpaper')
+  assert.doesNotMatch(css, /:has\([^)]*\.kode-preview-glass/, 'removes dead .kode-preview-glass guard from [data-conversation-scroll] mask rule')
   assert.match(css, /\.kode-bot-settings-view\{[^}]*height:auto;[^}]*overflow:visible;/, 'removes nested scroll container on .kode-bot-settings-view to eliminate double sticky offset')
   assert.match(css, /\.kode-bot-settings-topbar\{[^}]*top:4px;/, 'pins .kode-bot-settings-topbar at top:4px inside padded scrollport')
   assert.match(css, /\[data-conversation-scroll\] \[data-chat-aside\] \[data-session-panel\]\{[^}]*top:0;/, 'removes double top offset on [data-session-panel] inside sticky [data-chat-aside]')
@@ -934,8 +936,16 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
   const botSettingsStart = stylesSource.indexOf('.kode-bot-settings-view{')
   const botSettingsEnd = stylesSource.indexOf('.kode-bot-row-copy{', botSettingsStart)
   const botSettingsRules = botSettingsStart >= 0 && botSettingsEnd > botSettingsStart ? stylesSource.slice(botSettingsStart, botSettingsEnd) : ''
+  const goalPanelStart = stylesSource.indexOf('.kode-goal-panel{')
+  const goalPanelEnd = stylesSource.indexOf('\n', goalPanelStart)
+  const goalPanelRule = goalPanelStart >= 0 ? stylesSource.slice(goalPanelStart, goalPanelEnd) : ''
+  const subagentsHeadStart = stylesSource.indexOf('.kode-subagents-panel-head{')
+  const subagentsHeadEnd = stylesSource.indexOf('\n', subagentsHeadStart)
+  const subagentsHeadRule = subagentsHeadStart >= 0 ? stylesSource.slice(subagentsHeadStart, subagentsHeadEnd) : ''
   assert.ok(settingsMainRule.includes('overflow:auto'), 'extracts real .kode-settings-main overflow:auto rule')
   assert.ok(botSettingsRules.includes('.kode-bot-settings-topbar{'), 'extracts real .kode-bot-settings-topbar sticky rule')
+  assert.ok(goalPanelRule.includes('backdrop-filter:var(--dsw-menu-backdrop-filter)'), 'extracts real .kode-goal-panel backdrop-filter rule')
+  assert.ok(subagentsHeadRule.includes('backdrop-filter:blur(10px)'), 'extracts real .kode-subagents-panel-head backdrop-filter rule')
 
   const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-pg-f123-tabs-' })
   let ws
@@ -985,8 +995,12 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
         --dsw-alias-bg-module-platform: rgb(236, 239, 244);
         --dsw-alias-label-primary: rgb(15, 17, 21);
         --dsw-alias-label-secondary: rgb(82, 87, 94);
+        --dsw-alias-border-l1: rgba(15, 23, 42, .14);
         --dsw-alias-border-l2: rgba(15, 23, 42, .12);
         --dsw-alias-border-l3: rgba(15, 23, 42, .14);
+        --dsw-specific-menu: rgba(252, 253, 254, .78);
+        --dsw-menu-backdrop-filter: blur(24px) saturate(150%);
+        --dsw-radius-lg: 12px;
       }
       body[data-ds-dark-theme] {
         --dsw-specific-sidebar-fill: rgb(27, 27, 28);
@@ -995,8 +1009,11 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
         --dsw-alias-bg-module-platform: rgb(36, 40, 51);
         --dsw-alias-label-primary: rgb(238, 242, 250);
         --dsw-alias-label-secondary: rgb(163, 169, 181);
+        --dsw-alias-border-l1: rgba(255, 255, 255, .14);
         --dsw-alias-border-l2: rgba(255, 255, 255, .14);
         --dsw-alias-border-l3: rgba(255, 255, 255, .18);
+        --dsw-specific-menu: rgba(48, 49, 54, .68);
+        --dsw-menu-backdrop-filter: blur(24px) saturate(150%);
       }
       #root, [data-slot="root"] { width: 100%; height: 100%; }
       [data-slot="root"] > [class$="_frame"] { display: grid; grid-template-columns: 200px minmax(0, 1fr); width: 100%; height: 100%; overflow: hidden; }
@@ -1013,14 +1030,17 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
       [data-session-panel] { position: absolute; top: 12px; right: 8px; width: 300px; height: 340px; overflow-y: auto; border-radius: 12px; pointer-events: auto; }
       .bleed-slab { height: 220px; background: #ffffff; color: #000000; font-size: 28px; font-weight: 700; margin-bottom: 12px; }
       .tall-body { height: 1200px; }
+      [data-composer-seat] { position: sticky; bottom: 0; margin-top: auto; z-index: 9; padding: 10px 40px 14px; display: flex; flex-direction: column; gap: 8px; }
       ${settingsMainRule}
       ${botSettingsRules}
+      ${goalPanelRule}
+      ${subagentsHeadRule}
       ${macosCss}
       ${css}
     </style></head><body><div id="root"><div data-slot="root" id="mount"></div></div><script>
       const SAKURA = ${JSON.stringify(sakuraUrl)};
       const TABS = ${JSON.stringify(prodSettingsTabs)};
-      window.renderRealDom = ({ theme = 'dark', collapsed = false, scene = true, motion = false, striped = false, mode = 'chat', scrollTop = 0 }) => {
+      window.renderRealDom = ({ theme = 'dark', collapsed = false, scene = true, motion = false, striped = false, dockGlass = false, mode = 'chat', scrollTop = 0 }) => {
         document.body.toggleAttribute('data-ds-dark-theme', theme === 'dark');
         const settingsHtml = \`
           <div class="kode-settings-main kode-bot-settings-view">
@@ -1047,10 +1067,13 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
                 <section data-session-panel-section="environment"><h2>环境</h2><div style="height:260px">branch</div></section>
               </aside>
             </div>
-            <div class="bleed-slab">SCROLL BLEED PROBE TEXT</div>
-            <div class="bleed-slab">SECOND PROBE TEXT</div>
-            <div class="tall-body"></div>
+            \${dockGlass ? '<div style="height:180px"></div><div class="bleed-slab" style="width:420px;margin:0 auto">STATIC BLEED PROBE</div><div style="height:1000px"></div>' : '<div class="bleed-slab">SCROLL BLEED PROBE TEXT</div><div class="bleed-slab">SECOND PROBE TEXT</div><div class="tall-body"></div>'}
           </div>\`;
+        const composerSeatHtml = dockGlass ? \`
+          <div data-composer-seat="">
+            <div class="kode-subagents-panel-head" style="background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 68%,transparent)"><span>Subagents</span></div>
+            <div class="kode-goal-panel"><span>Goal objective</span></div>
+          </div>\` : '';
         document.getElementById('mount').innerHTML = \`
           <div class="AppFrame_frame" \${collapsed ? 'data-sidebar-collapsed=""' : ''}>
             <div class="AppFrame_sidebarCol"></div>
@@ -1087,6 +1110,7 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
                           <div data-slot="conversation.hero.frame" style="display:contents">
                             <div data-conversation-scroll="">
                               <div class="viewArea">\${mode === 'settings' ? settingsHtml : chatHtml}</div>
+                              \${mode === 'chat' ? composerSeatHtml : ''}
                             </div>
                           </div>
                         </div>
@@ -1120,11 +1144,15 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
           identityHit = Boolean(hit && identityBtn.contains(hit));
         }
         const scrollStyle = getComputedStyle(scroller);
+        const contentAfterStyle = getComputedStyle(content, '::after');
+        const goalPanel = document.querySelector('.kode-goal-panel');
+        const subagentsHead = document.querySelector('.kode-subagents-panel-head');
         return {
           headerHeight: Math.round(header.getBoundingClientRect().height),
           headerTopLeftRadius: getComputedStyle(header).borderTopLeftRadius,
           contentTopLeftRadius: getComputedStyle(content).borderTopLeftRadius,
           contentBorderTopWidth: getComputedStyle(content).borderTopWidth,
+          contentAfterMask: contentAfterStyle.maskImage || contentAfterStyle.webkitMaskImage || '',
           leftIsland: rect(leftIsland),
           toolsIsland: rect(toolsIsland),
           spacer: rect(spacer),
@@ -1136,6 +1164,10 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
           scrollTop: scroller.scrollTop,
           panel: rect(document.querySelector('[data-session-panel]')),
           aside: rect(document.querySelector('[data-chat-aside]')),
+          goalPanel: rect(goalPanel),
+          goalPanelBackdrop: goalPanel ? getComputedStyle(goalPanel).backdropFilter : null,
+          subagentsHead: rect(subagentsHead),
+          subagentsHeadBackdrop: subagentsHead ? getComputedStyle(subagentsHead).backdropFilter : null,
           settingsViewOverflow: settingsView ? getComputedStyle(settingsView).overflowY : null,
           settingsTopbar: rect(settingsTopbar),
           settingsTopbarBackdrop: settingsTopbar ? getComputedStyle(settingsTopbar).backdropFilter : null,
@@ -1215,13 +1247,49 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
     const leftCenterY = (collapsed.leftIsland.top + collapsed.leftIsland.bottom) / 2
     assert.ok(leftCenterY <= 29, `#1 (F1): macOS left island center (${leftCenterY}px) sits closer to traffic lights (19px) than 32px`)
 
-    // 4. #7 (F2) Scroll mask eliminates white text bleed-through in topbar gap while keeping wallpaper to y=0 & refined island opacities
+    // 4. #7 (F2) Motion video scroll mask + Static wallpaper ::after veil + live .kode-goal-panel & .kode-subagents-panel-head backdrop-filter blur
     const bleedCheck = await evaluate('window.renderRealDom({ theme: "dark", collapsed: false, scene: true, motion: true, mode: "chat", scrollTop: 120 })')
-    assert.ok(bleedCheck.scrollHeight > bleedCheck.clientHeight, `#7 (F2): chat scrollport is scrollable (${bleedCheck.scrollHeight} > ${bleedCheck.clientHeight})`)
-    assert.equal(bleedCheck.scrollTop, 120, '#7 (F2): scrollTop applied genuinely (120)')
-    assert.match(bleedCheck.scrollMask, /linear-gradient\(/, '#7 (F2): [data-conversation-scroll] applies top fade mask-image')
+    assert.ok(bleedCheck.scrollHeight > bleedCheck.clientHeight, `#7 (F2) motion: chat scrollport is scrollable (${bleedCheck.scrollHeight} > ${bleedCheck.clientHeight})`)
+    assert.equal(bleedCheck.scrollTop, 120, '#7 (F2) motion: scrollTop applied genuinely (120)')
+    assert.match(bleedCheck.scrollMask, /linear-gradient\(/, '#7 (F2) motion: [data-conversation-scroll] applies top fade mask-image over live video')
     const gapPx = await capturePixel(Math.round((bleedCheck.spacer.left + bleedCheck.spacer.right) / 2), 10)
-    assert.ok(gapPx.r > 200 && gapPx.g < 110 && gapPx.b > 120, `#7 (F2): y=10 blank topbar gap shows pure sakura wallpaper with zero white prose bleed-through and zero black bar (got ${JSON.stringify(gapPx)})`)
+    assert.ok(gapPx.r > 200 && gapPx.g < 110 && gapPx.b > 120, `#7 (F2) motion: y=10 blank topbar gap shows pure sakura wallpaper with zero white prose bleed-through and zero black bar (got ${JSON.stringify(gapPx)})`)
+
+    // Static wallpaper chat with [data-composer-seat] (.kode-goal-panel & .kode-subagents-panel-head):
+    // 1) [data-conversation-scroll] must NOT have mask-image (so it is never a backdrop root)
+    // 2) Both .kode-goal-panel and .kode-subagents-panel-head genuinely blur 6px wallpaper stripes (variance drops from >=1000 to <=25)
+    // 3) At scrollTop=0 and scrollTop=200, the ::after wallpaper veil eliminates white prose bleed-through in y=10 blank topbar gap
+    const staticChatStriped0 = await evaluate('window.renderRealDom({ theme: "dark", collapsed: false, scene: true, motion: false, striped: true, dockGlass: true, mode: "chat", scrollTop: 0 })')
+    assert.ok(staticChatStriped0.scrollHeight > staticChatStriped0.clientHeight, `P2 static chat scrollTop=0: scrollport is scrollable (${staticChatStriped0.scrollHeight} > ${staticChatStriped0.clientHeight})`)
+    assert.equal(staticChatStriped0.scrollTop, 0, 'P2 static chat scrollTop=0: scrollTop is 0')
+    assert.equal(staticChatStriped0.scrollMask, 'none', 'P2 static chat: [data-conversation-scroll] drops mask-image so it is never a backdrop root')
+    assert.match(staticChatStriped0.contentAfterMask, /linear-gradient\(/, 'P2 static chat: sibling [data-conversation-content]::after applies top wallpaper fade veil')
+    assert.match(staticChatStriped0.goalPanelBackdrop, /blur\(/, 'P2 static chat: .kode-goal-panel keeps live backdrop-filter blur')
+    assert.match(staticChatStriped0.subagentsHeadBackdrop, /blur\(10px\)/, 'P2 static chat: .kode-subagents-panel-head keeps live backdrop-filter: blur(10px)')
+    const staticChatStriped0Png = await capturePng()
+    const chatRawStripeVar = scanlineRedVariance(staticChatStriped0Png, 240, 360, 120)
+    const goalBlurVar0 = scanlineRedVariance(staticChatStriped0Png, Math.round(staticChatStriped0.goalPanel.left + 160), Math.round(staticChatStriped0.goalPanel.left + 280), Math.round(staticChatStriped0.goalPanel.top + 18))
+    const subagentsBlurVar0 = scanlineRedVariance(staticChatStriped0Png, Math.round(staticChatStriped0.subagentsHead.left + 160), Math.round(staticChatStriped0.subagentsHead.left + 280), Math.round(staticChatStriped0.subagentsHead.top + 18))
+    assert.ok(chatRawStripeVar >= 1000, `P2 static chat: raw 6px striped wallpaper has high variance (got ${chatRawStripeVar})`)
+    assert.ok(goalBlurVar0 <= 25 && goalBlurVar0 < chatRawStripeVar * 0.05, `P2 static chat (scrollTop=0): .kode-goal-panel genuinely blurs 6px striped wallpaper (raw=${chatRawStripeVar}, blurred=${goalBlurVar0})`)
+    assert.ok(subagentsBlurVar0 <= 25 && subagentsBlurVar0 < chatRawStripeVar * 0.05, `P2 static chat (scrollTop=0): .kode-subagents-panel-head genuinely blurs 6px striped wallpaper (raw=${chatRawStripeVar}, blurred=${subagentsBlurVar0})`)
+
+    const staticChatStriped200 = await evaluate('window.renderRealDom({ theme: "dark", collapsed: false, scene: true, motion: false, striped: true, dockGlass: true, mode: "chat", scrollTop: 200 })')
+    assert.ok(staticChatStriped200.scrollHeight > staticChatStriped200.clientHeight, `P2 static chat scrollTop=200: scrollport is scrollable (${staticChatStriped200.scrollHeight} > ${staticChatStriped200.clientHeight})`)
+    assert.equal(staticChatStriped200.scrollTop, 200, 'P2 static chat scrollTop=200: scrollTop applied genuinely (200)')
+    const staticChatStriped200Png = await capturePng()
+    const goalBlurVar200 = scanlineRedVariance(staticChatStriped200Png, Math.round(staticChatStriped200.goalPanel.left + 160), Math.round(staticChatStriped200.goalPanel.left + 280), Math.round(staticChatStriped200.goalPanel.top + 18))
+    const subagentsBlurVar200 = scanlineRedVariance(staticChatStriped200Png, Math.round(staticChatStriped200.subagentsHead.left + 160), Math.round(staticChatStriped200.subagentsHead.left + 280), Math.round(staticChatStriped200.subagentsHead.top + 18))
+    assert.ok(goalBlurVar200 <= 25 && goalBlurVar200 < chatRawStripeVar * 0.05, `P2 static chat (scrollTop=200): .kode-goal-panel still blurs 6px striped wallpaper (raw=${chatRawStripeVar}, blurred=${goalBlurVar200})`)
+    assert.ok(subagentsBlurVar200 <= 25 && subagentsBlurVar200 < chatRawStripeVar * 0.05, `P2 static chat (scrollTop=200): .kode-subagents-panel-head still blurs 6px striped wallpaper (raw=${chatRawStripeVar}, blurred=${subagentsBlurVar200})`)
+    // Verify F2 zero prose bleed-through at y=10 over the white .bleed-slab scrolled to y=0..66px in static chat mode (scrollTop=200):
+    const staticGapStripeVar200 = scanlineRedVariance(staticChatStriped200Png, Math.round((staticChatStriped200.spacer.left + staticChatStriped200.spacer.right) / 2 - 40), Math.round((staticChatStriped200.spacer.left + staticChatStriped200.spacer.right) / 2 + 40), 10)
+    assert.ok(staticGapStripeVar200 >= 1000, `P2 static chat (scrollTop=200): y=10 blank topbar gap shows exact striped wallpaper via ::after veil with zero white prose bleed-through (got variance=${staticGapStripeVar200})`)
+
+    const staticSakura200 = await evaluate('window.renderRealDom({ theme: "dark", collapsed: false, scene: true, motion: false, dockGlass: true, mode: "chat", scrollTop: 200 })')
+    assert.equal(staticSakura200.scrollTop, 200, 'F2 static sakura chat scrollTop=200: scrollTop applied genuinely (200)')
+    const staticSakuraGapPx = await capturePixel(Math.round((staticSakura200.spacer.left + staticSakura200.spacer.right) / 2), 10)
+    assert.ok(staticSakuraGapPx.r < 120 && staticSakuraGapPx.g < 120, `F2 static sakura chat (scrollTop=200): y=10 blank topbar gap inside reading corridor has zero white prose bleed-through (got ${JSON.stringify(staticSakuraGapPx)})`)
 
     const staticDark = await evaluate('window.renderRealDom({ theme: "dark", scene: true, motion: false })')
     const staticLight = await evaluate('window.renderRealDom({ theme: "light", scene: true, motion: false })')

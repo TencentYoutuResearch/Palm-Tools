@@ -3504,8 +3504,26 @@ html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] > [class$=
   padding-top:var(--kode-pg-scroll-top,66px);
   scroll-padding-top:var(--kode-pg-scroll-pad-top,72px);
 }
-/* Scope top scroll-fade mask out of settings/preview views so [data-conversation-scroll] does not become a backdrop root blocking .kode-bot-settings-topbar / .kode-preview-glass blur over wallpaper. */
-[data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]) [data-conversation-scroll]:not(:has(.kode-bot-settings-view, .kode-preview-glass)){
+/* Static/plain scenes: re-project [data-conversation-content]'s own background onto a top-faded ::after veil (sibling of [data-conversation-scroll]) so scrolled text dissolves into the exact wallpaper without making [data-conversation-scroll] a backdrop root (preserving live backdrop-filter on .kode-bot-settings-topbar, .kode-goal-panel, and .kode-subagents-panel-head). */
+[data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]) [data-conversation-content]:not([data-kode-scene-motion]){
+  position:relative;
+}
+[data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]) [data-conversation-content]:not([data-kode-scene-motion])::after{
+  content:"";
+  position:absolute;
+  inset:0;
+  z-index:20;
+  pointer-events:none;
+  background-color:inherit;
+  background-image:inherit;
+  background-size:inherit;
+  background-position:inherit;
+  background-repeat:inherit;
+  -webkit-mask-image:linear-gradient(to bottom,#000 0px,#000 14px,rgba(0,0,0,.68) 40px,transparent var(--kode-pg-scroll-top,66px));
+  mask-image:linear-gradient(to bottom,#000 0px,#000 14px,rgba(0,0,0,.68) 40px,transparent var(--kode-pg-scroll-top,66px));
+}
+/* Motion video scenes disable descendant backdrop-filter already, so masking [data-conversation-scroll] lets live <video> show cleanly to y=0 with zero prose bleed-through. */
+[data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]) [data-conversation-content][data-kode-scene-motion] [data-conversation-scroll]{
   -webkit-mask-image:linear-gradient(to bottom,transparent 0px,transparent 14px,rgba(0,0,0,.32) 40px,#000 var(--kode-pg-scroll-top,66px));
   mask-image:linear-gradient(to bottom,transparent 0px,transparent 14px,rgba(0,0,0,.32) 40px,#000 var(--kode-pg-scroll-top,66px));
 }
