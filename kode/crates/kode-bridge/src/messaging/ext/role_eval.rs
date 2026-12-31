@@ -210,7 +210,7 @@ pub(super) struct FleetEval {
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
-pub(super) struct FleetStats {
+pub(in crate::messaging) struct FleetStats {
     pub(super) partners: Vec<FleetEval>,
     pub(super) roles: Vec<FleetEval>,
 }
@@ -432,7 +432,7 @@ fn summarize_fleet(groups: BTreeMap<FleetEdge, Vec<FleetRun>>) -> Vec<FleetEval>
 
 /// Live fleet statistics from the same retained attempts as `list`, including
 /// the `bot_id` backfill from idempotent session-create receipts.
-pub(super) fn fleet_stats(hub: &Hub) -> FleetStats {
+pub(in crate::messaging) fn fleet_stats(hub: &Hub) -> FleetStats {
     let Ok(mut tree) = hub.store.document(session_tree::DOCUMENT) else {
         return FleetStats::default();
     };
@@ -457,6 +457,14 @@ pub(super) fn fleet_stats(hub: &Hub) -> FleetStats {
         ctx.runtimes.directory(None, false).into_iter().map(|mut row| row["dto"].take()).collect::<Vec<_>>()
     }).unwrap_or_default();
     evaluate_fleet(&tree, &tasks, &sessions, crate::now_ms())
+}
+
+impl FleetStats {
+    pub(in crate::messaging) fn is_partner_degraded(&self, bot_id: &str) -> bool {
+        self.partners
+            .iter()
+            .any(|row| row.target_id == bot_id && row.degradation.is_some())
+    }
 }
 
 #[allow(

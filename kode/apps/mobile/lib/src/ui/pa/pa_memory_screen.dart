@@ -13,6 +13,7 @@ import '../../api/api_client.dart';
 import '../../l10n/app_strings.dart';
 import '../../protocol/pa.dart';
 import '../../state/pa_providers.dart';
+import '../../state/providers.dart';
 import '../glass.dart';
 import '../theme.dart';
 
@@ -92,10 +93,26 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
   bool _retryingConflict = false;
   final Set<String> _revertingRevisionIds = <String>{};
 
-  Future<void> _refreshMemoryArchive() => Future.wait([
-    ref.read(paProfileProvider.notifier).refresh(),
-    ref.read(paRevisionsProvider.notifier).refresh(),
-  ]);
+  Future<void> _refreshMemoryArchive() {
+    ref.invalidate(paDecisionsProvider);
+    return Future.wait([
+      ref.read(paProfileProvider.notifier).refresh(),
+      ref.read(paRevisionsProvider.notifier).refresh(),
+    ]);
+  }
+
+  Future<void> _actPolicy(String policyId, String action) async {
+    final api = ref.read(apiClientProvider);
+    if (api == null) return;
+    try {
+      await api.decidePa({'action': action, 'policy_id': policyId});
+      ref.invalidate(paDecisionsProvider);
+      ref.invalidate(activityPageProvider);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+    }
+  }
 
   Future<void> _retryProfileConflict() async {
     final conflict = _profileConflict;
@@ -377,6 +394,8 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
         final revisionsResult = revisionsAsync.valueOrNull;
         final revisions = revisionsResult?.data ?? const <PaRevisionRecord>[];
         final showRevisions = revisionsResult?.unsupported != true;
+        final decisions = ref.watch(paDecisionsProvider).valueOrNull;
+        final habitPolicies = decisions?.allPolicies ?? const <Map<String, dynamic>>[];
         return RefreshIndicator(
           onRefresh: _refreshMemoryArchive,
           child: ListView(
@@ -385,6 +404,146 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
               if (_profileConflict != null) ...[
                 _buildProfileConflictBanner(context, s),
                 const SizedBox(height: 12),
+              ],
+              GlassSurface(
+                key: const ValueKey('pa-memory-lock-banner'),
+                radius: 16,
+                blur: false,
+                borderColor: colors.primary.withValues(alpha: 0.30),
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.lock_outline_rounded, size: 18, color: colors.primary),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            s.paLockTitle,
+                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            s.paLockBody,
+                            style: TextStyle(fontSize: 11.5, height: 1.45, color: colors.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              if (habitPolicies.isNotEmpty) ...[
+                _sectionHeader(
+                  context,
+                  s.paHabitLedgerTitle,
+                  trailing: Text(
+                    '${habitPolicies.length}',
+                    style: TextStyle(fontSize: 11.5, color: colors.onSurfaceVariant),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                GlassSurface(
+                  key: const ValueKey('pa-habit-ledger-card'),
+                  radius: 16,
+                  blur: false,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  child: Column(
+                    children: [
+                      for (var i = 0; i < habitPolicies.length; i++) ...[
+                        if (i > 0)
+                          Divider(
+                            height: 1,
+                            thickness: 0.5,
+                            color: colors.outlineVariant.withValues(alpha: 0.35),
+                          ),
+                        Builder(
+                          builder: (_) {
+                            final row = habitPolicies[i];
+                            final p = row['policy'] is Map
+                                ? row['policy'] as Map
+                                : row;
+                            final id = (p['policy_id'] ?? '').toString();
+                            final autonomy = (p['autonomy'] ?? 'L2_pre_review').toString();
+                            final isL1 = autonomy == 'L1_auto' || autonomy == 'Auto';
+                            final isL3 = autonomy == 'L3_human_only' || autonomy == 'Human';
+                            final promotable = row['promotable'] == true;
+                            final title = (p['trigger_condition'] ?? p['decision_rule'] ?? id).toString();
+                            final tierColor = isL1
+                                ? const Color(0xFF16A34A)
+                                : isL3
+                                ? const Color(0xFFDC2626)
+                                : colors.primary;
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                                          decoration: BoxDecoration(
+                                            borderRadius: BorderRadius.circular(5),
+                                            color: tierColor.withValues(alpha: 0.14),
+                                          ),
+                                          child: Text(
+                                            isL1
+                                                ? s.paHabitTierL1
+                                                : isL3
+                                                ? s.paHabitTierL3
+                                                : s.paHabitTierL2,
+                                            style: TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: tierColor,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          title,
+                                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  if (isL3)
+                                    Text(
+                                      s.paHabitLocked,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: tierColor,
+                                      ),
+                                    )
+                                  else if (isL1)
+                                    OutlinedButton(
+                                      onPressed: () => _actPolicy(id, 'demote'),
+                                      style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+                                      child: Text(s.paHabitDemoteL2, style: const TextStyle(fontSize: 11)),
+                                    )
+                                  else if (promotable)
+                                    FilledButton(
+                                      onPressed: () => _actPolicy(id, 'promote'),
+                                      style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
+                                      child: Text(s.paHabitPromoteL1, style: const TextStyle(fontSize: 11)),
+                                    ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
               ],
               _sectionHeader(
                 context,

@@ -46,6 +46,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include composer-attachments.js
   // @include pa-decision-receipts.js
   // @include pa-quote.js
+  // @include pa-evolution-cards.js
   // @include pa-cockpit.js
   // @include pa-partner.js
   // @include onboarding-style.js
@@ -609,6 +610,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     // @include styles.js
     installProposalInboxStyles(ctx)
     installPaCockpitStyles(ctx)
+    installPaEvolutionStyles(ctx)
     // @include memory-graph-styles.js
     // @include activity-center-styles.js
     ctx.slots.inject('conversation.hero.agentPreset', () => ctx.slots.register({ name: 'conversation.hero.agentPreset', id: 'kode-agent', inject: sessionId => ({ sessionId, sessions: ctx.sessions, remote: ctx.remote, slots: ctx.slots }) }, AgentControl))

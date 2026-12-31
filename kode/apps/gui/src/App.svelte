@@ -4266,7 +4266,7 @@
     align-items: center;
     gap: 6px;
     /* The traffic lights start over the rail; leave room for the rest. */
-    padding: 0 6px 0 calc(76px - var(--rail-w));
+    padding: 0 6px 0 calc(86px - var(--rail-w));
     -webkit-app-region: drag;
     user-select: none;
     -webkit-user-select: none;
@@ -4297,9 +4297,9 @@
     pointer-events: none; /* 容器本身放行点击给终端;内部交互元素再各自开 auto */
   }
   .main-titlebar[data-tauri-drag-region] { pointer-events: auto; }
-  /* hidden 模式:sidebar 收起,原生红绿灯落在这条 titlebar 左上角 → 让出 70px */
+  /* hidden 模式:sidebar 收起,原生红绿灯落在这条 titlebar 左上角 → 让出 86px(含绿灯右缘 80 + 6pt 余量) */
   .main-titlebar.sidebar-hidden {
-    padding-left: calc(78px - var(--rail-w));
+    padding-left: calc(86px - var(--rail-w));
   }
   /* hidden 模式下跟红绿灯同排的 + 按钮 */
   .main-titlebar .hidden-fallback-add {

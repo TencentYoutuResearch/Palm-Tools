@@ -119,6 +119,16 @@ export function evaluate(invariants, { directory = root, paths = [], titles = []
     warnings.push('Fix/refactor changes production code without updating a test, contract, or the invariant ledger.');
   }
   // Unlike the evidence above, this applies to every change whatever its title.
+  const guards = [
+    ['kode/integrations/dsh/src/bot-tools.js', /\b(?:TASKS|WATCHES)\b|workbench\/(?:bot-tasks|watches)/, 'Use session-tools/call for bot operations'],
+    ...['kode/crates/kode-bridge/src/messaging/worktrees.rs', 'kode/integrations/dsh/src/session-notifications.js']
+      .map(path => [path, /\bcold_stamp\b/, 'Consume SessionLiveness instead of private runtime metadata']),
+  ];
+  for (const [path, pattern, message] of guards) {
+    if (presentFile(directory, path) && pattern.test(readFileSync(resolve(directory, path), 'utf8'))) {
+      errors.push(`${path}: ${message}`);
+    }
+  }
   warnings.push(...missingCliContract(paths, directory));
   return { ok: !errors.length && (!strict || !warnings.length), total: ids.size, matched, errors, warnings };
 }

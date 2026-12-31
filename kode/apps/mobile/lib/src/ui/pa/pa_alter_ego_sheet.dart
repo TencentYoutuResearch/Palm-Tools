@@ -317,20 +317,71 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
             loading: spinner,
             error: (_, _) => retry(() => ref.invalidate(paFileProvider(file))),
             data: (remote) {
-              final draft = drafts[file];
-              final current = draft?.base ?? remote;
+              final colors = Theme.of(context).colorScheme;
               return Column(
                 children: [
                   Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    padding: const EdgeInsets.only(top: 10, bottom: 8),
+                    child: GlassSurface(
+                      key: const ValueKey('pa-protected-file-lock-banner'),
+                      radius: 14,
+                      blur: false,
+                      borderColor: colors.primary.withValues(alpha: 0.34),
+                      padding: const EdgeInsets.all(12),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            width: 32,
+                            height: 32,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(9),
+                              color: colors.primary.withValues(alpha: 0.14),
+                            ),
+                            child: Icon(
+                              Icons.lock_outline_rounded,
+                              size: 16,
+                              color: colors.primary,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  strings.paLockTitle,
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  strings.paLockBody,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    height: 1.45,
+                                    color: colors.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
                     child: Row(
                       children: [
                         Icon(
                           Icons.folder_open_rounded,
-                          size: 17,
-                          color: Theme.of(context).colorScheme.primary,
+                          size: 16,
+                          color: colors.primary,
                         ),
-                        const SizedBox(width: 7),
+                        const SizedBox(width: 6),
                         Expanded(
                           child: Text(
                             c.homeDir,
@@ -340,59 +391,67 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
                           ),
                         ),
                         const SizedBox(width: 8),
-                        Text('v${current.version}'),
+                        Text('v${remote.version}'),
+                        const SizedBox(width: 8),
+                        OutlinedButton(
+                          key: const ValueKey('pa-readonly-preview-btn'),
+                          onPressed: () => showModalBottomSheet<void>(
+                            context: context,
+                            isScrollControlled: true,
+                            useSafeArea: true,
+                            builder: (_) => FractionallySizedBox(
+                              heightFactor: 0.85,
+                              child: Scaffold(
+                                appBar: AppBar(
+                                  title: Text('$file · ${strings.paLockReadOnlyBadge}'),
+                                ),
+                                body: SingleChildScrollView(
+                                  padding: const EdgeInsets.all(16),
+                                  child: SelectableText(
+                                    remote.content,
+                                    style: const TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontSize: 12.5,
+                                      height: 1.6,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
+                          child: Text(
+                            strings.paLockPreviewBtn,
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                        ),
                       ],
                     ),
                   ),
                   Expanded(
                     child: GlassSurface(
                       blur: false,
-                      padding: const EdgeInsets.all(16),
-                      child: TextFormField(
-                        key: ValueKey((file, current.sha256, current.version)),
-                        initialValue: draft?.text ?? current.content,
-                        readOnly: busy,
-                        expands: true,
-                        maxLines: null,
-                        textAlignVertical: TextAlignVertical.top,
-                        style: const TextStyle(fontSize: 15, height: 1.65),
-                        decoration: const InputDecoration(
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                          contentPadding: EdgeInsets.zero,
-                          filled: false,
-                          hintText: 'Markdown',
+                      padding: const EdgeInsets.all(14),
+                      child: SingleChildScrollView(
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: SelectableText(
+                            remote.content,
+                            key: ValueKey(('readonly', file, remote.sha256, remote.version)),
+                            style: const TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 13,
+                              height: 1.6,
+                            ),
+                          ),
                         ),
-                        onChanged: (text) =>
-                            drafts[current.name] = (base: current, text: text),
                       ),
                     ),
                   ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    child: SizedBox(
-                      width: double.infinity,
-                      child: FilledButton.icon(
-                        icon: const Icon(Icons.check_rounded),
-                        label: Text(strings.alter.save),
-                        onPressed: () => perform((api) async {
-                          final saved = await api.updatePaFile(
-                            file,
-                            content: drafts[file]?.text ?? current.content,
-                            expectedSha256: current.sha256,
-                            expectedVersion: current.version,
-                          );
-                          if (!mounted) return;
-                          drafts[file] = (base: saved, text: saved.content);
-                          ref.invalidate(paRevisionsProvider);
-                          if (file == 'SOP.md') {
-                            ref.invalidate(paConfigProvider);
-                            await ref.read(paStateProvider.notifier).refresh();
-                          }
-                        }),
-                      ),
-                    ),
-                  ),
+                  const SizedBox(height: 12),
                 ],
               );
             },

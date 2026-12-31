@@ -232,12 +232,108 @@ class AppStrings {
       : 'Preferences are learned as you work. No setup needed.';
   String get paManualAdd => _zh ? '手动补充偏好' : 'Add preferences manually';
   String paEvent(String kind) => switch (kind) {
+    'wake_degradation' => _zh ? '委派劣化' : 'Delegation degraded',
     'wake_patrol' => _zh ? '自动巡检' : 'Automatic patrol',
     'wake_decision' => _zh ? '决策代审' : 'Decision review',
     'wake_delivery_audit' => _zh ? '交付初审' : 'Delivery review',
     'reflection' => _zh ? '每日复盘' : 'Daily reflection',
     _ => _zh ? '系统事件' : 'System event',
   };
+  String paEvoKindLabel(String kind) => switch (kind) {
+    'tune_delegation_role' => _zh ? '委派路由调优' : 'Delegation route tuning',
+    'tune_partner_config' => _zh ? '伙伴权限调优' : 'Partner config tuning',
+    'create_partner' => _zh ? '新建全装备伙伴' : 'Create equipped partner',
+    'equip_partner' => _zh ? '老伙伴装备升级' : 'Upgrade partner kit',
+    'archive_partner' => _zh ? '无损归档伙伴' : 'Lossless partner archival',
+    'evolve_pa_dod' => _zh ? 'PA 自我进化 · DoD' : 'PA self-evolution · DoD',
+    _ => _zh ? 'PA 自我进化 · SOP' : 'PA self-evolution · SOP',
+  };
+  String get paEvoL2Badge => _zh ? 'L2 预审拍板' : 'L2 Owner review';
+  String get paEvoL3Badge => _zh ? 'L3 本人确认红线' : 'L3 Owner redline';
+  String get paEvoTrialBadge => _zh ? '试用监控中' : 'In 7d trial';
+  String get paEvoRejectedBadge => _zh ? '已驳回' : 'Rejected';
+  String get paEvoCurrentRoute => _zh ? '当前劣化路由' : 'Current route';
+  String get paEvoTargetRoute => _zh ? '推荐切换目标' : 'Recommended target';
+  String get paEvoRecommended => _zh ? '推荐' : 'Recommended';
+  String get paEvoTweakEffort => _zh ? '微调推理档位后再批准' : 'Adjust reasoning effort';
+  String get paEvoBeforeConfig => _zh ? '当前权限 / 配置' : 'Current config';
+  String get paEvoAfterConfig => _zh ? '变更目标' : 'Target config';
+  String get paEvoL3Warning => _zh
+      ? 'L3 本人确认红线：涉及高危权限变更，禁止 PA 自动代批'
+      : 'L3 redline: high-privilege change requires explicit owner confirmation.';
+  String get paEvoL3CheckText => _zh
+      ? '我已核实该高危变更并确认本人授权执行，同时接受 7 天试用监控与随时一键回滚。'
+      : 'I verify this high-privilege change and accept 7-day trial monitoring with one-tap rollback.';
+  String get paEvoApproveTrial => _zh ? '批准并开启 7 天试用' : 'Approve & start 7d trial';
+  String get paEvoApproveL3 => _zh ? '本人确认提权' : 'Confirm privilege elevation';
+  String get paEvoApproveArchive => _zh ? '确认无损归档' : 'Confirm lossless archive';
+  String get paEvoArchivePromise => _zh
+      ? '无损归档承诺：仅停用定时巡检 Cron 并从侧栏隐藏；完整保留专属记忆库与伙伴空间目录，随时可一键恢复。'
+      : 'Lossless archive: stops scheduled Cron and hides from sidebar while keeping memory & workspace intact for instant restore.';
+  String get paEvoWorkspaces => _zh ? '绑定工作区' : 'Workspaces';
+  String get paEvoSkills => _zh ? '预装四端技能' : 'Installed skills';
+  String get paEvoRuntime => _zh ? '默认引擎与档位' : 'Engine & effort';
+  String get paEvoCron => _zh ? '例行巡检 Cron' : 'Scheduled Cron';
+  String get paEvoDiffProtected => _zh ? '原子补丁 · 7天试用保护' : 'Atomic patch · 7d trial';
+  String get paEvoTrialMonitoring => _zh ? '7 天试用监控中' : '7-day trial monitoring';
+  String paEvoTrialDay(int day) => _zh ? '第 $day/7 天' : 'Day $day/7';
+  String paEvoTrialRuns(int count) => _zh ? '已跑 $count/5 单' : '$count/5 runs';
+  String get paEvoRevert => _zh ? '一键回滚' : 'Revert';
+  String paPromoTitle(int count) => _zh
+      ? '已连续 $count 次按此偏好处理（零推翻）· 建议升为 L1 自动代办'
+      : '$count consecutive approvals with zero overrides · Promote to L1';
+  String get paPromoTitleDone => _zh
+      ? '已晋升为 L1 自动代办 · 下次同类场景将自动执行并附回执'
+      : 'Promoted to L1 auto-execute · Future matches run with receipt';
+  String get paPromoAccept => _zh ? '一键升为 L1 自动代办' : 'Promote to L1';
+  String get paPromoKeepL2 => _zh ? '保持 L2' : 'Keep L2';
+  String get paFleetHealth => _zh ? '舰队健康度' : 'Fleet health';
+  String get paFleetInFlight => _zh ? '在途子任务' : 'In-flight tasks';
+  String get paFleetAlerts => _zh ? '配额 / 劣化告警' : 'Quota / degradation';
+  String get paFleetIdle => _zh ? '闲置伙伴治理' : 'Idle governance';
+  String get paFleetAllDevices => _zh ? '全部设备' : 'All devices';
+  String get paFleetFilterAll => _zh ? '全部' : 'All';
+  String get paFleetFilterBusy => _zh ? '进行中' : 'Busy';
+  String get paFleetFilterAlert => _zh ? '告警' : 'Alert';
+  String get paFleetFilterReady => _zh ? '待命' : 'Ready';
+  String get paFleetFilterOffline => _zh ? '离线' : 'Offline';
+  String get paFleetDegraded => _zh ? '已劣化' : 'Degraded';
+  String get paFleetQuotaHigh => _zh ? '配额压力偏高' : 'High quota pressure';
+  String get paFleetQuotaHealthy => _zh ? '配额健康' : 'Quota healthy';
+  String get paIncogSub => _zh
+      ? '进行私密、一次性的临时讨论。此空间完全旁路记忆沉淀与跨设备活动轨迹。'
+      : 'Private, one-off discussion completely isolated from memory distillation and cross-device activity.';
+  String get paIncogPromise1Title => _zh ? '独立临时上下文' : 'Isolated context';
+  String get paIncogPromise1Body => _zh
+      ? '仅在当前会话窗口存活，不读取也不污染主线上下文与队列。'
+      : 'Lives only in this window; never reads or pollutes main context or queues.';
+  String get paIncogPromise2Title => _zh ? '记忆复盘旁路' : 'Memory & review bypass';
+  String get paIncogPromise2Body => _zh
+      ? '不触发每日深度复盘、品位卡蒸馏，也不会记录到统一收件箱。'
+      : 'Skips daily reflections, taste distillation, and unified inbox logs.';
+  String get paIncogPromise3Title => _zh ? '退出即刻销毁' : 'Cleared on exit';
+  String get paIncogPromise3Body => _zh
+      ? '退出无痕会话返回主线或关闭页面时，临时记录自动清除。'
+      : 'Temporary history is wiped automatically when exiting incognito.';
+  String get paLockTitle => _zh
+      ? '底层文件直写已封锁 · SOP / DoD 处于受保护只读状态'
+      : 'Direct file writes locked · SOP / DoD are read-only';
+  String get paLockBody => _zh
+      ? 'AGENT.md 与 SOP.md 已启用 0444 只读锁；所有变更经进化提案留痕并受 7 天试用保护。'
+      : 'AGENT.md and SOP.md are protected with 0444 read-only locks; changes go through proposals with a 7-day trial.';
+  String get paLockReadOnlyBadge => _zh ? '只读受保护 · 仅提案可改' : 'Read-only · Proposal only';
+  String get paLockPreviewBtn => _zh ? '只读全屏预览' : 'Read-only preview';
+  String get paHabitLedgerTitle => _zh ? '已习得习惯与分层授权规则' : 'Learned habits & autonomy rules';
+  String get paHabitEmpty => _zh
+      ? '暂无已习得习惯规则，日常审批决策会自动沉淀至此。'
+      : 'No learned habit rules yet. Routine owner decisions accumulate here.';
+  String get paHabitTierL1 => _zh ? 'L1 自动代办' : 'L1 Auto';
+  String get paHabitTierL2 => _zh ? 'L2 预审拍板' : 'L2 Review';
+  String get paHabitTierL3 => _zh ? 'L3 本人确认红线' : 'L3 Redline';
+  String get paHabitLocked => _zh ? '不可降级保护' : 'Locked redline';
+  String get paHabitDemoteL2 => _zh ? '降级为 L2' : 'Demote L2';
+  String get paHabitPromoteL1 => _zh ? '升为 L1' : 'Promote L1';
+  String get paSysTriggerRule => _zh ? '触发规则' : 'Trigger';
   String paEventReason(String reason) => switch (reason) {
     'stalled' => _zh ? '进度停滞' : 'Stalled',
     'unclosed' => _zh ? '待跟进' : 'Follow-up needed',

@@ -180,18 +180,48 @@
     const task = taskId ? devices?.flatMap(device => device.partner_tasks ?? []).find(row => row.task_id === taskId || row.short_id === taskId) : null
     const partner = info?.partner_name || task?.bot_name
     const reason = info?.reason ?? patrol?.[2] ?? info?.date ?? info?.summary
-    return { event: { kind, title: clean(info?.task_title ?? task?.label ?? patrol?.[1]), partner: clean(partner),
-      reason: clean(reason) } }
+    const event = { kind, title: clean(info?.task_title ?? task?.label ?? patrol?.[1]), partner: clean(partner),
+      reason: clean(reason) }
+    if (info?.short_id) event.shortId = String(info.short_id)
+    if (info?.metrics && typeof info.metrics === 'object' && Object.keys(info.metrics).length > 0) event.metrics = info.metrics
+    return { event }
   }
 
   function PaSystemEvent({ event }) {
-    const label = { wake_degradation: kodeT('委派劣化'), wake_patrol: kodeT('自动巡检'), wake_decision: kodeT('决策代审'),
-      wake_delivery_audit: kodeT('交付初审'), reflection: kodeT('每日复盘') }[event.kind]
-    return h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, fontSize: 12, padding: '4px 8px' } },
-      h('strong', { style: { flexShrink: 0 } }, label),
-      ...[event.partner, event.title, event.reason].map((value, key) => value && h('span', { key, title: value,
-        style: { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', borderRadius: 12,
-          padding: '2px 6px', background: key === 1 ? undefined : 'color-mix(in srgb,currentColor 7%,transparent)' } }, value)))
+    const label = {
+      wake_degradation: kodeT('委派劣化'),
+      wake_patrol: kodeT('自动巡检'),
+      wake_decision: kodeT('决策代审'),
+      wake_delivery_audit: kodeT('交付初审'),
+      reflection: kodeT('每日复盘'),
+    }[event.kind] || kodeT('系统事件')
+    const tone = event.kind === 'wake_degradation' ? 'warn'
+      : event.kind === 'wake_delivery_audit' ? 'ok'
+      : event.kind === 'reflection' ? 'violet'
+      : 'blue'
+    const summary = [event.title, event.reason].filter(Boolean).join(' · ') || label
+    const partnerInitial = event.partner ? Array.from(String(event.partner).trim()).slice(-1)[0] : ''
+    const metricEntries = event.metrics && typeof event.metrics === 'object'
+      ? Object.entries(event.metrics).filter(([, val]) => val != null && val !== '' && typeof val !== 'object').slice(0, 6)
+      : []
+    return h('details', { className: 'kode-pa-sys-capsule', 'data-tone': tone, 'data-pa-sys-kind': event.kind },
+      h('summary', null,
+        h('span', { className: 'kode-pa-sys-dot', 'aria-hidden': true }),
+        h('span', { className: 'kode-pa-sys-kind' }, label),
+        event.partner && h('span', { className: 'kode-pa-mini-av', 'aria-hidden': true }, partnerInitial),
+        event.partner && h('span', { className: 'kode-pa-sys-partner' }, event.partner),
+        h('span', { className: 'kode-pa-sys-summary', title: summary }, summary),
+        event.shortId && h('span', { className: 'kode-pa-sys-state' }, `#${event.shortId}`),
+        h(IconChevronDownOutlineRegular, { size: 12, className: 'kode-pa-sys-chev' })),
+      h('div', { className: 'kode-pa-sys-body' },
+        h('div', null,
+          kodeT('触发规则：'),
+          h('code', null, event.kind),
+          summary ? ` · ${summary}` : ''),
+        (metricEntries.length > 0 || event.shortId || event.partner) && h('div', { className: 'kode-pa-sys-meta' },
+          event.shortId && h('span', { key: 'shortId' }, `task: ${event.shortId}`),
+          event.partner && h('span', { key: 'partner' }, `partner: ${event.partner}`),
+          ...metricEntries.map(([k, v]) => h('span', { key: k }, `${k}: ${String(v)}`)))))
   }
 
   function PaQueueDock({ queue, queueAction }) {

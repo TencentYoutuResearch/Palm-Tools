@@ -86,7 +86,7 @@
     return sessions
   }
 
-  function PaPartnerBoard({ summary, roster, commandPartner }) {
+  function PaPartnerBoard({ summary, roster, commandPartner, openInbox }) {
     const network = useAccountDevices()
     useEffect(() => { void refreshPaSummary() }, [])
     const [scope, setScope] = useState('')
@@ -100,20 +100,20 @@
     }
     for (const device of nodes.values()) {
       if (!device.online || !remote[device.device_id]) continue
-      const roster = new Map((device.partners ?? []).map(p => [p.bot_id, p]))
+      const partnerMap = new Map((device.partners ?? []).map(p => [p.bot_id, p]))
       const tasks = [...(device.partner_tasks ?? [])]
       for (const row of remote[device.device_id]) {
-        const partner = roster.get(row.bot_id) ?? { bot_id: row.bot_id, name: row.bot_name, model: row.model }
+        const partner = partnerMap.get(row.bot_id) ?? { bot_id: row.bot_id, name: row.bot_name, model: row.model }
         const main = row.bot_kind === 'main'
         const active = ['busy', 'running', 'needs_user', 'waiting'].includes(row.status) || row.pending_interaction
-        roster.set(row.bot_id, { ...partner, avatar: partner.avatar || row.avatar_id,
+        partnerMap.set(row.bot_id, { ...partner, avatar: partner.avatar || row.avatar_id,
           main_session_id: main ? String(row.id) : partner.main_session_id, status: active ? 'busy' : partner.status })
         if (active && !tasks.some(t => String(t.session_id) === String(row.id))) {
           tasks.push({ bot_id: row.bot_id, session_id: row.id, label: row.title || row.bot_name,
             status: row.pending_interaction ? 'needs_user' : row.status })
         }
       }
-      device.partners = [...roster.values()]
+      device.partners = [...partnerMap.values()]
       device.partner_tasks = tasks
     }
     const local = nodes.get(localId)
@@ -121,46 +121,192 @@
     for (const bot of roster?.bots ?? []) partners.set(bot.id, { ...partners.get(bot.id), ...bot, bot_id: bot.id })
     local.partners = [...partners.values()]
     const devices = [...nodes.values()].sort((a, b) => Number(!!b.online) - Number(!!a.online))
-    return h('div', { className: 'kode-settings-group' },
-      h('div', { className: 'kode-settings-group-head' },
-        h('select', { value: scope, 'aria-label': kodeT('跨设备伙伴状态'), onChange: e => setScope(e.target.value) },
-          h('option', { value: '' }, kodeT('全部')), ...devices.map(d => h('option', { key: d.device_id, value: d.device_id }, paDeviceDisplayName(d)))),
-        h('select', { value: status, 'aria-label': kodeT('伙伴看板'), onChange: e => setStatus(e.target.value) },
-          ...[['', kodeT('全部')], ['busy', kodeT('进行中')], ['available', kodeT('待命')], ['offline', kodeT('离线')]]
-            .map(([value, label]) => h('option', { key: value, value }, label)))),
+
+    const fleetStats = { total: 0, healthy: 0, activeTasks: 0, needsUser: 0, alerts: 0, idleCount: 0, firstIdleName: '' }
+    for (const dev of devices) {
+      const resolved = resolveDevicePartnerRoster(dev)
+      fleetStats.activeTasks += resolved.tasks.length
+      fleetStats.needsUser += resolved.tasks.filter(t => t.status === 'needs_user').length
+      for (const p of resolved.partners) {
+        const raw = (dev.partners ?? []).find(row => row.bot_id === p.bot_id) || p
+        fleetStats.total += 1
+        const quotaPct = typeof raw.quota_pressure === 'number' ? Math.round(raw.quota_pressure * 100) : null
+        const hasAlert = Boolean(raw.degraded) || (quotaPct != null && quotaPct >= 80)
+        if (hasAlert) fleetStats.alerts += 1
+        if (dev.online && !hasAlert) fleetStats.healthy += 1
+        if (!dev.online || (p.status !== 'busy' && !resolved.tasks.some(t => t.bot_id === p.bot_id) && raw.effective_tokens_24h === 0)) {
+          fleetStats.idleCount += 1
+          if (!fleetStats.firstIdleName) fleetStats.firstIdleName = p.name
+        }
+      }
+    }
+    const healthPct = fleetStats.total > 0 ? Math.round((fleetStats.healthy / fleetStats.total) * 100) : 100
+    const statusOptions = [
+      ['', kodeT('全部')],
+      ['busy', kodeT('进行中')],
+      ['alert', kodeT('告警')],
+      ['available', kodeT('待命')],
+      ['offline', kodeT('离线')],
+    ]
+
+    return h('div', { className: 'kode-pa-board-root', 'data-pa-partner-board': '1' },
+      h('div', { className: 'kode-pa-fleet-health' },
+        h('div', { className: 'kode-pa-health-kpi' },
+          h('span', { className: 'kode-pa-health-label' }, kodeT('舰队健康度')),
+          h('div', { className: 'kode-pa-health-val' }, `${healthPct}%`,
+            h('span', { className: 'kode-pa-health-sub' }, kodeT('{ok}/{total} 正常', { ok: fleetStats.healthy, total: fleetStats.total })))),
+        h('div', { className: 'kode-pa-health-kpi' },
+          h('span', { className: 'kode-pa-health-label' }, kodeT('在途子任务')),
+          h('div', { className: 'kode-pa-health-val' }, String(fleetStats.activeTasks),
+            h('span', { className: 'kode-pa-health-sub' }, kodeT('{n} 项待确认', { n: fleetStats.needsUser })))),
+        h('div', { className: `kode-pa-health-kpi${fleetStats.alerts > 0 ? ' is-warn' : ''}` },
+          h('span', { className: 'kode-pa-health-label' }, kodeT('配额 / 劣化告警')),
+          h('div', { className: 'kode-pa-health-val' }, String(fleetStats.alerts),
+            h('span', { className: 'kode-pa-health-sub' }, fleetStats.alerts > 0 ? kodeT('需关注切换') : kodeT('路由健康')))),
+        h('div', { className: 'kode-pa-health-kpi' },
+          h('span', { className: 'kode-pa-health-label' }, kodeT('闲置伙伴治理')),
+          h('div', { className: 'kode-pa-health-val' }, String(fleetStats.idleCount),
+            h('span', { className: 'kode-pa-health-sub' }, fleetStats.firstIdleName || kodeT('暂无闲置'))))),
+
+      fleetStats.idleCount > 0 && h('div', { className: 'kode-pa-idle-gov' },
+        h('span', null, kodeT('闲置治理提示：检测到 {n} 位低活跃或离线伙伴，可按需无损归档以停用巡检 Cron 并保留记忆与目录。', { n: fleetStats.idleCount })),
+        openInbox && h('button', { type: 'button', className: 'kode-pa-evo-btn is-sec', onClick: openInbox }, kodeT('查看治理提案 →'))),
+
+      h('div', { className: 'kode-pa-board-toolbar' },
+        h('div', { className: 'kode-pa-device-pills', role: 'group', 'aria-label': kodeT('跨设备伙伴状态') },
+          h('button', {
+            type: 'button',
+            className: `kode-pa-device-pill${!scope ? ' is-active' : ''}`,
+            'aria-pressed': !scope,
+            onClick: () => setScope(''),
+          }, kodeT('全部设备 ({n})', { n: devices.length })),
+          ...devices.map(d => h('button', {
+            key: d.device_id,
+            type: 'button',
+            className: `kode-pa-device-pill${scope === d.device_id ? ' is-active' : ''}`,
+            'aria-pressed': scope === d.device_id,
+            onClick: () => setScope(d.device_id),
+          }, h('span', { className: `kode-pa-dot-mini${d.online ? '' : ' is-off'}` }), paDeviceDisplayName(d)))),
+
+        h('div', { className: 'kode-pa-segmented', role: 'group', 'aria-label': kodeT('伙伴看板') },
+          ...statusOptions.map(([value, label]) => h('button', {
+            key: value || 'all',
+            type: 'button',
+            className: status === value ? 'is-active' : '',
+            'aria-pressed': status === value,
+            onClick: () => setStatus(value),
+          }, label)))),
+
       ...devices.filter(d => !scope || scope === d.device_id).map(device => {
-        const { partners, tasks } = resolveDevicePartnerRoster(device)
-        const visible = partners.filter(p => !status || status === (device.online ? p.status : 'offline'))
+        const { partners: resolvedPartners, tasks } = resolveDevicePartnerRoster(device)
+        const visible = resolvedPartners.filter(p => {
+          const raw = (device.partners ?? []).find(row => row.bot_id === p.bot_id) || p
+          const quotaPct = typeof raw.quota_pressure === 'number' ? Math.round(raw.quota_pressure * 100) : null
+          const isAlert = Boolean(raw.degraded) || (quotaPct != null && quotaPct >= 80)
+          if (!status) return true
+          if (status === 'alert') return isAlert
+          if (status === 'offline') return !device.online
+          return device.online && p.status === status
+        })
         if (!visible.length && status) return null
-        return h('details', { className: 'kode-settings-card', key: device.device_id, open: !!device.online },
-          h('summary', null, paDeviceDisplayName(device), ' · ', device.online ? kodeT('在线') : kodeT('离线'), ' · ', visible.length),
-          ...visible.map(partner => {
-            const raw = device.partners.find(p => p.bot_id === partner.bot_id)
-            const host = device.device_id === localId ? 'local' : device.device_id
-            const open = id => {
-              if (host === 'local') return openPeerSession(id)
-              selectAccountDevice(host)
-              const session = remote[host]?.find(row => String(row.id) === String(id) || row.messaging_session_id === id)
-              openRemoteDeviceSession(host, session?.id ?? id, session)
-            }
-            return h('div', { key: partner.bot_id, className: 'kode-integration-row' },
-              h(BotAvatar, { bot: { ...raw, id: partner.bot_id }, size: 28, showStatus: false }),
-              h('div', { className: 'kode-bot-row-copy' },
-                h('strong', null, partner.name),
-                h('small', null, partner.model, raw.effective_tokens_24h != null ? ' · 24h ' + raw.effective_tokens_24h.toLocaleString() + ' tokens' : ''),
-                ...tasks.filter(t => t.bot_id === partner.bot_id).map((t, i) => h('button', {
-                  key: t.task_id || i, type: 'button', disabled: !device.online || !(host === 'local' ? t.messaging_session_id : t.session_id),
-                  onClick: () => open(host === 'local' ? t.messaging_session_id : t.session_id),
-                }, '↳ ', t.status === 'needs_user' ? kodeT('待处理') + ' · ' : '', t.label))),
-              h('button', { type: 'button', disabled: !device.online, onClick: () => {
-                if (commandPartner) return commandPartner(partner.name, device.targetId ?? device.device_id)
-                pendingPaCommand = { name: partner.name, deviceId: device.targetId ?? device.device_id }
-                openPaPage?.()
-                window.dispatchEvent?.(new CustomEvent('kode-pa-command'))
-              } }, kodeT('指挥 →')),
-              partner.main_session_id && h('button', { type: 'button', disabled: !device.online,
-                onClick: () => open(partner.main_session_id) }, kodeT('对话')))
-          }))
+        return h('details', { className: 'kode-pa-fleet-group', key: device.device_id, open: !!device.online },
+          h('summary', null,
+            h('span', { className: 'kode-pa-fleet-group-title' },
+              h('span', { className: `kode-pa-dot-mini${device.online ? '' : ' is-off'}` }),
+              h('span', null, paDeviceDisplayName(device)),
+              h('span', { className: 'kode-pa-tag' }, device.online ? kodeT('在线') : kodeT('离线')),
+              h('span', { style: { fontSize: 11.5, fontWeight: 500, color: 'var(--pa-muted)' } }, kodeT('{n} 位伙伴', { n: visible.length })))),
+          h('div', { className: 'kode-pa-fleet-grid' },
+            ...visible.map(partner => {
+              const raw = (device.partners ?? []).find(p => p.bot_id === partner.bot_id) || partner
+              const host = device.device_id === localId ? 'local' : device.device_id
+              const open = id => {
+                if (host === 'local') return openPeerSession(id)
+                selectAccountDevice(host)
+                const session = remote[host]?.find(row => String(row.id) === String(id) || row.messaging_session_id === id)
+                openRemoteDeviceSession(host, session?.id ?? id, session)
+              }
+              const partnerTasks = tasks.filter(t => t.bot_id === partner.bot_id)
+              const hasPendingApproval = partnerTasks.some(t => t.status === 'needs_user')
+              const quotaPct = typeof raw.quota_pressure === 'number' ? Math.max(0, Math.min(100, Math.round(raw.quota_pressure * 100))) : null
+              const isDegraded = Boolean(raw.degraded)
+              const isHighQuota = quotaPct != null && quotaPct >= 80
+              const isAlert = isDegraded || isHighQuota
+              const haloCls = !device.online ? 'is-idle' : isAlert ? 'is-warn' : partner.status === 'busy' ? 'is-running' : 'is-ready'
+              const statusPillCls = !device.online ? '' : isAlert ? 'is-warn' : partner.status === 'busy' ? 'is-accent' : 'is-ok'
+              const statusText = !device.online ? kodeT('离线') : isAlert ? kodeT('劣化告警') : partner.status === 'busy' ? kodeT('进行中') : kodeT('待命')
+              const modelSpec = [raw.backend_key, partner.model, raw.reasoning_effort].filter(Boolean).join(' / ')
+              return h('article', {
+                key: partner.bot_id,
+                className: `kode-pa-partner-card${isAlert ? ' is-alert' : ''}`,
+                'data-pa-partner-id': partner.bot_id,
+              },
+                h('div', { className: 'kode-pa-partner-top' },
+                  h('div', { className: `kode-pa-av-halo ${haloCls}` },
+                    h('div', { className: 'kode-pa-av-halo-inner' },
+                      h(BotAvatar, { bot: { ...raw, id: partner.bot_id }, size: 32, showStatus: false })),
+                    h('span', { className: 'kode-pa-av-dot' })),
+                  h('div', { className: 'kode-pa-partner-meta' },
+                    h('div', { className: 'kode-pa-partner-name-row' },
+                      h('span', { className: 'kode-pa-partner-name' }, partner.name),
+                      h('div', { style: { display: 'flex', gap: 4, flexShrink: 0 } },
+                        isDegraded && h('span', { className: 'kode-pa-tag is-warn', 'data-pa-degraded': '1' }, kodeT('已劣化')),
+                        h('span', { className: `kode-pa-tag ${statusPillCls}`.trim() }, statusText))),
+                    raw.tagline && h('span', { className: 'kode-pa-partner-tagline', title: raw.tagline }, raw.tagline),
+                    h('div', { className: 'kode-pa-partner-spec' },
+                      modelSpec && h('span', null, modelSpec),
+                      modelSpec && raw.effective_tokens_24h != null && h('span', null, '·'),
+                      raw.effective_tokens_24h != null && h('span', null, `24h ${Number(raw.effective_tokens_24h).toLocaleString()} tokens`)))),
+
+                quotaPct != null && h('div', {
+                  className: `kode-pa-quota-row${isHighQuota ? ' is-high' : ''}`,
+                  'data-pa-quota-pressure': String(quotaPct),
+                },
+                  h('div', { className: 'kode-pa-quota-head' },
+                    h('span', null, isHighQuota ? kodeT('配额压力偏高') : kodeT('配额健康')),
+                    h('strong', null, `${quotaPct}%`)),
+                  h('div', { className: 'kode-pa-quota-track' },
+                    h('div', {
+                      className: `kode-pa-quota-fill${isHighQuota ? ' is-warn' : quotaPct <= 35 ? ' is-ok' : ''}`,
+                      style: { width: `${quotaPct}%` },
+                    }))),
+
+                partnerTasks.length > 0 && h('div', { className: 'kode-pa-subtask-tree' },
+                  ...partnerTasks.map((t, i) => h('button', {
+                    key: t.task_id || i,
+                    type: 'button',
+                    className: 'kode-pa-subtask-item',
+                    disabled: !device.online || !(host === 'local' ? t.messaging_session_id : t.session_id),
+                    onClick: () => open(host === 'local' ? t.messaging_session_id : t.session_id),
+                  },
+                    h('span', { className: 'kode-pa-subtask-label' }, '↳ ', t.label),
+                    h('span', { className: `kode-pa-tag ${t.status === 'needs_user' ? 'is-warn' : 'is-accent'}` },
+                      t.status === 'needs_user' ? kodeT('待处理') : kodeT('进行中'))))),
+
+                h('div', { className: 'kode-pa-partner-foot' },
+                  partner.main_session_id && h('button', {
+                    type: 'button',
+                    className: 'kode-pa-evo-btn is-ghost',
+                    disabled: !device.online,
+                    onClick: () => open(partner.main_session_id),
+                  }, kodeT('打开会话')),
+                  h('button', {
+                    type: 'button',
+                    className: 'kode-pa-evo-btn is-sec',
+                    disabled: !device.online,
+                    onClick: () => {
+                      if (commandPartner) return commandPartner(partner.name, device.targetId ?? device.device_id)
+                      pendingPaCommand = { name: partner.name, deviceId: device.targetId ?? device.device_id }
+                      openPaPage?.()
+                      window.dispatchEvent?.(new CustomEvent('kode-pa-command'))
+                    },
+                  }, kodeT('派单 @')),
+                  hasPendingApproval && openInbox && h('button', {
+                    type: 'button',
+                    className: 'kode-pa-evo-btn is-pri',
+                    onClick: openInbox,
+                  }, kodeT('去审批'))))
+            })))
       }))
   }
 
@@ -170,7 +316,7 @@
     const [model, setModel] = useState(state?.model || '')
     const [error, setError] = useState('')
     const [busy, setBusy] = useState(false)
-    if (tab === 'board') return h(PaPartnerBoard, { summary: bot.summary, roster: data, commandPartner: bot.commandPartner })
+    if (tab === 'board') return h(PaPartnerBoard, { summary: bot.summary, roster: data, commandPartner: bot.commandPartner, openInbox: bot.openInbox })
     if (tab === 'memory') return h(Button, { onClick: () => openMemoryPage?.({ tab: 'facts' }) }, kodeT('查看共享记忆库'))
     if (tab === 'runtime') return h('div', { className: 'kode-settings-card' },
       h(SelectField, { label: 'Agent', value: backend, options: data.agents.map(a => ({ value: a.backend_key, label: a.name })),
