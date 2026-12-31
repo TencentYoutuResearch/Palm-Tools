@@ -70,27 +70,42 @@
     const short = shortModelLabel(model)
     return h(SettingsTag, { tone: short ? 'version' : 'kind' }, short || kind)
   }
+  const PANEL_SESSION_DEFAULT_VISIBLE_LIMIT = 3
   const panelSessionStateRanks = { awaiting: 0, failed: 1, running: 2, delegating: 2, done: 3 }
+  const panelSessionActiveStates = new Set(['awaiting', 'failed', 'running', 'delegating'])
+  function resolvePanelSessionRowState(row, { directory, statuses, byId, getId = item => item?.id, hostSessions } = {}) {
+    if (typeof panelAvatarState !== 'function') return 'idle'
+    const host = directory?.current ?? 'local'
+    const sessions = hostSessions !== undefined ? hostSessions : directory?.hosts?.find?.(item => item.id === host)?.sessions
+    const id = getId(row)
+    const directoryRow = sessions?.find?.(item => item.id === id)
+    const catalogRow = host === 'local' ? byId?.[id] : undefined
+    const status = host === 'local' ? statuses?.get?.(id) : undefined
+    return panelAvatarState(row?.status, {
+      pending: status?.pendingInteraction ?? catalogRow?.pendingInteraction ?? directoryRow?.pendingInteraction,
+      running: status?.running ?? catalogRow?.running ?? directoryRow?.running,
+      unread: status?.completionUnread,
+    })
+  }
   function sortPanelSessionRows(rows, { directory, statuses, byId, getId = row => row?.id } = {}) {
     if (!Array.isArray(rows) || rows.length < 2 || typeof panelAvatarState !== 'function') return rows
     const host = directory?.current ?? 'local'
     const hostSessions = directory?.hosts?.find?.(item => item.id === host)?.sessions
-    const rankOf = row => {
-      const id = getId(row)
-      const directoryRow = hostSessions?.find?.(item => item.id === id)
-      const catalogRow = host === 'local' ? byId?.[id] : undefined
-      const status = host === 'local' ? statuses?.get?.(id) : undefined
-      const state = panelAvatarState(row?.status, {
-        pending: status?.pendingInteraction ?? catalogRow?.pendingInteraction,
-        running: status?.running ?? catalogRow?.running ?? directoryRow?.running,
-        unread: status?.completionUnread,
-      })
-      return panelSessionStateRanks[state] ?? 4
-    }
+    const rankOf = row => panelSessionStateRanks[resolvePanelSessionRowState(row, { directory, statuses, byId, getId, hostSessions })] ?? 4
     return rows
       .map((row, index) => ({ row, rank: rankOf(row), index }))
       .sort((a, b) => a.rank - b.rank || a.index - b.index)
       .map(entry => entry.row)
+  }
+  function panelSessionVisibleLimit(rows, { directory, statuses, byId, getId = row => row?.id, defaultVisibleLimit = PANEL_SESSION_DEFAULT_VISIBLE_LIMIT } = {}) {
+    if (!Array.isArray(rows) || !rows.length || typeof panelAvatarState !== 'function') return defaultVisibleLimit
+    const host = directory?.current ?? 'local'
+    const hostSessions = directory?.hosts?.find?.(item => item.id === host)?.sessions
+    let activeCount = 0
+    for (const row of rows) {
+      if (panelSessionActiveStates.has(resolvePanelSessionRowState(row, { directory, statuses, byId, getId, hostSessions }))) activeCount++
+    }
+    return Math.max(defaultVisibleLimit, activeCount)
   }
   /** One profile-card row, shared by 子任务与会话 and 子会话. */
   function PanelAgentRow({ row, title, kind, onOpen, remove }) {
@@ -99,14 +114,17 @@
     const host = directory.current ?? 'local'
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host) : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(true) : null
-    const directoryRow = directory.hosts.find(item => item.id === host)?.sessions?.find(item => item.id === row.id)
+    const hostSessions = directory.hosts?.find?.(item => item.id === host)?.sessions
+    const directoryRow = hostSessions?.find?.(item => item.id === row.id)
     const catalogRow = host === 'local' ? byId?.[row.id] : undefined
-    const status = statuses.get(row.id)
-    const state = panelAvatarState(row.status, {
-      pending: status?.pendingInteraction ?? catalogRow?.pendingInteraction,
-      running: status?.running ?? catalogRow?.running ?? directoryRow?.running,
-      unread: status?.completionUnread,
-    })
+    const status = host === 'local' ? statuses?.get?.(row.id) : undefined
+    const state = typeof resolvePanelSessionRowState === 'function'
+      ? resolvePanelSessionRowState(row, { directory, statuses, byId, hostSessions })
+      : panelAvatarState(row.status, {
+        pending: status?.pendingInteraction ?? catalogRow?.pendingInteraction ?? directoryRow?.pendingInteraction,
+        running: status?.running ?? catalogRow?.running ?? directoryRow?.running,
+        unread: status?.completionUnread,
+      })
     const agent = panelAgentProfile(row, { directoryRow, agents: roster?.agents })
     const ownerBot = host === 'local' && typeof botOfSession === 'function' ? botOfSession(roster, row.id) : undefined
     const partnerMainAvatar = ownerBot && String(ownerBot.main_session_id) === String(row.id) && ownerBot.avatar ? { id: ownerBot.avatar } : null
@@ -1301,13 +1319,16 @@
     const count = value => watchData ? value : '—'
     return h(PanelFilterBoard, {
       busy: !watchData,
+      filterAttr: 'data-bot-board-filter',
+      dataFilter: filter || 'all',
       filterLabel: '按看板状态筛选',
       filter,
       onSelectFilter: setFilter,
       filters: [
-        { id: 'needs_user', label: '待处理', tone: 'is-amber', count: count(needs.length), resetOnActive: true },
-        { id: 'in_progress', label: '进行中', tone: 'is-blue', count: count(working.length), resetOnActive: true },
-        { id: 'waiting', label: '计划', tone: 'is-slate', count: count(waiting.length), resetOnActive: true },
+        { id: '', attrValue: 'all', label: '全部', tone: 'is-slate', count: count(all.length) },
+        { id: 'needs_user', attrValue: 'needs_user', label: '待处理', tone: 'is-amber', count: count(needs.length), resetOnActive: true },
+        { id: 'in_progress', attrValue: 'in_progress', label: '进行中', tone: 'is-blue', count: count(working.length), resetOnActive: true },
+        { id: 'waiting', attrValue: 'waiting', label: '计划', tone: 'is-slate', count: count(waiting.length), resetOnActive: true },
       ],
       loading: !watchData && h('p', { className: 'kode-secondary kode-session-bot-empty kode-skeleton' },
         h(LoadingStatus, { label: '正在读取看板' }), h(SkeletonBar, { width: '70%' })),
@@ -1393,6 +1414,9 @@
     const rows = typeof sortPanelSessionRows === 'function'
       ? sortPanelSessionRows(others, { directory, statuses, byId })
       : others
+    const visibleLimit = typeof panelSessionVisibleLimit === 'function'
+      ? panelSessionVisibleLimit(rows, { directory, statuses, byId })
+      : 3
     const open = id => { dismissOverlay?.(); void openPeerSession(id) }
     const resolveTitle = row => {
       const live = host === 'local' ? byId?.[row.id] : undefined
@@ -1419,7 +1443,7 @@
         )
       },
     })
-    return h(PanelList, { key: cardKey(sessionId), rows, renderFactorySlot, visibleLimit: 3, renderRow: row => {
+    return h(PanelList, { key: cardKey(sessionId), rows, renderFactorySlot, visibleLimit, renderRow: row => {
       const kind = panelKindLabels[row.kind] ?? '会话'
       const title = resolveTitle(row)
       const agentRow = h(PanelAgentRow, { key: row.id, row, title, kind, onOpen: () => open(row.id),
@@ -1474,8 +1498,11 @@
     if (typeof sortPanelSessionRows === 'function') {
       rows.splice(0, rows.length, ...sortPanelSessionRows(rows, { directory, statuses, byId, getId: link => link.child }))
     }
+    const visibleLimit = typeof panelSessionVisibleLimit === 'function'
+      ? panelSessionVisibleLimit(rows, { directory, statuses, byId, getId: link => link.child })
+      : 3
     const open = id => { dismissOverlay?.(); void openPeerSession(id) }
-    return h(PanelList, { key: cardKey(sessionId), rows, renderFactorySlot, visibleLimit: 3, renderRow: link => {
+    return h(PanelList, { key: cardKey(sessionId), rows, renderFactorySlot, visibleLimit, renderRow: link => {
       const kind = panelKindLabels[link.kind] ?? '子会话'
       const title = sessionRowTitle(link.child, byId, link.title)
       return h(PanelAgentRow, { key: link.child, row: { ...link, id: link.child }, title, kind, onOpen: () => open(link.child) })

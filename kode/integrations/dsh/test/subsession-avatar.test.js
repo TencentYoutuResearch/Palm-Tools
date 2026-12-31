@@ -337,8 +337,9 @@ test('BotSessionsSection, SessionChildSessionsSection and NativeSubagentRows pri
   vm.runInNewContext(source.slice(source.indexOf('  function BotSessionsSection('), source.indexOf('  function useSessionTreeLinks(')), scope)
   vm.runInNewContext(source.slice(source.indexOf('  const sessionRowTitle ='), source.indexOf('  function SessionParentSection(')), scope)
 
-  // 1. BotSessionsSection: full priority order + in-bucket updated_at stability + collapsed top-3 visibility
+  // 1. BotSessionsSection: full priority order + in-bucket updated_at stability + all 7 active (awaiting/failed/running/delegating) rows uncollapsed while done/idle stay folded
   const botSection = scope.BotSessionsSection({ sessionId: 'partner', renderFactorySlot: () => 'fold' })
+  assert.equal(botSection.props.visibleLimit, 7)
   assert.deepEqual(Array.from(botSection.props.rows, row => row.id), [
     'b-await-1', 'b-await-live',
     'b-failed-1', 'b-failed-2',
@@ -348,7 +349,11 @@ test('BotSessionsSection, SessionChildSessionsSection and NativeSubagentRows pri
   ])
   const collapsedBotList = botSection.type(botSection.props)
   const visibleBotIds = Array.from(collapsedBotList.children[0], el => el.props.key)
-  assert.deepEqual(visibleBotIds, ['b-await-1', 'b-await-live', 'b-failed-1'])
+  assert.deepEqual(visibleBotIds, [
+    'b-await-1', 'b-await-live',
+    'b-failed-1', 'b-failed-2',
+    'b-delegating', 'b-run-dir', 'b-run-cat',
+  ])
 
   // Even a single unread-done subtask jumps ahead of 3 newer idle subtasks into the collapsed top-3 view.
   const singleDoneRoster = {
@@ -367,10 +372,12 @@ test('BotSessionsSection, SessionChildSessionsSection and NativeSubagentRows pri
   const singleDoneScope = { ...scope, useBotsData: () => singleDoneRoster }
   vm.runInNewContext(source.slice(source.indexOf('  function BotSessionsSection('), source.indexOf('  function useSessionTreeLinks(')), singleDoneScope)
   const singleDoneList = singleDoneScope.BotSessionsSection({ sessionId: 'partner', renderFactorySlot: () => 'fold' })
-  assert.deepEqual(Array.from(singleDoneList.props.rows.slice(0, 3), row => row.id), ['b-unread-done', 'b-idle-1', 'b-idle-2'])
+  assert.equal(singleDoneList.props.visibleLimit, 3)
+  assert.deepEqual(Array.from(singleDoneList.props.rows.slice(0, singleDoneList.props.visibleLimit), row => row.id), ['b-unread-done', 'b-idle-1', 'b-idle-2'])
 
-  // 2. SessionChildSessionsSection: full priority order + nearest-first tree stability + collapsed top-3 visibility
+  // 2. SessionChildSessionsSection: full priority order + nearest-first tree stability + all 7 active rows uncollapsed while done/idle stay folded
   const childSection = scope.SessionChildSessionsSection({ sessionId: 'ordinary', renderFactorySlot: () => 'fold' })
+  assert.equal(childSection.props.visibleLimit, 7)
   assert.deepEqual(Array.from(childSection.props.rows, row => row.child), [
     'c-await-live', 'c-await-2',
     'c-failed-1', 'c-failed-2',
@@ -380,7 +387,11 @@ test('BotSessionsSection, SessionChildSessionsSection and NativeSubagentRows pri
   ])
   const collapsedChildList = childSection.type(childSection.props)
   const visibleChildIds = Array.from(collapsedChildList.children[0], el => el.props.key)
-  assert.deepEqual(visibleChildIds, ['c-await-live', 'c-await-2', 'c-failed-1'])
+  assert.deepEqual(visibleChildIds, [
+    'c-await-live', 'c-await-2',
+    'c-failed-1', 'c-failed-2',
+    'c-run-cat', 'c-delegating', 'c-run-dir',
+  ])
 
   // Remote host does not leak local statuses/catalog into sortPanelSessionRows.
   const remoteSorted = scope.sortPanelSessionRows(
