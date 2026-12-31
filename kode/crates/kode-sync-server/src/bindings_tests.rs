@@ -1135,10 +1135,12 @@ async fn paired_pa_routes_preserve_method_query_body_and_response() {
 
     for (method, path, body, legacy, status) in [
         (Method::GET, "/api/v1/pa/state", None, false, 200),
-        (Method::GET, "/api/v1/pa/document-sync", None, false, 200),
-        (Method::POST, "/api/v1/pa/document-sync", Some(json!({"git":{"version":7}})), false, 200),
         (Method::PUT, "/api/v1/pa/runtime", Some(json!({"backend_key":"codex"})), false, 409),
         (Method::GET, "/api/v1/pa/proposals?status=all", None, false, 200),
+        (Method::POST, "/api/v1/pa/proposals/example/review", Some(json!({"action":"discuss_with_pa"})), false, 200),
+        (Method::POST, "/api/v1/pa/proposals/missing/review", Some(json!({"action":"discuss_with_pa"})), false, 200),
+        (Method::GET, "/api/v1/pa/messages/example", None, false, 200),
+        (Method::GET, "/api/v1/pa/messages/missing", None, false, 200),
         (Method::POST, "/api/v1/pa/messages", Some(json!({"text":"hi","client_msg_id":"one"})), false, 202),
         (Method::DELETE, "/api/v1/pa/profile/episodes/one", None, false, 200),
         (Method::GET, "/api/v1/activity?status=pending&limit=50", None, false, 200),
@@ -1160,20 +1162,48 @@ async fn paired_pa_routes_preserve_method_query_body_and_response() {
             assert_eq!(frame["payload"]["body"], body.unwrap_or(Value::Null));
         }
         assert_eq!(frame["payload"]["method"], method.as_str());
-        let mut reply = json!({"fixture":path,"version":7});
-        if path == "/api/v1/pa/state" {
-            reply["pa_state"] = json!({"active_session_cursor":"480", "name":"Kira"});
-        }
+        let fixture = |id: Value, missing: Value, from_bridge: bool| match path {
+            "/api/v1/pa/state" => {
+                let devices = json!([
+                    {"device_id":"installation", "active_contacts":[
+                        {"device_id":"messaging-node","target_session_id":id},
+                        {"device_id":"self","target_session_id":missing},
+                        {"device_id":"remote","target_session_id":"480"}
+                    ], "partner_tasks":[
+                        {"device_id":"installation","session_id":id},
+                        {"device_id":"installation","session_id":missing},
+                        {"device_id":"remote","session_id":"480"}
+                    ]},
+                    {"device_id":"remote","active_contacts":[{"device_id":"remote","target_session_id":"480"}],
+                        "partner_tasks":[{"device_id":"remote","session_id":"480"}]}
+                ]);
+                let mut state = json!({"pa_state":{"primary_device_id":"installation","active_session_cursor":id},
+                    "devices":devices,"snapshot":{"devices":devices}});
+                if from_bridge {
+                    state["_sync_local_messaging_node"] = json!("messaging-node");
+                }
+                state
+            }
+            "/api/v1/pa/proposals/example/review" => json!({"session_id":id}),
+            "/api/v1/pa/proposals/missing/review" => json!({"session_id":missing}),
+            "/api/v1/pa/messages/example" => json!({"session":{"id":id.as_str().unwrap().parse::<i64>().unwrap()}}),
+            "/api/v1/pa/messages/missing" => json!({"session":{"id":if from_bridge { json!(481) } else { Value::Null }}}),
+            "/api/v1/activity?status=pending&limit=50" => json!({"items":[
+                {"kind":"blocking","id":id,"entity_key":"blocking:480"},
+                {"kind":"blocking","id":missing},
+                {"kind":"task","id":"480"}
+            ]}),
+            _ => json!({"fixture":path,"version":7}),
+        };
+        let reply = fixture(json!("480"), json!("481"), true);
         agent.send(Message::Text(json!({
             "type":"setup.result", "request_id":frame["request_id"],
             "boot_id":"boot", "status":status, "body":reply,
         }).to_string())).await.unwrap();
         let response = response.await.unwrap().unwrap();
         assert_eq!(response.status().as_u16(), status);
-        if path == "/api/v1/pa/state" {
-            reply["pa_state"]["active_session_cursor"] = json!(cloud_session_id.to_string());
-        }
-        assert_eq!(response.json::<Value>().await.unwrap(), reply);
+        let expected = fixture(json!(cloud_session_id.to_string()), Value::Null, false);
+        assert_eq!(response.json::<Value>().await.unwrap(), expected);
     }
 }
 
@@ -1198,13 +1228,27 @@ async fn paired_pa_routes_refuse_unbound_offline_and_legacy_desktops() {
                 .send().await.unwrap();
             assert_eq!(response.status(), 403);
         }
-        assert_eq!(client.get(&url).bearer_auth(token(&claim)).send().await.unwrap().status(), 409);
+        let expected = if path.ends_with("/state") { 409 } else { 501 };
+        assert_eq!(client.get(&url).bearer_auth(token(&claim)).send().await.unwrap().status(), expected);
     }
     let _legacy = h.agent().await;
     for path in ["/api/v1/pa/state", "/api/v1/pa/document-sync"] {
         let response = client.get(h.url(path)).bearer_auth(token(&claim)).send().await.unwrap();
         assert_eq!(response.status(), 501);
         assert_eq!(response.json::<Value>().await.unwrap()["error"], "pa_unsupported");
+    }
+    for (method, path, detail) in [
+        (reqwest::Method::POST, "/api/v1/pa/document-sync", "Document sync"),
+        (reqwest::Method::POST, "/api/v1/pa/incognito", "Incognito"),
+        (reqwest::Method::DELETE, "/api/v1/pa/incognito/1", "Incognito"),
+        (reqwest::Method::POST, "/api/v1/pa/incognito/1/messages", "Incognito"),
+        (reqwest::Method::POST, "/api/v1/pa/incognito/1/attachments", "Incognito"),
+        (reqwest::Method::POST, "/api/v1/pa/incognito/1/attachments/preview", "Incognito"),
+    ] {
+        let response = client.request(method, h.url(path)).bearer_auth(token(&claim))
+            .json(&json!({})).send().await.unwrap();
+        assert_eq!(response.status(), 501);
+        assert!(response.json::<Value>().await.unwrap()["detail"].as_str().unwrap().starts_with(detail));
     }
     assert_eq!(client.put(h.url("/api/v1/pa/document-sync")).bearer_auth(token(&claim))
         .json(&json!({})).send().await.unwrap().status(), 405);

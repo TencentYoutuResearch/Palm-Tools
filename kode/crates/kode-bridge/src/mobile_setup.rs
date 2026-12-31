@@ -353,36 +353,16 @@ async fn pa_mobile(ctx: Arc<Ctx>, payload: Value) -> (u16, Value) {
     else {
         return (400, json!({"error":"invalid_pa_path"}));
     };
-    let Some(binding) = payload["binding_id"].as_str().filter(|id| !id.is_empty()) else {
+    if !payload["binding_id"].as_str().is_some_and(|id| !id.is_empty()) {
         return (403, json!({"error":"binding_required"}));
-    };
-    if uri.path() == "/api/v1/pa/document-sync" {
-        return match crate::messaging::pa_home::mobile_document_sync(&ctx, method, &payload["body"]) {
-            Ok(value) => (200, value),
-            Err(error) if error.0.is_server_error() => (503, json!({"error":"pa_unavailable"})),
-            Err(error) => (error.0.as_u16(), json!({"error":error.1})),
-        };
+    }
+    if let Some(detail) = kode_relay_protocol::self_hosted_pa_unsupported(uri.path()) {
+        return (501, json!({"error":"pa_unsupported","detail":detail}));
     }
     if uri.path() == "/api/v1/activity/act" && payload["body"]["action"] == "plugin_action" {
         return (403, json!({"error":"unsupported_mobile_activity_action"}));
     }
-    // Direct desktop incognito sessions and sessions started by other bindings
-    // are outside this binding's private conversation.
-    static PRIVATE_BINDINGS: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<u64, String>>> =
-        std::sync::LazyLock::new(Default::default);
-    let create_private = method == "POST" && uri.path() == "/api/v1/pa/incognito";
-    let private_id = if let Some(rest) = uri.path().strip_prefix("/api/v1/pa/incognito/") {
-        let id = rest.split('/').next().and_then(|id| id.parse::<u64>().ok());
-        if !id.is_some_and(|id| {
-            PRIVATE_BINDINGS.lock().get(&id).is_some_and(|owner| owner == binding)
-                && ctx.sessions.lock().contains_key(&id)
-        }) {
-            return (404, json!({"error":"private_session_not_found"}));
-        }
-        id
-    } else {
-        None
-    };
+    let state_request = uri.path() == "/api/v1/pa/state";
     let request = Request::builder()
         .method(method)
         .uri(uri)
@@ -402,24 +382,18 @@ async fn pa_mobile(ctx: Arc<Ctx>, payload: Value) -> (u16, Value) {
         return (503, json!({"error":"pa_unavailable"}));
     }
     let body = to_bytes(response.into_body(), 8 * 1024 * 1024).await.ok();
-    let value: Value = match body.as_deref().and_then(|bytes| serde_json::from_slice(bytes).ok()) {
+    let mut value: Value = match body.as_deref().and_then(|bytes| serde_json::from_slice(bytes).ok()) {
         Some(value) => value,
         None if status == StatusCode::NO_CONTENT => Value::Null,
         None if status.is_success() => return (502, json!({"error":"invalid_pa_response"})),
         None => json!({"error":"invalid_pa_request"}),
     };
-    if status.is_success() {
-        if create_private {
-            if let Some(id) = value["incognito_session_id"].as_str().and_then(|id| id.parse().ok()) {
-                let mut bindings = PRIVATE_BINDINGS.lock();
-                let sessions = ctx.sessions.lock();
-                bindings.retain(|id, _| sessions.contains_key(id));
-                bindings.insert(id, binding.to_owned());
-            }
-        } else if method == "DELETE" {
-            if let Some(id) = private_id {
-                PRIVATE_BINDINGS.lock().remove(&id);
-            }
+    if state_request && status.is_success() {
+        // Contacts can use the messaging node ID or a local alias rather than
+        // the installation ID carried by the enclosing device summary.
+        let hub = ctx.node_hub.lock().upgrade();
+        if let Some(hub) = hub {
+            value["_sync_local_messaging_node"] = json!(hub.node_id());
         }
     }
     (status.as_u16(), value)
@@ -997,12 +971,17 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn pa_mobile_router_disallows_unrelated_routes_and_unowned_private_sessions() {
+    async fn pa_mobile_router_disallows_unrelated_and_unsupported_routes() {
         let ctx = build_test_ctx(Config::default(), "pa-proxy-test".into());
         for (method, uri, status) in [
             ("GET", "/api/v1/sessions", 404),
             ("PUT", "/api/v1/pa/state", 405),
-            ("DELETE", "/api/v1/pa/incognito/100", 404),
+            ("POST", "/api/v1/pa/incognito", 501),
+            ("DELETE", "/api/v1/pa/incognito/100", 501),
+            ("POST", "/api/v1/pa/incognito/100/messages", 501),
+            ("POST", "/api/v1/pa/incognito/100/attachments", 501),
+            ("GET", "/api/v1/pa/document-sync", 501),
+            ("POST", "/api/v1/pa/document-sync", 501),
         ] {
             let (actual, body) = execute_hosted(
                 ctx.clone(), kode_relay_protocol::SETUP_KIND_PA_MOBILE,

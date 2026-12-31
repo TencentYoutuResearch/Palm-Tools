@@ -592,6 +592,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/v1/pa/incognito", post(mobile_setup::pa_mobile))
         .route("/api/v1/pa/incognito/:id", axum::routing::delete(mobile_setup::pa_mobile))
         .route("/api/v1/pa/incognito/:id/messages", post(mobile_setup::pa_mobile))
+        .route("/api/v1/pa/incognito/:id/attachments/preview", post(mobile_setup::pa_mobile))
         .route("/api/v1/pa/incognito/:id/attachments", post(mobile_setup::pa_mobile).layer(axum::extract::DefaultBodyLimit::max(mobile_setup::MAX_ATTACHMENT_REQUEST_BYTES)))
         .route("/api/v1/pa/reconcile", post(mobile_setup::pa_mobile))
         .route("/api/v1/pa/threads/rotate", post(mobile_setup::pa_mobile))

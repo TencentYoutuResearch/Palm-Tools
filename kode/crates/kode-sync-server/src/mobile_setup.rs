@@ -307,6 +307,12 @@ pub(super) async fn dispatch_for_boot(
         if auth.bound_device_id != auth.worker_id || auth.binding_id.starts_with("desktop-monitor-") {
             return Err(ApiError::Forbidden("PA requires a binding to this desktop".into()));
         }
+        if let Some(detail) = payload["uri"].as_str()
+            .and_then(|uri| uri.split('?').next())
+            .and_then(kode_relay_protocol::self_hosted_pa_unsupported)
+        {
+            return Ok((501, json!({"error":"pa_unsupported","detail":detail})));
+        }
         payload["binding_id"] = json!(auth.binding_id);
     }
     let mut id = format!("setup_{}", Uuid::new_v4().simple());
@@ -753,11 +759,17 @@ fn remap_pa_session_ids(
     uri: Option<&str>,
     body: &mut Value,
 ) -> Result<(), ApiError> {
-    let fields: &[&str] = match uri.and_then(|uri| uri.split('?').next()) {
-        Some("/api/v1/pa/state") => &["/pa_state/active_session_cursor"],
-        Some("/api/v1/pa/messages") => &["/session_id", "/session/id"],
-        Some("/api/v1/pa/runtime") => &["/session_id"],
-        Some("/api/v1/pa/threads/rotate") => &["/previous_session_id", "/active_session_cursor"],
+    let path = uri.and_then(|uri| uri.split('?').next()).unwrap_or_default();
+    let fields: &[&str] = match path {
+        "/api/v1/pa/state" => &["/pa_state/active_session_cursor"],
+        "/api/v1/pa/messages" => &["/session_id", "/session/id"],
+        "/api/v1/pa/runtime" => &["/session_id"],
+        "/api/v1/pa/threads/rotate" => &["/previous_session_id", "/active_session_cursor"],
+        "/api/v1/activity" => &[],
+        path if path.starts_with("/api/v1/pa/messages/") => &["/session/id"],
+        path if path.starts_with("/api/v1/pa/proposals/") && path.ends_with("/review") => {
+            &["/session_id"]
+        }
         _ => return Ok(()),
     };
     let db = state.inner.db.lock();
@@ -766,15 +778,59 @@ fn remap_pa_session_ids(
          AND (boot_id=?2 OR local_id>=1099511627776)
          ORDER BY (boot_id=?2) DESC,id DESC LIMIT 1"
     )?;
+    let mut remap = |value: &mut Value| -> Result<(), ApiError> {
+        if let Some(local) = value.as_i64().or_else(|| value.as_str()?.parse().ok()) {
+            let id: Option<i64> = query.query_row(params![device, boot, local], |row| row.get(0)).optional()?;
+            *value = match id {
+                Some(id) if value.is_string() => json!(id.to_string()),
+                id => json!(id),
+            };
+        }
+        Ok(())
+    };
     for field in fields {
         if let Some(value) = body.pointer_mut(field) {
-            let local = value.as_i64().or_else(|| value.as_str()?.parse().ok());
-            if let Some(local) = local {
-                let id: Option<i64> = query.query_row(params![device, boot, local], |row| row.get(0)).optional()?;
-                *value = match id {
-                    Some(id) if value.is_string() => json!(id.to_string()),
-                    id => json!(id),
-                };
+            remap(value)?;
+        }
+    }
+    if path == "/api/v1/pa/state" {
+        // Bridge's local state handler always sets this to its own summary's
+        // device ID, which can differ from the sync server's registered ID.
+        let local = body["pa_state"]["primary_device_id"].as_str()
+            .filter(|id| !id.is_empty()).map(str::to_owned);
+        let local_node = body.as_object_mut()
+            .and_then(|object| object.remove("_sync_local_messaging_node"));
+        let local_node = local_node.as_ref().and_then(Value::as_str).filter(|id| !id.is_empty());
+        for list in ["/devices", "/snapshot/devices"] {
+            for row in body.pointer_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
+                if local.is_none() || row["device_id"].as_str() != local.as_deref() {
+                    continue;
+                }
+                for (collection, field) in [
+                    ("active_contacts", "target_session_id"),
+                    ("partner_tasks", "session_id"),
+                ] {
+                    for item in row.get_mut(collection).and_then(Value::as_array_mut).into_iter().flatten() {
+                        let owner = item["device_id"].as_str().map(str::trim);
+                        let owned = owner.is_some() && (owner == local.as_deref()
+                            || (collection == "active_contacts"
+                                && (owner == local_node || matches!(owner, Some("" | "local" | "self")))));
+                        if !owned {
+                            continue;
+                        }
+                        if let Some(value) = item.get_mut(field) {
+                            remap(value)?;
+                        }
+                    }
+                }
+            }
+        }
+    } else if path == "/api/v1/activity" {
+        for item in body.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten() {
+            if item["kind"] == "blocking" {
+                if let Some(value) = item.get_mut("id") {
+                    remap(value)?;
+                }
             }
         }
     }

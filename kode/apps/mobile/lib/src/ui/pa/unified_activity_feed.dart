@@ -167,7 +167,9 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
       'blocking' || 'request' => const Color(0xffe8a52c),
       _ => const Color(0xff558afa),
     };
-    final sid = kind == 'blocking' ? int.tryParse(r['id']) : data['session_id'];
+    final sid = kind == 'blocking'
+        ? int.tryParse(r['id']?.toString() ?? '')
+        : data['session_id'];
     final stamp = r['updated_at'] as int? ?? 0;
     final labels = {
       'send_outbound': s.sendMessage,
