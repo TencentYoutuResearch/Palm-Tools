@@ -3,7 +3,10 @@
 use super::*;
 use journal::PaDecisionEvent as Event;
 
-use kode_memory::decision_policy::same_trigger;
+use kode_memory::decision_policy::{action_pattern, same_trigger};
+fn similar(a: &str, b: &str) -> bool {
+    same_trigger(a, b) || same_trigger(&action_pattern(a), &action_pattern(b))
+}
 
 fn scope(e: &Event) -> String {
     e.project_scope
@@ -13,14 +16,28 @@ fn scope(e: &Event) -> String {
 
 // Only actions the executor can replay. A rejection is a boundary, not an option.
 fn domain(e: &Event) -> Option<Domain> {
+    let noise = |s: &str| {
+        matches!(
+            s.split_whitespace()
+                .collect::<String>()
+                .to_lowercase()
+                .trim_matches(['。', '!', '！']),
+            "好的" | "可以" | "继续" | "ok" | "把1和3做了"
+        )
+    };
+    if noise(&e.title) || noise(&e.user_action) {
+        return None;
+    }
     match (e.decision_kind.as_str(), e.user_action.trim()) {
-        ("proposal_reviewed", "approve_once" | "draft_worktree" | "approve" | "draft") => Some(Domain::Tooling),
+        ("proposal_reviewed", "approve_once" | "draft_worktree" | "approve" | "draft") => {
+            Some(Domain::Tooling)
+        }
         ("plan_approved", "approve") => Some(Domain::PlanApproval),
         (
             "task_needs_user_resolved",
-            "" | "reject" | "override" | "choose" | "note" | "cancel"
-            | "ignore_demote" | "endorse",
+            "" | "reject" | "override" | "choose" | "note" | "cancel" | "ignore_demote" | "endorse",
         ) => None,
+        ("task_needs_user_resolved", "resume") if !general_rule(&e.user_note) => None,
         ("task_needs_user_resolved", choice) if !choice.contains(['\r', '\n']) => {
             Some(Domain::Tooling)
         }
@@ -38,7 +55,7 @@ fn insert(s: &mut ledger::State, events: &[&Event]) -> Result<bool> {
         p.scope == scope
             && p.domain == domain
             && p.decision_rule.lines().next() == Some(e.user_action.as_str())
-            && same_trigger(&p.trigger_condition, &e.title)
+            && similar(&p.trigger_condition, &e.title)
     }) {
         return Ok(false);
     }
@@ -123,7 +140,7 @@ pub(in crate::messaging) fn daily(hub: &Hub, dry: bool) -> Result<usize> {
             domain(prior) == domain(e)
                 && scope(prior) == scope(e)
                 && prior.user_action == e.user_action
-                && same_trigger(&prior.title, &e.title)
+                && similar(&prior.title, &e.title)
         }) {
             if !group.iter().any(|prior| prior.id == e.id) {
                 group.push(e)
@@ -148,7 +165,9 @@ pub(in crate::messaging) fn daily(hub: &Hub, dry: bool) -> Result<usize> {
     }
 }
 pub(super) fn eligible(p: &DecisionPolicy) -> bool {
-    p.can_promote() && !redline(&format!("{} {}", p.trigger_condition, p.decision_rule))
+    p.can_promote()
+        && !p.stats.promotion_muted
+        && !redline(&format!("{} {}", p.trigger_condition, p.decision_rule))
 }
 pub(super) fn manage(hub: &Hub, a: &Value) -> Result<Value> {
     change(hub, |s| {
@@ -161,6 +180,15 @@ pub(super) fn manage(hub: &Hub, a: &Value) -> Result<Value> {
             "dismiss" if p.candidate => {
                 p.candidate = false;
                 p.paused = true
+            }
+            "keep_review" if eligible(p) => p.stats.promotion_muted = true,
+            "demote" | "human_only" if p.autonomy == Autonomy::Auto => {
+                p.autonomy = if a["action"] == "human_only" {
+                    Autonomy::Human
+                } else {
+                    Autonomy::Review
+                };
+                p.stats.consecutive = 0;
             }
             "promote" if eligible(p) => p.autonomy = Autonomy::Auto,
             _ => return Err(invalid("policy is not eligible")),

@@ -2212,7 +2212,8 @@ async fn a_bot_follows_the_conversation_doing_its_task_and_plans_wait_for_approv
     let (status, body) = tasks(&s, json!({"action":"approve","id":super::tasks::short_id(&plan_id),"note":"先做迁移"})).await;
     assert!(status.is_success(), "{body}");
     let decisions = super::pa_decision_journal::recent(&s.hub, 2, |e| e.target_id == plan_id).unwrap();
-    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions.len(), 2);
+    assert_eq!(decisions[1].decision_kind,"delivery_or_plan_steered");
     assert_eq!(decisions[0].decision_kind, "plan_approved");
     assert_eq!(decisions[0].user_note, "先做迁移");
     let started = inputs_containing(&recorded, "【计划已批准 · Ship v2】").await;

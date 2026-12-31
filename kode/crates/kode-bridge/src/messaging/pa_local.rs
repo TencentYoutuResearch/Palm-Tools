@@ -754,6 +754,7 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
     };
     super::pa_identity::project(local.hub.as_deref(), disk.as_deref(), &mut result);
     if let Some(hub) = local.hub.as_deref() {
+        result["promotion_candidates"]=super::ext::pa_proxy::promotions(hub).map_err(|e|fail(e.1))?;
         result["recent_collabs"] = json!(super::ext::pa_proxy::collab::timeline(hub));
         result["collab"] = json!(super::ext::pa_proxy::collab::recent(hub));
         result["collab_stats"] = super::ext::pa_proxy::collab::stats(hub);
@@ -877,8 +878,11 @@ pub(crate) async fn accept_inbox(
         let remote_id = message.message_id.clone();
         if let Ok(id) = enqueue(&hub.store, message.clone()).await {
             message.message_id = id;
-            if dispatch(ctx, &hub, &message).await.is_ok() {
-                accepted.push(remote_id);
+            match dispatch(ctx, &hub, &message).await {
+                Ok(_)=>accepted.push(remote_id),
+                Err(error)=>{
+                    tracing::warn!(?error,"PA inbox dispatch failed");
+                }
             }
         }
     }
@@ -900,7 +904,7 @@ pub(super) fn wake_decision(ctx: Arc<Ctx>, hub: &Hub, request: String, text: Str
             text, target_device_id: None, context_proposal_id: None, backend_key: None,
             model: None, reasoning_effort: None,
         };
-        if dispatch(&ctx, &hub, &message).await.is_err() {
+        if dispatch_inner(&ctx, &hub, &message,true).await.is_err() {
             super::ext::pa_proxy::wake_failed(&hub, &request);
         }
     });
@@ -924,7 +928,7 @@ pub(super) fn wake_patrol(ctx: Arc<Ctx>, hub: &Hub, key: String, text: String) -
             text, target_device_id: None, context_proposal_id: None, backend_key: None,
             model: None, reasoning_effort: None,
         };
-        if let Err(error) = dispatch(&ctx, &hub, &message).await {
+        if let Err(error) = dispatch_inner(&ctx, &hub, &message,true).await {
             tracing::warn!(?error, "PA proactive patrol wake failed");
         }
     });
@@ -1253,6 +1257,10 @@ async fn apply_runtime(
 }
 
 async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result<Value, ApiError> {
+    dispatch_inner(ctx,hub,message,false).await
+}
+async fn dispatch_inner(ctx:&Arc<Ctx>,hub:&Hub,message:&PaInboxMessage,system:bool)->Result<Value,ApiError>{
+    let info=if system {system_input::metadata(hub,&message.text)}else{None};
     use crate::hosted_sessions as hosted;
     let _dispatch = DISPATCH.lock().await;
     crate::attachments::validate(&crate::attachments::root(), &message.attachments)?;
@@ -1320,9 +1328,9 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
                 .map_or_else(|| prompt.clone(), |delta| format!("{delta}{prompt}"))
         };
         let Json(mut session) = hosted::get_session_route(Extension(ctx.clone()), Path(id.clone())).await?;
-        let send = |mode| hosted::post_input_route(
+        let send = |mode| hosted::post_input_with_system(
             Extension(ctx.clone()), Path(id.clone()),
-            Json(crate::InputReq { attachments: message.attachments.clone(), text: Some(prompt.clone()), bytes_b64: None, mode }),
+            Json(crate::InputReq { attachments: message.attachments.clone(), text: Some(prompt.clone()), bytes_b64: None, mode }),info.clone(),
         );
         let fallback = message.mode.as_deref() == Some("steer") && session["steering_available"] == false;
         let mut sent = send(if fallback { Some("queue".into()) } else { message.mode.clone() }).await;
@@ -1376,13 +1384,14 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
         if receipt["runtime"] == "dsh" {
             // A blank reservation must bypass mode-switch resolution.
             let mut input = hosted::input_payload(&prompt, None);
+            if let Some(info)=info {input["source_kind"]=json!("pa-system");input["meta"]=json!({"pa_system":info});}
             if !message.attachments.is_empty() { input["attachments"] = json!(message.attachments); }
             ctx.runtimes.command_direct(id, "input", input, &format!("pa-message-{}:input", message.message_id))
                 .await.map_err(|e| ApiError::ServiceUnavailable(e.to_string()))?;
         } else {
-            hosted::post_input_route(Extension(ctx.clone()), Path(id.to_string()), Json(crate::InputReq {
+            hosted::post_input_with_system(Extension(ctx.clone()), Path(id.to_string()), Json(crate::InputReq {
                 attachments: message.attachments.clone(), text: Some(prompt), bytes_b64: None, mode: None,
-            })).await?;
+            }),info).await?;
         }
         receipt
     };

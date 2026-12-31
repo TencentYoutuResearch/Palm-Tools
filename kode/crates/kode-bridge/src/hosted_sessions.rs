@@ -1190,6 +1190,15 @@ pub(crate) async fn post_input_route(
     Path(target): Path<String>,
     Json(req): Json<InputReq>,
 ) -> Result<Response, ApiError> {
+    post_input_with_system(Extension(ctx),Path(target),Json(req),None).await
+}
+
+pub(crate) async fn post_input_with_system(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(target): Path<String>,
+    Json(req): Json<InputReq>,
+    system: Option<Value>,
+) -> Result<Response, ApiError> {
     let mode = kode_relay_protocol::InputMode::parse(req.mode.as_deref())
         .map_err(ApiError::BadRequest)?;
     match resolve_session_target(&ctx, &target, Some("input")).await? {
@@ -1211,6 +1220,10 @@ pub(crate) async fn post_input_route(
             }
             let rid = uuid::Uuid::new_v4().to_string();
             let mut payload = input_payload(text, mode);
+            if let Some(info)=system {
+                payload["source_kind"]=json!("pa-system");
+                payload["meta"]=json!({"pa_system":info});
+            }
             if !req.attachments.is_empty() { payload["attachments"] = json!(req.attachments); }
             let receipt = ctx.runtimes
                 .command_direct(id, "input", payload, &rid)
@@ -1371,7 +1384,10 @@ pub(crate) async fn post_model_route(
     match resolve_session_target(&ctx, &target, Some("model")).await? {
         SessionTarget::Local(id) => {
             options.check_runtime(false)?;
-            post_model(Extension(ctx), Path(id), Json(req)).await
+            let model=req.model.clone();
+            let result=post_model(Extension(ctx.clone()), Path(id), Json(req)).await?;
+            crate::messaging::ext::pa_decision_journal::model_changed(&ctx,id,&model);
+            Ok(result)
         }
         SessionTarget::Runtime { id, .. } => {
             options.check_runtime(ctx.runtimes.snapshot(id).is_some_and(|dto| dto["runtime"] == "dsh"))?;
@@ -1382,6 +1398,7 @@ pub(crate) async fn post_model_route(
                 .command_direct(id, "model", payload.clone(), &rid)
                 .await
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            crate::messaging::ext::pa_decision_journal::model_changed(&ctx,id,&req.model);
             Ok(Json(payload))
         }
     }

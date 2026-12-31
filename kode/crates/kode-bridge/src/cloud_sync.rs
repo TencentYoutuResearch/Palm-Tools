@@ -4437,7 +4437,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
                 json!({"auto_drive_level":"observe_only"}),
                 "auto_drive_level",
             ),
-            ("files/SOP.md", json!({"content":"mobile rule","expected_version":1}), "content"),
+
         ] {
             let updated: Value = http
                 .put(format!("{base}/api/v1/pa/{path}"))
@@ -4474,6 +4474,10 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
             assert_eq!(conflict.status(), 409);
         }
         use sha2::Digest as _;
+        let blocked=http.put(format!("{base}/api/v1/pa/files/SOP.md")).bearer_auth("pa-token")
+            .json(&json!({"content":"mobile rule","expected_version":1})).send().await.unwrap();
+        assert_eq!(blocked.status(),403);
+        crate::messaging::pa_home::seed_reviewed_sop(&hub,"mobile rule").unwrap();
         let content = "newer mobile edit";
         crate::messaging::pa_home::sync(&ctx, &hub).await;
         let remote = json!({"files/SOP.md":{"base_version":2,"version":42,"content":content,
@@ -4504,7 +4508,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
         let view: Value = http.get(format!("{bridge_base}/api/v1/pa/config"))
             .bearer_auth("pa-relay-test").send().await.unwrap().json().await.unwrap();
         let home = std::path::Path::new(view["home_dir"].as_str().unwrap());
-        std::fs::write(home.join("SOP.md"), "local only").unwrap();
+        crate::messaging::pa_home::seed_reviewed_sop(&hub,"local only").unwrap();
         let clear = json!({"files/SOP.md":{"base_version":42,"version":43,"content":"",
             "sha256":format!("{:x}",sha2::Sha256::digest(b""))}});
         http.post(format!("{base}/api/v1/pa/document-sync")).bearer_auth("pa-token")

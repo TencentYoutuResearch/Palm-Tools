@@ -537,7 +537,9 @@ async fn claim(
             "native runtime owns this inbox".into(),
         ));
     }
-    Ok(Json(json!({"messages":hub.claim_for_runtime(&id, options.queued_messages)?})))
+    let messages=hub.claim_for_runtime(&id,options.queued_messages)?.into_iter()
+        .map(|m|super::pa_local::system_input::delivery(&hub,&m,json!(m))).collect::<Vec<_>>();
+    Ok(Json(json!({"messages":messages})))
 }
 async fn pending(
     State(hub): State<Arc<Hub>>,

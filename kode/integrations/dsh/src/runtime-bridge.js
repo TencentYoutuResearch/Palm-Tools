@@ -209,7 +209,7 @@ export function projectSessionEvent(event, messageId, interruption) {
     // usage recorder writes so the PA evaluation ledger can attribute real
     // partner token consumption to a published `dsh:*` turn.
     const usage = event.type === 'assistant/message' ? dshUsage(data.usage) : undefined
-    return [{ key, kind: 'message', payload: { id: messageId ?? message.id ?? key, role: event.type === 'user/message' ? 'user' : 'assistant', text, content: message.content, source_kind: message.source?.kind, meta: message.meta ?? message.source?.meta,
+    return [{ key, kind: 'message', payload: { id: messageId ?? message.id ?? key, role: event.type === 'user/message' ? 'user' : 'assistant', text, content: message.content, source_kind: message.source?.meta?.pa_system ? 'pa-system' : message.source?.kind, meta: message.meta ?? message.source?.meta,
       ...(usage ? { usage, generation_id: message.id } : {}),
       ...(message.source?.form === 'relay' && { source_form: 'relay' }),
       ...(message.source?.kind === 'agent-message' && { images: relayImages(text) }),
@@ -1707,7 +1707,10 @@ export class RuntimeBridge {
         this.markDirty(sessionId, { structural: true })
       }
       const mode = this.inputMode(sessionId, payload)
-      const accepted = payload.report_kind === undefined
+      const system = payload.source_kind === 'pa-system' && payload.meta?.pa_system?.kind
+      const accepted = system
+        ? await this.prompt(sessionId, id, { ...payload, report_kind: 'system' })
+        : payload.report_kind === undefined
         ? await controller.prompt({ sessionId, requestId: id, mode, content: [{ type: 'text', text: payload.text }] }, this.stop.signal)
         : await this.prompt(sessionId, id, payload)
       this.coldStamps.delete(sessionId)
@@ -1826,7 +1829,9 @@ export class RuntimeBridge {
     const { agent, error } = await controller.resolveAgent(sessionId)
     if (error) throw new Error(error.message)
     const title = typeof payload.report_title === 'string' && payload.report_title.trim() ? payload.report_title.trim().slice(0, 120) : 'Kode 通知'
-    agent.followup({ id: requestId, role: 'user', source: { kind: 'agent-message', form: 'relay', reportKind: ['watch', 'subtask', 'system'].includes(payload.report_kind) ? payload.report_kind : 'system', title,
+    agent.followup({ id: requestId, role: 'user', source: { kind: 'agent-message', form: 'relay',
+      ...(payload.source_kind === 'pa-system' && payload.meta?.pa_system && { meta: payload.meta, rpcId: requestId }),
+      reportKind: ['watch', 'subtask', 'system'].includes(payload.report_kind) ? payload.report_kind : 'system', title,
       ...(typeof payload.report_session === 'string' ? { reportSource: payload.report_session } : {}) }, content })
     await agent.ctx.parallel?.('session/flush', agent.session)
     return { accepted: true }

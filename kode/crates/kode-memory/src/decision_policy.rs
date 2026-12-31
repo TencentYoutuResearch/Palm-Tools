@@ -37,6 +37,8 @@ pub struct Stats {
     pub user_overridden: u64,
     #[serde(default)]
     pub consecutive: u64,
+    #[serde(default)]
+    pub promotion_muted: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DecisionPolicy {
@@ -57,6 +59,34 @@ pub struct DecisionPolicy {
     pub candidate: bool,
 }
 pub type Policies = BTreeMap<String, DecisionPolicy>;
+/// Only discard task context for drafts. Never broaden the live execution matcher.
+pub fn action_pattern(title: &str) -> String {
+    let title = title.to_lowercase();
+    let intent = title.rsplit(['：', ':', '】']).next().unwrap_or("").trim();
+    let normalized = intent
+        .replace("运行测试", "执行测试")
+        .replace("跑测试", "执行测试")
+        .replace("代码格式化", "格式化")
+        .replace("格式化工具", "格式化")
+        .replace("切换模型", "选择模型");
+    if [
+        "格式化",
+        "执行测试",
+        "选择模型",
+        "补充证据",
+        "拆分计划",
+        "run tests",
+        "formatter",
+    ]
+    .iter()
+    .any(|v| normalized.contains(v))
+    {
+        normalized
+    } else {
+        title
+    }
+}
+
 /// Match conservative paraphrases, preserving option names, numbers and negation.
 /// Shared by journal grouping and live authorization so a draft can be replayed.
 pub fn same_trigger(a: &str, b: &str) -> bool {

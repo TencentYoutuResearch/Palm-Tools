@@ -43,7 +43,7 @@ pub(super) const USER_REPLY_TASK_HINT: &str = "（说任务标题/内容，不�
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const SHORT_ID_LEN: usize = 10;
 
-pub(super) fn short_id(id: &str) -> String {
+pub(in crate::messaging) fn short_id(id: &str) -> String {
     use sha2::{Digest, Sha256};
 
     // Hash the full key, including legacy non-UUID keys, so all 50 bits
@@ -71,7 +71,7 @@ fn normalize_short_id(input: &str) -> Option<String> {
     (normalized.len() == SHORT_ID_LEN).then_some(normalized)
 }
 
-pub(super) fn is_short_id(input: &str) -> bool {
+pub(in crate::messaging) fn is_short_id(input: &str) -> bool {
     normalize_short_id(input).is_some()
 }
 

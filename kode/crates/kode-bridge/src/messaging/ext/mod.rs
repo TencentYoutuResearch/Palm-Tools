@@ -7,7 +7,7 @@ mod projector;
 pub(super) mod pa_audit;
 mod store;
 pub(super) mod pa_proxy;
-pub(super) mod pa_decision_journal;
+pub(crate) mod pa_decision_journal;
 mod tools;
 mod fswatch;
 mod ui;
@@ -1249,15 +1249,15 @@ pub(super) fn pa_reflect_rework(hub: &Hub, session: &str, seq: u64, now: u64) ->
     Ok(())
 }
 
-pub(super) fn file_revision(hub: &Hub, name: &str, prior: Value, text: &str) -> Result<()> {
+pub(super) fn file_revision(hub: &Hub, name: &str, prior: Value, text: &str, proposal:Option<&str>) -> Result<()> {
     let mut record = proposals::trial(
         hub,
-        &uuid::Uuid::new_v4().to_string(),
+        proposal.unwrap_or(&uuid::Uuid::new_v4().to_string()),
         "pa-file",
         "*",
         prior,
     )?;
-    record.proposal_id = None;
+    record.proposal_id = proposal.map(str::to_owned);
     record.payload = json!({"name":name,"sha256":super::pa_home::hash(text)});
     proposals::save_revision(hub, &record)
 }

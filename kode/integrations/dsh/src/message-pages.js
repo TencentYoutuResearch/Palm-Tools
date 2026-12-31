@@ -152,6 +152,7 @@ export function relayInput(message, inputId) {
       role: 'user',
       source: {
         kind: 'agent-message',
+        ...(message.source_kind === 'pa-system' && message.meta?.pa_system && { meta: message.meta }),
         form: 'relay',
         senderSessionId: `kode:${message.source.node_id}:${message.source.session_id}`,
       },

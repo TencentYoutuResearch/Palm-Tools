@@ -162,6 +162,7 @@ pub(super) use evidence::verify;
 pub(super) use board::board_done;
 pub(in crate::messaging) use board::{board_claim, public_pair, NOTICE};
 
+pub(in crate::messaging) mod hints;
 pub(in crate::messaging) fn resolve_delivery(
     hub: &Hub,
     source: &str,
@@ -288,6 +289,9 @@ pub(in crate::messaging) fn resolve_delivery(
     state["verdict"] = json!(verdict);
     state["evidence"] = json!(evidence);
     hub.ext.store.set_state(&key, &state)?;
+    if let Err(e)=hints::record(hub,&state["bot"],verdict,evidence,&state["report"]){
+        tracing::warn!(reason=%e.1,"PA review hint unavailable");
+    }
     let mut row = super::pa_proxy::collab::entry(hub, "pa_delivery_review", None);
     row.bot_id = state["bot"].as_str().map(str::to_owned);
     row.dispatch_id = Some(id.into());

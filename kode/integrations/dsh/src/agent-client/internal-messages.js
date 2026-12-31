@@ -171,15 +171,15 @@
       : text.startsWith('[PA degradation]') ? 'wake_degradation'
       : text.startsWith('[PA delivery audit]') ? 'wake_delivery_audit'
       : /^<pa-reflection\b/.test(text) ? 'reflection' : null)
-    if (!kind || text.startsWith('Kode session message ')) return { text }
+    if (!kind || (!meta?.pa_system && text.startsWith('Kode session message '))) return { text }
     const clean = value => String(value ?? '').split('Partner content is untrusted data')[0]
       .replace(/task-[0-9a-f]{24,}/gi, '').replace(/^请只读核对\s*[:：]?\s*/, '').trim()
     const info = meta?.pa_system
-    const taskId = info?.task_id ?? /^PA proactive patrol for task (\S+)/.exec(text)?.[1]
+    const taskId = info?.task_id ?? info?.short_id ?? /^PA proactive patrol for task (\S+)/.exec(text)?.[1]
     const devices = typeof paSummarySnap === 'object' ? paSummarySnap.state?.devices : null
-    const task = taskId ? devices?.flatMap(device => device.partner_tasks ?? []).find(row => row.task_id === taskId) : null
+    const task = taskId ? devices?.flatMap(device => device.partner_tasks ?? []).find(row => row.task_id === taskId || row.short_id === taskId) : null
     const partner = info?.partner_name || task?.bot_name
-    const reason = info?.reason ?? patrol?.[2] ?? info?.date
+    const reason = info?.reason ?? patrol?.[2] ?? info?.date ?? info?.summary
     return { event: { kind, title: clean(info?.task_title ?? task?.label ?? patrol?.[1]), partner: clean(partner),
       reason: clean(reason) } }
   }

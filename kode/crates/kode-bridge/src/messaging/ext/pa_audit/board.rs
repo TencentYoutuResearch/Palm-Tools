@@ -159,7 +159,7 @@ pub(in crate::messaging) fn board_claim(hub: &Hub, notice: &mut Message) -> Resu
     let digest = hash(&json!(["board-v1", id, data]).to_string());
     hub.ext.store.set_state(
         &format!("pa-review:{id}"),
-        &json!({"board":true,"report":notice.id,
+        &json!({"board":true,"task_id":task.id,"report":notice.id,
         "bot":task.bot,"digest":digest,"runtime":task.session_id.map(|n|n.to_string()),
         "proof_hash":hash(&proof(&task))}),
     )?;

@@ -185,6 +185,9 @@ fn proof(t: &TaskRecord) -> String {
 fn send(hub: &Hub, t: &TaskRecord, msg: String, key: String) -> bool {
     attention::post_to_main(hub, &t.bot, msg, key, None)
 }
+pub(in crate::messaging) fn request_target(hub:&Hub,request:&str)->Option<String>{
+    read(hub).ok()?.requests.into_iter().find(|(_,r)|r.request_id==request).map(|(id,_)|id)
+}
 pub(in crate::messaging) fn pending(hub: &Hub, request: &str) -> bool {
     config(hub).is_some()
         && read(hub).is_ok_and(|s| {
@@ -395,6 +398,17 @@ pub(in crate::messaging) fn project(hub: &Hub, sop: &str) -> Result<Value> {
         }
     }
     let state = change(hub, |s| {
+        // Remove obsolete imports on replacement/removal and rollback. Preserve
+        // explicit owner edits and their local autonomy settings.
+        let mut stale=Vec::new();
+        s.policies.retain(|_,p|{
+            if !p.decision_rule.ends_with("\nWhy: Imported owner rule"){return true}
+            let Some(key)=p.evidence_refs.first().filter(|k|k.starts_with("SOP:")||k.starts_with("dod:")) else{return true};
+            let keep=sources.iter().any(|(_,trigger,rule,k)|k==key && p.trigger_condition==*trigger && p.decision_rule==format!("{rule}\nWhy: Imported owner rule"));
+            if !keep {stale.push(key.clone());}
+            keep
+        });
+        for key in stale{s.migrated.remove(&key);}
         for (domain, trigger, rule, key) in sources {
             if s.migrated.insert(key.clone())
                 && !rule.trim().is_empty()
@@ -525,6 +539,7 @@ pub(super) fn act(hub: &Hub, a: &Value) -> Result<Value> {
         );
         return Ok(card);
     }
+    if super::proposals::owner_only(&t) { return Err(invalid("owner approval required")); }
     if action == "return_to_partner" {
         // Only an *authorization* hidden in the reply is unsafe. PA commonly
         // writes "暂不修改，请核实权限/部署状态" in its own reason; that is
@@ -561,7 +576,6 @@ pub(super) fn act(hub: &Hub, a: &Value) -> Result<Value> {
         hub.ext.watches.changed(hub);
         return Ok(json!({"returned":true,"status":"in_progress"}));
     }
-    if super::proposals::owner_only(&t) { return Err(invalid("owner approval required")); }
     if a["basis"] == "alter_ego" {
         if cfg["default_autonomy_cap"] != "alter_ego" {
             return Err(invalid("cap"));
@@ -675,6 +689,9 @@ pub(super) fn act(hub: &Hub, a: &Value) -> Result<Value> {
     }
     Ok(json!(receipt))
 }
+pub(in crate::messaging) fn promotions(hub:&Hub)->Result<Value>{
+    Ok(json!(read(hub)?.policies.values().filter(|p|distill::eligible(p)).collect::<Vec<_>>()))
+}
 pub(in crate::messaging) fn owner(hub: &Hub, method: &str, a: &Value) -> Result<Value> {
     if method == "GET" {
         return ledger::view(hub);
@@ -684,7 +701,7 @@ pub(in crate::messaging) fn owner(hub: &Hub, method: &str, a: &Value) -> Result<
     }
     let _gate = hub.ext.approval_gate.lock();
     let result = match required(a, "action")? {
-        "confirm" | "dismiss" | "promote" => distill::manage(hub, a)?,
+        "keep_review" | "demote" | "human_only" | "confirm" | "dismiss" | "promote" => distill::manage(hub, a)?,
         "choose" => distill::choose(hub, a)?,
         _ => ledger::feedback(hub, a)?,
     };
@@ -958,12 +975,11 @@ mod tests {
         for note in ["好的", "ok", "可以", "把 1 和 3 做了"] {
             journal::record(&h, &target, "task_needs_user_resolved", "resume", note);
         }
-        assert_eq!(distill::daily(&h, false).unwrap(), 1);
         assert_eq!(distill::daily(&h, false).unwrap(), 0);
         let mut target = target;
         for title in [
-            "格式化工具选 rustfmt 还是 skip",
-            "代码格式化选 rustfmt 还是 skip",
+            "网关重构：格式化工具选 rustfmt 还是 skip",
+            "SDK 修复：代码格式化选 rustfmt 还是 skip",
         ] {
             target.title = title.into();
             journal::record(&h, &target, "task_needs_user_resolved", "rustfmt", "");
@@ -976,7 +992,7 @@ mod tests {
             .policies
             .values()
             .find(|p| {
-                kode_memory::decision_policy::same_trigger(&p.trigger_condition, &target.title)
+                kode_memory::decision_policy::action_pattern(&p.trigger_condition)==kode_memory::decision_policy::action_pattern(&target.title)
             })
             .unwrap()
             .policy_id
@@ -991,8 +1007,15 @@ mod tests {
             Ok(())
         })
         .unwrap();
+        assert_eq!(promotions(&h).unwrap().as_array().unwrap().len(),1);
         assert_eq!(owner(&h, "POST", &promote).unwrap()["autonomy"], "L1_auto");
         assert!(owner(&h, "POST", &promote).is_err());
+        assert_eq!(owner(&h,"POST",&json!({"action":"demote","policy_id":id})).unwrap()["autonomy"],"L2_pre_review");
+        assert_eq!(promotions(&h).unwrap(),json!([]));
+        change(&h,|s|{for _ in 0..3{s.policies.get_mut(&id).unwrap().endorse();}Ok(())}).unwrap();
+        owner(&h,"POST",&json!({"action":"keep_review","policy_id":id})).unwrap();
+        assert_eq!(promotions(&h).unwrap(),json!([]));
+        assert!(owner(&h,"POST",&promote).is_err());
         let mut private = task.clone();
         private.session_id = Some(501);
         let mut profile = kode_relay_protocol::PaCognitiveProfile::default();

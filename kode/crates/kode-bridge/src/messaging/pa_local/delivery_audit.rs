@@ -125,7 +125,7 @@ pub(in crate::messaging) fn review_delivery(
     }
     hub.ext.store.set_state(
         &key,
-        &json!({"digest":digest,"report":reply.id,"bot":contact.bot_id,"decision":decision,"runtime":contact.target_session_id}),
+        &json!({"digest":digest,"task_id":board.first().map(|r|&r[0]),"report":reply.id,"bot":contact.bot_id,"decision":decision,"runtime":contact.target_session_id}),
     )?;
     if !decision && crate::messaging::ext::pa_proxy::delivery::ingest(hub,reply)? {return Ok(true)}
     let data = json!({"assignment":original.content,"board":board,"current_policy":policy});

@@ -54,9 +54,9 @@ pub(super) fn read(dir: &Path, name: &str) -> Result<String> {
         .map_err(io)?
         .ok_or_else(|| Error(StatusCode::NOT_FOUND, name.into()))
 }
+pub(super) mod file_guard;
 pub(super) fn write(dir: &Path, name: &str, text: &str) -> Result<()> {
-    bot_prompt::write_if_changed_atomic(dir, name, text, None).map_err(io)?;
-    Ok(())
+    file_guard::write(dir,name,text)
 }
 const AVATAR_DEFAULT_MIGRATED: &str = "avatar_default_migrated";
 const NAME_DEFAULT_MIGRATED: &str = "name_default_migrated";
@@ -192,6 +192,7 @@ pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
     let root = home_path(hub)?;
     fs::create_dir_all(&root).map_err(io)?;
     let dir = root.canonicalize().map_err(io)?;
+    file_guard::inspect(&dir)?;
     let reports = dir.join("reflections");
     fs::create_dir_all(&reports).map_err(io)?;
     if reports.canonicalize().map_err(io)? != reports {
@@ -329,7 +330,7 @@ pub(super) fn change(
     }
     write(dir, name, &text)?;
     if revision {
-        if let Err(error) = ext::file_revision(hub, name, old["content"].clone(), &text) {
+        if let Err(error) = ext::file_revision(hub, name, old["content"].clone(), &text,input["proposal_id"].as_str()) {
             write(dir, name, old["content"].as_str().unwrap())?;
             return Err(error);
         }
@@ -382,6 +383,10 @@ pub(super) fn prompt(hub: &Hub) -> String {
         }
     }
     out
+}
+#[cfg(test)]
+pub(crate) fn seed_reviewed_sop(hub:&Hub,text:&str)->Result<Value>{
+    resource(hub,"files/SOP.md",Some(&json!({"content":text})))
 }
 pub(super) fn resource(hub: &Hub, path: &str, body: Option<&Value>) -> Result<Value> {
     let _lock = hub.ext.approval_gate.lock();
@@ -446,10 +451,10 @@ pub(super) fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Re
         // Legacy hand-written PA MEMORY.md stays readable so old Git trees and
         // existing notes can be migrated, but there is no second memory editor:
         // preferences now live in shared memory under the PA profile.
-        if body.is_some() && name == "MEMORY.md" {
+        if body.is_some() && name=="MEMORY.md" {
             return Err(Error(
                 StatusCode::FORBIDDEN,
-                "PA MEMORY.md is read-only; migrate to shared memory".into(),
+                "PA documents are read-only. Use shared memory or submit a reviewed rule proposal.".into(),
             ));
         }
         return match body {
@@ -475,6 +480,9 @@ pub(crate) async fn request(ctx: Arc<Ctx>, method: &str, path: &str, body: Value
         && body.get("expected_sha256").is_none()
     {
         return Err(bad("missing file precondition"));
+    }
+    if method=="PUT" && matches!(path,"files/SOP.md"|"files/AGENT.md") {
+        return Err(Error(StatusCode::FORBIDDEN,"Submit a rule proposal for owner review and a seven-day trial".into()));
     }
     let value = if matches!(
         (method, path),
@@ -765,6 +773,7 @@ fn fingerprint(v: &Value) -> String {
 }
 fn apply_remote(hub: &Hub, path: &str, sent: &Value, incoming: &Value, version: i64) -> Result<()> {
     let mut patch = incoming.clone();
+    if let Some(obj)=patch.as_object_mut(){obj.remove("proposal_id");}
     patch.as_object_mut().unwrap().remove("base_version");
     patch["expected_version"] = sent["version"].clone();
     if path == "config" {

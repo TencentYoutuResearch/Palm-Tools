@@ -1146,9 +1146,9 @@ impl Hub {
                 match crate::submit_text_input(&ctx, id, &text).await {
                     Ok(()) => {
                         if pa_local::active_session_id(&ctx).as_deref() == Some(id.to_string().as_str()) {
-                            ctx.bus.emit(crate::EventEnvelope::new(id, "message", serde_json::json!({
+                            ctx.bus.emit(crate::EventEnvelope::new(id, "message", pa_local::system_input::delivery(self,m,serde_json::json!({
                                 "role": "user", "text": text, "messaging_message_id": m.id,
-                            })));
+                            }))));
                         }
                         self.settle(
                             &sid,
@@ -1181,7 +1181,7 @@ impl Hub {
             if crate::pending_interaction(&ctx,id).is_some(){continue}
             if let Some(message)=self.claim_for_tick(&sid)?.first(){
                 let text = native_message_input(&message);
-                let result=ctx.runtimes.command(id,"input",serde_json::json!({"text":text}),&message.id).await;
+                let result=ctx.runtimes.command(id,"input",pa_local::system_input::delivery(self,message,serde_json::json!({"text":text})),&message.id).await;
                 self.settle(&sid,&message.id,if result.is_ok(){Status::Accepted}else{Status::Uncertain},Some(if result.is_ok(){"submitted to runtime; processing is not confirmed"}else{"runtime submission unconfirmed; do not automatically retry"}.into()))?;
             }
         }

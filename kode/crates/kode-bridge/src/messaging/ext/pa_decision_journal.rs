@@ -8,7 +8,7 @@ const FILE: &str = "decision_journal.jsonl";
 const LIMIT: usize = 1024 * 1024;
 static WRITES: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(in crate::messaging) struct PaDecisionEvent {
     pub id: String,
     pub timestamp_ms: u64,
@@ -83,7 +83,12 @@ pub(super) fn public_scope(hub: &Hub, task: &TaskRecord) -> Option<Option<String
     let Some(profile) = pa_local::routing_profile(&hub.store) else {
         return None;
     };
-    let root = hub.memory.lock().as_ref().map(|m| m.root.clone()).unwrap_or_else(crate::resolve_memory_root);
+    let root = hub
+        .memory
+        .lock()
+        .as_ref()
+        .map(|m| m.root.clone())
+        .unwrap_or_else(crate::resolve_memory_root);
     let routing = Routing::new(hub, &root);
     let mut ids = vec![];
     if let Some(id) = task.session_id {
@@ -166,19 +171,43 @@ pub(super) fn public_scope(hub: &Hub, task: &TaskRecord) -> Option<Option<String
         .or_else(|| task.payload["cwd"].as_str())
         .or_else(|| task.payload["dispatch"]["workspace"].as_str())
         .and_then(|path| {
-            kode_memory::runtime_context::project_identity::registered_scope(
-                &root,
-                Path::new(path),
-            )
-            .ok()
-            .flatten()
+            kode_memory::runtime_context::project_identity::registered_scope(&root, Path::new(path))
+                .ok()
+                .flatten()
         });
     Some(project_scope)
 }
 
+pub(crate) fn model_changed(ctx: &crate::Ctx, id: u64, model: &str) {
+    let Some(hub) = ctx.node_hub.lock().upgrade() else {
+        return;
+    };
+    let Ok(tasks) = hub.ext.store.tasks(None, u64::MAX) else {
+        return;
+    };
+    if let Some(task) = tasks.iter().find(|t| t.session_id == Some(id)) {
+        record(&hub, task, "model_routing_steered", "switch_model", model);
+    }
+}
 pub(super) fn record(hub: &Hub, task: &TaskRecord, kind: &str, action: &str, note: &str) {
     let Some(project_scope) = public_scope(hub, task) else {
         return;
+    };
+    let steering = match (
+        kind,
+        task.payload["proposal"]["evolution"]["evolution_action"].as_str(),
+    ) {
+        ("proposal_reviewed", Some("tune_partner_config" | "tune_delegation_role")) => {
+            Some("model_routing_steered")
+        }
+        ("proposal_reviewed", Some("create_partner" | "equip_partner" | "archive_partner")) => {
+            Some("partner_selection_steered")
+        }
+        ("decision_feedback", _) if matches!(task.kind.as_str(), "report" | "plan") => {
+            Some("delivery_or_plan_steered")
+        }
+        ("plan_approved" | "plan_rejected", _) => Some("delivery_or_plan_steered"),
+        _ => None,
     };
     let evidence = task.payload["proposal"]["evidence"]
         .as_array()
@@ -216,6 +245,21 @@ pub(super) fn record(hub: &Hub, task: &TaskRecord, kind: &str, action: &str, not
         user_action: action.into(),
         user_note: note.trim().chars().take(2000).collect(),
     };
+    if let Some(signal) = steering {
+        let mut signal_event = event.clone();
+        if let Some(action) = task.payload["proposal"]["evolution"]["evolution_action"].as_str() {
+            let data = &task.payload["proposal"]["evolution"];
+            signal_event.summary = format!(
+                "{} model={} role={} partner={}",
+                action, data["model"], data["role_id"], task.bot
+            );
+        }
+        signal_event.id = uuid::Uuid::new_v4().to_string();
+        signal_event.decision_kind = signal.into();
+        if let Err(error) = state_dir(hub).and_then(|dir| append(&dir, &signal_event, LIMIT)) {
+            tracing::warn!(%error,"could not persist PA steering");
+        }
+    }
     if let Err(error) = state_dir(hub).and_then(|dir| append(&dir, &event, LIMIT)) {
         tracing::warn!(%error, "could not persist PA decision");
     } else if let Err(error) = super::pa_proxy::distill::immediate(hub, &event) {

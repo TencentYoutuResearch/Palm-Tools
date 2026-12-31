@@ -238,7 +238,7 @@ fn recent(hub: &Hub, t: &TaskRecord) -> Option<Value> {
 
 fn overrides(hub: &Hub, r: &DecisionRequest) -> Vec<journal::PaDecisionEvent> {
     journal::recent(hub, 8, |e| {
-        e.user_action == "override"
+        e.decision_kind == "decision_feedback" && e.user_action == "override"
             && e.bot_id == r.partner_id
             && e.project_scope == r.project_scope
             && hub

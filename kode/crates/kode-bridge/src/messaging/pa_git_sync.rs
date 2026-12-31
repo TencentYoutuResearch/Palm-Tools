@@ -303,8 +303,20 @@ impl Repo<'_> {
         let private = safe_dir(self.0, ".private")?;
         // Two-tree checkout refuses to clobber concurrent unstaged edits.
         self.git(&["read-tree", "-m", "-u", &local, &next])?;
-        if let Err(error) = import(self.0, hub) {
+        let relock=|tree:&str|->Result<()>{
+            let mut files=vec![];
+            for name in ["AGENT.md","SOP.md","pa.json"]{
+                let digest=hash(&read(self.0,name)?);
+                if self.git(&["hash-object","--",name])?!=self.git(&["rev-parse",&format!("{tree}:{name}")])?{
+                    return Err(io("PA checkout does not match validated tree"));
+                }
+                files.push((name,digest));
+            }
+            super::pa_home::file_guard::checked_out(self.0,&files)
+        };
+        if let Err(error) = relock(&next).and_then(|_|import(self.0, hub)) {
             self.git(&["read-tree", "-m", "-u", &next, &local])?;
+            relock(&local)?;
             return Err(error);
         }
         self.git(&["update-ref", "HEAD", &next, &local])?;
