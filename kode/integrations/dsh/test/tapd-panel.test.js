@@ -228,13 +228,33 @@ function createHarness({ transport = null, fetch: customFetch = null, preSlots =
     }
     : undefined
 
+  let sessionStatusesMap = new Map()
+  const sessionStatusListeners = new Set()
+  const sessionStatusStore = {
+    subscribe(fn) {
+      sessionStatusListeners.add(fn)
+      return () => sessionStatusListeners.delete(fn)
+    },
+    getSnapshot: () => sessionStatusesMap,
+  }
+  let sessionCatalogSnapshot = { byId: {} }
+  const sessionCatalogListeners = new Set()
+  const sessionCatalogStore = {
+    subscribe(fn) {
+      sessionCatalogListeners.add(fn)
+      return () => sessionCatalogListeners.delete(fn)
+    },
+    getSnapshot: () => sessionCatalogSnapshot,
+  }
+
   const ctx = {
     kodeTransport: transport,
     locale: localeService,
+    uiSession: { sessionStatus: sessionStatusStore },
     provide(name, value) { this[name] = value },
     get(name) { return this[name] },
     slots,
-    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
+    sessions: { list: sessionCatalogStore },
     remote: { $host: { isLoopback: true } },
     workspaces: {},
     inject(names, callback) {
@@ -319,6 +339,14 @@ function createHarness({ transport = null, fetch: customFetch = null, preSlots =
     },
     dispatchWindowEvent(type, event = {}) {
       for (const fn of winListeners.get(type) ?? []) fn(event)
+    },
+    setSessionStatuses(nextMap) {
+      sessionStatusesMap = nextMap instanceof Map ? nextMap : new Map(Object.entries(nextMap ?? {}))
+      for (const fn of sessionStatusListeners) fn()
+    },
+    setSessionCatalog(nextById) {
+      sessionCatalogSnapshot = { byId: nextById ?? {} }
+      for (const fn of sessionCatalogListeners) fn()
     },
     entryById: id => registry.find(row => row.options.id === id),
     mount,
@@ -1900,4 +1928,196 @@ test('bundled client stylesheet includes light/dark [data-ticket-tone], .kode-ta
   assert.match(source, /\.kode-kanban-pill\.is-filter-btn\{/)
   // No duplicate colored TAPD group boxes or TAPD-specific board styles remain.
   assert.doesNotMatch(source, /\.kode-tapd-board\b|\.kode-tapd-counts\b|\.kode-tapd-filter-pill\b|\.kode-tapd-groups?\b|\.kode-tapd-group-|\.kode-tapd-empty\b/)
+})
+
+test('expands all active (awaiting/failed/running/delegating) child sessions without folding done/idle in 子任务与会话 and 子会话, auto-collapses when active rows drop, and preserves visibleLimit=3 when <=3 active', async () => {
+  let botsResponse = {
+    bots: [{
+      id: 'bot-work',
+      name: '工作伙伴',
+      main_session_id: 'sess-bot-main',
+      sessions: [
+        { id: 'sess-bot-main', kind: 'main' },
+        // 6 active rows across awaiting (status + live pendingInteraction), failed, running (status + live catalog), delegating
+        { id: 'b-await-status', kind: 'subtask', status: 'waiting', title: '待确认A', updated_at: 600 },
+        { id: 'b-await-live', kind: 'subtask', status: 'idle', title: '待确认B', updated_at: 590 },
+        { id: 'b-failed', kind: 'subtask', status: 'failed', title: '报错C', updated_at: 580 },
+        { id: 'b-run-status', kind: 'subtask', status: 'busy', title: '运行D', updated_at: 570 },
+        { id: 'b-delegating', kind: 'subtask', status: 'delegating', title: '委派E', updated_at: 560 },
+        { id: 'b-run-cat', kind: 'subtask', status: 'idle', title: '运行F', updated_at: 550 },
+        // 3 non-active rows: 2 done (completed + unread) + 1 idle (stale busy downgraded by live running=false)
+        { id: 'b-done-status', kind: 'subtask', status: 'completed', title: '已完成G', updated_at: 540 },
+        { id: 'b-done-unread', kind: 'subtask', status: 'idle', title: '未读完成H', updated_at: 530 },
+        { id: 'b-idle-stale', kind: 'subtask', status: 'busy', title: '空闲I', updated_at: 520 },
+      ],
+    }],
+  }
+  let treeResponse = {
+    links: [
+      { parent: 'sess-ord-main', child: 'c-await-status', kind: 'helper', status: 'needs_user', title: '子待确认A' },
+      { parent: 'sess-ord-main', child: 'c-await-live', kind: 'helper', status: 'idle', title: '子待确认B' },
+      { parent: 'sess-ord-main', child: 'c-failed', kind: 'helper', status: 'error', title: '子报错C' },
+      { parent: 'sess-ord-main', child: 'c-run-status', kind: 'helper', status: 'in_progress', title: '子运行D' },
+      { parent: 'sess-ord-main', child: 'c-delegating', kind: 'helper', status: 'delegating', title: '子委派E' },
+      { parent: 'sess-ord-main', child: 'c-run-cat', kind: 'helper', status: 'idle', title: '子运行F' },
+      { parent: 'sess-ord-main', child: 'c-done-status', kind: 'helper', status: 'done', title: '子已完成G' },
+      { parent: 'sess-ord-main', child: 'c-done-unread', kind: 'helper', status: 'idle', title: '子未读完成H' },
+      { parent: 'sess-ord-main', child: 'c-idle-stale', kind: 'helper', status: 'busy', title: '子空闲I' },
+    ],
+  }
+  const fetchHandler = url => {
+    const str = String(url)
+    if (str.startsWith('/api/kode/bots?watches=1')) return Promise.resolve(response(200, { revision: 1, watches: [], runs: [], tasks: [] }))
+    if (str.startsWith('/api/kode/bots')) return Promise.resolve(response(200, botsResponse))
+    if (str.startsWith('/api/kode/session-tree')) return Promise.resolve(response(200, treeResponse))
+    if (str.startsWith('/api/kode/project-hosts')) return Promise.resolve(response(200, { current: 'local', hosts: [{ id: 'local', name: '此计算机', sessions: [] }] }))
+    return Promise.resolve(response(200, {}))
+  }
+
+  const h = createHarness({ fetch: fetchHandler })
+  h.setSessionStatuses(new Map([
+    ['b-await-live', { pendingInteraction: { kind: 'approval' } }],
+    ['b-done-unread', { running: false, completionUnread: true }],
+    ['b-idle-stale', { running: false, completionUnread: false }],
+    ['c-await-live', { pendingInteraction: { kind: 'question' } }],
+    ['c-done-unread', { running: false, completionUnread: true }],
+    ['c-idle-stale', { running: false, completionUnread: false }],
+  ]))
+  h.setSessionCatalog({
+    'b-run-cat': { running: true },
+    'c-run-cat': { running: true },
+  })
+
+  const renderFold = (_name, props) => ({
+    type: 'button',
+    props: { type: 'button', 'data-fold-btn': '', 'data-expanded': String(props.expanded), onClick: props.onToggle },
+    children: [props.label],
+  })
+  const BotSessionsSection = h.entryById('kode-bot-sessions').component
+  const SessionChildSessionsSection = h.entryById('kode-child-sessions').component
+  const drawBot = h.mount(BotSessionsSection, { sessionId: 'sess-bot-main', renderFactorySlot: renderFold })
+  const drawOrd = h.mount(SessionChildSessionsSection, { sessionId: 'sess-ord-main', renderFactorySlot: renderFold })
+  drawBot()
+  drawOrd()
+  h.flushTimeouts()
+  await flush()
+  await flush()
+
+  const rowTitles = root => findAll(root, n => n.props?.['data-row-part'] === 'content').map(textOf)
+  const rowAvatarStates = root => findAll(root, n => n.props?.className === 'kode-agent-avatar').map(n => n.props['data-avatar-state'])
+  const foldLabel = root => {
+    const btn = findOne(root, n => n.props && 'data-fold-btn' in n.props)
+    return btn ? textOf(btn) : null
+  }
+
+  // 1. 6 active (awaiting/failed/running/delegating) + 3 done/idle: all 6 active visible, 3 done/idle folded.
+  let botTree = drawBot()
+  let ordTree = drawOrd()
+  assert.deepEqual(rowTitles(botTree), ['待确认A', '待确认B', '报错C', '运行D', '委派E', '运行F'])
+  assert.deepEqual(rowAvatarStates(botTree), ['awaiting', 'awaiting', 'failed', 'running', 'delegating', 'running'])
+  assert.equal(foldLabel(botTree), '显示另外 3 项', '3 done/idle bot sessions remain folded')
+
+  assert.deepEqual(rowTitles(ordTree), ['子待确认A', '子待确认B', '子报错C', '子运行D', '子委派E', '子运行F'])
+  assert.deepEqual(rowAvatarStates(ordTree), ['awaiting', 'awaiting', 'failed', 'running', 'delegating', 'running'])
+  assert.equal(foldLabel(ordTree), '显示另外 3 项', '3 done/idle child sessions remain folded')
+
+  // 2. Active rows drop from 6 to 2 (4 active sessions finish into unread done):
+  //    visibleLimit automatically drops from 6 back to 3 without leaving extra done rows expanded.
+  botsResponse = {
+    bots: [{
+      ...botsResponse.bots[0],
+      sessions: botsResponse.bots[0].sessions.map(row =>
+        ['b-await-status', 'b-delegating'].includes(row.id)
+          ? { ...row, status: 'completed' }
+          : row),
+    }],
+  }
+  treeResponse = {
+    links: treeResponse.links.map(link =>
+      ['c-await-status', 'c-delegating'].includes(link.child)
+        ? { ...link, status: 'done' }
+        : link),
+  }
+  // Trigger live status & catalog updates so b-await-live, b-run-cat (and c-await-live, c-run-cat) finish -> done;
+  // only b-failed + b-run-status (2 active) and c-failed + c-run-status (2 active) remain active.
+  h.setSessionStatuses(new Map([
+    ['b-await-live', { running: false, completionUnread: true }],
+    ['b-run-cat', { running: false, completionUnread: true }],
+    ['b-done-unread', { running: false, completionUnread: true }],
+    ['b-idle-stale', { running: false, completionUnread: false }],
+    ['c-await-live', { running: false, completionUnread: true }],
+    ['c-run-cat', { running: false, completionUnread: true }],
+    ['c-done-unread', { running: false, completionUnread: true }],
+    ['c-idle-stale', { running: false, completionUnread: false }],
+  ]))
+  h.setSessionCatalog({
+    'b-run-cat': { running: false },
+    'c-run-cat': { running: false },
+  })
+  // Advance fake clock past 15s refresh throttles and refresh stores via separate probes
+  // so drawBot and drawOrd stay continuously mounted on the same sessionId & PanelList instance!
+  h.tickInterval(20000)
+  const drawBotProbe = h.mount(BotSessionsSection, { sessionId: 'sess-bot-probe', renderFactorySlot: renderFold })
+  const drawOrdProbe = h.mount(SessionChildSessionsSection, { sessionId: 'sess-ord-probe', renderFactorySlot: renderFold })
+  drawBotProbe()
+  drawOrdProbe()
+  await flush()
+  await flush()
+  drawBotProbe.unmount()
+  drawOrdProbe.unmount()
+
+  botTree = drawBot()
+  ordTree = drawOrd()
+  assert.equal(rowTitles(botTree).length, 3, 'bot section auto-collapses from 6 rows back to default 3 when active drops to 2')
+  assert.deepEqual(rowAvatarStates(botTree), ['failed', 'running', 'done'], 'only 2 active + 1 top done visible; remaining 5 done + 1 idle stay folded')
+  assert.equal(foldLabel(botTree), '显示另外 5 项')
+
+  assert.equal(rowTitles(ordTree).length, 3, 'child section auto-collapses from 6 rows back to default 3 when active drops to 2')
+  assert.deepEqual(rowAvatarStates(ordTree), ['failed', 'running', 'done'])
+  assert.equal(foldLabel(ordTree), '显示另外 5 项')
+
+  // 3. <= 3 active rows (3 active, 1 active, and 0 active) all preserve exact default visibleLimit=3 behavior.
+  h.setSessionStatuses(new Map([
+    ['b-await-live', { pendingInteraction: { kind: 'approval' } }],
+    ['b-run-cat', { running: false, completionUnread: true }],
+    ['b-done-unread', { running: false, completionUnread: true }],
+    ['b-idle-stale', { running: false, completionUnread: false }],
+    ['c-await-live', { pendingInteraction: { kind: 'question' } }],
+    ['c-run-cat', { running: false, completionUnread: true }],
+    ['c-done-unread', { running: false, completionUnread: true }],
+    ['c-idle-stale', { running: false, completionUnread: false }],
+  ]))
+  // 3 active ('awaiting', 'failed', 'running') + 6 done/idle -> visibleLimit = 3.
+  botTree = drawBot()
+  ordTree = drawOrd()
+  assert.equal(rowTitles(botTree).length, 3, '3 active + 6 done/idle keeps visibleLimit=3')
+  assert.deepEqual(rowAvatarStates(botTree), ['awaiting', 'failed', 'running'])
+  assert.equal(foldLabel(botTree), '显示另外 5 项')
+  assert.equal(rowTitles(ordTree).length, 3, '3 active + 6 done/idle in 子会话 keeps visibleLimit=3')
+  assert.deepEqual(rowAvatarStates(ordTree), ['awaiting', 'failed', 'running'])
+
+  // 1 active ('failed') + 8 done/idle -> visibleLimit = 3 (1 active + 2 done visible).
+  h.setSessionStatuses(new Map([
+    ['b-run-status', { running: false, completionUnread: true }],
+    ['b-await-live', { running: false, completionUnread: true }],
+    ['b-run-cat', { running: false, completionUnread: true }],
+    ['b-done-unread', { running: false, completionUnread: true }],
+    ['b-idle-stale', { running: false, completionUnread: false }],
+    ['c-run-status', { running: false, completionUnread: true }],
+    ['c-await-live', { running: false, completionUnread: true }],
+    ['c-run-cat', { running: false, completionUnread: true }],
+    ['c-done-unread', { running: false, completionUnread: true }],
+    ['c-idle-stale', { running: false, completionUnread: false }],
+  ]))
+  botTree = drawBot()
+  ordTree = drawOrd()
+  assert.equal(rowTitles(botTree).length, 3, '1 active + 8 done/idle preserves visibleLimit=3')
+  assert.deepEqual(rowAvatarStates(botTree), ['failed', 'done', 'done'])
+  assert.equal(foldLabel(botTree), '显示另外 5 项')
+  assert.equal(rowTitles(ordTree).length, 3, '1 active + 8 done/idle in 子会话 preserves visibleLimit=3')
+  assert.deepEqual(rowAvatarStates(ordTree), ['failed', 'done', 'done'])
+
+  drawBot.unmount()
+  drawOrd.unmount()
+  h.restore()
 })

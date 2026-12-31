@@ -276,7 +276,7 @@ test('the board card filters, folds past three and hides itself when empty', () 
 
 test('P0: an ordinary profile card lists every session-tree child and child sessions (ordinary or partner) jump to their parent', () => {
   assert.match(source, /const rows = sessionTreeDescendantLinks\(links, sessionId\)\.filter\(link => !link\.archived\)/)
-  assert.match(source, /h\(PanelList, \{ key: cardKey\(sessionId\), rows, renderFactorySlot, visibleLimit: 3, renderRow: link =>/)
+  assert.match(source, /h\(PanelList, \{ key: cardKey\(sessionId\), rows, renderFactorySlot, visibleLimit, renderRow: link =>/)
   assert.match(source, /const treeLink = \(links \?\? \[\]\)\.find\(row => row\?\.child === sessionId && row\.parent && row\.parent !== sessionId\)/)
   assert.match(source, /if \(host !== 'local' \|\| botOfSession\(roster, sessionId\)\) return null/, 'a bot keeps its own 子任务与会话 block')
   // The dock only lists direct children; the property card also finds descendants.
