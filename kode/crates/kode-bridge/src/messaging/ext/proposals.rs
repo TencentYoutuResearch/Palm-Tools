@@ -291,9 +291,12 @@ pub(super) fn create_from(hub:&Hub,bot:&Bot,args:Value,source:Option<(&str,Optio
     Ok(json!({"task_id": task.id, "task": task}))
 }
 
+mod rules;
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "evolution_action", rename_all = "snake_case")]
 enum Evolution {
+    EvolvePaSop(rules::Edit),
+    EvolvePaDod(rules::Edit),
     EvolvePartnerMemory { bot_id: String, rule: String },
     TuneDelegationRole(tuning::Route),
     TunePartnerConfig {
@@ -333,7 +336,7 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
         }
         Evolution::TunePartnerConfig { bot_id, .. } => Some(bot_id),
         Evolution::TuneDelegationRole(route) => route.bot_id.as_ref(),
-        Evolution::CreatePartner(_) => None,
+        Evolution::EvolvePaSop(_) | Evolution::EvolvePaDod(_) | Evolution::CreatePartner(_) => None,
         Evolution::EquipPartner(v)|Evolution::ArchivePartner(v)=>match &v["bot_id"] { Value::String(id)=>Some(id),_=>None },
     };
     let id = format!("task-pa-{}", &super::store::digest(key)[..40]);
@@ -364,6 +367,8 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
     }
     let mut role = String::new();
     let high = match change {
+        Evolution::EvolvePaSop(edit) => { edit.sop(hub,None)?; true }
+        Evolution::EvolvePaDod(edit) => { edit.dod(hub)?; true }
         Evolution::CreatePartner(_) | Evolution::EquipPartner(_) | Evolution::ArchivePartner(_) => {
             if let Some(profile) = crate::messaging::pa_local::reflection_profile(hub) {
                 let public = args.to_string();
@@ -383,7 +388,7 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
         }
         _ => false,
     };
-    let category = if matches!(change, Evolution::TuneDelegationRole(_)) { "delegation_route_revision" }
+    let category = if matches!(change,Evolution::EvolvePaDod(_)) { "verification_dod" } else if matches!(change, Evolution::TuneDelegationRole(_)) { "delegation_route_revision" }
         else { evolution["evolution_action"].as_str().unwrap_or_default() };
     let default_key = format!("team-{category}-{role}-{}", bot_id.map(String::as_str)
         .or_else(|| evolution["name"].as_str()).unwrap_or_default());
@@ -557,6 +562,7 @@ fn revert_locked(hub: &Hub, revision_id: &str) -> Result<PaRevisionRecord> {
                     ])?;
                 }
             }
+            if kind=="pa-dod"{crate::messaging::pa_home::refresh_rules(hub);}
             let payload = if prior.is_null() { json!([]) } else { prior };
             if let Some(account) = revision_account(hub, revision_id)? {
                 hub.ext.store.queue_pa_proposal(&account, &kode_relay_protocol::PaGlobalProposal {
@@ -627,6 +633,8 @@ fn revert_locked(hub: &Hub, revision_id: &str) -> Result<PaRevisionRecord> {
 fn apply_evolution(hub: &Hub, id: &str, evolution: Evolution) -> Result<()> {
 
     match evolution {
+        Evolution::EvolvePaSop(edit)=> edit.sop(hub,Some(id))?,
+        Evolution::EvolvePaDod(_)=>return Err(denied("Expected DoD approval")),
         ref change @ (Evolution::CreatePartner(_)|Evolution::EquipPartner(_)|Evolution::ArchivePartner(_)) => {
             lifecycle::run(hub,id,&json!(change),true).map_err(|e|denied(e.to_string()))?;
         }
@@ -777,7 +785,15 @@ fn apply_owner_review(hub: &Hub, id: &str, action: Review, expected: Option<i64>
         hub.ext.watches.changed(hub);
         return Ok(task);
     }
-    if let Some(evolution) = task.payload["proposal"].get("evolution") {
+    let mut expected_config = None;
+    if task.payload["proposal"]["evolution"]["evolution_action"]=="evolve_pa_dod" && !matches!(action,Review::Ignore) {
+        let edit:rules::Edit=serde_json::from_value(task.payload["proposal"]["evolution"].clone()).map_err(|e|denied(e.to_string()))?;
+        let (config,version)=edit.dod(hub)?;
+        expected_config=Some(version);
+        task.payload["proposal"]["config"]=config;
+        task.payload["proposal"]["config_mode"]=json!("replace");
+    }
+    if let Some(evolution) = task.payload["proposal"].get("evolution").filter(|_|expected_config.is_none()) {
         let decision = match action {
             Review::Approve | Review::Trust => {
                 apply_evolution(hub, id, serde_json::from_value(evolution.clone())
@@ -864,17 +880,18 @@ fn apply_owner_review(hub: &Hub, id: &str, action: Review, expected: Option<i64>
             let mut config = config.clone();
             if let Some(rules) = config.as_array_mut() {
                 for rule in rules {
+                    if expected_config.is_some() && rule["id"]!=proposal["evolution"]["rule_id"] {continue;}
                     rule["meta"] = json!({"source":"approved","updated_at_ms":now,"revision_id":id,
                         "evidence":proposal["title"].as_str().unwrap_or_default()});
                 }
             }
             config
         };
-        let scope = config.as_array().and_then(|items| items.first())
-            .and_then(|item| item["task_type"].as_str()).unwrap_or("*");
+        let scope = proposal["evolution"]["task_type"].as_str().or_else(||config.as_array().and_then(|items| items.first())
+            .and_then(|item| item["task_type"].as_str())).unwrap_or("*");
         let mut revision = trial(hub, id, kind, scope, hub.store.document(kind)?["value"].clone())?;
         let applied_config = config.clone();
-        crate::messaging::delegation_roles::apply_pa_config_mode(
+        crate::messaging::delegation_roles::apply_pa_config_at(
             hub,
             hub.node_id(),
             kode_relay_protocol::PaConfigSyncPatch {
@@ -882,7 +899,7 @@ fn apply_owner_review(hub: &Hub, id: &str, action: Review, expected: Option<i64>
                 replace,
                 version: 0,
                 payload: config,
-            },
+            },expected_config,
         ).map_err(|err| denied(err.to_string()))?;
         revision.payload = hub.store.document(kind)?["value"].clone();
         save_revision(hub, &revision)?;

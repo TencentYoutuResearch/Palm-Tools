@@ -22,7 +22,7 @@ final _sync = RegExp(
   r'^\s*<(pa-profile-delta|pa-profile-full|pa-task-reconcile)\b[^>]*>[\s\S]*?</\1>\s*',
 );
 final _patrol = RegExp(
-  r'^PA proactive patrol for task task-[a-fA-F0-9]+ \(([^\n]+), ([^\n()]+)\)(?:\.|$)',
+  r'^PA proactive patrol for task (?:task-[a-fA-F0-9]+|[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{10}) \(([^\n]+), ([^\n()]+)\)(?:\.|$)',
 );
 
 PaInput parsePaSystemInput(String raw, [Map payload = const {}]) {
@@ -49,7 +49,9 @@ PaInput parsePaSystemInput(String raw, [Map payload = const {}]) {
                 : fields['kind'] ?? fields['event_kind'] ?? fields['type'])
             ?.toString()
       : null;
-  if (input.startsWith('PA proactive patrol for task task-')) {
+  if (kind != null) {
+    // Structured input takes precedence over legacy prompt text.
+  } else if (patrol != null) {
     kind = 'wake_patrol';
   } else if (input.startsWith(
     'Read pa_partner_context and call pa_decision_act',

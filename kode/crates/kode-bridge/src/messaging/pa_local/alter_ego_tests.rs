@@ -27,7 +27,16 @@ async fn alter_ego_local_documents_and_review() {
     }
     let config = resource(&hub, "config", None).unwrap();
     let handwritten = "handwritten\n<!-- kode:pa-persona:start -->\nnotes";
-    fs::write(dir.join("AGENT.md"), handwritten).unwrap();
+    for name in ["AGENT.md","SOP.md","pa.json"] {
+        let path=dir.join(name);
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode()&0o777,0o444);
+        }
+        assert_eq!(fs::write(path,"unapproved").unwrap_err().kind(),std::io::ErrorKind::PermissionDenied);
+    }
+    assert_eq!(super::super::pa_home::request(ctx.clone(),"PUT","files/SOP.md",json!({"content":"x","expected_version":1})).await.unwrap_err().0,403);
+    super::super::pa_home::write(&dir.canonicalize().unwrap(),"AGENT.md",handwritten).unwrap();
     fs::write(dir.join("AGENTS.md"), "native notes").unwrap();
     assert_eq!(
         resource(&hub, "files/AGENT.md", None).unwrap()["content"],

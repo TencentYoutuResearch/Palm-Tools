@@ -735,3 +735,31 @@ async fn lifecycle_owner_approval_and_reverse_order_recovery() {
     assert!(roster(h).unwrap().1.bots.is_empty());
     assert_eq!(fs::read_to_string(home.join("MEMORY.md")).unwrap(), "keep");
 }
+
+#[tokio::test]
+async fn owner_rule_trials_restore_snapshots() {
+    use crate::messaging::pa_home;
+    for (action,after) in [("evolve_pa_sop","1. Check test logs"),("evolve_pa_dod","Check test logs")] {
+        let s=server().await;
+        let h=&s.hub;
+        let dir=pa_home::ensure_pa_home(h).unwrap();
+        let original=pa_home::read(&dir,"SOP.md").unwrap();
+        let args=json!({"evolution_action":action,"before":"","after":after,"rule_id":"logs","task_type":"rust","evidence":"reports r1 r2","title":"Require logs","idempotency_key":"trial-logs"});
+        let proposal=proposals::team_propose(h,args).unwrap();
+        let id=proposal["task_id"].as_str().unwrap();
+        assert!(proposals::apply_review(h,id,proposals::Review::Approve,None,true).is_err());
+        super::super::pa_review(h,id,"approve_once",None).unwrap();
+        let revision=proposals::revisions(h).unwrap().pop().unwrap();
+        assert_eq!(revision.lifecycle,kode_relay_protocol::PaRevisionLifecycle::Trial);
+        assert_eq!(revision.proposal_id.as_deref(),Some(id));
+        if action=="evolve_pa_sop"{
+            assert!(pa_home::read(&dir,"SOP.md").unwrap().contains(after));
+            assert!(dir.join("SOP.md").metadata().unwrap().permissions().readonly());
+        }else{
+            assert_eq!(h.store.document("pa-dod").unwrap()["value"][0]["rule"],after);
+        }
+        proposals::revert_revision(h,&revision.revision_id).unwrap();
+        assert_eq!(pa_home::read(&dir,"SOP.md").unwrap(),original);
+        assert!(h.store.document("pa-dod").unwrap()["value"].is_null());
+    }
+}

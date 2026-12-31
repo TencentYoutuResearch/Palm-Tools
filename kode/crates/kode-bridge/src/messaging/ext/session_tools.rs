@@ -1444,8 +1444,9 @@ pub(super) async fn list(
         tools.push(json!({
             "name":"pa_team_propose","description":"Submit a team evolution proposal for user approval.",
             "inputSchema":{"type":"object","properties":{
-                "evolution_action":{"type":"string","enum":["evolve_partner_memory","tune_partner_config","tune_delegation_role","create_partner","equip_partner","archive_partner"]},
+                "evolution_action":{"type":"string","enum":["evolve_pa_sop","evolve_pa_dod","evolve_partner_memory","tune_partner_config","tune_delegation_role","create_partner","equip_partner","archive_partner"]},
                 "title":{"type":"string"},"evidence":{"type":"string"},"idempotency_key":{"type":"string"},
+                "before":{"type":"string","description":"Exact prior rule, empty to add. SOP uses N. text. Include case IDs in evidence."},"after":{"type":"string","description":"New rule, empty to remove"},"rule_id":{"type":"string"},"task_type":{"type":"string"},
                 "bot_id":{"type":"string"},"rule":{"type":"string"},"name":{"type":"string"},
                 "backend_key":{"type":"string"},"tagline":{"type":"string"},"model":{"type":"string"},
                 "system_prompt":{"type":"string"},"gap_reason":{"type":"string","description":"Required for create_partner. Explain why equip_partner cannot cover this gap."},

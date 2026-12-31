@@ -54,7 +54,7 @@ fn actions(kind: &str) -> &'static [&'static str] {
         "receipt" => &["override", "complete"],
         "request" => &["choose"],
         "policy" => &["confirm", "dismiss"],
-        "promotion" => &["promote"],
+        "promotion" => &["promote","keep_review"],
         "task" | "notice" | "watch" => &["complete"],
         _ => &[],
     }

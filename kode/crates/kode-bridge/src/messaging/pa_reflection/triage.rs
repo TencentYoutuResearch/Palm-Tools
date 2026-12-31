@@ -78,6 +78,9 @@ pub(super) fn review(
     live: bool,
 ) -> Value {
     let Some(gap) = measure(Path::new(smell["workspace"].as_str().unwrap()), smell, live) else {
+        if smell["commits"].as_array().is_some_and(|c|c.len()>=3){
+            return json!({"outcome":"hotspot","reason":"repeated_rework","commits":commit_preview(smell)});
+        }
         return json!({"outcome":"reject","reason":"no_verified_file_growth"});
     };
     let key = hash(&json!([common, "file_growth", gap["file"]]).to_string());
