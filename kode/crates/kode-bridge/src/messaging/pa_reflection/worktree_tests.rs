@@ -72,6 +72,75 @@ fn fixture(root: &Path) -> (Arc<Ctx>, Arc<Hub>) {
 }
 
 #[tokio::test]
+async fn reflection_caps_pending_proposals_across_scans() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_ctx, hub) = fixture(tmp.path());
+    let repo = tmp.path().join("cap");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init"]);
+    let files: Vec<_> = (0..60)
+        .map(|index| repo.join(format!("module-{index}/code.rs")))
+        .collect();
+    for file in &files {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "initial").unwrap();
+    }
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "feat: seed modules"]);
+    for fix in ["one", "two"] {
+        let content = format!("{}{fix}", "code\n".repeat(2100));
+        for file in &files {
+            fs::write(file, &content).unwrap();
+        }
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-m", &format!("fix: {fix}")]);
+    }
+    hub.store
+        .save_document(
+            "workspaces",
+            1,
+            json!({
+                "global":{"workspaceIds":["main"]},
+                "tables":{"workspaces":{"main":{"path":repo}}}
+            }),
+        )
+        .unwrap();
+
+    assert!(ext::architecture_proposal(
+        &hub,
+        "legacy-dod",
+        "Legacy acceptance rule",
+        json!({"category":"verification_dod","dedup_key":"legacy-dod"})
+    )
+    .unwrap());
+    let report = aggregate(&hub, false).unwrap();
+    assert_eq!(report["summary"]["architecture_smells_count"], 60);
+    assert_eq!(report["summary"]["proposals_created_count"], 4);
+    let pending = ext::pa_proposals(&hub, true).unwrap();
+    assert_eq!(pending.len(), 5);
+
+    assert_eq!(
+        aggregate(&hub, false).unwrap()["summary"]["proposals_created_count"],
+        0
+    );
+    assert_eq!(json!(ext::pa_proposals(&hub, true).unwrap()), json!(pending));
+    let reviewed = pending
+        .iter()
+        .find(|p| p.category == "architecture_smell")
+        .unwrap();
+    ext::pa_review(&hub, &reviewed.id, "ignore_demote", None).unwrap();
+
+    assert_eq!(
+        aggregate(&hub, false).unwrap()["summary"]["proposals_created_count"],
+        1
+    );
+    let refilled = ext::pa_proposals(&hub, true).unwrap();
+    assert_eq!(refilled.len(), 5);
+    assert!(refilled.iter().all(|p| p.id != reviewed.id));
+    assert_eq!(ext::pa_proposals(&hub, false).unwrap().len(), 6);
+}
+
+#[tokio::test]
 async fn shared_streak_creates_one_decision_even_when_the_representative_changes() {
     let tmp = tempfile::tempdir().unwrap();
     let (_ctx, hub) = fixture(tmp.path());
