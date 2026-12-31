@@ -399,15 +399,114 @@
           onClick: onCollapse,
         }, collapseLabel)))
   }
-  /** Shared flat filter-pill + PanelList board reused by 伙伴看板 and TAPD in the session panel. */
-  function PanelFilterBoard({
-    busy,
+  /** Shared header-filter store so TapdSection (body) and TapdFilterAction (header) stay in sync without duplicating fetches. */
+  const panelHeaderFilterState = new Map()
+  const panelHeaderFilterListeners = new Set()
+  function publishPanelHeaderFilter(key, value) {
+    const prev = panelHeaderFilterState.get(key)
+    if (!value) {
+      if (!panelHeaderFilterState.has(key)) return
+      panelHeaderFilterState.delete(key)
+    } else {
+      if (prev && prev.sig === value.sig) return
+      panelHeaderFilterState.set(key, value)
+    }
+    for (const listener of panelHeaderFilterListeners) listener()
+  }
+  function usePanelHeaderFilterSnapshot(key) {
+    const subscribe = typeof useCallback === 'function'
+      ? useCallback(listener => {
+        panelHeaderFilterListeners.add(listener)
+        return () => { panelHeaderFilterListeners.delete(listener) }
+      }, [])
+      : listener => {
+        panelHeaderFilterListeners.add(listener)
+        return () => { panelHeaderFilterListeners.delete(listener) }
+      }
+    const getSnapshot = typeof useCallback === 'function'
+      ? useCallback(() => panelHeaderFilterState.get(key) ?? null, [key])
+      : () => panelHeaderFilterState.get(key) ?? null
+    if (typeof useSyncExternalStore === 'function') return useSyncExternalStore(subscribe, getSnapshot)
+    return getSnapshot()
+  }
+  /** Plan C header filter control: compact non-zero micro-dots + lightweight semantic dropdown + optional trailing icon. */
+  function PanelHeaderFilter({
     filterAttr,
-    dataFilter,
     filterLabel,
     filters,
     filter,
     onSelectFilter,
+    trailing = null,
+  }) {
+    const [open, setOpen] = typeof useState === 'function' ? useState(false) : [false, () => {}]
+    const activeItem = filters.find(item => item.id === filter) ?? filters[0]
+    const activeKey = activeItem?.id || 'all'
+    const activeTone = activeItem?.tone || 'is-slate'
+    const activeText = activeItem ? `${kodeT(activeItem.label)} ${activeItem.count}` : ''
+    const microDots = filters.filter(item => {
+      if (!item.id) return false
+      if (filter && item.id === filter) return false
+      return typeof item.count === 'number' && item.count > 0
+    })
+    const stopHeaderDrag = event => { event.preventDefault(); event.stopPropagation() }
+    const menuItems = filters.map(item => ({
+      id: item.id || 'all',
+      icon: h('span', { className: `kode-board-menu-dot ${item.tone || 'is-slate'}`, 'aria-hidden': true }),
+      label: h('span', { className: 'kode-board-menu-row' },
+        h('span', { className: 'kode-board-menu-label' }, kodeT(item.label)),
+        h('span', { className: 'kode-board-menu-count' }, String(item.count))),
+    }))
+    const handleSelect = selectedId => {
+      const picked = filters.find(item => (item.id || 'all') === selectedId)
+      const next = picked ? (picked.resetOnActive && filter === picked.id ? '' : picked.id) : ''
+      setOpen(false)
+      onSelectFilter(next)
+    }
+    const trigger = h('button', {
+      type: 'button',
+      className: `kode-board-filter-trigger ${activeTone}`,
+      'aria-label': `${filterLabel}：${activeText}`,
+      'aria-haspopup': 'menu',
+      'aria-expanded': open,
+      'data-state': open ? 'open' : 'closed',
+      draggable: false,
+      onDragStart: stopHeaderDrag,
+      ...(filterAttr ? { [filterAttr]: activeItem?.attrValue ?? activeKey } : null),
+      onClick: event => { event?.stopPropagation?.(); setOpen(value => !value) },
+    },
+    filter && h('span', { className: `kode-board-trigger-dot ${activeTone}`, 'aria-hidden': true }),
+    h('span', { className: 'kode-board-trigger-text' }, activeText),
+    h('span', { className: 'kode-board-trigger-caret', 'aria-hidden': true }, '▾'))
+    return h('div', { className: 'kode-board-head-controls', 'data-kode-board-head': '' },
+      microDots.length > 0 && h('span', { className: 'kode-board-dots', 'aria-hidden': true },
+        microDots.map(item => h('span', {
+          key: item.id,
+          className: `kode-board-dot-chip ${item.tone || 'is-slate'}`,
+          title: `${kodeT(item.label)} ${item.count}`,
+        },
+        h('i', { className: 'kode-board-dot-mark' }),
+        h('span', { className: 'kode-board-dot-num' }, String(item.count))))),
+      h(Menu, {
+        open,
+        onClose: () => setOpen(false),
+        portal: true,
+        side: 'bottom',
+        align: 'end',
+        compact: true,
+        selection: 'check',
+        selectedId: activeKey,
+        listClassName: 'kode-board-filter-menu',
+        anchor: trigger,
+        items: menuItems,
+        onSelect: handleSelect,
+      }),
+      trailing)
+  }
+  /** Shared flat PanelList board reused by 伙伴看板 and TAPD in the session panel (header filter lives in PanelHeaderFilter). */
+  function PanelFilterBoard({
+    busy,
+    filterAttr,
+    dataFilter,
     loading,
     rows,
     listKey,
@@ -421,18 +520,6 @@
       'aria-busy': busy || undefined,
       ...(filterAttr && dataFilter !== undefined ? { [filterAttr]: dataFilter } : null),
     },
-    h('div', { className: 'kode-session-bot-counts', role: 'group', 'aria-label': filterLabel },
-      filters.map(item => {
-        const id = item.id, tone = item.tone
-        return h('button', {
-          key: id || 'all',
-          type: 'button',
-          className: `kode-kanban-pill is-filter-btn${tone ? ` ${tone}` : ''}`,
-          'aria-pressed': filter === id,
-          ...(filterAttr ? { [filterAttr]: item.attrValue ?? (id || 'all') } : null),
-          onClick: () => onSelectFilter(item.resetOnActive && filter === id ? '' : id),
-        }, `${kodeT(item.label)} ${item.count}`)
-      })),
     loading
       ? loading
       : rows.length > 0
@@ -964,7 +1051,7 @@
     { key: 'task', label: '任务', tone: 'is-blue' },
     { key: 'bug', label: '缺陷', tone: 'is-rose' },
     { key: 'story', label: '需求', tone: 'is-green' },
-    { key: 'other', label: '其他', tone: 'is-slate', optional: true },
+    { key: 'other', label: '其他', tone: 'is-violet', optional: true },
   ]
   const TAPD_TYPE_DEFS = {
     bug: { key: 'bug', name: '缺陷', icon: TapdBugIcon },
@@ -1231,14 +1318,6 @@
     const groups = { task: [], bug: [], story: [], other: [] }
     for (const entry of entries) groups[entry.type.key].push(entry)
     const hasOther = groups.other.length > 0
-    useEffect(() => {
-      const prev = prevOtherRef.current
-      prevOtherRef.current = { scopeKey, hasOther, filter: persistedFilter }
-      if (prev && prev.scopeKey === scopeKey && prev.hasOther && prev.filter === 'other' && !hasOther && persistedFilter === 'other') {
-        setPersistedFilter('')
-      }
-    }, [scopeKey, hasOther, persistedFilter, setPersistedFilter])
-    if (!entries.length) return null
     const activeFilter = persistedFilter && (persistedFilter !== 'other' || hasOther) ? persistedFilter : ''
     const visibleDimensions = TAPD_BOARD_DIMENSIONS.filter(dim => !dim.optional || groups[dim.key].length > 0)
     const activeEntries = activeFilter ? groups[activeFilter] : entries
@@ -1253,13 +1332,29 @@
         resetOnActive: true,
       })),
     ]
+    const headerKey = `tapd:${scopeKey}`
+    const headerSig = entries.length
+      ? `${activeFilter}|${filters.map(item => `${item.id}:${item.count}`).join(',')}`
+      : ''
+    useEffect(() => {
+      const prev = prevOtherRef.current
+      prevOtherRef.current = { scopeKey, hasOther, filter: persistedFilter }
+      if (prev && prev.scopeKey === scopeKey && prev.hasOther && prev.filter === 'other' && !hasOther && persistedFilter === 'other') {
+        setPersistedFilter('')
+      }
+    }, [scopeKey, hasOther, persistedFilter, setPersistedFilter])
+    useEffect(() => {
+      if (!entries.length) {
+        publishPanelHeaderFilter(headerKey, null)
+        return undefined
+      }
+      publishPanelHeaderFilter(headerKey, { sig: headerSig, filters, activeFilter })
+      return () => { publishPanelHeaderFilter(headerKey, null) }
+    }, [headerKey, headerSig])
+    if (!entries.length) return null
     return h(PanelFilterBoard, {
       filterAttr: 'data-tapd-filter',
       dataFilter: activeFilter || 'all',
-      filterLabel: kodeT('按类型筛选'),
-      filter: activeFilter,
-      onSelectFilter: setPersistedFilter,
-      filters,
       rows: activeEntries,
       listKey: `${scopeKey}:${activeFilter || 'all'}`,
       visibleLimit: 3,
@@ -1287,12 +1382,54 @@
       },
     })
   }
-  function BotSessionBoardSection({ sessionId, renderFactorySlot, dismissOverlay }) {
-    const host = useWorkspaceDirectory().current
-    const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
-    const watchData = useWatches().data
-    const [filter, setFilter] = usePanelFilter(botBoardFilterStore), [busy, setBusy] = useState(false)
-    if (!bot) return null
+  function TapdFilterAction({ sessionId, useProjection }) {
+    const host = useSyncExternalStore(
+      useCallback(listener => transport?.subscribe?.(listener) ?? (() => {}), []),
+      useCallback(() => transport?.current ?? 'local', []),
+    )
+    const [persistedFilter, setPersistedFilter] = usePanelFilter(tapdFilterStore)
+    const published = usePanelHeaderFilterSnapshot(`tapd:${host}:${sessionId}`)
+    const rawLinks = typeof useProjection === 'function' ? (useProjection('kodeTapdLinks') ?? []) : []
+    const fallback = (() => {
+      if (published) return null
+      const links = Array.isArray(rawLinks) ? rawLinks.filter(row => tapdLink(row?.url) && !tapdDeferredTicket(row?.status)) : []
+      if (!links.length) return null
+      const groups = { task: 0, bug: 0, story: 0, other: 0 }
+      for (const row of links) {
+        const url = new URL(row.url)
+        groups[tapdTicketType(url.pathname + url.search, row.type).key] += 1
+      }
+      const hasOther = groups.other > 0
+      const activeFilter = persistedFilter && (persistedFilter !== 'other' || hasOther) ? persistedFilter : ''
+      const visibleDimensions = TAPD_BOARD_DIMENSIONS.filter(dim => !dim.optional || groups[dim.key] > 0)
+      return {
+        activeFilter,
+        filters: [
+          { id: '', attrValue: 'all', label: '全部', tone: 'is-slate', count: links.length },
+          ...visibleDimensions.map(dim => ({
+            id: dim.key,
+            attrValue: dim.key,
+            label: dim.label,
+            tone: dim.tone,
+            count: groups[dim.key],
+            resetOnActive: true,
+          })),
+        ],
+      }
+    })()
+    const summary = published ?? fallback
+    if (!summary?.filters?.length) return null
+    const hasOther = summary.filters.some(item => item.id === 'other')
+    const activeFilter = persistedFilter && (persistedFilter !== 'other' || hasOther) ? persistedFilter : ''
+    return h(PanelHeaderFilter, {
+      filterAttr: 'data-tapd-filter',
+      filterLabel: kodeT('按类型筛选'),
+      filters: summary.filters,
+      filter: activeFilter,
+      onSelectFilter: setPersistedFilter,
+    })
+  }
+  function computeBotBoardData(bot, watchData) {
     const tasks = (watchData?.tasks ?? []).filter(t => t.bot === bot.id && t.status !== 'cancelled')
     const seen = new Set(tasks.map(t => t.session_uuid).filter(Boolean))
     const watchesById = new Map((watchData?.watches ?? []).map(w => [w.id, w]))
@@ -1306,30 +1443,37 @@
       ...activeRuns.filter(r => r.status !== 'needs_user').map(r => ({ key: `r:${r.id}`, title: watchesById.get(r.watch_id)?.spec?.name ?? '后台执行', status: 'in_progress', itemType: watchesById.get(r.watch_id)?.spec?.on?.topic === 'schedule' ? 'automation' : 'run', run: r })),
     ]
     const waiting = tasks.filter(t => t.status === 'waiting' || t.status === 'planned').map(t => ({ key: `t:${t.id}`, title: t.title, status: t.status, itemType: 'task', task: t }))
-    const openFullBoard = () => {
-      dismissOverlay?.()
-      void openBotSettings(bot, 'automation')
-    }
     const all = [...needs, ...working, ...waiting]
-    // An empty board hides the whole block here; 设置 → 自动化与看板 always keeps the entry.
-    if (watchData && !all.length) return null
-    const groups = { needs_user: needs, in_progress: working, waiting }
-    const rows = filter ? groups[filter] ?? [] : all
-    // Before the shared board store first answers, counts read "—" and the list keeps one line, not a false "暂无待办".
     const count = value => watchData ? value : '—'
-    return h(PanelFilterBoard, {
-      busy: !watchData,
-      filterAttr: 'data-bot-board-filter',
-      dataFilter: filter || 'all',
-      filterLabel: '按看板状态筛选',
-      filter,
-      onSelectFilter: setFilter,
+    return {
+      all,
+      groups: { needs_user: needs, in_progress: working, waiting },
       filters: [
         { id: '', attrValue: 'all', label: '全部', tone: 'is-slate', count: count(all.length) },
         { id: 'needs_user', attrValue: 'needs_user', label: '待处理', tone: 'is-amber', count: count(needs.length), resetOnActive: true },
         { id: 'in_progress', attrValue: 'in_progress', label: '进行中', tone: 'is-blue', count: count(working.length), resetOnActive: true },
-        { id: 'waiting', attrValue: 'waiting', label: '计划', tone: 'is-slate', count: count(waiting.length), resetOnActive: true },
+        { id: 'waiting', attrValue: 'waiting', label: '计划', tone: 'is-violet', count: count(waiting.length), resetOnActive: true },
       ],
+    }
+  }
+  function BotSessionBoardSection({ sessionId, renderFactorySlot, dismissOverlay }) {
+    const host = useWorkspaceDirectory().current
+    const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
+    const watchData = useWatches().data
+    const [filter] = usePanelFilter(botBoardFilterStore), [busy, setBusy] = useState(false)
+    if (!bot) return null
+    const { all, groups } = computeBotBoardData(bot, watchData)
+    const openFullBoard = () => {
+      dismissOverlay?.()
+      void openBotSettings(bot, 'automation')
+    }
+    // An empty board hides the whole block here; 设置 → 自动化与看板 always keeps the entry.
+    if (watchData && !all.length) return null
+    const rows = filter ? groups[filter] ?? [] : all
+    return h(PanelFilterBoard, {
+      busy: !watchData,
+      filterAttr: 'data-bot-board-filter',
+      dataFilter: filter || 'all',
       loading: !watchData && h('p', { className: 'kode-secondary kode-session-bot-empty kode-skeleton' },
         h(LoadingStatus, { label: '正在读取看板' }), h(SkeletonBar, { width: '70%' })),
       rows,
@@ -1357,17 +1501,24 @@
     const host = useWorkspaceDirectory().current
     const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
     const watchData = useWatches().data
+    const [filter, setFilter] = usePanelFilter(botBoardFilterStore)
     if (!bot) return null
-    const hasBoard = !watchData
-      || (watchData.tasks ?? []).some(t => t.bot === bot.id && ['needs_user', 'in_progress', 'waiting', 'planned'].includes(t.status))
-      || (watchData.runs ?? []).some(r => r.bot === bot.id && ['needs_user', 'starting', 'running'].includes(r.status))
-    if (!hasBoard) return null
-    return h('button', {
+    const { all, filters } = computeBotBoardData(bot, watchData)
+    if (watchData && !all.length) return null
+    const fullBoardBtn = h('button', {
       type: 'button', className: 'kode-section-icon-button', title: '打开完整看板', 'aria-label': '打开完整看板',
       draggable: false, onDragStart: event => { event.preventDefault(); event.stopPropagation() },
       onClick: () => { dismissOverlay?.(); void openBotSettings(bot, 'automation') },
     }, h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.85, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
       h('rect', { x: 3.5, y: 4, width: 17, height: 16, rx: 2.5 }), h('line', { x1: 9.2, y1: 4, x2: 9.2, y2: 20 }), h('line', { x1: 14.8, y1: 4, x2: 14.8, y2: 20 })))
+    return h(PanelHeaderFilter, {
+      filterAttr: 'data-bot-board-filter',
+      filterLabel: '按看板状态筛选',
+      filters,
+      filter,
+      onSelectFilter: setFilter,
+      trailing: fullBoardBtn,
+    })
   }
   function BotSessionConnectorsSection({ sessionId }) {
     const host = useWorkspaceDirectory().current
@@ -1697,6 +1848,7 @@
     ctx.slots.inject('conversation.session.panel.section.actions', function* () {
       yield ctx.slots.register({ name: 'conversation.session.panel.section.actions', key: 'kode-bot-board', inject: session }, BotSessionBoardAction)
       yield ctx.slots.register({ name: 'conversation.session.panel.section.actions', key: 'kode-bot-connectors', inject: session }, BotSessionConnectorsAction)
+      yield ctx.slots.register({ name: 'conversation.session.panel.section.actions', key: 'kode-tapd-links', inject: session }, TapdFilterAction)
     })
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-handoff-dialog', inject: () => ({ sessions: ctx.sessions }) }, HandoffOverlay))
     ctx.slots.inject('conversation.session.header.actions', function* () {

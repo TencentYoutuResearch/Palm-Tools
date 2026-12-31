@@ -5234,10 +5234,17 @@ test('partner board filter pills stay as compact as the board pills', () => {
   // The host `<button>` defaults must not add height or padding back.
   assert.match(rule, /min-height:0/)
   assert.match(rule, /height:auto/)
-  // Selection and keyboard focus stay visible; aria-pressed keeps the toggle semantics.
-  assert.match(styles, /\.kode-kanban-pill\.is-filter-btn\[aria-pressed=true\]\{box-shadow:0 0 0 1\.5px currentColor\}/)
-  assert.match(styles, /\.kode-kanban-pill\.is-filter-btn:focus-visible\{outline:[^}]*outline-offset:1px\}/)
-  assert.match(source, /className: `kode-kanban-pill is-filter-btn\$\{tone \? ` \$\{tone\}` : ''\}`,\n\s*'aria-pressed': filter === id,/)
+  // Plan C header filter trigger stays compact (22px, 11px/600, tabular-nums) with distinct Iris Violet for 计划.
+  const triggerRule = styles.match(/\.kode-board-filter-trigger\{[^}]*\}/)?.[0]
+  assert.ok(triggerRule, 'Plan C .kode-board-filter-trigger rule exists')
+  assert.match(triggerRule, /height:22px/)
+  assert.match(triggerRule, /font-size:11px/)
+  assert.match(triggerRule, /font-weight:600/)
+  assert.match(triggerRule, /font-variant-numeric:tabular-nums/)
+  assert.match(styles, /\.is-violet\{--kb-dot:#7c3aed;--kb-ink:#6d28d9/)
+  assert.match(styles, /body\[data-ds-dark-theme\] :is\(\.kode-board-filter-trigger,\.kode-board-dot-chip,\.kode-board-menu-dot\)\.is-violet\{--kb-dot:#a78bfa;--kb-ink:#c4b5fd/)
+  assert.match(source, /className: `kode-board-filter-trigger \$\{activeTone\}`/)
+  assert.match(source, /\{ id: 'waiting', attrValue: 'waiting', label: '计划', tone: 'is-violet'/)
 })
 
 test('HandoffDialog resolves and forwards Cursor fastCapability and modelConfigOptions', () => {

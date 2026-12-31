@@ -349,9 +349,26 @@ function createHarness({ transport = null, fetch: customFetch = null, preSlots =
       for (const fn of sessionCatalogListeners) fn()
     },
     entryById: id => registry.find(row => row.options.id === id),
+    actionByKey: key => registry.find(row => row.options.name === 'conversation.session.panel.section.actions' && row.options.key === key),
     mount,
     restore() { Date.now = origDateNow },
   }
+}
+
+function headerMenu(root) {
+  return findOne(root, n => n.type === 'Menu')
+}
+function headerTrigger(root) {
+  return headerMenu(root)?.props?.anchor
+}
+function headerDots(root) {
+  return findAll(root, n => /\bkode-board-dot-chip\b/.test(n.props?.className ?? ''))
+}
+function headerItems(root) {
+  return [...(headerMenu(root)?.props?.items ?? [])]
+}
+function selectHeaderItem(root, id) {
+  headerMenu(root).props.onSelect(id)
 }
 
 function makeTransport(initialHost = 'local', handler = async () => response(200, { rows: [] })) {
@@ -970,71 +987,78 @@ test('works with same-origin fetch when transport is absent and clears stale dis
   h.restore()
 })
 
-test('supports top dimension filter pills with toggle/all reset, empty dimension copy, and shared partner-board structure', async () => {
+test('supports Plan C header dimension dropdown with toggle/all reset, empty dimension copy, and shared partner-board structure', async () => {
   const transport = makeTransport('local', async () => response(200, { rows: [] }))
   const h = createHarness({ transport })
   const TapdSection = h.entryById('kode-tapd-links').component
+  const TapdAction = h.actionByKey('kode-tapd-links').component
 
   const links = [
     { url: 'https://tapd.cn/123/bug/detail/10', title: '白屏问题', status: 'open', devices: [] },
     { url: 'https://tapd.cn/123/story/detail/20', title: '看板改造需求', status: 'developing', devices: [] },
     { url: 'https://tapd.cn/123/bug/detail/11', title: '内存泄漏', status: 'resolved', devices: [] },
   ]
-  const draw = h.mount(TapdSection, {
+  const props = {
     sessionId: 'sess-filter',
     useProjection: key => key === 'kodeTapdLinks' ? links : undefined,
     renderFactorySlot: () => null,
-  })
+  }
+  const draw = h.mount(TapdSection, props)
+  const drawAction = h.mount(TapdAction, props)
   let tree = draw()
+  let actionTree = drawAction()
   await flush()
 
   assert.equal(tree.props.className, 'kode-session-bot-board')
-  const filterBar = findOne(tree, n => n.props?.role === 'group' && n.props?.['aria-label'] === '按类型筛选')
-  assert.ok(filterBar, 'filter bar exposes role=group and accessible label')
-  assert.equal(filterBar.props.className, 'kode-session-bot-counts')
-  const pills = root => findAll(root, n => n.type === 'button' && n.props && 'data-tapd-filter' in n.props)
-  const pillByKey = (root, key) => pills(root).find(p => p.props['data-tapd-filter'] === key)
-
-  // Initial state: 全部 active, 任务=0 / 缺陷=2 / 需求=1, and no 其他 pill when no unknown types exist.
-  assert.deepEqual(pills(tree).map(p => [p.props['data-tapd-filter'], textOf(p), p.props['aria-pressed'], p.props.className]), [
-    ['all', '全部 3', true, 'kode-kanban-pill is-filter-btn is-slate'],
-    ['task', '任务 0', false, 'kode-kanban-pill is-filter-btn is-blue'],
-    ['bug', '缺陷 2', false, 'kode-kanban-pill is-filter-btn is-rose'],
-    ['story', '需求 1', false, 'kode-kanban-pill is-filter-btn is-green'],
+  assert.equal(tree.props['data-tapd-filter'], 'all')
+  assert.equal(headerMenu(actionTree).props.selectedId, 'all')
+  assert.equal(headerTrigger(actionTree).props['data-tapd-filter'], 'all')
+  assert.equal(textOf(headerTrigger(actionTree)), '全部 3▾')
+  assert.deepEqual(headerDots(actionTree).map(d => d.props.title), ['缺陷 2', '需求 1'], 'only non-zero buckets show as Plan C micro-dots')
+  // Initial state: 全部 active, 任务=0 / 缺陷=2 / 需求=1, and no 其他 item when no unknown types exist.
+  assert.deepEqual(headerItems(actionTree).map(item => [item.id, textOf(item.label), item.icon.props.className]), [
+    ['all', '全部3', 'kode-board-menu-dot is-slate'],
+    ['task', '任务0', 'kode-board-menu-dot is-blue'],
+    ['bug', '缺陷2', 'kode-board-menu-dot is-rose'],
+    ['story', '需求1', 'kode-board-menu-dot is-green'],
   ])
   assert.equal(findAll(tree, n => n.props && 'data-tapd-group' in n.props).length, 0)
   assert.ok(findOne(tree, n => n.props?.className === 'kode-session-bot-list'))
   assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['内存泄漏', '看板改造需求', '白屏问题'])
 
-  // Click 缺陷 -> filters to bug only.
-  pillByKey(tree, 'bug').props.onClick()
-  tree = draw()
-  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], false)
-  assert.equal(pillByKey(tree, 'bug').props['aria-pressed'], true)
+  // Select 缺陷 -> filters to bug only.
+  selectHeaderItem(actionTree, 'bug')
+  tree = draw(); actionTree = drawAction()
+  assert.equal(tree.props['data-tapd-filter'], 'bug')
+  assert.equal(headerMenu(actionTree).props.selectedId, 'bug')
+  assert.equal(textOf(headerTrigger(actionTree)), '缺陷 2▾')
+  assert.match(headerTrigger(actionTree).props.className, /\bis-rose\b/)
+  assert.deepEqual(headerDots(actionTree).map(d => d.props.title), ['需求 1'], 'selected bucket is omitted from sibling micro-dots')
   assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['内存泄漏', '白屏问题'])
 
-  // Click 缺陷 again -> toggles back to 全部.
-  pillByKey(tree, 'bug').props.onClick()
-  tree = draw()
-  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true)
-  assert.equal(pillByKey(tree, 'bug').props['aria-pressed'], false)
+  // Select 缺陷 again -> toggles back to 全部.
+  selectHeaderItem(actionTree, 'bug')
+  tree = draw(); actionTree = drawAction()
+  assert.equal(tree.props['data-tapd-filter'], 'all')
+  assert.equal(headerMenu(actionTree).props.selectedId, 'all')
   assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['内存泄漏', '看板改造需求', '白屏问题'])
 
-  // Click empty dimension 任务 0 -> shows shared .kode-session-bot-empty empty state.
-  pillByKey(tree, 'task').props.onClick()
-  tree = draw()
-  assert.equal(pillByKey(tree, 'task').props['aria-pressed'], true)
+  // Select empty dimension 任务 0 -> shows shared .kode-session-bot-empty empty state.
+  selectHeaderItem(actionTree, 'task')
+  tree = draw(); actionTree = drawAction()
+  assert.equal(headerMenu(actionTree).props.selectedId, 'task')
   assert.equal(findAll(tree, n => n.type === 'a').length, 0)
   const emptyNode = findOne(tree, n => n.props?.className === 'kode-secondary kode-session-bot-empty')
   assert.equal(textOf(emptyNode), '当前筛选条件下暂无单据。')
 
-  // Click 全部 -> restores flat list.
-  pillByKey(tree, 'all').props.onClick()
-  tree = draw()
-  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true)
+  // Select 全部 -> restores flat list.
+  selectHeaderItem(actionTree, 'all')
+  tree = draw(); actionTree = drawAction()
+  assert.equal(headerMenu(actionTree).props.selectedId, 'all')
   assert.equal(findAll(tree, n => n.type === 'a').length, 3)
 
   draw.unmount()
+  drawAction.unmount()
   h.restore()
 })
 
@@ -1046,6 +1070,7 @@ test('classifies unknown/custom TAPD types into 其他 fallback dimension and sy
   })
   const h = createHarness({ transport, localStorage: storage })
   const TapdSection = h.entryById('kode-tapd-links').component
+  const TapdAction = h.actionByKey('kode-tapd-links').component
 
   const iterationUrl = 'https://tapd.woa.com/70139249/iterations/card_view/42'
   const epicUrl = 'https://tapd.cn/123/story/detail/88'
@@ -1061,39 +1086,38 @@ test('classifies unknown/custom TAPD types into 其他 fallback dimension and sy
     renderFactorySlot: () => null,
   })
   const draw = h.mount(TapdSection, makeProps())
+  const drawAction = h.mount(TapdAction, makeProps())
   let tree = draw()
+  let actionTree = drawAction()
   await flush()
 
-  const pills = root => findAll(root, n => n.type === 'button' && n.props && 'data-tapd-filter' in n.props)
-  const pillByKey = (root, key) => pills(root).find(p => p.props['data-tapd-filter'] === key)
-
-  // Both unknown URL path (iterations/card_view/42) and explicit custom type ('epic') land in 其他, not 需求.
-  assert.deepEqual(pills(tree).map(p => [p.props['data-tapd-filter'], textOf(p)]), [
-    ['all', '全部 3'],
-    ['task', '任务 1'],
-    ['bug', '缺陷 0'],
-    ['story', '需求 0'],
-    ['other', '其他 2'],
+  // Both unknown URL path (iterations/card_view/42) and explicit custom type ('epic') land in 其他 (Iris Violet), not 需求.
+  assert.deepEqual(headerItems(actionTree).map(item => [item.id, textOf(item.label), item.icon.props.className]), [
+    ['all', '全部3', 'kode-board-menu-dot is-slate'],
+    ['task', '任务1', 'kode-board-menu-dot is-blue'],
+    ['bug', '缺陷0', 'kode-board-menu-dot is-rose'],
+    ['story', '需求0', 'kode-board-menu-dot is-green'],
+    ['other', '其他2', 'kode-board-menu-dot is-violet'],
   ])
 
-  pillByKey(tree, 'other').props.onClick()
-  tree = draw()
-  assert.equal(pillByKey(tree, 'other').props['aria-pressed'], true)
+  selectHeaderItem(actionTree, 'other')
+  tree = draw(); actionTree = drawAction()
+  assert.equal(headerMenu(actionTree).props.selectedId, 'other')
   assert.equal(storage.getItem('kode.panel.filter.tapd'), 'other', 'selecting 其他 persists to localStorage')
   assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['年度路线图', '其他 #42'])
 
-  // Dismiss both 其他 items while filtered to 其他 -> pill disappears and effect resets & persists filter to ''.
+  // Dismiss both 其他 items while filtered to 其他 -> option disappears and effect resets & persists filter to ''.
   findAll(tree, n => n.props?.['data-row-part'] === 'remove')[0].props.onClick({})
   await flush()
-  tree = draw()
+  tree = draw(); actionTree = drawAction()
   assert.equal(storage.getItem('kode.panel.filter.tapd'), 'other', 'still persisted as other while one 其他 ticket remains')
   assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['其他 #42'])
 
   findAll(tree, n => n.props?.['data-row-part'] === 'remove')[0].props.onClick({})
   await flush()
-  tree = draw()
-  assert.equal(pillByKey(tree, 'other'), undefined, '其他 pill hides when count drops to 0')
-  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true, 'activeFilter resets to all cleanly')
+  tree = draw(); actionTree = drawAction()
+  assert.equal(headerItems(actionTree).find(i => i.id === 'other'), undefined, '其他 option hides when count drops to 0')
+  assert.equal(headerMenu(actionTree).props.selectedId, 'all', 'activeFilter resets to all cleanly')
   assert.equal(storage.getItem('kode.panel.filter.tapd'), '', 'removing last 其他 ticket resets and persists empty filter')
   assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['构建流水线'])
 
@@ -1103,13 +1127,13 @@ test('classifies unknown/custom TAPD types into 其他 fallback dimension and sy
     ...links,
     { url: 'https://tapd.woa.com/70139249/iterations/card_view/99', title: '新迭代卡片', devices: [] },
   ]
-  tree = draw(makeProps())
-  assert.equal(textOf(pillByKey(tree, 'other')), '其他 1', '其他 pill reappears for newly arrived unknown ticket')
-  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true, 'filter remains on 全部 after new 其他 ticket arrives')
-  assert.equal(pillByKey(tree, 'other').props['aria-pressed'], false, 'does not auto-snap back to 其他')
+  tree = draw(makeProps()); actionTree = drawAction(makeProps())
+  assert.equal(textOf(headerItems(actionTree).find(i => i.id === 'other').label), '其他1', '其他 option reappears for newly arrived unknown ticket')
+  assert.equal(headerMenu(actionTree).props.selectedId, 'all', 'filter remains on 全部 after new 其他 ticket arrives')
   assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['新迭代卡片', '构建流水线'])
 
   draw.unmount()
+  drawAction.unmount()
   h.restore()
 })
 
@@ -1198,6 +1222,7 @@ test('preserves active TAPD dimension filter across session switch and host swit
   const transport = makeTransport('local', async () => response(200, { rows: [] }))
   const h = createHarness({ transport, localStorage: storage })
   const TapdSection = h.entryById('kode-tapd-links').component
+  const TapdAction = h.actionByKey('kode-tapd-links').component
 
   const bySession = {
     'sess-a': [
@@ -1217,80 +1242,84 @@ test('preserves active TAPD dimension filter across session switch and host swit
     useProjection: key => key === 'kodeTapdLinks' ? bySession[sessionId] : undefined,
     renderFactorySlot: () => null,
   })
-  const pillByKey = (root, key) => findAll(root, n => n.type === 'button' && n.props?.['data-tapd-filter'] === key)[0]
 
   const draw = h.mount(TapdSection, makeProps('sess-a'))
+  const drawAction = h.mount(TapdAction, makeProps('sess-a'))
   let tree = draw()
+  let actionTree = drawAction()
   await flush()
 
   // Filter to 缺陷 in sess-a.
-  pillByKey(tree, 'bug').props.onClick()
-  tree = draw()
-  assert.equal(pillByKey(tree, 'bug').props['aria-pressed'], true)
+  selectHeaderItem(actionTree, 'bug')
+  tree = draw(); actionTree = drawAction()
+  assert.equal(headerMenu(actionTree).props.selectedId, 'bug')
   assert.equal(storage.getItem('kode.panel.filter.tapd'), 'bug')
   assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['会话A缺陷'])
 
   // Switch to sess-b (which has 0 bugs): bug filter stays active and shows empty-state copy cleanly.
-  tree = draw(makeProps('sess-b'))
-  assert.equal(pillByKey(tree, 'bug').props['aria-pressed'], true, 'session switch preserves persisted bug filter')
-  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], false)
+  tree = draw(makeProps('sess-b')); actionTree = drawAction(makeProps('sess-b'))
+  assert.equal(headerMenu(actionTree).props.selectedId, 'bug', 'session switch preserves persisted bug filter')
   assert.equal(findAll(tree, n => n.type === 'a').length, 0)
   assert.equal(textOf(findOne(tree, n => n.props?.className === 'kode-secondary kode-session-bot-empty')), '当前筛选条件下暂无单据。')
 
   // Switch back to sess-a: bug filter remains active.
-  tree = draw(makeProps('sess-a'))
-  assert.equal(pillByKey(tree, 'bug').props['aria-pressed'], true)
+  tree = draw(makeProps('sess-a')); actionTree = drawAction(makeProps('sess-a'))
+  assert.equal(headerMenu(actionTree).props.selectedId, 'bug')
   assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['会话A缺陷'])
 
   // Filter to 任务 on local, then switch host to ssh-m4 on same sessionId -> 任务 filter stays active.
-  pillByKey(tree, 'task').props.onClick()
-  tree = draw(makeProps('sess-a'))
-  assert.equal(pillByKey(tree, 'task').props['aria-pressed'], true)
+  selectHeaderItem(actionTree, 'task')
+  tree = draw(makeProps('sess-a')); actionTree = drawAction(makeProps('sess-a'))
+  assert.equal(headerMenu(actionTree).props.selectedId, 'task')
   transport.current = 'ssh-m4'
   transport.emit()
-  tree = draw(makeProps('sess-a'))
-  assert.equal(pillByKey(tree, 'task').props['aria-pressed'], true, 'host switch preserves persisted task filter')
+  tree = draw(makeProps('sess-a')); actionTree = drawAction(makeProps('sess-a'))
+  assert.equal(headerMenu(actionTree).props.selectedId, 'task', 'host switch preserves persisted task filter')
   assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['会话A任务'])
 
   // Persisted 'other' safely falls back to 全部 on a session without 其他 tickets WITHOUT wiping storage.
   transport.current = 'local'
   transport.emit()
-  tree = draw(makeProps('sess-other'))
-  pillByKey(tree, 'other').props.onClick()
-  tree = draw(makeProps('sess-other'))
-  assert.equal(pillByKey(tree, 'other').props['aria-pressed'], true)
+  tree = draw(makeProps('sess-other')); actionTree = drawAction(makeProps('sess-other'))
+  selectHeaderItem(actionTree, 'other')
+  tree = draw(makeProps('sess-other')); actionTree = drawAction(makeProps('sess-other'))
+  assert.equal(headerMenu(actionTree).props.selectedId, 'other')
   assert.equal(storage.getItem('kode.panel.filter.tapd'), 'other')
   assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['迭代单据'])
 
-  // Switch to sess-b (hasOther === false): view falls back to 全部 instead of empty list with missing pill,
+  // Switch to sess-b (hasOther === false): view falls back to 全部 instead of empty list with missing item,
   // while keeping 'other' persisted in localStorage.
-  tree = draw(makeProps('sess-b'))
-  assert.equal(pillByKey(tree, 'other'), undefined)
-  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true, 'absent 其他 safely displays 全部')
+  tree = draw(makeProps('sess-b')); actionTree = drawAction(makeProps('sess-b'))
+  assert.equal(headerItems(actionTree).find(i => i.id === 'other'), undefined)
+  assert.equal(headerMenu(actionTree).props.selectedId, 'all', 'absent 其他 safely displays 全部')
   assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['会话B需求'])
   assert.equal(storage.getItem('kode.panel.filter.tapd'), 'other', 'visiting session without 其他 does not wipe persisted other preference')
 
   // Switching back to sess-other restores the persisted 'other' preference automatically.
-  tree = draw(makeProps('sess-other'))
-  assert.equal(pillByKey(tree, 'other').props['aria-pressed'], true, 'returning to session with 其他 restores other preference')
+  tree = draw(makeProps('sess-other')); actionTree = drawAction(makeProps('sess-other'))
+  assert.equal(headerMenu(actionTree).props.selectedId, 'other', 'returning to session with 其他 restores other preference')
   assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['迭代单据'])
 
   draw.unmount()
+  drawAction.unmount()
   h.restore()
 
   // Simulated restart opening directly on sess-b (hasOther === false) while storage holds 'other':
   // safely displays 全部 without clearing 'other', and switching to sess-other restores 'other'.
   const hRestart = createHarness({ transport: makeTransport('local', async () => response(200, { rows: [] })), localStorage: storage })
   const TapdRestart = hRestart.entryById('kode-tapd-links').component
+  const TapdRestartAction = hRestart.actionByKey('kode-tapd-links').component
   const drawRestart = hRestart.mount(TapdRestart, makeProps('sess-b'))
-  tree = drawRestart()
-  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true)
+  const drawRestartAction = hRestart.mount(TapdRestartAction, makeProps('sess-b'))
+  tree = drawRestart(); actionTree = drawRestartAction()
+  assert.equal(headerMenu(actionTree).props.selectedId, 'all')
   assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['会话B需求'])
   assert.equal(storage.getItem('kode.panel.filter.tapd'), 'other')
-  tree = drawRestart(makeProps('sess-other'))
-  assert.equal(pillByKey(tree, 'other').props['aria-pressed'], true)
+  tree = drawRestart(makeProps('sess-other')); actionTree = drawRestartAction(makeProps('sess-other'))
+  assert.equal(headerMenu(actionTree).props.selectedId, 'other')
   assert.deepEqual(findAll(tree, n => n.type === 'a').map(a => textOf(a)), ['迭代单据'])
   drawRestart.unmount()
+  drawRestartAction.unmount()
   hRestart.restore()
 })
 
@@ -1337,37 +1366,36 @@ test('persists 伙伴看板 and TAPD filters independently across remount, sessi
     if (str.startsWith('/api/kode/tapd-metadata')) return Promise.resolve(response(200, { rows: [] }))
     return Promise.resolve(response(200, {}))
   }
-  const botPillByPrefix = (root, prefix) => findAll(root, n => n.type === 'button' && /\bkode-kanban-pill\b/.test(n.props?.className ?? ''))
-    .find(btn => textOf(btn).startsWith(prefix))
-  const botPill = (root, key) => findAll(root, n => n.type === 'button' && n.props?.['data-bot-board-filter'] === key)[0]
   const botRowLabels = root => findAll(root, n => n.props?.['data-row-part'] === 'content').map(textOf)
-  const tapdPill = (root, key) => findAll(root, n => n.type === 'button' && n.props?.['data-tapd-filter'] === key)[0]
 
   async function mountBoth(harness, botSessionId = 'sess-bot-a', tapdSessionId = 'sess-tapd-a') {
     const BotSessionsSection = harness.entryById('kode-bot-sessions').component
     const BotBoard = harness.entryById('kode-bot-board').component
+    const BotBoardAction = harness.actionByKey('kode-bot-board').component
     const TapdSection = harness.entryById('kode-tapd-links').component
-    // Mounting BotSessionsSection triggers refreshBots() to populate botsStore.
-    const drawBotsSeed = harness.mount(BotSessionsSection, { sessionId: botSessionId, renderFactorySlot: () => null })
-    const drawBoard = harness.mount(BotBoard, { sessionId: botSessionId, renderFactorySlot: () => null })
-    const drawTapd = harness.mount(TapdSection, {
+    const TapdAction = harness.actionByKey('kode-tapd-links').component
+    const tapdProps = {
       sessionId: tapdSessionId,
       useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
       renderFactorySlot: () => null,
-    })
-    drawBotsSeed()
-    drawBoard()
-    drawTapd()
+    }
+    // Mounting BotSessionsSection triggers refreshBots() to populate botsStore.
+    const drawBotsSeed = harness.mount(BotSessionsSection, { sessionId: botSessionId, renderFactorySlot: () => null })
+    const drawBoard = harness.mount(BotBoard, { sessionId: botSessionId, renderFactorySlot: () => null })
+    const drawBoardAction = harness.mount(BotBoardAction, { sessionId: botSessionId })
+    const drawTapd = harness.mount(TapdSection, tapdProps)
+    const drawTapdAction = harness.mount(TapdAction, tapdProps)
+    drawBotsSeed(); drawBoard(); drawBoardAction(); drawTapd(); drawTapdAction()
     harness.flushTimeouts()
     await flush()
     await flush()
     return {
       drawBoard,
+      drawBoardAction,
       drawTapd,
+      drawTapdAction,
       unmount() {
-        drawBotsSeed.unmount()
-        drawBoard.unmount()
-        drawTapd.unmount()
+        drawBotsSeed.unmount(); drawBoard.unmount(); drawBoardAction.unmount(); drawTapd.unmount(); drawTapdAction.unmount()
       },
     }
   }
@@ -1375,75 +1403,75 @@ test('persists 伙伴看板 and TAPD filters independently across remount, sessi
   // First session / initial app launch: both default to「全部」, then select 伙伴看板「进行中」 and TAPD「缺陷」.
   const h1 = createHarness({ fetch: makePanelFetch(), localStorage: storage })
   const m1 = await mountBoth(h1, 'sess-bot-a', 'sess-tapd-a')
-  let boardTree = m1.drawBoard()
-  let tapdTree = m1.drawTapd()
+  let boardTree = m1.drawBoard(), boardAction = m1.drawBoardAction()
+  let tapdTree = m1.drawTapd(), tapdAction = m1.drawTapdAction()
   assert.equal(boardTree.props['data-bot-board-filter'], 'all')
-  assert.equal(botPill(boardTree, 'all').props['aria-pressed'], true)
+  assert.equal(headerMenu(boardAction).props.selectedId, 'all')
   assert.deepEqual(botRowLabels(boardTree), ['A待处理', 'A进行中', 'A计划中'])
-  assert.equal(tapdPill(tapdTree, 'all').props['aria-pressed'], true)
+  assert.equal(headerMenu(tapdAction).props.selectedId, 'all')
 
-  botPillByPrefix(boardTree, '进行中').props.onClick()
-  tapdPill(tapdTree, 'bug').props.onClick()
-  boardTree = m1.drawBoard()
-  tapdTree = m1.drawTapd()
+  selectHeaderItem(boardAction, 'in_progress')
+  selectHeaderItem(tapdAction, 'bug')
+  boardTree = m1.drawBoard(); boardAction = m1.drawBoardAction()
+  tapdTree = m1.drawTapd(); tapdAction = m1.drawTapdAction()
   assert.equal(boardTree.props['data-bot-board-filter'], 'in_progress')
-  assert.equal(botPill(boardTree, 'all').props['aria-pressed'], false)
-  assert.equal(botPillByPrefix(boardTree, '进行中').props['aria-pressed'], true)
+  assert.equal(headerMenu(boardAction).props.selectedId, 'in_progress')
   assert.deepEqual(botRowLabels(boardTree), ['A进行中'])
-  assert.equal(tapdPill(tapdTree, 'bug').props['aria-pressed'], true)
+  assert.equal(headerMenu(tapdAction).props.selectedId, 'bug')
   assert.deepEqual(findAll(tapdTree, n => n.type === 'a').map(textOf), ['核心缺陷'])
   assert.equal(storage.getItem('kode.panel.filter.botBoard'), 'in_progress')
   assert.equal(storage.getItem('kode.panel.filter.tapd'), 'bug')
 
   // Switch partner session to bot-b: 伙伴看板 filter stays「进行中」 and filters bot-b's tasks.
   boardTree = m1.drawBoard({ sessionId: 'sess-bot-b', renderFactorySlot: () => null })
-  assert.equal(botPillByPrefix(boardTree, '进行中').props['aria-pressed'], true)
+  boardAction = m1.drawBoardAction({ sessionId: 'sess-bot-b' })
+  assert.equal(headerMenu(boardAction).props.selectedId, 'in_progress')
   assert.deepEqual(botRowLabels(boardTree), ['B进行中'])
 
   // Unmount and remount within the same page: both filters stay preserved.
   m1.unmount()
   const m1Remount = await mountBoth(h1, 'sess-bot-a', 'sess-tapd-b')
-  boardTree = m1Remount.drawBoard()
-  tapdTree = m1Remount.drawTapd()
-  assert.equal(botPillByPrefix(boardTree, '进行中').props['aria-pressed'], true)
+  boardTree = m1Remount.drawBoard(); boardAction = m1Remount.drawBoardAction()
+  tapdTree = m1Remount.drawTapd(); tapdAction = m1Remount.drawTapdAction()
+  assert.equal(headerMenu(boardAction).props.selectedId, 'in_progress')
   assert.deepEqual(botRowLabels(boardTree), ['A进行中'])
-  assert.equal(tapdPill(tapdTree, 'bug').props['aria-pressed'], true)
+  assert.equal(headerMenu(tapdAction).props.selectedId, 'bug')
   assert.deepEqual(findAll(tapdTree, n => n.type === 'a').map(textOf), ['核心缺陷'])
 
   // Cross-window storage event updates each board independently and ignores unknown values safely.
   h1.dispatchWindowEvent('storage', { key: 'kode.panel.filter.botBoard', newValue: 'waiting' })
   h1.dispatchWindowEvent('storage', { key: 'kode.panel.filter.tapd', newValue: 'story' })
-  boardTree = m1Remount.drawBoard()
-  tapdTree = m1Remount.drawTapd()
-  assert.equal(botPillByPrefix(boardTree, '计划').props['aria-pressed'], true)
+  boardTree = m1Remount.drawBoard(); boardAction = m1Remount.drawBoardAction()
+  tapdTree = m1Remount.drawTapd(); tapdAction = m1Remount.drawTapdAction()
+  assert.equal(headerMenu(boardAction).props.selectedId, 'waiting')
   assert.deepEqual(botRowLabels(boardTree), ['A计划中'])
-  assert.equal(tapdPill(tapdTree, 'story').props['aria-pressed'], true)
+  assert.equal(headerMenu(tapdAction).props.selectedId, 'story')
   assert.deepEqual(findAll(tapdTree, n => n.type === 'a').map(textOf), ['核心需求'])
 
   // Restore selections before simulating full app restart.
-  botPillByPrefix(boardTree, '进行中').props.onClick()
-  tapdPill(tapdTree, 'bug').props.onClick()
+  selectHeaderItem(boardAction, 'in_progress')
+  selectHeaderItem(tapdAction, 'bug')
   m1Remount.unmount()
   h1.restore()
 
   // Simulated app restart: brand-new VM harness sharing only localStorage restores both filters immediately.
   const h2 = createHarness({ fetch: makePanelFetch(), localStorage: storage })
   const m2 = await mountBoth(h2, 'sess-bot-b', 'sess-tapd-z')
-  boardTree = m2.drawBoard()
-  tapdTree = m2.drawTapd()
-  assert.equal(botPillByPrefix(boardTree, '进行中').props['aria-pressed'], true, 'bot board restores 进行中 after restart')
+  boardTree = m2.drawBoard(); boardAction = m2.drawBoardAction()
+  tapdTree = m2.drawTapd(); tapdAction = m2.drawTapdAction()
+  assert.equal(headerMenu(boardAction).props.selectedId, 'in_progress', 'bot board restores 进行中 after restart')
   assert.deepEqual(botRowLabels(boardTree), ['B进行中'])
-  assert.equal(tapdPill(tapdTree, 'bug').props['aria-pressed'], true, 'TAPD restores 缺陷 after restart')
+  assert.equal(headerMenu(tapdAction).props.selectedId, 'bug', 'TAPD restores 缺陷 after restart')
   assert.deepEqual(findAll(tapdTree, n => n.type === 'a').map(textOf), ['核心缺陷'])
 
   // Invalid storage event value safely resets to default 全部 without throwing.
   h2.dispatchWindowEvent('storage', { key: 'kode.panel.filter.botBoard', newValue: '__proto__' })
   h2.dispatchWindowEvent('storage', { key: 'kode.panel.filter.tapd', newValue: '__proto__' })
-  boardTree = m2.drawBoard()
-  tapdTree = m2.drawTapd()
+  boardTree = m2.drawBoard(); boardAction = m2.drawBoardAction()
+  tapdTree = m2.drawTapd(); tapdAction = m2.drawTapdAction()
   assert.equal(boardTree.props['data-bot-board-filter'], 'all')
-  assert.equal(botPill(boardTree, 'all').props['aria-pressed'], true)
-  assert.equal(tapdPill(tapdTree, 'all').props['aria-pressed'], true)
+  assert.equal(headerMenu(boardAction).props.selectedId, 'all')
+  assert.equal(headerMenu(tapdAction).props.selectedId, 'all')
 
   m2.unmount()
   h2.restore()
@@ -1481,9 +1509,6 @@ test('falls back safely on invalid persisted filter values and throwing localSto
     if (str.startsWith('/api/kode/tapd-metadata')) return Promise.resolve(response(200, { rows: [] }))
     return Promise.resolve(response(200, {}))
   }
-  const botPills = root => findAll(root, n => n.type === 'button' && /\bkode-kanban-pill\b/.test(n.props?.className ?? ''))
-  const botPill = (root, key) => findAll(root, n => n.type === 'button' && n.props?.['data-bot-board-filter'] === key)[0]
-  const tapdPill = (root, key) => findAll(root, n => n.type === 'button' && n.props?.['data-tapd-filter'] === key)[0]
 
   // Case 1: invalid/corrupted stored values (including prototype keys) fall back silently to defaults.
   for (const corrupted of ['bogus', '__proto__', 'constructor']) {
@@ -1492,26 +1517,24 @@ test('falls back safely on invalid persisted filter values and throwing localSto
       'kode.panel.filter.tapd': corrupted,
     })
     const h = createHarness({ fetch: makePanelFetch(), localStorage: badStorage })
+    const tapdProps = { sessionId: 'sess-1', useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined, renderFactorySlot: () => null }
     const seed = h.mount(h.entryById('kode-bot-sessions').component, { sessionId: 'sess-bot-a', renderFactorySlot: () => null })
     const drawBoard = h.mount(h.entryById('kode-bot-board').component, { sessionId: 'sess-bot-a', renderFactorySlot: () => null })
-    const drawTapd = h.mount(h.entryById('kode-tapd-links').component, {
-      sessionId: 'sess-1',
-      useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
-      renderFactorySlot: () => null,
-    })
-    seed(); drawBoard(); drawTapd()
+    const drawBoardAction = h.mount(h.actionByKey('kode-bot-board').component, { sessionId: 'sess-bot-a' })
+    const drawTapd = h.mount(h.entryById('kode-tapd-links').component, tapdProps)
+    const drawTapdAction = h.mount(h.actionByKey('kode-tapd-links').component, tapdProps)
+    seed(); drawBoard(); drawBoardAction(); drawTapd(); drawTapdAction()
     h.flushTimeouts(); await flush(); await flush()
 
-    const boardTree = drawBoard()
-    const tapdTree = drawTapd()
+    const boardTree = drawBoard(), boardAction = drawBoardAction()
+    const tapdTree = drawTapd(), tapdAction = drawTapdAction()
     assert.equal(boardTree.props['data-bot-board-filter'], 'all')
-    assert.equal(botPill(boardTree, 'all').props['aria-pressed'], true, `botBoard ignores corrupted "${corrupted}"`)
-    assert.ok(botPills(boardTree).filter(p => p.props['data-bot-board-filter'] !== 'all').every(p => p.props['aria-pressed'] === false))
+    assert.equal(headerMenu(boardAction).props.selectedId, 'all', `botBoard ignores corrupted "${corrupted}"`)
     assert.equal(findAll(boardTree, n => n.props?.['data-row-part'] === 'content').length, 2)
-    assert.equal(tapdPill(tapdTree, 'all').props['aria-pressed'], true, `tapd ignores corrupted "${corrupted}"`)
+    assert.equal(headerMenu(tapdAction).props.selectedId, 'all', `tapd ignores corrupted "${corrupted}"`)
     assert.equal(findAll(tapdTree, n => n.type === 'a').length, 2)
 
-    seed.unmount(); drawBoard.unmount(); drawTapd.unmount(); h.restore()
+    seed.unmount(); drawBoard.unmount(); drawBoardAction.unmount(); drawTapd.unmount(); drawTapdAction.unmount(); h.restore()
   }
 
   // Case 2: localStorage methods throw (e.g. private mode / quota error) -> no crash, in-memory sync still works across sessions.
@@ -1520,37 +1543,29 @@ test('falls back safely on invalid persisted filter values and throwing localSto
     setItem() { throw new Error('QuotaExceededError: setItem blocked') },
   }
   const hThrowMethods = createHarness({ fetch: makePanelFetch(), localStorage: throwingStorage })
-  const drawTapdThrow = hThrowMethods.mount(hThrowMethods.entryById('kode-tapd-links').component, {
-    sessionId: 'sess-1',
-    useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
-    renderFactorySlot: () => null,
-  })
-  let tree = drawTapdThrow()
-  assert.equal(tapdPill(tree, 'all').props['aria-pressed'], true)
-  tapdPill(tree, 'bug').props.onClick()
-  tree = drawTapdThrow({
-    sessionId: 'sess-2',
-    useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
-    renderFactorySlot: () => null,
-  })
-  assert.equal(tapdPill(tree, 'bug').props['aria-pressed'], true, 'in-memory sync preserves selection even when localStorage.setItem throws')
+  const p1 = { sessionId: 'sess-1', useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined, renderFactorySlot: () => null }
+  const p2 = { sessionId: 'sess-2', useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined, renderFactorySlot: () => null }
+  const drawTapdThrow = hThrowMethods.mount(hThrowMethods.entryById('kode-tapd-links').component, p1)
+  const drawTapdThrowAction = hThrowMethods.mount(hThrowMethods.actionByKey('kode-tapd-links').component, p1)
+  let tree = drawTapdThrow(), actionTree = drawTapdThrowAction()
+  assert.equal(headerMenu(actionTree).props.selectedId, 'all')
+  selectHeaderItem(actionTree, 'bug')
+  tree = drawTapdThrow(p2); actionTree = drawTapdThrowAction(p2)
+  assert.equal(headerMenu(actionTree).props.selectedId, 'bug', 'in-memory sync preserves selection even when localStorage.setItem throws')
   assert.deepEqual(findAll(tree, n => n.type === 'a').map(textOf), ['缺陷一'])
-  drawTapdThrow.unmount()
+  drawTapdThrow.unmount(); drawTapdThrowAction.unmount()
   hThrowMethods.restore()
 
   // Case 3: accessing global localStorage getter itself throws SecurityError -> falls back cleanly without throwing.
   const hThrowGetter = createHarness({ fetch: makePanelFetch(), localStorageThrows: true })
-  const drawTapdGetter = hThrowGetter.mount(hThrowGetter.entryById('kode-tapd-links').component, {
-    sessionId: 'sess-1',
-    useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
-    renderFactorySlot: () => null,
-  })
-  tree = drawTapdGetter()
-  assert.equal(tapdPill(tree, 'all').props['aria-pressed'], true)
-  tapdPill(tree, 'task').props.onClick()
-  tree = drawTapdGetter()
-  assert.equal(tapdPill(tree, 'task').props['aria-pressed'], true)
-  drawTapdGetter.unmount()
+  const drawTapdGetter = hThrowGetter.mount(hThrowGetter.entryById('kode-tapd-links').component, p1)
+  const drawTapdGetterAction = hThrowGetter.mount(hThrowGetter.actionByKey('kode-tapd-links').component, p1)
+  tree = drawTapdGetter(); actionTree = drawTapdGetterAction()
+  assert.equal(headerMenu(actionTree).props.selectedId, 'all')
+  selectHeaderItem(actionTree, 'task')
+  tree = drawTapdGetter(); actionTree = drawTapdGetterAction()
+  assert.equal(headerMenu(actionTree).props.selectedId, 'task')
+  drawTapdGetter.unmount(); drawTapdGetterAction.unmount()
   hThrowGetter.restore()
 
   // Case 4: read-only storage (getItem returns null, setItem throws) keeps in-memory state across 1 -> 0 -> 1 remount.
@@ -1559,24 +1574,18 @@ test('falls back safely on invalid persisted filter values and throwing localSto
     setItem() { throw new Error('QuotaExceededError: read-only storage') },
   }
   const hReadOnly = createHarness({ fetch: makePanelFetch(), localStorage: readOnlyStorage })
-  const drawRo1 = hReadOnly.mount(hReadOnly.entryById('kode-tapd-links').component, {
-    sessionId: 'sess-1',
-    useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
-    renderFactorySlot: () => null,
-  })
-  tree = drawRo1()
-  tapdPill(tree, 'bug').props.onClick()
-  tree = drawRo1()
-  assert.equal(tapdPill(tree, 'bug').props['aria-pressed'], true)
-  drawRo1.unmount()
-  const drawRo2 = hReadOnly.mount(hReadOnly.entryById('kode-tapd-links').component, {
-    sessionId: 'sess-2',
-    useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
-    renderFactorySlot: () => null,
-  })
-  tree = drawRo2()
-  assert.equal(tapdPill(tree, 'bug').props['aria-pressed'], true, 'remounting after setItem failure preserves in-memory selection')
-  drawRo2.unmount()
+  const drawRo1 = hReadOnly.mount(hReadOnly.entryById('kode-tapd-links').component, p1)
+  const drawRo1Action = hReadOnly.mount(hReadOnly.actionByKey('kode-tapd-links').component, p1)
+  tree = drawRo1(); actionTree = drawRo1Action()
+  selectHeaderItem(actionTree, 'bug')
+  tree = drawRo1(); actionTree = drawRo1Action()
+  assert.equal(headerMenu(actionTree).props.selectedId, 'bug')
+  drawRo1.unmount(); drawRo1Action.unmount()
+  const drawRo2 = hReadOnly.mount(hReadOnly.entryById('kode-tapd-links').component, p2)
+  const drawRo2Action = hReadOnly.mount(hReadOnly.actionByKey('kode-tapd-links').component, p2)
+  tree = drawRo2(); actionTree = drawRo2Action()
+  assert.equal(headerMenu(actionTree).props.selectedId, 'bug', 'remounting after setItem failure preserves in-memory selection')
+  drawRo2.unmount(); drawRo2Action.unmount()
   hReadOnly.restore()
 })
 
@@ -1615,10 +1624,7 @@ test('resyncs latest localStorage values on 0->1 subscribe (window B mounts afte
     if (str.startsWith('/api/kode/tapd-metadata')) return Promise.resolve(response(200, { rows: [] }))
     return Promise.resolve(response(200, {}))
   }
-  const botPills = root => findAll(root, n => n.type === 'button' && /\bkode-kanban-pill\b/.test(n.props?.className ?? ''))
-  const botPillByPrefix = (root, prefix) => botPills(root).find(btn => textOf(btn).startsWith(prefix))
   const botRowLabels = root => findAll(root, n => n.props?.['data-row-part'] === 'content').map(textOf)
-  const tapdPill = (root, key) => findAll(root, n => n.type === 'button' && n.props?.['data-tapd-filter'] === key)[0]
 
   // Scenario 1: Window B loads BEFORE Window A writes to localStorage (right panel not mounted yet in B).
   const winB = createHarness({ fetch: makePanelFetch(), localStorage: storage })
@@ -1628,28 +1634,29 @@ test('resyncs latest localStorage values on 0->1 subscribe (window B mounts afte
 
   // Window B now mounts its right panel (0 -> 1 subscribe): must immediately resync from localStorage.
   const mountWinB = async () => {
+    const tapdProps = { sessionId: 'sess-1', useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined, renderFactorySlot: () => null }
     const seed = winB.mount(winB.entryById('kode-bot-sessions').component, { sessionId: 'sess-bot-a', renderFactorySlot: () => null })
     const drawBoard = winB.mount(winB.entryById('kode-bot-board').component, { sessionId: 'sess-bot-a', renderFactorySlot: () => null })
-    const drawTapd = winB.mount(winB.entryById('kode-tapd-links').component, {
-      sessionId: 'sess-1',
-      useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
-      renderFactorySlot: () => null,
-    })
-    seed(); drawBoard(); drawTapd()
+    const drawBoardAction = winB.mount(winB.actionByKey('kode-bot-board').component, { sessionId: 'sess-bot-a' })
+    const drawTapd = winB.mount(winB.entryById('kode-tapd-links').component, tapdProps)
+    const drawTapdAction = winB.mount(winB.actionByKey('kode-tapd-links').component, tapdProps)
+    seed(); drawBoard(); drawBoardAction(); drawTapd(); drawTapdAction()
     winB.flushTimeouts(); await flush(); await flush()
     return {
       drawBoard,
+      drawBoardAction,
       drawTapd,
-      unmount() { seed.unmount(); drawBoard.unmount(); drawTapd.unmount() },
+      drawTapdAction,
+      unmount() { seed.unmount(); drawBoard.unmount(); drawBoardAction.unmount(); drawTapd.unmount(); drawTapdAction.unmount() },
     }
   }
 
   let mounted = await mountWinB()
-  let boardTree = mounted.drawBoard()
-  let tapdTree = mounted.drawTapd()
-  assert.equal(botPillByPrefix(boardTree, '进行中').props['aria-pressed'], true, 'window B syncs botBoard on 0->1 subscribe')
+  let boardTree = mounted.drawBoard(), boardAction = mounted.drawBoardAction()
+  let tapdTree = mounted.drawTapd(), tapdAction = mounted.drawTapdAction()
+  assert.equal(headerMenu(boardAction).props.selectedId, 'in_progress', 'window B syncs botBoard on 0->1 subscribe')
   assert.deepEqual(botRowLabels(boardTree), ['进行中项'])
-  assert.equal(tapdPill(tapdTree, 'bug').props['aria-pressed'], true, 'window B syncs tapd on 0->1 subscribe')
+  assert.equal(headerMenu(tapdAction).props.selectedId, 'bug', 'window B syncs tapd on 0->1 subscribe')
   assert.deepEqual(findAll(tapdTree, n => n.type === 'a').map(textOf), ['缺陷条目'])
 
   // Unmount Window B right panel (1 -> 0), Window A updates again while B is unmounted, then B remounts (0 -> 1).
@@ -1657,43 +1664,41 @@ test('resyncs latest localStorage values on 0->1 subscribe (window B mounts afte
   storage.setItem('kode.panel.filter.botBoard', 'waiting')
   storage.setItem('kode.panel.filter.tapd', 'story')
   mounted = await mountWinB()
-  boardTree = mounted.drawBoard()
-  tapdTree = mounted.drawTapd()
-  assert.equal(botPillByPrefix(boardTree, '计划').props['aria-pressed'], true, 'window B resyncs botBoard after 1->0->1 remount')
+  boardTree = mounted.drawBoard(); boardAction = mounted.drawBoardAction()
+  tapdTree = mounted.drawTapd(); tapdAction = mounted.drawTapdAction()
+  assert.equal(headerMenu(boardAction).props.selectedId, 'waiting', 'window B resyncs botBoard after 1->0->1 remount')
   assert.deepEqual(botRowLabels(boardTree), ['计划中项'])
-  assert.equal(tapdPill(tapdTree, 'story').props['aria-pressed'], true, 'window B resyncs tapd after 1->0->1 remount')
+  assert.equal(headerMenu(tapdAction).props.selectedId, 'story', 'window B resyncs tapd after 1->0->1 remount')
   assert.deepEqual(findAll(tapdTree, n => n.type === 'a').map(textOf), ['需求条目'])
 
   // Scenario 2a: storage event with newValue: null (removeItem on single key) resets only that board.
   storage.removeItem('kode.panel.filter.tapd')
   winB.dispatchWindowEvent('storage', { key: 'kode.panel.filter.tapd', newValue: null })
-  boardTree = mounted.drawBoard()
-  tapdTree = mounted.drawTapd()
-  assert.equal(tapdPill(tapdTree, 'all').props['aria-pressed'], true, 'newValue:null resets tapd to 全部')
+  boardTree = mounted.drawBoard(); boardAction = mounted.drawBoardAction()
+  tapdTree = mounted.drawTapd(); tapdAction = mounted.drawTapdAction()
+  assert.equal(headerMenu(tapdAction).props.selectedId, 'all', 'newValue:null resets tapd to 全部')
   assert.equal(findAll(tapdTree, n => n.type === 'a').length, 3)
-  assert.equal(botPillByPrefix(boardTree, '计划').props['aria-pressed'], true, 'botBoard unaffected by tapd key removal')
+  assert.equal(headerMenu(boardAction).props.selectedId, 'waiting', 'botBoard unaffected by tapd key removal')
 
   // Scenario 2b: storage event with key: null (localStorage.clear()) resets both boards to defaults (全部).
-  tapdPill(tapdTree, 'task').props.onClick()
-  tapdTree = mounted.drawTapd()
-  assert.equal(tapdPill(tapdTree, 'task').props['aria-pressed'], true)
+  selectHeaderItem(tapdAction, 'task')
+  tapdTree = mounted.drawTapd(); tapdAction = mounted.drawTapdAction()
+  assert.equal(headerMenu(tapdAction).props.selectedId, 'task')
   storage.clear()
   winB.dispatchWindowEvent('storage', { key: null, newValue: null })
-  boardTree = mounted.drawBoard()
-  tapdTree = mounted.drawTapd()
-  const botAllPill = botPills(boardTree).find(p => p.props['data-bot-board-filter'] === 'all')
+  boardTree = mounted.drawBoard(); boardAction = mounted.drawBoardAction()
+  tapdTree = mounted.drawTapd(); tapdAction = mounted.drawTapdAction()
   assert.equal(boardTree.props['data-bot-board-filter'], 'all')
-  assert.equal(botAllPill.props['aria-pressed'], true, 'key:null clears botBoard filter to 全部')
-  assert.ok(botPills(boardTree).filter(p => p !== botAllPill).every(p => p.props['aria-pressed'] === false))
+  assert.equal(headerMenu(boardAction).props.selectedId, 'all', 'key:null clears botBoard filter to 全部')
   assert.equal(botRowLabels(boardTree).length, 3)
-  assert.equal(tapdPill(tapdTree, 'all').props['aria-pressed'], true, 'key:null clears tapd filter to 全部')
+  assert.equal(headerMenu(tapdAction).props.selectedId, 'all', 'key:null clears tapd filter to 全部')
   assert.equal(findAll(tapdTree, n => n.type === 'a').length, 3)
 
   mounted.unmount()
   winB.restore()
 })
 
-test('renders 伙伴看板 with 全部 filter chip aligned to TAPD across loading, counts, toggle/re-click, empty status, persistence, and i18n', async () => {
+test('renders 伙伴看板 with Plan C header filter aligned to TAPD across loading, counts, toggle/re-click, empty status, persistence, and i18n', async () => {
   const storage = makeStorage()
   const botsFixture = {
     bots: [
@@ -1750,36 +1755,35 @@ test('renders 伙伴看板 with 全部 filter chip aligned to TAPD across loadin
     return Promise.resolve(response(200, {}))
   }
 
-  const pills = root => findAll(root, n => n.type === 'button' && n.props && 'data-bot-board-filter' in n.props)
-  const pillByKey = (root, key) => pills(root).find(p => p.props['data-bot-board-filter'] === key)
   const rowLabels = root => findAll(root, n => n.props?.['data-row-part'] === 'content').map(textOf)
 
   const h1 = createHarness({ fetch: makePanelFetch(), localStorage: storage })
   const BotSessionsSection = h1.entryById('kode-bot-sessions').component
   const BotBoard = h1.entryById('kode-bot-board').component
+  const BotBoardAction = h1.actionByKey('kode-bot-board').component
   const drawSeed = h1.mount(BotSessionsSection, { sessionId: 'sess-bot-a', renderFactorySlot: () => null })
   const drawBoard = h1.mount(BotBoard, {
     sessionId: 'sess-bot-a',
     renderFactorySlot: (_name, props) => ({ type: 'button', props: { type: 'button', 'data-fold': '' }, children: [props.label] }),
   })
-  drawSeed()
-  drawBoard()
+  const drawAction = h1.mount(BotBoardAction, { sessionId: 'sess-bot-a' })
+  drawSeed(); drawBoard(); drawAction()
   h1.flushTimeouts()
   await flush()
 
   // 1. Before watchData resolves: 全部 and all 3 statuses show "—", aria-busy=true, and 全部 is default active.
   let tree = drawBoard()
+  let actionTree = drawAction()
   assert.equal(tree.props.className, 'kode-session-bot-board')
   assert.equal(tree.props['aria-busy'], true)
   assert.equal(tree.props['data-bot-board-filter'], 'all')
-  const filterBar = findOne(tree, n => n.props?.role === 'group' && n.props?.['aria-label'] === '按看板状态筛选')
-  assert.ok(filterBar, '伙伴看板 filter bar exposes role=group and accessible label')
-  assert.equal(filterBar.props.className, 'kode-session-bot-counts')
-  assert.deepEqual(pills(tree).map(p => [p.props['data-bot-board-filter'], textOf(p), p.props['aria-pressed'], p.props.className]), [
-    ['all', '全部 —', true, 'kode-kanban-pill is-filter-btn is-slate'],
-    ['needs_user', '待处理 —', false, 'kode-kanban-pill is-filter-btn is-amber'],
-    ['in_progress', '进行中 —', false, 'kode-kanban-pill is-filter-btn is-blue'],
-    ['waiting', '计划 —', false, 'kode-kanban-pill is-filter-btn is-slate'],
+  assert.equal(headerMenu(actionTree).props.selectedId, 'all')
+  assert.equal(headerDots(actionTree).length, 0, 'loading state renders no micro-dots')
+  assert.deepEqual(headerItems(actionTree).map(item => [item.id, textOf(item.label), item.icon.props.className]), [
+    ['all', '全部—', 'kode-board-menu-dot is-slate'],
+    ['needs_user', '待处理—', 'kode-board-menu-dot is-amber'],
+    ['in_progress', '进行中—', 'kode-board-menu-dot is-blue'],
+    ['waiting', '计划—', 'kode-board-menu-dot is-violet'],
   ])
 
   // 2. Resolve watchData: 全部 = 5 (待处理 2 + 进行中 1 + 计划 2), visibleLimit=3 folds remaining 2 items.
@@ -1787,125 +1791,107 @@ test('renders 伙伴看板 with 全部 filter chip aligned to TAPD across loadin
   resolveWatches(response(200, watchesFixture))
   await flush()
   await flush()
-  tree = drawBoard()
+  tree = drawBoard(); actionTree = drawAction()
   assert.equal(tree.props['aria-busy'], undefined)
   assert.equal(tree.props['data-bot-board-filter'], 'all')
-  assert.deepEqual(pills(tree).map(p => [p.props['data-bot-board-filter'], textOf(p), p.props['aria-pressed'], p.props.className]), [
-    ['all', '全部 5', true, 'kode-kanban-pill is-filter-btn is-slate'],
-    ['needs_user', '待处理 2', false, 'kode-kanban-pill is-filter-btn is-amber'],
-    ['in_progress', '进行中 1', false, 'kode-kanban-pill is-filter-btn is-blue'],
-    ['waiting', '计划 2', false, 'kode-kanban-pill is-filter-btn is-slate'],
+  assert.deepEqual(headerDots(actionTree).map(d => d.props.title), ['待处理 2', '进行中 1', '计划 2'])
+  assert.deepEqual(headerItems(actionTree).map(item => [item.id, textOf(item.label), item.icon.props.className]), [
+    ['all', '全部5', 'kode-board-menu-dot is-slate'],
+    ['needs_user', '待处理2', 'kode-board-menu-dot is-amber'],
+    ['in_progress', '进行中1', 'kode-board-menu-dot is-blue'],
+    ['waiting', '计划2', 'kode-board-menu-dot is-violet'],
   ])
   assert.deepEqual(rowLabels(tree), ['确认发布', '每日巡检', '执行构建'])
 
-  // 3. Re-clicking 全部 while already active keeps 全部 pressed and persists ''.
-  pillByKey(tree, 'all').props.onClick()
-  tree = drawBoard()
+  // 3. Re-selecting 全部 while already active keeps 全部 active and persists ''.
+  selectHeaderItem(actionTree, 'all')
+  tree = drawBoard(); actionTree = drawAction()
   assert.equal(tree.props['data-bot-board-filter'], 'all')
-  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true)
+  assert.equal(headerMenu(actionTree).props.selectedId, 'all')
   assert.equal(storage.getItem('kode.panel.filter.botBoard'), '')
   assert.deepEqual(rowLabels(tree), ['确认发布', '每日巡检', '执行构建'])
 
-  // 4. Switch across 待处理 -> 进行中 -> 计划, then click 全部 to return and verify persistence ''.
-  pillByKey(tree, 'needs_user').props.onClick()
-  tree = drawBoard()
+  // 4. Switch across 待处理 -> 进行中 -> 计划 (Iris Violet!), then click 全部 to return and verify persistence ''.
+  selectHeaderItem(actionTree, 'needs_user')
+  tree = drawBoard(); actionTree = drawAction()
   assert.equal(tree.props['data-bot-board-filter'], 'needs_user')
-  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], false)
-  assert.equal(pillByKey(tree, 'needs_user').props['aria-pressed'], true)
+  assert.equal(headerMenu(actionTree).props.selectedId, 'needs_user')
+  assert.match(headerTrigger(actionTree).props.className, /\bis-amber\b/)
   assert.equal(storage.getItem('kode.panel.filter.botBoard'), 'needs_user')
   assert.deepEqual(rowLabels(tree), ['确认发布', '每日巡检'])
 
-  pillByKey(tree, 'in_progress').props.onClick()
-  tree = drawBoard()
+  selectHeaderItem(actionTree, 'in_progress')
+  tree = drawBoard(); actionTree = drawAction()
   assert.equal(tree.props['data-bot-board-filter'], 'in_progress')
-  assert.equal(pillByKey(tree, 'needs_user').props['aria-pressed'], false)
-  assert.equal(pillByKey(tree, 'in_progress').props['aria-pressed'], true)
+  assert.equal(headerMenu(actionTree).props.selectedId, 'in_progress')
+  assert.match(headerTrigger(actionTree).props.className, /\bis-blue\b/)
   assert.equal(storage.getItem('kode.panel.filter.botBoard'), 'in_progress')
   assert.deepEqual(rowLabels(tree), ['执行构建'])
 
-  pillByKey(tree, 'waiting').props.onClick()
-  tree = drawBoard()
+  selectHeaderItem(actionTree, 'waiting')
+  tree = drawBoard(); actionTree = drawAction()
   assert.equal(tree.props['data-bot-board-filter'], 'waiting')
-  assert.equal(pillByKey(tree, 'in_progress').props['aria-pressed'], false)
-  assert.equal(pillByKey(tree, 'waiting').props['aria-pressed'], true)
+  assert.equal(headerMenu(actionTree).props.selectedId, 'waiting')
+  assert.match(headerTrigger(actionTree).props.className, /\bis-violet\b/, '计划 uses distinct Iris Violet tone instead of Slate')
   assert.equal(storage.getItem('kode.panel.filter.botBoard'), 'waiting')
   assert.deepEqual(rowLabels(tree), ['等待联调', '整理文档'])
 
-  // Click 全部 -> restores all items, highlights 全部, and persists '' to localStorage.
-  pillByKey(tree, 'all').props.onClick()
-  tree = drawBoard()
+  // Select 全部 -> restores all items, highlights 全部, and persists '' to localStorage.
+  selectHeaderItem(actionTree, 'all')
+  tree = drawBoard(); actionTree = drawAction()
   assert.equal(tree.props['data-bot-board-filter'], 'all')
-  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true)
-  assert.equal(pillByKey(tree, 'waiting').props['aria-pressed'], false)
+  assert.equal(headerMenu(actionTree).props.selectedId, 'all')
   assert.equal(storage.getItem('kode.panel.filter.botBoard'), '')
   assert.deepEqual(rowLabels(tree), ['确认发布', '每日巡检', '执行构建'])
 
-  // 5. Clicking an active status chip a second time toggles off back to 全部 (identical to TAPD).
-  pillByKey(tree, 'in_progress').props.onClick()
-  tree = drawBoard()
-  assert.equal(pillByKey(tree, 'in_progress').props['aria-pressed'], true)
-  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], false)
-  pillByKey(tree, 'in_progress').props.onClick()
-  tree = drawBoard()
+  // 5. Re-selecting an active status option toggles off back to 全部 (identical to TAPD).
+  selectHeaderItem(actionTree, 'in_progress')
+  tree = drawBoard(); actionTree = drawAction()
+  assert.equal(headerMenu(actionTree).props.selectedId, 'in_progress')
+  selectHeaderItem(actionTree, 'in_progress')
+  tree = drawBoard(); actionTree = drawAction()
   assert.equal(tree.props['data-bot-board-filter'], 'all')
-  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true)
-  assert.equal(pillByKey(tree, 'in_progress').props['aria-pressed'], false)
+  assert.equal(headerMenu(actionTree).props.selectedId, 'all')
   assert.equal(storage.getItem('kode.panel.filter.botBoard'), '')
 
-  // 6. Empty status on sparse bot shows empty state while keeping 全部 and other pills interactive.
-  tree = drawBoard({
-    sessionId: 'sess-bot-sparse',
-    renderFactorySlot: () => null,
-  })
-  assert.deepEqual(pills(tree).map(p => [p.props['data-bot-board-filter'], textOf(p), p.props['aria-pressed']]), [
-    ['all', '全部 1', true],
-    ['needs_user', '待处理 0', false],
-    ['in_progress', '进行中 1', false],
-    ['waiting', '计划 0', false],
-  ])
-  pillByKey(tree, 'needs_user').props.onClick()
-  tree = drawBoard()
-  assert.equal(pillByKey(tree, 'needs_user').props['aria-pressed'], true)
-  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], false)
+  // 6. Sparse bot shows only non-zero micro-dot (进行中 1) and handles empty status cleanly.
+  tree = drawBoard({ sessionId: 'sess-bot-sparse', renderFactorySlot: () => null })
+  actionTree = drawAction({ sessionId: 'sess-bot-sparse' })
+  assert.deepEqual(headerDots(actionTree).map(d => d.props.title), ['进行中 1'], 'zero-count buckets are hidden from micro-dots')
+  selectHeaderItem(actionTree, 'needs_user')
+  tree = drawBoard(); actionTree = drawAction()
+  assert.equal(headerMenu(actionTree).props.selectedId, 'needs_user')
   assert.equal(rowLabels(tree).length, 0)
   assert.equal(textOf(findOne(tree, n => n.props?.className === 'kode-secondary kode-session-bot-empty')), '当前筛选状态下没有条目。')
 
   // Switch back to 全部 and verify simulated restart echoes '' -> 全部 active.
-  pillByKey(tree, 'all').props.onClick()
-  tree = drawBoard()
+  selectHeaderItem(actionTree, 'all')
+  tree = drawBoard(); actionTree = drawAction()
   assert.equal(storage.getItem('kode.panel.filter.botBoard'), '')
-  assert.equal(pillByKey(tree, 'all').props['aria-pressed'], true)
+  assert.equal(headerMenu(actionTree).props.selectedId, 'all')
   assert.deepEqual(rowLabels(tree), ['唯一进行中'])
-  drawSeed.unmount()
-  drawBoard.unmount()
+  drawSeed.unmount(); drawBoard.unmount(); drawAction.unmount()
   h1.restore()
 
   // 7. Simulated restart in English locale: both 伙伴看板 and TAPD restore '' (All) and share kodeT('全部').
   const hEn = createHarness({ fetch: makePanelFetch(), localStorage: storage, activeLocale: 'en' })
+  const enTapdProps = { sessionId: 'sess-tapd-en', useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined, renderFactorySlot: () => null }
   const drawEnSeed = hEn.mount(hEn.entryById('kode-bot-sessions').component, { sessionId: 'sess-bot-a', renderFactorySlot: () => null })
   const drawEnBoard = hEn.mount(hEn.entryById('kode-bot-board').component, { sessionId: 'sess-bot-a', renderFactorySlot: () => null })
-  const drawEnTapd = hEn.mount(hEn.entryById('kode-tapd-links').component, {
-    sessionId: 'sess-tapd-en',
-    useProjection: key => key === 'kodeTapdLinks' ? tapdLinks : undefined,
-    renderFactorySlot: () => null,
-  })
-  drawEnSeed()
-  drawEnBoard()
-  drawEnTapd()
+  const drawEnBoardAction = hEn.mount(hEn.actionByKey('kode-bot-board').component, { sessionId: 'sess-bot-a' })
+  const drawEnTapd = hEn.mount(hEn.entryById('kode-tapd-links').component, enTapdProps)
+  const drawEnTapdAction = hEn.mount(hEn.actionByKey('kode-tapd-links').component, enTapdProps)
+  drawEnSeed(); drawEnBoard(); drawEnBoardAction(); drawEnTapd(); drawEnTapdAction()
   hEn.flushTimeouts()
   await flush()
   await flush()
-  const enBoardTree = drawEnBoard()
-  const enTapdTree = drawEnTapd()
-  const enBoardAll = pillByKey(enBoardTree, 'all')
-  const enTapdAll = findOne(enTapdTree, n => n.type === 'button' && n.props?.['data-tapd-filter'] === 'all')
-  assert.equal(enBoardAll.props['aria-pressed'], true)
-  assert.equal(enTapdAll.props['aria-pressed'], true)
-  assert.equal(textOf(enBoardAll), 'All 5')
-  assert.equal(textOf(enTapdAll), 'All 2')
-  drawEnSeed.unmount()
-  drawEnBoard.unmount()
-  drawEnTapd.unmount()
+  const enBoardAction = drawEnBoardAction()
+  const enTapdAction = drawEnTapdAction()
+  assert.equal(headerMenu(enBoardAction).props.selectedId, 'all')
+  assert.equal(headerMenu(enTapdAction).props.selectedId, 'all')
+  assert.equal(textOf(headerTrigger(enBoardAction)), 'All 5▾')
+  assert.equal(textOf(headerTrigger(enTapdAction)), 'All 2▾')
+  drawEnSeed.unmount(); drawEnBoard.unmount(); drawEnBoardAction.unmount(); drawEnTapd.unmount(); drawEnTapdAction.unmount()
   hEn.restore()
 })
 

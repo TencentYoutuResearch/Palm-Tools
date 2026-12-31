@@ -266,7 +266,7 @@ test('the board retains semantic glyphs and round state dots while parent row re
 
 test('the board card filters, folds past three and hides itself when empty', () => {
   assert.match(source, /if \(watchData && !all\.length\) return null/, 'an empty board hides the whole block')
-  assert.match(source, /'aria-pressed': filter === id,[\s\S]*?onClick: \(\) => onSelectFilter\(item\.resetOnActive && filter === id \? '' : id\)/, 'the pills filter and toggle off')
+  assert.match(source, /const next = picked \? \(picked\.resetOnActive && filter === picked\.id \? '' : picked\.id\) : ''/, 'the Plan C header dropdown filters and toggles off')
   assert.match(source, /h\(PanelList, \{ key: listKey, rows, renderFactorySlot, visibleLimit, renderRow \}\)/)
   assert.match(source, /function BotSessionBoardSection[\s\S]*?h\(PanelFilterBoard, \{[\s\S]*?listKey: `\$\{cardKey\(sessionId\)\}:\$\{filter\}`,[\s\S]*?visibleLimit: 3,/)
   assert.match(source, /className: 'kode-section-icon-button', title: '打开完整看板'/)
@@ -1200,7 +1200,7 @@ test('Bug-Bot Board Fix: right-panel board rows sit in a zero-gap list, counts/e
     source.slice(source.indexOf('  function SessionPanelRow('), source.indexOf('  function SessionGitLocation(')),
     source.slice(source.indexOf('  function PanelList('), source.indexOf('  function DisclosurePanelRows(')),
     '  const cardKey = sessionId => `${transport?.current ?? \'local\'}:${sessionId}`',
-    source.slice(source.indexOf('  function BotSessionBoardSection('), source.indexOf('  function BotSessionBoardAction(')),
+    source.slice(source.indexOf('  function computeBotBoardData('), source.indexOf('  function BotSessionBoardAction(')),
     'Object.assign(globalThis, { BotSessionBoardSection })',
   ].join('\n'), scope)
 
@@ -1211,11 +1211,10 @@ test('Bug-Bot Board Fix: right-panel board rows sit in a zero-gap list, counts/e
   while (typeof boardTree?.type === 'function') boardTree = boardTree.type(boardTree.props ?? {})
   assert.equal(boardTree.props.className, 'kode-session-bot-board')
   const directChildren = boardTree.children.filter(Boolean)
-  assert.equal(directChildren.length, 2, '.kode-session-bot-board has only filter bar and list wrapper as direct flex children')
-  assert.equal(directChildren[0].props.className, 'kode-session-bot-counts')
-  assert.equal(directChildren[1].props.className, 'kode-session-bot-list')
+  assert.equal(directChildren.length, 1, '.kode-session-bot-board holds only the list wrapper in the body (Plan C filter lives in the section header)')
+  assert.equal(directChildren[0].props.className, 'kode-session-bot-list')
 
-  const listNodes = flatten(directChildren[1])
+  const listNodes = flatten(directChildren[0])
   const panelRows = listNodes.filter(node => node.props && Object.hasOwn(node.props, 'data-session-panel-row'))
   const foldBtns = listNodes.filter(node => node.props?.['data-fold-slot'] === 'conversation.session.panel.fold')
   assert.equal(panelRows.length, 3, 'visibleLimit=3 renders three task rows inside .kode-session-bot-list')
