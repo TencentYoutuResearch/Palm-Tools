@@ -41,6 +41,20 @@ export function viewEmbedConfig(extension, view, contribution, platform) {
   return { platform, localDsh, drag: contribution?.drag_region ?? null, attributes }
 }
 const sameBounds = (a, b) => Boolean(a && b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height)
+const DEFAULT_WINDOW_TITLE = 'Kode'
+const MAX_WINDOW_TITLE_LENGTH = 120
+export function sanitizeWindowTitle(title) {
+  if (typeof title !== 'string') return DEFAULT_WINDOW_TITLE
+  const cleaned = title
+    .replace(/[\r\n\u2028\u2029\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) return DEFAULT_WINDOW_TITLE
+  const chars = Array.from(cleaned)
+  return chars.length > MAX_WINDOW_TITLE_LENGTH
+    ? `${chars.slice(0, MAX_WINDOW_TITLE_LENGTH - 1).join('').trimEnd()}…`
+    : cleaned
+}
 const key = (extension, view) => JSON.stringify([extension, view])
 const DEFAULT_HIDE_DEBOUNCE_MS = 32
 // Views of this extension share one backend whose port changes on restart.
@@ -219,6 +233,7 @@ export class Views {
     const current = {
       extension,
       name: view,
+      localDsh: config.localDsh,
       view: native,
       origin: url.origin,
       url: resolved.url,
@@ -244,11 +259,17 @@ export class Views {
       const resume = () => {
         if (!contents.isDestroyed()) contents.send('kode:system-resume')
       }
+      const onPageTitleUpdated = (_event, title) => {
+        if (this.destroyed || !current.visible || this.window.isDestroyed?.()) return
+        if (typeof this.window.setTitle === 'function') this.window.setTitle(sanitizeWindowTitle(title))
+      }
       contents.on('dom-ready', updatePower)
+      contents.on('page-title-updated', onPageTitleUpdated)
       powerMonitor.on('resume', resume)
       powerMonitor.on('on-battery', updatePower)
       powerMonitor.on('on-ac', updatePower)
       contents.once('destroyed', () => {
+        contents.off('page-title-updated', onPageTitleUpdated)
         powerMonitor.off('on-battery', updatePower)
         powerMonitor.off('on-ac', updatePower)
         powerMonitor.off('resume', resume)
@@ -440,6 +461,10 @@ export class Views {
     if (shouldRestack) {
       current.view.setVisible(true)
       this.window.contentView.addChildView(current.view)
+    }
+    if (current.localDsh && !wasVisible && !this.destroyed && !this.window.isDestroyed?.() && !current.view.webContents.isDestroyed()) {
+      const title = typeof current.view.webContents.getTitle === 'function' ? current.view.webContents.getTitle() : ''
+      if (typeof this.window.setTitle === 'function') this.window.setTitle(sanitizeWindowTitle(title))
     }
     if (restack || initial || !wasVisible) {
       const now = this.now()

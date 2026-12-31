@@ -2974,6 +2974,7 @@
   }
 
   $effect(() => {
+    if (extImmersive) return
     const arr = $tabs
     const id = $activeId
     const idx = arr.findIndex((t) => t.id === id)

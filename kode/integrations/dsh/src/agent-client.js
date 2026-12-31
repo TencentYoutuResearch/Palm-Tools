@@ -79,6 +79,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include session-images-view.js
   // @include session-messaging.js
   // @include session-panel.js
+  // @include window-title.js
   // @include subagents-pill.js
   // @include remote-device-conversation.js
   // @include git-changes.js
@@ -94,6 +95,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-external-open-notice' }, ExternalOpenNotice))
     installKodeImageZoom(ctx)
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-avatar-dialog' }, AvatarDialog))
+    ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-window-title', inject: () => ({ slots: ctx.slots }) }, WindowTitleSync))
     ctx.inject(['kodeTransport'], scope => {
       if (!scope.kodeTransport) return
       transport = scope.kodeTransport

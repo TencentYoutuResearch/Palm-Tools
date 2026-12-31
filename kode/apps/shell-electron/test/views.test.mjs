@@ -66,9 +66,11 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
       this.loadedUrls = []
       this.mainFrame = { url: '' }
       this.session = extensionSession
+      this.title = ''
     }
     isDestroyed() { return this.destroyed }
     close() { this.destroyed = true; this.emit('destroyed') }
+    getTitle() { return this.title }
     send(channel, value) { calls.push([channel, value]) }
     setWindowOpenHandler(fn) { this.windowOpenHandler = fn }
     async executeJavaScript(script) {
@@ -103,7 +105,14 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
     }
   }
 
+  let windowDestroyed = false
+  const windowTitles = []
   const window = {
+    isDestroyed: () => windowDestroyed,
+    setTitle(next) {
+      windowTitles.push(next)
+      calls.push(['setTitle', next])
+    },
     contentView: {
       addChildView(view) { calls.push(['addChildView', createdViews.indexOf(view)]) },
       removeChildView(view) { calls.push(['removeChildView', createdViews.indexOf(view)]) },
@@ -183,8 +192,8 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
     StableOrigin: class { constructor() { throw new Error('Tests inject dshOrigin') } },
   }
 
-  const { Views } = compileFunction(
-    `${body}\nreturn { Views, extensionUrl, viewBounds }`,
+  const { Views, sanitizeWindowTitle } = compileFunction(
+    `${body}\nreturn { Views, extensionUrl, viewBounds, sanitizeWindowTitle }`,
     Object.keys(mocks),
   )(...Object.values(mocks))
 
@@ -208,8 +217,11 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
 
   return {
     views,
+    sanitizeWindowTitle,
     dshOrigin,
     setBackend: url => { backendUrl = url },
+    setWindowDestroyed: flag => { windowDestroyed = Boolean(flag) },
+    windowTitles,
     powerMonitor: mocks.powerMonitor,
     events,
     calls,
@@ -1023,4 +1035,93 @@ test('DSH crash recovery ignores stale exits, coalesces, rebinds direct guards a
   h.views.close(record)
   t.mock.timers.tick(10000)
   assert.equal(h.getResolveCount(), 4)
+})
+
+test('sanitizeWindowTitle cleans control characters, trims, truncates to 120 chars, and falls back to Kode', () => {
+  const h = createHarness()
+  const { sanitizeWindowTitle } = h
+  assert.equal(sanitizeWindowTitle(undefined), 'Kode')
+  assert.equal(sanitizeWindowTitle(null), 'Kode')
+  assert.equal(sanitizeWindowTitle(''), 'Kode')
+  assert.equal(sanitizeWindowTitle('   \r\n\t\x00\x1f\x7f  '), 'Kode')
+  assert.equal(sanitizeWindowTitle('  Bug\nFix\r\tTitle\x07  '), 'Bug Fix Title')
+  assert.equal(sanitizeWindowTitle('Cindy'), 'Cindy')
+  const exact = 'a'.repeat(120)
+  assert.equal(sanitizeWindowTitle(exact), exact)
+  const long = 'b'.repeat(130)
+  const truncated = sanitizeWindowTitle(long)
+  assert.equal(Array.from(truncated).length, 120)
+  assert.equal(truncated, `${'b'.repeat(119)}…`)
+  // Surrogate pairs are truncated by code point, never split in half.
+  const emojiLong = '🚀'.repeat(125)
+  const emojiTruncated = sanitizeWindowTitle(emojiLong)
+  assert.equal(Array.from(emojiTruncated).length, 120)
+  assert.equal(emojiTruncated, `${'🚀'.repeat(119)}…`)
+})
+
+test('DSH view syncs page-title-updated only while visible and re-syncs getTitle when shown again', async t => {
+  const h = createHarness({ hideDebounceMs: 0 })
+  t.after(() => h.views.destroy())
+
+  await h.views.show({
+    extension: 'kode.new-ui',
+    view: 'dsh',
+    rect: { x: 0, y: 0, width: 1000, height: 700 },
+  })
+  const wc = h.createdViews[0].webContents
+  // Initial show syncs empty title -> 'Kode'.
+  assert.deepEqual(h.windowTitles, ['Kode'])
+
+  // While visible, page-title-updated forwards sanitized title to window.setTitle.
+  wc.title = 'Bug-macOS\nTitle · Bob'
+  wc.emit('page-title-updated', {}, wc.title)
+  assert.deepEqual(h.windowTitles, ['Kode', 'Bug-macOS Title · Bob'])
+
+  // Geometry-only show while already visible does not redundantly overwrite title.
+  await h.views.show({
+    extension: 'kode.new-ui',
+    view: 'dsh',
+    rect: { x: 0, y: 0, width: 1200, height: 800 },
+  })
+  assert.deepEqual(h.windowTitles, ['Kode', 'Bug-macOS Title · Bob'])
+
+  // While hidden (e.g. switched to TUI), page-title-updated must NOT touch window.setTitle.
+  h.views.hide('kode.new-ui', 'dsh', { immediate: true })
+  wc.title = 'Cindy'
+  wc.emit('page-title-updated', {}, 'Cindy')
+  assert.deepEqual(h.windowTitles, ['Kode', 'Bug-macOS Title · Bob'])
+
+  // Switching back to DSH syncs contents.getTitle() immediately.
+  await h.views.show({
+    extension: 'kode.new-ui',
+    view: 'dsh',
+    rect: { x: 0, y: 0, width: 1200, height: 800 },
+  })
+  assert.deepEqual(h.windowTitles, ['Kode', 'Bug-macOS Title · Bob', 'Cindy'])
+
+  // Guarded when window is destroyed.
+  h.setWindowDestroyed(true)
+  wc.emit('page-title-updated', {}, 'Should Ignore')
+  assert.deepEqual(h.windowTitles, ['Kode', 'Bug-macOS Title · Bob', 'Cindy'])
+
+  // Closing the view unregisters the page-title-updated listener.
+  assert.equal(wc.listenerCount('page-title-updated'), 1)
+  h.views.close(h.views.get('kode.new-ui', 'dsh'))
+  assert.equal(wc.listenerCount('page-title-updated'), 0)
+})
+
+test('non-DSH extension views do not sync page-title-updated or overwrite window title on show', async t => {
+  const h = createHarness({ hideDebounceMs: 0 })
+  t.after(() => h.views.destroy())
+
+  await h.views.show({
+    extension: 'kode.team',
+    view: 'team',
+    rect: { x: 0, y: 0, width: 800, height: 600 },
+  })
+  const wc = h.createdViews[0].webContents
+  assert.equal(wc.listenerCount('page-title-updated'), 0)
+  wc.title = 'Team Channel'
+  wc.emit('page-title-updated', {}, 'Team Channel')
+  assert.deepEqual(h.windowTitles, [])
 })
