@@ -92,9 +92,9 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     return `${Math.max(200, Math.round(track - 44))}px`
   }
   function installFloatingSidebarWidthSync(ctx) {
-    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return
+    if (typeof document === 'undefined' || typeof document.querySelector !== 'function' || typeof MutationObserver === 'undefined') return
     ctx.effect(() => {
-      if (document.documentElement?.getAttribute('data-kode-platform') !== 'macos') return
+      if (document.documentElement?.hasAttribute?.('data-windows-titlebar')) return
       const FRAME_SELECTOR = '[data-slot="root"] > [class$="_frame"]'
       let frame = null, frameObserver = null, mountObserver = null
       const sync = () => {

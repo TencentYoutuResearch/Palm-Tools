@@ -31,7 +31,7 @@ function extractPartnerTopbarCss() {
 }
 
 function extractMacosHeaderCss() {
-  const start = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] {')
+  const start = stylesSource.indexOf('html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"] {')
   const end = stylesSource.indexOf('html[data-kode-platform=macos] [data-sidebar-drawer] > [data-shell-leading]', start)
   assert.ok(start >= 0 && end > start, 'styles.js contains the macOS header and content chrome rules')
   const lineageStart = stylesSource.indexOf('.kode-lineage-parent{')
@@ -356,9 +356,9 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.match(css, /\.kode-bot-settings-view\{[^}]*height:auto;[^}]*overflow:visible;/, 'removes nested scroll container on .kode-bot-settings-view to eliminate double sticky offset')
   assert.match(css, /\.kode-bot-settings-topbar\{[^}]*top:4px;/, 'pins .kode-bot-settings-topbar at top:4px inside padded scrollport')
   assert.match(css, /\[data-conversation-scroll\] \[data-chat-aside\] \[data-session-panel\]\{[^}]*top:0;/, 'removes double top offset on [data-session-panel] inside sticky [data-chat-aside]')
-  assert.match(css, /\[data-sidebar-collapsed\]:not\(\[data-sidebar-drawer\]\):has\(> \[class\$="_sidebarCol"\]\) > \[class\$="_centerCol"\] :is\(\[data-phase\],\[data-phase\] > \[data-slot="conversation\.header"\]\) > header\[data-window-drag\]:has\(\[data-kode-partner-topbar\]\)\{[^}]*padding-inline-start:var\(--kode-float-topbar-left,126px\);/, 'Option 1 collapsed topbar left island shifts to 126px beside stationary ◧ toggle')
-  assert.match(stylesSource, /--kode-float-sidebar-width:var\(--kode-float-sidebar-expanded-width,236px\);[\s\S]*--kode-float-topbar-left:calc\(var\(--kode-float-sidebar-width\) \+ 20px\);[\s\S]*--kode-float-sidebar-width:52px;[\s\S]*--kode-float-topbar-left:126px;/, 'Option 1 + Bug #4 floating glass sidebar derives expanded width from --kode-float-sidebar-expanded-width (default 236px <-> 52px) and shifts topbar left 256px <-> 126px')
-  assert.match(stylesSource, /\[data-sidebar-toggle\]\s*\{[^}]*position:fixed;[^}]*left:82px;[^}]*top:7px;[^}]*width:34px;[^}]*height:34px;[^}]*border-radius:11px;/, 'Option 1 fixes ◧ toggle at left:82px top:7px (34x34, radius 11px) with zero jump')
+  assert.match(css, /:has\(> \[class\$="_sidebarCol"\]\) > \[class\$="_centerCol"\] :is\(\[data-phase\],\[data-phase\] > \[data-slot="conversation\.header"\]\) > header\[data-window-drag\]:has\(\[data-kode-partner-topbar\]\)\{[^}]*left:var\(--kode-header-drag-start,256px\);[^}]*padding-inline-start:0;/, 'Bug #1 starts partner header at --kode-header-drag-start so HEADER never covers sidebar +/◧')
+  assert.match(stylesSource, /--kode-float-sidebar-top:8px;[\s\S]*--kode-float-sidebar-width:var\(--kode-float-sidebar-expanded-width,236px\);[\s\S]*--kode-header-drag-start:var\(--kode-float-topbar-left\);[\s\S]*--kode-float-topbar-left:72px;[\s\S]*--kode-float-sidebar-top:46px;[\s\S]*--kode-float-topbar-left:84px;/, '1-1B / 1-2 / 1-3 floating sidebar morphs 236px <-> 52px with top 8px/46px and header drag start 256px/84px/72px')
+  assert.match(stylesSource, /\[data-sidebar-toggle\]\s*\{[^}]*position:relative;[^}]*width:28px;[^}]*height:28px;[^}]*-webkit-app-region:no-drag;/, '1-1B / 1-2 / 1-3 houses ◧ toggle in-flow inside sidebar logoRow with -webkit-app-region:no-drag')
 
   const requiredKeys = ['待确认', '运行中', '委派中', '伙伴设置', '返回母会话：{name}', '视图切换', '更多工具', '更多视图与插件', '返回对话']
   const langs = messagesTable.$languages.filter(lang => lang !== 'zh')
@@ -372,7 +372,7 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
 
 test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 overlap/overflow, real lineage context-menu isolation, production BOT_SETTINGS_TABS, >=4.5:1 contrast, GPU motion fallback, and drag geometry', { skip: skipChrome, timeout: 90000 }, async () => {
   const macosCss = extractMacosHeaderCss()
-  const frameRailStart = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] {')
+  const frameRailStart = stylesSource.indexOf('html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"] {')
   const frameRailEnd = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] > [class$="_centerCol"] {', frameRailStart)
   const macosFrameRailCss = frameRailStart >= 0 && frameRailEnd > frameRailStart ? stylesSource.slice(frameRailStart, frameRailEnd) : ''
   const css = extractPartnerTopbarCss()
@@ -763,7 +763,7 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
 
 test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seamlessly to y=0 with transparent topbar and no black bar', { skip: skipChrome, timeout: 90000 }, async () => {
   const macosCss = extractMacosHeaderCss()
-  const frameRailStart = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] {')
+  const frameRailStart = stylesSource.indexOf('html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"] {')
   const frameRailEnd = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] > [class$="_centerCol"] {', frameRailStart)
   const macosFrameRailCss = frameRailStart >= 0 && frameRailEnd > frameRailStart ? stylesSource.slice(frameRailStart, frameRailEnd) : ''
   const css = extractPartnerTopbarCss()
@@ -1077,7 +1077,7 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
 
 test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light corner, F2 scroll mask & island opacity, F3 sticky chat-aside session panel, and #4 partner settings 9 tabs', { skip: skipChrome, timeout: 90000 }, async () => {
   const macosCss = extractMacosHeaderCss()
-  const frameRailStart = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] {')
+  const frameRailStart = stylesSource.indexOf('html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"] {')
   const frameRailEnd = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] > [class$="_centerCol"] {', frameRailStart)
   const macosFrameRailCss = frameRailStart >= 0 && frameRailEnd > frameRailStart ? stylesSource.slice(frameRailStart, frameRailEnd) : ''
   const css = extractPartnerTopbarCss()
@@ -1408,7 +1408,7 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
     assert.equal(collapsed.contentTopLeftRadius, '0px', '#1 (Option 1): full-bleed canvas keeps 0px radius (no seam splitting traffic lights)')
     assert.equal(collapsed.contentBorderTopWidth, '0px', '#1 (Option 1): full-bleed canvas has no top seam border')
     assert.equal(collapsed.headerTopLeftRadius, '0px', '#1 (Option 1): floating header keeps 0px radius over full-bleed wallpaper')
-    assert.equal(collapsed.leftIsland.left, 126, `#1 (Option 1): collapsed left island shifts cleanly to x=126px beside stationary ◧ toggle (left=${collapsed.leftIsland.left})`)
+    assert.equal(collapsed.leftIsland.left, 84, `#1 (Option 1 · 1-2): collapsed macOS left island shifts cleanly to x=84px after 72.4pt traffic lights (left=${collapsed.leftIsland.left})`)
     const leftCenterY = (collapsed.leftIsland.top + collapsed.leftIsland.bottom) / 2
     assert.ok(leftCenterY <= 29, `#1 (Option 1): macOS left island center (${leftCenterY}px) sits closer to traffic lights (19px) than 32px`)
 
@@ -1693,12 +1693,15 @@ test('headless Chrome: Option 1 fixed [data-sidebar-toggle] resists SidebarRoot 
       assert.equal(t.effectiveOpacity, 1, `${name}: [data-sidebar-toggle] effective ancestor-multiplied opacity stays 1 (got ${t.effectiveOpacity})`)
       assert.equal(t.transform, 'none', `${name}: [data-sidebar-toggle] transform stays none (got ${t.transform})`)
       assert.equal(t.animationName, 'none', `${name}: [data-sidebar-toggle] animationName stays none (got ${t.animationName})`)
-      assert.equal(t.left, 82, `${name}: [data-sidebar-toggle] rect.left stays strictly 82px (got ${t.left})`)
-      assert.equal(t.top, 7, `${name}: [data-sidebar-toggle] rect.top stays strictly 7px (got ${t.top})`)
     }
-    // Verify other siblings inside logoRow and root STILL fade out / rail-in normally!
-    assert.equal(phases.fading.logoRowOpacity, 1, 'fading: logoRow stays opacity 1 so fixed toggle does not fade')
-    assert.equal(phases.fading.brandOpacity, 0, 'fading: sibling .brand inside logoRow still fades out to 0')
+    // 1-1B expanded: ◧ lives inside top-right of the 236px glass card (left:8..244, top:8..44), clearing green light at x=72.4pt.
+    assert.ok(phases.normal.toggle.left >= 82 && phases.normal.toggle.left + phases.normal.toggle.width <= 244, `1-1B expanded: ◧ sits inside sidebar top-right (${JSON.stringify(phases.normal.toggle)})`)
+    assert.ok(phases.normal.toggle.top >= 8 && phases.normal.toggle.top + phases.normal.toggle.height <= 44, `1-1B expanded: ◧ sits inside 36px top chrome row (${JSON.stringify(phases.normal.toggle)})`)
+    // 1-2 collapsed: ◧ lives centered inside row 1 of the 52px vertical glass island (left:8..60, top:46+).
+    assert.ok(phases.collapsed.toggle.left >= 8 && phases.collapsed.toggle.left + phases.collapsed.toggle.width <= 60, `1-2 collapsed: ◧ sits centered inside 52px vertical island (${JSON.stringify(phases.collapsed.toggle)})`)
+    assert.ok(phases.collapsed.toggle.top >= 46 && phases.collapsed.toggle.top <= 62, `1-2 collapsed: ◧ sits in row 1 of top:46px vertical island (${JSON.stringify(phases.collapsed.toggle)})`)
+    // Verify other siblings inside root STILL fade out / rail-in normally!
+    assert.equal(phases.fading.logoRowOpacity, 1, 'fading: logoRow stays opacity 1 so in-flow toggle does not fade')
     assert.equal(phases.fading.panelListOpacity, 0, 'fading: sibling .panelList still fades out to 0')
     assert.equal(phases.railIn.panelListAnimationName, 'rail-in', 'railIn: .panelList still runs upstream rail-in animation')
   } finally {
@@ -1723,7 +1726,7 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
   const sidebarTokEnd = stylesSource.indexOf('/* S2: Activity reminders', sidebarTokStart)
   const sidebarTokCss = stylesSource.slice(sidebarTokStart, sidebarTokEnd)
 
-  const macosStart = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] {')
+  const macosStart = stylesSource.indexOf('html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"] {')
   const macosEnd = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"][data-sidebar-drawer] {', macosStart)
   assert.ok(macosStart >= 0 && macosEnd > macosStart, 'extracts real macOS floating frame + width-handle CSS from styles.js')
   const macosCss = stylesSource.slice(macosStart, macosEnd)
@@ -1762,7 +1765,7 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
     }
 
     // Production load order: kode.agent-styles mounts FIRST; upstream CSS modules mount LATER.
-    const html = `<!doctype html><html data-kode-platform="macos"><head><meta charset="utf-8"><style id="theme-tokens">
+    const html = `<!doctype html><html data-kode-embed="1" data-kode-platform="macos"><head><meta charset="utf-8"><style id="theme-tokens">
       *, *::before, *::after { box-sizing: border-box; }
       html, body { margin: 0; padding: 0; width: 1440px; height: 760px; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
       :root, body {
@@ -1975,7 +1978,7 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
           sidebarRight: +sb.right.toFixed(1),
           handleCenter: +((hd.left + hd.right) / 2).toFixed(1),
           handleDisplay: getComputedStyle(handle).display,
-          topbarLeft: parseFloat(getComputedStyle(header).paddingLeft),
+          topbarLeft: parseFloat(getComputedStyle(header).marginLeft),
           contentInset: parseFloat(getComputedStyle(scroll).paddingLeft),
           sidebarTrans: getComputedStyle(sidebar).transitionProperty,
           scrollTrans: getComputedStyle(scroll).transitionProperty,
@@ -2018,7 +2021,7 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
     assert.ok(Math.abs(dragSnap.at400.handleCenter - dragSnap.at400.sidebarRight) <= 0.5, `Bug #4 (400px): drag handle center (${dragSnap.at400.handleCenter}) aligns flush with sidebar right (${dragSnap.at400.sidebarRight})`)
     assert.equal(dragSnap.at400.topbarLeft, 376, 'Bug #4 (400px): topbar left shifts to 356+20=376px')
     assert.equal(dragSnap.collapsed.sidebarWidth, 52, 'Bug #4 collapsed: sidebar morphs to 52px')
-    assert.equal(dragSnap.collapsed.topbarLeft, 126, 'Bug #4 collapsed: topbar left stays 126px')
+    assert.equal(dragSnap.collapsed.topbarLeft, 84, 'Bug #4 collapsed (1-2 with traffic lights): header drag start shifts to 84px')
     assert.equal(dragSnap.collapsed.handleDisplay, 'none', 'Bug #4 collapsed: resize handle hidden')
     assert.equal(dragSnap.restored.sidebarWidth, 296, 'Bug #4 restored: expanding restores dragged width 296px')
 
@@ -2144,6 +2147,258 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
     assert.ok(widthSnap.collapsedDocked.lhLeft >= widthSnap.collapsedDocked.sidebarRight + 24, `Bug #6 collapsed+docked: left handle clears collapsed sidebar (${widthSnap.collapsedDocked.lhLeft} >= ${widthSnap.collapsedDocked.sidebarRight + 24})`)
     assert.equal(widthSnap.collapsedDocked.lhWidth, 10, 'Bug #6 collapsed+docked: left handle keeps full 10px hit width')
     assert.equal(widthSnap.collapsedDocked.rhWidth, 10, 'Bug #6 collapsed+docked: right handle keeps full 10px hit width')
+  } finally {
+    try { ws?.close() } catch {}
+    await chrome.close()
+  }
+})
+
+test('headless Chrome: 1-1B / 1-2 / 1-3 sidebar chrome geometry and Bug #1 Electron DOM-order app-region hit test', { skip: skipChrome, timeout: 90000 }, async () => {
+  const macosStart = stylesSource.indexOf('html[data-kode-platform=macos] :is([data-window-drag-exclude]')
+  const macosEnd = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"][data-sidebar-drawer] {', macosStart)
+  assert.ok(macosStart >= 0 && macosEnd > macosStart, 'extracts real floating sidebar & drag rules from styles.js')
+  const macosCss = stylesSource.slice(macosStart, macosEnd)
+  const topbarCss = extractPartnerTopbarCss()
+
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-11b-12-13-bug1-' })
+  let ws
+  try {
+    const targets = await fetch(`http://127.0.0.1:${chrome.port}/json/list`).then(r => r.json())
+    const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true })
+      ws.addEventListener('error', reject, { once: true })
+    })
+    let nextId = 1
+    const pending = new Map()
+    ws.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data))
+      if (!msg.id || !pending.has(msg.id)) return
+      const { resolve, reject } = pending.get(msg.id)
+      pending.delete(msg.id)
+      if (msg.error) reject(new Error(msg.error.message))
+      else resolve(msg.result)
+    })
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = nextId++
+      pending.set(id, { resolve, reject })
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+    const evaluate = async expression => {
+      const res = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+      assert.equal(res.exceptionDetails, undefined, JSON.stringify(res.exceptionDetails))
+      return res.result.value
+    }
+
+    const html = `<!doctype html><html data-kode-embed="1" data-kode-platform="macos"><head><meta charset="utf-8"><style>
+      *, *::before, *::after { box-sizing: border-box; }
+      html, body { margin: 0; padding: 0; width: 1280px; height: 720px; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+      :root, body {
+        --dsw-alias-bg-base: rgb(245, 246, 250);
+        --dsw-alias-bg-layer-1: rgb(255, 255, 255);
+        --dsw-alias-label-primary: rgb(15, 17, 21);
+        --dsw-alias-label-secondary: rgb(82, 87, 94);
+        --dsw-alias-border-l2: rgba(15, 23, 42, .12);
+        --dsw-alias-border-l3: rgba(15, 23, 42, .10);
+      }
+      body[data-ds-dark-theme] {
+        --dsw-alias-bg-base: rgb(14, 16, 22);
+        --dsw-alias-bg-layer-1: rgb(24, 27, 36);
+        --dsw-alias-label-primary: rgb(244, 246, 252);
+        --dsw-alias-label-secondary: rgb(168, 175, 189);
+        --dsw-alias-border-l2: rgba(255, 255, 255, .14);
+        --dsw-alias-border-l3: rgba(255, 255, 255, .12);
+      }
+      /* Real embed.js macOS drag rule */
+      html[data-kode-platform=macos] [data-window-drag] { -webkit-app-region: drag; }
+      html[data-kode-platform=macos] [data-window-drag] :is(button, a, input, textarea, select, [role=button], [role=tab]) { -webkit-app-region: no-drag; }
+      ${macosCss}
+      ${topbarCss}
+    </style><style id="upstream-late">
+      #root, [data-slot="root"] { width: 1280px; height: 720px; position: relative; }
+      .AppFrame_frame { position: relative; display: grid; grid-template-columns: 280px minmax(0, 1fr); width: 1280px; height: 720px; overflow: hidden; }
+      .AppFrame_centerCol { position: relative; display: flex; flex-direction: column; min-width: 0; height: 100%; }
+      .AppFrame_dragHandle { position: absolute; top: 0; bottom: 0; left: 280px; cursor: col-resize; }
+      .SidebarRoot_root { display: flex; flex-direction: column; height: 100%; }
+      .SidebarRoot_logoRow { display: flex; align-items: center; }
+      .SidebarRoot_brand { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; color: inherit; }
+      .ConvRoot_root { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; }
+      .ConvRoot_body { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; width: 100%; }
+      .ConvRoot_scrollBody { flex: 1; min-height: 0; overflow-y: auto; }
+    </style></head><body data-ds-dark-theme="true">
+      <div id="root"><div data-slot="root">
+        <div id="frame" class="AppFrame_frame">
+          <div id="sidebar-col" class="AppFrame_sidebarCol">
+            <div data-slot="sidebar" style="display:contents">
+              <div id="sb-root" class="SidebarRoot_root">
+                <div id="logo-row" class="SidebarRoot_logoRow" data-window-drag="">
+                  <button id="brand" type="button" class="SidebarRoot_brand">Kode</button>
+                  <button id="plus-btn" type="button" class="SidebarRoot_iconButton" aria-label="新建会话">+</button>
+                  <button id="toggle" type="button" data-sidebar-toggle="" class="SidebarRoot_iconButton SidebarRoot_toggle" aria-label="收起侧栏">
+                    <span class="SidebarRoot_railMark">M</span>
+                    <svg class="SidebarRoot_panelIcon" width="16" height="16" viewBox="0 0 16 16"></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div id="sidebar-handle" class="AppFrame_dragHandle" data-side="sidebar"></div>
+          <div id="center-col" class="AppFrame_centerCol">
+            <div id="conv-root" class="ConvRoot_root" data-phase="active">
+              <div data-slot="conversation.header" style="display:contents">
+                <header id="header" data-window-drag="">
+                  <div data-conversation-header-leading=""></div>
+                  <div id="partner-topbar" class="kode-pg-bar" data-kode-partner-topbar="" data-width-tier="full">
+                    <div id="left-island" class="kode-pg-island kode-pg-left" data-window-drag-exclude="">
+                      <span class="kode-pg-name">小奏 · Kode</span>
+                      <div class="kode-pg-seg"><button type="button" class="kode-pg-seg-btn is-active">对话</button><button type="button" class="kode-pg-seg-btn">设置</button></div>
+                    </div>
+                    <div id="drag-spacer" class="kode-pg-drag-spacer" data-window-drag=""></div>
+                    <div class="kode-pg-right-wrap"><div class="kode-pg-island kode-pg-tools" data-window-drag-exclude=""><button type="button" class="kode-pg-glass-btn">⋯</button></div></div>
+                  </div>
+                </header>
+              </div>
+              <div id="conv-content" class="ConvRoot_body" data-conversation-content="" data-content-phase="active" data-kode-scene="aurora">
+                <div class="ConvRoot_scrollBody" data-conversation-scroll=""></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div></div>
+      <script>
+        // Exact Electron native hit-test simulation: walk all elements in DOM order, ignoring z-index and pointer-events.
+        window.regionAt = (x, y) => {
+          let region = 'none';
+          for (const el of document.querySelectorAll('body, body *')) {
+            const val = getComputedStyle(el).getPropertyValue('-webkit-app-region');
+            if (val !== 'drag' && val !== 'no-drag') continue;
+            for (const r of el.getClientRects()) {
+              if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) region = val;
+            }
+          }
+          return region;
+        };
+        window.measureMode = async ({ platform = 'macos', embed = true, fullscreenAttr = null, collapsed = false, headerKind = 'partner' }) => {
+          const docEl = document.documentElement;
+          if (platform) docEl.setAttribute('data-kode-platform', platform); else docEl.removeAttribute('data-kode-platform');
+          if (embed) docEl.setAttribute('data-kode-embed', '1'); else docEl.removeAttribute('data-kode-embed');
+          for (const attr of ['data-fullscreen', 'data-kode-fullscreen', 'data-kode-traffic-lights']) docEl.removeAttribute(attr);
+          if (fullscreenAttr === 'traffic-lights-false') docEl.setAttribute('data-kode-traffic-lights', 'false');
+          else if (fullscreenAttr) docEl.setAttribute(fullscreenAttr, '');
+
+          const frame = document.getElementById('frame');
+          const sbRoot = document.getElementById('sb-root');
+          const convRoot = document.getElementById('conv-root');
+          const convContent = document.getElementById('conv-content');
+          const partnerBar = document.getElementById('partner-topbar');
+          frame.toggleAttribute('data-sidebar-collapsed', collapsed);
+          sbRoot.classList.toggle('SidebarRoot_collapsed', collapsed);
+          document.getElementById('brand').style.display = collapsed ? 'none' : '';
+          document.getElementById('plus-btn').style.display = collapsed ? 'none' : '';
+          convRoot.setAttribute('data-phase', headerKind === 'hero' ? 'hero' : 'active');
+          convContent.setAttribute('data-content-phase', headerKind === 'hero' ? 'hero' : 'active');
+          partnerBar.style.display = headerKind === 'partner' ? '' : 'none';
+          if (headerKind === 'partner') partnerBar.setAttribute('data-kode-partner-topbar', '');
+          else partnerBar.removeAttribute('data-kode-partner-topbar');
+
+          document.body.offsetHeight;
+          for (const a of document.getAnimations()) a.finish();
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+          const rect = el => {
+            const b = el.getBoundingClientRect();
+            return { left: +b.left.toFixed(1), top: +b.top.toFixed(1), right: +b.right.toFixed(1), bottom: +b.bottom.toFixed(1), width: +b.width.toFixed(1), height: +b.height.toFixed(1) };
+          };
+          const sb = rect(document.getElementById('sidebar-col'));
+          const hd = rect(document.getElementById('sidebar-handle'));
+          const hdr = rect(document.getElementById('header'));
+          const leftIsland = rect(document.getElementById('left-island'));
+          const spacer = rect(document.getElementById('drag-spacer'));
+          const tog = rect(document.getElementById('toggle'));
+          const plus = rect(document.getElementById('plus-btn'));
+          const logoRow = rect(document.getElementById('logo-row'));
+          const brandDisplay = getComputedStyle(document.getElementById('brand')).display;
+          const centerOf = r => [(r.left + r.right) / 2, (r.top + r.bottom) / 2];
+          const [tx, ty] = centerOf(tog);
+          const [px, py] = centerOf(plus);
+          const [sx, sy] = centerOf(spacer);
+          return {
+            sb, hd, hdr, leftIsland, tog, plus, logoRow, brandDisplay,
+            toggleRegion: window.regionAt(tx, ty),
+            plusRegion: plus.width > 0 ? window.regionAt(px, py) : null,
+            logoDragBandRegion: window.regionAt(sb.left + 90, logoRow.top + logoRow.height / 2),
+            spacerRegion: spacer.width > 0 ? window.regionAt(sx, sy) : null,
+          };
+        };
+      </script>
+    </body></html>`
+
+    await cdp('Page.enable')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 720, deviceScaleFactor: 2, mobile: false })
+    await cdp('Page.setDocumentContent', { frameId: pageTarget.id, html })
+
+    // 1. 1-1B: macOS windowed with traffic lights + expanded (partner, hero, ordinary headers)
+    for (const headerKind of ['partner', 'hero', 'ordinary']) {
+      const s = await evaluate(`window.measureMode({ platform: 'macos', embed: true, collapsed: false, headerKind: ${JSON.stringify(headerKind)} })`)
+      assert.equal(s.sb.top, 8, `1-1B (${headerKind}): sidebar starts at top:8px enclosing traffic lights`)
+      assert.equal(s.sb.left, 8, `1-1B (${headerKind}): sidebar left is 8px`)
+      assert.equal(s.sb.width, 236, `1-1B (${headerKind}): sidebar default width is 236px`)
+      assert.equal(s.hd.top, 8, `1-1B (${headerKind}): resize handle top syncs to 8px`)
+      assert.equal(s.logoRow.height, 36, `1-1B (${headerKind}): sidebar top drag row is 36px tall`)
+      assert.equal(s.brandDisplay, 'none', `1-1B (${headerKind}): brand hides inside traffic-light row to avoid green-light collision`)
+      assert.ok(s.plus.left >= 82 && s.tog.right <= 244, `1-1B (${headerKind}): + and ◧ clear x=82px green light and stay inside 236px card`)
+      assert.equal(s.hdr.left, 256, `Bug #1 1-1B (${headerKind}): centerCol HEADER starts at x=256px (never overlaps sidebar)`)
+      assert.equal(s.toggleRegion, 'no-drag', `Bug #1 1-1B (${headerKind}): Electron DOM-order hit test on ◧ wins no-drag`)
+      assert.equal(s.plusRegion, 'no-drag', `Bug #1 1-1B (${headerKind}): Electron DOM-order hit test on + wins no-drag`)
+      assert.equal(s.logoDragBandRegion, 'drag', `Bug #1 1-1B (${headerKind}): sidebar top chrome band stays draggable`)
+      if (headerKind === 'partner') {
+        assert.equal(s.leftIsland.left, 256, '1-1B partner: topbar left island aligns at x=256px')
+        assert.equal(s.spacerRegion, 'drag', 'Bug #1 1-1B partner: topbar drag spacer stays draggable')
+      }
+    }
+
+    // 2. 1-2: macOS windowed with traffic lights + collapsed 52px
+    for (const headerKind of ['partner', 'hero', 'ordinary']) {
+      const s = await evaluate(`window.measureMode({ platform: 'macos', embed: true, collapsed: true, headerKind: ${JSON.stringify(headerKind)} })`)
+      assert.equal(s.sb.top, 46, `1-2 (${headerKind}): collapsed 52px glass vertical island starts at top:46px below traffic lights`)
+      assert.equal(s.sb.width, 52, `1-2 (${headerKind}): collapsed vertical island width is 52px`)
+      assert.ok(s.tog.left >= 8 && s.tog.right <= 60 && s.tog.top >= 46 && s.tog.bottom <= 88, `1-2 (${headerKind}): ◧ lives inside row 1 of the 52px vertical island (no orphan above rail)`)
+      assert.equal(s.hdr.left, 84, `Bug #1 1-2 (${headerKind}): centerCol HEADER starts at x=84px (clears 72.4pt green light & sidebar)`)
+      assert.equal(s.toggleRegion, 'no-drag', `Bug #1 1-2 (${headerKind}): Electron DOM-order hit test on ◧ wins no-drag`)
+      if (headerKind === 'partner') {
+        assert.equal(s.leftIsland.left, 84, '1-2 partner: topbar left island starts at x=84px')
+      }
+    }
+
+    // 3. 1-3: No traffic lights (fullscreen / kode-fullscreen / traffic-lights=false / non-embed / non-macOS)
+    for (const [label, opts] of [
+      ['data-fullscreen', { platform: 'macos', embed: true, fullscreenAttr: 'data-fullscreen' }],
+      ['data-kode-fullscreen', { platform: 'macos', embed: true, fullscreenAttr: 'data-kode-fullscreen' }],
+      ['data-kode-traffic-lights=false', { platform: 'macos', embed: true, fullscreenAttr: 'traffic-lights-false' }],
+      ['non-embed', { platform: 'macos', embed: false, fullscreenAttr: null }],
+      ['non-macOS', { platform: null, embed: false, fullscreenAttr: null }],
+    ]) {
+      const exp = await evaluate(`window.measureMode(${JSON.stringify({ ...opts, collapsed: false, headerKind: 'partner' })})`)
+      assert.equal(exp.sb.top, 8, `1-3 expanded (${label}): sidebar top is 8px`)
+      assert.equal(exp.sb.width, 236, `1-3 expanded (${label}): sidebar width is 236px`)
+      assert.notEqual(exp.brandDisplay, 'none', `1-3 expanded (${label}): brand shows in logoRow when no traffic lights`)
+      assert.equal(exp.hdr.left, 256, `1-3 expanded (${label}): header starts at x=256px`)
+      assert.equal(exp.leftIsland.left, 256, `1-3 expanded (${label}): topbar left island aligns at x=256px`)
+      if (opts.platform === 'macos') {
+        assert.equal(exp.toggleRegion, 'no-drag', `1-3 expanded (${label}): ◧ wins no-drag`)
+      }
+
+      const col = await evaluate(`window.measureMode(${JSON.stringify({ ...opts, collapsed: true, headerKind: 'partner' })})`)
+      assert.equal(col.sb.top, 8, `1-3 collapsed (${label}): 52px vertical island starts at top:8px (full height)`)
+      assert.equal(col.sb.width, 52, `1-3 collapsed (${label}): collapsed width is 52px`)
+      assert.ok(col.tog.left >= 8 && col.tog.right <= 60 && col.tog.top >= 8 && col.tog.top <= 24, `1-3 collapsed (${label}): ◧ sits centered in row 1 at top of 52px island`)
+      assert.equal(col.hdr.left, 72, `1-3 collapsed (${label}): header starts at x=72px (8+52+12)`)
+      assert.equal(col.leftIsland.left, 72, `1-3 collapsed (${label}): topbar left island starts at x=72px`)
+      if (opts.platform === 'macos') {
+        assert.equal(col.toggleRegion, 'no-drag', `1-3 collapsed (${label}): ◧ wins no-drag`)
+      }
+    }
   } finally {
     try { ws?.close() } catch {}
     await chrome.close()
