@@ -358,7 +358,9 @@ test('restored sidebar delegating purple ring, transparent high-contrast 180° s
   // Restored selected tab prominence: GPU 4px protrusion, z-index:4, light/dark lift shadow, flush full-height right spine bar and external ▶ pointer.
   assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]\{[^}]*--kode-selection-lift:0 4px 14px rgba\(15,23,42,\.12\),0 1px 3px rgba\(15,23,42,\.07\);z-index:4;transform:translate3d\(4px,0,0\)\}/)
   assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bot-line\[data-selected=true\]\{[^}]*--kode-selection-lift:0 5px 16px rgba\(0,0,0,\.36\),0 1px 3px rgba\(0,0,0,\.24\)\}/)
-  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]>\.kode-bot-row\{color:var\(--dsw-alias-label-primary\);border-color:var\(--kode-selection-rim\);box-shadow:var\(--kode-selection-lift\)\}/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]>\.kode-bot-work-ring\{clip-path:inset\(0 4px 0 0\)\}/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]>\.kode-bot-row,body\[data-ds-dark-theme\] \.kode-bot-line\[data-selected=true\]>\.kode-bot-row\{color:var\(--dsw-alias-label-primary\);border-color:var\(--kode-selection-rim\);border-right-color:var\(--kode-selection-ink\);box-shadow:var\(--kode-selection-lift\)\}/)
+  assert.match(stylesSource, /@media\s*\(prefers-contrast:\s*more\)[\s\S]*\.kode-bot-line\[data-selected=true\]:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\)>\.kode-bot-row[\s\S]*border:1px solid var\(--kode-a11y-border\)/)
   assert.match(stylesSource, /\.kode-bot-row\.is-selected::after\{content:"";position:absolute;right:0;top:0;bottom:0;width:3px;border-radius:0;/)
   assert.match(stylesSource, /@keyframes kode-bot-pointer-main\{0%,18%,100%\{transform:translate3d\(0,-50%,0\)\}46%,56%\{transform:translate3d\(1\.75px,-50%,0\)\}\}/)
   assert.match(stylesSource, /@keyframes kode-bot-pointer-ghost\{0%,14%\{transform:translate3d\(0,-50%,0\) scaleY\(\.96\);opacity:0\}38%\{transform:translate3d\(1\.3px,-50%,0\) scaleY\(1\);opacity:\.38\}78%,100%\{transform:translate3d\(3px,-50%,0\) scaleY\(1\.03\);opacity:0\}\}/)
@@ -414,7 +416,7 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
     })
 
     await cdp('Page.enable')
-    await cdp('Emulation.setDeviceMetricsOverride', { width: 960, height: 760, deviceScaleFactor: 2, mobile: false })
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 960, height: 1080, deviceScaleFactor: 2, mobile: false })
     await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
 
     const css = extractCss(stylesSource)
@@ -467,20 +469,29 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
     --dsw-radius-md: 8px;
   }
   body { margin: 0; padding: 16px; background: #141518; color: #eef0f2; font-family: -apple-system, sans-serif; }
-  .sidebar { width: 224px; padding: 8px; background: var(--dsw-specific-sidebar-fill); border-radius: 10px; }
+  .sidebar { width: 224px; padding: 8px; --dsh-sidebar-inline-padding: 8px; background: var(--dsw-specific-sidebar-fill); border-radius: 10px; box-sizing: border-box; }
   .avatar-rack { display: flex; align-items: center; gap: 22px; margin-top: 24px; padding: 16px; }
+  #a11y-border-probe { border: 1px solid var(--kode-a11y-border); width: 1px; height: 1px; }
   ${css}
 </style>
 </head>
 <body data-ds-dark-theme="true">
+  <div id="a11y-border-probe"></div>
   <div class="sidebar">
-    <div class="kode-bots-list is-sections">
-      ${cardHtml('running-sel', 'running', true)}
-      ${cardHtml('delegating', 'delegating', false)}
-      ${cardHtml('awaiting-sel', 'awaiting', true)}
-      ${cardHtml('done', 'done', false)}
-      ${cardHtml('idle-sel', 'idle', true)}
-    </div>
+    <section class="kode-bots-section is-solo">
+      <div class="kode-bots-section-body" id="bots-section-body">
+        <div class="kode-bots-list is-sections">
+          ${cardHtml('running-sel', 'running', true)}
+          ${cardHtml('delegating', 'delegating', false)}
+          ${cardHtml('delegating-sel', 'delegating', true)}
+          ${cardHtml('awaiting-sel', 'awaiting', true)}
+          ${cardHtml('done', 'done', false)}
+          ${cardHtml('done-sel', 'done', true)}
+          ${cardHtml('failed-sel', 'failed', true)}
+          ${cardHtml('idle-sel', 'idle', true)}
+        </div>
+      </div>
+    </section>
     <div class="kode-bots-list is-rail">
       <div class="kode-bot-pin-rail">
         ${railItemHtml('run', 'running', true)}
@@ -535,20 +546,37 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
       return res.result.value
     }
 
+    const cardSpec = [
+      { id: 'running-sel', state: 'running', selected: true },
+      { id: 'delegating', state: 'delegating', selected: false },
+      { id: 'delegating-sel', state: 'delegating', selected: true },
+      { id: 'awaiting-sel', state: 'awaiting', selected: true },
+      { id: 'done', state: 'done', selected: false },
+      { id: 'done-sel', state: 'done', selected: true },
+      { id: 'failed-sel', state: 'failed', selected: true },
+      { id: 'idle-sel', state: 'idle', selected: true },
+    ]
     const runningStreamByTheme = []
     const delegatingStreamByTheme = []
     for (const dark of [true, false]) {
-      const cards = await evalJs(`(() => {
+      const layout = await evalJs(`(() => {
         document.body.toggleAttribute('data-ds-dark-theme', ${dark})
         document.body.offsetHeight
         for (const a of document.getAnimations()) if ('transitionProperty' in a) a.finish()
-        const sidebarRect = document.querySelector('.sidebar').getBoundingClientRect()
-        return [...document.querySelectorAll('.is-sections > .kode-bot-line')].map(line => {
+        const sectionBody = document.getElementById('bots-section-body')
+        const bodyRect = sectionBody.getBoundingClientRect()
+        const bodyClientRight = bodyRect.left + sectionBody.clientLeft + sectionBody.clientWidth
+        const bodyOverflowX = getComputedStyle(sectionBody).overflowX
+        const cards = [...document.querySelectorAll('.is-sections > .kode-bot-line')].map(line => {
           const row = line.querySelector('.kode-bot-row'), rect = row.getBoundingClientRect()
           const lineCs = getComputedStyle(line)
           const arrow = getComputedStyle(line, '::after'), ghost = getComputedStyle(line, '::before'), bar = getComputedStyle(row, '::after')
-          return { arrow: [arrow.width, arrow.height, arrow.backgroundColor, parseFloat(arrow.left) - rect.width],
-            arrowRightInsideSidebar: rect.right + parseFloat(arrow.left) - rect.width + parseFloat(arrow.width) <= sidebarRect.right,
+          const arrowOffset = parseFloat(arrow.left) - rect.width
+          const arrowW = parseFloat(arrow.width) || 0
+          return { id: line.id,
+            arrow: [arrow.width, arrow.height, arrow.backgroundColor, arrowOffset],
+            arrowRightInsideSectionBody: rect.right + arrowOffset + arrowW + 1.75 <= bodyClientRight,
+            ghostRightInsideSectionBody: rect.right + arrowOffset + arrowW + 3 <= bodyClientRight,
             arrowAnim: arrow.animationName, ghostAnim: ghost.animationName, barAnim: bar.animationName,
             bar: [bar.width, bar.top, bar.bottom, bar.right, bar.backgroundColor], padding: getComputedStyle(row).paddingRight,
             transform: lineCs.transform, zIndex: lineCs.zIndex, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
@@ -564,6 +592,7 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
               const bcs = getComputedStyle(el, '::before'), acs = getComputedStyle(el, '::after')
               return { left: r.left, right: r.right, top: r.top, bottom: r.bottom,
                 radius: cs.borderRadius, padding: cs.paddingTop, position: cs.position, zIndex: cs.zIndex,
+                clipPath: cs.clipPath,
                 pointerEvents: cs.pointerEvents, background: cs.backgroundColor, boxShadow: cs.boxShadow, animation: cs.animationName,
                 washZIndex: wcs.zIndex, washBgImage: wcs.backgroundImage, washBoxShadow: wcs.boxShadow,
                 washAnimation: wcs.animationName, washBeforeContent: wbcs.content, washBeforeAnim: wbcs.animationName,
@@ -574,31 +603,34 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
             })(),
             decoration: [getComputedStyle(line, '::before'), getComputedStyle(line, '::after'), getComputedStyle(row, '::after')].map(s => s.content) }
         })
+        return { bodyOverflowX, cards }
       })()`)
-      assert.equal(cards.length, 5)
+      assert.equal(layout.bodyOverflowX, 'hidden', '.kode-bots-section-body exercises real overflow-x: hidden clipping boundary')
+      const { cards } = layout
+      assert.equal(cards.length, cardSpec.length)
       const unselectedLeft = cards[1].left
       const unselectedRight = cards[1].right
       for (const [index, card] of cards.entries()) {
-        const selected = index % 2 === 0
+        const { state, selected } = cardSpec[index]
         assert.equal(card.height, 50, 'row height stays strictly fixed at 50px regardless of selection')
-        assert.equal(card.left, selected ? unselectedLeft + 4 : unselectedLeft, 'selected cards protrude +4px via GPU transform')
-        assert.equal(card.right, selected ? unselectedRight + 4 : unselectedRight, 'selected cards preserve exact width with +4px shift')
+        assert.equal(card.left, selected ? unselectedLeft + 4 : unselectedLeft, `${card.id}: selected cards protrude +4px via GPU transform`)
+        assert.equal(card.right, selected ? unselectedRight + 4 : unselectedRight, `${card.id}: selected cards preserve exact width with +4px shift`)
         if (index) assert.equal(card.top - cards[index - 1].bottom, 8)
         const marker = selected ? '""' : 'none'
-        assert.deepEqual(card.decoration, [marker, marker, marker], 'selected cards carry the ghost arrow, flat arrow and flush spine bar')
+        assert.deepEqual(card.decoration, [marker, marker, marker], `${card.id}: selected cards carry the ghost arrow, flat arrow and flush spine bar`)
         assert.equal(card.radius, '10px')
         assert.equal(card.padding, '14px')
         if (selected) {
-          assert.equal(card.transform, 'matrix(1, 0, 0, 1, 4, 0)', 'selected card uses GPU translate3d(4px, 0, 0)')
-          assert.equal(card.zIndex, '4', 'selected card elevates to z-index:4')
-          assert.notEqual(card.shadow, 'none', 'selected card restores elevation box-shadow')
-          assert.match(card.shadow, dark ? /0px 5px 16px/ : /0px 4px 14px/, `${dark ? 'dark' : 'light'} selected card uses restored elevation shadow`)
-          assert.equal(card.arrowRightInsideSidebar, true, 'external pointer stays unclipped inside sidebar padding')
+          assert.equal(card.transform, 'matrix(1, 0, 0, 1, 4, 0)', `${card.id}: selected card uses GPU translate3d(4px, 0, 0)`)
+          assert.equal(card.zIndex, '4', `${card.id}: selected card elevates to z-index:4`)
+          assert.notEqual(card.shadow, 'none', `${card.id}: selected card restores elevation box-shadow`)
+          assert.match(card.shadow, dark ? /0px 5px 16px/ : /0px 4px 14px/, `${dark ? 'dark' : 'light'} ${card.id}: uses restored elevation shadow`)
+          assert.equal(card.arrowRightInsideSectionBody, true, `${card.id}: external ▶ pointer (with +1.75px nudge) stays unclipped inside .kode-bots-section-body`)
+          assert.equal(card.ghostRightInsideSectionBody, true, `${card.id}: external ghost pointer (with +3px travel) stays unclipped inside .kode-bots-section-body`)
         } else {
           assert.equal(card.transform, 'none')
           assert.equal(card.shadow, 'none')
         }
-        const state = ['running', 'delegating', 'awaiting', 'done', 'idle'][index]
         if (state !== 'idle') {
           assert.ok(card.ring, `card ${index} (${state}) shows its activity ring`)
           for (const k of ['left', 'right', 'top', 'bottom']) assert.equal(card.ring[k], card[k], `${state} ring stays flush with the card`)
@@ -606,6 +638,7 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
           assert.equal(card.ring.padding, '1.75px')
           assert.equal(card.ring.position, 'absolute')
           assert.equal(card.ring.zIndex, '3')
+          assert.equal(card.ring.clipPath, selected ? 'inset(0px 4px 0px 0px)' : 'none', `${card.id}: selected ring yields rightmost spine zone to flush spine bar`)
           assert.equal(card.ring.pointerEvents, 'none')
           assert.equal(card.ring.washBgImage, 'none', `${state} wash omits bottom-heavy linear-gradient`)
           assert.equal(card.ring.washBeforeContent, 'none', `${state} wash omits unidirectional card-face sweep`)
@@ -634,17 +667,21 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
               runningStreamByTheme.push(card.ring.beforeBgImage)
             } else {
               assert.ok(b > r && r > g, `delegating stream is Iris Violet in ${dark ? 'dark' : 'light'} theme (peak rgb=${r},${g},${b})`)
-              delegatingStreamByTheme.push(card.ring.beforeBgImage)
+              if (!selected) delegatingStreamByTheme.push(card.ring.beforeBgImage)
             }
           } else if (state === 'awaiting') {
             assert.equal(card.ring.washZIndex, '0', 'awaiting wash stays at z-index:0 behind .kode-bot-row')
             assert.equal(card.ring.washAfterContent, 'none', 'awaiting omits working center glow')
             assert.equal(card.ring.animation, 'kode-beacon-double')
             assert.equal(card.ring.washAnimation, 'kode-beacon-glow-echo')
-          } else {
+          } else if (state === 'done') {
             assert.equal(card.ring.washZIndex, '0', 'done wash stays at z-index:0 behind .kode-bot-row')
             assert.equal(card.ring.washAfterContent, 'none', 'done omits working center glow')
             assert.equal(card.ring.animation, 'kode-serene-twinkle')
+          } else {
+            assert.equal(card.ring.washZIndex, '0', 'failed wash stays at z-index:0 behind .kode-bot-row')
+            assert.equal(card.ring.washAfterContent, 'none', 'failed omits working center glow')
+            assert.equal(card.ring.animation, 'none', 'failed ring is static red')
           }
         } else assert.equal(card.ring, null, 'idle card stays clean')
         if (selected) {
@@ -660,9 +697,87 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
       // The first two cards are adjacent working cards: both rims keep the full 8px gap and distinct hues.
       assert.equal(cards[1].ring.top - cards[0].ring.bottom, 8)
       assert.notEqual(cards[0].ring.beforeBgImage, cards[1].ring.beforeBgImage, 'running (blue) and delegating (purple) streams are visually distinct')
+
+      // Pixel-level check: selected running & delegating keep an unobstructed full 3px flush right spine bar
+      // (including outer 1.75px edge previously covered by .kode-bot-work-ring) in both dark & light themes.
+      const { data: spinePng } = await cdp('Page.captureScreenshot', { format: 'png' })
+      const spineAudit = await cdp('Runtime.evaluate', {
+        awaitPromise: true,
+        returnByValue: true,
+        expression: `(async () => {
+          const img = new Image();
+          img.src = 'data:image/png;base64,${spinePng}';
+          await new Promise(res => { img.onload = res; });
+          const c = document.createElement('canvas');
+          c.width = img.width; c.height = img.height;
+          const ctx = c.getContext('2d');
+          ctx.drawImage(img, 0, 0);
+          const dpr = window.devicePixelRatio || 1;
+          const px = (x, y) => {
+            const d = ctx.getImageData(Math.round(x * dpr), Math.round(y * dpr), 1, 1).data;
+            return [d[0], d[1], d[2]];
+          };
+          const out = {};
+          for (const id of ['running-sel', 'delegating-sel', 'done-sel', 'failed-sel', 'idle-sel']) {
+            const r = document.getElementById('row-' + id).getBoundingClientRect();
+            const midY = r.top + r.height / 2;
+            out[id] = { outerPx: px(r.right - 0.75, midY), innerPx: px(r.right - 2.0, midY) };
+          }
+          return out;
+        })()`,
+      })
+      assert.equal(spineAudit.exceptionDetails, undefined, JSON.stringify(spineAudit.exceptionDetails))
+      const expectedRgb = dark ? [238, 242, 250] : [24, 34, 53]
+      for (const id of ['running-sel', 'delegating-sel', 'done-sel', 'failed-sel', 'idle-sel']) {
+        for (const sampleName of ['outerPx', 'innerPx']) {
+          const actual = spineAudit.result.value[id][sampleName]
+          for (let ch = 0; ch < 3; ch++) {
+            assert.ok(
+              Math.abs(actual[ch] - expectedRgb[ch]) <= 8,
+              `${dark ? 'dark' : 'light'} ${id} ${sampleName} right 3px spine bar must be unobstructed selection ink ${JSON.stringify(expectedRgb)}, got ${JSON.stringify(actual)}`,
+            )
+          }
+        }
+      }
     }
     assert.notEqual(runningStreamByTheme[0], runningStreamByTheme[1], 'running ring stream is tuned for light and dark themes')
     assert.notEqual(delegatingStreamByTheme[0], delegatingStreamByTheme[1], 'delegating ring stream is tuned for light and dark themes')
+
+    // prefers-contrast: more enforces 1px solid var(--kode-a11y-border) on EVERY bot row (selected/unselected x all states, light & dark).
+    await cdp('Emulation.setEmulatedMedia', {
+      features: [
+        { name: 'prefers-reduced-motion', value: 'no-preference' },
+        { name: 'prefers-contrast', value: 'more' },
+      ],
+    })
+    for (const dark of [true, false]) {
+      const contrastRows = await evalJs(`(() => {
+        document.body.toggleAttribute('data-ds-dark-theme', ${dark})
+        document.body.offsetHeight
+        for (const a of document.getAnimations()) if ('transitionProperty' in a) a.finish()
+        const expected = getComputedStyle(document.getElementById('a11y-border-probe')).borderTopColor
+        return {
+          expected,
+          rows: [...document.querySelectorAll('.is-sections > .kode-bot-line')].map(line => {
+            const cs = getComputedStyle(line.querySelector('.kode-bot-row'))
+            return { id: line.id, width: cs.borderTopWidth, style: cs.borderTopStyle, color: cs.borderTopColor, rightColor: cs.borderRightColor }
+          }),
+        }
+      })()`)
+      assert.notEqual(contrastRows.expected, 'rgba(0, 0, 0, 0)', 'a11y border token resolves to a visible color')
+      for (const row of contrastRows.rows) {
+        assert.equal(row.width, '1px', `${dark ? 'dark' : 'light'} prefers-contrast:more ${row.id} keeps 1px border`)
+        assert.equal(row.style, 'solid', `${dark ? 'dark' : 'light'} prefers-contrast:more ${row.id} keeps solid border`)
+        assert.equal(row.color, contrastRows.expected, `${dark ? 'dark' : 'light'} prefers-contrast:more ${row.id} border color must equal --kode-a11y-border`)
+        assert.equal(row.rightColor, contrastRows.expected, `${dark ? 'dark' : 'light'} prefers-contrast:more ${row.id} border-right color must equal --kode-a11y-border`)
+      }
+    }
+    await cdp('Emulation.setEmulatedMedia', {
+      features: [
+        { name: 'prefers-reduced-motion', value: 'no-preference' },
+        { name: 'prefers-contrast', value: 'no-preference' },
+      ],
+    })
 
     const sampleMotion = () => evalJs(`(() => {
       const read = (el, pseudo) => {
