@@ -203,7 +203,7 @@ pub(super) fn record(hub: &Hub, task: &TaskRecord, kind: &str, action: &str, not
         ("proposal_reviewed", Some("create_partner" | "equip_partner" | "archive_partner")) => {
             Some("partner_selection_steered")
         }
-        ("decision_feedback", _) if task.status == "done" || task.kind == "plan" => {
+        ("decision_feedback", _) if matches!(task.kind.as_str(), "report" | "plan") => {
             Some("delivery_or_plan_steered")
         }
         ("plan_approved" | "plan_rejected", _) => Some("delivery_or_plan_steered"),
