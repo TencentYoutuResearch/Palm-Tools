@@ -509,10 +509,10 @@
   }
 
   function relaySender(relay: Record<string, any>): string {
-    return sessionNameFor(relay.from_session, sessions) ?? tr('devices.relay.unknownSession')
+    return sessionNameFor(relay.from_session, sessions, tr('devices.relay.kodeNotice')) ?? tr('devices.relay.unknownSession')
   }
   function relayTarget(relay: Record<string, any>): string {
-    return sessionNameFor(relay.session_id, sessions) ?? tr('devices.relay.unknownSession')
+    return sessionNameFor(relay.session_id, sessions, tr('devices.relay.kodeNotice')) ?? tr('devices.relay.unknownSession')
   }
   const DELIVERY_KEYS: Record<string, string> = {
     queued: 'devices.delivery.queued',

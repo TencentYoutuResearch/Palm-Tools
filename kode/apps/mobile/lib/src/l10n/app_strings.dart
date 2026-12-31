@@ -1049,6 +1049,11 @@ class AppStrings {
   String get kindPhone => _s('kindPhone');
   String get kindPaired => _s('kindPaired');
 
+  // Cross-session relay cards. A missing title is a display fallback, not the
+  // "partner session" name in `alter.unknown`; notices are written by Kode.
+  String get sessionNameUnavailable => _s('sessionNameUnavailable');
+  String get kodeNotice => _s('kodeNotice');
+
   /// Eight languages per key, in [languageCodes] order. Exposed so a unit test
   /// can prove that no key is left half-translated.
   String get activityDone => _s('activityDone');
@@ -1056,6 +1061,18 @@ class AppStrings {
   String get activityUndo => _s('activityUndo');
   String get activityPa => _s('activityPa');
   static const localized = <String, List<String>>{
+    // Cross-session relay cards.
+    'sessionNameUnavailable': [
+      '会话名称不可用', 'Session name unavailable', 'セッション名を取得できません',
+      'Nombre de sesión no disponible', 'Nom de session indisponible',
+      'Sitzungsname nicht verfügbar', 'Название сеанса недоступно',
+      'Nome da sessão indisponível',
+    ],
+    'kodeNotice': [
+      'Kode 通知', 'Kode Notice', 'Kode 通知',
+      'Aviso de Kode', 'Avis Kode', 'Kode-Hinweis',
+      'Уведомление Kode', 'Aviso do Kode',
+    ],
     'activityPa': ['仅 PA', 'PA only', 'PA のみ', 'Solo PA', 'PA uniquement', 'Nur PA', 'Только PA', 'Somente PA'],
     'activityUndo': ['撤销', 'Undo', '元に戻す', 'Deshacer', 'Annuler', 'Rückgängig', 'Отменить', 'Desfazer'],
     'activityComplete': ['标记完成', 'Mark completed', '完了にする', 'Marcar como completado', 'Marquer comme terminé', 'Als erledigt markieren', 'Отметить выполненным', 'Marcar como concluído'],

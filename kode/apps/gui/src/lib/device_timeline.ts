@@ -130,14 +130,29 @@ export function commandFailure(events: DeviceEvent[], commandIds: Iterable<strin
 
 type NamedSession = { backend_key: string; title: string | null; session_uuid?: string | null }
 
-/** Kode-native messaging addresses are `kode:<backend>:<uuid>`. */
-export function sessionNameFor(address: string | null | undefined, sessions: NamedSession[]): string | null {
-  const parts = (address ?? '').split(':')
-  if (parts.length < 3 || parts[0] !== 'kode') return null
-  const backend = parts[1]
-  const uuid = parts.slice(2).join(':')
-  const match = sessions.find((s) => s.session_uuid === uuid && s.backend_key === backend)
-  return match?.title?.trim() || null
+/** Watches and the task board write as Kode itself, never as a real session. */
+export function isKodeNoticeAddress(address: string | null | undefined): boolean {
+  return typeof address === 'string' && address.startsWith('kode:notice:')
+}
+
+/**
+ * Legacy Kode-native messaging addresses are `kode:<backend>:<uuid>`; newer
+ * bridge addresses (`mobile-<hex>`, `session-<uuid>`, `session-kode-<hex>`)
+ * are the session uuid itself, which the session list carries verbatim.
+ * `noticeName` localizes `kode:notice:*` like the DSH session panel does; a
+ * null result means the caller should use its own "name unavailable" copy.
+ */
+export function sessionNameFor(address: string | null | undefined, sessions: NamedSession[], noticeName: string | null = null): string | null {
+  const id = (address ?? '').trim()
+  if (!id) return null
+  if (isKodeNoticeAddress(id)) return noticeName
+  const parts = id.split(':')
+  if (parts.length >= 3 && parts[0] === 'kode') {
+    const backend = parts[1]
+    const uuid = parts.slice(2).join(':')
+    return sessions.find((s) => s.session_uuid === uuid && s.backend_key === backend)?.title?.trim() || null
+  }
+  return sessions.find((s) => s.session_uuid === id)?.title?.trim() || null
 }
 
 /** i18n key for a `kode_sessions_*` tool call. */

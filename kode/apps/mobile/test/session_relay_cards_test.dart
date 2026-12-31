@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kode_mobile/src/l10n/app_strings.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
 import 'package:kode_mobile/src/ui/sessions/session_relay_cards.dart';
 
@@ -13,18 +14,82 @@ SessionDto _session(String backend, String uuid, String title) => SessionDto(
   tokens: TokensDto(),
 );
 
-Widget _host(Widget child) => MaterialApp(
-  home: Scaffold(body: SingleChildScrollView(child: child)),
+Widget _host(Widget child, {Locale locale = const Locale('en')}) => MaterialApp(
+  home: Localizations(
+    locale: locale,
+    delegates: const [
+      DefaultMaterialLocalizations.delegate,
+      DefaultWidgetsLocalizations.delegate,
+    ],
+    child: Scaffold(body: SingleChildScrollView(child: child)),
+  ),
 );
 
 void main() {
-  final sessions = [_session('tclaude', 'abc', 'Review backend')];
+  final sessions = [
+    _session('tclaude', 'abc', 'Review backend'),
+    _session('dsh', 'mobile-a1b2c3', 'Bug-Fix Win Fixture & RC4'),
+    _session('dsh', 'session-0fd1-4c33-9a11-8ab2cd34ef56', 'Ops-Dev To Main'),
+    _session('dsh', 'session-kode-832a3ca51ff5', 'Session relay cards'),
+    _session('dsh', 'session-empty-title', '  '),
+  ];
 
-  test('resolves kode-native addresses by backend and uuid', () {
+  test('resolves legacy kode addresses by backend and uuid', () {
     expect(sessionNameFor('kode:tclaude:abc', sessions), 'Review backend');
     expect(sessionNameFor('kode:codex:abc', sessions), unavailableSessionName);
-    expect(sessionNameFor('session-123', sessions), unavailableSessionName);
+    expect(sessionNameFor('node-a/kode:tclaude:abc', sessions), unavailableSessionName);
     expect(sessionNameFor(null, sessions), unavailableSessionName);
+    expect(relaySession('kode:tclaude:abc', sessions)?.sessionUuid, 'abc');
+    expect(relaySession('kode:codex:abc', sessions), isNull);
+  });
+
+  test('resolves raw dsh / relay session ids to their real titles', () {
+    expect(
+      sessionNameFor('mobile-a1b2c3', sessions),
+      'Bug-Fix Win Fixture & RC4',
+    );
+    expect(
+      sessionNameFor('session-0fd1-4c33-9a11-8ab2cd34ef56', sessions),
+      'Ops-Dev To Main',
+    );
+    expect(
+      sessionNameFor('session-kode-832a3ca51ff5', sessions),
+      'Session relay cards',
+    );
+    expect(
+      relaySession('session-kode-832a3ca51ff5', sessions)?.id,
+      isNotNull,
+    );
+  });
+
+  test('notices and missing titles use localized copy', () {
+    const english = AppStrings.english;
+    final chinese = AppStrings.forLocale(const Locale('zh'));
+    expect(
+      sessionNameFor('kode:notice:watch', sessions, strings: chinese),
+      'Kode 通知',
+    );
+    expect(
+      sessionNameFor('kode:notice:pa-board', sessions, strings: english),
+      'Kode Notice',
+    );
+    expect(relaySession('kode:notice:watch', sessions), isNull);
+    expect(isKodeNoticeAddress('kode:notice:tasks'), isTrue);
+    expect(isKodeNoticeAddress('kode:tclaude:abc'), isFalse);
+
+    expect(sessionNameFor('unknown-session', sessions), unavailableSessionName);
+    expect(
+      sessionNameFor('unknown-session', sessions, strings: chinese),
+      chinese.sessionNameUnavailable,
+    );
+    expect(chinese.sessionNameUnavailable, '会话名称不可用');
+    expect(english.sessionNameUnavailable, unavailableSessionName);
+    // A matched session with a blank title is not shown as a blank name.
+    expect(
+      sessionNameFor('session-empty-title', sessions, strings: chinese),
+      '会话名称不可用',
+    );
+    expect(chinese.alter.unknown, isNot(chinese.sessionNameUnavailable));
   });
 
   test('hides only exact assistant echoes of an incoming envelope', () {
@@ -84,6 +149,60 @@ void main() {
     expect(find.text('Show full message'), findsNothing);
   });
 
+  testWidgets('dsh sender addresses show the real session title', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        RelayMessageCard(
+          relay: const {
+            'from_session': 'session-kode-832a3ca51ff5',
+            'content': 'Please review the diff',
+          },
+          currentTitle: 'Mobile app',
+          sessions: sessions,
+        ),
+      ),
+    );
+    expect(find.text('Session relay cards'), findsOneWidget);
+    expect(find.text('Mobile app (current)'), findsOneWidget);
+    expect(find.textContaining('session-kode-'), findsNothing);
+    expect(find.text(unavailableSessionName), findsNothing);
+  });
+
+  testWidgets('notices and missing names read localized copy', (tester) async {
+    await tester.pumpWidget(
+      _host(
+        Column(
+          children: [
+            RelayMessageCard(
+              relay: const {
+                'from_session': 'kode:notice:watch',
+                'content': 'A watch result',
+              },
+              currentTitle: 'Mobile app',
+              sessions: sessions,
+            ),
+            RelayMessageCard(
+              relay: const {
+                'from_session': 'unknown-session',
+                'content': 'A message',
+              },
+              currentTitle: 'Mobile app',
+              sessions: sessions,
+            ),
+          ],
+        ),
+        locale: const Locale('zh'),
+      ),
+    );
+    expect(find.text('Kode 通知'), findsOneWidget);
+    expect(find.text('会话名称不可用'), findsOneWidget);
+    // The PA "partner session" name is a different concept.
+    expect(find.text('伙伴会话'), findsNothing);
+    expect(find.textContaining('Session name unav'), findsNothing);
+  });
+
   testWidgets('long incoming content expands in place', (tester) async {
     final long = List.filled(6, 'line').join('\n');
     await tester.pumpWidget(
@@ -138,6 +257,50 @@ void main() {
       find.text('Delivery status does not mean the target task is complete.'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('tool card resolves a raw dsh target and a localized fallback', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        Column(
+          children: [
+            SessionToolCard(
+              payload: const {
+                'status': 'ok',
+                'relay_tool': {
+                  'op': 'send',
+                  'session_id': 'mobile-a1b2c3',
+                },
+              },
+              currentTitle: 'Mobile app',
+              sessions: sessions,
+            ),
+            SessionToolCard(
+              payload: const {
+                'status': 'ok',
+                'relay_tool': {
+                  'op': 'send',
+                  'session_id': 'kode:notice:tasks',
+                },
+                'output': '{"sessions":[{"title":"  "}]}',
+              },
+              currentTitle: '',
+              sessions: sessions,
+            ),
+          ],
+        ),
+        locale: const Locale('zh'),
+      ),
+    );
+    expect(find.text('Bug-Fix Win Fixture & RC4'), findsOneWidget);
+    expect(find.text('Kode 通知'), findsOneWidget);
+    expect(find.text('会话名称不可用 (current)'), findsOneWidget);
+    // The found-session row also uses the localized fallback.
+    await tester.tap(find.text('Send session message').last);
+    await tester.pump();
+    expect(find.text('• 会话名称不可用'), findsOneWidget);
   });
 
   testWidgets('PA session flag governs (current) suffix instead of title == PA', (
