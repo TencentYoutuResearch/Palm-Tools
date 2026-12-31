@@ -25,6 +25,22 @@ class _BotApi extends ApiClient {
   final List<SessionDto> _rows;
 
   @override
+  Future<Map<String, dynamic>> getActivity({bool completed = false}) async => {
+    'summary': {'action_count': 1},
+    'items': [
+      {
+        'id': 'proposal',
+        'entity_key': 'proposal:fox',
+        'kind': 'proposal',
+        'title': 'Improve the partner home',
+        'excerpt': '',
+        'data': {'bot': 'fox', 'local': true},
+        'actions': ['approve_once', 'reject', 'draft_worktree', 'trust_category_l3', 'ignore_demote'],
+      },
+    ],
+  };
+
+  @override
   Future<List<SessionDto>> listSessions() async => _rows;
 
   @override
@@ -236,10 +252,14 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('pa-entry-card')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('pa-cockpit-segments')), findsOneWidget);
-      expect(find.text('Approve once'), findsOneWidget);
-      expect(find.text('Worktree draft'), findsOneWidget);
-      expect(find.text('Trust category'), findsOneWidget);
-      expect(find.text('Dismiss and lower trust'), findsOneWidget);
+      expect(find.text('Approve Once'), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.more_horiz));
+      await tester.pumpAndSettle();
+      expect(find.text('Draft Worktree'), findsOneWidget);
+      expect(find.text('Trust Category'), findsOneWidget);
+      expect(find.text('Ignore'), findsOneWidget);
+      Navigator.of(tester.element(find.text('Draft Worktree'))).pop();
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('pa-back-button')));
       await tester.pumpAndSettle();
 

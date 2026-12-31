@@ -6,6 +6,7 @@ import '../../l10n/app_strings.dart';
 import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
 import 'pa_quote.dart';
+import 'pa_system_input.dart';
 
 class UnifiedActivityFeed extends ConsumerStatefulWidget {
   const UnifiedActivityFeed({
@@ -139,6 +140,18 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
                             .contains(r['kind']),
                   )
                   .toList();
+              items.sort(
+                (a, b) => ((b['updated_at'] as num?) ?? 0).compareTo(
+                  (a['updated_at'] as num?) ?? 0,
+                ),
+              );
+              final seen = <String>{};
+              items.removeWhere((r) {
+                if (r['kind'] != 'collab') return false;
+                final data = r['data'] as Map;
+                final id = data['task_id'] ?? data['dispatch_id'];
+                return id is String && id.isNotEmpty && !seen.add(id);
+              });
               return RefreshIndicator(
                 onRefresh: () => ref.refresh(activityPageProvider(done).future),
                 child: ListView(
@@ -162,7 +175,13 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
     final data = r['data'] as Map;
     final kind = r['kind'];
     final title = r['title'] as String;
-    final excerpt = r['excerpt'] as String;
+    final preview = r['excerpt'] as String;
+    final reason = data['reason'];
+    final excerpt = kind == 'collab'
+        ? cleanPaSummary(
+            reason is String && reason.startsWith(preview) ? reason : preview,
+          )
+        : preview;
     final label = kind == 'collab'
         ? (data['bot_name'] ?? data['bot_id'] ?? s.paTabInbox).toString()
         : data['basis'] == 'alter_ego'
@@ -306,6 +325,7 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
                               subtitle: SelectableText(
                                 [data['reason'], data['evidence']]
                                     .whereType<String>()
+                                    .map(cleanPaSummary)
                                     .where((v) => v.isNotEmpty)
                                     .toSet()
                                     .join('\n'),

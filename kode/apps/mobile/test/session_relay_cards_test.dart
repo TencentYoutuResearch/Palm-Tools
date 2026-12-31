@@ -1,4 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:kode_mobile/src/state/pa_providers.dart';
+import 'package:kode_mobile/src/state/providers.dart';
+import 'package:kode_mobile/src/ui/pa/pa_entry_card.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kode_mobile/src/l10n/app_strings.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
@@ -26,6 +30,53 @@ Widget _host(Widget child, {Locale locale = const Locale('en')}) => MaterialApp(
 );
 
 void main() {
+  test('PA addresses resolve across devices without a local session', () {
+    for (final id in [
+      'remote/pa_main',
+      'kode:pa',
+      'mobile-open-deadbeef',
+      '42',
+    ]) {
+      expect(sessionNameFor(id, [], cursor: '42', paName: '智姬'), '智姬');
+    }
+    expect(
+      sessionNameFor('mobile-open-ab', [
+        _session('dsh', 'mobile-open-ab', 'Other'),
+      ]),
+      'Other',
+    );
+  });
+
+  testWidgets('remote PA uses configured identity and an 18px orb', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          apiClientProvider.overrideWithValue(null),
+          paIdentityProvider.overrideWithValue((
+            name: '智姬',
+            avatar: 'gallery/fox',
+            avatarImage: null,
+            backgroundImage: null,
+            backgroundEnabled: false,
+            sopRulesCount: 0,
+          )),
+        ],
+        child: _host(
+          const RelayMessageCard(
+            relay: {'from_session': 'remote/pa_main', 'content': 'Hello'},
+            currentTitle: 'Review',
+            sessions: [],
+          ),
+        ),
+      ),
+    );
+    expect(find.text('智姬'), findsOneWidget);
+    final orb = tester.widget<PaOrbBadge>(find.byType(PaOrbBadge));
+    expect(orb.size, 18);
+    expect(orb.retryToken, 'gallery/fox');
+  });
   final sessions = [
     _session('tclaude', 'abc', 'Review backend'),
     _session('dsh', 'mobile-a1b2c3', 'Bug-Fix Win Fixture & RC4'),

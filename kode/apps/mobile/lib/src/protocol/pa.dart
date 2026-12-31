@@ -227,6 +227,9 @@ class PaPartnerSummary {
 /// desktops: an absent `recent_collabs` field simply yields an empty list.
 class PaCollabEntry {
   final String id;
+  final String? dispatchId;
+  final String? deviceId;
+  String get groupKey => taskId ?? dispatchId ?? id;
   final String kind;
   final String state;
   final String botId;
@@ -240,6 +243,8 @@ class PaCollabEntry {
 
   const PaCollabEntry({
     required this.id,
+    this.dispatchId,
+    this.deviceId,
     required this.kind,
     required this.state,
     required this.botId,
@@ -253,7 +258,9 @@ class PaCollabEntry {
   });
 
   factory PaCollabEntry.fromJson(Map<String, dynamic> j) => PaCollabEntry(
-    id: _nonEmptyString(j['id']) ?? '',
+    id: _nonEmptyString(j['id']) ?? _nonEmptyString(j['dispatch_id']) ?? _nonEmptyString(j['task_id']) ?? '',
+    dispatchId: _nonEmptyString(j['dispatch_id']),
+    deviceId: _nonEmptyString(j['device_id']),
     kind: _nonEmptyString(j['collab_kind']) ??
         _nonEmptyString(j['action']) ??
         'receipt',
@@ -328,7 +335,7 @@ class PaDeviceSummary {
         .toList(growable: false),
     recentCollabs: ((j['recent_collabs'] as List?) ?? const [])
         .whereType<Map>()
-        .map((e) => PaCollabEntry.fromJson(Map<String, dynamic>.from(e)))
+        .map((e) => PaCollabEntry.fromJson({'device_id': j['device_id'], ...Map<String, dynamic>.from(e)}))
         .where((c) => c.id.isNotEmpty)
         .toList(growable: false),
     quotas: j['quotas'],
@@ -615,9 +622,13 @@ class PaStateResponse {
       ...parsedDevices.expand((d) => d.recentCollabs),
     ];
     final seen = <String>{};
-    final recentCollabs = collabs.where((c) => c.id.isNotEmpty && seen.add(c.id))
-        .toList(growable: false)
-      ..sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
+    collabs.sort((a, b) {
+      final time = b.updatedAtMs.compareTo(a.updatedAtMs);
+      if (time != 0) return time;
+      if ((a.deviceId == null) == (b.deviceId == null)) return 0;
+      return a.deviceId == null ? 1 : -1;
+    });
+    final recentCollabs = collabs.where((c) => c.id.isNotEmpty && seen.add(c.groupKey));
     return PaStateResponse(
       compactStatus: j['compact_status'] is Map
           ? PaCompactStatus.fromJson(j['compact_status'])
