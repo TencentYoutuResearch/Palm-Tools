@@ -1753,11 +1753,12 @@ html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"]:not([data-
 }
 html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]):has(> [class$="_sidebarCol"]) {
   & > [class$="_centerCol"] [data-conversation-content] {
-    --kode-effective-column-width:calc(var(--dsh-conversation-column-width) - var(--kode-float-content-inset,252px));
-    --kode-effective-viewport-width:calc(var(--dsh-conversation-viewport-width) - var(--kode-float-content-inset,252px));
+    --kode-effective-column-width:max(0px,calc(var(--dsh-conversation-column-width) - var(--kode-float-content-inset,252px)));
+    --kode-effective-viewport-width:max(0px,calc(var(--dsh-conversation-viewport-width) - var(--kode-float-content-inset,252px)));
+    --kode-effective-text-cap:max(0px,calc(var(--kode-effective-column-width) - 64px));
     --dsh-chat-content-width-resolved:min(
       var(--dsh-chat-user-width,clamp(680px,calc(var(--kode-effective-column-width) * 0.64),880px)),
-      max(640px,calc(var(--kode-effective-column-width) - 176px))
+      min(max(640px,calc(var(--kode-effective-column-width) - 176px)),var(--kode-effective-text-cap))
     );
     --dsh-chat-end-reserve-max:calc(
       var(--kode-effective-viewport-width) - var(--dsh-chat-content-width-resolved) - var(--dsh-composer-side-clearance) - 16px
@@ -1768,13 +1769,13 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
     );
   }
   & > [class$="_centerCol"] [data-conversation-content] > [data-width-handle="left"] {
-    right:calc(50% - var(--kode-float-content-inset,252px) / 2 + var(--dsh-chat-end-inset,0px) / 2 + var(--dsh-chat-content-width) / 2 + 24px);
-    width:min(10px,calc((100% - var(--kode-float-content-inset,252px) - var(--dsh-chat-end-inset,0px) - var(--dsh-chat-content-width)) / 2 - 24px - 24px));
+    right:min(calc(100% - var(--kode-float-content-inset,252px)),calc(50% - var(--kode-float-content-inset,252px) / 2 + var(--dsh-chat-end-inset,0px) / 2 + var(--dsh-chat-content-width) / 2 + 24px));
+    width:max(0px,min(10px,calc((100% - var(--kode-float-content-inset,252px) - var(--dsh-chat-end-inset,0px) - var(--dsh-chat-content-width)) / 2 - 24px - 24px)));
     transition:left 220ms cubic-bezier(.22,1,.36,1),right 220ms cubic-bezier(.22,1,.36,1);
   }
   & > [class$="_centerCol"] [data-conversation-content] > [data-width-handle="right"] {
-    left:calc(50% + var(--kode-float-content-inset,252px) / 2 - var(--dsh-chat-end-inset,0px) / 2 + var(--dsh-chat-content-width) / 2 + 24px);
-    width:min(10px,calc((100% - var(--kode-float-content-inset,252px) + var(--dsh-chat-end-inset,0px) - var(--dsh-chat-content-width)) / 2 - 24px - 24px));
+    left:min(100%,calc(50% + var(--kode-float-content-inset,252px) / 2 - var(--dsh-chat-end-inset,0px) / 2 + var(--dsh-chat-content-width) / 2 + 24px));
+    width:max(0px,min(10px,calc((100% - var(--kode-float-content-inset,252px) + var(--dsh-chat-end-inset,0px) - var(--dsh-chat-content-width)) / 2 - 24px - 24px)));
     transition:left 220ms cubic-bezier(.22,1,.36,1),right 220ms cubic-bezier(.22,1,.36,1);
   }
   & > [class$="_centerCol"] [data-conversation-content] > [data-width-handle][data-dragging] {

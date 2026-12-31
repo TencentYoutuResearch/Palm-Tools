@@ -95,8 +95,9 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     if (typeof document === 'undefined' || typeof document.querySelector !== 'function' || typeof MutationObserver === 'undefined') return
     ctx.effect(() => {
       if (document.documentElement?.hasAttribute?.('data-windows-titlebar')) return
+      const SLOT_ROOT_SELECTOR = '[data-slot="root"]'
       const FRAME_SELECTOR = '[data-slot="root"] > [class$="_frame"]'
-      let frame = null, frameObserver = null, mountObserver = null
+      let slotRoot = null, frame = null, frameObserver = null, rootObserver = null, mountObserver = null
       const sync = () => {
         const next = parseFloatingSidebarExpandedWidth(frame)
         if (!next) return
@@ -104,28 +105,42 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
           frame.style.setProperty('--kode-float-sidebar-expanded-width', next)
         }
       }
-      const attach = target => {
-        if (!target || target === frame) return
+      const attachFrame = target => {
+        if (target === frame) return
         frameObserver?.disconnect()
-        frame = target
+        frameObserver = null
+        frame = target || null
+        if (!frame) return
         sync()
         frameObserver = new MutationObserver(sync)
         frameObserver.observe(frame, { attributes: true, attributeFilter: ['style', 'data-sidebar-collapsed', 'data-sidebar-drawer'] })
       }
+      const syncFromRoot = () => {
+        attachFrame(document.querySelector(FRAME_SELECTOR))
+      }
+      const attachRoot = root => {
+        if (!root || root === slotRoot) return
+        rootObserver?.disconnect()
+        slotRoot = root
+        rootObserver = new MutationObserver(syncFromRoot)
+        rootObserver.observe(slotRoot, { childList: true })
+        syncFromRoot()
+      }
       const probe = () => {
-        const target = document.querySelector(FRAME_SELECTOR)
-        if (!target) return
-        attach(target)
+        const root = document.querySelector(SLOT_ROOT_SELECTOR)
+        if (!root) return
+        attachRoot(root)
         mountObserver?.disconnect()
         mountObserver = null
       }
       probe()
-      if (!frame && (document.body || document.documentElement)) {
+      if (!slotRoot && (document.body || document.documentElement)) {
         mountObserver = new MutationObserver(probe)
         mountObserver.observe(document.body || document.documentElement, { childList: true, subtree: true })
       }
       return () => {
         frameObserver?.disconnect()
+        rootObserver?.disconnect()
         mountObserver?.disconnect()
       }
     }, 'kode.float-sidebar-width')

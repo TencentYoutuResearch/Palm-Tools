@@ -360,7 +360,7 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.match(stylesSource, /--kode-float-sidebar-top:8px;[\s\S]*--kode-float-sidebar-width:var\(--kode-float-sidebar-expanded-width,236px\);[\s\S]*--kode-header-drag-start:var\(--kode-float-topbar-left\);[\s\S]*--kode-float-topbar-left:72px;[\s\S]*--kode-float-sidebar-top:46px;[\s\S]*--kode-float-topbar-left:84px;/, '1-1B / 1-2 / 1-3 floating sidebar morphs 236px <-> 52px with top 8px/46px and header drag start 256px/84px/72px')
   assert.match(stylesSource, /\[data-sidebar-toggle\]\s*\{[^}]*position:relative;[^}]*width:28px;[^}]*height:28px;[^}]*-webkit-app-region:no-drag;/, '1-1B / 1-2 / 1-3 houses ◧ toggle in-flow inside sidebar logoRow with -webkit-app-region:no-drag')
 
-  const requiredKeys = ['待确认', '运行中', '委派中', '伙伴设置', '返回母会话：{name}', '视图切换', '更多工具', '更多视图与插件', '返回对话']
+  const requiredKeys = ['待确认', '运行中', '委派中', '伙伴设置', '返回母会话：{name}', '视图切换', '更多工具', '更多视图与插件', '返回对话', '{label}（当前：{value}）', '按看板状态筛选']
   const langs = messagesTable.$languages.filter(lang => lang !== 'zh')
   for (const key of requiredKeys) {
     assert.ok(messagesTable.messages[key], `messages.json contains "${key}"`)
@@ -1818,9 +1818,13 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
         display: flex; flex: 1; flex-direction: column; min-height: 0; overflow-y: auto;
         padding-inline-end: var(--dsh-chat-end-inset, 0px);
       }
+      .ConvRoot_transcriptWrap {
+        width: 100%;
+        padding-inline: calc(var(--dsh-composer-side-clearance, 16px) + 16px);
+      }
       .ConvRoot_transcript {
-        width: var(--dsh-chat-content-width);
-        max-width: 100%;
+        max-width: var(--dsh-chat-content-width);
+        width: 100%;
         margin-inline: auto;
         min-height: 220px;
       }
@@ -1866,7 +1870,7 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
                 <div id="width-left" class="ConvRoot_widthHandle" data-side="left" data-width-handle="left"></div>
                 <div id="width-right" class="ConvRoot_widthHandle" data-side="right" data-width-handle="right"></div>
                 <div id="scroll" class="ConvRoot_scrollBody" data-conversation-scroll="">
-                  <div id="transcript" class="ConvRoot_transcript">Transcript column</div>
+                  <div class="ConvRoot_transcriptWrap"><div id="transcript" class="ConvRoot_transcript">Transcript column</div></div>
                   <div id="composer-seat" class="ConvRoot_composerSeat" data-composer-seat="">
                     <div id="composer-card" class="UpstreamInput_card" data-composer-card="">Composer input</div>
                   </div>
@@ -2147,6 +2151,86 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
     assert.ok(widthSnap.collapsedDocked.lhLeft >= widthSnap.collapsedDocked.sidebarRight + 24, `Bug #6 collapsed+docked: left handle clears collapsed sidebar (${widthSnap.collapsedDocked.lhLeft} >= ${widthSnap.collapsedDocked.sidebarRight + 24})`)
     assert.equal(widthSnap.collapsedDocked.lhWidth, 10, 'Bug #6 collapsed+docked: left handle keeps full 10px hit width')
     assert.equal(widthSnap.collapsedDocked.rhWidth, 10, 'Bug #6 collapsed+docked: right handle keeps full 10px hit width')
+
+    // 5. P2 narrow-window regression: 800px / 900px / 1040px across expanded, collapsed, and docked session panel
+    const narrowCases = [
+      { label: '800px expanded', viewport: 800, collapsed: false, userWidth: null, endReserve: 0 },
+      { label: '800px expanded pref=1104', viewport: 800, collapsed: false, userWidth: '1104px', endReserve: 0 },
+      { label: '800px collapsed', viewport: 800, collapsed: true, userWidth: null, endReserve: 0 },
+      { label: '900px expanded', viewport: 900, collapsed: false, userWidth: null, endReserve: 0 },
+      { label: '900px collapsed', viewport: 900, collapsed: true, userWidth: null, endReserve: 0 },
+      { label: '900px collapsed docked', viewport: 900, collapsed: true, userWidth: null, endReserve: 296 },
+      { label: '1040px expanded', viewport: 1040, collapsed: false, userWidth: '1104px', endReserve: 0 },
+      { label: '1040px collapsed', viewport: 1040, collapsed: true, userWidth: null, endReserve: 0 },
+      { label: '1040px collapsed docked=240', viewport: 1040, collapsed: true, userWidth: '680px', endReserve: 240 },
+      { label: '1040px collapsed docked=296', viewport: 1040, collapsed: true, userWidth: '680px', endReserve: 296 },
+    ]
+    for (const nc of narrowCases) {
+      await cdp('Emulation.setDeviceMetricsOverride', { width: nc.viewport, height: 760, deviceScaleFactor: 1, mobile: false })
+      const m = await evaluate(`(async () => {
+        const w = ${nc.viewport};
+        document.documentElement.style.width = w + 'px';
+        document.body.style.width = w + 'px';
+        document.getElementById('root').style.width = w + 'px';
+        document.querySelector('[data-slot="root"]').style.width = w + 'px';
+        const frame = document.getElementById('frame');
+        frame.style.width = w + 'px';
+        frame.toggleAttribute('data-sidebar-collapsed', ${nc.collapsed});
+        frame.style.gridTemplateColumns = ${nc.collapsed ? "'56px minmax(0, 1fr)'" : "'280px minmax(0, 1fr)'"};
+        const content = document.getElementById('conv-content');
+        content.style.setProperty('--dsh-conversation-column-width', w + 'px');
+        content.style.setProperty('--dsh-conversation-viewport-width', w + 'px');
+        if (${JSON.stringify(nc.userWidth)}) content.style.setProperty('--dsh-chat-user-width', ${JSON.stringify(nc.userWidth)});
+        else content.style.removeProperty('--dsh-chat-user-width');
+        content.style.setProperty('--dsh-chat-end-reserve', ${JSON.stringify(nc.endReserve + 'px')});
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        for (const a of document.getAnimations()) { if ('transitionProperty' in a) a.finish(); }
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const tr = document.getElementById('transcript').getBoundingClientRect();
+        const lh = document.getElementById('width-left').getBoundingClientRect();
+        const rh = document.getElementById('width-right').getBoundingClientRect();
+        const inset = parseFloat(getComputedStyle(document.getElementById('scroll')).paddingLeft);
+        const resolved = parseFloat(getComputedStyle(content).getPropertyValue('--dsh-chat-content-width-resolved'));
+        return {
+          w, inset, resolved: +resolved.toFixed(1),
+          trLeft: +tr.left.toFixed(1), trRight: +tr.right.toFixed(1), trWidth: +tr.width.toFixed(1),
+          lhLeft: +lh.left.toFixed(1), lhRight: +lh.right.toFixed(1), lhWidth: +lh.width.toFixed(1),
+          rhLeft: +rh.left.toFixed(1), rhRight: +rh.right.toFixed(1), rhWidth: +rh.width.toFixed(1),
+        };
+      })()`)
+      assert.ok(Math.abs(m.trWidth - m.resolved) <= 0.5, `P2 (${nc.label}): rendered column width (${m.trWidth}) matches --dsh-chat-content-width-resolved (${m.resolved})`)
+      assert.ok(m.lhWidth >= 0 && m.rhWidth >= 0, `P2 (${nc.label}): handle widths are non-negative (left=${m.lhWidth}, right=${m.rhWidth})`)
+      assert.ok(m.lhLeft >= m.inset - 0.5 && m.lhRight <= m.trLeft + 0.5, `P2 (${nc.label}): left handle [${m.lhLeft}, ${m.lhRight}] stays within [inset=${m.inset}, textLeft=${m.trLeft}]`)
+      assert.ok(m.rhLeft >= m.trRight - 0.5 && m.rhRight <= m.w + 0.5, `P2 (${nc.label}): right handle [${m.rhLeft}, ${m.rhRight}] stays within [textRight=${m.trRight}, W=${m.w}]`)
+      if (m.lhWidth > 0) {
+        assert.ok(Math.abs((m.trLeft - m.lhRight) - 24) <= 0.5, `P2 (${nc.label}): visible left handle sits 24px outside text (got ${(m.trLeft - m.lhRight).toFixed(1)})`)
+      }
+      if (m.rhWidth > 0) {
+        assert.ok(Math.abs((m.rhLeft - m.trRight) - 24) <= 0.5, `P2 (${nc.label}): visible right handle sits 24px outside text (got ${(m.rhLeft - m.trRight).toFixed(1)})`)
+      }
+    }
+
+    // 6. P3-1: Replacing root AppFrame node rebinds frameObserver cleanly without stale listener leak
+    const rebindSnap = await evaluate(`(async () => {
+      const slotRoot = document.querySelector('[data-slot="root"]');
+      const fresh = document.createElement('div');
+      fresh.className = 'AppFrame_frame';
+      fresh.style.gridTemplateColumns = '360px minmax(0, 1fr)';
+      slotRoot.replaceChildren(fresh);
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const afterMount = fresh.style.getPropertyValue('--kode-float-sidebar-expanded-width');
+      fresh.style.gridTemplateColumns = '380px minmax(0, 1fr)';
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const afterResize = fresh.style.getPropertyValue('--kode-float-sidebar-expanded-width');
+      window.__disposeSidebarSync();
+      fresh.style.gridTemplateColumns = '410px minmax(0, 1fr)';
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const afterDispose = fresh.style.getPropertyValue('--kode-float-sidebar-expanded-width');
+      return { afterMount, afterResize, afterDispose };
+    })()`)
+    assert.equal(rebindSnap.afterMount, '316px', 'P3-1: newly mounted replacement AppFrame syncs immediately (360-44=316px)')
+    assert.equal(rebindSnap.afterResize, '336px', 'P3-1: rebound frameObserver tracks subsequent resize (380-44=336px)')
+    assert.equal(rebindSnap.afterDispose, '336px', 'P3-1: dispose disconnects both rootObserver and frameObserver cleanly')
   } finally {
     try { ws?.close() } catch {}
     await chrome.close()
