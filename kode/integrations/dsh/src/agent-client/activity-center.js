@@ -818,6 +818,7 @@
     const [loadingMore, setLoadingMore] = useState(false)
     const data = snapshot.data
     const [paOnly, filterPa] = useState(false)
+    const [collabOnly, filterCollab] = useState(false)
     const [queue, setQueue] = useState({})
     useEffect(() => {
       if (!embedded || !data || data.unified) return
@@ -837,7 +838,7 @@
     const scoped = item => !paOnly || ['request','receipt','policy','promotion','proposal','collab'].includes(item.kind)
     const extra = embedded && !data?.unified ? legacyPaItems(proposals, queue) : []
     const attention = [...extra, ...(data?.attentionItems ?? []).filter(r => !extra.some(p => p.id === r.task?.id))].filter(scoped)
-    const processed = (data?.processedItems ?? []).filter(scoped)
+    const processed = (data?.processedItems ?? []).filter(item => !collabOnly || ['collab', 'receipt'].includes(item.kind))
     const summary = data?.summary ?? { badgeCount: 0, actionCount: 0, unreadNoticeCount: 0 }
     const blockingItems = attention.filter(item => item.blocking === true || item.source?.type === 'session_interaction')
     const asyncItems = attention.filter(item => item.blocking !== true && item.source?.type !== 'session_interaction')
@@ -936,7 +937,11 @@
     } else if (data?.unified) {
       const items = view === 'processed' ? processed : attention
       body = h(React.Fragment, null,
-        embedded && h(Button, { onClick: () => filterPa(!paOnly) }, paOnly ? kodeT('PA 协同与回执') : kodeT('全部')),
+        view === 'processed' ? h('div', { className: 'kode-activity-collab-filter' },
+          ...[false, true].map(only => h(Button, {
+            key: String(only), 'aria-pressed': collabOnly === only, onClick: () => filterCollab(only),
+          }, only ? kodeT('PA 协同与回执') : kodeT('全部'))))
+          : embedded && h(Button, { onClick: () => filterPa(!paOnly) }, paOnly ? kodeT('PA 协同与回执') : kodeT('全部')),
         undo && h(Button, { onClick: async () => {
           try { await activityCall({ action: 'activity_act', body: { action: 'reopen', entity_key: undo.key } }); offer(null); update() }
           catch (e) { setActionError(e.message) }
@@ -1141,7 +1146,7 @@
           : h('span', null, item.completed ? '✓ ' : '● '),
         h('span', null, categoryLabel),
         h('time', null, item.updated_at ? new Date(item.updated_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '')),
-      h('strong', null, title), excerpt && h('p', null, excerpt),
+      !collab && h('strong', null, title), excerpt && h('p', null, excerpt),
       error && h('div', { role: 'alert' }, error),
       h('footer', null, btn('···', () => show(true)),
         collab

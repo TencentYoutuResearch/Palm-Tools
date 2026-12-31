@@ -199,33 +199,7 @@ async fn snapshot(ctx: &Arc<Ctx>, pa: bool) -> Result<Vec<Value>> {
             r,
         ));
     }
-    for r in rows(&q["recent_collabs"]) {
-        // PA-autonomous collaboration is processed history, never a pending
-        // red dot. Only request/decision cards and unfeedback receipts count.
-        let mut row = item(
-            "collab",
-            field(r, "id"),
-            field(r, "collab_kind"),
-            field(r, "summary"),
-            number(&r["updated_at_ms"]),
-            true,
-            r,
-        );
-        row["entity_key"] = json!(format!("collab:{}", field(r, "id")));
-        row["actions"] = json!([]);
-        out.push(row);
-    }
-    for r in rows(&q["collab"]) {
-        out.push(item(
-            "collab",
-            field(r, "id"),
-            field(r, "action"),
-            field(r, "summary"),
-            number(&r["timestamp_ms"]),
-            true,
-            r,
-        ));
-    }
+    append_collabs(&mut out, &q);
     for r in rows(&q["policies"]) {
         let p = &r["policy"];
         if r["promotable"] == true || p["candidate"] == true {
@@ -275,6 +249,47 @@ async fn snapshot(ctx: &Arc<Ctx>, pa: bool) -> Result<Vec<Value>> {
     out.retain(|r| seen.insert(field(r, "entity_key").to_owned()));
     Ok(out)
 }
+fn append_collabs(out: &mut Vec<Value>, q: &Value) {
+    let current = q["recent_collabs"].is_array();
+    let (key, action, stamp) = if current {
+        ("recent_collabs", "collab_kind", "updated_at_ms")
+    } else {
+        ("collab", "action", "timestamp_ms")
+    };
+    // Never append the legacy list to a bounded timeline, even an empty one.
+    for r in rows(&q[key]).take(50) {
+        out.push(item(
+            "collab",
+            field(r, "id"),
+            field(r, action),
+            field(r, "summary"),
+            number(&r[stamp]),
+            true,
+            r,
+        ));
+    }
+}
+
+#[test]
+fn collaboration_history_is_bounded_and_never_pending() {
+    let legacy = json!([{"id":"old","timestamp_ms":now_ms()}]);
+    let mut items = vec![];
+    append_collabs(&mut items, &json!({"recent_collabs":[],"collab":legacy}));
+    assert!(items.is_empty());
+    let rows: Vec<_> = (0..51)
+        .map(|i| json!({"id":i.to_string(),"updated_at_ms":now_ms(),"collab_kind":"dispatch"}))
+        .collect();
+    append_collabs(&mut items, &json!({"recent_collabs":rows,"collab":legacy}));
+    assert_eq!(items.len(), 50);
+    assert_eq!(items[0]["entity_key"], "collab:0");
+    let result = page(items, &json!({"status":"completed"}));
+    assert_eq!(result["summary"]["action_count"], 0);
+    assert_eq!(result["items"].as_array().unwrap().len(), 50);
+    let mut fallback = vec![];
+    append_collabs(&mut fallback, &json!({"collab":legacy}));
+    assert_eq!(fallback[0]["entity_key"], "collab:old");
+}
+
 fn page(mut items: Vec<Value>, q: &Value) -> Value {
     let mut counts = [0; 4];
     let mut collab = std::collections::BTreeMap::<String, i32>::new();

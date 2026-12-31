@@ -489,6 +489,11 @@ class AppStrings {
     return 'Contacting $partnerName · $statusLabel · $count dispatches';
   }
 
+  String get paCollabEvidence => const [
+    '原因或核验依据', 'Reason or evidence', '理由または検証根拠', 'Motivo o evidencia',
+    'Motif ou preuve', 'Grund oder Nachweis', 'Причина или подтверждение', 'Motivo ou evidência',
+  ][languageCodes.indexOf(languageCode)];
+
   String get activityPaCollab => const [
     'PA 协同与回执', 'PA collaboration & receipts', 'PA 連携と記録',
     'Colaboración y registros PA', 'Collab. PA et reçus', 'PA-Zusammenarbeit & Belege',

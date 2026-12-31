@@ -15,6 +15,9 @@
 .kode-activity-collab-detail h4{margin:0 0 4px;font-size:11.5px;font-weight:650;color:var(--bar)}
 .kode-activity-collab-detail p{margin:0;display:block;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
 .kode-partner-pa-wrap{position:relative;display:inline-flex;min-width:0}
+.kode-activity-collab-filter{display:flex;gap:6px;flex-wrap:wrap}
+.kode-activity-collab-filter button{border-radius:999px}
+.kode-activity-collab-filter button[aria-pressed=true]{background:var(--dsw-alias-state-business-primary,#3d6ff5);color:white}
 .kode-partner-pa-pill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l));border-radius:8px;background:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-module-platform));color:var(--dsw-alias-label-secondary);font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer;white-space:nowrap}
 .kode-partner-pa-pill[data-tone=active]{color:var(--dsw-alias-state-business-primary,#3d6ff5)}
 .kode-partner-pa-pill[data-tone=returned]{color:var(--pa-dot-amber,#d97706)}

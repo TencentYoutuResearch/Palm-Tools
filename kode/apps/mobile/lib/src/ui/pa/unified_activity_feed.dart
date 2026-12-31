@@ -21,7 +21,7 @@ class UnifiedActivityFeed extends ConsumerStatefulWidget {
 
 class _FeedState extends ConsumerState<UnifiedActivityFeed> {
   Map? conflict;
-  bool done = false, paOnly = false, busy = false;
+  bool done = false, paOnly = false, collabOnly = false, busy = false;
   Future<void> act(Map r, String action, [String? choice]) async {
     if (busy) return;
     setState(() => busy = true);
@@ -96,11 +96,19 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
               selected: done,
               onSelected: (_) => setState(() => done = true),
             ),
-            FilterChip(
-              label: Text(paOnly ? s.activityPa : s.paFilterAll),
-              selected: paOnly,
-              onSelected: (v) => setState(() => paOnly = v),
-            ),
+            if (done)
+              for (final only in [false, true])
+                ChoiceChip(
+                  label: Text(only ? s.activityPaCollab : s.paFilterAll),
+                  selected: collabOnly == only,
+                  onSelected: (_) => setState(() => collabOnly = only),
+                )
+            else
+              FilterChip(
+                label: Text(paOnly ? s.activityPa : s.paFilterAll),
+                selected: paOnly,
+                onSelected: (v) => setState(() => paOnly = v),
+              ),
           ],
         ),
         Expanded(
@@ -117,15 +125,18 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
                   .whereType<Map>()
                   .where(
                     (r) =>
-                        !paOnly ||
-                        const {
-                          'proposal',
-                          'receipt',
-                          'request',
-                          'policy',
-                          'promotion',
-                          'collab',
-                        }.contains(r['kind']),
+                        !(done ? collabOnly : paOnly) ||
+                        (done
+                                ? const {'collab', 'receipt'}
+                                : const {
+                                    'proposal',
+                                    'receipt',
+                                    'request',
+                                    'policy',
+                                    'promotion',
+                                    'collab',
+                                  })
+                            .contains(r['kind']),
                   )
                   .toList();
               return RefreshIndicator(
@@ -165,10 +176,20 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
                   s.paTabInbox)
               .toString();
     final collabKind = data['collab_kind']?.toString() ?? '';
+    final badge = s.paCollabKindLabel(
+      collabKind,
+      state: data['state']?.toString() ?? '',
+      mode: data['mode']?.toString() ?? '',
+    );
     final color = switch (kind) {
-      'collab' when collabKind == 'return_to_partner' || data['state'] == 'returned' => const Color(0xffe8a52c),
+      'collab'
+          when collabKind == 'return_to_partner' ||
+              data['state'] == 'returned' =>
+        const Color(0xffe8a52c),
       'collab' when collabKind == 'delivery_review' => const Color(0xff4ed17e),
-      'collab' when collabKind == 'orchestration_nudge' => const Color(0xffa88bf5),
+      'collab' when collabKind == 'orchestration_nudge' => const Color(
+        0xffa88bf5,
+      ),
       'collab' => const Color(0xff558afa),
       'receipt' => const Color(0xffa88bf5),
       'task' || 'notice' || 'watch' => const Color(0xff20b9a6),
@@ -228,11 +249,31 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
           children: [
             Row(
               children: [
-                Icon(
-                  done ? Icons.check_circle_outline : Icons.circle,
-                  size: 11,
-                  color: color,
-                ),
+                if (kind == 'collab')
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: color.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        badge,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: color, fontSize: 11),
+                      ),
+                    ),
+                  )
+                else
+                  Icon(
+                    done ? Icons.check_circle_outline : Icons.circle,
+                    size: 11,
+                    color: color,
+                  ),
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
@@ -255,10 +296,40 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
                       padding: const EdgeInsets.all(18),
                       child: Column(
                         children: [
-                          Text(title),
-                          SelectableText(
-                            const JsonEncoder.withIndent('  ').convert(data),
-                          ),
+                          if (kind == 'collab') ...[
+                            ListTile(
+                              title: Text(badge),
+                              subtitle: SelectableText(excerpt),
+                            ),
+                            ListTile(
+                              title: Text(s.paCollabEvidence),
+                              subtitle: SelectableText(
+                                [data['reason'], data['evidence']]
+                                    .whereType<String>()
+                                    .where((v) => v.isNotEmpty)
+                                    .toSet()
+                                    .join('\n'),
+                              ),
+                            ),
+                            ListTile(
+                              title: Text(label),
+                              subtitle: SelectableText(
+                                [
+                                  if (stamp > 0)
+                                    DateTime.fromMillisecondsSinceEpoch(
+                                      stamp,
+                                    ).toLocal().toString().split('.').first,
+                                  data['device_id'],
+                                  rawSid,
+                                ].whereType<Object>().join(' · '),
+                              ),
+                            ),
+                          ] else ...[
+                            Text(title),
+                            SelectableText(
+                              const JsonEncoder.withIndent('  ').convert(data),
+                            ),
+                          ],
                           for (final a in (r['actions'] as List).skip(2))
                             if (labels[a] != null)
                               TextButton(
@@ -301,7 +372,8 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
                 overflow: TextOverflow.ellipsis,
                 key: ValueKey("pa-proposal-patch-${r['id']}"),
               ),
-            Text(title, style: Theme.of(context).textTheme.titleSmall),
+            if (kind != 'collab')
+              Text(title, style: Theme.of(context).textTheme.titleSmall),
             if (excerpt.isNotEmpty)
               Text(excerpt, maxLines: 2, overflow: TextOverflow.ellipsis),
             Align(
