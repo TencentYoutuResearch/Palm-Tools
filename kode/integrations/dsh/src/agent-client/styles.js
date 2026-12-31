@@ -3427,6 +3427,16 @@ body[data-ds-dark-theme] [data-phase]:has([data-conversation-content][data-kode-
   --kode-pg-scroll-top:58px;
   --kode-pg-scroll-pad-top:64px;
 }
+html[data-kode-platform=macos] [data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]){
+  --kode-pg-header-pad-top:8px;
+  --kode-pg-header-pad-bottom:14px;
+}
+html[data-kode-platform=macos] [data-phase]:has(> header .kode-pg-bar[data-width-tier="compact"], > [data-slot="conversation.header"] > header .kode-pg-bar[data-width-tier="compact"]),
+html[data-kode-platform=macos] [data-phase]:has(> header .kode-pg-bar[data-width-tier="narrow"], > [data-slot="conversation.header"] > header .kode-pg-bar[data-width-tier="narrow"]),
+html[data-kode-platform=macos] [data-phase]:has(> header .kode-pg-bar[data-width-tier="ultra"], > [data-slot="conversation.header"] > header .kode-pg-bar[data-width-tier="ultra"]){
+  --kode-pg-header-pad-top:8px;
+  --kode-pg-header-pad-bottom:12px;
+}
 :is([data-phase],[data-phase] > [data-slot="conversation.header"]) > header[data-window-drag]:has([data-kode-partner-topbar]){
   position:absolute;
   top:0;
@@ -3460,8 +3470,14 @@ html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] > [class$=
 html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_centerCol"] :is([data-phase],[data-phase] > [data-slot="conversation.header"]) > header[data-window-drag]:has([data-kode-partner-topbar]){
   border-top-left-radius:16px;
 }
+html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"][data-sidebar-collapsed]:not([data-sidebar-drawer]) > [class$="_centerCol"] [data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]) > [data-conversation-content],
+html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"][data-sidebar-collapsed]:not([data-sidebar-drawer]) > [class$="_centerCol"] [data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]) > [data-slot-factory="conversation.content"] > [data-conversation-content]{
+  border-top-left-radius:0;
+  border-top:0;
+}
 html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"][data-sidebar-collapsed]:not([data-sidebar-drawer]) > [class$="_centerCol"] :is([data-phase],[data-phase] > [data-slot="conversation.header"]) > header[data-window-drag]:has([data-kode-partner-topbar]){
-  padding-inline-start:max(var(--kode-pg-header-pad-inline,16px),calc(var(--kode-traffic-lights-inset,78px) - 56px + 10px));
+  border-top-left-radius:0;
+  padding-inline-start:max(var(--kode-pg-header-pad-inline,16px),calc(var(--kode-traffic-lights-inset,78px) - 56px + 18px));
 }
 html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"][data-sidebar-drawer] > [class$="_centerCol"] :is([data-phase],[data-phase] > [data-slot="conversation.header"]) > header[data-window-drag]:has([data-kode-partner-topbar]){
   padding-inline-start:max(var(--kode-pg-header-pad-inline,16px),var(--dsh-frame-leading-clearance,0px));
@@ -3488,15 +3504,43 @@ html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] > [class$=
   padding-top:var(--kode-pg-scroll-top,66px);
   scroll-padding-top:var(--kode-pg-scroll-pad-top,72px);
 }
+/* Static/plain scenes: re-project [data-conversation-content]'s own background onto a top-faded ::after veil (sibling of [data-conversation-scroll]) so scrolled text dissolves into the exact wallpaper without making [data-conversation-scroll] a backdrop root (preserving live backdrop-filter on .kode-bot-settings-topbar, .kode-goal-panel, and .kode-subagents-panel-head). */
+[data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]) [data-conversation-content]:not([data-kode-scene-motion]){
+  position:relative;
+}
+[data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]) [data-conversation-content]:not([data-kode-scene-motion])::after{
+  content:"";
+  position:absolute;
+  inset:0;
+  z-index:20;
+  pointer-events:none;
+  background-color:inherit;
+  background-image:inherit;
+  background-size:inherit;
+  background-position:inherit;
+  background-repeat:inherit;
+  -webkit-mask-image:linear-gradient(to bottom,#000 0px,#000 14px,rgba(0,0,0,.68) 40px,transparent var(--kode-pg-scroll-top,66px));
+  mask-image:linear-gradient(to bottom,#000 0px,#000 14px,rgba(0,0,0,.68) 40px,transparent var(--kode-pg-scroll-top,66px));
+}
+/* Motion video scenes disable descendant backdrop-filter already, so masking [data-conversation-scroll] lets live <video> show cleanly to y=0 with zero prose bleed-through. */
+[data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]) [data-conversation-content][data-kode-scene-motion] [data-conversation-scroll]{
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0px,transparent 14px,rgba(0,0,0,.32) 40px,#000 var(--kode-pg-scroll-top,66px));
+  mask-image:linear-gradient(to bottom,transparent 0px,transparent 14px,rgba(0,0,0,.32) 40px,#000 var(--kode-pg-scroll-top,66px));
+}
 [data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]) .kode-bot-settings-view{
   padding-top:4px;
+  height:auto;
+  overflow:visible;
 }
 [data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]) .kode-bot-settings-topbar{
-  top:var(--kode-pg-scroll-top,66px);
+  top:4px;
 }
 [data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]) [data-session-panel]{
   top:var(--kode-pg-scroll-top,66px);
-  max-height:calc(var(--dsh-conversation-viewport-height,100dvh) - var(--dsh-composer-height,152px) - 78px);
+  max-height:calc(var(--dsh-conversation-viewport-height,100dvh) - var(--dsh-composer-height,152px) - 82px);
+}
+[data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]) [data-conversation-scroll] [data-chat-aside] [data-session-panel]{
+  top:0;
 }
 .kode-pg-bar{
   flex:1 1 auto;
@@ -3529,7 +3573,7 @@ html[data-kode-platform=macos] .kode-pg-drag-spacer{
   box-sizing:border-box;
   height:40px;
   border-radius:999px;
-  background:rgba(255,255,255,.62);
+  background:rgba(255,255,255,.74);
   backdrop-filter:blur(22px) saturate(195%);
   -webkit-backdrop-filter:blur(22px) saturate(195%);
   border:1px solid rgba(15,23,42,.08);
@@ -3544,7 +3588,7 @@ html[data-kode-platform=macos] .kode-pg-drag-spacer{
   -webkit-app-region:no-drag;
 }
 body[data-ds-dark-theme] .kode-pg-island{
-  background:rgba(22,26,38,.48);
+  background:rgba(22,26,38,.64);
   border-color:rgba(255,255,255,.18);
   box-shadow:0 10px 28px rgba(0,0,0,.38),0 1px 2px rgba(0,0,0,.22),inset 0 1px 0 rgba(255,255,255,.24),inset 0 -1px 0 rgba(0,0,0,.20);
   color:var(--dsw-alias-label-primary,#eef2fa);
@@ -3812,7 +3856,7 @@ body[data-ds-dark-theme] .kode-pg-tools{
   z-index:-1;
   border-radius:inherit;
   pointer-events:none;
-  background:rgba(255,255,255,.62);
+  background:rgba(255,255,255,.74);
   backdrop-filter:blur(22px) saturate(195%);
   -webkit-backdrop-filter:blur(22px) saturate(195%);
   border:1px solid rgba(15,23,42,.08);
@@ -3820,7 +3864,7 @@ body[data-ds-dark-theme] .kode-pg-tools{
   transition:background 200ms ease,border-color 200ms ease,box-shadow 200ms ease;
 }
 body[data-ds-dark-theme] .kode-pg-tools::before{
-  background:rgba(22,26,38,.48);
+  background:rgba(22,26,38,.64);
   border-color:rgba(255,255,255,.18);
   box-shadow:0 10px 28px rgba(0,0,0,.38),0 1px 2px rgba(0,0,0,.22),inset 0 1px 0 rgba(255,255,255,.24),inset 0 -1px 0 rgba(0,0,0,.20);
 }
@@ -4119,14 +4163,14 @@ body[data-ds-dark-theme] .kode-pg-sep{
   padding:0;
 }
 /* GPU motion wallpaper degradation: disable live backdrop-filter over video, converge inset specular highlight,
-   and keep an airy translucent tinted pill (86% light / 78% dark) so wallpaper colors softly show through at zero blur cost while keeping worst-frame badge contrast >= 4.8:1. */
+   and keep a refined translucent tinted pill (93% light / 91% dark) so wallpaper colors softly show through at zero blur cost while preventing scrolled prose bleed-through and keeping worst-frame badge contrast >= 4.8:1. */
 [data-phase]:has([data-conversation-content][data-kode-scene][data-kode-scene-motion]) .kode-pg-island:not(.kode-pg-tools),
 [data-phase]:has([data-conversation-content][data-kode-scene][data-kode-scene-motion]) .kode-pg-tools::before,
 [data-phase]:has([data-conversation-content][data-kode-scene][data-kode-scene-motion]) .kode-pg-tools-tray[data-tray-mode="all"][data-tray-open="true"],
 [data-phase]:has([data-conversation-content][data-kode-scene][data-kode-scene-motion]) .kode-pg-utilities-group[data-utilities-folded="true"][data-utilities-open="true"],
 [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-pg-island:not(.kode-pg-tools),
 [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-pg-tools::before{
-  background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#ffffff)) 86%,transparent);
+  background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#ffffff)) 93%,transparent);
   border-color:var(--dsw-alias-border-l2,rgba(15,23,42,.12));
   box-shadow:0 4px 16px rgba(15,23,42,.08);
   backdrop-filter:none;
@@ -4138,7 +4182,7 @@ body[data-ds-dark-theme] [data-phase]:has([data-conversation-content][data-kode-
 body[data-ds-dark-theme] [data-phase]:has([data-conversation-content][data-kode-scene][data-kode-scene-motion]) .kode-pg-utilities-group[data-utilities-folded="true"][data-utilities-open="true"],
 body[data-ds-dark-theme] [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-pg-island:not(.kode-pg-tools),
 body[data-ds-dark-theme] [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-pg-tools::before{
-  background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,#1a2030) 78%,transparent);
+  background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,#1a2030) 91%,transparent);
   border-color:rgba(255,255,255,.16);
   box-shadow:0 6px 20px rgba(0,0,0,.28);
   backdrop-filter:none;
