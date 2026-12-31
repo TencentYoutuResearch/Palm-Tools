@@ -49,6 +49,9 @@ test('Settings and Cmd+P switch the mounted shell and live xterm together', asyn
     }
     window.kodeShell = {
       async invoke(command, args) {
+        if (command === 'integration_action' && args.action === 'activity') {
+          return { items: [], summary: { action_count: window.activityCount ?? 16 } }
+        }
         if (command === 'set_theme') window.persisted = args.theme
         if (command === 'window.setDarkBackground') window.backgroundDark = args.dark
         if (command === 'integration_action' && args.action === 'bot_tasks') return { tasks: [] }
@@ -66,6 +69,18 @@ test('Settings and Cmd+P switch the mounted shell and live xterm together', asyn
   await page.evaluate(() => window.seed())
   await page.locator('.xterm').first().waitFor()
   await page.locator('.xterm-rows').getByText(/Codex/).first().waitFor()
+  const bell = page.locator('.rail-group .rail-btn').nth(1)
+  await bell.locator('.activity-badge').waitFor()
+  assert.equal(await bell.innerText(), '16')
+  assert.equal(await bell.getAttribute('aria-label'), await bell.getAttribute('title'))
+  assert.equal(await page.locator('.sidebar .entry').count(), 0)
+  await page.evaluate(() => { window.activityCount = 0 })
+  await bell.click()
+  await page.locator('.main-frame > aside').waitFor()
+  await bell.locator('.activity-badge').waitFor({ state: 'detached' })
+  assert.equal(await bell.getAttribute('aria-pressed'), 'true')
+  await page.keyboard.press('Escape')
+  await page.locator('.main-frame > aside').waitFor({ state: 'detached' })
   await page.evaluate(() => document.fonts.ready)
   await page.keyboard.press('Meta+,')
   await page.locator('.nav-item').filter({ hasText: '终端' }).click()

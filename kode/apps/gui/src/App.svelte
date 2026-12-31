@@ -516,6 +516,7 @@
     if (!sidebarAccount?.active && !deviceView?.workerScoped) deviceView = null
   })
   function activateTab(id: number) {
+    activityOpen = false
     deviceView = null
     panelView = null
     selectTab(id)
@@ -528,6 +529,8 @@
   }
   /// An extension panel (team channels, …) in the main area, beside the
   /// session sidebar. Picking any session leaves it.
+  let activityOpen = $state(false)
+  let activityBadge = $state(0)
   let panelView = $state<PanelTarget | null>(null)
   let panelPhase = $state<'starting' | 'ready' | 'error'>('starting')
   let panelViewTab: number | null = null
@@ -537,6 +540,7 @@
     panelViewTab = id
   })
   function openPanel(target: PanelTarget) {
+    activityOpen = false
     if (panelView && panelKey(panelView) === panelKey(target)) {
       panelView = null
       return
@@ -832,6 +836,7 @@
   }
 
   function startNewSession() {
+    activityOpen = false
     sessionStartError = null
     chooserWorkspace = null
     if (workMode === 'monitor' && monitorWorkerId) {
@@ -2348,7 +2353,7 @@
       // event handlers, CLI inventory and bundled extension registry are ready.
       let needsSetup = false
       setDesktopNotificationVisibilityCheck((targetSessionId) => {
-        if (chooserOpen || deviceView || panelView) return false
+        if (activityOpen || chooserOpen || deviceView || panelView) return false
         const tab = $activeTab
         if (!tab) return false
         return [tab.id, tab.sessionId, tab.dshSessionId, tab.guiRuntimeSessionId]
@@ -2959,7 +2964,7 @@
   // 标题格式: "<序号>. <active tab title>";没有 active tab 时回落到品牌名。
   // active tab 由 (tabs, activeId) 共同决定 — 任一变化都需要刷新。
   const appWindow = getCurrentWindow()
-  const topbarTitle = $derived(deviceView ? `${deviceView.session.title?.trim() || deviceView.session.backend_key} · ${deviceView.device.name}` : $activeTab ? $activeTab.title : 'Kill la Code')
+  const topbarTitle = $derived(activityOpen ? tr('activity.title') : deviceView ? `${deviceView.session.title?.trim() || deviceView.session.backend_key} · ${deviceView.device.name}` : $activeTab ? $activeTab.title : 'Kill la Code')
 
   // 标题栏拖拽:`data-tauri-drag-region` 不会冒泡到子元素(Tauri 设计行为,
   // 保护按钮/input),所以手动监听 mousedown:左键单击 startDragging,双击 toggleMaximize
@@ -3212,9 +3217,12 @@
   {/if}
   {#if !extImmersive}
   <ActivityRail
+    bind:activityOpen
+    {activityBadge}
     sessionsVisible={sidebarMode !== 'hidden'}
     onToggleSessions={() => {
-      if (panelView) panelView = null
+      if (activityOpen) activityOpen = false
+      else if (panelView) panelView = null
       else if ($uiMode === 'view') {
         terminalPeek = null
         chooserOpen = false
@@ -3222,7 +3230,11 @@
       } else sidebarMode = sidebarMode === 'hidden' ? 'full' : 'hidden'
     }}
     memoryPending={totalMemoryPendingCount}
-    onOpenMemory={() => (totalMemoryPendingCount > 0 ? (memoryPanelOpen = true) : (memoryBrowseOpen = true))}
+    onOpenMemory={() => {
+      activityOpen = false
+      if (totalMemoryPendingCount > 0) memoryPanelOpen = true
+      else memoryBrowseOpen = true
+    }}
     onOpenPlugins={() => (pluginPanelOpen = true)}
     panels={$uiMode === 'tui' && !$dshOnline ? [] : $panels}
     showExtensions={$uiMode !== 'tui' || $dshOnline}
@@ -3256,11 +3268,6 @@
       </button>
     </div>
 
-    <UnifiedActivityFeed compact={sidebarMode === 'compact'} discuss={(quote) => {
-      if (!dshView) return false
-      void switchMode('view').then(() => postToHost({ type: 'kode-open-panel', panel: 'kode-pa', detail: { tab: 'chat', quote } }))
-      return true
-    }} />
     <div class="sidebar-panel">
     {#if sidebarMode === 'compact'}
       {@render modeSwitcher('icon', 'right')}
@@ -3510,6 +3517,14 @@
         {/if}
       </div>
     </header>
+    {/if}
+    <div class="main-frame">
+    <UnifiedActivityFeed bind:open={activityOpen} bind:badge={activityBadge} discuss={(quote) => {
+      if (!dshView) return false
+      void switchMode('view').then(() => postToHost({ type: 'kode-open-panel', panel: 'kode-pa', detail: { tab: 'chat', quote } }))
+      return true
+    }} />
+    {#if !extImmersive}
     <!-- M4.1:memory MCP 引导横幅。后端只在 (二进制+codebuddy 都齐 且未配置 且未 dismiss) 时
          才让前端显示;其它分支(binary 缺 / cli 缺)也会显示但文案不同。一直挂在 main 顶部
          不依赖任何条件,因为内部自己控制 visible。
@@ -3605,7 +3620,7 @@
       <div class="scene-bg-scrim" aria-hidden="true"></div>
     {/if}
     {#each $mountedIds as id (id)}
-      {@const isActive = !extImmersive && id === $activeId && !chooserOpen && !deviceView && !panelView}
+      {@const isActive = !extImmersive && !activityOpen && id === $activeId && !chooserOpen && !deviceView && !panelView}
       {@const tab = $tabs.find((t) => t.id === id)}
       <!-- inert 兜底:visibility:hidden 仍可能被 Tab 键焦点穿透,inert 完全屏蔽
            子树的焦点 / 辅助技术,确保隐藏 tab 的 xterm textarea 不会误吃键盘输入。 -->
@@ -3721,6 +3736,7 @@
         </div>
       </div>
     {/if}
+    </div>
   </main>
 
   <!-- 常驻渲染(不再 {#if} 挂载/卸载),让 grid 列宽过渡可以平滑展开/收起;
@@ -4274,8 +4290,6 @@
     gap: 8px;
     padding: 0 8px;
     background: var(--bg-chrome);
-    /* The top edge of the panel, level with the session list's frame. */
-    box-shadow: 0 1px 0 var(--bd-panel);
     -webkit-app-region: drag;
     user-select: none;
     -webkit-user-select: none;
@@ -4433,7 +4447,21 @@
     min-height: 0;
     background: color-mix(in srgb, var(--bg-sidebar) 55%, var(--bg-base));
     border: 1px solid var(--bd-panel);
-    border-radius: 10px 0 0 10px;
+  }
+  .sidebar-panel, .main-frame {
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .main-frame {
+    position: absolute;
+    inset: 44px 4px 0 6px;
+    border: 1px solid var(--bd-panel);
+    background: var(--bg-base);
+  }
+  .root.ext-immersive .main-frame {
+    inset: 0;
+    border: none;
+    border-radius: 0;
   }
   .tab-list {
     flex: 1;
@@ -5371,7 +5399,7 @@
     grid-column: 3 / 4;
     overflow: hidden;
     min-height: 0;
-    background: var(--bg-base);
+    background: var(--bg-chrome);
     box-shadow: none;
     /*
      * 终端列建立独立 stacking context:
@@ -5520,8 +5548,7 @@
      * ResizeObserver 也会在 padding 变化时触发 scheduleResize。
      */
     padding-left: var(--sp-2);
-    /* 顶部留出浮动标题栏(44px),避免终端首行被盖住。 */
-    padding-top: 44px;
+    padding-top: var(--sp-2);
     /*
      * 不用 display:none 隐藏 inactive tab —— display:none 期间容器
      * offsetWidth/Height = 0,xterm 在该容器里 mount 时:
@@ -5614,7 +5641,7 @@
    * 横幅与 Awaiting answer/plan 同时出现时彼此遮住。 */
   .top-banners {
     position: absolute;
-    top: 44px; left: 0; right: 0;
+    top: 0; left: 0; right: 0;
     z-index: 6;
     pointer-events: none;
   }
