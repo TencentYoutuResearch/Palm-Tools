@@ -199,6 +199,23 @@ async fn snapshot(ctx: &Arc<Ctx>, pa: bool) -> Result<Vec<Value>> {
             r,
         ));
     }
+    let start = out.len();
+    append_collabs(&mut out, &q);
+    for card in &mut out[start..] {
+        let data = &card["data"];
+        let task_title = data["task_id"].as_str()
+            .and_then(|id| hub.ext.store.task(id).ok().flatten())
+            .map(|task| task.title)
+            .filter(|title| !title.trim().is_empty());
+        let title = task_title.or_else(|| {
+            let id = data["target_session_id"].as_str().or_else(|| data["session_id"].as_str())?;
+            let sessions = ctx.sessions.lock();
+            let session = id.parse().ok().and_then(|key| sessions.get(&key))
+                .or_else(|| sessions.values().find(|s| s.session_id.as_deref() == Some(id)))?;
+            Some(session.state.title.clone())
+        });
+        card["title"] = json!(title.unwrap_or_default());
+    }
     for r in rows(&q["policies"]) {
         let p = &r["policy"];
         if r["promotable"] == true || p["candidate"] == true {
@@ -222,7 +239,7 @@ async fn snapshot(ctx: &Arc<Ctx>, pa: bool) -> Result<Vec<Value>> {
         if pa
             && !matches!(
                 field(saved, "kind"),
-                "proposal" | "request" | "policy" | "promotion" | "receipt"
+                "proposal" | "request" | "policy" | "promotion" | "receipt" | "collab"
             )
         {
             continue;
@@ -248,8 +265,55 @@ async fn snapshot(ctx: &Arc<Ctx>, pa: bool) -> Result<Vec<Value>> {
     out.retain(|r| seen.insert(field(r, "entity_key").to_owned()));
     Ok(out)
 }
+fn append_collabs(out: &mut Vec<Value>, q: &Value) {
+    let current = q["recent_collabs"].is_array();
+    let (key, action, stamp) = if current {
+        ("recent_collabs", "collab_kind", "updated_at_ms")
+    } else {
+        ("collab", "action", "timestamp_ms")
+    };
+    // Never append the legacy list to a bounded timeline, even an empty one.
+    for r in rows(&q[key]).take(50) {
+        out.push(item(
+            "collab",
+            field(r, "id"),
+            field(r, action),
+            field(r, "summary"),
+            number(&r[stamp]),
+            true,
+            r,
+        ));
+    }
+}
+
+#[test]
+fn collaboration_history_is_bounded_and_never_pending() {
+    let legacy = json!([{"id":"old","timestamp_ms":now_ms()}]);
+    let mut items = vec![];
+    append_collabs(&mut items, &json!({"recent_collabs":[],"collab":legacy}));
+    assert!(items.is_empty());
+    let rows: Vec<_> = (0..51)
+        .map(|i| json!({"id":i.to_string(),"updated_at_ms":now_ms(),"collab_kind":"dispatch"}))
+        .collect();
+    append_collabs(&mut items, &json!({"recent_collabs":rows,"collab":legacy}));
+    assert_eq!(items.len(), 50);
+    assert_eq!(items[0]["entity_key"], "collab:0");
+    let result = page(items, &json!({"status":"completed"}));
+    assert_eq!(result["summary"]["action_count"], 0);
+    assert_eq!(result["items"].as_array().unwrap().len(), 50);
+    let mut fallback = vec![];
+    append_collabs(&mut fallback, &json!({"collab":legacy}));
+    assert_eq!(fallback[0]["entity_key"], "collab:old");
+}
+
 fn page(mut items: Vec<Value>, q: &Value) -> Value {
     let mut counts = [0; 4];
+    let mut collab = std::collections::BTreeMap::<String, i32>::new();
+    for r in &items {
+        if field(r, "kind") == "collab" {
+            *collab.entry(field(&r["data"], "action").to_owned()).or_default() += 1;
+        }
+    }
     for r in items.iter().filter(|r| r["completed"] == false) {
         counts[match field(r, "kind") {
             "blocking" => 0,
@@ -269,7 +333,9 @@ fn page(mut items: Vec<Value>, q: &Value) -> Value {
         n => n.min(100) as usize,
     };
     let next = (start.saturating_add(limit) < items.len()).then(|| (start + limit).to_string());
-    json!({"items":items.into_iter().skip(start).take(limit).collect::<Vec<_>>(),"cursor":next,"summary":{"action_count":counts.iter().sum::<i32>(),"blocking_count":counts[0],"pending_decision_count":counts[1],"l1_receipt_count":counts[2],"reminder_count":counts[3]}})
+    json!({"items":items.into_iter().skip(start).take(limit).collect::<Vec<_>>(),"cursor":next,
+        "summary":{"action_count":counts.iter().sum::<i32>(),"blocking_count":counts[0],"pending_decision_count":counts[1],"l1_receipt_count":counts[2],"reminder_count":counts[3],
+        "collab_count":collab.values().sum::<i32>(),"collab_actions":collab}})
 }
 fn transition(row: &Value, a: &str, now: u64) -> Result<()> {
     let k = field(row, "kind");

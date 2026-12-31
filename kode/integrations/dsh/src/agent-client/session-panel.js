@@ -1701,10 +1701,46 @@
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-handoff-dialog', inject: () => ({ sessions: ctx.sessions }) }, HandoffOverlay))
     ctx.slots.inject('conversation.session.header.actions', function* () {
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-native-subagents', order: -110, inject: session }, legacyHeader(NativeSubagentActivity))
+      yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-partner-pa-collab', order: -95, inject: session }, legacyHeader(PartnerPaCollabAction))
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-agent-identity', order: -100, inject: session }, legacyHeader(AgentIdentity))
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-pa-privacy', order: 95, inject: session }, legacyHeader(SessionPaPrivacyAction))
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-handoff', order: 100, inject: session }, legacyHeader(HandoffAction))
     })
+  }
+  // Current partner's 24h PA collaboration pill. Zero rows mean zero UI.
+  function PartnerPaCollabAction({ sessionId }) {
+    const snapshot = typeof usePaSummary === 'function' ? usePaSummary() : null
+    const [open, setOpen] = useState(false)
+    const rows = typeof collectPaCollabTimeline === 'function' ? collectPaCollabTimeline(snapshot?.state) : []
+    let botId = ''
+    if (typeof useBotsData === 'function' && typeof botOfSession === 'function') {
+      try { botId = String(botOfSession(useBotsData(), sessionId)?.id ?? '') } catch { botId = '' }
+    }
+    const own = botId ? rows.filter(row => row.botId === botId) : []
+    if (!own.length) return null
+    const counts = paCollabCounts(own)
+    const tone = counts.inProgress > 0 ? 'active' : counts.returned > 0 ? 'returned' : ''
+    const label = counts.inProgress > 0 ? kodeT('PA 进行中 · {n}', { n: counts.inProgress })
+      : counts.returned > 0 ? kodeT('PA 打回补证') : kodeT('PA 协同 · {n}', { n: counts.total })
+    return h('div', { className: 'kode-partner-pa-wrap' },
+      h('button', {
+        type: 'button', className: 'kode-partner-pa-pill', 'data-tone': tone,
+        'aria-expanded': open, 'aria-label': label,
+        onClick: () => setOpen(value => !value),
+      }, h('span', { className: 'kode-pa-collab-tone', 'data-tone': tone }), h('span', null, label)),
+      open && h('div', { className: 'kode-partner-pa-popover', role: 'dialog', 'aria-label': kodeT('PA 协同与回执') },
+        h('div', { className: 'kode-partner-pa-popover-head' },
+          h('strong', null, kodeT('PA 协同与回执')),
+          h('button', { type: 'button', 'aria-label': kodeT('关闭'), onClick: () => setOpen(false) }, '×')),
+        h(PaCollabTimelineList, {
+          rows: own, limit: 12, footer: false,
+          onOpen: row => {
+            if (row.targetSessionId && typeof openBotChat === 'function') {
+              void Promise.resolve(openBotChat(row.targetSessionId)).catch(() => {})
+            }
+            setOpen(false)
+          },
+        })))
   }
   function NativeSubagentDetails({ child, onClose }) {
     return h(Modal, { open: true, title: childTitle(child), closeLabel: '关闭', onClose, className: 'kode-subagent-dialog' },

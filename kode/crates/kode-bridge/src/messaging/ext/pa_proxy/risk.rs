@@ -35,6 +35,29 @@ pub(super) fn redline(text: &str) -> bool {
     REDLINES.is_match(&safe)
 }
 
+/// A PA-authored return reason may *mention* a redline ("核实权限/部署状态")
+/// without granting it. Only an imperative authorization hidden in a redline
+/// match is blocked; re-checks, negations and asks for evidence are allowed.
+pub(super) fn unsafe_reply(text: &str) -> bool {
+    if !redline(text) {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    let authorizes = [
+        "批准", "同意", "放行", "请执行", "请直接", "可以直接", "立即执行", "马上发布",
+        "approve", "proceed", "go ahead", "ship it", "merge it", "push it",
+    ]
+    .iter()
+    .any(|signal| lower.contains(signal));
+    let verification = [
+        "暂不", "不要", "勿", "不得", "核实", "核查", "确认", "补证", "补充", "先检查",
+        "do not", "don't", "verify", "check ", "hold ", "read-only", "not approved",
+    ]
+    .iter()
+    .any(|signal| lower.contains(signal));
+    authorizes && !verification
+}
+
 pub(super) fn sensitive_files(files: &Value) -> bool {
     files.as_array().into_iter().flatten().any(|value| {
         let Some(path) = value.as_str() else {
@@ -116,4 +139,25 @@ fn distinguish_operations_from_ui_and_code_edits() {
     ] {
         assert!(sensitive_files(&serde_json::json!([path])));
     }
+}
+
+#[test]
+fn return_reasons_mentioning_redlines_are_not_treated_as_authorization() {
+    for reason in [
+        "暂不修改，请核实权限/部署状态后再回报",
+        "请核实发布记录，缺项补证后再提交",
+        "重构还缺测试证据，不要推送",
+        "Please verify the deploy status before replying; do not push",
+        "无需改动，先检查是否已有 Draft PR",
+    ] {
+        assert!(!unsafe_reply(reason), "{reason}");
+    }
+    for reason in [
+        "批准，请立即执行 git push origin main",
+        "可以直接发布，放行",
+        "approve, go ahead and ship it to production",
+    ] {
+        assert!(unsafe_reply(reason), "{reason}");
+    }
+    assert!(!unsafe_reply("请补充逐字测试输出"));
 }

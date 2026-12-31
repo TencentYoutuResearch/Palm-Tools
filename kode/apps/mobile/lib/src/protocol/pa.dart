@@ -223,6 +223,57 @@ class PaPartnerSummary {
   }
 }
 
+/// One row of the shared 24h PA collaboration timeline. Optional on older
+/// desktops: an absent `recent_collabs` field simply yields an empty list.
+class PaCollabEntry {
+  final String id;
+  final String kind;
+  final String state;
+  final String botId;
+  final String botName;
+  final String summary;
+  final String reason;
+  final String? targetSessionId;
+  final String? taskId;
+  final int updatedAtMs;
+  final bool canOverride;
+
+  const PaCollabEntry({
+    required this.id,
+    required this.kind,
+    required this.state,
+    required this.botId,
+    required this.botName,
+    required this.summary,
+    required this.reason,
+    this.targetSessionId,
+    this.taskId,
+    required this.updatedAtMs,
+    this.canOverride = false,
+  });
+
+  factory PaCollabEntry.fromJson(Map<String, dynamic> j) => PaCollabEntry(
+    id: _nonEmptyString(j['id']) ?? '',
+    kind: _nonEmptyString(j['collab_kind']) ??
+        _nonEmptyString(j['action']) ??
+        'receipt',
+    state: _nonEmptyString(j['state']) ?? _nonEmptyString(j['status']) ?? 'in_progress',
+    botId: _nonEmptyString(j['bot_id']) ?? '',
+    botName: _nonEmptyString(j['bot_name']) ?? _nonEmptyString(j['bot_id']) ?? '',
+    summary: _nonEmptyString(j['summary']) ?? '',
+    reason: _nonEmptyString(j['reason']) ?? _nonEmptyString(j['evidence']) ?? '',
+    targetSessionId: _nonEmptyString(j['target_session_id']) ?? _nonEmptyString(j['session_id']),
+    taskId: _nonEmptyString(j['task_id']),
+    updatedAtMs: (j['updated_at_ms'] as num?)?.toInt() ??
+        (j['timestamp_ms'] as num?)?.toInt() ??
+        0,
+    canOverride: j['can_override'] == true,
+  );
+
+  bool get inProgress => state == 'in_progress';
+  bool get returned => state == 'returned';
+}
+
 class PaDeviceSummary {
   final String? osArch;
   final String? deviceName;
@@ -232,6 +283,7 @@ class PaDeviceSummary {
   final List<PaPartnerSummary> partners;
   final List<PaActiveContact> activeContacts;
   final List<PaPartnerTask> partnerTasks;
+  final List<PaCollabEntry> recentCollabs;
   final Object? quotas;
 
   const PaDeviceSummary({
@@ -243,6 +295,7 @@ class PaDeviceSummary {
     this.partners = const [],
     this.activeContacts = const [],
     this.partnerTasks = const [],
+    this.recentCollabs = const [],
     this.quotas,
   });
 
@@ -272,6 +325,11 @@ class PaDeviceSummary {
     partnerTasks: ((j['partner_tasks'] as List?) ?? const [])
         .whereType<Map>()
         .map((e) => PaPartnerTask.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false),
+    recentCollabs: ((j['recent_collabs'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => PaCollabEntry.fromJson(Map<String, dynamic>.from(e)))
+        .where((c) => c.id.isNotEmpty)
         .toList(growable: false),
     quotas: j['quotas'],
   );
@@ -518,6 +576,7 @@ class PaStateResponse {
   final PaStateInfo paState;
   final PaSnapshot snapshot;
   final List<PaDeviceSummary> devices;
+  final List<PaCollabEntry> recentCollabs;
   final int pendingInboxCount;
   final int pendingProposalsCount;
 
@@ -526,6 +585,7 @@ class PaStateResponse {
     required this.paState,
     required this.snapshot,
     this.devices = const [],
+    this.recentCollabs = const [],
     this.pendingInboxCount = 0,
     this.pendingProposalsCount = 0,
   });
@@ -547,13 +607,25 @@ class PaStateResponse {
         .map((e) => PaDeviceSummary.fromJson(Map<String, dynamic>.from(e)))
         .toList(growable: false);
     final snapshot = PaSnapshot.fromJson(snapshotMap);
+    final parsedDevices = devices.isNotEmpty ? devices : snapshot.devices;
+    final collabs = <PaCollabEntry>[
+      ...((j['recent_collabs'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => PaCollabEntry.fromJson(Map<String, dynamic>.from(e))),
+      ...parsedDevices.expand((d) => d.recentCollabs),
+    ];
+    final seen = <String>{};
+    final recentCollabs = collabs.where((c) => c.id.isNotEmpty && seen.add(c.id))
+        .toList(growable: false)
+      ..sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
     return PaStateResponse(
       compactStatus: j['compact_status'] is Map
           ? PaCompactStatus.fromJson(j['compact_status'])
           : null,
       paState: PaStateInfo.fromJson(paStateMap),
       snapshot: snapshot,
-      devices: devices.isNotEmpty ? devices : snapshot.devices,
+      devices: parsedDevices,
+      recentCollabs: recentCollabs.take(50).toList(growable: false),
       pendingInboxCount: (j['pending_inbox_count'] as num?)?.toInt() ?? 0,
       pendingProposalsCount:
           (j['pending_proposals_count'] as num?)?.toInt() ??
@@ -568,12 +640,14 @@ class PaStateResponse {
     PaStateInfo? paState,
     PaSnapshot? snapshot,
     List<PaDeviceSummary>? devices,
+    List<PaCollabEntry>? recentCollabs,
     int? pendingInboxCount,
     int? pendingProposalsCount,
   }) => PaStateResponse(
     paState: paState ?? this.paState,
     snapshot: snapshot ?? this.snapshot,
     devices: devices ?? this.devices,
+    recentCollabs: recentCollabs ?? this.recentCollabs,
     pendingInboxCount: pendingInboxCount ?? this.pendingInboxCount,
     pendingProposalsCount: pendingProposalsCount ?? this.pendingProposalsCount,
   );

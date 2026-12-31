@@ -160,6 +160,9 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
         proposalsAsync.valueOrNull?.unsupported == true;
     final tasksPendingCount = ref.watch(activityProvider).valueOrNull?['summary']?['action_count'] as int? ?? paReviewCount(paUnsupported ? null : stateData, botTasks);
     final devices = stateData?.devices ?? const <PaDeviceSummary>[];
+    final collabs = paUnsupported || ref.watch(paIncognitoProvider) != null
+        ? const <PaCollabEntry>[]
+        : (stateData?.recentCollabs ?? const <PaCollabEntry>[]);
 
     final tasksLabel = tasksPendingCount > 0
         ? '${s.paTabTasks} $tasksPendingCount'
@@ -227,14 +230,30 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                         enabled: _tab == PaCockpitTab.chat,
                         child: paUnsupported
                       ? _PaUnsupportedCard(onRetry: _refreshAll)
-                      : PaChatStreamView(
-                          activityQuote: _activityQuote,
-                          pendingMention: _pendingMention,
-                          onMentionConsumed: () {
-                            if (mounted && _pendingMention != null) {
-                              setState(() => _pendingMention = null);
-                            }
-                          },
+                      : Column(
+                          children: [
+                            if (collabs.isNotEmpty)
+                              PaCollabSummaryBar(
+                                collabs: collabs,
+                                onTap: () => showPaDispatchesSheet(
+                                  context,
+                                  items: paDispatchItemsFor(devices: devices),
+                                  collabs: collabs,
+                                  onOpenSession: _openSessionById,
+                                ),
+                              ),
+                            Expanded(
+                              child: PaChatStreamView(
+                                activityQuote: _activityQuote,
+                                pendingMention: _pendingMention,
+                                onMentionConsumed: () {
+                                  if (mounted && _pendingMention != null) {
+                                    setState(() => _pendingMention = null);
+                                  }
+                                },
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -665,6 +684,9 @@ class _PaDeviceCard extends StatelessWidget {
                   'pa-partner-row-${device.deviceId}-${device.partners[i].botId}',
                 ),
                 partner: device.partners[i],
+                collabs: device.recentCollabs
+                    .where((c) => c.botId == device.partners[i].botId)
+                    .toList(growable: false),
                 deviceOnline: device.online,
                 onTap: () => onSelectPartner(device, device.partners[i]),
               ),
@@ -733,8 +755,10 @@ class _PaPartnerRow extends StatelessWidget {
     required this.partner,
     required this.deviceOnline,
     required this.onTap,
+    this.collabs = const [],
   });
 
+  final List<PaCollabEntry> collabs;
   final PaPartnerSummary partner;
   final bool deviceOnline;
   final VoidCallback onTap;
@@ -834,6 +858,23 @@ class _PaPartnerRow extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 12,
                         color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                  if (collabs.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      s.paCollabSummary(
+                        collabs.length,
+                        collabs.where((c) => c.inProgress).length,
+                        collabs.where((c) => c.returned).length,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: colors.onSurfaceVariant,
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
                   ],

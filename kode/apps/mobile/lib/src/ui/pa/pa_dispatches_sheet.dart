@@ -292,6 +292,89 @@ class PaActiveDispatchesBar extends StatelessWidget {
   }
 }
 
+/// Chat-tab summary of the shared 24h PA collaboration timeline. It keeps the
+/// same `GlassSurface(radius: 999, blur: false)` capsule as the dispatch bar
+/// and collapses to zero pixels when the server returns no `recent_collabs`.
+class PaCollabSummaryBar extends StatelessWidget {
+  const PaCollabSummaryBar({
+    super.key,
+    required this.collabs,
+    required this.onTap,
+  });
+
+  final List<PaCollabEntry> collabs;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    if (collabs.isEmpty) return const SizedBox.shrink();
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final active = collabs.where((c) => c.inProgress).length;
+    final returned = collabs.where((c) => c.returned).length;
+    final label = s.paCollabSummary(collabs.length, active, returned);
+    final tone = active > 0
+        ? colors.primary
+        : returned > 0
+        ? Colors.amber
+        : colors.onSurfaceVariant;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Semantics(
+          button: true,
+          label: label,
+          child: GlassSurface(
+            key: const ValueKey('pa-collab-summary-bar'),
+            radius: 999,
+            blur: false,
+            floating: true,
+            borderColor: active > 0
+                ? colors.primary.withValues(
+                    alpha: colors.brightness == Brightness.dark ? .30 : .22,
+                  )
+                : null,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: onTap,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7.5),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 7,
+                      height: 7,
+                      decoration: BoxDecoration(shape: BoxShape.circle, color: tone),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: colors.onSurface,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(Icons.chevron_right_rounded, size: 17, color: colors.onSurfaceVariant),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Opens the bottom drawer listing all active partner contacts, in-progress
 /// dispatches, and child sessions. Tapping an entry with a decimal session ID
 /// invokes [onOpenSession] to navigate directly to `SessionDetailScreen`.
@@ -299,6 +382,7 @@ Future<void> showPaDispatchesSheet(
   BuildContext context, {
   required List<PaDispatchItem> items,
   required ValueChanged<int> onOpenSession,
+  List<PaCollabEntry> collabs = const [],
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -308,6 +392,8 @@ Future<void> showPaDispatchesSheet(
     backgroundColor: Colors.transparent,
     builder: (sheetCtx) => PaDispatchesSheet(
       items: items,
+      collabs: collabs,
+      onOpenSession: onOpenSession,
       onChoose: (item) {
         Navigator.of(sheetCtx).pop();
         if (item.targetSessionId != null) {
@@ -331,10 +417,14 @@ class PaDispatchesSheet extends StatelessWidget {
     super.key,
     required this.items,
     required this.onChoose,
+    this.collabs = const [],
+    this.onOpenSession,
   });
 
   final List<PaDispatchItem> items;
+  final List<PaCollabEntry> collabs;
   final ValueChanged<PaDispatchItem> onChoose;
+  final ValueChanged<int>? onOpenSession;
 
   @override
   Widget build(BuildContext context) {
@@ -343,6 +433,8 @@ class PaDispatchesSheet extends StatelessWidget {
     final dark = colors.brightness == Brightness.dark;
     final activeItems = items.where((i) => i.active).toList(growable: false);
     final recentItems = items.where((i) => !i.active).toList(growable: false);
+    final collabActive = collabs.where((c) => c.inProgress).take(15).toList(growable: false);
+    final collabRecent = collabs.where((c) => !c.inProgress).take(15).toList(growable: false);
     final maxHeight = MediaQuery.sizeOf(context).height * 0.62;
 
     return Padding(
@@ -414,7 +506,7 @@ class PaDispatchesSheet extends StatelessWidget {
                     ? Colors.white.withValues(alpha: .08)
                     : Colors.black.withValues(alpha: .06),
               ),
-              if (items.isEmpty)
+              if (items.isEmpty && collabs.isEmpty)
                 Padding(
                   padding: const EdgeInsets.all(20),
                   child: Center(
@@ -433,6 +525,20 @@ class PaDispatchesSheet extends StatelessWidget {
                     shrinkWrap: true,
                     padding: const EdgeInsets.fromLTRB(0, 6, 0, 12),
                     children: [
+                      if (collabActive.isNotEmpty || collabRecent.isNotEmpty) ...[
+                        if (collabActive.isNotEmpty) ...[
+                          _groupHeader(context, s.paCollabSectionActive),
+                          for (final row in collabActive) _PaCollabRow(row: row, onOpenSession: onOpenSession),
+                        ],
+                        if (collabRecent.isNotEmpty) ...[
+                          _groupHeader(context, s.paCollabSectionRecent),
+                          for (final row in collabRecent) _PaCollabRow(row: row, onOpenSession: onOpenSession),
+                        ],
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 6, 16, 4),
+                          child: Text(s.paCollabOnlyRecent, style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant)),
+                        ),
+                      ],
                       if (activeItems.isNotEmpty) ...[
                         _groupHeader(context, s.paTaskActive),
                         for (final item in activeItems)
@@ -475,6 +581,52 @@ class PaDispatchesSheet extends StatelessWidget {
           color: colors.onSurfaceVariant,
         ),
       ),
+    );
+  }
+}
+
+class _PaCollabRow extends StatelessWidget {
+  const _PaCollabRow({required this.row, this.onOpenSession});
+
+  final PaCollabEntry row;
+  final ValueChanged<int>? onOpenSession;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final label = s.paCollabKindLabel(row.kind, state: row.state);
+    final tone = row.inProgress
+        ? colors.primary
+        : row.returned
+        ? Colors.amber
+        : colors.onSurfaceVariant;
+    final sessionId = int.tryParse(row.targetSessionId ?? '');
+    return ListTile(
+      dense: true,
+      visualDensity: VisualDensity.compact,
+      leading: Container(width: 7, height: 7, decoration: BoxDecoration(shape: BoxShape.circle, color: tone)),
+      title: Text(
+        [label, row.botName].where((part) => part.isNotEmpty).join(' · '),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: colors.onSurface),
+      ),
+      subtitle: Text(
+        row.summary.isEmpty ? row.reason : row.summary,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 11.5, color: colors.onSurfaceVariant),
+      ),
+      trailing: sessionId != null && onOpenSession != null
+          ? Icon(Icons.chevron_right_rounded, size: 17, color: colors.onSurfaceVariant)
+          : null,
+      onTap: sessionId != null && onOpenSession != null
+          ? () {
+              Navigator.of(context).pop();
+              onOpenSession!(sessionId);
+            }
+          : null,
     );
   }
 }

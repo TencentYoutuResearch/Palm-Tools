@@ -489,6 +489,71 @@ class AppStrings {
     return 'Contacting $partnerName · $statusLabel · $count dispatches';
   }
 
+  String get paCollabEvidence => const [
+    '原因或核验依据', 'Reason or evidence', '理由または検証根拠', 'Motivo o evidencia',
+    'Motif ou preuve', 'Grund oder Nachweis', 'Причина или подтверждение', 'Motivo ou evidência',
+  ][languageCodes.indexOf(languageCode)];
+
+  String get activityPaCollab => const [
+    'PA 协同与回执', 'PA collaboration & receipts', 'PA 連携と記録',
+    'Colaboración y registros PA', 'Collab. PA et reçus', 'PA-Zusammenarbeit & Belege',
+    'Сотрудничество PA и квитанции', 'Colaboração PA e recibos',
+  ][languageCodes.indexOf(languageCode)];
+
+  String paCollabSummary(int total, int inProgress, int returned) {
+    final today = const [
+      '今日协同', 'Today', '今日の連携', 'Colaboración hoy', 'Collab. du jour',
+      'Heutige Zusammenarbeit', 'Сотрудничество сегодня', 'Colaboração hoje',
+    ][languageCodes.indexOf(languageCode)];
+    final active = const [
+      '进行中', 'In progress', '進行中', 'En curso', 'En cours', 'Läuft',
+      'В работе', 'Em andamento',
+    ][languageCodes.indexOf(languageCode)];
+    final back = const [
+      '打回', 'Returned', '差し戻し', 'Devuelto', 'Renvoyé', 'Zurückgegeben',
+      'Возвращено', 'Devolvido',
+    ][languageCodes.indexOf(languageCode)];
+    return [
+      '$today $total',
+      if (inProgress > 0) '$active $inProgress',
+      if (returned > 0) '$back $returned',
+    ].join(' · ');
+  }
+
+  String get paCollabSectionActive => const [
+    '进行中', 'In progress', '進行中', 'En curso', 'En cours', 'Läuft',
+    'В работе', 'Em andamento',
+  ][languageCodes.indexOf(languageCode)];
+
+  String get paCollabSectionRecent => const [
+    '最近 24 小时', 'Last 24 hours', '過去 24 時間', 'Últimas 24 h',
+    'Dernières 24 h', 'Letzte 24 Std.', 'Последние 24 ч', 'Últimas 24 h',
+  ][languageCodes.indexOf(languageCode)];
+
+  String get paCollabOnlyRecent => const [
+    '仅保留最近 24 小时协同轨迹', 'Only the last 24 hours of collaboration is kept',
+    '直近 24 時間の連携のみ保持', 'Solo se conservan las últimas 24 h',
+    'Seules les dernières 24 h sont conservées', 'Nur die letzten 24 Std. werden gespeichert',
+    'Хранятся только последние 24 ч', 'Apenas as últimas 24 h são mantidas',
+  ][languageCodes.indexOf(languageCode)];
+
+  String paCollabKindLabel(String kind, {String state = '', String mode = ''}) {
+    final index = languageCodes.indexOf(languageCode);
+    return switch (kind) {
+      'dispatch' => mode == 'ask'
+          ? const ['已追问', 'Followed up', '追跡確認', 'Seguimiento', 'Relance', 'Nachgefragt', 'Уточнено', 'Cobrança'][index]
+          : const ['已派单', 'Dispatched', '派单済み', 'Enviado', 'Envoyé', 'Beauftragt', 'Отправлено', 'Enviado'][index],
+      'return_to_partner' => const ['已打回补证', 'Returned for proof', '差し戻し', 'Devuelto', 'Renvoyé', 'Zurückgegeben', 'Возвращено', 'Devolvido'][index],
+      'delivery_review' => state == 'returned'
+          ? const ['初审打回', 'Review returned', '初審差し戻し', 'Revisión devuelta', 'Revue renvoyée', 'Prüfung zurückgegeben', 'Проверка возвращена', 'Revisão devolvida'][index]
+          : const ['交付初审通过', 'Delivery passed', '納品審査通過', 'Entrega aprobada', 'Livraison validée', 'Lieferung geprüft', 'Поставка принята', 'Entrega aprovada'][index],
+      'orchestration_nudge' => mode == 'reassign'
+          ? const ['已改派', 'Reassigned', '再割当', 'Reasignado', 'Réassigné', 'Neu zugewiesen', 'Переназначено', 'Reatribuído'][index]
+          : const ['催办调度', 'Nudged', '催促', 'Recordatorio', 'Relance', 'Erinnerung', 'Напоминание', 'Lembrete'][index],
+      _ => const ['代批', 'Auto-approved', '代理承認', 'Aprobado', 'Approuvé', 'Genehmigt', 'Одобрено', 'Aprovado'][index],
+    };
+  }
+
   String paDispatchesSummaryBanner(int activeCount, int totalCount) {
     if (_zh) {
       return activeCount > 0

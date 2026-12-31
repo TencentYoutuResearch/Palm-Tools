@@ -2343,6 +2343,23 @@
     watches: 'routines',
     more: 'advanced',
   }
+  // Read-only 24h collaboration history for this partner, routines tab only.
+  function BotPaCollabHistory({ bot }) {
+    const snapshot = typeof usePaSummary === 'function' ? usePaSummary() : null
+    const rows = typeof collectPaCollabTimeline === 'function' ? collectPaCollabTimeline(snapshot?.state) : []
+    const own = rows.filter(row => row.botId === String(bot?.id ?? ''))
+    if (!own.length) return null
+    return h('div', { className: 'kode-settings-group' },
+      h('div', { className: 'kode-settings-group-head' },
+        h('h3', { className: 'kode-settings-group-title' }, kodeT('PA 协同与回执')),
+        h('span', { className: 'kode-config-note' }, kodeT('仅保留最近 24 小时协同轨迹'))),
+      h('div', { className: 'kode-settings-card kode-bot-pa-collab' },
+        h(PaCollabTimelineList, { rows: own, limit: 5, footer: false, onOpen: row => {
+          if (row.targetSessionId && typeof openBotChat === 'function') {
+            void Promise.resolve(openBotChat(row.targetSessionId)).catch(() => {})
+          }
+        } })))
+  }
   const MAIN_MISMATCHES = [
     ['main_agent_mismatch', '主对话还在用旧的 Agent'],
     ['main_model_mismatch', '主对话还在用旧的模型'],
@@ -3383,6 +3400,7 @@
       : tab === 'channels' ? h(BotConnectorsPanel, { bot, data })
       : tab === 'skills' ? h(BotCapabilitiesPanel, { bot, data, slots })
       : tab === 'routines' ? h(React.Fragment, null,
+        h(BotPaCollabHistory, { bot }),
         h(BotsKanbanBoard, { data, ui, singleBot: bot }),
         h(BotWatches, { bot, workspaces: data.workspaces, ui, routines: data.routines ?? [], onOpenConnectors: () => selectTab('channels') }))
       : h(React.Fragment, null,

@@ -1,6 +1,7 @@
 //! The extension store owns both task rows and the serialized policy state.
 //! SQLite serializes writers and rejects attempts to replace a receipt.
 use super::*;
+use kode_relay_protocol::PaCollabEntry;
 use rusqlite::{OptionalExtension, Transaction};
 use std::collections::BTreeSet;
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -11,6 +12,9 @@ pub(super) struct State {
     pub feedback: BTreeMap<String, String>,
     #[serde(default)]
     pub override_delivery: BTreeMap<String, String>,
+    /// 24h PA collaboration trail, shared with the PA state and activity API.
+    #[serde(default)]
+    pub collab: Vec<PaCollabEntry>,
 }
 #[derive(Serialize, Deserialize)]
 pub(super) struct DecisionReceipt {
@@ -200,6 +204,8 @@ pub(super) fn view(hub: &Hub) -> Result<Value> {
         .collect::<Vec<_>>();
     Ok(
         json!({"receipts":receipts,"feedback":s.feedback,"override_delivery":s.override_delivery,"requests":cards,
+        "collab":super::collab::recent(hub),"recent_collabs":super::collab::timeline(hub),
+        "collab_stats":super::collab::stats(hub),
         "policies":s.policies.values().map(|p|json!({"policy":p,"promotable":distill::eligible(p)})).collect::<Vec<_>>()}),
     )
 }

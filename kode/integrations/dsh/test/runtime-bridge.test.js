@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { appendFile, mkdtemp, readFile, rm, stat as fsStat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { constants, zstdCompressSync } from 'node:zlib'
-import { RuntimeBridge, projectSessionEvent, permissionSnapshot } from '../src/runtime-bridge.js'
+import { RuntimeBridge, projectSessionEvent, permissionSnapshot, dshUsage } from '../src/runtime-bridge.js'
 import { BackendClient } from '../src/backend-client.js'
 import { BackendAgentProfiles } from '../src/backend-state.js'
 import { isolatedHub } from './support/isolated-hub.js'
@@ -487,6 +487,13 @@ test('canonical messages, native tools and turn boundaries retain identities and
   assert.equal(result.payload.id, call.payload.id); assert.equal(result.payload.status, 'error'); assert.equal(result.payload.output, 'Command failed')
   assert.equal(projectSessionEvent({ seq: 8, type: 'turn/end', data: {} })[0].payload.status, 'idle')
   assert.deepEqual(projectSessionEvent({ seq: 9, type: 'request/header', data: { private: 'not a chat message' } }), [])
+  const [used] = projectSessionEvent({ seq: 10, type: 'assistant/message', data: {
+    message: { id: 'usage-message', content: [{ type: 'text', text: 'Done' }] },
+    usage: { inputTokens: 10, cacheReadTokens: 5, outputTokens: 6, reasoningTokens: 1 }
+  } })
+  assert.deepEqual(used.payload.usage, { input_tokens: 15, output_tokens: 7, cached_tokens: 5 })
+  assert.equal(message.payload.usage, undefined)
+  assert.equal(dshUsage({ inputTokens: 0, outputTokens: 0 }), undefined)
 })
 
 test('stream snapshots are bounded and a committed reply wins over buffered deltas', async () => {

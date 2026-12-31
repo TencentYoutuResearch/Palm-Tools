@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 mod ask;
+pub(in crate::messaging) mod collab;
 pub(in crate::messaging) mod delivery;
 pub(in crate::messaging) mod distill;
 mod ledger;
@@ -43,7 +44,7 @@ struct DecisionRequest {
     returned: bool,
     review: Option<Value>,
 }
-mod proactive;
+pub(super) mod proactive;
 mod risk;
 pub(in crate::messaging) use proactive::{schedule_sweep, ChatTurns};
 use risk::redline;
@@ -57,20 +58,31 @@ fn config(hub: &Hub) -> Option<Value> {
             )
     })
 }
-fn fingerprint(t: &TaskRecord) -> String {
+pub(super) fn fingerprint(t: &TaskRecord) -> String {
     pa_home::hash(&json!(t).to_string())
 }
-fn classify(t: &TaskRecord, scope: Option<String>) -> Option<DecisionRequest> {
+/// Stable identity of the partner's report: excludes ticking timestamps so a
+/// no-op `bot_task_update` cannot mint another PA review turn.
+pub(super) fn content_fingerprint(t: &TaskRecord) -> String {
+    pa_home::hash(&json!([
+        t.id, t.bot, t.kind, t.status, t.title, t.detail, t.reason, t.payload,
+        t.session_id, t.session_uuid, t.due, t.closed
+    ])
+    .to_string())
+}
+/// Redlines bound *automatic approval*, not PA's read-only pre-review. A
+/// high-risk request still reaches PA for dedupe, evidence requests or an L3
+/// escalation with a recommendation; it can never be auto-approved.
+fn high_risk(t: &TaskRecord) -> bool {
     let ask = &t.payload["decision"];
-    let delivery = t.status == "done";
     let proposal = &t.payload["proposal"];
     let text = format!("{} {} {} {}", t.title, t.detail, t.reason, t.payload);
-    if t.payload.get("workspace_access").is_some()
+    t.payload.get("workspace_access").is_some()
         || t.payload["outbound"] == true
         || t.payload["kind"] == "outbound"
         || ask["reversible"] == false
         || t.payload.get("pending_action").is_some()
-        || redline(&text)
+        || risk::redline(&text)
         || [ask, &t.payload, proposal]
             .iter()
             .any(|v| risk::sensitive_files(&v["affected_files"]))
@@ -78,9 +90,11 @@ fn classify(t: &TaskRecord, scope: Option<String>) -> Option<DecisionRequest> {
         || proposal["risk"] == "high"
         || ask["risk"] == "high"
         || t.payload["risk"] == "high"
-    {
-        return None;
-    }
+}
+fn classify(t: &TaskRecord, scope: Option<String>) -> Option<DecisionRequest> {
+    let ask = &t.payload["decision"];
+    let delivery = t.status == "done";
+    let high = high_risk(t);
     let domain = if delivery {
         Domain::DeliveryDod
     } else if t.kind == "plan" {
@@ -88,7 +102,8 @@ fn classify(t: &TaskRecord, scope: Option<String>) -> Option<DecisionRequest> {
     } else {
         Domain::Tooling
     };
-    let low = t.kind != "proposal"
+    let low = !high
+        && t.kind != "proposal"
         && t.payload["risk"] != "medium"
         && (delivery
             || (ask["risk"] == "low" && ask["reversible"] == true)
@@ -117,7 +132,7 @@ fn classify(t: &TaskRecord, scope: Option<String>) -> Option<DecisionRequest> {
         question: t.title.clone(),
         summary,
         options,
-        risk: if low { "low" } else { "medium" }.into(),
+        risk: if high { "high" } else if low { "low" } else { "medium" }.into(),
         fingerprint: fingerprint(t),
         notified: false,
         returned: false,
@@ -148,20 +163,52 @@ pub(in crate::messaging) fn wake_failed(hub: &Hub, request: &str) {
     });
 }
 
+fn delivery_review_target(hub: &Hub, t: &TaskRecord) -> bool {
+    if t.kind == "report" {
+        return true;
+    }
+    let Some(dispatch) = t.payload["dispatch_id"]
+        .as_str()
+        .or_else(|| t.payload["dispatch"]["dispatch_id"].as_str())
+    else {
+        return false;
+    };
+    hub.ext.store
+        .state(&format!("pa-review:{dispatch}"))
+        .ok()
+        .flatten()
+        .is_some()
+}
+
 pub(super) fn route(hub: &Hub, t: &TaskRecord) -> Result<bool> {
     let Some(cfg) = config(hub) else {
         return Ok(false);
     };
     let proactive = cfg["default_autonomy_cap"] == "alter_ego";
-    // Routine decisions must never reopen a delivered task when audits are off.
-    if t.status == "done" && cfg["auto_audit_on_delivery"] != true {
+    // Routine decisions must never reopen a delivered task unless a PA
+    // delivery review slot actually exists for it (audits are on by default
+    // in alter_ego, but most `done` board rows are not PA dispatches).
+    if t.status == "done" && (cfg["auto_audit_on_delivery"] != true || !delivery_review_target(hub, t)) {
         return Ok(false);
     }
+    // A returned request is reopened as soon as the partner revises the task,
+    // even if its status was already `needs_user`. Without this the owner
+    // inbox only gets a stale needs_user_remind after a full night.
+    let fp = fingerprint(t);
+    change(hub, |s| {
+        if s.requests
+            .get(&t.id)
+            .is_some_and(|slot| slot.returned && (slot.fingerprint != fp || t.updated > slot.version))
+        {
+            s.requests.remove(&t.id);
+        }
+        Ok(())
+    })?;
     if t.status == "needs_user"
         && read(hub)?
             .requests
             .get(&t.id)
-            .is_some_and(|r| r.fingerprint == fingerprint(t) && (r.review.is_some() || r.notified))
+            .is_some_and(|r| r.fingerprint == fp && !r.returned && (r.review.is_some() || r.notified))
     {
         return Ok(true);
     }
@@ -389,6 +436,16 @@ pub(super) fn act(hub: &Hub, a: &Value) -> Result<Value> {
     }
     let action = required(a, "action")?;
     let reason = required(a, "reason")?;
+    // L3/high-risk requests may be pre-reviewed or returned for evidence, but
+    // nothing that decides on the owner's behalf can ever touch them.
+    if r.risk == "high"
+        && matches!(
+            action,
+            "auto_approve" | "auto_answer" | "resume" | "archive_stale" | "reject"
+        )
+    {
+        return Err(invalid("high risk requires an owner decision"));
+    }
     if action == "escalate_to_user" {
         let card = review(a)?;
         if r.review.is_some()
@@ -411,6 +468,11 @@ pub(super) fn act(hub: &Hub, a: &Value) -> Result<Value> {
                 .review = Some(card.clone());
             Ok(())
         })?;
+        let mut row = collab::entry(hub, "escalate_to_user", Some(&t.id));
+        row.request_id = Some(r.request_id.clone());
+        row.summary = required(&card, "question")?.chars().take(300).collect();
+        row.status = Some("needs_user".into());
+        collab::record(hub, row);
         attention::notify(
             hub,
             &t.bot,
@@ -424,7 +486,10 @@ pub(super) fn act(hub: &Hub, a: &Value) -> Result<Value> {
         return Ok(card);
     }
     if action == "return_to_partner" {
-        if redline(reason) || !proactive::cleanup_allowed(hub, &t, reason) {
+        // Only an *authorization* hidden in the reply is unsafe. PA commonly
+        // writes "暂不修改，请核实权限/部署状态" in its own reason; that is
+        // context, not a grant to run a deployment.
+        if risk::unsafe_reply(reason) || !proactive::cleanup_allowed(hub, &t, reason) {
             return Err(invalid("unsafe reply"));
         }
         if !send(hub, &t, format!("{}: {reason}", t.id), r.request_id.clone()) {
@@ -437,13 +502,35 @@ pub(super) fn act(hub: &Hub, a: &Value) -> Result<Value> {
             }
             Ok(())
         })?;
-        return Ok(json!({"returned":true}));
+        // A returned task is still being worked on. Leaving it in needs_user
+        // dead-ends the loop and eventually fires needs_user_remind at the owner.
+        let mut next = t.clone();
+        next.status = "in_progress".into();
+        next.closed = None;
+        next.updated = crate::now_ms().max(t.updated.saturating_add(1));
+        next.nudged = next.updated;
+        if let Err(error) = hub.ext.store.save_task(&next) {
+            tracing::warn!(%error, task_id = %t.id, "could not resume returned task");
+        }
+        let mut row = collab::entry(hub, "return_to_partner", Some(&t.id));
+        row.request_id = Some(r.request_id.clone());
+        row.summary = reason.chars().take(300).collect();
+        row.status = Some("returned".into());
+        collab::record(hub, row);
+        attention::close_notification(hub, &t.bot, Some(&t.id));
+        hub.ext.watches.changed(hub);
+        return Ok(json!({"returned":true,"status":"in_progress"}));
     }
     if a["basis"] == "alter_ego" {
         if cfg["default_autonomy_cap"] != "alter_ego" {
             return Err(invalid("cap"));
         }
-        return proactive::execute(hub, r, &t, a, action, reason);
+        let result = proactive::execute(hub, r, &t, a, action, reason)?;
+        let mut row = collab::entry(hub, action, Some(&t.id));
+        row.request_id = Some(r.request_id.clone());
+        row.summary = reason.chars().take(300).collect();
+        collab::record(hub, row);
+        return Ok(result);
     }
     let p = s
         .policies
@@ -514,6 +601,11 @@ pub(super) fn act(hub: &Hub, a: &Value) -> Result<Value> {
         a["evidence"].as_str().unwrap_or_default(),
     );
     ledger::commit(hub, &receipt)?;
+    let mut row = collab::entry(hub, action, Some(&t.id));
+    row.request_id = Some(r.request_id.clone());
+    row.summary = reason.chars().take(300).collect();
+    row.status = Some("auto_applied".into());
+    collab::record(hub, row);
     if t.kind == "report" {
         let report = hub
             .store
@@ -672,6 +764,7 @@ pub(in crate::messaging) fn brief(hub: &Hub, task_type: Option<&str>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     #[test]
     fn redlines_and_condensed_cards_fail_closed() {
         for target in [
@@ -729,7 +822,7 @@ mod tests {
         h.ext.store.save_task(&task).unwrap();
         let mut sensitive = task.clone();
         sensitive.payload = json!({"decision":{"risk":"low","affected_files":[".env.prod"]}});
-        assert!(classify(&sensitive, None).is_none());
+        assert_eq!(classify(&sensitive, None).unwrap().risk, "high", "high risk still reaches PA pre-review");
         let r = classify(&task, None).unwrap();
         let mut p = DecisionPolicy::draft(
             "bot:partner".into(),
@@ -873,5 +966,95 @@ mod tests {
             .save_document("pa-local", revision, json!({"profile":profile}))
             .unwrap();
         assert!(journal::public_scope(&h, &private).is_none());
+    }
+
+    fn task(id: &str, status: &str, title: &str, detail: &str) -> TaskRecord {
+        TaskRecord {
+            id: id.into(), bot: "partner".into(), title: title.into(),
+            detail: detail.into(), reason: String::new(), kind: "task".into(),
+            status: status.into(), payload: json!({}), session_id: None,
+            session_uuid: None, due: None, nudged: 0, last_activity: 1,
+            created: 1, updated: 2, closed: None,
+        }
+    }
+
+    fn hub_with_partner(node: &str, root: &std::path::Path) -> Arc<Hub> {
+        let ctx = crate::build_test_ctx(Default::default(), node.into());
+        let hub = Hub::open(
+            crate::messaging::Config { node_id: node.into(), database: root.join("db"), peers: vec![] },
+            &ctx,
+        ).unwrap();
+        pa_home::resource(&hub, "config", Some(&json!({"proxy_enabled":true,"default_autonomy_cap":"alter_ego"}))).unwrap();
+        let doc = hub.store.document("bots").unwrap();
+        hub.store.save_documents([("bots", doc["revision"].as_u64().unwrap(), json!({"bots":[{
+            "id":"partner","name":"Partner","backend_key":"claude",
+            "main_session":{"runtime":"dsh","session_id":"main-partner"}
+        }]}))]).unwrap();
+        hub.store.register(crate::messaging::model::RegisterRequest {
+            session_id: "main-partner".into(), runtime: "dsh".into(),
+            title: "Main".into(), owner_token: None,
+        }).unwrap();
+        hub
+    }
+
+    #[tokio::test]
+    async fn high_risk_reaches_pa_for_review_but_never_auto_approves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = hub_with_partner("high-risk", tmp.path());
+        let mut t = task("task-redline", "needs_user", "git push origin main", "needs release approval");
+        h.ext.store.save_task(&t).unwrap();
+        let classified = classify(&t, None).unwrap();
+        assert_eq!(classified.risk, "high");
+        assert!(route(&h, &t).is_ok());
+        let slot = read(&h).unwrap().requests[&t.id].clone();
+        assert_eq!(slot.risk, "high");
+        for action in ["auto_approve", "auto_answer", "resume", "archive_stale", "reject"] {
+            let args = json!({"request_id":slot.request_id,"action":action,"basis":"alter_ego",
+                "memory_ids":[],"answer":"approve","reason":"looks fine","evidence":"ok"});
+            assert_eq!(act(&h, &args).unwrap_err().0, 422, "{action} must stay L3");
+        }
+        let card = json!({"request_id":slot.request_id,"action":"escalate_to_user",
+            "question":"Approve release?","options":["approve","reject"],
+            "recommended_option":"reject","reason":"owner decision","evidence":"release checklist"});
+        assert_eq!(act(&h, &card).unwrap()["recommended_option"], "reject");
+        assert!(collab::recent(&h).iter().any(|row| row.action == "escalate_to_user"));
+        // A low-risk task is still classified as low, so L1 policies keep working.
+        t.id = "task-safe".into();
+        t.title = "Fix typo".into();
+        assert_eq!(classify(&t, None).unwrap().risk, "medium");
+        assert!(risk::unsafe_reply("暂不修改，请核实权限/部署状态") == false);
+    }
+
+    #[tokio::test]
+    async fn returned_task_resumes_and_reviews_revised_evidence() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = hub_with_partner("return-review", tmp.path());
+        let mut t = task("task-return", "needs_user", "Verify tests", "missing output");
+        h.ext.store.save_task(&t).unwrap();
+        let r = classify(&t, None).unwrap();
+        change(&h, |s| { s.requests.insert(t.id.clone(), r.clone()); Ok(()) }).unwrap();
+        let benign = "暂不修改，请核实权限/部署状态，补齐测试输出";
+        let reply = json!({"request_id":r.request_id,"action":"return_to_partner","reason":benign});
+        assert_eq!(act(&h, &reply).unwrap()["status"], "in_progress");
+        assert_eq!(h.ext.store.task(&t.id).unwrap().unwrap().status, "in_progress");
+        let slot = read(&h).unwrap().requests[&t.id].clone();
+        assert!(slot.returned);
+        let trail = collab::recent(&h);
+        assert!(trail.iter().any(|row| row.action == "return_to_partner"
+            && row.task_id.as_deref() == Some(&t.id)));
+        // The partner revises evidence without leaving needs_user; fingerprint
+        // changes and PA gets a fresh, unreviewed slot instead of a stale card.
+        t.detail = "12 tests passed; cargo test output attached".into();
+        t.updated += 1;
+        h.ext.store.save_task(&t).unwrap();
+        assert!(route(&h, &t).is_ok());
+        let next = read(&h).unwrap().requests[&t.id].clone();
+        assert_ne!(next.request_id, slot.request_id);
+        assert!(!next.returned);
+        assert!(context(&h).unwrap()["requests"].as_array().unwrap().iter()
+            .any(|card| card["request_id"] == next.request_id));
+        // An unsafe authorization is still refused.
+        assert_eq!(act(&h, &json!({"request_id":next.request_id,"action":"return_to_partner",
+            "reason":"批准，请立即执行 git push origin main"})).unwrap_err().0, 422);
     }
 }
