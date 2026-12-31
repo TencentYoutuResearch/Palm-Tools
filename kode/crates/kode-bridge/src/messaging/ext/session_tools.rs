@@ -594,9 +594,9 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                         "due_hours": {"type": "number", "minimum": 0},
                         "link_session": {"type": "string", "description": "Session id of the conversation doing this task."},
                         "link_node_id": {"type": "string", "description": "Node id when link_session lives on another device."},
-                        "depends_on": {"type": "array", "items": {"type": "string"}, "description": "Other task ids that must be done first (DAG; cycles rejected)."},
+                        "depends_on": {"type": "array", "items": {"type": "string"}, "description": "Existing task short IDs or full task IDs that must be done first (DAG; cycles rejected)."},
                         "trace_id": {"type": "string", "description": "Inherit an existing end-to-end trace id."},
-                        "parent_task_id": {"type": "string"},
+                        "parent_task_id": {"type": "string", "description": "Parent task short_id or full task ID."},
                         "unlink_session": {"type": "boolean"}
                     },
                     "additionalProperties": false

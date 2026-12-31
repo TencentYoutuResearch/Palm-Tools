@@ -2209,7 +2209,7 @@ async fn a_bot_follows_the_conversation_doing_its_task_and_plans_wait_for_approv
     let plan_id = plan["task"]["id"].as_str().unwrap().to_owned();
     let (status, _) = tasks(&s, json!({"action":"approve","id":id})).await;
     assert_eq!(status, 400, "a finished task is not approvable");
-    let (status, body) = tasks(&s, json!({"action":"approve","id":plan_id,"note":"先做迁移"})).await;
+    let (status, body) = tasks(&s, json!({"action":"approve","id":super::tasks::short_id(&plan_id),"note":"先做迁移"})).await;
     assert!(status.is_success(), "{body}");
     let decisions = super::pa_decision_journal::recent(&s.hub, 2, |e| e.target_id == plan_id).unwrap();
     assert_eq!(decisions.len(), 1);
@@ -2223,7 +2223,7 @@ async fn a_bot_follows_the_conversation_doing_its_task_and_plans_wait_for_approv
     let (_, draft) = tasks(&s, json!({"action":"upsert","task":{"bot":kit_id,"kind":"outbound","title":"发给研发群","status":"needs_user","payload":{"channel":"wecom","chat_id":"g1","content":"hi"}}})).await;
     let (status, _) = tasks(&s, json!({"action":"approve","id":draft["task"]["id"]})).await;
     assert_eq!(status, 400, "drafted messages are sent by the front end, not approved here");
-    tasks(&s, json!({"action":"reject","id":draft["task"]["id"],"note":"语气太硬"})).await;
+    tasks(&s, json!({"action":"reject","id":draft["task"]["short_id"],"note":"语气太硬"})).await;
     let told = inputs_containing(&recorded, "你起草的消息没有发送").await;
     assert!(told.contains("语气太硬") && told.contains("不要直接报 task_id"), "{told}");
 
@@ -2486,6 +2486,21 @@ async fn notify_main_api_queues_a_keyed_message_to_the_partner_main() {
     assert_eq!(notices.len(), 1, "replaying the same key must not deliver twice");
     assert_eq!(notices[0].target.session_id, main_principal);
     assert_eq!(notices[0].content, "请处理企微群消息");
+
+    let (_, created) = tasks(&s, json!({
+        "action":"upsert","task":{"bot":kit_id,"title":"Notification task"}
+    })).await;
+    let task = &created["task"];
+    for id in [&task["short_id"], &task["id"]] {
+        let response = notify_main(&s, json!({
+            "owner_partner_id":kit_id,"text":"Canonical task notice","task_id":id,
+        })).await;
+        assert!(response.status().is_success());
+    }
+    let key = format!("notify-main.{}", task["id"].as_str().unwrap());
+    let messages = s.hub.store.messages().unwrap();
+    assert_eq!(messages.iter().filter(|message| message.idempotency_key == key).count(), 1);
+
 }
 
 #[tokio::test]
@@ -3733,8 +3748,8 @@ async fn unified_task_payload_keeps_remote_node_trace_and_dag_state() {
         "action": "upsert",
         "task": {
             "bot": kit_id, "title": "Run on dev-box",
-            "depends_on": [a_id],
-            "trace_id": trace, "parent_task_id": a_id,
+            "depends_on": [a["short_id"]],
+            "trace_id": trace, "parent_task_id": a["short_id"],
             "session": {"runtime": "gui", "session_id": "42", "node_id": "dev-box"}
         }
     })).await;
@@ -3748,6 +3763,16 @@ async fn unified_task_payload_keeps_remote_node_trace_and_dag_state() {
     assert_eq!(b["payload"]["dispatch"]["state"], "blocked", "{b}");
     assert!(b["session_id"].is_null(), "a remote session is not resolved locally: {b}");
 
+    for id in ["ZZZZZZZZZZ", "task-00000000000000000000000000000000"] {
+        let (status, _) = tasks(&s, json!({
+            "action":"upsert","task":{"id":b_id,"depends_on":[id]}
+        })).await;
+        assert_eq!(status, 404);
+    }
+    let (status, _) = tasks(&s, json!({
+        "action":"upsert","task":{"id":b_id,"parent_task_id":"ZZZZZZZZZZ"}
+    })).await;
+    assert_eq!(status, 404);
     // Self edges are rejected before they reach the scheduler.
     let (status, _) = tasks(&s, json!({"action":"upsert","task":{"id":a_id,"depends_on":[a_id]}})).await;
     assert_eq!(status, 400);
@@ -3760,6 +3785,11 @@ async fn unified_task_payload_keeps_remote_node_trace_and_dag_state() {
     // Plain payload updates must not erase orchestration state.
     assert_eq!(unblocked["task"]["payload"]["session_node_id"], "dev-box");
     assert_eq!(unblocked["task"]["payload"]["trace_id"], trace);
+    let (status, deleted) = tasks(&s, json!({
+        "action":"delete","id": b["short_id"]
+    })).await;
+    assert!(status.is_success(), "{deleted}");
+    assert_eq!(deleted["deleted"], b_id);
 }
 
 #[tokio::test]

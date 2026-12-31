@@ -114,12 +114,13 @@ fn resolve_id_with(
             }
         })?;
         if matches.len() + hidden > 1 {
-            if hidden > 0 {
-                matches.push(format!("{hidden} candidate(s) outside this task board"));
-            }
+            let candidates = if matches.is_empty() {
+                String::new()
+            } else {
+                format!(" Candidates: {}", matches.join(", "))
+            };
             return Err(Error(StatusCode::CONFLICT, format!(
-                "ambiguous task short ID '{code}'; use a full task ID. Candidates: {}",
-                matches.join(", ")
+                "ambiguous task short ID '{code}'; use a full task ID.{candidates}"
             )));
         }
         if let Some(id) = matches.pop() {
@@ -130,6 +131,18 @@ fn resolve_id_with(
         }
     }
     Err(Error(StatusCode::NOT_FOUND, message))
+}
+
+pub(super) fn resolve_owned_id(hub: &Hub, input: &str, bot: Option<&str>) -> Result<String> {
+    let id = resolve_id(hub, input, bot)?;
+    if let Some(bot) = bot {
+        let task = hub.ext.store.task(&id)?
+            .ok_or_else(|| Error(StatusCode::NOT_FOUND, "Task no longer exists".into()))?;
+        if task.bot != bot {
+            return Err(Error(StatusCode::FORBIDDEN, "Task belongs to another bot".into()));
+        }
+    }
+    Ok(id)
 }
 
 pub(super) fn tool_task(task: TaskRecord) -> Value {
@@ -567,11 +580,21 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         task.payload["dispatch"] = dispatch;
     }
     if let Some(deps) = input.depends_on {
-        let deps: Vec<String> = deps.into_iter().map(|d| d.trim().to_owned()).filter(|d| !d.is_empty()).collect();
+        let deps = deps.iter()
+            .map(|id| resolve_id(hub, id.trim(), Some(&task.bot)))
+            .collect::<Result<Vec<_>>>()?;
         validate_dependencies(&dependency_graph(hub), &task.id, &deps).map_err(bad)?;
         task.payload["depends_on"] = json!(deps);
     }
-    ensure_trace(&mut task, input.trace_id.as_deref(), input.parent_task_id.as_deref());
+    // Existing full parent references can point to tasks on other nodes.
+    let parent = input.parent_task_id.map(|id| {
+        if is_short_id(&id) {
+            resolve_id(hub, &id, Some(&task.bot))
+        } else {
+            Ok(id)
+        }
+    }).transpose()?;
+    ensure_trace(&mut task, input.trace_id.as_deref(), parent.as_deref());
     if let Some(due) = input.due {
         task.due = (due > 0).then_some(due);
     }
@@ -1237,13 +1260,14 @@ pub(crate) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
             }
             saved
         },
-        Change::Approve { id, note } => approve(hub, &id, &note, true)?,
-        Change::Reject { id, note } => approve(hub, &id, &note, false)?,
+        Change::Approve { id, note } => approve(hub, &resolve_id(hub, &id, None)?, &note, true)?,
+        Change::Reject { id, note } => approve(hub, &resolve_id(hub, &id, None)?, &note, false)?,
         Change::ApproveOnce { id } => super::proposals::review(hub, &id, super::proposals::Review::Approve)?,
         Change::DraftWorktree { id } => super::proposals::review(hub, &id, super::proposals::Review::Draft)?,
         Change::TrustCategoryL3 { id } => super::proposals::review(hub, &id, super::proposals::Review::Trust)?,
         Change::IgnoreDemote { id } => super::proposals::review(hub, &id, super::proposals::Review::Ignore)?,
         Change::Delete { id } => {
+            let id = resolve_id(hub, &id, None)?;
             if hub.ext.store.task(&id)?.is_some_and(|task| task.kind == "proposal") {
                 return Err(bad("Proposals are retained for cooldown and review accounting"));
             }
@@ -1290,6 +1314,11 @@ pub(super) async fn notify_main(
         return Err(bad(format!("text exceeds {MAX_CONTENT_BYTES} bytes")));
     }
     let task_hint = input.task_id.as_deref().or(input.partner_task_id.as_deref()).map(str::trim).filter(|value| !value.is_empty());
+    // Full hints may identify external work items. A board short ID must
+    // resolve locally so retries with either representation share a key.
+    let canonical_hint = task_hint.filter(|hint| is_short_id(hint))
+        .map(|hint| resolve_owned_id(&hub, hint, Some(owner))).transpose()?;
+    let task_hint = canonical_hint.as_deref().or(task_hint);
     let key = match input.key.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
         Some(value) if valid_id(value) => value.to_owned(),
         Some(_) => return Err(bad("key must be 1-160 ASCII letters, digits, '.', '_', ':', or '-'")),
