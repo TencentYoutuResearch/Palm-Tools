@@ -1,28 +1,27 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import { invoke } from './host_bridge'
   import { currentLocale, t } from './i18n'
   import { holdOverlay } from './overlay_guard'
   import { appEvents, resolveAppEvents } from './app_events'
   import { selectTab } from './sessions'
-  import Icon from './Icon.svelte'
 
   type Item = { legacy?:boolean; entity_key:string; title:string; excerpt:string; updated_at:number; kind:string; id:string; actions:string[]
     data:{bot?:string; category?:string; session_id?:number; review?:{options:string[];recommended_option:string}} }
-  let {compact,discuss}:{compact:boolean;discuss:(quote:object)=>boolean}=$props()
-  let open=$state(false), done=$state(false), busy=$state(false)
+  let {open=$bindable(false),badge=$bindable(0),discuss}:{open:boolean;badge:number;discuss:(quote:object)=>boolean}=$props()
+  let done=$state(false), busy=$state(false)
   let items=$state<Item[]>([]), count=$state(0), error=$state(''), draft=$state(''), quote=$state('')
   let undo=$state<Item|null>(null)
   let epoch=0
   const tr=(key:string)=>{void $currentLocale; return t('activity.'+key)}
   const local=$derived($appEvents.filter(e=>!items.some(r=>r.kind==='blocking'&&e.kind==='attention'&&Number(r.id)===e.sessionId)))
-  const badge=$derived(count+local.filter(e=>e.status==='active').length)
+  $effect(()=>{badge=count+local.filter(e=>e.status==='active').length})
   const rows=$derived([...items,...local.filter(e=>(e.status==='resolved')===done).map((e):Item=>({
     entity_key:'local:'+e.id,id:e.id,title:e.title,excerpt:e.detail||'',updated_at:e.updatedAt,
     kind:e.kind==='attention'?'attention':'local',data:{session_id:e.sessionId,bot:e.source},
     actions:e.kind==='attention'?[]:['complete']
   }))])
-  $effect(()=>{if(open)return holdOverlay()})
+  $effect(()=>{if(open){void untrack(refresh);return holdOverlay()}})
   $effect(()=>{if(undo){const timer=setTimeout(()=>undo=null,4000);return ()=>clearTimeout(timer)}})
   // Older engines expose only the owner bot board. Never retry failed writes
   // through an alternate endpoint.
@@ -81,11 +80,8 @@
   function tone(r:Item){return r.kind==='receipt'?'#ab8af3':['blocking','attention','request'].includes(r.kind)?'#edb439':['local','task','notice','watch'].includes(r.kind)?'#22bfa8':'#568bff'}
 </script>
 <svelte:window onkeydown={e=>{if(open&&e.key==='Escape')open=false}}/>
-<button type="button" class="entry" class:compact title={tr('title')} onclick={()=>{open=!open;void refresh()}}>
-  <Icon name="bell" size={16}/>{#if !compact}{tr('title')}{/if}{#if badge}<b>{badge}</b>{/if}
-</button>
 {#if open}
-  <aside class:compact aria-label={tr('title')}>
+  <aside aria-label={tr('title')}>
     <header><strong>{tr('title')}</strong><button type="button" title={tr('close')} onclick={()=>open=false}>×</button></header>
     <nav>{#each [false,true] as tab}
       <button type="button" aria-pressed={done===tab} onclick={()=>{done=tab;items=[];void refresh()}}>{tab?tr('done'):tr('pending')+' '+badge}</button>
@@ -130,12 +126,7 @@
 <style>
   button{display:inline-flex;gap:6px;align-items:center;padding:5px 9px;border:1px solid var(--bd-default, #414653);border-radius:7px;color:inherit;background:transparent;font:inherit;cursor:pointer}
   button:hover,button[aria-pressed=true]{background:color-mix(in srgb,currentColor 10%,transparent)}
-  .entry{position:relative;margin:6px 10px;min-height:36px;color:var(--fg-primary,inherit);font-size:13px}
-  .entry.compact{width:36px;margin:6px auto;justify-content:center}
-  b{margin-left:auto;border-radius:12px;background:#edb439;color:#282114;padding:1px 5px;font-size:11px}
-  .compact b{position:absolute;top:-3px;right:-5px}
-  aside{position:fixed;inset:42px auto 0 calc(var(--rail-w,52px) + var(--sidebar-w,232px));z-index:120;width:min(450px,calc(100vw - var(--rail-w,52px) - var(--sidebar-w,232px)));background:var(--bg-sidebar,Canvas);color:var(--fg-primary,CanvasText);padding:16px;overflow:auto;box-shadow:0 0 16px #0003;font-size:13px}
-  aside.compact{max-width:calc(100vw - 130px)}
+  aside{position:absolute;inset:0;z-index:120;background:var(--bg-sidebar,Canvas);color:var(--fg-primary,CanvasText);padding:16px;overflow:auto;font-size:13px}
   article{margin:12px 0;border:1px solid var(--bd-default, #414653);border-left:3px solid;border-radius:12px;padding:14px;overflow-wrap:anywhere;background:color-mix(in srgb,currentColor 4%,transparent)}
   header,footer,nav{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
   header{justify-content:space-between;margin-bottom:10px}

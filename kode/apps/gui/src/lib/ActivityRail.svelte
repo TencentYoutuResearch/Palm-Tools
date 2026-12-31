@@ -17,6 +17,8 @@
   type Props = {
     sessionsVisible: boolean
     onToggleSessions: () => void
+    activityOpen: boolean
+    activityBadge: number
     memoryPending: number
     onOpenMemory: () => void
     onOpenPlugins: () => void
@@ -40,6 +42,8 @@
   let {
     sessionsVisible,
     onToggleSessions,
+    activityOpen = $bindable(false),
+    activityBadge,
     memoryPending,
     onOpenMemory,
     onOpenPlugins,
@@ -92,13 +96,24 @@
   <div class="rail-group">
     <button
       class="rail-btn"
-      class:active={sessionsVisible && !activePanel}
-      aria-pressed={sessionsVisible}
+      class:active={sessionsVisible && !activePanel && !activityOpen}
+      aria-pressed={sessionsVisible && !activePanel && !activityOpen}
       title={`${tr('rail.sessions')} (⌘B)`}
       aria-label={tr('rail.sessions')}
       onclick={onToggleSessions}
     >
       <Icon name="house" size={18} />
+    </button>
+    <button
+      class="rail-btn"
+      class:active={activityOpen}
+      aria-pressed={activityOpen}
+      title={tr('activity.title')}
+      aria-label={tr('activity.title')}
+      onclick={() => (activityOpen = !activityOpen)}
+    >
+      <Icon name="bell" size={18} />
+      {#if activityBadge > 0}<span class="rail-badge activity-badge">{activityBadge > 99 ? '99+' : activityBadge}</span>{/if}
     </button>
     <button
       class="rail-btn"
@@ -122,8 +137,8 @@
       {@const badge = panelBadges[panelKey(target)] ?? 0}
       <button
         class="rail-btn"
-        class:active={activePanel === panelKey(target)}
-        aria-pressed={activePanel === panelKey(target)}
+        class:active={!activityOpen && activePanel === panelKey(target)}
+        aria-pressed={!activityOpen && activePanel === panelKey(target)}
         title={target.view.title}
         aria-label={target.view.title}
         onclick={() => onOpenPanel(target)}
@@ -250,6 +265,7 @@
     font: 600 9.5px/15px var(--font-ui);
     text-align: center;
   }
+  .activity-badge { background: #edb439; color: #282114; }
   .avatar {
     display: grid;
     width: 28px;
