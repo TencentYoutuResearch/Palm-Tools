@@ -1470,3 +1470,238 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
     await chrome.close()
   }
 })
+
+test('headless Chrome: Option 1 fixed [data-sidebar-toggle] resists SidebarRoot .fading and .railIn across all 4 phases', { skip: skipChrome, timeout: 60000 }, async () => {
+  const macosCss = extractMacosHeaderCss()
+  const css = extractPartnerTopbarCss()
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-pg-toggle-phases-' })
+  let ws
+  try {
+    const targets = await fetch(`http://127.0.0.1:${chrome.port}/json/list`).then(r => r.json())
+    const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true })
+      ws.addEventListener('error', reject, { once: true })
+    })
+    let nextId = 1
+    const pending = new Map()
+    ws.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data))
+      if (!msg.id || !pending.has(msg.id)) return
+      const { resolve, reject } = pending.get(msg.id)
+      pending.delete(msg.id)
+      if (msg.error) reject(new Error(msg.error.message))
+      else resolve(msg.result)
+    })
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = nextId++
+      pending.set(id, { resolve, reject })
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+    const evaluate = async expression => {
+      const res = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+      assert.equal(res.exceptionDetails, undefined, JSON.stringify(res.exceptionDetails))
+      return res.result.value
+    }
+
+    // Exact upstream SidebarRoot.module.css collapse animation rules (.fading > * and .railIn .iconButton).
+    const upstreamSidebarCss = `
+      .SidebarRoot_root {
+        --ds-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+        padding: 6px 8px;
+        box-sizing: border-box;
+      }
+      .SidebarRoot_logoRow {
+        flex: none;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 8px;
+        height: 60px;
+        padding: 8px 0 8px 8px;
+        box-sizing: border-box;
+        overflow: hidden;
+      }
+      .SidebarRoot_collapsed .SidebarRoot_logoRow {
+        height: 36px;
+        padding: 0;
+        margin-bottom: 12px;
+        justify-content: flex-start;
+        overflow: visible;
+      }
+      .SidebarRoot_brand {
+        flex: 1;
+        min-width: 0;
+        display: inline-flex;
+        align-items: center;
+        border: 0;
+        background: transparent;
+      }
+      .SidebarRoot_iconButton {
+        position: relative;
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border: none;
+        padding: 0;
+        background: transparent;
+      }
+      .SidebarRoot_collapsed .SidebarRoot_iconButton {
+        width: 36px;
+        height: 36px;
+      }
+      .SidebarRoot_fading > * {
+        opacity: 0;
+        transition: opacity 150ms var(--ds-ease-in-out);
+      }
+      .SidebarRoot_railIn .SidebarRoot_iconButton,
+      .SidebarRoot_railIn .SidebarRoot_panelList {
+        animation: rail-in 150ms var(--ds-ease-in-out) backwards;
+      }
+      @keyframes rail-in {
+        from {
+          opacity: 0;
+          transform: translateX(49px);
+        }
+      }
+    `
+
+    // Kode macOS sets data-kode-platform="macos" (NOT data-platform="darwin"), so toggle renders inside logoRow.
+    const html = `<!doctype html><html data-kode-embed="1" data-kode-platform="macos"><head><meta charset="utf-8"><style>
+      *, *::before, *::after { box-sizing: border-box; }
+      html, body { margin: 0; padding: 0; width: 1000px; height: 500px; overflow: hidden; }
+      :root, body {
+        --dsw-alias-bg-base: #14161c;
+        --dsw-alias-label-primary: #eef2fa;
+        --dsw-alias-label-secondary: #a3a9b5;
+      }
+      #root, [data-slot="root"] { width: 100%; height: 100%; }
+      [data-slot="root"] > [class$="_frame"] { display: grid; grid-template-columns: 200px minmax(0, 1fr); width: 100%; height: 100%; position: relative; }
+      [data-slot="root"] > [class$="_frame"][data-sidebar-collapsed] { grid-template-columns: 56px minmax(0, 1fr); }
+      ${upstreamSidebarCss}
+    </style><style id="kode-css">
+      ${macosCss}
+      ${css}
+    </style></head><body><div id="root"><div data-slot="root">
+      <div id="frame" class="AppFrame_frame">
+        <div class="AppFrame_sidebarCol">
+          <div data-slot="sidebar" style="display:contents">
+            <div id="sb-root" class="SidebarRoot_root">
+              <div id="logo-row" class="SidebarRoot_logoRow" data-window-drag="">
+                <button id="brand" type="button" class="SidebarRoot_brand SidebarRoot_wide">Kode</button>
+                <button id="toggle" type="button" data-sidebar-toggle="" class="SidebarRoot_iconButton SidebarRoot_toggle" aria-label="收起侧栏">
+                  <span class="SidebarRoot_railMark">M</span>
+                  <svg class="SidebarRoot_panelIcon" width="16" height="16" viewBox="0 0 16 16"></svg>
+                </button>
+              </div>
+              <div id="panel-list" class="SidebarRoot_panelList">记忆库</div>
+            </div>
+          </div>
+        </div>
+        <div class="AppFrame_centerCol"></div>
+      </div>
+    </div></div><script>
+      const frame = document.getElementById('frame');
+      const sbRoot = document.getElementById('sb-root');
+      const logoRow = document.getElementById('logo-row');
+      const brand = document.getElementById('brand');
+      const toggle = document.getElementById('toggle');
+      const panelList = document.getElementById('panel-list');
+      const effectiveOpacity = el => {
+        let acc = 1;
+        for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+          acc *= parseFloat(getComputedStyle(cur).opacity || '1');
+        }
+        return +acc.toFixed(4);
+      };
+      const snapshot = () => {
+        const tCs = getComputedStyle(toggle);
+        const tRect = toggle.getBoundingClientRect();
+        const bCs = brand.isConnected ? getComputedStyle(brand) : null;
+        const pCs = getComputedStyle(panelList);
+        const lCs = getComputedStyle(logoRow);
+        return {
+          toggle: {
+            opacity: +parseFloat(tCs.opacity).toFixed(4),
+            effectiveOpacity: effectiveOpacity(toggle),
+            transform: tCs.transform,
+            animationName: tCs.animationName,
+            left: +tRect.left.toFixed(2),
+            top: +tRect.top.toFixed(2),
+            width: +tRect.width.toFixed(2),
+            height: +tRect.height.toFixed(2),
+          },
+          logoRowOpacity: +parseFloat(lCs.opacity).toFixed(4),
+          brandOpacity: bCs ? +parseFloat(bCs.opacity).toFixed(4) : null,
+          panelListOpacity: +parseFloat(pCs.opacity).toFixed(4),
+          panelListAnimationName: pCs.animationName,
+        };
+      };
+      window.runPhases = async ({ disableKodeCss = false } = {}) => {
+        document.getElementById('kode-css').disabled = disableKodeCss;
+        const wait = ms => new Promise(r => setTimeout(r, ms));
+        const raf = () => new Promise(r => requestAnimationFrame(() => r()));
+
+        // Phase 1: normal expanded
+        frame.removeAttribute('data-sidebar-collapsed');
+        sbRoot.className = 'SidebarRoot_root';
+        if (!brand.isConnected) logoRow.prepend(brand);
+        await raf();
+        const normal = snapshot();
+
+        // Phase 2: .fading (first 150ms of collapse, wide still mounted)
+        frame.setAttribute('data-sidebar-collapsed', '');
+        sbRoot.className = 'SidebarRoot_root SidebarRoot_fading';
+        await wait(220);
+        const fading = snapshot();
+
+        // Phase 3: .railIn (settle entry into rail — rail-in 150ms running right now)
+        brand.remove();
+        sbRoot.className = 'SidebarRoot_root SidebarRoot_collapsed SidebarRoot_railIn';
+        // Force style flush and read immediately at t~0ms of rail-in animation (peak translateX(49px) & opacity:0 if unfixed).
+        void toggle.offsetWidth;
+        const railIn = snapshot();
+
+        // Phase 4: settled collapsed
+        await wait(220);
+        sbRoot.className = 'SidebarRoot_root SidebarRoot_collapsed';
+        await raf();
+        const collapsed = snapshot();
+
+        return { normal, fading, railIn, collapsed };
+      };
+    </script></body></html>`
+
+    await cdp('Page.enable')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1000, height: 500, deviceScaleFactor: 2, mobile: false })
+    // Explicitly test with live animations enabled (not reduced motion) so .fading and .railIn actually execute.
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
+    await cdp('Page.setDocumentContent', { frameId: pageTarget.id, html })
+
+    const phases = await evaluate('window.runPhases({ disableKodeCss: false })')
+    for (const name of ['normal', 'fading', 'railIn', 'collapsed']) {
+      const t = phases[name].toggle
+      assert.equal(t.opacity, 1, `${name}: [data-sidebar-toggle] opacity stays 1 (got ${t.opacity})`)
+      assert.equal(t.effectiveOpacity, 1, `${name}: [data-sidebar-toggle] effective ancestor-multiplied opacity stays 1 (got ${t.effectiveOpacity})`)
+      assert.equal(t.transform, 'none', `${name}: [data-sidebar-toggle] transform stays none (got ${t.transform})`)
+      assert.equal(t.animationName, 'none', `${name}: [data-sidebar-toggle] animationName stays none (got ${t.animationName})`)
+      assert.equal(t.left, 82, `${name}: [data-sidebar-toggle] rect.left stays strictly 82px (got ${t.left})`)
+      assert.equal(t.top, 7, `${name}: [data-sidebar-toggle] rect.top stays strictly 7px (got ${t.top})`)
+    }
+    // Verify other siblings inside logoRow and root STILL fade out / rail-in normally!
+    assert.equal(phases.fading.logoRowOpacity, 1, 'fading: logoRow stays opacity 1 so fixed toggle does not fade')
+    assert.equal(phases.fading.brandOpacity, 0, 'fading: sibling .brand inside logoRow still fades out to 0')
+    assert.equal(phases.fading.panelListOpacity, 0, 'fading: sibling .panelList still fades out to 0')
+    assert.equal(phases.railIn.panelListAnimationName, 'rail-in', 'railIn: .panelList still runs upstream rail-in animation')
+  } finally {
+    try { ws?.close() } catch {}
+    await chrome.close()
+  }
+})

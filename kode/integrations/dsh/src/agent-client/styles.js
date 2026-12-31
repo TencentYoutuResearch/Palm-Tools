@@ -1515,7 +1515,8 @@ html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"][data-sideb
   padding:8px 6px;
   align-items:center;
 }
-/* Stationary ◧ toggle anchored at left:82px top:7px (34x34, radius 11px) — zero jump between 236px and 52px. */
+/* Stationary ◧ toggle anchored at left:82px top:7px (34x34, radius 11px) — zero jump between 236px and 52px.
+   Stay immune to upstream SidebarRoot .fading > * parent opacity fade and .railIn .iconButton 49px slide-in. */
 html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_sidebarCol"] [data-sidebar-toggle] {
   position:fixed;
   left:82px;
@@ -1537,7 +1538,10 @@ html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"]:not([data-
   -webkit-backdrop-filter:var(--kode-float-blur,blur(26px) saturate(180%));
   color:var(--dsw-alias-label-secondary);
   -webkit-app-region:no-drag;
-  transition:background-color 130ms ease,color 130ms ease,border-color 130ms ease;
+  opacity:1;
+  transform:none;
+  animation:none;
+  transition:none;
 }
 html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_sidebarCol"] [data-sidebar-toggle]:hover {
   color:var(--dsw-alias-label-primary);
@@ -1551,6 +1555,8 @@ html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"]:not([data-
 }
 @media(prefers-reduced-motion:reduce){
   html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_sidebarCol"],
+  html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_sidebarCol"] [class*="fading"] > :has([data-sidebar-toggle]),
+  html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_sidebarCol"] [class*="fading"] > :has([data-sidebar-toggle]) > :not([data-sidebar-toggle]):not(:has([data-sidebar-toggle])),
   html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_centerCol"] :is(header[data-window-drag],[data-conversation-scroll],[data-global-panel]) {
     transition:none!important;
   }
@@ -1563,6 +1569,18 @@ html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"]:not([data-
   padding:4px 2px 8px;
   border-bottom:1px solid var(--dsw-alias-border-l3,rgba(127,127,127,0.14));
   gap:6px;
+}
+html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_sidebarCol"] [class*="fading"] > :has([data-sidebar-toggle]) {
+  opacity:1;
+  transition:none;
+}
+html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_sidebarCol"] [class*="fading"] > [class*="logoRow"][data-window-drag]:has([data-sidebar-toggle]) {
+  border-bottom-color:transparent;
+  transition:border-bottom-color 150ms var(--ds-ease-in-out,ease);
+}
+html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_sidebarCol"] [class*="fading"] > :has([data-sidebar-toggle]) > :not([data-sidebar-toggle]):not(:has([data-sidebar-toggle])) {
+  opacity:0;
+  transition:opacity 150ms var(--ds-ease-in-out,ease);
 }
 html[data-kode-platform=macos] [data-sidebar-collapsed]:not([data-sidebar-drawer]) [data-slot=sidebar] > [class*="root"][class*="collapsed"] [class*="logoRow"] {
   height:0;
