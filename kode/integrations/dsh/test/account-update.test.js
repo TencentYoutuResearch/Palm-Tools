@@ -123,7 +123,9 @@ test('collapsed rail CSS is a 36px vertical stack without the horizontal overflo
   assert.match(styles, /\.kode-account-launcher\[data-collapsed="true"\]\{[^}]*flex-direction:column-reverse;align-items:center;gap:4px;width:36px;[^}]*margin-inline:0;padding:0\}/)
   assert.match(styles, /\.kode-account-launcher\[data-collapsed="true"\] \.kode-account-update\{width:32px;height:32px\}/)
   assert.match(styles, /\.kode-account-trigger\[data-collapsed="true"\]\{[^}]*width:36px;height:36px/)
-  assert.match(styles, /\.kode-account-avatar>.kode-account-dot\{[^}]*z-index:2;border:0;box-shadow:0 0 0 1\.5px var\(--dsw-specific-sidebar-fill,var\(--dsw-alias-bg-layer-1\)\)/)
+  assert.match(styles, /\.kode-account-avatar\{[^}]*border-radius:999px;corner-shape:round;/, 'account avatar opts back into true circle instead of global superellipse squircle')
+  assert.match(styles, /\.kode-account-avatar>img\{[^}]*border-radius:999px;corner-shape:round;/, 'account avatar image opts back into true circle instead of global superellipse squircle')
+  assert.match(styles, /\.kode-account-avatar>\.kode-account-dot\{[^}]*z-index:2;border:0;box-shadow:0 0 0 1\.5px var\(--dsw-specific-sidebar-fill,var\(--dsw-alias-bg-layer-1\)\)/)
   for (const state of ['available', 'ready', 'error']) {
     assert.match(styles, new RegExp(`\\.kode-account-update\\[data-update-state="${state}"\\]\\{--kode-upd-color:`))
   }
