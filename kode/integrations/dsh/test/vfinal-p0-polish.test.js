@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 /**
  * V-Final P0 Polish Headless Chrome regression suite:
  * - Static wallpaper center reading corridor scrim (0.80 -> 0.96 -> 0.96 -> 0.80)
@@ -16,7 +17,7 @@ import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const CHROME_PATH = resolveChrome()
 const read = rel => readFileSync(new URL(rel, import.meta.url), 'utf8')
-const stylesSource = read('../src/agent-client/styles.js')
+const stylesSource = readSection('styles.js')
 const activityStylesSource = read('../src/agent-client/activity-center-styles.js')
 
 function extractTemplateBlocks(source) {
@@ -164,7 +165,7 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
     <span id="sb-activity-count" class="kode-bot-badge kode-activity-badge is-warning">3</span>
   </div>
 
-  <div id="phase" data-phase="active" style="position:relative;width:1200px;height:680px">
+  <div id="phase" data-phase="active" data-kode-topbar="partner" style="position:relative;width:1200px;height:680px">
     <header data-window-drag>
       <div class="kode-pg-bar" data-kode-partner-topbar="" data-width-tier="full">
         <div id="pg-left" class="kode-pg-island kode-pg-left">

@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -6,7 +7,7 @@ import { createRequire } from 'node:module'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
-const stylesSource = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const stylesSource = readSection('styles.js')
 const require = createRequire(import.meta.url)
 
 function extractKodeCss(rawStylesJs) {

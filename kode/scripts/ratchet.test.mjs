@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { evaluate, rustTestEvidence } from './ratchet.mjs';
+import { evaluate, maxLines, rustTestEvidence } from './ratchet.mjs';
 
 const production = 'kode/src/worker.mjs';
 const evidence = 'kode/test/worker.test.mjs';
@@ -208,5 +208,18 @@ test('strict ratchet rejects bypasses of session tools and liveness', t => {
     assert.ok(result.errors.some(error => error.includes(path)));
     write(directory, path);
     assert.equal(evaluate([entry], { directory, strict: true }).ok, true);
+  }
+});
+
+test('maxLines rejects growth for every hotspot including an unterminated final line', t => {
+  const directory = fixture(t);
+  assert.equal(Object.keys(maxLines).length, 6);
+  for (const [path, ceiling] of Object.entries(maxLines)) {
+    write(directory, path, 'line\r\n'.repeat(ceiling));
+    assert.deepEqual(evaluate([entry], { directory }).errors, []);
+    write(directory, path, 'line\n'.repeat(ceiling) + 'extra');
+    assert.ok(evaluate([entry], { directory }).errors.some(error =>
+      error.includes(path) && error.includes('maxLines')));
+    write(directory, path, '');
   }
 });

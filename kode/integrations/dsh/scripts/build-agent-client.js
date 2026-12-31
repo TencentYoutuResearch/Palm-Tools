@@ -9,11 +9,11 @@ import { relayPattern } from '../src/relay-pattern.js'
 import { resolveKodeSessionTool } from '../src/session-tool-name.js'
 import { check, dictionaries, readTable } from './i18n-table.js'
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { readSection } from './client-section.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const entry = new URL('../src/agent-client.js', import.meta.url)
-const parts = new URL('../src/agent-client/', import.meta.url)
 const localFileLinks = new URL('../packages/chat/local-file-links.js', import.meta.url)
 const defaultOutputDir = fileURLToPath(new URL('../lib/', import.meta.url))
 const includes = /^[ \t]*\/\/ @include ([a-z][a-z0-9-]*\.js)\r?\n/gm
@@ -27,7 +27,7 @@ export async function readAgentClientSource() {
   if (problems.length) throw new Error(`locale/table/messages.json: ${problems.join('; ')}`)
   const sections = [...source.matchAll(includes)]
   const [bodies, localFileLinksBody] = await Promise.all([
-    Promise.all(sections.map(([, file]) => readFile(new URL(file, parts), 'utf8'))),
+    Promise.all(sections.map(([, file]) => readSection(file))),
     readFile(localFileLinks, 'utf8'),
   ])
   let index = 0

@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -168,7 +169,7 @@ test('the overlay renders the delegating state and the sidebar dropped the stati
 })
 
 test('the delegating avatar state keeps the three native states intact', () => {
-  const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  const styles = readSection('styles.js')
   assert.doesNotMatch(styles, /@property --kode-aura-angle/, 'drops main-thread @property angle repaints in favor of GPU compositor spin')
   assert.match(styles, /\.kode-agent-avatar\[data-avatar-state=running\]\{[^}]*--kode-avatar-conic:conic-gradient\(from 0deg,rgba\(59,113,232,0\.380\) 0\.0deg,[^}]*180\.0deg,[^}]*360\.0deg\)\}/, 'light cobalt blue 180° point-symmetric conic')
   assert.match(styles, /\.kode-agent-avatar\[data-avatar-state=delegating\]\{--kode-avatar-ring:#7c3aed[^}]*--kode-avatar-conic:conic-gradient\(from 0deg,rgba\(124,58,237,0\.380\) 0\.0deg,[^}]*180\.0deg,[^}]*360\.0deg\)\}/, 'light iris violet 180° point-symmetric conic')

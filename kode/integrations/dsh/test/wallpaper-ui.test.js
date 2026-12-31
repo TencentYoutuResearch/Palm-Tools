@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import { headlessArgs, launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -14,8 +15,8 @@ const agentClientSource = await readFile(new URL('../src/agent-client.js', impor
 const appearanceSource = await readFile(new URL('../src/agent-client/session-appearance.js', import.meta.url), 'utf8')
 const modelSource = await readFile(new URL('../src/agent-client/agent-appearance-and-model.js', import.meta.url), 'utf8')
 const botProfileSource = await readFile(new URL('../src/agent-client/bot-profile.js', import.meta.url), 'utf8')
-const stylesSource = await readFile(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
-const paSource = await readFile(new URL('../src/agent-client/pa-cockpit.js', import.meta.url), 'utf8')
+const stylesSource = readSection('styles.js')
+const paSource = readSection('pa-cockpit.js')
 
 const settle = () => new Promise(resolve => setImmediate(resolve))
 

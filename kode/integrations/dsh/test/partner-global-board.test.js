@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
@@ -5,7 +6,7 @@ import { readFile } from 'node:fs/promises'
 
 const source = new URL('../src/agent-client/', import.meta.url)
 const [board, statusSource, styles] = await Promise.all(
-  ['bot-board.js', 'bot-status.js', 'styles.js'].map(file => readFile(new URL(file, source), 'utf8')),
+  ['bot-board.js', 'bot-status.js', 'styles.js'].map(file => readSection(file)),
 )
 const bots = Array.from({ length: 6 }, (_, i) => ({ id: `b${i}`, name: `Partner ${i}` }))
 const task = (bot, status, extra = {}) => ({ id: `${bot}-${status}`, bot, status, kind: 'task', title: `Task for ${bot}`, ...extra })

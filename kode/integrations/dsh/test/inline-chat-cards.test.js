@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 /** Inline chat cards (A1 BotProposalCard + kode_sessions_create Relay reuse) unit & headless Chrome layout tests. */
 import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
@@ -7,7 +8,7 @@ import { readFileSync } from 'node:fs'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
-const stylesSource = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const stylesSource = readSection('styles.js')
 const builderSkillSource = readFileSync(new URL('../assets/skills/kode-bot-builder/SKILL.md', import.meta.url), 'utf8')
 const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
 const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => (Object.hasOwn(params, n) ? String(params[n]) : m)) : key

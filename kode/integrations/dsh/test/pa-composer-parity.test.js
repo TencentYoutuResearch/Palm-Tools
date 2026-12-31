@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -5,7 +6,7 @@ import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const client = await readAgentClientSource()
 const helpers = client.slice(client.indexOf('// Composer Enter/IME contract'), client.indexOf('var directoryBindingCache'))
-const pa = await readFile(new URL('../src/agent-client/pa-cockpit.js', import.meta.url), 'utf8')
+const pa = readSection('pa-cockpit.js')
 const remote = await readFile(new URL('../src/agent-client/remote-device-conversation.js', import.meta.url), 'utf8')
 const table = JSON.parse(await readFile(new URL('../locale/table/messages.json', import.meta.url), 'utf8'))
 

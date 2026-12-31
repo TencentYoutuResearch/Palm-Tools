@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 /** The counted PA/Partner pill must stay translated and single-line in every client language. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -8,8 +9,8 @@ import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 const client = new URL('../src/agent-client/', import.meta.url)
 const [sidebar, stylesSource, paSource, table] = await Promise.all([
   readFileSync(new URL('workspace-sidebar.js', client), 'utf8'),
-  readFileSync(new URL('styles.js', client), 'utf8'),
-  readFileSync(new URL('pa-cockpit.js', client), 'utf8'),
+  readSection('styles.js'),
+  readSection('pa-cockpit.js'),
   readTable(),
 ])
 const languages = table.$languages

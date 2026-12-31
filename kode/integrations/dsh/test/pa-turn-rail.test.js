@@ -1,10 +1,11 @@
+import { readSection } from '../scripts/client-section.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8')
-const source = read('src/agent-client/pa-cockpit.js')
+const source = readSection('pa-cockpit.js')
 const split = read('src/agent-client/composer-attachments.js').match(/function splitPaUserMessage[^]+?\n  }/)[0]
 const display = read('src/agent-client/internal-messages.js').match(/function paDisplayInput[^]+?\n  }/)[0]
 const rail = display + source.slice(source.indexOf('function paRailItems'), source.indexOf('function KodePaPage'))

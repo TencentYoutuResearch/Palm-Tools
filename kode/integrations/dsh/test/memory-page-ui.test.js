@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import { headlessArgs, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -8,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import vm from 'node:vm'
 
-const stylesSrc = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const stylesSrc = readSection('styles.js')
 const graphStylesSrc = readFileSync(new URL('../src/agent-client/memory-graph-styles.js', import.meta.url), 'utf8')
 const memoryPageSrc = readFileSync(new URL('../src/agent-client/memory-page.js', import.meta.url), 'utf8')
 const memoryGitSrc = readFileSync(new URL('../src/agent-client/memory-git.js', import.meta.url), 'utf8')

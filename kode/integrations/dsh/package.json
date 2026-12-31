@@ -21,6 +21,7 @@
     "assets",
     "packages",
     "scripts/build-agent-client.js",
+    "scripts/client-section.js",
     "scripts/i18n-table.js",
     "scripts/build-remote.js",
     "scripts/build-bundle.js",

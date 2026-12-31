@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
@@ -12,7 +13,7 @@ import { previewSessionLineage, registerWorkspacePreviewApi } from '../src/attac
 import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 
 const source = await readAgentClientSource()
-const stylesSource = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const stylesSource = readSection('styles.js')
 const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)))
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==', 'base64')
 

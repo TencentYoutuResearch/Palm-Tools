@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 /**
  * Genre II · Liquid Glass floating dual-island partner topbar contract & Chromium geometry suite.
  */
@@ -15,7 +16,7 @@ const skipChrome = !resolveChrome()
   : launchHeadlessChrome ? false : 'test/headless-chrome.js does not export launchHeadlessChrome() yet'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
-const stylesSource = read('../src/agent-client/styles.js')
+const stylesSource = readSection('styles.js')
 const topbarSource = read('../src/agent-client/partner-topbar.js')
 const botProfileSource = read('../src/agent-client/bot-profile.js')
 const messagesTable = JSON.parse(read('../locale/table/messages.json'))
@@ -484,7 +485,7 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
               <div class="AppFrame_mainPanel">
                 <div data-slot="main" style="display:contents">
                   <div data-slot="main.conversation" style="display:contents">
-                    <div data-phase="active">
+                    <div data-phase="active" data-kode-topbar="partner">
                       <div data-slot="conversation.header" style="display:contents">
                         <header data-window-drag>
                           <div data-conversation-header-leading=""></div>
@@ -882,7 +883,7 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
               <div class="AppFrame_mainPanel">
                 <div data-slot="main" style="display:contents">
                   <div data-slot="main.conversation" style="display:contents">
-                    <div data-phase="\${phase}">
+                    <div data-phase="\${phase}" data-kode-topbar="\${partner ? 'partner' : ''}">
                       <div data-slot="conversation.header" style="display:contents">
                         <header data-window-drag>
                           <div data-conversation-header-leading=""></div>
@@ -1239,7 +1240,7 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
               <div class="AppFrame_mainPanel">
                 <div data-slot="main" style="display:contents">
                   <div data-slot="main.conversation" style="display:contents">
-                    <div data-phase="active">
+                    <div data-phase="active" data-kode-topbar="partner">
                       <div data-slot="conversation.header" style="display:contents">
                         <header data-window-drag>
                           <div data-conversation-header-leading=""></div>
@@ -2395,6 +2396,7 @@ test('headless Chrome: 1-1B / 1-2 / 1-3 sidebar chrome geometry and Bug #1 Elect
           convRoot.setAttribute('data-phase', headerKind === 'hero' ? 'hero' : 'active');
           convContent.setAttribute('data-content-phase', headerKind === 'hero' ? 'hero' : 'active');
           partnerBar.style.display = headerKind === 'partner' ? '' : 'none';
+          convRoot.dataset.kodeTopbar = headerKind === 'partner' ? 'partner' : ''
           if (headerKind === 'partner') partnerBar.setAttribute('data-kode-partner-topbar', '');
           else partnerBar.removeAttribute('data-kode-partner-topbar');
 

@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -468,7 +469,7 @@ function buildBotUiHarness({ profiles, modelsByProfile, bots, botsLoaded = true,
 }
 
 test('delegation editor enforces finalized field order, zero fallback, and 0px floating popover CSS/behavior', () => {
-  const styles = fragment('styles')
+  const styles = readSection('styles.js')
   assert.match(styles, /\.kode-del-floating-popover\{[^}]*position:absolute;[^}]*z-index:65/)
   assert.match(styles, /\.kode-del-list-card,[^}]*\.kode-del-editor\{overflow:visible\}/)
   assert.doesNotMatch(roles, /out\.fallback|draft\.fallback|回退降级/, 'delegation-settings.js must not configure or emit fallback')
@@ -762,7 +763,7 @@ test('main botSessionMode disables maxChildren with clear annotation and omits m
 })
 
 test('floating popover flips upward when bottom space in scroll ancestor is tight while preserving 0px push', () => {
-  const styles = fragment('styles')
+  const styles = readSection('styles.js')
   assert.match(styles, /\.kode-del-floating-popover\.is-flipped\{top:auto;bottom:calc\(100% \+ 6px\)/)
   assert.match(styles, /\.kode-del-floating-popover\{[^}]*position:absolute;[^}]*z-index:65/)
 

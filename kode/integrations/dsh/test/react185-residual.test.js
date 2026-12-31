@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -33,7 +34,7 @@ const [
   readAgentFile('bot-status.js'),
   readAgentFile('composer.js'),
   readAgentFile('bot-profile.js'),
-  readAgentFile('pa-cockpit.js'),
+  readSection('pa-cockpit.js'),
   readAgentFile('workspace-sidebar.js'),
   readAgentFile('shared-conversation.js'),
   readAgentFile('subagents-pill.js'),

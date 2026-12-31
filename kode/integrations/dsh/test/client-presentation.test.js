@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import { parseSessionIntentTitle } from '../src/session-intent.js'
 /** Exercise the registered client seats without a browser or backend credentials. */
 import test from 'node:test'
@@ -4105,7 +4106,7 @@ test('counted pending badge copy is translated in every client language', () => 
   }
   assert.equal(table.messages['{n} 计划待审'].en, '{n} pending', 'the English pill stays short enough for a 240px sidebar')
   // A long translation must ellipsize instead of wrapping or squeezing the name.
-  const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  const styles = readSection('styles.js')
   assert.match(styles, /\.kode-pending-badge\{[^}]*flex:0 1 auto/)
   assert.match(styles, /\.kode-pending-badge\{[^}]*max-width:min\(56%,112px\)/)
   assert.match(styles, /\.kode-pending-badge\{[^}]*text-overflow:ellipsis/)
@@ -4892,7 +4893,7 @@ test('pending plan cards keep generic detail priority and honor explicit decisio
   assert.equal(flat(background).some(node => node.tag === 'summary' && node.children[0] === '背景信息'), true)
   assert.equal(flat(background).some(node => node.children[0] === 'Plugin background'), true)
   assert.equal(flat(explicit).some(node => node.tag === 'ol'), false)
-  const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  const styles = readSection('styles.js')
   assert.match(styles, /\.kode-kanban-desc\.is-explicit\{[^}]*line-clamp:8/)
   assert.match(styles, /\.kode-kanban-background-body\{[^}]*white-space:pre-wrap/)
 })
@@ -5177,7 +5178,7 @@ test('macOS window drag regions protect DockKit tabs and leave the strip filler 
   const embed = readFileSync(new URL('../../../deploy/embed.js', import.meta.url), 'utf8')
   const manifest = JSON.parse(readFileSync(new URL('../kode-extension/kode-extension.json', import.meta.url), 'utf8'))
   const exclude = manifest.contributes.sessionViews.find(view => view.dragRegion).dragRegion.exclude
-  const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  const styles = readSection('styles.js')
   // Electron hit-tests the page's app-region boxes by geometry in DOM order and ignores
   // overflow clipping, so a `no-drag` box subtracts from the window's draggable area wherever
   // it is: the buttons of a message scrolled under the header made the header's middle
@@ -5223,7 +5224,7 @@ test('macOS window drag regions protect DockKit tabs and leave the strip filler 
 })
 
 test('partner board filter pills stay as compact as the board pills', () => {
-  const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  const styles = readSection('styles.js')
   const rule = styles.match(/\.kode-kanban-pill\.is-filter-btn\{[^}]*\}/)?.[0]
   assert.ok(rule, 'the filter pill rule exists')
   // `font:inherit` used to reset the pill's 11px/600 type and inherit the panel body size.
@@ -5697,7 +5698,7 @@ test('ImportSessionModal row activation routes unimported via selection, importe
 })
 
 test('ImportSessionModal CSS overrides base Modal width and prevents cell overlap in narrow containers', () => {
-  const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  const styles = readSection('styles.js')
 
   // 1. Dialog width bounds (--kode-dialog-min/max) + doubled-class selector to outrank base DSH Modal width/padding/gap
   assert.match(styles, /\.kode-import-dialog\{[^}]*--kode-dialog-min:680px;--kode-dialog-max:960px/)

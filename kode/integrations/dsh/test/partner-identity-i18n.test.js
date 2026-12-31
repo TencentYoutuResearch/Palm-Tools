@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 /** Partner/identity copy stays in the eight-language table, and long names keep a readable column plus a tooltip. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -9,7 +10,7 @@ const [pill, identity, board, styles, table] = await Promise.all([
   readFile(new URL('subagents-pill.js', client), 'utf8'),
   readFile(new URL('agent-appearance-and-model.js', client), 'utf8'),
   readFile(new URL('bot-board.js', client), 'utf8'),
-  readFile(new URL('styles.js', client), 'utf8'),
+  readSection('styles.js'),
   readTable(),
 ])
 const languages = table.$languages.filter(language => language !== table.$source)
