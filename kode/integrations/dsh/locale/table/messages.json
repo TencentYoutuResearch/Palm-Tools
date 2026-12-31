@@ -28260,6 +28260,24 @@
     "伙伴配置调优": {
       "en": "Partner config tuning"
     },
+    "增强伙伴能力": {
+      "en": "Equip partner",
+      "ja": "パートナーの機能を拡張",
+      "es": "Ampliar capacidades del compañero",
+      "fr": "Renforcer les capacités du partenaire",
+      "de": "Partner ausstatten",
+      "ru": "Расширить возможности партнёра",
+      "pt": "Ampliar capacidades do parceiro"
+    },
+    "归档伙伴": {
+      "en": "Archive partner",
+      "ja": "パートナーをアーカイブ",
+      "es": "Archivar compañero",
+      "fr": "Archiver le partenaire",
+      "de": "Partner archivieren",
+      "ru": "Архивировать партнёра",
+      "pt": "Arquivar parceiro"
+    },
     "新建伙伴提案": {
       "en": "New partner proposal"
     },
