@@ -334,15 +334,18 @@ test('restored sidebar delegating purple ring, transparent high-contrast 180° s
   assert.match(stylesSource, /\.kode-bots-activity-dot\[data-status=awaiting\]\{background:#f0bd55;animation:kode-beacon-double-dot 2000ms ease-in-out infinite\}/)
   assert.match(stylesSource, /\.kode-bots-activity-dot\[data-status=done\]\{background:#65c799;animation:kode-serene-twinkle-dot 3600ms ease-in-out infinite\}/)
   assert.match(stylesSource, /\.kode-bot-line:has\(>\.kode-bot-row>\.kode-bot-open:focus-visible\)\{[^}]*outline-offset:1px\}/)
-  // Working rings: running (Cobalt Blue) vs delegating (Iris Violet), transparent base for full 180° trough-to-crest contrast, wash at z-index:0 with no unidirectional card sweep.
-  assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=running\]\{--kode-bot-ring-base:[^;]*#4176e6[^;]*;--kode-bot-ring-glint:#93c5fd;--kode-bot-ring-stream:linear-gradient\(90deg,rgba\(59,113,232,0\.369\)/)
-  assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bot-line\[data-bot-state=running\]\{--kode-bot-ring-base:#5596ff;--kode-bot-ring-glint:#cfe3ff;--kode-bot-ring-stream:linear-gradient\(90deg,rgba\(85,150,255,0\.369\)/)
-  assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=delegating\]\{--kode-bot-ring-base:#7c3aed;--kode-bot-ring-glint:#ddd6fe;--kode-bot-ring-stream:linear-gradient\(90deg,rgba\(124,58,237,0\.369\)/)
-  assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bot-line\[data-bot-state=delegating\]\{--kode-bot-ring-base:#a78bfa;--kode-bot-ring-glint:#f5f3ff;--kode-bot-ring-stream:linear-gradient\(90deg,rgba\(167,139,250,0\.369\)/)
+  // Working rings: running (Cobalt Blue) vs delegating (Iris Violet), transparent base for full 180° trough-to-crest contrast,
+  // plus Plan B restrained center-symmetric at 50% 50% breathing glow inside the 1.75px rim (no unidirectional sweep or bottom-heavy wash).
+  assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=running\]\{--kode-bot-ring-base:[^;]*#4176e6[^;]*;--kode-bot-ring-glint:#93c5fd;--kode-bot-ring-glow:radial-gradient\(ellipse 50% 60% at 50% 50%,rgba\(59,113,232,\.085\)[^;]*;--kode-bot-ring-stream:linear-gradient\(90deg,rgba\(59,113,232,0\.369\)/)
+  assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bot-line\[data-bot-state=running\]\{--kode-bot-ring-base:#5596ff;--kode-bot-ring-glint:#cfe3ff;--kode-bot-ring-glow:radial-gradient\(ellipse 50% 60% at 50% 50%,rgba\(92,156,255,\.105\)[^;]*;--kode-bot-ring-stream:linear-gradient\(90deg,rgba\(85,150,255,0\.369\)/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=delegating\]\{--kode-bot-ring-base:#7c3aed;--kode-bot-ring-glint:#ddd6fe;--kode-bot-ring-glow:radial-gradient\(ellipse 50% 60% at 50% 50%,rgba\(124,58,237,\.082\)[^;]*;--kode-bot-ring-stream:linear-gradient\(90deg,rgba\(124,58,237,0\.369\)/)
+  assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bot-line\[data-bot-state=delegating\]\{--kode-bot-ring-base:#a78bfa;--kode-bot-ring-glint:#f5f3ff;--kode-bot-ring-glow:radial-gradient\(ellipse 50% 60% at 50% 50%,rgba\(167,139,250,\.105\)[^;]*;--kode-bot-ring-stream:linear-gradient\(90deg,rgba\(167,139,250,0\.369\)/)
   assert.match(stylesSource, /\.kode-bot-work-ring\{[^}]*position:absolute;inset:0;z-index:3;box-sizing:border-box;padding:1\.75px;border-radius:inherit[^}]*background:transparent;/)
   assert.match(stylesSource, /\.kode-bot-work-ring\{[^}]*mask:linear-gradient\(#000 0 0\) content-box,linear-gradient\(#000 0 0\);mask-composite:exclude/)
   assert.doesNotMatch(stylesSource, /^\.kode-bot-work-ring\{[^}]*(?:background:var\(--kode-bot-ring-base\)|box-shadow:inset)/m, 'working ring keeps transparent base without solid washout or inset glint')
   assert.match(stylesSource, /\.kode-bot-work-wash\{position:absolute;inset:0;z-index:0;border-radius:inherit;corner-shape:round;pointer-events:none;background:none\}/)
+  assert.match(stylesSource, /\.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\)>\.kode-bot-work-wash::after\{content:"";position:absolute;inset:1\.75px;border-radius:calc\(10px - 1\.75px\);corner-shape:round;pointer-events:none;background-image:var\(--kode-bot-ring-glow\);will-change:opacity;animation:kode-bot-wash-breathe 3200ms ease-in-out infinite\}/)
+  assert.match(stylesSource, /@keyframes kode-bot-wash-breathe\{0%,100%\{opacity:\.58\}50%\{opacity:1\}\}/)
   assert.doesNotMatch(stylesSource, /\.kode-bot-work-wash::before/, 'no unidirectional sweep overlay covering the card face')
   assert.doesNotMatch(stylesSource, /--kode-bot-ring-wash-base/, 'no asymmetric bottom-heavy wash gradient')
   assert.match(stylesSource, /\.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\) \.kode-bot-work-ring::before[^}]*animation:kode-aura-stream-260 2600ms linear infinite\}/)
@@ -369,9 +372,9 @@ test('restored sidebar delegating purple ring, transparent high-contrast 180° s
   assert.match(stylesSource, /\.kode-bot-line \.kode-bot-avatar-frame\{transition:box-shadow 150ms ease\}/)
   assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]:hover \.kode-bot-row\.is-selected::after\{filter:brightness\(1\.12\)\}/)
   assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]:hover::after\{filter:brightness\(1\.12\)\}/)
-  // Motion guards cover every restored layer.
-  assert.match(stylesSource, /\.kode-motion-paused \.kode-bot-work-ring,[\s\S]*?\.kode-motion-paused \.kode-bot-line\[data-selected=true\]::after\{animation-play-state:paused !important\}/)
-  assert.match(stylesSource, /@media\(prefers-reduced-motion:reduce\)\{\.kode-bot-work-ring,\.kode-bot-work-ring::before,[\s\S]*?\.kode-bot-line\[data-selected=true\]::before\{opacity:0 !important\}/)
+  // Motion guards cover every restored layer including Plan B wash::after.
+  assert.match(stylesSource, /\.kode-motion-paused \.kode-bot-work-ring,[\s\S]*?\.kode-motion-paused \.kode-bot-work-wash::after,[\s\S]*?\.kode-motion-paused \.kode-bot-line\[data-selected=true\]::after\{animation-play-state:paused !important\}/)
+  assert.match(stylesSource, /@media\(prefers-reduced-motion:reduce\)\{\.kode-bot-work-ring,\.kode-bot-work-ring::before,[\s\S]*?\.kode-bot-work-wash::after,[\s\S]*?\.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\)>\.kode-bot-work-wash::after\{opacity:\.78\}/)
   // Expanded cards hide inner .kode-agent-avatar-face so it never fights the card border ring, while preserving the corner status dot.
   assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar>\.kode-agent-avatar-face\{display:none;animation:none\}/)
   assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar>\.kode-agent-avatar-face::before\{content:none;animation:none\}/)
@@ -557,13 +560,15 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
               if (!el) return null
               const r = el.getBoundingClientRect(), cs = getComputedStyle(el)
               const wash = line.querySelector('.kode-bot-work-wash'), wcs = getComputedStyle(wash)
-              const wbcs = getComputedStyle(wash, '::before')
+              const wbcs = getComputedStyle(wash, '::before'), wacs = getComputedStyle(wash, '::after')
               const bcs = getComputedStyle(el, '::before'), acs = getComputedStyle(el, '::after')
               return { left: r.left, right: r.right, top: r.top, bottom: r.bottom,
                 radius: cs.borderRadius, padding: cs.paddingTop, position: cs.position, zIndex: cs.zIndex,
                 pointerEvents: cs.pointerEvents, background: cs.backgroundColor, boxShadow: cs.boxShadow, animation: cs.animationName,
                 washZIndex: wcs.zIndex, washBgImage: wcs.backgroundImage, washBoxShadow: wcs.boxShadow,
                 washAnimation: wcs.animationName, washBeforeContent: wbcs.content, washBeforeAnim: wbcs.animationName,
+                washAfterContent: wacs.content, washAfterAnim: wacs.animationName, washAfterBgImage: wacs.backgroundImage,
+                washAfterPointer: wacs.pointerEvents, washAfterInset: [wacs.top, wacs.right, wacs.bottom, wacs.left],
                 beforeAnim: bcs.animationName, beforeBgImage: bcs.backgroundImage,
                 afterAnim: acs.animationName, afterBgImage: acs.backgroundImage }
             })(),
@@ -602,10 +607,15 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
           assert.equal(card.ring.position, 'absolute')
           assert.equal(card.ring.zIndex, '3')
           assert.equal(card.ring.pointerEvents, 'none')
-          assert.equal(card.ring.washZIndex, '0', `${state} wash sits at z-index:0 behind .kode-bot-row`)
           assert.equal(card.ring.washBgImage, 'none', `${state} wash omits bottom-heavy linear-gradient`)
           assert.equal(card.ring.washBeforeContent, 'none', `${state} wash omits unidirectional card-face sweep`)
           if (state === 'running' || state === 'delegating') {
+            assert.equal(card.ring.washZIndex, '2', `${state} wash sits inside card above banner and below 1.75px ring`)
+            assert.equal(card.ring.washAfterContent, '""', `${state} mounts Plan B center-symmetric breathing glow layer`)
+            assert.equal(card.ring.washAfterAnim, 'kode-bot-wash-breathe', `${state} wash::after runs opacity-only breathing animation`)
+            assert.equal(card.ring.washAfterPointer, 'none', `${state} wash::after never intercepts pointer events`)
+            assert.deepEqual(card.ring.washAfterInset, ['1.75px', '1.75px', '1.75px', '1.75px'], `${state} wash::after stays strictly inside 1.75px ring rim`)
+            assert.match(card.ring.washAfterBgImage, /^radial-gradient\((?:ellipse )?50% 60%(?: at 50% 50%)?,/, `${state} wash::after uses centered at 50% 50% elliptical radial gradient`)
             assert.equal(card.ring.beforeAnim, 'kode-aura-stream-260')
             assert.equal(card.ring.afterAnim, 'kode-aura-stream-260-rev')
             assert.equal(card.ring.animation, 'none', `${state} ring omits washout breathe animation`)
@@ -627,9 +637,13 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
               delegatingStreamByTheme.push(card.ring.beforeBgImage)
             }
           } else if (state === 'awaiting') {
+            assert.equal(card.ring.washZIndex, '0', 'awaiting wash stays at z-index:0 behind .kode-bot-row')
+            assert.equal(card.ring.washAfterContent, 'none', 'awaiting omits working center glow')
             assert.equal(card.ring.animation, 'kode-beacon-double')
             assert.equal(card.ring.washAnimation, 'kode-beacon-glow-echo')
           } else {
+            assert.equal(card.ring.washZIndex, '0', 'done wash stays at z-index:0 behind .kode-bot-row')
+            assert.equal(card.ring.washAfterContent, 'none', 'done omits working center glow')
             assert.equal(card.ring.animation, 'kode-serene-twinkle')
           }
         } else assert.equal(card.ring, null, 'idle card stays clean')
@@ -828,6 +842,7 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
         pausedRing: read('#line-paused-del > .kode-bot-work-ring'),
         pausedRingBefore: read('#line-paused-del > .kode-bot-work-ring', '::before'),
         pausedRingAfter: read('#line-paused-del > .kode-bot-work-ring', '::after'),
+        pausedWashAfter: read('#line-paused-del > .kode-bot-work-wash', '::after'),
         pausedGhost: read('#line-paused-del', '::before'),
         pausedArrow: read('#line-paused-del', '::after'),
         pausedWsDone: read('#paused-ws-done'),
@@ -843,7 +858,7 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
     assert.equal(sidebarDotAudit.botsDelegating.anim, 'kode-workspace-delegating-calm')
     assert.equal(sidebarDotAudit.botsAwaiting.anim, 'kode-beacon-double-dot')
     assert.equal(sidebarDotAudit.botsDone.anim, 'kode-serene-twinkle-dot')
-    for (const k of ['pausedCardDot', 'pausedCardDotBefore', 'pausedRing', 'pausedRingBefore', 'pausedRingAfter', 'pausedGhost', 'pausedArrow', 'pausedWsDone', 'pausedBotsDel']) {
+    for (const k of ['pausedCardDot', 'pausedCardDotBefore', 'pausedRing', 'pausedRingBefore', 'pausedRingAfter', 'pausedWashAfter', 'pausedGhost', 'pausedArrow', 'pausedWsDone', 'pausedBotsDel']) {
       assert.equal(sidebarDotAudit[k].playState, 'paused', `.kode-motion-paused pauses ${k}`)
     }
 
@@ -903,6 +918,8 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
       ringBeforeAnim: getComputedStyle(document.querySelector('#line-running-sel > .kode-bot-work-ring'), '::before').animationName,
       ringAfterAnim: getComputedStyle(document.querySelector('#line-running-sel > .kode-bot-work-ring'), '::after').animationName,
       ringAnim: getComputedStyle(document.querySelector('#line-running-sel > .kode-bot-work-ring')).animationName,
+      washAfterAnim: getComputedStyle(document.querySelector('#line-running-sel > .kode-bot-work-wash'), '::after').animationName,
+      washAfterOpacity: parseFloat(getComputedStyle(document.querySelector('#line-running-sel > .kode-bot-work-wash'), '::after').opacity),
       arrowAnim: getComputedStyle(document.querySelector('#line-running-sel'), '::after').animationName,
       ghostAnim: getComputedStyle(document.querySelector('#line-running-sel'), '::before').animationName,
       ghostOpacity: parseFloat(getComputedStyle(document.querySelector('#line-running-sel'), '::before').opacity),
@@ -911,16 +928,86 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
     }))()`)
     for (const k of [
       'cardRunningDotAnim', 'cardDelegatingDotAnim', 'cardDelegatingDotBeforeAnim', 'cardAwaitingDotAnim', 'cardDoneDotAnim',
-      'wsAwaitingAnim', 'wsDoneAnim', 'botsDoneAnim', 'ringBeforeAnim', 'ringAfterAnim', 'ringAnim',
+      'wsAwaitingAnim', 'wsDoneAnim', 'botsDoneAnim', 'ringBeforeAnim', 'ringAfterAnim', 'ringAnim', 'washAfterAnim',
       'arrowAnim', 'ghostAnim', 'cardFaceAnim', 'cardFaceBeforeAnim',
       'avRunningBeforeAnim', 'avDelegatingBeforeAnim', 'avAwaitingFaceAnim', 'avAwaitingDotAnim', 'avDoneBeforeAnim', 'avDoneDotAnim',
     ]) {
       assert.equal(reducedAudit[k], 'none', `prefers-reduced-motion stops ${k}`)
     }
+    assert.ok(Math.abs(reducedAudit.washAfterOpacity - 0.78) < 0.02, 'reduced-motion holds center glow calmly at 0.78 opacity')
     assert.equal(reducedAudit.ghostOpacity, 0, 'prefers-reduced-motion hides the ghost arrow')
     assert.ok(Math.abs(reducedAudit.wsDoneOpacity - 0.85) < 0.02, 'reduced-motion keeps static workspace done dot at 0.85 opacity')
     assert.ok(Math.abs(reducedAudit.botsDoneOpacity - 0.85) < 0.02, 'reduced-motion keeps static collapsed-partner done dot at 0.85 opacity')
     await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
+
+    // 4b. Plan B pixel-level symmetry (left==right, top==bottom, center brighter/richer than corners) on plain working cards
+    await evalJs(`(() => {
+      document.body.setAttribute('data-ds-dark-theme', 'true');
+      const rack = document.createElement('div');
+      rack.id = 'symmetry-rack';
+      rack.style.cssText = 'position:fixed;left:420px;top:24px;width:220px;display:flex;flex-direction:column;gap:12px;';
+      rack.innerHTML = ['running', 'delegating'].map(st => \`
+        <div class="kode-bot-line" id="sym-\${st}" data-bot-state="\${st}">
+          <div class="kode-bot-row kode-bot-item" style="background:#16181d"></div>
+          <div class="kode-bot-work-wash" aria-hidden="true"></div>
+          <div class="kode-bot-work-ring" aria-hidden="true"></div>
+        </div>\`).join('');
+      const stEl = document.createElement('style');
+      stEl.id = 'symmetry-freeze';
+      stEl.textContent = '#symmetry-rack .kode-bot-work-wash::after{animation-delay:-1600ms!important;animation-play-state:paused!important}#symmetry-rack .kode-bot-work-ring::before,#symmetry-rack .kode-bot-work-ring::after{animation-delay:-650ms!important;animation-play-state:paused!important}';
+      document.head.append(stEl);
+      document.body.append(rack);
+    })()`)
+    await new Promise(r => setTimeout(r, 80))
+    const { data: symPng } = await cdp('Page.captureScreenshot', { format: 'png' })
+    const symAudit = await cdp('Runtime.evaluate', {
+      awaitPromise: true,
+      returnByValue: true,
+      expression: `(async () => {
+        const img = new Image();
+        img.src = 'data:image/png;base64,${symPng}';
+        await new Promise(res => { img.onload = res; });
+        const c = document.createElement('canvas');
+        c.width = img.width; c.height = img.height;
+        const ctx = c.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        const dpr = window.devicePixelRatio || 1;
+        const px = (x, y) => {
+          const d = ctx.getImageData(Math.round(x * dpr), Math.round(y * dpr), 1, 1).data;
+          return { r: d[0], g: d[1], b: d[2], lum: 0.2126 * d[0] + 0.7152 * d[1] + 0.0722 * d[2] };
+        };
+        const out = {};
+        for (const st of ['running', 'delegating']) {
+          const r = document.getElementById('sym-' + st).getBoundingClientRect();
+          const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+          out[st] = {
+            center: px(cx, cy),
+            left: px(cx - 44, cy),
+            right: px(cx + 44, cy),
+            top: px(cx, cy - 12),
+            bottom: px(cx, cy + 12),
+            cornerTL: px(r.left + 10, r.top + 8),
+            cornerBR: px(r.right - 10, r.bottom - 8),
+          };
+        }
+        document.getElementById('symmetry-rack')?.remove();
+        document.getElementById('symmetry-freeze')?.remove();
+        return out;
+      })()`,
+    })
+    assert.equal(symAudit.exceptionDetails, undefined, JSON.stringify(symAudit.exceptionDetails))
+    for (const st of ['running', 'delegating']) {
+      const s = symAudit.result.value[st]
+      assert.ok(Math.abs(s.left.lum - s.right.lum) <= 1.5, `${st} Plan B glow is left-right symmetric (${s.left.lum.toFixed(2)} vs ${s.right.lum.toFixed(2)})`)
+      assert.ok(Math.abs(s.top.lum - s.bottom.lum) <= 1.5, `${st} Plan B glow is top-bottom symmetric (${s.top.lum.toFixed(2)} vs ${s.bottom.lum.toFixed(2)})`)
+      assert.ok(Math.abs(s.cornerTL.lum - s.cornerBR.lum) <= 1.0, `${st} Plan B corners match symmetrically`)
+      assert.ok(s.center.lum - s.cornerTL.lum >= 8, `${st} Plan B center glow is visibly richer than corners (${s.center.lum.toFixed(2)} vs ${s.cornerTL.lum.toFixed(2)})`)
+      if (st === 'running') {
+        assert.ok(s.center.b > s.center.g && s.center.g > s.center.r, `running center glow is Cobalt Blue (${JSON.stringify(s.center)})`)
+      } else {
+        assert.ok(s.center.b > s.center.r && s.center.r > s.center.g, `delegating center glow is Iris Violet (${JSON.stringify(s.center)})`)
+      }
+    }
 
     // Keyboard focus sits just outside the card.
     await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 })
