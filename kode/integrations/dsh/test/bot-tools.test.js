@@ -42,17 +42,37 @@ function fakeAdmin({ outbound, owners = {} } = {}) {
   return { admin, calls, tasks, watches }
 }
 const agent = (id, cwd = '/repo') => ({ id, session: { header: { cwd } } })
-const tool = (admin, a, name) => Object.fromEntries(botTools(admin, a).map(([n, , , run]) => [n, run]))[name]
+const tool = (admin, a, name, client, linkNativeLineage) =>
+  Object.fromEntries(botTools(admin, a, client, linkNativeLineage).map(([n, , , run]) => [n, run]))[name]
 
 test('a DSH partner can propose a Git clone and pass registration options to Bridge', async () => {
-  const { admin, calls: taskCalls } = fakeAdmin()
-  const entries = Object.fromEntries(botTools(admin, agent('main-1')).map(([name, description, schema, run]) => [name, { description, schema, run }]))
+  const { admin, calls: adminCalls } = fakeAdmin()
+  const sessionCalls = []
+  const taskSignal = new AbortController().signal
+  const taskArgs = { task_id: 'task-1', title: 'Fix login', status: 'in_progress' }
+  const taskClient = {
+    call: async (...request) => {
+      sessionCalls.push(request)
+      return {
+        task_id: 'task-1',
+        task: { id: 'task-1', title: 'Fix login', status: 'in_progress', kind: 'task', updated: 1 },
+      }
+    },
+  }
+  const entries = Object.fromEntries(
+    botTools(admin, agent('main-1'), taskClient, async signal => { sessionCalls.push(['lineage', signal]) })
+      .map(([name, description, schema, run]) => [name, { description, schema, run }]),
+  )
   for (const name of ['bot_tasks_list', 'bot_task_update', 'bot_plan_propose', 'kode_progress_snapshot']) {
     assert.match(entries[name].description, /raw task-\.\.\. IDs/, name)
   }
   assert.equal(entries.bot_task_update.schema.task_id.type, 'string')
-  const updated = await entries.bot_task_update.run({ task_id: 'task-1', title: 'Fix login', status: 'in_progress' })
-  assert.equal(taskCalls.at(-1)[1].task.id, 'task-1')
+  const updated = await entries.bot_task_update.run(taskArgs, taskSignal)
+  assert.deepEqual(adminCalls, [], 'bot_task_update must not call workbench/bot-tasks')
+  assert.deepEqual(sessionCalls, [
+    ['lineage', taskSignal],
+    ['/api/v1/messaging/session-tools/call', { name: 'bot_task_update', arguments: taskArgs }, taskSignal],
+  ])
   assert.equal(updated.task_id, 'task-1')
   const calls = []
   const signal = new AbortController().signal
@@ -82,18 +102,19 @@ test('a session belongs to the bot whose main, filed, run or own folder it is', 
 
 test('bot task tools prefer the Bridge owner and never let tool args select a bot', async () => {
   const { admin, calls, tasks } = fakeAdmin({ owners: { 'grandchild-1': 'b2', 'dto-only': 'b2', removed: 'gone', unowned: null } })
+  const steps = [{ title: 'Verify' }]
   for (const id of ['grandchild-1', 'dto-only']) {
-    await tool(admin, agent(id, '/bots/b1/assets'), 'bot_task_update')({ title: id, bot: 'b1' })
+    await tool(admin, agent(id, '/bots/b1/assets'), 'bot_plan_propose')({ title: id, steps, bot: 'b1' })
     assert.equal(calls.at(-1)[1].task.bot, 'b2')
   }
   for (const id of ['removed', 'unowned']) {
-    await assert.rejects(tool(admin, agent(id, '/bots/b1/assets'), 'bot_task_update')({ title: 'No write' }), /不属于任何伙伴/)
+    await assert.rejects(tool(admin, agent(id, '/bots/b1/assets'), 'bot_plan_propose')({ title: 'No write', steps }), /不属于任何伙伴/)
   }
   const unavailable = { call: (...args) => args[0].includes('/bots/owner?')
     ? Promise.reject(Object.assign(new Error('unavailable'), { status: 503 }))
     : admin.call(...args) }
-  await assert.rejects(tool(unavailable, agent('main-1'), 'bot_task_update')({ title: 'No write' }), /unavailable/)
-  await tool(admin, agent('main-1'), 'bot_task_update')({ title: 'Legacy main' })
+  await assert.rejects(tool(unavailable, agent('main-1'), 'bot_plan_propose')({ title: 'No write', steps }), /unavailable/)
+  await tool(admin, agent('main-1'), 'bot_plan_propose')({ title: 'Legacy main', steps })
   assert.deepEqual(tasks.map(row => row.bot), ['b2', 'b2', 'b1'])
 })
 
@@ -128,33 +149,134 @@ test('Bridge task board and DSH tools share ownership for descendants and DTO-on
       assert.equal(policy.botId, expected)
       assert.equal(Boolean(policy.taskBoard), Boolean(expected))
       await assert.rejects(client.call(`${path}/owner?session_id=adopted`), { status: 403 })
-      const update = tool(hub.client, agent(id), 'bot_task_update')
+      const update = tool(hub.client, agent(id), 'bot_task_update', client)
+      const list = tool(hub.client, agent(id), 'bot_tasks_list', client)
       if (!expected) {
-        await assert.rejects(update({ title: id, bot: inherited }), /不属于任何伙伴/)
+        await assert.rejects(update({ title: id, bot: inherited }), /only available in bot sessions/)
+        await assert.rejects(list({}), /不属于任何伙伴/)
       } else {
         const result = await update({ title: id, bot: expected === inherited ? published : inherited })
         const after = await client.call(prefix + 'session-tools/catalog')
         assert.deepEqual(after.taskBoard.openTasks.map(row => row.id), [result.task_id])
+        assert.deepEqual((await list({})).tasks.map(row => row.task_id), [result.task_id])
       }
     }
+    const mainReg = await hub.client.call(prefix + 'sessions', { session_id: 'main-echo', runtime: 'dsh', title: 'Main echo' })
+    await hub.client.call(path, {
+      action: 'set_main_session', id: published, session: { runtime: 'dsh', session_id: 'main-echo' },
+    })
+    const mainClient = hub.client.forSession(mainReg.owner_token)
+    const mainUpdate = tool(hub.client, agent('main-echo'), 'bot_task_update', mainClient)
+    const pending = await mainUpdate({ title: 'Approve rollout', status: 'needs_user', reason: '等待用户拍板' })
+    const resumed = await mainUpdate({
+      task_id: pending.task_id, status: 'in_progress', reason: '用户已在同轮对话确认继续',
+    })
+    assert.equal(resumed.status, 'in_progress')
+    const inbox = await mainClient.call(prefix + 'events?after=0')
+    assert.equal(
+      inbox.events.some(row => JSON.stringify(row).includes('用户已同意')),
+      false,
+      'DSH bot_task_update must not self-echo owner approval notices into main session inbox',
+    )
   } finally {
     await hub.close()
   }
 })
 
 test('a bot keeps its own task board and links the conversation doing a task', async () => {
-  const { admin, calls, tasks } = fakeAdmin()
-  const update = tool(admin, agent('main-1'), 'bot_task_update')
-  const added = await update({ title: 'Fix login', due: '2026-12-01', link_session: 'helper-9' })
-  const sent = calls.at(-1)[1].task
-  assert.equal(sent.bot, 'b1')
-  assert.deepEqual(sent.session, { runtime: 'dsh', session_id: 'helper-9' })
-  assert.equal(new Date(sent.due).getDate(), 1)
-  assert.equal(added.title, 'Fix login')
-  await update({ task_id: added.task_id, status: 'waiting', reason: 'CI 排队', due: 'none' })
-  assert.deepEqual({ ...calls.at(-1)[1].task }, { id: added.task_id, bot: 'b1', status: 'waiting', reason: 'CI 排队', due: 0 })
-  await assert.rejects(update({ title: 'x', due: 'someday' }), /截止时间/)
-  tasks.push({ id: 't-closed', bot: 'b1', title: 'old', status: 'done', closed: 5, kind: 'task', updated: 1 })
+  const { admin, calls: adminCalls, tasks } = fakeAdmin()
+  const events = []
+  let nextResponse
+  const client = {
+    call: async (...request) => {
+      events.push(['call', ...request])
+      return nextResponse
+    },
+  }
+  const [, , schema, update] = botTools(admin, agent('main-1'), client, async signal => {
+    events.push(['lineage', signal])
+  }).find(([name]) => name === 'bot_task_update')
+
+  for (const field of [
+    'task_id', 'id', 'title', 'detail', 'status', 'reason', 'due', 'due_hours',
+    'link_session', 'link_node_id', 'depends_on', 'trace_id', 'parent_task_id', 'unlink_session',
+  ]) {
+    assert.ok(Object.hasOwn(schema, field), `missing schema property: ${field}`)
+  }
+
+  const signal = new AbortController().signal
+  const dueMs = Date.UTC(2026, 11, 1, 10, 0, 0)
+  const updatedMs = Date.UTC(2026, 11, 1, 9, 0, 0)
+  const fullDetail = 'd'.repeat(450)
+  const fullArgs = {
+    task_id: 'task-1',
+    title: 'Fix login',
+    status: 'waiting',
+    detail: fullDetail,
+    reason: 'CI 排队',
+    due: '2026-12-01',
+    due_hours: 12,
+    link_session: 'session-helper-9',
+    link_node_id: 'node-2',
+    depends_on: ['task-0'],
+    trace_id: 'trace-42',
+    parent_task_id: 'plan-1',
+    unlink_session: false,
+  }
+  nextResponse = {
+    task_id: 'task-1',
+    task: {
+      id: 'task-1',
+      bot: 'b1',
+      kind: 'task',
+      title: 'Fix login',
+      status: 'waiting',
+      reason: 'CI 排队',
+      detail: fullDetail,
+      due: dueMs,
+      session_uuid: 'session-helper-9',
+      updated: updatedMs,
+    },
+  }
+  const compacted = await update(fullArgs, signal)
+  assert.deepEqual(compacted, {
+    task_id: 'task-1',
+    title: 'Fix login',
+    status: 'waiting',
+    reason: 'CI 排队',
+    detail: 'd'.repeat(400),
+    due: new Date(dueMs).toISOString(),
+    session_id: 'session-helper-9',
+    kind: 'task',
+    updated: new Date(updatedMs).toISOString(),
+  })
+  assert.deepEqual(events, [
+    ['lineage', signal],
+    ['call', '/api/v1/messaging/session-tools/call', { name: 'bot_task_update', arguments: fullArgs }, signal],
+  ])
+  assert.equal(adminCalls.some(([path]) => path.includes('/workbench/bot-tasks')), false)
+
+  // Compatibility with supply_evidence responses (no `task` wrapper) and optional linkNativeLineage.
+  events.length = 0
+  const evidenceArgs = { task_id: 'task-1', status: 'needs_user', detail: 'PR Ready', reason: '请审阅 PR' }
+  const supplyEvidence = {
+    task_id: 'task-1',
+    updated: false,
+    action: 'supply_evidence',
+    missing: ['GitHub PR URL'],
+  }
+  nextResponse = supplyEvidence
+  const withoutLineage = tool(admin, agent('main-1'), 'bot_task_update', client)
+  assert.deepEqual(await withoutLineage(evidenceArgs, signal), supplyEvidence)
+  assert.deepEqual(events, [
+    ['call', '/api/v1/messaging/session-tools/call', { name: 'bot_task_update', arguments: evidenceArgs }, signal],
+  ])
+  assert.equal(adminCalls.length, 0, 'bot_task_update never hits admin endpoints')
+
+  tasks.push(
+    { id: 't-open', bot: 'b1', title: 'open', status: 'in_progress', kind: 'task', updated: 1 },
+    { id: 't-closed', bot: 'b1', title: 'old', status: 'done', closed: 5, kind: 'task', updated: 1 },
+  )
   const listed = await tool(admin, agent('main-1'), 'bot_tasks_list')({})
   assert.ok(listed.tasks.every(row => row.status !== 'done'))
   assert.ok((await tool(admin, agent('main-1'), 'bot_tasks_list')({ include_closed: true })).tasks.some(row => row.task_id === 't-closed'))
