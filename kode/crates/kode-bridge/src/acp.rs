@@ -432,9 +432,9 @@ impl Client {
                     let model = client.current_model().unwrap_or_else(|| client.backend_key.clone());
                     if let Some(row) = acp_usage_record(&client.backend_key, &model, &response,
                         &client.session_id(), client.local_id) {
-                        tokio::task::spawn_blocking(move || {
+                        let _ = tokio::task::spawn_blocking(move || {
                             if write_acp_usage(&row).is_err() { tracing::debug!("ACP usage ledger write failed"); }
-                        });
+                        }).await;
                     }
                     (if response["stopReason"] == "cancelled" { "cancelled" } else { "completed" }, None)
                 },

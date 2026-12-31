@@ -311,7 +311,12 @@ fn wake_interrupted_contact(hub: &Hub, ctx: &Arc<Ctx>, contact: &kode_relay_prot
     wake_patrol(ctx.clone(), hub, format!("pa-contact-interrupted.{}", contact.dispatch_id), text);
 }
 
-fn complete_contact(hub: &Hub, ctx: &Arc<Ctx>, session_id: u64) -> anyhow::Result<()> {
+fn complete_contact(hub: &Hub, ctx: &Arc<Ctx>, event: &crate::EventEnvelope) -> anyhow::Result<()> {
+    if matches!(event.payload["reason"].as_str(), Some("lifecycle" | "archived")) { return Ok(()); }
+    let session_id = event.session_id;
+    let dto = ctx.runtimes.snapshot(session_id).unwrap_or_default();
+    let identity = [&event.payload["messaging_session_id"], &event.payload["session_uuid"], &dto["messaging_session_id"], &dto["session_uuid"]]
+        .into_iter().find_map(Value::as_str);
     let _guard = CONTACT_WRITES.lock();
     let mut contacts = contacts(hub);
     let session_id = session_id.to_string();
@@ -321,7 +326,15 @@ fn complete_contact(hub: &Hub, ctx: &Arc<Ctx>, session_id: u64) -> anyhow::Resul
         if hub.is_local_node(Some(&contact.device_id)) && contact.status == "in_progress"
             && contact.target_session_id.as_deref() == Some(&session_id)
         {
-            let reported = hub.store.reply_to(&contact.dispatch_id).ok().flatten().is_some();
+            if let (Some(actual), Some(expected)) = (identity, contact.messaging_session_id.as_deref()) {
+                if actual != expected && !super::ext::session_tools::session_keys(hub, expected).iter().any(|key| key == actual) { continue; }
+            }
+            let reported = hub.store.reply_to(&contact.dispatch_id)?.is_some()
+                || hub.ext.store.state(&format!("pa-review:{}", contact.dispatch_id))?.is_some()
+                || hub.ext.store.tasks(None, 0)?.iter().any(|task| {
+                    let request = &task.payload["pa_dispatch"];
+                    request["dispatch_id"] == contact.dispatch_id && (task.status == "done" || request["review_verdict"] == "pass")
+                });
             contact.status = if reported { "completed" } else { "interrupted" }.into();
             contact.updated_at_ms = crate::now_ms() as i64;
             record_contact_collab(hub, contact);
@@ -335,6 +348,7 @@ fn complete_contact(hub: &Hub, ctx: &Arc<Ctx>, session_id: u64) -> anyhow::Resul
     if changed {
         hub.ext.store.set_state(CONTACTS, &json!(contacts))?;
         for contact in interrupted {
+            super::ext::pa_dispatch::interrupt(hub, &contact.dispatch_id);
             wake_interrupted_contact(hub, ctx, &contact);
         }
         crate::cloud_sync::CloudSyncManager::notify_pa_changed(ctx);
@@ -402,7 +416,7 @@ pub(super) fn refresh_contact(hub: &Hub, ctx: &Ctx, id: &str) {
 }
 
 fn active_contact(contact: &kode_relay_protocol::PaPartnerContact) -> bool {
-    !matches!(contact.status.as_str(), "completed" | "replied" | "rejected" | "expired")
+    !matches!(contact.status.as_str(), "interrupted" | "completed" | "replied" | "rejected" | "expired")
 }
 
 fn workspace_names(rows: &[Value]) -> Vec<String> {
@@ -431,7 +445,11 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
     use kode_relay_protocol::{PaPartnerSummary, PaPartnerTask};
 
     let hub = ctx.node_hub.lock().upgrade();
-    let (_, workspaces) = crate::node_directory::local_workspaces(hub.as_ref());
+    let (_, mut workspaces) = crate::node_directory::local_workspaces(hub.as_ref());
+    if let Some(profile) = hub.as_ref().and_then(|hub| reflection_profile(hub)) {
+        workspaces.retain(|row| row["path"].as_str().is_some_and(|path|
+            std::path::Path::new(path).is_absolute() && !private(&profile, "", "", path)));
+    }
     let mut summary = DeviceStateSummary {
         device_id: device_id.into(),
         online: true,
@@ -1743,6 +1761,17 @@ fn effective_tokens(tokens: &crate::TokensDto) -> u64 {
     tokens.input.saturating_sub(tokens.cached).saturating_add(tokens.output)
 }
 
+fn book_usage(hub: &Hub, session: &str, generations: &[String]) -> bool {
+    let key = format!("pa-usage-booked:{session}");
+    let mut ids: Vec<String> = serde_json::from_value(hub.ext.store.state(&key).ok().flatten().unwrap_or_default()).unwrap_or_default();
+    let mut seen: std::collections::HashSet<_> = ids.iter().cloned().collect();
+    let before = ids.len();
+    ids.extend(generations.iter().filter(|id| seen.insert((*id).clone())).cloned());
+    if before == ids.len() { return false; }
+    ids.drain(..ids.len().saturating_sub(4096));
+    hub.ext.store.set_state(&key, &json!(ids)).is_ok()
+}
+
 /// DSH/ACP turns have no native PTY token tally and may finish without a bus
 /// `message.usage` event. Reconcile their usage from the same `.jsonl` sources
 /// `usage_ledger` ingests, keeping booked `generation_id`s so one turn is
@@ -1759,11 +1788,7 @@ fn usage_ledger_tokens(hub: &Hub, session: &str, runtime: &str, since_ms: u64) -
     if turn.generations.is_empty() {
         return None;
     }
-    let mut all: Vec<String> = booked.into_iter().chain(turn.generations).collect();
-    if all.len() > 4096 {
-        all.drain(..all.len() - 4096);
-    }
-    let _ = hub.ext.store.set_state(&key, &json!(all));
+    book_usage(hub, session, &turn.generations);
     Some(crate::TokensDto {
         total: turn.usage.total,
         input: turn.usage.input,
@@ -1898,7 +1923,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
             }
             if event.r#type == "session.exited" {
-                if let Err(error) = complete_contact(&hub, &ctx, event.session_id) {
+                if let Err(error) = complete_contact(&hub, &ctx, &event) {
                     tracing::warn!(%error, "could not complete PA contact");
                 }
             }
@@ -1943,11 +1968,6 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 // partner chat questions reach the PA pre-review path.
                 chat.observe(&hub, event.session_id, "session.turn_finished", &event.payload, event.ts);
             }
-            if published && event.r#type == "message" && event.payload["role"] == "assistant" {
-                if let Some(usage) = event.payload.get("usage") {
-                    dsh_usage.entry(event.session_id).or_default().add(usage);
-                }
-            }
             let published_turn = published_session.map(|(session, workspace)| {
                 let tokens = turn_finished
                     .then(|| dsh_usage.remove(&event.session_id))
@@ -1960,9 +1980,6 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 user_turns.remove(&event.session_id);
                 continue;
             };
-            let detail = tokens.or_else(|| turn_finished.then(|| usage_ledger_tokens(
-                &hub, &session, &event.session_id.to_string(), event.ts.saturating_sub(86_400_000),
-            )).flatten());
             let _write = WRITES.lock().await;
             let Ok((mut revision, mut local)) = load(&hub.store) else {
                 continue;
@@ -1977,6 +1994,18 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 user_turns.remove(&event.session_id);
                 continue;
             }
+            if published && event.r#type == "message" && event.payload["role"] == "assistant" {
+                if let Some(usage) = event.payload.get("usage") {
+                    let id = [&event.payload["generation_id"], &usage["generation_id"], &event.payload["id"], &event.payload["message_id"]]
+                        .into_iter().find_map(Value::as_str).filter(|id| !id.is_empty());
+                    if id.is_none_or(|id| book_usage(&hub, &session, &[id.to_owned()])) {
+                        dsh_usage.entry(event.session_id).or_default().add(usage);
+                    }
+                }
+            }
+            let detail = tokens.filter(|t| t.total | t.input | t.output | t.cached != 0).or_else(|| turn_finished.then(|| usage_ledger_tokens(
+                &hub, &session, &event.session_id.to_string(), event.ts.saturating_sub(86_400_000),
+            )).flatten());
             let bot_id = if detail.is_some() || event.payload["role"] == "user" {
                 ctx.runtimes
                     .snapshot(event.session_id)
@@ -2328,13 +2357,28 @@ done
         assert_eq!((entry.input_tokens, entry.cached_tokens, entry.output_tokens), (120, 30, 40));
         assert_eq!(entry.tokens, 130, "effective tokens exclude cached input");
         assert_eq!(entry.bot_id, "bot_builder");
+        // A bus generation may also arrive in the file before exit.
+        let usage = json!({"input_tokens":11,"output_tokens":4});
+        ctx.bus.emit(crate::EventEnvelope::new(id, "message", json!({
+            "role":"assistant", "generation_id":"generation-2", "usage":usage
+        })));
+        ctx.bus.emit(crate::EventEnvelope::new(id, "session.status", json!({"status":"idle"})));
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while load(&hub.store).unwrap().1.eval_ledger.len() < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        let mut file = std::fs::OpenOptions::new().append(true).open(usage_dir.join("dsh.jsonl")).unwrap();
+        writeln!(file, "{}", json!({"session_id":"dsh-session-1","generation_id":"generation-2",
+            "timestamp":crate::now_ms(),"input_tokens":11,"output_tokens":4})).unwrap();
+        drop(file);
         // A replay cannot bill the same generation twice.
         ctx.bus.emit(serde_json::from_value(json!({
             "session_id":id, "ts":crate::now_ms(), "type":"session.exited", "payload":{}
         })).unwrap());
         tokio::time::sleep(std::time::Duration::from_millis(80)).await;
         assert_eq!(load(&hub.store).unwrap().1.eval_ledger.iter()
-            .filter(|entry| entry.session == "dsh-session-1").count(), 1);
+            .filter(|entry| entry.session == "dsh-session-1").count(), 2);
         match previous {
             Some(value) => std::env::set_var("KODE_USAGE_DIR", value),
             None => std::env::remove_var("KODE_USAGE_DIR"),

@@ -1201,6 +1201,24 @@ async fn cursor_probe(origin: &str, credential: cursor_auth::Credential) -> Opti
     }
 }
 
+fn rate_limited_snapshot(mut current: BackendQuota, previous: Option<&BackendQuota>) -> BackendQuota {
+    if let Some(old) = previous {
+        current.windows = old.windows.clone();
+        current.credits = old.credits.clone();
+    }
+    current.message = Some("Rate limited; retry in 5 minutes".into());
+    current
+}
+
+#[test]
+fn cached_values_do_not_mask_a_new_rate_limit() {
+    let previous = quota("gemini", "fixture");
+    let mut limited = previous.clone();
+    limited.status = "rate_limited".into();
+    let snapshot = BackendQuotaSnapshot { fetched_at_ms: now(), backends: vec![rate_limited_snapshot(limited, Some(&previous))] };
+    assert_eq!(crate::worker_inventory::quota_state(Some(&snapshot)).pressure, 1.0);
+}
+
 struct Cache {
     at: Instant,
     snapshot: BackendQuotaSnapshot,
@@ -1227,7 +1245,7 @@ pub fn refresh_in_background() {
     let fresh = CACHE
         .get()
         .and_then(|mutex| mutex.try_lock().ok())
-        .is_some_and(|cache| cache.as_ref().is_some_and(|c| c.at.elapsed() < Duration::from_secs(120)));
+        .is_some_and(|cache| cache.as_ref().is_some_and(|c| c.at.elapsed() < Duration::from_secs(120) && c.backoff.values().all(|until| *until > Instant::now())));
     if fresh || REFRESHING.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -1244,7 +1262,7 @@ pub fn refresh_in_background() {
 pub async fn collect(force: bool) -> BackendQuotaSnapshot {
     let mut cache = CACHE.get_or_init(|| Mutex::new(None)).lock().await;
     if let Some(c) = cache.as_ref() {
-        if c.at.elapsed() < Duration::from_secs(if force { 15 } else { 120 }) {
+        if c.backoff.values().all(|until| *until > Instant::now()) && c.at.elapsed() < Duration::from_secs(if force { 15 } else { 120 }) {
             return c.snapshot.clone();
         }
     }
@@ -1370,14 +1388,8 @@ pub async fn collect(force: bool) -> BackendQuotaSnapshot {
         if let Some(mut q) = result {
             if q.status == "rate_limited" {
                 backoff.insert(key.into(), Instant::now() + Duration::from_secs(300));
-                if let Some(old) = cache
-                    .as_ref()
-                    .and_then(|c| c.snapshot.backends.iter().find(|q| q.backend == key))
-                {
-                    q = old.clone();
-                    q.status = "stale".into();
-                }
-                q.message = Some("Rate limited; retry in 5 minutes".into());
+                q = rate_limited_snapshot(q, cache.as_ref()
+                    .and_then(|c| c.snapshot.backends.iter().find(|q| q.backend == key)));
             }
             backends.push(q);
         } else if let Some(mut q) = cache

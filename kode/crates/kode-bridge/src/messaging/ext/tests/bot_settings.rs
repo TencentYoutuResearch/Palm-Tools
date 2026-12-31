@@ -1510,7 +1510,7 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
     })).unwrap();
     let client = reqwest::Client::new();
     let endpoint = format!("{}/api/v1/messaging/session-tools", s.url);
-    for args in [json!({"role_id":"worker"}), json!({}), json!({"bot_id":" "})] {
+    for args in [json!({"agent":"codex"}), json!({"role_id":"worker"}), json!({}), json!({"bot_id":" "})] {
         let response = client.post(format!("{endpoint}/call")).bearer_auth(&pa_token)
             .json(&json!({"name":"kode_sessions_create","arguments":args})).send().await.unwrap();
         assert_eq!(response.status(), 403);
@@ -1518,6 +1518,7 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
     }
     let catalog: Value = client.get(format!("{endpoint}/catalog")).bearer_auth(&pa_token)
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(catalog["isPaCaller"], true);
     assert_eq!(catalog["delegationRoles"], json!([]));
     assert_eq!(catalog["delegationAutoTrigger"], false);
     let tools: Value = client.get(&endpoint).bearer_auth(&pa_token)
@@ -1637,6 +1638,11 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
     let child = &state["devices"][0]["active_contacts"][0];
     assert_eq!(child["target_session_id"], id.to_string());
     assert_eq!(child["status"], "in_progress");
+    for payload in [json!({"reason":"lifecycle"}), json!({"reason":"archived"}), json!({"messaging_session_id":"another-child"})] {
+        s.ctx.bus.emit(crate::EventEnvelope::new(id, "session.exited", payload));
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(pa_local::contacts(&s.hub)[0].status, "in_progress");
     s.ctx.bus.emit(crate::EventEnvelope::new(id, "session.exited", json!({})));
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
@@ -1669,14 +1675,59 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
     let turn = s.hub.claim(pa).unwrap().pop().unwrap();
     assert!(turn.content.contains("PA delivery audit") && turn.content.contains("Review the change"));
     s.hub.settle(pa, &turn.id, Status::Accepted, None).unwrap();
+    let other = bots(&s, json!({"action":"upsert","bot":{"name":"Follow-up partner","backend_key":"claude"}})).await;
+    let queued: Value = client.post(format!("{endpoint}/call")).bearer_auth(&pa_token)
+        .json(&json!({"name":"pa_partner_dispatch","arguments":{
+            "bot_id":other["saved_id"],"mode":"task","message":"Check downstream",
+            "depends_on":[dispatched["task_id"]],"idempotency_key":"dag-follow"
+        }})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(queued["status"], "waiting");
+    let up = || s.hub.ext.store.task(dispatched["task_id"].as_str().unwrap()).unwrap().unwrap();
+    let down = || s.hub.ext.store.task(queued["task"]["task_id"].as_str().unwrap()).unwrap().unwrap();
+    let before = recorded.lock().creates.len();
+    client.post(format!("{endpoint}/call")).bearer_auth(&pa_token)
+        .json(&json!({"name":"pa_delivery_review","arguments":{
+            "dispatch_id":dispatch,"report_id":report.id,"verdict":"return","evidence":"Recheck fixture"
+        }})).send().await.unwrap().error_for_status().unwrap();
+    assert_eq!(up().payload["pa_review_rejected"], true);
+    assert_ne!(up().status, "done");
+    assert_eq!(down().status, "waiting");
+    assert_eq!(recorded.lock().creates.len(), before);
+    let report = s.hub.send(&assigned.target.session_id, crate::messaging::SendRequest {
+        source: None, relation: None, target: s.hub.store.get(dispatch).unwrap().unwrap().source,
+        content: "状态：完成\nReviewed local change v3, fixture test 2/2 passed".into(),
+        title: None, idempotency_key: "local-pa-report-updated".into(),
+        in_reply_to: Some(dispatch.into()), interrupt: false, ttl_seconds: 300,
+    }).unwrap();
+    let turn = s.hub.claim(pa).unwrap().pop().unwrap();
+    s.hub.settle(pa, &turn.id, Status::Accepted, None).unwrap();
     let review = |token: &str| client.post(format!("{endpoint}/call")).bearer_auth(token)
         .json(&json!({"name":"pa_delivery_review","arguments":{
             "dispatch_id":dispatch,"report_id":report.id,"verdict":"pass",
-            "evidence":"Reviewed local change v2, fixture test 1/1 passed"
+            "evidence":"Reviewed local change v3, fixture test 2/2 passed"
         }})).send();
     assert!(!review(&main_token).await.unwrap().status().is_success());
-    review(&pa_token).await.unwrap().error_for_status().unwrap();
+    let (first, second) = tokio::join!(review(&pa_token), review(&pa_token));
+    for reply in [first, second] {
+        let res = reply.unwrap();
+        assert!(res.status().is_success(), "{}", res.text().await.unwrap());
+    }
+    assert_eq!(up().status, "done");
+    assert_eq!(up().payload["pa_dispatch"]["review_verdict"], "pass");
+    assert_eq!(down().payload["pa_dispatch"]["state"], "dispatched", "{:?}", down().payload);
+    assert_eq!(recorded.lock().creates.len(), before + 1);
     assert!(s.hub.claim(pa).unwrap().is_empty());
+
+    // Replay a persisted intent against the now online partner through the real scheduler.
+    let key = "queued-partner";
+    let intent = json!({"caller":pa,"device_id":s.hub.node_id(),"bot_id":bot_id,
+        "arguments":{"mode":"task","message":"Retry once","idempotency_key":key}});
+    crate::messaging::ext::pa_dispatch::queue_cold_intent(&s.hub, key, &intent).unwrap();
+    for _ in 0..2 {
+        crate::messaging::ext::scheduler::tick(&s.hub).await;
+    }
+    assert!(s.hub.ext.store.state("pa-cold-intent:queued-partner").unwrap().is_none());
+    assert_eq!(recorded.lock().creates.len(), before + 2);
 }
 
 #[tokio::test]
@@ -1907,7 +1958,8 @@ async fn pa_fleet_snapshot_is_read_only_and_hides_private_workspaces() {
     assert!(catalog["delegationTrigger"]["prompt"].as_str().unwrap().contains("Never spawn a direct worker"));
     let entry = catalog["bots"].as_array().unwrap().iter().find(|row| row["id"] == bot_id).unwrap();
     assert!(entry["persona_summary"].as_str().unwrap().contains("负责验收"));
-    assert_eq!(entry["skills"][0]["slug"], "review");
+    assert_eq!(entry["skills"], json!(["review"]));
+    assert_eq!(entry["skill_details"][0]["slug"], "review");
     assert_eq!(entry["connectors"].as_array().unwrap().len(), 1);
     assert!(!entry.to_string().contains("secret"), "connector config is never published");
     assert!(entry["workspaces"].as_array().unwrap().iter().all(|w| w != private_work.path().to_str().unwrap()));

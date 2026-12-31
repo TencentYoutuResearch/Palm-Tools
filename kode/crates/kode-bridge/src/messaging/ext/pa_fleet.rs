@@ -43,14 +43,12 @@ pub(in crate::messaging) fn persona_summary(bot: &bots::Bot, root: &std::path::P
         for line in managed.lines() {
             let line = line.trim();
             if line.contains("伙伴责任契约") || line.contains("伙伴定位")
-                || line.starts_with("已授权关联工作区") || line.starts_with("负责")
+                || line.starts_with("负责")
             {
                 parts.push(line.to_owned());
             }
         }
-        if parts.is_empty() {
-            parts.push(take(managed.trim(), PERSONA_CHARS));
-        }
+
     }
     if parts.is_empty() {
         if let Some(charter) = bot.evolution.as_ref().map(|c| c.charter.trim()).filter(|s| !s.is_empty()) {
@@ -60,6 +58,7 @@ pub(in crate::messaging) fn persona_summary(bot: &bots::Bot, root: &std::path::P
             parts.push(format!("伙伴定位：{}", take(tagline, 120)));
         }
     }
+    parts.retain(|line| !line.contains("已授权关联工作区") && !line.contains(['/', '\\']));
     take(&parts.join("；"), PERSONA_CHARS)
 }
 
@@ -178,9 +177,9 @@ fn remote_partner(summary: &PaPartnerSummary, device: &DeviceStateSummary, eval:
         "id": summary.bot_id,
         "name": summary.name,
         "tagline": take(&summary.tagline, 120),
-        "persona_summary": Value::Null,
-        "workspaces": [],
-        "skills": [],
+        "persona_summary": summary.persona_summary,
+        "workspaces": summary.workspaces,
+        "skills": summary.skill_slugs,
         "connectors": [],
         "delegation": Value::Null,
         "main_session": {"online": summary.main_session_id.is_some(), "session_id": summary.main_session_id,
@@ -306,9 +305,7 @@ pub(super) async fn snapshot(
             "device_id": device.device_id,
             "online": device.online,
             "os_arch": device.os_arch,
-            "workspaces": device.workspaces.iter().filter(|path| {
-                profile.as_ref().is_none_or(|p| !pa_local::private(p, "", "", path))
-            }).collect::<Vec<_>>(),
+            "workspaces": device.workspaces,
         })).collect::<Vec<_>>(),
         "partners": partners,
         "delegationRoles": {"global": global_roles, "partners": partner_roles},
@@ -337,8 +334,23 @@ mod tests {
             "persona":"负责验收","tagline":"盯质量","evolution":{"charter":"R".repeat(500)}
         })).unwrap();
         let summary = persona_summary(&bot, std::path::Path::new("/nonexistent"));
+        let dir = tempfile::tempdir().unwrap();
+        let home = bot.home(dir.path());
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("AGENTS.md"), "负责验收\n已授权关联工作区 /private/secret\n伙伴定位 /hidden").unwrap();
+        assert_eq!(persona_summary(&bot, dir.path()), "负责验收");
         assert!(summary.chars().count() <= PERSONA_CHARS);
         assert!(summary.contains("伙伴责任契约") || summary.contains("伙伴定位"));
+    }
+
+    #[test]
+    fn remote_portrait_preserves_published_fields() {
+        let summary = PaPartnerSummary { persona_summary: Some("Reviewer".into()), workspaces: vec!["public".into()],
+            skill_slugs: vec!["review".into()], ..Default::default() };
+        let row = remote_partner(&summary, &Default::default(), &Default::default());
+        assert_eq!(row["persona_summary"], "Reviewer");
+        assert_eq!(row["workspaces"], json!(["public"]));
+        assert_eq!(row["skills"], json!(["review"]));
     }
 
     #[test]

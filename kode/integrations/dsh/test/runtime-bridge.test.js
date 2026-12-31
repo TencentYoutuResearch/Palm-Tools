@@ -490,7 +490,8 @@ test('canonical messages, native tools and turn boundaries retain identities and
   const [used] = projectSessionEvent({ seq: 10, type: 'assistant/message', data: {
     message: { id: 'usage-message', content: [{ type: 'text', text: 'Done' }] },
     usage: { inputTokens: 10, cacheReadTokens: 5, outputTokens: 6, reasoningTokens: 1 }
-  } })
+  } }, "display-id")
+  assert.equal(used.payload.generation_id, "usage-message")
   assert.deepEqual(used.payload.usage, { input_tokens: 15, output_tokens: 7, cached_tokens: 5 })
   assert.equal(message.payload.usage, undefined)
   assert.equal(dshUsage({ inputTokens: 0, outputTokens: 0 }), undefined)

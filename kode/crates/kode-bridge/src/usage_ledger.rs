@@ -1022,7 +1022,7 @@ fn session_usage_row(
     booked: &HashSet<String>,
     out: &mut SessionTurnUsage,
 ) {
-    if row["session_id"].as_str() != Some(session_id)
+    if (row["session_id"].as_str() != Some(session_id) && !row["local_id"].as_u64().is_some_and(|id| id.to_string() == session_id))
         || row["timestamp"].as_i64().is_none_or(|at| at < since_ms)
     {
         return;
@@ -1067,14 +1067,10 @@ pub fn session_turn_usage(session_id: &str, since_ms: i64, booked: &HashSet<Stri
         if start > 0 && reader.seek(SeekFrom::Start(start)).is_err() {
             continue;
         }
-        let mut text = String::new();
-        if reader.read_to_string(&mut text).is_err() {
-            continue;
-        }
-        // A partial first line after seeking cannot be attributed; drop it.
-        let lines = if start > 0 { text.split_once('\n').map_or("", |(_, tail)| tail) } else { text.as_str() };
-        for line in lines.lines() {
-            if let Ok(row) = serde_json::from_str::<serde_json::Value>(line) {
+        let mut bytes = Vec::new();
+        if reader.read_to_end(&mut bytes).is_err() { continue; }
+        for line in bytes.split(|b| *b == b'\n').skip(usize::from(start > 0)) {
+            if let Ok(row) = serde_json::from_slice::<serde_json::Value>(line) {
                 session_usage_row(&row, session_id, since_ms, booked, &mut out);
             }
         }
@@ -1124,6 +1120,13 @@ mod session_usage_tests {
         writeln!(file, "{}", json!({"session_id":"other","generation_id":"g2","timestamp":crate::now_ms(),
             "input_tokens":9,"output_tokens":9,"total_tokens":18})).unwrap();
         drop(file);
+        let tail = format!("{}\n", json!({"session_id":"native","local_id":987,"generation_id":"acp","timestamp":crate::now_ms(),"input_tokens":42}));
+        let mut bytes = "中".as_bytes().to_vec();
+        bytes.resize(256 * 1024 - tail.len(), b'x');
+        bytes.push(b'\n');
+        bytes.extend_from_slice(tail.as_bytes());
+        fs::write(dir.path().join("acp.jsonl"), bytes).unwrap();
+        assert_eq!(session_turn_usage("987", 0, &HashSet::new()).usage.total, 42);
         let out = session_turn_usage("session-1", 0, &HashSet::new());
         assert_eq!(out.generations, vec!["g1"]);
         assert_eq!(out.usage.input, 100);

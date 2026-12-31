@@ -144,7 +144,7 @@ pub(crate) fn session_keys(hub: &Hub, session: &str) -> Vec<String> {
     bot_prompt::expand_session_key(session, &aliases)
 }
 
-fn inspect_session(hub: &Hub, bridge_ctx: &crate::Ctx, session_id: String) -> CallerCtx {
+pub(super) fn inspect_session(hub: &Hub, bridge_ctx: &crate::Ctx, session_id: String) -> CallerCtx {
     let snapshots = bridge_ctx.runtimes.shared_identities();
     let aliases = session_aliases(hub, &snapshots);
 
@@ -400,7 +400,7 @@ fn bot_catalog(hub: &Hub, caller_bot: Option<&bots::Bot>, pa_catalog: bool) -> V
             let portrait = pa_catalog.then(|| json!({
                 "persona_summary": candidate.persona.trim().chars().take(160).collect::<String>(),
                 "workspaces": candidate.authorized_workspaces().filter(|path| visible(path)).collect::<Vec<_>>(),
-                "skills": candidate.skills.iter().map(|skill| json!({
+                "skill_details": candidate.skills.iter().map(|skill| json!({
                     "slug": skill.slug,
                     "description": skill.description.as_deref().unwrap_or("").chars().take(120).collect::<String>(),
                 })).collect::<Vec<_>>(),
@@ -920,6 +920,7 @@ async fn session_policy(
         // tune partner delegation quality) but may never use role_id to spawn
         // a worker. require_pa_partner remains the hard dispatch gate.
         value["delegationAutoTrigger"] = json!(false);
+        value["isPaCaller"] = json!(true);
         value["delegationTrigger"] = json!({
             "prompt": "Use the bots roster and pa_partner_dispatch to delegate all execution to specialist partners. Never spawn a direct worker. delegationRoles are read-only supervision data.",
             "readOnly": true
@@ -1300,6 +1301,7 @@ pub(super) async fn partner_dispatch_inner(
         let cold_start = args["cold_start"].as_bool().unwrap_or(true);
         let digest = store::digest(&format!("pa-partner-cold:{key}"));
         let intent = json!({
+            "caller": caller.session_id, "arguments": args,
             "bot_id": target.bot_id, "device_id": node_id, "mode": mode,
             "message": content, "worktree": worktree,
             "workspace": args.get("workspace").filter(|v| v.is_string()).cloned().unwrap_or(Value::Null),
@@ -1331,10 +1333,10 @@ pub(super) async fn partner_dispatch_inner(
                     record_dispatch_collab(hub, &contact, message);
                     if let Some(board) = &board {
                         super::pa_dispatch::bind_task_session(hub,
-                            board["task_id"].as_str().unwrap_or_default(), &session)?;
+                            board["task_id"].as_str().unwrap_or_default(), &json!({"message_id":contact.dispatch_id,"target":{"session_id":contact.messaging_session_id}}))?;
                     }
-                    hub.ext.store.set_state(&super::pa_dispatch::cold_intent_key(key), &Value::Null).ok();
-                    return Ok(json!({"cold_started": true, "session": session,
+                    hub.ext.store.delete_state(&super::pa_dispatch::cold_intent_key(key))?;
+                    return Ok(json!({"cold_started": true, "message_id":contact.dispatch_id, "session": session,
                         "task": board, "node_hint": args.get("node_hint").cloned().unwrap_or(Value::Null)}));
                 }
             }

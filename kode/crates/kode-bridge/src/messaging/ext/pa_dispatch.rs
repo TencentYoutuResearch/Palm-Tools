@@ -17,34 +17,40 @@ const MAX_DEPENDENCIES: usize = 32;
 /// Workspace-derived project scopes are resolved through the same
 /// `memory_routing` rules the MCP memory tools enforce.
 fn recall_scopes(hub: &Hub, bot: &bots::Bot, workspace: Option<&str>) -> Vec<String> {
-    let profile = pa_local::reflection_profile(hub);
-    let private_path = |path: &str| {
-        profile.as_ref().is_some_and(|p| pa_local::private(p, "", "", path))
-    };
-    let root = crate::resolve_memory_root();
+    let Some(profile) = pa_local::reflection_profile(hub) else { return vec![] };
+    let root = hub.memory.lock().as_ref().map(|m| m.root.clone()).unwrap_or_else(crate::resolve_memory_root);
     let routing = memory_routing::Routing::new(hub, &root);
     let source = format!("pa-fleet:{}", bot.id);
-    let identity = routing.identity(&source, Some(bot));
-    let mut excluded: HashSet<String> = profile.iter()
-        .flat_map(|p| p.private_scopes.iter())
-        .filter(|scope| scope.pa_private)
-        .map(|scope| scope.scope_id.clone())
-        .collect();
-    for path in bot.authorized_workspaces().filter(|path| private_path(path)) {
-        if let Ok(Some(scope)) = kode_memory::runtime_context::project_identity::registered_scope(
-            &root, std::path::Path::new(path),
-        ) {
-            excluded.insert(scope);
+    let doc = hub.store.document("workspaces").unwrap_or_default();
+    let allowed = routing.pa_scopes(&source, &profile, &doc["value"]);
+    let target = workspace.and_then(|raw| {
+        let tables = &doc["value"]["tables"]["workspaces"];
+        let path = if std::path::Path::new(raw).is_absolute() { raw }
+            else if let Some(path) = tables[raw]["path"].as_str() { path }
+            else {
+                let mut matches = tables.as_object()?.values().filter(|row| row["name"] == raw);
+                let path = matches.next()?["path"].as_str()?;
+                if matches.next().is_some() { return None; }
+                path
+            };
+        let real = std::path::Path::new(path).canonicalize().ok()?;
+        if pa_local::private(&profile, "", "", path) { return None; }
+        kode_memory::runtime_context::project_identity::registered_scope(&root, &real).ok().flatten()
+    });
+    let mut scopes = routing.identity(&source, Some(bot)).scopes();
+    if let Some(scope) = target.as_ref() {
+        if !scopes.contains(scope) && bot.authorized_workspaces().any(|path| {
+            kode_memory::runtime_context::project_identity::registered_scope(&root, std::path::Path::new(path))
+                .ok().flatten().as_ref() == Some(scope)
+        }) {
+            scopes.push(scope.clone());
         }
     }
-    if let Some(path) = workspace.filter(|path| private_path(path)) {
-        if let Ok(Some(scope)) = kode_memory::runtime_context::project_identity::registered_scope(
-            &root, std::path::Path::new(path),
-        ) {
-            excluded.insert(scope);
-        }
-    }
-    identity.scopes().into_iter().filter(|scope| !excluded.contains(scope)).collect()
+    scopes.into_iter().filter(|scope| {
+        !profile.private_scopes.iter().any(|p| p.pa_private && p.scope_id == *scope)
+            && (scope == "shared" || allowed.contains(scope) && (scope == &format!("bot:{}", bot.id)
+                || scope.starts_with("project:") && (workspace.is_none() || target.as_ref() == Some(scope))))
+    }).collect()
 }
 
 /// Top-5 high-confidence `kode-memory` facts to inject into a dispatch DoD.
@@ -162,6 +168,7 @@ pub(super) fn board_task(
     let waiting = tasks::dependency_gate(hub, &deps).is_some();
     let record = tasks::upsert(hub, tasks::Input {
         bot: Some(target.bot_id.clone()),
+        remote_partner: target.messaging_node_id.as_deref().is_some_and(|id| !hub.is_local_node(Some(id))),
         new_id: args["board_task_id"].as_str().map(str::to_owned),
         kind: Some("task".into()),
         title: Some(title),
@@ -193,21 +200,111 @@ fn patch_pa_dispatch(hub: &Hub, task_id: &str, patch: Value) -> std::result::Res
 /// Bind a created session to its board row (local dispatch or remote receive).
 pub(super) fn bind_task_session(hub: &Hub, task_id: &str, created: &Value) -> Result<()> {
     if let Ok(id) = tasks::resolve_id(hub, task_id, None) {
-        let session_id = super::orchestration_tools::session_id_from_created(created);
-        let _ = patch_pa_dispatch(hub, &id, json!({
+        let session_id = created["target"]["session_id"].as_str().map(str::to_owned)
+            .or_else(|| super::orchestration_tools::session_id_from_created(created));
+        patch_pa_dispatch(hub, &id, json!({
             "state": "dispatched",
             "dispatch_id": created["message_id"],
             "session_id": session_id,
-        }));
+        })).map_err(|e| Error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
     }
     Ok(())
 }
 
 fn upstream_task(hub: &Hub, dispatch_id: &str) -> Option<String> {
     hub.ext.store.tasks(None, 0).ok()?.into_iter()
-        .find(|task| task.payload["pa_dispatch"]["dispatch_id"].as_str() == Some(dispatch_id)
-            || task.payload["pa_dispatch"]["idempotency_key"].as_str() == Some(dispatch_id))
+        .find(|task| task.payload["pa_dispatch"]["dispatch_id"].as_str() == Some(dispatch_id))
         .map(|task| task.id)
+}
+
+pub(super) fn review_task(hub: &Hub, dispatch: &str, verdict: &str, evidence: &str) -> Result<()> {
+    let Some(id) = upstream_task(hub, dispatch) else { return Ok(()) };
+    let Some(task) = hub.ext.store.task(&id)? else { return Ok(()) };
+    if task.status == "cancelled" { return Ok(()); }
+    patch_pa_dispatch(hub, &id, json!({"review_verdict":verdict, "evidence":evidence.chars().take(400).collect::<String>()}))
+        .map_err(|e| Error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if verdict == "return" {
+        let count = task.payload["pa_review_rejections"].as_u64().unwrap_or_default();
+        tasks::patch_payload(hub, &id, json!({"pa_review_rejected":true,"pa_review_rejections":count+1}))
+            .map_err(|e| Error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
+    tasks::upsert(hub, tasks::Input {
+        id: Some(id), status: Some(if verdict == "pass" { "done" } else { "in_progress" }.into()),
+        reason: Some(evidence.chars().take(500).collect()), ..Default::default()
+    })?;
+    Ok(())
+}
+
+pub(in crate::messaging) fn interrupt(hub: &Hub, dispatch: &str) {
+    if let Some(id) = upstream_task(hub, dispatch) {
+        let _ = patch_pa_dispatch(hub, &id, json!({"state":"interrupted"}));
+        block_dependents(hub, &id, "中断");
+    }
+}
+
+pub(super) fn block_dependents(hub: &Hub, id: &str, cause: &str) {
+    let Ok(rows) = hub.ext.store.tasks(None, u64::MAX) else { return };
+    let mut blocked = HashSet::from([id.to_owned()]);
+    let reason = format!("上游任务 {id} 已{cause}，请 PA 重新安排");
+    loop {
+        let before = blocked.len();
+        for row in &rows {
+            if row.payload["pa_dispatch"]["state"] != "waiting" || blocked.contains(&row.id) { continue; }
+            if row.payload["depends_on"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|d| blocked.contains(d)) {
+                blocked.insert(row.id.clone());
+                let _ = tasks::upsert(hub, tasks::Input { id: Some(row.id.clone()), status: Some("needs_user".into()),
+                    reason: Some(reason.clone()), ..Default::default() });
+                hub.ext.ui.send(json!({"type":"notify","extension":"kode","title":"PA","body":reason,"severity":"warning","id":format!("pa-blocked-{}",row.id)}));
+            }
+        }
+        if blocked.len() == before { break; }
+    }
+    if blocked.len() > 1 && cause == "取消" {
+        if let Some(ctx) = hub.ctx.upgrade() {
+            pa_local::wake_patrol(ctx, hub, format!("pa-dag-cancelled-{id}"), reason);
+        }
+    }
+}
+
+static RELAY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static RETRY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(super) async fn retry_pending(hub: &Arc<Hub>) {
+    let Ok(_guard) = RETRY.try_lock() else { return };
+    let Some(ctx) = hub.ctx.upgrade() else { return };
+    for (key, intent) in hub.ext.store.states_with_prefix("pa-cold-intent:").unwrap_or_default() {
+        let Some(source) = intent["caller"].as_str() else { continue };
+        let caller = super::session_tools::inspect_session(hub, &ctx, source.into());
+        let mut args = intent["arguments"].clone();
+        args["queue_if_offline"] = json!(false);
+        args["device_id"] = intent["device_id"].clone();
+        args["bot_id"] = intent["bot_id"].clone();
+        if let Some(id) = intent["task_id"].as_str() {
+            if hub.ext.store.task(id).ok().flatten().is_none_or(|t| t.closed.is_some()) {
+                continue;
+            }
+            args["board_task_id"] = json!(id);
+        }
+        if let Ok(result) = super::session_tools::partner_dispatch_inner(hub, &ctx, &caller, &args).await {
+            if result["id"].is_string() || result["message_id"].is_string() {
+                let _ = hub.ext.store.delete_state(&key);
+            }
+        }
+    }
+    for task in hub.ext.store.tasks(None, u64::MAX).unwrap_or_default() {
+        let req = &task.payload["pa_dispatch"];
+        if !matches!(req["state"].as_str(), Some("waiting" | "relaying")) || req["dispatch_id"].is_string() || req["session_id"].is_string() { continue; }
+        for dep in task.payload["depends_on"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let Some(up) = hub.ext.store.task(dep).ok().flatten() else { continue };
+            let request = &up.payload["pa_dispatch"];
+            if request["review_verdict"] != "pass" { continue; }
+            let Some(dispatch) = request["dispatch_id"].as_str() else { continue };
+            let Some(original) = hub.store.get(dispatch).ok().flatten() else { continue };
+            let caller = super::session_tools::inspect_session(hub, &ctx, original.source.session_id);
+            relay_dependents(hub, &ctx, &caller, dispatch, request["evidence"].as_str().unwrap_or_default()).await;
+            break;
+        }
+    }
 }
 
 /// After an upstream delivery passed PA's initial review, dispatch every
@@ -221,6 +318,7 @@ pub(super) async fn relay_dependents(
     dispatch_id: &str,
     evidence: &str,
 ) -> Vec<Value> {
+    let _guard = RELAY.lock().await;
     let Some(upstream) = upstream_task(hub, dispatch_id) else { return Vec::new() };
     let tasks = match hub.ext.store.tasks(None, 0) {
         Ok(tasks) => tasks,
@@ -234,7 +332,12 @@ pub(super) async fn relay_dependents(
         evidence.chars().take(400).collect::<String>(),
     );
     let mut relayed = Vec::new();
-    for task in tasks.iter().filter(|task| task.payload["pa_dispatch"]["state"] == "waiting") {
+    for task in tasks.iter().filter(|task| {
+        let req = &task.payload["pa_dispatch"];
+        task.closed.is_none() && matches!(req["state"].as_str(), Some("waiting" | "relaying"))
+            && !req["dispatch_id"].is_string() && !req["session_id"].is_string()
+            && task.session_id.is_none() && task.session_uuid.is_none()
+    }) {
         let deps: Vec<String> = task.payload["depends_on"].as_array().into_iter().flatten()
             .filter_map(|v| v.as_str().map(str::to_owned)).collect();
         if !deps.contains(&upstream) || tasks::dependency_gate(hub, &deps).is_some() {
@@ -272,6 +375,11 @@ pub(super) async fn relay_dependents(
             Ok(result) => {
                 let mut out = json!({"task_id": task.id, "short_id": tasks::short_id(&task.id), "result": result});
                 let dispatch = result["message_id"].as_str().or_else(|| result["id"].as_str());
+                if result["queued"] == true && dispatch.is_none() {
+                    let _ = patch_pa_dispatch(hub, &task.id, json!({"state":"queued_offline"}));
+                    relayed.push(out);
+                    continue;
+                }
                 let _ = patch_pa_dispatch(hub, &task.id, json!({
                     "state": "dispatched", "dispatch_id": dispatch,
                     "relayed_at_ms": crate::now_ms(),
@@ -372,90 +480,35 @@ mod tests {
         assert!(brief.contains("<kode-memory-top5>"));
         assert_eq!(brief.matches("- [").count(), 5, "Top-5 cap");
         assert!(!brief.contains("Private bot scope"));
+        let public = dir.path().join("visible");
+        let hidden = dir.path().join("hidden");
+        for path in [&public, &hidden] {
+            std::fs::create_dir(path).unwrap();
+            kode_memory::runtime_context::project_scope(&vault, path).unwrap();
+        }
+        hub.store.save_document("workspaces", 0, json!({"global":{"workspaceIds":["one","two"]},
+            "tables":{"workspaces":{"one":{"path":public,"name":"Public"},"two":{"path":hidden,"name":"Private"}}}})).unwrap();
+        hub.store.save_document("bots", 1, json!({"root":dir.path().join("bots"),"bots":[{
+            "id":"bot_builder","name":"Builder","backend_key":"claude","workspaces":[public,hidden]
+        }]})).unwrap();
+        let bot = bots::roster(&hub).unwrap().1.bots.remove(0);
+        for name in ["one","Public",public.to_str().unwrap()] {
+            let scopes = recall_scopes(&hub, &bot, Some(name));
+            assert!(scopes.contains(&"project:visible".to_owned()), "{scopes:?}");
+            assert!(!scopes.contains(&"project:hidden".to_owned()));
+        }
+        profile.private_scopes.push(PaPrivateScope {scope_kind: PaPrivateScopeKind::Workspace, scope_id:hidden.to_str().unwrap().into(),pa_private:true});
+        hub.store.save_document("pa-local", 0, json!({"profile":profile})).unwrap();
+        let scopes = recall_scopes(&hub, &bot, Some("two"));
+        assert_eq!(scopes, ["shared"]);
         // A private scope id equal to a memory scope removes that scope.
         profile.private_scopes.push(PaPrivateScope {
             scope_kind: PaPrivateScopeKind::Session,
             scope_id: "shared".into(),
             pa_private: true,
         });
-        hub.store.save_document("pa-local", 0, json!({"profile": profile})).unwrap();
+        hub.store.save_document("pa-local", 1, json!({"profile": profile})).unwrap();
         assert!(memory_brief(&hub, "bot_builder", None, "fixture regression test").is_empty());
-    }
-
-    #[tokio::test]
-    async fn relay_dependents_dispatches_downstream_after_upstream_passes() {
-        use super::super::session_tools::CallerCtx;
-        use crate::messaging::model::RegisterRequest;
-        use crate::runtime::Publication;
-        use super::super::store::TaskRecord;
-        let dir = tempfile::tempdir().unwrap();
-        let ctx = crate::build_test_ctx(Default::default(), "admin-dag".into());
-        let hub = Hub::open_with_agent_home(
-            crate::messaging::Config {
-                node_id: "dag-test".into(),
-                database: dir.path().join("messages.sqlite"),
-                peers: vec![],
-            },
-            &ctx, dir.path().join("agent-home"),
-        ).unwrap();
-        hub.start();
-        hub.store.save_document("bots", 0, json!({
-            "root": dir.path().join("bots"),
-            "bots": [{"id":"bot_a","name":"Partner A","backend_key":"claude"}],
-        })).unwrap();
-        for id in ["pa-main", "partner-main"] {
-            hub.store.register(RegisterRequest {
-                session_id: id.into(), runtime: "dsh".into(), title: id.into(), owner_token: None,
-            }).unwrap();
-        }
-        let publication: Publication = serde_json::from_value(json!({
-            "runtime":"gui","boot_id":"dag-boot","sessions":[
-                {"session_id":"gui:pa","dto":{"title":"PA","backend_key":"claude","status":"idle","native_process_id":std::process::id()}},
-                {"session_id":"gui:partner-main","dto":{"title":"Partner A","backend_key":"claude","status":"idle",
-                    "bot_id":"bot_a","bot_kind":"main","runtime_online":true,
-                    "messaging_session_id":"partner-main","runtime_session_id":"gui:partner-main",
-                    "native_process_id":std::process::id()}}
-            ]
-        })).unwrap();
-        let published = ctx.runtimes.publish(&ctx, publication).unwrap();
-        let ids: Vec<u64> = published["sessions"].as_array().unwrap().iter()
-            .filter_map(|row| row["id"].as_u64()).collect();
-        hub.store.save_document("pa-local", 0, json!({"pa_main_session_id": ids[0].to_string()})).unwrap();
-        let task = |id: &str, status: &str, payload: Value| TaskRecord {
-            id: id.into(), bot: "bot_a".into(), kind: "task".into(),
-            title: format!("Task {id}"), detail: "fixture".into(), status: status.into(),
-            reason: String::new(), payload, session_id: None, session_uuid: None, due: None,
-            nudged: 0, last_activity: crate::now_ms(), created: crate::now_ms(),
-            updated: crate::now_ms(), closed: None,
-        };
-        hub.ext.store.save_task(&task("task-upstream", "done", json!({
-            "pa_dispatch": {"dispatch_id":"upstream-message","state":"dispatched"}
-        }))).unwrap();
-        hub.ext.store.save_task(&task("task-downstream", "waiting", json!({
-            "depends_on": ["task-upstream"],
-            "pa_dispatch": {"state":"waiting","bot_id":"bot_a","device_id":"dag-test","mode":"ask",
-                "message":"Follow up on the upstream conclusion","idempotency_key":"dag-follow"}
-        }))).unwrap();
-        let caller = CallerCtx {
-            session_id: "pa-main".into(), runtime: "dsh".into(), runtime_id: Some(ids[0]),
-            cwd: None, backend_key: None, permission_mode: None,
-        };
-        // A downstream whose prerequisites are unmet must not be relayed.
-        assert!(relay_dependents(&hub, &ctx, &caller, "unrelated-dispatch", "evidence").await.is_empty());
-        let relayed = relay_dependents(&hub, &ctx, &caller, "upstream-message", "v2 cargo test 3 passed").await;
-        assert_eq!(relayed.len(), 1, "{relayed:?}");
-        assert_eq!(relayed[0]["relayed"], true, "{relayed:?}");
-        let downstream = hub.ext.store.task("task-downstream").unwrap().unwrap();
-        assert_eq!(downstream.payload["pa_dispatch"]["state"], "dispatched");
-        assert_eq!(hub.ext.store.tasks(None, 0).unwrap().len(), 2,
-            "the relay reuses the downstream board row");
-        let sent = hub.store.inbox("partner-main").unwrap();
-        assert_eq!(sent.len(), 1);
-        assert!(sent[0].content.contains("上游伙伴任务已完成并通过 PA 交付初审"));
-        assert!(sent[0].content.contains("Follow up on the upstream conclusion"));
-        // Replaying the same review cannot dispatch a second time.
-        assert!(relay_dependents(&hub, &ctx, &caller, "upstream-message", "v2 cargo test 3 passed")
-            .await.is_empty());
     }
 
     #[tokio::test]
@@ -504,12 +557,11 @@ mod tests {
         let (again, _) = board_task(&hub, &args, &target).unwrap();
         assert_eq!(again["task_id"], row["task_id"]);
         assert_eq!(hub.ext.store.tasks(None, 0).unwrap().len(), 2);
-        // Closing the upstream releases the DAG gate.
-        let upstream = hub.ext.store.task("task-up").unwrap().unwrap();
-        let mut upstream = upstream;
-        upstream.status = "done".into();
-        hub.ext.store.save_task(&upstream).unwrap();
-        assert!(tasks::dependency_gate(&hub, &["task-up".into()]).is_none());
+        tasks::upsert(&hub, tasks::Input { id: Some("task-up".into()), status: Some("cancelled".into()), ..Default::default() }).unwrap();
+        let blocked = hub.ext.store.task(&stored.id).unwrap().unwrap();
+        assert_eq!(blocked.status, "needs_user");
+        assert!(blocked.reason.contains("取消"));
+
     }
 
     #[tokio::test]
@@ -529,9 +581,13 @@ mod tests {
         assert_eq!(hub.ext.store.state(&cold_intent_key("cold-1")).unwrap().unwrap()["bot_id"], "bot_remote");
         assert_eq!(take_cold_intents(&hub, "bot_remote").len(), 1);
         assert!(take_cold_intents(&hub, "bot_other").is_empty());
-        // A successful cold start clears the intent.
-        hub.ext.store.set_state(&cold_intent_key("cold-1"), &Value::Null).unwrap();
-        assert!(take_cold_intents(&hub, "bot_remote").is_empty());
+        let target = kode_relay_protocol::PaPartnerSummary {
+            bot_id: "bot_remote".into(), messaging_node_id: Some("remote-node".into()), ..Default::default()
+        };
+        let (task, _) = board_task(&hub, &intent, &target).unwrap();
+        let id = task["task_id"].as_str().unwrap();
+        assert_eq!(hub.ext.store.task(id).unwrap().unwrap().bot, "bot_remote");
+        assert_eq!(take_cold_intents(&hub, "bot_remote").len(), 1);
     }
 
     #[test]

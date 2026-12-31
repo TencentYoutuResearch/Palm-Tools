@@ -30,11 +30,9 @@ pub async fn collect(ctx: Arc<Ctx>) -> Value {
         .await
         .unwrap_or_else(|error| json!({"error": error.to_string()}));
     let (agents, adb) = tokio::join!(agent_inventory(backends), adb_inventory());
-    // Quota probes may reach provider endpoints with multi-second timeouts.
-    // Read the last snapshot without contention: the inventory endpoint is
-    // polled by every scheduler tick for every node, so it must never spawn
-    // or await a provider probe. `pa_fleet_snapshot` and the quota endpoint
-    // own the refresh path via `quota_usage::refresh_in_background`/`collect`.
+    // Single-flight refresh never blocks inventory probes.
+    #[cfg(not(test))]
+    crate::quota_usage::refresh_in_background();
     let quota = quota_state(crate::quota_usage::cached_snapshot().as_ref());
     let mut capabilities = capabilities(&adb);
     if !capabilities.iter().any(|c| c == "backend.caps.v1") {
