@@ -1050,7 +1050,7 @@ test('Kode sidebar brand registers the Kode mark and name inside desktop embed',
   assert.match(source, /kode-sidebar-brand-mark\{[^}]*gap:5px;margin-inline-start:0/)
   assert.doesNotMatch(source, /logoRow"\]:has\(\.kode-brand-name\)/)
   // Option 1 + 1-1B / 1-2 / 1-3 Floating Glass Sidebar: full-bleed canvas reaches (0,0), floating 16px glass sidebar morphs 236px <-> 52px, ◧ toggle lives inside sidebar logoRow (zero orphan fixed button), and centerCol headers start at --kode-header-drag-start.
-  assert.match(source, /--kode-macos-topbar-height:48px;[\s\S]*--kode-float-sidebar-top:8px;[\s\S]*--kode-float-sidebar-width:var\(--kode-float-sidebar-expanded-width,236px\);[\s\S]*--kode-header-drag-start:var\(--kode-float-topbar-left\);[\s\S]*--kode-float-topbar-left:72px;[\s\S]*--kode-float-sidebar-top:46px;[\s\S]*--kode-float-topbar-left:84px/)
+  assert.match(source, /--kode-macos-topbar-height:48px;[\s\S]*--kode-float-sidebar-top:8px;[\s\S]*--kode-float-sidebar-width:var\(--kode-float-sidebar-expanded-width,236px\);[\s\S]*--kode-header-drag-start:var\(--kode-float-topbar-left\);[\s\S]*--kode-float-topbar-left:72px;[\s\S]*--kode-float-sidebar-top:48px;[\s\S]*--kode-float-topbar-left:92px/)
   assert.match(source, /\[data-sidebar-toggle\]\s*\{[^}]*position:relative;[^}]*width:28px;[^}]*height:28px/)
   assert.match(source, /\[data-phase\] header\[data-window-drag\]\s*\{[^}]*background:transparent[^}]*margin-inline-start:var\(--kode-header-drag-start,256px\)/)
   assert.match(source, /\[data-phase\] > \[data-conversation-content\][\s\S]*border:0;[\s\S]*border-radius:0/)

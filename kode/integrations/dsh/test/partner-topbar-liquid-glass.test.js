@@ -357,7 +357,10 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.match(css, /\.kode-bot-settings-topbar\{[^}]*top:4px;/, 'pins .kode-bot-settings-topbar at top:4px inside padded scrollport')
   assert.match(css, /\[data-conversation-scroll\] \[data-chat-aside\] \[data-session-panel\]\{[^}]*top:0;/, 'removes double top offset on [data-session-panel] inside sticky [data-chat-aside]')
   assert.match(css, /:has\(> \[class\$="_sidebarCol"\]\) > \[class\$="_centerCol"\] :is\(\[data-phase\],\[data-phase\] > \[data-slot="conversation\.header"\]\) > header\[data-window-drag\]:has\(\[data-kode-partner-topbar\]\)\{[^}]*left:var\(--kode-header-drag-start,256px\);[^}]*padding-inline-start:0;/, 'Bug #1 starts partner header at --kode-header-drag-start so HEADER never covers sidebar +/◧')
-  assert.match(stylesSource, /--kode-float-sidebar-top:8px;[\s\S]*--kode-float-sidebar-width:var\(--kode-float-sidebar-expanded-width,236px\);[\s\S]*--kode-header-drag-start:var\(--kode-float-topbar-left\);[\s\S]*--kode-float-topbar-left:72px;[\s\S]*--kode-float-sidebar-top:46px;[\s\S]*--kode-float-topbar-left:84px;/, '1-1B / 1-2 / 1-3 floating sidebar morphs 236px <-> 52px with top 8px/46px and header drag start 256px/84px/72px')
+  assert.match(stylesSource, /--kode-float-sidebar-top:8px;[\s\S]*--kode-float-sidebar-width:var\(--kode-float-sidebar-expanded-width,236px\);[\s\S]*--kode-header-drag-start:var\(--kode-float-topbar-left\);[\s\S]*--kode-float-topbar-left:72px;[\s\S]*--kode-float-sidebar-top:48px;[\s\S]*--kode-float-topbar-left:92px;/, '1-1B / 1-2 / 1-3 floating sidebar morphs 236px <-> 52px with top 8px/48px and header drag start 256px/92px/72px')
+  assert.doesNotMatch(stylesSource, /\[class\*="logoRow"\]\[data-window-drag\] > \[class\*="brand"\]\s*\{\s*display:none;/, '1-1B preserves .brand / Kode logo in lower row instead of hiding it')
+  assert.match(stylesSource, /var\(--kode-traffic-lights-inset,86px\)/, 'traffic-lights-inset fallback aligns with PR #449 86px')
+  assert.doesNotMatch(stylesSource, /var\(--kode-traffic-lights-inset,78px\)/, 'legacy 78px traffic-lights-inset fallback removed')
   assert.match(stylesSource, /\[data-sidebar-toggle\]\s*\{[^}]*position:relative;[^}]*width:28px;[^}]*height:28px;[^}]*-webkit-app-region:no-drag;/, '1-1B / 1-2 / 1-3 houses ◧ toggle in-flow inside sidebar logoRow with -webkit-app-region:no-drag')
 
   const requiredKeys = ['待确认', '运行中', '委派中', '伙伴设置', '返回母会话：{name}', '视图切换', '更多工具', '更多视图与插件', '返回对话', '{label}（当前：{value}）', '按看板状态筛选']
@@ -1140,7 +1143,7 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
       html, body { margin: 0; padding: 0; width: 1100px; height: 620px; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
       :root, body {
         --kode-macos-topbar-height: 38px;
-        --kode-traffic-lights-inset: 78px;
+        --kode-traffic-lights-inset: 86px;
         --dsh-conversation-viewport-height: 620px;
         --dsh-composer-height: 152px;
         --dsw-specific-sidebar-fill: rgb(243, 244, 246);
@@ -1408,9 +1411,9 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
     assert.equal(collapsed.contentTopLeftRadius, '0px', '#1 (Option 1): full-bleed canvas keeps 0px radius (no seam splitting traffic lights)')
     assert.equal(collapsed.contentBorderTopWidth, '0px', '#1 (Option 1): full-bleed canvas has no top seam border')
     assert.equal(collapsed.headerTopLeftRadius, '0px', '#1 (Option 1): floating header keeps 0px radius over full-bleed wallpaper')
-    assert.equal(collapsed.leftIsland.left, 84, `#1 (Option 1 · 1-2): collapsed macOS left island shifts cleanly to x=84px after 72.4pt traffic lights (left=${collapsed.leftIsland.left})`)
+    assert.equal(collapsed.leftIsland.left, 92, `#1 (Option 1 · 1-2): collapsed macOS left island shifts cleanly to x=92px after 80pt traffic lights (left=${collapsed.leftIsland.left})`)
     const leftCenterY = (collapsed.leftIsland.top + collapsed.leftIsland.bottom) / 2
-    assert.ok(leftCenterY <= 29, `#1 (Option 1): macOS left island center (${leftCenterY}px) sits closer to traffic lights (19px) than 32px`)
+    assert.ok(leftCenterY <= 29, `#1 (Option 1): macOS left island center (${leftCenterY}px) aligns tightly with traffic lights (27px)`)
 
     // 4. #7 (F2) Motion video scroll mask + Static wallpaper ::after veil + live .kode-goal-panel & .kode-subagents-panel-head backdrop-filter blur
     const bleedCheck = await evaluate('window.renderRealDom({ theme: "dark", collapsed: false, scene: true, motion: true, mode: "chat", scrollTop: 120 })')
@@ -1694,12 +1697,13 @@ test('headless Chrome: Option 1 fixed [data-sidebar-toggle] resists SidebarRoot 
       assert.equal(t.transform, 'none', `${name}: [data-sidebar-toggle] transform stays none (got ${t.transform})`)
       assert.equal(t.animationName, 'none', `${name}: [data-sidebar-toggle] animationName stays none (got ${t.animationName})`)
     }
-    // 1-1B expanded: ◧ lives inside top-right of the 236px glass card (left:8..244, top:8..44), clearing green light at x=72.4pt.
-    assert.ok(phases.normal.toggle.left >= 82 && phases.normal.toggle.left + phases.normal.toggle.width <= 244, `1-1B expanded: ◧ sits inside sidebar top-right (${JSON.stringify(phases.normal.toggle)})`)
-    assert.ok(phases.normal.toggle.top >= 8 && phases.normal.toggle.top + phases.normal.toggle.height <= 44, `1-1B expanded: ◧ sits inside 36px top chrome row (${JSON.stringify(phases.normal.toggle)})`)
-    // 1-2 collapsed: ◧ lives centered inside row 1 of the 52px vertical glass island (left:8..60, top:46+).
+    // 1-1B expanded: ◧ lives inside top-right of the 236px glass card (left:8..244, top:8..48), clearing green light at x=80pt and vertically centered at y≈27px.
+    assert.ok(phases.normal.toggle.left >= 86 && phases.normal.toggle.left + phases.normal.toggle.width <= 244, `1-1B expanded: ◧ sits inside sidebar top-right (${JSON.stringify(phases.normal.toggle)})`)
+    assert.ok(phases.normal.toggle.top >= 8 && phases.normal.toggle.top + phases.normal.toggle.height <= 46, `1-1B expanded: ◧ sits inside upper drag row (${JSON.stringify(phases.normal.toggle)})`)
+    assert.ok(Math.abs(phases.normal.toggle.top + phases.normal.toggle.height / 2 - 27) <= 1.5, `1-1B expanded: ◧ vertical center aligns with traffic lights y≈27px (${JSON.stringify(phases.normal.toggle)})`)
+    // 1-2 collapsed: ◧ lives centered inside row 1 of the 52px vertical glass island (left:8..60, top:48+).
     assert.ok(phases.collapsed.toggle.left >= 8 && phases.collapsed.toggle.left + phases.collapsed.toggle.width <= 60, `1-2 collapsed: ◧ sits centered inside 52px vertical island (${JSON.stringify(phases.collapsed.toggle)})`)
-    assert.ok(phases.collapsed.toggle.top >= 46 && phases.collapsed.toggle.top <= 62, `1-2 collapsed: ◧ sits in row 1 of top:46px vertical island (${JSON.stringify(phases.collapsed.toggle)})`)
+    assert.ok(phases.collapsed.toggle.top >= 48 && phases.collapsed.toggle.top <= 64, `1-2 collapsed: ◧ sits in row 1 of top:48px vertical island (${JSON.stringify(phases.collapsed.toggle)})`)
     // Verify other siblings inside root STILL fade out / rail-in normally!
     assert.equal(phases.fading.logoRowOpacity, 1, 'fading: logoRow stays opacity 1 so in-flow toggle does not fade')
     assert.equal(phases.fading.panelListOpacity, 0, 'fading: sibling .panelList still fades out to 0')
@@ -2025,7 +2029,7 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
     assert.ok(Math.abs(dragSnap.at400.handleCenter - dragSnap.at400.sidebarRight) <= 0.5, `Bug #4 (400px): drag handle center (${dragSnap.at400.handleCenter}) aligns flush with sidebar right (${dragSnap.at400.sidebarRight})`)
     assert.equal(dragSnap.at400.topbarLeft, 376, 'Bug #4 (400px): topbar left shifts to 356+20=376px')
     assert.equal(dragSnap.collapsed.sidebarWidth, 52, 'Bug #4 collapsed: sidebar morphs to 52px')
-    assert.equal(dragSnap.collapsed.topbarLeft, 84, 'Bug #4 collapsed (1-2 with traffic lights): header drag start shifts to 84px')
+    assert.equal(dragSnap.collapsed.topbarLeft, 92, 'Bug #4 collapsed (1-2 with traffic lights): header drag start shifts to 92px')
     assert.equal(dragSnap.collapsed.handleDisplay, 'none', 'Bug #4 collapsed: resize handle hidden')
     assert.equal(dragSnap.restored.sidebarWidth, 296, 'Bug #4 restored: expanding restores dragged width 296px')
 
@@ -2306,7 +2310,10 @@ test('headless Chrome: 1-1B / 1-2 / 1-3 sidebar chrome geometry and Bug #1 Elect
       .AppFrame_dragHandle { position: absolute; top: 0; bottom: 0; left: 280px; cursor: col-resize; }
       .SidebarRoot_root { display: flex; flex-direction: column; height: 100%; }
       .SidebarRoot_logoRow { display: flex; align-items: center; }
-      .SidebarRoot_brand { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; color: inherit; }
+      .SidebarRoot_brand { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: inherit; }
+      .SidebarRoot_brandIdentity { display: inline-flex; align-items: center; gap: 4px; height: 32px; }
+      .kode-sidebar-brand-mark { display: inline-flex; align-items: center; width: 84px; height: 30px; }
+      .kode-brand-name { display: inline-flex; align-items: center; height: 30px; font-size: 11px; font-weight: 600; }
       .ConvRoot_root { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; }
       .ConvRoot_body { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; width: 100%; }
       .ConvRoot_scrollBody { flex: 1; min-height: 0; overflow-y: auto; }
@@ -2317,7 +2324,12 @@ test('headless Chrome: 1-1B / 1-2 / 1-3 sidebar chrome geometry and Bug #1 Elect
             <div data-slot="sidebar" style="display:contents">
               <div id="sb-root" class="SidebarRoot_root">
                 <div id="logo-row" class="SidebarRoot_logoRow" data-window-drag="">
-                  <button id="brand" type="button" class="SidebarRoot_brand">Kode</button>
+                  <button id="brand" type="button" class="SidebarRoot_brand SidebarRoot_wide">
+                    <span class="SidebarRoot_brandIdentity">
+                      <span class="kode-sidebar-brand-mark">K Kode</span>
+                      <span class="kode-brand-name">HARNESS</span>
+                    </span>
+                  </button>
                   <button id="plus-btn" type="button" class="SidebarRoot_iconButton" aria-label="新建会话">+</button>
                   <button id="toggle" type="button" data-sidebar-toggle="" class="SidebarRoot_iconButton SidebarRoot_toggle" aria-label="收起侧栏">
                     <span class="SidebarRoot_railMark">M</span>
@@ -2402,16 +2414,18 @@ test('headless Chrome: 1-1B / 1-2 / 1-3 sidebar chrome geometry and Bug #1 Elect
           const tog = rect(document.getElementById('toggle'));
           const plus = rect(document.getElementById('plus-btn'));
           const logoRow = rect(document.getElementById('logo-row'));
-          const brandDisplay = getComputedStyle(document.getElementById('brand')).display;
+          const brandEl = document.getElementById('brand');
+          const brand = rect(brandEl);
+          const brandDisplay = getComputedStyle(brandEl).display;
           const centerOf = r => [(r.left + r.right) / 2, (r.top + r.bottom) / 2];
           const [tx, ty] = centerOf(tog);
           const [px, py] = centerOf(plus);
           const [sx, sy] = centerOf(spacer);
           return {
-            sb, hd, hdr, leftIsland, tog, plus, logoRow, brandDisplay,
+            sb, hd, hdr, leftIsland, tog, plus, logoRow, brand, brandDisplay,
             toggleRegion: window.regionAt(tx, ty),
             plusRegion: plus.width > 0 ? window.regionAt(px, py) : null,
-            logoDragBandRegion: window.regionAt(sb.left + 90, logoRow.top + logoRow.height / 2),
+            logoDragBandRegion: window.regionAt(sb.left + 90, ty),
             spacerRegion: spacer.width > 0 ? window.regionAt(sx, sy) : null,
           };
         };
@@ -2422,20 +2436,28 @@ test('headless Chrome: 1-1B / 1-2 / 1-3 sidebar chrome geometry and Bug #1 Elect
     await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 720, deviceScaleFactor: 2, mobile: false })
     await cdp('Page.setDocumentContent', { frameId: pageTarget.id, html })
 
-    // 1. 1-1B: macOS windowed with traffic lights + expanded (partner, hero, ordinary headers)
+    // 1. 1-1B: macOS windowed with traffic lights (x=20..80, y=20..34) + expanded (partner, hero, ordinary headers)
+    const trafficLights = { left: 20, top: 20, right: 80, bottom: 34 }
+    const intersects = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
     for (const headerKind of ['partner', 'hero', 'ordinary']) {
       const s = await evaluate(`window.measureMode({ platform: 'macos', embed: true, collapsed: false, headerKind: ${JSON.stringify(headerKind)} })`)
-      assert.equal(s.sb.top, 8, `1-1B (${headerKind}): sidebar starts at top:8px enclosing traffic lights`)
+      assert.equal(s.sb.top, 8, `1-1B (${headerKind}): sidebar starts at top:8px enclosing traffic lights symmetrically (12px left/top)`)
       assert.equal(s.sb.left, 8, `1-1B (${headerKind}): sidebar left is 8px`)
       assert.equal(s.sb.width, 236, `1-1B (${headerKind}): sidebar default width is 236px`)
       assert.equal(s.hd.top, 8, `1-1B (${headerKind}): resize handle top syncs to 8px`)
-      assert.equal(s.logoRow.height, 36, `1-1B (${headerKind}): sidebar top drag row is 36px tall`)
-      assert.equal(s.brandDisplay, 'none', `1-1B (${headerKind}): brand hides inside traffic-light row to avoid green-light collision`)
-      assert.ok(s.plus.left >= 82 && s.tog.right <= 244, `1-1B (${headerKind}): + and ◧ clear x=82px green light and stay inside 236px card`)
+      assert.notEqual(s.brandDisplay, 'none', `1-1B (${headerKind}): .brand / Kode logo remains visible in lower row`)
+      assert.ok(s.brand.width >= 80 && s.brand.height >= 28, `1-1B (${headerKind}): .brand renders full lockup box (${JSON.stringify(s.brand)})`)
+      assert.ok(s.brand.top >= 46 && s.brand.top <= 50, `1-1B (${headerKind}): .brand sits in compact lower row below traffic lights y=34 (${JSON.stringify(s.brand)})`)
+      assert.ok(s.brand.top - s.sb.top >= 38 && s.brand.top - s.sb.top <= 42, `1-1B (${headerKind}): upper drag band height is 38-42px (${s.brand.top - s.sb.top}px)`)
+      assert.equal(intersects(s.brand, trafficLights), false, `1-1B (${headerKind}): .brand does not overlap traffic lights`)
+      assert.equal(intersects(s.tog, trafficLights), false, `1-1B (${headerKind}): ◧ does not overlap traffic lights`)
+      assert.equal(intersects(s.plus, trafficLights), false, `1-1B (${headerKind}): + does not overlap traffic lights`)
+      assert.ok(Math.abs((s.tog.top + s.tog.bottom) / 2 - 27) <= 1.5, `1-1B (${headerKind}): ◧ vertically centers on traffic lights y≈27px (${JSON.stringify(s.tog)})`)
+      assert.ok(s.plus.left >= 86 && s.tog.right <= 244, `1-1B (${headerKind}): + and ◧ clear x=80px green light and stay inside 236px card`)
       assert.equal(s.hdr.left, 256, `Bug #1 1-1B (${headerKind}): centerCol HEADER starts at x=256px (never overlaps sidebar)`)
       assert.equal(s.toggleRegion, 'no-drag', `Bug #1 1-1B (${headerKind}): Electron DOM-order hit test on ◧ wins no-drag`)
       assert.equal(s.plusRegion, 'no-drag', `Bug #1 1-1B (${headerKind}): Electron DOM-order hit test on + wins no-drag`)
-      assert.equal(s.logoDragBandRegion, 'drag', `Bug #1 1-1B (${headerKind}): sidebar top chrome band stays draggable`)
+      assert.equal(s.logoDragBandRegion, 'drag', `Bug #1 1-1B (${headerKind}): sidebar upper chrome drag band stays draggable`)
       if (headerKind === 'partner') {
         assert.equal(s.leftIsland.left, 256, '1-1B partner: topbar left island aligns at x=256px')
         assert.equal(s.spacerRegion, 'drag', 'Bug #1 1-1B partner: topbar drag spacer stays draggable')
@@ -2445,13 +2467,13 @@ test('headless Chrome: 1-1B / 1-2 / 1-3 sidebar chrome geometry and Bug #1 Elect
     // 2. 1-2: macOS windowed with traffic lights + collapsed 52px
     for (const headerKind of ['partner', 'hero', 'ordinary']) {
       const s = await evaluate(`window.measureMode({ platform: 'macos', embed: true, collapsed: true, headerKind: ${JSON.stringify(headerKind)} })`)
-      assert.equal(s.sb.top, 46, `1-2 (${headerKind}): collapsed 52px glass vertical island starts at top:46px below traffic lights`)
+      assert.equal(s.sb.top, 48, `1-2 (${headerKind}): collapsed 52px glass vertical island starts at top:48px (14pt below y=34 traffic lights)`)
       assert.equal(s.sb.width, 52, `1-2 (${headerKind}): collapsed vertical island width is 52px`)
-      assert.ok(s.tog.left >= 8 && s.tog.right <= 60 && s.tog.top >= 46 && s.tog.bottom <= 88, `1-2 (${headerKind}): ◧ lives inside row 1 of the 52px vertical island (no orphan above rail)`)
-      assert.equal(s.hdr.left, 84, `Bug #1 1-2 (${headerKind}): centerCol HEADER starts at x=84px (clears 72.4pt green light & sidebar)`)
+      assert.ok(s.tog.left >= 8 && s.tog.right <= 60 && s.tog.top >= 48 && s.tog.bottom <= 90, `1-2 (${headerKind}): ◧ lives inside row 1 of the 52px vertical island (no orphan above rail)`)
+      assert.equal(s.hdr.left, 92, `Bug #1 1-2 (${headerKind}): centerCol HEADER starts at x=92px (12pt clear of x=80 green light)`)
       assert.equal(s.toggleRegion, 'no-drag', `Bug #1 1-2 (${headerKind}): Electron DOM-order hit test on ◧ wins no-drag`)
       if (headerKind === 'partner') {
-        assert.equal(s.leftIsland.left, 84, '1-2 partner: topbar left island starts at x=84px')
+        assert.equal(s.leftIsland.left, 92, '1-2 partner: topbar left island starts at x=92px')
       }
     }
 
@@ -2467,6 +2489,8 @@ test('headless Chrome: 1-1B / 1-2 / 1-3 sidebar chrome geometry and Bug #1 Elect
       assert.equal(exp.sb.top, 8, `1-3 expanded (${label}): sidebar top is 8px`)
       assert.equal(exp.sb.width, 236, `1-3 expanded (${label}): sidebar width is 236px`)
       assert.notEqual(exp.brandDisplay, 'none', `1-3 expanded (${label}): brand shows in logoRow when no traffic lights`)
+      assert.ok(exp.brand.width >= 80 && exp.brand.top >= 8 && exp.brand.bottom <= 48, `1-3 expanded (${label}): brand shares single 40px top row with ◧ (${JSON.stringify(exp.brand)})`)
+      assert.ok(Math.abs((exp.brand.top + exp.brand.bottom) / 2 - (exp.tog.top + exp.tog.bottom) / 2) <= 2, `1-3 expanded (${label}): brand and ◧ vertically align on single row`)
       assert.equal(exp.hdr.left, 256, `1-3 expanded (${label}): header starts at x=256px`)
       assert.equal(exp.leftIsland.left, 256, `1-3 expanded (${label}): topbar left island aligns at x=256px`)
       if (opts.platform === 'macos') {
