@@ -210,7 +210,7 @@ export function projectSessionEvent(event, messageId, interruption) {
     // partner token consumption to a published `dsh:*` turn.
     const usage = event.type === 'assistant/message' ? dshUsage(data.usage) : undefined
     return [{ key, kind: 'message', payload: { id: messageId ?? message.id ?? key, role: event.type === 'user/message' ? 'user' : 'assistant', text, content: message.content, source_kind: message.source?.kind, meta: message.meta ?? message.source?.meta,
-      ...(usage ? { usage } : {}),
+      ...(usage ? { usage, generation_id: message.id } : {}),
       ...(message.source?.form === 'relay' && { source_form: 'relay' }),
       ...(message.source?.kind === 'agent-message' && { images: relayImages(text) }),
       ...(message.source?.reportKind ? { source_report_kind: message.source.reportKind, source_title: message.source.title } : {}), streaming: false } }]

@@ -147,7 +147,7 @@ export function installSessionCreator(ctx, backend, nodeId) {
   const catalog = async (options = {}) => {
     if (Array.isArray(options?.roles)) return catalogForRoles(options.roles, { defaultEnabled: true, bots: options.bots ?? null, ownerBotId: options.ownerBotId ?? null })
     const callerCatalog = options?.callerCatalog ?? (options?.callerId ? await readCallerCatalog(options.callerId) : undefined)
-    if (callerCatalog?.delegationEnabled === false) return []
+    if (callerCatalog?.isPaCaller || callerCatalog?.delegationTrigger?.readOnly || callerCatalog?.delegationEnabled === false) return []
     if (Array.isArray(callerCatalog?.delegationRoles)) {
       return catalogForRoles(callerCatalog.delegationRoles, {
         defaultEnabled: true,
@@ -211,6 +211,10 @@ export function installSessionCreator(ctx, backend, nodeId) {
       return running.operation
     }
     const operation = (async () => {
+      const caller = source?.id && await readCallerCatalog(source.id)
+      if (caller?.isPaCaller || caller?.delegationTrigger?.readOnly) {
+        throw new Error('PA must dispatch partners through the bridge')
+      }
       const record = await update(async state => {
         if (state.forwardedRoleRoutes?.[key]) throw new Error('Creation key already belongs to a different Host')
         const prior = state.creations[key]

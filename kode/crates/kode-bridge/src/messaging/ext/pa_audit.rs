@@ -284,6 +284,7 @@ pub(in crate::messaging) fn resolve_delivery(
         }
         _ => return Err(invalid()),
     }
+    super::pa_dispatch::review_task(hub, id, verdict, evidence)?;
     state["verdict"] = json!(verdict);
     state["evidence"] = json!(evidence);
     hub.ext.store.set_state(&key, &state)?;

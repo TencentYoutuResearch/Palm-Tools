@@ -501,7 +501,7 @@ impl Routing {
         identity
     }
 
-    fn pa_scopes(&self, source: &str, profile: &kode_relay_protocol::PaCognitiveProfile, doc: &Value) -> Vec<String> {
+    pub(super) fn pa_scopes(&self, source: &str, profile: &kode_relay_protocol::PaCognitiveProfile, doc: &Value) -> Vec<String> {
         use super::pa_local::{is_incognito, private};
         let hidden = |id: &str, path: &str| self.session_aliases(id).iter()
             .any(|alias| is_incognito(alias) || private(profile, alias, alias, path));
@@ -515,9 +515,13 @@ impl Routing {
                 }
             }
         }
+        let inferred: Vec<_> = self.roster.bots.iter()
+            .filter(|bot| source.strip_prefix("pa-fleet:") == Some(bot.id.as_str()))
+            .flat_map(|bot| self.inferred_workspaces(bot)).collect();
         let paths = doc["global"]["workspaceIds"].as_array().into_iter().flatten()
             .filter_map(|id| doc["tables"]["workspaces"][id.as_str()?]["path"].as_str())
-            .chain(self.roster.bots.iter().flat_map(|bot| bot.authorized_workspaces()));
+            .chain(self.roster.bots.iter().flat_map(|bot| bot.authorized_workspaces()))
+            .chain(inferred.iter().map(|w| w.path.as_str()));
         for bot in &self.roster.bots {
             if bot.authorized_workspaces().any(|path| private(profile, "", "", path)
                 || Path::new(path).canonicalize().is_ok_and(|p| excluded.contains(&p))) { continue; }

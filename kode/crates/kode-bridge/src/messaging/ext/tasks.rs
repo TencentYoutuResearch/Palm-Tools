@@ -240,6 +240,9 @@ pub(crate) struct Input {
     pub(super) id: Option<String>,
     #[serde(skip)]
     pub(super) new_id: Option<String>,
+    /// Only set after selecting a partner from the authenticated device roster.
+    #[serde(skip)]
+    pub(super) remote_partner: bool,
     #[serde(skip)]
     pub(super) dispatch: Option<Value>,
     #[serde(skip)]
@@ -422,7 +425,7 @@ pub(super) fn dependency_gate(
     let status = |id: &str| {
         all.iter()
             .find(|t| t.id == id)
-            .map(|t| t.status.as_str())
+            .map(|t| if t.status == "done" && t.payload["pa_dispatch"].is_object() && t.payload["pa_dispatch"]["review_verdict"] != "pass" { "pending_review" } else { t.status.as_str() })
             .unwrap_or("missing")
     };
     if let Some(cancelled) = deps.iter().find(|id| status(id) == BotTaskStatus::Cancelled.as_str()) {
@@ -499,13 +502,15 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         Some(id) => store.task(id)?.ok_or_else(|| Error(StatusCode::NOT_FOUND, "这个任务已不存在".into()))?,
         None => {
             let bot = input.bot.clone().ok_or_else(|| bad("新任务要指定伙伴"))?;
-            let (bot, _) = crate::messaging::bots::resolve(hub, &bot).map_err(|e| Error(StatusCode::NOT_FOUND, e.to_string()))?;
-            if store.tasks(Some(&bot.id), u64::MAX)?.len() >= MAX_OPEN {
+            let bot = if input.remote_partner { bot } else {
+                crate::messaging::bots::resolve(hub, &bot).map_err(|e| Error(StatusCode::NOT_FOUND, e.to_string()))?.0.id
+            };
+            if store.tasks(Some(&bot), u64::MAX)?.len() >= MAX_OPEN {
                 return Err(bad(format!("一个伙伴最多同时跟踪 {MAX_OPEN} 个未完成的任务")));
             }
             TaskRecord {
                 id: input.new_id.unwrap_or_else(|| format!("task-{}", uuid::Uuid::new_v4().simple())),
-                bot: bot.id,
+                bot,
                 kind: BotTaskKind::Task.as_str().into(),
                 title: String::new(),
                 detail: String::new(),
@@ -560,7 +565,7 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         }
         // Orchestration state is additive and owned by the scheduler / watcher;
         // a plain `bot_task_update` payload must never clobber it.
-        for key in ["session_node_id", "remote_cursor_seq", "trace_id", "parent_task_id", "depends_on", "dispatch", "pending_action", "step_up"] {
+        for key in ["pa_dispatch", "pa_review_rejected", "pa_review_rejections", "session_node_id", "remote_cursor_seq", "trace_id", "parent_task_id", "depends_on", "dispatch", "pending_action", "step_up"] {
             if let Some(value) = task.payload.get(key).cloned() {
                 payload[key] = value;
             }
@@ -684,6 +689,9 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
     sync_dependency_state(hub, &mut task);
     task.updated = now;
     store.save_task(&task)?;
+    if task.status == "cancelled" && was != task.status {
+        super::pa_dispatch::block_dependents(hub, &task.id, "取消");
+    }
     if matches!(task.status.as_str(), "done" | "cancelled") {
         hub.store.lifecycle_wake.send_replace(());
         if let Err(error) = crate::messaging::session_lifecycle::note_task_finished(hub, task.session_uuid.as_deref(), task.session_id) {

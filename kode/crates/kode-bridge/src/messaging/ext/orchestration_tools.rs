@@ -442,7 +442,7 @@ mod tests {
         worker.abort();
     }
 
-    fn dispatch_fixture(dir: &std::path::Path) -> (Arc<crate::Ctx>, Arc<Hub>) {
+    fn dispatch_fixture(dir: &std::path::Path) -> (Arc<crate::Ctx>, Arc<Hub>, crate::cloud_sync::CloudSyncManager) {
         let ctx = crate::build_test_ctx(Default::default(), "test".into());
         let hub = Hub::open_with_agent_home(
             crate::messaging::Config {
@@ -453,10 +453,12 @@ mod tests {
             &ctx,
             dir.join("agent-home"),
         ).unwrap();
-        let _ = crate::cloud_sync::CloudSyncManager::isolated_for_test(
+        // Ctx holds only a Weak. Keep this manager alive so the test cannot
+        // discover live account devices and dispatch outside its local server.
+        let cloud = crate::cloud_sync::CloudSyncManager::isolated_for_test(
             ctx.clone(), dir.join("cloud.json"),
         );
-        (ctx, hub)
+        (ctx, hub, cloud)
     }
 
     fn dispatch_bot(hub: &Hub) -> bots::Bot {
@@ -470,7 +472,7 @@ mod tests {
     #[tokio::test]
     async fn dispatch_check_binds_durable_receipt_after_restart_once() {
         let dir = tempfile::tempdir().unwrap();
-        let (ctx, hub) = dispatch_fixture(dir.path());
+        let (ctx, hub, _cloud) = dispatch_fixture(dir.path());
         let bot = dispatch_bot(&hub);
         let key = "dispatch-create-repair";
         let published = ctx.runtimes.publish(&ctx, serde_json::from_value(json!({
@@ -495,7 +497,7 @@ mod tests {
         drop(hub);
         drop(ctx);
 
-        let (_ctx, hub) = dispatch_fixture(dir.path());
+        let (_ctx, hub, _cloud) = dispatch_fixture(dir.path());
         tasks::check(&hub, crate::now_ms());
         let task = hub.ext.store.task(&task.id).unwrap().unwrap();
         assert_eq!(task.session_id, Some(id));
@@ -517,7 +519,7 @@ mod tests {
         use std::time::Duration;
 
         let dir = tempfile::tempdir().unwrap();
-        let (ctx, hub) = dispatch_fixture(dir.path());
+        let (ctx, hub, _cloud) = dispatch_fixture(dir.path());
         let bot = dispatch_bot(&hub);
         ctx.runtimes.publish(&ctx, serde_json::from_value(json!({
             "runtime": "dsh", "boot_id": "test-boot", "sessions": [],

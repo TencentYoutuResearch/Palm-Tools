@@ -74,6 +74,15 @@ pub struct PaPartnerSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub messaging_node_id: Option<String>,
     pub busy_tasks: u32,
+    /// Additive fleet portrait (older desktops/relays ignore these).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona_summary: Option<String>,
+    /// Authorized, non-private workspace paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<String>,
+    /// Installed skill slugs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skill_slugs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

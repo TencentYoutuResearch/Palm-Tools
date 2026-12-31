@@ -502,3 +502,14 @@ test('saved roles can list and launch a built-in hidden by a custom CLI', async 
   await h.create({ title: 'Review', task: 'Check changes', role_id: 'review', idempotency_key: 'hidden' })
   assert.equal(h.starts(), 1)
 })
+
+test('PA supervision catalog cannot create raw agents or uncapped roles locally', async () => {
+  const h = fixture()
+  h.services.kodeMessagingTools = { readCatalog: async () => ({
+    delegationTrigger: { readOnly: true }, delegationRoles: [{ id: 'worker' }],
+  }) }
+  for (const target of [{ agent: 'worker' }, { role_id: 'worker' }]) {
+    await assert.rejects(h.create({ ...target, title: 'worker', task: 'check', idempotency_key: 'pa-denied' }, { id: 'pa' }), /PA must dispatch/)
+  }
+  assert.equal(h.createdIds.length, 0)
+})

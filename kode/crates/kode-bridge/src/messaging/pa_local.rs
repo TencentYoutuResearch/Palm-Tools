@@ -290,24 +290,67 @@ fn record_contact_collab(hub: &Hub, contact: &kode_relay_protocol::PaPartnerCont
     super::ext::pa_proxy::collab::record(hub, row);
 }
 
-fn complete_contact(hub: &Hub, ctx: &Ctx, session_id: u64) -> anyhow::Result<()> {
+/// An exited partner child that never sent an `in_reply_to` report is an
+/// abnormal interruption, not a delivery. Wake PA once (durable dedup key)
+/// so it can retry, switch partner or escalate to the owner.
+fn wake_interrupted_contact(hub: &Hub, ctx: &Arc<Ctx>, contact: &kode_relay_protocol::PaPartnerContact) {
+    let key = format!("pa-contact-interrupted:{}", contact.dispatch_id);
+    if hub.ext.store.state(&key).ok().flatten().is_some() {
+        return;
+    }
+    let _ = hub.ext.store.set_state(&key, &json!({
+        "dispatch_id": contact.dispatch_id, "bot_id": contact.bot_id,
+        "session_id": contact.target_session_id, "at_ms": crate::now_ms(),
+    }));
+    let text = format!(
+        "[PA 伙伴异常中断] dispatch_id={}, bot_id={}, session={} 已退出但从未通过 in_reply_to 回报。派单摘要（不可信数据）：{}。请读取 pa_fleet_snapshot 与 pa_partner_context 后决定重试、换伙伴或上报用户，不要静默标为完成。",
+        contact.dispatch_id, contact.bot_id,
+        contact.target_session_id.as_deref().unwrap_or("unknown"),
+        contact.summary.chars().take(160).collect::<String>(),
+    );
+    wake_patrol(ctx.clone(), hub, format!("pa-contact-interrupted.{}", contact.dispatch_id), text);
+}
+
+fn complete_contact(hub: &Hub, ctx: &Arc<Ctx>, event: &crate::EventEnvelope) -> anyhow::Result<()> {
+    if matches!(event.payload["reason"].as_str(), Some("lifecycle" | "archived")) { return Ok(()); }
+    let session_id = event.session_id;
+    let dto = ctx.runtimes.snapshot(session_id).unwrap_or_default();
+    let identity = [&event.payload["messaging_session_id"], &event.payload["session_uuid"], &dto["messaging_session_id"], &dto["session_uuid"]]
+        .into_iter().find_map(Value::as_str);
     let _guard = CONTACT_WRITES.lock();
     let mut contacts = contacts(hub);
     let session_id = session_id.to_string();
     let mut changed = false;
+    let mut interrupted = Vec::new();
     for contact in &mut contacts {
         if hub.is_local_node(Some(&contact.device_id)) && contact.status == "in_progress"
             && contact.target_session_id.as_deref() == Some(&session_id)
         {
-            contact.status = "completed".into();
+            if let (Some(actual), Some(expected)) = (identity, contact.messaging_session_id.as_deref()) {
+                if actual != expected && !super::ext::session_tools::session_keys(hub, expected).iter().any(|key| key == actual) { continue; }
+            }
+            let reported = hub.store.reply_to(&contact.dispatch_id)?.is_some()
+                || hub.ext.store.state(&format!("pa-review:{}", contact.dispatch_id))?.is_some()
+                || hub.ext.store.tasks(None, 0)?.iter().any(|task| {
+                    let request = &task.payload["pa_dispatch"];
+                    request["dispatch_id"] == contact.dispatch_id && (task.status == "done" || request["review_verdict"] == "pass")
+                });
+            contact.status = if reported { "completed" } else { "interrupted" }.into();
             contact.updated_at_ms = crate::now_ms() as i64;
             record_contact_collab(hub, contact);
+            if !reported {
+                interrupted.push(contact.clone());
+            }
             contact.target_session_id = None;
             changed = true;
         }
     }
     if changed {
         hub.ext.store.set_state(CONTACTS, &json!(contacts))?;
+        for contact in interrupted {
+            super::ext::pa_dispatch::interrupt(hub, &contact.dispatch_id);
+            wake_interrupted_contact(hub, ctx, &contact);
+        }
         crate::cloud_sync::CloudSyncManager::notify_pa_changed(ctx);
     }
     Ok(())
@@ -373,7 +416,7 @@ pub(super) fn refresh_contact(hub: &Hub, ctx: &Ctx, id: &str) {
 }
 
 fn active_contact(contact: &kode_relay_protocol::PaPartnerContact) -> bool {
-    !matches!(contact.status.as_str(), "completed" | "replied" | "rejected" | "expired")
+    !matches!(contact.status.as_str(), "interrupted" | "completed" | "replied" | "rejected" | "expired")
 }
 
 fn workspace_names(rows: &[Value]) -> Vec<String> {
@@ -402,7 +445,11 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
     use kode_relay_protocol::{PaPartnerSummary, PaPartnerTask};
 
     let hub = ctx.node_hub.lock().upgrade();
-    let (_, workspaces) = crate::node_directory::local_workspaces(hub.as_ref());
+    let (_, mut workspaces) = crate::node_directory::local_workspaces(hub.as_ref());
+    if let Some(profile) = hub.as_ref().and_then(|hub| reflection_profile(hub)) {
+        workspaces.retain(|row| row["path"].as_str().is_some_and(|path|
+            std::path::Path::new(path).is_absolute() && !private(&profile, "", "", path)));
+    }
     let mut summary = DeviceStateSummary {
         device_id: device_id.into(),
         online: true,
@@ -443,6 +490,11 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
         }
         totals
     });
+    let profile = reflection_profile(&hub);
+    let visible_workspace = |path: &str| {
+        std::path::Path::new(path).is_absolute() && profile.as_ref().is_none_or(|p| !private(p, "", "", path))
+    };
+    let roster_root = roster.root();
     for bot in roster.bots {
         let main_session_id = online_partner_main(&sessions, &bot.id)
             .and_then(|dto| dto["messaging_session_id"].as_str())
@@ -493,6 +545,10 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
                 ..Default::default()
             });
         }
+        let persona_summary = super::ext::pa_fleet::persona_summary(&bot, &roster_root);
+        let workspaces = bot.authorized_workspaces().filter(|path| visible_workspace(path))
+            .map(str::to_owned).collect();
+        let skill_slugs = bot.skills.iter().map(|skill| skill.slug.clone()).collect();
         summary.partners.push(PaPartnerSummary {
             avatar: bot.avatar.filter(|value| value.len() <= 256 && !value.starts_with("data:")),
             effective_tokens_24h: usage.as_ref().map(|totals| totals.get(&bot.id).copied().unwrap_or(0)),
@@ -505,6 +561,9 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
             main_session_id,
             messaging_node_id: Some(hub.node_id().into()),
             busy_tasks,
+            persona_summary: Some(persona_summary),
+            workspaces,
+            skill_slugs,
         });
     }
     summary.partner_tasks.extend(summary.active_contacts.iter().filter(|contact| {
@@ -1006,15 +1065,42 @@ pub(super) const CHIEF_RULES: &str = concat!(
         "收到 peer_reply 先对照 DoD 初审。漏跑测试、UI 缺真实宿主截图或违反红线时打回返工，达标后精炼汇报。\n"
     );
 
+/// Hard budget for the optional prompt sections. The core (chief rules,
+/// AGENT.md / SOP.md and the partner roster) is never cut by this budget.
+const PA_PROMPT_BUDGET: usize = 6000;
+const PA_ROSTER_LIMIT: usize = 900;
+
+/// Compose a prompt from an inviolable core and budgeted optional sections.
+/// Each section keeps its own cap; a section that no longer fits is dropped
+/// as a whole instead of cutting the core or leaving a heading with no data.
+fn compose_prompt(core: &str, optional: &[(&str, &str, usize)], budget: usize) -> String {
+    let mut prompt = core.to_owned();
+    let mut remaining = budget.saturating_sub(prompt.chars().count());
+    for (heading, data, limit) in optional {
+        let overhead = heading.chars().count() + 2;
+        if remaining <= overhead || *limit == 0 {
+            continue;
+        }
+        let take = (*limit).min(remaining - overhead);
+        let mut section = String::with_capacity(overhead + take);
+        section.push_str(heading);
+        section.push('\n');
+        section.extend(data.chars().take(take));
+        section.push('\n');
+        remaining = remaining.saturating_sub(section.chars().count());
+        prompt.push_str(&section);
+    }
+    prompt
+}
+
 async fn compile_pa_system_prompt(ctx: &Ctx, profile: &PaCognitiveProfile) -> String {
     let mut prompt = String::from(CHIEF_RULES);
     let hub = ctx.node_hub.lock().upgrade();
     if let Some(hub) = hub.as_ref() {
+        // pa_home::prompt already starts with pa_proxy::brief (the global
+        // DecisionPolicy preferences). Do not append preference_brief again.
         prompt.push_str(&super::pa_home::prompt(hub).replace('\0', ""));
         prompt.push('\n');
-    }
-    if let Some(hub)=hub.as_ref(){
-        prompt.push_str(&preference_brief(hub,None).unwrap_or_default());
     }
     let local = device_summary(ctx, hub.as_ref().map_or("pa-local", |hub| hub.node_id()));
     let cloud = crate::cloud_sync::CloudSyncManager::pa_view::<Value>(ctx, "state").await;
@@ -1038,18 +1124,15 @@ async fn compile_pa_system_prompt(ctx: &Ctx, profile: &PaCognitiveProfile) -> St
             "id": proposal.id, "category": proposal.category,
             "evidence": proposal.evidence.chars().take(100).collect::<String>(),
         })).collect::<Vec<_>>();
-    for (heading, data, limit) in [
-        ("隐私范围", json!(profile.private_scopes), 450),
-
-        ("设备与伙伴花名册", json!(roster), 900),
-        ("待拍板提案", json!(proposals), 450),
-    ] {
-        prompt.push_str(heading);
-        prompt.push('\n');
-        prompt.extend(data.to_string().chars().take(limit));
-        prompt.push('\n');
-    }
-    prompt.chars().take(6000).collect()
+    // The roster is core: PA must always know which partners exist, so it is
+    // appended verbatim (with its own cap) rather than budgeted away.
+    prompt.push_str("设备与伙伴花名册\n");
+    prompt.extend(json!(roster).to_string().chars().take(PA_ROSTER_LIMIT));
+    prompt.push('\n');
+    compose_prompt(&prompt, &[
+        ("隐私范围", &json!(profile.private_scopes).to_string(), 450),
+        ("待拍板提案", &json!(proposals).to_string(), 450),
+    ], PA_PROMPT_BUDGET)
 }
 
 async fn apply_runtime(
@@ -1678,6 +1761,42 @@ fn effective_tokens(tokens: &crate::TokensDto) -> u64 {
     tokens.input.saturating_sub(tokens.cached).saturating_add(tokens.output)
 }
 
+fn book_usage(hub: &Hub, session: &str, generations: &[String]) -> bool {
+    let key = format!("pa-usage-booked:{session}");
+    let mut ids: Vec<String> = serde_json::from_value(hub.ext.store.state(&key).ok().flatten().unwrap_or_default()).unwrap_or_default();
+    let mut seen: std::collections::HashSet<_> = ids.iter().cloned().collect();
+    let before = ids.len();
+    ids.extend(generations.iter().filter(|id| seen.insert((*id).clone())).cloned());
+    if before == ids.len() { return false; }
+    ids.drain(..ids.len().saturating_sub(4096));
+    hub.ext.store.set_state(&key, &json!(ids)).is_ok()
+}
+
+/// DSH/ACP turns have no native PTY token tally and may finish without a bus
+/// `message.usage` event. Reconcile their usage from the same `.jsonl` sources
+/// `usage_ledger` ingests, keeping booked `generation_id`s so one turn is
+/// billed into `eval_ledger` exactly once.
+fn usage_ledger_tokens(hub: &Hub, session: &str, runtime: &str, since_ms: u64) -> Option<crate::TokensDto> {
+    let key = format!("pa-usage-booked:{session}");
+    let booked: std::collections::HashSet<String> = serde_json::from_value(
+        hub.ext.store.state(&key).ok().flatten().unwrap_or(json!([])),
+    ).unwrap_or_default();
+    let mut turn = crate::usage_ledger::session_turn_usage(session, since_ms as i64, &booked);
+    if turn.generations.is_empty() && runtime != session {
+        turn = crate::usage_ledger::session_turn_usage(runtime, since_ms as i64, &booked);
+    }
+    if turn.generations.is_empty() {
+        return None;
+    }
+    book_usage(hub, session, &turn.generations);
+    Some(crate::TokensDto {
+        total: turn.usage.total,
+        input: turn.usage.input,
+        output: turn.usage.output,
+        cached: turn.usage.cached,
+    })
+}
+
 /// Accumulated token usage of one published DSH turn. The CLI's usage arrives
 /// with assistant messages; `session.status idle` closes the turn.
 #[derive(Default)]
@@ -1804,7 +1923,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
             }
             if event.r#type == "session.exited" {
-                if let Err(error) = complete_contact(&hub, &ctx, event.session_id) {
+                if let Err(error) = complete_contact(&hub, &ctx, &event) {
                     tracing::warn!(%error, "could not complete PA contact");
                 }
             }
@@ -1849,11 +1968,6 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 // partner chat questions reach the PA pre-review path.
                 chat.observe(&hub, event.session_id, "session.turn_finished", &event.payload, event.ts);
             }
-            if published && event.r#type == "message" && event.payload["role"] == "assistant" {
-                if let Some(usage) = event.payload.get("usage") {
-                    dsh_usage.entry(event.session_id).or_default().add(usage);
-                }
-            }
             let published_turn = published_session.map(|(session, workspace)| {
                 let tokens = turn_finished
                     .then(|| dsh_usage.remove(&event.session_id))
@@ -1880,7 +1994,19 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 user_turns.remove(&event.session_id);
                 continue;
             }
-            let bot_id = if tokens.is_some() || event.payload["role"] == "user" {
+            if published && event.r#type == "message" && event.payload["role"] == "assistant" {
+                if let Some(usage) = event.payload.get("usage") {
+                    let id = [&event.payload["generation_id"], &usage["generation_id"], &event.payload["id"], &event.payload["message_id"]]
+                        .into_iter().find_map(Value::as_str).filter(|id| !id.is_empty());
+                    if id.is_none_or(|id| book_usage(&hub, &session, &[id.to_owned()])) {
+                        dsh_usage.entry(event.session_id).or_default().add(usage);
+                    }
+                }
+            }
+            let detail = tokens.filter(|t| t.total | t.input | t.output | t.cached != 0).or_else(|| turn_finished.then(|| usage_ledger_tokens(
+                &hub, &session, &event.session_id.to_string(), event.ts.saturating_sub(86_400_000),
+            )).flatten());
+            let bot_id = if detail.is_some() || event.payload["role"] == "user" {
                 ctx.runtimes
                     .snapshot(event.session_id)
                     .and_then(|dto| dto["bot_id"].as_str().map(str::to_owned))
@@ -1898,7 +2024,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
             } else {
                 String::new()
             };
-            if let Some(detail) = tokens {
+            if let Some(detail) = detail {
                 let tokens = effective_tokens(&detail);
                 let user_input = user_turns.remove(&event.session_id);
                 let user_turn = turn_finished && user_input.is_some();
@@ -2180,6 +2306,86 @@ done
     }
 
     #[tokio::test]
+    async fn usage_ledger_tokens_reach_eval_ledger_on_published_turn_end() {
+        use std::io::Write;
+        let _guard = crate::usage_ledger::USAGE_DIR_TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let usage_dir = dir.path().join("usage");
+        std::fs::create_dir_all(&usage_dir).unwrap();
+        let previous = std::env::var_os("KODE_USAGE_DIR");
+        std::env::set_var("KODE_USAGE_DIR", &usage_dir);
+        let mut file = std::fs::File::create(usage_dir.join("dsh.jsonl")).unwrap();
+        writeln!(file, "{}", json!({
+            "session_id":"dsh-session-1","local_id":7,"generation_id":"generation-1",
+            "timestamp":crate::now_ms(),"input_tokens":120,"output_tokens":40,
+            "cached_tokens":30,"total_tokens":160,
+        })).unwrap();
+        drop(file);
+
+        let ctx = crate::build_test_ctx(Default::default(), "pa-ledger-test".into());
+        let hub = Hub::open(
+            super::super::Config {
+                node_id: "pa-ledger-test".into(),
+                database: dir.path().join("pa.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        ).unwrap();
+        let publication: crate::runtime::Publication = serde_json::from_value(json!({
+            "runtime":"dsh","boot_id":"pa-ledger-boot","sessions":[{"session_id":"dsh:1:1","dto":{
+                "runtime":"dsh","runtime_backend_key":"dsh:builtin-claude","title":"Partner",
+                "status":"idle","cwd":dir.path(),"session_uuid":"dsh-session-1",
+                "runtime_session_id":"dsh:1:1","bot_id":"bot_builder",
+                "native_process_id":std::process::id()
+            }}]
+        })).unwrap();
+        let id = ctx.runtimes.publish(&ctx, publication).unwrap()["sessions"][0]["id"].as_u64().unwrap();
+        observe(&hub, &ctx);
+        ctx.bus.emit(serde_json::from_value(json!({
+            "session_id":id, "ts":crate::now_ms(), "type":"session.status",
+            "payload":{"status":"idle"}
+        })).unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if load(&hub.store).unwrap().1.eval_ledger.iter()
+                    .any(|entry| entry.session == "dsh-session-1" && entry.tokens > 0) { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }).await.unwrap();
+        let entries = load(&hub.store).unwrap().1.eval_ledger;
+        let entry = entries.iter().find(|entry| entry.session == "dsh-session-1").unwrap();
+        assert_eq!((entry.input_tokens, entry.cached_tokens, entry.output_tokens), (120, 30, 40));
+        assert_eq!(entry.tokens, 130, "effective tokens exclude cached input");
+        assert_eq!(entry.bot_id, "bot_builder");
+        // A bus generation may also arrive in the file before exit.
+        let usage = json!({"input_tokens":11,"output_tokens":4});
+        ctx.bus.emit(crate::EventEnvelope::new(id, "message", json!({
+            "role":"assistant", "generation_id":"generation-2", "usage":usage
+        })));
+        ctx.bus.emit(crate::EventEnvelope::new(id, "session.status", json!({"status":"idle"})));
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while load(&hub.store).unwrap().1.eval_ledger.len() < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        let mut file = std::fs::OpenOptions::new().append(true).open(usage_dir.join("dsh.jsonl")).unwrap();
+        writeln!(file, "{}", json!({"session_id":"dsh-session-1","generation_id":"generation-2",
+            "timestamp":crate::now_ms(),"input_tokens":11,"output_tokens":4})).unwrap();
+        drop(file);
+        // A replay cannot bill the same generation twice.
+        ctx.bus.emit(serde_json::from_value(json!({
+            "session_id":id, "ts":crate::now_ms(), "type":"session.exited", "payload":{}
+        })).unwrap());
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        assert_eq!(load(&hub.store).unwrap().1.eval_ledger.iter()
+            .filter(|entry| entry.session == "dsh-session-1").count(), 2);
+        match previous {
+            Some(value) => std::env::set_var("KODE_USAGE_DIR", value),
+            None => std::env::remove_var("KODE_USAGE_DIR"),
+        }
+    }
+
+    #[tokio::test]
     async fn pa_dod_is_loaded_in_prompt_and_filtered_for_dispatch() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(crate::Config::default(), "pa-dod-test".into());
@@ -2204,9 +2410,34 @@ done
         let prompt = compile_pa_system_prompt(&ctx, &state.profile).await;
         assert!(prompt.contains("Run crate tests"));
         assert!(!prompt.contains("Old Rust rule"));
+        assert!(prompt.contains("设备与伙伴花名册"), "roster is core, never truncated");
+        assert_eq!(prompt.matches("Run crate tests").count(), 1, "policy brief must not be appended twice");
         let brief = preference_brief(&hub, Some("rust")).unwrap();
         assert!(brief.contains("Run crate tests"));
         assert!(!brief.contains("Capture host screenshots"));
+    }
+
+    #[test]
+    fn prompt_sections_keep_core_and_respect_budgets() {
+        let core = format!("{}\nAGENT.md\nSOP.md\n设备与伙伴花名册\n{}", "铁律", "P".repeat(400));
+        let privacy = "X".repeat(200);
+        let proposals = "Y".repeat(200);
+        let optional = [("隐私范围", privacy.as_str(), 450), ("待拍板提案", proposals.as_str(), 450)];
+        let full = compose_prompt(&core, &optional, 6000);
+        assert!(full.starts_with(&core), "chief rules, SOP and roster are never cut");
+        assert!(full.contains("隐私范围\nXXXX"));
+        assert!(full.contains("待拍板提案\nYYYY"));
+
+        let tight = compose_prompt(&core, &optional, core.chars().count() + 20);
+        assert!(tight.starts_with(&core));
+        assert!(tight.contains("隐私范围"));
+        assert!(!tight.contains("待拍板提案"), "lower-priority sections are dropped as a whole");
+        assert!(tight.chars().count() <= core.chars().count() + 20);
+
+        let no_room = compose_prompt(&core, &optional, core.chars().count());
+        assert_eq!(no_room, core);
+        // Even a core over the budget survives: the roster must stay complete.
+        assert_eq!(compose_prompt(&core, &optional, 10), core);
     }
 
     #[test]
