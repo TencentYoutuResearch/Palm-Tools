@@ -2166,3 +2166,130 @@ async fn reverted_cherry_pick_is_not_a_tree_proof() {
     assert!(sh(&repo, &["cherry", "main", &tip]).starts_with("- "));
     assert_eq!(f.worktree(&repo, &path)["cleanable"], false);
 }
+
+/// A worktree-bound child session publishes `cwd` = its linked checkout. Once
+/// DSH settles it as cold (`cold_stamp`), no agent process is left, so that
+/// durable association must not keep a squash-merged worktree `session_online`.
+#[tokio::test]
+async fn settled_cold_dsh_rows_do_not_block_squash_merged_managed_worktrees() {
+    fn new_case(f: &Fixture, repo: &Path, branch: &str, status: Option<&str>) -> PathBuf {
+        let created = create(&f.hub, CreateInput {
+            repo_path: key(repo), branch: Some(branch.into()),
+            merge_policy: Some("mr_only".into()), ..Default::default()
+        }).unwrap();
+        let path = PathBuf::from(created["path"].as_str().unwrap());
+        write(&path, &format!("{}.txt", branch.rsplit_once('/').unwrap().1), branch);
+        commit_all(&path, "feature");
+        if let Some(status) = status {
+            set(&f.hub, SetInput {
+                worktree_path: key(&path), status: Some(status.into()), ..Default::default()
+            }).unwrap();
+        }
+        path
+    }
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let start = head(&repo);
+    let slug = "fixtures/cold-squash";
+    sh(&repo, &["remote", "add", "github", &format!("https://github.com/{slug}.git")]);
+    let cold_none = new_case(&f, &repo, "feat/cold-none", None);
+    let cold_review = new_case(&f, &repo, "feat/cold-review", Some("in_review"));
+    let cold_done = new_case(&f, &repo, "feat/cold-done", Some("done"));
+    let agent_idle = new_case(&f, &repo, "feat/agent-idle", None);
+    let agent_busy = new_case(&f, &repo, "feat/agent-busy", None);
+    let cold_dirty = new_case(&f, &repo, "feat/cold-dirty", None);
+    let branches = ["feat/cold-none", "feat/cold-review", "feat/cold-done", "feat/agent-idle", "feat/agent-busy", "feat/cold-dirty"];
+    // One squash integration commit on the remote default branch holds every
+    // branch's unique change; the primary stays behind and dirty, so it cannot
+    // be fast-forwarded.
+    for branch in branches {
+        write(&repo, &format!("{}.txt", branch.rsplit_once('/').unwrap().1), branch);
+    }
+    commit_all(&repo, "squash all features");
+    let merge = head(&repo);
+    sh(&repo, &["update-ref", "refs/remotes/github/main", &merge]);
+    sh(&repo, &["branch", "--set-upstream-to=github/main", "main"]);
+    sh(&repo, &["reset", "-q", "--hard", &start]);
+    write(&repo, "README.md", "unsaved primary edit");
+    let unmerged = new_case(&f, &repo, "feat/unmerged", Some("done"));
+    write(&unmerged, "unpublished", "never shipped");
+    commit_all(&unmerged, "local only");
+    write(&cold_dirty, "unsaved", "keep me");
+
+    let mut prs = vec![];
+    for (number, path) in [&cold_none, &cold_review, &cold_done, &agent_idle, &agent_busy, &cold_dirty].iter().enumerate() {
+        prs.push(json!({
+            "state": "MERGED", "number": number + 1, "baseRefName": "main",
+            "headRefOid": head(path), "mergeCommit": {"oid": merge},
+            "commits": {"totalCount": 2}
+        }));
+    }
+    github::seed(slug, prs);
+
+    let cold = |id: &str, cwd: &Path| json!({
+        "session_id": id, "events": [],
+        "dto": {"status": "idle", "cwd": key(cwd), "cold_stamp": format!("stamp-{id}"), "title": "Idle worker"}
+    });
+    let publication = serde_json::from_value(json!({
+        "runtime": "dsh", "boot_id": "worktree-test",
+        "sessions": [
+            cold("cold-worker-1", &cold_none),
+            cold("cold-worker-2", &cold_review),
+            cold("cold-worker-3", &cold_done),
+            cold("cold-worker-4", &cold_dirty),
+            cold("cold-worker-5", &unmerged),
+            {"session_id": "parked-agent", "events": [],
+                "dto": {"status": "idle", "cwd": key(&agent_idle), "title": "Parked agent"}},
+            {"session_id": "busy-agent", "events": [],
+                "dto": {"status": "busy", "cwd": key(&agent_busy), "title": "Busy agent"}}
+        ]
+    })).unwrap();
+    f._ctx.runtimes.publish(&f._ctx, publication).unwrap();
+
+    let primary = &f.scan(&repo)["repositories"][0]["primary"];
+    assert_eq!(primary["dirty"], true, "{primary}");
+    assert!(primary["behind_upstream"].as_u64().unwrap_or(0) > 0, "{primary}");
+    for (path, status) in [(&cold_none, None), (&cold_review, Some("in_review")), (&cold_done, Some("done"))] {
+        let w = f.worktree(&repo, path);
+        assert_eq!(w["is_kode_managed"], true, "{w}");
+        assert_eq!(w["status"], json!(status), "{w}");
+        assert_eq!(w["merge_evidence"]["source"], "github_pr_squash", "{w}");
+        assert_eq!(w["lifecycle"], "merged_pending_sync", "{w}");
+        assert_eq!(w["session_online"], false, "{w}");
+        assert_eq!(w["dirty"], false, "{w}");
+        assert_eq!(w["unpushed_count"], 0, "{w}");
+        assert_eq!(w["cleanable"], true, "{w}");
+    }
+    // A live agent (parked or busy) still pins its checkout.
+    for path in [&agent_idle, &agent_busy] {
+        let w = f.worktree(&repo, path);
+        assert_eq!(w["session_online"], true, "{w}");
+        assert_eq!(w["cleanable"], false, "{w}");
+        assert_eq!(cleanup(&f.hub, CleanupInput { worktree_path: Some(key(path)), ..Default::default() })
+            .unwrap()["skipped"][0]["reason"], "session_online");
+    }
+    let dirty = f.worktree(&repo, &cold_dirty);
+    assert_eq!(dirty["dirty"], true, "{dirty}");
+    assert_eq!(dirty["cleanable"], false, "{dirty}");
+    assert_eq!(cleanup(&f.hub, CleanupInput { worktree_path: Some(key(&cold_dirty)), ..Default::default() })
+        .unwrap()["skipped"][0]["reason"], "dirty");
+    let unmerged_w = f.worktree(&repo, &unmerged);
+    assert_eq!(unmerged_w["session_online"], false, "{unmerged_w}");
+    assert!(unmerged_w["merge_evidence"].is_null(), "{unmerged_w}");
+    assert_eq!(unmerged_w["cleanable"], false, "{unmerged_w}");
+    let refused = cleanup(&f.hub, CleanupInput { worktree_path: Some(key(&unmerged)), ..Default::default() }).unwrap();
+    assert!(refused["removed"].as_array().unwrap().is_empty(), "{refused}");
+    let reason = refused["skipped"][0]["reason"].as_str().unwrap_or_default();
+    assert!(reason == "unpushed" || reason.starts_with("not_merged:"), "{refused}");
+
+    // Both the explicit cleanup and the TTL pass can now reclaim them.
+    let removed = cleanup(&f.hub, CleanupInput { worktree_path: Some(key(&cold_none)), ..Default::default() }).unwrap();
+    assert_eq!(removed["removed"][0]["path"], key(&cold_none).as_str(), "{removed}");
+    assert!(!cold_none.exists());
+    let pass = maintain(&f.hub, now() + 73 * 3_600_000).unwrap();
+    let reclaimed: Vec<&str> = pass["removed"].as_array().unwrap().iter()
+        .filter_map(|row| row["path"].as_str()).collect();
+    assert!(reclaimed.contains(&key(&cold_review).as_str()), "{pass}");
+    assert!(reclaimed.contains(&key(&cold_done).as_str()), "{pass}");
+    assert!(agent_idle.exists() && agent_busy.exists() && cold_dirty.exists() && unmerged.exists(), "{pass}");
+}
