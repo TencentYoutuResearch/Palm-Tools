@@ -302,10 +302,13 @@ test('BotsNest mounts aligned card DOM, data-bot-state, data-selected, and syncs
   }
 })
 
-test('selection is independent of activity and avatar motion', () => {
+test('restored sidebar delegating purple ring, transparent high-contrast 180° stream, and selected tab prominence', () => {
   assert.doesNotMatch(stylesSource, /@property --kode-aura-angle|kode-aura-orbit-|kode-aura-breathe-/, 'removes main-thread @property angle repaints and legacy cubic-bezier/ease-in-out orbits')
-  assert.doesNotMatch(stylesSource, /kode-bot-outer-aura|kode-bot-pointer-(?:main|ghost):url|translate3d\(4px,0,0\)/, 'no oversized outer aura, no SVG crescent arrow, no 4px lifted card')
-  assert.match(stylesSource, /\.kode-bots-list\.is-sections\{padding:4px 16px 6px 10px;gap:8px\}/)
+  assert.doesNotMatch(stylesSource, /kode-bot-outer-aura|kode-bot-pointer-(?:main|ghost):url|kode-bot-ring-breathe/, 'no legacy outer-aura class, SVG crescent arrow, or washout ring-breathe')
+  assert.match(stylesSource, /\.kode-bots-list\.is-sections\{padding:4px 19px 6px 7px;gap:8px\}/)
+  assert.match(stylesSource, /\.kode-bot-line\{overflow:visible;border-radius:10px;corner-shape:round;transition:transform 150ms cubic-bezier\(\.2,\.8,\.2,1\)\}/)
+  assert.match(stylesSource, /\.kode-bot-line:not\(\[data-selected=true\]\)\[data-bot-state=running\]>\.kode-bot-row\{border-color:rgba\(100,142,204,\.32\)\}/)
+  assert.match(stylesSource, /\.kode-bot-line:not\(\[data-selected=true\]\)\[data-bot-state=delegating\]>\.kode-bot-row\{border-color:rgba\(147,121,191,\.38\)\}/)
   assert.match(stylesSource, /\.kode-agent-avatar:is\(\[data-avatar-state=running\],\[data-avatar-state=delegating\]\)>\.kode-agent-avatar-face::before\{background:var\(--kode-avatar-conic\);will-change:transform;animation:kode-aura-gpu-spin 2990ms linear infinite\}/)
   assert.doesNotMatch(stylesSource, /@keyframes kode-aura-[^{]*\{[^}]*background-position/, 'no aura keyframe animates background-position on the main thread')
   assert.match(stylesSource, /@keyframes kode-aura-gpu-spin\{from\{transform:rotate\(35deg\) translateZ\(0\)\}to\{transform:rotate\(395deg\) translateZ\(0\)\}\}/)
@@ -331,30 +334,34 @@ test('selection is independent of activity and avatar motion', () => {
   assert.match(stylesSource, /\.kode-bots-activity-dot\[data-status=awaiting\]\{background:#f0bd55;animation:kode-beacon-double-dot 2000ms ease-in-out infinite\}/)
   assert.match(stylesSource, /\.kode-bots-activity-dot\[data-status=done\]\{background:#65c799;animation:kode-serene-twinkle-dot 3600ms ease-in-out infinite\}/)
   assert.match(stylesSource, /\.kode-bot-line:has\(>\.kode-bot-row>\.kode-bot-open:focus-visible\)\{[^}]*outline-offset:1px\}/)
-  // Working blue ring: tight inner rim, zero outer growth, 180° point-symmetric GPU stream, wash and breathe.
-  assert.match(stylesSource, /\.kode-bot-work-ring\{[^}]*position:absolute;inset:0;z-index:3;box-sizing:border-box;padding:1\.75px;border-radius:inherit/)
+  // Working rings: running (Cobalt Blue) vs delegating (Iris Violet), transparent base for full 180° trough-to-crest contrast, wash at z-index:0 with no unidirectional card sweep.
+  assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=running\]\{--kode-bot-ring-base:[^;]*#4176e6[^;]*;--kode-bot-ring-glint:#93c5fd;--kode-bot-ring-stream:linear-gradient\(90deg,rgba\(59,113,232,0\.369\)/)
+  assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bot-line\[data-bot-state=running\]\{--kode-bot-ring-base:#5596ff;--kode-bot-ring-glint:#cfe3ff;--kode-bot-ring-stream:linear-gradient\(90deg,rgba\(85,150,255,0\.369\)/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=delegating\]\{--kode-bot-ring-base:#7c3aed;--kode-bot-ring-glint:#ddd6fe;--kode-bot-ring-stream:linear-gradient\(90deg,rgba\(124,58,237,0\.369\)/)
+  assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bot-line\[data-bot-state=delegating\]\{--kode-bot-ring-base:#a78bfa;--kode-bot-ring-glint:#f5f3ff;--kode-bot-ring-stream:linear-gradient\(90deg,rgba\(167,139,250,0\.369\)/)
+  assert.match(stylesSource, /\.kode-bot-work-ring\{[^}]*position:absolute;inset:0;z-index:3;box-sizing:border-box;padding:1\.75px;border-radius:inherit[^}]*background:transparent;/)
   assert.match(stylesSource, /\.kode-bot-work-ring\{[^}]*mask:linear-gradient\(#000 0 0\) content-box,linear-gradient\(#000 0 0\);mask-composite:exclude/)
-  assert.match(stylesSource, /\.kode-bot-work-ring\{[^}]*animation:kode-bot-ring-breathe 2600ms ease-in-out infinite\}/)
-  assert.match(stylesSource, /@keyframes kode-bot-ring-breathe\{0%,100%\{opacity:\.84\}50%\{opacity:1\}\}/)
-  assert.match(stylesSource, /\.kode-bot-work-wash\{[^}]*position:absolute;inset:0;z-index:2;[^}]*background-image:var\(--kode-bot-ring-wash-base\)/)
-  assert.match(stylesSource, /\.kode-bot-work-wash::before\{[^}]*animation:kode-aura-wash-260 2600ms linear infinite\}/)
+  assert.doesNotMatch(stylesSource, /^\.kode-bot-work-ring\{[^}]*(?:background:var\(--kode-bot-ring-base\)|box-shadow:inset)/m, 'working ring keeps transparent base without solid washout or inset glint')
+  assert.match(stylesSource, /\.kode-bot-work-wash\{position:absolute;inset:0;z-index:0;border-radius:inherit;corner-shape:round;pointer-events:none;background:none\}/)
+  assert.doesNotMatch(stylesSource, /\.kode-bot-work-wash::before/, 'no unidirectional sweep overlay covering the card face')
+  assert.doesNotMatch(stylesSource, /--kode-bot-ring-wash-base/, 'no asymmetric bottom-heavy wash gradient')
   assert.match(stylesSource, /\.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\) \.kode-bot-work-ring::before[^}]*animation:kode-aura-stream-260 2600ms linear infinite\}/)
   assert.match(stylesSource, /\.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\) \.kode-bot-work-ring::after\{transform:rotate\(180deg\);animation-name:kode-aura-stream-260-rev\}/)
   assert.doesNotMatch(stylesSource, /@keyframes kode-bot-ring[^{]*\{[^}]*background-position/, 'working ring never repaints background-position on the main thread')
-  assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bot-line:is\(\[data-bot-state=running\],\[data-bot-state=delegating\]\)[^}]*--kode-bot-ring-stream:linear-gradient\(90deg,rgba\(85,150,255/)
   // Non-working activity states keep their original keyframes on the same tight rim.
   assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=awaiting\] \.kode-bot-work-ring\{[^}]*animation:kode-beacon-double 2000ms ease-in-out infinite\}/)
-  assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=awaiting\] \.kode-bot-work-wash\{[^}]*animation:kode-beacon-glow-echo 2000ms ease-in-out infinite\}/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=awaiting\]>\.kode-bot-work-wash\{[^}]*animation:kode-beacon-glow-echo 2000ms ease-in-out infinite\}/)
   assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=done\] \.kode-bot-work-ring\{[^}]*animation:kode-serene-twinkle 3600ms cubic-bezier\(\.45,\.05,\.55,\.95\) infinite\}/)
-  // Original arrow/pill motion, on v2's flat clip-path (no 4px shift, no crescent art).
+  // Restored selected tab prominence: GPU 4px protrusion, z-index:4, light/dark lift shadow, flush full-height right spine bar and external ▶ pointer.
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]\{[^}]*--kode-selection-lift:0 4px 14px rgba\(15,23,42,\.12\),0 1px 3px rgba\(15,23,42,\.07\);z-index:4;transform:translate3d\(4px,0,0\)\}/)
+  assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bot-line\[data-selected=true\]\{[^}]*--kode-selection-lift:0 5px 16px rgba\(0,0,0,\.36\),0 1px 3px rgba\(0,0,0,\.24\)\}/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]>\.kode-bot-row\{color:var\(--dsw-alias-label-primary\);border-color:var\(--kode-selection-rim\);box-shadow:var\(--kode-selection-lift\)\}/)
+  assert.match(stylesSource, /\.kode-bot-row\.is-selected::after\{content:"";position:absolute;right:0;top:0;bottom:0;width:3px;border-radius:0;/)
   assert.match(stylesSource, /@keyframes kode-bot-pointer-main\{0%,18%,100%\{transform:translate3d\(0,-50%,0\)\}46%,56%\{transform:translate3d\(1\.75px,-50%,0\)\}\}/)
   assert.match(stylesSource, /@keyframes kode-bot-pointer-ghost\{0%,14%\{transform:translate3d\(0,-50%,0\) scaleY\(\.96\);opacity:0\}38%\{transform:translate3d\(1\.3px,-50%,0\) scaleY\(1\);opacity:\.38\}78%,100%\{transform:translate3d\(3px,-50%,0\) scaleY\(1\.03\);opacity:0\}\}/)
-  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]::before\{[^}]*animation:kode-bot-pointer-ghost 2200ms cubic-bezier\(\.28,\.08,\.28,1\) infinite/)
-  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]::after\{[^}]*animation:kode-bot-pointer-main 2200ms cubic-bezier\(\.42,\.04,\.32,1\) infinite,kode-bot-arrow-appear 200ms ease-out both/)
-  assert.match(stylesSource, /\.kode-bot-row\.is-selected::after\{[^}]*animation:kode-bot-pill-breathe 2200ms ease-in-out infinite,kode-bot-pill-appear 200ms ease-out both/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]::before\{[^}]*left:calc\(100% \+ 4px\);[^}]*animation:kode-bot-pointer-ghost 2200ms cubic-bezier\(\.28,\.08,\.28,1\) infinite/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]::after\{[^}]*left:calc\(100% \+ 4px\);[^}]*animation:kode-bot-pointer-main 2200ms cubic-bezier\(\.42,\.04,\.32,1\) infinite,kode-bot-arrow-appear 200ms ease-out both/)
   assert.match(stylesSource, /@keyframes kode-bot-arrow-appear\{from\{opacity:0\}to\{opacity:1\}\}/)
-  assert.match(stylesSource, /@keyframes kode-bot-pill-appear\{from\{transform:scaleY\(\.55\)\}to\{transform:scaleY\(1\)\}\}/)
-  assert.match(stylesSource, /@keyframes kode-bot-pill-breathe\{0%,100%\{opacity:\.82\}50%\{opacity:1\}\}/)
   // Restored hover / active / transition motion.
   assert.match(stylesSource, /\.kode-bot-line>\.kode-bot-row\{[^}]*transition:background 150ms ease,border-color 150ms ease,box-shadow 150ms ease,filter 150ms ease\}/)
   assert.match(stylesSource, /\.kode-bot-item\.has-banner\.is-image\.is-selected:hover::before\{opacity:\.94\}/)
@@ -363,16 +370,11 @@ test('selection is independent of activity and avatar motion', () => {
   assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]:hover \.kode-bot-row\.is-selected::after\{filter:brightness\(1\.12\)\}/)
   assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]:hover::after\{filter:brightness\(1\.12\)\}/)
   // Motion guards cover every restored layer.
-  assert.match(stylesSource, /\.kode-motion-paused \.kode-bot-work-ring,[\s\S]*?\.kode-motion-paused \.kode-bot-row\.is-selected::after\{animation-play-state:paused !important\}/)
+  assert.match(stylesSource, /\.kode-motion-paused \.kode-bot-work-ring,[\s\S]*?\.kode-motion-paused \.kode-bot-line\[data-selected=true\]::after\{animation-play-state:paused !important\}/)
   assert.match(stylesSource, /@media\(prefers-reduced-motion:reduce\)\{\.kode-bot-work-ring,\.kode-bot-work-ring::before,[\s\S]*?\.kode-bot-line\[data-selected=true\]::before\{opacity:0 !important\}/)
-  // Avatar-frame cues: expanded cards keep the status ring, notch it for the dot and tint the frame halo.
-  assert.doesNotMatch(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar>\.kode-agent-avatar-face\{display:none/)
-  assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar\[data-avatar-state=idle\]>\.kode-agent-avatar-face\{display:none;animation:none\}/)
-  assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar\[data-avatar-state=idle\]>\.kode-agent-avatar-face::before\{content:none;animation:none\}/)
-  assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar:not\(\[data-avatar-state=idle\]\)>\.kode-agent-avatar-face\{[^}]*radial-gradient/)
-  assert.match(stylesSource, /\.kode-bot-line:not\(\[data-selected=true\]\):is\(\[data-bot-state=running\],\[data-bot-state=delegating\],\[data-bot-state=awaiting\],\[data-bot-state=done\],\[data-bot-state=failed\]\) \.kode-bot-avatar-frame\{box-shadow:[^}]*color-mix\(in srgb,var\(--kode-bot-ring-base\) 38%,transparent\)\}/)
-  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\] \.kode-bot-avatar-frame\{box-shadow:[^}]*color-mix\(in srgb,var\(--kode-bot-ring-base,transparent\) 45%,transparent\)\}/)
-  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]:hover \.kode-bot-avatar-frame\{box-shadow:[^}]*0 3px 9px/)
+  // Expanded cards hide inner .kode-agent-avatar-face so it never fights the card border ring, while preserving the corner status dot.
+  assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar>\.kode-agent-avatar-face\{display:none;animation:none\}/)
+  assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar>\.kode-agent-avatar-face::before\{content:none;animation:none\}/)
 })
 
 const CHROME_PATH = resolveChrome()
@@ -530,45 +532,67 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
       return res.result.value
     }
 
-    const ringInkByTheme = []
+    const runningStreamByTheme = []
+    const delegatingStreamByTheme = []
     for (const dark of [true, false]) {
       const cards = await evalJs(`(() => {
         document.body.toggleAttribute('data-ds-dark-theme', ${dark})
+        document.body.offsetHeight
+        for (const a of document.getAnimations()) if ('transitionProperty' in a) a.finish()
+        const sidebarRect = document.querySelector('.sidebar').getBoundingClientRect()
         return [...document.querySelectorAll('.is-sections > .kode-bot-line')].map(line => {
           const row = line.querySelector('.kode-bot-row'), rect = row.getBoundingClientRect()
+          const lineCs = getComputedStyle(line)
           const arrow = getComputedStyle(line, '::after'), ghost = getComputedStyle(line, '::before'), bar = getComputedStyle(row, '::after')
           return { arrow: [arrow.width, arrow.height, arrow.backgroundColor, parseFloat(arrow.left) - rect.width],
+            arrowRightInsideSidebar: rect.right + parseFloat(arrow.left) - rect.width + parseFloat(arrow.width) <= sidebarRect.right,
             arrowAnim: arrow.animationName, ghostAnim: ghost.animationName, barAnim: bar.animationName,
             bar: [bar.width, bar.top, bar.bottom, bar.right, bar.backgroundColor], padding: getComputedStyle(row).paddingRight,
-            transform: getComputedStyle(line).transform, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
-            shadow: getComputedStyle(row).boxShadow, radius: getComputedStyle(row).borderRadius,
+            transform: lineCs.transform, zIndex: lineCs.zIndex, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
+            height: rect.height, shadow: getComputedStyle(row).boxShadow, radius: getComputedStyle(row).borderRadius,
+            ringBaseVar: lineCs.getPropertyValue('--kode-bot-ring-base').trim(),
+            ringStreamVar: lineCs.getPropertyValue('--kode-bot-ring-stream').trim(),
             ring: (() => {
               const el = line.querySelector('.kode-bot-work-ring')
               if (!el) return null
               const r = el.getBoundingClientRect(), cs = getComputedStyle(el)
               const wash = line.querySelector('.kode-bot-work-wash'), wcs = getComputedStyle(wash)
+              const wbcs = getComputedStyle(wash, '::before')
+              const bcs = getComputedStyle(el, '::before'), acs = getComputedStyle(el, '::after')
               return { left: r.left, right: r.right, top: r.top, bottom: r.bottom,
                 radius: cs.borderRadius, padding: cs.paddingTop, position: cs.position, zIndex: cs.zIndex,
-                pointerEvents: cs.pointerEvents, background: cs.backgroundColor, animation: cs.animationName,
-                washAnimation: wcs.animationName, washBeforeAnim: getComputedStyle(wash, '::before').animationName,
-                beforeAnim: getComputedStyle(el, '::before').animationName,
-                afterAnim: getComputedStyle(el, '::after').animationName }
+                pointerEvents: cs.pointerEvents, background: cs.backgroundColor, boxShadow: cs.boxShadow, animation: cs.animationName,
+                washZIndex: wcs.zIndex, washBgImage: wcs.backgroundImage, washBoxShadow: wcs.boxShadow,
+                washAnimation: wcs.animationName, washBeforeContent: wbcs.content, washBeforeAnim: wbcs.animationName,
+                beforeAnim: bcs.animationName, beforeBgImage: bcs.backgroundImage,
+                afterAnim: acs.animationName, afterBgImage: acs.backgroundImage }
             })(),
             decoration: [getComputedStyle(line, '::before'), getComputedStyle(line, '::after'), getComputedStyle(row, '::after')].map(s => s.content) }
         })
       })()`)
       assert.equal(cards.length, 5)
-      const ringInk = []
+      const unselectedLeft = cards[1].left
+      const unselectedRight = cards[1].right
       for (const [index, card] of cards.entries()) {
-        assert.equal(card.left, cards[0].left)
-        assert.equal(card.right, cards[0].right)
+        const selected = index % 2 === 0
+        assert.equal(card.height, 50, 'row height stays strictly fixed at 50px regardless of selection')
+        assert.equal(card.left, selected ? unselectedLeft + 4 : unselectedLeft, 'selected cards protrude +4px via GPU transform')
+        assert.equal(card.right, selected ? unselectedRight + 4 : unselectedRight, 'selected cards preserve exact width with +4px shift')
         if (index) assert.equal(card.top - cards[index - 1].bottom, 8)
-        const marker = index % 2 === 0 ? '""' : 'none'
-        assert.deepEqual(card.decoration, [marker, marker, marker], 'selected cards carry the ghost arrow, flat arrow and pill')
+        const marker = selected ? '""' : 'none'
+        assert.deepEqual(card.decoration, [marker, marker, marker], 'selected cards carry the ghost arrow, flat arrow and flush spine bar')
         assert.equal(card.radius, '10px')
-        assert.equal(card.shadow, 'none')
-        assert.equal(card.transform, 'none')
         assert.equal(card.padding, '14px')
+        if (selected) {
+          assert.equal(card.transform, 'matrix(1, 0, 0, 1, 4, 0)', 'selected card uses GPU translate3d(4px, 0, 0)')
+          assert.equal(card.zIndex, '4', 'selected card elevates to z-index:4')
+          assert.notEqual(card.shadow, 'none', 'selected card restores elevation box-shadow')
+          assert.match(card.shadow, dark ? /0px 5px 16px/ : /0px 4px 14px/, `${dark ? 'dark' : 'light'} selected card uses restored elevation shadow`)
+          assert.equal(card.arrowRightInsideSidebar, true, 'external pointer stays unclipped inside sidebar padding')
+        } else {
+          assert.equal(card.transform, 'none')
+          assert.equal(card.shadow, 'none')
+        }
         const state = ['running', 'delegating', 'awaiting', 'done', 'idle'][index]
         if (state !== 'idle') {
           assert.ok(card.ring, `card ${index} (${state}) shows its activity ring`)
@@ -578,14 +602,30 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
           assert.equal(card.ring.position, 'absolute')
           assert.equal(card.ring.zIndex, '3')
           assert.equal(card.ring.pointerEvents, 'none')
+          assert.equal(card.ring.washZIndex, '0', `${state} wash sits at z-index:0 behind .kode-bot-row`)
+          assert.equal(card.ring.washBgImage, 'none', `${state} wash omits bottom-heavy linear-gradient`)
+          assert.equal(card.ring.washBeforeContent, 'none', `${state} wash omits unidirectional card-face sweep`)
           if (state === 'running' || state === 'delegating') {
             assert.equal(card.ring.beforeAnim, 'kode-aura-stream-260')
             assert.equal(card.ring.afterAnim, 'kode-aura-stream-260-rev')
-            assert.equal(card.ring.animation, 'kode-bot-ring-breathe')
-            assert.equal(card.ring.washBeforeAnim, 'kode-aura-wash-260')
-            const rgb = card.ring.background.match(/[\d.]+/g).map(Number)
-            assert.ok(rgb[2] > rgb[0], `card ${index} ring is blue in ${dark ? 'dark' : 'light'} theme`)
-            ringInk.push(card.ring.background)
+            assert.equal(card.ring.animation, 'none', `${state} ring omits washout breathe animation`)
+            assert.equal(card.ring.background, 'rgba(0, 0, 0, 0)', `${state} ring keeps transparent base so 180° stream keeps full contrast`)
+            assert.equal(card.ring.boxShadow, 'none', `${state} ring omits inset glint washout`)
+            assert.equal(card.ring.washBeforeAnim, 'none', `${state} wash omits kode-aura-wash-260`)
+            assert.equal(card.ring.beforeBgImage, card.ring.afterBgImage, `${state} top & bottom half streams use identical symmetric wave`)
+            const stops = [...card.ring.beforeBgImage.matchAll(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/g)]
+            assert.ok(stops.length >= 17, `${state} stream defines smooth multi-stop sine wave`)
+            const alphas = stops.map(m => (m[4] === undefined ? 1 : Number(m[4])))
+            assert.ok(Math.max(...alphas) - Math.min(...alphas) >= 0.55, `${state} stream preserves high trough-to-crest contrast (${Math.min(...alphas)}..${Math.max(...alphas)})`)
+            const peak = stops[Math.floor(stops.length / 2)]
+            const [r, g, b] = [Number(peak[1]), Number(peak[2]), Number(peak[3])]
+            if (state === 'running') {
+              assert.ok(b > g && g > r, `running stream is Cobalt Blue in ${dark ? 'dark' : 'light'} theme (peak rgb=${r},${g},${b})`)
+              runningStreamByTheme.push(card.ring.beforeBgImage)
+            } else {
+              assert.ok(b > r && r > g, `delegating stream is Iris Violet in ${dark ? 'dark' : 'light'} theme (peak rgb=${r},${g},${b})`)
+              delegatingStreamByTheme.push(card.ring.beforeBgImage)
+            }
           } else if (state === 'awaiting') {
             assert.equal(card.ring.animation, 'kode-beacon-double')
             assert.equal(card.ring.washAnimation, 'kode-beacon-glow-echo')
@@ -593,23 +633,22 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
             assert.equal(card.ring.animation, 'kode-serene-twinkle')
           }
         } else assert.equal(card.ring, null, 'idle card stays clean')
-        if (index % 2 === 0) {
+        if (selected) {
           assert.equal(card.ghostAnim, 'kode-bot-pointer-ghost', 'restored ghost arrow animation')
           assert.equal(card.arrowAnim, 'kode-bot-pointer-main, kode-bot-arrow-appear', 'restored ▶ nudge + appear animation')
-          assert.equal(card.barAnim, 'kode-bot-pill-breathe, kode-bot-pill-appear', 'restored pill breathe + appear animation')
-          const ink = dark ? 'rgb(241, 245, 255)' : 'rgb(37, 99, 235)'
-          assert.deepEqual(card.arrow, ['6.5px', '15px', ink, 4.5])
-          assert.deepEqual(card.bar, ['3px', '10px', '10px', '3px', ink])
+          assert.equal(card.barAnim, 'none', 'flush right spine bar stays crisp and steady')
+          const ink = dark ? 'rgb(238, 242, 250)' : 'rgb(24, 34, 53)'
+          assert.deepEqual(card.arrow, ['6.5px', '15px', ink, 4])
+          assert.deepEqual(card.bar, ['3px', '0px', '0px', '0px', ink])
           assert.ok(card.arrow[3] > 1.75, 'centered arrow sits outside the 1.75px ring')
-          assert.ok(parseFloat(card.bar[3]) - 1.75 >= 1, 'right-edge selection pill stays clear of the ring')
         }
       }
-      // The first two cards are adjacent working cards: both rims must keep the full 8px gap.
+      // The first two cards are adjacent working cards: both rims keep the full 8px gap and distinct hues.
       assert.equal(cards[1].ring.top - cards[0].ring.bottom, 8)
-      assert.equal(ringInk[0], ringInk[1], 'both working states share one blue ring ink')
-      ringInkByTheme.push(ringInk[0])
+      assert.notEqual(cards[0].ring.beforeBgImage, cards[1].ring.beforeBgImage, 'running (blue) and delegating (purple) streams are visually distinct')
     }
-    assert.notEqual(ringInkByTheme[0], ringInkByTheme[1], 'the ring ink is tuned for light and dark themes')
+    assert.notEqual(runningStreamByTheme[0], runningStreamByTheme[1], 'running ring stream is tuned for light and dark themes')
+    assert.notEqual(delegatingStreamByTheme[0], delegatingStreamByTheme[1], 'delegating ring stream is tuned for light and dark themes')
 
     const sampleMotion = () => evalJs(`(() => {
       const read = (el, pseudo) => {
@@ -695,7 +734,7 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
       assert.equal(m0[key].animationName, 'none', `${key} has no animation`)
     }
 
-    // 2b. Expanded cards keep BOTH the card aura and the avatar status ring, with the corner dot notched in.
+    // 2b. Expanded cards hide the inner avatar face ring (avoiding eccentric dual rings) while preserving the notched corner dot.
     const cardAvatarAudit = await evalJs(`(() => {
       const ids = ['running-sel', 'delegating', 'awaiting-sel', 'done'];
       const entries = Object.fromEntries(ids.map(id => {
@@ -706,7 +745,6 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
         const dot = av.querySelector('.kode-agent-avatar-dot');
         const rr = row.getBoundingClientRect();
         const ar = art.getBoundingClientRect();
-        const fr = face.getBoundingClientRect();
         const dr = dot.getBoundingClientRect();
         const fcs = getComputedStyle(face);
         const fbcs = getComputedStyle(face, '::before');
@@ -718,11 +756,6 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
           faceAnim: fcs.animationName,
           faceBeforeContent: fbcs.content,
           faceBeforeAnim: fbcs.animationName,
-          faceWidth: fr.width,
-          faceHeight: fr.height,
-          faceRunningAnims: face.getAnimations().length,
-          faceHasNotch: (fcs.maskImage || fcs.webkitMaskImage || '').includes('radial-gradient'),
-          frameShadow: getComputedStyle(row.querySelector('.kode-bot-avatar-frame')).boxShadow,
           artHasNotch: (acs.maskImage || acs.webkitMaskImage || '').includes('radial-gradient'),
           dotDisplay: dcs.display,
           dotAnim: dcs.animationName,
@@ -741,7 +774,6 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
           dotOnAvatarCorner: dr.right >= ar.right - 0.5 && dr.bottom >= ar.bottom - 0.5 && dr.left < ar.right && dr.top < ar.bottom,
         }];
       }));
-      entries.idleFrameShadow = getComputedStyle(document.querySelector('#line-idle-sel .kode-bot-avatar-frame')).boxShadow;
       return entries;
     })()`)
 
@@ -751,23 +783,12 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
       'awaiting-sel': { anim: 'kode-beacon-double-dot', dur: '2s' },
       done: { anim: 'kode-serene-twinkle-dot', dur: '3.6s' },
     }
-    const expectedCardFaceMotion = {
-      'running-sel': { faceAnim: 'none', beforeContent: '""', beforeAnim: 'kode-aura-gpu-spin' },
-      delegating: { faceAnim: 'none', beforeContent: '""', beforeAnim: 'kode-aura-gpu-spin' },
-      'awaiting-sel': { faceAnim: 'kode-beacon-double', beforeContent: 'none', beforeAnim: 'none' },
-      done: { faceAnim: 'none', beforeContent: '""', beforeAnim: 'kode-serene-twinkle' },
-    }
     for (const id of ['running-sel', 'delegating', 'awaiting-sel', 'done']) {
       const item = cardAvatarAudit[id]
-      assert.equal(item.faceDisplay, 'block', `${id} expanded card restores its avatar status ring`)
-      assert.equal(item.faceAnim, expectedCardFaceMotion[id].faceAnim, `${id} avatar ring keeps its original animation`)
-      assert.equal(item.faceBeforeContent, expectedCardFaceMotion[id].beforeContent, `${id} avatar ring ::before layer matches the state`)
-      assert.equal(item.faceBeforeAnim, expectedCardFaceMotion[id].beforeAnim, `${id} avatar ring ::before keeps the original motion`)
-      assert.ok(item.faceWidth > 32 && item.faceHeight > 32, `${id} restored avatar ring surrounds the 32px artwork`)
-      assert.ok(item.faceRunningAnims >= 1 || item.faceBeforeAnim !== 'none', `${id} restored avatar ring has an active CSS animation`)
-      assert.equal(item.faceHasNotch, true, `${id} avatar ring notches around the corner status dot`)
-      assert.match(item.frameShadow, /0px 0px 0px 1px$/, `${id} avatar frame carries its status halo`)
-      assert.notEqual(item.frameShadow, cardAvatarAudit.idleFrameShadow, `${id} avatar frame halo is tinted, not the idle frame`)
+      assert.equal(item.faceDisplay, 'none', `${id} expanded card hides inner avatar orbit ring to avoid dual-ring clutter`)
+      assert.equal(item.faceAnim, 'none', `${id} hidden avatar face disables face animation`)
+      assert.equal(item.faceBeforeContent, 'none', `${id} hidden avatar face disables ::before conic layer`)
+      assert.equal(item.faceBeforeAnim, 'none', `${id} hidden avatar face disables ::before animation`)
       assert.equal(item.artHasNotch, true, `${id} expanded card avatar artwork preserves corner radial notch mask`)
       assert.notEqual(item.dotDisplay, 'none', `${id} expanded card keeps corner status dot visible`)
       assert.equal(item.dotAnim, expectedCardDotMotion[id].anim, `${id} expanded card corner status dot enables Plan A animation`)
@@ -804,15 +825,11 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
         botsDone: read('#bots-dot-done'),
         pausedCardDot: read('#card-av-paused-del > .kode-agent-avatar-dot'),
         pausedCardDotBefore: read('#card-av-paused-del > .kode-agent-avatar-dot', '::before'),
-        pausedCardFace: read('#card-av-paused-del > .kode-agent-avatar-face'),
-        pausedCardFaceBefore: read('#card-av-paused-del > .kode-agent-avatar-face', '::before'),
         pausedRing: read('#line-paused-del > .kode-bot-work-ring'),
         pausedRingBefore: read('#line-paused-del > .kode-bot-work-ring', '::before'),
         pausedRingAfter: read('#line-paused-del > .kode-bot-work-ring', '::after'),
-        pausedWashBefore: read('#line-paused-del > .kode-bot-work-wash', '::before'),
         pausedGhost: read('#line-paused-del', '::before'),
         pausedArrow: read('#line-paused-del', '::after'),
-        pausedPill: read('#row-paused-del', '::after'),
         pausedWsDone: read('#paused-ws-done'),
         pausedBotsDel: read('#paused-bots-del'),
       };
@@ -826,7 +843,7 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
     assert.equal(sidebarDotAudit.botsDelegating.anim, 'kode-workspace-delegating-calm')
     assert.equal(sidebarDotAudit.botsAwaiting.anim, 'kode-beacon-double-dot')
     assert.equal(sidebarDotAudit.botsDone.anim, 'kode-serene-twinkle-dot')
-    for (const k of ['pausedCardDot', 'pausedCardDotBefore', 'pausedCardFace', 'pausedCardFaceBefore', 'pausedRing', 'pausedRingBefore', 'pausedRingAfter', 'pausedWashBefore', 'pausedGhost', 'pausedArrow', 'pausedPill', 'pausedWsDone', 'pausedBotsDel']) {
+    for (const k of ['pausedCardDot', 'pausedCardDotBefore', 'pausedRing', 'pausedRingBefore', 'pausedRingAfter', 'pausedGhost', 'pausedArrow', 'pausedWsDone', 'pausedBotsDel']) {
       assert.equal(sidebarDotAudit[k].playState, 'paused', `.kode-motion-paused pauses ${k}`)
     }
 
@@ -886,18 +903,16 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
       ringBeforeAnim: getComputedStyle(document.querySelector('#line-running-sel > .kode-bot-work-ring'), '::before').animationName,
       ringAfterAnim: getComputedStyle(document.querySelector('#line-running-sel > .kode-bot-work-ring'), '::after').animationName,
       ringAnim: getComputedStyle(document.querySelector('#line-running-sel > .kode-bot-work-ring')).animationName,
-      washBeforeAnim: getComputedStyle(document.querySelector('#line-running-sel > .kode-bot-work-wash'), '::before').animationName,
       arrowAnim: getComputedStyle(document.querySelector('#line-running-sel'), '::after').animationName,
       ghostAnim: getComputedStyle(document.querySelector('#line-running-sel'), '::before').animationName,
       ghostOpacity: parseFloat(getComputedStyle(document.querySelector('#line-running-sel'), '::before').opacity),
-      pillAnim: getComputedStyle(document.querySelector('#row-running-sel'), '::after').animationName,
       cardFaceAnim: getComputedStyle(document.querySelector('#card-av-running-sel > .kode-agent-avatar-face')).animationName,
       cardFaceBeforeAnim: getComputedStyle(document.querySelector('#card-av-running-sel > .kode-agent-avatar-face'), '::before').animationName,
     }))()`)
     for (const k of [
       'cardRunningDotAnim', 'cardDelegatingDotAnim', 'cardDelegatingDotBeforeAnim', 'cardAwaitingDotAnim', 'cardDoneDotAnim',
-      'wsAwaitingAnim', 'wsDoneAnim', 'botsDoneAnim', 'ringBeforeAnim', 'ringAfterAnim', 'ringAnim', 'washBeforeAnim',
-      'arrowAnim', 'ghostAnim', 'pillAnim', 'cardFaceAnim', 'cardFaceBeforeAnim',
+      'wsAwaitingAnim', 'wsDoneAnim', 'botsDoneAnim', 'ringBeforeAnim', 'ringAfterAnim', 'ringAnim',
+      'arrowAnim', 'ghostAnim', 'cardFaceAnim', 'cardFaceBeforeAnim',
       'avRunningBeforeAnim', 'avDelegatingBeforeAnim', 'avAwaitingFaceAnim', 'avAwaitingDotAnim', 'avDoneBeforeAnim', 'avDoneDotAnim',
     ]) {
       assert.equal(reducedAudit[k], 'none', `prefers-reduced-motion stops ${k}`)
@@ -928,7 +943,7 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
     }))()`)
     assert.equal(reducedTransition.line, 'none', 'prefers-reduced-motion disables .kode-bot-line transitions')
     assert.equal(reducedTransition.row, 'none', 'prefers-reduced-motion disables .kode-bot-row transitions')
-    assert.equal(reducedTransition.transform, 'none')
+    assert.equal(reducedTransition.transform, 'matrix(1, 0, 0, 1, 4, 0)', 'selected card keeps static 4px tab offset under reduced motion')
     await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
   } finally {
     try { ws?.close() } catch {}
