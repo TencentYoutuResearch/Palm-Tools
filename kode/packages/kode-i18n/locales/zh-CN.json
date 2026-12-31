@@ -1379,6 +1379,7 @@
   "devices.refreshModels": { "message": "刷新可用模型" },
   "devices.modelLoadFailed": { "message": "模型加载失败：{error}" },
   "devices.relay.unknownSession": { "message": "会话名称不可用" },
+  "devices.relay.kodeNotice": { "message": "Kode 通知" },
   "devices.relay.sent": { "message": "发来一条消息" },
   "devices.relay.replied": { "message": "回复了这个对话" },
   "devices.childSessions.count": { "message": "{count} 个子会话" },

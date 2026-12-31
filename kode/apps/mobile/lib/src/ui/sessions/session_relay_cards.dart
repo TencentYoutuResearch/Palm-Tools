@@ -6,8 +6,9 @@
 // - `kode_sessions_*` tool calls show a readable title, the target and the
 //   send-time delivery status, which is not task completion.
 // - Raw addresses, message IDs and protocol JSON are never shown. Names are
-//   resolved from this device's session list; unresolved ones read
-//   "Session name unavailable".
+//   resolved from this device's session list; unresolved ones read the
+//   localized "Session name unavailable", and `kode:notice:*` reads
+//   "Kode Notice" as in the DSH session panel.
 //
 // The desktop bridge supplies `relay` / `relay_tool` on semantic events; the
 // original `text` / `input_summary` stay untouched for other clients.
@@ -78,19 +79,37 @@ Map<String, dynamic> visibleMessagePayload(Map<String, dynamic> source) {
   return data;
 }
 
+/// English fallback for callers outside a widget tree (e.g. the provider
+/// dependency key in the session detail screen). Widgets pass [AppStrings]
+/// so the same text reads in the device language.
 const unavailableSessionName = 'Session name unavailable';
 const _previewChars = 180;
 const _previewLines = 3;
 
-/// Resolves a messaging address to a session title. Kode-native sessions are
-/// addressed as `kode:<backend>:<uuid>`; the uuid matches this desktop's list.
-String sessionNameFor(String? address, List<SessionDto> sessions) {
+/// Watches and the task board write as Kode itself, never as a real session.
+bool isKodeNoticeAddress(String? address) =>
+    address != null && address.startsWith('kode:notice:');
+
+/// Resolves a messaging address to a session title. Legacy Kode-native
+/// addresses are `kode:<backend>:<uuid>`; DSH / relay addresses
+/// (`mobile-<hex>`, `session-<uuid>`, `session-kode-<hex>`) are the session
+/// uuid itself, which the desktop's session list carries verbatim.
+String sessionNameFor(
+  String? address,
+  List<SessionDto> sessions, {
+  AppStrings? strings,
+}) {
+  final copy = strings ?? AppStrings.english;
+  if (isKodeNoticeAddress(address)) return copy.kodeNotice;
   final title = relaySession(address, sessions)?.title.trim();
-  return title == null || title.isEmpty ? unavailableSessionName : title;
+  return title == null || title.isEmpty
+      ? copy.sessionNameUnavailable
+      : title;
 }
 
 SessionDto? relaySession(String? sessionId, List<SessionDto> sessions) {
   if (sessionId == null || sessionId.isEmpty) return null;
+  if (isKodeNoticeAddress(sessionId)) return null;
   final parts = sessionId.split(':');
   if (parts.length >= 3 && parts.first == 'kode') {
     final backend = parts[1];
@@ -103,6 +122,11 @@ SessionDto? relaySession(String? sessionId, List<SessionDto> sessions) {
       }
       return session;
     }
+    // A legacy address keeps its backend check; it is never a raw uuid lookup.
+    return null;
+  }
+  for (final session in sessions) {
+    if (session.sessionUuid == sessionId) return session;
   }
   return null;
 }
@@ -202,12 +226,17 @@ class RelayMessageCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final copy = AppStrings.of(context).alter;
-    final sender = sessionNameFor(relay['from_session'] as String?, sessions);
+    final strings = AppStrings.of(context);
+    final copy = strings.alter;
+    final sender = sessionNameFor(
+      relay['from_session'] as String?,
+      sessions,
+      strings: strings,
+    );
     final content = relay['content'] as String? ?? '';
     final trimmedTitle = currentTitle.trim();
     final resolvedTitle = trimmedTitle.isEmpty
-        ? (isPaSession ? defaultPaName : unavailableSessionName)
+        ? (isPaSession ? defaultPaName : strings.sessionNameUnavailable)
         : trimmedTitle;
     final time = timestamp == null || timestamp! <= 0
         ? null
@@ -220,7 +249,7 @@ class RelayMessageCard extends StatelessWidget {
     return _CardFrame(
       children: [
         _Heading(
-          from: sender == unavailableSessionName ? copy.unknown : sender,
+          from: sender,
           to: isPaSession ? resolvedTitle : '$resolvedTitle (current)',
           trailing: time,
         ),
@@ -263,7 +292,8 @@ class _SessionToolCardState extends State<SessionToolCard> {
     final relay = Map<String, dynamic>.from(
       widget.payload['relay_tool'] as Map,
     );
-    final copy = AppStrings.of(context).alter;
+    final strings = AppStrings.of(context);
+    final copy = strings.alter;
     final dispatch =
         relay['op'] == 'dispatch' || relay['kind'] == 'pa_partner_dispatch';
     final status = sessionToolStatus(widget.payload);
@@ -280,7 +310,7 @@ class _SessionToolCardState extends State<SessionToolCard> {
     final target = relay['session_id'] as String?;
     final trimmedCurrent = widget.currentTitle.trim();
     final current = trimmedCurrent.isEmpty
-        ? (widget.isPaSession ? defaultPaName : unavailableSessionName)
+        ? (widget.isPaSession ? defaultPaName : strings.sessionNameUnavailable)
         : trimmedCurrent;
     final result = _resultJson(widget.payload);
     final created = relay['op'] == 'create'
@@ -333,7 +363,7 @@ class _SessionToolCardState extends State<SessionToolCard> {
           const SizedBox(height: 6),
           _Heading(
             from: widget.isPaSession ? current : '$current (current)',
-            to: sessionNameFor(target, widget.sessions),
+            to: sessionNameFor(target, widget.sessions, strings: strings),
           ),
         ],
         if (created != null) ...[
@@ -373,7 +403,7 @@ class _SessionToolCardState extends State<SessionToolCard> {
             const SizedBox(height: 6),
             for (final row in found.whereType<Map>())
               Text(
-                '• ${(row['title'] as String?)?.trim().isNotEmpty == true ? row['title'] : unavailableSessionName}',
+                '• ${(row['title'] as String?)?.trim().isNotEmpty == true ? row['title'] : strings.sessionNameUnavailable}',
                 style: const TextStyle(fontSize: 13),
               ),
           ],

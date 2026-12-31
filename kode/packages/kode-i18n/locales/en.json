@@ -2554,6 +2554,7 @@
   "devices.refreshModels": { "message": "Refresh available models" },
   "devices.modelLoadFailed": { "message": "Couldn't load models: {error}" },
   "devices.relay.unknownSession": { "message": "Session name unavailable" },
+  "devices.relay.kodeNotice": { "message": "Kode Notice" },
   "devices.relay.sent": { "message": "Sent a message" },
   "devices.relay.replied": { "message": "Replied to this conversation" },
   "devices.childSessions.count": { "message": "{count} child sessions" },

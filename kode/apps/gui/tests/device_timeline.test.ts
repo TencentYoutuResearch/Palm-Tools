@@ -50,12 +50,31 @@ test('only failures of own commands are reported', () => {
   assert.equal(commandFailure(events, ['none']), null)
 })
 
-test('session names resolve kode addresses only', () => {
-  const sessions = [{ backend_key: 'claude', title: ' Fix nav ', session_uuid: 'u1' }]
+test('session names resolve legacy kode addresses and raw dsh session ids', () => {
+  const sessions = [
+    { backend_key: 'claude', title: ' Fix nav ', session_uuid: 'u1' },
+    { backend_key: 'dsh', title: ' Bug-Fix Win Fixture & RC4 ', session_uuid: 'mobile-a1b2c3' },
+    { backend_key: 'dsh', title: 'Ops-Dev To Main', session_uuid: 'session-0fd1-4c33-9a11-8ab2cd34ef56' },
+    { backend_key: 'dsh', title: 'Session relay cards', session_uuid: 'session-kode-832a3ca51ff5' },
+    { backend_key: 'dsh', title: '  ', session_uuid: 'session-empty-title' },
+  ]
   assert.equal(sessionNameFor('kode:claude:u1', sessions), 'Fix nav')
   assert.equal(sessionNameFor('kode:codex:u1', sessions), null)
+  assert.equal(sessionNameFor('mobile-a1b2c3', sessions), 'Bug-Fix Win Fixture & RC4')
+  assert.equal(sessionNameFor('session-0fd1-4c33-9a11-8ab2cd34ef56', sessions), 'Ops-Dev To Main')
+  assert.equal(sessionNameFor('session-kode-832a3ca51ff5', sessions), 'Session relay cards')
+  // A matched session with an empty title leaves the localized fallback to the caller.
+  assert.equal(sessionNameFor('session-empty-title', sessions), null)
   assert.equal(sessionNameFor('node-a/session-b', sessions), null)
   assert.equal(sessionNameFor(undefined, sessions), null)
+  assert.equal(sessionNameFor('', sessions), null)
+})
+
+test('kode notices resolve to localized copy without a jumpable session', () => {
+  const sessions = [{ backend_key: 'claude', title: 'Fix nav', session_uuid: 'u1' }]
+  assert.equal(sessionNameFor('kode:notice:watch', sessions, 'Kode Notice'), 'Kode Notice')
+  assert.equal(sessionNameFor('kode:notice:pa-board', sessions, 'Kode 通知'), 'Kode 通知')
+  assert.equal(sessionNameFor('kode:notice:tasks', sessions), null)
 })
 
 test('session tools get readable titles and send-time delivery', () => {
