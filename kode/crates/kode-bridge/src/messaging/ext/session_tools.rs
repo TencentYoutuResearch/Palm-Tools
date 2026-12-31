@@ -381,9 +381,14 @@ async fn agent_catalog(hub: &Arc<Hub>) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-fn bot_catalog(hub: &Hub, caller_bot: Option<&bots::Bot>) -> Vec<Value> {
+fn bot_catalog(hub: &Hub, caller_bot: Option<&bots::Bot>, pa_catalog: bool) -> Vec<Value> {
     let Ok((_, roster)) = bots::roster(hub) else {
         return Vec::new();
+    };
+    let profile = pa_catalog.then(|| crate::messaging::pa_local::reflection_profile(hub)).flatten();
+    let visible = |path: &str| {
+        std::path::Path::new(path).is_absolute()
+            && profile.as_ref().is_none_or(|p| !crate::messaging::pa_local::private(p, "", "", path))
     };
     let caller_id = caller_bot.map(|b| b.id.as_str());
     roster
@@ -391,6 +396,22 @@ fn bot_catalog(hub: &Hub, caller_bot: Option<&bots::Bot>) -> Vec<Value> {
         .into_iter()
         .filter(|candidate| caller_id != Some(candidate.id.as_str()))
         .map(|candidate| {
+            // Compute the PA-only portrait before any field is moved out.
+            let portrait = pa_catalog.then(|| json!({
+                "persona_summary": candidate.persona.trim().chars().take(160).collect::<String>(),
+                "workspaces": candidate.authorized_workspaces().filter(|path| visible(path)).collect::<Vec<_>>(),
+                "skills": candidate.skills.iter().map(|skill| json!({
+                    "slug": skill.slug,
+                    "description": skill.description.as_deref().unwrap_or("").chars().take(120).collect::<String>(),
+                })).collect::<Vec<_>>(),
+                "connectors": super::pa_fleet::partner_connectors(hub, &candidate.id),
+                "delegation": {
+                    "enabled": candidate.delegation.as_ref().and_then(|d| d.enabled),
+                    "roles": candidate.delegation.as_ref().map(|d| d.roles.iter()
+                        .filter(|r| r.enabled).map(|r| &r.id).collect::<Vec<_>>()).unwrap_or_default(),
+                },
+                "open_tasks": hub.ext.store.open_task_summaries(&candidate.id).unwrap_or_default().len(),
+            }));
             let mut entry = json!({
                 "id": candidate.id,
                 "name": candidate.name,
@@ -414,6 +435,11 @@ fn bot_catalog(hub: &Hub, caller_bot: Option<&bots::Bot>) -> Vec<Value> {
                     .iter()
                     .map(|skill| &skill.slug)
                     .collect::<Vec<_>>());
+            }
+            if let Some(portrait) = portrait {
+                for (key, value) in portrait.as_object().unwrap() {
+                    entry[key] = value.clone();
+                }
             }
             entry
         })
@@ -890,20 +916,24 @@ async fn session_policy(
         });
     }
     if is_pa(bridge_ctx, caller) {
+        // Read-only supervision: PA can see the global role catalogue (to
+        // tune partner delegation quality) but may never use role_id to spawn
+        // a worker. require_pa_partner remains the hard dispatch gate.
         value["delegationAutoTrigger"] = json!(false);
         value["delegationTrigger"] = json!({
-            "prompt": "Use the bots roster and pa_partner_dispatch to delegate all execution to specialist partners. Never spawn a direct worker."
+            "prompt": "Use the bots roster and pa_partner_dispatch to delegate all execution to specialist partners. Never spawn a direct worker. delegationRoles are read-only supervision data.",
+            "readOnly": true
         });
-        return value;
     }
     if !enabled {
         value["delegationAutoTrigger"] = json!(false);
         return value;
     }
+    let pa = is_pa(bridge_ctx, caller);
     let bot_override = bot.and_then(|b| b.delegation.as_ref()).and_then(|d| d.enabled);
     let (roles, policy) = tokio::join!(delegation_roles::catalog(hub, bot), settings.delegation_policy(hub));
     if let (Ok(roles), Ok(policy)) = (roles, policy) {
-        let auto_trigger = !roles.is_empty() && !child && policy.auto_scope.auto_triggers_session(bot.is_some(), bot_override);
+        let auto_trigger = !pa && !roles.is_empty() && !child && policy.auto_scope.auto_triggers_session(bot.is_some(), bot_override);
         // A positive inherited budget explicitly allows another delegation hop.
         if !child || (depth_meta.remaining_depth.is_some_and(|rem| rem > 0)
             && depth_meta.delegation_depth.is_some_and(|depth| depth < MAX_DELEGATION_DEPTH))
@@ -911,7 +941,9 @@ async fn session_policy(
             value["delegationRoles"] = json!(roles);
         }
         value["delegationAutoScope"] = json!(policy.auto_scope);
-        value["delegationAutoTrigger"] = json!(auto_trigger);
+        if !pa {
+            value["delegationAutoTrigger"] = json!(auto_trigger);
+        }
         if auto_trigger {
             let prompt = bot.and_then(|b| b.delegation.as_ref())
                 .and_then(|d| d.trigger_prompt.as_deref())
@@ -1086,6 +1118,10 @@ struct PaTaskEnvelope {
     workspace: Option<String>,
     #[serde(default)]
     cwd: Option<String>,
+    /// Board row minted by the dispatching PA node, bound to the local board
+    /// on receipt so remote tasks never become board-less orphans.
+    #[serde(default)]
+    task_id: Option<String>,
 }
 
 pub(in crate::messaging) async fn receive_pa_task(
@@ -1119,7 +1155,21 @@ pub(in crate::messaging) async fn receive_pa_task(
     let args = pa_child_args(&message.id, &bot.id, &bot.name, &envelope.message,
         &message.delegation_chain, &envelope.worktree,
         Some(&json!({"workspace": envelope.workspace, "cwd": envelope.cwd})));
-    exec_sessions_create_inner(hub, &ctx, &caller, None, &args, Some("default"), false, Some(message)).await
+    let created = exec_sessions_create_inner(hub, &ctx, &caller, None, &args, Some("default"), false, Some(message)).await?;
+    // The remote PA node created a board row before dispatching; mirror it on
+    // this partner's board and bind the child conversation.
+    if let Some(task_id) = envelope.task_id.as_deref() {
+        let args = json!({"bot_id": &bot.id, "message": &envelope.message,
+            "idempotency_key": &message.id, "worktree": &envelope.worktree,
+            "board_task_id": task_id});
+        if let Ok((row, _)) = super::pa_dispatch::board_task(hub, &args, &kode_relay_protocol::PaPartnerSummary {
+            bot_id: bot.id.clone(), name: bot.name.clone(), ..Default::default()
+        }) {
+            super::pa_dispatch::bind_task_session(hub, row["task_id"].as_str().unwrap_or_default(),
+                &json!({"message_id": message.id, "target": {"session_id": created["target"]["session_id"].clone()}}))?;
+        }
+    }
+    Ok(created)
 }
 
 fn record_dispatch_collab(hub: &Arc<Hub>, contact: &kode_relay_protocol::PaPartnerContact, message: &str) {
@@ -1132,7 +1182,7 @@ fn record_dispatch_collab(hub: &Arc<Hub>, contact: &kode_relay_protocol::PaPartn
     super::pa_proxy::collab::record(hub, row);
 }
 
-async fn partner_dispatch(
+pub(super) async fn partner_dispatch_inner(
     hub: &Arc<Hub>, ctx: &Arc<crate::Ctx>, caller: &CallerCtx, args: &Value,
 ) -> Result<Value> {
     use crate::messaging::pa_local;
@@ -1178,6 +1228,18 @@ async fn partner_dispatch(
             return Ok(json!({"task_id":id,"reused":true}));
         }
     }
+    // Every task dispatch gets a board row. Unfinished cross-partner
+    // prerequisites keep it `waiting` until the delivery-review relay fires.
+    let board = if mode == "task" {
+        let (row, waiting) = super::pa_dispatch::board_task(hub, args, &target)?;
+        if waiting {
+            return Ok(json!({"queued": true, "status": "waiting", "task": row,
+                "node_hint": args.get("node_hint").cloned().unwrap_or(Value::Null)}));
+        }
+        Some(row)
+    } else {
+        None
+    };
     let mut content = message.to_owned();
     if args["inject_taste_dod"].as_bool().unwrap_or(true) {
         let brief = pa_local::preference_brief(hub, args["task_type"].as_str())
@@ -1187,6 +1249,13 @@ async fn partner_dispatch(
         }
         if mode == "ask" || local_target {
             content.push_str("\n完成后请用 kode_sessions_send(in_reply_to=...) 将测试与验证证据回传给 PA。");
+        }
+    }
+    if args["inject_memory"].as_bool().unwrap_or(true) {
+        let recalled = super::pa_dispatch::memory_brief(hub, &target.bot_id,
+            args["workspace"].as_str().or_else(|| args["cwd"].as_str()), message);
+        if !recalled.is_empty() {
+            content.push_str(&format!("\n\n{recalled}"));
         }
     }
     let mut contact = kode_relay_protocol::PaPartnerContact {
@@ -1203,26 +1272,91 @@ async fn partner_dispatch(
     };
     if mode == "task" && local_target {
         let create = pa_child_args(key, &target.bot_id, &target.name, &content, &lineage.chain, worktree, Some(args));
-        let created = exec_sessions_create(hub, ctx, caller, owner.as_ref(), &create, Some("default")).await?;
+        let mut created = exec_sessions_create(hub, ctx, caller, owner.as_ref(), &create, Some("default")).await?;
         contact.dispatch_id = created["message_id"].as_str().unwrap_or(key).into();
         contact.target_session_id = created["runtime_session_id"].as_u64().map(|id| id.to_string());
         contact.messaging_session_id = created["target"]["session_id"].as_str().map(str::to_owned);
         contact.status = "in_progress".into();
         pa_local::record_contact(hub, ctx, contact.clone())?;
         record_dispatch_collab(hub, &contact, message);
+        if let Some(board) = &board {
+            super::pa_dispatch::bind_task_session(hub, board["task_id"].as_str().unwrap_or_default(), &created)?;
+            created["task_id"] = board["task_id"].clone();
+            created["short_id"] = board["short_id"].clone();
+        }
         return Ok(created);
     }
     let node_id = target.messaging_node_id.clone().ok_or_else(|| bad("missing partner node"))?;
     let session_id = if local_target {
         pa_local::dispatch_main(hub, ctx, &target.bot_id).map_err(|e| bad(e.to_string()))?
+    } else if let Some(main) = target.main_session_id.clone() {
+        main
     } else {
-        target.main_session_id.ok_or_else(|| bad("partner has no online main session"))?
+        // A remote partner with no live main conversation is cold-started via
+        // the target node's session proxy, or queued when the node is offline.
+        // Both paths keep the partner `bot_id` identity: PA never creates a
+        // raw worker session or uses a delegation role.
+        let queue_if_offline = args["queue_if_offline"].as_bool().unwrap_or(true);
+        let cold_start = args["cold_start"].as_bool().unwrap_or(true);
+        let digest = store::digest(&format!("pa-partner-cold:{key}"));
+        let intent = json!({
+            "bot_id": target.bot_id, "device_id": node_id, "mode": mode,
+            "message": content, "worktree": worktree,
+            "workspace": args.get("workspace").filter(|v| v.is_string()).cloned().unwrap_or(Value::Null),
+            "cwd": args.get("cwd").filter(|v| v.is_string()).cloned().unwrap_or(Value::Null),
+            "task_id": board.as_ref().map(|row| row["task_id"].clone()).unwrap_or(Value::Null),
+            "idempotency_key": key, "enqueued_at_ms": crate::now_ms(),
+        });
+        if cold_start && target_online {
+            let mut body = json!({
+                "backend_key": target.backend_key.clone().unwrap_or_else(|| "claude".into()),
+                "title": format!("PA · {}", target.name),
+                "prompt": content,
+                "permission_mode": "default",
+                "bot_runtime": {"botId": target.bot_id, "child": true},
+                "idempotency_key": format!("{}pa-partner-{}",
+                    kode_relay_protocol::DISPATCH_CREATE_KEY_PREFIX, &digest[..24]),
+            });
+            if let Some(value) = args.get("cwd").filter(|v| v.is_string()) {
+                body["cwd"] = value.clone();
+            }
+            let launched = tokio::time::timeout(std::time::Duration::from_secs(6),
+                crate::node_directory::create_remote_session(ctx, Some(hub), &node_id, body)).await;
+            if let Ok(Ok((_, session))) = launched {
+                if let Some(sid) = super::orchestration_tools::session_id_from_created(&session) {
+                    contact.dispatch_id = format!("pa-cold-{key}");
+                    contact.messaging_session_id = Some(sid);
+                    contact.status = "in_progress".into();
+                    pa_local::record_contact(hub, ctx, contact.clone())?;
+                    record_dispatch_collab(hub, &contact, message);
+                    if let Some(board) = &board {
+                        super::pa_dispatch::bind_task_session(hub,
+                            board["task_id"].as_str().unwrap_or_default(), &session)?;
+                    }
+                    hub.ext.store.set_state(&super::pa_dispatch::cold_intent_key(key), &Value::Null).ok();
+                    return Ok(json!({"cold_started": true, "session": session,
+                        "task": board, "node_hint": args.get("node_hint").cloned().unwrap_or(Value::Null)}));
+                }
+            }
+        }
+        if queue_if_offline {
+            super::pa_dispatch::queue_cold_intent(hub, key, &intent)?;
+            contact.dispatch_id = format!("pa-cold-{key}");
+            contact.status = "queued_offline".into();
+            pa_local::record_contact(hub, ctx, contact.clone())?;
+            record_dispatch_collab(hub, &contact, message);
+            return Ok(json!({"queued": true, "cold_start": "offline",
+                "task": board, "idempotency_key": key,
+                "node_hint": args.get("node_hint").cloned().unwrap_or(Value::Null)}));
+        }
+        return Err(bad("partner has no online main session and cold start is unavailable"));
     };
     if mode == "task" {
         content = json!({"kind":"pa_partner_task","bot_id":target.bot_id,
             "message":content,"worktree":worktree,
             "workspace":args.get("workspace").filter(|v| v.is_string()).cloned().unwrap_or(Value::Null),
-            "cwd":args.get("cwd").filter(|v| v.is_string()).cloned().unwrap_or(Value::Null)}).to_string();
+            "cwd":args.get("cwd").filter(|v| v.is_string()).cloned().unwrap_or(Value::Null),
+            "task_id":board.as_ref().map(|row| row["task_id"].clone()).unwrap_or(Value::Null)}).to_string();
     }
     let sent = hub.send_with_lineage(&caller.session_id, SendRequest {
         relation: Some(if mode == "task" { RELATION_PA_TASK } else { RELATION_PA_ASK }.into()),
@@ -1242,6 +1376,10 @@ async fn partner_dispatch(
     }
     pa_local::record_contact(hub, ctx, contact.clone())?;
     record_dispatch_collab(hub, &contact, message);
+    if let Some(board) = &board {
+        super::pa_dispatch::bind_task_session(hub, board["task_id"].as_str().unwrap_or_default(),
+            &json!({"message_id": sent.id, "target": {"session_id": session_id}}))?;
+    }
     if local_target {
         record_main_delegation_lineage(hub, &session_keys(hub, &session_id), &sent.id,
             &caller.session_id, &next_chain, next_depth, remaining)?;
@@ -1265,7 +1403,8 @@ pub(super) async fn list(
     let bridge_ctx = ctx(&hub)?;
     let bot = owner_bot(&hub, &bridge_ctx, &caller)?;
     let mut tools = tool_definitions(bot.is_some());
-    if is_pa(&bridge_ctx, &caller) {
+    let pa_session = is_pa(&bridge_ctx, &caller);
+    if pa_session {
         if let Some(create) = tools.iter_mut().find(|tool| tool["name"] == "kode_sessions_create") {
             create["description"] = json!("Delegate a session to the specialist partner specified by bot_id. Prefer pa_partner_dispatch.");
             if let Some(properties) = create["inputSchema"]["properties"].as_object_mut() {
@@ -1295,11 +1434,25 @@ pub(super) async fn list(
             },"required":["evolution_action","title","evidence","idempotency_key"]}
         }));
         tools.push(json!({
+            "name":"pa_fleet_snapshot","description":"Read-only fleet portrait: local and cross-device partners (persona, workspaces, skills, connectors, delegation, online main session, load and role_eval performance), global/partner delegationRoles, backend model catalogs with supportedReasoningEfforts, and quota pressure/reset/429 state.",
+            "inputSchema":{"type":"object","properties":{
+                "partner":{"type":"string","description":"Optional bot_id or name filter"},
+                "bot_id":{"type":"string"},
+                "include_models":{"type":"boolean","default":true},
+                "include_quota":{"type":"boolean","default":true}
+            }}
+        }));
+        tools.push(json!({
             "name":"pa_partner_dispatch","description":"Ask a partner or delegate a task. `worktree=true` needs a git project: pass workspace/cwd (an authorized workspace name, id or absolute path), or the partner's first authorized git workspace is used when its own home is not a repository.",
             "inputSchema":{"type":"object","properties":{
                 "partner":{"type":"string"},"bot_id":{"type":"string"},"device_id":{"type":"string"},
                 "mode":{"type":"string","enum":["ask","task"]},"message":{"type":"string"},
                 "task_type":{"type":"string"},"worktree":{"type":"boolean"},"inject_taste_dod":{"type":"boolean","default":true},
+                "inject_memory":{"type":"boolean","default":true,"description":"Recall top-5 reviewed kode-memory preferences/invariants/gotchas/recipes within memory_routing's non-private scopes"},
+                "depends_on":{"type":"array","items":{"type":"string"},"description":"Task short ids or full ids that must be done and pass PA delivery review before this dispatch; the board row waits and relays the upstream conclusion"},
+                "node_hint":{"type":"string","description":"Advisory node/resource preference stored with the board row"},
+                "cold_start":{"type":"boolean","default":true,"description":"Cold-start a partner session on the target node when its main conversation is offline"},
+                "queue_if_offline":{"type":"boolean","default":true,"description":"Queue a cold-start intent when the target node is offline"},
                 "workspace":{"type":"string","description":"Authorized workspace name, id or absolute path for the delegated session"},
                 "cwd":{"type":"string","description":"Existing absolute directory for the delegated session"},
                 "idempotency_key":{"type":"string"}
@@ -1312,11 +1465,13 @@ pub(super) async fn list(
     if !delegation_enabled(bot.as_ref()) {
         tools.retain(|tool| tool["name"] != "kode_sessions_create");
     } else if let Some(roles) = value["delegationRoles"].as_array().filter(|roles| !roles.is_empty()) {
-        if let Some(create) = tools.iter_mut().find(|tool| tool["name"] == "kode_sessions_create") {
-            create["inputSchema"]["properties"]["role_id"]["description"] = json!(format!(
-                "Select an enabled role by its responsibility. Omit agent, model, and reasoning_effort with role_id. Configured roles: {}",
-                delegation_roles::summary(roles)
-            ));
+        if !pa_session {
+            if let Some(create) = tools.iter_mut().find(|tool| tool["name"] == "kode_sessions_create") {
+                create["inputSchema"]["properties"]["role_id"]["description"] = json!(format!(
+                    "Select an enabled role by its responsibility. Omit agent, model, and reasoning_effort with role_id. Configured roles: {}",
+                    delegation_roles::summary(roles)
+                ));
+            }
         }
     }
     value["tools"] = Value::Array(tools);
@@ -1340,7 +1495,7 @@ pub(super) async fn catalog(
     let (agents, mut value) = tokio::join!(agent_catalog(&hub), session_policy(&hub, &bridge_ctx, &caller, bot.as_ref(), &settings));
     value["workspaces"] = json!(workspace_catalog(&hub));
     value["agentConfigurations"] = json!(agents);
-    value["bots"] = json!(bot_catalog(&hub, bot.as_ref()));
+    value["bots"] = json!(bot_catalog(&hub, bot.as_ref(), is_pa(&bridge_ctx, &caller)));
     Ok(Json(value))
 }
 
@@ -1429,9 +1584,23 @@ pub(super) async fn call(
     let result = match req.name.as_str() {
         "pa_partner_context" if is_pa(&bridge_ctx,&caller) => super::pa_proxy::context(&hub)?,
         "pa_decision_act" if is_pa(&bridge_ctx,&caller) => super::pa_proxy::act(&hub,&args)?,
-        "pa_delivery_review" if is_pa(&bridge_ctx, &caller) => pa_audit::resolve_delivery(&hub, &caller.session_id, &args)?,
+        "pa_delivery_review" if is_pa(&bridge_ctx, &caller) => {
+            let mut result = pa_audit::resolve_delivery(&hub, &caller.session_id, &args)?;
+            if result["verdict"] == "pass" {
+                // Upstream delivery accepted: release downstream partner DAG
+                // tasks with the upstream conclusion in their context.
+                let relayed = super::pa_dispatch::relay_dependents(&hub, &bridge_ctx, &caller,
+                    args["dispatch_id"].as_str().unwrap_or_default(),
+                    args["evidence"].as_str().unwrap_or_default()).await;
+                if !relayed.is_empty() {
+                    result["dag_relayed"] = json!(relayed);
+                }
+            }
+            result
+        }
         "pa_team_propose" if is_pa(&bridge_ctx, &caller) => super::proposals::team_propose(&hub, args)?,
-        "pa_partner_dispatch" => partner_dispatch(&hub, &bridge_ctx, &caller, &args).await?,
+        "pa_fleet_snapshot" if is_pa(&bridge_ctx, &caller) => super::pa_fleet::snapshot(&hub, &bridge_ctx, &args).await?,
+        "pa_partner_dispatch" => partner_dispatch_inner(&hub, &bridge_ctx, &caller, &args).await?,
         "kode_nodes_list" => {
             use crate::node_directory::{filter_nodes, list_public_nodes, NodeQuery};
             let query: NodeQuery = serde_json::from_value(args.clone())
@@ -4827,6 +4996,22 @@ mod pa_dispatch_tests {
 
     use super::*;
     use kode_relay_protocol::DeviceStateSummary;
+
+    #[test]
+    fn require_pa_partner_still_blocks_role_id_and_direct_workers() {
+        for args in [
+            json!({"role_id":"review","bot_id":"bot_a"}),
+            json!({"role_id":"review"}),
+            json!({}),
+            json!({"bot_id":" "}),
+        ] {
+            let error = require_pa_partner(&args).unwrap_err();
+            assert_eq!(error.0, StatusCode::FORBIDDEN);
+            assert!(error.1.contains("PA sessions cannot spawn direct"));
+        }
+        assert!(require_pa_partner(&json!({"bot_id":"bot_a"})).is_ok());
+        assert!(require_pa_partner(&json!({"bot_id":"bot_a","role_id":"   "})).is_ok());
+    }
 
     fn device(node: &str, bot: &str) -> DeviceStateSummary {
         serde_json::from_value(json!({

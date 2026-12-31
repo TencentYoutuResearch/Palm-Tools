@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{atomic::{AtomicBool, Ordering}, OnceLock},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -1207,6 +1207,40 @@ struct Cache {
     backoff: std::collections::HashMap<String, Instant>,
 }
 static CACHE: OnceLock<Mutex<Option<Cache>>> = OnceLock::new();
+/// Snapshot mirror for high-frequency readers (worker inventory). `collect`
+/// holds the cache mutex across provider probes, so readers must never wait
+/// on it: this lock is only held for the final clone.
+static SNAPSHOT: OnceLock<parking_lot::Mutex<Option<BackendQuotaSnapshot>>> = OnceLock::new();
+static REFRESHING: AtomicBool = AtomicBool::new(false);
+
+/// Last collected quota snapshot, without blocking or triggering a probe.
+pub fn cached_snapshot() -> Option<BackendQuotaSnapshot> {
+    SNAPSHOT
+        .get_or_init(|| parking_lot::Mutex::new(None))
+        .lock()
+        .clone()
+}
+
+/// Refresh stale quota state outside the caller's latency path. At most one
+/// background pass runs at a time; callers never await provider probes.
+pub fn refresh_in_background() {
+    let fresh = CACHE
+        .get()
+        .and_then(|mutex| mutex.try_lock().ok())
+        .is_some_and(|cache| cache.as_ref().is_some_and(|c| c.at.elapsed() < Duration::from_secs(120)));
+    if fresh || REFRESHING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if tokio::runtime::Handle::try_current().is_err() {
+        REFRESHING.store(false, Ordering::Release);
+        return;
+    }
+    tokio::spawn(async {
+        let _ = collect(false).await;
+        REFRESHING.store(false, Ordering::Release);
+    });
+}
+
 pub async fn collect(force: bool) -> BackendQuotaSnapshot {
     let mut cache = CACHE.get_or_init(|| Mutex::new(None)).lock().await;
     if let Some(c) = cache.as_ref() {
@@ -1366,6 +1400,7 @@ pub async fn collect(force: bool) -> BackendQuotaSnapshot {
         snapshot: snapshot.clone(),
         backoff,
     });
+    *SNAPSHOT.get_or_init(|| parking_lot::Mutex::new(None)).lock() = Some(snapshot.clone());
     snapshot
 }
 #[cfg(test)]

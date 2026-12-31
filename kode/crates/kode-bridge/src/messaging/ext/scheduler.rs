@@ -319,6 +319,29 @@ where
     }
 }
 
+/// Quota pressure from a worker inventory. Older workers only had scalar
+/// fields; the additive `quota` object carries the normalized pressure and
+/// per-backend 429 state written by `worker_inventory::collect`.
+fn quota_pressure(inventory: &Value) -> f64 {
+    [
+        &inventory["quota"]["pressure"],
+        &inventory["quota_pressure"],
+        &inventory["quota_usage"],
+    ]
+    .iter()
+    .find_map(|v| number(v))
+    .unwrap_or_else(|| {
+        // A scalar-less snapshot still saturates when any backend is 429.
+        let rows = inventory["quota"]["backends"]
+            .as_array()
+            .or_else(|| inventory["quota_usage"].as_array());
+        rows.filter(|rows| rows.iter().any(|row| row["rateLimited"] == true))
+            .map(|_| 1.0)
+            .unwrap_or(0.0)
+    })
+    .clamp(0.0, 1.0)
+}
+
 fn active_task_counts(tasks: &[TaskRecord]) -> BTreeMap<String, usize> {
     let mut counts = BTreeMap::new();
     for task in tasks {
@@ -350,15 +373,7 @@ async fn gather_candidates(hub: &Arc<Hub>, ctx: &Arc<crate::Ctx>) -> Vec<NodeCan
                 probe(crate::node_directory::list_node_backends(&ctx, Some(&hub), &node.node_id)),
             );
             let (backends, capabilities) = collect_backends(&backends);
-            let quota_pressure = [
-                &inventory["quota"]["pressure"],
-                &inventory["quota_pressure"],
-                &inventory["quota_usage"],
-            ]
-            .iter()
-            .find_map(|v| number(v))
-            .unwrap_or(0.0)
-            .clamp(0.0, 1.0);
+            let quota_pressure = quota_pressure(&inventory);
             NodeCandidate {
                 node_id: node.node_id.clone(),
                 transport: node.preferred_transport.clone(),
@@ -838,6 +853,35 @@ mod tests {
     fn empty_candidates_have_no_decision() {
         assert!(select_node(&[], &DispatchConstraints::default()).is_none());
         assert_eq!(rejection_reasons(&[], &DispatchConstraints::default()), vec!["没有在线节点"]);
+    }
+
+    #[test]
+    fn worker_inventory_quota_pressure_drives_node_selection() {
+        // Shape written by worker_inventory::collect for a healthy node.
+        let healthy = json!({
+            "quota": {"pressure": 0.4, "backends": [{"backend": "claude", "rateLimited": false, "pressure": 0.4}]},
+            "quota_pressure": 0.4,
+            "quota_usage": [{"backend": "claude", "rateLimited": false, "pressure": 0.4}],
+        });
+        // A 429 backend saturates pressure even if no scalar was written.
+        let limited = json!({
+            "quota": {"pressure": 1.0, "backends": [{"backend": "gemini", "rateLimited": true, "pressure": 1.0}]},
+            "quota_pressure": 1.0,
+            "quota_usage": [{"backend": "gemini", "rateLimited": true, "pressure": 1.0}],
+        });
+        assert_eq!(quota_pressure(&healthy), 0.4);
+        assert_eq!(quota_pressure(&limited), 1.0);
+        assert_eq!(quota_pressure(&json!({"quota": {"backends": [{"rateLimited": true}]}})), 1.0);
+        assert_eq!(quota_pressure(&json!({})), 0.0);
+
+        let mut hot = candidate("hot");
+        hot.quota_pressure = quota_pressure(&healthy);
+        let mut blocked = candidate("rate-limited");
+        blocked.quota_pressure = quota_pressure(&limited);
+        assert!(hard_reject(&blocked, &DispatchConstraints::default()).unwrap().contains("配额已用尽"));
+        let d = select_node(&[blocked, hot.clone()], &DispatchConstraints::default()).unwrap();
+        assert_eq!(d.node_id, "hot");
+        assert!(d.reasons.iter().any(|r| r.contains("配额压力 0.40 扣 120 分")));
     }
 
     #[test]

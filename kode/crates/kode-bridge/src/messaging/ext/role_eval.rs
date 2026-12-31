@@ -33,13 +33,15 @@ pub(crate) struct RoleEval {
     health_status: &'static str,
 }
 
+fn label_text(s: &str) -> Option<&str> {
+    (!s.is_empty()
+        && s.len() <= 256
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b)))
+    .then_some(s)
+}
+
 fn label(value: &Value) -> Option<&str> {
-    value.as_str().filter(|s| {
-        !s.is_empty()
-            && s.len() <= 256
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
-    })
+    value.as_str().and_then(label_text)
 }
 
 pub(crate) fn evaluate_roles(
@@ -183,6 +185,235 @@ pub(crate) fn evaluate_roles(
         .collect()
 }
 
+/// Quality roll-up of one `(target, backend_key, model)` fleet edge. PA reads
+/// this through `pa_fleet_snapshot` to supervise partners' delegation quality;
+/// it never grants PA the ability to spawn worker sessions.
+#[derive(Clone, Debug, Default, Serialize)]
+pub(super) struct FleetEval {
+    pub(super) target_id: String,
+    pub(super) backend_key: String,
+    pub(super) model: String,
+    pub(super) total_runs: usize,
+    pub(super) completed: usize,
+    pub(super) blocked_or_failed: usize,
+    pub(super) active: usize,
+    pub(super) rework_count: usize,
+    pub(super) timeout_or_stuck: usize,
+    pub(super) avg_duration_ms: f64,
+    pub(super) median_duration_ms: f64,
+    pub(super) success_rate: f64,
+    pub(super) timeout_or_stuck_rate: f64,
+    pub(super) last_outcome: &'static str,
+    pub(super) last_updated_ms: u64,
+    pub(super) health_status: &'static str,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub(super) struct FleetStats {
+    pub(super) partners: Vec<FleetEval>,
+    pub(super) roles: Vec<FleetEval>,
+}
+
+const STUCK_MS: u64 = 3 * 3_600_000;
+
+/// Aggregates *all* delegation links, including PA's `bot_id` dispatches that
+/// carry no delegation role. Groups by `(bot_id, backend_key, model)` and
+/// `(role_id, backend_key, model)` independently so a partner's quality and a
+/// role's quality can be compared without double counting within a group.
+pub(super) fn evaluate_fleet(
+    tree_doc: &Value,
+    tasks: &[TaskRecord],
+    sessions: &[Value],
+    now_ms: u64,
+) -> FleetStats {
+    let Some(links) = tree_doc["value"]["links"]
+        .as_object()
+        .or_else(|| tree_doc["links"].as_object())
+    else {
+        return FleetStats::default();
+    };
+    let mut links: Vec<_> = links.iter().collect();
+    links.sort_by_key(|(key, link)| (link["created"].as_u64().unwrap_or(0), key.as_str()));
+    let mut seen_children = HashSet::new();
+    let mut partner_tasks = HashSet::new();
+    let mut role_tasks = HashSet::new();
+    let mut partners: BTreeMap<(String, String, String), Vec<(bool, bool, u64, u64, &'static str)>> = BTreeMap::new();
+    let mut roles: BTreeMap<(String, String, String), Vec<(bool, bool, u64, u64, &'static str)>> = BTreeMap::new();
+    for (child, link) in links {
+        let remote = link["child_node_id"].as_str();
+        let child_id = link["child_id"].as_u64();
+        let session = sessions
+            .iter()
+            .find(|s| {
+                s["node_id"].as_str() == remote
+                    && (["session_uuid", "runtime_session_id", "native_thread_id"]
+                        .iter()
+                        .any(|field| s[*field] == child.as_str())
+                        || child_id.is_some_and(|id| s["id"].as_u64() == Some(id)))
+            })
+            .unwrap_or(&Value::Null);
+        let task = tasks
+            .iter()
+            .filter(|t| {
+                t.payload["session_node_id"].as_str() == remote
+                    && (child_id.is_some_and(|id| t.session_id == Some(id))
+                        || t.session_uuid.as_deref() == Some(child.as_str())
+                        || session["session_uuid"]
+                            .as_str()
+                            .is_some_and(|key| t.session_uuid.as_deref() == Some(key)))
+            })
+            .max_by_key(|t| (t.updated, &t.id));
+        let bot_id = label(&link["bot_id"])
+            .or_else(|| label(&session["bot_id"]))
+            .or_else(|| label(&link["target_bot_id"]))
+            .map(str::to_owned)
+            .or_else(|| task.and_then(|t| label_text(&t.bot)).map(str::to_owned));
+        let role_id = label(&link["role_key"])
+            .or_else(|| label(&link["role_id"]))
+            .or_else(|| label(&session["role_id"]))
+            .map(str::to_owned);
+        if bot_id.is_none() && role_id.is_none() {
+            continue;
+        }
+        if child_id
+            .or_else(|| session["id"].as_u64())
+            .is_some_and(|id| !seen_children.insert((remote, id)))
+        {
+            continue;
+        }
+        let backend = label(&link["agent"])
+            .or_else(|| label(&session["backend_key"]))
+            .unwrap_or("unknown").to_owned();
+        let model = label(&link["model"])
+            .or_else(|| label(&session["model"]))
+            .unwrap_or("unknown").to_owned();
+        let started = link["created"].as_u64().unwrap_or(0).min(now_ms);
+        let task_id = link["task_id"].as_str().or_else(|| task.map(|t| t.id.as_str()));
+        let report = link["reported_at"].as_u64().filter(|&at| at >= started);
+        let outcome = match (task.map(|t| t.status.as_str()), session["status"].as_str()) {
+            (Some("done"), _) | (_, Some("completed")) => "completed",
+            (None, _) if report.is_some() => "completed",
+            (Some("waiting" | "needs_user" | "cancelled" | "failed"), _)
+            | (_, Some("failed" | "blocked" | "exited")) => "blocked_or_failed",
+            _ => "active",
+        };
+        let updated = task
+            .map(|t| t.closed.unwrap_or(t.updated))
+            .or(report)
+            .or_else(|| session["exited_at"].as_u64())
+            .or_else(|| session["updated_at"].as_u64())
+            .unwrap_or(started)
+            .clamp(started, now_ms);
+        // A returned `pa_delivery_review` or a relinked task is rework; an
+        // unfinished turn that never reported is a timeout / stuck run.
+        let reviewed_rework = task.is_some_and(|t| t.payload["pa_review_rejected"] == true);
+        let stuck = match outcome {
+            "completed" => false,
+            "blocked_or_failed" => matches!(session["status"].as_str(), Some("exited" | "failed" | "blocked"))
+                || link["restart_interrupted"].is_string(),
+            _ => updated.saturating_sub(started) > STUCK_MS
+                || matches!(task.map(|t| t.status.as_str()), Some("waiting" | "needs_user")),
+        };
+        if let Some(bot_id) = bot_id {
+            let rework = reviewed_rework || task_id.is_some_and(|id| !partner_tasks.insert(id));
+            partners.entry((bot_id, backend.clone(), model.clone()))
+                .or_default()
+                .push((rework, stuck, started, updated, outcome));
+        }
+        if let Some(role_id) = role_id {
+            let rework = reviewed_rework || task_id.is_some_and(|id| !role_tasks.insert(id));
+            roles.entry((role_id, backend, model))
+                .or_default()
+                .push((rework, stuck, started, updated, outcome));
+        }
+    }
+    FleetStats {
+        partners: summarize_fleet(partners),
+        roles: summarize_fleet(roles),
+    }
+}
+
+type FleetEdge = (String, String, String);
+type FleetRun = (bool, bool, u64, u64, &'static str);
+
+fn summarize_fleet(groups: BTreeMap<FleetEdge, Vec<FleetRun>>) -> Vec<FleetEval> {
+    groups.into_iter().map(|((target_id, backend_key, model), mut runs)| {
+        runs.sort_by_key(|run| (run.3, run.2));
+        let mut eval = FleetEval {
+            target_id, backend_key, model,
+            total_runs: runs.len(),
+            ..Default::default()
+        };
+        let mut durations = Vec::new();
+        for &(rework, stuck, started, updated, outcome) in &runs {
+            eval.last_outcome = outcome;
+            eval.last_updated_ms = updated;
+            eval.rework_count += usize::from(rework);
+            eval.timeout_or_stuck += usize::from(stuck);
+            match outcome {
+                "completed" => eval.completed += 1,
+                "blocked_or_failed" => eval.blocked_or_failed += 1,
+                _ => eval.active += 1,
+            }
+            if outcome != "active" && started > 0 && updated > started {
+                durations.push((updated - started) as f64);
+            }
+        }
+        if !durations.is_empty() {
+            durations.sort_by(f64::total_cmp);
+            let n = durations.len();
+            eval.avg_duration_ms = durations.iter().sum::<f64>() / n as f64;
+            eval.median_duration_ms = (durations[(n - 1) / 2] + durations[n / 2]) / 2.0;
+        }
+        let terminal = eval.completed + eval.blocked_or_failed;
+        eval.success_rate = eval.completed as f64 / terminal.max(1) as f64;
+        eval.timeout_or_stuck_rate = eval.timeout_or_stuck as f64 / eval.total_runs.max(1) as f64;
+        let consecutive_failures = runs.iter().rev()
+            .filter(|run| run.4 != "active")
+            .take_while(|run| run.4 == "blocked_or_failed")
+            .count();
+        eval.health_status = if consecutive_failures >= 2 || eval.timeout_or_stuck_rate >= 0.5 {
+            "degraded"
+        } else if terminal < 3 {
+            "cold"
+        } else if eval.success_rate >= 0.75 {
+            "healthy"
+        } else {
+            "degraded"
+        };
+        eval
+    }).collect()
+}
+
+/// Live fleet statistics from the same retained attempts as `list`, including
+/// the `bot_id` backfill from idempotent session-create receipts.
+pub(super) fn fleet_stats(hub: &Hub) -> FleetStats {
+    let Ok(mut tree) = hub.store.document(session_tree::DOCUMENT) else {
+        return FleetStats::default();
+    };
+    if let (Some(links), Ok(receipts)) = (
+        tree["value"]["links"].as_object_mut(),
+        hub.ext.store.states_with_prefix("session_create:"),
+    ) {
+        for (_, receipt) in receipts.iter().filter(|(_, r)| r["status"] == "completed") {
+            let result = &receipt["result"];
+            let Some(child) = result["target"]["session_id"].as_str() else { continue };
+            if result["target"]["node_id"] != hub.node_id() { continue }
+            let Some(link) = links.get_mut(child).filter(|link| link["child_node_id"].is_null()) else { continue };
+            for key in ["bot_id", "role_id", "task_id"] {
+                if link[key].is_null() && !result[key].is_null() {
+                    link[key] = result[key].clone();
+                }
+            }
+        }
+    }
+    let tasks = hub.ext.store.tasks(None, 0).unwrap_or_default();
+    let sessions = hub.ctx.upgrade().map(|ctx| {
+        ctx.runtimes.directory(None, false).into_iter().map(|mut row| row["dto"].take()).collect::<Vec<_>>()
+    }).unwrap_or_default();
+    evaluate_fleet(&tree, &tasks, &sessions, crate::now_ms())
+}
+
 #[allow(
     dead_code,
     reason = "Available to delegation policy without changing dispatch behavior"
@@ -314,6 +545,54 @@ fn repo_slug(cwd: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn fleet_evaluation_includes_bot_id_dispatches_and_rework_stuck_rates() {
+        let tree = json!({"value":{"links":{
+            "a":{"bot_id":"bot_builder","role_id":"review","agent":"claude","model":"m1","created":10,"task_id":"shared"},
+            "b":{"bot_id":"bot_builder","agent":"claude","model":"m1","created":20,"task_id":"shared"},
+            "c":{"bot_id":"bot_builder","agent":"claude","model":"m1","created":30,"task_id":"stuck"},
+            "d":{"bot_id":"bot_reviewer","agent":"codex","model":"m2","created":10,"role_id":"audit"},
+            "e":{"agent":"claude","model":"m1","created":10,"role_id":"review"},
+            "orphan":{"kind":"helper","created":10}
+        }}});
+        let task = |id: &str, bot: &str, session_uuid: &str, status: &str, rejected: bool| -> TaskRecord {
+            serde_json::from_value(json!({
+                "id":id,"bot":bot,"kind":"task","title":"t","detail":"d","status":status,
+                "reason":"","payload":{"pa_review_rejected":rejected},"session_uuid":session_uuid,
+                "nudged":0,"last_activity":50,"created":10,"updated":50,
+            })).unwrap()
+        };
+        let tasks = vec![
+            task("shared", "bot_builder", "b", "done", true),
+            task("stuck", "bot_builder", "c", "waiting", false),
+        ];
+        let sessions = vec![
+            json!({"session_uuid":"a","status":"completed","updated_at":20}),
+            json!({"session_uuid":"b","status":"idle"}),
+            json!({"session_uuid":"c","status":"exited"}),
+            json!({"session_uuid":"d","status":"completed","updated_at":40}),
+        ];
+        let stats = evaluate_fleet(&tree, &tasks, &sessions, 100);
+        // Role-less PA dispatches are no longer dropped: both partners appear.
+        assert_eq!(stats.partners.len(), 2);
+        let builder = stats.partners.iter().find(|e| e.target_id == "bot_builder").unwrap();
+        assert_eq!((builder.backend_key.as_str(), builder.model.as_str()), ("claude", "m1"));
+        assert_eq!(builder.total_runs, 3);
+        assert_eq!(builder.rework_count, 1, "returned delivery review is counted once");
+        assert_eq!(builder.timeout_or_stuck, 1);
+        assert_eq!(builder.timeout_or_stuck_rate, 1.0 / 3.0);
+        assert_eq!(builder.completed, 2);
+        assert_eq!(builder.health_status, "degraded");
+        let reviewer = stats.partners.iter().find(|e| e.target_id == "bot_reviewer").unwrap();
+        assert_eq!(reviewer.success_rate, 1.0);
+        assert_eq!(reviewer.avg_duration_ms, 30.0);
+        // The role dimension is aggregated independently of the partner one.
+        assert_eq!(stats.roles.len(), 2);
+        assert!(stats.roles.iter().any(|e| e.target_id == "review"));
+        assert!(stats.roles.iter().any(|e| e.target_id == "audit"));
+        assert!(!serde_json::to_string(&stats).unwrap().contains("private"));
+    }
 
     #[test]
     fn evaluates_attempts_and_recommends_healthy_profile() {

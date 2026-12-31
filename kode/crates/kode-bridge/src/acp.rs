@@ -83,7 +83,7 @@ pub struct Client {
     /// permission request itself, so the agent never waits for approval.
     auto_approve: AtomicBool,
 }
-fn acp_usage_record(backend: &str, model: &str, response: &Value) -> Option<Value> {
+fn acp_usage_record(backend: &str, model: &str, response: &Value, session_id: &str, local_id: u64) -> Option<Value> {
     let backend = backend.trim().to_lowercase();
     if backend.is_empty() || matches!(backend.as_str(), "codebuddy"|"claude"|"claude-internal"|"tclaude"|"codex"|"tcodex"|"antigravity"|"agy"|"kimi"|"opencode"|"gemini"|"pi"|"cursor"|"droid") {return None;}
     let u = response.get("usage")?;
@@ -92,7 +92,7 @@ fn acp_usage_record(backend: &str, model: &str, response: &Value) -> Option<Valu
     let input = n(&["inputTokens","input_tokens"]).max(cached);
     let output = n(&["outputTokens","output_tokens"]).saturating_add(n(&["thoughtTokens","reasoningTokens","reasoning_tokens"]));
     let total = n(&["totalTokens","total_tokens"]).max(input.saturating_add(output));
-    (total>0).then(||json!({"backend":backend,"model":model,"timestamp":crate::now_ms(),"generation_id":uuid::Uuid::new_v4().to_string(),"input_tokens":input,"output_tokens":output,"cached_tokens":cached,"total_tokens":total}))
+    (total>0).then(||json!({"backend":backend,"model":model,"timestamp":crate::now_ms(),"generation_id":uuid::Uuid::new_v4().to_string(),"session_id":session_id,"local_id":local_id,"input_tokens":input,"output_tokens":output,"cached_tokens":cached,"total_tokens":total}))
 }
 fn write_acp_usage(row: &Value) -> std::io::Result<()> {
     use std::io::Write;
@@ -110,8 +110,11 @@ fn write_acp_usage(row: &Value) -> std::io::Result<()> {
 #[test]
 fn acp_usage_skips_native_backends() {
     let response=json!({"usage":{"inputTokens":10,"outputTokens":5}});
-    assert!(acp_usage_record("codex","model",&response).is_none());
-    assert_eq!(acp_usage_record("amp","model",&response).unwrap()["total_tokens"],15);
+    assert!(acp_usage_record("codex","model",&response,"session-1",7).is_none());
+    let row = acp_usage_record("amp","model",&response,"session-1",7).unwrap();
+    assert_eq!(row["total_tokens"],15);
+    assert_eq!(row["session_id"], "session-1");
+    assert_eq!(row["local_id"], 7);
 }
 fn is_bypass(mode: &str) -> bool {
     matches!(mode, "bypass" | "bypassPermissions")
@@ -427,7 +430,8 @@ impl Client {
             let (status, error) = match result {
                 Ok(response) => {
                     let model = client.current_model().unwrap_or_else(|| client.backend_key.clone());
-                    if let Some(row) = acp_usage_record(&client.backend_key, &model, &response) {
+                    if let Some(row) = acp_usage_record(&client.backend_key, &model, &response,
+                        &client.session_id(), client.local_id) {
                         tokio::task::spawn_blocking(move || {
                             if write_acp_usage(&row).is_err() { tracing::debug!("ACP usage ledger write failed"); }
                         });

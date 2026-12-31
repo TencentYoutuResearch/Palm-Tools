@@ -997,6 +997,144 @@ impl Ledger {
     }
 }
 
+/// Session-attributed usage read from the same `.jsonl` files the ledger
+/// ingests. ACP and DSH usage rows carry `session_id` plus a unique
+/// `generation_id`, so a finished turn can be attached to the PA evaluation
+/// ledger without adding a session column to the hourly/daily totals.
+#[derive(Debug, Default, Clone)]
+pub struct SessionTurnUsage {
+    pub usage: UsageBucket,
+    pub generations: Vec<String>,
+}
+
+/// Root of the `.jsonl` usage files (the `KodeUsageLedger` source).
+pub fn usage_source_dir() -> Option<PathBuf> {
+    std::env::var_os("KODE_USAGE_DIR")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".kode/usage")))
+}
+
+fn session_usage_row(
+    row: &serde_json::Value,
+    session_id: &str,
+    since_ms: i64,
+    booked: &HashSet<String>,
+    out: &mut SessionTurnUsage,
+) {
+    if row["session_id"].as_str() != Some(session_id)
+        || row["timestamp"].as_i64().is_none_or(|at| at < since_ms)
+    {
+        return;
+    }
+    let generation = row["generation_id"].as_str().unwrap_or_default().to_owned();
+    if generation.is_empty() || booked.contains(&generation) || out.generations.contains(&generation) {
+        return;
+    }
+    let number = |key: &str| row[key].as_u64().unwrap_or(0);
+    let cached = number("cached_tokens");
+    let input = number("input_tokens").max(cached);
+    let output = number("output_tokens");
+    let total = number("total_tokens").max(input.saturating_add(output));
+    if total == 0 {
+        return;
+    }
+    out.usage.input = out.usage.input.saturating_add(input);
+    out.usage.output = out.usage.output.saturating_add(output);
+    out.usage.cached = out.usage.cached.saturating_add(cached);
+    out.usage.total = out.usage.total.saturating_add(total);
+    out.usage.requests = out.usage.requests.saturating_add(1);
+    out.generations.push(generation);
+}
+
+/// Accumulate the unbooked usage rows of one session since `since_ms`. Bounded
+/// tail reads keep the turn-end hook off the CLI's hot path.
+pub fn session_turn_usage(session_id: &str, since_ms: i64, booked: &HashSet<String>) -> SessionTurnUsage {
+    let mut out = SessionTurnUsage::default();
+    let Some(dir) = usage_source_dir() else { return out };
+    let Ok(entries) = fs::read_dir(&dir) else { return out };
+    const TAIL_BYTES: u64 = 256 * 1024;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&path) else { continue };
+        let start = meta.len().saturating_sub(TAIL_BYTES);
+        let Ok(file) = File::open(&path) else { continue };
+        use std::io::{Read, Seek, SeekFrom};
+        let mut reader = std::io::BufReader::new(file);
+        if start > 0 && reader.seek(SeekFrom::Start(start)).is_err() {
+            continue;
+        }
+        let mut text = String::new();
+        if reader.read_to_string(&mut text).is_err() {
+            continue;
+        }
+        // A partial first line after seeking cannot be attributed; drop it.
+        let lines = if start > 0 { text.split_once('\n').map_or("", |(_, tail)| tail) } else { text.as_str() };
+        for line in lines.lines() {
+            if let Ok(row) = serde_json::from_str::<serde_json::Value>(line) {
+                session_usage_row(&row, session_id, since_ms, booked, &mut out);
+            }
+        }
+    }
+    out
+}
+
+/// Tests that override `KODE_USAGE_DIR` serialize on this lock.
+#[cfg(test)]
+pub(crate) static USAGE_DIR_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+mod session_usage_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn session_rows_are_scoped_deduplicated_and_cached_aware() {
+        let row = |session: &str, generation: &str, at: i64| json!({
+            "session_id": session, "generation_id": generation, "timestamp": at,
+            "input_tokens": 100, "output_tokens": 20, "cached_tokens": 40, "total_tokens": 120,
+        });
+        let mut out = SessionTurnUsage::default();
+        let booked: HashSet<String> = ["old".into()].into_iter().collect();
+        session_usage_row(&row("s1", "gen1", 100), "s1", 50, &booked, &mut out);
+        session_usage_row(&row("s2", "gen2", 100), "s1", 50, &booked, &mut out);
+        session_usage_row(&row("s1", "old", 100), "s1", 50, &booked, &mut out);
+        session_usage_row(&row("s1", "gen1", 100), "s1", 50, &booked, &mut out);
+        session_usage_row(&row("s1", "stale", 10), "s1", 50, &booked, &mut out);
+        assert_eq!(out.generations, vec!["gen1"]);
+        assert_eq!(out.usage.input, 100);
+        assert_eq!(out.usage.cached, 40);
+        assert_eq!(out.usage.output, 20);
+        assert_eq!(out.usage.requests, 1);
+    }
+
+    #[test]
+    fn session_turn_usage_reads_jsonl_tail() {
+        use std::io::Write;
+        let _guard = USAGE_DIR_TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let previous = std::env::var_os("KODE_USAGE_DIR");
+        std::env::set_var("KODE_USAGE_DIR", dir.path());
+        let mut file = fs::File::create(dir.path().join("dsh.jsonl")).unwrap();
+        writeln!(file, "{}", json!({"session_id":"session-1","generation_id":"g1","timestamp":crate::now_ms(),
+            "input_tokens":100,"output_tokens":30,"cached_tokens":20,"total_tokens":130})).unwrap();
+        writeln!(file, "{}", json!({"session_id":"other","generation_id":"g2","timestamp":crate::now_ms(),
+            "input_tokens":9,"output_tokens":9,"total_tokens":18})).unwrap();
+        drop(file);
+        let out = session_turn_usage("session-1", 0, &HashSet::new());
+        assert_eq!(out.generations, vec!["g1"]);
+        assert_eq!(out.usage.input, 100);
+        assert!(session_turn_usage("session-1", 0, &out.generations.iter().cloned().collect()).generations.is_empty());
+        match previous {
+            Some(value) => std::env::set_var("KODE_USAGE_DIR", value),
+            None => std::env::remove_var("KODE_USAGE_DIR"),
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "usage_ledger_tests.rs"]
 mod tests;
