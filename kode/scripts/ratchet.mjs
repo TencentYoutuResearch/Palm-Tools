@@ -89,7 +89,7 @@ function missingCliContract(paths, directory) {
 }
 
 export const maxLines = Object.freeze({
-  'kode/integrations/dsh/src/agent-client/pa-cockpit.js': 1694,
+  'kode/integrations/dsh/src/agent-client/pa-cockpit.js': 1648,
   'kode/crates/kode-bridge/src/messaging/ext/session_tools.rs': 1532,
   'kode/integrations/dsh/src/agent-client/styles.js': 854,
   'kode/crates/kode-bridge/src/messaging/pa_local.rs': 1394,

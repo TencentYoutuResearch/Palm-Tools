@@ -208,3 +208,38 @@
           h(PaQuoteAction, { text: turn.text, author, insert: onQuote })),
         (clock || modelLabel) && h('span', null, [clock, modelLabel].filter(Boolean).join(' · '))))
   }
+
+  // Remote and temporary sessions share the same DSH message components.
+  function PaSessionTurn({ turn, sessions, privateMedia, activePaSessionId, reply, paIdentity, setDraft, displayModelName, busy, sendMessage }) {
+    if (turn.kind === 'relay' && turn.relay.address?.includes('/kode:notice:')) {
+      const { event } = paDisplayInput(turn.relay.content)
+      if (event) return h(PaSystemEvent, { event })
+    }
+    if (turn.kind === 'relay') return h(HistoricalRelay, { sessions, allowRemote: true, relay: turn.relay, time: turn.ts })
+    if (turn.kind === 'user') {
+      const input = paDisplayInput(turn.text, turn.meta)
+      if (input.event) return h(PaSystemEvent, { event: input.event })
+      if (!input.text) return null
+      const split = splitPaUserMessage(input.text, privateMedia)
+      return h('div', { className: 'kode-pa-turn-user' },
+        turn.proposalId && h('span', { className: 'kode-pa-user-prop-tag' }, kodeT('关联提案 #{id}', { id: turn.proposalId })),
+        split.attachments.length > 0 && h(AttachmentPreviews, {
+          attachments: split.attachments, side: 'user', sessionId: activePaSessionId,
+          renderFileIcon: item => h(FileTypeIcon, item.kind === 'directory' ? { kind: 'folder' } : { path: item.name }),
+        }),
+        split.text && h(UserMessageBubble, { className: 'kode-pa-user-bubble' }, h(PaQuotedBody, { text: split.text })),
+        split.text && h(PaQuoteAction, { text: split.text, author: kodeT('你'), insert: reply.insert }))
+    }
+    if (turn.kind === 'notice') {
+      return h('div', { className: 'kode-pa-inline-notice', role: 'status' }, turn.text)
+    }
+    return h(PaAssistantTurn, {
+      onQuote: reply.insert, author: paIdentity.name,
+      turn,
+      sessionId: activePaSessionId,
+      addReference: file => setDraft(value => value + ' @"' + (file.path ?? file) + '" '),
+      fallbackModel: displayModelName,
+      busy,
+      onRetry: prompt => void sendMessage(prompt),
+    })
+  }

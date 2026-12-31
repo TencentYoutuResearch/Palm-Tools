@@ -492,16 +492,3 @@
           onOpen: () => openPa(),
         })))
   }
-
-  function PaPendingBadge() {
-    const snap = usePaSummary()
-    const watchesSnap = typeof useWatches === 'function' ? useWatches() : { data: null }
-    const localTasks = typeof waitingInboxTasks === 'function' ? waitingInboxTasks(watchesSnap?.data?.tasks) : []
-    const count = paInboxReviewCount(snap.unavailable ? null : snap.state, localTasks)
-    if (!count) return null
-    return h('span', {
-      className: 'kode-pa-badge',
-      'aria-label': kodeT('{n} 条待处理事项', { n: count }),
-      title: kodeT('{n} 条待处理事项', { n: count }),
-    }, count > 99 ? '99+' : String(count))
-  }

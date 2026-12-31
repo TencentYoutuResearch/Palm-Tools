@@ -63,27 +63,6 @@
     return { primary, reflections }
   }
 
-  function PaReflectionGroup({ rows, renderCard }) {
-    const [open, setOpen] = useState(false)
-    const counts = new Map()
-    let latest = 0
-    for (const row of rows) {
-      const category = row.category ?? row.payload?.proposal?.category ?? row.payload?.category
-      counts.set(category, (counts.get(category) || 0) + 1)
-      latest = Math.max(latest, Number(row.created_at_ms || row.updated || row.updated_at_ms) || 0)
-    }
-    const summary = [paFormatTime(latest), ...Array.from(counts, ([category, n]) =>
-      kodeT(PA_EVOLUTION_CATEGORY_LABELS[category]) + ' ' + n)].filter(Boolean).join(' · ')
-    return h('section', { className: 'kode-pa-reflections' },
-      h('button', {
-        type: 'button', className: 'kode-pa-inbox-toggle',
-        'aria-expanded': open, onClick: () => setOpen(value => !value),
-      }, h(IconChevronRightOutlineRegular, { size: 16 }), h(IconClockOutlineRegular, { size: 16 }),
-      kodeT('每日深度复盘'), h('span', { className: 'kode-pa-tab-count' }, rows.length),
-      h('span', { className: 'kode-pa-inbox-summary', title: summary }, summary)),
-      open && h('div', { className: 'kode-pa-list' }, ...rows.map(renderCard)))
-  }
-
   function buildTasteSlotUpdate(profile, slotKey, value) {
     const text = String(value ?? '').trim()
     return {

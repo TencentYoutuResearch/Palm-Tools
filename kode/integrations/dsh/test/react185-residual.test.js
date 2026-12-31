@@ -572,7 +572,7 @@ test('Real behavior regression: BotsSidebarSection, PaSidebarCard, SessionStatus
     const currentCatalog = createCordisProxyService(catalogA, { layers: 2 })
     const observedCardStates = []
     const hooks = createStrictStoreHarness()
-    const paSlice = between(paCockpitSource, '  function PaSidebarCard(', '  function PaPendingBadge(')
+    const paSlice = between(paCockpitSource, '  function PaSidebarCard(', '  function paFormatTime(')
     const PaSidebarCard = evalSlice(paSlice, 'PaSidebarCard', {
       ...hooks,
       cordisKey,

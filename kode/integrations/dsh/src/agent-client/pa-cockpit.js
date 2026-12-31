@@ -326,22 +326,6 @@
     ...PA_ICON_PATHS.map((d, index) => h('path', { key: index, d })),
     h('circle', { cx: PA_ICON_DOT.cx, cy: PA_ICON_DOT.cy, r: PA_ICON_DOT.r, fill: 'currentColor', stroke: 'none' }))
   }
-  function PaNavIcon({ size = sidebarIconSize } = {}) { return paIcon(size) }
-
-  function paSvgIcon(d, size = 14, strokeWidth = 1.8) {
-    return h('svg', {
-      width: size,
-      height: size,
-      viewBox: '0 0 24 24',
-      fill: 'none',
-      stroke: 'currentColor',
-      strokeWidth,
-      strokeLinecap: 'round',
-      strokeLinejoin: 'round',
-      'aria-hidden': true,
-    }, ...(Array.isArray(d) ? d : [d]).map((path, idx) => h('path', { key: idx, d: path })))
-  }
-
   function PaAvatar({ avatar, size = 28, preview = false, orb = true, compact = false }) {
     const custom = typeof avatar === 'string' && avatar.trim() ? avatar.trim() : null
     const radius = size >= 44 ? 13 : size >= 34 ? 10 : size >= 26 ? 8.5 : 6.5
@@ -1394,40 +1378,10 @@
                   }),
                   h('div', { className: 'kode-pa-chat-column' },
                     timelineTurns.length > 0
-                      ? timelineTurns.map(turn => {
-                          if (turn.kind === 'relay' && turn.relay.address?.includes('/kode:notice:')) {
-                            const { event } = paDisplayInput(turn.relay.content)
-                            if (event) return h(PaSystemEvent, { key: turn.id, event })
-                          }
-                          if (turn.kind === 'relay') return h(HistoricalRelay, { key: turn.id, sessions, allowRemote: true, relay: turn.relay, time: turn.ts })
-                          if (turn.kind === 'user') {
-                            const input = paDisplayInput(turn.text, turn.meta)
-                            if (input.event) return h(PaSystemEvent, { key: turn.id, event: input.event })
-                            if (!input.text) return null
-                            const split = splitPaUserMessage(input.text, incognito ? files.privateMedia : null)
-                            return h('div', { key: turn.id, className: 'kode-pa-turn-user' },
-                              turn.proposalId && h('span', { className: 'kode-pa-user-prop-tag' }, kodeT('关联提案 #{id}', { id: turn.proposalId })),
-                              split.attachments.length > 0 && h(AttachmentPreviews, {
-                                attachments: split.attachments, side: 'user', sessionId: activePaSessionId,
-                                renderFileIcon: item => h(FileTypeIcon, item.kind === 'directory' ? { kind: 'folder' } : { path: item.name }),
-                              }),
-                              split.text && h(UserMessageBubble, { className: 'kode-pa-user-bubble' }, h(PaQuotedBody, { text: split.text })),
-                              split.text && h(PaQuoteAction, { text: split.text, author: kodeT('你'), insert: reply.insert }))
-                          }
-                          if (turn.kind === 'notice') {
-                            return h('div', { key: turn.id, className: 'kode-pa-inline-notice', role: 'status' }, turn.text)
-                          }
-                          return h(PaAssistantTurn, {
-                            onQuote: reply.insert, author: paIdentity.name,
-                            key: turn.id,
-                            turn,
-                            sessionId: activePaSessionId,
-                            addReference: file => setDraft(value => value + ' @"' + (file.path ?? file) + '" '),
-                            fallbackModel: displayModelName,
-                            busy,
-                            onRetry: prompt => void sendMessage(prompt),
-                          })
-                        })
+                      ? timelineTurns.map(turn => h(PaSessionTurn, {
+                          key: turn.id, turn, sessions, privateMedia: incognito ? files.privateMedia : null,
+                          activePaSessionId, reply, paIdentity, setDraft, displayModelName, busy, sendMessage,
+                        }))
                       : incognito && typeof PaIncognitoEmptyState === 'function'
                         ? h(PaIncognitoEmptyState, { paName: paIdentity.name })
                         : h('div', { className: 'kode-pa-welcome-hero' },
