@@ -6,17 +6,17 @@ import { fixture, findUpdateNode } from './account-update-fixture.js'
 
 const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
 
-test('account launcher shows the update to the right and offers retry after a check error', t => {
+test('account launcher hides idle/error/unavailable update icon by default and only shows actionable upgrade/install/restart states', t => {
   const ui = fixture()
   t.after(ui.dispose)
   assert.equal(ui.render(true).badge, null)
   assert.deepEqual(ui.requests, ['app-update-state'])
+  // Error, unavailable, and idle states stay hidden in the sidebar footer (manual check stays in menu & Settings).
   ui.update({ phase: 'idle', update: null, error: 'HTTP 403' })
-  const retry = ui.render(true).badge
-  assert.match(retry.props['aria-label'], /HTTP 403/)
-  assert.equal(retry.props['data-update-state'], 'error')
-  retry.props.onClick()
-  assert.equal(ui.requests.at(-1), 'app-update-check')
+  assert.equal(ui.render(true).badge, null, 'error state stays hidden in expanded sidebar footer')
+  assert.equal(ui.render(false).badge, null, 'error state stays hidden in collapsed sidebar footer')
+  ui.update({ phase: 'idle', update: null, unavailable: true })
+  assert.equal(ui.render(true).badge, null, 'unavailable state stays hidden in sidebar footer')
   ui.update({ phase: 'idle', update: { version: '2.0.0', manual: true, manualReason: 'unsigned-installation' } })
   assert.match(ui.render(true).badge.props.title, /仅下载.*未启用签名更新/)
   ui.update({ phase: 'idle', update: { version: '2.0.0' } })
@@ -79,14 +79,14 @@ test('collapsed rail hides the idle update button but keeps a manual check in th
   assert.equal(ui.render(true).badge, null)
   ui.update({ phase: 'idle', currentVersion: '1.2.3', checked: true })
   const wide = ui.render(true)
-  assert.equal(wide.badge.props['data-update-state'], 'idle')
+  assert.equal(wide.badge, null, 'idle state stays hidden in expanded sidebar footer')
   assert.equal(wide.node.props['data-collapsed'], false)
   const collapsed = ui.render(false)
   assert.equal(collapsed.node.props['data-collapsed'], true)
   assert.equal(collapsed.badge, null, 'idle state occupies no second row in the rail')
   assert.equal(collapsed.menu.props.portal, true)
   assert.equal(collapsed.menu.props.anchor.props.title, wide.menu.props.anchor.props['aria-label'])
-  assert.equal(wide.menu.props.anchor.props.title, undefined)
+  assert.equal(wide.menu.props.anchor.props.title, wide.menu.props.anchor.props['aria-label'])
   const check = collapsed.menu.props.items.at(-1)
   assert.equal(check.id, 'check-updates')
   assert.equal(check.label, '检查更新')
@@ -104,18 +104,13 @@ test('semantic update states drive the collapsed control', t => {
     [{ phase: 'checking' }, 'busy'],
     [{ phase: 'downloading', update: { version: '2.0.0' }, downloaded: 10, contentLength: 100 }, 'busy'],
     [{ phase: 'installed', update: { version: '2.0.0' } }, 'ready'],
-    [{ phase: 'idle', error: 'offline' }, 'error'],
+    [{ phase: 'idle', error: 'offline' }, null],
   ]
   for (const [detail, expected] of states) {
     ui.update(detail)
     const { badge } = ui.render(false)
     assert.equal(badge?.props['data-update-state'] ?? null, expected, JSON.stringify(detail))
     if (expected === 'busy') assert.equal(badge.props.disabled, true)
-    if (expected === 'error') {
-      assert.match(badge.props.title, /offline/)
-      badge.props.onClick()
-      assert.equal(ui.requests.at(-1), 'app-update-check')
-    }
   }
 })
 
@@ -175,4 +170,50 @@ test('expanded update states expose the applicable status and controls', t => {
       assert.equal(ui.render(false).badge.props['data-indeterminate'], true)
     }
   }
+})
+
+test('S2 bottom-left quick actions render activity bell with unread badge and settings gear next to account', t => {
+  const ui = fixture({ actionCount: 4 })
+  t.after(ui.dispose)
+
+  const expanded = ui.render(true)
+  assert.ok(expanded.quickActions, 'renders quick action group beside account trigger')
+  assert.equal(expanded.quickActions.props.className, 'kode-account-quick-actions')
+  const [activityBtn, settingsBtn] = expanded.quickActions.children
+  assert.equal(activityBtn.props['data-kode-sidebar-action'], 'activity')
+  assert.equal(settingsBtn.props['data-kode-sidebar-action'], 'settings')
+  assert.match(activityBtn.props['aria-label'], /活动提醒.*4/)
+  assert.match(activityBtn.props.title, /活动提醒.*4/)
+  assert.match(settingsBtn.props['aria-label'], /设置/)
+  assert.match(settingsBtn.props.title, /设置/)
+  const badge = findUpdateNode(activityBtn, n => n.props?.className === 'kode-account-icon-badge')
+  assert.ok(badge, 'shows unread badge on activity bell when actionCount > 0')
+  assert.equal(badge.children[0], '4')
+  assert.equal(activityBtn.props['aria-pressed'], false)
+
+  activityBtn.props.onClick()
+  assert.deepEqual(ui.selectedPanels, ['kode-activity'])
+  const activeExpanded = ui.render(true)
+  assert.equal(activeExpanded.quickActions.children[0].props['aria-pressed'], true)
+
+  settingsBtn.props.onClick()
+  assert.equal(ui.settingsOpened, 1)
+
+  // actionCount > 99 caps at 99+ and 0 omits badge.
+  ui.setActionCount(120)
+  const capped = ui.render(false)
+  assert.equal(capped.node.props['data-collapsed'], true)
+  const cappedBadge = findUpdateNode(capped.quickActions.children[0], n => n.props?.className === 'kode-account-icon-badge')
+  assert.equal(cappedBadge.children[0], '99+')
+
+  ui.setActionCount(0)
+  const zeroBadge = findUpdateNode(ui.render(true).quickActions.children[0], n => n.props?.className === 'kode-account-icon-badge')
+  assert.equal(zeroBadge, undefined)
+
+  // CSS hides duplicate activity row in panelList while keeping account quick-action icons & tabular-nums badge,
+  // and orders expanded icons uniformly as [🔔] [⚙] [↻] at 24x24 so "登录 Kode 账号" stays untrimmed.
+  assert.match(styles, /\[class\*="panelEntry"\]:has\(\[data-kode-activity-nav\]\)\{display:none\}/)
+  assert.match(styles, /\.kode-account-icon-badge\{[^}]*font-variant-numeric:tabular-nums/)
+  assert.match(styles, /\.kode-account-launcher:not\(\[data-collapsed="true"\]\)>\.kode-account-quick-actions\{order:1;gap:1px\}/)
+  assert.match(styles, /\.kode-account-launcher:not\(\[data-collapsed="true"\]\)>\.kode-account-update\{order:2;width:24px;height:24px;border-radius:7px\}/)
 })

@@ -1049,12 +1049,11 @@ test('Kode sidebar brand registers the Kode mark and name inside desktop embed',
   assert.doesNotMatch(JSON.stringify(nameEl), /Kode|Powered by dsh/)
   assert.match(source, /kode-sidebar-brand-mark\{[^}]*gap:5px;margin-inline-start:0/)
   assert.doesNotMatch(source, /logoRow"\]:has\(\.kode-brand-name\)/)
-  // macOS embed narrows the expanded sidebar, places the brand below the traffic lights, blends the top header into the sidebar chrome, rounds the content card below it, and keeps the collapsed rail at its 56px icon width.
-  assert.match(source, /--kode-macos-topbar-height:38px;[\s\S]*--kode-macos-sidebar-trim:48px/)
-  assert.match(source, /html\[data-kode-platform=macos\][^{]*\[class\*="logoRow"\]\[data-window-drag\]\s*\{[^}]*padding:var\(--kode-macos-topbar-height\) 0 9px/)
-  assert.match(source, /html\[data-kode-platform=macos\][^{]*\[data-phase\] header\[data-window-drag\]\s*\{[^}]*background:var\(--dsw-specific-sidebar-fill\)[^}]*border-bottom:0/)
-  assert.match(source, /html\[data-kode-platform=macos\][^{]*\[data-sidebar-collapsed\]:not\(\[data-sidebar-drawer\]\) > \[class\$="_centerCol"\] \[data-phase\] header\[data-window-drag\][\s\S]*padding-inline-start:calc\(var\(--kode-traffic-lights-inset,78px\) - 56px \+ 10px\)/)
-  assert.match(source, /\[data-phase\] > \[data-conversation-content\][\s\S]*border-radius:16px 0 0 16px/)
+  // Option 1 + 1-1B / 1-2 / 1-3 Floating Glass Sidebar: full-bleed canvas reaches (0,0), floating 16px glass sidebar morphs 236px <-> 52px, ◧ toggle lives inside sidebar logoRow (zero orphan fixed button), and centerCol headers start at --kode-header-drag-start.
+  assert.match(source, /--kode-macos-topbar-height:48px;[\s\S]*--kode-float-sidebar-top:8px;[\s\S]*--kode-float-sidebar-width:var\(--kode-float-sidebar-expanded-width,236px\);[\s\S]*--kode-header-drag-start:var\(--kode-float-topbar-left\);[\s\S]*--kode-float-topbar-left:72px;[\s\S]*--kode-float-sidebar-top:46px;[\s\S]*--kode-float-topbar-left:84px/)
+  assert.match(source, /\[data-sidebar-toggle\]\s*\{[^}]*position:relative;[^}]*width:28px;[^}]*height:28px/)
+  assert.match(source, /\[data-phase\] header\[data-window-drag\]\s*\{[^}]*background:transparent[^}]*margin-inline-start:var\(--kode-header-drag-start,256px\)/)
+  assert.match(source, /\[data-phase\] > \[data-conversation-content\][\s\S]*border:0;[\s\S]*border-radius:0/)
   assert.doesNotMatch(source, /min-width:var\(--kode-traffic-lights-inset/)
 })
 
@@ -2202,7 +2201,7 @@ test('goal dock reuses the queued composer width and panel presentation',()=>{
  assert.match(source,/max-width:calc\(var\(--dsh-composer-card-max-width\)/)
  assert.match(source,/\[data-composer-seat\]>:has\(\.kode-goal-bar\)\{row-gap:0\}/)
  assert.match(source,/\.kode-goal-bar\{[^}]*margin:0 auto -1px/)
- assert.match(source,/\.kode-goal-panel\{[^}]*border-radius:var\(--dsw-radius-lg\) var\(--dsw-radius-lg\) 0 0/)
+ assert.match(source,/\.kode-goal-panel\{[^}]*border-radius:var\(--kode-float-radius-card,16px\) var\(--kode-float-radius-card,16px\) 0 0/)
  assert.match(source,/goal\.status === 'active' \? IconPauseOutlineRegular : IconPlayOutlineRegular/)
  assert.match(source,/IconCloseOutlineRegular/)
  assert.match(source,/operate\('clear'\)/)
@@ -2561,7 +2560,8 @@ test('Kode configuration splits settings into six flat IA V2 sections with merge
   assert.doesNotMatch(source, /kode-account-group-head/, 'AccountSettingsBody uses unified SettingsTitle instead of custom .kode-account-group-head')
   assert.match(source, /SettingsTitle, \{ icon: IconHubOutlineRegular[^}]*\}, '委派触发与职责'/)
   assert.match(source, /SettingsTitle, \{ icon: IconChecklistOutlineRegular[^}]*\}, '委派触发规则'/)
-  assert.match(source, /label: '设置', icon: h\(IconSettingsOutlineRegular,/)
+  assert.match(source, /id: 'kode-account', label: 'Kode 账号管理', icon: h\(IconUsersOutlineRegular,/)
+  assert.doesNotMatch(source, /id: 'settings', label: '设置'/, 'account popover omits duplicate settings item')
   assert.match(source, /MenuItemButton, \{ icon: h\(IconPersonalizationOutlineRegular,[^\n]*'设置会话头像'/)
   assert.match(source, /section\.tag==='subagent_notification' \? IconUsersOutlineRegular/)
   assert.match(source, /if \(activity === 'subagents'\) return h\(IconUsersOutlineRegular/)
@@ -5235,10 +5235,17 @@ test('partner board filter pills stay as compact as the board pills', () => {
   // The host `<button>` defaults must not add height or padding back.
   assert.match(rule, /min-height:0/)
   assert.match(rule, /height:auto/)
-  // Selection and keyboard focus stay visible; aria-pressed keeps the toggle semantics.
-  assert.match(styles, /\.kode-kanban-pill\.is-filter-btn\[aria-pressed=true\]\{box-shadow:0 0 0 1\.5px currentColor\}/)
-  assert.match(styles, /\.kode-kanban-pill\.is-filter-btn:focus-visible\{outline:[^}]*outline-offset:1px\}/)
-  assert.match(source, /className: `kode-kanban-pill is-filter-btn\$\{tone \? ` \$\{tone\}` : ''\}`,\n\s*'aria-pressed': filter === id,/)
+  // Plan C header filter trigger stays compact (22px, 11px/600, tabular-nums) with distinct Iris Violet for 计划.
+  const triggerRule = styles.match(/\.kode-board-filter-trigger\{[^}]*\}/)?.[0]
+  assert.ok(triggerRule, 'Plan C .kode-board-filter-trigger rule exists')
+  assert.match(triggerRule, /height:22px/)
+  assert.match(triggerRule, /font-size:11px/)
+  assert.match(triggerRule, /font-weight:600/)
+  assert.match(triggerRule, /font-variant-numeric:tabular-nums/)
+  assert.match(styles, /\.is-violet\{--kb-dot:#7c3aed;--kb-ink:#6d28d9/)
+  assert.match(styles, /body\[data-ds-dark-theme\] :is\(\.kode-board-filter-trigger,\.kode-board-dot-chip,\.kode-board-menu-dot\)\.is-violet\{--kb-dot:#a78bfa;--kb-ink:#c4b5fd/)
+  assert.match(source, /className: `kode-board-filter-trigger \$\{activeTone\}`/)
+  assert.match(source, /\{ id: 'waiting', attrValue: 'waiting', label: '计划', tone: 'is-violet'/)
 })
 
 test('HandoffDialog resolves and forwards Cursor fastCapability and modelConfigOptions', () => {

@@ -652,13 +652,14 @@ test('switching A to B cancels in-flight directory and sidebar reads immediately
   assert.doesNotMatch(collectText(sidebar()), /A session/)
 })
 
-test('avatar menu opens general settings, Kode account management and a manual update check', async () => {
+test('avatar menu opens Kode account management and a manual update check without duplicate settings entry', async () => {
   const harness = createHarness()
   await harness.mount(await readAgentClientSource())
   const menu = findAll(harness.render(() => harness.launcherShell.component({})), node => node.type === 'Menu')[0]
-  assert.deepEqual(Array.from(menu.props.items, item => item.label), ['设置', 'Kode 账号管理', '检查更新'])
+  assert.deepEqual(Array.from(menu.props.items, item => item.label), ['Kode 账号管理', '检查更新'])
+  assert.equal(menu.props.items.some(item => item.id === 'settings'), false, 'duplicate settings item removed from account popover menu')
   for (const item of menu.props.items) menu.props.onSelect(item.id)
-  assert.deepEqual(harness.openedSections, ['general', 'kode-account'])
+  assert.deepEqual(harness.openedSections, ['kode-account'])
   assert.ok(harness.hostRequests.includes('app-update-check'), 'manual check reaches the desktop host')
   const settings = harness.registry.find(row => row.options.name === 'settings.section' && row.options.id === 'kode-account').component
   const tree = harness.render(() => settings({ slots: harness.slots }), 'launcher-settings')

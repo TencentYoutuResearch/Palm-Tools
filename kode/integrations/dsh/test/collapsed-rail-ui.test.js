@@ -249,7 +249,7 @@ test('collapsed account launcher is a centered 36px footer stack in every update
         assert.equal(s.triggerTitle, 'Kode account: M', `${name}: collapsed avatar has a native title`)
       } else {
         assert.equal(s.launcherDirection, 'row', `${name}: expanded launcher stays horizontal`)
-        assert.deepEqual(s.updateSize, ['28px', '28px'], `${name}: expanded control is 28x28`)
+        assert.deepEqual(s.updateSize, ['24px', '24px'], `${name}: expanded control aligns to unified 24x24 icon group [bell, settings, update]`)
         assert.ok(s.update.x >= s.trigger.right - 0.01, `${name}: update follows the trigger to the right`)
         assert.ok(Math.abs(s.update.cy - s.trigger.cy) <= 1, `${name}: expanded row shares a center axis`)
       }
@@ -264,7 +264,7 @@ test('collapsed account launcher is a centered 36px footer stack in every update
         assert.equal(s.update, null, `${name}: idle state renders no control`)
         continue
       }
-      assert.deepEqual(s.updateSize, opts.expanded ? ['28px', '28px'] : ['32px', '32px'], `${name}: control size`)
+      assert.deepEqual(s.updateSize, opts.expanded ? ['24px', '24px'] : ['32px', '32px'], `${name}: control size`)
       if (!opts.expanded) {
         assert.ok(Math.abs(s.update.cx - s.trigger.cx) <= 1,
           `${name}: update and trigger share the horizontal center axis (${s.update.cx} vs ${s.trigger.cx})`)

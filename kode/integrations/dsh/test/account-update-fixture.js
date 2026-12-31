@@ -6,16 +6,28 @@ import { desktopUpdateState } from '../src/desktop-update-contract.mjs'
 const source = readFileSync(new URL('../src/agent-client/account-devices.js', import.meta.url), 'utf8')
 const launcher = source.slice(source.indexOf('  function AccountUpdateButton'), source.indexOf('  function AccountSettingsBody'))
 
-export function fixture() {
+export function fixture(opts = {}) {
   const requests = []
+  const selectedPanels = []
+  let settingsOpened = 0
+  let actionCount = opts.actionCount ?? 0
+  let activePanelId = opts.activePanelId ?? null
   let state
   let cleanup
   const window = new EventTarget()
   window.kodeHost = { request: action => requests.push(action) }
+  const layoutService = {
+    panelInfo: {
+      subscribe: () => () => {},
+      getSnapshot: () => ({ activePanelId }),
+    },
+    selectPanel: id => { activePanelId = id; selectedPanels.push(id) },
+  }
   const scope = vm.createContext({
     window, setInterval, clearInterval, normalizeDesktopUpdate: desktopUpdateState,
     useEffect: effect => { cleanup ??= effect() },
     useState: initial => [initial === null ? state : initial, value => { state = value }],
+    useSyncExternalStore: (_sub, snap) => snap(),
     h: (type, props, ...children) => ({ type, props, children }),
     kodeT: (label, params = {}) => label.replace(/\{(\w+)\}/g, (_, key) => params[key]),
     useKodeAccount: () => ({ status: {} }),
@@ -23,6 +35,10 @@ export function fixture() {
     kodeAccountDisplayName: () => '',
     kodeSyncStateLabel: () => ({}),
     useAccountDevices: () => ({ devices: [] }),
+    useActivity: () => ({ data: { summary: { actionCount } } }),
+    activityIcon: size => ({ type: 'activity-svg', props: { size }, children: [] }),
+    avatarContext: { get: name => (name === 'layout' ? layoutService : null) },
+    openSettings: () => { settingsOpened += 1 },
     Menu: 'Menu',
     Button: 'Button', SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag',
     IconCheckCircleOutlineRegular: 'success', IconWarningOutlineRegular: 'warning',
@@ -35,11 +51,15 @@ export function fixture() {
   vm.runInContext(launcher, scope)
   return {
     requests,
+    selectedPanels,
+    get settingsOpened() { return settingsOpened },
+    setActionCount: next => { actionCount = next },
+    setActivePanelId: next => { activePanelId = next },
     render: wide => {
       const node = scope.KodeAccountLauncher({ wide })
-      const [ , menu, update ] = node.children
+      const [ , menu, update, quickActions ] = node.children
       assert.equal(menu.props.anchor.props.className, 'kode-account-trigger')
-      return { node, menu, badge: update.type(update.props) }
+      return { node, menu, badge: update.type(update.props), quickActions }
     },
     settings: () => scope.AccountUpdateButton({ expanded: true }),
     update: detail => window.dispatchEvent(new CustomEvent('kode-host', {

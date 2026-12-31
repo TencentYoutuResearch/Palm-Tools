@@ -341,11 +341,12 @@
     const ready = phase === 'installed'
     const busy = !ready && phase !== 'idle'
     const updateState = error ? 'error' : ready ? 'ready' : busy ? 'busy' : update ? 'available' : 'idle'
-    // The 36px rail is a vertical footer stack: an idle check button would
-    // permanently occupy a second row for no action. The menu still offers a
-    // manual check, so only actionable states render the control.
-    const actionable = Boolean(update || ready || busy || error)
-    if (collapsed && !actionable) return null
+    // In the sidebar footer (expanded=false), only surface the update button when there is an
+    // actionable upgrade, active download/install, or pending restart. Hide idle/error/unavailable
+    // states so a red retry icon never lingers in the account row; manual check stays in the menu
+    // and Settings -> Software Update.
+    const showInSidebar = Boolean(update || ready || busy)
+    if (!expanded && !showInSidebar) return null
     const progress = phase === 'downloading' && contentLength > 0
       ? Math.min(100, Math.round(downloaded / contentLength * 100))
       : null
@@ -452,7 +453,6 @@
     }, [props.settingsOpen])
 
     const items = [
-      { id: 'settings', label: '设置', icon: h(IconSettingsOutlineRegular, { size: 14 }) },
       { id: 'kode-account', label: 'Kode 账号管理', icon: h(IconUsersOutlineRegular, { size: 14 }) },
     ]
     // The collapsed rail can hide the idle check button, so keep the manual
@@ -461,6 +461,65 @@
       items.push({ id: 'check-updates', label: kodeT('检查更新'), icon: h(IconRefreshOutlineRegular, { size: 14 }) })
     }
     const accountLabel = signedIn ? kodeT('Kode 账号：{name}', { name: displayName }) : kodeT('登录 Kode 账号')
+    const activityState = typeof useActivity === 'function' ? useActivity() : null
+    const activityCount = Math.max(0, Math.trunc(Number(activityState?.data?.summary?.actionCount)) || 0)
+    const layoutService = typeof avatarContext !== 'undefined' ? avatarContext?.get?.('layout') : null
+    const panelInfo = layoutService?.panelInfo
+    const activePanelId = typeof useSyncExternalStore === 'function' && panelInfo?.subscribe && panelInfo?.getSnapshot
+      ? useSyncExternalStore(panelInfo.subscribe, () => panelInfo.getSnapshot()?.activePanelId ?? null)
+      : (panelInfo?.getSnapshot?.()?.activePanelId ?? null)
+    const activityActive = activePanelId === 'kode-activity'
+    const activityLabel = activityCount > 0
+      ? `${kodeT('活动提醒')} · ${kodeT('{actions} 项待处理', { actions: activityCount })}`
+      : kodeT('活动提醒')
+    const settingsLabel = kodeT('设置')
+    const bellGlyph = typeof activityIcon === 'function'
+      ? activityIcon(14)
+      : h('svg', {
+        width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+        strokeWidth: 1.85, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+      },
+        h('path', { d: 'M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9' }),
+        h('path', { d: 'M10 21h4' }))
+    const wrapTip = (label, node) => (typeof Tooltip === 'function'
+      ? h(Tooltip, { label, side: wide ? 'top' : 'right', portal: true }, node)
+      : node)
+    const openActivityPanel = () => {
+      setMenuOpen(false)
+      layoutService?.selectPanel?.(activityActive ? null : 'kode-activity')
+    }
+    const openGlobalSettings = () => {
+      setMenuOpen(false)
+      if (props.openSettings) props.openSettings('general')
+      else if (typeof openSettings === 'function') openSettings(slots, 'general')
+    }
+    const quickActions = h('div', {
+      className: 'kode-account-quick-actions',
+      'data-collapsed': !wide,
+      role: 'group',
+      'aria-label': `${kodeT('活动提醒')} / ${settingsLabel}`,
+    },
+      wrapTip(activityLabel, h('button', {
+        type: 'button',
+        className: `kode-account-icon-btn kode-account-activity-btn${activityActive ? ' is-active' : ''}${activityCount > 0 ? ' has-unread' : ''}`,
+        'data-kode-sidebar-action': 'activity',
+        'aria-label': activityLabel,
+        'aria-pressed': activityActive,
+        title: typeof Tooltip === 'function' ? undefined : activityLabel,
+        onClick: openActivityPanel,
+      },
+        bellGlyph,
+        activityCount > 0 && h('span', { className: 'kode-account-icon-badge', 'aria-hidden': true },
+          activityCount > 99 ? '99+' : String(activityCount)))),
+      wrapTip(settingsLabel, h('button', {
+        type: 'button',
+        className: `kode-account-icon-btn kode-account-settings-btn${props.settingsOpen ? ' is-active' : ''}`,
+        'data-kode-sidebar-action': 'settings',
+        'aria-label': settingsLabel,
+        'aria-pressed': Boolean(props.settingsOpen),
+        title: typeof Tooltip === 'function' ? undefined : settingsLabel,
+        onClick: openGlobalSettings,
+      }, h(IconSettingsOutlineRegular, { size: 14, 'aria-hidden': true }))))
 
     return h('div', { className: 'kode-account-launcher', 'data-collapsed': !wide },
       // Keep native launcher invisibly mounted so DSH native login/signout modals & effects remain alive.
@@ -474,10 +533,7 @@
         onClose: () => setMenuOpen(false),
         onSelect: id => {
           setMenuOpen(false)
-          if (id === 'settings') {
-            if (props.openSettings) props.openSettings('general')
-            else openSettings(slots, 'general')
-          } else if (id === 'kode-account') openSettings(slots, 'kode-account')
+          if (id === 'kode-account') openSettings(slots, 'kode-account')
           else if (id === 'check-updates') void window.kodeHost?.request?.('app-update-check')?.catch?.(() => {})
         },
         anchor: h('button', {
@@ -486,7 +542,7 @@
           'data-collapsed': !wide,
           'data-signed-in': signedIn,
           'aria-label': accountLabel,
-          title: wide ? undefined : accountLabel,
+          title: accountLabel,
           'aria-haspopup': 'menu',
           'aria-expanded': menuOpen,
           onClick: () => setMenuOpen(v => !v),
@@ -506,6 +562,7 @@
         ),
       }),
       h(AccountUpdateButton, { collapsed: !wide }),
+      quickActions,
     )
   }
 

@@ -681,7 +681,7 @@ test('Headless Chrome: PA card vs Partner card pixel-level parity across dark/li
   }
   body { margin: 0; padding: 16px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); display: flex; gap: 24px; }
   .sidebar-wide { width: 240px; padding: 8px; background: var(--dsw-specific-sidebar-fill); border-radius: 10px; box-sizing: border-box; }
-  .sidebar-narrow { width: 48px; padding: 8px 6px; background: var(--dsw-specific-sidebar-fill); border-radius: 10px; box-sizing: border-box; }
+  .sidebar-narrow { width: 52px; padding: 8px 6px; background: var(--dsw-specific-sidebar-fill); border-radius: 16px; box-sizing: border-box; }
   ${stylesCss}
   ${paCss}
   .kode-bot-line, .kode-bot-row { transition: none !important; }
@@ -903,7 +903,7 @@ test('Headless Chrome: PA card vs Partner card pixel-level parity across dark/li
 
       // Narrow collapsed rail layout alignment, divider clearance & selected ring parity
       assert.ok(Math.abs(m.paNarrowBtn.left - m.botNarrowBtn.left) <= 0.5, `${theme}: PA narrow button left aligns with Partner`)
-      assert.ok(Math.abs(m.paNarrowBtn.width - 36) <= 0.5 && Math.abs(m.paNarrowBtn.height - 36) <= 0.5, `${theme}: PA narrow button is 36x36`)
+      assert.ok(Math.abs(m.paNarrowBtn.width - 38) <= 0.5 && Math.abs(m.paNarrowBtn.height - 38) <= 0.5, `${theme}: PA narrow button is 38x38 (S1)`)
       assert.ok(m.paNarrowBtn.bottom <= m.paNarrowSep.top + 0.5, `${theme}: PA narrow divider sits cleanly below PA button`)
       assert.ok(m.paNarrowSep.bottom <= m.botNarrowBtn.top + 0.5, `${theme}: PA narrow divider sits cleanly above Partner button`)
       assert.equal(m.paNarrowFrameStyle.boxShadow, m.botNarrowFrameStyle.boxShadow, `${theme}: PA narrow selected ring matches Partner`)

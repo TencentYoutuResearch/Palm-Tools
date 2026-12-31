@@ -45,7 +45,7 @@ function fakeOrigin(port = 23456) {
   }
 }
 
-function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController, dshOrigin = fakeOrigin(), viewRecord } = {}) {
+function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController, dshOrigin = fakeOrigin(), viewRecord, platform = process.platform } = {}) {
   let nowValue = 1000
   let backendUrl = 'http://127.0.0.1:6712/'
   const events = []
@@ -106,9 +106,13 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
   }
 
   let windowDestroyed = false
+  let windowFullScreen = false
+  let windowSimpleFullScreen = false
   const windowTitles = []
-  const window = {
+  const window = Object.assign(new EventEmitter(), {
     isDestroyed: () => windowDestroyed,
+    isFullScreen: () => windowFullScreen,
+    isSimpleFullScreen: () => windowSimpleFullScreen,
     setTitle(next) {
       windowTitles.push(next)
       calls.push(['setTitle', next])
@@ -123,7 +127,7 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
       send(...args) { calls.push(args) },
       focus() { calls.push(['windowFocus']) },
     },
-  }
+  })
 
   let resolveCount = 0
   const engine = {
@@ -159,6 +163,7 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
   }
 
   const mocks = {
+    process: Object.create(process, { platform: { value: platform } }),
     guardSubframeNavigation,
     powerMonitor: Object.assign(new EventEmitter(), { isOnBatteryPower: () => false }),
     WebContentsView: MockWebContentsView,
@@ -217,10 +222,13 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
 
   return {
     views,
+    window,
     sanitizeWindowTitle,
     dshOrigin,
     setBackend: url => { backendUrl = url },
     setWindowDestroyed: flag => { windowDestroyed = Boolean(flag) },
+    setWindowFullScreen: flag => { windowFullScreen = Boolean(flag) },
+    setWindowSimpleFullScreen: flag => { windowSimpleFullScreen = Boolean(flag) },
     windowTitles,
     powerMonitor: mocks.powerMonitor,
     events,
@@ -1173,4 +1181,298 @@ test('DSH page-title-updated during default 32ms hide debounce never overwrites 
   assert.equal(record.visible, false)
   wc.emit('page-title-updated', {}, 'Post-Hide Title')
   assert.deepEqual(h.windowTitles, ['Kode', 'Cindy', 'Late DSH Title'])
+})
+
+test('DSH view forwards kode:window-chrome on macOS across dom-ready, native/simple/HTML fullscreen, and cleans up listeners on destroy', async t => {
+  const h = createHarness({ platform: 'darwin' })
+  t.after(() => h.views.destroy())
+
+  assert.equal('isHTMLFullScreen' in h.window, false, 'BrowserWindow has no isHTMLFullScreen method')
+
+  // Non-DSH views do not attach window fullscreen listeners, pass fullscreen argv, or receive kode:window-chrome.
+  await h.views.show({ extension: 'kode.multi', view: 'main', rect: { x: 0, y: 0, width: 600, height: 400 } })
+  assert.equal(
+    h.createdViews[0].options.webPreferences.additionalArguments.some(arg => arg.startsWith('--kode-window-chrome-fullscreen=')),
+    false,
+  )
+  assert.equal(h.window.listenerCount('enter-full-screen'), 0)
+  assert.equal(h.window.listenerCount('leave-full-screen'), 0)
+  assert.equal(h.window.listenerCount('enter-html-full-screen'), 0)
+  assert.equal(h.window.listenerCount('leave-html-full-screen'), 0)
+  h.createdViews[0].webContents.emit('dom-ready')
+  assert.equal(h.calls.filter(([name]) => name === 'kode:window-chrome').length, 0)
+
+  await h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 1000, height: 700 } })
+  const record = h.views.get('kode.new-ui', 'dsh')
+  assert.equal(
+    record.view.options.webPreferences.additionalArguments.includes('--kode-window-chrome-fullscreen=0'),
+    true,
+  )
+  const wc = record.view.webContents
+  const chromePayloads = () => h.calls.filter(([name]) => name === 'kode:window-chrome').map(([, payload]) => payload)
+
+  assert.equal(h.window.listenerCount('enter-full-screen'), 1)
+  assert.equal(h.window.listenerCount('leave-full-screen'), 1)
+  assert.equal(h.window.listenerCount('enter-html-full-screen'), 1)
+  assert.equal(h.window.listenerCount('leave-html-full-screen'), 1)
+
+  // 1) Initial macOS windowed state on dom-ready.
+  wc.emit('dom-ready')
+  assert.deepEqual(chromePayloads(), [{ fullscreen: false, trafficLights: true }])
+
+  // 2) Enter native fullscreen, reload (dom-ready resend), and exit native fullscreen.
+  h.setWindowFullScreen(true)
+  h.window.emit('enter-full-screen')
+  assert.deepEqual(chromePayloads().at(-1), { fullscreen: true, trafficLights: false })
+
+  wc.emit('dom-ready')
+  assert.equal(chromePayloads().length, 3)
+  assert.deepEqual(chromePayloads().at(-1), { fullscreen: true, trafficLights: false })
+
+  h.setWindowFullScreen(false)
+  h.window.emit('leave-full-screen')
+  assert.deepEqual(chromePayloads().at(-1), { fullscreen: false, trafficLights: true })
+
+  // 3) Simple fullscreen on macOS does not emit enter/leave-full-screen; it is read as a state fallback on dom-ready.
+  h.setWindowSimpleFullScreen(true)
+  wc.emit('dom-ready')
+  assert.deepEqual(chromePayloads().at(-1), { fullscreen: true, trafficLights: false })
+  h.setWindowSimpleFullScreen(false)
+  wc.emit('dom-ready')
+  assert.deepEqual(chromePayloads().at(-1), { fullscreen: false, trafficLights: true })
+
+  // 4) Enter HTML fullscreen, reload (dom-ready resend), overlap with native fullscreen, and exit HTML fullscreen.
+  h.window.emit('enter-html-full-screen')
+  assert.deepEqual(chromePayloads().at(-1), { fullscreen: true, trafficLights: false })
+
+  wc.emit('dom-ready')
+  assert.deepEqual(chromePayloads().at(-1), { fullscreen: true, trafficLights: false })
+
+  h.setWindowFullScreen(true)
+  h.window.emit('leave-html-full-screen')
+  assert.deepEqual(chromePayloads().at(-1), { fullscreen: true, trafficLights: false })
+  h.setWindowFullScreen(false)
+  h.window.emit('leave-full-screen')
+  assert.deepEqual(chromePayloads().at(-1), { fullscreen: false, trafficLights: true })
+
+  h.window.emit('enter-html-full-screen')
+  assert.deepEqual(chromePayloads().at(-1), { fullscreen: true, trafficLights: false })
+  h.window.emit('leave-html-full-screen')
+  assert.deepEqual(chromePayloads().at(-1), { fullscreen: false, trafficLights: true })
+
+  // 5) Skips sending when webContents or window is destroyed.
+  const countBeforeGuards = chromePayloads().length
+  h.setWindowDestroyed(true)
+  h.window.emit('enter-full-screen')
+  assert.equal(chromePayloads().length, countBeforeGuards)
+  h.setWindowDestroyed(false)
+
+  wc.destroyed = true
+  h.window.emit('enter-full-screen')
+  h.window.emit('enter-html-full-screen')
+  assert.equal(chromePayloads().length, countBeforeGuards)
+  wc.destroyed = false
+
+  // 6) Destroying / closing the view removes all window and dom-ready listeners; reopening in fullscreen injects =1.
+  h.views.close(record)
+  assert.equal(h.window.listenerCount('enter-full-screen'), 0)
+  assert.equal(h.window.listenerCount('leave-full-screen'), 0)
+  assert.equal(h.window.listenerCount('enter-html-full-screen'), 0)
+  assert.equal(h.window.listenerCount('leave-html-full-screen'), 0)
+  h.setWindowFullScreen(true)
+  h.window.emit('enter-full-screen')
+  h.window.emit('leave-full-screen')
+  h.window.emit('enter-html-full-screen')
+  h.window.emit('leave-html-full-screen')
+  assert.equal(chromePayloads().length, countBeforeGuards)
+
+  await h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 1000, height: 700 } })
+  const reopened = h.views.get('kode.new-ui', 'dsh')
+  assert.equal(
+    reopened.view.options.webPreferences.additionalArguments.includes('--kode-window-chrome-fullscreen=1'),
+    true,
+  )
+})
+
+test('non-macOS Views and extension-preload keep trafficLights=false and --kode-traffic-lights-inset=0px while syncing fullscreen attributes', async () => {
+  const preloadSource = await readFile(new URL('../extension-preload.cjs', import.meta.url), 'utf8')
+  const preloadFn = compileFunction(
+    preloadSource,
+    ['require', 'process', 'performance', 'document', 'MutationObserver', 'window', 'Event'],
+  )
+
+  function mountPreload(platform, { deferredRoot = false, argv = [] } = {}) {
+    const attrs = new Map()
+    const styles = new Map()
+    const listeners = new Map()
+    const dispatched = []
+    let observerCallback = null
+    const root = {
+      setAttribute: (name, value) => attrs.set(name, String(value)),
+      removeAttribute: name => attrs.delete(name),
+      hasAttribute: name => attrs.has(name),
+      toggleAttribute: (name, force) => {
+        const shouldSet = force === undefined ? !attrs.has(name) : Boolean(force)
+        if (shouldSet) attrs.set(name, '')
+        else attrs.delete(name)
+        return shouldSet
+      },
+      style: { setProperty: (name, value) => styles.set(name, String(value)) },
+    }
+    const doc = { documentElement: deferredRoot ? null : root }
+    preloadFn(
+      name => {
+        assert.equal(name, 'electron')
+        return {
+          contextBridge: { exposeInMainWorld() {} },
+          ipcRenderer: {
+            invoke: async () => null,
+            on: (channel, handler) => {
+              const list = listeners.get(channel) ?? []
+              list.push(handler)
+              listeners.set(channel, list)
+            },
+            removeListener() {},
+            send() {},
+          },
+          webUtils: { getPathForFile: () => '' },
+        }
+      },
+      { argv, platform },
+      { setResourceTimingBufferSize() {} },
+      doc,
+      class {
+        constructor(cb) { observerCallback = cb }
+        observe() {}
+        disconnect() { observerCallback = null }
+      },
+      { dispatchEvent: event => dispatched.push(event.type) },
+      class { constructor(type) { this.type = type } },
+    )
+    return {
+      attrs,
+      styles,
+      dispatched,
+      attachRoot() {
+        doc.documentElement = root
+        observerCallback?.()
+      },
+      emitIpc(channel, payload) {
+        for (const handler of listeners.get(channel) ?? []) handler({}, payload)
+      },
+    }
+  }
+
+  // 1) macOS preload defaults + end-to-end sync with Views IPC payloads + dirty payload rejection.
+  {
+    const preload = mountPreload('darwin')
+    assert.equal(preload.attrs.get('data-kode-traffic-lights'), 'true')
+    assert.equal(preload.styles.get('--kode-traffic-lights-inset'), '78px')
+    assert.equal(preload.attrs.has('data-fullscreen'), false)
+    assert.equal(preload.attrs.has('data-kode-fullscreen'), false)
+
+    for (const invalid of [null, undefined, 'fullscreen', 1, [], {}, { fullscreen: 'true', trafficLights: false }, { fullscreen: true, trafficLights: 0 }]) {
+      preload.emitIpc('kode:window-chrome', invalid)
+    }
+    assert.equal(preload.dispatched.length, 0, 'malformed payloads are ignored')
+    assert.equal(preload.attrs.get('data-kode-traffic-lights'), 'true')
+    assert.equal(preload.styles.get('--kode-traffic-lights-inset'), '78px')
+
+    preload.emitIpc('kode:window-chrome', { fullscreen: true, trafficLights: false })
+    assert.equal(preload.attrs.get('data-fullscreen'), '')
+    assert.equal(preload.attrs.get('data-kode-fullscreen'), '')
+    assert.equal(preload.attrs.get('data-kode-traffic-lights'), 'false')
+    assert.equal(preload.styles.get('--kode-traffic-lights-inset'), '0px')
+    assert.deepEqual(preload.dispatched, ['kode-window-chrome'])
+
+    preload.emitIpc('kode:window-chrome', { fullscreen: false, trafficLights: true })
+    assert.equal(preload.attrs.has('data-fullscreen'), false)
+    assert.equal(preload.attrs.has('data-kode-fullscreen'), false)
+    assert.equal(preload.attrs.get('data-kode-traffic-lights'), 'true')
+    assert.equal(preload.styles.get('--kode-traffic-lights-inset'), '78px')
+    assert.deepEqual(preload.dispatched, ['kode-window-chrome', 'kode-window-chrome'])
+
+    // Contradictory { fullscreen: true, trafficLights: true } on macOS is clamped to trafficLights=false / 0px.
+    preload.emitIpc('kode:window-chrome', { fullscreen: true, trafficLights: true })
+    assert.equal(preload.attrs.get('data-fullscreen'), '')
+    assert.equal(preload.attrs.get('data-kode-fullscreen'), '')
+    assert.equal(preload.attrs.get('data-kode-traffic-lights'), 'false')
+    assert.equal(preload.styles.get('--kode-traffic-lights-inset'), '0px')
+  }
+
+  // 1b) macOS preload created in an already-fullscreen Space (--kode-window-chrome-fullscreen=1) sets 0px on frame 0.
+  {
+    const fullscreenBoot = mountPreload('darwin', { argv: ['--kode-window-chrome-fullscreen=1'] })
+    assert.equal(fullscreenBoot.attrs.get('data-fullscreen'), '')
+    assert.equal(fullscreenBoot.attrs.get('data-kode-fullscreen'), '')
+    assert.equal(fullscreenBoot.attrs.get('data-kode-traffic-lights'), 'false')
+    assert.equal(fullscreenBoot.styles.get('--kode-traffic-lights-inset'), '0px')
+
+    fullscreenBoot.emitIpc('kode:window-chrome', { fullscreen: false, trafficLights: true })
+    assert.equal(fullscreenBoot.attrs.has('data-fullscreen'), false)
+    assert.equal(fullscreenBoot.attrs.has('data-kode-fullscreen'), false)
+    assert.equal(fullscreenBoot.attrs.get('data-kode-traffic-lights'), 'true')
+    assert.equal(fullscreenBoot.styles.get('--kode-traffic-lights-inset'), '78px')
+  }
+
+  // 2) Early IPC before documentElement exists is preserved once MutationObserver runs mark().
+  {
+    const deferred = mountPreload('darwin', { deferredRoot: true })
+    deferred.emitIpc('kode:window-chrome', { fullscreen: true, trafficLights: false })
+    deferred.attachRoot()
+    assert.equal(deferred.attrs.get('data-fullscreen'), '')
+    assert.equal(deferred.attrs.get('data-kode-fullscreen'), '')
+    assert.equal(deferred.attrs.get('data-kode-traffic-lights'), 'false')
+    assert.equal(deferred.styles.get('--kode-traffic-lights-inset'), '0px')
+  }
+
+  // 3) Non-macOS (win32 and linux): trafficLights is always false and inset is always 0px.
+  for (const platform of ['win32', 'linux']) {
+    const h = createHarness({ platform })
+    const preload = mountPreload(platform)
+    assert.equal(preload.attrs.get('data-kode-traffic-lights'), 'false', platform)
+    assert.equal(preload.styles.get('--kode-traffic-lights-inset'), '0px', platform)
+
+    await h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 1000, height: 700 } })
+    const wc = h.createdViews[0].webContents
+    const latestChrome = () => h.calls.filter(([name]) => name === 'kode:window-chrome').at(-1)?.[1]
+
+    wc.emit('dom-ready')
+    assert.deepEqual(latestChrome(), { fullscreen: false, trafficLights: false })
+    preload.emitIpc('kode:window-chrome', latestChrome())
+    assert.equal(preload.attrs.has('data-fullscreen'), false)
+    assert.equal(preload.attrs.has('data-kode-fullscreen'), false)
+    assert.equal(preload.attrs.get('data-kode-traffic-lights'), 'false')
+    assert.equal(preload.styles.get('--kode-traffic-lights-inset'), '0px')
+
+    h.setWindowFullScreen(true)
+    h.window.emit('enter-full-screen')
+    assert.deepEqual(latestChrome(), { fullscreen: true, trafficLights: false })
+    preload.emitIpc('kode:window-chrome', latestChrome())
+    assert.equal(preload.attrs.get('data-fullscreen'), '')
+    assert.equal(preload.attrs.get('data-kode-fullscreen'), '')
+    assert.equal(preload.attrs.get('data-kode-traffic-lights'), 'false')
+    assert.equal(preload.styles.get('--kode-traffic-lights-inset'), '0px')
+
+    h.setWindowFullScreen(false)
+    h.window.emit('leave-full-screen')
+    assert.deepEqual(latestChrome(), { fullscreen: false, trafficLights: false })
+    preload.emitIpc('kode:window-chrome', latestChrome())
+    assert.equal(preload.attrs.has('data-fullscreen'), false)
+    assert.equal(preload.attrs.has('data-kode-fullscreen'), false)
+    assert.equal(preload.attrs.get('data-kode-traffic-lights'), 'false')
+    assert.equal(preload.styles.get('--kode-traffic-lights-inset'), '0px')
+
+    h.window.emit('enter-html-full-screen')
+    assert.deepEqual(latestChrome(), { fullscreen: true, trafficLights: false })
+    h.window.emit('leave-html-full-screen')
+    assert.deepEqual(latestChrome(), { fullscreen: false, trafficLights: false })
+
+    // Defense-in-depth: even if a mis-sent IPC carries trafficLights=true on non-macOS, preload clamps it to false / 0px.
+    preload.emitIpc('kode:window-chrome', { fullscreen: false, trafficLights: true })
+    assert.equal(preload.attrs.get('data-kode-traffic-lights'), 'false', platform)
+    assert.equal(preload.styles.get('--kode-traffic-lights-inset'), '0px', platform)
+
+    h.views.destroy()
+  }
 })

@@ -1969,7 +1969,8 @@
   .kode-pa-sidebar-entry.is-rail-compact {
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
+    align-items: center;
+    width: 100%;
     padding: 0 0 6px;
   }
   .kode-pa-avatar-orb {

@@ -84,10 +84,73 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include subagents-pill.js
   // @include remote-device-conversation.js
   // @include git-changes.js
+  function parseFloatingSidebarExpandedWidth(frame) {
+    if (!frame || frame.hasAttribute('data-sidebar-collapsed') || frame.hasAttribute('data-sidebar-drawer')) return null
+    const match = /^\s*([0-9]+(?:\.[0-9]+)?)px\b/.exec(frame.style?.gridTemplateColumns || '')
+    if (!match) return null
+    const track = Number(match[1])
+    if (!Number.isFinite(track) || track <= 0) return null
+    return `${Math.max(200, Math.round(track - 44))}px`
+  }
+  function installFloatingSidebarWidthSync(ctx) {
+    if (typeof document === 'undefined' || typeof document.querySelector !== 'function' || typeof MutationObserver === 'undefined') return
+    ctx.effect(() => {
+      if (document.documentElement?.hasAttribute?.('data-windows-titlebar')) return
+      const SLOT_ROOT_SELECTOR = '[data-slot="root"]'
+      const FRAME_SELECTOR = '[data-slot="root"] > [class$="_frame"]'
+      let slotRoot = null, frame = null, frameObserver = null, rootObserver = null, mountObserver = null
+      const sync = () => {
+        const next = parseFloatingSidebarExpandedWidth(frame)
+        if (!next) return
+        if (frame.style.getPropertyValue('--kode-float-sidebar-expanded-width') !== next) {
+          frame.style.setProperty('--kode-float-sidebar-expanded-width', next)
+        }
+      }
+      const attachFrame = target => {
+        if (target === frame) return
+        frameObserver?.disconnect()
+        frameObserver = null
+        frame = target || null
+        if (!frame) return
+        sync()
+        frameObserver = new MutationObserver(sync)
+        frameObserver.observe(frame, { attributes: true, attributeFilter: ['style', 'data-sidebar-collapsed', 'data-sidebar-drawer'] })
+      }
+      const syncFromRoot = () => {
+        attachFrame(document.querySelector(FRAME_SELECTOR))
+      }
+      const attachRoot = root => {
+        if (!root || root === slotRoot) return
+        rootObserver?.disconnect()
+        slotRoot = root
+        rootObserver = new MutationObserver(syncFromRoot)
+        rootObserver.observe(slotRoot, { childList: true })
+        syncFromRoot()
+      }
+      const probe = () => {
+        const root = document.querySelector(SLOT_ROOT_SELECTOR)
+        if (!root) return
+        attachRoot(root)
+        mountObserver?.disconnect()
+        mountObserver = null
+      }
+      probe()
+      if (!slotRoot && (document.body || document.documentElement)) {
+        mountObserver = new MutationObserver(probe)
+        mountObserver.observe(document.body || document.documentElement, { childList: true, subtree: true })
+      }
+      return () => {
+        frameObserver?.disconnect()
+        rootObserver?.disconnect()
+        mountObserver?.disconnect()
+      }
+    }, 'kode.float-sidebar-width')
+  }
   return { inject: ['slots', 'locale', 'sessions', 'remote', 'remote.agentPresets', 'kodeNotifications', 'kodeInterface', 'uiSession', 'uiSession.sessionStatus'], apply(ctx) {
     installKodeLocale(ctx)
     composerArrowGuard.install(ctx)
     installCmdClickTracker(ctx)
+    installFloatingSidebarWidthSync(ctx)
     ctx.provide('kodeActivity', globalActivity)
     installGlobalActivitySubscriptions(ctx)
     avatarContext = ctx
