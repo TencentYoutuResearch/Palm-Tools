@@ -7,6 +7,9 @@ library;
 
 import 'package:flutter/material.dart';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../state/providers.dart';
+import 'pa_session_link.dart';
 import '../../l10n/app_strings.dart';
 import '../../protocol/pa.dart';
 import '../../protocol/protocol.dart';
@@ -80,7 +83,7 @@ List<PaDispatchItem> paDispatchItemsFor({
   // 1. Active partner contacts from devices[].active_contacts (highest priority)
   for (final device in devices) {
     for (final contact in device.activeContacts) {
-      final sessionNum = contact.targetSessionNumericId;
+      final sessionNum = resolvePaSession(sessions, contact.targetSessionUuid, contact.targetSessionId);
       final dedupKey = contact.dispatchId.isNotEmpty
           ? 'contact:${contact.dispatchId}'
           : 'contact:${device.deviceId}:${contact.botId}:${contact.summary}';
@@ -113,7 +116,7 @@ List<PaDispatchItem> paDispatchItemsFor({
           !const {'return', 'pass', 'decision'}.contains(task.status)) {
         continue;
       }
-      final sessionNum = task.sessionNumericId;
+      final sessionNum = resolvePaSession(sessions, task.sessionUuid, task.sessionId);
       if (sessionNum != null &&
           seenSessions.contains((device.deviceId, sessionNum))) {
         continue;
@@ -719,7 +722,7 @@ class _PaDispatchesSheetState extends State<PaDispatchesSheet> {
   }
 }
 
-class _PaCollabRow extends StatefulWidget {
+class _PaCollabRow extends ConsumerStatefulWidget {
   final String? device;
   const _PaCollabRow({
     super.key,
@@ -732,10 +735,10 @@ class _PaCollabRow extends StatefulWidget {
   final ValueChanged<int>? onOpenSession;
 
   @override
-  State<_PaCollabRow> createState() => _PaCollabRowState();
+  ConsumerState<_PaCollabRow> createState() => _PaCollabRowState();
 }
 
-class _PaCollabRowState extends State<_PaCollabRow> {
+class _PaCollabRowState extends ConsumerState<_PaCollabRow> {
   bool expanded = false;
   PaCollabEntry get row => widget.row;
   @override
@@ -749,7 +752,11 @@ class _PaCollabRowState extends State<_PaCollabRow> {
         : row.returned
         ? Colors.amber
         : colors.onSurfaceVariant;
-    final sessionId = int.tryParse(row.targetSessionId ?? '');
+    final sessionId = resolvePaSession(
+      row.targetSessionUuid == null ? const [] : ref.watch(sessionsProvider).valueOrNull ?? const [],
+      row.targetSessionUuid,
+      row.targetSessionId,
+    );
     return ListTile(
       dense: true,
       visualDensity: VisualDensity.compact,

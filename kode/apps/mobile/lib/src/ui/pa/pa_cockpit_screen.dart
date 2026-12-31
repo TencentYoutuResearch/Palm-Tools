@@ -423,7 +423,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                     onPressed: () => showPaDispatchesSheet(
                       context,
                       devices: devices,
-                      items: paDispatchItemsFor(devices: devices),
+                      items: paDispatchItemsFor(devices: devices, sessions: ref.read(sessionsProvider).valueOrNull ?? const []),
                       collabs: ref.read(paStateProvider).valueOrNull?.data?.recentCollabs ?? const [],
                       onPartner: _commandPartnerInChat,
                       onOpenSession: _openSessionById,
@@ -555,7 +555,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
           return _PaUnsupportedCard(onRetry: _refreshAll);
         }
         final devices = result.data?.devices ?? const <PaDeviceSummary>[];
-        final dispatchItems = paDispatchItemsFor(devices: devices);
+        final dispatchItems = paDispatchItemsFor(devices: devices, sessions: ref.watch(sessionsProvider).valueOrNull ?? const []);
         if (devices.isEmpty) {
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),

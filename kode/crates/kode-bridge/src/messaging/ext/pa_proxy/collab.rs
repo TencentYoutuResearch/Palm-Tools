@@ -19,6 +19,8 @@ pub(in crate::messaging) fn entry(hub: &Hub, action: &str, task_id: Option<&str>
         action: action.into(),
         task_id: task_id.map(str::to_owned),
         request_id: None,
+        device_id: task.as_ref().and_then(|t| t.payload["session_node_id"].as_str()).map(str::to_owned),
+        session_uuid: task.as_ref().and_then(|t| t.session_uuid.clone()),
         session_id: task
             .as_ref()
             .and_then(|t| t.session_id.map(|id| id.to_string()))
@@ -34,6 +36,14 @@ pub(in crate::messaging) fn entry(hub: &Hub, action: &str, task_id: Option<&str>
 /// Append one immutable trail row. Returns the row so callers can enrich it
 /// before recording; that keeps the write as a single serialized transaction.
 pub(in crate::messaging) fn record(hub: &Hub, row: PaCollabEntry) {
+    let mut row = row;
+    if hub.is_local_node(row.device_id.as_deref()) {
+        if let (Some(ctx), Some(key)) = (hub.ctx.upgrade(), row.session_id.as_deref()) {
+            if let Some(id) = key.parse().ok().or_else(|| ctx.runtimes.resolve_any("", key, &[])) {
+                row.session_uuid = crate::messaging::pa_local::canonical_uuid(&ctx, id, row.session_uuid.as_deref());
+            }
+        }
+    }
     let now = crate::now_ms();
     let _ = ledger::change(hub, |state| {
         state
@@ -120,7 +130,9 @@ pub(in crate::messaging) fn timeline(hub: &Hub) -> Vec<Value> {
             "collab_kind": kind, "action": row.action, "state": state, "status": row.status,
             "bot_id": row.bot_id,
             "bot_name": row.bot_id.as_deref().and_then(|id| names.get(id)).cloned(),
-            "device_id": hub.node_id(),
+            "device_id": row.device_id.as_deref().unwrap_or(hub.node_id()),
+            "session_uuid": row.session_uuid,
+            "target_session_uuid": row.session_uuid,
             "mode": if kind == "orchestration_nudge" { "reassign" } else if kind == "dispatch" { "task" } else { "ask" },
             "summary": row.summary,
             "task_title": row.task_id.as_deref().and_then(|id| hub.ext.store.task(id).ok().flatten()).map(|task| task.title),
@@ -183,6 +195,8 @@ mod tests {
         let h = hub("collab", tmp.path());
         let mut row = entry(&h, "return_to_partner", Some("task-1"));
         row.request_id = Some("req-1".into());
+        row.session_id = Some((1u64 << 40).to_string());
+        row.session_uuid = Some("stable".into());
         row.summary = "请补证".into();
         record(&h, row.clone());
         record(&h, row.clone());
@@ -209,6 +223,9 @@ mod tests {
         assert!(recent(&h).iter().all(|row| row.action != "escalate_to_user"));
         let rows = timeline(&h);
         assert_eq!(rows.len(), 3);
+        let linked = rows.iter().find(|r| r["id"] == row.id).unwrap();
+        assert_eq!(linked["target_session_uuid"], "stable");
+        assert_eq!(linked["session_uuid"], "stable");
         assert_eq!(rows[0]["collab_kind"], "receipt");
         assert_eq!(rows[0]["state"], "approved");
         assert!(rows[0]["entity_key"].as_str().unwrap().starts_with("collab:"));
