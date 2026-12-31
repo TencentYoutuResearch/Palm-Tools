@@ -22,6 +22,7 @@ use crate::{ApiError, Ctx};
 pub(super) static INCOGNITO_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 mod experience;
+pub(crate) mod system_input;
 pub(crate) use experience::{private_upload, private_preview, incognito, incognito_message, close_incognito, reconcile, register_incognito, is_incognito};
 
 use experience::*;

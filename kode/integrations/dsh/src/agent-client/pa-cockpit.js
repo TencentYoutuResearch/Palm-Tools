@@ -2857,6 +2857,7 @@
     const sessionDto = receipt?.session ?? paState?.pa_state?.active_session ?? paState?.session ?? null
     add(paSessionId)
     add(cursorId)
+    add(paState?.pa_state?.runtime_session_id)
     add(paState?.pa_state?.active_runtime_session_id)
     add(paState?.pa_state?.active_session_uuid)
     add(paState?.pa_state?.session_uuid)
@@ -3088,6 +3089,7 @@
           key,
           kind: 'message',
           id: payload.id ?? key,
+          meta: payload.meta ?? prior?.meta,
           relay: payload.relay ?? prior?.relay ?? null,
           ...(prior?.hasExtras || payload.tool_use || payload.attachments?.length || payload.tools?.length ||
             Array.isArray(payload.content) ? { hasExtras: true } : {}),
@@ -3195,13 +3197,14 @@
           if (match) relay = { id: match[1], address: match[2], replyTo: match[3], ...relayTitlePrefix(match[4]) }
         }
         if (relay?.address && typeof relay.content === 'string') {
+          relay = { ...relay, content: relay.content.replace(/\r?\n\r?\n\[PA delivery audit\][\s\S]*$/, '') }
           envelopes.push([lastUserText, relay.content])
           lastUserText = ''
           turns.push({ kind: 'relay', id: row.id ?? row.key, relay, ts: row.ts })
           continue
         }
         envelopes.length = 0
-        turns.push({ kind: 'user', id: row.id ?? row.key, text: row.text ?? '', proposalId: row.proposalId ?? null, ts: row.ts ?? 0 })
+        turns.push({ kind: 'user', id: row.id ?? row.key, meta: row.meta, text: row.text ?? '', proposalId: row.proposalId ?? null, ts: row.ts ?? 0 })
         continue
       }
       if (envelopes.length && row.kind === 'message' && ['pa', 'assistant'].includes(row.role) && !row.hasExtras &&
@@ -3355,6 +3358,12 @@
     const sopRulesCount = Number.isFinite(Number(rawSop)) && Number(rawSop) > 0 ? Math.floor(Number(rawSop)) : 0
     return { name, avatar, avatarImage, sopRulesCount }
   }
+  function paAsPartnerSubject(summary) {
+    const identity = resolvePaIdentity(summary?.state, summary?.config)
+    return { ...identity, id: 'pa', kind: 'pa', avatar_image: identity.avatarImage,
+      main_session_id: resolvePaSessionId(summary?.state) }
+  }
+
   function buildPaIdentityUpdate(config, { name, avatar } = {}) {
     const body = {}
     if (name !== undefined) body.name = String(name ?? '').trim().slice(0, 80)
@@ -3692,7 +3701,8 @@
           botName: String(raw.bot_name ?? raw.bot_id ?? '').trim(),
           deviceId: String(raw.device_id ?? ''),
           mode: String(raw.mode ?? 'task'),
-          summary: String(raw.summary ?? '').trim().slice(0, 80),
+          dispatchId: raw.dispatch_id || null,
+          summary: String(raw.task_title || raw.summary || '').replace(/task-[0-9a-f]{24,}/gi, '').replace(/^\s*请只读核对\s*[:：]?\s*/, '').trim(),
           reason: String(raw.reason ?? raw.evidence ?? raw.summary ?? '').trim(),
           targetSessionId: normalizePaSessionId(raw.target_session_id ?? raw.session_id),
           taskId: raw.task_id == null ? null : String(raw.task_id),
@@ -3703,7 +3713,14 @@
     }
     rows.sort((a, b) => b.updatedAtMs - a.updatedAtMs ||
       (a.state === 'in_progress' ? -1 : 0) - (b.state === 'in_progress' ? -1 : 0))
-    return rows.slice(0, 50)
+    const taskByDispatch = new Map(rows.filter(r => r.taskId && r.dispatchId).map(r => [r.dispatchId, r.taskId]))
+    const groups = new Map()
+    for (const row of rows) {
+      const key = row.taskId || taskByDispatch.get(row.dispatchId) || row.dispatchId || row.id
+      if (!groups.has(key)) groups.set(key, row)
+      else (groups.get(key).history ??= []).push(row)
+    }
+    return [...groups.values()].slice(0, 50)
   }
 
   function paCollabCounts(rows) {
@@ -5239,9 +5256,8 @@
       if (paSummarySnap.streaming) publishPaSummary({ streaming: false })
     }, [])
     const compact = incognito ? null : streamEvents.findLast(e => e.type === 'pa.compact_status')?.payload ?? paState?.compact_status
-    const queueAction = async (item, action) => {
+    const queueAction = async (item, action, text) => {
       const path = '/sessions/' + activePaSessionId + '/queue/' + encodeURIComponent(item.id ?? item.item_id)
-      const text = action === 'edit' ? window.prompt(kodeT('编辑'), item.text) : null
       if (action === 'edit' && !text?.trim()) return
       try {
         await paRequest(path + (action === 'steer' ? '/steer' : ''), {
@@ -6003,7 +6019,10 @@
                       ? timelineTurns.map(turn => {
                           if (turn.kind === 'relay') return h(HistoricalRelay, { key: turn.id, sessions, allowRemote: true, relay: turn.relay, time: turn.ts })
                           if (turn.kind === 'user') {
-                            const split = splitPaUserMessage(turn.text, incognito ? files.privateMedia : null)
+                            const input = paDisplayInput(turn.text, turn.meta)
+                            if (input.event) return h(PaSystemEvent, { key: turn.id, event: input.event })
+                            if (!input.text) return null
+                            const split = splitPaUserMessage(input.text, incognito ? files.privateMedia : null)
                             return h('div', { key: turn.id, className: 'kode-pa-turn-user' },
                               turn.proposalId && h('span', { className: 'kode-pa-user-prop-tag' }, kodeT('关联提案 #{id}', { id: turn.proposalId })),
                               split.attachments.length > 0 && h(AttachmentPreviews, {
@@ -6055,10 +6074,7 @@
                 h('div', { className: 'kode-pa-composer-dock' },
                   !incognito && paOfflineQueueCount(paState) > 0 && h('small', { role: 'status' },
                     kodeT('{n} 条消息离线排队中，主设备恢复在线后自动派发', { n: paOfflineQueueCount(paState) })),
-                  ...queue.map(item => h('div', { key: item.id ?? item.item_id, className: 'kode-pa-queue-dock' },
-                    h('span', null, item.text),
-                    ...[['edit', kodeT('编辑')], ['steer', kodeT('插话')], ['remove', kodeT('撤回')]].map(([action, label]) =>
-                      h('button', { type: 'button', className: 'kode-pa-btn-txt', key: action, onClick: () => void queueAction(item, action) }, label)))),
+                  !incognito && queue.length > 0 && h(PaQueueDock, { queue, queueAction }),
                   h(ComposerShell, { files },
                     h(PaQuotePreview, reply),
                     mentionOpen && h('div', {

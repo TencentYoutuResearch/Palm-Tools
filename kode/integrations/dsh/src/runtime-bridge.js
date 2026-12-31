@@ -209,7 +209,7 @@ export function projectSessionEvent(event, messageId, interruption) {
     // usage recorder writes so the PA evaluation ledger can attribute real
     // partner token consumption to a published `dsh:*` turn.
     const usage = event.type === 'assistant/message' ? dshUsage(data.usage) : undefined
-    return [{ key, kind: 'message', payload: { id: messageId ?? message.id ?? key, role: event.type === 'user/message' ? 'user' : 'assistant', text, content: message.content, source_kind: message.source?.kind,
+    return [{ key, kind: 'message', payload: { id: messageId ?? message.id ?? key, role: event.type === 'user/message' ? 'user' : 'assistant', text, content: message.content, source_kind: message.source?.kind, meta: message.meta ?? message.source?.meta,
       ...(usage ? { usage } : {}),
       ...(message.source?.form === 'relay' && { source_form: 'relay' }),
       ...(message.source?.kind === 'agent-message' && { images: relayImages(text) }),
@@ -519,7 +519,7 @@ export class RuntimeBridge {
     }
     return rows.map(row => {
       const text = textOf(row.content)
-      return { id: row.id, text_preview: text.slice(0, 160), text,
+      return { id: row.id, ...(row.meta || row.source?.meta ? { meta: row.meta ?? row.source.meta } : {}), text_preview: text.slice(0, 160), text,
         has_attachments: row.content.some(part => part.type !== 'text') || /^Attached file: /m.test(text),
         created_at: row.createdAt ?? row.timestamp ?? timestamps.get(row.id) ?? null }
     })

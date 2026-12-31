@@ -33065,6 +33065,60 @@
       "de": "PA-Zusammenarbeit · {n}",
       "ru": "Сотрудничество PA · {n}",
       "pt": "Colaboração PA · {n}"
+    },
+    "自动巡检": {
+      "en": "Automatic patrol",
+      "ja": "自動巡回",
+      "es": "Revisión automática",
+      "fr": "Contrôle automatique",
+      "de": "Automatische Prüfung",
+      "ru": "Автопроверка",
+      "pt": "Verificação automática"
+    },
+    "决策代审": {
+      "en": "Decision review",
+      "ja": "判断の代行",
+      "es": "Revisión de decisiones",
+      "fr": "Examen des décisions",
+      "de": "Entscheidungsprüfung",
+      "ru": "Проверка решений",
+      "pt": "Revisão de decisões"
+    },
+    "交付初审": {
+      "en": "Delivery review",
+      "ja": "成果物の一次審査",
+      "es": "Revisión de entrega",
+      "fr": "Examen de livraison",
+      "de": "Lieferprüfung",
+      "ru": "Проверка результата",
+      "pt": "Revisão de entrega"
+    },
+    "每日复盘": {
+      "en": "Daily review",
+      "ja": "日次レビュー",
+      "es": "Resumen diario",
+      "fr": "Bilan quotidien",
+      "de": "Tagesrückblick",
+      "ru": "Итоги дня",
+      "pt": "Resumo diário"
+    },
+    "后台任务": {
+      "en": "Background tasks",
+      "ja": "バックグラウンドタスク",
+      "es": "Tareas en segundo plano",
+      "fr": "Tâches en arrière-plan",
+      "de": "Hintergrundaufgaben",
+      "ru": "Фоновые задачи",
+      "pt": "Tarefas em segundo plano"
+    },
+    "全部跳过": {
+      "en": "Skip all",
+      "ja": "すべてスキップ",
+      "es": "Omitir todo",
+      "fr": "Tout ignorer",
+      "de": "Alle überspringen",
+      "ru": "Пропустить все",
+      "pt": "Pular tudo"
     }
   }
 }
