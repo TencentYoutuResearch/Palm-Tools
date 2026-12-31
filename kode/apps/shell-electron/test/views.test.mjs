@@ -1046,6 +1046,10 @@ test('sanitizeWindowTitle cleans control characters, trims, truncates to 120 cha
   assert.equal(sanitizeWindowTitle('   \r\n\t\x00\x1f\x7f  '), 'Kode')
   assert.equal(sanitizeWindowTitle('  Bug\nFix\r\tTitle\x07  '), 'Bug Fix Title')
   assert.equal(sanitizeWindowTitle('Cindy'), 'Cindy')
+  // C1 control characters (\u0080-\u009f) and Unicode bidi controls (\u202a-\u202e, \u2066-\u2069) are stripped.
+  assert.equal(sanitizeWindowTitle('\u202eCindy\u202c'), 'Cindy')
+  assert.equal(sanitizeWindowTitle('A\u0085B\u009bC\u2066D\u2069'), 'A B CD')
+  assert.equal(sanitizeWindowTitle('\u0080\u009f\u202a\u202e\u2066\u2069'), 'Kode')
   const exact = 'a'.repeat(120)
   assert.equal(sanitizeWindowTitle(exact), exact)
   const long = 'b'.repeat(130)
@@ -1124,4 +1128,49 @@ test('non-DSH extension views do not sync page-title-updated or overwrite window
   wc.title = 'Team Channel'
   wc.emit('page-title-updated', {}, 'Team Channel')
   assert.deepEqual(h.windowTitles, [])
+})
+
+test('DSH page-title-updated during default 32ms hide debounce never overwrites restored TUI title', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const h = createHarness({ hideDebounceMs: 32 })
+  t.after(() => h.views.destroy())
+
+  await h.views.show({
+    extension: 'kode.new-ui',
+    view: 'dsh',
+    rect: { x: 0, y: 0, width: 1000, height: 700 },
+  })
+  const record = h.views.get('kode.new-ui', 'dsh')
+  const wc = record.view.webContents
+  wc.title = 'Cindy'
+  wc.emit('page-title-updated', {}, wc.title)
+  assert.deepEqual(h.windowTitles, ['Kode', 'Cindy'])
+
+  // Initiate a normal (non-immediate) hide with the default 32ms debounce.
+  h.views.hide('kode.new-ui', 'dsh')
+  assert.equal(record.visible, true)
+
+  // Before the 32ms debounce commits, DSH fires page-title-updated; must NOT touch window.setTitle.
+  t.mock.timers.tick(10)
+  wc.title = 'Late DSH Title'
+  wc.emit('page-title-updated', {}, wc.title)
+  assert.deepEqual(h.windowTitles, ['Kode', 'Cindy'])
+
+  // If show() cancels the pending hide before 32ms elapses, sync the latest DSH title immediately.
+  await h.views.show({
+    extension: 'kode.new-ui',
+    view: 'dsh',
+    rect: { x: 0, y: 0, width: 1000, height: 700 },
+  })
+  assert.deepEqual(h.windowTitles, ['Kode', 'Cindy', 'Late DSH Title'])
+
+  // After a genuine debounced hide commits, page-title-updated stays blocked both before and after 32ms.
+  h.views.hide('kode.new-ui', 'dsh')
+  t.mock.timers.tick(16)
+  wc.emit('page-title-updated', {}, 'Mid-Debounce Title')
+  assert.deepEqual(h.windowTitles, ['Kode', 'Cindy', 'Late DSH Title'])
+  t.mock.timers.tick(20)
+  assert.equal(record.visible, false)
+  wc.emit('page-title-updated', {}, 'Post-Hide Title')
+  assert.deepEqual(h.windowTitles, ['Kode', 'Cindy', 'Late DSH Title'])
 })

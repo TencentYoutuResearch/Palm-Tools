@@ -46,7 +46,8 @@ const MAX_WINDOW_TITLE_LENGTH = 120
 export function sanitizeWindowTitle(title) {
   if (typeof title !== 'string') return DEFAULT_WINDOW_TITLE
   const cleaned = title
-    .replace(/[\r\n\u2028\u2029\x00-\x1f\x7f]+/g, ' ')
+    .replace(/[\u202a-\u202e\u2066-\u2069]+/g, '')
+    .replace(/[\r\n\u2028\u2029\p{Cc}]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
   if (!cleaned) return DEFAULT_WINDOW_TITLE
@@ -260,7 +261,7 @@ export class Views {
         if (!contents.isDestroyed()) contents.send('kode:system-resume')
       }
       const onPageTitleUpdated = (_event, title) => {
-        if (this.destroyed || !current.visible || this.window.isDestroyed?.()) return
+        if (this.destroyed || !current.visible || this.intents.get(id) !== 'show' || this.window.isDestroyed?.()) return
         if (typeof this.window.setTitle === 'function') this.window.setTitle(sanitizeWindowTitle(title))
       }
       contents.on('dom-ready', updatePower)
@@ -413,6 +414,7 @@ export class Views {
     const parent = hostExtension ? this.get(hostExtension, hostView) : null
     if (hostExtension && !parent?.visible) throw new Error('Host view is not open')
     const bounds = viewBounds(rect, parent?.view.getBounds())
+    const wasHiding = this.intents.get(id) === 'hide'
     this.cancelPendingHide(id)
     const generation = this.nextGeneration(id, 'show')
     let current = this.items.get(id)
@@ -462,7 +464,14 @@ export class Views {
       current.view.setVisible(true)
       this.window.contentView.addChildView(current.view)
     }
-    if (current.localDsh && !wasVisible && !this.destroyed && !this.window.isDestroyed?.() && !current.view.webContents.isDestroyed()) {
+    if (
+      current.localDsh
+      && (!wasVisible || wasHiding)
+      && this.intents.get(id) === 'show'
+      && !this.destroyed
+      && !this.window.isDestroyed?.()
+      && !current.view.webContents.isDestroyed()
+    ) {
       const title = typeof current.view.webContents.getTitle === 'function' ? current.view.webContents.getTitle() : ''
       if (typeof this.window.setTitle === 'function') this.window.setTitle(sanitizeWindowTitle(title))
     }
