@@ -96,8 +96,9 @@ test('sandboxed extension preload applies html attributes without Buffer and siz
   const macos = runPreload({}, 'darwin')
   assert.equal(macos.attrs.get('data-kode-platform'), 'macos')
   assert.equal(macos.attrs.get('data-kode-traffic-lights'), 'true')
-  assert.equal(macos.styles.get('--kode-traffic-lights-inset'), '78px')
+  assert.equal(macos.styles.get('--kode-traffic-lights-inset'), '86px')
   assert.equal(macos.styles.has('--dsh-windows-titlebar-height'), false)
+  assert.match(read('../../deploy/embed.js'), /setProperty\('--kode-traffic-lights-inset', '86px'\)/)
 
   macos.emit('kode:window-chrome', { fullscreen: true, trafficLights: false })
   assert.equal(macos.attrs.get('data-fullscreen'), '')
@@ -106,7 +107,7 @@ test('sandboxed extension preload applies html attributes without Buffer and siz
   assert.equal(macos.styles.get('--kode-traffic-lights-inset'), '0px')
   assert.deepEqual(macos.events, ['kode-window-chrome'])
 
-  // Initial fullscreen argv prevents first-frame 78px->0px flicker; non-macOS clamps mis-sent trafficLights=true.
+  // Initial fullscreen argv prevents first-frame 86px->0px flicker; non-macOS clamps mis-sent trafficLights=true.
   const macosFullscreen = runPreload({}, 'darwin', ['--kode-window-chrome-fullscreen=1'])
   assert.equal(macosFullscreen.attrs.get('data-fullscreen'), '')
   assert.equal(macosFullscreen.attrs.get('data-kode-fullscreen'), '')
@@ -162,15 +163,23 @@ test('macOS BrowserWindow options inset traffic lights to { x: 20, y: 20 } insid
   assert.equal(Object.hasOwn(macos, 'titleBarOverlay'), false)
 
   // Floating glass sidebar sits at left: 8px, top: 8px, border-radius: 16px.
-  // A 12px red traffic-light circle at { x: 20, y: 20 } has symmetric 12px
-  // margins and stays fully enclosed inside the 16px top-left corner arc.
+  // On macOS 26.5, traffic lights measure 14x14pt (r = 7) with 9pt spacing
+  // (x = 20..80, y = 20..34 at { x: 20, y: 20 }): the red circle stays fully
+  // enclosed inside the 16px top-left corner arc, and the green right edge
+  // (80pt) leaves >= 6pt clearance before the 86px TUI / drawer inset.
   const sidebar = { left: 8, top: 8, radius: 16 }
-  const buttonRadius = 6
+  const buttonRadius = 7
+  const buttonGap = 9
   assert.equal(macos.trafficLightPosition.x - sidebar.left, 12)
   assert.equal(macos.trafficLightPosition.y - sidebar.top, 12)
   const cornerCenter = { x: sidebar.left + sidebar.radius, y: sidebar.top + sidebar.radius }
   const redCenter = { x: macos.trafficLightPosition.x + buttonRadius, y: macos.trafficLightPosition.y + buttonRadius }
   assert.ok(Math.hypot(redCenter.x - cornerCenter.x, redCenter.y - cornerCenter.y) + buttonRadius < sidebar.radius)
+  const greenRight = macos.trafficLightPosition.x + 3 * (buttonRadius * 2) + 2 * buttonGap
+  assert.equal(greenRight, 80)
+  const leadingInset = Number.parseInt(runPreload({}, 'darwin').styles.get('--kode-traffic-lights-inset'), 10)
+  assert.equal(leadingInset, 86)
+  assert.ok(leadingInset - greenRight >= 6)
 })
 
 test('DSH caption color drives native caption buttons with a readable symbol color', () => {
