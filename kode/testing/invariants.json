@@ -39,6 +39,7 @@
     "applies_to": [
       "kode/crates/kode-bridge/src/messaging/session_tree.rs",
       "kode/crates/kode-bridge/src/messaging/ext/session_tools.rs",
+      "kode/crates/kode-bridge/src/messaging/ext/session_tools/*.rs",
       "kode/crates/kode-bridge/src/messaging/ext/watches.rs"
     ],
     "verified_by": [
@@ -154,7 +155,8 @@
     "severity": "critical",
     "applies_to": [
       "kode/crates/kode-bridge/src/messaging/delegation_roles.rs",
-      "kode/crates/kode-bridge/src/messaging/ext/session_tools.rs"
+      "kode/crates/kode-bridge/src/messaging/ext/session_tools.rs",
+      "kode/crates/kode-bridge/src/messaging/ext/session_tools/*.rs"
     ],
     "verified_by": [
       "kode/crates/kode-bridge/src/messaging/ext/tests.rs"

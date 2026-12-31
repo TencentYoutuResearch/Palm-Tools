@@ -582,14 +582,19 @@ mod tests {
         queue_cold_intent(&hub, "cold-1", &intent).unwrap();
         assert_eq!(hub.ext.store.state(&cold_intent_key("cold-1")).unwrap().unwrap()["bot_id"], "bot_remote");
         assert_eq!(cold_intents_by_bot(&hub)["bot_remote"].len(), 1);
-        assert!(!cold_intents_by_bot(&hub).contains_key("bot_other"));
+        queue_cold_intent(&hub, "cold-2", &json!({"bot_id":"bot_other"})).unwrap();
+        queue_cold_intent(&hub, "cold-3", &intent).unwrap();
+        let groups = cold_intents_by_bot(&hub);
+        assert_eq!(groups["bot_other"][0]["key"], cold_intent_key("cold-2"));
+        assert_eq!(groups["bot_remote"].len(), 2);
+        assert!(groups["bot_remote"].iter().all(|value| value["bot_id"] == "bot_remote"));
         let target = kode_relay_protocol::PaPartnerSummary {
             bot_id: "bot_remote".into(), messaging_node_id: Some("remote-node".into()), ..Default::default()
         };
         let (task, _) = board_task(&hub, &intent, &target).unwrap();
         let id = task["task_id"].as_str().unwrap();
         assert_eq!(hub.ext.store.task(id).unwrap().unwrap().bot, "bot_remote");
-        assert_eq!(cold_intents_by_bot(&hub)["bot_remote"].len(), 1);
+        assert_eq!(cold_intents_by_bot(&hub)["bot_remote"].len(), 2);
     }
 
     #[test]
