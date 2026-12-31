@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import vm from 'node:vm'
 
 const source = readFileSync(new URL('../src/agent-client/activity-center.js', import.meta.url), 'utf8')
-const functions = ['activityCollabCopy', 'UnifiedActivityCard'].map(name =>
-  source.match(new RegExp('  function ' + name + '\\([\\s\\S]*?\\n  }'))[0])
-const card = vm.runInNewContext(functions.join('\n') + '\nUnifiedActivityCard', {
-  h: (tag, props, ...children) => ({ tag, props, children: children.filter(Boolean) }),
-  useState: value => [value, () => {}], kodeT: text => text, Button: 'button',
-})
+const renderCard = new Function('h', 'useState', 'kodeT', 'Button',
+  source + '\nreturn UnifiedActivityCard')
+const card = renderCard(
+  (tag, props, ...children) => ({ tag, props, children: children.filter(Boolean) }),
+  value => [value, () => {}], text => text, 'button',
+)
 
 test('collaboration cards show the task or session once and keep details last', () => {
   const render = (title, data) => card({
