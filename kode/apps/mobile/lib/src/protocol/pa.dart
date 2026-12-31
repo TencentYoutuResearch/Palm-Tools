@@ -50,6 +50,7 @@ class PaPartnerTask {
   final String? botId;
   final String? botName;
   final String? deviceId;
+  final String? sessionUuid;
   final String? sessionId;
   final String? messagingSessionId;
   final String? status;
@@ -63,6 +64,7 @@ class PaPartnerTask {
     this.botId,
     this.botName,
     this.deviceId,
+    this.sessionUuid,
     this.sessionId,
     this.messagingSessionId,
     this.status,
@@ -90,6 +92,7 @@ class PaPartnerTask {
     botId: _nonEmptyString(j['bot_id']),
     botName: _nonEmptyString(j['bot_name']),
     deviceId: _nonEmptyString(j['device_id']),
+    sessionUuid: _nonEmptyString(j['session_uuid']),
     sessionId: _stringifyId(j['session_id']),
     messagingSessionId: _stringifyId(j['messaging_session_id']),
     status: _nonEmptyString(j['status']),
@@ -104,6 +107,7 @@ class PaPartnerTask {
     if (botId != null) 'bot_id': botId,
     if (botName != null) 'bot_name': botName,
     if (deviceId != null) 'device_id': deviceId,
+    if (sessionUuid != null) 'session_uuid': sessionUuid,
     if (sessionId != null) 'session_id': sessionId,
     if (messagingSessionId != null) 'messaging_session_id': messagingSessionId,
     if (status != null) 'status': status,
@@ -120,6 +124,7 @@ class PaActiveContact {
   final String mode; // 'ask' | 'task'
   final String summary;
   final String status;
+  final String? targetSessionUuid;
   final String? targetSessionId;
   final String? messagingSessionId;
   final int updatedAtMs;
@@ -132,6 +137,7 @@ class PaActiveContact {
     this.mode = 'task',
     this.summary = '',
     this.status = 'contacting',
+    this.targetSessionUuid,
     this.targetSessionId,
     this.messagingSessionId,
     this.updatedAtMs = 0,
@@ -153,6 +159,7 @@ class PaActiveContact {
     mode: _nonEmptyString(j['mode']) ?? 'task',
     summary: _nonEmptyString(j['summary']) ?? '',
     status: _nonEmptyString(j['status']) ?? 'contacting',
+    targetSessionUuid: _nonEmptyString(j['target_session_uuid']) ?? _nonEmptyString(j['session_uuid']),
     targetSessionId: _stringifyId(j['target_session_id']),
     messagingSessionId: _stringifyId(j['messaging_session_id']),
     updatedAtMs: (j['updated_at_ms'] as num?)?.toInt() ?? 0,
@@ -236,6 +243,7 @@ class PaCollabEntry {
   final String botName;
   final String summary;
   final String reason;
+  final String? targetSessionUuid;
   final String? targetSessionId;
   final String? taskId;
   final int updatedAtMs;
@@ -251,6 +259,7 @@ class PaCollabEntry {
     required this.botName,
     required this.summary,
     required this.reason,
+    this.targetSessionUuid,
     this.targetSessionId,
     this.taskId,
     required this.updatedAtMs,
@@ -269,6 +278,7 @@ class PaCollabEntry {
     botName: _nonEmptyString(j['bot_name']) ?? _nonEmptyString(j['bot_id']) ?? '',
     summary: _nonEmptyString(j['summary']) ?? '',
     reason: _nonEmptyString(j['reason']) ?? _nonEmptyString(j['evidence']) ?? '',
+    targetSessionUuid: _nonEmptyString(j['target_session_uuid']) ?? _nonEmptyString(j['session_uuid']),
     targetSessionId: _nonEmptyString(j['target_session_id']) ?? _nonEmptyString(j['session_id']),
     taskId: _nonEmptyString(j['task_id']),
     updatedAtMs: (j['updated_at_ms'] as num?)?.toInt() ??

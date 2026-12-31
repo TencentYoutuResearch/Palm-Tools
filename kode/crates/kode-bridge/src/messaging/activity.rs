@@ -263,6 +263,24 @@ async fn snapshot(ctx: &Arc<Ctx>, pa: bool) -> Result<Vec<Value>> {
     });
     let mut seen = std::collections::HashSet::new();
     out.retain(|r| seen.insert(field(r, "entity_key").to_owned()));
+    for card in &mut out {
+        let blocking = card["kind"] == "blocking";
+        let id = card["id"].clone();
+        let data = &mut card["data"];
+        if ![&data["device_id"], &data["session_node_id"], &data["payload"]["session_node_id"]]
+            .iter().all(|node| hub.is_local_node(node.as_str())) {
+            continue;
+        }
+        for (key, uuid) in [("session_id", "session_uuid"), ("target_session_id", "target_session_uuid")] {
+            let raw = if blocking && key == "session_id" { &id } else { &data[key] };
+            if data.is_object() {
+                if let Some(value) = raw.as_u64().or_else(|| raw.as_str()?.parse().ok())
+                    .and_then(|id| pa_local::canonical_uuid(ctx, id, data[uuid].as_str())) {
+                    data[uuid] = json!(value);
+                }
+            }
+        }
+    }
     Ok(out)
 }
 fn append_collabs(out: &mut Vec<Value>, q: &Value) {

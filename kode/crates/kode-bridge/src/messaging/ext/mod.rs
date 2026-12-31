@@ -1262,6 +1262,9 @@ pub(super) fn file_revision(hub: &Hub, name: &str, prior: Value, text: &str, pro
     proposals::save_revision(hub, &record)
 }
 
+// Include legacy DoD cards in the same queue so upgrades cannot refill it.
+const PA_REFLECTION_PENDING_LIMIT: usize = 5;
+
 pub(super) fn architecture_proposal(
     hub: &Hub,
     key: &str,
@@ -1281,6 +1284,9 @@ pub(super) fn architecture_proposal(
                 queue_reviewed_pa_proposal(&ctx, hub, &pa_proposal(task))?;
             }
         }
+        return Ok(false);
+    }
+    if hub.ext.store.pending_reflection_proposal_count()? >= PA_REFLECTION_PENDING_LIMIT {
         return Ok(false);
     }
     let now = crate::now_ms();

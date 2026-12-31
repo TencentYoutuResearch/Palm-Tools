@@ -362,7 +362,7 @@ async fn pa_mobile(ctx: Arc<Ctx>, payload: Value) -> (u16, Value) {
     if uri.path() == "/api/v1/activity/act" && payload["body"]["action"] == "plugin_action" {
         return (403, json!({"error":"unsupported_mobile_activity_action"}));
     }
-    let state_request = uri.path() == "/api/v1/pa/state";
+    let state_request = matches!(uri.path(), "/api/v1/pa/state" | "/api/v1/activity");
     let request = Request::builder()
         .method(method)
         .uri(uri)

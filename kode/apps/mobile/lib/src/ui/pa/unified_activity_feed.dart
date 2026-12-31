@@ -6,6 +6,7 @@ import '../../l10n/app_strings.dart';
 import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
 import 'pa_quote.dart';
+import 'pa_session_link.dart';
 import 'pa_system_input.dart';
 
 class UnifiedActivityFeed extends ConsumerStatefulWidget {
@@ -218,7 +219,12 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
     final rawSid = kind == 'blocking'
         ? r['id']
         : (data['target_session_id'] ?? data['session_id']);
-    final sid = rawSid is int ? rawSid : int.tryParse(rawSid?.toString() ?? '');
+    final uuid = data['target_session_uuid'] ?? data['session_uuid'] ?? r['session_uuid'];
+    final sid = resolvePaSession(
+      uuid == null ? const [] : ref.watch(sessionsProvider).valueOrNull ?? const [],
+      uuid,
+      rawSid,
+    );
     final stamp = r['updated_at'] as int? ?? 0;
     final labels = {
       'send_outbound': s.sendMessage,
