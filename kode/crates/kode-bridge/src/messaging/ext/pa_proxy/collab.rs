@@ -85,6 +85,58 @@ pub(in crate::messaging) fn stats(hub: &Hub) -> Value {
     json!({"total":rows.len(),"by_action":counts,"since_ms":crate::now_ms().saturating_sub(COLLAB_TTL_MS)})
 }
 
+/// Shared UI contract: the same rows feed `recent_collabs` (PA state, device
+/// contacts) and `/api/v1/activity`. Newest first, last 24h, at most 50 rows.
+pub(in crate::messaging) fn timeline(hub: &Hub) -> Vec<Value> {
+    let names: BTreeMap<String, String> = crate::messaging::bots::roster(hub)
+        .map(|(_, roster)| {
+            roster.bots.iter().map(|bot| (bot.id.clone(), bot.name.clone())).collect()
+        })
+        .unwrap_or_default();
+    recent(hub).into_iter().take(50).map(|row| {
+        let kind = match row.action.as_str() {
+            "pa_partner_dispatch" => "dispatch",
+            "return_to_partner" => "return_to_partner",
+            "pa_delivery_review" => "delivery_review",
+            action if action.starts_with("proactive_") => "orchestration_nudge",
+            _ => "receipt",
+        };
+        let state = match (kind, row.status.as_deref()) {
+            (_, Some("returned" | "return")) => "returned",
+            (_, Some("replied" | "completed")) => "replied",
+            (_, Some("in_progress")) => "in_progress",
+            (_, Some("passed")) => "passed",
+            (_, Some("auto_applied" | "approved")) => "approved",
+            (_, Some("overridden")) => "overridden",
+            (_, Some("failed" | "rejected" | "expired")) => "failed",
+            ("orchestration_nudge", _) => "nudged",
+            ("delivery_review", Some("decision")) => "in_progress",
+            (_, Some("decision")) => "in_progress",
+            ("receipt", _) => "approved",
+            _ => "in_progress",
+        };
+        json!({
+            "id": row.id, "entity_key": format!("collab:{}", row.id),
+            "collab_kind": kind, "action": row.action, "state": state, "status": row.status,
+            "bot_id": row.bot_id,
+            "bot_name": row.bot_id.as_deref().and_then(|id| names.get(id)).cloned(),
+            "device_id": hub.node_id(),
+            "mode": if kind == "orchestration_nudge" { "reassign" } else if kind == "dispatch" { "task" } else { "ask" },
+            "summary": row.summary.chars().take(80).collect::<String>(),
+            "reason": row.summary,
+            "target_session_id": row.session_id,
+            "session_id": row.session_id,
+            "task_id": row.task_id,
+            "dispatch_id": row.dispatch_id,
+            "request_id": row.request_id,
+            "updated_at_ms": row.timestamp_ms,
+            "timestamp_ms": row.timestamp_ms,
+            "updated_at": row.timestamp_ms,
+            "can_override": kind == "receipt",
+        })
+    }).collect()
+}
+
 /// True when PA has already acted on this task inside the debounce window.
 pub(in crate::messaging) fn followed_up(hub: &Hub, task_id: &str) -> bool {
     let now = crate::now_ms();
@@ -154,5 +206,14 @@ mod tests {
         let fresh = entry(&h, "auto_approve", Some("task-3"));
         record(&h, fresh);
         assert!(recent(&h).iter().all(|row| row.action != "escalate_to_user"));
+        let rows = timeline(&h);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["collab_kind"], "receipt");
+        assert_eq!(rows[0]["state"], "approved");
+        assert!(rows[0]["entity_key"].as_str().unwrap().starts_with("collab:"));
+        assert!(rows[0]["can_override"] == true);
+        assert!(rows[0]["updated_at_ms"].as_u64().is_some());
+        assert!(rows.iter().any(|row| row["collab_kind"] == "orchestration_nudge"
+            && row["state"] == "nudged"));
     }
 }

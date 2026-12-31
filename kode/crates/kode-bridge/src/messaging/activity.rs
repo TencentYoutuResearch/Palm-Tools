@@ -199,18 +199,30 @@ async fn snapshot(ctx: &Arc<Ctx>, pa: bool) -> Result<Vec<Value>> {
             r,
         ));
     }
+    for r in rows(&q["recent_collabs"]) {
+        // PA-autonomous collaboration is processed history, never a pending
+        // red dot. Only request/decision cards and unfeedback receipts count.
+        let mut row = item(
+            "collab",
+            field(r, "id"),
+            field(r, "collab_kind"),
+            field(r, "summary"),
+            number(&r["updated_at_ms"]),
+            true,
+            r,
+        );
+        row["entity_key"] = json!(format!("collab:{}", field(r, "id")));
+        row["actions"] = json!(["view_session", "discuss_pa"]);
+        out.push(row);
+    }
     for r in rows(&q["collab"]) {
-        let status = field(r, "status");
         out.push(item(
             "collab",
             field(r, "id"),
             field(r, "action"),
             field(r, "summary"),
             number(&r["timestamp_ms"]),
-            matches!(
-                status,
-                "replied" | "completed" | "passed" | "returned" | "auto_applied" | "expired" | "rejected"
-            ),
+            true,
             r,
         ));
     }

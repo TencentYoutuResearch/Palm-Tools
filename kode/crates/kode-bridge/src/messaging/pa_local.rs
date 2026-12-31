@@ -413,6 +413,7 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
     let sessions = crate::cloud_sync::session_snapshots(ctx);
     summary.active_contacts = contacts(&hub);
     summary.collab = super::ext::pa_proxy::collab::recent(&hub);
+    summary.recent_collabs = super::ext::pa_proxy::collab::timeline(&hub);
     for contact in &mut summary.active_contacts {
         project_contact(&hub, contact);
         if hub.is_local_node(Some(&contact.device_id)) && contact.status != "completed" {
@@ -677,6 +678,7 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
     };
     super::pa_identity::project(local.hub.as_deref(), disk.as_deref(), &mut result);
     if let Some(hub) = local.hub.as_deref() {
+        result["recent_collabs"] = json!(super::ext::pa_proxy::collab::timeline(hub));
         result["collab"] = json!(super::ext::pa_proxy::collab::recent(hub));
         result["collab_stats"] = super::ext::pa_proxy::collab::stats(hub);
     }

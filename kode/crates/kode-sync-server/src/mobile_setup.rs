@@ -809,11 +809,13 @@ fn remap_pa_session_ids(
                 for (collection, field) in [
                     ("active_contacts", "target_session_id"),
                     ("partner_tasks", "session_id"),
+                    ("recent_collabs", "target_session_id"),
+                    ("recent_collabs", "session_id"),
                 ] {
                     for item in row.get_mut(collection).and_then(Value::as_array_mut).into_iter().flatten() {
                         let owner = item["device_id"].as_str().map(str::trim);
                         let owned = owner.is_some() && (owner == local.as_deref()
-                            || (collection == "active_contacts"
+                            || (matches!(collection, "active_contacts" | "recent_collabs")
                                 && (owner == local_node || matches!(owner, Some("" | "local" | "self")))));
                         if !owned {
                             continue;

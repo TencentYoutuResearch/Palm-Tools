@@ -204,7 +204,8 @@ pub(super) fn view(hub: &Hub) -> Result<Value> {
         .collect::<Vec<_>>();
     Ok(
         json!({"receipts":receipts,"feedback":s.feedback,"override_delivery":s.override_delivery,"requests":cards,
-        "collab":super::collab::recent(hub),"collab_stats":super::collab::stats(hub),
+        "collab":super::collab::recent(hub),"recent_collabs":super::collab::timeline(hub),
+        "collab_stats":super::collab::stats(hub),
         "policies":s.policies.values().map(|p|json!({"policy":p,"promotable":distill::eligible(p)})).collect::<Vec<_>>()}),
     )
 }

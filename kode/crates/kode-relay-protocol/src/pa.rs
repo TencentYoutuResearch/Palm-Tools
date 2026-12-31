@@ -100,6 +100,10 @@ pub struct DeviceStateSummary {
     /// older desktop or relay can still decode a newer summary (and vice versa).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collab: Vec<PaCollabEntry>,
+    /// UI-ready 24h collaboration timeline (`collab_kind`, `state`, jump targets).
+    /// Optional so legacy desktops/relays decode a newer summary unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_collabs: Vec<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -200,6 +204,7 @@ impl GlobalPaSnapshot {
             for device in &mut self.devices {
                 device.active_contacts.clear();
                 device.collab.clear();
+                device.recent_collabs.clear();
                 device.partner_sessions = None;
                 for task in &mut device.partner_tasks {
                     *task = PaPartnerTask {
