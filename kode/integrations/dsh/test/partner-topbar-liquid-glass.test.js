@@ -4,6 +4,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { inflateSync } from 'node:zlib'
 import * as headlessChrome from './headless-chrome.js'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { createPartnerTopbarLayout } from '../src/partner-topbar-layout.js'
@@ -30,13 +31,66 @@ function extractPartnerTopbarCss() {
 }
 
 function extractMacosHeaderCss() {
-  const start = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] > [class$="_centerCol"] [data-phase] header[data-window-drag]')
-  const end = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer])', start)
-  assert.ok(start >= 0 && end > start, 'styles.js contains the macOS header chrome rules')
+  const start = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] > [class$="_centerCol"] {')
+  const end = stylesSource.indexOf('html[data-kode-platform=macos] [data-sidebar-drawer] > [data-shell-leading]', start)
+  assert.ok(start >= 0 && end > start, 'styles.js contains the macOS header and content chrome rules')
   const lineageStart = stylesSource.indexOf('.kode-lineage-parent{')
   const lineageEnd = stylesSource.indexOf('nav:has(~div > [data-slot="conversation.session.header.actions"])', lineageStart)
   assert.ok(lineageStart >= 0 && lineageEnd > lineageStart, 'styles.js contains lineage crumb rules')
-  return `${stylesSource.slice(lineageStart, lineageEnd)}\n${stylesSource.slice(start, end)}`
+  const sceneStart = stylesSource.indexOf('[data-conversation-content][data-kode-scene]{')
+  const sceneEnd = stylesSource.indexOf('[data-conversation-content][data-kode-scene] [data-composer-seat]', sceneStart)
+  assert.ok(sceneStart >= 0 && sceneEnd > sceneStart, 'styles.js contains scene wallpaper rules')
+  return `${stylesSource.slice(lineageStart, lineageEnd)}\n${stylesSource.slice(sceneStart, sceneEnd)}\n${stylesSource.slice(start, end)}`
+}
+
+function decodePngPixel(pngBuffer, sampleX, sampleY) {
+  let off = 8
+  let width = 0
+  let height = 0
+  let colorType = 6
+  const idat = []
+  while (off < pngBuffer.length) {
+    const len = pngBuffer.readUInt32BE(off)
+    const type = pngBuffer.toString('ascii', off + 4, off + 8)
+    const data = pngBuffer.subarray(off + 8, off + 8 + len)
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0)
+      height = data.readUInt32BE(4)
+      colorType = data[9]
+    } else if (type === 'IDAT') {
+      idat.push(data)
+    }
+    off += 12 + len
+  }
+  const raw = inflateSync(Buffer.concat(idat))
+  const bpp = colorType === 6 ? 4 : 3
+  const stride = width * bpp
+  const pixels = Buffer.alloc(height * stride)
+  const paeth = (a, b, c) => {
+    const p = a + b - c
+    const pa = Math.abs(p - a)
+    const pb = Math.abs(p - b)
+    const pc = Math.abs(p - c)
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c
+  }
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)]
+    for (let x = 0; x < stride; x++) {
+      const val = raw[y * (stride + 1) + 1 + x]
+      const a = x >= bpp ? pixels[y * stride + x - bpp] : 0
+      const b = y > 0 ? pixels[(y - 1) * stride + x] : 0
+      const c = x >= bpp && y > 0 ? pixels[(y - 1) * stride + x - bpp] : 0
+      pixels[y * stride + x] = filter === 1 ? (val + a) & 255
+        : filter === 2 ? (val + b) & 255
+        : filter === 3 ? (val + ((a + b) >> 1)) & 255
+        : filter === 4 ? (val + paeth(a, b, c)) & 255
+        : val
+    }
+  }
+  const px = Math.min(width - 1, Math.max(0, Math.round(sampleX)))
+  const py = Math.min(height - 1, Math.max(0, Math.round(sampleY)))
+  const i = py * stride + px * bpp
+  return { r: pixels[i], g: pixels[i + 1], b: pixels[i + 2] }
 }
 
 function extractProductionBotSettingsTabs() {
@@ -187,6 +241,7 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
       #root, [data-slot="root"] { display: block; }
       [data-slot="root"] > [class$="_frame"] { display: flex; height: 340px; overflow: hidden; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-base); }
       [class$="_centerCol"] { display: flex; flex-direction: column; flex: 1; min-width: 0; height: 100%; }
+      [class$="_mainPanel"] { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
       [data-phase] { position: relative; display: flex; flex-direction: column; height: 100%; min-width: 0; }
       [data-conversation-content] { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; }
       [data-conversation-scroll] { flex: 1; min-height: 0; overflow-y: auto; padding: 0 20px 20px; }
@@ -245,53 +300,65 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
         mount.innerHTML = \`
           <div class="AppFrame_frame" style="width:\${width}px">
             <div class="AppFrame_centerCol">
-              <div data-phase="active">
-                <header data-window-drag>
-                  <div data-conversation-header-leading=""></div>
-                  <div class="kode-pg-bar" data-kode-partner-topbar="" data-width-tier="\${tier}" data-partner-session="\${child || multiLevel ? 'child' : 'main'}">
-                    <div class="kode-pg-island kode-pg-left" data-window-drag-exclude="">
-                      <span class="kode-pg-avatar" style="background:linear-gradient(135deg,#ff9a62,#6b4ce6)"></span>
-                      \${identityHtml}
-                      <span class="kode-pg-status" data-tone="awaiting" data-contrast-check>待确认</span>
-                      <div class="kode-pg-seg" role="tablist" data-conversation-tabs="">
-                        <button type="button" role="tab" class="kode-pg-seg-btn \${settings ? '' : 'is-active'}" data-view-id="chat">对话</button>
-                        <button type="button" role="tab" class="kode-pg-seg-btn" data-view-id="trajectory">轨迹</button>
+              <div class="AppFrame_mainPanel">
+                <div data-slot="main" style="display:contents">
+                  <div data-slot="main.conversation" style="display:contents">
+                    <div data-phase="active">
+                      <div data-slot="conversation.header" style="display:contents">
+                        <header data-window-drag>
+                          <div data-conversation-header-leading=""></div>
+                          <div data-slot="conversation.session.header" style="display:contents">
+                            <div class="kode-pg-bar" data-kode-partner-topbar="" data-width-tier="\${tier}" data-partner-session="\${child || multiLevel ? 'child' : 'main'}">
+                              <div class="kode-pg-island kode-pg-left" data-window-drag-exclude="">
+                                <span class="kode-pg-avatar" style="background:linear-gradient(135deg,#ff9a62,#6b4ce6)"></span>
+                                \${identityHtml}
+                                <span class="kode-pg-status" data-tone="awaiting" data-contrast-check>待确认</span>
+                                <div class="kode-pg-seg" role="tablist" data-conversation-tabs="">
+                                  <button type="button" role="tab" class="kode-pg-seg-btn \${settings ? '' : 'is-active'}" data-view-id="chat">对话</button>
+                                  <button type="button" role="tab" class="kode-pg-seg-btn" data-view-id="trajectory">轨迹</button>
+                                </div>
+                              </div>
+                              <div class="kode-pg-drag-spacer" data-window-drag="" aria-hidden="true"></div>
+                              <div class="kode-pg-right-wrap">
+                                <div class="kode-pg-island kode-pg-tools" data-window-drag-exclude="" data-fold-mode="\${trayMode}" data-overflow-open="\${overflowOpen ? 'true' : 'false'}">
+                                  <div class="kode-pg-tools-tray" data-tray-mode="\${trayMode}" data-tray-open="\${trayMode === 'all' && overflowOpen ? 'true' : 'false'}">
+                                    <span class="kode-pg-slot kode-pg-slot-actions">
+                                      <button type="button" class="kode-slot-btn" data-slot-id="kode-native-subagents">2</button>
+                                      <button type="button" class="kode-slot-btn" data-slot-id="terminal">&gt;_</button>
+                                    </span>
+                                    <span class="kode-pg-utilities-group" data-utilities-folded="\${trayMode === 'utilities' ? 'true' : 'false'}" data-utilities-open="\${trayMode === 'utilities' && overflowOpen ? 'true' : 'false'}">
+                                      <span class="kode-pg-slot kode-pg-slot-utilities">
+                                        <button type="button" class="kode-slot-btn" data-slot-id="session-panel">P</button>
+                                        <button type="button" class="kode-slot-btn" data-slot-id="schedule-catalog">T</button>
+                                      </span>
+                                      <span class="kode-pg-slot kode-pg-slot-menu">
+                                        <button type="button" class="kode-slot-btn" data-slot-id="session-menu">⋯</button>
+                                      </span>
+                                      <span class="kode-pg-slot kode-pg-slot-corner" data-conversation-header-corner="">
+                                        <button type="button" class="kode-slot-btn" data-slot-id="sidebar-right">R</button>
+                                      </span>
+                                    </span>
+                                  </div>
+                                  \${hasFold ? '<button type="button" class="kode-pg-glass-btn kode-pg-overflow-btn" data-kode-pg-overflow="">⋯</button>' : ''}
+                                  <span class="kode-pg-sep" aria-hidden="true"></span>
+                                  <button type="button" class="kode-pg-glass-btn kode-pg-settings-btn \${settings ? 'is-active' : ''}" data-slot-id="kode-bot-settings" aria-pressed="\${settings ? 'true' : 'false'}">⚙</button>
+                                </div>
+                                <div class="kode-pg-island kode-pg-more-orb" data-window-drag-exclude="">
+                                  <button type="button" class="kode-pg-glass-btn kode-pg-more-btn" data-slot-id="entry-customization">⊞</button>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </header>
                       </div>
-                    </div>
-                    <div class="kode-pg-drag-spacer" data-window-drag="" aria-hidden="true"></div>
-                    <div class="kode-pg-right-wrap">
-                      <div class="kode-pg-island kode-pg-tools" data-window-drag-exclude="" data-fold-mode="\${trayMode}" data-overflow-open="\${overflowOpen ? 'true' : 'false'}">
-                        <div class="kode-pg-tools-tray" data-tray-mode="\${trayMode}" data-tray-open="\${trayMode === 'all' && overflowOpen ? 'true' : 'false'}">
-                          <span class="kode-pg-slot kode-pg-slot-actions">
-                            <button type="button" class="kode-slot-btn" data-slot-id="kode-native-subagents">2</button>
-                            <button type="button" class="kode-slot-btn" data-slot-id="terminal">&gt;_</button>
-                          </span>
-                          <span class="kode-pg-utilities-group" data-utilities-folded="\${trayMode === 'utilities' ? 'true' : 'false'}" data-utilities-open="\${trayMode === 'utilities' && overflowOpen ? 'true' : 'false'}">
-                            <span class="kode-pg-slot kode-pg-slot-utilities">
-                              <button type="button" class="kode-slot-btn" data-slot-id="session-panel">P</button>
-                              <button type="button" class="kode-slot-btn" data-slot-id="schedule-catalog">T</button>
-                            </span>
-                            <span class="kode-pg-slot kode-pg-slot-menu">
-                              <button type="button" class="kode-slot-btn" data-slot-id="session-menu">⋯</button>
-                            </span>
-                            <span class="kode-pg-slot kode-pg-slot-corner" data-conversation-header-corner="">
-                              <button type="button" class="kode-slot-btn" data-slot-id="sidebar-right">R</button>
-                            </span>
-                          </span>
+                      <div data-slot-factory="conversation.content" style="display:contents">
+                        <div data-conversation-content="" data-conversation-variant="main" \${motion ? 'data-kode-scene="" data-kode-scene-motion=""' : ''}>
+                          <div data-conversation-scroll="">
+                            \${settings ? \`<div class="kode-bot-settings-view"><nav class="kode-bot-settings-nav">\${PROD_SETTINGS_TABS.map(([id, label]) => \`<button type="button" data-tab-id="\${id}">\${label}</button>\`).join('')}</nav></div>\` : '<div class="first-msg">首条对话消息不被悬浮顶栏遮挡</div><div class="filler"></div>'}
+                          </div>
                         </div>
-                        \${hasFold ? '<button type="button" class="kode-pg-glass-btn kode-pg-overflow-btn" data-kode-pg-overflow="">⋯</button>' : ''}
-                        <span class="kode-pg-sep" aria-hidden="true"></span>
-                        <button type="button" class="kode-pg-glass-btn kode-pg-settings-btn \${settings ? 'is-active' : ''}" data-slot-id="kode-bot-settings" aria-pressed="\${settings ? 'true' : 'false'}">⚙</button>
-                      </div>
-                      <div class="kode-pg-island kode-pg-more-orb" data-window-drag-exclude="">
-                        <button type="button" class="kode-pg-glass-btn kode-pg-more-btn" data-slot-id="entry-customization">⊞</button>
                       </div>
                     </div>
-                  </div>
-                </header>
-                <div data-conversation-content="" \${motion ? 'data-kode-scene="" data-kode-scene-motion=""' : ''}>
-                  <div data-conversation-scroll="">
-                    \${settings ? \`<div class="kode-bot-settings-view"><nav class="kode-bot-settings-nav">\${PROD_SETTINGS_TABS.map(([id, label]) => \`<button type="button" data-tab-id="\${id}">\${label}</button>\`).join('')}</nav></div>\` : '<div class="first-msg">首条对话消息不被悬浮顶栏遮挡</div><div class="filler"></div>'}
                   </div>
                 </div>
               </div>
@@ -511,8 +578,222 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
     const motionDegraded = await evaluate('window.runScenarioAudit({ width: 1040, theme: "dark", child: false, settings: false, motion: true })')
     assert.equal(motionDegraded.islandBackdrop, 'none', 'GPU degradation disables backdrop-filter on left island under [data-kode-scene-motion]')
     assert.equal(motionDegraded.toolsBeforeBackdrop, 'none', 'GPU degradation disables backdrop-filter on tools island under [data-kode-scene-motion]')
-    assert.ok(motionDegraded.islandBgAlpha >= 0.94, `GPU degradation keeps >=94% opaque left island fill (got ${motionDegraded.islandBgAlpha})`)
-    assert.ok(motionDegraded.toolsBeforeBgAlpha >= 0.94, `GPU degradation keeps >=94% opaque tools island fill (got ${motionDegraded.toolsBeforeBgAlpha})`)
+    assert.ok(motionDegraded.islandBgAlpha >= 0.68 && motionDegraded.islandBgAlpha <= 0.84, `GPU degradation uses translucent tinted left island (got ${motionDegraded.islandBgAlpha})`)
+    assert.ok(motionDegraded.toolsBeforeBgAlpha >= 0.68 && motionDegraded.toolsBeforeBgAlpha <= 0.84, `GPU degradation uses translucent tinted tools island (got ${motionDegraded.toolsBeforeBgAlpha})`)
+    assert.ok(motionDegraded.statusContrast >= 4.5, `motion dark 待确认 contrast >= 4.5:1 (got ${motionDegraded.statusContrast})`)
+  } finally {
+    try { ws?.close() } catch {}
+    await chrome.close()
+  }
+})
+
+test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seamlessly to y=0 with transparent topbar and no black bar', { skip: skipChrome, timeout: 90000 }, async () => {
+  const macosCss = extractMacosHeaderCss()
+  const css = extractPartnerTopbarCss()
+
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-pg-wallpaper-' })
+  let ws
+  try {
+    const targets = await fetch(`http://127.0.0.1:${chrome.port}/json/list`).then(r => r.json())
+    const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true })
+      ws.addEventListener('error', reject, { once: true })
+    })
+    let nextId = 1
+    const pending = new Map()
+    ws.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data))
+      if (!msg.id || !pending.has(msg.id)) return
+      const { resolve, reject } = pending.get(msg.id)
+      pending.delete(msg.id)
+      if (msg.error) reject(new Error(msg.error.message))
+      else resolve(msg.result)
+    })
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = nextId++
+      pending.set(id, { resolve, reject })
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+    const evaluate = async expression => {
+      const res = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+      assert.equal(res.exceptionDetails, undefined, JSON.stringify(res.exceptionDetails))
+      return res.result.value
+    }
+
+    // Vivid sakura-magenta/violet wallpaper so any rgb(27,27,28) black bar or 64% dark band is caught immediately.
+    const sakuraSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 400"><rect width="1000" height="400" fill="#d946ef"/><rect y="0" width="1000" height="120" fill="#ec4899"/></svg>`
+    const sakuraUrl = `data:image/svg+xml,${encodeURIComponent(sakuraSvg)}`
+
+    const html = `<!doctype html><html data-kode-embed="1" data-kode-platform="macos"><head><meta charset="utf-8"><style>
+      *, *::before, *::after { box-sizing: border-box; }
+      html, body { margin: 0; padding: 0; width: 1000px; height: 360px; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+      :root, body {
+        --kode-macos-topbar-height: 38px;
+        --dsw-specific-sidebar-fill: rgb(243, 244, 246);
+        --dsw-alias-bg-base: rgb(255, 255, 255);
+        --dsw-alias-bg-layer-1: rgb(255, 255, 255);
+        --dsw-alias-border-l2: rgba(15, 23, 42, .10);
+        --dsw-alias-border-l3: rgba(15, 23, 42, .08);
+        --dsw-alias-label-primary: rgb(15, 17, 21);
+        --dsw-alias-label-secondary: rgb(82, 87, 94);
+      }
+      body[data-ds-dark-theme] {
+        --dsw-specific-sidebar-fill: rgb(27, 27, 28);
+        --dsw-alias-bg-base: rgb(24, 25, 28);
+        --dsw-alias-bg-layer-1: rgb(35, 35, 36);
+        --dsw-alias-border-l2: rgba(255, 255, 255, .12);
+        --dsw-alias-border-l3: rgba(255, 255, 255, .08);
+        --dsw-alias-label-primary: rgb(238, 242, 250);
+        --dsw-alias-label-secondary: rgb(163, 169, 181);
+      }
+      #root, [data-slot="root"] { width: 100%; height: 100%; }
+      [data-slot="root"] > [class$="_frame"] { display: grid; grid-template-columns: 200px minmax(0, 1fr); height: 100%; overflow: hidden; }
+      [class$="_sidebarCol"] { background: var(--dsw-specific-sidebar-fill); }
+      [class$="_centerCol"] { display: flex; flex-direction: column; min-width: 0; height: 100%; overflow: hidden; }
+      [class$="_mainPanel"] { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+      [data-phase] { position: relative; display: flex; flex-direction: column; height: 100%; min-width: 0; }
+      [data-conversation-content] { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; }
+      [data-conversation-scroll] { flex: 1; min-height: 0; overflow-y: auto; padding: 0 20px 20px; }
+      [data-session-panel] { position: absolute; top: 10px; right: 12px; width: 220px; height: 120px; }
+      .first-msg { height: 48px; }
+      ${macosCss}
+      ${css}
+    </style></head><body><div id="root"><div data-slot="root" id="mount"></div></div><script>
+      const SAKURA = ${JSON.stringify(sakuraUrl)};
+      window.renderScene = ({ theme, phase, partner, scene, motion }) => {
+        document.body.toggleAttribute('data-ds-dark-theme', theme === 'dark');
+        const headerInner = partner ? \`
+          <div data-slot="conversation.session.header" style="display:contents">
+            <div class="kode-pg-bar" data-kode-partner-topbar="" data-width-tier="full" data-partner-session="main">
+              <div class="kode-pg-island kode-pg-left" data-window-drag-exclude="">
+                <span class="kode-pg-name">小奏-Kode</span>
+                <span class="kode-pg-status" data-tone="awaiting">待确认</span>
+                <div class="kode-pg-seg" role="tablist" data-conversation-tabs="">
+                  <button type="button" role="tab" class="kode-pg-seg-btn is-active">对话</button>
+                  <button type="button" role="tab" class="kode-pg-seg-btn">轨迹</button>
+                </div>
+              </div>
+              <div class="kode-pg-drag-spacer" data-window-drag=""></div>
+              <div class="kode-pg-right-wrap">
+                <div class="kode-pg-island kode-pg-tools" data-window-drag-exclude=""><button type="button" class="kode-pg-glass-btn">⚙</button></div>
+                <div class="kode-pg-island kode-pg-more-orb" data-window-drag-exclude=""><button type="button" class="kode-pg-glass-btn">⊞</button></div>
+              </div>
+            </div>
+          </div>\` : '<div style="height:30px">普通会话</div>';
+        document.getElementById('mount').innerHTML = \`
+          <div class="AppFrame_frame">
+            <div class="AppFrame_sidebarCol"></div>
+            <div class="AppFrame_centerCol">
+              <div class="AppFrame_mainPanel">
+                <div data-slot="main" style="display:contents">
+                  <div data-slot="main.conversation" style="display:contents">
+                    <div data-phase="\${phase}">
+                      <div data-slot="conversation.header" style="display:contents">
+                        <header data-window-drag>
+                          <div data-conversation-header-leading=""></div>
+                          \${headerInner}
+                        </header>
+                      </div>
+                      <div data-slot-factory="conversation.content" style="display:contents">
+                        <div data-conversation-content="" data-conversation-variant="main"
+                          \${scene ? 'data-kode-scene=""' : ''}
+                          \${motion ? 'data-kode-scene-motion=""' : ''}
+                          style="\${scene ? \`--kode-scene-image:url('\${SAKURA}');--kode-scene-opacity:60%;\` : ''}">
+                          \${motion ? '<div class="kode-scene-video" data-scene-mode="motion" aria-hidden="true"></div>' : ''}
+                          <div data-slot="conversation.hero.frame" style="display:contents">
+                            <div data-conversation-scroll="">
+                              <div class="first-msg">首条消息</div>
+                            </div>
+                          </div>
+                          <aside data-session-panel="docked"></aside>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>\`;
+      };
+      window.inspectGeometry = () => {
+        const header = document.querySelector('header[data-window-drag]');
+        const content = document.querySelector('[data-conversation-content]');
+        const firstMsg = document.querySelector('.first-msg');
+        const panel = document.querySelector('[data-session-panel]');
+        const left = document.querySelector('.kode-pg-left');
+        const tools = document.querySelector('.kode-pg-tools');
+        const spacer = document.querySelector('.kode-pg-drag-spacer');
+        const sRect = spacer ? spacer.getBoundingClientRect() : null;
+        return {
+          headerPosition: getComputedStyle(header).position,
+          headerBg: getComputedStyle(header).backgroundColor,
+          headerBgImg: getComputedStyle(header).backgroundImage,
+          headerBottom: Math.round(header.getBoundingClientRect().bottom),
+          contentTop: Math.round(content.getBoundingClientRect().top),
+          contentLeft: Math.round(content.getBoundingClientRect().left),
+          contentRadius: getComputedStyle(content).borderRadius,
+          firstMsgTop: Math.round(firstMsg.getBoundingClientRect().top),
+          panelTop: Math.round(panel.getBoundingClientRect().top),
+          leftHeight: left ? parseFloat(getComputedStyle(left).height) : null,
+          toolsBeforeHeight: tools ? parseFloat(getComputedStyle(tools, '::before').height) : null,
+          spacerMidX: sRect ? Math.round((sRect.left + sRect.right) / 2) : Math.round(content.getBoundingClientRect().left + 320),
+        };
+      };
+    </script></body></html>`
+
+    await cdp('Page.enable')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1000, height: 360, deviceScaleFactor: 1, mobile: false })
+    await cdp('Page.setDocumentContent', { frameId: pageTarget.id, html })
+
+    const capturePixel = async (x, y) => {
+      await evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+      const { data } = await cdp('Page.captureScreenshot', { format: 'png' })
+      return decodePngPixel(Buffer.from(data, 'base64'), x, y)
+    }
+
+    // 1. Dark + Static Wallpaper (real DSH slot wrappers): wallpaper must extend to y=0, topbar transparent, y=15px reveals pink wallpaper (not rgb(27,27,28)).
+    const darkStatic = await evaluate('window.renderScene({ theme: "dark", phase: "active", partner: true, scene: true, motion: false }); window.inspectGeometry()')
+    assert.equal(darkStatic.headerPosition, 'absolute', 'dark static: header floats out of flex flow despite [data-slot="conversation.header"] wrapper')
+    assert.equal(darkStatic.contentTop, 0, 'dark static: [data-conversation-content] reaches y=0')
+    assert.equal(darkStatic.contentRadius, '16px 0px 0px 16px', 'dark static: macOS 16px rounded card preserved despite [data-slot-factory="conversation.content"] wrapper')
+    assert.equal(darkStatic.headerBg, 'rgba(0, 0, 0, 0)', 'dark static: header background is transparent')
+    assert.equal(darkStatic.headerBgImg, 'none', 'dark static: header drops 64% dark gradient over wallpaper')
+    assert.equal(darkStatic.toolsBeforeHeight, darkStatic.leftHeight, 'dark static: .kode-pg-tools::before matches .kode-pg-left 40px height')
+    assert.ok(darkStatic.firstMsgTop >= darkStatic.headerBottom, 'dark static: first message clears floating header')
+    assert.ok(darkStatic.panelTop >= darkStatic.headerBottom, 'dark static: floating session panel clears floating header')
+    // Sample outer-left gutter at y=15 (inside content card, left of center corridor) and spacer center at y=15.
+    const darkStaticGutterPx = await capturePixel(darkStatic.contentLeft + 20, 15)
+    assert.ok(darkStaticGutterPx.r > 90 && darkStaticGutterPx.r - darkStaticGutterPx.g > 30, `dark static y=15 gutter must reveal sakura wallpaper, not black bar (got ${JSON.stringify(darkStaticGutterPx)})`)
+
+    // 2. Dark + Motion Wallpaper (exact user screenshot scenario): y=15px in topbar blank gap must reveal sakura wallpaper, NEVER rgb(27,27,28).
+    const darkMotion = await evaluate('window.renderScene({ theme: "dark", phase: "active", partner: true, scene: true, motion: true }); window.inspectGeometry()')
+    assert.equal(darkMotion.headerPosition, 'absolute', 'dark motion: header floats out of flex flow')
+    assert.equal(darkMotion.contentTop, 0, 'dark motion: [data-conversation-content] reaches y=0')
+    assert.equal(darkMotion.headerBgImg, 'none', 'dark motion: header is pure transparent over video wallpaper')
+    const darkMotionGapPx = await capturePixel(darkMotion.spacerMidX, 15)
+    assert.ok(darkMotionGapPx.r > 100 && darkMotionGapPx.r - darkMotionGapPx.g > 40, `dark motion y=15 blank topbar gap must show sakura wallpaper, not rgb(27,27,28) black bar (got ${JSON.stringify(darkMotionGapPx)})`)
+
+    // 3. Light + Static Wallpaper: y=15px gutter reveals sakura wallpaper, not sidebar fill.
+    const lightStatic = await evaluate('window.renderScene({ theme: "light", phase: "active", partner: true, scene: true, motion: false }); window.inspectGeometry()')
+    assert.equal(lightStatic.headerPosition, 'absolute', 'light static: header floats out of flex flow')
+    assert.equal(lightStatic.contentTop, 0, 'light static: [data-conversation-content] reaches y=0')
+    assert.equal(lightStatic.headerBgImg, 'none', 'light static: header is transparent over wallpaper')
+    const lightStaticGutterPx = await capturePixel(lightStatic.contentLeft + 20, 15)
+    assert.ok(lightStaticGutterPx.r > 200 && lightStaticGutterPx.r - lightStaticGutterPx.g > 40, `light static y=15 gutter must reveal sakura wallpaper, not grey bar (got ${JSON.stringify(lightStaticGutterPx)})`)
+
+    // 4. Blank Hero with wallpaper: header floats transparently and wallpaper extends to y=0.
+    const heroWallpaper = await evaluate('window.renderScene({ theme: "dark", phase: "hero", partner: false, scene: true, motion: false }); window.inspectGeometry()')
+    assert.equal(heroWallpaper.headerPosition, 'absolute', 'hero + wallpaper: header floats transparently')
+    assert.equal(heroWallpaper.contentTop, 0, 'hero + wallpaper: [data-conversation-content] reaches y=0')
+    assert.equal(heroWallpaper.headerBg, 'rgba(0, 0, 0, 0)', 'hero + wallpaper: header is transparent')
+
+    // 5. Normal non-partner conversation without wallpaper keeps native static header flow and macOS rounded card.
+    const normalPlain = await evaluate('window.renderScene({ theme: "dark", phase: "active", partner: false, scene: false, motion: false }); window.inspectGeometry()')
+    assert.equal(normalPlain.headerPosition, 'static', 'normal non-partner session keeps static header in flex flow')
+    assert.ok(normalPlain.contentTop >= normalPlain.headerBottom - 1, 'normal non-partner session content starts below header')
+    assert.equal(normalPlain.contentRadius, '16px 0px 0px 16px', 'normal non-partner session preserves macOS 16px rounded card')
   } finally {
     try { ws?.close() } catch {}
     await chrome.close()
