@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 /** R1 DelegationRolesProposalCard protocol, lifecycle, PR #330 hook/store guard, and Headless Chrome tests. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -14,7 +15,7 @@ import {
 } from '../src/delegation-roles-card.js'
 import { delegationEditorPrompt } from '../src/delegation-editor-prompt.js'
 
-const stylesSource = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const stylesSource = readSection('styles.js')
 const cardSource = readFileSync(new URL('../src/delegation-roles-card.js', import.meta.url), 'utf8')
 const editorSkillSource = readFileSync(new URL('../assets/skills/kode-delegation-editor/SKILL.md', import.meta.url), 'utf8')
 const builderSkillSource = readFileSync(new URL('../assets/skills/kode-bot-builder/SKILL.md', import.meta.url), 'utf8')

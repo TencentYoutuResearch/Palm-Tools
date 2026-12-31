@@ -112,6 +112,12 @@
 
     // Observe ONLY the full outer row width, never a self-shrinking child container.
     const rowRef = useRef(null)
+    useEffect(() => {
+      const phase = rowRef.current?.closest?.('[data-phase]')
+      if (!phase) return
+      phase.setAttribute('data-kode-topbar', 'partner')
+      return () => phase.removeAttribute('data-kode-topbar')
+    }, [])
     const toolsRef = useRef(null)
     const segRef = useRef(null)
     const [rowWidth, setRowWidth] = useState(null)

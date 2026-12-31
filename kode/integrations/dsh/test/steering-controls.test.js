@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
@@ -6,7 +7,7 @@ import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 
 const source = await readAgentClientSource()
-const stylesSource = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const stylesSource = readSection('styles.js')
 function controls(transport) {
   const h = (type, props, ...children) => ({
     type,

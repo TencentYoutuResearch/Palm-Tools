@@ -88,8 +88,23 @@ function missingCliContract(paths, directory) {
   return [`${changed.join(', ')} changed without a real CLI contract test (*-cli-contract.test.js): a fixture alone cannot show that the CLI still agrees.`];
 }
 
+export const maxLines = Object.freeze({
+  'kode/integrations/dsh/src/agent-client/pa-cockpit.js': 1648,
+  'kode/crates/kode-bridge/src/messaging/ext/session_tools.rs': 1532,
+  'kode/integrations/dsh/src/agent-client/styles.js': 854,
+  'kode/crates/kode-bridge/src/messaging/pa_local.rs': 1394,
+  'kode/crates/kode-bridge/src/messaging/worktrees.rs': 2584,
+  'kode/integrations/dsh/packages/browser/client.js': 3972,
+});
+
 export function evaluate(invariants, { directory = root, paths = [], titles = [], strict = false, diff = '' } = {}) {
   const errors = [];
+  for (const [path, ceiling] of Object.entries(maxLines)) {
+    if (!presentFile(directory, path)) continue;
+    const source = readFileSync(resolve(directory, path), 'utf8');
+    const lines = source.split('\n').length - Number(source.endsWith('\n') || !source);
+    if (lines > ceiling) errors.push(`${path}: ${lines} lines exceed maxLines ${ceiling}`);
+  }
   const warnings = [];
   const matched = [];
   const ids = new Set();

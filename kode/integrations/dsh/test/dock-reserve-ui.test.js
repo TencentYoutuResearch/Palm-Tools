@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import { headlessArgs, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -8,7 +9,7 @@ import { join } from 'node:path'
 import vm from 'node:vm'
 import { inflateSync } from 'node:zlib'
 
-const stylesSource = await readFile(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const stylesSource = readSection('styles.js')
 
 function runtimeCss() {
   let css = ''

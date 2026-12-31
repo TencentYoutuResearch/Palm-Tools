@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -10,7 +11,7 @@ import { headlessArgs, resolveChrome } from './headless-chrome.js'
 
 const source = await readAgentClientSource()
 const viewer = readFileSync(new URL('../src/agent-client/image-lightbox.js', import.meta.url), 'utf8')
-const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const styles = readSection('styles.js')
 const shared = readFileSync(new URL('../src/agent-client/shared-conversation.js', import.meta.url), 'utf8')
 const attachments = readFileSync(new URL('../src/agent-client/attachment-previews.js', import.meta.url), 'utf8')
 const sessionImages = readFileSync(new URL('../src/agent-client/session-images-view.js', import.meta.url), 'utf8')
@@ -167,7 +168,7 @@ test('headless Chromium: the image viewer covers the whole window and centers it
   const chrome = resolveChrome()
   if (!chrome) return t.skip('headless Chrome is not installed')
   const style = {}
-  runInNewContext(readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8'), {
+  runInNewContext(readSection('styles.js'), {
     document: { createElement: () => style, head: { append() {} } },
     ctx: { effect() {} },
     sidebarIconSize: 16,

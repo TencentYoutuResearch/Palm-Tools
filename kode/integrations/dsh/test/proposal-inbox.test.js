@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -35,7 +36,7 @@ test('inbox preserves proposal review verbs and routes ordinary task approval th
 
 test('standalone sidebar inbox entry is removed and consolidated into PA cockpit', async () => {
   const sidebarSource = await readFile(new URL('../src/agent-client/workspace-sidebar.js', import.meta.url), 'utf8')
-  const paSource = await readFile(new URL('../src/agent-client/pa-cockpit.js', import.meta.url), 'utf8')
+  const paSource = readSection('pa-cockpit.js')
   assert.equal(/h\(ProposalInbox\b/.test(sidebarSource), false, 'workspace-sidebar.js must not render standalone ProposalInbox')
   assert.equal(/kode-inbox-trigger/.test(source), false, 'proposal-inbox.js must not inject a duplicate sidebar button')
   assert.match(paSource, /waitingInboxTasks/, 'pa-cockpit.js must absorb local waiting inbox tasks')

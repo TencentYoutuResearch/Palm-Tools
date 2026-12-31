@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -5,8 +6,8 @@ import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 
 const botProfileSource = readFileSync(new URL('../src/agent-client/bot-profile.js', import.meta.url), 'utf8')
 const botStatusSource = readFileSync(new URL('../src/agent-client/bot-status.js', import.meta.url), 'utf8')
-const paCockpitSource = readFileSync(new URL('../src/agent-client/pa-cockpit.js', import.meta.url), 'utf8')
-const stylesSource = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const paCockpitSource = readSection('pa-cockpit.js')
+const stylesSource = readSection('styles.js')
 const messagingSource = readFileSync(new URL('../src/agent-client/session-messaging.js', import.meta.url), 'utf8')
 const { relayPattern } = await import('../src/relay-pattern.js')
 

@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import { parseSessionIntentTitle } from '../src/session-intent.js'
 import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
@@ -394,7 +395,7 @@ test('BotSettingsPage topbar BotAvatar tracks live bot delegation updates (not s
 })
 
 test('headless Chrome CSSOM: 32px, 72px nameplate, and 18px compact avatars verify Plan A lifecycle motion (orbit for working, stationary beacon/twinkle for awaiting/done), positive outer ring gaps, and rim-hugging 72px dot', async () => {
-  const stylesSource = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  const stylesSource = readSection('styles.js')
   let css = ''
   const styleNode = { textContent: '', remove() {} }
   vm.runInNewContext(stylesSource, {

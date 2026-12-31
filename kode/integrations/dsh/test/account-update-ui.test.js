@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -10,7 +11,7 @@ import { headlessArgs, resolveChrome } from './headless-chrome.js'
 
 function runtimeCss() {
   const style = {}
-  vm.runInNewContext(readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8'), {
+  vm.runInNewContext(readSection('styles.js'), {
     document: { createElement: () => style, head: { append() {} } },
     ctx: { effect() {} }, sidebarIconSize: 16, automationMask: '', pluginMask: '',
   })

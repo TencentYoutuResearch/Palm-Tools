@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 /** Child-session & CLI Subagent pills: separate concept display, live status resolution for unopened child sessions, drill-down, and Kode reports in remote conversations. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -1310,7 +1311,7 @@ test('SubagentsPill CSS declares A1 center-symmetric dual-stream aura, B1 20px o
 const CHROME_PATH = resolveChrome()
 
 test('headless Chrome: SubagentsPill A1 center-symmetric aura and B1 20px avatar stack render cleanly across dark/light themes, motion-paused, reduced-motion, and narrow viewports', { skip: !CHROME_PATH }, async () => {
-  const stylesSource = await readFile(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  const stylesSource = readSection('styles.js')
   const chunks = []
   const re = /style\.textContent\s*\+?=\s*`([\s\S]*?)`/g
   let m
@@ -1493,7 +1494,7 @@ test('headless Chrome: SubagentsPill A1 center-symmetric aura and B1 20px avatar
 })
 
 test('headless Chrome: Proposal A popover panel renders compact tags, sticky header, mixed states, long titles, and 390px narrow viewport without overflow or console errors', { skip: !CHROME_PATH }, async () => {
-  const stylesSource = await readFile(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  const stylesSource = readSection('styles.js')
   const chunks = []
   const re = /style\.textContent\s*\+?=\s*`([\s\S]*?)`/g
   let m
