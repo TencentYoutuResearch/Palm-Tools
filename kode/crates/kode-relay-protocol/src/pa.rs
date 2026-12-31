@@ -96,6 +96,10 @@ pub struct DeviceStateSummary {
     pub partner_sessions: Option<Vec<crate::AgentSession>>,
     pub partner_tasks: Vec<PaPartnerTask>,
     pub quotas: Option<Value>,
+    /// Last 24h of PA collaboration actions on this device. Optional so an
+    /// older desktop or relay can still decode a newer summary (and vice versa).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collab: Vec<PaCollabEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,6 +163,29 @@ pub struct PaPartnerTask {
 
 }
 
+/// One row of the 24h PA collaboration trail. `task_id` / `session_id` are
+/// jump targets for the owner timeline; every other field is display context.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PaCollabEntry {
+    pub id: String,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    pub timestamp_ms: u64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GlobalPaSnapshot {
     pub devices: Vec<DeviceStateSummary>,
@@ -172,6 +199,7 @@ impl GlobalPaSnapshot {
         if self.serialized_size() > PA_SNAPSHOT_TOKEN_LIMIT {
             for device in &mut self.devices {
                 device.active_contacts.clear();
+                device.collab.clear();
                 device.partner_sessions = None;
                 for task in &mut device.partner_tasks {
                     *task = PaPartnerTask {
@@ -549,6 +577,33 @@ mod tests {
         assert!(snapshot.serialized_size() <= PA_SNAPSHOT_TOKEN_LIMIT);
         assert!(snapshot.devices[0].workspaces.is_empty());
         assert_eq!(snapshot.devices[1].partner_tasks, vec![task]);
+    }
+
+    #[test]
+    fn collab_trail_is_optional_and_cropped_with_offline_details() {
+        let payload = serde_json::json!({
+            "device_id": "desktop", "online": false, "workspaces": [],
+            "partner_tasks": [], "quotas": null
+        });
+        let summary: DeviceStateSummary = serde_json::from_value(payload.clone()).unwrap();
+        assert!(summary.collab.is_empty());
+        assert_eq!(serde_json::to_value(summary).unwrap(), payload, "legacy summaries stay byte-identical");
+        let mut snapshot = GlobalPaSnapshot {
+            devices: vec![DeviceStateSummary {
+                device_id: "desktop".into(),
+                online: true,
+                workspaces: vec!["工作区".repeat(500)],
+                collab: vec![PaCollabEntry {
+                    id: "collab_1".into(), action: "return_to_partner".into(),
+                    task_id: Some("task-1".into()), timestamp_ms: 1, ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            pending_proposals: Vec::new(),
+        };
+        snapshot.trim_to_budget();
+        assert!(snapshot.serialized_size() <= PA_SNAPSHOT_TOKEN_LIMIT);
+        assert!(snapshot.devices[0].collab.is_empty());
     }
 
     #[test]

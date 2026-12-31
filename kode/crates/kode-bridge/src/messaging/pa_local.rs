@@ -274,6 +274,16 @@ pub(super) fn record_contact(
     Ok(())
 }
 
+fn record_contact_collab(hub: &Hub, contact: &kode_relay_protocol::PaPartnerContact) {
+    let mut row = super::ext::pa_proxy::collab::entry(hub, "pa_partner_dispatch", None);
+    row.bot_id = Some(contact.bot_id.clone());
+    row.dispatch_id = Some(contact.dispatch_id.clone());
+    row.session_id = contact.target_session_id.clone().or_else(|| contact.messaging_session_id.clone());
+    row.summary = contact.summary.chars().take(300).collect();
+    row.status = Some(contact.status.clone());
+    super::ext::pa_proxy::collab::record(hub, row);
+}
+
 fn complete_contact(hub: &Hub, ctx: &Ctx, session_id: u64) -> anyhow::Result<()> {
     let _guard = CONTACT_WRITES.lock();
     let mut contacts = contacts(hub);
@@ -286,6 +296,7 @@ fn complete_contact(hub: &Hub, ctx: &Ctx, session_id: u64) -> anyhow::Result<()>
             contact.status = "completed".into();
             contact.target_session_id = None;
             contact.updated_at_ms = crate::now_ms() as i64;
+            record_contact_collab(hub, contact);
             changed = true;
         }
     }
@@ -343,6 +354,11 @@ pub(super) fn refresh_contact(hub: &Hub, ctx: &Ctx, id: &str) {
     project_contact(hub, contact);
     if *contact != previous {
         contact.updated_at_ms = crate::now_ms() as i64;
+        if contact.status != previous.status && matches!(contact.status.as_str(),
+            "in_progress" | "replied" | "completed" | "rejected" | "expired")
+        {
+            record_contact_collab(hub, contact);
+        }
         if let Err(error) = hub.ext.store.set_state(CONTACTS, &json!(contacts)) {
             tracing::warn!(%error, "could not persist PA contact update");
         }
@@ -396,6 +412,7 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
     let Ok((_, roster)) = super::bots::roster(&hub) else { return summary };
     let sessions = crate::cloud_sync::session_snapshots(ctx);
     summary.active_contacts = contacts(&hub);
+    summary.collab = super::ext::pa_proxy::collab::recent(&hub);
     for contact in &mut summary.active_contacts {
         project_contact(&hub, contact);
         if hub.is_local_node(Some(&contact.device_id)) && contact.status != "completed" {
@@ -659,6 +676,10 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
         None
     };
     super::pa_identity::project(local.hub.as_deref(), disk.as_deref(), &mut result);
+    if let Some(hub) = local.hub.as_deref() {
+        result["collab"] = json!(super::ext::pa_proxy::collab::recent(hub));
+        result["collab_stats"] = super::ext::pa_proxy::collab::stats(hub);
+    }
     Ok(Json(result))
 }
 
@@ -803,6 +824,30 @@ pub(super) fn wake_decision(ctx: Arc<Ctx>, hub: &Hub, request: String, text: Str
         };
         if dispatch(&ctx, &hub, &message).await.is_err() {
             super::ext::pa_proxy::wake_failed(&hub, &request);
+        }
+    });
+    true
+}
+
+/// Wake PA for a debounced proactive patrol. Unlike `wake_decision` this has
+/// no pending policy request: the patrol id itself is the dedupe key, and the
+/// inbox receipt makes a replay after a crash a no-op.
+pub(super) fn wake_patrol(ctx: Arc<Ctx>, hub: &Hub, key: String, text: String) -> bool {
+    let Ok((_, state)) = load(&hub.store) else { return false };
+    if state.default_backend_key.is_none() || state.receipts.contains_key(&key) {
+        return false;
+    }
+    let weak = ctx.node_hub.lock().clone();
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else { return false };
+    runtime.spawn(async move {
+        let Some(hub) = weak.upgrade() else { return };
+        let message = PaInboxMessage {
+            attachments: vec![], mode: None, message_id: key.clone(), client_msg_id: key.clone(),
+            text, target_device_id: None, context_proposal_id: None, backend_key: None,
+            model: None, reasoning_effort: None,
+        };
+        if let Err(error) = dispatch(&ctx, &hub, &message).await {
+            tracing::warn!(?error, "PA proactive patrol wake failed");
         }
     });
     true
@@ -1614,6 +1659,75 @@ fn effective_tokens(tokens: &crate::TokensDto) -> u64 {
     tokens.input.saturating_sub(tokens.cached).saturating_add(tokens.output)
 }
 
+/// Accumulated token usage of one published DSH turn. The CLI's usage arrives
+/// with assistant messages; `session.status idle` closes the turn.
+#[derive(Default)]
+struct DshUsage {
+    input: u64,
+    output: u64,
+    cached: u64,
+}
+impl DshUsage {
+    fn add(&mut self, payload: &Value) {
+        let number = |key: &str| payload[key].as_u64().unwrap_or_default();
+        self.input = self.input.saturating_add(number("input_tokens"));
+        self.output = self.output.saturating_add(number("output_tokens"));
+        self.cached = self.cached.saturating_add(number("cached_tokens"));
+    }
+    fn tokens(&self) -> Option<crate::TokensDto> {
+        (self.input > 0 || self.output > 0).then(|| crate::TokensDto {
+            total: self.input.saturating_add(self.output),
+            input: self.input,
+            output: self.output,
+            cached: self.cached,
+        })
+    }
+}
+
+fn dsh_turn_finished(event: &crate::EventEnvelope) -> bool {
+    matches!(event.r#type.as_str(), "session.turn_finished" | "session.exited")
+        || event.r#type == "session.status" && event.payload["status"] == "idle"
+}
+
+/// Published `dsh:*` partner sessions are not in the native PTY map. Their
+/// identity, workspace and turn usage come from the runtime snapshot instead.
+fn published_identity(ctx: &Ctx, id: u64) -> Option<(String, String)> {
+    let dto = ctx.runtimes.snapshot(id)?;
+    if dto["runtime"] != "dsh"
+        && !dto["runtime_backend_key"].as_str().is_some_and(|key| key.starts_with("dsh:"))
+    {
+        return None;
+    }
+    let session = dto["session_uuid"]
+        .as_str()
+        .or_else(|| dto["runtime_session_id"].as_str())
+        .or_else(|| dto["session_id"].as_str())?
+        .to_owned();
+    let workspace = dto["cwd"].as_str()?.to_owned();
+    Some((session, workspace))
+}
+
+fn published_bot_id(hub: &Hub, ctx: &Ctx, id: u64) -> String {
+    let runtime = id.to_string();
+    ctx.runtimes
+        .snapshot(id)
+        .and_then(|dto| dto["bot_id"].as_str().map(str::to_owned))
+        .or_else(|| {
+            super::bots::roster(hub)
+                .ok()
+                .and_then(|(_, roster)| {
+                    roster.adopted.get(&runtime).cloned().or_else(|| {
+                        roster.bots.iter().find(|bot| {
+                            bot.main_session.as_ref().is_some_and(|main| {
+                                ctx.runtimes.find(&main.runtime, &main.session_id) == Some(id)
+                            })
+                        }).map(|bot| bot.id.clone())
+                    })
+                })
+        })
+        .unwrap_or_default()
+}
+
 pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
 
     use std::collections::HashMap;
@@ -1627,6 +1741,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
     tokio::spawn(async move {
         let mut chat = super::ext::pa_proxy::ChatTurns::default();
         let mut user_turns = HashMap::<crate::SessionId, bool>::new();
+        let mut dsh_usage = HashMap::<crate::SessionId, DshUsage>::new();
         let mut eval_tick = tokio::time::interval(std::time::Duration::from_secs(60));
         eval_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -1645,6 +1760,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     chat = Default::default();
                     user_turns.clear();
+                    dsh_usage.clear();
                     continue;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -1685,11 +1801,9 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 continue;
             }
             // Published GUI/DSH sessions are not present in the native PTY map.
-            if matches!(event.r#type.as_str(), "message" | "session.turn_finished" | "session.exited") {
-                chat.observe(&hub, event.session_id, &event.r#type, &event.payload, event.ts);
-            }
-            let Some((session, workspace, tokens)) =
-                ctx.sessions
+            // Only look up the runtime snapshot for those, so native PTY
+            // message traffic never pays for an extra SQLite read per event.
+            let native = ctx.sessions
                     .lock()
                     .get(&event.session_id)
                     .and_then(|session| {
@@ -1702,7 +1816,33 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                                 None
                             },
                         ))
-                    })
+                    });
+            let published_session = native.is_none()
+                .then(|| published_identity(&ctx, event.session_id))
+                .flatten();
+            let published = published_session.is_some();
+            let turn_finished = dsh_turn_finished(&event);
+            if matches!(event.r#type.as_str(), "message" | "session.turn_finished" | "session.exited") {
+                chat.observe(&hub, event.session_id, &event.r#type, &event.payload, event.ts);
+            } else if published && turn_finished {
+                // A DSH runtime publishes `session.status idle` instead of a
+                // native `session.turn_finished`; feed the same turn state so
+                // partner chat questions reach the PA pre-review path.
+                chat.observe(&hub, event.session_id, "session.turn_finished", &event.payload, event.ts);
+            }
+            if published && event.r#type == "message" && event.payload["role"] == "assistant" {
+                if let Some(usage) = event.payload.get("usage") {
+                    dsh_usage.entry(event.session_id).or_default().add(usage);
+                }
+            }
+            let published_turn = published_session.map(|(session, workspace)| {
+                let tokens = turn_finished
+                    .then(|| dsh_usage.remove(&event.session_id))
+                    .flatten()
+                    .and_then(|usage| usage.tokens());
+                (session, workspace, tokens)
+            });
+            let Some((session, workspace, tokens)) = native.or(published_turn)
             else {
                 user_turns.remove(&event.session_id);
                 continue;
@@ -1725,6 +1865,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 ctx.runtimes
                     .snapshot(event.session_id)
                     .and_then(|dto| dto["bot_id"].as_str().map(str::to_owned))
+                    .filter(|id| !id.is_empty())
                     .or_else(|| {
                         super::bots::roster(&hub)
                             .ok()?
@@ -1733,6 +1874,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                             .get(&runtime)
                             .cloned()
                     })
+                    .or_else(|| published.then(|| published_bot_id(&hub, &ctx, event.session_id)).filter(|id| !id.is_empty()))
                     .unwrap_or_default()
             } else {
                 String::new()
@@ -1740,7 +1882,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
             if let Some(detail) = tokens {
                 let tokens = effective_tokens(&detail);
                 let user_input = user_turns.remove(&event.session_id);
-                let user_turn = event.r#type == "session.turn_finished" && user_input.is_some();
+                let user_turn = turn_finished && user_input.is_some();
                 let corrected = user_turn && user_input.unwrap_or(false);
                 local.eval_ledger.retain(|entry| entry.timestamp_ms >= event.ts.saturating_sub(21 * 86_400_000));
                 while local.eval_ledger.len() >= 32_768 {
@@ -1767,7 +1909,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 revision += 1;
                 super::ext::evaluate_pa_revisions(&hub);
             }
-            if event.r#type != "message" {
+            if event.r#type != "message" && (!published || turn_finished) {
                 if let Some(seq) = event.seq {
                     while local.ledger.len() >= 512 {
                         local.ledger.pop_front();
@@ -1808,7 +1950,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 }
                 continue;
             }
-            if event.r#type != "session.turn_finished" {
+            if event.r#type != "session.turn_finished" && !(published && turn_finished) {
                 continue;
             }
             if let Some(seq) = event.seq {
@@ -2360,5 +2502,44 @@ pub(super) mod runtime_profile {
     }
     pub fn deserialize<'de,D:serde::Deserializer<'de>>(d:D)->Result<PaCognitiveProfile,D::Error>{
         let mut v=Value::deserialize(d)?;strip(&mut v);let mut base=json!(PaCognitiveProfile::default());if let Some(obj)=v.as_object(){base.as_object_mut().unwrap().extend(obj.clone());}serde_json::from_value(base).map_err(serde::de::Error::custom)
+    }
+}
+
+#[cfg(test)]
+mod dsh_usage_tests {
+    use super::*;
+
+    #[test]
+    fn dsh_usage_accumulates_one_turn_and_excludes_cached_input() {
+        let mut usage = DshUsage::default();
+        usage.add(&json!({"input_tokens":15,"output_tokens":6,"cached_tokens":5}));
+        usage.add(&json!({"input_tokens":10,"output_tokens":4,"cached_tokens":2}));
+        let tokens = usage.tokens().unwrap();
+        assert_eq!((tokens.input, tokens.output, tokens.cached), (25, 10, 7));
+        assert_eq!(effective_tokens(&tokens), 28);
+        assert!(DshUsage::default().tokens().is_none(), "an idle tick is not a turn");
+    }
+
+    #[tokio::test]
+    async fn published_dsh_identity_requires_a_runtime_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "dsh-usage".into());
+        ctx.runtimes.open(&tmp.path().join("runtime.sqlite")).unwrap();
+        assert_eq!(published_identity(&ctx, 1), None);
+        let publication: crate::runtime::Publication = serde_json::from_value(json!({
+            "runtime":"dsh","boot_id":"dsh-test",
+            "sessions":[{"session_id":"dsh:partner-1","dto":{
+                "title":"Partner","backend_key":"claude","status":"idle",
+                "cwd":tmp.path().to_string_lossy(),"session_uuid":"dsh:partner-1"
+            }}]
+        })).unwrap();
+        let created = ctx.runtimes.publish(&ctx, publication).unwrap();
+        let id = created["sessions"][0]["id"].as_u64().unwrap();
+        let (session, workspace) = published_identity(&ctx, id).unwrap();
+        assert_eq!(session, "dsh:partner-1");
+        assert_eq!(workspace, tmp.path().to_string_lossy());
+        let event = crate::EventEnvelope::new(id, "session.status", json!({"status":"idle"}));
+        assert!(dsh_turn_finished(&event));
+        assert!(!dsh_turn_finished(&crate::EventEnvelope::new(id, "session.status", json!({"status":"busy"}))));
     }
 }

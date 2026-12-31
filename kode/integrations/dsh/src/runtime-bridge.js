@@ -191,13 +191,26 @@ function publicationChunk(entry, events, start, finish) {
   }
 }
 
+export function dshUsage(usage) {
+  const n = value => Number.isSafeInteger(value) && value > 0 ? value : 0
+  const cached = n(usage?.cacheReadTokens) + n(usage?.cacheWriteTokens)
+  const input = n(usage?.inputTokens) + cached
+  const output = n(usage?.outputTokens) + n(usage?.reasoningTokens)
+  return input + output > 0 ? { input_tokens: input, output_tokens: output, cached_tokens: cached } : undefined
+}
+
 export function projectSessionEvent(event, messageId, interruption) {
   const key = `log:${event.seq}`, data = event.data ?? {}
   if (event.type === 'user/message' || event.type === 'assistant/message') {
     const message = event.type === 'user/message' ? data : data.message
     if (!message) return []
     const text = textOf(message.content)
+    // DSH has no native PTY token tally. Forward the same usage the local
+    // usage recorder writes so the PA evaluation ledger can attribute real
+    // partner token consumption to a published `dsh:*` turn.
+    const usage = event.type === 'assistant/message' ? dshUsage(data.usage) : undefined
     return [{ key, kind: 'message', payload: { id: messageId ?? message.id ?? key, role: event.type === 'user/message' ? 'user' : 'assistant', text, content: message.content, source_kind: message.source?.kind,
+      ...(usage ? { usage } : {}),
       ...(message.source?.form === 'relay' && { source_form: 'relay' }),
       ...(message.source?.kind === 'agent-message' && { images: relayImages(text) }),
       ...(message.source?.reportKind ? { source_report_kind: message.source.reportKind, source_title: message.source.title } : {}), streaming: false } }]

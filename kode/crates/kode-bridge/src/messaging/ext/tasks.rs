@@ -411,6 +411,7 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
             }
         }
     };
+    let before = task.clone();
     if task.payload["workspace_access"].is_object() {
         return Err(bad("工作区权限申请只能通过审批处理"));
     }
@@ -575,7 +576,13 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
             );
         }
     }
-    if (was != task.status || input.id.is_none() || task.payload["decision"].is_object()) && matches!(task.status.as_str(), "needs_user" | "done")
+    // A partner that supplies new evidence while staying in needs_user changes
+    // the fingerprint too: re-arm the returned PA review instead of letting the
+    // owner wake up to a stale needs_user_remind.
+    let fingerprint_changed = super::pa_proxy::content_fingerprint(&before)
+        != super::pa_proxy::content_fingerprint(&task);
+    if (was != task.status || input.id.is_none() || task.payload["decision"].is_object() || fingerprint_changed)
+        && matches!(task.status.as_str(), "needs_user" | "done")
         && super::pa_proxy::route(hub, &task).unwrap_or_else(|error| {
             tracing::warn!(reason=%error.1, "PA route unavailable, retaining owner inbox"); false
         }) {
@@ -955,6 +962,9 @@ fn reminder_at(status: &str, since: u64, now: u64) -> Option<u64> {
 pub(super) fn check(hub: &Hub, now: u64) {
     let store = &hub.ext.store;
     let Ok(tasks) = store.tasks(None, u64::MAX) else { return };
+    // Wake PA once per cooldown for stalled or unclosed tasks that no PA
+    // decision is following up. Debounced here, before any reminder loop.
+    super::pa_proxy::proactive::patrol(hub, &tasks, now);
     let ctx = hub.ctx.upgrade();
     let snapshots = ctx.as_ref().map(|ctx| ctx.runtimes.shared_identities());
     if let Some(snapshots) = snapshots.as_ref() {

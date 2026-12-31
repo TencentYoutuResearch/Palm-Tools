@@ -982,12 +982,30 @@ fn select_pa_partner(
     }
 }
 
-fn pa_child_args(key: &str, bot_id: &str, name: &str, content: &str, chain: &[String], worktree: &Value) -> Value {
-    json!({
+/// Location keys are forwarded verbatim so `exec_bot_delegation` can resolve
+/// them (workspace id, absolute path or cwd) on the node that owns the partner.
+fn pa_child_args(
+    key: &str,
+    bot_id: &str,
+    name: &str,
+    content: &str,
+    chain: &[String],
+    worktree: &Value,
+    location: Option<&Value>,
+) -> Value {
+    let mut args = json!({
         "idempotency_key": key, "bot_id": bot_id, "bot_session_mode": "child",
         "delegation_chain": chain, "title": format!("PA · {name}"), "task": content,
         "permission_mode": "default", "worktree": worktree,
-    })
+    });
+    if let Some(location) = location {
+        for name in ["workspace", "cwd"] {
+            if let Some(value) = location.get(name).filter(|value| value.is_string()) {
+                args[name] = value.clone();
+            }
+        }
+    }
+    args
 }
 
 pub(in crate::messaging) const PA_TASK_TITLE: &str = "PA · task";
@@ -1062,6 +1080,12 @@ struct PaTaskEnvelope {
     message: String,
     #[serde(default)]
     worktree: Value,
+    /// Optional project location chosen by PA. Omitted for a remote dispatch
+    /// that should keep the receiving node's default git project.
+    #[serde(default)]
+    workspace: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
 }
 
 pub(in crate::messaging) async fn receive_pa_task(
@@ -1093,8 +1117,19 @@ pub(in crate::messaging) async fn receive_pa_task(
     caller.runtime_id = None;
     caller.permission_mode = None;
     let args = pa_child_args(&message.id, &bot.id, &bot.name, &envelope.message,
-        &message.delegation_chain, &envelope.worktree);
+        &message.delegation_chain, &envelope.worktree,
+        Some(&json!({"workspace": envelope.workspace, "cwd": envelope.cwd})));
     exec_sessions_create_inner(hub, &ctx, &caller, None, &args, Some("default"), false, Some(message)).await
+}
+
+fn record_dispatch_collab(hub: &Arc<Hub>, contact: &kode_relay_protocol::PaPartnerContact, message: &str) {
+    let mut row = super::pa_proxy::collab::entry(hub, "pa_partner_dispatch", None);
+    row.bot_id = Some(contact.bot_id.clone());
+    row.dispatch_id = Some(contact.dispatch_id.clone());
+    row.session_id = contact.target_session_id.clone().or_else(|| contact.messaging_session_id.clone());
+    row.summary = message.chars().take(300).collect();
+    row.status = Some(contact.status.clone());
+    super::pa_proxy::collab::record(hub, row);
 }
 
 async fn partner_dispatch(
@@ -1167,13 +1202,14 @@ async fn partner_dispatch(
         updated_at_ms: 0,
     };
     if mode == "task" && local_target {
-        let create = pa_child_args(key, &target.bot_id, &target.name, &content, &lineage.chain, worktree);
+        let create = pa_child_args(key, &target.bot_id, &target.name, &content, &lineage.chain, worktree, Some(args));
         let created = exec_sessions_create(hub, ctx, caller, owner.as_ref(), &create, Some("default")).await?;
         contact.dispatch_id = created["message_id"].as_str().unwrap_or(key).into();
         contact.target_session_id = created["runtime_session_id"].as_u64().map(|id| id.to_string());
         contact.messaging_session_id = created["target"]["session_id"].as_str().map(str::to_owned);
         contact.status = "in_progress".into();
-        pa_local::record_contact(hub, ctx, contact)?;
+        pa_local::record_contact(hub, ctx, contact.clone())?;
+        record_dispatch_collab(hub, &contact, message);
         return Ok(created);
     }
     let node_id = target.messaging_node_id.clone().ok_or_else(|| bad("missing partner node"))?;
@@ -1184,7 +1220,9 @@ async fn partner_dispatch(
     };
     if mode == "task" {
         content = json!({"kind":"pa_partner_task","bot_id":target.bot_id,
-            "message":content,"worktree":worktree}).to_string();
+            "message":content,"worktree":worktree,
+            "workspace":args.get("workspace").filter(|v| v.is_string()).cloned().unwrap_or(Value::Null),
+            "cwd":args.get("cwd").filter(|v| v.is_string()).cloned().unwrap_or(Value::Null)}).to_string();
     }
     let sent = hub.send_with_lineage(&caller.session_id, SendRequest {
         relation: Some(if mode == "task" { RELATION_PA_TASK } else { RELATION_PA_ASK }.into()),
@@ -1202,7 +1240,8 @@ async fn partner_dispatch(
     if !target_online {
         contact.status = "queued_offline".into();
     }
-    pa_local::record_contact(hub, ctx, contact)?;
+    pa_local::record_contact(hub, ctx, contact.clone())?;
+    record_dispatch_collab(hub, &contact, message);
     if local_target {
         record_main_delegation_lineage(hub, &session_keys(hub, &session_id), &sent.id,
             &caller.session_id, &next_chain, next_depth, remaining)?;
@@ -1256,11 +1295,13 @@ pub(super) async fn list(
             },"required":["evolution_action","title","evidence","idempotency_key"]}
         }));
         tools.push(json!({
-            "name":"pa_partner_dispatch","description":"Ask a partner or delegate a task.",
+            "name":"pa_partner_dispatch","description":"Ask a partner or delegate a task. `worktree=true` needs a git project: pass workspace/cwd (an authorized workspace name, id or absolute path), or the partner's first authorized git workspace is used when its own home is not a repository.",
             "inputSchema":{"type":"object","properties":{
                 "partner":{"type":"string"},"bot_id":{"type":"string"},"device_id":{"type":"string"},
                 "mode":{"type":"string","enum":["ask","task"]},"message":{"type":"string"},
                 "task_type":{"type":"string"},"worktree":{"type":"boolean"},"inject_taste_dod":{"type":"boolean","default":true},
+                "workspace":{"type":"string","description":"Authorized workspace name, id or absolute path for the delegated session"},
+                "cwd":{"type":"string","description":"Existing absolute directory for the delegated session"},
                 "idempotency_key":{"type":"string"}
             },"required":["mode","message","idempotency_key"],
                 "anyOf":[{"required":["partner"]},{"required":["bot_id"]}]}
@@ -2145,6 +2186,16 @@ async fn await_dsh_registration(hub: &Arc<Hub>, dsh_sid: &str) -> Result<()> {
     Ok(())
 }
 
+/// First associated project that is a real git checkout. Workspaces are the
+/// owner-approved association list, so this never widens a partner's access.
+fn authorized_git_workspace(bot: &bots::Bot) -> Option<PathBuf> {
+    bot.authorized_workspaces()
+        .map(PathBuf::from)
+        .find(|path| {
+            path.is_dir() && worktrees::repository_common_dir(path).is_ok()
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn exec_bot_delegation(
     hub: &Arc<Hub>,
@@ -2456,7 +2507,11 @@ async fn exec_bot_delegation(
         // If target_bot has no registered main session yet, bootstrap one below.
     }
 
-    // Mode 2: Child session (or bootstrapping initial main session for target_bot).
+    // A partner's own home is deliberately not a git repository. A worktree
+    // delegation without an explicit project must anchor to one of the
+    // partner's authorized git workspaces instead, or the checkout creation fails
+    // with "fatal: not a git repository" and the dispatch returns 400.
+    let worktree_options = worktree_option(&args["worktree"])?;
     let explicit_cwd = args["workspace"]
         .as_str()
         .or_else(|| args["cwd"].as_str())
@@ -2465,13 +2520,19 @@ async fn exec_bot_delegation(
     let cwd = if explicit_cwd {
         resolve_target_cwd(hub, caller, Some(&target_bot), args)?
     } else {
-        target_bot
+        let home = target_bot
             .ensure_workspace(&roster.root())
-            .map_err(|e| bad(format!("cannot prepare partner workspace: {e}")))?
+            .map_err(|e| bad(format!("cannot prepare partner workspace: {e}")))?;
+        if worktree_options.is_some()
+            && worktrees::repository_common_dir(&home).is_err()
+        {
+            authorized_git_workspace(&target_bot).unwrap_or(home)
+        } else {
+            home
+        }
     };
     let _ = bot_prompt::repair_bot_skill_links(&target_bot.home(&roster.root()), &target_bot.skills);
     let cwd_str = cwd.to_string_lossy().into_owned();
-    let worktree_options = worktree_option(&args["worktree"])?;
     let worktree = match &worktree_options {
         Some(options) => {
             let text = |name: &str| {
@@ -4785,5 +4846,42 @@ mod pa_dispatch_tests {
         assert!(check_delegation_guard(&lineage, None, Some("a"), None).unwrap_err().1.contains("ERR_DELEGATION_CYCLE"));
         lineage.depth = MAX_DELEGATION_DEPTH;
         assert!(check_delegation_guard(&lineage, None, Some("b"), None).unwrap_err().1.contains("ERR_MAX_DEPTH_EXCEEDED"));
+    }
+
+    #[test]
+    fn pa_child_args_forward_workspace_and_cwd() {
+        let args = pa_child_args("key", "bot_1", "Partner", "Fix it", &["pa".into()],
+            &json!(true), Some(&json!({"workspace":"/projects/repo","cwd":"/projects/repo","mode":"task"})));
+        assert_eq!(args["workspace"], "/projects/repo");
+        assert_eq!(args["cwd"], "/projects/repo");
+        assert_eq!(args["worktree"], true);
+        assert!(args.get("mode").is_none(), "only location keys are forwarded");
+        let plain = pa_child_args("key", "bot_1", "Partner", "Fix it", &[], &Value::Null, None);
+        assert!(plain.get("workspace").is_none() && plain.get("cwd").is_none());
+    }
+
+    #[test]
+    fn worktree_dispatch_falls_back_to_an_authorized_git_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("bots").join("bot_partner");
+        std::fs::create_dir_all(&home).unwrap();
+        let repo = root.path().join("project");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git").args(args).current_dir(&repo)
+                .output().expect("git available")
+        };
+        assert!(git(&["init", "-q"]).status.success());
+        assert!(git(&["rev-parse", "--git-dir"]).status.success());
+        let bot = serde_json::from_value::<bots::Bot>(json!({
+            "id":"bot_partner","name":"Partner","backend_key":"claude",
+            "workspaces":[repo.to_string_lossy()]
+        })).unwrap();
+        assert!(worktrees::repository_common_dir(&home).is_err(), "bot home is not a git repository");
+        assert_eq!(authorized_git_workspace(&bot), Some(repo.clone()));
+        let none = serde_json::from_value::<bots::Bot>(json!({
+            "id":"bot_partner","name":"Partner","backend_key":"claude"
+        })).unwrap();
+        assert_eq!(authorized_git_workspace(&none), None);
     }
 }

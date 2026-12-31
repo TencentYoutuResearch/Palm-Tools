@@ -197,7 +197,7 @@ pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
     if reports.canonicalize().map_err(io)? != reports {
         return Err(io("unsafe reflections directory"));
     }
-    seed(&dir,"pa.json",&json!({"name":DEFAULT_PA_NAME,"name_default_migrated":true,"avatar":DEFAULT_PA_AVATAR,"avatar_default_migrated":true,"auto_audit_on_delivery":false,"config_version":PA_CONFIG_VERSION,"proxy_enabled":true,"default_autonomy_cap":"alter_ego","reflection_enabled":true,"reflection_cron":"0 23 * * *","auto_drive_level":"l1_safe","allow_auto_fix_tests":true,"allow_auto_small_patch":true,"architecture_smell_fix_threshold":2,"signal_batch_threshold":5,"last_reflection_date":null,"last_reflection_at_ms":null,"version":1,"updated_at_ms":now_ms()}).to_string())?;
+    seed(&dir,"pa.json",&json!({"name":DEFAULT_PA_NAME,"name_default_migrated":true,"avatar":DEFAULT_PA_AVATAR,"avatar_default_migrated":true,"auto_audit_on_delivery":true,"config_version":PA_CONFIG_VERSION,"proxy_enabled":true,"default_autonomy_cap":"alter_ego","reflection_enabled":true,"reflection_cron":"0 23 * * *","auto_drive_level":"l1_safe","allow_auto_fix_tests":true,"allow_auto_small_patch":true,"architecture_smell_fix_threshold":2,"signal_batch_threshold":5,"last_reflection_date":null,"last_reflection_at_ms":null,"version":1,"updated_at_ms":now_ms()}).to_string())?;
     seed(
         &dir,
         "SOP.md",
@@ -211,7 +211,10 @@ pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
     sync_rules(&dir, hub)?;
     Ok(dir)
 }
-const PA_CONFIG_VERSION: u64 = 9;
+const PA_CONFIG_VERSION: u64 = 10;
+/// Set only when the owner explicitly wrote the delivery-audit switch, so the
+/// v10 alter_ego default never overrides a deliberate opt-out.
+const AUDIT_OPT_OUT: &str = "auto_audit_on_delivery_explicit";
 fn load_config(dir: &Path) -> Result<(Value, bool)> {
     let mut c: Value = serde_json::from_str(&read(dir, "pa.json")?).map_err(io)?;
     if !c.is_object() {
@@ -221,7 +224,7 @@ fn load_config(dir: &Path) -> Result<(Value, bool)> {
     let migrated_name = migrate_default_name(&mut c);
     let migrated = migrated_avatar || migrated_name;
     super::pa_identity::normalize(&mut c)?;
-    c.as_object_mut().unwrap().entry("auto_audit_on_delivery").or_insert(json!(false));
+    c.as_object_mut().unwrap().entry("auto_audit_on_delivery").or_insert(json!(true));
     c.as_object_mut().unwrap().entry("audit_github_prs").or_insert(json!(false));
     c.as_object_mut().unwrap().entry("proxy_enabled").or_insert(json!(false));
     c.as_object_mut().unwrap().entry("default_autonomy_cap").or_insert(json!("observe"));
@@ -231,6 +234,16 @@ fn load_config(dir: &Path) -> Result<(Value, bool)> {
             c["proxy_enabled"] = json!(true);
             c["default_autonomy_cap"] = json!("alter_ego");
             c["auto_drive_level"] = json!("l1_safe");
+        }
+        // alter_ego is the owner's stand-in, so delivered reports must have a
+        // reviewable slot by default. An existing config that never explicitly
+        // turned the switch off migrates smoothly; a deliberate opt-out stays.
+        if c["config_version"].as_u64().unwrap_or_default() < 10
+            && c["default_autonomy_cap"] == "alter_ego"
+            && c[AUDIT_OPT_OUT] != true
+            && c["auto_audit_on_delivery"] != true
+        {
+            c["auto_audit_on_delivery"] = json!(true);
         }
         c["config_version"] = json!(PA_CONFIG_VERSION);
     }
@@ -395,6 +408,7 @@ pub(super) fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Re
                     "reflection_cron" if Cron::parse(v.as_str().unwrap_or("")).is_ok() => {}
                     "name" | "avatar" => {}
                     "config_version" | "private_scopes" | "avatar_image" | "background_image" | "background_display"
+                    | AUDIT_OPT_OUT
                     | AVATAR_DEFAULT_MIGRATED
                     | NAME_DEFAULT_MIGRATED
                     | "sop_rules_count"
@@ -410,6 +424,9 @@ pub(super) fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Re
                 c[k] = v.clone();
             }
             super::pa_identity::normalize(&mut c)?;
+            if input.get("auto_audit_on_delivery").is_some() {
+                c[AUDIT_OPT_OUT] = json!(true);
+            }
             if input.get("default_autonomy_cap").is_some() {
                 c["auto_drive_level"] = json!(if c["default_autonomy_cap"] == "observe" { "observe_only" } else { "l1_safe" });
             }
@@ -693,7 +710,9 @@ pub(super) fn pristine(path: &str, v: &Value) -> bool {
                 && (v["avatar"].is_null() || v["avatar"] == DEFAULT_PA_AVATAR)
                 && ((v["proxy_enabled"] == true && v["default_autonomy_cap"] == "alter_ego")
                     || (v["config_version"].is_null() && v["proxy_enabled"].is_null() && v["default_autonomy_cap"].is_null()))
-                && v["auto_audit_on_delivery"] != true
+                && (v["auto_audit_on_delivery"] != true
+                    || v["config_version"].as_u64().unwrap_or_default() >= 10)
+                && v[AUDIT_OPT_OUT] != true
                 && v["reflection_enabled"] == true
                 && v["reflection_cron"] == "0 23 * * *"
                 && v["auto_drive_level"] == "l1_safe"
@@ -732,7 +751,7 @@ fn fingerprint(v: &Value) -> String {
             v["background_image"],
             v["sop_rules_count"],
             v["proxy_enabled"],v["default_autonomy_cap"],v["audit_github_prs"],
-            v["auto_audit_on_delivery"],
+            v["auto_audit_on_delivery"],v[AUDIT_OPT_OUT],
             v["reflection_enabled"],
             v["reflection_cron"],
             v["auto_drive_level"],
@@ -800,12 +819,21 @@ mod tests {
         persist(&dir,&c).unwrap();
         resource(&hub,"config",None).unwrap();
         let disk: Value=serde_json::from_str(&read(&dir,"pa.json").unwrap()).unwrap();
-        assert_eq!(disk["config_version"],9);
+        assert_eq!(disk["config_version"],10);
         assert_eq!(disk["proxy_enabled"],true);
         assert_eq!(disk["default_autonomy_cap"],"alter_ego");
+        assert_eq!(disk["auto_audit_on_delivery"],true, "alter_ego reviews deliveries by default");
         resource(&hub,"config",Some(&json!({"proxy_enabled":false,"default_autonomy_cap":"observe"}))).unwrap();
         assert_eq!(config(&dir).unwrap()["proxy_enabled"],false);
         assert_eq!(config(&dir).unwrap()["default_autonomy_cap"],"observe");
+        // An explicit opt-out survives later config-version migrations.
+        resource(&hub,"config",Some(&json!({"auto_audit_on_delivery":false}))).unwrap();
+        let mut c = config(&dir).unwrap();
+        c["config_version"] = json!(9);
+        c.as_object_mut().unwrap().remove("home_dir");
+        persist(&dir, &c).unwrap();
+        assert_eq!(config(&dir).unwrap()["auto_audit_on_delivery"],false);
+        assert!(!pristine("config", &config(&dir).unwrap()));
     }
 
     use super::*;

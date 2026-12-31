@@ -90,6 +90,9 @@ async fn exercise(board_first: bool) {
             .unwrap();
         claimed
     };
+    // The fresh alter_ego home enables audits; this fixture starts disabled
+    // to exercise the mailbox restart path explicitly.
+    pa_home::resource(h, "config", Some(&json!({"auto_audit_on_delivery":false}))).unwrap();
     assert_eq!(report(h, "off", "状态：完成").content, "状态：完成");
     pa_home::resource(h, "config", Some(&json!({"auto_audit_on_delivery":true}))).unwrap();
     assert!(h.claim("owner").unwrap().is_empty());

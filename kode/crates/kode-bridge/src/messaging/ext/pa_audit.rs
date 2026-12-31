@@ -287,5 +287,12 @@ pub(in crate::messaging) fn resolve_delivery(
     state["verdict"] = json!(verdict);
     state["evidence"] = json!(evidence);
     hub.ext.store.set_state(&key, &state)?;
+    let mut row = super::pa_proxy::collab::entry(hub, "pa_delivery_review", None);
+    row.bot_id = state["bot"].as_str().map(str::to_owned);
+    row.dispatch_id = Some(id.into());
+    row.session_id = state["runtime"].as_str().map(str::to_owned);
+    row.summary = evidence.chars().take(300).collect();
+    row.status = Some(verdict.into());
+    super::pa_proxy::collab::record(hub, row);
     Ok(json!({"verdict":verdict}))
 }
