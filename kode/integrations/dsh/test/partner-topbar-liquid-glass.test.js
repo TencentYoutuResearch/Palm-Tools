@@ -205,6 +205,11 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.match(css, /\.kode-pg-island\{[^}]*-webkit-app-region:no-drag;/, 'glass islands opt out of macOS drag')
   assert.match(css, /--kode-pg-header-height:56px;/, 'compact/narrow tier defines 56px header height variable')
   assert.match(css, /--kode-pg-header-height:54px;/, 'ultra tier defines 54px header height variable')
+  assert.match(css, /mask-image:linear-gradient\(to bottom,transparent 0px,transparent 14px,rgba\(0,0,0,\.32\) 40px,#000 var\(--kode-pg-scroll-top,66px\)\);/, 'applies top scroll mask fade to prevent prose bleed-through')
+  assert.match(css, /\.kode-bot-settings-view\{[^}]*height:auto;[^}]*overflow:visible;/, 'removes nested scroll container on .kode-bot-settings-view to eliminate double sticky offset')
+  assert.match(css, /\.kode-bot-settings-topbar\{[^}]*top:4px;/, 'pins .kode-bot-settings-topbar at top:4px inside padded scrollport')
+  assert.match(css, /\[data-conversation-scroll\] \[data-chat-aside\] \[data-session-panel\]\{[^}]*top:0;/, 'removes double top offset on [data-session-panel] inside sticky [data-chat-aside]')
+  assert.match(css, /\[data-sidebar-collapsed\]:not\(\[data-sidebar-drawer\]\)[^}]*\[data-conversation-content\]\{[^}]*border-top-left-radius:0;[^}]*border-top:0;/, 'removes conflicting top-left corner and top border behind macOS traffic lights when sidebar is collapsed')
 
   const requiredKeys = ['待确认', '运行中', '委派中', '伙伴设置', '返回母会话：{name}', '视图切换', '更多工具', '更多视图与插件', '返回对话']
   const langs = messagesTable.$languages.filter(lang => lang !== 'zh')
@@ -598,8 +603,8 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
     const motionDegraded = await evaluate('window.runScenarioAudit({ width: 1040, theme: "dark", child: false, settings: false, motion: true })')
     assert.equal(motionDegraded.islandBackdrop, 'none', 'GPU degradation disables backdrop-filter on left island under [data-kode-scene-motion]')
     assert.equal(motionDegraded.toolsBeforeBackdrop, 'none', 'GPU degradation disables backdrop-filter on tools island under [data-kode-scene-motion]')
-    assert.ok(motionDegraded.islandBgAlpha >= 0.68 && motionDegraded.islandBgAlpha <= 0.84, `GPU degradation uses translucent tinted left island (got ${motionDegraded.islandBgAlpha})`)
-    assert.ok(motionDegraded.toolsBeforeBgAlpha >= 0.68 && motionDegraded.toolsBeforeBgAlpha <= 0.84, `GPU degradation uses translucent tinted tools island (got ${motionDegraded.toolsBeforeBgAlpha})`)
+    assert.ok(motionDegraded.islandBgAlpha >= 0.89 && motionDegraded.islandBgAlpha <= 0.93, `GPU degradation uses refined 90-92% dark tinted left island (got ${motionDegraded.islandBgAlpha})`)
+    assert.ok(motionDegraded.toolsBeforeBgAlpha >= 0.89 && motionDegraded.toolsBeforeBgAlpha <= 0.93, `GPU degradation uses refined 90-92% dark tinted tools island (got ${motionDegraded.toolsBeforeBgAlpha})`)
     assert.ok(motionDegraded.statusContrast >= 4.5, `motion dark 待确认 contrast >= 4.5:1 (got ${motionDegraded.statusContrast})`)
   } finally {
     try { ws?.close() } catch {}
@@ -911,6 +916,290 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
         assert.ok(ratio >= wc.minRatio, `${wc.label}: ${tokenName} (${fgCss}) vs composited pill bg ${JSON.stringify(actualPillBg)} must be >= ${wc.minRatio}:1 (got ${ratio}:1)`)
       }
     }
+  } finally {
+    try { ws?.close() } catch {}
+    await chrome.close()
+  }
+})
+
+test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light corner, F2 scroll mask & island opacity, F3 sticky chat-aside session panel, and #4 partner settings 9 tabs', { skip: skipChrome, timeout: 90000 }, async () => {
+  const macosCss = extractMacosHeaderCss()
+  const css = extractPartnerTopbarCss()
+  const prodSettingsTabs = extractProductionBotSettingsTabs()
+  assert.equal(prodSettingsTabs.length, 9, 'production BOT_SETTINGS_TABS exposes 9 horizontal section tabs')
+
+  const settingsStart = stylesSource.indexOf('.kode-settings-main{')
+  const settingsEnd = stylesSource.indexOf('\n', settingsStart)
+  const settingsMainRule = settingsStart >= 0 ? stylesSource.slice(settingsStart, settingsEnd) : ''
+  const botSettingsStart = stylesSource.indexOf('.kode-bot-settings-view{')
+  const botSettingsEnd = stylesSource.indexOf('.kode-bot-row-copy{', botSettingsStart)
+  const botSettingsRules = botSettingsStart >= 0 && botSettingsEnd > botSettingsStart ? stylesSource.slice(botSettingsStart, botSettingsEnd) : ''
+  assert.ok(settingsMainRule.includes('overflow:auto'), 'extracts real .kode-settings-main overflow:auto rule')
+  assert.ok(botSettingsRules.includes('.kode-bot-settings-topbar{'), 'extracts real .kode-bot-settings-topbar sticky rule')
+
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-pg-f123-tabs-' })
+  let ws
+  try {
+    const targets = await fetch(`http://127.0.0.1:${chrome.port}/json/list`).then(r => r.json())
+    const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true })
+      ws.addEventListener('error', reject, { once: true })
+    })
+    let nextId = 1
+    const pending = new Map()
+    ws.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data))
+      if (!msg.id || !pending.has(msg.id)) return
+      const { resolve, reject } = pending.get(msg.id)
+      pending.delete(msg.id)
+      if (msg.error) reject(new Error(msg.error.message))
+      else resolve(msg.result)
+    })
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = nextId++
+      pending.set(id, { resolve, reject })
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+    const evaluate = async expression => {
+      const res = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+      assert.equal(res.exceptionDetails, undefined, JSON.stringify(res.exceptionDetails))
+      return res.result.value
+    }
+
+    const sakuraSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 620"><rect width="1100" height="620" fill="#ec4899"/></svg>`
+    const sakuraUrl = `data:image/svg+xml,${encodeURIComponent(sakuraSvg)}`
+
+    const html = `<!doctype html><html data-kode-embed="1" data-kode-platform="macos"><head><meta charset="utf-8"><style>
+      *, *::before, *::after { box-sizing: border-box; }
+      html, body { margin: 0; padding: 0; width: 1100px; height: 620px; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+      :root, body {
+        --kode-macos-topbar-height: 38px;
+        --kode-traffic-lights-inset: 78px;
+        --dsh-conversation-viewport-height: 620px;
+        --dsh-composer-height: 152px;
+        --dsw-specific-sidebar-fill: rgb(243, 244, 246);
+        --dsw-alias-bg-base: rgb(245, 246, 250);
+        --dsw-alias-bg-layer-1: rgb(255, 255, 255);
+        --dsw-alias-bg-module-platform: rgb(236, 239, 244);
+        --dsw-alias-label-primary: rgb(15, 17, 21);
+        --dsw-alias-label-secondary: rgb(82, 87, 94);
+        --dsw-alias-border-l2: rgba(15, 23, 42, .12);
+        --dsw-alias-border-l3: rgba(15, 23, 42, .14);
+      }
+      body[data-ds-dark-theme] {
+        --dsw-specific-sidebar-fill: rgb(27, 27, 28);
+        --dsw-alias-bg-base: rgb(20, 22, 28);
+        --dsw-alias-bg-layer-1: rgb(32, 36, 46);
+        --dsw-alias-bg-module-platform: rgb(36, 40, 51);
+        --dsw-alias-label-primary: rgb(238, 242, 250);
+        --dsw-alias-label-secondary: rgb(163, 169, 181);
+        --dsw-alias-border-l2: rgba(255, 255, 255, .14);
+        --dsw-alias-border-l3: rgba(255, 255, 255, .18);
+      }
+      #root, [data-slot="root"] { width: 100%; height: 100%; }
+      [data-slot="root"] > [class$="_frame"] { display: grid; grid-template-columns: 200px minmax(0, 1fr); width: 100%; height: 100%; overflow: hidden; }
+      [data-slot="root"] > [class$="_frame"][data-sidebar-collapsed] { grid-template-columns: 56px minmax(0, 1fr); }
+      [class$="_sidebarCol"] { background: var(--dsw-specific-sidebar-fill); }
+      [class$="_centerCol"] { display: flex; flex-direction: column; min-width: 0; height: 100%; overflow: hidden; }
+      [class$="_mainPanel"] { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+      [data-phase] { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+      [data-conversation-content] { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; }
+      [data-conversation-scroll] { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
+      .viewArea { display: flex; flex: 1 0 auto; flex-direction: column; min-height: auto; }
+      .EvIC1a_frame { display: flex; flex: none; height: auto; flex-direction: column; position: relative; }
+      [data-chat-aside] { position: sticky; inset: 0 0 auto; z-index: 9; height: 0; pointer-events: none; container-type: inline-size; }
+      [data-session-panel] { position: absolute; top: 12px; right: 8px; width: 300px; height: 340px; overflow-y: auto; border-radius: 12px; pointer-events: auto; }
+      .bleed-slab { height: 220px; background: #ffffff; color: #000000; font-size: 28px; font-weight: 700; margin-bottom: 12px; }
+      .tall-body { height: 1200px; }
+      ${settingsMainRule}
+      ${botSettingsRules}
+      ${macosCss}
+      ${css}
+    </style></head><body><div id="root"><div data-slot="root" id="mount"></div></div><script>
+      const SAKURA = ${JSON.stringify(sakuraUrl)};
+      const TABS = ${JSON.stringify(prodSettingsTabs)};
+      window.renderRealDom = ({ theme = 'dark', collapsed = false, scene = true, motion = false, mode = 'chat', scrollTop = 0 }) => {
+        document.body.toggleAttribute('data-ds-dark-theme', theme === 'dark');
+        const settingsHtml = \`
+          <div class="kode-settings-main kode-bot-settings-view">
+            <div class="kode-settings-page kode-agent-settings kode-bot-settings">
+              <header class="kode-bot-settings-topbar" style="background:rgb(36,40,51);backdrop-filter:none;-webkit-backdrop-filter:none">
+                <div class="kode-bot-brand-left"><div class="kode-bot-brand-meta"><div class="kode-bot-brand-title"><h2>小奏 · Kode</h2></div><p class="kode-bot-brand-sub">伙伴设置</p></div></div>
+                <div class="kode-bot-top-actions"><button type="button">保存更改</button></div>
+              </header>
+              <div class="kode-settings-nav-row">
+                <nav class="kode-settings-nav kode-bot-settings-nav" aria-label="设置分类">
+                  \${TABS.map(([id, label], idx) => \`<button type="button" data-tab-id="\${id}" \${idx === 0 ? 'aria-current="page"' : ''}>\${label}</button>\`).join('')}
+                </nav>
+              </div>
+              <section class="kode-settings-section kode-bot-settings-pane"><div class="tall-body"></div></section>
+            </div>
+          </div>\`;
+        const chatHtml = \`
+          <div class="EvIC1a_frame">
+            <div data-chat-aside="">
+              <aside data-session-panel="docked" style="background:rgb(32,36,46)">
+                <section data-session-panel-section="environment"><h2>环境</h2><div style="height:260px">branch</div></section>
+              </aside>
+            </div>
+            <div class="bleed-slab">SCROLL BLEED PROBE TEXT</div>
+            <div class="bleed-slab">SECOND PROBE TEXT</div>
+            <div class="tall-body"></div>
+          </div>\`;
+        document.getElementById('mount').innerHTML = \`
+          <div class="AppFrame_frame" \${collapsed ? 'data-sidebar-collapsed=""' : ''}>
+            <div class="AppFrame_sidebarCol"></div>
+            <div class="AppFrame_centerCol">
+              <div class="AppFrame_mainPanel">
+                <div data-slot="main" style="display:contents">
+                  <div data-slot="main.conversation" style="display:contents">
+                    <div data-phase="active">
+                      <div data-slot="conversation.header" style="display:contents">
+                        <header data-window-drag>
+                          <div data-conversation-header-leading=""></div>
+                          <div data-slot="conversation.session.header" style="display:contents">
+                            <div class="kode-pg-bar" data-kode-partner-topbar="" data-width-tier="full" data-partner-session="main">
+                              <div class="kode-pg-island kode-pg-left" data-window-drag-exclude="">
+                                <span class="kode-pg-name">小奏 · Kode</span>
+                                <span class="kode-pg-status" data-tone="awaiting">待确认</span>
+                                <div class="kode-pg-seg" role="tablist"><button type="button" class="kode-pg-seg-btn is-active">对话</button></div>
+                              </div>
+                              <div class="kode-pg-drag-spacer" data-window-drag=""></div>
+                              <div class="kode-pg-right-wrap">
+                                <div class="kode-pg-island kode-pg-tools" data-window-drag-exclude=""><button type="button" class="kode-pg-glass-btn">⚙</button></div>
+                                <div class="kode-pg-island kode-pg-more-orb" data-window-drag-exclude=""><button type="button" class="kode-pg-glass-btn">⊞</button></div>
+                              </div>
+                            </div>
+                          </div>
+                        </header>
+                      </div>
+                      <div data-slot-factory="conversation.content" style="display:contents">
+                        <div data-conversation-content="" data-conversation-variant="main"
+                          \${scene ? 'data-kode-scene=""' : ''}
+                          \${motion ? 'data-kode-scene-motion=""' : ''}
+                          style="\${scene ? \`--kode-scene-image:url('\${SAKURA}');--kode-scene-opacity:100%;\` : ''}">
+                          \${motion ? '<div class="kode-scene-video" data-scene-mode="motion" style="background:#ec4899"></div>' : ''}
+                          <div data-slot="conversation.hero.frame" style="display:contents">
+                            <div data-conversation-scroll="">
+                              <div class="viewArea">\${mode === 'settings' ? settingsHtml : chatHtml}</div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>\`;
+        const scroller = document.querySelector('[data-conversation-scroll]');
+        scroller.scrollTop = scrollTop;
+        const rect = el => {
+          if (!el) return null;
+          const b = el.getBoundingClientRect();
+          return { top: +b.top.toFixed(1), left: +b.left.toFixed(1), bottom: +b.bottom.toFixed(1), right: +b.right.toFixed(1), width: +b.width.toFixed(1), height: +b.height.toFixed(1) };
+        };
+        const header = document.querySelector('header[data-window-drag]');
+        const content = document.querySelector('[data-conversation-content]');
+        const leftIsland = document.querySelector('.kode-pg-left');
+        const toolsIsland = document.querySelector('.kode-pg-tools');
+        const spacer = document.querySelector('.kode-pg-drag-spacer');
+        const settingsView = document.querySelector('.kode-bot-settings-view');
+        const settingsTopbar = document.querySelector('.kode-bot-settings-topbar');
+        const settingsNav = document.querySelector('.kode-bot-settings-nav');
+        const identityBtn = document.querySelector('[data-tab-id="identity"]');
+        let identityHit = null;
+        if (identityBtn) {
+          const ib = identityBtn.getBoundingClientRect();
+          const hit = document.elementFromPoint(ib.left + ib.width / 2, ib.top + ib.height / 2);
+          identityHit = Boolean(hit && identityBtn.contains(hit));
+        }
+        const scrollStyle = getComputedStyle(scroller);
+        return {
+          headerHeight: Math.round(header.getBoundingClientRect().height),
+          headerTopLeftRadius: getComputedStyle(header).borderTopLeftRadius,
+          contentTopLeftRadius: getComputedStyle(content).borderTopLeftRadius,
+          contentBorderTopWidth: getComputedStyle(content).borderTopWidth,
+          leftIsland: rect(leftIsland),
+          toolsIsland: rect(toolsIsland),
+          spacer: rect(spacer),
+          leftIslandBg: getComputedStyle(leftIsland).backgroundColor,
+          toolsBeforeBg: getComputedStyle(toolsIsland, '::before').backgroundColor,
+          scrollMask: scrollStyle.maskImage || scrollStyle.webkitMaskImage || '',
+          panel: rect(document.querySelector('[data-session-panel]')),
+          aside: rect(document.querySelector('[data-chat-aside]')),
+          settingsViewOverflow: settingsView ? getComputedStyle(settingsView).overflowY : null,
+          settingsTopbar: rect(settingsTopbar),
+          settingsNav: rect(settingsNav),
+          settingsTabCount: settingsNav ? settingsNav.children.length : 0,
+          identityHit,
+        };
+      };
+    </script></body></html>`
+
+    await cdp('Page.enable')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1100, height: 620, deviceScaleFactor: 1, mobile: false })
+    await cdp('Page.setDocumentContent', { frameId: pageTarget.id, html })
+
+    const capturePixel = async (x, y) => {
+      await evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+      const { data } = await cdp('Page.captureScreenshot', { format: 'png' })
+      return decodePngPixel(Buffer.from(data, 'base64'), x, y)
+    }
+
+    // 1. #4 Partner Settings 9 Tabs: scrollTop = 0 and scrollTop = 200
+    const settingsAt0 = await evaluate('window.renderRealDom({ theme: "dark", mode: "settings", scrollTop: 0 })')
+    assert.equal(settingsAt0.settingsViewOverflow, 'visible', '#4: .kode-bot-settings-view disables nested overflow scroll')
+    assert.equal(settingsAt0.settingsTabCount, 9, '#4: all 9 production BOT_SETTINGS_TABS render')
+    assert.ok(settingsAt0.settingsTopbar.top >= settingsAt0.leftIsland.bottom + 14, `#4 scrollTop=0: settings topbar (${settingsAt0.settingsTopbar.top}) clears floating island bottom (${settingsAt0.leftIsland.bottom})`)
+    assert.ok(settingsAt0.settingsNav.top >= settingsAt0.settingsTopbar.bottom, `#4 scrollTop=0: 9-tab nav (${settingsAt0.settingsNav.top}) is completely uncovered by settings topbar bottom (${settingsAt0.settingsTopbar.bottom})`)
+    assert.equal(settingsAt0.identityHit, true, '#4 scrollTop=0: elementFromPoint hits <button>身份</button>')
+
+    const settingsAt200 = await evaluate('window.renderRealDom({ theme: "dark", mode: "settings", scrollTop: 200 })')
+    assert.equal(settingsAt200.settingsTopbar.top, settingsAt0.settingsTopbar.top, '#4 scrollTop=200: settings topbar stays rock-steady sticky without jumping')
+    assert.ok(settingsAt200.settingsTopbar.top >= 66 && settingsAt200.settingsTopbar.top >= settingsAt200.leftIsland.bottom + 14, `#4 scrollTop=200: settings topbar (${settingsAt200.settingsTopbar.top}) never collides with floating island bottom (${settingsAt200.leftIsland.bottom})`)
+    const topbarTopPx = await capturePixel(settingsAt200.settingsTopbar.left + 80, settingsAt200.settingsTopbar.top + 4)
+    assert.ok(Math.abs(topbarTopPx.r - 36) <= 4 && Math.abs(topbarTopPx.g - 40) <= 4 && Math.abs(topbarTopPx.b - 51) <= 4, `#4 scrollTop=200: settings topbar top edge is 100% opaque (unmasked, got ${JSON.stringify(topbarTopPx)})`)
+
+    // 2. #6 (F3) Floating Session Panel inside sticky [data-chat-aside]: scrollTop = 0 and scrollTop = 200
+    const panelAt0 = await evaluate('window.renderRealDom({ theme: "dark", mode: "chat", scrollTop: 0 })')
+    const gapAt0 = panelAt0.panel.top - panelAt0.toolsIsland.bottom
+    assert.ok(gapAt0 >= 15 && gapAt0 <= 22, `#6 (F3) scrollTop=0: session panel sits snug below floating island (gap=${gapAt0}px, top=${panelAt0.panel.top}, islandBottom=${panelAt0.toolsIsland.bottom})`)
+    assert.ok(panelAt0.panel.bottom <= 620 - 152, `#6 (F3) scrollTop=0: session panel stops above composer (bottom=${panelAt0.panel.bottom})`)
+
+    const panelAt200 = await evaluate('window.renderRealDom({ theme: "dark", mode: "chat", scrollTop: 200 })')
+    assert.equal(panelAt200.panel.top, panelAt0.panel.top, `#6 (F3) scrollTop=200: session panel stays rock-steady with 0px jump (0->${panelAt0.panel.top}, 200->${panelAt200.panel.top})`)
+    const panelTopPx = await capturePixel(panelAt200.panel.left + 40, panelAt200.panel.top + 4)
+    assert.ok(Math.abs(panelTopPx.r - 32) <= 4 && Math.abs(panelTopPx.g - 36) <= 4 && Math.abs(panelTopPx.b - 46) <= 4, `#6 (F3) scrollTop=200: session panel top edge is 100% opaque (unmasked, got ${JSON.stringify(panelTopPx)})`)
+
+    // 3. #1 (F1) macOS Collapsed Sidebar: no top-left border-radius/border behind green traffic light + spacious left island + closer vertical centering
+    const collapsed = await evaluate('window.renderRealDom({ theme: "dark", collapsed: true, mode: "chat", scrollTop: 0 })')
+    assert.equal(collapsed.headerHeight, 62, '#1 (F1): macOS header height stays strictly 62px')
+    assert.equal(collapsed.contentTopLeftRadius, '0px', '#1 (F1): removes conflicting 16px top-left radius under green traffic light when collapsed')
+    assert.equal(collapsed.contentBorderTopWidth, '0px', '#1 (F1): removes conflicting top border under traffic lights when collapsed')
+    assert.equal(collapsed.headerTopLeftRadius, '0px', '#1 (F1): removes header top-left radius when collapsed')
+    assert.ok(collapsed.leftIsland.left >= 96, `#1 (F1): collapsed left island clears traffic lights generously (left=${collapsed.leftIsland.left} >= 96)`)
+    const leftCenterY = (collapsed.leftIsland.top + collapsed.leftIsland.bottom) / 2
+    assert.ok(leftCenterY <= 29, `#1 (F1): macOS left island center (${leftCenterY}px) sits closer to traffic lights (19px) than 32px`)
+
+    // 4. #7 (F2) Scroll mask eliminates white text bleed-through in topbar gap while keeping wallpaper to y=0 & refined island opacities
+    const bleedCheck = await evaluate('window.renderRealDom({ theme: "dark", collapsed: false, scene: true, motion: true, mode: "chat", scrollTop: 120 })')
+    assert.match(bleedCheck.scrollMask, /linear-gradient\(/, '#7 (F2): [data-conversation-scroll] applies top fade mask-image')
+    const gapPx = await capturePixel(Math.round((bleedCheck.spacer.left + bleedCheck.spacer.right) / 2), 10)
+    assert.ok(gapPx.r > 200 && gapPx.g < 110 && gapPx.b > 120, `#7 (F2): y=10 blank topbar gap shows pure sakura wallpaper with zero white prose bleed-through and zero black bar (got ${JSON.stringify(gapPx)})`)
+
+    const staticDark = await evaluate('window.renderRealDom({ theme: "dark", scene: true, motion: false })')
+    const staticLight = await evaluate('window.renderRealDom({ theme: "light", scene: true, motion: false })')
+    const motionLight = await evaluate('window.renderRealDom({ theme: "light", scene: true, motion: true })')
+    const alphaOf = bg => parseCssColor(bg)?.a ?? -1
+    assert.ok(alphaOf(staticDark.leftIslandBg) >= 0.62 && alphaOf(staticDark.leftIslandBg) <= 0.66, `#7 (F2): static dark island alpha in 0.62..0.66 (got ${staticDark.leftIslandBg})`)
+    assert.ok(alphaOf(staticDark.toolsBeforeBg) >= 0.62 && alphaOf(staticDark.toolsBeforeBg) <= 0.66, `#7 (F2): static dark tools::before alpha in 0.62..0.66 (got ${staticDark.toolsBeforeBg})`)
+    assert.ok(alphaOf(staticLight.leftIslandBg) >= 0.72 && alphaOf(staticLight.leftIslandBg) <= 0.74, `#7 (F2): static light island alpha in 0.72..0.74 (got ${staticLight.leftIslandBg})`)
+    assert.ok(alphaOf(staticLight.toolsBeforeBg) >= 0.72 && alphaOf(staticLight.toolsBeforeBg) <= 0.74, `#7 (F2): static light tools::before alpha in 0.72..0.74 (got ${staticLight.toolsBeforeBg})`)
+    assert.ok(alphaOf(bleedCheck.leftIslandBg) >= 0.90 && alphaOf(bleedCheck.leftIslandBg) <= 0.92, `#7 (F2): motion dark island alpha in 0.90..0.92 (got ${bleedCheck.leftIslandBg})`)
+    assert.ok(alphaOf(motionLight.leftIslandBg) >= 0.92 && alphaOf(motionLight.leftIslandBg) <= 0.94, `#7 (F2): motion light island alpha in 0.92..0.94 (got ${motionLight.leftIslandBg})`)
   } finally {
     try { ws?.close() } catch {}
     await chrome.close()
