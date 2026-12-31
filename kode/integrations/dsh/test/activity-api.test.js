@@ -403,7 +403,8 @@ test('ActivityNotice delivery is deduplicated, absorbed by active subjects, and 
   const read = await h.request('POST', { action: 'read', id: second.body.noticeId })
   assert.equal(read.statusCode, 200)
   assert.equal(read.body.summary.unreadNoticeCount, 0)
-  assert.equal(read.body.notifications[0].unread, false)
+  assert.equal(read.body.summary.readNoticeCount, 1)
+  assert.equal(read.body.notifications.length, 0, 'read notices are excluded from active notifications')
   const versions = read.body.revision
   const again = await h.request('POST', { action: 'read', id: second.body.noticeId })
   assert.equal(again.body.revision, versions, 'repeated read is idempotent')
@@ -457,7 +458,8 @@ test('Task Center sync notice captures bounded highlights and ack is idempotent'
   })
   assert.equal(ack.statusCode, 200)
   assert.equal(ack.body.summary.unreadNoticeCount, 0)
-  assert.equal(ack.body.notifications[0].unread, false)
+  assert.equal(ack.body.summary.readNoticeCount, 1)
+  assert.equal(ack.body.notifications.length, 0, 'acked task-center notice leaves active notifications')
   const ackVersion = ack.body.revision
   const repeat = await h.request('POST', {
     action: 'ack_task_center', noticeId: 'tc_notice_1', ackId: 'ack_1', batchId: 'batch_1',
@@ -561,4 +563,131 @@ test('unified activity forwards owner actions and overlays native blocking appro
   const action = { action:'approve', entity_key:'proposal:one' }
   await h.request('POST', { action:'activity_act', body:action })
   assert.deepEqual(calls.at(-1), { method:'POST',path:'/api/v1/activity/act',body:action })
+})
+
+test('legacySnapshot filters read notices consistently and supports read_all, clear_all, and retract_all', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'kode-activity-api-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const h = harness({ tasks: [task('needs-approval', { kind: 'plan', title: '审批计划' })], bots: [bot] })
+  const { dispose } = await h.register(dir)
+  t.after(dispose)
+  const now = Date.now()
+
+  await h.request('POST', {
+    action: 'deliver',
+    notice: {
+      schemaVersion: 1, kind: 'session_completed', source: { type: 'session', label: '会话' },
+      subjectKey: 'task:needs-approval', dedupeKey: 'folded:1', title: '被折叠的通知', createdAt: now - 4000,
+    },
+  })
+  const n1 = await h.request('POST', {
+    action: 'deliver',
+    notice: {
+      schemaVersion: 1, kind: 'watch_report', source: { type: 'extension', label: 'Watch' },
+      subjectKey: 'watch:1', dedupeKey: 'notice:1', title: '巡检报告 1', body: '正常', createdAt: now - 3000,
+    },
+  })
+  const n2 = await h.request('POST', {
+    action: 'deliver',
+    notice: {
+      schemaVersion: 1, kind: 'watch_report', source: { type: 'extension', label: 'Watch' },
+      subjectKey: 'watch:2', dedupeKey: 'notice:2', title: '巡检报告 2', body: '正常', createdAt: now - 2000,
+    },
+  })
+  await h.request('POST', {
+    action: 'deliver',
+    notice: {
+      schemaVersion: 1, kind: 'watch_report', source: { type: 'extension', label: 'Watch' },
+      subjectKey: 'watch:expired', dedupeKey: 'notice:expired', title: '已过期', createdAt: now - 5000, expiresAt: now - 10,
+    },
+  })
+
+  const before = await h.request('GET')
+  assert.equal(before.body.notifications.length, 2)
+  assert.equal(before.body.summary.unreadNoticeCount, 2)
+  assert.equal(before.body.summary.readNoticeCount, 0)
+  assert.equal(before.body.summary.actionCount, 1, 'needs_user plan stays in actionCount')
+
+  const singleRead = await h.request('POST', { action: 'read', id: n1.body.noticeId })
+  assert.equal(singleRead.body.notifications.length, 1)
+  assert.equal(singleRead.body.notifications[0].id, n2.body.noticeId)
+  assert.equal(singleRead.body.summary.unreadNoticeCount, 1)
+  assert.equal(singleRead.body.summary.readNoticeCount, 1)
+
+  const readAll = await h.request('POST', { action: 'read_all' })
+  assert.equal(readAll.statusCode, 200)
+  assert.equal(readAll.body.readCount, 2, 'marks remaining unread active notices (including folded) without touching expired')
+  assert.equal(readAll.body.notifications.length, 0, 'read notices never linger in active notifications')
+  assert.equal(readAll.body.summary.unreadNoticeCount, 0)
+  assert.equal(readAll.body.summary.readNoticeCount, 3)
+  assert.equal(readAll.body.attentionItems.length, 1, 'read_all never deletes needs_user tasks')
+
+  const readAllRepeat = await h.request('POST', { action: 'read_all' })
+  assert.equal(readAllRepeat.body.readCount, 0)
+  assert.equal(readAllRepeat.body.revision, readAll.body.revision, 'repeated read_all is idempotent')
+
+  const clearAll = await h.request('POST', { action: 'clear_all' })
+  assert.equal(clearAll.statusCode, 200)
+  assert.equal(clearAll.body.clearedCount, 3, 'clear_all retracts all non-expired active notices including read ones')
+  assert.equal(clearAll.body.notifications.length, 0)
+  assert.equal(clearAll.body.summary.unreadNoticeCount, 0)
+  assert.equal(clearAll.body.summary.readNoticeCount, 0)
+  assert.equal(clearAll.body.attentionItems.length, 1, 'clear_all never deletes needs_user tasks')
+
+  const clearAllRepeat = await h.request('POST', { action: 'clear_all' })
+  assert.equal(clearAllRepeat.body.clearedCount, 0)
+  assert.equal(clearAllRepeat.body.revision, clearAll.body.revision, 'repeated clear_all is idempotent')
+
+  const dedupedAfterClear = await h.request('POST', {
+    action: 'deliver',
+    notice: {
+      schemaVersion: 1, kind: 'watch_report', source: { type: 'extension', label: 'Watch' },
+      subjectKey: 'watch:2', dedupeKey: 'notice:2', title: '重复送达', createdAt: now - 100,
+    },
+  })
+  assert.equal(dedupedAfterClear.body.notifications.length, 0, 'cleared dedupeKey stays suppressed')
+
+  await h.request('POST', {
+    action: 'deliver',
+    notice: {
+      schemaVersion: 1, kind: 'watch_report', source: { type: 'extension', label: 'Watch' },
+      subjectKey: 'watch:3', dedupeKey: 'notice:3', title: '新通知 3', createdAt: now,
+    },
+  })
+  const retractAll = await h.request('POST', { action: 'retract_all' })
+  assert.equal(retractAll.statusCode, 200)
+  assert.equal(retractAll.body.clearedCount, 1)
+  assert.equal(retractAll.body.notifications.length, 0)
+  assert.equal(retractAll.body.summary.unreadNoticeCount, 0)
+  assert.equal(retractAll.body.summary.readNoticeCount, 0)
+})
+
+test('unified snapshot separates unread notifications from completed read notices', async t => {
+  const h = harness({
+    bridgeRequest: async (_method, path) => {
+      if (path.includes('completed')) {
+        return {
+          summary: { action_count: 1, blocking_count: 0 },
+          items: [
+            { entity_key: 'notice:read-1', id: 'read-1', kind: 'notice', title: '已读通知', excerpt: 'ok', updated_at: 100, completed: true, data: { id: 'read-1', readAt: 100 } },
+          ],
+        }
+      }
+      return {
+        summary: { action_count: 2, blocking_count: 0 },
+        items: [
+          { entity_key: 'notice:unread-1', id: 'unread-1', kind: 'notice', title: '未读通知', excerpt: 'new', updated_at: 200, completed: false, data: { id: 'unread-1', readAt: null }, actions: ['complete'] },
+          { entity_key: 'plan:p1', id: 'p1', kind: 'plan', title: '待批计划', excerpt: 'review', updated_at: 150, completed: false, data: {}, actions: ['approve', 'reject'] },
+        ],
+      }
+    },
+  })
+  t.after((await h.register()).dispose)
+  const { body } = await h.request('GET')
+  assert.equal(body.unified, true)
+  assert.equal(body.notifications.length, 1)
+  assert.equal(body.notifications[0].id, 'unread-1')
+  assert.equal(body.notifications[0].unread, true)
+  assert.equal(body.summary.unreadNoticeCount, 1)
+  assert.equal(body.summary.readNoticeCount, 1)
 })

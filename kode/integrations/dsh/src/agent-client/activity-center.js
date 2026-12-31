@@ -809,6 +809,49 @@
     return rows
   }
 
+  // Only notification-class rows (`doc.notifications` plus unified `notice` / `watch`
+  // completion items) are eligible for bulk read/clear. Approval and decision items
+  // (`blocking`, `plan`, `workspace`, `outbound`, `task`, `proposal`, `request`,
+  // `receipt`, `policy`, `promotion`, `plugin`) are never cleared in bulk.
+  function activityNoticeTargets(data) {
+    const summary = data?.summary ?? {}
+    const attention = Array.isArray(data?.attentionItems) ? data.attentionItems : []
+    const processed = Array.isArray(data?.processedItems) ? data.processedItems : []
+    const notifications = Array.isArray(data?.notifications) ? data.notifications : []
+    const pendingNotices = data?.unified
+      ? attention.filter(item => !item.completed && item.kind === 'notice')
+      : []
+    const pendingWatches = data?.unified
+      ? attention.filter(item => !item.completed && item.kind === 'watch' && Array.isArray(item.actions) && item.actions.includes('complete'))
+      : []
+    const processedNotices = data?.unified
+      ? processed.filter(item => item.kind === 'notice')
+      : []
+    const unreadNoticeCount = Math.max(
+      0,
+      Math.trunc(Number(summary.unreadNoticeCount)) || 0,
+      notifications.filter(notice => notice && notice.unread !== false).length,
+      pendingNotices.length,
+    )
+    const readNoticeCount = Math.max(
+      0,
+      Math.trunc(Number(summary.readNoticeCount)) || 0,
+      processedNotices.length,
+    )
+    const hasDocUnread = unreadNoticeCount > 0 || notifications.some(notice => notice && notice.unread !== false) || pendingNotices.length > 0
+    const hasDocClearable = hasDocUnread || readNoticeCount > 0 || notifications.length > 0 || processedNotices.length > 0
+    return {
+      unreadNoticeCount,
+      readNoticeCount,
+      pendingNotices,
+      pendingWatches,
+      hasDocUnread,
+      hasDocClearable,
+      canMarkAllRead: hasDocUnread || pendingWatches.length > 0,
+      canClearAll: hasDocClearable || pendingWatches.length > 0,
+    }
+  }
+
   function UnifiedActivityFeed({ slots, openSession, embedded, proposals, reload }) {
     const snapshot = useActivity()
     const [busy, setBusy] = useState('')
@@ -818,6 +861,8 @@
     const [pluginBusy, setPluginBusy] = useState({})
     const [pluginErrors, setPluginErrors] = useState({})
     const [loadingMore, setLoadingMore] = useState(false)
+    const [noticeBusy, setNoticeBusy] = useState('')
+    const [confirmClear, setConfirmClear] = useState(false)
     const data = snapshot.data
     const [paOnly, filterPa] = useState(false)
     const [collabOnly, filterCollab] = useState(false)
@@ -842,6 +887,61 @@
     const attention = [...extra, ...(data?.attentionItems ?? []).filter(r => !extra.some(p => p.id === r.task?.id))].filter(scoped)
     const processed = (data?.processedItems ?? []).filter(item => !collabOnly || ['collab', 'receipt'].includes(item.kind))
     const summary = data?.summary ?? { badgeCount: 0, actionCount: 0, unreadNoticeCount: 0 }
+    const noticeTargets = activityNoticeTargets(data)
+    const clearConfirming = confirmClear && noticeTargets.canClearAll && !noticeBusy
+    const runBulkNoticeAction = async mode => {
+      if (noticeBusy || !data) return
+      const isClear = mode === 'clear_all'
+      if (isClear ? !noticeTargets.canClearAll : !noticeTargets.canMarkAllRead) return
+      setNoticeBusy(mode)
+      setConfirmClear(false)
+      setActionError('')
+      try {
+        let next = data
+        let changed = false
+        if (isClear ? noticeTargets.hasDocClearable : noticeTargets.hasDocUnread) {
+          const result = await activityCall({ action: mode })
+          if (result?.summary) {
+            applyActivitySnapshot(result)
+            next = result
+          }
+          changed = true
+        }
+        if (next?.unified) {
+          const remaining = (next.attentionItems ?? []).filter(item =>
+            !item.completed
+            && (item.kind === 'notice' || item.kind === 'watch')
+            && item.entity_key
+            && Array.isArray(item.actions)
+            && item.actions.includes('complete'))
+          if (remaining.length > 0) {
+            let firstError = null
+            for (const item of remaining) {
+              try {
+                await activityCall({
+                  action: 'activity_act',
+                  body: { entity_key: item.entity_key, action: 'complete', expected_version: item.updated_at },
+                })
+              } catch (error) {
+                if (error?.status !== 409 && !firstError) firstError = error
+              }
+            }
+            changed = true
+            await refreshActivity()
+            if (firstError) throw firstError
+          } else if (!changed) {
+            await refreshActivity()
+          }
+        } else if (!next?.summary) {
+          await refreshActivity()
+        }
+      } catch (failure) {
+        setActionError(failure.message || (isClear ? kodeT('清空通知失败') : kodeT('全部标为已读失败')))
+        void refreshActivity().catch(() => {})
+      } finally {
+        setNoticeBusy('')
+      }
+    }
     const blockingItems = attention.filter(item => item.blocking === true || item.source?.type === 'session_interaction')
     const asyncItems = attention.filter(item => item.blocking !== true && item.source?.type !== 'session_interaction')
     const detailItem = detailKey ? asyncItems.find(item => item.entityKey === detailKey) : null
@@ -1077,7 +1177,50 @@
                   : kodeT('正在读取…')))),
             h('div', { className: 'kode-activity-tools' },
               h(Button, {
-                type: 'button', size: 'sm', variant: 'ghost', disabled: snapshot.loading,
+                type: 'button',
+                size: 'sm',
+                variant: 'ghost',
+                className: 'kode-activity-tool-btn',
+                'data-activity-tool': 'read-all',
+                disabled: !data || snapshot.loading || Boolean(noticeBusy) || !noticeTargets.canMarkAllRead,
+                'aria-label': kodeT('全部标为已读'),
+                title: noticeTargets.canMarkAllRead ? kodeT('将所有未读通知标为已读，不影响待审批任务') : kodeT('当前没有未读通知'),
+                onClick: () => void runBulkNoticeAction('read_all'),
+              }, h(IconMailReadOutlineRegular, { size: 14 }), noticeBusy === 'read_all' ? kodeT('处理中…') : kodeT('全部标为已读')),
+              clearConfirming && h(Button, {
+                type: 'button',
+                size: 'sm',
+                variant: 'ghost',
+                className: 'kode-activity-tool-btn',
+                'data-activity-tool': 'clear-cancel',
+                disabled: Boolean(noticeBusy),
+                onClick: () => setConfirmClear(false),
+              }, kodeT('取消')),
+              h(Button, {
+                type: 'button',
+                size: 'sm',
+                variant: clearConfirming ? 'outline' : 'ghost',
+                className: `kode-activity-tool-btn${clearConfirming ? ' is-confirming' : ''}`,
+                'data-activity-tool': clearConfirming ? 'clear-confirm' : 'clear-all',
+                disabled: !data || snapshot.loading || Boolean(noticeBusy) || !noticeTargets.canClearAll,
+                'aria-label': clearConfirming ? kodeT('确认清空通知') : kodeT('清空通知'),
+                title: noticeTargets.canClearAll ? kodeT('清空所有活动通知，不影响待审批任务') : kodeT('当前没有可清空的通知'),
+                onClick: () => {
+                  if (!noticeTargets.canClearAll || noticeBusy) return
+                  if (!clearConfirming) {
+                    setConfirmClear(true)
+                    return
+                  }
+                  setConfirmClear(false)
+                  void runBulkNoticeAction('clear_all')
+                },
+              }, h(IconTrashOutlineRegular, { size: 14 }), noticeBusy === 'clear_all'
+                ? kodeT('清空中…')
+                : clearConfirming
+                  ? kodeT('确认清空通知')
+                  : kodeT('清空通知')),
+              h(Button, {
+                type: 'button', size: 'sm', variant: 'ghost', disabled: snapshot.loading || Boolean(noticeBusy),
                 'aria-label': kodeT('刷新活动提醒'),
                 onClick: () => void refreshActivity().catch(() => {}),
               }, h(IconRefreshOutlineRegular, { size: 14 }), kodeT('刷新')))),
@@ -1085,12 +1228,12 @@
             h('button', {
               type: 'button', role: 'tab', className: `kode-activity-tab${view === 'pending' ? ' is-active' : ''}`,
               'aria-selected': view === 'pending',
-              onClick: () => { setView('pending'); setDetailKey(''); setActionError('') },
+              onClick: () => { setView('pending'); setDetailKey(''); setActionError(''); setConfirmClear(false) },
             }, data?.unified ? kodeT('待处理') : kodeT('待你处理'), data && h('span', { className: 'kode-activity-tab-count' }, String(actionCount))),
             h('button', {
               type: 'button', role: 'tab', className: `kode-activity-tab${view === 'processed' ? ' is-active' : ''}`,
               'aria-selected': view === 'processed',
-              onClick: () => { setView('processed'); setDetailKey(''); setActionError('') },
+              onClick: () => { setView('processed'); setDetailKey(''); setActionError(''); setConfirmClear(false) },
             }, data?.unified ? kodeT('已完成') : kodeT('已处理'))),
           (snapshot.error || actionError) && h('div', { className: 'kode-activity-banner', role: 'alert' },
             h(IconWarningOutlineRegular, { size: 14 }), h('span', null, actionError || snapshot.error),

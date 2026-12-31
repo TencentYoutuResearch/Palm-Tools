@@ -7353,7 +7353,7 @@ test('活动提醒 registers the v2 sidebar entry, badge, two tabs and grouped a
   assert.equal(tabs[0].props['aria-selected'], true)
   assert.equal(visibleText(tabs[1]).trim(), '已处理')
   assert.equal(tabs[1].props['aria-selected'], false)
-  assert.equal(findNode(tree, node => visibleText(node).includes('全部')), undefined)
+  assert.equal(findNode(tree, node => node.props?.role === 'tab' && visibleText(node).includes('全部')), undefined)
   assert.equal(findNode(tree, node => visibleText(node).includes('通知/动态')), undefined)
   assert.equal(findNode(tree, node => visibleText(node).includes('TAPD 新增 3 个任务')), undefined)
   assert.equal(findNode(tree, node => node.props?.className === 'kode-task-remove'), undefined)
@@ -7489,7 +7489,7 @@ test('活动提醒 v2 hides the notifications ledger and exposes only pending an
   const tree = expand(wrapper.children[0])
   assert.equal(findNode(tree, node => visibleText(node).includes('TAPD 新增 3 个任务')), undefined)
   assert.equal(findNode(tree, node => visibleText(node).includes('通知/动态')), undefined)
-  assert.equal(findNode(tree, node => visibleText(node).includes('全部')), undefined)
+  assert.equal(findNode(tree, node => node.props?.role === 'tab' && visibleText(node).includes('全部')), undefined)
   assert.equal(findNode(tree, node => node.props?.className === 'kode-activity-highlights'), undefined)
   assert.ok(findNode(tree, node => node.props?.className === 'kode-activity-tabs'))
   assert.ok(findNode(tree, node => visibleText(node).includes('暂无待你处理的活动')))
@@ -8094,4 +8094,201 @@ test('活动提醒 keeps desktop layout geometry and the shared right drawer ali
   assert.doesNotMatch(apiSource, /WECOM|wecom_reply_draft|wecom_outbound_draft|payload\.wecom_chat|watchRunItem|watch_run/)
   assert.match(apiSource, /plugin_action/)
   assert.match(apiSource, /processed_page/)
+  assert.match(apiSource, /clear_all/)
+})
+
+test('活动提醒 toolbar exposes read-all and confirmed clear-all with empty/approval-only disabled states and unified safety', async () => {
+  const table = JSON.parse(readFileSync(new URL('../locale/table/messages.json', import.meta.url), 'utf8'))
+  for (const key of [
+    '全部标为已读', '清空通知', '确认清空通知', '清空中…',
+    '将所有未读通知标为已读，不影响待审批任务', '当前没有未读通知',
+    '清空所有活动通知，不影响待审批任务', '当前没有可清空的通知',
+    '清空通知失败', '全部标为已读失败',
+  ]) {
+    assert.ok(table.messages[key], `missing i18n row for "${key}"`)
+    for (const lang of table.$languages.filter(l => l !== table.$source)) {
+      assert.ok(table.messages[key][lang], `missing ${lang} translation for "${key}"`)
+    }
+  }
+
+  // 1. Empty state & approval-only state keep both bulk notice buttons disabled.
+  for (const snapshot of [
+    { revision: 1, summary: { badgeCount: 0, actionCount: 0, unreadNoticeCount: 0, readNoticeCount: 0 }, attentionItems: [], processedItems: [], notifications: [] },
+    {
+      revision: 2,
+      summary: { badgeCount: 2, actionCount: 2, unreadNoticeCount: 0, readNoticeCount: 0 },
+      attentionItems: [
+        { kind: 'plan', entityKey: 'task:p1', title: '待批计划', task: { id: 'p1', kind: 'plan', status: 'needs_user', payload: {} }, updatedAt: 100 },
+        { kind: 'session_interaction', blocking: true, entityKey: 'session:s1:approval:a1', title: '审批操作', source: { type: 'session_interaction', sessionId: 's1', interactionKind: 'approval' }, updatedAt: 200 },
+      ],
+      processedItems: [],
+      notifications: [],
+    },
+  ]) {
+    const c = client(undefined, undefined, { layout: { selectPanel() {} } }, {
+      fetch: async url => String(url).includes('/api/kode/activity')
+        ? { ok: true, json: async () => snapshot }
+        : { ok: true, json: async () => ({}) },
+    })
+    const trailing = c.ctx.slots.entries('sidebar.panellist.trailing').find(entry => entry.options.id === 'kode-activity')
+    trailing.component()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const tree = expand(c.entry('main', 'kode-activity')().children[0])
+    const readAllBtn = findNode(tree, node => node.props?.['data-activity-tool'] === 'read-all')
+    const clearAllBtn = findNode(tree, node => node.props?.['data-activity-tool'] === 'clear-all')
+    assert.ok(readAllBtn, 'toolbar renders read-all button')
+    assert.ok(clearAllBtn, 'toolbar renders clear-all button')
+    assert.equal(readAllBtn.props.disabled, true, 'read-all is disabled when there are no unread notices')
+    assert.equal(clearAllBtn.props.disabled, true, 'clear-all is disabled when there are no notices to clear')
+    for (const dispose of c.disposers) dispose()
+  }
+
+  // 2. Legacy mode: read_all transitions to disabled read-all + enabled clear-all; clear-all requires confirmation.
+  let legacySnapshot = {
+    revision: 3,
+    summary: { badgeCount: 1, actionCount: 1, unreadNoticeCount: 2, readNoticeCount: 0 },
+    attentionItems: [
+      { kind: 'plan', entityKey: 'task:p1', title: '待批计划', task: { id: 'p1', kind: 'plan', status: 'needs_user', payload: {} }, updatedAt: 100 },
+    ],
+    processedItems: [],
+    notifications: [
+      { id: 'n1', title: '通知 1', unread: true },
+      { id: 'n2', title: '通知 2', unread: true },
+    ],
+  }
+  const legacyPosts = []
+  const legacyHarness = statefulRenderHooks()
+  const cLegacy = client(undefined, undefined, { layout: { selectPanel() {} } }, {
+    fetch: async (url, init) => {
+      if (!String(url).includes('/api/kode/activity')) return { ok: true, json: async () => ({}) }
+      if (init?.body) {
+        const body = JSON.parse(init.body)
+        if (body.action !== 'viewing') legacyPosts.push(body)
+        if (body.action === 'read_all') {
+          legacySnapshot = {
+            ...legacySnapshot,
+            revision: 4,
+            summary: { ...legacySnapshot.summary, unreadNoticeCount: 0, readNoticeCount: 2 },
+            notifications: [],
+          }
+          return { ok: true, json: async () => ({ ...legacySnapshot, readCount: 2 }) }
+        }
+        if (body.action === 'clear_all') {
+          legacySnapshot = {
+            ...legacySnapshot,
+            revision: 5,
+            summary: { ...legacySnapshot.summary, unreadNoticeCount: 0, readNoticeCount: 0 },
+            notifications: [],
+          }
+          return { ok: true, json: async () => ({ ...legacySnapshot, clearedCount: 2 }) }
+        }
+      }
+      return { ok: true, json: async () => legacySnapshot }
+    },
+  }, legacyHarness.hooks)
+  const renderLegacy = () => {
+    legacyHarness.reset()
+    return expand(cLegacy.entry('main', 'kode-activity')().children[0])
+  }
+  cLegacy.ctx.slots.entries('sidebar.panellist.trailing').find(entry => entry.options.id === 'kode-activity').component()
+  await new Promise(resolve => setTimeout(resolve, 15))
+
+  let tree = renderLegacy()
+  const readBtn = findNode(tree, node => node.props?.['data-activity-tool'] === 'read-all')
+  assert.equal(readBtn.props.disabled, false)
+  readBtn.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.deepEqual(legacyPosts, [{ action: 'read_all' }])
+
+  tree = renderLegacy()
+  assert.equal(findNode(tree, node => node.props?.['data-activity-tool'] === 'read-all').props.disabled, true, 'read-all disables once unreadNoticeCount hits 0')
+  let clearBtn = findNode(tree, node => node.props?.['data-activity-tool'] === 'clear-all')
+  assert.equal(clearBtn.props.disabled, false, 'clear-all remains enabled while readNoticeCount > 0')
+  clearBtn.props.onClick()
+  assert.equal(legacyPosts.length, 1, 'first click on clear-all only arms confirmation')
+
+  tree = renderLegacy()
+  const cancelBtn = findNode(tree, node => node.props?.['data-activity-tool'] === 'clear-cancel')
+  assert.ok(cancelBtn)
+  assert.ok(findNode(tree, node => node.props?.['data-activity-tool'] === 'clear-confirm'))
+  cancelBtn.props.onClick()
+  assert.equal(legacyPosts.length, 1, 'cancelling clear confirmation sends no request')
+
+  tree = renderLegacy()
+  findNode(tree, node => node.props?.['data-activity-tool'] === 'clear-all').props.onClick()
+  tree = renderLegacy()
+  findNode(tree, node => node.props?.['data-activity-tool'] === 'clear-confirm').props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.deepEqual(legacyPosts, [{ action: 'read_all' }, { action: 'clear_all' }])
+
+  tree = renderLegacy()
+  assert.equal(findNode(tree, node => node.props?.['data-activity-tool'] === 'read-all').props.disabled, true)
+  assert.equal(findNode(tree, node => node.props?.['data-activity-tool'] === 'clear-all').props.disabled, true)
+  for (const dispose of cLegacy.disposers) dispose()
+
+  // 3. Unified mode: bulk clear handles notice + watch items and NEVER touches needs_user approvals/decisions.
+  let unifiedItems = [
+    { entity_key: 'notice:n1', entityKey: 'notice:n1', id: 'n1', kind: 'notice', title: '系统通知', excerpt: 'info', updated_at: 101, completed: false, data: { id: 'n1' }, actions: ['complete'] },
+    { entity_key: 'watch:w1', entityKey: 'watch:w1', id: 'w1', kind: 'watch', title: '巡检完成', excerpt: 'pass', updated_at: 102, completed: false, data: { id: 'w1' }, actions: ['complete'] },
+    { entity_key: 'plan:p1', entityKey: 'plan:p1', id: 'p1', kind: 'plan', title: '待批计划', excerpt: 'review', updated_at: 103, completed: false, data: {}, actions: ['approve', 'reject'] },
+    { entity_key: 'proposal:pr1', entityKey: 'proposal:pr1', id: 'pr1', kind: 'proposal', title: 'PA 提案', excerpt: 'proposal', updated_at: 104, completed: false, data: {}, actions: ['approve', 'reject'] },
+    { entity_key: 'task:t1', entityKey: 'task:t1', id: 't1', kind: 'task', title: '需你确认的任务', excerpt: 'needs_user', updated_at: 105, completed: false, data: { status: 'needs_user' }, actions: ['complete'] },
+    { entity_key: 'blocking:b1', entityKey: 'blocking:b1', id: 'b1', kind: 'blocking', blocking: true, title: '阻塞审批', excerpt: 'allow?', updated_at: 106, completed: false, data: {}, actions: [] },
+  ]
+  const unifiedSnapshot = () => ({
+    unified: true,
+    revision: 10,
+    summary: {
+      badgeCount: unifiedItems.length,
+      actionCount: unifiedItems.length,
+      unreadNoticeCount: unifiedItems.filter(item => item.kind === 'notice').length,
+      readNoticeCount: 0,
+    },
+    attentionItems: unifiedItems,
+    processedItems: [],
+    notifications: unifiedItems.filter(item => item.kind === 'notice').map(item => ({ ...item.data, unread: true })),
+  })
+  const unifiedPosts = []
+  const unifiedHarness = statefulRenderHooks()
+  const cUnified = client(undefined, undefined, { layout: { selectPanel() {} } }, {
+    fetch: async (url, init) => {
+      if (!String(url).includes('/api/kode/activity')) return { ok: true, json: async () => ({}) }
+      if (init?.body) {
+        const body = JSON.parse(init.body)
+        if (body.action !== 'viewing') unifiedPosts.push(body)
+        if (body.action === 'clear_all') {
+          unifiedItems = unifiedItems.filter(item => item.kind !== 'notice')
+          return { ok: true, json: async () => ({ ...unifiedSnapshot(), clearedCount: 1 }) }
+        }
+        if (body.action === 'activity_act') {
+          unifiedItems = unifiedItems.filter(item => item.entity_key !== body.body.entity_key)
+          return { ok: true, json: async () => ({ ok: true }) }
+        }
+      }
+      return { ok: true, json: async () => unifiedSnapshot() }
+    },
+  }, unifiedHarness.hooks)
+  const renderUnified = () => {
+    unifiedHarness.reset()
+    return expand(cUnified.entry('main', 'kode-activity')().children[0])
+  }
+  cUnified.ctx.slots.entries('sidebar.panellist.trailing').find(entry => entry.options.id === 'kode-activity').component()
+  await new Promise(resolve => setTimeout(resolve, 15))
+
+  let uTree = renderUnified()
+  findNode(uTree, node => node.props?.['data-activity-tool'] === 'clear-all').props.onClick()
+  uTree = renderUnified()
+  findNode(uTree, node => node.props?.['data-activity-tool'] === 'clear-confirm').props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 25))
+
+  assert.deepEqual(unifiedPosts, [
+    { action: 'clear_all' },
+    { action: 'activity_act', body: { entity_key: 'watch:w1', action: 'complete', expected_version: 102 } },
+  ])
+  assert.deepEqual(unifiedItems.map(item => item.entity_key), ['plan:p1', 'proposal:pr1', 'task:t1', 'blocking:b1'],
+    'bulk clear never touches plan, proposal, needs_user task, or blocking items')
+  uTree = renderUnified()
+  assert.equal(findNode(uTree, node => node.props?.['data-activity-tool'] === 'read-all').props.disabled, true)
+  assert.equal(findNode(uTree, node => node.props?.['data-activity-tool'] === 'clear-all').props.disabled, true)
+  for (const dispose of cUnified.disposers) dispose()
 })

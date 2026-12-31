@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import { BackendDocument } from './backend-state.js'
+import { BackendDocument, isDocumentConflictError } from './backend-state.js'
 import { admitHostRequest } from './host-admission.js'
 
 const WATCHES = '/api/v1/messaging/workbench/watches'
@@ -386,6 +386,19 @@ export function registerActivityApi(ctx, backend, {
   storageDir = null,
   onChange = null,
 } = {}) {
+  // `doc.notifications` is stored in the `activity-notifications` BackendDocument
+  // (with local fallback `dsh-activity-notifications.json` when the backend does
+  // not support workbench documents).
+  // Boundary with unified `/api/v1/activity`:
+  // - In unified mode, kode-bridge reads the SAME `activity-notifications` document
+  //   and projects unread, unretracted, unexpired notices as `kind: 'notice'` pending
+  //   items (counted in `action_count`) and recently read ones into `completed.items`,
+  //   while retracted notices (`retractedAt != null`) are excluded from both.
+  // - In legacy fallback mode (`legacySnapshot`), DSH reads `doc.notifications`
+  //   directly and surfaces only unread, unretracted, unexpired, non-folded notices
+  //   so `notifications` stays strictly consistent with `summary.unreadNoticeCount`.
+  // - Per-bot `bot_notifications` (managed via `bots-api.js`) is a separate store
+  //   outside `/api/kode/activity` and `/api/v1/activity`.
   const document = new BackendDocument(backend, DOC_KEY, storageDir
     ? { fallbackFile: join(storageDir, 'dsh-activity-notifications.json'), migrateFallback: true }
     : {})
@@ -442,15 +455,22 @@ export function registerActivityApi(ctx, backend, {
 
   const mutate = recipe => {
     const run = writes.then(async () => {
-      const current = await readDocument()
-      const draft = structuredClone(current)
-      const outcome = recipe(draft) ?? {}
-      if (!outcome.changed) return { ...outcome, doc: current }
-      draft.revision = Math.max(1, integer(current.revision) + 1)
-      prune(draft)
-      await document.write(draft)
-      try { onChange?.() } catch {}
-      return { ...outcome, doc: draft }
+      for (let attempt = 0; ; attempt += 1) {
+        const current = await readDocument()
+        const draft = structuredClone(current)
+        const outcome = recipe(draft) ?? {}
+        if (!outcome.changed) return { ...outcome, doc: current }
+        draft.revision = Math.max(1, integer(current.revision) + 1)
+        prune(draft)
+        try {
+          await document.write(draft)
+        } catch (error) {
+          if (attempt < 2 && isDocumentConflictError(error)) continue
+          throw error
+        }
+        try { onChange?.() } catch {}
+        return { ...outcome, doc: draft }
+      }
     })
     writes = run.catch(() => {})
     return run
@@ -487,10 +507,17 @@ export function registerActivityApi(ctx, backend, {
     const hidden = new Set(overlay.flatMap(item => [item.entityKey, ...(item.supersedes || [])]))
     const attentionItems = [...pending.items.filter(r => !hidden.has(r.entity_key)).map(adapt), ...overlay]
     const count = pending.summary.action_count + attentionItems.length - pending.items.length
-    const notifications = [...pending.items, ...completed.items].filter(r => r.kind === 'notice').map(r => ({ ...r.data, unread: !r.completed }))
+    // Unified `/api/v1/activity` projects unread `activity-notifications` rows into
+    // `pending.items` (`kind === 'notice', completed === false`) and recently read ones
+    // into `completed.items`. Keep `notifications` strictly unread so it matches
+    // `summary.unreadNoticeCount`, and expose `readNoticeCount` for read history.
+    const notifications = pending.items
+      .filter(r => r.kind === 'notice' && !r.completed)
+      .map(r => ({ ...r.data, unread: true }))
+    const readNoticeCount = completed.items.filter(r => r.kind === 'notice').length
     return { unified: true, revision: ++memoRevision, attentionItems, notifications,
       summary: { ...pending.summary, actionCount: count, badgeCount: count, blockingCount: pending.summary.blocking_count + overlay.filter(r => r.blocking).length,
-        unreadNoticeCount: notifications.filter(n => n.unread).length },
+        unreadNoticeCount: notifications.length, readNoticeCount },
       processedItems: [...completed.items.map(adapt), ...(cursor ? [] : history?.items || [])],
       processedHasMore: Boolean(completed.cursor), providerErrors: [...(plugins?.errors || []), ...(history?.errors || [])] }
   }
@@ -598,12 +625,18 @@ export function registerActivityApi(ctx, backend, {
       }
       if (item.source?.sessionUuid) activeSubjects.add(`session:${item.source.sessionUuid}`)
     }
-    const activeNotices = doc.notifications
+    const liveNotices = doc.notifications
       .filter(notice => !notice.retractedAt && !(notice.expiresAt && integer(notice.expiresAt) <= now))
-      .filter(notice => notice.readAt || !activeSubjects.has(notice.subjectKey))
+    // Only return unread, unretracted, unexpired notices in `notifications` so the
+    // returned list is always consistent with `summary.unreadNoticeCount`. Read rows
+    // stay in `doc.notifications` for dedupe / idempotent ack and are tracked via
+    // `summary.readNoticeCount` so `clear_all` can still retract read history.
+    const activeNotices = liveNotices
+      .filter(notice => !notice.readAt && !activeSubjects.has(notice.subjectKey))
       .sort((left, right) => integer(right.createdAt) - integer(left.createdAt))
-      .map(notice => ({ ...notice, unread: !notice.readAt }))
-    const unreadNotices = activeNotices.filter(notice => notice.unread).length
+      .map(notice => ({ ...notice, unread: true }))
+    const readNoticeCount = liveNotices.filter(notice => Boolean(notice.readAt)).length
+    const unreadNotices = activeNotices.length
     const watchRevision = integer(watchData.revision)
     const signature = JSON.stringify({
       watches: watchRevision,
@@ -611,6 +644,7 @@ export function registerActivityApi(ctx, backend, {
       attention: digest(JSON.stringify(visibleAttention)),
       processed: digest(JSON.stringify(processedAll)),
       notices: activeNotices.map(notice => [notice.id, notice.readAt, notice.retractedAt, notice.title, notice.body]),
+      readNoticeCount,
       pluginErrors: pluginErrors.map(error => [error.providerId, error.operation, error.message]),
     })
     if (signature !== memoSignature) {
@@ -623,6 +657,7 @@ export function registerActivityApi(ctx, backend, {
         badgeCount: visibleAttention.length,
         actionCount: visibleAttention.length,
         unreadNoticeCount: unreadNotices,
+        readNoticeCount,
         blockingCount: visibleAttention.filter(item => item.blocking === true).length,
         pluginErrorCount: pluginErrors.length,
       },
@@ -726,15 +761,35 @@ export function registerActivityApi(ctx, backend, {
         return send(res, 200, await snapshot())
       }
       if (input.action === 'read_all') {
-        await mutate(draft => {
+        const outcome = await mutate(draft => {
           let changed = false
+          let readCount = 0
           const now = Date.now()
           for (const notice of draft.notifications) {
-            if (!notice.readAt && !notice.retractedAt) { notice.readAt = now; changed = true }
+            if (notice.readAt || notice.retractedAt || (notice.expiresAt && integer(notice.expiresAt) <= now)) continue
+            notice.readAt = now
+            changed = true
+            readCount += 1
           }
-          return { changed }
+          return { changed, readCount }
         })
-        return send(res, 200, await snapshot())
+        return send(res, 200, { ...await snapshot(), readCount: outcome.readCount ?? 0 })
+      }
+      if (input.action === 'clear_all' || input.action === 'retract_all') {
+        const outcome = await mutate(draft => {
+          let changed = false
+          let clearedCount = 0
+          const now = Date.now()
+          for (const notice of draft.notifications) {
+            if (notice.retractedAt || (notice.expiresAt && integer(notice.expiresAt) <= now)) continue
+            notice.retractedAt = now
+            if (!notice.readAt) notice.readAt = now
+            changed = true
+            clearedCount += 1
+          }
+          return { changed, clearedCount }
+        })
+        return send(res, 200, { ...await snapshot(), clearedCount: outcome.clearedCount ?? 0 })
       }
       if (input.action === 'retract') {
         const id = clip(input.id, 160), dedupeKey = clip(input.dedupeKey, 300)
@@ -743,7 +798,9 @@ export function registerActivityApi(ctx, backend, {
           const notice = draft.notifications.find(row => (id && row.id === id) || (dedupeKey && row.dedupeKey === dedupeKey))
           if (!notice) throw Object.assign(new Error('通知不存在'), { status: 404 })
           if (notice.retractedAt) return { changed: false }
-          notice.retractedAt = Date.now()
+          const now = Date.now()
+          notice.retractedAt = now
+          if (!notice.readAt) notice.readAt = now
           return { changed: true }
         })
         return send(res, 200, await snapshot())

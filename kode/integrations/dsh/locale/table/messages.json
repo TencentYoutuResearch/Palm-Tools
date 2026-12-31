@@ -31108,7 +31108,94 @@
       "en": "Activity reminder sections"
     },
     "全部标为已读": {
-      "en": "Mark all as read"
+      "en": "Mark all as read",
+      "ja": "すべて既読にする",
+      "es": "Marcar todo como leído",
+      "fr": "Tout marquer comme lu",
+      "de": "Alle als gelesen markieren",
+      "ru": "Отметить все как прочитанные",
+      "pt": "Marcar tudo como lido"
+    },
+    "清空通知": {
+      "en": "Clear notifications",
+      "ja": "通知をクリア",
+      "es": "Limpiar notificaciones",
+      "fr": "Effacer les notifications",
+      "de": "Benachrichtigungen leeren",
+      "ru": "Очистить уведомления",
+      "pt": "Limpar notificações"
+    },
+    "确认清空通知": {
+      "en": "Confirm clear notifications",
+      "ja": "通知のクリアを確認",
+      "es": "Confirmar limpieza de notificaciones",
+      "fr": "Confirmer l'effacement des notifications",
+      "de": "Leeren der Benachrichtigungen bestätigen",
+      "ru": "Подтвердить очистку уведомлений",
+      "pt": "Confirmar limpeza de notificações"
+    },
+    "清空中…": {
+      "en": "Clearing…",
+      "ja": "クリア中…",
+      "es": "Limpiando…",
+      "fr": "Effacement…",
+      "de": "Wird geleert…",
+      "ru": "Очистка…",
+      "pt": "Limpando…"
+    },
+    "将所有未读通知标为已读，不影响待审批任务": {
+      "en": "Mark all unread notifications as read without affecting pending approvals",
+      "ja": "未読の通知をすべて既読にします（承認待ちタスクには影響しません）",
+      "es": "Marcar todas las notificaciones no leídas como leídas sin afectar las aprobaciones pendientes",
+      "fr": "Marquer toutes les notifications non lues comme lues sans affecter les approbations en attente",
+      "de": "Alle ungelesenen Benachrichtigungen als gelesen markieren, ohne ausstehende Genehmigungen zu beeinflussen",
+      "ru": "Отметить все непрочитанные уведомления как прочитанные, не затрагивая ожидающие согласования",
+      "pt": "Marcar todas as notificações não lidas como lidas sem afetar aprovações pendentes"
+    },
+    "当前没有未读通知": {
+      "en": "No unread notifications",
+      "ja": "未読の通知はありません",
+      "es": "No hay notificaciones sin leer",
+      "fr": "Aucune notification non lue",
+      "de": "Keine ungelesenen Benachrichtigungen",
+      "ru": "Нет непрочитанных уведомлений",
+      "pt": "Nenhuma notificação não lida"
+    },
+    "清空所有活动通知，不影响待审批任务": {
+      "en": "Clear all activity notifications without affecting pending approvals",
+      "ja": "アクティビティ通知をすべてクリアします（承認待ちタスクには影響しません）",
+      "es": "Limpiar todas las notificaciones de actividad sin afectar las aprobaciones pendientes",
+      "fr": "Effacer toutes les notifications d'activité sans affecter les approbations en attente",
+      "de": "Alle Aktivitätsbenachrichtigungen leeren, ohne ausstehende Genehmigungen zu beeinflussen",
+      "ru": "Очистить все уведомления об активности, не затрагивая ожидающие согласования",
+      "pt": "Limpar todas as notificações de atividade sem afetar aprovações pendentes"
+    },
+    "当前没有可清空的通知": {
+      "en": "No notifications to clear",
+      "ja": "クリアできる通知はありません",
+      "es": "No hay notificaciones para limpiar",
+      "fr": "Aucune notification à effacer",
+      "de": "Keine Benachrichtigungen zum Leeren",
+      "ru": "Нет уведомлений для очистки",
+      "pt": "Nenhuma notificação para limpar"
+    },
+    "清空通知失败": {
+      "en": "Failed to clear notifications",
+      "ja": "通知のクリアに失敗しました",
+      "es": "Error al limpiar las notificaciones",
+      "fr": "Échec de l'effacement des notifications",
+      "de": "Benachrichtigungen konnten nicht geleert werden",
+      "ru": "Не удалось очистить уведомления",
+      "pt": "Falha ao limpar notificações"
+    },
+    "全部标为已读失败": {
+      "en": "Failed to mark all as read",
+      "ja": "すべて既読にできませんでした",
+      "es": "Error al marcar todo como leído",
+      "fr": "Échec du marquage comme lu",
+      "de": "Konnte nicht alle als gelesen markieren",
+      "ru": "Не удалось отметить все как прочитанные",
+      "pt": "Falha ao marcar tudo como lido"
     },
     "{actions} 项待处理": {
       "en": "{actions} awaiting action"
