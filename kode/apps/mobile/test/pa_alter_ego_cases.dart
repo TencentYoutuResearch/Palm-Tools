@@ -385,20 +385,16 @@ void _alterCases() {
       findsOneWidget,
     );
     expect(find.text(AppStrings.chinese.paLegacyMemoryNotice), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('pa-protected-file-lock-banner')),
+      findsOneWidget,
+    );
+    expect(find.byType(TextFormField), findsNothing);
     for (final name in ['AGENT.md', 'SOP.md']) {
       await tap(name);
-      await tester.enterText(find.byType(TextFormField), 'updated $name');
-      await tap('保存');
-      expect(api.files[name], 'updated $name');
+      expect(find.textContaining(api.files[name]!), findsOneWidget);
     }
     expect(api.files['MEMORY.md'], '# 记忆');
-    api.conflict = true;
-    await tester.enterText(find.byType(TextFormField), 'draft');
-    await tap('保存');
-    expect(find.text('重新加载'), findsOneWidget);
-    api.files['SOP.md'] = 'remote';
-    await tap('重新加载');
-    expect(find.text('remote'), findsOneWidget);
     await tap('每日复盘');
     await tap('立即复盘');
     expect(api.runs, 1);

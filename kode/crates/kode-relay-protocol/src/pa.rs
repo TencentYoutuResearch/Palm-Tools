@@ -85,6 +85,12 @@ pub struct PaPartnerSummary {
     /// Installed skill slugs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skill_slugs: Vec<String>,
+    /// Backend quota utilization pressure in `[0.0, 1.0]` when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_pressure: Option<f64>,
+    /// Whether this partner's active route is currently degraded.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub degraded: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

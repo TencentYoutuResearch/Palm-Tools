@@ -165,10 +165,14 @@ class PaPartnerSummary {
   final String? tagline;
   final String? backendKey;
   final String? model;
+  final String? reasoningEffort;
   final String status;
   final String? mainSessionId;
   final String? messagingNodeId;
   final int busyTasks;
+  final int? effectiveTokens24h;
+  final double? quotaPressure;
+  final bool degraded;
 
   const PaPartnerSummary({
     required this.botId,
@@ -176,13 +180,18 @@ class PaPartnerSummary {
     this.tagline,
     this.backendKey,
     this.model,
+    this.reasoningEffort,
     this.status = 'available',
     this.mainSessionId,
     this.messagingNodeId,
     this.busyTasks = 0,
+    this.effectiveTokens24h,
+    this.quotaPressure,
+    this.degraded = false,
   });
 
   bool get isBusy => busyTasks > 0 || status.trim().toLowerCase() == 'busy';
+  bool get hasAlert => degraded || (quotaPressure != null && quotaPressure! >= 0.8);
 
   String get initial {
     final trimmed = name.trim();
@@ -215,10 +224,14 @@ class PaPartnerSummary {
       tagline: _nonEmptyString(j['tagline']),
       backendKey: _nonEmptyString(j['backend_key']),
       model: _nonEmptyString(j['model']),
+      reasoningEffort: _nonEmptyString(j['reasoning_effort']),
       status: _nonEmptyString(j['status']) ?? 'available',
       mainSessionId: mainSession,
       messagingNodeId: _nonEmptyString(j['messaging_node_id']),
       busyTasks: (j['busy_tasks'] as num?)?.toInt() ?? 0,
+      effectiveTokens24h: (j['effective_tokens_24h'] as num?)?.toInt(),
+      quotaPressure: (j['quota_pressure'] as num?)?.toDouble(),
+      degraded: j['degraded'] == true,
     );
   }
 }
@@ -1390,14 +1403,20 @@ class PaReflectionDetail {
 }
 
 class PaDecisionQueue {
-  final List<Map<String, dynamic>> requests, policies;
+  final List<Map<String, dynamic>> requests, policies, allPolicies;
   final List<PaDecisionReceipt> receipts;
-  static List<Map<String,dynamic>> _rows(dynamic v) =>
-      v is List ? v.whereType<Map<String,dynamic>>().toList() : [];
-  PaDecisionQueue.fromJson(Map<String,dynamic> j)
+  static List<Map<String, dynamic>> _rows(dynamic v) =>
+      v is List ? v.whereType<Map<String, dynamic>>().toList() : [];
+  PaDecisionQueue.fromJson(Map<String, dynamic> j)
     : requests = _rows(j['requests']),
-      policies = _rows(j['policies']).where((e)=>e['promotable']==true || e['policy']?['candidate']==true).toList(),
-      receipts = _rows(j['receipts']).where((e)=>j['feedback']?[e['receipt_id']]==null).map(PaDecisionReceipt.fromJson).toList();
+      allPolicies = _rows(j['policies']),
+      policies = _rows(j['policies'])
+          .where((e) => e['promotable'] == true || e['policy']?['candidate'] == true)
+          .toList(),
+      receipts = _rows(j['receipts'])
+          .where((e) => j['feedback']?[e['receipt_id']] == null)
+          .map(PaDecisionReceipt.fromJson)
+          .toList();
   int get count => requests.length + receipts.length + policies.length;
 }
 

@@ -14,7 +14,7 @@ mod ui;
 pub(super) mod attention;
 mod progress;
 pub(super) mod relay;
-mod role_eval;
+pub(super) mod role_eval;
 pub(super) mod pa_fleet;
 pub(super) mod pa_dispatch;
 pub(super) mod schedule;
