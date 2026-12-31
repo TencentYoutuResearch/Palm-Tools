@@ -341,11 +341,12 @@
     const ready = phase === 'installed'
     const busy = !ready && phase !== 'idle'
     const updateState = error ? 'error' : ready ? 'ready' : busy ? 'busy' : update ? 'available' : 'idle'
-    // The 36px rail is a vertical footer stack: an idle check button would
-    // permanently occupy a second row for no action. The menu still offers a
-    // manual check, so only actionable states render the control.
-    const actionable = Boolean(update || ready || busy || error)
-    if (collapsed && !actionable) return null
+    // In the sidebar footer (expanded=false), only surface the update button when there is an
+    // actionable upgrade, active download/install, or pending restart. Hide idle/error/unavailable
+    // states so a red retry icon never lingers in the account row; manual check stays in the menu
+    // and Settings -> Software Update.
+    const showInSidebar = Boolean(update || ready || busy)
+    if (!expanded && !showInSidebar) return null
     const progress = phase === 'downloading' && contentLength > 0
       ? Math.min(100, Math.round(downloaded / contentLength * 100))
       : null

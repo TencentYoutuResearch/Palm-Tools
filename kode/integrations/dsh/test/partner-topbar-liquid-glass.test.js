@@ -31,7 +31,7 @@ function extractPartnerTopbarCss() {
 }
 
 function extractMacosHeaderCss() {
-  const start = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] > [class$="_centerCol"] {')
+  const start = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] {')
   const end = stylesSource.indexOf('html[data-kode-platform=macos] [data-sidebar-drawer] > [data-shell-leading]', start)
   assert.ok(start >= 0 && end > start, 'styles.js contains the macOS header and content chrome rules')
   const lineageStart = stylesSource.indexOf('.kode-lineage-parent{')
@@ -355,8 +355,9 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.match(css, /\.kode-bot-settings-view\{[^}]*height:auto;[^}]*overflow:visible;/, 'removes nested scroll container on .kode-bot-settings-view to eliminate double sticky offset')
   assert.match(css, /\.kode-bot-settings-topbar\{[^}]*top:4px;/, 'pins .kode-bot-settings-topbar at top:4px inside padded scrollport')
   assert.match(css, /\[data-conversation-scroll\] \[data-chat-aside\] \[data-session-panel\]\{[^}]*top:0;/, 'removes double top offset on [data-session-panel] inside sticky [data-chat-aside]')
-  assert.match(css, /\[data-sidebar-collapsed\]:not\(\[data-sidebar-drawer\]\) > \[class\$="_centerCol"\] :is\(\[data-phase\],\[data-phase\] > \[data-slot="conversation\.header"\]\) > header\[data-window-drag\]:has\(\[data-kode-partner-topbar\]\)\{[^}]*border-top-left-radius:16px;/, 'F1-1 82px rail preserves clean 16px top-left radius when collapsed')
-  assert.match(stylesSource, /--kode-collapsed-rail-width:82px;[\s\S]*--kode-macos-sidebar-trim:calc\(56px - var\(--kode-collapsed-rail-width,82px\)\);/, 'F1-1 widens macOS collapsed sidebar rail to 82px enclosing real macOS traffic lights (~72.4px green right edge + >=10px clearance)')
+  assert.match(css, /\[data-sidebar-collapsed\]:not\(\[data-sidebar-drawer\]\):has\(> \[class\$="_sidebarCol"\]\) > \[class\$="_centerCol"\] :is\(\[data-phase\],\[data-phase\] > \[data-slot="conversation\.header"\]\) > header\[data-window-drag\]:has\(\[data-kode-partner-topbar\]\)\{[^}]*padding-inline-start:var\(--kode-float-topbar-left,126px\);/, 'Option 1 collapsed topbar left island shifts to 126px beside stationary ◧ toggle')
+  assert.match(stylesSource, /--kode-float-sidebar-width:236px;[\s\S]*--kode-float-topbar-left:256px;[\s\S]*--kode-float-sidebar-width:52px;[\s\S]*--kode-float-topbar-left:126px;/, 'Option 1 floating glass sidebar morphs 236px <-> 52px and shifts topbar left 256px <-> 126px')
+  assert.match(stylesSource, /\[data-sidebar-toggle\]\s*\{[^}]*position:fixed;[^}]*left:82px;[^}]*top:7px;[^}]*width:34px;[^}]*height:34px;[^}]*border-radius:11px;/, 'Option 1 fixes ◧ toggle at left:82px top:7px (34x34, radius 11px) with zero jump')
 
   const requiredKeys = ['待确认', '运行中', '委派中', '伙伴设置', '返回母会话：{name}', '视图切换', '更多工具', '更多视图与插件', '返回对话']
   const langs = messagesTable.$languages.filter(lang => lang !== 'zh')
@@ -941,18 +942,19 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
       return decodePngPixel(Buffer.from(data, 'base64'), x, y)
     }
 
-    // 1. Dark + Static Wallpaper (real DSH slot wrappers): wallpaper must extend to y=0, topbar transparent, y=15px reveals pink wallpaper (not rgb(27,27,28)).
+    // 1. Dark + Static Wallpaper (real DSH slot wrappers): full-bleed wallpaper extends to (0,0), topbar transparent, y=15px reveals pink wallpaper (not rgb(27,27,28)).
     const darkStatic = await evaluate('window.renderScene({ theme: "dark", phase: "active", partner: true, scene: true, motion: false }); window.inspectGeometry()')
     assert.equal(darkStatic.headerPosition, 'absolute', 'dark static: header floats out of flex flow despite [data-slot="conversation.header"] wrapper')
     assert.equal(darkStatic.contentTop, 0, 'dark static: [data-conversation-content] reaches y=0')
-    assert.equal(darkStatic.contentRadius, '16px 0px 0px 16px', 'dark static: macOS 16px rounded card preserved despite [data-slot-factory="conversation.content"] wrapper')
+    assert.equal(darkStatic.contentLeft, 0, 'dark static: Option 1 full-bleed [data-conversation-content] reaches x=0')
+    assert.equal(darkStatic.contentRadius, '0px', 'dark static: Option 1 full-bleed canvas drops left seam radius')
     assert.equal(darkStatic.headerBg, 'rgba(0, 0, 0, 0)', 'dark static: header background is transparent')
     assert.equal(darkStatic.headerBgImg, 'none', 'dark static: header drops 64% dark gradient over wallpaper')
     assert.equal(darkStatic.toolsBeforeHeight, darkStatic.leftHeight, 'dark static: .kode-pg-tools::before matches .kode-pg-left 40px height')
     assert.ok(darkStatic.firstMsgTop >= darkStatic.headerBottom, 'dark static: first message clears floating header')
     assert.ok(darkStatic.panelTop >= darkStatic.headerBottom, 'dark static: floating session panel clears floating header')
-    // Sample outer-left gutter at y=15 (outside the 14px left island, inside content card) and spacer center at y=15.
-    const darkStaticGutterPx = await capturePixel(darkStatic.contentLeft + 8, 15)
+    // Sample top-left full-bleed wallpaper at y=15 (above floating sidebar top:48px, left of ◧/island) and spacer center at y=15.
+    const darkStaticGutterPx = await capturePixel(darkStatic.contentLeft + 20, 15)
     assert.ok(darkStaticGutterPx.r > 90 && darkStaticGutterPx.r - darkStaticGutterPx.g > 30, `dark static y=15 gutter must reveal sakura wallpaper, not black bar (got ${JSON.stringify(darkStaticGutterPx)})`)
 
     // 2. Dark + Motion Wallpaper (exact user screenshot scenario): y=15px in topbar blank gap must reveal sakura wallpaper, NEVER rgb(27,27,28).
@@ -977,11 +979,11 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
     assert.equal(heroWallpaper.contentTop, 0, 'hero + wallpaper: [data-conversation-content] reaches y=0')
     assert.equal(heroWallpaper.headerBg, 'rgba(0, 0, 0, 0)', 'hero + wallpaper: header is transparent')
 
-    // 5. Normal non-partner conversation without wallpaper keeps native static header flow and macOS rounded card.
+    // 5. Normal non-partner conversation without wallpaper keeps native static header flow and full-bleed macOS canvas.
     const normalPlain = await evaluate('window.renderScene({ theme: "dark", phase: "active", partner: false, scene: false, motion: false }); window.inspectGeometry()')
     assert.equal(normalPlain.headerPosition, 'static', 'normal non-partner session keeps static header in flex flow')
     assert.ok(normalPlain.contentTop >= normalPlain.headerBottom - 1, 'normal non-partner session content starts below header')
-    assert.equal(normalPlain.contentRadius, '16px 0px 0px 16px', 'normal non-partner session preserves macOS 16px rounded card')
+    assert.equal(normalPlain.contentRadius, '0px', 'normal non-partner session uses Option 1 full-bleed macOS canvas')
 
     // 6. P1: prefers-reduced-transparency: reduce, prefers-contrast: more, and both combined MUST beat dark & light motion wallpaper rules on all 4 surfaces (including .kode-pg-tools::before, tray, and utilities).
     const a11yModes = [
@@ -1392,17 +1394,22 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
     const panelTopPx = await capturePixel(panelAt200.panel.left + 40, panelAt200.panel.top + 4)
     assert.ok(Math.abs(panelTopPx.r - 32) <= 4 && Math.abs(panelTopPx.g - 36) <= 4 && Math.abs(panelTopPx.b - 46) <= 4, `#6 (F3) scrollTop=200: session panel top edge is 100% opaque (unmasked, got ${JSON.stringify(panelTopPx)})`)
 
-    // 3. #1 (F1-1) macOS Collapsed Sidebar: 82px solid rail encloses real macOS traffic lights (green right edge ~72.4px) with >=10px right clearance while preserving 16px rounded corner
+    // 3. #1 (Option 1) macOS Floating Glass Sidebar: expanded 236px (topbar left 256px) <-> collapsed 52px (topbar left 126px), full-bleed canvas at x=0, zero top vertical seam
+    const expanded = await evaluate('window.renderRealDom({ theme: "dark", collapsed: false, mode: "chat", scrollTop: 0 })')
+    assert.equal(expanded.sidebarColWidth, 236, '#1 (Option 1): expanded floating glass sidebar is strictly 236px wide')
+    assert.equal(expanded.centerColLeft, 0, '#1 (Option 1): full-bleed centerCol begins at x=0 (zero top seam)')
+    assert.equal(expanded.leftIsland.left, 256, `#1 (Option 1): expanded left island aligns to sidebar right + 12px (left=${expanded.leftIsland.left})`)
+
     const collapsed = await evaluate('window.renderRealDom({ theme: "dark", collapsed: true, mode: "chat", scrollTop: 0 })')
-    assert.equal(collapsed.headerHeight, 62, '#1 (F1-1): macOS header height stays strictly 62px')
-    assert.equal(collapsed.sidebarColWidth, 82, '#1 (F1-1): collapsed sidebar rail is strictly 82px wide (enclosing ~72.4px green right edge + >=10px clearance)')
-    assert.equal(collapsed.centerColLeft, 82, '#1 (F1-1): right content pane begins cleanly at x=82px with >=10px breathing room past green dot')
-    assert.equal(collapsed.contentTopLeftRadius, '16px', '#1 (F1-1): preserves clean 16px top-left corner when collapsed (zero jump expand<->collapse)')
-    assert.equal(collapsed.contentBorderTopWidth, '1px', '#1 (F1-1): preserves crisp 1px top border on rounded content card')
-    assert.equal(collapsed.headerTopLeftRadius, '16px', '#1 (F1-1): preserves 16px header top-left radius when collapsed')
-    assert.ok(collapsed.leftIsland.left >= 98, `#1 (F1-1): collapsed left island clears 82px rail + 16px inset (left=${collapsed.leftIsland.left} >= 98)`)
+    assert.equal(collapsed.headerHeight, 62, '#1 (Option 1): macOS header height stays strictly 62px')
+    assert.equal(collapsed.sidebarColWidth, 52, '#1 (Option 1): collapsed floating glass sidebar morphs smoothly to 52px wide')
+    assert.equal(collapsed.centerColLeft, 0, '#1 (Option 1): full-bleed centerCol remains at x=0 with zero vertical seam')
+    assert.equal(collapsed.contentTopLeftRadius, '0px', '#1 (Option 1): full-bleed canvas keeps 0px radius (no seam splitting traffic lights)')
+    assert.equal(collapsed.contentBorderTopWidth, '0px', '#1 (Option 1): full-bleed canvas has no top seam border')
+    assert.equal(collapsed.headerTopLeftRadius, '0px', '#1 (Option 1): floating header keeps 0px radius over full-bleed wallpaper')
+    assert.equal(collapsed.leftIsland.left, 126, `#1 (Option 1): collapsed left island shifts cleanly to x=126px beside stationary ◧ toggle (left=${collapsed.leftIsland.left})`)
     const leftCenterY = (collapsed.leftIsland.top + collapsed.leftIsland.bottom) / 2
-    assert.ok(leftCenterY <= 29, `#1 (F1-1): macOS left island center (${leftCenterY}px) sits closer to traffic lights (19px) than 32px`)
+    assert.ok(leftCenterY <= 29, `#1 (Option 1): macOS left island center (${leftCenterY}px) sits closer to traffic lights (19px) than 32px`)
 
     // 4. #7 (F2) Motion video scroll mask + Static wallpaper ::after veil + live .kode-goal-panel & .kode-subagents-panel-head backdrop-filter blur
     const bleedCheck = await evaluate('window.renderRealDom({ theme: "dark", collapsed: false, scene: true, motion: true, mode: "chat", scrollTop: 120 })')
@@ -1424,7 +1431,7 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
     assert.match(staticChatStriped0.goalPanelBackdrop, /blur\(/, 'P2 static chat: .kode-goal-panel keeps live backdrop-filter blur')
     assert.match(staticChatStriped0.subagentsHeadBackdrop, /blur\(10px\)/, 'P2 static chat: .kode-subagents-panel-head keeps live backdrop-filter: blur(10px)')
     const staticChatStriped0Png = await capturePng()
-    const chatRawStripeVar = scanlineRedVariance(staticChatStriped0Png, 240, 360, 120)
+    const chatRawStripeVar = scanlineRedVariance(staticChatStriped0Png, 280, 400, 120)
     const goalBlurVar0 = scanlineRedVariance(staticChatStriped0Png, Math.round(staticChatStriped0.goalPanel.left + 160), Math.round(staticChatStriped0.goalPanel.left + 280), Math.round(staticChatStriped0.goalPanel.top + 18))
     const subagentsBlurVar0 = scanlineRedVariance(staticChatStriped0Png, Math.round(staticChatStriped0.subagentsHead.left + 160), Math.round(staticChatStriped0.subagentsHead.left + 280), Math.round(staticChatStriped0.subagentsHead.top + 18))
     assert.ok(chatRawStripeVar >= 1000, `P2 static chat: raw 6px striped wallpaper has high variance (got ${chatRawStripeVar})`)

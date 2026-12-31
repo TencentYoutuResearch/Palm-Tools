@@ -680,7 +680,7 @@ test('Headless Chrome: PA card vs Partner card pixel-level parity across dark/li
   }
   body { margin: 0; padding: 16px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); display: flex; gap: 24px; }
   .sidebar-wide { width: 240px; padding: 8px; background: var(--dsw-specific-sidebar-fill); border-radius: 10px; box-sizing: border-box; }
-  .sidebar-narrow { width: 82px; padding: 8px 10px; background: var(--dsw-specific-sidebar-fill); border-radius: 10px; box-sizing: border-box; }
+  .sidebar-narrow { width: 52px; padding: 8px 6px; background: var(--dsw-specific-sidebar-fill); border-radius: 16px; box-sizing: border-box; }
   ${stylesCss}
   ${paCss}
   .kode-bot-line, .kode-bot-row { transition: none !important; }

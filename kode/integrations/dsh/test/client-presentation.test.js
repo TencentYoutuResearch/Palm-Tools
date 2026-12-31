@@ -1049,12 +1049,11 @@ test('Kode sidebar brand registers the Kode mark and name inside desktop embed',
   assert.doesNotMatch(JSON.stringify(nameEl), /Kode|Powered by dsh/)
   assert.match(source, /kode-sidebar-brand-mark\{[^}]*gap:5px;margin-inline-start:0/)
   assert.doesNotMatch(source, /logoRow"\]:has\(\.kode-brand-name\)/)
-  // macOS embed narrows the expanded sidebar, places the brand below the traffic lights, blends the top header into the sidebar chrome, rounds the content card below it, and widens the collapsed rail to 82px (F1-1) so it cleanly encloses the traffic lights with >=10px clearance.
-  assert.match(source, /--kode-macos-topbar-height:38px;[\s\S]*--kode-macos-sidebar-trim:48px;[\s\S]*--kode-collapsed-rail-width:82px/)
-  assert.match(source, /html\[data-kode-platform=macos\][^{]*\[class\*="logoRow"\]\[data-window-drag\]\s*\{[^}]*padding:var\(--kode-macos-topbar-height\) 0 9px/)
-  assert.match(source, /html\[data-kode-platform=macos\][^{]*\[data-phase\] header\[data-window-drag\]\s*\{[^}]*background:var\(--dsw-specific-sidebar-fill\)[^}]*border-bottom:0/)
-  assert.match(source, /html\[data-kode-platform=macos\][^{]*\[data-sidebar-collapsed\]:not\(\[data-sidebar-drawer\]\) > \[class\$="_centerCol"\] \[data-phase\] header\[data-window-drag\][\s\S]*padding-inline-start:max\(14px,calc\(var\(--kode-traffic-lights-inset,78px\) - var\(--kode-collapsed-rail-width,82px\) \+ 14px\)\)/)
-  assert.match(source, /\[data-phase\] > \[data-conversation-content\][\s\S]*border-radius:16px 0 0 16px/)
+  // Option 1 Floating Glass Sidebar on macOS: full-bleed canvas reaches (0,0), floating 16px glass sidebar morphs 236px <-> 52px, stationary ◧ toggle sits at left:82px top:7px, and topbar left shifts 256px <-> 126px.
+  assert.match(source, /--kode-macos-topbar-height:48px;[\s\S]*--kode-float-sidebar-width:236px;[\s\S]*--kode-float-topbar-left:256px;[\s\S]*--kode-float-sidebar-width:52px;[\s\S]*--kode-float-topbar-left:126px/)
+  assert.match(source, /html\[data-kode-platform=macos\][^{]*\[data-sidebar-toggle\]\s*\{[^}]*position:fixed;[^}]*left:82px;[^}]*top:7px;[^}]*width:34px;[^}]*height:34px/)
+  assert.match(source, /html\[data-kode-platform=macos\][^{]*\[data-phase\] header\[data-window-drag\]\s*\{[^}]*background:transparent[^}]*border-bottom:0/)
+  assert.match(source, /\[data-phase\] > \[data-conversation-content\][\s\S]*border:0;[\s\S]*border-radius:0/)
   assert.doesNotMatch(source, /min-width:var\(--kode-traffic-lights-inset/)
 })
 

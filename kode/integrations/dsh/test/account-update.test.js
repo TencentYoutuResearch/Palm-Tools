@@ -6,17 +6,17 @@ import { fixture, findUpdateNode } from './account-update-fixture.js'
 
 const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
 
-test('account launcher shows the update to the right and offers retry after a check error', t => {
+test('account launcher hides idle/error/unavailable update icon by default and only shows actionable upgrade/install/restart states', t => {
   const ui = fixture()
   t.after(ui.dispose)
   assert.equal(ui.render(true).badge, null)
   assert.deepEqual(ui.requests, ['app-update-state'])
+  // Error, unavailable, and idle states stay hidden in the sidebar footer (manual check stays in menu & Settings).
   ui.update({ phase: 'idle', update: null, error: 'HTTP 403' })
-  const retry = ui.render(true).badge
-  assert.match(retry.props['aria-label'], /HTTP 403/)
-  assert.equal(retry.props['data-update-state'], 'error')
-  retry.props.onClick()
-  assert.equal(ui.requests.at(-1), 'app-update-check')
+  assert.equal(ui.render(true).badge, null, 'error state stays hidden in expanded sidebar footer')
+  assert.equal(ui.render(false).badge, null, 'error state stays hidden in collapsed sidebar footer')
+  ui.update({ phase: 'idle', update: null, unavailable: true })
+  assert.equal(ui.render(true).badge, null, 'unavailable state stays hidden in sidebar footer')
   ui.update({ phase: 'idle', update: { version: '2.0.0', manual: true, manualReason: 'unsigned-installation' } })
   assert.match(ui.render(true).badge.props.title, /仅下载.*未启用签名更新/)
   ui.update({ phase: 'idle', update: { version: '2.0.0' } })
@@ -79,7 +79,7 @@ test('collapsed rail hides the idle update button but keeps a manual check in th
   assert.equal(ui.render(true).badge, null)
   ui.update({ phase: 'idle', currentVersion: '1.2.3', checked: true })
   const wide = ui.render(true)
-  assert.equal(wide.badge.props['data-update-state'], 'idle')
+  assert.equal(wide.badge, null, 'idle state stays hidden in expanded sidebar footer')
   assert.equal(wide.node.props['data-collapsed'], false)
   const collapsed = ui.render(false)
   assert.equal(collapsed.node.props['data-collapsed'], true)
@@ -104,18 +104,13 @@ test('semantic update states drive the collapsed control', t => {
     [{ phase: 'checking' }, 'busy'],
     [{ phase: 'downloading', update: { version: '2.0.0' }, downloaded: 10, contentLength: 100 }, 'busy'],
     [{ phase: 'installed', update: { version: '2.0.0' } }, 'ready'],
-    [{ phase: 'idle', error: 'offline' }, 'error'],
+    [{ phase: 'idle', error: 'offline' }, null],
   ]
   for (const [detail, expected] of states) {
     ui.update(detail)
     const { badge } = ui.render(false)
     assert.equal(badge?.props['data-update-state'] ?? null, expected, JSON.stringify(detail))
     if (expected === 'busy') assert.equal(badge.props.disabled, true)
-    if (expected === 'error') {
-      assert.match(badge.props.title, /offline/)
-      badge.props.onClick()
-      assert.equal(ui.requests.at(-1), 'app-update-check')
-    }
   }
 })
 
