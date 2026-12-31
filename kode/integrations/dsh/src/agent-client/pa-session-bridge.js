@@ -1,3 +1,16 @@
+  function usePaBodySceneMotion(active) {
+    const ownerRef = useRef(null)
+    if (!ownerRef.current) ownerRef.current = {}
+    const useLayout = typeof useLayoutEffect === 'function'
+      ? useLayoutEffect
+      : (typeof React === 'object' && typeof React?.useLayoutEffect === 'function' ? React.useLayoutEffect : useEffect)
+    useLayout(() => {
+      if (typeof setBodySceneMotionActive !== 'function') return undefined
+      setBodySceneMotionActive(ownerRef.current, Boolean(active))
+      return () => { setBodySceneMotionActive(ownerRef.current, false) }
+    }, [Boolean(active)])
+  }
+
   function paDeviceDisplayName(device) {
     const uuid = /^(?:urn:uuid:)?\{?(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\}?$/i
     for (const value of [device.device_name, device.name, device.label, device.hostname]) {

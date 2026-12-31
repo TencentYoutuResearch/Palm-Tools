@@ -807,11 +807,12 @@ test('Headless Chrome: PA card vs Partner card pixel-level parity across dark/li
         };
         const overflow = id => {
           const el = document.getElementById(id);
+          const shell = el.parentElement || el;
           const rootRect = el.getBoundingClientRect();
           const offenders = [...el.querySelectorAll('*')]
-            .map(n => { const r = n.getBoundingClientRect(); return { cls: n.className, rightOver: Math.round((r.right - rootRect.right) * 10) / 10, leftOver: Math.round((rootRect.left - r.left) * 10) / 10 }; })
-            .filter(x => x.rightOver > 0.5 || x.leftOver > 0.5);
-          return { scrollW: el.scrollWidth, clientW: el.clientWidth, offenders };
+            .map(n => { const r = n.getBoundingClientRect(); return { cls: n.className, w: r.width, h: r.height, rightOver: Math.round((r.right - rootRect.right) * 10) / 10, leftOver: Math.round((rootRect.left - r.left) * 10) / 10 }; })
+            .filter(x => (x.w > 0 || x.h > 0) && (x.rightOver > 0.5 || x.leftOver > 0.5));
+          return { scrollW: el.scrollWidth, clientW: el.clientWidth, shellScrollW: shell.scrollWidth, shellClientW: shell.clientWidth, offenders };
         };
         return {
           paSelRow: rect('row-pa-sel-pending'),
@@ -913,8 +914,9 @@ test('Headless Chrome: PA card vs Partner card pixel-level parity across dark/li
       assert.ok(m.paRailFrameStyle.boxShadow.includes(expectedSelRgb), `${theme}: PA rail selected ring uses ${expectedSelRgb}`)
       assert.ok(m.paNarrowFrameStyle.boxShadow.includes(expectedSelRgb), `${theme}: PA narrow selected ring uses ${expectedSelRgb}`)
 
-      // Zero horizontal overflow in all 3 sidebar containers (and narrow entry matches partner section identically)
-      assert.ok(m.wideOverflow.scrollW <= m.wideOverflow.clientW + 1, `${theme}: wide sidebar must not overflow (${m.wideOverflow.scrollW} > ${m.wideOverflow.clientW})`)
+      // Zero horizontal overflow in all 3 sidebar containers (outer .sidebar-wide holds full 6.5x15px ▶ pointer without clipping)
+      assert.ok(m.wideOverflow.shellScrollW <= m.wideOverflow.shellClientW + 1, `${theme}: outer wide sidebar must not overflow (${m.wideOverflow.shellScrollW} > ${m.wideOverflow.shellClientW})`)
+      assert.deepEqual(m.wideOverflow.offenders, [], `${theme}: zero child card element bounds overflow in wide sidebar`)
       assert.ok(m.railOverflow.scrollW <= m.railOverflow.clientW + 1, `${theme}: rail sidebar must not overflow (${m.railOverflow.scrollW} > ${m.railOverflow.clientW})`)
       assert.deepEqual(m.narrowOverflow.offenders, [], `${theme}: zero element bounds overflow in narrow sidebar`)
       assert.equal(m.paNarrowEntrySw, m.botNarrowSecSw, `${theme}: PA narrow entry scrollWidth matches Partner section identically`)

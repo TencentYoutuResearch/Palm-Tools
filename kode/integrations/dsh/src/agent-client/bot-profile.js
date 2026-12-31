@@ -3235,16 +3235,23 @@
     const hubSnap = typeof useHubData === 'function' ? useHubData('local', { load: tab === 'skills' }) : { data: null }
     const botPluginCount = typeof botEffectivePlugins === 'function' ? botEffectivePlugins(hubSnap?.data, bot.id).all.length : 0
     const botCapabilityCount = botPluginCount + (bot.skills?.length ?? 0)
-    const inferred = draft.auto_workspace_binding === false ? [] : (bot.inferred_workspaces ?? []).filter(row =>
-      !draft.dismissed_workspaces?.includes(row.path) && !draft.workspaces?.includes(row.path) && draft.default_cwd !== row.path)
+    const memo = typeof useMemo === 'function' ? useMemo : (fn => fn())
+    const inferred = memo(() => (
+      draft.auto_workspace_binding === false
+        ? []
+        : (bot.inferred_workspaces ?? []).filter(row =>
+          !draft.dismissed_workspaces?.includes(row.path) && !draft.workspaces?.includes(row.path) && draft.default_cwd !== row.path)
+    ), [draft.auto_workspace_binding, bot.inferred_workspaces, draft.dismissed_workspaces, draft.workspaces, draft.default_cwd])
     const inferredScope = inferred.length === 1 && !draft.default_cwd && !draft.workspaces?.length
       && !draft.memory?.defaultScope ? inferred[0].project_scope : null
-    const dirty = (draft.auto_workspace_binding !== false) !== (bot.auto_workspace_binding !== false)
+    const dirty = memo(() => (
+      (draft.auto_workspace_binding !== false) !== (bot.auto_workspace_binding !== false)
       || JSON.stringify(draft.dismissed_workspaces ?? []) !== JSON.stringify(bot.dismissed_workspaces ?? [])
       || JSON.stringify(sortedBotWorkspaces(draft.workspaces)) !== JSON.stringify(sortedBotWorkspaces(bot.workspaces))
       || (typeof botDelegationKey === 'function' ? botDelegationKey(draft.delegation) !== botDelegationKey(bot.delegation) : JSON.stringify(draft.delegation ?? null) !== JSON.stringify(bot.delegation ?? null))
       || (typeof botMemoryKey === 'function' ? botMemoryKey(draft.memory) !== botMemoryKey(bot.memory) : JSON.stringify(draft.memory ?? null) !== JSON.stringify(bot.memory ?? null))
       || ['name', 'tagline', 'avatar', 'banner', 'persona', 'tone', 'tone_note', 'backend_key', 'model', 'permission_ceiling', 'outbound'].some(key => (draft[key] ?? null) !== (bot[key] ?? null))
+    ), [draft, bot])
     const run = async (body, close = false) => {
       setBusy(true); setError('')
       const scope = errorScope.current
@@ -3278,8 +3285,16 @@
       if (result?.sessionId) { if (typeof bindBotMainSession === 'function') bindBotMainSession(bot.id, result.sessionId); void refreshBots(); await ui?.()?.openSession(result.sessionId) }
     }
     const set = patch => setDraft(previous => ({ ...previous, ...patch }))
-    const agents = data.agents.map(agent => ({ value: agent.backend_key, label: agent.name }))
-    if (draft.backend_key && !agents.some(agent => agent.value === draft.backend_key)) agents.push({ value: draft.backend_key, label: kodeT('{name}（此电脑不可用）', { name: draft.backend_key }) })
+    const localeRev = typeof useKodeLocale === 'function'
+      ? useKodeLocale()
+      : (typeof kodeLocaleRuntime !== 'undefined' ? kodeLocaleRuntime?.getSnapshot?.()?.active : 0)
+    const agents = memo(() => {
+      const list = data.agents.map(agent => ({ value: agent.backend_key, label: agent.name }))
+      if (draft.backend_key && !list.some(agent => agent.value === draft.backend_key)) {
+        list.push({ value: draft.backend_key, label: kodeT('{name}（此电脑不可用）', { name: draft.backend_key }) })
+      }
+      return list
+    }, [data.agents, draft.backend_key, localeRev])
     const appearanceDraft = { ...draft, agent_type: data.agents.find(agent => agent.backend_key === draft.backend_key)?.type ?? draft.agent_type }
     const agentLabel = data.agents.find(agent => agent.backend_key === draft.backend_key)?.name ?? bot.agent ?? draft.backend_key
     const body = subjectAdapter ? h(subjectAdapter, { tab, bot, data }) : tab === 'identity' ? h(React.Fragment, null,

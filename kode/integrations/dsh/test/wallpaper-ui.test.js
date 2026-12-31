@@ -1174,8 +1174,10 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
       // Portal settings mask sits directly under body > [data-document-portal], sibling of [data-slot="root"].
       const settingsMaskStillBackdrop = getComputedStyle(settingsMask).backdropFilter
       content.setAttribute('data-kode-scene-motion', '')
+      document.body.setAttribute('data-kode-scene-motion', '')
       const settingsMaskMotionBackdrop = getComputedStyle(settingsMask).backdropFilter
       content.removeAttribute('data-kode-scene-motion')
+      document.body.removeAttribute('data-kode-scene-motion')
 
       const lightStyle = {
         layerVisibility: getComputedStyle(layer).visibility,

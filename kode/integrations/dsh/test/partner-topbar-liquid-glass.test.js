@@ -338,15 +338,22 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.doesNotMatch(topbarSource, /kode-pa-brand/, 'never reuses PA flex:none brand class')
 
   const css = extractPartnerTopbarCss()
-  assert.match(css, /--kode-float-radius-island:14px;[\s\S]*--kode-float-radius-card:16px;/, 'U1 defines shared 14px/16px --kode-float-* radius tokens')
+  assert.match(css, /--kode-float-radius-island:999px;[\s\S]*--kode-float-radius-card:16px;[\s\S]*--kode-float-radius-seg:999px;[\s\S]*--kode-float-radius-btn:999px;/, 'U1 defines 999px full-pill topbar tokens while preserving 16px card radius')
+  assert.match(css, /\.kode-pg-tools-tray\[data-tray-mode="all"\]\[data-tray-open="true"\],[\s\S]*?border-radius:var\(--kode-float-radius-card,16px\);/, 'expanded tools overflow tray keeps 16px card radius instead of stretching into an oval')
+  assert.match(stylesSource, /\.kode-preview \.kode-preview-glass\{[^}]*border-radius:var\(--kode-float-radius-card,16px\);/, 'media preview card keeps 16px card radius instead of topbar pill radius')
   assert.match(css, /--kode-float-blur:blur\(26px\) saturate\(180%\);/, 'U1 defines unified blur(26px) saturate(180%) token')
   assert.match(css, /--kode-float-card-blur:blur\(28px\) saturate\(190%\);/, 'Bug #3 defines unified 28px/190% card & sidebar glass blur token')
   assert.match(css, /aside\[data-session-panel\],[\s\S]*?\[data-chat-aside\] \[data-session-panel\]\{[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:var\(--kode-float-card-blur/, 'Bug #3 upgrades aside[data-session-panel] to 16px unified frosted glass beating upstream .panel')
   assert.match(css, /div\[data-menu-material\]\{[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:var\(--kode-float-card-blur/, 'Bug #3 upgrades dropdown/⋯ div[data-menu-material] to 16px unified frosted glass')
   assert.match(css, /\.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#9a4d00;/, 'light awaiting status uses #9A4D00 (>= 4.5:1)')
   assert.match(css, /body\[data-ds-dark-theme\] \.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#f5b942;/, 'dark awaiting status uses #F5B942')
-  assert.match(css, /\[data-kode-scene-motion\][^{]*\.kode-pg-island:not\(\.kode-pg-tools\)[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter on islands under [data-kode-scene-motion]')
-  assert.match(css, /\[data-kode-scene-motion\][^{]*\.kode-pg-tools::before[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter on tools island backdrop under [data-kode-scene-motion]')
+  assert.match(css, /body\[data-kode-scene-motion\][^{]*\.kode-pg-island:not\(\.kode-pg-tools\)[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter on islands via O(1) body[data-kode-scene-motion]')
+  assert.match(css, /body\[data-kode-scene-motion\][^{]*\.kode-pg-tools::before[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter on tools island backdrop via O(1) body[data-kode-scene-motion]')
+  assert.doesNotMatch(css, /:has\([^)]*\[data-kode-scene-motion\]/, 'eliminates top-level ancestor :has(...[data-kode-scene-motion]) selectors in favor of O(1) body[data-kode-scene-motion]')
+  assert.match(css, /@supports \(animation-timeline:scroll\(\)\)\{\s*\[data-conversation-content\]\[data-kode-scene-motion\] \[data-conversation-scroll\]:not\(:has\(\[data-conversation-composer-overlay\]\)\) :is\(\[class\$="_viewArea"\],\.viewArea\)\{[^}]*mask-image:linear-gradient\(to bottom,#000 0%,#000 calc\(100% - var\(--dsh-composer-height,140px\)\),transparent calc\(100% - var\(--dsh-composer-height,140px\) \+ 32px\),transparent 100%\);/, 'applies Cindy-style 32px bottom fade mask to .viewArea under @supports (animation-timeline:scroll()) and [data-kode-scene-motion] without masking sticky composer')
+  assert.doesNotMatch(stylesSource, /\[data-conversation-scroll\]\s*\{[^}]*transition:padding-inline-start 220ms/, 'removes 220ms layout transition on [data-conversation-scroll] to prevent per-frame full-tree reflow')
+  assert.doesNotMatch(stylesSource, /\[data-global-panel\]\s*\{[^}]*transition:padding-inline-start 220ms/, 'removes 220ms layout transition on [data-global-panel] to prevent per-frame full-tree reflow')
+  assert.doesNotMatch(stylesSource, /\[data-width-handle="(?:left|right)"\]\s*\{[^}]*transition:left 220ms/, 'removes 220ms layout transition on [data-width-handle]')
   assert.match(css, /\.kode-pg-drag-spacer\{[^}]*-webkit-app-region:drag;/, 'empty space between islands stays macOS draggable')
   assert.match(css, /\.kode-pg-island\{[^}]*-webkit-app-region:no-drag;/, 'glass islands opt out of macOS drag')
   assert.match(css, /--kode-pg-header-height:56px;/, 'compact/narrow tier defines 56px header height variable')
@@ -440,6 +447,7 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
       const PROD_SETTINGS_TABS = ${JSON.stringify(prodSettingsTabs)};
       function renderScenario({ width, theme, child, multiLevel, settings, motion, overflowOpen }) {
         document.body.toggleAttribute('data-ds-dark-theme', theme === 'dark');
+        document.body.toggleAttribute('data-kode-scene-motion', Boolean(motion));
         const tier = L.widthTier(width);
         const fold = L.foldMode(tier);
         const trayMode = fold.foldActions && fold.foldUtilities ? 'all' : (fold.foldUtilities ? 'utilities' : 'none');
@@ -693,7 +701,7 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
     assert.ok(light1040.scrolledFirstTop < light1040.headerBottom, `scrolling moves messages underneath glass islands (${light1040.scrolledFirstTop} < ${light1040.headerBottom})`)
     assert.equal(light1040.nameFontSize, '13.5px', 'lineage sibling rule does not override .kode-pg-name to 16px')
     assert.equal(light1040.islandCount, 2, 'Plan A renders strictly 2 floating islands')
-    assert.equal(light1040.islandRadius, '14px', 'U1 aligns floating islands to 14px radius')
+    assert.equal(light1040.islandRadius, '999px', 'topbar islands render as full 999px capsule pills')
     assert.equal(light1040.moreVisible, true, 'unified ⋯ menu trigger is visible at 1040px')
     assert.equal(light1040.settingsVisible, true, 'Settings tab is visible in left island at 1040px')
     assert.ok(light1040.statusContrast >= 4.5, `light 待确认 contrast >= 4.5:1 (got ${light1040.statusContrast})`)
@@ -1201,6 +1209,7 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
       const TABS = ${JSON.stringify(prodSettingsTabs)};
       window.renderRealDom = ({ theme = 'dark', collapsed = false, scene = true, motion = false, striped = false, dockGlass = false, mode = 'chat', scrollTop = 0 }) => {
         document.body.toggleAttribute('data-ds-dark-theme', theme === 'dark');
+        document.body.toggleAttribute('data-kode-scene-motion', Boolean(scene && motion));
         const settingsHtml = \`
           <div class="kode-settings-main kode-bot-settings-view">
             <div class="kode-settings-page kode-agent-settings kode-bot-settings">
@@ -1915,6 +1924,7 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
     for (const theme of ['dark', 'light']) {
       await evaluate(`(() => {
         document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
+        document.body.removeAttribute('data-kode-scene-motion');
         const c = document.getElementById('conv-content');
         c.setAttribute('data-content-phase', 'active');
         c.removeAttribute('data-kode-scene-motion');
@@ -1949,8 +1959,9 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
       assert.ok(spVar <= 25 && spVar < rawVar * 0.05, `Bug #3 (${theme}): aside[data-session-panel] BLUR_ACTIVE=true (raw=${rawVar}, blurred=${spVar})`)
       assert.ok(sbVar <= 25 && sbVar < rawVar * 0.05, `Bug #3 (${theme}): floating sidebar BLUR_ACTIVE=true (raw=${rawVar}, blurred=${sbVar})`)
 
-      // Motion degradation: 84% dark / 88% light translucent tint, zero backdrop-filter
+      // Motion degradation: session panel 93% dark / 95% light, sidebar 90% dark / 92% light, zero backdrop-filter
       await evaluate(`(() => {
+        document.body.setAttribute('data-kode-scene-motion', '');
         const c = document.getElementById('conv-content');
         c.setAttribute('data-kode-scene-motion', 'true');
         document.getElementById('motion-video').style.display = 'block';
@@ -1961,12 +1972,13 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
         const mm = getComputedStyle(document.getElementById('menu-surface'));
         return { spBg: sp.backgroundColor, spBlur: sp.backdropFilter, spShadow: sp.boxShadow, sbBg: sb.backgroundColor, sbBlur: sb.backdropFilter, mmBg: mm.backgroundColor, mmBlur: mm.backdropFilter };
       })()`)
-      const expectedMotion = theme === 'dark' ? 0.84 : 0.88
+      const expectedPanelMotion = theme === 'dark' ? 0.93 : 0.95
+      const expectedSidebarMotion = theme === 'dark' ? 0.90 : 0.92
       assert.equal(motionGlass.spBlur, 'none', `Bug #3 motion (${theme}): session panel disables blur`)
       assert.equal(motionGlass.sbBlur, 'none', `Bug #3 motion (${theme}): sidebar disables blur`)
       assert.equal(motionGlass.mmBlur, 'none', `Bug #3 motion (${theme}): menu disables blur`)
-      assert.ok(Math.abs(parseCssColor(motionGlass.spBg).a - expectedMotion) <= 0.02, `Bug #3 motion (${theme}): session panel uses ${expectedMotion} tint (got ${motionGlass.spBg})`)
-      assert.ok(Math.abs(parseCssColor(motionGlass.sbBg).a - expectedMotion) <= 0.02, `Bug #3 motion (${theme}): sidebar uses ${expectedMotion} tint (got ${motionGlass.sbBg})`)
+      assert.ok(Math.abs(parseCssColor(motionGlass.spBg).a - expectedPanelMotion) <= 0.02, `Bug #3 motion (${theme}): session panel uses ${expectedPanelMotion} tint (got ${motionGlass.spBg})`)
+      assert.ok(Math.abs(parseCssColor(motionGlass.sbBg).a - expectedSidebarMotion) <= 0.02, `Bug #3 motion (${theme}): sidebar uses ${expectedSidebarMotion} tint (got ${motionGlass.sbBg})`)
       assert.match(motionGlass.spShadow, /inset/, `Bug #3 motion (${theme}): session panel retains top inset specular highlight`)
     }
 
@@ -2040,6 +2052,7 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
         for (const motion of [false, true]) {
           const seatSnap = await evaluate(`(() => {
             document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
+            document.body.toggleAttribute('data-kode-scene-motion', ${motion});
             const root = document.getElementById('conv-root');
             const c = document.getElementById('conv-content');
             const v = document.getElementById('motion-video');
@@ -2080,7 +2093,7 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
             }
           } else {
             assert.equal(seatSnap.cardBlur, 'none', `${tag}: motion composer card disables blur`)
-            const expectedMotionAlpha = theme === 'dark' ? 0.84 : 0.88
+            const expectedMotionAlpha = theme === 'dark' ? 0.90 : 0.92
             assert.ok(Math.abs(parseCssColor(seatSnap.cardBg).a - expectedMotionAlpha) <= 0.02, `${tag}: motion composer card uses ${expectedMotionAlpha} tint (got ${seatSnap.cardBg})`)
             if (phase === 'hero') {
               assert.match(seatSnap.videoAfterBg, /radial-gradient\(/, `${tag}: motion hero video::after uses feathered radial vignette`)
@@ -2509,6 +2522,270 @@ test('headless Chrome: 1-1B / 1-2 / 1-3 sidebar chrome geometry and Bug #1 Elect
         assert.equal(col.toggleRegion, 'no-drag', `1-3 collapsed (${label}): ◧ wins no-drag`)
       }
     }
+  } finally {
+    try { ws?.close() } catch {}
+    await chrome.close()
+  }
+})
+
+test('Feat-DC045F529: 999px capsule topbar + 16px tray, Cindy .viewArea 32px bottom mask, sidebar 6.5x15px arrow clearance, and Top 5 perf guards', { skip: skipChrome, timeout: 60000 }, async () => {
+  // 1. Static source verification for Top 5 switching zero-jank optimizations
+  const sessionAppearanceSource = readFileSync(new URL('../src/agent-client/session-appearance.js', import.meta.url), 'utf8')
+  const sessionPanelSource = readFileSync(new URL('../src/agent-client/session-panel.js', import.meta.url), 'utf8')
+  const botProfileSource = readFileSync(new URL('../src/agent-client/bot-profile.js', import.meta.url), 'utf8')
+  const agentClientEntrySource = readFileSync(new URL('../src/agent-client.js', import.meta.url), 'utf8')
+  assert.match(topbarSource, /setTier\(prev => \(prev === nextTier \? prev : nextTier\)\)/, 'partner-topbar ResizeObserver only calls setState on widthTier transitions')
+  assert.match(topbarSource, /handleSelectView = useCallback[\s\S]*?React\.startTransition/, 'partner-topbar handleSelectView wraps selectView in React.startTransition')
+  assert.match(sessionAppearanceSource, /function setBodySceneMotionActive\([\s\S]*?body\.setAttribute\('data-kode-scene-motion', ''\)[\s\S]*?requestAnimationFrame/, 'session-appearance maintains body[data-kode-scene-motion] with deferred cleanup')
+  assert.match(sessionPanelSource, /const PanelAgentRowMemo = typeof React !== 'undefined' && typeof React\?\.memo === 'function'\s*\? React\.memo\(PanelAgentRow, panelAgentRowPropsEqual\)\s*: PanelAgentRow/, 'SessionPanel wraps PanelAgentRow in React.memo with custom comparator while preserving function PanelAgentRow')
+  assert.match(sessionPanelSource, /const runPanelTransition = fn =>[\s\S]*?startTransition/, 'SessionPanel wraps async fetch responses in React.startTransition')
+  assert.match(botProfileSource, /const inferred = memo\(\(\) =>/, 'BotSettingsPage memoizes inferred workspaces')
+  assert.match(botProfileSource, /const dirty = memo\(\(\) =>/, 'BotSettingsPage memoizes dirty check')
+  assert.match(botProfileSource, /const agents = memo\(\(\) =>/, 'BotSettingsPage memoizes agents list')
+  assert.match(agentClientEntrySource, /const scheduleSync = \(\) => \{[\s\S]*?requestAnimationFrame\([\s\S]*?new MutationObserver\(scheduleSync\)/, 'installFloatingSidebarWidthSync batches updates via requestAnimationFrame')
+
+  // 2. Headless Chrome pixel + geometry verification for 999px pills, 16px tray, Cindy .viewArea bottom mask, and 6.5x15px sidebar arrow
+  const css = extractPartnerTopbarCss()
+  const macosCss = extractMacosHeaderCss()
+  const sidebarBotIdx = stylesSource.indexOf('.kode-bots-list{')
+  const sidebarBotEnd = stylesSource.indexOf('.kode-bots-page{', sidebarBotIdx)
+  const sidebarBotBase = stylesSource.slice(sidebarBotIdx, sidebarBotEnd)
+  const sidebarSecIdx = stylesSource.indexOf('.kode-bots-list.is-sections{')
+  const sidebarSecEnd = stylesSource.indexOf('.kode-bots-list.is-rail', sidebarSecIdx)
+  const sidebarSecCss = stylesSource.slice(sidebarSecIdx, sidebarSecEnd)
+
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-pills-mask-arrow-' })
+  let ws
+  try {
+    const targets = await fetch(`http://127.0.0.1:${chrome.port}/json/list`).then(r => r.json())
+    const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true })
+      ws.addEventListener('error', reject, { once: true })
+    })
+    let nextId = 1
+    const pending = new Map()
+    ws.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data))
+      if (!msg.id || !pending.has(msg.id)) return
+      const { resolve, reject } = pending.get(msg.id)
+      pending.delete(msg.id)
+      if (msg.error) reject(new Error(msg.error.message))
+      else resolve(msg.result)
+    })
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = nextId++
+      pending.set(id, { resolve, reject })
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+    const evaluate = async expression => {
+      const res = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+      if (res.exceptionDetails) throw new Error(res.exceptionDetails.text || 'evaluate error')
+      return res.result?.value
+    }
+    const capturePngBuf = async () => {
+      const shot = await cdp('Page.captureScreenshot', { format: 'png' })
+      return Buffer.from(shot.data, 'base64')
+    }
+
+    await cdp('Page.enable')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1200, height: 760, deviceScaleFactor: 1, mobile: false })
+
+    const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+      :root {
+        --dsw-alias-bg-base: #111520;
+        --dsw-alias-bg-layer-1: #1a2030;
+        --dsw-alias-bg-module-platform: #1f2636;
+        --dsw-alias-border-l2: rgba(255,255,255,.14);
+        --dsw-alias-border-l3: rgba(255,255,255,.08);
+        --dsw-alias-label-primary: #eef2fa;
+        --dsw-alias-label-secondary: #a8b3cf;
+        --dsw-alias-label-tertiary: #7b86a3;
+        --dsh-sidebar-inline-padding: 8px;
+      }
+      html, body, #root, [data-slot="root"] { margin: 0; padding: 0; width: 1200px; height: 760px; overflow: hidden; background: #111520; font-family: -apple-system, sans-serif; }
+      .AppFrame_frame { position: relative; display: grid; grid-template-columns: 236px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); width: 100%; height: 100%; }
+      .AppFrame_centerCol { position: relative; min-width: 0; min-height: 0; height: 100%; overflow: hidden; }
+      .SidebarRoot_root { box-sizing: border-box; height: 100%; display: flex; flex-direction: column; }
+      .SidebarRoot_scrollArea {
+        flex: 1; min-height: 0; display: grid;
+        grid-template-columns: 4px minmax(0, 1fr) calc(var(--dsh-sidebar-inline-padding) - 2px);
+        margin-left: -4px; margin-right: calc(2px - var(--dsh-sidebar-inline-padding));
+        overflow-x: hidden; overflow-y: auto;
+      }
+      .SidebarRoot_inner { grid-column: 2; min-width: 0; }
+      [data-phase] { position: relative; display: flex; flex-direction: column; height: 100%; }
+      [data-conversation-content] { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; background: #10203a; }
+      .kode-scene-video { position: absolute; inset: 0; z-index: 0; background: #10203a; }
+      [data-conversation-scroll] {
+        position: relative; z-index: 1; display: flex; flex: 1; flex-direction: column; min-height: 0; overflow-y: auto;
+        --dsh-conversation-viewport-height: 760px;
+        --dsh-composer-height: 140px;
+      }
+      .wSkVaW_viewArea { flex: 1 0 auto; min-height: auto; padding: 0 40px; }
+      .msg-slab { height: 180px; margin: 0 auto 20px; width: 420px; background: #ffffff; color: #000; border-radius: 8px; }
+      .last-msg-slab { height: 120px; margin: 0 auto 12px; width: 420px; background: #00ff66; color: #000; border-radius: 8px; }
+      [data-composer-seat] { position: sticky; bottom: 0; margin-top: auto; z-index: 9; flex: none; height: var(--dsh-composer-height, 140px); box-sizing: border-box; padding: 12px 40px 14px; display: flex; align-items: stretch; }
+      [data-composer-card] { flex: 1; max-width: 560px; margin: 0 auto; border-radius: 22px; background: #222; }
+      ${macosCss}
+      ${sidebarBotBase}
+      ${sidebarSecCss}
+      ${css}
+    </style></head><body data-ds-dark-theme="" data-kode-scene-motion="" class="kode-motion-paused">
+      <div id="root"><div data-slot="root">
+        <div class="AppFrame_frame">
+          <div class="AppFrame_sidebarCol" id="sb-col">
+            <div data-slot="sidebar" style="height:100%">
+              <div class="SidebarRoot_root">
+                <div class="SidebarRoot_scrollArea" id="sb-scroll">
+                  <div class="SidebarRoot_inner">
+                    <div class="kode-bots-list is-sections" id="bots-list">
+                      <div class="kode-bot-line" id="pa-line" data-selected="true" data-bot-state="idle">
+                        <button type="button" class="kode-bot-row kode-bot-item is-selected" id="pa-row">
+                          <span class="kode-bot-meta"><span class="kode-bot-name">绫波丽</span><span class="kode-bot-sub">PA · 个人替身</span></span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="AppFrame_centerCol">
+            <div data-phase="active" data-kode-topbar="partner">
+              <header data-window-drag>
+                <div class="kode-pg-bar" data-kode-partner-topbar="" data-width-tier="full">
+                  <div class="kode-pg-island kode-pg-left" id="pg-left">
+                    <nav class="kode-pg-identity">
+                      <button type="button" class="kode-pg-crumb" id="pg-crumb">母会话</button>
+                      <button type="button" class="kode-parent-crumb" id="pg-parent">← 母会话</button>
+                    </nav>
+                    <span class="kode-pg-status" id="pg-status" data-tone="awaiting">待确认</span>
+                    <div class="kode-pg-seg" id="pg-seg">
+                      <button type="button" class="kode-pg-seg-btn is-active" id="pg-seg-btn">对话</button>
+                      <button type="button" class="kode-pg-seg-btn">设置</button>
+                    </div>
+                  </div>
+                  <div class="kode-pg-drag-spacer"></div>
+                  <div class="kode-pg-right-wrap">
+                    <div class="kode-pg-island kode-pg-tools" id="pg-tools">
+                      <div class="kode-pg-tools-tray" id="pg-tray" data-tray-mode="all" data-tray-open="true">
+                        <span class="kode-pg-slot"><button type="button" id="pg-slot-btn">P</button></span>
+                      </div>
+                      <button type="button" class="kode-pg-glass-btn" id="pg-glass-btn">⋯</button>
+                    </div>
+                  </div>
+                </div>
+              </header>
+              <div data-conversation-content="" data-content-phase="active" data-kode-scene="" data-kode-scene-motion="">
+                <div class="kode-scene-video" data-scene-mode="motion"></div>
+                <div data-conversation-scroll="" id="scroller">
+                  <div class="wSkVaW_viewArea" id="view-area">
+                    <div class="msg-slab"></div><div class="msg-slab"></div><div class="msg-slab"></div>
+                    <div class="msg-slab"></div><div class="msg-slab"></div><div class="msg-slab"></div>
+                    <div class="last-msg-slab" id="last-msg"></div>
+                  </div>
+                  <div data-composer-seat="" id="seat">
+                    <div data-composer-card="" id="card"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div></div>
+    </body></html>`
+
+    await cdp('Page.navigate', { url: `data:text/html;charset=utf-8,${encodeURIComponent(html)}` })
+    await new Promise(r => setTimeout(r, 120))
+
+    // A. Verify 999px pill radii on all topbar elements + 16px on expanded tray
+    const radii = await evaluate(`(() => {
+      const r = (id, pseudo) => getComputedStyle(document.getElementById(id), pseudo).borderRadius;
+      return {
+        leftIsland: r('pg-left'),
+        toolsBefore: r('pg-tools', '::before'),
+        seg: r('pg-seg'),
+        segBtn: r('pg-seg-btn'),
+        glassBtn: r('pg-glass-btn'),
+        slotBtn: r('pg-slot-btn'),
+        crumb: r('pg-crumb'),
+        parentCrumb: r('pg-parent'),
+        status: r('pg-status'),
+        trayOpen: r('pg-tray'),
+        seatMask: getComputedStyle(document.getElementById('seat')).maskImage,
+        cardMask: getComputedStyle(document.getElementById('card')).maskImage,
+        viewAreaMask: getComputedStyle(document.getElementById('view-area')).maskImage,
+      };
+    })()`)
+    for (const k of ['leftIsland', 'toolsBefore', 'seg', 'segBtn', 'glassBtn', 'slotBtn', 'crumb', 'parentCrumb', 'status']) {
+      assert.equal(radii[k], '999px', `topbar ${k} must be full 999px capsule pill`)
+    }
+    assert.equal(radii.trayOpen, '16px', 'expanded multi-row tools tray stays 16px card radius')
+    assert.equal(radii.seatMask, 'none', '[data-composer-seat] is never masked')
+    assert.equal(radii.cardMask, 'none', '[data-composer-card] is never masked')
+    assert.match(radii.viewAreaMask, /linear-gradient\(/, '.viewArea applies Cindy bottom fade mask under [data-kode-scene-motion]')
+
+    // B. Verify full 6.5x15px slender ▶ arrow inside real upstream .scrollArea (0 clipping at rest AND peak +1.75px)
+    const arrowGeom = await evaluate(`(() => {
+      const sb = document.getElementById('sb-col').getBoundingClientRect();
+      const scroll = document.getElementById('sb-scroll').getBoundingClientRect();
+      const line = document.getElementById('pa-line').getBoundingClientRect();
+      const row = document.getElementById('pa-row').getBoundingClientRect();
+      const after = getComputedStyle(document.getElementById('pa-line'), '::after');
+      const arrowWidth = parseFloat(after.width);
+      const arrowHeight = parseFloat(after.height);
+      const arrowLeft = line.right + 2;
+      const arrowRight = arrowLeft + arrowWidth;
+      return {
+        cardWidth: +row.width.toFixed(1),
+        leftOuterGap: +(row.left - sb.left).toFixed(1),
+        rightOuterGap: +(sb.right - row.right).toFixed(1),
+        arrowWidth,
+        arrowHeight,
+        restScrollClearance: +(scroll.right - arrowRight).toFixed(2),
+        peakScrollClearance: +(scroll.right - (arrowRight + 1.75)).toFixed(2),
+        restSidebarClearance: +(sb.right - arrowRight).toFixed(2),
+      };
+    })()`)
+    assert.equal(arrowGeom.arrowWidth, 6.5, 'preserves full 6.5px slender ▶ arrow width')
+    assert.equal(arrowGeom.arrowHeight, 15, 'preserves full 15px slender ▶ arrow height')
+    assert.ok(arrowGeom.cardWidth >= 213, `sidebar partner card widens to >=213px (got ${arrowGeom.cardWidth})`)
+    assert.ok(arrowGeom.restScrollClearance >= 2, `▶ arrow has >=2px clearance inside upstream .scrollArea at rest (got ${arrowGeom.restScrollClearance}px)`)
+    assert.ok(arrowGeom.peakScrollClearance >= 0.5, `▶ arrow has positive clearance inside upstream .scrollArea even at +1.75px animation peak (got ${arrowGeom.peakScrollClearance}px)`)
+
+    // C. Verify Cindy .viewArea bottom fade mask pixel behavior:
+    // Make composer card invisible temporarily to sample raw masked pixels directly behind composer seat!
+    const flushFrame = () => evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`)
+    await evaluate(`document.getElementById('card').style.visibility = 'hidden'`)
+    // C1. Mid-scroll (scrollTop=300, --dsh-composer-height=140px): pixel inside composer zone (y=700, 60px from bottom) must be pure video backdrop, NOT white #ffffff message slab!
+    await evaluate(`document.getElementById('scroller').scrollTop = 300`)
+    await flushFrame()
+    const midPng = await capturePngBuf()
+    const midBehindComposer = decodePngPixel(midPng, 720, 700)
+    const midAboveComposer = decodePngPixel(midPng, 720, 480)
+    assert.ok(midBehindComposer.r < 35 && midBehindComposer.g < 50, `mid-scroll behind composer fades out completely to backdrop (got ${JSON.stringify(midBehindComposer)})`)
+    assert.ok(midAboveComposer.r > 230 && midAboveComposer.g > 230 && midAboveComposer.b > 230, `mid-scroll above composer keeps message 100% opaque (got ${JSON.stringify(midAboveComposer)})`)
+
+    // C2. Multiline composer height growth (--dsh-composer-height: 220px): pixel at y=600 (160px from bottom) now fades out!
+    await evaluate(`document.getElementById('scroller').style.setProperty('--dsh-composer-height', '220px')`)
+    await flushFrame()
+    const tallPng = await capturePngBuf()
+    const tallBehindComposer = decodePngPixel(tallPng, 720, 600)
+    assert.ok(tallBehindComposer.r < 35 && tallBehindComposer.g < 50, `multiline composer growth (220px) dynamically raises .viewArea fade mask (got ${JSON.stringify(tallBehindComposer)})`)
+
+    // C3. Bottom of scroll (scrollTop=max, --dsh-composer-height=140px): last green message right above composer stays 100% visible (zero clipping!)
+    await evaluate(`(() => {
+      const s = document.getElementById('scroller');
+      s.style.setProperty('--dsh-composer-height', '140px');
+      s.scrollTop = s.scrollHeight;
+    })()`)
+    await flushFrame()
+    const botPng = await capturePngBuf()
+    const lastRect = await evaluate(`document.getElementById('last-msg').getBoundingClientRect().toJSON()`)
+    const lastMsgBottomPx = decodePngPixel(botPng, Math.round((lastRect.left + lastRect.right) / 2), Math.round(lastRect.bottom - 10))
+    assert.ok(lastMsgBottomPx.g > 220 && lastMsgBottomPx.r < 40, `bottom of scroll keeps final message right above composer 100% unclipped (got ${JSON.stringify(lastMsgBottomPx)})`)
   } finally {
     try { ws?.close() } catch {}
     await chrome.close()

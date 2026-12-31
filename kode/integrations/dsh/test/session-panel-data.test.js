@@ -328,6 +328,7 @@ test('BotSessionsSection triggers light-throttled refreshBots on mount (even whe
   const scope = {
     React: { Fragment: 'fragment' },
     h, kodeT,
+    runPanelTransition: fn => fn(),
     PanelList: 'PanelList',
     PanelAgentRow: 'PanelAgentRow',
     panelKindLabels: { subtask: '子任务', helper: '子会话' },
@@ -397,6 +398,7 @@ test('SessionReviewLinks refreshes immediately on window focus with busy and vis
   const scope = {
     React: { Fragment: 'fragment' },
     h, kodeT,
+    runPanelTransition: fn => fn(),
     PanelList: 'PanelList',
     SessionPanelRow: 'SessionPanelRow',
     IconBranchOutlineRegular: 'branch',

@@ -107,8 +107,9 @@
     }
     return Math.max(defaultVisibleLimit, activeCount)
   }
+  const runPanelTransition = fn => (typeof React !== 'undefined' && typeof React?.startTransition === 'function' ? React.startTransition(fn) : fn())
   /** One profile-card row, shared by 子任务与会话 and 子会话. */
-  function PanelAgentRow({ row, title, kind, onOpen, remove }) {
+  function PanelAgentRow({ row, title, kind, onOpen, onOpenId, rowId, remove }) {
     const directory = useWorkspaceDirectory(), roster = useBotsData(), statuses = useSessionStatuses()
     const byId = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
     const host = directory.current ?? 'local'
@@ -142,12 +143,45 @@
       })
       : (explicitAvatar ? { ...agent.profile, avatar: explicitAvatar } : agent.profile)
     const model = row.model ?? null, relative = panelRelativeTime(row.updated_at ?? row.last_active_at ?? catalogRow?.updatedAt)
-    return h(SessionPanelRow, { compact: true, onClick: onOpen, remove,
+    const handleOpen = typeof onOpenId === 'function' ? () => onOpenId(rowId ?? row.id) : onOpen
+    return h(SessionPanelRow, { compact: true, onClick: handleOpen, remove,
       icon: h(AgentAvatar, { profile: resolvedProfile, size: 18, status: state, compact: true }),
       hint: kind, label: sessionIntentTitle(title, row.intent), detail: panelDetailTag(state, model, kind), detailTitle: '',
       preview: [title, [agent.name, model].filter(Boolean).join(' · '), [kind, panelStateLabels[state], relative].filter(Boolean).join(' · ')],
       actionLabel: kodeT('打开{kind}「{name}」', { kind, name: title }) })
   }
+  function panelAgentRowPropsEqual(prev, next) {
+    if (prev === next) return true
+    if (prev.title !== next.title || prev.kind !== next.kind || prev.rowId !== next.rowId) return false
+    if (typeof prev.onOpenId === 'function' || typeof next.onOpenId === 'function') {
+      if (prev.onOpenId !== next.onOpenId) return false
+    } else if (prev.onOpen !== next.onOpen) {
+      return false
+    }
+    const pr = prev.row, nr = next.row
+    if (pr !== nr) {
+      if (!pr || !nr) return false
+      if (
+        pr.id !== nr.id || pr.child !== nr.child || pr.status !== nr.status || pr.intent !== nr.intent
+        || pr.model !== nr.model || pr.agent !== nr.agent || pr.agent_id !== nr.agent_id
+        || pr.agent_type !== nr.agent_type || pr.updated_at !== nr.updated_at
+        || pr.last_active_at !== nr.last_active_at || pr.adopted !== nr.adopted || pr.kind !== nr.kind
+      ) return false
+    }
+    const prem = prev.remove, nrem = next.remove
+    if (prem !== nrem) {
+      if (!prem || !nrem) return false
+      if (
+        prem.label !== nrem.label || prem.hint !== nrem.hint
+        || prem.busy !== nrem.busy || prem.failed !== nrem.failed
+        || Boolean(prem.locked) !== Boolean(nrem.locked)
+      ) return false
+    }
+    return true
+  }
+  const PanelAgentRowMemo = typeof React !== 'undefined' && typeof React?.memo === 'function'
+    ? React.memo(PanelAgentRow, panelAgentRowPropsEqual)
+    : PanelAgentRow
   function useSlotEntry(slots, seat, id) {
     const subscribe = useCallback(listener => slots.subscribe(seat, listener), [slots, seat])
     const getSnapshot = useCallback(() => slots.entries(seat).some(entry => entry.options.id === id), [slots, seat, id])
@@ -263,7 +297,11 @@
     const key = JSON.stringify([host, sessionId, cwd]), [snapshot, setSnapshotState] = useState(() => sessionGitCache.has(key) ? { key, git: getBoundedCache(sessionGitCache, key) } : null)
     const [branchDisclosure, setBranchDisclosure] = useState({ key: '', open: false })
     const branchOpen = branchDisclosure.key === key ? branchDisclosure.open : false
-    const setSnapshot = next => { setBoundedCache(sessionGitCache, next.key, next.git ?? null); if (cwd) setBoundedCache(sessionGitPresence, JSON.stringify([host, cwd]), Boolean(next.git?.root)); setSnapshotState(next) }
+    const setSnapshot = next => {
+      setBoundedCache(sessionGitCache, next.key, next.git ?? null)
+      if (cwd) setBoundedCache(sessionGitPresence, JSON.stringify([host, cwd]), Boolean(next.git?.root))
+      runPanelTransition(() => { setSnapshotState(next) })
+    }
     useEffect(() => {
       if (!sessionId) return
       const lifetime = new AbortController()
@@ -997,7 +1035,7 @@
             const response=await fetchHost('/api/kode/review-status?'+params,{credentials:'same-origin',signal:stop.signal},host)
             if (!response.ok) continue
             const states=await response.json()
-            if(active) setProvider(prior=>({host,states:{...(prior.host===host?prior.states:{}),...states}}))
+            if(active) runPanelTransition(() => setProvider(prior=>({host,states:{...(prior.host===host?prior.states:{}),...states}})))
           }
         } catch {} finally { busy=false }
       }
@@ -1220,16 +1258,18 @@
         const result = await requestTapdMetadata(sessionId, host, { refresh: forceRefresh })
         // Unmounted, superseded, another Host, or failed: keep what is on screen.
         if (!alive || mine !== latest || result.stale || result.error || result.host !== host) return
-        setMetadata(prior => {
-          const base = prior.key === key ? prior.rows : {}, rows = { ...base }
-          for (const [url, fields] of Object.entries(result.rows)) {
-            rows[url] = {
-              ...base[url],
-              ...fields,
-              ...('status' in fields ? { projectedStatus: snapshotAtFetch[url] } : {}),
+        runPanelTransition(() => {
+          setMetadata(prior => {
+            const base = prior.key === key ? prior.rows : {}, rows = { ...base }
+            for (const [url, fields] of Object.entries(result.rows)) {
+              rows[url] = {
+                ...base[url],
+                ...fields,
+                ...('status' in fields ? { projectedStatus: snapshotAtFetch[url] } : {}),
+              }
             }
-          }
-          return { key, rows }
+            return { key, rows }
+          })
         })
       }
       refreshRef.current = refresh
@@ -1564,6 +1604,8 @@
     const [releaseState, setReleaseState] = typeof useState === 'function'
       ? useState({ key: '', pending: null, error: null })
       : [{ key: '', pending: null, error: null }, () => {}]
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const open = stabilize(id => { dismissOverlay?.(); void openPeerSession(id) }, [dismissOverlay])
     const current = releaseState.key === sessionId ? releaseState : { key: sessionId, pending: null, error: null }
     const pa = typeof usePaPartner === 'function' ? usePaPartner(sessionId, byId) : null
     if (pa) return pa.privateChat ? null : h(PaPanelPartners, { bot: pa, roster, renderFactorySlot })
@@ -1575,7 +1617,6 @@
     const visibleLimit = typeof panelSessionVisibleLimit === 'function'
       ? panelSessionVisibleLimit(rows, { directory, statuses, byId })
       : 3
-    const open = id => { dismissOverlay?.(); void openPeerSession(id) }
     const resolveTitle = row => {
       const live = host === 'local' ? byId?.[row.id] : undefined
       const liveTitle = live?.title ?? live?.displayTitle ?? live?.projections?.values?.title
@@ -1586,6 +1627,7 @@
       hint: '移回原来的项目',
       busy: current.pending === row.id,
       failed: current.error?.id === row.id,
+      locked: Boolean(current.pending),
       onRemove: () => {
         if (current.pending) return
         setReleaseState({ key: sessionId, pending: row.id, error: null })
@@ -1604,7 +1646,8 @@
     return h(PanelList, { key: cardKey(sessionId), rows, renderFactorySlot, visibleLimit, renderRow: row => {
       const kind = panelKindLabels[row.kind] ?? '会话'
       const title = resolveTitle(row)
-      const agentRow = h(PanelAgentRow, { key: row.id, row, title, kind, onOpen: () => open(row.id),
+      const RowComponent = typeof PanelAgentRowMemo !== 'undefined' ? PanelAgentRowMemo : PanelAgentRow
+      const agentRow = h(RowComponent, { key: row.id, row, rowId: row.id, title, kind, onOpenId: open,
         // Filed here by hand: it can go back to its project.
         remove: row.adopted ? release(row, title) : undefined })
       return current.error?.id === row.id
@@ -1649,6 +1692,8 @@
     const statuses = typeof useSessionStatuses === 'function' ? useSessionStatuses() : null
     const links = typeof useSessionTreeLinks === 'function' ? useSessionTreeLinks() : []
     const byId = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const open = stabilize(id => { dismissOverlay?.(); void openPeerSession(id) }, [dismissOverlay])
     // A bot's own 子任务与会话 block already lists these; never show the same rows twice.
     if (host !== 'local' || botOfSession(roster, sessionId)) return null
     const rows = sessionTreeDescendantLinks(links, sessionId).filter(link => !link.archived)
@@ -1659,11 +1704,11 @@
     const visibleLimit = typeof panelSessionVisibleLimit === 'function'
       ? panelSessionVisibleLimit(rows, { directory, statuses, byId, getId: link => link.child })
       : 3
-    const open = id => { dismissOverlay?.(); void openPeerSession(id) }
     return h(PanelList, { key: cardKey(sessionId), rows, renderFactorySlot, visibleLimit, renderRow: link => {
       const kind = panelKindLabels[link.kind] ?? '子会话'
       const title = sessionRowTitle(link.child, byId, link.title)
-      return h(PanelAgentRow, { key: link.child, row: { ...link, id: link.child }, title, kind, onOpen: () => open(link.child) })
+      const RowComponent = typeof PanelAgentRowMemo !== 'undefined' ? PanelAgentRowMemo : PanelAgentRow
+      return h(RowComponent, { key: link.child, row: { ...link, id: link.child }, rowId: link.child, title, kind, onOpenId: open })
     } })
   }
   /** Both partner child sessions and ordinary child sessions expose a direct return row to their parent session. */
@@ -1793,9 +1838,9 @@
       void fetchHost(`${API}?session_id=${encodeURIComponent(sessionId)}&skills=1`, { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(8000)]) }, host)
         .then(async response => {
           const value = response.ok ? await parseHostJson(response) : null
-          if (!lifetime.signal.aborted) setState({ key, rows: value?.skills ?? [], error: response.ok ? '' : '技能暂不可用' })
+          if (!lifetime.signal.aborted) runPanelTransition(() => setState({ key, rows: value?.skills ?? [], error: response.ok ? '' : '技能暂不可用' }))
         })
-        .catch(() => { if (!lifetime.signal.aborted) setState({ key, rows: [], error: '' }) })
+        .catch(() => { if (!lifetime.signal.aborted) runPanelTransition(() => setState({ key, rows: [], error: '' })) })
       return () => lifetime.abort()
     }, [key, host, sessionId])
     const rows = state.key === key ? state.rows : null

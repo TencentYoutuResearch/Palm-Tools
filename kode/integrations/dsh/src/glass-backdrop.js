@@ -1,0 +1,577 @@
+// A+B Pre-blurred Static Poster Slice controller for dynamic video wallpapers.
+// - One-shot 1/4-resolution (longest edge <= 900px) offscreen Canvas pre-blur (0% per-frame GPU blur, zero rAF capture loop).
+// - Publishes --kode-glass-blurred-poster, --kode-gp-vw, --kode-gp-vh on body so fixed-anchor chrome (sidebar at x=8px,
+//   topbar left island at --kode-float-topbar-left) anchors purely in CSS and stays stationary during sidebar drag/collapse.
+// - Syncs local --kode-gp-x / --kode-gp-y ONLY for dynamic-rect panels (composer, session panel, topbar right island)
+//   on mount / ResizeObserver / panel open-close (never on message scroll).
+// - Strictly revokes ObjectURLs on replacement, stale async completion, and dispose; falls back cleanly on tainted CORS canvas.
+export function createGlassBackdrop(env = {}) {
+  const DEFAULT_BLUR_PX = 8
+  const DEFAULT_SATURATE_PCT = 150
+  const DEFAULT_RESIZE_DEBOUNCE_MS = 150
+  const MIN_CANVAS_EDGE = 32
+  const MAX_CANVAS_LONGEST_EDGE = 900
+
+  // Dynamic-rect floating surfaces that need per-element --kode-gp-x / --kode-gp-y (sidebar & left island anchor purely in CSS).
+  const DYNAMIC_PANEL_SELECTORS = [
+    '[data-composer-seat] [data-composer-card]',
+    '.kode-remote-composer-card',
+    'aside[data-session-panel]',
+    '[data-chat-aside] [data-session-panel]',
+    '.kode-pg-tools',
+  ]
+
+  function computeCoverCrop(srcW, srcH, dstW, dstH) {
+    if (!(srcW > 0 && srcH > 0 && dstW > 0 && dstH > 0)) {
+      return { sx: 0, sy: 0, sw: 0, sh: 0 }
+    }
+    const srcAspect = srcW / srcH
+    const dstAspect = dstW / dstH
+    if (srcAspect > dstAspect) {
+      const sw = srcH * dstAspect
+      return { sx: (srcW - sw) / 2, sy: 0, sw, sh: srcH }
+    }
+    const sh = srcW / dstAspect
+    return { sx: 0, sy: (srcH - sh) / 2, sw: srcW, sh }
+  }
+
+  function computeSnapshotSize(viewW, viewH) {
+    const w = Number(viewW) > 0 ? Number(viewW) : 1280
+    const h = Number(viewH) > 0 ? Number(viewH) : 800
+    const scale = Math.min(0.25, MAX_CANVAS_LONGEST_EDGE / Math.max(w, h))
+    return {
+      width: Math.max(MIN_CANVAS_EDGE, Math.round(w * scale)),
+      height: Math.max(MIN_CANVAS_EDGE, Math.round(h * scale)),
+    }
+  }
+
+  function computePanelOffsetVars(sceneRect, panelRect) {
+    if (!sceneRect || !panelRect || !(sceneRect.width > 0) || !(sceneRect.height > 0)) {
+      return null
+    }
+    return {
+      x: Math.round((sceneRect.left - panelRect.left) * 10) / 10,
+      y: Math.round((sceneRect.top - panelRect.top) * 10) / 10,
+      vw: Math.round(sceneRect.width * 10) / 10,
+      vh: Math.round(sceneRect.height * 10) / 10,
+    }
+  }
+
+  function isSecurityError(error) {
+    if (!error) return false
+    const name = String(error.name || '')
+    const message = String(error.message || '')
+    return name === 'SecurityError' || /tainted|cross-origin|security/i.test(message)
+  }
+
+  function resolveSourceSize(source) {
+    if (!source) return { width: 0, height: 0 }
+    const width = Number(source.videoWidth || source.naturalWidth || source.width || 0)
+    const height = Number(source.videoHeight || source.naturalHeight || source.height || 0)
+    return { width, height }
+  }
+
+  function makeCanvas(doc, createCanvas, width, height) {
+    const canvas = typeof createCanvas === 'function'
+      ? createCanvas(width, height)
+      : doc?.createElement?.('canvas')
+    if (!canvas) return null
+    canvas.width = width
+    canvas.height = height
+    return canvas
+  }
+
+  function drawEdgeClampedWork(workCanvas, source, crop, cw, ch, pad) {
+    const wctx = workCanvas.getContext?.('2d')
+    if (!wctx) return false
+    wctx.imageSmoothingEnabled = true
+    if ('imageSmoothingQuality' in wctx) wctx.imageSmoothingQuality = 'high'
+    wctx.drawImage(source, crop.sx, crop.sy, crop.sw, crop.sh, pad, pad, cw, ch)
+    // Clamp-extend 1px border strips outward so Gaussian blur never pulls dark/transparent edges inward.
+    wctx.drawImage(workCanvas, pad, pad, cw, 1, pad, 0, cw, pad)
+    wctx.drawImage(workCanvas, pad, pad + ch - 1, cw, 1, pad, pad + ch, cw, pad)
+    wctx.drawImage(workCanvas, pad, 0, 1, ch + pad * 2, 0, 0, pad, ch + pad * 2)
+    wctx.drawImage(workCanvas, pad + cw - 1, 0, 1, ch + pad * 2, pad + cw, 0, pad, ch + pad * 2)
+    return true
+  }
+
+  function drawTwoStepDownscaleBlur(ctx, source, crop, cw, ch, doc, createCanvas) {
+    const tinyW = Math.max(8, Math.round(cw / 4))
+    const tinyH = Math.max(8, Math.round(ch / 4))
+    const step1 = makeCanvas(doc, createCanvas, tinyW, tinyH)
+    const s1ctx = step1?.getContext?.('2d')
+    if (!step1 || !s1ctx) {
+      ctx.drawImage(source, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, cw, ch)
+      return
+    }
+    s1ctx.imageSmoothingEnabled = true
+    if ('imageSmoothingQuality' in s1ctx) s1ctx.imageSmoothingQuality = 'high'
+    s1ctx.drawImage(source, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, tinyW, tinyH)
+    ctx.imageSmoothingEnabled = true
+    if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(step1, 0, 0, tinyW, tinyH, 0, 0, cw, ch)
+  }
+
+  function canvasToBlobUrl(canvas, urlApi) {
+    return new Promise(resolve => {
+      if (!canvas || typeof urlApi?.createObjectURL !== 'function') {
+        resolve({ ok: false, tainted: false, reason: 'no-url-api' })
+        return
+      }
+      const finishBlob = blob => {
+        if (!blob) {
+          resolve({ ok: false, tainted: false, reason: 'empty-blob' })
+          return
+        }
+        try {
+          const objectUrl = urlApi.createObjectURL(blob)
+          resolve({ ok: true, objectUrl })
+        } catch (error) {
+          resolve({ ok: false, tainted: isSecurityError(error), reason: error?.name || 'object-url-error' })
+        }
+      }
+      try {
+        if (typeof canvas.toBlob === 'function') {
+          canvas.toBlob(blob => {
+            if (blob) {
+              finishBlob(blob)
+              return
+            }
+            try {
+              canvas.toBlob(finishBlob)
+            } catch (error) {
+              resolve({ ok: false, tainted: isSecurityError(error), reason: error?.name || 'to-blob-error' })
+            }
+          }, 'image/jpeg', 0.86)
+          return
+        }
+        resolve({ ok: false, tainted: false, reason: 'no-to-blob' })
+      } catch (error) {
+        resolve({ ok: false, tainted: isSecurityError(error), reason: error?.name || 'to-blob-throw' })
+      }
+    })
+  }
+
+  async function capturePreblurredSnapshot({
+    source,
+    width,
+    height,
+    blurPx = DEFAULT_BLUR_PX,
+    saturatePct = DEFAULT_SATURATE_PCT,
+    doc = env.document ?? (typeof document !== 'undefined' ? document : null),
+    urlApi = env.URL ?? (typeof URL !== 'undefined' ? URL : null),
+    createCanvas = env.createCanvas,
+  } = {}) {
+    const srcSize = resolveSourceSize(source)
+    if (!(srcSize.width > 0 && srcSize.height > 0)) {
+      return { ok: false, tainted: false, reason: 'empty-source' }
+    }
+    const viewW = Number(width) > 0 ? Number(width) : srcSize.width
+    const viewH = Number(height) > 0 ? Number(height) : srcSize.height
+    const { width: cw, height: ch } = computeSnapshotSize(viewW, viewH)
+    const outCanvas = makeCanvas(doc, createCanvas, cw, ch)
+    const ctx = outCanvas?.getContext?.('2d')
+    if (!outCanvas || !ctx) {
+      return { ok: false, tainted: false, reason: 'no-canvas-context' }
+    }
+    const crop = computeCoverCrop(srcSize.width, srcSize.height, cw, ch)
+    try {
+      const supportsFilter = typeof ctx.filter === 'string'
+      if (supportsFilter) {
+        const pad = Math.max(12, Math.ceil(blurPx * 2))
+        const workCanvas = makeCanvas(doc, createCanvas, cw + pad * 2, ch + pad * 2)
+        if (workCanvas && drawEdgeClampedWork(workCanvas, source, crop, cw, ch, pad)) {
+          ctx.filter = `blur(${blurPx}px) saturate(${saturatePct}%)`
+          ctx.drawImage(workCanvas, -pad, -pad)
+          ctx.filter = 'none'
+        } else {
+          ctx.filter = `blur(${blurPx}px) saturate(${saturatePct}%)`
+          ctx.drawImage(source, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, cw, ch)
+          ctx.filter = 'none'
+        }
+      } else {
+        drawTwoStepDownscaleBlur(ctx, source, crop, cw, ch, doc, createCanvas)
+      }
+    } catch (error) {
+      return { ok: false, tainted: isSecurityError(error), reason: error?.name || 'draw-error' }
+    }
+    const encoded = await canvasToBlobUrl(outCanvas, urlApi)
+    if (!encoded.ok) return encoded
+    return { ok: true, objectUrl: encoded.objectUrl, width: cw, height: ch }
+  }
+
+  function queryDynamicPanels(doc) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return []
+    const found = new Set()
+    for (const selector of DYNAMIC_PANEL_SELECTORS) {
+      try {
+        for (const el of doc.querySelectorAll(selector)) found.add(el)
+      } catch {}
+    }
+    return [...found]
+  }
+
+  function syncDynamicPanelOffsets(sceneRoot, panels, cache, bodyEl) {
+    if (!sceneRoot || typeof sceneRoot.getBoundingClientRect !== 'function') return 0
+    const sceneRect = sceneRoot.getBoundingClientRect()
+    if (!(sceneRect && sceneRect.width > 0 && sceneRect.height > 0)) return 0
+    const vw = `${Math.round(sceneRect.width * 10) / 10}px`
+    const vh = `${Math.round(sceneRect.height * 10) / 10}px`
+    const body = bodyEl ?? sceneRoot.ownerDocument?.body ?? null
+    if (body?.style) {
+      if (body.style.getPropertyValue('--kode-gp-vw') !== vw) body.style.setProperty('--kode-gp-vw', vw)
+      if (body.style.getPropertyValue('--kode-gp-vh') !== vh) body.style.setProperty('--kode-gp-vh', vh)
+    }
+    const list = Array.isArray(panels) ? panels : queryDynamicPanels(sceneRoot.ownerDocument)
+    // Batch all geometry reads before style writes to avoid forced synchronous layout thrashing.
+    const updates = []
+    for (const el of list) {
+      if (!el || typeof el.getBoundingClientRect !== 'function' || !el.style) continue
+      const panelRect = el.getBoundingClientRect()
+      if (!(panelRect && panelRect.width > 0 && panelRect.height > 0)) continue
+      const vars = computePanelOffsetVars(sceneRect, panelRect)
+      if (!vars) continue
+      const sig = `${vars.x}|${vars.y}`
+      if (cache && cache.get(el) === sig) continue
+      updates.push([el, vars, sig])
+    }
+    for (const [el, vars, sig] of updates) {
+      el.style.setProperty('--kode-gp-x', `${vars.x}px`)
+      el.style.setProperty('--kode-gp-y', `${vars.y}px`)
+      if (cache) cache.set(el, sig)
+    }
+    return updates.length
+  }
+
+  // Track active controllers per body in recency order so disposing one controller never clears another live controller's body attributes.
+  const activeBodyOwners = new Map()
+
+  function writeBodyGlass(targetBody, mode, { objectUrl = null, posterUrl = null } = {}) {
+    if (!targetBody) return
+    if (mode === 'snapshot' && objectUrl) {
+      targetBody.style?.setProperty?.('--kode-glass-blurred-poster', `url(${JSON.stringify(objectUrl)})`)
+      targetBody.style?.removeProperty?.('--kode-glass-fallback-poster')
+      targetBody.setAttribute?.('data-kode-scene-glass', 'snapshot')
+      return
+    }
+    targetBody.style?.removeProperty?.('--kode-glass-blurred-poster')
+    if (mode === 'fallback') {
+      if (posterUrl) targetBody.style?.setProperty?.('--kode-glass-fallback-poster', `url(${JSON.stringify(posterUrl)})`)
+      else targetBody.style?.removeProperty?.('--kode-glass-fallback-poster')
+      targetBody.setAttribute?.('data-kode-scene-glass', 'fallback')
+    } else {
+      targetBody.style?.removeProperty?.('--kode-glass-fallback-poster')
+      targetBody.style?.removeProperty?.('--kode-gp-vw')
+      targetBody.style?.removeProperty?.('--kode-gp-vh')
+      targetBody.removeAttribute?.('data-kode-scene-glass')
+    }
+  }
+
+  function latestActiveOwnerForBody(targetBody) {
+    let latest = null
+    for (const entry of activeBodyOwners.values()) {
+      if (entry.body === targetBody) latest = entry
+    }
+    return latest
+  }
+
+  function createController({
+    root,
+    doc = root?.ownerDocument ?? env.document ?? (typeof document !== 'undefined' ? document : null),
+    win = doc?.defaultView ?? env.window ?? (typeof window !== 'undefined' ? window : null),
+    urlApi = env.URL ?? win?.URL ?? (typeof URL !== 'undefined' ? URL : null),
+    createCanvas = env.createCanvas,
+    ImageCtor = env.Image ?? win?.Image ?? (typeof Image !== 'undefined' ? Image : null),
+    resizeDebounceMs = DEFAULT_RESIZE_DEBOUNCE_MS,
+  } = {}) {
+    let disposed = false
+    let generation = 0
+    let currentObjectUrl = null
+    let currentMode = 'idle'
+    let syncRafId = 0
+    let resizeTimer = 0
+    let resizeObserver = null
+    let mutationObserver = null
+    let asideObserver = null
+    let observedNodes = new Set()
+    let observedAside = null
+    let onWindowResize = null
+    const rectCache = new WeakMap()
+    const ownerToken = {}
+    const body = doc?.body ?? null
+
+    function revokeCurrent() {
+      if (!currentObjectUrl) return
+      const stale = currentObjectUrl
+      currentObjectUrl = null
+      try {
+        urlApi?.revokeObjectURL?.(stale)
+      } catch {}
+    }
+
+    function applyBodyMode(mode, { objectUrl = null, posterUrl = null } = {}) {
+      currentMode = mode
+      if ((mode === 'snapshot' && objectUrl) || mode === 'fallback') {
+        activeBodyOwners.delete(ownerToken)
+        activeBodyOwners.set(ownerToken, { body, mode, objectUrl, posterUrl })
+        writeBodyGlass(body, mode, { objectUrl, posterUrl })
+        root?.setAttribute?.('data-kode-scene-glass', mode)
+        return
+      }
+      activeBodyOwners.delete(ownerToken)
+      root?.removeAttribute?.('data-kode-scene-glass')
+      const remaining = latestActiveOwnerForBody(body)
+      if (remaining) {
+        writeBodyGlass(body, remaining.mode, remaining)
+      } else {
+        writeBodyGlass(body, 'idle')
+      }
+    }
+
+    function observeAsideContainer() {
+      if (!root) return
+      const aside = root.querySelector?.('[data-chat-aside]') ?? null
+      if (aside === observedAside) return
+      asideObserver?.disconnect?.()
+      observedAside = aside
+      if (!aside) return
+      const MO = win?.MutationObserver ?? (typeof MutationObserver === 'function' ? MutationObserver : null)
+      if (typeof MO !== 'function') return
+      if (!asideObserver) {
+        asideObserver = new MO(() => {
+          scheduleSyncPanels()
+        })
+      }
+      try {
+        asideObserver.observe(aside, { childList: true, subtree: true })
+      } catch {}
+    }
+
+    function syncPanels() {
+      if (disposed || !root) return 0
+      observeAsideContainer()
+      const panels = queryDynamicPanels(doc)
+      if (resizeObserver) {
+        const nextSet = new Set([root, ...panels])
+        for (const node of observedNodes) {
+          if (!nextSet.has(node)) {
+            try { resizeObserver.unobserve(node) } catch {}
+          }
+        }
+        for (const node of nextSet) {
+          if (!observedNodes.has(node)) {
+            try { resizeObserver.observe(node) } catch {}
+          }
+        }
+        observedNodes = nextSet
+      }
+      return syncDynamicPanelOffsets(root, panels, rectCache, body)
+    }
+
+    function scheduleSyncPanels() {
+      if (disposed || !root) return
+      const raf = win?.requestAnimationFrame ?? (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null)
+      if (typeof raf !== 'function') {
+        syncPanels()
+        return
+      }
+      if (syncRafId) return
+      syncRafId = raf(() => {
+        syncRafId = 0
+        syncPanels()
+      })
+    }
+
+    async function captureFromSource(source, { posterUrl = null } = {}) {
+      if (disposed || !root) return { ok: false, reason: 'disposed' }
+      const myGen = ++generation
+      const rect = typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null
+      const width = rect?.width > 0 ? rect.width : (win?.innerWidth || 1280)
+      const height = rect?.height > 0 ? rect.height : (win?.innerHeight || 800)
+      const result = await capturePreblurredSnapshot({
+        source,
+        width,
+        height,
+        doc,
+        urlApi,
+        createCanvas,
+      })
+      if (disposed || myGen !== generation) {
+        if (result.ok && result.objectUrl) {
+          try { urlApi?.revokeObjectURL?.(result.objectUrl) } catch {}
+        }
+        return { ok: false, reason: 'stale' }
+      }
+      if (result.ok && result.objectUrl) {
+        revokeCurrent()
+        currentObjectUrl = result.objectUrl
+        applyBodyMode('snapshot', { objectUrl: result.objectUrl })
+        syncPanels()
+        return result
+      }
+      revokeCurrent()
+      applyBodyMode('fallback', { posterUrl })
+      syncPanels()
+      return result
+    }
+
+    function captureFromPosterUrl(posterUrl) {
+      if (disposed || !root) return Promise.resolve({ ok: false, reason: 'disposed' })
+      if (!posterUrl || typeof ImageCtor !== 'function') {
+        revokeCurrent()
+        applyBodyMode('fallback', { posterUrl })
+        syncPanels()
+        return Promise.resolve({ ok: false, reason: 'no-poster' })
+      }
+      const myGen = generation
+      return new Promise(resolve => {
+        const img = new ImageCtor()
+        try {
+          const base = win?.location?.href
+          if (base && new URL(posterUrl, base).origin !== new URL(base).origin) {
+            img.crossOrigin = 'anonymous'
+          }
+        } catch {}
+        img.decoding = 'async'
+        img.onload = () => {
+          if (disposed || myGen !== generation) {
+            resolve({ ok: false, reason: 'stale' })
+            return
+          }
+          void captureFromSource(img, { posterUrl }).then(resolve)
+        }
+        img.onerror = () => {
+          if (disposed || myGen !== generation) {
+            resolve({ ok: false, reason: 'stale' })
+            return
+          }
+          revokeCurrent()
+          applyBodyMode('fallback', { posterUrl })
+          syncPanels()
+          resolve({ ok: false, reason: 'poster-load-error' })
+        }
+        img.src = posterUrl
+      })
+    }
+
+    function capture({ video = null, posterUrl = null } = {}) {
+      if (disposed || !root) return Promise.resolve({ ok: false, reason: 'disposed' })
+      const videoReady = video && Number(video.readyState) >= 2 && Number(video.videoWidth) > 0 && Number(video.videoHeight) > 0
+      if (videoReady) {
+        return captureFromSource(video, { posterUrl })
+      }
+      return captureFromPosterUrl(posterUrl)
+    }
+
+    function installObservers(getCaptureInput) {
+      if (disposed || !root) return
+      const RO = win?.ResizeObserver ?? (typeof ResizeObserver === 'function' ? ResizeObserver : null)
+      if (typeof RO === 'function' && !resizeObserver) {
+        resizeObserver = new RO(() => {
+          scheduleSyncPanels()
+        })
+      }
+      const MO = win?.MutationObserver ?? (typeof MutationObserver === 'function' ? MutationObserver : null)
+      if (typeof MO === 'function' && !mutationObserver) {
+        mutationObserver = new MO(() => {
+          scheduleSyncPanels()
+        })
+        const frame = doc?.querySelector?.('[data-slot="root"] > [class$="_frame"]')
+        if (frame) {
+          mutationObserver.observe(frame, {
+            attributes: true,
+            attributeFilter: ['data-sidebar-collapsed', 'data-sidebar-drawer', 'style'],
+          })
+        }
+        // Watch only structural chrome containers (never chat message flow) so streaming never triggers panel sync.
+        const phase = root.closest?.('[data-phase]') ?? null
+        if (phase) {
+          mutationObserver.observe(phase, { childList: true })
+          const header = phase.querySelector?.('header[data-window-drag]') ?? null
+          if (header) mutationObserver.observe(header, { childList: true })
+        }
+        const scroller = root.querySelector?.('[data-conversation-scroll]') ?? null
+        if (scroller) mutationObserver.observe(scroller, { childList: true })
+        observeAsideContainer()
+      }
+      if (win && typeof win.addEventListener === 'function' && !onWindowResize) {
+        const setT = win.setTimeout?.bind(win) ?? setTimeout
+        const clearT = win.clearTimeout?.bind(win) ?? clearTimeout
+        onWindowResize = () => {
+          scheduleSyncPanels()
+          if (resizeTimer) clearT(resizeTimer)
+          resizeTimer = setT(() => {
+            resizeTimer = 0
+            if (disposed) return
+            const input = typeof getCaptureInput === 'function' ? getCaptureInput() : null
+            if (input) void capture(input)
+          }, resizeDebounceMs)
+        }
+        win.addEventListener('resize', onWindowResize, { passive: true })
+      }
+      syncPanels()
+    }
+
+    function dispose() {
+      if (disposed) return
+      disposed = true
+      generation += 1
+      if (syncRafId) {
+        const cancelRaf = win?.cancelAnimationFrame ?? (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : null)
+        cancelRaf?.(syncRafId)
+        syncRafId = 0
+      }
+      if (resizeTimer) {
+        const clearT = win?.clearTimeout?.bind(win) ?? clearTimeout
+        clearT(resizeTimer)
+        resizeTimer = 0
+      }
+      resizeObserver?.disconnect?.()
+      resizeObserver = null
+      observedNodes.clear()
+      mutationObserver?.disconnect?.()
+      mutationObserver = null
+      asideObserver?.disconnect?.()
+      asideObserver = null
+      observedAside = null
+      if (onWindowResize && win && typeof win.removeEventListener === 'function') {
+        win.removeEventListener('resize', onWindowResize)
+      }
+      onWindowResize = null
+      revokeCurrent()
+      root?.removeAttribute?.('data-kode-scene-glass')
+      const hadOwner = activeBodyOwners.delete(ownerToken)
+      if (hadOwner) {
+        const remaining = latestActiveOwnerForBody(body)
+        if (remaining) {
+          writeBodyGlass(body, remaining.mode, remaining)
+        } else {
+          writeBodyGlass(body, 'idle')
+        }
+      }
+    }
+
+    return {
+      capture,
+      captureFromSource,
+      captureFromPosterUrl,
+      syncPanels,
+      scheduleSyncPanels,
+      installObservers,
+      dispose,
+      getObjectUrl: () => currentObjectUrl,
+      getMode: () => currentMode,
+    }
+  }
+
+  return {
+    DYNAMIC_PANEL_SELECTORS,
+    computeCoverCrop,
+    computeSnapshotSize,
+    computePanelOffsetVars,
+    capturePreblurredSnapshot,
+    queryDynamicPanels,
+    syncDynamicPanelOffsets,
+    createController,
+  }
+}

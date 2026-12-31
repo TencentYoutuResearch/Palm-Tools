@@ -1273,11 +1273,9 @@
     const paHasScene = Boolean(!incognito && (paBgImage || paBgVideo))
     const paShowVideo = Boolean(paHasScene && paBgVideo && (paBgDisplay === 'motion' || !paBgImage))
     const paMotionActive = Boolean(paShowVideo && paBgDisplay === 'motion')
+    usePaBodySceneMotion(activeTab === 'chat' && paMotionActive)
     const botNameFor = task => botsSnap?.data?.bots?.find(bot => bot.id === task.bot)?.name ?? task.bot ?? paIdentity.name
-    const displayModelName = modelCatalog.options.find(opt => opt.id === (streamState.latestModel || effectiveModel))?.label
-      || streamState.latestModel
-      || effectiveModel
-      || ''
+    const displayModelName = modelCatalog.options.find(opt => opt.id === (streamState.latestModel || effectiveModel))?.label || streamState.latestModel || effectiveModel || ''
 
     const subject = { ...paAsPartnerSubject(paSummary), main_session_id: activePaSessionId || 'pa', privateChat: !!incognito,
       summary: { ...paSummary, state: paState ?? paSummary.state }, openBoard: () => setActiveTab('kode-bot-settings'), openInbox: () => setActiveTab('inbox'), commandPartner }

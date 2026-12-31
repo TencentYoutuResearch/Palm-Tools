@@ -668,6 +668,7 @@ test('P3: ConversationBackground sets data-kode-scene-motion only in active moti
   const bgSlice = between(appearanceSource, '  function ConversationBackground(', '  function ConversationSessionHost(')
   const hooks = createStrictHooksHarness()
   const attrs = new Map()
+  const bodyMotionCalls = []
   const styleProps = new Map()
   const rootEl = {
     ownerDocument: { readyState: 'complete', defaultView: null },
@@ -706,6 +707,7 @@ test('P3: ConversationBackground sets data-kode-scene-motion only in active moti
     localArtworkUrl: url => url,
     sceneBackgroundOptions: () => ({ width: 960, explicit: true }),
     BackgroundVideo: 'BackgroundVideo',
+    setBodySceneMotionActive: (owner, active) => { bodyMotionCalls.push([owner, active]) },
   }
   const ConversationBackground = evalWithScope(`${bgSlice}\nreturn ConversationBackground`, sandbox)
 
@@ -732,6 +734,7 @@ test('P3: ConversationBackground sets data-kode-scene-motion only in active moti
   assert.equal(attrs.has('data-kode-scene-motion'), true)
   hooks.unmount()
   assert.equal(attrs.has('data-kode-scene-motion'), false, 'unmount removes data-kode-scene-motion')
+  assert.equal(bodyMotionCalls.at(-1)?.[1], false, 'unmount clears body[data-kode-scene-motion] owner')
 
   // CSS rules downgrade backdrop-filter ONLY under [data-kode-scene-motion], leaving static rules untouched
   assert.match(stylesSource, /\.kode-goal-panel\{[^}]*backdrop-filter:var\(--dsw-menu-backdrop-filter\)/)
