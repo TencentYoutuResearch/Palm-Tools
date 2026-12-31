@@ -2010,3 +2010,38 @@ async fn pa_fleet_snapshot_is_read_only_and_hides_private_workspaces() {
         .json(&json!({"name":"pa_fleet_snapshot","arguments":{}})).send().await.unwrap();
     assert_eq!(denied.status(), reqwest::StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn lifecycle_owner_approval_allows_immediate_pa_dispatch() {
+    use crate::messaging::{bots, ext::proposals};
+    let s = unstarted_server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    s.hub.store.save_document(bots::DOCUMENT, 0, json!({"root":s._root.path().join("homes")})).unwrap();
+    let pa = "gui:provisioning-pa";
+    let publication = serde_json::from_value(json!({
+        "runtime":"gui","boot_id":BOOT,"sessions":[{"session_id":pa,"dto":{
+            "title":"PA","backend_key":"claude","status":"idle","native_process_id":std::process::id()
+        }}]
+    })).unwrap();
+    let result = s.ctx.runtimes.publish(&s.ctx, publication).unwrap();
+    let token = register(&s, pa);
+    s.hub.store.save_document("pa-local", 0, json!({
+        "pa_main_session_id":result["sessions"][0]["id"].as_u64().unwrap().to_string()
+    })).unwrap();
+    let proposal = proposals::team_propose(&s.hub, json!({
+        "evolution_action":"create_partner","name":"Reviewer","backend_key":"claude",
+        "persona":"Review changes","gap_reason":"No reviewer","evidence":"Backlog",
+        "idempotency_key":"provision","title":"Create reviewer"
+    })).unwrap();
+    proposals::review(&s.hub, proposal["task_id"].as_str().unwrap(), proposals::Review::Approve).unwrap();
+    let id = bots::roster(&s.hub).unwrap().1.bots[0].id.clone();
+    let response = reqwest::Client::new().post(format!("{}/api/v1/messaging/session-tools/call",s.url))
+        .bearer_auth(token).json(&json!({"name":"pa_partner_dispatch","arguments":{
+            "bot_id":id,"mode":"ask","message":"Review this change","idempotency_key":"first-ask",
+            "inject_taste_dod":false,"inject_memory":false
+        }})).send().await.unwrap();
+    assert!(response.status().is_success(),"{}",response.text().await.unwrap());
+    assert_eq!(recorded.lock().creates[0]["bot_runtime"]["botId"], id);
+    assert!(bots::resolve(&s.hub,&id).unwrap().0.main_session.is_some());
+}

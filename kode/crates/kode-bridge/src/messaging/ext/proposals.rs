@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 mod tuning;
+mod lifecycle;
+pub(super) mod skills;
 
 const DAY: u64 = 86_400_000;
 const WEEK: u64 = 7 * DAY;
@@ -303,17 +305,19 @@ enum Evolution {
         backend_key: Option<String>,
         tagline: Option<String>,
     },
-    CreatePartner {
-        name: String,
-        backend_key: String,
-        tagline: Option<String>,
-        model: Option<String>,
-        system_prompt: String,
-    },
+    CreatePartner(Value),
+    EquipPartner(Value),
+    ArchivePartner(Value),
 }
 
 pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
-    let evolution: Evolution = serde_json::from_value(args.clone()).map_err(|err| denied(err.to_string()))?;
+    let mut input = args.clone();
+    if matches!(args["evolution_action"].as_str(),Some("create_partner"|"equip_partner"|"archive_partner")) {
+        for key in ["title","evidence","idempotency_key","dedup_key","cooldown_ms"] {
+            input.as_object_mut().unwrap().remove(key);
+        }
+    }
+    let evolution: Evolution = serde_json::from_value(input).map_err(|err| denied(err.to_string()))?;
     let title = args["title"].as_str().filter(|s| !s.trim().is_empty() && s.chars().count() <= 200)
         .ok_or_else(|| denied("A title of up to 200 characters is required"))?;
     let key = args["idempotency_key"].as_str().filter(|key| crate::messaging::model::valid_id(key))
@@ -329,12 +333,8 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
         }
         Evolution::TunePartnerConfig { bot_id, .. } => Some(bot_id),
         Evolution::TuneDelegationRole(route) => route.bot_id.as_ref(),
-        Evolution::CreatePartner { name, backend_key, system_prompt, .. } => {
-            if name.trim().is_empty() || backend_key.trim().is_empty() || system_prompt.trim().is_empty() {
-                return Err(denied("Name, backend key and system prompt are required"));
-            }
-            None
-        }
+        Evolution::CreatePartner(_) => None,
+        Evolution::EquipPartner(v)|Evolution::ArchivePartner(v)=>match &v["bot_id"] { Value::String(id)=>Some(id),_=>None },
     };
     let id = format!("task-pa-{}", &super::store::digest(key)[..40]);
     let change = &evolution;
@@ -364,6 +364,18 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
     }
     let mut role = String::new();
     let high = match change {
+        Evolution::CreatePartner(_) | Evolution::EquipPartner(_) | Evolution::ArchivePartner(_) => {
+            if let Some(profile) = crate::messaging::pa_local::reflection_profile(hub) {
+                let public = args.to_string();
+                if profile.private_scopes.iter().any(|s| s.pa_private && !s.scope_id.is_empty()
+                    && public.contains(json!(s.scope_id).to_string().trim_matches('"'))) {
+                    return Err(denied("Private scope in proposal"));
+                }
+            }
+            let result = lifecycle::run(hub, &id, &evolution, false).map_err(|e| denied(e.to_string()))?;
+            if result["rejected"] == true { return Ok(result); }
+            result["high"] == true || evolution["delegation"].is_object()
+        }
         Evolution::TunePartnerConfig { .. } => tuning::partner(hub, &mut bot.clone(), change)?,
         Evolution::TuneDelegationRole(route) => {
             role = route.run(hub, None)?;
@@ -414,6 +426,11 @@ pub(super) fn revision_account(hub: &Hub, id: &str) -> Result<Option<[String; 3]
 }
 
 pub(super) fn save_revision(hub: &Hub, revision: &PaRevisionRecord) -> Result<()> {
+    save_with_schedules(hub, revision, None)
+}
+
+fn save_with_schedules(hub: &Hub, revision: &PaRevisionRecord,
+    schedules: Option<(&[super::store::WatchRecord], &[super::store::WatchRecord])>) -> Result<()> {
     let key = format!("{REVISION_PREFIX}{}", revision.revision_id);
     let previous = hub.ext.store.state(&key)?;
     let ctx = hub.ctx.upgrade();
@@ -445,7 +462,7 @@ pub(super) fn save_revision(hub: &Hub, revision: &PaRevisionRecord) -> Result<()
         }
     });
     super::super::pa_git_sync::changed(hub);
-    hub.ext.store.save_pa_revision(&key, &value, account.as_ref().zip(outgoing.as_ref()))?;
+    hub.ext.store.save_pa_revision(&key, &value, schedules, account.as_ref().zip(outgoing.as_ref()))?;
     if let Some(ctx) = ctx.filter(|_| outgoing.is_some()) {
         crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
     }
@@ -507,6 +524,7 @@ fn revert_locked(hub: &Hub, revision_id: &str) -> Result<PaRevisionRecord> {
     }
     let prior = revision.prior_value.clone().unwrap_or_default();
     match revision.kind.as_str() {
+        "create_partner"|"equip_partner"|"archive_partner"=>{lifecycle::revert(hub,&revision).map_err(|e|denied(e.to_string()))?;revision.lifecycle=PaRevisionLifecycle::Reverted;return Ok(revision)}
         "pa-file" => {
             let dir = super::super::pa_home::ensure_pa_home(hub)?;
             let name = revision.payload["name"]
@@ -609,13 +627,8 @@ fn revert_locked(hub: &Hub, revision_id: &str) -> Result<PaRevisionRecord> {
 fn apply_evolution(hub: &Hub, id: &str, evolution: Evolution) -> Result<()> {
 
     match evolution {
-        Evolution::CreatePartner { name, backend_key, tagline, model, system_prompt } => {
-            let bot_id = format!("pa-{}", &super::store::digest(id)[..24]);
-            let bot = serde_json::from_value(json!({
-                "name":name, "backend_key":backend_key,
-                "tagline":tagline, "model":model, "persona":system_prompt,
-            })).map_err(|err| denied(err.to_string()))?;
-            bots::create_for_evolution(hub, bot, &bot_id).map_err(|err| denied(err.to_string()))?;
+        ref change @ (Evolution::CreatePartner(_)|Evolution::EquipPartner(_)|Evolution::ArchivePartner(_)) => {
+            lifecycle::run(hub,id,&json!(change),true).map_err(|e|denied(e.to_string()))?;
         }
         Evolution::TuneDelegationRole(route) => { route.run(hub, Some(id))?; }
         ref change @ Evolution::TunePartnerConfig { ref bot_id, .. } => {

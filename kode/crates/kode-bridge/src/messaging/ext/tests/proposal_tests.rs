@@ -654,3 +654,84 @@ async fn degradation_claim_has_six_hour_cooldown() {
     assert!(!store.claim_degradation("route", 21_600_099).unwrap());
     assert!(store.claim_degradation("route", 21_600_100).unwrap());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn lifecycle_owner_approval_and_reverse_order_recovery() {
+    use crate::messaging::bots::{roster, DOCUMENT};
+    use proposals::{revert_revision, review, team_propose, Review::Approve};
+    use std::fs;
+    let s = server().await;
+    let h = &s.hub;
+    let root = s._root.path();
+    h.store
+        .save_document(DOCUMENT, 0, json!({"root":root.join("bots")}))
+        .unwrap();
+    proposals::skills::TEST_HOME.with(|v| v.replace(Some(root.into())));
+    for slug in ["review", "test"] {
+        let dir = root.join(".agents/skills").join(slug);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: Review\ndescription: Check\n---",
+        )
+        .unwrap();
+    }
+    let create = json!({"evolution_action":"create_partner","name":"Review","persona":"Check","backend_key":"claude",
+        "title":"Create","gap_reason":"New area","evidence":"Missing reviews","idempotency_key":"create",
+        "workspaces":[root],"skills":["review"],"permission_ceiling":"bypassPermissions","outbound":"direct",
+        "delegation":{"enabled":false,"roles":[]},
+        "schedules":[{"name":"Check","cron":"0 9 * * *","instructions":"Check changes"}]});
+    for slug in ["../bad", "missing"] {
+        let mut invalid = create.clone();
+        invalid["skills"] = json!([slug]);
+        assert!(team_propose(h, invalid).is_err());
+    }
+    let p = team_propose(h, create.clone()).unwrap();
+    assert_eq!(p["task"]["payload"]["proposal"]["risk"], "high");
+    let cid = p["task_id"].as_str().unwrap();
+    assert!(proposals::apply_review(h, cid, Approve, None, true).is_err());
+    review(h, cid, Approve).unwrap();
+    let (_, r) = roster(h).unwrap();
+    let b = &r.bots[0];
+    let home = b.home(&r.root());
+    assert!(home.join("AGENTS.md").is_file() && b.delegation.is_some());
+    let mut duplicate = create;
+    duplicate["name"] = json!("Review 2");
+    duplicate["idempotency_key"] = json!("dup");
+    assert_eq!(team_propose(h, duplicate).unwrap()["bot_id"], b.id);
+    let schedules = h.ext.store.watches().unwrap();
+    let e=team_propose(h,json!({"evolution_action":"equip_partner","bot_id":b.id,"title":"Equip","evidence":"Testing","idempotency_key":"equip",
+        "remove_skills":["review"],"add_skills":["test"],"remove_workspaces":[root],"remove_schedules":[schedules[0].id]})).unwrap();
+    let eid = e["task_id"].as_str().unwrap();
+    review(h, eid, Approve).unwrap();
+    assert!(h.ext.store.watches().unwrap().is_empty());
+    for cli in [".claude", ".agents", ".cursor", ".codebuddy"] {
+        assert!(home.join(cli).join("skills/test").is_symlink());
+        assert!(!home.join(cli).join("skills/review").exists());
+    }
+    revert_revision(h, eid).unwrap();
+    assert_eq!(h.ext.store.watches().unwrap(), schedules);
+    assert_eq!(roster(h).unwrap().1.bots[0], *b);
+    fs::write(home.join("MEMORY.md"), "keep").unwrap();
+    let mut task = h.ext.store.task(eid).unwrap().unwrap();
+    task.id = "task-lifecycle-busy".into();
+    task.kind = "task".into();
+    task.status = "in_progress".into();
+    task.closed = None;
+    h.ext.store.save_task(&task).unwrap();
+    assert!(team_propose(h,json!({"evolution_action":"archive_partner","bot_id":b.id,"title":"Archive","evidence":"Busy","idempotency_key":"busy"})).is_err());
+    task.status = "done".into();
+    task.closed = Some(crate::now_ms());
+    h.ext.store.save_task(&task).unwrap();
+    let a=team_propose(h,json!({"evolution_action":"archive_partner","bot_ids":[b.id],"title":"Archive","evidence":"Idle","idempotency_key":"archive"})).unwrap();
+    let aid = a["task_id"].as_str().unwrap();
+    review(h, aid, Approve).unwrap();
+    assert!(roster(h).unwrap().1.bots.is_empty());
+    assert!(!h.ext.store.watches().unwrap()[0].enabled);
+    revert_revision(h, aid).unwrap();
+    assert_eq!(roster(h).unwrap().1.bots[0], *b);
+    revert_revision(h, cid).unwrap();
+    assert!(roster(h).unwrap().1.bots.is_empty());
+    assert_eq!(fs::read_to_string(home.join("MEMORY.md")).unwrap(), "keep");
+}

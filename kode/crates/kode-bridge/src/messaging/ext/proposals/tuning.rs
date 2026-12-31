@@ -26,7 +26,7 @@ fn effort(raw: &str) -> Result<Option<String>> {
     }
 }
 
-fn validate_effort(hub: &Hub, key: &str, model: Option<&str>, effort: Option<&str>) -> Result<()> {
+pub(super) fn validate_effort(hub: &Hub, key: &str, model: Option<&str>, effort: Option<&str>) -> Result<()> {
     if let (Some(model), Some(value)) = (model, effort) {
         let catalog = hub
             .ctx

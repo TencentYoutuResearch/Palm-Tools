@@ -64,6 +64,8 @@
     evolve_partner_memory: '伙伴记忆进化',
     tune_partner_config: '伙伴配置调优',
     create_partner: '新建伙伴提案',
+    equip_partner: '增强伙伴能力',
+    archive_partner: '归档伙伴',
     verification_dod: '验证规则补丁',
     delegation_route_revision: '路由规则修订',
     evolution_revert_or_tune: '进化回滚 / 调优',
@@ -2609,7 +2611,16 @@
     const evolution = inner?.evolution && typeof inner.evolution === 'object' ? inner.evolution : null
     if (evolution) {
       const rows = []
-      if (evolution.action) rows.push({ key: 'action', value: String(evolution.action) })
+      if (evolution.evolution_action || evolution.action) rows.push({ key: 'action', value: String(evolution.evolution_action || evolution.action) })
+      if (['create_partner', 'equip_partner', 'archive_partner'].includes(evolution.evolution_action)) {
+        rows.push({ key: 'approval', value: inner.risk === 'high' ? 'L3' : 'L2' })
+        for (const key of ['gap_reason', 'allow_overlap', 'bot_ids', 'backend_key', 'reasoning_effort', 'persona', 'system_prompt',
+          'permission_ceiling', 'outbound', 'delegation', 'workspaces', 'skills', 'schedules', 'add_workspaces', 'remove_workspaces',
+          'add_skills', 'remove_skills', 'upsert_schedules', 'remove_schedules']) {
+          const value = evolution[key]
+          if (value != null) rows.push({ key, value: typeof value === 'string' ? value : JSON.stringify(value) })
+        }
+      }
       if (evolution.bot_id || evolution.name) rows.push({ key: 'partner', value: String(evolution.name || evolution.bot_id) })
       if (evolution.model) rows.push({ key: 'model', value: String(evolution.model) })
       if (evolution.tagline || evolution.summary) rows.push({ key: 'summary', value: String(evolution.tagline || evolution.summary) })

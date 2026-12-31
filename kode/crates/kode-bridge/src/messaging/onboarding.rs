@@ -3,6 +3,14 @@ use super::{agent_authority, bots, delegation_roles as roles, workspaces, Hub};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 
+pub(super) const MODES: &[&str] = &["office","code","game","video"];
+pub(super) fn role_templates() -> Vec<Value> {
+    MODES.iter().flat_map(|mode| (0..3).map(move |slot| {
+        json!({"id":format!("setup-{mode}-{slot}"),"mode":mode,
+            "role":if slot==2 {"coordinator"} else {"specialist"},
+            "delegates_to":if slot==2 {vec![format!("setup-{mode}-0"),format!("setup-{mode}-1")]} else {vec![]}})
+    })).collect()
+}
 const KEY: &str = "onboarding";
 
 pub(super) fn run(hub: &Hub, body: Value) -> Result<Value> {
@@ -31,7 +39,7 @@ pub(super) fn run(hub: &Hub, body: Value) -> Result<Value> {
         );
         let mode = body["mode"].as_str().context("missing mode")?;
         ensure!(
-            matches!(mode, "office" | "code" | "game" | "video"),
+            MODES.contains(&mode),
             "invalid mode"
         );
         let members = body["members"]

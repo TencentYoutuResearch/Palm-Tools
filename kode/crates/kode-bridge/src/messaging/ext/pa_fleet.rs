@@ -313,6 +313,11 @@ pub(super) async fn snapshot(
         }
     }
     Ok(json!({
+        "available_skills": super::proposals::skills::available(),
+        "role_templates": crate::messaging::onboarding::role_templates(),
+        "fleet_hygiene":{"orphan_directories":std::fs::read_dir(roster.root()).into_iter().flatten().flatten()
+            .filter(|e|e.file_type().is_ok_and(|t|t.is_dir()) && e.file_name().to_string_lossy().starts_with("bot_")
+                && !roster.bots.iter().any(|b|b.id==e.file_name().to_string_lossy())).count()},
         "degraded_routes": degraded,
         "generated_at_ms": crate::now_ms(),
         "node_id": hub.node_id(),
