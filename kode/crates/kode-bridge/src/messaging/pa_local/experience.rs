@@ -49,6 +49,7 @@ pub(crate) async fn incognito(
     PRIVATE_DIRS.write().insert(dto.id, dir);
     Ok(Json(
         json!({"incognito_session_id":dto.id.to_string(),"backend_key":dto.backend_key,
+        "pa_incognito":true, "incognito_runtime_session_id":format!("kode:runtime:gui:{}", dto.id),
         "model":dto.model,"reasoning_effort":dto.reasoning_effort}),
     ))
 }
@@ -361,6 +362,7 @@ mod tests {
         save(&hub.store, 0, &state).unwrap();
         let _privacy_guard = INCOGNITO_TEST_LOCK.lock().await;
         register_incognito(id, Some("incog-uuid"));
+        assert!(is_incognito(&format!("kode:runtime:gui:{id}")));
         assert!(private_host_session(&hub, &["incog-uuid".into()], ""));
         observe(&hub, &ctx);
         for kind in ["message", "session.turn_finished"] {

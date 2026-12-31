@@ -8,6 +8,7 @@ import { promisify } from 'node:util'
 import { headlessArgs, resolveChrome } from './headless-chrome.js'
 
 const source = await readFile(new URL('../src/agent-client/pa-cockpit.js', import.meta.url), 'utf8')
+const partnerSource = await readFile(new URL('../src/agent-client/pa-partner.js', import.meta.url), 'utf8')
 const apiSource = await readFile(new URL('../src/pa-api.js', import.meta.url), 'utf8')
 const messagesTable = JSON.parse(await readFile(new URL('../locale/table/messages.json', import.meta.url), 'utf8'))
 
@@ -91,7 +92,7 @@ test('Partner Board prefers readable local and remote names and shortens missing
   assert.equal(display({ label: 'Lab' }), 'Lab')
   assert.equal(display({ device_name: device_id, label: ' ', hostname: 'worker' }), 'worker')
   assert.equal(display({}), 'e79b7fa2…')
-  assert.ok(source.includes("h('strong', null, paDeviceDisplayName(device))"))
+  assert.ok(partnerSource.includes("paDeviceDisplayName(device)"))
 })
 
 test('PA defines Plan A top tabs, Icon 1 starburst double-ring, 8 taste slots, and 5 proposal actions', () => {
@@ -152,8 +153,8 @@ test('PA pending badge total merges PA and local inbox tasks, and profile/review
 
 test('ordinary and bot sessions have no privacy controls while PA retains incognito', async () => {
   const panel = await readFile(new URL('../src/agent-client/session-panel.js', import.meta.url), 'utf8')
-  assert.match(panel, /id: 'kode-pa-privacy'[\s\S]*SessionPaPrivacySection/)
-  assert.match(source, /function SessionPaPrivacySection[\s\S]*?if \(!sessionId \|\| !isPaSession \|\| unavailable\) return null/)
+  assert.doesNotMatch(panel, /CARD_SECTIONS, id: 'kode-pa-privacy'/)
+  assert.match(panel, /id: 'kode-pa-privacy'.*SessionPaPrivacyAction/)
   assert.match(source, /kode-pa-incognito-btn/)
 })
 
@@ -724,11 +725,11 @@ test('incognito keeps the main draft separate and busy Enter preserves IME handl
   assert.match(source, /mainDraft.current = \{ draft, messages: localMessages/)
   assert.match(source, /setDraft\(saved\?\.draft/)
   assert.doesNotMatch(source, /kode-pa-new-topic-btn|rotatePaThread/)
-  assert.match(source, /IconEyeOffOutlineRegular, { size: 12 }\), kodeT\('无痕中'\)/)
+  assert.match(partnerSource, /IconEyeOffOutlineRegular, { size: 16 }/)
   assert.match(source, /composerShouldSubmitOnEnter\(event, composition\)[\s\S]{0,450}event.metaKey \|\| event.ctrlKey/)
   for (const mode of ['queue', 'steer']) assert.equal(mod.buildPaMessageRequest({ text: 'ok', clientMsgId: '1', mode }).mode, mode)
-  assert.match(source, /incognito \? kodeT\('退出无痕'\) : kodeT\('无痕会话'\)/)
-  assert.match(source, /paSvgIcon\(\['M3 12\.5h18'[\s\S]*?\], 14, 1\.5\)/)
+  assert.match(partnerSource, /'aria-pressed': bot.privateChat/)
+  assert.match(source, /if \(incognito\) return ''/)
   assert.match(source, /退出无痕会话并返回主线（临时记录将被清除）/)
   assert.doesNotMatch(source, /kodeT\('回到主线'\)/)
   assert.match(source, /h\(DisclosureRow, [\s\S]{0,240}onToggle: \(\) => setOpen/)
@@ -830,11 +831,8 @@ test('isPaConversationSession restricts privacy controls strictly to PA sessions
     { scope_kind: 'session', scope_id: '42', pa_private: false },
   ])
 
-  // Incognito is inherently locked ON without touching /profile, and SessionPaPrivacySection uses regular 1px shield icon
   assert.match(source, /const isIncognito = sessionKind === 'incognito'/)
-  assert.match(source, /if \(!sessionId \|\| sessionKind !== 'main' \|\| busy \|\| snap\.unavailable\) return/)
-  assert.match(source, /IconShieldOutlineRegular/)
-  assert.match(source, /function SessionPaPrivacySection\(\{ sessionId, sessions \}\) \{[\s\S]*?detailInteractive: true/)
+  assert.doesNotMatch(source.slice(source.indexOf('  function useSessionPaPrivacy')), /buildPrivateScopeUpdate/)
 })
 
 test('PA privacy SessionPanelRow and topbar incognito button align icon, label, and switch with sibling SessionPanelRow geometry', { skip: !chrome }, async () => {
@@ -953,12 +951,11 @@ test('injected PA messages never show as work', () => {
 test('chat omits duplicate bars while offline status, Inbox badge and Partner actions remain', () => {
   assert.doesNotMatch(source, /kode-pa-inbox-dock|kode-pa-inflight-bar|PaInboxDock|data-pa-inflight/)
   assert.match(source, /paOfflineQueueCount\(paState\) > 0 && h\('small', { role: 'status' }/)
-  assert.match(source, /tab.id === 'inbox' && totalPendingCount > 0 .*kode-pa-tab-count/)
+  assert.match(source, /kodeT\('收件箱'\), ' · ', totalPendingCount/)
   assert.match(source, /h\(UnifiedActivityFeed, { embedded: true/)
   assert.doesNotMatch(source, /kode-pa-context-strip|function renderInboxCard/)
-  const partners = source.slice(source.indexOf("activeTab === 'partners' && h('section'"))
-  assert.match(partners, /partners.map[\s\S]*commandPartner\(partner.name, device.device_id\)/)
-  assert.match(partners, /tasks.map[\s\S]*setTargetDevice\(device.device_id\)\s+setActiveTab\('chat'\)/)
+  assert.match(partnerSource, /commandPartner\(partner.name, device.targetId/)
+  assert.match(partnerSource, /openRemoteDeviceSession\(host, session/)
   assert.doesNotMatch(source, /querySelectorAll\('\.kode-pa-action-card'/)
 })
 
@@ -1161,6 +1158,34 @@ test('PA 24h collaboration timeline keeps terminal states, dedupes and stays bou
   assert.equal(mod.paCollabKindLabel({ kind: 'delivery_review', state: 'returned' }), '初审打回')
   assert.equal(mod.paCollabKindLabel({ kind: 'orchestration_nudge', mode: 'reassign' }), '已改派')
   assert.deepEqual(mod.collectPaCollabTimeline({}), [], 'old servers without recent_collabs give zero occupancy')
-  assert.ok(source.includes("className: 'kode-pa-collab-strip'"))
-  assert.ok(source.includes('className: \'kode-pa-partner-collab\''))
+  assert.doesNotMatch(source, /h\(PaCollabStrip/)
+  assert.match(partnerSource, /h\(PanelFilterBoard/)
+})
+
+test('PA groups dispatch completion with the original task after sorting and keeps the complete title', () => {
+  const title = '协同记录'.repeat(38)
+  const id = 'task-' + 'f'.repeat(32)
+  const rows = mod.collectPaCollabTimeline({ recent_collabs: [
+    { id: 'old', task_id: id, dispatch_id: 'd', summary: '请只读核对：' + title, updated_at_ms: 1 },
+    { id: 'new', dispatch_id: 'd', summary: '请只读核对：' + title + id, updated_at_ms: 3 },
+    { id: 'other', task_id: 'other', task_title: 'B', updated_at_ms: 2 },
+  ] }, 10)
+  assert.deepEqual(rows.map(row => row.id), ['new', 'other'])
+  assert.equal(rows[0].summary, title)
+  assert.equal(rows[0].history[0].id, 'old')
+  assert.equal(rows[1].summary, 'B')
+})
+
+test('relay peers use the configured PA avatar for runtime aliases and remote PA rows', () => {
+  const parts = (start, end) => messaging.slice(messaging.indexOf('  function ' + start), messaging.indexOf('  function ' + end))
+  const resolve = new Function('paAsPartnerSubject', 'resolvePaSessionAliases',
+    parts('resolvePeerHostScope', 'matchesSessionTreeChild') + parts('isPaPeerSession', 'renderRelayPeerAvatar') + 'return resolveRelayPeerAvatar')(
+    summary => ({ ...summary.config, kind: 'pa' }), mod.resolvePaSessionAliases)
+  const paSummary = { config: { name: '智姬', avatar: 'gallery/Kode娘' }, state: { pa_state: { runtime_session_id: 'pa-live' } } }
+  for (const [sessionId, row] of [['pa-live', {}], ['other', { pa_main: true }], ['peer', { delegation_chain: ['pa'] }]]) {
+    const names = { sessions: [{ address: { node_id: 'remote:studio', session_id: sessionId }, ...row }] }
+    const result = resolve({ sessionId, nodeId: 'remote:studio', names, paSummary })
+    assert.equal(result.kind, 'bot')
+    assert.equal(result.bot.avatar, paSummary.config.avatar)
+  }
 })

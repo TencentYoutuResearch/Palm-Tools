@@ -204,6 +204,7 @@ function buildPaBotHarness(overrides = {}) {
         this.detail = init?.detail
       }
     },
+    paMainRuntime: () => null,
     openPaPage: () => { openPaCalls++ },
     transport: null,
     fetchHost: async () => ({ ok: true, status: 200, json: async () => ({}) }),

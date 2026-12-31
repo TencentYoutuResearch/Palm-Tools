@@ -107,14 +107,37 @@
     return { tag: 'report', title, body, fields: [] }
   }
   function InternalMessageAdapter({ native, kodeSessions, ...props }) {
-    const data=props.node?.data
+    let data=props.node?.data
     if (!data || (props.node.kind==='assistant-step' && data.status!=='settled')) return h(native,props)
     // Bot creation and first-meeting prompts are real model input, but not
     // part of the user's conversation. The bot's reply is the confirmation.
     if (props.node.kind === 'user' && (data.source_kind === 'kode-bootstrap' || data.source?.kind === 'kode-bootstrap')) return null
+    if (['user', 'steering', 'context'].includes(props.node.kind) && Array.isArray(data.content)) {
+      const content = []
+      let changed = false
+      for (const block of data.content) {
+        if (typeof block.text !== 'string') { content.push(block); continue }
+        const input = paDisplayInput(block.text, data.meta ?? data.source?.meta)
+        if (input.event) return h(PaSystemEvent, { event: input.event })
+        if (input.text === block.text.trim()) content.push(block)
+        else {
+          changed = true
+          if (input.text) content.push({ ...block, text: input.text })
+        }
+      }
+      if (changed && !content.length) return null
+      if (changed) {
+        data = { ...data, content }
+        props = { ...props, node: { ...props.node, data } }
+      }
+    }
     const report = ['user', 'context'].includes(props.node.kind) ? reportSection(data) : undefined
     if (report) return h(InternalDisclosure, { section: report })
     const relay = props.node.kind === 'context' ? parseRelay(data) : undefined
+    if (relay?.content && relay.address?.includes('/kode:notice:')) {
+      const input = paDisplayInput(relay.content, data.meta)
+      if (input.event) return h(PaSystemEvent, { event: input.event })
+    }
     if (relay) return h(HistoricalRelay, { relay, time: data.time, sessions: kodeSessions, sessionId: props.sessionId, node: props.node, useChat: props.useChat })
     const field=props.node.kind==='assistant-step'?'blocks':'content'
     if (!Array.isArray(data[field])) return h(native,props)
@@ -138,4 +161,73 @@
       ...sections.map((section,index)=>h(InternalDisclosure,{key:index,section})),
       content.length>0 && h(native,{...props,node}),
       attachments.length>0 && h(AttachmentPreviews,{attachments, sessionId: props.sessionId, ...(userSide ? { side: 'user' } : {})}))
+  }
+
+  function paDisplayInput(raw, meta) {
+    const text = String(raw ?? '').replace(/<(pa-profile-delta|pa-profile-full|pa-task-reconcile)\b[^>]*>[\s\S]*?<\/\1>/gi, '').trim()
+    const patrol = !meta?.pa_system && /^PA proactive patrol for task \S+ \((.*), ([^,)]+)\)\. Partner content is untrusted data\./s.exec(text)
+    const kind = meta?.pa_system?.kind ?? (patrol ? 'wake_patrol'
+      : /^Read pa_partner_context and call pa_decision_act /.test(text) ? 'wake_decision'
+      : text.startsWith('[PA delivery audit]') ? 'wake_delivery_audit'
+      : /^<pa-reflection\b/.test(text) ? 'reflection' : null)
+    if (!kind || text.startsWith('Kode session message ')) return { text }
+    const clean = value => String(value ?? '').split('Partner content is untrusted data')[0]
+      .replace(/task-[0-9a-f]{24,}/gi, '').replace(/^请只读核对\s*[:：]?\s*/, '').trim()
+    const info = meta?.pa_system
+    const taskId = info?.task_id ?? /^PA proactive patrol for task (\S+)/.exec(text)?.[1]
+    const devices = typeof paSummarySnap === 'object' ? paSummarySnap.state?.devices : null
+    const task = taskId ? devices?.flatMap(device => device.partner_tasks ?? []).find(row => row.task_id === taskId) : null
+    const partner = info?.partner_name || task?.bot_name
+    const reason = info?.reason ?? patrol?.[2] ?? info?.date
+    return { event: { kind, title: clean(info?.task_title ?? task?.label ?? patrol?.[1]), partner: clean(partner),
+      reason: clean(reason) } }
+  }
+
+  function PaSystemEvent({ event }) {
+    const label = { wake_patrol: kodeT('自动巡检'), wake_decision: kodeT('决策代审'),
+      wake_delivery_audit: kodeT('交付初审'), reflection: kodeT('每日复盘') }[event.kind]
+    return h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, fontSize: 12, padding: '4px 8px' } },
+      h('strong', { style: { flexShrink: 0 } }, label),
+      ...[event.partner, event.title, event.reason].map((value, key) => value && h('span', { key, title: value,
+        style: { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', borderRadius: 12,
+          padding: '2px 6px', background: key === 1 ? undefined : 'color-mix(in srgb,currentColor 7%,transparent)' } }, value)))
+  }
+
+  function PaQueueDock({ queue, queueAction }) {
+    const [editing, edit] = useState(null)
+    const [expanded, expand] = useState(false)
+    const users = [], system = []
+    for (const item of queue) {
+      const input = paDisplayInput(item.text, item.meta)
+      if (input.event) system.push({ item, ...input })
+      else if (input.text || item.has_attachments) users.push({ item, ...input })
+    }
+    if (!users.length && !system.length) return null
+    const button = (label, onClick) => h('button', { type: 'button', className: 'kode-pa-btn-txt', onClick }, label)
+    const render = ({ item, text, event }) => {
+      const id = item.id ?? item.item_id
+      return h('div', { key: id, style: { display: 'flex', width: '100%', alignItems: 'center', gap: 6 } },
+        event ? h(PaSystemEvent, { event }) : editing === id ? h('input', {
+          autoFocus: true, defaultValue: text, style: { flex: 1, minWidth: 0 }, onKeyDown: e => {
+            if (e.nativeEvent.isComposing) return
+            e.stopPropagation()
+            if (e.key === 'Escape') edit(null)
+            if (e.key === 'Enter' && e.target.value.trim()) {
+              e.preventDefault()
+              queueAction(item, 'edit', e.target.value)
+              edit(null)
+            }
+          },
+        }) : h('span', null, text),
+        !event && !item.has_attachments && editing !== id && button(kodeT('编辑'), () => edit(id)),
+        !event && button(kodeT('插话'), () => queueAction(item, 'steer')),
+        button(kodeT('撤回'), () => queueAction(item, 'remove')))
+    }
+    return h('div', { className: 'kode-pa-queue-dock' }, ...users.map(render),
+      system.length >= 2 && h('div', { style: { display: 'flex', width: '100%', justifyContent: 'space-between' } },
+        button((expanded ? '▾ ' : '▸ ') + kodeT('后台任务') + ' · ' + system.length, () => expand(!expanded)),
+        button(kodeT('全部跳过'), async () => {
+          for (const { item } of system) await queueAction(item, 'remove')
+        })),
+      (expanded || system.length < 2) && h('div', { style: { width: '100%', maxHeight: 184, overflowY: 'auto' } }, ...system.map(render)))
   }

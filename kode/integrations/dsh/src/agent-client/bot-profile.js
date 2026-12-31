@@ -1230,9 +1230,10 @@
     const catalog = useSessionCatalog()
     const links = useSessionTreeLinks()
     const lastPartner = useRef(null)
-    const matched = sessionId && botOfSession(data, sessionId, catalog, links)
+    const pa = typeof usePaPartner === 'function' ? usePaPartner(sessionId, catalog) : null
+    const matched = pa ?? (sessionId && botOfSession(data, sessionId, catalog, links))
     const local = (transport?.current ?? 'local') === 'local'
-    const eligible = local && Boolean(sessionId && (matched ||
+    const eligible = local && !pa?.privateChat && Boolean(sessionId && (matched ||
       pendingBotSettings?.sessionId === sessionId ||
       (data?.partial && lastPartner.current === sessionId)))
     useEffect(() => {
@@ -1270,7 +1271,8 @@
     const links = useSessionTreeLinks()
     const lastPartnerBot = useRef(null)
     const local = (transport?.current ?? 'local') === 'local'
-    const matched = props.sessionId && botOfSession(data, props.sessionId, catalog, links)
+    const pa = typeof usePaPartner === 'function' ? usePaPartner(props.sessionId, catalog) : null
+    const matched = pa ?? (props.sessionId && botOfSession(data, props.sessionId, catalog, links))
     const pendingBot = !matched && props.sessionId && pendingBotSettings?.sessionId === props.sessionId && pendingBotSettings?.botId
       ? (data?.bots ?? []).find(row => row.id === pendingBotSettings.botId)
       : undefined
@@ -3195,7 +3197,9 @@
   }
   // Single unified partner settings page (Proposal A): lives inside the conversation's 设置 tab.
   function BotSettingsPage({ bot, data, initialTab = 'identity', requestSeq = 0, ui, onClose, onDeleted, slots, renderFactorySlot }) {
-    const requestedTab = normalizeBotSettingsTab(initialTab)
+    const subjectAdapter = bot.kind === 'pa' ? PaSettingsPane : null
+    const settingsTabs = subjectAdapter ? [['board', kodeT('伙伴看板')], ...BOT_SETTINGS_TABS.filter(([id]) => id !== 'channels')] : BOT_SETTINGS_TABS
+    const requestedTab = subjectAdapter && initialTab === 'board' ? 'board' : normalizeBotSettingsTab(initialTab)
     const [tab, setTab] = useState(requestedTab)
     const [draft, setDraft] = useState(() => ({ ...bot })), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState(''), [confirmDelete, setConfirmDelete] = useState(false)
     const errorScope = useRef(0)
@@ -3204,7 +3208,7 @@
     const closeSettings = () => { clearError(); onClose?.() }
     useEffect(() => { setDraft({ ...bot }); setConfirmDelete(false) }, [bot.id])
     useEffect(() => { selectTab(requestedTab) }, [bot.id, requestedTab, requestSeq])
-    const editable = ['identity', 'appearance', 'runtime', 'delegation', 'memory'].includes(tab)
+    const editable = !subjectAdapter && ['identity', 'appearance', 'runtime', 'delegation', 'memory'].includes(tab)
     const workspaceBaseline = useRef(bot.workspaces)
     const workspaceKey = JSON.stringify(bot.workspaces ?? [])
     useEffect(() => {
@@ -3278,7 +3282,7 @@
     if (draft.backend_key && !agents.some(agent => agent.value === draft.backend_key)) agents.push({ value: draft.backend_key, label: kodeT('{name}（此电脑不可用）', { name: draft.backend_key }) })
     const appearanceDraft = { ...draft, agent_type: data.agents.find(agent => agent.backend_key === draft.backend_key)?.type ?? draft.agent_type }
     const agentLabel = data.agents.find(agent => agent.backend_key === draft.backend_key)?.name ?? bot.agent ?? draft.backend_key
-    const body = tab === 'identity' ? h(React.Fragment, null,
+    const body = subjectAdapter ? h(subjectAdapter, { tab, bot, data }) : tab === 'identity' ? h(React.Fragment, null,
       h('div', { className: 'kode-settings-group' },
         h('div', { className: 'kode-settings-group-head' },
           h('h3', { className: 'kode-settings-group-title' }, '基本身份')),
@@ -3488,13 +3492,13 @@
               h(Button, { size: 'sm', variant: 'primary', disabled: busy || !dirty || !draft.name?.trim() || !draft.backend_key, onClick: () => void save() }, busy ? '保存中…' : '保存更改')))),
       h('div', { className: 'kode-settings-nav-row' },
         h('nav', { className: 'kode-settings-nav kode-bot-settings-nav', 'aria-label': '设置分类' },
-          ...BOT_SETTINGS_TABS.map(([id, label]) => h('button', { key: id, type: 'button', 'aria-current': tab === id ? 'page' : undefined, onClick: () => selectTab(id) },
+          ...settingsTabs.map(([id, label]) => h('button', { key: id, type: 'button', 'aria-current': tab === id ? 'page' : undefined, onClick: () => selectTab(id) },
             label,
             id === 'skills' && botCapabilityCount ? h('span', { className: 'kode-bot-nav-count' }, botCapabilityCount)
               : id === 'routines' && openTasks ? h('span', { className: 'kode-bot-nav-count' }, openTasks)
                 : id === 'channels' && activeConnectors ? h('span', { className: 'kode-bot-nav-count' }, activeConnectors)
                   : id === 'delegation' && bot.delegation?.roles?.length ? h('span', { className: 'kode-bot-nav-count' }, bot.delegation.roles.length) : null)))),
-      h('section', { className: 'kode-settings-section kode-bot-settings-pane', 'aria-label': BOT_SETTINGS_TABS.find(([id]) => id === tab)?.[1] ?? '伙伴设置' },
+      h('section', { className: 'kode-settings-section kode-bot-settings-pane', 'aria-label': settingsTabs.find(([id]) => id === tab)?.[1] ?? '伙伴设置' },
         body,
         notice && h('p', { className: 'kode-config-note', role: 'status' }, notice),
         h(Failure, { text: error })))
@@ -3504,13 +3508,14 @@
     const { data, error } = useBots()
     const byId = useSessionCatalog()
     const links = useSessionTreeLinks()
-    const matchedBot = botOfSession(data, sessionId, byId, links)
+    const pa = typeof usePaPartner === 'function' ? usePaPartner(sessionId, byId) : null
+    const matchedBot = pa ?? (botOfSession(data, sessionId, byId, links))
     const fallbackBot = !matchedBot && pendingBotSettings?.sessionId === sessionId && pendingBotSettings?.botId
       ? (data?.bots ?? []).find(row => row.id === pendingBotSettings.botId)
       : undefined
     const bot = matchedBot ?? fallbackBot
     const [route, setRoute] = useState(() => (pendingBotSettings?.sessionId === sessionId)
-      ? { tab: pendingBotSettings.tab, seq: pendingBotSettings.seq } : { tab: 'identity', seq: 0 })
+      ? { tab: pendingBotSettings.tab, seq: pendingBotSettings.seq } : { tab: pa ? 'board' : 'identity', seq: 0 })
     useEffect(() => {
       const sync = () => {
         if (!pendingBotSettings || !bot?.id) return
@@ -3532,7 +3537,7 @@
     }, [viewRequest?.focus?.tab, viewRequest?.focus?.seq])
     if (!bot) return error ? h('div', { className: 'kode-settings-main kode-bot-settings-view' }, h(Failure, { text: error })) : null
     return h('div', { className: 'kode-settings-main kode-bot-settings-view' },
-      h(BotSettingsPage, { key: bot.id, bot, data, initialTab: route.tab, requestSeq: route.seq, ui: () => avatarContext?.get?.('uiWorkspace'), slots: avatarContext?.slots, renderFactorySlot }))
+      h(BotSettingsPage, { key: bot.id, bot, data: data ?? { agents: [], bots: [] }, initialTab: route.tab, requestSeq: route.seq, ui: () => avatarContext?.get?.('uiWorkspace'), slots: avatarContext?.slots, renderFactorySlot }))
   }
   // Where bots without a chosen workspace keep their own folder.
   function BotsRoot({ data, busy, act }) {
