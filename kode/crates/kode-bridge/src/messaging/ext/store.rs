@@ -704,6 +704,7 @@ const TASK_SELECT: &str = "SELECT id,bot,kind,title,detail,status,reason,payload
 #[derive(serde::Serialize)]
 pub(super) struct OpenTaskSummary {
     id: String,
+    short_id: String,
     title: String,
     status: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -876,8 +877,10 @@ impl Store {
             } else {
                 String::new()
             };
+            let id: String = row.get(0)?;
             Ok(OpenTaskSummary {
-                id: row.get(0)?,
+                short_id: super::tasks::short_id(&id),
+                id,
                 title: compact_task_text(&title, 100),
                 status,
                 wait_reason,
@@ -904,6 +907,19 @@ impl Store {
         ))?;
         let rows = stmt.query_map(params![since, until], task_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(super) fn scan_task_ids(&self, mut visit: impl FnMut(String, String, String, bool)) -> Result<()> {
+        let db = self.db.lock();
+        let mut stmt = db.prepare_cached(
+            "SELECT id, bot, title, closed IS NULL AND status NOT IN ('done','cancelled')
+             FROM bot_tasks ORDER BY id",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            visit(row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+        }
+        Ok(())
     }
 
     pub fn tasks(&self, bot: Option<&str>, closed_since: u64) -> Result<Vec<TaskRecord>> {

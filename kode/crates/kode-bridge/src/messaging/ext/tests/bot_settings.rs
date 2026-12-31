@@ -84,9 +84,9 @@ async fn session_policy_summarizes_only_recent_open_tasks_for_the_session_bot() 
     let ids: Vec<_> = tasks.iter().map(|task| task["id"].as_str().unwrap()).collect();
     assert_eq!(ids, (1..=12).rev().map(|i| format!("open-{i}")).collect::<Vec<_>>());
     assert_eq!(tasks[0], json!({
-        "id":"open-12","title":"Follow up open-12","status":"waiting","wait_reason":"Waiting for verification"
+        "id":"open-12","short_id":super::super::tasks::short_id("open-12"),"title":"Follow up open-12","status":"waiting","wait_reason":"Waiting for verification"
     }));
-    assert_eq!(tasks[1], json!({"id":"open-11","title":"Follow up open-11","status":"planned"}));
+    assert_eq!(tasks[1], json!({"id":"open-11","short_id":super::super::tasks::short_id("open-11"),"title":"Follow up open-11","status":"planned"}));
     assert!(get(&s, &plain, "session-tools/catalog").await.get("taskBoard").is_none());
 
     crate::messaging::integrations::change(
@@ -1399,9 +1399,10 @@ async fn bot_delegation_with_task_id_registers_child_relation_once_and_guards_lo
     let tree_rev_before = s.hub.store.document("session-tree").unwrap()["revision"].as_u64().unwrap_or(0);
     let bots_rev_before = s.hub.store.document("bots").unwrap()["revision"].as_u64().unwrap();
 
+    let code = super::super::tasks::short_id("task-pr280-p1");
     let created: Value = call(json!({
         "title":"Delegated-Subtask","task":"implement fix","idempotency_key":"task-child-install-node",
-        "bot_id":bot_target,"bot_session_mode":"child","task_id":"task-pr280-p1",
+        "bot_id":bot_target,"bot_session_mode":"child","task_id":code,
         "node_id":install_id,"runtime":"tui","cwd":work.path()
     }))
     .await
@@ -1414,6 +1415,7 @@ async fn bot_delegation_with_task_id_registers_child_relation_once_and_guards_lo
     assert_eq!(created["created"], true);
     assert_eq!(created["bot_id"], bot_target);
     assert_eq!(created["task_id"], "task-pr280-p1");
+    assert_eq!(created["short_id"], code);
     let pub_id = created["runtime_session_id"].as_u64().unwrap();
     let target_sid = created["target"]["session_id"].as_str().unwrap();
 

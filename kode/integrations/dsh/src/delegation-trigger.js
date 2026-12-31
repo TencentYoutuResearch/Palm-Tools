@@ -52,8 +52,8 @@ export function taskBoardInput({ codex, steering = false, catalog } = {}) {
   if (!board.prompt.includes('raw `task-...` IDs')) lines.push(taskBoardReplyRule)
   if (board.openTasks?.length) {
     lines.push('Recent open tasks (board data):')
-    for (const { id, title, status, wait_reason } of board.openTasks) {
-      lines.push(`- ${id} [${status}] ${JSON.stringify(title)}${wait_reason ? ` (${JSON.stringify(wait_reason)})` : ''}`)
+    for (const { id, short_id, title, status, wait_reason } of board.openTasks) {
+      lines.push(`- ${short_id ?? id} [${status}] ${JSON.stringify(title)}${wait_reason ? ` (${JSON.stringify(wait_reason)})` : ''}`)
     }
   }
   const text = taskBoardHeader + lines.join('\n') + taskBoardEnd

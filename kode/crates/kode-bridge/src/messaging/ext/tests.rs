@@ -2209,7 +2209,7 @@ async fn a_bot_follows_the_conversation_doing_its_task_and_plans_wait_for_approv
     let plan_id = plan["task"]["id"].as_str().unwrap().to_owned();
     let (status, _) = tasks(&s, json!({"action":"approve","id":id})).await;
     assert_eq!(status, 400, "a finished task is not approvable");
-    let (status, body) = tasks(&s, json!({"action":"approve","id":plan_id,"note":"先做迁移"})).await;
+    let (status, body) = tasks(&s, json!({"action":"approve","id":super::tasks::short_id(&plan_id),"note":"先做迁移"})).await;
     assert!(status.is_success(), "{body}");
     let decisions = super::pa_decision_journal::recent(&s.hub, 2, |e| e.target_id == plan_id).unwrap();
     assert_eq!(decisions.len(), 1);
@@ -2223,7 +2223,7 @@ async fn a_bot_follows_the_conversation_doing_its_task_and_plans_wait_for_approv
     let (_, draft) = tasks(&s, json!({"action":"upsert","task":{"bot":kit_id,"kind":"outbound","title":"发给研发群","status":"needs_user","payload":{"channel":"wecom","chat_id":"g1","content":"hi"}}})).await;
     let (status, _) = tasks(&s, json!({"action":"approve","id":draft["task"]["id"]})).await;
     assert_eq!(status, 400, "drafted messages are sent by the front end, not approved here");
-    tasks(&s, json!({"action":"reject","id":draft["task"]["id"],"note":"语气太硬"})).await;
+    tasks(&s, json!({"action":"reject","id":draft["task"]["short_id"],"note":"语气太硬"})).await;
     let told = inputs_containing(&recorded, "你起草的消息没有发送").await;
     assert!(told.contains("语气太硬") && told.contains("不要直接报 task_id"), "{told}");
 
@@ -2267,7 +2267,7 @@ async fn accepting_or_rejecting_a_needs_user_task_wakes_the_partner_and_resets_s
     assert!(accepted["task"]["last_activity"].as_u64().unwrap() > 1, "{accepted}");
     assert!(accepted["task"]["nudged"].as_u64().unwrap() > 1, "{accepted}");
     let told = inputs_containing(&recorded, "【用户已同意 · Confirm customer repro】").await;
-    assert!(told.contains(&format!("task_id={task_id}")) && told.contains("不要直接报 task_id"), "{told}");
+    assert!(told.contains(&format!("task_id={}", super::tasks::short_id(task_id.as_ref()))) && told.contains("不要直接报 task_id"), "{told}");
     assert!(!told.contains("用户备注："), "{told}");
 
     let (_, created) = tasks(&s, json!({"action":"upsert","task":{
@@ -2298,7 +2298,7 @@ async fn accepting_or_rejecting_a_needs_user_task_wakes_the_partner_and_resets_s
     super::pa_decision_journal::record(&s.hub, &stored, "task_needs_user_resolved", "note", "private");
     assert_eq!(super::pa_decision_journal::recent(&s.hub, 10, |e| e.bot_id == kit_id).unwrap().len(), 2);
     let told = inputs_containing(&recorded, "【用户已拒绝 · Cancel this request】").await;
-    assert!(told.contains(&format!("task_id={reject_id}")) && told.contains("用户备注：不需要了") && told.contains("不要直接报 task_id"), "{told}");
+    assert!(told.contains(&format!("task_id={}", super::tasks::short_id(reject_id.as_ref()))) && told.contains("用户备注：不需要了") && told.contains("不要直接报 task_id"), "{told}");
 }
 
 #[tokio::test]
@@ -2486,6 +2486,21 @@ async fn notify_main_api_queues_a_keyed_message_to_the_partner_main() {
     assert_eq!(notices.len(), 1, "replaying the same key must not deliver twice");
     assert_eq!(notices[0].target.session_id, main_principal);
     assert_eq!(notices[0].content, "请处理企微群消息");
+
+    let (_, created) = tasks(&s, json!({
+        "action":"upsert","task":{"bot":kit_id,"title":"Notification task"}
+    })).await;
+    let task = &created["task"];
+    for id in [&task["short_id"], &task["id"]] {
+        let response = notify_main(&s, json!({
+            "owner_partner_id":kit_id,"text":"Canonical task notice","task_id":id,
+        })).await;
+        assert!(response.status().is_success());
+    }
+    let key = format!("notify-main.{}", task["id"].as_str().unwrap());
+    let messages = s.hub.store.messages().unwrap();
+    assert_eq!(messages.iter().filter(|message| message.idempotency_key == key).count(), 1);
+
 }
 
 #[tokio::test]
@@ -3208,6 +3223,44 @@ async fn tui_bot_sessions_expose_orchestration_tools_dispatch_workers_and_coexis
         .unwrap();
     let task_id = created_task["task_id"].as_str().unwrap().to_owned();
 
+    let short_id = created_task["short_id"].as_str().unwrap();
+    assert_eq!(short_id.len(), 10);
+    assert_eq!(created_task["task"]["id"], task_id);
+    assert_eq!(created_task["task"]["short_id"], short_id);
+
+    let listed: Value = http
+        .post(format!("{}/api/v1/messaging/session-tools/call", s.url))
+        .bearer_auth(bot_token)
+        .json(&json!({"name":"bot_tasks_list","arguments":{}}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert!(listed["tasks"].as_array().unwrap().iter().any(|task|
+        task["id"] == task_id && task["short_id"] == short_id
+    ));
+
+    let typo = format!("{}{}", if short_id.starts_with('0') { '1' } else { '0' }, &short_id[1..]);
+    for input in [typo.as_str(), short_id] {
+        let response = http
+            .post(format!("{}/api/v1/messaging/session-tools/call", s.url))
+            .bearer_auth(bot_token)
+            .json(&json!({"name":"bot_task_update","arguments":{"task_id":input,"detail":"Auth tests"}}))
+            .send().await.unwrap();
+        if input == typo.as_str() {
+            assert_eq!(response.status(), 404);
+            let error: Value = response.json().await.unwrap();
+            assert!(error["error"].as_str().unwrap().contains(&format!("{short_id} (Verify Auth Flow)")));
+        } else {
+            let updated: Value = response.error_for_status().unwrap().json().await.unwrap();
+            assert_eq!(updated["task_id"], task_id);
+            assert_eq!(updated["short_id"], short_id);
+        }
+    }
+    let (status, updated) = tasks(&s, json!({
+        "action":"upsert","task":{"id":short_id,"detail":"Auth tests from DSH"}
+    })).await;
+    assert!(status.is_success(), "{updated}");
+    assert_eq!(updated["task"]["id"], task_id);
+    assert_eq!(updated["task"]["short_id"], short_id);
+
     // Reject a stale board ID before invoking any desktop runtime.
     let stale_task = http
         .post(format!("{}/api/v1/messaging/session-tools/call", s.url))
@@ -3260,7 +3313,7 @@ async fn tui_bot_sessions_expose_orchestration_tools_dispatch_workers_and_coexis
                 "task": "Run auth tests and summarize",
                 "idempotency_key": "idem-worker-1",
                 "cwd": workdir_path,
-                "task_id": task_id,
+                "task_id": short_id.to_ascii_lowercase(),
                 "runtime": "tui"
             }
         }))
@@ -3274,6 +3327,8 @@ async fn tui_bot_sessions_expose_orchestration_tools_dispatch_workers_and_coexis
         .unwrap();
     assert_eq!(spawned["created"], true, "{spawned}");
     assert_eq!(spawned["runtime"], "tui", "{spawned}");
+    assert_eq!(spawned["task_id"], task_id);
+    assert_eq!(spawned["short_id"], short_id);
 
     // Idempotent retry returns the exact same session; mismatched parameters return 409 CONFLICT.
     let retry: Value = http
@@ -3693,8 +3748,8 @@ async fn unified_task_payload_keeps_remote_node_trace_and_dag_state() {
         "action": "upsert",
         "task": {
             "bot": kit_id, "title": "Run on dev-box",
-            "depends_on": [a_id],
-            "trace_id": trace, "parent_task_id": a_id,
+            "depends_on": [a["short_id"]],
+            "trace_id": trace, "parent_task_id": a["short_id"],
             "session": {"runtime": "gui", "session_id": "42", "node_id": "dev-box"}
         }
     })).await;
@@ -3708,6 +3763,16 @@ async fn unified_task_payload_keeps_remote_node_trace_and_dag_state() {
     assert_eq!(b["payload"]["dispatch"]["state"], "blocked", "{b}");
     assert!(b["session_id"].is_null(), "a remote session is not resolved locally: {b}");
 
+    for id in ["ZZZZZZZZZZ", "task-00000000000000000000000000000000"] {
+        let (status, _) = tasks(&s, json!({
+            "action":"upsert","task":{"id":b_id,"depends_on":[id]}
+        })).await;
+        assert_eq!(status, 404);
+    }
+    let (status, _) = tasks(&s, json!({
+        "action":"upsert","task":{"id":b_id,"parent_task_id":"ZZZZZZZZZZ"}
+    })).await;
+    assert_eq!(status, 404);
     // Self edges are rejected before they reach the scheduler.
     let (status, _) = tasks(&s, json!({"action":"upsert","task":{"id":a_id,"depends_on":[a_id]}})).await;
     assert_eq!(status, 400);
@@ -3720,6 +3785,11 @@ async fn unified_task_payload_keeps_remote_node_trace_and_dag_state() {
     // Plain payload updates must not erase orchestration state.
     assert_eq!(unblocked["task"]["payload"]["session_node_id"], "dev-box");
     assert_eq!(unblocked["task"]["payload"]["trace_id"], trace);
+    let (status, deleted) = tasks(&s, json!({
+        "action":"delete","id": b["short_id"]
+    })).await;
+    assert!(status.is_success(), "{deleted}");
+    assert_eq!(deleted["deleted"], b_id);
 }
 
 #[tokio::test]

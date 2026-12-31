@@ -449,7 +449,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                     "model": {"type": "string", "description": "Optional model override"},
                     "reasoning_effort": {"type":"string","description":"Optional supported reasoning effort for the selected model"},
                     "permission_mode": {"type": "string", "enum": ["plan", "default", "acceptEdits", "bypassPermissions"]},
-                    "task_id": {"type": "string", "description": "If the bot task board is available, pass the existing task ID or the ID returned by bot_task_update to bind the worker."},
+                    "task_id": {"type": "string", "description": "If the bot task board is available, pass the 10-character short_id as task_id to bind the worker. Full task IDs are also accepted."},
                     "approval_id": {"type": "string", "description": "Approved policy ticket id for step-up replay"},
                     "runtime": {"type": "string", "enum": ["tui", "dsh"], "description": "Target runtime surface: 'tui' for native Kode terminal tab or 'dsh' for structured chat view (defaults to caller's active runtime)"},
                     "worktree": {
@@ -545,7 +545,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
         tools.extend([
             json!({
                 "name": "bot_tasks_list",
-                "description": "List the tasks on your (the bot's) task board: what you track for the user, with status and the conversation doing each one. When talking to the user, refer to tasks by their title/content instead of raw task-... IDs.",
+                "description": "List tasks on your bot task board with their status, linked conversation, and 10-character short_id to copy into task_id for tool calls. When talking to the user, refer to tasks by their title/content instead of raw task-... IDs.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -580,11 +580,11 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
             }),
             json!({
                 "name": "bot_task_update",
-                "description": "Create or update a board task and return its task_id for kode_sessions_create (when talking to the user, refer to tasks by title/content rather than raw task-... IDs). Give a reason for waiting or needs_user. Before moving tested code to needs_user for manual review, run git push and gh pr create --draft --base main (or reuse the existing PR), then record its URL in the task and worktree checkpoint. Use link_session to bind an existing conversation.",
+                "description": "Create or update a board task and return its 10-character short_id to pass as task_id to kode_sessions_create (when talking to the user, refer to tasks by title/content rather than raw task-... IDs). Give a reason for waiting or needs_user. Before moving tested code to needs_user for manual review, run git push and gh pr create --draft --base main (or reuse the existing PR), then record its URL in the task and worktree checkpoint. Use link_session to bind an existing conversation.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "task_id": {"type": "string", "description": "Existing task to update; omit to add a new task."},
+                        "task_id": {"type": "string", "description": "Existing task short_id (10 characters) or full task ID; omit to add a new task."},
                         "id": {"type": "string", "description": "Alias for task_id"},
                         "title": {"type": "string", "description": "Short task title (required for a new task)."},
                         "detail": {"type": "string"},
@@ -594,9 +594,9 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                         "due_hours": {"type": "number", "minimum": 0},
                         "link_session": {"type": "string", "description": "Session id of the conversation doing this task."},
                         "link_node_id": {"type": "string", "description": "Node id when link_session lives on another device."},
-                        "depends_on": {"type": "array", "items": {"type": "string"}, "description": "Other task ids that must be done first (DAG; cycles rejected)."},
+                        "depends_on": {"type": "array", "items": {"type": "string"}, "description": "Existing task short IDs or full task IDs that must be done first (DAG; cycles rejected)."},
                         "trace_id": {"type": "string", "description": "Inherit an existing end-to-end trace id."},
-                        "parent_task_id": {"type": "string"},
+                        "parent_task_id": {"type": "string", "description": "Parent task short_id or full task ID."},
                         "unlink_session": {"type": "boolean"}
                     },
                     "additionalProperties": false
@@ -2285,24 +2285,7 @@ async fn exec_bot_delegation(
         }
     }
 
-    let task_id = args["task_id"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    if let Some(tid) = task_id.as_deref() {
-        let Some(bot_owner) = caller_bot else {
-            return Err(forbidden("task_id can only be linked from a bot session"));
-        };
-        let existing = hub
-            .ext
-            .store
-            .task(tid)?
-            .ok_or_else(|| Error(StatusCode::NOT_FOUND, format!("task '{tid}' not found")))?;
-        if existing.bot != bot_owner.id {
-            return Err(forbidden("cannot link a task belonging to another bot"));
-        }
-    }
+    let task_id = resolve_linked_task(hub, caller_bot, args)?;
 
     let combined_bot_ceiling = match (
         caller_bot.map(|b| b.permission_ceiling.as_str()),
@@ -2382,9 +2365,9 @@ async fn exec_bot_delegation(
         }
     };
 
-    let task_body_base = if let Some(tid) = task_id.as_deref() {
+    let task_body_base = if let Some(short_id) = task_id.as_deref().map(tasks::short_id) {
         format!(
-            "{task_text}\n\n——\n这是任务 {tid} 的一部分。做完后用 kode_sessions_send 回复派你来的会话（in_reply_to 上面的消息），第一行写「状态：完成」「状态：需要决定」或「状态：受阻」，再写结论和需要的决定。"
+            "{task_text}\n\n——\n这是任务 {short_id} 的一部分。做完后用 kode_sessions_send 回复派你来的会话（in_reply_to 上面的消息），第一行写「状态：完成」「状态：需要决定」或「状态：受阻」，再写结论和需要的决定。"
         )
     } else {
         task_text.to_owned()
@@ -3041,6 +3024,18 @@ async fn exec_bot_delegation(
     Ok(response)
 }
 
+fn resolve_linked_task(hub: &Hub, bot: Option<&bots::Bot>, args: &Value) -> Result<Option<String>> {
+    let Some(id) = args["task_id"].as_str().map(str::trim).filter(|id| !id.is_empty()) else {
+        return Ok(None);
+    };
+    let bot = bot.ok_or_else(|| forbidden("task_id can only be linked from a bot session"))?;
+    let id = tasks::resolve_id(hub, id, Some(&bot.id))?;
+    if !hub.ext.store.task(&id)?.is_some_and(|task| task.bot == bot.id) {
+        return Err(forbidden("cannot link a task belonging to another bot"));
+    }
+    Ok(Some(id))
+}
+
 pub(super) async fn exec_sessions_create(
     hub: &Arc<Hub>,
     bridge_ctx: &Arc<crate::Ctx>,
@@ -3049,7 +3044,15 @@ pub(super) async fn exec_sessions_create(
     args: &Value,
     policy_ceiling: Option<&str>,
 ) -> Result<Value> {
-    exec_sessions_create_inner(hub, bridge_ctx, caller, bot, args, policy_ceiling, false, None).await
+    let result = exec_sessions_create_inner(hub, bridge_ctx, caller, bot, args, policy_ceiling, false, None).await?;
+    Ok(with_task_short_id(result))
+}
+
+fn with_task_short_id(mut result: Value) -> Value {
+    if let Some(id) = result["task_id"].as_str() {
+        result["short_id"] = json!(tasks::short_id(id));
+    }
+    result
 }
 
 async fn exec_sessions_create_inner(
@@ -3084,6 +3087,18 @@ async fn exec_sessions_create_inner(
     let bucket = u8::from_str_radix(&parent_digest[..2], 16).expect("hex digest") as usize
         % CALLER_LOCKS.len();
     let _guard = CALLER_LOCKS[bucket].lock().await;
+
+    let canonical_args;
+    let args = if args["task_id"].as_str().is_some_and(tasks::is_short_id) {
+        canonical_args = {
+            let mut canonical = args.clone();
+            canonical["task_id"] = json!(resolve_linked_task(hub, bot, args)?);
+            canonical
+        };
+        &canonical_args
+    } else {
+        args
+    };
 
     let explicit_bot_mode = if let Some(raw) = args.get("bot_session_mode").filter(|v| !v.is_null()) {
         let mode_str = raw
@@ -3278,7 +3293,11 @@ async fn exec_sessions_create_inner(
         let fingerprint = store::digest(
             &json!({"node_id":node,"parameters":fingerprint_payload,"cwd":text("cwd"),"workspace":text("workspace")}).to_string(),
         );
+        let task_id = resolve_linked_task(hub, bot, args)?;
         if let Some(result) = cached_create(hub, &state_key, &fingerprint)? {
+            if result["task_id"].as_str() != task_id.as_deref() {
+                return Err(Error(StatusCode::CONFLICT, "Idempotency key reused with a different task binding".into()));
+            }
             return Ok(result);
         }
         let (node, created) =
@@ -3299,7 +3318,7 @@ async fn exec_sessions_create_inner(
                 child_node_id: Some(&node.node_id),
                 parent: &caller.session_id,
                 parent_id: caller.runtime_id,
-                kind: if args["task_id"].as_str().is_some_and(|id| !id.is_empty()) { "subtask" } else { "helper" },
+                kind: if task_id.is_some() { "subtask" } else { "helper" },
                 title: text("title").unwrap_or_default(),
                 agent: created["agent"].as_str().or_else(|| created["backend_key"].as_str()),
                 model: created["model"].as_str(),
@@ -3310,7 +3329,8 @@ async fn exec_sessions_create_inner(
         if traced {
             let bound_task = super::orchestration_tools::bind_remote_task(
                 hub,
-                &args,
+                task_id.as_deref(),
+                args["runtime"].as_str().unwrap_or("gui"),
                 &node.node_id,
                 &node.preferred_transport,
                 &response["session"],
@@ -3450,25 +3470,7 @@ async fn exec_sessions_create_inner(
             }
         }
     }
-    let task_id = args["task_id"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-
-    if let Some(tid) = task_id.as_deref() {
-        let Some(bot_owner) = bot else {
-            return Err(forbidden("task_id can only be linked from a bot session"));
-        };
-        let existing = hub
-            .ext
-            .store
-            .task(tid)?
-            .ok_or_else(|| Error(StatusCode::NOT_FOUND, format!("task '{tid}' not found")))?;
-        if existing.bot != bot_owner.id {
-            return Err(forbidden("cannot link a task belonging to another bot"));
-        }
-    }
+    let task_id = resolve_linked_task(hub, bot, args)?;
 
     // Per-parent (or bot) concurrency cap. The queued envelope has exactly the
     // shape `kode_dispatch_task` writes, so the existing bot task board and
@@ -3765,9 +3767,9 @@ async fn exec_sessions_create_inner(
         )?;
     }
 
-    let task_body = if let Some(tid) = task_id.as_deref() {
+    let task_body = if let Some(short_id) = task_id.as_deref().map(tasks::short_id) {
         format!(
-            "{task_text}\n\n——\n这是任务 {tid} 的一部分。做完后用 kode_sessions_send 回复派你来的会话（in_reply_to 上面的消息），第一行写「状态：完成」「状态：需要决定」或「状态：受阻」，再写结论和需要的决定。"
+            "{task_text}\n\n——\n这是任务 {short_id} 的一部分。做完后用 kode_sessions_send 回复派你来的会话（in_reply_to 上面的消息），第一行写「状态：完成」「状态：需要决定」或「状态：受阻」，再写结论和需要的决定。"
         )
     } else {
         task_text.to_owned()
@@ -4281,6 +4283,7 @@ fn exec_bot_tasks_list(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Value
         .into_iter()
         .filter(|t| include_closed || status_filter.is_some() || t.closed.is_none())
         .filter(|t| status_filter.map_or(true, |st| t.status == st))
+        .map(tasks::tool_task)
         .collect();
     Ok(json!({
         "bot": bot.name,
@@ -4330,7 +4333,8 @@ pub(super) fn exec_bot_task_update(hub: &Hub, caller: &CallerCtx, bot: &bots::Bo
         .or_else(|| args["id"].as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+        .map(|id| tasks::resolve_id(hub, id, Some(&bot.id)))
+        .transpose()?;
     // Serialize creation and registration for concurrent no-id retries.
     static CREATION: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
     let _creation = (id.is_none() && pa_audit::pr_enabled(hub)).then(|| CREATION.lock());
@@ -4343,7 +4347,7 @@ pub(super) fn exec_bot_task_update(hub: &Hub, caller: &CallerCtx, bot: &bots::Bo
     };
     if let Some(review) = &review {
         if review["missing"].as_array().is_some_and(|items| !items.is_empty()) {
-            return Ok(json!({"task_id":id,"updated":false,"action":"supply_evidence","missing":review["missing"]}));
+            return Ok(with_task_short_id(json!({"task_id":id,"updated":false,"action":"supply_evidence","missing":review["missing"]})));
         }
     }
     let session = args["link_session"]
@@ -4396,10 +4400,10 @@ pub(super) fn exec_bot_task_update(hub: &Hub, caller: &CallerCtx, bot: &bots::Bo
             hub.ext.store.confirm_pr(key)?;
         }
     }
-    Ok(json!({
+    Ok(with_task_short_id(json!({
         "task_id": record.id,
-        "task": record,
-    }))
+        "task": tasks::tool_task(record),
+    })))
 }
 
 pub(super) fn propose_workspaces(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Value> {

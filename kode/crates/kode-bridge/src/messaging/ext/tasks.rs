@@ -40,6 +40,118 @@ pub(super) const MAX_OPEN: usize = 200;
 /// task titles/content to the user instead of raw `task-...` IDs.
 pub(super) const USER_REPLY_TASK_HINT: &str = "（说任务标题/内容，不要直接报 task_id）";
 
+const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const SHORT_ID_LEN: usize = 10;
+
+pub(super) fn short_id(id: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    // Hash the full key, including legacy non-UUID keys, so all 50 bits
+    // carry entropy regardless of the UUID version or key prefix.
+    let digest = Sha256::digest(id.as_bytes());
+    let prefix = u64::from_be_bytes(digest[..8].try_into().expect("SHA-256 prefix"));
+    (0..SHORT_ID_LEN)
+        .map(|i| CROCKFORD[((prefix >> (59 - 5 * i)) & 31) as usize] as char)
+        .collect()
+}
+
+fn normalize_short_id(input: &str) -> Option<String> {
+    let mut normalized = String::with_capacity(SHORT_ID_LEN);
+    for ch in input.chars().filter(|ch| *ch != '-' && !ch.is_whitespace()) {
+        let ch = match ch.to_ascii_uppercase() {
+            'I' | 'L' => '1',
+            'O' => '0',
+            ch => ch,
+        };
+        if normalized.len() == SHORT_ID_LEN || !ch.is_ascii() || !CROCKFORD.contains(&(ch as u8)) {
+            return None;
+        }
+        normalized.push(ch);
+    }
+    (normalized.len() == SHORT_ID_LEN).then_some(normalized)
+}
+
+pub(super) fn is_short_id(input: &str) -> bool {
+    normalize_short_id(input).is_some()
+}
+
+pub(super) fn resolve_id(hub: &Hub, input: &str, bot: Option<&str>) -> Result<String> {
+    resolve_id_with(hub, input, bot, short_id)
+}
+
+fn resolve_id_with(
+    hub: &Hub,
+    input: &str,
+    bot: Option<&str>,
+    derive: impl Fn(&str) -> String,
+) -> Result<String> {
+    let normalized = normalize_short_id(input);
+    if normalized.is_none() {
+        if let Some(task) = hub.ext.store.task(input)? {
+            return Ok(task.id);
+        }
+    }
+    let mut message = format!("task '{input}' not found");
+    if let Some(code) = normalized {
+        // Include closed tasks of every age and all bots in collision detection.
+        let mut matches = Vec::new();
+        let mut nearby = Vec::new();
+        let mut hidden = 0;
+        hub.ext.store.scan_task_ids(|id, owner, title, open| {
+            let candidate = derive(&id);
+            let visible = bot.is_none_or(|bot| owner == bot);
+            if candidate == code || id == input {
+                if visible {
+                    matches.push(id);
+                } else {
+                    hidden += 1;
+                }
+            } else if visible && open && nearby.len() < 3
+                && candidate.bytes().zip(code.bytes()).filter(|(a, b)| a != b).count() == 1
+            {
+                let title: String = title.chars().take(60).collect();
+                nearby.push(format!("{candidate} ({title})"));
+            }
+        })?;
+        if matches.len() + hidden > 1 {
+            let candidates = if matches.is_empty() {
+                String::new()
+            } else {
+                format!(" Candidates: {}", matches.join(", "))
+            };
+            return Err(Error(StatusCode::CONFLICT, format!(
+                "ambiguous task short ID '{code}'; use a full task ID.{candidates}"
+            )));
+        }
+        if let Some(id) = matches.pop() {
+            return Ok(id);
+        }
+        if !nearby.is_empty() {
+            message.push_str(&format!(". Similar open tasks: {}", nearby.join(", ")));
+        }
+    }
+    Err(Error(StatusCode::NOT_FOUND, message))
+}
+
+pub(super) fn resolve_owned_id(hub: &Hub, input: &str, bot: Option<&str>) -> Result<String> {
+    let id = resolve_id(hub, input, bot)?;
+    if let Some(bot) = bot {
+        let task = hub.ext.store.task(&id)?
+            .ok_or_else(|| Error(StatusCode::NOT_FOUND, "Task no longer exists".into()))?;
+        if task.bot != bot {
+            return Err(Error(StatusCode::FORBIDDEN, "Task belongs to another bot".into()));
+        }
+    }
+    Ok(id)
+}
+
+pub(super) fn tool_task(task: TaskRecord) -> Value {
+    let code = short_id(&task.id);
+    let mut value = json!(task);
+    value["short_id"] = json!(code);
+    value
+}
+
 pub fn status_label(status: &str) -> &'static str {
     match BotTaskStatus::from_str(status) {
         Some(BotTaskStatus::Planned) => "计划中",
@@ -468,11 +580,21 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         task.payload["dispatch"] = dispatch;
     }
     if let Some(deps) = input.depends_on {
-        let deps: Vec<String> = deps.into_iter().map(|d| d.trim().to_owned()).filter(|d| !d.is_empty()).collect();
+        let deps = deps.iter()
+            .map(|id| resolve_id(hub, id.trim(), Some(&task.bot)))
+            .collect::<Result<Vec<_>>>()?;
         validate_dependencies(&dependency_graph(hub), &task.id, &deps).map_err(bad)?;
         task.payload["depends_on"] = json!(deps);
     }
-    ensure_trace(&mut task, input.trace_id.as_deref(), input.parent_task_id.as_deref());
+    // Existing full parent references can point to tasks on other nodes.
+    let parent = input.parent_task_id.map(|id| {
+        if is_short_id(&id) {
+            resolve_id(hub, &id, Some(&task.bot))
+        } else {
+            Ok(id)
+        }
+    }).transpose()?;
+    ensure_trace(&mut task, input.trace_id.as_deref(), parent.as_deref());
     if let Some(due) = input.due {
         task.due = (due > 0).then_some(due);
     }
@@ -617,12 +739,12 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         let message = if accepted {
             format!(
                 "【用户已同意 · {}】{note}任务已进入进行中。\n请继续推进（task_id={}）：需要别的会话做的，用 kode_sessions_create 派发并填上对应 task_id；完成后用 bot_task_update 更新状态并向用户汇报{USER_REPLY_TASK_HINT}。",
-                task.title, task.id
+                task.title, short_id(&task.id)
             )
         } else {
             format!(
                 "【用户已拒绝 · {}】{note}任务已取消。\n请按用户意见调整（task_id={}）；需要的话重新提出计划或与用户确认{USER_REPLY_TASK_HINT}。",
-                task.title, task.id
+                task.title, short_id(&task.id)
             )
         };
         attention::post_to_main(
@@ -709,7 +831,7 @@ pub(super) fn approve_locked(hub:&Hub,id:&str,note:&str,approved:bool,owner:bool
             created.push(format!(
                 "- {}（task_id={}）{}",
                 title,
-                step.id,
+                short_id(&step.id),
                 if detail_preview.is_empty() { String::new() } else { format!("\n  {detail_preview}") }
             ));
         }
@@ -1109,12 +1231,16 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(q): Qu
     if let Some(bot) = q.bot.as_deref() {
         crate::messaging::bots::require_explicit_id(bot)?;
     }
-    Ok(Json(json!({"tasks": view(&hub, q.bot.as_deref())?})))
+    let tasks: Vec<_> = view(&hub, q.bot.as_deref())?.into_iter().map(tool_task).collect();
+    Ok(Json(json!({"tasks": tasks})))
 }
 
 pub(crate) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
     let task = match change {
         Change::Upsert { mut task } => {
+            if let Some(id) = task.id.as_deref() {
+                task.id = Some(resolve_id(hub, id, task.bot.as_deref())?);
+            }
             task.user_initiated = true;
             // Only this owner endpoint may attribute an edit to the human.
             let before = task.id.as_deref().map(|id| hub.ext.store.task(id)).transpose()?.flatten();
@@ -1134,13 +1260,14 @@ pub(crate) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
             }
             saved
         },
-        Change::Approve { id, note } => approve(hub, &id, &note, true)?,
-        Change::Reject { id, note } => approve(hub, &id, &note, false)?,
+        Change::Approve { id, note } => approve(hub, &resolve_id(hub, &id, None)?, &note, true)?,
+        Change::Reject { id, note } => approve(hub, &resolve_id(hub, &id, None)?, &note, false)?,
         Change::ApproveOnce { id } => super::proposals::review(hub, &id, super::proposals::Review::Approve)?,
         Change::DraftWorktree { id } => super::proposals::review(hub, &id, super::proposals::Review::Draft)?,
         Change::TrustCategoryL3 { id } => super::proposals::review(hub, &id, super::proposals::Review::Trust)?,
         Change::IgnoreDemote { id } => super::proposals::review(hub, &id, super::proposals::Review::Ignore)?,
         Change::Delete { id } => {
+            let id = resolve_id(hub, &id, None)?;
             if hub.ext.store.task(&id)?.is_some_and(|task| task.kind == "proposal") {
                 return Err(bad("Proposals are retained for cooldown and review accounting"));
             }
@@ -1151,7 +1278,7 @@ pub(crate) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
             return Ok(json!({"deleted": id}));
         }
     };
-    Ok(json!({"task": task}))
+    Ok(json!({"task": tool_task(task)}))
 }
 
 pub(super) async fn change(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(change): Json<Change>) -> Result<Json<Value>> {
@@ -1187,6 +1314,11 @@ pub(super) async fn notify_main(
         return Err(bad(format!("text exceeds {MAX_CONTENT_BYTES} bytes")));
     }
     let task_hint = input.task_id.as_deref().or(input.partner_task_id.as_deref()).map(str::trim).filter(|value| !value.is_empty());
+    // Full hints may identify external work items. A board short ID must
+    // resolve locally so retries with either representation share a key.
+    let canonical_hint = task_hint.filter(|hint| is_short_id(hint))
+        .map(|hint| resolve_owned_id(&hub, hint, Some(owner))).transpose()?;
+    let task_hint = canonical_hint.as_deref().or(task_hint);
     let key = match input.key.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
         Some(value) if valid_id(value) => value.to_owned(),
         Some(_) => return Err(bad("key must be 1-160 ASCII letters, digits, '.', '_', ':', or '-'")),
@@ -1234,6 +1366,56 @@ pub(in crate::messaging) fn remote_digest_source(hub: &Hub, task: &str) -> Optio
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn crockford_short_id_uses_the_first_fifty_hash_bits() {
+        let id = "task-0123456789abcdef0123456789abcdef";
+        let code = short_id(id);
+        assert_eq!(code, "QW233YTPZ7");
+        assert_eq!(normalize_short_id(" oIl-ab cdEFg ").as_deref(), Some("011ABCDEFG"));
+        assert_eq!(normalize_short_id(&code.to_ascii_lowercase()).as_deref(), Some(code.as_str()));
+        assert_eq!(normalize_short_id("011ABCDEFU"), None);
+        assert_eq!(normalize_short_id("011ABCDEFＧ"), None);
+        assert_eq!(normalize_short_id(id), None);
+    }
+
+    #[tokio::test]
+    async fn short_id_collision_includes_closed_and_other_boards() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "short-id-test".into());
+        let hub = Hub::open_with_agent_home(
+            crate::messaging::Config {
+                node_id: "short-id-test".into(),
+                database: root.path().join("messages.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+            root.path().join("agent-home"),
+        ).unwrap();
+        let id = "task-0123456789abcdef0123456789abcdef";
+        let other = "task-fedcba9876543210fedcba9876543210";
+        for (id, bot, closed) in [(id, "mine", None), (other, "theirs", Some(1))] {
+            hub.ext.store.save_task(&TaskRecord {
+                id: id.into(), bot: bot.into(), kind: "task".into(),
+                title: "Find the task".into(), status: "planned".into(),
+                detail: String::new(), reason: String::new(), payload: json!({}),
+                session_id: None, session_uuid: None, due: None, nudged: 0,
+                last_activity: 0, created: 0, updated: 0, closed,
+            }).unwrap();
+        }
+        let derive = |_: &str| "011ABCDEFG".to_owned();
+        let error = resolve_id_with(&hub, "oIl-ab cdefg", None, derive).err().unwrap();
+        assert_eq!(error.0, StatusCode::CONFLICT);
+        assert!(error.1.contains(id) && error.1.contains(other));
+        let error = resolve_id_with(&hub, "011ABCDEFG", Some("mine"), derive).err().unwrap();
+        assert_eq!(error.0, StatusCode::CONFLICT);
+        assert!(error.1.contains(id) && !error.1.contains(other));
+        assert_eq!(resolve_id_with(&hub, other, None, derive).ok().as_deref(), Some(other));
+        assert_eq!(resolve_id(&hub, &short_id(other), None).ok().as_deref(), Some(other));
+        let error = resolve_id_with(&hub, "011ABCDEFH", Some("mine"), derive).err().unwrap();
+        assert_eq!(error.0, StatusCode::NOT_FOUND);
+        assert!(error.1.contains("011ABCDEFG (Find the task)"));
+    }
 
     #[test]
     fn needs_user_reminders_use_stable_daily_boundaries() {
