@@ -45,8 +45,8 @@ test('compiled agent-client bundle contains V-Final P0 corridor scrim, motion co
   assert.match(built, /\[data-conversation-content\]\[data-kode-scene\]\[data-kode-scene-motion\] \[data-composer-seat\] \[data-composer-card\]/)
   assert.match(built, /transition:background 200ms ease,border-color 200ms ease,box-shadow 200ms ease/)
   assert.match(built, /\.kode-settings-page \.kode-settings-nav\.kode-bot-settings-nav>button\[aria-current=page\]\{[^}]*border-bottom-color:/)
-  assert.match(built, /\[data-session-panel\]\{[^}]*backdrop-filter:var\(--kode-float-blur/)
-  assert.match(built, /\[data-conversation-content\]\[data-kode-scene\]\[data-kode-scene-motion\] \[data-session-panel\]\{[^}]*backdrop-filter:none/)
+  assert.match(built, /aside\[data-session-panel\],[\s\S]*?\[data-chat-aside\] \[data-session-panel\]\{[^}]*backdrop-filter:var\(--kode-float-card-blur/)
+  assert.match(built, /\[data-conversation-content\]\[data-kode-scene\]\[data-kode-scene-motion\] :is\(aside\[data-session-panel\],\[data-chat-aside\] \[data-session-panel\]\)\{[^}]*backdrop-filter:none/)
   assert.match(built, /\[data-conversation-content\] \[data-markdown-variant\]:not\(\[data-markdown-variant="compact"\]\)/)
   assert.match(built, /font-size:var\(--dsh-code-font-size,12px\);line-height:calc\(19px \+ var\(--dsh-code-font-delta,0px\)\)/)
 })
@@ -177,7 +177,7 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
         </div>
       </div>
     </header>
-    <div id="conv" data-conversation-content="" data-kode-scene="aurora" style="--dsh-conversation-viewport-height:620px;--dsh-composer-height:152px;--kode-scene-image:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E');height:620px;position:relative">
+    <div id="conv" data-conversation-content="" data-content-phase="active" data-kode-scene="aurora" style="--dsh-conversation-viewport-height:620px;--dsh-composer-height:152px;--kode-scene-image:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E');height:620px;position:relative">
       <aside id="floating-panel" data-session-panel="docked">
         <section class="kode-session-identity" data-kode-session-identity="">
           <div class="kode-environment-identity">
@@ -382,13 +382,15 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
           assert.match(snap.convBg, /92%,/, `${tag}: corridor returns to --kode-scene-opacity outer edge at 92%`)
           assert.match(snap.pgLeft.backdrop, /blur\(26px\)/, `${tag}: topbar left island keeps U1 Liquid Glass blur`)
           assert.match(snap.pgToolsBefore.backdrop, /blur\(26px\)/, `${tag}: topbar tools island keeps U1 Liquid Glass blur`)
-          assert.match(snap.floatingPanel.backdrop, /blur\(26px\)/, `${tag}: floating session panel uses U1 unified frosted glass in static mode`)
+          assert.match(snap.floatingPanel.backdrop, /blur\(28px\)/, `${tag}: floating session panel uses Bug #3 unified frosted glass in static mode`)
+          assert.match(snap.composerCard.backdrop, /blur\(28px\)/, `${tag}: composer card uses frosted glass over static wallpaper`)
         } else {
-          // Motion degradation: composer & session panel lift to opaque & no blur, topbar disables blur & drops white inset specular
+          // Motion degradation: composer & session panel use 84%/88% translucent tint with zero blur, topbar disables blur & drops white inset specular
           assert.equal(snap.composerCard.backdrop, 'none', `${tag}: composer disables backdrop-filter in motion mode`)
-          assert.ok(snap.composerCard.bgAlpha >= 0.95, `${tag}: composer lifts to >=95% opaque in motion mode (got ${snap.composerCard.bgAlpha})`)
+          const expectedMotionAlpha = theme === 'dark' ? 0.84 : 0.88
+          assert.ok(Math.abs(snap.composerCard.bgAlpha - expectedMotionAlpha) <= 0.02, `${tag}: composer uses ${expectedMotionAlpha} translucent tint in motion mode (got ${snap.composerCard.bgAlpha})`)
           assert.equal(snap.floatingPanel.backdrop, 'none', `${tag}: floating session panel disables blur in motion mode`)
-          assert.equal(snap.floatingPanel.bgAlpha, 1, `${tag}: floating session panel lifts to 100% solid opaque in motion mode`)
+          assert.ok(Math.abs(snap.floatingPanel.bgAlpha - expectedMotionAlpha) <= 0.02, `${tag}: floating session panel uses ${expectedMotionAlpha} translucent tint in motion mode (got ${snap.floatingPanel.bgAlpha})`)
           assert.equal(snap.pgLeft.backdrop, 'none', `${tag}: topbar left island disables blur in motion mode`)
           assert.equal(snap.pgToolsBefore.backdrop, 'none', `${tag}: topbar tools island disables blur in motion mode`)
           assert.doesNotMatch(snap.pgLeft.boxShadow, /inset/, `${tag}: topbar left island converges specular inset highlight in motion mode`)
@@ -399,12 +401,13 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
         assert.match(snap.pgToolsBefore.transition, /border-color/, `${tag}: topbar tools island transitions border-color smoothly`)
 
         // 2. Zero unnecessary backdrop-filter on content surfaces & floating session panel remains position: absolute
-        for (const key of ['composerCard', 'fileCode', 'drCard', 'settingsCard', 'globalPanel']) {
+        for (const key of ['fileCode', 'drCard', 'settingsCard', 'globalPanel']) {
           assert.equal(snap[key].backdrop, 'none', `${tag}: ${key} has zero unnecessary backdrop-filter`)
         }
         assert.equal(snap.floatingPanel.position, 'absolute', `${tag}: floating session panel remains position:absolute overlay`)
         if (!motion) {
-          assert.ok(snap.floatingPanel.bgAlpha >= 0.80 && snap.floatingPanel.bgAlpha <= 0.89, `${tag}: floating session panel uses U1 frosted glass opacity (got ${snap.floatingPanel.bgAlpha})`)
+          const expectedStaticAlpha = theme === 'dark' ? 0.68 : 0.74
+          assert.ok(Math.abs(snap.floatingPanel.bgAlpha - expectedStaticAlpha) <= 0.02, `${tag}: floating session panel uses Bug #3 unified glass opacity ${expectedStaticAlpha} (got ${snap.floatingPanel.bgAlpha})`)
         }
         assert.equal(snap.floatingPanel.overflowY, 'auto', `${tag}: floating session panel keeps overflow-y: auto scroll constraint`)
         assert.notEqual(snap.floatingPanel.maxHeight, 'none', `${tag}: floating session panel keeps bounded max-height`)
@@ -474,6 +477,7 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
         document.body.setAttribute('data-ds-dark-theme', '')
         document.getElementById('conv').removeAttribute('data-kode-scene-motion')
         document.body.offsetHeight
+        for (const anim of document.getAnimations()) { if ('transitionProperty' in anim) anim.finish() }
         const pg = getComputedStyle(document.getElementById('pg-left'))
         const panel = getComputedStyle(document.getElementById('floating-panel'))
         const composer = getComputedStyle(document.getElementById('composer-card'))

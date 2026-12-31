@@ -1462,6 +1462,15 @@
       "ru": "{name} недоступен",
       "pt": "{name} indisponível"
     },
+    "{label}（当前：{value}）": {
+      "en": "{label} ({value})",
+      "ja": "{label}（現在：{value}）",
+      "es": "{label} ({value})",
+      "fr": "{label} ({value})",
+      "de": "{label} ({value})",
+      "ru": "{label} ({value})",
+      "pt": "{label} ({value})"
+    },
     "{name} 主目录分支状态": {
       "en": "{name} primary directory branch status",
       "ja": "{name} メインディレクトリのブランチ状態",
@@ -13088,6 +13097,15 @@
       "de": "Gibt Prozesse bei Leerlauf frei und archiviert alte Sitzungen; standardmäßig ohne Löschung.",
       "ru": "Освобождает простаивающие процессы и архивирует старые сессии; по умолчанию без удаления.",
       "pt": "Libera processos ociosos e arquiva sessões antigas; por padrão, sem excluir registros."
+    },
+    "按看板状态筛选": {
+      "en": "Filter by board status",
+      "ja": "ボード状態で絞り込み",
+      "es": "Filtrar por estado del tablero",
+      "fr": "Filtrer par état du tableau",
+      "de": "Nach Board-Status filtern",
+      "ru": "Фильтр по статусу доски",
+      "pt": "Filtrar por status do quadro"
     },
     "按类型筛选": {
       "en": "Filter by type",

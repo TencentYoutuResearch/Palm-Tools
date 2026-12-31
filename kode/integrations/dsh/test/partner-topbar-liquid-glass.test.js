@@ -339,8 +339,9 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   const css = extractPartnerTopbarCss()
   assert.match(css, /--kode-float-radius-island:14px;[\s\S]*--kode-float-radius-card:16px;/, 'U1 defines shared 14px/16px --kode-float-* radius tokens')
   assert.match(css, /--kode-float-blur:blur\(26px\) saturate\(180%\);/, 'U1 defines unified blur(26px) saturate(180%) token')
-  assert.match(css, /\[data-session-panel\]\{[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:var\(--kode-float-blur/, 'U1 upgrades [data-session-panel] to 16px unified frosted glass')
-  assert.match(css, /\[data-menu-material\]\{[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:var\(--kode-float-blur/, 'U1 upgrades dropdown/⋯ [data-menu-material] to 16px unified frosted glass')
+  assert.match(css, /--kode-float-card-blur:blur\(28px\) saturate\(190%\);/, 'Bug #3 defines unified 28px/190% card & sidebar glass blur token')
+  assert.match(css, /aside\[data-session-panel\],[\s\S]*?\[data-chat-aside\] \[data-session-panel\]\{[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:var\(--kode-float-card-blur/, 'Bug #3 upgrades aside[data-session-panel] to 16px unified frosted glass beating upstream .panel')
+  assert.match(css, /div\[data-menu-material\]\{[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:var\(--kode-float-card-blur/, 'Bug #3 upgrades dropdown/⋯ div[data-menu-material] to 16px unified frosted glass')
   assert.match(css, /\.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#9a4d00;/, 'light awaiting status uses #9A4D00 (>= 4.5:1)')
   assert.match(css, /body\[data-ds-dark-theme\] \.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#f5b942;/, 'dark awaiting status uses #F5B942')
   assert.match(css, /\[data-kode-scene-motion\][^{]*\.kode-pg-island:not\(\.kode-pg-tools\)[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter on islands under [data-kode-scene-motion]')
@@ -356,7 +357,7 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.match(css, /\.kode-bot-settings-topbar\{[^}]*top:4px;/, 'pins .kode-bot-settings-topbar at top:4px inside padded scrollport')
   assert.match(css, /\[data-conversation-scroll\] \[data-chat-aside\] \[data-session-panel\]\{[^}]*top:0;/, 'removes double top offset on [data-session-panel] inside sticky [data-chat-aside]')
   assert.match(css, /\[data-sidebar-collapsed\]:not\(\[data-sidebar-drawer\]\):has\(> \[class\$="_sidebarCol"\]\) > \[class\$="_centerCol"\] :is\(\[data-phase\],\[data-phase\] > \[data-slot="conversation\.header"\]\) > header\[data-window-drag\]:has\(\[data-kode-partner-topbar\]\)\{[^}]*padding-inline-start:var\(--kode-float-topbar-left,126px\);/, 'Option 1 collapsed topbar left island shifts to 126px beside stationary ◧ toggle')
-  assert.match(stylesSource, /--kode-float-sidebar-width:236px;[\s\S]*--kode-float-topbar-left:256px;[\s\S]*--kode-float-sidebar-width:52px;[\s\S]*--kode-float-topbar-left:126px;/, 'Option 1 floating glass sidebar morphs 236px <-> 52px and shifts topbar left 256px <-> 126px')
+  assert.match(stylesSource, /--kode-float-sidebar-width:var\(--kode-float-sidebar-expanded-width,236px\);[\s\S]*--kode-float-topbar-left:calc\(var\(--kode-float-sidebar-width\) \+ 20px\);[\s\S]*--kode-float-sidebar-width:52px;[\s\S]*--kode-float-topbar-left:126px;/, 'Option 1 + Bug #4 floating glass sidebar derives expanded width from --kode-float-sidebar-expanded-width (default 236px <-> 52px) and shifts topbar left 256px <-> 126px')
   assert.match(stylesSource, /\[data-sidebar-toggle\]\s*\{[^}]*position:fixed;[^}]*left:82px;[^}]*top:7px;[^}]*width:34px;[^}]*height:34px;[^}]*border-radius:11px;/, 'Option 1 fixes ◧ toggle at left:82px top:7px (34x34, radius 11px) with zero jump')
 
   const requiredKeys = ['待确认', '运行中', '委派中', '伙伴设置', '返回母会话：{name}', '视图切换', '更多工具', '更多视图与插件', '返回对话']
@@ -522,7 +523,7 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
                         </header>
                       </div>
                       <div data-slot-factory="conversation.content" style="display:contents">
-                        <div data-conversation-content="" data-conversation-variant="main" \${motion ? 'data-kode-scene="" data-kode-scene-motion=""' : ''}>
+                        <div data-conversation-content="" data-content-phase="active" data-conversation-variant="main" \${motion ? 'data-kode-scene="" data-kode-scene-motion=""' : ''}>
                           <div data-conversation-scroll="">
                             \${settings ? \`<div class="kode-bot-settings-view"><nav class="kode-bot-settings-nav">\${PROD_SETTINGS_TABS.map(([id, label]) => \`<button type="button" data-tab-id="\${id}">\${label}</button>\`).join('')}</nav></div>\` : '<div class="first-msg">首条对话消息不被悬浮顶栏遮挡</div><div class="filler"></div>'}
                           </div>
@@ -886,7 +887,7 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
                         </header>
                       </div>
                       <div data-slot-factory="conversation.content" style="display:contents">
-                        <div data-conversation-content="" data-conversation-variant="main"
+                        <div data-conversation-content="" data-content-phase="active" data-conversation-variant="main"
                           \${scene ? 'data-kode-scene=""' : ''}
                           \${motion ? 'data-kode-scene-motion=""' : ''}
                           style="\${scene ? \`--kode-scene-image:url('\${bgUrl}');--kode-scene-opacity:\${opacity};\` : ''}">
@@ -1255,7 +1256,7 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
                         </header>
                       </div>
                       <div data-slot-factory="conversation.content" style="display:contents">
-                        <div data-conversation-content="" data-conversation-variant="main"
+                        <div data-conversation-content="" data-content-phase="active" data-conversation-variant="main"
                           \${scene ? 'data-kode-scene=""' : ''}
                           \${motion ? 'data-kode-scene-motion=""' : ''}
                           style="\${striped ? 'background:repeating-linear-gradient(90deg,#ff0066 0px,#ff0066 6px,#00ffff 6px,#00ffff 12px);' : (scene ? \`--kode-scene-image:url('\${SAKURA}');--kode-scene-opacity:100%;\` : '')}">
@@ -1700,6 +1701,449 @@ test('headless Chrome: Option 1 fixed [data-sidebar-toggle] resists SidebarRoot 
     assert.equal(phases.fading.brandOpacity, 0, 'fading: sibling .brand inside logoRow still fades out to 0')
     assert.equal(phases.fading.panelListOpacity, 0, 'fading: sibling .panelList still fades out to 0')
     assert.equal(phases.railIn.panelListAnimationName, 'rail-in', 'railIn: .panelList still runs upstream rail-in animation')
+  } finally {
+    try { ws?.close() } catch {}
+    await chrome.close()
+  }
+})
+
+test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar drag sync, Bug #5 Hero & active transparent composerSeat, and Bug #6 width handles', { skip: skipChrome, timeout: 90000 }, async () => {
+  const agentClientEntry = readFileSync(new URL('../src/agent-client.js', import.meta.url), 'utf8')
+  const syncFnStart = agentClientEntry.indexOf('  function parseFloatingSidebarExpandedWidth(')
+  const syncFnEnd = agentClientEntry.indexOf('  return { inject:', syncFnStart)
+  assert.ok(syncFnStart >= 0 && syncFnEnd > syncFnStart, 'extracts real installFloatingSidebarWidthSync from agent-client.js')
+  const syncFnSource = agentClientEntry.slice(syncFnStart, syncFnEnd)
+
+  const sceneStart = stylesSource.indexOf('[data-conversation-content][data-kode-scene]{')
+  const sceneEnd = stylesSource.indexOf('/* DSH keeps the pinned session-panel end reserve', sceneStart)
+  assert.ok(sceneStart >= 0 && sceneEnd > sceneStart, 'extracts real scene & composer CSS from styles.js')
+  const sceneCss = stylesSource.slice(sceneStart, sceneEnd)
+
+  const sidebarTokStart = stylesSource.indexOf('/* S1/S2/S4 + Option 1 Floating Glass Sidebar tokens')
+  const sidebarTokEnd = stylesSource.indexOf('/* S2: Activity reminders', sidebarTokStart)
+  const sidebarTokCss = stylesSource.slice(sidebarTokStart, sidebarTokEnd)
+
+  const macosStart = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] {')
+  const macosEnd = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"][data-sidebar-drawer] {', macosStart)
+  assert.ok(macosStart >= 0 && macosEnd > macosStart, 'extracts real macOS floating frame + width-handle CSS from styles.js')
+  const macosCss = stylesSource.slice(macosStart, macosEnd)
+
+  const topbarCss = extractPartnerTopbarCss()
+
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-pr437-bugs3456-' })
+  let ws
+  try {
+    const targets = await fetch(`http://127.0.0.1:${chrome.port}/json/list`).then(r => r.json())
+    const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true })
+      ws.addEventListener('error', reject, { once: true })
+    })
+    let nextId = 1
+    const pending = new Map()
+    ws.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data))
+      if (!msg.id || !pending.has(msg.id)) return
+      const { resolve, reject } = pending.get(msg.id)
+      pending.delete(msg.id)
+      if (msg.error) reject(new Error(msg.error.message))
+      else resolve(msg.result)
+    })
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = nextId++
+      pending.set(id, { resolve, reject })
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+    const evaluate = async expression => {
+      const res = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+      assert.equal(res.exceptionDetails, undefined, JSON.stringify(res.exceptionDetails))
+      return res.result.value
+    }
+
+    // Production load order: kode.agent-styles mounts FIRST; upstream CSS modules mount LATER.
+    const html = `<!doctype html><html data-kode-platform="macos"><head><meta charset="utf-8"><style id="theme-tokens">
+      *, *::before, *::after { box-sizing: border-box; }
+      html, body { margin: 0; padding: 0; width: 1440px; height: 760px; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+      :root, body {
+        --dsw-alias-bg-base: rgb(245, 246, 250);
+        --dsw-alias-bg-layer-1: rgb(255, 255, 255);
+        --dsw-alias-bg-layer-2: rgb(255, 255, 255);
+        --dsw-specific-input-major: rgb(255, 255, 255);
+        --dsw-alias-label-primary: rgb(15, 17, 21);
+        --dsw-alias-label-secondary: rgb(82, 87, 94);
+        --dsw-alias-border-l2: rgba(15, 23, 42, .12);
+        --dsw-menu-surface-fill: rgba(252, 253, 254, .70);
+        --dsw-menu-backdrop-filter: blur(40px) saturate(150%);
+      }
+      body[data-ds-dark-theme] {
+        --dsw-alias-bg-base: rgb(14, 16, 22);
+        --dsw-alias-bg-layer-1: rgb(24, 27, 36);
+        --dsw-alias-bg-layer-2: rgb(30, 34, 44);
+        --dsw-specific-input-major: rgb(24, 27, 36);
+        --dsw-alias-label-primary: rgb(244, 246, 252);
+        --dsw-alias-label-secondary: rgb(168, 175, 189);
+        --dsw-alias-border-l2: rgba(255, 255, 255, .14);
+        --dsw-menu-surface-fill: rgba(48, 49, 54, .64);
+      }
+    </style><style id="kode-agent-styles">
+      ${sceneCss}
+      ${sidebarTokCss}
+      ${macosCss}
+      ${topbarCss}
+    </style><style id="upstream-late-mounted">
+      @property --dsh-chat-content-width-resolved { syntax: '<length>'; inherits: true; initial-value: 680px; }
+      @property --dsh-chat-end-inset-resolved { syntax: '<length>'; inherits: true; initial-value: 0px; }
+      #root, [data-slot="root"] { width: 1440px; height: 760px; position: relative; }
+      .AppFrame_frame { position: relative; display: grid; width: 1440px; height: 760px; overflow: hidden; }
+      .AppFrame_centerCol { display: flex; flex-direction: column; min-width: 0; height: 100%; position: relative; }
+      .AppFrame_dragHandle { position: absolute; top: 0; bottom: 0; cursor: col-resize; }
+      .ConvRoot_root { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; }
+      .ConvRoot_body {
+        position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; width: 100%;
+        --dsh-chat-content-width-resolved: var(--dsh-chat-user-width, clamp(680px, calc(var(--dsh-conversation-column-width) * 0.64), 880px));
+        --dsh-chat-content-width: var(--dsh-chat-content-width-resolved);
+        --dsh-composer-side-clearance: 16px;
+        --dsh-chat-end-reserve-max: calc(var(--dsh-conversation-viewport-width) - var(--dsh-chat-content-width-resolved) - var(--dsh-composer-side-clearance) - 16px);
+        --dsh-chat-end-inset-resolved: min(
+          max(0px, calc((var(--dsh-chat-end-reserve-max) - var(--dsh-chat-end-reserve, 0px)) * 10000000 + 1000px)),
+          calc(2 * max(0px, var(--dsh-chat-end-reserve, 0px) - (var(--dsh-conversation-viewport-width) - var(--dsh-chat-content-width-resolved)) / 2))
+        );
+        --dsh-chat-end-inset: var(--dsh-chat-end-inset-resolved);
+      }
+      .ConvRoot_scrollBody {
+        display: flex; flex: 1; flex-direction: column; min-height: 0; overflow-y: auto;
+        padding-inline-end: var(--dsh-chat-end-inset, 0px);
+      }
+      .ConvRoot_transcript {
+        width: var(--dsh-chat-content-width);
+        max-width: 100%;
+        margin-inline: auto;
+        min-height: 220px;
+      }
+      .ConvRoot_widthHandle { position: absolute; top: 0; bottom: 0; z-index: 2; cursor: col-resize; }
+      .ConvRoot_widthHandle[data-side="left"] {
+        right: calc(50% + var(--dsh-chat-end-inset) / 2 + var(--dsh-chat-content-width) / 2 + 24px);
+        width: min(10px, calc((100% - var(--dsh-chat-end-inset) - var(--dsh-chat-content-width)) / 2 - 24px - 24px));
+      }
+      .ConvRoot_widthHandle[data-side="right"] {
+        left: calc(50% - var(--dsh-chat-end-inset) / 2 + var(--dsh-chat-content-width) / 2 + 24px);
+        width: min(10px, calc((100% + var(--dsh-chat-end-inset) - var(--dsh-chat-content-width)) / 2 - 24px - 24px));
+      }
+      /* Late-mounted upstream SessionPanel .panel (0,1,0) & MenuSurface .surface (0,1,0) */
+      .UpstreamSessionPanel_panel {
+        position: absolute; top: 76px; right: 16px; width: 300px; height: 280px; z-index: 18;
+        background: rgb(32, 36, 46); border-radius: 12px; backdrop-filter: none; -webkit-backdrop-filter: none;
+      }
+      .UpstreamMenu_surface {
+        position: absolute; top: 76px; left: 560px; width: 200px; height: 120px; z-index: 22;
+        background: rgb(40, 42, 48); border-radius: 12px; backdrop-filter: none; -webkit-backdrop-filter: none;
+      }
+      /* Late-mounted upstream ConversationRoot .composerSeat (0,3,0) */
+      .ConvRoot_root[data-phase='active'] :where(:scope, *) .ConvRoot_composerSeat,
+      .ConvRoot_embeddedBody[data-content-phase='active'] :where(:scope, *) .ConvRoot_composerSeat {
+        position: sticky; bottom: 0; margin-top: auto; z-index: 9; padding: 16px;
+        background: linear-gradient(180deg, color-mix(in srgb, var(--dsw-alias-bg-base) 0%, transparent) 0px, var(--dsw-alias-bg-base) 36px);
+      }
+      .UpstreamInput_card {
+        width: 680px; margin: 0 auto; padding: 14px 18px; border-radius: 28px;
+        border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-specific-input-major);
+      }
+    </style></head><body data-ds-dark-theme="true">
+      <div id="root"><div data-slot="root">
+        <div id="frame" class="AppFrame_frame" style="grid-template-columns: 280px minmax(0, 1fr)">
+          <div id="sidebar-col" class="AppFrame_sidebarCol"></div>
+          <div id="sidebar-handle" class="AppFrame_dragHandle" data-side="sidebar" style="left: 280px"></div>
+          <div id="center-col" class="AppFrame_centerCol">
+            <div id="conv-root" class="ConvRoot_root" data-phase="active">
+              <header id="header" data-window-drag=""></header>
+              <div id="conv-content" class="ConvRoot_body" data-conversation-content="" data-content-phase="active" data-kode-scene="aurora"
+                style="--dsh-conversation-column-width:1440px;--dsh-conversation-viewport-width:1440px;--kode-scene-opacity:100%;--kode-scene-image:repeating-linear-gradient(90deg,#ff0066 0px,#ff0066 6px,#00ffff 6px,#00ffff 12px);">
+                <div id="motion-video" class="kode-scene-video" data-scene-mode="motion" style="display:none"></div>
+                <div id="width-left" class="ConvRoot_widthHandle" data-side="left" data-width-handle="left"></div>
+                <div id="width-right" class="ConvRoot_widthHandle" data-side="right" data-width-handle="right"></div>
+                <div id="scroll" class="ConvRoot_scrollBody" data-conversation-scroll="">
+                  <div id="transcript" class="ConvRoot_transcript">Transcript column</div>
+                  <div id="composer-seat" class="ConvRoot_composerSeat" data-composer-seat="">
+                    <div id="composer-card" class="UpstreamInput_card" data-composer-card="">Composer input</div>
+                  </div>
+                </div>
+                <div data-chat-aside=""><aside id="session-panel" class="UpstreamSessionPanel_panel" data-session-panel="docked">Session panel</aside></div>
+              </div>
+            </div>
+          </div>
+          <div id="menu-surface" class="UpstreamMenu_surface" data-menu-material="">Menu</div>
+        </div>
+      </div></div>
+      <script>
+        ${syncFnSource}
+        const cleanups = [];
+        installFloatingSidebarWidthSync({ effect(fn) { const stop = fn(); if (typeof stop === 'function') cleanups.push(stop); } });
+        window.__disposeSidebarSync = () => { for (const fn of cleanups.splice(0)) fn(); };
+      </script>
+    </body></html>`
+
+    await cdp('Page.enable')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 760, deviceScaleFactor: 1, mobile: false })
+    await cdp('Page.setDocumentContent', { frameId: pageTarget.id, html })
+
+    const capturePng = async () => {
+      await evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+      const { data } = await cdp('Page.captureScreenshot', { format: 'png' })
+      return Buffer.from(data, 'base64')
+    }
+    const scanlineRedVariance = (pngBuf, x0, x1, y) => {
+      const reds = []
+      for (let x = x0; x <= x1; x++) reds.push(decodePngPixel(pngBuf, x, y).r)
+      const mean = reds.reduce((sum, v) => sum + v, 0) / reds.length
+      return +(reds.reduce((sum, v) => sum + (v - mean) ** 2, 0) / reds.length).toFixed(2)
+    }
+
+    // 1. Bug #3: Static dark & light real pixel blur (BLUR_ACTIVE=true) + Motion 84%/88% tint (backdrop-filter: none)
+    for (const theme of ['dark', 'light']) {
+      await evaluate(`(() => {
+        document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
+        const c = document.getElementById('conv-content');
+        c.setAttribute('data-content-phase', 'active');
+        c.removeAttribute('data-kode-scene-motion');
+        c.style.background = 'repeating-linear-gradient(90deg,#ff0066 0px,#ff0066 6px,#00ffff 6px,#00ffff 12px)';
+        document.getElementById('motion-video').style.display = 'none';
+      })()`)
+      const staticGlass = await evaluate(`(() => {
+        const sp = getComputedStyle(document.getElementById('session-panel'));
+        const sb = getComputedStyle(document.getElementById('sidebar-col'), '::before');
+        const mm = getComputedStyle(document.getElementById('menu-surface'));
+        return {
+          spBg: sp.backgroundColor, spBlur: sp.backdropFilter, spRadius: sp.borderRadius,
+          sbBg: sb.backgroundColor, sbBlur: sb.backdropFilter,
+          mmBg: mm.backgroundColor, mmBlur: mm.backdropFilter,
+          spRect: document.getElementById('session-panel').getBoundingClientRect().toJSON(),
+          sbRect: document.getElementById('sidebar-col').getBoundingClientRect().toJSON(),
+        };
+      })()`)
+      const expectedAlpha = theme === 'dark' ? 0.68 : 0.74
+      assert.match(staticGlass.spBlur, /blur\(28px\)/, `Bug #3 (${theme}): aside[data-session-panel] beats late upstream .panel with blur(28px)`)
+      assert.match(staticGlass.sbBlur, /blur\(28px\)/, `Bug #3 (${theme}): floating sidebar shares blur(28px)`)
+      assert.match(staticGlass.mmBlur, /blur\(28px\)/, `Bug #3 (${theme}): div[data-menu-material] beats late upstream .surface with blur(28px)`)
+      assert.ok(Math.abs(parseCssColor(staticGlass.spBg).a - expectedAlpha) <= 0.02, `Bug #3 (${theme}): session panel alpha=${expectedAlpha} (got ${staticGlass.spBg})`)
+      assert.ok(Math.abs(parseCssColor(staticGlass.sbBg).a - expectedAlpha) <= 0.02, `Bug #3 (${theme}): sidebar glass alpha matches session panel ${expectedAlpha} (got ${staticGlass.sbBg})`)
+      assert.equal(staticGlass.spBg, staticGlass.sbBg, `Bug #3 (${theme}): session panel & sidebar share exact same glass background token`)
+
+      const png = await capturePng()
+      const rawVar = scanlineRedVariance(png, 400, 520, 260)
+      const spVar = scanlineRedVariance(png, Math.round(staticGlass.spRect.left + 30), Math.round(staticGlass.spRect.left + 150), Math.round(staticGlass.spRect.top + 120))
+      const sbVar = scanlineRedVariance(png, Math.round(staticGlass.sbRect.left + 30), Math.round(staticGlass.sbRect.left + 150), Math.round(staticGlass.sbRect.top + 180))
+      assert.ok(rawVar >= 1000, `Bug #3 (${theme}): unblurred stripes have high variance (${rawVar})`)
+      assert.ok(spVar <= 25 && spVar < rawVar * 0.05, `Bug #3 (${theme}): aside[data-session-panel] BLUR_ACTIVE=true (raw=${rawVar}, blurred=${spVar})`)
+      assert.ok(sbVar <= 25 && sbVar < rawVar * 0.05, `Bug #3 (${theme}): floating sidebar BLUR_ACTIVE=true (raw=${rawVar}, blurred=${sbVar})`)
+
+      // Motion degradation: 84% dark / 88% light translucent tint, zero backdrop-filter
+      await evaluate(`(() => {
+        const c = document.getElementById('conv-content');
+        c.setAttribute('data-kode-scene-motion', 'true');
+        document.getElementById('motion-video').style.display = 'block';
+      })()`)
+      const motionGlass = await evaluate(`(() => {
+        const sp = getComputedStyle(document.getElementById('session-panel'));
+        const sb = getComputedStyle(document.getElementById('sidebar-col'), '::before');
+        const mm = getComputedStyle(document.getElementById('menu-surface'));
+        return { spBg: sp.backgroundColor, spBlur: sp.backdropFilter, spShadow: sp.boxShadow, sbBg: sb.backgroundColor, sbBlur: sb.backdropFilter, mmBg: mm.backgroundColor, mmBlur: mm.backdropFilter };
+      })()`)
+      const expectedMotion = theme === 'dark' ? 0.84 : 0.88
+      assert.equal(motionGlass.spBlur, 'none', `Bug #3 motion (${theme}): session panel disables blur`)
+      assert.equal(motionGlass.sbBlur, 'none', `Bug #3 motion (${theme}): sidebar disables blur`)
+      assert.equal(motionGlass.mmBlur, 'none', `Bug #3 motion (${theme}): menu disables blur`)
+      assert.ok(Math.abs(parseCssColor(motionGlass.spBg).a - expectedMotion) <= 0.02, `Bug #3 motion (${theme}): session panel uses ${expectedMotion} tint (got ${motionGlass.spBg})`)
+      assert.ok(Math.abs(parseCssColor(motionGlass.sbBg).a - expectedMotion) <= 0.02, `Bug #3 motion (${theme}): sidebar uses ${expectedMotion} tint (got ${motionGlass.sbBg})`)
+      assert.match(motionGlass.spShadow, /inset/, `Bug #3 motion (${theme}): session panel retains top inset specular highlight`)
+    }
+
+    // 2. Bug #4: Sidebar horizontal drag resize live sync & 0px handle alignment
+    const dragSnap = await evaluate(`(async () => {
+      const frame = document.getElementById('frame');
+      const handle = document.getElementById('sidebar-handle');
+      const sidebar = document.getElementById('sidebar-col');
+      const header = document.getElementById('header');
+      const scroll = document.getElementById('scroll');
+      const tick = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const measure = () => {
+        const sb = sidebar.getBoundingClientRect();
+        const hd = handle.getBoundingClientRect();
+        return {
+          expandedVar: frame.style.getPropertyValue('--kode-float-sidebar-expanded-width'),
+          sidebarWidth: +sb.width.toFixed(1),
+          sidebarRight: +sb.right.toFixed(1),
+          handleCenter: +((hd.left + hd.right) / 2).toFixed(1),
+          handleDisplay: getComputedStyle(handle).display,
+          topbarLeft: parseFloat(getComputedStyle(header).paddingLeft),
+          contentInset: parseFloat(getComputedStyle(scroll).paddingLeft),
+          sidebarTrans: getComputedStyle(sidebar).transitionProperty,
+          scrollTrans: getComputedStyle(scroll).transitionProperty,
+        };
+      };
+      frame.setAttribute('data-dragging', '');
+      frame.style.gridTemplateColumns = '340px minmax(0, 1fr)';
+      handle.style.left = '340px';
+      await tick();
+      const at340 = measure();
+      frame.style.gridTemplateColumns = '400px minmax(0, 1fr)';
+      handle.style.left = '400px';
+      await tick();
+      const at400 = measure();
+      frame.removeAttribute('data-dragging');
+      frame.setAttribute('data-sidebar-collapsed', '');
+      frame.style.gridTemplateColumns = '56px minmax(0, 1fr)';
+      await tick();
+      // Finish width transition for deterministic collapsed measurement
+      for (const a of document.getAnimations()) a.finish();
+      await tick();
+      const collapsed = measure();
+      frame.removeAttribute('data-sidebar-collapsed');
+      frame.style.gridTemplateColumns = '340px minmax(0, 1fr)';
+      handle.style.left = '340px';
+      await tick();
+      for (const a of document.getAnimations()) a.finish();
+      await tick();
+      const restored = measure();
+      return { at340, at400, collapsed, restored };
+    })()`)
+    assert.equal(dragSnap.at340.expandedVar, '296px', 'Bug #4: track 340px writes --kode-float-sidebar-expanded-width: 296px')
+    assert.equal(dragSnap.at340.sidebarWidth, 296, 'Bug #4: sidebar island width updates to 296px')
+    assert.ok(Math.abs(dragSnap.at340.handleCenter - dragSnap.at340.sidebarRight) <= 0.5, `Bug #4 (340px): drag handle center (${dragSnap.at340.handleCenter}) aligns flush with sidebar right (${dragSnap.at340.sidebarRight})`)
+    assert.equal(dragSnap.at340.topbarLeft, 316, 'Bug #4 (340px): topbar left shifts to 296+20=316px')
+    assert.equal(dragSnap.at340.contentInset, 312, 'Bug #4 (340px): content inset shifts to 296+16=312px')
+    assert.equal(dragSnap.at340.sidebarTrans, 'none', 'Bug #4: [data-dragging] disables sidebarCol transition for zero drag latency')
+    assert.equal(dragSnap.at340.scrollTrans, 'none', 'Bug #4: [data-dragging] disables conversation-scroll transition')
+    assert.equal(dragSnap.at400.sidebarWidth, 356, 'Bug #4 (400px): sidebar island width updates to 356px')
+    assert.ok(Math.abs(dragSnap.at400.handleCenter - dragSnap.at400.sidebarRight) <= 0.5, `Bug #4 (400px): drag handle center (${dragSnap.at400.handleCenter}) aligns flush with sidebar right (${dragSnap.at400.sidebarRight})`)
+    assert.equal(dragSnap.at400.topbarLeft, 376, 'Bug #4 (400px): topbar left shifts to 356+20=376px')
+    assert.equal(dragSnap.collapsed.sidebarWidth, 52, 'Bug #4 collapsed: sidebar morphs to 52px')
+    assert.equal(dragSnap.collapsed.topbarLeft, 126, 'Bug #4 collapsed: topbar left stays 126px')
+    assert.equal(dragSnap.collapsed.handleDisplay, 'none', 'Bug #4 collapsed: resize handle hidden')
+    assert.equal(dragSnap.restored.sidebarWidth, 296, 'Bug #4 restored: expanding restores dragged width 296px')
+
+    // 3. Bug #5 (Hero Plan 1 radial vignette + glass composer) & Active Transparent [data-composer-seat] beating late upstream (0,3,0)
+    for (const theme of ['dark', 'light']) {
+      for (const phase of ['active', 'hero']) {
+        for (const motion of [false, true]) {
+          const seatSnap = await evaluate(`(() => {
+            document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
+            const root = document.getElementById('conv-root');
+            const c = document.getElementById('conv-content');
+            const v = document.getElementById('motion-video');
+            root.setAttribute('data-phase', ${JSON.stringify(phase)});
+            c.setAttribute('data-content-phase', ${JSON.stringify(phase)});
+            c.style.background = '';
+            c.toggleAttribute('data-kode-scene-motion', ${motion});
+            v.style.display = ${motion ? "'block'" : "'none'"};
+            document.body.offsetHeight;
+            for (const anim of document.getAnimations()) { if ('transitionProperty' in anim) anim.finish(); }
+            const seatCs = getComputedStyle(document.getElementById('composer-seat'));
+            const cardCs = getComputedStyle(document.getElementById('composer-card'));
+            const contentBg = getComputedStyle(c).backgroundImage;
+            const videoAfterBg = getComputedStyle(v, '::after').backgroundImage;
+            return {
+              seatBgImg: seatCs.backgroundImage,
+              seatBgColor: seatCs.backgroundColor,
+              cardBg: cardCs.backgroundColor,
+              cardBlur: cardCs.backdropFilter,
+              cardRadius: cardCs.borderRadius,
+              contentBg,
+              videoAfterBg,
+            };
+          })()`)
+          const tag = `Bug #5/${phase}/${theme}/${motion ? 'motion' : 'static'}`
+          assert.equal(seatSnap.seatBgImg, 'none', `${tag}: [data-composer-seat] has backgroundImage=none (beats late upstream 0,3,0 gradient)`)
+          assert.equal(seatSnap.seatBgColor, 'rgba(0, 0, 0, 0)', `${tag}: [data-composer-seat] has fully transparent backgroundColor`)
+          assert.equal(seatSnap.cardRadius, '28px', `${tag}: composer card preserves native 28px border-radius`)
+          if (!motion) {
+            assert.match(seatSnap.cardBlur, /blur\(28px\)/, `${tag}: static composer card uses blur(28px) glass`)
+            const expectedCardAlpha = theme === 'dark' ? 0.72 : 0.78
+            assert.ok(Math.abs(parseCssColor(seatSnap.cardBg).a - expectedCardAlpha) <= 0.02, `${tag}: static composer card alpha=${expectedCardAlpha} (got ${seatSnap.cardBg})`)
+            if (phase === 'hero') {
+              assert.match(seatSnap.contentBg, /radial-gradient\(/, `${tag}: static hero uses feathered radial center vignette`)
+              assert.doesNotMatch(seatSnap.contentBg, /(?:^|,\s*)linear-gradient\(90deg,/, `${tag}: static hero never applies 96% active reading corridor`)
+            } else {
+              assert.match(seatSnap.contentBg, /(?:^|,\s*)linear-gradient\(90deg,/, `${tag}: static active keeps 96% reading corridor`)
+            }
+          } else {
+            assert.equal(seatSnap.cardBlur, 'none', `${tag}: motion composer card disables blur`)
+            const expectedMotionAlpha = theme === 'dark' ? 0.84 : 0.88
+            assert.ok(Math.abs(parseCssColor(seatSnap.cardBg).a - expectedMotionAlpha) <= 0.02, `${tag}: motion composer card uses ${expectedMotionAlpha} tint (got ${seatSnap.cardBg})`)
+            if (phase === 'hero') {
+              assert.match(seatSnap.videoAfterBg, /radial-gradient\(/, `${tag}: motion hero video::after uses feathered radial vignette`)
+            }
+          }
+        }
+      }
+    }
+
+    // 4. Bug #6: Conversation width handles & content column clamping (expanded max drag + collapsed docked session panel)
+    const widthSnap = await evaluate(`(async () => {
+      const frame = document.getElementById('frame');
+      const content = document.getElementById('conv-content');
+      const sidebar = document.getElementById('sidebar-col');
+      const transcript = document.getElementById('transcript');
+      const leftH = document.getElementById('width-left');
+      const rightH = document.getElementById('width-right');
+      const tick = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const read = () => {
+        const sb = sidebar.getBoundingClientRect();
+        const tr = transcript.getBoundingClientRect();
+        const lh = leftH.getBoundingClientRect();
+        const rh = rightH.getBoundingClientRect();
+        return {
+          sidebarRight: +sb.right.toFixed(1),
+          trLeft: +tr.left.toFixed(1),
+          trRight: +tr.right.toFixed(1),
+          trWidth: +tr.width.toFixed(1),
+          lhLeft: +lh.left.toFixed(1),
+          lhRight: +lh.right.toFixed(1),
+          lhWidth: +lh.width.toFixed(1),
+          rhLeft: +rh.left.toFixed(1),
+          rhRight: +rh.right.toFixed(1),
+          rhWidth: +rh.width.toFixed(1),
+          leftGapToText: +(tr.left - lh.right).toFixed(1),
+          rightGapToText: +(rh.left - tr.right).toFixed(1),
+        };
+      };
+      // Case A: Expanded default (track=280 -> I=252), user dragged max pref=1104px, no end reserve
+      frame.removeAttribute('data-sidebar-collapsed');
+      frame.style.gridTemplateColumns = '280px minmax(0, 1fr)';
+      content.style.setProperty('--dsh-chat-user-width', '1104px');
+      content.style.setProperty('--dsh-chat-end-reserve', '0px');
+      await tick();
+      for (const a of document.getAnimations()) a.finish();
+      await tick();
+      const expandedMax = read();
+
+      // Case B: Collapsed (I=68), pref=900px, docked session panel reserve=296px -> endInset=120px
+      frame.setAttribute('data-sidebar-collapsed', '');
+      frame.style.gridTemplateColumns = '56px minmax(0, 1fr)';
+      content.style.setProperty('--dsh-chat-user-width', '900px');
+      content.style.setProperty('--dsh-chat-end-reserve', '296px');
+      await tick();
+      for (const a of document.getAnimations()) a.finish();
+      await tick();
+      const collapsedDocked = read();
+      return { expandedMax, collapsedDocked };
+    })()`)
+
+    // Case A assertions (W=1440, I=252, effective=1188, clamped max=1188-176=1012px):
+    assert.equal(widthSnap.expandedMax.trWidth, 1012, `Bug #6 expanded max: content width clamps to 1012px (got ${widthSnap.expandedMax.trWidth})`)
+    assert.ok(Math.abs(widthSnap.expandedMax.leftGapToText - 24) <= 0.5, `Bug #6 expanded max: left handle sits 24px outside text (got ${widthSnap.expandedMax.leftGapToText})`)
+    assert.ok(Math.abs(widthSnap.expandedMax.rightGapToText - 24) <= 0.5, `Bug #6 expanded max: right handle sits 24px outside text (got ${widthSnap.expandedMax.rightGapToText})`)
+    assert.ok(widthSnap.expandedMax.lhLeft >= widthSnap.expandedMax.sidebarRight + 24, `Bug #6 expanded max: left handle (${widthSnap.expandedMax.lhLeft}) never invades floating sidebar (${widthSnap.expandedMax.sidebarRight})`)
+    assert.equal(widthSnap.expandedMax.lhWidth, 10, 'Bug #6 expanded max: left handle keeps full 10px hit width')
+    assert.equal(widthSnap.expandedMax.rhWidth, 10, 'Bug #6 expanded max: right handle keeps full 10px hit width')
+
+    // Case B assertions (W=1440, I=68, effective=1372, pref=900, reserve=296 -> endInset=2*(296-(1372-900)/2)=120px):
+    assert.equal(widthSnap.collapsedDocked.trWidth, 900, `Bug #6 collapsed+docked: content width stays 900px (got ${widthSnap.collapsedDocked.trWidth})`)
+    assert.ok(Math.abs(widthSnap.collapsedDocked.leftGapToText - 24) <= 0.5, `Bug #6 collapsed+docked: left handle sits 24px outside shifted text (got ${widthSnap.collapsedDocked.leftGapToText})`)
+    assert.ok(Math.abs(widthSnap.collapsedDocked.rightGapToText - 24) <= 0.5, `Bug #6 collapsed+docked: right handle sits 24px outside shifted text (got ${widthSnap.collapsedDocked.rightGapToText})`)
+    assert.ok(widthSnap.collapsedDocked.lhLeft >= widthSnap.collapsedDocked.sidebarRight + 24, `Bug #6 collapsed+docked: left handle clears collapsed sidebar (${widthSnap.collapsedDocked.lhLeft} >= ${widthSnap.collapsedDocked.sidebarRight + 24})`)
+    assert.equal(widthSnap.collapsedDocked.lhWidth, 10, 'Bug #6 collapsed+docked: left handle keeps full 10px hit width')
+    assert.equal(widthSnap.collapsedDocked.rhWidth, 10, 'Bug #6 collapsed+docked: right handle keeps full 10px hit width')
   } finally {
     try { ws?.close() } catch {}
     await chrome.close()

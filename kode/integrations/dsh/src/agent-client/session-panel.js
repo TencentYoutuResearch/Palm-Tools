@@ -465,7 +465,7 @@
     const trigger = h('button', {
       type: 'button',
       className: `kode-board-filter-trigger ${activeTone}`,
-      'aria-label': `${filterLabel}：${activeText}`,
+      'aria-label': kodeT('{label}（当前：{value}）', { label: filterLabel, value: activeText }),
       'aria-haspopup': 'menu',
       'aria-expanded': open,
       'data-state': open ? 'open' : 'closed',
@@ -1513,7 +1513,7 @@
       h('rect', { x: 3.5, y: 4, width: 17, height: 16, rx: 2.5 }), h('line', { x1: 9.2, y1: 4, x2: 9.2, y2: 20 }), h('line', { x1: 14.8, y1: 4, x2: 14.8, y2: 20 })))
     return h(PanelHeaderFilter, {
       filterAttr: 'data-bot-board-filter',
-      filterLabel: '按看板状态筛选',
+      filterLabel: kodeT('按看板状态筛选'),
       filters,
       filter,
       onSelectFilter: setFilter,

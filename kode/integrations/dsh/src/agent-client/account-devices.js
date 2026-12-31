@@ -453,7 +453,6 @@
     }, [props.settingsOpen])
 
     const items = [
-      { id: 'settings', label: '设置', icon: h(IconSettingsOutlineRegular, { size: 14 }) },
       { id: 'kode-account', label: 'Kode 账号管理', icon: h(IconUsersOutlineRegular, { size: 14 }) },
     ]
     // The collapsed rail can hide the idle check button, so keep the manual
@@ -534,10 +533,7 @@
         onClose: () => setMenuOpen(false),
         onSelect: id => {
           setMenuOpen(false)
-          if (id === 'settings') {
-            if (props.openSettings) props.openSettings('general')
-            else openSettings(slots, 'general')
-          } else if (id === 'kode-account') openSettings(slots, 'kode-account')
+          if (id === 'kode-account') openSettings(slots, 'kode-account')
           else if (id === 'check-updates') void window.kodeHost?.request?.('app-update-check')?.catch?.(() => {})
         },
         anchor: h('button', {
