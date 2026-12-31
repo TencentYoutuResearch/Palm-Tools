@@ -1,21 +1,6 @@
-  // Genre II · Liquid Glass floating dual-island topbar for partner conversations.
+  // Genre II · Plan A Liquid Glass floating true dual-island topbar for partner conversations.
   const createPartnerTopbarLayout = /* @partnerTopbarLayout */ null
   const partnerTopbarLayout = typeof createPartnerTopbarLayout === 'function' ? createPartnerTopbarLayout() : null
-
-  const PARTNER_TOPBAR_MORE_ICON = h('svg', {
-    className: 'kode-pg-ic',
-    viewBox: '0 0 16 16',
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: '1.45',
-    strokeLinecap: 'round',
-    strokeLinejoin: 'round',
-    'aria-hidden': true,
-  },
-    h('rect', { x: '2.4', y: '2.4', width: '4.4', height: '4.4', rx: '1.2' }),
-    h('rect', { x: '9.2', y: '2.4', width: '4.4', height: '4.4', rx: '1.2' }),
-    h('rect', { x: '2.4', y: '9.2', width: '4.4', height: '4.4', rx: '1.2' }),
-    h('path', { d: 'M11.4 9.5v3.8M9.5 11.4h3.8' }))
 
   const PARTNER_TOPBAR_OVERFLOW_ICON = h('svg', {
     className: 'kode-pg-ic',
@@ -26,6 +11,88 @@
     h('circle', { cx: '3.6', cy: '8', r: '1.2' }),
     h('circle', { cx: '8', cy: '8', r: '1.2' }),
     h('circle', { cx: '12.4', cy: '8', r: '1.2' }))
+
+  const PARTNER_TOPBAR_TOOLS_ICON = h('svg', {
+    className: 'kode-pg-ic',
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: '1.45',
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    'aria-hidden': true,
+  },
+    h('path', { d: 'M3 4.5h10M3 8h10M3 11.5h10' }),
+    h('circle', { cx: '6', cy: '4.5', r: '1.2', fill: 'currentColor', stroke: 'none' }),
+    h('circle', { cx: '10.5', cy: '8', r: '1.2', fill: 'currentColor', stroke: 'none' }),
+    h('circle', { cx: '7.5', cy: '11.5', r: '1.2', fill: 'currentColor', stroke: 'none' }))
+
+  function usePartnerSessionHeaderMenu(sessionId, open) {
+    const menus = avatarContext?.get?.('contextMenus')
+    const canResolve = Boolean(typeof menus?.resolve === 'function')
+    const [items, setItems] = useState([])
+    useEffect(() => {
+      if (!open || !sessionId || !canResolve) {
+        setItems([])
+        return
+      }
+      let active = true
+      let resolution
+      let unsubscribe
+      try {
+        resolution = menus.resolve({ kind: 'sessionHeader', value: { sessionId } })
+        const sync = () => {
+          if (!active) return
+          const next = resolution?.source?.getSnapshot?.()
+          setItems(Array.isArray(next) ? next : [])
+        }
+        sync()
+        unsubscribe = resolution?.source?.subscribe?.(sync)
+        resolution?.ready?.then?.(sync, () => {})
+      } catch {
+        setItems([])
+      }
+      return () => {
+        active = false
+        try { unsubscribe?.() } catch {}
+        try { resolution?.dispose?.() } catch {}
+      }
+    }, [open, sessionId, canResolve, menus])
+    return { items, canResolve }
+  }
+
+  function renderResolvedSessionMenuItems(items, onDismiss, prefix = 'ctx') {
+    if (!Array.isArray(items) || items.length === 0) return []
+    const out = []
+    items.forEach((item, index) => {
+      if (!item) return
+      const key = `${prefix}:${item.id ?? index}`
+      if (item.kind === 'separator' || item.type === 'separator') {
+        out.push(h('div', { key, className: 'kode-pg-menu-sep', role: 'separator' }))
+        return
+      }
+      const nested = Array.isArray(item.items) ? item.items : (Array.isArray(item.children) ? item.children : null)
+      if (nested && nested.length > 0 && typeof item.run !== 'function' && typeof item.onSelect !== 'function' && typeof item.action !== 'function') {
+        if (item.label) out.push(h('div', { key: `${key}:h`, className: 'kode-pg-menu-heading', role: 'presentation' }, item.label))
+        out.push(...renderResolvedSessionMenuItems(nested, onDismiss, key))
+        return
+      }
+      const label = item.label ?? item.title ?? item.id
+      if (!label) return
+      const invoke = item.run ?? item.onSelect ?? item.action
+      out.push(h(MenuItemButton, {
+        key,
+        disabled: Boolean(item.disabled),
+        danger: Boolean(item.danger || item.tone === 'danger' || item.destructive),
+        icon: item.icon ?? undefined,
+        onSelect: () => {
+          onDismiss?.()
+          if (typeof invoke === 'function') void Promise.resolve(invoke())
+        },
+      }, label))
+    })
+    return out
+  }
 
   function derivePartnerAncestry(list, id) {
     const chain = []
@@ -89,10 +156,10 @@
     // Observe ONLY the full outer row width, never a self-shrinking child container.
     const rowRef = useRef(null)
     const toolsRef = useRef(null)
+    const segRef = useRef(null)
     const [rowWidth, setRowWidth] = useState(null)
     const [moreOpen, setMoreOpen] = useState(false)
     const [overflowOpen, setOverflowOpen] = useState(false)
-    const lastNonSettingsViewRef = useRef(layout?.FIXED_VIEW_ID ?? 'chat')
 
     useEffect(() => {
       const row = rowRef.current
@@ -112,7 +179,7 @@
     }, [])
 
     const tier = layout ? layout.widthTier(rowWidth) : 'full'
-    const fold = layout ? layout.foldMode(tier) : { foldActions: false, foldUtilities: false, compactParent: false, maxSegTabs: 4 }
+    const fold = layout ? layout.foldMode(tier) : { foldActions: false, foldUtilities: false, compactParent: false, maxSegTabs: 2 }
     const hasFoldedTools = Boolean(fold.foldActions || fold.foldUtilities)
 
     const viewModel = useMemo(() => (layout
@@ -127,18 +194,17 @@
         active: tabs[0],
         settingsTab: tabs.find(item => item?.id === 'kode-bot-settings') ?? null,
         isSettingsActive: selectedId === 'kode-bot-settings',
-        visibleTabs: tabs.filter(item => item?.id !== 'kode-bot-settings'),
-        moreTabs: [],
-        moreEntries: [],
-        currentInMore: false,
-        showMoreOrb: Boolean(hasEntryActions),
+        visibleTabs: tabs.filter(item => item?.id === 'chat' || item?.id === 'kode-bot-settings'),
+        moreTabs: tabs.filter(item => item?.id && item.id !== 'chat' && item.id !== 'kode-bot-settings'),
+        moreEntries: tabs
+          .filter(item => item?.id && item.id !== 'chat' && item.id !== 'kode-bot-settings')
+          .map(tab => ({ id: tab.id, label: tab.label, pinned: false, active: tab.id === selectedId })),
+        currentInMore: Boolean(selectedId && selectedId !== 'chat' && selectedId !== 'kode-bot-settings'),
+        hasMoreMenu: Boolean(hasEntryActions || tabs.some(item => item?.id && item.id !== 'chat' && item.id !== 'kode-bot-settings')),
+        showMoreOrb: false,
       }), [layout, tabs, selectedId, unpinned, hasEntryActions, fold.maxSegTabs])
 
-    useEffect(() => {
-      if (viewModel.active?.id && viewModel.active.id !== 'kode-bot-settings') {
-        lastNonSettingsViewRef.current = viewModel.active.id
-      }
-    }, [viewModel.active?.id])
+    const { items: sessionMenuItems, canResolve: canResolveSessionMenu } = usePartnerSessionHeaderMenu(sessionId, moreOpen)
 
     useEffect(() => {
       setOverflowOpen(false)
@@ -182,15 +248,29 @@
       setOverflowOpen(false)
       setMoreOpen(value => !value)
     }, [])
-    const toggleSettings = useCallback(() => {
-      setOverflowOpen(false)
+    const handleSelectView = useCallback(viewId => {
       setMoreOpen(false)
-      if (viewModel.isSettingsActive) {
-        selectView?.(lastNonSettingsViewRef.current || (layout?.FIXED_VIEW_ID ?? 'chat'))
-      } else {
-        selectView?.(layout?.SETTINGS_VIEW_ID ?? 'kode-bot-settings')
-      }
-    }, [viewModel.isSettingsActive, selectView, layout])
+      setOverflowOpen(false)
+      selectView?.(viewId)
+    }, [selectView])
+
+    const handleSegKeyDown = useCallback(event => {
+      const list = viewModel.visibleTabs
+      if (!list || list.length < 2) return
+      const currentIdx = list.findIndex(tab => tab.id === event.target?.getAttribute?.('data-view-id'))
+      if (currentIdx < 0) return
+      let nextIdx = -1
+      if (event.key === 'ArrowRight') nextIdx = (currentIdx + 1) % list.length
+      else if (event.key === 'ArrowLeft') nextIdx = (currentIdx - 1 + list.length) % list.length
+      else if (event.key === 'Home') nextIdx = 0
+      else if (event.key === 'End') nextIdx = list.length - 1
+      if (nextIdx < 0 || nextIdx === currentIdx) return
+      event.preventDefault()
+      const nextTab = list[nextIdx]
+      handleSelectView(nextTab.id)
+      const btn = segRef.current?.querySelector?.(`[data-view-id="${nextTab.id}"]`)
+      btn?.focus?.()
+    }, [viewModel.visibleTabs, handleSelectView])
 
     const compactAvatar = tier !== 'full'
     const avatarSize = compactAvatar ? 20 : 24
@@ -255,31 +335,79 @@
 
     const segmentedNode = viewModel.visibleTabs.length > 0
       ? h('div', {
+        ref: segRef,
         className: 'kode-pg-seg',
         role: 'tablist',
         'aria-label': kodeT('视图切换'),
         'data-conversation-tabs': '',
-      }, viewModel.visibleTabs.map(viewTab => {
-        const isActive = !viewModel.isSettingsActive && viewTab.id === viewModel.active?.id
+        onKeyDown: handleSegKeyDown,
+      }, viewModel.visibleTabs.map((viewTab, index) => {
+        const isActive = viewTab.id === viewModel.active?.id
+        const tabIndex = isActive || (viewModel.currentInMore && index === 0) ? 0 : -1
         return h('button', {
           key: viewTab.id,
           type: 'button',
           role: 'tab',
+          tabIndex,
           'aria-selected': isActive,
           'data-view-id': viewTab.id,
           className: `kode-pg-seg-btn${isActive ? ' is-active' : ''}`,
-          onClick: () => { selectView?.(viewTab.id) },
+          onClick: () => { handleSelectView(viewTab.id) },
         }, viewTab.label)
       }))
       : null
 
-    const settingsLabel = viewModel.isSettingsActive ? kodeT('返回对话') : kodeT('伙伴设置')
-    const moreLabel = t?.('session.moreViews') || kodeT('更多视图与插件')
+    const moreLabel = t?.('header.more') || t?.('session.moreViews') || kodeT('更多视图与插件')
     const overflowLabel = kodeT('更多工具')
 
     const toolsTrayMode = fold.foldActions && fold.foldUtilities
       ? 'all'
       : (fold.foldUtilities ? 'utilities' : 'none')
+
+    const resolvedSessionRows = renderResolvedSessionMenuItems(sessionMenuItems, closeMore)
+    const showUnifiedMenu = Boolean(viewModel.hasMoreMenu || canResolveSessionMenu)
+
+    const unifiedMoreMenu = showUnifiedMenu
+      ? h(Menu, {
+        open: moreOpen,
+        onClose: closeMore,
+        portal: true,
+        autoFocus: true,
+        align: 'end',
+        className: 'kode-pg-more-anchor',
+        listClassName: 'kode-pg-more-menu',
+        anchor: h(Tooltip, { label: moreLabel, side: 'bottom', portal: true },
+          h('button', {
+            type: 'button',
+            className: `kode-pg-glass-btn kode-pg-more-btn${(moreOpen || viewModel.currentInMore) ? ' is-active' : ''}`,
+            'data-slot-id': 'entry-customization',
+            'data-kode-pg-more': '',
+            'aria-label': moreLabel,
+            'aria-haspopup': 'menu',
+            'aria-expanded': moreOpen,
+            onClick: toggleMore,
+          },
+            PARTNER_TOPBAR_OVERFLOW_ICON,
+            viewModel.currentInMore && h('span', { className: 'kode-pg-more-dot', 'aria-hidden': true }))),
+      },
+        viewModel.hasMoreMenu && h('div', { className: 'kode-pg-menu-section', 'data-menu-section': 'views' },
+          h('div', { className: 'kode-pg-menu-heading', role: 'presentation' }, kodeT('更多视图与插件')),
+          hasEntryActions
+            ? renderSlot('conversation.session.header.views.actions', {
+              entries: viewModel.moreEntries,
+              onOpen: handleSelectView,
+              onPinnedChange: setPinned,
+              onDismiss: closeMore,
+            })
+            : viewModel.moreEntries.map(entry => h(MenuItemButton, {
+              key: entry.id,
+              current: entry.active,
+              onSelect: () => { handleSelectView(entry.id) },
+            }, entry.label))),
+        viewModel.hasMoreMenu && resolvedSessionRows.length > 0 && h('div', { className: 'kode-pg-menu-sep', role: 'separator' }),
+        resolvedSessionRows.length > 0 && h('div', { className: 'kode-pg-menu-section', 'data-menu-section': 'session' },
+          ...resolvedSessionRows))
+      : null
 
     const toolsIsland = h('div', {
       ref: toolsRef,
@@ -306,7 +434,7 @@
         },
           h('span', { className: 'kode-pg-slot kode-pg-slot-utilities' },
             renderSlot('conversation.session.header.utilities', {})),
-          typeof renderFactorySlot === 'function' && h('span', { className: 'kode-pg-slot kode-pg-slot-menu' },
+          !canResolveSessionMenu && typeof renderFactorySlot === 'function' && h('span', { className: 'kode-pg-slot kode-pg-slot-menu' },
             renderFactorySlot('contextMenu.button', {
               target: { kind: 'sessionHeader', value: { sessionId } },
               label: t?.('header.more') || overflowLabel,
@@ -326,45 +454,8 @@
             setMoreOpen(false)
             setOverflowOpen(value => !value)
           },
-        }, PARTNER_TOPBAR_OVERFLOW_ICON)),
-      h('span', { className: 'kode-pg-sep', 'aria-hidden': true }),
-      viewModel.settingsTab && h(Tooltip, { label: settingsLabel, side: 'bottom', portal: true },
-        h('button', {
-          type: 'button',
-          className: `kode-pg-glass-btn kode-pg-settings-btn${viewModel.isSettingsActive ? ' is-active' : ''}`,
-          'data-slot-id': layout?.SETTINGS_VIEW_ID ?? 'kode-bot-settings',
-          'aria-label': settingsLabel,
-          'aria-pressed': viewModel.isSettingsActive,
-          onClick: toggleSettings,
-        }, h(IconSettingsOutlineRegular, { size: 15, 'aria-hidden': true }))))
-
-    // Standalone persistent More (entry-customization) glass orb — NEVER hidden when overflow tabs === 0.
-    const moreOrb = viewModel.showMoreOrb
-      ? h('div', { className: 'kode-pg-island kode-pg-more-orb', 'data-window-drag-exclude': '' },
-        h(Menu, {
-          open: moreOpen,
-          onClose: closeMore,
-          portal: true,
-          autoFocus: true,
-          className: 'kode-pg-more-anchor',
-          listClassName: 'kode-pg-more-menu',
-          anchor: h(Tooltip, { label: moreLabel, side: 'bottom', portal: true },
-            h('button', {
-              type: 'button',
-              className: `kode-pg-glass-btn kode-pg-more-btn${(moreOpen || viewModel.currentInMore) ? ' is-active' : ''}`,
-              'data-slot-id': 'entry-customization',
-              'aria-label': moreLabel,
-              'aria-haspopup': 'menu',
-              'aria-expanded': moreOpen,
-              onClick: toggleMore,
-            }, PARTNER_TOPBAR_MORE_ICON)),
-        }, renderSlot('conversation.session.header.views.actions', {
-          entries: viewModel.moreEntries,
-          onOpen: selectView,
-          onPinnedChange: setPinned,
-          onDismiss: closeMore,
-        })))
-      : null
+        }, PARTNER_TOPBAR_TOOLS_ICON)),
+      unifiedMoreMenu)
 
     return h('div', {
       ref: rowRef,
@@ -381,6 +472,5 @@
         segmentedNode),
       h('div', { className: 'kode-pg-drag-spacer', 'data-window-drag': '', 'aria-hidden': true }),
       h('div', { className: 'kode-pg-right-wrap' },
-        toolsIsland,
-        moreOrb))
+        toolsIsland))
   }

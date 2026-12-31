@@ -176,3 +176,49 @@ test('expanded update states expose the applicable status and controls', t => {
     }
   }
 })
+
+test('S2 bottom-left quick actions render activity bell with unread badge and settings gear next to account', t => {
+  const ui = fixture({ actionCount: 4 })
+  t.after(ui.dispose)
+
+  const expanded = ui.render(true)
+  assert.ok(expanded.quickActions, 'renders quick action group beside account trigger')
+  assert.equal(expanded.quickActions.props.className, 'kode-account-quick-actions')
+  const [activityBtn, settingsBtn] = expanded.quickActions.children
+  assert.equal(activityBtn.props['data-kode-sidebar-action'], 'activity')
+  assert.equal(settingsBtn.props['data-kode-sidebar-action'], 'settings')
+  assert.match(activityBtn.props['aria-label'], /活动提醒.*4/)
+  assert.match(activityBtn.props.title, /活动提醒.*4/)
+  assert.match(settingsBtn.props['aria-label'], /设置/)
+  assert.match(settingsBtn.props.title, /设置/)
+  const badge = findUpdateNode(activityBtn, n => n.props?.className === 'kode-account-icon-badge')
+  assert.ok(badge, 'shows unread badge on activity bell when actionCount > 0')
+  assert.equal(badge.children[0], '4')
+  assert.equal(activityBtn.props['aria-pressed'], false)
+
+  activityBtn.props.onClick()
+  assert.deepEqual(ui.selectedPanels, ['kode-activity'])
+  const activeExpanded = ui.render(true)
+  assert.equal(activeExpanded.quickActions.children[0].props['aria-pressed'], true)
+
+  settingsBtn.props.onClick()
+  assert.equal(ui.settingsOpened, 1)
+
+  // actionCount > 99 caps at 99+ and 0 omits badge.
+  ui.setActionCount(120)
+  const capped = ui.render(false)
+  assert.equal(capped.node.props['data-collapsed'], true)
+  const cappedBadge = findUpdateNode(capped.quickActions.children[0], n => n.props?.className === 'kode-account-icon-badge')
+  assert.equal(cappedBadge.children[0], '99+')
+
+  ui.setActionCount(0)
+  const zeroBadge = findUpdateNode(ui.render(true).quickActions.children[0], n => n.props?.className === 'kode-account-icon-badge')
+  assert.equal(zeroBadge, undefined)
+
+  // CSS hides duplicate activity row in panelList while keeping account quick-action icons & tabular-nums badge,
+  // and orders expanded icons uniformly as [🔔] [⚙] [↻] at 24x24 so "登录 Kode 账号" stays untrimmed.
+  assert.match(styles, /\[class\*="panelEntry"\]:has\(\[data-kode-activity-nav\]\)\{display:none\}/)
+  assert.match(styles, /\.kode-account-icon-badge\{[^}]*font-variant-numeric:tabular-nums/)
+  assert.match(styles, /\.kode-account-launcher:not\(\[data-collapsed="true"\]\)>\.kode-account-quick-actions\{order:1;gap:1px\}/)
+  assert.match(styles, /\.kode-account-launcher:not\(\[data-collapsed="true"\]\)>\.kode-account-update\{order:2;width:24px;height:24px;border-radius:7px\}/)
+})

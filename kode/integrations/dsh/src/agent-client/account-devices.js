@@ -461,6 +461,65 @@
       items.push({ id: 'check-updates', label: kodeT('检查更新'), icon: h(IconRefreshOutlineRegular, { size: 14 }) })
     }
     const accountLabel = signedIn ? kodeT('Kode 账号：{name}', { name: displayName }) : kodeT('登录 Kode 账号')
+    const activityState = typeof useActivity === 'function' ? useActivity() : null
+    const activityCount = Math.max(0, Math.trunc(Number(activityState?.data?.summary?.actionCount)) || 0)
+    const layoutService = typeof avatarContext !== 'undefined' ? avatarContext?.get?.('layout') : null
+    const panelInfo = layoutService?.panelInfo
+    const activePanelId = typeof useSyncExternalStore === 'function' && panelInfo?.subscribe && panelInfo?.getSnapshot
+      ? useSyncExternalStore(panelInfo.subscribe, () => panelInfo.getSnapshot()?.activePanelId ?? null)
+      : (panelInfo?.getSnapshot?.()?.activePanelId ?? null)
+    const activityActive = activePanelId === 'kode-activity'
+    const activityLabel = activityCount > 0
+      ? `${kodeT('活动提醒')} · ${kodeT('{actions} 项待处理', { actions: activityCount })}`
+      : kodeT('活动提醒')
+    const settingsLabel = kodeT('设置')
+    const bellGlyph = typeof activityIcon === 'function'
+      ? activityIcon(14)
+      : h('svg', {
+        width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+        strokeWidth: 1.85, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+      },
+        h('path', { d: 'M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9' }),
+        h('path', { d: 'M10 21h4' }))
+    const wrapTip = (label, node) => (typeof Tooltip === 'function'
+      ? h(Tooltip, { label, side: wide ? 'top' : 'right', portal: true }, node)
+      : node)
+    const openActivityPanel = () => {
+      setMenuOpen(false)
+      layoutService?.selectPanel?.(activityActive ? null : 'kode-activity')
+    }
+    const openGlobalSettings = () => {
+      setMenuOpen(false)
+      if (props.openSettings) props.openSettings('general')
+      else if (typeof openSettings === 'function') openSettings(slots, 'general')
+    }
+    const quickActions = h('div', {
+      className: 'kode-account-quick-actions',
+      'data-collapsed': !wide,
+      role: 'group',
+      'aria-label': `${kodeT('活动提醒')} / ${settingsLabel}`,
+    },
+      wrapTip(activityLabel, h('button', {
+        type: 'button',
+        className: `kode-account-icon-btn kode-account-activity-btn${activityActive ? ' is-active' : ''}${activityCount > 0 ? ' has-unread' : ''}`,
+        'data-kode-sidebar-action': 'activity',
+        'aria-label': activityLabel,
+        'aria-pressed': activityActive,
+        title: typeof Tooltip === 'function' ? undefined : activityLabel,
+        onClick: openActivityPanel,
+      },
+        bellGlyph,
+        activityCount > 0 && h('span', { className: 'kode-account-icon-badge', 'aria-hidden': true },
+          activityCount > 99 ? '99+' : String(activityCount)))),
+      wrapTip(settingsLabel, h('button', {
+        type: 'button',
+        className: `kode-account-icon-btn kode-account-settings-btn${props.settingsOpen ? ' is-active' : ''}`,
+        'data-kode-sidebar-action': 'settings',
+        'aria-label': settingsLabel,
+        'aria-pressed': Boolean(props.settingsOpen),
+        title: typeof Tooltip === 'function' ? undefined : settingsLabel,
+        onClick: openGlobalSettings,
+      }, h(IconSettingsOutlineRegular, { size: 14, 'aria-hidden': true }))))
 
     return h('div', { className: 'kode-account-launcher', 'data-collapsed': !wide },
       // Keep native launcher invisibly mounted so DSH native login/signout modals & effects remain alive.
@@ -506,6 +565,7 @@
         ),
       }),
       h(AccountUpdateButton, { collapsed: !wide }),
+      quickActions,
     )
   }
 

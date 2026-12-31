@@ -176,7 +176,9 @@
     h('path', { d: 'M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9' }),
     h('path', { d: 'M10 21h4' }),
   )
-  function ActivityNavIcon({ size = sidebarIconSize } = {}) { return activityIcon(size) }
+  function ActivityNavIcon({ size = sidebarIconSize } = {}) {
+    return h('span', { className: 'kode-activity-nav-marker', 'data-kode-activity-nav': '' }, activityIcon(size))
+  }
   function ActivityBadge() {
     const { data } = useActivity()
     const summary = data?.summary

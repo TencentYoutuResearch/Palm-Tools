@@ -133,38 +133,47 @@ test('layout tiers and fold modes classify outer row widths deterministically', 
   assert.equal(layout.widthTier(400), 'ultra')
   assert.equal(layout.widthTier(380), 'ultra')
 
-  assert.deepEqual(layout.foldMode('full'), { foldActions: false, foldUtilities: false, compactParent: false, maxSegTabs: 4 })
+  assert.deepEqual(layout.foldMode('full'), { foldActions: false, foldUtilities: false, compactParent: false, maxSegTabs: 2 })
   assert.deepEqual(layout.foldMode('compact'), { foldActions: false, foldUtilities: true, compactParent: false, maxSegTabs: 2 })
   assert.deepEqual(layout.foldMode('narrow'), { foldActions: true, foldUtilities: true, compactParent: false, maxSegTabs: 2 })
   assert.deepEqual(layout.foldMode('ultra'), { foldActions: true, foldUtilities: true, compactParent: true, maxSegTabs: 2 })
 })
 
-test('partitionViews keeps kode-bot-settings out of segmented tabs and keeps More orb persistent at 0 overflow tabs', () => {
+test('partitionViews implements Plan A: left island shows 对话 | 设置, trajectory & extension views move into unified ⋯ menu with no standalone orb', () => {
   const tabs = [
     { id: 'chat', label: '对话' },
     { id: 'trajectory', label: '轨迹' },
     { id: 'kode-bot-settings', label: '设置' },
   ]
-  const normal = layout.partitionViews({ tabs, selectedId: 'chat', unpinned: [], hasEntryActions: true, maxSegTabs: 4 })
+  const normal = layout.partitionViews({ tabs, selectedId: 'chat', unpinned: [], hasEntryActions: true, maxSegTabs: 2 })
   assert.equal(normal.active.id, 'chat')
   assert.equal(normal.isSettingsActive, false)
   assert.equal(normal.settingsTab?.id, 'kode-bot-settings')
-  assert.deepEqual(normal.visibleTabs.map(t => t.id), ['chat', 'trajectory'])
-  assert.deepEqual(normal.moreEntries, [], 'no overflow views when chat and trajectory fit')
-  assert.equal(normal.showMoreOrb, true, 'More (entry-customization) orb stays visible even when overflow tabs === 0')
+  assert.deepEqual(normal.visibleTabs.map(t => t.id), ['chat', 'kode-bot-settings'])
+  assert.deepEqual(normal.moreEntries.map(t => t.id), ['trajectory'], 'low-frequency trajectory moves into unified ⋯ menu')
+  assert.equal(normal.currentInMore, false)
+  assert.equal(normal.hasMoreMenu, true, 'unified ⋯ menu hosts trajectory and entry actions')
+  assert.equal(normal.showMoreOrb, false, 'Plan A eliminates standalone ⊞+ orb')
 
   const settingsActive = layout.partitionViews({ tabs, selectedId: 'kode-bot-settings', unpinned: [], hasEntryActions: true, maxSegTabs: 2 })
   assert.equal(settingsActive.active.id, 'kode-bot-settings')
   assert.equal(settingsActive.isSettingsActive, true)
-  assert.deepEqual(settingsActive.visibleTabs.map(t => t.id), ['chat', 'trajectory'])
-  assert.equal(settingsActive.showMoreOrb, true)
+  assert.deepEqual(settingsActive.visibleTabs.map(t => t.id), ['chat', 'kode-bot-settings'])
+  assert.equal(settingsActive.currentInMore, false)
+  assert.equal(settingsActive.showMoreOrb, false)
+
+  const traceActive = layout.partitionViews({ tabs, selectedId: 'trajectory', unpinned: [], hasEntryActions: true, maxSegTabs: 2 })
+  assert.equal(traceActive.active.id, 'trajectory')
+  assert.equal(traceActive.currentInMore, true)
+  assert.equal(traceActive.moreEntries[0].active, true)
 
   const extraTabs = [...tabs, { id: 'custom-board', label: '看板' }]
   const overflowed = layout.partitionViews({ tabs: extraTabs, selectedId: 'custom-board', unpinned: [], hasEntryActions: true, maxSegTabs: 2 })
-  assert.deepEqual(overflowed.visibleTabs.map(t => t.id), ['chat', 'trajectory'])
-  assert.deepEqual(overflowed.moreEntries.map(t => t.id), ['custom-board'])
+  assert.deepEqual(overflowed.visibleTabs.map(t => t.id), ['chat', 'kode-bot-settings'])
+  assert.deepEqual(overflowed.moreEntries.map(t => t.id), ['trajectory', 'custom-board'])
   assert.equal(overflowed.currentInMore, true)
-  assert.equal(overflowed.showMoreOrb, true)
+  assert.equal(overflowed.hasMoreMenu, true)
+  assert.equal(overflowed.showMoreOrb, false)
 })
 
 test('resolveStatusBadge reflects awaiting, running, delegating and hides idle/done', () => {
@@ -192,11 +201,17 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.match(topbarSource, /renderSlot\('conversation\.session\.header\.actions'/, 'renders real header.actions slot')
   assert.match(topbarSource, /renderSlot\('conversation\.session\.header\.utilities'/, 'renders real header.utilities slot')
   assert.match(topbarSource, /renderSlot\('conversation\.session\.header\.corner'/, 'renders real header.corner slot')
-  assert.match(topbarSource, /renderSlot\('conversation\.session\.header\.views\.actions'/, 'renders real entry-customization More slot')
+  assert.match(topbarSource, /renderSlot\('conversation\.session\.header\.views\.actions'/, 'renders real entry-customization slot inside unified ⋯ menu')
+  assert.doesNotMatch(topbarSource, /kode-pg-more-orb|kode-pg-settings-btn/, 'Plan A removes duplicate right-island settings gear and standalone ⊞+ orb')
+  assert.match(topbarSource, /handleSegKeyDown/, 'segmented tablist supports WAI-ARIA arrow-key keyboard navigation')
   assert.doesNotMatch(topbarSource, /会话日志|session-log/i, 'never renders a mock session log icon')
   assert.doesNotMatch(topbarSource, /kode-pa-brand/, 'never reuses PA flex:none brand class')
 
   const css = extractPartnerTopbarCss()
+  assert.match(css, /--kode-float-radius-island:14px;[\s\S]*--kode-float-radius-card:16px;/, 'U1 defines shared 14px/16px --kode-float-* radius tokens')
+  assert.match(css, /--kode-float-blur:blur\(26px\) saturate\(180%\);/, 'U1 defines unified blur(26px) saturate(180%) token')
+  assert.match(css, /\[data-session-panel\]\{[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:var\(--kode-float-blur/, 'U1 upgrades [data-session-panel] to 16px unified frosted glass')
+  assert.match(css, /\[data-menu-material\]\{[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:var\(--kode-float-blur/, 'U1 upgrades dropdown/⋯ [data-menu-material] to 16px unified frosted glass')
   assert.match(css, /\.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#9a4d00;/, 'light awaiting status uses #9A4D00 (>= 4.5:1)')
   assert.match(css, /body\[data-ds-dark-theme\] \.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#f5b942;/, 'dark awaiting status uses #F5B942')
   assert.match(css, /\[data-kode-scene-motion\][^{]*\.kode-pg-island:not\(\.kode-pg-tools\)[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter on islands under [data-kode-scene-motion]')
@@ -211,7 +226,8 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.match(css, /\.kode-bot-settings-view\{[^}]*height:auto;[^}]*overflow:visible;/, 'removes nested scroll container on .kode-bot-settings-view to eliminate double sticky offset')
   assert.match(css, /\.kode-bot-settings-topbar\{[^}]*top:4px;/, 'pins .kode-bot-settings-topbar at top:4px inside padded scrollport')
   assert.match(css, /\[data-conversation-scroll\] \[data-chat-aside\] \[data-session-panel\]\{[^}]*top:0;/, 'removes double top offset on [data-session-panel] inside sticky [data-chat-aside]')
-  assert.match(css, /\[data-sidebar-collapsed\]:not\(\[data-sidebar-drawer\]\)[^}]*\[data-conversation-content\]\{[^}]*border-top-left-radius:0;[^}]*border-top:0;/, 'removes conflicting top-left corner and top border behind macOS traffic lights when sidebar is collapsed')
+  assert.match(css, /\[data-sidebar-collapsed\]:not\(\[data-sidebar-drawer\]\) > \[class\$="_centerCol"\] :is\(\[data-phase\],\[data-phase\] > \[data-slot="conversation\.header"\]\) > header\[data-window-drag\]:has\(\[data-kode-partner-topbar\]\)\{[^}]*border-top-left-radius:16px;/, 'F1-1 82px rail preserves clean 16px top-left radius when collapsed')
+  assert.match(stylesSource, /--kode-collapsed-rail-width:82px;[\s\S]*--kode-macos-sidebar-trim:calc\(56px - var\(--kode-collapsed-rail-width,82px\)\);/, 'F1-1 widens macOS collapsed sidebar rail to 82px enclosing real macOS traffic lights (~72.4px green right edge + >=10px clearance)')
 
   const requiredKeys = ['待确认', '运行中', '委派中', '伙伴设置', '返回母会话：{name}', '视图切换', '更多工具', '更多视图与插件', '返回对话']
   const langs = messagesTable.$languages.filter(lang => lang !== 'zh')
@@ -225,6 +241,9 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
 
 test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 overlap/overflow, real lineage context-menu isolation, production BOT_SETTINGS_TABS, >=4.5:1 contrast, GPU motion fallback, and drag geometry', { skip: skipChrome, timeout: 90000 }, async () => {
   const macosCss = extractMacosHeaderCss()
+  const frameRailStart = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] {')
+  const frameRailEnd = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] > [class$="_centerCol"] {', frameRailStart)
+  const macosFrameRailCss = frameRailStart >= 0 && frameRailEnd > frameRailStart ? stylesSource.slice(frameRailStart, frameRailEnd) : ''
   const css = extractPartnerTopbarCss()
   const prodSettingsTabs = extractProductionBotSettingsTabs()
   assert.equal(prodSettingsTabs.length, 9, 'production BOT_SETTINGS_TABS exposes 9 horizontal section tabs')
@@ -277,6 +296,7 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
       .kode-bot-settings-view { padding: 16px 20px 32px; }
       .kode-bot-settings-nav { display: flex; gap: 4px; overflow-x: auto; }
       .kode-slot-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 0; padding: 0 7px; font: inherit; font-size: 12px; cursor: pointer; }
+      ${macosFrameRailCss}
       ${macosCss}
       ${css}
     </style></head><body><div id="root"><div data-slot="root" id="mount"></div></div><script>
@@ -342,7 +362,7 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
                                 <span class="kode-pg-status" data-tone="awaiting" data-contrast-check>待确认</span>
                                 <div class="kode-pg-seg" role="tablist" data-conversation-tabs="">
                                   <button type="button" role="tab" class="kode-pg-seg-btn \${settings ? '' : 'is-active'}" data-view-id="chat">对话</button>
-                                  <button type="button" role="tab" class="kode-pg-seg-btn" data-view-id="trajectory">轨迹</button>
+                                  <button type="button" role="tab" class="kode-pg-seg-btn \${settings ? 'is-active' : ''}" data-view-id="kode-bot-settings">设置</button>
                                 </div>
                               </div>
                               <div class="kode-pg-drag-spacer" data-window-drag="" aria-hidden="true"></div>
@@ -358,20 +378,13 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
                                         <button type="button" class="kode-slot-btn" data-slot-id="session-panel">P</button>
                                         <button type="button" class="kode-slot-btn" data-slot-id="schedule-catalog">T</button>
                                       </span>
-                                      <span class="kode-pg-slot kode-pg-slot-menu">
-                                        <button type="button" class="kode-slot-btn" data-slot-id="session-menu">⋯</button>
-                                      </span>
                                       <span class="kode-pg-slot kode-pg-slot-corner" data-conversation-header-corner="">
                                         <button type="button" class="kode-slot-btn" data-slot-id="sidebar-right">R</button>
                                       </span>
                                     </span>
                                   </div>
-                                  \${hasFold ? '<button type="button" class="kode-pg-glass-btn kode-pg-overflow-btn" data-kode-pg-overflow="">⋯</button>' : ''}
-                                  <span class="kode-pg-sep" aria-hidden="true"></span>
-                                  <button type="button" class="kode-pg-glass-btn kode-pg-settings-btn \${settings ? 'is-active' : ''}" data-slot-id="kode-bot-settings" aria-pressed="\${settings ? 'true' : 'false'}">⚙</button>
-                                </div>
-                                <div class="kode-pg-island kode-pg-more-orb" data-window-drag-exclude="">
-                                  <button type="button" class="kode-pg-glass-btn kode-pg-more-btn" data-slot-id="entry-customization">⊞</button>
+                                  \${hasFold ? '<button type="button" class="kode-pg-glass-btn kode-pg-overflow-btn" data-kode-pg-overflow="">≡</button>' : ''}
+                                  <button type="button" class="kode-pg-glass-btn kode-pg-more-btn" data-slot-id="entry-customization" data-kode-pg-more="">⋯</button>
                                 </div>
                               </div>
                             </div>
@@ -457,12 +470,11 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
         }
         const leftIsland = document.querySelector('.kode-pg-left');
         const toolsIsland = document.querySelector('.kode-pg-tools');
-        const moreOrb = document.querySelector('.kode-pg-more-orb');
         const spacer = document.querySelector('.kode-pg-drag-spacer');
         const statusEl = document.querySelector('.kode-pg-status');
         const nameEl = document.querySelector('.kode-pg-name');
         const firstMsg = document.querySelector('.first-msg');
-        const settingsBtn = document.querySelector('[data-slot-id="kode-bot-settings"]');
+        const settingsTab = document.querySelector('[data-view-id="kode-bot-settings"]');
         const moreBtn = document.querySelector('[data-slot-id="entry-customization"]');
         const fg = parseRgb(getComputedStyle(statusEl).color);
         const bg = effectiveBg(statusEl);
@@ -485,12 +497,14 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
           nameFontSize: nameEl ? getComputedStyle(nameEl).fontSize : null,
           settingsNavTop: settingsNav ? +settingsNav.getBoundingClientRect().top.toFixed(1) : null,
           settingsNavCount: settingsNav ? settingsNav.children.length : 0,
-          settingsActiveBg: getComputedStyle(settingsBtn).backgroundImage,
+          settingsTabActive: settingsTab ? settingsTab.classList.contains('is-active') : false,
+          islandRadius: getComputedStyle(leftIsland).borderRadius,
           trayOpenVisible: trayOpenEl ? trayOpenEl.getBoundingClientRect().width > 80 : false,
           trayOpenBackdrop: trayOpenEl ? getComputedStyle(trayOpenEl).backdropFilter : null,
           scrolledFirstTop,
           moreVisible: moreBtn ? moreBtn.getBoundingClientRect().width > 20 : false,
-          settingsVisible: settingsBtn ? settingsBtn.getBoundingClientRect().width > 20 : false,
+          settingsVisible: settingsTab ? settingsTab.getBoundingClientRect().width > 20 : false,
+          islandCount: document.querySelectorAll('.kode-pg-island').length,
           statusColor: getComputedStyle(statusEl).color,
           statusContrast: fg ? +contrast(fg, bg).toFixed(2) : 0,
           islandBackdrop: getComputedStyle(leftIsland).backdropFilter,
@@ -502,8 +516,8 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
             spacer: getComputedStyle(spacer).getPropertyValue('-webkit-app-region'),
             leftIsland: getComputedStyle(leftIsland).getPropertyValue('-webkit-app-region'),
             toolsIsland: getComputedStyle(toolsIsland).getPropertyValue('-webkit-app-region'),
-            moreOrb: getComputedStyle(moreOrb).getPropertyValue('-webkit-app-region'),
-            settingsBtn: getComputedStyle(settingsBtn).getPropertyValue('-webkit-app-region'),
+            moreBtn: getComputedStyle(moreBtn).getPropertyValue('-webkit-app-region'),
+            settingsTab: getComputedStyle(settingsTab).getPropertyValue('-webkit-app-region'),
           },
           leftIslandRight: +leftIsland.getBoundingClientRect().right.toFixed(1),
           toolsIslandLeft: +toolsIsland.getBoundingClientRect().left.toFixed(1),
@@ -543,17 +557,19 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
     assert.ok(light1040.firstMsgTopAtZero >= light1040.headerBottom, `1040px first message clears floating header (${light1040.firstMsgTopAtZero} >= ${light1040.headerBottom})`)
     assert.ok(light1040.scrolledFirstTop < light1040.headerBottom, `scrolling moves messages underneath glass islands (${light1040.scrolledFirstTop} < ${light1040.headerBottom})`)
     assert.equal(light1040.nameFontSize, '13.5px', 'lineage sibling rule does not override .kode-pg-name to 16px')
-    assert.equal(light1040.moreVisible, true, 'More orb is visible at 1040px')
-    assert.equal(light1040.settingsVisible, true, 'Settings gear is visible at 1040px')
+    assert.equal(light1040.islandCount, 2, 'Plan A renders strictly 2 floating islands')
+    assert.equal(light1040.islandRadius, '14px', 'U1 aligns floating islands to 14px radius')
+    assert.equal(light1040.moreVisible, true, 'unified ⋯ menu trigger is visible at 1040px')
+    assert.equal(light1040.settingsVisible, true, 'Settings tab is visible in left island at 1040px')
     assert.ok(light1040.statusContrast >= 4.5, `light 待确认 contrast >= 4.5:1 (got ${light1040.statusContrast})`)
-    assert.match(light1040.islandBackdrop, /blur\(22px\)/, 'standard mode uses live frosted glass blur')
+    assert.match(light1040.islandBackdrop, /blur\(26px\)/, 'U1 standard mode uses live blur(26px) frosted glass')
     assert.deepEqual(light1040.dragRegions, {
       header: 'drag',
       spacer: 'drag',
       leftIsland: 'no-drag',
       toolsIsland: 'no-drag',
-      moreOrb: 'no-drag',
-      settingsBtn: 'no-drag',
+      moreBtn: 'no-drag',
+      settingsTab: 'no-drag',
     })
 
     const compact720 = await evaluate('window.runScenarioAudit({ width: 720, theme: "light", child: false, settings: false, motion: false })')
@@ -587,7 +603,7 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
 
     const narrow380Open = await evaluate('window.runScenarioAudit({ width: 380, theme: "dark", child: true, settings: false, motion: false, overflowOpen: true })')
     assert.equal(narrow380Open.trayOpenVisible, true, '380px overflow tray reveals all folded real tools cleanly')
-    assert.match(narrow380Open.trayOpenBackdrop, /blur\(24px\)/, 'overflow tray applies real live backdrop blur')
+    assert.match(narrow380Open.trayOpenBackdrop, /blur\(26px\)/, 'overflow tray applies U1 live backdrop blur')
 
     const adoptedCtx = await evaluate('window.testContextMenuIsolation({ width: 420, theme: "dark", child: true })')
     assert.deepEqual(adoptedCtx, { parentCrumb: [], childName: ['adopted-child'] }, 'right-clicking .kode-parent-crumb stops propagation and never opens child session menu')
@@ -598,15 +614,15 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
     const settingsExpanded = await evaluate('window.runScenarioAudit({ width: 1040, theme: "light", child: false, settings: true, motion: false })')
     assert.deepEqual(settingsExpanded.overlaps, [], 'settings expanded state has 0 overlaps')
     assert.deepEqual(settingsExpanded.overflows, [], 'settings expanded state has 0 overflows')
-    assert.match(settingsExpanded.settingsActiveBg, /linear-gradient/, 'active settings gear lights up blue glass lens')
+    assert.equal(settingsExpanded.settingsTabActive, true, 'active Settings tab highlights in left segmented switcher')
     assert.equal(settingsExpanded.settingsNavCount, prodSettingsTabs.length, 'settings view preserves all production BOT_SETTINGS_TABS')
     assert.ok(settingsExpanded.settingsNavTop >= settingsExpanded.headerBottom, 'settings view clears floating glass topbar')
 
     const motionDegraded = await evaluate('window.runScenarioAudit({ width: 1040, theme: "dark", child: false, settings: false, motion: true })')
     assert.equal(motionDegraded.islandBackdrop, 'none', 'GPU degradation disables backdrop-filter on left island under [data-kode-scene-motion]')
     assert.equal(motionDegraded.toolsBeforeBackdrop, 'none', 'GPU degradation disables backdrop-filter on tools island under [data-kode-scene-motion]')
-    assert.ok(motionDegraded.islandBgAlpha >= 0.89 && motionDegraded.islandBgAlpha <= 0.93, `GPU degradation uses refined 90-92% dark tinted left island (got ${motionDegraded.islandBgAlpha})`)
-    assert.ok(motionDegraded.toolsBeforeBgAlpha >= 0.89 && motionDegraded.toolsBeforeBgAlpha <= 0.93, `GPU degradation uses refined 90-92% dark tinted tools island (got ${motionDegraded.toolsBeforeBgAlpha})`)
+    assert.ok(motionDegraded.islandBgAlpha >= 0.88 && motionDegraded.islandBgAlpha <= 0.92, `GPU degradation uses refined 88-92% dark tinted left island (got ${motionDegraded.islandBgAlpha})`)
+    assert.ok(motionDegraded.toolsBeforeBgAlpha >= 0.88 && motionDegraded.toolsBeforeBgAlpha <= 0.92, `GPU degradation uses refined 88-92% dark tinted tools island (got ${motionDegraded.toolsBeforeBgAlpha})`)
     assert.ok(motionDegraded.statusContrast >= 4.5, `motion dark 待确认 contrast >= 4.5:1 (got ${motionDegraded.statusContrast})`)
   } finally {
     try { ws?.close() } catch {}
@@ -616,6 +632,9 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
 
 test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seamlessly to y=0 with transparent topbar and no black bar', { skip: skipChrome, timeout: 90000 }, async () => {
   const macosCss = extractMacosHeaderCss()
+  const frameRailStart = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] {')
+  const frameRailEnd = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] > [class$="_centerCol"] {', frameRailStart)
+  const macosFrameRailCss = frameRailStart >= 0 && frameRailEnd > frameRailStart ? stylesSource.slice(frameRailStart, frameRailEnd) : ''
   const css = extractPartnerTopbarCss()
 
   const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-pg-wallpaper-' })
@@ -687,6 +706,7 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
       [data-conversation-scroll] { flex: 1; min-height: 0; overflow-y: auto; padding: 0 20px 20px; }
       [data-session-panel] { position: absolute; top: 10px; right: 12px; width: 220px; height: 120px; }
       .first-msg { height: 48px; }
+      ${macosFrameRailCss}
       ${macosCss}
       ${css}
     </style></head><body><div id="root"><div data-slot="root" id="mount"></div></div><script>
@@ -706,7 +726,7 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
                 <span id="pg-left-probe" style="display:inline-block;width:16px;height:16px;flex:none"></span>
                 <div class="kode-pg-seg" role="tablist" data-conversation-tabs="">
                   <button type="button" role="tab" class="kode-pg-seg-btn is-active">对话</button>
-                  <button type="button" role="tab" class="kode-pg-seg-btn">轨迹</button>
+                  <button type="button" role="tab" class="kode-pg-seg-btn">设置</button>
                 </div>
               </div>
               <div class="kode-pg-drag-spacer" data-window-drag=""></div>
@@ -716,9 +736,8 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
                     <div id="pg-tray" class="kode-pg-tools-tray" data-tray-mode="all" data-tray-open="true"><button type="button" class="kode-pg-glass-btn">T</button></div>
                     <div id="pg-utilities" class="kode-pg-utilities-group" data-utilities-folded="true" data-utilities-open="true"><button type="button" class="kode-pg-glass-btn">U</button></div>
                   \` : ''}
-                  <button type="button" class="kode-pg-glass-btn">⚙</button>
+                  <button type="button" class="kode-pg-glass-btn kode-pg-more-btn">⋯</button>
                 </div>
-                <div class="kode-pg-island kode-pg-more-orb" data-window-drag-exclude=""><button type="button" class="kode-pg-glass-btn">⊞</button></div>
               </div>
             </div>
           </div>\` : '<div style="height:30px">普通会话</div>';
@@ -803,8 +822,8 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
     assert.equal(darkStatic.toolsBeforeHeight, darkStatic.leftHeight, 'dark static: .kode-pg-tools::before matches .kode-pg-left 40px height')
     assert.ok(darkStatic.firstMsgTop >= darkStatic.headerBottom, 'dark static: first message clears floating header')
     assert.ok(darkStatic.panelTop >= darkStatic.headerBottom, 'dark static: floating session panel clears floating header')
-    // Sample outer-left gutter at y=15 (inside content card, left of center corridor) and spacer center at y=15.
-    const darkStaticGutterPx = await capturePixel(darkStatic.contentLeft + 20, 15)
+    // Sample outer-left gutter at y=15 (outside the 14px left island, inside content card) and spacer center at y=15.
+    const darkStaticGutterPx = await capturePixel(darkStatic.contentLeft + 8, 15)
     assert.ok(darkStaticGutterPx.r > 90 && darkStaticGutterPx.r - darkStaticGutterPx.g > 30, `dark static y=15 gutter must reveal sakura wallpaper, not black bar (got ${JSON.stringify(darkStaticGutterPx)})`)
 
     // 2. Dark + Motion Wallpaper (exact user screenshot scenario): y=15px in topbar blank gap must reveal sakura wallpaper, NEVER rgb(27,27,28).
@@ -820,7 +839,7 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
     assert.equal(lightStatic.headerPosition, 'absolute', 'light static: header floats out of flex flow')
     assert.equal(lightStatic.contentTop, 0, 'light static: [data-conversation-content] reaches y=0')
     assert.equal(lightStatic.headerBgImg, 'none', 'light static: header is transparent over wallpaper')
-    const lightStaticGutterPx = await capturePixel(lightStatic.contentLeft + 20, 15)
+    const lightStaticGutterPx = await capturePixel(lightStatic.contentLeft + 8, 15)
     assert.ok(lightStaticGutterPx.r > 200 && lightStaticGutterPx.r - lightStaticGutterPx.g > 40, `light static y=15 gutter must reveal sakura wallpaper, not grey bar (got ${JSON.stringify(lightStaticGutterPx)})`)
 
     // 4. Blank Hero with wallpaper: header floats transparently and wallpaper extends to y=0.
@@ -926,6 +945,9 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
 
 test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light corner, F2 scroll mask & island opacity, F3 sticky chat-aside session panel, and #4 partner settings 9 tabs', { skip: skipChrome, timeout: 90000 }, async () => {
   const macosCss = extractMacosHeaderCss()
+  const frameRailStart = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] {')
+  const frameRailEnd = stylesSource.indexOf('html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] > [class$="_centerCol"] {', frameRailStart)
+  const macosFrameRailCss = frameRailStart >= 0 && frameRailEnd > frameRailStart ? stylesSource.slice(frameRailStart, frameRailEnd) : ''
   const css = extractPartnerTopbarCss()
   const prodSettingsTabs = extractProductionBotSettingsTabs()
   assert.equal(prodSettingsTabs.length, 9, 'production BOT_SETTINGS_TABS exposes 9 horizontal section tabs')
@@ -1035,6 +1057,7 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
       ${botSettingsRules}
       ${goalPanelRule}
       ${subagentsHeadRule}
+      ${macosFrameRailCss}
       ${macosCss}
       ${css}
     </style></head><body><div id="root"><div data-slot="root" id="mount"></div></div><script>
@@ -1090,12 +1113,11 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
                               <div class="kode-pg-island kode-pg-left" data-window-drag-exclude="">
                                 <span class="kode-pg-name">小奏 · Kode</span>
                                 <span class="kode-pg-status" data-tone="awaiting">待确认</span>
-                                <div class="kode-pg-seg" role="tablist"><button type="button" class="kode-pg-seg-btn is-active">对话</button></div>
+                                <div class="kode-pg-seg" role="tablist"><button type="button" class="kode-pg-seg-btn is-active">对话</button><button type="button" class="kode-pg-seg-btn">设置</button></div>
                               </div>
                               <div class="kode-pg-drag-spacer" data-window-drag=""></div>
                               <div class="kode-pg-right-wrap">
-                                <div class="kode-pg-island kode-pg-tools" data-window-drag-exclude=""><button type="button" class="kode-pg-glass-btn">⚙</button></div>
-                                <div class="kode-pg-island kode-pg-more-orb" data-window-drag-exclude=""><button type="button" class="kode-pg-glass-btn">⊞</button></div>
+                                <div class="kode-pg-island kode-pg-tools" data-window-drag-exclude=""><button type="button" class="kode-pg-glass-btn kode-pg-more-btn">⋯</button></div>
                               </div>
                             </div>
                           </div>
@@ -1147,7 +1169,11 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
         const contentAfterStyle = getComputedStyle(content, '::after');
         const goalPanel = document.querySelector('.kode-goal-panel');
         const subagentsHead = document.querySelector('.kode-subagents-panel-head');
+        const sidebarCol = document.querySelector('[class$="_sidebarCol"]');
+        const centerCol = document.querySelector('[class$="_centerCol"]');
         return {
+          sidebarColWidth: sidebarCol ? Math.round(sidebarCol.getBoundingClientRect().width) : null,
+          centerColLeft: centerCol ? Math.round(centerCol.getBoundingClientRect().left) : null,
           headerHeight: Math.round(header.getBoundingClientRect().height),
           headerTopLeftRadius: getComputedStyle(header).borderTopLeftRadius,
           contentTopLeftRadius: getComputedStyle(content).borderTopLeftRadius,
@@ -1237,15 +1263,17 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
     const panelTopPx = await capturePixel(panelAt200.panel.left + 40, panelAt200.panel.top + 4)
     assert.ok(Math.abs(panelTopPx.r - 32) <= 4 && Math.abs(panelTopPx.g - 36) <= 4 && Math.abs(panelTopPx.b - 46) <= 4, `#6 (F3) scrollTop=200: session panel top edge is 100% opaque (unmasked, got ${JSON.stringify(panelTopPx)})`)
 
-    // 3. #1 (F1) macOS Collapsed Sidebar: no top-left border-radius/border behind green traffic light + spacious left island + closer vertical centering
+    // 3. #1 (F1-1) macOS Collapsed Sidebar: 82px solid rail encloses real macOS traffic lights (green right edge ~72.4px) with >=10px right clearance while preserving 16px rounded corner
     const collapsed = await evaluate('window.renderRealDom({ theme: "dark", collapsed: true, mode: "chat", scrollTop: 0 })')
-    assert.equal(collapsed.headerHeight, 62, '#1 (F1): macOS header height stays strictly 62px')
-    assert.equal(collapsed.contentTopLeftRadius, '0px', '#1 (F1): removes conflicting 16px top-left radius under green traffic light when collapsed')
-    assert.equal(collapsed.contentBorderTopWidth, '0px', '#1 (F1): removes conflicting top border under traffic lights when collapsed')
-    assert.equal(collapsed.headerTopLeftRadius, '0px', '#1 (F1): removes header top-left radius when collapsed')
-    assert.ok(collapsed.leftIsland.left >= 96, `#1 (F1): collapsed left island clears traffic lights generously (left=${collapsed.leftIsland.left} >= 96)`)
+    assert.equal(collapsed.headerHeight, 62, '#1 (F1-1): macOS header height stays strictly 62px')
+    assert.equal(collapsed.sidebarColWidth, 82, '#1 (F1-1): collapsed sidebar rail is strictly 82px wide (enclosing ~72.4px green right edge + >=10px clearance)')
+    assert.equal(collapsed.centerColLeft, 82, '#1 (F1-1): right content pane begins cleanly at x=82px with >=10px breathing room past green dot')
+    assert.equal(collapsed.contentTopLeftRadius, '16px', '#1 (F1-1): preserves clean 16px top-left corner when collapsed (zero jump expand<->collapse)')
+    assert.equal(collapsed.contentBorderTopWidth, '1px', '#1 (F1-1): preserves crisp 1px top border on rounded content card')
+    assert.equal(collapsed.headerTopLeftRadius, '16px', '#1 (F1-1): preserves 16px header top-left radius when collapsed')
+    assert.ok(collapsed.leftIsland.left >= 98, `#1 (F1-1): collapsed left island clears 82px rail + 16px inset (left=${collapsed.leftIsland.left} >= 98)`)
     const leftCenterY = (collapsed.leftIsland.top + collapsed.leftIsland.bottom) / 2
-    assert.ok(leftCenterY <= 29, `#1 (F1): macOS left island center (${leftCenterY}px) sits closer to traffic lights (19px) than 32px`)
+    assert.ok(leftCenterY <= 29, `#1 (F1-1): macOS left island center (${leftCenterY}px) sits closer to traffic lights (19px) than 32px`)
 
     // 4. #7 (F2) Motion video scroll mask + Static wallpaper ::after veil + live .kode-goal-panel & .kode-subagents-panel-head backdrop-filter blur
     const bleedCheck = await evaluate('window.renderRealDom({ theme: "dark", collapsed: false, scene: true, motion: true, mode: "chat", scrollTop: 120 })')
@@ -1295,12 +1323,12 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
     const staticLight = await evaluate('window.renderRealDom({ theme: "light", scene: true, motion: false })')
     const motionLight = await evaluate('window.renderRealDom({ theme: "light", scene: true, motion: true })')
     const alphaOf = bg => parseCssColor(bg)?.a ?? -1
-    assert.ok(alphaOf(staticDark.leftIslandBg) >= 0.62 && alphaOf(staticDark.leftIslandBg) <= 0.66, `#7 (F2): static dark island alpha in 0.62..0.66 (got ${staticDark.leftIslandBg})`)
-    assert.ok(alphaOf(staticDark.toolsBeforeBg) >= 0.62 && alphaOf(staticDark.toolsBeforeBg) <= 0.66, `#7 (F2): static dark tools::before alpha in 0.62..0.66 (got ${staticDark.toolsBeforeBg})`)
-    assert.ok(alphaOf(staticLight.leftIslandBg) >= 0.72 && alphaOf(staticLight.leftIslandBg) <= 0.74, `#7 (F2): static light island alpha in 0.72..0.74 (got ${staticLight.leftIslandBg})`)
-    assert.ok(alphaOf(staticLight.toolsBeforeBg) >= 0.72 && alphaOf(staticLight.toolsBeforeBg) <= 0.74, `#7 (F2): static light tools::before alpha in 0.72..0.74 (got ${staticLight.toolsBeforeBg})`)
-    assert.ok(alphaOf(bleedCheck.leftIslandBg) >= 0.90 && alphaOf(bleedCheck.leftIslandBg) <= 0.92, `#7 (F2): motion dark island alpha in 0.90..0.92 (got ${bleedCheck.leftIslandBg})`)
-    assert.ok(alphaOf(motionLight.leftIslandBg) >= 0.92 && alphaOf(motionLight.leftIslandBg) <= 0.94, `#7 (F2): motion light island alpha in 0.92..0.94 (got ${motionLight.leftIslandBg})`)
+    assert.ok(alphaOf(staticDark.leftIslandBg) >= 0.74 && alphaOf(staticDark.leftIslandBg) <= 0.78, `#7 (U1): static dark island alpha in 0.74..0.78 (got ${staticDark.leftIslandBg})`)
+    assert.ok(alphaOf(staticDark.toolsBeforeBg) >= 0.74 && alphaOf(staticDark.toolsBeforeBg) <= 0.78, `#7 (U1): static dark tools::before alpha in 0.74..0.78 (got ${staticDark.toolsBeforeBg})`)
+    assert.ok(alphaOf(staticLight.leftIslandBg) >= 0.80 && alphaOf(staticLight.leftIslandBg) <= 0.84, `#7 (U1): static light island alpha in 0.80..0.84 (got ${staticLight.leftIslandBg})`)
+    assert.ok(alphaOf(staticLight.toolsBeforeBg) >= 0.80 && alphaOf(staticLight.toolsBeforeBg) <= 0.84, `#7 (U1): static light tools::before alpha in 0.80..0.84 (got ${staticLight.toolsBeforeBg})`)
+    assert.ok(alphaOf(bleedCheck.leftIslandBg) >= 0.88 && alphaOf(bleedCheck.leftIslandBg) <= 0.92, `#7 (U1): motion dark island alpha in 0.88..0.92 (got ${bleedCheck.leftIslandBg})`)
+    assert.ok(alphaOf(motionLight.leftIslandBg) >= 0.90 && alphaOf(motionLight.leftIslandBg) <= 0.94, `#7 (U1): motion light island alpha in 0.90..0.94 (got ${motionLight.leftIslandBg})`)
   } finally {
     try { ws?.close() } catch {}
     await chrome.close()

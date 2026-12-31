@@ -306,6 +306,16 @@ test('restored sidebar delegating purple ring, transparent high-contrast 180° s
   assert.doesNotMatch(stylesSource, /@property --kode-aura-angle|kode-aura-orbit-|kode-aura-breathe-/, 'removes main-thread @property angle repaints and legacy cubic-bezier/ease-in-out orbits')
   assert.doesNotMatch(stylesSource, /kode-bot-outer-aura|kode-bot-pointer-(?:main|ghost):url|kode-bot-ring-breathe/, 'no legacy outer-aura class, SVG crescent arrow, or washout ring-breathe')
   assert.match(stylesSource, /\.kode-bots-list\.is-sections\{padding:4px 19px 6px 7px;gap:8px\}/)
+  // S3 & S4: idle partner row borders de-noised (.065 light / .06 dark), light sidebar #eef1f6, pure white selected card + #1d4ed8 3px spine, S1 38x38 rail slot + 3px spine, S2 hides duplicate activity row while keeping panelList (Memory) in its original upper position without extra bottom divider
+  assert.match(stylesSource, /\.kode-bot-line>\.kode-bot-row\{[^}]*border:1px solid rgba\(15,23,42,\.065\)/)
+  assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bot-line>\.kode-bot-row\{border-color:rgba\(255,255,255,\.06\)\}/)
+  assert.match(stylesSource, /body:not\(\[data-ds-dark-theme\]\)\{--dsw-specific-sidebar-fill:#eef1f6\}/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]\{--kode-selection-ink:#1d4ed8;/)
+  assert.match(stylesSource, /\.kode-bot-row\.is-selected:not\(\.has-banner\)\{background:#ffffff\}/)
+  assert.match(stylesSource, /\.kode-bots-rail-avatar-btn,\.kode-bots-rail-hub\{[^}]*width:38px;height:38px;/)
+  assert.match(stylesSource, /\.kode-bots-rail-avatar-btn\.is-selected::after\{[^}]*width:3px;[^}]*background:#1d4ed8/)
+  assert.match(stylesSource, /\[class\*="panelEntry"\]:has\(\[data-kode-activity-nav\]\)\{display:none\}/)
+  assert.doesNotMatch(stylesSource, /\[class\*="root"\]:not\(\[class\*="collapsed"\]\) \[class\*="panelList"\]\{margin-top:10px;padding-top:10px;border-top:1px solid/)
   assert.match(stylesSource, /\.kode-bot-line\{overflow:visible;border-radius:10px;corner-shape:round;transition:transform 150ms cubic-bezier\(\.2,\.8,\.2,1\)\}/)
   assert.match(stylesSource, /\.kode-bot-line:not\(\[data-selected=true\]\)\[data-bot-state=running\]>\.kode-bot-row\{border-color:rgba\(100,142,204,\.32\)\}/)
   assert.match(stylesSource, /\.kode-bot-line:not\(\[data-selected=true\]\)\[data-bot-state=delegating\]>\.kode-bot-row\{border-color:rgba\(147,121,191,\.38\)\}/)
@@ -688,7 +698,7 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
           assert.equal(card.ghostAnim, 'kode-bot-pointer-ghost', 'restored ghost arrow animation')
           assert.equal(card.arrowAnim, 'kode-bot-pointer-main, kode-bot-arrow-appear', 'restored ▶ nudge + appear animation')
           assert.equal(card.barAnim, 'none', 'flush right spine bar stays crisp and steady')
-          const ink = dark ? 'rgb(238, 242, 250)' : 'rgb(24, 34, 53)'
+          const ink = dark ? 'rgb(238, 242, 250)' : 'rgb(29, 78, 216)'
           assert.deepEqual(card.arrow, ['6.5px', '15px', ink, 4])
           assert.deepEqual(card.bar, ['3px', '0px', '0px', '0px', ink])
           assert.ok(card.arrow[3] > 1.75, 'centered arrow sits outside the 1.75px ring')
@@ -727,7 +737,7 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
         })()`,
       })
       assert.equal(spineAudit.exceptionDetails, undefined, JSON.stringify(spineAudit.exceptionDetails))
-      const expectedRgb = dark ? [238, 242, 250] : [24, 34, 53]
+      const expectedRgb = dark ? [238, 242, 250] : [29, 78, 216]
       for (const id of ['running-sel', 'delegating-sel', 'done-sel', 'failed-sel', 'idle-sel']) {
         for (const sampleName of ['outerPx', 'innerPx']) {
           const actual = spineAudit.result.value[id][sampleName]

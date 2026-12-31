@@ -1,7 +1,8 @@
-/** Pure layout, view-partition, and status helpers for the partner Liquid Glass topbar. */
+/** Pure layout, view-partition, and status helpers for the partner Liquid Glass topbar (Plan A). */
 export function createPartnerTopbarLayout() {
   const SETTINGS_VIEW_ID = 'kode-bot-settings'
   const FIXED_VIEW_ID = 'chat'
+  const PRIMARY_VIEW_IDS = [FIXED_VIEW_ID, SETTINGS_VIEW_ID]
 
   /** Classify the outer header row's real available inline width into a responsive tier. */
   function widthTier(rowWidth) {
@@ -23,18 +24,19 @@ export function createPartnerTopbarLayout() {
     if (tier === 'compact') {
       return { foldActions: false, foldUtilities: true, compactParent: false, maxSegTabs: 2 }
     }
-    return { foldActions: false, foldUtilities: false, compactParent: false, maxSegTabs: 4 }
+    return { foldActions: false, foldUtilities: false, compactParent: false, maxSegTabs: 2 }
   }
 
   /**
-   * Partition registered conversation views between:
-   * - the left glass island's segmented slider (`visibleTabs`, never includes `kode-bot-settings`)
-   * - the right glass island's dedicated settings gear (`settingsTab`)
-   * - the standalone persistent More (`entry-customization`) orb (`moreEntries`).
-   *
-   * `showMoreOrb` stays true whenever `hasEntryActions` is true — even when `moreEntries.length === 0`.
+   * Plan A view partition (true 2-island topbar):
+   * - Left glass island segmented switcher (`visibleTabs`): high-frequency primary views
+   *   strictly ordered as 「对话 | 设置」 (`chat` / `kode-bot-settings`).
+   * - Low-frequency views (`trajectory`) and any extension views are consolidated into
+   *   `moreTabs` / `moreEntries` inside the right island's unified `⋯` menu.
+   * - Standalone `⊞+` orb is eliminated (`showMoreOrb: false`); `hasMoreMenu` reports
+   *   whether views or entry-customization actions should appear inside `⋯`.
    */
-  function partitionViews({ tabs = [], selectedId = null, unpinned = [], hasEntryActions = false, maxSegTabs = 4 } = {}) {
+  function partitionViews({ tabs = [], selectedId = null, unpinned = [], hasEntryActions = false, maxSegTabs = 2 } = {}) {
     const list = Array.isArray(tabs) ? tabs : []
     const unpinnedSet = new Set(Array.isArray(unpinned) ? unpinned : [])
     const active = (selectedId != null ? list.find(tab => tab?.id === selectedId) : undefined)
@@ -42,23 +44,22 @@ export function createPartnerTopbarLayout() {
       ?? list[0]
     const settingsTab = list.find(tab => tab?.id === SETTINGS_VIEW_ID) ?? null
     const isSettingsActive = active?.id === SETTINGS_VIEW_ID
-    const segTabs = list.filter(tab => tab?.id && tab.id !== SETTINGS_VIEW_ID)
-    const preferred = [
-      ...segTabs.filter(tab => tab.id === FIXED_VIEW_ID),
-      ...segTabs.filter(tab => tab.id !== FIXED_VIEW_ID && !unpinnedSet.has(tab.id)),
-    ]
-    const limit = Math.max(1, Number.isFinite(maxSegTabs) ? Math.floor(maxSegTabs) : 4)
-    const visibleTabs = hasEntryActions ? preferred.slice(0, limit) : preferred
+    const primaryTabs = PRIMARY_VIEW_IDS
+      .map(id => list.find(tab => tab?.id === id))
+      .filter(Boolean)
+    const limit = Math.max(1, Number.isFinite(maxSegTabs) ? Math.floor(maxSegTabs) : 2)
+    const visibleTabs = primaryTabs.slice(0, limit)
     const visibleIds = new Set(visibleTabs.map(tab => tab.id))
-    const moreTabs = segTabs.filter(tab => !visibleIds.has(tab.id))
+    const moreTabs = list.filter(tab => tab?.id && !visibleIds.has(tab.id))
     const moreEntries = moreTabs.map(tab => ({
       id: tab.id,
       label: tab.label,
-      pinned: !unpinnedSet.has(tab.id),
+      pinned: !unpinnedSet.has(tab.id) && visibleIds.has(tab.id),
       active: tab.id === active?.id,
     }))
     const currentInMore = moreTabs.some(tab => tab.id === active?.id)
-    const showMoreOrb = Boolean(hasEntryActions || moreEntries.length > 0)
+    const hasMoreMenu = Boolean(hasEntryActions || moreEntries.length > 0)
+    const showMoreOrb = false
     return {
       active,
       settingsTab,
@@ -67,6 +68,7 @@ export function createPartnerTopbarLayout() {
       moreTabs,
       moreEntries,
       currentInMore,
+      hasMoreMenu,
       showMoreOrb,
     }
   }
