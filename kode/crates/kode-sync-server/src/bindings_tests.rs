@@ -1104,6 +1104,25 @@ async fn healthz_declares_capabilities_whose_routes_exist() {
     assert_eq!(alias["capabilities"], json!(CAPABILITIES));
 }
 
+fn assert_session_tree(value: &Value, stable_id: i64) {
+    match value {
+        Value::Array(rows) => rows.iter().for_each(|row| assert_session_tree(row, stable_id)),
+        Value::Object(fields) => for (key, child) in fields {
+            if key.contains("session_id") || (key == "id" && value["kind"] == "blocking") {
+                if let Some(id) = child.as_i64().or_else(|| child.as_str()?.parse().ok()) {
+                    assert!(id < 1 << 40, "desktop ID leaked in {key}: {id}");
+                    if id == stable_id {
+                        let uuid = if key == "id" { "session_uuid".into() } else { key.replace("session_id", "session_uuid") };
+                        assert_eq!(value[uuid], "stable", "{value}");
+                    }
+                }
+            }
+            assert_session_tree(child, stable_id);
+        },
+        _ => {}
+    }
+}
+
 #[tokio::test]
 async fn paired_pa_routes_preserve_method_query_body_and_response() {
     use reqwest::Method;
@@ -1114,12 +1133,14 @@ async fn paired_pa_routes_preserve_method_query_body_and_response() {
         "type":"hello", "boot_id":"boot", "sessions":[],
         "capabilities":[kode_relay_protocol::FEATURE_PA_MOBILE_PROXY],
     }).to_string())).await.unwrap();
-    let cloud_session_id = {
+    let (cloud_session_id, stable_id) = {
         let mut db = h.state.inner.db.lock();
         let tx = db.transaction().unwrap();
         let (id, _, _) = upsert_session_tx(&tx, &h.device_id, "boot", 480, json!({"id":480})).unwrap();
+        let (stable, _, _) = upsert_session_tx(&tx, &h.device_id, "boot", 1 << 40,
+            json!({"id":1i64 << 40,"session_uuid":"stable"})).unwrap();
         tx.commit().unwrap();
-        id
+        (id, stable)
     };
     // Wait for the server to record the capability before making HTTP requests.
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -1195,11 +1216,80 @@ async fn paired_pa_routes_preserve_method_query_body_and_response() {
                 {"kind":"plan","data":{"session_id":if from_bridge { json!(481) } else { Value::Null }}},
                 {"kind":"workspace","data":{"session_id":480,"payload":{"session_node_id":"remote"}}},
                 {"kind":"outbound","data":{"session_id":480,"session_node_id":"remote","payload":{"session_node_id":"local"}}},
-                {"kind":"notice","data":{"session_id":480}}
+                {"kind":"notice","data":{"session_id":if from_bridge {480} else {cloud_session_id}}}
             ]}),
             _ => json!({"fixture":path,"version":7}),
         };
-        let reply = fixture(json!("480"), json!("481"), true);
+        let enrich = |mut value: Value, desktop: bool| {
+            let id = if desktop { 1i64 << 40 } else { stable_id };
+            let mut row = json!({"device_id":"messaging-node","session_id":id,"target_session_id":id.to_string()});
+            if !desktop {
+                row["session_uuid"] = json!("stable");
+                row["target_session_uuid"] = json!("stable");
+            }
+            if path == "/api/v1/pa/state" {
+                use kode_relay_protocol::{DeviceStateSummary, PaCollabEntry, PaPartnerContact, PaPartnerTask};
+                let uuid = (!desktop).then(|| "stable".to_owned());
+                let summary = DeviceStateSummary {
+                    device_id: "installation".into(),
+                    online: true,
+                    active_contacts: vec![PaPartnerContact {
+                        dispatch_id: "dispatch".into(),
+                        bot_id: "partner".into(),
+                        bot_name: "Partner".into(),
+                        device_id: "messaging-node".into(),
+                        mode: "task".into(),
+                        summary: "Review".into(),
+                        status: "in_progress".into(),
+                        target_session_id: Some(id.to_string()),
+                        target_session_uuid: uuid.clone(),
+                        messaging_session_id: None,
+                        updated_at_ms: 1,
+                    }],
+                    partner_tasks: vec![PaPartnerTask {
+                        device_id: Some("installation".into()),
+                        session_id: Some(id.to_string()),
+                        session_uuid: uuid.clone(),
+                        ..Default::default()
+                    }],
+                    collab: vec![PaCollabEntry {
+                        id: "dispatch".into(),
+                        action: "pa_partner_dispatch".into(),
+                        session_id: Some(id.to_string()),
+                        session_uuid: uuid,
+                        ..Default::default()
+                    }],
+                    recent_collabs: vec![row],
+                    ..Default::default()
+                };
+                let summary = json!(summary);
+                for prefix in ["", "/devices/0", "/snapshot/devices/0"] {
+                    let obj = value.pointer_mut(prefix).unwrap();
+                    obj["recent_collabs"] = summary["recent_collabs"].clone();
+                    obj["collab"] = summary["collab"].clone();
+                    if !prefix.is_empty() {
+                        for key in ["active_contacts", "partner_tasks"] {
+                            obj[key].as_array_mut().unwrap().push(summary[key][0].clone());
+                        }
+                    }
+                }
+            } else if path.starts_with("/api/v1/activity") {
+                if desktop { value["_sync_local_messaging_node"] = json!("messaging-node"); }
+                let items = value["items"].as_array_mut().unwrap();
+                for kind in ["task","plan","workspace","outbound","collab","notice","watch",
+                    "request","proposal","receipt","policy","promotion","reminder"] {
+                    items.push(json!({"kind":kind,"data":{"session_node_id":"messaging-node","payload":row,
+                        "session_id":if desktop {480} else {stable_id},"session_uuid":"stable"}}));
+                }
+                items.push(json!({"kind":"blocking","id":id,"session_uuid":"stable"}));
+                items.push(json!({"kind":"collab","data":{"session_uuid":"missing",
+                    "session_id":if desktop {json!(480)} else {Value::Null}}}));
+                items.push(json!({"kind":"collab","data":{"device_id":"remote",
+                    "session_id":480,"session_uuid":"stable"}}));
+            }
+            value
+        };
+        let reply = enrich(fixture(json!("480"), json!("481"), true), true);
         agent.send(Message::Text(json!({
             "type":"setup.result", "request_id":frame["request_id"],
             "boot_id":"boot", "status":status, "body":reply,
@@ -1207,7 +1297,9 @@ async fn paired_pa_routes_preserve_method_query_body_and_response() {
         let response = response.await.unwrap().unwrap();
         assert_eq!(response.status().as_u16(), status);
         let expected = fixture(json!(cloud_session_id.to_string()), Value::Null, false);
-        assert_eq!(response.json::<Value>().await.unwrap(), expected);
+        let actual = response.json::<Value>().await.unwrap();
+        assert_session_tree(&actual, stable_id);
+        assert_eq!(actual, enrich(expected, false));
     }
 }
 

@@ -267,6 +267,10 @@ pub(super) fn record_contact(
     if !contacts.iter().any(|old| old.dispatch_id == contact.dispatch_id) {
         contact.updated_at_ms = crate::now_ms() as i64;
         project_contact(hub, &mut contact);
+        if hub.is_local_node(Some(&contact.device_id)) {
+            contact.target_session_uuid = contact.target_session_id.as_deref()
+                .and_then(|id| id.parse().ok()).and_then(|id| session_uuid(ctx, id));
+        }
         contacts.insert(0, contact);
         contacts.truncate(32);
         hub.ext.store.set_state(CONTACTS, &json!(contacts))?;
@@ -275,10 +279,29 @@ pub(super) fn record_contact(
     Ok(())
 }
 
+// Task records can carry a runtime alias instead of the public UUID. Only
+// translate a known alias, never overwrite a stale UUID with a recycled ID.
+pub(super) fn canonical_uuid(ctx: &Ctx, id: u64, hint: Option<&str>) -> Option<String> {
+    if let Some(dto) = ctx.runtimes.snapshot(id) {
+        if hint.is_none_or(|key| ["runtime_session_id", "session_uuid", "native_thread_id", "messaging_session_id"]
+            .iter().any(|field| dto[*field] == key)) {
+            return dto["session_uuid"].as_str().map(str::to_owned);
+        }
+    }
+    hint.map(str::to_owned).or_else(|| session_uuid(ctx, id))
+}
+
+pub(super) fn session_uuid(ctx: &Ctx, id: u64) -> Option<String> {
+    ctx.runtimes.snapshot(id).and_then(|dto| dto["session_uuid"].as_str().map(str::to_owned))
+        .or_else(|| ctx.sessions.lock().get(&id)?.session_id.clone())
+}
+
 fn record_contact_collab(hub: &Hub, contact: &kode_relay_protocol::PaPartnerContact) {
     let mut row = super::ext::pa_proxy::collab::entry(hub, "pa_partner_dispatch", None);
     row.bot_id = Some(contact.bot_id.clone());
     row.dispatch_id = Some(contact.dispatch_id.clone());
+    row.device_id = Some(contact.device_id.clone());
+    row.session_uuid = contact.target_session_uuid.clone();
     row.session_id = contact.target_session_id.clone().or_else(|| contact.messaging_session_id.clone());
     row.summary = contact.summary.clone();
     // Carry the original task key through the terminal receipt. The ledger
@@ -478,6 +501,13 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
                 .or_else(|| contact.target_session_id.clone());
         }
     }
+    for contact in &mut summary.active_contacts {
+        if contact.target_session_uuid.is_none() && hub.is_local_node(Some(&contact.device_id)) {
+            contact.target_session_uuid = sessions.iter().find(|row| {
+                row["local_id"].as_u64().is_some_and(|id| Some(id.to_string()) == contact.target_session_id)
+            }).and_then(|row| row["dto"]["session_uuid"].as_str()).map(str::to_owned);
+        }
+    }
     let tasks = super::ext::pa_open_tasks(&hub);
     let ids = sessions.iter().filter_map(|row| row["local_id"].as_u64()).collect::<Vec<_>>();
     let activity = ctx.runtimes.activity(&ids);
@@ -511,7 +541,11 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
             task_id: Some(task.id.clone()),
             bot_id: Some(bot.id.clone()),
             bot_name: Some(bot.name.clone()),
-            device_id: Some(device_id.into()),
+            device_id: Some(task.payload["session_node_id"].as_str().unwrap_or(device_id).into()),
+            session_uuid: if hub.is_local_node(task.payload["session_node_id"].as_str()) {
+                task.session_id.and_then(|id| canonical_uuid(ctx, id, task.session_uuid.as_deref()))
+                    .or_else(|| task.session_uuid.clone())
+            } else { task.session_uuid.clone() },
             session_id: task.session_id.map(|id| id.to_string()),
             messaging_session_id: task.session_uuid.clone(),
             status: Some(task.status.clone()),
@@ -536,6 +570,7 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
                 bot_id: Some(bot.id.clone()),
                 bot_name: Some(bot.name.clone()),
                 device_id: Some(device_id.into()),
+                session_uuid: row["dto"]["session_uuid"].as_str().map(str::to_owned),
                 session_id: row["local_id"].as_u64().map(|id| id.to_string()),
                 messaging_session_id: row["dto"]["messaging_session_id"].as_str().map(str::to_owned),
                 status: Some("busy".into()),
@@ -578,6 +613,7 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
         bot_id: Some(contact.bot_id.clone()),
         bot_name: Some(contact.bot_name.clone()),
         device_id: Some(if hub.is_local_node(Some(&contact.device_id)) { device_id.into() } else { contact.device_id.clone() }),
+        session_uuid: contact.target_session_uuid.clone(),
         session_id: contact.target_session_id.clone(),
         messaging_session_id: contact.messaging_session_id.clone(),
         status: Some(contact.status.clone()),

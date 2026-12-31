@@ -750,6 +750,7 @@ pub(crate) async fn pa_documents(
 }
 
 
+// RETIRE-BY: v0.4 once mobile clients require stable UUIDs.
 // PA chat feeds these bridge-local IDs into the sync server's ordinary
 // session and history APIs. Resolve them only within the answering desktop.
 fn remap_pa_session_ids(
@@ -793,61 +794,103 @@ fn remap_pa_session_ids(
             remap(value)?;
         }
     }
+    let node = body.as_object_mut().and_then(|o| o.remove("_sync_local_messaging_node"));
+    let primary = body["pa_state"]["primary_device_id"].as_str().map(str::to_owned);
+    let owned = |row: &Value| {
+        ["/device_id", "/session_node_id", "/payload/session_node_id"]
+            .iter().filter_map(|key| row.pointer(key)).filter(|v| !v.is_null())
+            .all(|v| v.as_str().is_some_and(|s| {
+                let s = s.trim();
+                matches!(s, "" | "local" | "self") || s == device
+                    || Some(s) == primary.as_deref() || Some(s) == node.as_ref().and_then(Value::as_str)
+            }))
+    };
+    // A timeline is repeated across the top level and both device lists.
+    // Cache UUID hits and misses for this response while holding the DB lock.
+    let mut resolved = std::collections::HashMap::new();
+    let mut by_uuid = db.prepare_cached(
+        "SELECT id FROM sessions WHERE device_id=?1 AND json_extract(dto_json,'$.session_uuid')=?3
+         ORDER BY (boot_id=?2) DESC,id DESC LIMIT 1"
+    )?;
+    let mut by_id = db.prepare_cached(
+        "SELECT json_extract(dto_json,'$.session_uuid') FROM sessions WHERE id=?1"
+    )?;
+    let mut link = |row: &mut Value, key: &str, stable: &str| -> Result<(), ApiError> {
+        let uuid = row[stable].as_str().filter(|s| !s.trim().is_empty()).map(str::to_owned);
+        if let Some(uuid) = uuid {
+            let id: Option<i64> = match resolved.entry(uuid) {
+                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let id = by_uuid.query_row(params![device, boot, entry.key()], |r| r.get(0)).optional()?;
+                    *entry.insert(id)
+                }
+            };
+            row[key] = if row[key].is_number() { json!(id) } else { json!(id.map(|n| n.to_string())) };
+        } else if let Some(value) = row.get_mut(key) {
+            remap(value)?;
+            if let Some(id) = value.as_i64().or_else(|| value.as_str()?.parse().ok()) {
+                let uuid: Option<String> = by_id.query_row([id], |r| r.get(0))?;
+                if let Some(uuid) = uuid.filter(|s| !s.trim().is_empty()) {
+                    row[stable] = json!(uuid);
+                }
+            }
+        }
+        Ok(())
+    };
+    let mut links = |row: &mut Value| -> Result<(), ApiError> {
+        if owned(row) {
+            link(row, "session_id", "session_uuid")?;
+            link(row, "target_session_id", "target_session_uuid")?;
+        }
+        Ok(())
+    };
     if path == "/api/v1/pa/state" {
-        // Bridge's local state handler always sets this to its own summary's
-        // device ID, which can differ from the sync server's registered ID.
-        let local = body["pa_state"]["primary_device_id"].as_str()
-            .filter(|id| !id.is_empty()).map(str::to_owned);
-        let local_node = body.as_object_mut()
-            .and_then(|object| object.remove("_sync_local_messaging_node"));
-        let local_node = local_node.as_ref().and_then(Value::as_str).filter(|id| !id.is_empty());
         for list in ["/devices", "/snapshot/devices"] {
             for row in body.pointer_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
-                if local.is_none() || row["device_id"].as_str() != local.as_deref() {
+                if primary.as_deref().is_none_or(str::is_empty) || row["device_id"].as_str() != primary.as_deref() {
                     continue;
                 }
-                for (collection, field) in [
-                    ("active_contacts", "target_session_id"),
-                    ("partner_tasks", "session_id"),
-                    ("recent_collabs", "target_session_id"),
-                    ("recent_collabs", "session_id"),
-                ] {
+                for collection in ["active_contacts", "partner_tasks", "recent_collabs", "collab"] {
                     for item in row.get_mut(collection).and_then(Value::as_array_mut).into_iter().flatten() {
-                        let owner = item["device_id"].as_str().map(str::trim);
-                        let owned = owner.is_some() && (owner == local.as_deref()
-                            || (matches!(collection, "active_contacts" | "recent_collabs")
-                                && (owner == local_node || matches!(owner, Some("" | "local" | "self")))));
-                        if !owned {
-                            continue;
-                        }
-                        if let Some(value) = item.get_mut(field) {
-                            remap(value)?;
-                        }
+                        links(item)?;
                     }
                 }
             }
         }
+        for collection in ["recent_collabs", "collab"] {
+            for item in body.get_mut(collection).and_then(Value::as_array_mut).into_iter().flatten() {
+                links(item)?;
+            }
+        }
     } else if path == "/api/v1/activity" {
-        for item in body.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten() {
-            if item["kind"] == "blocking" {
-                if let Some(value) = item.get_mut("id") {
-                    remap(value)?;
-                }
-            } else if matches!(item["kind"].as_str(), Some("task" | "plan" | "workspace" | "outbound")) {
-                // Task records omit the node for local links. Check both
-                // representations before looking up a desktop-local ID.
-                let local = ["/data/session_node_id", "/data/payload/session_node_id"]
-                    .into_iter()
-                    .filter_map(|path| item.pointer(path).filter(|node| !node.is_null()))
-                    .all(|node| node.as_str().is_some_and(|node| {
-                        let node = node.trim();
-                        matches!(node, "" | "local" | "self") || node == device
-                    }));
-                if local {
-                    if let Some(value) = item.pointer_mut("/data/session_id") {
-                        remap(value)?;
+        fn visit(row: &mut Value, owned: &impl Fn(&Value) -> bool,
+            links: &mut impl FnMut(&mut Value) -> Result<(), ApiError>) -> Result<(), ApiError> {
+            if !owned(row) { return Ok(()); }
+            match row {
+                Value::Object(_) => {
+                    links(row)?;
+                    for child in row.as_object_mut().unwrap().values_mut() {
+                        visit(child, owned, links)?;
                     }
                 }
+                Value::Array(rows) => for child in rows { visit(child, owned, links)?; },
+                _ => {}
+            }
+            Ok(())
+        }
+        for item in body.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten() {
+            if !owned(item) || !owned(&item["data"]) { continue; }
+            if item["kind"] != "blocking" {
+                links(item)?;
+            }
+            if let Some(data) = item.get_mut("data") { visit(data, &owned, &mut links)?; }
+        }
+        for item in body.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten() {
+            if item["kind"] == "blocking" && owned(item) && owned(&item["data"]) {
+                if let Some(uuid) = item.pointer("/data/session_uuid").cloned() {
+                    item["session_uuid"] = uuid;
+                }
+                link(item, "id", "session_uuid")?;
             }
         }
     }

@@ -110,6 +110,10 @@ jobs:
           # Compile-only check: frontend assets and sidecars are built in their own jobs.
           TAURI_CONFIG: '{"build":{"frontendDist":null},"bundle":{"externalBin":null}}'
         run: cargo check --locked -p kode-gui --all-features --all-targets
+      - name: Test mobile PA session links through the sync proxy
+        if: steps.changes.outputs.rust == 'true'
+        working-directory: kode
+        run: cargo test --locked -p kode-sync-server paired_pa_routes_preserve_method_query_body_and_response
       - name: Test the Bridge library
         if: steps.changes.outputs.bridge == 'true'
         working-directory: kode
