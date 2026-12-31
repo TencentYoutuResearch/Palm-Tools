@@ -36,7 +36,8 @@
 .kode-activity-title-icon{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;flex:none;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l));border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-state-warning-primary,#f0b232) 12%,var(--dsw-alias-settings-card-fill));color:var(--dsw-alias-state-warning-primary,#f0b232)}
 .kode-activity-title h1{margin:0;font-size:16px;line-height:24px;font-weight:650;letter-spacing:0}
 .kode-activity-title p{margin:0;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
-.kode-activity-tools{display:flex;align-items:center;gap:8px;flex:none;margin-inline-start:auto}
+.kode-activity-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:none;margin-inline-start:auto}
+.kode-activity-tool-btn.is-confirming{border-color:color-mix(in srgb,var(--dsw-alias-state-warning-primary,#f0b232) 55%,transparent);color:var(--dsw-alias-state-warning-primary,#f0b232)}
 .kode-activity-tabs{display:flex;align-items:flex-end;gap:18px;margin:0 0 16px;padding:0;border-bottom:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l))}
 .kode-activity-tab{box-sizing:border-box;position:relative;display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 2px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap}
 .kode-activity-tab:hover{color:var(--dsw-alias-label-primary)}
