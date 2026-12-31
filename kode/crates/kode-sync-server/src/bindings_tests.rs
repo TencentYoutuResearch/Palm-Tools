@@ -1228,13 +1228,48 @@ async fn paired_pa_routes_preserve_method_query_body_and_response() {
                 row["target_session_uuid"] = json!("stable");
             }
             if path == "/api/v1/pa/state" {
+                use kode_relay_protocol::{DeviceStateSummary, PaCollabEntry, PaPartnerContact, PaPartnerTask};
+                let uuid = (!desktop).then(|| "stable".to_owned());
+                let summary = DeviceStateSummary {
+                    device_id: "installation".into(),
+                    online: true,
+                    active_contacts: vec![PaPartnerContact {
+                        dispatch_id: "dispatch".into(),
+                        bot_id: "partner".into(),
+                        bot_name: "Partner".into(),
+                        device_id: "messaging-node".into(),
+                        mode: "task".into(),
+                        summary: "Review".into(),
+                        status: "in_progress".into(),
+                        target_session_id: Some(id.to_string()),
+                        target_session_uuid: uuid.clone(),
+                        messaging_session_id: None,
+                        updated_at_ms: 1,
+                    }],
+                    partner_tasks: vec![PaPartnerTask {
+                        device_id: Some("installation".into()),
+                        session_id: Some(id.to_string()),
+                        session_uuid: uuid.clone(),
+                        ..Default::default()
+                    }],
+                    collab: vec![PaCollabEntry {
+                        id: "dispatch".into(),
+                        action: "pa_partner_dispatch".into(),
+                        session_id: Some(id.to_string()),
+                        session_uuid: uuid,
+                        ..Default::default()
+                    }],
+                    recent_collabs: vec![row],
+                    ..Default::default()
+                };
+                let summary = json!(summary);
                 for prefix in ["", "/devices/0", "/snapshot/devices/0"] {
                     let obj = value.pointer_mut(prefix).unwrap();
-                    obj["recent_collabs"] = json!([row]);
-                    obj["collab"] = json!([row]);
+                    obj["recent_collabs"] = summary["recent_collabs"].clone();
+                    obj["collab"] = summary["collab"].clone();
                     if !prefix.is_empty() {
                         for key in ["active_contacts", "partner_tasks"] {
-                            obj[key].as_array_mut().unwrap().push(row.clone());
+                            obj[key].as_array_mut().unwrap().push(summary[key][0].clone());
                         }
                     }
                 }
