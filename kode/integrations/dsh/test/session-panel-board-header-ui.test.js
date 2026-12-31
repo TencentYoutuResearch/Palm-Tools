@@ -174,7 +174,7 @@ function buildPanelFixtureHtml(kodeCss, upstreamCss) {
         <div class="_4AvF3W_body">
           <div data-plugin="@kode/dsh" data-slot="conversation.session.panel.section" style="display:contents">
             <div data-plugin="@kode/dsh" data-slot-item="" style="display:contents">
-              <div class="kode-session-bot-board"><div class="kode-session-bot-counts"><button type="button" class="kode-kanban-pill is-filter-btn is-blue">进行中 1</button></div></div>
+              <div class="kode-session-bot-board" data-bot-board-filter="all"><div class="kode-session-bot-counts" role="group" aria-label="按看板状态筛选"><button type="button" class="kode-kanban-pill is-filter-btn is-slate" aria-pressed="true" data-bot-board-filter="all">全部 3</button><button type="button" class="kode-kanban-pill is-filter-btn is-amber" aria-pressed="false" data-bot-board-filter="needs_user">待处理 1</button><button type="button" class="kode-kanban-pill is-filter-btn is-blue" aria-pressed="false" data-bot-board-filter="in_progress">进行中 1</button><button type="button" class="kode-kanban-pill is-filter-btn is-slate" aria-pressed="false" data-bot-board-filter="waiting">计划 1</button></div></div>
             </div>
           </div>
         </div>
@@ -358,6 +358,25 @@ test('headless Chrome (@media(hover:hover)): board action icon and drag grip are
     const restSubagents = await evaluate("window.__measure('subagents')")
 
     assert.equal(restBoard.hovered, false)
+    const filterPills = await evaluate(`(() => {
+      const container = document.querySelector('#board-section .kode-session-bot-counts')
+      const cRect = container.getBoundingClientRect()
+      const pills = [...container.querySelectorAll('button[data-bot-board-filter]')].map(btn => ({
+        filter: btn.getAttribute('data-bot-board-filter'),
+        pressed: btn.getAttribute('aria-pressed'),
+        boxShadow: getComputedStyle(btn).boxShadow,
+        withinContainer: btn.getBoundingClientRect().left >= cRect.left - 0.5 && btn.getBoundingClientRect().right <= cRect.right + 0.5,
+      }))
+      return pills
+    })()`)
+    assert.deepEqual(filterPills.map(p => [p.filter, p.pressed, p.withinContainer]), [
+      ['all', 'true', true],
+      ['needs_user', 'false', true],
+      ['in_progress', 'false', true],
+      ['waiting', 'false', true],
+    ])
+    assert.notEqual(filterPills[0].boxShadow, 'none', 'active 全部 filter pill renders pressed highlight ring')
+    assert.equal(filterPills[1].boxShadow, 'none', 'inactive status filter pill has no pressed ring')
     assert.equal(restBoard.focusWithin, false)
     assert.equal(restBoard.actionsStyle.opacity, '0', 'board action icon is hidden at rest under @media(hover:hover)')
     assert.equal(restBoard.actionsStyle.pointerEvents, 'none', 'hidden board action takes no stray pointer hits at rest')

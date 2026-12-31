@@ -1301,13 +1301,16 @@
     const count = value => watchData ? value : '—'
     return h(PanelFilterBoard, {
       busy: !watchData,
+      filterAttr: 'data-bot-board-filter',
+      dataFilter: filter || 'all',
       filterLabel: '按看板状态筛选',
       filter,
       onSelectFilter: setFilter,
       filters: [
-        { id: 'needs_user', label: '待处理', tone: 'is-amber', count: count(needs.length), resetOnActive: true },
-        { id: 'in_progress', label: '进行中', tone: 'is-blue', count: count(working.length), resetOnActive: true },
-        { id: 'waiting', label: '计划', tone: 'is-slate', count: count(waiting.length), resetOnActive: true },
+        { id: '', attrValue: 'all', label: '全部', tone: 'is-slate', count: count(all.length) },
+        { id: 'needs_user', attrValue: 'needs_user', label: '待处理', tone: 'is-amber', count: count(needs.length), resetOnActive: true },
+        { id: 'in_progress', attrValue: 'in_progress', label: '进行中', tone: 'is-blue', count: count(working.length), resetOnActive: true },
+        { id: 'waiting', attrValue: 'waiting', label: '计划', tone: 'is-slate', count: count(waiting.length), resetOnActive: true },
       ],
       loading: !watchData && h('p', { className: 'kode-secondary kode-session-bot-empty kode-skeleton' },
         h(LoadingStatus, { label: '正在读取看板' }), h(SkeletonBar, { width: '70%' })),
