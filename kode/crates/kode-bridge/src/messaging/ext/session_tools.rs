@@ -1698,6 +1698,11 @@ pub(super) async fn call(
         "kode_worktree_set" => exec_worktree_set(&hub, &caller, &args).await?,
         "kode_worktree_cleanup" => exec_worktree_cleanup(&hub, &caller, &args).await?,
         "kode_progress_snapshot" => exec_progress_snapshot(&hub, bot.as_ref(), &args).await?,
+        "bot_outbound_draft" => {
+            let bot = bot.filter(|b| b.outbound.as_deref() == Some("draft"))
+                .ok_or_else(|| forbidden("a drafting bot session is required"))?;
+            tasks::draft_outbound(&hub, &bot, &args)?
+        }
         "bot_tasks_list" => {
             let bot = bot.ok_or_else(|| forbidden("bot_tasks_list is only available in bot sessions"))?;
             exec_bot_tasks_list(&hub, &bot, &args)?

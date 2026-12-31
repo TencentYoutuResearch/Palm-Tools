@@ -1421,11 +1421,11 @@ async fn dsh_cold_replay_without_anchors_is_history_only() {
     publish_runtime(&s, "dsh", "historical-child", dto.clone(), json!(&events[..3])).await;
     dto["dsh_history_replay"] = json!({"id":replay_id,"start":false,"finish":true});
     publish_runtime(&s, "dsh", "historical-child", dto, json!(&events[3..])).await;
-    let restored: Vec<u64> = db.prepare("SELECT ts FROM runtime_events WHERE session_id=?1 ORDER BY cursor")
+    let restored: Vec<u64> = db.prepare("SELECT history_ts FROM runtime_events WHERE session_id=?1 AND origin='backfill' ORDER BY cursor")
         .unwrap().query_map([id], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
     assert_eq!(restored.len(), 6);
     assert!(restored.windows(2).all(|pair| pair[0] < pair[1]));
-    assert!(restored[5] <= checkpoint);
+    assert_eq!(s.ctx.runtimes.latest_event(), 0);
     assert!(std::iter::from_fn(|| live.try_recv().ok()).all(|event| {
         !matches!(event.r#type.as_str(), "session.status" | "message")
     }));
@@ -3084,7 +3084,7 @@ async fn tui_bot_sessions_expose_orchestration_tools_dispatch_workers_and_coexis
 
     let kit = bots(
         &s,
-        json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","permission_ceiling":"acceptEdits"}}),
+        json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","outbound":"draft","permission_ceiling":"acceptEdits"}}),
     )
     .await;
     let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
@@ -3206,6 +3206,18 @@ async fn tui_bot_sessions_expose_orchestration_tools_dispatch_workers_and_coexis
     ] {
         assert!(bot_names.contains(&expected), "missing {expected} in {bot_names:?}");
     }
+
+    let draft = json!({"name":"bot_outbound_draft","arguments":{
+        "bot":"foreign","title":"Review draft","payload":{"channel":"wecom","chat_id":"chat","content":"Hello"}
+    }});
+    let endpoint = format!("{}/api/v1/messaging/session-tools/call", s.url);
+    let denied = http.post(&endpoint).bearer_auth(plain_token).json(&draft).send().await.unwrap();
+    assert_eq!(denied.status(), 403);
+    let saved: Value = http.post(&endpoint).bearer_auth(bot_token).json(&draft)
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(saved["task"]["bot"], kit_id);
+    assert_eq!(saved["task"]["kind"], "outbound");
+    assert_eq!(saved["task"]["status"], "needs_user");
 
     // Create a tracked task on the bot's board via session-tools/call.
     let created_task: Value = http

@@ -17,6 +17,43 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone, Copy, Debug, serde::Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionLiveness {
+    Live,
+    Parked,
+    Cold,
+    Backfill,
+}
+
+impl SessionLiveness {
+    pub fn holds_checkout(&self) -> bool {
+        matches!(self, Self::Live | Self::Parked)
+    }
+
+    fn decode(encoded: &str) -> serde_json::Result<Value> {
+        let mut dto: Value = serde_json::from_str(encoded)?;
+        if dto.is_object() && dto["liveness"].is_null() {
+            dto["liveness"] = json!(Self::classify(&dto, false));
+        }
+        Ok(dto)
+    }
+
+    fn classify(dto: &Value, backfill: bool) -> Self {
+        if dto["status"] == "exited" {
+            Self::Cold
+        } else if dto["runtime"] != "dsh" || dto["status"] != "idle" {
+            Self::Live
+        } else if backfill {
+            Self::Backfill
+        } else if dto["cold_stamp"].is_string() {
+            Self::Cold
+        } else {
+            Self::Parked
+        }
+    }
+}
+
 const FIRST_RUNTIME_ID: u64 = 1 << 40;
 
 pub(crate) fn usable_session_title(title: &str) -> bool {
@@ -185,15 +222,15 @@ fn check_capacity(db: &Connection, runtime: &str, boot: &str) -> Result<()> {
 /// but bound what is persisted for replay.
 const RUNTIME_OUTPUT_LIMIT: usize = 64 * 1024;
 const ACTIVITY_TURNS_SQL: &str = "SELECT DISTINCT ts FROM runtime_events
-    WHERE session_id=?1 AND kind='message' AND json_extract(payload,'$.role')='user'
+    WHERE session_id=?1 AND origin='live' AND kind='message' AND json_extract(payload,'$.role')='user'
     AND COALESCE(json_extract(payload,'$.source_kind'),'user')='user'
     ORDER BY ts DESC LIMIT 2";
-const RECENT_HISTORY_SQL: &str = "SELECT ts,kind,payload FROM runtime_events
-    WHERE session_id=?1 AND ts>=?2 ORDER BY ts DESC LIMIT ?3";
-const INCREMENTAL_HISTORY_SQL: &str = "SELECT ts,kind,payload FROM runtime_events
-    WHERE session_id=?1 AND ts>=?2 ORDER BY ts LIMIT ?3";
-const BEFORE_HISTORY_SQL: &str = "SELECT ts,kind,payload FROM runtime_events
-    WHERE session_id=?1 AND ts>=?2 AND ts<?3 ORDER BY ts DESC LIMIT ?4";
+const RECENT_HISTORY_SQL: &str = "SELECT COALESCE(history_ts,ts),kind,payload FROM runtime_events
+    WHERE session_id=?1 AND COALESCE(history_ts,ts)>=?2 ORDER BY COALESCE(history_ts,ts) DESC LIMIT ?3";
+const INCREMENTAL_HISTORY_SQL: &str = "SELECT COALESCE(history_ts,ts),kind,payload FROM runtime_events
+    WHERE session_id=?1 AND COALESCE(history_ts,ts)>=?2 ORDER BY COALESCE(history_ts,ts) LIMIT ?3";
+const BEFORE_HISTORY_SQL: &str = "SELECT COALESCE(history_ts,ts),kind,payload FROM runtime_events
+    WHERE session_id=?1 AND COALESCE(history_ts,ts)>=?2 AND COALESCE(history_ts,ts)<?3 ORDER BY COALESCE(history_ts,ts) DESC LIMIT ?4";
 
 fn bounded_runtime_payload(payload: &mut Value, tool: bool) {
     let Some(fields) = payload.as_object_mut() else { return };
@@ -283,7 +320,7 @@ impl Registry {
         if guard.is_some() {
             return Ok(());
         }
-        let db = Connection::open(path)?;
+        let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
             PRAGMA cache_size=-32000;
@@ -309,12 +346,6 @@ impl Registry {
             CREATE TABLE IF NOT EXISTS runtime_dsh_cold_replay(
                 session_id INTEGER PRIMARY KEY
             );
-            CREATE TABLE IF NOT EXISTS runtime_dsh_history_only(
-                cursor INTEGER PRIMARY KEY REFERENCES runtime_events(cursor) ON DELETE CASCADE
-            );
-            CREATE TRIGGER IF NOT EXISTS runtime_dsh_history_only_delete
-                AFTER DELETE ON runtime_events
-                BEGIN DELETE FROM runtime_dsh_history_only WHERE cursor=OLD.cursor; END;
             CREATE TABLE IF NOT EXISTS runtime_dsh_replay_window(
                 session_id INTEGER PRIMARY KEY, tail_start INTEGER NOT NULL
             );
@@ -324,6 +355,27 @@ impl Registry {
             );
             CREATE TABLE IF NOT EXISTS runtime_commands(id TEXT PRIMARY KEY, runtime TEXT NOT NULL, boot TEXT NOT NULL, fingerprint TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL, result TEXT);
             CREATE INDEX IF NOT EXISTS runtime_queued ON runtime_commands(runtime,boot) WHERE status='queued';")?;
+        // Serialize schema discovery with other Bridge processes opening the same store.
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for (name, definition) in [
+            ("origin", "TEXT NOT NULL DEFAULT 'live' CHECK(origin IN ('live','backfill'))"),
+            ("history_ts", "INTEGER"),
+        ] {
+            if !tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('runtime_events') WHERE name=?1)",
+                [name], |row| row.get::<_, bool>(0))? {
+                tx.execute_batch(&format!("ALTER TABLE runtime_events ADD COLUMN {name} {definition}"))?;
+            }
+        }
+        if tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='runtime_dsh_history_only')",
+            [], |row| row.get::<_, bool>(0))? {
+            tx.execute_batch("UPDATE runtime_events SET origin='backfill'
+                WHERE cursor IN (SELECT cursor FROM runtime_dsh_history_only);
+                DROP TRIGGER IF EXISTS runtime_dsh_history_only_delete;
+                DROP TABLE runtime_dsh_history_only;")?;
+        }
+        tx.execute_batch("CREATE INDEX IF NOT EXISTS runtime_events_history
+            ON runtime_events(session_id,COALESCE(history_ts,ts));")?;
+        tx.commit()?;
         crate::messaging::directory_feed::install(&db, &[("runtime_sessions",
             "WHEN OLD.dto IS NOT NEW.dto")])?;
         db.execute("INSERT OR IGNORE INTO runtime_sessions(id,runtime,native_id,dto) VALUES(?1,'_reserved','_reserved','null')", [FIRST_RUNTIME_ID])?;
@@ -465,7 +517,8 @@ impl Registry {
         let rows = stmt.query_map(rusqlite::params_from_iter(runtime), |r| Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?)))?
             .map(|row| {
                 let (id, dto) = row?;
-                Ok((id, Arc::new(serde_json::from_str::<Value>(&dto)?)))
+                let dto = SessionLiveness::decode(&dto)?;
+                Ok((id, Arc::new(dto)))
             })
             .collect::<Result<Vec<_>>>()?;
         let rows = Arc::new(rows);
@@ -606,15 +659,15 @@ impl Registry {
         limit: usize,
     ) -> Result<Vec<EventEnvelope>> {
         let sql = if before.is_some() {
-            "SELECT ts,kind,payload FROM runtime_events WHERE session_id=?1 AND ts>=?2
-             AND ts<?3 AND kind NOT IN ('pty_bytes','shell.pty_bytes','session.status')
-             ORDER BY ts DESC LIMIT ?4"
+            "SELECT COALESCE(history_ts,ts),kind,payload FROM runtime_events WHERE session_id=?1 AND COALESCE(history_ts,ts)>=?2
+             AND COALESCE(history_ts,ts)<?3 AND kind NOT IN ('pty_bytes','shell.pty_bytes','session.status')
+             ORDER BY COALESCE(history_ts,ts) DESC LIMIT ?4"
         } else if from == 0 {
-            "SELECT ts,kind,payload FROM runtime_events WHERE session_id=?1 AND ts>=?2
-             AND kind NOT IN ('pty_bytes','shell.pty_bytes','session.status') ORDER BY ts DESC LIMIT ?3"
+            "SELECT COALESCE(history_ts,ts),kind,payload FROM runtime_events WHERE session_id=?1 AND COALESCE(history_ts,ts)>=?2
+             AND kind NOT IN ('pty_bytes','shell.pty_bytes','session.status') ORDER BY COALESCE(history_ts,ts) DESC LIMIT ?3"
         } else {
-            "SELECT ts,kind,payload FROM runtime_events WHERE session_id=?1 AND ts>=?2
-             AND kind NOT IN ('pty_bytes','shell.pty_bytes','session.status') ORDER BY ts LIMIT ?3"
+            "SELECT COALESCE(history_ts,ts),kind,payload FROM runtime_events WHERE session_id=?1 AND COALESCE(history_ts,ts)>=?2
+             AND kind NOT IN ('pty_bytes','shell.pty_bytes','session.status') ORDER BY COALESCE(history_ts,ts) LIMIT ?3"
         };
         self.history_page(id, from, before, limit, sql)
     }
@@ -680,7 +733,7 @@ impl Registry {
         };
         let mut stmt = db.prepare(
             "SELECT session_id,ts,kind,payload FROM runtime_events WHERE ts>?1
-             AND NOT EXISTS(SELECT 1 FROM runtime_dsh_history_only WHERE cursor=runtime_events.cursor)
+             AND origin='live'
              ORDER BY ts LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![after, limit.min(10000)], |r| {
@@ -710,7 +763,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
     let guard = self.db.lock();
     let Some(db) = guard.as_ref() else { return out };
     let Ok(mut session) = db.prepare("SELECT runtime, dto FROM runtime_sessions WHERE id=?1") else { return out };
-    let Ok(mut bounds) = db.prepare("SELECT MIN(ts), MAX(ts) FROM runtime_events WHERE session_id=?1") else { return out };
+    let Ok(mut bounds) = db.prepare("SELECT MIN(ts), MAX(ts) FROM runtime_events WHERE session_id=?1 AND origin='live'") else { return out };
     let Ok(mut turns) = db.prepare_cached(ACTIVITY_TURNS_SQL) else { return out };
     let mut seen = std::collections::HashSet::new();
     for &id in ids.iter().filter(|&&id| seen.insert(id)) {
@@ -747,7 +800,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         guard
             .as_ref()
             .and_then(|db| {
-                db.query_row("SELECT COALESCE(MAX(ts),0) FROM runtime_events", [], |r| r.get(0))
+                db.query_row("SELECT COALESCE(MAX(ts),0) FROM runtime_events WHERE origin='live'", [], |r| r.get(0))
                     .ok()
             })
             .unwrap_or(0)
@@ -780,7 +833,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
             )
             .optional()
             .ok()??;
-        let mut dto: Value = serde_json::from_str(&encoded).ok()?;
+        let mut dto = SessionLiveness::decode(&encoded).ok()?;
         let seen: Option<u64> = dto["runtime"].as_str().and_then(|runtime| {
             db.query_row("SELECT seen FROM runtime_hosts WHERE runtime=?1", [runtime], |r| r.get(0))
                 .optional()
@@ -826,15 +879,16 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         last_ts: &mut Option<u64>,
         emitted: &mut Vec<EventEnvelope>,
         tail_start: Option<u64>,
-        cold_checkpoint: Option<u64>,
+        cold: bool,
+        explicit_cold: bool,
     ) -> Result<()> {
         let mut old_stmt = db.prepare(
-            "SELECT cursor,event_key,kind,payload,ts FROM runtime_events
-             WHERE session_id=?1 AND event_key GLOB 'log:*' ORDER BY ts",
+            "SELECT cursor,event_key,kind,payload,COALESCE(history_ts,ts),origin FROM runtime_events
+             WHERE session_id=?1 AND event_key GLOB 'log:*' ORDER BY COALESCE(history_ts,ts),cursor",
         )?;
         let old = old_stmt.query_map([id], |row| {
             Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, u64>(4)?))
+                row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, u64>(4)?, row.get::<_, String>(5)?))
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut replay_stmt = db.prepare(
             "SELECT event_key,kind,payload FROM runtime_dsh_replay
@@ -859,97 +913,56 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
             .map(|row| (row.1.as_str(), row))
             .collect();
         let desired: Vec<_> = old.iter()
-            .filter(|(_, key, _, _, _)| tail_start.is_some_and(|start| {
+            .filter(|(_, key, _, _, _, _)| tail_start.is_some_and(|start| {
                 Self::dsh_log_seq(key).is_some_and(|seq| seq < start)
             }))
-            .map(|(_, key, kind, payload, _)| (key.as_str(), kind, payload))
+            .map(|(_, key, kind, payload, _, _)| (key.as_str(), kind, payload))
             .chain(replay.iter().map(|(key, kind, payload)| (key.as_str(), kind, payload)))
             .collect();
 
-        let mut assigned = vec![None; desired.len()];
-        let history_only = cold_checkpoint.is_some()
-            && !desired.iter().any(|(key, _, _)| old_by_key.contains_key(key));
-        // If there is no surviving timestamp, use the saved projector
-        // checkpoint. The durable marker also covers a fresh projector or
-        // a checkpoint that has not yet caught up to the retained history.
-        let mut before = cold_checkpoint.filter(|_| history_only).map(|checkpoint| {
-            if checkpoint == 0 {
-                Ok(crate::now_ms())
-            } else {
-                checkpoint.checked_add(1).context("DSH history timestamp exhausted")
-            }
-        }).transpose()?;
-        // Walk backward from the last surviving key. Keep each old timestamp
-        // when it fits, otherwise move left only as far as ordering requires.
-        // Timestamps are global delivery cursors, so skip values owned by
-        // events outside this rewrite as well.
-        let mut occupied = db.prepare(
-            "SELECT EXISTS(SELECT 1 FROM runtime_events WHERE ts=?1
-             AND (session_id!=?2 OR event_key NOT GLOB 'log:*'))",
-        )?;
-        for (i, &(key, _, _)) in desired.iter().enumerate().rev() {
-            let prior = old_by_key.get(key).map(|row| row.4);
-            let mut candidate = match (prior, before) {
-                (Some(old_ts), None) => old_ts,
-                (prior, Some(next)) => {
-                    let ceiling = next.checked_sub(1).context("DSH history timestamp exhausted")?;
-                    prior.map_or(ceiling, |old_ts| old_ts.min(ceiling))
-                }
-                (None, None) => continue,
-            };
-            while candidate != 0 && Some(candidate) != prior
-                && occupied.query_row(params![candidate, id], |row| row.get::<_, bool>(0))?
-            {
-                candidate -= 1;
-            }
-            if candidate == 0 {
-                bail!("DSH history timestamp exhausted");
-            }
-            assigned[i] = Some(candidate);
-            before = Some(candidate);
-        }
-
+        // Delivery timestamps are immutable. A separate forward-only history
+        // cursor keeps reordered logs pageable even with no gap between anchors.
+        let anchor = desired.iter().rposition(|row| old_by_key.contains_key(row.0));
         let desired_keys: std::collections::HashSet<_> = desired.iter().map(|row| row.0).collect();
-        let mut rewrote_timestamps = false;
-        for (cursor, key, _, _, _) in &old {
+        for (cursor, key, ..) in &old {
             if !desired_keys.contains(key.as_str()) {
                 db.execute("DELETE FROM runtime_events WHERE cursor=?1", [cursor])?;
-                rewrote_timestamps = true;
             }
         }
-        for ((key, kind, payload), historical_ts) in desired.into_iter().zip(assigned) {
+        let now = crate::now_ms();
+        let mut history = 0u64;
+        for (index, (key, kind, payload)) in desired.into_iter().enumerate() {
             let prior = old_by_key.get(key);
-            let event_ts = historical_ts.unwrap_or_else(|| {
-                ts = crate::now_ms().max(ts + 1);
-                ts
-            });
+            let backfill = prior.map_or_else(|| explicit_cold || anchor.map_or(cold, |last| index < last),
+                |row| row.5 == "backfill");
             let changed = prior.is_some_and(|row| &row.2 != kind || &row.3 != payload);
+            let event_ts = if let Some(row) = prior {
+                row.4
+            } else if backfill {
+                now
+            } else {
+                now.max(ts + 1)
+            };
+            history = event_ts.max(history + 1);
+            ts = ts.max(history);
             if let Some(row) = prior {
-                rewrote_timestamps |= row.4 != event_ts;
-                if changed || row.4 != event_ts {
-                    db.execute(
-                        "UPDATE runtime_events SET kind=?2,payload=?3,ts=?4 WHERE cursor=?1",
-                        params![row.0, kind, payload, event_ts],
-                    )?;
+                if changed || row.4 != history {
+                    db.execute("UPDATE runtime_events SET kind=?2,payload=?3,history_ts=?4 WHERE cursor=?1",
+                        params![row.0, kind, payload, history])?;
                 }
             } else {
-                db.execute(
-                    "INSERT INTO runtime_events(session_id,event_key,kind,payload,ts) VALUES(?1,?2,?3,?4,?5)",
-                    params![id, key, kind, payload, event_ts],
-                )?;
-                if history_only {
-                    db.execute("INSERT INTO runtime_dsh_history_only VALUES(?1)", [db.last_insert_rowid()])?;
-                }
+                let origin = if backfill { "backfill" } else { "live" };
+                db.execute("INSERT INTO runtime_events(session_id,event_key,kind,payload,ts,origin,history_ts)
+                    VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                    params![id, key, kind, payload, event_ts, origin, history])?;
             }
-            // Existing payload corrections reach live subscribers while
-            // timestamp-based history reads keep their original watermark.
-            if changed || historical_ts.is_none() {
+            if !backfill && (changed || prior.is_none()) {
                 let mut event = EventEnvelope::new(id, kind, serde_json::from_str(payload)?);
-                event.ts = event_ts;
+                event.ts = history;
                 emitted.push(event);
             }
         }
-        if rewrote_timestamps || history_only {
+        if !old.is_empty() || cold || explicit_cold {
             db.execute(
                 "INSERT INTO runtime_dsh_replay_clock VALUES(1,?1)
                  ON CONFLICT(singleton) DO UPDATE SET ts=excluded.ts",
@@ -1179,6 +1192,10 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                 } else if let Some(obj) = dto.as_object_mut() {
                     obj.remove("exited_at");
                 }
+                let backfill = replay_pending && replay.is_some_and(|r| r["finish"] != true)
+                    && tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime_dsh_cold_replay WHERE session_id=?1)",
+                        [id], |row| row.get::<_, bool>(0))?;
+                dto["liveness"] = json!(SessionLiveness::classify(&dto, backfill));
                 let encoded = serde_json::to_string(&dto)?;
                 if input.runtime == "gui" {
                     gui.push((id, dto["title"].as_str().unwrap_or("Kode session").to_owned()));
@@ -1281,7 +1298,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                         [id], |row| row.get(0),
                     )?;
                     Self::finish_dsh_replay(&tx, id, &mut last_event_ts, &mut emitted, replay_window,
-                        cold.then_some(projector_checkpoint.unwrap_or(0)))?;
+                        cold, replay.is_some_and(|r| r["cold"] == true))?;
                     tx.execute("UPDATE runtime_dsh_replay_state SET finished=1 WHERE session_id=?1", [id])?;
                 }
                 mapped.push(json!({"session_id":session.session_id,"id":id}));
@@ -2349,16 +2366,15 @@ mod tests {
         };
         let missing_middle = status(2, "busy");
         replay(vec![old[0].clone(), old[1].clone(), old[2].clone(), missing_middle.clone(), old[3].clone()]);
-        let backfilled = ctx.runtimes.events_after(0, 20).unwrap();
+        let backfilled = ctx.runtimes.history(id, 0, 20).unwrap();
         assert_eq!(backfilled.iter().map(|event| event.payload["seq"].as_u64().unwrap()).collect::<Vec<_>>(), [0, 1, 3, 2, 4]);
         assert!(backfilled.windows(2).all(|pair| pair[0].ts < pair[1].ts));
-        assert_eq!(backfilled[4].ts, cursor);
-        assert!(backfilled[2].ts <= before[2].ts);
+        assert_eq!(ctx.runtimes.events_after(0, 20).unwrap().len(), 2);
         assert!(ctx.runtimes.events_after(cursor, 20).unwrap().is_empty());
 
         let reordered = vec![old[0].clone(), old[1].clone(), old[3].clone(), missing_middle, old[2].clone(), status(5, "idle")];
         replay(reordered.clone());
-        let history = ctx.runtimes.events_after(0, 20).unwrap();
+        let history = ctx.runtimes.history(id, 0, 20).unwrap();
         assert_eq!(history.iter().map(|event| event.payload["seq"].as_u64().unwrap()).collect::<Vec<_>>(), [0, 1, 4, 2, 3, 5]);
         assert!(history.windows(2).all(|pair| pair[0].ts < pair[1].ts));
         let tail = ctx.runtimes.events_after(cursor, 20).unwrap();
@@ -2369,7 +2385,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dsh_replay_timestamp_exhaustion_rolls_back_staging_and_prior_updates() {
+    async fn dsh_replay_with_adjacent_anchors_keeps_delivery_cursors() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(Default::default(), "test".into());
         ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
@@ -2391,18 +2407,11 @@ mod tests {
         let result = ctx.runtimes.publish(&ctx, projection("dsh", "boot", "child",
             json!({"title":"After","status":"busy","dsh_history_replay":marker}),
             vec![message(0), message(1), message(2)]));
-        assert!(result.unwrap_err().to_string().contains("DSH history timestamp exhausted"));
-        assert_eq!(ctx.runtimes.snapshot(id).unwrap()["title"], "Before");
+        result.unwrap();
         let history = ctx.runtimes.history(id, 0, 10).unwrap();
-        assert_eq!(history.iter().map(|event| event.ts).collect::<Vec<_>>(), [1, 2]);
-        assert_eq!(history[1].payload["id"], 2);
-        assert!(live.try_recv().is_err());
-        let guard = ctx.runtimes.db.lock();
-        let counts: (u64, u64) = guard.as_ref().unwrap().query_row(
-            "SELECT (SELECT count(*) FROM runtime_dsh_replay), (SELECT count(*) FROM runtime_dsh_replay_state)",
-            [], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).unwrap();
-        assert_eq!(counts, (0, 0));
+        assert_eq!(history.iter().map(|event| event.payload["id"].as_u64().unwrap()).collect::<Vec<_>>(), [0,1,2]);
+        assert_eq!(ctx.runtimes.events_after(0, 10).unwrap().iter().map(|e| e.ts).collect::<Vec<_>>(), [1,2]);
+        assert!(std::iter::from_fn(|| live.try_recv().ok()).all(|e| e.r#type != "message"));
     }
 
     #[tokio::test]
@@ -2781,8 +2790,8 @@ mod tests {
         ).unwrap();
         assert_eq!(replay_window_table, 1, "old databases gain the replay-window table on open");
         for (sql, index, args) in [
-            (RECENT_HISTORY_SQL, "runtime_events_session_ts", vec![1, 0, 3]),
-            (INCREMENTAL_HISTORY_SQL, "runtime_events_session_ts", vec![1, 2, 3]),
+            (RECENT_HISTORY_SQL, "runtime_events_history", vec![1, 0, 3]),
+            (INCREMENTAL_HISTORY_SQL, "runtime_events_history", vec![1, 2, 3]),
             (ACTIVITY_TURNS_SQL, "runtime_events_session_kind_ts", vec![1]),
         ] {
             let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
@@ -2791,6 +2800,58 @@ mod tests {
             assert!(plan.iter().any(|line| line.contains(index)), "{plan:?}");
             assert!(plan.iter().all(|line| !line.contains("TEMP B-TREE") && !line.contains("SCAN runtime_events")), "{plan:?}");
         }
+    }
+
+    #[test]
+    fn legacy_history_markers_migrate_once_and_never_count_as_live_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runtime.sqlite");
+        Connection::open(&path).unwrap().execute_batch(r#"
+            CREATE TABLE runtime_events(cursor INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL, event_key TEXT NOT NULL, kind TEXT NOT NULL,
+                payload TEXT NOT NULL, ts INTEGER NOT NULL, UNIQUE(session_id,event_key));
+            CREATE TABLE runtime_dsh_history_only(cursor INTEGER PRIMARY KEY);
+            INSERT INTO runtime_events VALUES(1,1,'a','message','{"role":"user"}',9),
+                (2,1,'b','message','{"role":"user"}',10);
+            INSERT INTO runtime_dsh_history_only VALUES(1);
+        "#).unwrap();
+        for _ in 0..2 {
+            let registry = Registry::default();
+            registry.open(&path).unwrap();
+            assert_eq!(registry.history(1, 0, 10).unwrap().len(), 2);
+            assert_eq!(registry.events_after(0, 10).unwrap().len(), 1);
+            assert_eq!(registry.activity(&[1])[&1].recent_turn_floor, Some(10));
+        }
+    }
+
+    #[tokio::test]
+    async fn dense_cold_replay_pages_in_order_without_delivering_backfill() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let message = |n| json!({"key":format!("log:{n}"), "kind":"message", "payload":{"role":"user","seq":n}});
+        let replay = uuid::Uuid::new_v4().to_string();
+        let start = json!({"status":"idle","dsh_history_replay":{
+            "id":replay,"start":true,"finish":false,"cold":true}});
+        let staged = ctx.runtimes.publish(&ctx, projection("dsh", "boot", "dense", start, vec![])).unwrap();
+        let id = staged["sessions"][0]["id"].as_u64().unwrap();
+        assert_eq!(ctx.runtimes.snapshot(id).unwrap()["liveness"], "backfill");
+        assert!(!SessionLiveness::Backfill.holds_checkout());
+        let dto = json!({"status":"idle","dsh_history_replay":{
+            "id":replay,"start":false,"finish":true,"cold":true}});
+        let result = ctx.runtimes.publish(&ctx, projection("dsh", "boot", "dense", dto, (0..256).map(message).collect())).unwrap();
+        let id = result["sessions"][0]["id"].as_u64().unwrap();
+        ctx.runtimes.publish(&ctx, projection("dsh", "boot", "dense", json!({"status":"busy"}),
+            (256..260).map(message).collect())).unwrap();
+        let mut from = 1;
+        for n in 0..260 {
+            let page = ctx.runtimes.history(id, from, 1).unwrap();
+            assert_eq!(page[0].payload["seq"], n);
+            from = page[0].ts + 1;
+        }
+        let live = ctx.runtimes.events_after(0, 300).unwrap();
+        assert_eq!(live.len(), 4);
+        assert_eq!(live[0].payload["seq"], 256);
     }
 
     #[test]

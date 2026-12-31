@@ -1,45 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { botTools, draftOutbound, ownerOf, scheduleSpec } from '../src/bot-tools.js'
+import { botTools, draftOutbound, ownerOf } from '../src/bot-tools.js'
 import { registerBotsApi } from '../src/bots-api.js'
 import { isolatedHub } from './support/isolated-hub.js'
 
-function fakeAdmin({ outbound, owners = {} } = {}) {
-  const calls = [], tasks = [], watches = []
-  const roster = {
-    bots: [
-      { id: 'b1', name: 'Kit', main_session: { runtime: 'dsh', session_id: 'main-1' }, outbound },
-      { id: 'b2', name: 'Rex' },
-    ],
-    adopted: { 'helper-1': 'b2' },
-    homes: { b1: '/bots/b1', b2: '/bots/b2' },
-  }
+function fakeAdmin() {
+  const calls = []
   const admin = {
-    call: async (path, body) => {
-      calls.push([path, body])
-      if (path.endsWith('/workbench/bots')) return roster
-      if (path.startsWith('/api/v1/messaging/workbench/bots/owner?')) {
-        const id = new URL(`http://x${path}`).searchParams.get('session_id')
-        if (Object.hasOwn(owners, id)) return { bot_id: owners[id] }
-        throw Object.assign(new Error('not found'), { status: 404 })
-      }
-      if (path.includes('/workbench/watches')) {
-        if (body?.action === 'upsert') { const id = body.id ?? `watch-${watches.length + 1}`; watches.push({ id, bot: body.bot, enabled: body.enabled, spec: body.spec }); return { watches, saved: id } }
-        if (body?.action === 'delete') return { watches }
-        return { watches, runs: [{ bot: 'b2', session_uuid: 'run-1' }] }
-      }
-      if (path.includes('/workbench/bot-tasks')) {
-        if (body?.action === 'upsert') {
-          const task = { id: body.task.id ?? `task-${tasks.length + 1}`, kind: 'task', status: 'planned', reason: '', detail: '', updated: 1, ...body.task }
-          tasks.push(task); return { task }
-        }
-        return { tasks }
-      }
-      if (path.includes('/workbench/progress')) return { since: Number(new URL(`http://x${path}`).searchParams.get('since')), path }
-      throw new Error(`unexpected ${path}`)
+    call: async path => {
+      calls.push([path])
+      if (path.endsWith('/workbench/bots')) return { bots: [{ id: 'b1', main_session: { session_id: 'main-1' } }] }
+      throw Object.assign(new Error('not found'), { status: 404 })
     },
   }
-  return { admin, calls, tasks, watches }
+  return { admin, calls }
 }
 const agent = (id, cwd = '/repo') => ({ id, session: { header: { cwd } } })
 const tool = (admin, a, name, client, linkNativeLineage) =>
@@ -90,32 +64,28 @@ test('a DSH partner can propose a Git clone and pass registration options to Bri
     { name: 'bot_workspaces_propose', arguments: args }, signal]])
 })
 
-test('a session belongs to the bot whose main, filed, run or own folder it is', async () => {
-  const { admin } = fakeAdmin()
-  assert.equal((await ownerOf(admin, 'main-1', '/repo')).bot.id, 'b1')
-  assert.equal((await ownerOf(admin, 'helper-1', '/repo')).bot.id, 'b2', 'filed under a bot')
-  assert.equal((await ownerOf(admin, 'run-1', '/repo')).bot.id, 'b2', 'a watch run')
-  assert.equal((await ownerOf(admin, 'side', '/bots/b1/assets')).bot.id, 'b1', 'its own folder')
-  assert.equal((await ownerOf(admin, 'stranger', '/bots/b10')).bot, undefined)
-  await assert.rejects(tool(admin, agent('stranger'), 'bot_tasks_list')({}), /不属于任何伙伴/)
+test('all partner tools link lineage and use the session gate exclusively', async () => {
+  const calls = []
+  const signal = new AbortController().signal
+  const client = { call: async (...request) => {
+    calls.push(request)
+    return { tasks: [{ id: 't', short_id: '0123456789', updated: 1 }] }
+  } }
+  const tools = botTools({}, agent('main'), client, async s => calls.push(['link', s]))
+  assert.equal(tools.length, 9)
+  for (const [name, , , run] of tools) {
+    const args = { include_closed: true, evolution: true }
+    const result = await run(args, signal)
+    assert.deepEqual(calls.splice(0), [['link', signal],
+      ['/api/v1/messaging/session-tools/call', { name, arguments: args }, signal]])
+    if (name === 'bot_tasks_list') assert.equal(result.tasks[0].task_id, 't')
+  }
 })
 
-test('bot task tools prefer the Bridge owner and never let tool args select a bot', async () => {
-  const { admin, calls, tasks } = fakeAdmin({ owners: { 'grandchild-1': 'b2', 'dto-only': 'b2', removed: 'gone', unowned: null } })
-  const steps = [{ title: 'Verify' }]
-  for (const id of ['grandchild-1', 'dto-only']) {
-    await tool(admin, agent(id, '/bots/b1/assets'), 'bot_plan_propose')({ title: id, steps, bot: 'b1' })
-    assert.equal(calls.at(-1)[1].task.bot, 'b2')
-  }
-  for (const id of ['removed', 'unowned']) {
-    await assert.rejects(tool(admin, agent(id, '/bots/b1/assets'), 'bot_plan_propose')({ title: 'No write', steps }), /不属于任何伙伴/)
-  }
-  const unavailable = { call: (...args) => args[0].includes('/bots/owner?')
-    ? Promise.reject(Object.assign(new Error('unavailable'), { status: 503 }))
-    : admin.call(...args) }
-  await assert.rejects(tool(unavailable, agent('main-1'), 'bot_plan_propose')({ title: 'No write', steps }), /unavailable/)
-  await tool(admin, agent('main-1'), 'bot_plan_propose')({ title: 'Legacy main', steps })
-  assert.deepEqual(tasks.map(row => row.bot), ['b2', 'b2', 'b1'])
+test('owner lookup propagates a missing Bridge route without inferring ownership', async () => {
+  const { admin, calls } = fakeAdmin()
+  await assert.rejects(ownerOf(admin, 'main-1', '/bots/b1'), { status: 404 })
+  assert.equal(calls.length, 2)
 })
 
 test('Bridge task board and DSH tools share ownership for descendants and DTO-only sessions', {
@@ -153,7 +123,7 @@ test('Bridge task board and DSH tools share ownership for descendants and DTO-on
       const list = tool(hub.client, agent(id), 'bot_tasks_list', client)
       if (!expected) {
         await assert.rejects(update({ title: id, bot: inherited }), /only available in bot sessions/)
-        await assert.rejects(list({}), /不属于任何伙伴/)
+        await assert.rejects(list({}), /only available in bot sessions/)
       } else {
         const result = await update({ title: id, bot: expected === inherited ? published : inherited })
         const after = await client.call(prefix + 'session-tools/catalog')
@@ -184,7 +154,7 @@ test('Bridge task board and DSH tools share ownership for descendants and DTO-on
 })
 
 test('a bot keeps its own task board and links the conversation doing a task', async () => {
-  const { admin, calls: adminCalls, tasks } = fakeAdmin()
+  const { admin, calls: adminCalls } = fakeAdmin()
   const events = []
   let nextResponse
   const client = {
@@ -274,60 +244,20 @@ test('a bot keeps its own task board and links the conversation doing a task', a
     ['call', '/api/v1/messaging/session-tools/call', { name: 'bot_task_update', arguments: evidenceArgs }, signal],
   ])
   assert.equal(adminCalls.length, 0, 'bot_task_update never hits admin endpoints')
-
-  tasks.push(
-    { id: 't-open', short_id: '0123456789', bot: 'b1', title: 'open', status: 'in_progress', kind: 'task', updated: 1 },
-    { id: 't-closed', bot: 'b1', title: 'old', status: 'done', closed: 5, kind: 'task', updated: 1 },
-  )
-  const listed = await tool(admin, agent('main-1'), 'bot_tasks_list')({})
-  assert.ok(listed.tasks.some(row => row.task_id === 't-open' && row.short_id === '0123456789'))
-  assert.ok(listed.tasks.every(row => row.status !== 'done'))
-  assert.ok((await tool(admin, agent('main-1'), 'bot_tasks_list')({ include_closed: true })).tasks.some(row => row.task_id === 't-closed'))
 })
 
-test('plans wait for the user and schedules become time-triggered watches', async () => {
-  const { admin, calls, watches } = fakeAdmin()
-  const plan = await tool(admin, agent('main-1'), 'bot_plan_propose')({ title: 'Ship v2', summary: 'why', steps: [{ title: 'Migrate' }, { title: ' ' }, { title: 'Docs', detail: 'README' }] })
-  const task = calls.at(-1)[1].task
-  assert.equal(task.kind, 'plan'); assert.equal(task.status, 'needs_user')
-  assert.deepEqual(task.payload.steps, [{ title: 'Migrate' }, { title: 'Docs', detail: 'README' }])
-  assert.equal(plan.status, 'waiting_for_user')
-  await assert.rejects(tool(admin, agent('main-1'), 'bot_plan_propose')({ title: 'x', steps: [] }), /至少/)
-
-  const saved = await tool(admin, agent('main-1'), 'bot_schedule_upsert')({ name: '站会', cron: '0 9 * * 1-5', instructions: '写站会', wecom_chat_id: 'g1' })
-  assert.equal(saved.schedule_id, 'watch-1')
-  assert.deepEqual(watches[0].spec.on, { topic: 'schedule', match: { cron: '0 9 * * 1-5' } })
-  assert.equal(watches[0].spec.policy.post_to_wecom, 'g1')
-  assert.equal(watches[0].spec.policy.permission, 'plan', 'routines are read-only unless asked')
-  const listed = await tool(admin, agent('main-1'), 'bot_schedules_list')({})
-  assert.deepEqual(listed.schedules.map(row => [row.schedule_id, row.cron, row.wecom_chat_id]), [['watch-1', '0 9 * * 1-5', 'g1']])
-  await assert.rejects(tool(admin, agent('main-1'), 'bot_schedule_delete')({ schedule_id: 'watch-404' }), /找不到/)
-  assert.throws(() => scheduleSpec({ name: '', cron: '0 9 * * *', instructions: 'x' }), /名字/)
-})
-
-test('the progress snapshot is bounded and scoped to the bot', async () => {
-  const { admin } = fakeAdmin()
-  const before = Date.now()
-  const snap = await tool(admin, agent('main-1'), 'kode_progress_snapshot')({ since_hours: 9999, workspace: '/repo' })
-  assert.ok(snap.since >= before - 336 * 3_600_000 - 1000 && snap.since <= before - 336 * 3_600_000 + 1000)
-  assert.match(snap.path, /bot=b1/)
-  assert.match(snap.path, /workspace=%2Frepo/)
-})
-
-test('a bot that drafts outbound messages leaves WeCom sends for the user', async () => {
-  const drafting = fakeAdmin({ outbound: 'draft' })
-  const draft = await draftOutbound(drafting.admin, agent('main-1'), { chat_id: 'g1', content: '周报已更新\n详情见文档' }, undefined)
-  assert.equal(draft.drafted, true)
-  const task = drafting.calls.at(-1)[1].task
-  assert.equal(task.kind, 'outbound'); assert.equal(task.status, 'needs_user')
-  assert.deepEqual(task.payload, { channel: 'wecom', chat_id: 'g1', content: '周报已更新\n详情见文档', format: 'markdown' })
-  const fileDraft = await draftOutbound(drafting.admin, agent('main-1'), { chat_id: 'g1', content: '', attachments: ['/tmp/report.pdf'] }, undefined)
-  assert.equal(fileDraft.drafted, true)
-  const fileTask = drafting.calls.at(-1)[1].task
-  assert.deepEqual(fileTask.payload, { channel: 'wecom', chat_id: 'g1', content: '', format: 'markdown', attachments: ['/tmp/report.pdf'] })
-  assert.match(fileTask.title, /1 个附件/)
-  assert.equal(await draftOutbound(fakeAdmin().admin, agent('main-1'), { chat_id: 'g1', content: 'x' }), null, 'direct bots send as before')
-  assert.equal(await draftOutbound(drafting.admin, agent('stranger'), { chat_id: 'g1', content: 'x' }), null, 'ordinary sessions send as before')
+test('a WeCom draft uses the caller session and preserves attachments', async () => {
+  const calls = []
+  const client = { call: async (...args) => { calls.push(args); return { task: { id: 'd' } } } }
+  const args = { chat_id: 'g', attachments: ['/tmp/report.pdf'] }
+  assert.equal(await draftOutbound(client, args, undefined, null), null)
+  const result = await draftOutbound(client, args, undefined, { outbound: 'draft', id: 'b' })
+  assert.equal(result.draft_id, 'd')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0][0], '/api/v1/messaging/session-tools/call')
+  assert.equal(calls[0][1].name, 'bot_outbound_draft')
+  assert.equal(calls[0][1].arguments.bot, undefined)
+  assert.deepEqual(calls[0][1].arguments.payload.attachments, args.attachments)
 })
 
 test('the bots API proxies task actions and sends an approved draft once', async () => {
@@ -399,25 +329,7 @@ test('tui-originated bot main sessions and adopted subtasks are recognized seaml
     ],
   )
 
-  const admin = { call: async path => {
-    if (path.includes('/bots/owner?')) throw Object.assign(new Error('not found'), { status: 404 })
-    return roster
-  } }
-  const boundMainAgent = {
-    id: 'dsh-bound-main',
-    session: { header: { cwd: '/elsewhere' } },
-    ctx: { get: key => (key === 'kodeAgents' ? runtime : undefined) },
-  }
-  assert.equal((await ownerOf(admin, 'dsh-bound-main', '/elsewhere', undefined, ['uuid-tui-main'])).bot.id, 'b1')
-  assert.equal((await ownerOf(admin, 'dsh-imported-worker', '/elsewhere')).bot.id, 'b1')
-  // Verify bot_tasks_list works for the imported TUI main session inside DSH
-  const adminWithTasks = {
-    call: async path => (path.endsWith('/bot-tasks?bot=b1') ? { tasks: [] } : admin.call(path)),
-  }
-  const listRes = await tool(adminWithTasks, boundMainAgent, 'bot_tasks_list')({})
-  assert.equal(listRes.bot, 'Kit')
 })
-
 
 test('partner proposals forward evidence using the session-scoped Bridge tool', async () => {
   const calls = []
@@ -437,5 +349,4 @@ test('partner proposals forward evidence using the session-scoped Bridge tool', 
   assert.equal((await run(args, signal)).task_id, 'proposal-1')
   assert.deepEqual(calls, [['lineage', signal], ['/api/v1/messaging/session-tools/call',
     { name: 'bot_proposal_create', arguments: args }, signal]])
-  assert.equal(scheduleSpec({ name: 'Inspection', instructions: 'Check coverage', evolution: true }).policy.evolution, true)
 })

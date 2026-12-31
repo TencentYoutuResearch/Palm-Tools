@@ -621,7 +621,7 @@ export async function apply(ctx, config = {}) {
         const bot = await sessionBot(admin, agent)
         return bot && { bot, wecomBot: await wecom.botIdForOwner?.(bot.id) }
       },
-      draft: (agent, bot, chatId, content) => draftOutbound(admin, agent, { chat_id: chatId, content }, undefined, bot),
+      draft: (agent, bot, chatId, content) => draftOutbound(active.get(agent.id)?.client ?? admin.forSession(tokens[agent.id]), { chat_id: chatId, content }, undefined, bot),
       logger: ctx.logger,
     }), 'kode.wecom-reply-streams')
   }
@@ -1436,7 +1436,7 @@ export async function apply(ctx, config = {}) {
             : args
           const owner = await sessionBot(admin, agent, signal)
           checkTurn()
-          const draft = await draftOutbound(admin, agent, resolvedArgs, signal, owner)
+          const draft = await draftOutbound(client, resolvedArgs, signal, owner)
           checkTurn()
           if (draft) {
             await wecom.replyStreams.drafted(agent.id, String(args.chat_id ?? '')).catch(() => {})

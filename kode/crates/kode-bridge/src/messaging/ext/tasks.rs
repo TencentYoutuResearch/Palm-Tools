@@ -302,6 +302,23 @@ pub(crate) enum Change {
     },
 }
 
+pub(super) fn draft_outbound(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Value> {
+    let payload = &args["payload"];
+    if payload["channel"] != "wecom" || payload["chat_id"].as_str().is_none_or(|id| id.trim().is_empty()) {
+        return Err(bad("a WeCom draft requires a chat_id"));
+    }
+    let task = upsert(hub, Input {
+        bot: Some(bot.id.clone()),
+        kind: Some("outbound".into()),
+        status: Some("needs_user".into()),
+        title: args["title"].as_str().map(str::to_owned),
+        detail: args["detail"].as_str().map(str::to_owned),
+        payload: Some(payload.clone()),
+        ..Default::default()
+    })?;
+    Ok(json!({ "task": task }))
+}
+
 fn bad(text: impl Into<String>) -> Error {
     Error(StatusCode::BAD_REQUEST, text.into())
 }
