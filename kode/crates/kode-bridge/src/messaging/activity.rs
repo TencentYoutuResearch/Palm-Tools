@@ -199,7 +199,23 @@ async fn snapshot(ctx: &Arc<Ctx>, pa: bool) -> Result<Vec<Value>> {
             r,
         ));
     }
+    let start = out.len();
     append_collabs(&mut out, &q);
+    for card in &mut out[start..] {
+        let data = &card["data"];
+        let task_title = data["task_id"].as_str()
+            .and_then(|id| hub.ext.store.task(id).ok().flatten())
+            .map(|task| task.title)
+            .filter(|title| !title.trim().is_empty());
+        let title = task_title.or_else(|| {
+            let id = data["target_session_id"].as_str().or_else(|| data["session_id"].as_str())?;
+            let sessions = ctx.sessions.lock();
+            let session = id.parse().ok().and_then(|key| sessions.get(&key))
+                .or_else(|| sessions.values().find(|s| s.session_id.as_deref() == Some(id)))?;
+            Some(session.state.title.clone())
+        });
+        card["title"] = json!(title.unwrap_or_default());
+    }
     for r in rows(&q["policies"]) {
         let p = &r["policy"];
         if r["promotable"] == true || p["candidate"] == true {

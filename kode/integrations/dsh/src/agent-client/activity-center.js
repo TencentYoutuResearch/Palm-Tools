@@ -1108,6 +1108,11 @@
     const [details, show] = useState(false)
     const { kind, title, excerpt, entity_key: entityKey, data } = item
     const collab = kind === 'collab' ? activityCollabCopy(data) : null
+    const heading = collab
+      ? [data?.task_title, data?.session_title, title].map(value => String(value ?? '').trim())
+        .find(value => value && ![collab.label, data?.collab_kind, data?.action, excerpt].includes(value))
+      : title
+    const hasDetails = !collab || Boolean(data?.reason || data?.evidence || data?.bot_name || data?.bot_id || item.updated_at)
     const collabSession = data?.target_session_id || data?.session_id || item.sessionId
     const tone = collab ? ({ amber: '#f4b634', blue: '#568bff', green: '#4ed17e', violet: '#ac91fa', neutral: '#81858c' })[collab.tone]
       : kind === 'receipt' ? '#ac91fa' : ['task','notice','watch'].includes(kind) ? '#2dd4bf'
@@ -1146,16 +1151,17 @@
           : h('span', null, item.completed ? '✓ ' : '● '),
         h('span', null, categoryLabel),
         h('time', null, item.updated_at ? new Date(item.updated_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '')),
-      !collab && h('strong', null, title), excerpt && h('p', null, excerpt),
+      heading && h('strong', null, heading), excerpt && h('p', null, excerpt),
       error && h('div', { role: 'alert' }, error),
-      h('footer', null, btn('···', () => show(true)),
+      h('footer', null,
         collab
           ? collabSession && openSession && btn(kodeT('查看会话'), () => openSession(collabSession))
           : item.sessionId && openSession && btn(kodeT('查看会话'), () => openSession(item.sessionId)),
         btn(kodeT('和 PA 讨论'), discuss),
-        ...(collab ? [] : actions.slice(0,2))),
+        ...(collab ? [] : actions.slice(0,2)),
+        hasDetails && btn('···', () => show(true))),
       details && h('aside', { role: 'dialog', className: 'kode-unified-detail' },
-        btn(kodeT('关闭'), () => show(false)), h('h3', null, title),
+        btn(kodeT('关闭'), () => show(false)), h('h3', null, heading || categoryLabel),
         collab ? h('div', { className: 'kode-activity-collab-detail' },
           h('section', null, h('h4', null, kodeT('动作与状态')),
             h('p', null, [collab.label, data?.state, data?.collab_kind].filter(Boolean).join(' · '))),
