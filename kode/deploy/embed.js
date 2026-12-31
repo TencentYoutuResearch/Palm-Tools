@@ -31,7 +31,7 @@
   root.setAttribute('data-kode-embed', '1')
   root.setAttribute('data-kode-platform', config.platform)
   for (const [name, value] of Object.entries(config.attributes)) root.setAttribute(name, value)
-  if (config.platform === 'macos') root.style.setProperty('--kode-traffic-lights-inset', '78px')
+  if (config.platform === 'macos') root.style.setProperty('--kode-traffic-lights-inset', '86px')
 
   // View → host. A hidden frame navigation is intercepted by Kode and never
   // loads; the page itself does not navigate.

@@ -1367,7 +1367,7 @@ test('non-macOS Views and extension-preload keep trafficLights=false and --kode-
   {
     const preload = mountPreload('darwin')
     assert.equal(preload.attrs.get('data-kode-traffic-lights'), 'true')
-    assert.equal(preload.styles.get('--kode-traffic-lights-inset'), '78px')
+    assert.equal(preload.styles.get('--kode-traffic-lights-inset'), '86px')
     assert.equal(preload.attrs.has('data-fullscreen'), false)
     assert.equal(preload.attrs.has('data-kode-fullscreen'), false)
 
@@ -1376,7 +1376,7 @@ test('non-macOS Views and extension-preload keep trafficLights=false and --kode-
     }
     assert.equal(preload.dispatched.length, 0, 'malformed payloads are ignored')
     assert.equal(preload.attrs.get('data-kode-traffic-lights'), 'true')
-    assert.equal(preload.styles.get('--kode-traffic-lights-inset'), '78px')
+    assert.equal(preload.styles.get('--kode-traffic-lights-inset'), '86px')
 
     preload.emitIpc('kode:window-chrome', { fullscreen: true, trafficLights: false })
     assert.equal(preload.attrs.get('data-fullscreen'), '')
@@ -1389,7 +1389,7 @@ test('non-macOS Views and extension-preload keep trafficLights=false and --kode-
     assert.equal(preload.attrs.has('data-fullscreen'), false)
     assert.equal(preload.attrs.has('data-kode-fullscreen'), false)
     assert.equal(preload.attrs.get('data-kode-traffic-lights'), 'true')
-    assert.equal(preload.styles.get('--kode-traffic-lights-inset'), '78px')
+    assert.equal(preload.styles.get('--kode-traffic-lights-inset'), '86px')
     assert.deepEqual(preload.dispatched, ['kode-window-chrome', 'kode-window-chrome'])
 
     // Contradictory { fullscreen: true, trafficLights: true } on macOS is clamped to trafficLights=false / 0px.
@@ -1412,7 +1412,7 @@ test('non-macOS Views and extension-preload keep trafficLights=false and --kode-
     assert.equal(fullscreenBoot.attrs.has('data-fullscreen'), false)
     assert.equal(fullscreenBoot.attrs.has('data-kode-fullscreen'), false)
     assert.equal(fullscreenBoot.attrs.get('data-kode-traffic-lights'), 'true')
-    assert.equal(fullscreenBoot.styles.get('--kode-traffic-lights-inset'), '78px')
+    assert.equal(fullscreenBoot.styles.get('--kode-traffic-lights-inset'), '86px')
   }
 
   // 2) Early IPC before documentElement exists is preserved once MutationObserver runs mark().

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { guardSubframeNavigation } from '../web-policy.mjs'
+import { windowsTitleBarOverlayForTheme } from '../titlebar-overlay.mjs'
 import { compileFunction } from 'node:vm'
 
 // Exercise the actual startup functions without importing Electron or opening
@@ -10,7 +11,7 @@ import { compileFunction } from 'node:vm'
 const source = await readFile(new URL('../main.mjs', import.meta.url), 'utf8')
 const startup = source.slice(source.indexOf('function send('), source.indexOf('async function smoke('))
 
-function fixture({ dark = false } = {}) {
+function fixture({ dark = false, platform = 'darwin' } = {}) {
   const handshake = Promise.withResolvers()
   const rendered = Promise.withResolvers()
   const events = []
@@ -26,11 +27,12 @@ function fixture({ dark = false } = {}) {
   }
   const mocks = {
     guardSubframeNavigation,
+    windowsTitleBarOverlayForTheme,
     app: { getPath: () => '.', getVersion: () => 'test' },
     nativeTheme: { shouldUseDarkColors: dark },
     paths: { shell: '.' }, root: '.', join, existsSync: () => false,
     walkthrough: false,
-    process: { env: {}, platform: 'darwin', resourcesPath: '.' },
+    process: { env: {}, platform, resourcesPath: '.' },
     protocol: { handle() {} }, daemonEnvironment: () => ({}),
     createBotNotifications() {}, autoUpdater: {}, createUpdater() {},
     nativeCommands: () => ({}), Desktop: class {}, SidebarBrowser: class {}, Views: class { owner() { return owner } },
@@ -49,11 +51,14 @@ function fixture({ dark = false } = {}) {
       show() { events.push('show') }
     },
   }
-  const start = compileFunction(`let engine, window, views, quitting = false;\n${startup}\nreturn start`, Object.keys(mocks))(...Object.values(mocks))
+  const { start, mainWindowOptions } = compileFunction(
+    `let engine, window, views, quitting = false;\n${startup}\nreturn { start, mainWindowOptions }`,
+    Object.keys(mocks),
+  )(...Object.values(mocks))
   const ready = start()
   const invoke = () => handlers.get('kode:invoke')({ sender: contents, senderFrame: contents.mainFrame }, 'list_backends')
   const viewRequest = (action, params = {}) => handlers.get('kode:view-request')({ sender: contents, senderFrame: contents.mainFrame }, action, params)
-  return { events, ready, handshake, rendered, invoke, viewRequest, sent, windowOptions,
+  return { events, ready, handshake, rendered, invoke, viewRequest, sent, windowOptions, mainWindowOptions,
     nativeTheme: mocks.nativeTheme, setOwner: value => { owner = value } }
 }
 
@@ -110,4 +115,23 @@ test('BrowserWindow background follows the native theme at startup', async () =>
     rendered.resolve()
     await ready
   }
+})
+
+test('BrowserWindow sets trafficLightPosition { x: 20, y: 20 } only on macOS', async () => {
+  const macos = fixture({ platform: 'darwin' })
+  assert.equal(macos.windowOptions[0].titleBarStyle, 'hiddenInset')
+  assert.deepEqual(macos.windowOptions[0].trafficLightPosition, { x: 20, y: 20 })
+  assert.equal(Object.hasOwn(macos.windowOptions[0], 'titleBarOverlay'), false)
+  macos.handshake.resolve()
+  macos.rendered.resolve()
+  await macos.ready
+
+  const linux = fixture({ platform: 'linux' })
+  assert.equal(linux.windowOptions[0].titleBarStyle, 'hidden')
+  assert.equal(Object.hasOwn(linux.windowOptions[0], 'trafficLightPosition'), false)
+  assert.equal(Object.hasOwn(linux.windowOptions[0], 'titleBarOverlay'), false)
+  assert.equal(Object.hasOwn(linux.mainWindowOptions({ platform: 'win32' }), 'trafficLightPosition'), false)
+  linux.handshake.resolve()
+  linux.rendered.resolve()
+  await linux.ready
 })

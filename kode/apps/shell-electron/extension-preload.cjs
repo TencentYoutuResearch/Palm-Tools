@@ -79,7 +79,7 @@ const applyWindowChrome = () => {
   root.toggleAttribute?.('data-fullscreen', windowChrome.fullscreen)
   root.toggleAttribute?.('data-kode-fullscreen', windowChrome.fullscreen)
   root.setAttribute('data-kode-traffic-lights', windowChrome.trafficLights ? 'true' : 'false')
-  root.style?.setProperty('--kode-traffic-lights-inset', windowChrome.trafficLights ? '78px' : '0px')
+  root.style?.setProperty('--kode-traffic-lights-inset', windowChrome.trafficLights ? '86px' : '0px')
 }
 const mark = () => {
   if (!document.documentElement) return false
