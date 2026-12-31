@@ -418,7 +418,142 @@ fn agy_failure(stderr: &[u8]) -> BackendQuota {
     agy_unavailable(message)
 }
 
+#[cfg(unix)]
+fn local_tz_abbr(epoch_secs: i64) -> Option<String> {
+    let time: libc::time_t = epoch_secs.try_into().ok()?;
+    let mut tm = std::mem::MaybeUninit::<libc::tm>::zeroed();
+    // SAFETY: `localtime_r` writes into the caller-owned `tm` without thread-global state.
+    if unsafe { libc::localtime_r(&time, tm.as_mut_ptr()) }.is_null() {
+        return None;
+    }
+    let tm = unsafe { tm.assume_init() };
+    let mut buf = [0u8; 64];
+    // SAFETY: `buf` is writable for `buf.len()` bytes, format is NUL-terminated, and `tm` is initialized.
+    let len = unsafe {
+        libc::strftime(
+            buf.as_mut_ptr().cast::<libc::c_char>(),
+            buf.len(),
+            b"%Z\0".as_ptr().cast::<libc::c_char>(),
+            &tm,
+        )
+    };
+    if len == 0 || len >= buf.len() {
+        return None;
+    }
+    let abbr = std::str::from_utf8(&buf[..len]).ok()?.trim();
+    (!abbr.is_empty()).then(|| abbr.to_owned())
+}
+
+#[cfg(windows)]
+fn local_tz_abbr(epoch_secs: i64) -> Option<String> {
+    extern "C" {
+        fn strftime(
+            buf: *mut libc::c_char,
+            maxsize: libc::size_t,
+            format: *const libc::c_char,
+            timeptr: *const libc::tm,
+        ) -> libc::size_t;
+    }
+    let time: libc::time_t = epoch_secs.try_into().ok()?;
+    let mut tm = std::mem::MaybeUninit::<libc::tm>::zeroed();
+    // SAFETY: `localtime_s` writes into the caller-owned `tm`.
+    if unsafe { libc::localtime_s(tm.as_mut_ptr(), &time) } != 0 {
+        return None;
+    }
+    let tm = unsafe { tm.assume_init() };
+    let mut buf = [0u8; 128];
+    // SAFETY: `buf` is writable for `buf.len()` bytes, format is NUL-terminated, and `tm` is initialized.
+    let len = unsafe {
+        strftime(
+            buf.as_mut_ptr().cast::<libc::c_char>(),
+            buf.len(),
+            b"%Z\0".as_ptr().cast::<libc::c_char>(),
+            &tm,
+        )
+    };
+    if len == 0 || len >= buf.len() {
+        return None;
+    }
+    let name = std::str::from_utf8(&buf[..len]).ok()?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn local_tz_abbr(_epoch_secs: i64) -> Option<String> {
+    None
+}
+
+fn local_tz_matches(tz: &str, epoch_secs: i64) -> bool {
+    let Some(local) = local_tz_abbr(epoch_secs) else {
+        return false;
+    };
+    if local.eq_ignore_ascii_case(tz) {
+        return true;
+    }
+    if local.contains(' ') {
+        let initials: String = local.chars().filter(|c| c.is_ascii_uppercase()).collect();
+        if !initials.is_empty() && initials.eq_ignore_ascii_case(tz) {
+            return true;
+        }
+    }
+    false
+}
+
+fn agy_acp_reset_ms(suffix: &str, window_minutes: u64, now_ms: i64) -> Option<i64> {
+    use chrono::TimeZone;
+    let (_, after) = suffix.split_once("(resets ")?;
+    let (raw, _) = after.split_once(')')?;
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let ts_ms = chrono::DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|dt| dt.timestamp_millis())
+        .or_else(|| {
+            [
+                "%Y-%m-%d %H:%M:%S%.f%#z",
+                "%Y-%m-%d %H:%M%#z",
+                "%Y-%m-%dT%H:%M%#z",
+            ]
+            .into_iter()
+            .find_map(|fmt| {
+                chrono::DateTime::parse_from_str(raw, fmt)
+                    .ok()
+                    .map(|dt| dt.timestamp_millis())
+            })
+        })
+        .or_else(|| {
+            let (naive, remainder) = ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M"]
+                .into_iter()
+                .find_map(|fmt| chrono::NaiveDateTime::parse_and_remainder(raw, fmt).ok())?;
+            let tz = remainder.strip_prefix(char::is_whitespace)?.trim();
+            if tz.is_empty() {
+                return None;
+            }
+            match chrono::Local.from_local_datetime(&naive) {
+                chrono::MappedLocalTime::Single(dt) => {
+                    local_tz_matches(tz, dt.timestamp()).then(|| dt.timestamp_millis())
+                }
+                chrono::MappedLocalTime::Ambiguous(earliest, latest) => [earliest, latest]
+                    .into_iter()
+                    .find(|dt| local_tz_matches(tz, dt.timestamp()))
+                    .map(|dt| dt.timestamp_millis()),
+                chrono::MappedLocalTime::None => None,
+            }
+        })?;
+    let min_ms = now_ms.saturating_sub(5 * 60_000);
+    let max_ms = now_ms
+        .saturating_add((window_minutes as i64).saturating_mul(60_000))
+        .saturating_add(24 * 3_600_000);
+    (min_ms..=max_ms).contains(&ts_ms).then_some(ts_ms)
+}
+
 fn agy_acp_parse(text: &str) -> Option<BackendQuota> {
+    agy_acp_parse_at(text, now())
+}
+
+fn agy_acp_parse_at(text: &str, now_ms: i64) -> Option<BackendQuota> {
     let (_, section) = text.split_once("\n### Quota\n")?;
     let mut q = quota("antigravity", "acp");
     let mut group = None;
@@ -442,7 +577,7 @@ fn agy_acp_parse(text: &str) -> Option<BackendQuota> {
             ("- Weekly Limit Remaining: ", "Weekly", 10080),
             ("- Five Hour Limit Remaining: ", "5h", 300),
         ] {
-            let Some((percent, _)) = line.strip_prefix(prefix).and_then(|s| s.split_once('%'))
+            let Some((percent, suffix)) = line.strip_prefix(prefix).and_then(|s| s.split_once('%'))
             else {
                 continue;
             };
@@ -451,14 +586,13 @@ fn agy_acp_parse(text: &str) -> Option<BackendQuota> {
             };
             let id = format!("{group_id}-{minutes}");
             if (0.0..=100.0).contains(&percent) && !q.windows.iter().any(|w| w.id == id) {
-                // The human-readable reset suffix can have ambiguous zone abbreviations.
                 q.windows.push(window(
                     id,
                     label.into(),
                     Some(group_label.into()),
                     100.0 - percent,
                     Some(minutes),
-                    None,
+                    agy_acp_reset_ms(suffix, minutes, now_ms),
                 ));
             }
         }
@@ -481,7 +615,7 @@ impl Drop for AgyProcessGroup {
 
 const AGY_OUTPUT_LIMIT: usize = 1024 * 1024;
 const AGY_TOTAL_BUDGET: Duration = Duration::from_secs(11);
-const AGY_CLI_BUDGET: Duration = Duration::from_millis(3500);
+const AGY_CLI_BUDGET: Duration = Duration::from_millis(5000);
 
 struct AgyChild {
     #[cfg(unix)]
@@ -1423,16 +1557,136 @@ mod tests {
     }
     #[test]
     fn agy_acp_parses_account_windows_only() {
-        let report = "### Session\n- Context: 0 / 1048576 tokens (0%)\n\n### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: 82% (resets 2027-01-05 20:08 CST)\n  - Five Hour Limit Remaining: 87%\n- **Claude and GPT models**\n  - Weekly Limit Remaining: 100%\n  - Five Hour Limit Remaining: 101%";
-        let q = agy_acp_parse(report).unwrap();
+        use chrono::TimeZone;
+        let naive = chrono::NaiveDate::from_ymd_opt(2027, 1, 5)
+            .unwrap()
+            .and_hms_opt(20, 8, 0)
+            .unwrap();
+        let expected = chrono::Local
+            .from_local_datetime(&naive)
+            .earliest()
+            .unwrap();
+        let tz = local_tz_abbr(expected.timestamp()).unwrap();
+        let ref_now_ms = expected.timestamp_millis() - 5 * 86_400_000;
+        let report = format!(
+            "### Session\n- Context: 0 / 1048576 tokens (0%)\n\n### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: 82% (resets 2027-01-05 20:08 {tz})\n  - Five Hour Limit Remaining: 87%\n- **Claude and GPT models**\n  - Weekly Limit Remaining: 100%\n  - Five Hour Limit Remaining: 101%"
+        );
+        let q = agy_acp_parse_at(&report, ref_now_ms).unwrap();
         assert_eq!(q.method, "acp");
         assert_eq!(q.windows.len(), 3);
         assert_eq!(q.windows[0].remaining_percent, 82.0);
         assert_eq!(q.windows[0].window_minutes, Some(10080));
+        assert_eq!(q.windows[0].resets_at_ms, Some(expected.timestamp_millis()));
         assert_eq!(q.windows[1].remaining_percent, 87.0);
         assert_eq!(q.windows[1].window_minutes, Some(300));
+        assert_eq!(q.windows[1].resets_at_ms, None);
         assert_eq!(q.windows[2].group.as_deref(), Some("Claude and GPT models"));
+        assert_eq!(q.windows[2].resets_at_ms, None);
         assert!(agy_acp_parse("### Session\n- Context: 0 / 1048576 tokens (0%)").is_none());
+    }
+
+    #[test]
+    fn agy_acp_reset_parses_rfc3339_and_rejects_bad_tz_or_out_of_window() {
+        use chrono::{TimeZone, Timelike};
+        let naive = chrono::NaiveDate::from_ymd_opt(2027, 1, 5)
+            .unwrap()
+            .and_hms_opt(20, 8, 0)
+            .unwrap();
+        let expected = chrono::Local
+            .from_local_datetime(&naive)
+            .earliest()
+            .unwrap();
+        let tz = local_tz_abbr(expected.timestamp()).unwrap();
+        let tz_lower = tz.to_ascii_lowercase();
+        let ref_now_ms = expected.timestamp_millis() - 2 * 86_400_000;
+
+        let rfc_plus8 = "2027-01-05T20:08:00+08:00";
+        let rfc_plus8_ms = chrono::DateTime::parse_from_rfc3339(rfc_plus8)
+            .unwrap()
+            .timestamp_millis();
+        let rfc_utc_5h_ms = ref_now_ms + 3 * 3_600_000;
+        let rfc_utc_5h = chrono::Utc
+            .timestamp_millis_opt(rfc_utc_5h_ms)
+            .single()
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+
+        let report = format!(
+            "### Session\n\n### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: 80% (resets 2027-01-05 20:08 {tz_lower})\n  - Five Hour Limit Remaining: 90% (resets {rfc_utc_5h})\n- **Claude and GPT models**\n  - Weekly Limit Remaining: 75% (resets {rfc_plus8})\n  - Five Hour Limit Remaining: 95%"
+        );
+        let q = agy_acp_parse_at(&report, ref_now_ms).unwrap();
+        assert_eq!(q.windows.len(), 4);
+        assert_eq!(q.windows[0].resets_at_ms, Some(expected.timestamp_millis()));
+        assert_eq!(q.windows[1].resets_at_ms, Some(rfc_utc_5h_ms));
+        assert_eq!(q.windows[2].resets_at_ms, Some(rfc_plus8_ms));
+        assert_eq!(q.windows[3].resets_at_ms, None);
+
+        let mismatched = if tz.eq_ignore_ascii_case("PST") {
+            "JST"
+        } else {
+            "PST"
+        };
+        let bad_report = format!(
+            "### Session\n\n### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: 82% (resets 2027-01-05 20:08 ZZZ)\n  - Five Hour Limit Remaining: 87% (resets 2027-01-05 20:08 {mismatched})\n- **Claude and GPT models**\n  - Weekly Limit Remaining: 60% (resets 2020-01-01 00:00 {tz})\n  - Five Hour Limit Remaining: 50% (resets 2027-01-05 20:08 {tz})"
+        );
+        // `expected` is 48h after `ref_now_ms`, which exceeds the 5h + 24h (29h) cap for a 5h window.
+        let bad = agy_acp_parse_at(&bad_report, ref_now_ms).unwrap();
+        assert_eq!(bad.windows.len(), 4);
+        for (i, expected_pct) in [(0, 82.0), (1, 87.0), (2, 60.0), (3, 50.0)] {
+            assert_eq!(bad.windows[i].remaining_percent, expected_pct);
+            assert_eq!(bad.windows[i].resets_at_ms, None, "window {i}");
+        }
+
+        // Far-future weekly (> 7d + 24h), >5m stale past, bare timestamp without TZ, and malformed text all degrade to None.
+        assert_eq!(
+            agy_acp_reset_ms(
+                &format!(" (resets 2027-01-20 20:08 {tz})"),
+                10080,
+                ref_now_ms
+            ),
+            None
+        );
+        assert_eq!(
+            agy_acp_reset_ms(
+                &format!(" (resets 2027-01-05 20:08 {tz})"),
+                10080,
+                expected.timestamp_millis() + 6 * 60_000
+            ),
+            None
+        );
+        assert_eq!(
+            agy_acp_reset_ms(
+                &format!(" (resets 2027-01-05 20:08 {tz})"),
+                10080,
+                expected.timestamp_millis() + 4 * 60_000
+            ),
+            Some(expected.timestamp_millis())
+        );
+        assert_eq!(
+            agy_acp_reset_ms(" (resets 2027-01-05 20:08)", 10080, ref_now_ms),
+            None
+        );
+        assert_eq!(
+            agy_acp_reset_ms(" (resets invalid)", 10080, ref_now_ms),
+            None
+        );
+
+        // Live `agy_acp_parse` (using real wall-clock `now()`) resolves a dynamic local reset time.
+        let live_target = (chrono::Local::now() + chrono::TimeDelta::hours(2))
+            .with_second(0)
+            .unwrap()
+            .with_nanosecond(0)
+            .unwrap();
+        let live_tz = local_tz_abbr(live_target.timestamp()).unwrap();
+        let live_str = format!("{} {live_tz}", live_target.format("%Y-%m-%d %H:%M"));
+        let live_report = format!(
+            "### Session\n\n### Quota\n- **Gemini Models**\n  - Five Hour Limit Remaining: 64% (resets {live_str})"
+        );
+        let live_q = agy_acp_parse(&live_report).unwrap();
+        assert_eq!(
+            live_q.windows[0].resets_at_ms,
+            Some(live_target.timestamp_millis())
+        );
     }
 
     #[cfg(unix)]
