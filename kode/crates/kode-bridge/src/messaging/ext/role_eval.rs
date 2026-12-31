@@ -193,6 +193,7 @@ pub(super) struct FleetEval {
     pub(super) target_id: String,
     pub(super) backend_key: String,
     pub(super) model: String,
+    pub(super) degradation: Option<&'static str>,
     pub(super) total_runs: usize,
     pub(super) completed: usize,
     pub(super) blocked_or_failed: usize,
@@ -237,8 +238,8 @@ pub(super) fn evaluate_fleet(
     let mut seen_children = HashSet::new();
     let mut partner_tasks = HashSet::new();
     let mut role_tasks = HashSet::new();
-    let mut partners: BTreeMap<(String, String, String), Vec<(bool, bool, u64, u64, &'static str)>> = BTreeMap::new();
-    let mut roles: BTreeMap<(String, String, String), Vec<(bool, bool, u64, u64, &'static str)>> = BTreeMap::new();
+    let mut partners: BTreeMap<FleetEdge, Vec<FleetRun>> = BTreeMap::new();
+    let mut roles: BTreeMap<FleetEdge, Vec<FleetRun>> = BTreeMap::new();
     for (child, link) in links {
         let remote = link["child_node_id"].as_str();
         let child_id = link["child_id"].as_u64();
@@ -258,6 +259,9 @@ pub(super) fn evaluate_fleet(
                 t.payload["session_node_id"].as_str() == remote
                     && (child_id.is_some_and(|id| t.session_id == Some(id))
                         || t.session_uuid.as_deref() == Some(child.as_str())
+                        || t.payload["pa_dispatch"]["session_id"] == child.as_str()
+                        || (link["task_id"] == t.id && t.session_uuid.is_none() && t.session_id.is_none()
+                            && t.payload["pa_dispatch"]["session_id"].is_null())
                         || session["session_uuid"]
                             .as_str()
                             .is_some_and(|key| t.session_uuid.as_deref() == Some(key)))
@@ -314,17 +318,23 @@ pub(super) fn evaluate_fleet(
             _ => updated.saturating_sub(started) > STUCK_MS
                 || matches!(task.map(|t| t.status.as_str()), Some("waiting" | "needs_user")),
         };
+        let fault = [&session["status"], &link["status"], &session["error_code"], &link["outcome"]]
+            .iter().any(|v| matches!(v.as_str(), Some("rate_limited" | "429" | "timeout" | "interrupted")) || v.as_u64()==Some(429))
+            || link["restart_interrupted"].is_string() || session["rate_limited"] == true
+            || task.is_some_and(|t|matches!(t.payload["pa_dispatch"]["state"].as_str(),Some("interrupted"|"rate_limited"|"timeout")))
+            || (outcome=="active" && started>0 && now_ms.saturating_sub(updated)>=STUCK_MS);
+        let stuck = stuck || fault;
         if let Some(bot_id) = bot_id {
             let rework = reviewed_rework || task_id.is_some_and(|id| !partner_tasks.insert(id));
             partners.entry((bot_id, backend.clone(), model.clone()))
                 .or_default()
-                .push((rework, stuck, started, updated, outcome));
+                .push((rework, stuck, started, updated, outcome, fault, reviewed_rework));
         }
         if let Some(role_id) = role_id {
             let rework = reviewed_rework || task_id.is_some_and(|id| !role_tasks.insert(id));
             roles.entry((role_id, backend, model))
                 .or_default()
-                .push((rework, stuck, started, updated, outcome));
+                .push((rework, stuck, started, updated, outcome, fault, reviewed_rework));
         }
     }
     FleetStats {
@@ -334,18 +344,53 @@ pub(super) fn evaluate_fleet(
 }
 
 type FleetEdge = (String, String, String);
-type FleetRun = (bool, bool, u64, u64, &'static str);
+type FleetRun = (bool, bool, u64, u64, &'static str, bool, bool);
+
+fn degradation(runs: &[FleetRun]) -> Option<&'static str> {
+    let recent: Vec<_> = runs
+        .iter()
+        .rev()
+        .filter(|r| r.4 != "active" || r.5 || r.6)
+        .collect();
+    if recent.len() >= 2 {
+        if recent[..2].iter().all(|r| r.5) {
+            return Some("interrupted_or_limited");
+        }
+        if recent[..2].iter().all(|r| r.6) {
+            return Some("returned_twice");
+        }
+    }
+    if recent.len() >= 4 && recent[..4].iter().filter(|r| r.6).count() >= 2 {
+        return Some("high_rework");
+    }
+    let times: Vec<_> = recent
+        .iter()
+        .filter(|r| r.4 == "completed" && r.3 > r.2 && r.2 > 0)
+        .map(|r| ((r.3 - r.2) as f64, !r.0 && !r.5))
+        .collect();
+    if times.len() > 3 {
+        let avg = times[..3].iter().map(|r| r.0).sum::<f64>() / 3.0;
+        let healthy: Vec<_> = times[3..].iter().filter(|r| r.1).collect();
+        if avg >= 600_000.0
+            && !healthy.is_empty()
+            && avg > 2.0 * healthy.iter().map(|r| r.0).sum::<f64>() / healthy.len() as f64
+        {
+            return Some("slow");
+        }
+    }
+    None
+}
 
 fn summarize_fleet(groups: BTreeMap<FleetEdge, Vec<FleetRun>>) -> Vec<FleetEval> {
     groups.into_iter().map(|((target_id, backend_key, model), mut runs)| {
         runs.sort_by_key(|run| (run.3, run.2));
         let mut eval = FleetEval {
             target_id, backend_key, model,
-            total_runs: runs.len(),
+            degradation: degradation(&runs), total_runs: runs.len(),
             ..Default::default()
         };
         let mut durations = Vec::new();
-        for &(rework, stuck, started, updated, outcome) in &runs {
+        for &(rework, stuck, started, updated, outcome, ..) in &runs {
             eval.last_outcome = outcome;
             eval.last_updated_ms = updated;
             eval.rework_count += usize::from(rework);
@@ -372,7 +417,7 @@ fn summarize_fleet(groups: BTreeMap<FleetEdge, Vec<FleetRun>>) -> Vec<FleetEval>
             .filter(|run| run.4 != "active")
             .take_while(|run| run.4 == "blocked_or_failed")
             .count();
-        eval.health_status = if consecutive_failures >= 2 || eval.timeout_or_stuck_rate >= 0.5 {
+        eval.health_status = if eval.degradation.is_some() || consecutive_failures >= 2 || eval.timeout_or_stuck_rate >= 0.5 {
             "degraded"
         } else if terminal < 3 {
             "cold"
@@ -694,10 +739,7 @@ mod pa_tests {
 }
 
 pub(super) fn compute_eval_metrics(
-    hub: &Hub,
-    scope_key: &str,
-    since_ms: i64,
-    until_ms: i64,
+    hub: &Hub, scope_key: &str, since_ms: i64, until_ms: i64, partner: Option<&Value>,
 ) -> anyhow::Result<kode_relay_protocol::PaEvalMetrics> {
     let ledger = super::super::pa_local::eval_ledger(hub)?;
     let tree = hub.store.document(session_tree::DOCUMENT)?;
@@ -730,7 +772,16 @@ pub(super) fn compute_eval_metrics(
         let mut attempts = 0;
         let mut matches_bot = scope_key == task.bot;
         if let Some(links) = links {
-            for (key, link) in links.iter().filter(|(_, link)| link["task_id"] == task.id) {
+            for (key, link) in links.iter().filter(|(key, link)| link["task_id"] == task.id
+                || task.payload["pa_dispatch"]["session_id"] == key.as_str()
+                || task.session_uuid.as_deref() == Some(key.as_str())
+                || task.session_id.is_some_and(|id|link["child_id"]==id)) {
+                if let Some(config) = partner {
+                    if link["agent"] != config["backend_key"] || (config["model"].is_string() && link["model"] != config["model"]) {
+                        continue;
+                    }
+                }
+                matches_bot |= link["role_id"] == scope_key || link["role_key"] == scope_key || link["bot_id"] == scope_key;
                 attempts += 1;
                 if link["child_node_id"].is_null() {
                     matches_bot |= roster.adopted.get(key).is_some_and(|id| id == scope_key);
@@ -739,7 +790,8 @@ pub(super) fn compute_eval_metrics(
                 }
             }
         }
-        if task.payload["session_node_id"].is_null() {
+        if partner.is_some() && (!matches_bot || attempts == 0) { continue; }
+        if partner.is_none() && task.payload["session_node_id"].is_null() {
             if let Some(session) = task.session_id.and_then(|id| aliases.get(&id).copied())
                 .or(task.session_uuid.as_deref())
             {
@@ -804,7 +856,7 @@ fn trial_outcome(
     let costly = observed.effective_tokens_per_resolved > baseline.effective_tokens_per_resolved
         && observed.effective_tokens_per_resolved >= 1.2 * baseline.effective_tokens_per_resolved;
     if observed.rework_rate > baseline.rework_rate
-        || (costly && observed.rework_rate >= baseline.rework_rate)
+        || costly
     {
         return TrialOutcome::Regress;
     }
@@ -829,11 +881,12 @@ pub(super) fn evaluate_trial_revisions(hub: &Hub, now_ms: i64) -> Result<()> {
             continue;
         }
         let end = now_ms.min(revision.created_at_ms.saturating_add(EVAL_WINDOW_MS));
-        let observed = compute_eval_metrics(hub, &revision.scope_key, revision.created_at_ms, end)?;
+        let partner = (revision.kind=="tune_partner_config").then_some(&revision.payload);
+        let observed = compute_eval_metrics(hub, &revision.scope_key, revision.created_at_ms, end, partner)?;
         if observed.sample_count < 5 && end - revision.created_at_ms < EVAL_WINDOW_MS {
             continue;
         }
-        match revision.baseline_metrics.as_ref().map(|baseline| trial_outcome(baseline, &observed)) {
+        match revision.baseline_metrics.as_ref().filter(|_| observed.sample_count >= 5).map(|baseline| trial_outcome(baseline, &observed)) {
             Some(TrialOutcome::Promote) => revision.lifecycle = PaRevisionLifecycle::Validated,
             Some(TrialOutcome::Regress) => {
                 let id = format!("task-pa-revert-{}", revision.revision_id);
@@ -882,6 +935,20 @@ mod revision_tests {
     use kode_relay_protocol::PaEvalMetrics;
 
     #[test]
+    fn degradation_requires_samples_and_absolute_slow_floor() {
+        let run = |ms: u64| (false,false,1,1+ms,"completed",false,false);
+        let fault = (false,true,1,2,"active",true,false);
+        let returned = (true,false,1,2,"completed",false,true);
+        assert_eq!(degradation(&[fault]),None);
+        assert_eq!(degradation(&[fault,fault]),Some("interrupted_or_limited"));
+        assert_eq!(degradation(&[returned,returned]),Some("returned_twice"));
+        assert_eq!(degradation(&[returned,run(1),returned,run(1)]),Some("high_rework"));
+        for (base, recent, expected) in [(1,5000,None),(300000,600000,None),(299999,600000,Some("slow"))] {
+            assert_eq!(degradation(&[run(base),run(recent),run(recent),run(recent)]),expected);
+        }
+    }
+
+    #[test]
     fn role_eval_detects_improvement_and_twenty_percent_token_regression() {
         let baseline = PaEvalMetrics {
             sample_count: 5,
@@ -899,6 +966,8 @@ mod revision_tests {
         assert_eq!(trial_outcome(&baseline, &observed), TrialOutcome::Regress);
         observed.rework_rate = 0.2;
         observed.first_pass_approval_rate = 0.8;
+        assert_eq!(trial_outcome(&baseline, &observed), TrialOutcome::Regress);
+        observed.effective_tokens_per_resolved = 119.0;
         assert_eq!(trial_outcome(&baseline, &observed), TrialOutcome::Promote);
         observed.sample_count = 0;
         assert_eq!(trial_outcome(&baseline, &observed), TrialOutcome::Unchanged);

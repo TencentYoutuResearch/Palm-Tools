@@ -33075,6 +33075,15 @@
       "ru": "Автопроверка",
       "pt": "Verificação automática"
     },
+    "委派劣化": {
+      "en": "Delegation performance drop",
+      "ja": "委任パフォーマンスの低下",
+      "es": "Caída del rendimiento de la delegación",
+      "fr": "Baisse des performances de délégation",
+      "de": "Leistungsabfall bei der Delegation",
+      "ru": "Снижение эффективности делегирования",
+      "pt": "Queda no desempenho da delegação"
+    },
     "决策代审": {
       "en": "Decision review",
       "ja": "判断の代行",

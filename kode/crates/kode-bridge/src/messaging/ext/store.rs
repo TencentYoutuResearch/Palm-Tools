@@ -475,6 +475,15 @@ impl Store {
         .collect()
     }
 
+    pub(super) fn claim_degradation(&self, key: &str, now: u64) -> Result<bool> {
+        Ok(self.db.lock().execute(
+            "INSERT INTO ext_state(key,value) VALUES(?1,?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value
+             WHERE CAST(value AS INTEGER) + 21600000 <= ?3",
+            params![key, now.to_string(), now],
+        )? == 1)
+    }
+
     pub fn set_state(&self, key: &str, value: &Value) -> Result<()> {
         self.db.lock().execute(
             "INSERT INTO ext_state VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",

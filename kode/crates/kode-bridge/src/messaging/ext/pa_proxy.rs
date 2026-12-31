@@ -70,6 +70,46 @@ pub(super) fn content_fingerprint(t: &TaskRecord) -> String {
     ])
     .to_string())
 }
+pub(super) fn relay_source(
+    hub: &Hub,
+    id: &str,
+    partner: &str,
+    message: &str,
+) -> Result<TaskRecord> {
+    let task = hub
+        .ext
+        .store
+        .task(&tasks::resolve_id(hub, id, None).map_err(|_| invalid("source"))?)?
+        .ok_or_else(|| invalid("missing relay task"))?;
+    let interrupted = matches!(
+        task.payload["pa_dispatch"]["state"].as_str(),
+        Some("interrupted" | "rate_limited" | "timeout")
+    ) || crate::now_ms().saturating_sub(task.last_activity) >= 2 * 3_600_000;
+    if !interrupted
+        || task.kind != "task"
+        || task.closed.is_some()
+        || task.bot == partner
+        || config(hub).is_none_or(|v| v["default_autonomy_cap"] == "L2")
+        || journal::public_scope(hub, &task).is_none()
+        || high_risk(&task)
+        || redline(message)
+    {
+        return Err(invalid(
+            "relay requires an authorized low-risk stalled task",
+        ));
+    }
+    Ok(task)
+}
+
+pub(super) fn relay_receipt(hub: &Hub, id: &str, source: &str) -> Result<String> {
+    let task = hub
+        .ext
+        .store
+        .task(id)?
+        .ok_or_else(|| invalid("missing relay target"))?;
+    ledger::relay(hub, &task, source)
+}
+
 /// Redlines bound *automatic approval*, not PA's read-only pre-review. A
 /// high-risk request still reaches PA for dedupe, evidence requests or an L3
 /// escalation with a recommendation; it can never be auto-approved.
@@ -521,6 +561,7 @@ pub(super) fn act(hub: &Hub, a: &Value) -> Result<Value> {
         hub.ext.watches.changed(hub);
         return Ok(json!({"returned":true,"status":"in_progress"}));
     }
+    if super::proposals::owner_only(&t) { return Err(invalid("owner approval required")); }
     if a["basis"] == "alter_ego" {
         if cfg["default_autonomy_cap"] != "alter_ego" {
             return Err(invalid("cap"));

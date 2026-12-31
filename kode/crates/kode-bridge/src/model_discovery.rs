@@ -188,6 +188,10 @@ fn discovery_cache_key(backend: &str, config: &BackendConfig) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+pub(crate) fn cached_models(backend: &str, config: &BackendConfig) -> Option<ModelDiscoveryResult> {
+    cached_discovery(&discovery_cache_key(backend, config))
+}
+
 fn cached_discovery(cache_key: &str) -> Option<ModelDiscoveryResult> {
     if let Some(entry) = process_cache().lock().get(cache_key) {
         if cache_is_fresh(entry.cached_at) {

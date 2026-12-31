@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
-import { agentFor, botAgentTypes, botRoutines, botsView, botWorkspaceCandidates, botTemplates, greetingPrompt, registerBotsApi, runBotForWatch, storedBot, syncBotConfig } from '../src/bots-api.js'
+import { launchBot, agentFor, botAgentTypes, botRoutines, botsView, botWorkspaceCandidates, botTemplates, greetingPrompt, registerBotsApi, runBotForWatch, storedBot, syncBotConfig } from '../src/bots-api.js'
 import { tonePrompt } from '../src/bot-voice.js'
 import { botMainPromptProjection } from '../src/bot-main-prompt.js'
 import { invalidateSessionList } from '../src/session-list-read.js'
@@ -1940,4 +1940,14 @@ test('bots API exposes roster revision, preserves evolution on upsert/delegation
   })
   assert.equal(raced.statusCode, 409)
   assert.match(raced.body.error, /伙伴配置已在别处更新/)
+})
+
+test('partner main and child launches inherit the stored reasoning effort', async () => {
+  const ctx = { get: key => ({ kodeAgents: runtime, kodeSessionCreator: { create: input => input } })[key] }
+  const bot = { id: 'review', name: 'Review', backend_key: 'claude', model: 'm', reasoning_effort: 'high' }
+  for (const main of [true, false]) {
+    const input = await launchBot(ctx, { bots: [bot] }, bot, { workspace: '/repo', main, task: 'Review' })
+    assert.equal(input.reasoning_effort, 'high')
+    assert.equal(input.bot_runtime.child, !main)
+  }
 })

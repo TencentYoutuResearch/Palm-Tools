@@ -970,7 +970,7 @@ pub(super) async fn launch(hub: &Arc<Hub>, bot: &crate::messaging::bots::Bot, wo
     let persona = crate::messaging::bot_prompt::effective_prompt(hub, bot);
     let allowed = crate::messaging::extensions::child_plugin_ids(hub, &bot.id)?;
     let payload = json!({
-        "backend_key":bot.backend_key,"cwd":cwd,"model":bot.model,"permission_mode":permission,
+        "backend_key":bot.backend_key,"cwd":cwd,"model":bot.model,"reasoning_effort":bot.reasoning_effort,"permission_mode":permission,
         "system_prompt":persona,"title":title,
         "bot_runtime":{"botId":bot.id,"child":true,"allowedPluginIds":allowed}
     });

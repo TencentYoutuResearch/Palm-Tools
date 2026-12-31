@@ -158,7 +158,7 @@ fn local_partner(
             "session_id": main.and_then(|dto| dto["messaging_session_id"].as_str())
                 .or_else(|| summary.and_then(|s| s.main_session_id.as_deref())),
             "backend_key": bot.backend_key,
-            "model": bot.model,
+            "model": bot.model, "reasoning_effort": bot.reasoning_effort,
         },
         "load": {
             "busy_tasks": summary.map(|s| s.busy_tasks).unwrap_or_default(),
@@ -175,7 +175,7 @@ fn local_partner(
 fn remote_partner(summary: &PaPartnerSummary, device: &DeviceStateSummary, eval: &role_eval::FleetStats) -> Value {
     json!({
         "id": summary.bot_id,
-        "name": summary.name,
+        "name": summary.name, "reasoning_effort": summary.reasoning_effort,
         "tagline": take(&summary.tagline, 120),
         "persona_summary": summary.persona_summary,
         "workspaces": summary.workspaces,
@@ -298,7 +298,22 @@ pub(super) async fn snapshot(
         async { if include_models { model_catalog(ctx).await } else { Value::Null } },
         async { if include_quota { quota_catalog().await } else { Value::Null } },
     );
+    let mut degraded = Vec::new();
+    for (kind, routes) in [("bot", &eval.partners), ("role", &eval.roles)] {
+        for edge in routes.iter().filter(|r|r.degradation.is_some()) {
+            let candidate = models["nodes"][0]["backends"].as_array().into_iter().flatten().find_map(|b| {
+                let q = quota["backends"].as_array()?.iter().find(|q| q["backend"]==b["backend_key"])?;
+                if b["status"]!=200 || q["rateLimited"]!=false || q["pressure"].as_f64()?>=0.8 {return None}
+                let m = b["models"].as_array()?.iter().find(|m|m["id"].is_string() &&
+                    !(b["backend_key"]==edge.backend_key && m["id"]==edge.model) &&
+                    !routes.iter().any(|r|r.degradation.is_some() && r.backend_key==b["backend_key"] && r.model==m["id"]))?;
+                Some(json!({"backend_key":b["backend_key"],"model":m["id"],"reasoning_effort":m["defaultReasoningEffort"],"quota_pressure":q["pressure"]}))
+            });
+            degraded.push(json!({"target_kind":kind,"route":edge,"candidate":candidate}));
+        }
+    }
     Ok(json!({
+        "degraded_routes": degraded,
         "generated_at_ms": crate::now_ms(),
         "node_id": hub.node_id(),
         "devices": devices.iter().map(|device| json!({

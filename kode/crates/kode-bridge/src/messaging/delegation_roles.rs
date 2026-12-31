@@ -602,6 +602,12 @@ pub(super) fn apply_pa_config_mode(
     device_id: &str,
     patch: kode_relay_protocol::PaConfigSyncPatch,
 ) -> Result<()> {
+    apply_pa_config_at(hub, device_id, patch, None)
+}
+
+pub(super) fn apply_pa_config_at(
+    hub: &Hub, device_id: &str, patch: kode_relay_protocol::PaConfigSyncPatch, expected: Option<u64>,
+) -> Result<()> {
     let _guard = hub.gate.lock();
     let key = match patch.kind.as_str() {
         "delegation-roles" => KEY,
@@ -620,6 +626,7 @@ pub(super) fn apply_pa_config_mode(
         return Ok(());
     }
     let current = hub.store.document(key)?;
+    ensure!(expected.is_none_or(|v| current["revision"].as_u64().unwrap_or(0) == v), "configuration changed during approval");
     let payload = if key == KEY {
         agent_authority::require_local_owner(hub)?;
         let roles = validate(&patch.payload)?;
