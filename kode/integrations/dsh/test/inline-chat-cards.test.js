@@ -2440,6 +2440,7 @@ ${kodeCss}
             id,
             bg: cs.backgroundColor,
             alpha: parsed ? parsed.a : -1,
+            backdrop: cs.backdropFilter,
           };
         });
 
@@ -2538,8 +2539,10 @@ ${kodeCss}
         assert.notEqual(card.boxShadow, 'none', `${label} ${card.id}: card carries elevation shadow over wallpaper`)
       }
       if (mode.themeEnabled) {
+        const expectedRelayAlpha = mode.theme === 'dark' ? 0.68 : 0.74
         for (const relayCard of report.relayCards) {
-          assert.equal(relayCard.alpha, 1, `${label} ${relayCard.id}: kode-relay backgroundColor is opaque over wallpaper (got ${relayCard.bg})`)
+          assert.ok(Math.abs(relayCard.alpha - expectedRelayAlpha) <= 0.02, `${label} ${relayCard.id}: kode-relay uses frosted glass over static wallpaper (expected ~${expectedRelayAlpha}, got ${relayCard.bg})`)
+          assert.match(relayCard.backdrop, /blur\(16px\)/, `${label} ${relayCard.id}: kode-relay applies blur(16px) over static wallpaper`)
         }
       }
 
@@ -2560,7 +2563,13 @@ ${kodeCss}
 
       for (const chk of report.textChecks) {
         assert.equal(chk.missing, undefined, `${label}: text target ${chk.sel} exists`)
-        assert.equal(chk.bgAlpha, 1, `${label} ${chk.sel}: effective background is opaque`)
+        const isFrostedRelay = mode.themeEnabled && chk.sel.startsWith('#b1-scene-running')
+        if (isFrostedRelay) {
+          const expectedRelayAlpha = mode.theme === 'dark' ? 0.68 : 0.74
+          assert.ok(Math.abs(chk.bgAlpha - expectedRelayAlpha) <= 0.02, `${label} ${chk.sel}: frosted relay surface alpha ~${expectedRelayAlpha} (got ${chk.bgAlpha})`)
+        } else {
+          assert.equal(chk.bgAlpha, 1, `${label} ${chk.sel}: effective background is opaque`)
+        }
         assert.ok(
           chk.ratio >= chk.min,
           `${label} ${chk.sel}: contrast ratio ${chk.ratio}:1 (${chk.fg} on ${chk.bg}) must be >= ${chk.min}:1`,

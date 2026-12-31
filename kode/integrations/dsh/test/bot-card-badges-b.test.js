@@ -96,7 +96,7 @@ function extractMediaBlocks(cssText, query) {
 test('Scheme B static contract: zero .kode-bot-busy, amber plan-review, achromatic Pin and rail/narrow selection rings, fixed 50px height', () => {
   assert.doesNotMatch(botProfileSource, /kode-bot-busy/, 'bot-profile.js must not render .kode-bot-busy anywhere')
   assert.doesNotMatch(stylesSource, /\.kode-bot-busy\b/, 'styles.js must remove all .kode-bot-busy rules')
-  assert.match(stylesSource, /\.kode-bot-item\{height:50px;min-height:50px;padding:6px 10px\}/, 'wide bot card fixes 50px height')
+  assert.match(stylesSource, /\.kode-bot-item\{height:50px;min-height:50px;padding:6px 8px\}/, 'wide bot card fixes 50px height')
 
   // PendingBadge plan-review and question converge to amber (no blue #3d6ff5/#6b93ff or purple #a970ff/#b98aff)
   const pendingLine = stylesSource.split('\n').filter(l => l.includes('.kode-pending-badge')).join('\n')

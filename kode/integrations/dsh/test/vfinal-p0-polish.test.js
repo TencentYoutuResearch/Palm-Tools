@@ -43,7 +43,7 @@ test('compiled agent-client bundle contains V-Final P0 corridor scrim, motion co
   assert.match(built, /--kode-scene-corridor-edge:color-mix\(in srgb,var\(--kode-scene-base,var\(--dsw-alias-bg-base\)\),transparent var\(--kode-scene-opacity,24%\)\)/)
   assert.match(built, /--kode-scene-corridor-center:color-mix\(in srgb,var\(--kode-scene-base,var\(--dsw-alias-bg-base\)\) 96%,transparent\)/)
   assert.match(built, /\[data-conversation-content\]\[data-kode-scene\]\[data-kode-scene-motion\] \[data-composer-seat\] \[data-composer-card\]/)
-  assert.match(built, /transition:background 200ms ease,border-color 200ms ease,box-shadow 200ms ease/)
+  assert.match(built, /transition:background-color 200ms ease,border-color 200ms ease,box-shadow 200ms ease/)
   assert.match(built, /\.kode-settings-page \.kode-settings-nav\.kode-bot-settings-nav>button\[aria-current=page\]\{[^}]*border-bottom-color:/)
   assert.match(built, /aside\[data-session-panel\],[\s\S]*?\[data-chat-aside\] \[data-session-panel\]\{[^}]*backdrop-filter:var\(--kode-float-card-blur/)
   assert.match(built, /\[data-conversation-content\]\[data-kode-scene\]\[data-kode-scene-motion\] :is\(aside\[data-session-panel\],\[data-chat-aside\] \[data-session-panel\]\)\{[^}]*backdrop-filter:none/)
@@ -254,6 +254,7 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
       for (const motion of [false, true]) {
         const snap = await evalJson(`(() => {
           document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'})
+          document.body.toggleAttribute('data-kode-scene-motion', ${motion})
           const conv = document.getElementById('conv')
           conv.toggleAttribute('data-kode-scene-motion', ${motion})
           document.body.offsetHeight
@@ -385,12 +386,13 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
           assert.match(snap.floatingPanel.backdrop, /blur\(28px\)/, `${tag}: floating session panel uses Bug #3 unified frosted glass in static mode`)
           assert.match(snap.composerCard.backdrop, /blur\(28px\)/, `${tag}: composer card uses frosted glass over static wallpaper`)
         } else {
-          // Motion degradation: composer & session panel use 84%/88% translucent tint with zero blur, topbar disables blur & drops white inset specular
+          // Motion degradation: composer uses 90%/92% and session panel uses 93%/95% frosted tint with zero blur; topbar disables blur & drops white inset specular
           assert.equal(snap.composerCard.backdrop, 'none', `${tag}: composer disables backdrop-filter in motion mode`)
-          const expectedMotionAlpha = theme === 'dark' ? 0.84 : 0.88
-          assert.ok(Math.abs(snap.composerCard.bgAlpha - expectedMotionAlpha) <= 0.02, `${tag}: composer uses ${expectedMotionAlpha} translucent tint in motion mode (got ${snap.composerCard.bgAlpha})`)
+          const expectedComposerAlpha = theme === 'dark' ? 0.90 : 0.92
+          const expectedPanelAlpha = theme === 'dark' ? 0.93 : 0.95
+          assert.ok(Math.abs(snap.composerCard.bgAlpha - expectedComposerAlpha) <= 0.02, `${tag}: composer uses ${expectedComposerAlpha} translucent tint in motion mode (got ${snap.composerCard.bgAlpha})`)
           assert.equal(snap.floatingPanel.backdrop, 'none', `${tag}: floating session panel disables blur in motion mode`)
-          assert.ok(Math.abs(snap.floatingPanel.bgAlpha - expectedMotionAlpha) <= 0.02, `${tag}: floating session panel uses ${expectedMotionAlpha} translucent tint in motion mode (got ${snap.floatingPanel.bgAlpha})`)
+          assert.ok(Math.abs(snap.floatingPanel.bgAlpha - expectedPanelAlpha) <= 0.02, `${tag}: floating session panel uses ${expectedPanelAlpha} translucent tint in motion mode (got ${snap.floatingPanel.bgAlpha})`)
           assert.equal(snap.pgLeft.backdrop, 'none', `${tag}: topbar left island disables blur in motion mode`)
           assert.equal(snap.pgToolsBefore.backdrop, 'none', `${tag}: topbar tools island disables blur in motion mode`)
           assert.doesNotMatch(snap.pgLeft.boxShadow, /inset/, `${tag}: topbar left island converges specular inset highlight in motion mode`)

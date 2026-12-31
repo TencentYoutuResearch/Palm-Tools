@@ -305,7 +305,7 @@ test('BotsNest mounts aligned card DOM, data-bot-state, data-selected, and syncs
 test('restored sidebar delegating purple ring, transparent high-contrast 180° stream, and selected tab prominence', () => {
   assert.doesNotMatch(stylesSource, /@property --kode-aura-angle|kode-aura-orbit-|kode-aura-breathe-/, 'removes main-thread @property angle repaints and legacy cubic-bezier/ease-in-out orbits')
   assert.doesNotMatch(stylesSource, /kode-bot-outer-aura|kode-bot-pointer-(?:main|ghost):url|kode-bot-ring-breathe/, 'no legacy outer-aura class, SVG crescent arrow, or washout ring-breathe')
-  assert.match(stylesSource, /\.kode-bots-list\.is-sections\{padding:4px 19px 6px 7px;gap:8px\}/)
+  assert.match(stylesSource, /\.kode-bots-list\.is-sections\{padding:4px 7px 6px 0;gap:8px\}/)
   // S3 & S4: idle partner row borders de-noised (.065 light / .06 dark), light sidebar #eef1f6, pure white selected card + #1d4ed8 3px spine, S1 38x38 rail slot + 3px spine, S2 hides duplicate activity row while keeping panelList (Memory) in its original upper position without extra bottom divider
   assert.match(stylesSource, /\.kode-bot-line>\.kode-bot-row\{[^}]*border:1px solid rgba\(15,23,42,\.065\)/)
   assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bot-line>\.kode-bot-row\{border-color:rgba\(255,255,255,\.06\)\}/)
@@ -365,8 +365,8 @@ test('restored sidebar delegating purple ring, transparent high-contrast 180° s
   assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=awaiting\] \.kode-bot-work-ring\{[^}]*animation:kode-beacon-double 2000ms ease-in-out infinite\}/)
   assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=awaiting\]>\.kode-bot-work-wash\{[^}]*animation:kode-beacon-glow-echo 2000ms ease-in-out infinite\}/)
   assert.match(stylesSource, /\.kode-bot-line\[data-bot-state=done\] \.kode-bot-work-ring\{[^}]*animation:kode-serene-twinkle 3600ms cubic-bezier\(\.45,\.05,\.55,\.95\) infinite\}/)
-  // Restored selected tab prominence: GPU 4px protrusion, z-index:4, light/dark lift shadow, flush full-height right spine bar and external ▶ pointer.
-  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]\{[^}]*--kode-selection-lift:0 4px 14px rgba\(15,23,42,\.12\),0 1px 3px rgba\(15,23,42,\.07\);z-index:4;transform:translate3d\(4px,0,0\)\}/)
+  // Restored selected tab prominence: GPU 2px protrusion, z-index:4, light/dark lift shadow, flush full-height right spine bar and external ▶ pointer.
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]\{[^}]*--kode-selection-lift:0 4px 14px rgba\(15,23,42,\.12\),0 1px 3px rgba\(15,23,42,\.07\);z-index:4;transform:translate3d\(2px,0,0\)\}/)
   assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bot-line\[data-selected=true\]\{[^}]*--kode-selection-lift:0 5px 16px rgba\(0,0,0,\.36\),0 1px 3px rgba\(0,0,0,\.24\)\}/)
   assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]>\.kode-bot-work-ring\{clip-path:inset\(0 4px 0 0\)\}/)
   assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]>\.kode-bot-row,body\[data-ds-dark-theme\] \.kode-bot-line\[data-selected=true\]>\.kode-bot-row\{color:var\(--dsw-alias-label-primary\);border-color:var\(--kode-selection-rim\);border-right-color:var\(--kode-selection-ink\);box-shadow:var\(--kode-selection-lift\)\}/)
@@ -374,8 +374,8 @@ test('restored sidebar delegating purple ring, transparent high-contrast 180° s
   assert.match(stylesSource, /\.kode-bot-row\.is-selected::after\{content:"";position:absolute;right:0;top:0;bottom:0;width:3px;border-radius:0;/)
   assert.match(stylesSource, /@keyframes kode-bot-pointer-main\{0%,18%,100%\{transform:translate3d\(0,-50%,0\)\}46%,56%\{transform:translate3d\(1\.75px,-50%,0\)\}\}/)
   assert.match(stylesSource, /@keyframes kode-bot-pointer-ghost\{0%,14%\{transform:translate3d\(0,-50%,0\) scaleY\(\.96\);opacity:0\}38%\{transform:translate3d\(1\.3px,-50%,0\) scaleY\(1\);opacity:\.38\}78%,100%\{transform:translate3d\(3px,-50%,0\) scaleY\(1\.03\);opacity:0\}\}/)
-  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]::before\{[^}]*left:calc\(100% \+ 4px\);[^}]*animation:kode-bot-pointer-ghost 2200ms cubic-bezier\(\.28,\.08,\.28,1\) infinite/)
-  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]::after\{[^}]*left:calc\(100% \+ 4px\);[^}]*animation:kode-bot-pointer-main 2200ms cubic-bezier\(\.42,\.04,\.32,1\) infinite,kode-bot-arrow-appear 200ms ease-out both/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]::before\{[^}]*left:calc\(100% \+ 2px\);[^}]*animation:kode-bot-pointer-ghost 2200ms cubic-bezier\(\.28,\.08,\.28,1\) infinite/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]::after\{[^}]*left:calc\(100% \+ 2px\);[^}]*animation:kode-bot-pointer-main 2200ms cubic-bezier\(\.42,\.04,\.32,1\) infinite,kode-bot-arrow-appear 200ms ease-out both/)
   assert.match(stylesSource, /@keyframes kode-bot-arrow-appear\{from\{opacity:0\}to\{opacity:1\}\}/)
   // Restored hover / active / transition motion.
   assert.match(stylesSource, /\.kode-bot-line>\.kode-bot-row\{[^}]*transition:background 150ms ease,border-color 150ms ease,box-shadow 150ms ease,filter 150ms ease\}/)
@@ -623,15 +623,15 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
       for (const [index, card] of cards.entries()) {
         const { state, selected } = cardSpec[index]
         assert.equal(card.height, 50, 'row height stays strictly fixed at 50px regardless of selection')
-        assert.equal(card.left, selected ? unselectedLeft + 4 : unselectedLeft, `${card.id}: selected cards protrude +4px via GPU transform`)
-        assert.equal(card.right, selected ? unselectedRight + 4 : unselectedRight, `${card.id}: selected cards preserve exact width with +4px shift`)
+        assert.equal(card.left, selected ? unselectedLeft + 2 : unselectedLeft, `${card.id}: selected cards protrude +2px via GPU transform`)
+        assert.equal(card.right, selected ? unselectedRight + 2 : unselectedRight, `${card.id}: selected cards preserve exact width with +2px shift`)
         if (index) assert.equal(card.top - cards[index - 1].bottom, 8)
         const marker = selected ? '""' : 'none'
         assert.deepEqual(card.decoration, [marker, marker, marker], `${card.id}: selected cards carry the ghost arrow, flat arrow and flush spine bar`)
         assert.equal(card.radius, '10px')
-        assert.equal(card.padding, '14px')
+        assert.equal(card.padding, '10px')
         if (selected) {
-          assert.equal(card.transform, 'matrix(1, 0, 0, 1, 4, 0)', `${card.id}: selected card uses GPU translate3d(4px, 0, 0)`)
+          assert.equal(card.transform, 'matrix(1, 0, 0, 1, 2, 0)', `${card.id}: selected card uses GPU translate3d(2px, 0, 0)`)
           assert.equal(card.zIndex, '4', `${card.id}: selected card elevates to z-index:4`)
           assert.notEqual(card.shadow, 'none', `${card.id}: selected card restores elevation box-shadow`)
           assert.match(card.shadow, dark ? /0px 5px 16px/ : /0px 4px 14px/, `${dark ? 'dark' : 'light'} ${card.id}: uses restored elevation shadow`)
@@ -699,7 +699,7 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
           assert.equal(card.arrowAnim, 'kode-bot-pointer-main, kode-bot-arrow-appear', 'restored ▶ nudge + appear animation')
           assert.equal(card.barAnim, 'none', 'flush right spine bar stays crisp and steady')
           const ink = dark ? 'rgb(238, 242, 250)' : 'rgb(29, 78, 216)'
-          assert.deepEqual(card.arrow, ['6.5px', '15px', ink, 4])
+          assert.deepEqual(card.arrow, ['6.5px', '15px', ink, 2])
           assert.deepEqual(card.bar, ['3px', '0px', '0px', '0px', ink])
           assert.ok(card.arrow[3] > 1.75, 'centered arrow sits outside the 1.75px ring')
         }
@@ -1155,7 +1155,7 @@ test('headless Chrome: aligned sidebar cards, accessible focus and avatar activi
     }))()`)
     assert.equal(reducedTransition.line, 'none', 'prefers-reduced-motion disables .kode-bot-line transitions')
     assert.equal(reducedTransition.row, 'none', 'prefers-reduced-motion disables .kode-bot-row transitions')
-    assert.equal(reducedTransition.transform, 'matrix(1, 0, 0, 1, 4, 0)', 'selected card keeps static 4px tab offset under reduced motion')
+    assert.equal(reducedTransition.transform, 'matrix(1, 0, 0, 1, 2, 0)', 'selected card keeps static 2px tab offset under reduced motion')
     await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
   } finally {
     try { ws?.close() } catch {}

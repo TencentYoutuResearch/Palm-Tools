@@ -115,6 +115,7 @@
     const rowRef = useRef(null)
     const toolsRef = useRef(null)
     const segRef = useRef(null)
+    const tierRef = useRef('full')
     const [tier, setTier] = useState('full')
     const [moreOpen, setMoreOpen] = useState(false)
     const [overflowOpen, setOverflowOpen] = useState(false)
@@ -130,7 +131,8 @@
           const next = Math.round(box?.inlineSize ?? entry.contentRect?.width ?? 0)
           if (next > 0) nextTier = layout ? layout.widthTier(next) : 'full'
         }
-        if (nextTier !== null) {
+        if (nextTier !== null && nextTier !== tierRef.current) {
+          tierRef.current = nextTier
           start(() => {
             setTier(prev => (prev === nextTier ? prev : nextTier))
           })

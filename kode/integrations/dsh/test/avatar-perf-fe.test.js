@@ -626,7 +626,7 @@ test('P0-4: video keeps opacity:1 & filter:none for hardware overlay, static ::a
   assert.ok(darkMotionScrimRule, 'found dark-theme motion ::after scrim rule')
   assert.match(darkMotionScrimRule[1], /--kode-scene-opacity/)
   assert.doesNotMatch(css, /--kode-scene-video-opacity/, 'obsolete video opacity variable removed from styles.js')
-  assert.match(css, /body:has\(\[data-kode-scene-motion\]\) \.kode-settings-mask\{backdrop-filter:none;-webkit-backdrop-filter:none\}/)
+  assert.match(css, /body\[data-kode-scene-motion\] \.kode-settings-mask\{backdrop-filter:none;-webkit-backdrop-filter:none\}/)
 
   // PA cockpit CSS aligns --kode-scene-base with --pa-canvas, keeps backdrop-filter in still/off mode, and downgrades only under [data-kode-scene-motion] / active motion video.
   assert.match(paSource, /\.kode-pa-chat-panel\[data-kode-scene\] \{[\s\S]*?--kode-scene-base: var\(--pa-canvas\);/)

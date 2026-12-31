@@ -1564,6 +1564,8 @@
     }
     return { avatarId: null, authoritative: authoritativeSettled, hintUsed: false, deferPartnerMain: false, source: 'none' }
   }
+  const createGlassBackdrop = /* @glassBackdrop */ null
+  const glassBackdrop = typeof createGlassBackdrop === 'function' ? createGlassBackdrop() : null
   const bodySceneMotionOwners = new Set()
   let bodySceneMotionClearTimer = null
   let bodySceneMotionClearKind = null
@@ -1577,8 +1579,10 @@
     else (win?.clearTimeout ?? globalThis.clearTimeout)?.(handle)
   }
   function setBodySceneMotionActive(owner, active, doc = (typeof document !== 'undefined' ? document : null)) {
-    const body = doc?.body
-    if (!owner || !body) return
+    if (!owner) return
+    if (!active) bodySceneMotionOwners.delete(owner)
+    const body = doc?.body ?? (typeof document !== 'undefined' ? document.body : null)
+    if (!body) return
     const win = doc?.defaultView ?? (typeof window !== 'undefined' ? window : null)
     if (active) {
       cancelBodySceneMotionClear(win)
@@ -1586,7 +1590,6 @@
       if (!body.hasAttribute('data-kode-scene-motion')) body.setAttribute('data-kode-scene-motion', '')
       return
     }
-    bodySceneMotionOwners.delete(owner)
     if (bodySceneMotionOwners.size > 0 || bodySceneMotionClearTimer !== null) return
     const finalize = () => {
       bodySceneMotionClearTimer = null
@@ -1753,15 +1756,18 @@
     const sceneMotionActive = Boolean(showVideo && display === 'motion')
     const motionOwnerRef = useSceneRef(null)
     if (!motionOwnerRef.current) motionOwnerRef.current = {}
+    const activeBackgroundRef = useSceneRef(activeBackground)
+    activeBackgroundRef.current = activeBackground
+    const glassControllerRef = useSceneRef(null)
     useSceneLayoutEffect(() => {
       if (!root) return
       const doc = root.ownerDocument
       if (sceneMotionActive) {
         root.setAttribute('data-kode-scene-motion', '')
-        setBodySceneMotionActive(motionOwnerRef.current, true, doc)
+        if (typeof setBodySceneMotionActive === 'function') setBodySceneMotionActive(motionOwnerRef.current, true, doc)
       } else {
         root.removeAttribute('data-kode-scene-motion')
-        setBodySceneMotionActive(motionOwnerRef.current, false, doc)
+        if (typeof setBodySceneMotionActive === 'function') setBodySceneMotionActive(motionOwnerRef.current, false, doc)
       }
     }, [root, sceneMotionActive])
     useSceneLayoutEffect(() => {
@@ -1771,9 +1777,29 @@
         root.style.removeProperty('--kode-scene-image')
         root.removeAttribute('data-kode-scene')
         root.removeAttribute('data-kode-scene-motion')
-        setBodySceneMotionActive(motionOwnerRef.current, false, doc)
+        if (typeof setBodySceneMotionActive === 'function') setBodySceneMotionActive(motionOwnerRef.current, false, doc)
       }
     }, [root])
+    useEffect(() => {
+      if (!root || !sceneMotionActive || typeof glassBackdrop === 'undefined' || !glassBackdrop) return undefined
+      const controller = glassBackdrop.createController({ root })
+      glassControllerRef.current = controller
+      controller.installObservers(() => ({
+        video: root.querySelector?.('.kode-scene-video video') ?? null,
+        posterUrl: activeBackgroundRef.current,
+      }))
+      return () => {
+        if (glassControllerRef.current === controller) glassControllerRef.current = null
+        controller.dispose()
+      }
+    }, [root, sceneMotionActive])
+    useEffect(() => {
+      if (!root || !sceneMotionActive) return
+      const controller = glassControllerRef.current
+      if (!controller) return
+      const videoEl = root.querySelector?.('.kode-scene-video video') ?? null
+      void controller.capture({ video: videoEl, posterUrl: activeBackground })
+    }, [root, sceneMotionActive, activeBackground, video])
     const activeNavId = typeof activeWallpaperTiming === 'object' && activeWallpaperTiming?.key === sessionSceneKey
       ? activeWallpaperTiming.navId
       : undefined
@@ -1787,6 +1813,10 @@
       })
     }, [host, sessionId, activeNavId, Boolean(showVideo), video])
     const handleVideoTiming = useCallback((stage, detail = {}) => {
+      if (stage === 'loadeddata' && glassControllerRef.current) {
+        const videoEl = rootRef.current?.querySelector?.('.kode-scene-video video') ?? null
+        void glassControllerRef.current.capture({ video: videoEl, posterUrl: activeBackgroundRef.current })
+      }
       if (video) {
         recordWallpaperTimingFor(host, sessionId, 'video-src-set', {
           hintUsed: avatarState.hintUsed,

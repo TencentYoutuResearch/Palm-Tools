@@ -1209,14 +1209,26 @@
     .kode-pa-metrics-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 
-  /* Opaque fallback when scene motion wallpaper is active or transparency reduced */
+  /* Zero-GPU frosted fallback when scene motion wallpaper is active */
   [data-kode-scene-motion] .kode-pa-evo-card,
   [data-kode-scene-motion] .kode-pa-promo-micro,
-  [data-kode-scene-motion] .kode-pa-sys-capsule,
   [data-kode-scene-motion] .kode-pa-incog-card {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
-    background: var(--pa-surface);
+    background: color-mix(in srgb, var(--pa-surface) 88%, transparent);
+  }
+  body[data-ds-dark-theme] [data-kode-scene-motion] .kode-pa-evo-card,
+  body[data-ds-dark-theme] [data-kode-scene-motion] .kode-pa-promo-micro,
+  body[data-ds-dark-theme] [data-kode-scene-motion] .kode-pa-incog-card {
+    background: color-mix(in srgb, var(--pa-surface) 84%, transparent);
+  }
+  [data-kode-scene-motion] .kode-pa-sys-capsule {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: color-mix(in srgb, var(--pa-surface) 82%, transparent);
+  }
+  body[data-ds-dark-theme] [data-kode-scene-motion] .kode-pa-sys-capsule {
+    background: color-mix(in srgb, var(--pa-surface) 78%, transparent);
   }
   @media (prefers-reduced-transparency: reduce) {
     .kode-pa-evo-card,

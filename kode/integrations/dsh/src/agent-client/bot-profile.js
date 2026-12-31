@@ -3285,13 +3285,16 @@
       if (result?.sessionId) { if (typeof bindBotMainSession === 'function') bindBotMainSession(bot.id, result.sessionId); void refreshBots(); await ui?.()?.openSession(result.sessionId) }
     }
     const set = patch => setDraft(previous => ({ ...previous, ...patch }))
+    const localeRev = typeof useKodeLocale === 'function'
+      ? useKodeLocale()
+      : (typeof kodeLocaleRuntime !== 'undefined' ? kodeLocaleRuntime?.getSnapshot?.()?.active : 0)
     const agents = memo(() => {
       const list = data.agents.map(agent => ({ value: agent.backend_key, label: agent.name }))
       if (draft.backend_key && !list.some(agent => agent.value === draft.backend_key)) {
         list.push({ value: draft.backend_key, label: kodeT('{name}（此电脑不可用）', { name: draft.backend_key }) })
       }
       return list
-    }, [data.agents, draft.backend_key])
+    }, [data.agents, draft.backend_key, localeRev])
     const appearanceDraft = { ...draft, agent_type: data.agents.find(agent => agent.backend_key === draft.backend_key)?.type ?? draft.agent_type }
     const agentLabel = data.agents.find(agent => agent.backend_key === draft.backend_key)?.name ?? bot.agent ?? draft.backend_key
     const body = subjectAdapter ? h(subjectAdapter, { tab, bot, data }) : tab === 'identity' ? h(React.Fragment, null,

@@ -5957,7 +5957,10 @@
     const paMotionOwnerRef = useRef(null)
     if (!paMotionOwnerRef.current) paMotionOwnerRef.current = {}
     const paChatMotionActive = Boolean(activeTab === 'chat' && paMotionActive)
-    useEffect(() => {
+    const usePaMotionLayoutEffect = typeof useLayoutEffect === 'function'
+      ? useLayoutEffect
+      : (typeof React === 'object' && typeof React?.useLayoutEffect === 'function' ? React.useLayoutEffect : useEffect)
+    usePaMotionLayoutEffect(() => {
       if (typeof setBodySceneMotionActive !== 'function') return undefined
       setBodySceneMotionActive(paMotionOwnerRef.current, paChatMotionActive)
       return () => { setBodySceneMotionActive(paMotionOwnerRef.current, false) }
