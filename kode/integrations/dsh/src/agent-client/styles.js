@@ -1520,9 +1520,12 @@ html:not([data-windows-titlebar]) [class*="root"][class*="collapsed"]:has([data-
      sidebar covers top:8px..bottom:8px in both expanded (236px+) and collapsed (52px) states; ◧ lives inside logoRow;
      topbar left island & header drag start align at left:calc(width+20px) (256px) expanded / 72px collapsed.
    - 1-1B (macOS windowed with traffic lights · expanded):
-     sidebar glass card extends to top:8px enclosing traffic lights (x=9..72.4pt); logoRow (36px) clears x=82px as a drag region with +/◧ as no-drag at top-right.
+     sidebar glass card extends to top:8px enclosing traffic lights (x=20..80, y=20..34; symmetric 12px left/top from left:8px, top:8px);
+     logoRow uses a compact two-row layout: upper drag band (~40px) clears traffic lights with +/◧ centered at y≈27px as no-drag;
+     lower row retains the full Kode brand lockup aligned at x=20px above the device switcher.
    - 1-2 (macOS windowed with traffic lights · collapsed 52px):
-     zero orphan button above the rail; 52px vertical glass island sits at top:46px with ◧ inside row 1; topbar left island & header drag start at x=84px.
+     zero orphan button above the rail; 52px vertical glass island sits at top:48px (14pt below y=34) with ◧ inside row 1;
+     topbar left island & header drag start at x=92px (12pt clear of x=80).
    - Bug #1: all centerCol headers start at --kode-header-drag-start so DOM-later HEADER drag rects never cover DOM-earlier sidebar +/◧ no-drag controls. */
 html[data-kode-platform=macos] :is([data-window-drag-exclude],[data-window-drag-recall],[data-dockkit-float],[data-dockkit-divider],[data-dockkit-strip-chrome],[data-window-drag] [role=tab],[data-window-drag] [role=button],body>[data-document-portal]>*){-webkit-app-region:no-drag}
 html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"] {
@@ -1542,10 +1545,10 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"][data-si
   --kode-float-content-inset:68px;
 }
 html[data-kode-platform=macos][data-kode-embed]:not([data-fullscreen]):not([data-kode-fullscreen]):not([data-kode-traffic-lights="false"]) [data-slot="root"] > [class$="_frame"][data-sidebar-collapsed]:not([data-sidebar-drawer]) {
-  --kode-float-sidebar-top:46px;
+  --kode-float-sidebar-top:48px;
   --kode-float-sidebar-width:52px;
-  --kode-float-topbar-left:84px;
-  --kode-header-drag-start:84px;
+  --kode-float-topbar-left:92px;
+  --kode-header-drag-start:92px;
   --kode-float-content-inset:68px;
 }
 html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) {
@@ -1667,13 +1670,13 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
     transition:none!important;
   }
 }
-/* 1-3 expanded logoRow: 36px chrome header with brand on left + ◧ on right. */
+/* 1-3 expanded logoRow: 40px single-row chrome header with full Kode brand on left + ◧ on right. */
 html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) [data-slot=sidebar] > [class*="root"]:not([class*="collapsed"]) [class*="logoRow"][data-window-drag] {
   box-sizing:border-box;
-  height:36px;
-  min-height:36px;
+  height:40px;
+  min-height:40px;
   margin:0 -8px 6px;
-  padding:0 8px 0 10px;
+  padding:0 8px 0 12px;
   display:flex;
   align-items:center;
   justify-content:space-between;
@@ -1681,13 +1684,25 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
   gap:6px;
   -webkit-app-region:drag;
 }
-/* 1-1B expanded logoRow (macOS windowed with traffic lights): 36px drag header inside the glass card clearing red/yellow/green traffic lights to x=82px (card left:8 + pad-left:74), with right-aligned +/◧ as no-drag. */
+/* 1-1B expanded logoRow (macOS windowed with traffic lights x=20..80, y=20..34):
+   compact two-row layout — upper drag band (~40px) symmetrically encloses traffic lights (12px left/top from card edge, 14px below to Row 2) with right-aligned +/◧ centered at y≈27px as no-drag; lower row preserves the full Kode brand lockup aligned at x=20px above the device switcher. */
 html[data-kode-platform=macos][data-kode-embed]:not([data-fullscreen]):not([data-kode-fullscreen]):not([data-kode-traffic-lights="false"]) [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) [data-slot=sidebar] > [class*="root"]:not([class*="collapsed"]) [class*="logoRow"][data-window-drag] {
-  padding:0 8px 0 74px;
+  height:auto;
+  min-height:38px;
+  padding:5px 8px 7px 12px;
+  flex-wrap:wrap;
   justify-content:flex-end;
+  gap:0 4px;
+}
+html[data-kode-platform=macos][data-kode-embed]:not([data-fullscreen]):not([data-kode-fullscreen]):not([data-kode-traffic-lights="false"]) [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) [data-slot=sidebar] > [class*="root"]:not([class*="collapsed"]) [class*="logoRow"][data-window-drag] > :not([class*="brand"]) {
+  order:1;
 }
 html[data-kode-platform=macos][data-kode-embed]:not([data-fullscreen]):not([data-kode-fullscreen]):not([data-kode-traffic-lights="false"]) [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) [data-slot=sidebar] > [class*="root"]:not([class*="collapsed"]) [class*="logoRow"][data-window-drag] > [class*="brand"] {
-  display:none;
+  order:2;
+  flex:0 0 100%;
+  width:100%;
+  justify-content:flex-start;
+  margin-top:7px;
 }
 html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) [data-slot=sidebar] > [class*="root"] [class*="logoRow"] :is(button,[role=button],[data-sidebar-toggle]) {
   -webkit-app-region:no-drag;
@@ -1818,7 +1833,7 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
   }
 }
 html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"][data-sidebar-drawer] {
-  --dsh-frame-leading-clearance:calc(var(--kode-traffic-lights-inset,78px) + 44px);
+  --dsh-frame-leading-clearance:calc(var(--kode-traffic-lights-inset,86px) + 44px);
   & > [class$="_centerCol"] [data-phase] > [data-conversation-content],
   & > [class$="_centerCol"] [data-phase] > [data-slot-factory="conversation.content"] > [data-conversation-content],
   & > [class$="_centerCol"] [data-global-panel] {
@@ -1834,7 +1849,7 @@ html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"][data-sideb
 }
 html[data-kode-platform=macos] [data-sidebar-drawer] > [data-shell-leading] {
   top:5px;
-  left:var(--kode-traffic-lights-inset,78px);
+  left:var(--kode-traffic-lights-inset,86px);
 }
 html[data-kode-embed] .kode-token-notch{display:none}
 .kode-handoff-trigger{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:30px!important;padding:0 10px!important;white-space:nowrap}
