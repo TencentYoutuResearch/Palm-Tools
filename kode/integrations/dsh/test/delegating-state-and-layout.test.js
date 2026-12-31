@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -545,7 +546,7 @@ ${between('  const BOTS_COLLAPSED_KEY', '  function botBannerStyle(')}`, scope)
 })
 
 test('Scheme B violet double-core dot styles stay on partner sidebar and usage-island while workspace status omits delegating', () => {
-  const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  const styles = readSection('styles.js')
   assert.doesNotMatch(styles, /\.kode-workspace-status\[data-status=delegating\]/)
   assert.match(styles, /\.kode-bots-activity-dot\[data-status=delegating\]\{--kode-ws-violet:#7c3aed;--kode-ws-violet-core:#ffffff;background:var\(--kode-ws-violet\);animation:kode-workspace-delegating-calm 2800ms ease-in-out infinite\}/)
   assert.match(styles, /body\[data-ds-dark-theme\] \.kode-bots-activity-dot\[data-status=delegating\]\{--kode-ws-violet:#a78bfa;--kode-ws-violet-core:#ede9fe\}/)
@@ -562,7 +563,7 @@ test('Scheme B violet double-core dot styles stay on partner sidebar and usage-i
 })
 
 test('Module 2: BotSettings unifies all 6 tabs to 940px, eliminates background preview whitespace, and softens sticky topbar', () => {
-  const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  const styles = readSection('styles.js')
 
   // 1. Unified 940px width across all 6 tabs; no is-wide-tab or 640px run-form cap.
   assert.match(styles, /\.kode-bot-settings\{[^}]*max-width:940px;/)

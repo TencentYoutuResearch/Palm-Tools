@@ -1,10 +1,11 @@
+import { readSection } from '../scripts/client-section.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 import { fixture, findUpdateNode } from './account-update-fixture.js'
 
-const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const styles = readSection('styles.js')
 
 test('account launcher hides idle/error/unavailable update icon by default and only shows actionable upgrade/install/restart states', t => {
   const ui = fixture()

@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import { parseSessionIntentTitle } from '../src/session-intent.js'
 import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
@@ -9,7 +10,7 @@ import { openSessionTarget } from '../packages/transport/navigation.js'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
-const stylesSource = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const stylesSource = readSection('styles.js')
 const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
 const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m)) : key
 

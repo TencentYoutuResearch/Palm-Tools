@@ -113,6 +113,12 @@
     // Observe ONLY the full outer row width, never a self-shrinking child container.
     // Only commit state when crossing a widthTier boundary to avoid per-pixel re-renders during drag/resize.
     const rowRef = useRef(null)
+    useEffect(() => {
+      const phase = rowRef.current?.closest?.('[data-phase]')
+      if (!phase) return
+      phase.setAttribute('data-kode-topbar', 'partner')
+      return () => phase.removeAttribute('data-kode-topbar')
+    }, [])
     const toolsRef = useRef(null)
     const segRef = useRef(null)
     const tierRef = useRef('full')

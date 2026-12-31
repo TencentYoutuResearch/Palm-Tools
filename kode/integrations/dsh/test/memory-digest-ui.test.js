@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 /** Shared memory settings: flat card geometry, kept switch states and the untouched digest popover frame. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -13,7 +14,7 @@ import { headlessArgs, resolveChrome } from './headless-chrome.js'
 
 const source = await readAgentClientSource()
 const read = name => readFileSync(new URL(`../src/agent-client/${name}`, import.meta.url), 'utf8')
-const stylesSrc = read('styles.js'), graphStylesSrc = read('memory-graph-styles.js')
+const stylesSrc = readSection('styles.js'), graphStylesSrc = read('memory-graph-styles.js')
 const hostSettingsSrc = read('host-settings.js'), memoryPageSrc = read('memory-page.js'), agentControlsSrc = read('agent-controls.js')
 // Extracted components run outside the factory; mirror the zh identity lookup.
 const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key

@@ -1,0 +1,349 @@
+use super::*;
+
+pub(super) fn effective_tokens(tokens: &crate::TokensDto) -> u64 {
+    tokens.input.saturating_sub(tokens.cached).saturating_add(tokens.output)
+}
+
+pub(super) fn book_usage(hub: &Hub, session: &str, generations: &[String]) -> bool {
+    let key = format!("pa-usage-booked:{session}");
+    let mut ids: Vec<String> = serde_json::from_value(hub.ext.store.state(&key).ok().flatten().unwrap_or_default()).unwrap_or_default();
+    let mut seen: std::collections::HashSet<_> = ids.iter().cloned().collect();
+    let before = ids.len();
+    ids.extend(generations.iter().filter(|id| seen.insert((*id).clone())).cloned());
+    if before == ids.len() { return false; }
+    ids.drain(..ids.len().saturating_sub(4096));
+    hub.ext.store.set_state(&key, &json!(ids)).is_ok()
+}
+
+/// DSH/ACP turns have no native PTY token tally and may finish without a bus
+/// `message.usage` event. Reconcile their usage from the same `.jsonl` sources
+/// `usage_ledger` ingests, keeping booked `generation_id`s so one turn is
+/// billed into `eval_ledger` exactly once.
+pub(super) fn usage_ledger_tokens(hub: &Hub, session: &str, runtime: &str, since_ms: u64) -> Option<crate::TokensDto> {
+    let key = format!("pa-usage-booked:{session}");
+    let booked: std::collections::HashSet<String> = serde_json::from_value(
+        hub.ext.store.state(&key).ok().flatten().unwrap_or(json!([])),
+    ).unwrap_or_default();
+    let mut turn = crate::usage_ledger::session_turn_usage(session, since_ms as i64, &booked);
+    if turn.generations.is_empty() && runtime != session {
+        turn = crate::usage_ledger::session_turn_usage(runtime, since_ms as i64, &booked);
+    }
+    if turn.generations.is_empty() {
+        return None;
+    }
+    book_usage(hub, session, &turn.generations);
+    Some(crate::TokensDto {
+        total: turn.usage.total,
+        input: turn.usage.input,
+        output: turn.usage.output,
+        cached: turn.usage.cached,
+    })
+}
+
+/// Accumulated token usage of one published DSH turn. The CLI's usage arrives
+/// with assistant messages; `session.status idle` closes the turn.
+#[derive(Default)]
+pub(super) struct DshUsage {
+    input: u64,
+    output: u64,
+    cached: u64,
+}
+impl DshUsage {
+    pub(super) fn add(&mut self, payload: &Value) {
+        let number = |key: &str| payload[key].as_u64().unwrap_or_default();
+        self.input = self.input.saturating_add(number("input_tokens"));
+        self.output = self.output.saturating_add(number("output_tokens"));
+        self.cached = self.cached.saturating_add(number("cached_tokens"));
+    }
+    pub(super) fn tokens(&self) -> Option<crate::TokensDto> {
+        (self.input > 0 || self.output > 0).then(|| crate::TokensDto {
+            total: self.input.saturating_add(self.output),
+            input: self.input,
+            output: self.output,
+            cached: self.cached,
+        })
+    }
+}
+
+pub(super) fn dsh_turn_finished(event: &crate::EventEnvelope) -> bool {
+    matches!(event.r#type.as_str(), "session.turn_finished" | "session.exited")
+        || event.r#type == "session.status" && event.payload["status"] == "idle"
+}
+
+/// Published `dsh:*` partner sessions are not in the native PTY map. Their
+/// identity, workspace and turn usage come from the runtime snapshot instead.
+pub(super) fn published_identity(ctx: &Ctx, id: u64) -> Option<(String, String)> {
+    let dto = ctx.runtimes.snapshot(id)?;
+    if dto["runtime"] != "dsh"
+        && !dto["runtime_backend_key"].as_str().is_some_and(|key| key.starts_with("dsh:"))
+    {
+        return None;
+    }
+    let session = dto["session_uuid"]
+        .as_str()
+        .or_else(|| dto["runtime_session_id"].as_str())
+        .or_else(|| dto["session_id"].as_str())?
+        .to_owned();
+    let workspace = dto["cwd"].as_str()?.to_owned();
+    Some((session, workspace))
+}
+
+pub(super) fn published_bot_id(hub: &Hub, ctx: &Ctx, id: u64) -> String {
+    let runtime = id.to_string();
+    ctx.runtimes
+        .snapshot(id)
+        .and_then(|dto| dto["bot_id"].as_str().map(str::to_owned))
+        .or_else(|| {
+            super::super::bots::roster(hub)
+                .ok()
+                .and_then(|(_, roster)| {
+                    roster.adopted.get(&runtime).cloned().or_else(|| {
+                        roster.bots.iter().find(|bot| {
+                            bot.main_session.as_ref().is_some_and(|main| {
+                                ctx.runtimes.find(&main.runtime, &main.session_id) == Some(id)
+                            })
+                        }).map(|bot| bot.id.clone())
+                    })
+                })
+        })
+        .unwrap_or_default()
+}
+
+pub(in crate::messaging) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
+
+    use std::collections::HashMap;
+
+    super::super::pa_reflection::start(ctx, hub);
+    super::super::ext::pa_proxy::schedule_sweep(hub);
+    let mut events = ctx.bus.subscribe();
+    let mut stop = hub.ext.stop_signal();
+    let hub = Arc::downgrade(hub);
+    let ctx = Arc::downgrade(ctx);
+    tokio::spawn(async move {
+        let mut chat = super::super::ext::pa_proxy::ChatTurns::default();
+        let mut user_turns = HashMap::<crate::SessionId, bool>::new();
+        let mut dsh_usage = HashMap::<crate::SessionId, DshUsage>::new();
+        let mut eval_tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        eval_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            let delivery = tokio::select! {
+                _ = eval_tick.tick() => {
+                    if let Some(hub) = hub.upgrade() {
+                        super::super::ext::evaluate_pa_revisions(&hub);
+                    }
+                    continue;
+                }
+                _ = stop.changed() => break,
+                delivery = events.recv() => delivery,
+            };
+            let event = match delivery {
+                Ok(event) => event,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    chat = Default::default();
+                    user_turns.clear();
+                    dsh_usage.clear();
+                    continue;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+            let (Some(hub), Some(ctx)) = (hub.upgrade(), ctx.upgrade()) else {
+                break;
+            };
+            if is_incognito(&event.session_id.to_string()) {
+                let uuid = event.payload["session_uuid"].as_str().map(str::to_owned)
+                    .or_else(|| ctx.sessions.lock().get(&event.session_id)?.session_id.clone());
+                if let Some(uuid) = uuid {
+                    register_incognito(event.session_id, Some(&uuid));
+                }
+                continue;
+            }
+            if matches!(event.r#type.as_str(), "compact_boundary" | "thread/compacted" | "compaction/end")
+                || event.payload["type"] == "compact_boundary" {
+                let _ = compact(&ctx, &hub, &event).await;
+                continue;
+            }
+            if matches!(event.r#type.as_str(), "session.created" | "session.exited") {
+                crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
+            }
+            if event.r#type == "session.exited" {
+                if let Err(error) = complete_contact(&hub, &ctx, &event) {
+                    tracing::warn!(%error, "could not complete PA contact");
+                }
+            }
+            if !matches!(
+                event.r#type.as_str(),
+                "message"
+                    | "session.turn_finished"
+                    | "session.created"
+                    | "session.updated"
+                    | "session.status"
+                    | "session.exited"
+            ) {
+                continue;
+            }
+            // Published GUI/DSH sessions are not present in the native PTY map.
+            // Only look up the runtime snapshot for those, so native PTY
+            // message traffic never pays for an extra SQLite read per event.
+            let native = ctx.sessions
+                    .lock()
+                    .get(&event.session_id)
+                    .and_then(|session| {
+                        Some((
+                            session.session_id.clone()?,
+                            session.cwd.to_str()?.to_owned(),
+                            if matches!(event.r#type.as_str(), "session.turn_finished" | "session.exited") {
+                                Some(crate::session_to_dto(session).tokens)
+                            } else {
+                                None
+                            },
+                        ))
+                    });
+            let published_session = native.is_none()
+                .then(|| published_identity(&ctx, event.session_id))
+                .flatten();
+            let published = published_session.is_some();
+            let turn_finished = dsh_turn_finished(&event);
+            if matches!(event.r#type.as_str(), "message" | "session.turn_finished" | "session.exited") {
+                chat.observe(&hub, event.session_id, &event.r#type, &event.payload, event.ts);
+            } else if published && turn_finished {
+                // A DSH runtime publishes `session.status idle` instead of a
+                // native `session.turn_finished`; feed the same turn state so
+                // partner chat questions reach the PA pre-review path.
+                chat.observe(&hub, event.session_id, "session.turn_finished", &event.payload, event.ts);
+            }
+            let published_turn = published_session.map(|(session, workspace)| {
+                let tokens = turn_finished
+                    .then(|| dsh_usage.remove(&event.session_id))
+                    .flatten()
+                    .and_then(|usage| usage.tokens());
+                (session, workspace, tokens)
+            });
+            let Some((session, workspace, tokens)) = native.or(published_turn)
+            else {
+                user_turns.remove(&event.session_id);
+                continue;
+            };
+            let _write = WRITES.lock().await;
+            let Ok((mut revision, mut local)) = load(&hub.store) else {
+                continue;
+            };
+            let runtime = event.session_id.to_string();
+            if local.pa_session_marker.as_deref()==Some(runtime.as_str()) || event.payload.get("relay").is_some()
+                || ["system","injected","reflection","is_system","is_injected","system_injected","pa_reflection"].iter().any(|k|event.payload.get(k).is_some_and(|v| !v.is_null() && v!=false))
+                || matches!(event.payload["source"].as_str(),Some("system"|"relay"|"reflection"|"pa-reflection"))
+                || local.pa_main_session_id.as_deref() == Some(runtime.as_str())
+                || private(&local.profile, &session, &runtime, &workspace)
+            {
+                user_turns.remove(&event.session_id);
+                continue;
+            }
+            if published && event.r#type == "message" && event.payload["role"] == "assistant" {
+                if let Some(usage) = event.payload.get("usage") {
+                    let id = [&event.payload["generation_id"], &usage["generation_id"], &event.payload["id"], &event.payload["message_id"]]
+                        .into_iter().find_map(Value::as_str).filter(|id| !id.is_empty());
+                    if id.is_none_or(|id| book_usage(&hub, &session, &[id.to_owned()])) {
+                        dsh_usage.entry(event.session_id).or_default().add(usage);
+                    }
+                }
+            }
+            let detail = tokens.filter(|t| t.total | t.input | t.output | t.cached != 0).or_else(|| turn_finished.then(|| usage_ledger_tokens(
+                &hub, &session, &event.session_id.to_string(), event.ts.saturating_sub(86_400_000),
+            )).flatten());
+            let bot_id = if detail.is_some() || event.payload["role"] == "user" {
+                ctx.runtimes
+                    .snapshot(event.session_id)
+                    .and_then(|dto| dto["bot_id"].as_str().map(str::to_owned))
+                    .filter(|id| !id.is_empty())
+                    .or_else(|| {
+                        super::super::bots::roster(&hub)
+                            .ok()?
+                            .1
+                            .adopted
+                            .get(&runtime)
+                            .cloned()
+                    })
+                    .or_else(|| published.then(|| published_bot_id(&hub, &ctx, event.session_id)).filter(|id| !id.is_empty()))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            if let Some(detail) = detail {
+                let tokens = effective_tokens(&detail);
+                let user_input = user_turns.remove(&event.session_id);
+                let user_turn = turn_finished && user_input.is_some();
+                let corrected = user_turn && user_input.unwrap_or(false);
+                local.eval_ledger.retain(|entry| entry.timestamp_ms >= event.ts.saturating_sub(21 * 86_400_000));
+                while local.eval_ledger.len() >= 32_768 {
+                    local.eval_ledger.pop_front();
+                }
+                local.eval_ledger.push_back(TokenLedgerEntry {
+                    session: session.clone(),
+                    runtime_id: Some(event.session_id),
+                    task_type: workspace_task_type(std::path::Path::new(&workspace)).into(),
+                    timestamp_ms: event.ts,
+                    tokens,
+                    input_tokens: detail.input,
+                    cached_tokens: detail.cached,
+                    output_tokens: detail.output,
+                    bot_id: bot_id.clone(),
+                    workspace: workspace.clone(),
+                    rework_count: u64::from(corrected),
+                    user_turn,
+                    corrected,
+                });
+                if save(&hub.store, revision, &local).is_err() {
+                    continue;
+                }
+                revision += 1;
+                super::super::ext::evaluate_pa_revisions(&hub);
+            }
+            if event.r#type != "message" && (!published || turn_finished) {
+                if let Some(seq) = event.seq {
+                    while local.ledger.len() >= 512 {
+                        local.ledger.pop_front();
+                    }
+                    local.ledger.push_back(ActivityEntry {
+                        kind: if event.payload["restart_interrupted"].is_string()
+                            || event.payload["outcome"] == "interrupted"
+                        {
+                            "session.interrupted".into()
+                        } else {
+                            event.r#type.clone()
+                        },
+                        session: session.clone(),
+                        workspace: workspace.clone(),
+                        seq,
+                        timestamp_ms: event.ts,
+                    });
+                    if save(&hub.store, revision, &local).is_err() {
+                        continue;
+                    }
+                }
+            }
+            if event.r#type == "message" {
+                if event.payload["role"] == "user" {
+                    let text = event.payload["text"].as_str()
+                        .or_else(|| event.payload["content"].as_str()).unwrap_or_default();
+                    if crate::session_relay::incoming(text.trim_start()).is_some() || text.trim_start().starts_with("<pa-reflection>") {
+                        continue;
+                    }
+                    // The PA ledger only needs the correction signal. User
+                    // norms are admitted by kode_memory::signals, never here.
+                    *user_turns.entry(event.session_id).or_default() |=
+                        super::super::pa_reflection::correction_hint(text);
+                    let text = text.trim_start().to_lowercase();
+                    let redo = ["please redo ", "redo this", "重新做", "请重做", "撤回上一"]
+                        .iter().any(|signal| text.starts_with(signal));
+                    *user_turns.entry(event.session_id).or_default() |= redo;
+                }
+                continue;
+            }
+            if event.r#type != "session.turn_finished" && !(published && turn_finished) {
+                continue;
+            }
+            if let Some(seq) = event.seq {
+                let _ = super::super::ext::pa_reflect_rework(&hub, &session, seq, event.ts);
+            }
+        }
+    });
+}

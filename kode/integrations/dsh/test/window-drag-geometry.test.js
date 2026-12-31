@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 /**
  * The macOS window drag contract of an embedded DSH view, measured in Chromium with the
  * real embed script, the real manifest drag region and the client stylesheet's own
@@ -32,7 +33,7 @@ const viewEmbedConfig = new Function(
 )()
 const config = viewEmbedConfig('kode.new-ui', 'dsh', contribution, 'macos')
 // Every rule the Kode client stylesheet declares for the property.
-const clientRules = (read('../src/agent-client/styles.js').match(/[^{}]+\{[^{}]*-webkit-app-region:[^{}]*\}/g) ?? []).join('\n')
+const clientRules = (readSection('styles.js').match(/[^{}]+\{[^{}]*-webkit-app-region:[^{}]*\}/g) ?? []).join('\n')
 
 // dsh's frame (sidebar | centre) and the conversation header above a clipped content
 // surface, with Kode's centred message column inside it.

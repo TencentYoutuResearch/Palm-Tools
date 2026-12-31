@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -35,14 +36,14 @@ const [
   readAgentFile('account-devices.js'),
   readAgentFile('bot-profile.js'),
   readAgentFile('bot-status.js'),
-  readAgentFile('pa-cockpit.js'),
+  readSection('pa-cockpit.js'),
   readAgentFile('workspace-sidebar.js'),
   readAgentFile('integration-hub.js'),
   readAgentFile('mentions.js'),
   readAgentFile('worktrees-page.js'),
   readAgentFile('subagents-pill.js'),
   readAgentFile('session-appearance.js'),
-  readAgentFile('styles.js'),
+  readSection('styles.js'),
   readFile(new URL('../packages/chat/usage-island.css', import.meta.url), 'utf8'),
   readFile(new URL('../packages/chat/client.js', import.meta.url), 'utf8'),
 ])

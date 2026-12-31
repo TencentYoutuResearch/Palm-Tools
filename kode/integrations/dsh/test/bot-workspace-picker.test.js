@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
@@ -49,7 +50,7 @@ test('workspace picker keeps associations first when sorting by name, activity o
 })
 
 test('workspace settings constrain the default selector and start scrolling at the first group', async () => {
-  const styles = await readFile(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  const styles = readSection('styles.js')
   assert.match(styles, /\.kode-bot-settings \.kode-bot-default-workspace\{display:grid;grid-template-columns:minmax\(0,1fr\) minmax\(0,min\(340px,50%\)\)/)
   assert.match(styles, /@container \(max-width:480px\)\{\.kode-bot-settings \.kode-bot-default-workspace\{grid-template-columns:minmax\(0,1fr\)/)
   assert.match(styles, /\.kode-bot-default-workspace-control \.kode-field-select>span\{overflow:hidden;text-overflow:ellipsis;white-space:nowrap/)

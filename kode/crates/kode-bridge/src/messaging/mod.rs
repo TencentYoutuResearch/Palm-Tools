@@ -98,6 +98,7 @@ pub struct Peer {
 }
 
 pub struct Hub {
+    pa_usage: parking_lot::Mutex<Option<pa_local::UsageWindow>>,
     git_changed: Arc<tokio::sync::Notify>,
     document_sync: tokio::sync::Mutex<()>,
     reflection_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
@@ -219,6 +220,7 @@ impl Hub {
         let peers = peers::load(&store, &config)?;
         let mcp_broker = mcp_auth_broker::McpAuthBroker::open_for_hub(&home, &config.database);
         let hub = Arc::new(Self {
+            pa_usage: Default::default(),
             git_changed: Default::default(),
             document_sync: Default::default(),
             reflection_lock: Default::default(),

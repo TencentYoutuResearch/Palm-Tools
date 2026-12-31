@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -40,7 +41,7 @@ test('activity action copy has eight-language coverage', () => {
 })
 
 test('saving the single autonomy control derives the legacy drive level', async () => {
-  const source = readFileSync(new URL('../src/agent-client/pa-cockpit.js', import.meta.url), 'utf8')
+  const source = readSection('pa-cockpit.js')
   const save = source.slice(source.indexOf('async function savePolicy()'), source.indexOf('async function saveFile()'))
   const module = `export async function submit(config, paRequest) {
     const syncConfigState = () => {}, setNotice = () => {}, kodeT = k => k

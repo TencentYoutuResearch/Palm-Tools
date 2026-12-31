@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 /** Regression suite for Settings IA V2 (Q1 pinnable import, Q2 merged Sessions & Worktrees, Q3 3-group nav, Q4 Path 1A DSH drill-down). */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -459,7 +460,7 @@ test('Q3 & Q4: wrapSlot(sidebar.settings) renders 3-group rail, hides account/mo
 test('Chromium visual layout: Settings IA V2 left rail has zero overflow/truncation in dark/light & zh/en and drill-down tabs switch cleanly', async t => {
   const chrome = resolveChrome()
   if (!chrome) { t.skip('headless Chrome unavailable'); return }
-  const stylesSrc = await readFile(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  const stylesSrc = readSection('styles.js')
   const cssStart = stylesSrc.indexOf('style.textContent = `')
   const cssEnd = stylesSrc.lastIndexOf('`')
   const css = stylesSrc.slice(cssStart + 'style.textContent = `'.length, cssEnd)

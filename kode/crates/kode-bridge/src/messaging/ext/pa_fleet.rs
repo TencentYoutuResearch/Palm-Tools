@@ -117,13 +117,12 @@ fn performance(stats: &role_eval::FleetStats, bot_id: &str) -> Value {
     })
 }
 
-fn local_partner(
+/// Shared PA-only fields. The catalog projects the richer fleet rows into
+/// its original flat arrays of workspace paths and role identifiers.
+pub(super) fn partner_portrait(
     hub: &Hub,
     bot: &bots::Bot,
-    root: &std::path::Path,
     profile: Option<&kode_relay_protocol::PaCognitiveProfile>,
-    summary: Option<&PaPartnerSummary>,
-    eval: &role_eval::FleetStats,
     sessions: &[Value],
 ) -> Value {
     let visible = |path: &str| {
@@ -145,7 +144,6 @@ fn local_partner(
         "id": bot.id,
         "name": bot.name,
         "tagline": bot.tagline.as_deref().map(|t| take(t, 120)).unwrap_or_default(),
-        "persona_summary": persona_summary(bot, root),
         "workspaces": workspaces,
         "skills": bot.skills.iter().map(|skill| json!({
             "slug": skill.slug,
@@ -153,23 +151,43 @@ fn local_partner(
         })).collect::<Vec<_>>(),
         "connectors": partner_connectors(hub, &bot.id),
         "delegation": delegation(bot),
+        "messaging_node_id": hub.node_id(),
         "main_session": {
             "online": main.is_some(),
-            "session_id": main.and_then(|dto| dto["messaging_session_id"].as_str())
-                .or_else(|| summary.and_then(|s| s.main_session_id.as_deref())),
+            "session_id": main.and_then(|dto| dto["messaging_session_id"].as_str()),
             "backend_key": bot.backend_key,
             "model": bot.model, "reasoning_effort": bot.reasoning_effort,
         },
-        "load": {
-            "busy_tasks": summary.map(|s| s.busy_tasks).unwrap_or_default(),
-            "open_tasks": open_tasks.len(),
-            "status": summary.map(|s| s.status.as_str()).unwrap_or("available"),
-        },
-        "performance": performance(eval, &bot.id),
-        "messaging_node_id": hub.node_id(),
-        "online": true,
-        "profile_complete": true,
+        "open_tasks": open_tasks.len(),
     })
+}
+
+fn local_partner(
+    hub: &Hub,
+    bot: &bots::Bot,
+    root: &std::path::Path,
+    profile: Option<&kode_relay_protocol::PaCognitiveProfile>,
+    summary: Option<&PaPartnerSummary>,
+    eval: &role_eval::FleetStats,
+    sessions: &[Value],
+) -> Value {
+    let mut row = partner_portrait(hub, bot, profile, sessions);
+    if row["main_session"]["session_id"].is_null() {
+        row["main_session"]["session_id"] = json!(summary.and_then(|s| s.main_session_id.as_deref()));
+    }
+    row["persona_summary"] = json!(persona_summary(bot, root));
+    row["load"] = json!({
+        "busy_tasks": summary.map(|s| s.busy_tasks).unwrap_or_default(),
+        "open_tasks": row["open_tasks"].take(),
+        "status": summary.map(|s| s.status.as_str()).unwrap_or("available"),
+    });
+    row.as_object_mut().unwrap().remove("open_tasks");
+    row["performance"] = performance(eval, &bot.id);
+    row["online"] = json!(true);
+    row["profile_complete"] = json!(true);
+    row["quota_pressure"] = json!(summary.and_then(|s| s.quota_pressure));
+    row["degraded"] = json!(summary.is_some_and(|s| s.degraded));
+    row
 }
 
 fn remote_partner(summary: &PaPartnerSummary, device: &DeviceStateSummary, eval: &role_eval::FleetStats) -> Value {
@@ -188,6 +206,8 @@ fn remote_partner(summary: &PaPartnerSummary, device: &DeviceStateSummary, eval:
         "performance": performance(eval, &summary.bot_id),
         "messaging_node_id": summary.messaging_node_id.as_deref().unwrap_or(&device.device_id),
         "online": device.online,
+        "quota_pressure": summary.quota_pressure,
+        "degraded": summary.degraded,
         "profile_complete": false,
     })
 }
@@ -298,6 +318,7 @@ pub(super) async fn snapshot(
         async { if include_models { model_catalog(ctx).await } else { Value::Null } },
         async { if include_quota { quota_catalog().await } else { Value::Null } },
     );
+    let mut cold = super::pa_dispatch::cold_intents_by_bot(hub);
     let mut degraded = Vec::new();
     for (kind, routes) in [("bot", &eval.partners), ("role", &eval.roles)] {
         for edge in routes.iter().filter(|r|r.degradation.is_some()) {
@@ -335,7 +356,7 @@ pub(super) async fn snapshot(
         // Offline cold-start intents waiting for a remote node to come back.
         "cold_intents": partners.iter()
             .filter_map(|row| row["id"].as_str())
-            .flat_map(|id| super::pa_dispatch::take_cold_intents(hub, id))
+            .flat_map(|id| cold.remove(id).unwrap_or_default())
             .collect::<Vec<_>>(),
     }))
 }

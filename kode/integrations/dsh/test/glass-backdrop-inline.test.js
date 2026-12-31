@@ -3,9 +3,10 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { inflateSync } from 'node:zlib'
 import { createGlassBackdrop } from '../src/glass-backdrop.js'
+import { readSection } from '../scripts/client-section.js'
 import { launchHeadlessChrome } from './headless-chrome.js'
 
-const stylesSource = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const stylesSource = readSection('styles.js')
 const sessionAppearanceSource = readFileSync(new URL('../src/agent-client/session-appearance.js', import.meta.url), 'utf8')
 
 function extractFullStylesCss() {
@@ -696,4 +697,64 @@ test('Perf behavioral guards: rAF sidebar sync batching, ResizeObserver tier-onl
   setBodySceneMotionActive(ownerA, false, motionDoc)
   for (const cb of [...motionRafs.values()]) { motionRafs.clear(); cb() }
   assert.equal(bodyAttrs.has('data-kode-scene-motion'), false, 'abnormal detach still removes ownerB so body attribute clears cleanly')
+
+  // 5. glass-backdrop multi-controller body owner Set/Map & [data-chat-aside] switch disconnect
+  const sharedBodyAttrs = new Map()
+  const sharedBodyStyle = new Map()
+  const sharedBody = {
+    style: {
+      setProperty: (k, v) => sharedBodyStyle.set(k, v),
+      removeProperty: k => sharedBodyStyle.delete(k),
+      getPropertyValue: k => sharedBodyStyle.get(k) ?? '',
+    },
+    setAttribute: (k, v) => sharedBodyAttrs.set(k, v),
+    removeAttribute: k => sharedBodyAttrs.delete(k),
+    getAttribute: k => sharedBodyAttrs.get(k) ?? null,
+  }
+  const asideObsLog = []
+  class FakeMo {
+    constructor(cb) { this.cb = cb; this.targets = []; this.disconnects = 0; asideObsLog.push(this) }
+    observe(target) { this.targets.push(target) }
+    disconnect() { this.disconnects++ }
+  }
+  let currentAside = { id: 'aside-1' }
+  const makeFakeRoot = () => ({
+    ownerDocument: { body: sharedBody, defaultView: { MutationObserver: FakeMo, addEventListener() {}, removeEventListener() {} }, querySelector: () => null, querySelectorAll: () => [] },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 800 }),
+    setAttribute() {},
+    removeAttribute() {},
+    querySelector: sel => (sel === '[data-chat-aside]' ? currentAside : null),
+    closest: () => null,
+  })
+  let blobSeq = 0
+  const gbMulti = createGlassBackdrop({
+    URL: { createObjectURL: () => `blob:multi-${++blobSeq}`, revokeObjectURL() {} },
+    createCanvas: (w, h) => ({
+      width: w, height: h,
+      getContext: () => ({ filter: 'none', drawImage() {} }),
+      toBlob: cb => cb({ size: 16 }),
+    }),
+  })
+  const ctrlA = gbMulti.createController({ root: makeFakeRoot() })
+  const ctrlB = gbMulti.createController({ root: makeFakeRoot() })
+  ctrlA.installObservers(() => null)
+  assert.equal(asideObsLog.at(-1).targets.at(-1), currentAside, 'observes initial [data-chat-aside]')
+  const aside1 = currentAside
+  currentAside = { id: 'aside-2' }
+  ctrlA.syncPanels()
+  const asideMo = asideObsLog.find(o => o.targets.includes(aside1))
+  assert.ok(asideMo.disconnects >= 1, 'switching [data-chat-aside] explicitly disconnects previous observer target')
+  assert.equal(asideMo.targets.at(-1), currentAside, 'observes replacement [data-chat-aside]')
+  await ctrlA.captureFromSource({ width: 800, height: 600 })
+  await ctrlB.captureFromSource({ width: 800, height: 600 })
+  assert.equal(sharedBodyAttrs.get('data-kode-scene-glass'), 'snapshot')
+  assert.match(sharedBodyStyle.get('--kode-glass-blurred-poster'), /blob:multi-2/)
+  // Disposing ctrlA while ctrlB is active must NOT clear body glass attributes
+  ctrlA.dispose()
+  assert.equal(sharedBodyAttrs.get('data-kode-scene-glass'), 'snapshot', 'disposing older controller keeps active newer controller body glass')
+  assert.match(sharedBodyStyle.get('--kode-glass-blurred-poster'), /blob:multi-2/)
+  // Disposing last active controller clears body glass attributes cleanly
+  ctrlB.dispose()
+  assert.equal(sharedBodyAttrs.has('data-kode-scene-glass'), false, 'disposing last active controller clears body glass attribute')
+  assert.equal(sharedBodyStyle.has('--kode-glass-blurred-poster'), false)
 })

@@ -116,7 +116,7 @@ async function buildPayload(local, { signal, run, dshVersion }) {
   const bundle = join(local, 'bundle')
   await mkdir(join(bundle, 'plugin'), { recursive: true })
   const sourceArchive = join(local, 'plugin.tar.gz')
-  await run('tar', ['-czf', sourceArchive, ...tarCreateFlags, '--exclude=node_modules', '--exclude=assets/remote', '-C', pluginRoot, 'package.json', 'src', 'assets', 'packages', 'locale', 'scripts/build-remote.js', 'scripts/build-agent-client.js', 'scripts/i18n-table.js', 'scripts/repair-inbox-history.py', 'cordis.patch.yml', 'cordis.remote.patch.yml', 'README.md'], { signal, env: tarCreateEnv })
+  await run('tar', ['-czf', sourceArchive, ...tarCreateFlags, '--exclude=node_modules', '--exclude=assets/remote', '-C', pluginRoot, 'package.json', 'src', 'assets', 'packages', 'locale', 'scripts/build-remote.js', 'scripts/build-agent-client.js', 'scripts/client-section.js', 'scripts/i18n-table.js', 'scripts/repair-inbox-history.py', 'cordis.patch.yml', 'cordis.remote.patch.yml', 'README.md'], { signal, env: tarCreateEnv })
   await run('tar', ['-xzf', sourceArchive, '-C', join(bundle, 'plugin')], { signal })
   await buildAgentClient(join(bundle, 'plugin/lib'))
   const manifestPath = join(bundle, 'plugin/package.json'), manifest = JSON.parse(await readFile(manifestPath, 'utf8'))

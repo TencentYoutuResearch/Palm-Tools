@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -5,7 +6,7 @@ import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 
 const botProfileSource = readFileSync(new URL('../src/agent-client/bot-profile.js', import.meta.url), 'utf8')
 const statusSource = readFileSync(new URL('../src/agent-client/bot-status.js', import.meta.url), 'utf8')
-const stylesSource = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const stylesSource = readSection('styles.js')
 
 const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
 const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m)) : key
@@ -226,7 +227,7 @@ test('Scheme B component contract: wide single-slot Pending > Unread, inline pin
   assert.equal(findAll(lines[2], n => n.props?.className === 'kode-pin-inline').length, 0, 'unpinned b3 renders no inline micro-pin')
   assert.equal(findAll(lines[2], n => n.props?.className?.includes?.('kode-bot-pin') && n.type === 'button')[0]?.props['aria-pressed'], false)
 
-  const pa = readFileSync(new URL('../src/agent-client/pa-cockpit.js', import.meta.url), 'utf8')
+  const pa = readSection('pa-cockpit.js')
   const panelSelected = new Function(...scopeKeys, pa.slice(pa.indexOf('  function usePaPanelSelected('), pa.indexOf('  function PaSidebarCard(')) + '\nreturn usePaPanelSelected')(...scopeKeys.map(k => scope[k]))
   for (activePanelId of [null, 'kode-pa', 'kode-hub', 'kode-memory', 'kode-worktrees', 'kode-activity', null]) {
     const wide = scope.BotsNest({ data: { bots: currentBots }, watches: currentWatches, statuses: currentStatuses, catalogById: {} })

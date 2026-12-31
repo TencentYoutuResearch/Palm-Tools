@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -7,7 +8,7 @@ import test from 'node:test'
 import { promisify } from 'node:util'
 import { headlessArgs, resolveChrome } from './headless-chrome.js'
 
-const source = await readFile(new URL('../src/agent-client/pa-cockpit.js', import.meta.url), 'utf8')
+const source = readSection('pa-cockpit.js')
 const partnerSource = await readFile(new URL('../src/agent-client/pa-partner.js', import.meta.url), 'utf8')
 const apiSource = await readFile(new URL('../src/pa-api.js', import.meta.url), 'utf8')
 const messagesTable = JSON.parse(await readFile(new URL('../locale/table/messages.json', import.meta.url), 'utf8'))
@@ -836,7 +837,7 @@ test('isPaConversationSession restricts privacy controls strictly to PA sessions
 })
 
 test('PA privacy SessionPanelRow and topbar incognito button align icon, label, and switch with sibling SessionPanelRow geometry', { skip: !chrome }, async () => {
-  const stylesFile = await readFile(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  const stylesFile = readSection('styles.js')
   const stylesCss = stylesFile.slice(stylesFile.indexOf('style.textContent = `') + 'style.textContent = `'.length, stylesFile.lastIndexOf('`'))
   const dir = await mkdtemp(join(tmpdir(), 'kode-pa-privacy-align-'))
   try {
@@ -1188,4 +1189,15 @@ test('relay peers use the configured PA avatar for runtime aliases and remote PA
     assert.equal(result.kind, 'bot')
     assert.equal(result.bot.avatar, paSummary.config.avatar)
   }
+})
+
+test('PA transport confines private messages to the temporary PTY and preserves remote routing', async () => {
+  const send = new Function('paRequest', source.slice(source.indexOf('  function buildPaMessageRequest'), source.indexOf('  function buildPaRuntimeUpdateRequest'))
+    + source.slice(source.indexOf('  function sendPaSessionMessage'), source.indexOf('  function usePaSessionStream'))
+    + 'return sendPaSessionMessage')((path, options) => ({ path, ...options }))
+  const input = { text: 'hello', mode: 'queue', attachments: [], targetDeviceId: 'remote', clientMsgId: 'id' }
+  assert.deepEqual(send('77', input), {
+    path: '/incognito/77/messages', method: 'POST', body: { text: 'hello', mode: 'queue', attachments: [] },
+  })
+  assert.equal(send('', input).body.target_device_id, 'remote')
 })

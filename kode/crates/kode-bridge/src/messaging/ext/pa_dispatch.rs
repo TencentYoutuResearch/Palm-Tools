@@ -414,12 +414,14 @@ pub(super) fn queue_cold_intent(hub: &Hub, idempotency_key: &str, intent: &Value
         .map_err(|e| Error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
-pub(super) fn take_cold_intents(hub: &Hub, bot_id: &str) -> Vec<Value> {
-    let Ok(entries) = hub.ext.store.states_with_prefix("pa-cold-intent:") else { return Vec::new() };
-    entries.into_iter().filter(|(_, value)| value["bot_id"] == bot_id).map(|(key, mut value)| {
+pub(super) fn cold_intents_by_bot(hub: &Hub) -> std::collections::BTreeMap<String, Vec<Value>> {
+    let mut grouped = std::collections::BTreeMap::<String, Vec<Value>>::new();
+    for (key, mut value) in hub.ext.store.states_with_prefix("pa-cold-intent:").unwrap_or_default() {
+        let Some(id) = value["bot_id"].as_str().map(str::to_owned) else { continue };
         value["key"] = json!(key);
-        value
-    }).collect()
+        grouped.entry(id).or_default().push(value);
+    }
+    grouped
 }
 
 #[cfg(test)]
@@ -579,15 +581,20 @@ mod tests {
             "message":"Cold-start this partner", "idempotency_key":"cold-1"});
         queue_cold_intent(&hub, "cold-1", &intent).unwrap();
         assert_eq!(hub.ext.store.state(&cold_intent_key("cold-1")).unwrap().unwrap()["bot_id"], "bot_remote");
-        assert_eq!(take_cold_intents(&hub, "bot_remote").len(), 1);
-        assert!(take_cold_intents(&hub, "bot_other").is_empty());
+        assert_eq!(cold_intents_by_bot(&hub)["bot_remote"].len(), 1);
+        queue_cold_intent(&hub, "cold-2", &json!({"bot_id":"bot_other"})).unwrap();
+        queue_cold_intent(&hub, "cold-3", &intent).unwrap();
+        let groups = cold_intents_by_bot(&hub);
+        assert_eq!(groups["bot_other"][0]["key"], cold_intent_key("cold-2"));
+        assert_eq!(groups["bot_remote"].len(), 2);
+        assert!(groups["bot_remote"].iter().all(|value| value["bot_id"] == "bot_remote"));
         let target = kode_relay_protocol::PaPartnerSummary {
             bot_id: "bot_remote".into(), messaging_node_id: Some("remote-node".into()), ..Default::default()
         };
         let (task, _) = board_task(&hub, &intent, &target).unwrap();
         let id = task["task_id"].as_str().unwrap();
         assert_eq!(hub.ext.store.task(id).unwrap().unwrap().bot, "bot_remote");
-        assert_eq!(take_cold_intents(&hub, "bot_remote").len(), 1);
+        assert_eq!(cold_intents_by_bot(&hub)["bot_remote"].len(), 2);
     }
 
     #[test]

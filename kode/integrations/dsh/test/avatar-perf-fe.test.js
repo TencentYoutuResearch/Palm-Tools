@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import { parseSessionIntentTitle } from '../src/session-intent.js'
 /** Regression tests for FE avatar & background performance optimizations (P0-3, P0-4, P1-6, P2-8):
  * 1. P0-3: Stable subscribe callbacks in useAvatarStatus / useBotAvatarStatus / useCurrentSessionId / useBotsData / useBots;
@@ -17,9 +18,9 @@ import { readFile } from 'node:fs/promises'
 const appearanceSource = await readFile(new URL('../src/agent-client/session-appearance.js', import.meta.url), 'utf8')
 const botProfileSource = await readFile(new URL('../src/agent-client/bot-profile.js', import.meta.url), 'utf8')
 const modelSource = await readFile(new URL('../src/agent-client/agent-appearance-and-model.js', import.meta.url), 'utf8')
-const paSource = await readFile(new URL('../src/agent-client/pa-cockpit.js', import.meta.url), 'utf8')
+const paSource = readSection('pa-cockpit.js')
 const subagentsSource = await readFile(new URL('../src/agent-client/subagents-pill.js', import.meta.url), 'utf8')
-const stylesSource = await readFile(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const stylesSource = readSection('styles.js')
 const sidebarSource = await readFile(new URL('../src/agent-client/workspace-sidebar.js', import.meta.url), 'utf8')
 const panelSource = await readFile(new URL('../src/agent-client/session-panel.js', import.meta.url), 'utf8')
 const messagingSource = await readFile(new URL('../src/agent-client/session-messaging.js', import.meta.url), 'utf8')

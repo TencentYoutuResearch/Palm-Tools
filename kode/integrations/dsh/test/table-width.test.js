@@ -1,3 +1,4 @@
+import { readSection } from '../scripts/client-section.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -8,7 +9,7 @@ import { readFileSync } from 'node:fs'
 // body text. Both the generated Chat client and the remote conversation view
 // are asserted so a rebuild or a stylesheet edit cannot reintroduce it.
 const chat = readFileSync(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
-const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const styles = readSection('styles.js')
 const stylesheet = name => JSON.parse(new RegExp(`(?<=const ${name} = )"[^\\n]+(?=;\\n)`).exec(chat)[0])
 
 test('the Chat markdown table frame aligns with the body column instead of breaking out', () => {

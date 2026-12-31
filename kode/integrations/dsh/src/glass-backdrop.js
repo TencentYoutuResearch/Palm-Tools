@@ -243,7 +243,37 @@ export function createGlassBackdrop(env = {}) {
     return updates.length
   }
 
-  let activeBodyOwner = null
+  // Track active controllers per body in recency order so disposing one controller never clears another live controller's body attributes.
+  const activeBodyOwners = new Map()
+
+  function writeBodyGlass(targetBody, mode, { objectUrl = null, posterUrl = null } = {}) {
+    if (!targetBody) return
+    if (mode === 'snapshot' && objectUrl) {
+      targetBody.style?.setProperty?.('--kode-glass-blurred-poster', `url(${JSON.stringify(objectUrl)})`)
+      targetBody.style?.removeProperty?.('--kode-glass-fallback-poster')
+      targetBody.setAttribute?.('data-kode-scene-glass', 'snapshot')
+      return
+    }
+    targetBody.style?.removeProperty?.('--kode-glass-blurred-poster')
+    if (mode === 'fallback') {
+      if (posterUrl) targetBody.style?.setProperty?.('--kode-glass-fallback-poster', `url(${JSON.stringify(posterUrl)})`)
+      else targetBody.style?.removeProperty?.('--kode-glass-fallback-poster')
+      targetBody.setAttribute?.('data-kode-scene-glass', 'fallback')
+    } else {
+      targetBody.style?.removeProperty?.('--kode-glass-fallback-poster')
+      targetBody.style?.removeProperty?.('--kode-gp-vw')
+      targetBody.style?.removeProperty?.('--kode-gp-vh')
+      targetBody.removeAttribute?.('data-kode-scene-glass')
+    }
+  }
+
+  function latestActiveOwnerForBody(targetBody) {
+    let latest = null
+    for (const entry of activeBodyOwners.values()) {
+      if (entry.body === targetBody) latest = entry
+    }
+    return latest
+  }
 
   function createController({
     root,
@@ -262,6 +292,7 @@ export function createGlassBackdrop(env = {}) {
     let resizeTimer = 0
     let resizeObserver = null
     let mutationObserver = null
+    let asideObserver = null
     let observedNodes = new Set()
     let observedAside = null
     let onWindowResize = null
@@ -280,36 +311,40 @@ export function createGlassBackdrop(env = {}) {
 
     function applyBodyMode(mode, { objectUrl = null, posterUrl = null } = {}) {
       currentMode = mode
-      activeBodyOwner = ownerToken
-      if (mode === 'snapshot' && objectUrl) {
-        body?.style?.setProperty?.('--kode-glass-blurred-poster', `url(${JSON.stringify(objectUrl)})`)
-        body?.style?.removeProperty?.('--kode-glass-fallback-poster')
-        body?.setAttribute?.('data-kode-scene-glass', 'snapshot')
-        root?.setAttribute?.('data-kode-scene-glass', 'snapshot')
+      if ((mode === 'snapshot' && objectUrl) || mode === 'fallback') {
+        activeBodyOwners.delete(ownerToken)
+        activeBodyOwners.set(ownerToken, { body, mode, objectUrl, posterUrl })
+        writeBodyGlass(body, mode, { objectUrl, posterUrl })
+        root?.setAttribute?.('data-kode-scene-glass', mode)
         return
       }
-      body?.style?.removeProperty?.('--kode-glass-blurred-poster')
-      if (mode === 'fallback') {
-        if (posterUrl) body?.style?.setProperty?.('--kode-glass-fallback-poster', `url(${JSON.stringify(posterUrl)})`)
-        else body?.style?.removeProperty?.('--kode-glass-fallback-poster')
-        body?.setAttribute?.('data-kode-scene-glass', 'fallback')
-        root?.setAttribute?.('data-kode-scene-glass', 'fallback')
+      activeBodyOwners.delete(ownerToken)
+      root?.removeAttribute?.('data-kode-scene-glass')
+      const remaining = latestActiveOwnerForBody(body)
+      if (remaining) {
+        writeBodyGlass(body, remaining.mode, remaining)
       } else {
-        body?.style?.removeProperty?.('--kode-glass-fallback-poster')
-        body?.removeAttribute?.('data-kode-scene-glass')
-        root?.removeAttribute?.('data-kode-scene-glass')
+        writeBodyGlass(body, 'idle')
       }
     }
 
     function observeAsideContainer() {
-      if (!mutationObserver || !root) return
+      if (!root) return
       const aside = root.querySelector?.('[data-chat-aside]') ?? null
-      if (aside && aside !== observedAside) {
-        observedAside = aside
-        try {
-          mutationObserver.observe(aside, { childList: true, subtree: true })
-        } catch {}
+      if (aside === observedAside) return
+      asideObserver?.disconnect?.()
+      observedAside = aside
+      if (!aside) return
+      const MO = win?.MutationObserver ?? (typeof MutationObserver === 'function' ? MutationObserver : null)
+      if (typeof MO !== 'function') return
+      if (!asideObserver) {
+        asideObserver = new MO(() => {
+          scheduleSyncPanels()
+        })
       }
+      try {
+        asideObserver.observe(aside, { childList: true, subtree: true })
+      } catch {}
     }
 
     function syncPanels() {
@@ -496,6 +531,8 @@ export function createGlassBackdrop(env = {}) {
       observedNodes.clear()
       mutationObserver?.disconnect?.()
       mutationObserver = null
+      asideObserver?.disconnect?.()
+      asideObserver = null
       observedAside = null
       if (onWindowResize && win && typeof win.removeEventListener === 'function') {
         win.removeEventListener('resize', onWindowResize)
@@ -503,13 +540,14 @@ export function createGlassBackdrop(env = {}) {
       onWindowResize = null
       revokeCurrent()
       root?.removeAttribute?.('data-kode-scene-glass')
-      if (activeBodyOwner === ownerToken) {
-        activeBodyOwner = null
-        body?.style?.removeProperty?.('--kode-glass-blurred-poster')
-        body?.style?.removeProperty?.('--kode-glass-fallback-poster')
-        body?.style?.removeProperty?.('--kode-gp-vw')
-        body?.style?.removeProperty?.('--kode-gp-vh')
-        body?.removeAttribute?.('data-kode-scene-glass')
+      const hadOwner = activeBodyOwners.delete(ownerToken)
+      if (hadOwner) {
+        const remaining = latestActiveOwnerForBody(body)
+        if (remaining) {
+          writeBodyGlass(body, remaining.mode, remaining)
+        } else {
+          writeBodyGlass(body, 'idle')
+        }
       }
     }
 
