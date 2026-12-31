@@ -5,6 +5,7 @@ edition.workspace = true
 description = "Headless kode remote bridge server without Tauri/WebKit"
 
 [dependencies]
+tower = { version = "0.5", features = ["util"] }
 unicode-segmentation = "1.13"
 unicode-width = "0.2"
 toml_edit = "0.22"

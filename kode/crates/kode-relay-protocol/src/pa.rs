@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const CAPABILITY_PA_GLOBAL: &str = "pa.global";
+pub const FEATURE_PA_MOBILE_PROXY: &str = "pa.mobile-proxy.v1";
+pub const SETUP_KIND_PA_MOBILE: &str = "pa.mobile";
 pub const FEATURE_PA_HOST: &str = "pa.host.v1";
 pub const FEATURE_PA_ACTIVITY_SYNC: &str = "pa.activity-sync.v1";
 pub const FEATURE_PA_GIT:&str="pa.git.v1";

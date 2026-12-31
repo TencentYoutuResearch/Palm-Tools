@@ -1024,6 +1024,7 @@ async fn sweep_trims_the_oldest_events_once_the_database_exceeds_its_budget() {
 /// Where a client exercises a declared capability.
 fn capability_route(capability: &str) -> (reqwest::Method, &'static str) {
     match capability {
+        kode_relay_protocol::FEATURE_PA_MOBILE_PROXY => (reqwest::Method::GET, "/api/v1/pa/state"),
         kode_relay_protocol::FEATURE_PA_GIT => (reqwest::Method::GET,"/api/v1/pa/git"),
         kode_relay_protocol::FEATURE_PA_CONFIG => (reqwest::Method::GET,"/api/v1/pa/config"),
         kode_relay_protocol::FEATURE_PA_REFLECTIONS => (reqwest::Method::GET,"/api/v1/pa/reflections"),
@@ -1101,4 +1102,110 @@ async fn healthz_declares_capabilities_whose_routes_exist() {
         .await
         .unwrap();
     assert_eq!(alias["capabilities"], json!(CAPABILITIES));
+}
+
+#[tokio::test]
+async fn paired_pa_routes_preserve_method_query_body_and_response() {
+    use reqwest::Method;
+    let h = Harness::new().await;
+    let claim = h.pair(json!(["sessions.send"]), "PA phone").await;
+    let mut agent = h.agent().await;
+    agent.send(Message::Text(json!({
+        "type":"hello", "boot_id":"boot", "sessions":[],
+        "capabilities":[kode_relay_protocol::FEATURE_PA_MOBILE_PROXY],
+    }).to_string())).await.unwrap();
+    let cloud_session_id = {
+        let mut db = h.state.inner.db.lock();
+        let tx = db.transaction().unwrap();
+        let (id, _, _) = upsert_session_tx(&tx, &h.device_id, "boot", 480, json!({"id":480})).unwrap();
+        tx.commit().unwrap();
+        id
+    };
+    // Wait for the server to record the capability before making HTTP requests.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if h.state.inner.agents.lock()[&h.device_id].capabilities
+                .iter().any(|cap| cap == kode_relay_protocol::FEATURE_PA_MOBILE_PROXY)
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+
+    for (method, path, body, legacy, status) in [
+        (Method::GET, "/api/v1/pa/state", None, false, 200),
+        (Method::GET, "/api/v1/pa/document-sync", None, false, 200),
+        (Method::POST, "/api/v1/pa/document-sync", Some(json!({"git":{"version":7}})), false, 200),
+        (Method::PUT, "/api/v1/pa/runtime", Some(json!({"backend_key":"codex"})), false, 409),
+        (Method::GET, "/api/v1/pa/proposals?status=all", None, false, 200),
+        (Method::POST, "/api/v1/pa/messages", Some(json!({"text":"hi","client_msg_id":"one"})), false, 202),
+        (Method::DELETE, "/api/v1/pa/profile/episodes/one", None, false, 200),
+        (Method::GET, "/api/v1/activity?status=pending&limit=50", None, false, 200),
+        (Method::GET, "/api/v1/pa/config", None, true, 200),
+        (Method::PUT, "/api/v1/pa/git", Some(json!({"branch":"main"})), true, 200),
+        (Method::GET, "/api/v1/pa/reflections", None, true, 200),
+    ] {
+        let request = Harness::client().request(method.clone(), h.url(path)).bearer_auth(token(&claim));
+        let request = if let Some(body) = &body { request.json(body) } else { request };
+        let response = tokio::spawn(request.send());
+        let frame = next_setup(&mut agent).await;
+        if legacy {
+            assert_eq!(frame["kind"], "pa.documents");
+            assert_eq!(frame["payload"]["path"], path.trim_start_matches("/api/v1/pa/"));
+            assert_eq!(frame["payload"]["body"], body.unwrap_or(json!({})));
+        } else {
+            assert_eq!(frame["kind"], kode_relay_protocol::SETUP_KIND_PA_MOBILE);
+            assert_eq!(frame["payload"]["uri"], path);
+            assert_eq!(frame["payload"]["body"], body.unwrap_or(Value::Null));
+        }
+        assert_eq!(frame["payload"]["method"], method.as_str());
+        let mut reply = json!({"fixture":path,"version":7});
+        if path == "/api/v1/pa/state" {
+            reply["pa_state"] = json!({"active_session_cursor":"480", "name":"Kira"});
+        }
+        agent.send(Message::Text(json!({
+            "type":"setup.result", "request_id":frame["request_id"],
+            "boot_id":"boot", "status":status, "body":reply,
+        }).to_string())).await.unwrap();
+        let response = response.await.unwrap().unwrap();
+        assert_eq!(response.status().as_u16(), status);
+        if path == "/api/v1/pa/state" {
+            reply["pa_state"]["active_session_cursor"] = json!(cloud_session_id.to_string());
+        }
+        assert_eq!(response.json::<Value>().await.unwrap(), reply);
+    }
+}
+
+#[tokio::test]
+async fn paired_pa_routes_refuse_unbound_offline_and_legacy_desktops() {
+    let h = Harness::new().await;
+    let claim = h.pair(json!(["sessions.send"]), "PA phone").await;
+    let reader = h.pair(json!(["sessions.content.read"]), "Reader").await;
+    h.insert_binding("desktop-monitor-test", "monitor-token", &["sessions.send", "workers.monitor"], Some(now_ms() as i64 + 60_000));
+    let client = Harness::client();
+    let other: Value = client.post(h.url("/api/v1/devices/register"))
+        .json(&json!({"installation_id":"another","name":"Other Mac"}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let other_id = other["device_id"].as_str().unwrap();
+    for path in ["/api/v1/pa/state", "/api/v1/pa/document-sync"] {
+        let url = h.url(path);
+        assert_eq!(client.get(&url).send().await.unwrap().status(), 401);
+        assert_eq!(client.get(&url).bearer_auth(token(&reader)).send().await.unwrap().status(), 403);
+        for bearer in [token(&claim), "monitor-token"] {
+            let response = client.get(&url).bearer_auth(bearer)
+                .header(kode_relay_protocol::NODE_HEADER, other_id)
+                .send().await.unwrap();
+            assert_eq!(response.status(), 403);
+        }
+        assert_eq!(client.get(&url).bearer_auth(token(&claim)).send().await.unwrap().status(), 409);
+    }
+    let _legacy = h.agent().await;
+    for path in ["/api/v1/pa/state", "/api/v1/pa/document-sync"] {
+        let response = client.get(h.url(path)).bearer_auth(token(&claim)).send().await.unwrap();
+        assert_eq!(response.status(), 501);
+        assert_eq!(response.json::<Value>().await.unwrap()["error"], "pa_unsupported");
+    }
+    assert_eq!(client.put(h.url("/api/v1/pa/document-sync")).bearer_auth(token(&claim))
+        .json(&json!({})).send().await.unwrap().status(), 405);
 }

@@ -340,7 +340,95 @@ pub async fn execute_partner_create(ctx: Arc<Ctx>, payload: Value) -> (u16, Valu
     execute_setup(ctx, "create_session", payload, true).await
 }
 
+// The dedicated router contains only the PA operations exposed to paired phones.
+async fn pa_mobile(ctx: Arc<Ctx>, payload: Value) -> (u16, Value) {
+    use axum::body::{to_bytes, Body};
+    use tower::ServiceExt;
+
+    let Some(method) = payload["method"].as_str() else {
+        return (400, json!({"error":"invalid_method"}));
+    };
+    let Some(uri) = payload["uri"].as_str().and_then(|uri| uri.parse::<axum::http::Uri>().ok())
+        .filter(|uri| uri.scheme().is_none() && uri.authority().is_none())
+    else {
+        return (400, json!({"error":"invalid_pa_path"}));
+    };
+    let Some(binding) = payload["binding_id"].as_str().filter(|id| !id.is_empty()) else {
+        return (403, json!({"error":"binding_required"}));
+    };
+    if uri.path() == "/api/v1/pa/document-sync" {
+        return match crate::messaging::pa_home::mobile_document_sync(&ctx, method, &payload["body"]) {
+            Ok(value) => (200, value),
+            Err(error) if error.0.is_server_error() => (503, json!({"error":"pa_unavailable"})),
+            Err(error) => (error.0.as_u16(), json!({"error":error.1})),
+        };
+    }
+    if uri.path() == "/api/v1/activity/act" && payload["body"]["action"] == "plugin_action" {
+        return (403, json!({"error":"unsupported_mobile_activity_action"}));
+    }
+    // Direct desktop incognito sessions and sessions started by other bindings
+    // are outside this binding's private conversation.
+    static PRIVATE_BINDINGS: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<u64, String>>> =
+        std::sync::LazyLock::new(Default::default);
+    let create_private = method == "POST" && uri.path() == "/api/v1/pa/incognito";
+    let private_id = if let Some(rest) = uri.path().strip_prefix("/api/v1/pa/incognito/") {
+        let id = rest.split('/').next().and_then(|id| id.parse::<u64>().ok());
+        if !id.is_some_and(|id| {
+            PRIVATE_BINDINGS.lock().get(&id).is_some_and(|owner| owner == binding)
+                && ctx.sessions.lock().contains_key(&id)
+        }) {
+            return (404, json!({"error":"private_session_not_found"}));
+        }
+        id
+    } else {
+        None
+    };
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {}", ctx.token))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(payload["body"].to_string()));
+    let Ok(request) = request else {
+        return (400, json!({"error":"invalid_pa_request"}));
+    };
+    let router = crate::pa_mobile_routes().layer(Extension(ctx.clone()));
+    let response = match router.oneshot(request).await {
+        Ok(response) => response,
+        Err(never) => match never {},
+    };
+    let status = response.status();
+    if status.is_server_error() {
+        return (503, json!({"error":"pa_unavailable"}));
+    }
+    let body = to_bytes(response.into_body(), 8 * 1024 * 1024).await.ok();
+    let value: Value = match body.as_deref().and_then(|bytes| serde_json::from_slice(bytes).ok()) {
+        Some(value) => value,
+        None if status == StatusCode::NO_CONTENT => Value::Null,
+        None if status.is_success() => return (502, json!({"error":"invalid_pa_response"})),
+        None => json!({"error":"invalid_pa_request"}),
+    };
+    if status.is_success() {
+        if create_private {
+            if let Some(id) = value["incognito_session_id"].as_str().and_then(|id| id.parse().ok()) {
+                let mut bindings = PRIVATE_BINDINGS.lock();
+                let sessions = ctx.sessions.lock();
+                bindings.retain(|id, _| sessions.contains_key(id));
+                bindings.insert(id, binding.to_owned());
+            }
+        } else if method == "DELETE" {
+            if let Some(id) = private_id {
+                PRIVATE_BINDINGS.lock().remove(&id);
+            }
+        }
+    }
+    (status.as_u16(), value)
+}
+
 async fn execute_setup(ctx: Arc<Ctx>, kind: &str, payload: Value, trusted_partner: bool) -> (u16, Value) {
+    if kind == kode_relay_protocol::SETUP_KIND_PA_MOBILE {
+        return pa_mobile(ctx, payload).await;
+    }
     if kind == "pa.documents" {
         return match crate::messaging::pa_home::request(
             ctx,
@@ -907,6 +995,22 @@ fn mobile_setup_bot_runtime_defaults_to_child_and_preserves_explicit_allowlist()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pa_mobile_router_disallows_unrelated_routes_and_unowned_private_sessions() {
+        let ctx = build_test_ctx(Config::default(), "pa-proxy-test".into());
+        for (method, uri, status) in [
+            ("GET", "/api/v1/sessions", 404),
+            ("PUT", "/api/v1/pa/state", 405),
+            ("DELETE", "/api/v1/pa/incognito/100", 404),
+        ] {
+            let (actual, body) = execute_hosted(
+                ctx.clone(), kode_relay_protocol::SETUP_KIND_PA_MOBILE,
+                json!({"method":method,"uri":uri,"binding_id":"phone"}),
+            ).await;
+            assert_eq!(actual, status, "{uri}: {body}");
+        }
+    }
 
     #[test]
     fn pa_setup_only_accepts_known_dsh_cli_profiles() {

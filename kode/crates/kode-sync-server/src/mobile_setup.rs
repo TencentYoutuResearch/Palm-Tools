@@ -296,11 +296,19 @@ pub(super) async fn dispatch_for_boot(
     state: &ServerState,
     headers: &HeaderMap,
     kind: &str,
-    payload: Value,
+    mut payload: Value,
     expected_boot: Option<&str>,
 ) -> Result<Reply, ApiError> {
     let creating = kind == "create_session";
     let auth = worker_auth_from_headers(state, headers, setup_scope(kind))?;
+    if kind == kode_relay_protocol::SETUP_KIND_PA_MOBILE {
+        // PA addresses the paired desktop's personal data, even when the
+        // caller can monitor other Workers.
+        if auth.bound_device_id != auth.worker_id || auth.binding_id.starts_with("desktop-monitor-") {
+            return Err(ApiError::Forbidden("PA requires a binding to this desktop".into()));
+        }
+        payload["binding_id"] = json!(auth.binding_id);
+    }
     let mut id = format!("setup_{}", Uuid::new_v4().simple());
     // A desktop monitor token can inspect and control a sibling Worker without
     // a mobile pairing. Wake that Worker before sending the setup frame so its
@@ -360,6 +368,11 @@ pub(super) async fn dispatch_for_boot(
     }
     let agent = agent
         .ok_or_else(|| ApiError::Conflict("Desktop is offline; connect it and retry".into()))?;
+    if kind == kode_relay_protocol::SETUP_KIND_PA_MOBILE
+        && !agent.capabilities.iter().any(|feature| feature == kode_relay_protocol::FEATURE_PA_MOBILE_PROXY)
+    {
+        return Ok((501, json!({"error":"pa_unsupported","detail":"Update the paired desktop to enable PA"})));
+    }
     let (tx, rx) = oneshot::channel();
     let pending_key = (auth.worker_id.clone(), id.clone());
     {
@@ -373,6 +386,7 @@ pub(super) async fn dispatch_for_boot(
         state: state.clone(),
         key: pending_key,
     };
+    let pa_uri = payload["uri"].as_str().map(str::to_owned);
     let frame = ServerFrame::SetupRequest {
         request_id: id.clone(),
         kind: kind.into(),
@@ -398,6 +412,12 @@ pub(super) async fn dispatch_for_boot(
         // A restarted desktop may have reused the same local session number.
         Ok(Ok((boot, _))) if expected_boot.is_some_and(|expected| expected != boot) => {
             (409, json!({"error":"desktop_restarted"}))
+        }
+        Ok(Ok((boot, (status, mut body)))) if kind == kode_relay_protocol::SETUP_KIND_PA_MOBILE => {
+            if (200..300).contains(&status) {
+                remap_pa_session_ids(state, &auth.worker_id, &boot, pa_uri.as_deref(), &mut body)?;
+            }
+            (status, body)
         }
         Ok(Ok((_, reply))) => reply,
         _ => (
@@ -721,4 +741,56 @@ pub(crate) async fn pa_documents(
         }),
     )
     .await
+}
+
+
+// PA chat feeds these bridge-local IDs into the sync server's ordinary
+// session and history APIs. Resolve them only within the answering desktop.
+fn remap_pa_session_ids(
+    state: &ServerState,
+    device: &str,
+    boot: &str,
+    uri: Option<&str>,
+    body: &mut Value,
+) -> Result<(), ApiError> {
+    let fields: &[&str] = match uri.and_then(|uri| uri.split('?').next()) {
+        Some("/api/v1/pa/state") => &["/pa_state/active_session_cursor"],
+        Some("/api/v1/pa/messages") => &["/session_id", "/session/id"],
+        Some("/api/v1/pa/runtime") => &["/session_id"],
+        Some("/api/v1/pa/threads/rotate") => &["/previous_session_id", "/active_session_cursor"],
+        _ => return Ok(()),
+    };
+    let db = state.inner.db.lock();
+    let mut query = db.prepare_cached(
+        "SELECT id FROM sessions WHERE device_id=?1 AND local_id=?3
+         AND (boot_id=?2 OR local_id>=1099511627776)
+         ORDER BY (boot_id=?2) DESC,id DESC LIMIT 1"
+    )?;
+    for field in fields {
+        if let Some(value) = body.pointer_mut(field) {
+            let local = value.as_i64().or_else(|| value.as_str()?.parse().ok());
+            if let Some(local) = local {
+                let id: Option<i64> = query.query_row(params![device, boot, local], |row| row.get(0)).optional()?;
+                *value = match id {
+                    Some(id) if value.is_string() => json!(id.to_string()),
+                    id => json!(id),
+                };
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn pa_mobile(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    headers: HeaderMap,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    method: axum::http::Method,
+    body: Option<Json<Value>>,
+) -> Result<Response, ApiError> {
+    dispatch(&state, &headers, kode_relay_protocol::SETUP_KIND_PA_MOBILE, json!({
+        "uri": uri.path_and_query().map(|value| value.as_str()),
+        "method": method.as_str(),
+        "body": body.map(|Json(value)| value),
+    })).await
 }
