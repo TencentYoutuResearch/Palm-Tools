@@ -831,6 +831,21 @@ fn remap_pa_session_ids(
                 if let Some(value) = item.get_mut("id") {
                     remap(value)?;
                 }
+            } else if matches!(item["kind"].as_str(), Some("task" | "plan" | "workspace" | "outbound")) {
+                // Task records omit the node for local links. Check both
+                // representations before looking up a desktop-local ID.
+                let local = ["/data/session_node_id", "/data/payload/session_node_id"]
+                    .into_iter()
+                    .filter_map(|path| item.pointer(path).filter(|node| !node.is_null()))
+                    .all(|node| node.as_str().is_some_and(|node| {
+                        let node = node.trim();
+                        matches!(node, "" | "local" | "self") || node == device
+                    }));
+                if local {
+                    if let Some(value) = item.pointer_mut("/data/session_id") {
+                        remap(value)?;
+                    }
+                }
             }
         }
     }

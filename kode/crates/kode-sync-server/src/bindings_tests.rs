@@ -1191,7 +1191,11 @@ async fn paired_pa_routes_preserve_method_query_body_and_response() {
             "/api/v1/activity?status=pending&limit=50" => json!({"items":[
                 {"kind":"blocking","id":id,"entity_key":"blocking:480"},
                 {"kind":"blocking","id":missing},
-                {"kind":"task","id":"480"}
+                {"kind":"task","id":"480","data":{"session_id":id.as_str().unwrap().parse::<i64>().unwrap()}},
+                {"kind":"plan","data":{"session_id":if from_bridge { json!(481) } else { Value::Null }}},
+                {"kind":"workspace","data":{"session_id":480,"payload":{"session_node_id":"remote"}}},
+                {"kind":"outbound","data":{"session_id":480,"session_node_id":"remote","payload":{"session_node_id":"local"}}},
+                {"kind":"notice","data":{"session_id":480}}
             ]}),
             _ => json!({"fixture":path,"version":7}),
         };
