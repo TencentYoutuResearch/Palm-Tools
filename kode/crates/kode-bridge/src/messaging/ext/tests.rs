@@ -2267,7 +2267,7 @@ async fn accepting_or_rejecting_a_needs_user_task_wakes_the_partner_and_resets_s
     assert!(accepted["task"]["last_activity"].as_u64().unwrap() > 1, "{accepted}");
     assert!(accepted["task"]["nudged"].as_u64().unwrap() > 1, "{accepted}");
     let told = inputs_containing(&recorded, "【用户已同意 · Confirm customer repro】").await;
-    assert!(told.contains(&format!("task_id={task_id}")) && told.contains("不要直接报 task_id"), "{told}");
+    assert!(told.contains(&format!("task_id={}", super::tasks::short_id(task_id.as_ref()))) && told.contains("不要直接报 task_id"), "{told}");
     assert!(!told.contains("用户备注："), "{told}");
 
     let (_, created) = tasks(&s, json!({"action":"upsert","task":{
@@ -2298,7 +2298,7 @@ async fn accepting_or_rejecting_a_needs_user_task_wakes_the_partner_and_resets_s
     super::pa_decision_journal::record(&s.hub, &stored, "task_needs_user_resolved", "note", "private");
     assert_eq!(super::pa_decision_journal::recent(&s.hub, 10, |e| e.bot_id == kit_id).unwrap().len(), 2);
     let told = inputs_containing(&recorded, "【用户已拒绝 · Cancel this request】").await;
-    assert!(told.contains(&format!("task_id={reject_id}")) && told.contains("用户备注：不需要了") && told.contains("不要直接报 task_id"), "{told}");
+    assert!(told.contains(&format!("task_id={}", super::tasks::short_id(reject_id.as_ref()))) && told.contains("用户备注：不需要了") && told.contains("不要直接报 task_id"), "{told}");
 }
 
 #[tokio::test]
@@ -3208,6 +3208,44 @@ async fn tui_bot_sessions_expose_orchestration_tools_dispatch_workers_and_coexis
         .unwrap();
     let task_id = created_task["task_id"].as_str().unwrap().to_owned();
 
+    let short_id = created_task["short_id"].as_str().unwrap();
+    assert_eq!(short_id.len(), 10);
+    assert_eq!(created_task["task"]["id"], task_id);
+    assert_eq!(created_task["task"]["short_id"], short_id);
+
+    let listed: Value = http
+        .post(format!("{}/api/v1/messaging/session-tools/call", s.url))
+        .bearer_auth(bot_token)
+        .json(&json!({"name":"bot_tasks_list","arguments":{}}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert!(listed["tasks"].as_array().unwrap().iter().any(|task|
+        task["id"] == task_id && task["short_id"] == short_id
+    ));
+
+    let typo = format!("{}{}", if short_id.starts_with('0') { '1' } else { '0' }, &short_id[1..]);
+    for input in [typo.as_str(), short_id] {
+        let response = http
+            .post(format!("{}/api/v1/messaging/session-tools/call", s.url))
+            .bearer_auth(bot_token)
+            .json(&json!({"name":"bot_task_update","arguments":{"task_id":input,"detail":"Auth tests"}}))
+            .send().await.unwrap();
+        if input == typo.as_str() {
+            assert_eq!(response.status(), 404);
+            let error: Value = response.json().await.unwrap();
+            assert!(error["error"].as_str().unwrap().contains(&format!("{short_id} (Verify Auth Flow)")));
+        } else {
+            let updated: Value = response.error_for_status().unwrap().json().await.unwrap();
+            assert_eq!(updated["task_id"], task_id);
+            assert_eq!(updated["short_id"], short_id);
+        }
+    }
+    let (status, updated) = tasks(&s, json!({
+        "action":"upsert","task":{"id":short_id,"detail":"Auth tests from DSH"}
+    })).await;
+    assert!(status.is_success(), "{updated}");
+    assert_eq!(updated["task"]["id"], task_id);
+    assert_eq!(updated["task"]["short_id"], short_id);
+
     // Reject a stale board ID before invoking any desktop runtime.
     let stale_task = http
         .post(format!("{}/api/v1/messaging/session-tools/call", s.url))
@@ -3260,7 +3298,7 @@ async fn tui_bot_sessions_expose_orchestration_tools_dispatch_workers_and_coexis
                 "task": "Run auth tests and summarize",
                 "idempotency_key": "idem-worker-1",
                 "cwd": workdir_path,
-                "task_id": task_id,
+                "task_id": short_id.to_ascii_lowercase(),
                 "runtime": "tui"
             }
         }))
@@ -3274,6 +3312,8 @@ async fn tui_bot_sessions_expose_orchestration_tools_dispatch_workers_and_coexis
         .unwrap();
     assert_eq!(spawned["created"], true, "{spawned}");
     assert_eq!(spawned["runtime"], "tui", "{spawned}");
+    assert_eq!(spawned["task_id"], task_id);
+    assert_eq!(spawned["short_id"], short_id);
 
     // Idempotent retry returns the exact same session; mismatched parameters return 409 CONFLICT.
     let retry: Value = http

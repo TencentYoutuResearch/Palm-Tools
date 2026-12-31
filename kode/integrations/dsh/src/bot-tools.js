@@ -48,7 +48,7 @@ async function mine(admin, agent, signal) {
   return bot
 }
 
-const compact = task => ({ task_id: task.id, title: task.title, status: task.status, ...(task.reason ? { reason: task.reason } : {}), ...(task.detail ? { detail: task.detail.slice(0, 400) } : {}), ...(task.due ? { due: new Date(task.due).toISOString() } : {}), ...(task.session_uuid ? { session_id: task.session_uuid } : {}), kind: task.kind, updated: new Date(task.updated).toISOString() })
+const compact = task => ({ task_id: task.id, ...(task.short_id ? { short_id: task.short_id } : {}), title: task.title, status: task.status, ...(task.reason ? { reason: task.reason } : {}), ...(task.detail ? { detail: task.detail.slice(0, 400) } : {}), ...(task.due ? { due: new Date(task.due).toISOString() } : {}), ...(task.session_uuid ? { session_id: task.session_uuid } : {}), kind: task.kind, updated: new Date(task.updated).toISOString() })
 
 export function scheduleSpec(args) {
   if (typeof args.name !== 'string' || !args.name.trim()) throw new Error('定时任务需要名字')
@@ -91,15 +91,15 @@ export function botTools(admin, agent, client, linkNativeLineage) {
         name: 'bot_proposal_create', arguments: args,
       }, signal)
     }],
-    ['bot_tasks_list', 'List the tasks on your (the bot\'s) task board: what you track for the user, with status and the conversation doing each one. Use before reporting progress or planning next steps; when talking to the user, refer to tasks by their title/content instead of raw task-... IDs.', {
+    ['bot_tasks_list', 'List the tasks on your (the bot\'s) task board: what you track for the user, with status and the conversation doing each one. Copy short_id (10 characters) into task_id in tool calls. Use before reporting progress or planning next steps; when talking to the user, refer to tasks by their title/content instead of raw task-... IDs.', {
       include_closed: { type: 'boolean', description: 'Also list tasks finished or cancelled in the last 7 days.' },
     }, async (args, signal) => {
       const bot = await mine(admin, agent, signal)
       const { tasks } = await admin.call(`${TASKS}?bot=${encodeURIComponent(bot.id)}`, undefined, signal)
       return { bot: bot.name, tasks: tasks.filter(task => args.include_closed || !task.closed).map(compact) }
     }],
-    ['bot_task_update', 'Create or update a board task and return its task_id for tool calls such as kode_sessions_create (when talking to the user, refer to tasks by title/content rather than raw task-... IDs). Give a reason for waiting or needs_user. Use link_session to bind an existing conversation.', {
-      task_id: { type: 'string', description: 'Existing task to update; omit to add a new task.' },
+    ['bot_task_update', 'Create or update a board task and return its 10-character short_id to pass as task_id in tool calls such as kode_sessions_create (when talking to the user, refer to tasks by title/content rather than raw task-... IDs). Give a reason for waiting or needs_user. Use link_session to bind an existing conversation.', {
+      task_id: { type: 'string', description: 'Existing task short_id (10 characters) or full task ID; omit to add a new task.' },
       id: { type: 'string', description: 'Alias for task_id.' },
       title: { type: 'string', description: 'Short task title (required for a new task).' },
       detail: { type: 'string' },

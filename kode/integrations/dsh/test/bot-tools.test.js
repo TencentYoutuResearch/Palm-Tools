@@ -227,6 +227,7 @@ test('a bot keeps its own task board and links the conversation doing a task', a
     task_id: 'task-1',
     task: {
       id: 'task-1',
+      short_id: '0123456789',
       bot: 'b1',
       kind: 'task',
       title: 'Fix login',
@@ -241,6 +242,7 @@ test('a bot keeps its own task board and links the conversation doing a task', a
   const compacted = await update(fullArgs, signal)
   assert.deepEqual(compacted, {
     task_id: 'task-1',
+    short_id: '0123456789',
     title: 'Fix login',
     status: 'waiting',
     reason: 'CI 排队',
@@ -274,10 +276,11 @@ test('a bot keeps its own task board and links the conversation doing a task', a
   assert.equal(adminCalls.length, 0, 'bot_task_update never hits admin endpoints')
 
   tasks.push(
-    { id: 't-open', bot: 'b1', title: 'open', status: 'in_progress', kind: 'task', updated: 1 },
+    { id: 't-open', short_id: '0123456789', bot: 'b1', title: 'open', status: 'in_progress', kind: 'task', updated: 1 },
     { id: 't-closed', bot: 'b1', title: 'old', status: 'done', closed: 5, kind: 'task', updated: 1 },
   )
   const listed = await tool(admin, agent('main-1'), 'bot_tasks_list')({})
+  assert.ok(listed.tasks.some(row => row.task_id === 't-open' && row.short_id === '0123456789'))
   assert.ok(listed.tasks.every(row => row.status !== 'done'))
   assert.ok((await tool(admin, agent('main-1'), 'bot_tasks_list')({ include_closed: true })).tasks.some(row => row.task_id === 't-closed'))
 })

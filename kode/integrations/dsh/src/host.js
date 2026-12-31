@@ -1117,7 +1117,7 @@ export async function apply(ctx, config = {}) {
       workspace: { type: 'string', description: 'Workspace name or path returned for the selected execution Host by kode_sessions_list. Required when more than one target workspace exists.' },
       workspace_id: { type: 'string', description: 'Exact workspace identity returned for the selected Host; never copy one from a different Host.' },
       cwd: { type: 'string', description: 'Existing registered Kode workspace path on the selected Host. Does not create a workspace.' }, idempotency_key: { type: 'string', required: true },
-      task_id: { type: 'string', description: 'On the local Host, bind an existing bot task or pass the ID returned by bot_task_update.' },
+      task_id: { type: 'string', description: 'On the local Host, pass the 10-character short_id returned by bot_task_update, or the full task ID.' },
       permission_mode: { type: 'string', enum: ['plan', 'default', 'acceptEdits', 'bypassPermissions'], description: 'Optional permission for a delegated role.' },
       runtime: { type: 'string', enum: ['dsh', 'tui'], description: "Target local runtime surface: 'dsh' (default structured chat view) or 'tui' (native Kode terminal tab)." },
       worktree: {
@@ -1221,6 +1221,7 @@ export async function apply(ctx, config = {}) {
           ...(res.roleReadOnly ? { roleReadOnly: true } : {}),
           status: res.delivered_to_main ? 'delivered' : 'assigned',
           ...(res.worktree ? { worktree: res.worktree } : {}),
+          ...(res.short_id ? { short_id: res.short_id } : {}),
           assignment: { id: res.message_id, status: res.delivery_status },
         }
       }

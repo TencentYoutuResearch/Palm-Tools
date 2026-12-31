@@ -53,6 +53,11 @@ test('task board prompt formats optional entries and can be removed from replaye
   const part = taskBoardInput({ steering: true, catalog: { taskBoard: board } })
   assert.deepEqual(part.annotations, { audience: ['assistant'] })
   assert.ok(part.text.includes(`- task-1 [waiting] ${JSON.stringify(task.title)} ("QA results")`))
+  const withShortId = taskBoardInput({
+    catalog: { taskBoard: { ...board, openTasks: [{ ...task, short_id: '0123456789' }] } },
+  })
+  assert.match(withShortId.text, /- 0123456789 \[waiting\]/)
+  assert.doesNotMatch(withShortId.text, /- task-1 \[waiting\]/)
   assert.match(part.text, /refer to tasks by their title\/content instead of raw `task-\.\.\.` IDs/)
   assert.match(part.text, /direct user message just added/)
   assert.equal(stripTaskBoardInput(`Original message\n${part.text}\nNext message\n${empty.text}`), 'Original message\nNext message')

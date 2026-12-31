@@ -353,7 +353,8 @@ mod tests {
         let port = listener.local_addr().unwrap();
         let app = axum::Router::new().route("/api/v1/sessions", axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
             let handoff = body["idempotency_key"].as_str().is_some_and(|key| key.starts_with("handoff:"));
-            axum::Json(json!({"id": if handoff { 43 } else { 42 }, "runtime": "gui"}))
+            let linked = body["idempotency_key"] == "remote-create-linked";
+            axum::Json(json!({"id": if handoff { 43 } else if linked { 44 } else { 42 }, "runtime": "gui"}))
         }));
         let worker = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let hub = Hub::open_with_agent_home(crate::messaging::Config {
@@ -397,6 +398,24 @@ mod tests {
         assert_eq!(edge["parent"], "source-session");
         assert_eq!(edge["child_node_id"], "creation-target");
         assert_eq!(edge["kind"], "helper");
+        let bot = dispatch_bot(&hub);
+        let task = tasks::upsert(&hub, tasks::Input {
+            bot: Some(bot.id.clone()),
+            title: Some("Remote board task".into()),
+            ..Default::default()
+        }).unwrap_or_else(|error| panic!("task setup failed: {} {}", error.0, error.1));
+        let short_id = tasks::short_id(&task.id);
+        let mut linked = arguments.clone();
+        linked["idempotency_key"] = json!("remote-create-linked");
+        linked["task_id"] = json!(&short_id);
+        let linked_result = super::super::session_tools::exec_sessions_create(
+            &hub, &ctx, &caller, Some(&bot), &linked, None,
+        ).await.unwrap_or_else(|error| panic!("linked create failed: {} {}", error.0, error.1));
+        assert_eq!(linked_result["task_id"], task.id);
+        assert_eq!(linked_result["short_id"], short_id);
+        let saved = hub.ext.store.task(&task.id).unwrap().unwrap();
+        assert_eq!(saved.payload["session_node_id"], "creation-target");
+        assert_eq!(saved.session_uuid.as_deref(), Some("44"));
         worker.abort();
     }
 
@@ -805,26 +824,20 @@ mod tests {
 /// never make the caller retry creation (which would spawn a second session).
 pub(super) fn bind_remote_task(
     hub: &Arc<Hub>,
-    args: &Value,
+    task_id: Option<&str>,
+    runtime: &str,
     node_id: &str,
     transport: &str,
     created: &Value,
     trace_id: &str,
 ) -> Option<String> {
-    let task_id = args["task_id"].as_str().filter(|s| !s.is_empty())?;
+    let task_id = task_id?;
     let sid = session_id_from_created(created)?;
-    let existing = hub.ext.store.task(task_id).ok().flatten();
     let input = tasks::Input {
-        id: existing.as_ref().map(|_| task_id.to_owned()),
-        bot: if existing.is_none() {
-            Some("default".to_owned())
-        } else {
-            None
-        },
+        id: Some(task_id.to_owned()),
         kind: Some("task".into()),
-        title: (existing.is_none()).then(|| args["title"].as_str().unwrap_or("远端会话").chars().take(200).collect()),
         session: Some(tasks::SessionRef {
-            runtime: args["runtime"].as_str().unwrap_or("gui").to_owned(),
+            runtime: runtime.to_owned(),
             session_id: sid,
             node_id: Some(node_id.to_owned()),
             relation_registered: true,
