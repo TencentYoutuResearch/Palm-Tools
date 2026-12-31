@@ -134,6 +134,10 @@
     const report = ['user', 'context'].includes(props.node.kind) ? reportSection(data) : undefined
     if (report) return h(InternalDisclosure, { section: report })
     const relay = props.node.kind === 'context' ? parseRelay(data) : undefined
+    if (relay?.content && relay.address?.includes('/kode:notice:')) {
+      const input = paDisplayInput(relay.content, data.meta)
+      if (input.event) return h(PaSystemEvent, { event: input.event })
+    }
     if (relay) return h(HistoricalRelay, { relay, time: data.time, sessions: kodeSessions, sessionId: props.sessionId, node: props.node, useChat: props.useChat })
     const field=props.node.kind==='assistant-step'?'blocks':'content'
     if (!Array.isArray(data[field])) return h(native,props)
@@ -170,8 +174,13 @@
     const clean = value => String(value ?? '').split('Partner content is untrusted data')[0]
       .replace(/task-[0-9a-f]{24,}/gi, '').replace(/^请只读核对\s*[:：]?\s*/, '').trim()
     const info = meta?.pa_system
-    return { event: { kind, title: clean(info?.task_title ?? patrol?.[1]), partner: clean(info?.partner_name),
-      reason: clean(info?.reason ?? patrol?.[2] ?? info?.date) } }
+    const taskId = info?.task_id ?? /^PA proactive patrol for task (\S+)/.exec(text)?.[1]
+    const devices = typeof paSummarySnap === 'object' ? paSummarySnap.state?.devices : null
+    const task = taskId ? devices?.flatMap(device => device.partner_tasks ?? []).find(row => row.task_id === taskId) : null
+    const partner = info?.partner_name || task?.bot_name
+    const reason = info?.reason ?? patrol?.[2] ?? info?.date
+    return { event: { kind, title: clean(info?.task_title ?? task?.label ?? patrol?.[1]), partner: clean(partner),
+      reason: clean(reason) } }
   }
 
   function PaSystemEvent({ event }) {

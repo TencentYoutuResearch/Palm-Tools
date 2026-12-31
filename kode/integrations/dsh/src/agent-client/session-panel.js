@@ -126,7 +126,8 @@
         unread: status?.completionUnread,
       })
     const agent = panelAgentProfile(row, { directoryRow, agents: roster?.agents })
-    const ownerBot = host === 'local' && typeof botOfSession === 'function' ? botOfSession(roster, row.id) : undefined
+    const paOwner = typeof usePaPartner === 'function' ? usePaPartner(row.id, byId) : null
+    const ownerBot = paOwner ?? (host === 'local' && typeof botOfSession === 'function' ? botOfSession(roster, row.id) : undefined)
     const partnerMainAvatar = ownerBot && String(ownerBot.main_session_id) === String(row.id) && ownerBot.avatar ? { id: ownerBot.avatar } : null
     const explicitAvatar = partnerMainAvatar ?? (directoryRow?.agent?.avatar?.id ? directoryRow.agent.avatar : null)
     const resolvedProfile = typeof resolveProfileWithAvatarRules === 'function'
@@ -1292,6 +1293,8 @@
     const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
     const watchData = useWatches().data
     const [filter, setFilter] = usePanelFilter(botBoardFilterStore), [busy, setBusy] = useState(false)
+    const pa = typeof usePaPartner === 'function' ? usePaPartner(sessionId, useSessionCatalog()) : null
+    if (pa) return pa.privateChat ? null : h(PaPanelBoard, { bot: pa, renderFactorySlot })
     if (!bot) return null
     const tasks = (watchData?.tasks ?? []).filter(t => t.bot === bot.id && t.status !== 'cancelled')
     const seen = new Set(tasks.map(t => t.session_uuid).filter(Boolean))
@@ -1357,6 +1360,8 @@
     const host = useWorkspaceDirectory().current
     const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
     const watchData = useWatches().data
+    const pa = typeof usePaPartner === 'function' ? usePaPartner(sessionId, useSessionCatalog()) : null
+    if (pa && !pa.privateChat) return h(PaBoardShortcut, { sessionId, dismissOverlay })
     if (!bot) return null
     const hasBoard = !watchData
       || (watchData.tasks ?? []).some(t => t.bot === bot.id && ['needs_user', 'in_progress', 'waiting', 'planned'].includes(t.status))
@@ -1409,6 +1414,8 @@
       ? useState({ key: '', pending: null, error: null })
       : [{ key: '', pending: null, error: null }, () => {}]
     const current = releaseState.key === sessionId ? releaseState : { key: sessionId, pending: null, error: null }
+    const pa = typeof usePaPartner === 'function' ? usePaPartner(sessionId, byId) : null
+    if (pa) return pa.privateChat ? null : h(PaPanelPartners, { bot: pa, roster, renderFactorySlot })
     const others = (bot?.sessions ?? []).filter(row => row.id !== bot.main_session_id && row.id !== sessionId)
     if (!others.length) return null
     const rows = typeof sortPanelSessionRows === 'function'
@@ -1680,7 +1687,6 @@
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-child-agents', order: 200, label: () => 'Subagent', inject: session },
         props => h(FallbackPanelSection, { ...props, nativeId: 'subagents', component: NativeSubagentRows }))
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-shared-memory', order: 240, label: () => kodeT('共享记忆'), inject: session }, SessionSharedMemorySection)
-      yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-pa-privacy', order: 245, label: () => kodeT('私密会话'), inject: session }, SessionPaPrivacySection)
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-communication', order: 250, label: () => kodeT('会话通信'), inject: session }, KodeCommunication)
     })
     wrapSlot(ctx, CARD_SECTIONS, entry => entry.options.id === 'change-requests', native => props => h(React.Fragment, null,
@@ -1695,6 +1701,7 @@
     wrapSlot(ctx, 'conversation.session.panel.section.actions', entry => entry.options.key === 'subagents',
       native => props => h(FilteredSubagentCatalog, { ...props, native }))
     ctx.slots.inject('conversation.session.panel.section.actions', function* () {
+      yield ctx.slots.register({ name: 'conversation.session.panel.section.actions', key: 'kode-bot-sessions', inject: session }, PaBoardShortcut)
       yield ctx.slots.register({ name: 'conversation.session.panel.section.actions', key: 'kode-bot-board', inject: session }, BotSessionBoardAction)
       yield ctx.slots.register({ name: 'conversation.session.panel.section.actions', key: 'kode-bot-connectors', inject: session }, BotSessionConnectorsAction)
     })
@@ -1703,7 +1710,7 @@
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-native-subagents', order: -110, inject: session }, legacyHeader(NativeSubagentActivity))
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-partner-pa-collab', order: -95, inject: session }, legacyHeader(PartnerPaCollabAction))
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-agent-identity', order: -100, inject: session }, legacyHeader(AgentIdentity))
-      yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-pa-privacy', order: 95, inject: session }, legacyHeader(SessionPaPrivacyAction))
+      yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-pa-privacy', order: 95, inject: session }, SessionPaPrivacyAction)
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-handoff', order: 100, inject: session }, legacyHeader(HandoffAction))
     })
   }

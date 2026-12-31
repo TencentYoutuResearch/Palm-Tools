@@ -762,7 +762,7 @@
             botsData,
           })
           : null)
-        const peer = namesSnapshot.sessions?.find(row => String(row.address?.session_id) === String(sessionId)
+        const peer = typeof namesSnapshot === 'object' && namesSnapshot.sessions?.find(row => String(row.address?.session_id) === String(sessionId)
           && (row.address?.node_id === targetHost || (targetHost === 'local' && row.address?.node_id === namesSnapshot.nodeId)))
         if (typeof paSummarySnap === 'object' && isPaPeerSession(paSummarySnap, String(sessionId), peer)) {
           hintInfo = { avatarId: paAsPartnerSubject(paSummarySnap).avatar, partnerMain: true, botId: 'pa', source: 'peer', rowKnown: true }

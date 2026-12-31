@@ -57,6 +57,10 @@ impl PaTasteSlot {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PaPartnerSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_tokens_24h: Option<u64>,
     pub bot_id: String,
     pub name: String,
     pub tagline: String,

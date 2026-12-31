@@ -33119,6 +33119,24 @@
       "de": "Alle überspringen",
       "ru": "Пропустить все",
       "pt": "Pular tudo"
+    },
+    "24h 轨迹": {
+      "en": "Last 24h",
+      "ja": "過去24時間",
+      "es": "Últimas 24 h",
+      "fr": "Dernières 24 h",
+      "de": "Letzte 24 Std.",
+      "ru": "За 24 часа",
+      "pt": "Últimas 24 h"
+    },
+    "保存更改": {
+      "en": "Save changes",
+      "ja": "変更を保存",
+      "es": "Guardar cambios",
+      "fr": "Enregistrer",
+      "de": "Änderungen speichern",
+      "ru": "Сохранить изменения",
+      "pt": "Salvar alterações"
     }
   }
 }

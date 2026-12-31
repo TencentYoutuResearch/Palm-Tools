@@ -280,7 +280,12 @@ fn record_contact_collab(hub: &Hub, contact: &kode_relay_protocol::PaPartnerCont
     row.bot_id = Some(contact.bot_id.clone());
     row.dispatch_id = Some(contact.dispatch_id.clone());
     row.session_id = contact.target_session_id.clone().or_else(|| contact.messaging_session_id.clone());
-    row.summary = contact.summary.chars().take(300).collect();
+    row.summary = contact.summary.clone();
+    // Carry the original task key through the terminal receipt. The ledger
+    // keeps both events while clients group them under the same task.
+    row.task_id = super::ext::pa_proxy::collab::recent(hub).into_iter()
+        .find(|old| old.dispatch_id.as_ref() == Some(&contact.dispatch_id) && old.task_id.is_some())
+        .and_then(|old| old.task_id);
     row.status = Some(contact.status.clone());
     super::ext::pa_proxy::collab::record(hub, row);
 }
@@ -295,9 +300,9 @@ fn complete_contact(hub: &Hub, ctx: &Ctx, session_id: u64) -> anyhow::Result<()>
             && contact.target_session_id.as_deref() == Some(&session_id)
         {
             contact.status = "completed".into();
-            contact.target_session_id = None;
             contact.updated_at_ms = crate::now_ms() as i64;
             record_contact_collab(hub, contact);
+            contact.target_session_id = None;
             changed = true;
         }
     }
@@ -429,6 +434,15 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
     let tasks = super::ext::pa_open_tasks(&hub);
     let ids = sessions.iter().filter_map(|row| row["local_id"].as_u64()).collect::<Vec<_>>();
     let activity = ctx.runtimes.activity(&ids);
+    let since = crate::now_ms().saturating_sub(86_400_000);
+    let usage = eval_ledger(&hub).ok().map(|entries| {
+        let mut totals = std::collections::HashMap::<String, u64>::new();
+        for item in entries.into_iter().filter(|e| e.timestamp_ms >= since) {
+            let total = totals.entry(item.bot_id).or_default();
+            *total = total.saturating_add(item.tokens);
+        }
+        totals
+    });
     for bot in roster.bots {
         let main_session_id = online_partner_main(&sessions, &bot.id)
             .and_then(|dto| dto["messaging_session_id"].as_str())
@@ -480,6 +494,8 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
             });
         }
         summary.partners.push(PaPartnerSummary {
+            avatar: bot.avatar.filter(|value| value.len() <= 256 && !value.starts_with("data:")),
+            effective_tokens_24h: usage.as_ref().map(|totals| totals.get(&bot.id).copied().unwrap_or(0)),
             bot_id: bot.id,
             name: bot.name,
             tagline: bot.tagline.unwrap_or_default(),
