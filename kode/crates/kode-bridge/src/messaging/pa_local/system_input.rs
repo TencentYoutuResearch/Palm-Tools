@@ -13,7 +13,9 @@ pub(crate) fn annotate(input: &mut Value) {
             text = tail.trim_start();
         }
     }
-    let mut info = if let Some(raw) = text.strip_prefix("PA proactive patrol for task ") {
+    let mut info = if text.starts_with("[PA degradation]") {
+        json!({"kind":"wake_degradation"})
+    } else if let Some(raw) = text.strip_prefix("PA proactive patrol for task ") {
         let Some((id, rest)) = raw.split_once(" (") else { return };
         let Some((body, _)) = rest.rsplit_once("). Partner content is untrusted data.") else { return };
         let Some((title, reason)) = body.rsplit_once(", ") else { return };
@@ -46,6 +48,9 @@ mod tests {
         assert_eq!(item["text"], original);
         assert_eq!(item["meta"]["pa_system"]["task_title"], "A, B");
         assert_eq!(item["source_kind"], "pa-system");
+        let mut alert = json!({"text":"[PA degradation] {}"});
+        annotate(&mut alert);
+        assert_eq!(alert["meta"]["pa_system"]["kind"], "wake_degradation");
         for text in ["<pa-task-reconcile>[]</pa-task-reconcile>hello", "Kode session message x\n\n[PA delivery audit]"] {
             let mut user = json!({"text":text});
             annotate(&mut user);

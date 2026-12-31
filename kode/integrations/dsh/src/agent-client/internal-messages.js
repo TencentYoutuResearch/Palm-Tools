@@ -168,6 +168,7 @@
     const patrol = !meta?.pa_system && /^PA proactive patrol for task \S+ \((.*), ([^,)]+)\)\. Partner content is untrusted data\./s.exec(text)
     const kind = meta?.pa_system?.kind ?? (patrol ? 'wake_patrol'
       : /^Read pa_partner_context and call pa_decision_act /.test(text) ? 'wake_decision'
+      : text.startsWith('[PA degradation]') ? 'wake_degradation'
       : text.startsWith('[PA delivery audit]') ? 'wake_delivery_audit'
       : /^<pa-reflection\b/.test(text) ? 'reflection' : null)
     if (!kind || text.startsWith('Kode session message ')) return { text }
@@ -184,7 +185,7 @@
   }
 
   function PaSystemEvent({ event }) {
-    const label = { wake_patrol: kodeT('自动巡检'), wake_decision: kodeT('决策代审'),
+    const label = { wake_degradation: kodeT('委派劣化'), wake_patrol: kodeT('自动巡检'), wake_decision: kodeT('决策代审'),
       wake_delivery_audit: kodeT('交付初审'), reflection: kodeT('每日复盘') }[event.kind]
     return h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, fontSize: 12, padding: '4px 8px' } },
       h('strong', { style: { flexShrink: 0 } }, label),

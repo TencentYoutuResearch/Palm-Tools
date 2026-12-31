@@ -556,7 +556,7 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
             name: bot.name,
             tagline: bot.tagline.unwrap_or_default(),
             backend_key: Some(bot.backend_key),
-            model: bot.model,
+            model: bot.model, reasoning_effort: bot.reasoning_effort,
             status: if busy_tasks > 0 { "busy" } else { "available" }.into(),
             main_session_id,
             messaging_node_id: Some(hub.node_id().into()),

@@ -132,6 +132,8 @@ pub struct Bot {
     pub backend_key: String,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     #[serde(default = "default_ceiling")]
     pub permission_ceiling: String,
     #[serde(default)]
@@ -418,7 +420,7 @@ impl Bot {
         json!({
             "id": self.id, "name": self.name, "avatar": self.avatar, "banner": self.banner,
             "tagline": self.tagline, "skills": self.skills.iter().map(|s| &s.slug).collect::<Vec<_>>(),
-            "backend_key": self.backend_key, "model": self.model,
+            "backend_key": self.backend_key, "model": self.model, "reasoning_effort": self.reasoning_effort,
             "permission_ceiling": self.permission_ceiling, "memory_scope": self.memory_scope(),
             "main_session": self.main_session,
         })
@@ -437,6 +439,9 @@ impl Bot {
         }
         if !valid_id(&self.backend_key) {
             bail!("invalid backend_key")
+        }
+        if self.reasoning_effort.as_ref().is_some_and(|v| v.trim().is_empty() || v.len() > 64 || v.chars().any(char::is_control)) {
+            bail!("invalid reasoning effort")
         }
         if !PERMISSION_MODES.contains(&self.permission_ceiling.as_str()) {
             bail!("permission_ceiling must be one of {}", PERMISSION_MODES.join(", "))
@@ -676,6 +681,13 @@ pub fn follow_main_sessions(hub: &Hub) -> Result<Vec<String>> {
     Ok(followed)
 }
 
+pub(super) fn replace_at(hub: &Hub, bot: Bot, revision: u64) -> Result<()> {
+    // Both nulls are explicit clears, including a return to inherited roles.
+    let fields = serde_json::json!({"delegation":bot.delegation,"reasoning_effort":bot.reasoning_effort});
+    change_with_saved_id(hub, Change::Upsert { bot }, Some(&fields), Some(revision), None, None)?;
+    Ok(())
+}
+
 pub fn change(hub: &Hub, change: Change) -> Result<Roster> {
     change_with_saved_id(hub, change, None, None, None, None).map(|result| result.roster)
 }
@@ -738,6 +750,9 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
         let omitted = |key: &str| payload.is_some_and(|v| v.get(key).is_none());
         delegation_explicit = payload.map_or(bot.delegation.is_some(), |v| v.get("delegation").is_some_and(|d| !d.is_null()));
         if let Some(existing) = roster.bots.iter().find(|row| row.id == bot.id) {
+            if omitted("reasoning_effort") {
+                bot.reasoning_effort.clone_from(&existing.reasoning_effort);
+            }
             if omitted("default_cwd") {
                 bot.default_cwd.clone_from(&existing.default_cwd);
             }
