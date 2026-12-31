@@ -118,15 +118,59 @@ test('sandboxed extension preload applies html attributes without Buffer and siz
   assert.equal(windows.styles.get('--kode-traffic-lights-inset'), '0px')
 })
 
-test('Windows Electron windows enable the native Window Controls Overlay', () => {
-  const main = read('main.mjs')
+const mainSource = read('main.mjs')
+const mainWindowOptionsBody = mainSource.slice(
+  mainSource.indexOf('function mainWindowOptions('),
+  mainSource.indexOf('async function loadGui('),
+)
+const { mainWindowOptions } = compileFunction(
+  `${mainWindowOptionsBody}\nreturn { mainWindowOptions }`,
+  ['process', 'nativeTheme', 'paths', 'join', 'windowsTitleBarOverlayForTheme'],
+)(
+  { platform: 'darwin' },
+  { shouldUseDarkColors: false },
+  { shell: '/shell' },
+  (...parts) => parts.join('/'),
+  windowsTitleBarOverlayForTheme,
+)
+
+test('Windows Electron windows enable the native Window Controls Overlay and omit trafficLightPosition', () => {
   const native = read('native.mjs')
-  assert.match(main, /nativeTheme\.shouldUseDarkColors/)
-  assert.match(main, /process\.platform === 'win32' \? \{ titleBarOverlay: windowsTitleBarOverlayForTheme/)
-  assert.match(main, /action === 'caption-color'/)
-  assert.match(main, /windowsTitleBarOverlayForColor\(params\.color\)/)
+  assert.match(mainSource, /nativeTheme\.shouldUseDarkColors/)
+  assert.match(mainSource, /platform === 'win32' \? \{ titleBarOverlay: windowsTitleBarOverlayForTheme/)
+  assert.match(mainSource, /window = new BrowserWindow\(mainWindowOptions\(\)\)/)
+  assert.match(mainSource, /action === 'caption-color'/)
+  assert.match(mainSource, /windowsTitleBarOverlayForColor\(params\.color\)/)
   assert.match(native, /'window\.setTitleBarOverlay'/)
   assert.match(native, /process\.platform !== 'win32'/)
+
+  const winDark = mainWindowOptions({ platform: 'win32', dark: true, preload: '/shell/preload.cjs' })
+  assert.equal(winDark.titleBarStyle, 'hidden')
+  assert.equal(Object.hasOwn(winDark, 'trafficLightPosition'), false)
+  assert.deepEqual(winDark.titleBarOverlay, windowsTitleBarOverlayForTheme(true))
+
+  const linuxLight = mainWindowOptions({ platform: 'linux', dark: false, preload: '/shell/preload.cjs' })
+  assert.equal(linuxLight.titleBarStyle, 'hidden')
+  assert.equal(Object.hasOwn(linuxLight, 'trafficLightPosition'), false)
+  assert.equal(Object.hasOwn(linuxLight, 'titleBarOverlay'), false)
+})
+
+test('macOS BrowserWindow options inset traffic lights to { x: 20, y: 20 } inside the floating glass sidebar', () => {
+  const macos = mainWindowOptions({ platform: 'darwin', dark: false, preload: '/shell/preload.cjs' })
+  assert.equal(macos.titleBarStyle, 'hiddenInset')
+  assert.deepEqual(macos.trafficLightPosition, { x: 20, y: 20 })
+  assert.equal(Object.hasOwn(macos, 'titleBarOverlay'), false)
+
+  // Floating glass sidebar sits at left: 8px, top: 8px, border-radius: 16px.
+  // A 12px red traffic-light circle at { x: 20, y: 20 } has symmetric 12px
+  // margins and stays fully enclosed inside the 16px top-left corner arc.
+  const sidebar = { left: 8, top: 8, radius: 16 }
+  const buttonRadius = 6
+  assert.equal(macos.trafficLightPosition.x - sidebar.left, 12)
+  assert.equal(macos.trafficLightPosition.y - sidebar.top, 12)
+  const cornerCenter = { x: sidebar.left + sidebar.radius, y: sidebar.top + sidebar.radius }
+  const redCenter = { x: macos.trafficLightPosition.x + buttonRadius, y: macos.trafficLightPosition.y + buttonRadius }
+  assert.ok(Math.hypot(redCenter.x - cornerCenter.x, redCenter.y - cornerCenter.y) + buttonRadius < sidebar.radius)
 })
 
 test('DSH caption color drives native caption buttons with a readable symbol color', () => {

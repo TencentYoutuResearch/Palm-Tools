@@ -147,14 +147,23 @@ async function start() {
   await Promise.all([engineReady, loadGui(engineReady, guiReady, renderAvatar, botNotices, host => { desktop = host })])
 }
 
-async function loadGui(engineReady, guiReady, renderAvatar, botNotices, registerDesktop) {
-  window = new BrowserWindow({
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#151517' : '#FFFFFF',
+function mainWindowOptions({
+  platform = process.platform,
+  dark = nativeTheme.shouldUseDarkColors,
+  preload = join(paths.shell, 'preload.cjs'),
+} = {}) {
+  return {
+    backgroundColor: dark ? '#151517' : '#FFFFFF',
     width: 1280, height: 820, minWidth: 700, minHeight: 420, show: false,
-    title: 'Kode', titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
-    ...(process.platform === 'win32' ? { titleBarOverlay: windowsTitleBarOverlayForTheme(nativeTheme.shouldUseDarkColors) } : {}),
-    webPreferences: { preload: join(paths.shell, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
-  })
+    title: 'Kode', titleBarStyle: platform === 'darwin' ? 'hiddenInset' : 'hidden',
+    ...(platform === 'darwin' ? { trafficLightPosition: { x: 20, y: 20 } } : {}),
+    ...(platform === 'win32' ? { titleBarOverlay: windowsTitleBarOverlayForTheme(dark) } : {}),
+    webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false },
+  }
+}
+
+async function loadGui(engineReady, guiReady, renderAvatar, botNotices, registerDesktop) {
+  window = new BrowserWindow(mainWindowOptions())
   const desktop = new Desktop(window, paths.screenLayout)
   registerDesktop(desktop)
   const browser = new SidebarBrowser(window)
