@@ -1281,14 +1281,17 @@ pub(super) async fn partner_dispatch_inner(
         messaging_session_id: None,
         updated_at_ms: 0,
     };
-    if local_target && (mode == "task" || target.main_session_id.is_none()) {
+    // A stale registered main must be reconciled, never duplicated.
+    let bootstrap = local_target && mode == "ask" && target.main_session_id.is_none()
+        && bots::resolve(hub, &target.bot_id)?.0.main_session.is_none();
+    if local_target && (mode == "task" || bootstrap) {
         let mut create = pa_child_args(key, &target.bot_id, &target.name, &content, &lineage.chain, worktree, Some(args));
         if mode == "ask" { create["bot_session_mode"] = json!("main"); }
         let mut created = exec_sessions_create(hub, ctx, caller, owner.as_ref(), &create, Some("default")).await?;
         contact.dispatch_id = created["message_id"].as_str().unwrap_or(key).into();
         contact.target_session_id = created["runtime_session_id"].as_u64().map(|id| id.to_string());
         contact.messaging_session_id = created["target"]["session_id"].as_str().map(str::to_owned);
-        contact.status = "in_progress".into();
+        if mode == "task" { contact.status = "in_progress".into(); }
         pa_local::record_contact(hub, ctx, contact.clone())?;
         record_dispatch_collab(hub, &contact, message);
         if let Some(board) = &board {

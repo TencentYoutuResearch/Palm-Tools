@@ -303,7 +303,11 @@ pub(super) fn run(hub: &Hub, id: &str, a: &Value, commit: bool) -> Result<Value>
         rev.payload = json!(after);
         install(hub, version, r, &before, &after, &sources, &rev)?;
     }
-    Ok(Value::Null)
+    let high = before.bots.iter().chain(&after.bots).any(|b| {
+        b.permission_ceiling == "bypassPermissions"
+            || b.outbound.as_deref().is_some_and(|v| v != "draft")
+    });
+    Ok(json!({"high":high}))
 }
 pub(super) fn revert(hub: &Hub, rev: &PaRevisionRecord) -> Result<()> {
     let before: Snapshot = serde_json::from_value(rev.payload.clone())?;
@@ -369,7 +373,7 @@ fn install(
     let mut undo = skills::Undo::default();
     for b in &to.bots {
         if rev.kind != "archive_partner" {
-            let mut bare = b.clone();
+            let mut bare = from.bots.first().unwrap_or(b).clone();
             bare.skills.clear();
             let home = bot_prompt::prepare_bot_home(hub, &bare, &root)?;
             undo.sync(
@@ -404,6 +408,14 @@ fn install(
     hub.ext.watches.changed(hub);
     if to.bots.is_empty() {
         release_idle_mains(hub, &from.bots)
+    } else if rev.kind == "archive_partner" {
+        for main in to.bots.iter().filter_map(|b| b.main_session.as_ref()) {
+            if let Err(error) =
+                crate::messaging::session_lifecycle::restore_session(hub, &main.session_id, true)
+            {
+                tracing::warn!(%error,"Could not restore partner main");
+            }
+        }
     }
     Ok(())
 }

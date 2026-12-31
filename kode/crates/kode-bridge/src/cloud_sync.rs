@@ -4153,7 +4153,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
             async move { request.send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap() }
         };
         let first = send("first", "first PA turn").await;
-        let id = first["session_id"].as_str().expect("first ACK includes the Relay session ID");
+        let id = first["session_id"].as_str().unwrap_or_else(||panic!("first ACK missing Relay session ID: {first}"));
         http.put(format!("{base}/api/v1/pa/profile"))
             .bearer_auth("pa-token")
             .json(&json!({

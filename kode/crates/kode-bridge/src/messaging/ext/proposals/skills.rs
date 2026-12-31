@@ -116,7 +116,7 @@ impl Undo {
         sources: &Catalog,
     ) -> Result<()> {
         ensure!(plain_dir(home), "Unsafe partner home");
-        for (from, to, add) in [(old, new, false), (new, old, true)] {
+        for (from, to, add) in [(new, old, false), (old, new, true)] {
             for skill in to.iter().filter(|s| !from.iter().any(|t| t.slug == s.slug)) {
                 let target = &sources
                     .get(&skill.slug)

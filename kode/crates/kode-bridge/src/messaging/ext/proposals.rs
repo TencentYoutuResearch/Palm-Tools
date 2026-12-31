@@ -364,14 +364,17 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
     }
     let mut role = String::new();
     let high = match change {
-        Evolution::CreatePartner(_)|Evolution::EquipPartner(_)|Evolution::ArchivePartner(_)=>{
-            if let Some(profile)=crate::messaging::pa_local::reflection_profile(hub){
-                if profile.private_scopes.iter().any(|s|s.pa_private && !s.scope_id.is_empty() && args.to_string().contains(&s.scope_id)){return Err(denied("Private scope in proposal"))}
+        Evolution::CreatePartner(_) | Evolution::EquipPartner(_) | Evolution::ArchivePartner(_) => {
+            if let Some(profile) = crate::messaging::pa_local::reflection_profile(hub) {
+                let public = args.to_string();
+                if profile.private_scopes.iter().any(|s| s.pa_private && !s.scope_id.is_empty()
+                    && public.contains(json!(s.scope_id).to_string().trim_matches('"'))) {
+                    return Err(denied("Private scope in proposal"));
+                }
             }
-            let result=lifecycle::run(hub,&id,&evolution,false).map_err(|e|denied(e.to_string()))?;
-            if !result.is_null(){return Ok(result)}
-            bot.permission_ceiling=="bypassPermissions" || bot.outbound.as_deref().is_some_and(|v|v!="draft") ||
-            evolution["permission_ceiling"]=="bypassPermissions" || evolution["outbound"].as_str().is_some_and(|s|s!="draft") || evolution["delegation"].is_object()
+            let result = lifecycle::run(hub, &id, &evolution, false).map_err(|e| denied(e.to_string()))?;
+            if result["rejected"] == true { return Ok(result); }
+            result["high"] == true || evolution["delegation"].is_object()
         }
         Evolution::TunePartnerConfig { .. } => tuning::partner(hub, &mut bot.clone(), change)?,
         Evolution::TuneDelegationRole(route) => {
