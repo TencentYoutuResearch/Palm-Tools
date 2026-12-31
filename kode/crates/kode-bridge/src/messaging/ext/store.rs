@@ -954,6 +954,17 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub(super) fn pending_reflection_proposal_count(&self) -> Result<usize> {
+        Ok(self.db.lock().query_row(
+            "SELECT COUNT(*) FROM bot_tasks
+             WHERE bot='pa' AND kind='proposal' AND status='needs_user'
+               AND json_extract(payload, '$.proposal.category')
+                   IN ('architecture_smell', 'verification_dod')",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(super) fn proposals(&self, pending: bool) -> Result<Vec<TaskRecord>> {
         let db = self.db.lock();
         let mut stmt = db.prepare(&format!(

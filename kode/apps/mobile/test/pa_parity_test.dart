@@ -3,11 +3,25 @@ import 'package:kode_mobile/src/l10n/app_strings.dart';
 import 'package:kode_mobile/src/protocol/pa.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
 import 'package:kode_mobile/src/ui/pa/pa_dispatches_sheet.dart';
+import 'package:kode_mobile/src/ui/pa/pa_session_link.dart';
 import 'package:kode_mobile/src/ui/sessions/new_session_screen.dart';
 import 'package:kode_mobile/src/ui/sessions/session_relay_cards.dart';
 import 'package:kode_mobile/src/ui/sessions/transcript_widgets.dart';
 
 void main() {
+  test('PA links prefer UUIDs and fail closed on a stale numeric collision', () {
+    final sessions = [
+      SessionDto.fromJson({'id': 7, 'session_uuid': 'other'}),
+      SessionDto.fromJson({'id': 9, 'session_uuid': 'stable'}),
+    ];
+    final row = PaCollabEntry.fromJson({
+      'target_session_id': '7',
+      'target_session_uuid': 'stable',
+    });
+    expect(resolvePaSession(sessions, row.targetSessionUuid, row.targetSessionId), 9);
+    expect(resolvePaSession(sessions, 'missing', 7), isNull);
+    expect(resolvePaSession(sessions, null, '7'), 7);
+  });
   test('audit instructions stay out of both relay encodings', () {
     const body = 'Evidence\n\n[PA delivery audit] internal\n{"id":1}';
     for (final structured in [false, true]) {

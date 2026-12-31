@@ -1177,6 +1177,8 @@ fn record_dispatch_collab(hub: &Arc<Hub>, contact: &kode_relay_protocol::PaPartn
     let mut row = super::pa_proxy::collab::entry(hub, "pa_partner_dispatch", None);
     row.bot_id = Some(contact.bot_id.clone());
     row.dispatch_id = Some(contact.dispatch_id.clone());
+    row.device_id = Some(contact.device_id.clone());
+    row.session_uuid = contact.target_session_uuid.clone();
     row.session_id = contact.target_session_id.clone().or_else(|| contact.messaging_session_id.clone());
     row.summary = message.chars().take(300).collect();
     row.status = Some(contact.status.clone());
@@ -1278,6 +1280,7 @@ pub(super) async fn partner_dispatch_inner(
         summary: message.chars().take(160).collect(),
         status: "contacting".into(),
         target_session_id: None,
+        target_session_uuid: None,
         messaging_session_id: None,
         updated_at_ms: 0,
     };
@@ -1289,6 +1292,7 @@ pub(super) async fn partner_dispatch_inner(
         if mode == "ask" { create["bot_session_mode"] = json!("main"); }
         let mut created = exec_sessions_create(hub, ctx, caller, owner.as_ref(), &create, Some("default")).await?;
         contact.dispatch_id = created["message_id"].as_str().unwrap_or(key).into();
+        contact.target_session_uuid = created["session_uuid"].as_str().map(str::to_owned);
         contact.target_session_id = created["runtime_session_id"].as_u64().map(|id| id.to_string());
         contact.messaging_session_id = created["target"]["session_id"].as_str().map(str::to_owned);
         if mode == "task" { contact.status = "in_progress".into(); }

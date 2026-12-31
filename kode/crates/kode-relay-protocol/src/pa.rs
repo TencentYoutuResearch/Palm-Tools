@@ -143,6 +143,8 @@ pub fn pa_display_name(value: &str) -> Option<&str> {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaPartnerContact {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_session_uuid: Option<String>,
     pub dispatch_id: String,
     pub bot_id: String,
     pub bot_name: String,
@@ -159,6 +161,8 @@ pub struct PaPartnerContact {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PaPartnerTask {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_uuid: Option<String>,
     pub label: String,
     pub idle: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -186,6 +190,10 @@ pub struct PaPartnerTask {
 /// jump targets for the owner timeline; every other field is display context.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PaCollabEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_uuid: Option<String>,
     pub id: String,
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
