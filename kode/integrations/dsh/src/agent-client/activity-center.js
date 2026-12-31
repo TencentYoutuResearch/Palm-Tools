@@ -232,6 +232,15 @@
     if (kind === 'plan-review') return { label: kodeT('计划待审'), tone: 'blue', title: kodeT('计划等待你审阅') }
     return { label: kodeT('待回答'), tone: 'violet', title: kodeT('等待你回答问题') }
   }
+  function activityCollabCopy(data) {
+    const kind = String(data?.collab_kind ?? data?.action ?? 'receipt')
+    const state = String(data?.state ?? data?.status ?? '')
+    if (kind === 'return_to_partner') return { label: kodeT('已打回补证'), tone: 'amber' }
+    if (kind === 'dispatch') return { label: data?.mode === 'ask' ? kodeT('已追问') : kodeT('已派单'), tone: 'blue' }
+    if (kind === 'delivery_review') return { label: state === 'returned' ? kodeT('初审打回') : kodeT('交付初审通过'), tone: state === 'returned' ? 'amber' : 'green' }
+    if (kind === 'orchestration_nudge') return { label: data?.mode === 'reassign' ? kodeT('已改派') : kodeT('催办调度'), tone: 'violet' }
+    return { label: kodeT('代批'), tone: 'neutral' }
+  }
   function activityProcessedResult(item) {
     const result = item?.result && typeof item.result === 'object' ? item.result : {}
     const value = String(result.value ?? '').toLowerCase()
@@ -245,8 +254,9 @@
       completed: kodeT('已完成'),
       done: kodeT('已完成'),
     }
-    const label = result.label || labels[value] || kodeT('已处理')
-    const rawTone = result.tone && result.tone !== 'neutral' ? result.tone : ACTIVITY_PROCESSED_TONES[value]
+    const label = result.label || labels[value] || (item?.kind === 'collab' ? activityCollabCopy(item?.data).label : kodeT('已处理'))
+    const rawTone = result.tone && result.tone !== 'neutral' ? result.tone
+      : (item?.kind === 'collab' ? activityCollabCopy(item?.data).tone : ACTIVITY_PROCESSED_TONES[value])
     return { label, tone: activityToneSet(rawTone || 'neutral') }
   }
   function activityPluginActionsFor(plugin, scope) {
@@ -824,7 +834,7 @@
       return () => clearTimeout(timer)
     }, [undo])
     const update = key => { if (key) offer({ key }); void refreshActivity().catch(e => setActionError(e.message)) }
-    const scoped = item => !paOnly || ['request','receipt','policy','promotion','proposal'].includes(item.kind)
+    const scoped = item => !paOnly || ['request','receipt','policy','promotion','proposal','collab'].includes(item.kind)
     const extra = embedded && !data?.unified ? legacyPaItems(proposals, queue) : []
     const attention = [...extra, ...(data?.attentionItems ?? []).filter(r => !extra.some(p => p.id === r.task?.id))].filter(scoped)
     const processed = (data?.processedItems ?? []).filter(scoped)
@@ -926,7 +936,7 @@
     } else if (data?.unified) {
       const items = view === 'processed' ? processed : attention
       body = h(React.Fragment, null,
-        embedded && h(Button, { onClick: () => filterPa(!paOnly) }, paOnly ? kodeT('仅 PA') : kodeT('全部')),
+        embedded && h(Button, { onClick: () => filterPa(!paOnly) }, paOnly ? kodeT('PA 协同与回执') : kodeT('全部')),
         undo && h(Button, { onClick: async () => {
           try { await activityCall({ action: 'activity_act', body: { action: 'reopen', entity_key: undo.key } }); offer(null); update() }
           catch (e) { setActionError(e.message) }
@@ -1092,14 +1102,18 @@
     const [error, fail] = useState('')
     const [details, show] = useState(false)
     const { kind, title, excerpt, entity_key: entityKey, data } = item
-    const tone = kind === 'receipt' ? '#ac91fa' : ['task','notice','watch'].includes(kind) ? '#2dd4bf'
+    const collab = kind === 'collab' ? activityCollabCopy(data) : null
+    const collabSession = data?.target_session_id || data?.session_id || item.sessionId
+    const tone = collab ? ({ amber: '#f4b634', blue: '#568bff', green: '#4ed17e', violet: '#ac91fa', neutral: '#81858c' })[collab.tone]
+      : kind === 'receipt' ? '#ac91fa' : ['task','notice','watch'].includes(kind) ? '#2dd4bf'
       : ['blocking','request'].includes(kind) ? '#f4b634' : '#568bff'
     const labels = { complete: kind === 'receipt' ? kodeT('认可 ✓') : kodeT('标记完成'),
       override: kodeT('推翻 ↩'), approve: kodeT('批准'), reject: kodeT('驳回'),
       promote: kodeT('确认晋升至 L1'), confirm: kodeT('确认 L2 策略'), dismiss: kodeT('忽略'),
       draft_worktree: kodeT('草稿试跑'), trust_category_l3: kodeT('信任此类'),
       ignore_demote: kodeT('忽略降权'), send_outbound: kodeT('发送') }
-    const categoryLabel = data.basis === 'alter_ego' ? [kodeT('主动托管'), data.partner_id].filter(Boolean).join(' · ') : data.bot || data.partner_id || data.category || data.policy_id || (kind === 'blocking' ? kodeT('阻塞当前会话') : kodeT('活动提醒'))
+    const categoryLabel = collab ? (data?.bot_name || data?.bot_id || kodeT('伙伴'))
+      : data.basis === 'alter_ego' ? [kodeT('主动托管'), data.partner_id].filter(Boolean).join(' · ') : data.bot || data.partner_id || data.category || data.policy_id || (kind === 'blocking' ? kodeT('阻塞当前会话') : kodeT('活动提醒'))
     const discuss = () => window.dispatchEvent(new CustomEvent('kode-pa-discuss-item', { detail: {
       quote: { text: [title, excerpt].filter(Boolean).join('\n'), author: categoryLabel,
         itemRef: { entityKey, categoryLabel, title, excerpt, tone, ...(kind === 'proposal' && { proposalId: item.id }) } } } }))
@@ -1121,15 +1135,29 @@
     const actions = (item.actions || []).flatMap(action => action === 'choose'
       ? data.review.options.map(choice => btn((choice === data.review.recommended_option ? '★ ' : '') + choice, () => act(action, choice)))
       : [btn(labels[action], () => act(action), action)])
-    return h('article', { className: 'kode-unified-card', style: { '--bar': tone } },
-      h('header', null, h('span', null, item.completed ? '✓ ' : '● ', categoryLabel),
+    return h('article', { className: 'kode-unified-card', style: { '--bar': tone }, 'data-collab-kind': collab ? data?.collab_kind : undefined },
+      h('header', null,
+        collab ? h('span', { className: 'kode-activity-collab-pill', 'data-kind': data?.collab_kind, 'data-state': data?.state }, collab.label)
+          : h('span', null, item.completed ? '✓ ' : '● '),
+        h('span', null, categoryLabel),
         h('time', null, item.updated_at ? new Date(item.updated_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '')),
       h('strong', null, title), excerpt && h('p', null, excerpt),
       error && h('div', { role: 'alert' }, error),
       h('footer', null, btn('···', () => show(true)),
-        item.sessionId && openSession && btn(kodeT('查看会话'), () => openSession(item.sessionId)),
-        btn(kodeT('和 PA 讨论'), discuss), ...actions.slice(0,2)),
+        collab
+          ? collabSession && openSession && btn(kodeT('查看会话'), () => openSession(collabSession))
+          : item.sessionId && openSession && btn(kodeT('查看会话'), () => openSession(item.sessionId)),
+        btn(kodeT('和 PA 讨论'), discuss),
+        ...(collab ? [] : actions.slice(0,2))),
       details && h('aside', { role: 'dialog', className: 'kode-unified-detail' },
         btn(kodeT('关闭'), () => show(false)), h('h3', null, title),
-        h('pre', null, JSON.stringify(data, null, 2)), h('footer', null, ...actions)))
+        collab ? h('div', { className: 'kode-activity-collab-detail' },
+          h('section', null, h('h4', null, kodeT('动作与状态')),
+            h('p', null, [collab.label, data?.state, data?.collab_kind].filter(Boolean).join(' · '))),
+          h('section', null, h('h4', null, kodeT('原因或核验依据')),
+            h('p', null, data?.reason || data?.evidence || item.excerpt || kodeT('无额外依据'))),
+          h('section', null, h('h4', null, kodeT('关联伙伴与时间')),
+            h('p', null, [categoryLabel, item.updated_at ? new Date(item.updated_at).toLocaleString() : ''].filter(Boolean).join(' · '))))
+          : h('pre', null, JSON.stringify(data, null, 2)),
+        h('footer', null, ...(collab ? [] : actions))))
   }

@@ -124,6 +124,7 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
                           'request',
                           'policy',
                           'promotion',
+                          'collab',
                         }.contains(r['kind']),
                   )
                   .toList();
@@ -151,7 +152,9 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
     final kind = r['kind'];
     final title = r['title'] as String;
     final excerpt = r['excerpt'] as String;
-    final label = data['basis'] == 'alter_ego'
+    final label = kind == 'collab'
+        ? (data['bot_name'] ?? data['bot_id'] ?? s.paTabInbox).toString()
+        : data['basis'] == 'alter_ego'
         ? s.proactiveTitle
         : data['category'] is String
         ? s.paProposalCategoryLabel(data['category'])
@@ -161,15 +164,21 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
                   data['policy_id'] ??
                   s.paTabInbox)
               .toString();
+    final collabKind = data['collab_kind']?.toString() ?? '';
     final color = switch (kind) {
+      'collab' when collabKind == 'return_to_partner' || data['state'] == 'returned' => const Color(0xffe8a52c),
+      'collab' when collabKind == 'delivery_review' => const Color(0xff4ed17e),
+      'collab' when collabKind == 'orchestration_nudge' => const Color(0xffa88bf5),
+      'collab' => const Color(0xff558afa),
       'receipt' => const Color(0xffa88bf5),
       'task' || 'notice' || 'watch' => const Color(0xff20b9a6),
       'blocking' || 'request' => const Color(0xffe8a52c),
       _ => const Color(0xff558afa),
     };
-    final sid = kind == 'blocking'
-        ? int.tryParse(r['id']?.toString() ?? '')
-        : data['session_id'];
+    final rawSid = kind == 'blocking'
+        ? r['id']
+        : (data['target_session_id'] ?? data['session_id']);
+    final sid = rawSid is int ? rawSid : int.tryParse(rawSid?.toString() ?? '');
     final stamp = r['updated_at'] as int? ?? 0;
     final labels = {
       'send_outbound': s.sendMessage,

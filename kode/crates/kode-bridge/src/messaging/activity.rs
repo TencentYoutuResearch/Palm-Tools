@@ -212,7 +212,7 @@ async fn snapshot(ctx: &Arc<Ctx>, pa: bool) -> Result<Vec<Value>> {
             r,
         );
         row["entity_key"] = json!(format!("collab:{}", field(r, "id")));
-        row["actions"] = json!(["view_session", "discuss_pa"]);
+        row["actions"] = json!([]);
         out.push(row);
     }
     for r in rows(&q["collab"]) {

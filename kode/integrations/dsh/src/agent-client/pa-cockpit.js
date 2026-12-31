@@ -364,6 +364,133 @@
 
 
 
+  /* 24h PA collaboration timeline: chat-only, zero-occupancy when empty. */
+  .kode-pa-collab-strip {
+    flex: none;
+    height: 34px;
+    padding: 0 20px;
+    border-bottom: .5px solid var(--pa-divider);
+    background: var(--pa-canvas);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+  }
+  .kode-pa-collab-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 24px;
+    padding: 0 10px;
+    border: 1px solid var(--pa-border);
+    border-radius: 999px;
+    background: var(--pa-subtle);
+    color: var(--pa-ink-2);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    cursor: pointer;
+    min-width: 0;
+  }
+  .kode-pa-collab-pill:hover { background: var(--pa-subtle-hover); }
+  .kode-pa-collab-tone {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--pa-dot-neutral);
+  }
+  .kode-pa-collab-tone[data-tone=active] {
+    background: var(--pa-dot-online);
+    animation: kode-pa-collab-pulse 1.8s ease-in-out infinite;
+  }
+  .kode-pa-collab-tone[data-tone=returned] { background: var(--pa-dot-amber); }
+  @keyframes kode-pa-collab-pulse { 50% { opacity: .35; transform: scale(.78); } }
+  .kode-pa-collab-chevron { flex: none; font-size: 12px; color: var(--pa-muted); }
+  .kode-pa-collab-latest {
+    flex: 1 1 auto;
+    min-width: 0;
+    text-align: right;
+    font-size: 11.5px;
+    color: var(--pa-faint);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .kode-pa-collab-panel {
+    flex: none;
+    max-height: 256px;
+    overflow-y: auto;
+    background: var(--pa-surface);
+    border-bottom: .5px solid var(--pa-divider);
+    padding: 6px 20px 8px;
+  }
+  .kode-pa-collab-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 34px;
+    padding: 5px 8px;
+    border-radius: 8px;
+    font-size: 12px;
+    color: var(--pa-ink);
+    cursor: pointer;
+    min-width: 0;
+  }
+  .kode-pa-collab-row:hover { background: var(--pa-subtle); }
+  .kode-pa-collab-badge {
+    flex: none;
+    height: 18px;
+    display: inline-flex;
+    align-items: center;
+    padding: 0 6px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    background: var(--pa-accent-soft);
+    color: var(--pa-accent);
+  }
+  .kode-pa-collab-badge[data-kind=return_to_partner],
+  .kode-pa-collab-badge[data-kind=delivery_review][data-state=returned] {
+    background: rgba(217, 119, 6, .12);
+    color: var(--pa-dot-amber);
+  }
+  .kode-pa-collab-badge[data-kind=orchestration_nudge] {
+    background: rgba(139, 92, 246, .14);
+    color: #8B5CF6;
+  }
+  .kode-pa-collab-name { flex: none; font-size: 12px; font-weight: 600; }
+  .kode-pa-collab-summary {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--pa-ink-2);
+  }
+  .kode-pa-collab-time { flex: none; font-size: 11px; color: var(--pa-faint); font-variant-numeric: tabular-nums; }
+  .kode-pa-collab-arrow { flex: none; font-size: 12px; color: var(--pa-faint); visibility: hidden; }
+  .kode-pa-collab-row:hover .kode-pa-collab-arrow { visibility: visible; }
+  .kode-pa-collab-foot {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 8px 0;
+    font-size: 10.5px;
+    color: var(--pa-faint);
+  }
+  .kode-pa-partner-collab {
+    margin-top: 4px;
+    font-size: 11px;
+    color: var(--pa-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  @media (max-width: 819px) { .kode-pa-collab-latest { display: none; } }
+  @media (prefers-reduced-motion: reduce) { .kode-pa-collab-tone[data-tone=active] { animation: none; } }
+  body[data-ds-high-contrast] .kode-pa-collab-pill,
+  body[data-ds-high-contrast] .kode-pa-collab-row { border: 1px solid var(--kode-a11y-border, var(--pa-border)); }
+  body[data-ds-high-contrast] .kode-pa-collab-tone { width: 8px; height: 8px; }
+
   .kode-pa-chat-scroll {
     flex: 1;
     min-height: 0;
@@ -3533,6 +3660,146 @@
     }
   }
 
+  // The 24h collaboration trail deliberately keeps terminal states: the
+  // in-flight collector above stays reserved for sidebar status dots.
+  const PA_COLLAB_KINDS = new Set(['dispatch', 'return_to_partner', 'delivery_review', 'orchestration_nudge', 'receipt'])
+  const PA_COLLAB_WINDOW_MS = 24 * 60 * 60 * 1000
+
+  function collectPaCollabTimeline(paState, now = Date.now()) {
+    const lists = [paState?.recent_collabs]
+    for (const device of [...(Array.isArray(paState?.devices) ? paState.devices : []),
+      ...(Array.isArray(paState?.snapshot?.devices) ? paState.snapshot.devices : [])]) {
+      lists.push(device?.recent_collabs)
+    }
+    const seen = new Set()
+    const rows = []
+    for (const list of lists) {
+      if (!Array.isArray(list)) continue
+      for (const raw of list) {
+        if (!raw || typeof raw !== 'object') continue
+        const updatedAtMs = Number(raw.updated_at_ms ?? raw.timestamp_ms) || 0
+        if (updatedAtMs && (now - updatedAtMs > PA_COLLAB_WINDOW_MS || updatedAtMs - now > 60_000)) continue
+        const id = String(raw.id ?? raw.entity_key ?? '')
+        if (!id || seen.has(id)) continue
+        seen.add(id)
+        const kind = PA_COLLAB_KINDS.has(String(raw.collab_kind)) ? String(raw.collab_kind) : 'receipt'
+        rows.push({
+          id,
+          entityKey: `collab:${id}`,
+          kind,
+          state: String(raw.state ?? raw.status ?? 'in_progress'),
+          botId: String(raw.bot_id ?? ''),
+          botName: String(raw.bot_name ?? raw.bot_id ?? '').trim(),
+          deviceId: String(raw.device_id ?? ''),
+          mode: String(raw.mode ?? 'task'),
+          summary: String(raw.summary ?? '').trim().slice(0, 80),
+          reason: String(raw.reason ?? raw.evidence ?? raw.summary ?? '').trim(),
+          targetSessionId: normalizePaSessionId(raw.target_session_id ?? raw.session_id),
+          taskId: raw.task_id == null ? null : String(raw.task_id),
+          updatedAtMs,
+          canOverride: raw.can_override === true,
+        })
+      }
+    }
+    rows.sort((a, b) => b.updatedAtMs - a.updatedAtMs ||
+      (a.state === 'in_progress' ? -1 : 0) - (b.state === 'in_progress' ? -1 : 0))
+    return rows.slice(0, 50)
+  }
+
+  function paCollabCounts(rows) {
+    const counts = { total: rows.length, inProgress: 0, returned: 0, dispatch: 0, deliveryReview: 0, nudged: 0, receipt: 0 }
+    for (const row of rows) {
+      if (row.state === 'in_progress') counts.inProgress++
+      if (row.state === 'returned') counts.returned++
+      if (row.kind === 'dispatch') counts.dispatch++
+      if (row.kind === 'delivery_review') counts.deliveryReview++
+      if (row.kind === 'orchestration_nudge') counts.nudged++
+      if (row.kind === 'receipt') counts.receipt++
+    }
+    return counts
+  }
+
+  function paCollabKindLabel(row) {
+    switch (row?.kind) {
+      case 'dispatch': return row.mode === 'ask' ? kodeT('已追问') : kodeT('已派单')
+      case 'return_to_partner': return kodeT('已打回补证')
+      case 'delivery_review': return row.state === 'returned' ? kodeT('初审打回') : kodeT('交付初审通过')
+      case 'orchestration_nudge': return row.mode === 'reassign' ? kodeT('已改派') : kodeT('催办调度')
+      default: return kodeT('代批')
+    }
+  }
+
+  function paCollabRelativeTime(updatedAtMs, now = Date.now()) {
+    const delta = Math.max(0, now - (Number(updatedAtMs) || now))
+    const minutes = Math.floor(delta / 60_000)
+    const time = minutes < 1 ? '1m' : minutes < 60 ? `${minutes}m` : minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`
+    return kodeT('{time}前', { time })
+  }
+
+  function paCollabSummary(counts) {
+    return [
+      kodeT('今日协同 {n}', { n: counts.total }),
+      counts.inProgress ? kodeT('进行中 {n}', { n: counts.inProgress }) : '',
+      counts.returned ? kodeT('打回 {n}', { n: counts.returned }) : '',
+      counts.dispatch ? kodeT('派单 {n}', { n: counts.dispatch }) : '',
+      counts.deliveryReview ? kodeT('初审 {n}', { n: counts.deliveryReview }) : '',
+      counts.nudged ? kodeT('催办 {n}', { n: counts.nudged }) : '',
+      counts.receipt ? kodeT('代批 {n}', { n: counts.receipt }) : '',
+    ].filter(Boolean).join(' · ')
+  }
+
+  function PaCollabTimelineList({ rows, onOpen, limit = 15, footer = true, now = Date.now() } = {}) {
+    const items = (Array.isArray(rows) ? rows : []).slice()
+      .sort((a, b) => (a.state === 'in_progress' ? -1 : 0) - (b.state === 'in_progress' ? -1 : 0)
+        || b.updatedAtMs - a.updatedAtMs)
+      .slice(0, limit)
+    return h('div', { className: 'kode-pa-collab-list' },
+      ...items.map(row => h('div', {
+        key: row.id,
+        className: 'kode-pa-collab-row',
+        'data-collab-kind': row.kind,
+        'data-collab-state': row.state,
+        role: 'button',
+        tabIndex: 0,
+        title: row.reason || row.summary,
+        onClick: () => onOpen?.(row),
+        onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') onOpen?.(row) },
+      },
+        h('span', { className: 'kode-pa-collab-tone', 'data-tone': row.state === 'in_progress' ? 'active' : row.state === 'returned' ? 'returned' : '' }),
+        h('span', { className: 'kode-pa-collab-badge', 'data-kind': row.kind, 'data-state': row.state }, paCollabKindLabel(row)),
+        h('span', { className: 'kode-pa-collab-name' }, row.botName || kodeT('伙伴')),
+        h('span', { className: 'kode-pa-collab-summary' }, row.summary),
+        h('span', { className: 'kode-pa-collab-time' }, paCollabRelativeTime(row.updatedAtMs, now)),
+        h('span', { className: 'kode-pa-collab-arrow', 'aria-hidden': true }, '↗'))),
+      footer && h('div', { className: 'kode-pa-collab-foot' },
+        h('span', null, kodeT('仅保留最近 24 小时协同轨迹')),
+        h('span', null, kodeT('在收件箱查看完整回执 →'))))
+  }
+
+  function PaCollabStrip({ rows, expanded = false, onToggle, onOpen, onInbox, now = Date.now() } = {}) {
+    const list = Array.isArray(rows) ? rows : []
+    if (!list.length) return null
+    const counts = paCollabCounts(list)
+    const tone = counts.inProgress > 0 ? 'active' : counts.returned > 0 ? 'returned' : ''
+    const latest = list[0]
+    return h(React.Fragment, null,
+      h('div', { className: 'kode-pa-collab-strip', 'data-pa-collab': counts.total },
+        h('button', {
+          type: 'button',
+          className: 'kode-pa-collab-pill',
+          'aria-expanded': expanded,
+          'aria-label': kodeT('今日协同 {n}', { n: counts.total }),
+          onClick: () => onToggle?.(),
+        },
+          h('span', { className: 'kode-pa-collab-tone', 'data-tone': tone }),
+          h('span', null, paCollabSummary(counts)),
+          h('span', { className: 'kode-pa-collab-chevron', 'aria-hidden': true }, expanded ? '⌃' : '⌄')),
+        h('span', { className: 'kode-pa-collab-latest' },
+          kodeT('最新：{summary} · {time}', { summary: latest.summary, time: paCollabRelativeTime(latest.updatedAtMs, now) }))),
+      expanded && h('div', { className: 'kode-pa-collab-panel', role: 'region', 'aria-label': kodeT('PA 协同与回执') },
+        h(PaCollabTimelineList, { rows: list, onOpen: row => row.canOverride ? onInbox?.(row) : onOpen?.(row), now })))
+  }
+
   function resolvePaSidebarStatus({
     state = null,
     lastReceipt = null,
@@ -4722,6 +4989,7 @@
       return () => window.removeEventListener?.('kode-pa-open-tab', onOpenTab)
     }, [])
     const [paState, setPaState] = useState(null)
+    const [collabExpanded, setCollabExpanded] = useState(false)
     const [proposals, setProposals] = useState([])
     const [profile, setProfile] = useState(null)
     const [revisions, setRevisions] = useState([])
@@ -5535,6 +5803,19 @@
     }
 
     const devices = Array.isArray(paState?.devices) ? paState.devices : []
+    const collabRows = useMemo(() => incognito ? [] : collectPaCollabTimeline(paState), [paState, incognito])
+    const openCollabRow = row => {
+      if (!row) return
+      if (row.canOverride) { setActiveTab('inbox'); return }
+      if (row.targetSessionId && typeof openBotChat === 'function') {
+        void Promise.resolve(openBotChat(row.targetSessionId)).catch(() => {})
+        return
+      }
+      setActiveTab('inbox')
+      if (row.botName && typeof insertComposerSnippet === 'function') {
+        insertComposerSnippet(`@${row.botName} `)
+      }
+    }
     const onlineCount = devices.filter(d => d.online).length
     const allMentionItems = useMemo(() => collectPaMentionItems(devices), [devices])
     const mentionTrigger = useMemo(() => findPaMentionTrigger(draft, caretPos), [draft, caretPos])
@@ -5672,6 +5953,13 @@
           'data-kode-scene-motion': paMotionActive ? '' : undefined,
           style: paHasScene && paBgImage ? { '--kode-scene-image': `url(${JSON.stringify(paBgImage)})` } : undefined,
         },
+          h(PaCollabStrip, {
+            rows: collabRows,
+            expanded: collabExpanded,
+            onToggle: () => setCollabExpanded(value => !value),
+            onOpen: openCollabRow,
+            onInbox: () => setActiveTab('inbox'),
+          }),
           paShowVideo && typeof BackgroundVideo === 'function' && h('div', {
             className: 'kode-scene-video kode-pa-scene-video',
             'data-scene-mode': paBgDisplay === 'motion' ? 'motion' : 'still',
@@ -6001,7 +6289,15 @@
                                         : device.online ? kodeT('待命') : kodeT('离线')),
                                     h('span', { className: 'kode-pa-partner-cmd', 'aria-hidden': true }, kodeT('指挥 →')))),
                                 partner.tagline && h('div', { className: 'kode-pa-partner-tagline' }, partner.tagline),
-                                modelSig && h('div', { className: 'kode-pa-partner-meta' }, modelSig))
+                                modelSig && h('div', { className: 'kode-pa-partner-meta' }, modelSig),
+                                ...(() => {
+                                  const rows = collabRows.filter(row => row.botId === String(partner.bot_id ?? ''))
+                                  const counts = paCollabCounts(rows)
+                                  return counts.total ? [h('div', {
+                                    className: 'kode-pa-partner-collab',
+                                    'data-pa-partner-collab': counts.total,
+                                  }, paCollabSummary(counts))] : []
+                                })())
                             }))
                         : tasks.length > 0
                           ? h('div', { className: 'kode-pa-board-grid' },

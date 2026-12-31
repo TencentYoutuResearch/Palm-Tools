@@ -32840,6 +32840,231 @@
       "de": "Neueste Partnerkonfiguration geladen und Diff neu berechnet. Nach Prüfung anwenden.",
       "ru": "Актуальные настройки партнёра загружены, diff пересчитан. Проверьте и примените.",
       "pt": "Configurações mais recentes do parceiro carregadas e diff recalculado. Revise e aplique quando estiver pronto."
+    },
+    "已打回补证": {
+      "en": "Returned for proof",
+      "ja": "差し戻し（要証拠）",
+      "es": "Devuelto por falta de pruebas",
+      "fr": "Renvoyé pour preuve",
+      "de": "Zurückgegeben für Nachweise",
+      "ru": "Возвращено за доказательствами",
+      "pt": "Devolvido por falta de provas"
+    },
+    "已追问": {
+      "en": "Followed up",
+      "ja": "追って確認",
+      "es": "Seguimiento enviado",
+      "fr": "Relance effectuée",
+      "de": "Nachgefragt",
+      "ru": "Запрос отправлен",
+      "pt": "Cobrança enviada"
+    },
+    "初审打回": {
+      "en": "Review returned",
+      "ja": "初回審査差し戻し",
+      "es": "Revisión inicial devuelta",
+      "fr": "Revue initiale renvoyée",
+      "de": "Erstprüfung zurückgegeben",
+      "ru": "Первичная проверка возвращена",
+      "pt": "Revisão inicial devolvida"
+    },
+    "交付初审通过": {
+      "en": "Delivery review passed",
+      "ja": "納品初回審査通過",
+      "es": "Revisión de entrega aprobada",
+      "fr": "Revue de livraison validée",
+      "de": "Lieferprüfung bestanden",
+      "ru": "Проверка поставки пройдена",
+      "pt": "Revisão de entrega aprovada"
+    },
+    "已改派": {
+      "en": "Reassigned",
+      "ja": "再割り当て済み",
+      "es": "Reasignado",
+      "fr": "Réassigné",
+      "de": "Neu zugewiesen",
+      "ru": "Переназначено",
+      "pt": "Reatribuído"
+    },
+    "催办调度": {
+      "en": "Follow-up nudge",
+      "ja": "催促・調整",
+      "es": "Recordatorio de seguimiento",
+      "fr": "Relance de suivi",
+      "de": "Erinnerung & Steuerung",
+      "ru": "Напоминание и координация",
+      "pt": "Lembrete e coordenação"
+    },
+    "代批": {
+      "en": "Auto-approved",
+      "ja": "代理承認",
+      "es": "Aprobado automáticamente",
+      "fr": "Approuvé automatiquement",
+      "de": "Automatisch genehmigt",
+      "ru": "Автоодобрено",
+      "pt": "Aprovado automaticamente"
+    },
+    "PA 协同与回执": {
+      "en": "PA collaboration & receipts",
+      "ja": "PA 連携と回執",
+      "es": "Colaboración PA y recibos",
+      "fr": "Collab. PA et reçus",
+      "de": "PA-Zusammenarbeit & Belege",
+      "ru": "Сотрудничество PA и квитанции",
+      "pt": "Colaboração PA e recibos"
+    },
+    "动作与状态": {
+      "en": "Action & state",
+      "ja": "アクションと状態",
+      "es": "Acción y estado",
+      "fr": "Action et état",
+      "de": "Aktion & Status",
+      "ru": "Действие и состояние",
+      "pt": "Ação e estado"
+    },
+    "原因或核验依据": {
+      "en": "Reason or verification",
+      "ja": "理由または検証根拠",
+      "es": "Motivo o verificación",
+      "fr": "Raison ou vérification",
+      "de": "Grund oder Nachweis",
+      "ru": "Причина или проверка",
+      "pt": "Motivo ou verificação"
+    },
+    "无额外依据": {
+      "en": "No additional evidence",
+      "ja": "追加の根拠なし",
+      "es": "Sin evidencia adicional",
+      "fr": "Aucune preuve supplémentaire",
+      "de": "Keine weiteren Nachweise",
+      "ru": "Дополнительных данных нет",
+      "pt": "Sem evidências adicionais"
+    },
+    "关联伙伴与时间": {
+      "en": "Partner & time",
+      "ja": "関連パートナーと時刻",
+      "es": "Socio y hora",
+      "fr": "Partenaire et heure",
+      "de": "Partner & Zeit",
+      "ru": "Партнёр и время",
+      "pt": "Parceiro e horário"
+    },
+    "仅保留最近 24 小时协同轨迹": {
+      "en": "Only the last 24 hours of collaboration are kept",
+      "ja": "直近 24 時間の連携のみ保持",
+      "es": "Solo se conservan las últimas 24 horas",
+      "fr": "Seules les dernières 24 h sont conservées",
+      "de": "Nur die letzten 24 Stunden werden gespeichert",
+      "ru": "Хранятся только последние 24 часа",
+      "pt": "Apenas as últimas 24 horas são mantidas"
+    },
+    "在收件箱查看完整回执 →": {
+      "en": "See all receipts in the inbox →",
+      "ja": "受信箱で全回執を見る →",
+      "es": "Ver todos los recibos en la bandeja →",
+      "fr": "Voir tous les reçus dans la boîte →",
+      "de": "Alle Belege im Posteingang →",
+      "ru": "Все квитанции во входящих →",
+      "pt": "Ver todos os recibos na caixa de entrada →"
+    },
+    "{time}前": {
+      "en": "{time} ago",
+      "ja": "{time}前",
+      "es": "hace {time}",
+      "fr": "il y a {time}",
+      "de": "vor {time}",
+      "ru": "{time} назад",
+      "pt": "há {time}"
+    },
+    "今日协同 {n}": {
+      "en": "Today's collaboration {n}",
+      "ja": "今日の連携 {n}",
+      "es": "Colaboración de hoy {n}",
+      "fr": "Collab. du jour {n}",
+      "de": "Heutige Zusammenarbeit {n}",
+      "ru": "Сотрудничество сегодня {n}",
+      "pt": "Colaboração de hoje {n}"
+    },
+    "打回 {n}": {
+      "en": "Returned {n}",
+      "ja": "差し戻し {n}",
+      "es": "Devueltos {n}",
+      "fr": "Renvoyés {n}",
+      "de": "Zurückgegeben {n}",
+      "ru": "Возвращено {n}",
+      "pt": "Devolvidos {n}"
+    },
+    "派单 {n}": {
+      "en": "Dispatched {n}",
+      "ja": "派単 {n}",
+      "es": "Enviados {n}",
+      "fr": "Envoyés {n}",
+      "de": "Beauftragt {n}",
+      "ru": "Отправлено {n}",
+      "pt": "Enviados {n}"
+    },
+    "初审 {n}": {
+      "en": "Reviews {n}",
+      "ja": "初回審査 {n}",
+      "es": "Revisiones {n}",
+      "fr": "Revues {n}",
+      "de": "Erstprüfungen {n}",
+      "ru": "Проверки {n}",
+      "pt": "Revisões {n}"
+    },
+    "催办 {n}": {
+      "en": "Nudges {n}",
+      "ja": "催促 {n}",
+      "es": "Recordatorios {n}",
+      "fr": "Relances {n}",
+      "de": "Erinnerungen {n}",
+      "ru": "Напоминания {n}",
+      "pt": "Lembretes {n}"
+    },
+    "代批 {n}": {
+      "en": "Auto-approved {n}",
+      "ja": "代理承認 {n}",
+      "es": "Aprobados {n}",
+      "fr": "Approuvés {n}",
+      "de": "Genehmigt {n}",
+      "ru": "Одобрено {n}",
+      "pt": "Aprovados {n}"
+    },
+    "最新：{summary} · {time}": {
+      "en": "Latest: {summary} · {time}",
+      "ja": "最新：{summary} · {time}",
+      "es": "Último: {summary} · {time}",
+      "fr": "Dernier : {summary} · {time}",
+      "de": "Neueste: {summary} · {time}",
+      "ru": "Последнее: {summary} · {time}",
+      "pt": "Último: {summary} · {time}"
+    },
+    "PA 进行中 · {n}": {
+      "en": "PA in progress · {n}",
+      "ja": "PA 進行中 · {n}",
+      "es": "PA en curso · {n}",
+      "fr": "PA en cours · {n}",
+      "de": "PA läuft · {n}",
+      "ru": "PA в работе · {n}",
+      "pt": "PA em andamento · {n}"
+    },
+    "PA 打回补证": {
+      "en": "PA returned for proof",
+      "ja": "PA 差し戻し（要証拠）",
+      "es": "PA devuelto por pruebas",
+      "fr": "PA renvoyé pour preuve",
+      "de": "PA zurückgegeben für Nachweise",
+      "ru": "PA вернуло за доказательствами",
+      "pt": "PA devolvido por provas"
+    },
+    "PA 协同 · {n}": {
+      "en": "PA collaboration · {n}",
+      "ja": "PA 連携 · {n}",
+      "es": "Colaboración PA · {n}",
+      "fr": "Collab. PA · {n}",
+      "de": "PA-Zusammenarbeit · {n}",
+      "ru": "Сотрудничество PA · {n}",
+      "pt": "Colaboração PA · {n}"
     }
   }
 }

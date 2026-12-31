@@ -48,6 +48,10 @@ export {
   paDeviceDisplayName,
   resolveDevicePartnerRoster,
   collectPaMentionItems,
+  collectPaCollabTimeline,
+  paCollabCounts,
+  paCollabSummary,
+  paCollabKindLabel,
   findPaMentionTrigger,
   filterPaMentionItems,
   applyPaMentionSelection,
@@ -1122,4 +1126,41 @@ test('PA scene chat panel keeps composer dock transparent, hides ::before fade b
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('PA 24h collaboration timeline keeps terminal states, dedupes and stays bounded', () => {
+  const now = 1_800_000_000_000
+  const row = (id, kind, state, updatedAtMs, extra = {}) => ({
+    id, collab_kind: kind, state, updated_at_ms: updatedAtMs,
+    bot_id: 'bot_1', bot_name: 'Builder', summary: 'Verify tests',
+    target_session_id: '12', ...extra,
+  })
+  const state = {
+    recent_collabs: [
+      row('a', 'return_to_partner', 'returned', now - 60_000),
+      row('b', 'dispatch', 'in_progress', now - 120_000),
+      row('c', 'pa_partner_dispatch', 'in_progress', now - 180_000),
+      row('a', 'return_to_partner', 'returned', now - 60_000),
+      row('old', 'receipt', 'approved', now - 25 * 3600_000),
+      ...Array.from({ length: 60 }, (_, i) => row(`bulk-${i}`, 'receipt', 'approved', now - 300_000 - i * 1000)),
+    ],
+    devices: [{ recent_collabs: [row('remote', 'delivery_review', 'passed', now - 30_000)] }],
+  }
+  const rows = mod.collectPaCollabTimeline(state, now)
+  assert.equal(rows.length, 50, 'timeline is capped at 50 rows')
+  assert.equal(rows.filter(item => item.id === 'a').length, 1, 'duplicated ids collapse')
+  assert.equal(rows.some(item => item.id === 'old'), false, 'rows outside 24h are dropped')
+  assert.equal(rows.some(item => item.state === 'returned'), true, 'terminal states are retained')
+  assert.equal(rows.some(item => item.id === 'remote'), true, 'device-level rows are merged')
+  assert.equal(rows[0].id, 'remote', 'newest first')
+  assert.equal(rows[0].targetSessionId, '12')
+  const counts = mod.paCollabCounts(rows)
+  assert.equal(counts.total, 50)
+  assert.match(mod.paCollabSummary({ total: 5, inProgress: 1, returned: 2, dispatch: 1, deliveryReview: 0, nudged: 0, receipt: 1 }),
+    /今日协同 5 · 进行中 1 · 打回 2 · 派单 1 · 代批 1/)
+  assert.equal(mod.paCollabKindLabel({ kind: 'delivery_review', state: 'returned' }), '初审打回')
+  assert.equal(mod.paCollabKindLabel({ kind: 'orchestration_nudge', mode: 'reassign' }), '已改派')
+  assert.deepEqual(mod.collectPaCollabTimeline({}), [], 'old servers without recent_collabs give zero occupancy')
+  assert.ok(source.includes("className: 'kode-pa-collab-strip'"))
+  assert.ok(source.includes('className: \'kode-pa-partner-collab\''))
 })

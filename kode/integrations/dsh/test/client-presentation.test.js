@@ -1990,7 +1990,7 @@ test('AgentIdentity and SidebarAgentAvatar show partner identity only for main_s
   // The details card keeps the identity, so the header slot no longer registers a panel-mode child identity
   const wiring = client()
   const headerEntries = () => wiring.ctx.slots.entries('conversation.session.header.actions').map(entry => entry.options.id)
-  assert.deepEqual(headerEntries(), ['kode-native-subagents', 'kode-agent-identity', 'kode-pa-privacy', 'kode-handoff'], 'no kode-child-nav header entry')
+  assert.deepEqual(headerEntries(), ['kode-native-subagents', 'kode-partner-pa-collab', 'kode-agent-identity', 'kode-pa-privacy', 'kode-handoff'], 'no kode-child-nav header entry')
   const sections = wiring.ctx.slots.entries('conversation.session.panel.section').map(entry => entry.options.id)
   assert.ok(sections.includes('kode-shared-memory'))
   assert.ok(sections.includes('kode-pa-privacy'), 'the privacy slot filters by PA session at render time')
