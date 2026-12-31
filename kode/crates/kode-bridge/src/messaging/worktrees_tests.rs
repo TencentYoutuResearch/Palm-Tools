@@ -2245,6 +2245,11 @@ async fn settled_cold_dsh_rows_do_not_block_squash_merged_managed_worktrees() {
         ]
     })).unwrap();
     f._ctx.runtimes.publish(&f._ctx, publication).unwrap();
+    let rows = f._ctx.runtimes.published_rows();
+    for (session, state) in [("cold-worker-1", "cold"), ("parked-agent", "parked"), ("busy-agent", "live")] {
+        let (_, row) = rows.iter().find(|(_, dto)| dto["runtime_session_id"] == session).unwrap();
+        assert_eq!(row["liveness"], state);
+    }
 
     let primary = &f.scan(&repo)["repositories"][0]["primary"];
     assert_eq!(primary["dirty"], true, "{primary}");

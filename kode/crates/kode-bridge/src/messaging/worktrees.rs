@@ -1216,14 +1216,9 @@ impl Live {
                     live.unknown_cwd.extend(dto[field].as_str().filter(|v| !v.is_empty()).map(str::to_owned));
                 }
             }
-            // A settled cold DSH row (`cold_stamp`) has no live agent: its
-            // published cwd is only the resumable workspace association, often
-            // the linked checkout a child session was created in. Counting it
-            // as current checkout use kept merged, clean Kode-managed worktrees
-            // `session_online` forever. Busy turns, parked idle agents (no
-            // stamp), GUI/native PTYs and unknown-cwd owners stay protected.
-            let cold = dto["runtime"] == "dsh" && dto["status"] == "idle" && dto["cold_stamp"].is_string();
-            if !cold {
+            let liveness = serde_json::from_value::<crate::runtime::SessionLiveness>(dto["liveness"].clone())
+                .unwrap_or(crate::runtime::SessionLiveness::Live);
+            if liveness.holds_checkout() {
                 live.cwds.extend(cwd.map(|v| normal(Path::new(v))));
                 if dto["status"] != "idle" || cwd.is_none() {
                     live.cwds.extend(execution.map(|v| normal(Path::new(v))));

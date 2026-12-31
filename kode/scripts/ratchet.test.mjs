@@ -194,3 +194,19 @@ test('strict CLI refuses an adapter change that leaves its real CLI contract tes
     if (expected === 1) assert.match(result.stderr, /without a real CLI contract test/);
   }
 });
+
+test('strict ratchet rejects bypasses of session tools and liveness', t => {
+  const directory = fixture(t);
+  for (const [path, source] of [
+    ['kode/integrations/dsh/src/bot-tools.js', 'admin.call(TASKS, args)'],
+    ['kode/integrations/dsh/src/bot-tools.js', "admin.call('/workbench/watches')"],
+    ['kode/crates/kode-bridge/src/messaging/worktrees.rs', 'dto["cold_stamp"]'],
+    ['kode/integrations/dsh/src/session-notifications.js', 'row.cold_stamp'],
+  ]) {
+    write(directory, path, source);
+    const result = evaluate([entry], { directory, strict: true });
+    assert.ok(result.errors.some(error => error.includes(path)));
+    write(directory, path);
+    assert.equal(evaluate([entry], { directory, strict: true }).ok, true);
+  }
+});
