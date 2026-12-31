@@ -68,6 +68,19 @@ contextBridge.exposeInMainWorld('kodeDesktop', {
 })
 
 // Mark the document before DSH's own startup script checks embedding mode.
+const initialFullscreen = process.argv.includes('--kode-window-chrome-fullscreen=1')
+let windowChrome = {
+  fullscreen: initialFullscreen,
+  trafficLights: process.platform === 'darwin' && !initialFullscreen,
+}
+const applyWindowChrome = () => {
+  const root = document.documentElement
+  if (!root) return
+  root.toggleAttribute?.('data-fullscreen', windowChrome.fullscreen)
+  root.toggleAttribute?.('data-kode-fullscreen', windowChrome.fullscreen)
+  root.setAttribute('data-kode-traffic-lights', windowChrome.trafficLights ? 'true' : 'false')
+  root.style?.setProperty('--kode-traffic-lights-inset', windowChrome.trafficLights ? '78px' : '0px')
+}
 const mark = () => {
   if (!document.documentElement) return false
   document.documentElement.setAttribute('data-kode-embed', '1')
@@ -77,15 +90,32 @@ const mark = () => {
     for (const [name, value] of Object.entries(JSON.parse(decodeURIComponent(encoded))))
       if (name.startsWith('data-') && typeof value === 'string') document.documentElement.setAttribute(name, value)
   } catch {}
-  document.documentElement.setAttribute('data-kode-platform', process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux')
+  const macos = process.platform === 'darwin'
+  document.documentElement.setAttribute('data-kode-platform', macos ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux')
   if (document.documentElement.hasAttribute('data-windows-titlebar'))
-    document.documentElement.style.setProperty('--dsh-windows-titlebar-height', '32px')
+    document.documentElement.style?.setProperty('--dsh-windows-titlebar-height', '32px')
+  applyWindowChrome()
   return true
 }
 if (!mark()) {
   const observer = new MutationObserver(() => { if (mark()) observer.disconnect() })
   observer.observe(document, { childList: true })
 }
+
+ipcRenderer.on('kode:window-chrome', (_event, payload) => {
+  if (
+    !payload
+    || typeof payload !== 'object'
+    || Array.isArray(payload)
+    || typeof payload.fullscreen !== 'boolean'
+    || typeof payload.trafficLights !== 'boolean'
+  ) return
+  const fullscreen = payload.fullscreen
+  const trafficLights = process.platform === 'darwin' && !fullscreen && Boolean(payload.trafficLights)
+  windowChrome = { fullscreen, trafficLights }
+  applyWindowChrome()
+  window.dispatchEvent(new Event('kode-window-chrome'))
+})
 
 ipcRenderer.on('kode:power', (_event, battery) => {
   document.documentElement.toggleAttribute('data-kode-battery', battery)

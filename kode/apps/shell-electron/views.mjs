@@ -224,8 +224,11 @@ export class Views {
     if (this.isCreateAborted(id)) return null
     const embed = (await readFile(this.paths.embed, 'utf8')).replace('__KODE_EMBED_CONFIG__', JSON.stringify(config))
     if (this.isCreateAborted(id)) return null
+    const initialFullscreen = config.localDsh && !this.window.isDestroyed?.() && Boolean(
+      this.window.isFullScreen?.() || this.window.isSimpleFullScreen?.(),
+    )
     const native = new WebContentsView({
-      webPreferences: { backgroundThrottling: true, preload: join(this.paths.shell, 'extension-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, session: extensionSession, additionalArguments: ['--kode-embed-attributes=' + encodeURIComponent(JSON.stringify(config.attributes)), ...(config.localDsh ? ['--kode-dsh-resource-timing'] : [])] },
+      webPreferences: { backgroundThrottling: true, preload: join(this.paths.shell, 'extension-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, session: extensionSession, additionalArguments: ['--kode-embed-attributes=' + encodeURIComponent(JSON.stringify(config.attributes)), ...(config.localDsh ? ['--kode-dsh-resource-timing', `--kode-window-chrome-fullscreen=${initialFullscreen ? '1' : '0'}`] : [])] },
     })
     // Native children cover the GUI's startup progress. Attach at the target
     // size but keep the view and its overlays hidden until the document is ready.
@@ -254,23 +257,55 @@ export class Views {
     native.setBounds(bounds)
     const contents = native.webContents
     if (config.localDsh) {
+      let htmlFullScreen = false
       const updatePower = () => {
         if (!contents.isDestroyed()) contents.send('kode:power', powerMonitor.isOnBatteryPower())
       }
       const resume = () => {
         if (!contents.isDestroyed()) contents.send('kode:system-resume')
       }
+      const updateWindowChrome = () => {
+        if (contents.isDestroyed() || this.window.isDestroyed?.()) return
+        // isSimpleFullScreen does not emit enter/leave-full-screen; read it as a
+        // fallback on dom-ready reloads and alongside other fullscreen transitions.
+        const fullscreen = Boolean(
+          this.window.isFullScreen?.() || this.window.isSimpleFullScreen?.() || htmlFullScreen,
+        )
+        contents.send('kode:window-chrome', {
+          fullscreen,
+          trafficLights: process.platform === 'darwin' && !fullscreen,
+        })
+      }
+      const onEnterHtmlFullScreen = () => {
+        htmlFullScreen = true
+        updateWindowChrome()
+      }
+      const onLeaveHtmlFullScreen = () => {
+        htmlFullScreen = false
+        updateWindowChrome()
+      }
       const onPageTitleUpdated = (_event, title) => {
         if (this.destroyed || !current.visible || this.intents.get(id) !== 'show' || this.window.isDestroyed?.()) return
         if (typeof this.window.setTitle === 'function') this.window.setTitle(sanitizeWindowTitle(title))
       }
       contents.on('dom-ready', updatePower)
+      contents.on('dom-ready', updateWindowChrome)
       contents.on('page-title-updated', onPageTitleUpdated)
+      this.window.on?.('enter-full-screen', updateWindowChrome)
+      this.window.on?.('leave-full-screen', updateWindowChrome)
+      this.window.on?.('enter-html-full-screen', onEnterHtmlFullScreen)
+      this.window.on?.('leave-html-full-screen', onLeaveHtmlFullScreen)
       powerMonitor.on('resume', resume)
       powerMonitor.on('on-battery', updatePower)
       powerMonitor.on('on-ac', updatePower)
       contents.once('destroyed', () => {
+        contents.off('dom-ready', updatePower)
+        contents.off('dom-ready', updateWindowChrome)
         contents.off('page-title-updated', onPageTitleUpdated)
+        this.window.off?.('enter-full-screen', updateWindowChrome)
+        this.window.off?.('leave-full-screen', updateWindowChrome)
+        this.window.off?.('enter-html-full-screen', onEnterHtmlFullScreen)
+        this.window.off?.('leave-html-full-screen', onLeaveHtmlFullScreen)
         powerMonitor.off('on-battery', updatePower)
         powerMonitor.off('on-ac', updatePower)
         powerMonitor.off('resume', resume)

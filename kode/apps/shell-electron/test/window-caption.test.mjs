@@ -37,19 +37,24 @@ test('Windows DSH views reserve a 32px caption row only in the Electron shell', 
   assert.match(viewsSource, /request\('caption-color', \{ color \}\)/)
 })
 
-function runPreload(attributes, platform = 'win32') {
+function runPreload(attributes, platform = 'win32', extraArgv = []) {
   const attrs = new Map()
   const styles = new Map()
+  const listeners = new Map()
+  const events = []
   const context = {
     require: name => name === 'electron'
       ? {
         contextBridge: { exposeInMainWorld() {} },
-        ipcRenderer: { on() {}, invoke: async () => null },
+        ipcRenderer: {
+          on: (channel, handler) => listeners.set(channel, handler),
+          invoke: async () => null,
+        },
         webUtils: { getPathForFile() {} },
       }
       : {},
     process: {
-      argv: ['electron', '--kode-embed-attributes=' + encodeURIComponent(JSON.stringify(attributes))],
+      argv: ['electron', '--kode-embed-attributes=' + encodeURIComponent(JSON.stringify(attributes)), ...extraArgv],
       platform,
     },
     performance: { setResourceTimingBufferSize() {} },
@@ -57,15 +62,26 @@ function runPreload(attributes, platform = 'win32') {
       documentElement: {
         setAttribute: (name, value) => attrs.set(name, value),
         hasAttribute: name => attrs.has(name),
+        toggleAttribute: (name, force) => {
+          const on = force === undefined ? !attrs.has(name) : Boolean(force)
+          if (on) attrs.set(name, '')
+          else attrs.delete(name)
+          return on
+        },
         style: { setProperty: (name, value) => styles.set(name, value) },
       },
     },
     MutationObserver: class { observe() {} disconnect() {} },
-    window: { dispatchEvent() {} },
-    Event: class {},
+    window: { dispatchEvent: event => events.push(event.type) },
+    Event: class { constructor(type) { this.type = type } },
   }
   runInNewContext(read('extension-preload.cjs'), context)
-  return { attrs, styles }
+  return {
+    attrs,
+    styles,
+    events,
+    emit: (channel, payload) => listeners.get(channel)?.({}, payload),
+  }
 }
 
 test('sandboxed extension preload applies html attributes without Buffer and sizes the DSH caption', () => {
@@ -73,11 +89,33 @@ test('sandboxed extension preload applies html attributes without Buffer and siz
   assert.equal(windows.attrs.get('data-kode-embed'), '1')
   assert.equal(windows.attrs.get('data-kode-platform'), 'windows')
   assert.equal(windows.attrs.get('data-windows-titlebar'), '')
+  assert.equal(windows.attrs.get('data-kode-traffic-lights'), 'false')
+  assert.equal(windows.styles.get('--kode-traffic-lights-inset'), '0px')
   assert.equal(windows.styles.get('--dsh-windows-titlebar-height'), '32px')
 
   const macos = runPreload({}, 'darwin')
   assert.equal(macos.attrs.get('data-kode-platform'), 'macos')
+  assert.equal(macos.attrs.get('data-kode-traffic-lights'), 'true')
+  assert.equal(macos.styles.get('--kode-traffic-lights-inset'), '78px')
   assert.equal(macos.styles.has('--dsh-windows-titlebar-height'), false)
+
+  macos.emit('kode:window-chrome', { fullscreen: true, trafficLights: false })
+  assert.equal(macos.attrs.get('data-fullscreen'), '')
+  assert.equal(macos.attrs.get('data-kode-fullscreen'), '')
+  assert.equal(macos.attrs.get('data-kode-traffic-lights'), 'false')
+  assert.equal(macos.styles.get('--kode-traffic-lights-inset'), '0px')
+  assert.deepEqual(macos.events, ['kode-window-chrome'])
+
+  // Initial fullscreen argv prevents first-frame 78px->0px flicker; non-macOS clamps mis-sent trafficLights=true.
+  const macosFullscreen = runPreload({}, 'darwin', ['--kode-window-chrome-fullscreen=1'])
+  assert.equal(macosFullscreen.attrs.get('data-fullscreen'), '')
+  assert.equal(macosFullscreen.attrs.get('data-kode-fullscreen'), '')
+  assert.equal(macosFullscreen.attrs.get('data-kode-traffic-lights'), 'false')
+  assert.equal(macosFullscreen.styles.get('--kode-traffic-lights-inset'), '0px')
+
+  windows.emit('kode:window-chrome', { fullscreen: false, trafficLights: true })
+  assert.equal(windows.attrs.get('data-kode-traffic-lights'), 'false')
+  assert.equal(windows.styles.get('--kode-traffic-lights-inset'), '0px')
 })
 
 test('Windows Electron windows enable the native Window Controls Overlay', () => {
