@@ -31,67 +31,24 @@
     const menus = avatarContext?.get?.('contextMenus')
     const canResolve = Boolean(typeof menus?.resolve === 'function')
     const [items, setItems] = useState([])
+    const bindingRef = useRef(null)
     useEffect(() => {
-      if (!open || !sessionId || !canResolve) {
+      if (!open || !sessionId || !canResolve || !partnerTopbarLayout?.bindSessionHeaderMenu) {
+        bindingRef.current = null
         setItems([])
         return
       }
-      let active = true
-      let resolution
-      let unsubscribe
-      try {
-        resolution = menus.resolve({ kind: 'sessionHeader', value: { sessionId } })
-        const sync = () => {
-          if (!active) return
-          const next = resolution?.source?.getSnapshot?.()
-          setItems(Array.isArray(next) ? next : [])
-        }
-        sync()
-        unsubscribe = resolution?.source?.subscribe?.(sync)
-        resolution?.ready?.then?.(sync, () => {})
-      } catch {
-        setItems([])
-      }
+      const binding = partnerTopbarLayout.bindSessionHeaderMenu(menus, sessionId, setItems)
+      bindingRef.current = binding
       return () => {
-        active = false
-        try { unsubscribe?.() } catch {}
-        try { resolution?.dispose?.() } catch {}
+        if (bindingRef.current === binding) bindingRef.current = null
+        binding.dispose()
       }
     }, [open, sessionId, canResolve, menus])
-    return { items, canResolve }
-  }
-
-  function renderResolvedSessionMenuItems(items, onDismiss, prefix = 'ctx') {
-    if (!Array.isArray(items) || items.length === 0) return []
-    const out = []
-    items.forEach((item, index) => {
-      if (!item) return
-      const key = `${prefix}:${item.id ?? index}`
-      if (item.kind === 'separator' || item.type === 'separator') {
-        out.push(h('div', { key, className: 'kode-pg-menu-sep', role: 'separator' }))
-        return
-      }
-      const nested = Array.isArray(item.items) ? item.items : (Array.isArray(item.children) ? item.children : null)
-      if (nested && nested.length > 0 && typeof item.run !== 'function' && typeof item.onSelect !== 'function' && typeof item.action !== 'function') {
-        if (item.label) out.push(h('div', { key: `${key}:h`, className: 'kode-pg-menu-heading', role: 'presentation' }, item.label))
-        out.push(...renderResolvedSessionMenuItems(nested, onDismiss, key))
-        return
-      }
-      const label = item.label ?? item.title ?? item.id
-      if (!label) return
-      const invoke = item.run ?? item.onSelect ?? item.action
-      out.push(h(MenuItemButton, {
-        key,
-        disabled: Boolean(item.disabled),
-        danger: Boolean(item.danger || item.tone === 'danger' || item.destructive),
-        icon: item.icon ?? undefined,
-        onSelect: () => {
-          onDismiss?.()
-          if (typeof invoke === 'function') void Promise.resolve(invoke())
-        },
-      }, label))
-    })
-    return out
+    const selectItem = useCallback(id => {
+      bindingRef.current?.select?.(id)
+    }, [])
+    return { items, canResolve, selectItem }
   }
 
   function derivePartnerAncestry(list, id) {
@@ -204,7 +161,7 @@
         showMoreOrb: false,
       }), [layout, tabs, selectedId, unpinned, hasEntryActions, fold.maxSegTabs])
 
-    const { items: sessionMenuItems, canResolve: canResolveSessionMenu } = usePartnerSessionHeaderMenu(sessionId, moreOpen)
+    const { items: sessionMenuItems, canResolve: canResolveSessionMenu, selectItem: selectSessionMenuItem } = usePartnerSessionHeaderMenu(sessionId, moreOpen)
 
     useEffect(() => {
       setOverflowOpen(false)
@@ -364,7 +321,17 @@
       ? 'all'
       : (fold.foldUtilities ? 'utilities' : 'none')
 
-    const resolvedSessionRows = renderResolvedSessionMenuItems(sessionMenuItems, closeMore)
+    const resolvedSessionRows = partnerTopbarLayout?.renderResolvedSessionMenuItems
+      ? partnerTopbarLayout.renderResolvedSessionMenuItems(sessionMenuItems, {
+        h,
+        MenuItemButton,
+        isValidElement: React?.isValidElement,
+        renderSlot,
+        slots: avatarContext?.slots,
+        onSelect: selectSessionMenuItem,
+        onDismiss: closeMore,
+      })
+      : []
     const showUnifiedMenu = Boolean(viewModel.hasMoreMenu || canResolveSessionMenu)
 
     const unifiedMoreMenu = showUnifiedMenu

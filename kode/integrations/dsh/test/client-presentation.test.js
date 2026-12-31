@@ -2202,7 +2202,7 @@ test('goal dock reuses the queued composer width and panel presentation',()=>{
  assert.match(source,/max-width:calc\(var\(--dsh-composer-card-max-width\)/)
  assert.match(source,/\[data-composer-seat\]>:has\(\.kode-goal-bar\)\{row-gap:0\}/)
  assert.match(source,/\.kode-goal-bar\{[^}]*margin:0 auto -1px/)
- assert.match(source,/\.kode-goal-panel\{[^}]*border-radius:var\(--dsw-radius-lg\) var\(--dsw-radius-lg\) 0 0/)
+ assert.match(source,/\.kode-goal-panel\{[^}]*border-radius:var\(--kode-float-radius-card,16px\) var\(--kode-float-radius-card,16px\) 0 0/)
  assert.match(source,/goal\.status === 'active' \? IconPauseOutlineRegular : IconPlayOutlineRegular/)
  assert.match(source,/IconCloseOutlineRegular/)
  assert.match(source,/operate\('clear'\)/)

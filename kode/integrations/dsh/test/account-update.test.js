@@ -86,7 +86,7 @@ test('collapsed rail hides the idle update button but keeps a manual check in th
   assert.equal(collapsed.badge, null, 'idle state occupies no second row in the rail')
   assert.equal(collapsed.menu.props.portal, true)
   assert.equal(collapsed.menu.props.anchor.props.title, wide.menu.props.anchor.props['aria-label'])
-  assert.equal(wide.menu.props.anchor.props.title, undefined)
+  assert.equal(wide.menu.props.anchor.props.title, wide.menu.props.anchor.props['aria-label'])
   const check = collapsed.menu.props.items.at(-1)
   assert.equal(check.id, 'check-updates')
   assert.equal(check.label, '检查更新')

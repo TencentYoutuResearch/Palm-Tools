@@ -545,7 +545,7 @@
           'data-collapsed': !wide,
           'data-signed-in': signedIn,
           'aria-label': accountLabel,
-          title: wide ? undefined : accountLabel,
+          title: accountLabel,
           'aria-haspopup': 'menu',
           'aria-expanded': menuOpen,
           onClick: () => setMenuOpen(v => !v),

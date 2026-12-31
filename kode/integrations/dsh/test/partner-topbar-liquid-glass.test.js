@@ -168,12 +168,141 @@ test('partitionViews implements Plan A: left island shows 对话 | 设置, traje
   assert.equal(traceActive.moreEntries[0].active, true)
 
   const extraTabs = [...tabs, { id: 'custom-board', label: '看板' }]
-  const overflowed = layout.partitionViews({ tabs: extraTabs, selectedId: 'custom-board', unpinned: [], hasEntryActions: true, maxSegTabs: 2 })
+  const overflowed = layout.partitionViews({ tabs: extraTabs, selectedId: 'custom-board', unpinned: ['custom-board'], hasEntryActions: true, maxSegTabs: 2 })
   assert.deepEqual(overflowed.visibleTabs.map(t => t.id), ['chat', 'kode-bot-settings'])
   assert.deepEqual(overflowed.moreEntries.map(t => t.id), ['trajectory', 'custom-board'])
+  // P3: pinned reflects !unpinned.includes(tab.id) matching upstream ConversationViewActionEntry.pinned
+  assert.equal(overflowed.moreEntries[0].pinned, true, 'non-unpinned view in More preserves pinned=true')
+  assert.equal(overflowed.moreEntries[1].pinned, false, 'manually unpinned view in More reports pinned=false')
   assert.equal(overflowed.currentInMore, true)
   assert.equal(overflowed.hasMoreMenu, true)
   assert.equal(overflowed.showMoreOrb, false)
+})
+
+test('P1 sessionHeader ⋯ menu resolves icons safely (never raw objects), maps separatorBefore, and invokes resolution.select(id) before dispose', () => {
+  const executed = []
+  const events = []
+  const h = (type, props, ...children) => ({ $$typeof: 'react.element', type, props: props ?? {}, children })
+  const isValidElement = value => Boolean(value && typeof value === 'object' && value.$$typeof === 'react.element')
+  const MenuItemButton = function MenuItemButton() {}
+  const CopyGlyph = function CopyGlyph() {}
+
+  // Faithful upstream MenuRegistry.resolve() projection: strips `run` from MenuActionView,
+  // exposes only `select(id)`, and aborts if `dispose()` runs before `select(id)`.
+  const actionsById = new Map([
+    ['export/copy-md', { run: () => { executed.push('copy-md'); events.push('run:copy-md') } }],
+    ['export/download-log', { run: () => { executed.push('download-log'); events.push('run:download-log') } }],
+    ['export/nested/copy-id', { run: () => { executed.push('copy-id'); events.push('run:copy-id') } }],
+  ])
+  const projectedViews = [
+    { id: 'export/copy-md', label: '复制 Markdown', icon: { key: 'session.copy-md' } },
+    { id: 'export/download-log', label: '下载日志', icon: { key: 'session.download-log', src: '/dl.svg' }, separatorBefore: true },
+    { id: 'export/unknown-icon', label: '反馈', icon: { key: 'session.unregistered' }, danger: true },
+    {
+      id: 'export/nested',
+      label: '调试工具',
+      separatorBefore: true,
+      children: [
+        { id: 'export/nested/copy-id', label: '复制会话 ID', icon: { key: 'session.copy-md' } },
+      ],
+    },
+  ]
+  let disposed = false
+  let resolvedTarget = null
+  const menus = {
+    resolve(target) {
+      resolvedTarget = target
+      return {
+        source: {
+          getSnapshot: () => projectedViews,
+          subscribe: () => () => {},
+        },
+        ready: Promise.resolve(),
+        select(id) {
+          events.push(`select:${id}`)
+          assert.equal(disposed, false, 'resolution.select(id) must be invoked BEFORE dispose()')
+          const entry = actionsById.get(id)
+          assert.ok(entry, `action callback exists for ${id}`)
+          disposed = true
+          entry.run()
+        },
+        dispose() {
+          events.push('dispose')
+          disposed = true
+        },
+      }
+    },
+  }
+
+  let latestItems = []
+  const binding = layout.bindSessionHeaderMenu(menus, 'sess-partner-1', next => { latestItems = next })
+  assert.deepEqual(resolvedTarget, { kind: 'sessionHeader', value: { sessionId: 'sess-partner-1' } })
+  assert.equal(latestItems.length, 4)
+
+  // Simulate ConversationSessionHeader's scoped renderSlot throwing UnauthorizedSlotError for 'contextMenu.icon',
+  // forcing fallback to avatarContext.slots.entriesOfSlot('contextMenu.icon') + safe img/undefined fallback.
+  const scopedRenderSlot = name => {
+    if (name === 'contextMenu.icon') throw new Error('UnauthorizedSlotError: contextMenu.icon')
+    return null
+  }
+  const slots = {
+    entriesOfSlot(name) {
+      if (name !== 'contextMenu.icon') return []
+      return [{ options: { key: 'session.copy-md' }, component: CopyGlyph }]
+    },
+  }
+  const dismiss = () => {
+    events.push('dismiss')
+    binding.dispose()
+  }
+
+  const rows = layout.renderResolvedSessionMenuItems(latestItems, {
+    h,
+    MenuItemButton,
+    isValidElement,
+    renderSlot: scopedRenderSlot,
+    slots,
+    onSelect: id => binding.select(id),
+    onDismiss: dismiss,
+  })
+
+  // Assert no row EVER receives a plain { key, src? } object as MenuItemButton.icon
+  const itemRows = rows.filter(node => node.type === MenuItemButton)
+  assert.equal(itemRows.length, 4)
+  for (const row of itemRows) {
+    const icon = row.props.icon
+    assert.ok(icon === undefined || isValidElement(icon) || typeof icon === 'string' || typeof icon === 'number',
+      `MenuItemButton.icon must be a valid ReactNode or undefined, never a plain object (got ${JSON.stringify(icon)})`)
+  }
+  assert.equal(itemRows[0].props.icon.type, CopyGlyph, 'registered contextMenu.icon resolves through slots fallback when scoped renderSlot throws')
+  assert.equal(itemRows[1].props.icon.type, 'img', 'icon with src falls back safely to <img> when no slot component is registered')
+  assert.equal(itemRows[1].props.separatorBefore, true, 'separatorBefore is forwarded to MenuItemButton')
+  assert.equal(itemRows[2].props.icon, undefined, 'unregistered icon without src resolves to undefined (never plain object)')
+  assert.equal(itemRows[2].props.danger, true, 'danger flag is forwarded')
+  assert.ok(rows.some(node => node.props?.role === 'separator'), 'separatorBefore on nested group emits a separator before group heading')
+  assert.equal(itemRows[3].props.icon.type, CopyGlyph, 'nested child item resolves icon safely')
+
+  // Also verify authorized renderSlot('contextMenu.icon', { icon }, { entryKey }) path (matching upstream View.tsx)
+  const slotCalls = []
+  const authorizedRows = layout.renderResolvedSessionMenuItems([projectedViews[0]], {
+    h,
+    MenuItemButton,
+    isValidElement,
+    renderSlot: (name, owner, opts) => {
+      slotCalls.push({ name, owner, opts })
+      return h('span', { className: 'slot-glyph' })
+    },
+    slots,
+    onSelect: () => {},
+    onDismiss: () => {},
+  })
+  assert.deepEqual(slotCalls, [{ name: 'contextMenu.icon', owner: { icon: { key: 'session.copy-md' } }, opts: { entryKey: 'session.copy-md' } }])
+  assert.equal(authorizedRows[0].props.icon.props.className, 'slot-glyph')
+
+  // Trigger click on "复制 Markdown" -> MUST invoke resolution.select('export/copy-md') BEFORE dismiss/dispose
+  itemRows[0].props.onSelect()
+  assert.deepEqual(executed, ['copy-md'])
+  assert.deepEqual(events.slice(0, 3), ['select:export/copy-md', 'run:copy-md', 'dismiss'])
 })
 
 test('resolveStatusBadge reflects awaiting, running, delegating and hides idle/done', () => {
