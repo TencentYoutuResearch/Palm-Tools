@@ -3,8 +3,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../api/api_client.dart';
 import '../../l10n/app_strings.dart';
+import '../../protocol/pa.dart';
 import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
+import 'pa_evolution_card.dart';
 import 'pa_quote.dart';
 import 'pa_session_link.dart';
 import 'pa_system_input.dart';
@@ -155,14 +157,17 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
               });
               return RefreshIndicator(
                 onRefresh: () => ref.refresh(activityPageProvider(done).future),
-                child: ListView(
+                child: SingleChildScrollView(
                   padding: const EdgeInsets.all(12),
                   physics: const AlwaysScrollableScrollPhysics(),
-                  children: [
-                    if (items.isEmpty)
-                      Center(child: Text(s.paTasksEmptyFiltered)),
-                    for (final item in items) card(item, s),
-                  ],
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (items.isEmpty)
+                        Center(child: Text(s.paTasksEmptyFiltered)),
+                      for (final item in items) card(item, s),
+                    ],
+                  ),
                 ),
               );
             },
@@ -177,6 +182,58 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
     final kind = r['kind'];
     final title = r['title'] as String;
     final preview = r['excerpt'] as String;
+    if (kind == 'promotion') {
+      return PaHabitPromotionCard(
+        policy: data,
+        busy: busy,
+        promoted: r['completed'] == true,
+        onPromote: () => act(r, 'promote'),
+        onKeepReview: () => act(r, 'keep_review'),
+      );
+    }
+    if (kind == 'proposal') {
+      final evo = parsePaEvolutionCard(
+        data,
+        fallbackId: r['id']?.toString(),
+        fallbackTitle: title,
+        fallbackEvidence: preview,
+        completed: r['completed'] == true,
+      );
+      if (evo != null) {
+        final revisions =
+            ref.watch(paRevisionsProvider).valueOrNull?.data ??
+            const <PaRevisionRecord>[];
+        final rev = revisions.cast<PaRevisionRecord?>().firstWhere(
+          (row) => row?.proposalId == evo.id || row?.revisionId == evo.id,
+          orElse: () => null,
+        );
+        return PaEvolutionApprovalCard(
+          card: evo,
+          revision: rev,
+          busy: busy,
+          onApprove: () => act(r, 'approve'),
+          onReject: () => act(r, 'reject'),
+          onRevert: rev == null
+              ? null
+              : (revId) async {
+                  await ref.read(paRevisionsProvider.notifier).revert(revId);
+                  ref.invalidate(activityPageProvider);
+                },
+          onDiscuss: () => widget.discuss(
+            PaQuote(
+              s.paEvoKindLabel(evo.kind),
+              [evo.title, evo.evidence].where((v) => v.isNotEmpty).join('\n'),
+              itemRef: {
+                'entityKey': r['entity_key'],
+                'title': evo.title,
+                'categoryLabel': s.paEvoKindLabel(evo.kind),
+                'excerpt': evo.evidence,
+              },
+            ),
+          ),
+        );
+      }
+    }
     final reason = data['reason'];
     final excerpt = kind == 'collab'
         ? cleanPaSummary(

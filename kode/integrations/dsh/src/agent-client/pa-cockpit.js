@@ -4642,7 +4642,8 @@
     const [gitNotice, setGitNotice] = useState('')
     const [legacyMemoryHint, setLegacyMemoryHint] = useState(false)
     const [files, setFiles] = useState({})
-    const [name, setName] = useState('AGENT.md')
+    const [decisions, setDecisions] = useState(null)
+    const [revisions, setRevisions] = useState([])
     const [items, setItems] = useState([])
     const [report, setReport] = useState(null)
     const [busy, setBusy] = useState('load')
@@ -4650,8 +4651,7 @@
     const [hoveredAvatarId, setHoveredAvatarId] = useState(null)
     const [focusedAvatarId, setFocusedAvatarId] = useState(null)
     const library = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(true) : { loaded: true, avatars: [], error: '' }
-    const file = files[name]
-    const updateFile = data => setFiles(previous => ({ ...previous, [data.name]: data }))
+    const updateFile = data => data?.name && setFiles(previous => ({ ...previous, [data.name]: data }))
     const patch = data => setConfig(previous => ({ ...previous, ...data, edited: true }))
 
     function syncConfigState(data) {
@@ -4690,18 +4690,48 @@
     }
 
     async function load() {
-      const [cfgRes, agentRes, gitRes, legacyMemoryRes] = await Promise.all([
+      const [cfgRes, gitRes, legacyMemoryRes, decRes, revRes, ...protectedRes] = await Promise.all([
         paRequest('/config'),
-        paRequest('/files/AGENT.md'),
         paRequest('/git').catch(() => null),
         paRequest('/files/MEMORY.md').catch(() => null),
+        paRequest('/decisions').catch(() => null),
+        paRequest('/revisions').catch(() => null),
+        ...['AGENT.md', 'SOP.md'].map(fileName => paRequest('/files/' + fileName).catch(() => null)),
       ])
       syncConfigState(cfgRes.data)
-      updateFile(agentRes.data)
+      for (const res of protectedRes) if (res?.data) updateFile(res.data)
       if (gitRes?.data) syncGitState(gitRes.data)
+      if (decRes?.data) setDecisions(decRes.data)
+      if (Array.isArray(revRes?.data?.revisions)) setRevisions([...revRes.data.revisions].reverse())
       setLegacyMemoryHint(hasPaLegacyMemoryContent(legacyMemoryRes?.data?.content))
     }
     useEffect(() => { void perform('load', async () => { await load(); if (section === 'routines') await archive(false) }) }, [])
+
+    async function handleOpenProtectedFile(fileName) {
+      if (files[fileName]) return
+      const res = await paRequest('/files/' + fileName).catch(() => null)
+      if (res?.data) updateFile(res.data)
+    }
+
+    async function handlePolicyAction(policyId, policyAction) {
+      await perform('policy-rule', async () => {
+        await paRequest('/decisions', { method: 'POST', body: { action: policyAction, policy_id: policyId } })
+        const decRes = await paRequest('/decisions').catch(() => null)
+        if (decRes?.data) setDecisions(decRes.data)
+        setNotice(kodeT('策略已保存'))
+        void refresh()
+      })
+    }
+
+    async function handleRevertRevision(revisionId) {
+      await perform('revert-rev', async () => {
+        await paRequest('/revisions/' + encodeURIComponent(revisionId) + '/revert', { method: 'POST' })
+        const revRes = await paRequest('/revisions').catch(() => null)
+        if (Array.isArray(revRes?.data?.revisions)) setRevisions([...revRes.data.revisions].reverse())
+        setNotice(kodeT('已回滚进化版本 {id}。', { id: revisionId }))
+        void refresh()
+      })
+    }
 
     async function saveIdentity(overrides = {}) {
       const body = buildPaIdentityUpdate(config, {
@@ -4890,20 +4920,18 @@
               'aria-checked': config.reflection_enabled, onClick: () => patch({ reflection_enabled: !config.reflection_enabled }) })),
             field('复盘 Cron', input('reflection_cron', 'text')),
             field('架构告警阈值（次）', input('architecture_smell_fix_threshold', 'number')))),
-        !reports && (!section || section === 'identity' || section === 'delegation') && file && h('div', { className: 'kode-pa-section' },
-          h('div', { className: 'kode-pa-pane-head' },
-            h('nav', { className: 'kode-pa-tabs', role: 'tablist' },
-              ...['AGENT.md', 'SOP.md'].map(key => tab(key, key === name, () => perform('file', async () => {
-                if (!files[key]) updateFile((await paRequest('/files/' + key)).data)
-                setName(key)
-              })))),
-            h('span', { className: 'kode-pa-pane-sub' }, 'v' + file.version + ' · ' + time(file.updated_at_ms)),
-            action('保存文件', 'save', saveFile)),
-          h('textarea', { key: name, 'aria-label': name, disabled: !!busy, value: file.content, spellCheck: false,
-            onChange: event => updateFile({ ...file, content: event.target.value, edited: true }) })),
+        !reports && (!section || section === 'identity' || section === 'delegation') && typeof PaGovernanceLedger === 'function' && h(PaGovernanceLedger, {
+          files,
+          revisions,
+          policies: Array.isArray(decisions?.policies) ? decisions.policies : [],
+          busy: !!busy,
+          onOpenFile: handleOpenProtectedFile,
+          onPolicyAction: handlePolicyAction,
+          onRevertRevision: handleRevertRevision,
+        }),
         !reports && legacyMemoryHint && h('div', { className: 'kode-pa-git-hint-row', role: 'status', 'data-pa-legacy-memory': 'readonly' },
           kodeT('旧的 PA 记忆索引不再提供编辑，请将其内容迁入共享记忆。')),
-        !reports && !file && action('重新连接', 'load', load),
+        !reports && !config && action('重新连接', 'load', load),
         reports && h('div', { className: 'kode-pa-section' },
           h('div', { className: 'kode-pa-pane-head' },
             h('span', { className: 'kode-pa-pane-sub' }, kodeT('最近复盘') + ' · ' + time(items[0]?.generated_at_ms ?? config?.last_reflection_at_ms)),
@@ -5003,6 +5031,8 @@
     const [paState, setPaState] = useState(null)
     const [showPanel, setShowPanel] = useState(false)
     const [proposals, setProposals] = useState([])
+    const [promotions, setPromotions] = useState([])
+    const [evoBusyId, setEvoBusyId] = useState('')
     const [profile, setProfile] = useState(null)
     const [revisions, setRevisions] = useState([])
     const [revertingRevisionId, setRevertingRevisionId] = useState(null)
@@ -5323,16 +5353,21 @@
 
     const loadAll = useCallback(async (status = proposalFilter) => {
       try {
-        const [stateRes, propRes, profRes, revRes] = await Promise.all([
+        const [stateRes, propRes, profRes, revRes, decRes] = await Promise.all([
           paRequest('/state'),
           paRequest(`/proposals?status=${encodeURIComponent(status)}`),
           paRequest('/profile').catch(() => ({ data: null })),
           paRequest('/revisions').catch(() => ({ data: null })),
+          paRequest('/decisions').catch(() => ({ data: null })),
         ])
         const nextProposals = Array.isArray(propRes.data?.proposals) ? propRes.data.proposals : []
         const nextRevisions = Array.isArray(revRes?.data?.revisions) ? [...revRes.data.revisions].reverse() : null
+        const nextPromotions = Array.isArray(decRes?.data?.policies)
+          ? decRes.data.policies.filter(row => row?.promotable === true)
+          : []
         setPaState(stateRes.data)
         setProposals(nextProposals)
+        setPromotions(nextPromotions)
         if (profRes?.data) setProfile(profRes.data)
         if (nextRevisions !== null) setRevisions(nextRevisions)
         setUnavailable(false)
@@ -5926,7 +5961,37 @@
       || ''
 
     const subject = { ...paAsPartnerSubject(paSummary), main_session_id: activePaSessionId || 'pa', privateChat: !!incognito,
-      summary: { ...paSummary, state: paState ?? paSummary.state }, openBoard: () => setActiveTab('kode-bot-settings'), commandPartner }
+      summary: { ...paSummary, state: paState ?? paSummary.state }, openBoard: () => setActiveTab('kode-bot-settings'), openInbox: () => setActiveTab('inbox'), commandPartner }
+    const reviewEvoProposal = async (parsed, action) => {
+      if (!parsed?.id || evoBusyId) return
+      setEvoBusyId(parsed.id)
+      try {
+        await paRequest(`/proposals/${encodeURIComponent(parsed.id)}/review`, {
+          method: 'POST',
+          body: paReviewPayload(action, parsed.version),
+        })
+        await loadAll(proposalFilter)
+      } catch (error) {
+        setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
+      } finally {
+        setEvoBusyId('')
+      }
+    }
+    const actHabitPromotion = async (policyId, action) => {
+      if (!policyId || evoBusyId) return
+      setEvoBusyId(policyId)
+      try {
+        await paRequest('/decisions', { method: 'POST', body: { action, policy_id: policyId } })
+        await loadAll(proposalFilter)
+      } catch (error) {
+        setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
+      } finally {
+        setEvoBusyId('')
+      }
+    }
+    const streamEvoCards = !incognito && typeof parsePaEvolutionProposal === 'function'
+      ? proposals.filter(row => parsePaEvolutionProposal(row))
+      : []
     const renderFold = (_, props) => h('button', { type: 'button', onClick: props.onToggle }, props.label)
     return h('div', {
       className: incognito ? 'kode-pa-page is-incognito' : 'kode-pa-page',
@@ -6028,25 +6093,49 @@
                             onRetry: prompt => void sendMessage(prompt),
                           })
                         })
-                      : h('div', { className: 'kode-pa-welcome-hero' },
-                          h('h2', { className: 'kode-pa-welcome-title' },
-                            h(PaAvatar, { avatar: paIdentity.avatar, size: 32, preview: true, orb: true }), paIdentity.name),
-                          h('p', { className: 'kode-pa-welcome-sub' },
-                            loading
-                              ? kodeT('正在同步状态…')
-                              : awaitingCursor
-                                ? kodeT('正在连接 PA 会话…')
-                                : kodeT('向 PA 下发任务、核对待拍板提案，或跨设备协调你的伙伴。')),
-                          !incognito && h('div', { className: 'kode-pa-suggestions' },
-                            ...PA_QUICK_SUGGESTIONS.map(item => h('button', {
-                              key: item.id,
-                              type: 'button',
-                              className: 'kode-pa-suggestion-card',
-                              disabled: busy,
-                              onClick: () => void sendMessage(kodeT(item.prompt)),
-                            },
-                              h('span', { className: 'kode-pa-suggestion-title' }, kodeT(item.title)),
-                              h('span', { className: 'kode-pa-suggestion-sub' }, kodeT(item.subtitle)))))),
+                      : incognito && typeof PaIncognitoEmptyState === 'function'
+                        ? h(PaIncognitoEmptyState, { paName: paIdentity.name })
+                        : h('div', { className: 'kode-pa-welcome-hero' },
+                            h('h2', { className: 'kode-pa-welcome-title' },
+                              h(PaAvatar, { avatar: paIdentity.avatar, size: 32, preview: true, orb: true }), paIdentity.name),
+                            h('p', { className: 'kode-pa-welcome-sub' },
+                              loading
+                                ? kodeT('正在同步状态…')
+                                : awaitingCursor
+                                  ? kodeT('正在连接 PA 会话…')
+                                  : kodeT('向 PA 下发任务、核对待拍板提案，或跨设备协调你的伙伴。')),
+                            !incognito && h('div', { className: 'kode-pa-suggestions' },
+                              ...PA_QUICK_SUGGESTIONS.map(item => h('button', {
+                                key: item.id,
+                                type: 'button',
+                                className: 'kode-pa-suggestion-card',
+                                disabled: busy,
+                                onClick: () => void sendMessage(kodeT(item.prompt)),
+                              },
+                                h('span', { className: 'kode-pa-suggestion-title' }, kodeT(item.title)),
+                                h('span', { className: 'kode-pa-suggestion-sub' }, kodeT(item.subtitle)))))),
+                    !incognito && (promotions.length > 0 || streamEvoCards.length > 0) && h('div', { className: 'kode-pa-evo-stack', 'data-pa-stream-evo': '1' },
+                      ...promotions.map(entry => typeof PaHabitPromotionCard === 'function' && h(PaHabitPromotionCard, {
+                        key: entry.policy?.policy_id || entry.policy_id,
+                        policy: entry,
+                        busy: evoBusyId === (entry.policy?.policy_id || entry.policy_id),
+                        onPromote: id => void actHabitPromotion(id, 'promote'),
+                        onKeepReview: id => void actHabitPromotion(id, 'keep_review'),
+                      })),
+                      ...streamEvoCards.map(prop => typeof PaEvolutionApprovalCard === 'function' && h(PaEvolutionApprovalCard, {
+                        key: prop.id,
+                        proposal: prop,
+                        revision: revisions.find(r => r.proposal_id === prop.id || r.revision_id === prop.id) || null,
+                        busy: evoBusyId === prop.id || revertingRevisionId === prop.id,
+                        onApprove: parsed => void reviewEvoProposal(parsed, 'approve_once'),
+                        onReject: parsed => void reviewEvoProposal(parsed, 'ignore_demote'),
+                        onRevert: id => void revertRevision(id),
+                        onDiscuss: parsed => reply.insert({
+                          text: [parsed.title, parsed.evidence].filter(Boolean).join('\n'),
+                          author: paIdentity.name,
+                          itemRef: { proposalId: parsed.id, title: parsed.title },
+                        }),
+                      }))),
                     compact && h('div', { className: 'kode-pa-compact-row', 'data-phase': compact.phase },
                       h('details', null, h('summary', null, compact.phase === 'reinjected' ? kodeT('已恢复上下文') : compact.phase === 'degraded' ? kodeT('恢复失败') : kodeT('正在整理上下文')),
                         h('small', null, paFormatClock(compact.at_ms), ' · ', compact.summary)),

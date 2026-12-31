@@ -71,6 +71,8 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
   PaMentionDraft? _pendingMention;
   int _mentionNonce = 0;
   bool _rotatingTopic = false;
+  String? _partnerDeviceFilter;
+  String _partnerStatusFilter = 'all';
   @override
   void initState() {
     super.initState();
@@ -577,6 +579,31 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
             ],
           );
         }
+        var totalPartners = 0;
+        var healthyPartners = 0;
+        var alertPartners = 0;
+        var idlePartners = 0;
+        for (final dev in devices) {
+          for (final p in dev.partners) {
+            totalPartners++;
+            if (p.hasAlert) alertPartners++;
+            if (dev.online && !p.hasAlert) healthyPartners++;
+            if (!dev.online || (!p.isBusy && p.effectiveTokens24h == 0)) {
+              idlePartners++;
+            }
+          }
+        }
+        final healthPct = totalPartners > 0
+            ? ((healthyPartners / totalPartners) * 100).round()
+            : 100;
+        final filteredDevices = devices
+            .where(
+              (d) =>
+                  _partnerDeviceFilter == null ||
+                  d.deviceId == _partnerDeviceFilter,
+            )
+            .toList(growable: false);
+
         return Column(
           children: [
             if (dispatchItems.isNotEmpty)
@@ -594,14 +621,116 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
             Expanded(
               child: RefreshIndicator(
                 onRefresh: _refreshAll,
-                child: ListView.separated(
+                child: SingleChildScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                  itemCount: devices.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 10),
-                  itemBuilder: (context, index) => _PaDeviceCard(
-                    device: devices[index],
-                    onSelectPartner: _commandPartnerInChat,
-                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                    // 2x2 GlassSurface fleet health summary grid
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _FleetKpiTile(
+                            label: s.paFleetHealth,
+                            value: '$healthPct%',
+                            sub: '$healthyPartners/$totalPartners',
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _FleetKpiTile(
+                            label: s.paFleetInFlight,
+                            value: '${dispatchItems.length}',
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _FleetKpiTile(
+                            label: s.paFleetAlerts,
+                            value: '$alertPartners',
+                            warn: alertPartners > 0,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _FleetKpiTile(
+                            label: s.paFleetIdle,
+                            value: '$idlePartners',
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    // Horizontal device filter pills
+                    SizedBox(
+                      height: 34,
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ChoiceChip(
+                              label: Text(
+                                '${s.paFleetAllDevices} (${devices.length})',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                              selected: _partnerDeviceFilter == null,
+                              onSelected: (_) =>
+                                  setState(() => _partnerDeviceFilter = null),
+                            ),
+                          ),
+                          for (final d in devices)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: ChoiceChip(
+                                avatar: Icon(
+                                  Icons.circle,
+                                  size: 8,
+                                  color: d.online
+                                      ? const Color(0xFF16A34A)
+                                      : colors.onSurfaceVariant,
+                                ),
+                                label: Text(
+                                  d.displayName,
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                                selected: _partnerDeviceFilter == d.deviceId,
+                                onSelected: (_) => setState(
+                                  () => _partnerDeviceFilter = d.deviceId,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    GlassSegmentedControl<String>(
+                      selected: _partnerStatusFilter,
+                      onChanged: (v) => setState(() => _partnerStatusFilter = v),
+                      segments: [
+                        (value: 'all', label: s.paFleetFilterAll, key: null),
+                        (value: 'busy', label: s.paFleetFilterBusy, key: null),
+                        (value: 'alert', label: s.paFleetFilterAlert, key: null),
+                        (value: 'ready', label: s.paFleetFilterReady, key: null),
+                        (value: 'offline', label: s.paFleetFilterOffline, key: null),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    for (final dev in filteredDevices) ...[
+                      _PaDeviceCard(
+                        device: dev,
+                        statusFilter: _partnerStatusFilter,
+                        onSelectPartner: _commandPartnerInChat,
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                  ],
+                ),
                 ),
               ),
             ),
@@ -612,21 +741,96 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
   }
 }
 
+class _FleetKpiTile extends StatelessWidget {
+  const _FleetKpiTile({
+    required this.label,
+    required this.value,
+    this.sub,
+    this.warn = false,
+  });
+
+  final String label;
+  final String value;
+  final String? sub;
+  final bool warn;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
+    final warnColor = dark ? const Color(0xFFF5B942) : const Color(0xFFD97706);
+    return GlassSurface(
+      radius: 14,
+      blur: false,
+      borderColor: warn ? warnColor.withValues(alpha: 0.36) : null,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+          ),
+          const SizedBox(height: 3),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(
+                value,
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                  color: warn ? warnColor : colors.onSurface,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+              if (sub != null) ...[
+                const SizedBox(width: 5),
+                Text(
+                  sub!,
+                  style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _PaDeviceCard extends StatelessWidget {
   const _PaDeviceCard({
     required this.device,
     required this.onSelectPartner,
+    this.statusFilter = 'all',
   });
 
   final PaDeviceSummary device;
+  final String statusFilter;
   final void Function(PaDeviceSummary device, PaPartnerSummary partner)
   onSelectPartner;
+
+  bool _matches(PaPartnerSummary p) => switch (statusFilter) {
+    'busy' => device.online && p.isBusy,
+    'alert' => p.hasAlert,
+    'ready' => device.online && !p.isBusy && !p.hasAlert,
+    'offline' => !device.online,
+    _ => true,
+  };
 
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
     final dark = colors.brightness == Brightness.dark;
+    final visiblePartners = device.partners.where(_matches).toList(growable: false);
+    if (statusFilter != 'all' && visiblePartners.isEmpty) {
+      return const SizedBox.shrink();
+    }
 
     return GlassSurface(
       key: ValueKey('pa-device-card-${device.deviceId}'),
@@ -673,9 +877,9 @@ class _PaDeviceCard extends StatelessWidget {
               ),
             ],
           ),
-          if (device.partners.isNotEmpty) ...[
+          if (visiblePartners.isNotEmpty) ...[
             const SizedBox(height: 10),
-            for (var i = 0; i < device.partners.length; i++) ...[
+            for (var i = 0; i < visiblePartners.length; i++) ...[
               if (i > 0)
                 Divider(
                   height: 1,
@@ -686,14 +890,14 @@ class _PaDeviceCard extends StatelessWidget {
                 ),
               _PaPartnerRow(
                 key: ValueKey(
-                  'pa-partner-row-${device.deviceId}-${device.partners[i].botId}',
+                  'pa-partner-row-${device.deviceId}-${visiblePartners[i].botId}',
                 ),
-                partner: device.partners[i],
+                partner: visiblePartners[i],
                 collabs: device.recentCollabs
-                    .where((c) => c.botId == device.partners[i].botId)
+                    .where((c) => c.botId == visiblePartners[i].botId)
                     .toList(growable: false),
                 deviceOnline: device.online,
-                onTap: () => onSelectPartner(device, device.partners[i]),
+                onTap: () => onSelectPartner(device, visiblePartners[i]),
               ),
             ],
           ],
@@ -831,6 +1035,27 @@ class _PaPartnerRow extends StatelessWidget {
                               : colors.onSurfaceVariant,
                         ),
                       ),
+                      if (partner.degraded) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5.5,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(5),
+                            color: const Color(0xFFD97706).withValues(alpha: 0.14),
+                          ),
+                          child: Text(
+                            s.paFleetDegraded,
+                            style: const TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFFD97706),
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                   if (subtitle != null) ...[
@@ -843,6 +1068,57 @@ class _PaPartnerRow extends StatelessWidget {
                         fontSize: 12,
                         color: colors.onSurfaceVariant,
                       ),
+                    ),
+                  ],
+                  if (partner.quotaPressure != null) ...[
+                    const SizedBox(height: 5),
+                    Builder(
+                      builder: (_) {
+                        final pct = (partner.quotaPressure! * 100).round().clamp(0, 100);
+                        final high = pct >= 80;
+                        final barColor = high
+                            ? const Color(0xFFD97706)
+                            : pct <= 35
+                            ? const Color(0xFF16A34A)
+                            : colors.primary;
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  high ? s.paFleetQuotaHigh : s.paFleetQuotaHealthy,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: high ? FontWeight.w600 : FontWeight.w400,
+                                    color: high ? barColor : colors.onSurfaceVariant,
+                                  ),
+                                ),
+                                Text(
+                                  '$pct%',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: high ? barColor : colors.onSurface,
+                                    fontFeatures: const [FontFeature.tabularFigures()],
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 3),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(999),
+                              child: LinearProgressIndicator(
+                                value: pct / 100.0,
+                                minHeight: 4,
+                                color: barColor,
+                                backgroundColor: colors.outlineVariant.withValues(alpha: 0.25),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
                     ),
                   ],
                   if (collabs.isNotEmpty) ...[

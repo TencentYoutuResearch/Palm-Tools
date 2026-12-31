@@ -1121,7 +1121,7 @@
       : ['blocking','request'].includes(kind) ? '#f4b634' : '#568bff'
     const labels = { complete: kind === 'receipt' ? kodeT('认可 ✓') : kodeT('标记完成'),
       override: kodeT('推翻 ↩'), approve: kodeT('批准'), reject: kodeT('驳回'),
-      promote: kodeT('确认晋升至 L1'), confirm: kodeT('确认 L2 策略'), dismiss: kodeT('忽略'),
+      promote: kodeT('确认晋升至 L1'), keep_review: kodeT('保持 L2'), confirm: kodeT('确认 L2 策略'), dismiss: kodeT('忽略'),
       draft_worktree: kodeT('草稿试跑'), trust_category_l3: kodeT('信任此类'),
       ignore_demote: kodeT('忽略降权'), send_outbound: kodeT('发送') }
     const categoryLabel = collab ? (data?.bot_name || data?.bot_id || kodeT('伙伴'))
@@ -1142,6 +1142,31 @@
         show(false)
         refresh(action === 'complete' && kind !== 'receipt' ? entityKey : '')
       } catch (e) { fail(e.message); if (e.status === 409) refresh() } finally { lock(false) }
+    }
+    if (kind === 'promotion' && typeof PaHabitPromotionCard === 'function') {
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+        h(PaHabitPromotionCard, {
+          policy: data,
+          busy,
+          promoted: Boolean(item.completed),
+          onPromote: () => void act('promote'),
+          onKeepReview: () => void act('keep_review'),
+        }),
+        error && h('div', { role: 'alert', style: { fontSize: 12, color: 'var(--kode-pa-danger-ink)' } }, error))
+    }
+    if (kind === 'proposal' && typeof parsePaEvolutionProposal === 'function' && typeof PaEvolutionApprovalCard === 'function') {
+      const evoCandidate = { ...data, id: data?.id || item.id, title: data?.title || title, evidence: data?.evidence || excerpt, status: item.completed ? 'done' : (data?.status || 'pending') }
+      if (parsePaEvolutionProposal(evoCandidate)) {
+        return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+          h(PaEvolutionApprovalCard, {
+            proposal: evoCandidate,
+            busy,
+            onApprove: () => void act('approve'),
+            onReject: () => void act('reject'),
+            onDiscuss: () => discuss(),
+          }),
+          error && h('div', { role: 'alert', style: { fontSize: 12, color: 'var(--kode-pa-danger-ink)' } }, error))
+      }
     }
     const btn = (label, onClick, key = label) => h(Button, { key, type: 'button', size: 'sm', variant: 'outline', disabled: busy, onClick }, label)
     const actions = (item.actions || []).flatMap(action => action === 'choose'

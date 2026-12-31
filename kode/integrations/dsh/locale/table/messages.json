@@ -33182,6 +33182,915 @@
       "de": "Änderungen speichern",
       "ru": "Сохранить изменения",
       "pt": "Salvar alterações"
+    },
+    "委派路由调优": {
+      "en": "Delegation route tuning",
+      "ja": "委任ルート最適化",
+      "es": "Ajuste de ruta de delegación",
+      "fr": "Ajustement de route de délégation",
+      "de": "Delegationsrouten-Optimierung",
+      "ru": "Настройка маршрута делегирования",
+      "pt": "Ajuste de rota de delegação"
+    },
+    "伙伴权限调优": {
+      "en": "Partner permission tuning",
+      "ja": "パートナー権限調整",
+      "es": "Ajuste de permisos del compañero",
+      "fr": "Ajustement des permissions du partenaire",
+      "de": "Partnerberechtigungen anpassen",
+      "ru": "Настройка прав партнёра",
+      "pt": "Ajuste de permissões do parceiro"
+    },
+    "新建全装备伙伴": {
+      "en": "Create full-kit partner",
+      "ja": "フル装備パートナーを作成",
+      "es": "Crear compañero completo",
+      "fr": "Créer un partenaire complet",
+      "de": "Vollausgestatteten Partner erstellen",
+      "ru": "Создать оснащённого партнёра",
+      "pt": "Criar parceiro completo"
+    },
+    "老伙伴装备升级": {
+      "en": "Upgrade partner kit",
+      "ja": "パートナー装備を強化",
+      "es": "Mejorar equipo del compañero",
+      "fr": "Améliorer l’équipement du partenaire",
+      "de": "Partner-Ausstattung erweitern",
+      "ru": "Обновить оснащение партнёра",
+      "pt": "Atualizar kit do parceiro"
+    },
+    "无损归档伙伴": {
+      "en": "Lossless partner archival",
+      "ja": "パートナーを無損失アーカイブ",
+      "es": "Archivar compañero sin pérdida",
+      "fr": "Archiver le partenaire sans perte",
+      "de": "Partner verlustfrei archivieren",
+      "ru": "Архивировать партнёра без потерь",
+      "pt": "Arquivar parceiro sem perdas"
+    },
+    "PA 自我进化 · DoD": {
+      "en": "PA self-evolution · DoD",
+      "ja": "PA 自己進化 · DoD",
+      "es": "Autoevolución PA · DoD",
+      "fr": "Auto-évolution PA · DoD",
+      "de": "PA-Selbstevolution · DoD",
+      "ru": "Саморазвитие PA · DoD",
+      "pt": "Autoevolução PA · DoD"
+    },
+    "PA 自我进化 · SOP": {
+      "en": "PA self-evolution · SOP",
+      "ja": "PA 自己進化 · SOP",
+      "es": "Autoevolución PA · SOP",
+      "fr": "Auto-évolution PA · SOP",
+      "de": "PA-Selbstevolution · SOP",
+      "ru": "Саморазвитие PA · SOP",
+      "pt": "Autoevolução PA · SOP"
+    },
+    "第 1/7 天": {
+      "en": "Day 1/7",
+      "ja": "1/7 日目",
+      "es": "Día 1/7",
+      "fr": "Jour 1/7",
+      "de": "Tag 1/7",
+      "ru": "День 1/7",
+      "pt": "Dia 1/7"
+    },
+    "试用观测中": {
+      "en": "Observing trial",
+      "ja": "試用観測中",
+      "es": "Observando prueba",
+      "fr": "Observation de l’essai",
+      "de": "Testphase aktiv",
+      "ru": "Наблюдение в испытании",
+      "pt": "Observando teste"
+    },
+    "第 {n}/7 天": {
+      "en": "Day {n}/7",
+      "ja": "{n}/7 日目",
+      "es": "Día {n}/7",
+      "fr": "Jour {n}/7",
+      "de": "Tag {n}/7",
+      "ru": "День {n}/7",
+      "pt": "Dia {n}/7"
+    },
+    "已跑 {n}/5 单": {
+      "en": "{n}/5 runs completed",
+      "ja": "{n}/5 件実行済み",
+      "es": "{n}/5 ejecuciones",
+      "fr": "{n}/5 exécutions",
+      "de": "{n}/5 Läufe",
+      "ru": "Выполнено {n}/5",
+      "pt": "{n}/5 execuções"
+    },
+    "已回滚至变更前快照": {
+      "en": "Reverted to pre-change snapshot",
+      "ja": "変更前のスナップショットへロールバック済み",
+      "es": "Revertido a la instantánea anterior",
+      "fr": "Restauré à l’instantané précédent",
+      "de": "Auf vorherigen Stand zurückgesetzt",
+      "ru": "Откачено к снимку до изменения",
+      "pt": "Revertido ao estado anterior"
+    },
+    "7 天试用监控中": {
+      "en": "7-day trial monitoring",
+      "ja": "7 日間試用モニタリング中",
+      "es": "Seguimiento de prueba de 7 días",
+      "fr": "Suivi d’essai sur 7 jours",
+      "de": "7-Tage-Testüberwachung",
+      "ru": "7-дневный пробный мониторинг",
+      "pt": "Monitoramento de teste de 7 dias"
+    },
+    "确认无损归档": {
+      "en": "Confirm lossless archive",
+      "ja": "無損失アーカイブを確定",
+      "es": "Confirmar archivo sin pérdida",
+      "fr": "Confirmer l’archivage sans perte",
+      "de": "Verlustfreies Archivieren bestätigen",
+      "ru": "Подтвердить архивацию без потерь",
+      "pt": "Confirmar arquivamento sem perdas"
+    },
+    "本人确认提权": {
+      "en": "Confirm privilege elevation",
+      "ja": "権限昇格を本人確認",
+      "es": "Confirmar elevación de permisos",
+      "fr": "Confirmer l’élévation de privilèges",
+      "de": "Rechteerweiterung bestätigen",
+      "ru": "Подтвердить повышение прав",
+      "pt": "Confirmar elevação de permissão"
+    },
+    "批准并开启 7 天试用": {
+      "en": "Approve & start 7d trial",
+      "ja": "承認して 7 日間試用を開始",
+      "es": "Aprobar e iniciar prueba de 7 días",
+      "fr": "Approuver et lancer l’essai 7 j",
+      "de": "Genehmigen & 7-Tage-Test starten",
+      "ru": "Одобрить и начать 7-дневный тест",
+      "pt": "Aprovar e iniciar teste de 7 dias"
+    },
+    "当前路由": {
+      "en": "Current route",
+      "ja": "現在のルート",
+      "es": "Ruta actual",
+      "fr": "Route actuelle",
+      "de": "Aktuelle Route",
+      "ru": "Текущий маршрут",
+      "pt": "Rota atual"
+    },
+    "推荐路由": {
+      "en": "Recommended route",
+      "ja": "推奨ルート",
+      "es": "Ruta recomendada",
+      "fr": "Route recommandée",
+      "de": "Empfohlene Route",
+      "ru": "Рекомендуемый маршрут",
+      "pt": "Rota recomendada"
+    },
+    "当前劣化路由": {
+      "en": "Current degraded route",
+      "ja": "劣化した現在のルート",
+      "es": "Ruta degradada actual",
+      "fr": "Route dégradée actuelle",
+      "de": "Aktuelle beeinträchtigte Route",
+      "ru": "Текущий деградировавший маршрут",
+      "pt": "Rota degradada atual"
+    },
+    "推荐切换目标": {
+      "en": "Recommended target",
+      "ja": "推奨切替先",
+      "es": "Destino recomendado",
+      "fr": "Cible recommandée",
+      "de": "Empfohlenes Ziel",
+      "ru": "Рекомендуемая цель",
+      "pt": "Destino recomendado"
+    },
+    "微调推理档位后再批准：": {
+      "en": "Adjust reasoning effort before approving:",
+      "ja": "承認前に推論強度を調整：",
+      "es": "Ajustar esfuerzo de razonamiento antes de aprobar:",
+      "fr": "Ajuster l’effort de raisonnement avant d’approuver :",
+      "de": "Denktiefe vor Genehmigung anpassen:",
+      "ru": "Настроить глубину рассуждений перед одобрением:",
+      "pt": "Ajustar esforço de raciocínio antes de aprovar:"
+    },
+    "当前配置": {
+      "en": "Current config",
+      "ja": "現在の設定",
+      "es": "Configuración actual",
+      "fr": "Configuration actuelle",
+      "de": "Aktuelle Konfiguration",
+      "ru": "Текущая конфигурация",
+      "pt": "Configuração atual"
+    },
+    "目标配置": {
+      "en": "Target config",
+      "ja": "目標設定",
+      "es": "Configuración objetivo",
+      "fr": "Configuration cible",
+      "de": "Zielkonfiguration",
+      "ru": "Целевая конфигурация",
+      "pt": "Configuração alvo"
+    },
+    "当前权限上限": {
+      "en": "Current permission ceiling",
+      "ja": "現在の権限上限",
+      "es": "Límite de permisos actual",
+      "fr": "Plafond de permissions actuel",
+      "de": "Aktuelle Berechtigungsgrenze",
+      "ru": "Текущий предел прав",
+      "pt": "Limite de permissão atual"
+    },
+    "变更前配置": {
+      "en": "Before change",
+      "ja": "変更前",
+      "es": "Antes del cambio",
+      "fr": "Avant modification",
+      "de": "Vor der Änderung",
+      "ru": "До изменения",
+      "pt": "Antes da alteração"
+    },
+    "高危提权目标": {
+      "en": "High-risk elevation target",
+      "ja": "高リスク昇格先",
+      "es": "Objetivo de elevación de alto riesgo",
+      "fr": "Cible d’élévation à haut risque",
+      "de": "Hochrisiko-Rechteziel",
+      "ru": "Цель опасного повышения прав",
+      "pt": "Alvo de elevação de alto risco"
+    },
+    "变更后配置": {
+      "en": "After change",
+      "ja": "変更後",
+      "es": "Después del cambio",
+      "fr": "Après modification",
+      "de": "Nach der Änderung",
+      "ru": "После изменения",
+      "pt": "Após a alteração"
+    },
+    "L3 本人确认红线：涉及高危权限变更，禁止 PA 自动代批": {
+      "en": "L3 owner redline: high-privilege change cannot be auto-approved by PA",
+      "ja": "L3 本人確認レッドライン：高リスク権限変更のため PA 自動承認不可",
+      "es": "Línea roja L3: los cambios de alto privilegio requieren confirmación manual",
+      "fr": "Ligne rouge L3 : les changements sensibles ne peuvent pas être auto-approuvés",
+      "de": "L3-Sicherheitsgrenze: Hochrisiko-Änderungen dürfen nicht automatisch genehmigt werden",
+      "ru": "Красная линия L3: опасные изменения прав не могут быть одобрены PA автоматически",
+      "pt": "Linha vermelha L3: alterações de alto privilégio exigem confirmação manual"
+    },
+    "我已核实该高危变更并确认本人授权执行，同时接受 7 天试用监控与随时一键回滚。": {
+      "en": "I verify this high-risk change, authorize execution, and accept 7-day trial monitoring with one-click rollback.",
+      "ja": "この高リスク変更を確認・承認し、7 日間の試用監視といつでも可能なワンクリック復元を受け入れます。",
+      "es": "Verifico este cambio de alto riesgo, autorizo su ejecución y acepto la prueba de 7 días con reversión en un clic.",
+      "fr": "Je vérifie ce changement sensible, autorise son exécution et accepte le suivi de 7 jours avec retour en un clic.",
+      "de": "Ich bestätige diese Hochrisiko-Änderung und akzeptiere die 7-Tage-Überwachung mit Ein-Klick-Rollback.",
+      "ru": "Я подтверждаю это рискованное изменение и принимаю 7-дневный мониторинг с откатом в один клик.",
+      "pt": "Verifiquei esta alteração de alto risco, autorizo a execução e aceito o monitoramento de 7 dias com reversão em um clique."
+    },
+    "默认引擎": {
+      "en": "Default engine",
+      "ja": "既定エンジン",
+      "es": "Motor predeterminado",
+      "fr": "Moteur par défaut",
+      "de": "Standard-Engine",
+      "ru": "Движок по умолчанию",
+      "pt": "Motor padrão"
+    },
+    "绑定工作区 ({n})": {
+      "en": "Bound workspaces ({n})",
+      "ja": "紐付けワークスペース ({n})",
+      "es": "Espacios vinculados ({n})",
+      "fr": "Espaces associés ({n})",
+      "de": "Verknüpfte Arbeitsbereiche ({n})",
+      "ru": "Привязанные рабочие пространства ({n})",
+      "pt": "Workspaces vinculados ({n})"
+    },
+    "预装四端技能 ({n})": {
+      "en": "Pre-installed skills ({n})",
+      "ja": "事前導入スキル ({n})",
+      "es": "Habilidades preinstaladas ({n})",
+      "fr": "Compétences préinstallées ({n})",
+      "de": "Vorinstallierte Skills ({n})",
+      "ru": "Предустановленные навыки ({n})",
+      "pt": "Skills pré-instaladas ({n})"
+    },
+    "默认引擎与推理档位": {
+      "en": "Default engine & reasoning effort",
+      "ja": "既定エンジンと推論強度",
+      "es": "Motor y esfuerzo predeterminados",
+      "fr": "Moteur et effort par défaut",
+      "de": "Standard-Engine & Denktiefe",
+      "ru": "Движок и глубина рассуждений",
+      "pt": "Motor padrão e nível de raciocínio"
+    },
+    "例行巡检 Cron": {
+      "en": "Routine patrol Cron",
+      "ja": "定期巡回 Cron",
+      "es": "Cron de patrulla",
+      "fr": "Cron de patrouille",
+      "de": "Routine-Cron",
+      "ru": "Расписание обхода Cron",
+      "pt": "Cron de patrulha"
+    },
+    "按需派单": {
+      "en": "On-demand dispatch",
+      "ja": "オンデマンド割当",
+      "es": "Despacho bajo demanda",
+      "fr": "Envoi à la demande",
+      "de": "Zuweisung nach Bedarf",
+      "ru": "По запросу",
+      "pt": "Despacho sob demanda"
+    },
+    "L3 本人确认红线：新建伙伴包含高危权限或外发能力": {
+      "en": "L3 owner redline: new partner includes elevated permissions or outbound actions",
+      "ja": "L3 本人確認レッドライン：新規パートナーに高権限または外部送信が含まれます",
+      "es": "Línea roja L3: el nuevo compañero incluye permisos elevados o envío externo",
+      "fr": "Ligne rouge L3 : le nouveau partenaire inclut des droits élevés ou des envois externes",
+      "de": "L3-Sicherheitsgrenze: Neuer Partner hat erweiterte Rechte oder externe Aktionen",
+      "ru": "Красная линия L3: новый партнёр получает повышенные права или внешнюю отправку",
+      "pt": "Linha vermelha L3: novo parceiro inclui permissões elevadas ou ações externas"
+    },
+    "新增工作区": {
+      "en": "Added workspaces",
+      "ja": "追加ワークスペース",
+      "es": "Espacios añadidos",
+      "fr": "Espaces ajoutés",
+      "de": "Hinzugefügte Arbeitsbereiche",
+      "ru": "Новые рабочие пространства",
+      "pt": "Workspaces adicionados"
+    },
+    "增量技能 Skills": {
+      "en": "Added skills",
+      "ja": "追加スキル",
+      "es": "Habilidades añadidas",
+      "fr": "Compétences ajoutées",
+      "de": "Hinzugefügte Skills",
+      "ru": "Добавленные навыки",
+      "pt": "Skills adicionadas"
+    },
+    "引擎档位（保持不变）": {
+      "en": "Engine & effort (unchanged)",
+      "ja": "エンジン設定（変更なし）",
+      "es": "Motor y nivel (sin cambios)",
+      "fr": "Moteur et niveau (inchangés)",
+      "de": "Engine & Stufe (unverändert)",
+      "ru": "Движок и уровень (без изменений)",
+      "pt": "Motor e nível (inalterado)"
+    },
+    "保持当前引擎配置": {
+      "en": "Keep current engine config",
+      "ja": "現在のエンジン設定を維持",
+      "es": "Mantener configuración actual",
+      "fr": "Conserver la configuration actuelle",
+      "de": "Aktuelle Engine-Konfiguration behalten",
+      "ru": "Сохранить текущие настройки движка",
+      "pt": "Manter configuração atual do motor"
+    },
+    "无损归档承诺：仅停用定时巡检 Cron 并从侧栏隐藏；完整保留专属记忆库与伙伴空间目录，随时可一键恢复。": {
+      "en": "Lossless archival: pauses scheduled Cron and hides from sidebar while keeping dedicated memory and partner directory intact for one-click restore.",
+      "ja": "無損失アーカイブ：定期 Cron を停止しサイドバーから非表示にしますが、専用メモリとディレクトリは保持されワンクリックで復元できます。",
+      "es": "Archivo sin pérdida: detiene el Cron y oculta de la barra lateral conservando la memoria y el directorio para restaurar con un clic.",
+      "fr": "Archivage sans perte : suspend le Cron et masque dans la barre latérale tout en préservant mémoire et répertoire pour une restauration en un clic.",
+      "de": "Verlustfreies Archivieren: Stoppt Cron und blendet aus der Seitenleiste aus; Speicher und Verzeichnis bleiben für Ein-Klick-Wiederherstellung erhalten.",
+      "ru": "Архивация без потерь: останавливает Cron и скрывает из панели, сохраняя память и каталог партнёра для мгновенного восстановления.",
+      "pt": "Arquivamento sem perdas: pausa o Cron e oculta da barra lateral mantendo memória e diretório intactos para restauração em um clique."
+    },
+    "原子补丁 · 7天试用保护": {
+      "en": "Atomic patch · 7-day trial protection",
+      "ja": "アトミックパッチ・7 日間試用保護",
+      "es": "Parche atómico · Prueba de 7 días",
+      "fr": "Correctif atomique · Essai 7 jours",
+      "de": "Atomarer Patch · 7-Tage-Testschutz",
+      "ru": "Атомарный патч · 7-дневная защита",
+      "pt": "Patch atômico · Proteção de 7 dias"
+    },
+    "试用监控中": {
+      "en": "In trial",
+      "ja": "試用監視中",
+      "es": "En prueba",
+      "fr": "En essai",
+      "de": "Im Test",
+      "ru": "Испытание",
+      "pt": "Em teste"
+    },
+    "已驳回": {
+      "en": "Rejected",
+      "ja": "却下済み",
+      "es": "Rechazado",
+      "fr": "Rejeté",
+      "de": "Abgelehnt",
+      "ru": "Отклонено",
+      "pt": "Rejeitado"
+    },
+    "L3 本人确认红线": {
+      "en": "L3 Owner redline",
+      "ja": "L3 本人確認必須",
+      "es": "Línea roja L3",
+      "fr": "Ligne rouge L3",
+      "de": "L3-Sicherheitsgrenze",
+      "ru": "Красная линия L3",
+      "pt": "Linha vermelha L3"
+    },
+    "L2 预审拍板": {
+      "en": "L2 Owner review",
+      "ja": "L2 承認待ち",
+      "es": "Revisión L2",
+      "fr": "Revue L2",
+      "de": "L2-Prüfung",
+      "ru": "Проверка L2",
+      "pt": "Revisão L2"
+    },
+    "已驳回 · 不会写入配置": {
+      "en": "Rejected · No changes written",
+      "ja": "却下済み・設定には書き込みません",
+      "es": "Rechazado · Sin cambios escritos",
+      "fr": "Rejeté · Aucune écriture effectuée",
+      "de": "Abgelehnt · Keine Änderungen geschrieben",
+      "ru": "Отклонено · Изменения не записаны",
+      "pt": "Rejeitado · Nenhuma alteração gravada"
+    },
+    "批准后生成版本快照并受 7 天试用保护": {
+      "en": "Creates a snapshot on approval with 7-day trial protection",
+      "ja": "承認後にスナップショットを作成し 7 日間試用保護されます",
+      "es": "Crea una instantánea al aprobar con protección de prueba de 7 días",
+      "fr": "Crée un instantané à l’approbation avec protection d’essai 7 jours",
+      "de": "Erstellt bei Genehmigung einen Snapshot mit 7-Tage-Testschutz",
+      "ru": "Создаёт снимок при одобрении с 7-дневным испытательным сроком",
+      "pt": "Cria um snapshot na aprovação com proteção de teste de 7 dias"
+    },
+    "收起参数": {
+      "en": "Hide options",
+      "ja": "パラメータを閉じる",
+      "es": "Ocultar parámetros",
+      "fr": "Masquer les options",
+      "de": "Optionen ausblenden",
+      "ru": "Скрыть параметры",
+      "pt": "Ocultar opções"
+    },
+    "修改参数后批准": {
+      "en": "Tweak & approve",
+      "ja": "パラメータを調整して承認",
+      "es": "Ajustar y aprobar",
+      "fr": "Ajuster et approuver",
+      "de": "Anpassen & genehmigen",
+      "ru": "Изменить и одобрить",
+      "pt": "Ajustar e aprovar"
+    },
+    "已晋升为 L1 自动代办 · 下次同类场景将自动执行并附回执": {
+      "en": "Promoted to L1 auto-execute · Future matches run automatically with receipts",
+      "ja": "L1 自動実行へ昇格済み・次回以降は自動で実行され記録が残ります",
+      "es": "Promovido a L1 automático · Los próximos casos se ejecutarán con recibo",
+      "fr": "Promu en L1 automatique · Les prochains cas seront exécutés avec reçu",
+      "de": "Auf L1-Automatik hochgestuft · Künftige Fälle laufen automatisch mit Beleg",
+      "ru": "Повышено до L1 авто · Будущие случаи будут выполняться автоматически с квитанцией",
+      "pt": "Promovido para L1 automático · Casos futuros serão executados com recibo"
+    },
+    "已连续 {n} 次按此偏好处理（零推翻）· 建议升为 L1 自动代办": {
+      "en": "{n} consecutive matches with zero overrides · Ready to promote to L1 auto-execute",
+      "ja": "この方針で {n} 回連続一致（取消なし）・L1 自動実行への昇格を推奨",
+      "es": "{n} decisiones consecutivas sin revocaciones · Recomendado promover a L1 automático",
+      "fr": "{n} validations consécutives sans annulation · Promotion recommandée en L1 automatique",
+      "de": "{n} Mal in Folge ohne Korrektur bestätigt · Hochstufung auf L1 empfohlen",
+      "ru": "{n} раз подряд без отмен · Рекомендуется повысить до L1 авто",
+      "pt": "{n} confirmações seguidas sem reversões · Recomendado promover para L1 automático"
+    },
+    "规则「{rule}」已持续获得你的一致采纳": {
+      "en": "Rule “{rule}” has been consistently endorsed by you",
+      "ja": "ルール「{rule}」は継続して承認されています",
+      "es": "La regla «{rule}» ha sido aceptada de forma constante",
+      "fr": "La règle « {rule} » a été systématiquement approuvée",
+      "de": "Regel „{rule}“ wurde durchgehend bestätigt",
+      "ru": "Правило «{rule}» стабильно получает ваше одобрение",
+      "pt": "A regra “{rule}” foi aprovada consistentemente por você"
+    },
+    "保持 L2": {
+      "en": "Keep L2",
+      "ja": "L2 のまま",
+      "es": "Mantener L2",
+      "fr": "Garder L2",
+      "de": "L2 behalten",
+      "ru": "Оставить L2",
+      "pt": "Manter L2"
+    },
+    "撤销回 L2": {
+      "en": "Revert to L2",
+      "ja": "L2 に戻す",
+      "es": "Volver a L2",
+      "fr": "Revenir en L2",
+      "de": "Auf L2 zurückstufen",
+      "ru": "Вернуть в L2",
+      "pt": "Voltar para L2"
+    },
+    "一键升为 L1 自动代办": {
+      "en": "Promote to L1 auto",
+      "ja": "L1 自動実行へ昇格",
+      "es": "Promover a L1 automático",
+      "fr": "Promouvoir en L1 auto",
+      "de": "Auf L1 hochstufen",
+      "ru": "Повысить до L1 авто",
+      "pt": "Promover para L1 auto"
+    },
+    "独立临时上下文": {
+      "en": "Isolated temporary context",
+      "ja": "独立した一時コンテキスト",
+      "es": "Contexto temporal aislado",
+      "fr": "Contexte temporaire isolé",
+      "de": "Isolierter temporärer Kontext",
+      "ru": "Изолированный временный контекст",
+      "pt": "Contexto temporário isolado"
+    },
+    "仅在当前会话窗口存活，不读取也不污染主线上下文与队列。": {
+      "en": "Lives only in this window without reading or polluting your main context or queue.",
+      "ja": "このウィンドウ内でのみ保持され、メインの文脈やキューに影響しません。",
+      "es": "Solo existe en esta ventana y no lee ni altera el contexto principal ni la cola.",
+      "fr": "Vit uniquement dans cette fenêtre sans lire ni polluer le contexte principal ni la file.",
+      "de": "Existiert nur in diesem Fenster und beeinflusst weder Hauptkontext noch Warteschlange.",
+      "ru": "Живёт только в этом окне и не затрагивает основной контекст и очередь.",
+      "pt": "Vive apenas nesta janela sem ler ou poluir o contexto principal ou a fila."
+    },
+    "记忆复盘旁路": {
+      "en": "Memory & reflection bypass",
+      "ja": "メモリ・振り返りバイパス",
+      "es": "Omisión de memoria y revisión",
+      "fr": "Contournement mémoire et bilan",
+      "de": "Speicher- & Rückblick-Bypass",
+      "ru": "В обход памяти и обзоров",
+      "pt": "Bypass de memória e revisão"
+    },
+    "不触发每日深度复盘、品位卡蒸馏，也不会记录到统一收件箱。": {
+      "en": "Skips daily reflections, taste distillation, and unified inbox recording.",
+      "ja": "日次振り返り、嗜好蒸留、統合受信箱への記録を行いません。",
+      "es": "No activa revisiones diarias, destilación de preferencias ni registros en la bandeja.",
+      "fr": "Ne déclenche ni bilan quotidien, ni distillation de goûts, ni enregistrement dans la boîte.",
+      "de": "Löst keinen täglichen Rückblick, keine Stil-Destillation und keinen Posteingangseintrag aus.",
+      "ru": "Не участвует в ежедневных обзорах, извлечении предпочтений и журнале входящих.",
+      "pt": "Não aciona revisões diárias, destilação de preferências nem registro na caixa unificada."
+    },
+    "退出即刻销毁": {
+      "en": "Cleared immediately on exit",
+      "ja": "終了時に即時破棄",
+      "es": "Borrado inmediato al salir",
+      "fr": "Effacé dès la sortie",
+      "de": "Sofortige Löschung beim Beenden",
+      "ru": "Мгновенное удаление при выходе",
+      "pt": "Apagado imediatamente ao sair"
+    },
+    "点击顶栏无痕图标返回主线或关闭页面时，临时记录自动清除。": {
+      "en": "Temporary history is wiped automatically when exiting incognito or closing the page.",
+      "ja": "ヘッダーのシークレットアイコンで戻るかページを閉じると一時履歴は自動消去されます。",
+      "es": "El historial temporal se borra automáticamente al salir del modo incógnito o cerrar la página.",
+      "fr": "L’historique temporaire est effacé automatiquement en quittant le mode privé ou en fermant la page.",
+      "de": "Temporäre Inhalte werden beim Verlassen oder Schließen automatisch gelöscht.",
+      "ru": "Временная история автоматически очищается при выходе из режима инкогнито или закрытии страницы.",
+      "pt": "O histórico temporário é limpo automaticamente ao sair do modo anônimo ou fechar a página."
+    },
+    "与 {name} 进行私密、一次性的临时讨论。此空间完全旁路记忆沉淀与跨设备活动轨迹。": {
+      "en": "Have a private, one-off conversation with {name}. Completely bypasses memory distillation and cross-device activity.",
+      "ja": "{name} とプライベートな一時相談を行います。メモリ保存とクロスデバイス履歴は完全にバイパスされます。",
+      "es": "Mantén una conversación privada y temporal con {name}. Omite la memoria y el historial entre dispositivos.",
+      "fr": "Discutez en privé et ponctuellement avec {name}. Contourne totalement la mémoire et le suivi multi-appareils.",
+      "de": "Führen Sie ein privates Einmalgespräch mit {name}. Umgeht Speicher und geräteübergreifende Aktivität vollständig.",
+      "ru": "Приватное разовое обсуждение с {name}. Полностью обходит запись в память и межсетевую историю.",
+      "pt": "Tenha uma conversa privada e temporária com {name}. Ignora totalmente a memória e o histórico entre dispositivos."
+    },
+    "底层文件直写已封锁 · SOP / DoD 处于受保护只读状态": {
+      "en": "Direct file writes locked · SOP / DoD are protected read-only",
+      "ja": "ファイル直接編集ロック中・SOP / DoD は保護された読み取り専用",
+      "es": "Escritura directa bloqueada · SOP / DoD en modo solo lectura protegido",
+      "fr": "Écriture directe verrouillée · SOP / DoD en lecture seule protégée",
+      "de": "Direktes Schreiben gesperrt · SOP / DoD schreibgeschützt",
+      "ru": "Прямая запись заблокирована · SOP / DoD защищены только для чтения",
+      "pt": "Escrita direta bloqueada · SOP / DoD protegidos em somente leitura"
+    },
+    "AGENT.md 与 SOP.md 已启用 0444 只读锁；所有变更必须经进化提案留痕并受 7 天试用保护。": {
+      "en": "AGENT.md and SOP.md are locked read-only (0444); all edits require reviewed evolution proposals with 7-day trial protection.",
+      "ja": "AGENT.md と SOP.md は 0444 読み取り専用ロックが有効です。変更は進化提案の承認と 7 日間試用保護が必要です。",
+      "es": "AGENT.md y SOP.md tienen bloqueo de solo lectura 0444; todo cambio requiere propuesta con prueba de 7 días.",
+      "fr": "AGENT.md et SOP.md sont verrouillés en lecture seule (0444) ; toute modification passe par une proposition avec essai de 7 jours.",
+      "de": "AGENT.md und SOP.md sind schreibgeschützt (0444); Änderungen erfolgen nur über geprüfte Vorschläge mit 7-Tage-Test.",
+      "ru": "AGENT.md и SOP.md защищены режимом 0444; изменения вносятся только через предложения с 7-дневным испытанием.",
+      "pt": "AGENT.md e SOP.md têm bloqueio 0444 somente leitura; alterações exigem proposta revisada com teste de 7 dias."
+    },
+    "查看 AGENT.md": {
+      "en": "View AGENT.md",
+      "ja": "AGENT.md を表示",
+      "es": "Ver AGENT.md",
+      "fr": "Voir AGENT.md",
+      "de": "AGENT.md ansehen",
+      "ru": "Открыть AGENT.md",
+      "pt": "Ver AGENT.md"
+    },
+    "查看 SOP.md": {
+      "en": "View SOP.md",
+      "ja": "SOP.md を表示",
+      "es": "Ver SOP.md",
+      "fr": "Voir SOP.md",
+      "de": "SOP.md ansehen",
+      "ru": "Открыть SOP.md",
+      "pt": "Ver SOP.md"
+    },
+    "已习得习惯与分层授权规则": {
+      "en": "Learned habits & tiered autonomy rules",
+      "ja": "学習済み習慣と階層型承認ルール",
+      "es": "Hábitos aprendidos y reglas de autonomía",
+      "fr": "Habitudes apprises et règles d’autonomie",
+      "de": "Gelernte Gewohnheiten & Autonomieregeln",
+      "ru": "Усвоенные привычки и правила автономности",
+      "pt": "Hábitos aprendidos e regras de autonomia"
+    },
+    "{n} 条规则": {
+      "en": "{n} rules",
+      "ja": "{n} 件のルール",
+      "es": "{n} reglas",
+      "fr": "{n} règles",
+      "de": "{n} Regeln",
+      "ru": "{n} правил",
+      "pt": "{n} regras"
+    },
+    "L1 自动代办": {
+      "en": "L1 Auto",
+      "ja": "L1 自動実行",
+      "es": "L1 Automático",
+      "fr": "L1 Auto",
+      "de": "L1 Automatik",
+      "ru": "L1 Авто",
+      "pt": "L1 Automático"
+    },
+    "自动执行 {n} 次": {
+      "en": "Auto-run {n}×",
+      "ja": "自動実行 {n} 回",
+      "es": "Auto-ejecutado {n}×",
+      "fr": "Auto-exécuté {n}×",
+      "de": "{n}× automatisch ausgeführt",
+      "ru": "Автовыполнено {n} раз",
+      "pt": "Auto-executado {n}×"
+    },
+    "连续采纳 {n} 次": {
+      "en": "{n} consecutive approvals",
+      "ja": "連続承認 {n} 回",
+      "es": "{n} aprobaciones seguidas",
+      "fr": "{n} approbations consécutives",
+      "de": "{n} Bestätigungen in Folge",
+      "ru": "{n} одобрений подряд",
+      "pt": "{n} aprovações seguidas"
+    },
+    "不可降级保护": {
+      "en": "Locked redline",
+      "ja": "降格不可保護",
+      "es": "Protección bloqueada",
+      "fr": "Protection verrouillée",
+      "de": "Gesperrte Grenze",
+      "ru": "Защищено от понижения",
+      "pt": "Proteção bloqueada"
+    },
+    "降级为 L2": {
+      "en": "Demote to L2",
+      "ja": "L2 に降格",
+      "es": "Bajar a L2",
+      "fr": "Rétrograder en L2",
+      "de": "Auf L2 herabstufen",
+      "ru": "Понизить до L2",
+      "pt": "Rebaixar para L2"
+    },
+    "锁定 L3": {
+      "en": "Lock L3",
+      "ja": "L3 に固定",
+      "es": "Bloquear L3",
+      "fr": "Verrouiller L3",
+      "de": "Auf L3 sperren",
+      "ru": "Закрепить L3",
+      "pt": "Fixar em L3"
+    },
+    "升为 L1 自动代办": {
+      "en": "Promote to L1",
+      "ja": "L1 自動実行へ昇格",
+      "es": "Promover a L1",
+      "fr": "Promouvoir en L1",
+      "de": "Auf L1 hochstufen",
+      "ru": "Повысить до L1",
+      "pt": "Promover para L1"
+    },
+    "暂无已习得习惯规则，日常审批决策会自动沉淀至此。": {
+      "en": "No learned habit rules yet. Routine approval decisions accumulate here automatically.",
+      "ja": "学習済みの習慣ルールはまだありません。日々の承認判断がここに自動で蓄積されます。",
+      "es": "Aún no hay hábitos aprendidos. Las decisiones habituales se acumularán aquí.",
+      "fr": "Aucune habitude apprise pour l’instant. Vos décisions courantes s’accumulent ici.",
+      "de": "Noch keine gelernten Regeln. Wiederkehrende Entscheidungen werden hier gesammelt.",
+      "ru": "Усвоенных правил пока нет. Повторяющиеся решения автоматически накапливаются здесь.",
+      "pt": "Nenhuma regra aprendida ainda. Decisões recorrentes se acumulam aqui automaticamente."
+    },
+    "7 天 Trial 修订账本与基线观测": {
+      "en": "7-day Trial revision ledger & baseline metrics",
+      "ja": "7 日間 Trial 改訂台帳とベースライン観測",
+      "es": "Registro de revisiones de prueba (7 días)",
+      "fr": "Journal des révisions d’essai (7 jours)",
+      "de": "7-Tage-Test-Revisionsbuch & Basismetriken",
+      "ru": "Журнал 7-дневных пробных ревизий и метрик",
+      "pt": "Livro de revisões de teste (7 dias) e métricas"
+    },
+    "实时追踪": {
+      "en": "Live tracking",
+      "ja": "リアルタイム追跡",
+      "es": "Seguimiento en vivo",
+      "fr": "Suivi en direct",
+      "de": "Live-Tracking",
+      "ru": "Отслеживание",
+      "pt": "Rastreamento ao vivo"
+    },
+    "只读受保护 · 仅提案可改": {
+      "en": "Read-only · Proposal only",
+      "ja": "読み取り専用・提案経由のみ",
+      "es": "Solo lectura · Solo por propuesta",
+      "fr": "Lecture seule · Via proposition",
+      "de": "Schreibgeschützt · Nur per Vorschlag",
+      "ru": "Только чтение · Только через предложение",
+      "pt": "Somente leitura · Apenas via proposta"
+    },
+    "告警": {
+      "en": "Alerts",
+      "ja": "警告",
+      "es": "Alertas",
+      "fr": "Alertes",
+      "de": "Warnungen",
+      "ru": "Предупреждения",
+      "pt": "Alertas"
+    },
+    "舰队健康度": {
+      "en": "Fleet health",
+      "ja": "フリート健全度",
+      "es": "Salud de la flota",
+      "fr": "Santé de la flotte",
+      "de": "Flottenzustand",
+      "ru": "Состояние флота",
+      "pt": "Saúde da frota"
+    },
+    "{ok}/{total} 正常": {
+      "en": "{ok}/{total} healthy",
+      "ja": "{ok}/{total} 正常",
+      "es": "{ok}/{total} sanos",
+      "fr": "{ok}/{total} sains",
+      "de": "{ok}/{total} gesund",
+      "ru": "{ok}/{total} в норме",
+      "pt": "{ok}/{total} saudáveis"
+    },
+    "在途子任务": {
+      "en": "In-flight tasks",
+      "ja": "進行中サブタスク",
+      "es": "Subtareas activas",
+      "fr": "Sous-tâches en cours",
+      "de": "Laufende Teilaufgaben",
+      "ru": "Активные подзадачи",
+      "pt": "Subtarefas em curso"
+    },
+    "{n} 项待确认": {
+      "en": "{n} awaiting review",
+      "ja": "{n} 件確認待ち",
+      "es": "{n} pendientes",
+      "fr": "{n} en attente",
+      "de": "{n} offen",
+      "ru": "{n} ждут проверки",
+      "pt": "{n} aguardando"
+    },
+    "配额 / 劣化告警": {
+      "en": "Quota / degradation alerts",
+      "ja": "クォータ / 劣化警告",
+      "es": "Alertas de cuota / degradación",
+      "fr": "Alertes quota / dégradation",
+      "de": "Kontingent- / Störungswarnungen",
+      "ru": "Квота / деградация",
+      "pt": "Alertas de cota / degradação"
+    },
+    "需关注切换": {
+      "en": "Needs reroute",
+      "ja": "切替を検討",
+      "es": "Revisar cambio",
+      "fr": "À basculer",
+      "de": "Umleitung prüfen",
+      "ru": "Требует переключения",
+      "pt": "Avaliar troca"
+    },
+    "路由健康": {
+      "en": "Routes healthy",
+      "ja": "ルート正常",
+      "es": "Rutas sanas",
+      "fr": "Routes saines",
+      "de": "Routen gesund",
+      "ru": "Маршруты в норме",
+      "pt": "Rotas saudáveis"
+    },
+    "闲置伙伴治理": {
+      "en": "Idle partner governance",
+      "ja": "休眠パートナー管理",
+      "es": "Gestión de inactivos",
+      "fr": "Gestion des inactifs",
+      "de": "Inaktive Partner",
+      "ru": "Простой партнёров",
+      "pt": "Governança de ociosos"
+    },
+    "暂无闲置": {
+      "en": "None idle",
+      "ja": "休眠なし",
+      "es": "Sin inactivos",
+      "fr": "Aucun inactif",
+      "de": "Keine inaktiven",
+      "ru": "Нет простоя",
+      "pt": "Nenhum ocioso"
+    },
+    "闲置治理提示：检测到 {n} 位低活跃或离线伙伴，可按需无损归档以停用巡检 Cron 并保留记忆与目录。": {
+      "en": "Idle governance: {n} idle or offline partners detected. You can losslessly archive them to stop Cron while keeping memory and directories.",
+      "ja": "休眠管理ヒント：{n} 名の低稼働・オフラインパートナーを検出しました。メモリとディレクトリを保持したまま無損失アーカイブできます。",
+      "es": "Gestión de inactivos: se detectaron {n} compañeros inactivos u offline. Puedes archivarlos sin pérdida conservando memoria y archivos.",
+      "fr": "Gouvernance : {n} partenaires inactifs ou hors ligne détectés. Archivez-les sans perte pour stopper le Cron tout en gardant la mémoire.",
+      "de": "Hinweis: {n} inaktive oder Offline-Partner erkannt. Verlustfreies Archivieren stoppt Cron und erhält Speicher & Verzeichnis.",
+      "ru": "Совет: найдено {n} неактивных или офлайн-партнёров. Их можно архивировать без потерь, остановив Cron и сохранив память.",
+      "pt": "Governança: {n} parceiros ociosos ou offline detectados. Arquive sem perdas para pausar o Cron mantendo memória e diretório."
+    },
+    "查看治理提案 →": {
+      "en": "Review proposals →",
+      "ja": "提案を確認 →",
+      "es": "Ver propuestas →",
+      "fr": "Voir les propositions →",
+      "de": "Vorschläge ansehen →",
+      "ru": "К предложениям →",
+      "pt": "Ver propostas →"
+    },
+    "全部设备 ({n})": {
+      "en": "All devices ({n})",
+      "ja": "すべての端末 ({n})",
+      "es": "Todos los dispositivos ({n})",
+      "fr": "Tous les appareils ({n})",
+      "de": "Alle Geräte ({n})",
+      "ru": "Все устройства ({n})",
+      "pt": "Todos os dispositivos ({n})"
+    },
+    "劣化告警": {
+      "en": "Degraded",
+      "ja": "劣化警告",
+      "es": "Degradado",
+      "fr": "Dégradé",
+      "de": "Beeinträchtigt",
+      "ru": "Деградация",
+      "pt": "Degradado"
+    },
+    "已劣化": {
+      "en": "Degraded",
+      "ja": "劣化中",
+      "es": "Degradado",
+      "fr": "Dégradé",
+      "de": "Degradiert",
+      "ru": "Деградация",
+      "pt": "Degradado"
+    },
+    "配额压力偏高": {
+      "en": "High quota pressure",
+      "ja": "クォータ負荷高",
+      "es": "Alta presión de cuota",
+      "fr": "Forte pression quota",
+      "de": "Hohe Kontingentlast",
+      "ru": "Высокая нагрузка квоты",
+      "pt": "Alta pressão de cota"
+    },
+    "配额健康": {
+      "en": "Quota healthy",
+      "ja": "クォータ正常",
+      "es": "Cuota saludable",
+      "fr": "Quota sain",
+      "de": "Kontingent gesund",
+      "ru": "Квота в норме",
+      "pt": "Cota saudável"
+    },
+    "派单 @": {
+      "en": "Dispatch @",
+      "ja": "割当 @",
+      "es": "Asignar @",
+      "fr": "Assigner @",
+      "de": "Zuweisen @",
+      "ru": "Назначить @",
+      "pt": "Despachar @"
+    },
+    "去审批": {
+      "en": "Review",
+      "ja": "承認へ",
+      "es": "Aprobar",
+      "fr": "Approuver",
+      "de": "Prüfen",
+      "ru": "Проверить",
+      "pt": "Revisar"
+    },
+    "系统事件": {
+      "en": "System event",
+      "ja": "システムイベント",
+      "es": "Evento del sistema",
+      "fr": "Événement système",
+      "de": "Systemereignis",
+      "ru": "Системное событие",
+      "pt": "Evento do sistema"
+    },
+    "触发规则：": {
+      "en": "Trigger: ",
+      "ja": "トリガー：",
+      "es": "Regla: ",
+      "fr": "Déclencheur : ",
+      "de": "Auslöser: ",
+      "ru": "Триггер: ",
+      "pt": "Gatilho: "
     }
   }
 }

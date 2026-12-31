@@ -525,6 +525,17 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
         std::path::Path::new(path).is_absolute() && profile.as_ref().is_none_or(|p| !private(p, "", "", path))
     };
     let roster_root = roster.root();
+    let quota_snap = crate::worker_inventory::quota_state(
+        crate::quota_usage::cached_snapshot().as_ref(),
+    );
+    if quota_snap.fetched_at_ms > 0 {
+        summary.quotas = Some(json!({
+            "pressure": quota_snap.pressure,
+            "fetched_at_ms": quota_snap.fetched_at_ms,
+            "backends": quota_snap.backends,
+        }));
+    }
+    let fleet_eval = super::ext::role_eval::fleet_stats(&hub);
     for bot in roster.bots {
         let main_session_id = online_partner_main(&sessions, &bot.id)
             .and_then(|dto| dto["messaging_session_id"].as_str())
@@ -584,6 +595,10 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
         let workspaces = bot.authorized_workspaces().filter(|path| visible_workspace(path))
             .map(str::to_owned).collect();
         let skill_slugs = bot.skills.iter().map(|skill| skill.slug.clone()).collect();
+        let quota_pressure = quota_snap.backends.iter()
+            .find(|row| row["backend"].as_str() == Some(bot.backend_key.as_str()))
+            .and_then(|row| row["pressure"].as_f64());
+        let degraded = fleet_eval.is_partner_degraded(&bot.id);
         summary.partners.push(PaPartnerSummary {
             avatar: bot.avatar.filter(|value| value.len() <= 256 && !value.starts_with("data:")),
             effective_tokens_24h: usage.as_ref().map(|totals| totals.get(&bot.id).copied().unwrap_or(0)),
@@ -599,6 +614,8 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
             persona_summary: Some(persona_summary),
             workspaces,
             skill_slugs,
+            quota_pressure,
+            degraded,
         });
     }
     summary.partner_tasks.extend(summary.active_contacts.iter().filter(|contact| {

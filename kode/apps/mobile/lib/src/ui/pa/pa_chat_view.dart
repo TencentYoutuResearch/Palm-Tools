@@ -45,6 +45,7 @@ import '../sessions/voice_input_effects.dart';
 import '../theme.dart';
 
 import 'pa_entry_card.dart';
+import 'pa_evolution_card.dart';
 import 'pa_quote.dart';
 import 'pa_system_input.dart';
 import 'pa_runtime_sheet.dart';
@@ -1609,53 +1610,58 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                   key: const ValueKey('pa-chat-welcome'),
                   padding: padding,
                   children: [
-                    GlassSurface(
-                      radius: 18,
-                      blur: false,
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Builder(
-                            builder: (context) {
-                              final identity = ref.watch(paIdentityProvider);
-                              return Row(
-                                children: [
-                                  PaOrbBadge(
-                                    size: 28,
-                                    radius: 9,
-                                    avatarImage: identity.avatarImage,
-                                    retryToken: identity.avatar,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Text(
-                                      s.paChatEmptyTitleWithName(identity.name),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w700,
-                                        color: colors.onSurface,
+                    if (privateId != null)
+                      PaIncognitoEmptyState(
+                        paName: ref.watch(paIdentityProvider).name,
+                      )
+                    else
+                      GlassSurface(
+                        radius: 18,
+                        blur: false,
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Builder(
+                              builder: (context) {
+                                final identity = ref.watch(paIdentityProvider);
+                                return Row(
+                                  children: [
+                                    PaOrbBadge(
+                                      size: 28,
+                                      radius: 9,
+                                      avatarImage: identity.avatarImage,
+                                      retryToken: identity.avatar,
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        s.paChatEmptyTitleWithName(identity.name),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w700,
+                                          color: colors.onSurface,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                ],
-                              );
-                            },
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            s.paChatEmptyBody,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              height: 1.45,
-                              color: colors.onSurfaceVariant,
+                                  ],
+                                );
+                              },
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 8),
+                            Text(
+                              s.paChatEmptyBody,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                height: 1.45,
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
                     const SizedBox(height: 10),
                     if (privateId == null)
                       for (var i = 0; i < s.paQuickPrompts.length; i++) ...[

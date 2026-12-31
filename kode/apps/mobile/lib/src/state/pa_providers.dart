@@ -759,6 +759,17 @@ final paFileProvider = FutureProvider.autoDispose
     .family<PaFileDocument, String>(
       (ref, name) => ref.watch(apiClientProvider)!.getPaFile(name),
     );
+final paDecisionsProvider = FutureProvider.autoDispose<PaDecisionQueue?>(
+  (ref) async {
+    final api = ref.watch(apiClientProvider);
+    if (api == null) return null;
+    try {
+      return await api.getPaDecisions();
+    } catch (_) {
+      return null;
+    }
+  },
+);
 final paReflectionsProvider = FutureProvider.autoDispose(
   (ref) => ref.watch(apiClientProvider)!.listPaReflections(),
 );
