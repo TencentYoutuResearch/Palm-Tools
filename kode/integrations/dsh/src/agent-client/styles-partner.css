@@ -136,7 +136,6 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
   margin-inline-start:0;
   border-top-left-radius:0;
   padding-inline-start:0;
-  transition:left 220ms cubic-bezier(.22,1,.36,1);
 }
 html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"][data-sidebar-drawer] > [class$="_centerCol"] :is([data-phase],[data-phase] > [data-slot="conversation.header"]) > header[data-window-drag]:has([data-kode-partner-topbar]){
   left:0;

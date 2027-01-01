@@ -156,10 +156,6 @@
     left: var(--kode-header-drag-start, 256px);
     right: 0;
     padding-inline-start: 0;
-    transition: left 220ms cubic-bezier(.22, 1, .36, 1);
-  }
-  html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"][data-dragging]:not([data-sidebar-drawer]) > [class$="_centerCol"] .kode-pa-page > :is(.kode-pa-glass-header, .kode-pg-bar) {
-    transition: none;
   }
   html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]):has(> [class$="_sidebarCol"]) > [class$="_centerCol"] .kode-pa-page :is(.kode-pa-chat-scroll, .kode-pa-composer-dock, .kode-pa-tab-scroll, .kode-pa-body > .kode-settings-page, .kode-pa-incognito-banner) {
     padding-inline-start: calc(var(--kode-float-content-inset, 252px) + 24px);

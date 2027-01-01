@@ -96,7 +96,7 @@ test('P0 static contracts: built bundles stay synced, glass-backdrop tracks [dat
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 800 }),
     ownerDocument: {
       body: { style: { props: new Map(), setProperty(k, v) { this.props.set(k, v) }, getPropertyValue(k) { return this.props.get(k) || '' } } },
-      querySelectorAll: sel => (sel === '[data-dockkit-float]' ? [floatEl] : []),
+      querySelectorAll: sel => (String(sel).split(',').map(s => s.trim()).includes('[data-dockkit-float]') ? [floatEl] : []),
     },
   }
   const synced = glass.syncDynamicPanelOffsets(fakeScene, null, new WeakMap())

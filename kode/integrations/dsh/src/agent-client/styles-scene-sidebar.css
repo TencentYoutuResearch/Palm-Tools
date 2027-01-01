@@ -886,23 +886,37 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
     display:none;
   }
 }
+html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"][data-animating][data-kode-sidebar-toggling]:not([data-sidebar-drawer]) {
+  transition:none;
+}
 html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"][data-dragging]:not([data-sidebar-drawer]) {
   & > [class$="_sidebarCol"],
   & > [class$="_centerCol"] :is(header[data-window-drag],[data-conversation-scroll],[data-global-panel],.kode-shared-conversation > header,[data-conversation-content] [data-width-handle]) {
     transition:none!important;
   }
 }
+html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_sidebarCol"] > [data-slot=sidebar] {
+  display:block!important;
+  width:100%;
+  height:100%;
+  border-radius:16px;
+  overflow:hidden;
+}
 html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_sidebarCol"] [data-slot=sidebar] > [class*="root"] {
-  width:100%!important;
+  width:var(--kode-float-sidebar-expanded-width,236px)!important;
   height:100%;
   border-radius:16px;
   background:transparent!important;
   overflow:hidden;
 }
-html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([data-sidebar-collapsed]):not([data-sidebar-drawer]) > [class$="_sidebarCol"] [data-slot=sidebar] > [class*="root"]:not([class*="collapsed"]) {
+html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_sidebarCol"] [data-slot=sidebar] > [class*="root"][data-sidebar-animating] {
+  transition:none;
+}
+html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_sidebarCol"] [data-slot=sidebar] > [class*="root"]:not([class*="collapsed"]) {
   padding:0 8px 8px;
 }
 html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"][data-sidebar-collapsed]:not([data-sidebar-drawer]) > [class$="_sidebarCol"] [data-slot=sidebar] > [class*="root"][class*="collapsed"] {
+  width:var(--kode-float-sidebar-width,52px)!important;
   padding:6px;
   align-items:center;
 }
@@ -1038,7 +1052,6 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
   margin-inline-start:var(--kode-header-drag-start,256px);
   padding:6px 16px 6px 0;
   align-items:center;
-  transition:margin-inline-start 220ms cubic-bezier(.22,1,.36,1);
 }
 html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"] > [class$="_centerCol"] [data-phase] header[data-window-drag]:has([data-conversation-tabs]) {
   padding-bottom:0;
@@ -1111,7 +1124,6 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
     padding:6px 16px 6px 0;
     border-bottom:0;
     background:transparent;
-    transition:margin-inline-start 220ms cubic-bezier(.22,1,.36,1);
   }
   & > [class$="_centerCol"] .kode-shared-conversation > .kode-shared-messages,
   & > [class$="_centerCol"] .kode-shared-conversation > .kode-shared-composer {
