@@ -762,8 +762,29 @@
   // rebuilding the tree, while forwarding every change to the actual rows.
   function sameWorkspaceSessionList(before, next) {
     if (before === next) return true
-    if (!before || !next || before.phase !== next.phase ||
-        before.projectionsBySession !== next.projectionsBySession) return false
+    if (!before || !next || before.phase !== next.phase) return false
+    const beforeProj = before.projectionsBySession, nextProj = next.projectionsBySession
+    if (beforeProj !== nextProj) {
+      if (!beforeProj || !nextProj) return false
+      const beforeProjKeys = Object.keys(beforeProj), nextProjKeys = Object.keys(nextProj)
+      if (beforeProjKeys.length !== nextProjKeys.length) return false
+      for (let i = 0; i < nextProjKeys.length; i++) {
+        const pid = nextProjKeys[i]
+        if (!Object.hasOwn(beforeProj, pid)) return false
+        const a = beforeProj[pid], b = nextProj[pid]
+        if (a === b) continue
+        if (!a || !b || a.state !== b.state || a.error !== b.error) return false
+        const av = a.values, bv = b.values
+        if (av === bv) continue
+        if (!av || !bv || typeof av !== 'object' || typeof bv !== 'object') return false
+        const avKeys = Object.keys(av), bvKeys = Object.keys(bv)
+        if (avKeys.length !== bvKeys.length) return false
+        for (let j = 0; j < avKeys.length; j++) {
+          const k = avKeys[j]
+          if (!Object.hasOwn(bv, k) || !Object.is(av[k], bv[k])) return false
+        }
+      }
+    }
     const beforeIds = before.ids, nextIds = next.ids
     if (beforeIds !== nextIds) {
       if (!Array.isArray(beforeIds) || !Array.isArray(nextIds) || beforeIds.length !== nextIds.length) return false
@@ -1454,7 +1475,15 @@
       return { memberRows, sessions: { ...source, ids: [...ids].filter(id => !botSessions.has(id)), byId }, workspaces: { ...workspaceSource, items: populated, archivedSessionIds: [...archivedSessionIds], pinnedSessionIds }, routes, remoteRows }
     }, [source, nativeSessions, workspaceSource, data, archivedFilter, paDirectorySummary, bots.data, rememberHost, currentHost, priorSessionIds, ownsNativeCatalog, linkedSessions])
     const lifecycleTree = lifecycle.settledHost === currentHost && !lifecycle.error ? lifecycle.tree : null
-    const decorated = React.useMemo(() => applyLifecycleTree(merged.sessions, lifecycleTree, archivedFilter), [merged.sessions, lifecycleTree, archivedFilter])
+    const prevDecoratedSessionsRef = React.useRef(null)
+    const decorated = React.useMemo(() => {
+      const raw = applyLifecycleTree(merged.sessions, lifecycleTree, archivedFilter)
+      const stabilizedSessions = typeof stabilizeSessionListState === 'function'
+        ? stabilizeSessionListState(prevDecoratedSessionsRef.current, raw.sessions)
+        : raw.sessions
+      prevDecoratedSessionsRef.current = stabilizedSessions
+      return stabilizedSessions === raw.sessions ? raw : { ...raw, sessions: stabilizedSessions }
+    }, [merged.sessions, lifecycleTree, archivedFilter])
     // The lifecycle view never adds a group of its own: every archived id it
     // reports joins the native archived set, so `archivedFilter` alone decides
     // what the sidebar shows and the store keeps owning its archive actions.
@@ -1472,6 +1501,12 @@
         items: archivedFilter === 'default' ? merged.workspaces.items.filter(workspace => workspace.sessionIds.some(visible)) : merged.workspaces.items,
       }
     }, [merged.workspaces, decorated, archivedFilter])
+    const decoratedSessionsRef = React.useRef(decorated.sessions)
+    decoratedSessionsRef.current = decorated.sessions
+    const lifecycleWorkspacesRef = React.useRef(lifecycleWorkspaces)
+    lifecycleWorkspacesRef.current = lifecycleWorkspaces
+    const useDecoratedSessions = React.useCallback(selector => selector(decoratedSessionsRef.current), [])
+    const useLifecycleWorkspaces = React.useCallback(selector => selector(lifecycleWorkspacesRef.current), [])
     useEffect(() => {
       previousMembers.current = rememberHost ? { host: rememberHost, rows: merged.memberRows } : null
     }, [rememberHost, merged])
@@ -1926,7 +1961,7 @@
       h('style', null, remoteCss + savedCss + foldedCss),
       notice && h(Toast, { key: notice.id, text: notice.text, icon: notice.warning ? h(IconWarningOutlineRegular) : undefined,
         onDone: () => setNotice(current => current?.id === notice.id ? null : current) }),
-      h(native, { ...props, useSectionScroller: nativeUseSectionScroller, actions: workspaceActions, useSessions: selector => selector(decorated.sessions), useWorkspaces: selector => selector(lifecycleWorkspaces), open, renderSlot, requestSessionRename: requestRename,
+      h(native, { ...props, useSectionScroller: nativeUseSectionScroller, actions: workspaceActions, useSessions: useDecoratedSessions, useWorkspaces: useLifecycleWorkspaces, open, renderSlot, requestSessionRename: requestRename,
         startSession: (id, options) => {
           const route = merged.routes.get(id)
           if (route?.placeholder) return void navigate(route.hostId, { create: true })

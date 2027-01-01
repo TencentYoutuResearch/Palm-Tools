@@ -30,11 +30,25 @@
     return h('button', { type: 'button', role: 'switch', 'aria-checked': Boolean(checked), 'aria-label': label, className: 'kode-fast-switch', disabled, onClick: event => { event.preventDefault(); event.stopPropagation(); onChange(!checked) }, onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation() } }, h('span', { className: 'kode-fast-switch-thumb', 'aria-hidden': true }))
   }
   function DshModeControl({ id, sessions, remote, canChange }) {
-    const listed = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
+    const list = sessions?.list
+    const listKey = typeof cordisKey === 'function'
+      ? cordisKey(list)
+      : (typeof Symbol === 'function' && list && typeof list === 'object' ? (list[Symbol.for('cordis.original')] ?? list) : list)
+    const listRef = typeof useRef === 'function' ? useRef(list) : { current: list }
+    listRef.current = list
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribePreset = stabilize(
+      listener => (listKey && listRef.current?.subscribe ? listRef.current.subscribe(listener) : () => {}),
+      [listKey],
+    )
+    const getRecordedPreset = stabilize(
+      () => (id ? listRef.current?.getSnapshot?.()?.byId?.[id]?.projectionValues?.agentPreset : undefined),
+      [listKey, id],
+    )
+    const recorded = useSyncExternalStore(subscribePreset, getRecordedPreset)
     const [roster, setRoster] = useState([]), [open, setOpen] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('')
     useEffect(() => { let alive = true; remote.agentPresets.list().then(result => { if (!alive) return; if (result.ok) setRoster(result.value.presets); else setError(result.error.message) }, error => { if (alive) setError(error.message) }); return () => { alive = false } }, [remote])
     const names = { standard: '标准模式', minimal: '极简模式', ptc: 'PTC 模式', cordis: '插件开发模式' }
-    const recorded = listed.byId[id]?.projectionValues?.agentPreset
     const current = recorded && recorded !== 'kode-native' ? recorded : roster.find(p => p.id === 'standard')?.id
     const label = p => p?.name ?? names[p?.id] ?? p?.id ?? '选择模式'
     return h('span', { className: 'kode-mode-control' }, h(Menu, { open, onClose: () => setOpen(false), portal: true, selectedId: current,

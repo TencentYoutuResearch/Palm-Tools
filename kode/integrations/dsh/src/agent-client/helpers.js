@@ -317,4 +317,275 @@ function changedFileSummary({ path, paths, changes, patch }) {
   }
   return files.length > 1 ? `${files[0]} 等 ${files.length} 个文件` : files[0] ?? '文件'
 }
+function shallowEqualSessionFields(left, right) {
+  if (Object.is(left, right)) return true
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false
+  if (Array.isArray(left) || Array.isArray(right)) return false
+  const leftKeys = Object.keys(left), rightKeys = Object.keys(right)
+  if (leftKeys.length !== rightKeys.length) return false
+  for (let i = 0; i < leftKeys.length; i++) {
+    const key = leftKeys[i]
+    if (!Object.hasOwn(right, key) || !Object.is(left[key], right[key])) return false
+  }
+  return true
+}
+function stabilizeSessionSummaryRow(prevRow, nextRow) {
+  if (Object.is(prevRow, nextRow)) return prevRow
+  if (!prevRow || !nextRow || typeof prevRow !== 'object' || typeof nextRow !== 'object') return nextRow
+  const keepRetainedBy = prevRow.retainedBy !== nextRow.retainedBy
+    && shallowEqualSessionFields(prevRow.retainedBy, nextRow.retainedBy)
+  const keepProjectionValues = prevRow.projectionValues !== nextRow.projectionValues
+    && shallowEqualSessionFields(prevRow.projectionValues, nextRow.projectionValues)
+  const resolvedRetainedBy = keepRetainedBy ? prevRow.retainedBy : nextRow.retainedBy
+  const resolvedProjectionValues = keepProjectionValues ? prevRow.projectionValues : nextRow.projectionValues
+  const prevKeys = Object.keys(prevRow), nextKeys = Object.keys(nextRow)
+  if (prevKeys.length === nextKeys.length) {
+    let same = true
+    for (let i = 0; i < nextKeys.length; i++) {
+      const key = nextKeys[i]
+      if (!Object.hasOwn(prevRow, key)) { same = false; break }
+      const nextVal = key === 'retainedBy'
+        ? resolvedRetainedBy
+        : (key === 'projectionValues' ? resolvedProjectionValues : nextRow[key])
+      if (!Object.is(prevRow[key], nextVal)) { same = false; break }
+    }
+    if (same) return prevRow
+  }
+  if (!keepRetainedBy && !keepProjectionValues) return nextRow
+  return {
+    ...nextRow,
+    ...(keepRetainedBy ? { retainedBy: resolvedRetainedBy } : {}),
+    ...(keepProjectionValues ? { projectionValues: resolvedProjectionValues } : {}),
+  }
+}
+function stabilizeProjectionsBySession(prevMap, nextMap) {
+  if (Object.is(prevMap, nextMap)) return prevMap
+  if (!prevMap || !nextMap || typeof prevMap !== 'object' || typeof nextMap !== 'object') return nextMap
+  const prevKeys = Object.keys(prevMap), nextKeys = Object.keys(nextMap)
+  const stabilized = {}
+  let allSame = prevKeys.length === nextKeys.length
+  let anyReused = false
+  for (let i = 0; i < nextKeys.length; i++) {
+    const id = nextKeys[i]
+    const nextEntry = nextMap[id]
+    if (!Object.hasOwn(prevMap, id)) {
+      allSame = false
+      stabilized[id] = nextEntry
+      continue
+    }
+    const prevEntry = prevMap[id]
+    if (Object.is(prevEntry, nextEntry)) {
+      stabilized[id] = prevEntry
+      anyReused = true
+      continue
+    }
+    if (prevEntry && nextEntry && typeof prevEntry === 'object' && typeof nextEntry === 'object') {
+      const keepValues = prevEntry.values !== nextEntry.values
+        && shallowEqualSessionFields(prevEntry.values, nextEntry.values)
+      const resolvedValues = keepValues ? prevEntry.values : nextEntry.values
+      const pKeys = Object.keys(prevEntry), nKeys = Object.keys(nextEntry)
+      let entrySame = pKeys.length === nKeys.length
+      if (entrySame) {
+        for (let j = 0; j < nKeys.length; j++) {
+          const k = nKeys[j]
+          if (!Object.hasOwn(prevEntry, k)) { entrySame = false; break }
+          const v = k === 'values' ? resolvedValues : nextEntry[k]
+          if (!Object.is(prevEntry[k], v)) { entrySame = false; break }
+        }
+      }
+      if (entrySame) {
+        stabilized[id] = prevEntry
+        anyReused = true
+        continue
+      }
+      allSame = false
+      stabilized[id] = keepValues ? { ...nextEntry, values: resolvedValues } : nextEntry
+      if (keepValues) anyReused = true
+      continue
+    }
+    allSame = false
+    stabilized[id] = nextEntry
+  }
+  if (allSame) return prevMap
+  return anyReused ? stabilized : nextMap
+}
+function stabilizeSessionListState(prev, next) {
+  if (Object.is(prev, next)) return prev
+  if (!next || typeof next !== 'object') return next
+  if (!prev || typeof prev !== 'object') return next
+  let ids = next.ids
+  if (Array.isArray(prev.ids) && Array.isArray(next.ids) && prev.ids !== next.ids && prev.ids.length === next.ids.length) {
+    let sameIds = true
+    for (let i = 0; i < prev.ids.length; i++) {
+      if (!Object.is(prev.ids[i], next.ids[i])) { sameIds = false; break }
+    }
+    if (sameIds) ids = prev.ids
+  }
+  let byId = next.byId
+  if (prev.byId && next.byId && typeof prev.byId === 'object' && typeof next.byId === 'object' && prev.byId !== next.byId) {
+    const prevById = prev.byId, nextById = next.byId
+    const prevKeys = Object.keys(prevById), nextKeys = Object.keys(nextById)
+    const mergedById = {}
+    let sameById = prevKeys.length === nextKeys.length
+    let reusedAny = false
+    for (let i = 0; i < nextKeys.length; i++) {
+      const id = nextKeys[i]
+      if (!Object.hasOwn(prevById, id)) {
+        sameById = false
+        mergedById[id] = nextById[id]
+        continue
+      }
+      const prevRow = prevById[id]
+      const row = stabilizeSessionSummaryRow(prevRow, nextById[id])
+      mergedById[id] = row
+      if (row === prevRow) reusedAny = true
+      else sameById = false
+    }
+    byId = sameById ? prevById : (reusedAny ? mergedById : nextById)
+  }
+  const hasProjections = Object.hasOwn(next, 'projectionsBySession')
+  const projectionsBySession = hasProjections
+    ? stabilizeProjectionsBySession(prev.projectionsBySession, next.projectionsBySession)
+    : undefined
+  const prevTopKeys = Object.keys(prev), nextTopKeys = Object.keys(next)
+  if (
+    prevTopKeys.length === nextTopKeys.length
+    && Object.is(ids, prev.ids)
+    && Object.is(byId, prev.byId)
+    && (!hasProjections || Object.is(projectionsBySession, prev.projectionsBySession))
+  ) {
+    let allTopSame = true
+    for (let i = 0; i < nextTopKeys.length; i++) {
+      const key = nextTopKeys[i]
+      if (key === 'ids' || key === 'byId' || key === 'projectionsBySession') continue
+      if (!Object.hasOwn(prev, key) || !Object.is(prev[key], next[key])) { allTopSame = false; break }
+    }
+    if (allTopSame) return prev
+  }
+  if (
+    ids === next.ids
+    && byId === next.byId
+    && (!hasProjections || projectionsBySession === next.projectionsBySession)
+  ) {
+    return next
+  }
+  return {
+    ...next,
+    ...(Object.hasOwn(next, 'ids') ? { ids } : {}),
+    ...(Object.hasOwn(next, 'byId') ? { byId } : {}),
+    ...(hasProjections ? { projectionsBySession } : {}),
+  }
+}
+function adaptSessionListStore(listStore, options = {}) {
+  const rawList = cordisKey(listStore)
+  if (!rawList || typeof rawList.getSnapshot !== 'function' || typeof rawList.set !== 'function') return () => {}
+  if (rawList.__kodeSessionListAdapted) return () => {}
+  const hadOwnGetSnapshot = Object.hasOwn(rawList, 'getSnapshot')
+  const hadOwnSet = Object.hasOwn(rawList, 'set')
+  const prevGetSnapshot = rawList.getSnapshot
+  const prevSet = rawList.set
+  const originalGetSnapshot = prevGetSnapshot.bind(rawList)
+  const originalSet = prevSet.bind(rawList)
+  const doc = options.document ?? (typeof document !== 'undefined' ? document : undefined)
+  const raf = options.requestAnimationFrame ?? (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : undefined)
+  const caf = options.cancelAnimationFrame ?? (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : undefined)
+  const setTimer = options.setTimeout ?? setTimeout
+  const clearTimer = options.clearTimeout ?? clearTimeout
+  const frameIntervalMs = Number.isFinite(options.frameIntervalMs) && options.frameIntervalMs > 0 ? options.frameIntervalMs : 16
+  const hiddenIntervalMs = Number.isFinite(options.hiddenIntervalMs) && options.hiddenIntervalMs > 0 ? options.hiddenIntervalMs : 250
+  let published = stabilizeSessionListState(null, originalGetSnapshot())
+  let latest = published
+  let cooldownActive = false
+  let pendingFlush = false
+  let rafHandle = 0
+  let timerHandle = null
+  let usingHiddenTimer = false
+  let disposed = false
+  const isHidden = () => Boolean(doc?.hidden)
+  const cancelScheduled = () => {
+    if (rafHandle && typeof caf === 'function') caf(rafHandle)
+    rafHandle = 0
+    if (timerHandle !== null) clearTimer(timerHandle)
+    timerHandle = null
+    usingHiddenTimer = false
+  }
+  const onCooldownBoundary = () => {
+    rafHandle = 0
+    timerHandle = null
+    usingHiddenTimer = false
+    if (disposed) return
+    if (!pendingFlush || Object.is(published, latest)) {
+      cooldownActive = false
+      pendingFlush = false
+      return
+    }
+    pendingFlush = false
+    scheduleCooldown()
+    const nextToPublish = latest
+    published = nextToPublish
+    originalSet(nextToPublish)
+  }
+  function scheduleCooldown() {
+    if (disposed) return
+    cancelScheduled()
+    const hidden = isHidden()
+    if (!hidden && typeof raf === 'function') {
+      usingHiddenTimer = false
+      rafHandle = raf(onCooldownBoundary)
+      return
+    }
+    usingHiddenTimer = hidden
+    timerHandle = setTimer(onCooldownBoundary, hidden ? hiddenIntervalMs : frameIntervalMs)
+    timerHandle?.unref?.()
+  }
+  const onVisibilityChange = () => {
+    if (disposed || isHidden() || !cooldownActive || !usingHiddenTimer) return
+    scheduleCooldown()
+  }
+  Object.defineProperty(rawList, '__kodeSessionListAdapted', { value: true, configurable: true })
+  rawList.getSnapshot = () => latest
+  rawList.set = next => {
+    const stabilized = stabilizeSessionListState(latest, next)
+    if (Object.is(stabilized, latest)) return
+    latest = stabilized
+    if (disposed) {
+      published = latest
+      originalSet(latest)
+      return
+    }
+    if (!cooldownActive) {
+      cooldownActive = true
+      pendingFlush = false
+      scheduleCooldown()
+      published = latest
+      originalSet(latest)
+      return
+    }
+    pendingFlush = true
+  }
+  doc?.addEventListener?.('visibilitychange', onVisibilityChange)
+  return () => {
+    if (disposed) return
+    disposed = true
+    cancelScheduled()
+    doc?.removeEventListener?.('visibilitychange', onVisibilityChange)
+    delete rawList.__kodeSessionListAdapted
+    if (hadOwnGetSnapshot) rawList.getSnapshot = prevGetSnapshot
+    else delete rawList.getSnapshot
+    if (hadOwnSet) rawList.set = prevSet
+    else delete rawList.set
+    if (!Object.is(published, latest)) {
+      published = latest
+      originalSet(latest)
+    }
+  }
+}
+function installSessionListAdapter(ctx) {
+  if (!ctx?.sessions?.list) return () => {}
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => adaptSessionListStore(ctx.sessions?.list), 'kode.sessions-list-adapter')
+    return () => {}
+  }
+  return adaptSessionListStore(ctx.sessions.list)
+}
 /** Native dsh menus and modal; Agent occupies the preset seat, model stays in the composer. */

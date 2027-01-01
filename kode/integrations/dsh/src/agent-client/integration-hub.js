@@ -468,14 +468,34 @@
     const [confirmRemoveId, setConfirmRemoveId] = useState(null)
     const store = directory(undefined, host, true)
     const { data: agents, error: agentError } = useSyncExternalStore(store.subscribe, store.getSnapshot)
-    const listed = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
+    const list = sessions?.list
+    const listKey = typeof cordisKey === 'function'
+      ? cordisKey(list)
+      : (typeof Symbol === 'function' && list && typeof list === 'object' ? (list[Symbol.for('cordis.original')] ?? list) : list)
+    const listRef = typeof useRef === 'function' ? useRef(list) : { current: list }
+    listRef.current = list
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribeActiveAgent = stabilize(
+      listener => (listKey && listRef.current?.subscribe ? listRef.current.subscribe(listener) : () => {}),
+      [listKey],
+    )
+    const getActiveAgentKey = stabilize(() => {
+      if ((transport?.current ?? 'local') !== host) return ''
+      const byId = listRef.current?.getSnapshot?.()?.byId
+      const current = byId && typeof byId === 'object'
+        ? Object.values(byId).find(row => row?.retainedBy?.mainView > 0)?.projectionValues
+        : undefined
+      if (!current) return ''
+      const model = current.modelSelection
+      const provider = (model?.pending ?? model?.next ?? model?.lastUsed)?.provider ?? ''
+      const profileId = current.kodeAgent?.profileId ?? ''
+      return `${profileId}\0${provider}`
+    }, [listKey, host])
+    const activeAgentKey = useSyncExternalStore(subscribeActiveAgent, getActiveAgentKey)
     useEffect(() => { void store.load() }, [store])
     const choices = agents?.profiles ?? []
-    const current = (transport?.current ?? 'local') === host
-      ? Object.values(listed.byId).find(row => row.retainedBy?.mainView > 0)?.projectionValues : undefined
-    const model = current?.modelSelection
-    const provider = (model?.pending ?? model?.next ?? model?.lastUsed)?.provider
-    const activeId = current?.kodeAgent?.profileId ?? choices.find(profile => provider === 'kode-agent-' + profile.id)?.id
+    const [activeProfileId, provider] = activeAgentKey ? activeAgentKey.split('\0') : ['', '']
+    const activeId = (activeProfileId || undefined) ?? choices.find(profile => provider && provider === 'kode-agent-' + profile.id)?.id
     const { options, unavailable } = sourceTargetOptions(choices, data)
     const preferred = [activeId, agents?.configuredDefaultProfileId, agents?.selectedProfileId]
       .map(id => sourceProfileTarget(choices.find(profile => profile.id === id), data)).find(Boolean)

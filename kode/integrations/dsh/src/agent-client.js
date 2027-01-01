@@ -167,6 +167,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   }
   return { inject: ['slots', 'locale', 'sessions', 'remote', 'remote.agentPresets', 'kodeNotifications', 'kodeInterface', 'uiSession', 'uiSession.sessionStatus'], apply(ctx) {
     installKodeLocale(ctx)
+    installSessionListAdapter(ctx)
     composerArrowGuard.install(ctx)
     installCmdClickTracker(ctx)
     installFloatingSidebarWidthSync(ctx)
@@ -656,7 +657,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     }, GeneralNotificationSettings))
     ctx.inject(['layout'], scope => {
       if (!scope.layout?.selectPanel) return
-      scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-bots' }, ({ renderFactorySlot } = {}) => h(KodeBotsPage, { slots: scope.slots, renderFactorySlot, ui: () => scope.get('uiWorkspace'), leave: () => scope.layout.selectPanel(null) })))
+      scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-bots' }, ({ renderFactorySlot, useSessions } = {}) => h(KodeBotsPage, { slots: scope.slots, renderFactorySlot, useSessions, ui: () => scope.get('uiWorkspace'), leave: () => scope.layout.selectPanel(null) })))
       // A 创建伙伴 conversation ends with a kode-bot block: show it as a card to confirm.
       scope.slots.inject('conversation.chat.markdown.fence', () => scope.slots.register({ name: 'conversation.chat.markdown.fence', key: 'kode-bot', id: 'kode-bot-proposal' }, BotProposalCard))
       // A delegation-roles edit/create proposal ends with a kode-delegation-roles block: show R1 ledger card to confirm.

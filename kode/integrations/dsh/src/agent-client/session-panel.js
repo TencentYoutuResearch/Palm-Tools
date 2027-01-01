@@ -111,7 +111,14 @@
   /** One profile-card row, shared by 子任务与会话 and 子会话. */
   function PanelAgentRow({ row, title, kind, onOpen, onOpenId, rowId, remove }) {
     const directory = useWorkspaceDirectory(), roster = useBotsData(), statuses = useSessionStatuses()
-    const byId = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
+    const byId = typeof useSessionCatalog === 'function'
+      ? (typeof selectPanelCatalogIds === 'function'
+        ? useSessionCatalog(
+          catalog => selectPanelCatalogIds(catalog, row?.id ? [row.id] : [], { includePa: true }),
+          samePanelCatalogSlice,
+        )
+        : useSessionCatalog())
+      : null
     const host = directory.current ?? 'local'
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host) : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(true) : null
@@ -1508,7 +1515,12 @@
     const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
     const watchData = useWatches().data
     const [filter] = usePanelFilter(botBoardFilterStore), [busy, setBusy] = useState(false)
-    const pa = typeof usePaPartner === 'function' ? usePaPartner(sessionId, useSessionCatalog()) : null
+    const boardCatalog = typeof useSessionCatalog === 'function'
+      ? (typeof selectSessionOwnershipCatalog === 'function'
+        ? useSessionCatalog(catalog => selectSessionOwnershipCatalog(catalog, sessionId), sameSessionOwnershipCatalog)
+        : useSessionCatalog())
+      : null
+    const pa = typeof usePaPartner === 'function' ? usePaPartner(sessionId, boardCatalog) : null
     if (pa) return pa.privateChat ? null : h(PaPanelBoard, { bot: pa, renderFactorySlot })
     if (!bot) return null
     const { all, groups } = computeBotBoardData(bot, watchData)
@@ -1551,7 +1563,12 @@
     const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
     const watchData = useWatches().data
     const [filter, setFilter] = usePanelFilter(botBoardFilterStore)
-    const pa = typeof usePaPartner === 'function' ? usePaPartner(sessionId, useSessionCatalog()) : null
+    const boardActionCatalog = typeof useSessionCatalog === 'function'
+      ? (typeof selectSessionOwnershipCatalog === 'function'
+        ? useSessionCatalog(catalog => selectSessionOwnershipCatalog(catalog, sessionId), sameSessionOwnershipCatalog)
+        : useSessionCatalog())
+      : null
+    const pa = typeof usePaPartner === 'function' ? usePaPartner(sessionId, boardActionCatalog) : null
     if (pa && !pa.privateChat) return h(PaBoardShortcut, { sessionId, dismissOverlay })
     if (!bot) return null
     const { all, filters } = computeBotBoardData(bot, watchData)
@@ -1600,7 +1617,16 @@
     const roster = typeof useBotsData === 'function' ? useBotsData() : null
     const bot = host === 'local' && typeof botOfSession === 'function' ? botOfSession(roster, sessionId) : undefined
     const statuses = typeof useSessionStatuses === 'function' ? useSessionStatuses() : null
-    const byId = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
+    const botSessionIdsForPanel = (bot?.sessions ?? []).map(item => item?.id).filter(Boolean)
+    if (sessionId) botSessionIdsForPanel.push(sessionId)
+    const byId = typeof useSessionCatalog === 'function'
+      ? (typeof selectPanelCatalogIds === 'function'
+        ? useSessionCatalog(
+          catalog => selectPanelCatalogIds(catalog, botSessionIdsForPanel, { includePa: true }),
+          samePanelCatalogSlice,
+        )
+        : useSessionCatalog())
+      : null
     if (typeof useEffect === 'function') {
       useEffect(() => {
         if (host !== 'local' || typeof refreshBots !== 'function') return
@@ -1676,17 +1702,331 @@
     return links
   }
   const EMPTY_SESSION_CATALOG_BY_ID = Object.freeze({})
-  function useSessionCatalog() {
+  function collectPaTaggedCatalogIds(byId) {
+    if (!byId || typeof byId !== 'object') return []
+    const cache = collectPaTaggedCatalogIds._cache ??= new WeakMap()
+    const hit = cache.get(byId)
+    if (hit) return hit
+    const ids = []
+    for (const [id, row] of Object.entries(byId)) {
+      if (row && (row.pa_main || row.pa_incognito || row.sharedSessionId || row.shared_session_id)) ids.push(id)
+    }
+    cache.set(byId, ids)
+    return ids
+  }
+  function selectSessionOwnershipCatalog(byId, sessionId, treeLinks, options) {
+    if (!byId || typeof byId !== 'object') return EMPTY_SESSION_CATALOG_BY_ID
+    const wanted = new Set()
+    if (sessionId) {
+      let parentByChild = null
+      if (Array.isArray(treeLinks) && treeLinks.length) {
+        const treeCache = selectSessionOwnershipCatalog._treeCache ??= new WeakMap()
+        parentByChild = treeCache.get(treeLinks)
+        if (!parentByChild) {
+          parentByChild = new Map()
+          for (const link of treeLinks) {
+            if (link?.child && link.parent && link.parent !== link.child && !parentByChild.has(link.child)) {
+              parentByChild.set(link.child, link.parent)
+            }
+          }
+          treeCache.set(treeLinks, parentByChild)
+        }
+      }
+      let cursor = sessionId
+      for (let depth = 0; cursor && !wanted.has(cursor) && depth < 24; depth++) {
+        wanted.add(cursor)
+        const row = byId[cursor]
+        cursor = parentByChild?.get(cursor) ?? row?.parentSessionId ?? row?.parentId ?? undefined
+      }
+    }
+    for (const paId of collectPaTaggedCatalogIds(byId)) wanted.add(paId)
+    if (Array.isArray(options?.extraIds)) {
+      for (let i = 0; i < options.extraIds.length; i++) {
+        if (options.extraIds[i]) wanted.add(options.extraIds[i])
+      }
+    }
+    let slice = null
+    for (const id of wanted) {
+      if (Object.hasOwn(byId, id) && byId[id] !== undefined) {
+        ;(slice ??= {})[id] = byId[id]
+      }
+    }
+    return slice ?? EMPTY_SESSION_CATALOG_BY_ID
+  }
+  function ownershipRowSignature(row, includeTitles = false) {
+    if (!row || typeof row !== 'object') return ''
+    const base = `${row.parentSessionId ?? ''}\x1e${row.parentId ?? ''}\x1e${row.cwd ?? ''}\x1e${row.pa_main ? 1 : 0}\x1e${row.pa_incognito ? 1 : 0}\x1e${row.sharedSessionId ?? row.shared_session_id ?? ''}`
+    if (!includeTitles) return base
+    return `${base}\x1e${row.title ?? ''}\x1e${row.displayTitle ?? ''}\x1e${row.projections?.values?.title ?? row.projectionValues?.title ?? ''}`
+  }
+  function sameSessionOwnershipCatalog(left, right) {
+    if (Object.is(left, right)) return true
+    if (!left || !right) return false
+    const lKeys = Object.keys(left), rKeys = Object.keys(right)
+    if (lKeys.length !== rKeys.length) return false
+    for (let i = 0; i < lKeys.length; i++) {
+      const id = lKeys[i]
+      if (!Object.hasOwn(right, id)) return false
+      if (left[id] !== right[id] && ownershipRowSignature(left[id], false) !== ownershipRowSignature(right[id], false)) return false
+    }
+    return true
+  }
+  function sameSessionTitleOwnershipCatalog(left, right) {
+    if (Object.is(left, right)) return true
+    if (!left || !right) return false
+    const lKeys = Object.keys(left), rKeys = Object.keys(right)
+    if (lKeys.length !== rKeys.length) return false
+    for (let i = 0; i < lKeys.length; i++) {
+      const id = lKeys[i]
+      if (!Object.hasOwn(right, id)) return false
+      if (left[id] !== right[id] && ownershipRowSignature(left[id], true) !== ownershipRowSignature(right[id], true)) return false
+    }
+    return true
+  }
+  function collectPanelBotHomeRootIds(byId, botHomes) {
+    if (!byId || typeof byId !== 'object' || !Array.isArray(botHomes) || !botHomes.length) return []
+    const cache = collectPanelBotHomeRootIds._cache ??= new WeakMap()
+    let index = cache.get(byId)
+    if (!index) {
+      const roots = []
+      for (const [id, row] of Object.entries(byId)) {
+        if (!row || row.parentSessionId) continue
+        const cwd = typeof row.cwd === 'string' ? row.cwd.replace(/\/+$/, '') : ''
+        if (cwd) roots.push([id, cwd])
+      }
+      index = { roots, byHome: new Map() }
+      cache.set(byId, index)
+    }
+    const out = []
+    for (let hIdx = 0; hIdx < botHomes.length; hIdx++) {
+      const raw = botHomes[hIdx]
+      const home = typeof raw === 'string' ? raw.replace(/\/+$/, '') : ''
+      if (!home) continue
+      let matched = index.byHome.get(home)
+      if (!matched) {
+        const prefix = `${home}/`
+        matched = []
+        for (let i = 0; i < index.roots.length; i++) {
+          const [id, cwd] = index.roots[i]
+          if (cwd === home || cwd.startsWith(prefix)) matched.push(id)
+        }
+        index.byHome.set(home, matched)
+      }
+      for (let i = 0; i < matched.length; i++) out.push(matched[i])
+    }
+    return out
+  }
+  function collectPanelDescendantIds(byId, seedIds, links) {
+    const visited = new Set()
+    const queue = []
+    if (Array.isArray(seedIds)) {
+      for (let i = 0; i < seedIds.length; i++) {
+        const id = seedIds[i]
+        if (!id) continue
+        const key = String(id)
+        if (!visited.has(key)) {
+          visited.add(key)
+          queue.push(id)
+        }
+      }
+    }
+    if (!queue.length) return []
+    let treeByParent = null
+    if (Array.isArray(links) && links.length) {
+      const treeCache = collectPanelDescendantIds._treeCache ??= new WeakMap()
+      treeByParent = treeCache.get(links)
+      if (!treeByParent) {
+        treeByParent = new Map()
+        for (let i = 0; i < links.length; i++) {
+          const link = links[i]
+          if (!link?.parent || !link.child || link.archived || String(link.parent) === String(link.child)) continue
+          const pKey = String(link.parent)
+          let bucket = treeByParent.get(pKey)
+          if (!bucket) { bucket = []; treeByParent.set(pKey, bucket) }
+          bucket.push(link.child)
+        }
+        treeCache.set(links, treeByParent)
+      }
+    }
+    let catalogByParent = null
+    if (byId && typeof byId === 'object') {
+      const catalogCache = collectPanelDescendantIds._catalogCache ??= new WeakMap()
+      catalogByParent = catalogCache.get(byId)
+      if (!catalogByParent) {
+        catalogByParent = new Map()
+        for (const [id, row] of Object.entries(byId)) {
+          const parent = row?.parentSessionId ?? row?.parentId
+          if (parent == null || parent === '' || String(parent) === String(id)) continue
+          const pKey = String(parent)
+          let bucket = catalogByParent.get(pKey)
+          if (!bucket) { bucket = []; catalogByParent.set(pKey, bucket) }
+          bucket.push(id)
+        }
+        catalogCache.set(byId, catalogByParent)
+      }
+    }
+    const out = [...queue]
+    for (let qIdx = 0; qIdx < queue.length; qIdx++) {
+      const pKey = String(queue[qIdx])
+      const treeChildren = treeByParent?.get(pKey)
+      if (treeChildren) {
+        for (let i = 0; i < treeChildren.length; i++) {
+          const child = treeChildren[i]
+          const cKey = String(child)
+          if (!visited.has(cKey)) {
+            visited.add(cKey)
+            queue.push(child)
+            out.push(child)
+          }
+        }
+      }
+      const catalogChildren = catalogByParent?.get(pKey)
+      if (catalogChildren) {
+        for (let i = 0; i < catalogChildren.length; i++) {
+          const child = catalogChildren[i]
+          const cKey = String(child)
+          if (!visited.has(cKey)) {
+            visited.add(cKey)
+            queue.push(child)
+            out.push(child)
+          }
+        }
+      }
+    }
+    return out
+  }
+  function selectPanelCatalogIds(byId, ids, options) {
+    if (!byId || typeof byId !== 'object') return EMPTY_SESSION_CATALOG_BY_ID
+    const wanted = new Set()
+    const descendantSeeds = []
+    if (Array.isArray(ids)) {
+      for (let i = 0; i < ids.length; i++) {
+        if (ids[i]) {
+          wanted.add(ids[i])
+          if (options?.recursiveDescendants) descendantSeeds.push(ids[i])
+        }
+      }
+    }
+    if (Array.isArray(options?.ancestryIds) && options.ancestryIds.length) {
+      let parentByChild = null
+      const treeLinks = options.links
+      if (Array.isArray(treeLinks) && treeLinks.length) {
+        const treeCache = selectPanelCatalogIds._parentCache ??= new WeakMap()
+        parentByChild = treeCache.get(treeLinks)
+        if (!parentByChild) {
+          parentByChild = new Map()
+          for (let i = 0; i < treeLinks.length; i++) {
+            const link = treeLinks[i]
+            if (link?.child && link.parent && link.parent !== link.child && !parentByChild.has(link.child)) {
+              parentByChild.set(link.child, link.parent)
+            }
+          }
+          treeCache.set(treeLinks, parentByChild)
+        }
+      }
+      for (let i = 0; i < options.ancestryIds.length; i++) {
+        let cursor = options.ancestryIds[i]
+        const chainSeen = new Set()
+        for (let depth = 0; cursor && !chainSeen.has(cursor) && depth < 24; depth++) {
+          chainSeen.add(cursor)
+          wanted.add(cursor)
+          const row = byId[cursor]
+          cursor = parentByChild?.get(cursor) ?? row?.parentSessionId ?? row?.parentId ?? undefined
+        }
+      }
+    }
+    const rawHomes = Array.isArray(options?.botHomes)
+      ? options.botHomes
+      : (typeof options?.botHome === 'string' && options.botHome ? [options.botHome] : null)
+    if (rawHomes?.length) {
+      const homeRootIds = collectPanelBotHomeRootIds(byId, rawHomes)
+      for (let i = 0; i < homeRootIds.length; i++) {
+        wanted.add(homeRootIds[i])
+        if (options?.recursiveDescendants || Array.isArray(options?.descendantRoots)) {
+          descendantSeeds.push(homeRootIds[i])
+        }
+      }
+    }
+    if (Array.isArray(options?.descendantRoots)) {
+      for (let i = 0; i < options.descendantRoots.length; i++) {
+        const rootId = options.descendantRoots[i]
+        if (rootId) {
+          wanted.add(rootId)
+          descendantSeeds.push(rootId)
+        }
+      }
+    }
+    if (descendantSeeds.length && (options?.recursiveDescendants || Array.isArray(options?.descendantRoots))) {
+      const allDescendants = collectPanelDescendantIds(byId, descendantSeeds, options?.links)
+      for (let i = 0; i < allDescendants.length; i++) wanted.add(allDescendants[i])
+    }
+    if (options?.includePa) {
+      for (const paId of collectPaTaggedCatalogIds(byId)) wanted.add(paId)
+    }
+    let slice = null
+    for (const id of wanted) {
+      if (Object.hasOwn(byId, id) && byId[id] !== undefined) {
+        ;(slice ??= {})[id] = byId[id]
+      }
+    }
+    return slice ?? EMPTY_SESSION_CATALOG_BY_ID
+  }
+  function panelCatalogRowSignature(row) {
+    if (!row || typeof row !== 'object') return ''
+    const agent = row.agent
+    const agentSig = typeof agent === 'string'
+      ? agent
+      : (agent && typeof agent === 'object' ? `${agent.id ?? ''}\x1f${agent.name ?? ''}\x1f${agent.type ?? ''}\x1f${agent.avatar?.id ?? ''}` : '')
+    const pendingSig = row.pendingInteraction
+      ? (typeof row.pendingInteraction === 'object' ? (row.pendingInteraction.key ?? row.pendingInteraction.kind ?? '1') : String(row.pendingInteraction))
+      : ''
+    return `${row.running === true ? 1 : row.running === false ? 0 : ''}\x1e${pendingSig}\x1e${row.completionUnread ? 1 : 0}\x1e${row.updatedAt ?? ''}\x1e${row.title ?? ''}\x1e${row.displayTitle ?? ''}\x1e${row.projections?.values?.title ?? row.projectionValues?.title ?? ''}\x1e${row.parentSessionId ?? ''}\x1e${row.parentId ?? ''}\x1e${row.cwd ?? ''}\x1e${agentSig}\x1e${row.agent_id ?? ''}\x1e${row.agent_type ?? ''}\x1e${row.model ?? ''}\x1e${row.pa_main ? 1 : 0}\x1e${row.pa_incognito ? 1 : 0}\x1e${row.sharedSessionId ?? row.shared_session_id ?? ''}`
+  }
+  function samePanelCatalogSlice(left, right) {
+    if (Object.is(left, right)) return true
+    if (!left || !right) return false
+    const lKeys = Object.keys(left), rKeys = Object.keys(right)
+    if (lKeys.length !== rKeys.length) return false
+    for (let i = 0; i < lKeys.length; i++) {
+      const id = lKeys[i]
+      if (!Object.hasOwn(right, id)) return false
+      if (left[id] !== right[id] && panelCatalogRowSignature(left[id]) !== panelCatalogRowSignature(right[id])) return false
+    }
+    return true
+  }
+  function useSessionCatalog(select, equal) {
     const catalog = avatarContext?.sessions?.list
+    const catalogKey = typeof cordisKey === 'function'
+      ? cordisKey(catalog)
+      : (typeof Symbol === 'function' && catalog && typeof catalog === 'object' ? (catalog[Symbol.for('cordis.original')] ?? catalog) : catalog)
+    const rawStateRef = typeof useRef === 'function' ? useRef(null) : null
+    const stateRef = rawStateRef && typeof rawStateRef === 'object' && 'current' in rawStateRef
+      ? rawStateRef
+      : { current: null }
+    stateRef.current = { catalog, select, equal }
+    const rawCacheRef = typeof useRef === 'function' ? useRef(null) : null
+    const cacheRef = rawCacheRef && typeof rawCacheRef === 'object' && 'current' in rawCacheRef
+      ? rawCacheRef
+      : { current: null }
     const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
     const subscribe = stabilize(
-      listener => (catalog?.subscribe ? catalog.subscribe(listener) : emptyAvatarSubscribe(listener)),
-      [catalog],
+      listener => (catalogKey && stateRef.current?.catalog?.subscribe ? stateRef.current.catalog.subscribe(listener) : emptyAvatarSubscribe(listener)),
+      [catalogKey],
     )
-    const getSnapshot = stabilize(
-      () => catalog?.getSnapshot?.()?.byId ?? EMPTY_SESSION_CATALOG_BY_ID,
-      [catalog],
-    )
+    const getSnapshot = stabilize(() => {
+      const current = stateRef.current
+      const byId = current?.catalog?.getSnapshot?.()?.byId ?? EMPTY_SESSION_CATALOG_BY_ID
+      const selector = current?.select
+      if (typeof selector !== 'function') return byId
+      const cached = cacheRef.current
+      const next = selector(byId)
+      const isEqual = typeof current?.equal === 'function' ? current.equal : Object.is
+      if (cached && cached.hasValue && isEqual(cached.value, next)) {
+        return cached.value
+      }
+      cacheRef.current = { hasValue: true, value: next }
+      return next
+    }, [catalogKey])
     return useSyncExternalStore(subscribe, getSnapshot)
   }
   const sessionRowTitle = (id, byId, fallback) => byId?.[id]?.title ?? byId?.[id]?.displayTitle ?? byId?.[id]?.projections?.values?.title ?? fallback ?? '未命名会话'
@@ -1697,12 +2037,17 @@
     const roster = typeof useBotsData === 'function' ? useBotsData() : null
     const statuses = typeof useSessionStatuses === 'function' ? useSessionStatuses() : null
     const links = typeof useSessionTreeLinks === 'function' ? useSessionTreeLinks() : []
-    const byId = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
+    const rows = sessionTreeDescendantLinks(links, sessionId).filter(link => !link.archived)
+    const childCatalogIds = rows.map(link => link.child).filter(Boolean)
+    const byId = typeof useSessionCatalog === 'function'
+      ? (typeof selectPanelCatalogIds === 'function'
+        ? useSessionCatalog(catalog => selectPanelCatalogIds(catalog, childCatalogIds), samePanelCatalogSlice)
+        : useSessionCatalog())
+      : null
     const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
     const open = stabilize(id => { dismissOverlay?.(); void openPeerSession(id) }, [dismissOverlay])
     // A bot's own 子任务与会话 block already lists these; never show the same rows twice.
     if (host !== 'local' || botOfSession(roster, sessionId)) return null
-    const rows = sessionTreeDescendantLinks(links, sessionId).filter(link => !link.archived)
     if (!rows.length) return null
     if (typeof sortPanelSessionRows === 'function') {
       rows.splice(0, rows.length, ...sortPanelSessionRows(rows, { directory, statuses, byId, getId: link => link.child }))
@@ -1724,12 +2069,52 @@
     const roster = useBotsData()
     const statuses = useSessionStatuses()
     const links = useSessionTreeLinks()
-    const byId = useSessionCatalog()
+    const parentTreeLink = (links ?? []).find(row => row?.child === sessionId && row.parent && row.parent !== sessionId)
+    const byId = typeof selectPanelCatalogIds === 'function'
+      ? useSessionCatalog(
+        catalog => {
+          const candidateBot = host === 'local' && typeof botOfSession === 'function'
+            ? botOfSession(roster, sessionId, catalog, links)
+            : undefined
+          const candidateIsPartnerMain = Boolean(
+            candidateBot && candidateBot.main_session_id != null && String(candidateBot.main_session_id) === String(sessionId),
+          )
+          const candidateParentId = candidateIsPartnerMain
+            ? null
+            : (parentTreeLink?.parent ?? (candidateBot?.main_session_id && String(candidateBot.main_session_id) !== String(sessionId) ? candidateBot.main_session_id : null))
+          if (!candidateParentId) {
+            return selectPanelCatalogIds(catalog, sessionId ? [sessionId] : [], {
+              ancestryIds: sessionId ? [sessionId] : [],
+              links,
+            })
+          }
+          const parentBot = host === 'local' && typeof botOfSession === 'function'
+            ? (botOfSession(roster, candidateParentId, catalog, links) ?? candidateBot)
+            : candidateBot
+          const parentIsPartnerMain = Boolean(
+            parentBot && parentBot.main_session_id != null && String(parentBot.main_session_id) === String(candidateParentId),
+          )
+          const descendantRoots = [candidateParentId]
+          const botHomes = []
+          if (parentIsPartnerMain && parentBot) {
+            for (const s of parentBot.sessions ?? []) if (s?.id) descendantRoots.push(s.id)
+            if (typeof parentBot.home === 'string' && parentBot.home) botHomes.push(parentBot.home)
+          }
+          return selectPanelCatalogIds(catalog, sessionId ? [sessionId, candidateParentId] : [candidateParentId], {
+            ancestryIds: sessionId ? [sessionId] : [],
+            descendantRoots,
+            botHomes,
+            links,
+          })
+        },
+        samePanelCatalogSlice,
+      )
+      : useSessionCatalog()
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host ?? 'local') : null
     const paSummary = typeof usePaSummary === 'function' ? usePaSummary() : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary((host ?? 'local') === 'local') : null
     if (host !== 'local') return null
-    const bot = typeof botOfSession === 'function' ? botOfSession(roster, sessionId) : undefined
+    const bot = typeof botOfSession === 'function' ? botOfSession(roster, sessionId, byId, links) : undefined
     const isPartnerMain = Boolean(bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId))
     const parentInfo = typeof resolveChildParentSession === 'function'
       ? resolveChildParentSession({
@@ -1772,13 +2157,20 @@
       })()
     let parentReported
     if (parentInfo.isPartnerMain && parentInfo.bot) {
-      const botIds = typeof botLinkedSessionIds === 'function'
+      const baseBotIds = typeof botLinkedSessionIds === 'function'
         ? botLinkedSessionIds(parentInfo.bot, byId, links)
         : [...new Set([parentInfo.id, ...(parentInfo.bot.sessions ?? []).map(row => row?.id), ...(links ?? []).filter(row => String(row?.parent) === String(parentInfo.id) && !row?.archived).map(row => row.child)].filter(Boolean))]
+      const botIds = typeof collectPanelDescendantIds === 'function'
+        ? collectPanelDescendantIds(byId, baseBotIds, links)
+        : baseBotIds
       if (botIds.some(id => String(id) !== String(parentInfo.id) && isWorking(id))) parentReported = 'delegating'
-    } else if (typeof sessionHasWorkingDescendant === 'function'
-      ? sessionHasWorkingDescendant(parentInfo.id, statuses, byId, links, dirSessions)
-      : (links ?? []).some(row => String(row?.parent) === String(parentInfo.id) && row?.child && row.child !== row.parent && !row.archived && isWorking(row.child))) {
+    } else if (
+      (typeof sessionHasWorkingDescendant === 'function'
+        ? sessionHasWorkingDescendant(parentInfo.id, statuses, byId, links, dirSessions)
+        : (links ?? []).some(row => String(row?.parent) === String(parentInfo.id) && row?.child && row.child !== row.parent && !row.archived && isWorking(row.child)))
+      || (typeof collectPanelDescendantIds === 'function'
+        && collectPanelDescendantIds(byId, [parentInfo.id], links).some(id => String(id) !== String(parentInfo.id) && isWorking(id)))
+    ) {
       parentReported = 'delegating'
     }
     const state = panelAvatarState(parentReported, { pending: status?.pendingInteraction, running: status?.running ?? byId?.[parentInfo.id]?.running ?? dirRow?.running, unread: status?.completionUnread })

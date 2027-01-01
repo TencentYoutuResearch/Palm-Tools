@@ -12,7 +12,26 @@
     const host = transportHost ?? directoryState?.current ?? 'local'
     const roster = typeof useBotsData === 'function' ? useBotsData() : (typeof botsSnapshot === 'object' ? botsSnapshot?.data : null)
     const treeLinks = typeof useSessionTreeLinks === 'function' ? useSessionTreeLinks() : (typeof sessionTreeStore === 'object' ? sessionTreeStore?.links : undefined)
-    const hookCatalogById = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
+    const hookCatalogById = typeof useSessionCatalog === 'function'
+      ? (typeof selectSessionOwnershipCatalog === 'function'
+        ? useSessionCatalog(
+          byId => {
+            const currentPa = typeof getPaSummarySnapshot === 'function'
+              ? getPaSummarySnapshot()
+              : (typeof paSummarySnap === 'object' ? paSummarySnap : null)
+            return selectSessionOwnershipCatalog(byId, sessionId, treeLinks, {
+              extraIds: [
+                currentPa?.state?.pa_state?.active_session?.session_uuid,
+                currentPa?.state?.pa_state?.active_session?.session_id,
+                currentPa?.lastReceipt?.session?.session_uuid,
+                currentPa?.lastReceipt?.session?.session_id,
+              ],
+            })
+          },
+          sameSessionOwnershipCatalog,
+        )
+        : useSessionCatalog())
+      : null
     const catalogById = sessions?.list?.getSnapshot?.()?.byId ?? hookCatalogById
     const directorySessions = directoryState?.hosts?.find?.(item => item?.id === 'local')?.sessions
     const snap = usePaSummary()
