@@ -769,7 +769,7 @@ test('headless Chrome: the digest block sits flat inside the Shared memory card 
         assert.deepEqual(loading.overflow, { card: 0, root: 0 }, 'loading: the placeholder card does not overflow')
         // The popover is not the settings card: it keeps its L1 glass frame (16px radius, 1px hairline, frosted fill) and separators in both passes.
         const popover = frames['popover-640'].popover
-        const expectedPopoverBg = theme === 'light' ? 'rgba(255, 255, 255, 0.74)' : 'rgba(20, 24, 36, 0.68)'
+        const expectedPopoverBg = theme === 'light' ? 'rgba(255, 255, 255, 0.58)' : 'rgba(20, 24, 36, 0.56)'
         assert.deepEqual([popover.padding, popover.radius, popover.border, popover.position, popover.background],
           [pass === 'wide' ? '12px' : '10px', '16px', '1px', 'absolute', expectedPopoverBg], `${label} ${pass}: the digest popover keeps its L1 glass frame`)
         assert.ok(popover.width <= 400, `${label} ${pass}: popover width ${popover.width}`)
