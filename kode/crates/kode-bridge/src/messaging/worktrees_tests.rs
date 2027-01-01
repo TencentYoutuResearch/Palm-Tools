@@ -547,6 +547,26 @@ async fn finished_owner_skips_ttl_even_with_build_artifacts() {
 }
 
 #[tokio::test]
+async fn done_owner_is_reclaimed_at_the_cleanup_ttl() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let worktree = create(&f.hub, CreateInput {
+        repo_path: repo.to_string_lossy().into(),
+        branch: Some("feat/done".into()),
+        owner_session_id: Some("worker-done".into()),
+        ..Default::default()
+    }).unwrap();
+    let path = PathBuf::from(worktree["path"].as_str().unwrap());
+    let updated = worktree["worktree"]["updated_at"].as_u64().unwrap();
+    let ttl = 72 * 3_600_000;
+    mark_owner_state(&f, "worker-done", "done");
+    assert!(maintain(&f.hub, updated + ttl - 1).unwrap()["removed"].as_array().unwrap().is_empty());
+    assert!(path.exists());
+    assert_eq!(maintain(&f.hub, updated + ttl).unwrap()["removed"][0]["path"], key(&path));
+    assert!(!path.exists());
+}
+
+#[tokio::test]
 async fn finished_owner_does_not_override_uncommitted_or_unpushed_work() {
     let f = Fixture::new();
     let repo = f.repo("app");

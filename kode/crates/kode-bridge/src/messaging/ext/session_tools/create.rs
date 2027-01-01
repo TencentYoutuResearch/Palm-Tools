@@ -445,6 +445,11 @@ pub(super) async fn exec_sessions_create_inner(
     let lineage = read_delegation_lineage(hub, caller, bot, args)?;
     let (next_chain, next_depth, next_remaining) =
         check_delegation_guard(&lineage, bot, None, role_limits.as_ref())?;
+    let starting: Vec<_> = hub.ext.store.states_with_prefix("session_create:")?.into_iter()
+        .map(|(_, row)| row)
+        .filter(|row| row["status"] == "starting" && row["boot"] == hub.boot
+            && row["parent"] == caller.session_id)
+        .collect();
     if let Some(role) = &role_limits {
         use crate::messaging::session_tree;
         let tree = hub.store.document(session_tree::DOCUMENT)?;
@@ -455,7 +460,8 @@ pub(super) async fn exec_sessions_create_inner(
         }
         if let Some(max) = role.max_children {
             let resume = saved_role_route.as_ref().and_then(|row| row["target_session_id"].as_str());
-            if session_tree::active_role_children(hub, links, &parent_keys, &role.id, resume)? >= usize::from(max) {
+            let pending = starting.iter().filter(|row| row["role_id"] == role.id).count();
+            if session_tree::active_role_children(hub, links, &parent_keys, &role.id, resume)? + pending >= usize::from(max) {
                 return Err(Error(StatusCode::TOO_MANY_REQUESTS, format!("delegation role {} reached maxChildren ({max})", role.id)));
             }
         }
@@ -465,7 +471,7 @@ pub(super) async fn exec_sessions_create_inner(
     // Per-parent (or bot) concurrency cap. The queued envelope has exactly the
     // shape `kode_dispatch_task` writes, so the existing bot task board and
     // `scheduler::tick` retry it — no second scheduler is introduced.
-    let (policy, admission) = crate::messaging::session_lifecycle::admission_for_parent(hub, &caller.session_id);
+    let (policy, admission) = crate::messaging::session_lifecycle::admission_with_starting(hub, &caller.session_id, starting.len());
     if admission == crate::messaging::session_lifecycle::Admission::Queue && (role_limits.is_some() || task_id.is_some()) {
         return Err(Error(StatusCode::TOO_MANY_REQUESTS, "parent session reached its child concurrency limit".into()));
     }
@@ -590,7 +596,7 @@ pub(super) async fn exec_sessions_create_inner(
                 branch: text("branch"),
                 base_ref: text("base_branch"),
                 merge_policy: text("merge_policy"),
-                owner_session_id: None,
+                owner_session_id: (requested_runtime == "dsh").then(|| format!("mobile-{}", store::digest(&rid))),
                 task_id: task_id.clone(),
                 purpose: text("purpose").or_else(|| Some(title.clone())),
                 request_id: Some(format!("sc.{}", &store::digest(&state_key)[..40])),
@@ -636,7 +642,7 @@ pub(super) async fn exec_sessions_create_inner(
         let persist_started = std::time::Instant::now();
         if let Err(error) = hub.ext.store.set_state(&state_key, &json!({
             "fingerprint":fingerprint,"request_fingerprint":request_fingerprint,"status":"starting","result":response,
-            "boot":hub.boot,"parent":caller.session_id,
+            "boot":hub.boot,"parent":caller.session_id,"role_id":role_limits.as_ref().map(|role| &role.id),
         })) {
             rollback_worktree(hub, worktree.as_ref()).await;
             return Err(error.into());
@@ -658,8 +664,12 @@ pub(super) async fn exec_sessions_create_inner(
     let failure_key = state_key.clone();
     let failure_fingerprint = fingerprint.clone();
     let failure_request = request_fingerprint.clone();
+    let failure_ctx = bridge_ctx.clone();
+    let failure_rid = rid.clone();
+    let expected_dsh_id = format!("mobile-{}", store::digest(&rid));
+    let cleanup_id = Arc::new(parking_lot::Mutex::new(expected_dsh_id));
+    let observed_id = cleanup_id.clone();
     let finish = async move {
-        let _guard = guard;
         let hub = &hub;
         let bot = bot.as_ref();
         let (target_session_id, adopt_key, runtime_public_id, actual_runtime, dto) = if requested_runtime == "dsh" {
@@ -674,6 +684,9 @@ pub(super) async fn exec_sessions_create_inner(
                 .request("dsh", None, "create_session", create_payload, &rid)
                 .await
                 .map_err(|e| Error(StatusCode::BAD_GATEWAY, e.to_string()))?;
+            if let Some(session_id) = dto["runtime_session_id"].as_str().filter(|id| valid_id(id)) {
+                *observed_id.lock() = session_id.to_owned();
+            }
             if profile_id.is_some() {
                 model = dto["model"].as_str().map(str::to_owned);
                 effort = dto["reasoning_effort"].as_str().map(str::to_owned);
@@ -942,23 +955,35 @@ pub(super) async fn exec_sessions_create_inner(
         Ok::<Value, Error>(response)
     };
     if let Some(result) = result {
+        drop(guard);
         tokio::spawn(async move {
             if let Err(error) = finish.await {
                 let record = json!({
                     "fingerprint":failure_fingerprint,"request_fingerprint":failure_request,
                     "result":failure_response,"parent":failure_parent,
                 });
-                record_create_failure(&failure_owner, &failure_key, record, error.1);
-                rollback_worktree(&failure_owner, failure_worktree.as_ref()).await;
+                let session_id = cleanup_id.lock().clone();
+                let reason = settle_dsh_create_failure(&failure_owner, &failure_ctx, &failure_rid,
+                    &session_id, failure_worktree.as_ref(), error.1).await;
+                record_create_failure(&failure_owner, &failure_key, record, reason);
             }
         });
         Ok(result)
     } else {
         let result = finish.await;
-        if result.is_err() {
-            rollback_worktree(&failure_owner, failure_worktree.as_ref()).await;
+        match result {
+            Err(Error(status, reason)) if requested_runtime == "dsh" => {
+                let session_id = cleanup_id.lock().clone();
+                let reason = settle_dsh_create_failure(&failure_owner, &failure_ctx, &failure_rid,
+                    &session_id, failure_worktree.as_ref(), reason).await;
+                Err(Error(status, reason))
+            }
+            Err(error) => {
+                rollback_worktree(&failure_owner, failure_worktree.as_ref()).await;
+                Err(error)
+            }
+            Ok(value) => Ok(value),
         }
-        result
     }
 }
 
@@ -989,8 +1014,47 @@ pub(in crate::messaging) async fn recover_starting_sessions(hub: &Arc<Hub>) {
             continue;
         }
         let worktree = row["result"].get("worktree").cloned();
-        record_create_failure(hub, &key, row, "Kode restarted during delegated session startup".into());
-        rollback_worktree(hub, worktree.as_ref()).await;
+        let mut reason = "Kode restarted during delegated session startup".to_owned();
+        if let (Some(ctx), Some(session_id)) = (hub.ctx.upgrade(), row["result"]["session_uuid"].as_str()) {
+            let rid = format!("st.{}", &store::digest(&key)[..40]);
+            reason = settle_dsh_create_failure(hub, &ctx, &rid, session_id, worktree.as_ref(), reason).await;
+        }
+        record_create_failure(hub, &key, row, reason);
+    }
+}
+
+const CLEANUP_UNCONFIRMED: &str = "dsh_create_cleanup_pending:";
+
+pub(in crate::messaging) fn protected_startup_worktrees(hub: &Hub) -> anyhow::Result<std::collections::HashSet<String>> {
+    let mut paths: std::collections::HashSet<_> = hub.ext.store.states_with_prefix(CLEANUP_UNCONFIRMED)?
+        .into_iter().filter_map(|(_, path)| path.as_str().map(str::to_owned)).collect();
+    paths.extend(hub.ext.store.states_with_prefix("session_create:")?.into_iter()
+        .filter(|(_, row)| row["status"] == "starting")
+        .filter_map(|(_, row)| row["result"]["worktree"]["path"].as_str().map(str::to_owned)));
+    Ok(paths)
+}
+
+async fn settle_dsh_create_failure(
+    hub: &Arc<Hub>, ctx: &crate::Ctx, rid: &str, session_id: &str, worktree: Option<&Value>, reason: String,
+) -> String {
+    let registry = &ctx.runtimes;
+    let pending = format!("{CLEANUP_UNCONFIRMED}{rid}");
+    if let Some(path) = worktree.and_then(|row| row["path"].as_str()) {
+        if let Err(error) = hub.ext.store.set_state(&pending, &json!(path)) {
+            tracing::warn!(%error, "could not persist delegated cleanup protection");
+        }
+    }
+    let safe = matches!(registry.cancel_unclaimed_dsh_create(rid), Ok(true))
+        || registry.request("dsh", Some(session_id), "delete", json!({}), &format!("{rid}.rollback")).await
+            .is_ok_and(|receipt| receipt["accepted"] == true);
+    if safe {
+        if let Err(error) = hub.ext.store.delete_state(&pending) {
+            tracing::warn!(%error, "could not clear delegated cleanup protection");
+        }
+        rollback_worktree(hub, worktree).await;
+        reason
+    } else {
+        format!("{reason}。DSH 会话 {session_id} 的归档和关闭尚未确认，保留其工作目录。")
     }
 }
 

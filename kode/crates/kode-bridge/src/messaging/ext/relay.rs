@@ -308,7 +308,15 @@ fn remember_final_message(record: &mut Value, id: &str) {
 /// so the parent is never left waiting for a conclusion that is not coming.
 /// Helpers doing a board task report through the task instead.
 pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Value) {
-    if topic == "session.turn_completed" && payload["outcome"] == "error" {
+    let failed = topic == "session.turn_completed" && payload["outcome"] == "error";
+    let exited = topic == "session.exited";
+    let interrupted = topic == "session.turn_completed" && payload["outcome"] == "interrupted";
+    let resume_failed = topic == "session.resume_failed";
+    let idle = topic == "session.turn_completed" && payload["outcome"] == "idle";
+    if !(failed || exited || idle || interrupted || resume_failed) || session_has_task(hub, session) {
+        return;
+    }
+    if failed {
         let child = hub.ext.store.state(&format!("{HELPER_PREFIX}rt:{session}"))
             .ok().flatten().and_then(|v| v.as_str().map(str::to_owned))
             .or_else(|| session_principal(hub, session));
@@ -324,16 +332,6 @@ pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Val
             let key = format!("helper.error.{}", &super::store::digest(&format!("{session}:{turn}"))[..40]);
             send(hub, &child, &parent, "子会话受阻".into(), &text, &key, Some(assignment));
         }
-        return;
-    }
-    let exited = topic == "session.exited";
-    let interrupted = topic == "session.turn_completed" && payload["outcome"] == "interrupted";
-    let resume_failed = topic == "session.resume_failed";
-    let idle = topic == "session.turn_completed" && payload["outcome"] == "idle";
-    if !exited && !idle && !interrupted && !resume_failed {
-        return;
-    }
-    if session_has_task(hub, session) {
         return;
     }
     let child = hub.ext.store.state(&format!("{HELPER_PREFIX}rt:{session}")).ok().flatten().and_then(|v| v.as_str().map(str::to_owned)).or_else(|| session_principal(hub, session));

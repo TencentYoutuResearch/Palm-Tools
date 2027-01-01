@@ -5,6 +5,10 @@ use super::*;
 /// Cheap admission check used on session creation. Reads only the tree links,
 /// the lifecycle state document and the messaging registry — no git scans.
 pub fn admission_for_parent(hub: &super::super::Hub, parent: &str) -> (Policy, Admission) {
+    admission_with_starting(hub, parent, 0)
+}
+
+pub(in crate::messaging) fn admission_with_starting(hub: &super::super::Hub, parent: &str, starting: usize) -> (Policy, Admission) {
     let policy = super::super::integrations::settings(hub)
         .map(|settings| Policy::from_settings(&settings))
         .unwrap_or_default();
@@ -28,7 +32,9 @@ pub fn admission_for_parent(hub: &super::super::Hub, parent: &str) -> (Policy, A
             ..Default::default()
         })
         .collect();
-    let decision = admit(&active, parent, &policy);
+    let mut remaining = policy.clone();
+    remaining.max_children = remaining.max_children.saturating_sub(starting);
+    let decision = admit(&active, parent, &remaining);
     (policy, decision)
 }
 
@@ -436,8 +442,12 @@ pub fn execute(hub: &super::super::Hub, mode: Mode, release: bool, cleanup_workt
     // Only merged, clean worktrees reach this branch; cleanup goes through the
     // existing Kode worktree cleanup API rather than deleting directories here.
     if cleanup_worktrees && mode.writes() {
+        let protected = super::super::ext::session_tools::protected_startup_worktrees(hub)?;
         for item in planned.actions.iter().filter(|a| a.kind == ActionKind::CleanupWorktree) {
             let Some(path) = item.alias_of.as_deref() else { continue };
+            if protected.contains(path) {
+                continue;
+            }
             let outcome = match super::super::worktrees::cleanup(hub, super::super::worktrees::CleanupInput {
                 worktree_path: Some(path.into()), discard_ignored: true, ..Default::default()
             }) {

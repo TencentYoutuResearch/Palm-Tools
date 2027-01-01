@@ -2333,15 +2333,13 @@ fn finished_owners(hub: &Hub) -> HashSet<String> {
     super::session_lifecycle::expand_ids(hub, &archived.into_iter().collect::<Vec<_>>()).into_iter().collect()
 }
 
-/// Owned worktrees are retained until their session is archived.
+/// An archived owner skips the grace period for settled worktrees.
 fn auto_cleanup_ready(worktree: &Worktree, at: u64, ttl: u64, finished: &HashSet<String>) -> bool {
     worktree.cleanable
         && worktree.children.is_empty()
         && worktree.is_kode_managed
-        && match worktree.owner_session_id.as_deref() {
-            Some(owner) => finished.contains(owner),
-            None => worktree.updated_at.is_some_and(|u| at.saturating_sub(u) >= ttl),
-        }
+        && (worktree.owner_session_id.as_deref().is_some_and(|owner| finished.contains(owner))
+            || worktree.updated_at.is_some_and(|u| at.saturating_sub(u) >= ttl))
 }
 
 /// One background pass: prune, then reclaim Kode-managed worktrees that are
@@ -2368,6 +2366,7 @@ pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
     let mut removed = vec![];
     let ttl = settings.worktree_cleanup_ttl_hours.saturating_mul(3_600_000);
     let finished = finished_owners(hub);
+    let protected = super::ext::session_tools::protected_startup_worktrees(hub)?;
     let mut skipped = vec![];
     for view in read_views_reporting(hub, None, None, &mut skipped)? {
         let mut changed = false;
@@ -2387,7 +2386,7 @@ pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
         // Only ignored files (build artifacts, dependencies) may be thrown
         // away here: `auto_cleanup_ready` guarantees no uncommitted or
         // unpushed work, and `Force::All` stays reserved for confirm_discard.
-        for worktree in view.worktrees.iter().filter(|w| auto_cleanup_ready(w, at, ttl, &finished)) {
+        for worktree in view.worktrees.iter().filter(|w| !protected.contains(&w.path) && auto_cleanup_ready(w, at, ttl, &finished)) {
             match removal::remove(hub, &view, worktree, Force::Ignored) {
                 Ok(done) => removed.push(done),
                 Err(reason) => tracing::debug!(path = %worktree.path, %reason, "worktree kept"),

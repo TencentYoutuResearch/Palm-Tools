@@ -55,7 +55,7 @@ const TEMPLATES = new URL('../assets/bot-templates.json', import.meta.url)
 const BUILDER_SKILL = new URL('../assets/skills/kode-bot-builder/SKILL.md', import.meta.url)
 // Fields accepted by the Rust Bot record.
 const DYNAMIC_TTL_MS = 1500
-const APPEARANCE_FIELDS = new Set(['avatar', 'banner', 'tagline', 'created_at', 'updated_at'])
+const APPEARANCE_FIELDS = new Set(['avatar', 'banner', 'created_at', 'updated_at'])
 const botBehavior = bot => Object.fromEntries(Object.entries(storedBot(bot)).filter(([key]) => !APPEARANCE_FIELDS.has(key)))
 const BOT_FIELDS = [
   'id', 'name', 'avatar', 'banner', 'persona', 'tagline', 'skills', 'template',
