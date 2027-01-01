@@ -775,11 +775,10 @@ test('Plan A Plugin-Bot Hub audit: zero native <input type="checkbox">, 36x20 ro
   assert.doesNotMatch(capHubRaw, /type:\s*['"]radio['"]/, 'capability-hub.js must have ZERO native <input type="radio">')
   assert.doesNotMatch(botCapSlice, /type:\s*['"]checkbox['"]/, 'BotCapabilitiesPanel must have ZERO native <input type="checkbox">')
 
-  // Uses custom 36x20 role=switch button and custom bot scope pills
-  assert.match(capHubRaw, /role:\s*'switch'[\s\S]*?className:\s*'kode-hub-switch'/)
+  // Uses DSH Switch primitive (unified across hub & bot capabilities) and custom bot scope pills
+  assert.match(capHubRaw, /h\(Switch,\s*\{/)
   assert.match(capHubRaw, /role:\s*'checkbox'[\s\S]*?className:\s*'kode-bot-scope-pill'/)
-  assert.match(stylesSource, /\.kode-hub-switch\{[^}]*width:36px;min-width:36px;height:20px;min-height:20px;[^}]*border-radius:999px/)
-  assert.match(stylesSource, /\.kode-hub-switch\[aria-checked="true"\]::before\{transform:translateX\(16px\)\}/)
+  assert.doesNotMatch(stylesSource, /\.kode-hub-switch\{/)
 
   // No secondary left sidebar or duplicate h2 inside tabs
   assert.doesNotMatch(capHubRaw, /kode-settings-sidebar|aside/)

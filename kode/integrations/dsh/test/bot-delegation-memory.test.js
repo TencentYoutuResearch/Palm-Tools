@@ -251,6 +251,8 @@ function buildClientHarness({
     MemoryGit: 'MemoryGit',
     MemoryGraph: 'MemoryGraph',
     Button: 'Button',
+    Switch: 'Switch',
+    KodeSelect: 'KodeSelect',
     SelectField: 'SelectField',
     SettingsTag: 'SettingsTag',
     SettingsTitle: 'SettingsTitle',
@@ -418,9 +420,9 @@ test('BotSettingsPage Delegation tab edits and saves independently without mutat
   tree = render()
 
   // Toggle existing bot role off
-  const roleSwitch = harness.renderer.findAll(tree, n => n.type === 'input' && n.props.role === 'switch' && n.props['aria-label'] === '启用后端排查')[0]
+  const roleSwitch = harness.renderer.findAll(tree, n => n.type === 'Switch' && n.props.label === '启用后端排查')[0]
   assert.ok(roleSwitch)
-  roleSwitch.props.onChange({ target: { checked: false } })
+  roleSwitch.props.onChange(false)
   tree = render()
 
   // Add a new role to this partner only
@@ -1024,7 +1026,7 @@ test('BotSettingsPage skills tab upgrades to 插件与技能 with 4-stat overvie
     AgentAvatar: 'AgentAvatar',
     openHubPage: target => openedHub.push(target),
     openSettings: () => {},
-    Button: 'Button', Modal: 'Modal', SelectField: 'SelectField', SettingsTag: 'SettingsTag', SettingsTitle: 'SettingsTitle',
+    Button: 'Button', Switch: 'Switch', Modal: 'Modal', SelectField: 'SelectField', SettingsTag: 'SettingsTag', SettingsTitle: 'SettingsTitle',
     Failure: 'Failure', LoadingStatus: 'LoadingStatus', SkeletonRows: 'SkeletonRows', SkeletonBar: 'SkeletonBar',
     BotAvatar: 'BotAvatar', BotModelPicker: 'BotModelPicker', BotWorkspacePicker: 'BotWorkspacePicker', BotConnectorsPanel: 'BotConnectorsPanel',
     BotsKanbanBoard: 'BotsKanbanBoard', BotWatches: 'BotWatches', SkillGlyph: 'SkillGlyph',
@@ -1072,18 +1074,18 @@ test('BotSettingsPage skills tab upgrades to 插件与技能 with 4-stat overvie
   assert.deepEqual(plain(openedHub.at(-1)), { tab: 'installed', botId: 'violet' })
 
   // Toggle inheritToChildren switch on exclusive plugin -> calls set-package-scope with inheritToChildren: true
-  const inheritSw = r.findAll(tree, n => n.type === 'button' && n.props?.role === 'switch' && /子会话与定时 Watch 继承/.test(n.props['aria-label'] || ''))[0]
-  assert.equal(inheritSw.props['aria-checked'], false)
-  inheritSw.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  const inheritSw = r.findAll(tree, n => n.type === 'Switch' && /子会话与定时 Watch 继承/.test(n.props.label || ''))[0]
+  assert.equal(inheritSw.props.checked, false)
+  inheritSw.props.onChange(true)
   await settle()
   assert.equal(hubWrites.at(-1).action, 'set-package-scope')
   assert.equal(hubWrites.at(-1).inheritToChildren, true)
 
   // Turn off exclusive plugin switch for violet -> removes ONLY violet, keeps fern!
   tree = render()
-  const removeSw = r.findAll(tree, n => n.type === 'button' && n.props?.role === 'switch' && /从 薇尔莉特 移出/.test(n.props['aria-label'] || ''))[0]
+  const removeSw = r.findAll(tree, n => n.type === 'Switch' && /从 薇尔莉特 移出/.test(n.props.label || ''))[0]
   assert.ok(removeSw)
-  removeSw.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  removeSw.props.onChange(false)
   await settle()
   assert.equal(hubWrites.at(-1).action, 'set-package-scope')
   assert.deepEqual(Array.from(hubWrites.at(-1).botIds), ['fern'], 'removing plugin from violet preserves fern')

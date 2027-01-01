@@ -40,7 +40,7 @@ export function fixture(opts = {}) {
     avatarContext: { get: name => (name === 'layout' ? layoutService : null) },
     openSettings: () => { settingsOpened += 1 },
     Menu: 'Menu',
-    Button: 'Button', SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag',
+    Button: 'Button', Switch: 'Switch', SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag',
     IconCheckCircleOutlineRegular: 'success', IconWarningOutlineRegular: 'warning',
     IconSettingsOutlineRegular: 'settings',
     IconUsersOutlineRegular: 'users',

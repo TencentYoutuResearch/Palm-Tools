@@ -710,6 +710,7 @@ test('inline digest follows the disabled memory setting and partner controls mat
     useEffect() {},
     useRef: () => ({ current: null }),
     FastSwitch: 'FastSwitch',
+    KodeSelect: 'KodeSelect',
     BotSegmentedChoice: 'BotSegmentedChoice',
     BOT_MEMORY_MODES: [{ value: null }, { value: true }, { value: false }],
   }
@@ -719,12 +720,12 @@ test('inline digest follows the disabled memory setting and partner controls mat
   assert.match(visibleText(inline), /开启共享记忆后生效/)
   assert.equal(findAll(inline, node => node.type === 'FastSwitch').length, 2)
   assert.equal(findAll(inline, node => node.type === 'button').length, 4)
-  const [quota, language] = findAll(inline, node => node.type === 'select')
+  const [quota, language] = findAll(inline, node => node.type === 'KodeSelect')
   assert.equal(language.props.value, '')
   assert.ok(language.props.disabled)
-  assert.ok(language.children.some(option => option.props.value === 'ja'))
+  assert.ok(language.props.options.some(option => option.value === 'ja'))
   assert.ok(quota.props.disabled)
-  assert.deepEqual(Array.from(quota.children, node => node.props.value), Array.from({ length: 50 }, (_, index) => index + 1))
+  assert.deepEqual(Array.from(quota.props.options, option => option.value), Array.from({ length: 50 }, (_, index) => index + 1))
   assert.match(visibleText(inline), /审批通过会释放配额/)
   assert.ok(findAll(inline, node => ['FastSwitch', 'button'].includes(node.type)).every(node => node.props.disabled))
   // Plan A layout: status rides with the switch, both knob groups get an h4,
@@ -735,8 +736,10 @@ test('inline digest follows the disabled memory setting and partner controls mat
   const groups = findAll(inline, node => node.type === 'section' && String(node.props.className).includes('kode-digest-group'))
   assert.equal(groups.length, 2)
   assert.deepEqual(groups.map(group => visibleText(findAll(group, node => node.type === 'h4')[0])), ['触发时机', '滚动 24 小时配额'])
-  assert.match(quota.props.className, /kode-digest-select/)
-  assert.equal(quota.props['aria-label'], '滚动 24 小时配额')
+  assert.match(quota.props.triggerClassName, /kode-digest-select/)
+  assert.equal(quota.props.label, '滚动 24 小时配额')
+  assert.equal(quota.props.variant, 'pill')
+  assert.equal(quota.props.align, 'end')
   assert.equal(findAll(inline, node => String(node.props.className).includes('kode-digest-choices')).length, 1)
   assert.match(visibleText(inline), /每日提议上限/)
   assert.match(visibleText(inline), /支持全部 Agent 后端。父会话在子会话汇报/)
@@ -757,7 +760,7 @@ test('inline digest follows the disabled memory setting and partner controls mat
   assert.equal(master.props.disabled, false)
   assert.equal(child.props.disabled, true)
   assert.ok(findAll(off, node => node.type === 'button').every(node => node.props.disabled))
-  assert.ok(findAll(off, node => node.type === 'select')[0].props.disabled)
+  assert.ok(findAll(off, node => node.type === 'KodeSelect')[0].props.disabled)
 })
 
 test('Rule/Why/How renders as separated vertical rows and keeps ordered list numbering continuous across code blocks', () => {

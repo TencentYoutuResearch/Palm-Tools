@@ -239,17 +239,17 @@
     return h(React.Fragment, null,
       h(SettingsTitle, { icon: IconGaugeOutlineRegular, note: '控制顶部 Token 刘海、订阅额度 CLI 环与右侧费用读数。' }, '状态栏与刘海'),
       h('div', { className: 'kode-settings-card' },
-        h('label', { className: 'kode-integration-row' },
-          h('span', null, h('strong', null, '显示 Token 刘海')),
-          h('input', { type: 'checkbox', role: 'switch', checked: snapshot.tokenIsland, disabled: !service, onChange: event => update({ tokenIsland: event.target.checked }) })),
+        h('div', { className: 'kode-integration-row kode-setting-row' },
+          h('span', { className: 'kode-setting-row-copy' }, h('strong', { className: 'kode-setting-row-title' }, '显示 Token 刘海')),
+          h(Switch, { checked: Boolean(snapshot.tokenIsland), disabled: !service, label: kodeT('显示 Token 刘海'), onChange: tokenIsland => update({ tokenIsland }) })),
         h('div', { className: 'kode-integration-row kode-settings-select-row' },
           h('span', null, h('strong', null, '刘海用量范围')),
-          h('div', { className: 'kode-settings-row-control' }, h(SelectField, { label: '刘海用量范围', showLabel: false, value: snapshot.tokenPeriod ?? 'today', disabled: disabledControls, options: [{ value: 'today', label: '今日 Token' }, { value: 'month', label: '本月 Token' }, { value: 'all', label: '全部 Token' }, { value: 'follow', label: '跟随统计范围' }], onChange: tokenPeriod => update({ tokenPeriod }) }))),
+          h('div', { className: 'kode-settings-row-control' }, h(SelectField, { label: '刘海用量范围', showLabel: false, variant: 'pill', align: 'end', value: snapshot.tokenPeriod ?? 'today', disabled: disabledControls, options: [{ value: 'today', label: '今日 Token' }, { value: 'month', label: '本月 Token' }, { value: 'all', label: '全部 Token' }, { value: 'follow', label: '跟随统计范围' }], onChange: tokenPeriod => update({ tokenPeriod }) }))),
         h('div', { className: 'kode-integration-row kode-settings-select-row' },
           h('span', null,
             h('strong', null, '刘海右侧读数'),
             h('span', { className: 'kode-config-note' }, '控制收起态右翼展示 Token、预估 API 折算费用 ($) 或仅保留光环。')),
-          h('div', { className: 'kode-settings-row-control' }, h(SelectField, { label: '刘海右侧读数', showLabel: false, value: snapshot.tokenMetric ?? 'tokens', disabled: disabledControls, options: metricOptions, onChange: tokenMetric => update({ tokenMetric }) }))),
+          h('div', { className: 'kode-settings-row-control' }, h(SelectField, { label: '刘海右侧读数', showLabel: false, variant: 'pill', align: 'end', value: snapshot.tokenMetric ?? 'tokens', disabled: disabledControls, options: metricOptions, onChange: tokenMetric => update({ tokenMetric }) }))),
         h('div', { className: 'kode-integration-row kode-settings-select-row' },
           h('span', null,
             h('strong', null, '刘海订阅额度 CLI'),
@@ -283,12 +283,15 @@
     const [busy, setBusy] = useState(false), [error, setError] = useState('')
     const state = notificationState(snapshot)
     const run = async action => { setBusy(true); setError(''); try { await action() } catch (error) { setError(error.message || '无法打开通知设置，请手动前往系统设置。') } finally { setBusy(false) } }
-    const tagTone = { on: 'success', system: 'success', error: 'error', checking: 'kind', off: 'kind' }[state.tone]
+    const tagTone = { on: 'success', system: 'success', error: 'danger', checking: 'neutral', off: 'neutral' }[state.tone] ?? 'neutral'
+    const statusTag = h('span', { className: 'kode-notification-tag-wrap', role: 'status', 'aria-label': state.title },
+      h(Tag, { tone: tagTone }, state.tag))
     const rows = [
-      h('div', { className: 'kode-integration-row kode-notification-permission', 'data-tone': state.tone },
-        h('span', { className: 'kode-notification-state' },
-          h('strong', null, '系统通知', h(SettingsTag, { tone: tagTone, role: 'status', title: state.title, 'aria-label': state.title }, state.tag)),
-          state.detail && h('span', { className: 'kode-config-note' }, state.detail)),
+      h('div', { className: 'kode-integration-row kode-setting-row kode-notification-permission', 'data-tone': state.tone },
+        h('span', { className: 'kode-notification-state kode-setting-row-copy' },
+          h('strong', { className: 'kode-setting-row-title' }, '系统通知',
+            typeof Tooltip !== 'undefined' ? h(Tooltip, { label: state.title }, statusTag) : statusTag),
+          state.detail && h('span', { className: 'kode-config-note kode-setting-row-desc' }, state.detail)),
         (state.enable || state.system) && h('span', { className: 'kode-notification-actions' },
           h(Button, { size: 'sm', variant: state.enable ? 'primary' : 'outline', disabled: busy, onClick: () => void run(() => state.enable ? service.enable() : service.openSettings()) },
             busy ? '正在打开…' : state.enable ? '允许通知' : '前往系统设置'))),
@@ -296,11 +299,20 @@
         { key: 'completed', label: '会话完成', detail: '主动停止和执行失败不提醒' },
         { key: 'waiting', label: '等待操作', detail: '请求回答、计划确认或操作审批时提醒' },
         { key: 'silentSubsessions', label: '子会话静默通知', detail: '子会话的完成与等待操作提醒不播放提示音，主会话不受影响' },
-      ].map(item => h('label', { className: 'kode-integration-row', key: item.key, title: item.detail },
-        h('span', null,
-          h('strong', null, item.label),
-          bare && h('span', { className: 'kode-config-note' }, item.detail)),
-        h('input', { type: 'checkbox', role: 'switch', checked: item.key === 'silentSubsessions' ? snapshot[item.key] !== false : snapshot[item.key], disabled: !service, onChange: event => service.update({ [item.key]: event.target.checked }) }))),
+      ].map(item => {
+        const descId = `kode-notif-desc-${item.key}`
+        return h('div', { className: 'kode-integration-row kode-setting-row', key: item.key },
+          h('span', { className: 'kode-setting-row-copy' },
+            h('strong', { className: 'kode-setting-row-title' }, item.label),
+            h('span', { id: descId, className: 'kode-config-note kode-setting-row-desc' }, item.detail)),
+          h(Switch, {
+            checked: item.key === 'silentSubsessions' ? snapshot[item.key] !== false : Boolean(snapshot[item.key]),
+            disabled: !service,
+            label: typeof kodeT === 'function' ? kodeT(item.label) : item.label,
+            describedBy: descId,
+            onChange: next => service.update({ [item.key]: next }),
+          }))
+      }),
     ]
     if (bare) {
       return h(React.Fragment, null,
@@ -318,25 +330,23 @@
     return h(React.Fragment, null,
       h(SettingsTitle, { icon: IconFolderCloseRegular, note: '控制侧边栏一级区块的展示方式，与侧边栏标题栏操作实时同步。' }, '侧边栏布局'),
       h('div', { className: 'kode-settings-card' },
-        h('label', { className: 'kode-integration-row' },
-          h('span', null,
-            h('strong', null, '在侧边栏展开工作区'),
-            h('span', { className: 'kode-config-note' }, '关闭后原地折叠工作区列表，仅保留标题栏；可在侧边栏「工作区」标题栏右侧或此处随时展开。')),
-          h('input', {
-            type: 'checkbox',
-            role: 'switch',
+        h('div', { className: 'kode-integration-row kode-setting-row' },
+          h('span', { className: 'kode-setting-row-copy' },
+            h('strong', { className: 'kode-setting-row-title' }, '在侧边栏展开工作区'),
+            h('span', { className: 'kode-config-note kode-setting-row-desc' }, '关闭后原地折叠工作区列表，仅保留标题栏；可在侧边栏「工作区」标题栏右侧或此处随时展开。')),
+          h(Switch, {
             checked: !workspacesHidden,
-            onChange: event => setSidebarWorkspacesHidden(!event.target.checked),
+            label: kodeT('在侧边栏展开工作区'),
+            onChange: next => setSidebarWorkspacesHidden(!next),
           })),
-        h('label', { className: 'kode-integration-row' },
-          h('span', null,
-            h('strong', null, '伙伴按状态自动排序'),
-            h('span', { className: 'kode-config-note' }, '开启后，未置顶伙伴按已完成/未读、审批中、运行中与最新活动自动上浮；关闭后保持固定顺序。')),
-          h('input', {
-            type: 'checkbox',
-            role: 'switch',
-            checked: botsAutoSort,
-            onChange: event => setBotsAutoSort(event.target.checked),
+        h('div', { className: 'kode-integration-row kode-setting-row' },
+          h('span', { className: 'kode-setting-row-copy' },
+            h('strong', { className: 'kode-setting-row-title' }, '伙伴按状态自动排序'),
+            h('span', { className: 'kode-config-note kode-setting-row-desc' }, '开启后，未置顶伙伴按已完成/未读、审批中、运行中与最新活动自动上浮；关闭后保持固定顺序。')),
+          h(Switch, {
+            checked: Boolean(botsAutoSort),
+            label: kodeT('伙伴按状态自动排序'),
+            onChange: next => setBotsAutoSort(next),
           }))))
   }
   const settingsSections = [
@@ -591,23 +601,17 @@
         h('div', { className: 'kode-settings-dsh-head-copy' },
           h('h2', { className: 'kode-settings-section-title' }, 'DeepSeek Harness'),
           h('p', { className: 'kode-config-note' }, '管理 DeepSeek Harness 内置模型提供商、API Key 与 DeepSeek 账号余额。')),
-        h('div', { className: 'kode-settings-subtabs', role: 'tablist', 'aria-label': kodeT('DeepSeek Harness 子设置') },
-          h('button', {
-            type: 'button',
-            role: 'tab',
-            className: 'kode-settings-subtab',
-            'aria-selected': tab === 'models',
-            'data-dsh-tab': 'models',
-            onClick: () => onSelectTab('models'),
-          }, resolvedModelsLabel),
-          h('button', {
-            type: 'button',
-            role: 'tab',
-            className: 'kode-settings-subtab',
-            'aria-selected': tab === 'account',
-            'data-dsh-tab': 'account',
-            onClick: () => onSelectTab('account'),
-          }, resolvedAccountLabel))),
+        h(SegmentedControl, {
+          id: 'kode-dsh-sub',
+          className: 'kode-settings-subtabs',
+          label: kodeT('DeepSeek Harness 子设置'),
+          value: tab,
+          options: [
+            { value: 'models', label: resolvedModelsLabel },
+            { value: 'account', label: resolvedAccountLabel },
+          ],
+          onChange: onSelectTab,
+        })),
       h('div', { className: 'kode-settings-dsh-body', role: 'tabpanel' },
         tab === 'models'
           ? (hasModels
@@ -682,19 +686,19 @@
             }))))),
       h('div', { className: 'kode-settings-shell-header' },
         dshTab && h('div', { className: 'kode-settings-breadcrumb', 'data-kode-dsh-breadcrumb': 'true' },
-          h('button', {
-            type: 'button',
+          h(Button, {
+            size: 'sm',
+            variant: 'outline',
             className: 'kode-settings-back-btn',
+            icon: typeof IconChevronLeftOutlineRegular !== 'undefined' ? h(IconChevronLeftOutlineRegular, { size: 14, 'aria-hidden': true }) : undefined,
             'aria-label': kodeT('返回 Agent 与模型'),
             onClick: onExitDsh,
-          },
-          typeof IconChevronLeftOutlineRegular !== 'undefined' && h(IconChevronLeftOutlineRegular, { size: 14, 'aria-hidden': true }),
-          h('span', null, backLabel)),
+          }, backLabel),
           h('span', { className: 'kode-settings-crumb-sep', 'aria-hidden': true }, '/'),
           h('span', { className: 'kode-settings-crumb-current' }, 'DeepSeek Harness')),
         h('div', { className: 'kode-settings-shell-actions' }, renderSlot('settings.action', {})),
-        h('button', { type: 'button', className: 'kode-settings-shell-close', onClick: onClose },
-          typeof IconCloseOutlineRegular !== 'undefined' ? h(IconCloseOutlineRegular, { size: 14 }) : '×',
+        h(Button, { size: 'sm', variant: 'ghost', className: 'kode-settings-shell-close', onClick: onClose },
+          typeof IconCloseOutlineRegular !== 'undefined' ? h(IconCloseOutlineRegular, { size: 14, 'aria-hidden': true }) : '×',
           h('span', { className: 'kode-sr-only' }, renderSlot('settings.close', {})))),
       h('div', { className: 'kode-settings-shell-options' },
         dshTab
@@ -1146,7 +1150,7 @@
         h(SelectField, { label: '检查 CLI 的主机', value: cliHost, options: executionHosts.map(row => ({ value: row.id, label: row.name })), onChange: setCliHost })),
       h('div', { className: 'kode-settings-group' }, h(SettingsTitle, { icon: IconSlidersTwoOutlineRegular }, '默认执行器'),
         h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h('div', { className: 'kode-settings-scope' },
-          h(SelectField, { label: '默认 Agent', showLabel: false, value: data?.configuredDefaultProfileId ?? '', disabled: busy || defaultBusy || !data || Boolean(data?.authorityNodeId), options: [{ value: '', label: '自动选择' }, ...(data?.profiles ?? []).map(profile => ({ value: profile.id, label: profile.name }))], onChange: profileId => { setSaved(false); setFormError(''); setDefaultBusy(true); void saveDefaultAgent(settingsHost, profileId ? data.profiles.find(profile => profile.id === profileId) : null).then(async () => { await store.load(); setSaved(true) }).catch(error => setFormError(error.message)).finally(() => setDefaultBusy(false)) } })))),
+          h(SelectField, { label: '默认 Agent', showLabel: false, variant: 'pill', align: 'end', value: data?.configuredDefaultProfileId ?? '', disabled: busy || defaultBusy || !data || Boolean(data?.authorityNodeId), options: [{ value: '', label: '自动选择' }, ...(data?.profiles ?? []).map(profile => ({ value: profile.id, label: profile.name }))], onChange: profileId => { setSaved(false); setFormError(''); setDefaultBusy(true); void saveDefaultAgent(settingsHost, profileId ? data.profiles.find(profile => profile.id === profileId) : null).then(async () => { await store.load(); setSaved(true) }).catch(error => setFormError(error.message)).finally(() => setDefaultBusy(false)) } })))),
       afterDefault,
       error && h(Button, { variant: 'outline', onClick: () => store.load(), disabled: busy }, '重试连接'),
       saved && h('p', { className: 'kode-config-note', role: 'status' }, '已保存'),

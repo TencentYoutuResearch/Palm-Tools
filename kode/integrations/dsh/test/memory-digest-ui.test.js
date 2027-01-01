@@ -194,6 +194,11 @@ function memorySettingsHarness({ settings, digest, activeLocale, syncState, stat
     h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
     React: { Fragment: 'fragment' }, kodeT,
     Button: 'Button',
+    Switch: 'Switch',
+    Menu: 'Menu',
+    Input: 'Input',
+    IconCloseOutlineRegular: 'close',
+    IconSearchOutlineRegular: 'search',
     BotSegmentedChoice: 'BotSegmentedChoice',
     BOT_MEMORY_MODES: [{ value: null }, { value: true }, { value: false }],
     useSyncExternalStore: (subscribe, get, getServer) => {
@@ -302,6 +307,8 @@ function markup(node) {
   if (typeof node !== 'object') return escapeHtml(node)
   const props = node.props ?? {}, children = (node.children ?? []).map(markup).join('')
   if (node.type === 'Button') return `<button type="button" class="ui-button" data-variant="${escapeHtml(props.variant ?? 'primary')}">${children}</button>`
+  if (node.type === 'Switch') return `<button type="button" role="switch" aria-checked="${Boolean(props.checked)}" aria-label="${escapeHtml(props.label ?? '')}"${props.disabled ? ' disabled' : ''} style="width:36px;height:20px;flex:none;padding:0;border:0;border-radius:999px"><span></span></button>`
+  if (node.type === 'Menu') return markup(props.anchor)
   if (node.type === 'fragment') return children
   if (typeof node.type !== 'string') return children
   // React writes data-*/aria-* booleans as "true"/"false" and other booleans as their bare presence.
@@ -411,8 +418,8 @@ test('DigestSettings preserves prototype method `this` on class-based locale sto
 })
 
 test('digest language option displays resolved Kode locale with safe fallbacks and save() strips read-only fields', async () => {
-  const languageSelect = tree => findAll(tree, node => node.type === 'select').at(-1)
-  const optionLabel = (select, value) => select.children.find(option => option.props?.value === value)?.children?.join('')
+  const languageSelect = tree => findAll(tree, node => node.type === 'Menu').at(-1)
+  const optionLabel = (select, value) => select.props.items.find(item => item.id === value)?.label
 
   // 1. Default follow option displays effective_content_locale including non-hardcoded tags like zh / zh-Hans.
   for (const [locale, expected] of [
@@ -422,7 +429,7 @@ test('digest language option displays resolved Kode locale with safe fallbacks a
   ]) {
     const h = memorySettingsHarness({ digest: { ...DIGEST_ON, content_language: null, effective_content_locale: locale, kode_locale: locale } })
     const select = languageSelect(await h.renderDigest())
-    assert.equal(select.props.value, '')
+    assert.equal(select.props.selectedId, '')
     assert.equal(optionLabel(select, ''), expected)
   }
 
@@ -448,7 +455,7 @@ test('digest language option displays resolved Kode locale with safe fallbacks a
     digest: { ...DIGEST_ON, content_language: 'zh-Hans', effective_content_locale: 'zh-Hans', kode_locale: 'ja' },
     activeLocale: 'en',
   }).renderDigest())
-  assert.equal(overridden.props.value, 'zh-Hans')
+  assert.equal(overridden.props.selectedId, 'zh-Hans')
   assert.equal(optionLabel(overridden, 'zh-Hans'), '简体中文')
   assert.equal(optionLabel(overridden, ''), '跟随 Kode 语言（当前：日本語）')
 
@@ -456,7 +463,7 @@ test('digest language option displays resolved Kode locale with safe fallbacks a
   const malformedExplicit = languageSelect(await memorySettingsHarness({
     digest: { ...DIGEST_ON, content_language: 'bad!!!', effective_content_locale: 'bad!!!', kode_locale: 'zh' },
   }).renderDigest())
-  assert.equal(malformedExplicit.props.value, 'bad!!!')
+  assert.equal(malformedExplicit.props.selectedId, 'bad!!!')
   assert.equal(optionLabel(malformedExplicit, 'bad!!!'), 'bad!!!')
   assert.equal(optionLabel(malformedExplicit, ''), '跟随 Kode 语言（当前：中文）')
 
@@ -473,10 +480,10 @@ test('digest language option displays resolved Kode locale with safe fallbacks a
   })
   const tree = await saveHarness.renderDigest({ host: 'ssh-dev' })
   const select = languageSelect(tree)
-  await select.props.onChange({ target: { value: 'ja' } })
-  const masterSwitch = findAll(tree, node => node.type === 'button' && node.props?.role === 'switch')[0]
-  await masterSwitch.props.onClick({ preventDefault() {}, stopPropagation() {} })
-  await select.props.onChange({ target: { value: '' } })
+  await select.props.onSelect('ja')
+  const masterSwitch = findAll(tree, node => node.type === 'Switch')[0]
+  await masterSwitch.props.onChange(false)
+  await select.props.onSelect('')
 
   const posts = saveHarness.requests.filter(req => req.init?.method === 'POST')
   assert.equal(posts.length, 3)
@@ -504,8 +511,8 @@ test('digest follow language updates immediately on locale switch and prevents s
     return { promise, resolve }
   }
   const followLabel = tree => {
-    const select = findAll(tree, node => node.type === 'select').at(-1)
-    return select.children.find(option => option.props?.value === '')?.children?.join('')
+    const select = findAll(tree, node => node.type === 'Menu').at(-1)
+    return select.props.items.find(item => item.id === '')?.label
   }
 
   // 1. Mounted component: switch zh-CN -> en where GET resolves BEFORE POST completes,
@@ -605,14 +612,14 @@ test('the shared memory card CSS keeps the digest block flat and leaves the popo
   assert.doesNotMatch(css, /(?:^|[},])\.kode-digest-inline\{padding/, 'the inline digest never gets box padding of its own')
   assert.doesNotMatch(css, /@media\(max-width:600px\)\{[^\n]*\.kode-digest-inline/, 'the narrow media query pads only the popover')
   // The popover keeps its frame: the shell popover rule and the narrow-screen padding stay unscoped.
-  assert.match(css, /\.kode-scope-popover\{[^}]*padding:12px;border-radius:12px;background:var\(--dsw-alias-bg-surface-l1/)
+  assert.match(css, /\.kode-scope-popover\{[^}]*padding:12px;border-radius:12px;background:var\(--dsw-alias-bg-layer-1/)
   assert.match(css, /@media\(max-width:600px\)\{[^\n]*\.kode-digest-popover\{padding:10px\}\}/)
   assert.match(css, /\.kode-digest-group\{display:grid;gap:10px;padding-top:12px;border-top:1px solid var\(--dsw-alias-border-l3\)\}/, 'popover groups keep their own separator')
 })
 
 const TOKENS = {
-  light: '--dsw-alias-bg-base:#fff;--dsw-alias-bg-module-platform:#f1f2f4;--dsw-alias-bg-surface-l1:#fdfdfd;--dsw-alias-settings-card-fill:#fff;--dsw-alias-settings-card-stroke:#c9ccd1;--dsw-alias-border-l1:#d5d8dd;--dsw-alias-border-l2:#a9b4c2;--dsw-alias-border-l3:#dfe4ea;--dsw-alias-label-primary:#141a22;--dsw-alias-label-secondary:#5a6472;--dsw-alias-label-tertiary:#8a94a2;--dsw-alias-state-business-primary:#3169db;--dsw-alias-state-success-primary:#22a06b;--dsw-alias-state-error-primary:#d94848;--dsw-radius-md:8px;--dsw-radius-lg:10px;--dsw-radius-xl:12px;--dsw-focus-ring-color:#508aff',
-  dark: '--dsw-alias-bg-base:#18191c;--dsw-alias-bg-module-platform:#24262b;--dsw-alias-bg-surface-l1:#202227;--dsw-alias-settings-card-fill:#202227;--dsw-alias-settings-card-stroke:#5a6068;--dsw-alias-border-l1:#3a3e45;--dsw-alias-border-l2:#7c8796;--dsw-alias-border-l3:#3f444c;--dsw-alias-label-primary:#f2f3f5;--dsw-alias-label-secondary:#b5bac1;--dsw-alias-label-tertiary:#8e9297;--dsw-alias-state-business-primary:#5b86e8;--dsw-alias-state-success-primary:#34c38f;--dsw-alias-state-error-primary:#e8636a;--dsw-focus-ring-color:#7aaaff',
+  light: '--dsw-alias-bg-base:#fff;--dsw-alias-bg-module-platform:#f1f2f4;--dsw-alias-bg-layer-1:#fdfdfd;--dsw-alias-settings-card-fill:#fff;--dsw-alias-settings-card-stroke:#c9ccd1;--dsw-alias-border-l1:#d5d8dd;--dsw-alias-border-l2:#a9b4c2;--dsw-alias-border-l3:#dfe4ea;--dsw-alias-label-primary:#141a22;--dsw-alias-label-secondary:#5a6472;--dsw-alias-label-tertiary:#8a94a2;--dsw-alias-state-business-primary:#3169db;--dsw-alias-state-success-primary:#22a06b;--dsw-alias-state-error-primary:#d94848;--dsw-radius-md:8px;--dsw-radius-lg:10px;--dsw-radius-xl:12px;--dsw-focus-ring-color:#508aff',
+  dark: '--dsw-alias-bg-base:#18191c;--dsw-alias-bg-module-platform:#24262b;--dsw-alias-bg-layer-1:#202227;--dsw-alias-settings-card-fill:#202227;--dsw-alias-settings-card-stroke:#5a6068;--dsw-alias-border-l1:#3a3e45;--dsw-alias-border-l2:#7c8796;--dsw-alias-border-l3:#3f444c;--dsw-alias-label-primary:#f2f3f5;--dsw-alias-label-secondary:#b5bac1;--dsw-alias-label-tertiary:#8e9297;--dsw-alias-state-business-primary:#5b86e8;--dsw-alias-state-success-primary:#34c38f;--dsw-alias-state-error-primary:#e8636a;--dsw-focus-ring-color:#7aaaff',
 }
 
 // Runs inside the page: one snapshot of a rendered frame.
@@ -623,7 +630,7 @@ function measure(id) {
   const px = value => parseFloat(value)
   const probe = token => { const node = document.createElement('i'); node.style.background = 'var(--dsw-alias-' + token + ')'; root.appendChild(node); const color = cs(node).backgroundColor; node.remove(); return color }
   const line = element => element ? [cs(element).borderTopWidth, cs(element).borderTopColor] : null
-  const tokens = { borderL2: probe('border-l2'), borderL3: probe('border-l3'), surface: probe('bg-surface-l1') }
+  const tokens = { borderL2: probe('border-l2'), borderL3: probe('border-l3'), surface: probe('bg-layer-1') }
   const popover = root.querySelector('.kode-digest-popover')
   const popoverFrame = popover && { padding: cs(popover).paddingLeft, radius: cs(popover).borderTopLeftRadius, border: cs(popover).borderTopWidth, background: cs(popover).backgroundColor,
     width: box(popover).width, position: cs(popover).position, language: line(popover.querySelector('.kode-digest-language')), groups: Array.from(popover.querySelectorAll('.kode-digest-group'), line) }
@@ -637,7 +644,7 @@ function measure(id) {
   const title = root.querySelector('.kode-digest-head-copy strong')
   const language = root.querySelector('.kode-digest-language')
   const controls = selector => Array.from(root.querySelectorAll(selector), element => element.disabled)
-  const masterSwitch = root.querySelector('.kode-fast-switch')
+  const masterSwitch = root.querySelector('[role="switch"]')
   return {
     card: true,
     children: { borderLeft: cs(children).borderLeftWidth, paddingTop: cs(children).paddingTop, paddingBottom: cs(children).paddingBottom },
@@ -652,7 +659,7 @@ function measure(id) {
     button: button && { height: box(button).height, lineHeight: px(cs(button).lineHeight), whiteSpace: cs(button).whiteSpace, flexShrink: cs(button).flexShrink, text: button.textContent },
     overflow: { card: card.scrollWidth - card.clientWidth, root: root.scrollWidth - root.clientWidth },
     inactive: { note: Boolean(root.querySelector('.kode-digest-disabled-note')), dataInactive: inline && inline.getAttribute('data-inactive'),
-      master: controls('.kode-digest-head .kode-fast-switch'), knobs: controls('.kode-digest-group button, .kode-digest-group select'), language: controls('.kode-digest-language select') },
+      master: controls('.kode-digest-head [role="switch"]'), knobs: controls('.kode-digest-group button'), language: controls('.kode-digest-language button') },
     transition: { reduced: matchMedia('(prefers-reduced-motion: reduce)').matches, duration: masterSwitch ? cs(masterSwitch).transitionDuration : null },
     popover: popoverFrame, tokens,
   }

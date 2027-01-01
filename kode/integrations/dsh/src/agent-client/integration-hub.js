@@ -29,10 +29,15 @@
       // Fixed wording renders at once; the state tag and switch wait for this host's answer.
       (data || !error) && h(React.Fragment, null,
         !data && h(LoadingStatus, { label: '正在读取电源设置' }),
-        h('label', { className: 'kode-integration-row', 'aria-busy': !data || undefined }, h('span', null,
+        h('div', { className: 'kode-integration-row', 'aria-busy': !data || undefined, 'data-pending': !data || undefined }, h('span', null,
             h('strong', null, '息屏后继续运行', data && !data.power.error && h(SettingsTag, { tone: data.power.active ? 'success' : 'kind', role: 'status' }, data.power.active ? '保持唤醒' : data.power.supported ? '系统默认' : '不支持')),
             h('span', { className: 'kode-config-note' }, '阻止自动休眠，屏幕仍可熄灭；合盖与手动休眠由系统控制。')),
-          h('input', { type: 'checkbox', role: 'switch', checked: data?.keepAwake ?? false, disabled: busy || !data?.power.supported, 'data-pending': !data || undefined, onChange: event => void update(event.target.checked) })),
+          h(Switch, {
+            label: kodeT('息屏后继续运行'),
+            checked: Boolean(data?.keepAwake),
+            disabled: busy || !data?.power.supported,
+            onChange: next => void update(next),
+          })),
         data?.power.error && h('p', { className: 'kode-config-note kode-error', role: 'status' }, data.power.error)),
       h(Failure, { text: error }))
     if (bare) return card
@@ -1153,11 +1158,15 @@
               h('strong', { className: 'kode-package-name' }, name,
                 pkg.version && h(SettingsTag, { tone: 'version', 'aria-label': kodeT('版本 {version}', { version: pkg.version }) }, /^v/i.test(pkg.version) ? pkg.version : 'v' + pkg.version)),
               (pkg.description || pkg.path) && h('span', null, pkg.description || pkg.path)),
-            typeof onTogglePackage === 'function' && h('label', { className: 'kode-package-toggle' },
+            typeof onTogglePackage === 'function' && h('div', { className: 'kode-package-toggle' },
               !key && h('span', null, '需更新服务'),
-              h('input', { type: 'checkbox', role: 'switch', checked: enabled, disabled: busy || !key,
-                'aria-label': (enabled ? kodeT('停用') : kodeT('启用')) + ' ' + name, title: key ? undefined : '更新此主机的 Kode 服务后可启停',
-                onChange: event => onTogglePackage(source, pkg, event.target.checked) })))
+              h(Switch, {
+                checked: Boolean(enabled),
+                disabled: busy || !key,
+                label: (enabled ? kodeT('停用') : kodeT('启用')) + ' ' + name,
+                title: key ? undefined : '更新此主机的 Kode 服务后可启停',
+                onChange: next => onTogglePackage(source, pkg, next),
+              })))
         }))),
       h('div', { className: 'kode-source-preview-detail' },
         h('div', { className: 'kode-source-preview-header' },
@@ -1182,17 +1191,14 @@
             currentScope.scope !== 'disabled' && typeof onChangePackageScope === 'function' && h('div', { className: 'kode-inherit-toggle-wrap', 'data-on': currentScope.inheritToChildren ? 'true' : 'false' },
               h('strong', null, '子会话 / 定时 Watch 继承'),
               h('span', { className: 'kode-inherit-state-text' }, currentScope.inheritToChildren ? '已开启' : '默认不继承'),
-              h('button', {
-                type: 'button',
-                role: 'switch',
-                className: 'kode-hub-switch',
-                'aria-checked': currentScope.inheritToChildren,
-                'aria-label': kodeT('{name} 子会话与定时 Watch 继承开关', { name: current.displayName || current.name || source.id }),
+              h(Switch, {
+                checked: Boolean(currentScope.inheritToChildren),
+                label: kodeT('{name} 子会话与定时 Watch 继承开关', { name: current.displayName || current.name || source.id }),
                 disabled: busy || !botScopedPlugins,
-                onClick: () => onChangePackageScope(source, current, {
+                onChange: next => onChangePackageScope(source, current, {
                   scope: currentScope.scope,
                   botIds: currentScope.botIds,
-                  inheritToChildren: !currentScope.inheritToChildren,
+                  inheritToChildren: next,
                 }),
               })))),
         ...contents.filter(row => row.items.length).map(row => h(SourcePreviewSection, { key: row.title, ...row })),

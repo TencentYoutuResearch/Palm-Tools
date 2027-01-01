@@ -423,7 +423,7 @@ test('Plugin-Bot Hub frontend: 3-state scope switching, remembered botIds, zero-
       load: async () => {},
     }),
     openSettings: () => {},
-    Button: 'Button', Modal: ({ open, title, description, footer, className, children }) => (open ? h('div', { className: `test-modal ${className || ''}`.trim(), 'data-title': title, 'data-description': description }, title && h('span', { className: 'test-modal-title' }, title), description && h('span', { className: 'test-modal-desc' }, description), children, footer && h('div', { className: 'test-modal-footer' }, footer)) : null), Failure: 'Failure', SelectField: 'SelectField', SettingsTag: 'SettingsTag', SettingsTitle: 'SettingsTitle',
+    Button: 'Button', Switch: 'Switch', Modal: ({ open, title, description, footer, className, children }) => (open ? h('div', { className: `test-modal ${className || ''}`.trim(), 'data-title': title, 'data-description': description }, title && h('span', { className: 'test-modal-title' }, title), description && h('span', { className: 'test-modal-desc' }, description), children, footer && h('div', { className: 'test-modal-footer' }, footer)) : null), Failure: 'Failure', SelectField: 'SelectField', SettingsTag: 'SettingsTag', SettingsTitle: 'SettingsTitle',
     LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows', BotAvatar: 'BotAvatar',
     IconCheckOutlineRegular: 'IconCheck', IconPlusOutlineRegular: 'IconPlus', IconLoadingOutlineRegular: 'IconSpin',
     IconWarningOutlineRegular: 'IconWarn', IconInfoOutlineRegular: 'IconInfo', IconSearchOutlineRegular: 'IconSearch',
@@ -512,11 +512,11 @@ test('Plugin-Bot Hub frontend: 3-state scope switching, remembered botIds, zero-
   const expandedPluginCard = findAll(tree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('palm-device-plugin'))[0]
   assert.equal(expandedPluginCard.props['data-span'], 'true', 'editing card spans full 2-column width')
 
-  // Verify inheritToChildren switch defaults to false (aria-checked=false) and toggles to true
-  const inheritSwitch = findAll(tree, n => n.type === 'button' && n.props?.role === 'switch' && /子会话与定时 Watch 继承/.test(n.props['aria-label'] || ''))[0]
-  assert.ok(inheritSwitch, 'inheritToChildren 36x20 role=switch exists')
-  assert.equal(inheritSwitch.props['aria-checked'], false, 'inheritToChildren defaults to false')
-  await inheritSwitch.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  // Verify inheritToChildren switch defaults to false and toggles to true via DSH Switch
+  const inheritSwitch = findAll(tree, n => n.type === 'Switch' && /子会话与定时 Watch 继承/.test(n.props.label || ''))[0]
+  assert.ok(inheritSwitch, 'inheritToChildren DSH Switch exists')
+  assert.equal(inheritSwitch.props.checked, false, 'inheritToChildren defaults to false')
+  await inheritSwitch.props.onChange(true)
   await new Promise(r => setImmediate(r))
   assert.equal(hubRequests.at(-1).action, 'set-package-scope')
   assert.equal(hubRequests.at(-1).inheritToChildren, true)
@@ -924,7 +924,7 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
     openHubPage: () => {},
     openSettings: () => {},
     useWatches: () => ({ data: { tasks: [] } }),
-    Button: 'Button', Modal: ({ open, title, description, footer, className, children }) => (open ? h('div', { className: `test-modal ${className || ''}`.trim(), 'data-title': title, 'data-description': description }, title && h('span', { className: 'test-modal-title' }, title), description && h('span', { className: 'test-modal-desc' }, description), children, footer && h('div', { className: 'test-modal-footer' }, footer)) : null), Failure: 'Failure', SelectField: 'SelectField', SettingsTag: 'SettingsTag', SettingsTitle: 'SettingsTitle',
+    Button: 'Button', Switch: 'Switch', Modal: ({ open, title, description, footer, className, children }) => (open ? h('div', { className: `test-modal ${className || ''}`.trim(), 'data-title': title, 'data-description': description }, title && h('span', { className: 'test-modal-title' }, title), description && h('span', { className: 'test-modal-desc' }, description), children, footer && h('div', { className: 'test-modal-footer' }, footer)) : null), Failure: 'Failure', SelectField: 'SelectField', SettingsTag: 'SettingsTag', SettingsTitle: 'SettingsTitle',
     LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows', BotAvatar: 'BotAvatar', AgentAvatar: 'AgentAvatar', SkillGlyph: 'SkillGlyph',
     IconCheckOutlineRegular: 'IconCheck', IconPlusOutlineRegular: 'IconPlus', IconLoadingOutlineRegular: 'IconSpin',
     IconWarningOutlineRegular: 'IconWarn', IconInfoOutlineRegular: 'IconInfo', IconSearchOutlineRegular: 'IconSearch',
@@ -986,7 +986,7 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   assert.deepEqual(retriedMcp, [{ srcId: 'global-first-src', pid: 'p_claude', name: 'tapd', botId: 'iris' }], 'login passes the specific botId')
 
   // Explicitly passing onTogglePackage: null hides dead toggle switches in SourcePreview (P3 #10)
-  const switchesWhenReadOnly = findAll(previewTree, n => n.type === 'input' && n.props?.role === 'switch')
+  const switchesWhenReadOnly = findAll(previewTree, n => n.type === 'Switch')
   assert.equal(switchesWhenReadOnly.length, 0, 'SourcePreview hides package toggle switches when onTogglePackage is null')
 
   // 2. P2 #3: pendingMcpCount & honest sync badge on CapabilityCard
@@ -1064,16 +1064,16 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   assert.ok(hubDetailModal, 'KodeHubPage opens unified kode-source-dialog modal')
   assert.match(hubDetailModal.props['data-description'] || '', /来源 global-first-src/, 'modal renders unified subtitle description')
   assert.match(textOf(hubDetailModal), /更新并同步/, 'modal renders unified footer sync action')
-  const detailSwitches = findAll(tree, n => n.type === 'input' && n.props?.role === 'switch' && /SecondPkg/.test(n.props['aria-label'] || ''))
+  const detailSwitches = findAll(tree, n => n.type === 'Switch' && /^(?:启用|停用) SecondPkg/.test(n.props.label || ''))
   assert.equal(detailSwitches.length, 1)
-  await detailSwitches[0].props.onChange({ target: { checked: false } })
+  await detailSwitches[0].props.onChange(false)
   let toggleReq = fetchCalls.filter(c => c.path.startsWith('/api/kode/agent-hub')).at(-1)
   assert.equal(toggleReq.body.action, 'set-package-enabled')
   assert.equal(toggleReq.body.enabled, false)
 
   tree = renderHub()
-  const detailSwitchOff = findAll(tree, n => n.type === 'input' && n.props?.role === 'switch' && /SecondPkg/.test(n.props['aria-label'] || ''))[0]
-  await detailSwitchOff.props.onChange({ target: { checked: true } })
+  const detailSwitchOff = findAll(tree, n => n.type === 'Switch' && /^(?:启用|停用) SecondPkg/.test(n.props.label || ''))[0]
+  await detailSwitchOff.props.onChange(true)
   toggleReq = fetchCalls.filter(c => c.path.startsWith('/api/kode/agent-hub')).at(-1)
   assert.equal(toggleReq.body.action, 'set-package-enabled', 're-enabling uses set-package-enabled instead of upgrading to global')
   assert.equal(toggleReq.body.enabled, true)
@@ -1146,9 +1146,9 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   const pkgSelectAfter = findAll(botTree, n => n.type === 'button' && n.props?.className === 'kode-package-select')
   assert.equal(pkgSelectAfter[0].props['aria-pressed'], true, 'BotCapabilitiesPanel SourcePreview package switcher updates selected package')
   // Toggling switch in bot capability detail modal triggers set-package-enabled
-  const botDetailToggle = findAll(botTree, n => n.type === 'input' && n.props?.role === 'switch' && /SecondPkg/.test(n.props['aria-label'] || ''))[0]
+  const botDetailToggle = findAll(botTree, n => n.type === 'Switch' && /^(?:启用|停用) SecondPkg/.test(n.props.label || ''))[0]
   assert.ok(botDetailToggle)
-  await botDetailToggle.props.onChange({ target: { checked: false } })
+  await botDetailToggle.props.onChange(false)
   const botToggleReq = fetchCalls.filter(c => c.path.startsWith('/api/kode/agent-hub')).at(-1)
   assert.equal(botToggleReq.body.action, 'set-package-enabled')
   assert.equal(botToggleReq.body.packageKey, 'pkg-second')
@@ -1918,9 +1918,9 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
     const detailBtns = findAll(raceTree, n => n.type === 'Button' && textOf(n) === '详情')
     detailBtns[1].props.onClick()
     raceTree = renderRace()
-    const pkgSwitch = findAll(raceTree, n => n.type === 'input' && n.props?.role === 'switch')[0]
+    const pkgSwitch = findAll(raceTree, n => n.type === 'Switch')[0]
     assert.ok(pkgSwitch)
-    await pkgSwitch.props.onChange({ target: { checked: true } })
+    await pkgSwitch.props.onChange(true)
     await new Promise(r => setImmediate(r))
     raceTree = renderRace()
     // 3. While queued, directly invoke the 一键授权 button handler on the SAME packageKey

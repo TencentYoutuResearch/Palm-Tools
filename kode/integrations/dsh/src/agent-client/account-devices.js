@@ -413,13 +413,16 @@
           error && h('p', { className: 'kode-account-error', role: 'alert' }, detail),
           update?.releaseNotes && h('details', { className: 'kode-update-notes' },
             h('summary', null, kodeT('版本说明')), h('div', null, update.releaseNotes)),
-          h('label', { className: 'kode-integration-row kode-update-channel' },
+          h('div', { className: 'kode-integration-row kode-update-channel' },
             h('span', { className: 'kode-account-row-copy' },
               h('strong', null, kodeT('试用 Beta 版本')),
               h('span', { className: 'kode-config-note' }, kodeT('提前获取新功能和修复。'))),
-            h('input', { type: 'checkbox', role: 'switch', checked: !!beta, disabled: busy || ready,
-              'aria-label': kodeT('试用 Beta 版本'),
-              onChange: event => request(event.currentTarget.checked ? 'app-update-beta-on' : 'app-update-beta-off') }))))
+            h(Switch, {
+              checked: !!beta,
+              disabled: busy || ready,
+              label: kodeT('试用 Beta 版本'),
+              onChange: next => request(next ? 'app-update-beta-on' : 'app-update-beta-off'),
+            }))))
     }
     return h('button', {
       type: 'button',

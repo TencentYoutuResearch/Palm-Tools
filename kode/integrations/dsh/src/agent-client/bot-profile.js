@@ -2985,14 +2985,11 @@
     const botName = id => bots.find(b => b.id === id)?.name || id
     const renderSwitch = (checked, label, disabled, onChange) => typeof HubSwitch === 'function'
       ? h(HubSwitch, { checked, label, disabled, onChange })
-      : h('button', {
-          type: 'button',
-          role: 'switch',
-          className: 'kode-hub-switch',
-          'aria-checked': Boolean(checked),
-          'aria-label': label,
-          disabled,
-          onClick: () => { if (!disabled) onChange?.(!checked) },
+      : h(Switch, {
+          checked: Boolean(checked),
+          label,
+          disabled: Boolean(disabled),
+          onChange: next => { if (!disabled) onChange?.(next) },
         })
 
     const updateService = () => {

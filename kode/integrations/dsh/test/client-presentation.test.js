@@ -11,7 +11,7 @@ const source = await readAgentClientSource()
 const botStatusSource = readFileSync(new URL('../src/agent-client/bot-status.js', import.meta.url), 'utf8')
 // Extracted component snippets run outside the factory; mirror the zh identity lookup.
 const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
-const SETTINGS_UI = { kodeT, SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconDatabaseOutlineRegular: 'database', IconSkillOutlineRegular: 'skill', IconLinkOutlineRegular: 'link', IconGaugeOutlineRegular: 'gauge', IconInfoOutlineRegular: 'info', IconRemoteConnectionOutlineRegular: 'remote', IconPersonalizationOutlineRegular: 'personalization', IconPluginPinwheelOutlineRegular: 'plugin', IconClockOutlineRegular: 'clock', IconAgentPresetOutlineRegular: 'agent-preset', IconSlidersTwoOutlineRegular: 'sliders-two', IconChecklistOutlineRegular: 'checklist', IconHubOutlineRegular: 'hub', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows' }
+const SETTINGS_UI = { kodeT, Switch: 'Switch', Tag: 'Tag', SegmentedControl: 'SegmentedControl', SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconDatabaseOutlineRegular: 'database', IconSkillOutlineRegular: 'skill', IconLinkOutlineRegular: 'link', IconGaugeOutlineRegular: 'gauge', IconInfoOutlineRegular: 'info', IconRemoteConnectionOutlineRegular: 'remote', IconPersonalizationOutlineRegular: 'personalization', IconPluginPinwheelOutlineRegular: 'plugin', IconClockOutlineRegular: 'clock', IconAgentPresetOutlineRegular: 'agent-preset', IconSlidersTwoOutlineRegular: 'sliders-two', IconChecklistOutlineRegular: 'checklist', IconHubOutlineRegular: 'hub', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows' }
 function client(directoryData = { current: 'local', hosts: [] }, windowProperties = {}, contextProperties = {}, globals = {}, hooks = {}) {
   const { primitives: primitiveOverrides = {}, ...reactHooks } = hooks
   let plugin
@@ -468,15 +468,19 @@ test('model menu owns model, effort and Fast selection in one trigger', async ()
   const fastSwitch = findNode(menu.props.items.find(item => item.id === 'fast').label, node => node.type?.name === 'FastSwitch')
   assert.ok(fastSwitch)
   menu.props.onSelect('fast'); assert.equal(c.requests.length, 0, 'the outer row has no text-toggle action')
-  const button = fastSwitch.type(fastSwitch.props)
-  assert.equal(button.props.role, 'switch'); assert.equal(button.props['aria-checked'], false)
-  let prevented = 0, stopped = 0
-  button.props.onClick({ preventDefault: () => prevented++, stopPropagation: () => stopped++ })
+  const wrap = fastSwitch.type(fastSwitch.props)
+  const switchNode = findNode(wrap, node => node.type === 'Switch')
+  assert.ok(switchNode, 'FastSwitch delegates to DSH Switch')
+  assert.equal(switchNode.props.checked, false)
+  let stopped = 0
+  wrap.props.onClick({ stopPropagation: () => stopped++ })
+  assert.equal(stopped, 1, 'wrapper stops propagation so clicking the switch does not select the outer menu row')
+  switchNode.props.onChange(true)
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(prevented, 1); assert.equal(stopped, 1); assert.equal(c.requests.length, 1, 'the switch must not also select the outer menu row')
+  assert.equal(c.requests.length, 1, 'the switch toggles Fast directly')
   const request = c.requests.at(-1)
   assert.equal(request.action, 'select'); assert.equal(request.profileId, 'codex'); assert.equal(request.model, 'fixture'); assert.equal(request.reasoningEffort, 'high'); assert.equal(request.fast, true)
-  assert.match(source, /\.kode-fast-switch\[aria-checked=true\]>\.kode-fast-switch-thumb\{transform:translateX\(16px\)\}/)
+  assert.doesNotMatch(source, /\.kode-fast-switch\{/)
 })
 
 test('Agent update controls highlight only a confirmed release and use the correct update action', () => {
@@ -669,7 +673,7 @@ test('Plugin and Skills sources stay a multi-item list with an on-demand editor 
 })
 
 test('plugin detail selection follows a stable package path when polling reorders packages',()=>{
- const scope={kodeT,React:{Fragment:'fragment'},Button:'button',SelectField:'select',transport:null,h:(type,props,...children)=>({type,props,children})}
+ const scope={kodeT,Switch:'Switch',React:{Fragment:'fragment'},Button:'button',SelectField:'select',transport:null,h:(type,props,...children)=>({type,props,children})}
  vm.runInNewContext(source.slice(source.indexOf('  const hubTargetNames'),source.indexOf('  function GoalSidebar')),scope)
  const multi={id:'multi',skills:[],targets:['codex','claude'],nativeStatus:{codex:'installed',claude:'ready'},packages:[{name:'one',path:'plugins/one',displayName:'One',logo:'one.png',skills:[{name:'one-skill'}]},{name:'two',path:'plugins/two',displayName:'Two',logo:'two.png',skills:[{name:'two-skill'}]}]}
  let tree=scope.SourcePreview({source:multi,packagePath:'plugins/two',onPackageChange:()=>{},host:'local'})
@@ -688,11 +692,11 @@ test('plugin detail selection follows a stable package path when polling reorder
  assert.equal(findNode(tree,node=>node.type==='button'&&node.children.includes('更新并同步')),undefined)
  findNode(tree,node=>node.type==='button'&&node.children.includes('更新 Kode 服务')).props.onClick()
  assert.equal(updated,1)
- assert.equal(findNode(tree,node=>node.type==='input'&&node.props.role==='switch').props.disabled,true)
+ assert.equal(findNode(tree,node=>node.type==='Switch').props.disabled,true)
  // Services advertising packageToggle key path-only records by their path, so the same rows toggle.
  tree=scope.SourcePreview({source:multi,packagePath:'plugins/two',onPackageChange:()=>{},packageToggle:true,host:'local'})
  assert.equal(findNode(tree,node=>node.type==='button'&&node.children.includes('更新 Kode 服务')),undefined)
- assert.equal(findNode(tree,node=>node.type==='input'&&node.props.role==='switch').props.disabled,false)
+ assert.equal(findNode(tree,node=>node.type==='Switch').props.disabled,false)
 })
 
 test('plugin toggles preserve source boundaries and sequence MCP login with retry', async () => {
@@ -751,17 +755,17 @@ test('plugin toggles preserve source boundaries and sequence MCP login with retr
   tree = render()
   const previewTree = root => { const node = findNode(root, item => item.type === scope.SourcePreview); return node.type(node.props) }
   const authorizationTree = root => { const node = findNode(previewTree(root), item => item.type === scope.McpList); return expand(node) }
-  const toggle = (root, label) => findNode(previewTree(root), node => node.type === 'input' && node.props['aria-label'] === label)
+  const toggle = (root, label) => findNode(previewTree(root), node => node.type === 'Switch' && node.props.label === label)
   assert.equal(toggle(tree, '停用 Legacy').props.disabled, true)
 
-  toggle(tree, '停用 Two').props.onChange({ target: { checked: false } })
+  toggle(tree, '停用 Two').props.onChange(false)
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(requests.map(row => ({ ...row })), [{ action: 'set-package-enabled', id: 'team', packageKey: 'plugins/two', enabled: false, release: 'r1' }])
   tree = render()
   assert.equal(toggle(tree, '停用 One').props.checked, true)
   assert.equal(toggle(tree, '启用 Two').props.checked, false)
 
-  toggle(tree, '启用 Two').props.onChange({ target: { checked: true } })
+  toggle(tree, '启用 Two').props.onChange(true)
   await new Promise(resolve => setImmediate(resolve))
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(requests.slice(1).map(row => row.action), ['set-package-enabled', 'mcp-status', 'mcp-login', 'mcp-login'])
@@ -2437,12 +2441,14 @@ test('interface settings toggle the device service directly and report save fail
    React: { Fragment: 'fragment', useMemo: fn => fn(), useCallback: fn => fn }, useSyncExternalStore: (_subscribe, get) => get(),
    useState: () => [error, value => { error = value }], SelectField: 'select', Failure: 'failure', h: (type, props, ...children) => ({ type, props: props ?? {}, children }) }
  const component = vm.runInNewContext(source.slice(source.indexOf('  function InterfaceSettingsBody('), source.indexOf('  function NotificationSettingsBody(')) + '\nInterfaceSettingsBody', scope)
- let tree = component(), toggle = findNode(tree, node => node.props.role === 'switch')
+ let tree = component(), toggle = findNode(tree, node => node.type === 'Switch')
  assert.equal(toggle.props.checked, true); assert.equal(toggle.props.disabled, false)
  const period = findNode(tree, node => node.type === 'select' && node.props.label === '刘海用量范围')
  assert.equal(period.props.value, 'today'); assert.deepEqual(Array.from(period.props.options, item => item.value), ['today','month','all','follow'])
+ assert.equal(period.props.variant, 'pill'); assert.equal(period.props.align, 'end')
  const metric = findNode(tree, node => node.type === 'select' && node.props.label === '刘海右侧读数')
  assert.equal(metric.props.value, 'tokens'); assert.deepEqual(Array.from(metric.props.options, item => item.value), ['tokens', 'tokens_cost', 'cost', 'none'])
+ assert.equal(metric.props.variant, 'pill'); assert.equal(metric.props.align, 'end')
  const card = findNode(tree, node => node.props.className === 'kode-settings-card')
  assert.equal(findNode(card, node => node === toggle), toggle)
  assert.equal(findNode(card, node => node === period), period)
@@ -2453,10 +2459,10 @@ test('interface settings toggle the device service directly and report save fail
  metric.props.onChange('tokens_cost'); assert.equal(received.tokenMetric, 'tokens_cost')
  period.props.onChange('follow'); assert.equal(received.tokenPeriod, 'follow')
  period.props.onChange('month'); assert.equal(received.tokenPeriod, 'month')
- toggle.props.onChange({ target: { checked: false } }); assert.equal(received.tokenIsland, false)
- tree = component(); assert.equal(findNode(tree, node => node.props.role === 'switch').props.checked, false)
+ toggle.props.onChange(false); assert.equal(received.tokenIsland, false)
+ tree = component(); assert.equal(findNode(tree, node => node.type === 'Switch').props.checked, false)
  service.update = () => { throw new Error('storage denied') }
- findNode(tree, node => node.props.role === 'switch').props.onChange({ target: { checked: true } })
+ findNode(tree, node => node.type === 'Switch').props.onChange(true)
  assert.match(error, /无法保存/); assert.equal(enabled, false)
 })
 
@@ -2511,11 +2517,11 @@ test('Kode configuration splits settings into six flat IA V2 sections with merge
   assert.equal(findNode(generalNotifTree, node => node.props?.className === 'kode-settings-card'), undefined, 'bare General rows avoid double card borders inside GeneralSection')
   assert.equal(findNode(generalNotifTree, node => node.type?.name === 'SettingsTitle'), undefined, 'GeneralSection owns the Notifications group heading')
   assert.match(visibleText(generalNotifTree), /系统通知.*会话完成.*等待操作.*子会话静默通知/s)
-  // Permission row CSS overrides follow generic .kode-integration-row and exclude permission strong from font-weight:400.
+  // Permission row CSS overrides follow generic .kode-integration-row and align General notification typography to 14px/22px primary.
   const genericRowIdx = source.indexOf('.kode-general-notifications>.kode-integration-row{')
   const permRowIdx = source.indexOf('.kode-settings-page .kode-notification-permission,.kode-general-notifications>.kode-notification-permission{')
-  assert.ok(genericRowIdx >= 0 && permRowIdx > genericRowIdx, 'permission row rule follows generic .kode-integration-row so gap/font-size/color are not overwritten')
-  assert.ok(source.includes('.kode-general-notifications>.kode-integration-row:not(.kode-notification-permission) strong{'), 'permission strong keeps font-weight:500')
+  assert.ok(genericRowIdx >= 0 && permRowIdx > genericRowIdx, 'permission row rule follows generic .kode-integration-row')
+  assert.ok(source.includes('.kode-general-notifications>.kode-integration-row strong{'), 'all General notification row titles share aligned 14px/22px typography')
 
   // Locale resolution: kode-sessions nav & section heading render Sessions & Worktrees while shared "会话" stays singular.
   const dicts = {}
@@ -4029,7 +4035,7 @@ test('U1: expanded panel details start at the title edge with a hairline, no fil
 })
 
 test('trimmed copy: plugin detail lists only declared content, one empty line, no repeated or ambient notes', () => {
-  const scope = { kodeT, React: { Fragment: 'fragment' }, Button: 'button', SelectField: 'select', transport: null, h: (type, props, ...children) => ({ type, props, children }) }
+  const scope = { kodeT, Switch: 'Switch', React: { Fragment: 'fragment' }, Button: 'button', SelectField: 'select', transport: null, h: (type, props, ...children) => ({ type, props, children }) }
   vm.runInNewContext(source.slice(source.indexOf('  const hubTargetNames'), source.indexOf('  function GoalSidebar')), scope)
   const note = pkg => {
     const tree = scope.SourcePreview({ source: { id: 's', targets: [], packages: [pkg], ...(pkg.unsynced ? {} : { updatedAt: 1 }) }, packagePath: 'p', onPackageChange: () => {}, host: 'local' })

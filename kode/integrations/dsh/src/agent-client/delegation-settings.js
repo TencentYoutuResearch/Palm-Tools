@@ -1052,12 +1052,11 @@
                   h('span', { className: 'kode-config-note' }, '低延迟执行档位（支持的模型生效）'),
                   typeof FastSwitch !== 'undefined' && FastSwitch
                     ? h(FastSwitch, { checked: fastEnabled, disabled: busy || !fastCap, onChange: (fast) => set({ fast }) })
-                    : h('input', {
-                      type: 'checkbox', role: 'switch', className: 'kode-del-switch',
-                      'aria-label': 'Fast',
-                      checked: fastEnabled,
+                    : h(Switch, {
+                      label: 'Fast',
+                      checked: Boolean(fastEnabled),
                       disabled: busy || !fastCap,
-                      onChange: (e) => set({ fast: e.target.checked }),
+                      onChange: (fast) => set({ fast }),
                     })))),
 
             // Extra Model Config Options (e.g. Cursor context window)
@@ -1087,23 +1086,29 @@
             h('span', null, '权限与嵌套上限（高级治理 · 可选）'),
             h(SettingsTag, { tone: govSummaryParts.length ? 'version' : 'kind' }, govSummaryText)),
           h('div', { className: 'kode-del-field-grid-4' },
-            h('label', { className: 'kode-field kode-del-field' },
-              h('span', null, '权限上限'),
-              h('select', {
-                value: draft.permissionCeiling, disabled: busy, 'aria-label': '权限上限',
-                onChange: (e) => set({ permissionCeiling: e.target.value }),
-              },
-                h('option', { value: '' }, '继承较严值'),
-                ...['plan', 'default', 'acceptEdits', 'bypassPermissions'].map(value => h('option', { key: value, value }, value)))),
-            h('label', { className: 'kode-field kode-del-field' },
-              h('span', null, '只读模式'),
-              h('select', {
-                value: draft.readOnly, disabled: busy, 'aria-label': '只读模式',
-                onChange: (e) => set({ readOnly: e.target.value }),
-              },
-                h('option', { value: '' }, '未设置'),
-                h('option', { value: 'true' }, '开启'),
-                h('option', { value: 'false' }, '关闭'))),
+            h(KodeSelect, {
+              className: 'kode-del-field',
+              label: '权限上限',
+              value: draft.permissionCeiling,
+              disabled: busy,
+              options: [
+                { value: '', label: '继承较严值' },
+                ...['plan', 'default', 'acceptEdits', 'bypassPermissions'].map(value => ({ value, label: value })),
+              ],
+              onChange: (permissionCeiling) => set({ permissionCeiling }),
+            }),
+            h(KodeSelect, {
+              className: 'kode-del-field',
+              label: '只读模式',
+              value: draft.readOnly,
+              disabled: busy,
+              options: [
+                { value: '', label: '未设置' },
+                { value: 'true', label: '开启' },
+                { value: 'false', label: '关闭' },
+              ],
+              onChange: (readOnly) => set({ readOnly }),
+            }),
             h('label', { className: 'kode-field kode-del-field' },
               h('span', null, '最大嵌套深度'),
               h('input', {
@@ -1138,8 +1143,8 @@
           h(Button, { variant: 'primary', type: 'submit', disabled: !canSave }, '保存职责'))))
   }
   function DelegationRoleToggle({ label, checked, disabled, onChange }) {
-    return h('label', { className: 'kode-package-toggle' },
-      h('input', { type: 'checkbox', role: 'switch', 'aria-label': label, checked, disabled, onChange: e => onChange(e.target.checked) }))
+    return h('div', { className: 'kode-package-toggle' },
+      h(Switch, { label: label || '', checked: Boolean(checked), disabled: Boolean(disabled), onChange: next => onChange(next) }))
   }
   function DelegationTriggerSettings({ slots, embedded = false }) {
     const DELEGATION_AUTO_SCOPES = [

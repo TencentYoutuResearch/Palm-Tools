@@ -688,6 +688,8 @@ test('Real behavior regression: BotsSidebarSection, PaSidebarCard, SessionStatus
       ...hooks,
       cordisKey,
       h: hooks.React.createElement,
+      kodeT: key => key,
+      Switch: 'Switch',
       SettingsTitle: 'SettingsTitle',
       IconGaugeOutlineRegular: 'IconGaugeOutlineRegular',
       SelectField: 'SelectField',
@@ -698,13 +700,13 @@ test('Real behavior regression: BotsSidebarSection, PaSidebarCard, SessionStatus
     hooks.runRender(() => InterfaceSettingsBody())
     hooks.runRender(() => InterfaceSettingsBody())
     assert.equal(svcA.stats().subscribes, 1, 'InterfaceSettingsBody subscribes once over Cordis proxies')
-    assert.equal(findElements(hooks.lastResult(), el => el.type === 'input')[0].props.checked, true)
+    assert.equal(findElements(hooks.lastResult(), el => el.type === 'Switch')[0].props.checked, true)
 
     currentSvc = createCordisProxyService(svcB, { layers: 2 })
     hooks.runRender(() => InterfaceSettingsBody())
     assert.equal(svcA.stats().active, 0, 'InterfaceSettingsBody unsubscribes A on A->B swap')
     assert.equal(svcB.stats().active, 1, 'InterfaceSettingsBody subscribes B on A->B swap')
-    assert.equal(findElements(hooks.lastResult(), el => el.type === 'input')[0].props.checked, false)
+    assert.equal(findElements(hooks.lastResult(), el => el.type === 'Switch')[0].props.checked, false)
 
     const beforeStaleA = hooks.stats().rerendersFromStore
     svcA.emit({ tokenIsland: false, tokenPeriod: 'all', tokenMetric: 'none' })
@@ -712,7 +714,7 @@ test('Real behavior regression: BotsSidebarSection, PaSidebarCard, SessionStatus
 
     svcB.emit({ tokenIsland: true, tokenPeriod: 'all', tokenMetric: 'tokens_cost' })
     assert.equal(hooks.stats().rerendersFromStore, beforeStaleA + 1)
-    assert.equal(findElements(hooks.lastResult(), el => el.type === 'input')[0].props.checked, true)
+    assert.equal(findElements(hooks.lastResult(), el => el.type === 'Switch')[0].props.checked, true)
     hooks.unmount()
   }
 
@@ -733,6 +735,9 @@ test('Real behavior regression: BotsSidebarSection, PaSidebarCard, SessionStatus
       ...hooks,
       cordisKey,
       h: hooks.React.createElement,
+      kodeT: key => key,
+      Switch: 'Switch',
+      Tag: 'Tag',
       SettingsTitle: 'SettingsTitle',
       SettingsTag: 'SettingsTag',
       IconInfoOutlineRegular: 'IconInfoOutlineRegular',
@@ -744,13 +749,13 @@ test('Real behavior regression: BotsSidebarSection, PaSidebarCard, SessionStatus
     hooks.runRender(() => NotificationSettingsBody())
     hooks.runRender(() => NotificationSettingsBody())
     assert.equal(svcA.stats().subscribes, 1, 'NotificationSettingsBody subscribes once over Cordis proxies')
-    assert.equal(findElements(hooks.lastResult(), el => el.type === 'SettingsTag')[0].children[0], '未允许')
+    assert.equal(findElements(hooks.lastResult(), el => el.type === 'Tag')[0].children[0], '未允许')
 
     currentSvc = createCordisProxyService(svcB, { layers: 2 })
     hooks.runRender(() => NotificationSettingsBody())
     assert.equal(svcA.stats().active, 0, 'NotificationSettingsBody unsubscribes A on A->B swap')
     assert.equal(svcB.stats().active, 1, 'NotificationSettingsBody subscribes B on A->B swap')
-    assert.equal(findElements(hooks.lastResult(), el => el.type === 'SettingsTag')[0].children[0], '已阻止')
+    assert.equal(findElements(hooks.lastResult(), el => el.type === 'Tag')[0].children[0], '已阻止')
 
     const beforeStaleA = hooks.stats().rerendersFromStore
     svcA.emit({ permission: 'granted', completed: true, waiting: true, silentSubsessions: true })
@@ -758,7 +763,7 @@ test('Real behavior regression: BotsSidebarSection, PaSidebarCard, SessionStatus
 
     svcB.emit({ permission: 'granted', completed: true, waiting: true, silentSubsessions: true })
     assert.equal(hooks.stats().rerendersFromStore, beforeStaleA + 1)
-    assert.equal(findElements(hooks.lastResult(), el => el.type === 'SettingsTag')[0].children[0], '已允许')
+    assert.equal(findElements(hooks.lastResult(), el => el.type === 'Tag')[0].children[0], '已允许')
     hooks.unmount()
   }
 })

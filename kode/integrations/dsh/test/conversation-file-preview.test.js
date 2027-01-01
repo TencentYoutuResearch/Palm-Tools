@@ -437,9 +437,9 @@ test('ConversationFilePreview and ConversationDirectoryPreview render unified .k
 
   for (const cssSource of [stylesSource, source]) {
     assert.match(cssSource, /\.kode-preview button,\.kode-preview-actions a\{[^}]*box-sizing:border-box;[^}]*min-height:26px;margin:0;padding:2px 7px;/)
-    assert.match(cssSource, /\.kode-preview-actions :is\(button,a\)\{flex:none;height:26px;line-height:1;white-space:nowrap;border-color:var\(--dsw-alias-border-l,var\(--dsw-alias-border-l2\)\)\}/)
+    assert.match(cssSource, /\.kode-preview-actions :is\(button,a\)\{flex:none;height:26px;line-height:1;white-space:nowrap;border-color:var\(--dsw-alias-border-l2\)\}/)
     assert.match(cssSource, /\.kode-preview :is\(button,a\):hover\{background:var\(--dsw-alias-interactive-bg-hover\);color:inherit;text-decoration:none\}/)
-    assert.match(cssSource, /\.kode-preview :is\(button,a,input\):focus-visible\{outline:var\(--dsw-focus-ring-width,2px\) solid var\(--dsw-focus-ring-color,var\(--dsw-alias-accent-primary,var\(--dsw-alias-state-business-primary,#3d6ff5\)\)\);outline-offset:1px\}/)
+    assert.match(cssSource, /\.kode-preview :is\(button,a,input\):focus-visible\{outline:var\(--dsw-focus-ring-width,2px\) solid var\(--dsw-focus-ring-color,var\(--dsw-alias-state-business-primary,#3d6ff5\)\);outline-offset:1px\}/)
   }
 })
 

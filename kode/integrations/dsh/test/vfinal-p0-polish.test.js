@@ -434,7 +434,7 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
         assert.equal(snap.globalRail.width, 220, `${tag}: global settings rail retains 220px width`)
         assert.equal(snap.globalRail.borderRightWidth, 1, `${tag}: global settings rail has crisp right hairline`)
         assert.equal(snap.globalHeader.borderBottomWidth, 1, `${tag}: global settings header has crisp bottom hairline`)
-        assert.match(snap.globalRailActive.boxShadow, /inset/, `${tag}: active rail item shows left accent bar`)
+        assert.equal(snap.globalRailActive.boxShadow, 'none', `${tag}: active rail item drops 2px blue accent bar to match upstream DSH nav`)
 
         // 3. Typography (14/24 standard prose, compact excluded, 12/19 code default) & 36px form controls
         assert.equal(snap.prose.fontSize, '14px', `${tag}: body prose is 14px`)
