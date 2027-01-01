@@ -71,9 +71,22 @@
     return h(SettingsTag, { tone: short ? 'version' : 'kind' }, short || kind)
   }
   const PANEL_SESSION_DEFAULT_VISIBLE_LIMIT = 3
-  const panelSessionStateRanks = { awaiting: 0, failed: 1, running: 2, delegating: 2, done: 3 }
-  const panelSessionActiveStates = new Set(['awaiting', 'failed', 'running', 'delegating'])
-  function resolvePanelSessionRowState(row, { directory, statuses, byId, getId = item => item?.id, hostSessions } = {}) {
+  const panelSessionStateRanks = { awaiting: 0, stalled: 1, running: 2, delegating: 2, done: 3 }
+  const panelSessionActiveStates = new Set(['awaiting', 'stalled', 'running', 'delegating'])
+  function isPanelSessionRowQueueStalled(row, { directory, statuses, byId, getId = item => item?.id, hostSessions, treeLinks } = {}) {
+    if (row?.queue_stalled) return true
+    const host = directory?.current ?? 'local'
+    const sessions = hostSessions !== undefined ? hostSessions : directory?.hosts?.find?.(item => item.id === host)?.sessions
+    const id = getId(row)
+    if (sessions?.find?.(item => item.id === id)?.queue_stalled) return true
+    if (host !== 'local') return false
+    if (statuses?.get?.(id)?.queue_stalled || byId?.[id]?.queue_stalled) return true
+    const links = treeLinks !== undefined
+      ? treeLinks
+      : (typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : undefined)
+    return Boolean(links?.find?.(item => item?.child === id)?.queue_stalled)
+  }
+  function resolvePanelSessionRowState(row, { directory, statuses, byId, getId = item => item?.id, hostSessions, treeLinks } = {}) {
     if (typeof panelAvatarState !== 'function') return 'idle'
     const host = directory?.current ?? 'local'
     const sessions = hostSessions !== undefined ? hostSessions : directory?.hosts?.find?.(item => item.id === host)?.sessions
@@ -81,17 +94,26 @@
     const directoryRow = sessions?.find?.(item => item.id === id)
     const catalogRow = host === 'local' ? byId?.[id] : undefined
     const status = host === 'local' ? statuses?.get?.(id) : undefined
-    return panelAvatarState(row?.status, {
+    const state = panelAvatarState(row?.status, {
       pending: status?.pendingInteraction ?? catalogRow?.pendingInteraction ?? directoryRow?.pendingInteraction,
       running: status?.running ?? catalogRow?.running ?? directoryRow?.running,
       unread: status?.completionUnread,
     })
+    if ((state === 'idle' || state === 'done') && isPanelSessionRowQueueStalled(row, { directory, statuses, byId, getId, hostSessions: sessions, treeLinks })) {
+      return 'failed'
+    }
+    return state
+  }
+  function resolvePanelSessionPriorityState(row, options = {}) {
+    const state = resolvePanelSessionRowState(row, options)
+    return state === 'failed' && isPanelSessionRowQueueStalled(row, options) ? 'stalled' : state
   }
   function sortPanelSessionRows(rows, { directory, statuses, byId, getId = row => row?.id } = {}) {
     if (!Array.isArray(rows) || rows.length < 2 || typeof panelAvatarState !== 'function') return rows
     const host = directory?.current ?? 'local'
     const hostSessions = directory?.hosts?.find?.(item => item.id === host)?.sessions
-    const rankOf = row => panelSessionStateRanks[resolvePanelSessionRowState(row, { directory, statuses, byId, getId, hostSessions })] ?? 4
+    const treeLinks = host === 'local' && typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : undefined
+    const rankOf = row => panelSessionStateRanks[resolvePanelSessionPriorityState(row, { directory, statuses, byId, getId, hostSessions, treeLinks })] ?? 4
     return rows
       .map((row, index) => ({ row, rank: rankOf(row), index }))
       .sort((a, b) => a.rank - b.rank || a.index - b.index)
@@ -101,9 +123,10 @@
     if (!Array.isArray(rows) || !rows.length || typeof panelAvatarState !== 'function') return defaultVisibleLimit
     const host = directory?.current ?? 'local'
     const hostSessions = directory?.hosts?.find?.(item => item.id === host)?.sessions
+    const treeLinks = host === 'local' && typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : undefined
     let activeCount = 0
     for (const row of rows) {
-      if (panelSessionActiveStates.has(resolvePanelSessionRowState(row, { directory, statuses, byId, getId, hostSessions }))) activeCount++
+      if (panelSessionActiveStates.has(resolvePanelSessionPriorityState(row, { directory, statuses, byId, getId, hostSessions, treeLinks }))) activeCount++
     }
     return Math.max(defaultVisibleLimit, activeCount)
   }

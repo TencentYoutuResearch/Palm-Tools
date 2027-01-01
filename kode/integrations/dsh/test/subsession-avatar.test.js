@@ -258,7 +258,8 @@ test('AgentAvatar falls back from broken avatar.url to built-in CLI type icon be
   assert.match(source, /directoryRow\?\.agent\?\.avatar\?\.id \? \{ avatar: directoryRow\.agent\.avatar \} : \{\}/)
 })
 
-test('BotSessionsSection, SessionChildSessionsSection and NativeSubagentRows prioritize awaiting -> failed -> running/delegating -> done -> idle while preserving in-bucket order', () => {
+test('BotSessionsSection, SessionChildSessionsSection and NativeSubagentRows prioritize awaiting -> queue_stalled failed -> running/delegating -> done -> idle & historical failed while preserving in-bucket order', () => {
+  const stalledPayload = { since: 100, attempts: 2, error: 'backend timeout' }
   const directory = {
     current: 'local',
     hosts: [{
@@ -280,8 +281,8 @@ test('BotSessionsSection, SessionChildSessionsSection and NativeSubagentRows pri
     'b-run-cat': { running: true },
     'c-run-cat': { running: true },
   }
-  // First 3 bot subtasks are newer idle rows (plus a stale busy row downgraded by live running=false);
-  // active, failed, delegating and unread-done rows sit further down in updated_at order.
+  // Newer idle rows + historical parked/cold failed rows (without queue_stalled) must stay unpinned in updated_at order,
+  // while awaiting, actionable queue_stalled failed, running/delegating and unread-done rows sort to the top.
   const botSessions = [
     { id: 'partner', kind: 'main' },
     { id: 'b-idle-1', kind: 'subtask', status: 'idle', title: 'Idle 1', updated_at: 900 },
@@ -293,15 +294,20 @@ test('BotSessionsSection, SessionChildSessionsSection and NativeSubagentRows pri
     { id: 'b-delegating', kind: 'subtask', status: 'delegating', title: 'Delegating', updated_at: 660 },
     { id: 'b-run-dir', kind: 'subtask', status: 'idle', title: 'Run Dir', updated_at: 650 },
     { id: 'b-run-cat', kind: 'subtask', status: 'idle', title: 'Run Cat', updated_at: 640 },
-    { id: 'b-failed-1', kind: 'subtask', status: 'failed', title: 'Failed 1', updated_at: 550 },
-    { id: 'b-failed-2', kind: 'subtask', status: 'error', title: 'Failed 2', updated_at: 540 },
+    { id: 'b-stalled-1', kind: 'subtask', status: 'failed', queue_stalled: stalledPayload, title: 'Stalled 1', updated_at: 580 },
+    { id: 'b-stalled-tree', kind: 'subtask', status: 'idle', title: 'Stalled Via Tree', updated_at: 570 },
+    { id: 'b-failed-1', kind: 'subtask', status: 'failed', title: 'Historical Failed 1', updated_at: 550 },
+    { id: 'b-failed-2', kind: 'subtask', status: 'error', title: 'Historical Failed 2', updated_at: 540 },
+    { id: 'b-failed-3', kind: 'subtask', status: 'failed', title: 'Historical Failed 3', updated_at: 530 },
+    { id: 'b-failed-4', kind: 'subtask', status: 'failed', title: 'Historical Failed 4', updated_at: 520 },
     { id: 'b-await-1', kind: 'subtask', status: 'waiting', title: 'Await 1', updated_at: 450 },
     { id: 'b-await-live', kind: 'subtask', status: 'idle', title: 'Await Live', updated_at: 440 },
   ]
   const roster = { bots: [{ id: 'owner', main_session_id: 'partner', sessions: botSessions }] }
 
-  // Nearest 3 direct children are all idle; deeper siblings and grandchildren carry active/failed/done states.
+  // Nearest 3 direct children are idle; deeper siblings and grandchildren carry active, queue_stalled, historical failed and done states.
   const links = [
+    { parent: 'partner', child: 'b-stalled-tree', kind: 'subtask', status: 'failed', queue_stalled: stalledPayload, title: 'Stalled Via Tree' },
     { parent: 'ordinary', child: 'c-idle-1', kind: 'helper', status: 'idle', title: 'Child Idle 1' },
     { parent: 'ordinary', child: 'c-idle-2', kind: 'helper', status: 'idle', title: 'Child Idle 2' },
     { parent: 'ordinary', child: 'c-idle-3', kind: 'helper', status: 'cancelled', title: 'Child Idle 3' },
@@ -310,8 +316,12 @@ test('BotSessionsSection, SessionChildSessionsSection and NativeSubagentRows pri
     { parent: 'c-idle-1', child: 'c-delegating', kind: 'helper', status: 'delegating', title: 'Grandchild Delegating' },
     { parent: 'c-idle-1', child: 'c-run-dir', kind: 'helper', status: 'idle', title: 'Grandchild Run Dir' },
     { parent: 'c-idle-2', child: 'c-unread-done', kind: 'helper', status: 'idle', title: 'Grandchild Unread Done' },
+    { parent: 'c-idle-2', child: 'c-stalled-1', kind: 'helper', status: 'failed', queue_stalled: stalledPayload, title: 'Grandchild Stalled 1' },
+    { parent: 'c-idle-2', child: 'c-stalled-2', kind: 'helper', status: 'idle', queue_stalled: stalledPayload, title: 'Grandchild Stalled 2' },
     { parent: 'c-idle-2', child: 'c-failed-1', kind: 'helper', status: 'failed', title: 'Grandchild Failed 1' },
     { parent: 'c-idle-3', child: 'c-failed-2', kind: 'helper', status: 'error', title: 'Grandchild Failed 2' },
+    { parent: 'c-idle-3', child: 'c-failed-3', kind: 'helper', status: 'failed', title: 'Grandchild Failed 3' },
+    { parent: 'c-idle-3', child: 'c-failed-4', kind: 'helper', status: 'failed', title: 'Grandchild Failed 4' },
     { parent: 'c-idle-3', child: 'c-await-live', kind: 'helper', status: 'idle', title: 'Grandchild Await Live' },
     { parent: 'c-idle-3', child: 'c-await-2', kind: 'helper', status: 'needs_user', title: 'Grandchild Await 2' },
     { parent: 'c-idle-3', child: 'c-idle-grand', kind: 'helper', status: 'idle', title: 'Grandchild Idle' },
@@ -323,6 +333,7 @@ test('BotSessionsSection, SessionChildSessionsSection and NativeSubagentRows pri
     React: { Fragment: 'fragment' },
     useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
     cardKey: id => id,
+    sessionTreeStore: { links },
     useSessionCatalog: () => catalog,
     useSessionTreeLinks: () => links,
     botOfSession: (data, id) => data?.bots?.find(bot => bot.main_session_id === id || bot.sessions.some(row => row.id === id)),
@@ -337,25 +348,26 @@ test('BotSessionsSection, SessionChildSessionsSection and NativeSubagentRows pri
   vm.runInNewContext(source.slice(source.indexOf('  function BotSessionsSection('), source.indexOf('  function useSessionTreeLinks(')), scope)
   vm.runInNewContext(source.slice(source.indexOf('  const sessionRowTitle ='), source.indexOf('  function SessionParentSection(')), scope)
 
-  // 1. BotSessionsSection: full priority order + in-bucket updated_at stability + all 7 active (awaiting/failed/running/delegating) rows uncollapsed while done/idle stay folded
+  // 1. BotSessionsSection: full priority order + in-bucket updated_at stability + only 7 actionable/active rows uncollapsed while historical failed & done/idle stay folded
   const botSection = scope.BotSessionsSection({ sessionId: 'partner', renderFactorySlot: () => 'fold' })
   assert.equal(botSection.props.visibleLimit, 7)
   assert.deepEqual(Array.from(botSection.props.rows, row => row.id), [
     'b-await-1', 'b-await-live',
-    'b-failed-1', 'b-failed-2',
+    'b-stalled-1', 'b-stalled-tree',
     'b-delegating', 'b-run-dir', 'b-run-cat',
     'b-unread-done', 'b-completed',
     'b-idle-1', 'b-idle-2', 'b-idle-3', 'b-stale-busy',
+    'b-failed-1', 'b-failed-2', 'b-failed-3', 'b-failed-4',
   ])
   const collapsedBotList = botSection.type(botSection.props)
   const visibleBotIds = Array.from(collapsedBotList.children[0], el => el.props.key)
   assert.deepEqual(visibleBotIds, [
     'b-await-1', 'b-await-live',
-    'b-failed-1', 'b-failed-2',
+    'b-stalled-1', 'b-stalled-tree',
     'b-delegating', 'b-run-dir', 'b-run-cat',
   ])
 
-  // Even a single unread-done subtask jumps ahead of 3 newer idle subtasks into the collapsed top-3 view.
+  // Even a single unread-done subtask jumps ahead of 3 newer idle subtasks and old historical failed subtasks into the collapsed top-3 view.
   const singleDoneRoster = {
     bots: [{
       id: 'owner',
@@ -365,6 +377,7 @@ test('BotSessionsSection, SessionChildSessionsSection and NativeSubagentRows pri
         { id: 'b-idle-1', kind: 'subtask', status: 'idle', updated_at: 900 },
         { id: 'b-idle-2', kind: 'subtask', status: 'idle', updated_at: 890 },
         { id: 'b-idle-3', kind: 'subtask', status: 'idle', updated_at: 880 },
+        { id: 'b-old-failed', kind: 'subtask', status: 'failed', updated_at: 200 },
         { id: 'b-unread-done', kind: 'subtask', status: 'idle', updated_at: 100 },
       ],
     }],
@@ -375,30 +388,31 @@ test('BotSessionsSection, SessionChildSessionsSection and NativeSubagentRows pri
   assert.equal(singleDoneList.props.visibleLimit, 3)
   assert.deepEqual(Array.from(singleDoneList.props.rows.slice(0, singleDoneList.props.visibleLimit), row => row.id), ['b-unread-done', 'b-idle-1', 'b-idle-2'])
 
-  // 2. SessionChildSessionsSection: full priority order + nearest-first tree stability + all 7 active rows uncollapsed while done/idle stay folded
+  // 2. SessionChildSessionsSection: full priority order + nearest-first tree stability + only 7 actionable/active rows uncollapsed while historical failed & done/idle stay folded
   const childSection = scope.SessionChildSessionsSection({ sessionId: 'ordinary', renderFactorySlot: () => 'fold' })
   assert.equal(childSection.props.visibleLimit, 7)
   assert.deepEqual(Array.from(childSection.props.rows, row => row.child), [
     'c-await-live', 'c-await-2',
-    'c-failed-1', 'c-failed-2',
+    'c-stalled-1', 'c-stalled-2',
     'c-run-cat', 'c-delegating', 'c-run-dir',
     'c-done-1', 'c-unread-done',
-    'c-idle-1', 'c-idle-2', 'c-idle-3', 'c-idle-grand',
+    'c-idle-1', 'c-idle-2', 'c-idle-3',
+    'c-failed-1', 'c-failed-2', 'c-failed-3', 'c-failed-4', 'c-idle-grand',
   ])
   const collapsedChildList = childSection.type(childSection.props)
   const visibleChildIds = Array.from(collapsedChildList.children[0], el => el.props.key)
   assert.deepEqual(visibleChildIds, [
     'c-await-live', 'c-await-2',
-    'c-failed-1', 'c-failed-2',
+    'c-stalled-1', 'c-stalled-2',
     'c-run-cat', 'c-delegating', 'c-run-dir',
   ])
 
-  // Remote host does not leak local statuses/catalog into sortPanelSessionRows.
+  // Remote host does not leak local statuses/catalog/sessionTreeStore into sortPanelSessionRows.
   const remoteSorted = scope.sortPanelSessionRows(
-    [{ id: 'b-idle-1', status: 'idle' }, { id: 'b-await-live', status: 'idle' }, { id: 'r-run', status: 'idle' }],
+    [{ id: 'b-idle-1', status: 'idle' }, { id: 'b-stalled-tree', status: 'failed' }, { id: 'b-await-live', status: 'idle' }, { id: 'r-run', status: 'idle' }],
     { directory: { current: 'ssh/remote', hosts: [{ id: 'ssh/remote', sessions: [{ id: 'r-run', running: true }] }] }, statuses, byId: catalog },
   )
-  assert.deepEqual(Array.from(remoteSorted, row => row.id), ['r-run', 'b-idle-1', 'b-await-live'])
+  assert.deepEqual(Array.from(remoteSorted, row => row.id), ['r-run', 'b-idle-1', 'b-stalled-tree', 'b-await-live'])
 
   // Minimal VM slice without useWorkspaceDirectory / useSessionStatuses / useSessionCatalog / panelAvatarState stays safe.
   const minimalScope = {
@@ -407,7 +421,7 @@ test('BotSessionsSection, SessionChildSessionsSection and NativeSubagentRows pri
     botOfSession: (data, id) => data?.bots?.find(b => b.main_session_id === id),
   }
   vm.runInNewContext(source.slice(source.indexOf('  function BotSessionsSection('), source.indexOf('  function useSessionTreeLinks(')), minimalScope)
-  assert.equal(minimalScope.BotSessionsSection({ sessionId: 'partner' }).props.rows.length, 4)
+  assert.equal(minimalScope.BotSessionsSection({ sessionId: 'partner' }).props.rows.length, 5)
 
   // 3. NativeSubagentRows: awaiting (0) -> failed (1) -> running (2) -> completed (3) -> others (4), keeping newest-first order per bucket
   const nativeState = {
@@ -438,4 +452,62 @@ test('BotSessionsSection, SessionChildSessionsSection and NativeSubagentRows pri
   const disclosureTree = nativeSection.type(nativeSection.props)
   const collapsedNativeList = disclosureTree.type(disclosureTree.props)
   assert.deepEqual(Array.from(collapsedNativeList.children[0], el => el.props.key), ['n-await-newer', 'n-await-older', 'n-fail-newer'])
+})
+
+test('historical parked/cold failed rows do not pin ahead of running/delegating or blow past 3 rows, while queue_stalled failed pins below awaiting and expands visibleLimit', () => {
+  const scope = panelScope()
+  const stalled = { since: 200, attempts: 3, error: 'rate limited' }
+
+  // 1. Multiple historical ordinary failed rows + running/delegating:
+  //    running/delegating sort ahead of historical failed, visibleLimit stays capped at 3,
+  //    and any historical failed row naturally within the first 3 rows still renders the 报错 tag.
+  const historyPlusActive = [
+    { id: 'hist-fail-1', kind: 'subtask', status: 'failed', model: 'gpt-5.4' },
+    { id: 'hist-fail-2', kind: 'subtask', status: 'error', model: 'gpt-5.4' },
+    { id: 'hist-fail-3', kind: 'subtask', status: 'failed', model: 'gpt-5.4' },
+    { id: 'hist-fail-4', kind: 'subtask', status: 'failed', model: 'gpt-5.4' },
+    { id: 'hist-fail-5', kind: 'subtask', status: 'failed', model: 'gpt-5.4' },
+    { id: 'live-run', kind: 'subtask', status: 'busy', model: 'gpt-5.4' },
+    { id: 'live-delegating', kind: 'subtask', status: 'delegating', model: 'gpt-5.4' },
+  ]
+  const sorted1 = scope.sortPanelSessionRows(historyPlusActive)
+  assert.deepEqual(Array.from(sorted1, row => row.id), [
+    'live-run', 'live-delegating',
+    'hist-fail-1', 'hist-fail-2', 'hist-fail-3', 'hist-fail-4', 'hist-fail-5',
+  ])
+  assert.equal(scope.panelSessionVisibleLimit(sorted1), 3, '5 historical failed rows must not breach default visibleLimit=3')
+  const thirdVisibleRow = renderRow(scope, { row: sorted1[2], title: 'Recent Failed', kind: '子任务' })
+  assert.equal(avatarOf(thirdVisibleRow).props.status, 'failed')
+  assert.deepEqual(tagText(thirdVisibleRow), { tone: 'error', text: '报错' })
+
+  // 2. Actionable failed rows carrying queue_stalled still pin ahead of running/delegating and expand visibleLimit > 3.
+  const withStalled = [
+    ...historyPlusActive,
+    { id: 'stalled-row', kind: 'subtask', status: 'failed', queue_stalled: stalled },
+    { id: 'stalled-cat', kind: 'subtask', status: 'idle' },
+  ]
+  const byId = { 'stalled-cat': { queue_stalled: stalled } }
+  const sorted2 = scope.sortPanelSessionRows(withStalled, { byId })
+  assert.deepEqual(Array.from(sorted2.slice(0, 4), row => row.id), [
+    'stalled-row', 'stalled-cat', 'live-run', 'live-delegating',
+  ])
+  assert.equal(scope.panelSessionVisibleLimit(sorted2, { byId }), 4, '2 queue_stalled + 2 running/delegating expand visibleLimit to 4 while 5 historical failed stay folded')
+
+  // 3. awaiting always takes top priority (rank 0), ahead of queue_stalled failed, running/delegating, done, and historical failed.
+  const withAwaiting = [
+    ...withStalled,
+    { id: 'done-row', kind: 'subtask', status: 'completed' },
+    { id: 'await-row', kind: 'subtask', status: 'waiting' },
+    { id: 'await-stalled', kind: 'subtask', status: 'failed', queue_stalled: stalled },
+  ]
+  const statuses = new Map([['await-stalled', { pendingInteraction: { kind: 'approval' } }]])
+  const sorted3 = scope.sortPanelSessionRows(withAwaiting, { byId, statuses })
+  assert.deepEqual(Array.from(sorted3, row => row.id), [
+    'await-row', 'await-stalled',
+    'stalled-row', 'stalled-cat',
+    'live-run', 'live-delegating',
+    'done-row',
+    'hist-fail-1', 'hist-fail-2', 'hist-fail-3', 'hist-fail-4', 'hist-fail-5',
+  ])
+  assert.equal(scope.panelSessionVisibleLimit(sorted3, { byId, statuses }), 6)
 })
