@@ -421,6 +421,16 @@ test('Headless Chrome: General Settings 6 groups & DSH/Kode controls glass compa
                         <span id="tag-danger" class="MLzEtG_tag" data-tone="danger">已阻止</span>
                       </strong>
                       <span id="notif-desc" class="kode-config-note kode-setting-row-desc">后台会话完成或等待操作时提醒你</span>
+                      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px">
+                        <span id="ktag-custom" class="kode-settings-tag" data-tone="custom">自定义</span>
+                        <span id="ktag-info" class="kode-settings-tag" data-tone="info">内置</span>
+                        <span id="ktag-update" class="kode-settings-tag" data-tone="update">v1.2.3</span>
+                        <span id="ktag-error" class="kode-settings-tag" data-tone="error">不可用</span>
+                        <span id="ktag-success" class="kode-settings-tag" data-tone="success">已就绪</span>
+                        <span id="ktag-warning" class="kode-settings-tag" data-tone="warning">需修复</span>
+                        <span id="ktag-kind" class="kode-settings-tag" data-tone="kind">CLI</span>
+                        <span id="ktag-version" class="kode-settings-tag" data-tone="version">0.12.4</span>
+                      </div>
                     </span>
                   </div>
                 </div>
@@ -623,6 +633,7 @@ test('Headless Chrome: General Settings 6 groups & DSH/Kode controls glass compa
         'font-stepper', 'font-input-wrap', 'font-input', 'pref-desc', 'notif-title', 'notif-desc',
         'sw-off', 'sw-off-thumb', 'sw-on', 'sw-on-thumb', 'sw-disabled',
         'btn-outline', 'tag-neutral', 'tag-success', 'tag-info', 'tag-warning', 'tag-danger',
+        'ktag-custom', 'ktag-info', 'ktag-update', 'ktag-error', 'ktag-success', 'ktag-warning', 'ktag-kind', 'ktag-version',
         'seg-ctrl', 'seg-ctrl-ind', 'seg-ctrl-active', 'seg-ctrl-idle',
         'seg-tabs', 'seg-tabs-ind', 'seg-tabs-active', 'seg-tabs-idle',
         'pill-idle', 'pill-active', 'kode-ta', 'agent-subpanel',
@@ -709,8 +720,11 @@ test('Headless Chrome: General Settings 6 groups & DSH/Kode controls glass compa
           assert.ok(snap[textId].worstContrast >= 4.5, `${tag} ${textId}: contrast >= 4.5:1 over worst wallpaper (got ${snap[textId].worstContrast})`)
         }
 
-        // <Tag> across all 5 tones: WCAG AA >= 4.5:1 on glass!
-        for (const tagId of ['tag-neutral', 'tag-success', 'tag-info', 'tag-warning', 'tag-danger']) {
+        // <Tag> & Kode .kode-settings-tag across all tones: WCAG AA >= 4.5:1 on glass!
+        for (const tagId of [
+          'tag-neutral', 'tag-success', 'tag-info', 'tag-warning', 'tag-danger',
+          'ktag-custom', 'ktag-info', 'ktag-update', 'ktag-error', 'ktag-success', 'ktag-warning', 'ktag-kind', 'ktag-version',
+        ]) {
           assert.ok(snap[tagId].worstContrast >= 4.5, `${tag} ${tagId}: contrast >= 4.5:1 over worst wallpaper (got ${snap[tagId].worstContrast}, fg=${snap[tagId].fg})`)
         }
 
@@ -721,13 +735,14 @@ test('Headless Chrome: General Settings 6 groups & DSH/Kode controls glass compa
       }
     }
 
-    // 2. Dynamic video wallpaper: snapshot & fallback modes across Light & Dark themes
-    // Use worst-case video wallpaper frames (#ffffff pure white for dark theme, #000000 pure black for light theme)
-    // and verify BOTH gradient-aware computed composite AND real rendered PNG screenshot pixels >= 4.5:1!
+    // 2. Worst-case wallpaper frame real PNG pixel verification across static, motion-snapshot & motion-fallback
+    // (#ffffff pure white for dark theme, #000000 pure black for light theme)
+    // Verifies BOTH gradient-aware computed composite AND real rendered PNG screenshot pixels >= 4.5:1!
     const motionTextIds = [
       'rail-active', 'lang-selector', 'pref-selector', 'channel-selector', 'kode-pill-select',
       'pref-desc', 'notif-title', 'notif-desc', 'btn-outline',
       'tag-neutral', 'tag-success', 'tag-info', 'tag-warning', 'tag-danger',
+      'ktag-custom', 'ktag-info', 'ktag-update', 'ktag-error', 'ktag-success', 'ktag-warning', 'ktag-kind', 'ktag-version',
       'seg-ctrl-active', 'seg-ctrl-idle', 'seg-tabs-active', 'seg-tabs-idle',
       'pill-idle', 'pill-active', 'theme-cube', 'theme-cube-selected',
       'font-stepper', 'font-input', 'kode-ta', 'inner-popover-title',
@@ -737,11 +752,16 @@ test('Headless Chrome: General Settings 6 groups & DSH/Kode controls glass compa
       const worstHex = theme === 'dark' ? '#ffffff' : '#000000'
       const cap = await ev(`window.__captureColor(${JSON.stringify(worstHex)})`)
       assert.equal(cap.ok, true, `${theme}: pre-blurred worst-case (${worstHex}) poster snapshot capture succeeds`)
-      for (const mode of ['snapshot', 'fallback']) {
+      for (const mode of ['static', 'snapshot', 'fallback']) {
         await ev(`(() => {
           document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'})
-          document.body.setAttribute('data-kode-scene-motion', '')
-          document.body.setAttribute('data-kode-scene-glass', ${JSON.stringify(mode)})
+          if (${mode === 'static'}) {
+            document.body.removeAttribute('data-kode-scene-motion')
+            document.body.removeAttribute('data-kode-scene-glass')
+          } else {
+            document.body.setAttribute('data-kode-scene-motion', '')
+            document.body.setAttribute('data-kode-scene-glass', ${JSON.stringify(mode)})
+          }
           const bg = document.getElementById('scene-bg')
           bg.className = ''
           bg.style.background = ${JSON.stringify(worstHex)}
@@ -749,18 +769,20 @@ test('Headless Chrome: General Settings 6 groups & DSH/Kode controls glass compa
         })()`)
         await ev('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
         const snap = await ev(inspectScript)
-        const tag = `${theme}/motion-${mode}`
+        const tag = mode === 'static' ? `${theme}/static-worst` : `${theme}/motion-${mode}`
 
-        assert.equal(snap['settings-panel'].blur, 'none', `${tag}: settings-panel disables live GPU blur`)
-        assert.equal(snap['portal-menu-mat'].blur, 'none', `${tag}: portal-menu .material disables live GPU blur`)
-        assert.equal(snap['inner-popover'].blur, 'none', `${tag}: inner-popover disables live GPU blur`)
-        if (mode === 'snapshot') {
-          assert.match(snap['settings-panel'].img, /blob:/, `${tag}: settings-panel receives pre-blurred poster slice`)
-          assert.match(snap['portal-menu-mat'].img, /blob:/, `${tag}: portal-menu .material receives pre-blurred poster slice`)
-        } else {
-          assert.equal(snap['settings-panel'].img, 'none', `${tag}: settings-panel fallback clears poster image`)
-          assert.ok(snap['settings-panel'].bgAlpha >= 0.90, `${tag}: settings-panel fallback uses opaque-grade frost (got ${snap['settings-panel'].bg})`)
-          assert.ok(snap['portal-menu-mat'].bgAlpha >= 0.90, `${tag}: portal-menu fallback uses opaque-grade frost (got ${snap['portal-menu-mat'].bg})`)
+        if (mode !== 'static') {
+          assert.equal(snap['settings-panel'].blur, 'none', `${tag}: settings-panel disables live GPU blur`)
+          assert.equal(snap['portal-menu-mat'].blur, 'none', `${tag}: portal-menu .material disables live GPU blur`)
+          assert.equal(snap['inner-popover'].blur, 'none', `${tag}: inner-popover disables live GPU blur`)
+          if (mode === 'snapshot') {
+            assert.match(snap['settings-panel'].img, /blob:/, `${tag}: settings-panel receives pre-blurred poster slice`)
+            assert.match(snap['portal-menu-mat'].img, /blob:/, `${tag}: portal-menu .material receives pre-blurred poster slice`)
+          } else {
+            assert.equal(snap['settings-panel'].img, 'none', `${tag}: settings-panel fallback clears poster image`)
+            assert.ok(snap['settings-panel'].bgAlpha >= 0.90, `${tag}: settings-panel fallback uses opaque-grade frost (got ${snap['settings-panel'].bg})`)
+            assert.ok(snap['portal-menu-mat'].bgAlpha >= 0.90, `${tag}: portal-menu fallback uses opaque-grade frost (got ${snap['portal-menu-mat'].bg})`)
+          }
         }
 
         // Capture real composited background PNG (text transparent so glyphs never skew pixel sampling)
@@ -819,6 +841,7 @@ test('Headless Chrome: General Settings 6 groups & DSH/Kode controls glass compa
           'seg-ctrl', 'seg-ctrl-ind', 'seg-tabs', 'seg-tabs-ind',
           'font-input-wrap', 'kode-ta', 'pill-idle', 'btn-outline', 'theme-cube', 'font-stepper',
           'tag-neutral', 'tag-success', 'tag-info', 'tag-warning', 'tag-danger',
+          'ktag-custom', 'ktag-info', 'ktag-update', 'ktag-error', 'ktag-success', 'ktag-warning', 'ktag-version',
           'agent-subpanel', 'inner-popover', 'portal-menu-mat',
         ]
         for (const id of solidIds) {
