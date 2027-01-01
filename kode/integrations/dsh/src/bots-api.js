@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { appendPluginRecord } from './session-store-compat.js'
 import { realpathSync, statSync } from 'node:fs'
 import { controllerOwner, getCachedSessionList, invalidateSessionList, readSessionList, readSessionListSnapshot, sessionListRevision } from './session-list-read.js'
@@ -53,6 +54,9 @@ const WATCH_ACTIONS = ['watch_upsert', 'watch_toggle', 'watch_delete', 'watch_ru
 const TEMPLATES = new URL('../assets/bot-templates.json', import.meta.url)
 const BUILDER_SKILL = new URL('../assets/skills/kode-bot-builder/SKILL.md', import.meta.url)
 // Fields accepted by the Rust Bot record.
+const DYNAMIC_TTL_MS = 1500
+const APPEARANCE_FIELDS = new Set(['avatar', 'banner', 'tagline', 'created_at', 'updated_at'])
+const botBehavior = bot => Object.fromEntries(Object.entries(storedBot(bot)).filter(([key]) => !APPEARANCE_FIELDS.has(key)))
 const BOT_FIELDS = [
   'id', 'name', 'avatar', 'banner', 'persona', 'tagline', 'skills', 'template',
   'outbound', 'backend_key', 'model', 'reasoning_effort', 'permission_ceiling', 'default_cwd',
@@ -441,7 +445,7 @@ export async function launchBot(ctx, roster, bot, { task, workspace, permission,
 async function liveMainRow(ctx, bot, roster, { includeArchived = false } = {}) {
   const runtime = ctx.get('kodeAgents'), controller = ctx.get('sessionController')
   if (!mainAliases(roster, runtime, bot).length || !controller) return null
-  const sessions = (await readSessionList(controller, undefined, { source: 'partners:live-main' }))?.items ?? []
+  const sessions = (await readSessionList(controller, undefined, { source: 'partners:live-main', maxAgeMs: DYNAMIC_TTL_MS }))?.items ?? []
   const archived = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])
   const rosterView = roster ?? { bots: [bot] }
   const mains = mainSessions(rosterView, runtime, sessions, archived)
@@ -631,7 +635,6 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
   if (backend && typeof backend === 'object') STORES.set(backend, { connectorsStore, voiceStore, globalSkillsStore })
   const STATIC_STAGES = ['environment', 'voices', 'globalSkills', 'templates', 'routines', 'workspaceFilters']
   const DYNAMIC_STAGES = ['directory', 'sessionTree', 'connectors', 'pluginHub']
-  const DYNAMIC_TTL_MS = 1500
   const createDetailsState = revision => ({
     revision,
     ready: new Set(),
@@ -656,7 +659,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
   let firstView = true, detailsRevision = 0, detailsState = createDetailsState(0), tracedDetails = false
   const invalidateDetails = () => {
     detailsRevision++
-    detailsState = createDetailsState(detailsRevision)
+    detailsState = { ...detailsState, revision: detailsRevision, ready: new Set(), pending: new Map(), dynamic: null }
   }
   const timed = (stage, operation, started, trace) => {
     const at = performance.now()
@@ -806,15 +809,15 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     })
     return state
   }
-  const view = async (roster, { waitForDetails = true, afterWrite = false } = {}) => {
+  const view = async (roster, { waitForDetails = true, afterWrite = false, cachedOnly = false } = {}) => {
     const started = performance.now(), trace = firstView
     firstView = false
     if (trace) startupTrace('partners view-start')
     const resolvedRoster = await timed('roster', roster ?? backend.call(BOTS), started, trace)
-    const state = readDetails({ freshSessionList: afterWrite })
+    const state = cachedOnly ? detailsState : readDetails({ freshSessionList: afterWrite })
     // Keep the first roster paint immediate. Warm reads give live changes a
     // short window to land in this response, without waiting on static data.
-    if (waitForDetails || (!trace && state.dynamic.pending.size)) {
+    if (!cachedOnly && (waitForDetails || (!trace && state.dynamic.pending.size))) {
       const tasks = [...state.dynamic.pending.values()]
       if (waitForDetails) tasks.push(...state.pending.values())
       const timer = new AbortController()
@@ -853,7 +856,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
   }
   const viewAfterWrite = () => {
     invalidateDetails()
-    return view(undefined, { afterWrite: true })
+    return view(undefined, { afterWrite: true, waitForDetails: !detailsState.sessions.length })
   }
   const botById = async id => {
     const roster = await backend.call(BOTS), bot = roster.bots.find(row => row.id === id)
@@ -1148,7 +1151,11 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     })
     const id = saved.saved_id ?? incoming.id
     if (!id) throw new Error('伙伴已保存，但 Kode 服务未返回编号，请更新 Kode 后再修改它的配置。')
-    invalidateDetails()
+    if (current && saved.bots?.some(row => row.id === id)
+      && !Object.hasOwn(input.bot, 'tone') && !Object.hasOwn(input.bot, 'tone_note')
+      && isDeepStrictEqual(botBehavior(current), botBehavior(incoming))) {
+      return { ...await view({ ...currentRoster, ...saved, revision: saved.revision ?? currentRoster.revision }, { cachedOnly: true }), saved_id: id }
+    }
     // Tighten live permissions before any subsequent voice or workspace IO can fail.
     const roster = await backend.call(BOTS)
     const bot = roster.bots.find(row => row.id === id)

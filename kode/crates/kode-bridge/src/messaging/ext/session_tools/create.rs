@@ -20,7 +20,7 @@ pub(in crate::messaging::ext) async fn exec_sessions_create(
     args: &Value,
     policy_ceiling: Option<&str>,
 ) -> Result<Value> {
-    let result = exec_sessions_create_inner(hub, bridge_ctx, caller, bot, args, policy_ceiling, false, None).await?;
+    let result = exec_sessions_create_inner(hub, bridge_ctx, caller, bot, args, policy_ceiling, false, None, false).await?;
     Ok(with_task_short_id(result))
 }
 
@@ -40,6 +40,7 @@ pub(super) async fn exec_sessions_create_inner(
     policy_ceiling: Option<&str>,
     allow_empty_task: bool,
     peer_assignment: Option<&crate::messaging::Message>,
+    background_dsh: bool,
 ) -> Result<Value> {
     if is_pa(bridge_ctx, caller) {
         require_pa_partner(args)?;
@@ -62,7 +63,20 @@ pub(super) async fn exec_sessions_create_inner(
     let parent_digest = store::digest(&caller.session_id);
     let bucket = u8::from_str_radix(&parent_digest[..2], 16).expect("hex digest") as usize
         % CALLER_LOCKS.len();
-    let _guard = CALLER_LOCKS[bucket].lock().await;
+    let mut request = args.clone();
+    request.sort_all_objects();
+    let request_fingerprint = store::digest(&request.to_string());
+    if background_dsh {
+        if let Some(result) = cached_reservation(hub, &state_key, &request_fingerprint)? {
+            return Ok(result);
+        }
+    }
+    let guard = CALLER_LOCKS[bucket].lock().await;
+    if background_dsh {
+        if let Some(result) = cached_reservation(hub, &state_key, &request_fingerprint)? {
+            return Ok(result);
+        }
+    }
 
     let canonical_args;
     let args = if args["task_id"].as_str().is_some_and(tasks::is_short_id) {
@@ -532,6 +546,40 @@ pub(super) async fn exec_sessions_create_inner(
         }
     }
     let rid = format!("st.{}", &store::digest(&state_key)[..40]);
+    let background = background_dsh && requested_runtime == "dsh";
+    if requested_runtime == "dsh" && !bridge_ctx.runtimes.available("dsh") {
+        return Err(Error(StatusCode::SERVICE_UNAVAILABLE, "DSH runtime is not currently online".into()));
+    }
+    let mut create_payload = json!({
+        "backend_key": backend_key,
+        "permission_mode": permission_mode,
+        "title": title,
+    });
+    if role_limits.is_some() {
+        create_payload["rolePermissionCeiling"] = json!(permission_mode);
+        if role_read_only {
+            create_payload["roleReadOnly"] = json!(true);
+        }
+    }
+    if let Some(m) = &model {
+        create_payload["model"] = json!(m);
+    }
+
+    if role_request.is_some() || effort.is_some() {
+        create_payload["strict_selection"] = json!(true);
+    }
+    if let Some(bot) = bot {
+        let allowed = crate::messaging::extensions::child_plugin_ids(hub, &bot.id)?;
+        create_payload["bot_runtime"] = json!({
+            "botId": bot.id,
+            "child": true,
+            "parent": caller.session_id,
+            "allowedPluginIds": allowed,
+        });
+    }
+    create_payload.as_object_mut().unwrap().extend(options);
+
+    let started = std::time::Instant::now();
     // The worktree is created first (idempotently, keyed like the session)
     // so the session starts inside it; its owner is bound once it exists.
     let worktree = match &worktree_options {
@@ -561,313 +609,413 @@ pub(super) async fn exec_sessions_create_inner(
         }
         None => None,
     };
+    let worktree_ms = started.elapsed().as_millis() as u64;
     let cwd_str = worktree
         .as_ref()
         .and_then(|w| w["path"].as_str())
         .map(str::to_owned)
         .unwrap_or(cwd_str);
-    let mut create_payload = json!({
-        "backend_key": backend_key,
-        "cwd": cwd_str,
-        "permission_mode": permission_mode,
-        "title": title,
-    });
-    if role_limits.is_some() {
-        create_payload["rolePermissionCeiling"] = json!(permission_mode);
-        if role_read_only {
-            create_payload["roleReadOnly"] = json!(true);
-        }
-    }
-    if let Some(m) = &model {
-        create_payload["model"] = json!(m);
-    }
-
-    if role_request.is_some() || effort.is_some() {
-        create_payload["strict_selection"] = json!(true);
-    }
-    if let Some(bot) = bot {
-        let allowed = crate::messaging::extensions::child_plugin_ids(hub, &bot.id)?;
-        create_payload["bot_runtime"] = json!({
-            "botId": bot.id,
-            "child": true,
-            "parent": caller.session_id,
-            "allowedPluginIds": allowed,
+    create_payload["cwd"] = json!(cwd_str);
+    let fingerprint = fingerprint.to_owned();
+    let spawn_started = std::time::Instant::now();
+    let result = if background {
+        let session_id = format!("mobile-{}", store::digest(&rid));
+        let mut response = json!({
+            "created": true, "runtime": "dsh", "status": "starting",
+            "target": {"node_id":hub.node_id(),"session_id":session_id},
+            "session_uuid": session_id, "title":title,"cwd":cwd_str,
+            "agent":backend_key,"permission_mode":permission_mode,"task_id":task_id,
+            "delivery_status":"pending",
         });
-    }
-    create_payload.as_object_mut().unwrap().extend(options);
-
-    let (target_session_id, adopt_key, runtime_public_id, actual_runtime, dto) = if requested_runtime == "dsh" {
-        if !bridge_ctx.runtimes.available("dsh") {
-            return Err(Error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "DSH runtime is not currently online".into(),
-            ));
+        if let Some(w) = &worktree {
+            response["worktree"] = json!({
+                "path":w["path"],"branch":w["branch"],"base_branch":w["base_branch"],
+                "merge_policy":w["worktree"]["merge_policy"],
+            });
         }
-        let dto = bridge_ctx
-            .runtimes
-            .request("dsh", None, "create_session", create_payload, &rid)
-            .await
-            .map_err(|e| Error(StatusCode::BAD_GATEWAY, e.to_string()))?;
-        if profile_id.is_some() {
-            model = dto["model"].as_str().map(str::to_owned);
-            effort = dto["reasoning_effort"].as_str().map(str::to_owned);
+        let persist_started = std::time::Instant::now();
+        if let Err(error) = hub.ext.store.set_state(&state_key, &json!({
+            "fingerprint":fingerprint,"request_fingerprint":request_fingerprint,"status":"starting","result":response,
+            "boot":hub.boot,"parent":caller.session_id,
+        })) {
+            rollback_worktree(hub, worktree.as_ref()).await;
+            return Err(error.into());
         }
-        if role_limits.as_ref().is_some_and(|role| role.read_only == Some(true) || role.permission_ceiling.is_some())
-            && dto["rolePermissionCeiling"] != permission_mode
-        {
-            return Err(forbidden("target DSH runtime did not enforce the delegation role permission; update DSH"));
-        }
-        let dsh_sid = dto["runtime_session_id"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| Error(StatusCode::BAD_GATEWAY, "DSH did not return runtime_session_id".into()))?
-            .to_owned();
-        let pub_id = dto["id"].as_u64();
-        await_dsh_registration(hub, &dsh_sid).await?;
-        (dsh_sid.clone(), dsh_sid, pub_id, "dsh", dto)
-    } else if requested_runtime != "local" && bridge_ctx.runtimes.available("gui") {
-        let dto = bridge_ctx
-            .runtimes
-            .request("gui", None, "create_session", create_payload, &rid)
-            .await
-            .map_err(|e| Error(StatusCode::BAD_GATEWAY, e.to_string()))?;
-        if profile_id.is_some() && model.is_none() {
-            model = dto["model"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
-        }
-        let pub_id = dto["id"]
-            .as_u64()
-            .ok_or_else(|| Error(StatusCode::BAD_GATEWAY, "GUI runtime did not return session id".into()))?;
-        let sid = format!("kode:runtime:gui:{pub_id}");
-        hub.store.register(RegisterRequest {
-            session_id: sid.clone(),
-            title: title.clone(),
-            runtime: "kode".into(),
-            owner_token: hub.store.db_token(&sid)?,
-        })?;
-        hub.native.lock().insert(sid.clone(), pub_id);
-        let adopt_id = dto["session_uuid"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| sid.clone());
-        (sid, adopt_id, Some(pub_id), "gui", dto)
+        tracing::info!(session_id, worktree_ms, persist_ms = persist_started.elapsed().as_millis() as u64, "delegated session reserved");
+        Some(response)
     } else {
-        // Standalone headless kode-bridge fallback (no external GUI/DSH lease).
-        let (status, dto) =
-            crate::mobile_setup::execute(bridge_ctx.clone(), "create_session", create_payload).await;
-        if status >= 400 {
-            let msg = dto["detail"].as_str().or_else(|| dto["error"].as_str())
-                .unwrap_or("failed to create local session");
-            return Err(Error(StatusCode::BAD_REQUEST, msg.to_owned()));
-        }
-        if profile_id.is_some() && model.is_none() {
-            model = dto["model"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
-        }
-        let local_id = dto["id"]
-            .as_u64()
-            .ok_or_else(|| Error(StatusCode::INTERNAL_SERVER_ERROR, "missing local session id".into()))?;
-        let uuid = dto["session_uuid"].as_str().filter(|s| !s.is_empty());
-        let sid = uuid
-            .map(|u| format!("kode:{backend_key}:{u}"))
-            .filter(|s| valid_id(s))
-            .unwrap_or_else(|| format!("kode:{}:{local_id}", hub.boot));
-        hub.store.register(RegisterRequest {
-            session_id: sid.clone(),
-            title: title.clone(),
-            runtime: "kode".into(),
-            owner_token: hub.store.db_token(&sid)?,
-        })?;
-        hub.native.lock().insert(sid.clone(), local_id);
-        let adopt_id = uuid.map(str::to_owned).unwrap_or_else(|| sid.clone());
-        (sid, adopt_id, None, "gui", dto)
-    };
-
-    if role_limits.is_some() || !next_chain.is_empty() || next_remaining.is_some() {
-        let mut metadata = json!({
-            "roleReadOnly": role_read_only,
-            "permissionCeiling": permission_mode,
-            "delegationChain": next_chain,
-            "delegationDepth": next_depth,
-        });
-        if let Some(role) = &role_limits {
-            metadata["roleId"] = json!(role.id);
-        }
-        if let Some(rem) = next_remaining {
-            metadata["remainingDepth"] = json!(rem);
-            metadata["maxDepth"] = json!(next_depth.saturating_add(rem));
-        } else if let Some(max) = role_limits.as_ref().and_then(|r| r.max_depth) {
-            metadata["maxDepth"] = json!(usize::from(max));
-        }
-        for alias in [&target_session_id, &adopt_key] {
-            hub.ext.store.set_state(&format!("role_session:{alias}"), &metadata)?;
-        }
-        if let Some(id) = runtime_public_id.or_else(|| dto["id"].as_u64()) {
-            hub.ext.store.set_state(&format!("role_session:{id}"), &metadata)?;
-        }
-        if let Some(mut pending) = hub.ext.store.state(&state_key)? {
-            pending["target_session_id"] = json!(target_session_id);
-            hub.ext.store.set_state(&state_key, &pending)?;
-        }
-    }
-
-    let canonical_child = crate::messaging::session_tree::register_child_session(
-        hub,
-        crate::messaging::session_tree::Link {
-            child: dto["runtime_session_id"].as_str().filter(|key| valid_id(key)).unwrap_or(&adopt_key),
-            child_id: runtime_public_id,
-            child_node_id: None,
-            parent: &caller.session_id,
-            parent_id: caller.runtime_id,
-            kind: if task_id.is_some() { "subtask" } else { "helper" },
-            title: &title,
-            agent: dto["agent"].as_str().filter(|s| !s.is_empty()).or_else(|| dto["backend_key"].as_str()).or(Some(backend_key.as_str())),
-            model: dto["model"].as_str().filter(|s| !s.is_empty()).or(model.as_deref()),
-        },
-        bot.map(|owner| owner.id.as_str()),
-    )?;
-
-    if let Some(tid) = task_id.as_deref() {
-        let _ = tasks::upsert(
-            hub,
-            tasks::Input {
-                id: Some(tid.to_owned()),
-                session: Some(tasks::SessionRef {
-                    runtime: actual_runtime.to_owned(),
-                    session_id: canonical_child,
-                    node_id: None,
-                    relation_registered: true,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-        )?;
-    }
-
-    let task_body = if let Some(short_id) = task_id.as_deref().map(tasks::short_id) {
-        format!(
-            "{task_text}\n\n——\n这是任务 {short_id} 的一部分。做完后用 kode_sessions_send 回复派你来的会话（in_reply_to 上面的消息），第一行写「状态：完成」「状态：需要决定」或「状态：受阻」，再写结论和需要的决定。"
-        )
-    } else {
-        task_text.to_owned()
-    };
-    let task_body = match &worktree {
-        Some(w) => format!(
-            "{task_body}\n\nYou work in a dedicated git worktree on branch `{}` (base `{}`). Commit your work there; when done, merge it back into `{}` per the worktree's merge policy (`{}`) so the primary checkout can be synced and the worktree cleaned up.",
-            w["branch"].as_str().unwrap_or_default(),
-            w["base_branch"].as_str().unwrap_or_default(),
-            w["base_branch"].as_str().unwrap_or_default(),
-            w["worktree"]["merge_policy"].as_str().unwrap_or("sync_primary"),
-        ) + " After finishing a stage, update its checkpoint with `kode_worktree_set` (comment/status).",
-        None => task_body,
-    };
-    let assignment = format!(
-        "Task assigned by `{}` on node `{}`.\nTitle: {}\nWorking directory: {}\n\n{}\n\nWhen you have questions, progress updates, or your final summary, report back with `kode_sessions_send` to `node_id=\"{}\"`, `session_id=\"{}\"`.",
-        caller.session_id,
-        hub.node_id(),
-        title,
-        cwd_str,
-        task_body,
-        hub.node_id(),
-        caller.session_id,
-    );
-    let msg_key = format!("create-{}", &store::digest(&state_key)[..32]);
-    let message = if task_text.is_empty() {
         None
-    } else {
-        Some(hub.send_assignment(
-            &caller.session_id,
-            SendRequest {
-                relation: None,
-                source: Some(caller.session_id.clone()),
-                target: Address {
-                    node_id: hub.node_id().to_owned(),
-                    session_id: target_session_id.clone(),
-                },
-                content: assignment,
-                title: Some(title.clone()),
-                idempotency_key: msg_key,
-                in_reply_to: None,
-                interrupt: true,
-                ttl_seconds: 86_400,
+    };
+
+    let (hub, bridge_ctx, caller, bot) = (hub.clone(), bridge_ctx.clone(), caller.clone(), bot.cloned());
+    let task_text = task_text.to_owned();
+    let permission_mode = permission_mode.to_owned();
+    let role_id = role_request.as_ref().map(|(id, _)| (*id).to_owned());
+    let failure_worktree = worktree.clone();
+    let failure_response = result.clone();
+    let failure_owner = hub.clone();
+    let failure_parent = caller.session_id.clone();
+    let failure_key = state_key.clone();
+    let failure_fingerprint = fingerprint.clone();
+    let failure_request = request_fingerprint.clone();
+    let finish = async move {
+        let _guard = guard;
+        let hub = &hub;
+        let bot = bot.as_ref();
+        let (target_session_id, adopt_key, runtime_public_id, actual_runtime, dto) = if requested_runtime == "dsh" {
+            if !bridge_ctx.runtimes.available("dsh") {
+                return Err(Error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "DSH runtime is not currently online".into(),
+                ));
+            }
+            let dto = bridge_ctx
+                .runtimes
+                .request("dsh", None, "create_session", create_payload, &rid)
+                .await
+                .map_err(|e| Error(StatusCode::BAD_GATEWAY, e.to_string()))?;
+            if profile_id.is_some() {
+                model = dto["model"].as_str().map(str::to_owned);
+                effort = dto["reasoning_effort"].as_str().map(str::to_owned);
+            }
+            if role_limits.as_ref().is_some_and(|role| role.read_only == Some(true) || role.permission_ceiling.is_some())
+                && dto["rolePermissionCeiling"] != permission_mode
+            {
+                return Err(forbidden("target DSH runtime did not enforce the delegation role permission; update DSH"));
+            }
+            let dsh_sid = dto["runtime_session_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| Error(StatusCode::BAD_GATEWAY, "DSH did not return runtime_session_id".into()))?
+                .to_owned();
+            let pub_id = dto["id"].as_u64();
+            await_dsh_registration(hub, &dsh_sid).await?;
+            (dsh_sid.clone(), dsh_sid, pub_id, "dsh", dto)
+        } else if requested_runtime != "local" && bridge_ctx.runtimes.available("gui") {
+            let dto = bridge_ctx
+                .runtimes
+                .request("gui", None, "create_session", create_payload, &rid)
+                .await
+                .map_err(|e| Error(StatusCode::BAD_GATEWAY, e.to_string()))?;
+            if profile_id.is_some() && model.is_none() {
+                model = dto["model"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
+            }
+            let pub_id = dto["id"]
+                .as_u64()
+                .ok_or_else(|| Error(StatusCode::BAD_GATEWAY, "GUI runtime did not return session id".into()))?;
+            let sid = format!("kode:runtime:gui:{pub_id}");
+            hub.store.register(RegisterRequest {
+                session_id: sid.clone(),
+                title: title.clone(),
+                runtime: "kode".into(),
+                owner_token: hub.store.db_token(&sid)?,
+            })?;
+            hub.native.lock().insert(sid.clone(), pub_id);
+            let adopt_id = dto["session_uuid"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| sid.clone());
+            (sid, adopt_id, Some(pub_id), "gui", dto)
+        } else {
+            // Standalone headless kode-bridge fallback (no external GUI/DSH lease).
+            let (status, dto) =
+                crate::mobile_setup::execute(bridge_ctx.clone(), "create_session", create_payload).await;
+            if status >= 400 {
+                let msg = dto["detail"].as_str().or_else(|| dto["error"].as_str())
+                    .unwrap_or("failed to create local session");
+                return Err(Error(StatusCode::BAD_REQUEST, msg.to_owned()));
+            }
+            if profile_id.is_some() && model.is_none() {
+                model = dto["model"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
+            }
+            let local_id = dto["id"]
+                .as_u64()
+                .ok_or_else(|| Error(StatusCode::INTERNAL_SERVER_ERROR, "missing local session id".into()))?;
+            let uuid = dto["session_uuid"].as_str().filter(|s| !s.is_empty());
+            let sid = uuid
+                .map(|u| format!("kode:{backend_key}:{u}"))
+                .filter(|s| valid_id(s))
+                .unwrap_or_else(|| format!("kode:{}:{local_id}", hub.boot));
+            hub.store.register(RegisterRequest {
+                session_id: sid.clone(),
+                title: title.clone(),
+                runtime: "kode".into(),
+                owner_token: hub.store.db_token(&sid)?,
+            })?;
+            hub.native.lock().insert(sid.clone(), local_id);
+            let adopt_id = uuid.map(str::to_owned).unwrap_or_else(|| sid.clone());
+            (sid, adopt_id, None, "gui", dto)
+        };
+
+        tracing::info!(session_id = target_session_id, spawn_ms = spawn_started.elapsed().as_millis() as u64, "delegated runtime ready");
+
+        if role_limits.is_some() || !next_chain.is_empty() || next_remaining.is_some() {
+            let mut metadata = json!({
+                "roleReadOnly": role_read_only,
+                "permissionCeiling": permission_mode,
+                "delegationChain": next_chain,
+                "delegationDepth": next_depth,
+            });
+            if let Some(role) = &role_limits {
+                metadata["roleId"] = json!(role.id);
+            }
+            if let Some(rem) = next_remaining {
+                metadata["remainingDepth"] = json!(rem);
+                metadata["maxDepth"] = json!(next_depth.saturating_add(rem));
+            } else if let Some(max) = role_limits.as_ref().and_then(|r| r.max_depth) {
+                metadata["maxDepth"] = json!(usize::from(max));
+            }
+            for alias in [&target_session_id, &adopt_key] {
+                hub.ext.store.set_state(&format!("role_session:{alias}"), &metadata)?;
+            }
+            if let Some(id) = runtime_public_id.or_else(|| dto["id"].as_u64()) {
+                hub.ext.store.set_state(&format!("role_session:{id}"), &metadata)?;
+            }
+            if let Some(mut pending) = hub.ext.store.state(&state_key)? {
+                pending["target_session_id"] = json!(target_session_id);
+                hub.ext.store.set_state(&state_key, &pending)?;
+            }
+        }
+
+        let canonical_child = crate::messaging::session_tree::register_child_session(
+            hub,
+            crate::messaging::session_tree::Link {
+                child: dto["runtime_session_id"].as_str().filter(|key| valid_id(key)).unwrap_or(&adopt_key),
+                child_id: runtime_public_id,
+                child_node_id: None,
+                parent: &caller.session_id,
+                parent_id: caller.runtime_id,
+                kind: if task_id.is_some() { "subtask" } else { "helper" },
+                title: &title,
+                agent: dto["agent"].as_str().filter(|s| !s.is_empty()).or_else(|| dto["backend_key"].as_str()).or(Some(backend_key.as_str())),
+                model: dto["model"].as_str().filter(|s| !s.is_empty()).or(model.as_deref()),
             },
-        )?)
+            bot.map(|owner| owner.id.as_str()),
+        )?;
+
+        if let Some(tid) = task_id.as_deref() {
+            let _ = tasks::upsert(
+                hub,
+                tasks::Input {
+                    id: Some(tid.to_owned()),
+                    session: Some(tasks::SessionRef {
+                        runtime: actual_runtime.to_owned(),
+                        session_id: canonical_child,
+                        node_id: None,
+                        relation_registered: true,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )?;
+        }
+
+        let task_body = if let Some(short_id) = task_id.as_deref().map(tasks::short_id) {
+            format!(
+                "{task_text}\n\n——\n这是任务 {short_id} 的一部分。做完后用 kode_sessions_send 回复派你来的会话（in_reply_to 上面的消息），第一行写「状态：完成」「状态：需要决定」或「状态：受阻」，再写结论和需要的决定。"
+            )
+        } else {
+            task_text.to_owned()
+        };
+        let task_body = match &worktree {
+            Some(w) => format!(
+                "{task_body}\n\nYou work in a dedicated git worktree on branch `{}` (base `{}`). Commit your work there; when done, merge it back into `{}` per the worktree's merge policy (`{}`) so the primary checkout can be synced and the worktree cleaned up.",
+                w["branch"].as_str().unwrap_or_default(),
+                w["base_branch"].as_str().unwrap_or_default(),
+                w["base_branch"].as_str().unwrap_or_default(),
+                w["worktree"]["merge_policy"].as_str().unwrap_or("sync_primary"),
+            ) + " After finishing a stage, update its checkpoint with `kode_worktree_set` (comment/status).",
+            None => task_body,
+        };
+        let assignment = format!(
+            "Task assigned by `{}` on node `{}`.\nTitle: {}\nWorking directory: {}\n\n{}\n\nWhen you have questions, progress updates, or your final summary, report back with `kode_sessions_send` to `node_id=\"{}\"`, `session_id=\"{}\"`.",
+            caller.session_id,
+            hub.node_id(),
+            title,
+            cwd_str,
+            task_body,
+            hub.node_id(),
+            caller.session_id,
+        );
+        let msg_key = format!("create-{}", &store::digest(&state_key)[..32]);
+        let worktree_summary = match &worktree {
+            Some(w) => {
+                let path = PathBuf::from(w["path"].as_str().unwrap_or_default());
+                let primary = PathBuf::from(w["repository"]["primary_path"].as_str().unwrap_or_default());
+                let (owner, session) = (hub.clone(), target_session_id.clone());
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Err(e) = worktrees::bind_owner(&owner, &path, &session) {
+                        tracing::warn!(error=%e, "worktree not bound to its session");
+                    }
+                    if let Err(e) = worktrees::link_workspace_parent(&owner, &primary, &path) {
+                        tracing::debug!(error=%e, "worktree parent workspace not recorded");
+                    }
+                })
+                .await;
+                json!({
+                    "path": w["path"],
+                    "branch": w["branch"],
+                    "base_branch": w["base_branch"],
+                    "merge_policy": w["worktree"]["merge_policy"],
+                })
+            }
+            None => Value::Null,
+        };
+
+        let dispatch_started = std::time::Instant::now();
+        let message = if task_text.is_empty() {
+            None
+        } else {
+            Some(hub.send_assignment(
+                &caller.session_id,
+                SendRequest {
+                    relation: None,
+                    source: Some(caller.session_id.clone()),
+                    target: Address {
+                        node_id: hub.node_id().to_owned(),
+                        session_id: target_session_id.clone(),
+                    },
+                    content: assignment,
+                    title: Some(title.clone()),
+                    idempotency_key: msg_key,
+                    in_reply_to: None,
+                    interrupt: true,
+                    ttl_seconds: 86_400,
+                },
+            )?)
+        };
+
+        tracing::info!(session_id = target_session_id, dispatch_ms = dispatch_started.elapsed().as_millis() as u64, "delegated assignment persisted");
+
+        // A bot hears back from its helper when the helper's turn ends, whether or
+        // not it remembers to reply.
+        if bot.is_some() {
+            if let Some(ref message) = message {
+                super::super::relay::remember_helper(hub, &target_session_id, &caller.session_id, &message.id, &title, runtime_public_id);
+            }
+        }
+
+        let mut response = json!({
+            "created": true,
+            "runtime": if actual_runtime == "gui" { "tui" } else { "dsh" },
+            "target": {
+                "node_id": hub.node_id(),
+                "session_id": target_session_id,
+            },
+            "runtime_session_id": runtime_public_id,
+            "session_uuid": adopt_key,
+            "title": title,
+            "cwd": cwd_str,
+            "agent": backend_key,
+            "permission_mode": permission_mode,
+            "task_id": task_id,
+            "message_id": message.as_ref().map(|m| m.id.as_str()),
+            "delivery_status": message.as_ref().map(|m| json!(m.status)).unwrap_or_else(|| json!("idle")),
+        });
+        if let Some(id) = &role_id {
+            response["role_id"] = json!(id);
+            if role_read_only { response["roleReadOnly"] = json!(true); }
+        }
+        if let Some(id) = profile_id { response["profile_id"] = json!(id); }
+        if let Some(model) = model { response["model"] = json!(model); }
+        if let Some(effort) = effort { response["reasoning_effort"] = json!(effort); }
+        for key in ["fast", "model_config"] {
+            if let Some(value) = dto.get(key).or_else(|| identity.get(key)) {
+                response[key] = value.clone();
+            }
+        }
+        if !worktree_summary.is_null() {
+            response["worktree"] = worktree_summary;
+        }
+
+        hub.ext.store.set_state(
+            &state_key,
+            &json!({
+                "fingerprint": fingerprint,
+                "status": "completed",
+                "request_fingerprint": background.then_some(request_fingerprint),
+                "result": response,
+            }),
+        )?;
+
+        Ok::<Value, Error>(response)
     };
-
-    // A bot hears back from its helper when the helper's turn ends, whether or
-    // not it remembers to reply.
-    if bot.is_some() {
-        if let Some(ref message) = message {
-            super::super::relay::remember_helper(hub, &target_session_id, &caller.session_id, &message.id, &title, runtime_public_id);
+    if let Some(result) = result {
+        tokio::spawn(async move {
+            if let Err(error) = finish.await {
+                let record = json!({
+                    "fingerprint":failure_fingerprint,"request_fingerprint":failure_request,
+                    "result":failure_response,"parent":failure_parent,
+                });
+                record_create_failure(&failure_owner, &failure_key, record, error.1);
+                rollback_worktree(&failure_owner, failure_worktree.as_ref()).await;
+            }
+        });
+        Ok(result)
+    } else {
+        let result = finish.await;
+        if result.is_err() {
+            rollback_worktree(&failure_owner, failure_worktree.as_ref()).await;
         }
+        result
     }
+}
 
-    let worktree_summary = match &worktree {
-        Some(w) => {
-            let path = PathBuf::from(w["path"].as_str().unwrap_or_default());
-            let primary = PathBuf::from(w["repository"]["primary_path"].as_str().unwrap_or_default());
-            let (owner, session) = (hub.clone(), target_session_id.clone());
-            let _ = tokio::task::spawn_blocking(move || {
-                if let Err(e) = worktrees::bind_owner(&owner, &path, &session) {
-                    tracing::warn!(error=%e, "worktree not bound to its session");
-                }
-                if let Err(e) = worktrees::link_workspace_parent(&owner, &primary, &path) {
-                    tracing::debug!(error=%e, "worktree parent workspace not recorded");
-                }
-            })
-            .await;
-            json!({
-                "path": w["path"],
-                "branch": w["branch"],
-                "base_branch": w["base_branch"],
-                "merge_policy": w["worktree"]["merge_policy"],
-            })
+fn record_create_failure(hub: &Hub, key: &str, mut record: Value, reason: String) {
+    record["status"] = json!("failed");
+    let response = &mut record["result"];
+    response["status"] = json!("failed");
+    response["delivery_status"] = json!("failed");
+    response["last_turn_error"] = json!(reason);
+    if let Err(error) = hub.ext.store.set_state(key, &record) {
+        tracing::warn!(%error, "could not persist delegated creation failure");
+    }
+    if let Some(parent) = record["parent"].as_str() {
+        super::super::relay::notify_create_failure(hub, parent, key, &record["result"]);
+    }
+}
+
+pub(in crate::messaging) async fn recover_starting_sessions(hub: &Arc<Hub>) {
+    let rows = match hub.ext.store.states_with_prefix("session_create:") {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(%error, "could not recover delegated session reservations");
+            return;
         }
-        None => Value::Null,
     };
-
-    let mut response = json!({
-        "created": true,
-        "runtime": if actual_runtime == "gui" { "tui" } else { "dsh" },
-        "target": {
-            "node_id": hub.node_id(),
-            "session_id": target_session_id,
-        },
-        "runtime_session_id": runtime_public_id,
-        "session_uuid": adopt_key,
-        "title": title,
-        "cwd": cwd_str,
-        "agent": backend_key,
-        "permission_mode": permission_mode,
-        "task_id": task_id,
-        "message_id": message.as_ref().map(|m| m.id.as_str()),
-        "delivery_status": message.as_ref().map(|m| json!(m.status)).unwrap_or_else(|| json!("idle")),
-    });
-    if let Some((id, _)) = &role_request {
-        response["role_id"] = json!(id);
-        if role_read_only { response["roleReadOnly"] = json!(true); }
-    }
-    if let Some(id) = profile_id { response["profile_id"] = json!(id); }
-    if let Some(model) = model { response["model"] = json!(model); }
-    if let Some(effort) = effort { response["reasoning_effort"] = json!(effort); }
-    for key in ["fast", "model_config"] {
-        if let Some(value) = dto.get(key).or_else(|| identity.get(key)) {
-            response[key] = value.clone();
+    for (key, row) in rows {
+        if row["status"] != "starting" || row["boot"] == hub.boot {
+            continue;
         }
+        let worktree = row["result"].get("worktree").cloned();
+        record_create_failure(hub, &key, row, "Kode restarted during delegated session startup".into());
+        rollback_worktree(hub, worktree.as_ref()).await;
     }
-    if !worktree_summary.is_null() {
-        response["worktree"] = worktree_summary;
+}
+
+fn cached_reservation(hub: &Hub, key: &str, fingerprint: &str) -> Result<Option<Value>> {
+    let Some(saved) = hub.ext.store.state(key)?.filter(|row| row["request_fingerprint"].is_string()) else {
+        return Ok(None);
+    };
+    if saved["request_fingerprint"] != fingerprint {
+        return Err(Error(StatusCode::CONFLICT, "Idempotency key reused with different parameters".into()));
     }
+    Ok(Some(saved["result"].clone()))
+}
 
-    hub.ext.store.set_state(
-        &state_key,
-        &json!({
-            "fingerprint": fingerprint,
-            "status": "completed",
-            "result": response,
-        }),
-    )?;
-
-    Ok(response)
+async fn rollback_worktree(hub: &Arc<Hub>, worktree: Option<&Value>) {
+    let Some(path) = worktree.and_then(|w| w["path"].as_str()).map(str::to_owned) else { return };
+    let owner = hub.clone();
+    let result = tokio::task::spawn_blocking(move || worktrees::cleanup(&owner, worktrees::CleanupInput {
+        worktree_path: Some(path),
+        discard_ignored: true,
+        ..Default::default()
+    })).await;
+    match result {
+        Ok(Ok(report)) if report["removed"].as_array().is_some_and(|rows| !rows.is_empty()) => {}
+        report => tracing::warn!(?report, "delegated worktree rollback incomplete"),
+    }
 }
 
 pub(crate) struct HttpDelegationInput {
@@ -1220,6 +1368,7 @@ pub(crate) async fn create_delegated_session_from_http(
         policy_ceiling.as_deref(),
         true,
         None,
+        false,
     )
     .await?;
 

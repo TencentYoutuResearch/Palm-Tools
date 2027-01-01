@@ -4,6 +4,8 @@
 //! that undoes the checkout, the branch this call made and the row; if even the
 //! undo fails the row stays as `create_failed` for the next `maintain` pass.
 use super::*;
+
+static CREATION_GATE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 #[cfg(test)]
 thread_local! {
     pub(super) static FAIL_AFTER_ADD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -48,6 +50,7 @@ fn created(view: &View, path: &Path) -> Result<Value> {
 
 /// `POST /api/v1/messaging/worktrees/create`.
 pub fn create(hub: &Hub, input: CreateInput) -> Result<Value> {
+    let _creation = CREATION_GATE.lock();
     let merge_policy = check_policy(&input.merge_policy)?.unwrap_or_else(|| "sync_primary".into());
     let request_id = trimmed(&input.request_id);
     let owner = trimmed(&input.owner_session_id);
@@ -346,6 +349,9 @@ fn rollback_create(
 
 /// `maintain` recovery: every leftover creation intent is rolled back.
 pub(super) fn recover_creations(hub: &Hub) -> Result<Value> {
+    let Some(_creation) = CREATION_GATE.try_lock() else {
+        return Ok(json!({"attempted": []}));
+    };
     let (_, ledger) = read_ledger(hub)?;
     let pending: Vec<(String, Row)> = ledger["worktrees"]
         .as_object()

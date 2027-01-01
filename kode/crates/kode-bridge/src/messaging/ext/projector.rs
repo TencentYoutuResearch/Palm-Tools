@@ -55,6 +55,12 @@ impl Projector {
                         session.turn = Some(turn);
                     }
                 }
+                "idle" | "failed" if event.payload["turn_error"].is_string() && event.payload["restart_interrupted"].is_null() => {
+                    let (_, _, mut payload) = interrupted(id, session, event.ts, &event.payload);
+                    payload["outcome"] = json!("error");
+                    payload["error"] = event.payload["turn_error"].clone();
+                    out.push((id, "session.turn_completed", payload));
+                }
                 "idle" => match event.payload["restart_interrupted"].as_str().filter(|reason| !reason.is_empty()) {
                     Some(_) => out.push(interrupted(id, session, event.ts, &event.payload)),
                     None => {
@@ -179,6 +185,7 @@ pub fn final_message(history: &[EventEnvelope], max_chars: usize) -> Value {
         .iter()
         .rev()
         .filter(|e| e.r#type == "message")
+        .take_while(|e| e.payload["role"] != "user")
         .find(|e| {
             e.payload["role"] == "assistant"
                 && e.payload["streaming"] != true
@@ -345,6 +352,18 @@ mod tests {
     }
 
     #[test]
+    fn failed_turn_reports_error_and_never_later_completes_as_idle() {
+        let mut projector = Projector::new(Duration::ZERO);
+        let now = Instant::now();
+        let started = projector.feed(&EventEnvelope::new(1, "session.status", json!({"status":"busy"})), now);
+        let failed = projector.feed(&EventEnvelope::new(1, "session.status", json!({"status":"idle","turn_error":"worktree missing"})), now);
+        assert_eq!(failed[0].2["turn_id"], started[0].2["turn_id"]);
+        assert_eq!(failed[0].2["outcome"], "error");
+        assert_eq!(failed[0].2["error"], "worktree missing");
+        assert!(projector.due(now).is_empty());
+    }
+
+    #[test]
     fn final_message_skips_streaming_and_user_text_and_bounds_length() {
         let history: Vec<_> = [
             json!({"id":"a","role":"assistant","text":"done ✓"}),
@@ -359,7 +378,8 @@ mod tests {
             e
         })
         .collect();
-        let message = final_message(&history, 4);
+        assert!(final_message(&history, 4).is_null());
+        let message = final_message(&history[..2], 4);
         assert_eq!(message["id"], "a");
         assert_eq!(message["text"], "done");
         assert_eq!(message["truncated"], true);

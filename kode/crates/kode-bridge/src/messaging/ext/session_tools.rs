@@ -789,7 +789,7 @@ pub(in crate::messaging) async fn receive_pa_task(
     let args = pa_child_args(&message.id, &bot.id, &bot.name, &envelope.message,
         &message.delegation_chain, &envelope.worktree,
         Some(&json!({"workspace": envelope.workspace, "cwd": envelope.cwd})));
-    let created = exec_sessions_create_inner(hub, &ctx, &caller, None, &args, Some("default"), false, Some(message)).await?;
+    let created = exec_sessions_create_inner(hub, &ctx, &caller, None, &args, Some("default"), false, Some(message), false).await?;
     // The remote PA node created a board row before dispatching; mirror it on
     // this partner's board and bind the child conversation.
     if let Some(task_id) = envelope.task_id.as_deref() {
@@ -1328,7 +1328,15 @@ pub(super) async fn call(
             result
         }
         "kode_sessions_create" => {
-            exec_sessions_create(&hub, &bridge_ctx, &caller, bot.as_ref(), &args, policy_ceiling.as_deref()).await?
+            let hub = hub.clone();
+            let ctx = bridge_ctx.clone();
+            let caller = caller.clone();
+            let bot = bot.clone();
+            let policy_ceiling = policy_ceiling.clone();
+            tokio::spawn(async move {
+                exec_sessions_create_inner(&hub, &ctx, &caller, bot.as_ref(), &args, policy_ceiling.as_deref(), false, None, true)
+                    .await.map(with_task_short_id)
+            }).await.map_err(anyhow::Error::from)??
         }
         "kode_sessions_link" => exec_sessions_link(&hub, &caller, &args)?,
         "kode_worktrees_list" => exec_worktrees_list(&hub, &caller, &args).await?,

@@ -693,6 +693,7 @@ pub fn change(hub: &Hub, change: Change) -> Result<Roster> {
 }
 
 pub struct ChangeResult {
+    pub revision: u64,
     pub roster: Roster,
     pub saved_id: Option<String>,
     pub warnings: Vec<Value>,
@@ -722,7 +723,7 @@ pub async fn change_request(hub: &std::sync::Arc<Hub>, mut body: Value) -> Resul
 fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, expected: Option<u64>, pinned: Option<bool>) -> Result<ChangeResult> {
     if let Change::MarkNotificationsRead { id } = change {
         let roster = super::ext::attention::mark_read(hub, &id)?;
-        return Ok(ChangeResult { roster, saved_id: None, warnings: vec![] });
+        return Ok(ChangeResult { revision: 0, roster, saved_id: None, warnings: vec![] });
     }
     let deleted = match &change { Change::Delete { id } => Some(id.clone()), _ => None };
     // Same lock order as resolve-skill-conflict. Commit both documents at once.
@@ -774,7 +775,7 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
         if let Some(bot) = roster.bots.iter().find(|b| b.id == id) {
             super::bot_prompt::prepare_bot_home(hub, bot, &roster.root())?;
         }
-        return Ok(ChangeResult { roster, saved_id, warnings: vec![] });
+        return Ok(ChangeResult { revision, roster, saved_id, warnings: vec![] });
     }
     if let (Some(id), Some(pinned)) = (&saved_id, pinned) {
         apply(&mut roster, Change::SetPinned { id: id.clone(), pinned }, crate::now_ms())?;
@@ -803,7 +804,7 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
     if super::pa_home::home_path(hub).is_ok_and(|dir|dir.join("AGENTS.md").is_file()) {
         super::pa_home::refresh_rules(hub);
     }
-    Ok(ChangeResult { roster, saved_id, warnings: vec![] })
+    Ok(ChangeResult { revision: revision + 1, roster, saved_id, warnings: vec![] })
 }
 
 pub const DEFAULT_CWD_PROJECT_ERROR: &str = "伙伴主会话固定在伙伴自己的空间（botHome），不能再把 default_cwd 设为项目路径；请把项目加入关联工作区（workspaces）。 / default_cwd can no longer point at a project: a partner's main conversation runs in its own home; add the project to `workspaces` instead.";

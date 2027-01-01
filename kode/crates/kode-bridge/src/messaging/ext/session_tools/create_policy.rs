@@ -256,7 +256,7 @@ pub(super) fn cached_create(hub: &Hub, state_key: &str, fingerprint: &str) -> Re
                 "Idempotency key reused with different parameters".into(),
             ));
         }
-        if saved["status"] == "completed" {
+        if matches!(saved["status"].as_str(), Some("completed" | "starting" | "failed")) {
             return Ok(Some(saved["result"].clone()));
         }
     }

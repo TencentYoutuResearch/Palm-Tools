@@ -3833,6 +3833,37 @@ async fn step_up_approval_releases_exactly_the_recorded_action() {
     assert_eq!(rejected["task"]["payload"]["pending_action"]["approved"], false);
 }
 
+#[tokio::test]
+async fn dsh_create_reserves_identity_before_host_settles_and_reports_failure() {
+    let s = server().await;
+    let cwd = tempfile::tempdir().unwrap();
+    publish_runtime(&s, "dsh", "fixture", json!({"title":"Fixture","status":"idle","cwd":cwd.path()}), json!([])).await;
+    let http = reqwest::Client::new();
+    let call = || http.post(format!("{}/api/v1/messaging/session-tools/call", s.url))
+        .bearer_auth(ADMIN).json(&json!({"caller_session":"session-caller","name":"kode_sessions_create",
+            "arguments":{"title":"Fix-Startup","task":"Inspect","runtime":"dsh","agent":"claude",
+                "cwd":cwd.path(),"idempotency_key":"dsh-async"}}));
+    let response: Value = tokio::time::timeout(std::time::Duration::from_secs(3), call().send())
+        .await.unwrap().unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(response["status"], "starting", "{response}");
+    let batch = s.ctx.runtimes.claim_wait("dsh", BOOT, std::time::Duration::from_secs(3)).await.unwrap();
+    let command = &batch["commands"][0];
+    let id = command["id"].as_str().unwrap();
+    assert_eq!(response["target"]["session_id"], format!("mobile-{}", super::store::digest(id)));
+    let retry: Value = call().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(retry, response);
+    s.ctx.runtimes.settle("dsh", BOOT, id, json!({"error":"fixture boot failure"})).unwrap();
+    let failed = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let retry: Value = call().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            if retry["status"] == "failed" { break retry; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(failed["target"], response["target"]);
+    assert!(failed["last_turn_error"].to_string().contains("fixture boot failure"));
+}
+
 /// dsh's own `kode_sessions_create` writes the relation through the link
 /// action. No registration of the child is needed, retries are idempotent and
 /// the board task's subtask link upgrades it without creating a second row.

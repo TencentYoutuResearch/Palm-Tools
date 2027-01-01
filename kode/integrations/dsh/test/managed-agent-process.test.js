@@ -115,3 +115,11 @@ test('spawnAgent registers the group and close() unregisters it', async () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('a cleaned-up working directory fails before spawning the CLI', () => {
+  const { file, cleanup } = withRegistry()
+  cleanup()
+  assert.throws(() => spawnAgent(process.execPath, [], file), {
+    message: `Working directory missing (worktree cleaned up): ${file}`,
+  })
+})

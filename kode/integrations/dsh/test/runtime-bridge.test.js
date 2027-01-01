@@ -1319,7 +1319,7 @@ test('the idle closing a turn a restart cut off is marked for Kode; a manual sto
   assert.deepEqual(idles, {
     cut: [{ status: 'idle', restart_interrupted: 'restart' }],
     manual: [{ status: 'idle' }],
-    failed: [{ status: 'idle', restart_interrupted: 'resume_failed', error: 'Agent RPC thread/resume: no rollout found for thread id 7' }],
+    failed: [{ status: 'idle', restart_interrupted: 'resume_failed', error: 'Agent RPC thread/resume: no rollout found for thread id 7', turn_error: 'Agent RPC thread/resume: no rollout found for thread id 7' }],
     mended: [{ status: 'idle' }, { status: 'idle' }],
   })
 })
