@@ -209,6 +209,45 @@ test('plugin disposal records an interrupted native tool result exactly once', a
   } finally { await h.fiber.dispose(); await adapter.close(); await rm(root, { recursive: true, force: true }) }
 })
 
+test('ACP usage checkpoints persist partial text while the prompt and tool are still open', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-acp-progress-'))
+  const h = await host({ closeSession: async () => {} }, true)
+  const profiles = await new AgentProfiles(join(root, 'profiles.json')).open([{
+    id: 'fixture', name: 'ACP fixture', type: 'custom', executable: process.execPath,
+    args: [fileURLToPath(new URL('./fixture-acp-server.js', import.meta.url))],
+    env: { KODE_ACP_STEERING: '1' },
+  }])
+  const adapter = new AgentRuntimeAdapter(h.ctx, profiles, { recordNative() {} })
+  Object.assign(h.ctx.kodeAgents, { profiles, adapter, recordBinding() {} })
+  const flushed = Promise.withResolvers()
+  h.ctx.on('session/flush', session => {
+    if (session.snapshotEvents().some(event => event.type === 'assistant/message' &&
+      event.data.message.content.some(block => block.text === 'Partial answer'))) flushed.resolve()
+  })
+  try {
+    const { agent } = await h.ctx.agents.create({ ...options, agentOptions: { ...options.agentOptions, model: 'fixture-fast' }, meta: { cwd: root } })
+    agent.followup(message('initial', 'WAIT_PROGRESS'))
+    await Promise.race([flushed.promise, new Promise((_, reject) => {
+      const timer = setTimeout(() => reject(new Error('ACP progress was not flushed')), 5000)
+      timer.unref()
+    })])
+    const { header, events } = h.stored.get(agent.id)
+    assert.equal(events.filter(event => event.type === 'tool/call').length, 1)
+    assert.ok(!events.some(event => event.type === 'tool/result' || event.type === 'turn/end'))
+    const runtime = adapter.live.get(agent.id)
+    await runtime.steer([{ type: 'text', text: 'Final answer' }])
+    await agent.whenIdle()
+    const answers = events.filter(event => event.type === 'assistant/message')
+      .flatMap(event => event.data.message.content).filter(block => block.type === 'text').map(block => block.text)
+    assert.deepEqual(answers, ['Partial answer', 'Final answer'])
+    assert.equal(events.filter(event => event.type === 'tool/result').length, 1)
+    assert.equal(events.filter(event => event.type === 'turn/end').length, 1)
+    assert.equal(events.at(-1).data.reason.kind, 'completed')
+    const { assertReleasedV4Relationships } = await import('@deepseek-ai/dsh-session-format-v3-to-v4')
+    assert.doesNotThrow(() => assertReleasedV4Relationships({ header, events, inheritedEventCount: 0 }, KNOWN_SESSION_EVENT_TYPES))
+  } finally { await h.fiber.dispose(); await adapter.close(); await rm(root, { recursive: true, force: true }) }
+})
+
 for (const local of [false, true]) test(`CodeBuddy ${local ? 'user stop' : 'ACP cancelled response'} settles tools without a turn error and restores for followup`, async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-acp-cancelled-')), wire = join(root, 'wire.jsonl')
   const h = await host({ closeSession: async () => {} }, true)
@@ -345,6 +384,7 @@ for (const type of ['claude', 'cursor', 'codebuddy']) for (const extension of [t
     assert.equal(events.filter(row => row.type === 'user/message' && row.data.id === input.id).length, 1)
     assert.equal(events.at(-1).data.reason.kind, 'completed')
     if (!extension) {
+      assert.equal(events.filter(row => row.type === 'tool/call').length, 1, 'late updates cannot reopen the cancelled tool')
       assert.equal(events.filter(row => row.type === 'tool/result').length, 1)
       assert.equal(events.find(row => row.type === 'tool/result').data.message.isError, true)
     }

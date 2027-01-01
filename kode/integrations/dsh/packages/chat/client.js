@@ -8565,7 +8565,7 @@ function UserStyleBubble({ content, loadImage, renderFactorySlot, actions, pendi
 			"chat.loadError": "历史加载失败：{message}（{code}）",
 			"chat.loadOlder": "加载更早",
 			"chat.toBottom": "回到底部",
-			"chat.processedFor": "已处理 {minutes} 分钟 {seconds} 秒",
+			"chat.processedFor": "处理中 {minutes} 分钟 {seconds} 秒",
  "chat.deepDiving": "处理中",
 			"chat.deepDivingFor": "深度求索中，用时 {duration} ···",
 			"chat.turnNavigation.label": "轮次导航",
