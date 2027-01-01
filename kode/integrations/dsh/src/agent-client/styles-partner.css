@@ -172,8 +172,9 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
   padding-top:var(--kode-pg-scroll-top,66px);
   scroll-padding-top:var(--kode-pg-scroll-pad-top,72px);
 }
-/* Static/plain scenes: re-project [data-conversation-content]'s own background onto a top 28px faded ::after veil (sibling of [data-conversation-scroll]) so scrolled text dissolves cleanly before the transparent topbar without making [data-conversation-scroll] a backdrop root (preserving live backdrop-filter on .kode-bot-settings-topbar, .kode-goal-panel, and .kode-subagents-panel). Excludes Hero. */
-[data-phase][data-kode-topbar="partner"] [data-conversation-content]:not([data-kode-scene-motion]):not([data-content-phase="hero"]){
+/* Static/plain scenes: re-project [data-conversation-content]'s own background onto top 28px (::after) and bottom 32px (::before) faded veils (siblings of [data-conversation-scroll]) so scrolled text dissolves cleanly before transparent topbar/composer without making [data-conversation-scroll] or .viewArea a backdrop root (preserving live backdrop-filter on .kode-bot-settings-topbar, .kode-goal-panel, .kode-internal-message, .kode-relay, .kode-dispatch-receipt, .kode-permission-card, and .kode-subagents-panel). Excludes Hero. */
+[data-phase][data-kode-topbar="partner"] [data-conversation-content]:not([data-kode-scene-motion]):not([data-content-phase="hero"]),
+[data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):not([data-content-phase="hero"]):has([data-conversation-scroll] > [data-composer-seat]):not(:has([data-conversation-composer-overlay])):not(:has(.kode-bot-settings-view)){
   position:relative;
 }
 [data-phase][data-kode-topbar="partner"] [data-conversation-content]:not([data-kode-scene-motion]):not([data-content-phase="hero"])::after{
@@ -190,12 +191,29 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
   -webkit-mask-image:linear-gradient(to bottom,#000 0px,#000 calc(var(--kode-pg-scroll-top,66px) - 28px),rgba(0,0,0,.65) calc(var(--kode-pg-scroll-top,66px) - 14px),transparent var(--kode-pg-scroll-top,66px));
   mask-image:linear-gradient(to bottom,#000 0px,#000 calc(var(--kode-pg-scroll-top,66px) - 28px),rgba(0,0,0,.65) calc(var(--kode-pg-scroll-top,66px) - 14px),transparent var(--kode-pg-scroll-top,66px));
 }
+[data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):not([data-content-phase="hero"]):has([data-conversation-scroll] > [data-composer-seat]):not(:has([data-conversation-composer-overlay])):not(:has(.kode-bot-settings-view)) [data-conversation-scroll]{
+  z-index:auto;
+}
+[data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):not([data-content-phase="hero"]):has([data-conversation-scroll] > [data-composer-seat]):not(:has([data-conversation-composer-overlay])):not(:has(.kode-bot-settings-view))::before{
+  content:"";
+  position:absolute;
+  inset:0;
+  z-index:7;
+  pointer-events:none;
+  background-color:inherit;
+  background-image:inherit;
+  background-size:inherit;
+  background-position:inherit;
+  background-repeat:inherit;
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0%,transparent calc(100% - var(--dsh-composer-height,140px) - 6px),rgba(0,0,0,.80) calc(100% - var(--dsh-composer-height,140px) + 6px),#000 calc(100% - var(--dsh-composer-height,140px) + 26px),#000 100%);
+  mask-image:linear-gradient(to bottom,transparent 0%,transparent calc(100% - var(--dsh-composer-height,140px) - 6px),rgba(0,0,0,.80) calc(100% - var(--dsh-composer-height,140px) + 6px),#000 calc(100% - var(--dsh-composer-height,140px) + 26px),#000 100%);
+}
 /* Motion video scenes disable descendant backdrop-filter already, so masking [data-conversation-scroll] lets live <video> show cleanly to y=0 with matching 28px top fade and zero prose bleed-through. Excludes Hero. */
 [data-phase][data-kode-topbar="partner"] [data-conversation-content][data-kode-scene-motion]:not([data-content-phase="hero"]) [data-conversation-scroll]{
   -webkit-mask-image:linear-gradient(to bottom,transparent 0px,transparent calc(var(--kode-pg-scroll-top,66px) - 28px),rgba(0,0,0,.35) calc(var(--kode-pg-scroll-top,66px) - 14px),#000 var(--kode-pg-scroll-top,66px));
   mask-image:linear-gradient(to bottom,transparent 0px,transparent calc(var(--kode-pg-scroll-top,66px) - 28px),rgba(0,0,0,.35) calc(var(--kode-pg-scroll-top,66px) - 14px),#000 var(--kode-pg-scroll-top,66px));
 }
-/* Cindy-style bottom 32px transcript fade on .viewArea across both static & dynamic wallpapers (when sticky [data-composer-seat] is present): dissolves scrolled prose right before sticky [data-composer-seat] without ever masking the composer itself, settings view, or Hero, tracking multiline --dsh-composer-height live. */
+/* Cindy-style bottom 32px transcript fade on .viewArea for motion video wallpapers (where descendant backdrop-filter is already disabled): dissolves scrolled prose right before sticky [data-composer-seat] without ever masking the composer itself, settings view, or Hero, tracking multiline --dsh-composer-height live. */
 @keyframes kode-viewarea-bottom-mask-scroll{
   from{
     -webkit-mask-position:0 calc(-1 * var(--kode-pg-scroll-top,0px));
@@ -207,7 +225,7 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
   }
 }
 @supports (animation-timeline:scroll()){
-  [data-conversation-content][data-kode-scene]:not([data-content-phase="hero"]) [data-conversation-scroll]:has(> [data-composer-seat]):not(:has([data-conversation-composer-overlay])):not(:has(.kode-bot-settings-view)) :is([class$="_viewArea"],.viewArea){
+  [data-conversation-content][data-kode-scene][data-kode-scene-motion]:not([data-content-phase="hero"]) [data-conversation-scroll]:has(> [data-composer-seat]):not(:has([data-conversation-composer-overlay])):not(:has(.kode-bot-settings-view)) :is([class$="_viewArea"],.viewArea){
     -webkit-mask-image:linear-gradient(to bottom,#000 0%,#000 calc(100% - var(--dsh-composer-height,140px) - 20px),transparent calc(100% - var(--dsh-composer-height,140px) + 12px),transparent 100%);
     mask-image:linear-gradient(to bottom,#000 0%,#000 calc(100% - var(--dsh-composer-height,140px) - 20px),transparent calc(100% - var(--dsh-composer-height,140px) + 12px),transparent 100%);
     -webkit-mask-repeat:no-repeat;

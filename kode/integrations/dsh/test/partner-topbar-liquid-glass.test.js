@@ -360,7 +360,8 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.match(css, /body\[data-kode-scene-motion\][^{]*\.kode-pg-island:not\(\.kode-pg-tools\)[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter on islands via O(1) body[data-kode-scene-motion]')
   assert.match(css, /body\[data-kode-scene-motion\][^{]*\.kode-pg-tools::before[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter on tools island backdrop via O(1) body[data-kode-scene-motion]')
   assert.doesNotMatch(css, /:has\([^)]*\[data-kode-scene-motion\]/, 'eliminates top-level ancestor :has(...[data-kode-scene-motion]) selectors in favor of O(1) body[data-kode-scene-motion]')
-  assert.match(css, /@supports \(animation-timeline:scroll\(\)\)\{\s*\[data-conversation-content\]\[data-kode-scene\]:not\(\[data-content-phase="hero"\]\) \[data-conversation-scroll\]:has\(> \[data-composer-seat\]\):not\(:has\(\[data-conversation-composer-overlay\]\)\):not\(:has\(\.kode-bot-settings-view\)\) :is\(\[class\$="_viewArea"\],\.viewArea\)\{[^}]*mask-image:linear-gradient\(to bottom,#000 0%,#000 calc\(100% - var\(--dsh-composer-height,140px\) - 20px\),transparent calc\(100% - var\(--dsh-composer-height,140px\) \+ 12px\),transparent 100%\);/, 'applies Cindy-style 32px bottom fade mask to .viewArea under @supports (animation-timeline:scroll()) across static & dynamic wallpapers without masking sticky composer, settings view, or Hero')
+  assert.match(css, /@supports \(animation-timeline:scroll\(\)\)\{\s*\[data-conversation-content\]\[data-kode-scene\]\[data-kode-scene-motion\]:not\(\[data-content-phase="hero"\]\) \[data-conversation-scroll\]:has\(> \[data-composer-seat\]\):not\(:has\(\[data-conversation-composer-overlay\]\)\):not\(:has\(\.kode-bot-settings-view\)\) :is\(\[class\$="_viewArea"\],\.viewArea\)\{[^}]*mask-image:linear-gradient\(to bottom,#000 0%,#000 calc\(100% - var\(--dsh-composer-height,140px\) - 20px\),transparent calc\(100% - var\(--dsh-composer-height,140px\) \+ 12px\),transparent 100%\);/, 'restricts Cindy-style 32px .viewArea scroll-timeline mask-image to [data-kode-scene-motion] so static .viewArea never becomes a backdrop root')
+  assert.match(css, /\[data-conversation-content\]\[data-kode-scene\]:not\(\[data-kode-scene-motion\]\):not\(\[data-content-phase="hero"\]\):has\(\[data-conversation-scroll\] > \[data-composer-seat\]\):not\(:has\(\[data-conversation-composer-overlay\]\)\):not\(:has\(\.kode-bot-settings-view\)\)::before\{[^}]*z-index:7;[^}]*background-image:inherit;[^}]*mask-image:linear-gradient\(to bottom,transparent 0%,transparent calc\(100% - var\(--dsh-composer-height,140px\) - 6px\),rgba\(0,0,0,\.80\) calc\(100% - var\(--dsh-composer-height,140px\) \+ 6px\),#000 calc\(100% - var\(--dsh-composer-height,140px\) \+ 26px\),#000 100%\);/, 'static scenes fade scrolled prose over bottom 32px via sibling [data-conversation-content]::before veil (no Backdrop Root on scroll container or .viewArea)')
   assert.doesNotMatch(stylesSource, /\[data-conversation-scroll\]\s*\{[^}]*transition:padding-inline-start 220ms/, 'removes 220ms layout transition on [data-conversation-scroll] to prevent per-frame full-tree reflow')
   assert.doesNotMatch(stylesSource, /\[data-global-panel\]\s*\{[^}]*transition:padding-inline-start 220ms/, 'removes 220ms layout transition on [data-global-panel] to prevent per-frame full-tree reflow')
   assert.doesNotMatch(stylesSource, /\[data-width-handle="(?:left|right)"\]\s*\{[^}]*transition:left 220ms/, 'removes 220ms layout transition on [data-width-handle]')
@@ -2822,6 +2823,180 @@ test('Feat-DC045F529: 999px capsule topbar + 16px tray, Cindy .viewArea 32px bot
     const lastRect = await evaluate(`document.getElementById('last-msg').getBoundingClientRect().toJSON()`)
     const lastMsgBottomPx = decodePngPixel(botPng, Math.round((lastRect.left + lastRect.right) / 2), Math.round(lastRect.bottom - 10))
     assert.ok(lastMsgBottomPx.g > 220 && lastMsgBottomPx.r < 40, `bottom of scroll keeps final message right above composer 100% unclipped (got ${JSON.stringify(lastMsgBottomPx)})`)
+  } finally {
+    try { ws?.close() } catch {}
+    await chrome.close()
+  }
+})
+
+test('P2 static scene regression: sibling ::before bottom 32px veil preserves live backdrop-filter on .kode-goal-panel & .kode-internal-message with zero last-message clipping', { skip: skipChrome, timeout: 60000 }, async () => {
+  const css = extractPartnerTopbarCss()
+  const sceneStart = stylesSource.indexOf('[data-conversation-content][data-kode-scene]{')
+  const sceneEnd = stylesSource.indexOf('.kode-bots-list{', sceneStart)
+  const sceneCss = sceneStart >= 0 && sceneEnd > sceneStart ? stylesSource.slice(sceneStart, sceneEnd) : ''
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-p2-static-veil-' })
+  let ws
+  try {
+    const targets = await fetch(`http://127.0.0.1:${chrome.port}/json/list`).then(r => r.json())
+    const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true })
+      ws.addEventListener('error', reject, { once: true })
+    })
+    let seq = 0
+    const pending = new Map()
+    ws.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data))
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id)
+        pending.delete(msg.id)
+        if (msg.error) reject(new Error(msg.error.message))
+        else resolve(msg.result)
+      }
+    })
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = ++seq
+      pending.set(id, { resolve, reject })
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+    const evaluate = async expression => {
+      const res = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+      if (res.exceptionDetails) throw new Error(res.exceptionDetails.text)
+      return res.result?.value
+    }
+    const capturePngBuf = async () => {
+      await evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+      const { data } = await cdp('Page.captureScreenshot', { format: 'png' })
+      return Buffer.from(data, 'base64')
+    }
+    const scanlineRedVariance = (pngBuf, x0, x1, y) => {
+      const reds = []
+      for (let x = x0; x <= x1; x++) reds.push(decodePngPixel(pngBuf, x, y).r)
+      const mean = reds.reduce((sum, v) => sum + v, 0) / reds.length
+      return +(reds.reduce((sum, v) => sum + (v - mean) ** 2, 0) / reds.length).toFixed(2)
+    }
+
+    await cdp('Page.enable')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1000, height: 720, deviceScaleFactor: 1, mobile: false })
+
+    const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+      html, body { margin: 0; padding: 0; width: 1000px; height: 720px; overflow: hidden; }
+      :root {
+        --dsw-alias-bg-base: rgb(20, 22, 28);
+        --dsw-alias-bg-layer-1: rgb(32, 36, 46);
+        --dsw-alias-label-primary: rgb(238, 242, 250);
+        --dsw-alias-label-secondary: rgb(163, 169, 181);
+        --dsw-alias-border-l1: rgba(255, 255, 255, .14);
+        --dsw-menu-backdrop-filter: blur(24px) saturate(150%);
+        --dsw-radius-xl: 14px;
+        --dsh-conversation-viewport-height: 720px;
+        --dsh-composer-height: 152px;
+      }
+      [data-phase] { position: relative; display: flex; flex-direction: column; width: 1000px; height: 720px; }
+      [data-conversation-content] {
+        position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0;
+      }
+      [data-conversation-scroll] { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow-y: auto; }
+      .wSkVaW_viewArea { flex: 1 0 auto; min-height: auto; padding: 0 60px; display: flex; flex-direction: column; gap: 16px; }
+      .kode-internal-message { height: 76px; border-radius: 14px; padding: 12px 16px; box-sizing: border-box; }
+      .kode-goal-panel { height: 40px; border-radius: 12px 12px 0 0; padding: 8px 14px; box-sizing: border-box; }
+      .msg-slab { height: 180px; background: #ffffff; color: #111; flex: none; }
+      .last-msg-slab { height: 110px; background: #00ff44; color: #052e16; flex: none; margin-bottom: 0; }
+      [data-composer-seat] { position: sticky; bottom: 0; margin-top: auto; z-index: 9; flex: none; height: var(--dsh-composer-height, 152px); box-sizing: border-box; padding: 10px 60px 14px; display: flex; flex-direction: column; justify-content: flex-end; }
+      [data-composer-card] { height: 84px; border-radius: 20px; }
+      ${sceneCss}
+      ${css}
+    </style></head><body data-ds-dark-theme="">
+      <div data-phase="active" data-kode-topbar="partner">
+        <div id="conv" data-conversation-content="" data-content-phase="active" data-kode-scene="" style="background:repeating-linear-gradient(90deg,#ff0066 0px,#ff0066 6px,#00ffff 6px,#00ffff 12px)">
+          <div id="scroller" data-conversation-scroll="">
+            <div id="view-area" class="wSkVaW_viewArea">
+              <div style="height:24px;flex:none"></div>
+              <details id="internal-msg" class="kode-internal-message" open><summary>Internal context</summary></details>
+              <div class="msg-slab">SLAB 1</div>
+              <div class="msg-slab">SLAB 2</div>
+              <div class="msg-slab">SLAB 3</div>
+              <div id="last-msg" class="last-msg-slab">LAST MESSAGE</div>
+            </div>
+            <div id="seat" data-composer-seat="">
+              <div id="goal-panel" class="kode-goal-panel"><span>Goal objective</span></div>
+              <div id="composer-card" data-composer-card=""></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </body></html>`
+
+    await cdp('Page.setDocumentContent', { frameId: pageTarget.id, html })
+
+    const inspect = await evaluate(`(() => {
+      const hasAncestorMask = el => {
+        for (let cur = el.parentElement; cur && cur !== document.documentElement; cur = cur.parentElement) {
+          const m = getComputedStyle(cur).maskImage || getComputedStyle(cur).webkitMaskImage || 'none';
+          if (m !== 'none') return { tag: cur.tagName, id: cur.id, mask: m };
+        }
+        return null;
+      };
+      const rect = el => {
+        const b = el.getBoundingClientRect();
+        return { left: Math.round(b.left), top: Math.round(b.top), right: Math.round(b.right), bottom: Math.round(b.bottom) };
+      };
+      const conv = document.getElementById('conv');
+      const scroller = document.getElementById('scroller');
+      const viewArea = document.getElementById('view-area');
+      const internalMsg = document.getElementById('internal-msg');
+      const goalPanel = document.getElementById('goal-panel');
+      return {
+        viewAreaMask: getComputedStyle(viewArea).maskImage || 'none',
+        scrollMask: getComputedStyle(scroller).maskImage || 'none',
+        beforeVeilMask: getComputedStyle(conv, '::before').maskImage || 'none',
+        internalAncestorMask: hasAncestorMask(internalMsg),
+        goalAncestorMask: hasAncestorMask(goalPanel),
+        internalBackdrop: getComputedStyle(internalMsg).backdropFilter,
+        goalBackdrop: getComputedStyle(goalPanel).backdropFilter,
+        internalRect: rect(internalMsg),
+        goalRect: rect(goalPanel),
+      };
+    })()`)
+
+    // 1. Static mode: NO mask-image Backdrop Root on .viewArea or [data-conversation-scroll], sibling ::before bottom veil active
+    assert.equal(inspect.viewAreaMask, 'none', 'P2 static scene: .viewArea must NOT have mask-image (never creates a Backdrop Root)')
+    assert.equal(inspect.scrollMask, 'none', 'P2 static scene: [data-conversation-scroll] must NOT have mask-image')
+    assert.equal(inspect.internalAncestorMask, null, `P2 static scene: .kode-internal-message has zero ancestor mask-image Backdrop Root (got ${JSON.stringify(inspect.internalAncestorMask)})`)
+    assert.equal(inspect.goalAncestorMask, null, `P2 static scene: .kode-goal-panel has zero ancestor mask-image Backdrop Root (got ${JSON.stringify(inspect.goalAncestorMask)})`)
+    assert.match(inspect.beforeVeilMask, /linear-gradient\(/, 'P2 static scene: sibling [data-conversation-content]::before applies bottom 32px wallpaper veil')
+    assert.match(inspect.internalBackdrop, /blur\(/, 'P2 static scene: .kode-internal-message keeps live backdrop-filter: blur(...)')
+    assert.match(inspect.goalBackdrop, /blur\(/, 'P2 static scene: .kode-goal-panel keeps live backdrop-filter: blur(...)')
+
+    // 2. Real pixel blur verification at scrollTop=0: both .kode-internal-message (inside .viewArea) and .kode-goal-panel genuinely blur 6px striped wallpaper!
+    const topPng = await capturePngBuf()
+    const rawStripeVar = scanlineRedVariance(topPng, 10, 50, 120)
+    const internalBlurVar = scanlineRedVariance(topPng, inspect.internalRect.left + 200, inspect.internalRect.left + 360, inspect.internalRect.top + 38)
+    const goalBlurVar = scanlineRedVariance(topPng, inspect.goalRect.left + 200, inspect.goalRect.left + 360, inspect.goalRect.top + 20)
+    assert.ok(rawStripeVar >= 1000, `P2 static scene: raw 6px striped wallpaper variance >= 1000 (got ${rawStripeVar})`)
+    assert.ok(internalBlurVar <= 25 && internalBlurVar < rawStripeVar * 0.05, `P2 static scene: .kode-internal-message inside .viewArea genuinely blurs static wallpaper (raw=${rawStripeVar}, blurred=${internalBlurVar})`)
+    assert.ok(goalBlurVar <= 25 && goalBlurVar < rawStripeVar * 0.05, `P2 static scene: .kode-goal-panel genuinely blurs static wallpaper above ::before veil (raw=${rawStripeVar}, blurred=${goalBlurVar})`)
+
+    // 3. Mid-scroll behind transparent composer: white .msg-slab scrolled behind composer seat is cleanly veiled back to exact striped wallpaper by ::before!
+    await evaluate(`(() => {
+      document.getElementById('composer-card').style.visibility = 'hidden';
+      document.getElementById('goal-panel').style.visibility = 'hidden';
+      document.getElementById('scroller').scrollTop = 260;
+    })()`)
+    const midPng = await capturePngBuf()
+    const veiledComposerVar = scanlineRedVariance(midPng, 260, 420, 660)
+    assert.ok(veiledComposerVar >= 1000, `P2 static scene (mid-scroll): ::before bottom veil restores exact striped wallpaper behind composer with zero white prose bleed-through (got variance=${veiledComposerVar})`)
+
+    // 4. Bottom of scroll (scrollTop=max): final green message right above [data-composer-seat] stays 100% unclipped!
+    await evaluate(`(() => {
+      const s = document.getElementById('scroller');
+      s.scrollTop = s.scrollHeight;
+    })()`)
+    const botPng = await capturePngBuf()
+    const lastRect = await evaluate(`document.getElementById('last-msg').getBoundingClientRect().toJSON()`)
+    const lastMsgBottomPx = decodePngPixel(botPng, Math.round((lastRect.left + lastRect.right) / 2), Math.round(lastRect.bottom - 10))
+    assert.ok(lastMsgBottomPx.g > 220 && lastMsgBottomPx.r < 40, `P2 static scene (scrollTop=max): final message right above [data-composer-seat] stays 100% unclipped (got ${JSON.stringify(lastMsgBottomPx)})`)
   } finally {
     try { ws?.close() } catch {}
     await chrome.close()
