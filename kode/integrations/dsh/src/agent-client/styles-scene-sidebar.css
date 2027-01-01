@@ -46,13 +46,18 @@ body[data-ds-dark-theme] [data-conversation-content][data-content-phase="hero"][
 .kode-scene-video[data-scene-mode="motion"]>video{opacity:1;filter:none;transform:translateZ(0);contain:strict}
 .kode-scene-video::after{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;background-color:color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) calc(var(--kode-scene-scrim-alpha,var(--kode-reading-mask-alpha,0.84)) * 100%),transparent);background-image:none}
 [data-conversation-content][data-content-phase="hero"][data-kode-scene][data-kode-scene-motion]{background-image:none}
-/* Remove dark gradient seat band across both active chat and hero empty states whenever wallpaper is active.
-   Specificity (0,4,0) / (0,4,1) strictly beats late-mounted upstream ConversationRoot .root[data-phase='active'] .composerSeat (0,3,0). */
+/* Soft zero-blur 36px top-to-bottom fade band on active [data-composer-seat] (light & dark adaptive, no solid slab),
+   while keeping Hero/settling empty states 100% transparent over wallpaper. Specificity (0,4,0)/(0,4,1) beats late upstream (0,3,0). */
 [data-phase="active"] [data-conversation-content][data-kode-scene] [data-composer-seat],
-[data-phase] [data-conversation-content][data-kode-scene] [data-composer-seat],
 [data-conversation-content][data-content-phase="active"][data-kode-scene] div[data-composer-seat],
+[data-conversation-content][data-kode-scene]:where(:not([data-content-phase="hero"]):not([data-content-phase="settling"])) div[data-composer-seat]{--kode-seat-mid:22%;--kode-seat-band:42%;--kode-seat-floor:50%;background:linear-gradient(180deg,color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) 0%,transparent) 0px,color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) var(--kode-seat-mid),transparent) 18px,color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) var(--kode-seat-band),transparent) 36px,color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) var(--kode-seat-floor),transparent) 100%)}
+body[data-ds-dark-theme] [data-conversation-content][data-kode-scene] [data-composer-seat]{--kode-seat-mid:24%;--kode-seat-band:46%;--kode-seat-floor:54%}
+[data-phase="hero"] [data-conversation-content][data-kode-scene] [data-composer-seat],
+[data-phase="hero"] [data-conversation-content][data-kode-scene] div[data-composer-seat],
+[data-phase="settling"] [data-conversation-content][data-kode-scene] [data-composer-seat],
+[data-phase="settling"] [data-conversation-content][data-kode-scene] div[data-composer-seat],
 [data-conversation-content][data-content-phase="hero"][data-kode-scene] div[data-composer-seat],
-[data-conversation-content][data-kode-scene] div[data-composer-seat]{background:transparent}
+[data-conversation-content][data-content-phase="settling"][data-kode-scene] div[data-composer-seat]{background:transparent}
 /* Isolate [data-composer-card] glass layer onto ::before (same pattern as .kode-pg-tools::before) so the card never becomes a CSS Backdrop Root and upward [data-composer-overlay] > div[data-menu-material] menus retain full live/snapshot blur. */
 [data-conversation-content][data-kode-scene] [data-composer-seat] [data-composer-card]{position:relative;z-index:1;background:transparent;border-color:transparent;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;transition:background-color 200ms ease,border-color 200ms ease,box-shadow 200ms ease}
 [data-conversation-content][data-kode-scene] [data-composer-seat] [data-composer-card]::before{content:"";position:absolute;inset:0;z-index:-1;border-radius:inherit;pointer-events:none;transition:background-color 200ms ease,border-color 200ms ease,box-shadow 200ms ease}
