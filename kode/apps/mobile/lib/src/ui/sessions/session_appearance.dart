@@ -3,7 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/app_strings.dart';
 import '../../protocol/protocol.dart';
+import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
+import '../pa/pa_entry_card.dart';
 import 'backend_identity.dart';
 import 'session_status.dart';
 import 'synced_image.dart';
@@ -82,6 +84,50 @@ class SessionStatusAvatar extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final isPaSession = session?.paMain == true;
+    final colors = Theme.of(context).colorScheme;
+    final strings = AppStrings.of(context);
+    final badgeSize = (size * 0.30).clamp(9.0, 12.0);
+    if (isPaSession) {
+      final paIdentity = ref.watch(paIdentityProvider);
+      final paAvatarImage =
+          paIdentity.avatarImage ?? avatarImage ?? session?.avatarImage;
+      return Semantics(
+        label: activity.semantics(strings),
+        child: Tooltip(
+          message: activity.label(strings),
+          child: ExcludeSemantics(
+            child: SizedBox(
+              width: size,
+              height: size,
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Positioned.fill(
+                    child: PaOrbBadge(
+                      size: size,
+                      radius: size * .32,
+                      avatarImage: paAvatarImage,
+                      retryToken: paIdentity.avatar,
+                    ),
+                  ),
+                  if (activity.hasStatusDot)
+                    Positioned(
+                      right: -1.5,
+                      bottom: -1.5,
+                      child: SessionStatusDot(
+                        activity: activity,
+                        size: badgeSize,
+                        borderColor: colors.surface,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     final botId = session?.botId?.trim();
     final botImages =
         (avatarImage == null &&
@@ -100,9 +146,6 @@ class SessionStatusAvatar extends ConsumerWidget {
       );
     }
 
-    final colors = Theme.of(context).colorScheme;
-    final strings = AppStrings.of(context);
-    final badgeSize = (size * 0.30).clamp(9.0, 12.0);
     final radius = BorderRadius.circular(size * (name == null ? .32 : .5));
     final fallback = name == null || name.isEmpty
         ? BackendAvatar(backendKey: backendKey, size: size)
