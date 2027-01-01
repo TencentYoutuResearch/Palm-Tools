@@ -222,8 +222,12 @@
     justify-content: space-between;
     padding: 11px 16px;
     border-bottom: 1px solid var(--aui-border);
-    background: var(--aui-overlay);
-    backdrop-filter: blur(14px);
+    background: rgba(255, 255, 255, 0.18);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  body[data-ds-dark-theme] .kode-inbox-drawer .drawer-c-top {
+    background: rgba(255, 255, 255, 0.045);
   }
   .kode-inbox-drawer .drawer-c-split {
     flex: 1;
@@ -431,8 +435,20 @@
   }
 
 .kode-inbox-badge { display: inline-flex; align-items: center; flex: none; height: 18px; margin-inline-start: auto; padding: 0 7px; border-radius: 999px; border: 1px solid var(--aui-blue-border); background: var(--aui-blue-soft); color: var(--aui-blue); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.kode-inbox-drawer { box-sizing: border-box; width: min(860px, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 32px); padding: 0; overflow: auto; border: 1px solid var(--aui-border); border-radius: 16px; background: var(--aui-surface); color: var(--aui-ink); box-shadow: var(--aui-shadow-lg); font: 13px/1.5 var(--aui-font); overflow-wrap: anywhere; }
-.kode-inbox-drawer::backdrop { background: rgba(15, 23, 42, .24); backdrop-filter: blur(4px); }
+.kode-inbox-drawer { box-sizing: border-box; width: min(860px, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 32px); padding: 0; overflow: auto; border: 1px solid var(--kode-float-border, var(--aui-border)); border-radius: 16px; background: var(--kode-modal-panel, rgba(250, 252, 255, 0.84)); backdrop-filter: blur(28px) saturate(185%); -webkit-backdrop-filter: blur(28px) saturate(185%); color: var(--aui-ink); box-shadow: var(--aui-shadow-lg), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.94)); font: 13px/1.5 var(--aui-font); overflow-wrap: anywhere; }
+body[data-ds-dark-theme] .kode-inbox-drawer { background: var(--kode-modal-panel, rgba(18, 22, 34, 0.80)); }
+.kode-inbox-drawer::backdrop { background: var(--kode-modal-mask, rgba(15, 23, 42, 0.28)); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+body[data-ds-dark-theme] .kode-inbox-drawer::backdrop { background: var(--kode-modal-mask, rgba(4, 8, 18, 0.52)); }
+body[data-kode-scene-motion] .kode-inbox-drawer { background: var(--kode-modal-panel-motion, rgba(250, 252, 255, 0.94)); backdrop-filter: none; -webkit-backdrop-filter: none; }
+body[data-ds-dark-theme][data-kode-scene-motion] .kode-inbox-drawer { background: var(--kode-modal-panel-motion, rgba(18, 22, 34, 0.92)); }
+body[data-kode-scene-motion] .kode-inbox-drawer::backdrop { backdrop-filter: none; -webkit-backdrop-filter: none; }
+.kode-inbox-drawer .deck-queue { background: var(--kode-modal-rail, rgba(232, 238, 248, 0.52)); }
+body[data-ds-dark-theme] .kode-inbox-drawer .deck-queue { background: var(--kode-modal-rail, rgba(10, 13, 22, 0.46)); }
+.kode-inbox-drawer .deck-detail { background: transparent; }
+.kode-inbox-drawer .deck-footer { background: var(--kode-modal-rail, rgba(232, 238, 248, 0.52)); }
+body[data-ds-dark-theme] .kode-inbox-drawer .deck-footer { background: var(--kode-modal-rail, rgba(10, 13, 22, 0.46)); }
+.kode-inbox-drawer .impact-callout, .kode-inbox-drawer .evidence-item { background: var(--kode-modal-card, rgba(255, 255, 255, 0.68)); }
+body[data-ds-dark-theme] .kode-inbox-drawer .impact-callout, body[data-ds-dark-theme] .kode-inbox-drawer .evidence-item { background: var(--kode-modal-card, rgba(255, 255, 255, 0.06)); }
 .kode-inbox-drawer * { box-sizing: border-box; }
 .kode-inbox-drawer button { font-family: inherit; cursor: pointer; }
 .kode-inbox-drawer button:disabled { opacity: .55; cursor: default; }
@@ -471,8 +487,11 @@
 }
 @media (prefers-reduced-transparency: reduce) {
   :root, body[data-ds-dark-theme] { --aui-overlay: var(--aui-surface); }
-  .kode-inbox-drawer .drawer-c-top { background: var(--aui-surface); backdrop-filter: none; -webkit-backdrop-filter: none; }
-  .kode-inbox-drawer::backdrop { background: rgba(15, 23, 42, .48); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .kode-inbox-drawer, body[data-ds-dark-theme] .kode-inbox-drawer, body[data-kode-scene-motion] .kode-inbox-drawer, body[data-ds-dark-theme][data-kode-scene-motion] .kode-inbox-drawer { background: var(--aui-surface); background-image: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .kode-inbox-drawer .deck-queue, .kode-inbox-drawer .deck-footer, body[data-ds-dark-theme] .kode-inbox-drawer .deck-queue, body[data-ds-dark-theme] .kode-inbox-drawer .deck-footer { background: var(--aui-sidebar); }
+  .kode-inbox-drawer .impact-callout, .kode-inbox-drawer .evidence-item, body[data-ds-dark-theme] .kode-inbox-drawer .impact-callout, body[data-ds-dark-theme] .kode-inbox-drawer .evidence-item { background: var(--aui-subtle); }
+  .kode-inbox-drawer .drawer-c-top, body[data-ds-dark-theme] .kode-inbox-drawer .drawer-c-top { background: var(--aui-surface); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .kode-inbox-drawer::backdrop, body[data-ds-dark-theme] .kode-inbox-drawer::backdrop { background: rgba(15, 23, 42, .48); backdrop-filter: none; -webkit-backdrop-filter: none; }
 }
 @media (prefers-contrast: more) {
   :root, body[data-ds-dark-theme] {
@@ -482,9 +501,11 @@
     --aui-border: color-mix(in srgb, var(--aui-ink) 46%, var(--aui-surface));
     --aui-border-strong: color-mix(in srgb, var(--aui-ink) 60%, var(--aui-surface));
   }
-  .kode-inbox-drawer { border: 1px solid var(--aui-border-strong); }
-  .kode-inbox-drawer .drawer-c-top { background: var(--aui-surface); border-bottom: 1px solid var(--aui-border); backdrop-filter: none; -webkit-backdrop-filter: none; }
-  .kode-inbox-drawer::backdrop { background: rgba(15, 23, 42, .56); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .kode-inbox-drawer, body[data-ds-dark-theme] .kode-inbox-drawer, body[data-kode-scene-motion] .kode-inbox-drawer, body[data-ds-dark-theme][data-kode-scene-motion] .kode-inbox-drawer { background: var(--aui-surface); background-image: none; border: 1px solid var(--aui-border-strong); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .kode-inbox-drawer .deck-queue, .kode-inbox-drawer .deck-footer, body[data-ds-dark-theme] .kode-inbox-drawer .deck-queue, body[data-ds-dark-theme] .kode-inbox-drawer .deck-footer { background: var(--aui-sidebar); }
+  .kode-inbox-drawer .impact-callout, .kode-inbox-drawer .evidence-item, body[data-ds-dark-theme] .kode-inbox-drawer .impact-callout, body[data-ds-dark-theme] .kode-inbox-drawer .evidence-item { background: var(--aui-subtle); border: 1px solid var(--aui-border); }
+  .kode-inbox-drawer .drawer-c-top, body[data-ds-dark-theme] .kode-inbox-drawer .drawer-c-top { background: var(--aui-surface); border-bottom: 1px solid var(--aui-border); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .kode-inbox-drawer::backdrop, body[data-ds-dark-theme] .kode-inbox-drawer::backdrop { background: rgba(15, 23, 42, .56); backdrop-filter: none; -webkit-backdrop-filter: none; }
   .kode-inbox-drawer .inbox-filters button, .kode-inbox-drawer .aui-icon-btn { border: 1px solid var(--aui-border); color: var(--aui-ink); }
 }
 `

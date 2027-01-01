@@ -2408,14 +2408,37 @@ ${kodeCss}
           const l1 = luminance(fg), l2 = luminance(bg);
           return Math.round(((Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)) * 100) / 100;
         };
+        const compositeOver = (top, bottom) => {
+          const a = top.a + bottom.a * (1 - top.a);
+          if (a <= 0) return { r: 0, g: 0, b: 0, a: 0 };
+          return {
+            r: (top.r * top.a + bottom.r * bottom.a * (1 - top.a)) / a,
+            g: (top.g * top.a + bottom.g * bottom.a * (1 - top.a)) / a,
+            b: (top.b * top.a + bottom.b * bottom.a * (1 - top.a)) / a,
+            a,
+          };
+        };
         const effectiveOpaqueBg = el => {
+          const layers = [];
+          let firstRaw = 'none';
+          let firstAlpha = 0;
           let cur = el;
           while (cur && cur !== document.body) {
-            const c = parseColor(getComputedStyle(cur).backgroundColor);
-            if (c && c.a > 0) return { color: c, raw: getComputedStyle(cur).backgroundColor };
+            const raw = getComputedStyle(cur).backgroundColor;
+            const c = parseColor(raw);
+            if (c && c.a > 0) {
+              if (firstRaw === 'none') { firstRaw = raw; firstAlpha = c.a; }
+              layers.push(c);
+              if (c.a >= 0.999) break;
+            }
             cur = cur.parentElement;
           }
-          return null;
+          const base = ${JSON.stringify(mode.theme)} === 'dark'
+            ? { r: 20, g: 22, b: 28, a: 1 }
+            : { r: 245, g: 246, b: 250, a: 1 };
+          let acc = base;
+          for (let i = layers.length - 1; i >= 0; i--) acc = compositeOver(layers[i], acc);
+          return { color: acc, raw: firstRaw, directAlpha: firstAlpha };
         };
 
         const sceneRoot = document.getElementById('scene-root');
@@ -2429,6 +2452,7 @@ ${kodeCss}
             id,
             bg: cs.backgroundColor,
             alpha: parsed ? parsed.a : -1,
+            backdrop: cs.backdropFilter,
             boxShadow: cs.boxShadow,
             borderTopColor: cs.borderTopColor,
           };
@@ -2512,7 +2536,7 @@ ${kodeCss}
             min,
             fg: getComputedStyle(el).color,
             bg: bgInfo?.raw ?? 'none',
-            bgAlpha: bgInfo?.color?.a ?? 0,
+            bgAlpha: bgInfo?.directAlpha ?? 0,
             ratio: fg && bgInfo?.color ? contrastRatio(fg, bgInfo.color) : 0,
           };
         });
@@ -2534,9 +2558,10 @@ ${kodeCss}
       assert.equal(report.personaExpanded, true, `${label}: A1 expanded persona state is rendered`)
       assert.equal(report.relayExpanded, true, `${label}: kode_sessions_create expanded relay detail is rendered`)
 
+      const expectedCardAlpha = mode.theme === 'dark' ? 0.78 : 0.80
       for (const card of report.a1Cards) {
-        assert.equal(card.alpha, 1, `${label} ${card.id}: root card backgroundColor must be 100% opaque (got ${card.bg})`)
-        assert.equal(card.bg, mode.expectedCardBg, `${label} ${card.id}: root card backgroundColor matches expected surface (${card.bg})`)
+        assert.ok(Math.abs(card.alpha - expectedCardAlpha) <= 0.02, `${label} ${card.id}: scene A1 card uses L2 soft mist alpha ~${expectedCardAlpha} (got ${card.bg})`)
+        assert.equal(card.backdrop, 'none', `${label} ${card.id}: L2 scene A1 card keeps zero GPU backdrop-filter`)
         assert.notEqual(card.boxShadow, 'none', `${label} ${card.id}: card carries elevation shadow over wallpaper`)
       }
       if (mode.themeEnabled) {
@@ -2549,17 +2574,12 @@ ${kodeCss}
 
       for (const sub of report.subAreas) {
         assert.equal(sub.missing, undefined, `${label}: sub-area ${sub.sel} exists`)
-        assert.equal(sub.alpha, 1, `${label} ${sub.sel}: sub-area backgroundColor must be 100% opaque without bleed-through (got ${sub.bg})`)
+        assert.ok(sub.alpha > 0, `${label} ${sub.sel}: sub-area paints visible surface over L2 card (got ${sub.bg})`)
       }
 
       const subBySel = Object.fromEntries(report.subAreas.map(s => [s.sel, s.bg]))
-      assert.equal(subBySel['#a1-scene-ready .kode-bp-persona-box'], mode.expectedSubBg, `${label}: persona box uses sub-surface token`)
-      assert.equal(subBySel['#a1-scene-ready .kode-bp-spec-cell'], mode.expectedSubBg, `${label}: spec cell uses sub-surface token`)
-      if (mode.expectedChipBg) {
-        assert.equal(subBySel['#a1-scene-ready .kode-bot-skill-chip'], mode.expectedChipBg, `${label}: skill chip uses chip surface token`)
-      }
-      assert.notEqual(subBySel['#a1-scene-ready .kode-bp-persona-box'], mode.expectedCardBg, `${label}: sub-box contrasts with card surface`)
-      assert.notEqual(subBySel['#a1-scene-ready .kode-bot-skill-chip'], mode.expectedCardBg, `${label}: chip contrasts with card surface`)
+      assert.notEqual(subBySel['#a1-scene-ready .kode-bp-persona-box'], report.a1Cards[0].bg, `${label}: sub-box contrasts with L2 card surface`)
+      assert.notEqual(subBySel['#a1-scene-ready .kode-bot-skill-chip'], report.a1Cards[0].bg, `${label}: chip contrasts with L2 card surface`)
       assert.notEqual(subBySel['#a1-scene-ready .kode-bot-skill-chip'], subBySel['#a1-scene-ready .kode-bp-spec-cell'], `${label}: chip contrasts with spec cell`)
 
       for (const chk of report.textChecks) {
@@ -2568,8 +2588,6 @@ ${kodeCss}
         if (isFrostedRelay) {
           const expectedRelayAlpha = mode.theme === 'dark' ? 0.68 : 0.74
           assert.ok(Math.abs(chk.bgAlpha - expectedRelayAlpha) <= 0.02, `${label} ${chk.sel}: frosted relay surface alpha ~${expectedRelayAlpha} (got ${chk.bgAlpha})`)
-        } else {
-          assert.equal(chk.bgAlpha, 1, `${label} ${chk.sel}: effective background is opaque`)
         }
         assert.ok(
           chk.ratio >= chk.min,

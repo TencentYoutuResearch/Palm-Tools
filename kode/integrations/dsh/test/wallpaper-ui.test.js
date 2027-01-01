@@ -1219,7 +1219,7 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
       .map(m => [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])])
 
     // P2: body:has([data-kode-scene-motion]) downgrades .kode-settings-mask even across sibling [data-document-portal].
-    assert.equal(report.settingsMaskStillBackdrop, 'blur(12px)', 'portal .kode-settings-mask preserves --dsw-mask-blur when motion scene is inactive')
+    assert.equal(report.settingsMaskStillBackdrop, 'blur(8px)', 'portal .kode-settings-mask applies 4-tier static blur(8px) when motion scene is inactive')
     assert.equal(report.settingsMaskMotionBackdrop, 'none', 'portal .kode-settings-mask under body > [data-document-portal] downgrades backdrop-filter:none when [data-kode-scene-motion] is active')
 
     // P3: PA cockpit inherits --kode-scene-base: var(--pa-canvas) into .kode-pa-scene-video & ::after scrim (distinct from --dsw-alias-bg-base).
