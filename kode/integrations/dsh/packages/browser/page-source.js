@@ -234,7 +234,7 @@ function createNativeBrowserPage(options, native, sessionId) {
     const visible = r.width > 0 && r.height > 0 && host.isConnected && !document.hidden
       && getComputedStyle(host).visibility !== 'hidden'
       && host.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
-    const rect = visible ? { x: r.left, y: r.top, width: r.width, height: r.height } : null
+    const rect = visible ? { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) } : null
     const key = JSON.stringify(rect)
     if (key === lastRect) return
     lastRect = key
@@ -289,7 +289,7 @@ function createNativeBrowserPage(options, native, sessionId) {
     if (!host) throw new Error('浏览器视图尚未挂载。')
     observer = new ResizeObserver(schedule); observer.observe(host)
     intersection = new IntersectionObserver(schedule); intersection.observe(host)
-    mutations = new MutationObserver(schedule); mutations.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'data-sidebar-right-open'] })
+    mutations = new MutationObserver(records => { if (!Array.isArray(records) || !records.length || records.some(rec => !(rec?.target?.closest ? rec.target : rec?.target?.parentElement)?.closest?.('[data-chat-flow],[contenteditable],[data-conversation-scroll]'))) schedule() }); mutations.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'data-sidebar-right-open'] })
     window.addEventListener('resize', schedule); window.addEventListener('scroll', schedule, true)
     document.addEventListener('visibilitychange', schedule)
     // The right Sidebar slides via CSS transforms; remeasure once it settles.

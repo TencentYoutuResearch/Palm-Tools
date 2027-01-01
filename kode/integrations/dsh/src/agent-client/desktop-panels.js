@@ -5,17 +5,35 @@
     const area = useRef(null)
     useEffect(() => {
       const node = area.current
-      let frame = 0, last = ''
+      let frame = 0, last = '', dragTimer = 0
+      const flush = () => {
+        frame = 0
+        const box = node.getBoundingClientRect()
+        const rect = { x: Math.round(box.left), y: Math.round(box.top), width: Math.round(box.width), height: Math.round(box.height) }
+        const key = JSON.stringify(rect)
+        if (key === last) return
+        last = key
+        window.kodeHost.request('panel-show', { extension: panel.extension, panel: panel.id, rect })
+      }
+      const isDragging = () => Boolean(
+        node?.closest?.('[data-dragging]')
+        || (typeof document !== 'undefined' && typeof document.querySelector === 'function' && document.querySelector('[data-dragging]')),
+      )
       const report = () => {
+        if (isDragging() && typeof setTimeout === 'function') {
+          if (!dragTimer) {
+            // subsecond-timer: event debounce - throttle native panel-show IPC during layout column drag
+            dragTimer = setTimeout(() => {
+              dragTimer = 0
+              cancelAnimationFrame(frame)
+              frame = requestAnimationFrame(flush)
+            }, 64)
+          }
+          return
+        }
+        if (dragTimer && typeof clearTimeout === 'function') { clearTimeout(dragTimer); dragTimer = 0 }
         cancelAnimationFrame(frame)
-        frame = requestAnimationFrame(() => {
-          const box = node.getBoundingClientRect()
-          const rect = { x: box.left, y: box.top, width: box.width, height: box.height }
-          const key = JSON.stringify(rect)
-          if (key === last) return
-          last = key
-          window.kodeHost.request('panel-show', { extension: panel.extension, panel: panel.id, rect })
-        })
+        frame = requestAnimationFrame(flush)
       }
       report()
       const observer = new ResizeObserver(report)
@@ -23,6 +41,7 @@
       window.addEventListener('resize', report)
       return () => {
         cancelAnimationFrame(frame)
+        if (dragTimer && typeof clearTimeout === 'function') clearTimeout(dragTimer)
         observer.disconnect()
         window.removeEventListener('resize', report)
         window.kodeHost.request('panel-hide', { extension: panel.extension, panel: panel.id })

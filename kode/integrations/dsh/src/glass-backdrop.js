@@ -55,6 +55,7 @@ export function createGlassBackdrop(env = {}) {
     '[data-plan-review-key] > [class*="_card"]',
     '[data-question-key] > [class*="_card"]',
     'aside[data-front][class*="_card"]',
+    '[data-dockkit-float]',
   ]
   const DYNAMIC_PANEL_UNION_SELECTOR = DYNAMIC_PANEL_SELECTORS.join(',')
 

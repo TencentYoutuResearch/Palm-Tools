@@ -523,11 +523,39 @@ body[data-ds-dark-theme] :is(.kode-board-filter-trigger,.kode-board-dot-chip,.ko
 .kode-session-bot-item-act:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
 .kode-session-bot-empty{margin:0;padding:0 6px;font-size:12px}
 
-.kode-git-tab-icon{margin-right:5px;flex:none;color:#f97316}
+:root,body{
+  --kode-git-add:#146c2e;
+  --kode-git-del:#b42318;
+  --kode-git-warn:#9a5b00;
+  --kode-git-info:#1d4ed8;
+  --kode-git-accent:#c2410c;
+  --kode-git-lane-3:#7e22ce;
+  --kode-git-lane-5:#0e7490;
+  --kode-term-bg:#f6f8fc;
+  --kode-term-fg:#1e293b;
+  --kode-right-strip-bg:rgba(255,255,255,.52);
+  --kode-right-shell-bg:rgba(255,255,255,.84);
+  --kode-right-shell-shadow:0 10px 28px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,.84);
+}
+body[data-ds-dark-theme]{
+  --kode-git-add:#4ade80;
+  --kode-git-del:#ff7b72;
+  --kode-git-warn:#fbbf24;
+  --kode-git-info:#7dd3fc;
+  --kode-git-accent:#fb923c;
+  --kode-git-lane-3:#c084fc;
+  --kode-git-lane-5:#22d3ee;
+  --kode-term-bg:#0e121b;
+  --kode-term-fg:#e2e8f0;
+  --kode-right-strip-bg:rgba(11,15,26,.48);
+  --kode-right-shell-bg:rgba(16,20,32,.84);
+  --kode-right-shell-shadow:0 12px 32px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.16);
+}
+.kode-git-tab-icon{margin-right:5px;flex:none;color:var(--kode-git-accent)}
 .kode-git-pane{display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden;color:var(--dsw-alias-label-primary);font-size:12px}
 .kode-git-header{display:flex;flex-direction:column;gap:8px;padding:10px 12px 8px;border-bottom:.5px solid var(--dsw-alias-border-l3);flex:none}
 .kode-git-branch-row{display:flex;align-items:center;gap:6px;min-width:0}
-.kode-git-branch-row>svg{flex:none;color:#f97316}
+.kode-git-branch-row>svg{flex:none;color:var(--kode-git-accent)}
 .kode-git-branch-name{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .kode-git-pill{flex:none;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:600;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-secondary);border:.5px solid var(--dsw-alias-border-l3)}
 .kode-git-header-actions{display:flex;align-items:center;gap:4px;margin-left:auto;flex:none}
@@ -544,18 +572,19 @@ body[data-ds-dark-theme] :is(.kode-board-filter-trigger,.kode-board-dot-chip,.ko
 .kode-git-node{position:absolute;z-index:1;top:50%;width:9px;height:9px;transform:translate(-50%,-50%);border:2px solid currentColor;border-radius:50%;corner-shape:round;background:var(--dsw-alias-bg-base,#1e1e1e)}
 .kode-git-node.is-working{width:12px;height:12px;background:currentColor}
 .kode-git-node.is-merge{width:11px;height:11px}
-.kode-git-lane-0{color:#f97316}.kode-git-lane-1{color:#3b82f6}.kode-git-lane-2{color:#22c55e}.kode-git-lane-3{color:#a855f7}.kode-git-lane-4{color:#ef4444}.kode-git-lane-5{color:#06b6d4}
+.kode-git-lane-0{color:var(--kode-git-accent)}.kode-git-lane-1{color:var(--kode-git-info)}.kode-git-lane-2{color:var(--kode-git-add)}.kode-git-lane-3{color:var(--kode-git-lane-3)}.kode-git-lane-4{color:var(--kode-git-del)}.kode-git-lane-5{color:var(--kode-git-lane-5)}
 .kode-git-graph-content{min-width:0;display:flex;flex-direction:column;gap:3px;padding:8px 0}
-.kode-git-working-card{margin:4px 0;padding:7px 9px;border:1px solid color-mix(in srgb,#f97316 28%,transparent);border-radius:8px;background:color-mix(in srgb,#f97316 8%,transparent)}
+.kode-git-working-card{margin:4px 0;padding:7px 9px;border:1px solid color-mix(in srgb,var(--kode-git-accent) 28%,transparent);border-radius:8px;background:color-mix(in srgb,var(--kode-git-accent) 8%,transparent)}
 .kode-git-graph-main{min-width:0;display:flex;align-items:center;gap:7px}
 .kode-git-graph-main strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-primary);font-size:12px}
 .kode-git-graph-meta{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary);font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:10.5px}
 .kode-git-ref-chips{display:flex;flex-wrap:wrap;gap:4px}
 .kode-git-ref-chip{display:inline-flex;align-items:center;padding:0 6px;border-radius:999px;font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:10px;font-weight:600;line-height:17px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-secondary);border:.5px solid var(--dsw-alias-border-l3)}
-.kode-git-ref-chip.is-head{background:color-mix(in srgb,#f97316 18%,transparent);color:#f97316;border-color:color-mix(in srgb,#f97316 40%,transparent)}
-.kode-git-ref-chip.is-branch{background:color-mix(in srgb,#22c55e 14%,transparent);color:#22c55e;border-color:color-mix(in srgb,#22c55e 36%,transparent)}
-.kode-git-ref-chip.is-remote{background:color-mix(in srgb,#3b82f6 14%,transparent);color:#60a5fa;border-color:color-mix(in srgb,#3b82f6 34%,transparent)}
-.kode-git-ref-chip.is-tag{background:color-mix(in srgb,#eab308 16%,transparent);color:#eab308;border-color:color-mix(in srgb,#eab308 38%,transparent)}
+.kode-git-ref-chip.is-head{background:color-mix(in srgb,var(--kode-git-accent) 8%,transparent);color:var(--kode-git-accent);border-color:color-mix(in srgb,var(--kode-git-accent) 36%,transparent)}
+.kode-git-ref-chip.is-branch{background:color-mix(in srgb,var(--kode-git-add) 12%,transparent);color:var(--kode-git-add);border-color:color-mix(in srgb,var(--kode-git-add) 36%,transparent)}
+.kode-git-ref-chip.is-remote{background:color-mix(in srgb,var(--kode-git-info) 12%,transparent);color:var(--kode-git-info);border-color:color-mix(in srgb,var(--kode-git-info) 34%,transparent)}
+.kode-git-ref-chip.is-tag{background:color-mix(in srgb,var(--kode-git-warn) 12%,transparent);color:var(--kode-git-warn);border-color:color-mix(in srgb,var(--kode-git-warn) 38%,transparent)}
+body[data-ds-dark-theme] .kode-git-ref-chip.is-head{background:color-mix(in srgb,var(--kode-git-accent) 16%,transparent)}
 .kode-git-expansion{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:7px;padding-right:6px}
 .kode-git-expanded-rail{position:relative;align-self:stretch}
 .kode-git-expanded-line{position:absolute;top:0;bottom:0;width:2px;transform:translateX(-50%);background:currentColor}
@@ -580,47 +609,124 @@ body[data-ds-dark-theme] :is(.kode-board-filter-trigger,.kode-board-dot-chip,.ko
 .kode-git-row.is-dir{cursor:pointer;color:var(--dsw-alias-label-secondary);font-weight:500}
 .kode-git-row.is-dir:hover,.kode-git-row.is-file:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .kode-git-row.is-selected{background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#5865f2) 14%,transparent)}
-.kode-git-folder-icon{flex:none;color:#eab308}
+.kode-git-folder-icon{flex:none;color:var(--kode-git-warn)}
 .kode-git-dir-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .kode-git-row-main{flex:1 1 auto;min-width:0;display:flex;align-items:baseline;gap:6px;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;padding:2px 0;overflow:hidden}
 .kode-git-file-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0;max-width:100%}
 .kode-git-file-dir{font-size:11px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .kode-git-stat{display:inline-flex;align-items:center;gap:4px;font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:10px;font-variant-numeric:tabular-nums;flex:none}
-.kode-git-stat .is-add{color:#22c55e}.kode-git-stat .is-del{color:#ef4444}
+.kode-git-stat .is-add{color:var(--kode-git-add)}.kode-git-stat .is-del{color:var(--kode-git-del)}
 .kode-git-row-actions{display:inline-flex;align-items:center;gap:2px;flex:none;opacity:0;pointer-events:none;transition:opacity 100ms ease}
 .kode-git-row:hover .kode-git-row-actions,.kode-git-row.is-selected .kode-git-row-actions,.kode-git-row:focus-within .kode-git-row-actions,.kode-git-row.is-confirming .kode-git-row-actions{opacity:1;pointer-events:auto}
 .kode-git-mini-btn{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 5px;border:.5px solid var(--dsw-alias-border-l3);border-radius:5px;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;font-weight:600;line-height:1;cursor:pointer}
 .kode-git-mini-btn:hover:not(:disabled){color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l1)}
-.kode-git-mini-btn.is-danger:hover:not(:disabled){color:#ef4444;border-color:color-mix(in srgb,#ef4444 45%,transparent)}
+.kode-git-mini-btn.is-danger:hover:not(:disabled){color:var(--kode-git-del);border-color:color-mix(in srgb,var(--kode-git-del) 45%,transparent)}
 .kode-git-mini-btn:disabled{opacity:.45;cursor:default}
-.kode-git-badge{width:16px;text-align:center;font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:11px;font-weight:700;flex:none;color:#94a3b8}
-.kode-git-badge.is-M{color:#f59e0b}.kode-git-badge.is-A,.kode-git-badge.is-U{color:#22c55e}.kode-git-badge.is-D{color:#ef4444}.kode-git-badge.is-R,.kode-git-badge.is-C{color:#3b82f6}
+.kode-git-badge{width:16px;text-align:center;font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:11px;font-weight:700;flex:none;color:var(--dsw-alias-label-secondary)}
+.kode-git-badge.is-M{color:var(--kode-git-warn)}.kode-git-badge.is-A,.kode-git-badge.is-U{color:var(--kode-git-add)}.kode-git-badge.is-D{color:var(--kode-git-del)}.kode-git-badge.is-R,.kode-git-badge.is-C{color:var(--kode-git-info)}
 .kode-git-empty{margin:0;padding:10px 14px;font-size:12px}
 .kode-git-commits{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
 .kode-git-commit-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 8px;width:100%;border:0;background:none;color:var(--dsw-alias-label-primary);font:inherit;text-align:left;padding:6px 12px;cursor:pointer}
 .kode-git-commit-row:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .kode-git-commit-row.is-selected{background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#5865f2) 14%,transparent)}
-.kode-git-commit-hash{font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:11px;color:#f97316;grid-row:1 / span 2;align-self:center}
+.kode-git-commit-hash{font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:11px;color:var(--kode-git-accent);grid-row:1 / span 2;align-self:center}
 .kode-git-commit-subject{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kode-git-commit-meta{font-size:11px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kode-git-more-btn{width:calc(100% - 16px);margin:4px 8px 2px;padding:7px 10px;border:.5px solid var(--dsw-alias-border-l3);border-radius:6px;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;font-weight:600;cursor:pointer;text-align:center}
 .kode-git-more-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l1)}
 .kode-git-more-btn:disabled{opacity:.5;cursor:default}
-.kode-git-more-error{margin:4px 12px 0;font-size:11px;color:#ef4444}
+.kode-git-more-error{margin:4px 12px 0;font-size:11px;color:var(--kode-git-del)}
 .kode-git-diff{flex:1 1 54%;min-height:140px;display:flex;flex-direction:column;overflow:hidden;background:var(--dsw-alias-bg-base)}
 .kode-git-diff-head{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:.5px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-module-platform);flex:none}
 .kode-git-scope-pill{flex:none;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary)}
-.kode-git-scope-pill.is-staged{color:#22c55e;background:color-mix(in srgb,#22c55e 14%,transparent)}
-.kode-git-scope-pill.is-unstaged{color:#f59e0b;background:color-mix(in srgb,#f59e0b 14%,transparent)}
-.kode-git-scope-pill.is-untracked{color:#3b82f6;background:color-mix(in srgb,#3b82f6 14%,transparent)}
+.kode-git-scope-pill.is-staged{color:var(--kode-git-add);background:color-mix(in srgb,var(--kode-git-add) 12%,transparent)}
+.kode-git-scope-pill.is-unstaged{color:var(--kode-git-warn);background:color-mix(in srgb,var(--kode-git-warn) 12%,transparent)}
+.kode-git-scope-pill.is-untracked{color:var(--kode-git-info);background:color-mix(in srgb,var(--kode-git-info) 12%,transparent)}
 .kode-git-diff-path{flex:1 1 auto;min-width:0;font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kode-git-diff-body{flex:1 1 auto;min-height:0;overflow:auto}
 .kode-git-diff-pre{margin:0;padding:6px 0;font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:11.5px;line-height:1.5;tab-size:2;white-space:pre;min-width:max-content}
 .kode-git-diff-line{display:block;padding:0 10px}
-.kode-git-diff-line.is-add{background:color-mix(in srgb,#22c55e 15%,transparent);color:color-mix(in srgb,#22c55e 85%,var(--dsw-alias-label-primary))}
-.kode-git-diff-line.is-del{background:color-mix(in srgb,#ef4444 15%,transparent);color:color-mix(in srgb,#ef4444 85%,var(--dsw-alias-label-primary))}
-.kode-git-diff-line.is-hunk{background:color-mix(in srgb,#3b82f6 12%,transparent);color:#60a5fa}
+.kode-git-diff-line.is-add{background:color-mix(in srgb,var(--kode-git-add) 12%,transparent);color:color-mix(in srgb,var(--kode-git-add) 88%,var(--dsw-alias-label-primary))}
+.kode-git-diff-line.is-del{background:color-mix(in srgb,var(--kode-git-del) 12%,transparent);color:color-mix(in srgb,var(--kode-git-del) 88%,var(--dsw-alias-label-primary))}
+.kode-git-diff-line.is-hunk{background:color-mix(in srgb,var(--kode-git-info) 11%,transparent);color:var(--kode-git-info)}
 .kode-git-diff-line.is-meta{color:var(--dsw-alias-label-tertiary)}
+/* Unified light/dark terminal canvas tokens (shared by sidebar terminal & Agy MCP terminal). */
+[data-sidebar-terminal] [class*="_screen"],
+[data-sidebar-terminal] .xterm-viewport{
+  background:var(--kode-term-bg,#f6f8fc);
+  color:var(--kode-term-fg,#1e293b);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+/* Remove DockKit drop-target scrim backdrop-filter across all scenes (including static wallpaper) to prevent compositor jitter. */
+[data-dockkit-surface] [class$="_dockScrim"],
+[data-dockkit-dock-scrim]{
+  background:rgba(248,250,254,.84);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+body[data-ds-dark-theme] :is([data-dockkit-surface] [class$="_dockScrim"],[data-dockkit-dock-scrim]){
+  background:rgba(16,20,32,.84);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+/* Right Tool Sidebar P0 Top 1: #0 translucent rounded floating island shell over wallpapers (0 GPU blur + L3 solid content exemptions). */
+[data-slot="root"] > [class$="_frame"]:has([data-kode-scene]) > :is([class$="_rightbarCol"],[data-rightbar-col]){
+  background:transparent;
+}
+:is([data-slot="root"] > [class$="_frame"]:has([data-kode-scene]),[data-kode-scene]) [data-sidebar-right-panel="push"] :is([data-dockkit-host="dock"] > [class*="_tabHost"]:not([data-dockkit-float]),[data-dockkit-host="dock"] > [data-dockkit-pane],[data-dockkit-empty]){
+  margin:8px 8px 8px 0;
+  border-radius:16px;
+  border:1px solid var(--kode-float-border,rgba(15,23,42,.11));
+  background:transparent;
+  box-shadow:var(--kode-right-shell-shadow,0 10px 28px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,.84));
+  overflow:hidden;
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+:is([data-slot="root"] > [class$="_frame"]:has([data-kode-scene]),[data-kode-scene]) [data-sidebar-right-panel="push"] [data-dockkit-split] [data-dockkit-host="dock"][data-dockkit-column="0"] > :is([class*="_tabHost"]:not([data-dockkit-float]),[data-dockkit-pane]){
+  margin:8px 0 8px 0;
+  border-radius:16px 0 0 16px;
+  border-right:0;
+}
+:is([data-slot="root"] > [class$="_frame"]:has([data-kode-scene]),[data-kode-scene]) [data-sidebar-right-panel="push"] [data-dockkit-split] [data-dockkit-host="dock"][data-dockkit-column="1"] > :is([class*="_tabHost"]:not([data-dockkit-float]),[data-dockkit-pane]){
+  margin:8px 8px 8px 0;
+  border-radius:0 16px 16px 0;
+  border-left:0;
+}
+:is([data-slot="root"] > [class$="_frame"]:has([data-kode-scene]),[data-kode-scene]) [data-sidebar-right-panel="push"] [data-dockkit-split] > [data-dockkit-divider]{
+  margin:8px 0;
+}
+:is([data-slot="root"] > [class$="_frame"]:has([data-kode-scene]),[data-kode-scene]) [data-sidebar-right-panel="push"] [data-dockkit-strip]{
+  background:var(--kode-right-strip-bg,rgba(255,255,255,.52));
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+:is([data-slot="root"] > [class$="_frame"]:has([data-kode-scene]),[data-kode-scene]) [data-sidebar-right-panel="push"] [data-dockkit-pane-body]{
+  background:var(--kode-right-shell-bg,rgba(255,255,255,.84));
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+:is([data-slot="root"] > [class$="_frame"]:has([data-kode-scene]),[data-kode-scene]) [data-sidebar-right-panel="push"] [data-dockkit-pane-body] :is(.SB_kFW_root,[class*="_navigator"]:not([class*="_push"]):not([class*="_overlay"])){
+  background:transparent;
+}
+/* L3 solid high-contrast exemptions inside Right Tool Sidebar: browser viewport, terminal canvas, and code/Diff <pre>. */
+:is([data-slot="root"] > [class$="_frame"]:has([data-kode-scene]),[data-kode-scene]) :is([data-sidebar-right-panel="push"],[data-dockkit-float]) :is(.SB_kFW_viewport,.SB_kFW_webview,.kode-browser-surface){
+  background:var(--dsw-alias-bg-base,#ffffff);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+body[data-ds-dark-theme] :is([data-slot="root"] > [class$="_frame"]:has([data-kode-scene]),[data-kode-scene]) :is([data-sidebar-right-panel="push"],[data-dockkit-float]) :is(.SB_kFW_viewport,.SB_kFW_webview,.kode-browser-surface){
+  background:var(--dsw-alias-bg-base,#151517);
+}
+:is([data-slot="root"] > [class$="_frame"]:has([data-kode-scene]),[data-kode-scene]) :is([data-sidebar-right-panel="push"],[data-dockkit-float]) :is(.kode-git-diff,.kode-git-diff-pre,.kode-file-code,pre){
+  background:var(--dsw-alias-bg-base,#ffffff);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+body[data-ds-dark-theme] :is([data-slot="root"] > [class$="_frame"]:has([data-kode-scene]),[data-kode-scene]) :is([data-sidebar-right-panel="push"],[data-dockkit-float]) :is(.kode-git-diff,.kode-git-diff-pre,.kode-file-code,pre){
+  background:#0e1118;
+}
 @media (max-width:1040px){.kode-kanban-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media (max-width:620px){.kode-kanban-grid{grid-template-columns:minmax(0,1fr)}}
 @container (max-width:600px){.kode-bot-pane-columns{grid-template-columns:minmax(0,1fr)}.kode-bot-asset-previews{grid-template-columns:minmax(0,1fr)}.kode-bot-row-control,.kode-bot-row-control.is-wide{flex:1 1 100%}}
 .kode-memory-page{container-type:inline-size;width:100%;--kode-mem-purple:#6557d3;--kode-mem-purple-soft:rgba(101,87,211,.10);--kode-mem-cyan:#008978;--kode-mem-cyan-soft:rgba(0,137,120,.10);--kode-mem-rose:#c5516d;--kode-mem-rose-soft:rgba(197,81,109,.10);--kode-mem-blue:#2b6ec7;--kode-mem-blue-soft:rgba(43,110,199,.10);--kode-mem-amber:#b86904;--kode-mem-amber-soft:rgba(201,119,9,.11);--kode-mem-green:#0d9468;--kode-mem-green-soft:rgba(13,148,104,.10);--kode-mem-code-bg:#f4f7fc;--kode-mem-code-head-bg:#e9eff8;--kode-mem-code-inline-bg:rgba(43,110,199,.085);--kode-mem-code-inline-border:rgba(43,110,199,.18);--kode-mem-code-inline-ink:#1e4b8f;--kode-mem-diff-del-bg:rgba(197,81,109,.085);--kode-mem-diff-del-mark:rgba(197,81,109,.22);--kode-mem-diff-add-bg:rgba(13,148,104,.085);--kode-mem-diff-add-mark:rgba(13,148,104,.22);--kode-mem-elevated:var(--dsw-alias-bg-base,#ffffff);--kode-mem-clamp-fade:var(--dsw-alias-settings-card-fill,#f8fafd);--kode-mem-approve-bg:#0d8259;--kode-mem-approve-hover:#0a6e4b}
