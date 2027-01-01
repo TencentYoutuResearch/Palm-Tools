@@ -233,14 +233,18 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
       #standalone-panel { position: fixed; top: 200px; left: 36px; width: 250px; min-height: 150px; z-index: 14; }
       /* Position subagents dock floating directly above scrolling high-contrast prose (outside bottom composer veil so pure #000/#fff scrolled pixels sit directly underneath both panel & pill!) */
       #subagents-float-host {
-        position: absolute; left: 330px; top: 320px; width: 520px; z-index: 15;
+        position: absolute; left: 320px; top: 190px; width: 540px; z-index: 15;
         display: flex; flex-direction: column; align-items: center; gap: 8px;
       }
-      #sa-panel { position: relative; bottom: auto; left: auto; transform: none; width: 480px; animation: none !important; }
-      /* Exact 14x14 solid currentColor ink swatches alongside text so PNG pixel sampling captures 100% un-antialiased foreground ink AND adjacent rendered surface background */
+      #sa-panel { position: relative; bottom: auto; left: auto; transform: none; width: 510px; animation: none !important; }
+      /* Exact 10x10 solid currentColor ink swatches & 12x10 interior badge bg probes so PNG pixel sampling captures 100% un-antialiased foreground ink AND adjacent rendered surface/badge background */
       .ink-swatch {
-        display: inline-block; width: 14px; height: 14px; vertical-align: middle;
-        background: currentColor; border-radius: 2px; margin-right: 4px; flex: none;
+        display: inline-block; width: 10px; height: 10px; vertical-align: middle;
+        background: currentColor; border-radius: 1px; margin-right: 3px; flex: none;
+      }
+      .badge-bg-probe {
+        display: inline-block; width: 12px; height: 10px; vertical-align: middle;
+        margin-right: 3px; flex: none;
       }
       .bg-probe {
         display: block; width: 100%; height: 28px;
@@ -265,31 +269,67 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
             <div id="bg-standalone" class="bg-probe"></div>
           </aside>
 
-          <!-- Surface 2 & 3: .kode-subagents-panel & .kode-subagents-pill inside [data-conversation-content][data-kode-scene] -->
+          <!-- Surface 2 & 3: .kode-subagents-panel (with all 10 semantic stat/state/type badges) & .kode-subagents-pill -->
           <div id="subagents-float-host" class="kode-subagents-dock" data-open="">
             <div id="sa-panel" class="kode-subagents-panel" data-agg="running" role="region" aria-label="子会话">
               <div id="sa-head" class="kode-subagents-panel-head">
                 <span id="sa-head-pri" class="kode-subagents-panel-title"><span id="sw-sa-pri" class="ink-swatch"></span>子会话与 Subagent</span>
                 <span class="kode-subagents-panel-stats">
                   <span id="sa-stat-sec" class="kode-subagents-stat"><span id="sw-sa-stat" class="ink-swatch"></span>4 总计</span>
+                  <span id="b-stat-running" class="kode-subagents-stat" data-tone="running"><span id="sw-stat-running" class="ink-swatch"></span><span id="bg-stat-running" class="badge-bg-probe"></span>1 运行</span>
+                  <span id="b-stat-awaiting" class="kode-subagents-stat" data-tone="awaiting"><span id="sw-stat-awaiting" class="ink-swatch"></span><span id="bg-stat-awaiting" class="badge-bg-probe"></span>1 待审</span>
+                  <span id="b-stat-done" class="kode-subagents-stat" data-tone="done"><span id="sw-stat-done" class="ink-swatch"></span><span id="bg-stat-done" class="badge-bg-probe"></span>1 完成</span>
+                  <span id="b-stat-failed" class="kode-subagents-stat" data-tone="failed"><span id="sw-stat-failed" class="ink-swatch"></span><span id="bg-stat-failed" class="badge-bg-probe"></span>1 失败</span>
                 </span>
               </div>
               <div class="kode-subagents-panel-body">
                 <section class="kode-subagents-group">
                   <div class="kode-subagents-group-head">
-                    <h4 id="sa-group-h4"><span id="sw-sa-tert" class="ink-swatch"></span>子会话 (2)</h4>
+                    <h4 id="sa-group-h4"><span id="sw-sa-tert" class="ink-swatch"></span>子会话 (4)</h4>
                     <span id="sa-group-hint" class="kode-subagents-group-hint"><span id="sw-sa-hint" class="ink-swatch"></span>点击进入会话</span>
                   </div>
                   <div class="kode-subagents-row" data-state="running">
-                    <span class="kode-subagents-icon" data-state="running">U</span>
+                    <span class="kode-subagents-icon" data-state="running">R</span>
                     <span class="kode-subagents-text">
                       <strong class="kode-subagents-title">Fix-Subagents & Panel Smear</strong>
                       <span class="kode-subagents-meta">
-                        <span id="sa-type-sec" class="kode-settings-tag kode-subagents-tag kode-subagents-type-tag" data-type="session"><span id="sw-sa-sec" class="ink-swatch"></span>子会话</span>
+                        <span id="b-tag-running" class="kode-settings-tag kode-subagents-tag kode-subagents-state-tag" data-tone="info" data-state="running"><span id="sw-tag-running" class="ink-swatch"></span><span id="bg-tag-running" class="badge-bg-probe"></span>运行中</span>
+                        <span id="b-tag-subagent" class="kode-settings-tag kode-subagents-tag kode-subagents-type-tag" data-tone="subagent" data-type="subagent"><span id="sw-tag-subagent" class="ink-swatch"></span><span id="bg-tag-subagent" class="badge-bg-probe"></span>Subagent</span>
                       </span>
                       <span class="kode-subagents-stage">校验 6 态样式与真实像素对比度</span>
                     </span>
                     <span class="kode-subagents-trail"><span class="kode-subagents-time">18s</span></span>
+                  </div>
+                  <div class="kode-subagents-row" data-state="awaiting">
+                    <span class="kode-subagents-icon" data-state="awaiting">A</span>
+                    <span class="kode-subagents-text">
+                      <strong class="kode-subagents-title">Await Review</strong>
+                      <span class="kode-subagents-meta">
+                        <span id="b-tag-awaiting" class="kode-settings-tag kode-subagents-tag kode-subagents-state-tag" data-tone="warning" data-state="awaiting"><span id="sw-tag-awaiting" class="ink-swatch"></span><span id="bg-tag-awaiting" class="badge-bg-probe"></span>待审核</span>
+                        <span id="b-tag-session" class="kode-settings-tag kode-subagents-tag kode-subagents-type-tag" data-tone="session" data-type="session"><span id="sw-tag-session" class="ink-swatch"></span><span id="bg-tag-session" class="badge-bg-probe"></span><span id="sw-sa-sec" class="ink-swatch"></span>子会话</span>
+                      </span>
+                    </span>
+                    <span class="kode-subagents-trail"><span class="kode-subagents-time">5s</span></span>
+                  </div>
+                  <div class="kode-subagents-row" data-state="done">
+                    <span class="kode-subagents-icon" data-state="done">D</span>
+                    <span class="kode-subagents-text">
+                      <strong class="kode-subagents-title">Completed Worker</strong>
+                      <span class="kode-subagents-meta">
+                        <span id="b-tag-done" class="kode-settings-tag kode-subagents-tag kode-subagents-state-tag" data-tone="success" data-state="done"><span id="sw-tag-done" class="ink-swatch"></span><span id="bg-tag-done" class="badge-bg-probe"></span>未读完成</span>
+                      </span>
+                    </span>
+                    <span class="kode-subagents-trail"><span class="kode-subagents-time">2s</span></span>
+                  </div>
+                  <div class="kode-subagents-row" data-state="failed">
+                    <span class="kode-subagents-icon" data-state="failed">F</span>
+                    <span class="kode-subagents-text">
+                      <strong class="kode-subagents-title">Failed Worker</strong>
+                      <span class="kode-subagents-meta">
+                        <span id="b-tag-failed" class="kode-settings-tag kode-subagents-tag kode-subagents-state-tag" data-tone="error" data-state="failed"><span id="sw-tag-failed" class="ink-swatch"></span><span id="bg-tag-failed" class="badge-bg-probe"></span>失败</span>
+                      </span>
+                    </span>
+                    <span class="kode-subagents-trail"><span class="kode-subagents-time">9s</span></span>
                   </div>
                   <div id="bg-sa-panel" class="bg-probe"></div>
                 </section>
@@ -413,6 +453,7 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
               bgImg: cs.backgroundImage,
               blur: cs.backdropFilter,
               webkitBlur: cs.webkitBackdropFilter || 'none',
+              zIndex: cs.zIndex,
               pillBg: cs.getPropertyValue('--kode-pill-bg').trim(),
               pillSeam: cs.getPropertyValue('--kode-pill-seam').trim(),
               rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom, cx: (r.left + r.right) / 2, cy: (r.top + r.bottom) / 2 },
@@ -447,15 +488,19 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
         assert.ok(Math.abs(parseCssColor(styles.saPanel.bg).a - expectedPanelAlpha) <= 0.015, `${stateTag} .kode-subagents-panel alpha=${expectedPanelAlpha} (got ${styles.saPanel.bg})`)
         assert.ok(Math.abs(parseCssColor(styles.saPill.bg).a - expectedPillAlpha) <= 0.015, `${stateTag} .kode-subagents-pill alpha=${expectedPillAlpha} (got ${styles.saPill.bg})`)
         assert.equal(styles.saPill.pillSeam, styles.saPill.pillBg, `${stateTag} .kode-subagents-pill syncs --kode-pill-seam with --kode-pill-bg (${styles.saPill.pillSeam} vs ${styles.saPill.pillBg})`)
+        // P3-2: open dock elevates .kode-subagents-pill (z-index: 6) above .kode-subagents-panel (z-index: 5) so panel shadow never darkens pill
+        assert.equal(styles.saPanel.zIndex, '5', `${stateTag} open .kode-subagents-panel z-index === '5'`)
+        assert.equal(styles.saPill.zIndex, '6', `${stateTag} open .kode-subagents-dock[data-open] .kode-subagents-pill z-index === '6'`)
 
-        // Also verify closed-dock .kode-subagents-pill keeps identical zero-blur & alpha
+        // Also verify closed-dock .kode-subagents-pill keeps identical zero-blur & alpha and resets z-index to 'auto'
         await ev(`document.getElementById('subagents-float-host').removeAttribute('data-open')`)
         const closedPill = await ev(`(() => {
           const cs = getComputedStyle(document.getElementById('sa-pill'));
-          return { bg: cs.backgroundColor, bgImg: cs.backgroundImage, blur: cs.backdropFilter, seam: cs.getPropertyValue('--kode-pill-seam').trim(), pillBg: cs.getPropertyValue('--kode-pill-bg').trim() };
+          return { bg: cs.backgroundColor, bgImg: cs.backgroundImage, blur: cs.backdropFilter, zIndex: cs.zIndex, seam: cs.getPropertyValue('--kode-pill-seam').trim(), pillBg: cs.getPropertyValue('--kode-pill-bg').trim() };
         })()`)
         assert.equal(closedPill.blur, 'none', `${stateTag} closed .kode-subagents-pill: backdropFilter === 'none'`)
         assert.equal(closedPill.bgImg, 'none', `${stateTag} closed .kode-subagents-pill: backgroundImage === 'none'`)
+        assert.equal(closedPill.zIndex, 'auto', `${stateTag} closed .kode-subagents-pill: z-index === 'auto'`)
         assert.ok(Math.abs(parseCssColor(closedPill.bg).a - expectedPillAlpha) <= 0.015, `${stateTag} closed .kode-subagents-pill alpha=${expectedPillAlpha}`)
         assert.equal(closedPill.seam, closedPill.pillBg, `${stateTag} closed .kode-subagents-pill syncs --kode-pill-seam === --kode-pill-bg`)
         await ev(`(() => {
@@ -481,11 +526,16 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
 
         // 3. Real rendered PNG pixel contrast check while scrolling high-contrast #000000 & #ffffff text bands directly underneath all 3 surfaces!
         // Scroll through 2 offsets (0px and 36px — half a 72px black+white band cycle) so every probe experiences BOTH pure #000000 AND pure #ffffff underlying scrolled bands!
+        const badgeKeys = [
+          'stat-running', 'stat-awaiting', 'stat-done', 'stat-failed',
+          'tag-running', 'tag-awaiting', 'tag-done', 'tag-failed', 'tag-subagent', 'tag-session',
+        ]
         const minContrast = {
           spPri: Infinity, spSec: Infinity, spTert: Infinity,
           saPri: Infinity, saSec: Infinity, saTert: Infinity,
           pillPri: Infinity, pillSec: Infinity, pillTert: Infinity,
         }
+        const minBadgeContrast = Object.fromEntries(badgeKeys.map(k => [k, Infinity]))
         for (const scrollTop of [0, 36]) {
           const p = await ev(`(() => {
             document.getElementById('scroller').scrollTop = ${scrollTop};
@@ -497,6 +547,10 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
               const r = document.getElementById(id).getBoundingClientRect();
               return { x: Math.round((r.left + r.right) / 2), y: Math.round((r.top + r.bottom) / 2) };
             };
+            const badges = Object.fromEntries(${JSON.stringify(badgeKeys)}.map(k => [k, {
+              ink: center('sw-' + k),
+              bg: center('bg-' + k),
+            }]));
             return {
               bgSp: center('bg-sp'),
               bgStandalone: center('bg-standalone'),
@@ -514,6 +568,7 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
               swPillPri: center('sw-pill-pri'),
               swPillSec: center('sw-pill-sec'),
               swPillTert: center('sw-pill-tert'),
+              badges,
             };
           })()`)
           const png = await shotPng()
@@ -559,14 +614,26 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
           minContrast.pillPri = Math.min(minContrast.pillPri, samplePillWorst(pillPriInk))
           minContrast.pillSec = Math.min(minContrast.pillSec, samplePillWorst(pillSecInk))
           minContrast.pillTert = Math.min(minContrast.pillTert, samplePillWorst(pillTertInk))
+
+          for (const k of badgeKeys) {
+            const bInk = png.pixel(p.badges[k].ink.x, p.badges[k].ink.y)
+            for (const dx of [-3, 0, 3]) {
+              const bBg = png.pixel(p.badges[k].bg.x + dx, p.badges[k].bg.y)
+              minBadgeContrast[k] = Math.min(minBadgeContrast[k], contrastRatio(bInk, bBg))
+            }
+          }
         }
 
         for (const [k, ratio] of Object.entries(minContrast)) {
           assert.ok(ratio >= 4.5, `${stateTag} real PNG pixel contrast [${k}] over scrolling black/white text & worst-case ${worstWall} frame must be >= 4.5:1 (got ${ratio.toFixed(2)}:1)`)
         }
+        for (const [k, ratio] of Object.entries(minBadgeContrast)) {
+          assert.ok(ratio >= 4.5, `${stateTag} real PNG badge contrast [${k}] over scrolling black/white text & worst-case ${worstWall} frame must be >= 4.5:1 (got ${ratio.toFixed(2)}:1)`)
+        }
 
         measuredMatrix.push({
           state: stateTag,
+          badges: Object.fromEntries(Object.entries(minBadgeContrast).map(([k, v]) => [k, Number(v.toFixed(2))])),
           panelBg: styles.asidePanel.bg,
           saPanelBg: styles.saPanel.bg,
           saPillBg: styles.saPill.bg,
@@ -581,29 +648,51 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
 
     assert.equal(measuredMatrix.length, 6, 'measured all 6 {light, dark} x {static, motion-fallback, motion-snapshot} states')
 
-    // 4. Accessibility fallbacks (prefers-reduced-transparency: reduce & prefers-contrast: more) across light/dark + motion-snapshot
+    // 4. Accessibility fallbacks (prefers-reduced-transparency: reduce & prefers-contrast: more) across light/dark x {static, motion-fallback, motion-snapshot} (P3-1) + solid >=4.5:1 badges
+    const badgeElemIds = [
+      'b-stat-running', 'b-stat-awaiting', 'b-stat-done', 'b-stat-failed',
+      'b-tag-running', 'b-tag-awaiting', 'b-tag-done', 'b-tag-failed', 'b-tag-subagent', 'b-tag-session',
+    ]
+    const badgeProbeKeys = [
+      'stat-running', 'stat-awaiting', 'stat-done', 'stat-failed',
+      'tag-running', 'tag-awaiting', 'tag-done', 'tag-failed', 'tag-subagent', 'tag-session',
+    ]
     for (const feature of [
       { name: 'prefers-reduced-transparency', value: 'reduce', expectBorder: false },
       { name: 'prefers-contrast', value: 'more', expectBorder: true },
     ]) {
       await cdp('Emulation.setEmulatedMedia', { features: [{ name: feature.name, value: feature.value }] })
       for (const theme of ['light', 'dark']) {
-        for (const mode of ['static', 'motion-snapshot']) {
+        for (const mode of ['static', 'motion-fallback', 'motion-snapshot']) {
           await ev(`window.__setState({ theme: ${JSON.stringify(theme)}, mode: ${JSON.stringify(mode)}, wallColor: ${JSON.stringify(theme === 'light' ? '#000000' : '#ffffff')}, scrollTop: 18, pillOpen: true })`)
           const a11y = await ev(`(() => {
             const ids = ['aside-panel', 'standalone-panel', 'sa-panel', 'sa-pill'];
-            return Object.fromEntries(ids.map(id => {
-              const cs = getComputedStyle(document.getElementById(id));
-              return [id, {
-                bg: cs.backgroundColor,
-                bgImg: cs.backgroundImage,
-                blur: cs.backdropFilter,
-                bw: parseFloat(cs.borderTopWidth) || 0,
-                pillSeam: cs.getPropertyValue('--kode-pill-seam').trim(),
-              }];
-            }));
+            const center = id => {
+              const r = document.getElementById(id).getBoundingClientRect();
+              return { x: Math.round((r.left + r.right) / 2), y: Math.round((r.top + r.bottom) / 2) };
+            };
+            return {
+              surfaces: Object.fromEntries(ids.map(id => {
+                const cs = getComputedStyle(document.getElementById(id));
+                return [id, {
+                  bg: cs.backgroundColor,
+                  bgImg: cs.backgroundImage,
+                  blur: cs.backdropFilter,
+                  bw: parseFloat(cs.borderTopWidth) || 0,
+                  pillSeam: cs.getPropertyValue('--kode-pill-seam').trim(),
+                }];
+              })),
+              badges: Object.fromEntries(${JSON.stringify(badgeElemIds)}.map(id => {
+                const cs = getComputedStyle(document.getElementById(id));
+                return [id, { bg: cs.backgroundColor, color: cs.color }];
+              })),
+              badgeProbes: Object.fromEntries(${JSON.stringify(badgeProbeKeys)}.map(k => [k, {
+                ink: center('sw-' + k),
+                bg: center('bg-' + k),
+              }])),
+            };
           })()`)
-          for (const [id, st] of Object.entries(a11y)) {
+          for (const [id, st] of Object.entries(a11y.surfaces)) {
             assert.equal(st.blur, 'none', `${feature.name} ${theme}/${mode} ${id}: backdropFilter === 'none'`)
             assert.equal(st.bgImg, 'none', `${feature.name} ${theme}/${mode} ${id}: backgroundImage === 'none'`)
             assert.equal(parseCssColor(st.bg).a, 1, `${feature.name} ${theme}/${mode} ${id}: reverts to 100% solid opaque fill (got ${st.bg})`)
@@ -611,7 +700,15 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
               assert.equal(st.bw, 1, `${feature.name} ${theme}/${mode} ${id}: enforces 1px solid high-contrast border`)
             }
           }
-          assert.equal(parseCssColor(a11y['sa-pill'].pillSeam).a, 1, `${feature.name} ${theme}/${mode} sa-pill: --kode-pill-seam is solid opaque`)
+          assert.equal(parseCssColor(a11y.surfaces['sa-pill'].pillSeam).a, 1, `${feature.name} ${theme}/${mode} sa-pill: --kode-pill-seam is solid opaque`)
+          for (const [id, bst] of Object.entries(a11y.badges)) {
+            assert.equal(parseCssColor(bst.bg).a, 1, `${feature.name} ${theme}/${mode} ${id}: badge reverts to 100% solid opaque fill (got ${bst.bg})`)
+          }
+          const a11yPng = await shotPng()
+          for (const [k, bp] of Object.entries(a11y.badgeProbes)) {
+            const ratio = contrastRatio(a11yPng.pixel(bp.ink.x, bp.ink.y), a11yPng.pixel(bp.bg.x, bp.bg.y))
+            assert.ok(ratio >= 4.5, `${feature.name} ${theme}/${mode} real PNG badge contrast [${k}] must be >= 4.5:1 (got ${ratio.toFixed(2)}:1)`)
+          }
         }
       }
     }
