@@ -173,6 +173,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     ctx.provide('kodeActivity', globalActivity)
     installGlobalActivitySubscriptions(ctx)
     avatarContext = ctx
+    installReadingMaskSync(ctx)
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-media-preview' }, FloatingMediaPreview))
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-setup' }, OnboardingRoot))
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-external-open-notice' }, ExternalOpenNotice))

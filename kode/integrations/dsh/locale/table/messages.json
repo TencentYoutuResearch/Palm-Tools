@@ -34178,6 +34178,78 @@
       "de": "Auslöser: ",
       "ru": "Триггер: ",
       "pt": "Gatilho: "
+    },
+    "阅读遮罩浓度": {
+      "en": "Reading mask opacity",
+      "ja": "閲覧マスクの濃さ",
+      "es": "Opacidad de máscara de lectura",
+      "fr": "Opacité du voile de lecture",
+      "de": "Deckkraft der Lesemaske",
+      "ru": "Плотность вуали чтения",
+      "pt": "Opacidade da máscara de leitura"
+    },
+    "控制对话内容区微雾底罩的透明度（仅启用壁纸时生效）": {
+      "en": "Controls the soft mist overlay opacity over chat wallpapers (applies only when wallpaper is enabled).",
+      "ja": "チャット背景上のやわらかなベールの透明度を調整します（背景が有効な場合のみ適用）。",
+      "es": "Controla la opacidad del velo suave sobre el fondo del chat (solo se aplica con el fondo activado).",
+      "fr": "Contrôle l'opacité du voile doux sur le fond d'écran du chat (actif uniquement lorsque le fond d'écran est activé).",
+      "de": "Steuert die Deckkraft des sanften Schleiers über Chat-Hintergründen (gilt nur bei aktiviertem Hintergrundbild).",
+      "ru": "Управляет плотностью мягкой вуали поверх обоев чата (действует только при включённых обоях).",
+      "pt": "Controla a opacidade do véu suave sobre o papel de parede do chat (aplica-se somente quando o papel de parede está ativado)."
+    },
+    "通透": {
+      "en": "Airy",
+      "ja": "透け感",
+      "es": "Ligera",
+      "fr": "Aéré",
+      "de": "Luftig",
+      "ru": "Лёгкая",
+      "pt": "Suave"
+    },
+    "平衡": {
+      "en": "Balanced",
+      "ja": "バランス",
+      "es": "Equilibrada",
+      "fr": "Équilibré",
+      "de": "Ausgewogen",
+      "ru": "Баланс",
+      "pt": "Equilibrada"
+    },
+    "护眼": {
+      "en": "Comfort",
+      "ja": "くっきり",
+      "es": "Confort",
+      "fr": "Confort",
+      "de": "Augenschonend",
+      "ru": "Комфорт",
+      "pt": "Conforto"
+    },
+    "通透（56%）": {
+      "en": "Airy (56%)",
+      "ja": "透け感（56%）",
+      "es": "Ligera (56%)",
+      "fr": "Aéré (56 %)",
+      "de": "Luftig (56 %)",
+      "ru": "Лёгкая (56%)",
+      "pt": "Suave (56%)"
+    },
+    "平衡（默认 · 暗 82% / 亮 84%）": {
+      "en": "Balanced (Default · Dark 82% / Light 84%)",
+      "ja": "バランス（既定・ダーク 82% / ライト 84%）",
+      "es": "Equilibrada (Predeterminado · Oscuro 82% / Claro 84%)",
+      "fr": "Équilibré (Par défaut · Sombre 82 % / Clair 84 %)",
+      "de": "Ausgewogen (Standard · Dunkel 82 % / Hell 84 %)",
+      "ru": "Баланс (По умолчанию · Тёмная 82% / Светлая 84%)",
+      "pt": "Equilibrada (Padrão · Escuro 82% / Claro 84%)"
+    },
+    "护眼（90%）": {
+      "en": "Comfort (90%)",
+      "ja": "くっきり（90%）",
+      "es": "Confort (90%)",
+      "fr": "Confort (90 %)",
+      "de": "Augenschonend (90 %)",
+      "ru": "Комфорт (90%)",
+      "pt": "Conforto (90%)"
     }
   }
 }

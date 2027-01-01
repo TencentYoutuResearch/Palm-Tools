@@ -38,56 +38,64 @@ function extractMacosHeaderCss() {
   const lineageStart = stylesSource.indexOf('.kode-lineage-parent{')
   const lineageEnd = stylesSource.indexOf('nav:has(~div > [data-slot="conversation.session.header.actions"])', lineageStart)
   assert.ok(lineageStart >= 0 && lineageEnd > lineageStart, 'styles.js contains lineage crumb rules')
-  const sceneStart = stylesSource.indexOf('[data-conversation-content][data-kode-scene]{')
+  const sceneStart = stylesSource.indexOf('@property --kode-scene-scrim-alpha{')
   const sceneEnd = stylesSource.indexOf('[data-conversation-content][data-kode-scene] [data-composer-seat]', sceneStart)
   assert.ok(sceneStart >= 0 && sceneEnd > sceneStart, 'styles.js contains scene wallpaper rules')
   return `${stylesSource.slice(lineageStart, lineageEnd)}\n${stylesSource.slice(sceneStart, sceneEnd)}\n${stylesSource.slice(start, end)}`
 }
 
+const decodedPngCache = new WeakMap()
+
 function decodePngPixel(pngBuffer, sampleX, sampleY) {
-  let off = 8
-  let width = 0
-  let height = 0
-  let colorType = 6
-  const idat = []
-  while (off < pngBuffer.length) {
-    const len = pngBuffer.readUInt32BE(off)
-    const type = pngBuffer.toString('ascii', off + 4, off + 8)
-    const data = pngBuffer.subarray(off + 8, off + 8 + len)
-    if (type === 'IHDR') {
-      width = data.readUInt32BE(0)
-      height = data.readUInt32BE(4)
-      colorType = data[9]
-    } else if (type === 'IDAT') {
-      idat.push(data)
+  let decoded = decodedPngCache.get(pngBuffer)
+  if (!decoded) {
+    let off = 8
+    let width = 0
+    let height = 0
+    let colorType = 6
+    const idat = []
+    while (off < pngBuffer.length) {
+      const len = pngBuffer.readUInt32BE(off)
+      const type = pngBuffer.toString('ascii', off + 4, off + 8)
+      const data = pngBuffer.subarray(off + 8, off + 8 + len)
+      if (type === 'IHDR') {
+        width = data.readUInt32BE(0)
+        height = data.readUInt32BE(4)
+        colorType = data[9]
+      } else if (type === 'IDAT') {
+        idat.push(data)
+      }
+      off += 12 + len
     }
-    off += 12 + len
-  }
-  const raw = inflateSync(Buffer.concat(idat))
-  const bpp = colorType === 6 ? 4 : 3
-  const stride = width * bpp
-  const pixels = Buffer.alloc(height * stride)
-  const paeth = (a, b, c) => {
-    const p = a + b - c
-    const pa = Math.abs(p - a)
-    const pb = Math.abs(p - b)
-    const pc = Math.abs(p - c)
-    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c
-  }
-  for (let y = 0; y < height; y++) {
-    const filter = raw[y * (stride + 1)]
-    for (let x = 0; x < stride; x++) {
-      const val = raw[y * (stride + 1) + 1 + x]
-      const a = x >= bpp ? pixels[y * stride + x - bpp] : 0
-      const b = y > 0 ? pixels[(y - 1) * stride + x] : 0
-      const c = x >= bpp && y > 0 ? pixels[(y - 1) * stride + x - bpp] : 0
-      pixels[y * stride + x] = filter === 1 ? (val + a) & 255
-        : filter === 2 ? (val + b) & 255
-        : filter === 3 ? (val + ((a + b) >> 1)) & 255
-        : filter === 4 ? (val + paeth(a, b, c)) & 255
-        : val
+    const raw = inflateSync(Buffer.concat(idat))
+    const bpp = colorType === 6 ? 4 : 3
+    const stride = width * bpp
+    const pixels = Buffer.alloc(height * stride)
+    const paeth = (a, b, c) => {
+      const p = a + b - c
+      const pa = Math.abs(p - a)
+      const pb = Math.abs(p - b)
+      const pc = Math.abs(p - c)
+      return pa <= pb && pa <= pc ? a : pb <= pc ? b : c
     }
+    for (let y = 0; y < height; y++) {
+      const filter = raw[y * (stride + 1)]
+      for (let x = 0; x < stride; x++) {
+        const val = raw[y * (stride + 1) + 1 + x]
+        const a = x >= bpp ? pixels[y * stride + x - bpp] : 0
+        const b = y > 0 ? pixels[(y - 1) * stride + x] : 0
+        const c = x >= bpp && y > 0 ? pixels[(y - 1) * stride + x - bpp] : 0
+        pixels[y * stride + x] = filter === 1 ? (val + a) & 255
+          : filter === 2 ? (val + b) & 255
+          : filter === 3 ? (val + ((a + b) >> 1)) & 255
+          : filter === 4 ? (val + paeth(a, b, c)) & 255
+          : val
+      }
+    }
+    decoded = { width, height, bpp, stride, pixels }
+    decodedPngCache.set(pngBuffer, decoded)
   }
+  const { width, height, bpp, stride, pixels } = decoded
   const px = Math.min(width - 1, Math.max(0, Math.round(sampleX)))
   const py = Math.min(height - 1, Math.max(0, Math.round(sampleY)))
   const i = py * stride + px * bpp
@@ -345,6 +353,8 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.match(css, /--kode-float-card-blur:blur\(28px\) saturate\(190%\);/, 'Bug #3 defines unified 28px/190% card & sidebar glass blur token')
   assert.match(css, /aside\[data-session-panel\],[\s\S]*?\[data-chat-aside\] \[data-session-panel\]\{[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:var\(--kode-float-card-blur/, 'Bug #3 upgrades aside[data-session-panel] to 16px unified frosted glass beating upstream .panel')
   assert.match(css, /div\[data-menu-material\]\{[^}]*--dsw-menu-backdrop-filter:var\(--kode-float-card-blur[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:none;/, 'Bug #3 upgrades dropdown/⋯ div[data-menu-material] to 16px unified frosted glass while keeping host non-Backdrop-Root for submenus')
+  assert.match(css, /\.kode-pg-avatar\{[^}]*border-radius:50%;[^}]*corner-shape:round;/, 'partner topbar .kode-pg-avatar pairs border-radius:50% with corner-shape:round to keep circular ring without superellipse squaring')
+  assert.match(css, /\.kode-pg-status::before\{[^}]*border-radius:50%;[^}]*corner-shape:round;/, 'partner topbar .kode-pg-status::before dot pairs border-radius:50% with corner-shape:round')
   assert.match(css, /\.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#9a4d00;/, 'light awaiting status uses #9A4D00 (>= 4.5:1)')
   assert.match(css, /body\[data-ds-dark-theme\] \.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#f5b942;/, 'dark awaiting status uses #F5B942')
   assert.match(css, /body\[data-kode-scene-motion\][^{]*\.kode-pg-island:not\(\.kode-pg-tools\)[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter on islands via O(1) body[data-kode-scene-motion]')
@@ -854,8 +864,15 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
       ${css}
     </style></head><body><div id="root"><div data-slot="root" id="mount"></div></div><script>
       const SAKURA = ${JSON.stringify(sakuraUrl)};
-      window.renderScene = ({ theme, phase, partner, scene, motion, bgUrl = SAKURA, opacity = '60%', layer1, openTrays = false, videoFrameBg }) => {
+      window.renderScene = ({ theme, phase, partner, scene, motion, bgUrl = SAKURA, opacity = '60%', layer1, openTrays = false, videoFrameBg, readingMaskAlpha = null }) => {
         document.body.toggleAttribute('data-ds-dark-theme', theme === 'dark');
+        if (readingMaskAlpha != null) {
+          document.documentElement.style.setProperty('--kode-reading-mask-alpha', String(readingMaskAlpha));
+          document.body.style.setProperty('--kode-reading-mask-alpha', String(readingMaskAlpha));
+        } else {
+          document.documentElement.style.removeProperty('--kode-reading-mask-alpha');
+          document.body.style.removeProperty('--kode-reading-mask-alpha');
+        }
         if (layer1) document.body.style.setProperty('--dsw-alias-bg-layer-1', layer1);
         else document.body.style.removeProperty('--dsw-alias-bg-layer-1');
         const headerInner = partner ? \`
@@ -956,7 +973,7 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
     }
 
     // 1. Dark + Static Wallpaper (real DSH slot wrappers): full-bleed wallpaper extends to (0,0), topbar transparent, y=15px reveals pink wallpaper (not rgb(27,27,28)).
-    const darkStatic = await evaluate('window.renderScene({ theme: "dark", phase: "active", partner: true, scene: true, motion: false }); window.inspectGeometry()')
+    const darkStatic = await evaluate('window.renderScene({ theme: "dark", phase: "active", partner: true, scene: true, motion: false, readingMaskAlpha: "0.40" }); window.inspectGeometry()')
     assert.equal(darkStatic.headerPosition, 'absolute', 'dark static: header floats out of flex flow despite [data-slot="conversation.header"] wrapper')
     assert.equal(darkStatic.contentTop, 0, 'dark static: [data-conversation-content] reaches y=0')
     assert.equal(darkStatic.contentLeft, 0, 'dark static: Option 1 full-bleed [data-conversation-content] reaches x=0')
@@ -971,7 +988,7 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
     assert.ok(darkStaticGutterPx.r > 90 && darkStaticGutterPx.r - darkStaticGutterPx.g > 30, `dark static y=15 gutter must reveal sakura wallpaper, not black bar (got ${JSON.stringify(darkStaticGutterPx)})`)
 
     // 2. Dark + Motion Wallpaper (exact user screenshot scenario): y=15px in topbar blank gap must reveal sakura wallpaper, NEVER rgb(27,27,28).
-    const darkMotion = await evaluate('window.renderScene({ theme: "dark", phase: "active", partner: true, scene: true, motion: true }); window.inspectGeometry()')
+    const darkMotion = await evaluate('window.renderScene({ theme: "dark", phase: "active", partner: true, scene: true, motion: true, readingMaskAlpha: "0.40" }); window.inspectGeometry()')
     assert.equal(darkMotion.headerPosition, 'absolute', 'dark motion: header floats out of flex flow')
     assert.equal(darkMotion.contentTop, 0, 'dark motion: [data-conversation-content] reaches y=0')
     assert.equal(darkMotion.headerBgImg, 'none', 'dark motion: header is pure transparent over video wallpaper')
@@ -979,7 +996,7 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
     assert.ok(darkMotionGapPx.r > 100 && darkMotionGapPx.r - darkMotionGapPx.g > 40, `dark motion y=15 blank topbar gap must show sakura wallpaper, not rgb(27,27,28) black bar (got ${JSON.stringify(darkMotionGapPx)})`)
 
     // 3. Light + Static Wallpaper: y=15px gutter reveals sakura wallpaper, not sidebar fill.
-    const lightStatic = await evaluate('window.renderScene({ theme: "light", phase: "active", partner: true, scene: true, motion: false }); window.inspectGeometry()')
+    const lightStatic = await evaluate('window.renderScene({ theme: "light", phase: "active", partner: true, scene: true, motion: false, readingMaskAlpha: "0.40" }); window.inspectGeometry()')
     assert.equal(lightStatic.headerPosition, 'absolute', 'light static: header floats out of flex flow')
     assert.equal(lightStatic.contentTop, 0, 'light static: [data-conversation-content] reaches y=0')
     assert.equal(lightStatic.headerBgImg, 'none', 'light static: header is transparent over wallpaper')
@@ -1272,7 +1289,7 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
                         <div data-conversation-content="" data-content-phase="active" data-conversation-variant="main"
                           \${scene ? 'data-kode-scene=""' : ''}
                           \${motion ? 'data-kode-scene-motion=""' : ''}
-                          style="\${striped ? 'background:repeating-linear-gradient(90deg,#ff0066 0px,#ff0066 6px,#00ffff 6px,#00ffff 12px);' : (scene ? \`--kode-scene-image:url('\${SAKURA}');--kode-scene-opacity:100%;\` : '')}">
+                          style="\${striped ? 'background:repeating-linear-gradient(90deg,#ff0066 0px,#ff0066 6px,#00ffff 6px,#00ffff 12px);' : (scene ? \`--kode-scene-image:url('\${SAKURA}');--kode-reading-mask-alpha:\${motion ? 0 : 0.82};\` : '')}">
                           \${motion ? '<div class="kode-scene-video" data-scene-mode="motion" style="background:#ec4899"></div>' : ''}
                           <div data-slot="conversation.hero.frame" style="display:contents">
                             <div data-conversation-scroll="">
@@ -1731,7 +1748,7 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
   assert.ok(syncFnStart >= 0 && syncFnEnd > syncFnStart, 'extracts real installFloatingSidebarWidthSync from agent-client.js')
   const syncFnSource = agentClientEntry.slice(syncFnStart, syncFnEnd)
 
-  const sceneStart = stylesSource.indexOf('[data-conversation-content][data-kode-scene]{')
+  const sceneStart = stylesSource.indexOf('@property --kode-scene-scrim-alpha{')
   const sceneEnd = stylesSource.indexOf('/* DSH keeps the pinned session-panel end reserve', sceneStart)
   assert.ok(sceneStart >= 0 && sceneEnd > sceneStart, 'extracts real scene & composer CSS from styles.js')
   const sceneCss = stylesSource.slice(sceneStart, sceneEnd)
@@ -2070,6 +2087,7 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
             const cardBeforeCs = getComputedStyle(document.getElementById('composer-card'), '::before');
             const contentBg = getComputedStyle(c).backgroundImage;
             const videoAfterBg = getComputedStyle(v, '::after').backgroundImage;
+            const videoAfterColor = getComputedStyle(v, '::after').backgroundColor;
             return {
               seatBgImg: seatCs.backgroundImage,
               seatBgColor: seatCs.backgroundColor,
@@ -2079,6 +2097,7 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
               cardRadius: cardCs.borderRadius,
               contentBg,
               videoAfterBg,
+              videoAfterColor,
             };
           })()`)
           const tag = `Bug #5/${phase}/${theme}/${motion ? 'motion' : 'static'}`
@@ -2090,19 +2109,19 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
             assert.match(seatSnap.cardBlur, /blur\(28px\)/, `${tag}: static composer card uses blur(28px) glass`)
             const expectedCardAlpha = theme === 'dark' ? 0.72 : 0.78
             assert.ok(Math.abs(parseCssColor(seatSnap.cardBg).a - expectedCardAlpha) <= 0.02, `${tag}: static composer card alpha=${expectedCardAlpha} (got ${seatSnap.cardBg})`)
-            if (phase === 'hero') {
-              assert.match(seatSnap.contentBg, /radial-gradient\(/, `${tag}: static hero uses feathered radial center vignette`)
-              assert.doesNotMatch(seatSnap.contentBg, /(?:^|,\s*)linear-gradient\(90deg,/, `${tag}: static hero never applies 96% active reading corridor`)
-            } else {
-              assert.match(seatSnap.contentBg, /(?:^|,\s*)linear-gradient\(90deg,/, `${tag}: static active keeps 96% reading corridor`)
-            }
+            assert.doesNotMatch(seatSnap.contentBg, /radial-gradient\(/, `${tag}: Direction B drops radial-gradient vignette`)
+            assert.doesNotMatch(seatSnap.contentBg, /(?:^|,\s*)linear-gradient\(90deg,/, `${tag}: Direction B drops 90deg corridor`)
+            const expectedScrimAlpha = phase === 'hero' ? 0 : (theme === 'dark' ? 0.82 : 0.84)
+            const scrimColor = parseCssColor(`${seatSnap.contentBg.split('), ')[0]})`)
+            assert.ok(scrimColor && Math.abs(scrimColor.a - expectedScrimAlpha) <= 0.02, `${tag}: static ${phase} uniform scrim alpha=${expectedScrimAlpha} (got ${seatSnap.contentBg})`)
           } else {
             assert.equal(seatSnap.cardBlur, 'none', `${tag}: motion composer card disables blur`)
             const expectedMotionAlpha = theme === 'dark' ? 0.90 : 0.92
             assert.ok(Math.abs(parseCssColor(seatSnap.cardBg).a - expectedMotionAlpha) <= 0.02, `${tag}: motion composer card uses ${expectedMotionAlpha} tint (got ${seatSnap.cardBg})`)
-            if (phase === 'hero') {
-              assert.match(seatSnap.videoAfterBg, /radial-gradient\(/, `${tag}: motion hero video::after uses feathered radial vignette`)
-            }
+            assert.equal(seatSnap.videoAfterBg, 'none', `${tag}: motion video::after uses uniform background-color with no gradient`)
+            const expectedVideoScrimAlpha = phase === 'hero' ? 0 : (theme === 'dark' ? 0.82 : 0.84)
+            const videoAfterParsed = parseCssColor(seatSnap.videoAfterColor)
+            assert.ok(Math.abs(videoAfterParsed.a - expectedVideoScrimAlpha) <= 0.02, `${tag}: motion ${phase} video::after uniform scrim alpha=${expectedVideoScrimAlpha} (got ${seatSnap.videoAfterColor})`)
           }
         }
       }

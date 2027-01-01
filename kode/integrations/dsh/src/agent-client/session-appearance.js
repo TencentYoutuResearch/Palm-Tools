@@ -152,6 +152,157 @@
     const display = useSyncExternalStore(subscribe, backgroundDisplay)
     return [display, setBackgroundDisplay]
   }
+  const READING_MASK_STORAGE_KEY = 'kode.reading-mask'
+  const READING_MASK_PRESETS = Object.freeze({
+    airy: Object.freeze({ light: 0.56, dark: 0.56 }),
+    balanced: Object.freeze({ light: 0.84, dark: 0.82 }),
+    comfort: Object.freeze({ light: 0.90, dark: 0.90 }),
+  })
+  const READING_MASK_OPTIONS = Object.freeze([
+    Object.freeze({ id: 'airy', label: '通透', title: '通透（56%）' }),
+    Object.freeze({ id: 'balanced', label: '平衡', title: '平衡（默认 · 暗 82% / 亮 84%）' }),
+    Object.freeze({ id: 'comfort', label: '护眼', title: '护眼（90%）' }),
+  ])
+  function normalizeReadingMask(value) {
+    if (value === 'airy' || value === 'balanced' || value === 'comfort') return value
+    return undefined
+  }
+  function readingMaskAlphaFor(preset, isDark = false) {
+    const mode = normalizeReadingMask(preset) ?? 'balanced'
+    const entry = READING_MASK_PRESETS[mode]
+    return isDark ? entry.dark : entry.light
+  }
+  function legacyReadingMaskPreference() {
+    try {
+      return normalizeReadingMask(typeof localStorage !== 'undefined' ? localStorage.getItem(READING_MASK_STORAGE_KEY) : undefined)
+    } catch {}
+    return undefined
+  }
+  function readingMaskPreference() {
+    const shared = normalizeReadingMask(kodeInterfaceService()?.getSnapshot?.()?.readingMask)
+    if (shared) return shared
+    return legacyReadingMaskPreference() ?? 'balanced'
+  }
+  function syncReadingMaskDom(preset = readingMaskPreference(), doc = (typeof document !== 'undefined' ? document : null)) {
+    const mode = normalizeReadingMask(preset) ?? 'balanced'
+    if (!doc) return { mode, alpha: readingMaskAlphaFor(mode, false) }
+    const isDark = Boolean(doc.body?.hasAttribute?.('data-ds-dark-theme'))
+    const alpha = readingMaskAlphaFor(mode, isDark)
+    const alphaStr = String(alpha)
+    for (const target of [doc.documentElement, doc.body]) {
+      if (!target) continue
+      try {
+        if (target.getAttribute?.('data-kode-reading-mask') !== mode) {
+          target.setAttribute?.('data-kode-reading-mask', mode)
+        }
+        if (target.style?.getPropertyValue?.('--kode-reading-mask-alpha') !== alphaStr) {
+          target.style?.setProperty?.('--kode-reading-mask-alpha', alphaStr)
+        }
+      } catch {}
+    }
+    return { mode, alpha }
+  }
+  function setReadingMaskPreference(value, doc = (typeof document !== 'undefined' ? document : null)) {
+    const next = normalizeReadingMask(value) ?? 'balanced'
+    try { if (typeof localStorage !== 'undefined') localStorage.setItem(READING_MASK_STORAGE_KEY, next) } catch {}
+    const service = kodeInterfaceService()
+    try { service?.update?.({ readingMask: next }) } catch {}
+    syncReadingMaskDom(next, doc)
+    try { if (typeof window !== 'undefined') window.dispatchEvent?.(new Event('kode-reading-mask')) } catch {}
+    return next
+  }
+  function useReadingMaskPreference() {
+    const service = kodeInterfaceService()
+    const serviceKey = typeof cordisKey === 'function'
+      ? cordisKey(service)
+      : (typeof Symbol === 'function' && service && typeof service === 'object' ? (service[Symbol.for('cordis.original')] ?? service) : service)
+    const rawServiceRef = typeof useRef === 'function' ? useRef(service) : null
+    const serviceRef = rawServiceRef && typeof rawServiceRef === 'object' && 'current' in rawServiceRef ? rawServiceRef : { current: service }
+    serviceRef.current = service
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribe = stabilize(listener => {
+      const unsubscribe = serviceKey ? serviceRef.current?.subscribe?.(listener) : undefined
+      const onStorage = event => {
+        if (!event || event.key === null || event.key === READING_MASK_STORAGE_KEY || event.key === 'kode.interface.v1') {
+          syncReadingMaskDom()
+          listener()
+        }
+      }
+      if (typeof window !== 'undefined') {
+        window.addEventListener?.('kode-reading-mask', listener)
+        window.addEventListener?.('storage', onStorage)
+      }
+      return () => {
+        unsubscribe?.()
+        if (typeof window !== 'undefined') {
+          window.removeEventListener?.('kode-reading-mask', listener)
+          window.removeEventListener?.('storage', onStorage)
+        }
+      }
+    }, [serviceKey])
+    const preset = useSyncExternalStore(subscribe, readingMaskPreference)
+    useEffect(() => { syncReadingMaskDom(preset) }, [preset])
+    return [preset, setReadingMaskPreference]
+  }
+  function installReadingMaskSync(ctx, doc = (typeof document !== 'undefined' ? document : null)) {
+    syncReadingMaskDom(readingMaskPreference(), doc)
+    if (!ctx?.effect || !doc) return
+    ctx.effect(() => {
+      const sync = () => { syncReadingMaskDom(readingMaskPreference(), doc) }
+      sync()
+      const service = kodeInterfaceService()
+      const unsubscribeService = service?.subscribe?.(sync)
+      const onStorage = event => {
+        if (!event || event.key === null || event.key === READING_MASK_STORAGE_KEY || event.key === 'kode.interface.v1') sync()
+      }
+      const win = doc.defaultView ?? (typeof window !== 'undefined' ? window : null)
+      win?.addEventListener?.('kode-reading-mask', sync)
+      win?.addEventListener?.('storage', onStorage)
+      let observer = null
+      if (typeof MutationObserver === 'function' && doc.body) {
+        observer = new MutationObserver(sync)
+        observer.observe(doc.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
+      }
+      return () => {
+        unsubscribeService?.()
+        win?.removeEventListener?.('kode-reading-mask', sync)
+        win?.removeEventListener?.('storage', onStorage)
+        observer?.disconnect()
+      }
+    }, 'kode.reading-mask-sync')
+  }
+  function ReadingMaskControl({ backgroundMode, disabled = false, compact = false }) {
+    const [preset, setPreset] = useReadingMaskPreference()
+    const [globalBackground] = useBackgroundPreference()
+    const activeBackground = backgroundMode ?? globalBackground
+    const isDisabled = Boolean(disabled || activeBackground === 'off')
+    const label = kodeT('阅读遮罩浓度')
+    const note = kodeT('控制对话内容区微雾底罩的透明度（仅启用壁纸时生效）')
+    return h('div', {
+      className: compact ? 'kode-background-pref-row kode-reading-mask-row is-compact' : 'kode-background-pref-row kode-reading-mask-row',
+      'data-kode-reading-mask-row': '',
+      'data-disabled': isDisabled ? 'true' : undefined,
+    },
+      h('span', { className: 'kode-background-pref-copy' },
+        h('strong', null, label),
+        !compact && h('span', { className: 'kode-config-note' }, note)),
+      h('div', {
+        className: 'kode-background-mode kode-reading-mask-mode',
+        role: 'group',
+        'aria-label': label,
+        'data-kode-reading-mask-control': '',
+      },
+        ...READING_MASK_OPTIONS.map(opt =>
+          h('button', {
+            key: opt.id,
+            type: 'button',
+            'aria-pressed': preset === opt.id,
+            'data-reading-mask-option': opt.id,
+            title: kodeT(opt.title),
+            disabled: isDisabled,
+            onClick: () => { if (!isDisabled) setPreset(opt.id) },
+          }, kodeT(opt.label)))))
+  }
   const emptyAvatarStatuses = new Map(), emptyAvatarSnapshot = () => emptyAvatarStatuses, emptyAvatarSubscribe = () => () => {}
   const sessionTreeChildrenCache = new WeakMap()
   function getSessionTreeChildrenByParent(links) {
@@ -1733,6 +1884,7 @@
     }, [])
     useSceneLayoutEffect(() => {
       if (!root) return
+      if (typeof syncReadingMaskDom === 'function') syncReadingMaskDom(readingMaskPreference(), root.ownerDocument)
       if (!activeBackground && !video) {
         root.style.removeProperty('--kode-scene-image')
         root.removeAttribute('data-kode-scene')

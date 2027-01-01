@@ -609,23 +609,18 @@ test('P0-4: video keeps opacity:1 & filter:none for hardware overlay, static ::a
   assert.match(motionVideoRule[1], /transform:translateZ\(0\)/)
   assert.match(motionVideoRule[1], /contain:strict/)
 
-  // Dimming & readability scrim live on the independent static ::after overlay driven by --kode-scene-opacity.
+  // Dimming & readability scrim live on the independent static ::after overlay driven by --kode-scene-scrim-alpha / --kode-reading-mask-alpha (Direction B uniform mist, zero 90deg corridor).
   const baseScrimRule = css.match(/\.kode-scene-video::after\{([^}]*)\}/)
   assert.ok(baseScrimRule, 'found static .kode-scene-video::after scrim rule')
   assert.match(baseScrimRule[1], /position:absolute/)
   assert.match(baseScrimRule[1], /inset:0/)
   assert.match(baseScrimRule[1], /z-index:1/)
   assert.match(baseScrimRule[1], /pointer-events:none/)
-  assert.match(baseScrimRule[1], /--kode-scene-opacity/)
-
-  const motionScrimRule = css.match(/\.kode-scene-video\[data-scene-mode="motion"\]::after\{([^}]*)\}/)
-  assert.ok(motionScrimRule, 'found motion ::after gradient scrim rule')
-  assert.match(motionScrimRule[1], /--kode-scene-opacity/)
-  assert.match(motionScrimRule[1], /linear-gradient\(90deg,/)
-
-  const darkMotionScrimRule = css.match(/body\[data-ds-dark-theme\] \.kode-scene-video\[data-scene-mode="motion"\]::after\{([^}]*)\}/)
-  assert.ok(darkMotionScrimRule, 'found dark-theme motion ::after scrim rule')
-  assert.match(darkMotionScrimRule[1], /--kode-scene-opacity/)
+  assert.match(baseScrimRule[1], /--kode-reading-mask-alpha/)
+  assert.match(baseScrimRule[1], /--kode-scene-scrim-alpha/)
+  assert.match(css, /\[data-conversation-content\]\[data-kode-scene\]\{[^}]*transition:--kode-scene-scrim-alpha 320ms cubic-bezier\(\.22,1,\.36,1\)/)
+  assert.doesNotMatch(baseScrimRule[1], /linear-gradient\(90deg,/)
+  assert.doesNotMatch(css, /\.kode-scene-video\[data-scene-mode="motion"\]::after\{[^}]*linear-gradient\(90deg,/, 'motion video ::after drops 90deg corridor for uniform Direction B mist')
   assert.doesNotMatch(css, /--kode-scene-video-opacity/, 'obsolete video opacity variable removed from styles.js')
   assert.match(css, /body\[data-kode-scene-motion\] \.kode-settings-mask\{backdrop-filter:none;-webkit-backdrop-filter:none\}/)
 
