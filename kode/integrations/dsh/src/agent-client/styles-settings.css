@@ -2187,3 +2187,427 @@ html body [data-conversation-content][data-kode-scene][data-kode-scene-motion] .
     border-bottom:1px solid var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border,currentColor));
   }
 }
+
+/* =====================================================================
+   Settings Glass Compatibility (General Settings 6 groups + DSH & Kode controls)
+   Harmonizes upstream DSH primitives and General Settings cards with the 4-tier
+   frosted modal shell across light/dark, no/static/motion wallpapers, and a11y.
+   ===================================================================== */
+.kode-agent-settings-panel{display:flex;flex-direction:column;gap:12px;border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-module-platform);padding:14px;width:100%;min-width:0;box-sizing:border-box}
+html body .kode-settings-panel{
+  --dsw-alias-settings-card-fill:var(--kode-modal-card,rgba(255,255,255,.68));
+  --dsw-alias-settings-card-stroke:rgba(15,23,42,.09);
+  --dsw-alias-border-l2:var(--kode-sc-divider);
+  --dsw-alias-label-secondary:#434956;
+  --dsw-alias-label-tertiary:#4a505e;
+  --kode-sc-divider:rgba(15,23,42,.10);
+  --kode-sc-pill-bg:rgba(15,23,42,.055);
+  --kode-sc-pill-hover:rgba(15,23,42,.105);
+  --kode-sc-pill-ring:rgba(15,23,42,.12);
+  --kode-sc-input-bg:rgba(255,255,255,.74);
+  --kode-sc-input-focus-bg:rgba(255,255,255,.92);
+  --kode-sc-input-border:rgba(15,23,42,.16);
+  --kode-sc-switch-off-bg:rgba(15,23,42,.24);
+  --kode-sc-switch-off-hover:rgba(15,23,42,.34);
+  --kode-sc-switch-off-ring:rgba(15,23,42,.16);
+  --kode-sc-switch-thumb-off:#ffffff;
+  --kode-sc-switch-thumb-shadow:0 1px 2.5px rgba(15,23,42,.26);
+  --kode-sc-seg-track:rgba(15,23,42,.075);
+  --kode-sc-seg-track-ring:rgba(15,23,42,.10);
+  --kode-sc-seg-thumb:rgba(255,255,255,.90);
+  --kode-sc-seg-thumb-shadow:0 1px 3px rgba(15,23,42,.14),inset 0 0 0 .5px rgba(15,23,42,.08);
+  --kode-sc-subsurface:rgba(15,23,42,.04);
+  --kode-sc-outline-bg:rgba(255,255,255,.42);
+  --kode-sc-outline-hover:rgba(15,23,42,.08);
+  --kode-sc-outline-stroke:rgba(15,23,42,.18);
+  --kode-sc-rail-active:rgba(255,255,255,.74);
+  --kode-sc-cube-selected-bg:rgba(255,255,255,.86);
+  --kode-sc-cube-selected-shadow:0 2px 8px rgba(15,23,42,.08);
+  --kode-sc-stepper-arrow-bg:rgba(255,255,255,.78);
+  --kode-sc-stepper-arrow-hover:rgba(255,255,255,.95);
+  --kode-sc-popover-bg:rgba(252,253,255,.94);
+  --kode-sc-popover-border:rgba(15,23,42,.14);
+  --kode-sc-popover-shadow:0 16px 38px rgba(15,23,42,.18),inset 0 1px 0 rgba(255,255,255,.96);
+}
+html body[data-ds-dark-theme] .kode-settings-panel{
+  --dsw-alias-settings-card-fill:var(--kode-modal-card,rgba(255,255,255,.06));
+  --dsw-alias-settings-card-stroke:rgba(255,255,255,.11);
+  --dsw-alias-border-l2:var(--kode-sc-divider);
+  --dsw-alias-label-secondary:#d8dde8;
+  --dsw-alias-label-tertiary:#c6cedd;
+  --kode-sc-divider:rgba(255,255,255,.12);
+  --kode-sc-pill-bg:rgba(255,255,255,.095);
+  --kode-sc-pill-hover:rgba(255,255,255,.16);
+  --kode-sc-pill-ring:rgba(255,255,255,.15);
+  --kode-sc-input-bg:rgba(10,14,24,.54);
+  --kode-sc-input-focus-bg:rgba(14,18,30,.76);
+  --kode-sc-input-border:rgba(255,255,255,.18);
+  --kode-sc-switch-off-bg:rgba(255,255,255,.24);
+  --kode-sc-switch-off-hover:rgba(255,255,255,.34);
+  --kode-sc-switch-off-ring:rgba(255,255,255,.20);
+  --kode-sc-switch-thumb-off:#dee3ec;
+  --kode-sc-switch-thumb-shadow:0 1px 3px rgba(0,0,0,.48);
+  --kode-sc-seg-track:rgba(255,255,255,.08);
+  --kode-sc-seg-track-ring:rgba(255,255,255,.12);
+  --kode-sc-seg-thumb:rgba(255,255,255,.17);
+  --kode-sc-seg-thumb-shadow:0 1px 3px rgba(0,0,0,.38),inset 0 0 0 .5px rgba(255,255,255,.24);
+  --kode-sc-subsurface:rgba(255,255,255,.055);
+  --kode-sc-outline-bg:rgba(255,255,255,.06);
+  --kode-sc-outline-hover:rgba(255,255,255,.14);
+  --kode-sc-outline-stroke:rgba(255,255,255,.20);
+  --kode-sc-rail-active:rgba(255,255,255,.13);
+  --kode-sc-cube-selected-bg:rgba(255,255,255,.15);
+  --kode-sc-cube-selected-shadow:0 2px 10px rgba(0,0,0,.28);
+  --kode-sc-stepper-arrow-bg:rgba(255,255,255,.16);
+  --kode-sc-stepper-arrow-hover:rgba(255,255,255,.26);
+  --kode-sc-popover-bg:rgba(24,28,42,.94);
+  --kode-sc-popover-border:rgba(255,255,255,.18);
+  --kode-sc-popover-shadow:0 18px 44px rgba(0,0,0,.56),inset 0 1px 0 rgba(255,255,255,.18);
+}
+/* Dark motion snapshot paints raw blurred wallpaper directly inside .kode-settings-panel (bypassing .kode-settings-mask's .52 veil);
+   match static mode's ~90% effective dark coverage so Tags, Pills, and Segmented controls keep >= 4.5:1 even over a pure-white video frame. */
+html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-settings-panel{
+  --kode-modal-panel:rgba(16,20,32,.90);
+  --kode-modal-card:rgba(255,255,255,.055);
+  --dsw-alias-settings-card-fill:rgba(255,255,255,.055);
+  --kode-sc-seg-thumb:rgba(255,255,255,.16);
+}
+/* General Settings 6-group upstream cards & shell chrome: frosted L2 card surface (no opaque blocks, no double blur). */
+html body .kode-settings-panel .kode-settings-shell-options [class*="_card"]:has(> [data-slot="settings.general.group"]),
+html body .kode-settings-panel .kode-settings-shell-options [class*="_section"] > [class*="_group"] > [class*="_card"]{
+  background:var(--dsw-alias-settings-card-fill);
+  border:.5px solid var(--dsw-alias-settings-card-stroke);
+  box-shadow:none;
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+html body .kode-settings-panel .kode-settings-shell-header{border-bottom-color:var(--kode-sc-divider)}
+html body .kode-settings-panel .kode-settings-rail-cell.is-active{background:var(--kode-sc-rail-active);box-shadow:none}
+/* <Switch> inside glass settings: crisp off-track contrast, clear hover/disabled/focus-visible states. */
+html body .kode-settings-panel button[role="switch"]{
+  transition:background-color 140ms ease,box-shadow 140ms ease,filter 140ms ease;
+}
+html body .kode-settings-panel button[role="switch"][aria-checked="false"]{
+  background:var(--kode-sc-switch-off-bg);
+  box-shadow:inset 0 0 0 1px var(--kode-sc-switch-off-ring);
+}
+html body .kode-settings-panel button[role="switch"][aria-checked="false"] > span{
+  background:var(--kode-sc-switch-thumb-off);
+  box-shadow:var(--kode-sc-switch-thumb-shadow);
+}
+html body .kode-settings-panel button[role="switch"][aria-checked="true"]{
+  background:var(--dsw-alias-brand-primary);
+  box-shadow:inset 0 0 0 .5px rgba(255,255,255,.16);
+}
+html body .kode-settings-panel button[role="switch"][aria-checked="true"] > span{
+  box-shadow:var(--kode-sc-switch-thumb-shadow);
+}
+html body .kode-settings-panel button[role="switch"]:disabled{opacity:.56}
+html body .kode-settings-panel button[role="switch"]:focus-visible{
+  outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));
+  outline-offset:2px;
+}
+@media(hover:hover){
+  html body .kode-settings-panel button[role="switch"][aria-checked="false"]:hover:not(:disabled){background:var(--kode-sc-switch-off-hover)}
+  html body .kode-settings-panel button[role="switch"][aria-checked="true"]:hover:not(:disabled){filter:brightness(1.08)}
+  html body[data-ds-dark-theme] .kode-settings-panel button[role="switch"][aria-checked="true"]:hover:not(:disabled){filter:brightness(.92)}
+}
+/* 36px pill dropdown triggers (PreferenceRow / DesktopChannelRow / LanguageRow / EnterBehaviorRow / PermissionRow / KodeSelect pill). */
+html body .kode-settings-panel :is(.kode-select-trigger.is-pill,button[aria-haspopup="menu"][class*="_selector"]){
+  border:none;
+  background:var(--kode-sc-pill-bg);
+  box-shadow:inset 0 0 0 .5px var(--kode-sc-pill-ring);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+  transition:background-color 120ms ease,box-shadow 120ms ease;
+}
+html body .kode-settings-panel :is(.kode-select-trigger.is-pill,button[aria-haspopup="menu"][class*="_selector"])[aria-expanded="true"]{
+  background:var(--kode-sc-pill-hover);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dsw-alias-state-business-primary) 50%,var(--kode-sc-pill-ring));
+}
+html body .kode-settings-panel :is(.kode-select-trigger.is-pill,button[aria-haspopup="menu"][class*="_selector"]):focus-visible{
+  outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));
+  outline-offset:2px;
+}
+@media(hover:hover){
+  html body .kode-settings-panel :is(.kode-select-trigger.is-pill,button[aria-haspopup="menu"][class*="_selector"]):hover:not(:disabled){
+    background:var(--kode-sc-pill-hover);
+  }
+}
+/* Appearance theme cubes & Font size stepper inside General Settings. */
+html body .kode-settings-panel [class*="_themeCube"]{
+  background:var(--kode-sc-pill-bg);
+  border:1px solid var(--kode-sc-pill-ring);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+  transition:background-color 120ms ease,border-color 120ms ease,box-shadow 120ms ease;
+}
+html body .kode-settings-panel [class*="_themeCube"][class*="_selected"]{
+  background:var(--kode-sc-cube-selected-bg);
+  border-color:var(--dsw-alias-appearance-selected-border);
+  box-shadow:var(--kode-sc-cube-selected-shadow);
+}
+@media(hover:hover){
+  html body .kode-settings-panel [class*="_themeCube"]:hover:not([class*="_selected"]){background:var(--kode-sc-pill-hover)}
+}
+html body .kode-settings-panel [class*="_stepper"]{
+  background:var(--kode-sc-pill-bg);
+  box-shadow:inset 0 0 0 .5px var(--kode-sc-pill-ring);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+html body .kode-settings-panel [class*="_stepper"] [class*="_arrow"]{background:var(--kode-sc-stepper-arrow-bg)}
+@media(hover:hover){
+  html body .kode-settings-panel [class*="_stepper"] [class*="_arrow"]:hover:not(:disabled){background:var(--kode-sc-stepper-arrow-hover)}
+}
+/* <SegmentedControl>, <SegmentedTabs>, and Kode segmented tracks on glass (distinct track vs lifted thumb in both themes). */
+html body .kode-settings-panel :is([role="tablist"][class*="_control"],[role="tablist"][class*="_tabs"],.kode-segmented,.kode-background-mode){
+  background:var(--kode-sc-seg-track);
+  box-shadow:inset 0 0 0 .5px var(--kode-sc-seg-track-ring);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+html body .kode-settings-panel :is([role="tablist"][class*="_control"],[role="tablist"][class*="_tabs"]) > [class*="_indicator"]{
+  background:var(--kode-sc-seg-thumb);
+  border:.5px solid var(--kode-sc-pill-ring);
+  box-shadow:var(--kode-sc-seg-thumb-shadow);
+}
+html body .kode-settings-panel :is([role="tablist"][class*="_control"],[role="tablist"][class*="_tabs"]) > [role="tab"][aria-selected="true"]{
+  color:var(--dsw-alias-label-primary);
+  font-weight:600;
+}
+html body .kode-settings-panel .kode-segmented:not(.kode-del-segmented-full) > button:is([aria-selected="true"],[aria-pressed="true"],[aria-checked="true"]),
+html body .kode-settings-panel .kode-background-mode > button[aria-pressed="true"]{
+  background:var(--kode-sc-seg-thumb);
+  color:var(--dsw-alias-label-primary);
+  box-shadow:var(--kode-sc-seg-thumb-shadow);
+}
+/* <Input>, <Textarea>, search inputs, and field selects on glass: frosted recessed well instead of opaque solid blocks. */
+html body .kode-settings-panel :is(
+  [class*="_wrap"]:has(> input[class*="_input"]),
+  .kode-field input,
+  .kode-field textarea,
+  .kode-textarea,
+  .kode-field-select,
+  .kode-rule-input,
+  .kode-avatar-rename input,
+  .kode-del-select-trigger,
+  .kode-notch-cli-trigger
+){
+  background:var(--kode-sc-input-bg);
+  border-color:var(--kode-sc-input-border);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+html body .kode-settings-panel :is(
+  [class*="_wrap"]:has(> input[class*="_input"]):focus-within,
+  .kode-field input:focus,
+  .kode-field textarea:focus,
+  .kode-textarea:focus,
+  .kode-rule-input:focus,
+  .kode-avatar-rename input:focus
+){
+  background:var(--kode-sc-input-focus-bg);
+  border-color:var(--dsw-alias-state-business-primary);
+  box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-business-primary) 22%,transparent);
+}
+/* <Button variant="outline">, <Tag> (WCAG AA >= 4.5:1 tones on glass), <Pill>, and nested sub-containers. */
+html body .kode-settings-panel button[class*="_button"][class*="_outline"]{
+  --dsh-button-outline-color:var(--kode-sc-outline-stroke);
+  background:var(--kode-sc-outline-bg);
+}
+@media(hover:hover){
+  html body .kode-settings-panel button[class*="_button"][class*="_outline"]:hover:not(:disabled){background:var(--kode-sc-outline-hover)}
+}
+html body .kode-settings-panel [class*="_tag"][data-tone="neutral"]{
+  background:var(--kode-sc-pill-bg);
+  color:var(--dsw-alias-label-secondary);
+  box-shadow:inset 0 0 0 .5px var(--kode-sc-pill-ring);
+}
+html body .kode-settings-panel [class*="_tag"][data-tone="outline"]{
+  border-color:var(--kode-sc-input-border);
+  color:var(--dsw-alias-label-secondary);
+}
+html body .kode-settings-panel [class*="_tag"][data-tone="quiet"]{color:var(--dsw-alias-label-secondary)}
+html body .kode-settings-panel [class*="_tag"][data-tone="success"]{color:#116b2f;background:rgba(22,163,74,.13);box-shadow:inset 0 0 0 .5px rgba(22,163,74,.28)}
+html body .kode-settings-panel [class*="_tag"][data-tone="info"]{color:#0b57c0;background:rgba(37,99,235,.12);box-shadow:inset 0 0 0 .5px rgba(37,99,235,.26)}
+html body .kode-settings-panel [class*="_tag"][data-tone="warning"]{color:#854d0e;background:rgba(217,119,6,.14);box-shadow:inset 0 0 0 .5px rgba(217,119,6,.30)}
+html body .kode-settings-panel [class*="_tag"][data-tone="danger"]{color:#b42318;background:rgba(220,38,38,.12);box-shadow:inset 0 0 0 .5px rgba(220,38,38,.28)}
+html body[data-ds-dark-theme] .kode-settings-panel [class*="_tag"][data-tone="success"]{color:#7cf0ad;background:rgba(22,163,74,.20);box-shadow:inset 0 0 0 .5px rgba(74,222,128,.36)}
+html body[data-ds-dark-theme] .kode-settings-panel [class*="_tag"][data-tone="info"]{color:#93c5fd;background:rgba(37,99,235,.22);box-shadow:inset 0 0 0 .5px rgba(96,165,250,.38)}
+html body[data-ds-dark-theme] .kode-settings-panel [class*="_tag"][data-tone="warning"]{color:#fde047;background:rgba(217,119,6,.22);box-shadow:inset 0 0 0 .5px rgba(251,191,36,.38)}
+html body[data-ds-dark-theme] .kode-settings-panel [class*="_tag"][data-tone="danger"]{color:#fca5a5;background:rgba(220,38,38,.22);box-shadow:inset 0 0 0 .5px rgba(248,113,113,.38)}
+html body .kode-settings-panel .kode-settings-tag[data-tone="kind"]{background:none;box-shadow:inset 0 0 0 .5px var(--kode-sc-pill-ring)}
+html body .kode-settings-panel .kode-settings-tag[data-tone="version"]{background:var(--kode-sc-pill-bg);box-shadow:inset 0 0 0 .5px var(--kode-sc-pill-ring)}
+html body .kode-settings-panel .kode-settings-tag:is([data-tone="custom"],[data-tone="update"],[data-tone="info"]){--kode-tag:#0b57c0;background:rgba(37,99,235,.12);box-shadow:inset 0 0 0 .5px rgba(37,99,235,.26)}
+html body .kode-settings-panel .kode-settings-tag[data-tone="success"]{--kode-tag:#116b2f;background:rgba(22,163,74,.13);box-shadow:inset 0 0 0 .5px rgba(22,163,74,.28)}
+html body .kode-settings-panel .kode-settings-tag[data-tone="warning"]{--kode-tag:#854d0e;background:rgba(217,119,6,.14);box-shadow:inset 0 0 0 .5px rgba(217,119,6,.30)}
+html body .kode-settings-panel .kode-settings-tag[data-tone="error"]{--kode-tag:#b42318;background:rgba(220,38,38,.12);box-shadow:inset 0 0 0 .5px rgba(220,38,38,.28)}
+html body[data-ds-dark-theme] .kode-settings-panel .kode-settings-tag:is([data-tone="custom"],[data-tone="update"],[data-tone="info"]){--kode-tag:#93c5fd;background:rgba(37,99,235,.22);box-shadow:inset 0 0 0 .5px rgba(96,165,250,.38)}
+html body[data-ds-dark-theme] .kode-settings-panel .kode-settings-tag[data-tone="success"]{--kode-tag:#7cf0ad;background:rgba(22,163,74,.20);box-shadow:inset 0 0 0 .5px rgba(74,222,128,.36)}
+html body[data-ds-dark-theme] .kode-settings-panel .kode-settings-tag[data-tone="warning"]{--kode-tag:#fde047;background:rgba(217,119,6,.22);box-shadow:inset 0 0 0 .5px rgba(251,191,36,.38)}
+html body[data-ds-dark-theme] .kode-settings-panel .kode-settings-tag[data-tone="error"]{--kode-tag:#fca5a5;background:rgba(220,38,38,.22);box-shadow:inset 0 0 0 .5px rgba(248,113,113,.38)}
+html body[data-ds-dark-theme] .kode-settings-panel .kode-settings-tag[data-tone="bot"]{--kode-tag:#d8c8ff;color:#d8c8ff;background:rgba(124,58,237,.22);box-shadow:inset 0 0 0 .5px rgba(167,139,250,.38)}
+html body .kode-settings-panel [class*="_pill"]{
+  background:var(--kode-sc-pill-bg);
+  color:var(--dsw-alias-label-secondary);
+  box-shadow:inset 0 0 0 .5px var(--kode-sc-pill-ring);
+}
+html body .kode-settings-panel [class*="_pill"][class*="_active"]{
+  background:var(--kode-sc-seg-thumb);
+  color:var(--dsw-alias-label-primary);
+  box-shadow:inset 0 0 0 1px var(--dsw-alias-button-ghost-active-border);
+}
+html body .kode-settings-panel :is(
+  .kode-agent-settings-panel,
+  .kode-agent-editor,
+  .kode-agent-model-editor .kode-default-models,
+  .kode-avatar-preview,
+  .kode-avatar-rule-drawer,
+  .kode-avatar-rules-notice,
+  .kode-avatar-sandbox-trace,
+  .kode-avatar-sandbox-result,
+  .kode-rule-family-group,
+  .kode-del-editor
+){
+  background:var(--kode-sc-subsurface);
+  border:.5px solid var(--kode-sc-divider);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+html body .kode-settings-panel .kode-agent-settings-panel .kode-agent-editor{background:transparent;border:0;border-top:.5px solid var(--kode-sc-divider)}
+/* Opened <Menu portal> while Settings modal is open: higher-readability frosted fill over dense settings text while preserving .material blur (host stays non-Backdrop-Root). */
+html body:has(.kode-settings-panel) div[data-menu-material]{
+  --dsw-menu-surface-fill:rgba(252,253,255,.82);
+  --kode-glass-slice-tint:rgba(252,253,255,.84);
+  --dsw-alias-label-secondary:#434956;
+  --dsw-alias-label-tertiary:#4a505e;
+  border-color:rgba(15,23,42,.13);
+}
+html body[data-ds-dark-theme]:has(.kode-settings-panel) div[data-menu-material]{
+  --dsw-menu-surface-fill:rgba(20,24,36,.82);
+  --kode-glass-slice-tint:rgba(18,22,34,.84);
+  --dsw-alias-label-secondary:#d8dde8;
+  --dsw-alias-label-tertiary:#c6cedd;
+  border-color:rgba(255,255,255,.18);
+}
+html body[data-kode-scene-motion]:has(.kode-settings-panel) div[data-menu-material]{
+  --dsw-menu-surface-fill:rgba(252,253,255,.94);
+  --dsw-menu-backdrop-filter:none;
+}
+html body[data-ds-dark-theme][data-kode-scene-motion]:has(.kode-settings-panel) div[data-menu-material]{
+  --dsw-menu-surface-fill:rgba(20,24,36,.92);
+  --dsw-menu-backdrop-filter:none;
+}
+/* Non-portaled popovers inside .kode-settings-panel: disable nested backdrop-filter to prevent Backdrop Root compositing flicker/smearing and raise opacity for crisp readability over settings rows. */
+html body .kode-settings-panel.kode-settings-panel :is(.kode-notch-cli-popover,.kode-del-floating-popover,.kode-scope-popover),
+html body[data-ds-dark-theme] .kode-settings-panel.kode-settings-panel :is(.kode-notch-cli-popover,.kode-del-floating-popover,.kode-scope-popover),
+html body[data-kode-scene-motion] .kode-settings-panel.kode-settings-panel :is(.kode-notch-cli-popover,.kode-del-floating-popover,.kode-scope-popover),
+html body[data-ds-dark-theme][data-kode-scene-motion] .kode-settings-panel.kode-settings-panel :is(.kode-notch-cli-popover,.kode-del-floating-popover,.kode-scope-popover),
+html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-settings-panel.kode-settings-panel :is(.kode-notch-cli-popover,.kode-del-floating-popover,.kode-scope-popover),
+html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-settings-panel.kode-settings-panel :is(.kode-notch-cli-popover,.kode-del-floating-popover,.kode-scope-popover){
+  background:var(--kode-sc-popover-bg);
+  background-image:none;
+  border:1px solid var(--kode-sc-popover-border);
+  box-shadow:var(--kode-sc-popover-shadow);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+@media(prefers-reduced-motion:reduce){
+  html body .kode-settings-panel :is(button[role="switch"],.kode-select-trigger.is-pill,button[aria-haspopup="menu"][class*="_selector"],[class*="_themeCube"]){transition:none}
+}
+@media(prefers-reduced-transparency:reduce){
+  html body .kode-settings-panel,
+  html body[data-ds-dark-theme] .kode-settings-panel,
+  html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-settings-panel{
+    --dsw-alias-settings-card-fill:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));
+    --kode-modal-card:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));
+    --dsw-alias-settings-card-stroke:var(--dsw-alias-border-l4);
+    --kode-sc-pill-bg:var(--dsw-alias-bg-module-platform);
+    --kode-sc-pill-hover:var(--dsw-alias-interactive-bg-hover-solid,var(--dsw-alias-bg-module-platform));
+    --kode-sc-input-bg:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));
+    --kode-sc-input-focus-bg:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));
+    --kode-sc-seg-track:var(--dsw-alias-bg-module-platform);
+    --kode-sc-seg-thumb:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));
+    --kode-sc-subsurface:var(--dsw-alias-bg-module-platform);
+    --kode-sc-outline-bg:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));
+    --kode-sc-outline-hover:var(--dsw-alias-interactive-bg-hover-solid,var(--dsw-alias-bg-module-platform));
+    --kode-sc-rail-active:var(--dsw-specific-sidebar-nav-item-active,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)));
+    --kode-sc-cube-selected-bg:var(--dsw-alias-appearance-selected-fill,var(--dsw-alias-bg-layer-1));
+    --kode-sc-stepper-arrow-bg:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));
+    --kode-sc-stepper-arrow-hover:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));
+    --kode-sc-popover-bg:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));
+  }
+  html body .kode-settings-panel{--kode-sc-switch-off-bg:rgb(188,194,204);--kode-sc-switch-off-hover:rgb(168,175,188)}
+  html body[data-ds-dark-theme] .kode-settings-panel,
+  html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-settings-panel{--kode-sc-switch-off-bg:rgb(88,94,106);--kode-sc-switch-off-hover:rgb(106,113,128);--kode-sc-seg-thumb:rgb(76,80,92)}
+  html body .kode-settings-panel :is([class*="_tag"][data-tone="success"],.kode-settings-tag[data-tone="success"]){background:color-mix(in srgb,#16a34a 14%,var(--dsw-alias-bg-layer-2,#ffffff))}
+  html body .kode-settings-panel :is([class*="_tag"][data-tone="info"],.kode-settings-tag:is([data-tone="custom"],[data-tone="update"],[data-tone="info"])){background:color-mix(in srgb,#2563eb 13%,var(--dsw-alias-bg-layer-2,#ffffff))}
+  html body .kode-settings-panel :is([class*="_tag"][data-tone="warning"],.kode-settings-tag[data-tone="warning"]){background:color-mix(in srgb,#d97706 15%,var(--dsw-alias-bg-layer-2,#ffffff))}
+  html body .kode-settings-panel :is([class*="_tag"][data-tone="danger"],.kode-settings-tag[data-tone="error"]){background:color-mix(in srgb,#dc2626 13%,var(--dsw-alias-bg-layer-2,#ffffff))}
+  html body[data-ds-dark-theme] .kode-settings-panel :is([class*="_tag"][data-tone="success"],.kode-settings-tag[data-tone="success"]){background:color-mix(in srgb,#16a34a 20%,var(--dsw-alias-bg-layer-2,#2c2c2e))}
+  html body[data-ds-dark-theme] .kode-settings-panel :is([class*="_tag"][data-tone="info"],.kode-settings-tag:is([data-tone="custom"],[data-tone="update"],[data-tone="info"])){background:color-mix(in srgb,#2563eb 22%,var(--dsw-alias-bg-layer-2,#2c2c2e))}
+  html body[data-ds-dark-theme] .kode-settings-panel :is([class*="_tag"][data-tone="warning"],.kode-settings-tag[data-tone="warning"]){background:color-mix(in srgb,#d97706 22%,var(--dsw-alias-bg-layer-2,#2c2c2e))}
+  html body[data-ds-dark-theme] .kode-settings-panel :is([class*="_tag"][data-tone="danger"],.kode-settings-tag[data-tone="error"]){background:color-mix(in srgb,#dc2626 22%,var(--dsw-alias-bg-layer-2,#2c2c2e))}
+  html body:has(.kode-settings-panel) div[data-menu-material],
+  html body[data-ds-dark-theme]:has(.kode-settings-panel) div[data-menu-material],
+  html body[data-kode-scene-motion]:has(.kode-settings-panel) div[data-menu-material],
+  html body[data-ds-dark-theme][data-kode-scene-motion]:has(.kode-settings-panel) div[data-menu-material]{
+    --dsw-menu-surface-fill:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));
+    --dsw-menu-backdrop-filter:none;
+  }
+}
+@media(prefers-contrast:more){
+  html body .kode-settings-panel,
+  html body[data-ds-dark-theme] .kode-settings-panel,
+  html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-settings-panel{
+    --dsw-alias-settings-card-fill:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));
+    --kode-modal-card:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));
+    --dsw-alias-settings-card-stroke:var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border));
+    --kode-sc-divider:var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border));
+    --kode-sc-pill-bg:var(--dsw-alias-bg-module-platform);
+    --kode-sc-pill-hover:var(--dsw-alias-interactive-bg-hover-solid,var(--dsw-alias-bg-module-platform));
+    --kode-sc-pill-ring:var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border));
+    --kode-sc-input-bg:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));
+    --kode-sc-input-focus-bg:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));
+    --kode-sc-input-border:var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border));
+    --kode-sc-seg-track:var(--dsw-alias-bg-module-platform);
+    --kode-sc-seg-track-ring:var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border));
+    --kode-sc-seg-thumb:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));
+    --kode-sc-subsurface:var(--dsw-alias-bg-module-platform);
+    --kode-sc-outline-bg:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));
+    --kode-sc-outline-hover:var(--dsw-alias-interactive-bg-hover-solid,var(--dsw-alias-bg-module-platform));
+    --kode-sc-outline-stroke:var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border));
+    --kode-sc-rail-active:var(--dsw-specific-sidebar-nav-item-active,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)));
+    --kode-sc-cube-selected-bg:var(--dsw-alias-appearance-selected-fill,var(--dsw-alias-bg-layer-1));
+    --kode-sc-stepper-arrow-bg:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));
+    --kode-sc-stepper-arrow-hover:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));
+    --kode-sc-popover-bg:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));
+    --kode-sc-popover-border:var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border));
+  }
+  html body .kode-settings-panel{--dsw-alias-label-secondary:#2b303a;--dsw-alias-label-tertiary:#2b303a;--kode-sc-switch-off-bg:rgb(168,175,188);--kode-sc-switch-off-ring:var(--kode-a11y-border,#4b5563)}
+  html body[data-ds-dark-theme] .kode-settings-panel,
+  html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-settings-panel{--dsw-alias-label-secondary:#dce2ee;--dsw-alias-label-tertiary:#dce2ee;--kode-sc-switch-off-bg:rgb(92,99,112);--kode-sc-switch-off-ring:var(--kode-a11y-border,#cbd5e1);--kode-sc-seg-thumb:rgb(76,80,92)}
+  html body .kode-settings-panel .kode-settings-shell-options [class*="_card"]:has(> [data-slot="settings.general.group"]),
+  html body .kode-settings-panel .kode-settings-shell-options [class*="_section"] > [class*="_group"] > [class*="_card"],
+  html body .kode-settings-panel :is(.kode-select-trigger.is-pill,button[aria-haspopup="menu"][class*="_selector"],[class*="_stepper"],[class*="_themeCube"],[role="tablist"][class*="_control"],[role="tablist"][class*="_tabs"],[class*="_wrap"]:has(> input[class*="_input"]),[class*="_tag"][data-tone],.kode-settings-tag[data-tone],[class*="_pill"]){
+    border:1px solid var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border));
+  }
+  html body .kode-settings-panel button[role="switch"]{border:1px solid var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border));padding:1px}
+  html body .kode-settings-panel :is([class*="_tag"][data-tone="success"],.kode-settings-tag[data-tone="success"]){background:color-mix(in srgb,#16a34a 14%,var(--dsw-alias-bg-layer-2,#ffffff))}
+  html body .kode-settings-panel :is([class*="_tag"][data-tone="info"],.kode-settings-tag:is([data-tone="custom"],[data-tone="update"],[data-tone="info"])){background:color-mix(in srgb,#2563eb 13%,var(--dsw-alias-bg-layer-2,#ffffff))}
+  html body .kode-settings-panel :is([class*="_tag"][data-tone="warning"],.kode-settings-tag[data-tone="warning"]){background:color-mix(in srgb,#d97706 15%,var(--dsw-alias-bg-layer-2,#ffffff))}
+  html body .kode-settings-panel :is([class*="_tag"][data-tone="danger"],.kode-settings-tag[data-tone="error"]){background:color-mix(in srgb,#dc2626 13%,var(--dsw-alias-bg-layer-2,#ffffff))}
+  html body[data-ds-dark-theme] .kode-settings-panel :is([class*="_tag"][data-tone="success"],.kode-settings-tag[data-tone="success"]){background:color-mix(in srgb,#16a34a 20%,var(--dsw-alias-bg-layer-2,#2c2c2e))}
+  html body[data-ds-dark-theme] .kode-settings-panel :is([class*="_tag"][data-tone="info"],.kode-settings-tag:is([data-tone="custom"],[data-tone="update"],[data-tone="info"])){background:color-mix(in srgb,#2563eb 22%,var(--dsw-alias-bg-layer-2,#2c2c2e))}
+  html body[data-ds-dark-theme] .kode-settings-panel :is([class*="_tag"][data-tone="warning"],.kode-settings-tag[data-tone="warning"]){background:color-mix(in srgb,#d97706 22%,var(--dsw-alias-bg-layer-2,#2c2c2e))}
+  html body[data-ds-dark-theme] .kode-settings-panel :is([class*="_tag"][data-tone="danger"],.kode-settings-tag[data-tone="error"]){background:color-mix(in srgb,#dc2626 22%,var(--dsw-alias-bg-layer-2,#2c2c2e))}
+  html body:has(.kode-settings-panel) div[data-menu-material],
+  html body[data-ds-dark-theme]:has(.kode-settings-panel) div[data-menu-material],
+  html body[data-kode-scene-motion]:has(.kode-settings-panel) div[data-menu-material],
+  html body[data-ds-dark-theme][data-kode-scene-motion]:has(.kode-settings-panel) div[data-menu-material]{
+    --dsw-menu-surface-fill:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));
+    --dsw-menu-backdrop-filter:none;
+    border:1px solid var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border));
+  }
+}

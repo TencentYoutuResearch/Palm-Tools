@@ -1121,17 +1121,6 @@
         className: 'kode-agent-settings-panel',
         role: 'region',
         'aria-label': kodeT('{name} 设置', { name: profile.name }),
-        style: {
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '12px',
-          borderRadius: 'var(--dsw-radius-lg)',
-          background: 'var(--dsw-alias-bg-module-platform)',
-          padding: '14px',
-          width: '100%',
-          minWidth: 0,
-          boxSizing: 'border-box',
-        },
       },
         // The Agent form already says edits apply to new sessions; while it is open the model editor does not repeat it.
         h(AgentModelDefaults, { key: profile.id, profile, note: !editing }),

@@ -47,6 +47,7 @@ export function createGlassBackdrop(env = {}) {
     '.kode-memory-batch-bar.is-floating',
     '.kode-audit-select-bar',
     '.kode-settings-panel',
+    '[data-shortcut-modal="settings"]',
     '[role="dialog"][class$="_dialog"]',
     '.kode-activity-drawer',
     '.kode-unified-detail',
@@ -62,8 +63,10 @@ export function createGlassBackdrop(env = {}) {
 
   function nodeMatchesOrContainsPanel(node) {
     if (!node || node.nodeType !== 1) return false
+    if (typeof node.hasAttribute === 'function' && node.hasAttribute('data-document-portal')) return true
     if (typeof node.matches !== 'function') return true
     try {
+      if (node.matches('[data-document-portal]')) return true
       if (node.matches(DYNAMIC_PANEL_UNION_SELECTOR)) return true
       if (typeof node.querySelector === 'function' && node.querySelector(DYNAMIC_PANEL_UNION_SELECTOR)) return true
     } catch {
@@ -376,10 +379,12 @@ export function createGlassBackdrop(env = {}) {
     let portalObserver = null
     let seatObserver = null
     let toolsObserver = null
+    let settingsObserver = null
     let observedNodes = new Set()
     let observedAside = null
     let observedSeat = null
     let observedTools = null
+    let observedSettings = null
     let onWindowResize = null
     const rectCache = new WeakMap()
     const ownerToken = {}
@@ -472,6 +477,24 @@ export function createGlassBackdrop(env = {}) {
           } catch {}
         }
       }
+      const settingsPanel = doc?.querySelector?.('.kode-settings-panel, [data-shortcut-modal="settings"]') ?? null
+      if (settingsPanel !== observedSettings) {
+        settingsObserver?.disconnect?.()
+        observedSettings = settingsPanel
+        if (settingsPanel && typeof MO === 'function') {
+          if (!settingsObserver) {
+            settingsObserver = new MO(records => {
+              if (mutationsAffectPanels(records)) scheduleSyncPanels()
+            })
+          }
+          try {
+            settingsObserver.observe(settingsPanel, {
+              childList: true,
+              subtree: true,
+            })
+          } catch {}
+        }
+      }
     }
 
     function syncPanels() {
@@ -503,10 +526,13 @@ export function createGlassBackdrop(env = {}) {
         return
       }
       if (syncRafId) return
-      syncRafId = raf(() => {
+      let fired = false
+      const id = raf(() => {
+        fired = true
         syncRafId = 0
         syncPanels()
       })
+      if (!fired) syncRafId = id
     }
 
     async function captureFromSource(source, { posterUrl = null, retryPoster = false } = {}) {
@@ -690,6 +716,9 @@ export function createGlassBackdrop(env = {}) {
       toolsObserver?.disconnect?.()
       toolsObserver = null
       observedTools = null
+      settingsObserver?.disconnect?.()
+      settingsObserver = null
+      observedSettings = null
       if (onWindowResize && win && typeof win.removeEventListener === 'function') {
         win.removeEventListener('resize', onWindowResize)
       }
