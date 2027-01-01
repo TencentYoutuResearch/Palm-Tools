@@ -262,6 +262,44 @@ test('glass-backdrop: 1/4-res sizing, ObjectURL revoke on replace/stale/dispose,
   pendingBlobs.shift()()
   await p5
   assert.equal(ctrl.getObjectUrl(), 'blob:kode-glass-5')
+
+  // 5b. capture({ video, posterUrl }) falls back to posterUrl when video capture fails (e.g. tainted video frame)
+  let posterImgInst = null
+  class FakePosterImage {
+    constructor() { posterImgInst = this }
+    set src(val) { this._src = val }
+  }
+  let failVideoOnce = true
+  const videoFallbackCanvas = (w, h) => ({
+    width: w,
+    height: h,
+    getContext: () => ({
+      filter: 'none',
+      drawImage: src => {
+        if (failVideoOnce && src && src.videoWidth) {
+          failVideoOnce = false
+          const err = new Error('video frame unreadable')
+          err.name = 'SecurityError'
+          throw err
+        }
+      },
+    }),
+    toBlob: cb => cb({ size: 512 }),
+  })
+  const fallbackHelper = createGlassBackdrop({ URL: urlApi, createCanvas: videoFallbackCanvas, Image: FakePosterImage })
+  const fbCtrl = fallbackHelper.createController({ root, doc, win, urlApi, createCanvas: videoFallbackCanvas, ImageCtor: FakePosterImage })
+  const fbPromise = fbCtrl.capture({ video: { readyState: 2, videoWidth: 1280, videoHeight: 720 }, posterUrl: '/poster.jpg' })
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.ok(posterImgInst, 'falls back to loading posterUrl when video capture fails')
+  posterImgInst.naturalWidth = 1280
+  posterImgInst.naturalHeight = 720
+  posterImgInst.onload()
+  const fbRes = await fbPromise
+  assert.equal(fbRes.ok, true, 'poster fallback recovers snapshot mode instead of staying in fallback')
+  assert.equal(fbCtrl.getMode(), 'snapshot')
+  fbCtrl.dispose()
+
   ctrl.dispose()
   assert.ok(revokedUrls.includes('blob:kode-glass-5'), 'dispose revokes active ObjectURL')
   assert.equal(body._attrs.get('data-kode-scene-glass'), undefined)
@@ -460,6 +498,39 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
       assert.ok(spPxA.b > spPxA.r + 12, `${theme}: session panel frosted snapshot carries cyan wallpaper tint (${JSON.stringify(spPxA)})`)
       // Underlying 4px red/white stripe ghost-probe must NOT bleed through opaque snapshot layer!
       assert.ok(Math.abs(spPxA.r - spPxB.r) <= 3 && Math.abs(spPxA.g - spPxB.g) <= 3, `${theme}: session panel snapshot blocks underlying sharp stripe text (0 ghosting, A=${JSON.stringify(spPxA)} B=${JSON.stringify(spPxB)})`)
+    }
+
+    // 2b. Lighter glass tint & poster-miss guard: missing --kode-glass-blurred-poster keeps transparent background-color + translucent tint (never solid opaque slab)
+    for (const theme of ['dark', 'light']) {
+      const missCheck = await ev(`(() => {
+        document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
+        const prev = document.body.style.getPropertyValue('--kode-glass-blurred-poster');
+        document.body.style.removeProperty('--kode-glass-blurred-poster');
+        const sb = getComputedStyle(document.getElementById('sb-col'), '::before');
+        const left = getComputedStyle(document.getElementById('pg-left'));
+        const card = getComputedStyle(document.getElementById('composer-card'), '::before');
+        const tint = getComputedStyle(document.body).getPropertyValue('--kode-glass-slice-tint').trim();
+        const res = {
+          tint,
+          sbBg: sb.backgroundColor, sbImg: sb.backgroundImage,
+          leftBg: left.backgroundColor, leftImg: left.backgroundImage,
+          cardBg: card.backgroundColor, cardImg: card.backgroundImage,
+        };
+        if (prev) document.body.style.setProperty('--kode-glass-blurred-poster', prev);
+        return res;
+      })()`)
+      assert.equal(parseCssColor(missCheck.sbBg).a, 0, `${theme} poster-miss: sidebar snapshot backgroundColor stays transparent (not solid bg-layer-1)`)
+      assert.equal(parseCssColor(missCheck.leftBg).a, 0, `${theme} poster-miss: topbar snapshot backgroundColor stays transparent`)
+      assert.equal(parseCssColor(missCheck.cardBg).a, 0, `${theme} poster-miss: composer snapshot backgroundColor stays transparent`)
+      assert.match(missCheck.sbImg, /linear-gradient\(/, `${theme} poster-miss: sidebar still paints translucent slice tint gradient`)
+      assert.match(missCheck.leftImg, /linear-gradient\(/, `${theme} poster-miss: topbar still paints translucent slice tint gradient`)
+      assert.match(missCheck.cardImg, /linear-gradient\(/, `${theme} poster-miss: composer still paints translucent slice tint gradient`)
+      const tintParsed = parseCssColor(missCheck.tint)
+      const expectedTint = theme === 'dark' ? 0.64 : 0.56
+      assert.ok(Math.abs(tintParsed.a - expectedTint) <= 0.02, `${theme}: --kode-glass-slice-tint is ~${expectedTint} (got ${missCheck.tint})`)
+      const fg = theme === 'dark' ? { r: 238, g: 242, b: 250, a: 1 } : { r: 20, g: 25, b: 35, a: 1 }
+      const worstBack = theme === 'dark' ? { r: 255, g: 255, b: 255, a: 1 } : { r: 25, g: 30, b: 45, a: 1 }
+      assert.ok(contrastRatio(fg, compositeOver(tintParsed, worstBack)) >= 4.5, `${theme}: slice tint maintains >= 4.5:1 contrast on pure extreme background`)
     }
 
     // 3. Inline cards & subagents layered glass + aura-rim z-index + solid <pre> & contrast check

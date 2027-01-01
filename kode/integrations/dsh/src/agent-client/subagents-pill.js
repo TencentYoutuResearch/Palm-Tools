@@ -22,7 +22,7 @@
   function sessionEntryStatus(session) {
     if (session.status === 'busy' || session.status === 'starting' || session.status === 'running' || session.status === 'working') return 'working'
     if (session.attention || session.status === 'waiting' || session.status === 'awaiting') return 'waiting'
-    return session.status === 'failed' || session.status === 'error' ? 'failed' : 'completed'
+    return session.status === 'failed' || session.status === 'error' || session.queue_stalled ? 'failed' : 'completed'
   }
   /** Direct child sessions plus CLI subagents, without duplicates; running first. */
   function subagentEntries({ childSessions = [], subagents = [] }) {
@@ -31,6 +31,8 @@
     const rows = [
       ...children.map(session => ({ key: `session:${session.id}`, type: 'session', id: session.id, intent: session.intent, title: session.title || '未命名会话', kind: session.child_kind ?? 'helper',
         status: sessionEntryStatus(session), unread: session.unread === true,
+        ...(session.queue_stalled ? { queue_stalled: session.queue_stalled } : {}),
+        ...(Array.isArray(session.queued_inputs) && session.queued_inputs.length > 0 ? { queued_inputs: session.queued_inputs } : {}),
         agent: session.agent ?? session.backend_key ?? undefined, agent_id: session.agent_id ?? undefined, agent_type: session.agent_type ?? undefined, model: session.model ?? undefined,
         ...(session.stage ? { stage: session.stage } : {}), ...(session.summary ? { summary: session.summary } : {}),
         started_at: session.child_started_at ?? session.started_at, updated_at: session.updated_at,
@@ -50,7 +52,7 @@
     const floor = entries.reduce((latest, entry) => Math.max(latest, entry.recent_floor ?? 0), turnFloor ?? 0)
     return entries.filter(entry => {
       if (entry.archived) return false
-      if (isActiveEntry(entry)) return true
+      if (isActiveEntry(entry) || entry.status === 'failed') return true
       const activity = Math.max(entry.started_at ?? 0, entry.last_active_at ?? 0)
       if (floor && activity) return activity >= floor
       if (turnSeq && entry.seq) return entry.seq >= turnSeq
@@ -179,11 +181,14 @@
     idle: { label: '空闲', tone: 'idle' },
   }
   function subagentStageSummary(entry) {
+    const stalledError = entry?.queue_stalled && typeof entry.queue_stalled === 'object' && typeof entry.queue_stalled.error === 'string'
+      ? entry.queue_stalled.error.trim()
+      : ''
     const raw = typeof entry.stage === 'string' && entry.stage.trim()
       ? entry.stage
       : typeof entry.summary === 'string' && entry.summary.trim()
         ? entry.summary
-        : ''
+        : stalledError
     if (!raw) return ''
     const line = raw.split(/\r?\n/).map(part => part.trim()).find(Boolean) ?? ''
     return line.replace(/^\s*(?:#{1,6}|>|[-*+]|\d+[.)])\s+/, '').trim()
@@ -598,7 +603,9 @@
           const agentObjType = row.agent && typeof row.agent === 'object' ? (row.agent.type ?? '') : ''
           const agentId = row.agent_id ?? ''
           const agentType = row.agent_type ?? ''
-          parts[i] = `${cid}\x1e${row.title ?? row.projections?.values?.title ?? ''}\x1e${row.running === true ? 1 : 0}\x1e${row.pendingInteraction ? 1 : 0}\x1e${row.completionUnread ? 1 : 0}\x1e${row.updatedAt ?? 0}\x1e${m}\x1e${agentStr}\x1e${agentObjId}\x1e${agentObjName}\x1e${agentObjType}\x1e${agentId}\x1e${agentType}`
+          const queuedCount = Array.isArray(row.queued_inputs) ? row.queued_inputs.length : 0
+          const stalledKey = row.queue_stalled ? (typeof row.queue_stalled === 'object' ? `${row.queue_stalled.attempts ?? ''}:${row.queue_stalled.error ?? ''}` : '1') : ''
+          parts[i] = `${cid}\x1e${row.title ?? row.projections?.values?.title ?? ''}\x1e${row.running === true ? 1 : 0}\x1e${row.pendingInteraction ? 1 : 0}\x1e${row.completionUnread ? 1 : 0}\x1e${row.updatedAt ?? 0}\x1e${m}\x1e${agentStr}\x1e${agentObjId}\x1e${agentObjName}\x1e${agentObjType}\x1e${agentId}\x1e${agentType}\x1e${queuedCount}\x1e${stalledKey}`
         }
         sig += '\x1d' + parts.join('\x1f')
       }
@@ -647,14 +654,34 @@
       const botOwner = typeof botOfSession === 'function' ? botOfSession(roster, link.child) : undefined
       const statusState = statuses?.get?.(link.child)
       const liveSession = live[link.child]
+      const queuedInputs = (Array.isArray(link.queued_inputs) && link.queued_inputs.length > 0)
+        ? link.queued_inputs
+        : (Array.isArray(liveSession?.queued_inputs) && liveSession.queued_inputs.length > 0)
+          ? liveSession.queued_inputs
+          : (Array.isArray(row?.queued_inputs) && row.queued_inputs.length > 0)
+            ? row.queued_inputs
+            : null
+      const rowValues = row?.projectionValues ?? row?.projections?.values
+      const hasRowInbox = ['inbox', 'kodeInbox'].some(key => Object.values(rowValues?.[key] ?? {}).some(queue => Array.isArray(queue) && queue.length > 0))
+      const hasQueuedInputs = Boolean((queuedInputs && queuedInputs.length > 0) || hasRowInbox)
+      const queueStalled = link.queue_stalled ?? liveSession?.queue_stalled ?? row?.queue_stalled ?? undefined
       const awaiting = Boolean(statusState?.pendingInteraction ?? row?.pendingInteraction ?? (link.status === 'waiting'))
-      const running = Boolean(
+      const activelyRunning = Boolean(
         statusState?.running === true
         || liveSession?.running === true
         || row?.running === true
-        || (link.status === 'busy' && statusState?.running !== false && liveSession?.running !== false)
       )
-      const status = awaiting ? 'waiting' : running ? 'busy' : link.status === 'failed' ? 'failed' : 'idle'
+      const failed = Boolean(
+        link.status === 'failed'
+        || link.status === 'error'
+        || (queueStalled && !activelyRunning)
+      )
+      const running = Boolean(
+        activelyRunning
+        || (!failed && hasQueuedInputs)
+        || (link.status === 'busy' && !failed && (hasQueuedInputs || (statusState?.running !== false && liveSession?.running !== false)))
+      )
+      const status = awaiting ? 'waiting' : failed ? 'failed' : running ? 'busy' : 'idle'
       const selection = row?.projectionValues?.modelSelection ?? row?.projections?.values?.modelSelection
       const rowModel = selection?.pending?.model ?? selection?.next?.model ?? selection?.lastUsed?.model ?? row?.model
       const rowAgent = typeof row?.agent === 'string' ? row.agent : row?.agent?.name
@@ -665,6 +692,8 @@
         title: row?.title ?? row?.projections?.values?.title ?? link.title,
         child_kind: link.kind,
         status,
+        ...(hasQueuedInputs ? { queued_inputs: queuedInputs } : {}),
+        ...(queueStalled ? { queue_stalled: queueStalled } : {}),
         unread: Boolean(statusState?.completionUnread ?? row?.completionUnread),
         agent: link.agent || rowAgent || directoryRow?.agent?.name || botRow?.agent || botOwner?.backend_key || undefined,
         agent_id: link.agent_id || rowAgentId || directoryRow?.agent?.id || botRow?.agent_id || botOwner?.agent_id || undefined,

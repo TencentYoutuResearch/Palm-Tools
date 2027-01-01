@@ -417,7 +417,7 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
         }
         assert.equal(snap.floatingPanel.position, 'absolute', `${tag}: floating session panel remains position:absolute overlay`)
         if (!motion) {
-          const expectedStaticAlpha = theme === 'dark' ? 0.68 : 0.74
+          const expectedStaticAlpha = theme === 'dark' ? 0.56 : 0.58
           assert.ok(Math.abs(snap.floatingPanel.bgAlpha - expectedStaticAlpha) <= 0.02, `${tag}: floating session panel uses Bug #3 unified glass opacity ${expectedStaticAlpha} (got ${snap.floatingPanel.bgAlpha})`)
           assert.match(snap.globalPanel.backdrop, /blur\(28px\)/, `${tag}: settings modal uses 4-tier glass panel blur in static mode`)
           const expectedModalAlpha = theme === 'dark' ? 0.80 : 0.84

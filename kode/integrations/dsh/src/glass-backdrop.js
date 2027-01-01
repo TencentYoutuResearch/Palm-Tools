@@ -507,7 +507,7 @@ export function createGlassBackdrop(env = {}) {
       })
     }
 
-    async function captureFromSource(source, { posterUrl = null } = {}) {
+    async function captureFromSource(source, { posterUrl = null, retryPoster = false } = {}) {
       if (disposed || !root) return { ok: false, reason: 'disposed' }
       const myGen = ++generation
       const rect = typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null
@@ -534,6 +534,9 @@ export function createGlassBackdrop(env = {}) {
         syncPanels()
         return result
       }
+      if (retryPoster && posterUrl) {
+        return captureFromPosterUrl(posterUrl)
+      }
       revokeCurrent()
       applyBodyMode('fallback', { posterUrl })
       syncPanels()
@@ -543,13 +546,15 @@ export function createGlassBackdrop(env = {}) {
     function captureFromPosterUrl(posterUrl) {
       if (disposed || !root) return Promise.resolve({ ok: false, reason: 'disposed' })
       if (!posterUrl || typeof ImageCtor !== 'function') {
+        generation += 1
         revokeCurrent()
         applyBodyMode('fallback', { posterUrl })
         syncPanels()
         return Promise.resolve({ ok: false, reason: 'no-poster' })
       }
-      const myGen = generation
+      const myGen = ++generation
       return new Promise(resolve => {
+        let settled = false
         const img = new ImageCtor()
         try {
           const base = win?.location?.href
@@ -558,14 +563,19 @@ export function createGlassBackdrop(env = {}) {
           }
         } catch {}
         img.decoding = 'async'
-        img.onload = () => {
+        const finishLoad = () => {
+          if (settled) return
+          settled = true
           if (disposed || myGen !== generation) {
             resolve({ ok: false, reason: 'stale' })
             return
           }
-          void captureFromSource(img, { posterUrl }).then(resolve)
+          void captureFromSource(img, { posterUrl, retryPoster: false }).then(resolve)
         }
+        img.onload = finishLoad
         img.onerror = () => {
+          if (settled) return
+          settled = true
           if (disposed || myGen !== generation) {
             resolve({ ok: false, reason: 'stale' })
             return
@@ -576,6 +586,7 @@ export function createGlassBackdrop(env = {}) {
           resolve({ ok: false, reason: 'poster-load-error' })
         }
         img.src = posterUrl
+        if (img.complete && Number(img.naturalWidth) > 0) finishLoad()
       })
     }
 
@@ -583,7 +594,7 @@ export function createGlassBackdrop(env = {}) {
       if (disposed || !root) return Promise.resolve({ ok: false, reason: 'disposed' })
       const videoReady = video && Number(video.readyState) >= 2 && Number(video.videoWidth) > 0 && Number(video.videoHeight) > 0
       if (videoReady) {
-        return captureFromSource(video, { posterUrl })
+        return captureFromSource(video, { posterUrl, retryPoster: Boolean(posterUrl) })
       }
       return captureFromPosterUrl(posterUrl)
     }

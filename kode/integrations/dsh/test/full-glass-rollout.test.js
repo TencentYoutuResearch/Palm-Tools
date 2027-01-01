@@ -296,6 +296,9 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
       .DesktopOnboarding_card { backdrop-filter: blur(16px); }
       .Modal_mask { position: fixed; inset: 0; backdrop-filter: var(--dsw-mask-blur); }
       .Modal_dialog { position: fixed; top: 80px; left: 720px; width: 280px; height: 140px; }
+      ._q_panel { position: relative; isolation: isolate; }
+      ._q_panel::before { content: ""; position: absolute; inset: 0; z-index: -1; background: rgba(252,253,254,.70); backdrop-filter: var(--dsw-menu-backdrop-filter); }
+      body[data-ds-dark-theme] ._q_panel::before { background: rgba(48,49,54,.64); }
       #wall-src { position: fixed; inset: 0; width: 1280px; height: 820px; z-index: 0; }
       #conv { background: repeating-linear-gradient(90deg, #ff0066 0px, #ff0066 6px, #00ffff 6px, #00ffff 12px) !important; }
       [data-slot="root"] { position: relative; z-index: 1; width: 1280px; height: 820px; display: flex; }
@@ -369,6 +372,7 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
           <button id="to-bottom" class="EvIC1a_toBottom" aria-label="回到底部">↓</button>
           <button id="pa-to-bottom" class="kode-pa-to-bottom" aria-label="回到底部">↓</button>
           <div data-composer-seat="">
+            <div data-queue-dock=""><div id="queue-dock-panel" class="_q_panel"><span>排队中 1 条</span></div></div>
             <div id="composer-card" data-composer-card="">
               <button id="composer-add" class="InputBar_add">+</button>
               <div data-composer-overlay="">
@@ -473,6 +477,8 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
           paAdd: g('pa-add'),
           msgActions: g('msg-actions'),
           paMsgActions: g('pa-msg-actions'),
+          queueDockBefore: g('queue-dock-panel', '::before'),
+          paQueue: g('pa-queue'),
           paSection: g('pa-section'),
           paEvo: g('pa-evo'),
           paAction: g('pa-action'),
@@ -523,6 +529,18 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
       })) {
         assert.equal(val.blur, 'none', `${theme} static L2 ${key}: must have zero backdrop-filter`)
       }
+      // Message time/action bars stay cleanly transparent (no 999px pill backing)
+      assert.equal(parseCssColor(st.msgActions.bg).a, 0, `${theme} static: [data-clock] action bar stays transparent (got ${st.msgActions.bg})`)
+      assert.equal(parseCssColor(st.paMsgActions.bg).a, 0, `${theme} static: .kode-pa-msg-actions stays transparent (got ${st.paMsgActions.bg})`)
+      assert.equal(st.msgActions.shadow, 'none', `${theme} static: [data-clock] action bar has no pill box-shadow`)
+      assert.equal(st.paMsgActions.shadow, 'none', `${theme} static: .kode-pa-msg-actions has no pill box-shadow`)
+
+      // QueueDock & PA queue dock use high-readability frosted surface (0.88 light / 0.86 dark, blur 20px)
+      const expectedQueueStatic = theme === 'dark' ? 0.86 : 0.88
+      assert.ok(Math.abs(parseCssColor(st.queueDockBefore.bg).a - expectedQueueStatic) <= 0.02, `${theme} static: [data-queue-dock] panel alpha=${expectedQueueStatic} (got ${st.queueDockBefore.bg})`)
+      assert.match(st.queueDockBefore.blur, /blur\(20px\)/, `${theme} static: [data-queue-dock] panel applies blur(20px)`)
+      assert.ok(Math.abs(parseCssColor(st.paQueue.bg).a - expectedQueueStatic) <= 0.02, `${theme} static: .kode-pa-queue-dock alpha=${expectedQueueStatic} (got ${st.paQueue.bg})`)
+      assert.match(st.paQueue.blur, /blur\(20px\)/, `${theme} static: .kode-pa-queue-dock applies blur(20px)`)
       assert.ok(parseCssColor(st.newSession.bg).a > 0 && parseCssColor(st.newSession.bg).a < 0.7, `${theme}: + 新会话 uses L2 translucent surface (got ${st.newSession.bg})`)
 
       // PA scene composer shell retains visible keyboard focus ring (:focus-within, WCAG 2.4.7) layered over glass shadow
@@ -632,10 +650,13 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
           inboxDrawer: g('inbox-drawer'),
           paComposer: g('pa-composer'),
           approvalCard: g('approval-card'),
+          queueDockBefore: g('queue-dock-panel', '::before'),
+          paQueue: g('pa-queue'),
           // All motion GPU blur leak probes
           leaks: {
             settingsMask: g('settings-mask').blur,
             modalMask: g('modal-mask').blur,
+            queueDock: g('queue-dock-panel', '::before').blur,
             paQueue: g('pa-queue').blur,
             paRoScrim: g('pa-ro-scrim').blur,
             paRoDialog: g('pa-ro-dialog').blur,
@@ -659,6 +680,9 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
       for (const [k, v] of Object.entries(motionAudit.leaks)) {
         assert.equal(v, 'none', `${theme} motion leak check [${k}] must be none (got ${v})`)
       }
+      const expectedQueueMotion = theme === 'dark' ? 0.92 : 0.94
+      assert.ok(Math.abs(parseCssColor(motionAudit.queueDockBefore.bg).a - expectedQueueMotion) <= 0.02, `${theme} motion: [data-queue-dock] panel alpha=${expectedQueueMotion} (got ${motionAudit.queueDockBefore.bg})`)
+      assert.ok(Math.abs(parseCssColor(motionAudit.paQueue.bg).a - expectedQueueMotion) <= 0.02, `${theme} motion: .kode-pa-queue-dock alpha=${expectedQueueMotion} (got ${motionAudit.paQueue.bg})`)
       for (const k of ['composerBefore', 'primaryMat', 'secondaryMat', 'dynamicPortalMat', 'toBottom', 'paToBottom', 'saPanel', 'saPill', 'settingsPanel', 'modalDialog', 'activityDrawer', 'inboxDrawer', 'paComposer', 'approvalCard']) {
         assert.match(motionAudit[k].img, /blob:/, `${theme} motion snapshot: ${k} receives pre-blurred blob slice (got ${motionAudit[k].img})`)
         assert.equal(motionAudit[k].blur, 'none', `${theme} motion snapshot: ${k} uses 0% GPU backdrop-filter`)
@@ -692,11 +716,14 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
       await new Promise(r => setTimeout(r, 50))
       const a11y = await ev(`(() => {
         for (const a of document.getAnimations()) { try { a.finish(); } catch {} }
-        const ids = ['primary-menu-mat', 'to-bottom', 'sa-panel', 'sa-head', 'sa-overflow', 'settings-panel', 'activity-drawer', 'inbox-drawer', 'new-session-btn', 'msg-actions', 'badge-expanded'];
-        return Object.fromEntries(ids.map(id => {
+        const ids = ['primary-menu-mat', 'to-bottom', 'sa-panel', 'sa-head', 'sa-overflow', 'settings-panel', 'activity-drawer', 'inbox-drawer', 'new-session-btn', 'pa-queue', 'badge-expanded'];
+        const out = Object.fromEntries(ids.map(id => {
           const cs = getComputedStyle(document.getElementById(id));
           return [id, { img: cs.backgroundImage, blur: cs.backdropFilter, bg: cs.backgroundColor, bw: cs.borderTopWidth }];
         }));
+        const qCs = getComputedStyle(document.getElementById('queue-dock-panel'), '::before');
+        out['queue-dock-before'] = { img: qCs.backgroundImage, blur: qCs.backdropFilter, bg: qCs.backgroundColor, bw: qCs.borderTopWidth };
+        return out;
       })()`)
       for (const [id, st] of Object.entries(a11y)) {
         assert.equal(st.img, 'none', `${feature.name}: ${id} clears snapshot image`)
