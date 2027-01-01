@@ -14,7 +14,7 @@ const nativeThread = (host, group) => host === 'local' ? {} : { threadIdentifier
 /** Browser notifications use Electron's native notification carrier in Desktop. */
 export function installSessionNotifications(ctx, transport, env = globalThis) {
   const storageKey = 'kode.session-notifications.v1', listeners = new Set(), runtimeListeners = new Set(), streams = new Map(), shown = new Map(), seen = new Set()
-  const botListeners = new Set(), stateListeners = new Set(), pendingListeners = new Set()
+  const botListeners = new Set(), stateListeners = new Set(), pendingListeners = new Set(), paListeners = new Set()
   const namedListeners = new Map(['directory_changed', 'watches_changed', 'browser_agent_command', 'browser_auth_required'].map(name => [name, new Set()]))
   let preferences = { completed: true, waiting: true, silentSubsessions: true }
   try { const saved = JSON.parse(env.localStorage?.getItem(storageKey) ?? '{}'); for (const key of ['completed', 'waiting', 'silentSubsessions']) if (typeof saved?.[key] === 'boolean') preferences[key] = saved[key] } catch {}
@@ -180,6 +180,18 @@ export function installSessionNotifications(ctx, transport, env = globalThis) {
       emitState(host)
     })
     for (const [name, set] of namedListeners) events.addEventListener?.(name, event => { if (live()) dispatch(set, host, event) })
+    const dispatchPa = (fallbackEvent, event) => {
+      if (!live()) return
+      let data
+      try { data = JSON.parse(event.data) } catch { data = {} }
+      const payload = data && typeof data === 'object'
+        ? (typeof data.event === 'string' && data.event ? data : { ...data, event: fallbackEvent })
+        : { event: fallbackEvent }
+      for (const fn of paListeners) try { fn(host, payload) } catch {}
+    }
+    for (const name of ['pa_event', 'pa.updated', 'pa.notification', 'pa.revision']) {
+      events.addEventListener?.(name, event => dispatchPa(name === 'pa_event' ? 'pa.updated' : name, event))
+    }
     streams.set(host, entry)
   }
   const connect = () => {
@@ -200,6 +212,8 @@ export function installSessionNotifications(ctx, transport, env = globalThis) {
     subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) }, getSnapshot: () => snapshot,
     onRuntimesChanged: fn => { runtimeListeners.add(fn); return () => runtimeListeners.delete(fn) },
     onBotNotifications: fn => { botListeners.add(fn); return () => botListeners.delete(fn) },
+    /** `fn(host, payload)` for real-time PA SSE events (`pa.updated`, `pa.notification`, `pa.revision`, `pa.*`). */
+    onPaEvents: fn => { paListeners.add(fn); return () => paListeners.delete(fn) },
     /** `fn(host, event)` for pending interaction add/update/resolve events. */
     onPendingChanged: fn => { pendingListeners.add(fn); return () => pendingListeners.delete(fn) },
     /** `fn(host, { revision })`; revision 0 marks a fresh connection to that Host. */
@@ -241,6 +255,6 @@ export function installSessionNotifications(ctx, transport, env = globalThis) {
   const onFocus = () => publish()
   env.window.addEventListener('focus', onFocus)
   ctx.provide('kodeNotifications', service)
-  ctx.effect(() => () => { stopNativeClicks?.(); unsubscribe(); env.window.removeEventListener('focus', onFocus); for (const entry of streams.values()) entry.events.close(); streams.clear(); for (const key of shown.keys()) close(key); listeners.clear(); runtimeListeners.clear(); botListeners.clear(); stateListeners.clear(); pendingListeners.clear(); for (const set of namedListeners.values()) set.clear() }, 'kode.notifications')
+  ctx.effect(() => () => { stopNativeClicks?.(); unsubscribe(); env.window.removeEventListener('focus', onFocus); for (const entry of streams.values()) entry.events.close(); streams.clear(); for (const key of shown.keys()) close(key); listeners.clear(); runtimeListeners.clear(); botListeners.clear(); paListeners.clear(); stateListeners.clear(); pendingListeners.clear(); for (const set of namedListeners.values()) set.clear() }, 'kode.notifications')
   return service
 }
