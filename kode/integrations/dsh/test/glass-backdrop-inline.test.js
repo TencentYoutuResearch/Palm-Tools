@@ -508,7 +508,7 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
     assert.ok(Math.abs(parseCssColor(dragCheck.at236.spBg).a - 0.78) <= 0.02, `dark session panel alpha=0.78 (got ${dragCheck.at236.spBg})`)
     assert.match(dragCheck.at236.goalImg, /blob:/, 'overlapping goal panel still uses pre-blurred blob snapshot layer')
     assert.equal(dragCheck.at236.goalBlur, 'none', 'overlapping goal panel uses 0% GPU backdrop-filter in motion snapshot')
-    assert.match(dragCheck.at236.goalPos, /-\d+px -\d+px/, 'goal panel syncs local --kode-gp-x / --kode-gp-y')
+    assert.match(dragCheck.at236.goalPos, /-\d+(?:\.\d+)?px -\d+(?:\.\d+)?px/, 'goal panel syncs local --kode-gp-x / --kode-gp-y')
     assert.equal(dragCheck.at236.cardImg, 'none', 'composer card ::before skips blurred-poster snapshot layer')
     assert.equal(dragCheck.at236.cardBlur, 'none', 'composer card ::before uses 0% GPU backdrop-filter')
     assert.ok(Math.abs(parseCssColor(dragCheck.at236.cardBg).a - 0.40) <= 0.02, `dark composer card ::before alpha=0.40 (got ${dragCheck.at236.cardBg})`)
