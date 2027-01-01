@@ -229,19 +229,36 @@
   // the header keeps just the title and parent crumb, so a child session shows no second avatar + model chip there.
   function AgentIdentity({ sessionId, sessions, useSessionStatus, panel, dismissOverlay }) {
     const { data } = useDirectory(sessionId, sessions), status = useAvatarStatus(sessionId, useSessionStatus)
-    const workspaceDirectory = useWorkspaceDirectory(), currentSession = workspaceDirectory.hosts.find(host => host.id === workspaceDirectory.current)?.sessions?.find(row => row.id === sessionId)
+    const workspaceDirectory = useWorkspaceDirectory()
     const host = workspaceDirectory.current
+    const dirSessions = workspaceDirectory.hosts.find(item => item.id === host)?.sessions
+    const currentSession = dirSessions?.find(row => row.id === sessionId)
     const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
     const isPartnerMain = Boolean(bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId))
     const partnerStatus = typeof useBotAvatarStatus === 'function' ? useBotAvatarStatus(bot, isPartnerMain) : undefined
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host) : null
-    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
     const treeLinks = typeof useSessionTreeLinks === 'function'
       ? useSessionTreeLinks()
       : (typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : [])
+    const paSummary = typeof usePaSummary === 'function' ? usePaSummary() : null
+    const catalogById = sessions?.list?.getSnapshot?.()?.byId
+    const paSubject = host === 'local' && !isPartnerMain && typeof resolvePaSessionSubject === 'function'
+      ? resolvePaSessionSubject(sessionId, {
+        host,
+        summary: paSummary,
+        catalogById,
+        row: currentSession,
+        directorySessions: dirSessions,
+        roster,
+        treeLinks,
+      })
+      : null
+    const isPaSession = Boolean(paSubject)
+    const avatarLibrary = typeof useAvatarLibrary === 'function'
+      ? useAvatarLibrary(Boolean(avatarRules?.rules?.length || paSubject?.avatar))
+      : null
     const base = data?.currentProfile
     if (catalogBlank(sessions, sessionId)) return null
-    const catalogById = sessions?.list?.getSnapshot?.()?.byId
     const catalogRow = catalogById?.[sessionId]
     const botSession = bot && !isPartnerMain ? bot.sessions?.find(row => String(row?.id) === String(sessionId)) : undefined
     const treeLink = (treeLinks ?? []).find(row => row?.child === sessionId && row.parent && row.parent !== sessionId)
@@ -250,11 +267,13 @@
       : (typeof getSessionAvatarHint === 'function' ? getSessionAvatarHint(host, sessionId) : null)
     const earlyProfile = base ?? (currentSession?.agent
       ? currentSession.agent
-      : isPartnerMain
-        ? { id: bot.agent_id, name: bot.name, type: bot.agent_type || 'custom', ...(bot.avatar ? { avatar: { id: bot.avatar } } : {}) }
-        : hint?.avatarId
-          ? { type: botSession?.agent_type ?? treeLink?.agent_type ?? 'custom', avatar: { id: hint.avatarId } }
-          : null)
+      : isPaSession
+        ? { id: 'pa', name: paSubject.name, type: currentSession?.agent_type ?? 'custom', ...(paSubject.avatar ? { avatar: { id: paSubject.avatar } } : {}) }
+        : isPartnerMain
+          ? { id: bot.agent_id, name: bot.name, type: bot.agent_type || 'custom', ...(bot.avatar ? { avatar: { id: bot.avatar } } : {}) }
+          : hint?.avatarId
+            ? { type: botSession?.agent_type ?? treeLink?.agent_type ?? 'custom', avatar: { id: hint.avatarId } }
+            : null)
     // The card reserves the identity block while this session's profile loads; it never borrows the previous session's.
     if (!earlyProfile) return panel ? h(SessionIdentitySection, null, h('div', { className: 'kode-environment-identity kode-skeleton', 'aria-busy': true },
       h(LoadingStatus, { label: '正在读取会话身份' }),
@@ -267,13 +286,20 @@
     const explicitAvatar = currentSession?.agent?.avatar?.id ? currentSession.agent.avatar : earlyProfile.avatar?.id ? earlyProfile.avatar : null
     const resolvedModel = data?.selection?.model ?? currentSession?.model ?? botSession?.model ?? treeLink?.model ?? earlyProfile.defaultModel
     let resolvedAvatar
-    if (typeof resolveSessionAvatarId === 'function') {
+    if (isPaSession) {
+      const paProfile = typeof botProfile === 'function' ? botProfile(paSubject) : null
+      resolvedAvatar = paProfile?.avatar
+        ?? (paSubject.avatar
+          ? (typeof avatarObjectForId === 'function' ? avatarObjectForId(avatarLibrary?.avatars, paSubject.avatar) : { id: paSubject.avatar })
+          : null)
+    } else if (typeof resolveSessionAvatarId === 'function') {
       const avatarId = resolveSessionAvatarId({
         sessionId,
         host,
         row: currentSession,
         data,
         bot,
+        pa: paSubject,
         roster,
         treeLinks,
         avatarRules: avatarRules?.rules,
@@ -302,10 +328,14 @@
       const sessionAvatar = ruleProfile?.avatar ?? rawSessionAvatar
       resolvedAvatar = isPartnerMain && bot.avatar ? { id: bot.avatar } : sessionAvatar
     }
-    const sessionTitle = !isPartnerMain
+    const sessionTitle = !isPartnerMain && !isPaSession
       ? [currentSession?.title, catalogRow?.title, catalogRow?.displayTitle, botSession?.title, treeLink?.title].find(value => typeof value === 'string' && value.trim())?.trim()
       : undefined
-    const resolvedName = isPartnerMain ? (bot.name ?? earlyProfile.name) : (sessionTitle || earlyProfile.name)
+    const resolvedName = isPaSession
+      ? (paSubject.name ?? earlyProfile.name)
+      : isPartnerMain
+        ? (bot.name ?? earlyProfile.name)
+        : (sessionTitle || earlyProfile.name)
     const profile = {
       ...earlyProfile,
       name: resolvedName,
@@ -320,6 +350,14 @@
     }
     const choose = () => {
       dismissOverlay?.()
+      if (isPaSession) {
+        if (!paSubject.privateChat && typeof openBotSettings === 'function') {
+          void openBotSettings(paSubject, 'identity')
+        } else if (typeof openPaPage === 'function') {
+          openPaPage()
+        }
+        return
+      }
       if (isPartnerMain) {
         const partnerAvatar = typeof botProfile === 'function' ? botProfile(bot).avatar : (bot.avatar ? { id: bot.avatar } : null)
         openAvatarDialog({ sessionId, host, profile: { ...profile, avatar: partnerAvatar }, bot })
@@ -328,7 +366,6 @@
       }
     }
     const ownRunning = status === 'running' || (status === undefined && currentSession?.running === true)
-    const dirSessions = workspaceDirectory.hosts.find(item => item.id === host)?.sessions
     const liveStatuses = typeof avatarContext === 'object' ? avatarContext?.get?.('uiSession')?.sessionStatus?.getSnapshot?.() : undefined
     const delegatingFromTree = typeof sessionHasWorkingDescendant === 'function' && sessionHasWorkingDescendant(sessionId, liveStatuses, catalogById, treeLinks, dirSessions)
     const avatarStatus = (status === 'awaiting' || (isPartnerMain && partnerStatus === 'awaiting'))
@@ -340,7 +377,10 @@
           : ((isPartnerMain && partnerStatus === 'done') || status === 'done')
             ? 'done'
             : (status ?? (currentSession?.running ? 'running' : 'idle'))
-    const avatar = h(AgentAvatar, { profile, host, size: panel ? 32 : 24, status: avatarStatus })
+    const avatarSize = panel ? 32 : 24
+    const avatar = isPaSession && !resolvedAvatar && typeof PaAvatar === 'function'
+      ? h(PaAvatar, { avatar: null, size: avatarSize, orb: true })
+      : h(AgentAvatar, { profile, host, size: avatarSize, status: avatarStatus })
     if (!base && !resolvedName) {
       return panel ? h(SessionIdentitySection, null, h('div', { className: 'kode-environment-identity kode-skeleton', 'aria-busy': true },
         h(LoadingStatus, { label: '正在读取会话身份' }),
@@ -390,7 +430,7 @@
     }, [])
     return h(React.Fragment, null, h('span', { ref: anchor, hidden: true }), seat ? createPortal(children, seat) : children)
   }
-  function resolveChildParentSession({ sessionId, host, bot, isPartnerMain, links, workspaceDirectory, catalogById, roster, avatarRules, avatars }) {
+  function resolveChildParentSession({ sessionId, host, bot, isPartnerMain, links, workspaceDirectory, catalogById, roster, paSummary, avatarRules, avatars }) {
     if (!sessionId || (host && host !== 'local') || isPartnerMain) return null // a partner main never has a parent, even with a stale tree link
     const treeLink = (links ?? []).find(row => row?.child === sessionId && row.parent && row.parent !== sessionId)
     let parentId = treeLink?.parent
@@ -403,10 +443,24 @@
       : (bot && String(bot.main_session_id) === String(parentId) ? bot : undefined)
     const parentIsPartnerMain = Boolean(parentBot && parentBot.main_session_id != null && String(parentBot.main_session_id) === String(parentId))
     const localHost = host ?? workspaceDirectory?.current ?? 'local'
-    const parentDirRow = workspaceDirectory?.hosts?.find(item => item.id === localHost)?.sessions?.find(row => String(row.id) === String(parentId))
+    const localSessions = workspaceDirectory?.hosts?.find(item => item.id === localHost)?.sessions
+    const parentDirRow = localSessions?.find(row => String(row.id) === String(parentId))
     const parentCatalogRow = catalogById?.[parentId]
     const parentBotSession = parentBot?.sessions?.find(row => String(row?.id) === String(parentId))
-    const parentName = parentIsPartnerMain && typeof parentBot?.name === 'string' && parentBot.name.trim()
+    const parentPa = !parentIsPartnerMain && localHost === 'local' && typeof resolvePaSessionSubject === 'function'
+      ? resolvePaSessionSubject(parentId, {
+        host: localHost,
+        ...(paSummary ? { summary: paSummary } : {}),
+        catalogById,
+        row: parentDirRow,
+        directorySessions: localSessions,
+        roster,
+        treeLinks: links,
+      })
+      : null
+    const parentName = parentPa && typeof parentPa.name === 'string' && parentPa.name.trim()
+      ? parentPa.name.trim()
+      : parentIsPartnerMain && typeof parentBot?.name === 'string' && parentBot.name.trim()
       ? parentBot.name.trim()
       : ([
         parentCatalogRow?.title,
@@ -416,7 +470,11 @@
         parentBotSession?.title,
       ].find(value => typeof value === 'string' && value.trim())?.trim() || '未命名会话')
     let profile
-    if (parentIsPartnerMain) {
+    if (parentPa) {
+      profile = typeof botProfile === 'function'
+        ? { ...botProfile(parentPa), name: parentName }
+        : { type: 'custom', name: parentName, ...(parentPa.avatar ? { avatar: { id: parentPa.avatar } } : {}) }
+    } else if (parentIsPartnerMain) {
       profile = parentBot.avatar
         ? { type: parentBot.agent_type || 'custom', name: parentName, avatar: { id: parentBot.avatar } }
         : (typeof botProfile === 'function' ? botProfile(parentBot) : { type: parentBot.agent_type || 'custom', name: parentName })
@@ -454,8 +512,8 @@
     return {
       id: parentId,
       name: parentName,
-      isPartnerMain: parentIsPartnerMain,
-      bot: parentIsPartnerMain ? parentBot : null,
+      isPartnerMain: Boolean(parentIsPartnerMain || parentPa),
+      bot: parentPa ?? (parentIsPartnerMain ? parentBot : null),
       profile,
     }
   }
@@ -467,7 +525,8 @@
       ? useSessionTreeLinks()
       : (typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : [])
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host) : null
-    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
+    const paSummary = typeof usePaSummary === 'function' ? usePaSummary() : null
+    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length || paSummary?.config?.avatar || paSummary?.state?.avatar || paSummary?.state?.pa_state?.avatar)) : null
     const targetSessionId = lineageSessionId ?? sessionId
     const catalogById = typeof useSessions === 'function'
       ? useSessions(state => state?.byId)
@@ -499,6 +558,7 @@
         workspaceDirectory,
         catalogById,
         roster,
+        paSummary,
         avatarRules: avatarRules?.rules,
         avatars: avatarLibrary?.avatars,
       })
@@ -540,8 +600,21 @@
     const isPartnerMain = Boolean(bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId))
     const partnerStatus = typeof useBotAvatarStatus === 'function' ? useBotAvatarStatus(bot, isPartnerMain) : undefined
     const hostId = data.current ?? 'local'
+    const paSummary = typeof usePaSummary === 'function' ? usePaSummary() : null
+    const catalogById = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
+    const localSessions = data.hosts?.find(host => host.id === 'local')?.sessions
+    const paSubject = hostId === 'local' && !isPartnerMain && typeof resolvePaSessionSubject === 'function'
+      ? resolvePaSessionSubject(sessionId, { host: hostId, summary: paSummary, catalogById, directorySessions: localSessions, roster })
+      : null
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(hostId) : null
-    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
+    const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length || paSubject?.avatar)) : null
+    if (paSubject) {
+      const paProfile = typeof botProfile === 'function' ? botProfile(paSubject) : { type: 'custom', avatar: paSubject.avatar ? { id: paSubject.avatar } : null }
+      if (!paProfile.avatar && typeof PaAvatar === 'function') {
+        return h(PaAvatar, { avatar: null, size: 20, orb: true, compact: true })
+      }
+      return h(AgentAvatar, { profile: paProfile, host: 'local', size: 20, mediaWidth: 80, status: status ?? 'idle' })
+    }
     if (isPartnerMain) {
       const resolvedStatus = status === 'awaiting' || partnerStatus === 'awaiting' ? 'awaiting'
         : status === 'running' || partnerStatus === 'running' ? 'running'

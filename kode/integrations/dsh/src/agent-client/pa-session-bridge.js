@@ -224,6 +224,10 @@
     const sessionDto = receipt?.session ?? paState?.pa_state?.active_session ?? paState?.session ?? null
     add(paSessionId)
     add(cursorId)
+    add(paState?.active_session_id)
+    add(paState?.pa_main_session_id)
+    add(paState?.pa_state?.active_session_id)
+    add(paState?.pa_state?.pa_main_session_id)
     add(paState?.pa_state?.runtime_session_id)
     add(paState?.pa_state?.active_runtime_session_id)
     add(paState?.pa_state?.active_session_uuid)

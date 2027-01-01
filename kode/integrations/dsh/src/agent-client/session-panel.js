@@ -127,25 +127,31 @@
         unread: status?.completionUnread,
       })
     const agent = panelAgentProfile(row, { directoryRow, agents: roster?.agents })
-    const paOwner = typeof usePaPartner === 'function' ? usePaPartner(row.id, byId) : null
+    const paOwner = typeof usePaPartner === 'function' ? usePaPartner(row.id, byId, { host, row: directoryRow, directorySessions: hostSessions, roster }) : null
     const ownerBot = paOwner ?? (host === 'local' && typeof botOfSession === 'function' ? botOfSession(roster, row.id) : undefined)
+    const paProfile = paOwner && typeof botProfile === 'function' ? botProfile(paOwner) : null
     const partnerMainAvatar = ownerBot && String(ownerBot.main_session_id) === String(row.id) && ownerBot.avatar ? { id: ownerBot.avatar } : null
     const explicitAvatar = partnerMainAvatar ?? (directoryRow?.agent?.avatar?.id ? directoryRow.agent.avatar : null)
-    const resolvedProfile = typeof resolveProfileWithAvatarRules === 'function'
-      ? resolveProfileWithAvatarRules({
-        profile: agent.profile,
-        agentId: row.agent_id || directoryRow?.agent?.id || row.agent || agent.type,
-        agentType: agent.type || row.agent_type || directoryRow?.agent?.type,
-        model: row.model || directoryRow?.model,
-        rules: avatarRules?.rules,
-        avatars: avatarLibrary?.avatars,
-        explicitAvatar,
-      })
-      : (explicitAvatar ? { ...agent.profile, avatar: explicitAvatar } : agent.profile)
+    const resolvedProfile = paOwner
+      ? (paProfile ?? { ...agent.profile, avatar: partnerMainAvatar })
+      : (typeof resolveProfileWithAvatarRules === 'function'
+        ? resolveProfileWithAvatarRules({
+          profile: agent.profile,
+          agentId: row.agent_id || directoryRow?.agent?.id || row.agent || agent.type,
+          agentType: agent.type || row.agent_type || directoryRow?.agent?.type,
+          model: row.model || directoryRow?.model,
+          rules: avatarRules?.rules,
+          avatars: avatarLibrary?.avatars,
+          explicitAvatar,
+        })
+        : (explicitAvatar ? { ...agent.profile, avatar: explicitAvatar } : agent.profile))
     const model = row.model ?? null, relative = panelRelativeTime(row.updated_at ?? row.last_active_at ?? catalogRow?.updatedAt)
     const handleOpen = typeof onOpenId === 'function' ? () => onOpenId(rowId ?? row.id) : onOpen
+    const rowIcon = paOwner && !resolvedProfile?.avatar && typeof PaAvatar === 'function'
+      ? h(PaAvatar, { avatar: null, size: 18, orb: true, compact: true })
+      : h(AgentAvatar, { profile: resolvedProfile, size: 18, status: state, compact: true })
     return h(SessionPanelRow, { compact: true, onClick: handleOpen, remove,
-      icon: h(AgentAvatar, { profile: resolvedProfile, size: 18, status: state, compact: true }),
+      icon: rowIcon,
       hint: kind, label: sessionIntentTitle(title, row.intent), detail: panelDetailTag(state, model, kind), detailTitle: '',
       preview: [title, [agent.name, model].filter(Boolean).join(' · '), [kind, panelStateLabels[state], relative].filter(Boolean).join(' · ')],
       actionLabel: kodeT('打开{kind}「{name}」', { kind, name: title }) })
@@ -1720,6 +1726,7 @@
     const links = useSessionTreeLinks()
     const byId = useSessionCatalog()
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host ?? 'local') : null
+    const paSummary = typeof usePaSummary === 'function' ? usePaSummary() : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary((host ?? 'local') === 'local') : null
     if (host !== 'local') return null
     const bot = typeof botOfSession === 'function' ? botOfSession(roster, sessionId) : undefined
@@ -1734,6 +1741,7 @@
         workspaceDirectory: directory,
         catalogById: byId,
         roster,
+        paSummary,
         avatarRules: avatarRules?.rules,
         avatars: avatarLibrary?.avatars,
       })
@@ -1805,7 +1813,9 @@
         }
         void avatarContext?.get?.('uiWorkspace')?.openSession?.(parentInfo.id)
       },
-      icon: h(AgentAvatar, { profile: parentInfo.profile, host: 'local', size: 18, status: state, compact: true }),
+      icon: parentInfo.bot?.kind === 'pa' && !parentInfo.profile?.avatar && typeof PaAvatar === 'function'
+        ? h(PaAvatar, { avatar: null, size: 18, orb: true, compact: true })
+        : h(AgentAvatar, { profile: parentInfo.profile, host: 'local', size: 18, status: state, compact: true }),
       hint: '所属父会话',
       label: title,
       detail: h('span', { className: 'kode-parent-return-tag' }, kodeT('↩ 返回')),
