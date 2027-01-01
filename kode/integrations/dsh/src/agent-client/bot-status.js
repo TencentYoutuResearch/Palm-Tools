@@ -159,12 +159,33 @@
 
   function botSessionIds(bot, catalogById) {
     const ids = [bot?.main_session_id, ...(bot?.sessions ?? []).map(row => row.id)].filter(Boolean)
-    if (catalogById && typeof bot?.home === 'string' && bot.home) {
+    if (catalogById && typeof catalogById === 'object' && typeof bot?.home === 'string' && bot.home) {
       const home = bot.home.replace(/\/+$/, '')
-      for (const [id, row] of Object.entries(catalogById)) {
-        if (!row || row.parentSessionId) continue
-        const cwd = typeof row.cwd === 'string' ? row.cwd.replace(/\/+$/, '') : ''
-        if (cwd && (cwd === home || cwd.startsWith(`${home}/`))) ids.push(id)
+      if (home) {
+        const cache = botSessionIds._cwdIndexCache ??= new WeakMap()
+        let index = cache.get(catalogById)
+        if (!index) {
+          const roots = []
+          for (const [id, row] of Object.entries(catalogById)) {
+            if (!row || row.parentSessionId) continue
+            const rawCwd = row.cwd
+            const cwd = typeof rawCwd === 'string' ? rawCwd.replace(/\/+$/, '') : ''
+            if (cwd) roots.push([id, cwd])
+          }
+          index = { roots, byHome: new Map() }
+          cache.set(catalogById, index)
+        }
+        let matched = index.byHome.get(home)
+        if (!matched) {
+          const prefix = `${home}/`
+          matched = []
+          for (let i = 0; i < index.roots.length; i++) {
+            const [id, cwd] = index.roots[i]
+            if (cwd === home || cwd.startsWith(prefix)) matched.push(id)
+          }
+          index.byHome.set(home, matched)
+        }
+        for (let i = 0; i < matched.length; i++) ids.push(matched[i])
       }
     }
     return [...new Set(ids)]

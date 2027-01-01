@@ -408,11 +408,83 @@
     const activeHost = activeHostOverride ?? (hostsData?.current ?? 'local')
     return host === activeHost && nativeItems.length ? nativeItems : hostItems
   }
-  function useSessionCatalogById(sessionsProp) {
-    const catalog = (sessionsProp ?? (typeof avatarContext !== 'undefined' ? avatarContext?.sessions : undefined))?.list
-    const subscribe = useCallback(fn => (catalog ? catalog.subscribe(fn) : NOOP_STORE_SUBSCRIBE()), [catalog])
-    const getSnapshot = useCallback(() => (catalog ? catalog.getSnapshot() : EMPTY_SESSIONS_SNAPSHOT), [catalog])
-    return useSyncExternalStore(subscribe, getSnapshot)?.byId ?? EMPTY_SESSIONS_SNAPSHOT.byId
+  function collectWorktreeWatchedSessionIds(ledger, host) {
+    if (!Array.isArray(ledger?.repositories) || !ledger.repositories.length) return []
+    const ids = new Set()
+    const qualify = host && host !== 'local' && typeof foreignId === 'function'
+    for (let i = 0; i < ledger.repositories.length; i++) {
+      const repo = ledger.repositories[i]
+      const worktrees = repo?.worktrees
+      if (!Array.isArray(worktrees)) continue
+      for (let j = 0; j < worktrees.length; j++) {
+        const ownerId = worktrees[j]?.owner_session_id
+        if (!ownerId) continue
+        ids.add(ownerId)
+        if (qualify) ids.add(foreignId(host, ownerId))
+      }
+    }
+    return [...ids].sort()
+  }
+  function useSessionCatalogById(sessionsProp, options) {
+    const enabled = options?.enabled !== false
+    const watchedIds = Array.isArray(options?.watchedIds) ? options.watchedIds : null
+    const watchedKey = watchedIds ? watchedIds.join('\0') : null
+    const shouldSubscribe = enabled && (watchedIds === null || watchedIds.length > 0)
+    const rawCatalog = (sessionsProp ?? (typeof avatarContext !== 'undefined' ? avatarContext?.sessions : undefined))?.list
+    const catalogKey = typeof cordisKey === 'function'
+      ? cordisKey(rawCatalog)
+      : (typeof Symbol === 'function' && rawCatalog && typeof rawCatalog === 'object' ? (rawCatalog[Symbol.for('cordis.original')] ?? rawCatalog) : rawCatalog)
+    const catalogRef = useRef(rawCatalog)
+    catalogRef.current = rawCatalog
+    const watchedRef = useRef({ watchedIds, watchedKey })
+    watchedRef.current = { watchedIds, watchedKey }
+    const cacheRef = useRef(null)
+    const subscribe = useCallback(
+      fn => (shouldSubscribe && catalogKey && catalogRef.current?.subscribe ? catalogRef.current.subscribe(fn) : NOOP_STORE_SUBSCRIBE()),
+      [shouldSubscribe, catalogKey],
+    )
+    const getSnapshot = useCallback(() => {
+      if (!shouldSubscribe || !catalogKey) return EMPTY_SESSIONS_SNAPSHOT.byId
+      const byId = catalogRef.current?.getSnapshot?.()?.byId
+      if (!byId || typeof byId !== 'object') return EMPTY_SESSIONS_SNAPSHOT.byId
+      const { watchedIds: ids, watchedKey: wKey } = watchedRef.current
+      if (ids !== null) {
+        let sig = wKey
+        let matched = null
+        for (let i = 0; i < ids.length; i++) {
+          const id = ids[i]
+          const present = Boolean(byId[id])
+          sig += present ? '\x011' : '\x010'
+          if (present) (matched ??= {})[id] = true
+        }
+        const resolved = matched ?? EMPTY_SESSIONS_SNAPSHOT.byId
+        const prev = cacheRef.current
+        if (prev && prev.sig === sig) return prev.value
+        cacheRef.current = { sig, value: resolved }
+        return resolved
+      }
+      const prev = cacheRef.current
+      if (prev && prev.byId === byId) return prev.value
+      const keys = Object.keys(byId)
+      if (!keys.length) return EMPTY_SESSIONS_SNAPSHOT.byId
+      if (prev && prev.keyCount === keys.length) {
+        let allPresent = true
+        for (let i = 0; i < keys.length; i++) {
+          if (!Object.hasOwn(prev.value, keys[i])) { allPresent = false; break }
+        }
+        if (allPresent) {
+          prev.byId = byId
+          return prev.value
+        }
+      }
+      const presence = {}
+      for (let i = 0; i < keys.length; i++) {
+        if (byId[keys[i]]) presence[keys[i]] = true
+      }
+      cacheRef.current = { byId, keyCount: keys.length, value: presence }
+      return presence
+    }, [shouldSubscribe, catalogKey])
+    return useSyncExternalStore(subscribe, getSnapshot)
   }
   function WorktreesNest({ collapsed, loaded, ledger, models, host, sessionsById, openSession, onMutated }) {
     const [expandedRepos, setExpandedRepos] = useState(() => new Map())
@@ -647,7 +719,11 @@
     const workspacesSvc = workspaces ?? (typeof avatarContext !== 'undefined' ? avatarContext?.get?.('workspaces') : undefined)
     const catalogSource = workspaceDir?.hosts?.length ? workspaceDir : hostsData
     const catalogWorkspaces = useCatalogWorkspacesForHost(host, catalogSource, workspacesSvc, activeHost)
-    const rawSessionsById = useSessionCatalogById(sessions)
+    const sidebarWatchedSessionIds = useMemo(() => collectWorktreeWatchedSessionIds(ledger, host), [ledger, host])
+    const rawSessionsById = useSessionCatalogById(sessions, {
+      enabled: Boolean(wide && !collapsed && activeHost === host),
+      watchedIds: sidebarWatchedSessionIds,
+    })
     const sessionsById = activeHost === host ? rawSessionsById : EMPTY_SESSIONS_SNAPSHOT.byId
     const models = useMemo(() => resolveRepositoryModels(ledger, catalogWorkspaces), [ledger, catalogWorkspaces])
     const sidebarModels = useMemo(() => models.filter(item => !isInternalBareStoreModel(item)), [models])
@@ -1177,7 +1253,8 @@
     const { data: ledger, loaded, loading } = useWorktreeLedgerState(host, { immediate: true })
     const resolvedWorkspacesSvc = workspacesSvc ?? (typeof avatarContext !== 'undefined' ? avatarContext?.get?.('workspaces') : undefined)
     const catalogWorkspaces = useCatalogWorkspacesForHost(host, hostsData, resolvedWorkspacesSvc)
-    const sessionsById = useSessionCatalogById(sessions)
+    const pageWatchedSessionIds = useMemo(() => collectWorktreeWatchedSessionIds(ledger, host), [ledger, host])
+    const sessionsById = useSessionCatalogById(sessions, { watchedIds: pageWatchedSessionIds })
     const models = useMemo(() => resolveRepositoryModels(ledger, catalogWorkspaces), [ledger, catalogWorkspaces])
     const worktreeParents = (hostsData?.hosts ?? []).find(row => row.id === host)?.worktreeParents ?? {}
     const createCandidates = useMemo(() => resolveCreateWorktreeCandidates(models, catalogWorkspaces, worktreeParents), [models, catalogWorkspaces, worktreeParents])

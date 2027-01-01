@@ -93,7 +93,10 @@
   }
 
   function PaBoardShortcut({ sessionId, dismissOverlay }) {
-    const pa = usePaPartner(sessionId, useSessionCatalog())
+    const catalog = typeof selectSessionOwnershipCatalog === 'function'
+      ? useSessionCatalog(byId => selectSessionOwnershipCatalog(byId, sessionId), sameSessionOwnershipCatalog)
+      : useSessionCatalog()
+    const pa = usePaPartner(sessionId, catalog)
     if (!pa || pa.privateChat) return null
     return h('button', { type: 'button', className: 'kode-section-icon-button', title: kodeT('伙伴看板'),
       'aria-label': kodeT('伙伴看板'), onClick: () => { dismissOverlay?.(); openPaBoard(sessionId) } }, '↗')

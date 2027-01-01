@@ -541,10 +541,11 @@
   function AgentAvatar({ profile, host, size = 20, status = 'idle', preview = false, compact = false, mediaWidth, loading, eager = false }) {
     const retryDelayMs = 1200, maxLoadRetries = 1
     const isUnversionedAvatarMediaUrl = candidate => typeof candidate === 'string' && candidate.includes('/api/kode/avatars/media?') && candidate.includes('avatar=') && !/[?&]v=/.test(candidate)
-    const [failedStage, setFailedStage] = useState(0), [frame, setFrame] = useState(0), [reducedMotion, setReducedMotion] = useState(false), [settledUrl, setSettledUrl] = useState(null), element = React.useRef(null)
+    const [failedStage, setFailedStage] = useState(0), [frame, setFrame] = useState(0), [reducedMotion, setReducedMotion] = useState(false), [hasSettled, setHasSettled] = useState(false), [, setDecodeToken] = useState(null), element = React.useRef(null)
     const [visible, setVisible] = useState(typeof IntersectionObserver !== 'function')
     const [retryState, setRetryState] = useState({ key: '', attempts: 0 })
     const frameControlRef = React.useRef(null)
+    const lastReadyUrlRef = React.useRef(null)
     const avatarId = profile?.avatar?.id
     const library = useAvatarLibrary(Boolean(avatarId))
     const artwork = avatarId
@@ -566,17 +567,20 @@
       return observeAvatar(element.current, setVisible)
     }, [needsViewportObservation])
     useEffect(() => {
-      if (!animated) { setReducedMotion(false); return }
+      if (!animated) { setReducedMotion(prev => (prev ? false : prev)); return }
       const motion = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
         ? window.matchMedia('(prefers-reduced-motion: reduce)')
         : null
-      if (!motion) { setReducedMotion(false); return }
-      const update = () => setReducedMotion(Boolean(motion.matches))
+      if (!motion) { setReducedMotion(prev => (prev ? false : prev)); return }
+      const update = () => {
+        const next = Boolean(motion.matches)
+        setReducedMotion(prev => (prev === next ? prev : next))
+      }
       update()
       motion.addEventListener?.('change', update)
       return () => { motion.removeEventListener?.('change', update) }
     }, [animated])
-    useEffect(() => { setFrame(0) }, [frameKey, animationStatus, preview])
+    useEffect(() => { setFrame(prev => (prev === 0 ? prev : 0)) }, [frameKey, animationStatus, preview])
     const typeFallback = profile?.type && profile.type !== 'custom' ? `/api/kode/avatars/media?type=${encodeURIComponent(profile.type)}&state=idle` : null
     const sizeForMedia = src => {
       if (!src || src === typeFallback || typeof artworkMediaUrl !== 'function') return src
@@ -591,35 +595,54 @@
     const libraryLoading = Boolean(isLocalHost && profile?.avatar?.id && !artwork && !hasDirectAvatarUrl && library?.loaded === false && !library?.error)
     const activeFrame = animated && !reducedMotion ? frame : 0
     const fallbackAvatarUrl = rawProfileUrl ?? deferredFallbackUrl
+    const basePrimarySource = sizeForMedia(frames[0] ?? (libraryLoading ? null : (fallbackAvatarUrl ?? typeFallback)))
     const resolvedPrimary = frames[activeFrame % (frames.length || 1)] ?? (libraryLoading ? null : (fallbackAvatarUrl ?? typeFallback))
     const primarySource = sizeForMedia(resolvedPrimary)
-    const recoveryKey = `${host ?? 'local'}\0${artwork?.url ?? ''}\0${profile?.avatar?.url ?? ''}\0${profile?.avatar?.id ?? ''}\0${profile?.type ?? ''}\0${animationStatus ?? ''}\0${frameKey}\0${primarySource ?? ''}`
-    const effectiveFailedStage = retryState.key && retryState.key !== recoveryKey ? 0 : failedStage
+    // Keep per-frame `primarySource` out of `recoveryKey` so 180ms frame ticks never cascade into retry/stage reset effects.
+    const recoveryKey = `${host ?? 'local'}\0${artwork?.url ?? ''}\0${profile?.avatar?.url ?? ''}\0${profile?.avatar?.id ?? ''}\0${profile?.type ?? ''}\0${animationStatus ?? ''}\0${frameKey}\0${basePrimarySource ?? ''}`
+    const isStaleFailure = Boolean(retryState.key && retryState.key !== recoveryKey)
+    const effectiveFailedStage = isStaleFailure ? 0 : failedStage
+    const retryAttempts = retryState.key === recoveryKey ? retryState.attempts : 0
     const moving = visible && animated && !reducedMotion && effectiveFailedStage === 0
     const usingTypeFallback = effectiveFailedStage === 1 && Boolean(typeFallback && primarySource !== typeFallback)
     const source = effectiveFailedStage >= 2 ? null : (usingTypeFallback ? typeFallback : primarySource)
+    const recordLoadFailure = () => {
+      lastReadyUrlRef.current = null
+      setHasSettled(prev => (prev ? false : prev))
+      setRetryState(prev => (prev.key === recoveryKey ? prev : { key: recoveryKey, attempts: 0 }))
+      setFailedStage(stage => {
+        const currentStage = isStaleFailure ? 0 : stage
+        return currentStage === 0 && typeFallback && primarySource !== typeFallback ? 1 : 2
+      })
+    }
     useEffect(() => {
-      setFailedStage(0)
-      setRetryState(prev => (prev.key === recoveryKey && prev.attempts === 0 ? prev : { key: recoveryKey, attempts: 0 }))
+      if (failedStage !== 0) setFailedStage(0)
+      if (retryState.attempts !== 0 || (retryState.key !== '' && retryState.key !== recoveryKey)) {
+        setRetryState({ key: '', attempts: 0 })
+      }
     }, [recoveryKey])
     useEffect(() => {
       if (!imageVisible || effectiveFailedStage === 0 || !primarySource) return
-      const attempts = retryState.key === recoveryKey ? retryState.attempts : 0
-      if (attempts >= maxLoadRetries || typeof setTimeout !== 'function') return
+      if (retryAttempts >= maxLoadRetries || typeof setTimeout !== 'function') return
       const timer = setTimeout(() => {
         if (typeof document !== 'undefined' && document.hidden) return
-        setRetryState({ key: recoveryKey, attempts: attempts + 1 })
-        setSettledUrl(null)
+        lastReadyUrlRef.current = null
+        setHasSettled(prev => (prev ? false : prev))
+        setRetryState({ key: recoveryKey, attempts: retryAttempts + 1 })
         setFailedStage(0)
       }, retryDelayMs)
       timer?.unref?.()
       return () => clearTimeout(timer)
-    }, [imageVisible, effectiveFailedStage, primarySource, recoveryKey, retryState.key, retryState.attempts])
+    }, [imageVisible, effectiveFailedStage, primarySource, recoveryKey, retryAttempts])
     const resolveTransportUrl = candidate => candidate && (transport && !candidate.startsWith('data:') ? transport.path(candidate, host ?? 'local') : candidate)
     const url = resolveTransportUrl(source), isDecoded = candidate => Boolean(candidate && typeof decodedImageUrls !== 'undefined' && decodedImageUrls.has(candidate))
     const hasDecodePipeline = typeof Image === 'function' && typeof preloadDecodedImage === 'function'
+    const isUrlReady = Boolean(url) && (usingTypeFallback || !hasDecodePipeline || isDecoded(url))
+    if (imageVisible && isUrlReady) lastReadyUrlRef.current = url
+    const holdUrl = hasSettled ? lastReadyUrlRef.current : null
+    const urlReadyForTick = Boolean(url) && (isUrlReady || lastReadyUrlRef.current === url)
     const nextFrameUrl = frames.length >= 2 ? resolveTransportUrl(sizeForMedia(frames[(activeFrame + 1) % frames.length])) : null
-    frameControlRef.current = { url, nextUrl: nextFrameUrl, settledUrl, usingTypeFallback, hasDecodePipeline }
+    frameControlRef.current = { url, nextUrl: nextFrameUrl, urlReady: urlReadyForTick, usingTypeFallback, hasDecodePipeline }
     useEffect(() => {
       if (!moving) return
       let ticks = 0
@@ -627,7 +650,7 @@
         const ctrl = frameControlRef.current
         if (ctrl?.hasDecodePipeline && !ctrl.usingTypeFallback) {
           const pending = typeof pendingImageDecodes !== 'undefined' ? pendingImageDecodes : null
-          if (ctrl.url && (pending?.has(ctrl.url) || (ctrl.settledUrl !== ctrl.url && !isDecoded(ctrl.url)))) return
+          if (ctrl.url && (pending?.has(ctrl.url) || !ctrl.urlReady)) return
           if (ctrl.nextUrl && pending?.has(ctrl.nextUrl)) return
         }
         ticks += 1
@@ -640,19 +663,42 @@
     }, [visible, moving, frameKey, host, size])
     useEffect(() => {
       if (!imageVisible) return
-      if (!url) { setSettledUrl(null); return }
-      if (usingTypeFallback || settledUrl === null || settledUrl === url || isDecoded(url) || typeof Image !== 'function' || typeof preloadDecodedImage !== 'function') { if (settledUrl !== url && (usingTypeFallback || isDecoded(url) || typeof Image !== 'function' || typeof preloadDecodedImage !== 'function')) setSettledUrl(url); return }
+      if (!url) {
+        lastReadyUrlRef.current = null
+        if (hasSettled) setHasSettled(false)
+        return
+      }
+      if (usingTypeFallback || !hasDecodePipeline || isDecoded(url)) {
+        lastReadyUrlRef.current = url
+        if (!hasSettled) setHasSettled(true)
+        return
+      }
+      if (!hasSettled || holdUrl === null) return
       let active = true
-      void preloadDecodedImage(url).then(ok => { if (!active) return; if (ok) setSettledUrl(url); else setFailedStage(stage => stage === 0 && typeFallback && primarySource !== typeFallback ? 1 : 2) })
+      void preloadDecodedImage(url).then(ok => {
+        if (!active) return
+        if (ok) {
+          if (typeof markImageDecoded === 'function') markImageDecoded(url)
+          lastReadyUrlRef.current = url
+          setDecodeToken({})
+        } else {
+          recordLoadFailure()
+        }
+      })
       return () => { active = false }
-    }, [imageVisible, url, usingTypeFallback, settledUrl, typeFallback, primarySource, retryState.attempts])
+    }, [imageVisible, url, usingTypeFallback, hasSettled, holdUrl, typeFallback, primarySource, retryAttempts])
     const renderedUrl = !imageVisible
-      ? ((typeof Image !== 'function' || typeof preloadDecodedImage !== 'function') && settledUrl !== null ? (url ?? settledUrl) : settledUrl)
+      ? (!hasDecodePipeline && hasSettled ? (url ?? holdUrl) : holdUrl)
       : !url
         ? null
-        : (usingTypeFallback || settledUrl === null || settledUrl === url || isDecoded(url) || typeof Image !== 'function' || typeof preloadDecodedImage !== 'function') ? url : settledUrl
-    const onImageLoad = () => { if (!renderedUrl) return; if (typeof markImageDecoded === 'function') markImageDecoded(renderedUrl); if (settledUrl !== renderedUrl) setSettledUrl(renderedUrl) }
-    const onImageError = () => { setSettledUrl(null); setFailedStage(stage => stage === 0 && typeFallback && primarySource !== typeFallback ? 1 : 2) }
+        : (isUrlReady || holdUrl === null) ? url : holdUrl
+    const onImageLoad = () => {
+      if (!renderedUrl) return
+      if (typeof markImageDecoded === 'function') markImageDecoded(renderedUrl)
+      lastReadyUrlRef.current = renderedUrl
+      if (!hasSettled) setHasSettled(true)
+    }
+    const onImageError = () => { recordLoadFailure() }
     const useCursorMask = (!profile?.avatar?.id || usingTypeFallback) && profile?.type === 'cursor'
     const imgLoading = loading ?? ((eager || size <= 32) ? 'eager' : 'lazy')
     const art = source ? useCursorMask ? h('span', { className: 'kode-agent-mask', style: renderedUrl ? { maskImage: `url("${renderedUrl}")`, WebkitMaskImage: `url("${renderedUrl}")` } : {} }) : h('img', { src: renderedUrl, alt: '', loading: imgLoading, decoding: 'async', onLoad: onImageLoad, onError: onImageError }) : libraryLoading ? null : profile?.monogram ? h('span', { className: 'kode-agent-avatar-monogram' }, profile.monogram) : h(profile?.type === 'dsh' ? FishLogo : IconAgentPresetOutlineRegular, { size })

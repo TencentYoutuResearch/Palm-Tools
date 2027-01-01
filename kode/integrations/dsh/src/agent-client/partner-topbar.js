@@ -104,7 +104,15 @@
     const unpinned = useEntryPins?.(ids => ids) ?? []
     const hasEntryActions = useEntryActions?.(registered => registered) ?? false
     const ancestry = useSessions?.(state => derivePartnerAncestry(state, sessionId), equalPartnerAncestry) ?? []
-    const catalogById = useSessions?.(state => state?.byId) ?? avatarContext?.sessions?.list?.getSnapshot?.()?.byId ?? {}
+    const sessionCatalogTitle = useSessions
+      ? useSessions(state => {
+        const row = sessionId ? state?.byId?.[sessionId] : undefined
+        return row?.displayTitle || row?.title || ''
+      })
+      : (() => {
+        const row = sessionId ? avatarContext?.sessions?.list?.getSnapshot?.()?.byId?.[sessionId] : undefined
+        return row?.displayTitle || row?.title || ''
+      })()
     const sessionStatus = useSessionStatus?.(snapshot => (sessionId ? snapshot?.get?.(sessionId) : undefined))
 
     const isPartnerMain = Boolean(bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId))
@@ -205,9 +213,8 @@
       }
     }, [overflowOpen])
 
-    const catalogRow = sessionId ? catalogById?.[sessionId] : undefined
     const partnerName = bot?.name && bot.name.trim() ? bot.name.trim() : ''
-    const fallbackTitle = (isPartnerMain && partnerName) || catalogRow?.displayTitle || catalogRow?.title || partnerName || sessionId || ''
+    const fallbackTitle = (isPartnerMain && partnerName) || sessionCatalogTitle || partnerName || sessionId || ''
     const statusBadge = layout
       ? layout.resolveStatusBadge({ isPartnerMain, sessionStatus, partnerVisualState })
       : null

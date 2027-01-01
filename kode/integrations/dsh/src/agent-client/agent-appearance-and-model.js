@@ -201,8 +201,37 @@
         h('div', { className: 'kode-avatar-footer', 'aria-hidden': true }, h(Button, { variant: 'outline', disabled: true, tabIndex: -1 }, '取消'), h(Button, { variant: 'primary', disabled: true, tabIndex: -1 }, '确认应用'))))
   }
   function PersonalizationSettings({ sessions, close }) {
-    const directoryState = useWorkspaceDirectory(), catalog = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
-    const current = Object.values(catalog.byId).find(row => (row.retainedBy?.mainView ?? 0) > 0), host = directoryState.current
+    const directoryState = useWorkspaceDirectory()
+    const list = sessions?.list
+    const listKey = typeof cordisKey === 'function'
+      ? cordisKey(list)
+      : (typeof Symbol === 'function' && list && typeof list === 'object' ? (list[Symbol.for('cordis.original')] ?? list) : list)
+    const listRef = typeof useRef === 'function' ? useRef(list) : { current: list }
+    listRef.current = list
+    const currentCacheRef = typeof useRef === 'function' ? useRef(null) : { current: null }
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribeList = stabilize(
+      listener => (listKey && listRef.current?.subscribe ? listRef.current.subscribe(listener) : () => {}),
+      [listKey],
+    )
+    const getCurrentSnapshot = stabilize(() => {
+      const byId = listRef.current?.getSnapshot?.()?.byId
+      const row = byId && typeof byId === 'object'
+        ? Object.values(byId).find(item => (item?.retainedBy?.mainView ?? 0) > 0)
+        : undefined
+      if (!row) {
+        currentCacheRef.current = null
+        return null
+      }
+      const nextId = row.id
+      const nextTitle = row.title ?? row.displayTitle ?? ''
+      const prev = currentCacheRef.current
+      if (prev && prev.id === nextId && prev.title === nextTitle) return prev
+      const next = { id: nextId, title: nextTitle }
+      currentCacheRef.current = next
+      return next
+    }, [listKey])
+    const current = useSyncExternalStore(subscribeList, getCurrentSnapshot), host = directoryState.current
     const row = directoryState.hosts.find(row => row.id === host)?.sessions?.find(row => row.id === current?.id)
     const store = directory(current?.id, host), state = useSyncExternalStore(store.subscribe, store.getSnapshot)
     const profile = row?.agent ?? state.data?.currentProfile
@@ -530,8 +559,60 @@
     const paSummary = typeof usePaSummary === 'function' ? usePaSummary() : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length || paSummary?.config?.avatar || paSummary?.state?.avatar || paSummary?.state?.pa_state?.avatar)) : null
     const targetSessionId = lineageSessionId ?? sessionId
+    const emptyLineageCatalog = HeaderChildParentLineage._emptyCatalog ??= Object.freeze({})
+    const selectLineageCatalog = byId => {
+      if (!byId || typeof byId !== 'object' || !targetSessionId) return emptyLineageCatalog
+      const wanted = new Set()
+      const parentByChild = new Map()
+      for (const link of treeLinks ?? []) {
+        if (link?.child && link.parent && link.parent !== link.child && !parentByChild.has(link.child)) {
+          parentByChild.set(link.child, link.parent)
+        }
+      }
+      let cursor = targetSessionId
+      for (let depth = 0; cursor && !wanted.has(cursor) && depth < 24; depth++) {
+        wanted.add(cursor)
+        const row = byId[cursor]
+        cursor = parentByChild.get(cursor) ?? row?.parentSessionId ?? row?.parentId ?? undefined
+      }
+      if (Array.isArray(roster?.bots)) {
+        for (const candidate of roster.bots) {
+          if (!candidate?.main_session_id) continue
+          const owns = wanted.has(candidate.main_session_id)
+            || (candidate.sessions ?? []).some(item => item?.id && wanted.has(item.id))
+          if (owns) wanted.add(candidate.main_session_id)
+        }
+      }
+      let out = null
+      for (const id of wanted) {
+        if (Object.hasOwn(byId, id) && byId[id] !== undefined) {
+          ;(out ??= {})[id] = byId[id]
+        }
+      }
+      return out ?? emptyLineageCatalog
+    }
+    const lineageRowSignature = row => {
+      if (!row || typeof row !== 'object') return ''
+      const agent = row.agent
+      const agentSig = typeof agent === 'string'
+        ? agent
+        : (agent && typeof agent === 'object' ? `${agent.id ?? ''}\x1f${agent.name ?? ''}\x1f${agent.type ?? ''}\x1f${agent.avatar?.id ?? ''}` : '')
+      return `${row.origin ?? ''}\x1e${row.blank === true ? 1 : 0}\x1e${row.parentSessionId ?? ''}\x1e${row.parentId ?? ''}\x1e${row.cwd ?? ''}\x1e${row.title ?? ''}\x1e${row.displayTitle ?? ''}\x1e${row.projections?.values?.title ?? row.projectionValues?.title ?? ''}\x1e${agentSig}\x1e${row.agent_id ?? ''}\x1e${row.agent_type ?? ''}\x1e${row.model ?? ''}`
+    }
+    const sameLineageCatalog = (left, right) => {
+      if (Object.is(left, right)) return true
+      if (!left || !right) return false
+      const lKeys = Object.keys(left), rKeys = Object.keys(right)
+      if (lKeys.length !== rKeys.length) return false
+      for (let i = 0; i < lKeys.length; i++) {
+        const id = lKeys[i]
+        if (!Object.hasOwn(right, id)) return false
+        if (left[id] !== right[id] && lineageRowSignature(left[id]) !== lineageRowSignature(right[id])) return false
+      }
+      return true
+    }
     const catalogById = typeof useSessions === 'function'
-      ? useSessions(state => state?.byId)
+      ? useSessions(state => selectLineageCatalog(state?.byId), sameLineageCatalog)
       : (sessions?.list?.getSnapshot?.()?.byId ?? avatarContext?.sessions?.list?.getSnapshot?.()?.byId)
     const nativeSubagentAddress = typeof useSession === 'function'
       ? useSession(session => session?.subagent?.address)

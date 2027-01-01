@@ -196,35 +196,59 @@
         }
         if (ids.size) {
           for (const id of Object.keys(byId)) {
-            const parent = byId[id]?.parentSessionId
+            const parent = byId[id]?.parentSessionId ?? byId[id]?.parentId
             if (parent != null && ids.has(String(parent))) ids.add(id)
           }
         }
         return ids
       }
-      const initialById = snapshotById()
-      let seenKey = Object.keys(initialById).sort().join('\0')
+      let lastById = snapshotById()
       const seenStates = new Map()
-      for (const id of Object.keys(initialById)) seenStates.set(id, readState(initialById[id]))
+      const seenRows = new Map()
+      for (const id of Object.keys(lastById)) {
+        const row = lastById[id]
+        seenStates.set(id, readState(row))
+        seenRows.set(id, row)
+      }
       botsCatalogCleanup = list.subscribe(() => {
         if (typeof transport !== 'undefined' && (transport?.current ?? 'local') !== 'local') return
         const byId = snapshotById()
-        const keys = Object.keys(byId).sort()
-        const nextKey = keys.join('\0')
-        const idsChanged = nextKey !== seenKey
+        if (byId === lastById) return
+        lastById = byId
+        const keys = Object.keys(byId)
+        let idsChanged = keys.length !== seenStates.size
+        if (!idsChanged) {
+          for (let i = 0; i < keys.length; i++) {
+            if (!seenStates.has(keys[i])) { idsChanged = true; break }
+          }
+        }
         let metaChanged = false
         const trackedIds = trackedIdsOf(byId)
         for (const id of trackedIds) {
           if (!Object.hasOwn(byId, id)) continue
-          const nextState = readState(byId[id])
+          const row = byId[id]
+          if (seenRows.get(id) === row && seenStates.has(id)) continue
+          const nextState = readState(row)
           if (seenStates.has(id) && seenStates.get(id) !== nextState) metaChanged = true
           seenStates.set(id, nextState)
+          seenRows.set(id, row)
         }
         if (idsChanged) {
-          seenKey = nextKey
           const keySet = new Set(keys)
-          for (const id of seenStates.keys()) if (!keySet.has(id)) seenStates.delete(id)
-          for (const id of keys) if (!seenStates.has(id)) seenStates.set(id, readState(byId[id]))
+          for (const id of seenStates.keys()) {
+            if (!keySet.has(id)) {
+              seenStates.delete(id)
+              seenRows.delete(id)
+            }
+          }
+          for (let i = 0; i < keys.length; i++) {
+            const id = keys[i]
+            if (!seenStates.has(id)) {
+              const row = byId[id]
+              seenStates.set(id, readState(row))
+              seenRows.set(id, row)
+            }
+          }
         }
         if (!idsChanged && !metaChanged) return
         if (idsChanged) botsCatalogForce = true
@@ -616,15 +640,27 @@
     const ids = new Set(botSessionIds(bot, catalogById))
     const tree = links ?? (typeof sessionTreeStore === 'object' ? sessionTreeStore?.links : undefined)
     if (Array.isArray(tree) && tree.length) {
-      const byParent = new Map()
-      for (const link of tree) {
-        if (!link?.parent || !link.child || link.archived || link.parent === link.child) continue
-        if (!byParent.has(link.parent)) byParent.set(link.parent, [])
-        byParent.get(link.parent).push(link.child)
+      let byParent = typeof getSessionTreeChildrenByParent === 'function'
+        ? getSessionTreeChildrenByParent(tree)
+        : null
+      if (!byParent) {
+        const treeCache = botLinkedSessionIds._treeCache ??= new WeakMap()
+        byParent = treeCache.get(tree)
+        if (!byParent) {
+          byParent = new Map()
+          for (const link of tree) {
+            if (!link?.parent || !link.child || link.archived || link.parent === link.child) continue
+            const key = String(link.parent)
+            let list = byParent.get(key)
+            if (!list) { list = []; byParent.set(key, list) }
+            list.push(link.child)
+          }
+          treeCache.set(tree, byParent)
+        }
       }
       const queue = [...ids]
       for (const parent of queue) {
-        for (const child of byParent.get(parent) ?? []) {
+        for (const child of byParent.get(String(parent)) ?? []) {
           if (ids.has(child)) continue
           ids.add(child)
           queue.push(child)
@@ -1089,33 +1125,68 @@
   }
   function sceneUrl(path, host = 'local') { return path && (transport ? transport.path(path, host) : path) }
   function botOfSession(data, sessionId, catalogById, links) {
-    if (!sessionId || !Array.isArray(data?.bots) || !data.bots.length) return undefined
+    const bots = data?.bots
+    if (!sessionId || !Array.isArray(bots) || !bots.length) return undefined
     const byId = catalogById ?? avatarContext?.sessions?.list?.getSnapshot?.()?.byId
     const treeLinks = links ?? (typeof sessionTreeStore === 'object' ? sessionTreeStore?.links : undefined)
-    const chain = []
-    const seen = new Set()
-    const parentByChild = new Map()
-    for (const link of treeLinks ?? []) {
-      if (link?.child && link.parent && link.parent !== link.child && !parentByChild.has(link.child)) {
-        parentByChild.set(link.child, link.parent)
+    let parentByChild = null
+    if (Array.isArray(treeLinks) && treeLinks.length) {
+      const treeCache = botOfSession._treeParentCache ??= new WeakMap()
+      parentByChild = treeCache.get(treeLinks)
+      if (!parentByChild) {
+        parentByChild = new Map()
+        for (const link of treeLinks) {
+          if (link?.child && link.parent && link.parent !== link.child && !parentByChild.has(link.child)) {
+            parentByChild.set(link.child, link.parent)
+          }
+        }
+        treeCache.set(treeLinks, parentByChild)
       }
     }
+    const chain = []
+    const seen = new Set()
     let cursor = sessionId
     while (cursor && !seen.has(cursor)) {
       seen.add(cursor)
       chain.push(cursor)
-      cursor = parentByChild.get(cursor) ?? byId?.[cursor]?.parentSessionId ?? undefined
+      cursor = parentByChild?.get(cursor) ?? byId?.[cursor]?.parentSessionId ?? byId?.[cursor]?.parentId ?? undefined
     }
-    const idSet = new Set(chain)
-    const direct = data.bots.find(bot => idSet.has(bot.main_session_id) || bot.sessions?.some(row => idSet.has(row.id)))
-    if (direct) return direct
-    if (byId) {
+    const botsCache = botOfSession._botsIndexCache ??= new WeakMap()
+    let botsIndex = botsCache.get(bots)
+    if (!botsIndex) {
+      const firstIndexBySessionId = new Map()
+      const homes = []
+      for (let i = 0; i < bots.length; i++) {
+        const bot = bots[i]
+        if (!bot) continue
+        if (bot.main_session_id != null && !firstIndexBySessionId.has(bot.main_session_id)) {
+          firstIndexBySessionId.set(bot.main_session_id, i)
+        }
+        if (Array.isArray(bot.sessions)) {
+          for (let j = 0; j < bot.sessions.length; j++) {
+            const sid = bot.sessions[j]?.id
+            if (sid != null && !firstIndexBySessionId.has(sid)) firstIndexBySessionId.set(sid, i)
+          }
+        }
+        const home = typeof bot.home === 'string' ? bot.home.replace(/\/+$/, '') : ''
+        if (home) homes.push({ home, prefix: `${home}/`, bot })
+      }
+      botsIndex = { firstIndexBySessionId, homes }
+      botsCache.set(bots, botsIndex)
+    }
+    let bestBotIndex = Infinity
+    for (let i = 0; i < chain.length; i++) {
+      const idx = botsIndex.firstIndexBySessionId.get(chain[i])
+      if (idx !== undefined && idx < bestBotIndex) bestBotIndex = idx
+    }
+    if (bestBotIndex < Infinity) return bots[bestBotIndex]
+    if (byId && botsIndex.homes.length) {
       const cwds = chain.map(id => typeof byId[id]?.cwd === 'string' ? byId[id].cwd.replace(/\/+$/, '') : '').filter(Boolean)
       if (cwds.length) {
-        return data.bots.find(bot => {
-          const home = typeof bot?.home === 'string' ? bot.home.replace(/\/+$/, '') : ''
-          return home && cwds.some(cwd => cwd === home || cwd.startsWith(`${home}/`))
-        })
+        for (let i = 0; i < botsIndex.homes.length; i++) {
+          const entry = botsIndex.homes[i]
+          if (cwds.some(cwd => cwd === entry.home || cwd.startsWith(entry.prefix))) return entry.bot
+        }
       }
     }
     return undefined
@@ -1227,8 +1298,10 @@
   }
   function usePartnerConversationViews(sessionId, useViews) {
     const { data } = useBots()
-    const catalog = useSessionCatalog()
     const links = useSessionTreeLinks()
+    const catalog = typeof selectSessionOwnershipCatalog === 'function'
+      ? useSessionCatalog(byId => selectSessionOwnershipCatalog(byId, sessionId, links), sameSessionOwnershipCatalog)
+      : useSessionCatalog()
     const lastPartner = useRef(null)
     const pa = typeof usePaPartner === 'function' ? usePaPartner(sessionId, catalog) : null
     const matched = pa ?? (sessionId && botOfSession(data, sessionId, catalog, links))
@@ -1267,8 +1340,10 @@
     usePartnerSettingsTick()
     const useConversationViews = usePartnerConversationViews(props.sessionId, props.useConversationViews)
     const { data } = useBots()
-    const catalog = useSessionCatalog()
     const links = useSessionTreeLinks()
+    const catalog = typeof selectSessionOwnershipCatalog === 'function'
+      ? useSessionCatalog(byId => selectSessionOwnershipCatalog(byId, props.sessionId, links), sameSessionOwnershipCatalog)
+      : useSessionCatalog()
     const lastPartnerBot = useRef(null)
     const local = (transport?.current ?? 'local') === 'local'
     const pa = typeof usePaPartner === 'function' ? usePaPartner(props.sessionId, catalog) : null
@@ -3591,8 +3666,10 @@
   /** The in-conversation 设置 view: the single unified partner settings page shared by a partner's main session and its children. */
   function BotSessionSettingsView({ sessionId, viewRequest, completeViewRequest, renderFactorySlot }) {
     const { data, error } = useBots()
-    const byId = useSessionCatalog()
     const links = useSessionTreeLinks()
+    const byId = typeof selectSessionOwnershipCatalog === 'function'
+      ? useSessionCatalog(catalog => selectSessionOwnershipCatalog(catalog, sessionId, links), sameSessionOwnershipCatalog)
+      : useSessionCatalog()
     const lastPartnerBot = useRef(null)
     const pa = typeof usePaPartner === 'function' ? usePaPartner(sessionId, byId) : null
     const matchedBot = pa ?? (botOfSession(data, sessionId, byId, links))

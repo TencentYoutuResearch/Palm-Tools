@@ -965,10 +965,66 @@
             h(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => onUse(template) }, '直接使用')))
       })))
   }
-  function KodeBotsPage({ ui, leave, slots, renderFactorySlot }) {
+  function KodeBotsPage({ ui, leave, slots, renderFactorySlot, useSessions: useSessionsProp }) {
     const { data, error: loadError } = useBots(), watchState = useWatches()
     const statuses = typeof useSessionStatuses === 'function' ? useSessionStatuses() : null
-    const catalogById = typeof useSessions === 'function' ? useSessions(snapshot => snapshot.byId) : null
+    const emptyBotsCatalog = KodeBotsPage._emptyCatalog ??= Object.freeze({})
+    const selectBotsCatalog = byId => {
+      if (!byId || typeof byId !== 'object' || !Array.isArray(data?.bots) || !data.bots.length) return emptyBotsCatalog
+      const directIds = new Set()
+      const homes = []
+      for (let i = 0; i < data.bots.length; i++) {
+        const b = data.bots[i]
+        if (b?.main_session_id) directIds.add(String(b.main_session_id))
+        for (const s of b?.sessions ?? []) if (s?.id) directIds.add(String(s.id))
+        const home = typeof b?.home === 'string' ? b.home.replace(/\/+$/, '') : ''
+        if (home) homes.push(home)
+      }
+      let out = null
+      for (const id of directIds) {
+        if (!Object.hasOwn(byId, id)) continue
+        const row = byId[id]
+        ;(out ??= {})[id] = { id, cwd: row?.cwd, parentSessionId: row?.parentSessionId }
+      }
+      if (homes.length) {
+        const entries = Object.entries(byId)
+        for (let i = 0; i < entries.length; i++) {
+          const [id, row] = entries[i]
+          if (!row || row.parentSessionId || (out && Object.hasOwn(out, id))) continue
+          const cwd = typeof row.cwd === 'string' ? row.cwd.replace(/\/+$/, '') : ''
+          if (!cwd) continue
+          for (let j = 0; j < homes.length; j++) {
+            const home = homes[j]
+            if (cwd === home || cwd.startsWith(`${home}/`)) {
+              ;(out ??= {})[id] = { id, cwd: row.cwd, parentSessionId: row.parentSessionId }
+              break
+            }
+          }
+        }
+      }
+      return out ?? emptyBotsCatalog
+    }
+    const sameBotsCatalog = (left, right) => {
+      if (Object.is(left, right)) return true
+      if (!left || !right) return false
+      const lKeys = Object.keys(left), rKeys = Object.keys(right)
+      if (lKeys.length !== rKeys.length) return false
+      for (let i = 0; i < lKeys.length; i++) {
+        const k = lKeys[i]
+        if (!Object.hasOwn(right, k)) return false
+        const a = left[k], b = right[k]
+        if (a?.cwd !== b?.cwd || a?.parentSessionId !== b?.parentSessionId) return false
+      }
+      return true
+    }
+    const resolvedUseSessions = typeof useSessionsProp === 'function'
+      ? useSessionsProp
+      : (typeof useSessions === 'function' ? useSessions : null)
+    const catalogById = resolvedUseSessions
+      ? resolvedUseSessions(snapshot => selectBotsCatalog(snapshot?.byId), sameBotsCatalog)
+      : (typeof useSessionCatalog === 'function'
+        ? useSessionCatalog(selectBotsCatalog, sameBotsCatalog)
+        : null)
     const hubSnap = typeof useHubData === 'function' ? useHubData('local', { load: true }) : { data: null }
     const openSession = async id => { leave?.(); await ui()?.openSession(id) }
     const [tab, setTab] = useState(() => (typeof botsSnapshot !== 'undefined' && botsSnapshot.data && !botsSnapshot.data.bots?.length ? 'create' : 'roster'))

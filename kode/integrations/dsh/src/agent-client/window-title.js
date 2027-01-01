@@ -34,8 +34,13 @@
     const hostState = typeof useTransportHostState === 'function' ? useTransportHostState() : null
     const currentHost = hostState?.current ?? transport?.current ?? 'local'
     const { data: botsData } = useBots(currentHost)
-    const catalogById = useSessionCatalog()
     const treeLinks = typeof useSessionTreeLinks === 'function' ? useSessionTreeLinks() : undefined
+    const catalogById = typeof selectSessionOwnershipCatalog === 'function'
+      ? useSessionCatalog(
+        byId => selectSessionOwnershipCatalog(byId, currentSessionId, currentHost === 'local' ? treeLinks : []),
+        sameSessionTitleOwnershipCatalog,
+      )
+      : useSessionCatalog()
     const paSnap = useSyncExternalStore(
       typeof subscribePaSummary === 'function' ? subscribePaSummary : emptyAvatarSubscribe,
       typeof getPaSummarySnapshot === 'function' ? getPaSummarySnapshot : () => null,
