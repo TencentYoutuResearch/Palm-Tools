@@ -379,7 +379,8 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
             }
             let result = lifecycle::run(hub, &id, &evolution, false).map_err(|e| denied(e.to_string()))?;
             if result["rejected"] == true { return Ok(result); }
-            result["high"] == true || evolution["delegation"].is_object()
+            matches!(change, Evolution::CreatePartner(_) | Evolution::ArchivePartner(_))
+                || result["high"] == true || evolution["delegation"].is_object()
         }
         Evolution::TunePartnerConfig { .. } => tuning::partner(hub, &mut bot.clone(), change)?,
         Evolution::TuneDelegationRole(route) => {
@@ -409,6 +410,10 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
         last_activity: now, created: now, updated: now, closed: None,
     };
     hub.ext.store.save_task(&task)?;
+    if let Err(error) = super::pa_proxy::route(hub, &task) {
+        tracing::warn!(?error, task=%task.id, "PA proposal pre-review unavailable");
+    }
+    hub.ext.watches.changed(hub);
     super::super::pa_git_sync::changed(hub);
     Ok(json!({"task_id":task.id,"task":task}))
 }

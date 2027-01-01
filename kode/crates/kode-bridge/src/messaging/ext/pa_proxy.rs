@@ -117,7 +117,8 @@ fn high_risk(t: &TaskRecord) -> bool {
     let ask = &t.payload["decision"];
     let proposal = &t.payload["proposal"];
     let text = format!("{} {} {} {}", t.title, t.detail, t.reason, t.payload);
-    t.payload.get("workspace_access").is_some()
+    matches!(proposal["evolution"]["evolution_action"].as_str(), Some("create_partner" | "archive_partner"))
+        || t.payload.get("workspace_access").is_some()
         || t.payload["outbound"] == true
         || t.payload["kind"] == "outbound"
         || ask["reversible"] == false
@@ -1087,6 +1088,25 @@ mod tests {
         t.title = "Fix typo".into();
         assert_eq!(classify(&t, None).unwrap().risk, "medium");
         assert!(risk::unsafe_reply("暂不修改，请核实权限/部署状态") == false);
+    }
+
+    #[tokio::test]
+    async fn structural_partner_proposals_cannot_be_approved_by_pa() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = hub_with_partner("partner-approval", tmp.path());
+        for operation in ["create_partner", "archive_partner"] {
+            let mut t = task(operation, "needs_user", "Change partner roster", "Review requested");
+            t.kind = "proposal".into();
+            t.payload = json!({"proposal":{"risk":"medium", "evolution":{"evolution_action":operation}}});
+            h.ext.store.save_task(&t).unwrap();
+            route(&h, &t).unwrap();
+            let slot = read(&h).unwrap().requests[&t.id].clone();
+            assert_eq!(slot.risk, "high");
+            let args = json!({"request_id":slot.request_id,"action":"auto_approve",
+                "basis":"alter_ego","memory_ids":[],"reason":"Routine change","evidence":"Checked"});
+            assert!(act(&h, &args).is_err());
+            assert_eq!(h.ext.store.task(&t.id).unwrap().unwrap().status, "needs_user");
+        }
     }
 
     #[tokio::test]

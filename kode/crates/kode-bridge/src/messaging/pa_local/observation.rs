@@ -115,7 +115,7 @@ pub(in crate::messaging) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
 
     super::super::pa_reflection::start(ctx, hub);
     super::super::ext::pa_proxy::schedule_sweep(hub);
-    let mut events = ctx.bus.subscribe();
+    let (mut events, baseline) = ctx.bus.subscribe_with_cursor();
     let mut stop = hub.ext.stop_signal();
     let hub = Arc::downgrade(hub);
     let ctx = Arc::downgrade(ctx);
@@ -123,29 +123,36 @@ pub(in crate::messaging) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
         let mut chat = super::super::ext::pa_proxy::ChatTurns::default();
         let mut user_turns = HashMap::<crate::SessionId, bool>::new();
         let mut dsh_usage = HashMap::<crate::SessionId, DshUsage>::new();
-        let mut eval_tick = tokio::time::interval(std::time::Duration::from_secs(60));
-        eval_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut cursor = baseline;
+        let mut replay_floor = baseline;
+        let mut catch_up = std::collections::VecDeque::new();
         loop {
-            let delivery = tokio::select! {
-                _ = eval_tick.tick() => {
-                    if let Some(hub) = hub.upgrade() {
-                        super::super::ext::evaluate_pa_revisions(&hub);
+            let event = if let Some(event) = catch_up.pop_front() {
+                event
+            } else {
+                let delivery = tokio::select! {
+                    _ = stop.changed() => break,
+                    delivery = events.recv() => delivery,
+                };
+                match delivery {
+                    Ok(event) if event.seq.is_some_and(|seq| seq <= replay_floor) => continue,
+                    Ok(event) => event,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        let (Some(hub), Some(ctx)) = (hub.upgrade(), ctx.upgrade()) else {
+                            break;
+                        };
+                        catch_up.extend(ctx.bus.retained_after(cursor));
+                        replay_floor = catch_up.back().and_then(|event| event.seq).unwrap_or(cursor);
+                        tracing::warn!(skipped, cursor, replay_floor, "PA observation stream missed events; replaying retained events");
+                        super::super::ext::pa_proxy::schedule_sweep(&hub);
+                        continue;
                     }
-                    continue;
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
-                _ = stop.changed() => break,
-                delivery = events.recv() => delivery,
             };
-            let event = match delivery {
-                Ok(event) => event,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    chat = Default::default();
-                    user_turns.clear();
-                    dsh_usage.clear();
-                    continue;
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            };
+            if let Some(seq) = event.seq {
+                cursor = cursor.max(seq);
+            }
             let (Some(hub), Some(ctx)) = (hub.upgrade(), ctx.upgrade()) else {
                 break;
             };

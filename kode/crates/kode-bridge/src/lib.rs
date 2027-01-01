@@ -292,6 +292,11 @@ impl BridgeBus {
         self.tx.subscribe()
     }
 
+    pub(crate) fn subscribe_with_cursor(&self) -> (broadcast::Receiver<EventEnvelope>, u64) {
+        let _history = self.history.lock();
+        (self.subscribe(), self.latest_seq())
+    }
+
     pub(crate) fn replace_semantic_task(&self, id: SessionId, task: tokio::task::AbortHandle) {
         if let Some(previous) = self.semantic_tasks.lock().insert(id, task) {
             previous.abort();
@@ -308,9 +313,9 @@ impl BridgeBus {
             }
         }
         if env.r#type != "pty_bytes" && env.r#type != "shell.pty_bytes" {
+            let mut h = self.history.lock();
             let seq = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             env.seq = Some(seq);
-            let mut h = self.history.lock();
             let list = h.entry(env.session_id).or_default();
             // History cursors are exclusive (last ts + 1). Ensure a later event
             // cannot share a cursor with an already-read event.
@@ -363,8 +368,19 @@ impl BridgeBus {
                 let drop_n = list.len() - 1000;
                 list.drain(0..drop_n);
             }
+            let _ = self.tx.send(env);
+        } else {
+            let _ = self.tx.send(env);
         }
-        let _ = self.tx.send(env);
+    }
+
+    pub(crate) fn retained_after(&self, after_seq: u64) -> Vec<EventEnvelope> {
+        let mut events: Vec<_> = self.history.lock().values().flatten()
+            .filter(|event| event.seq.is_some_and(|seq| seq > after_seq))
+            .cloned()
+            .collect();
+        events.sort_unstable_by_key(|event| event.seq);
+        events
     }
 
     /// Read a session's retained events in place, without cloning them.
