@@ -329,20 +329,25 @@ pub(in crate::messaging) fn save_workspace_archive(
     expected: u64,
     mut value: Value,
 ) -> Result<Value> {
-    let _guard = ARCHIVE_WRITE.lock().unwrap_or_else(|error| error.into_inner());
     let old = hub.store.document("workspaces")?;
     anyhow::ensure!(old["revision"].as_u64() == Some(expected), "configuration changed; reload before saving");
     let before = workspace_archive_ids(&old["value"]);
     let after = workspace_archive_ids(&value);
     let previous_global = archive_ids(&old["value"]);
     let next_global = archive_ids(&value);
-    let added = after.difference(&before).map(|id| (*id).to_owned()).collect::<Vec<_>>();
+    let added = after.difference(&before).chain(next_global.difference(&previous_global))
+        .map(|id| (*id).to_owned()).collect::<Vec<_>>();
     let removed = before.difference(&after).chain(previous_global.difference(&next_global))
         .map(|id| (*id).to_owned()).collect::<Vec<_>>();
     if added.is_empty() && removed.is_empty() {
         return hub.store.save_document("workspaces", expected, value);
     }
 
+    let _guard = ARCHIVE_WRITE.lock().unwrap_or_else(|error| error.into_inner());
+    anyhow::ensure!(
+        hub.store.document("workspaces")?["revision"].as_u64() == Some(expected),
+        "configuration changed; reload before saving"
+    );
     let restored: HashSet<_> = expand_ids(hub, &removed).into_iter().collect();
     let archived: HashSet<_> = expand_ids(hub, &added).into_iter()
         .filter(|id| !restored.contains(id)).collect();
@@ -388,9 +393,15 @@ pub(in crate::messaging) fn save_workspace_archive(
 static ARCHIVE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn execute(hub: &super::super::Hub, mode: Mode, release: bool, cleanup_worktrees: bool) -> Result<Value> {
+    execute_with_snapshot(hub, mode, release, cleanup_worktrees, snapshot)
+}
+
+fn execute_with_snapshot(
+    hub: &super::super::Hub, mode: Mode, release: bool, cleanup_worktrees: bool,
+    read: impl FnOnce(&super::super::Hub, u64) -> Result<Snapshot>,
+) -> Result<Value> {
     let now = crate::now_ms();
-    let archive_write = ARCHIVE_WRITE.lock().unwrap_or_else(|error| error.into_inner());
-    let snapshot = snapshot(hub, now)?;
+    let snapshot = read(hub, now)?;
     let planned = plan(&snapshot.sessions, &snapshot.policy, now, mode);
     let mut written = false;
     if mode.writes() {
@@ -406,7 +417,7 @@ pub fn execute(hub: &super::super::Hub, mode: Mode, release: bool, cleanup_workt
             .map(|a| a.session_id.clone())
             .collect();
         if !archived.is_empty() {
-            let doc = snapshot.workspaces;
+            let doc = &snapshot.workspaces;
             let mut value = doc["value"].clone();
             let list = value["global"]["archivedSessionIds"].as_array_mut();
             let mut ids: Vec<Value> = if let Some(list) = list {
@@ -425,11 +436,15 @@ pub fn execute(hub: &super::super::Hub, mode: Mode, release: bool, cleanup_workt
             edits.push(("workspaces", doc["revision"].as_u64().unwrap_or(0), value));
         }
         if !edits.is_empty() {
-            hub.store.save_documents(edits)?;
+            let _guard = ARCHIVE_WRITE.lock().unwrap_or_else(|error| error.into_inner());
+            // Lifecycle-only edits also depend on the archive membership read
+            // by the plan. The transaction checks revisions for every edit.
+            hub.store.save_documents_with_workspace_revision(
+                edits, Some(snapshot.workspaces["revision"].as_u64().unwrap_or(0)),
+            )?;
             written = true;
         }
     }
-    drop(archive_write);
     let mut effects: Vec<Value> = planned
         .actions
         .iter()
@@ -885,4 +900,59 @@ pub async fn release_processes(ctx: &std::sync::Arc<crate::Ctx>, effects: &[Valu
         });
     }
     results
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use std::{sync::mpsc, thread, time::Duration};
+
+    #[tokio::test]
+    async fn workspace_attach_and_snapshot_do_not_wait_for_archive_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "archive-lock-test".into());
+        let hub = super::super::super::Hub::open_with_agent_home(
+            super::super::super::Config {
+                node_id: "archive-lock-test".into(),
+                database: dir.path().join("backend.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+            dir.path().join("agent-home"),
+        ).unwrap();
+        let doc = super::super::super::workspaces::ensure(&hub).unwrap();
+        let mut value = doc["value"].clone();
+        value["global"]["workspaceIds"] = json!(["fixture"]);
+        value["tables"]["workspaces"] = json!({
+            "fixture": { "path": dir.path(), "title": "Fixture", "sessionIds": [] },
+        });
+        let doc = hub.store.save_document("workspaces", doc["revision"].as_u64().unwrap(), value).unwrap();
+        let mut value = doc["value"].clone();
+        value["tables"]["workspaces"]["fixture"]["sessionIds"] = json!(["child"]);
+        let revision = doc["revision"].as_u64().unwrap();
+
+        let guard = ARCHIVE_WRITE.lock().unwrap_or_else(|error| error.into_inner());
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let attached = save_workspace_archive(&hub, revision, value.clone()).unwrap();
+            assert_eq!(attached["value"]["tables"]["workspaces"]["fixture"]["sessionIds"], json!(["child"]));
+            assert!(save_workspace_archive(&hub, revision, value).is_err());
+            let lifecycle = hub.store.document(DOCUMENT).unwrap();
+            let stale = hub.store.save_documents_with_workspace_revision(
+                [(DOCUMENT, lifecycle["revision"].as_u64().unwrap_or(0), states_to_value(&BTreeMap::new()))],
+                Some(revision),
+            ).unwrap_err();
+            assert!(stale.to_string().contains("configuration changed"));
+            assert_eq!(hub.store.document(DOCUMENT).unwrap(), lifecycle);
+            execute_with_snapshot(&hub, Mode::Apply, false, false, |hub, now| {
+                let snapshot = snapshot(hub, now)?;
+                tx.send(()).unwrap();
+                Ok(snapshot)
+            }).unwrap();
+        });
+        let scanned = rx.recv_timeout(Duration::from_secs(5));
+        drop(guard);
+        worker.join().unwrap();
+        scanned.expect("attach and snapshot must complete while ARCHIVE_WRITE is held");
+    }
 }

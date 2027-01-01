@@ -1341,9 +1341,10 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         let launch = validate_launch_paths(kind, &payload);
         let mut body = json!({"runtime":runtime,"id":request_id,"session_id":session,"kind":kind,"payload":payload});
         let fingerprint = serde_json::to_string(&body)?;
-        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
-        body["expires_at"] = json!(crate::now_ms() + REQUEST_TIMEOUT.as_millis() as u64);
         let dsh_creation = runtime == "dsh" && kind == "create_session";
+        let timeout = if dsh_creation { Duration::from_secs(60) } else { REQUEST_TIMEOUT };
+        let deadline = tokio::time::Instant::now() + timeout;
+        body["expires_at"] = json!(crate::now_ms() + timeout.as_millis() as u64);
         let recover_creation = dsh_creation && (request_id.starts_with("dispatch-runtime-")
             || request_id.starts_with("handoff:") && request_id.ends_with(":create"));
         {

@@ -1975,6 +1975,30 @@ export class RuntimeBridge {
       return (await this.call('claim', base)).commands
     }
   }
+  async executeCreations(commands) {
+    const groups = new Map()
+    for (const command of commands) {
+      const key = command.session_id ?? command.id
+      if (!groups.has(key)) groups.set(key, [])
+      groups.get(key).push(command)
+    }
+    const pending = groups.values()
+    const workers = Array.from({ length: Math.min(3, groups.size) }, async () => {
+      for (const group of pending) {
+        for (const command of group) {
+          let result
+          try { result = { value: await this.execute(command) } }
+          catch (error) { result = { error: error.message } }
+          try { await this.settleOne(command.id, result) }
+          catch (error) {
+            // settleOne retains the result for the next claimTick.
+            this.ctx.logger?.warn?.('Kode runtime create settlement: %s', error.message)
+          }
+        }
+      }
+    })
+    await Promise.all(workers)
+  }
   async claimTick({ decouplePublish = false } = {}) {
     // Commands first: Kode waits on them during mode switches and must not
     // queue behind a publication pass. A lost settlement response is retried
@@ -1983,18 +2007,21 @@ export class RuntimeBridge {
     const started = Date.now()
     const commands = await this.claimCommands()
     // Group consecutive batch-parallelizable commands of the same kind
-    // (`import_session` or `delete`) so a mode switch runs them concurrently
-    // and publishes once per batch while preserving strict order across kinds.
+    // so mode switches can publish once per batch and session creation can
+    // use its own bounded workers, with strict ordering across kinds.
     const runs = []
     for (const command of commands) {
-      const batchable = command.kind === 'import_session' || command.kind === 'delete' || command.kind === 'release'
+      const batchable = command.kind === 'import_session' || command.kind === 'delete' || command.kind === 'release' || command.kind === 'create_session'
       const prev = runs.at(-1)
       if (batchable && prev && prev.kind === command.kind) prev.items.push(command)
       else runs.push({ kind: batchable ? command.kind : null, items: [command] })
     }
     let lastPublished = false
     for (const run of runs) {
-      if (run.kind && run.items.length > 1) {
+      if (run.kind === 'create_session') {
+        await this.executeCreations(run.items)
+        lastPublished = true
+      } else if (run.kind && run.items.length > 1) {
         const outcomes = await Promise.all(run.items.map(async command => {
           try { return { command, result: { value: await this.execute(command, { deferPublish: true }) } } }
           catch (error) { return { command, result: { error: error.message } } }
@@ -2027,7 +2054,7 @@ export class RuntimeBridge {
           let result
           try { result = { value: await this.execute(command) } } catch (error) { result = { error: error.message } }
           await this.settleOne(command.id, result)
-          lastPublished = command.kind === 'model' || command.kind === 'import_session' || command.kind === 'delete' || command.kind === 'release' || command.kind === 'create_session'
+          lastPublished = command.kind === 'model' || command.kind === 'import_session' || command.kind === 'delete' || command.kind === 'release'
         }
       }
     }
