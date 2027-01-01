@@ -154,6 +154,7 @@ function createHarness(overrides = {}) {
     slice('  function BotWorkspacePicker(', '  function WorkspaceAccessDetails('),
     slice('  function sortedBotWorkspaces', '  function storedBotFields'),
     slice('  const BOT_OUTBOUND = [', '  function BotAppearanceInline('),
+    slice('  const BOT_WB_TAG_TONES =', '  const encodeBotSegVal ='),
     slice('  // Single unified partner settings page (Proposal A):', '  // Where bots without a chosen workspace keep their own folder.'),
     slice('  const BOT_SLUG =', '  // Profile card body shared by'),
     slice('  function BotQuickCreateForm(', '  async function wecomCall('),
@@ -178,7 +179,10 @@ function createHarness(overrides = {}) {
       refCursor = 0
       let rendered
       try {
-        rendered = node.type(node.props)
+        const callProps = node.children?.length
+          ? { ...node.props, children: node.children.length === 1 ? node.children[0] : node.children }
+          : node.props
+        rendered = node.type(callProps)
       } finally {
         activeKey = prevKey
         stateCursor = prevState

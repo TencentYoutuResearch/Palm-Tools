@@ -1325,7 +1325,7 @@
         h('button', { type: 'button', className: 'kode-pa-btn-txt', 'aria-label': kodeT('关闭提示'), onClick: () => setNotice(null) }, '×')),
 
       h('div', { className: 'kode-pa-body', style: { flexDirection: 'row' } },
-        !incognito && activeTab === 'kode-bot-settings' && h(BotSettingsPage, { bot: subject, initialTab: 'board', data: botsSnap.data ?? { agents: [], bots: [] } }),
+        !incognito && activeTab === 'kode-bot-settings' && h('section', { className: 'kode-pa-tab-scroll kode-pa-bot-settings-scroll' }, h(BotSettingsPage, { bot: subject, initialTab: 'board', data: botsSnap.data ?? { agents: [], bots: [] } })),
         !incognito && activeTab === 'trajectory' && h('section', { className: 'kode-pa-tab-scroll' },
           h(PaCollabTimelineList, { rows: collabRows, onOpen: openCollabRow, limit: 50 })),
         activeTab === 'chat' && h('section', { ref: paChatPanelRef, className: 'kode-pa-chat-panel',
@@ -1619,7 +1619,7 @@
         !incognito && activeTab === 'inbox' && h('section', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('收件箱') },
           h(UnifiedActivityFeed, { embedded: true, openSession: openBotChat, proposals, reload: loadAll })),
 
-        !incognito && activeTab === 'partners' && h(BotSettingsPage, { bot: subject, initialTab: 'board', data: botsSnap.data ?? { agents: [], bots: [] } }),
+        !incognito && activeTab === 'partners' && h('section', { className: 'kode-pa-tab-scroll kode-pa-bot-settings-scroll' }, h(BotSettingsPage, { bot: subject, initialTab: 'board', data: botsSnap.data ?? { agents: [], bots: [] } })),
         !incognito && showPanel && activeTab === 'chat' && h('aside', { 'data-session-panel': '', style: { width: 'min(34%, 320px)', overflow: 'auto', padding: 12 } },
           h('button', { className: 'kode-pa-btn-txt', type: 'button', onClick: () => setActiveTab('inbox') }, kodeT('收件箱'), ' · ', totalPendingCount),
           h(PaPanelBoard, { bot: subject, renderFactorySlot: renderFold }),
