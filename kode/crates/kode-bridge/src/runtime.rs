@@ -33,16 +33,17 @@ impl SessionLiveness {
 
     fn decode(encoded: &str) -> serde_json::Result<Value> {
         let mut dto: Value = serde_json::from_str(encoded)?;
-        if dto.is_object() && dto["liveness"].is_null() {
-            dto["liveness"] = json!(Self::classify(&dto, false));
+        if dto.is_object() {
+            dto["liveness"] = json!(Self::classify(&dto, dto["liveness"] == "backfill"));
         }
         Ok(dto)
     }
 
     fn classify(dto: &Value, backfill: bool) -> Self {
-        if dto["status"] == "exited" {
+        let status = dto["status"].as_str();
+        if status == Some("exited") {
             Self::Cold
-        } else if dto["runtime"] != "dsh" || dto["status"] != "idle" {
+        } else if dto["runtime"] != "dsh" || !matches!(status, Some("idle" | "failed" | "error")) {
             Self::Live
         } else if backfill {
             Self::Backfill
@@ -3342,5 +3343,153 @@ mod tests {
         input.sessions[0].events[0].kind = "pty_bytes".into();
         assert!(ctx.runtimes.publish(&ctx, input).is_err());
         assert!(ctx.runtimes.snapshots().is_empty());
+    }
+
+    #[tokio::test]
+    async fn session_liveness_classifies_failed_dsh_rows_without_affecting_active_or_non_dsh() {
+        for status in ["idle", "failed", "error"] {
+            assert_eq!(
+                SessionLiveness::classify(
+                    &json!({"runtime": "dsh", "status": status, "cold_stamp": "stamp-1"}),
+                    false,
+                ),
+                SessionLiveness::Cold,
+                "dsh {status} with cold_stamp must be Cold",
+            );
+            assert_eq!(
+                SessionLiveness::classify(&json!({"runtime": "dsh", "status": status}), false),
+                SessionLiveness::Parked,
+                "dsh {status} without cold_stamp must be Parked",
+            );
+            assert_eq!(
+                SessionLiveness::classify(
+                    &json!({"runtime": "dsh", "status": status, "cold_stamp": "stamp-1"}),
+                    true,
+                ),
+                SessionLiveness::Backfill,
+                "dsh {status} during cold replay must be Backfill",
+            );
+        }
+        assert!(!SessionLiveness::Cold.holds_checkout());
+        assert!(!SessionLiveness::Backfill.holds_checkout());
+        assert!(SessionLiveness::Parked.holds_checkout());
+        assert!(SessionLiveness::Live.holds_checkout());
+
+        for status in ["busy", "running", "waiting", "awaiting", "starting"] {
+            for backfill in [false, true] {
+                assert_eq!(
+                    SessionLiveness::classify(
+                        &json!({"runtime": "dsh", "status": status, "cold_stamp": "stale-stamp"}),
+                        backfill,
+                    ),
+                    SessionLiveness::Live,
+                    "active dsh status {status} (backfill={backfill}) must stay Live",
+                );
+            }
+        }
+        assert_eq!(
+            SessionLiveness::classify(&json!({"runtime": "dsh", "status": "exited"}), false),
+            SessionLiveness::Cold,
+        );
+
+        for runtime in ["gui", "headless"] {
+            for status in ["idle", "failed", "error", "busy", "running", "waiting", "starting"] {
+                for backfill in [false, true] {
+                    assert_eq!(
+                        SessionLiveness::classify(
+                            &json!({"runtime": runtime, "status": status, "cold_stamp": "stamp-1"}),
+                            backfill,
+                        ),
+                        SessionLiveness::Live,
+                        "non-dsh ({runtime}) status {status} must stay Live",
+                    );
+                }
+            }
+            assert_eq!(
+                SessionLiveness::classify(&json!({"runtime": runtime, "status": "exited"}), false),
+                SessionLiveness::Cold,
+            );
+        }
+
+        // End-to-end publication and persisted legacy SQLite row healing.
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+
+        let replay = uuid::Uuid::new_v4().to_string();
+        let published = ctx
+            .runtimes
+            .publish(
+                &ctx,
+                serde_json::from_value(json!({
+                    "runtime": "dsh",
+                    "boot_id": "boot-liveness",
+                    "sessions": [
+                        {
+                            "session_id": "failed-cold",
+                            "dto": {"title": "Failed cold", "status": "failed", "cold_stamp": "s-1"},
+                            "events": [],
+                        },
+                        {
+                            "session_id": "failed-parked",
+                            "dto": {"title": "Failed parked", "status": "failed"},
+                            "events": [],
+                        },
+                        {
+                            "session_id": "failed-backfill",
+                            "dto": {
+                                "title": "Failed backfill",
+                                "status": "failed",
+                                "dsh_history_replay": {"id": replay, "start": true, "finish": false, "cold": true},
+                            },
+                            "events": [],
+                        },
+                    ],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let ids: Vec<u64> = published["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(ctx.runtimes.snapshot(ids[0]).unwrap()["liveness"], "cold");
+        assert_eq!(ctx.runtimes.snapshot(ids[1]).unwrap()["liveness"], "parked");
+        assert_eq!(ctx.runtimes.snapshot(ids[2]).unwrap()["liveness"], "backfill");
+
+        // Simulate a historical persisted row written before this fix with stale `"liveness": "live"`
+        // that DSH skips republishing on restart because `cold_stamp` is unchanged.
+        {
+            let guard = ctx.runtimes.db.lock();
+            guard
+                .as_ref()
+                .unwrap()
+                .execute(
+                    "UPDATE runtime_sessions SET dto=?2 WHERE id=?1",
+                    params![
+                        ids[0],
+                        json!({
+                            "id": ids[0],
+                            "runtime": "dsh",
+                            "runtime_session_id": "failed-cold",
+                            "title": "Failed cold",
+                            "status": "failed",
+                            "cold_stamp": "s-1",
+                            "liveness": "live",
+                        })
+                        .to_string(),
+                    ],
+                )
+                .unwrap();
+        }
+        ctx.runtimes.invalidate_session_cache();
+        assert_eq!(ctx.runtimes.snapshot(ids[0]).unwrap()["liveness"], "cold");
+        let rows = ctx.runtimes.published_rows();
+        let (_, cold_dto) = rows.iter().find(|(id, _)| *id == ids[0]).unwrap();
+        assert_eq!(cold_dto["liveness"], "cold");
+        let (_, backfill_dto) = rows.iter().find(|(id, _)| *id == ids[2]).unwrap();
+        assert_eq!(backfill_dto["liveness"], "backfill");
     }
 }
