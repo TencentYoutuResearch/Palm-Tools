@@ -732,6 +732,22 @@
     return 'idle'
   }
   function botsActivitySummary(bots, statuses, catalogById, watches, links) {
+    const resolvedLinks = links ?? (typeof sessionTreeStore === 'object' ? sessionTreeStore?.links : undefined)
+    const lang = typeof avatarContext !== 'undefined' ? avatarContext?.get?.('locale')?.getSnapshot?.()?.language : undefined
+    const cache = botsActivitySummary._cache ??= new WeakMap()
+    const keyObj = bots && typeof bots === 'object' ? bots : null
+    const cached = keyObj ? cache.get(keyObj) : botsActivitySummary._emptyCache
+    if (
+      cached
+      && cached.bots === bots
+      && cached.statuses === statuses
+      && cached.catalogById === catalogById
+      && cached.watches === watches
+      && cached.links === resolvedLinks
+      && cached.lang === lang
+    ) {
+      return cached.result
+    }
     let ongoing = 0, delegating = 0
     for (const bot of bots ?? []) {
       const state = botActivityState(bot, statuses, catalogById, watches, links)
@@ -743,7 +759,11 @@
       ongoing ? kodeT('{n} 位伙伴进行中', { n: ongoing }) : '',
       delegating ? kodeT('{n} 位伙伴委派中', { n: delegating }) : '',
     ].filter(Boolean).join(' · ')
-    return { state, ongoing, delegating, label }
+    const result = { state, ongoing, delegating, label }
+    const entry = { bots, statuses, catalogById, watches, links: resolvedLinks, lang, result }
+    if (keyObj) cache.set(keyObj, entry)
+    else botsActivitySummary._emptyCache = entry
+    return result
   }
   function BotPinIcon({ pinned = false, size = 14, tilted = true, strokeWidth = 1.9 } = {}) {
     const content = h('g', tilted ? { transform: 'rotate(35 12 12)' } : null,
@@ -870,7 +890,8 @@
     const readStatuses = () => (isLocalHost ? (sourceRef.current?.getSnapshot?.() ?? emptyAvatarStatuses) : emptyAvatarStatuses)
     const readCatalog = () => (isLocalHost ? catalogRef.current?.getSnapshot?.()?.byId : undefined)
     // Local link/status sources never decorate a remote host's roster.
-    const rosterLinks = isLocalHost ? undefined : []
+    const emptyLinks = BotsSidebarSection._emptyLinks ??= Object.freeze([])
+    const rosterLinks = isLocalHost ? undefined : emptyLinks
     const readDirSessions = () => {
       if (!isLocalHost) return []
       if (typeof workspaceDirectoryStore !== 'object') return undefined
@@ -1517,20 +1538,28 @@
     const main = bot.main_session_id
     const owned = (bot.sessions ?? []).filter(row => row.id !== main)
     const children = new Map(owned.map(row => [row.id, row]))
-    const byParent = new Map()
-    for (const link of links) {
-      if (link.archived || link.parent === link.child) continue
-      if (!byParent.has(link.parent)) byParent.set(link.parent, [])
-      byParent.get(link.parent).push(link)
-    }
-    const seen = new Set()
-    const queue = [main, ...children.keys()].filter(Boolean)
-    for (const parent of queue) {
-      if (seen.has(parent)) continue
-      seen.add(parent)
-      for (const link of byParent.get(parent) ?? []) {
-        if (link.child !== main) children.set(link.child, { id: link.child, title: link.title || children.get(link.child)?.title })
-        if (!seen.has(link.child)) queue.push(link.child)
+    if (links && typeof links === 'object' && (!Array.isArray(links) || links.length)) {
+      const cache = botChildSessions._byParentCache ??= new WeakMap()
+      let byParent = cache.get(links)
+      if (!byParent) {
+        byParent = new Map()
+        for (const link of links) {
+          if (!link || link.archived || link.parent === link.child) continue
+          let list = byParent.get(link.parent)
+          if (!list) { list = []; byParent.set(link.parent, list) }
+          list.push(link)
+        }
+        cache.set(links, byParent)
+      }
+      const seen = new Set()
+      const queue = [main, ...children.keys()].filter(Boolean)
+      for (const parent of queue) {
+        if (seen.has(parent)) continue
+        seen.add(parent)
+        for (const link of byParent.get(parent) ?? []) {
+          if (link.child !== main) children.set(link.child, { id: link.child, title: link.title || children.get(link.child)?.title })
+          if (!seen.has(link.child)) queue.push(link.child)
+        }
       }
     }
     return [...children.values()]

@@ -277,13 +277,17 @@ export function createGlassBackdrop(env = {}) {
 
   function queryDynamicPanels(doc) {
     if (!doc || typeof doc.querySelectorAll !== 'function') return []
-    const found = new Set()
-    for (const selector of DYNAMIC_PANEL_SELECTORS) {
-      try {
-        for (const el of doc.querySelectorAll(selector)) found.add(el)
-      } catch {}
+    try {
+      return [...doc.querySelectorAll(DYNAMIC_PANEL_UNION_SELECTOR)]
+    } catch {
+      const found = new Set()
+      for (const selector of DYNAMIC_PANEL_SELECTORS) {
+        try {
+          for (const el of doc.querySelectorAll(selector)) found.add(el)
+        } catch {}
+      }
+      return [...found]
     }
-    return [...found]
   }
 
   function syncDynamicPanelOffsets(sceneRoot, panels, cache, bodyEl) {
@@ -717,6 +721,7 @@ export function createGlassBackdrop(env = {}) {
 
   return {
     DYNAMIC_PANEL_SELECTORS,
+    DYNAMIC_PANEL_UNION_SELECTOR,
     computeCoverCrop,
     computeSnapshotSize,
     computePanelOffsetVars,

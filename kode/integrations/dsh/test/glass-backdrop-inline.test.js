@@ -172,14 +172,18 @@ test('glass-backdrop: 1/4-res sizing, ObjectURL revoke on replace/stale/dispose,
   const rightTools = makeFakeElement({ left: 1120, top: 8, width: 140, height: 40 })
   const winListeners = []
   const rafCalls = []
+  const qsaCalls = []
   const doc = {
     body,
     querySelector: () => null,
     querySelectorAll: sel => {
-      if (sel === '[data-composer-seat] [data-composer-card]') return [composer]
-      if (sel === 'aside[data-session-panel]') return [sessionPanel]
-      if (sel === '.kode-pg-tools') return [rightTools]
-      return []
+      qsaCalls.push(sel)
+      const parts = String(sel).split(',').map(s => s.trim())
+      const out = []
+      if (parts.includes('[data-composer-seat] [data-composer-card]')) out.push(composer)
+      if (parts.includes('aside[data-session-panel]')) out.push(sessionPanel)
+      if (parts.includes('.kode-pg-tools')) out.push(rightTools)
+      return out
     },
   }
   const win = {
