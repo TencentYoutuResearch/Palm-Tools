@@ -2173,17 +2173,34 @@ class WSClient {
   }
 
   Future<void> _frameDecodeQueue = Future<void>.value();
-  bool _hasQueuedLargeFrame = false;
+  int _pendingLargeFrames = 0;
+
+  @visibleForTesting
+  int get debugPendingLargeFrames => _pendingLargeFrames;
+
+  @visibleForTesting
+  int debugInlineFrameCount = 0;
+
+  @visibleForTesting
+  int debugQueuedFrameCount = 0;
+
+  @visibleForTesting
+  Future<void> debugEnqueueRawFrame(String raw) {
+    _enqueueRawFrame(raw);
+    return _frameDecodeQueue;
+  }
 
   void _enqueueRawFrame(String raw) {
-    if (!_hasQueuedLargeFrame && raw.length <= 32768) {
+    if (_pendingLargeFrames == 0 && raw.length <= 32768) {
+      debugInlineFrameCount++;
       _decodeAndHandleInline(raw);
       return;
     }
-    _hasQueuedLargeFrame = true;
+    _pendingLargeFrames++;
+    debugQueuedFrameCount++;
     _frameDecodeQueue = _frameDecodeQueue.then((_) async {
-      if (_disposed || _revoked) return;
       try {
+        if (_disposed || _revoked) return;
         final j = raw.length > 32768
             ? await compute(_decodeWsFrameMap, raw)
             : jsonDecode(raw) as Map<String, dynamic>;
@@ -2196,10 +2213,10 @@ class WSClient {
         print(
           '[ws] bad frame: $e -- ${raw.substring(0, raw.length.clamp(0, 200))}',
         );
-      }
-    }).whenComplete(() {
-      if (_disposed || _revoked) {
-        _hasQueuedLargeFrame = false;
+      } finally {
+        if (_pendingLargeFrames > 0) {
+          _pendingLargeFrames--;
+        }
       }
     });
   }

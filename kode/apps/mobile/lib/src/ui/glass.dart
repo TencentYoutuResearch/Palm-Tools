@@ -453,6 +453,7 @@ class _GlassOrbsState extends State<_GlassOrbs> with WidgetsBindingObserver {
   Timer? _timer;
   bool _foreground = true;
   bool _routeVisible = false;
+  bool _keyboardVisible = false;
 
   @override
   void initState() {
@@ -468,6 +469,7 @@ class _GlassOrbsState extends State<_GlassOrbs> with WidgetsBindingObserver {
     _routeVisible =
         TickerMode.valuesOf(context).enabled &&
         (ModalRoute.isCurrentOf(context) ?? true);
+    _keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
     _syncTimer();
   }
 
@@ -478,7 +480,7 @@ class _GlassOrbsState extends State<_GlassOrbs> with WidgetsBindingObserver {
   }
 
   void _syncTimer() {
-    final active = _foreground && _routeVisible;
+    final active = _foreground && _routeVisible && !_keyboardVisible;
     if (active) {
       _timer ??= Timer.periodic(glassOrbFrameInterval, (_) {
         if (!mounted) return;

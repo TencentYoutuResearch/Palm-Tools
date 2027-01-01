@@ -1189,15 +1189,41 @@ List<SessionDto> _retainUnchangedSessions(
   List<SessionDto> previous,
   List<SessionDto> next,
 ) {
+  if (identical(previous, next)) return previous;
+  if (previous.length == next.length) {
+    var allSameInOrder = true;
+    for (var i = 0; i < previous.length; i++) {
+      if (!sameSessionSnapshot(previous[i], next[i])) {
+        allSameInOrder = false;
+        break;
+      }
+    }
+    if (allSameInOrder) return previous;
+  }
   final byId = {for (final s in previous) s.id: s};
-  final stable = [
-    for (final s in next)
-      if (byId[s.id] case final old?)
-        sameSessionSnapshot(old, s) ? old : s
-      else
-        s,
-  ];
-  return protocolValuesEqual(previous, stable) ? previous : stable;
+  var changed = previous.length != next.length;
+  final stable = List<SessionDto>.generate(next.length, (i) {
+    final incoming = next[i];
+    final old = byId[incoming.id];
+    final resolved =
+        (old != null && sameSessionSnapshot(old, incoming)) ? old : incoming;
+    if (!changed && !identical(previous[i], resolved)) {
+      changed = true;
+    }
+    return resolved;
+  }, growable: false);
+  return changed ? stable : previous;
+}
+
+List<SessionDto> _parseRawSessionSnapshotList(List<dynamic> rawList) {
+  final rows = <SessionDto>[];
+  for (final raw in rawList) {
+    if (raw is! Map) continue;
+    try {
+      rows.add(SessionDto.fromJson(Map<String, dynamic>.from(raw)));
+    } catch (_) {}
+  }
+  return rows;
 }
 
 /// A value-based selection of the current chat and its direct children.
@@ -1259,7 +1285,7 @@ List<SessionDto> mergeSessionSnapshot(
     }
   }
   if (!replaced) merged.add(incoming);
-  return _retainUnchangedSessions(current, merged);
+  return List<SessionDto>.unmodifiable(merged);
 }
 
 class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
@@ -1366,13 +1392,9 @@ class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
             _observeSeq(missed.snapshotSeq > 0 ? missed.snapshotSeq : env.seq);
             final sessions = missed.snapshotSessions;
             if (sessions != null) {
-              final rows = <SessionDto>[];
-              for (final raw in sessions) {
-                if (raw is! Map) continue;
-                try {
-                  rows.add(SessionDto.fromJson(Map<String, dynamic>.from(raw)));
-                } catch (_) {}
-              }
+              final rows = sessions.length > 64
+                  ? await compute(_parseRawSessionSnapshotList, sessions)
+                  : _parseRawSessionSnapshotList(sessions);
               _publish(
                 _retainUnchangedSessions(
                   state.valueOrNull ?? const <SessionDto>[],
