@@ -1365,3 +1365,11 @@ pub(super) fn restore_git_records(hub: &Hub, tasks: Value, records: Value) -> Re
     }
     Ok(())
 }
+
+pub(crate) fn publish_pa_event(hub: &super::Hub, kind: &'static str, mut fields: serde_json::Value) {
+    if let Some(ctx) = hub.ctx.upgrade() {
+        ctx.bus.emit(crate::EventEnvelope::new(0, kind, fields.clone()));
+    }
+    fields["type"] = serde_json::Value::String(kind.into());
+    hub.ext.ui.send(fields);
+}

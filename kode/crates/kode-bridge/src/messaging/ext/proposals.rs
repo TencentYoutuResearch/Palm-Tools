@@ -473,6 +473,10 @@ fn save_with_schedules(hub: &Hub, revision: &PaRevisionRecord,
     });
     super::super::pa_git_sync::changed(hub);
     hub.ext.store.save_pa_revision(&key, &value, schedules, account.as_ref().zip(outgoing.as_ref()))?;
+    super::publish_pa_event(hub, "pa.revision", json!({
+        "revision_id": revision.revision_id, "kind": revision.kind,
+        "lifecycle": revision.lifecycle, "version": revision.version,
+    }));
     if let Some(ctx) = ctx.filter(|_| outgoing.is_some()) {
         crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
     }

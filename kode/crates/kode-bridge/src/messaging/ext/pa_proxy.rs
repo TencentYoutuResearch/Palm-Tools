@@ -528,6 +528,7 @@ pub(super) fn act(hub: &Hub, a: &Value) -> Result<Value> {
         row.summary = required(&card, "question")?.chars().take(300).collect();
         row.status = Some("needs_user".into());
         collab::record(hub, row);
+        super::publish_pa_event(hub, "pa.notification", json!({"request_id": r.request_id, "task_id": t.id}));
         attention::notify(
             hub,
             &t.bot,
