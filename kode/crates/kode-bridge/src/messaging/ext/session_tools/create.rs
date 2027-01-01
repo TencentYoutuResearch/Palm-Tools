@@ -652,6 +652,18 @@ pub(super) async fn exec_sessions_create_inner(
             "agent":backend_key,"permission_mode":permission_mode,"task_id":task_id,
             "delivery_status":"pending",
         });
+        if let Some(id) = &role_limits {
+            response["role_id"] = json!(id.id);
+            if role_read_only { response["roleReadOnly"] = json!(true); }
+        }
+        if let Some(id) = &profile_id { response["profile_id"] = json!(id); }
+        if let Some(m) = &model { response["model"] = json!(m); }
+        if let Some(e) = &effort { response["reasoning_effort"] = json!(e); }
+        for key in ["fast", "model_config"] {
+            if let Some(value) = identity.get(key) {
+                response[key] = value.clone();
+            }
+        }
         if let Some(w) = &worktree {
             response["worktree"] = json!({
                 "path":w["path"],"branch":w["branch"],"base_branch":w["base_branch"],
@@ -659,10 +671,12 @@ pub(super) async fn exec_sessions_create_inner(
             });
         }
         let persist_started = std::time::Instant::now();
-        if let Err(error) = hub.ext.store.set_state(&state_key, &json!({
+        let mut starting = json!({
             "fingerprint":fingerprint,"request_fingerprint":request_fingerprint,"status":"starting","result":response,
             "boot":hub.boot,"parent":caller.session_id,"role_id":role_limits.as_ref().map(|role| &role.id),
-        })) {
+        });
+        preserve_pinned_route(&mut starting, hub.ext.store.state(&state_key)?.as_ref());
+        if let Err(error) = hub.ext.store.set_state(&state_key, &starting) {
             rollback_worktree(hub, worktree.as_ref()).await;
             return Err(error.into());
         }
@@ -961,15 +975,14 @@ pub(super) async fn exec_sessions_create_inner(
             response["worktree"] = worktree_summary;
         }
 
-        hub.ext.store.set_state(
-            &state_key,
-            &json!({
-                "fingerprint": fingerprint,
-                "status": "completed",
-                "request_fingerprint": background.then_some(request_fingerprint),
-                "result": response,
-            }),
-        )?;
+        let mut completed = json!({
+            "fingerprint": fingerprint,
+            "status": "completed",
+            "request_fingerprint": background.then_some(request_fingerprint),
+            "result": response,
+        });
+        preserve_pinned_route(&mut completed, hub.ext.store.state(&state_key)?.as_ref());
+        hub.ext.store.set_state(&state_key, &completed)?;
 
         Ok::<Value, Error>(response)
     };
@@ -1006,7 +1019,19 @@ pub(super) async fn exec_sessions_create_inner(
     }
 }
 
+fn preserve_pinned_route(record: &mut Value, previous: Option<&Value>) {
+    let Some(previous) = previous else { return; };
+    for key in ["route", "route_fingerprint", "runtime", "backend_key"] {
+        if record.get(key).is_none() {
+            if let Some(value) = previous.get(key) {
+                record[key] = value.clone();
+            }
+        }
+    }
+}
+
 fn record_create_failure(hub: &Hub, key: &str, mut record: Value, reason: String) {
+    preserve_pinned_route(&mut record, hub.ext.store.state(key).ok().flatten().as_ref());
     record["status"] = json!("failed");
     let response = &mut record["result"];
     response["status"] = json!("failed");

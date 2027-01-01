@@ -1048,7 +1048,20 @@ async fn session_tools_preserve_cursor_role_options_in_dsh_and_omit_them_in_tui(
     assert_eq!(result["fast"], false);
     assert_eq!(result["model_config"], role["modelConfig"]);
     s.hub.store.save_document("delegation-roles", 1, json!({"version":1,"roles":[]})).unwrap();
-    assert_eq!(create("dsh").await.unwrap().json::<Value>().await.unwrap(), result);
+    let retry: Value = create("dsh").await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    if retry["status"] == "starting" {
+        assert_eq!(retry["target"], result["target"]);
+    } else {
+        assert!(retry.get("status").is_none(), "{retry}");
+        assert_eq!(retry["target"]["session_id"], "cursor-child");
+        assert_eq!(retry["runtime_session_id"], 42);
+    }
+    assert_eq!(retry["fast"], false);
+    assert_eq!(retry["model_config"], role["modelConfig"]);
+    let digest = super::store::digest("cursor-caller\ncursor-review-dsh");
+    let state = s.hub.ext.store.state(&format!("session_create:{}", &digest[..48])).unwrap().unwrap();
+    assert_eq!(state["route"], role);
+    assert!(state["route_fingerprint"].is_string());
 }
 
 #[tokio::test]
