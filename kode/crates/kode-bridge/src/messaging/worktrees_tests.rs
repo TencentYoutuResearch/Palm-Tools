@@ -263,7 +263,14 @@ async fn default_branch_follows_a_remote_head_without_origin() {
 async fn merged_upstream_but_not_in_primary_is_merged_until_synced() {
     let f = Fixture::new();
     let (repo, other) = with_remote(&f);
-    let path = f.create(&repo, "feat/remote");
+    let owner = "merged-worker";
+    let created = create(&f.hub, CreateInput {
+        repo_path: key(&repo),
+        branch: Some("feat/remote".into()),
+        owner_session_id: Some(owner.into()),
+        ..Default::default()
+    }).unwrap();
+    let path = PathBuf::from(created["path"].as_str().unwrap());
     write(&path, "src/e.rs", "fn e() {}\n");
     commit_all(&path, "add e");
     // Two commits, so patch ids cannot match the single squash commit.
@@ -290,6 +297,40 @@ async fn merged_upstream_but_not_in_primary_is_merged_until_synced() {
     assert_eq!(scanned["repositories"][0]["primary"]["behind_upstream"], 1);
     assert_eq!(scanned["repositories"][0]["counts"]["merged_unsynced"], 1);
     assert!(f.hub.store.document("worktree-ledger").unwrap()["value"]["worktrees"][key(&path)].is_object());
+
+    assert_eq!(w["session_online"], false);
+    assert_eq!(w["dirty"], false);
+    assert_eq!(w["unpushed_count"], 0);
+
+    let publish = |status, cwd: &Path| {
+        let publication = serde_json::from_value(json!({
+            "runtime": "dsh", "boot_id": "merged-worktree-test",
+            "sessions": [{"session_id": "runtime-worker", "events": [],
+                "dto": {"status": status, "cwd": key(cwd), "execution_cwd": key(&path),
+                    "native_thread_id": owner}}]
+        })).unwrap();
+        f._ctx.runtimes.publish(&f._ctx, publication).unwrap();
+    };
+    publish("busy", &path);
+    let online = f.worktree(&repo, &path);
+    assert_eq!(online["lifecycle"], "merged", "{online}");
+    assert_eq!(online["session_online"], true);
+    assert_eq!(online["dirty"], false);
+    assert_eq!(online["cleanable"], false);
+    publish("idle", &repo);
+
+    write(&path, "dirty", "local edits");
+    let dirty = f.worktree(&repo, &path);
+    assert_eq!(dirty["lifecycle"], "merged", "{dirty}");
+    assert_eq!(dirty["session_online"], false);
+    assert_eq!(dirty["dirty"], true);
+    assert_eq!(dirty["cleanable"], false);
+    commit_all(&path, "unpushed change");
+    let unpushed = f.worktree(&repo, &path);
+    assert_eq!(unpushed["dirty"], false);
+    assert_eq!(unpushed["unpushed_count"], 1, "{unpushed}");
+    assert_eq!(unpushed["cleanable"], false);
+    sh(&path, &["reset", "--hard", "origin/feat/remote"]);
 
     let synced = sync_primary(&f.hub, SyncInput { repo_path: repo.to_string_lossy().into(), source_ref: None }).unwrap();
     assert_eq!(synced["synced"], true, "{synced}");
