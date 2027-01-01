@@ -329,8 +329,10 @@ function baseRuntimeCss() {
   const git = args => execFileSync('git', ['-C', root.pathname, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
   const ref = ['github/main', 'main', 'origin/main'].find(candidate => { try { return Boolean(git(['rev-parse', '--verify', '--quiet', candidate])) } catch { return false } })
   if (!ref) return null
+  const readGitSection = file => git(['show', `${ref}:kode/integrations/dsh/src/agent-client/${file}`])
+    .replace(/^[ \t]*\/\/ @include ([a-z][a-z0-9-]*\.(?:js|css))\r?\n/gm, (_, child) => readGitSection(child))
   try {
-    return runtimeCss(git(['show', `${ref}:kode/integrations/dsh/src/agent-client/styles.js`]), git(['show', `${ref}:kode/integrations/dsh/src/agent-client/memory-graph-styles.js`]))
+    return runtimeCss(readGitSection('styles.js'), readGitSection('memory-graph-styles.js'))
   } catch { return null }
 }
 

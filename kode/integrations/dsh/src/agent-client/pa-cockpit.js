@@ -715,33 +715,34 @@
       void loadAll(proposalFilter)
     }, [proposalFilter, loadAll])
 
-    // Lightweight state poll when first message dispatched without session_id yet.
     useEffect(() => {
-      if (!awaitingCursor || activePaSessionId) return
-      let cancelled = false
-      let attempts = 0
-      let timer
-      const poll = async () => {
-        if (cancelled || attempts >= 20) {
-          if (!cancelled) setAwaitingCursor(false)
-          return
-        }
-        attempts++
-        try {
-          const { data } = await paRequest('/state')
-          if (cancelled) return
-          setPaState(data)
-          publishPaSummary({ state: data, unavailable: false, loaded: true })
-          if (resolvePaSessionId(data, null)) {
-            setAwaitingCursor(false)
-            return
-          }
-        } catch { /* ignore transient poll errors */ }
-        if (!cancelled) timer = setTimeout(poll, 1500)
+      if (activePaSessionId && awaitingCursor) setAwaitingCursor(false)
+    }, [activePaSessionId, awaitingCursor])
+
+    const refreshByPaEvent = useCallback(async (eventName) => {
+      const ev = String(eventName ?? '').toLowerCase()
+      if (ev === 'pa.revision') {
+        const revRes = await paRequest('/revisions').catch(() => ({ data: null }))
+        if (Array.isArray(revRes?.data?.revisions)) setRevisions([...revRes.data.revisions].reverse())
+        return
       }
-      timer = setTimeout(poll, 1500)
-      return () => { cancelled = true; clearTimeout(timer) }
-    }, [awaitingCursor, activePaSessionId])
+      if (ev === 'pa.notification') {
+        try {
+          const [stateRes, propRes] = await Promise.all([paRequest('/state'), paRequest(`/proposals?status=${encodeURIComponent(proposalFilter)}`)])
+          setPaState(stateRes.data)
+          setProposals(Array.isArray(propRes.data?.proposals) ? propRes.data.proposals : [])
+          setUnavailable(false)
+          publishPaSummary({ state: stateRes.data, unavailable: false, loaded: true })
+          if (resolvePaSessionId(stateRes.data, null)) setAwaitingCursor(false)
+        } catch {}
+        return
+      }
+      const result = await loadAll(proposalFilter)
+      if (result?.state && resolvePaSessionId(result.state, null)) setAwaitingCursor(false)
+    }, [loadAll, proposalFilter])
+
+    // Real-time SSE subscription for PA state/notification/revision updates (zero polling).
+    usePaEventSubscription({ onEvent: refreshByPaEvent })
 
     const applyRuntimeUpdate = async ({ backendKey, model, reasoningEffort }) => {
       if (runtimeBusy) return

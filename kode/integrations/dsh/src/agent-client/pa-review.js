@@ -177,9 +177,109 @@
     if (raw === 'pa-file') return '替身档案'
     if (raw === 'pa-dod' || raw === 'verification_dod') return '验证规则'
     if (raw === 'delegation-roles' || raw === 'delegation_route_revision') return '路由规则'
+    if (raw === 'partner_delegation' || raw === 'delegation_role') return '伙伴委派更新'
+    if (raw === 'mind_bootstrap' || raw === 'mind_distill') return '替身心智沉淀'
     if (/^(?:pa[-_:])?(?:file[-_:])?agent(?:\.md)?$/i.test(raw)) return '替身准则 · AGENT.md'
     if (/^(?:pa[-_:])?(?:file[-_:])?sop(?:\.md)?$/i.test(raw)) return '操作流程 · SOP.md'
     return raw || '进化配置'
+  }
+
+  function isPaPartnerDelegationRevision(record) {
+    const raw = String(record?.kind ?? '').trim()
+    return raw === 'partner_delegation' || raw === 'delegation_role'
+  }
+
+  function formatPaDelegationValue(value, kind) {
+    if (value === undefined || value === null || value === '') return ''
+    if (kind === 'enabled') {
+      if (typeof value === 'boolean') return value ? kodeT('已启用') : kodeT('已停用')
+      return String(value)
+    }
+    if (Array.isArray(value)) {
+      const items = value
+        .map(item => {
+          if (item == null) return ''
+          if (typeof item === 'string' || typeof item === 'number') return String(item).trim()
+          if (typeof item === 'object') {
+            return String(item.name || item.role || item.id || item.rule || item.summary || item.pattern || JSON.stringify(item)).trim()
+          }
+          return String(item).trim()
+        })
+        .filter(Boolean)
+      return items.length > 0 ? items.slice(0, 4).join(', ') + (items.length > 4 ? ` (+${items.length - 4})` : '') : ''
+    }
+    if (typeof value === 'object') {
+      return String(value.summary || value.rule || value.mode || value.name || JSON.stringify(value)).trim()
+    }
+    return String(value).trim()
+  }
+
+  function extractPaPartnerDelegationAudit(record) {
+    if (!isPaPartnerDelegationRevision(record)) return null
+    const payload = record?.payload && typeof record.payload === 'object' ? record.payload : {}
+    const before = (record?.prior_value && typeof record.prior_value === 'object' ? record.prior_value : null)
+      || (record?.before_snapshot && typeof record.before_snapshot === 'object' ? record.before_snapshot : null)
+      || (payload?.before && typeof payload.before === 'object' ? payload.before : null)
+      || {}
+    const after = (record?.after_snapshot && typeof record.after_snapshot === 'object' ? record.after_snapshot : null)
+      || (payload?.after && typeof payload.after === 'object' ? payload.after : null)
+      || payload
+    const scopeKey = typeof record?.scope_key === 'string' && record.scope_key.trim() && record.scope_key.trim() !== '*'
+      ? record.scope_key.trim()
+      : ''
+    const targetPartner = String(
+      record?.target_bot_name
+      || payload?.bot_name
+      || payload?.target_bot_name
+      || after?.bot_name
+      || scopeKey
+      || record?.target_bot_id
+      || payload?.bot_id
+      || payload?.target_bot_id
+      || ''
+    ).trim()
+    const reason = String(record?.reason ?? payload?.reason ?? after?.reason ?? '').trim()
+    const autoApplied = record?.requires_approval !== true
+    const fields = [
+      {
+        key: 'mode',
+        label: '委派模式',
+        beforeVal: before.mode ?? before.delegation_mode ?? before.dispatch_mode,
+        afterVal: after.mode ?? after.delegation_mode ?? after.dispatch_mode,
+      },
+      {
+        key: 'enabled',
+        label: '启用状态',
+        beforeVal: before.enabled ?? before.active,
+        afterVal: after.enabled ?? after.active,
+      },
+      {
+        key: 'roleIds',
+        label: '角色绑定',
+        beforeVal: before.roleIds ?? before.role_ids ?? before.roles,
+        afterVal: after.roleIds ?? after.role_ids ?? after.roles,
+      },
+      {
+        key: 'routes',
+        label: '路由规则',
+        beforeVal: before.routes ?? before.routing_rules ?? before.keywords ?? before.rule ?? before.summary ?? before.prompt,
+        afterVal: after.routes ?? after.routing_rules ?? after.keywords ?? after.rule ?? after.summary ?? after.prompt,
+      },
+    ]
+    const diffs = []
+    for (const f of fields) {
+      const beforeText = formatPaDelegationValue(f.beforeVal, f.key)
+      const afterText = formatPaDelegationValue(f.afterVal, f.key)
+      if (!beforeText && !afterText) continue
+      diffs.push({
+        key: f.key,
+        label: f.label,
+        beforeText: beforeText || kodeT('未设置'),
+        afterText: afterText || kodeT('未设置'),
+        changed: beforeText !== afterText,
+      })
+    }
+    return { targetPartner, reason, autoApplied, diffs }
   }
 
   function extractPaProposalPatchPreview(proposal) {

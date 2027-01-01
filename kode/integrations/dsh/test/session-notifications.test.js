@@ -1062,3 +1062,77 @@ test('partner browser auth routing prefers live successor in main_aliases over s
   assert.equal(evRuntimeFailed.partnerRoute, undefined)
   assert.equal(evRuntimeFailed.targetSessionId, undefined)
 })
+
+test('PA SSE events (pa.updated, pa.notification, pa.revision, pa.*) fan out via pa_event and reach kodeNotifications.onPaEvents', async () => {
+  const sseBody = new ReadableStream({
+    start(controller) {
+      const enc = new TextEncoder()
+      controller.enqueue(enc.encode('event: pa.updated\ndata: {"active_session_cursor":"pa-1"}\n\n'))
+      controller.enqueue(enc.encode('event: pa.notification\ndata: {"proposal_id":"prop-2"}\n\n'))
+      controller.enqueue(enc.encode('event: pa.revision\ndata: {"revision_id":"rev-3","kind":"partner_delegation"}\n\n'))
+      controller.enqueue(enc.encode('event: pa.mind_sync\ndata: {"version":2}\n\n'))
+    },
+  })
+  const h = host({ stream: async () => sseBody })
+  const stream = h.open()
+  try {
+    await delay(40)
+    const paFrames = stream.chunks
+      .filter(frame => frame.startsWith('event: pa_event\n'))
+      .map(frame => JSON.parse(frame.split('\n')[1].slice(6)))
+    assert.deepEqual(paFrames, [
+      { active_session_cursor: 'pa-1', event: 'pa.updated' },
+      { proposal_id: 'prop-2', event: 'pa.notification' },
+      { revision_id: 'rev-3', kind: 'partner_delegation', event: 'pa.revision' },
+      { version: 2, event: 'pa.mind_sync' },
+    ])
+  } finally {
+    await h.dispose()
+  }
+
+  // Client side: installSessionNotifications exposes onPaEvents with clean unsubscribe.
+  const b = browser()
+  const listeners = new Map()
+  b.events[0].addEventListener = (name, fn) => {
+    if (!listeners.has(name)) listeners.set(name, new Set())
+    listeners.get(name).add(fn)
+  }
+  // Re-open with addEventListener wired on EventSource prototype.
+  b.dispose()
+  const received = []
+  const esListeners = new Map()
+  class ListeningEventSource {
+    constructor(path) { this.path = path }
+    addEventListener(name, fn) {
+      if (!esListeners.has(name)) esListeners.set(name, new Set())
+      esListeners.get(name).add(fn)
+    }
+    close() { this.closed = true }
+  }
+  const effects = []
+  const env = {
+    EventSource: ListeningEventSource,
+    window: { addEventListener() {}, removeEventListener() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    setTimeout, clearTimeout,
+  }
+  const ctx = { get: () => undefined, provide() {}, effect: fn => effects.push(fn()) }
+  const transport = { current: 'local', getSnapshot: () => ({ switching: false }), path: (p, host) => `${host}${p}`, subscribe: () => () => {} }
+  const service = installSessionNotifications(ctx, transport, env)
+  const off = service.onPaEvents((hostName, payload) => received.push([hostName, payload]))
+  for (const fn of esListeners.get('pa_event') ?? []) {
+    fn({ data: JSON.stringify({ event: 'pa.revision', revision_id: 'rev-3' }) })
+  }
+  for (const fn of esListeners.get('pa.updated') ?? []) {
+    fn({ data: JSON.stringify({ cursor: 'pa-2' }) })
+  }
+  off()
+  for (const fn of esListeners.get('pa_event') ?? []) {
+    fn({ data: JSON.stringify({ event: 'pa.updated', ignored: true }) })
+  }
+  effects.forEach(fn => fn())
+  assert.deepEqual(received, [
+    ['local', { event: 'pa.revision', revision_id: 'rev-3' }],
+    ['local', { cursor: 'pa-2', event: 'pa.updated' }],
+  ])
+})

@@ -1774,10 +1774,18 @@
               const lifecycle = typeof resolvePaRevisionLifecycleMeta === 'function'
                 ? resolvePaRevisionLifecycleMeta(record.lifecycle)
                 : { key: String(record.lifecycle || 'trial').toLowerCase(), label: '试用评估 · Trial' }
+              const delegationAudit = typeof extractPaPartnerDelegationAudit === 'function'
+                ? extractPaPartnerDelegationAudit(record)
+                : null
+              const hasMetrics = Boolean(record.baseline_metrics || record.observed_metrics)
               const metrics = typeof buildPaRevisionMetricRows === 'function'
                 ? buildPaRevisionMetricRows(record.baseline_metrics, record.observed_metrics)
                 : []
-              const pillCls = lifecycle.key === 'validated' ? 'is-ok' : lifecycle.key === 'reverted' ? '' : 'is-warn'
+              const pillCls = lifecycle.key === 'validated'
+                ? (delegationAudit ? 'is-accent' : 'is-ok')
+                : lifecycle.key === 'reverted'
+                  ? ''
+                  : 'is-warn'
               const kindTitle = typeof resolvePaRevisionKindLabel === 'function'
                 ? kodeT(resolvePaRevisionKindLabel(record.kind))
                 : record.kind
@@ -1786,19 +1794,35 @@
                 className: 'kode-pa-ledger-card',
                 style: lifecycle.key === 'reverted' ? { opacity: 0.65 } : undefined,
                 'data-pa-trial-record': record.revision_id,
+                'data-pa-revision-kind': record.kind || '',
               },
                 h('div', { className: 'kode-pa-ledger-head' },
                   h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' } },
                     h('strong', { style: { fontSize: 13.5, color: 'var(--pa-ink)' } },
                       kindTitle + (record.kind === 'pa-file' && record.payload?.name ? ` · ${record.payload.name}` : '')),
                     h('span', { className: 'kode-pa-tag is-mono' }, `v${record.version ?? 0}`),
+                    delegationAudit?.targetPartner && h('span', { className: 'kode-pa-tag', 'data-pa-delegation-target': delegationAudit.targetPartner }, `${kodeT('目标伙伴')} · ${delegationAudit.targetPartner}`),
+                    delegationAudit?.autoApplied && h('span', { className: 'kode-pa-tag is-accent', 'data-pa-auto-applied': '1' }, kodeT('免批自动生效')),
                     h('span', { className: `kode-pa-tag ${pillCls}`.trim() }, kodeT(lifecycle.label))),
                   h('div', { className: 'kode-pa-evo-actions' },
                     lifecycle.key !== 'reverted' && onRevertRevision && h('button', {
                       type: 'button', className: 'kode-pa-evo-btn is-sec', disabled: busy,
+                      'data-pa-revert-revision': record.revision_id,
                       onClick: () => onRevertRevision(record.revision_id),
                     }, kodeT('一键回滚')))),
-                h('div', { className: 'kode-pa-metrics-4' },
+                delegationAudit && (delegationAudit.reason || delegationAudit.diffs.length > 0) && h('div', { className: 'kode-pa-rev-audit', 'data-pa-delegation-audit': '1' },
+                  delegationAudit.reason && h('div', { className: 'kode-pa-rev-audit-reason' }, `${kodeT('触发原因')}：${delegationAudit.reason}`),
+                  delegationAudit.diffs.length > 0 && h('div', { className: 'kode-pa-rev-audit-diffs' },
+                    ...delegationAudit.diffs.map(diff => h('div', { key: diff.key, className: 'kode-pa-rev-audit-row', 'data-pa-delegation-diff': diff.key },
+                      h('span', { className: 'kode-pa-rev-audit-key' }, kodeT(diff.label)),
+                      h('span', { className: 'kode-pa-rev-audit-val' },
+                        diff.changed
+                          ? h(React.Fragment, null,
+                              h('span', { className: 'kode-pa-rev-audit-before' }, diff.beforeText),
+                              h('span', { className: 'kode-pa-rev-audit-arrow', 'aria-hidden': true }, '→'),
+                              h('span', { className: 'kode-pa-rev-audit-after' }, diff.afterText))
+                          : h('span', { className: 'kode-pa-rev-audit-after' }, diff.afterText)))))),
+                (!delegationAudit || hasMetrics) && h('div', { className: 'kode-pa-metrics-4' },
                   ...metrics.map(m => h('div', { key: m.key, className: 'kode-pa-metric-box' },
                     h('span', null, kodeT(m.label)),
                     h('strong', null, m.obsText ? `${m.baseText} → ${m.obsText}` : m.baseText),

@@ -34178,6 +34178,51 @@
       "de": "Auslöser: ",
       "ru": "Триггер: ",
       "pt": "Gatilho: "
+    },
+    "伙伴委派更新": {
+      "en": "Partner Delegation",
+      "ja": "パートナー委任の更新",
+      "es": "Delegación de socio",
+      "fr": "Délégation partenaire",
+      "de": "Partner-Delegation",
+      "ru": "Делегирование партнёру",
+      "pt": "Delegação de parceiro"
+    },
+    "替身心智沉淀": {
+      "en": "Alter-Ego Mind Sync",
+      "ja": "分身マインド同期",
+      "es": "Sincronización de mente del alter ego",
+      "fr": "Synchronisation mentale de l'alter ego",
+      "de": "Alter-Ego-Mind-Sync",
+      "ru": "Синхронизация разума альтер эго",
+      "pt": "Sincronização mental do alter ego"
+    },
+    "免批自动生效": {
+      "en": "Auto-applied",
+      "ja": "承認不要・自動適用",
+      "es": "Aplicado automáticamente",
+      "fr": "Appliqué automatiquement",
+      "de": "Automatisch angewendet",
+      "ru": "Применено автоматически",
+      "pt": "Aplicado automaticamente"
+    },
+    "角色绑定": {
+      "en": "Role bindings",
+      "ja": "ロール割り当て",
+      "es": "Roles asignados",
+      "fr": "Rôles attribués",
+      "de": "Rollenzuweisungen",
+      "ru": "Привязка ролей",
+      "pt": "Vínculos de função"
+    },
+    "触发原因": {
+      "en": "Reason",
+      "ja": "トリガー理由",
+      "es": "Motivo",
+      "fr": "Motif",
+      "de": "Auslöser",
+      "ru": "Причина",
+      "pt": "Motivo"
     }
   }
 }
