@@ -52,7 +52,7 @@
     const floor = entries.reduce((latest, entry) => Math.max(latest, entry.recent_floor ?? 0), turnFloor ?? 0)
     return entries.filter(entry => {
       if (entry.archived) return false
-      if (isActiveEntry(entry) || entry.status === 'failed') return true
+      if (isActiveEntry(entry) || Boolean(entry.queue_stalled)) return true
       const activity = Math.max(entry.started_at ?? 0, entry.last_active_at ?? 0)
       if (floor && activity) return activity >= floor
       if (turnSeq && entry.seq) return entry.seq >= turnSeq
