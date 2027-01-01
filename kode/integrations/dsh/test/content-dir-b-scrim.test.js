@@ -278,7 +278,8 @@ test('headless Chrome: Direction B Hero 0% -> Active uniform mist, 3-tier alpha,
   }
   /* Simulate upstream ChangedFiles & Deliverables base solid fills */
   [data-changed-files] { background: var(--dsw-alias-bg-layer-1); border: 0.5px solid var(--dsw-alias-border-l2); }
-  [data-presented-file] { background: var(--dsw-alias-card-fill); border: 0.5px solid var(--dsw-alias-border-l1); }
+  [data-presented-file] { background: var(--deliverable-fill, var(--dsw-alias-card-fill)); border: 0.5px solid var(--dsw-alias-border-l1); }
+  [data-presented-file]:hover { background: var(--deliverable-hover, var(--dsw-alias-card-fill-hover)); }
   .ve6bba_bubble { background: var(--dsw-specific-bubble); padding: 10px 16px; border-radius: 18px; color: var(--dsw-alias-label-primary); }
   ${fullCss}
 </style>
@@ -321,7 +322,7 @@ test('headless Chrome: Direction B Hero 0% -> Active uniform mist, 3-tier alpha,
         <span id="deliverable-desc" data-presented-description="">12 KB · Updated just now</span>
       </div>
     </div>
-    <div data-markdown-variant="default">
+    <div data-markdown-variant="compact">
       <pre id="md-pre"><code>export const alpha = 0.82;</code></pre>
     </div>
   </div>
@@ -404,6 +405,7 @@ test('headless Chrome: Direction B Hero 0% -> Active uniform mist, 3-tier alpha,
       const cfEffectiveBg = blend(cfCardBg, effectiveScrim);
       const textContrastOnCf = id => contrast(parseColor(getComputedStyle(document.getElementById(id)).color), cfEffectiveBg);
       const delCardBg = parseColor(getComputedStyle(document.getElementById('deliverable-card')).backgroundColor);
+      const delCardHoverVar = getComputedStyle(document.getElementById('deliverable-card')).getPropertyValue('--deliverable-hover').trim();
       const delDescContrast = contrast(parseColor(getComputedStyle(document.getElementById('deliverable-desc')).color), blend(delCardBg, effectiveScrim));
 
       return {
@@ -421,6 +423,7 @@ test('headless Chrome: Direction B Hero 0% -> Active uniform mist, 3-tier alpha,
         bubblePa: box('bubble-pa'),
         changedCard: box('changed-card'),
         deliverableCard: box('deliverable-card'),
+        delCardHoverVar,
         cfPre: box('cf-pre'),
         mdPre: box('md-pre'),
         cfAddedContrast: textContrastOnCf('cf-added'),
@@ -473,6 +476,7 @@ test('headless Chrome: Direction B Hero 0% -> Active uniform mist, 3-tier alpha,
         assert.ok(active.cfDeletedContrast >= 4.5, `${theme}/${motion}: changed-files -deleted WCAG AA >= 4.5:1 (got ${active.cfDeletedContrast}:1)`)
         assert.ok(active.cfRowContrast >= 4.5, `${theme}/${motion}: changed-files secondary row WCAG AA >= 4.5:1 (got ${active.cfRowContrast}:1)`)
         assert.ok(active.delDescContrast >= 4.5, `${theme}/${motion}: deliverable secondary text WCAG AA >= 4.5:1 (got ${active.delDescContrast}:1)`)
+        assert.ok(active.delCardHoverVar && active.delCardHoverVar !== 'initial', `${theme}/${motion}: deliverable hover token resolves`)
         assert.equal(active.cfPre.bg.a, 1, `${theme}/${motion}: <pre> inside changed-files keeps L3 100% solid fill`)
         assert.equal(active.cfPre.backdrop, 'none', `${theme}/${motion}: <pre> inside changed-files has zero blur`)
         assert.equal(active.mdPre.bg.a, 1, `${theme}/${motion}: markdown <pre> keeps L3 100% solid fill`)
