@@ -79,6 +79,30 @@ test('ACP cancellation closes the owned process and missing resume capability ne
     await assert.rejects(unsupported.open({ threadId: 'saved' }, []), /cannot restore/)
   } finally { await Promise.all([session.close(), unsupported.close()]); await rm(root, { recursive: true, force: true }) }
 })
+test('ACP evicts the oldest cancelled tool and ignores late updates for retained IDs', () => {
+  const session = new AcpSession({ type: 'custom' }, tmpdir())
+  session.threadId = 'thread'
+  const events = []
+  session.active = { turnId: 'replacement', tools: new Map(), push: event => events.push(event) }
+  const cancelled = new Map(Array.from({ length: 4097 }, (_, index) => [`tool-${index}`, {}]))
+  session.rememberCancelledTools(cancelled)
+  assert.equal(session.cancelledTools.size, 4096)
+
+  const lateUpdate = (toolCallId, status) => session.update({
+    sessionId: session.threadId, update: { sessionUpdate: 'tool_call_update', toolCallId, status },
+  })
+  lateUpdate('tool-1', 'in_progress')
+  lateUpdate('tool-4096', 'completed')
+  assert.deepEqual(events, [])
+  assert.equal(session.active.tools.size, 0)
+
+  lateUpdate('tool-0', 'completed')
+  assert.deepEqual(events.map(event => [event.method, event.params.item.id]), [
+    ['item/started', 'tool-0'],
+    ['item/completed', 'tool-0'],
+  ])
+})
+
 test('ACP Fast uses the advertised config option and supports explicit off', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-acp-fast-')), log = join(root, 'requests.jsonl')
   const session = new AcpSession({ type: 'custom', executable: process.execPath, args: [fixture], env: { KODE_ACP_FIXTURE_LOG: log } }, root)

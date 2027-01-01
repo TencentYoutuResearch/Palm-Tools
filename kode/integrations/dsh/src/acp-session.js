@@ -641,6 +641,7 @@ export class AcpSession {
     if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate) && update.title) this.observeSubagent({ id, delta: '\n' + update.title + '\n' })
   }
   rememberCancelledTools(tools) {
+    if (!tools) return
     for (const id of tools.keys()) this.cancelledTools.add(id)
     while (this.cancelledTools.size > 4096) this.cancelledTools.delete(this.cancelledTools.values().next().value)
   }
