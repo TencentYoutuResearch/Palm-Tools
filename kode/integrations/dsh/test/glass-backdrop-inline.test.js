@@ -526,10 +526,11 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
       assert.match(missCheck.leftImg, /linear-gradient\(/, `${theme} poster-miss: topbar still paints translucent slice tint gradient`)
       assert.match(missCheck.cardImg, /linear-gradient\(/, `${theme} poster-miss: composer still paints translucent slice tint gradient`)
       const tintParsed = parseCssColor(missCheck.tint)
-      assert.ok(Math.abs(tintParsed.a - 0.56) <= 0.02, `${theme}: --kode-glass-slice-tint is lightened to ~0.56 (got ${missCheck.tint})`)
+      const expectedTint = theme === 'dark' ? 0.64 : 0.56
+      assert.ok(Math.abs(tintParsed.a - expectedTint) <= 0.02, `${theme}: --kode-glass-slice-tint is ~${expectedTint} (got ${missCheck.tint})`)
       const fg = theme === 'dark' ? { r: 238, g: 242, b: 250, a: 1 } : { r: 20, g: 25, b: 35, a: 1 }
-      const worstBack = theme === 'dark' ? { r: 220, g: 220, b: 220, a: 1 } : { r: 25, g: 30, b: 45, a: 1 }
-      assert.ok(contrastRatio(fg, compositeOver(tintParsed, worstBack)) >= 4.5, `${theme}: lighter slice tint maintains >= 4.5:1 contrast`)
+      const worstBack = theme === 'dark' ? { r: 255, g: 255, b: 255, a: 1 } : { r: 25, g: 30, b: 45, a: 1 }
+      assert.ok(contrastRatio(fg, compositeOver(tintParsed, worstBack)) >= 4.5, `${theme}: slice tint maintains >= 4.5:1 contrast on pure extreme background`)
     }
 
     // 3. Inline cards & subagents layered glass + aura-rim z-index + solid <pre> & contrast check

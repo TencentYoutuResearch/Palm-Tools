@@ -37,7 +37,7 @@ body[data-ds-dark-theme]{
   --kode-float-composer-motion-bg:rgba(20,24,36,.90);
   --kode-float-panel-motion-bg:rgba(20,24,36,.93);
   --kode-float-sidebar-motion-bg:rgba(20,24,36,.90);
-  --kode-glass-slice-tint:rgba(20,24,36,.56);
+  --kode-glass-slice-tint:rgba(20,24,36,.64);
   --kode-modal-mask:rgba(4,8,18,.52);
   --kode-modal-panel:rgba(18,22,34,.80);
   --kode-modal-panel-motion:rgba(18,22,34,.92);

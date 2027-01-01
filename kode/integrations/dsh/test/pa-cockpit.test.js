@@ -1137,13 +1137,17 @@ test('PA floating glass header overlays wallpaper to y=0 with zero top blackbox 
   const dir = await mkdtemp(join(tmpdir(), 'kode-pa-blackbox-'))
   try {
     const partnerCss = await readFile(new URL('../src/agent-client/styles-partner.css', import.meta.url), 'utf8')
+    const sceneCss = await readFile(new URL('../src/agent-client/styles-scene-sidebar.css', import.meta.url), 'utf8')
     const page = join(dir, 'index.html')
     await writeFile(page, `<!doctype html><html data-kode-platform="macos"><meta charset="utf-8"><style>
       html,body{margin:0;padding:0;width:1200px;height:760px;overflow:hidden}
+      .AppFrame_frame{display:grid;grid-template-columns:280px minmax(0,1fr);width:1200px;height:760px;position:relative}
+      .AppFrame_centerCol{display:flex;flex-direction:column;min-width:0;height:100%}
       ${partnerCss}
+      ${sceneCss}
       ${mod.PA_STYLES}
     </style><body data-ds-dark-theme>
-      <div class="kode-pa-page" id="page" style="width:1200px;height:760px">
+      <div data-slot="root"><div class="AppFrame_frame"><div class="AppFrame_sidebarCol"></div><div class="AppFrame_centerCol"><div data-global-panel="" id="gp" style="width:1200px;height:760px"><div class="kode-pa-page" id="page" style="width:100%;height:100%">
         <header class="kode-pa-glass-header" data-window-drag="" id="hdr">
           <div class="kode-pg-bar" data-kode-partner-topbar="" data-width-tier="full">
             <div class="kode-pg-island kode-pg-left"><span class="kode-pg-name">PA</span></div>
@@ -1157,7 +1161,7 @@ test('PA floating glass header overlays wallpaper to y=0 with zero top blackbox 
           </section>
           <section class="kode-pa-tab-scroll" id="tabScroll"><div class="kode-pa-tab-inner">Tab</div></section>
         </div>
-      </div>
+      </div></div></div></div></div>
       <output></output>
       <script>
         const page = document.getElementById('page').getBoundingClientRect();
@@ -1165,10 +1169,13 @@ test('PA floating glass header overlays wallpaper to y=0 with zero top blackbox 
         const hdrRect = hdr.getBoundingClientRect();
         const bodyRect = document.getElementById('body').getBoundingClientRect();
         const panelRect = document.getElementById('panel').getBoundingClientRect();
+        const gpCs = getComputedStyle(document.getElementById('gp'));
         const chatPadTop = parseFloat(getComputedStyle(document.getElementById('chatScroll')).paddingTop);
         const tabPadTop = parseFloat(getComputedStyle(document.getElementById('tabScroll')).paddingTop);
         document.querySelector('output').textContent = JSON.stringify({
           pageH: Math.round(page.height),
+          gpPadTop: parseFloat(gpCs.paddingTop),
+          gpPadStart: parseFloat(gpCs.paddingInlineStart),
           hdrPos: getComputedStyle(hdr).position,
           hdrTop: Math.round(hdrRect.top),
           hdrH: Math.round(hdrRect.height),
@@ -1183,6 +1190,8 @@ test('PA floating glass header overlays wallpaper to y=0 with zero top blackbox 
     const { stdout } = await promisify(execFile)(chrome, [...headlessArgs, '--dump-dom', `--user-data-dir=${dir}`, `file://${page}`], { timeout: 15000 })
     const report = JSON.parse(stdout.match(/<output>(.*?)<\/output>/)?.[1] ?? 'null')
     assert.ok(report, 'expected PA floating header layout payload')
+    assert.equal(report.gpPadTop, 0, '[data-global-panel]:has(.kode-pa-page) drops top padding so wallpaper reaches y=0')
+    assert.equal(report.gpPadStart, 0, '[data-global-panel]:has(.kode-pa-page) drops inline-start padding so wallpaper extends behind sidebar')
     assert.equal(report.hdrPos, 'absolute', 'PA header is absolutely positioned')
     assert.equal(report.hdrTop, 0, 'PA header sits at y=0')
     assert.equal(report.hdrH, 62, 'PA header matches 62px liquid glass height')

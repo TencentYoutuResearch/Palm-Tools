@@ -4,6 +4,7 @@ import { admitHostRequest } from './host-admission.js'
 import { profileRoute } from './agent-profiles.js'
 import { importedSessionId } from './saved-session-state.js'
 import { desktopHostDeadline } from './desktop-runtime.js'
+import { queueOrigin } from './queue-steering.js'
 
 // Bound both the transport and the caller: older providers and supplied
 // directory promises may ignore an AbortSignal.
@@ -246,7 +247,8 @@ function queuedInputsOf(agent, rt) {
   const queued = []
   if (Array.isArray(agent?.inbox?.nextTurn)) queued.push(...agent.inbox.nextTurn)
   if (Array.isArray(agent?.inbox?.nextStep)) queued.push(...agent.inbox.nextStep)
-  if (queued.length > 0) return queued.map((row, idx) => ({ id: row?.id ?? `queued-${idx}` }))
+  const userQueued = queued.filter(row => queueOrigin(row) === 'user')
+  if (userQueued.length > 0) return userQueued.map((row, idx) => ({ id: row?.id ?? `queued-${idx}` }))
   return []
 }
 

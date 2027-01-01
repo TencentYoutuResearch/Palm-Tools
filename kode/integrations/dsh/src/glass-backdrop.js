@@ -546,6 +546,7 @@ export function createGlassBackdrop(env = {}) {
     function captureFromPosterUrl(posterUrl) {
       if (disposed || !root) return Promise.resolve({ ok: false, reason: 'disposed' })
       if (!posterUrl || typeof ImageCtor !== 'function') {
+        generation += 1
         revokeCurrent()
         applyBodyMode('fallback', { posterUrl })
         syncPanels()
