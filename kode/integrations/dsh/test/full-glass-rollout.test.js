@@ -328,6 +328,16 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
         <div data-slot="sidebar">
           <div class="Sidebar_root">
             <button id="new-session-btn" class="Sidebar_newSession">+ 新会话</button>
+            <div class="kode-account-launcher" data-collapsed="false">
+              <div class="kode-account-quick-actions">
+                <button class="kode-account-icon-btn"><span id="badge-expanded" class="kode-account-icon-badge">16</span></button>
+              </div>
+            </div>
+            <div class="kode-account-launcher" data-collapsed="true">
+              <div class="kode-account-quick-actions">
+                <button class="kode-account-icon-btn"><span id="badge-collapsed" class="kode-account-icon-badge">16</span></button>
+              </div>
+            </div>
           </div>
         </div>
         <div id="conv" data-conversation-content="" data-kode-scene="">
@@ -530,6 +540,23 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
       })()`)
       assert.notEqual(paFocusStatic.focused, paFocusStatic.unfocused, `${theme} static: PA composer shell box-shadow changes on :focus-within`)
       assert.match(paFocusStatic.focused, /0px 0px 0px 1\.5px/, `${theme} static: PA composer shell preserves 1.5px visible focus ring (got ${paFocusStatic.focused})`)
+      assert.match(paFocusStatic.focused, theme === 'dark' ? /0px 14px 38px/ : /0px 12px 32px/, `${theme} static: PA composer shell keeps glass elevation shadow alongside focus ring (got ${paFocusStatic.focused})`)
+
+      // Notification badge Plan 1: neutral soft-mist micro-badge (11px/8px expanded, 12px/8.5px collapsed, zero vivid red)
+      const badges = await ev(`(() => {
+        const rd = id => {
+          const cs = getComputedStyle(document.getElementById(id));
+          return { bg: cs.backgroundColor, color: cs.color, h: cs.height, fs: cs.fontSize, bw: cs.borderTopWidth };
+        };
+        return { exp: rd('badge-expanded'), col: rd('badge-collapsed') };
+      })()`)
+      assert.equal(badges.exp.h, '11px', `${theme}: expanded badge height is 11px`)
+      assert.equal(badges.exp.fs, '8px', `${theme}: expanded badge font-size is 8px`)
+      assert.equal(badges.col.h, '12px', `${theme}: collapsed badge height is 12px`)
+      assert.equal(badges.col.fs, '8.5px', `${theme}: collapsed badge font-size is 8.5px`)
+      const badgeBg = parseCssColor(badges.exp.bg)
+      assert.ok(badgeBg.a > 0.08 && badgeBg.a < 0.22, `${theme}: badge uses L2 neutral soft-mist alpha (got ${badges.exp.bg})`)
+      assert.ok(Math.abs(badgeBg.r - badgeBg.b) < 35, `${theme}: badge is neutral (not vivid red, got ${badges.exp.bg})`)
 
       // Settings 4-tier glass ladder + L3 exemptions
       await ev(`document.getElementById('settings-layer').classList.add('is-shown')`)
@@ -654,7 +681,9 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
         return { snapFocused, fallbackFocused };
       })()`)
       assert.match(paFocusMotion.snapFocused, /0px 0px 0px 1\.5px/, `${theme} motion snapshot: PA composer shell preserves 1.5px focus ring (got ${paFocusMotion.snapFocused})`)
+      assert.match(paFocusMotion.snapFocused, theme === 'dark' ? /0px 12px 32px/ : /0px 10px 28px/, `${theme} motion snapshot: PA composer shell keeps snapshot elevation shadow alongside focus ring (got ${paFocusMotion.snapFocused})`)
       assert.match(paFocusMotion.fallbackFocused, /0px 0px 0px 1\.5px/, `${theme} motion fallback: PA composer shell preserves 1.5px focus ring (got ${paFocusMotion.fallbackFocused})`)
+      assert.match(paFocusMotion.fallbackFocused, theme === 'dark' ? /0px 14px 38px/ : /0px 12px 32px/, `${theme} motion fallback: PA composer shell keeps glass elevation shadow alongside focus ring (got ${paFocusMotion.fallbackFocused})`)
     }
 
     // 3. A11y fallback: prefers-reduced-transparency & prefers-contrast: more strip all snapshot layers and enforce solid opaque surfaces
@@ -663,16 +692,19 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
       await new Promise(r => setTimeout(r, 50))
       const a11y = await ev(`(() => {
         for (const a of document.getAnimations()) { try { a.finish(); } catch {} }
-        const ids = ['primary-menu-mat', 'to-bottom', 'sa-panel', 'sa-head', 'sa-overflow', 'settings-panel', 'activity-drawer', 'inbox-drawer', 'new-session-btn', 'msg-actions'];
+        const ids = ['primary-menu-mat', 'to-bottom', 'sa-panel', 'sa-head', 'sa-overflow', 'settings-panel', 'activity-drawer', 'inbox-drawer', 'new-session-btn', 'msg-actions', 'badge-expanded'];
         return Object.fromEntries(ids.map(id => {
           const cs = getComputedStyle(document.getElementById(id));
-          return [id, { img: cs.backgroundImage, blur: cs.backdropFilter, bg: cs.backgroundColor }];
+          return [id, { img: cs.backgroundImage, blur: cs.backdropFilter, bg: cs.backgroundColor, bw: cs.borderTopWidth }];
         }));
       })()`)
       for (const [id, st] of Object.entries(a11y)) {
         assert.equal(st.img, 'none', `${feature.name}: ${id} clears snapshot image`)
         assert.equal(st.blur, 'none', `${feature.name}: ${id} disables blur`)
         assert.equal(parseCssColor(st.bg).a, 1, `${feature.name}: ${id} reverts to solid opaque (got ${st.bg})`)
+      }
+      if (feature.name === 'prefers-contrast') {
+        assert.equal(a11y['badge-expanded'].bw, '1px', 'prefers-contrast:more enforces 1px border on notification badge')
       }
     }
     await cdp('Emulation.setEmulatedMedia', { features: [] })

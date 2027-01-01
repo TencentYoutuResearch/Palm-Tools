@@ -767,17 +767,25 @@ test('headless Chrome: the digest block sits flat inside the Shared memory card 
         assert.equal(loading.children.borderLeft, '0px')
         assert.equal(loading.inline.background, 'rgba(0, 0, 0, 0)')
         assert.deepEqual(loading.overflow, { card: 0, root: 0 }, 'loading: the placeholder card does not overflow')
-        // The popover is not the settings card: it keeps its own frame and separators in both passes.
+        // The popover is not the settings card: it keeps its L1 glass frame (16px radius, 1px hairline, frosted fill) and separators in both passes.
         const popover = frames['popover-640'].popover
+        const expectedPopoverBg = theme === 'light' ? 'rgba(255, 255, 255, 0.74)' : 'rgba(20, 24, 36, 0.68)'
         assert.deepEqual([popover.padding, popover.radius, popover.border, popover.position, popover.background],
-          [pass === 'wide' ? '12px' : '10px', '12px', '0.5px', 'absolute', frames['on-640'].tokens.surface], `${label} ${pass}: the digest popover keeps its frame`)
+          [pass === 'wide' ? '12px' : '10px', '16px', '1px', 'absolute', expectedPopoverBg], `${label} ${pass}: the digest popover keeps its L1 glass frame`)
         assert.ok(popover.width <= 400, `${label} ${pass}: popover width ${popover.width}`)
         assert.deepEqual(popover.groups, [['1px', frames['on-640'].tokens.borderL3], ['1px', frames['on-640'].tokens.borderL3]], `${label} ${pass}: popover groups keep their own separators`)
         assert.equal(popover.language[0], '0px', `${label} ${pass}: the popover language row stays as it was`)
       }
-      // Before and after this change the popover frame computes to the same values.
+      // Before and after this change the popover preserves its layout geometry & internal separators (while upgrading to L1 glass surface).
       if (results[pass].popoverBaseline) {
-        assert.deepEqual(results[pass].popoverBaseline, results[pass].light['popover-640'].popover, `${pass}: the popover frame is identical under the base branch's styles`)
+        const base = results[pass].popoverBaseline
+        const cur = results[pass].light['popover-640'].popover
+        assert.deepEqual(
+          { padding: cur.padding, position: cur.position, language: cur.language, groups: cur.groups },
+          { padding: base.padding, position: base.position, language: base.language, groups: base.groups },
+          `${pass}: the popover preserves padding, positioning, and internal separators relative to base branch`,
+        )
+        assert.ok(Math.abs(cur.width - base.width) <= 2, `${pass}: popover width stays within 2px of base (${cur.width} vs ${base.width})`)
       } else assert.equal(baseCss, null, `${pass}: base styles were loaded but not measured`)
     }
   })

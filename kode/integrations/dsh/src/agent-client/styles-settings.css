@@ -507,8 +507,8 @@ input[data-pending],[data-pending]>input{opacity:.55}
 .kode-account-icon-btn:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .kode-account-icon-btn.is-active{background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#1d4ed8) 12%,transparent);color:#1d4ed8}
 body[data-ds-dark-theme] .kode-account-icon-btn.is-active{background:rgba(96,165,250,.18);color:#93c5fd}
-.kode-account-icon-badge{position:absolute;top:-3px;right:-3px;z-index:2;box-sizing:border-box;min-width:13px;height:13px;padding:0 3px;border-radius:999px;background:#dc2626;color:#ffffff;font-size:9px;font-weight:700;line-height:13px;text-align:center;font-variant-numeric:tabular-nums;box-shadow:0 0 0 1.5px var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-base));pointer-events:none}
-body[data-ds-dark-theme] .kode-account-icon-badge{background:#ef4444;color:#ffffff}
+.kode-account-icon-badge{position:absolute;top:-2px;right:-2px;z-index:2;box-sizing:border-box;min-width:11px;height:11px;padding:0 2.5px;border:.5px solid rgba(15,23,42,.14);border-radius:999px;corner-shape:round;background:rgba(15,23,42,.10);color:var(--dsw-alias-label-primary,#141923);font-size:8px;font-weight:600;line-height:10px;text-align:center;font-variant-numeric:tabular-nums;box-shadow:0 0 0 1px rgba(255,255,255,.55);pointer-events:none}
+body[data-ds-dark-theme] .kode-account-icon-badge{background:rgba(255,255,255,.16);color:var(--dsw-alias-label-primary,#eef2fa);border-color:rgba(255,255,255,.20);box-shadow:0 0 0 1px rgba(15,23,42,.42)}
 .kode-account-avatar{position:relative;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:999px;corner-shape:round;background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#3d6ff5) 18%,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-module-platform)));box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--dsw-alias-state-business-primary,#3d6ff5) 36%,transparent);color:var(--dsw-alias-label-primary);font-size:11px;font-weight:700;flex:none;overflow:visible}
 .kode-account-avatar>img{width:100%;height:100%;border-radius:999px;corner-shape:round;object-fit:cover}
 .kode-account-settings{display:flex;flex-direction:column;gap:28px;container-type:inline-size}
@@ -619,7 +619,7 @@ body[data-ds-dark-theme] .kode-account-update[data-update-state="error"]{--kode-
 .kode-account-launcher[data-collapsed="true"]>.kode-account-quick-actions{flex-direction:column;align-items:center;gap:4px;width:36px;order:1}
 .kode-account-launcher[data-collapsed="true"]>.kode-account-update{order:2}
 .kode-account-launcher[data-collapsed="true"] .kode-account-icon-btn{width:36px;height:36px;border-radius:10px}
-.kode-account-launcher[data-collapsed="true"] .kode-account-icon-badge{top:2px;right:2px;min-width:14px;height:14px;padding:0 3.5px;font-size:9.5px;line-height:14px}
+.kode-account-launcher[data-collapsed="true"] .kode-account-icon-badge{top:3px;right:3px;min-width:12px;height:12px;padding:0 3px;font-size:8.5px;line-height:11px}
 .kode-account-launcher[data-collapsed="true"] .kode-account-update{width:32px;height:32px}
 .kode-device-switcher-btn{box-sizing:border-box;display:flex;align-items:center;gap:7px;width:100%;min-height:29px;padding:4px 8px;border:0;border-radius:7px;background:transparent;color:var(--dsw-alias-label-primary);font-size:12px;font-weight:500;line-height:18px;cursor:pointer;text-align:left;transition:background-color 120ms ease,color 120ms ease}
 .kode-device-switcher[data-remote="true"]:not([data-collapsed="true"]) .kode-device-switcher-btn{border-radius:0 7px 7px 0;font-weight:600}

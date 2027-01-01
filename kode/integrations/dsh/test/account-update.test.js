@@ -216,7 +216,10 @@ test('S2 bottom-left quick actions render activity bell with unread badge and se
   // CSS hides duplicate activity row in panelList while keeping account quick-action icons & tabular-nums badge,
   // and orders expanded icons uniformly as [🔔] [⚙] [↻] at 24x24 so "登录 Kode 账号" stays untrimmed.
   assert.match(styles, /\[class\*="panelEntry"\]:has\(\[data-kode-activity-nav\]\)\{display:none\}/)
-  assert.match(styles, /\.kode-account-icon-badge\{[^}]*font-variant-numeric:tabular-nums/)
+  assert.match(styles, /\.kode-account-icon-badge\{[^}]*height:11px;[^}]*background:rgba\(15,23,42,\.10\);[^}]*font-size:8px;[^}]*font-variant-numeric:tabular-nums/)
+  assert.match(styles, /body\[data-ds-dark-theme\] \.kode-account-icon-badge\{[^}]*background:rgba\(255,255,255,\.16\);/)
+  assert.match(styles, /\.kode-account-launcher\[data-collapsed="true"\] \.kode-account-icon-badge\{[^}]*min-width:12px;height:12px;[^}]*font-size:8\.5px;/)
+  assert.doesNotMatch(styles, /\.kode-account-icon-badge\{[^}]*#(?:dc2626|ef4444)/i, 'notification badge uses Plan 1 neutral soft mist instead of vivid red')
   assert.match(styles, /\.kode-account-launcher:not\(\[data-collapsed="true"\]\)>\.kode-account-quick-actions\{order:1;gap:1px\}/)
   assert.match(styles, /\.kode-account-launcher:not\(\[data-collapsed="true"\]\)>\.kode-account-update\{order:2;width:24px;height:24px;border-radius:7px\}/)
 })
