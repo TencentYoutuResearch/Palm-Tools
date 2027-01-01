@@ -417,3 +417,134 @@ ${css}
     await chrome.close()
   }
 })
+
+test('headless Chrome: nativeIslandStyle + html[data-kode-menu-camera=true] enforces backdrop-filter:none across motion, reduced-transparency, high-contrast, and combined states', { skip: !CHROME_PATH }, async () => {
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-notch-native-cam-' })
+  let ws
+  try {
+    const targets = await fetch(`http://127.0.0.1:${chrome.port}/json/list`).then(r => r.json())
+    const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true })
+      ws.addEventListener('error', reject, { once: true })
+    })
+
+    let nextId = 1
+    const pending = new Map()
+    ws.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data))
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id)
+        pending.delete(msg.id)
+        if (msg.error) reject(new Error(msg.error.message))
+        else resolve(msg.result)
+      }
+    })
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = nextId++
+      pending.set(id, { resolve, reject })
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+    const evalJson = async expression => {
+      const res = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+      if (res.exceptionDetails) throw new Error(res.exceptionDetails.text || 'Runtime.evaluate exception')
+      return res.result.value
+    }
+
+    await cdp('Page.enable')
+    await cdp('Runtime.enable')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 640, height: 240, deviceScaleFactor: 2, mobile: false })
+
+    const html = `<!doctype html>
+<html data-kode-menu-camera="true">
+<head>
+<meta charset="utf-8" />
+<style>${css}\n${nativeIslandStyle}</style>
+</head>
+<body>
+  <div id="rail" class="kode-token-rail" data-dsh="true">
+    <button id="notch" type="button" class="kode-token-notch" data-state="running" aria-expanded="false">
+      <span class="kode-notch-aura-wash" aria-hidden="true"></span>
+      <span class="kode-notch-aura-rim" aria-hidden="true"></span>
+      <span class="kode-token-notch-grid">
+        <span class="kode-island-host"><span class="kode-c2-halo" data-backend="claude"></span></span>
+        <span id="cam-gap" class="kode-island-camera-gap" aria-hidden="true"></span>
+        <span class="kode-island-usage"><span class="kode-island-token-stack"><strong>1.4M</strong><span class="kode-island-period-label">今日</span></span></span>
+      </span>
+    </button>
+  </div>
+</body>
+</html>`
+    const { frameTree } = await cdp('Page.getFrameTree')
+    await cdp('Page.setDocumentContent', { frameId: frameTree.frame.id, html })
+
+    const probe = async (theme, { camera, motion }) => evalJson(`(() => {
+      document.documentElement.setAttribute('data-theme', ${JSON.stringify(theme)});
+      if (${camera}) document.documentElement.setAttribute('data-kode-menu-camera', 'true');
+      else document.documentElement.removeAttribute('data-kode-menu-camera');
+      if (${motion}) document.documentElement.setAttribute('data-kode-scene-motion', '');
+      else document.documentElement.removeAttribute('data-kode-scene-motion');
+      document.body.offsetHeight;
+      for (const anim of document.getAnimations()) {
+        if ('transitionProperty' in anim) anim.finish();
+      }
+      const notch = document.getElementById('notch');
+      const gap = document.getElementById('cam-gap');
+      const cs = getComputedStyle(notch);
+      const parseAlpha = str => {
+        const m = /rgba?\\(([^)]+)\\)/.exec(str || '');
+        if (!m) return 0;
+        const p = m[1].split(/[\\s,/]+/).filter(Boolean).map(Number);
+        return p.length >= 4 ? p[3] : 1;
+      };
+      return {
+        backdropFilter: cs.backdropFilter,
+        webkitBackdropFilter: cs.webkitBackdropFilter || 'none',
+        bg: cs.backgroundColor,
+        bgAlpha: parseAlpha(cs.backgroundColor),
+        gapBg: getComputedStyle(gap).backgroundColor,
+      };
+    })()`)
+
+    const matrix = [
+      { name: 'standard', reduced: 'no-preference', contrast: 'no-preference', motion: false, expectBlur: true, expectAlpha: 0.58 },
+      { name: 'motion', reduced: 'no-preference', contrast: 'no-preference', motion: true, expectBlur: false, expectAlpha: 0.76 },
+      { name: 'reduced-transparency', reduced: 'reduce', contrast: 'no-preference', motion: false, expectBlur: false, expectAlpha: 1 },
+      { name: 'high-contrast', reduced: 'no-preference', contrast: 'more', motion: false, expectBlur: false, expectAlpha: 1 },
+      { name: 'motion+reduced-transparency', reduced: 'reduce', contrast: 'no-preference', motion: true, expectBlur: false, expectAlpha: 1 },
+      { name: 'motion+high-contrast', reduced: 'no-preference', contrast: 'more', motion: true, expectBlur: false, expectAlpha: 1 },
+    ]
+
+    for (const row of matrix) {
+      await cdp('Emulation.setEmulatedMedia', {
+        features: [
+          { name: 'prefers-reduced-transparency', value: row.reduced },
+          { name: 'prefers-contrast', value: row.contrast },
+        ],
+      })
+      for (const theme of ['dark', 'light']) {
+        for (const camera of [true, false]) {
+          const s = await probe(theme, { camera, motion: row.motion })
+          const tag = `nativeIslandStyle camera=${camera} ${theme} ${row.name}`
+          if (row.expectBlur) {
+            assert.match(s.backdropFilter, /blur\(24px\)/, `${tag}: standard mode keeps 24px L1 blur`)
+          } else {
+            assert.equal(s.backdropFilter, 'none', `${tag}: backdropFilter must be none (got ${s.backdropFilter})`)
+            assert.equal(s.webkitBackdropFilter, 'none', `${tag}: webkitBackdropFilter must be none (got ${s.webkitBackdropFilter})`)
+          }
+          assert.ok(
+            Math.abs(s.bgAlpha - row.expectAlpha) <= 0.01,
+            `${tag}: expected alpha ${row.expectAlpha}, got ${s.bgAlpha} (${s.bg})`,
+          )
+          if (camera) {
+            assert.equal(s.gapBg, 'rgb(5, 6, 8)', `${tag}: physical camera center gap stays obsidian #050608`)
+          }
+        }
+      }
+    }
+  } finally {
+    try { ws?.close() } catch {}
+    await chrome.close()
+  }
+})
