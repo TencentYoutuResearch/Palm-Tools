@@ -415,9 +415,15 @@ test('Q3 & Q4: wrapSlot(sidebar.settings) renders 3-group rail, hides account/mo
   const subtabsCtrl = findAll(tree, n => n.type === 'SegmentedControl' && n.props?.id === 'kode-dsh-sub')[0]
   assert.ok(subtabsCtrl, 'renders DSH SegmentedControl for DeepSeek Harness subtabs')
   assert.equal(subtabsCtrl.props.value, 'account')
+  const accountPanel = findAll(tree, n => n.props?.role === 'tabpanel')[0]
+  assert.equal(accountPanel?.props?.id, 'kode-dsh-sub-account-panel', 'tabpanel id matches SegmentedControl aria-controls')
+  assert.equal(accountPanel?.props?.['aria-labelledby'], 'kode-dsh-sub-account', 'tabpanel aria-labelledby matches SegmentedControl tab id')
   subtabsCtrl.props.onChange('models')
   tree = renderShell({ includeAccount: true })
   assert.equal(findAll(tree, n => n.props?.['data-kode-dsh-sub'])[0].props['data-kode-dsh-sub'], 'models')
+  const modelsPanel = findAll(tree, n => n.props?.role === 'tabpanel')[0]
+  assert.equal(modelsPanel?.props?.id, 'kode-dsh-sub-models-panel', 'tabpanel id updates with active tab')
+  assert.equal(modelsPanel?.props?.['aria-labelledby'], 'kode-dsh-sub-models', 'tabpanel aria-labelledby updates with active tab')
   assert.deepEqual(factoryCalls.at(-1), { name: 'settings.section.view', id: 'models' })
 
   // 4. Signed-out DeepSeek state (upstream unregistered 'account'): Account tab renders sign-in fallback card calling ctx.accountSignIn.open().

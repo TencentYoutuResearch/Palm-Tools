@@ -612,7 +612,12 @@
           ],
           onChange: onSelectTab,
         })),
-      h('div', { className: 'kode-settings-dsh-body', role: 'tabpanel' },
+      h('div', {
+        className: 'kode-settings-dsh-body',
+        role: 'tabpanel',
+        id: `kode-dsh-sub-${tab}-panel`,
+        'aria-labelledby': `kode-dsh-sub-${tab}`,
+      },
         tab === 'models'
           ? (hasModels
             // Safe: KodeSettingsPanel lives inside sidebar.settings, strictly outside settings.section.view.

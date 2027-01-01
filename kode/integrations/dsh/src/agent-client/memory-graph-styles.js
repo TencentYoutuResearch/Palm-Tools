@@ -39,7 +39,7 @@
 .kode-digest-row-copy{flex:1 1 220px;min-width:0;display:grid;gap:2px;color:var(--dsw-alias-label-primary)}
 .kode-digest-row-copy .kode-config-note{font-size:11px;line-height:1.5;color:var(--dsw-alias-label-tertiary)}
 .kode-digest-row .kode-switch-stop,.kode-digest-row .kode-segmented,.kode-digest-row .kode-digest-select,.kode-digest-row .kode-select-pill{flex:none}
-.kode-digest-choices{border:1px solid var(--dsw-alias-border-l2);border-radius:999px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-module-platform))}
+.kode-digest-choices{border:1px solid var(--dsw-alias-border-l2);border-radius:999px;background:var(--dsw-alias-bg-module-platform)}
 .kode-digest-choices>button{border-radius:999px;padding:4px 9px;font-size:12px}
 .kode-digest-row .kode-segmented button[aria-pressed=true]{background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}
 .kode-digest-select{min-width:72px}

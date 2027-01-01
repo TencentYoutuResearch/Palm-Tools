@@ -206,6 +206,11 @@ test('P0-2: all 11 dangling --dsw-* CSS variables have zero references across sr
   const memStyles = readFileSync(join(agentClientDir, 'memory-graph-styles.js'), 'utf8')
   assert.match(
     memStyles,
+    /\.kode-digest-choices\{border:1px solid var\(--dsw-alias-border-l2\);border-radius:999px;background:var\(--dsw-alias-bg-module-platform\)\}/,
+    'memory auto-digest segmented track uses --dsw-alias-bg-module-platform distinct from active pill',
+  )
+  assert.match(
+    memStyles,
     /\.kode-digest-row \.kode-segmented button\[aria-pressed=true\]\{background:var\(--dsw-alias-bg-layer-1\)/,
     'memory auto-digest active segmented button uses valid --dsw-alias-bg-layer-1',
   )
@@ -314,6 +319,8 @@ test('P0-6: KodeSettingsPanel removes 2px blue bar, uses SegmentedControl for su
   )
   assert.match(dshSub, /h\(SegmentedControl,\s*\{/, 'KodeDshSubSettings uses DSH SegmentedControl')
   assert.doesNotMatch(dshSub, /kode-settings-subtab\b/, 'KodeDshSubSettings removes hand-written subtab buttons')
+  assert.match(dshSub, /id:\s*`kode-dsh-sub-\$\{tab\}-panel`/, 'KodeDshSubSettings wires tabpanel id to match SegmentedControl aria-controls')
+  assert.match(dshSub, /'aria-labelledby':\s*`kode-dsh-sub-\$\{tab\}`/, 'KodeDshSubSettings wires tabpanel aria-labelledby to match SegmentedControl tab id')
 
   const panel = settingsPage.slice(
     settingsPage.indexOf('  function KodeSettingsPanel('),
@@ -363,45 +370,46 @@ test('P0 visual contrast & rendering check across light and dark themes (headles
     })
 
     const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+      /* Real upstream @deepseek-ai/dsh-client-ui-theme design-platform.css RGB tokens */
       :root{
-        --dsw-alias-bg-base:#ffffff;
-        --dsw-alias-bg-layer-1:#ffffff;
-        --dsw-alias-bg-layer-2:#f8f9fb;
-        --dsw-alias-bg-module-platform:#f1f3f6;
-        --dsw-alias-settings-card-fill:#ffffff;
-        --dsw-alias-settings-card-stroke:rgba(15,23,42,.10);
-        --dsw-alias-border-l2:rgba(15,23,42,.10);
-        --dsw-alias-border-l3:rgba(15,23,42,.18);
-        --dsw-alias-border-l4:rgba(15,23,42,.22);
-        --dsw-alias-interactive-bg-hover:rgba(15,23,42,.06);
-        --dsw-specific-sidebar-nav-item-active:#e8ecf2;
-        --dsw-alias-label-primary:#141926;
-        --dsw-alias-label-secondary:#4a556c;
-        --dsw-alias-label-tertiary:#687387;
-        --dsw-alias-state-business-primary:#3b71e8;
-        --dsw-alias-state-warn-primary:#d97706;
+        --dsw-alias-bg-base:rgb(255, 255, 255);
+        --dsw-alias-bg-layer-1:rgb(255, 255, 255);
+        --dsw-alias-bg-layer-2:rgb(255, 255, 255);
+        --dsw-alias-bg-module-platform:rgb(245, 246, 247);
+        --dsw-alias-settings-card-fill:rgb(255, 255, 255);
+        --dsw-alias-settings-card-stroke:rgba(15, 17, 21, 0.10);
+        --dsw-alias-border-l2:rgba(15, 17, 21, 0.10);
+        --dsw-alias-border-l3:rgba(15, 17, 21, 0.18);
+        --dsw-alias-border-l4:rgba(15, 17, 21, 0.22);
+        --dsw-alias-interactive-bg-hover:rgba(38, 49, 72, 0.06);
+        --dsw-specific-sidebar-nav-item-active:rgb(235, 238, 242);
+        --dsw-alias-label-primary:rgb(15, 17, 21);
+        --dsw-alias-label-secondary:rgb(97, 102, 107);
+        --dsw-alias-label-tertiary:rgb(129, 133, 140);
+        --dsw-alias-state-business-primary:rgb(59, 113, 232);
+        --dsw-alias-state-warn-primary:rgb(217, 119, 6);
         --dsw-radius-md:8px;
         --dsw-radius-sm:6px;
         --dsw-radius-panel:18px;
-        --dsw-elevation-prominent:0 20px 50px rgba(16,28,53,.14);
+        --dsw-elevation-prominent:0 20px 50px rgba(16, 28, 53, 0.14);
       }
       body[data-ds-dark-theme]{
-        --dsw-alias-bg-base:#131722;
-        --dsw-alias-bg-layer-1:#1c2130;
-        --dsw-alias-bg-layer-2:#161b27;
-        --dsw-alias-bg-module-platform:#23293a;
-        --dsw-alias-settings-card-fill:#1a2030;
-        --dsw-alias-settings-card-stroke:rgba(255,255,255,.10);
-        --dsw-alias-border-l2:rgba(255,255,255,.10);
-        --dsw-alias-border-l3:rgba(255,255,255,.18);
-        --dsw-alias-border-l4:rgba(255,255,255,.22);
-        --dsw-alias-interactive-bg-hover:rgba(255,255,255,.08);
-        --dsw-specific-sidebar-nav-item-active:rgba(255,255,255,.12);
-        --dsw-alias-label-primary:#eef2f9;
-        --dsw-alias-label-secondary:#a8b2c6;
-        --dsw-alias-label-tertiary:#929db4;
-        --dsw-alias-state-business-primary:#5596ff;
-        --dsw-alias-state-warn-primary:#f59e0b;
+        --dsw-alias-bg-base:rgb(21, 21, 23);
+        --dsw-alias-bg-layer-1:rgb(35, 35, 36);
+        --dsw-alias-bg-layer-2:rgb(44, 44, 46);
+        --dsw-alias-bg-module-platform:rgb(53, 54, 56);
+        --dsw-alias-settings-card-fill:rgb(44, 44, 46);
+        --dsw-alias-settings-card-stroke:rgba(255, 255, 255, 0.10);
+        --dsw-alias-border-l2:rgba(255, 255, 255, 0.10);
+        --dsw-alias-border-l3:rgba(255, 255, 255, 0.18);
+        --dsw-alias-border-l4:rgba(255, 255, 255, 0.22);
+        --dsw-alias-interactive-bg-hover:rgba(255, 255, 255, 0.08);
+        --dsw-specific-sidebar-nav-item-active:rgb(67, 69, 74);
+        --dsw-alias-label-primary:rgb(249, 250, 251);
+        --dsw-alias-label-secondary:rgb(207, 211, 214);
+        --dsw-alias-label-tertiary:rgb(173, 178, 184);
+        --dsw-alias-state-business-primary:rgb(85, 150, 255);
+        --dsw-alias-state-warn-primary:rgb(245, 158, 11);
       }
       body{margin:0;padding:16px;font:14px/22px -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
       ${mainCss}
@@ -426,7 +434,7 @@ test('P0 visual contrast & rendering check across light and dark themes (headles
             <button id="pill-select" type="button" class="kode-select-trigger is-pill"><span>今日 Token</span></button>
           </div>
           <div class="kode-digest-row">
-            <div class="kode-segmented kode-digest-choices">
+            <div id="digest-track" class="kode-segmented kode-digest-choices">
               <button id="digest-active" type="button" aria-pressed="true">10m</button>
               <button type="button" aria-pressed="false">15m</button>
             </div>
@@ -477,6 +485,7 @@ test('P0 visual contrast & rendering check across light and dark themes (headles
             const el = document.getElementById(id), s = getComputedStyle(el)
             const bg = parse(s.backgroundColor), fg = parse(s.color)
             return {
+              bg: s.backgroundColor,
               bgAlpha: bg ? bg.a : 0,
               boxShadow: s.boxShadow,
               borderTopWidth: s.borderTopWidth,
@@ -490,6 +499,7 @@ test('P0 visual contrast & rendering check across light and dark themes (headles
             notifTitle: inspect('notif-title'),
             notifDesc: inspect('notif-desc'),
             pillSelect: inspect('pill-select'),
+            digestTrack: inspect('digest-track'),
             digestActive: inspect('digest-active'),
           }
         })()`,
@@ -500,10 +510,12 @@ test('P0 visual contrast & rendering check across light and dark themes (headles
       assert.equal(snap.notifTitle.fontSize, '14px', `${theme}: notification row title is 14px`)
       assert.equal(snap.notifDesc.fontSize, '12px', `${theme}: notification row desc is 12px`)
       assert.ok(snap.notifTitle.contrast >= 4.5, `${theme}: notification title contrast ${snap.notifTitle.contrast} >= 4.5`)
+      assert.ok(snap.notifDesc.contrast >= 4.5, `${theme}: notification description contrast ${snap.notifDesc.contrast} >= 4.5`)
       assert.equal(snap.pillSelect.height, 36, `${theme}: KodeSelect pill trigger is 36px high`)
       assert.equal(snap.pillSelect.borderTopWidth, '0px', `${theme}: KodeSelect pill trigger is borderless`)
       assert.ok(snap.pillSelect.contrast >= 4.5, `${theme}: KodeSelect pill contrast ${snap.pillSelect.contrast} >= 4.5`)
       assert.ok(snap.digestActive.bgAlpha > 0, `${theme}: active digest segmented button has non-transparent fill`)
+      assert.notEqual(snap.digestTrack.bg, snap.digestActive.bg, `${theme}: digest segmented track (${snap.digestTrack.bg}) differs from active pill (${snap.digestActive.bg})`)
       assert.ok(snap.digestActive.contrast >= 4.5, `${theme}: active digest segmented button contrast ${snap.digestActive.contrast} >= 4.5`)
     }
   } finally {

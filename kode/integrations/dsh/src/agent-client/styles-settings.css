@@ -417,7 +417,7 @@ button.kode-mcp-agent[data-status=login][data-failed=true],.kode-mcp-agent[data-
 .kode-general-notifications>.kode-integration-row>span{gap:4px}
 .kode-general-notifications>.kode-integration-row strong{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 8px;font-size:14px;font-weight:400;line-height:22px;color:var(--dsw-alias-label-primary)}
 .kode-settings-page .kode-notification-permission,.kode-general-notifications>.kode-notification-permission{align-items:center;flex-wrap:wrap;gap:8px 24px;font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary)}
-.kode-general-notifications .kode-config-note{font-size:12px;font-weight:400;line-height:18px;color:var(--dsw-alias-label-tertiary);margin:0}
+.kode-general-notifications .kode-config-note{font-size:12px;font-weight:400;line-height:18px;color:var(--dsw-alias-label-secondary);margin:0}
 .kode-notification-tag-wrap{display:inline-flex;align-items:center;vertical-align:middle}
 .kode-general-notifications-error{padding:0 0 12px}
 .kode-general-notifications-error>.kode-error{margin:0}
