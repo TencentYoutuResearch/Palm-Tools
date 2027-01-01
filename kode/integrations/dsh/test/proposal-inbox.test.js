@@ -78,10 +78,10 @@ test('inbox decision deck fits light, dark, and narrow viewports', { skip: !chro
       </script>`)
     const { stdout } = await promisify(execFile)(chrome, [...headlessArgs, '--dump-dom', `--user-data-dir=${dir}`, `file://${page}`], { timeout: 15000 })
     assert.deepEqual(JSON.parse(stdout.match(/<output>(.*?)<\/output>/)?.[1] ?? 'null'), [
-      [true, true, 2, 'rgb(255, 255, 255)', 'rgb(17, 19, 24)'],
-      [true, true, 2, 'rgb(22, 25, 32)', 'rgb(242, 244, 248)'],
-      [true, true, 1, 'rgb(255, 255, 255)', 'rgb(17, 19, 24)'],
-      [true, true, 1, 'rgb(22, 25, 32)', 'rgb(242, 244, 248)'],
+      [true, true, 2, 'rgba(250, 252, 255, 0.84)', 'rgb(17, 19, 24)'],
+      [true, true, 2, 'rgba(18, 22, 34, 0.8)', 'rgb(242, 244, 248)'],
+      [true, true, 1, 'rgba(250, 252, 255, 0.84)', 'rgb(17, 19, 24)'],
+      [true, true, 1, 'rgba(18, 22, 34, 0.8)', 'rgb(242, 244, 248)'],
     ])
   } finally {
     await rm(dir, { recursive: true, force: true })

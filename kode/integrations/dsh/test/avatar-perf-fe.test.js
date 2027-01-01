@@ -632,7 +632,7 @@ test('P0-4: video keeps opacity:1 & filter:none for hardware overlay, static ::a
   // PA cockpit CSS aligns --kode-scene-base with --pa-canvas, keeps backdrop-filter in still/off mode, and downgrades only under [data-kode-scene-motion] / active motion video.
   assert.match(paSource, /\.kode-pa-chat-panel\[data-kode-scene\] \{[\s\S]*?--kode-scene-base: var\(--pa-canvas\);/)
   assert.doesNotMatch(paSource, /--kode-scene-video-opacity/, 'obsolete video opacity variable removed from pa-cockpit.js')
-  assert.match(paSource, /\.kode-pa-chat-panel\[data-kode-scene\] \.kode-pa-composer-shell \{[\s\S]*?backdrop-filter: blur\(10px\);/)
+  assert.match(paSource, /\.kode-pa-chat-panel\[data-kode-scene\] \.kode-pa-composer-shell \{[\s\S]*?backdrop-filter: blur\(28px\) saturate\(180%\);/)
   assert.match(paSource, /\.kode-pa-chat-panel\[data-kode-scene\]\[data-kode-scene-motion\] \.kode-pa-composer-shell,[\s\S]*?backdrop-filter: none;[\s\S]*?-webkit-backdrop-filter: none;/)
   assert.doesNotMatch(paSource, /\.kode-pa-sidebar-card\b/, 'PA sidebar entry reuses Scheme B partner card without frosted glass backdrop-filter')
   assert.match(paSource, /const paHasScene = Boolean\(!incognito && \(paBgImage \|\| paBgVideo\)\)/, 'incognito still hides PA scene')

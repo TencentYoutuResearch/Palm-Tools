@@ -738,7 +738,7 @@ test('P3: ConversationBackground sets data-kode-scene-motion only in active moti
 
   // CSS rules downgrade backdrop-filter ONLY under [data-kode-scene-motion], leaving static rules untouched
   assert.match(stylesSource, /\.kode-goal-panel\{[^}]*backdrop-filter:var\(--dsw-menu-backdrop-filter\)/)
-  assert.match(stylesSource, /\.kode-subagents-panel-head\{[^}]*backdrop-filter:blur\(10px\)/)
+  assert.match(stylesSource, /\.kode-subagents-panel-head\{[^}]*backdrop-filter:none/)
   assert.match(stylesSource, /\.kode-preview \.kode-preview-glass\{[^}]*backdrop-filter:blur\(20px\)/)
   assert.match(stylesSource, /\[data-conversation-content\]\[data-kode-scene\]\[data-kode-scene-motion\] \.kode-goal-panel\{[^}]*backdrop-filter:none;-webkit-backdrop-filter:none\}/)
   assert.match(stylesSource, /\[data-conversation-content\]\[data-kode-scene\]\[data-kode-scene-motion\] \.kode-subagents-panel-head\{[^}]*backdrop-filter:none;-webkit-backdrop-filter:none\}/)

@@ -1843,9 +1843,14 @@
   .kode-pa-alter.kode-pa-tab-inner { max-width: 1160px; font-size: 13px; }
   .kode-pa-alter .kode-pa-tabs { height: 36px; flex-wrap: wrap; }
   .kode-pa-section {
-    margin: 0; min-width: 0; padding: 16px 20px; border: 1px solid var(--pa-border);
-    border-radius: 14px; background: color-mix(in srgb, var(--pa-surface) 82%, transparent);
-    backdrop-filter: blur(16px); overflow-wrap: anywhere;
+    margin: 0; min-width: 0; padding: 16px 20px; border: 1px solid var(--kode-float-border, var(--pa-border));
+    border-radius: 14px; background: var(--kode-l2-card-bg, rgba(255, 255, 255, 0.80));
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.90));
+    backdrop-filter: none; -webkit-backdrop-filter: none; overflow-wrap: anywhere;
+  }
+  body[data-ds-dark-theme] .kode-pa-section {
+    background: var(--kode-l2-card-bg, rgba(20, 24, 36, 0.78));
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.26), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.20));
   }
   .kode-pa-policy { display: grid; grid-template-columns: 1fr minmax(268px, 1.65fr) 1fr; gap: 18px; margin-top: 14px; }
   .kode-pa-policy label { display: grid; align-items: center; gap: 8px; color: var(--pa-ink-2); min-width: 0; }
@@ -2121,19 +2126,60 @@
     -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
   }
   .kode-pa-chat-panel[data-kode-scene] .kode-pa-suggestion-card,
-  .kode-pa-chat-panel[data-kode-scene] .kode-pa-action-card,
-  .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell {
-    background: color-mix(in srgb, var(--pa-surface) 90%, transparent);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-  }
-  .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-suggestion-card,
-  .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-action-card,
-  .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell,
-  .kode-pa-page[data-kode-scene-motion] .kode-pa-section {
-    background: color-mix(in srgb, var(--pa-surface) 95%, transparent);
+  .kode-pa-chat-panel[data-kode-scene] .kode-pa-action-card {
+    background: var(--kode-l2-card-bg, rgba(255, 255, 255, 0.80));
+    border-color: var(--kode-float-border, rgba(15, 23, 42, 0.11));
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.07), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.94));
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
+  }
+  body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene] .kode-pa-suggestion-card,
+  body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene] .kode-pa-action-card {
+    background: var(--kode-l2-card-bg, rgba(20, 24, 36, 0.78));
+    border-color: var(--kode-float-border, rgba(255, 255, 255, 0.14));
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.20));
+  }
+  .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell {
+    background: rgba(255, 255, 255, 0.78);
+    border: 1px solid var(--kode-float-border, rgba(15, 23, 42, 0.10));
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.10), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.94));
+    backdrop-filter: blur(28px) saturate(180%);
+    -webkit-backdrop-filter: blur(28px) saturate(180%);
+  }
+  body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell {
+    background: rgba(20, 24, 36, 0.72);
+    border-color: var(--kode-float-border, rgba(255, 255, 255, 0.16));
+    box-shadow: 0 14px 38px rgba(0, 0, 0, 0.42), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.22));
+  }
+  .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell:focus-within {
+    border-color: rgba(65, 118, 230, 0.46);
+    box-shadow: var(--pa-composer-focus, 0 4px 18px rgba(65, 118, 230, 0.10), 0 0 0 1.5px rgba(65, 118, 230, 0.34)), 0 12px 32px rgba(15, 23, 42, 0.10), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.94));
+  }
+  body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell:focus-within {
+    border-color: rgba(122, 170, 255, 0.52);
+    box-shadow: var(--pa-composer-focus, 0 6px 22px rgba(0, 0, 0, 0.40), 0 0 0 1.5px rgba(122, 170, 255, 0.38)), 0 14px 38px rgba(0, 0, 0, 0.42), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.22));
+  }
+  .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell,
+  body[data-kode-scene-motion] .kode-pa-composer-shell {
+    background: var(--kode-float-composer-motion-bg, rgba(255, 255, 255, 0.92));
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell,
+  body[data-ds-dark-theme][data-kode-scene-motion] .kode-pa-composer-shell {
+    background: var(--kode-float-composer-motion-bg, rgba(20, 24, 36, 0.90));
+  }
+  .kode-pa-page[data-kode-scene-motion] .kode-pa-section,
+  .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-suggestion-card,
+  .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-action-card {
+    background: var(--kode-l2-card-bg, rgba(255, 255, 255, 0.80));
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  body[data-ds-dark-theme] .kode-pa-page[data-kode-scene-motion] .kode-pa-section,
+  body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-suggestion-card,
+  body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-action-card {
+    background: var(--kode-l2-card-bg, rgba(20, 24, 36, 0.78));
   }
   .kode-pa-inbox-toggle {
     display: flex;
@@ -2181,6 +2227,42 @@
     border-radius: 24px 24px 0 0;
     background: color-mix(in srgb, var(--pa-subtle) 78%, transparent);
     backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+  }
+  body[data-kode-scene-motion] .kode-pa-queue-dock,
+  [data-kode-scene-motion] .kode-pa-queue-dock {
+    background: color-mix(in srgb, var(--pa-subtle) 92%, transparent);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .kode-pa-to-bottom {
+    width: 34px;
+    height: 34px;
+    border-radius: 999px;
+    corner-shape: round;
+    display: inline-grid;
+    place-items: center;
+    padding: 0;
+    cursor: pointer;
+    color: var(--dsw-alias-label-primary, var(--pa-ink));
+    background: var(--kode-float-card-bg, rgba(255, 255, 255, 0.78));
+    border: 1px solid var(--kode-float-border, rgba(15, 23, 42, 0.11));
+    box-shadow: var(--kode-float-shadow, 0 10px 28px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.94));
+    backdrop-filter: blur(20px) saturate(180%);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+    transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+  }
+  .kode-pa-to-bottom:hover {
+    background: rgba(255, 255, 255, 0.90);
+    border-color: rgba(15, 23, 42, 0.16);
+  }
+  body[data-ds-dark-theme] .kode-pa-to-bottom {
+    background: var(--kode-float-card-bg, rgba(20, 24, 36, 0.74));
+    border-color: var(--kode-float-border, rgba(255, 255, 255, 0.17));
+  }
+  body[data-ds-dark-theme] .kode-pa-to-bottom:hover {
+    background: rgba(32, 38, 56, 0.86);
+    border-color: rgba(255, 255, 255, 0.26);
   }
   .kode-pa-action-card {border:1px solid var(--pa-incognito-border);border-radius:12px;padding:10px 12px;margin:6px 0;overflow-wrap:anywhere}
   .kode-pa-queue-dock span {flex:1;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
@@ -2189,18 +2271,31 @@
   }
   @media (prefers-reduced-transparency: reduce) {
     .kode-pa-section,
+    body[data-ds-dark-theme] .kode-pa-section,
     .kode-pa-page[data-kode-scene-motion] .kode-pa-section,
+    body[data-ds-dark-theme] .kode-pa-page[data-kode-scene-motion] .kode-pa-section,
     .kode-pa-chat-panel[data-kode-scene] .kode-pa-suggestion-card,
+    body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene] .kode-pa-suggestion-card,
     .kode-pa-chat-panel[data-kode-scene] .kode-pa-action-card,
+    body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene] .kode-pa-action-card,
     .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell,
+    body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell,
+    body[data-kode-scene-motion] .kode-pa-composer-shell,
+    body[data-ds-dark-theme][data-kode-scene-motion] .kode-pa-composer-shell,
     .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-suggestion-card,
+    body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-suggestion-card,
     .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-action-card,
-    .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell {
+    body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-action-card,
+    .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell,
+    body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell {
       background: var(--pa-surface);
+      background-image: none;
       backdrop-filter: none;
       -webkit-backdrop-filter: none;
     }
-    .kode-pa-queue-dock {
+    .kode-pa-queue-dock,
+    body[data-kode-scene-motion] .kode-pa-queue-dock,
+    [data-kode-scene-motion] .kode-pa-queue-dock {
       background: var(--pa-subtle);
       backdrop-filter: none;
       -webkit-backdrop-filter: none;
@@ -2220,19 +2315,32 @@
     }
     .kode-pa-send-btn { border: 1px solid var(--pa-border-strong); }
     .kode-pa-section,
+    body[data-ds-dark-theme] .kode-pa-section,
     .kode-pa-page[data-kode-scene-motion] .kode-pa-section,
+    body[data-ds-dark-theme] .kode-pa-page[data-kode-scene-motion] .kode-pa-section,
     .kode-pa-chat-panel[data-kode-scene] .kode-pa-suggestion-card,
+    body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene] .kode-pa-suggestion-card,
     .kode-pa-chat-panel[data-kode-scene] .kode-pa-action-card,
+    body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene] .kode-pa-action-card,
     .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell,
+    body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell,
+    body[data-kode-scene-motion] .kode-pa-composer-shell,
+    body[data-ds-dark-theme][data-kode-scene-motion] .kode-pa-composer-shell,
     .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-suggestion-card,
+    body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-suggestion-card,
     .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-action-card,
-    .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell {
+    body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-action-card,
+    .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell,
+    body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell {
       background: var(--pa-surface);
+      background-image: none;
       border: 1px solid var(--pa-border);
       backdrop-filter: none;
       -webkit-backdrop-filter: none;
     }
-    .kode-pa-queue-dock {
+    .kode-pa-queue-dock,
+    body[data-kode-scene-motion] .kode-pa-queue-dock,
+    [data-kode-scene-motion] .kode-pa-queue-dock {
       background: var(--pa-subtle);
       border: 1px solid var(--pa-border);
       border-bottom: 0;

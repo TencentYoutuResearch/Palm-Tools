@@ -424,7 +424,8 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
         leftPos: getComputedStyle(left).backgroundPosition,
         toolsPos: getComputedStyle(document.getElementById('pg-tools'), '::before').backgroundPosition,
         spPos: getComputedStyle(document.getElementById('sp')).backgroundPosition,
-        cardPos: getComputedStyle(document.getElementById('composer-card')).backgroundPosition,
+        cardPos: getComputedStyle(document.getElementById('composer-card'), '::before').backgroundPosition,
+        cardHostBlur: getComputedStyle(document.getElementById('composer-card')).backdropFilter,
       });
       const at236 = read();
       frame.style.setProperty('--kode-float-sidebar-expanded-width', '340px');
@@ -443,7 +444,8 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
     assert.equal(dragCheck.at236.leftPos, '0px 0px, -256px -8px', 'topbar left island anchors purely via --kode-float-topbar-left (-256px)')
     assert.equal(dragCheck.at340.leftPos, '0px 0px, -360px -8px', 'dragging sidebar updates topbar left island pure-CSS anchor (-360px)')
     assert.match(dragCheck.at236.spPos, /-\d+px -\d+px/, 'session panel syncs local --kode-gp-x / --kode-gp-y')
-    assert.match(dragCheck.at236.cardPos, /-\d+px -\d+px/, 'composer card syncs local --kode-gp-x / --kode-gp-y')
+    assert.match(dragCheck.at236.cardPos, /-\d+px -\d+px/, 'composer card ::before syncs local --kode-gp-x / --kode-gp-y')
+    assert.equal(dragCheck.at236.cardHostBlur, 'none', 'composer card host avoids Backdrop Root')
 
     // 2. Pixel check under dark & light motion snapshot: wallpaper color carries into sidebar (magenta) & session panel (cyan) with ZERO stripe ghosting!
     for (const theme of ['dark', 'light']) {
@@ -471,7 +473,7 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
         })()`)
         await new Promise(r => setTimeout(r, 220))
         const st = await ev(`(() => {
-          const g = id => { const cs = getComputedStyle(document.getElementById(id)); return { bg: cs.backgroundColor, color: cs.color, blur: cs.backdropFilter, radius: cs.borderRadius, z: cs.zIndex }; };
+          const g = id => { const cs = getComputedStyle(document.getElementById(id)); return { bg: cs.backgroundColor, bgImg: cs.backgroundImage, color: cs.color, blur: cs.backdropFilter, radius: cs.borderRadius, z: cs.zIndex }; };
           return {
             saPanel: g('sa-panel'), saPill: g('sa-pill'), saAura: g('sa-aura'), saContent: g('sa-pill-content'),
             msg: g('inline-msg'), relay: g('inline-relay'), receipt: g('inline-receipt'), chip: g('inline-chip'),
@@ -495,8 +497,8 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
           assert.equal(st.msg.blur, 'none', `${theme} motion: internal message disables blur`)
           assert.equal(st.relay.blur, 'none', `${theme} motion: relay card disables blur`)
           assert.equal(st.perm.blur, 'none', `${theme} motion: permission card disables blur`)
-          assert.ok(Math.abs(parseCssColor(st.saPanel.bg).a - (theme === 'dark' ? 0.93 : 0.95)) <= 0.02, `${theme} motion: subagents panel 93%/95%`)
-          assert.ok(Math.abs(parseCssColor(st.saPill.bg).a - (theme === 'dark' ? 0.82 : 0.86)) <= 0.02, `${theme} motion: subagents pill 82%/86%`)
+          assert.match(st.saPanel.bgImg, /blob:/, `${theme} motion snapshot: subagents panel uses pre-blurred snapshot slice`)
+          assert.match(st.saPill.bgImg, /blob:/, `${theme} motion snapshot: subagents pill uses pre-blurred snapshot slice`)
           assert.ok(Math.abs(parseCssColor(st.msg.bg).a - (theme === 'dark' ? 0.80 : 0.84)) <= 0.02, `${theme} motion: internal message 80%/84%`)
           assert.ok(Math.abs(parseCssColor(st.receipt.bg).a - (theme === 'dark' ? 0.78 : 0.82)) <= 0.02, `${theme} motion: micro receipt 78%/82%`)
           assert.ok(Math.abs(parseCssColor(st.perm.bg).a - (theme === 'dark' ? 0.84 : 0.88)) <= 0.02, `${theme} motion: permission card 84%/88%`)
@@ -521,7 +523,7 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
       const a11y = await ev(`(() => {
         const sb = getComputedStyle(document.getElementById('sb-col'), '::before');
         const sp = getComputedStyle(document.getElementById('sp'));
-        const card = getComputedStyle(document.getElementById('composer-card'));
+        const card = getComputedStyle(document.getElementById('composer-card'), '::before');
         const msg = getComputedStyle(document.getElementById('inline-msg'));
         const saPanel = getComputedStyle(document.getElementById('sa-panel'));
         return { sbImg: sb.backgroundImage, spImg: sp.backgroundImage, cardImg: card.backgroundImage, spA: sp.backgroundColor, msgA: msg.backgroundColor, saA: saPanel.backgroundColor, spBorderW: parseFloat(sp.borderTopWidth) };

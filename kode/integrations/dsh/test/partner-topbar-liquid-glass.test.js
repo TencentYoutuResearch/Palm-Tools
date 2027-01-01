@@ -344,7 +344,7 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.match(css, /--kode-float-blur:blur\(26px\) saturate\(180%\);/, 'U1 defines unified blur(26px) saturate(180%) token')
   assert.match(css, /--kode-float-card-blur:blur\(28px\) saturate\(190%\);/, 'Bug #3 defines unified 28px/190% card & sidebar glass blur token')
   assert.match(css, /aside\[data-session-panel\],[\s\S]*?\[data-chat-aside\] \[data-session-panel\]\{[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:var\(--kode-float-card-blur/, 'Bug #3 upgrades aside[data-session-panel] to 16px unified frosted glass beating upstream .panel')
-  assert.match(css, /div\[data-menu-material\]\{[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:var\(--kode-float-card-blur/, 'Bug #3 upgrades dropdown/⋯ div[data-menu-material] to 16px unified frosted glass')
+  assert.match(css, /div\[data-menu-material\]\{[^}]*--dsw-menu-backdrop-filter:var\(--kode-float-card-blur[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:none;/, 'Bug #3 upgrades dropdown/⋯ div[data-menu-material] to 16px unified frosted glass while keeping host non-Backdrop-Root for submenus')
   assert.match(css, /\.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#9a4d00;/, 'light awaiting status uses #9A4D00 (>= 4.5:1)')
   assert.match(css, /body\[data-ds-dark-theme\] \.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#f5b942;/, 'dark awaiting status uses #F5B942')
   assert.match(css, /body\[data-kode-scene-motion\][^{]*\.kode-pg-island:not\(\.kode-pg-tools\)[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter on islands via O(1) body[data-kode-scene-motion]')
@@ -1111,7 +1111,7 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
   assert.ok(settingsMainRule.includes('overflow:auto'), 'extracts real .kode-settings-main overflow:auto rule')
   assert.ok(botSettingsRules.includes('.kode-bot-settings-topbar{'), 'extracts real .kode-bot-settings-topbar sticky rule')
   assert.ok(goalPanelRule.includes('backdrop-filter:var(--dsw-menu-backdrop-filter)'), 'extracts real .kode-goal-panel backdrop-filter rule')
-  assert.ok(subagentsHeadRule.includes('backdrop-filter:blur(10px)'), 'extracts real .kode-subagents-panel-head backdrop-filter rule')
+  assert.ok(subagentsHeadRule.includes('backdrop-filter:none'), 'extracts real .kode-subagents-panel-head L2 zero-blur transparent header rule')
 
   const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-pg-f123-tabs-' })
   let ws
@@ -1239,7 +1239,7 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
           </div>\`;
         const composerSeatHtml = dockGlass ? \`
           <div data-composer-seat="">
-            <div class="kode-subagents-panel-head" style="background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 68%,transparent)"><span>Subagents</span></div>
+            <div class="kode-subagents-panel"><div class="kode-subagents-panel-head"><span>Subagents</span></div></div>
             <div class="kode-goal-panel"><span>Goal objective</span></div>
           </div>\` : '';
         document.getElementById('mount').innerHTML = \`
@@ -1443,7 +1443,7 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
     assert.equal(staticChatStriped0.scrollMask, 'none', 'P2 static chat: [data-conversation-scroll] drops mask-image so it is never a backdrop root')
     assert.match(staticChatStriped0.contentAfterMask, /linear-gradient\(/, 'P2 static chat: sibling [data-conversation-content]::after applies top wallpaper fade veil')
     assert.match(staticChatStriped0.goalPanelBackdrop, /blur\(/, 'P2 static chat: .kode-goal-panel keeps live backdrop-filter blur')
-    assert.match(staticChatStriped0.subagentsHeadBackdrop, /blur\(10px\)/, 'P2 static chat: .kode-subagents-panel-head keeps live backdrop-filter: blur(10px)')
+    assert.equal(staticChatStriped0.subagentsHeadBackdrop, 'none', 'P2 static chat: .kode-subagents-panel-head drops duplicate blur so parent .kode-subagents-panel blurs once without double-alpha bar')
     const staticChatStriped0Png = await capturePng()
     const chatRawStripeVar = scanlineRedVariance(staticChatStriped0Png, 280, 400, 120)
     const goalBlurVar0 = scanlineRedVariance(staticChatStriped0Png, Math.round(staticChatStriped0.goalPanel.left + 160), Math.round(staticChatStriped0.goalPanel.left + 280), Math.round(staticChatStriped0.goalPanel.top + 18))
@@ -1935,10 +1935,11 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
         const sp = getComputedStyle(document.getElementById('session-panel'));
         const sb = getComputedStyle(document.getElementById('sidebar-col'), '::before');
         const mm = getComputedStyle(document.getElementById('menu-surface'));
+        const mmBefore = getComputedStyle(document.getElementById('menu-surface'), '::before');
         return {
           spBg: sp.backgroundColor, spBlur: sp.backdropFilter, spRadius: sp.borderRadius,
           sbBg: sb.backgroundColor, sbBlur: sb.backdropFilter,
-          mmBg: mm.backgroundColor, mmBlur: mm.backdropFilter,
+          mmBg: mm.backgroundColor, mmBlur: mm.backdropFilter, mmBeforeBlur: mmBefore.backdropFilter,
           spRect: document.getElementById('session-panel').getBoundingClientRect().toJSON(),
           sbRect: document.getElementById('sidebar-col').getBoundingClientRect().toJSON(),
         };
@@ -1946,7 +1947,8 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
       const expectedAlpha = theme === 'dark' ? 0.68 : 0.74
       assert.match(staticGlass.spBlur, /blur\(28px\)/, `Bug #3 (${theme}): aside[data-session-panel] beats late upstream .panel with blur(28px)`)
       assert.match(staticGlass.sbBlur, /blur\(28px\)/, `Bug #3 (${theme}): floating sidebar shares blur(28px)`)
-      assert.match(staticGlass.mmBlur, /blur\(28px\)/, `Bug #3 (${theme}): div[data-menu-material] beats late upstream .surface with blur(28px)`)
+      assert.equal(staticGlass.mmBlur, 'none', `Bug #3 (${theme}): div[data-menu-material] host keeps backdrop-filter:none so submenus are never clipped`)
+      assert.match(staticGlass.mmBeforeBlur, /blur\(28px\)/, `Bug #3 (${theme}): div[data-menu-material] .material/::before applies blur(28px)`)
       assert.ok(Math.abs(parseCssColor(staticGlass.spBg).a - expectedAlpha) <= 0.02, `Bug #3 (${theme}): session panel alpha=${expectedAlpha} (got ${staticGlass.spBg})`)
       assert.ok(Math.abs(parseCssColor(staticGlass.sbBg).a - expectedAlpha) <= 0.02, `Bug #3 (${theme}): sidebar glass alpha matches session panel ${expectedAlpha} (got ${staticGlass.sbBg})`)
       assert.equal(staticGlass.spBg, staticGlass.sbBg, `Bug #3 (${theme}): session panel & sidebar share exact same glass background token`)
@@ -2065,13 +2067,15 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
             for (const anim of document.getAnimations()) { if ('transitionProperty' in anim) anim.finish(); }
             const seatCs = getComputedStyle(document.getElementById('composer-seat'));
             const cardCs = getComputedStyle(document.getElementById('composer-card'));
+            const cardBeforeCs = getComputedStyle(document.getElementById('composer-card'), '::before');
             const contentBg = getComputedStyle(c).backgroundImage;
             const videoAfterBg = getComputedStyle(v, '::after').backgroundImage;
             return {
               seatBgImg: seatCs.backgroundImage,
               seatBgColor: seatCs.backgroundColor,
-              cardBg: cardCs.backgroundColor,
-              cardBlur: cardCs.backdropFilter,
+              cardHostBlur: cardCs.backdropFilter,
+              cardBg: cardBeforeCs.backgroundColor,
+              cardBlur: cardBeforeCs.backdropFilter,
               cardRadius: cardCs.borderRadius,
               contentBg,
               videoAfterBg,
@@ -2081,6 +2085,7 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
           assert.equal(seatSnap.seatBgImg, 'none', `${tag}: [data-composer-seat] has backgroundImage=none (beats late upstream 0,3,0 gradient)`)
           assert.equal(seatSnap.seatBgColor, 'rgba(0, 0, 0, 0)', `${tag}: [data-composer-seat] has fully transparent backgroundColor`)
           assert.equal(seatSnap.cardRadius, '28px', `${tag}: composer card preserves native 28px border-radius`)
+          assert.equal(seatSnap.cardHostBlur, 'none', `${tag}: composer card host avoids Backdrop Root for upward menus`)
           if (!motion) {
             assert.match(seatSnap.cardBlur, /blur\(28px\)/, `${tag}: static composer card uses blur(28px) glass`)
             const expectedCardAlpha = theme === 'dark' ? 0.72 : 0.78

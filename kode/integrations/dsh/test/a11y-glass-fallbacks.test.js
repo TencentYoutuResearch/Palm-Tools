@@ -105,7 +105,7 @@ test('compiled DSH stylesheets include prefers-reduced-transparency and prefers-
   )
   assert.match(
     builtAgentClient,
-    /\[data-conversation-content\]\[data-kode-scene\]\[data-kode-scene-motion\]\s*\.kode-subagents-panel-head\{[^}]*96%,transparent\)[^}]*backdrop-filter:none/,
+    /\[data-conversation-content\]\[data-kode-scene\]\[data-kode-scene-motion\]\s*\.kode-subagents-panel-head\{[^}]*rgba\(255,255,255,\.18\)[^}]*backdrop-filter:none/,
   )
   assert.match(
     builtAgentClient,
@@ -117,7 +117,7 @@ test('compiled DSH stylesheets include prefers-reduced-transparency and prefers-
   )
   assert.match(
     builtAgentClient,
-    /\.kode-pa-page\[data-kode-scene-motion\]\s*\.kode-pa-section\s*\{[\s\S]*?95%,\s*transparent\)/,
+    /\.kode-pa-page\[data-kode-scene-motion\]\s*\.kode-pa-section[\s\S]*?backdrop-filter:\s*none/,
   )
 })
 
@@ -505,6 +505,7 @@ test('headless Chrome Emulation.setEmulatedMedia disables blur/translucent glass
       function read(id) {
         const el = document.getElementById(id)
         const cs = getComputedStyle(el)
+        const beforeCs = id === 'menu-surface' ? getComputedStyle(el, '::before') : null
         const bg = parseRgba(cs.backgroundColor)
         const fg = parseRgba(cs.color)
         const ebg = effectiveBg(el)
@@ -515,6 +516,7 @@ test('headless Chrome Emulation.setEmulatedMedia disables blur/translucent glass
         return {
           backdropFilter: cs.backdropFilter,
           webkitBackdropFilter: cs.webkitBackdropFilter || 'none',
+          beforeBackdropFilter: beforeCs ? beforeCs.backdropFilter : 'none',
           backgroundColor: cs.backgroundColor,
           bgAlpha: bg ? bg.a : 0,
           bgLum: bg ? luminance(bg) : 0,
@@ -550,10 +552,11 @@ test('headless Chrome Emulation.setEmulatedMedia disables blur/translucent glass
     })()`)
 
     const blurGlassIds = [
-      'menu-surface', 'preview-glass', 'subagents-head', 'goal-panel', 'bot-topbar',
-      'mem-batch-bar', 'bot-badge', 'pending-badge', 'settings-mask', 'pa-section',
-      'pa-composer', 'pa-queue-dock', 'inbox-top', 'setup-window', 'island-hud', 'chat-stat-panel',
+      'preview-glass', 'goal-panel', 'bot-topbar',
+      'mem-batch-bar', 'bot-badge', 'pending-badge', 'settings-mask',
+      'pa-composer', 'pa-queue-dock', 'setup-window', 'island-hud', 'chat-stat-panel',
     ]
+    const l2ZeroBlurIds = ['subagents-head', 'pa-section', 'inbox-top']
     const opaqueGlassIds = [
       'menu-surface', 'preview-glass', 'subagents-head', 'goal-panel', 'bot-topbar',
       'bot-topbar-banner', 'mem-batch-bar', 'bot-badge', 'pending-badge', 'bot-pin',
@@ -561,7 +564,8 @@ test('headless Chrome Emulation.setEmulatedMedia disables blur/translucent glass
       'setup-footer', 'token-info-btn', 'island-hud', 'chat-stat-panel',
     ]
 
-    // 1. Baseline (no-preference): normal blur is active, and [data-kode-scene-motion] 94-96% degradation works untouched.
+    // 1. Baseline (no-preference): normal blur is active (on ::before/.material for menu-surface so host is not a Backdrop Root),
+    //    L2 surfaces keep zero blur, and [data-kode-scene-motion] disables live blur.
     await cdp('Emulation.setEmulatedMedia', {
       features: [
         { name: 'prefers-reduced-transparency', value: 'no-preference' },
@@ -572,18 +576,26 @@ test('headless Chrome Emulation.setEmulatedMedia disables blur/translucent glass
     const baseline = await inspectSurface()
     assert.equal(baseline.reducedTransparency, false)
     assert.equal(baseline.moreContrast, false)
+    assert.equal(baseline.nodes['menu-surface'].backdropFilter, 'none', 'baseline menu-surface host avoids Backdrop Root')
+    assert.notEqual(baseline.nodes['menu-surface'].beforeBackdropFilter, 'none', 'baseline menu-surface ::before/.material keeps normal backdrop-filter')
     for (const id of blurGlassIds) {
       assert.notEqual(baseline.nodes[id].backdropFilter, 'none', `baseline ${id} should keep normal backdrop-filter`)
+    }
+    for (const id of l2ZeroBlurIds) {
+      assert.equal(baseline.nodes[id].backdropFilter, 'none', `baseline L2 ${id} keeps zero backdrop-filter`)
     }
 
     await setThemeAndMotion(false, true)
     const motionBaseline = await inspectSurface()
-    for (const id of ['goal-panel', 'subagents-head', 'preview-glass', 'bot-topbar', 'pa-section', 'pa-composer']) {
+    for (const id of ['goal-panel', 'preview-glass', 'bot-topbar', 'pa-composer', 'pa-queue-dock', 'setup-window']) {
       assert.equal(motionBaseline.nodes[id].backdropFilter, 'none', `motion scene ${id} disables blur`)
       assert.ok(
-        motionBaseline.nodes[id].bgAlpha >= 0.93 && motionBaseline.nodes[id].bgAlpha <= 0.97,
-        `motion scene ${id} preserves 94-96% translucent fill (got alpha=${motionBaseline.nodes[id].bgAlpha})`,
+        motionBaseline.nodes[id].bgAlpha >= 0.88 && motionBaseline.nodes[id].bgAlpha <= 0.97,
+        `motion scene ${id} preserves 90-96% translucent fill (got alpha=${motionBaseline.nodes[id].bgAlpha})`,
       )
+    }
+    for (const id of l2ZeroBlurIds) {
+      assert.equal(motionBaseline.nodes[id].backdropFilter, 'none', `motion scene L2 ${id} keeps zero blur`)
     }
 
     // 2. prefers-reduced-transparency: reduce across Light & Dark themes (both without and with motion scene).
