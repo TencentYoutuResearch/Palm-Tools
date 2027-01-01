@@ -1783,11 +1783,182 @@
     }
     return true
   }
+  function collectPanelBotHomeRootIds(byId, botHomes) {
+    if (!byId || typeof byId !== 'object' || !Array.isArray(botHomes) || !botHomes.length) return []
+    const cache = collectPanelBotHomeRootIds._cache ??= new WeakMap()
+    let index = cache.get(byId)
+    if (!index) {
+      const roots = []
+      for (const [id, row] of Object.entries(byId)) {
+        if (!row || row.parentSessionId) continue
+        const cwd = typeof row.cwd === 'string' ? row.cwd.replace(/\/+$/, '') : ''
+        if (cwd) roots.push([id, cwd])
+      }
+      index = { roots, byHome: new Map() }
+      cache.set(byId, index)
+    }
+    const out = []
+    for (let hIdx = 0; hIdx < botHomes.length; hIdx++) {
+      const raw = botHomes[hIdx]
+      const home = typeof raw === 'string' ? raw.replace(/\/+$/, '') : ''
+      if (!home) continue
+      let matched = index.byHome.get(home)
+      if (!matched) {
+        const prefix = `${home}/`
+        matched = []
+        for (let i = 0; i < index.roots.length; i++) {
+          const [id, cwd] = index.roots[i]
+          if (cwd === home || cwd.startsWith(prefix)) matched.push(id)
+        }
+        index.byHome.set(home, matched)
+      }
+      for (let i = 0; i < matched.length; i++) out.push(matched[i])
+    }
+    return out
+  }
+  function collectPanelDescendantIds(byId, seedIds, links) {
+    const visited = new Set()
+    const queue = []
+    if (Array.isArray(seedIds)) {
+      for (let i = 0; i < seedIds.length; i++) {
+        const id = seedIds[i]
+        if (!id) continue
+        const key = String(id)
+        if (!visited.has(key)) {
+          visited.add(key)
+          queue.push(id)
+        }
+      }
+    }
+    if (!queue.length) return []
+    let treeByParent = null
+    if (Array.isArray(links) && links.length) {
+      const treeCache = collectPanelDescendantIds._treeCache ??= new WeakMap()
+      treeByParent = treeCache.get(links)
+      if (!treeByParent) {
+        treeByParent = new Map()
+        for (let i = 0; i < links.length; i++) {
+          const link = links[i]
+          if (!link?.parent || !link.child || link.archived || String(link.parent) === String(link.child)) continue
+          const pKey = String(link.parent)
+          let bucket = treeByParent.get(pKey)
+          if (!bucket) { bucket = []; treeByParent.set(pKey, bucket) }
+          bucket.push(link.child)
+        }
+        treeCache.set(links, treeByParent)
+      }
+    }
+    let catalogByParent = null
+    if (byId && typeof byId === 'object') {
+      const catalogCache = collectPanelDescendantIds._catalogCache ??= new WeakMap()
+      catalogByParent = catalogCache.get(byId)
+      if (!catalogByParent) {
+        catalogByParent = new Map()
+        for (const [id, row] of Object.entries(byId)) {
+          const parent = row?.parentSessionId ?? row?.parentId
+          if (parent == null || parent === '' || String(parent) === String(id)) continue
+          const pKey = String(parent)
+          let bucket = catalogByParent.get(pKey)
+          if (!bucket) { bucket = []; catalogByParent.set(pKey, bucket) }
+          bucket.push(id)
+        }
+        catalogCache.set(byId, catalogByParent)
+      }
+    }
+    const out = [...queue]
+    for (let qIdx = 0; qIdx < queue.length; qIdx++) {
+      const pKey = String(queue[qIdx])
+      const treeChildren = treeByParent?.get(pKey)
+      if (treeChildren) {
+        for (let i = 0; i < treeChildren.length; i++) {
+          const child = treeChildren[i]
+          const cKey = String(child)
+          if (!visited.has(cKey)) {
+            visited.add(cKey)
+            queue.push(child)
+            out.push(child)
+          }
+        }
+      }
+      const catalogChildren = catalogByParent?.get(pKey)
+      if (catalogChildren) {
+        for (let i = 0; i < catalogChildren.length; i++) {
+          const child = catalogChildren[i]
+          const cKey = String(child)
+          if (!visited.has(cKey)) {
+            visited.add(cKey)
+            queue.push(child)
+            out.push(child)
+          }
+        }
+      }
+    }
+    return out
+  }
   function selectPanelCatalogIds(byId, ids, options) {
     if (!byId || typeof byId !== 'object') return EMPTY_SESSION_CATALOG_BY_ID
     const wanted = new Set()
+    const descendantSeeds = []
     if (Array.isArray(ids)) {
-      for (let i = 0; i < ids.length; i++) if (ids[i]) wanted.add(ids[i])
+      for (let i = 0; i < ids.length; i++) {
+        if (ids[i]) {
+          wanted.add(ids[i])
+          if (options?.recursiveDescendants) descendantSeeds.push(ids[i])
+        }
+      }
+    }
+    if (Array.isArray(options?.ancestryIds) && options.ancestryIds.length) {
+      let parentByChild = null
+      const treeLinks = options.links
+      if (Array.isArray(treeLinks) && treeLinks.length) {
+        const treeCache = selectPanelCatalogIds._parentCache ??= new WeakMap()
+        parentByChild = treeCache.get(treeLinks)
+        if (!parentByChild) {
+          parentByChild = new Map()
+          for (let i = 0; i < treeLinks.length; i++) {
+            const link = treeLinks[i]
+            if (link?.child && link.parent && link.parent !== link.child && !parentByChild.has(link.child)) {
+              parentByChild.set(link.child, link.parent)
+            }
+          }
+          treeCache.set(treeLinks, parentByChild)
+        }
+      }
+      for (let i = 0; i < options.ancestryIds.length; i++) {
+        let cursor = options.ancestryIds[i]
+        const chainSeen = new Set()
+        for (let depth = 0; cursor && !chainSeen.has(cursor) && depth < 24; depth++) {
+          chainSeen.add(cursor)
+          wanted.add(cursor)
+          const row = byId[cursor]
+          cursor = parentByChild?.get(cursor) ?? row?.parentSessionId ?? row?.parentId ?? undefined
+        }
+      }
+    }
+    const rawHomes = Array.isArray(options?.botHomes)
+      ? options.botHomes
+      : (typeof options?.botHome === 'string' && options.botHome ? [options.botHome] : null)
+    if (rawHomes?.length) {
+      const homeRootIds = collectPanelBotHomeRootIds(byId, rawHomes)
+      for (let i = 0; i < homeRootIds.length; i++) {
+        wanted.add(homeRootIds[i])
+        if (options?.recursiveDescendants || Array.isArray(options?.descendantRoots)) {
+          descendantSeeds.push(homeRootIds[i])
+        }
+      }
+    }
+    if (Array.isArray(options?.descendantRoots)) {
+      for (let i = 0; i < options.descendantRoots.length; i++) {
+        const rootId = options.descendantRoots[i]
+        if (rootId) {
+          wanted.add(rootId)
+          descendantSeeds.push(rootId)
+        }
+      }
+    }
+    if (descendantSeeds.length && (options?.recursiveDescendants || Array.isArray(options?.descendantRoots))) {
+      const allDescendants = collectPanelDescendantIds(byId, descendantSeeds, options?.links)
+      for (let i = 0; i < allDescendants.length; i++) wanted.add(allDescendants[i])
     }
     if (options?.includePa) {
       for (const paId of collectPaTaggedCatalogIds(byId)) wanted.add(paId)
@@ -1899,21 +2070,43 @@
     const statuses = useSessionStatuses()
     const links = useSessionTreeLinks()
     const parentTreeLink = (links ?? []).find(row => row?.child === sessionId && row.parent && row.parent !== sessionId)
-    const candidateBot = host === 'local' && typeof botOfSession === 'function' ? botOfSession(roster, sessionId) : undefined
-    const candidateParentId = parentTreeLink?.parent ?? candidateBot?.main_session_id ?? null
-    const parentWatchIds = [sessionId]
-    if (candidateParentId) {
-      parentWatchIds.push(candidateParentId)
-      for (const link of links ?? []) {
-        if (link?.child && !link.archived && String(link.parent) === String(candidateParentId)) {
-          parentWatchIds.push(link.child)
-        }
-      }
-      for (const s of candidateBot?.sessions ?? []) if (s?.id) parentWatchIds.push(s.id)
-    }
     const byId = typeof selectPanelCatalogIds === 'function'
       ? useSessionCatalog(
-        catalog => selectPanelCatalogIds(catalog, parentWatchIds),
+        catalog => {
+          const candidateBot = host === 'local' && typeof botOfSession === 'function'
+            ? botOfSession(roster, sessionId, catalog, links)
+            : undefined
+          const candidateIsPartnerMain = Boolean(
+            candidateBot && candidateBot.main_session_id != null && String(candidateBot.main_session_id) === String(sessionId),
+          )
+          const candidateParentId = candidateIsPartnerMain
+            ? null
+            : (parentTreeLink?.parent ?? (candidateBot?.main_session_id && String(candidateBot.main_session_id) !== String(sessionId) ? candidateBot.main_session_id : null))
+          if (!candidateParentId) {
+            return selectPanelCatalogIds(catalog, sessionId ? [sessionId] : [], {
+              ancestryIds: sessionId ? [sessionId] : [],
+              links,
+            })
+          }
+          const parentBot = host === 'local' && typeof botOfSession === 'function'
+            ? (botOfSession(roster, candidateParentId, catalog, links) ?? candidateBot)
+            : candidateBot
+          const parentIsPartnerMain = Boolean(
+            parentBot && parentBot.main_session_id != null && String(parentBot.main_session_id) === String(candidateParentId),
+          )
+          const descendantRoots = [candidateParentId]
+          const botHomes = []
+          if (parentIsPartnerMain && parentBot) {
+            for (const s of parentBot.sessions ?? []) if (s?.id) descendantRoots.push(s.id)
+            if (typeof parentBot.home === 'string' && parentBot.home) botHomes.push(parentBot.home)
+          }
+          return selectPanelCatalogIds(catalog, sessionId ? [sessionId, candidateParentId] : [candidateParentId], {
+            ancestryIds: sessionId ? [sessionId] : [],
+            descendantRoots,
+            botHomes,
+            links,
+          })
+        },
         samePanelCatalogSlice,
       )
       : useSessionCatalog()
@@ -1921,7 +2114,7 @@
     const paSummary = typeof usePaSummary === 'function' ? usePaSummary() : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary((host ?? 'local') === 'local') : null
     if (host !== 'local') return null
-    const bot = typeof botOfSession === 'function' ? botOfSession(roster, sessionId) : undefined
+    const bot = typeof botOfSession === 'function' ? botOfSession(roster, sessionId, byId, links) : undefined
     const isPartnerMain = Boolean(bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId))
     const parentInfo = typeof resolveChildParentSession === 'function'
       ? resolveChildParentSession({
@@ -1964,13 +2157,20 @@
       })()
     let parentReported
     if (parentInfo.isPartnerMain && parentInfo.bot) {
-      const botIds = typeof botLinkedSessionIds === 'function'
+      const baseBotIds = typeof botLinkedSessionIds === 'function'
         ? botLinkedSessionIds(parentInfo.bot, byId, links)
         : [...new Set([parentInfo.id, ...(parentInfo.bot.sessions ?? []).map(row => row?.id), ...(links ?? []).filter(row => String(row?.parent) === String(parentInfo.id) && !row?.archived).map(row => row.child)].filter(Boolean))]
+      const botIds = typeof collectPanelDescendantIds === 'function'
+        ? collectPanelDescendantIds(byId, baseBotIds, links)
+        : baseBotIds
       if (botIds.some(id => String(id) !== String(parentInfo.id) && isWorking(id))) parentReported = 'delegating'
-    } else if (typeof sessionHasWorkingDescendant === 'function'
-      ? sessionHasWorkingDescendant(parentInfo.id, statuses, byId, links, dirSessions)
-      : (links ?? []).some(row => String(row?.parent) === String(parentInfo.id) && row?.child && row.child !== row.parent && !row.archived && isWorking(row.child))) {
+    } else if (
+      (typeof sessionHasWorkingDescendant === 'function'
+        ? sessionHasWorkingDescendant(parentInfo.id, statuses, byId, links, dirSessions)
+        : (links ?? []).some(row => String(row?.parent) === String(parentInfo.id) && row?.child && row.child !== row.parent && !row.archived && isWorking(row.child)))
+      || (typeof collectPanelDescendantIds === 'function'
+        && collectPanelDescendantIds(byId, [parentInfo.id], links).some(id => String(id) !== String(parentInfo.id) && isWorking(id)))
+    ) {
       parentReported = 'delegating'
     }
     const state = panelAvatarState(parentReported, { pending: status?.pendingInteraction, running: status?.running ?? byId?.[parentInfo.id]?.running ?? dirRow?.running, unread: status?.completionUnread })

@@ -543,8 +543,10 @@ test('client loadAvatarLibrary coalesces in-flight force calls, bounds image pre
   // 2. artworkMediaUrl + bounded concurrency pre-decode queue + smooth old-image retention in AgentAvatar.
   const states = []
   const effects = []
+  const refs = []
   let sIdx = 0
   let eIdx = 0
+  let rIdx = 0
   const sameDeps = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
   const hooks = {
     useState(initial) {
@@ -560,7 +562,12 @@ test('client loadAvatarLibrary coalesces in-flight force calls, bounds image pre
         effects[idx] = { deps, cleanup: fn() }
       }
     },
-    reset() { sIdx = 0; eIdx = 0 },
+    useRef(initial) {
+      const idx = rIdx++
+      if (!(idx in refs)) refs[idx] = { current: initial }
+      return refs[idx]
+    },
+    reset() { sIdx = 0; eIdx = 0; rIdx = 0 },
   }
 
   let activeLoads = 0
@@ -592,7 +599,7 @@ test('client loadAvatarLibrary coalesces in-flight force calls, bounds image pre
   const uiScope = {
     URL,
     Image: MockImage,
-    React: { useRef: initial => ({ current: initial }) },
+    React: { useRef: hooks.useRef },
     h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
     useState: hooks.useState,
     useEffect: hooks.useEffect,
@@ -659,8 +666,8 @@ test('client loadAvatarLibrary coalesces in-flight force calls, bounds image pre
     observe(target) { assert.equal(target, element) }
     unobserve(target) { unobserved = target }
   }
-  uiScope.React.useRef = () => ({ current: element })
-  states.length = effects.length = 0
+  states.length = effects.length = refs.length = 0
+  refs[0] = { current: element }
   hooks.reset()
   const immediateSmallImg = uiScope.AgentAvatar({ profile: { avatar: { id: 'gallery/alpha', url: urlA } } }).children[0].children[0]
   assert.equal(immediateSmallImg.props.src, urlA, 'small static avatar renders frame 0 immediately without IntersectionObserver gate')
@@ -675,7 +682,8 @@ test('client loadAvatarLibrary coalesces in-flight force calls, bounds image pre
     loaded: true,
     error: '',
   })
-  states.length = effects.length = 0
+  states.length = effects.length = refs.length = 0
+  refs[0] = { current: element }
   const render = () => {
     hooks.reset()
     return uiScope.AgentAvatar({ profile: { avatar: { id: 'gallery/alpha', url: urlA } }, size: 48, preview: true }).children[0].children[0]

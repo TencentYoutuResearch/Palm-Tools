@@ -638,11 +638,23 @@
     const url = resolveTransportUrl(source), isDecoded = candidate => Boolean(candidate && typeof decodedImageUrls !== 'undefined' && decodedImageUrls.has(candidate))
     const hasDecodePipeline = typeof Image === 'function' && typeof preloadDecodedImage === 'function'
     const isUrlReady = Boolean(url) && (usingTypeFallback || !hasDecodePipeline || isDecoded(url))
-    if (imageVisible && isUrlReady) lastReadyUrlRef.current = url
-    const holdUrl = hasSettled ? lastReadyUrlRef.current : null
-    const urlReadyForTick = Boolean(url) && (isUrlReady || lastReadyUrlRef.current === url)
+    const committedReadyUrl = typeof lastReadyUrlRef.current === 'string' ? lastReadyUrlRef.current : null
+    const holdUrl = hasSettled ? committedReadyUrl : null
     const nextFrameUrl = frames.length >= 2 ? resolveTransportUrl(sizeForMedia(frames[(activeFrame + 1) % frames.length])) : null
-    frameControlRef.current = { url, nextUrl: nextFrameUrl, urlReady: urlReadyForTick, usingTypeFallback, hasDecodePipeline }
+    const useCommitEffect = typeof React !== 'undefined' && typeof React?.useLayoutEffect === 'function'
+      ? React.useLayoutEffect
+      : useEffect
+    useCommitEffect(() => {
+      if (imageVisible && isUrlReady) lastReadyUrlRef.current = url
+      const readyUrl = typeof lastReadyUrlRef.current === 'string' ? lastReadyUrlRef.current : null
+      frameControlRef.current = {
+        url,
+        nextUrl: nextFrameUrl,
+        urlReady: Boolean(url) && (isUrlReady || readyUrl === url),
+        usingTypeFallback,
+        hasDecodePipeline,
+      }
+    }, [imageVisible, isUrlReady, url, nextFrameUrl, usingTypeFallback, hasDecodePipeline])
     useEffect(() => {
       if (!moving) return
       let ticks = 0

@@ -353,6 +353,28 @@ test('Targeted selectors across all 7 hotspots ignore unrelated 1,716-session ch
     /useSessions\?\.\(\s*state\s*=>\s*state\?\.byId\s*\)/,
     'partner-topbar.js must not subscribe to bare state.byId',
   )
+  const topbarComponentSlice = between(partnerTopbarSource, '  function PartnerLiquidGlassHeader(', null)
+  assert.match(topbarComponentSlice, /const row = sessionId \? state\?\.byId\?\.\[sessionId\] : undefined/)
+  const selectTopbarTitle = (state, sessionId) => {
+    const row = sessionId ? state?.byId?.[sessionId] : undefined
+    return row?.displayTitle || row?.title || ''
+  }
+  const topbarInitial = selectTopbarTitle(catalog, 's-42')
+  const topbarAfterBackgroundChurn = selectTopbarTitle(
+    cloneUpstreamProjectList(catalog, 's-900', { title: 'Unrelated 900', displayTitle: 'Unrelated 900', running: true }),
+    's-42',
+  )
+  const topbarAfterSelfStatusChurn = selectTopbarTitle(
+    cloneUpstreamProjectList(catalog, 's-42', { running: true, updatedAt: 9_999_999 }),
+    's-42',
+  )
+  assert.equal(Object.is(topbarInitial, topbarAfterBackgroundChurn), true, 'topbar scalar selector ignores unrelated 1,716-session churn')
+  assert.equal(Object.is(topbarInitial, topbarAfterSelfStatusChurn), true, 'topbar scalar selector ignores running/updatedAt churn on own session')
+  const topbarAfterRename = selectTopbarTitle(
+    cloneUpstreamProjectList(catalog, 's-42', { title: 'Renamed 42', displayTitle: 'Renamed 42' }),
+    's-42',
+  )
+  assert.equal(topbarAfterRename, 'Renamed 42', 'topbar scalar selector reacts when watched session title changes')
 
   // 2. KodeBotsPage (bots-page.js): selects bot-owned/bot-home { id, cwd, parentSessionId } slice only
   assert.doesNotMatch(
@@ -360,6 +382,29 @@ test('Targeted selectors across all 7 hotspots ignore unrelated 1,716-session ch
     /useSessions\(\s*snapshot\s*=>\s*snapshot\.byId\s*\)/,
     'bots-page.js must not subscribe to bare snapshot.byId',
   )
+  const botsSelectorApi = evalSlice(
+    `function KodeBotsPage() {}\nlet data = null;\n${between(botsPageSource, '    const emptyBotsCatalog =', '    const resolvedUseSessions =')}`,
+    '{ setData: next => { data = next }, selectBotsCatalog, sameBotsCatalog }',
+    { Object, Array, Set, String },
+  )
+  botsSelectorApi.setData({
+    bots: [{ id: 'kanade', main_session_id: 's-0', sessions: [{ id: 's-2' }], home: '/workspace/.kode/bots/kanade' }],
+  })
+  const botsSlice1 = botsSelectorApi.selectBotsCatalog(catalog.byId)
+  assert.deepEqual(Object.keys(botsSlice1).sort(), ['s-0', 's-2'])
+  const botsSliceUnrelated = botsSelectorApi.selectBotsCatalog(
+    cloneUpstreamProjectList(catalog, 's-800', { title: 'Renamed 800', running: true, cwd: '/other/path' }).byId,
+  )
+  const botsSliceTrackedTitleChurn = botsSelectorApi.selectBotsCatalog(
+    cloneUpstreamProjectList(catalog, 's-2', { title: 'Tracked Rename', running: true, updatedAt: 777777 }).byId,
+  )
+  assert.equal(botsSelectorApi.sameBotsCatalog(botsSlice1, botsSliceUnrelated), true, 'KodeBotsPage selector ignores unrelated session churn')
+  assert.equal(botsSelectorApi.sameBotsCatalog(botsSlice1, botsSliceTrackedTitleChurn), true, 'KodeBotsPage selector ignores running/title churn on bot session')
+  const botsSliceNewHomeSession = botsSelectorApi.selectBotsCatalog({
+    ...catalog.byId,
+    's-fresh-home': { id: 's-fresh-home', cwd: '/workspace/.kode/bots/kanade/sub', parentSessionId: undefined },
+  })
+  assert.equal(botsSelectorApi.sameBotsCatalog(botsSlice1, botsSliceNewHomeSession), false, 'KodeBotsPage selector reacts when a fresh bot.home root session appears')
 
   // 3. HeaderChildParentLineage & PersonalizationSettings (agent-appearance-and-model.js)
   assert.doesNotMatch(
@@ -372,15 +417,90 @@ test('Targeted selectors across all 7 hotspots ignore unrelated 1,716-session ch
     /useSyncExternalStore\(\s*sessions\.list\.subscribe\s*,\s*sessions\.list\.getSnapshot\s*\)/,
     'PersonalizationSettings must not subscribe directly to raw sessions.list snapshot',
   )
+  const lineageSelectorApi = evalSlice(
+    `function HeaderChildParentLineage() {}\nlet targetSessionId = 's-child';\nlet treeLinks = [{ parent: 's-1', child: 's-child' }];\nlet roster = { bots: [] };\n${between(modelAppearanceSource, '    const emptyLineageCatalog =', '    const catalogById =')}`,
+    '{ selectLineageCatalog, sameLineageCatalog }',
+    { Object, Array, Set, Map },
+  )
+  const lineageCatalog1 = {
+    ...catalog.byId,
+    's-child': { id: 's-child', title: 'Child', parentSessionId: 's-1', cwd: '/workspace/project-1' },
+  }
+  const lineageSlice1 = lineageSelectorApi.selectLineageCatalog(lineageCatalog1)
+  assert.deepEqual(Object.keys(lineageSlice1).sort(), ['s-1', 's-child'])
+  const lineageSliceUnrelated = lineageSelectorApi.selectLineageCatalog({
+    ...cloneUpstreamProjectList({ ...catalog, byId: lineageCatalog1, ids: [...catalog.ids, 's-child'] }, 's-600', { title: 'Noise', running: true }).byId,
+    's-1': { ...lineageCatalog1['s-1'], running: true, updatedAt: 123456 },
+  })
+  assert.equal(lineageSelectorApi.sameLineageCatalog(lineageSlice1, lineageSliceUnrelated), true, 'HeaderChildParentLineage ignores background & running/updatedAt churn')
+  const lineageSliceParentRenamed = lineageSelectorApi.selectLineageCatalog({
+    ...lineageCatalog1,
+    's-1': { ...lineageCatalog1['s-1'], title: 'Parent Renamed' },
+  })
+  assert.equal(lineageSelectorApi.sameLineageCatalog(lineageSlice1, lineageSliceParentRenamed), false, 'HeaderChildParentLineage reacts when ancestor title changes')
 
-  // 4. sameWorkspaceSessionList (workspace-sidebar.js): tolerates fresh projectionsBySession wrapper with unchanged values
+  // 4. Worktrees watched presence selector (worktrees-page.js): 0 subscriptions when collapsed, presence-only when expanded
+  const wtRefBox = { slots: [], idx: 0 }
+  const worktreesCatalogApi = evalSlice(
+    `const EMPTY_SESSIONS_SNAPSHOT = Object.freeze({ byId: Object.freeze({}) });\nconst NOOP_STORE_SUBSCRIBE = () => () => {};\nlet avatarContext = undefined;\n${between(worktreesPageSource, '  function collectWorktreeWatchedSessionIds(', '  function WorktreesNest(')}`,
+    '{ collectWorktreeWatchedSessionIds, useSessionCatalogById }',
+    {
+      Object, Array, Set, Boolean, Symbol,
+      cordisKey: helpersApi.cordisKey,
+      useRef: init => {
+        const i = wtRefBox.idx++
+        if (!(i in wtRefBox.slots)) wtRefBox.slots[i] = { current: init }
+        return wtRefBox.slots[i]
+      },
+      useCallback: fn => fn,
+      useSyncExternalStore: (sub, get) => { const unsub = sub(() => {}); unsub?.(); return get() },
+    },
+  )
+  let wtSubCount = 0
+  let wtCatalog = catalog
+  const wtSessionsProp = {
+    list: {
+      subscribe: () => { wtSubCount += 1; return () => {} },
+      getSnapshot: () => wtCatalog,
+    },
+  }
+  const watchedWtIds = worktreesCatalogApi.collectWorktreeWatchedSessionIds({
+    repositories: [{ worktrees: [{ owner_session_id: 's-10' }, { owner_session_id: 's-missing' }] }],
+  }, 'local')
+  assert.deepEqual(watchedWtIds, ['s-10', 's-missing'])
+  wtRefBox.idx = 0
+  const collapsedPresence = worktreesCatalogApi.useSessionCatalogById(wtSessionsProp, { enabled: false, watchedIds: watchedWtIds })
+  assert.equal(wtSubCount, 0, 'collapsed WorktreesNest does not subscribe to sessions.list')
+  assert.deepEqual(collapsedPresence, {})
+
+  wtRefBox.idx = 0
+  const expandedPresence1 = worktreesCatalogApi.useSessionCatalogById(wtSessionsProp, { enabled: true, watchedIds: watchedWtIds })
+  assert.equal(wtSubCount, 1)
+  assert.deepEqual(expandedPresence1, { 's-10': true })
+
+  wtCatalog = cloneUpstreamProjectList(catalog, 's-10', { title: 'Mutated Owner', running: true, updatedAt: 555555 })
+  wtRefBox.idx = 0
+  const expandedPresence2 = worktreesCatalogApi.useSessionCatalogById(wtSessionsProp, { enabled: true, watchedIds: watchedWtIds })
+  assert.equal(Object.is(expandedPresence1, expandedPresence2), true, 'worktrees presence selector stays Object.is identical across 1,716-row content churn')
+
+  wtCatalog = { ...wtCatalog, byId: { ...wtCatalog.byId, 's-missing': { id: 's-missing', title: 'Spawned Owner' } } }
+  wtRefBox.idx = 0
+  const expandedPresence3 = worktreesCatalogApi.useSessionCatalogById(wtSessionsProp, { enabled: true, watchedIds: watchedWtIds })
+  assert.equal(Object.is(expandedPresence2, expandedPresence3), false, 'worktrees presence selector reacts when watched owner session appears')
+  assert.deepEqual(expandedPresence3, { 's-10': true, 's-missing': true })
+
+  // 5. sameWorkspaceSessionList & useDecoratedSessions -> WorkspaceBrowser (workspace-sidebar.js)
   const sameWorkspaceSessionList = evalSlice(
     between(workspaceSidebarSource, '  function sameWorkspaceSessionList(', '  // The native catalogs'),
     'sameWorkspaceSessionList',
     { Object, Array },
   )
+  assert.match(
+    workspaceSidebarSource,
+    /stabilizeSessionListState\(prevDecoratedSessionsRef\.current,\s*raw\.sessions\)/,
+    'FederatedWorkspaceBrowser stabilizes decorated sessions before feeding WorkspaceBrowser useDecoratedSessions',
+  )
   const rebuiltSame = cloneUpstreamProjectList(catalog, 's-1', { retainedBy: { mainView: 1, commandCatalog: 4 } })
-  // Stabilize rows other than s-1 to isolate projectionsBySession + background retainedBy check
   for (const id of catalog.ids) {
     if (id !== 's-1') rebuiltSame.byId[id] = catalog.byId[id]
   }
@@ -401,13 +521,74 @@ test('Targeted selectors across all 7 hotspots ignore unrelated 1,716-session ch
     'sameWorkspaceSessionList detects subagentCatalog / projection value changes',
   )
 
-  // 5. useSessionCatalog(select, equal) + selectSessionOwnershipCatalog (session-panel.js)
+  // 6. followBotsFreshness / botsCatalogCleanup (bot-profile.js:209): O(tracked) diff without 1,716-key .sort()
+  const freshnessSource = between(botProfileSource, '  let botsWatchingFocus = false', '  botsListeners.add(')
+  assert.doesNotMatch(freshnessSource, /\.sort\(\)\.join\(/, 'botsCatalogCleanup must not sort/join 1,716 catalog keys on every notification')
+  const scheduledBotsRefreshes = []
+  let botsListSnapshot = catalog
+  let botsListListener = null
+  const botsFreshnessApi = evalSlice(
+    freshnessSource,
+    '{ followBotsFreshness, resetTimer: () => { botsCatalogTimer = undefined } }',
+    {
+      Object, Array, Set, Map, String, Date,
+      window: { addEventListener() {} },
+      document: { hidden: false, addEventListener() {} },
+      transport: { current: 'local' },
+      avatarSnapshot: { loaded: true },
+      botsSnapshot: {
+        data: {
+          partial: false,
+          bots: [{ id: 'kanade', main_session_id: 's-1', sessions: [{ id: 's-2' }] }],
+        },
+      },
+      avatarContext: {
+        sessions: {
+          list: {
+            getSnapshot: () => botsListSnapshot,
+            subscribe: fn => { botsListListener = fn; return () => { botsListListener = null } },
+          },
+        },
+      },
+      loadAvatars: async () => {},
+      refreshBots: async opts => { scheduledBotsRefreshes.push(opts ?? 'force') },
+      setTimeout: (fn, delay) => { scheduledBotsRefreshes.push({ delay, fn }); return scheduledBotsRefreshes.length },
+      clearTimeout: () => {},
+    },
+  )
+  botsFreshnessApi.followBotsFreshness()
+  assert.equal(typeof botsListListener, 'function')
+
+  // Unrelated 1,716-session mutation (new byId object, untracked s-500 mutated, tracked s-1/s-2 row refs preserved via adapter) -> 0 timers!
+  botsListSnapshot = {
+    ...botsListSnapshot,
+    byId: {
+      ...botsListSnapshot.byId,
+      's-500': { ...botsListSnapshot.byId['s-500'], running: true, title: 'Background 500', updatedAt: 999999 },
+    },
+  }
+  botsListListener()
+  assert.equal(scheduledBotsRefreshes.length, 0, 'botsCatalogCleanup ignores untracked session churn across 1,716 sessions')
+
+  // Tracked bot session s-2 flips running -> schedules debounced 1500ms refreshBots
+  botsListSnapshot = {
+    ...botsListSnapshot,
+    byId: {
+      ...botsListSnapshot.byId,
+      's-2': { ...botsListSnapshot.byId['s-2'], running: !botsListSnapshot.byId['s-2'].running },
+    },
+  }
+  botsListListener()
+  assert.equal(scheduledBotsRefreshes.length, 1, 'botsCatalogCleanup schedules refresh when tracked bot session running/title changes')
+  assert.equal(scheduledBotsRefreshes[0].delay, 1500)
+
+  // 7. useSessionCatalog(select, equal) + selectSessionOwnershipCatalog (session-panel.js)
   const refBox = { slots: [], idx: 0 }
   const panelCatalogApi = evalSlice(
     `let avatarContext = null;\n${between(sessionPanelSource, '  const EMPTY_SESSION_CATALOG_BY_ID =', '  const sessionRowTitle =')}`,
     '{ setCtx: c => { avatarContext = c }, useSessionCatalog, selectSessionOwnershipCatalog, sameSessionOwnershipCatalog, sameSessionTitleOwnershipCatalog }',
     {
-      Object, Array, Set, Map, WeakMap, Symbol,
+      Object, Array, Set, Map, WeakMap, Symbol, String,
       cordisKey: helpersApi.cordisKey,
       emptyAvatarSubscribe: () => () => {},
       useRef: init => {
@@ -448,6 +629,370 @@ test('Targeted selectors across all 7 hotspots ignore unrelated 1,716-session ch
     panelCatalogApi.sameSessionOwnershipCatalog,
   ))
   assert.equal(Object.is(firstSlice, secondSlice), true, 'ownership selector stays Object.is stable across background & status/title churn')
+
+  // Mutate watched ownership field (cwd on s-child-1) -> selector emits updated slice!
+  liveCatalog = {
+    ...liveCatalog,
+    byId: {
+      ...liveCatalog.byId,
+      's-child-1': { ...liveCatalog.byId['s-child-1'], cwd: '/workspace/.kode/bots/kanade/rehomed' },
+    },
+  }
+  const thirdSlice = runHook(() => panelCatalogApi.useSessionCatalog(
+    byId => panelCatalogApi.selectSessionOwnershipCatalog(byId, 's-child-1', treeLinks),
+    panelCatalogApi.sameSessionOwnershipCatalog,
+  ))
+  assert.equal(Object.is(secondSlice, thirdSlice), false, 'ownership selector updates when watched ownership field changes')
+})
+
+test('AgentAvatar commits lastReadyUrlRef strictly in commit phase so aborted concurrent renders never poison held fallback URL', () => {
+  const urlA = '/api/kode/avatars/media?avatar=gallery%2Falpha&state=idle&frame=1&v=1'
+  const urlB = '/api/kode/avatars/media?avatar=gallery%2Fbeta&state=idle&frame=1&v=2'
+  const urlC = '/api/kode/avatars/media?avatar=gallery%2Fgamma&state=idle&frame=1&v=3'
+
+  const states = []
+  const refs = []
+  const layoutEffects = []
+  const passiveEffects = []
+  let sIdx = 0, rIdx = 0, lIdx = 0, eIdx = 0
+  const pendingLayoutCommits = []
+  const pendingPassiveCommits = []
+  const sameDeps = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
+
+  const pendingImages = new Map()
+  class MockImage {
+    set src(u) {
+      this._src = u
+      pendingImages.set(u, ok => {
+        pendingImages.delete(u)
+        if (ok) this.onload?.()
+        else this.onerror?.()
+      })
+    }
+    get src() { return this._src }
+    decode() { return Promise.resolve() }
+  }
+
+  const avatarCode = [
+    between(appearanceSource, '  function avatarAnimationStatus(', '  async function stageAvatarPrompt('),
+    between(appearanceSource, '  const ARTWORK_WIDTH_BUCKETS', '  function BackgroundVideo('),
+  ].join('\n')
+
+  const { AgentAvatar, decodedImageUrls } = evalSlice(
+    avatarCode,
+    '{ AgentAvatar, decodedImageUrls }',
+    {
+      URL,
+      Image: MockImage,
+      React: {
+        useRef(init) {
+          const i = rIdx++
+          if (!(i in refs)) refs[i] = { current: init }
+          return refs[i]
+        },
+        useLayoutEffect(fn, deps) {
+          const i = lIdx++
+          pendingLayoutCommits.push({ i, fn, deps })
+        },
+      },
+      h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+      useState(init) {
+        const i = sIdx++
+        if (!(i in states)) states[i] = typeof init === 'function' ? init() : init
+        return [states[i], next => { states[i] = typeof next === 'function' ? next(states[i]) : next }]
+      },
+      useEffect(fn, deps) {
+        const i = eIdx++
+        pendingPassiveCommits.push({ i, fn, deps })
+      },
+      useAvatarLibrary: () => ({ loaded: true, error: '', avatars: [] }),
+      transport: null,
+      FishLogo: 'FishLogo',
+      IconAgentPresetOutlineRegular: 'PresetIcon',
+    },
+  )
+
+  const renderPhaseOnly = props => {
+    sIdx = 0; rIdx = 0; lIdx = 0; eIdx = 0
+    pendingLayoutCommits.length = 0
+    pendingPassiveCommits.length = 0
+    return AgentAvatar(props)
+  }
+  const commitEffects = () => {
+    while (pendingLayoutCommits.length) {
+      const { i, fn, deps } = pendingLayoutCommits.shift()
+      const prev = layoutEffects[i]
+      if (!prev || !sameDeps(prev.deps, deps)) {
+        prev?.cleanup?.()
+        layoutEffects[i] = { deps, cleanup: fn() }
+      }
+    }
+    while (pendingPassiveCommits.length) {
+      const { i, fn, deps } = pendingPassiveCommits.shift()
+      const prev = passiveEffects[i]
+      if (!prev || !sameDeps(prev.deps, deps)) {
+        prev?.cleanup?.()
+        passiveEffects[i] = { deps, cleanup: fn() }
+      }
+    }
+  }
+
+  // 1. Mount and commit urlA, then complete its initial <img> load so urlA is the committed ready image.
+  const treeA1 = renderPhaseOnly({ profile: { type: 'codex', avatar: { id: 'gallery/alpha', url: urlA } }, size: 32 })
+  commitEffects()
+  const imgA = treeA1.children[0].children[0]
+  assert.equal(imgA.props.src, urlA)
+  imgA.props.onLoad()
+  renderPhaseOnly({ profile: { type: 'codex', avatar: { id: 'gallery/alpha', url: urlA } }, size: 32 })
+  commitEffects()
+
+  // 2. Pre-mark urlC as decoded, then run a RENDER-ONLY pass for urlC and ABORT before commitEffects()!
+  decodedImageUrls.add(urlC)
+  const abortedTreeC = renderPhaseOnly({ profile: { type: 'codex', avatar: { id: 'gallery/gamma', url: urlC } }, size: 32 })
+  assert.equal(abortedTreeC.children[0].children[0].props.src, urlC, 'render computes urlC as target during speculative render')
+  // Discard pending commits to simulate React 19 aborting this concurrent render!
+  pendingLayoutCommits.length = 0
+  pendingPassiveCommits.length = 0
+
+  // 3. Commit a render for undecoded urlB: held fallback MUST still be committed urlA, NEVER uncommitted urlC!
+  const treeB = renderPhaseOnly({ profile: { type: 'codex', avatar: { id: 'gallery/beta', url: urlB } }, size: 32 })
+  commitEffects()
+  assert.equal(
+    treeB.children[0].children[0].props.src,
+    urlA,
+    'aborted render of urlC must not overwrite lastReadyUrlRef; undecoded urlB retains committed urlA',
+  )
+  assert.equal(pendingImages.has(urlB), true)
+})
+
+test('SessionParentSection recursively watches deep catalog-only descendants and fresh bot.home root sessions for delegating state', () => {
+  const baseCatalog = buildCatalog(1716, { botHome: '/other/bot' })
+  let statuses = new Map([
+    ['bot-main', { running: false }],
+    ['bot-child-1', { running: false }],
+    ['ord-parent', { running: false }],
+    ['ord-child-1', { running: false }],
+  ])
+  let treeLinks = [
+    { parent: 'ord-parent', child: 'ord-child-1', kind: 'helper', title: '普通一级子会话' },
+  ]
+  const bot = {
+    id: 'kanade',
+    name: '小奏-Kode',
+    agent_type: 'claude',
+    avatar: 'gallery/kanade',
+    home: '/bots/kanade',
+    main_session_id: 'bot-main',
+    sessions: [{ id: 'bot-main' }, { id: 'bot-child-1', kind: 'subtask' }],
+  }
+  const roster = { bots: [bot], agents: [] }
+  const directoryState = { current: 'local', hosts: [{ id: 'local', sessions: [] }] }
+  let liveCatalog = {
+    ...baseCatalog,
+    byId: {
+      ...baseCatalog.byId,
+      'bot-main': { id: 'bot-main', title: '小奏-Kode', running: false, cwd: '/bots/kanade' },
+      'bot-child-1': { id: 'bot-child-1', title: '一级伙伴子任务', running: false, parentSessionId: 'bot-main', cwd: '/bots/kanade' },
+      'ord-parent': { id: 'ord-parent', title: '普通父会话', running: false, cwd: '/work/app' },
+      'ord-child-1': { id: 'ord-child-1', title: '普通子会话', running: false, cwd: '/work/app' },
+    },
+  }
+
+  const refSlots = new Map()
+  let activeComponentKey = 'default'
+  let rIdx = 0
+  const panelCode = [
+    between(botStatusSource, '  function botSessionIds(', '  /** Sessions waiting on you'),
+    between(appearanceSource, '  const emptyAvatarStatuses =', '  function useAvatarStatus('),
+    between(botProfileSource, '  function botLinkedSessionIds(', '  function botActivityState('),
+    between(botProfileSource, '  function botOfSession(', '  function BotAvatar('),
+    between(modelAppearanceSource, '  function resolveChildParentSession(', '  function HeaderChildParentLineage('),
+    between(sessionPanelSource, '  // ── Profile-card child rows', '  function PanelAgentRow('),
+    between(sessionPanelSource, '  const EMPTY_SESSION_CATALOG_BY_ID =', '  const sessionRowTitle ='),
+    between(sessionPanelSource, '  const sessionRowTitle =', '  function SessionChildSessionsSection('),
+    between(sessionPanelSource, '  function SessionParentSection(', '  /** P2: permission tier'),
+  ].join('\n')
+
+  const api = evalSlice(
+    `let avatarContext = null;\n${panelCode}`,
+    '{ setCtx: c => { avatarContext = c }, SessionParentSection, selectPanelCatalogIds, samePanelCatalogSlice, useSessionCatalog }',
+    {
+      Object, Array, Set, Map, WeakMap, Symbol, String, Number, Boolean, Math, Date,
+      cordisKey: helpersApi.cordisKey,
+      h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+      kodeT: text => text,
+      AgentAvatar: 'AgentAvatar',
+      SessionPanelRow: 'SessionPanelRow',
+      SettingsTag: 'SettingsTag',
+      parseSessionIntentTitle: title => ({ cleanTitle: title }),
+      useRef: init => {
+        const key = `${activeComponentKey}:${rIdx++}`
+        if (!refSlots.has(key)) refSlots.set(key, { current: init })
+        return refSlots.get(key)
+      },
+      useCallback: fn => fn,
+      useSyncExternalStore: (_sub, get) => get(),
+      useWorkspaceDirectory: () => directoryState,
+      useBotsData: () => roster,
+      useSessionStatuses: () => statuses,
+      useSessionTreeLinks: () => treeLinks,
+      useAvatarRules: () => ({ rules: [] }),
+      useAvatarLibrary: () => ({ loaded: true, avatars: [] }),
+    },
+  )
+  api.setCtx({
+    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => liveCatalog } },
+    get: () => ({ openSession() {} }),
+  })
+
+  const renderParentRow = sid => {
+    activeComponentKey = sid
+    rIdx = 0
+    return api.SessionParentSection({ sessionId: sid })
+  }
+  const avatarStatusOf = row => row?.props?.icon?.props?.status
+
+  // Baseline: both partner parent and ordinary parent are idle.
+  assert.equal(avatarStatusOf(renderParentRow('bot-child-1')), 'idle')
+  assert.equal(avatarStatusOf(renderParentRow('ord-child-1')), 'idle')
+
+  // Capture narrowed catalog slice for bot-child-1 and verify 1,716-session unrelated churn stays Object.is identical.
+  activeComponentKey = 'slice-check'
+  rIdx = 0
+  const sliceBefore = api.useSessionCatalog(
+    cat => api.selectPanelCatalogIds(cat, ['bot-child-1', 'bot-main'], {
+      ancestryIds: ['bot-child-1'],
+      descendantRoots: ['bot-main', 'bot-child-1'],
+      botHomes: ['/bots/kanade'],
+      links: treeLinks,
+    }),
+    api.samePanelCatalogSlice,
+  )
+  liveCatalog = {
+    ...liveCatalog,
+    byId: {
+      ...liveCatalog.byId,
+      's-1200': { ...liveCatalog.byId['s-1200'], running: true, title: 'Churn 1200', updatedAt: 9999999 },
+    },
+  }
+  activeComponentKey = 'slice-check'
+  rIdx = 0
+  const sliceAfterChurn = api.useSessionCatalog(
+    cat => api.selectPanelCatalogIds(cat, ['bot-child-1', 'bot-main'], {
+      ancestryIds: ['bot-child-1'],
+      descendantRoots: ['bot-main', 'bot-child-1'],
+      botHomes: ['/bots/kanade'],
+      links: treeLinks,
+    }),
+    api.samePanelCatalogSlice,
+  )
+  assert.equal(Object.is(sliceBefore, sliceAfterChurn), true, 'narrowed parent selector ignores unrelated 1,716-session churn')
+
+  // Case 1: Deep catalog-only grandchild under bot-child-1 (NOT in links, NOT in bot.sessions, running only in catalog.byId) -> delegating!
+  const withBotCatalogGrandchild = {
+    ...liveCatalog,
+    byId: {
+      ...liveCatalog.byId,
+      'bot-grandchild-cat': {
+        id: 'bot-grandchild-cat',
+        title: '二层 catalog-only 子任务',
+        parentSessionId: 'bot-child-1',
+        running: true,
+      },
+    },
+  }
+  liveCatalog = withBotCatalogGrandchild
+  assert.equal(
+    avatarStatusOf(renderParentRow('bot-child-1')),
+    'delegating',
+    'partner parent row shows delegating when a deep catalog-only grandchild is running',
+  )
+
+  // Case 2: Fresh bot.home root session (NOT yet in bot.sessions, NOT in links, running only in catalog.byId) -> delegating!
+  liveCatalog = {
+    ...liveCatalog,
+    byId: {
+      ...liveCatalog.byId,
+      'bot-grandchild-cat': { ...liveCatalog.byId['bot-grandchild-cat'], running: false },
+      'bot-fresh-home': {
+        id: 'bot-fresh-home',
+        title: '新建 bot.home 根会话',
+        cwd: '/bots/kanade/subproject/',
+        running: true,
+      },
+    },
+  }
+  assert.equal(
+    avatarStatusOf(renderParentRow('bot-child-1')),
+    'delegating',
+    'partner parent row shows delegating when a fresh bot.home root session not yet in bot.sessions is running',
+  )
+
+  // Case 3: Deep catalog-only child under the fresh bot.home root session -> delegating!
+  liveCatalog = {
+    ...liveCatalog,
+    byId: {
+      ...liveCatalog.byId,
+      'bot-fresh-home': { ...liveCatalog.byId['bot-fresh-home'], running: false },
+      'bot-fresh-home-leaf': {
+        id: 'bot-fresh-home-leaf',
+        parentId: 'bot-fresh-home',
+        running: true,
+      },
+    },
+  }
+  assert.equal(
+    avatarStatusOf(renderParentRow('bot-child-1')),
+    'delegating',
+    'partner parent row shows delegating when a deep catalog-only child of a fresh bot.home session is running',
+  )
+
+  // Case 4: Viewing the fresh bot.home session itself resolves parent bot-main and reflects sibling delegating state!
+  assert.equal(
+    avatarStatusOf(renderParentRow('bot-fresh-home')),
+    'delegating',
+    'fresh bot.home session itself resolves partner parent return row with delegating status',
+  )
+
+  // Case 5: Ordinary parent session with a 2-hop catalog-only grandchild (ord-parent -> ord-child-1 -> ord-grandchild-cat) -> delegating!
+  liveCatalog = {
+    ...liveCatalog,
+    byId: {
+      ...liveCatalog.byId,
+      'bot-fresh-home-leaf': { ...liveCatalog.byId['bot-fresh-home-leaf'], running: false },
+      'ord-grandchild-cat': {
+        id: 'ord-grandchild-cat',
+        parentSessionId: 'ord-child-1',
+        running: true,
+      },
+    },
+  }
+  assert.equal(avatarStatusOf(renderParentRow('bot-child-1')), 'idle')
+  assert.equal(
+    avatarStatusOf(renderParentRow('ord-child-1')),
+    'delegating',
+    'ordinary parent row shows delegating when a deep catalog-only descendant is running',
+  )
+
+  // Case 6: Ordinary parent session with a multi-hop links grandchild whose running=true is only in catalog.byId -> delegating!
+  treeLinks = [
+    { parent: 'ord-parent', child: 'ord-child-1', kind: 'helper' },
+    { parent: 'ord-child-1', child: 'ord-hop-2', kind: 'helper' },
+    { parent: 'ord-hop-2', child: 'ord-hop-3', kind: 'helper' },
+  ]
+  liveCatalog = {
+    ...liveCatalog,
+    byId: {
+      ...liveCatalog.byId,
+      'ord-grandchild-cat': { ...liveCatalog.byId['ord-grandchild-cat'], running: false },
+      'ord-hop-3': { id: 'ord-hop-3', running: true },
+    },
+  }
+  assert.equal(
+    avatarStatusOf(renderParentRow('ord-child-1')),
+    'delegating',
+    'ordinary parent row shows delegating when a 3-hop links descendant is running in catalog',
+  )
 })
 
 test('WeakMap pre-indexing in botSessionIds, botLinkedSessionIds, and botOfSession preserves exact semantics in O(1) cached lookups', () => {
