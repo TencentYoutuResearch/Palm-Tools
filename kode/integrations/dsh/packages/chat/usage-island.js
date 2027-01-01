@@ -60,11 +60,12 @@ const islandH = createElement => (type, props, ...children) => createElement(typ
 // into an empty black gap in the middle.
 export const nativeIslandStyle = `
 *,*::before,*::after{box-sizing:border-box}
-html,body{margin:0;width:100%;height:100%;min-height:100%;overflow:hidden;background:transparent;color-scheme:dark;color:#f5f5f7;font-family:-apple-system,BlinkMacSystemFont,sans-serif}
+html,body{margin:0;width:100%;height:100%;min-height:100%;overflow:hidden;background:transparent;color-scheme:dark;color:#f3f6fc;font-family:-apple-system,BlinkMacSystemFont,sans-serif}
+html[data-theme=light],html[data-theme=light] body{color-scheme:light;color:#0f172a}
 .kode-token-rail,.kode-token-rail[data-dsh=true]{width:100%;height:var(--kode-menu-height,28px);min-height:var(--kode-menu-height,28px)}
-.kode-token-rail .kode-token-notch,.kode-token-rail .kode-token-notch:hover,.kode-token-rail[data-dsh=true] .kode-token-notch,.kode-token-rail[data-dsh=true] .kode-token-notch:hover{min-width:0;width:max-content;max-width:100%;height:min(var(--kode-menu-height,28px),100dvh);border-radius:0 0 8px 8px;background:#000;box-shadow:none}
+.kode-token-rail .kode-token-notch,.kode-token-rail .kode-token-notch:hover,.kode-token-rail[data-dsh=true] .kode-token-notch,.kode-token-rail[data-dsh=true] .kode-token-notch:hover{min-width:0;width:max-content;max-width:100%;height:min(var(--kode-menu-height,28px),100dvh);margin:0;border:1px solid var(--island-line,rgba(255,255,255,.16));border-radius:999px;corner-shape:round;background:var(--nb-surface-notch,rgba(18,22,34,.58));backdrop-filter:var(--nb-blur-l1,blur(24px) saturate(185%));-webkit-backdrop-filter:var(--nb-blur-l1,blur(24px) saturate(185%));box-shadow:none}
 html:not([data-kode-menu-camera=true]) .kode-token-rail .kode-token-notch[aria-expanded=false],html:not([data-kode-menu-camera=true]) .kode-token-rail[data-dsh=true] .kode-token-notch[aria-expanded=false]{min-width:0;width:max-content;max-width:100%}
-.kode-token-notch{-webkit-appearance:none;appearance:none;margin:0;border:0;isolation:isolate;overflow:hidden}
+.kode-token-notch{-webkit-appearance:none;appearance:none;margin:0;isolation:isolate;overflow:hidden}
 .kode-token-notch-grid{display:flex;align-items:center;justify-content:center;width:100%;height:100%;gap:inherit}
 html:not([data-kode-menu-camera=true]) .kode-token-notch-grid{justify-content:center;gap:6px}
 html:not([data-kode-menu-camera=true]) .kode-island-host,html:not([data-kode-menu-camera=true]) .kode-island-usage{flex-shrink:0;min-width:auto}
@@ -73,13 +74,15 @@ html:not([data-kode-menu-camera=true]) .kode-island-usage:empty{display:none}
 .kode-island-camera-gap{display:none}
 .kode-token-panel{max-height:calc(100dvh - 4px);box-shadow:none}
 button,input{font:inherit}
-html[data-kode-menu-camera=true] .kode-token-notch,html[data-kode-menu-camera=true] .kode-token-notch:hover,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-token-notch,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-token-notch:hover{display:block;position:absolute;top:0;left:calc(var(--kode-camera-center,216px) - var(--kode-camera-gap,185px)/2 - var(--kode-wing-width,116px));width:calc(var(--kode-camera-gap,185px) + var(--kode-wing-width,116px)*2);min-width:0;max-width:none;height:min(var(--kode-menu-height,32px),100dvh);gap:0;padding:0;background:#000}
+html[data-kode-menu-camera=true] .kode-token-notch,html[data-kode-menu-camera=true] .kode-token-notch:hover,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-token-notch,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-token-notch:hover{display:block;position:absolute;top:0;left:calc(var(--kode-camera-center,216px) - var(--kode-camera-gap,185px)/2 - var(--kode-wing-width,116px));width:calc(var(--kode-camera-gap,185px) + var(--kode-wing-width,116px)*2);min-width:0;max-width:none;height:min(var(--kode-menu-height,32px),100dvh);gap:0;padding:0;border:0;border-radius:0 0 15px 15px;background:var(--nb-surface-notch,rgba(18,22,34,.58));box-shadow:inset 1px 0 0 var(--island-line,rgba(255,255,255,.16)),inset -1px 0 0 var(--island-line,rgba(255,255,255,.16)),inset 0 -1px 0 var(--island-line,rgba(255,255,255,.16));backdrop-filter:var(--nb-blur-l1,blur(24px) saturate(185%));-webkit-backdrop-filter:var(--nb-blur-l1,blur(24px) saturate(185%))}
 html[data-kode-menu-camera=true] .kode-token-notch-grid{display:grid;grid-template-columns:var(--kode-wing-width,116px) var(--kode-camera-gap,185px) var(--kode-wing-width,116px);align-items:center;width:100%;height:100%}
 html[data-kode-menu-camera=true] .kode-island-name{display:none}
 html[data-kode-menu-camera=true] .kode-island-host,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-island-host{grid-column:1;grid-row:1;min-width:0;overflow:hidden;justify-content:flex-end;height:100%;gap:5px;padding:0 9px}
 html[data-kode-menu-camera=true] .kode-island-camera-gap{display:block;grid-column:2;grid-row:1;width:var(--kode-camera-gap,185px);height:100%;pointer-events:none}
 html[data-kode-menu-camera=true] .kode-island-usage,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-island-usage{grid-column:3;grid-row:1;min-width:0;overflow:hidden;align-items:center;justify-content:flex-start;height:100%;margin:0;padding:0 9px;gap:5px}
 html[data-kode-menu-camera=true] .kode-island-period-label,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-island-period-label{display:block}
+@media(prefers-reduced-transparency:reduce){.kode-token-rail .kode-token-notch,.kode-token-rail .kode-token-notch:hover,.kode-token-rail[data-dsh=true] .kode-token-notch,.kode-token-rail[data-dsh=true] .kode-token-notch:hover,html[data-kode-menu-camera=true] .kode-token-notch,html[data-kode-menu-camera=true] .kode-token-notch:hover{background:var(--nb-surface-solid,#111521);backdrop-filter:none;-webkit-backdrop-filter:none}}
+@media(prefers-contrast:more){.kode-token-rail .kode-token-notch,.kode-token-rail .kode-token-notch:hover,.kode-token-rail[data-dsh=true] .kode-token-notch,.kode-token-rail[data-dsh=true] .kode-token-notch:hover,html[data-kode-menu-camera=true] .kode-token-notch,html[data-kode-menu-camera=true] .kode-token-notch:hover{background:var(--nb-surface-solid,#111521);border-color:var(--nb-border);backdrop-filter:none;-webkit-backdrop-filter:none}}
 `
 
 function usageNumber(value) {
@@ -183,7 +186,7 @@ function buildQuotaRingPatch(preferences, backend, which, entryKey, entries = []
     },
   }
 }
-const usagePalette = ['#88e5b2', '#78b8ff', '#e6a58b', '#bdabff', '#f1cd78', '#ef96bd', '#63d5d1', '#d5b899']
+const usagePalette = ['#60a5fa', '#a78bfa', '#38bdf8', '#f5b942', '#e6a58b', '#ef96bd', '#94a3b8', '#d5b899']
 const usageDimensions = { backend: 'Agent', model: '模型', source: '设备' }
 const usageBackendNames = {codex:'Codex',tcodex:'TCodex',claude:'Claude',tclaude:'TClaude','claude-internal':'Claude Int',codebuddy:'CodeBuddy',antigravity:'Antigravity',agy:'Antigravity',cursor:'Cursor',dsh:'DSH',opencode:'OpenCode',gemini:'Gemini',kimi:'Kimi',pi:'Pi',amp:'Amp',copilot:'Copilot',grok:'Grok',kiro:'Kiro',droid:'Droid'}
 // Built-in notch icons keep original brand colors on transparent backgrounds:
@@ -507,9 +510,11 @@ function quotaTone(remaining) {
   return remaining <= 15 ? 'critical' : remaining <= 35 ? 'warning' : 'normal'
 }
 
-function quotaRingStroke(remaining) {
+function quotaRingStroke(remaining, role = 'outer') {
   const tone = quotaTone(remaining)
-  return tone === 'critical' ? '#ff5f57' : tone === 'warning' ? '#f4c152' : '#5fe3b1'
+  if (tone === 'critical') return 'var(--nb-crit,#ff7b74)'
+  if (tone === 'warning') return 'var(--nb-warn,#f5b942)'
+  return role === 'inner' ? 'var(--nb-ring-inner,#a78bfa)' : 'var(--nb-ring-outer,#5b9bff)'
 }
 
 function formatQuotaReset(window, now = new Date()) {
@@ -647,12 +652,12 @@ function renderC2HaloRingSvg(h, item, size = 23, preferences = null) {
     return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
       h('circle', { cx, cy, r: (rOut - (large ? 0.8 : 0.3)).toFixed(2), fill: 'none', stroke: '#58606d', strokeWidth: large ? 4.5 : 1.6, strokeDasharray: large ? '6 6' : '2.4 2.4' }))
   }
-  const ring = (key, r, rem, width = sw) => {
+  const ring = (key, r, rem, width = sw, role = 'outer') => {
     const full = (2 * Math.PI * r).toFixed(2)
     const fill = (clampFrac(rem) * 2 * Math.PI * r).toFixed(2)
     return [
       h('circle', { key: key + ':t', cx, cy, r: r.toFixed(2), fill: 'none', stroke: track, strokeWidth: width }),
-      h('circle', { key: key + ':f', cx, cy, r: r.toFixed(2), fill: 'none', stroke: quotaRingStroke(rem), strokeWidth: width,
+      h('circle', { key: key + ':f', cx, cy, r: r.toFixed(2), fill: 'none', stroke: quotaRingStroke(rem, role), strokeWidth: width,
         strokeLinecap: 'round', strokeDasharray: `${fill} ${full}`, transform: `rotate(-90 ${cx} ${cy})` }),
     ]
   }
@@ -660,42 +665,42 @@ function renderC2HaloRingSvg(h, item, size = 23, preferences = null) {
   if (custom) {
     if (!custom.inner) {
       return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
-        ...ring('single', rOut - (large ? 0.8 : 0.4), custom.outer.window.remaining_percent, large ? 6.0 : 2.0))
+        ...ring('single', rOut - (large ? 0.8 : 0.4), custom.outer.window.remaining_percent, large ? 6.0 : 2.0, 'outer'))
     }
     return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
-      ...ring('outer', rOut, custom.outer.window.remaining_percent, sw),
-      ...ring('inner', rIn, custom.inner.window.remaining_percent, swInner))
+      ...ring('outer', rOut, custom.outer.window.remaining_percent, sw, 'outer'),
+      ...ring('inner', rIn, custom.inner.window.remaining_percent, swInner, 'inner'))
   }
   const isAgy = item.backend === 'antigravity' || item.backend === 'agy'
   if (isAgy && item.groups.length >= 2) {
     const pickWindows = group => [group.short, group.week, ...group.other].filter(w => w && Number.isFinite(w.remaining_percent))
     const rightWins = pickWindows(item.groups[0]), leftWins = pickWindows(item.groups[1])
     const hasInner = rightWins.length > 1 || leftWins.length > 1
-    const semi = (key, r, rem, deg) => {
+    const semi = (key, r, rem, deg, role = 'outer') => {
       const half = Math.PI * r * 0.88, full = 2 * Math.PI * r
       const len = (clampFrac(rem) * half).toFixed(2)
       return [
         h('circle', { key: key + ':t', cx, cy, r: r.toFixed(2), fill: 'none', stroke: track, strokeWidth: sw,
           strokeDasharray: `${half.toFixed(2)} ${full.toFixed(2)}`, transform: `rotate(${deg} ${cx} ${cy})` }),
-        h('circle', { key: key + ':f', cx, cy, r: r.toFixed(2), fill: 'none', stroke: quotaRingStroke(rem), strokeWidth: sw,
+        h('circle', { key: key + ':f', cx, cy, r: r.toFixed(2), fill: 'none', stroke: quotaRingStroke(rem, role), strokeWidth: sw,
           strokeLinecap: 'round', strokeDasharray: `${len} ${full.toFixed(2)}`, transform: `rotate(${deg} ${cx} ${cy})` }),
       ]
     }
     const rSingle = hasInner ? rOut : rOut - (large ? 0.8 : 0.4)
     return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
-      ...(rightWins[0] ? semi('ro', rSingle, rightWins[0].remaining_percent, -83) : []),
-      ...(leftWins[0] ? semi('lo', rSingle, leftWins[0].remaining_percent, 97) : []),
-      ...(hasInner && rightWins[1] ? semi('ri', rIn, rightWins[1].remaining_percent, -83) : []),
-      ...(hasInner && leftWins[1] ? semi('li', rIn, leftWins[1].remaining_percent, 97) : []))
+      ...(rightWins[0] ? semi('ro', rSingle, rightWins[0].remaining_percent, -83, 'outer') : []),
+      ...(leftWins[0] ? semi('lo', rSingle, leftWins[0].remaining_percent, 97, 'outer') : []),
+      ...(hasInner && rightWins[1] ? semi('ri', rIn, rightWins[1].remaining_percent, -83, 'inner') : []),
+      ...(hasInner && leftWins[1] ? semi('li', rIn, leftWins[1].remaining_percent, 97, 'inner') : []))
   }
   if (finiteEntries.length <= 1) {
     const rem = finiteEntries[0]?.window.remaining_percent ?? 0
     return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
-      ...ring('single', rOut - (large ? 0.8 : 0.4), rem, large ? 6.0 : 2.0))
+      ...ring('single', rOut - (large ? 0.8 : 0.4), rem, large ? 6.0 : 2.0, 'outer'))
   }
   return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
-    ...ring('outer', rOut, finiteEntries[0].window.remaining_percent, sw),
-    ...ring('inner', rIn, finiteEntries[1].window.remaining_percent, swInner))
+    ...ring('outer', rOut, finiteEntries[0].window.remaining_percent, sw, 'outer'),
+    ...ring('inner', rIn, finiteEntries[1].window.remaining_percent, swInner, 'inner'))
 }
 
 function renderC2QuotaHalo(h, item, snapshot, active = false, now = new Date(), resolveAvatar = null, preferences = null, showDot = false) {
@@ -1356,6 +1361,35 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     }
   }, [enabled])
   const nativeDoc = safeNativeDocument(nativeWindow?.popup)
+  react.useEffect(() => {
+    const targetRoot = nativeDoc?.documentElement
+    if (!targetRoot || typeof document === 'undefined') return
+    const syncNativeTheme = () => {
+      const hostHtml = document.documentElement
+      const hostBody = document.body
+      const explicit = hostHtml?.getAttribute?.('data-theme') || hostBody?.getAttribute?.('data-theme') || hostBody?.getAttribute?.('data-island-theme')
+      const resolved = explicit === 'light' || explicit === 'dark'
+        ? explicit
+        : hostBody?.hasAttribute?.('data-ds-dark-theme')
+          ? 'dark'
+          : hostBody?.classList?.contains?.('light')
+            ? 'light'
+            : null
+      if (resolved) targetRoot.setAttribute?.('data-theme', resolved)
+      else targetRoot.removeAttribute?.('data-theme')
+      const motion = Boolean(hostHtml?.hasAttribute?.('data-kode-scene-motion') || hostBody?.hasAttribute?.('data-kode-scene-motion'))
+      if (motion) targetRoot.setAttribute?.('data-kode-scene-motion', '')
+      else targetRoot.removeAttribute?.('data-kode-scene-motion')
+    }
+    syncNativeTheme()
+    const Observer = globalThis.MutationObserver
+    if (typeof Observer !== 'function') return
+    const observer = new Observer(syncNativeTheme)
+    const opts = { attributes: true, attributeFilter: ['data-theme', 'data-ds-dark-theme', 'data-island-theme', 'data-kode-scene-motion', 'class'] }
+    if (document.documentElement) observer.observe(document.documentElement, opts)
+    if (document.body) observer.observe(document.body, opts)
+    return () => observer.disconnect()
+  }, [nativeDoc, nativeWindow])
   const cameraDocument = nativeDoc ?? (typeof document !== 'undefined' ? document : null)
   const readMenuCamera = () => {
     if (typeof desktop?.isNotched === 'boolean') return desktop.isNotched

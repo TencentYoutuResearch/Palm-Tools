@@ -313,10 +313,11 @@ notch.animate([{ width: '640px' }, { width: '160px' }], { duration: 260 });
 notchHalo.animate([{ transform: 'translate3d(-120px, 0px, 0)' }, { transform: 'translate3d(0px, 0px, 0)' }], { duration: 260 });
 const collapseCounts = { notch: notch.getAnimations().length, notchHalo: notchHalo.getAnimations().length };
 
-// Switch html to physical camera mode and verify DSH dark notch (#050608) stays visible/untouched
+// Switch html to physical camera mode and verify Scheme A glass wings + obsidian #050608 camera bridge stay visible
 document.documentElement.setAttribute('data-kode-menu-camera', 'true');
 notch.setAttribute('aria-expanded', 'true');
 const camBg = getComputedStyle(notch).backgroundColor;
+const camGapBg = getComputedStyle(notch.querySelector('.kode-island-camera-gap')).backgroundColor;
 const camOpacity = getComputedStyle(notch).opacity;
 
 document.getElementById('out').textContent = JSON.stringify({
@@ -327,6 +328,7 @@ document.getElementById('out').textContent = JSON.stringify({
   expandCounts,
   collapseCounts,
   camBg,
+  camGapBg,
   camOpacity,
 });
 </script>
@@ -341,7 +343,8 @@ document.getElementById('out').textContent = JSON.stringify({
     assert.equal(data.haloHeight, 23)
     assert.deepEqual(data.expandCounts, { strip: 1, halo: 1 })
     assert.deepEqual(data.collapseCounts, { notch: 1, notchHalo: 1 })
-    assert.equal(data.camBg, 'rgb(5, 6, 8)')
+    assert.equal(data.camBg, 'rgba(18, 22, 34, 0.58)')
+    assert.equal(data.camGapBg, 'rgb(5, 6, 8)')
     assert.equal(data.camOpacity, '1')
   } finally {
     await rm(dir, { recursive: true, force: true })
@@ -546,8 +549,8 @@ document.getElementById('out').textContent = JSON.stringify({ dark, light });
     assert.ok(m, 'Headless Chrome emitted Proposal A geometry telemetry')
     const { dark, light } = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'))
 
-    assert.equal(dark.accent, '#7ce4ab')
-    assert.equal(light.accent, '#11824d')
+    assert.equal(dark.accent, '#a5ccff')
+    assert.equal(light.accent, '#1d4ed8')
 
     for (const [themeName, d] of [['dark', dark], ['light', light]]) {
       // Strict 2-tier heights: 26px top/primary/chips, 24px secondary/popovers
@@ -561,30 +564,30 @@ document.getElementById('out').textContent = JSON.stringify({ dark, light });
       for (const key of ['infoBtn', 'refreshBtn', 'closeBtn']) {
         assert.equal(d[key].w, 26, `${themeName}: ${key} width is 26px`)
         assert.equal(d[key].h, 26, `${themeName}: ${key} height is 26px`)
-        assert.equal(d[key].radius, '7px', `${themeName}: ${key} radius is 7px`)
+        assert.equal(d[key].radius, '999px', `${themeName}: ${key} radius is 999px pill`)
         assert.equal(d[key].svgW, 13, `${themeName}: ${key} icon is 13px`)
       }
       for (const key of ['ringBtn', 'filterBtn', 'selectAll', 'cliDone', 'retryBtn', 'groupBtn', 'visSwitch']) {
         assert.equal(d[key].h, 24, `${themeName}: ${key} height is 24px`)
       }
 
-      // Strict 2-tier radii: 999px view tabs, 7px action/icon/chip, 8px/6px concentric segmented
+      // Unified Scheme A 999px pill radii across tabs, action/icon/chip buttons, and segmented controls
       assert.equal(d.agentTab.radius, '999px', `${themeName}: agent tab uses 999px pill radius`)
       assert.equal(d.hoistedAll.radius, '999px', `${themeName}: hoisted 全部并排 uses 999px pill radius`)
-      assert.equal(d.manageBtn.radius, '7px', `${themeName}: 显示项 uses 7px radius`)
-      assert.equal(d.ringBtn.radius, '7px', `${themeName}: 编辑圆环 uses 7px radius`)
-      assert.equal(d.filterBtn.radius, '7px', `${themeName}: 筛选用量 uses 7px radius`)
-      assert.equal(d.selectAll.radius, '7px', `${themeName}: 全选 uses 7px radius`)
-      assert.equal(d.chipBtn.radius, '7px', `${themeName}: filter chip uses 7px radius`)
-      assert.equal(d.cliDone.radius, '7px', `${themeName}: 完成 uses 7px radius`)
-      assert.equal(d.retryBtn.radius, '7px', `${themeName}: 重试 uses 7px radius`)
-      assert.equal(d.groupBtn.radius, '7px', `${themeName}: 按 Agent 分组 uses 7px radius`)
-      assert.equal(d.periods.radius, '8px', `${themeName}: periods track uses 8px radius`)
-      assert.equal(d.periodActive.radius, '6px', `${themeName}: periods active thumb uses 6px concentric radius`)
-      assert.equal(d.dimGroup.radius, '8px', `${themeName}: dim track uses 8px radius`)
-      assert.equal(d.dimActive.radius, '6px', `${themeName}: dim active thumb uses 6px concentric radius`)
-      assert.equal(d.visSwitch.radius, '8px', `${themeName}: vis switch track uses 8px radius`)
-      assert.equal(d.visActive.radius, '6px', `${themeName}: vis switch active thumb uses 6px concentric radius`)
+      assert.equal(d.manageBtn.radius, '999px', `${themeName}: 显示项 uses 999px pill radius`)
+      assert.equal(d.ringBtn.radius, '999px', `${themeName}: 编辑圆环 uses 999px pill radius`)
+      assert.equal(d.filterBtn.radius, '999px', `${themeName}: 筛选用量 uses 999px pill radius`)
+      assert.equal(d.selectAll.radius, '999px', `${themeName}: 全选 uses 999px pill radius`)
+      assert.equal(d.chipBtn.radius, '999px', `${themeName}: filter chip uses 999px pill radius`)
+      assert.equal(d.cliDone.radius, '999px', `${themeName}: 完成 uses 999px pill radius`)
+      assert.equal(d.retryBtn.radius, '999px', `${themeName}: 重试 uses 999px pill radius`)
+      assert.equal(d.groupBtn.radius, '999px', `${themeName}: 按 Agent 分组 uses 999px pill radius`)
+      assert.equal(d.periods.radius, '999px', `${themeName}: periods track uses 999px pill radius`)
+      assert.equal(d.periodActive.radius, '999px', `${themeName}: periods active thumb uses 999px pill radius`)
+      assert.equal(d.dimGroup.radius, '999px', `${themeName}: dim track uses 999px pill radius`)
+      assert.equal(d.dimActive.radius, '999px', `${themeName}: dim active thumb uses 999px pill radius`)
+      assert.equal(d.visSwitch.radius, '999px', `${themeName}: vis switch track uses 999px pill radius`)
+      assert.equal(d.visActive.radius, '999px', `${themeName}: vis switch active thumb uses 999px pill radius`)
 
       // 全部并排 symmetric padding & vertical alignment with siblings
       assert.equal(d.hoistedAll.padL, '9px', `${themeName}: hoisted 全部并排 left padding is 9px`)
@@ -595,10 +598,10 @@ document.getElementById('out').textContent = JSON.stringify({ dark, light });
       assert.ok(d.ringBtn.iconTextYDiff <= 1.5, `${themeName}: 编辑圆环 pencil SVG vertically aligns with text`)
       assert.ok(d.filterBtn.iconTextYDiff <= 1.5, `${themeName}: 筛选用量 funnel SVG vertically aligns with text`)
 
-      // Semantic color verification: CLI picker uses Island Green (never #4d6bfe blue), active segmented thumbs stay neutral
+      // Semantic color verification: CLI picker uses Cobalt brand blue (never #4d6bfe or legacy mint), active segmented thumbs stay neutral
       assert.notEqual(d.cliCheckBg, 'rgb(77, 107, 254)', `${themeName}: CLI picker checkbox no longer uses #4d6bfe blue`)
-      assert.equal(d.manageBtn.color, d.ringBtn.color, `${themeName}: expanded 显示项 and 编辑圆环 share identical Island Green accent`)
-      assert.equal(d.ringBtn.color, d.filterBtn.color, `${themeName}: 编辑圆环 and 筛选用量 share identical Island Green accent`)
+      assert.equal(d.manageBtn.color, d.ringBtn.color, `${themeName}: expanded 显示项 and 编辑圆环 share identical Cobalt accent`)
+      assert.equal(d.ringBtn.color, d.filterBtn.color, `${themeName}: 编辑圆环 and 筛选用量 share identical Cobalt accent`)
       assert.equal(d.periodActive.bg, d.dimActive.bg, `${themeName}: periods and dimensions share identical neutral elevated thumb`)
     }
   } finally {

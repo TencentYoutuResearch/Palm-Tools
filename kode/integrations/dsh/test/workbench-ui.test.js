@@ -650,10 +650,10 @@ test('DSH dot matrix renders GitHub-style horizontal month/week columns and vert
   assert.doesNotMatch(scope.usageIslandStyle, /\.kode-token-period-days>span\{/)
   assert.match(scope.usageIslandStyle, /\.kode-token-period-days>span:not\(\.kode-heatmap-cell\)\{/)
   assert.match(scope.usageIslandStyle, /\.kode-heatmap-matrix[^{]*\{--dot-size:8px;--dot-gap:3px;/)
-  assert.match(scope.usageIslandStyle, /\.kode-heatmap-cell,\.kode-heatmap-matrix>\.kode-heatmap-cell\{[^}]*width:var\(--dot-size,8px\);height:var\(--dot-size,8px\);[^}]*border-radius:2px;corner-shape:round;background:var\(--dot-bg,#161c24\)/)
+  assert.match(scope.usageIslandStyle, /\.kode-heatmap-cell,\.kode-heatmap-matrix>\.kode-heatmap-cell\{[^}]*width:var\(--dot-size,8px\);height:var\(--dot-size,8px\);[^}]*border-radius:2px;corner-shape:round;background:var\(--dot-bg,var\(--nb-hm-0\)\)/)
   assert.match(scope.usageIslandStyle, /\.kode-month-dots \.kode-heatmap-cell\{[^}]*border-radius:2\.5px;corner-shape:round\}/)
-  assert.match(scope.usageIslandStyle, /\.kode-heatmap-cell\[data-level="1"\][^{]*\{--dot-bg:#1b5a42;background:#1b5a42\}/)
-  assert.match(scope.usageIslandStyle, /\.kode-heatmap-cell\[data-level="4"\][^{]*\{--dot-bg:var\(--island-green\);background:var\(--island-green\)\}/)
+  assert.match(scope.usageIslandStyle, /\.kode-heatmap-cell\[data-level="1"\][^{]*\{--dot-bg:var\(--nb-hm-1\);background:var\(--nb-hm-1\)\}/)
+  assert.match(scope.usageIslandStyle, /\.kode-heatmap-cell\[data-level="4"\][^{]*\{--dot-bg:var\(--nb-hm-4\);background:var\(--nb-hm-4\)\}/)
 })
 
 test('all icon and avatar status dots opt into corner-shape:round so global superellipse never creates squircles', async () => {
@@ -1075,13 +1075,13 @@ test('usage breakdown and detail tables preserve dark-mode text colors and tabul
   )
   assert.match(
     usageIslandStyle,
-    /\.kode-token-panel tbody td:last-child\{color:var\(--island-green\);font-weight:550\}/,
-    'last column keeps green highlight with higher specificity than tbody td',
+    /\.kode-token-panel tbody td:last-child\{color:var\(--island-text\);font-weight:650\}/,
+    'last column uses high-contrast neutral ink with higher specificity than tbody td',
   )
   assert.match(
     style,
-    /html,body\{[^}]*color-scheme:dark;color:#f5f5f7;/,
-    'nativeIslandStyle declares dark color-scheme and light text on html,body',
+    /html,body\{[^}]*color-scheme:dark;color:#f3f6fc;/,
+    'nativeIslandStyle declares dark color-scheme and neutral light text on html,body',
   )
 
   const builtClient = await readFile(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
@@ -1094,7 +1094,7 @@ test('usage breakdown and detail tables preserve dark-mode text colors and tabul
     'rebuilt packages/chat/client.js contains tbody td color rule',
   )
   assert.ok(
-    builtClient.includes('color-scheme:dark;color:#f5f5f7;'),
+    builtClient.includes('color-scheme:dark;color:#f3f6fc;'),
     'rebuilt packages/chat/client.js contains nativeIslandStyle html,body dark defaults',
   )
 
@@ -1250,9 +1250,8 @@ document.getElementById('out').textContent = JSON.stringify({
     const decoded = match[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&')
     const result = JSON.parse(decoded)
 
-    const lightText = 'rgb(245, 245, 247)'
-    const mutedText = 'rgb(164, 168, 176)'
-    const greenText = 'rgb(136, 229, 178)'
+    const lightText = 'rgb(243, 246, 252)'
+    const mutedText = 'rgb(180, 191, 210)'
 
     assert.equal(result.nativePopup.compatMode, 'BackCompat')
     assert.equal(result.nativePopup.bodyColor, lightText)
@@ -1260,30 +1259,30 @@ document.getElementById('out').textContent = JSON.stringify({
 
     for (const [label, sample] of Object.entries(result)) {
       assert.equal(sample.compatMode, 'BackCompat', `${label}: runs in Quirks Mode`)
-      assert.equal(sample.summaryTable.color, lightText, `${label}: table color is #f5f5f7`)
+      assert.equal(sample.summaryTable.color, lightText, `${label}: table color is #f3f6fc`)
       assert.equal(sample.summaryTable.fontVariantNumeric, 'tabular-nums', `${label}: table preserves tabular-nums`)
       assert.notEqual(sample.summaryTable.lineHeight, 'normal', `${label}: table sets explicit line-height`)
       assert.equal(sample.summaryTheadFirstTh, mutedText, `${label}: summary thead first col matches muted header color`)
       assert.equal(sample.summaryTheadSecondTh, mutedText, `${label}: summary thead numeric col is muted`)
-      assert.equal(sample.summaryTbodyTh, lightText, `${label}: summary tbody row header is #f5f5f7`)
+      assert.equal(sample.summaryTbodyTh, lightText, `${label}: summary tbody row header is #f3f6fc`)
       assert.equal(sample.summaryTbodySmall, mutedText, `${label}: summary tbody row percentage stays muted`)
       assert.equal(sample.summaryMiddleTds.length, 5, `${label}: summary has 5 middle numeric columns`)
       for (const cell of sample.summaryMiddleTds) {
-        assert.equal(cell.color, lightText, `${label}: summary middle td color is #f5f5f7`)
+        assert.equal(cell.color, lightText, `${label}: summary middle td color is #f3f6fc`)
         assert.equal(cell.fontVariantNumeric, 'tabular-nums', `${label}: summary middle td keeps tabular-nums`)
       }
-      assert.equal(sample.summaryLastTd.color, greenText, `${label}: summary last td keeps #88e5b2 green`)
+      assert.equal(sample.summaryLastTd.color, lightText, `${label}: summary last td uses neutral #f3f6fc ink (de-green)`)
       assert.equal(sample.summaryLastTd.fontVariantNumeric, 'tabular-nums', `${label}: summary last td keeps tabular-nums`)
 
       assert.equal(sample.detailsTheadFirstTh, mutedText, `${label}: details thead first col matches muted header color`)
-      assert.equal(sample.detailsGroupTh, lightText, `${label}: details group header row is #f5f5f7`)
-      assert.equal(sample.detailsTbodyTh, lightText, `${label}: details tbody row header is #f5f5f7`)
+      assert.equal(sample.detailsGroupTh, lightText, `${label}: details group header row is #f3f6fc`)
+      assert.equal(sample.detailsTbodyTh, lightText, `${label}: details tbody row header is #f3f6fc`)
       assert.equal(sample.detailsMiddleTds.length, 6, `${label}: details has 6 middle numeric columns`)
       for (const cell of sample.detailsMiddleTds) {
-        assert.equal(cell.color, lightText, `${label}: details middle td color is #f5f5f7`)
+        assert.equal(cell.color, lightText, `${label}: details middle td color is #f3f6fc`)
         assert.equal(cell.fontVariantNumeric, 'tabular-nums', `${label}: details middle td keeps tabular-nums`)
       }
-      assert.equal(sample.detailsLastTd.color, greenText, `${label}: details last td keeps #88e5b2 green`)
+      assert.equal(sample.detailsLastTd.color, lightText, `${label}: details last td uses neutral #f3f6fc ink (de-green)`)
     }
   } finally {
     await rm(dir, { recursive: true, force: true })
@@ -1736,10 +1735,10 @@ test('built-in notch avatars keep transparent colorful marks for 8 colorful prov
   assert.equal(img?.props?.src, '/api/kode/avatars/media?avatar=gallery/owl&state=idle')
   assert.equal(find(customAgy, n => n.props?.className === 'kode-cli-avatar-mask'), undefined)
 
-  // CSS defines dark/light --nb-icon-ink and locks the collapsed dark notch pill to light-on-dark ink.
-  assert.match(usageIslandCss, /--nb-avatar-bg:#171d26;--nb-icon-ink:#f1f5f9;/)
-  assert.match(usageIslandCss, /--nb-avatar-bg:#eef2f8;--nb-icon-ink:#1e293b;/)
-  assert.match(usageIslandCss, /\.kode-token-notch\{--nb-avatar-bg:#171d26;--nb-icon-ink:#f1f5f9;/)
+  // CSS defines adaptive dark/light --nb-avatar-bg & --nb-icon-ink and lets .kode-token-notch inherit theme tokens (Scheme A).
+  assert.match(usageIslandCss, /--nb-avatar-bg:rgba\(255,255,255,\.11\);--nb-avatar-ring:rgba\(255,255,255,\.20\);--nb-icon-ink:#f3f6fc;/)
+  assert.match(usageIslandCss, /--nb-avatar-bg:rgba\(255,255,255,\.88\);--nb-avatar-ring:rgba\(15,23,42,\.13\);--nb-icon-ink:#0f172a;/)
+  assert.doesNotMatch(usageIslandCss, /\.kode-token-notch\{[^}]*--nb-icon-ink:#f1f5f9/)
 })
 
 test('unavailable Antigravity quota renders 暂不可用 instead of 未登录, maps all 8 sanitized notes, and stays synced in client.js', async () => {
