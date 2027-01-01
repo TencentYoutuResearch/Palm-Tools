@@ -599,6 +599,17 @@ class PaCompactStatus {
   const PaCompactStatus(this.phase, this.summary, this.atMs);
   factory PaCompactStatus.fromJson(Map j) =>
       PaCompactStatus(j['phase'] ?? '', j['summary'] ?? '', j['at_ms'] ?? 0);
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PaCompactStatus &&
+          other.phase == phase &&
+          other.summary == summary &&
+          other.atMs == atMs;
+
+  @override
+  int get hashCode => Object.hash(phase, summary, atMs);
 }
 
 class PaStateResponse {

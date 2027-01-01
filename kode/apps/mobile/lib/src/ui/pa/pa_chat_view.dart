@@ -1414,23 +1414,34 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     );
     final compact = privateId == null
         ? (_compact ??
-              ref.watch(paStateProvider).valueOrNull?.data?.compactStatus)
+              ref.watch(
+                paStateProvider.select(
+                  (v) => v.valueOrNull?.data?.compactStatus,
+                ),
+              ))
         : null;
     final activeSessionId = ref.watch(paVisibleSessionProvider);
     final localEntries = privateId == null
         ? ref.watch(paChatProvider)
         : _privateEntries;
     final preferred = ref.watch(paPreferredModelProvider);
-    final paState = ref.watch(
-      paStateProvider.select((v) => v.valueOrNull?.data?.paState),
-    );
-    final devices = ref.watch(
+    final paStateMeta = ref.watch(
       paStateProvider.select(
-        (v) => v.valueOrNull?.data?.devices ?? const <PaDeviceSummary>[],
+        (v) => (
+          model: v.valueOrNull?.data?.paState.model ?? '',
+          backendKey: v.valueOrNull?.data?.paState.backendKey,
+        ),
       ),
     );
     final mentionCandidates = _mentionMenuOpen
-        ? _filteredMentionCandidates(devices)
+        ? _filteredMentionCandidates(
+            ref.watch(
+              paStateProvider.select(
+                (v) =>
+                    v.valueOrNull?.data?.devices ?? const <PaDeviceSummary>[],
+              ),
+            ),
+          )
         : const <_PaMentionCandidate>[];
 
     final summary = activeSessionId == null
@@ -1476,7 +1487,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
 
     final metaModel = _meta['model'] as String? ?? '';
     final sessionModel = summary?.model ?? fetched?.model ?? '';
-    final stateModel = paState?.model ?? '';
+    final stateModel = paStateMeta.model;
     final model = activeSessionId != null
         ? (sessionModel.isNotEmpty
               ? sessionModel
@@ -1503,10 +1514,12 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               fetched?.runtimeBackendKey ??
               fetched?.backendKey ??
               _meta['backend_key'] as String? ??
-              paState?.backendKey ??
+              paStateMeta.backendKey ??
               preferred?.backendKey ??
               _defaultBackendKey)
-        : (preferred?.backendKey ?? paState?.backendKey ?? _defaultBackendKey);
+        : (preferred?.backendKey ??
+              paStateMeta.backendKey ??
+              _defaultBackendKey);
     final backendLabel = _displayBackendLabel(resolvedBackendKey);
     final runtimeTooltip = backendLabel != null
         ? '$backendLabel · $modelLabel'
@@ -1885,7 +1898,11 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                         decoration: InputDecoration(
                           hintText: _listening
                               ? s.paVoiceListening
-                              : s.paChatPlaceholderFor(ref.watch(paIdentityProvider).name),
+                              : s.paChatPlaceholderFor(
+                                  ref.watch(
+                                    paIdentityProvider.select((id) => id.name),
+                                  ),
+                                ),
                           hintStyle: TextStyle(
                             fontSize: 13.5,
                             color: colors.onSurfaceVariant.withValues(

@@ -87,9 +87,9 @@ void main() {
 
   test('resolves legacy kode addresses by backend and uuid', () {
     expect(sessionNameFor('kode:tclaude:abc', sessions), 'Review backend');
-    expect(sessionNameFor('kode:codex:abc', sessions), unavailableSessionName);
-    expect(sessionNameFor('node-a/kode:tclaude:abc', sessions), unavailableSessionName);
-    expect(sessionNameFor(null, sessions), unavailableSessionName);
+    expect(sessionNameFor('kode:codex:abc', sessions), 'codex · abc');
+    expect(sessionNameFor('node-a/kode:tclaude:abc', sessions), 'tclaude · abc');
+    expect(sessionNameFor(null, sessions), 'Session');
     expect(relaySession('kode:tclaude:abc', sessions)?.sessionUuid, 'abc');
     expect(relaySession('kode:codex:abc', sessions), isNull);
   });
@@ -113,7 +113,7 @@ void main() {
     );
   });
 
-  test('notices and missing titles use localized copy', () {
+  test('notices and missing titles use localized copy and short fallbacks', () {
     const english = AppStrings.english;
     final chinese = AppStrings.forLocale(const Locale('zh'));
     expect(
@@ -121,24 +121,36 @@ void main() {
       'Kode 通知',
     );
     expect(
-      sessionNameFor('kode:notice:pa-board', sessions, strings: english),
-      'Kode Notice',
+      sessionNameFor('kode:notice:worktree', sessions, strings: chinese),
+      'Worktree 提醒',
+    );
+    expect(
+      sessionNameFor('kode:notice:worktree', sessions, strings: english),
+      'Worktree Notice',
+    );
+    expect(
+      sessionNameFor('kode:notice:watch:deploy-check', sessions, strings: chinese),
+      '关注 · deploy check',
+    );
+    expect(
+      sessionNameFor('kode:notice:pa-board', sessions, strings: english, paName: '智姬'),
+      '智姬',
     );
     expect(relaySession('kode:notice:watch', sessions), isNull);
     expect(isKodeNoticeAddress('kode:notice:tasks'), isTrue);
     expect(isKodeNoticeAddress('kode:tclaude:abc'), isFalse);
 
-    expect(sessionNameFor('unknown-session', sessions), unavailableSessionName);
+    expect(sessionNameFor('unknown-session', sessions), 'Session #unknow');
     expect(
       sessionNameFor('unknown-session', sessions, strings: chinese),
-      chinese.sessionNameUnavailable,
+      '会话 #unknow',
     );
     expect(chinese.sessionNameUnavailable, '会话名称不可用');
     expect(english.sessionNameUnavailable, unavailableSessionName);
-    // A matched session with a blank title is not shown as a blank name.
+    // A matched session with a blank title falls back to a compact short label.
     expect(
       sessionNameFor('session-empty-title', sessions, strings: chinese),
-      '会话名称不可用',
+      '会话 #emptyt',
     );
     expect(chinese.alter.unknown, isNot(chinese.sessionNameUnavailable));
   });
@@ -248,10 +260,11 @@ void main() {
       ),
     );
     expect(find.text('Kode 通知'), findsOneWidget);
-    expect(find.text('会话名称不可用'), findsOneWidget);
+    expect(find.text('会话 #unknow'), findsOneWidget);
     // The PA "partner session" name is a different concept.
     expect(find.text('伙伴会话'), findsNothing);
     expect(find.textContaining('Session name unav'), findsNothing);
+    expect(find.text('会话名称不可用'), findsNothing);
   });
 
   testWidgets('long incoming content expands in place', (tester) async {
@@ -270,7 +283,8 @@ void main() {
       ),
     );
     expect(find.text('Replied to this conversation'), findsOneWidget);
-    expect(find.text(unavailableSessionName), findsOneWidget);
+    expect(find.text('Session #x'), findsOneWidget);
+    expect(find.textContaining('Session name unav'), findsNothing);
     await tester.tap(find.text('Show full message'));
     await tester.pump();
     expect(find.text('Show less'), findsOneWidget);
@@ -347,11 +361,12 @@ void main() {
     );
     expect(find.text('Bug-Fix Win Fixture & RC4'), findsOneWidget);
     expect(find.text('Kode 通知'), findsOneWidget);
-    expect(find.text('会话名称不可用 (current)'), findsOneWidget);
-    // The found-session row also uses the localized fallback.
+    expect(find.text('会话 (current)'), findsOneWidget);
+    // The found-session row also uses the compact fallback instead of unavailable.
     await tester.tap(find.text('Send session message').last);
     await tester.pump();
-    expect(find.text('• 会话名称不可用'), findsOneWidget);
+    expect(find.text('• 会话'), findsOneWidget);
+    expect(find.textContaining('Session name unav'), findsNothing);
   });
 
   testWidgets('PA session flag governs (current) suffix instead of title == PA', (

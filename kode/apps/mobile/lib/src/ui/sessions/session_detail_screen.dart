@@ -171,6 +171,9 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   bool _keepBottomPinnedForKeyboard = false;
   int _scrollRequestGeneration = 0;
   late final SessionUnreadCountNotifier _unreadCountNotifier;
+  late final SessionDraftNotifier _draftNotifier;
+  Timer? _draftSaveTimer;
+  static const Duration draftSaveDebounce = Duration(milliseconds: 350);
 
   ProviderSubscription<AsyncValue<Envelope>>? _wsSub;
   final _pendingEvents = <Envelope>[];
@@ -219,6 +222,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     WidgetsBinding.instance.addObserver(this);
     _unreadCountNotifier = ref.read(sessionUnreadCountProvider.notifier)
       ..viewSession(widget.sessionId);
+    _draftNotifier = ref.read(sessionDraftProvider.notifier);
     _dictation = SpeechDictationController(
       engine: ref.read(speechDictationEngineProvider)(),
       onTranscript: _applySpeechTranscript,
@@ -278,7 +282,21 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   }
 
   @override
+  void didUpdateWidget(covariant SessionDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.sessionId != widget.sessionId) {
+      _flushDraft(sessionId: oldWidget.sessionId);
+      final nextDraft = ref.read(sessionDraftProvider)[widget.sessionId] ?? '';
+      _inputCtrl.value = TextEditingValue(
+        text: nextDraft,
+        selection: TextSelection.collapsed(offset: nextDraft.length),
+      );
+    }
+  }
+
+  @override
   void dispose() {
+    _flushDraft();
     WidgetsBinding.instance.removeObserver(this);
     _wsSub?.close();
     _liveFlushTimer?.cancel();
@@ -301,7 +319,19 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   void _saveDraft() {
     final text = _inputCtrl.text;
     _dictation.onUserTextChanged(text);
-    ref.read(sessionDraftProvider.notifier).save(widget.sessionId, text);
+    _draftSaveTimer?.cancel();
+    if (text.isEmpty) {
+      _draftSaveTimer = null;
+      _draftNotifier.save(widget.sessionId, '');
+      return;
+    }
+    _draftSaveTimer = Timer(draftSaveDebounce, _flushDraft);
+  }
+
+  void _flushDraft({int? sessionId}) {
+    _draftSaveTimer?.cancel();
+    _draftSaveTimer = null;
+    _draftNotifier.save(sessionId ?? widget.sessionId, _inputCtrl.text);
   }
 
   void _applySpeechTranscript(String next) {
@@ -1085,8 +1115,10 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
 
     // Clear before any asynchronous delivery and dismiss the IME immediately.
     // This prevents iOS composing text from being restored after submit.
+    _draftSaveTimer?.cancel();
+    _draftSaveTimer = null;
     _inputCtrl.clear();
-    ref.read(sessionDraftProvider.notifier).clear(widget.sessionId);
+    _draftNotifier.clear(widget.sessionId);
     _dismissKeyboard();
   }
 
@@ -2704,9 +2736,6 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                           controller: _inputCtrl,
                           scrollController: _inputScrollCtrl,
                           focusNode: _inputFocus,
-                          onChanged: (text) => ref
-                              .read(sessionDraftProvider.notifier)
-                              .save(widget.sessionId, text),
                           onTapOutside: (_) {
                             if (!_composerMenuOpen) _dismissKeyboard();
                           },

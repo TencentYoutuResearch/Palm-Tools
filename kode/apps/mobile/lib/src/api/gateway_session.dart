@@ -28,7 +28,7 @@ class GatewaySession {
   Future<void>? _ready;
 
   Dio createDio(BaseOptions options) {
-    final dio = Dio(options);
+    final dio = Dio(options)..transformer = BackgroundTransformer();
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (request, handler) async {

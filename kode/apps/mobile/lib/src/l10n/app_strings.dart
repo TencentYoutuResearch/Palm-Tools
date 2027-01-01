@@ -1229,6 +1229,9 @@ class AppStrings {
   // "partner session" name in `alter.unknown`; notices are written by Kode.
   String get sessionNameUnavailable => _s('sessionNameUnavailable');
   String get kodeNotice => _s('kodeNotice');
+  String get worktreeNotice => _s('worktreeNotice');
+  String get watchNoticePrefix => _s('watchNoticePrefix');
+  String get sessionShortLabel => _s('sessionShortLabel');
 
   /// Eight languages per key, in [languageCodes] order. Exposed so a unit test
   /// can prove that no key is left half-translated.
@@ -1248,6 +1251,21 @@ class AppStrings {
       'Kode 通知', 'Kode Notice', 'Kode 通知',
       'Aviso de Kode', 'Avis Kode', 'Kode-Hinweis',
       'Уведомление Kode', 'Aviso do Kode',
+    ],
+    'worktreeNotice': [
+      'Worktree 提醒', 'Worktree Notice', 'Worktree 通知',
+      'Aviso de Worktree', 'Avis Worktree', 'Worktree-Hinweis',
+      'Уведомление Worktree', 'Aviso de Worktree',
+    ],
+    'watchNoticePrefix': [
+      '关注', 'Watch', 'ウォッチ',
+      'Seguimiento', 'Suivi', 'Beobachtung',
+      'Наблюдение', 'Acompanhamento',
+    ],
+    'sessionShortLabel': [
+      '会话', 'Session', 'セッション',
+      'Sesión', 'Session', 'Sitzung',
+      'Сеанс', 'Sessão',
     ],
     'activityPa': ['仅 PA', 'PA only', 'PA のみ', 'Solo PA', 'PA uniquement', 'Nur PA', 'Только PA', 'Somente PA'],
     'activityUndo': ['撤销', 'Undo', '元に戻す', 'Deshacer', 'Annuler', 'Rückgängig', 'Отменить', 'Desfazer'],

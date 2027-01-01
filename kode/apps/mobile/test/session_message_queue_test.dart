@@ -1287,6 +1287,7 @@ void main() {
     await tester.pumpWidget(app(const SessionDetailScreen(sessionId: 7)));
     await tester.pump();
     await tester.enterText(find.byType(TextField).first, 'unfinished draft');
+    await tester.pump(const Duration(milliseconds: 400));
     expect(container.read(sessionDraftProvider)[7], 'unfinished draft');
 
     await tester.pumpWidget(app(const SizedBox()));
@@ -1320,7 +1321,7 @@ void main() {
     );
     await tester.pump();
     await tester.enterText(find.byType(TextField).first, 'send this draft');
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(container.read(sessionDraftProvider)[7], 'send this draft');
 
     final sendButton = tester.widget<FilledButton>(
