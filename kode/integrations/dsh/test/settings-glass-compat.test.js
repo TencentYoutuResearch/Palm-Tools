@@ -39,7 +39,7 @@ function parseCssColor(raw) {
   return { r: p[0], g: p[1], b: p[2], a: p.length >= 4 ? p[3] : 1 }
 }
 
-function decodePngScanlineVariance(buf, x0, x1, y) {
+function decodePngPixels(buf) {
   const w = buf.readUInt32BE(16)
   const h = buf.readUInt32BE(20)
   const ct = buf[25]
@@ -54,9 +54,10 @@ function decodePngScanlineVariance(buf, x0, x1, y) {
   }
   const raw = inflateSync(Buffer.concat(chunks))
   const stride = w * bpp
+  const data = new Uint8Array(w * h * bpp)
   const prev = new Uint8Array(stride)
   const cur = new Uint8Array(stride)
-  for (let row = 0; row <= Math.min(y, h - 1); row++) {
+  for (let row = 0; row < h; row++) {
     const f = raw[row * (stride + 1)]
     const base = row * (stride + 1) + 1
     for (let i = 0; i < stride; i++) {
@@ -75,10 +76,35 @@ function decodePngScanlineVariance(buf, x0, x1, y) {
       }
       cur[i] = v
     }
+    data.set(cur, row * stride)
     prev.set(cur)
   }
+  return { width: w, height: h, bpp, data }
+}
+
+function samplePngPixel(img, x, y) {
+  const px = Math.max(0, Math.min(img.width - 1, Math.round(x)))
+  const py = Math.max(0, Math.min(img.height - 1, Math.round(y)))
+  const idx = (py * img.width + px) * img.bpp
+  return { r: img.data[idx], g: img.data[idx + 1], b: img.data[idx + 2], a: 1 }
+}
+
+function wcagContrast(fg, bg) {
+  const lum = c => {
+    const f = v => { const n = v / 255; return n <= 0.04045 ? n / 12.92 : Math.pow((n + 0.055) / 1.055, 2.4) }
+    return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+  }
+  const l1 = Math.max(lum(fg), lum(bg)), l2 = Math.min(lum(fg), lum(bg))
+  return +((l1 + 0.05) / (l2 + 0.05)).toFixed(2)
+}
+
+function decodePngScanlineVariance(buf, x0, x1, y) {
+  const img = decodePngPixels(buf)
+  const py = Math.max(0, Math.min(img.height - 1, y))
   const reds = []
-  for (let px = Math.max(0, x0); px <= Math.min(w - 1, x1); px++) reds.push(cur[px * bpp])
+  for (let px = Math.max(0, x0); px <= Math.min(img.width - 1, x1); px++) {
+    reds.push(img.data[(py * img.width + px) * img.bpp])
+  }
   const mean = reds.reduce((s, v) => s + v, 0) / Math.max(1, reds.length)
   return reds.reduce((s, v) => s + (v - mean) ** 2, 0) / Math.max(1, reds.length)
 }
@@ -302,11 +328,11 @@ test('Headless Chrome: General Settings 6 groups & DSH/Kode controls glass compa
     .Jva7sa_input { border: none; outline: none; background: transparent; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-primary); }
     /* Upstream SegmentedControl & SegmentedTabs */
     .SJ55Ya_control { position: relative; display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; padding: 4px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-interactive-bg-hover); }
-    .SJ55Ya_indicator { position: absolute; top: 4px; left: 4px; width: 96px; height: 28px; border: 0; border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-layer-1); box-shadow: var(--dsw-elevation-soft); }
+    .SJ55Ya_indicator { position: absolute; top: 4px; left: 4px; width: calc(50% - 5px); height: 28px; border: 0; border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-layer-1); box-shadow: var(--dsw-elevation-soft); }
     .SJ55Ya_tab { position: relative; z-index: 1; height: 28px; padding: 0 16px; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 13px; }
     .SJ55Ya_tab[aria-selected='true'] { color: var(--dsw-alias-label-primary); }
-    .ujHpoa_tabs { position: relative; display: inline-grid; grid-auto-flow: column; padding: 4px; border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-module-platform); }
-    .ujHpoa_indicator { position: absolute; top: 4px; bottom: 4px; left: 4px; width: 96px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-3); }
+    .ujHpoa_tabs { position: relative; display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 4px; border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-module-platform); }
+    .ujHpoa_indicator { position: absolute; top: 4px; bottom: 4px; left: 4px; width: calc(50% - 4px); border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-3); }
     .ujHpoa_tab { position: relative; z-index: 1; height: 34px; padding: 0 12px; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 14px; }
     .ujHpoa_tab[aria-selected='true'] { color: var(--dsw-alias-label-primary); font-weight: 500; }
     /* Upstream Button, Tag, Pill */
@@ -321,15 +347,17 @@ test('Headless Chrome: General Settings 6 groups & DSH/Kode controls glass compa
     .yWcH_q_pill { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border: none; border-radius: 999px; font-size: 12px; color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2); }
     .yWcH_q_active { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-button-ghost-active-fill); box-shadow: inset 0 0 0 1px var(--dsw-alias-button-ghost-active-border); }
     /* Upstream MenuSurface + Menu */
-    ._62tZbq_surface { position: fixed; top: 120px; left: 720px; width: 220px; padding: 6px; z-index: 1100; border-radius: var(--dsw-radius-lg); isolation: isolate; }
+    ._62tZbq_surface { position: fixed; top: 120px; left: 1020px; width: 220px; padding: 6px; z-index: 1100; border-radius: var(--dsw-radius-lg); isolation: isolate; }
     ._62tZbq_material { position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--dsw-menu-surface-fill); backdrop-filter: var(--dsw-menu-backdrop-filter); pointer-events: none; }
     .hRNjzW_item { padding: 7px 10px; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary); }
     .hRNjzW_label { padding: 4px 10px; font-size: 11px; line-height: 15px; color: var(--dsw-alias-label-tertiary); }
     /* High-contrast stripe band inside settings panel (half exposed, half under <Menu portal>) to measure real pixel blur */
-    #panel-stripe-probe { position: fixed; top: 110px; left: 540px; width: 420px; height: 96px; z-index: 1050; background: repeating-linear-gradient(90deg, #ff0066 0px, #ff0066 6px, #00ffff 6px, #00ffff 12px); pointer-events: none; }
+    #panel-stripe-probe { position: fixed; top: 110px; left: 840px; width: 420px; height: 96px; z-index: 1050; background: repeating-linear-gradient(90deg, #ff0066 0px, #ff0066 6px, #00ffff 6px, #00ffff 12px); pointer-events: none; }
     /* Scene & wallpaper backdrop behind the settings modal */
     #scene-bg { position: fixed; inset: 0; z-index: 0; }
     #scene-bg.is-stripes { background: repeating-linear-gradient(90deg, #ff0066 0px, #ff0066 6px, #00ffff 6px, #00ffff 12px); }
+    /* Helper class toggled only during PNG background pixel sampling so glyphs never taint sampled background pixels */
+    html.__measure-bg-only * { color: transparent !important; text-shadow: none !important; caret-color: transparent !important; }
   `
 
   const html = `<!doctype html>
@@ -448,6 +476,11 @@ test('Headless Chrome: General Settings 6 groups & DSH/Kode controls glass compa
     window.__ctrl = gb.createController({ root: document.getElementById('scene-bg') });
     window.__ctrl.installObservers(() => ({ video: null, posterUrl: null }));
     window.__capture = () => window.__ctrl.captureFromSource(wall);
+    window.__captureColor = hex => {
+      wctx.fillStyle = hex;
+      wctx.fillRect(0, 0, 1280, 860);
+      return window.__ctrl.captureFromSource(wall);
+    };
   </script>
 </body>
 </html>`
@@ -511,21 +544,40 @@ test('Headless Chrome: General Settings 6 groups & DSH/Kode controls glass compa
         const l1 = Math.max(lum(a), lum(b)), l2 = Math.min(lum(a), lum(b))
         return +((l1 + 0.05) / (l2 + 0.05)).toFixed(2)
       }
+      const parseGradientTint = imgStr => {
+        const m = /linear-gradient\\(((?:rgba?|color)\\([^)]+\\))/.exec(imgStr || '')
+        return m ? parse(m[1]) : { r: 0, g: 0, b: 0, a: 0 }
+      }
       const compositeOver = (el, baseRgb) => {
         const layers = []
         for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
           const cs = getComputedStyle(cur)
           const c = parse(cs.backgroundColor)
-          // For menu hosts using child .material layer, sample that material layer when present
+          const grad = parseGradientTint(cs.backgroundImage)
+          const hasSnapshotPoster = (cs.backgroundImage || '').includes('blob:')
+          // For menu hosts using child .material layer, sample that material layer (including snapshot linear-gradient tint)
           if (cur.hasAttribute && cur.hasAttribute('data-menu-material')) {
             const mat = cur.querySelector('._62tZbq_material')
             if (mat) {
-              const mc = parse(getComputedStyle(mat).backgroundColor)
+              const mcs = getComputedStyle(mat)
+              const mc = parse(mcs.backgroundColor)
+              const mg = parseGradientTint(mcs.backgroundImage)
               if (mc.a > 0) layers.push(mc)
+              if (mg.a > 0) layers.push(mg)
+              if ((mcs.backgroundImage || '').includes('blob:')) break
             }
           }
           if (c.a > 0) layers.push(c)
-          if (c.a >= 0.995) break
+          if (grad.a > 0) layers.push(grad)
+          // Active tab sits above its sibling indicator element inside SegmentedControl / SegmentedTabs
+          if (cur.matches && cur.matches('[role="tab"][aria-selected="true"]') && cur.parentElement) {
+            const ind = cur.parentElement.querySelector('[class*="_indicator"]')
+            if (ind) {
+              const ic = parse(getComputedStyle(ind).backgroundColor)
+              if (ic.a > 0) layers.push(ic)
+            }
+          }
+          if (c.a >= 0.995 || hasSnapshotPoster) break
         }
         let out = { ...baseRgb }
         for (let i = layers.length - 1; i >= 0; i--) {
@@ -630,7 +682,7 @@ test('Headless Chrome: General Settings 6 groups & DSH/Kode controls glass compa
         // Real pixel blur check on <Menu portal> over high-frequency 6px stripes!
         if (scene === 'static') {
           const png = await shotBuf()
-          const rawVar = decodePngScanlineVariance(png, 560, 700, 155)
+          const rawVar = decodePngScanlineVariance(png, 860, 1000, 155)
           const menuRect = snap['portal-menu'].rect
           const menuVar = decodePngScanlineVariance(png, Math.round(menuRect.left + 20), Math.round(menuRect.right - 20), Math.round(menuRect.top + 35))
           assert.ok(rawVar >= 1000, `${tag}: striped probe behind menu has high raw pixel variance (${rawVar})`)
@@ -670,15 +722,30 @@ test('Headless Chrome: General Settings 6 groups & DSH/Kode controls glass compa
     }
 
     // 2. Dynamic video wallpaper: snapshot & fallback modes across Light & Dark themes
-    const cap = await ev('window.__capture()')
-    assert.equal(cap.ok, true, 'pre-blurred poster snapshot capture succeeds')
+    // Use worst-case video wallpaper frames (#ffffff pure white for dark theme, #000000 pure black for light theme)
+    // and verify BOTH gradient-aware computed composite AND real rendered PNG screenshot pixels >= 4.5:1!
+    const motionTextIds = [
+      'rail-active', 'lang-selector', 'pref-selector', 'channel-selector', 'kode-pill-select',
+      'pref-desc', 'notif-title', 'notif-desc', 'btn-outline',
+      'tag-neutral', 'tag-success', 'tag-info', 'tag-warning', 'tag-danger',
+      'seg-ctrl-active', 'seg-ctrl-idle', 'seg-tabs-active', 'seg-tabs-idle',
+      'pill-idle', 'pill-active', 'theme-cube', 'theme-cube-selected',
+      'font-stepper', 'font-input', 'kode-ta', 'inner-popover-title',
+      'portal-menu-label', 'portal-menu-item',
+    ]
     for (const theme of ['dark', 'light']) {
+      const worstHex = theme === 'dark' ? '#ffffff' : '#000000'
+      const cap = await ev(`window.__captureColor(${JSON.stringify(worstHex)})`)
+      assert.equal(cap.ok, true, `${theme}: pre-blurred worst-case (${worstHex}) poster snapshot capture succeeds`)
       for (const mode of ['snapshot', 'fallback']) {
         await ev(`(() => {
           document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'})
           document.body.setAttribute('data-kode-scene-motion', '')
-          if (${mode === 'snapshot'}) document.body.setAttribute('data-kode-scene-glass', 'snapshot')
-          else document.body.setAttribute('data-kode-scene-glass', 'fallback')
+          document.body.setAttribute('data-kode-scene-glass', ${JSON.stringify(mode)})
+          const bg = document.getElementById('scene-bg')
+          bg.className = ''
+          bg.style.background = ${JSON.stringify(worstHex)}
+          document.getElementById('panel-stripe-probe').style.display = 'none'
         })()`)
         await ev('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
         const snap = await ev(inspectScript)
@@ -695,10 +762,40 @@ test('Headless Chrome: General Settings 6 groups & DSH/Kode controls glass compa
           assert.ok(snap['settings-panel'].bgAlpha >= 0.90, `${tag}: settings-panel fallback uses opaque-grade frost (got ${snap['settings-panel'].bg})`)
           assert.ok(snap['portal-menu-mat'].bgAlpha >= 0.90, `${tag}: portal-menu fallback uses opaque-grade frost (got ${snap['portal-menu-mat'].bg})`)
         }
-        assert.ok(snap['portal-menu-item'].worstContrast >= 4.5, `${tag}: portal-menu contrast >= 4.5:1`)
-        assert.ok(snap['notif-desc'].worstContrast >= 4.5, `${tag}: notif-desc contrast >= 4.5:1`)
+
+        // Capture real composited background PNG (text transparent so glyphs never skew pixel sampling)
+        await ev(`document.documentElement.classList.add('__measure-bg-only')`)
+        await ev('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+        const bgPng = decodePngPixels(await shotBuf())
+        await ev(`document.documentElement.classList.remove('__measure-bg-only')`)
+
+        // Confirm dark snapshot panel still transmits frosted poster tint (not opaque solid)
+        if (theme === 'dark' && mode === 'snapshot') {
+          const panelPx = samplePngPixel(bgPng, snap['settings-panel'].rect.right - 24, snap['settings-panel'].rect.bottom - 24)
+          assert.ok(panelPx.r >= 32 && panelPx.r <= 58, `${tag}: dark snapshot over pure white retains frosted poster translucency without washing out (panel px rgb=${panelPx.r},${panelPx.g},${panelPx.b})`)
+        }
+
+        for (const id of motionTextIds) {
+          const r = snap[id].rect
+          // notif-title contains inline <Tag> children after its title text, so sample left text area
+          const sx = id === 'notif-title' ? r.left + 8 : r.left + r.width / 2
+          const px = samplePngPixel(bgPng, sx, r.top + r.height / 2)
+          const realRatio = wcagContrast(parseCssColor(snap[id].fg), px)
+          assert.ok(
+            realRatio >= 4.5,
+            `${tag} ${id}: real rendered pixel contrast >= 4.5:1 over ${worstHex} frame (got ${realRatio}, fg=${snap[id].fg}, sampledBg=rgb(${px.r},${px.g},${px.b}))`,
+          )
+          assert.ok(
+            snap[id].worstContrast >= 4.5,
+            `${tag} ${id}: computed gradient-aware contrast >= 4.5:1 over ${worstHex} frame (got ${snap[id].worstContrast})`,
+          )
+        }
       }
     }
+    await ev(`(() => {
+      document.getElementById('scene-bg').style.background = ''
+      document.getElementById('panel-stripe-probe').style.display = ''
+    })()`)
 
     // 3. Accessibility fallbacks: prefers-reduced-transparency: reduce & prefers-contrast: more
     for (const feature of [
