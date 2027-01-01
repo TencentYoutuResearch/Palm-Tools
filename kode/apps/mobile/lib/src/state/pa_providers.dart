@@ -6,9 +6,10 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api_client.dart';
+import '../protocol/bot_roster.dart';
 import '../protocol/bot_tasks.dart';
 import '../protocol/pa.dart';
-import '../protocol/protocol.dart' show SessionImageRef;
+import '../protocol/protocol.dart' show Envelope, SessionDto, SessionImageRef;
 import 'providers.dart';
 
 /// Wraps a PA payload with graceful 404/unsupported degradation.
@@ -58,11 +59,25 @@ class PaStateNotifier extends AsyncNotifier<PaLoadResult<PaStateResponse>> {
   Future<void> refresh() async {
     final api = ref.read(apiClientProvider);
     if (api == null) {
-      state = const AsyncData(PaLoadResult.empty());
+      if (state.valueOrNull?.data != null ||
+          state.valueOrNull?.unsupported == true ||
+          !state.hasValue) {
+        state = const AsyncData(PaLoadResult.empty());
+      }
       return;
     }
     final result = await AsyncValue.guard(() => _fetch(api));
-    if (identical(api, ref.read(apiClientProvider))) state = result;
+    if (!identical(api, ref.read(apiClientProvider))) return;
+    final previous = state.valueOrNull;
+    final next = result.valueOrNull;
+    if (state.hasValue &&
+        result.hasValue &&
+        previous != null &&
+        next != null &&
+        _samePaLoadResult(previous, next)) {
+      return;
+    }
+    state = result;
   }
 
   /// Updates PA runtime (`PUT /api/v1/pa/runtime`). When the server rotates to
@@ -401,6 +416,15 @@ class PaRevisionsNotifier
   Future<PaLoadResult<List<PaRevisionRecord>>> build() async {
     final api = ref.watch(apiClientProvider);
     if (api == null) return const PaLoadResult.empty();
+    ref.listen<AsyncValue<Envelope>>(eventStreamProvider, (_, ev) {
+      ev.whenData((env) {
+        if (env.type == 'pa.revision' ||
+            env.type == 'pa.updated' ||
+            env.type == 'connection.hello') {
+          unawaited(refresh());
+        }
+      });
+    });
     return _fetch(api);
   }
 
@@ -570,65 +594,71 @@ final paVisibleSessionProvider = Provider.autoDispose<int?>(
 );
 
 final paActiveSessionIdProvider = Provider<int?>((ref) {
-  final fromState = ref.watch(paStateProvider).valueOrNull?.data?.activeSessionId;
+  final fromState = ref.watch(
+    paStateProvider.select((v) => v.valueOrNull?.data?.activeSessionId),
+  );
   if (fromState != null) return fromState;
   return ref.watch(paDiscoveredSessionIdProvider);
 });
 
 class PaChatNotifier extends Notifier<List<PaChatEntry>> {
-  /// Interval between background `GET /api/v1/pa/state` polls when a first
-  /// message returns `session_id == null` due to a transient ACK timeout.
-  static Duration sessionPollInterval = const Duration(seconds: 1);
-  static const int maxSessionPollAttempts = 5;
-
-  Timer? _sessionPollTimer;
-  int _sessionPollAttempts = 0;
+  bool _awaitingSessionDiscovery = false;
+  Future<void>? _inFlightSync;
 
   @override
   List<PaChatEntry> build() {
     ref.watch(endpointProvider);
-    ref.onDispose(_stopSessionPolling);
-    _stopSessionPolling();
+    _awaitingSessionDiscovery = false;
+    _inFlightSync = null;
+    ref.listen<AsyncValue<Envelope>>(eventStreamProvider, (_, ev) {
+      ev.whenData(_handleStreamEvent);
+    });
     return const [];
   }
 
-  void _stopSessionPolling() {
-    _sessionPollTimer?.cancel();
-    _sessionPollTimer = null;
-    _sessionPollAttempts = 0;
+  void _handleStreamEvent(Envelope env) {
+    final api = ref.read(apiClientProvider);
+    if (api == null) return;
+    switch (env.type) {
+      case 'pa.updated':
+      case 'pa.notification':
+      case 'pa.revision':
+      case 'connection.hello':
+        unawaited(_syncActiveSessionOnce(api));
+        break;
+      case 'session.created':
+      case 'session.updated':
+      case 'message':
+        if (_awaitingSessionDiscovery &&
+            ref.read(paActiveSessionIdProvider) == null) {
+          unawaited(_syncActiveSessionOnce(api));
+        }
+        break;
+    }
   }
 
-  void _startSessionPolling(ApiClient api) {
-    _stopSessionPolling();
-    _sessionPollTimer = Timer.periodic(sessionPollInterval, (_) {
-      unawaited(_pollForActiveSession(api));
-    });
-  }
-
-  Future<void> _pollForActiveSession(ApiClient api) async {
-    if (!identical(ref.read(apiClientProvider), api)) {
-      _stopSessionPolling();
-      return;
-    }
-    if (ref.read(paActiveSessionIdProvider) != null) {
-      _stopSessionPolling();
-      return;
-    }
-    _sessionPollAttempts++;
-    try {
-      await ref.read(paStateProvider.notifier).refresh();
-      final discovered = ref.read(paStateProvider).valueOrNull?.data?.activeSessionId;
-      if (discovered != null) {
-        ref.read(paDiscoveredSessionIdProvider.notifier).state = discovered;
-        _stopSessionPolling();
-        return;
+  Future<void> _syncActiveSessionOnce(ApiClient api) {
+    if (_inFlightSync != null) return _inFlightSync!;
+    final pending = () async {
+      if (!identical(ref.read(apiClientProvider), api)) return;
+      try {
+        await ref.read(paStateProvider.notifier).refresh();
+        final discovered =
+            ref.read(paStateProvider).valueOrNull?.data?.activeSessionId;
+        if (discovered != null) {
+          _awaitingSessionDiscovery = false;
+          ref.read(paDiscoveredSessionIdProvider.notifier).state = discovered;
+        }
+      } catch (_) {
+        // Transient stream sync errors should not disrupt the chat UI.
       }
-    } catch (_) {
-      // Transient polling errors should not disrupt the chat UI.
-    }
-    if (_sessionPollAttempts >= maxSessionPollAttempts) {
-      _stopSessionPolling();
-    }
+    }();
+    _inFlightSync = pending;
+    return pending.whenComplete(() {
+      if (identical(_inFlightSync, pending)) {
+        _inFlightSync = null;
+      }
+    });
   }
 
   Future<PaMessageReceipt?> send({
@@ -690,13 +720,14 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
             entry,
       ];
       if (receipt.sessionId != null) {
-        _stopSessionPolling();
+        _awaitingSessionDiscovery = false;
         ref.read(paDiscoveredSessionIdProvider.notifier).state =
             receipt.sessionId;
         unawaited(ref.read(paStateProvider.notifier).refresh());
       } else if (receipt.isDispatched &&
           ref.read(paActiveSessionIdProvider) == null) {
-        _startSessionPolling(api);
+        _awaitingSessionDiscovery = true;
+        unawaited(_syncActiveSessionOnce(api));
       }
       return receipt;
     } catch (error) {
@@ -719,7 +750,7 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
       throw ApiException(0, 'offline', 'No active endpoint');
     }
     final response = await api.rotatePaThread(summaryHint: summaryHint);
-    _stopSessionPolling();
+    _awaitingSessionDiscovery = false;
     state = const [];
     ref.read(paDiscoveredSessionIdProvider.notifier).state = null;
     ref.read(paStateProvider.notifier).clearActiveSessionCursor();
@@ -849,3 +880,294 @@ final activityPageProvider = FutureProvider.autoDispose
           : await api.getActivity(completed: completed);
     });
 final activityProvider = activityPageProvider(false);
+
+/// Lightweight in-memory title cache for sessions, archived sub-sessions,
+/// partner main sessions, and tasks. Keeps resolved titles available even after
+/// a child session finishes and leaves the live `sessionsProvider` list.
+class SessionTitleCacheNotifier extends Notifier<Map<String, String>> {
+  static const int _maxEntries = 500;
+
+  @override
+  Map<String, String> build() {
+    ref.watch(endpointProvider);
+    final initial = <String, String>{};
+    _absorbSessionsInto(initial, ref.read(sessionsProvider).valueOrNull);
+    _absorbPaStateInto(initial, ref.read(paStateProvider).valueOrNull?.data);
+    _absorbBotTasksInto(initial, ref.read(botTasksProvider).valueOrNull);
+    _absorbBotRosterInto(initial, ref.read(botRosterProvider).valueOrNull);
+
+    ref.listen<AsyncValue<List<SessionDto>>>(sessionsProvider, (_, next) {
+      final list = next.valueOrNull;
+      if (list != null) recordSessions(list);
+    });
+    ref.listen<AsyncValue<PaLoadResult<PaStateResponse>>>(paStateProvider, (
+      _,
+      next,
+    ) {
+      final data = next.valueOrNull?.data;
+      if (data != null) recordPaState(data);
+    });
+    ref.listen<AsyncValue<List<BotTask>>>(botTasksProvider, (_, next) {
+      final list = next.valueOrNull;
+      if (list != null) recordBotTasks(list);
+    });
+    ref.listen<AsyncValue<BotRoster>>(botRosterProvider, (_, next) {
+      final roster = next.valueOrNull;
+      if (roster != null) recordBotRoster(roster);
+    });
+    return Map<String, String>.unmodifiable(initial);
+  }
+
+  void recordSessions(List<SessionDto> sessions) {
+    final updates = <String, String>{};
+    _absorbSessionsInto(updates, sessions);
+    recordAll(updates);
+  }
+
+  void recordPaState(PaStateResponse data) {
+    final updates = <String, String>{};
+    _absorbPaStateInto(updates, data);
+    recordAll(updates);
+  }
+
+  void recordBotTasks(List<BotTask> tasks) {
+    final updates = <String, String>{};
+    _absorbBotTasksInto(updates, tasks);
+    recordAll(updates);
+  }
+
+  void recordBotRoster(BotRoster roster) {
+    final updates = <String, String>{};
+    _absorbBotRosterInto(updates, roster);
+    recordAll(updates);
+  }
+
+  void recordAll(Map<String, String> updates) {
+    if (updates.isEmpty) return;
+    var changed = false;
+    for (final entry in updates.entries) {
+      final key = entry.key.trim();
+      final value = entry.value.trim();
+      if (key.isEmpty || value.isEmpty) continue;
+      if (state[key] != value) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return;
+    final next = Map<String, String>.of(state);
+    for (final entry in updates.entries) {
+      final key = entry.key.trim();
+      final value = entry.value.trim();
+      if (key.isEmpty || value.isEmpty) continue;
+      next.remove(key);
+      next[key] = value;
+    }
+    while (next.length > _maxEntries) {
+      next.remove(next.keys.first);
+    }
+    state = Map<String, String>.unmodifiable(next);
+  }
+
+  static void _put(Map<String, String> out, String? key, String? title) {
+    final k = key?.trim();
+    final t = title?.trim();
+    if (k == null || k.isEmpty || t == null || t.isEmpty) return;
+    out[k] = t;
+  }
+
+  static void _absorbSessionsInto(
+    Map<String, String> out,
+    List<SessionDto>? sessions,
+  ) {
+    if (sessions == null) return;
+    for (final s in sessions) {
+      final title = s.title.trim();
+      if (title.isEmpty) continue;
+      _put(out, '${s.id}', title);
+      final uuid = s.sessionUuid?.trim();
+      if (uuid != null && uuid.isNotEmpty) {
+        _put(out, uuid, title);
+        if (s.backendKey.isNotEmpty) {
+          _put(out, 'kode:${s.backendKey}:$uuid', title);
+        }
+        final runtime = s.runtimeBackendKey?.trim();
+        if (runtime != null && runtime.isNotEmpty) {
+          _put(out, 'kode:$runtime:$uuid', title);
+        }
+      }
+    }
+  }
+
+  static void _absorbPaStateInto(
+    Map<String, String> out,
+    PaStateResponse? data,
+  ) {
+    if (data == null) return;
+    for (final device in data.devices) {
+      for (final partner in device.partners) {
+        final name = partner.name.trim();
+        if (name.isEmpty) continue;
+        _put(out, partner.botId, name);
+        _put(out, partner.mainSessionId, name);
+      }
+      for (final task in device.partnerTasks) {
+        final label = task.label.trim().isNotEmpty
+            ? task.label.trim()
+            : (task.botName?.trim() ?? '');
+        if (label.isEmpty) continue;
+        _put(out, task.sessionUuid, label);
+        _put(out, task.sessionId, label);
+        _put(out, task.messagingSessionId, label);
+      }
+      for (final contact in device.activeContacts) {
+        final name = contact.botName.trim().isNotEmpty
+            ? contact.botName.trim()
+            : contact.summary.trim();
+        if (name.isEmpty) continue;
+        _put(out, contact.targetSessionUuid, name);
+        _put(out, contact.targetSessionId, name);
+        _put(out, contact.messagingSessionId, name);
+      }
+    }
+    for (final collab in data.recentCollabs) {
+      final name = collab.botName.trim().isNotEmpty
+          ? collab.botName.trim()
+          : collab.summary.trim();
+      if (name.isEmpty) continue;
+      _put(out, collab.targetSessionUuid, name);
+      _put(out, collab.targetSessionId, name);
+    }
+  }
+
+  static void _absorbBotTasksInto(
+    Map<String, String> out,
+    List<BotTask>? tasks,
+  ) {
+    if (tasks == null) return;
+    for (final task in tasks) {
+      final title = task.title.trim();
+      if (title.isEmpty) continue;
+      _put(out, task.sessionUuid, title);
+      if (task.sessionId != null) {
+        _put(out, '${task.sessionId}', title);
+      }
+    }
+  }
+
+  static void _absorbBotRosterInto(
+    Map<String, String> out,
+    BotRoster? roster,
+  ) {
+    if (roster == null) return;
+    for (final bot in roster.bots) {
+      final name = bot.name.trim();
+      if (name.isEmpty) continue;
+      _put(out, bot.id, name);
+      for (final alias in roster.mainAliases[bot.id] ?? const <String>[]) {
+        _put(out, alias, name);
+      }
+    }
+  }
+}
+
+final sessionTitleCacheProvider =
+    NotifierProvider<SessionTitleCacheNotifier, Map<String, String>>(
+      SessionTitleCacheNotifier.new,
+    );
+
+bool _samePaLoadResult(
+  PaLoadResult<PaStateResponse> a,
+  PaLoadResult<PaStateResponse> b,
+) {
+  if (identical(a, b)) return true;
+  if (a.unsupported != b.unsupported || a.endpointKey != b.endpointKey) {
+    return false;
+  }
+  final da = a.data;
+  final db = b.data;
+  if (identical(da, db)) return true;
+  if (da == null || db == null) return false;
+  return _paStateSignature(da) == _paStateSignature(db);
+}
+
+String _paStateSignature(PaStateResponse r) {
+  final s = r.paState;
+  final buf = StringBuffer()
+    ..write(s.name)
+    ..write('|')
+    ..write(s.avatar)
+    ..write('|')
+    ..write(s.avatarImage?.id)
+    ..write('|')
+    ..write(s.backgroundImage?.id)
+    ..write('|')
+    ..write(s.backgroundEnabled)
+    ..write('|')
+    ..write(s.sopRulesCount)
+    ..write('|')
+    ..write(s.primaryDeviceId)
+    ..write('|')
+    ..write(s.activeSessionCursor)
+    ..write('|')
+    ..write(s.backendKey)
+    ..write('|')
+    ..write(s.model)
+    ..write('|')
+    ..write(s.reasoningEffort)
+    ..write('|')
+    ..write(r.compactStatus?.phase)
+    ..write('|')
+    ..write(r.compactStatus?.summary)
+    ..write('|')
+    ..write(r.compactStatus?.atMs)
+    ..write('|')
+    ..write(r.pendingProposalsCount)
+    ..write('|')
+    ..write(r.pendingInboxCount)
+    ..write('|')
+    ..write(r.devices.length)
+    ..write('|')
+    ..write(r.recentCollabs.length);
+  for (final d in r.devices) {
+    buf
+      ..write(';')
+      ..write(d.deviceId)
+      ..write(':')
+      ..write(d.online)
+      ..write(':')
+      ..write(d.partners.length)
+      ..write(':')
+      ..write(d.partnerTasks.length)
+      ..write(':')
+      ..write(d.activeContacts.length);
+    for (final t in d.partnerTasks) {
+      buf
+        ..write(',')
+        ..write(t.taskId)
+        ..write(':')
+        ..write(t.status)
+        ..write(':')
+        ..write(t.updatedAtMs);
+    }
+    for (final c in d.activeContacts) {
+      buf
+        ..write(',')
+        ..write(c.dispatchId)
+        ..write(':')
+        ..write(c.status)
+        ..write(':')
+        ..write(c.updatedAtMs);
+    }
+  }
+  for (final c in r.recentCollabs) {
+    buf
+      ..write(';')
+      ..write(c.id)
+      ..write(':')
+      ..write(c.state)
+      ..write(':')
+      ..write(c.updatedAtMs);
+  }
+  return buf.toString();
+}

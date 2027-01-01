@@ -4,6 +4,7 @@
 //! runtime mailbox. Turn events are derived from the durable runtime log and
 //! pushed over SSE, so no extension polls.
 mod projector;
+mod pa_steer;
 pub(super) mod pa_audit;
 mod store;
 pub(super) mod pa_proxy;
@@ -23,7 +24,7 @@ mod remote_watch;
 mod policy;
 mod orchestration_tools;
 pub(crate) mod session_tools;
-mod proposals;
+pub(super) mod proposals;
 pub(crate) mod tasks;
 mod watch_spec;
 pub(crate) mod watches;
@@ -105,6 +106,7 @@ impl Hub {
 pub struct Gateway {
     pub(super) store: store::Store,
     notification_gate: parking_lot::Mutex<()>,
+    pub(super) pa_deadlines: parking_lot::Mutex<std::collections::HashMap<String, tokio::task::AbortHandle>>,
     latest: tokio::sync::watch::Sender<u64>,
     pub(super) approval_gate: parking_lot::Mutex<()>,
     stop_tx: tokio::sync::watch::Sender<bool>,
@@ -136,6 +138,7 @@ impl Gateway {
         Self {
             store,
             notification_gate: Default::default(),
+            pa_deadlines: Default::default(),
             latest,
             approval_gate: Default::default(),
             stop_tx,
@@ -155,6 +158,9 @@ impl Gateway {
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
         let _ = self.stop_tx.send(true);
+        for (_, timer) in self.pa_deadlines.lock().drain() {
+            timer.abort();
+        }
         self.wake.notify_waiters();
         self.watches.wake.notify_waiters();
     }
@@ -1364,4 +1370,12 @@ pub(super) fn restore_git_records(hub: &Hub, tasks: Value, records: Value) -> Re
         }
     }
     Ok(())
+}
+
+pub(crate) fn publish_pa_event(hub: &super::Hub, kind: &'static str, mut fields: serde_json::Value) {
+    if let Some(ctx) = hub.ctx.upgrade() {
+        ctx.bus.emit(crate::EventEnvelope::new(0, kind, fields.clone()));
+    }
+    fields["type"] = serde_json::Value::String(kind.into());
+    hub.ext.ui.send(fields);
 }

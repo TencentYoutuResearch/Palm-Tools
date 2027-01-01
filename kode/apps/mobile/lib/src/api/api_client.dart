@@ -213,10 +213,10 @@ class ApiClient {
     final resp = await _get('/api/v1/sessions');
     _check(resp);
     final list = (resp.data['sessions'] as List?) ?? const [];
-    return list
-        .map((e) => SessionDto.fromJson(e as Map<String, dynamic>))
-        .where((session) => session.status != 'exited')
-        .toList(growable: false);
+    if (list.length >= 40) {
+      return compute(_parseSessionDtoList, list);
+    }
+    return _parseSessionDtoList(list);
   }
 
   Future<List<WorkerDto>> listWorkers() async {
@@ -914,9 +914,10 @@ class ApiClient {
     );
     _check(resp);
     final list = (resp.data['events'] as List?) ?? const [];
-    return list
-        .map((e) => Envelope.fromJson(e as Map<String, dynamic>))
-        .toList(growable: false);
+    if (list.length >= 80) {
+      return compute(_parseHistoryEnvelopeList, list);
+    }
+    return _parseHistoryEnvelopeList(list);
   }
 
   Future<List<MemoryItem>> listPendingMemories() =>
@@ -1476,11 +1477,20 @@ class ApiClient {
   Future<PaStateResponse> getPaState() async {
     final resp = await _get('/api/v1/pa/state');
     _check(resp);
-    return PaStateResponse.fromJson(
-      resp.data is Map
-          ? Map<String, dynamic>.from(resp.data as Map)
-          : const <String, dynamic>{},
-    );
+    final raw = resp.data is Map
+        ? Map<String, dynamic>.from(resp.data as Map)
+        : const <String, dynamic>{};
+    final devices = raw['devices'];
+    final collabs = raw['recent_collabs'];
+    final tasks = raw['partner_tasks'];
+    final isLarge =
+        (devices is List && devices.length >= 3) ||
+        (collabs is List && collabs.length >= 20) ||
+        (tasks is List && tasks.length >= 20);
+    if (isLarge) {
+      return compute(_parsePaStateResponse, raw);
+    }
+    return _parsePaStateResponse(raw);
   }
 
   /// `PUT /api/v1/pa/runtime` — update PA runtime backend, model and reasoning
@@ -2109,16 +2119,7 @@ class WSClient {
     _sub = _channel!.stream.listen(
       (raw) {
         if (raw is String) {
-          try {
-            final j = jsonDecode(raw) as Map<String, dynamic>;
-            _handleFrame(j);
-          } catch (e) {
-            // 不抛,只 log
-            // ignore: avoid_print
-            print(
-              '[ws] bad frame: $e -- ${raw.substring(0, raw.length.clamp(0, 200))}',
-            );
-          }
+          _enqueueRawFrame(raw);
         }
       },
       onError: (e) {
@@ -2171,6 +2172,68 @@ class WSClient {
     _connState.add(WSConnState.disconnected);
   }
 
+  Future<void> _frameDecodeQueue = Future<void>.value();
+  int _pendingLargeFrames = 0;
+
+  @visibleForTesting
+  int get debugPendingLargeFrames => _pendingLargeFrames;
+
+  @visibleForTesting
+  int debugInlineFrameCount = 0;
+
+  @visibleForTesting
+  int debugQueuedFrameCount = 0;
+
+  @visibleForTesting
+  Future<void> debugEnqueueRawFrame(String raw) {
+    _enqueueRawFrame(raw);
+    return _frameDecodeQueue;
+  }
+
+  void _enqueueRawFrame(String raw) {
+    if (_pendingLargeFrames == 0 && raw.length <= 32768) {
+      debugInlineFrameCount++;
+      _decodeAndHandleInline(raw);
+      return;
+    }
+    _pendingLargeFrames++;
+    debugQueuedFrameCount++;
+    _frameDecodeQueue = _frameDecodeQueue.then((_) async {
+      try {
+        if (_disposed || _revoked) return;
+        final j = raw.length > 32768
+            ? await compute(_decodeWsFrameMap, raw)
+            : jsonDecode(raw) as Map<String, dynamic>;
+        if (!_disposed && !_revoked) {
+          _handleFrame(j);
+        }
+      } catch (e) {
+        // 不抛,只 log
+        // ignore: avoid_print
+        print(
+          '[ws] bad frame: $e -- ${raw.substring(0, raw.length.clamp(0, 200))}',
+        );
+      } finally {
+        if (_pendingLargeFrames > 0) {
+          _pendingLargeFrames--;
+        }
+      }
+    });
+  }
+
+  void _decodeAndHandleInline(String raw) {
+    try {
+      final j = jsonDecode(raw) as Map<String, dynamic>;
+      _handleFrame(j);
+    } catch (e) {
+      // 不抛,只 log
+      // ignore: avoid_print
+      print(
+        '[ws] bad frame: $e -- ${raw.substring(0, raw.length.clamp(0, 200))}',
+      );
+    }
+  }
+
   void dispose() {
     _disposed = true;
     _reconnectTimer?.cancel();
@@ -2183,3 +2246,18 @@ class WSClient {
 }
 
 enum WSConnState { connecting, connected, disconnected }
+
+List<SessionDto> _parseSessionDtoList(List<dynamic> list) => list
+    .map((e) => SessionDto.fromJson(e as Map<String, dynamic>))
+    .where((session) => session.status != 'exited')
+    .toList(growable: false);
+
+List<Envelope> _parseHistoryEnvelopeList(List<dynamic> list) => list
+    .map((e) => Envelope.fromJson(e as Map<String, dynamic>))
+    .toList(growable: false);
+
+PaStateResponse _parsePaStateResponse(Map<String, dynamic> raw) =>
+    PaStateResponse.fromJson(raw);
+
+Map<String, dynamic> _decodeWsFrameMap(String raw) =>
+    jsonDecode(raw) as Map<String, dynamic>;

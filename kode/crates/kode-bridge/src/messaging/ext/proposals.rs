@@ -299,6 +299,7 @@ enum Evolution {
     EvolvePaDod(rules::Edit),
     EvolvePartnerMemory { bot_id: String, rule: String },
     TuneDelegationRole(tuning::Route),
+    TunePartnerDelegation { bot_id: String, delegation: Option<bots::BotDelegation> },
     TunePartnerConfig {
         reasoning_effort: Option<String>,
         persona: Option<String>,
@@ -320,6 +321,17 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
             input.as_object_mut().unwrap().remove(key);
         }
     }
+    if input["evolution_action"] == "tune_partner_config" && input.get("delegation").is_some() {
+        if ["reasoning_effort", "persona", "permission_ceiling", "model", "backend_key", "tagline"]
+            .iter().any(|key| !input[*key].is_null())
+        {
+            return Err(denied("Submit delegation and partner runtime changes separately"));
+        }
+        input["evolution_action"] = json!("tune_partner_delegation");
+        if input["delegation"] == "inherit" {
+            input["delegation"] = Value::Null;
+        }
+    }
     let evolution: Evolution = serde_json::from_value(input).map_err(|err| denied(err.to_string()))?;
     let title = args["title"].as_str().filter(|s| !s.trim().is_empty() && s.chars().count() <= 200)
         .ok_or_else(|| denied("A title of up to 200 characters is required"))?;
@@ -334,7 +346,7 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
             }
             Some(bot_id)
         }
-        Evolution::TunePartnerConfig { bot_id, .. } => Some(bot_id),
+        Evolution::TunePartnerConfig { bot_id, .. } | Evolution::TunePartnerDelegation { bot_id, .. } => Some(bot_id),
         Evolution::TuneDelegationRole(route) => route.bot_id.as_ref(),
         Evolution::EvolvePaSop(_) | Evolution::EvolvePaDod(_) | Evolution::CreatePartner(_) => None,
         Evolution::EquipPartner(v)|Evolution::ArchivePartner(v)=>match &v["bot_id"] { Value::String(id)=>Some(id),_=>None },
@@ -379,7 +391,8 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
             }
             let result = lifecycle::run(hub, &id, &evolution, false).map_err(|e| denied(e.to_string()))?;
             if result["rejected"] == true { return Ok(result); }
-            result["high"] == true || evolution["delegation"].is_object()
+            matches!(change, Evolution::CreatePartner(_) | Evolution::ArchivePartner(_))
+                || result["high"] == true || evolution["delegation"].is_object()
         }
         Evolution::TunePartnerConfig { .. } => tuning::partner(hub, &mut bot.clone(), change)?,
         Evolution::TuneDelegationRole(route) => {
@@ -401,14 +414,40 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
     admit(&history, &bot, category, dedup_key, cooldown, now)?;
     let payload = json!({"proposal":{"category":category, "evolution":evolution, "role_id":role, "risk":if high {"high"} else {"medium"},
         "dedup_key":dedup_key, "cooldown_ms":cooldown}});
-    let task = TaskRecord {
+    let mut task = TaskRecord {
         id, bot: bot_id.map_or_else(|| "pa".into(), |id| id.clone()),
         kind: "proposal".into(), title: title.into(), detail: evidence.into(),
         status: "needs_user".into(), reason: String::new(), payload,
         session_id: None, session_uuid: None, due: None, nudged: 0,
         last_activity: now, created: now, updated: now, closed: None,
     };
-    hub.ext.store.save_task(&task)?;
+    let auto_applied = match change {
+        Evolution::TuneDelegationRole(route) if route.bot_id.is_some() => {
+            route.run(hub, Some((&task.id, Some(evidence))))?;
+            true
+        }
+        Evolution::TunePartnerDelegation { delegation, .. } => {
+            let version = bots::roster(hub)?.0;
+            tuning::apply_partner_delegation(hub, &task.id, &mut bot.clone(), version, delegation.clone(), Some(evidence))?;
+            true
+        }
+        _ => false,
+    };
+    if auto_applied {
+        task.status = "done".into();
+        task.closed = Some(now);
+        task.payload["proposal"]["action_taken"] = json!("auto_applied");
+        hub.ext.store.save_task(&task)?;
+        super::pa_decision_journal::record(hub, &task, "proposal_reviewed", "auto_applied",
+            &format!("已自动更新伙伴「{}」委派配置，修订号 {}，可回滚", bot.name, task.id));
+    }
+    if task.status == "needs_user" {
+        hub.ext.store.save_task(&task)?;
+        if let Err(error) = super::pa_proxy::route(hub, &task) {
+            tracing::warn!(?error, task=%task.id, "PA proposal pre-review unavailable");
+        }
+    }
+    hub.ext.watches.changed(hub);
     super::super::pa_git_sync::changed(hub);
     Ok(json!({"task_id":task.id,"task":task}))
 }
@@ -430,7 +469,7 @@ pub(super) fn revision_account(hub: &Hub, id: &str) -> Result<Option<[String; 3]
     serde_json::from_value(value["account"].clone()).map_err(|error| denied(error.to_string()))
 }
 
-pub(super) fn save_revision(hub: &Hub, revision: &PaRevisionRecord) -> Result<()> {
+pub(in crate::messaging) fn save_revision(hub: &Hub, revision: &PaRevisionRecord) -> Result<()> {
     save_with_schedules(hub, revision, None)
 }
 
@@ -446,6 +485,10 @@ fn save_with_schedules(hub: &Hub, revision: &PaRevisionRecord,
     };
     let mut value = serde_json::to_value(revision).map_err(|error| denied(error.to_string()))?;
     value["account"] = json!(account);
+    if revision.kind == "partner_delegation" && revision.lifecycle == PaRevisionLifecycle::Trial {
+        hub.ext.store.save_pa_revision(&key, &value, None, None)?;
+        return Ok(());
+    }
     let outgoing = account.as_ref().map(|_| {
         let mut summary = value.clone();
         if let Some(fields) = summary.as_object_mut() {
@@ -466,15 +509,19 @@ fn save_with_schedules(hub: &Hub, revision: &PaRevisionRecord,
             payload: summary,
         }
     });
-    super::super::pa_git_sync::changed(hub);
     hub.ext.store.save_pa_revision(&key, &value, schedules, account.as_ref().zip(outgoing.as_ref()))?;
-    if let Some(ctx) = ctx.filter(|_| outgoing.is_some()) {
+    super::super::pa_git_sync::changed(hub);
+    super::publish_pa_event(hub, "pa.revision", json!({
+        "revision_id": revision.revision_id, "kind": revision.kind,
+        "lifecycle": revision.lifecycle, "version": revision.version,
+    }));
+    if let Some(ctx) = ctx {
         crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
     }
     Ok(())
 }
 
-pub(super) fn trial(hub: &Hub, proposal_id: &str, kind: &str, scope: &str, prior: Value) -> Result<PaRevisionRecord> {
+pub(in crate::messaging) fn trial(hub: &Hub, proposal_id: &str, kind: &str, scope: &str, prior: Value) -> Result<PaRevisionRecord> {
     if let Some(value) = hub.ext.store.state(&format!("{REVISION_PREFIX}{proposal_id}"))? {
         return serde_json::from_value(value).map_err(|error| denied(error.to_string()));
     }
@@ -516,7 +563,7 @@ fn partner_memory_workspace(bot: &Bot, root: &std::path::Path) -> Result<std::pa
     Ok(workspace)
 }
 
-pub(super) fn revert_revision(hub: &Hub, revision_id: &str) -> Result<PaRevisionRecord> {
+pub(in crate::messaging) fn revert_revision(hub: &Hub, revision_id: &str) -> Result<PaRevisionRecord> {
     let _gate = hub.ext.approval_gate.lock();
     revert_locked(hub, revision_id)
 }
@@ -530,6 +577,11 @@ fn revert_locked(hub: &Hub, revision_id: &str) -> Result<PaRevisionRecord> {
     let prior = revision.prior_value.clone().unwrap_or_default();
     match revision.kind.as_str() {
         "create_partner"|"equip_partner"|"archive_partner"=>{lifecycle::revert(hub,&revision).map_err(|e|denied(e.to_string()))?;revision.lifecycle=PaRevisionLifecycle::Reverted;return Ok(revision)}
+        "mind_bootstrap" | "mind_distill" => {
+            let dir = super::super::pa_home::ensure_pa_home(hub)?;
+            super::super::pa_home::mind::restore(&dir, &revision.payload, &prior)?;
+            super::super::pa_home::refresh_rules(hub);
+        }
         "pa-file" => {
             let dir = super::super::pa_home::ensure_pa_home(hub)?;
             let name = revision.payload["name"]
@@ -577,10 +629,15 @@ fn revert_locked(hub: &Hub, revision_id: &str) -> Result<PaRevisionRecord> {
                 })?;
             }
         }
-        "bot-delegation" => {
+        "bot-delegation" | "partner_delegation" => {
+            let after = if revision.kind == "partner_delegation" {
+                &revision.payload["delegation"]
+            } else {
+                &revision.payload
+            };
             let version = bots::roster(hub)?.0;
             let (mut bot, _) = bots::resolve(hub, &revision.scope_key)?;
-            if json!(bot.delegation) != revision.payload && json!(bot.delegation) != prior {
+            if &json!(bot.delegation) != after && json!(bot.delegation) != prior {
                 return Err(Error(StatusCode::CONFLICT, "Delegation changed after trial".into()));
             }
             bot.delegation = serde_json::from_value(prior).map_err(|e| denied(e.to_string()))?;
@@ -638,7 +695,8 @@ fn apply_evolution(hub: &Hub, id: &str, evolution: Evolution) -> Result<()> {
         ref change @ (Evolution::CreatePartner(_)|Evolution::EquipPartner(_)|Evolution::ArchivePartner(_)) => {
             lifecycle::run(hub,id,&json!(change),true).map_err(|e|denied(e.to_string()))?;
         }
-        Evolution::TuneDelegationRole(route) => { route.run(hub, Some(id))?; }
+        Evolution::TuneDelegationRole(route) => { route.run(hub, Some((id, None)))?; }
+        Evolution::TunePartnerDelegation { .. } => return Err(denied("Delegation changes use automatic application")),
         ref change @ Evolution::TunePartnerConfig { ref bot_id, .. } => {
             let version = bots::roster(hub)?.0;
             let (mut bot, _) = bots::resolve(hub, &bot_id).map_err(|err| denied(err.to_string()))?;

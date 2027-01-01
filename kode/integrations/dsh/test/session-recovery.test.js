@@ -98,6 +98,50 @@ test('released persistence automatically repairs on history load, then resumes t
   } finally { release?.(); await fiber.dispose(); await rm(home, { recursive: true, force: true }) }
 })
 
+test('released persistence repairs the missing turn and step before a later turn', { skip: !process.env.KODE_TEST_DSH_NODE_MODULES }, async () => {
+  const Jsonl = await import(pathToFileURL(join(process.env.KODE_TEST_DSH_NODE_MODULES, '@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js')))
+  const home = await mkdtemp(join(tmpdir(), 'kode-auto-recovery-')), root = join(home, 'sessions')
+  const ctx = new Context()
+  await ctx.plugin(SessionStore)
+  const fiber = await ctx.plugin(Jsonl, { root })
+  let release
+  try {
+    const session = createTestSession(id, [], { ...createTestSession(id).header, cwd: '/tmp' })
+    session.append('turn/start', { turn: 1 })
+    session.append('request/header', { header: { config: { provider: 'kode-agent-test', model: 'test' } }, reason: 'initial' })
+    session.append('step/start', { turn: 1, step: 1 })
+    session.append('user/message', { id: 'input', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Keep this input' }] }, { surfaceOp: 'append' })
+    session.append('step/end', { turn: 1, step: 1 })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    session.append('turn/start', { turn: 2 })
+    session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+    const events = session.snapshotEvents().filter(event =>
+      !(event.data?.turn === 1 && ['step/end', 'turn/end'].includes(event.type))
+    ).map((event, seq) => ({ ...event, seq }))
+    const handle = await ctx.sessionPersistence.create(session.header)
+    await handle.flush(); await handle.close()
+    const artifact = join(root, '--tmp--', id, 'session.v4.jsonl.zstd')
+    const original = encodeHistoryArtifact({ type: 'session', ...session.header }, events)
+    await writeFile(artifact, original)
+    await assert.rejects(ctx.sessionPersistence.open(id, 'read'), /turn\/start does not open the expected turn/)
+    const reports = []
+    release = installSessionRecovery({ sessionPersistence: ctx.sessionPersistence, logger: { warn: (...args) => reports.push(args) } })
+    const reader = await ctx.sessionPersistence.open(id, 'read')
+    try {
+      const stored = await reader.read()
+      assert.equal(stored.events.length, session.snapshotEvents().length)
+      assert.deepEqual(stored.events.find(event => event.type === 'turn/end').data.reason, { kind: 'aborted', reason: { kind: 'user' } })
+      assert.deepEqual(stored.events.filter(event => !(event.data?.turn === 1 && ['step/end', 'turn/end'].includes(event.type))).map((event, seq) => ({ ...event, seq })), events)
+      assert.deepEqual(stored.events.find(event => event.type === 'user/message').data, session.snapshotEvents().find(event => event.type === 'user/message').data)
+    } finally { await reader.close() }
+    assert.equal(reports.length, 1)
+    assert.deepEqual(await readFile(join(reports[0][2], 'session.v4.jsonl.zstd')), original)
+    const writer = await ctx.sessionPersistence.open(id, 'write')
+    await writer.close()
+    assert.equal(reports.length, 1)
+  } finally { release?.(); await fiber.dispose(); await rm(home, { recursive: true, force: true }) }
+})
+
 test('findLog caches verified session directories, coalesces misses, and invalidates on delete or create', async () => {
   let fullScans = 0, dirProbes = 0
   const present = new Map([

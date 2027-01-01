@@ -681,6 +681,20 @@ pub fn follow_main_sessions(hub: &Hub) -> Result<Vec<String>> {
     Ok(followed)
 }
 
+pub(super) fn validate_delegation_update(
+    hub: &Hub, bot: &Bot, version: u64, delegation: Option<BotDelegation>,
+) -> Result<Option<BotDelegation>> {
+    let (current, mut roster) = roster(hub)?;
+    if current != version {
+        return Err(RevisionConflict.into());
+    }
+    let mut next = bot.clone();
+    next.delegation = delegation;
+    apply_with_options(&mut roster, Change::Upsert { bot: next }, crate::now_ms(), true)?;
+    Ok(roster.bots.into_iter().find(|row| row.id == bot.id)
+        .context("partner disappeared during validation")?.delegation)
+}
+
 pub(super) fn replace_at(hub: &Hub, bot: Bot, revision: u64) -> Result<()> {
     // Both nulls are explicit clears, including a return to inherited roles.
     let fields = serde_json::json!({"delegation":bot.delegation,"reasoning_effort":bot.reasoning_effort});

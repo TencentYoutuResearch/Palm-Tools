@@ -1223,6 +1223,10 @@ impl CloudSyncManager {
     }
 
     pub(crate) fn notify_pa_changed(ctx: &crate::Ctx) {
+        let hub = ctx.node_hub.lock().upgrade();
+        if let Some(hub) = hub {
+            crate::messaging::ext::publish_pa_event(&hub, "pa.updated", json!({}));
+        }
         if let Some(inner) = ctx.cloud_sync.lock().upgrade() {
             inner.pa_changed.notify_one();
         }

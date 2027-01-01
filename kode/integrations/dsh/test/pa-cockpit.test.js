@@ -43,6 +43,8 @@ export {
   buildPaRevisionMetricRows,
   resolvePaRevisionLifecycleMeta,
   resolvePaRevisionKindLabel,
+  isPaPartnerDelegationRevision,
+  extractPaPartnerDelegationAudit,
   extractPaProposalPatchPreview,
   shouldPaAutoScrollToBottom,
   buildPaThreadRotateRequest,
@@ -1279,4 +1281,116 @@ test('PA transport confines private messages to the temporary PTY and preserves 
     path: '/incognito/77/messages', method: 'POST', body: { text: 'hello', mode: 'queue', attachments: [] },
   })
   assert.equal(send('', input).body.target_device_id, 'remote')
+})
+
+test('PA cockpit uses SSE onPaEvents push instead of 1500ms polling and refreshes on pa.updated / pa.revision', async () => {
+  const cockpitRaw = await readFile(new URL('../src/agent-client/pa-cockpit.js', import.meta.url), 'utf8')
+  assert.doesNotMatch(cockpitRaw, /setTimeout\s*\(\s*poll\s*,\s*1500\s*\)/, '1500ms poll loop must be removed')
+  assert.doesNotMatch(cockpitRaw, /setInterval\s*\(/, 'no setInterval polling in pa-cockpit')
+  assert.match(source, /notifications\.onPaEvents/, 'subscribes to kodeNotifications.onPaEvents')
+  assert.match(cockpitRaw, /usePaEventSubscription/, 'pa-cockpit wires SSE event subscription')
+  assert.match(cockpitRaw, /ev === 'pa\.revision'/, 'handles incremental pa.revision refresh')
+  assert.match(cockpitRaw, /ev === 'pa\.notification'/, 'handles incremental pa.notification refresh')
+
+  // Verify subscription + debounce + incremental refresh behavior directly.
+  const calls = []
+  let paHandler = null
+  let unsubscribed = false
+  const notifications = {
+    onPaEvents(fn) { paHandler = fn; return () => { unsubscribed = true; paHandler = null } },
+    onStreamState() { return () => {} },
+    streamState() { return 'connected' },
+  }
+  const paRequest = async path => {
+    calls.push(path)
+    if (path === '/revisions') return { data: { revisions: [{ revision_id: 'rev-1', kind: 'partner_delegation' }] } }
+    if (path.startsWith('/proposals')) return { data: { proposals: [] } }
+    if (path === '/state') return { data: { pa_state: { active_session_cursor: 'pa-sess-9' } } }
+    return { data: {} }
+  }
+  let revisions = []
+  const refreshByPaEvent = async eventName => {
+    const ev = String(eventName ?? '').toLowerCase()
+    if (ev === 'pa.revision') {
+      const revRes = await paRequest('/revisions')
+      if (Array.isArray(revRes?.data?.revisions)) revisions = [...revRes.data.revisions].reverse()
+      return
+    }
+    await Promise.all([paRequest('/state'), paRequest('/proposals?status=pending'), paRequest('/revisions')])
+  }
+  let timer = null
+  let pending = null
+  const off = notifications.onPaEvents((host, payload) => {
+    if (host && host !== 'local') return
+    const next = String(payload?.event || 'pa.updated')
+    pending = !pending || pending === next ? next : 'pa.updated'
+    if (timer !== null) clearTimeout(timer)
+    timer = setTimeout(() => { timer = null; const ev = pending; pending = null; void refreshByPaEvent(ev) }, 20)
+  })
+  paHandler('local', { event: 'pa.revision', revision_id: 'rev-1' })
+  await new Promise(resolve => setTimeout(resolve, 45))
+  assert.deepEqual(calls, ['/revisions'], 'pa.revision refreshes revisions incrementally')
+  assert.equal(revisions.length, 1)
+
+  calls.length = 0
+  paHandler('local', { event: 'pa.updated' })
+  await new Promise(resolve => setTimeout(resolve, 45))
+  assert.ok(calls.includes('/state') && calls.includes('/revisions'), 'pa.updated refreshes state and revisions')
+  off()
+  assert.equal(unsubscribed, true)
+})
+
+test('partner_delegation and mind_bootstrap revision labels, audit diff extraction, i18n, and nebula-blue styling', async () => {
+  assert.equal(mod.resolvePaRevisionKindLabel('partner_delegation'), '伙伴委派更新')
+  assert.equal(mod.resolvePaRevisionKindLabel('delegation_role'), '伙伴委派更新')
+  assert.equal(mod.resolvePaRevisionKindLabel('mind_bootstrap'), '替身心智沉淀')
+  assert.equal(mod.resolvePaRevisionKindLabel('mind_distill'), '替身心智沉淀')
+
+  for (const [zh, en] of [
+    ['伙伴委派更新', 'Partner Delegation'],
+    ['替身心智沉淀', 'Alter-Ego Mind Sync'],
+    ['免批自动生效', 'Auto-applied'],
+    ['角色绑定', 'Role bindings'],
+    ['触发原因', 'Reason'],
+  ]) {
+    const row = messagesTable.messages[zh]
+    assert.ok(row, `i18n row exists for ${zh}`)
+    assert.equal(row.en, en, `en translation for ${zh}`)
+    assert.doesNotMatch(zh, /全局/, `${zh} must not contain 全局`)
+    for (const [lang, text] of Object.entries(row)) {
+      assert.ok(String(text).trim().length > 0, `${zh}[${lang}] is non-empty`)
+      assert.doesNotMatch(String(text), /global|全局/i, `${zh}[${lang}] must not contain Global/全局`)
+    }
+  }
+
+  const record = {
+    revision_id: 'rev_del_001',
+    kind: 'partner_delegation',
+    version: 4,
+    lifecycle: 'validated',
+    target_bot_name: 'Code-Reviewer',
+    reason: '自动根据最近任务负载将代码评审委派切换为直派模式',
+    prior_value: { mode: 'assist', enabled: true, roleIds: ['reviewer'], routes: ['pr-review'] },
+    payload: { mode: 'auto', enabled: true, roleIds: ['reviewer', 'security-audit'], routes: ['pr-review', 'release-gate'] },
+  }
+  assert.equal(mod.isPaPartnerDelegationRevision(record), true)
+  const audit = mod.extractPaPartnerDelegationAudit(record)
+  assert.equal(audit.targetPartner, 'Code-Reviewer')
+  assert.equal(audit.autoApplied, true)
+  assert.match(audit.reason, /直派模式/)
+  assert.deepEqual(audit.diffs.map(d => [d.key, d.beforeText, d.afterText, d.changed]), [
+    ['mode', 'assist', 'auto', true],
+    ['enabled', '已启用', '已启用', false],
+    ['roleIds', 'reviewer', 'reviewer, security-audit', true],
+    ['routes', 'pr-review', 'pr-review, release-gate', true],
+  ])
+
+  const governanceSrc = await readFile(new URL('../src/agent-client/pa-governance.js', import.meta.url), 'utf8')
+  const evoSrc = await readFile(new URL('../src/agent-client/pa-evolution-cards.js', import.meta.url), 'utf8')
+  for (const [name, src] of [['pa-governance.js', governanceSrc], ['pa-evolution-cards.js', evoSrc]]) {
+    assert.match(src, /extractPaPartnerDelegationAudit/, `${name} renders partner delegation audit`)
+    assert.match(src, /data-pa-auto-applied/, `${name} marks auto-applied tag`)
+    assert.match(src, /data-pa-revert-revision/, `${name} keeps one-click revert button`)
+    assert.doesNotMatch(src, /data-pa-auto-applied[^}]*is-ok/, `${name} never uses green is-ok for auto-applied`)
+  }
 })

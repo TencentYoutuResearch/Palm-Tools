@@ -119,6 +119,10 @@
             ? h('div', { className: 'kode-pa-rev-list' },
                 ...revisionList.map(record => {
                   const lifecycle = resolvePaRevisionLifecycleMeta(record.lifecycle)
+                  const delegationAudit = typeof extractPaPartnerDelegationAudit === 'function'
+                    ? extractPaPartnerDelegationAudit(record)
+                    : null
+                  const hasMetrics = Boolean(record.baseline_metrics || record.observed_metrics)
                   const metrics = buildPaRevisionMetricRows(record.baseline_metrics, record.observed_metrics)
                   const isReverting = revertingRevisionId === record.revision_id
                   const canRevert = lifecycle.key !== 'reverted'
@@ -128,13 +132,17 @@
                     key: record.revision_id,
                     className: 'kode-pa-rev-card',
                     'data-pa-revision': record.revision_id,
+                    'data-pa-revision-kind': record.kind || '',
                   },
                     h('div', { className: 'kode-pa-rev-head' },
                       h('div', { className: 'kode-pa-rev-title-wrap' },
-                        h('span', { className: `kode-pa-dot ${lifecycle.dot}`.trim() }),
+                        h('span', { className: `kode-pa-dot ${delegationAudit ? 'accent' : lifecycle.dot}`.trim() }),
                         h('span', { className: 'kode-pa-rev-title' }, kodeT(resolvePaRevisionKindLabel(record.kind)) + (record.kind === 'pa-file' && record.payload?.name ? ' · ' + record.payload.name : '')),
                         h('span', { className: 'kode-pa-version-tag' }, `v${record.version ?? 0}`),
-                        record.scope_key && record.scope_key !== '*' && h('span', { className: 'kode-pa-hairline-tag' }, record.scope_key),
+                        delegationAudit?.targetPartner
+                          ? h('span', { className: 'kode-pa-hairline-tag', 'data-pa-delegation-target': delegationAudit.targetPartner }, `${kodeT('目标伙伴')} · ${delegationAudit.targetPartner}`)
+                          : (record.scope_key && record.scope_key !== '*' && h('span', { className: 'kode-pa-hairline-tag' }, record.scope_key)),
+                        delegationAudit?.autoApplied && h('span', { className: 'kode-pa-hairline-tag is-nebula', 'data-pa-auto-applied': '1' }, kodeT('免批自动生效')),
                         h('span', { className: 'kode-pa-rev-lifecycle', 'data-state': lifecycle.key }, kodeT(lifecycle.label))),
                       h('div', { className: 'kode-pa-rev-head-right' },
                         h('span', { className: 'kode-pa-rev-time' }, paFormatTime(record.evaluated_at_ms || record.created_at_ms)),
@@ -145,7 +153,19 @@
                           disabled: busy || Boolean(revertingRevisionId),
                           onClick: () => void onRevertRevision?.(record.revision_id),
                         }, isReverting ? kodeT('回滚中…') : kodeT('一键回滚')))),
-                    h('div', { className: 'kode-pa-rev-metrics' },
+                    delegationAudit && (delegationAudit.reason || delegationAudit.diffs.length > 0) && h('div', { className: 'kode-pa-rev-audit', 'data-pa-delegation-audit': '1' },
+                      delegationAudit.reason && h('div', { className: 'kode-pa-rev-audit-reason' }, `${kodeT('触发原因')}：${delegationAudit.reason}`),
+                      delegationAudit.diffs.length > 0 && h('div', { className: 'kode-pa-rev-audit-diffs' },
+                        ...delegationAudit.diffs.map(diff => h('div', { key: diff.key, className: 'kode-pa-rev-audit-row', 'data-pa-delegation-diff': diff.key },
+                          h('span', { className: 'kode-pa-rev-audit-key' }, kodeT(diff.label)),
+                          h('span', { className: 'kode-pa-rev-audit-val' },
+                            diff.changed
+                              ? h(React.Fragment, null,
+                                  h('span', { className: 'kode-pa-rev-audit-before' }, diff.beforeText),
+                                  h('span', { className: 'kode-pa-rev-audit-arrow', 'aria-hidden': true }, '→'),
+                                  h('span', { className: 'kode-pa-rev-audit-after' }, diff.afterText))
+                              : h('span', { className: 'kode-pa-rev-audit-after' }, diff.afterText)))))),
+                    (!delegationAudit || hasMetrics) && h('div', { className: 'kode-pa-rev-metrics' },
                       ...metrics.map(metric => h('div', { key: metric.key, className: 'kode-pa-rev-metric' },
                         h('span', { className: 'kode-pa-rev-metric-label' }, kodeT(metric.label)),
                         h('span', { className: 'kode-pa-rev-metric-val' },

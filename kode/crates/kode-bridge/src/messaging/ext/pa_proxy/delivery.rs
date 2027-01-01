@@ -31,7 +31,10 @@ pub(super) fn target(hub: &Hub, id: &str) -> Result<Option<TaskRecord>> {
     let Some(assignment) = hub.store.get(dispatch)? else {
         return Ok(None);
     };
-    if assignment.target != report.source || assignment.source != report.target {
+    let child = crate::messaging::pa_local::accepted_child(&assignment);
+    if assignment.source != report.target || report.source.node_id != assignment.target.node_id
+        || (assignment.target != report.source && child != Some(report.source.session_id.as_str()))
+    {
         return Ok(None);
     }
     Ok(Some(TaskRecord {
@@ -46,7 +49,8 @@ pub(super) fn target(hub: &Hub, id: &str) -> Result<Option<TaskRecord>> {
             .into(),
         reason: String::new(),
         status: "done".into(),
-        payload: json!({"dispatch_id":dispatch,"assignment":assignment.content}),
+        payload: json!({"dispatch_id":dispatch,"assignment":assignment.content,"images":report.images,
+            "evidence_tail":report.content.chars().rev().take(2000).collect::<Vec<_>>().into_iter().rev().collect::<String>()}),
         session_uuid: Some(report.source.session_id),
         session_id: None,
         due: None,

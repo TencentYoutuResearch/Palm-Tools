@@ -46,7 +46,10 @@ pub(super) fn association(
         || caller
             .runtime_id
             .is_some_and(|id| !public(hub, &id.to_string(), cwd))
-        || args["link_node_id"].is_string()
+        || args["link_node_id"].as_str().is_some_and(|node| {
+            !hub.is_local_node(Some(node))
+                && (!hub.routable(node) || !args["link_session"].is_string())
+        })
         || args["link_session"]
             .as_str()
             .is_some_and(|s| !public(hub, s, cwd))
@@ -163,13 +166,38 @@ pub(super) use board::board_done;
 pub(in crate::messaging) use board::{board_claim, public_pair, NOTICE};
 
 pub(in crate::messaging) mod hints;
+pub(super) static REWORK_GATE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+pub(in crate::messaging) fn l1_delivery_guidance(hub: &Hub, dispatch: &str, report: &str) -> &'static str {
+    if super::pa_proxy::risk::redline(report)
+        || hub.ext.store.state(&super::pa_dispatch::rework_key(hub, dispatch)).ok().flatten()
+            .is_some_and(|row| row["rework_round"].as_u64().unwrap_or_default() >= super::pa_dispatch::MAX_REWORK_ROUNDS)
+    {
+        return "";
+    }
+    let config = super::super::pa_home::home_path(hub).ok()
+        .and_then(|dir| dir.canonicalize().ok())
+        .and_then(|dir| super::super::pa_home::config(&dir).ok()).unwrap_or_default();
+    if config["auto_drive_level"] != "l1_safe" {
+        return "";
+    }
+    match (config["allow_auto_fix_tests"] == true, config["allow_auto_small_patch"] == true) {
+        (true, true) => "
+<pa-l1-autodrive>缺少单测或明确低风险小瑕疵时，实时调用 pa_partner_steer(mode=rework)。发布、推送、合入和破坏性操作须用户审批。</pa-l1-autodrive>",
+        (true, false) => "
+<pa-l1-autodrive>仅缺单测时，实时调用 pa_partner_steer(mode=rework)。其他修复交由用户决定。</pa-l1-autodrive>",
+        (false, true) => "
+<pa-l1-autodrive>仅明确低风险小瑕疵可调用 pa_partner_steer(mode=rework)。发布、推送、合入和破坏性操作须用户审批。</pa-l1-autodrive>",
+        (false, false) => "",
+    }
+}
+
 pub(in crate::messaging) fn resolve_delivery(
     hub: &Hub,
     source: &str,
     args: &Value,
 ) -> Result<Value> {
-    static RESOLVE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-    let _guard = RESOLVE.lock();
+    let _guard = REWORK_GATE.lock();
     let invalid = || {
         Error(
             StatusCode::CONFLICT,
@@ -220,7 +248,14 @@ pub(in crate::messaging) fn resolve_delivery(
         "pa-review-{}",
         state["digest"].as_str().ok_or_else(invalid)?
     );
+    let rounds_key = super::pa_dispatch::rework_key(hub, id);
+    let mut rounds = hub.ext.store.state(&rounds_key)?.unwrap_or_else(|| json!({}));
+    let round = rounds["rework_round"].as_u64().unwrap_or_default();
+    let repeat = rounds["report"] == state["report"];
+    let exhausted = verdict == "return" && !repeat && round >= super::pa_dispatch::MAX_REWORK_ROUNDS;
     match verdict {
+        "return" if exhausted => super::pa_dispatch::escalate_rework_limit(hub, id)?,
+        "return" if repeat => {},
         "return" => {
             hub.send(source,crate::messaging::SendRequest{
                 target:partner,relation:None,source:None,
@@ -228,6 +263,9 @@ pub(in crate::messaging) fn resolve_delivery(
                 content:format!("初审缺项：{evidence}\n请补齐后用 kode_sessions_send 回复原派单 in_reply_to={id}，首行写「状态：完成」，附新版本和验证证据。"),
                 idempotency_key:token,in_reply_to:(!board).then_some(report.id),interrupt:false,ttl_seconds:86400
             })?;
+            rounds["rework_round"] = json!(round + 1);
+            rounds["report"] = state["report"].clone();
+            hub.ext.store.set_state(&rounds_key, &rounds)?;
         }
         "pass" | "decision" => {
             let pass = verdict == "pass";
@@ -285,7 +323,11 @@ pub(in crate::messaging) fn resolve_delivery(
         }
         _ => return Err(invalid()),
     }
-    super::pa_dispatch::review_task(hub, id, verdict, evidence)?;
+    let rework_round = if verdict == "return" && !exhausted && !repeat { round + 1 } else { round };
+    if !exhausted {
+        super::pa_dispatch::review_task(hub, id, verdict, evidence, rework_round)?;
+    }
+    state["rework_round"] = json!(rework_round);
     state["verdict"] = json!(verdict);
     state["evidence"] = json!(evidence);
     hub.ext.store.set_state(&key, &state)?;
@@ -299,5 +341,5 @@ pub(in crate::messaging) fn resolve_delivery(
     row.summary = evidence.chars().take(300).collect();
     row.status = Some(verdict.into());
     super::pa_proxy::collab::record(hub, row);
-    Ok(json!({"verdict":verdict}))
+    Ok(json!({"verdict":verdict,"rework_round":state["rework_round"],"needs_user":exhausted}))
 }

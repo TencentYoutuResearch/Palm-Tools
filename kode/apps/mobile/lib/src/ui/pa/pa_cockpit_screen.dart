@@ -154,19 +154,15 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
-    final stateAsync = ref.watch(paStateProvider);
-    final proposalsAsync = ref.watch(paProposalsProvider);
-    final botTasks = ref.watch(botTasksProvider).valueOrNull ?? const [];
-    final stateResult = stateAsync.valueOrNull;
-    final stateData = stateResult?.data;
     final paUnsupported =
-        stateResult?.unsupported == true ||
-        proposalsAsync.valueOrNull?.unsupported == true;
-    final tasksPendingCount = ref.watch(activityProvider).valueOrNull?['summary']?['action_count'] as int? ?? paReviewCount(paUnsupported ? null : stateData, botTasks);
-    final devices = stateData?.devices ?? const <PaDeviceSummary>[];
-    final tasksLabel = tasksPendingCount > 0
-        ? '${s.paTabTasks} $tasksPendingCount'
-        : s.paTabTasks;
+        ref.watch(
+          paStateProvider.select((v) => v.valueOrNull?.unsupported == true),
+        ) ||
+        ref.watch(
+          paProposalsProvider.select(
+            (v) => v.valueOrNull?.unsupported == true,
+          ),
+        );
 
     final identity = ref.watch(paIdentityProvider);
     final scene = _tab == PaCockpitTab.chat && ref.watch(paIncognitoProvider) == null &&
@@ -179,44 +175,83 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
         bottom: _tab != PaCockpitTab.chat || paUnsupported,
         child: Column(
           children: [
-            _buildTopBar(
-              context,
-              s,
-              colors,
-              devices,
-              showNewTopic: _tab == PaCockpitTab.chat && !paUnsupported,
+            Consumer(
+              builder: (context, ref, _) {
+                final devices = ref.watch(
+                  paStateProvider.select(
+                    (v) =>
+                        v.valueOrNull?.data?.devices ??
+                        const <PaDeviceSummary>[],
+                  ),
+                );
+                return _buildTopBar(
+                  context,
+                  s,
+                  colors,
+                  devices,
+                  showNewTopic: _tab == PaCockpitTab.chat && !paUnsupported,
+                );
+              },
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-              child: GlassSegmentedControl<PaCockpitTab>(
-                key: const ValueKey('pa-cockpit-segments'),
-                selected: _tab,
-                onChanged: (next) => setState(() {
-                  _chatVisited |= _tab == PaCockpitTab.chat;
-                  _tab = next;
-                }),
-                segments: [
-                  (
-                    value: PaCockpitTab.chat,
-                    label: s.paTabChat,
-                    key: const ValueKey('pa-seg-chat'),
-                  ),
-                  (
-                    value: PaCockpitTab.tasks,
-                    label: tasksLabel,
-                    key: const ValueKey('pa-seg-tasks'),
-                  ),
-                  (
-                    value: PaCockpitTab.partners,
-                    label: s.paTabPartners,
-                    key: const ValueKey('pa-seg-partners'),
-                  ),
-                  (
-                    value: PaCockpitTab.memory,
-                    label: s.paTabStandards,
-                    key: const ValueKey('pa-seg-memory'),
-                  ),
-                ],
+              child: Consumer(
+                builder: (context, ref, _) {
+                  final actionCount = ref.watch(
+                    activityProvider.select(
+                      (v) => v.valueOrNull?['summary']?['action_count'] as int?,
+                    ),
+                  );
+                  final tasksPendingCount =
+                      actionCount ??
+                      paReviewCount(
+                        paUnsupported
+                            ? null
+                            : ref.watch(
+                                paStateProvider.select(
+                                  (v) => v.valueOrNull?.data,
+                                ),
+                              ),
+                        ref.watch(
+                          botTasksProvider.select(
+                            (v) => v.valueOrNull ?? const [],
+                          ),
+                        ),
+                      );
+                  final tasksLabel = tasksPendingCount > 0
+                      ? '${s.paTabTasks} $tasksPendingCount'
+                      : s.paTabTasks;
+                  return GlassSegmentedControl<PaCockpitTab>(
+                    key: const ValueKey('pa-cockpit-segments'),
+                    selected: _tab,
+                    onChanged: (next) => setState(() {
+                      _chatVisited |= _tab == PaCockpitTab.chat;
+                      _tab = next;
+                    }),
+                    segments: [
+                      (
+                        value: PaCockpitTab.chat,
+                        label: s.paTabChat,
+                        key: const ValueKey('pa-seg-chat'),
+                      ),
+                      (
+                        value: PaCockpitTab.tasks,
+                        label: tasksLabel,
+                        key: const ValueKey('pa-seg-tasks'),
+                      ),
+                      (
+                        value: PaCockpitTab.partners,
+                        label: s.paTabPartners,
+                        key: const ValueKey('pa-seg-partners'),
+                      ),
+                      (
+                        value: PaCockpitTab.memory,
+                        label: s.paTabStandards,
+                        key: const ValueKey('pa-seg-memory'),
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
             Expanded(

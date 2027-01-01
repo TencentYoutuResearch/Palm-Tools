@@ -973,6 +973,7 @@ impl Ledger {
         report.hour_rows = hour_rows;
         report.day_rows = day_rows;
         report.undated = pending.undated;
+        FileExt::unlock(&lock)?;
         Ok(report)
     }
 

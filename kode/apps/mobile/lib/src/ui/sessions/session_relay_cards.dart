@@ -24,6 +24,7 @@ import '../../state/providers.dart';
 import '../bots/bot_avatar.dart';
 import '../pa/pa_entry_card.dart';
 import '../../l10n/app_strings.dart';
+import '../../protocol/bot_roster.dart';
 import '../../protocol/pa.dart' show defaultPaName;
 import '../../protocol/protocol.dart';
 
@@ -77,10 +78,12 @@ Map<String, dynamic> visibleMessagePayload(Map<String, dynamic> source) {
       )
       .first
       .trim();
+  final extractedTitle = extractEnvelopeTitle(null, rawText: body);
   data['relay'] = {
     'from_session': head[1]!.split('/').last,
     'reply_to': head[2],
     'content': body,
+    'from_title': ?extractedTitle,
   };
   return data;
 }
@@ -93,8 +96,19 @@ const _previewChars = 180;
 const _previewLines = 3;
 
 /// Watches and the task board write as Kode itself, never as a real session.
-bool isKodeNoticeAddress(String? address) =>
-    address != null && address.startsWith('kode:notice:');
+bool isKodeNoticeAddress(String? address) {
+  if (address == null || address.isEmpty) return false;
+  final id = address.split('/').last;
+  return id.startsWith('kode:notice:');
+}
+
+bool _isPaNoticeAddress(String? address) {
+  if (address == null || address.isEmpty) return false;
+  final id = address.split('/').last;
+  return id == 'kode:notice:pa' ||
+      id.startsWith('kode:notice:pa:') ||
+      id.startsWith('kode:notice:pa-');
+}
 
 bool _isPa(String? address, List<SessionDto> sessions, String? cursor) {
   if (address == null || address.isEmpty) return false;
@@ -104,12 +118,159 @@ bool _isPa(String? address, List<SessionDto> sessions, String? cursor) {
       id == 'pa_main' ||
       id == 'kode:pa' ||
       id.startsWith('kode:pa:') ||
+      _isPaNoticeAddress(id) ||
       (cursor != null &&
           cursor.isNotEmpty &&
           (id == cursor ||
               session?.id.toString() == cursor ||
               session?.sessionUuid == cursor)) ||
       (session == null && id.startsWith('mobile-open-'));
+}
+
+String _humanizeNoticeSlug(String raw) {
+  final cleaned = raw.trim().replaceAll(RegExp(r'[-_]+'), ' ');
+  if (cleaned.length <= 28) return cleaned;
+  return '${cleaned.substring(0, 27)}…';
+}
+
+/// Extracts a readable session/task title from relay metadata or structured
+/// Kode message envelopes (Tier 3).
+String? extractEnvelopeTitle(
+  Map<String, dynamic>? relay, {
+  String? rawText,
+}) {
+  if (relay != null) {
+    for (final key in const [
+      'from_title',
+      'session_title',
+      'sender_title',
+      'title',
+      'partner',
+      'bot_name',
+      'name',
+    ]) {
+      final value = relay[key];
+      if (value is String) {
+        final trimmed = value.trim();
+        if (trimmed.isNotEmpty) return _clampTitle(trimmed);
+      }
+    }
+  }
+  final candidates = <String>[
+    if (relay?['content'] is String) relay!['content'] as String,
+    if (rawText != null && rawText.isNotEmpty) rawText,
+  ];
+  final patterns = <RegExp>[
+    RegExp(r'执行它的会话「([^」]+)」'),
+    RegExp(
+      r'\[Kode message title:\s*"(?:(?:汇报|进度|回复|关注|任务)[：:·\s]*)?([^"]+)"\]',
+    ),
+    RegExp(r'Task assigned by[\s\S]{0,160}?Title:\s*([^\r\n]+)'),
+    RegExp(r'^Title:\s*([^\r\n]+)', multiLine: true),
+  ];
+  for (final text in candidates) {
+    if (text.trim().isEmpty) continue;
+    for (final pattern in patterns) {
+      final match = pattern.firstMatch(text);
+      final group = match?.group(1)?.trim();
+      if (group != null && group.isNotEmpty) {
+        return _clampTitle(group);
+      }
+    }
+  }
+  return null;
+}
+
+String _clampTitle(String raw) {
+  final normalized = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (normalized.length <= 48) return normalized;
+  return '${normalized.substring(0, 47)}…';
+}
+
+/// Compact, clean Tier-4 fallback for orphan addresses with no known title,
+/// replacing the verbose "Session name unavailable" string that truncated to
+/// "Session name unav…".
+String shortSessionFallback(String? address, {AppStrings? strings}) {
+  final copy = strings ?? AppStrings.english;
+  final trimmed = address?.trim() ?? '';
+  if (trimmed.isEmpty) return copy.sessionShortLabel;
+  final id = trimmed.split('/').last.trim();
+  if (id.isEmpty) return copy.sessionShortLabel;
+
+  final legacy = id.split(':');
+  if (legacy.length >= 3 && legacy.first == 'kode') {
+    final backend = legacy[1].trim();
+    final rawUuid = legacy.sublist(2).join(':').trim();
+    final shortUuid = rawUuid.length > 6 ? rawUuid.substring(0, 6) : rawUuid;
+    if (backend.isNotEmpty && shortUuid.isNotEmpty) {
+      return '$backend · $shortUuid';
+    }
+  }
+
+  var token = id;
+  for (final prefix in const [
+    'session-kode-',
+    'session-',
+    'mobile-open-',
+    'mobile-',
+  ]) {
+    if (token.startsWith(prefix) && token.length > prefix.length) {
+      token = token.substring(prefix.length);
+      break;
+    }
+  }
+  token = token.replaceAll(RegExp(r'[^A-Za-z0-9]'), '');
+  if (token.isEmpty) return copy.sessionShortLabel;
+  final shortToken = token.length > 6 ? token.substring(0, 6) : token;
+  return '${copy.sessionShortLabel} #$shortToken';
+}
+
+String? _lookupCachedTitle(
+  String? address,
+  Map<String, String>? titleCache,
+) {
+  if (address == null || address.isEmpty || titleCache == null || titleCache.isEmpty) {
+    return null;
+  }
+  final direct = titleCache[address]?.trim();
+  if (direct != null && direct.isNotEmpty) return direct;
+  final id = address.split('/').last;
+  if (id != address) {
+    // Keep legacy `kode:<backend>:<uuid>` backend check intact.
+    final isLegacy = id.startsWith('kode:');
+    if (!isLegacy) {
+      final byId = titleCache[id]?.trim();
+      if (byId != null && byId.isNotEmpty) return byId;
+    } else {
+      final byLegacy = titleCache[id]?.trim();
+      if (byLegacy != null && byLegacy.isNotEmpty) return byLegacy;
+    }
+  }
+  return null;
+}
+
+String? _lookupRosterName(
+  String? address,
+  List<SessionDto> sessions,
+  BotRoster? roster,
+) {
+  if (address == null || address.isEmpty || roster == null) return null;
+  final id = address.split('/').last;
+  final sessionBotId = relaySession(address, sessions)?.botId;
+  if (sessionBotId != null && roster.byId(sessionBotId) != null) {
+    return botDisplayName(roster, sessionBotId);
+  }
+  if (roster.byId(id) != null) {
+    return botDisplayName(roster, id);
+  }
+  for (final entry in roster.mainAliases.entries) {
+    if (entry.value.contains(address) || entry.value.contains(id)) {
+      if (roster.byId(entry.key) != null) {
+        return botDisplayName(roster, entry.key);
+      }
+    }
+  }
+  return null;
 }
 
 Widget _identity(
@@ -177,22 +338,56 @@ Widget _identity(
   );
 }
 
-/// Resolves a messaging address to a session title. Legacy Kode-native
-/// addresses are `kode:<backend>:<uuid>`; DSH / relay addresses
-/// (`mobile-<hex>`, `session-<uuid>`, `session-kode-<hex>`) are the session
-/// uuid itself, which the desktop's session list carries verbatim.
+/// Resolves a messaging address to a readable session name using a 4-tier chain:
+/// 1. Live `sessions` list + historical `titleCache` memory map
+/// 2. PA identity, `kode:notice:*` built-in sources, and `botRoster` partner names
+/// 3. Structured metadata / Kode message envelope title extraction
+/// 4. Compact short session identifier (never verbose "Session name unavailable")
 String sessionNameFor(
   String? address,
   List<SessionDto> sessions, {
   AppStrings? strings,
   String? paName,
   String? cursor,
+  Map<String, String>? titleCache,
+  BotRoster? roster,
+  Map<String, dynamic>? relay,
+  String? rawText,
 }) {
   final copy = strings ?? AppStrings.english;
+
+  // Tier 2a: PA & system notices.
   if (_isPa(address, sessions, cursor)) return paName ?? defaultPaName;
-  if (isKodeNoticeAddress(address)) return copy.kodeNotice;
-  final title = relaySession(address, sessions)?.title.trim();
-  return title == null || title.isEmpty ? copy.sessionNameUnavailable : title;
+  if (isKodeNoticeAddress(address)) {
+    final id = address!.split('/').last;
+    if (id == 'kode:notice:worktree' || id.startsWith('kode:notice:worktree:')) {
+      return copy.worktreeNotice;
+    }
+    if (id.startsWith('kode:notice:watch:')) {
+      final slug = id.substring('kode:notice:watch:'.length).trim();
+      if (slug.isNotEmpty) {
+        return '${copy.watchNoticePrefix} · ${_humanizeNoticeSlug(slug)}';
+      }
+    }
+    return copy.kodeNotice;
+  }
+
+  // Tier 1: Live sessions + historical title cache.
+  final liveTitle = relaySession(address, sessions)?.title.trim();
+  if (liveTitle != null && liveTitle.isNotEmpty) return liveTitle;
+  final cachedTitle = _lookupCachedTitle(address, titleCache);
+  if (cachedTitle != null && cachedTitle.isNotEmpty) return cachedTitle;
+
+  // Tier 2b: Bot roster partner names.
+  final rosterName = _lookupRosterName(address, sessions, roster);
+  if (rosterName != null && rosterName.isNotEmpty) return rosterName;
+
+  // Tier 3: Structured relay metadata & message envelope title extraction.
+  final envelopeTitle = extractEnvelopeTitle(relay, rawText: rawText);
+  if (envelopeTitle != null && envelopeTitle.isNotEmpty) return envelopeTitle;
+
+  // Tier 4: Compact, clean fallback identifier.
+  return shortSessionFallback(address, strings: copy);
 }
 
 SessionDto? relaySession(String? sessionId, List<SessionDto> sessions) {
@@ -316,15 +511,11 @@ class RelayMessageCard extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final strings = AppStrings.of(context);
     final copy = strings.alter;
-    final sender = sessionNameFor(
-      relay['from_session'] as String?,
-      sessions,
-      strings: strings,
-    );
+    final senderAddress = relay['from_session'] as String?;
     final content = relay['content'] as String? ?? '';
     final trimmedTitle = currentTitle.trim();
     final resolvedTitle = trimmedTitle.isEmpty
-        ? (isPaSession ? defaultPaName : strings.sessionNameUnavailable)
+        ? (isPaSession ? defaultPaName : strings.sessionShortLabel)
         : trimmedTitle;
     final time = timestamp == null || timestamp! <= 0
         ? null
@@ -334,11 +525,12 @@ class RelayMessageCard extends StatelessWidget {
             ),
             alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
           );
-    return _CardFrame(
+
+    Widget buildCard(String sender) => _CardFrame(
       children: [
         _Heading(
           from: sender,
-          sender: relay['from_session'] as String?,
+          sender: senderAddress,
           sessions: sessions,
           toPa: isPaSession,
           to: isPaSession ? resolvedTitle : '$resolvedTitle (current)',
@@ -352,6 +544,42 @@ class RelayMessageCard extends StatelessWidget {
         const SizedBox(height: 6),
         _ExpandableContent(content: content),
       ],
+    );
+
+    if (context.getInheritedWidgetOfExactType<UncontrolledProviderScope>() ==
+        null) {
+      return buildCard(
+        sessionNameFor(
+          senderAddress,
+          sessions,
+          strings: strings,
+          relay: relay,
+        ),
+      );
+    }
+
+    return Consumer(
+      builder: (context, ref, _) {
+        final titleCache = ref.watch(sessionTitleCacheProvider);
+        final roster = ref.watch(botRosterProvider).valueOrNull;
+        final paName = ref.watch(paIdentityProvider.select((id) => id.name));
+        final cursor = ref.watch(
+          paStateProvider.select(
+            (v) => v.valueOrNull?.data?.paState.activeSessionCursor,
+          ),
+        );
+        final sender = sessionNameFor(
+          senderAddress,
+          sessions,
+          strings: strings,
+          paName: paName,
+          cursor: cursor,
+          titleCache: titleCache,
+          roster: roster,
+          relay: relay,
+        );
+        return buildCard(sender);
+      },
     );
   }
 }
@@ -401,7 +629,7 @@ class _SessionToolCardState extends State<SessionToolCard> {
     final target = relay['session_id'] as String?;
     final trimmedCurrent = widget.currentTitle.trim();
     final current = trimmedCurrent.isEmpty
-        ? (widget.isPaSession ? defaultPaName : strings.sessionNameUnavailable)
+        ? (widget.isPaSession ? defaultPaName : strings.sessionShortLabel)
         : trimmedCurrent;
     final result = _resultJson(widget.payload);
     final created = relay['op'] == 'create'
@@ -430,23 +658,30 @@ class _SessionToolCardState extends State<SessionToolCard> {
                   dispatch
                       ? "${relay['mode'] == 'ask' ? copy.ask : copy.task} · ${relay['partner'] ?? relay['bot_name'] ?? relay['name'] ?? copy.unknown}"
                       : sessionToolTitle(relay),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
-              Text(
-                dispatch
-                    ? (failed
-                          ? copy.error
-                          : status == 'In progress'
-                          ? copy.working
-                          : copy.returned)
-                    : status,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: failed ? colors.error : colors.onSurfaceVariant,
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  dispatch
+                      ? (failed
+                            ? copy.error
+                            : status == 'In progress'
+                            ? copy.working
+                            : copy.returned)
+                      : status,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: failed ? colors.error : colors.onSurfaceVariant,
+                  ),
                 ),
               ),
               Icon(
@@ -459,13 +694,50 @@ class _SessionToolCardState extends State<SessionToolCard> {
         ),
         if (target != null) ...[
           const SizedBox(height: 6),
-          _Heading(
-            recipient: target,
-            sessions: widget.sessions,
-            fromPa: widget.isPaSession,
-            from: widget.isPaSession ? current : '$current (current)',
-            to: sessionNameFor(target, widget.sessions, strings: strings),
-          ),
+          context.getInheritedWidgetOfExactType<UncontrolledProviderScope>() ==
+                  null
+              ? _Heading(
+                  recipient: target,
+                  sessions: widget.sessions,
+                  fromPa: widget.isPaSession,
+                  from: widget.isPaSession ? current : '$current (current)',
+                  to: sessionNameFor(
+                    target,
+                    widget.sessions,
+                    strings: strings,
+                    relay: relay,
+                  ),
+                )
+              : Consumer(
+                  builder: (context, ref, _) {
+                    final titleCache = ref.watch(sessionTitleCacheProvider);
+                    final roster = ref.watch(botRosterProvider).valueOrNull;
+                    final paName = ref.watch(
+                      paIdentityProvider.select((id) => id.name),
+                    );
+                    final cursor = ref.watch(
+                      paStateProvider.select(
+                        (v) => v.valueOrNull?.data?.paState.activeSessionCursor,
+                      ),
+                    );
+                    return _Heading(
+                      recipient: target,
+                      sessions: widget.sessions,
+                      fromPa: widget.isPaSession,
+                      from: widget.isPaSession ? current : '$current (current)',
+                      to: sessionNameFor(
+                        target,
+                        widget.sessions,
+                        strings: strings,
+                        paName: paName,
+                        cursor: cursor,
+                        titleCache: titleCache,
+                        roster: roster,
+                        relay: relay,
+                      ),
+                    );
+                  },
+                ),
         ],
         if (created != null) ...[
           const SizedBox(height: 6),
@@ -504,7 +776,7 @@ class _SessionToolCardState extends State<SessionToolCard> {
             const SizedBox(height: 6),
             for (final row in found.whereType<Map>())
               Text(
-                '• ${(row['title'] as String?)?.trim().isNotEmpty == true ? row['title'] : strings.sessionNameUnavailable}',
+                '• ${(row['title'] as String?)?.trim().isNotEmpty == true ? row['title'] : shortSessionFallback(row['session_id'] as String? ?? row['id']?.toString(), strings: strings)}',
                 style: const TextStyle(fontSize: 13),
               ),
           ],

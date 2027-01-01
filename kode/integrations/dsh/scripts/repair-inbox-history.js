@@ -3,6 +3,7 @@ import { readFile, writeFile, open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { zstdDecompressSync } from 'node:zlib'
+import { repairTurnBoundaries } from '../src/repair-turn-boundaries.js'
 import { repairNativeInboxSplices } from '../src/repair-inbox-splices.js'
 import { repairOptionalPluginRecords } from '../src/repair-plugin-records.js'
 import { repairNativeSystemHeads } from '../src/repair-system-heads.js'
@@ -16,10 +17,16 @@ const { Session } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-s
 const { validateStoredEvents } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session-persistence/lib/index.js')))
 const { restoreReleasedV4Artifact } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session-format-v3-to-v4/lib/index.js')))
 const [wireHeader, ...events] = zstdDecompressSync(await readFile(path)).toString().trim().split('\n').map(JSON.parse)
-const inbox = repairNativeInboxSplices(events)
-const optional = repairOptionalPluginRecords(inbox.events)
-const systemHeads = repairNativeSystemHeads(optional.events)
-const repaired = systemHeads.events, changes = [...inbox.changes, ...optional.changes, ...systemHeads.changes]
+let { events: repaired, changes } = wireHeader.isSeeded
+  ? { events, changes: [] }
+  : repairTurnBoundaries(events)
+if (!changes.length) {
+  const inbox = repairNativeInboxSplices(events)
+  const optional = repairOptionalPluginRecords(inbox.events)
+  const systemHeads = repairNativeSystemHeads(optional.events)
+  repaired = systemHeads.events
+  changes = [...inbox.changes, ...optional.changes, ...systemHeads.changes]
+}
 const header = { ...wireHeader }; delete header.type
 validateStoredEvents(header, structuredClone(repaired))
 // The final inherited marker is the released format's authoritative fork cut.

@@ -27,6 +27,17 @@ struct NativeLease {
 }
 
 mod documents;
+
+struct StoreLock(File);
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        // A concurrent process spawn can temporarily inherit a descriptor.
+        // Release ownership explicitly instead of waiting for its copy to close.
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
 pub struct Store {
     documents: Mutex<HashMap<String,std::sync::Arc<serde_json::Value>>>,
     pub(super) workspace_revision: tokio::sync::watch::Sender<u64>,
@@ -34,7 +45,7 @@ pub struct Store {
     pub(super) dispatch: std::sync::Arc<tokio::sync::Notify>,
     pub(super) db: Mutex<Connection>,
     pub node_id: String,
-    _lock: Option<File>,
+    _lock: Option<StoreLock>,
     // Acquired after db when both are needed. Track every poll in memory and
     // persist on a change or at the lease renewal interval.
     native_leases: Mutex<HashMap<String, NativeLease>>,
@@ -115,6 +126,7 @@ impl Store {
             .open(path.with_extension("lock"))?;
         lock.try_lock_exclusive()
             .context("messaging store already owned by another bridge")?;
+        let lock = StoreLock(lock);
         let db = Connection::open(path)?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         #[cfg(unix)]
@@ -124,7 +136,7 @@ impl Store {
         }
         Self::init(db, node_id, Some(lock))
     }
-    fn init(mut db: Connection, node_id: &str, lock: Option<File>) -> Result<Self> {
+    fn init(mut db: Connection, node_id: &str, lock: Option<StoreLock>) -> Result<Self> {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         // Receipts and cancellation records share this database with the
         // registry and must survive a power loss after acknowledgement.

@@ -1192,6 +1192,11 @@
     line-height: 1.45;
     white-space: nowrap;
   }
+  .kode-pa-hairline-tag.is-nebula {
+    border-color: var(--pa-accent-border);
+    background: var(--pa-accent-soft);
+    color: var(--pa-accent);
+  }
   .kode-pa-dot {
     width: 6px;
     height: 6px;
@@ -1423,6 +1428,56 @@
     font-size: 11.5px;
     color: var(--pa-muted);
     flex-wrap: wrap;
+  }
+  .kode-pa-rev-audit {
+    padding: 9px 11px;
+    border-radius: 9px;
+    background: var(--pa-subtle);
+    border: 1px solid var(--pa-divider);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .kode-pa-rev-audit-reason {
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--pa-ink-2);
+  }
+  .kode-pa-rev-audit-diffs {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .kode-pa-rev-audit-row {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 12px;
+    line-height: 1.45;
+    flex-wrap: wrap;
+  }
+  .kode-pa-rev-audit-key {
+    flex: none;
+    min-width: 64px;
+    font-size: 11px;
+    font-weight: 550;
+    color: var(--pa-muted);
+  }
+  .kode-pa-rev-audit-val {
+    color: var(--pa-ink);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  .kode-pa-rev-audit-before {
+    color: var(--pa-muted);
+  }
+  .kode-pa-rev-audit-arrow {
+    color: var(--pa-accent);
+    margin: 0 4px;
+  }
+  .kode-pa-rev-audit-after {
+    color: var(--pa-ink);
+    font-weight: 550;
   }
   .kode-pa-prop-actions {
     display: flex;

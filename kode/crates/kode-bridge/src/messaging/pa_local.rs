@@ -21,6 +21,8 @@ use crate::{ApiError, Ctx};
 #[cfg(test)]
 pub(super) static INCOGNITO_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+mod contact_deadline;
+use contact_deadline::active_contact;
 mod experience;
 pub(crate) mod system_input;
 pub(crate) use experience::{private_upload, private_preview, incognito, incognito_message, close_incognito, reconcile, register_incognito, is_incognito};
@@ -249,7 +251,6 @@ pub(super) fn contacts(hub: &Hub) -> Vec<kode_relay_protocol::PaPartnerContact> 
     contacts.retain(|contact| contact.updated_at_ms >= cutoff);
     contacts
 }
-
 pub(super) fn record_contact(
     hub: &Hub, ctx: &Ctx, mut contact: kode_relay_protocol::PaPartnerContact,
 ) -> anyhow::Result<()> {
@@ -274,6 +275,7 @@ pub(super) fn record_contact(
         contacts.insert(0, contact);
         contacts.truncate(32);
         hub.ext.store.set_state(CONTACTS, &json!(contacts))?;
+        contact_deadline::start_contact_deadline(hub, ctx, &contacts[0]);
     }
     crate::cloud_sync::CloudSyncManager::notify_pa_changed(ctx);
     Ok(())
@@ -333,7 +335,6 @@ fn wake_interrupted_contact(hub: &Hub, ctx: &Arc<Ctx>, contact: &kode_relay_prot
     );
     wake_patrol(ctx.clone(), hub, format!("pa-contact-interrupted.{}", contact.dispatch_id), text);
 }
-
 fn complete_contact(hub: &Hub, ctx: &Arc<Ctx>, event: &crate::EventEnvelope) -> anyhow::Result<()> {
     if matches!(event.payload["reason"].as_str(), Some("lifecycle" | "archived")) { return Ok(()); }
     let session_id = event.session_id;
@@ -358,6 +359,7 @@ fn complete_contact(hub: &Hub, ctx: &Arc<Ctx>, event: &crate::EventEnvelope) -> 
                     let request = &task.payload["pa_dispatch"];
                     request["dispatch_id"] == contact.dispatch_id && (task.status == "done" || request["review_verdict"] == "pass")
                 });
+            contact_deadline::cancel_contact_deadline(hub, &contact.dispatch_id);
             contact.status = if reported { "completed" } else { "interrupted" }.into();
             contact.updated_at_ms = crate::now_ms() as i64;
             record_contact_collab(hub, contact);
@@ -378,7 +380,6 @@ fn complete_contact(hub: &Hub, ctx: &Arc<Ctx>, event: &crate::EventEnvelope) -> 
     }
     Ok(())
 }
-
 pub(super) fn accepted_child(message: &super::Message) -> Option<&str> {
     if message.status != super::Status::Accepted
         || message.relation.as_deref() != Some(super::ext::session_tools::RELATION_PA_TASK)
@@ -417,13 +418,15 @@ fn project_contact(hub: &Hub, contact: &mut kode_relay_protocol::PaPartnerContac
         }
     }
 }
-
 pub(super) fn refresh_contact(hub: &Hub, ctx: &Ctx, id: &str) {
     let _guard = CONTACT_WRITES.lock();
     let mut contacts = contacts(hub);
     let Some(contact) = contacts.iter_mut().find(|contact| contact.dispatch_id == id) else { return };
     let previous = contact.clone();
     project_contact(hub, contact);
+    if !active_contact(contact) {
+        contact_deadline::cancel_contact_deadline(hub, id);
+    }
     if *contact != previous {
         contact.updated_at_ms = crate::now_ms() as i64;
         if contact.status != previous.status && matches!(contact.status.as_str(),
@@ -438,9 +441,6 @@ pub(super) fn refresh_contact(hub: &Hub, ctx: &Ctx, id: &str) {
     }
 }
 
-fn active_contact(contact: &kode_relay_protocol::PaPartnerContact) -> bool {
-    !matches!(contact.status.as_str(), "interrupted" | "completed" | "replied" | "rejected" | "expired")
-}
 
 mod device;
 pub(crate) use device::*;

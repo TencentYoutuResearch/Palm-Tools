@@ -687,7 +687,7 @@ test('P1-6: w= width tiers for botBannerStyle (320), SidebarAgentAvatar (80), an
   // SidebarAgentAvatar passes mediaWidth: 80 and AgentAvatar appends w=80
   const sidebarMatches = modelSource.match(/SidebarAgentAvatar[\s\S]*?return null\n  \}/)
   assert.ok(sidebarMatches)
-  assert.equal((sidebarMatches[0].match(/mediaWidth: 80/g) ?? []).length, 3, 'all 3 SidebarAgentAvatar render branches pass mediaWidth: 80')
+  assert.equal((sidebarMatches[0].match(/mediaWidth: 80/g) ?? []).length, 4, 'all 4 SidebarAgentAvatar render branches pass mediaWidth: 80')
 
   const hooks = createHookRunner()
   const { AgentAvatar } = evalSnippet(

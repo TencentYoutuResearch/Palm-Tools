@@ -73,11 +73,9 @@ pub(in crate::messaging) fn recent(
 }
 
 pub(super) fn public_scope(hub: &Hub, task: &TaskRecord) -> Option<Option<String>> {
-    if task.payload["session_node_id"]
-        .as_str()
-        .is_some_and(|node| !hub.is_local_node(Some(node)))
-    {
-        // This node cannot verify a remote session’s incognito registry.
+    let remote = task.payload["session_node_id"].as_str()
+        .filter(|node| !hub.is_local_node(Some(node)));
+    if remote.is_some_and(|node| !hub.routable(node)) {
         return None;
     }
     let Some(profile) = pa_local::routing_profile(&hub.store) else {
@@ -138,6 +136,12 @@ pub(super) fn public_scope(hub: &Hub, task: &TaskRecord) -> Option<Option<String
                     .filter_map(|p| p.as_str()),
             );
         }
+    }
+    if remote.is_some() && (ids.is_empty() || paths.is_empty()) {
+        return None;
+    }
+    if ids.iter().any(|id| pa_local::is_incognito(id) || pa_local::private(&profile, id, id, "")) {
+        return None;
     }
     let trusted_paths = paths.len();
     for id in &ids {
@@ -262,8 +266,22 @@ pub(super) fn record(hub: &Hub, task: &TaskRecord, kind: &str, action: &str, not
     }
     if let Err(error) = state_dir(hub).and_then(|dir| append(&dir, &event, LIMIT)) {
         tracing::warn!(%error, "could not persist PA decision");
-    } else if let Err(error) = super::pa_proxy::distill::immediate(hub, &event) {
-        tracing::warn!(reason=%error.1,"PA draft skipped");
+    } else {
+        if let Err(error) = super::pa_proxy::distill::immediate(hub, &event) {
+            tracing::warn!(reason=%error.1,"PA draft skipped");
+        }
+        if matches!(event.user_action.as_str(), "override" | "reject") && !event.user_note.is_empty() {
+            let weak = hub.ctx.upgrade().map(|ctx| ctx.node_hub.lock().clone());
+            if let (Some(weak), Ok(runtime)) = (weak, tokio::runtime::Handle::try_current()) {
+                runtime.spawn_blocking(move || {
+                    if let Some(hub) = weak.upgrade() {
+                        if let Err(error) = pa_home::mind::distill_event(&hub, &event.id, &event.user_note) {
+                            tracing::warn!(?error, "PA memory update skipped");
+                        }
+                    }
+                });
+            }
+        }
     }
 }
 

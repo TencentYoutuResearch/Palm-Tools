@@ -94,3 +94,21 @@ test('real Kode stdio client calls the authenticated multiplexed host', { skip: 
     else process.env.KODE_CLI_BIN = original
   }
 })
+
+test('Antigravity PA tools get their own lazy schema cache identity and remain callable', async () => {
+  const names = ['pa_partner_context', 'pa_decision_act', 'pa_partner_steer']
+  const tools = names.map(name => ({ name, description: name, parameters: { type: 'object' } }))
+  const execute = async name => ({ success: true, contentItems: [{ type: 'inputText', text: name }] })
+  const options = { backend: 'antigravity' }
+  const ordinary = await createToolProxy([], execute, options)
+  const pa = await createToolProxy(tools, execute, options)
+  const client = new Client({ name: 'pa-schema-test', version: '1' })
+  try {
+    assert.equal(ordinary.definition.name, 'kode')
+    assert.match(pa.definition.name, /^kode-pa-[0-9a-f]{12}$/)
+    const env = Object.fromEntries(pa.definition.env.map(({ name, value }) => [name, value]))
+    await client.connect(new StdioClientTransport({ ...pa.definition, env }))
+    assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), names)
+    for (const name of names) assert.equal((await client.callTool({ name, arguments: {} })).content[0].text, name)
+  } finally { await client.close(); await Promise.all([ordinary.close(), pa.close()]) }
+})

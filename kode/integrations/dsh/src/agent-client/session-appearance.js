@@ -1645,6 +1645,7 @@
     row,
     data,
     bot,
+    pa,
     roster,
     treeLinks,
     avatarRules,
@@ -1652,6 +1653,10 @@
     avatars,
     hint,
   } = {}) {
+    if (pa) {
+      const paAvatarId = nonEmptyAvatarId(pa.avatar)
+      return { avatarId: paAvatarId, authoritative: true, hintUsed: false, deferPartnerMain: false, source: 'pa' }
+    }
     const explicitSessionOverride = nonEmptyAvatarId(row?.avatar_id)
       ?? nonEmptyAvatarId(row?.avatarId)
       ?? nonEmptyAvatarId(data?.sessionAvatarId)
@@ -1795,7 +1800,12 @@
     const [displayedBg, setDisplayedBg] = useState(() => ({ sessionKey: sessionSceneKey, url: null }))
     const sameSessionDisplayed = displayedBg.sessionKey === sessionSceneKey ? displayedBg.url : null
     const row = directory.hosts?.find(item => item.id === host)?.sessions?.find(item => item.id === sessionId)
+    const hostSessions = directory.hosts?.find(item => item.id === host)?.sessions
     const catalogById = sessions?.list?.getSnapshot?.()?.byId
+    const paSummary = typeof usePaSummary === 'function' ? usePaSummary() : null
+    const pa = host === 'local' && typeof resolvePaSessionSubject === 'function'
+      ? resolvePaSessionSubject(sessionId, { host, summary: paSummary, catalogById, row, directorySessions: hostSessions, roster, treeLinks })
+      : null
     const bot = host === 'local' && typeof botOfSession === 'function' ? botOfSession(roster, sessionId, catalogById, treeLinks) : undefined
     const isPartnerMain = Boolean(host === 'local' && bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId))
     const hint = peekSessionAvatarHint(host, sessionId)
@@ -1805,6 +1815,7 @@
       row,
       data,
       bot,
+      pa,
       roster,
       treeLinks,
       avatarRules: avatarRules?.rules,

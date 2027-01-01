@@ -2942,7 +2942,7 @@ var nativeScope = (host, value) => `host:${JSON.stringify([host, value])}`;
 var nativeThread = (host, group) => host === "local" ? {} : { threadIdentifier: nativeScope(host, group) };
 function installSessionNotifications(ctx, transport, env = globalThis) {
   const storageKey = "kode.session-notifications.v1", listeners = /* @__PURE__ */ new Set(), runtimeListeners = /* @__PURE__ */ new Set(), streams = /* @__PURE__ */ new Map(), shown = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new Set();
-  const botListeners = /* @__PURE__ */ new Set(), stateListeners = /* @__PURE__ */ new Set(), pendingListeners = /* @__PURE__ */ new Set();
+  const botListeners = /* @__PURE__ */ new Set(), stateListeners = /* @__PURE__ */ new Set(), pendingListeners = /* @__PURE__ */ new Set(), paListeners = /* @__PURE__ */ new Set();
   const namedListeners = new Map(["directory_changed", "watches_changed", "browser_agent_command", "browser_auth_required"].map((name) => [name, /* @__PURE__ */ new Set()]));
   let preferences = { completed: true, waiting: true, silentSubsessions: true };
   try {
@@ -3181,6 +3181,23 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
     for (const [name, set2] of namedListeners) events.addEventListener?.(name, (event) => {
       if (live()) dispatch(set2, host, event);
     });
+    const dispatchPa = (fallbackEvent, event) => {
+      if (!live()) return;
+      let data;
+      try {
+        data = JSON.parse(event.data);
+      } catch {
+        data = {};
+      }
+      const payload = data && typeof data === "object" ? typeof data.event === "string" && data.event ? data : { ...data, event: fallbackEvent } : { event: fallbackEvent };
+      for (const fn of paListeners) try {
+        fn(host, payload);
+      } catch {
+      }
+    };
+    for (const name of ["pa_event", "pa.updated", "pa.notification", "pa.revision"]) {
+      events.addEventListener?.(name, (event) => dispatchPa(name === "pa_event" ? "pa.updated" : name, event));
+    }
     streams.set(host, entry);
   };
   const connect = () => {
@@ -3216,6 +3233,11 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
     onBotNotifications: (fn) => {
       botListeners.add(fn);
       return () => botListeners.delete(fn);
+    },
+    /** `fn(host, payload)` for real-time PA SSE events (`pa.updated`, `pa.notification`, `pa.revision`, `pa.*`). */
+    onPaEvents: (fn) => {
+      paListeners.add(fn);
+      return () => paListeners.delete(fn);
     },
     /** `fn(host, event)` for pending interaction add/update/resolve events. */
     onPendingChanged: (fn) => {
@@ -3280,6 +3302,7 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
     listeners.clear();
     runtimeListeners.clear();
     botListeners.clear();
+    paListeners.clear();
     stateListeners.clear();
     pendingListeners.clear();
     for (const set2 of namedListeners.values()) set2.clear();

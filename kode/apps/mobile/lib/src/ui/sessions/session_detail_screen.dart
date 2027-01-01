@@ -21,6 +21,7 @@ import 'session_model_sheet.dart';
 import '../../protocol/session_setup.dart';
 import 'voice_input_effects.dart';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'session_intent_badge.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -93,6 +94,12 @@ class _Item {
 class SessionDetailScreen extends ConsumerStatefulWidget {
   final int sessionId;
   const SessionDetailScreen({super.key, required this.sessionId});
+
+  /// Test hook invoked whenever the composer [TextField] itself rebuilds.
+  /// Remains null in production.
+  @visibleForTesting
+  static VoidCallback? debugOnComposerTextFieldBuild;
+
   @override
   ConsumerState<SessionDetailScreen> createState() =>
       _SessionDetailScreenState();
@@ -140,14 +147,18 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   final _inputCtrl = TextEditingController();
   final _inputScrollCtrl = ScrollController();
   final _inputFocus = FocusNode();
+  final ValueNotifier<int> _composerRevision = ValueNotifier<int>(0);
+  late final Widget _isolatedComposer;
   late final _attachments = ComposerAttachments(
     () => ref.read(apiClientProvider),
   );
   late final SpeechDictationController _dictation;
 
+  void _notifyComposer() {
+    if (mounted) _composerRevision.value++;
+  }
+
   bool get _listening => _dictation.listening || _dictation.starting;
-  String? get _speechError => _dictation.error;
-  SpeechInputLanguage get _speechLanguage => _dictation.language;
 
   bool _historyLoaded = false;
   String? _historyError;
@@ -171,6 +182,9 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   bool _keepBottomPinnedForKeyboard = false;
   int _scrollRequestGeneration = 0;
   late final SessionUnreadCountNotifier _unreadCountNotifier;
+  late final SessionDraftNotifier _draftNotifier;
+  Timer? _draftSaveTimer;
+  static const Duration draftSaveDebounce = Duration(milliseconds: 350);
 
   ProviderSubscription<AsyncValue<Envelope>>? _wsSub;
   final _pendingEvents = <Envelope>[];
@@ -219,6 +233,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     WidgetsBinding.instance.addObserver(this);
     _unreadCountNotifier = ref.read(sessionUnreadCountProvider.notifier)
       ..viewSession(widget.sessionId);
+    _draftNotifier = ref.read(sessionDraftProvider.notifier);
     _dictation = SpeechDictationController(
       engine: ref.read(speechDictationEngineProvider)(),
       onTranscript: _applySpeechTranscript,
@@ -234,6 +249,48 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     _inputCtrl.addListener(_saveDraft);
     _scrollCtrl.addListener(_handleScroll);
     _inputFocus.addListener(_handleComposerFocus);
+    _isolatedComposer = RepaintBoundary(
+      child: _SessionComposerLeaf(
+        sessionId: widget.sessionId,
+        composerRevision: _composerRevision,
+        inputCtrl: _inputCtrl,
+        inputScrollCtrl: _inputScrollCtrl,
+        inputFocus: _inputFocus,
+        attachments: _attachments,
+        dictation: _dictation,
+        liveStatus: () => _liveStatus,
+        metaBackendKey: () => _meta['backend_key'] as String?,
+        metaModel: () => _meta['model'] as String? ?? '',
+        metaEffort: () => _meta['reasoning_effort'] as String?,
+        liveMode: () => _mode,
+        modeBusy: () => _modeBusy,
+        modelBusy: () => _modelBusy,
+        interrupting: () => _interrupting,
+        editingQueueItem: () => _editingQueueItem,
+        editingQueueAttachments: () => _editingQueueAttachments,
+        pendingQueueActions: () => _pendingQueueActions,
+        isComposerMenuOpen: () => _composerMenuOpen,
+        onDismissKeyboard: _dismissKeyboard,
+        onCancelEditingQueue: () {
+          setState(() => _editingQueueItem = null);
+          _notifyComposer();
+        },
+        onPickAttachments: _pickAttachments,
+        onSwitchMode: (mode) {
+          _closeComposerMenu();
+          _switchMode(mode);
+        },
+        onOpenComposerMenu: _openComposerMenu,
+        onCloseComposerMenu: _closeComposerMenu,
+        onChooseModel: _chooseModel,
+        onToggleSpeech: _toggleSpeech,
+        onToggleSpeechLanguage: _toggleSpeechLanguage,
+        onOpenSpeechSettings: _openSpeechSettings,
+        onSend: ({bool complementary = false}) =>
+            _send(complementary: complementary),
+        onInterrupt: _interrupt,
+      ),
+    );
     // A route rebuild must not drop messages awaiting the CLI transcript.
     for (final message
         in ref.read(sessionMessageQueueProvider)[widget.sessionId] ??
@@ -278,7 +335,21 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   }
 
   @override
+  void didUpdateWidget(covariant SessionDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.sessionId != widget.sessionId) {
+      _flushDraft(sessionId: oldWidget.sessionId);
+      final nextDraft = ref.read(sessionDraftProvider)[widget.sessionId] ?? '';
+      _inputCtrl.value = TextEditingValue(
+        text: nextDraft,
+        selection: TextSelection.collapsed(offset: nextDraft.length),
+      );
+    }
+  }
+
+  @override
   void dispose() {
+    _flushDraft();
     WidgetsBinding.instance.removeObserver(this);
     _wsSub?.close();
     _liveFlushTimer?.cancel();
@@ -291,6 +362,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     _inputScrollCtrl.dispose();
     _inputFocus.removeListener(_handleComposerFocus);
     _inputFocus.dispose();
+    _composerRevision.dispose();
     _attachments.dispose();
     _scrollCtrl
       ..removeListener(_handleScroll)
@@ -301,7 +373,19 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   void _saveDraft() {
     final text = _inputCtrl.text;
     _dictation.onUserTextChanged(text);
-    ref.read(sessionDraftProvider.notifier).save(widget.sessionId, text);
+    _draftSaveTimer?.cancel();
+    if (text.isEmpty) {
+      _draftSaveTimer = null;
+      _draftNotifier.save(widget.sessionId, '');
+      return;
+    }
+    _draftSaveTimer = Timer(draftSaveDebounce, _flushDraft);
+  }
+
+  void _flushDraft({int? sessionId}) {
+    _draftSaveTimer?.cancel();
+    _draftSaveTimer = null;
+    _draftNotifier.save(sessionId ?? widget.sessionId, _inputCtrl.text);
   }
 
   void _applySpeechTranscript(String next) {
@@ -342,12 +426,6 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           !_scrollCtrl.hasClients ||
           _scrollCtrl.position.extentAfter <= _bottomThreshold;
     }
-    // Focus notifications can arrive while EditableText is applying an input
-    // update. Rebuild on the next frame so the draft listener remains
-    // synchronous and the two-line transition never races the IME.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) setState(() {});
-    });
   }
 
   @override
@@ -399,6 +477,9 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       _historyLoaded = true;
       _historyError = _items.isEmpty ? error : null;
     });
+    if (_meta.isNotEmpty || _mode != null || _liveStatus != null) {
+      _notifyComposer();
+    }
     if (followLatest && error == null) {
       // 首次打开:历史加载完自动滚到底,看最新一条。
       _scrollToBottom(animate: false);
@@ -660,18 +741,16 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     _pendingEvents.clear();
     if (attentionChanged) _reconcileAttentionFromItems();
     final changed = revision != _transcriptRevision;
-    if (!changed &&
-        before ==
-            (
-              _meta['title'],
-              _meta['model'],
-              _meta['reasoning_effort'],
-              _meta['backend_key'],
-              _liveStatus,
-              _mode,
-            )) {
+    final composerMetaChanged =
+        before.$2 != _meta['model'] ||
+        before.$3 != _meta['reasoning_effort'] ||
+        before.$4 != _meta['backend_key'] ||
+        before.$5 != _liveStatus ||
+        before.$6 != _mode;
+    if (!changed && before.$1 == _meta['title'] && !composerMetaChanged) {
       return;
     }
+    if (composerMetaChanged) _notifyComposer();
     setState(() {
       if (_showScrollToBottom && message) _newMessages = true;
     });
@@ -1085,8 +1164,10 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
 
     // Clear before any asynchronous delivery and dismiss the IME immediately.
     // This prevents iOS composing text from being restored after submit.
+    _draftSaveTimer?.cancel();
+    _draftSaveTimer = null;
     _inputCtrl.clear();
-    ref.read(sessionDraftProvider.notifier).clear(widget.sessionId);
+    _draftNotifier.clear(widget.sessionId);
     _dismissKeyboard();
   }
 
@@ -1126,6 +1207,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   }) async {
     if (!_pendingQueueActions.add(itemId)) return _QueueOutcome.applied;
     setState(() {});
+    _notifyComposer();
     var outcome = _QueueOutcome.applied;
     try {
       final queue = ref.read(sessionMessageQueueProvider.notifier);
@@ -1177,7 +1259,10 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       }
     } finally {
       _pendingQueueActions.remove(itemId);
-      if (mounted) setState(() {});
+      if (mounted) {
+        setState(() {});
+        _notifyComposer();
+      }
     }
     return outcome;
   }
@@ -1214,8 +1299,11 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   /// Whether the server in use can steer a queued message. A server that
   /// reports no feature list is an older one: it is asked as before.
   bool _serverSteers(WidgetRef ref) =>
-      ref.watch(serverHealthProvider)?.supports(ServerCapability.queueSteer) ??
-      true;
+      ref.watch(
+        serverHealthProvider.select(
+          (h) => h?.supports(ServerCapability.queueSteer) ?? true,
+        ),
+      );
 
   bool _steeringAvailable(SessionDto? summary) =>
       (summary?.steeringAvailable ?? false) && _serverSteers(ref);
@@ -1466,6 +1554,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                         _editingQueueItem = item.id;
                         _editingQueueAttachments = content.attachments;
                       });
+                      _notifyComposer();
                       _inputCtrl.text = content.text;
                       _inputFocus.requestFocus();
                     },
@@ -1607,7 +1696,8 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     if (_interrupting) return;
     final api = ref.read(apiClientProvider);
     if (api == null) return;
-    setState(() => _interrupting = true);
+    _interrupting = true;
+    _notifyComposer();
     try {
       await api.interruptSession(widget.sessionId);
     } catch (error) {
@@ -1617,7 +1707,10 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         );
       }
     } finally {
-      if (mounted) setState(() => _interrupting = false);
+      if (mounted) {
+        _interrupting = false;
+        _notifyComposer();
+      }
     }
   }
 
@@ -1678,7 +1771,8 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     final api = ref.read(apiClientProvider);
     if (api == null) return;
     unawaited(ref.read(modelQuotasProvider.notifier).load(api));
-    setState(() => _modelBusy = true);
+    _modelBusy = true;
+    _notifyComposer();
     try {
       final selected = await showModalBottomSheet<SessionModelSelection>(
         context: context,
@@ -1723,6 +1817,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           'reasoning_effort': selected.reasoningEffort,
         };
       });
+      _notifyComposer();
       ref
           .read(sessionsProvider.notifier)
           .confirmModel(
@@ -1739,7 +1834,10 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         ).showSnackBar(SnackBar(content: Text('Model switch failed: $error')));
       }
     } finally {
-      if (mounted) setState(() => _modelBusy = false);
+      if (mounted) {
+        _modelBusy = false;
+        _notifyComposer();
+      }
     }
   }
 
@@ -1747,10 +1845,14 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     if (_modeBusy) return;
     final api = ref.read(apiClientProvider);
     if (api == null) return;
-    setState(() => _modeBusy = true);
+    _modeBusy = true;
+    _notifyComposer();
     try {
       final reached = await api.setMode(widget.sessionId, desired);
-      if (mounted) setState(() => _mode = reached);
+      if (mounted) {
+        _mode = reached;
+        _notifyComposer();
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(
@@ -1758,7 +1860,10 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         ).showSnackBar(SnackBar(content: Text('mode switch failed: $e')));
       }
     } finally {
-      if (mounted) setState(() => _modeBusy = false);
+      if (mounted) {
+        _modeBusy = false;
+        _notifyComposer();
+      }
     }
   }
 
@@ -1954,9 +2059,6 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         (index) => index.of(widget.sessionId, liveStatus: _liveStatus),
       ),
     );
-    // The phone's choice shapes the composer first; without one the desktop's
-    // published default does, and its live setting rules each submission.
-    final mobilePref = ref.watch(busySendPreferenceProvider).valueOrNull;
     final queuedMessages = ref.watch(
       sessionMessageQueueProvider.select(
         (queues) => queues[widget.sessionId] ?? const [],
@@ -2219,34 +2321,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
               ),
             ],
           ),
-          composer: GlassSurface(
-            key: const ValueKey('session-floating-composer'),
-            radius: 28,
-            blur: false,
-            floating: true,
-            prominent: true,
-            child: _buildInput(
-              backendIdentity(backendKey).label,
-              permissionModes: summary?.permissionModes,
-              permissionMode: summary?.permissionMode,
-              working: running,
-              canSteerNow: canSteerNow,
-              steerByDefault: (mobilePref ?? summary?.busySendMode) == 'steer',
-              model: modelLabel,
-              // Unread completion is a `done` presentation state, not a
-              // stopped session: model switching stays available.
-              onModelTap:
-                  (activity == SessionActivity.idle ||
-                          activity == SessionActivity.done) &&
-                      !_modelBusy
-                  ? () => _chooseModel(
-                      summary?.runtimeBackendKey ?? backendKey,
-                      model,
-                      effort,
-                    )
-                  : null,
-            ),
-          ),
+          composer: _isolatedComposer,
           jumpToLatest: _showScrollToBottom
               ? GlassSurface(
                   radius: 28,
@@ -2586,314 +2661,6 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       return askQuestionGroupId(candidateId) == base;
     }).toList();
   }
-
-  Widget _buildInput(
-    String backendLabel, {
-    required bool working,
-    required bool canSteerNow,
-    required bool steerByDefault,
-    required String model,
-    List<Map<String, dynamic>>? permissionModes,
-    String? permissionMode,
-    VoidCallback? onModelTap,
-  }) {
-    return ListenableBuilder(
-      listenable: Listenable.merge([_inputCtrl, _attachments, _dictation]),
-      builder: (context, _) {
-        final s = AppStrings.of(context);
-        final colors = Theme.of(context).colorScheme;
-        final value = _inputCtrl.value;
-        final expanded = _inputFocus.hasFocus;
-        // Saving an edit replaces the commit. A draft otherwise follows what
-        // this session can do right now.
-        final commitKind = _editingQueueItem != null
-            ? SessionCommitKind.saveEdit
-            : !canSteerNow
-            ? SessionCommitKind.send
-            : steerByDefault
-            ? SessionCommitKind.steer
-            : SessionCommitKind.queue;
-        return TextFieldTapRegion(
-          child: AnimatedSize(
-            // A zero duration would finish inside AnimatedSize's own layout;
-            // one microsecond settles on the next frame instead.
-            duration: MediaQuery.disableAnimationsOf(context)
-                ? const Duration(microseconds: 1)
-                : const Duration(milliseconds: 160),
-            curve: Curves.easeOutCubic,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(10, 7, 10, 8),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  VoiceFeedbackTransition(
-                    listening: _listening,
-                    hasError: _speechError != null,
-                    child: _VoiceInputRail(
-                      listening: _listening,
-                      error: _speechError,
-                      permissionDenied: _dictation.permissionDenied,
-                      soundLevel: _dictation.soundLevel,
-                      languageLabel: _speechLanguage.localeLabel,
-                      nextLanguageLabel: _speechLanguage.next.compactLabel,
-                      onSwitchLanguage: _toggleSpeechLanguage,
-                      onOpenSettings: _openSpeechSettings,
-                      onDismissError: _dictation.dismissError,
-                    ),
-                  ),
-                  if (_editingQueueItem != null)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: Row(
-                        key: const ValueKey('session-queue-edit-banner'),
-                        children: [
-                          DshVectorIcon(
-                            DshGlyph.editOutline,
-                            color: colors.onSurfaceVariant,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              s.editingQueuedBanner,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: colors.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
-                          _GlyphButton(
-                            key: const ValueKey('session-queue-edit-cancel'),
-                            glyph: DshGlyph.closeOutline,
-                            tooltip: s.cancelEditing,
-                            strokeWidth: 1.35,
-                            iconSize: 14,
-                            boxSize: 32,
-                            onPressed:
-                                _pendingQueueActions.contains(_editingQueueItem)
-                                ? null
-                                : () =>
-                                      setState(() => _editingQueueItem = null),
-                          ),
-                        ],
-                      ),
-                    ),
-                  if (_editingQueueItem != null &&
-                      _editingQueueAttachments.isNotEmpty)
-                    Wrap(
-                      spacing: 4,
-                      children: [
-                        for (final attachment in _editingQueueAttachments)
-                          Chip(
-                            label: Text(attachment.name),
-                            avatar: const Icon(Icons.attach_file, size: 16),
-                          ),
-                      ],
-                    ),
-                  ComposerAttachmentStrip(attachments: _attachments),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      if (!expanded) ...[
-                        _attachButton(),
-                        const SizedBox(width: 4),
-                      ],
-                      Expanded(
-                        key: const ValueKey('session-composer-input-slot'),
-                        child: TextField(
-                          key: const ValueKey('session-composer-input'),
-                          controller: _inputCtrl,
-                          scrollController: _inputScrollCtrl,
-                          focusNode: _inputFocus,
-                          onChanged: (text) => ref
-                              .read(sessionDraftProvider.notifier)
-                              .save(widget.sessionId, text),
-                          onTapOutside: (_) {
-                            if (!_composerMenuOpen) _dismissKeyboard();
-                          },
-                          minLines: 1,
-                          maxLines: _listening ? 6 : 4,
-                          keyboardType: TextInputType.multiline,
-                          textInputAction: TextInputAction.newline,
-                          decoration: InputDecoration(
-                            hintText: _listening
-                                ? 'Listening…'
-                                : 'Message $backendLabel…',
-                            hintMaxLines: 1,
-                            filled: false,
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            isDense: true,
-                            contentPadding: EdgeInsets.symmetric(
-                              horizontal: expanded ? 12 : 6,
-                              vertical: 12,
-                            ),
-                          ),
-                        ),
-                      ),
-                      if (!expanded) ...[
-                        const SizedBox(width: 2),
-                        _voiceButton(),
-                        const SizedBox(width: 5),
-                        _composerCommitButton(
-                          working,
-                          value.text,
-                          commitKind,
-                          canSteerNow,
-                        ),
-                      ],
-                    ],
-                  ),
-                  KeyedSubtree(
-                    key: const ValueKey("composer-controls-slot"),
-                    child: expanded
-                        ? Padding(
-                            key: const ValueKey('session-composer-controls'),
-                            padding: const EdgeInsets.only(top: 6),
-                            child: Row(
-                              children: [
-                                _attachButton(),
-                                _ModeChip(
-                                  // Live mode events are newer than the
-                                  // published snapshot.
-                                  mode: _mode ?? permissionMode,
-                                  options: permissionModes,
-                                  busy: _modeBusy,
-                                  onPick: (mode) {
-                                    _closeComposerMenu();
-                                    _switchMode(mode);
-                                  },
-                                  onOpened: _openComposerMenu,
-                                  onCanceled: _closeComposerMenu,
-                                ),
-                                const SizedBox(width: 4),
-                                Expanded(
-                                  child: Tooltip(
-                                    message: model.isEmpty
-                                        ? 'Choose model'
-                                        : model,
-                                    child: TextButton(
-                                      key: const ValueKey(
-                                        'session-composer-model',
-                                      ),
-                                      onPressed: onModelTap,
-                                      style: TextButton.styleFrom(
-                                        minimumSize: const Size(0, 40),
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 6,
-                                        ),
-                                        backgroundColor: Colors.transparent,
-                                        foregroundColor: colors.onSurface,
-                                        side: BorderSide.none,
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(
-                                            10,
-                                          ),
-                                        ),
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          Flexible(
-                                            child: Text(
-                                              model.isEmpty ? 'Model' : model,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                fontSize: 13.5,
-                                                fontWeight: FontWeight.w500,
-                                                color: colors.onSurface,
-                                              ),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 3),
-                                          if (_modelBusy)
-                                            const SizedBox(
-                                              width: 14,
-                                              height: 14,
-                                              child: CircularProgressIndicator(
-                                                strokeWidth: 2,
-                                              ),
-                                            )
-                                          else
-                                            Icon(
-                                              Icons.expand_more_rounded,
-                                              size: 16,
-                                              color: colors.onSurfaceVariant,
-                                            ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                _voiceButton(),
-                                const SizedBox(width: 7),
-                                _composerCommitButton(
-                                  working,
-                                  value.text,
-                                  commitKind,
-                                  canSteerNow,
-                                ),
-                              ],
-                            ),
-                          )
-                        : const SizedBox.shrink(
-                            key: ValueKey('session-composer-single-line'),
-                          ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _composerCommitButton(
-    bool working,
-    String text,
-    SessionCommitKind commitKind,
-    bool canSteerNow,
-  ) => SessionSendButton(
-    circular: true,
-    working: working,
-    stopping: _interrupting,
-    modelBusy: _modelBusy,
-    commitKind: commitKind,
-    // The long press is this submission's opposite; it never becomes the
-    // session's default.
-    onComplementarySend: canSteerNow && commitKind != SessionCommitKind.saveEdit
-        ? () {
-            unawaited(HapticFeedback.mediumImpact());
-            unawaited(_send(complementary: true));
-          }
-        : null,
-    text: text,
-    hasAttachments: !_attachments.isEmpty,
-    attachmentsPending: _attachments.uploading,
-    onSend: _send,
-    onStop: _interrupt,
-  );
-
-  Widget _voiceButton() => SessionComposerIconButton(
-    key: const ValueKey('session-composer-voice'),
-    icon: _listening ? Icons.stop_rounded : Icons.mic_none_rounded,
-    label: _listening
-        ? 'Stop ${_speechLanguage.localeLabel} voice input'
-        : 'Start ${_speechLanguage.localeLabel} voice input',
-    hint: 'Long press to switch language',
-    badge: _speechLanguage.compactLabel,
-    active: _listening,
-    onPressed: _toggleSpeech,
-    onLongPress: _toggleSpeechLanguage,
-  );
-
-  Widget _attachButton() => SessionComposerIconButton(
-    key: const ValueKey('session-composer-attach'),
-    icon: Icons.add_rounded,
-    label: 'Add photos, videos or files',
-    onPressed: _pickAttachments,
-  );
 
   Future<void> _pickAttachments() async {
     final remaining = _attachments.remaining;
@@ -3451,63 +3218,6 @@ class _MessageBubble extends StatelessWidget {
     this.onDiscard,
   });
 
-  MarkdownStyleSheet _markdown(ColorScheme colors, Color accent) {
-    final textColor = colors.onSurface;
-    final dark = colors.brightness == Brightness.dark;
-    return MarkdownStyleSheet(
-      p: TextStyle(fontSize: 15.5, color: textColor, height: 1.58),
-      code: TextStyle(
-        fontFamily: 'Menlo',
-        fontSize: 12.5,
-        color: textColor,
-        backgroundColor: colors.onSurface.withValues(alpha: dark ? 0.10 : 0.06),
-      ),
-      codeblockDecoration: BoxDecoration(
-        color: colors.surfaceContainerHighest.withValues(
-          alpha: dark ? .78 : .72,
-        ),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: dark
-              ? Colors.white.withValues(alpha: .08)
-              : Colors.black.withValues(alpha: .06),
-          width: .6,
-        ),
-      ),
-      codeblockPadding: const EdgeInsets.all(14),
-      blockquotePadding: const EdgeInsets.only(left: 12),
-      blockquoteDecoration: BoxDecoration(
-        border: Border(
-          left: BorderSide(color: accent.withValues(alpha: 0.55), width: 2.5),
-        ),
-      ),
-      blockquote: TextStyle(color: colors.onSurfaceVariant, height: 1.55),
-      strong: TextStyle(color: textColor, fontWeight: FontWeight.w700),
-      em: TextStyle(color: textColor),
-      listBullet: TextStyle(color: textColor, fontSize: 15.5),
-      h1: TextStyle(
-        color: textColor,
-        fontSize: 20,
-        fontWeight: FontWeight.w700,
-      ),
-      h2: TextStyle(
-        color: textColor,
-        fontSize: 18,
-        fontWeight: FontWeight.w700,
-      ),
-      h3: TextStyle(
-        color: textColor,
-        fontSize: 16,
-        fontWeight: FontWeight.w700,
-      ),
-      a: TextStyle(
-        color: colors.primary,
-        decoration: TextDecoration.underline,
-        decorationColor: colors.primary,
-      ),
-    );
-  }
-
   String _time(BuildContext context) => timestamp == null || timestamp! <= 0
       ? ''
       : MaterialLocalizations.of(context).formatTimeOfDay(
@@ -3570,19 +3280,12 @@ class _MessageBubble extends StatelessWidget {
           ),
           // MarkdownBody(不是 Markdown):后者自带滚动容器,在 ListView 里会冲突。
           if (text.isNotEmpty)
-            MarkdownBody(
+            _CachedMarkdownBody(
               data: markdownCache.normalize(text),
-              onTapLink: (_, href, _) {
-                if (href != null) openFile?.call(href);
-              },
-              imageBuilder: (uri, title, alt) => SessionMarkdownImage(
-                uri: uri,
-                sessionId: sessionId,
-                title: title,
-                alt: alt,
-              ),
-              selectable: true,
-              styleSheet: _markdown(colors, identity.accent),
+              sessionId: sessionId,
+              accent: identity.accent,
+              onOpenFile: openFile,
+              copyText: text,
             ),
           if (images.isNotEmpty)
             Padding(
@@ -3642,19 +3345,12 @@ class _MessageBubble extends StatelessWidget {
                     width: .8,
                   ),
                 ),
-                child: MarkdownBody(
+                child: _CachedMarkdownBody(
                   data: markdownCache.normalize(message.text),
-                  onTapLink: (_, href, _) {
-                    if (href != null) openFile?.call(href);
-                  },
-                  imageBuilder: (uri, title, alt) => SessionMarkdownImage(
-                    uri: uri,
-                    sessionId: sessionId,
-                    title: title,
-                    alt: alt,
-                  ),
-                  selectable: true,
-                  styleSheet: _markdown(colors, colors.primary),
+                  sessionId: sessionId,
+                  accent: colors.primary,
+                  onOpenFile: openFile,
+                  copyText: message.text,
                 ),
               ),
             ),
@@ -4190,30 +3886,12 @@ class _PlanCardState extends ConsumerState<_PlanCard> {
             ],
           ),
           const SizedBox(height: 10),
-          MarkdownBody(
+          _CachedMarkdownBody(
             data: planMd,
-            imageBuilder: (uri, title, alt) => SessionMarkdownImage(
-              uri: uri,
-              sessionId: widget.sessionId,
-              title: title,
-              alt: alt,
-            ),
-            selectable: true,
-            styleSheet: MarkdownStyleSheet(
-              p: TextStyle(fontSize: 14, color: colors.onSurface, height: 1.5),
-              code: TextStyle(
-                fontFamily: 'Menlo',
-                fontSize: 12,
-                color: colors.onSurface,
-                backgroundColor: colors.onSurface.withValues(alpha: 0.08),
-              ),
-              codeblockDecoration: BoxDecoration(
-                color: colors.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              listBullet: TextStyle(fontSize: 14, color: colors.onSurface),
-              checkbox: TextStyle(fontSize: 14, color: colors.onSurface),
-            ),
+            sessionId: widget.sessionId,
+            accent: colors.primary,
+            planStyle: true,
+            copyText: planMd,
           ),
           if (_error != null)
             Padding(
@@ -4506,4 +4184,786 @@ class _AttentionBanner extends StatelessWidget {
       trailing: const Icon(Icons.arrow_downward),
     ),
   );
+}
+
+/// Value-equal slice of [SessionDto] containing only the fields that affect the
+/// floating composer. Updates to any other session or to non-composer fields of
+/// this session return an equal slice and do not rebuild [_SessionComposerLeaf].
+class _ComposerSessionSlice {
+  final String? backendKey;
+  final String? runtimeBackendKey;
+  final String model;
+  final String? reasoningEffort;
+  final String? permissionMode;
+  final List<Map<String, dynamic>>? permissionModes;
+  final String? busySendMode;
+  final bool steeringAvailable;
+
+  const _ComposerSessionSlice({
+    required this.backendKey,
+    required this.runtimeBackendKey,
+    required this.model,
+    required this.reasoningEffort,
+    required this.permissionMode,
+    required this.permissionModes,
+    required this.busySendMode,
+    required this.steeringAvailable,
+  });
+
+  static _ComposerSessionSlice? fromList(List<SessionDto>? rows, int id) {
+    if (rows == null) return null;
+    for (final s in rows) {
+      if (s.id == id) {
+        return _ComposerSessionSlice(
+          backendKey: s.backendKey,
+          runtimeBackendKey: s.runtimeBackendKey,
+          model: s.model,
+          reasoningEffort: s.reasoningEffort,
+          permissionMode: s.permissionMode,
+          permissionModes: s.permissionModes,
+          busySendMode: s.busySendMode,
+          steeringAvailable: s.steeringAvailable,
+        );
+      }
+    }
+    return null;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is _ComposerSessionSlice &&
+      backendKey == other.backendKey &&
+      runtimeBackendKey == other.runtimeBackendKey &&
+      model == other.model &&
+      reasoningEffort == other.reasoningEffort &&
+      permissionMode == other.permissionMode &&
+      busySendMode == other.busySendMode &&
+      steeringAvailable == other.steeringAvailable &&
+      protocolValuesEqual(permissionModes, other.permissionModes);
+
+  @override
+  int get hashCode => Object.hash(
+    backendKey,
+    runtimeBackendKey,
+    model,
+    reasoningEffort,
+    permissionMode,
+    busySendMode,
+    steeringAvailable,
+  );
+}
+
+/// Isolated leaf widget for the composer [TextField]. Caches the [TextField]
+/// instance across parent rebuilds so unrelated state updates or typing
+/// notifications never rebuild the text field or disturb iOS IME composing.
+class _ComposerTextFieldLeaf extends StatefulWidget {
+  const _ComposerTextFieldLeaf({
+    required this.controller,
+    required this.scrollController,
+    required this.focusNode,
+    required this.hintText,
+    required this.maxLines,
+    required this.expanded,
+    required this.onTapOutside,
+  });
+
+  final TextEditingController controller;
+  final ScrollController scrollController;
+  final FocusNode focusNode;
+  final String hintText;
+  final int maxLines;
+  final bool expanded;
+  final TapRegionCallback onTapOutside;
+
+  @override
+  State<_ComposerTextFieldLeaf> createState() => _ComposerTextFieldLeafState();
+}
+
+class _ComposerTextFieldLeafState extends State<_ComposerTextFieldLeaf> {
+  Widget? _cached;
+  TextEditingController? _controller;
+  ScrollController? _scrollController;
+  FocusNode? _focusNode;
+  String? _hintText;
+  int? _maxLines;
+  bool? _expanded;
+
+  @override
+  Widget build(BuildContext context) {
+    if (_cached == null ||
+        !identical(_controller, widget.controller) ||
+        !identical(_scrollController, widget.scrollController) ||
+        !identical(_focusNode, widget.focusNode) ||
+        _hintText != widget.hintText ||
+        _maxLines != widget.maxLines ||
+        _expanded != widget.expanded) {
+      _controller = widget.controller;
+      _scrollController = widget.scrollController;
+      _focusNode = widget.focusNode;
+      _hintText = widget.hintText;
+      _maxLines = widget.maxLines;
+      _expanded = widget.expanded;
+      SessionDetailScreen.debugOnComposerTextFieldBuild?.call();
+      _cached = TextField(
+        key: const ValueKey('session-composer-input'),
+        controller: widget.controller,
+        scrollController: widget.scrollController,
+        focusNode: widget.focusNode,
+        onTapOutside: widget.onTapOutside,
+        minLines: 1,
+        maxLines: widget.maxLines,
+        keyboardType: TextInputType.multiline,
+        textInputAction: TextInputAction.newline,
+        decoration: InputDecoration(
+          hintText: widget.hintText,
+          hintMaxLines: 1,
+          filled: false,
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+          isDense: true,
+          contentPadding: EdgeInsets.symmetric(
+            horizontal: widget.expanded ? 12 : 6,
+            vertical: 12,
+          ),
+        ),
+      );
+    }
+    return RepaintBoundary(child: _cached!);
+  }
+}
+
+/// Isolated floating composer for [SessionDetailScreen]. Watches only narrowed
+/// scalar fields for this session so incoming messages, other sessions' updates,
+/// and delivery-status timers never rebuild the composer or interrupt IME.
+class _SessionComposerLeaf extends ConsumerStatefulWidget {
+  const _SessionComposerLeaf({
+    required this.sessionId,
+    required this.composerRevision,
+    required this.inputCtrl,
+    required this.inputScrollCtrl,
+    required this.inputFocus,
+    required this.attachments,
+    required this.dictation,
+    required this.liveStatus,
+    required this.metaBackendKey,
+    required this.metaModel,
+    required this.metaEffort,
+    required this.liveMode,
+    required this.modeBusy,
+    required this.modelBusy,
+    required this.interrupting,
+    required this.editingQueueItem,
+    required this.editingQueueAttachments,
+    required this.pendingQueueActions,
+    required this.isComposerMenuOpen,
+    required this.onDismissKeyboard,
+    required this.onCancelEditingQueue,
+    required this.onPickAttachments,
+    required this.onSwitchMode,
+    required this.onOpenComposerMenu,
+    required this.onCloseComposerMenu,
+    required this.onChooseModel,
+    required this.onToggleSpeech,
+    required this.onToggleSpeechLanguage,
+    required this.onOpenSpeechSettings,
+    required this.onSend,
+    required this.onInterrupt,
+  });
+
+  final int sessionId;
+  final ValueListenable<int> composerRevision;
+  final TextEditingController inputCtrl;
+  final ScrollController inputScrollCtrl;
+  final FocusNode inputFocus;
+  final ComposerAttachments attachments;
+  final SpeechDictationController dictation;
+  final String? Function() liveStatus;
+  final String? Function() metaBackendKey;
+  final String Function() metaModel;
+  final String? Function() metaEffort;
+  final String? Function() liveMode;
+  final bool Function() modeBusy;
+  final bool Function() modelBusy;
+  final bool Function() interrupting;
+  final String? Function() editingQueueItem;
+  final List<AttachmentReference> Function() editingQueueAttachments;
+  final Set<String> Function() pendingQueueActions;
+  final bool Function() isComposerMenuOpen;
+  final VoidCallback onDismissKeyboard;
+  final VoidCallback onCancelEditingQueue;
+  final Future<void> Function() onPickAttachments;
+  final ValueChanged<String> onSwitchMode;
+  final VoidCallback onOpenComposerMenu;
+  final VoidCallback onCloseComposerMenu;
+  final Future<void> Function(
+    String backendKey,
+    String currentModel,
+    String? effort,
+  )
+  onChooseModel;
+  final Future<void> Function() onToggleSpeech;
+  final Future<void> Function() onToggleSpeechLanguage;
+  final Future<void> Function() onOpenSpeechSettings;
+  final Future<void> Function({bool complementary}) onSend;
+  final Future<void> Function() onInterrupt;
+
+  @override
+  ConsumerState<_SessionComposerLeaf> createState() =>
+      _SessionComposerLeafState();
+}
+
+class _SessionComposerLeafState extends ConsumerState<_SessionComposerLeaf> {
+  bool _hasFocus = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _hasFocus = widget.inputFocus.hasFocus;
+    widget.inputFocus.addListener(_onFocusChanged);
+    widget.composerRevision.addListener(_onLocalChanged);
+    widget.dictation.addListener(_onLocalChanged);
+    widget.attachments.addListener(_onLocalChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.inputFocus.removeListener(_onFocusChanged);
+    widget.composerRevision.removeListener(_onLocalChanged);
+    widget.dictation.removeListener(_onLocalChanged);
+    widget.attachments.removeListener(_onLocalChanged);
+    super.dispose();
+  }
+
+  void _onFocusChanged() {
+    final focused = widget.inputFocus.hasFocus;
+    if (focused == _hasFocus) return;
+    _hasFocus = focused;
+    if (mounted) setState(() {});
+  }
+
+  void _onLocalChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Widget _attachButton() => SessionComposerIconButton(
+    key: const ValueKey('session-composer-attach'),
+    icon: Icons.add_rounded,
+    label: 'Add photos, videos or files',
+    onPressed: widget.onPickAttachments,
+  );
+
+  Widget _voiceButton() {
+    final listening = widget.dictation.listening || widget.dictation.starting;
+    final speechLanguage = widget.dictation.language;
+    return SessionComposerIconButton(
+      key: const ValueKey('session-composer-voice'),
+      icon: listening ? Icons.stop_rounded : Icons.mic_none_rounded,
+      label: listening
+          ? 'Stop ${speechLanguage.localeLabel} voice input'
+          : 'Start ${speechLanguage.localeLabel} voice input',
+      hint: 'Long press to switch language',
+      badge: speechLanguage.compactLabel,
+      active: listening,
+      onPressed: widget.onToggleSpeech,
+      onLongPress: widget.onToggleSpeechLanguage,
+    );
+  }
+
+  Widget _commitButton({
+    required bool working,
+    required SessionCommitKind commitKind,
+    required bool canSteerNow,
+    required bool stopping,
+    required bool modelBusy,
+  }) => ValueListenableBuilder<TextEditingValue>(
+    valueListenable: widget.inputCtrl,
+    builder: (context, value, _) => SessionSendButton(
+      circular: true,
+      working: working,
+      stopping: stopping,
+      modelBusy: modelBusy,
+      commitKind: commitKind,
+      // The long press is this submission's opposite; it never becomes the
+      // session's default.
+      onComplementarySend:
+          canSteerNow && commitKind != SessionCommitKind.saveEdit
+          ? () {
+              unawaited(HapticFeedback.mediumImpact());
+              unawaited(widget.onSend(complementary: true));
+            }
+          : null,
+      text: value.text,
+      hasAttachments: !widget.attachments.isEmpty,
+      attachmentsPending: widget.attachments.uploading,
+      onSend: () => widget.onSend(),
+      onStop: widget.onInterrupt,
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final slice = ref.watch(
+      sessionsProvider.select(
+        (v) => _ComposerSessionSlice.fromList(v.valueOrNull, widget.sessionId),
+      ),
+    );
+    final liveStatus = widget.liveStatus();
+    final activity = ref.watch(
+      sessionActivityIndexProvider.select(
+        (index) => index.of(widget.sessionId, liveStatus: liveStatus),
+      ),
+    );
+    final mobilePref = ref.watch(
+      busySendPreferenceProvider.select((v) => v.valueOrNull),
+    );
+    final serverSteers = ref.watch(
+      serverHealthProvider.select(
+        (h) => h?.supports(ServerCapability.queueSteer) ?? true,
+      ),
+    );
+
+    final backendKey = slice?.backendKey ?? widget.metaBackendKey() ?? 'agent';
+    final backendLabel = backendIdentity(backendKey).label;
+    final model = slice?.model.isNotEmpty == true
+        ? slice!.model
+        : widget.metaModel();
+    final effort = slice == null ? widget.metaEffort() : slice.reasoningEffort;
+    final modelLabel = effort == null || effort.isEmpty
+        ? model
+        : '$model · ${ReasoningEffortOption.displayLabel(effort)}';
+    final running = activity == SessionActivity.busy;
+    final canSteerNow =
+        running && (slice?.steeringAvailable ?? false) && serverSteers;
+    final steerByDefault = (mobilePref ?? slice?.busySendMode) == 'steer';
+    final modelBusy = widget.modelBusy();
+    final modeBusy = widget.modeBusy();
+    final stopping = widget.interrupting();
+    final editingQueueItem = widget.editingQueueItem();
+    final editingQueueAttachments = widget.editingQueueAttachments();
+    final pendingQueueActions = widget.pendingQueueActions();
+    final listening = widget.dictation.listening || widget.dictation.starting;
+    final speechError = widget.dictation.error;
+    final speechLanguage = widget.dictation.language;
+    final expanded = widget.inputFocus.hasFocus;
+    final onModelTap =
+        (activity == SessionActivity.idle ||
+                activity == SessionActivity.done) &&
+            !modelBusy
+        ? () => widget.onChooseModel(
+            slice?.runtimeBackendKey ?? backendKey,
+            model,
+            effort,
+          )
+        : null;
+
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final commitKind = editingQueueItem != null
+        ? SessionCommitKind.saveEdit
+        : !canSteerNow
+        ? SessionCommitKind.send
+        : steerByDefault
+        ? SessionCommitKind.steer
+        : SessionCommitKind.queue;
+
+    return GlassSurface(
+      key: const ValueKey('session-floating-composer'),
+      radius: 28,
+      blur: false,
+      floating: true,
+      prominent: true,
+      child: TextFieldTapRegion(
+        child: AnimatedSize(
+          // A zero duration would finish inside AnimatedSize's own layout;
+          // one microsecond settles on the next frame instead.
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? const Duration(microseconds: 1)
+              : const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 7, 10, 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                VoiceFeedbackTransition(
+                  listening: listening,
+                  hasError: speechError != null,
+                  child: _VoiceInputRail(
+                    listening: listening,
+                    error: speechError,
+                    permissionDenied: widget.dictation.permissionDenied,
+                    soundLevel: widget.dictation.soundLevel,
+                    languageLabel: speechLanguage.localeLabel,
+                    nextLanguageLabel: speechLanguage.next.compactLabel,
+                    onSwitchLanguage: widget.onToggleSpeechLanguage,
+                    onOpenSettings: widget.onOpenSpeechSettings,
+                    onDismissError: widget.dictation.dismissError,
+                  ),
+                ),
+                if (editingQueueItem != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Row(
+                      key: const ValueKey('session-queue-edit-banner'),
+                      children: [
+                        DshVectorIcon(
+                          DshGlyph.editOutline,
+                          color: colors.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            s.editingQueuedBanner,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                        _GlyphButton(
+                          key: const ValueKey('session-queue-edit-cancel'),
+                          glyph: DshGlyph.closeOutline,
+                          tooltip: s.cancelEditing,
+                          strokeWidth: 1.35,
+                          iconSize: 14,
+                          boxSize: 32,
+                          onPressed:
+                              pendingQueueActions.contains(editingQueueItem)
+                              ? null
+                              : widget.onCancelEditingQueue,
+                        ),
+                      ],
+                    ),
+                  ),
+                if (editingQueueItem != null &&
+                    editingQueueAttachments.isNotEmpty)
+                  Wrap(
+                    spacing: 4,
+                    children: [
+                      for (final attachment in editingQueueAttachments)
+                        Chip(
+                          label: Text(attachment.name),
+                          avatar: const Icon(Icons.attach_file, size: 16),
+                        ),
+                    ],
+                  ),
+                ComposerAttachmentStrip(attachments: widget.attachments),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    if (!expanded) ...[
+                      _attachButton(),
+                      const SizedBox(width: 4),
+                    ],
+                    Expanded(
+                      key: const ValueKey('session-composer-input-slot'),
+                      child: _ComposerTextFieldLeaf(
+                        controller: widget.inputCtrl,
+                        scrollController: widget.inputScrollCtrl,
+                        focusNode: widget.inputFocus,
+                        hintText: listening
+                            ? 'Listening…'
+                            : 'Message $backendLabel…',
+                        maxLines: listening ? 6 : 4,
+                        expanded: expanded,
+                        onTapOutside: (_) {
+                          if (!widget.isComposerMenuOpen()) {
+                            widget.onDismissKeyboard();
+                          }
+                        },
+                      ),
+                    ),
+                    if (!expanded) ...[
+                      const SizedBox(width: 2),
+                      _voiceButton(),
+                      const SizedBox(width: 5),
+                      _commitButton(
+                        working: running,
+                        commitKind: commitKind,
+                        canSteerNow: canSteerNow,
+                        stopping: stopping,
+                        modelBusy: modelBusy,
+                      ),
+                    ],
+                  ],
+                ),
+                KeyedSubtree(
+                  key: const ValueKey("composer-controls-slot"),
+                  child: expanded
+                      ? Padding(
+                          key: const ValueKey('session-composer-controls'),
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Row(
+                            children: [
+                              _attachButton(),
+                              _ModeChip(
+                                // Live mode events are newer than the
+                                // published snapshot.
+                                mode: widget.liveMode() ?? slice?.permissionMode,
+                                options: slice?.permissionModes,
+                                busy: modeBusy,
+                                onPick: widget.onSwitchMode,
+                                onOpened: widget.onOpenComposerMenu,
+                                onCanceled: widget.onCloseComposerMenu,
+                              ),
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Tooltip(
+                                  message: modelLabel.isEmpty
+                                      ? 'Choose model'
+                                      : modelLabel,
+                                  child: TextButton(
+                                    key: const ValueKey(
+                                      'session-composer-model',
+                                    ),
+                                    onPressed: onModelTap,
+                                    style: TextButton.styleFrom(
+                                      minimumSize: const Size(0, 40),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                      ),
+                                      backgroundColor: Colors.transparent,
+                                      foregroundColor: colors.onSurface,
+                                      side: BorderSide.none,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            modelLabel.isEmpty
+                                                ? 'Model'
+                                                : modelLabel,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w500,
+                                              color: colors.onSurface,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 3),
+                                        if (modelBusy)
+                                          const SizedBox(
+                                            width: 14,
+                                            height: 14,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        else
+                                          Icon(
+                                            Icons.expand_more_rounded,
+                                            size: 16,
+                                            color: colors.onSurfaceVariant,
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              _voiceButton(),
+                              const SizedBox(width: 7),
+                              _commitButton(
+                                working: running,
+                                commitKind: commitKind,
+                                canSteerNow: canSteerNow,
+                                stopping: stopping,
+                                modelBusy: modelBusy,
+                              ),
+                            ],
+                          ),
+                        )
+                      : const SizedBox.shrink(
+                          key: ValueKey('session-composer-single-line'),
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Cached, non-selectable [MarkdownBody] wrapped in a [RepaintBoundary].
+/// Avoids creating per-message [SelectionArea]/[SelectableRegion]/[FocusScopeNode]
+/// trees and short-circuits Markdown re-parsing when render inputs are unchanged.
+class _CachedMarkdownBody extends StatefulWidget {
+  const _CachedMarkdownBody({
+    required this.data,
+    required this.sessionId,
+    required this.accent,
+    this.onOpenFile,
+    this.planStyle = false,
+    this.copyText,
+  });
+
+  final String data;
+  final int sessionId;
+  final Color accent;
+  final ValueChanged<String>? onOpenFile;
+  final bool planStyle;
+  final String? copyText;
+
+  @override
+  State<_CachedMarkdownBody> createState() => _CachedMarkdownBodyState();
+}
+
+class _CachedMarkdownBodyState extends State<_CachedMarkdownBody> {
+  Widget? _cached;
+  String? _cachedData;
+  int? _cachedSessionId;
+  Brightness? _cachedBrightness;
+  TextScaler? _cachedTextScaler;
+  Color? _cachedAccent;
+  Color? _cachedOnSurface;
+  Color? _cachedSurfaceContainerHighest;
+  bool? _cachedPlanStyle;
+
+  MarkdownStyleSheet _styleSheet(ColorScheme colors) {
+    if (widget.planStyle) {
+      return MarkdownStyleSheet(
+        p: TextStyle(fontSize: 14, color: colors.onSurface, height: 1.5),
+        code: TextStyle(
+          fontFamily: 'Menlo',
+          fontSize: 12,
+          color: colors.onSurface,
+          backgroundColor: colors.onSurface.withValues(alpha: 0.08),
+        ),
+        codeblockDecoration: BoxDecoration(
+          color: colors.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        listBullet: TextStyle(fontSize: 14, color: colors.onSurface),
+        checkbox: TextStyle(fontSize: 14, color: colors.onSurface),
+      );
+    }
+    final dark = colors.brightness == Brightness.dark;
+    final textColor = colors.onSurface;
+    return MarkdownStyleSheet(
+      p: TextStyle(fontSize: 15.5, color: textColor, height: 1.58),
+      code: TextStyle(
+        fontFamily: 'Menlo',
+        fontSize: 12.5,
+        color: textColor,
+        backgroundColor: colors.onSurface.withValues(alpha: dark ? 0.10 : 0.06),
+      ),
+      codeblockDecoration: BoxDecoration(
+        color: colors.surfaceContainerHighest.withValues(
+          alpha: dark ? .78 : .72,
+        ),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: dark
+              ? Colors.white.withValues(alpha: .08)
+              : Colors.black.withValues(alpha: .06),
+          width: .6,
+        ),
+      ),
+      codeblockPadding: const EdgeInsets.all(14),
+      blockquotePadding: const EdgeInsets.only(left: 12),
+      blockquoteDecoration: BoxDecoration(
+        border: Border(
+          left: BorderSide(
+            color: widget.accent.withValues(alpha: 0.55),
+            width: 2.5,
+          ),
+        ),
+      ),
+      blockquote: TextStyle(color: colors.onSurfaceVariant, height: 1.55),
+      strong: TextStyle(color: textColor, fontWeight: FontWeight.w700),
+      em: TextStyle(color: textColor),
+      listBullet: TextStyle(color: textColor, fontSize: 15.5),
+      h1: TextStyle(
+        color: textColor,
+        fontSize: 20,
+        fontWeight: FontWeight.w700,
+      ),
+      h2: TextStyle(
+        color: textColor,
+        fontSize: 18,
+        fontWeight: FontWeight.w700,
+      ),
+      h3: TextStyle(
+        color: textColor,
+        fontSize: 16,
+        fontWeight: FontWeight.w700,
+      ),
+      a: TextStyle(
+        color: colors.primary,
+        decoration: TextDecoration.underline,
+        decorationColor: colors.primary,
+      ),
+    );
+  }
+
+  Future<void> _copyMessage() async {
+    final text = widget.copyText;
+    if (text == null || text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    unawaited(HapticFeedback.selectionClick());
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Copied to clipboard'),
+          duration: Duration(milliseconds: 1200),
+        ),
+      );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final textScaler = MediaQuery.textScalerOf(context);
+    if (_cached == null ||
+        _cachedData != widget.data ||
+        _cachedSessionId != widget.sessionId ||
+        _cachedBrightness != colors.brightness ||
+        _cachedTextScaler != textScaler ||
+        _cachedAccent != widget.accent ||
+        _cachedOnSurface != colors.onSurface ||
+        _cachedSurfaceContainerHighest != colors.surfaceContainerHighest ||
+        _cachedPlanStyle != widget.planStyle) {
+      _cachedData = widget.data;
+      _cachedSessionId = widget.sessionId;
+      _cachedBrightness = colors.brightness;
+      _cachedTextScaler = textScaler;
+      _cachedAccent = widget.accent;
+      _cachedOnSurface = colors.onSurface;
+      _cachedSurfaceContainerHighest = colors.surfaceContainerHighest;
+      _cachedPlanStyle = widget.planStyle;
+      _cached = MarkdownBody(
+        data: widget.data,
+        onTapLink: widget.onOpenFile == null
+            ? null
+            : (_, href, _) {
+                if (href != null) widget.onOpenFile?.call(href);
+              },
+        imageBuilder: (uri, title, alt) => SessionMarkdownImage(
+          uri: uri,
+          sessionId: widget.sessionId,
+          title: title,
+          alt: alt,
+        ),
+        selectable: false,
+        styleSheet: _styleSheet(colors),
+      );
+    }
+    final child = widget.copyText == null || widget.copyText!.isEmpty
+        ? _cached!
+        : GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onLongPress: _copyMessage,
+            child: _cached!,
+          );
+    return RepaintBoundary(child: child);
+  }
 }

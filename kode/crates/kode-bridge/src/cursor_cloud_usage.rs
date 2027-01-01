@@ -102,6 +102,12 @@ struct Checkpoint {
     synced_until_ms: i64,
 }
 
+impl Drop for SyncPlan {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self._lock);
+    }
+}
+
 impl SyncPlan {
     fn open(home: &Path, credential: Credential, end: i64) -> Result<Option<Self>> {
         let root = home.join(".kode/usage");
@@ -123,6 +129,7 @@ impl SyncPlan {
                 at > 0 && at <= end && cursor_usage::regular_file(&root.join(CLOUD_FILE))
             });
         if checkpoint.is_some_and(|last| (end - last) < REFRESH_INTERVAL.as_millis() as i64) {
+            FileExt::unlock(&lock)?;
             return Ok(None);
         }
         let first = (end - INITIAL_WINDOW_MS).max(0);

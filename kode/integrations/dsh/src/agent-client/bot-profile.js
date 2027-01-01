@@ -1317,11 +1317,16 @@
   }
   function botProfile(bot) {
     const type = bot.agent_type ?? 'custom'
-    const value = bot.avatar?.trim()
+    const rawAvatarImage = typeof bot.avatar_image === 'string'
+      ? bot.avatar_image.trim()
+      : (typeof bot.avatar_image?.url === 'string' ? bot.avatar_image.url.trim() : '')
+    const value = bot.avatar?.trim() || rawAvatarImage
     const icon = value?.match(/^(?:agent|icon|preset):([a-z0-9_-]+)$/i)?.[1]
     if (icon) return { type: icon, avatar: null }
     if (!value) return { type, avatar: null }
-    if (value.startsWith('data:image/')) return { type, avatar: { id: value, url: value } }
+    if (value.startsWith('data:image/') || value.startsWith('http://') || value.startsWith('https://') || value.startsWith('/api/')) {
+      return { type, avatar: { id: value, url: value } }
+    }
     const snap = typeof avatarSnapshot === 'object' ? avatarSnapshot : null
     const artwork = typeof findAvatarArtwork === 'function'
       ? findAvatarArtwork(snap?.avatars, value)
@@ -1390,6 +1395,13 @@
   function BotAvatar({ bot, size = 32, preview = false, showStatus = true, status: explicitStatus, host = 'local' }) {
     const liveStatus = useBotAvatarStatus(bot, showStatus && explicitStatus === undefined, host)
     const status = !showStatus ? 'idle' : (explicitStatus ?? liveStatus ?? 'idle')
+    if (bot?.kind === 'pa') {
+      const profile = botProfile(bot)
+      if (!profile.avatar && typeof PaAvatar === 'function') {
+        return h(PaAvatar, { avatar: null, size, preview, orb: true })
+      }
+      return h(AgentAvatar, { profile, host, size, status, preview })
+    }
     return h(AgentAvatar, { profile: botProfile(bot), host, size, status, preview })
   }
   /** The session currently shown in the conversation view, when the catalog reports one. */

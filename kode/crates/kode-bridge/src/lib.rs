@@ -292,6 +292,11 @@ impl BridgeBus {
         self.tx.subscribe()
     }
 
+    pub(crate) fn subscribe_with_cursor(&self) -> (broadcast::Receiver<EventEnvelope>, u64) {
+        let _history = self.history.lock();
+        (self.subscribe(), self.latest_seq())
+    }
+
     pub(crate) fn replace_semantic_task(&self, id: SessionId, task: tokio::task::AbortHandle) {
         if let Some(previous) = self.semantic_tasks.lock().insert(id, task) {
             previous.abort();
@@ -308,9 +313,9 @@ impl BridgeBus {
             }
         }
         if env.r#type != "pty_bytes" && env.r#type != "shell.pty_bytes" {
+            let mut h = self.history.lock();
             let seq = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             env.seq = Some(seq);
-            let mut h = self.history.lock();
             let list = h.entry(env.session_id).or_default();
             // History cursors are exclusive (last ts + 1). Ensure a later event
             // cannot share a cursor with an already-read event.
@@ -363,8 +368,19 @@ impl BridgeBus {
                 let drop_n = list.len() - 1000;
                 list.drain(0..drop_n);
             }
+            let _ = self.tx.send(env);
+        } else {
+            let _ = self.tx.send(env);
         }
-        let _ = self.tx.send(env);
+    }
+
+    pub(crate) fn retained_after(&self, after_seq: u64) -> Vec<EventEnvelope> {
+        let mut events: Vec<_> = self.history.lock().values().flatten()
+            .filter(|event| event.seq.is_some_and(|seq| seq > after_seq))
+            .cloned()
+            .collect();
+        events.sort_unstable_by_key(|event| event.seq);
+        events
     }
 
     /// Read a session's retained events in place, without cloning them.
@@ -1248,6 +1264,8 @@ fn pa_mobile_routes() -> Router {
         .route("/api/v1/pa/messages", post(messaging::pa_local::message))
         .route("/api/v1/pa/messages/:id", get(messaging::pa_local::message_state))
         .route("/api/v1/pa/decisions", get(messaging::pa_home::api).post(messaging::pa_home::api))
+        .route("/api/v1/pa/mind/bootstrap", post(messaging::pa_home::mind::api))
+        .route("/api/v1/pa/revisions/:id/rollback", post(messaging::ext::pa_revert_revision))
         .route("/api/v1/pa/revisions", get(messaging::ext::pa_revisions))
         .route("/api/v1/pa/revisions/:id/revert", post(messaging::ext::pa_revert_revision))
         .route("/api/v1/pa/proposals", get(messaging::pa_local::proposals))
@@ -5001,7 +5019,7 @@ async fn memory_review(
         .verdict
         .into_verdict()
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    let (outcome, author, trigger_source) = {
+    let (outcome, author, trigger_source, approved_fact) = {
         let mut store = mem.store.lock().await;
         let p = store
             .read_pending(&id)
@@ -5011,7 +5029,7 @@ async fn memory_review(
         let outcome = store
             .review(&id, verdict)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        (outcome, author, trigger_source)
+        (outcome, author, trigger_source, p)
     };
     let energy = {
         let mut budget = mem.budget.lock().await;
@@ -5035,6 +5053,10 @@ async fn memory_review(
         .count_pending()
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     if matches!(outcome, ReviewOutcome::Approved) {
+        let hub = ctx.node_hub.lock().upgrade();
+        if let Some(hub) = hub {
+            messaging::pa_home::mind::distill_preference(&hub, &approved_fact);
+        }
         let root = mem.root.clone();
         let id2 = id.clone();
         tokio::task::spawn_blocking(move || {

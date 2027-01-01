@@ -259,6 +259,10 @@
     const sessionDto = receipt?.session ?? paState?.pa_state?.active_session ?? paState?.session ?? null
     add(paSessionId)
     add(cursorId)
+    add(paState?.active_session_id)
+    add(paState?.pa_main_session_id)
+    add(paState?.pa_state?.active_session_id)
+    add(paState?.pa_state?.pa_main_session_id)
     add(paState?.pa_state?.runtime_session_id)
     add(paState?.pa_state?.active_runtime_session_id)
     add(paState?.pa_state?.active_session_uuid)
@@ -788,4 +792,48 @@
         globalThis.document?.removeEventListener?.('visibilitychange', onVisible)
       }
     }, [activePaSessionId, incognito, unavailable])
+  }
+
+  // Real-time SSE subscription for PA state/notification/revision updates (zero polling).
+  function usePaEventSubscription({ onEvent }) {
+    useEffect(() => {
+      const notifications = typeof avatarContext === 'object'
+        ? (avatarContext?.get?.('kodeNotifications') ?? avatarContext?.kodeNotifications)
+        : undefined
+      if (!notifications || (typeof notifications.onPaEvents !== 'function' && typeof notifications.onStreamState !== 'function')) return
+      let debounceTimer = null
+      let pendingEvent = null
+      const scheduleRefresh = eventName => {
+        const next = String(eventName || 'pa.updated')
+        pendingEvent = !pendingEvent || pendingEvent === next ? next : 'pa.updated'
+        if (debounceTimer !== null) clearTimeout(debounceTimer)
+        debounceTimer = setTimeout(() => {
+          debounceTimer = null
+          const current = pendingEvent || 'pa.updated'
+          pendingEvent = null
+          void onEvent(current)
+        }, 80)
+      }
+      const offPa = typeof notifications.onPaEvents === 'function'
+        ? notifications.onPaEvents((host, payload) => {
+          if (host && host !== 'local') return
+          scheduleRefresh(payload?.event || payload?.type || 'pa.updated')
+        })
+        : undefined
+      let prevStreamState = typeof notifications.streamState === 'function' ? notifications.streamState('local') : undefined
+      const offStream = typeof notifications.onStreamState === 'function'
+        ? notifications.onStreamState((host, nextState) => {
+          if (host !== 'local') return
+          const state = nextState ?? (typeof notifications.streamState === 'function' ? notifications.streamState('local') : undefined)
+          const becameConnected = state === 'connected' && prevStreamState !== 'connected'
+          prevStreamState = state
+          if (becameConnected) scheduleRefresh('pa.updated')
+        })
+        : undefined
+      return () => {
+        offPa?.()
+        offStream?.()
+        if (debounceTimer !== null) clearTimeout(debounceTimer)
+      }
+    }, [onEvent])
   }

@@ -400,7 +400,7 @@ export class AcpSession {
       this.proxy = await createToolProxy(tools, async (name, args) => {
         if (!this.active) throw new Error('Agent tools require an active conversation turn')
         return this.handlers.tool({ threadId: this.threadId, turnId: this.active.turnId, callId: randomUUID(), tool: name, arguments: args }, this.active.promptSignal ?? this.active.signal)
-      })
+      }, { backend: this.profile.type })
       mcpServers.push(this.proxy.definition)
     }
     const claudeMeta = typeof this.profile.autoCompactEnabled === 'boolean'
@@ -449,7 +449,7 @@ export class AcpSession {
       this.proxy = await createToolProxy(tools, async (name, args) => {
         if (!this.active) throw new Error('Agent tools require an active conversation turn')
         return this.handlers.tool({ threadId: this.threadId, turnId: this.active.turnId, callId: randomUUID(), tool: name, arguments: args }, this.active.promptSignal ?? this.active.signal)
-      })
+      }, { backend: this.profile.type })
       mcpServers.push(this.proxy.definition)
     }
     this.opening = true

@@ -396,7 +396,8 @@ async function followBotNotifications(backend, receive, signal, logger) {
     try {
       const body = await backend.stream(path, signal)
       for await (const frame of body.pipeThrough(new TextDecoderStream()).pipeThrough(new EventSourceParserStream({ maxBufferSize: 256 * 1024 }))) {
-        if (!['notify', 'notification-close', 'bot-notifications-updated', 'bot-notifications-snapshot', 'stream.missed'].includes(frame.event)) continue
+        const isPaEvent = typeof frame.event === 'string' && frame.event.startsWith('pa.')
+        if (!isPaEvent && !['notify', 'notification-close', 'bot-notifications-updated', 'bot-notifications-snapshot', 'stream.missed'].includes(frame.event)) continue
         try { receive(JSON.parse(frame.data), frame.event) } catch (error) {
           logger?.debug?.('Kode notification frame ignored: %s', error.message)
         }
@@ -485,6 +486,11 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
   }
   const receiveBotNotification = (data, event) => {
     if (closed) return
+    if (typeof event === 'string' && event.startsWith('pa.')) {
+      const payload = data && typeof data === 'object' ? { ...data, event } : { event }
+      broadcastNamed('pa_event', payload)
+      return
+    }
     const snapshot = event === 'stream.missed' ? data?.snapshot?.notification_unread : data?.unread_by_bot
     if (snapshot && typeof snapshot === 'object') {
       unreadByBot = new Map(Object.entries(snapshot))

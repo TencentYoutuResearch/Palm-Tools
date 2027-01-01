@@ -7,7 +7,7 @@ import { symbols } from '@deepseek-ai/cordis'
 
 const run = promisify(execFile)
 const worker = fileURLToPath(new URL('../scripts/repair-inbox-history.py', import.meta.url))
-const recoverable = /system\/message requires a protected first surface head|invalid persisted inbox splice/
+const recoverable = /system\/message requires a protected first surface head|invalid persisted inbox splice|turn\/start does not open the expected turn/
 const installations = new WeakMap()
 const MAX_LOCATION_ENTRIES = 4096
 const MAX_MISSING_ENTRIES = 2048

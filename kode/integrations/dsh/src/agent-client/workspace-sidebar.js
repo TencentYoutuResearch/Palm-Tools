@@ -1152,6 +1152,17 @@
       partnerMain || (matchedBot && matchedBot.main_session_id != null && String(matchedBot.main_session_id) === String(sessionId)),
     )
     const botId = nonEmpty(matchedBot?.id)
+    const paSubject = targetHost === 'local' && !isPartnerMain && typeof resolvePaSessionSubject === 'function'
+      ? resolvePaSessionSubject(sessionId, {
+        host: targetHost,
+        row: dirRow,
+        directorySessions: directory?.hosts?.find?.(host => host.id === targetHost)?.sessions,
+        roster: botsData ?? (typeof botsSnapshot === 'object' ? botsSnapshot?.data : null),
+      })
+      : null
+    if (paSubject) {
+      return { avatarId: nonEmpty(paSubject.avatar), partnerMain: true, botId: 'pa', source: 'pa', rowKnown: true }
+    }
     // Priority: 显式 session 覆盖 > bot.avatar > row.agent.avatar.id > avatarRules 已命中结果
     const explicitSessionOverride = nonEmpty(dirRow?.avatar_id) ?? nonEmpty(dirRow?.avatarId)
     if (explicitSessionOverride) {

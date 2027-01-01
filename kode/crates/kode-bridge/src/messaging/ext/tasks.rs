@@ -723,6 +723,9 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
             );
         }
     }
+    if was != task.status && matches!(task.status.as_str(), "waiting" | "failed") {
+        super::pa_proxy::proactive::task_blocked(hub, &task);
+    }
     // A partner that supplies new evidence while staying in needs_user changes
     // the fingerprint too: re-arm the returned PA review instead of letting the
     // owner wake up to a stale needs_user_remind.
@@ -1115,9 +1118,6 @@ fn reminder_at(status: &str, since: u64, now: u64) -> Option<u64> {
 pub(super) fn check(hub: &Hub, now: u64) {
     let store = &hub.ext.store;
     let Ok(tasks) = store.tasks(None, u64::MAX) else { return };
-    // Wake PA once per cooldown for stalled or unclosed tasks that no PA
-    // decision is following up. Debounced here, before any reminder loop.
-    super::pa_proxy::proactive::patrol(hub, &tasks, now);
     let ctx = hub.ctx.upgrade();
     let snapshots = ctx.as_ref().map(|ctx| ctx.runtimes.shared_identities());
     if let Some(snapshots) = snapshots.as_ref() {

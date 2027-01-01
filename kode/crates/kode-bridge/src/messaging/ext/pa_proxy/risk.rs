@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 static REDLINES: LazyLock<RegexSet> = LazyLock::new(|| {
     let patterns = [
+        r"(?i)create_partner|archive_partner|(?:创建|归档|删除)伙伴",
         r"(?i)发邮件|发送电子邮件|强推|强制推送|推送.{0,24}(?:master|release)|合并.{0,24}release|外发|企微|微信群|删表|删库|未提交.{0,12}(?:删除|清理)|(?:删除|清理).{0,30}(?:未提交|未合并|未合入)",
         r"(?i)\b(?:push\b.{0,64}(?:--force|-f\b|release)|reset\s+--hard|merge\s+(?:mr|release|main|master|draft\s+pr)|(?:delete|remove|clean)\b.{0,60}(?:uncommitted|unmerged|dirty|directory)|send\s+(?:an?\s+)?e-?mail|wechat|wecom)\b",
         r"(?i)\bgit\s+(?:(?:-C\s+\S+|-\S+)\s+)*(?:push|commit|merge|tag|reset\s+--hard)\b",
@@ -25,7 +26,7 @@ static REDLINES: LazyLock<RegexSet> = LazyLock::new(|| {
     RegexSet::new(patterns.map(|p| p.replace(r"\b", r"(?-u:\b)"))).expect("valid PA redlines")
 });
 
-pub(super) fn redline(text: &str) -> bool {
+pub(in crate::messaging::ext) fn redline(text: &str) -> bool {
     let safe = text
         .replace("gh pr create --draft", "Draft PR")
         .replace("不合入）", "）")

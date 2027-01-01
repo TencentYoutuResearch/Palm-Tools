@@ -6,12 +6,84 @@
       || resolveNativePaSessionTarget(catalog, state?.active_session, state?.active_session_cursor)
   }
 
-  function usePaPartner(sessionId, catalog) {
+  function isPaWorkspaceOrCwd(row) {
+    if (!row || typeof row !== 'object') return false
+    if (row.pa_main === true || row.pa_incognito === true) return true
+    const wsCandidates = [
+      row.workspace,
+      row.workspaceName,
+      row.workspaceId,
+      row.workspace?.name,
+      row.workspace?.id,
+      row.repoName,
+    ]
+    for (const candidate of wsCandidates) {
+      if (typeof candidate === 'string' && candidate.trim().toLowerCase() === 'kode-pa') return true
+    }
+    const cwdCandidates = [row.cwd, row.workspacePath, row.workingDirectory, row.directory]
+    for (const candidate of cwdCandidates) {
+      if (typeof candidate === 'string' && /(?:^|[\\/])\.kode[\\/]pa[\\/]?$/i.test(candidate.trim())) return true
+    }
+    return false
+  }
+
+  function resolvePaSessionSubject(sessionId, {
+    host = 'local',
+    summary = typeof paSummarySnap === 'object' ? paSummarySnap : null,
+    catalogById,
+    row,
+    directorySessions,
+    roster,
+    treeLinks,
+  } = {}) {
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : (sessionId != null ? String(sessionId).trim() : '')
+    if (!sid || host !== 'local') return null
+    const catalogRow = catalogById?.[sid]
+    const dirRow = row ?? (Array.isArray(directorySessions) ? directorySessions.find(item => String(item?.id) === sid) : undefined)
+    if (typeof isPartnerOwnedSession === 'function' && isPartnerOwnedSession(sid, { roster, catalogById, treeLinks })) return null
+    const privacyKind = typeof resolvePaPrivacySessionKind === 'function'
+      ? resolvePaPrivacySessionKind(sid, {
+        paState: summary?.state,
+        receipt: summary?.lastReceipt,
+        incognitoSessionId: summary?.incognitoSessionId,
+        incognitoRuntimeSessionId: summary?.incognitoRuntimeSessionId,
+        host,
+        roster,
+        catalogById,
+        treeLinks,
+        directorySessions,
+      })
+      : null
+    const privateChat = Boolean(
+      privacyKind === 'incognito'
+      || summary?.incognitoRuntimeSessionId === sid
+      || catalogRow?.pa_incognito === true
+      || dirRow?.pa_incognito === true,
+    )
+    const isMain = Boolean(
+      privacyKind === 'main'
+      || catalogRow?.pa_main === true
+      || dirRow?.pa_main === true
+      || sid === paMainRuntime(summary, catalogById),
+    )
+    const isSubagent = catalogRow?.origin === 'subagent' || dirRow?.origin === 'subagent'
+    const hasTreeParent = Array.isArray(treeLinks) && treeLinks.some(
+      link => String(link?.child) === sid && link?.parent && String(link.parent) !== sid && !link?.archived,
+    )
+    const isWorkspaceMatch = !isSubagent && !hasTreeParent && (isPaWorkspaceOrCwd(catalogRow) || isPaWorkspaceOrCwd(dirRow))
+    if (!privateChat && !isMain && !isWorkspaceMatch) return null
+    return { ...paAsPartnerSubject(summary), main_session_id: sid, privateChat, summary }
+  }
+
+  function usePaPartner(sessionId, catalog, extra = {}) {
     const summary = usePaSummary()
-    if (!sessionId || (transport?.current ?? 'local') !== 'local') return null
-    const privateChat = summary.incognitoRuntimeSessionId === sessionId || catalog?.[sessionId]?.pa_incognito
-    if (!privateChat && !catalog?.[sessionId]?.pa_main && sessionId !== paMainRuntime(summary, catalog)) return null
-    return { ...paAsPartnerSubject(summary), main_session_id: sessionId, privateChat, summary }
+    const host = extra.host ?? ((typeof transport === 'object' && transport?.current) || 'local')
+    return resolvePaSessionSubject(sessionId, {
+      ...extra,
+      host,
+      summary,
+      catalogById: catalog,
+    })
   }
 
   function openPaBoard(sessionId) {

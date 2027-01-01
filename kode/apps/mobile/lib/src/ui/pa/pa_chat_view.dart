@@ -1414,23 +1414,34 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     );
     final compact = privateId == null
         ? (_compact ??
-              ref.watch(paStateProvider).valueOrNull?.data?.compactStatus)
+              ref.watch(
+                paStateProvider.select(
+                  (v) => v.valueOrNull?.data?.compactStatus,
+                ),
+              ))
         : null;
     final activeSessionId = ref.watch(paVisibleSessionProvider);
     final localEntries = privateId == null
         ? ref.watch(paChatProvider)
         : _privateEntries;
     final preferred = ref.watch(paPreferredModelProvider);
-    final paState = ref.watch(
-      paStateProvider.select((v) => v.valueOrNull?.data?.paState),
-    );
-    final devices = ref.watch(
+    final paStateMeta = ref.watch(
       paStateProvider.select(
-        (v) => v.valueOrNull?.data?.devices ?? const <PaDeviceSummary>[],
+        (v) => (
+          model: v.valueOrNull?.data?.paState.model ?? '',
+          backendKey: v.valueOrNull?.data?.paState.backendKey,
+        ),
       ),
     );
     final mentionCandidates = _mentionMenuOpen
-        ? _filteredMentionCandidates(devices)
+        ? _filteredMentionCandidates(
+            ref.watch(
+              paStateProvider.select(
+                (v) =>
+                    v.valueOrNull?.data?.devices ?? const <PaDeviceSummary>[],
+              ),
+            ),
+          )
         : const <_PaMentionCandidate>[];
 
     final summary = activeSessionId == null
@@ -1476,7 +1487,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
 
     final metaModel = _meta['model'] as String? ?? '';
     final sessionModel = summary?.model ?? fetched?.model ?? '';
-    final stateModel = paState?.model ?? '';
+    final stateModel = paStateMeta.model;
     final model = activeSessionId != null
         ? (sessionModel.isNotEmpty
               ? sessionModel
@@ -1503,10 +1514,12 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               fetched?.runtimeBackendKey ??
               fetched?.backendKey ??
               _meta['backend_key'] as String? ??
-              paState?.backendKey ??
+              paStateMeta.backendKey ??
               preferred?.backendKey ??
               _defaultBackendKey)
-        : (preferred?.backendKey ?? paState?.backendKey ?? _defaultBackendKey);
+        : (preferred?.backendKey ??
+              paStateMeta.backendKey ??
+              _defaultBackendKey);
     final backendLabel = _displayBackendLabel(resolvedBackendKey);
     final runtimeTooltip = backendLabel != null
         ? '$backendLabel · $modelLabel'
@@ -1873,34 +1886,18 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: TextField(
-                        key: const ValueKey('pa-chat-input'),
+                      child: _PaComposerTextFieldLeaf(
                         controller: _chatCtrl,
                         focusNode: _chatFocus,
                         maxLines: _listening ? 5 : 3,
-                        minLines: 1,
-                        textInputAction: TextInputAction.send,
+                        hintText: _listening
+                            ? s.paVoiceListening
+                            : s.paChatPlaceholderFor(
+                                ref.watch(
+                                  paIdentityProvider.select((id) => id.name),
+                                ),
+                              ),
                         onSubmitted: (_) => _sendMessage(),
-                        style: TextStyle(fontSize: 14, color: colors.onSurface),
-                        decoration: InputDecoration(
-                          hintText: _listening
-                              ? s.paVoiceListening
-                              : s.paChatPlaceholderFor(ref.watch(paIdentityProvider).name),
-                          hintStyle: TextStyle(
-                            fontSize: 13.5,
-                            color: colors.onSurfaceVariant.withValues(
-                              alpha: .75,
-                            ),
-                          ),
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                            vertical: 8,
-                          ),
-                          filled: false,
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                        ),
                       ),
                     ),
                     const SizedBox(width: 4),
@@ -2090,32 +2087,36 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
         final steps = merged.where((item) => item.type == 'tool_use').toList();
         return Consumer(
           builder: (context, ref, _) {
-            final sessions =
-                ref.watch(sessionsProvider).valueOrNull ?? const <SessionDto>[];
+            final boundId = _boundSessionId;
+            final boundTitle = boundId == null
+                ? null
+                : ref.watch(
+                    sessionsProvider.select((asyncValue) {
+                      for (final item in asyncValue.valueOrNull ?? const []) {
+                        if (item.id == boundId) return item.title.trim();
+                      }
+                      return null;
+                    }),
+                  );
             return _PaLiveStep(
               start: entry.startTs,
               steps: steps,
-              fallbackLabel: _currentPaTitle(ref, sessions),
+              fallbackLabel: _currentPaTitle(ref, boundTitle: boundTitle),
             );
           },
         );
     }
   }
 
-  String _currentPaTitle(WidgetRef ref, List<SessionDto> sessions) {
+  String _currentPaTitle(WidgetRef ref, {String? boundTitle}) {
     final paStateName = ref.watch(
       paStateProvider.select((v) => v.valueOrNull?.data?.paState.name.trim()),
     );
     if (paStateName != null && paStateName.isNotEmpty) {
       return paStateName;
     }
-    final boundId = _boundSessionId;
-    if (boundId != null) {
-      for (final item in sessions) {
-        if (item.id == boundId && item.title.trim().isNotEmpty) {
-          return item.title.trim();
-        }
-      }
+    if (boundTitle != null && boundTitle.isNotEmpty) {
+      return boundTitle;
     }
     final fetchedTitle = _fetchedSession?.title.trim();
     if (fetchedTitle != null && fetchedTitle.isNotEmpty) {
@@ -2137,18 +2138,37 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
         if (item.payload['relay'] case final Map relay) {
           return Consumer(
             builder: (context, ref, _) {
-              final sessions =
-                  ref.watch(sessionsProvider).valueOrNull ??
-                  const <SessionDto>[];
-              final currentTitle = _currentPaTitle(ref, sessions);
-              final target = relaySession(
-                relay['from_session'] as String?,
-                sessions,
+              final address = relay['from_session'] as String?;
+              final boundId = _boundSessionId;
+              final key = ref.watch(
+                sessionsProvider.select((asyncValue) {
+                  final rows = asyncValue.valueOrNull ?? const <SessionDto>[];
+                  String? boundTitle;
+                  if (boundId != null) {
+                    for (final row in rows) {
+                      if (row.id == boundId) {
+                        boundTitle = row.title.trim();
+                        break;
+                      }
+                    }
+                  }
+                  final target = relaySession(address, rows);
+                  return (
+                    boundTitle,
+                    target?.id,
+                    sessionNameFor(address ?? '', rows),
+                  );
+                }),
               );
+              final sessions =
+                  ref.read(sessionsProvider).valueOrNull ??
+                  const <SessionDto>[];
+              final currentTitle = _currentPaTitle(ref, boundTitle: key.$1);
+              final targetId = key.$2;
               return GestureDetector(
-                onTap: target == null
+                onTap: targetId == null
                     ? null
-                    : () => _openTargetSession(target.id),
+                    : () => _openTargetSession(targetId),
                 child: RelayMessageCard(
                   relay: Map<String, dynamic>.from(relay),
                   currentTitle: currentTitle,
@@ -2194,15 +2214,32 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                 ),
         );
       case 'tool_use':
-        if (item.payload['relay_tool'] is Map) {
+        if (item.payload['relay_tool'] case final Map relayTool) {
           return Consumer(
             builder: (context, ref, _) {
+              final address = relayTool['session_id'] as String?;
+              final boundId = _boundSessionId;
+              final key = ref.watch(
+                sessionsProvider.select((asyncValue) {
+                  final rows = asyncValue.valueOrNull ?? const <SessionDto>[];
+                  String? boundTitle;
+                  if (boundId != null) {
+                    for (final row in rows) {
+                      if (row.id == boundId) {
+                        boundTitle = row.title.trim();
+                        break;
+                      }
+                    }
+                  }
+                  return (boundTitle, sessionNameFor(address ?? '', rows));
+                }),
+              );
               final sessions =
-                  ref.watch(sessionsProvider).valueOrNull ??
+                  ref.read(sessionsProvider).valueOrNull ??
                   const <SessionDto>[];
               return SessionToolCard(
                 payload: item.payload,
-                currentTitle: _currentPaTitle(ref, sessions),
+                currentTitle: _currentPaTitle(ref, boundTitle: key.$1),
                 isPaSession: true,
                 sessions: sessions,
               );
@@ -2247,66 +2284,6 @@ class _PaMessageBubble extends StatelessWidget {
   final MessageMarkdownCache markdownCache;
   final ValueChanged<String>? onOpenLink;
   final ValueChanged<String>? onOpenRemote;
-
-  MarkdownStyleSheet _markdown(ColorScheme colors) {
-    final textColor = colors.onSurface;
-    final dark = colors.brightness == Brightness.dark;
-    return MarkdownStyleSheet(
-      p: TextStyle(fontSize: 14.5, color: textColor, height: 1.54),
-      code: TextStyle(
-        fontFamily: 'Menlo',
-        fontSize: 12,
-        color: textColor,
-        backgroundColor: colors.onSurface.withValues(alpha: dark ? 0.10 : 0.06),
-      ),
-      codeblockDecoration: BoxDecoration(
-        color: colors.surfaceContainerHighest.withValues(
-          alpha: dark ? .78 : .72,
-        ),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: dark
-              ? Colors.white.withValues(alpha: .08)
-              : Colors.black.withValues(alpha: .06),
-          width: .6,
-        ),
-      ),
-      codeblockPadding: const EdgeInsets.all(12),
-      blockquotePadding: const EdgeInsets.only(left: 12),
-      blockquoteDecoration: BoxDecoration(
-        border: Border(
-          left: BorderSide(
-            color: colors.primary.withValues(alpha: 0.55),
-            width: 2.5,
-          ),
-        ),
-      ),
-      blockquote: TextStyle(color: colors.onSurfaceVariant, height: 1.5),
-      strong: TextStyle(color: textColor, fontWeight: FontWeight.w700),
-      em: TextStyle(color: textColor),
-      listBullet: TextStyle(color: textColor, fontSize: 14.5),
-      h1: TextStyle(
-        color: textColor,
-        fontSize: 18,
-        fontWeight: FontWeight.w700,
-      ),
-      h2: TextStyle(
-        color: textColor,
-        fontSize: 16.5,
-        fontWeight: FontWeight.w700,
-      ),
-      h3: TextStyle(
-        color: textColor,
-        fontSize: 15,
-        fontWeight: FontWeight.w700,
-      ),
-      a: TextStyle(
-        color: colors.primary,
-        decoration: TextDecoration.underline,
-        decorationColor: colors.primary,
-      ),
-    );
-  }
 
   String _time(BuildContext context) => timestamp == null || timestamp! <= 0
       ? ''
@@ -2416,14 +2393,10 @@ class _PaMessageBubble extends StatelessWidget {
                               if (parts.excerpt.isNotEmpty)
                                 PaQuoteCard(text: parts.excerpt),
                               if (parts.body.isNotEmpty)
-                                MarkdownBody(
+                                _CachedPaMarkdownBody(
                                   data: markdownCache.normalize(parts.body),
-                                  styleSheet: _markdown(colors).copyWith(
-                                    p: TextStyle(fontSize: 14, height: 1.45, color: colors.onSurface),
-                                  ),
-                                  onTapLink: (_, href, _) {
-                                    if (href != null) onOpenLink?.call(href);
-                                  },
+                                  compactUserStyle: true,
+                                  onOpenLink: onOpenLink,
                                 ),
                             ],
                           ),
@@ -2548,12 +2521,9 @@ class _PaMessageBubble extends StatelessWidget {
           if (text.isNotEmpty)
             PaSelectableText(
               onQuote: onQuote,
-              child: MarkdownBody(
-              data: markdownCache.normalize(text),
-              onTapLink: (_, href, _) {
-                if (href != null) onOpenLink?.call(href);
-              },
-              styleSheet: _markdown(colors),
+              child: _CachedPaMarkdownBody(
+                data: markdownCache.normalize(text),
+                onOpenLink: onOpenLink,
               ),
             ),
           Row(
@@ -3095,5 +3065,201 @@ class _PaLiveStepState extends State<_PaLiveStep>
             ),
       ],
     );
+  }
+}
+
+class _PaComposerTextFieldLeaf extends StatefulWidget {
+  const _PaComposerTextFieldLeaf({
+    required this.controller,
+    required this.focusNode,
+    required this.maxLines,
+    required this.hintText,
+    required this.onSubmitted,
+  });
+
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final int maxLines;
+  final String hintText;
+  final ValueChanged<String> onSubmitted;
+
+  @override
+  State<_PaComposerTextFieldLeaf> createState() =>
+      _PaComposerTextFieldLeafState();
+}
+
+class _PaComposerTextFieldLeafState extends State<_PaComposerTextFieldLeaf> {
+  Widget? _cached;
+  TextEditingController? _controller;
+  FocusNode? _focusNode;
+  int? _maxLines;
+  String? _hintText;
+  Color? _onSurface;
+  Color? _onSurfaceVariant;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    if (_cached == null ||
+        !identical(_controller, widget.controller) ||
+        !identical(_focusNode, widget.focusNode) ||
+        _maxLines != widget.maxLines ||
+        _hintText != widget.hintText ||
+        _onSurface != colors.onSurface ||
+        _onSurfaceVariant != colors.onSurfaceVariant) {
+      _controller = widget.controller;
+      _focusNode = widget.focusNode;
+      _maxLines = widget.maxLines;
+      _hintText = widget.hintText;
+      _onSurface = colors.onSurface;
+      _onSurfaceVariant = colors.onSurfaceVariant;
+      _cached = TextField(
+        key: const ValueKey('pa-chat-input'),
+        controller: widget.controller,
+        focusNode: widget.focusNode,
+        maxLines: widget.maxLines,
+        minLines: 1,
+        textInputAction: TextInputAction.send,
+        onSubmitted: widget.onSubmitted,
+        style: TextStyle(fontSize: 14, color: colors.onSurface),
+        decoration: InputDecoration(
+          hintText: widget.hintText,
+          hintStyle: TextStyle(
+            fontSize: 13.5,
+            color: colors.onSurfaceVariant.withValues(alpha: .75),
+          ),
+          isDense: true,
+          contentPadding: const EdgeInsets.symmetric(vertical: 8),
+          filled: false,
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+        ),
+      );
+    }
+    return RepaintBoundary(child: _cached!);
+  }
+}
+
+class _CachedPaMarkdownBody extends StatefulWidget {
+  const _CachedPaMarkdownBody({
+    required this.data,
+    this.compactUserStyle = false,
+    this.onOpenLink,
+  });
+
+  final String data;
+  final bool compactUserStyle;
+  final ValueChanged<String>? onOpenLink;
+
+  @override
+  State<_CachedPaMarkdownBody> createState() => _CachedPaMarkdownBodyState();
+}
+
+class _CachedPaMarkdownBodyState extends State<_CachedPaMarkdownBody> {
+  Widget? _cached;
+  String? _cachedData;
+  bool? _cachedCompact;
+  Brightness? _cachedBrightness;
+  TextScaler? _cachedTextScaler;
+  Color? _cachedOnSurface;
+  Color? _cachedPrimary;
+  Color? _cachedSurfaceContainerHighest;
+
+  MarkdownStyleSheet _styleSheet(ColorScheme colors) {
+    final textColor = colors.onSurface;
+    final dark = colors.brightness == Brightness.dark;
+    final base = MarkdownStyleSheet(
+      p: TextStyle(fontSize: 14.5, color: textColor, height: 1.54),
+      code: TextStyle(
+        fontFamily: 'Menlo',
+        fontSize: 12,
+        color: textColor,
+        backgroundColor: colors.onSurface.withValues(alpha: dark ? 0.10 : 0.06),
+      ),
+      codeblockDecoration: BoxDecoration(
+        color: colors.surfaceContainerHighest.withValues(
+          alpha: dark ? .78 : .72,
+        ),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: dark
+              ? Colors.white.withValues(alpha: .08)
+              : Colors.black.withValues(alpha: .06),
+          width: .6,
+        ),
+      ),
+      codeblockPadding: const EdgeInsets.all(12),
+      blockquotePadding: const EdgeInsets.only(left: 12),
+      blockquoteDecoration: BoxDecoration(
+        border: Border(
+          left: BorderSide(
+            color: colors.primary.withValues(alpha: 0.55),
+            width: 2.5,
+          ),
+        ),
+      ),
+      blockquote: TextStyle(color: colors.onSurfaceVariant, height: 1.5),
+      strong: TextStyle(color: textColor, fontWeight: FontWeight.w700),
+      em: TextStyle(color: textColor),
+      listBullet: TextStyle(color: textColor, fontSize: 14.5),
+      h1: TextStyle(
+        color: textColor,
+        fontSize: 18,
+        fontWeight: FontWeight.w700,
+      ),
+      h2: TextStyle(
+        color: textColor,
+        fontSize: 16.5,
+        fontWeight: FontWeight.w700,
+      ),
+      h3: TextStyle(
+        color: textColor,
+        fontSize: 15,
+        fontWeight: FontWeight.w700,
+      ),
+      a: TextStyle(
+        color: colors.primary,
+        decoration: TextDecoration.underline,
+        decorationColor: colors.primary,
+      ),
+    );
+    if (!widget.compactUserStyle) return base;
+    return base.copyWith(
+      p: TextStyle(fontSize: 14, height: 1.45, color: colors.onSurface),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final textScaler = MediaQuery.textScalerOf(context);
+    if (_cached == null ||
+        _cachedData != widget.data ||
+        _cachedCompact != widget.compactUserStyle ||
+        _cachedBrightness != colors.brightness ||
+        _cachedTextScaler != textScaler ||
+        _cachedOnSurface != colors.onSurface ||
+        _cachedPrimary != colors.primary ||
+        _cachedSurfaceContainerHighest != colors.surfaceContainerHighest) {
+      _cachedData = widget.data;
+      _cachedCompact = widget.compactUserStyle;
+      _cachedBrightness = colors.brightness;
+      _cachedTextScaler = textScaler;
+      _cachedOnSurface = colors.onSurface;
+      _cachedPrimary = colors.primary;
+      _cachedSurfaceContainerHighest = colors.surfaceContainerHighest;
+      _cached = MarkdownBody(
+        data: widget.data,
+        selectable: false,
+        styleSheet: _styleSheet(colors),
+        onTapLink: widget.onOpenLink == null
+            ? null
+            : (_, href, _) {
+                if (href != null) widget.onOpenLink?.call(href);
+              },
+      );
+    }
+    return RepaintBoundary(child: _cached!);
   }
 }
