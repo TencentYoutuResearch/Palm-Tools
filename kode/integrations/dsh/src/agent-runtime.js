@@ -1163,13 +1163,14 @@ export class AgentRuntimeAdapter {
       let text = '', reasoning = '', textIndex, reasoningIndex, textItemId, nextIndex = 0
       const shownQuestions = new Set()
       const streamed = new Set(), reasoningChannels=new Map()
-      let conclusion
+      let conclusion, unflushedProgress = false
       function* closeSegment() {
         if (text) conclusion = text
         if (reasoningIndex === undefined && textIndex === undefined) return
         if (reasoningIndex !== undefined) yield { type: 'block-end', index: reasoningIndex, block: { type: 'reasoning', text: reasoning } }
         if (textIndex !== undefined) yield { type: 'block-end', index: textIndex, block: { type: 'text', text } }
         options.onAssistantMessageBoundary?.()
+        unflushedProgress = true
         text = ''; reasoning = ''; textIndex = undefined; reasoningIndex = undefined; textItemId = undefined
         if (options.onAssistantMessageBoundary) nextIndex = 0
       }
@@ -1182,7 +1183,7 @@ export class AgentRuntimeAdapter {
         if (method === 'turn/completed' && params.turn?.status === 'completed') turnCompleted = true
         if (firstTitle && method === 'turn/completed' && params.turn?.status === 'completed' && firstTitle.accepts(true)) {
           const instruction = namingInstruction(settings)
-          const context = [firstTitle.text.slice(0, 1400), text.trim().slice(0, 600)].filter(Boolean).join('\n')
+          const context = [firstTitle.text.slice(0, 1400), (text || conclusion || '').trim().slice(0, 600)].filter(Boolean).join('\n')
           const naming = runtime.sampleTitle?.(params.turn.id, instruction)
             ?? (context && runtime.profile.sampleHarnessTitle ? Promise.resolve().then(() => runtime.profile.sampleHarnessTitle(options.model, context, instruction, runtime.lifetime.signal)) : undefined)
             ?? (printTitle && context ? sampleCliTitle(binding.profile, agent.session.header.cwd, options.model, context, instruction, runtime.lifetime.signal) : undefined)
@@ -1219,6 +1220,13 @@ export class AgentRuntimeAdapter {
         const toolOutput = params.item && ['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'imageView', 'collabAgentToolCall'].includes(params.item.type)
         if (messageOutput || thoughtOutput || toolOutput) options.prepareStep?.()
         if (!isStreamingDelta) this.recordNative(agent.session, { ...this.boundary(agent), event })
+        if (method === 'session/update' && params.update?.sessionUpdate === 'usage_update'
+            && (textIndex !== undefined || reasoningIndex !== undefined || unflushedProgress)) {
+          // Commit buffered output at an ACP progress boundary without settling open tools.
+          yield* closeSegment()
+          await agent.ctx.sessions.flush(agent.session)
+          unflushedProgress = false
+        }
         if (['item/reasoning/summaryTextDelta','item/reasoning/textDelta'].includes(method) && params.delta) {
           const id=params.itemId ?? 'reasoning'
           if(!reasoningChannels.has(id))reasoningChannels.set(id,method)
@@ -1263,11 +1271,16 @@ export class AgentRuntimeAdapter {
             }
           }
           const descriptor = nativeToolDescriptor(item)
-          if (method === 'item/started' && !alreadyLogged) { this.logCall(agent, callId, descriptor.name, descriptor.args); runtime.nativeCalls.add(callId) }
+          if (method === 'item/started' && !alreadyLogged) {
+            this.logCall(agent, callId, descriptor.name, descriptor.args)
+            runtime.nativeCalls.add(callId)
+            unflushedProgress = true
+          }
           if (method === 'item/completed') {
             if (!alreadyLogged) this.logCall(agent, callId, descriptor.name, descriptor.args)
             this.logResult(agent, callId, [{ type: 'text', text: item.kind || item.input ? JSON.stringify(item) : item.aggregatedOutput ?? JSON.stringify(item) }], ['failed', 'declined'].includes(item.status))
             runtime.nativeCalls.delete(callId)
+            unflushedProgress = true
           }
         }
       }

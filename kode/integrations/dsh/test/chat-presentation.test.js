@@ -5,6 +5,15 @@ import { readFileSync } from 'node:fs'
 import { resolveKodeSessionTool } from '../src/session-tool-name.js'
 const source = readFileSync(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
 
+test('Chat working duration uses the same active label in the build source and adapter', () => {
+  const build = readFileSync(new URL('../scripts/build-chat.js', import.meta.url), 'utf8')
+  for (const text of [build, source]) {
+    assert.match(text, /"chat.processedFor": "处理中 \{minutes\} 分钟 \{seconds\} 秒"/)
+    assert.match(text, /"chat.processedFor": "Working for \{minutes\} min \{seconds\} sec"/)
+    assert.doesNotMatch(text, /"chat.processedFor": "已处理/)
+  }
+})
+
 test('a replacement Chat module refreshes the layout stylesheet in the open document', () => {
   const mount = source.slice(
     source.indexOf('const css$16 = '),

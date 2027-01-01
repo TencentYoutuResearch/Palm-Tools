@@ -218,7 +218,7 @@ replace('const alwaysOpen = liveProcess || interleavedInput || turnProcessAlways
 replace('hasContent: !interleavedInput && (processPresentation?.hasExternalProcess === true || processSpec.inlineReasoning),', 'hasContent: processPresentation?.hasExternalProcess === true || processSpec.inlineReasoning,')
 replace('presentation?.turnClosed === false || presentation?.hasInterleavedInput === true || reason', 'presentation?.turnClosed === false || reason')
 replace('t("chat.deepDivingFor", { duration: formatRunDuration(Math.max(1e3, now - startTime), t).map((part) => part.text).join("") })', 't("chat.processedFor", { minutes: Math.floor(Math.max(0, now - startTime) / 60000), seconds: Math.floor(Math.max(0, now - startTime) / 1000) % 60 })')
-replace('"chat.deepDiving": "深度求索中",', '"chat.processedFor": "已处理 {minutes} 分钟 {seconds} 秒",\n "chat.deepDiving": "处理中",')
+replace('"chat.deepDiving": "深度求索中",', '"chat.processedFor": "处理中 {minutes} 分钟 {seconds} 秒",\n "chat.deepDiving": "处理中",')
 replace('"chat.deepDiving": "Deep diving",', '"chat.processedFor": "Working for {minutes} min {seconds} sec",\n "chat.deepDiving": "Working",')
 // A focused tool disclosure would otherwise reopen the entire process during
 // the native focus-protection pass. Hand focus to its surviving Turn control.

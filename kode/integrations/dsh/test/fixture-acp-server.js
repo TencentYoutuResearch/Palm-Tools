@@ -196,6 +196,23 @@ app.onRequest('session/prompt', async ({ params, client, signal }) => {
     await notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Buddy-only output' }, _meta: { 'codebuddy.ai/memberEvent': 'Reviewer' } })
     await client.notify('cursor/task', { toolCallId: 'cursor-task', agentId: 'cursor-child', description: 'Explore', prompt: 'Find entry points', durationMs: 12 })
   }
+  if (text === 'WAIT_PROGRESS') {
+    const notify = update => client.notify('session/update', { sessionId, update })
+    const usage = { sessionUpdate: 'usage_update', used: 100, size: 1000 }
+    await notify({ sessionUpdate: 'tool_call', toolCallId: 'progress-tool', title: 'Fixture progress', kind: 'execute', status: 'in_progress' })
+    await notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Partial answer' } })
+    await notify(usage)
+    await notify(usage)
+    const reason = await waiting
+    pending.delete(sessionId)
+    if (reason !== 'end_turn') return { stopReason: 'cancelled' }
+    await notify({ sessionUpdate: 'tool_call_update', toolCallId: 'progress-tool', status: 'completed' })
+    return { stopReason: 'end_turn' }
+  }
+  if (text === 'New requirement $fixture') {
+    await client.notify('session/update', { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'waiting-operation', status: 'in_progress' } })
+    await client.notify('session/update', { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'waiting-operation', status: 'completed' } })
+  }
   if (text.includes('WAIT_TOOL')) await client.notify('session/update', { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'waiting-operation', title: 'Pending operation', kind: 'execute', status: 'in_progress', rawInput: { command: 'waiting' } } })
   if (waiting) { const reason = await waiting; pending.delete(params.sessionId); return { stopReason: reason ?? 'cancelled' } }
   if (text === 'CURSOR_INTERACTIONS') {

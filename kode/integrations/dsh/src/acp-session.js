@@ -73,6 +73,7 @@ export class AcpSession {
     this.profile = profile; this.cwd = cwd; this.handlers = handlers
     this.lifetime = new AbortController(); this.rpc = { closed: false }; this.requests = new Set()
     this.children = new Map(); this.members = new Map()
+    this.cancelledTools = new Set()
     this.commands = []; this.setupUpdates = []; this.commandsReady = Promise.withResolvers()
   }
   async launch() {
@@ -639,6 +640,10 @@ export class AcpSession {
     if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') this.observeSubagent({ id, delta: update.content.text })
     if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate) && update.title) this.observeSubagent({ id, delta: '\n' + update.title + '\n' })
   }
+  rememberCancelledTools(tools) {
+    for (const id of tools.keys()) this.cancelledTools.add(id)
+    while (this.cancelledTools.size > 4096) this.cancelledTools.delete(this.cancelledTools.values().next().value)
+  }
   update({ sessionId, update }) {
     if (this.replay?.threadId === sessionId) { this.replay.add(update); return }
     if (sessionId !== this.threadId && this.children.has(sessionId)) { this.childContent(sessionId, update); return }
@@ -646,6 +651,7 @@ export class AcpSession {
     const metadata = ['available_commands_update', 'config_option_update', 'current_mode_update'].includes(update.sessionUpdate)
     if (!this.state && this.opening && metadata && this.setupUpdates.length < 32) { this.setupUpdates.push({ sessionId, update }); return }
     if (sessionId !== this.threadId) return
+    if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate) && this.cancelledTools.has(update.toolCallId)) return
     const member = update._meta?.['codebuddy.ai/memberEvent']
     if (typeof member === 'string') {
       const id = this.members.get(member) ?? `member:${member}`
@@ -658,7 +664,7 @@ export class AcpSession {
     if (update.sessionUpdate === 'available_commands_update') { this.commands = update.availableCommands ?? []; this.commandsReady.resolve(); this.handlers.commands?.(this.commands) }
     if (update.sessionUpdate === 'config_option_update' && this.state) this.state.configOptions = update.configOptions
     if (update.sessionUpdate === 'current_mode_update' && this.state?.modes) this.state.modes.currentModeId = update.currentModeId
-    if (!this.active || this.opening) return // replay is owned by the persisted dsh log
+    if (!this.active || this.active.done || this.opening) return // replay is owned by the persisted dsh log
     const active = this.active, base = { threadId: this.threadId, turnId: active.turnId }
     if (update.sessionUpdate === 'compaction_update' && update.status === 'completed')
       active.push({ method: 'thread/compacted', params: base })
@@ -778,6 +784,8 @@ export class AcpSession {
     // its terminal response, then continue in the same native session.
     active.restarting = true; active.ready = false
     try {
+      // Quarantine pending tools before the cancel request can race their updates.
+      this.rememberCancelledTools(active.tools)
       active.promptAbort.abort(new Error('ACP prompt interrupted by new input'))
       await this.connection.agent.notify('session/cancel', { sessionId: this.threadId })
       await abortable(active.promptTask, AbortSignal.any([active.signal, signal, AbortSignal.timeout(30_000)]))
@@ -786,6 +794,7 @@ export class AcpSession {
       // prompt in the same process, so reconnect and resume the native thread.
       if (this.profile.type === 'codebuddy') await this.reconnectThread(active, signal)
       const base = { threadId: this.threadId, turnId: active.turnId }
+      this.rememberCancelledTools(active.tools)
       for (const item of active.tools.values()) active.push({ method: 'item/completed', params: { ...base, item: { ...item, status: 'failed', aggregatedOutput: 'Operation interrupted by new input; its outcome may be uncertain.' } } })
       active.tools.clear()
       active.push({ method: 'item/completed', params: { ...base, item: { id: 'answer', type: 'agentMessage' } } })
@@ -807,7 +816,10 @@ export class AcpSession {
     const fused = AbortSignal.any([signal, this.lifetime.signal]), queue = []
     const active = { turnId: randomUUID(), turnSignal: signal, signal: fused, tools: new Map(), done: false, error: undefined,
       push: event => { if (queue.length >= 4096) { active.end(new Error('ACP update queue overflow')); return } queue.push(event); active.wake?.(); active.wake = undefined },
-      end: error => { active.done = true; active.error ??= error; active.wake?.(); active.wake = undefined },
+      end: error => {
+        if (error) this.rememberCancelledTools(active.tools)
+        active.done = true; active.error ??= error; active.wake?.(); active.wake = undefined
+      },
     }
     this.active = active
     let completed = false
