@@ -355,7 +355,7 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.match(css, /div\[data-menu-material\]\{[^}]*--dsw-menu-backdrop-filter:var\(--kode-float-card-blur[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:none;/, 'Bug #3 upgrades dropdown/⋯ div[data-menu-material] to 16px unified frosted glass while keeping host non-Backdrop-Root for submenus')
   assert.match(css, /\.kode-pg-avatar\{[^}]*border-radius:50%;[^}]*corner-shape:round;/, 'partner topbar .kode-pg-avatar pairs border-radius:50% with corner-shape:round to keep circular ring without superellipse squaring')
   assert.match(css, /\.kode-pg-status::before\{[^}]*border-radius:50%;[^}]*corner-shape:round;/, 'partner topbar .kode-pg-status::before dot pairs border-radius:50% with corner-shape:round')
-  assert.match(css, /\.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#9a4d00;/, 'light awaiting status uses #9A4D00 (>= 4.5:1)')
+  assert.match(css, /\.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#854100;/, 'light awaiting status uses #854100 (>= 4.8:1 over transparent tint)')
   assert.match(css, /body\[data-ds-dark-theme\] \.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#f5b942;/, 'dark awaiting status uses #F5B942')
   assert.match(css, /body\[data-kode-scene-motion\][^{]*\.kode-pg-island:not\(\.kode-pg-tools\)[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter on islands via O(1) body[data-kode-scene-motion]')
   assert.match(css, /body\[data-kode-scene-motion\][^{]*\.kode-pg-tools::before[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter on tools island backdrop via O(1) body[data-kode-scene-motion]')

@@ -461,7 +461,7 @@ body[data-ds-dark-theme] .kode-pg-bar .kode-pg-identity .kode-parent-crumb:hover
   flex:none;
 }
 .kode-pg-status[data-tone="awaiting"]{
-  color:#9a4d00;
+  color:#854100;
   background:transparent;
   border:0;
 }
