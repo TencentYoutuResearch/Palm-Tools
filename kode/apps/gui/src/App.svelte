@@ -131,6 +131,7 @@
   import { pushToast, type Toast } from './lib/toast'
   import { extensionIpc, type ExtensionRect, type ExtensionViewAction } from './lib/ipc'
   import ExtensionViewPort from './lib/ExtensionViewPort.svelte'
+  import { consumeViewSessionRequest, createViewSessionRequest, resolveSwitchedViewSessionRequest, resolveViewSessionRef, type ViewSessionRequest } from './lib/extension_view_port'
   import { extensionProgress, extensions, onBotNotifications, panelBadges, panelKey, panels, sessionViews, setDesktopNotificationVisibilityCheck, startExtensionWatch, viewForRuntime, type PanelTarget } from './lib/extensions'
   import { alignSharedTabs, dshUnavailable, loadUiMode, saveUiMode, viewProgress, viewStartup, migrationFailures, openInView, prepareViewRestore, movableToTui, movableToView, nativeKey, continueInTui, retryMigration, setUiMode, startModeWatch, switchProgress, uiMode, type SwitchProgress, type UiMode } from './lib/runtime_switch'
   import SwitchProgressOverlay from './lib/SwitchProgressOverlay.svelte'
@@ -254,6 +255,7 @@
     chooserOpen = false
     if (dshView && $uiMode === 'view') {
       // The view takes over from here; nothing on screen confirms the conversation opened.
+      clearViewSessionRequest()
       postToHost({ type: 'kode-open-bot', botId: bot.id })
       return false
     }
@@ -520,12 +522,16 @@
     deviceView = null
     panelView = null
     selectTab(id)
-    noteBotSessionOpened($tabs.find((t) => t.id === id))
+    const tab = $tabs.find((t) => t.id === id) ?? $activeTab ?? undefined
+    requestViewSession(tab)
+    noteBotSessionOpened(tab)
   }
   /** Keyboard tab switching selects a session by hand too. */
   function selectTabByUser(id: number) {
     selectTab(id)
-    noteBotSessionOpened($tabs.find((t) => t.id === id))
+    const tab = $tabs.find((t) => t.id === id) ?? $activeTab ?? undefined
+    requestViewSession(tab)
+    noteBotSessionOpened(tab)
   }
   /// An extension panel (team channels, …) in the main area, beside the
   /// session sidebar. Picking any session leaves it.
@@ -1693,6 +1699,26 @@
   /// A terminal the user opened from the view (a conversation the view's
   /// runtime cannot host, or one still busy in its terminal).
   let terminalPeek = $state<SessionId | null>(null)
+  /// Explicit user target for `ExtensionViewPort`; cold-restore fallback
+  /// (`syncSharedSessions` -> `coldFallbackTab`) leaves this null so DSH
+  /// restores its own `dsh.sessions.current` without `#kode-open-session=...`.
+  let viewSessionRequest = $state<ViewSessionRequest | null>(null)
+  let pendingSwitchSource: { request: ViewSessionRequest | null } | null = null
+  function requestViewSession(tab: TabInfo | null | undefined) {
+    if ($uiMode === 'view' && modeTarget !== 'tui') {
+      viewSessionRequest = createViewSessionRequest(tab)
+    }
+  }
+  function clearViewSessionRequest() {
+    viewSessionRequest = null
+  }
+  function consumeAppliedViewSessionRef(applied: string) {
+    viewSessionRequest = consumeViewSessionRequest(viewSessionRequest, applied, $activeTab, $tabs)
+    if (viewSessionRequest === null && terminalPeek !== null && $activeTab?.sharedRuntime) {
+      terminalPeek = null
+    }
+  }
+  let dshSessionRef = $derived(resolveViewSessionRef(viewSessionRequest, $activeTab, $tabs))
   /// The view's own home: in view mode whenever no runtime-hosted
   /// conversation or peeked terminal is in front.
   let viewHome = $derived(
@@ -1855,6 +1881,8 @@
   }
   async function backToTuiAfterFailure() {
     const failure = switchFailure
+    pendingSwitchSource = null
+    clearViewSessionRequest()
     if (recoverLaunch) {
       switchFailure = null
       const resolve = recoverLaunch
@@ -1896,9 +1924,17 @@
     launchingView = false
     terminalPeek = null
     if (mode === 'view') {
+      if (!pendingSwitchSource) {
+        pendingSwitchSource = {
+          request: $uiMode === 'tui' ? createViewSessionRequest($activeTab) : viewSessionRequest,
+        }
+      }
       chooserOpen = false
       deviceView = null
       panelView = null
+    } else {
+      pendingSwitchSource = null
+      clearViewSessionRequest()
     }
     coverModeSwitch(mode)
     modeMoving = true
@@ -1912,7 +1948,14 @@
     }
     await setUiMode(mode)
       .then(() => {
-        if (mode === 'tui') return refreshBots()
+        if (mode === 'view') {
+          const sourceReq = pendingSwitchSource?.request ?? null
+          pendingSwitchSource = null
+          viewSessionRequest = resolveSwitchedViewSessionRequest(sourceReq, $activeTab, $tabs)
+        } else if (mode === 'tui') {
+          clearViewSessionRequest()
+          return refreshBots()
+        }
       })
       .catch((e) => {
         clearModeCover()
@@ -3226,6 +3269,7 @@
       else if (panelView) panelView = null
       else if ($uiMode === 'view') {
         terminalPeek = null
+        clearViewSessionRequest()
         chooserOpen = false
         deviceView = null
       } else sidebarMode = sidebarMode === 'hidden' ? 'full' : 'hidden'
@@ -3520,7 +3564,7 @@
     </header>
     {/if}
     <div class="main-frame">
-    <UnifiedActivityFeed bind:open={activityOpen} bind:badge={activityBadge} discuss={(quote) => {
+    <UnifiedActivityFeed bind:open={activityOpen} bind:badge={activityBadge} openSession={activateTab} discuss={(quote) => {
       if (!dshView) return false
       void switchMode('view').then(() => postToHost({ type: 'kode-open-panel', panel: 'kode-pa', detail: { tab: 'chat', quote } }))
       return true
@@ -3590,7 +3634,7 @@
         errorMessage={sessionStartError}
         onSubmit={async (opts) => {
           try {
-            await newTab(opts.backendKey, {
+            const created = await newTab(opts.backendKey, {
               autoName: !opts.resumeSessionId,
               cwd: opts.cwd,
               permissionMode: opts.permissionMode,
@@ -3598,6 +3642,7 @@
               endpointId: opts.endpointId,
               resumeSessionId: opts.resumeSessionId ?? null,
             })
+            if (opts.resumeSessionId) requestViewSession(created)
             sessionStartError = null
             chooserOpen = false
           } catch (e) {
@@ -3684,7 +3729,7 @@
     {/each}
     {#if extImmersive && dshView}
       <div class="term-wrapper visible">
-        <ExtensionViewPort target={dshView} sessionRef={$activeTab?.sharedRuntime ? $activeTab.dshSessionId : undefined} visible={true} blocked={overlayBlocked || modeMoving || !!$switchProgress} bind:phase={extPhase} bind:error={extError} bind:retryToken={viewRetry} onFallbackToTui={() => { diag('info', 'dsh', 'user switched back to terminal from view port'); switchMode('tui') }} />
+        <ExtensionViewPort target={dshView} sessionRef={dshSessionRef} onSessionRefApplied={consumeAppliedViewSessionRef} visible={true} blocked={overlayBlocked || modeMoving || !!$switchProgress} bind:phase={extPhase} bind:error={extError} bind:retryToken={viewRetry} onFallbackToTui={() => { diag('info', 'dsh', 'user switched back to terminal from view port'); switchMode('tui') }} />
       </div>
     {/if}
     {#if panelView}
