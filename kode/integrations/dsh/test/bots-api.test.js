@@ -308,6 +308,7 @@ test('a watch run goes into the bot main conversation while it exists instead of
   archived = ['main-1']
   assert.equal(await runBotForWatch(ctx, backend, { bot_id: 'b1', task: 'x', workspace: '/repo' }, 'watch.run-2'), 'fresh', 'an archived main conversation is not revived')
   archived = []; listed = []
+  invalidateSessionList(services.sessionController)
   assert.equal(await runBotForWatch(ctx, backend, { bot_id: 'b1', task: 'x', workspace: '/repo' }, 'watch.run-3'), 'fresh')
   assert.equal(prompted.length, 1)
 })
@@ -1950,4 +1951,52 @@ test('partner main and child launches inherit the stored reasoning effort', asyn
     assert.equal(input.reasoning_effort, 'high')
     assert.equal(input.bot_runtime.child, !main)
   }
+})
+
+test('appearance changes reuse warm partner details and return the saved revision', async () => {
+  let bot = { id: 'b1', name: 'Kit', main_session: { runtime: 'dsh', session_id: 'main' } }
+  let reads = 0
+  const services = {
+    kodeAgents: runtime,
+    sessionController: {
+      list: async () => { reads++; return { items: [{ sessionId: 'main', title: 'Main' }] } },
+      resolveAgent: async () => assert.fail('appearance save must not resolve the main agent'),
+    },
+  }
+  const backend = { call: async (path, body) => {
+    if (path !== botsPath) return {}
+    if (!body) return { bots: [bot], revision: 1 }
+    bot = body.bot
+    return { bots: [bot], saved_id: bot.id, revision: 2 }
+  } }
+  const request = botsRequest(services, backend)
+  await request(null)
+  const warm = await request(null)
+  const previousReads = reads
+  const saved = await request({ action: 'upsert', expected_version: 1, bot: { ...bot, avatar: 'gallery/custom' } })
+  assert.equal(saved.statusCode, 200)
+  assert.equal(saved.body.revision, 2)
+  assert.equal(saved.body.bots[0].avatar, 'gallery/custom')
+  assert.equal(warm.body.bots[0].sessions[0]?.id, 'main')
+  assert.deepEqual(saved.body.bots[0].sessions, warm.body.bots[0].sessions)
+  assert.equal(reads, previousReads)
+})
+
+test('saving a partner tagline syncs its main conversation', async () => {
+  let bot = { id: 'b1', name: 'Kit', tagline: 'Before', main_session: { runtime: 'dsh', session_id: 'main' } }
+  const renamed = []
+  const request = botsRequest({
+    kodeAgents: runtime,
+    sessionController: {
+      list: async () => ({ items: [{ sessionId: 'main', title: 'Old title' }] }),
+      rename: async input => renamed.push(input),
+    },
+  }, { call: async (path, body) => {
+    if (path !== botsPath) return {}
+    if (body) bot = body.bot
+    return { bots: [bot], ...(body && { saved_id: bot.id }) }
+  } })
+  const saved = await request({ action: 'upsert', bot: { ...bot, tagline: 'After' } })
+  assert.equal(saved.statusCode, 200)
+  assert.deepEqual(renamed, [{ sessionId: 'main', title: 'Kit' }])
 })

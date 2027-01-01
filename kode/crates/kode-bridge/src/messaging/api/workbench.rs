@@ -295,6 +295,7 @@ pub(super) async fn change_bots(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(
     let mut result = json!({"bots":bots_with_unread(&hub, &change.roster)?});
     if let Some(id) = change.saved_id {
         result["saved_id"] = json!(id);
+        result["revision"] = json!(change.revision);
     }
     if !change.warnings.is_empty() {
         result["warnings"] = json!(change.warnings);

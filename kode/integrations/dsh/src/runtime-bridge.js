@@ -220,11 +220,20 @@ export function projectSessionEvent(event, messageId, interruption) {
     return [{ key, kind: 'tool_use', payload: { id: data.callId, name: data.name, input: data.arguments, status: 'running', ...(subagent ? { subagent } : {}) } }]
   }
   if (event.type === 'tool/result') return [{ key, kind: 'tool_use', payload: { id: data.message?.toolCallId ?? data.message?.source?.callId, output: textOf(data.message?.content ?? data.content), content: (data.message?.content ?? data.content ?? []).filter(part => part.type === 'image' || part.type === 'input_image'), status: data.message?.isError || data.isError ? 'error' : 'ok' } }]
-  if (event.type === 'turn/start' || event.type === 'turn/end') return [{ key, kind: 'session.status', payload: { status: event.type === 'turn/start' ? 'busy' : 'idle', ...(event.type === 'turn/end' ? interruption : undefined) } }]
+  if (event.type === 'turn/start') return [{ key, kind: 'session.status', payload: { status: 'busy' } }]
+  if (event.type === 'turn/end') {
+    const error = turnError(event)
+    return [{ key, kind: 'session.status', payload: { status: 'idle', ...interruption, ...(error && { turn_error: error }) } }]
+  }
   if (event.type === 'plugin:kode/shared-interaction') return data.state === 'open'
     ? [{ key, kind: data.kind, payload: data.payload }]
     : [{ key, kind: 'interaction.resolved', payload: { request_id: data.id } }, { key: `${key}:clear`, kind: 'session.attention_cleared', payload: {} }]
   return []
+}
+
+function turnError(event) {
+  const reason = event?.data?.reason
+  return reason?.kind === 'error' ? (reason.error?.message || 'Agent turn failed').slice(0, 1000) : undefined
 }
 
 function tailEventFingerprint(event) {
@@ -549,7 +558,7 @@ export class RuntimeBridge {
       } catch (error) { this.ctx.logger?.warn?.('Kode runtime: could not resume the queue of %s: %s', agent.id, error.message) }
     }
   }
-  projection(row, agent, observedTitle) {
+  projection(row, agent, observedTitle, observedTurnError) {
     const state = agent?.ctx?.sessionProjections?.stateOf(agent.session, 'modelSelection') ?? row.projections?.values?.modelSelection
     const selection = state?.pending ?? state?.next ?? agent?.session.requestHeader?.()?.config ?? state?.lastUsed ?? {}
     const binding = this.service('kodeAgents').profiles.binding(row.sessionId)
@@ -557,8 +566,11 @@ export class RuntimeBridge {
     const running = agent ? agent.status === 'running' : Boolean(row.running)
     const title = sessionTitle(row.projections?.values?.title) ?? observedTitle ?? sessionTitle(row.title)
       ?? sessionTitle(this.known?.get(row.sessionId)?.title) ?? '未命名会话'
+    const error = running ? undefined : observedTurnError === undefined
+      ? this.known?.get(row.sessionId)?.last_turn_error
+      : observedTurnError
     const stalled = agent?.parked ? this.queueStalled(agent) : undefined
-    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: binding?.backendKey ?? this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title, model: selection.model ?? profile?.defaultModel ?? '', reasoning_effort: selection.reasoningEffort ?? profile?.defaultReasoningEffort ?? null, status: running ? 'busy' : 'idle', steering_available: this.steeringAvailable(agent, row.sessionId), busy_send_mode: this.busySendMode(), queued_inputs: this.queuedInputs(agent), ...(stalled ? { queue_stalled: stalled } : {}), cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, updated_at: row.updatedAt ?? row.updated_at, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
+    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: binding?.backendKey ?? this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title, model: selection.model ?? profile?.defaultModel ?? '', reasoning_effort: selection.reasoningEffort ?? profile?.defaultReasoningEffort ?? null, status: running ? 'busy' : error ? 'failed' : 'idle', ...(error && { last_turn_error: error }), steering_available: this.steeringAvailable(agent, row.sessionId), busy_send_mode: this.busySendMode(), queued_inputs: this.queuedInputs(agent), ...(stalled ? { queue_stalled: stalled } : {}), cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, updated_at: row.updatedAt ?? row.updated_at, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
   }
   publish(options = {}) {
     try { this.reconcileQueues() } catch (error) { this.ctx.logger?.warn?.('Kode runtime queue reconciliation: %s', error.message) }
@@ -953,6 +965,7 @@ export class RuntimeBridge {
         }
       }
       // The idle that closes a turn a restart cut off says so, so Kode ends the turn for the session's parent.
+      const lastTurnBoundary = allEvents.findLast(event => event.type === 'turn/end' || event.type === 'turn/start')
       const interruption = publishEvents.some(event => event.seq > cursor && event.type === 'turn/end') ? lastTurnInterruption(allEvents, observed.persistedEventCount) : undefined
       const projected = publishEvents.flatMap(event => {
         let messageId = messageIds.get(event.seq)
@@ -960,7 +973,7 @@ export class RuntimeBridge {
           const group = `${event.data.turn}:${event.data.step}`, index = segments.get(group) ?? 0
           messageId = `dsh:${row.sessionId}:${group}:${index}`; segments.set(group, index + 1)
         }
-        return event.seq > cursor ? projectSessionEvent(event, messageId, interruption).filter(event => event.kind !== 'session.attention_cleared' || interactions.size === 0) : []
+        return event.seq > cursor ? projectSessionEvent(event, messageId, event === lastTurnBoundary ? interruption : undefined).filter(event => event.kind !== 'session.attention_cleared' || interactions.size === 0) : []
       })
       const attachments = this.service('attachments')
       if (attachments) for (const event of projected) {
@@ -1020,6 +1033,7 @@ export class RuntimeBridge {
         : null
       return { setupOnly: false, projected, subagents, activity, effectiveCursor, settledCold, nextLiveState, observedTitle,
         replayId, replayTailStart, coldTailState,
+        turnError: turnError(lastTurnBoundary) ?? null,
         preview: preview === undefined ? (agent ? null : previewFromHistory(allEvents)) : preview,
       }
     }
@@ -1246,7 +1260,7 @@ export class RuntimeBridge {
       }
       const publication = [...projected, ...extra.filter(event => !committed.has(event.payload.id))]
       const dshActivity = activity ? sessionActivityView(activity) : prepared.dshActivity
-      const baseDto = { ...this.projection(row, agent, prepared.observedTitle), preview: prepared.preview, subagents, ...(dshActivity && { dsh_activity: dshActivity }) }
+      const baseDto = { ...this.projection(row, agent, prepared.observedTitle, prepared.turnError), preview: prepared.preview, subagents, ...(dshActivity && { dsh_activity: dshActivity }) }
       const dto = {
         ...baseDto,
         ...(settledCold && sessionTitle(baseDto.title) && activeContinued.size === 0 ? { cold_stamp: getStampHash(), ...(effectiveCursor !== null ? { cold_cursor: effectiveCursor } : {}) } : {}),

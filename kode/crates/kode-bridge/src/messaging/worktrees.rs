@@ -2325,48 +2325,15 @@ pub fn cleanup(hub: &Hub, input: CleanupInput) -> Result<Value> {
     Ok(json!({"pruned": pruned, "removed": removed, "skipped": skipped}))
 }
 
-/// Owner sessions nobody will return to. Their lifecycle state, the archive
-/// list and closed board tasks are all durable evidence of completion; the
-/// cleanup TTL is a grace period for unclaimed worktrees only.
+/// Archived owners can no longer receive work.
 fn finished_owners(hub: &Hub) -> HashSet<String> {
-    let mut finished = HashSet::new();
-    let mut active = Vec::new();
     let lifecycle = hub.store.document(super::session_lifecycle::DOCUMENT).unwrap_or_default();
     let workspaces = hub.store.document("workspaces").unwrap_or_default();
-    finished.extend(super::session_lifecycle::archive_projection(&workspaces["value"], &lifecycle["value"]));
-    for (id, row) in super::session_lifecycle::state_document(&lifecycle["value"]) {
-        match row.state() {
-            super::session_lifecycle::State::Done => { finished.insert(id); }
-            super::session_lifecycle::State::Active => active.push(id),
-            _ => {}
-        }
-    }
-    let active: HashSet<_> = super::session_lifecycle::expand_ids(hub, &active).into_iter().collect();
-    for task in super::ext::tasks::view(hub, None).unwrap_or_default() {
-        if matches!(task.status.as_str(), "done" | "cancelled") {
-            finished.extend(task.session_uuid.filter(|id| !active.contains(id)));
-        }
-    }
-    // The lifecycle document keys principals, worktrees are bound to native or
-    // dsh ids; the session index translates between the two.
-    if let Ok(document) = hub.store.document("session-index") {
-        if let Some(rows) = document["value"]["native_sessions"].as_array() {
-            for row in rows {
-                let dsh = row["dsh_session_id"].as_str().unwrap_or_default();
-                let native = row["session_id"].as_str().unwrap_or_default();
-                if !dsh.is_empty() && !native.is_empty() {
-                    if finished.contains(dsh) { finished.insert(native.to_owned()); }
-                    if finished.contains(native) { finished.insert(dsh.to_owned()); }
-                }
-            }
-        }
-    }
-    finished
+    let archived = super::session_lifecycle::archive_projection(&workspaces["value"], &lifecycle["value"]);
+    super::session_lifecycle::expand_ids(hub, &archived.into_iter().collect::<Vec<_>>()).into_iter().collect()
 }
 
-/// Automatic cleanup only touches cleanable, Kode-managed leaves. A completed
-/// owner needs no grace period; the TTL stays for unclaimed worktrees (no
-/// owner, or an owner with no completion signal yet).
+/// An archived owner skips the grace period for settled worktrees.
 fn auto_cleanup_ready(worktree: &Worktree, at: u64, ttl: u64, finished: &HashSet<String>) -> bool {
     worktree.cleanable
         && worktree.children.is_empty()
@@ -2399,6 +2366,7 @@ pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
     let mut removed = vec![];
     let ttl = settings.worktree_cleanup_ttl_hours.saturating_mul(3_600_000);
     let finished = finished_owners(hub);
+    let protected = super::ext::session_tools::protected_startup_worktrees(hub)?;
     let mut skipped = vec![];
     for view in read_views_reporting(hub, None, None, &mut skipped)? {
         let mut changed = false;
@@ -2418,7 +2386,7 @@ pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
         // Only ignored files (build artifacts, dependencies) may be thrown
         // away here: `auto_cleanup_ready` guarantees no uncommitted or
         // unpushed work, and `Force::All` stays reserved for confirm_discard.
-        for worktree in view.worktrees.iter().filter(|w| auto_cleanup_ready(w, at, ttl, &finished)) {
+        for worktree in view.worktrees.iter().filter(|w| !protected.contains(&w.path) && auto_cleanup_ready(w, at, ttl, &finished)) {
             match removal::remove(hub, &view, worktree, Force::Ignored) {
                 Ok(done) => removed.push(done),
                 Err(reason) => tracing::debug!(path = %worktree.path, %reason, "worktree kept"),

@@ -1453,6 +1453,22 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         }
     }
 
+    /// Fence a queued delegated create before rolling back its working directory.
+    /// Once claimed, an error receipt cannot prove that no DSH session was written.
+    pub(crate) fn cancel_unclaimed_dsh_create(&self, id: &str) -> Result<bool> {
+        let guard = self.db.lock();
+        let db = guard.as_ref().context("runtime unavailable")?;
+        let cancelled = db.execute(
+            "UPDATE runtime_commands SET status='done',result=?2
+             WHERE id=?1 AND runtime='dsh' AND status='queued'",
+            params![id, json!({"error":"Delegated startup cancelled before dispatch"}).to_string()],
+        )?;
+        Ok(cancelled > 0 || !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runtime_commands WHERE id=?1)",
+            [id], |row| row.get::<_, bool>(0),
+        )?)
+    }
+
     /// The routing id of a runtime's own session id (a dsh session id).
     pub fn find(&self, runtime: &str, native: &str) -> Option<u64> {
         let guard = self.db.lock();

@@ -951,6 +951,12 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value, seq
                 task.reason.clear();
                 None
             }
+            "session.turn_completed" if payload["outcome"] == "error" => {
+                task.status = BotTaskStatus::Waiting.as_str().into();
+                let error: String = payload["error"].as_str().unwrap_or("原因未知").chars().take(1000).collect();
+                task.reason = format!("「{title}」执行失败：{error}");
+                Some(format!("【任务受阻 · {}】{}", task.title, task.reason))
+            }
             "session.turn_completed" if payload["outcome"] == "idle" && !said(payload).trim().is_empty() => Some(format!(
                 "【任务 · {}】执行它的会话「{title}」完成了一轮，它说：\n{}\n请核对：完成了就用 bot_task_update 标为 done 并向用户汇报结论{USER_REPLY_TASK_HINT}；没完成就继续跟进。",
                 task.title,
