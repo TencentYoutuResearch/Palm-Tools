@@ -416,6 +416,15 @@ class PaRevisionsNotifier
   Future<PaLoadResult<List<PaRevisionRecord>>> build() async {
     final api = ref.watch(apiClientProvider);
     if (api == null) return const PaLoadResult.empty();
+    ref.listen<AsyncValue<Envelope>>(eventStreamProvider, (_, ev) {
+      ev.whenData((env) {
+        if (env.type == 'pa.revision' ||
+            env.type == 'pa.updated' ||
+            env.type == 'connection.hello') {
+          unawaited(refresh());
+        }
+      });
+    });
     return _fetch(api);
   }
 
@@ -593,105 +602,63 @@ final paActiveSessionIdProvider = Provider<int?>((ref) {
 });
 
 class PaChatNotifier extends Notifier<List<PaChatEntry>> {
-  /// Interval between background `GET /api/v1/pa/state` polls while a first
-  /// message is actively in flight / waiting for ACK.
-  static Duration sessionPollInterval = const Duration(seconds: 1);
-
-  /// Slower backoff interval when polling in an idle state so background polls
-  /// do not churn the UI thread.
-  static Duration idleSessionPollInterval = const Duration(seconds: 5);
-  static const int maxSessionPollAttempts = 5;
-
-  Timer? _sessionPollTimer;
-  int _sessionPollAttempts = 0;
+  bool _awaitingSessionDiscovery = false;
+  Future<void>? _inFlightSync;
 
   @override
   List<PaChatEntry> build() {
     ref.watch(endpointProvider);
+    _awaitingSessionDiscovery = false;
+    _inFlightSync = null;
     ref.listen<AsyncValue<Envelope>>(eventStreamProvider, (_, ev) {
-      if (_sessionPollTimer == null) return;
-      ev.whenData((env) {
-        if (env.type == 'pa.updated' || env.type == 'session.created') {
-          final api = ref.read(apiClientProvider);
-          if (api != null) unawaited(_pollForActiveSession(api));
-        }
-      });
+      ev.whenData(_handleStreamEvent);
     });
-    ref.onDispose(_stopSessionPolling);
-    _stopSessionPolling();
     return const [];
   }
 
-  void _stopSessionPolling() {
-    _sessionPollTimer?.cancel();
-    _sessionPollTimer = null;
-    _sessionPollAttempts = 0;
+  void _handleStreamEvent(Envelope env) {
+    final api = ref.read(apiClientProvider);
+    if (api == null) return;
+    switch (env.type) {
+      case 'pa.updated':
+      case 'pa.notification':
+      case 'pa.revision':
+      case 'connection.hello':
+        unawaited(_syncActiveSessionOnce(api));
+        break;
+      case 'session.created':
+      case 'session.updated':
+      case 'message':
+        if (_awaitingSessionDiscovery &&
+            ref.read(paActiveSessionIdProvider) == null) {
+          unawaited(_syncActiveSessionOnce(api));
+        }
+        break;
+    }
   }
 
-  bool _hasInFlightSessionWork() {
-    if (state.any((entry) => entry.status == 'sending')) {
-      return true;
-    }
-    final activeId = ref.read(paActiveSessionIdProvider);
-    if (activeId == null) return false;
-    final sessions = ref.read(sessionsProvider).valueOrNull;
-    if (sessions == null) return false;
-    for (final s in sessions) {
-      if (s.id == activeId && s.status == 'busy') return true;
-    }
-    return false;
-  }
-
-  Duration _nextPollDelay() {
-    // Preserve fast sub-second intervals configured by unit tests.
-    if (sessionPollInterval < const Duration(seconds: 1)) {
-      return sessionPollInterval;
-    }
-    if (_sessionPollAttempts == 0 || _hasInFlightSessionWork()) {
-      return sessionPollInterval;
-    }
-    return idleSessionPollInterval;
-  }
-
-  void _scheduleNextPoll(ApiClient api) {
-    _sessionPollTimer?.cancel();
-    _sessionPollTimer = Timer(_nextPollDelay(), () {
-      unawaited(_pollForActiveSession(api));
-    });
-  }
-
-  void _startSessionPolling(ApiClient api) {
-    _stopSessionPolling();
-    _scheduleNextPoll(api);
-  }
-
-  Future<void> _pollForActiveSession(ApiClient api) async {
-    if (!identical(ref.read(apiClientProvider), api)) {
-      _stopSessionPolling();
-      return;
-    }
-    if (ref.read(paActiveSessionIdProvider) != null) {
-      _stopSessionPolling();
-      return;
-    }
-    _sessionPollAttempts++;
-    try {
-      await ref.read(paStateProvider.notifier).refresh();
-      final discovered =
-          ref.read(paStateProvider).valueOrNull?.data?.activeSessionId;
-      if (discovered != null) {
-        ref.read(paDiscoveredSessionIdProvider.notifier).state = discovered;
-        _stopSessionPolling();
-        return;
+  Future<void> _syncActiveSessionOnce(ApiClient api) {
+    if (_inFlightSync != null) return _inFlightSync!;
+    final pending = () async {
+      if (!identical(ref.read(apiClientProvider), api)) return;
+      try {
+        await ref.read(paStateProvider.notifier).refresh();
+        final discovered =
+            ref.read(paStateProvider).valueOrNull?.data?.activeSessionId;
+        if (discovered != null) {
+          _awaitingSessionDiscovery = false;
+          ref.read(paDiscoveredSessionIdProvider.notifier).state = discovered;
+        }
+      } catch (_) {
+        // Transient stream sync errors should not disrupt the chat UI.
       }
-    } catch (_) {
-      // Transient polling errors should not disrupt the chat UI.
-    }
-    if (_sessionPollAttempts >= maxSessionPollAttempts) {
-      _stopSessionPolling();
-      return;
-    }
-    _scheduleNextPoll(api);
+    }();
+    _inFlightSync = pending;
+    return pending.whenComplete(() {
+      if (identical(_inFlightSync, pending)) {
+        _inFlightSync = null;
+      }
+    });
   }
 
   Future<PaMessageReceipt?> send({
@@ -753,13 +720,14 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
             entry,
       ];
       if (receipt.sessionId != null) {
-        _stopSessionPolling();
+        _awaitingSessionDiscovery = false;
         ref.read(paDiscoveredSessionIdProvider.notifier).state =
             receipt.sessionId;
         unawaited(ref.read(paStateProvider.notifier).refresh());
       } else if (receipt.isDispatched &&
           ref.read(paActiveSessionIdProvider) == null) {
-        _startSessionPolling(api);
+        _awaitingSessionDiscovery = true;
+        unawaited(_syncActiveSessionOnce(api));
       }
       return receipt;
     } catch (error) {
@@ -782,7 +750,7 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
       throw ApiException(0, 'offline', 'No active endpoint');
     }
     final response = await api.rotatePaThread(summaryHint: summaryHint);
-    _stopSessionPolling();
+    _awaitingSessionDiscovery = false;
     state = const [];
     ref.read(paDiscoveredSessionIdProvider.notifier).state = null;
     ref.read(paStateProvider.notifier).clearActiveSessionCursor();

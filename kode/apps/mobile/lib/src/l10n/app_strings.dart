@@ -574,11 +574,21 @@ class AppStrings {
     'create_partner' => _zh ? '新建伙伴' : 'New Partner',
     'verification_dod' => _zh ? '验证规范 (DoD)' : 'Verification DoD',
     'delegation_route_revision' => _zh ? '派单路由修正' : 'Delegation Route',
+    'partner_delegation' || 'delegation_role' =>
+      _zh ? '伙伴委派更新' : 'Partner Delegation',
+    'mind_bootstrap' || 'mind_distill' =>
+      _zh ? '替身心智沉淀' : 'Alter-Ego Mind Sync',
     'evolution_revert_or_tune' => _zh ? '进化回滚/微调' : 'Evolution Tune',
     'morning_patrol' || 'daily_patrol' || 'patrol' =>
       _zh ? '巡检提案' : 'Patrol Proposal',
     _ => category,
   };
+
+  String get paDelegationAutoApplied =>
+      _zh ? '免批自动生效 · 审计记录' : 'Auto-applied · Audit record';
+  String get paDelegationBefore => _zh ? '变更前' : 'Before';
+  String get paDelegationAfter => _zh ? '变更后' : 'After';
+  String get paDelegationEmpty => _zh ? '（未配置）' : '(Not set)';
 
   String get paConflictTitle =>
       _zh ? '检测到其他设备已更新至新版本' : 'Updated to a newer version on another device';

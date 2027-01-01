@@ -17,6 +17,7 @@ import 'package:kode_mobile/src/state/pa_providers.dart';
 import 'package:kode_mobile/src/state/providers.dart';
 import 'package:kode_mobile/src/ui/glass.dart';
 import 'package:kode_mobile/src/ui/pa/pa_chat_view.dart';
+import 'package:kode_mobile/src/ui/pa/pa_memory_screen.dart';
 import 'package:kode_mobile/src/ui/sessions/session_detail_screen.dart';
 import 'package:kode_mobile/src/ui/sessions/session_relay_cards.dart';
 import 'package:kode_mobile/src/ui/theme.dart';
@@ -32,12 +33,28 @@ class _StubApi extends ApiClient {
   _StubApi() : super(_endpoint);
 
   int listSessionsCalls = 0;
+  int getPaStateCalls = 0;
+  int listPaRevisionsCalls = 0;
   List<SessionDto> sessionsResponse = const [];
+  PaStateResponse paStateResponse = _paState();
+  List<PaRevisionRecord> paRevisionsResponse = const [];
 
   @override
   Future<List<SessionDto>> listSessions() async {
     listSessionsCalls++;
     return sessionsResponse;
+  }
+
+  @override
+  Future<PaStateResponse> getPaState() async {
+    getPaStateCalls++;
+    return paStateResponse;
+  }
+
+  @override
+  Future<List<PaRevisionRecord>> listPaRevisions() async {
+    listPaRevisionsCalls++;
+    return paRevisionsResponse;
   }
 
   @override
@@ -789,6 +806,277 @@ void main() {
             });
           }
         }
+      },
+    );
+  });
+
+  group('Wave 3: PA zero-polling WS subscriptions & delegation audit UI', () {
+    test(
+      'PaChatNotifier and PaRevisionsNotifier run zero periodic timers and refresh on WS events',
+      () async {
+        final api = _StubApi()
+          ..paStateResponse = _paState(pendingProposalsCount: 0)
+          ..paRevisionsResponse = [
+            PaRevisionRecord.fromJson({
+              'revision_id': 'rev-1',
+              'kind': 'partner_delegation',
+              'scope_key': 'bot:builder',
+              'version': 1,
+              'lifecycle': 'validated',
+              'target_bot_name': 'kode builder',
+              'prior_value': {'role': '仅做代码审查'},
+              'payload': {'role': '全权负责 Flutter 移动端修复与构建'},
+            }),
+          ];
+        final events = StreamController<Envelope>.broadcast();
+        final container = ProviderContainer(
+          overrides: [
+            endpointProvider.overrideWith((ref) => _endpoint),
+            apiClientProvider.overrideWithValue(api),
+            eventStreamProvider.overrideWith((ref) => events.stream),
+          ],
+        );
+        addTearDown(() async {
+          container.dispose();
+          await events.close();
+        });
+
+        await container.read(paStateProvider.future);
+        await container.read(paRevisionsProvider.future);
+        container.read(paChatProvider);
+        expect(api.getPaStateCalls, 1);
+        expect(api.listPaRevisionsCalls, 1);
+
+        // Idle wait produces zero background polling calls.
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        expect(api.getPaStateCalls, 1);
+        expect(api.listPaRevisionsCalls, 1);
+
+        // pa.revision event refreshes both revisions and PA state.
+        api.paRevisionsResponse = [
+          ...api.paRevisionsResponse,
+          PaRevisionRecord.fromJson({
+            'revision_id': 'rev-2',
+            'kind': 'mind_bootstrap',
+            'scope_key': 'pa:mind',
+            'version': 2,
+            'lifecycle': 'validated',
+            'payload': {'title': '沉淀移动端性能验收标准'},
+          }),
+        ];
+        events.add(
+          Envelope(
+            schemaVersion: 1,
+            protocolVersion: 'kode.json/v1',
+            sessionId: 0,
+            type: 'pa.revision',
+            ts: 100,
+            payload: const {},
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(api.listPaRevisionsCalls, 2);
+        expect(api.getPaStateCalls, 2);
+        expect(
+          container.read(paRevisionsProvider).valueOrNull?.data?.length,
+          2,
+        );
+
+        // pa.updated event also triggers real-time refresh.
+        events.add(
+          Envelope(
+            schemaVersion: 1,
+            protocolVersion: 'kode.json/v1',
+            sessionId: 0,
+            type: 'pa.updated',
+            ts: 101,
+            payload: const {},
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(api.listPaRevisionsCalls, 3);
+        expect(api.getPaStateCalls, 3);
+      },
+    );
+
+    test(
+      'PaRevisionRecord parses prior_value/before_snapshot and bilingual category labels',
+      () {
+        final zh = AppStrings.forLocale(const Locale('zh'));
+        const en = AppStrings.english;
+        expect(zh.paProposalCategoryLabel('partner_delegation'), '伙伴委派更新');
+        expect(en.paProposalCategoryLabel('delegation_role'), 'Partner Delegation');
+        expect(zh.paProposalCategoryLabel('mind_bootstrap'), '替身心智沉淀');
+        expect(en.paProposalCategoryLabel('mind_distill'), 'Alter-Ego Mind Sync');
+
+        final rec = PaRevisionRecord.fromJson({
+          'revision_id': 'rev-del-1',
+          'kind': 'partner_delegation',
+          'scope_key': 'bot:kode-builder',
+          'version': 4,
+          'lifecycle': 'validated',
+          'before_snapshot': {'role': '仅处理后端脚本'},
+          'payload': {
+            'title': '扩展移动端自动化验收委派',
+            'target_bot_id': 'bot_builder',
+            'target_bot_name': 'kode builder',
+            'role': '负责移动端修复、真渲染验收与真机构建',
+          },
+        });
+        expect(rec.isPartnerDelegation, isTrue);
+        expect(rec.targetBotId, 'bot_builder');
+        expect(rec.targetBotName, 'kode builder');
+        expect(rec.priorValue?['role'], '仅处理后端脚本');
+      },
+    );
+
+    testWidgets(
+      'PaRevisionCard renders partner_delegation before/after audit diff, supports revert, and exports 390x844 @2x dark render',
+      (tester) async {
+        const outDir = String.fromEnvironment('KODE_RENDER_OUT');
+        const fontPath = String.fromEnvironment('GLASS_FONT_PATH');
+        const iconFontPath = String.fromEnvironment('GLASS_ICON_FONT_PATH');
+
+        if (outDir.isNotEmpty && fontPath.isNotEmpty) {
+          await tester.runAsync(() async {
+            await Directory(outDir).create(recursive: true);
+            final fontBytes = ByteData.sublistView(
+              await File(fontPath).readAsBytes(),
+            );
+            for (final family in [
+              'Roboto',
+              'Ahem',
+              '.SF Pro Text',
+              '.SF Pro Display',
+              'Menlo',
+            ]) {
+              await (FontLoader(
+                family,
+              )..addFont(Future.value(fontBytes))).load();
+            }
+            if (iconFontPath.isNotEmpty) {
+              final iconBytes = ByteData.sublistView(
+                await File(iconFontPath).readAsBytes(),
+              );
+              await (FontLoader(
+                'MaterialIcons',
+              )..addFont(Future.value(iconBytes))).load();
+            }
+          });
+        }
+
+        tester.view.physicalSize = const Size(780, 1688);
+        tester.view.devicePixelRatio = 2.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        var revertedId = '';
+        final delegationRevision = PaRevisionRecord.fromJson({
+          'revision_id': 'rev-del-9',
+          'kind': 'partner_delegation',
+          'scope_key': 'bot:kode-builder',
+          'version': 5,
+          'lifecycle': 'validated',
+          'target_bot_name': 'kode builder',
+          'prior_value': {
+            'role': '仅负责桌面端桥接与单测修复',
+            'scope': 'kode/crates',
+          },
+          'payload': {
+            'title': '委派移动端体验修复与 2x 真渲染验收',
+            'role': '负责移动端 Flutter 修复、事件流订阅与 390×844 验收',
+            'scope': 'kode/apps/mobile',
+          },
+        });
+        final mindRevision = PaRevisionRecord.fromJson({
+          'revision_id': 'rev-mind-3',
+          'kind': 'mind_bootstrap',
+          'scope_key': 'pa:mind',
+          'version': 2,
+          'lifecycle': 'validated',
+          'payload': {
+            'title': '沉淀「零轮询事件流 + 移动端零卡顿」工程标准',
+          },
+        });
+
+        final boundaryKey = GlobalKey();
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: boundaryKey,
+            child: MaterialApp(
+              debugShowCheckedModeBanner: false,
+              theme: KillLaTheme.dark(),
+              locale: const Locale('zh'),
+              supportedLocales: const [Locale('zh'), Locale('en')],
+              localizationsDelegates: GlobalMaterialLocalizations.delegates,
+              home: GlassScaffold(
+                body: SafeArea(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'PA 进化与委派审计 · 修订记录',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        PaRevisionCard(
+                          revision: delegationRevision,
+                          reverting: false,
+                          onRevert: () => revertedId = delegationRevision.revisionId,
+                        ),
+                        const SizedBox(height: 12),
+                        PaRevisionCard(
+                          revision: mindRevision,
+                          reverting: false,
+                          onRevert: () => revertedId = mindRevision.revisionId,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.textContaining('伙伴委派更新'), findsOneWidget);
+        expect(find.textContaining('替身心智沉淀'), findsOneWidget);
+        expect(find.text('kode builder'), findsOneWidget);
+        expect(find.text('免批自动生效 · 审计记录'), findsOneWidget);
+        expect(find.text('变更前'), findsOneWidget);
+        expect(find.text('变更后'), findsOneWidget);
+        expect(find.textContaining('仅负责桌面端桥接与单测修复'), findsOneWidget);
+        expect(find.textContaining('负责移动端 Flutter 修复'), findsOneWidget);
+
+        if (outDir.isNotEmpty) {
+          await tester.runAsync(() async {
+            final boundary =
+                boundaryKey.currentContext!.findRenderObject()!
+                    as RenderRepaintBoundary;
+            final image = await boundary.toImage(pixelRatio: 2.0);
+            final data = await image.toByteData(
+              format: ui.ImageByteFormat.png,
+            );
+            await File(
+              '$outDir/03-pa-delegation-revision-dark.png',
+            ).writeAsBytes(data!.buffer.asUint8List());
+            image.dispose();
+          });
+        }
+
+        // Verify one-click revert works.
+        await tester.tap(find.byKey(const ValueKey('pa-revision-revert-rev-del-9')));
+        await tester.pump();
+        expect(revertedId, 'rev-del-9');
       },
     );
   });

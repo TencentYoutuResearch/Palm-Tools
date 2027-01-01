@@ -1770,12 +1770,8 @@ void main() {
   );
 
   testWidgets(
-    'PA Chat stores preferred model before session creation and polls pa/state when first ACK omits session_id',
+    'PA Chat stores preferred model before session creation and syncs pa/state without periodic polling when first ACK omits session_id',
     (tester) async {
-      final originalPoll = PaChatNotifier.sessionPollInterval;
-      PaChatNotifier.sessionPollInterval = const Duration(milliseconds: 50);
-      addTearDown(() => PaChatNotifier.sessionPollInterval = originalPoll);
-
       final api = _FakePaApi()
         ..omitSessionIdOnSend = true
         ..delayedCursorOnStatePoll = '77'

@@ -1414,6 +1414,27 @@ class _DodRuleEditorSheetState extends State<_DodRuleEditorSheet> {
   }
 }
 
+/// Exposed for widget tests and 2x visual verification.
+class PaRevisionCard extends StatelessWidget {
+  const PaRevisionCard({
+    super.key,
+    required this.revision,
+    required this.reverting,
+    required this.onRevert,
+  });
+
+  final PaRevisionRecord revision;
+  final bool reverting;
+  final VoidCallback onRevert;
+
+  @override
+  Widget build(BuildContext context) => _PaRevisionCard(
+    revision: revision,
+    reverting: reverting,
+    onRevert: onRevert,
+  );
+}
+
 class _PaRevisionCard extends StatelessWidget {
   const _PaRevisionCard({
     required this.revision,
@@ -1437,6 +1458,58 @@ class _PaRevisionCard extends StatelessWidget {
       return '${(value / 1000).toStringAsFixed(1)}k';
     }
     return '${value.round()}';
+  }
+
+  String _summarizeDelegationMap(Map<String, dynamic>? map, AppStrings s) {
+    if (map == null || map.isEmpty) return s.paDelegationEmpty;
+    const preferredKeys = [
+      'role',
+      'responsibility',
+      'delegation_role',
+      'scope',
+      'domains',
+      'summary',
+      'mode',
+      'rules',
+      'model',
+      'backend_key',
+    ];
+    final parts = <String>[];
+    for (final key in preferredKeys) {
+      final raw = map[key];
+      if (raw == null) continue;
+      if (raw is String && raw.trim().isNotEmpty) {
+        parts.add(raw.trim());
+      } else if (raw is List && raw.isNotEmpty) {
+        final joined = raw
+            .map((e) => '$e'.trim())
+            .where((e) => e.isNotEmpty)
+            .take(3)
+            .join(' · ');
+        if (joined.isNotEmpty) parts.add(joined);
+      }
+      if (parts.length >= 2) break;
+    }
+    if (parts.isEmpty) {
+      for (final entry in map.entries) {
+        if (const {
+          'title',
+          'bot_id',
+          'bot_name',
+          'target_bot_id',
+          'target_bot_name',
+          'partner_name',
+        }.contains(entry.key)) {
+          continue;
+        }
+        final value = '${entry.value}'.trim();
+        if (value.isNotEmpty && value != 'null') {
+          parts.add('${entry.key}: $value');
+          if (parts.length >= 2) break;
+        }
+      }
+    }
+    return parts.isEmpty ? s.paDelegationEmpty : parts.join(' · ');
   }
 
   @override
@@ -1533,6 +1606,142 @@ class _PaRevisionCard extends StatelessWidget {
               'SHA-256 · ${hash.substring(0, hash.length.clamp(0, 12))}',
               style: Theme.of(context).textTheme.bodySmall,
             ),
+          if (revision.isPartnerDelegation) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                if ((revision.targetBotName ?? revision.targetBotId)
+                    case final String partnerLabel
+                    when partnerLabel.isNotEmpty) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.primary.withValues(
+                        alpha: dark ? .18 : .10,
+                      ),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: colors.primary.withValues(
+                          alpha: dark ? .35 : .22,
+                        ),
+                        width: .6,
+                      ),
+                    ),
+                    child: Text(
+                      partnerLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: colors.primary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: Text(
+                    s.paDelegationAutoApplied,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+              decoration: BoxDecoration(
+                color: dark
+                    ? Colors.white.withValues(alpha: .035)
+                    : colors.onSurface.withValues(alpha: .03),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: dark
+                      ? Colors.white.withValues(alpha: .06)
+                      : colors.onSurface.withValues(alpha: .06),
+                  width: .6,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        s.paDelegationBefore,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _summarizeDelegationMap(revision.priorValue, s),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: colors.onSurfaceVariant,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 5),
+                    child: Divider(
+                      height: 1,
+                      thickness: .6,
+                      color: dark
+                          ? Colors.white.withValues(alpha: .06)
+                          : colors.onSurface.withValues(alpha: .06),
+                    ),
+                  ),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        s.paDelegationAfter,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: colors.primary,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _summarizeDelegationMap(revision.payload, s),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: colors.onSurface,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (hasMetrics) ...[
             const SizedBox(height: 9),
             Container(
