@@ -362,8 +362,8 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.doesNotMatch(css, /:has\([^)]*\[data-kode-scene-motion\]/, 'eliminates top-level ancestor :has(...[data-kode-scene-motion]) selectors in favor of O(1) body[data-kode-scene-motion]')
   assert.doesNotMatch(stylesSource, /kode-viewarea-bottom-mask-scroll|animation-timeline:\s*scroll\([^)]*\)[\s\S]{0,400}?mask-position|mask-position[\s\S]{0,400}?animation-timeline:\s*scroll/, 'eliminates main-thread scroll-timeline mask-position chase on .viewArea')
   assert.doesNotMatch(css, /:where\([^)]*\)\s*>\s*:where\(\[data-composer-seat\]\)/, 'eliminates redundant 0-specificity :where(...) > :where([data-composer-seat]) rule')
-  assert.match(css, /\[data-conversation-content\]\[data-kode-scene\]\[data-kode-scene-motion\]:not\(\[data-content-phase="hero"\]\):not\(\[data-content-phase="settling"\]\) \[data-conversation-scroll\]:not\(:has\(\[data-conversation-composer-overlay\]\)\):not\(:has\(\.kode-bot-settings-view\)\) > \[data-composer-seat\]::before\{[^}]*inset:-16px 0 0;[^}]*z-index:-1;[^}]*96%,transparent\) 16px,color-mix\(in srgb,var\(--kode-scene-base,var\(--dsw-alias-bg-base\)\) 99%,transparent\) 20px,var\(--kode-scene-base,var\(--dsw-alias-bg-base\)\) 24px/, 'motion scenes use compositor-pinned sticky [data-composer-seat]::before reaching 96% at seat top (16px) and 100% solid by +8px (24px)')
-  assert.match(css, /\[data-conversation-content\]\[data-kode-scene\]:not\(\[data-kode-scene-motion\]\):not\(\[data-content-phase="hero"\]\):not\(\[data-content-phase="settling"\]\):has\(\[data-conversation-scroll\] > \[data-composer-seat\]\):not\(:has\(\[data-conversation-composer-overlay\]\)\):not\(:has\(\.kode-bot-settings-view\)\)::before\{[^}]*z-index:7;[^}]*background-image:inherit;[^}]*mask-image:linear-gradient\(to bottom,transparent 0%,transparent calc\(100% - var\(--dsh-composer-height,152px\) - 28px\),rgba\(0,0,0,\.13\) calc\(100% - var\(--dsh-composer-height,152px\) - 10px\),rgba\(0,0,0,\.62\) calc\(100% - var\(--dsh-composer-height,152px\) - 4px\),rgba\(0,0,0,\.96\) calc\(100% - var\(--dsh-composer-height,152px\)\),#000 calc\(100% - var\(--dsh-composer-height,152px\) \+ 3px\),#000 100%\);/, 'static scenes fade scrolled prose over 31px (-28px..+3px, 96% at composer top) sibling [data-conversation-content]::before veil (no Backdrop Root on scroll container or .viewArea)')
+  assert.match(css, /\[data-conversation-content\]\[data-kode-scene\]\[data-kode-scene-motion\]:not\(\[data-content-phase="hero"\]\):not\(\[data-content-phase="settling"\]\) \[data-conversation-scroll\]:not\(:has\(\[data-conversation-composer-overlay\]\)\):not\(:has\(\.kode-bot-settings-view\)\) > \[data-composer-seat\]::before\{[^}]*inset:-16px 0 0;[^}]*z-index:-1;[^}]*97%,transparent\) 16px,color-mix\(in srgb,var\(--kode-scene-base,var\(--dsw-alias-bg-base\)\) 99%,transparent\) 20px,var\(--kode-scene-base,var\(--dsw-alias-bg-base\)\) 24px/, 'motion scenes use compositor-pinned sticky [data-composer-seat]::before reaching 97% at seat top (16px) and 100% solid by +8px (24px)')
+  assert.match(css, /\[data-conversation-content\]\[data-kode-scene\]:not\(\[data-kode-scene-motion\]\):not\(\[data-content-phase="hero"\]\):not\(\[data-content-phase="settling"\]\):has\(\[data-conversation-scroll\] > \[data-composer-seat\]\):not\(:has\(\[data-conversation-composer-overlay\]\)\):not\(:has\(\.kode-bot-settings-view\)\)::before\{[^}]*z-index:7;[^}]*background-image:inherit;[^}]*mask-image:linear-gradient\(to bottom,transparent 0%,transparent calc\(100% - var\(--dsh-composer-height,152px\) - 9px\),rgba\(0,0,0,\.52\) calc\(100% - var\(--dsh-composer-height,152px\) - 5px\),rgba\(0,0,0,\.97\) calc\(100% - var\(--dsh-composer-height,152px\)\),#000 calc\(100% - var\(--dsh-composer-height,152px\) \+ 3px\),#000 100%\);/, 'static scenes fade scrolled prose tightly right before composer top (-9px..+3px, 97% at composer top) so final message 10px above seat stays 100% unclipped')
   assert.match(stylesSource, /\[data-phase="active"\] \[data-conversation-content\]\[data-kode-scene\] \[data-composer-seat\][\s\S]*?background:linear-gradient\(180deg,color-mix\(in srgb,var\(--kode-scene-base,var\(--dsw-alias-bg-base\)\) 0%,transparent\) 0px,/, 'restores soft translucent top-to-bottom fade band on active [data-composer-seat] across light & dark themes')
   assert.doesNotMatch(stylesSource, /\[data-conversation-scroll\]\s*\{[^}]*transition:padding-inline-start 220ms/, 'removes 220ms layout transition on [data-conversation-scroll] to prevent per-frame full-tree reflow')
   assert.doesNotMatch(stylesSource, /\[data-global-panel\]\s*\{[^}]*transition:padding-inline-start 220ms/, 'removes 220ms layout transition on [data-global-panel] to prevent per-frame full-tree reflow')
@@ -3008,7 +3008,9 @@ test('P2 static scene regression: sibling ::before bottom 32px veil preserves li
     const botPng = await capturePngBuf()
     const lastRect = await evaluate(`document.getElementById('last-msg').getBoundingClientRect().toJSON()`)
     const lastMsgBottomPx = decodePngPixel(botPng, Math.round((lastRect.left + lastRect.right) / 2), Math.round(lastRect.bottom - 10))
+    const lastMsgRedStripePx = decodePngPixel(botPng, 493, Math.round(lastRect.bottom - 10))
     assert.ok(lastMsgBottomPx.g > 220 && lastMsgBottomPx.r < 40, `P2 static scene (scrollTop=max): final message right above [data-composer-seat] stays 100% unclipped (got ${JSON.stringify(lastMsgBottomPx)})`)
+    assert.ok(lastMsgRedStripePx.g > 220 && lastMsgRedStripePx.r < 40, `P2 static scene (scrollTop=max, Linux non-overlay scrollbar x=493 #ff0066 stripe): final message stays 100% unclipped (got ${JSON.stringify(lastMsgRedStripePx)})`)
   } finally {
     try { ws?.close() } catch {}
     await chrome.close()
@@ -3254,7 +3256,7 @@ test('composer fade & fast scroll regression: static & motion wallpapers smoothl
         const fastPng = await capturePngBuf()
 
         const aboveFadeVar = scanlineVariance(fastPng, 340, 660, meta.seatTop - 32)
-        const midFadeVar = scanlineVariance(fastPng, 340, 660, meta.seatTop - 6)
+        const midFadeVar = scanlineVariance(fastPng, 340, 660, meta.seatTop - 5)
         const cardEdge0 = scanlineStats(fastPng, 340, 660, meta.cardTop + 0)
         const cardEdge4 = scanlineStats(fastPng, 340, 660, meta.cardTop + 4)
         const cardEdge8 = scanlineStats(fastPng, 340, 660, meta.cardTop + 8)
@@ -3264,7 +3266,7 @@ test('composer fade & fast scroll regression: static & motion wallpapers smoothl
         for (const [dy, stat, blankStat] of [[0, cardEdge0, blankAt(0)], [4, cardEdge4, blankAt(4)], [8, cardEdge8, blankAt(8)], [44, cardMid44, blankCard44]]) {
           const residualPeak = +(stat.peakDelta - blankStat.peakDelta).toFixed(2)
           assert.ok(
-            stat.peakDelta <= 8 && residualPeak <= 8 && stat.variance <= 12 && Math.abs(stat.variance - blankStat.variance) <= 12,
+            stat.peakDelta <= 6 && residualPeak <= 6 && stat.variance <= 10 && Math.abs(stat.variance - blankStat.variance) <= 10,
             `${tag}: zero prose ghosting at cardTop+${dy}px (peakDelta=${stat.peakDelta}, blankPeak=${blankStat.peakDelta}, var=${stat.variance})`,
           )
         }
