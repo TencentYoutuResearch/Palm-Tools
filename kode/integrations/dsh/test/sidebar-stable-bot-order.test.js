@@ -88,7 +88,7 @@ function sidebarScope({ initialBots = [], catalogById = {}, statuses = new Map()
       sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: currentCatalog }) } },
     },
     BotAvatar: 'avatar', PendingBadge: 'pending', pendingBadges: { approval: { title: '待审批' } },
-    SettingsTitle: 'settings-title', IconFolderCloseRegular: 'folder',
+    Switch: 'Switch', SettingsTitle: 'settings-title', IconFolderCloseRegular: 'folder',
     IconSettingsOutlineRegular: 'settings', IconChevronDownOutlineRegular: 'chevron', IconPlusOutlineRegular: 'plus',
     IconWarningOutlineRegular: 'warning',
     companionIcon: () => 'heart', openBotStart() {}, openBotsPage() {}, openBotSettings() {},
@@ -366,11 +366,11 @@ test('personalization auto-sort switch defaults to true, switches all three layo
 
   const getAutoSortSwitch = () => {
     const tree = env.scope.SidebarLayoutSettingsBody()
-    const rows = nodes(tree).filter(n => n.type === 'label' && n.props?.className === 'kode-integration-row')
+    const rows = nodes(tree).filter(n => String(n.props?.className ?? '').includes('kode-integration-row'))
     const targetRow = rows.find(row => JSON.stringify(row).includes('伙伴按状态自动排序'))
     assert.ok(targetRow, 'SidebarLayoutSettingsBody renders 伙伴按状态自动排序 row')
     assert.match(JSON.stringify(targetRow), /开启后，未置顶伙伴按已完成\/未读、审批中、运行中与最新活动自动上浮；关闭后保持固定顺序。/)
-    return nodes(targetRow).find(n => n.type === 'input' && n.props?.role === 'switch')
+    return nodes(targetRow).find(n => n.type === 'Switch')
   }
 
   // 1. Default ON (true): pinned > done/unread > awaiting > running > idle across all three layouts
@@ -383,7 +383,7 @@ test('personalization auto-sort switch defaults to true, switches all three layo
   assert.deepEqual(dynamicOrders.compact, dynamicExpected)
 
   // 2. Toggle OFF: immediately switches all three layouts to static pinned > pinned_at > rosterIndex
-  initialSwitch.props.onChange({ target: { checked: false } })
+  initialSwitch.props.onChange(false)
   assert.equal(notifications, 1, 'toggling switch notifies reactive store immediately')
   assert.equal(env.scope.localStorage.getItem('kode.dsh.botsAutoSort'), '0')
   assert.equal(getAutoSortSwitch().props.checked, false)
@@ -411,7 +411,7 @@ test('personalization auto-sort switch defaults to true, switches all three layo
   assert.deepEqual(afterPinOff.compact, expectedAfterPinOff)
 
   // 4. Toggle back ON: immediately restores dynamic priority sorting across all three layouts
-  getAutoSortSwitch().props.onChange({ target: { checked: true } })
+  getAutoSortSwitch().props.onChange(true)
   assert.equal(notifications, 2)
   assert.equal(env.scope.localStorage.getItem('kode.dsh.botsAutoSort'), '1')
   assert.equal(getAutoSortSwitch().props.checked, true)

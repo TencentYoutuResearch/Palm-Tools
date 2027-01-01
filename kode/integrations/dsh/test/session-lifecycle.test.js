@@ -119,7 +119,7 @@ const settingsFile = await readFile(new URL('../src/agent-client/host-settings.j
 const settingsSection = settingsFile.slice(settingsFile.indexOf('  // Mirrors kode-bridge'), settingsFile.indexOf('  function SessionBehaviorSettings'))
 const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() })
 const settingsScope = vm.createContext({
-  React: { Fragment: 'fragment' }, useState: initial => [initial, () => {}], h, Button: 'button',
+  React: { Fragment: 'fragment' }, useState: initial => [initial, () => {}], h, Button: 'button', Switch: 'Switch',
   kodeT: (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, name) => name in params ? String(params[name]) : m) : key,
 })
 vm.runInContext(`${settingsSection}\nglobalThis.__settings = { SESSION_LIFECYCLE_FIELDS, lifecycleNumber, SessionLifecycleSettings }`, settingsScope)
@@ -130,17 +130,18 @@ test('general settings edit all five lifecycle fields with bounded defaults', ()
   const calls = []
   const update = body => { calls.push(body); return Promise.resolve({}) }
   const nodes = visit(SessionLifecycleSettings({ data: { settings: { session_lifecycle_enabled: false } }, busy: false, update }))
+  const lifecycleSwitch = nodes.find(item => item.type === 'Switch')
+  assert.ok(lifecycleSwitch, 'renders DSH Switch for session_lifecycle_enabled')
+  assert.equal(lifecycleSwitch.props.checked, false)
+  lifecycleSwitch.props.onChange(true)
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ action: 'configure', settings: { session_lifecycle_enabled: true } }])
   const inputs = nodes.filter(item => item.type === 'input')
   assert.deepEqual(inputs.map(input => [input.props.type, input.props.value, input.props.min, input.props.max]), [
-    ['checkbox', undefined, undefined, undefined],
     ['number', 1440, 1, 10080],
     ['number', 30, 1, 3650],
     ['number', 10, 1, 64],
     ['number', 7, 1, 3650],
   ])
-  assert.equal(inputs[0].props.checked, false)
-  inputs[0].props.onChange({ target: { checked: true } })
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ action: 'configure', settings: { session_lifecycle_enabled: true } }])
   const fields = Array.from(SESSION_LIFECYCLE_FIELDS, field => field.key)
   assert.deepEqual(fields, ['session_idle_minutes', 'session_archive_retention_days', 'session_max_children', 'session_recent_days'])
   for (const field of SESSION_LIFECYCLE_FIELDS) {
