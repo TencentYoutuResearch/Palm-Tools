@@ -348,6 +348,8 @@
     const commitLimitRef = useRef(COMMIT_PAGE_SIZE)
     const requestSeqRef = useRef(0)
     const alive = useRef(true)
+    const paneRef = useRef(null)
+    const isVisibleRef = useRef(true)
 
     const refresh = useCallback(async ({ silent = false, limit } = {}) => {
       if (!sessionId) return
@@ -396,15 +398,36 @@
     }, [sessionId, host, loadingMore, loading])
 
     useEffect(() => {
+      const node = paneRef.current
+      if (!node || typeof IntersectionObserver !== 'function') {
+        isVisibleRef.current = true
+        return
+      }
+      let wasVisible = isVisibleRef.current
+      const observer = new IntersectionObserver(entries => {
+        const entry = entries[entries.length - 1]
+        if (!entry) return
+        const nextVisible = Boolean(entry.isIntersecting && (entry.intersectionRatio === undefined || entry.intersectionRatio > 0))
+        isVisibleRef.current = nextVisible
+        if (!wasVisible && nextVisible && document.visibilityState !== 'hidden') {
+          void refresh({ silent: true })
+        }
+        wasVisible = nextVisible
+      })
+      observer.observe(node)
+      return () => { observer.disconnect() }
+    }, [refresh])
+
+    useEffect(() => {
       alive.current = true
       commitLimitRef.current = COMMIT_PAGE_SIZE
       setLoadingMore(false); setMoreError('')
       setSelection(null); setDiffState(null); setCommitDetails({}); setExpandedKey('working')
       void refresh({ limit: COMMIT_PAGE_SIZE })
-      const onFocus = () => { if (document.visibilityState !== 'hidden') void refresh({ silent: true }) }
+      const onFocus = () => { if (document.visibilityState !== 'hidden' && isVisibleRef.current) void refresh({ silent: true }) }
       window.addEventListener('focus', onFocus)
       document.addEventListener('visibilitychange', onFocus)
-      const timer = setInterval(() => { if (document.visibilityState !== 'hidden') void refresh({ silent: true }) }, 12_000)
+      const timer = setInterval(() => { if (document.visibilityState !== 'hidden' && isVisibleRef.current) void refresh({ silent: true }) }, 12_000)
       return () => {
         alive.current = false
         clearInterval(timer)
@@ -563,7 +586,7 @@
 
     if (!sessionId) return h('div', { className: 'kode-git-pane' }, h('p', { className: 'kode-secondary kode-git-empty' }, '请先打开一个会话。'))
 
-    return h('div', { className: 'kode-git-pane' },
+    return h('div', { className: 'kode-git-pane', ref: paneRef },
       h('header', { className: 'kode-git-header' },
         h('div', { className: 'kode-git-branch-row' },
           h(IconBranchOutlineRegular, { size: 14, 'aria-hidden': true }),

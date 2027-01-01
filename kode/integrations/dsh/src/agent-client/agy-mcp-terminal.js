@@ -4,7 +4,7 @@
     const [error, setError] = useState(''), [ready, setReady] = useState(false), [ended, setEnded] = useState(false)
     useEffect(() => {
       const stop = new AbortController(), key = { terminalId: id }
-      let term, timer, observer, input, closed = false, writes = Promise.resolve()
+      let term, timer, observer, input, resizeRaf = 0, resizeDebounce = 0, closed = false, writes = Promise.resolve()
       const asset = kind => {
         const path = `/api/kode/agent-hub?terminal_asset=${kind}`
         return transport ? transport.path(path, host) : path
@@ -18,18 +18,31 @@
       css.rel = 'stylesheet'; css.href = asset('css'); document.head.append(css)
       const call = (action, fields = {}) => hubCall({ action, ...key, ...fields }, host, undefined, stop.signal)
       const release = () => hubCall({ action: 'mcp-terminal-close', ...key }, host).catch(() => {})
+      const cancelPendingResize = () => {
+        if (resizeRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(resizeRaf)
+        resizeRaf = 0
+        clearTimeout(resizeDebounce)
+        resizeDebounce = 0
+      }
       const fail = err => {
         if (stop.signal.aborted) return
-        closed = true; stop.abort(); clearTimeout(timer)
+        closed = true; stop.abort(); clearTimeout(timer); cancelPendingResize()
         setError(err.message || '无法连接授权终端。')
         void release()
+      }
+      const readTermTheme = () => {
+        const dark = document.body?.hasAttribute?.('data-ds-dark-theme')
+        const style = element.current && typeof getComputedStyle === 'function' ? getComputedStyle(element.current) : null
+        const background = style?.getPropertyValue?.('--kode-term-bg')?.trim() || (dark ? '#0e121b' : '#f6f8fc')
+        const foreground = style?.getPropertyValue?.('--kode-term-fg')?.trim() || (dark ? '#e2e8f0' : '#1e293b')
+        return { background, foreground, cursor: foreground }
       }
       const load = async () => {
         const [{ Terminal }, { FitAddon }] = await Promise.all([import(asset('js')), import(asset('fit')), styles])
         if (stop.signal.aborted || !element.current) return
         term = new Terminal({
           cols: 90, rows: 24, fontSize: 13, scrollback: 150, cursorBlink: true,
-          theme: { background: '#14161b', foreground: '#e6e7ed' },
+          theme: readTermTheme(),
           linkHandler: { activate(_event, href) {
             try {
               const url = new URL(href)
@@ -51,18 +64,34 @@
           if (closed || stop.signal.aborted) return
           writes = writes.then(() => stop.signal.aborted ? undefined : call('mcp-terminal-write', { text })).catch(fail)
         })
-        const resize = () => {
+        let sentCols = term.cols, sentRows = term.rows
+        const applyFit = () => {
+          resizeRaf = 0
           if (closed || stop.signal.aborted) return
           const size = fit.proposeDimensions()
           if (!size) return
           const cols = Math.max(20, Math.min(250, size.cols)), rows = Math.max(8, Math.min(80, size.rows))
-          if (cols === term.cols && rows === term.rows) return
-          term.resize(cols, rows)
-          void call('mcp-terminal-resize', { cols, rows }).catch(fail)
+          if (cols !== term.cols || rows !== term.rows) term.resize(cols, rows)
+          clearTimeout(resizeDebounce)
+          if (cols === sentCols && rows === sentRows) { resizeDebounce = 0; return }
+          // subsecond-timer: event debounce - coalesce xterm ResizeObserver bursts before sending mcp-terminal-resize
+          resizeDebounce = setTimeout(() => {
+            resizeDebounce = 0
+            if (closed || stop.signal.aborted) return
+            if (cols === sentCols && rows === sentRows) return
+            sentCols = cols; sentRows = rows
+            void call('mcp-terminal-resize', { cols, rows }).catch(fail)
+          }, 100)
         }
-        resize()
+        const scheduleResize = () => {
+          if (closed || stop.signal.aborted) return
+          if (typeof requestAnimationFrame !== 'function') { applyFit(); return }
+          if (resizeRaf) return
+          resizeRaf = requestAnimationFrame(applyFit)
+        }
+        applyFit()
         if (typeof ResizeObserver !== 'undefined') {
-          observer = new ResizeObserver(resize)
+          observer = new ResizeObserver(scheduleResize)
           observer.observe(element.current)
         }
         let offset = 0
@@ -80,7 +109,7 @@
       }
       void load().catch(fail)
       return () => {
-        stop.abort(); clearTimeout(timer); observer?.disconnect(); input?.dispose(); term?.dispose(); css.remove()
+        stop.abort(); clearTimeout(timer); cancelPendingResize(); observer?.disconnect(); input?.dispose(); term?.dispose(); css.remove()
         void release()
       }
     }, [host, id])
