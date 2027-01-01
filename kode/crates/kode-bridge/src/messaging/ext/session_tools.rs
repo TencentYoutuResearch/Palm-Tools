@@ -1328,15 +1328,7 @@ pub(super) async fn call(
             result
         }
         "kode_sessions_create" => {
-            let hub = hub.clone();
-            let ctx = bridge_ctx.clone();
-            let caller = caller.clone();
-            let bot = bot.clone();
-            let policy_ceiling = policy_ceiling.clone();
-            tokio::spawn(async move {
-                exec_sessions_create_inner(&hub, &ctx, &caller, bot.as_ref(), &args, policy_ceiling.as_deref(), false, None, true)
-                    .await.map(with_task_short_id)
-            }).await.map_err(anyhow::Error::from)??
+            exec_sessions_create_spawned(&hub, &bridge_ctx, &caller, bot.as_ref(), args, policy_ceiling.as_deref()).await?
         }
         "kode_sessions_link" => exec_sessions_link(&hub, &caller, &args)?,
         "kode_worktrees_list" => exec_worktrees_list(&hub, &caller, &args).await?,

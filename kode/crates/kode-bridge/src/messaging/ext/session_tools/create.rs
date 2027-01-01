@@ -24,6 +24,25 @@ pub(in crate::messaging::ext) async fn exec_sessions_create(
     Ok(with_task_short_id(result))
 }
 
+pub(super) async fn exec_sessions_create_spawned(
+    hub: &Arc<Hub>,
+    bridge_ctx: &Arc<crate::Ctx>,
+    caller: &CallerCtx,
+    bot: Option<&bots::Bot>,
+    args: Value,
+    policy_ceiling: Option<&str>,
+) -> Result<Value> {
+    let hub = hub.clone();
+    let ctx = bridge_ctx.clone();
+    let caller = caller.clone();
+    let bot = bot.cloned();
+    let policy_ceiling = policy_ceiling.map(str::to_owned);
+    tokio::spawn(async move {
+        exec_sessions_create_inner(&hub, &ctx, &caller, bot.as_ref(), &args, policy_ceiling.as_deref(), false, None, true)
+            .await.map(with_task_short_id)
+    }).await.map_err(anyhow::Error::from)?
+}
+
 pub(super) fn with_task_short_id(mut result: Value) -> Value {
     if let Some(id) = result["task_id"].as_str() {
         result["short_id"] = json!(tasks::short_id(id));
