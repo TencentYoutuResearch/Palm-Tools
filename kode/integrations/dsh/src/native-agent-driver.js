@@ -13,6 +13,7 @@ import { runHumanShell } from './native-shell.js'
 import { fastPreference, fastServiceTier } from './model-fast.js'
 import { modelConfigPreference } from './model-config.js'
 import { modelSwitch } from './model-switch.js'
+import { queueOrigin } from './queue-steering.js'
 import { AcpTurnCancelledError } from './acp-session.js'
 import { historyEditSurface, historyEditTarget } from './history-edit.js'
 
@@ -105,6 +106,7 @@ export class NativeAgentDriver {
   followup(message) { this.send(message, 'next-turn', true) }
   canSteerRelay() {
     if (this.status !== 'running' || this.disposed || this.abort?.signal.aborted || !this.runtime.adapter.supportsSteering?.(this)) return false
+    if (this.inbox.nextTurn.some(row => queueOrigin(row) === 'user')) return false
     // Match the SessionController's check for pending human input. A relay
     // never answers one, and ACP cancel/resume would dismiss the live request.
     const pending = this.ctx.get?.('typertGateway')?.getPendingRemoteEvents?.() ?? []
