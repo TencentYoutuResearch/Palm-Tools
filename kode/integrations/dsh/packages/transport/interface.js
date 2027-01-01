@@ -6,6 +6,7 @@ export function installInterfacePreferences(ctx, env = globalThis, options = {})
   const metrics = ['tokens', 'tokens_cost', 'cost', 'none']
   const quotaModes = ['auto', 'custom']
   const backgroundModes = ['off', 'still', 'motion']
+  const readingMasks = ['airy', 'balanced', 'comfort']
   const validIds = value => Array.isArray(value) && value.every(id => typeof id === 'string')
   const canonicalId = id => {
     const key = String(id ?? '').trim().toLowerCase()
@@ -45,6 +46,7 @@ export function installInterfacePreferences(ctx, env = globalThis, options = {})
     included: validIds,
     quotaRings: validQuotaRings,
     avatarBackground: value => backgroundModes.includes(value),
+    readingMask: value => readingMasks.includes(value),
   }
   const normalize = value => {
     const result = {
@@ -58,6 +60,7 @@ export function installInterfacePreferences(ctx, env = globalThis, options = {})
     if (validIds(value?.included)) result.included = normalizeIds(value.included)
     if (validQuotaRings(value?.quotaRings)) result.quotaRings = normalizeQuotaRings(value.quotaRings)
     if (backgroundModes.includes(value?.avatarBackground)) result.avatarBackground = value.avatarBackground
+    if (readingMasks.includes(value?.readingMask)) result.readingMask = value.readingMask
     return result
   }
   const sameArray = (a, b) => a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => item === b[index]))
@@ -66,6 +69,7 @@ export function installInterfacePreferences(ctx, env = globalThis, options = {})
     && sameArray(a.excluded, b.excluded) && sameArray(a.included, b.included)
     && sameQuotaRings(a.quotaRings, b.quotaRings)
     && a.avatarBackground === b.avatarBackground
+    && a.readingMask === b.readingMask
   const read = () => {
     try { return normalize(JSON.parse(env.localStorage?.getItem(key) ?? '{}')) }
     catch { return { tokenIsland: true, tokenPeriod: 'today' } }

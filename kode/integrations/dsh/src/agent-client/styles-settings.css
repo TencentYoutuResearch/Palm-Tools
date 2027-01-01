@@ -1199,6 +1199,8 @@ body[data-ds-dark-theme] .kode-bots-list.is-rail .kode-bot-rail-item[data-bot-st
 .kode-background-pref-copy{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 200px}
 .kode-background-pref-copy>strong{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary)}
 .kode-background-pref-copy>.kode-config-note{margin:0}
+.kode-reading-mask-row[data-disabled=true]{opacity:.58}
+.kode-reading-mask-row.is-compact{width:100%;padding:8px 0 2px;margin:2px 0 0;border-bottom:0;border-top:.5px solid var(--dsw-alias-border-l2)}
 .kode-avatar-rules-section{display:flex;flex-direction:column;gap:10px}
 .kode-avatar-rules-header{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:10px 14px}
 .kode-avatar-rules-heading{display:flex;align-items:flex-start;flex-wrap:wrap;gap:6px 8px;min-width:0;flex:1 1 240px}

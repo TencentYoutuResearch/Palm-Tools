@@ -60,6 +60,7 @@ const interfaceFields = {
   included: preferenceIds,
   quotaRings: validQuotaRings,
   avatarBackground: value => value === 'off' || value === 'still' || value === 'motion',
+  readingMask: value => value === 'airy' || value === 'balanced' || value === 'comfort',
 }
 const MAX_INTERFACE_PREFERENCES_BYTES = 4096
 const icons = {

@@ -2101,12 +2101,39 @@
     position: relative;
     isolation: isolate;
     --kode-scene-base: var(--pa-canvas);
-    --kode-scene-opacity: 24%;
-    --kode-scene-scrim: color-mix(in srgb, var(--kode-scene-base), transparent var(--kode-scene-opacity));
+    --kode-scene-scrim-alpha: var(--kode-reading-mask-alpha, 0.84);
+    --kode-scene-scrim: color-mix(in srgb, var(--kode-scene-base) calc(var(--kode-scene-scrim-alpha) * 100%), transparent);
     background-image: linear-gradient(var(--kode-scene-scrim), var(--kode-scene-scrim)), var(--kode-scene-image, none);
     background-size: cover;
     background-position: center;
     background-repeat: no-repeat;
+    transition: --kode-scene-scrim-alpha 320ms cubic-bezier(.22, 1, .36, 1);
+  }
+  .kode-pa-chat-panel[data-kode-scene][data-empty=true] {
+    --kode-scene-scrim-alpha: 0;
+  }
+  .kode-pa-chat-panel[data-kode-scene][data-empty=true][data-kode-scene-motion] {
+    background-image: none;
+  }
+  .kode-pa-chat-panel[data-kode-scene][data-empty=true] .kode-pa-welcome-title,
+  .kode-pa-chat-panel[data-kode-scene][data-empty=true] .kode-pa-welcome-sub {
+    text-shadow: 0 1px 12px rgba(255, 255, 255, 0.72);
+  }
+  body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene][data-empty=true] .kode-pa-welcome-title,
+  body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene][data-empty=true] .kode-pa-welcome-sub {
+    text-shadow: 0 1px 14px rgba(10, 14, 24, 0.78);
+  }
+  .kode-pa-chat-panel[data-kode-scene] .kode-pa-turn-user .kode-pa-user-bubble {
+    background: rgba(255, 255, 255, 0.66);
+    border: 1px solid var(--kode-float-border, rgba(15, 23, 42, 0.11));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.86), 0 1px 3px rgba(15, 23, 42, 0.05);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene] .kode-pa-turn-user .kode-pa-user-bubble {
+    background: rgba(20, 24, 36, 0.62);
+    border-color: var(--kode-float-border, rgba(255, 255, 255, 0.16));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 2px 6px rgba(0, 0, 0, 0.20);
   }
   .kode-pa-chat-panel[data-kode-scene] > :not(.kode-pa-scene-video) {
     position: relative;
@@ -2300,6 +2327,17 @@
       backdrop-filter: none;
       -webkit-backdrop-filter: none;
     }
+    .kode-pa-chat-panel[data-kode-scene],
+    .kode-pa-chat-panel[data-kode-scene][data-empty=true] {
+      --kode-scene-scrim-alpha: 1;
+    }
+    .kode-pa-chat-panel[data-kode-scene] .kode-pa-turn-user .kode-pa-user-bubble,
+    body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene] .kode-pa-turn-user .kode-pa-user-bubble {
+      background: var(--pa-user-bubble);
+      box-shadow: none;
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
   }
   @media (prefers-contrast: more) {
     :root, body[data-ds-dark-theme], .kode-pa-page {
@@ -2348,6 +2386,18 @@
       -webkit-backdrop-filter: none;
     }
     .kode-pa-topbar { border-bottom: 1px solid var(--pa-border); }
+    .kode-pa-chat-panel[data-kode-scene],
+    .kode-pa-chat-panel[data-kode-scene][data-empty=true] {
+      --kode-scene-scrim-alpha: 1;
+    }
+    .kode-pa-chat-panel[data-kode-scene] .kode-pa-turn-user .kode-pa-user-bubble,
+    body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene] .kode-pa-turn-user .kode-pa-user-bubble {
+      background: var(--pa-user-bubble);
+      border: 1px solid var(--pa-border);
+      box-shadow: none;
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
     .kode-pa-composer-shell, .kode-pa-mention-popover, .kode-pa-reflections, .kode-pa-suggestion-card, .kode-pa-action-card, .kode-pa-incognito-btn, .kode-pa-switch, .kode-pa-turn-user .kode-pa-user-bubble {
       border: 1px solid var(--pa-border);
     }

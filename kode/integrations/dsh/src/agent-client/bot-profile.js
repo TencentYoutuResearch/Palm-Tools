@@ -2430,6 +2430,7 @@
               h('button', { key: id, type: 'button', 'aria-pressed': mode === id, disabled: working || (id === 'motion' && !video), onClick: () => setDisplay(id) }, label))),
           selected && h(Button, { type: 'button', variant: 'outline', disabled: working, onClick: () => picker.current?.click(), title: 'H.264 MP4，最大 100 MB' }, video ? '替换视频' : '导入视频'),
           h('input', { ref: picker, type: 'file', hidden: true, accept: 'video/mp4,.mp4', onChange: importVideo })),
+        typeof ReadingMaskControl === 'function' && h(ReadingMaskControl, { backgroundMode: mode, disabled: working, compact: true }),
         h('div', { className: 'kode-avatar-grid kode-bot-avatar-grid', 'aria-label': '伙伴头像与配套背景' },
           h('button', { type: 'button', className: 'kode-avatar-choice', 'aria-pressed': !draft.avatar, disabled: working, onClick: () => choose(null) },
             h(AgentAvatar, { profile: { ...profile, avatar: null }, host: 'local', size: 36 }), h('span', { className: 'kode-avatar-caption' }, 'Agent 图标')),

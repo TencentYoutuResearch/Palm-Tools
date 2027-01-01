@@ -286,3 +286,38 @@ test('meter period persists independently of visibility and migrates old prefere
  p.external('{"tokenPeriod":"bad"}'); assert.equal(service.getSnapshot().tokenPeriod, 'today')
  p.cleanup()
 })
+
+test('readingMask round-trips through shared interface preferences and focus refresh', async t => {
+  const { backend, request, value } = await fixture(t, { presentation: { interface: { ...defaults, avatarBackground: 'still' } } })
+  const makeClient = async () => {
+    let stored = null, focusListener
+    const env = {
+      localStorage: { getItem: k => k === 'kode.interface.v1' ? stored : null, setItem: (k, v) => { if (k === 'kode.interface.v1') stored = String(v) } },
+      window: { addEventListener: (name, fn) => { if (name === 'focus') focusListener = fn }, removeEventListener: () => {} },
+      fetch: async (url, init = {}) => {
+        const res = await request(init.method || 'GET', init.body)
+        return { ok: res.status >= 200 && res.status < 300, status: res.status, json: async () => res.body }
+      },
+    }
+    const service = installInterfacePreferences({ provide() {}, effect() {} }, env, { retryDelays: [] })
+    await new Promise(resolve => setImmediate(resolve))
+    return { service, focus: () => focusListener?.(), stored: () => stored }
+  }
+  const clientA = await makeClient()
+  const clientB = await makeClient()
+  clientA.service.update({ readingMask: 'comfort' })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(clientA.service.getSnapshot().readingMask, 'comfort')
+  assert.equal(JSON.parse(clientA.stored()).readingMask, 'comfort')
+  assert.equal(value().presentation.interface.readingMask, 'comfort')
+  assert.throws(() => clientA.service.update({ readingMask: 'ultra' }), /无效/)
+  clientB.focus()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(clientB.service.getSnapshot().readingMask, 'comfort')
+  clientA.service.update({ readingMask: 'airy' })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal((await request()).body.readingMask, 'airy')
+  clientB.focus()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(clientB.service.getSnapshot().readingMask, 'airy')
+})

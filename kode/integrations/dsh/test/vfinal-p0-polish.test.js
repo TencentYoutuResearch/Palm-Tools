@@ -39,10 +39,13 @@ function extractTemplateBlocks(source) {
   return blocks.join('\n')
 }
 
-test('compiled agent-client bundle contains V-Final P0 corridor scrim, motion composer solid lift, and underline partner tabs', async () => {
+test('compiled agent-client bundle contains Direction B uniform scrim, motion composer solid lift, and underline partner tabs', async () => {
   const built = await readAgentClientSource()
-  assert.match(built, /--kode-scene-corridor-edge:color-mix\(in srgb,var\(--kode-scene-base,var\(--dsw-alias-bg-base\)\),transparent var\(--kode-scene-opacity,24%\)\)/)
-  assert.match(built, /--kode-scene-corridor-center:color-mix\(in srgb,var\(--kode-scene-base,var\(--dsw-alias-bg-base\)\) 96%,transparent\)/)
+  assert.match(built, /@property --kode-scene-scrim-alpha\{syntax:"<number>";inherits:true;initial-value:0\.84\}/)
+  assert.match(built, /--kode-reading-mask-alpha:0\.84/)
+  assert.match(built, /--kode-reading-mask-alpha:0\.82/)
+  assert.match(built, /transition:--kode-scene-scrim-alpha 320ms cubic-bezier\(\.22,1,\.36,1\)/)
+  assert.doesNotMatch(built, /--kode-scene-corridor-edge|--kode-scene-corridor-center/)
   assert.match(built, /\[data-conversation-content\]\[data-kode-scene\]\[data-kode-scene-motion\] \[data-composer-seat\] \[data-composer-card\]/)
   assert.match(built, /transition:background-color 200ms ease,border-color 200ms ease,box-shadow 200ms ease/)
   assert.match(built, /\.kode-settings-page \.kode-settings-nav\.kode-bot-settings-nav>button\[aria-current=page\]\{[^}]*border-bottom-color:/)
@@ -380,13 +383,11 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
 
         const tag = `${theme}${motion ? '+motion' : '+static'}`
 
-        // 1. Reading corridor scrim in static mode (outer edge bound to --kode-scene-opacity, center 20%..80% holds 96%)
+        // 1. Direction B uniform full-screen scrim in static active mode (0.84 light / 0.82 dark, zero 90deg corridor)
         if (!motion) {
-          assert.match(snap.convBg, /linear-gradient\(90deg,/, `${tag}: static wallpaper uses 90deg reading corridor`)
-          assert.match(snap.convBg, /8%,/, `${tag}: corridor preserves outer edge to 8% for side-framed artwork`)
-          assert.match(snap.convBg, /\/ 0\.96\) 20%/, `${tag}: corridor reaches 0.96 opacity at 20%`)
-          assert.match(snap.convBg, /\/ 0\.96\) 80%/, `${tag}: corridor holds 0.96 opacity to 80%`)
-          assert.match(snap.convBg, /92%,/, `${tag}: corridor returns to --kode-scene-opacity outer edge at 92%`)
+          assert.doesNotMatch(snap.convBg, /linear-gradient\(90deg,/, `${tag}: static wallpaper drops 90deg reading corridor`)
+          const expectedAlpha = theme === 'dark' ? '0.82' : '0.84'
+          assert.ok(snap.convBg.includes(`/ ${expectedAlpha})`), `${tag}: static active wallpaper uses uniform ${expectedAlpha} balanced mist (got ${snap.convBg})`)
           assert.match(snap.pgLeft.backdrop, /blur\(26px\)/, `${tag}: topbar left island keeps U1 Liquid Glass blur`)
           assert.match(snap.pgToolsBefore.backdrop, /blur\(26px\)/, `${tag}: topbar tools island keeps U1 Liquid Glass blur`)
           assert.match(snap.floatingPanel.backdrop, /blur\(28px\)/, `${tag}: floating session panel uses Bug #3 unified frosted glass in static mode`)
