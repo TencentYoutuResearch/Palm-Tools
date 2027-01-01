@@ -680,13 +680,13 @@ pub async fn memory_review(hub: &Hub, id: &str, verdict: ReviewVerdict) -> Resul
     let mem = memory_vault(hub)?;
     let verdict = verdict.into_verdict()?;
     route_memory(hub, &mem).await?;
-    let (outcome, author, trigger_source) = {
+    let (outcome, author, trigger_source, approved_fact) = {
         let mut store = mem.store.lock().await;
         let pending = store.read_pending(id)?;
         let author = pending.meta.author.clone();
         let trigger_source = pending.meta.trigger_source.clone();
         let outcome = store.review(id, verdict)?;
-        (outcome, author, trigger_source)
+        (outcome, author, trigger_source, pending)
     };
     let max_energy = kode_memory::budget::MAX_ENERGY;
     let energy = {
@@ -706,6 +706,7 @@ pub async fn memory_review(hub: &Hub, id: &str, verdict: ReviewVerdict) -> Resul
     };
     let remaining_pending = mem.store.lock().await.count_pending()?;
     if matches!(outcome, kode_memory::store::ReviewOutcome::Approved) {
+        super::pa_home::mind::distill_preference(hub, &approved_fact);
         let root = mem.root.clone();
         let id2 = id.to_owned();
         tokio::task::spawn_blocking(move || {

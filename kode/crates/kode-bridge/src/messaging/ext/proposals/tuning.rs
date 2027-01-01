@@ -230,7 +230,8 @@ pub(super) fn apply_partner_delegation(
     let before = json!(bot.delegation);
     let after = json!(delegation);
     let mut revision = trial(hub, id, "partner_delegation", &bot.id, before.clone())?;
-    if revision.payload.is_null() {
+    let prepared_here = revision.payload.is_null();
+    if prepared_here {
         revision.payload = json!({
             "delegation": after, "target_bot_id": bot.id,
             "target_bot_name": bot.name, "reason": evidence,
@@ -245,8 +246,42 @@ pub(super) fn apply_partner_delegation(
     }
     if before != after {
         bot.delegation = delegation;
-        bots::replace_at(hub, bot.clone(), version)?;
+        apply_with_compensation(hub, id, prepared_here, || bots::replace_at(hub, bot.clone(), version))?;
     }
     revision.lifecycle = PaRevisionLifecycle::Validated;
     save_revision(hub, &revision)
+}
+
+fn apply_with_compensation(
+    hub: &Hub, id: &str, prepared_here: bool, apply: impl FnOnce() -> anyhow::Result<()>,
+) -> Result<()> {
+    if let Err(error) = apply() {
+        if prepared_here {
+            hub.ext.store.delete_state(&format!("{REVISION_PREFIX}{id}"))?;
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pa_delegation_write_failure_discards_prepared_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "delegation-rollback".into());
+        let hub = Hub::open(
+            crate::messaging::Config {
+                node_id: "delegation-rollback".into(), database: dir.path().join("db"), peers: vec![],
+            }, &ctx,
+        ).unwrap();
+        let id = "failed-delegation-edit";
+        let mut revision = trial(&hub, id, "partner_delegation", "test-bot", Value::Null).unwrap();
+        revision.payload = json!({"delegation":{"roles":[]}});
+        save_revision(&hub, &revision).unwrap();
+        assert!(apply_with_compensation(&hub, id, true, || Err(bots::RevisionConflict.into())).is_err());
+        assert!(!revisions(&hub).unwrap().iter().any(|row| row.revision_id == id));
+    }
 }

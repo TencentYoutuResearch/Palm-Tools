@@ -55,6 +55,7 @@ pub(super) fn read(dir: &Path, name: &str) -> Result<String> {
         .ok_or_else(|| Error(StatusCode::NOT_FOUND, name.into()))
 }
 pub(super) mod file_guard;
+pub(crate) mod mind;
 pub(super) fn write(dir: &Path, name: &str, text: &str) -> Result<()> {
     file_guard::write(dir,name,text)
 }
@@ -208,6 +209,11 @@ pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
     if !dir.join("AGENT.md").try_exists().map_err(io)? {
         let prior = bot_prompt::read_safe_rule_file(&dir, &dir, "AGENTS.md").map_err(io)?.unwrap_or_default();
         seed(&dir, "AGENT.md", &managed(&prior))?;
+    }
+    if let Some(_gate) = hub.ext.approval_gate.try_lock() {
+        if let Err(error) = mind::bootstrap_at(hub, &dir, false) {
+            tracing::warn!(?error, "PA mind bootstrap skipped");
+        }
     }
     sync_rules(&dir, hub)?;
     Ok(dir)

@@ -469,7 +469,7 @@ pub(super) fn revision_account(hub: &Hub, id: &str) -> Result<Option<[String; 3]
     serde_json::from_value(value["account"].clone()).map_err(|error| denied(error.to_string()))
 }
 
-pub(super) fn save_revision(hub: &Hub, revision: &PaRevisionRecord) -> Result<()> {
+pub(in crate::messaging) fn save_revision(hub: &Hub, revision: &PaRevisionRecord) -> Result<()> {
     save_with_schedules(hub, revision, None)
 }
 
@@ -485,6 +485,10 @@ fn save_with_schedules(hub: &Hub, revision: &PaRevisionRecord,
     };
     let mut value = serde_json::to_value(revision).map_err(|error| denied(error.to_string()))?;
     value["account"] = json!(account);
+    if revision.kind == "partner_delegation" && revision.lifecycle == PaRevisionLifecycle::Trial {
+        hub.ext.store.save_pa_revision(&key, &value, None, None)?;
+        return Ok(());
+    }
     let outgoing = account.as_ref().map(|_| {
         let mut summary = value.clone();
         if let Some(fields) = summary.as_object_mut() {
@@ -511,13 +515,13 @@ fn save_with_schedules(hub: &Hub, revision: &PaRevisionRecord,
         "revision_id": revision.revision_id, "kind": revision.kind,
         "lifecycle": revision.lifecycle, "version": revision.version,
     }));
-    if let Some(ctx) = ctx.filter(|_| outgoing.is_some()) {
+    if let Some(ctx) = ctx {
         crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
     }
     Ok(())
 }
 
-pub(super) fn trial(hub: &Hub, proposal_id: &str, kind: &str, scope: &str, prior: Value) -> Result<PaRevisionRecord> {
+pub(in crate::messaging) fn trial(hub: &Hub, proposal_id: &str, kind: &str, scope: &str, prior: Value) -> Result<PaRevisionRecord> {
     if let Some(value) = hub.ext.store.state(&format!("{REVISION_PREFIX}{proposal_id}"))? {
         return serde_json::from_value(value).map_err(|error| denied(error.to_string()));
     }
@@ -559,7 +563,7 @@ fn partner_memory_workspace(bot: &Bot, root: &std::path::Path) -> Result<std::pa
     Ok(workspace)
 }
 
-pub(super) fn revert_revision(hub: &Hub, revision_id: &str) -> Result<PaRevisionRecord> {
+pub(in crate::messaging) fn revert_revision(hub: &Hub, revision_id: &str) -> Result<PaRevisionRecord> {
     let _gate = hub.ext.approval_gate.lock();
     revert_locked(hub, revision_id)
 }
@@ -573,6 +577,11 @@ fn revert_locked(hub: &Hub, revision_id: &str) -> Result<PaRevisionRecord> {
     let prior = revision.prior_value.clone().unwrap_or_default();
     match revision.kind.as_str() {
         "create_partner"|"equip_partner"|"archive_partner"=>{lifecycle::revert(hub,&revision).map_err(|e|denied(e.to_string()))?;revision.lifecycle=PaRevisionLifecycle::Reverted;return Ok(revision)}
+        "mind_bootstrap" | "mind_distill" => {
+            let dir = super::super::pa_home::ensure_pa_home(hub)?;
+            super::super::pa_home::mind::restore(&dir, &revision.payload, &prior)?;
+            super::super::pa_home::refresh_rules(hub);
+        }
         "pa-file" => {
             let dir = super::super::pa_home::ensure_pa_home(hub)?;
             let name = revision.payload["name"]

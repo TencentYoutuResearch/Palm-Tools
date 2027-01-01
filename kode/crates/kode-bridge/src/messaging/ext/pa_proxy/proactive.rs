@@ -173,6 +173,10 @@ pub(super) fn enrich(hub: &Hub, r: &DecisionRequest, t: &TaskRecord) -> Value {
     out["memories"] = json!(memories(hub, r));
     out["owner_overrides"] = json!(overrides(hub, r));
     out["recent_messages"] = json!(recent(hub, t));
+    if t.kind == "report" {
+        out["images"] = t.payload["images"].clone();
+        out["evidence_tail"] = t.payload["evidence_tail"].clone();
+    }
     out
 }
 

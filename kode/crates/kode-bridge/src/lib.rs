@@ -1264,6 +1264,8 @@ fn pa_mobile_routes() -> Router {
         .route("/api/v1/pa/messages", post(messaging::pa_local::message))
         .route("/api/v1/pa/messages/:id", get(messaging::pa_local::message_state))
         .route("/api/v1/pa/decisions", get(messaging::pa_home::api).post(messaging::pa_home::api))
+        .route("/api/v1/pa/mind/bootstrap", post(messaging::pa_home::mind::api))
+        .route("/api/v1/pa/revisions/:id/rollback", post(messaging::ext::pa_revert_revision))
         .route("/api/v1/pa/revisions", get(messaging::ext::pa_revisions))
         .route("/api/v1/pa/revisions/:id/revert", post(messaging::ext::pa_revert_revision))
         .route("/api/v1/pa/proposals", get(messaging::pa_local::proposals))
@@ -5017,7 +5019,7 @@ async fn memory_review(
         .verdict
         .into_verdict()
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    let (outcome, author, trigger_source) = {
+    let (outcome, author, trigger_source, approved_fact) = {
         let mut store = mem.store.lock().await;
         let p = store
             .read_pending(&id)
@@ -5027,7 +5029,7 @@ async fn memory_review(
         let outcome = store
             .review(&id, verdict)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        (outcome, author, trigger_source)
+        (outcome, author, trigger_source, p)
     };
     let energy = {
         let mut budget = mem.budget.lock().await;
@@ -5051,6 +5053,10 @@ async fn memory_review(
         .count_pending()
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     if matches!(outcome, ReviewOutcome::Approved) {
+        let hub = ctx.node_hub.lock().upgrade();
+        if let Some(hub) = hub {
+            messaging::pa_home::mind::distill_preference(&hub, &approved_fact);
+        }
         let root = mem.root.clone();
         let id2 = id.clone();
         tokio::task::spawn_blocking(move || {

@@ -266,8 +266,22 @@ pub(super) fn record(hub: &Hub, task: &TaskRecord, kind: &str, action: &str, not
     }
     if let Err(error) = state_dir(hub).and_then(|dir| append(&dir, &event, LIMIT)) {
         tracing::warn!(%error, "could not persist PA decision");
-    } else if let Err(error) = super::pa_proxy::distill::immediate(hub, &event) {
-        tracing::warn!(reason=%error.1,"PA draft skipped");
+    } else {
+        if let Err(error) = super::pa_proxy::distill::immediate(hub, &event) {
+            tracing::warn!(reason=%error.1,"PA draft skipped");
+        }
+        if matches!(event.user_action.as_str(), "override" | "reject") && !event.user_note.is_empty() {
+            let weak = hub.ctx.upgrade().map(|ctx| ctx.node_hub.lock().clone());
+            if let (Some(weak), Ok(runtime)) = (weak, tokio::runtime::Handle::try_current()) {
+                runtime.spawn_blocking(move || {
+                    if let Some(hub) = weak.upgrade() {
+                        if let Err(error) = pa_home::mind::distill_event(&hub, &event.id, &event.user_note) {
+                            tracing::warn!(?error, "PA memory update skipped");
+                        }
+                    }
+                });
+            }
+        }
     }
 }
 

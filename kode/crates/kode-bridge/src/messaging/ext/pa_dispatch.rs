@@ -211,21 +211,44 @@ pub(super) fn bind_task_session(hub: &Hub, task_id: &str, created: &Value) -> Re
     Ok(())
 }
 
-fn upstream_task(hub: &Hub, dispatch_id: &str) -> Option<String> {
+pub(super) fn upstream_task(hub: &Hub, dispatch_id: &str) -> Option<String> {
     hub.ext.store.tasks(None, 0).ok()?.into_iter()
         .find(|task| task.payload["pa_dispatch"]["dispatch_id"].as_str() == Some(dispatch_id))
         .map(|task| task.id)
 }
 
-pub(super) fn review_task(hub: &Hub, dispatch: &str, verdict: &str, evidence: &str) -> Result<()> {
+pub(super) fn rework_key(hub: &Hub, dispatch: &str) -> String {
+    hub.ext.store.state(&format!("pa-rework-alias:{dispatch}"))
+        .ok().flatten().and_then(|alias| alias.as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("pa-rework:{dispatch}"))
+}
+
+pub(super) const MAX_REWORK_ROUNDS: u64 = 3;
+pub(super) const REWORK_LIMIT_REASON: &str = "已达最大打回精修轮次 (3/3)，请用户拍板或更换伙伴";
+
+pub(super) fn escalate_rework_limit(hub: &Hub, dispatch: &str) -> Result<()> {
+    if let Some(id) = upstream_task(hub, dispatch) {
+        if hub.ext.store.task(&id)?.is_some_and(|task| task.status != "cancelled") {
+            tasks::upsert(hub, tasks::Input {
+                id: Some(id), status: Some("needs_user".into()),
+                reason: Some(REWORK_LIMIT_REASON.into()), ..Default::default()
+            })?;
+        }
+    }
+    super::publish_pa_event(hub, "pa.notification", json!({
+        "dispatch_id": dispatch, "reason": REWORK_LIMIT_REASON, "rework_round": MAX_REWORK_ROUNDS,
+    }));
+    Ok(())
+}
+
+pub(super) fn review_task(hub: &Hub, dispatch: &str, verdict: &str, evidence: &str, rework_round: u64) -> Result<()> {
     let Some(id) = upstream_task(hub, dispatch) else { return Ok(()) };
     let Some(task) = hub.ext.store.task(&id)? else { return Ok(()) };
     if task.status == "cancelled" { return Ok(()); }
     patch_pa_dispatch(hub, &id, json!({"review_verdict":verdict, "evidence":evidence.chars().take(400).collect::<String>()}))
         .map_err(|e| Error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
     if verdict == "return" {
-        let count = task.payload["pa_review_rejections"].as_u64().unwrap_or_default();
-        tasks::patch_payload(hub, &id, json!({"pa_review_rejected":true,"pa_review_rejections":count+1}))
+        tasks::patch_payload(hub, &id, json!({"pa_review_rejected":true,"pa_review_rejections":rework_round,"rework_round":rework_round}))
             .map_err(|e| Error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
     }
     tasks::upsert(hub, tasks::Input {

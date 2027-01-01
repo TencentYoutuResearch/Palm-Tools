@@ -24,7 +24,6 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-
 const DAY_HOURS: f64 = 24.0;
 #[derive(Clone, Debug)]
 pub(super) struct CallerCtx {
@@ -125,7 +124,6 @@ pub(crate) async fn register_send_images(hub: &Hub, source: &str, paths: Value) 
         Ok(images)
     }).await.map_err(|error| Error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
 }
-
 fn session_aliases(hub: &Hub, snapshots: &[Value]) -> std::collections::HashMap<String, std::collections::HashSet<String>> {
     let index = hub.store.document("session-index").unwrap_or_default();
     let mut aliases = bot_prompt::build_session_aliases(&index, snapshots);
@@ -1070,6 +1068,7 @@ pub(super) async fn list(
                 required.push(json!("bot_id"));
             }
         }
+        tools.push(super::pa_steer::tool());
         tools.extend(super::pa_proxy::tools());
         tools.push(json!({
             "name":"pa_delivery_review","description":"For pass, copy complete consecutive evidence lines verbatim from the original partner report or board detail/reason. Never invent commands or output. For missing proof use return with specific gaps.",
@@ -1274,6 +1273,7 @@ pub(super) async fn call(
         }
         "pa_team_propose" if is_pa(&bridge_ctx, &caller) => super::proposals::team_propose(&hub, args)?,
         "pa_fleet_snapshot" if is_pa(&bridge_ctx, &caller) => super::pa_fleet::snapshot(&hub, &bridge_ctx, &args).await?,
+        "pa_partner_steer" if is_pa(&bridge_ctx, &caller) => super::pa_steer::send(&hub, &bridge_ctx, &caller, &args).await?,
         "pa_partner_dispatch" => partner_dispatch_inner(&hub, &bridge_ctx, &caller, &args).await?,
         "kode_nodes_list" => {
             use crate::node_directory::{filter_nodes, list_public_nodes, NodeQuery};
