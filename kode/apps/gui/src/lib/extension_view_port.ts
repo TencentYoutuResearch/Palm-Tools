@@ -30,6 +30,161 @@ export function sameShowSignature(a: ShowSignature | null, b: ShowSignature): bo
   )
 }
 
+/**
+ * Once a one-shot `sessionRef` has been delivered (`phase === 'ready'`), the
+ * owner clears `sessionRef` back to `undefined` (`next.fragment === null`) so
+ * later remounts, overlay hides or native DSH session switches never replay a
+ * stale `#kode-open-session=...`. Absorbing that `string -> null` settle updates
+ * the port's active signature without issuing a redundant `showView` IPC.
+ */
+export function canAbsorbClearedFragment(
+  activeShow: ShowSignature | null,
+  next: ShowSignature,
+  phase: 'starting' | 'ready' | 'error',
+): boolean {
+  return (
+    phase === 'ready' &&
+    activeShow !== null &&
+    activeShow.extension === next.extension &&
+    activeShow.view === next.view &&
+    activeShow.attempt === next.attempt &&
+    activeShow.fragment !== null &&
+    next.fragment === null
+  )
+}
+
+export interface ViewSessionTabLike {
+  id: number
+  sharedRuntime?: boolean
+  dshSessionId?: string | null
+  sessionId?: string | null
+  nativeThreadId?: string | null
+  backendKey?: string
+  endpointId?: { kind: string } | null
+}
+
+export interface ViewSessionRequest {
+  dshSessionId: string | null
+  tabId: number
+  nativeSessionId: string | null
+  backendKey: string | null
+}
+
+function sameViewBackend(source: string | null, candidate: string | undefined): boolean {
+  if (!source || !candidate) return true
+  if (source === candidate) return true
+  return candidate === `builtin-${source}` || source === `builtin-${candidate}`
+}
+
+/**
+ * Record an explicit user intent to open a specific conversation in the
+ * structured view (clicking a session/bot/notification, or switching TUI -> View
+ * from an active conversation). Implicit fallback selections such as
+ * `syncSharedSessions` -> `coldFallbackTab(tabs)` never create a request.
+ */
+export function createViewSessionRequest(
+  tab: ViewSessionTabLike | null | undefined,
+): ViewSessionRequest | null {
+  if (!tab) return null
+  if (tab.sharedRuntime) {
+    const dsh = tab.dshSessionId?.trim() || null
+    if (!dsh) return null
+    const sid = tab.sessionId?.trim() || null
+    const native = tab.nativeThreadId?.trim() || (sid && sid !== dsh ? sid : null)
+    return {
+      dshSessionId: dsh,
+      tabId: tab.id,
+      nativeSessionId: native,
+      backendKey: tab.backendKey ?? null,
+    }
+  }
+  if (tab.endpointId?.kind === 'remote') return null
+  const dsh = tab.dshSessionId?.trim() || null
+  const native = tab.sessionId?.trim() || null
+  if (!dsh && !native) return null
+  return {
+    dshSessionId: dsh,
+    tabId: tab.id,
+    nativeSessionId: native,
+    backendKey: tab.backendKey ?? null,
+  }
+}
+
+export function tabMatchesViewSessionRequest(
+  tab: ViewSessionTabLike | null | undefined,
+  request: ViewSessionRequest,
+): tab is ViewSessionTabLike & { sharedRuntime: true; dshSessionId: string } {
+  if (!tab?.sharedRuntime) return false
+  const dsh = tab.dshSessionId?.trim()
+  if (!dsh) return false
+  if (tab.id === request.tabId) return true
+  if (request.dshSessionId && dsh === request.dshSessionId) return true
+  if (request.nativeSessionId && sameViewBackend(request.backendKey, tab.backendKey)) {
+    const native = tab.nativeThreadId?.trim()
+    const sid = tab.sessionId?.trim()
+    if (native === request.nativeSessionId || sid === request.nativeSessionId) return true
+  }
+  return false
+}
+
+/**
+ * Compute the `sessionRef` prop passed to `ExtensionViewPort`.
+ * Returns `undefined` when no explicit open request is pending (e.g. cold boot
+ * where `syncSharedSessions` auto-selected `tabs[0]`), letting DSH restore its
+ * own `dsh.sessions.current`.
+ */
+export function resolveViewSessionRef(
+  request: ViewSessionRequest | null,
+  activeTab: ViewSessionTabLike | null | undefined,
+  tabs: readonly ViewSessionTabLike[] = [],
+): string | undefined {
+  if (!request) return undefined
+  if (tabMatchesViewSessionRequest(activeTab, request)) {
+    return activeTab.dshSessionId.trim()
+  }
+  if (request.dshSessionId || activeTab?.id === request.tabId) {
+    const matched = tabs.find((tab) => tabMatchesViewSessionRequest(tab, request))
+    if (matched) return matched.dshSessionId.trim()
+  }
+  return undefined
+}
+
+/**
+ * Resolve the post-migration view request after an explicit TUI -> View switch.
+ * Carries the pre-switch conversation's DSH session id if it moved/imported into
+ * DSH, and drops to `null` if TUI had no active tab or the tab stayed in PTY /
+ * failed migration (preventing `coldFallbackTab`'s `tabs[0]` from taking over).
+ */
+export function resolveSwitchedViewSessionRequest(
+  sourceRequest: ViewSessionRequest | null,
+  activeTab: ViewSessionTabLike | null | undefined,
+  tabs: readonly ViewSessionTabLike[] = [],
+): ViewSessionRequest | null {
+  if (!sourceRequest) return null
+  if (tabMatchesViewSessionRequest(activeTab, sourceRequest)) {
+    return createViewSessionRequest(activeTab)
+  }
+  const matched =
+    sourceRequest.dshSessionId || activeTab?.id === sourceRequest.tabId
+      ? tabs.find((tab) => tabMatchesViewSessionRequest(tab, sourceRequest))
+      : undefined
+  return matched ? createViewSessionRequest(matched) : null
+}
+
+/**
+ * Clear an explicit view request once `ExtensionViewPort` has delivered its
+ * `sessionRef`, while preserving any newer request that superseded it in flight.
+ */
+export function consumeViewSessionRequest(
+  request: ViewSessionRequest | null,
+  appliedSessionRef: string,
+  activeTab: ViewSessionTabLike | null | undefined,
+  tabs: readonly ViewSessionTabLike[] = [],
+): ViewSessionRequest | null {
+  if (!request) return null
+  return resolveViewSessionRef(request, activeTab, tabs) === appliedSessionRef ? null : request
+}
+
 type PendingHide = {
   claim: number
   cancelled: boolean

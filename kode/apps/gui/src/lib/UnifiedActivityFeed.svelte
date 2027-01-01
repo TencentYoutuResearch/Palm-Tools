@@ -8,7 +8,7 @@
 
   type Item = { legacy?:boolean; entity_key:string; title:string; excerpt:string; updated_at:number; kind:string; id:string; actions:string[]
     data:{bot?:string; category?:string; session_id?:number; review?:{options:string[];recommended_option:string}} }
-  let {open=$bindable(false),badge=$bindable(0),discuss}:{open:boolean;badge:number;discuss:(quote:object)=>boolean}=$props()
+  let {open=$bindable(false),badge=$bindable(0),discuss,openSession}:{open:boolean;badge:number;discuss:(quote:object)=>boolean;openSession?:(id:number)=>void}=$props()
   let done=$state(false), busy=$state(false)
   let items=$state<Item[]>([]), count=$state(0), error=$state(''), draft=$state(''), quote=$state('')
   let undo=$state<Item|null>(null)
@@ -99,7 +99,7 @@
           <header><small style:color={tone(r)}>● {r.data.bot||r.data.category||tr('title')}</small><small>{r.updated_at?new Date(r.updated_at).toLocaleTimeString():''}</small></header>
           <strong>{r.title}</strong><p>{r.excerpt}</p>
           <footer>
-            {#if sid}<button type="button" onclick={()=>{selectTab(sid);open=false}}>{tr('open')}</button>{/if}
+            {#if sid}<button type="button" onclick={()=>{openSession?openSession(sid):selectTab(sid);open=false}}>{tr('open')}</button>{/if}
             <button type="button" onclick={()=>ask(r)}>{tr('discuss')}</button>
             {#if !done}
               {#each r.actions.slice(0,2) as action}

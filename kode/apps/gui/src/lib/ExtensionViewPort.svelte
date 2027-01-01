@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  import { ViewClaimCoordinator, sameShowSignature, viewClaimKey, type ShowSignature } from './extension_view_port'
+  import { ViewClaimCoordinator, canAbsorbClearedFragment, sameShowSignature, viewClaimKey, type ShowSignature } from './extension_view_port'
 
   // Every mounted port drives the same native webview per extension view.
   // Only the most recent claimant may hide it, so tab switches cannot race a
@@ -23,6 +23,7 @@
     phase = $bindable('starting'),
     error = $bindable(''),
     retryToken = $bindable(0),
+    onSessionRefApplied,
     onFallbackToTui,
   }: {
     target: ViewTarget
@@ -37,6 +38,8 @@
     error?: string
     /** Bumped by the owner to show the page again after it gave up waiting. */
     retryToken?: number
+    /** Called once a non-empty `sessionRef` fragment has been delivered to the host view. */
+    onSessionRefApplied?: (sessionRef: string) => void
     /** Escape hatch back to TUI if the extension view fails to start. */
     onFallbackToTui?: () => void
   } = $props()
@@ -98,6 +101,7 @@
       applied = next
       phase = 'ready'
       error = ''
+      if (session && next) onSessionRefApplied?.(session)
       diag('info', 'dsh', 'the view page is up', { extension, view, elapsedMs: Date.now() - started })
       // Starting can take minutes; Kode's chrome may have collapsed around
       // the port meanwhile, so place the view where the port is now.
@@ -141,14 +145,22 @@
     const currentAttempt = attempt
     const shouldShow = shown && Boolean(host)
     untrack(() => {
+      if (nextFragment === null) applied = null
       if (shouldShow) {
         // A failure waits for Retry instead of looping.
         if (phase === 'error') return
         const signature: ShowSignature = { extension, view, fragment: nextFragment, attempt: currentAttempt }
         const targetKey = viewClaimKey(extension, view)
-        if (claimedTarget?.key === targetKey && viewClaims.isLatest(targetKey, claim) && sameShowSignature(activeShow, signature)) {
-          if (phase === 'ready') sync()
-          return
+        if (claimedTarget?.key === targetKey && viewClaims.isLatest(targetKey, claim)) {
+          if (sameShowSignature(activeShow, signature)) {
+            if (phase === 'ready') sync()
+            return
+          }
+          if (canAbsorbClearedFragment(activeShow, signature, phase)) {
+            activeShow = signature
+            sync()
+            return
+          }
         }
         void show(signature, sessionRef ?? null)
       } else {
