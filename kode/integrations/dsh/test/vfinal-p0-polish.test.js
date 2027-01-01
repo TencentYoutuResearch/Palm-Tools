@@ -49,7 +49,7 @@ test('compiled agent-client bundle contains Direction B uniform scrim, motion co
   assert.match(built, /\[data-conversation-content\]\[data-kode-scene\] \[data-composer-seat\] \[data-composer-card\]::before/)
   assert.match(built, /transition:background-color 200ms ease,border-color 200ms ease,box-shadow 200ms ease/)
   assert.match(built, /\.kode-settings-page \.kode-settings-nav\.kode-bot-settings-nav>button\[aria-current=page\]\{[^}]*border-bottom-color:/)
-  assert.match(built, /aside\[data-session-panel\],[\s\S]*?\[data-chat-aside\] \[data-session-panel\]\{[^}]*backdrop-filter:var\(--kode-float-card-blur/)
+  assert.match(built, /aside\[data-session-panel\],[\s\S]*?\[data-chat-aside\] \[data-session-panel\]\{[^}]*backdrop-filter:none/)
   assert.match(built, /\[data-conversation-content\]\[data-kode-scene\]\[data-kode-scene-motion\] :is\(aside\[data-session-panel\],\[data-chat-aside\] \[data-session-panel\]\)\{[^}]*backdrop-filter:none/)
   assert.match(built, /\[data-conversation-content\] \[data-markdown-variant\]:not\(\[data-markdown-variant="compact"\]\)/)
   assert.match(built, /font-size:var\(--dsh-code-font-size,12px\);line-height:calc\(19px \+ var\(--dsh-code-font-delta,0px\)\)/)
@@ -394,16 +394,13 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
         assert.equal(snap.composerCard.backdrop, 'none', `${tag}: composer card host avoids Backdrop Root for upward menus`)
         assert.equal(snap.composerCardBefore.backdrop, 'none', `${tag}: composer ::before uses #0 zero-blur transparent tint`)
         assert.ok(Math.abs(snap.composerCardBefore.bgAlpha - expectedComposerAlpha) <= 0.02, `${tag}: composer ::before uses ${expectedComposerAlpha} tint (got ${snap.composerCardBefore.bgAlpha})`)
+        const expectedPanelAlpha = theme === 'dark' ? 0.78 : 0.84
+        assert.equal(snap.floatingPanel.backdrop, 'none', `${tag}: floating session panel uses Scheme 1 zero-blur translucent tint`)
+        assert.ok(Math.abs(snap.floatingPanel.bgAlpha - expectedPanelAlpha) <= 0.02, `${tag}: floating session panel uses ${expectedPanelAlpha} translucent tint (got ${snap.floatingPanel.bgAlpha})`)
         if (!motion) {
           assert.doesNotMatch(snap.convBg, /linear-gradient\(90deg,/, `${tag}: static wallpaper drops 90deg reading corridor`)
           const expectedAlpha = theme === 'dark' ? '0.82' : '0.84'
           assert.ok(snap.convBg.includes(`/ ${expectedAlpha})`), `${tag}: static active wallpaper uses uniform ${expectedAlpha} balanced mist (got ${snap.convBg})`)
-          assert.match(snap.floatingPanel.backdrop, /blur\(28px\)/, `${tag}: floating session panel uses Bug #3 unified frosted glass in static mode`)
-        } else {
-          // Motion degradation: overlapping session panel uses 93%/95% frosted tint with zero blur
-          const expectedPanelAlpha = theme === 'dark' ? 0.93 : 0.95
-          assert.equal(snap.floatingPanel.backdrop, 'none', `${tag}: floating session panel disables blur in motion mode`)
-          assert.ok(Math.abs(snap.floatingPanel.bgAlpha - expectedPanelAlpha) <= 0.02, `${tag}: floating session panel uses ${expectedPanelAlpha} translucent tint in motion mode (got ${snap.floatingPanel.bgAlpha})`)
         }
         assert.match(snap.pgLeft.transition, /background/, `${tag}: topbar left island transitions background smoothly`)
         assert.match(snap.pgLeft.transition, /border-color/, `${tag}: topbar left island transitions border-color smoothly`)
@@ -415,8 +412,6 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
         }
         assert.equal(snap.floatingPanel.position, 'absolute', `${tag}: floating session panel remains position:absolute overlay`)
         if (!motion) {
-          const expectedStaticAlpha = theme === 'dark' ? 0.56 : 0.58
-          assert.ok(Math.abs(snap.floatingPanel.bgAlpha - expectedStaticAlpha) <= 0.02, `${tag}: floating session panel uses Bug #3 unified glass opacity ${expectedStaticAlpha} (got ${snap.floatingPanel.bgAlpha})`)
           assert.match(snap.globalPanel.backdrop, /blur\(28px\)/, `${tag}: settings modal uses 4-tier glass panel blur in static mode`)
           const expectedModalAlpha = theme === 'dark' ? 0.80 : 0.84
           assert.ok(Math.abs(snap.globalPanel.bgAlpha - expectedModalAlpha) <= 0.02, `${tag}: settings modal uses 4-tier glass alpha ${expectedModalAlpha} (got ${snap.globalPanel.bgAlpha})`)

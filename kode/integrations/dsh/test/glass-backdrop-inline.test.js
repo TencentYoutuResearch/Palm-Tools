@@ -472,9 +472,12 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
         toolsBg: getComputedStyle(document.getElementById('pg-tools'), '::before').backgroundColor,
         toolsImg: getComputedStyle(document.getElementById('pg-tools'), '::before').backgroundImage,
         toolsBlur: getComputedStyle(document.getElementById('pg-tools'), '::before').backdropFilter,
-        spPos: getComputedStyle(document.getElementById('sp')).backgroundPosition,
+        spBg: getComputedStyle(document.getElementById('sp')).backgroundColor,
         spImg: getComputedStyle(document.getElementById('sp')).backgroundImage,
         spBlur: getComputedStyle(document.getElementById('sp')).backdropFilter,
+        goalImg: getComputedStyle(document.getElementById('goal-panel')).backgroundImage,
+        goalBlur: getComputedStyle(document.getElementById('goal-panel')).backdropFilter,
+        goalPos: getComputedStyle(document.getElementById('goal-panel')).backgroundPosition,
         cardBg: getComputedStyle(document.getElementById('composer-card'), '::before').backgroundColor,
         cardImg: getComputedStyle(document.getElementById('composer-card'), '::before').backgroundImage,
         cardBlur: getComputedStyle(document.getElementById('composer-card'), '::before').backdropFilter,
@@ -500,30 +503,30 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
     assert.equal(dragCheck.at236.toolsImg, 'none', 'topbar tools::before skips blurred-poster snapshot layer')
     assert.equal(dragCheck.at236.toolsBlur, 'none', 'topbar tools::before uses 0% GPU backdrop-filter')
     assert.ok(Math.abs(parseCssColor(dragCheck.at236.toolsBg).a - 0.36) <= 0.02, `dark topbar tools::before alpha=0.36 (got ${dragCheck.at236.toolsBg})`)
-    assert.match(dragCheck.at236.spImg, /blob:/, 'overlapping session panel still uses pre-blurred blob snapshot layer')
-    assert.equal(dragCheck.at236.spBlur, 'none', 'overlapping session panel uses 0% GPU backdrop-filter in motion snapshot')
-    assert.match(dragCheck.at236.spPos, /-\d+px -\d+px/, 'session panel syncs local --kode-gp-x / --kode-gp-y')
+    assert.equal(dragCheck.at236.spImg, 'none', 'session panel skips blurred-poster snapshot layer (Scheme 1 zero-blur translucent tint)')
+    assert.equal(dragCheck.at236.spBlur, 'none', 'session panel uses 0% GPU backdrop-filter in motion snapshot')
+    assert.ok(Math.abs(parseCssColor(dragCheck.at236.spBg).a - 0.78) <= 0.02, `dark session panel alpha=0.78 (got ${dragCheck.at236.spBg})`)
+    assert.match(dragCheck.at236.goalImg, /blob:/, 'overlapping goal panel still uses pre-blurred blob snapshot layer')
+    assert.equal(dragCheck.at236.goalBlur, 'none', 'overlapping goal panel uses 0% GPU backdrop-filter in motion snapshot')
+    assert.match(dragCheck.at236.goalPos, /-\d+px -\d+px/, 'goal panel syncs local --kode-gp-x / --kode-gp-y')
     assert.equal(dragCheck.at236.cardImg, 'none', 'composer card ::before skips blurred-poster snapshot layer')
     assert.equal(dragCheck.at236.cardBlur, 'none', 'composer card ::before uses 0% GPU backdrop-filter')
     assert.ok(Math.abs(parseCssColor(dragCheck.at236.cardBg).a - 0.40) <= 0.02, `dark composer card ::before alpha=0.40 (got ${dragCheck.at236.cardBg})`)
     assert.equal(dragCheck.at236.cardHostBlur, 'none', 'composer card host avoids Backdrop Root')
 
-    // 2. Pixel check under dark & light motion snapshot: wallpaper color carries into sidebar (magenta) & session panel (cyan) with ZERO stripe ghosting!
+    // 2. Pixel check under dark & light motion snapshot: wallpaper color carries into sidebar (magenta) & session panel (cyan outside ghost-probe) with clean translucent attenuation!
     for (const theme of ['dark', 'light']) {
       await ev(`document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'})`)
       await new Promise(r => setTimeout(r, 60))
       const png = await shotBuf()
       const sbPx = decodePngPixel(png, 120, 400)
-      const spPxA = decodePngPixel(png, 1080, 140)
-      const spPxB = decodePngPixel(png, 1080, 144)
-      // Left sidebar over magenta (#e11d88) has R > G; right session panel over cyan (#06b6d4) has B > R
-      assert.ok(sbPx.r > sbPx.g + 12, `${theme}: sidebar frosted snapshot carries magenta wallpaper tint (${JSON.stringify(sbPx)})`)
-      assert.ok(spPxA.b > spPxA.r + 12, `${theme}: session panel frosted snapshot carries cyan wallpaper tint (${JSON.stringify(spPxA)})`)
-      // Underlying 4px red/white stripe ghost-probe must NOT bleed through opaque snapshot layer!
-      assert.ok(Math.abs(spPxA.r - spPxB.r) <= 3 && Math.abs(spPxA.g - spPxB.g) <= 3, `${theme}: session panel snapshot blocks underlying sharp stripe text (0 ghosting, A=${JSON.stringify(spPxA)} B=${JSON.stringify(spPxB)})`)
+      const spCyanPx = decodePngPixel(png, 1080, 320)
+      // Left sidebar over magenta (#e11d88) has R > G; right session panel over cyan (#06b6d4, below ghost-probe) has B > R
+      assert.ok(sbPx.r > sbPx.g + 12, `${theme}: sidebar translucent tint carries magenta wallpaper hue (${JSON.stringify(sbPx)})`)
+      assert.ok(spCyanPx.b > spCyanPx.r + 3, `${theme}: session panel zero-blur translucent tint carries cyan wallpaper hue (${JSON.stringify(spCyanPx)})`)
     }
 
-    // 2b. Lighter glass tint & poster-miss guard: missing --kode-glass-blurred-poster keeps transparent background-color + translucent tint on snapshot surfaces (session panel & subagents panel), while fixed chrome stays pure transparent rgba tint
+    // 2b. Lighter glass tint & poster-miss guard: missing --kode-glass-blurred-poster keeps transparent background-color + translucent tint on snapshot surfaces (.kode-goal-panel), while fixed chrome and Scheme 1 surfaces (session panel & subagents) stay pure zero-blur rgba tint
     for (const theme of ['dark', 'light']) {
       const missCheck = await ev(`(() => {
         document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
@@ -536,6 +539,8 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
         const card = getComputedStyle(document.getElementById('composer-card'), '::before');
         const sp = getComputedStyle(document.getElementById('sp'));
         const saPanel = getComputedStyle(document.getElementById('sa-panel'));
+        const saPill = getComputedStyle(document.getElementById('sa-pill'));
+        const goal = getComputedStyle(document.getElementById('goal-panel'));
         const tint = getComputedStyle(document.body).getPropertyValue('--kode-glass-slice-tint').trim();
         const res = {
           tint,
@@ -544,14 +549,20 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
           cardBg: card.backgroundColor, cardImg: card.backgroundImage,
           spBg: sp.backgroundColor, spImg: sp.backgroundImage,
           saBg: saPanel.backgroundColor, saImg: saPanel.backgroundImage,
+          pillBg: saPill.backgroundColor, pillImg: saPill.backgroundImage,
+          goalBg: goal.backgroundColor, goalImg: goal.backgroundImage,
         };
         if (prev) document.body.style.setProperty('--kode-glass-blurred-poster', prev);
         return res;
       })()`)
-      assert.equal(parseCssColor(missCheck.spBg).a, 0, `${theme} poster-miss: session panel snapshot backgroundColor stays transparent (not solid bg-layer-1)`)
-      assert.equal(parseCssColor(missCheck.saBg).a, 0, `${theme} poster-miss: subagents panel snapshot backgroundColor stays transparent`)
-      assert.match(missCheck.spImg, /linear-gradient\(/, `${theme} poster-miss: session panel still paints translucent slice tint gradient`)
-      assert.match(missCheck.saImg, /linear-gradient\(/, `${theme} poster-miss: subagents panel still paints translucent slice tint gradient`)
+      assert.equal(parseCssColor(missCheck.goalBg).a, 0, `${theme} poster-miss: goal panel snapshot backgroundColor stays transparent (not solid bg-layer-1)`)
+      assert.match(missCheck.goalImg, /linear-gradient\(/, `${theme} poster-miss: goal panel still paints translucent slice tint gradient`)
+      assert.ok(Math.abs(parseCssColor(missCheck.spBg).a - (theme === 'dark' ? 0.78 : 0.84)) <= 0.02, `${theme}: session panel uses Scheme 1 translucent tint (got ${missCheck.spBg})`)
+      assert.ok(Math.abs(parseCssColor(missCheck.saBg).a - (theme === 'dark' ? 0.78 : 0.84)) <= 0.02, `${theme}: subagents panel uses Scheme 1 translucent tint (got ${missCheck.saBg})`)
+      assert.ok(Math.abs(parseCssColor(missCheck.pillBg).a - (theme === 'dark' ? 0.72 : 0.78)) <= 0.02, `${theme}: subagents pill uses Scheme 1 translucent tint (got ${missCheck.pillBg})`)
+      assert.equal(missCheck.spImg, 'none', `${theme}: session panel never uses blurred-poster image`)
+      assert.equal(missCheck.saImg, 'none', `${theme}: subagents panel never uses blurred-poster image`)
+      assert.equal(missCheck.pillImg, 'none', `${theme}: subagents pill never uses blurred-poster image`)
       assert.ok(Math.abs(parseCssColor(missCheck.sbBg).a - (theme === 'dark' ? 0.34 : 0.40)) <= 0.02, `${theme}: sidebar uses pure transparent tint (got ${missCheck.sbBg})`)
       assert.ok(Math.abs(parseCssColor(missCheck.leftBg).a - (theme === 'dark' ? 0.36 : 0.44)) <= 0.02, `${theme}: topbar island uses pure transparent tint (got ${missCheck.leftBg})`)
       assert.ok(Math.abs(parseCssColor(missCheck.cardBg).a - (theme === 'dark' ? 0.40 : 0.48)) <= 0.02, `${theme}: composer uses pure transparent tint (got ${missCheck.cardBg})`)
@@ -566,7 +577,7 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
       assert.ok(contrastRatio(fg, compositeOver(tintParsed, worstBack)) >= 4.5, `${theme}: slice tint maintains >= 4.5:1 contrast on pure extreme background`)
     }
 
-    // 3. Inline cards & subagents layered glass + aura-rim z-index + solid <pre> & contrast check
+    // 3. Inline cards & subagents Scheme 1 zero-blur translucent dock + aura-rim z-index + solid <pre> & contrast check
     for (const mode of ['motion', 'static']) {
       for (const theme of ['dark', 'light']) {
         await ev(`(() => {
@@ -590,19 +601,20 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
         assert.equal(st.chip.radius, '999px', `${mode}/${theme}: attachment chip is 999px capsule`)
         assert.equal(parseCssColor(st.permPre.bg).a, 1, `${mode}/${theme}: permission <pre> stays 100% solid`)
         assert.equal(parseCssColor(st.permBtn.bg).a, 1, `${mode}/${theme}: permission CTA stays 100% solid`)
+        assert.equal(st.saPanel.blur, 'none', `${mode}/${theme}: subagents panel uses Scheme 1 zero backdrop-filter`)
+        assert.equal(st.saPill.blur, 'none', `${mode}/${theme}: subagents pill uses Scheme 1 zero backdrop-filter`)
+        assert.equal(st.saPanel.bgImg, 'none', `${mode}/${theme}: subagents panel skips blurred-poster slice`)
+        assert.equal(st.saPill.bgImg, 'none', `${mode}/${theme}: subagents pill skips blurred-poster slice`)
+        assert.ok(Math.abs(parseCssColor(st.saPanel.bg).a - (theme === 'dark' ? 0.78 : 0.84)) <= 0.02, `${mode}/${theme}: subagents panel alpha=${theme === 'dark' ? 0.78 : 0.84}`)
+        assert.ok(Math.abs(parseCssColor(st.saPill.bg).a - (theme === 'dark' ? 0.72 : 0.78)) <= 0.02, `${mode}/${theme}: subagents pill alpha=${theme === 'dark' ? 0.72 : 0.78}`)
         if (mode === 'static') {
-          assert.match(st.saPanel.blur, /blur\(24px\)/, `${theme} static: subagents panel uses blur(24px)`)
-          assert.match(st.saPill.blur, /blur\(16px\)/, `${theme} static: subagents pill uses blur(16px)`)
           assert.match(st.msg.blur, /blur\(16px\)/, `${theme} static: internal message uses blur(16px)`)
           assert.match(st.perm.blur, /blur\(16px\)/, `${theme} static: permission card body uses blur(16px)`)
         } else {
-          assert.equal(st.saPanel.blur, 'none', `${theme} motion: subagents panel disables blur`)
-          assert.equal(st.saPill.blur, 'none', `${theme} motion: subagents pill disables blur`)
           assert.equal(st.msg.blur, 'none', `${theme} motion: internal message disables blur`)
           assert.equal(st.relay.blur, 'none', `${theme} motion: relay card disables blur`)
           assert.equal(st.perm.blur, 'none', `${theme} motion: permission card disables blur`)
-          assert.match(st.saPanel.bgImg, /blob:/, `${theme} motion snapshot: subagents panel uses pre-blurred snapshot slice`)
-          assert.match(st.saPill.bgImg, /blob:/, `${theme} motion snapshot: subagents pill uses pre-blurred snapshot slice`)
+          assert.match(st.goal.bgImg, /blob:/, `${theme} motion snapshot: goal panel uses pre-blurred snapshot slice`)
           assert.ok(Math.abs(parseCssColor(st.msg.bg).a - (theme === 'dark' ? 0.80 : 0.84)) <= 0.02, `${theme} motion: internal message 80%/84%`)
           assert.ok(Math.abs(parseCssColor(st.receipt.bg).a - (theme === 'dark' ? 0.78 : 0.82)) <= 0.02, `${theme} motion: micro receipt 78%/82%`)
           assert.ok(Math.abs(parseCssColor(st.perm.bg).a - (theme === 'dark' ? 0.84 : 0.88)) <= 0.02, `${theme} motion: permission card 84%/88%`)
