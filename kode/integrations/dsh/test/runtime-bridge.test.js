@@ -821,6 +821,35 @@ test('unchanged unloaded conversations are not re-read every pass, changed or un
  assert.deepEqual(index.gui.tabs,[])
 })
 
+test('claimTick runs at most three creates and serializes creates for the same session', async () => {
+  const bridge = new RuntimeBridge({}, {})
+  const commands = [
+    { id: 'a1', session_id: 'a' }, { id: 'a2', session_id: 'a' },
+    { id: 'b' }, { id: 'c' }, { id: 'd' },
+  ].map(command => ({ ...command, kind: 'create_session' }))
+  bridge.claimCommands = async () => commands
+  const active = new Map(), settled = []
+  bridge.execute = command => new Promise(resolve => active.set(command.id, resolve))
+  bridge.settleOne = async (id, result) => {
+    assert.deepEqual(result, { value: id })
+    active.delete(id)
+    settled.push(id)
+  }
+  const tick = bridge.claimTick()
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  await flush()
+  assert.deepEqual([...active.keys()], ['a1', 'b', 'c'])
+  active.get('b')('b')
+  await flush()
+  assert.deepEqual([...active.keys()], ['a1', 'c', 'd'])
+  active.get('a1')('a1')
+  await flush()
+  assert.deepEqual([...active.keys()], ['c', 'd', 'a2'])
+  for (const [id, resolve] of active) resolve(id)
+  await tick
+  assert.deepEqual(settled, ['b', 'a1', 'c', 'd', 'a2'])
+})
+
 test('tick executes consecutive delete commands concurrently with one batched publish', async () => {
   const archived = [], released = [], settled = [], publishedExits = []
   let activeArchives = 0, peakArchives = 0, publishSnapshots = 0

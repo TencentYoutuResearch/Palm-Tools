@@ -58,12 +58,12 @@ export class BackendClient {
       : path === '/api/v1/messaging/workbench/bot-tasks' && body?.action === 'upsert' ? 30000
       // Creating a session (optionally with a fresh git worktree + agent startup) can
       // legitimately exceed 15 s; aborting too early causes duplicate 0-turn retries.
-      : path === '/api/v1/messaging/session-tools/call' && body?.name === 'kode_sessions_create' ? (body?.arguments?.worktree ? 90000 : 60000)
+      : path === '/api/v1/messaging/session-tools/call' && body?.name === 'kode_sessions_create' ? (body?.arguments?.worktree ? 90000 : 75000)
       : path === '/api/v1/messaging/session-tools/call' && body?.name === 'bot_task_update' ? 30000
       : path === '/api/v1/messaging/messages' && body?.managed_assignment === true ? 30000
       : path === '/api/v1/messaging/memory/git/sync' ? 180000
       : path === '/api/v1/messaging/workbench/agent-hub' ? 600000
-      : ['/api/v1/messaging/workbench/documents/agents', '/api/v1/messaging/workbench/agent-bindings'].includes(path) ? 45_000
+      : ['/api/v1/messaging/workbench/documents/agents', '/api/v1/messaging/workbench/documents/workspaces', '/api/v1/messaging/workbench/agent-bindings'].includes(path) ? 45_000
       : /^\/api\/v1\/messaging\/workbench\/handoff(?:\/(?:history|skill|retry))?$/.test(path) ? 75000
       : path === '/api/v1/messaging/workbench/agent-versions' ? (body?.update_profile ? 3660000 : 45000)
       : path.startsWith('/api/v1/messaging/events?') ? 35000

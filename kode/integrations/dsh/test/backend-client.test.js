@@ -63,8 +63,9 @@ test('worktree ledger and sync endpoints receive an extended timeout budget', as
     await api.call('/api/v1/messaging/worktrees?repo=%2Ftmp%2Frepo')
     await api.call('/api/v1/messaging/worktrees/sync-primary', { repo_path: '/tmp/repo' })
     await api.call('/api/v1/messaging/worktrees/create', { repo_path: '/tmp/repo' })
+    await api.call('/api/v1/messaging/workbench/documents/workspaces', { revision: 1, value: {} })
     await api.call(path)
-    assert.deepEqual(seen, [180000, 180000, 45000, 60000, 15000])
+    assert.deepEqual(seen, [180000, 180000, 45000, 60000, 45000, 15000])
   } finally {
     AbortSignal.timeout = originalTimeout
   }
@@ -112,7 +113,7 @@ test('kode_sessions_create and bot_task_update receive aligned extended timeout 
       content: 'Regular',
       idempotency_key: 'k4',
     })
-    assert.deepEqual(seen, [60000, 90000, 30000, 30000, 330000, 30000, 15000])
+    assert.deepEqual(seen, [75000, 90000, 30000, 30000, 330000, 30000, 15000])
   } finally {
     AbortSignal.timeout = originalTimeout
   }

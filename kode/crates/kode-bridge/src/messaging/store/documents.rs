@@ -178,11 +178,27 @@ impl Store {
         &self,
         documents: impl IntoIterator<Item = (&'a str, u64, Value)>,
     ) -> Result<Vec<Value>> {
+        self.save_documents_with_workspace_revision(documents, None)
+    }
+
+    pub(in crate::messaging) fn save_documents_with_workspace_revision<'a>(
+        &self,
+        documents: impl IntoIterator<Item = (&'a str, u64, Value)>,
+        workspace_revision: Option<u64>,
+    ) -> Result<Vec<Value>> {
         let documents: Vec<_> = documents.into_iter().collect();
         let lifecycle_write = documents.iter().any(|(key, _, _)| *key == super::super::session_lifecycle::DOCUMENT);
         let workspace_write = documents.iter().any(|(key, _, _)| *key == "workspaces");
         let mut db = self.db.lock();
         let tx = db.transaction()?;
+        if let Some(expected) = workspace_revision {
+            let revision: u64 = tx.query_row(
+                "SELECT revision FROM workbench_documents WHERE key='workspaces'",
+                [],
+                |row| row.get(0),
+            ).optional()?.unwrap_or(0);
+            anyhow::ensure!(revision == expected, "configuration changed; reload before saving");
+        }
         let mut saved: Vec<(&str, Value)> = Vec::new();
         for (key, expected, mut value) in documents {
             let current: u64 = tx
