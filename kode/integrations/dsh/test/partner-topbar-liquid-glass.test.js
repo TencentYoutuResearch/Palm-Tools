@@ -38,56 +38,64 @@ function extractMacosHeaderCss() {
   const lineageStart = stylesSource.indexOf('.kode-lineage-parent{')
   const lineageEnd = stylesSource.indexOf('nav:has(~div > [data-slot="conversation.session.header.actions"])', lineageStart)
   assert.ok(lineageStart >= 0 && lineageEnd > lineageStart, 'styles.js contains lineage crumb rules')
-  const sceneStart = stylesSource.indexOf('[data-conversation-content][data-kode-scene]{')
+  const sceneStart = stylesSource.indexOf('@property --kode-scene-scrim-alpha{')
   const sceneEnd = stylesSource.indexOf('[data-conversation-content][data-kode-scene] [data-composer-seat]', sceneStart)
   assert.ok(sceneStart >= 0 && sceneEnd > sceneStart, 'styles.js contains scene wallpaper rules')
   return `${stylesSource.slice(lineageStart, lineageEnd)}\n${stylesSource.slice(sceneStart, sceneEnd)}\n${stylesSource.slice(start, end)}`
 }
 
+const decodedPngCache = new WeakMap()
+
 function decodePngPixel(pngBuffer, sampleX, sampleY) {
-  let off = 8
-  let width = 0
-  let height = 0
-  let colorType = 6
-  const idat = []
-  while (off < pngBuffer.length) {
-    const len = pngBuffer.readUInt32BE(off)
-    const type = pngBuffer.toString('ascii', off + 4, off + 8)
-    const data = pngBuffer.subarray(off + 8, off + 8 + len)
-    if (type === 'IHDR') {
-      width = data.readUInt32BE(0)
-      height = data.readUInt32BE(4)
-      colorType = data[9]
-    } else if (type === 'IDAT') {
-      idat.push(data)
+  let decoded = decodedPngCache.get(pngBuffer)
+  if (!decoded) {
+    let off = 8
+    let width = 0
+    let height = 0
+    let colorType = 6
+    const idat = []
+    while (off < pngBuffer.length) {
+      const len = pngBuffer.readUInt32BE(off)
+      const type = pngBuffer.toString('ascii', off + 4, off + 8)
+      const data = pngBuffer.subarray(off + 8, off + 8 + len)
+      if (type === 'IHDR') {
+        width = data.readUInt32BE(0)
+        height = data.readUInt32BE(4)
+        colorType = data[9]
+      } else if (type === 'IDAT') {
+        idat.push(data)
+      }
+      off += 12 + len
     }
-    off += 12 + len
-  }
-  const raw = inflateSync(Buffer.concat(idat))
-  const bpp = colorType === 6 ? 4 : 3
-  const stride = width * bpp
-  const pixels = Buffer.alloc(height * stride)
-  const paeth = (a, b, c) => {
-    const p = a + b - c
-    const pa = Math.abs(p - a)
-    const pb = Math.abs(p - b)
-    const pc = Math.abs(p - c)
-    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c
-  }
-  for (let y = 0; y < height; y++) {
-    const filter = raw[y * (stride + 1)]
-    for (let x = 0; x < stride; x++) {
-      const val = raw[y * (stride + 1) + 1 + x]
-      const a = x >= bpp ? pixels[y * stride + x - bpp] : 0
-      const b = y > 0 ? pixels[(y - 1) * stride + x] : 0
-      const c = x >= bpp && y > 0 ? pixels[(y - 1) * stride + x - bpp] : 0
-      pixels[y * stride + x] = filter === 1 ? (val + a) & 255
-        : filter === 2 ? (val + b) & 255
-        : filter === 3 ? (val + ((a + b) >> 1)) & 255
-        : filter === 4 ? (val + paeth(a, b, c)) & 255
-        : val
+    const raw = inflateSync(Buffer.concat(idat))
+    const bpp = colorType === 6 ? 4 : 3
+    const stride = width * bpp
+    const pixels = Buffer.alloc(height * stride)
+    const paeth = (a, b, c) => {
+      const p = a + b - c
+      const pa = Math.abs(p - a)
+      const pb = Math.abs(p - b)
+      const pc = Math.abs(p - c)
+      return pa <= pb && pa <= pc ? a : pb <= pc ? b : c
     }
+    for (let y = 0; y < height; y++) {
+      const filter = raw[y * (stride + 1)]
+      for (let x = 0; x < stride; x++) {
+        const val = raw[y * (stride + 1) + 1 + x]
+        const a = x >= bpp ? pixels[y * stride + x - bpp] : 0
+        const b = y > 0 ? pixels[(y - 1) * stride + x] : 0
+        const c = x >= bpp && y > 0 ? pixels[(y - 1) * stride + x - bpp] : 0
+        pixels[y * stride + x] = filter === 1 ? (val + a) & 255
+          : filter === 2 ? (val + b) & 255
+          : filter === 3 ? (val + ((a + b) >> 1)) & 255
+          : filter === 4 ? (val + paeth(a, b, c)) & 255
+          : val
+      }
+    }
+    decoded = { width, height, bpp, stride, pixels }
+    decodedPngCache.set(pngBuffer, decoded)
   }
+  const { width, height, bpp, stride, pixels } = decoded
   const px = Math.min(width - 1, Math.max(0, Math.round(sampleX)))
   const py = Math.min(height - 1, Math.max(0, Math.round(sampleY)))
   const i = py * stride + px * bpp
@@ -344,7 +352,9 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.match(css, /--kode-float-blur:blur\(26px\) saturate\(180%\);/, 'U1 defines unified blur(26px) saturate(180%) token')
   assert.match(css, /--kode-float-card-blur:blur\(28px\) saturate\(190%\);/, 'Bug #3 defines unified 28px/190% card & sidebar glass blur token')
   assert.match(css, /aside\[data-session-panel\],[\s\S]*?\[data-chat-aside\] \[data-session-panel\]\{[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:var\(--kode-float-card-blur/, 'Bug #3 upgrades aside[data-session-panel] to 16px unified frosted glass beating upstream .panel')
-  assert.match(css, /div\[data-menu-material\]\{[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:var\(--kode-float-card-blur/, 'Bug #3 upgrades dropdown/⋯ div[data-menu-material] to 16px unified frosted glass')
+  assert.match(css, /div\[data-menu-material\]\{[^}]*--dsw-menu-backdrop-filter:var\(--kode-float-card-blur[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:none;/, 'Bug #3 upgrades dropdown/⋯ div[data-menu-material] to 16px unified frosted glass while keeping host non-Backdrop-Root for submenus')
+  assert.match(css, /\.kode-pg-avatar\{[^}]*border-radius:50%;[^}]*corner-shape:round;/, 'partner topbar .kode-pg-avatar pairs border-radius:50% with corner-shape:round to keep circular ring without superellipse squaring')
+  assert.match(css, /\.kode-pg-status::before\{[^}]*border-radius:50%;[^}]*corner-shape:round;/, 'partner topbar .kode-pg-status::before dot pairs border-radius:50% with corner-shape:round')
   assert.match(css, /\.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#9a4d00;/, 'light awaiting status uses #9A4D00 (>= 4.5:1)')
   assert.match(css, /body\[data-ds-dark-theme\] \.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#f5b942;/, 'dark awaiting status uses #F5B942')
   assert.match(css, /body\[data-kode-scene-motion\][^{]*\.kode-pg-island:not\(\.kode-pg-tools\)[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter on islands via O(1) body[data-kode-scene-motion]')
@@ -854,8 +864,15 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
       ${css}
     </style></head><body><div id="root"><div data-slot="root" id="mount"></div></div><script>
       const SAKURA = ${JSON.stringify(sakuraUrl)};
-      window.renderScene = ({ theme, phase, partner, scene, motion, bgUrl = SAKURA, opacity = '60%', layer1, openTrays = false, videoFrameBg }) => {
+      window.renderScene = ({ theme, phase, partner, scene, motion, bgUrl = SAKURA, opacity = '60%', layer1, openTrays = false, videoFrameBg, readingMaskAlpha = null }) => {
         document.body.toggleAttribute('data-ds-dark-theme', theme === 'dark');
+        if (readingMaskAlpha != null) {
+          document.documentElement.style.setProperty('--kode-reading-mask-alpha', String(readingMaskAlpha));
+          document.body.style.setProperty('--kode-reading-mask-alpha', String(readingMaskAlpha));
+        } else {
+          document.documentElement.style.removeProperty('--kode-reading-mask-alpha');
+          document.body.style.removeProperty('--kode-reading-mask-alpha');
+        }
         if (layer1) document.body.style.setProperty('--dsw-alias-bg-layer-1', layer1);
         else document.body.style.removeProperty('--dsw-alias-bg-layer-1');
         const headerInner = partner ? \`
@@ -956,7 +973,7 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
     }
 
     // 1. Dark + Static Wallpaper (real DSH slot wrappers): full-bleed wallpaper extends to (0,0), topbar transparent, y=15px reveals pink wallpaper (not rgb(27,27,28)).
-    const darkStatic = await evaluate('window.renderScene({ theme: "dark", phase: "active", partner: true, scene: true, motion: false }); window.inspectGeometry()')
+    const darkStatic = await evaluate('window.renderScene({ theme: "dark", phase: "active", partner: true, scene: true, motion: false, readingMaskAlpha: "0.40" }); window.inspectGeometry()')
     assert.equal(darkStatic.headerPosition, 'absolute', 'dark static: header floats out of flex flow despite [data-slot="conversation.header"] wrapper')
     assert.equal(darkStatic.contentTop, 0, 'dark static: [data-conversation-content] reaches y=0')
     assert.equal(darkStatic.contentLeft, 0, 'dark static: Option 1 full-bleed [data-conversation-content] reaches x=0')
@@ -971,7 +988,7 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
     assert.ok(darkStaticGutterPx.r > 90 && darkStaticGutterPx.r - darkStaticGutterPx.g > 30, `dark static y=15 gutter must reveal sakura wallpaper, not black bar (got ${JSON.stringify(darkStaticGutterPx)})`)
 
     // 2. Dark + Motion Wallpaper (exact user screenshot scenario): y=15px in topbar blank gap must reveal sakura wallpaper, NEVER rgb(27,27,28).
-    const darkMotion = await evaluate('window.renderScene({ theme: "dark", phase: "active", partner: true, scene: true, motion: true }); window.inspectGeometry()')
+    const darkMotion = await evaluate('window.renderScene({ theme: "dark", phase: "active", partner: true, scene: true, motion: true, readingMaskAlpha: "0.40" }); window.inspectGeometry()')
     assert.equal(darkMotion.headerPosition, 'absolute', 'dark motion: header floats out of flex flow')
     assert.equal(darkMotion.contentTop, 0, 'dark motion: [data-conversation-content] reaches y=0')
     assert.equal(darkMotion.headerBgImg, 'none', 'dark motion: header is pure transparent over video wallpaper')
@@ -979,7 +996,7 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
     assert.ok(darkMotionGapPx.r > 100 && darkMotionGapPx.r - darkMotionGapPx.g > 40, `dark motion y=15 blank topbar gap must show sakura wallpaper, not rgb(27,27,28) black bar (got ${JSON.stringify(darkMotionGapPx)})`)
 
     // 3. Light + Static Wallpaper: y=15px gutter reveals sakura wallpaper, not sidebar fill.
-    const lightStatic = await evaluate('window.renderScene({ theme: "light", phase: "active", partner: true, scene: true, motion: false }); window.inspectGeometry()')
+    const lightStatic = await evaluate('window.renderScene({ theme: "light", phase: "active", partner: true, scene: true, motion: false, readingMaskAlpha: "0.40" }); window.inspectGeometry()')
     assert.equal(lightStatic.headerPosition, 'absolute', 'light static: header floats out of flex flow')
     assert.equal(lightStatic.contentTop, 0, 'light static: [data-conversation-content] reaches y=0')
     assert.equal(lightStatic.headerBgImg, 'none', 'light static: header is transparent over wallpaper')
@@ -1111,7 +1128,7 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
   assert.ok(settingsMainRule.includes('overflow:auto'), 'extracts real .kode-settings-main overflow:auto rule')
   assert.ok(botSettingsRules.includes('.kode-bot-settings-topbar{'), 'extracts real .kode-bot-settings-topbar sticky rule')
   assert.ok(goalPanelRule.includes('backdrop-filter:var(--dsw-menu-backdrop-filter)'), 'extracts real .kode-goal-panel backdrop-filter rule')
-  assert.ok(subagentsHeadRule.includes('backdrop-filter:blur(10px)'), 'extracts real .kode-subagents-panel-head backdrop-filter rule')
+  assert.ok(subagentsHeadRule.includes('backdrop-filter:none'), 'extracts real .kode-subagents-panel-head L2 zero-blur transparent header rule')
 
   const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-pg-f123-tabs-' })
   let ws
@@ -1239,7 +1256,7 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
           </div>\`;
         const composerSeatHtml = dockGlass ? \`
           <div data-composer-seat="">
-            <div class="kode-subagents-panel-head" style="background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 68%,transparent)"><span>Subagents</span></div>
+            <div class="kode-subagents-panel"><div class="kode-subagents-panel-head"><span>Subagents</span></div></div>
             <div class="kode-goal-panel"><span>Goal objective</span></div>
           </div>\` : '';
         document.getElementById('mount').innerHTML = \`
@@ -1272,7 +1289,7 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
                         <div data-conversation-content="" data-content-phase="active" data-conversation-variant="main"
                           \${scene ? 'data-kode-scene=""' : ''}
                           \${motion ? 'data-kode-scene-motion=""' : ''}
-                          style="\${striped ? 'background:repeating-linear-gradient(90deg,#ff0066 0px,#ff0066 6px,#00ffff 6px,#00ffff 12px);' : (scene ? \`--kode-scene-image:url('\${SAKURA}');--kode-scene-opacity:100%;\` : '')}">
+                          style="\${striped ? 'background:repeating-linear-gradient(90deg,#ff0066 0px,#ff0066 6px,#00ffff 6px,#00ffff 12px);' : (scene ? \`--kode-scene-image:url('\${SAKURA}');--kode-reading-mask-alpha:\${motion ? 0 : 0.82};\` : '')}">
                           \${motion ? '<div class="kode-scene-video" data-scene-mode="motion" style="background:#ec4899"></div>' : ''}
                           <div data-slot="conversation.hero.frame" style="display:contents">
                             <div data-conversation-scroll="">
@@ -1443,7 +1460,7 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
     assert.equal(staticChatStriped0.scrollMask, 'none', 'P2 static chat: [data-conversation-scroll] drops mask-image so it is never a backdrop root')
     assert.match(staticChatStriped0.contentAfterMask, /linear-gradient\(/, 'P2 static chat: sibling [data-conversation-content]::after applies top wallpaper fade veil')
     assert.match(staticChatStriped0.goalPanelBackdrop, /blur\(/, 'P2 static chat: .kode-goal-panel keeps live backdrop-filter blur')
-    assert.match(staticChatStriped0.subagentsHeadBackdrop, /blur\(10px\)/, 'P2 static chat: .kode-subagents-panel-head keeps live backdrop-filter: blur(10px)')
+    assert.equal(staticChatStriped0.subagentsHeadBackdrop, 'none', 'P2 static chat: .kode-subagents-panel-head drops duplicate blur so parent .kode-subagents-panel blurs once without double-alpha bar')
     const staticChatStriped0Png = await capturePng()
     const chatRawStripeVar = scanlineRedVariance(staticChatStriped0Png, 280, 400, 120)
     const goalBlurVar0 = scanlineRedVariance(staticChatStriped0Png, Math.round(staticChatStriped0.goalPanel.left + 160), Math.round(staticChatStriped0.goalPanel.left + 280), Math.round(staticChatStriped0.goalPanel.top + 18))
@@ -1473,10 +1490,10 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
     const staticLight = await evaluate('window.renderRealDom({ theme: "light", scene: true, motion: false })')
     const motionLight = await evaluate('window.renderRealDom({ theme: "light", scene: true, motion: true })')
     const alphaOf = bg => parseCssColor(bg)?.a ?? -1
-    assert.ok(alphaOf(staticDark.leftIslandBg) >= 0.74 && alphaOf(staticDark.leftIslandBg) <= 0.78, `#7 (U1): static dark island alpha in 0.74..0.78 (got ${staticDark.leftIslandBg})`)
-    assert.ok(alphaOf(staticDark.toolsBeforeBg) >= 0.74 && alphaOf(staticDark.toolsBeforeBg) <= 0.78, `#7 (U1): static dark tools::before alpha in 0.74..0.78 (got ${staticDark.toolsBeforeBg})`)
-    assert.ok(alphaOf(staticLight.leftIslandBg) >= 0.80 && alphaOf(staticLight.leftIslandBg) <= 0.84, `#7 (U1): static light island alpha in 0.80..0.84 (got ${staticLight.leftIslandBg})`)
-    assert.ok(alphaOf(staticLight.toolsBeforeBg) >= 0.80 && alphaOf(staticLight.toolsBeforeBg) <= 0.84, `#7 (U1): static light tools::before alpha in 0.80..0.84 (got ${staticLight.toolsBeforeBg})`)
+    assert.ok(alphaOf(staticDark.leftIslandBg) >= 0.58 && alphaOf(staticDark.leftIslandBg) <= 0.62, `#7 (U1): static dark island alpha in 0.58..0.62 (got ${staticDark.leftIslandBg})`)
+    assert.ok(alphaOf(staticDark.toolsBeforeBg) >= 0.58 && alphaOf(staticDark.toolsBeforeBg) <= 0.62, `#7 (U1): static dark tools::before alpha in 0.58..0.62 (got ${staticDark.toolsBeforeBg})`)
+    assert.ok(alphaOf(staticLight.leftIslandBg) >= 0.62 && alphaOf(staticLight.leftIslandBg) <= 0.66, `#7 (U1): static light island alpha in 0.62..0.66 (got ${staticLight.leftIslandBg})`)
+    assert.ok(alphaOf(staticLight.toolsBeforeBg) >= 0.62 && alphaOf(staticLight.toolsBeforeBg) <= 0.66, `#7 (U1): static light tools::before alpha in 0.62..0.66 (got ${staticLight.toolsBeforeBg})`)
     assert.ok(alphaOf(bleedCheck.leftIslandBg) >= 0.88 && alphaOf(bleedCheck.leftIslandBg) <= 0.92, `#7 (U1): motion dark island alpha in 0.88..0.92 (got ${bleedCheck.leftIslandBg})`)
     assert.ok(alphaOf(motionLight.leftIslandBg) >= 0.90 && alphaOf(motionLight.leftIslandBg) <= 0.94, `#7 (U1): motion light island alpha in 0.90..0.94 (got ${motionLight.leftIslandBg})`)
   } finally {
@@ -1731,7 +1748,7 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
   assert.ok(syncFnStart >= 0 && syncFnEnd > syncFnStart, 'extracts real installFloatingSidebarWidthSync from agent-client.js')
   const syncFnSource = agentClientEntry.slice(syncFnStart, syncFnEnd)
 
-  const sceneStart = stylesSource.indexOf('[data-conversation-content][data-kode-scene]{')
+  const sceneStart = stylesSource.indexOf('@property --kode-scene-scrim-alpha{')
   const sceneEnd = stylesSource.indexOf('/* DSH keeps the pinned session-panel end reserve', sceneStart)
   assert.ok(sceneStart >= 0 && sceneEnd > sceneStart, 'extracts real scene & composer CSS from styles.js')
   const sceneCss = stylesSource.slice(sceneStart, sceneEnd)
@@ -1881,8 +1898,10 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
               <div id="conv-content" class="ConvRoot_body" data-conversation-content="" data-content-phase="active" data-kode-scene="aurora"
                 style="--dsh-conversation-column-width:1440px;--dsh-conversation-viewport-width:1440px;--kode-scene-opacity:100%;--kode-scene-image:repeating-linear-gradient(90deg,#ff0066 0px,#ff0066 6px,#00ffff 6px,#00ffff 12px);">
                 <div id="motion-video" class="kode-scene-video" data-scene-mode="motion" style="display:none"></div>
-                <div id="width-left" class="ConvRoot_widthHandle" data-side="left" data-width-handle="left"></div>
-                <div id="width-right" class="ConvRoot_widthHandle" data-side="right" data-width-handle="right"></div>
+                <div data-slot-factory="conversation.widthControls" style="display:contents">
+                  <div id="width-left" class="ConvRoot_widthHandle" data-side="left" data-width-handle="left"></div>
+                  <div id="width-right" class="ConvRoot_widthHandle" data-side="right" data-width-handle="right"></div>
+                </div>
                 <div id="scroll" class="ConvRoot_scrollBody" data-conversation-scroll="">
                   <div class="ConvRoot_transcriptWrap"><div id="transcript" class="ConvRoot_transcript">Transcript column</div></div>
                   <div id="composer-seat" class="ConvRoot_composerSeat" data-composer-seat="">
@@ -1935,18 +1954,20 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
         const sp = getComputedStyle(document.getElementById('session-panel'));
         const sb = getComputedStyle(document.getElementById('sidebar-col'), '::before');
         const mm = getComputedStyle(document.getElementById('menu-surface'));
+        const mmBefore = getComputedStyle(document.getElementById('menu-surface'), '::before');
         return {
           spBg: sp.backgroundColor, spBlur: sp.backdropFilter, spRadius: sp.borderRadius,
           sbBg: sb.backgroundColor, sbBlur: sb.backdropFilter,
-          mmBg: mm.backgroundColor, mmBlur: mm.backdropFilter,
+          mmBg: mm.backgroundColor, mmBlur: mm.backdropFilter, mmBeforeBlur: mmBefore.backdropFilter,
           spRect: document.getElementById('session-panel').getBoundingClientRect().toJSON(),
           sbRect: document.getElementById('sidebar-col').getBoundingClientRect().toJSON(),
         };
       })()`)
-      const expectedAlpha = theme === 'dark' ? 0.68 : 0.74
+      const expectedAlpha = theme === 'dark' ? 0.56 : 0.58
       assert.match(staticGlass.spBlur, /blur\(28px\)/, `Bug #3 (${theme}): aside[data-session-panel] beats late upstream .panel with blur(28px)`)
       assert.match(staticGlass.sbBlur, /blur\(28px\)/, `Bug #3 (${theme}): floating sidebar shares blur(28px)`)
-      assert.match(staticGlass.mmBlur, /blur\(28px\)/, `Bug #3 (${theme}): div[data-menu-material] beats late upstream .surface with blur(28px)`)
+      assert.equal(staticGlass.mmBlur, 'none', `Bug #3 (${theme}): div[data-menu-material] host keeps backdrop-filter:none so submenus are never clipped`)
+      assert.match(staticGlass.mmBeforeBlur, /blur\(28px\)/, `Bug #3 (${theme}): div[data-menu-material] .material/::before applies blur(28px)`)
       assert.ok(Math.abs(parseCssColor(staticGlass.spBg).a - expectedAlpha) <= 0.02, `Bug #3 (${theme}): session panel alpha=${expectedAlpha} (got ${staticGlass.spBg})`)
       assert.ok(Math.abs(parseCssColor(staticGlass.sbBg).a - expectedAlpha) <= 0.02, `Bug #3 (${theme}): sidebar glass alpha matches session panel ${expectedAlpha} (got ${staticGlass.sbBg})`)
       assert.equal(staticGlass.spBg, staticGlass.sbBg, `Bug #3 (${theme}): session panel & sidebar share exact same glass background token`)
@@ -2065,39 +2086,44 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
             for (const anim of document.getAnimations()) { if ('transitionProperty' in anim) anim.finish(); }
             const seatCs = getComputedStyle(document.getElementById('composer-seat'));
             const cardCs = getComputedStyle(document.getElementById('composer-card'));
+            const cardBeforeCs = getComputedStyle(document.getElementById('composer-card'), '::before');
             const contentBg = getComputedStyle(c).backgroundImage;
             const videoAfterBg = getComputedStyle(v, '::after').backgroundImage;
+            const videoAfterColor = getComputedStyle(v, '::after').backgroundColor;
             return {
               seatBgImg: seatCs.backgroundImage,
               seatBgColor: seatCs.backgroundColor,
-              cardBg: cardCs.backgroundColor,
-              cardBlur: cardCs.backdropFilter,
+              cardHostBlur: cardCs.backdropFilter,
+              cardBg: cardBeforeCs.backgroundColor,
+              cardBlur: cardBeforeCs.backdropFilter,
               cardRadius: cardCs.borderRadius,
               contentBg,
               videoAfterBg,
+              videoAfterColor,
             };
           })()`)
           const tag = `Bug #5/${phase}/${theme}/${motion ? 'motion' : 'static'}`
           assert.equal(seatSnap.seatBgImg, 'none', `${tag}: [data-composer-seat] has backgroundImage=none (beats late upstream 0,3,0 gradient)`)
           assert.equal(seatSnap.seatBgColor, 'rgba(0, 0, 0, 0)', `${tag}: [data-composer-seat] has fully transparent backgroundColor`)
           assert.equal(seatSnap.cardRadius, '28px', `${tag}: composer card preserves native 28px border-radius`)
+          assert.equal(seatSnap.cardHostBlur, 'none', `${tag}: composer card host avoids Backdrop Root for upward menus`)
           if (!motion) {
             assert.match(seatSnap.cardBlur, /blur\(28px\)/, `${tag}: static composer card uses blur(28px) glass`)
-            const expectedCardAlpha = theme === 'dark' ? 0.72 : 0.78
+            const expectedCardAlpha = theme === 'dark' ? 0.58 : 0.62
             assert.ok(Math.abs(parseCssColor(seatSnap.cardBg).a - expectedCardAlpha) <= 0.02, `${tag}: static composer card alpha=${expectedCardAlpha} (got ${seatSnap.cardBg})`)
-            if (phase === 'hero') {
-              assert.match(seatSnap.contentBg, /radial-gradient\(/, `${tag}: static hero uses feathered radial center vignette`)
-              assert.doesNotMatch(seatSnap.contentBg, /(?:^|,\s*)linear-gradient\(90deg,/, `${tag}: static hero never applies 96% active reading corridor`)
-            } else {
-              assert.match(seatSnap.contentBg, /(?:^|,\s*)linear-gradient\(90deg,/, `${tag}: static active keeps 96% reading corridor`)
-            }
+            assert.doesNotMatch(seatSnap.contentBg, /radial-gradient\(/, `${tag}: Direction B drops radial-gradient vignette`)
+            assert.doesNotMatch(seatSnap.contentBg, /(?:^|,\s*)linear-gradient\(90deg,/, `${tag}: Direction B drops 90deg corridor`)
+            const expectedScrimAlpha = phase === 'hero' ? 0 : (theme === 'dark' ? 0.82 : 0.84)
+            const scrimColor = parseCssColor(`${seatSnap.contentBg.split('), ')[0]})`)
+            assert.ok(scrimColor && Math.abs(scrimColor.a - expectedScrimAlpha) <= 0.02, `${tag}: static ${phase} uniform scrim alpha=${expectedScrimAlpha} (got ${seatSnap.contentBg})`)
           } else {
             assert.equal(seatSnap.cardBlur, 'none', `${tag}: motion composer card disables blur`)
             const expectedMotionAlpha = theme === 'dark' ? 0.90 : 0.92
             assert.ok(Math.abs(parseCssColor(seatSnap.cardBg).a - expectedMotionAlpha) <= 0.02, `${tag}: motion composer card uses ${expectedMotionAlpha} tint (got ${seatSnap.cardBg})`)
-            if (phase === 'hero') {
-              assert.match(seatSnap.videoAfterBg, /radial-gradient\(/, `${tag}: motion hero video::after uses feathered radial vignette`)
-            }
+            assert.equal(seatSnap.videoAfterBg, 'none', `${tag}: motion video::after uses uniform background-color with no gradient`)
+            const expectedVideoScrimAlpha = phase === 'hero' ? 0 : (theme === 'dark' ? 0.82 : 0.84)
+            const videoAfterParsed = parseCssColor(seatSnap.videoAfterColor)
+            assert.ok(Math.abs(videoAfterParsed.a - expectedVideoScrimAlpha) <= 0.02, `${tag}: motion ${phase} video::after uniform scrim alpha=${expectedVideoScrimAlpha} (got ${seatSnap.videoAfterColor})`)
           }
         }
       }
@@ -2179,6 +2205,7 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
       { label: '900px collapsed', viewport: 900, collapsed: true, userWidth: null, endReserve: 0 },
       { label: '900px collapsed docked', viewport: 900, collapsed: true, userWidth: null, endReserve: 296 },
       { label: '1040px expanded', viewport: 1040, collapsed: false, userWidth: '1104px', endReserve: 0 },
+      { label: '1048px expanded userW=872', viewport: 1048, collapsed: false, userWidth: '872px', endReserve: 0 },
       { label: '1040px collapsed', viewport: 1040, collapsed: true, userWidth: null, endReserve: 0 },
       { label: '1040px collapsed docked=240', viewport: 1040, collapsed: true, userWidth: '680px', endReserve: 240 },
       { label: '1040px collapsed docked=296', viewport: 1040, collapsed: true, userWidth: '680px', endReserve: 296 },
@@ -2225,6 +2252,18 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
       }
       if (m.rhWidth > 0) {
         assert.ok(Math.abs((m.rhLeft - m.trRight) - 24) <= 0.5, `P2 (${nc.label}): visible right handle sits 24px outside text (got ${(m.rhLeft - m.trRight).toFixed(1)})`)
+      }
+      if (nc.label === '1048px expanded userW=872') {
+        assert.equal(m.inset, 252, `P2 (${nc.label}): inset=252px`)
+        assert.equal(m.trWidth, 640, `P2 (${nc.label}): userW=872 clamps cleanly to cw=640px`)
+        assert.equal(m.trLeft, 330, `P2 (${nc.label}): colL=330px`)
+        assert.equal(m.trRight, 970, `P2 (${nc.label}): colR=970px`)
+        assert.equal(m.lhLeft, 296, `P2 (${nc.label}): left handle left=296px`)
+        assert.equal(m.lhRight, 306, `P2 (${nc.label}): left handle right=306px (24px outside colL=330)`)
+        assert.equal(m.rhLeft, 994, `P2 (${nc.label}): right handle left=994px (24px outside colR=970, not 868px!)`)
+        assert.equal(m.rhRight, 1004, `P2 (${nc.label}): right handle right=1004px`)
+        assert.equal(m.lhWidth, 10, `P2 (${nc.label}): left handle width=10px`)
+        assert.equal(m.rhWidth, 10, `P2 (${nc.label}): right handle width=10px`)
       }
     }
 

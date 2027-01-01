@@ -108,9 +108,9 @@
     position: relative;
     border-radius: 15px;
     border: 1px solid var(--kode-pa-glass-border);
-    background: var(--kode-pa-glass-card);
-    backdrop-filter: blur(18px) saturate(160%);
-    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    background: var(--kode-l2-card-bg, var(--kode-pa-glass-card));
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
     box-shadow: var(--kode-pa-glass-shadow);
     overflow: hidden;
     transition: border-color 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
@@ -532,9 +532,9 @@
     padding: 11px 14px;
     border-radius: 13px;
     border: 1px solid var(--pa-accent-border);
-    background: color-mix(in srgb, var(--pa-accent-soft) 52%, var(--kode-pa-glass-card));
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
+    background: color-mix(in srgb, var(--pa-accent-soft) 52%, var(--kode-l2-card-bg, var(--kode-pa-glass-card)));
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
     box-shadow: var(--kode-pa-glass-shadow);
   }
   .kode-pa-promo-micro.is-promoted {
@@ -576,8 +576,8 @@
     border-radius: 12px;
     border: 1px solid var(--kode-pa-glass-border);
     background: var(--kode-pa-glass-sub);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
     box-shadow: var(--kode-pa-glass-specular);
     overflow: hidden;
     width: 100%;
@@ -1037,9 +1037,9 @@
   .kode-pa-incog-card {
     padding: 11px 12px;
     border-radius: 13px;
-    background: var(--kode-pa-glass-card);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
+    background: var(--kode-l2-card-bg, var(--kode-pa-glass-card));
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
     border: 1px solid var(--kode-pa-glass-border);
     box-shadow: var(--kode-pa-glass-shadow);
     display: flex;
@@ -1161,23 +1161,38 @@
     position: fixed;
     inset: 0;
     z-index: 120;
-    background: rgba(11, 15, 25, 0.38);
-    backdrop-filter: blur(6px);
+    background: var(--kode-modal-mask, rgba(15, 23, 42, 0.28));
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 20px;
   }
+  body[data-ds-dark-theme] .kode-pa-readonly-scrim {
+    background: var(--kode-modal-mask, rgba(4, 8, 18, 0.52));
+  }
+  body[data-kode-scene-motion] .kode-pa-readonly-scrim,
+  [data-kode-scene-motion] .kode-pa-readonly-scrim {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
   .kode-pa-readonly-dialog {
     width: min(600px, 100%);
     max-height: 82vh;
     border-radius: 18px;
-    background: var(--pa-surface);
-    border: 1px solid var(--kode-pa-glass-border-strong);
-    box-shadow: 0 24px 56px rgba(0, 0, 0, 0.28);
+    background: var(--kode-modal-panel, var(--pa-surface));
+    backdrop-filter: blur(28px) saturate(185%);
+    -webkit-backdrop-filter: blur(28px) saturate(185%);
+    border: 1px solid var(--kode-float-border, var(--kode-pa-glass-border-strong));
+    box-shadow: 0 24px 56px rgba(0, 0, 0, 0.28), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.94));
     display: flex;
     flex-direction: column;
     overflow: hidden;
+  }
+  body[data-kode-scene-motion] .kode-pa-readonly-dialog {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
   .kode-pa-readonly-head {
     padding: 13px 16px;
@@ -1238,10 +1253,16 @@
     .kode-pa-partner-card,
     .kode-pa-lock-banner,
     .kode-pa-habit-list,
-    .kode-pa-ledger-card {
+    .kode-pa-ledger-card,
+    .kode-pa-readonly-dialog {
       backdrop-filter: none;
       -webkit-backdrop-filter: none;
       background: var(--pa-surface);
+      background-image: none;
+    }
+    .kode-pa-readonly-scrim {
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
     }
   }
   @media (prefers-reduced-motion: reduce) {

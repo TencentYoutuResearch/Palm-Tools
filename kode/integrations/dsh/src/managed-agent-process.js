@@ -1,7 +1,7 @@
 /** Own a native ACP process tree without a shell or inherited Host credentials. */
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, renameSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { HOST_ONLY_ENV } from './agent-profiles.js'
@@ -84,6 +84,9 @@ export function spawnAgent(command, args, cwd, extraEnv = {}) {
   const env = { ...process.env, ...extraEnv }
   if (extraEnv?.PATH === undefined) setEnvPath(env, effectiveCliPath())
   for (const name of HOST_ONLY_ENV) delete env[name]
+  if (cwd && !statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(`Working directory missing (worktree cleaned up): ${cwd}`)
+  }
   const invocation = resolveSpawnInvocation(command, args, { env, cwd })
   const child = spawn(invocation.command, invocation.args, {
     cwd, env, shell: false, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32',

@@ -451,8 +451,9 @@ test('macOS [data-conversation-content] uses background-color and preserves back
   assert.match(videoElRule[1], /(?:^|;)opacity:1(?:;|$)/)
   assert.match(videoElRule[1], /(?:^|;)filter:none(?:;|$)/)
   const scrimRule = css.match(/\.kode-scene-video::after\{([^}]*)\}/)
-  assert.ok(scrimRule, 'found .kode-scene-video::after static scrim rule')
-  assert.match(scrimRule[1], /--kode-scene-opacity/)
+  assert.ok(scrimRule, 'found .kode-scene-video::after uniform scrim rule')
+  assert.match(scrimRule[1], /--kode-reading-mask-alpha/)
+  assert.match(scrimRule[1], /--kode-scene-scrim-alpha/)
 
   // 2. Real headless Chrome widescreen computed-style verification when Chrome is available.
   const chrome = resolveChrome()
@@ -1153,6 +1154,7 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
           motionContain: getComputedStyle(video).contain,
           motionTransform: getComputedStyle(video).transform,
           motionScrim: motionAfter.backgroundImage,
+          motionScrimColor: motionAfter.backgroundColor,
           motionScrimZ: motionAfter.zIndex,
           motionScrimPointerEvents: motionAfter.pointerEvents,
           stillOpacity: parseFloat(getComputedStyle(stillVideo).opacity),
@@ -1164,6 +1166,7 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
           paMotionOpacity: parseFloat(getComputedStyle(paMotionVideo).opacity),
           paMotionFilter: getComputedStyle(paMotionVideo).filter,
           paMotionScrim: paMotionAfter.backgroundImage,
+          paMotionScrimColor: paMotionAfter.backgroundColor,
           paMotionScrimZ: paMotionAfter.zIndex,
           paStillOpacity: parseFloat(getComputedStyle(paStillVideo).opacity),
           paStillFilter: getComputedStyle(paStillVideo).filter,
@@ -1191,11 +1194,17 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
         ...readThemeSnapshot(),
       }
 
-      content.style.setProperty('--kode-scene-opacity', '12%')
+      document.documentElement.setAttribute('data-kode-reading-mask', 'comfort')
+      document.body.offsetHeight
+      for (const anim of document.getAnimations()) { if ('transitionProperty' in anim) anim.finish() }
       const lightDimmedStyle = readThemeSnapshot()
-      content.style.removeProperty('--kode-scene-opacity')
+      document.documentElement.removeAttribute('data-kode-reading-mask')
+      document.body.offsetHeight
+      for (const anim of document.getAnimations()) { if ('transitionProperty' in anim) anim.finish() }
 
       document.body.setAttribute('data-ds-dark-theme', '')
+      document.body.offsetHeight
+      for (const anim of document.getAnimations()) { if ('transitionProperty' in anim) anim.finish() }
       const darkStyle = readThemeSnapshot()
 
       // Simulate approval/ask-user takeover replacing conversation.composer and unmounting conversation.input.overlay
@@ -1219,7 +1228,7 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
       .map(m => [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])])
 
     // P2: body:has([data-kode-scene-motion]) downgrades .kode-settings-mask even across sibling [data-document-portal].
-    assert.equal(report.settingsMaskStillBackdrop, 'blur(12px)', 'portal .kode-settings-mask preserves --dsw-mask-blur when motion scene is inactive')
+    assert.equal(report.settingsMaskStillBackdrop, 'blur(8px)', 'portal .kode-settings-mask applies 4-tier static blur(8px) when motion scene is inactive')
     assert.equal(report.settingsMaskMotionBackdrop, 'none', 'portal .kode-settings-mask under body > [data-document-portal] downgrades backdrop-filter:none when [data-kode-scene-motion] is active')
 
     // P3: PA cockpit inherits --kode-scene-base: var(--pa-canvas) into .kode-pa-scene-video & ::after scrim (distinct from --dsw-alias-bg-base).
@@ -1233,20 +1242,16 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
     assert.equal(report.darkStyle.paMotionBg, 'rgb(16, 20, 32)', 'PA dark video backdrop inherits --pa-canvas instead of --dsw-alias-bg-base')
     const paLightStill = extractSrgbStops(report.lightStyle.paStillScrimColor)[0]
     assert.ok(paLightStill, `parsed PA light still scrim sRGB color: ${report.lightStyle.paStillScrimColor}`)
-    assert.ok(Math.abs(paLightStill[0] - 244 / 255) < 0.01 && Math.abs(paLightStill[2] - 250 / 255) < 0.01 && Math.abs(paLightStill[3] - 0.76) < 0.02,
-      `PA light still ::after scrim uses --pa-canvas (244,246,250) at 0.76 alpha (got ${report.lightStyle.paStillScrimColor})`)
-    const paLightMotionStops = extractSrgbStops(report.lightStyle.paMotionScrim)
-    assert.equal(paLightMotionStops.length, 4, `expected 4 sRGB stops in PA light motion scrim: ${report.lightStyle.paMotionScrim}`)
-    assert.ok(Math.abs(paLightMotionStops[0][0] - 244 / 255) < 0.01 && Math.abs(paLightMotionStops[0][3] - 0.44) < 0.02,
-      `PA light motion edge uses --pa-canvas at 0.44 alpha (got ${report.lightStyle.paMotionScrim})`)
-    assert.ok(Math.abs(paLightMotionStops[1][0] - 244 / 255) < 0.01 && Math.abs(paLightMotionStops[1][3] - 0.60) < 0.02,
-      `PA light motion center uses --pa-canvas at 0.60 alpha (got ${report.lightStyle.paMotionScrim})`)
-    const paDarkMotionStops = extractSrgbStops(report.darkStyle.paMotionScrim)
-    assert.equal(paDarkMotionStops.length, 4, `expected 4 sRGB stops in PA dark motion scrim: ${report.darkStyle.paMotionScrim}`)
-    assert.ok(Math.abs(paDarkMotionStops[0][0] - 16 / 255) < 0.01 && Math.abs(paDarkMotionStops[0][2] - 32 / 255) < 0.01 && Math.abs(paDarkMotionStops[0][3] - 0.38) < 0.02,
-      `PA dark motion edge uses --pa-canvas (16,20,32) at 0.38 alpha (got ${report.darkStyle.paMotionScrim})`)
-    assert.ok(Math.abs(paDarkMotionStops[1][0] - 16 / 255) < 0.01 && Math.abs(paDarkMotionStops[1][2] - 32 / 255) < 0.01 && Math.abs(paDarkMotionStops[1][3] - 0.53) < 0.02,
-      `PA dark motion center uses --pa-canvas (16,20,32) at 0.53 alpha (got ${report.darkStyle.paMotionScrim})`)
+    assert.ok(Math.abs(paLightStill[0] - 244 / 255) < 0.01 && Math.abs(paLightStill[2] - 250 / 255) < 0.01 && Math.abs(paLightStill[3] - 0.84) < 0.02,
+      `PA light still ::after scrim uses --pa-canvas (244,246,250) at balanced 0.84 alpha (got ${report.lightStyle.paStillScrimColor})`)
+    assert.equal(report.lightStyle.paMotionScrim, 'none', 'PA light motion scrim uses uniform background-color with no 90deg corridor gradient')
+    const paLightMotionColor = extractSrgbStops(report.lightStyle.paMotionScrimColor)[0]
+    assert.ok(paLightMotionColor && Math.abs(paLightMotionColor[0] - 244 / 255) < 0.01 && Math.abs(paLightMotionColor[3] - 0.84) < 0.02,
+      `PA light motion ::after scrim uses --pa-canvas at uniform balanced 0.84 alpha (got ${report.lightStyle.paMotionScrimColor})`)
+    assert.equal(report.darkStyle.paMotionScrim, 'none', 'PA dark motion scrim uses uniform background-color with no 90deg corridor gradient')
+    const paDarkMotionColor = extractSrgbStops(report.darkStyle.paMotionScrimColor)[0]
+    assert.ok(paDarkMotionColor && Math.abs(paDarkMotionColor[0] - 16 / 255) < 0.01 && Math.abs(paDarkMotionColor[2] - 32 / 255) < 0.01 && Math.abs(paDarkMotionColor[3] - 0.82) < 0.02,
+      `PA dark motion ::after scrim uses --pa-canvas (16,20,32) at uniform balanced 0.82 alpha (got ${report.darkStyle.paMotionScrimColor})`)
 
     assert.equal(report.beforeReadyVisibility, 'visible', 'scene layer stays visible at frame 0 so static --kode-scene-image + motion scrim show immediately')
     assert.match(report.beforeReadyBgImage, /poster\.svg/, 'scene layer paints static --kode-scene-image before first video frame is ready')
@@ -1270,37 +1275,32 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
     assert.equal(report.lightStyle.motionContain, 'strict', 'motion video isolates layout/paint via contain: strict')
     assert.notEqual(report.lightStyle.motionTransform, 'none', 'motion video promotes dedicated compositor layer via translateZ(0)')
 
-    // Independent static ::after scrim handles dimming & readability in light mode.
+    // Independent uniform ::after scrim handles dimming & readability in light mode (Direction B balanced 0.84).
     assert.equal(report.lightStyle.stillScrimZ, '1', 'still ::after scrim sits above <video>')
     const lightStillAlpha = extractAlphas(report.lightStyle.stillScrimColor)[0]
-    assert.ok(Math.abs(lightStillAlpha - 0.76) < 0.02, `light still ::after scrim dims by 76% at 24% scene opacity (got ${lightStillAlpha} from ${report.lightStyle.stillScrimColor})`)
+    assert.ok(Math.abs(lightStillAlpha - 0.84) < 0.02, `light still ::after scrim holds uniform balanced 0.84 alpha (got ${lightStillAlpha} from ${report.lightStyle.stillScrimColor})`)
 
     assert.equal(report.lightStyle.motionScrimZ, '1', 'motion ::after scrim sits above <video>')
     assert.equal(report.lightStyle.motionScrimPointerEvents, 'none', 'motion ::after scrim never intercepts pointer events')
-    assert.match(report.lightStyle.motionScrim, /linear-gradient/, 'light mode applies readability scrim')
-    const lightMotionAlphas = extractAlphas(report.lightStyle.motionScrim)
-    assert.equal(lightMotionAlphas.length, 4, `expected 4 gradient stops in light motion scrim: ${report.lightStyle.motionScrim}`)
-    assert.ok(Math.abs(lightMotionAlphas[0] - 0.44) < 0.02, `light edge scrim ~0.44 (got ${lightMotionAlphas[0]})`)
-    assert.ok(Math.abs(lightMotionAlphas[1] - 0.60) < 0.02, `light center scrim ~0.60 (got ${lightMotionAlphas[1]})`)
+    assert.equal(report.lightStyle.motionScrim, 'none', 'light mode uses uniform background-color scrim with no 90deg corridor gradient')
+    const lightMotionAlpha = extractAlphas(report.lightStyle.motionScrimColor)[0]
+    assert.ok(Math.abs(lightMotionAlpha - 0.84) < 0.02, `light motion uniform scrim ~0.84 (got ${lightMotionAlpha})`)
 
-    // Lowering --kode-scene-opacity to 12% deepens the static ::after scrim without touching <video> opacity/filter.
-    assert.equal(report.lightDimmedStyle.motionOpacity, 1, 'motion <video> stays opacity:1 when --kode-scene-opacity changes')
-    assert.equal(report.lightDimmedStyle.stillOpacity, 1, 'still <video> stays opacity:1 when --kode-scene-opacity changes')
+    // Switching data-kode-reading-mask="comfort" deepens the uniform ::after scrim to 0.90 without touching <video> opacity/filter.
+    assert.equal(report.lightDimmedStyle.motionOpacity, 1, 'motion <video> stays opacity:1 when reading-mask changes')
+    assert.equal(report.lightDimmedStyle.stillOpacity, 1, 'still <video> stays opacity:1 when reading-mask changes')
     const dimmedStillAlpha = extractAlphas(report.lightDimmedStyle.stillScrimColor)[0]
-    assert.ok(Math.abs(dimmedStillAlpha - 0.88) < 0.02, `still ::after scrim responds to --kode-scene-opacity:12% (got ${dimmedStillAlpha})`)
-    const dimmedMotionAlphas = extractAlphas(report.lightDimmedStyle.motionScrim)
-    assert.ok(dimmedMotionAlphas[0] > lightMotionAlphas[0] + 0.2, `motion edge scrim deepens at --kode-scene-opacity:12% (${lightMotionAlphas[0]} -> ${dimmedMotionAlphas[0]})`)
-    assert.ok(dimmedMotionAlphas[1] > lightMotionAlphas[1] + 0.15, `motion center scrim deepens at --kode-scene-opacity:12% (${lightMotionAlphas[1]} -> ${dimmedMotionAlphas[1]})`)
+    assert.ok(Math.abs(dimmedStillAlpha - 0.90) < 0.02, `still ::after scrim responds to comfort preset 0.90 (got ${dimmedStillAlpha})`)
+    const dimmedMotionAlpha = extractAlphas(report.lightDimmedStyle.motionScrimColor)[0]
+    assert.ok(Math.abs(dimmedMotionAlpha - 0.90) < 0.02, `motion ::after scrim deepens to comfort preset 0.90 (got ${dimmedMotionAlpha})`)
 
-    // Dark mode preserves <video> opacity:1 / filter:none and applies dark readability gradient scrim.
+    // Dark mode preserves <video> opacity:1 / filter:none and applies dark uniform balanced 0.82 readability scrim.
     assert.equal(report.darkStyle.motionOpacity, 1, `dark motion <video> stays strictly opacity:1 (got ${report.darkStyle.motionOpacity})`)
     assert.equal(report.darkStyle.motionFilter, 'none', 'dark motion <video> stays strictly filter:none')
     assert.equal(report.darkStyle.stillOpacity, 1, `dark still <video> stays strictly opacity:1 (got ${report.darkStyle.stillOpacity})`)
-    assert.match(report.darkStyle.motionScrim, /linear-gradient/, 'dark mode applies readability scrim')
-    const darkMotionAlphas = extractAlphas(report.darkStyle.motionScrim)
-    assert.equal(darkMotionAlphas.length, 4, `expected 4 gradient stops in dark motion scrim: ${report.darkStyle.motionScrim}`)
-    assert.ok(Math.abs(darkMotionAlphas[0] - 0.38) < 0.02, `dark edge scrim ~0.38 (got ${darkMotionAlphas[0]})`)
-    assert.ok(Math.abs(darkMotionAlphas[1] - 0.53) < 0.02, `dark center scrim ~0.53 (got ${darkMotionAlphas[1]})`)
+    assert.equal(report.darkStyle.motionScrim, 'none', 'dark mode uses uniform background-color scrim with no 90deg corridor gradient')
+    const darkMotionAlpha = extractAlphas(report.darkStyle.motionScrimColor)[0]
+    assert.ok(Math.abs(darkMotionAlpha - 0.82) < 0.02, `dark motion uniform scrim ~0.82 (got ${darkMotionAlpha})`)
 
     assert.equal(report.afterTakeover.inputOverlayPresent, false, 'composer takeover unmounted conversation.input.overlay')
     assert.equal(report.afterTakeover.anchorStillConnected, true, 'conversation.session background anchor survives composer takeover')

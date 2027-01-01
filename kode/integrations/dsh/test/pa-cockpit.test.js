@@ -1105,14 +1105,16 @@ test('PA scene chat panel keeps composer dock transparent, hides ::before fade b
       assert.equal(t.sceneFilled.beforeDisplay, 'none', `${theme}: scene composer dock ::before is hidden`)
       assert.match(t.sceneFilled.scrollMask, /linear-gradient/, `${theme}: non-empty scene chat scroll masks bottom 24px`)
       const stillShellAlpha = parseAlpha(t.sceneFilled.shellBg)
-      assert.ok(Math.abs(stillShellAlpha - 0.9) < 0.02, `${theme}: still scene composer shell keeps ~90% readable surface alpha (got ${t.sceneFilled.shellBg})`)
-      assert.equal(t.sceneFilled.shellBackdrop, 'blur(10px)', `${theme}: still scene composer shell keeps blur(10px)`)
+      const expectedStillAlpha = theme === 'dark' ? 0.58 : 0.62
+      assert.ok(Math.abs(stillShellAlpha - expectedStillAlpha) < 0.02, `${theme}: still scene composer shell uses L1 glass alpha ~${expectedStillAlpha} (got ${t.sceneFilled.shellBg})`)
+      assert.match(t.sceneFilled.shellBackdrop, /blur\(28px\)/, `${theme}: still scene composer shell uses L1 blur(28px)`)
 
-      // [data-kode-scene][data-kode-scene-motion][data-empty=false]: dock stays transparent, ::before hidden, shell ~0.95 semi-transparent without backdrop-filter
+      // [data-kode-scene][data-kode-scene-motion][data-empty=false]: dock stays transparent, ::before hidden, shell ~0.92/0.90 semi-transparent without backdrop-filter
       assert.equal(t.sceneMotion.dockBg, 'rgba(0, 0, 0, 0)', `${theme}: motion scene composer dock background is transparent`)
       assert.equal(t.sceneMotion.beforeDisplay, 'none', `${theme}: motion scene composer dock ::before is hidden`)
       const motionShellAlpha = parseAlpha(t.sceneMotion.shellBg)
-      assert.ok(Math.abs(motionShellAlpha - 0.95) < 0.02, `${theme}: motion scene composer shell keeps ~95% readable surface alpha (got ${t.sceneMotion.shellBg})`)
+      const expectedMotionAlpha = theme === 'dark' ? 0.90 : 0.92
+      assert.ok(Math.abs(motionShellAlpha - expectedMotionAlpha) < 0.02, `${theme}: motion scene composer shell keeps ~${expectedMotionAlpha} readable surface alpha (got ${t.sceneMotion.shellBg})`)
       assert.equal(t.sceneMotion.shellBackdrop, 'none', `${theme}: motion scene composer shell disables backdrop-filter`)
 
       // [data-kode-scene][data-empty=true]: dock is transparent, empty hero scroll is not masked
@@ -1123,6 +1125,84 @@ test('PA scene chat panel keeps composer dock transparent, hides ::before fade b
       assert.equal(parseAlpha(t.plainFilled.dockBg), 1, `${theme}: non-scene composer dock retains opaque canvas background`)
       assert.notEqual(t.plainFilled.beforeDisplay, 'none', `${theme}: non-scene composer dock keeps ::before fade`)
     }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('PA floating glass header overlays wallpaper to y=0 with zero top blackbox and pads scroll containers', async t => {
+  assert.match(source, /h\('header',\s*\{\s*className:\s*'kode-pa-glass-header',\s*'data-window-drag':\s*''\s*\},\s*h\(PaSessionTransportAdapter,/, 'pa-cockpit wraps PaSessionTransportAdapter in absolute .kode-pa-glass-header')
+  assert.match(source, /glassBackdrop\.createController\(\{\s*root\s*\}\)/, 'pa-cockpit mounts glassBackdrop controller for motion wallpaper snapshot')
+
+  const chrome = await resolveChrome()
+  if (!chrome) { t.skip('Headless Chrome not found'); return }
+  const dir = await mkdtemp(join(tmpdir(), 'kode-pa-blackbox-'))
+  try {
+    const partnerCss = await readFile(new URL('../src/agent-client/styles-partner.css', import.meta.url), 'utf8')
+    const sceneCss = await readFile(new URL('../src/agent-client/styles-scene-sidebar.css', import.meta.url), 'utf8')
+    const page = join(dir, 'index.html')
+    await writeFile(page, `<!doctype html><html data-kode-platform="macos"><meta charset="utf-8"><style>
+      html,body{margin:0;padding:0;width:1200px;height:760px;overflow:hidden}
+      .AppFrame_frame{display:grid;grid-template-columns:280px minmax(0,1fr);width:1200px;height:760px;position:relative}
+      .AppFrame_centerCol{display:flex;flex-direction:column;min-width:0;height:100%}
+      ${partnerCss}
+      ${sceneCss}
+      ${mod.PA_STYLES}
+    </style><body data-ds-dark-theme>
+      <div data-slot="root"><div class="AppFrame_frame"><div class="AppFrame_sidebarCol"></div><div class="AppFrame_centerCol"><div data-global-panel="" id="gp" style="width:1200px;height:760px"><div class="kode-pa-page" id="page" style="width:100%;height:100%">
+        <header class="kode-pa-glass-header" data-window-drag="" id="hdr">
+          <div class="kode-pg-bar" data-kode-partner-topbar="" data-width-tier="full">
+            <div class="kode-pg-island kode-pg-left"><span class="kode-pg-name">PA</span></div>
+            <div class="kode-pg-drag-spacer"></div>
+            <div class="kode-pg-right-wrap"><div class="kode-pg-island kode-pg-tools"><button type="button" class="kode-pg-glass-btn">☰</button></div></div>
+          </div>
+        </header>
+        <div class="kode-pa-body" id="body" style="flex-direction:row">
+          <section class="kode-pa-chat-panel" id="panel" data-empty="true" data-kode-scene="" style="--kode-scene-image:linear-gradient(180deg,#ff3366,#3366ff)">
+            <div class="kode-pa-chat-scroll" id="chatScroll"><div class="kode-pa-chat-column"><div id="welcome">Welcome</div></div></div>
+          </section>
+          <section class="kode-pa-tab-scroll" id="tabScroll"><div class="kode-pa-tab-inner">Tab</div></section>
+        </div>
+      </div></div></div></div></div>
+      <output></output>
+      <script>
+        const page = document.getElementById('page').getBoundingClientRect();
+        const hdr = document.getElementById('hdr');
+        const hdrRect = hdr.getBoundingClientRect();
+        const bodyRect = document.getElementById('body').getBoundingClientRect();
+        const panelRect = document.getElementById('panel').getBoundingClientRect();
+        const gpCs = getComputedStyle(document.getElementById('gp'));
+        const chatPadTop = parseFloat(getComputedStyle(document.getElementById('chatScroll')).paddingTop);
+        const tabPadTop = parseFloat(getComputedStyle(document.getElementById('tabScroll')).paddingTop);
+        document.querySelector('output').textContent = JSON.stringify({
+          pageH: Math.round(page.height),
+          gpPadTop: parseFloat(gpCs.paddingTop),
+          gpPadStart: parseFloat(gpCs.paddingInlineStart),
+          hdrPos: getComputedStyle(hdr).position,
+          hdrTop: Math.round(hdrRect.top),
+          hdrH: Math.round(hdrRect.height),
+          bodyTop: Math.round(bodyRect.top),
+          bodyH: Math.round(bodyRect.height),
+          panelTop: Math.round(panelRect.top),
+          panelH: Math.round(panelRect.height),
+          chatPadTop,
+          tabPadTop,
+        });
+      </script>`)
+    const { stdout } = await promisify(execFile)(chrome, [...headlessArgs, '--dump-dom', `--user-data-dir=${dir}`, `file://${page}`], { timeout: 15000 })
+    const report = JSON.parse(stdout.match(/<output>(.*?)<\/output>/)?.[1] ?? 'null')
+    assert.ok(report, 'expected PA floating header layout payload')
+    assert.equal(report.gpPadTop, 0, '[data-global-panel]:has(.kode-pa-page) drops top padding so wallpaper reaches y=0')
+    assert.equal(report.gpPadStart, 0, '[data-global-panel]:has(.kode-pa-page) drops inline-start padding so wallpaper extends behind sidebar')
+    assert.equal(report.hdrPos, 'absolute', 'PA header is absolutely positioned')
+    assert.equal(report.hdrTop, 0, 'PA header sits at y=0')
+    assert.equal(report.hdrH, 62, 'PA header matches 62px liquid glass height')
+    assert.equal(report.bodyTop, 0, 'PA body starts at y=0 with zero blackbox above it')
+    assert.equal(report.bodyH, report.pageH, 'PA body fills 100% of PA page height')
+    assert.equal(report.panelTop, 0, 'PA chat panel & wallpaper extend to y=0')
+    assert.equal(report.panelH, report.pageH, 'PA chat panel fills 100% height')
+    assert.ok(report.chatPadTop >= report.hdrH, `chat scroll top padding (${report.chatPadTop}) clears floating header (${report.hdrH})`)
+    assert.ok(report.tabPadTop >= report.hdrH, `tab scroll top padding (${report.tabPadTop}) clears floating header (${report.hdrH})`)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

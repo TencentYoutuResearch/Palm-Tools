@@ -39,10 +39,13 @@ function extractTemplateBlocks(source) {
   return blocks.join('\n')
 }
 
-test('compiled agent-client bundle contains V-Final P0 corridor scrim, motion composer solid lift, and underline partner tabs', async () => {
+test('compiled agent-client bundle contains Direction B uniform scrim, motion composer solid lift, and underline partner tabs', async () => {
   const built = await readAgentClientSource()
-  assert.match(built, /--kode-scene-corridor-edge:color-mix\(in srgb,var\(--kode-scene-base,var\(--dsw-alias-bg-base\)\),transparent var\(--kode-scene-opacity,24%\)\)/)
-  assert.match(built, /--kode-scene-corridor-center:color-mix\(in srgb,var\(--kode-scene-base,var\(--dsw-alias-bg-base\)\) 96%,transparent\)/)
+  assert.match(built, /@property --kode-scene-scrim-alpha\{syntax:"<number>";inherits:true;initial-value:0\.84\}/)
+  assert.match(built, /--kode-reading-mask-alpha:0\.84/)
+  assert.match(built, /--kode-reading-mask-alpha:0\.82/)
+  assert.match(built, /transition:--kode-scene-scrim-alpha 320ms cubic-bezier\(\.22,1,\.36,1\)/)
+  assert.doesNotMatch(built, /--kode-scene-corridor-edge|--kode-scene-corridor-center/)
   assert.match(built, /\[data-conversation-content\]\[data-kode-scene\]\[data-kode-scene-motion\] \[data-composer-seat\] \[data-composer-card\]/)
   assert.match(built, /transition:background-color 200ms ease,border-color 200ms ease,box-shadow 200ms ease/)
   assert.match(built, /\.kode-settings-page \.kode-settings-nav\.kode-bot-settings-nav>button\[aria-current=page\]\{[^}]*border-bottom-color:/)
@@ -315,6 +318,7 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
           }
           const convBg = cs('conv').backgroundImage
           const pgToolsBefore = getComputedStyle(document.getElementById('pg-tools'), '::before')
+          const composerBefore = getComputedStyle(document.getElementById('composer-card'), '::before')
           return {
             convBg,
             pgLeft: info('pg-left'),
@@ -353,6 +357,10 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
             drTag: info('dr-tag'),
             drSpec: info('dr-spec'),
             composerCard: info('composer-card'),
+            composerCardBefore: {
+              backdrop: composerBefore.backdropFilter,
+              bgAlpha: parseRgba(composerBefore.backgroundColor)?.a ?? 0,
+            },
             partnerTabs: {
               flexDir: cs('partner-tabs').flexDirection,
               borderBottomWidth: parseFloat(cs('partner-tabs').borderBottomWidth) || 0,
@@ -375,23 +383,23 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
 
         const tag = `${theme}${motion ? '+motion' : '+static'}`
 
-        // 1. Reading corridor scrim in static mode (outer edge bound to --kode-scene-opacity, center 20%..80% holds 96%)
+        // 1. Direction B uniform full-screen scrim in static active mode (0.84 light / 0.82 dark, zero 90deg corridor)
         if (!motion) {
-          assert.match(snap.convBg, /linear-gradient\(90deg,/, `${tag}: static wallpaper uses 90deg reading corridor`)
-          assert.match(snap.convBg, /8%,/, `${tag}: corridor preserves outer edge to 8% for side-framed artwork`)
-          assert.match(snap.convBg, /\/ 0\.96\) 20%/, `${tag}: corridor reaches 0.96 opacity at 20%`)
-          assert.match(snap.convBg, /\/ 0\.96\) 80%/, `${tag}: corridor holds 0.96 opacity to 80%`)
-          assert.match(snap.convBg, /92%,/, `${tag}: corridor returns to --kode-scene-opacity outer edge at 92%`)
+          assert.doesNotMatch(snap.convBg, /linear-gradient\(90deg,/, `${tag}: static wallpaper drops 90deg reading corridor`)
+          const expectedAlpha = theme === 'dark' ? '0.82' : '0.84'
+          assert.ok(snap.convBg.includes(`/ ${expectedAlpha})`), `${tag}: static active wallpaper uses uniform ${expectedAlpha} balanced mist (got ${snap.convBg})`)
           assert.match(snap.pgLeft.backdrop, /blur\(26px\)/, `${tag}: topbar left island keeps U1 Liquid Glass blur`)
           assert.match(snap.pgToolsBefore.backdrop, /blur\(26px\)/, `${tag}: topbar tools island keeps U1 Liquid Glass blur`)
           assert.match(snap.floatingPanel.backdrop, /blur\(28px\)/, `${tag}: floating session panel uses Bug #3 unified frosted glass in static mode`)
-          assert.match(snap.composerCard.backdrop, /blur\(28px\)/, `${tag}: composer card uses frosted glass over static wallpaper`)
+          assert.equal(snap.composerCard.backdrop, 'none', `${tag}: composer card host avoids Backdrop Root for upward menus`)
+          assert.match(snap.composerCardBefore.backdrop, /blur\(28px\)/, `${tag}: composer card ::before uses frosted glass over static wallpaper`)
         } else {
-          // Motion degradation: composer uses 90%/92% and session panel uses 93%/95% frosted tint with zero blur; topbar disables blur & drops white inset specular
-          assert.equal(snap.composerCard.backdrop, 'none', `${tag}: composer disables backdrop-filter in motion mode`)
+          // Motion degradation: composer ::before uses 90%/92% and session panel uses 93%/95% frosted tint with zero blur; topbar disables blur & drops white inset specular
+          assert.equal(snap.composerCard.backdrop, 'none', `${tag}: composer host disables backdrop-filter in motion mode`)
+          assert.equal(snap.composerCardBefore.backdrop, 'none', `${tag}: composer ::before disables backdrop-filter in motion mode`)
           const expectedComposerAlpha = theme === 'dark' ? 0.90 : 0.92
           const expectedPanelAlpha = theme === 'dark' ? 0.93 : 0.95
-          assert.ok(Math.abs(snap.composerCard.bgAlpha - expectedComposerAlpha) <= 0.02, `${tag}: composer uses ${expectedComposerAlpha} translucent tint in motion mode (got ${snap.composerCard.bgAlpha})`)
+          assert.ok(Math.abs(snap.composerCardBefore.bgAlpha - expectedComposerAlpha) <= 0.02, `${tag}: composer ::before uses ${expectedComposerAlpha} translucent tint in motion mode (got ${snap.composerCardBefore.bgAlpha})`)
           assert.equal(snap.floatingPanel.backdrop, 'none', `${tag}: floating session panel disables blur in motion mode`)
           assert.ok(Math.abs(snap.floatingPanel.bgAlpha - expectedPanelAlpha) <= 0.02, `${tag}: floating session panel uses ${expectedPanelAlpha} translucent tint in motion mode (got ${snap.floatingPanel.bgAlpha})`)
           assert.equal(snap.pgLeft.backdrop, 'none', `${tag}: topbar left island disables blur in motion mode`)
@@ -404,20 +412,26 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
         assert.match(snap.pgToolsBefore.transition, /border-color/, `${tag}: topbar tools island transitions border-color smoothly`)
 
         // 2. Zero unnecessary backdrop-filter on content surfaces & floating session panel remains position: absolute
-        for (const key of ['fileCode', 'drCard', 'settingsCard', 'globalPanel']) {
+        for (const key of ['fileCode', 'drCard', 'settingsCard']) {
           assert.equal(snap[key].backdrop, 'none', `${tag}: ${key} has zero unnecessary backdrop-filter`)
         }
         assert.equal(snap.floatingPanel.position, 'absolute', `${tag}: floating session panel remains position:absolute overlay`)
         if (!motion) {
-          const expectedStaticAlpha = theme === 'dark' ? 0.68 : 0.74
+          const expectedStaticAlpha = theme === 'dark' ? 0.56 : 0.58
           assert.ok(Math.abs(snap.floatingPanel.bgAlpha - expectedStaticAlpha) <= 0.02, `${tag}: floating session panel uses Bug #3 unified glass opacity ${expectedStaticAlpha} (got ${snap.floatingPanel.bgAlpha})`)
+          assert.match(snap.globalPanel.backdrop, /blur\(28px\)/, `${tag}: settings modal uses 4-tier glass panel blur in static mode`)
+          const expectedModalAlpha = theme === 'dark' ? 0.80 : 0.84
+          assert.ok(Math.abs(snap.globalPanel.bgAlpha - expectedModalAlpha) <= 0.02, `${tag}: settings modal uses 4-tier glass alpha ${expectedModalAlpha} (got ${snap.globalPanel.bgAlpha})`)
+        } else {
+          assert.equal(snap.globalPanel.backdrop, 'none', `${tag}: settings modal disables live blur in motion mode`)
+          const expectedModalMotionAlpha = theme === 'dark' ? 0.92 : 0.94
+          assert.ok(Math.abs(snap.globalPanel.bgAlpha - expectedModalMotionAlpha) <= 0.02, `${tag}: settings modal uses motion fallback alpha ${expectedModalMotionAlpha} (got ${snap.globalPanel.bgAlpha})`)
         }
         assert.equal(snap.floatingPanel.overflowY, 'auto', `${tag}: floating session panel keeps overflow-y: auto scroll constraint`)
         assert.notEqual(snap.floatingPanel.maxHeight, 'none', `${tag}: floating session panel keeps bounded max-height`)
         assert.ok(snap.floatingPanel.scrollHeight > snap.floatingPanel.clientHeight, `${tag}: tall floating panel scrolls inside max-height instead of overflowing`)
         assert.ok(snap.floatingPanel.scrollWidth <= snap.floatingPanel.clientWidth + 1, `${tag}: floating panel has zero horizontal overflow`)
         assert.equal(snap.floatingPanel.hitSelf, true, `${tag}: floating panel hit-test resolves to panel itself`)
-        assert.equal(snap.globalPanel.bgAlpha, 1, `${tag}: global settings modal is 100% solid opaque`)
         assert.equal(snap.globalPanel.width, 824, `${tag}: global settings modal retains 824px width`)
         assert.equal(snap.globalRail.width, 220, `${tag}: global settings rail retains 220px width`)
         assert.equal(snap.globalRail.borderRightWidth, 1, `${tag}: global settings rail has crisp right hairline`)

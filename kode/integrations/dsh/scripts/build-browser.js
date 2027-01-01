@@ -15,12 +15,12 @@ if (refreshing) {
   const appRequire = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-web-app/package.json'))
   const upstream = appRequire.resolve('@deepseek-ai/dsh-client-ui-sidebar-browser/client')
   const { version } = appRequire('@deepseek-ai/dsh-client-ui-sidebar-browser/package.json')
-  const input = await readFile(upstream, 'utf8')
+  const input = (await readFile(upstream, 'utf8')).replaceAll('\r\n', '\n')
   source = input.includes(moduleMarker) ? input : (await transform(input)).code
   header = `// Generated from @deepseek-ai/dsh-client-ui-sidebar-browser ${version} (MIT). Run npm run build:browser.\n`
   await copyFile(join(dirname(dirname(upstream)), 'LICENSE'), new URL('../packages/browser/LICENSE.upstream', import.meta.url))
 } else {
-  const input = await readFile(output, 'utf8')
+  const input = (await readFile(output, 'utf8')).replaceAll('\r\n', '\n')
   const headerEnd = input.indexOf('\n') + 1
   const start = input.indexOf(providerMarker), end = input.indexOf(moduleMarker, start)
   if (start < 0 || end < 0) throw new Error('Checked-in browser chrome is missing its provider markers')

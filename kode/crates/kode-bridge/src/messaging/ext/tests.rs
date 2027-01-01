@@ -1048,7 +1048,20 @@ async fn session_tools_preserve_cursor_role_options_in_dsh_and_omit_them_in_tui(
     assert_eq!(result["fast"], false);
     assert_eq!(result["model_config"], role["modelConfig"]);
     s.hub.store.save_document("delegation-roles", 1, json!({"version":1,"roles":[]})).unwrap();
-    assert_eq!(create("dsh").await.unwrap().json::<Value>().await.unwrap(), result);
+    let retry: Value = create("dsh").await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    if retry["status"] == "starting" {
+        assert_eq!(retry["target"], result["target"]);
+    } else {
+        assert!(retry.get("status").is_none(), "{retry}");
+        assert_eq!(retry["target"]["session_id"], "cursor-child");
+        assert_eq!(retry["runtime_session_id"], 42);
+    }
+    assert_eq!(retry["fast"], false);
+    assert_eq!(retry["model_config"], role["modelConfig"]);
+    let digest = super::store::digest("cursor-caller\ncursor-review-dsh");
+    let state = s.hub.ext.store.state(&format!("session_create:{}", &digest[..48])).unwrap().unwrap();
+    assert_eq!(state["route"], role);
+    assert!(state["route_fingerprint"].is_string());
 }
 
 #[tokio::test]
@@ -1630,6 +1643,9 @@ async fn a_helper_with_a_closed_board_task_does_not_echo_on_exit() {
     assert!(task["task"]["closed"].is_u64(), "{task}");
     assert!(s.hub.ext.store.tasks_by_session(helper.id).unwrap().is_empty());
     super::relay::observe_helper(&s.hub, helper.id, "session.exited", &json!({"final_message":{"text":"Old board result"}}));
+    super::relay::observe_helper(&s.hub, helper.id, "session.turn_completed", &json!({
+        "outcome":"error","turn_id":"late-error","error":"Old board failure",
+    }));
     assert!(reports(&s, &helper).is_empty());
 }
 
@@ -3833,6 +3849,69 @@ async fn step_up_approval_releases_exactly_the_recorded_action() {
     assert_eq!(rejected["task"]["payload"]["pending_action"]["approved"], false);
 }
 
+#[tokio::test]
+async fn dsh_create_reserves_identity_without_blocking_and_closes_partial_session() {
+    let s = unstarted_server().await;
+    s.hub.store.register(crate::messaging::model::RegisterRequest {
+        session_id: "session-caller".into(), title: "Parent".into(),
+        runtime: "dsh".into(), owner_token: None,
+    }).unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    git_in(cwd.path(), &["init", "-q", "-b", "main"]);
+    git_in(cwd.path(), &["-c", "user.name=Kode Test", "-c", "user.email=kode@example.com",
+        "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "initial"]);
+    let managed = tempfile::tempdir().unwrap();
+    crate::messaging::integrations::change(&s.hub, crate::messaging::integrations::Change {
+        worktree_root_dir: Some(managed.path().to_string_lossy().into()), ..Default::default()
+    }).unwrap();
+    publish_runtime(&s, "dsh", "fixture", json!({"title":"Fixture","status":"idle","cwd":cwd.path()}), json!([])).await;
+    let http = reqwest::Client::new();
+    let call = |key: &str| http.post(format!("{}/api/v1/messaging/session-tools/call", s.url))
+        .bearer_auth(ADMIN).json(&json!({"caller_session":"session-caller","name":"kode_sessions_create",
+            "arguments":{"title":"Fix-Startup","task":"Inspect","runtime":"dsh","agent":"claude",
+                "cwd":cwd.path(),"idempotency_key":key,"worktree":key == "dsh-async"}}));
+    let response: Value = tokio::time::timeout(std::time::Duration::from_secs(90), call("dsh-async").send())
+        .await.unwrap().unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(response["status"], "starting", "{response}");
+    let batch = s.ctx.runtimes.claim_wait("dsh", BOOT, std::time::Duration::from_secs(3)).await.unwrap();
+    let command = &batch["commands"][0];
+    let id = command["id"].as_str().unwrap();
+    assert_eq!(response["target"]["session_id"], format!("mobile-{}", super::store::digest(id)));
+    let retry: Value = call("dsh-async").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(retry, response);
+    let other: Value = tokio::time::timeout(std::time::Duration::from_secs(3), call("other").send())
+        .await.unwrap().unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(other["status"], "starting");
+    assert_ne!(other["target"], response["target"]);
+    s.ctx.runtimes.settle("dsh", BOOT, id, json!({"value":{
+        "runtime_session_id":response["target"]["session_id"],"id":0,
+    }})).unwrap();
+    let cleanup = loop {
+        let batch = s.ctx.runtimes.claim_wait("dsh", BOOT, std::time::Duration::from_secs(3)).await.unwrap();
+        let commands = batch["commands"].as_array().unwrap();
+        assert!(!commands.is_empty());
+        if let Some(command) = commands.iter().find(|command| command["kind"] == "delete") {
+            break command.clone();
+        }
+    };
+    assert_eq!(cleanup["session_id"], response["target"]["session_id"]);
+    let path = std::path::Path::new(response["worktree"]["path"].as_str().unwrap());
+    assert!(path.exists(), "worktree must survive until Host confirms closure");
+    s.ctx.runtimes.settle("dsh", BOOT, cleanup["id"].as_str().unwrap(), json!({"value":{"accepted":true}})).unwrap();
+    let failed = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+        loop {
+            let retry: Value = call("dsh-async").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            if retry["status"] == "failed" { break retry; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(failed["target"], response["target"]);
+    assert!(!path.exists());
+    assert!(failed["last_turn_error"].as_str().unwrap().contains("Incomplete dsh creation receipt"));
+    messages_to(&s, "session-caller", "startup failure", |m|
+        m.content.contains("Incomplete dsh creation receipt")).await;
+}
+
 /// dsh's own `kode_sessions_create` writes the relation through the link
 /// action. No registration of the child is needed, retries are idempotent and
 /// the board task's subtask link upgrades it without creating a second row.
@@ -4029,6 +4108,14 @@ async fn a_task_completion_is_deduplicated_per_turn_even_while_waiting() {
     let key2 = format!("task.{task_id}.session.turn_completed.{worker_id}:{second}");
     super::tasks::observe(&s.hub, worker_id, "session.turn_completed", &done(second), 42);
     assert_eq!(notice_count(&s, &key2), 1, "a resumed waiting task reports its new turn");
+    let turn = format!("{worker_id}:{}", second + 1);
+    let error = json!({"outcome":"error","turn_id":turn,"error":"working directory unavailable"});
+    super::tasks::observe(&s.hub, worker_id, "session.turn_completed", &error, 43);
+    super::tasks::observe(&s.hub, worker_id, "session.turn_completed", &error, 43);
+    let task = s.hub.ext.store.task(&task_id).unwrap().unwrap();
+    assert_eq!(task.status, "waiting");
+    assert!(task.reason.contains("working directory unavailable"));
+    assert_eq!(notice_count(&s, &format!("task.{task_id}.session.turn_completed.{turn}")), 1);
 }
 
 #[tokio::test]

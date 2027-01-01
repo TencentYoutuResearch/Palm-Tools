@@ -12,14 +12,92 @@ export function createGlassBackdrop(env = {}) {
   const MIN_CANVAS_EDGE = 32
   const MAX_CANVAS_LONGEST_EDGE = 900
 
-  // Dynamic-rect floating surfaces that need per-element --kode-gp-x / --kode-gp-y (sidebar & left island anchor purely in CSS).
+  // Dynamic-rect L1 Overlap floating surfaces that need per-element --kode-gp-x / --kode-gp-y
+  // (sidebar & topbar left island anchor purely in CSS).
   const DYNAMIC_PANEL_SELECTORS = [
     '[data-composer-seat] [data-composer-card]',
     '.kode-remote-composer-card',
+    '.kode-pa-composer-shell',
     'aside[data-session-panel]',
     '[data-chat-aside] [data-session-panel]',
     '.kode-pg-tools',
+    '.kode-pg-tools-tray[data-tray-mode="all"][data-tray-open="true"]',
+    '.kode-pg-utilities-group[data-utilities-folded="true"][data-utilities-open="true"]',
+    'div[data-menu-material]',
+    '.kode-subagents-pill',
+    '.kode-subagents-panel',
+    'button[class$="_toBottom"]',
+    '.kode-pa-to-bottom',
+    '.kode-goal-panel',
+    '.kode-preview .kode-preview-glass',
+    '.kode-bot-settings-topbar',
+    '[role="tooltip"][class$="_preview"]',
+    'button[class*="_arrowLeft"]',
+    'button[class*="_arrowRight"]',
+    '.kode-image-viewer-close',
+    '.kode-image-viewer-toolbar',
+    '.kode-bot-popover',
+    '.kode-voice-capsule',
+    '.kode-notch-cli-popover',
+    '.kode-scope-popover',
+    '.kode-del-floating-popover',
+    '.kode-digest-popover',
+    '.kode-memory-git-popover',
+    '.kode-memory-more-menu',
+    '.kode-memory-ref-preview',
+    '.kode-pa-mention-popover',
+    '.kode-pa-readonly-dialog',
+    '.kode-memory-batch-bar.is-floating',
+    '.kode-audit-select-bar',
+    '.kode-settings-panel',
+    '[role="dialog"][class$="_dialog"]',
+    '.kode-activity-drawer',
+    '.kode-unified-detail',
+    '.kode-partner-pa-popover',
+    '.kode-inbox-drawer',
+    '[data-approval-key] > [class*="_card"]',
+    '[data-plan-review-key] > [class*="_card"]',
+    '[data-question-key] > [class*="_card"]',
+    'aside[data-front][class*="_card"]',
   ]
+  const DYNAMIC_PANEL_UNION_SELECTOR = DYNAMIC_PANEL_SELECTORS.join(',')
+
+  function nodeMatchesOrContainsPanel(node) {
+    if (!node || node.nodeType !== 1) return false
+    if (typeof node.matches !== 'function') return true
+    try {
+      if (node.matches(DYNAMIC_PANEL_UNION_SELECTOR)) return true
+      if (typeof node.querySelector === 'function' && node.querySelector(DYNAMIC_PANEL_UNION_SELECTOR)) return true
+    } catch {
+      return true
+    }
+    return false
+  }
+
+  function mutationsAffectPanels(records) {
+    if (!Array.isArray(records) || !records.length) return true
+    for (const rec of records) {
+      if (!rec) continue
+      if (rec.type === 'attributes') return true
+      const target = rec.target
+      if (target && typeof target.closest === 'function') {
+        try {
+          if (target.closest('[contenteditable="true"], [data-chat-flow]')) continue
+        } catch {}
+      }
+      if (rec.addedNodes) {
+        for (const node of rec.addedNodes) {
+          if (nodeMatchesOrContainsPanel(node)) return true
+        }
+      }
+      if (rec.removedNodes) {
+        for (const node of rec.removedNodes) {
+          if (nodeMatchesOrContainsPanel(node)) return true
+        }
+      }
+    }
+    return false
+  }
 
   function computeCoverCrop(srcW, srcH, dstW, dstH) {
     if (!(srcW > 0 && srcH > 0 && dstW > 0 && dstH > 0)) {
@@ -293,8 +371,13 @@ export function createGlassBackdrop(env = {}) {
     let resizeObserver = null
     let mutationObserver = null
     let asideObserver = null
+    let portalObserver = null
+    let seatObserver = null
+    let toolsObserver = null
     let observedNodes = new Set()
     let observedAside = null
+    let observedSeat = null
+    let observedTools = null
     let onWindowResize = null
     const rectCache = new WeakMap()
     const ownerToken = {}
@@ -330,21 +413,63 @@ export function createGlassBackdrop(env = {}) {
 
     function observeAsideContainer() {
       if (!root) return
-      const aside = root.querySelector?.('[data-chat-aside]') ?? null
-      if (aside === observedAside) return
-      asideObserver?.disconnect?.()
-      observedAside = aside
-      if (!aside) return
       const MO = win?.MutationObserver ?? (typeof MutationObserver === 'function' ? MutationObserver : null)
-      if (typeof MO !== 'function') return
-      if (!asideObserver) {
-        asideObserver = new MO(() => {
-          scheduleSyncPanels()
-        })
+      const aside = root.querySelector?.('[data-chat-aside]') ?? null
+      if (aside !== observedAside) {
+        asideObserver?.disconnect?.()
+        observedAside = aside
+        if (aside && typeof MO === 'function') {
+          if (!asideObserver) {
+            asideObserver = new MO(() => {
+              scheduleSyncPanels()
+            })
+          }
+          try {
+            asideObserver.observe(aside, { childList: true, subtree: true })
+          } catch {}
+        }
       }
-      try {
-        asideObserver.observe(aside, { childList: true, subtree: true })
-      } catch {}
+      const seat = root.querySelector?.('[data-composer-seat]') ?? null
+      if (seat !== observedSeat) {
+        seatObserver?.disconnect?.()
+        observedSeat = seat
+        if (seat && typeof MO === 'function') {
+          if (!seatObserver) {
+            seatObserver = new MO(records => {
+              if (mutationsAffectPanels(records)) scheduleSyncPanels()
+            })
+          }
+          try {
+            seatObserver.observe(seat, {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ['data-open', 'open'],
+            })
+          } catch {}
+        }
+      }
+      const phase = root.closest?.('[data-phase]') ?? null
+      const tools = phase?.querySelector?.('.kode-pg-tools') ?? doc?.querySelector?.('.kode-pg-tools') ?? null
+      if (tools !== observedTools) {
+        toolsObserver?.disconnect?.()
+        observedTools = tools
+        if (tools && typeof MO === 'function') {
+          if (!toolsObserver) {
+            toolsObserver = new MO(records => {
+              if (mutationsAffectPanels(records)) scheduleSyncPanels()
+            })
+          }
+          try {
+            toolsObserver.observe(tools, {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ['data-tray-open', 'data-utilities-open'],
+            })
+          } catch {}
+        }
+      }
     }
 
     function syncPanels() {
@@ -382,7 +507,7 @@ export function createGlassBackdrop(env = {}) {
       })
     }
 
-    async function captureFromSource(source, { posterUrl = null } = {}) {
+    async function captureFromSource(source, { posterUrl = null, retryPoster = false } = {}) {
       if (disposed || !root) return { ok: false, reason: 'disposed' }
       const myGen = ++generation
       const rect = typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null
@@ -409,6 +534,9 @@ export function createGlassBackdrop(env = {}) {
         syncPanels()
         return result
       }
+      if (retryPoster && posterUrl) {
+        return captureFromPosterUrl(posterUrl)
+      }
       revokeCurrent()
       applyBodyMode('fallback', { posterUrl })
       syncPanels()
@@ -418,13 +546,15 @@ export function createGlassBackdrop(env = {}) {
     function captureFromPosterUrl(posterUrl) {
       if (disposed || !root) return Promise.resolve({ ok: false, reason: 'disposed' })
       if (!posterUrl || typeof ImageCtor !== 'function') {
+        generation += 1
         revokeCurrent()
         applyBodyMode('fallback', { posterUrl })
         syncPanels()
         return Promise.resolve({ ok: false, reason: 'no-poster' })
       }
-      const myGen = generation
+      const myGen = ++generation
       return new Promise(resolve => {
+        let settled = false
         const img = new ImageCtor()
         try {
           const base = win?.location?.href
@@ -433,14 +563,19 @@ export function createGlassBackdrop(env = {}) {
           }
         } catch {}
         img.decoding = 'async'
-        img.onload = () => {
+        const finishLoad = () => {
+          if (settled) return
+          settled = true
           if (disposed || myGen !== generation) {
             resolve({ ok: false, reason: 'stale' })
             return
           }
-          void captureFromSource(img, { posterUrl }).then(resolve)
+          void captureFromSource(img, { posterUrl, retryPoster: false }).then(resolve)
         }
+        img.onload = finishLoad
         img.onerror = () => {
+          if (settled) return
+          settled = true
           if (disposed || myGen !== generation) {
             resolve({ ok: false, reason: 'stale' })
             return
@@ -451,6 +586,7 @@ export function createGlassBackdrop(env = {}) {
           resolve({ ok: false, reason: 'poster-load-error' })
         }
         img.src = posterUrl
+        if (img.complete && Number(img.naturalWidth) > 0) finishLoad()
       })
     }
 
@@ -458,7 +594,7 @@ export function createGlassBackdrop(env = {}) {
       if (disposed || !root) return Promise.resolve({ ok: false, reason: 'disposed' })
       const videoReady = video && Number(video.readyState) >= 2 && Number(video.videoWidth) > 0 && Number(video.videoHeight) > 0
       if (videoReady) {
-        return captureFromSource(video, { posterUrl })
+        return captureFromSource(video, { posterUrl, retryPoster: Boolean(posterUrl) })
       }
       return captureFromPosterUrl(posterUrl)
     }
@@ -472,6 +608,16 @@ export function createGlassBackdrop(env = {}) {
         })
       }
       const MO = win?.MutationObserver ?? (typeof MutationObserver === 'function' ? MutationObserver : null)
+      // Track transient Portals (menus, modals, popovers, drawers) mounted as direct children of body.
+      // Direct childList ONLY (subtree: false) so chat message streaming never wakes this observer.
+      if (typeof MO === 'function' && !portalObserver && body) {
+        portalObserver = new MO(records => {
+          if (mutationsAffectPanels(records)) scheduleSyncPanels()
+        })
+        try {
+          portalObserver.observe(body, { childList: true })
+        } catch {}
+      }
       if (typeof MO === 'function' && !mutationObserver) {
         mutationObserver = new MO(() => {
           scheduleSyncPanels()
@@ -534,6 +680,14 @@ export function createGlassBackdrop(env = {}) {
       asideObserver?.disconnect?.()
       asideObserver = null
       observedAside = null
+      portalObserver?.disconnect?.()
+      portalObserver = null
+      seatObserver?.disconnect?.()
+      seatObserver = null
+      observedSeat = null
+      toolsObserver?.disconnect?.()
+      toolsObserver = null
+      observedTools = null
       if (onWindowResize && win && typeof win.removeEventListener === 'function') {
         win.removeEventListener('resize', onWindowResize)
       }

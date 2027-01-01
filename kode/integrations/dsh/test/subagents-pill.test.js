@@ -1791,3 +1791,111 @@ test('SubagentsPill calls useAvatarRules and useAvatarLibrary in parallel on loc
   assert.deepEqual(remoteCalls.rules, [['local', false]])
   assert.deepEqual(remoteCalls.library, [false], 'remote host keeps both avatar hooks disabled')
 })
+
+test('sessionTreeLinks and LocalSubagentsPill preserve queue_stalled past recent_turn_floor, filter historical failed below floor, keep recent failed, and keep queued_inputs busy when statusState.running is false', async () => {
+  // 1. sessionTreeLinks passes through queued_inputs & queue_stalled and maps queue_stalled to failed
+  const treeLinks = sessionTreeLinks({
+    links: {
+      'child-queued': { parent: 'main-1', kind: 'subtask', title: 'Queued child', created: 100 },
+      'child-stalled': { parent: 'main-1', kind: 'subtask', title: 'Stalled child', created: 100 },
+      'child-parked-agent': { parent: 'main-1', kind: 'subtask', title: 'Parked agent', created: 100 },
+    },
+  }, {
+    runtimeSessions: [
+      { id: 1, runtime: 'dsh', runtime_session_id: 'child-queued', status: 'idle', queued_inputs: [{ id: 'q1', text: 'next' }], child_started_at: 200, child_last_active_at: 250 },
+      { id: 2, runtime: 'dsh', runtime_session_id: 'child-stalled', status: 'idle', queued_inputs: [{ id: 'q2', text: 'stuck' }], queue_stalled: { since: 100, attempts: 3, error: 'backend timeout' }, child_started_at: 50, child_last_active_at: 60, child_recent_floor: 500 },
+    ],
+    agents: new Map([
+      ['child-parked-agent', { status: 'idle', parked: true, stalled: { since: 90, attempts: 2, error: 'rate limited' }, inbox: { nextTurn: [{ id: 'q3' }] } }],
+    ]),
+  })
+  const queuedLink = treeLinks.find(l => l.child === 'child-queued')
+  const stalledLink = treeLinks.find(l => l.child === 'child-stalled')
+  const parkedLink = treeLinks.find(l => l.child === 'child-parked-agent')
+  assert.equal(queuedLink.status, 'busy', 'queued_inputs without stall maps to busy')
+  assert.equal(queuedLink.queued_inputs.length, 1, 'queued_inputs is passed through')
+  assert.equal(stalledLink.status, 'failed', 'queue_stalled from runtime maps to failed even with queued_inputs')
+  assert.equal(stalledLink.queue_stalled.error, 'backend timeout', 'queue_stalled payload is passed through')
+  assert.equal(parkedLink.status, 'failed', 'parked+stalled live agent maps to failed')
+  assert.equal(parkedLink.queue_stalled.error, 'rate limited')
+
+  // 2. LocalSubagentsPill keeps queued_inputs busy despite statusState.running=false, keeps queue_stalled and recent failed, and filters historical failed below recent_turn_floor
+  const source = await readAgentClientSource()
+  const h = createHarness({
+    links: [
+      { child: 'child-queued', parent: 'session-main', kind: 'subtask', title: 'Queued task', status: 'busy', queued_inputs: [{ id: 'q1' }], started_at: 600, last_active_at: 610, recent_floor: 500 },
+      { child: 'child-stalled', parent: 'session-main', kind: 'subtask', title: 'Stalled task', status: 'failed', queue_stalled: { since: 100, attempts: 3, error: 'backend timeout' }, started_at: 100, last_active_at: 120, recent_floor: 500 },
+      { child: 'child-recent-failed', parent: 'session-main', kind: 'subtask', title: 'Recent failed task', status: 'failed', started_at: 450, last_active_at: 500, recent_floor: 500 },
+      { child: 'child-old-failed', parent: 'session-main', kind: 'subtask', title: 'Old failed task', status: 'failed', started_at: 10, last_active_at: 20, recent_floor: 500 },
+      { child: 'child-old-idle', parent: 'session-main', kind: 'subtask', title: 'Old done task', status: 'idle', started_at: 10, last_active_at: 20, recent_floor: 500 },
+    ],
+    localSessions: {
+      'child-queued': { title: 'Queued task', running: false },
+      'child-stalled': { title: 'Stalled task', running: false },
+      'child-recent-failed': { title: 'Recent failed task', running: false },
+      'child-old-failed': { title: 'Old failed task', running: false },
+    },
+    running: {
+      'child-queued': { running: false },
+      'child-stalled': { running: false },
+    },
+    sessionStatuses: new Map([
+      ['child-queued', { running: false }],
+      ['child-stalled', { running: false }],
+    ]),
+  })
+  await h.mount(source)
+  const dock = h.registry.find(row => row.options.id === 'kode-subagents-pill')
+  const props = {
+    sessionId: 'session-main',
+    sessions: h.ctx.sessions,
+    useProjection: key => (key === 'kodeSessionActivity' ? { recent_turn_floor: 500 } : undefined),
+  }
+  h.resetRender(() => expand(dock.component(props)))
+  await tick()
+  let tree = h.render(() => expand(dock.component(props)))
+  const pillBtn = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]
+  assert.ok(pillBtn, 'subagents pill renders')
+  assert.equal(pillBtn.props['data-pill-state'], 'failed', 'queue_stalled and recent failed rank above running in pill aggregate state')
+  // Open panel and inspect individual rows
+  pillBtn.props.onClick()
+  tree = h.render(() => expand(dock.component(props)))
+  const rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
+  const rowByTitle = Object.fromEntries(rows.map(row => [collectText(findAll(row, n => className(n) === 'kode-subagents-title')[0]), row]))
+  assert.ok(rowByTitle['Queued task'], 'queued child is visible')
+  assert.equal(rowByTitle['Queued task'].props['data-state'], 'running', 'queued_inputs keeps child running even when statusState.running === false')
+  assert.ok(rowByTitle['Stalled task'], 'queue_stalled child is not filtered by recent_turn_floor')
+  assert.equal(rowByTitle['Stalled task'].props['data-state'], 'failed', 'queue_stalled child renders in failed state')
+  assert.equal(rowByTitle['Stalled task'].props['data-status'], 'failed')
+  assert.match(collectText(rowByTitle['Stalled task']), /backend timeout/, 'stalled error detail surfaces in row summary')
+  assert.ok(rowByTitle['Recent failed task'], 'recent failed child at or above recent_turn_floor remains visible')
+  assert.equal(rowByTitle['Recent failed task'].props['data-state'], 'failed', 'recent failed child renders in failed state')
+  assert.equal(rowByTitle['Recent failed task'].props['data-status'], 'failed')
+  assert.equal(rowByTitle['Old failed task'], undefined, 'historical failed child without queue_stalled below recent_turn_floor is filtered out')
+  assert.equal(rowByTitle['Old done task'], undefined, 'old completed child below recent_turn_floor remains filtered')
+
+  // 3. Historical failed child / CLI subagent without queue_stalled does not keep the top pill permanently red on later turns
+  const calmHarness = createHarness({
+    links: [
+      { child: 'child-old-failed', parent: 'session-main', kind: 'subtask', title: 'Old failed task', status: 'failed', started_at: 10, last_active_at: 20, recent_floor: 500 },
+      { child: 'child-recent-done', parent: 'session-main', kind: 'subtask', title: 'Recent done task', status: 'idle', started_at: 520, last_active_at: 560, recent_floor: 500 },
+    ],
+  })
+  await calmHarness.mount(source)
+  const calmDock = calmHarness.registry.find(row => row.options.id === 'kode-subagents-pill')
+  const oldFailedSubagents = {
+    'sub-old-failed': { id: 'sub-old-failed', name: 'Old failed subagent', status: 'failed', startedAt: 10, updatedAt: 30 },
+  }
+  const calmProps = {
+    sessionId: 'session-main',
+    sessions: calmHarness.ctx.sessions,
+    useProjection: key => (key === 'kodeSessionActivity' ? { recent_turn_floor: 500 } : key === 'kodeNativeSubagents' ? oldFailedSubagents : undefined),
+  }
+  calmHarness.resetRender(() => expand(calmDock.component(calmProps)))
+  await tick()
+  const calmTree = calmHarness.render(() => expand(calmDock.component(calmProps)))
+  const calmPill = findAll(calmTree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]
+  assert.ok(calmPill)
+  assert.equal(calmPill.props['data-pill-state'], 'idle', 'historical failed entries below recent_turn_floor no longer dye pill red')
+  assert.equal(collectText(calmPill).trim(), '1 子会话')
+})

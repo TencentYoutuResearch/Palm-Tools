@@ -1275,6 +1275,7 @@
     const paShowVideo = Boolean(paHasScene && paBgVideo && (paBgDisplay === 'motion' || !paBgImage))
     const paMotionActive = Boolean(paShowVideo && paBgDisplay === 'motion')
     usePaBodySceneMotion(activeTab === 'chat' && paMotionActive)
+    const { panelRef: paChatPanelRef, onVideoTiming: handlePaVideoTiming } = usePaGlassBackdrop(activeTab === 'chat' && paMotionActive, paBgImage, paBgVideo)
     const botNameFor = task => botsSnap?.data?.bots?.find(bot => bot.id === task.bot)?.name ?? task.bot ?? paIdentity.name
     const displayModelName = modelCatalog.options.find(opt => opt.id === (streamState.latestModel || effectiveModel))?.label || streamState.latestModel || effectiveModel || ''
 
@@ -1315,8 +1316,7 @@
       className: incognito ? 'kode-pa-page is-incognito' : 'kode-pa-page',
       'data-kode-scene-motion': activeTab === 'chat' && paMotionActive ? '' : undefined,
     },
-      h(PaSessionTransportAdapter, { bot: subject, activeTab, select: setActiveTab, busy: submitting || rotating || unavailable,
-        toggle: toggleIncognito, panel: showPanel, togglePanel: () => setShowPanel(value => !value) }),
+      h('header', { className: 'kode-pa-glass-header', 'data-window-drag': '' }, h(PaSessionTransportAdapter, { bot: subject, activeTab, select: setActiveTab, busy: submitting || rotating || unavailable, toggle: toggleIncognito, panel: showPanel, togglePanel: () => setShowPanel(value => !value) })),
       incognito && activeTab === 'chat' && h('div', { className: 'kode-pa-incognito-banner' },
         kodeT('当前为无痕会话 · 不参与记忆提炼与活动记录，退出后自动清除')),
 
@@ -1328,8 +1328,7 @@
         !incognito && activeTab === 'kode-bot-settings' && h(BotSettingsPage, { bot: subject, initialTab: 'board', data: botsSnap.data ?? { agents: [], bots: [] } }),
         !incognito && activeTab === 'trajectory' && h('section', { className: 'kode-pa-tab-scroll' },
           h(PaCollabTimelineList, { rows: collabRows, onOpen: openCollabRow, limit: 50 })),
-        activeTab === 'chat' && h('section', {
-          className: 'kode-pa-chat-panel',
+        activeTab === 'chat' && h('section', { ref: paChatPanelRef, className: 'kode-pa-chat-panel',
           'data-empty': !timelineTurns.length,
           role: 'tabpanel',
           'aria-label': kodeT('对话'),
@@ -1341,7 +1340,7 @@
             className: 'kode-scene-video kode-pa-scene-video',
             'data-scene-mode': paBgDisplay === 'motion' ? 'motion' : 'still',
             'aria-hidden': true,
-          }, h(BackgroundVideo, { key: paBgVideo, src: paBgVideo, poster: paBgImage, animate: paBgDisplay === 'motion', reuse: true })),
+          }, h(BackgroundVideo, { key: paBgVideo, src: paBgVideo, poster: paBgImage, animate: paBgDisplay === 'motion', reuse: true, onTiming: handlePaVideoTiming })),
           unavailable
             ? h('div', { className: 'kode-pa-tab-scroll' },
                 h('div', { className: 'kode-pa-tab-inner' },

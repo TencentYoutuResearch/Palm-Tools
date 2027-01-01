@@ -169,6 +169,15 @@ fn clip(text: &str) -> String {
     text[..end].to_owned()
 }
 
+pub(super) fn notify_create_failure(hub: &Hub, parent: &str, key: &str, result: &Value) {
+    let title = result["title"].as_str().unwrap_or("子会话");
+    let error = result["last_turn_error"].as_str().unwrap_or("原因未知");
+    let text = format!("【子会话受阻 · {title}】启动失败。\n{error}");
+    if let Some(source) = notice_principal(hub, key, "Kode 通知") {
+        send(hub, &source, parent, "子会话启动失败".into(), &text, key, None);
+    }
+}
+
 fn idempotency(key: &str) -> String {
     let key: String = key.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-') { c } else { '-' }).take(128).collect();
     if valid_id(&key) { key } else { format!("relay-{}", uuid::Uuid::new_v4().simple()) }
@@ -299,14 +308,30 @@ fn remember_final_message(record: &mut Value, id: &str) {
 /// so the parent is never left waiting for a conclusion that is not coming.
 /// Helpers doing a board task report through the task instead.
 pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Value) {
+    let failed = topic == "session.turn_completed" && payload["outcome"] == "error";
     let exited = topic == "session.exited";
     let interrupted = topic == "session.turn_completed" && payload["outcome"] == "interrupted";
     let resume_failed = topic == "session.resume_failed";
     let idle = topic == "session.turn_completed" && payload["outcome"] == "idle";
-    if !exited && !idle && !interrupted && !resume_failed {
+    if !(failed || exited || idle || interrupted || resume_failed) || session_has_task(hub, session) {
         return;
     }
-    if session_has_task(hub, session) {
+    if failed {
+        let child = hub.ext.store.state(&format!("{HELPER_PREFIX}rt:{session}"))
+            .ok().flatten().and_then(|v| v.as_str().map(str::to_owned))
+            .or_else(|| session_principal(hub, session));
+        let Some(child) = child else { return };
+        let assignment = helper(hub, &child).and_then(|record| {
+            Some((record["parent"].as_str()?.to_owned(), record["assignment"].as_str()?.to_owned()))
+        }).or_else(|| super::super::session_archive::assignment(hub, &child).ok().flatten());
+        if let Some((parent, assignment)) = assignment {
+            let error = payload["error"].as_str().unwrap_or("原因未知");
+            let turn = payload["turn_id"].as_str().unwrap_or("last");
+            let text = format!("【子会话受阻】子会话「{child}」执行失败。
+{error}");
+            let key = format!("helper.error.{}", &super::store::digest(&format!("{session}:{turn}"))[..40]);
+            send(hub, &child, &parent, "子会话受阻".into(), &text, &key, Some(assignment));
+        }
         return;
     }
     let child = hub.ext.store.state(&format!("{HELPER_PREFIX}rt:{session}")).ok().flatten().and_then(|v| v.as_str().map(str::to_owned)).or_else(|| session_principal(hub, session));
@@ -362,7 +387,7 @@ pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Val
             return;
         }
     }
-    let said = payload["final_message"]["text"].as_str().map(str::to_owned).or_else(|| hub.ext.store.last_final_message(session).ok().flatten().and_then(|m| m["text"].as_str().map(str::to_owned))).unwrap_or_default();
+    let said = payload["final_message"]["text"].as_str().map(str::to_owned).or_else(|| exited.then(|| hub.ext.store.last_final_message(session).ok().flatten().and_then(|m| m["text"].as_str().map(str::to_owned))).flatten()).unwrap_or_default();
     let said = said.trim();
     let base = record["title"].as_str().unwrap_or("子任务");
     let name = snapshot.and_then(|dto| dto["title"].as_str().map(str::to_owned)).unwrap_or_else(|| base.to_owned());

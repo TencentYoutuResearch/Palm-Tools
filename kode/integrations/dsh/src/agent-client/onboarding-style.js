@@ -18,7 +18,8 @@
   .kode-setup * { box-sizing:border-box;margin:0;padding:0; }
   .kode-setup :is(button,input,select) { font:inherit;background:none;color:inherit;border:0; }
   .kode-setup :is(button,select) {cursor:pointer}
-   .kode-setup .mac-window { width: 710px; height: 760px; border-radius: 26px; background: rgba(255, 255, 255, 0.84); backdrop-filter: blur(40px) saturate(180%); border: 1px solid rgba(255, 255, 255, 0.92); box-shadow: 0 32px 72px rgba(15, 23, 42, 0.13), 0 4px 16px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.95); display: flex; flex-direction: column; overflow: hidden; }
+   .kode-setup .mac-window { width: 710px; height: 760px; border-radius: 26px; background: rgba(255, 255, 255, 0.84); backdrop-filter: blur(40px) saturate(180%); -webkit-backdrop-filter: blur(40px) saturate(180%); border: 1px solid rgba(255, 255, 255, 0.92); box-shadow: 0 32px 72px rgba(15, 23, 42, 0.13), 0 4px 16px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.95); display: flex; flex-direction: column; overflow: hidden; }
+   body[data-kode-scene-motion] .kode-setup .mac-window { background: rgba(255, 255, 255, 0.95); backdrop-filter: none; -webkit-backdrop-filter: none; }
    .kode-setup .mac-topbar { height: 48px; flex: none; padding: 0 22px; display: flex; align-items: center; justify-content: space-between; }
    .kode-setup .traffic { display: flex; gap: 8px; }
    .kode-setup .traffic i { width: 12px; height: 12px; border-radius: 50%; display: block; background: rgba(0, 0, 0, 0.10); }
@@ -100,13 +101,13 @@
   .kode-setup .cli-logo {font-weight:700;color:#5255ab}
   @media(max-width:520px){.kode-setup .mode-grid {gap:7px}.kode-setup .mode-card {padding:12px}.kode-setup .mac-footer {padding:0 14px}.kode-setup .win-title{font-size:22px}}
   @media(prefers-reduced-transparency:reduce){
-    .kode-setup .mac-window{background:var(--dsw-static-neutral-00,#FFFFFF);backdrop-filter:none;-webkit-backdrop-filter:none}
+    .kode-setup .mac-window,body[data-kode-scene-motion] .kode-setup .mac-window{background:var(--dsw-static-neutral-00,#FFFFFF);backdrop-filter:none;-webkit-backdrop-filter:none}
     .kode-setup .mac-footer{background:var(--dsw-static-neutral-100,#F5F5F7)}
     .kode-setup :is(.cli-card,.cli-card.is-ready,.mac-form,.mode-card,.mode-card.selected,.quick-input,.mini-kode-head){background:var(--dsw-static-neutral-00,#FFFFFF)}
   }
   @media(prefers-contrast:more){
     .kode-setup{--apple-blue:#005BB5;--apple-blue-hover:#004999;--apple-green:#166534;--muted:var(--ink-2);--hairline:rgba(29,29,31,0.48)}
-    .kode-setup .mac-window{background:var(--dsw-static-neutral-00,#FFFFFF);border:1px solid var(--hairline);backdrop-filter:none;-webkit-backdrop-filter:none}
+    .kode-setup .mac-window,body[data-kode-scene-motion] .kode-setup .mac-window{background:var(--dsw-static-neutral-00,#FFFFFF);border:1px solid var(--hairline);backdrop-filter:none;-webkit-backdrop-filter:none}
     .kode-setup .mac-footer{background:var(--dsw-static-neutral-100,#F5F5F7);border-top:1px solid var(--hairline)}
     .kode-setup :is(.cli-card,.mac-form,.mode-card,.quick-input,.pill-install,.pill-bind){background:var(--dsw-static-neutral-00,#FFFFFF);border:1px solid var(--hairline)}
     .kode-setup .form-row:not(:last-child){border-bottom:1px solid var(--hairline)}

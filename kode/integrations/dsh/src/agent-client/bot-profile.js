@@ -2394,9 +2394,44 @@
     const mode = display === 'motion' && !video ? 'still' : display
     const choose = avatarId => {
       if (busy || saving) return
+      const nextAvatar = avatarId ?? null
+      const host = (typeof transport === 'object' && transport?.current) || 'local'
+      const mainSessionId = bot?.main_session_id ?? null
+      const prevHint = mainSessionId && typeof peekSessionAvatarHint === 'function' ? peekSessionAvatarHint(host, mainSessionId) : null
+      const prevBotAvatar = (typeof botsSnapshot === 'object' && botsSnapshot?.data?.bots?.find?.(row => row?.id === bot?.id)?.avatar) ?? bot?.avatar ?? null
+      const applyOptimisticBots = value => {
+        if (typeof botsSnapshot !== 'object' || !Array.isArray(botsSnapshot?.data?.bots) || typeof publishBots !== 'function' || !bot?.id) return
+        if (!botsSnapshot.data.bots.some(row => row?.id === bot.id)) return
+        publishBots({
+          ...botsSnapshot,
+          data: {
+            ...botsSnapshot.data,
+            bots: botsSnapshot.data.bots.map(row => row?.id === bot.id ? { ...row, avatar: value } : row),
+          },
+        })
+      }
       setError(''); setSaving('avatar')
-      onChange({ avatar: avatarId ?? null })
-        .catch(failure => setError(failure.message))
+      applyOptimisticBots(nextAvatar)
+      if (mainSessionId && typeof setSessionAvatarHint === 'function') {
+        setSessionAvatarHint(host, mainSessionId, nextAvatar, { partnerMain: true, botId: bot.id, source: 'user-save' })
+      }
+      Promise.resolve(onChange({ avatar: nextAvatar }))
+        .catch(failure => {
+          const currentBotAvatar = typeof botsSnapshot === 'object'
+            ? (botsSnapshot?.data?.bots?.find?.(row => row?.id === bot?.id)?.avatar ?? null)
+            : null
+          if (currentBotAvatar === nextAvatar) applyOptimisticBots(prevBotAvatar)
+          if (mainSessionId) {
+            if (prevHint && typeof setSessionAvatarHint === 'function') {
+              setSessionAvatarHint(host, mainSessionId, prevHint.avatarId, { partnerMain: prevHint.partnerMain, botId: prevHint.botId ?? bot.id, source: prevHint.source ?? 'rollback' })
+            } else if (prevBotAvatar != null && typeof setSessionAvatarHint === 'function') {
+              setSessionAvatarHint(host, mainSessionId, prevBotAvatar, { partnerMain: true, botId: bot.id, source: 'rollback' })
+            } else if (typeof clearSessionAvatarHint === 'function') {
+              clearSessionAvatarHint(host, mainSessionId)
+            }
+          }
+          setError(failure?.message || '')
+        })
         .finally(() => setSaving(''))
     }
     const importVideo = event => {
@@ -2442,6 +2477,7 @@
               h('button', { key: id, type: 'button', 'aria-pressed': mode === id, disabled: working || (id === 'motion' && !video), onClick: () => setDisplay(id) }, label))),
           selected && h(Button, { type: 'button', variant: 'outline', disabled: working, onClick: () => picker.current?.click(), title: 'H.264 MP4，最大 100 MB' }, video ? '替换视频' : '导入视频'),
           h('input', { ref: picker, type: 'file', hidden: true, accept: 'video/mp4,.mp4', onChange: importVideo })),
+        typeof ReadingMaskControl === 'function' && h(ReadingMaskControl, { backgroundMode: mode, disabled: working, compact: true }),
         h('div', { className: 'kode-avatar-grid kode-bot-avatar-grid', 'aria-label': '伙伴头像与配套背景' },
           h('button', { type: 'button', className: 'kode-avatar-choice', 'aria-pressed': !draft.avatar, disabled: working, onClick: () => choose(null) },
             h(AgentAvatar, { profile: { ...profile, avatar: null }, host: 'local', size: 36 }), h('span', { className: 'kode-avatar-caption' }, 'Agent 图标')),
@@ -3348,7 +3384,29 @@
             h(SettingsTag, { tone: 'success' }, '点选立即切换')),
           h('p', { className: 'kode-config-note' }, '点一个头像就立即切换伙伴头像与配套对话背景；对话背景的关闭 / 静态 / 动态三态对所有会话共用。'),
           h('div', { className: 'kode-settings-card kode-settings-card-padded' },
-            h(BotAppearanceInline, { bot, draft: appearanceDraft, busy, onChange: async next => { set(next); await run({ action: 'upsert', bot: { ...storedBotFields({ ...draft, ...next }), skills: bot.skills ?? [] } }) } }))),
+            h(BotAppearanceInline, {
+              bot,
+              draft: appearanceDraft,
+              busy,
+              onChange: async next => {
+                const prevAvatar = draft.avatar ?? null
+                set(next)
+                setBusy(true); setError('')
+                const scope = errorScope.current
+                try {
+                  const value = await botsCall({ action: 'upsert', bot: { ...storedBotFields({ ...draft, ...next }), skills: bot.skills ?? [] } })
+                  if (Array.isArray(value?.bots)) publishBots({ data: value, error: '' })
+                  if (bot.main_session_id && typeof directory === 'function') void directory(bot.main_session_id, 'local').load(true)
+                  return value
+                } catch (failure) {
+                  setDraft(current => ((current.avatar ?? null) === (next.avatar ?? null) ? { ...current, avatar: prevAvatar } : current))
+                  if (scope === errorScope.current) setError(failure.message)
+                  throw failure
+                } finally {
+                  setBusy(false)
+                }
+              },
+            }))),
         h(BotBannerCard, { draft, busy, onChange: next => set({ banner: next.banner }) }))
       : tab === 'runtime' ? h(React.Fragment, null,
         mismatches.length > 0 && h('div', { className: 'kode-bot-sync-notice', role: 'status' },
@@ -3535,12 +3593,31 @@
     const { data, error } = useBots()
     const byId = useSessionCatalog()
     const links = useSessionTreeLinks()
+    const lastPartnerBot = useRef(null)
     const pa = typeof usePaPartner === 'function' ? usePaPartner(sessionId, byId) : null
     const matchedBot = pa ?? (botOfSession(data, sessionId, byId, links))
     const fallbackBot = !matchedBot && pendingBotSettings?.sessionId === sessionId && pendingBotSettings?.botId
       ? (data?.bots ?? []).find(row => row.id === pendingBotSettings.botId)
       : undefined
-    const bot = matchedBot ?? fallbackBot
+    const resolvedBot = matchedBot ?? fallbackBot
+    useEffect(() => {
+      if (resolvedBot && sessionId) lastPartnerBot.current = { sessionId, bot: resolvedBot }
+      else if (!sessionId || lastPartnerBot.current?.sessionId !== sessionId) lastPartnerBot.current = null
+    }, [resolvedBot, sessionId])
+    const stickyBot = (() => {
+      if (resolvedBot) return resolvedBot
+      if (!data?.partial || !sessionId || lastPartnerBot.current?.sessionId !== sessionId) return undefined
+      const prev = lastPartnerBot.current.bot
+      const partialRow = (data?.bots ?? []).find(row => row?.id === prev?.id)
+      if (!partialRow) return prev
+      return {
+        ...prev,
+        ...partialRow,
+        main_session_id: partialRow.main_session_id ?? prev.main_session_id,
+        sessions: Array.isArray(partialRow.sessions) && partialRow.sessions.length ? partialRow.sessions : prev.sessions,
+      }
+    })()
+    const bot = stickyBot
     const [route, setRoute] = useState(() => (pendingBotSettings?.sessionId === sessionId)
       ? { tab: pendingBotSettings.tab, seq: pendingBotSettings.seq } : { tab: pa ? 'board' : 'identity', seq: 0 })
     useEffect(() => {

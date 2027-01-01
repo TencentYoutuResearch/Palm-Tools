@@ -263,7 +263,14 @@ async fn default_branch_follows_a_remote_head_without_origin() {
 async fn merged_upstream_but_not_in_primary_is_merged_until_synced() {
     let f = Fixture::new();
     let (repo, other) = with_remote(&f);
-    let path = f.create(&repo, "feat/remote");
+    let owner = "merged-worker";
+    let created = create(&f.hub, CreateInput {
+        repo_path: key(&repo),
+        branch: Some("feat/remote".into()),
+        owner_session_id: Some(owner.into()),
+        ..Default::default()
+    }).unwrap();
+    let path = PathBuf::from(created["path"].as_str().unwrap());
     write(&path, "src/e.rs", "fn e() {}\n");
     commit_all(&path, "add e");
     // Two commits, so patch ids cannot match the single squash commit.
@@ -290,6 +297,40 @@ async fn merged_upstream_but_not_in_primary_is_merged_until_synced() {
     assert_eq!(scanned["repositories"][0]["primary"]["behind_upstream"], 1);
     assert_eq!(scanned["repositories"][0]["counts"]["merged_unsynced"], 1);
     assert!(f.hub.store.document("worktree-ledger").unwrap()["value"]["worktrees"][key(&path)].is_object());
+
+    assert_eq!(w["session_online"], false);
+    assert_eq!(w["dirty"], false);
+    assert_eq!(w["unpushed_count"], 0);
+
+    let publish = |status, cwd: &Path| {
+        let publication = serde_json::from_value(json!({
+            "runtime": "dsh", "boot_id": "merged-worktree-test",
+            "sessions": [{"session_id": "runtime-worker", "events": [],
+                "dto": {"status": status, "cwd": key(cwd), "execution_cwd": key(&path),
+                    "native_thread_id": owner}}]
+        })).unwrap();
+        f._ctx.runtimes.publish(&f._ctx, publication).unwrap();
+    };
+    publish("busy", &path);
+    let online = f.worktree(&repo, &path);
+    assert_eq!(online["lifecycle"], "merged", "{online}");
+    assert_eq!(online["session_online"], true);
+    assert_eq!(online["dirty"], false);
+    assert_eq!(online["cleanable"], false);
+    publish("idle", &repo);
+
+    write(&path, "dirty", "local edits");
+    let dirty = f.worktree(&repo, &path);
+    assert_eq!(dirty["lifecycle"], "merged", "{dirty}");
+    assert_eq!(dirty["session_online"], false);
+    assert_eq!(dirty["dirty"], true);
+    assert_eq!(dirty["cleanable"], false);
+    commit_all(&path, "unpushed change");
+    let unpushed = f.worktree(&repo, &path);
+    assert_eq!(unpushed["dirty"], false);
+    assert_eq!(unpushed["unpushed_count"], 1, "{unpushed}");
+    assert_eq!(unpushed["cleanable"], false);
+    sh(&path, &["reset", "--hard", "origin/feat/remote"]);
 
     let synced = sync_primary(&f.hub, SyncInput { repo_path: repo.to_string_lossy().into(), source_ref: None }).unwrap();
     assert_eq!(synced["synced"], true, "{synced}");
@@ -478,12 +519,12 @@ async fn explicit_cleanup_preserves_ignored_files_but_auto_cleanup_reclaims_them
     assert!(!empty.exists() && !path.exists());
 }
 
-fn mark_owner_done(f: &Fixture, owner: &str) {
+fn mark_owner_state(f: &Fixture, owner: &str, state: &str) {
     let document = f.hub.store.document(crate::messaging::session_lifecycle::DOCUMENT).unwrap();
     f.hub.store.save_document(
         crate::messaging::session_lifecycle::DOCUMENT,
         document["revision"].as_u64().unwrap(),
-        json!({"version":1,"sessions":{owner:{"state":"done","state_changed_at":1}}}),
+        json!({"version":1,"sessions":{owner:{"state":state,"state_changed_at":1}}}),
     ).unwrap();
 }
 
@@ -500,7 +541,7 @@ async fn active_alias_is_not_finished_by_an_old_task() {
     let index = f.hub.store.document("session-index").unwrap();
     f.hub.store.save_document("session-index", index["revision"].as_u64().unwrap(),
         json!({"native_sessions":[{"dsh_session_id":"dsh-child","session_id":"native-child"}]})).unwrap();
-    assert!(finished_owners(&f.hub).contains("dsh-child"));
+    assert!(!finished_owners(&f.hub).contains("dsh-child"));
 
     let key = crate::messaging::session_lifecycle::DOCUMENT;
     let document = f.hub.store.document(key).unwrap();
@@ -530,7 +571,10 @@ async fn finished_owner_skips_ttl_even_with_build_artifacts() {
     // An unclaimed checkout in the same pass has no completion signal.
     let unclaimed = f.create(&repo, "feat/unclaimed");
     write(&unclaimed, "target/debug/kode", "binary\n");
-    mark_owner_done(&f, owner);
+    mark_owner_state(&f, owner, "done");
+    assert!(maintain(&f.hub, now()).unwrap()["removed"].as_array().unwrap().is_empty());
+    assert!(owned.exists());
+    mark_owner_state(&f, owner, "archived");
 
     let early = maintain(&f.hub, now()).unwrap();
     assert_eq!(early["removed"].as_array().unwrap().len(), 1, "{early}");
@@ -541,6 +585,26 @@ async fn finished_owner_skips_ttl_even_with_build_artifacts() {
     let later = maintain(&f.hub, now() + 73 * 3_600_000).unwrap();
     assert_eq!(later["removed"][0]["path"], key(&unclaimed).as_str(), "{later}");
     assert!(!unclaimed.exists());
+}
+
+#[tokio::test]
+async fn done_owner_is_reclaimed_at_the_cleanup_ttl() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let worktree = create(&f.hub, CreateInput {
+        repo_path: repo.to_string_lossy().into(),
+        branch: Some("feat/done".into()),
+        owner_session_id: Some("worker-done".into()),
+        ..Default::default()
+    }).unwrap();
+    let path = PathBuf::from(worktree["path"].as_str().unwrap());
+    let updated = worktree["worktree"]["updated_at"].as_u64().unwrap();
+    let ttl = 72 * 3_600_000;
+    mark_owner_state(&f, "worker-done", "done");
+    assert!(maintain(&f.hub, updated + ttl - 1).unwrap()["removed"].as_array().unwrap().is_empty());
+    assert!(path.exists());
+    assert_eq!(maintain(&f.hub, updated + ttl).unwrap()["removed"][0]["path"], key(&path));
+    assert!(!path.exists());
 }
 
 #[tokio::test]
@@ -560,7 +624,7 @@ async fn finished_owner_does_not_override_uncommitted_or_unpushed_work() {
     write(&unpushed, "src/u.rs", "fn u() {}\n");
     commit_all(&unpushed, "add u");
     assert_eq!(f.worktree(&repo, &unpushed)["lifecycle"], "active");
-    mark_owner_done(&f, owner);
+    mark_owner_state(&f, owner, "archived");
 
     let pass = maintain(&f.hub, now() + 73 * 3_600_000).unwrap();
     assert!(pass["removed"].as_array().unwrap().is_empty(), "{pass}");

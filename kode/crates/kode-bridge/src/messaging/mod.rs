@@ -317,6 +317,9 @@ impl Hub {
         tokio::spawn(async move {
             // Prune and reclaim worktrees in the background, as settings allow.
             // Weak, so a sleeping pass never keeps a shut-down hub's store open.
+            if let Some(hub) = weak.upgrade() {
+                ext::session_tools::recover_starting_sessions(&hub).await;
+            }
             tokio::time::sleep(worktrees::MAINTENANCE_DELAY).await;
             while let Some(hub) = weak.upgrade().filter(|hub| !hub.stopped.load(Ordering::Relaxed)) {
                 match tokio::task::spawn_blocking(move || worktrees::maintain(&hub, now())).await {

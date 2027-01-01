@@ -1,4 +1,4 @@
-  function AvatarChoices({ profile, host, sessionId, bot, onChoose, onGenerated, onCancel, canApply = true }) {
+  function AvatarChoices({ profile, host, sessionId, bot, onChoose, onGenerated, onCancel, canApply = true, showReadingMask = true }) {
     const library = useAvatarLibrary(), avatars = library.loaded ? library.avatars : null
     const [error, setError] = useState(''), [busy, setBusy] = useState(false), [background, setBackground] = useBackgroundPreference()
     const [selectedId, setSelectedId] = useState(profile.avatar?.id ?? null), [display, setDisplay] = useState(background)
@@ -74,6 +74,7 @@
               h('button', { key: id, type: 'button', 'aria-pressed': mode === id, disabled: busy || (id === 'motion' && !video), onClick: () => setDisplay(id) }, label))),
           selected && h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => picker.current?.click(), title: 'H.264 MP4，最大 100 MB' }, video ? '替换视频' : '导入视频'),
           h('input', { ref: picker, type: 'file', hidden: true, accept: 'video/mp4,.mp4', onChange: selectClip })),
+        showReadingMask && typeof ReadingMaskControl === 'function' && h(ReadingMaskControl, { backgroundMode: mode, disabled: busy, compact: true }),
         clip && h('p', { className: 'kode-config-note kode-background-filename', title: clip.file.name }, clip.file.name),
         h('div', { className: 'kode-avatar-grid', 'aria-label': '会话头像' },
           h('button', { type: 'button', className: 'kode-avatar-choice', 'aria-pressed': !selectedId, disabled: busy, onClick: () => select(null) }, h(AgentAvatar, { profile: { ...profile, avatar: null }, host, size: 36 }), h('span', { className: 'kode-avatar-caption' }, '默认图标')),
@@ -217,13 +218,14 @@
         h('div', { className: 'kode-background-mode', role: 'group', 'aria-label': '会话背景展示偏好' },
           ...[['off', '关闭'], ['still', '静态'], ['motion', '动态']].map(([id, label]) =>
             h('button', { key: id, type: 'button', 'aria-pressed': background === id, onClick: () => setBackground(id) }, label)))),
+      typeof ReadingMaskControl === 'function' && h(ReadingMaskControl, { backgroundMode: background }),
       !current && h('p', { className: 'kode-config-note' }, '打开会话后即可为当前会话单独覆盖头像与背景。'),
       profile && h('div', { className: 'kode-personalization-session' },
         h('span', { className: 'kode-personalization-session-label' }, '当前会话'),
         h('strong', null, sessionIntentTitle(current?.title || row?.title || '未命名会话'))),
       h(Failure, { text: state.error }), notice && h('p', { className: 'kode-config-note', role: 'status' }, notice),
       current && !profile && !state.error && h(AvatarChoicesPlaceholder),
-      (!current || profile) && h(AvatarChoices, { key: `${current?.id}:${revision}`, profile: profile ?? { type: 'dsh', name: 'DeepSeek Harness' }, sessionId: current?.id, host, canApply: Boolean(current?.id && profile), onChoose: async avatarId => { await saveAvatarChoice(target, avatarId); setNotice('已应用头像与背景') }, onCancel: () => { setRevision(value => value + 1); setNotice('') }, onGenerated: close }))
+      (!current || profile) && h(AvatarChoices, { key: `${current?.id}:${revision}`, profile: profile ?? { type: 'dsh', name: 'DeepSeek Harness' }, sessionId: current?.id, host, canApply: Boolean(current?.id && profile), showReadingMask: false, onChoose: async avatarId => { await saveAvatarChoice(target, avatarId); setNotice('已应用头像与背景') }, onCancel: () => { setRevision(value => value + 1); setNotice('') }, onGenerated: close }))
   }
   // In panel mode only the details card renders an identity (avatar, name, Agent, avatar/background editor);
   // the header keeps just the title and parent crumb, so a child session shows no second avatar + model chip there.

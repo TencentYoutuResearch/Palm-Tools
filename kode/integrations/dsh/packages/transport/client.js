@@ -2741,6 +2741,7 @@ function installInterfacePreferences(ctx, env = globalThis, options = {}) {
   const metrics = ["tokens", "tokens_cost", "cost", "none"];
   const quotaModes = ["auto", "custom"];
   const backgroundModes = ["off", "still", "motion"];
+  const readingMasks = ["airy", "balanced", "comfort"];
   const validIds = (value) => Array.isArray(value) && value.every((id) => typeof id === "string");
   const canonicalId = (id) => {
     const key2 = String(id ?? "").trim().toLowerCase();
@@ -2779,7 +2780,8 @@ function installInterfacePreferences(ctx, env = globalThis, options = {}) {
     excluded: validIds,
     included: validIds,
     quotaRings: validQuotaRings,
-    avatarBackground: (value) => backgroundModes.includes(value)
+    avatarBackground: (value) => backgroundModes.includes(value),
+    readingMask: (value) => readingMasks.includes(value)
   };
   const normalize = (value) => {
     const result = {
@@ -2793,10 +2795,11 @@ function installInterfacePreferences(ctx, env = globalThis, options = {}) {
     if (validIds(value?.included)) result.included = normalizeIds(value.included);
     if (validQuotaRings(value?.quotaRings)) result.quotaRings = normalizeQuotaRings(value.quotaRings);
     if (backgroundModes.includes(value?.avatarBackground)) result.avatarBackground = value.avatarBackground;
+    if (readingMasks.includes(value?.readingMask)) result.readingMask = value.readingMask;
     return result;
   };
   const sameArray = (a, b) => a === b || Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => item === b[index]);
-  const sameSnapshot = (a, b) => a.tokenIsland === b.tokenIsland && a.tokenPeriod === b.tokenPeriod && a.tokenMetric === b.tokenMetric && a.quotaMode === b.quotaMode && a.autoIncludeNew === b.autoIncludeNew && sameArray(a.excluded, b.excluded) && sameArray(a.included, b.included) && sameQuotaRings(a.quotaRings, b.quotaRings) && a.avatarBackground === b.avatarBackground;
+  const sameSnapshot = (a, b) => a.tokenIsland === b.tokenIsland && a.tokenPeriod === b.tokenPeriod && a.tokenMetric === b.tokenMetric && a.quotaMode === b.quotaMode && a.autoIncludeNew === b.autoIncludeNew && sameArray(a.excluded, b.excluded) && sameArray(a.included, b.included) && sameQuotaRings(a.quotaRings, b.quotaRings) && a.avatarBackground === b.avatarBackground && a.readingMask === b.readingMask;
   const read = () => {
     try {
       return normalize(JSON.parse(env.localStorage?.getItem(key) ?? "{}"));

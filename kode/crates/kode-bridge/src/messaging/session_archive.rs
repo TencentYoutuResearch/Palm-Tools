@@ -31,6 +31,15 @@ pub(super) fn remember(db: &Connection, message: &Message) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn assignment(hub: &Hub, child: &str) -> Result<Option<(String, String)>> {
+    let db = hub.store.db.lock();
+    Ok(db.query_row(
+        "SELECT parent, assignment_id FROM session_delegations WHERE target_node=?1 AND target_session=?2",
+        params![hub.node_id(), child],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional()?)
+}
+
 fn check_address(target: &Address) -> Result<()> {
     if !valid_id(&target.node_id) || !valid_id(&target.session_id) {
         bail!("Invalid session address; use kode_sessions_list");
