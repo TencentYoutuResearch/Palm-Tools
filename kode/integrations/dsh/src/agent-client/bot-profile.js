@@ -2652,7 +2652,60 @@
     { value: 'project', label: '项目作用域' },
     { value: 'shared', label: '全局共享' },
   ]
-  function BotSegmentedChoice({ label, options, value, disabled, onChange }) {
+  const BOT_WB_TAG_TONES = {
+    kind: 'neutral',
+    version: 'neutral',
+    info: 'info',
+    success: 'success',
+    warning: 'warning',
+    error: 'danger',
+    danger: 'danger',
+    custom: 'info',
+    update: 'info',
+    bot: 'info',
+  }
+  function BotWorkbenchTag({ tone = 'kind', className, title, children, ...props }) {
+    if (typeof Tag === 'function') {
+      const mapped = BOT_WB_TAG_TONES[tone] ?? 'outline'
+      const tagClass = className ? `kode-bot-wb-tag ${className}` : 'kode-bot-wb-tag'
+      const el = h(Tag, { tone: mapped, className: tagClass }, children)
+      return title ? h('span', { className: 'kode-bot-wb-tag-wrap', title, ...props }, el) : el
+    }
+    return h(SettingsTag, { tone, className, title, ...props }, children)
+  }
+  const encodeBotSegVal = value => (value === null ? 'null' : value === true ? 'true' : value === false ? 'false' : `s-${String(value).replace(/[^a-zA-Z0-9_-]/g, '_')}`)
+  const decodeBotSegVal = (raw, options) => options.find(option => encodeBotSegVal(option.value) === raw)?.value
+  const botSegIdSlug = label => {
+    const raw = String(label || 'choice')
+    let hash = 0
+    for (let i = 0; i < raw.length; i += 1) hash = ((hash * 31) + raw.charCodeAt(i)) >>> 0
+    return `kode-bot-seg-${hash.toString(36)}`
+  }
+  function BotSegmentedChoice({ id, label, options, value, disabled, onChange }) {
+    if (typeof SegmentedControl === 'function') {
+      const segId = id || botSegIdSlug(label)
+      const activeValue = encodeBotSegVal(value)
+      const activeOption = options.find(option => option.value === value)
+      return h('div', { className: 'kode-bot-wb-segmented-wrap' },
+        h(SegmentedControl, {
+          id: segId,
+          label,
+          disabled,
+          className: 'kode-bot-wb-segmented',
+          value: activeValue,
+          options: options.map(option => ({ value: encodeBotSegVal(option.value), label: option.label, disabled: option.disabled, title: option.title })),
+          onChange: next => {
+            const matched = decodeBotSegVal(next, options)
+            if (matched !== undefined) onChange?.(matched)
+          },
+        }),
+        h('span', {
+          role: 'tabpanel',
+          className: 'kode-sr-only',
+          id: `${segId}-${activeValue}-panel`,
+          'aria-labelledby': `${segId}-${activeValue}`,
+        }, activeOption?.label ?? ''))
+    }
     return h('div', { className: 'kode-segmented kode-bot-segmented', role: 'radiogroup', 'aria-label': label },
       ...options.map(option => {
         const selected = option.value === value
@@ -3456,7 +3509,7 @@
         h('div', { className: 'kode-settings-card' },
           h('div', { className: 'kode-integration-row' },
             h('span', { className: 'kode-bot-row-copy' },
-              h('strong', null, '名字', h(SettingsTag, { tone: 'kind' }, '必填')),
+              h('strong', null, '名字', h(BotWorkbenchTag, { tone: 'kind' }, '必填')),
               h('span', { className: 'kode-config-note' }, '在侧栏伙伴分组、对话消息头以及 @ 提及时显示的名称。')),
             h('div', { className: 'kode-settings-row-control kode-bot-row-control' },
               h('input', { className: 'kode-bot-input', type: 'text', maxLength: 80, required: true, 'aria-label': '名字', value: draft.name ?? '', disabled: busy, onChange: event => set({ name: event.target.value }) }))),
@@ -3485,7 +3538,7 @@
         h('div', { className: 'kode-settings-group' },
           h('div', { className: 'kode-settings-group-head' },
             h('h3', { className: 'kode-settings-group-title' }, '头像与对话背景'),
-            h(SettingsTag, { tone: 'success' }, '点选立即切换')),
+            h(BotWorkbenchTag, { tone: 'success' }, '点选立即切换')),
           h('p', { className: 'kode-config-note' }, '点一个头像就立即切换伙伴头像与配套对话背景；对话背景的关闭 / 静态 / 动态三态对所有会话共用。'),
           h('div', { className: 'kode-settings-card kode-settings-card-padded' },
             h(BotAppearanceInline, {
@@ -3558,15 +3611,29 @@
                 h('strong', null, '伙伴专属空间'),
                 h('span', { className: 'kode-config-note' }, '主对话统一运行在此专属空间，已自动维护 AGENTS.md / CLAUDE.md(@AGENTS.md) 与伙伴技能链接；具体项目开发会派发子会话进入关联项目。')),
               h('div', { className: 'kode-settings-row-control kode-bot-default-workspace-control kode-bot-home-path' },
-                h(SettingsTag, { tone: 'kind', title: ownWorkspace || undefined }, ownWorkspace ? shortWorkspacePath(ownWorkspace) : '—'))),
+                h(BotWorkbenchTag, { tone: 'kind', title: ownWorkspace || undefined }, ownWorkspace ? shortWorkspacePath(ownWorkspace) : '—'))),
             h('div', { className: 'kode-integration-row kode-bot-row-block' },
               h('p', { className: 'kode-config-note kode-bot-workspaces-scope-note' }, '关联项目范围：用于记忆召回、关注任务（watch）/ 连接器（connector）与派发子会话的默认目标，不会作为主会话的工作目录（cwd）。'),
               h(BotWorkspacePicker, { catalog: data.workspaces, value: draft.workspaces ?? [], missing: bot.missing_workspaces, disabled: busy, slots, renderFactorySlot, onChange: workspaces => set({ workspaces }) })),
             h('div', { className: 'kode-integration-row kode-bot-row-block' },
-              h('label', null,
-                h('input', { type: 'checkbox', checked: draft.auto_workspace_binding !== false, disabled: busy,
-                  onChange: event => set({ auto_workspace_binding: event.currentTarget.checked }) }),
-                kodeT('自动关联工作区与项目记忆')),
+              h('div', { className: 'kode-bot-auto-bind-row' },
+                h('span', { className: 'kode-bot-row-copy' },
+                  h('strong', null, kodeT('自动关联工作区与项目记忆'))),
+                typeof Switch === 'function'
+                  ? h(Switch, {
+                      checked: draft.auto_workspace_binding !== false,
+                      label: kodeT('自动关联工作区与项目记忆'),
+                      disabled: Boolean(busy),
+                      onChange: checked => set({ auto_workspace_binding: Boolean(checked) }),
+                    })
+                  : h('button', {
+                      type: 'button',
+                      role: 'switch',
+                      'aria-checked': draft.auto_workspace_binding !== false,
+                      'aria-label': kodeT('自动关联工作区与项目记忆'),
+                      disabled: Boolean(busy),
+                      onClick: () => { if (!busy) set({ auto_workspace_binding: draft.auto_workspace_binding === false }) },
+                    })),
               inferred.length > 0 && h('fieldset', { className: 'kode-field', style: { borderStyle: 'dashed' }, disabled: busy },
                 h('legend', null, kodeT('自动关联（来自近期会话）')),
                 ...inferred.map(row => h('div', { key: row.path, className: 'kode-integration-row' },
@@ -3606,13 +3673,13 @@
                 h('strong', null, '专属记忆范围'),
                 h('span', { className: 'kode-config-note' }, '该伙伴沉淀的长期偏好与约定隔离在此命名空间下。')),
               h('div', { className: 'kode-bot-row-inline' },
-                h(SettingsTag, { tone: 'kind' }, kodeT('记忆范围 bot:{id}', { id: bot.id })),
+                h(BotWorkbenchTag, { tone: 'kind' }, kodeT('记忆范围 bot:{id}', { id: bot.id })),
                 typeof openMemoryPage === 'function' && h(Button, { size: 'sm', variant: 'outline', onClick: () => openMemoryPage({ scope: `bot:${bot.id}`, tab: 'facts' }) }, '管理记忆'))),
             h('div', { className: 'kode-integration-row' },
               h('span', { className: 'kode-bot-row-copy' },
                 h('strong', null, '伙伴空间目录'),
                 h('span', { className: 'kode-config-note' }, '存放伙伴人设（AGENTS.md / CLAUDE.md）、专属技能、临时脚本与独立产物。')),
-              h(SettingsTag, { tone: 'kind', title: ownWorkspace || undefined }, bot.home ?? '—')),
+              h(BotWorkbenchTag, { tone: 'kind', title: ownWorkspace || undefined }, bot.home ?? '—')),
             previousSessions.length > 0 && h('div', { className: 'kode-integration-row kode-settings-select-row' },
               h('span', { className: 'kode-bot-row-copy' },
                 h('strong', null, '切换主会话'),
@@ -3660,15 +3727,15 @@
       ? { '--kode-bot-banner-img': `url(${JSON.stringify(topbarBanner.url)})` }
       : topbarBanner?.kind === 'gradient' ? { '--kode-bot-banner-bg': topbarBanner.css } : undefined
     const liveTopbarBot = { ...bot, name: draft.name, avatar: draft.avatar, agent_type: appearanceDraft.agent_type }
-    return h('div', { className: 'kode-settings-page kode-agent-settings kode-bot-settings' },
+    return h('div', { className: 'kode-settings-page kode-agent-settings kode-bot-settings', 'data-partner-workbench': 'b' },
       h('header', { className: `kode-bot-settings-topbar${dirty ? ' is-dirty-bar' : ''}${topbarBanner ? ` has-banner is-${topbarBanner.kind}` : ''}`, style: topbarStyle },
         h('div', { className: 'kode-bot-brand-left' },
-          h(BotAvatar, { bot: liveTopbarBot, size: 36 }),
+          h('span', { className: 'kode-bot-wb-avatar' }, h(BotAvatar, { bot: liveTopbarBot, size: 36 })),
           h('div', { className: 'kode-bot-brand-meta' },
             h('div', { className: 'kode-bot-brand-title' },
               h('h2', null, draft.name?.trim() || bot.name),
-              agentLabel && h(SettingsTag, { tone: 'kind' }, agentLabel),
-              h(SettingsTag, { tone: 'info' }, ceilingLabel(draft.permission_ceiling))),
+              agentLabel && h(BotWorkbenchTag, { tone: 'kind' }, agentLabel),
+              h(BotWorkbenchTag, { tone: 'info' }, ceilingLabel(draft.permission_ceiling))),
             h('span', { className: 'kode-bot-brand-sub' }, draft.tagline?.trim() || '伙伴设置'))),
         h('div', { className: 'kode-bot-top-actions' },
           dirty
