@@ -361,8 +361,9 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.match(css, /body\[data-kode-scene-motion\][^{]*\.kode-pg-tools::before[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter on tools island backdrop via O(1) body[data-kode-scene-motion]')
   assert.doesNotMatch(css, /:has\([^)]*\[data-kode-scene-motion\]/, 'eliminates top-level ancestor :has(...[data-kode-scene-motion]) selectors in favor of O(1) body[data-kode-scene-motion]')
   assert.doesNotMatch(stylesSource, /kode-viewarea-bottom-mask-scroll|animation-timeline:\s*scroll\([^)]*\)[\s\S]{0,400}?mask-position|mask-position[\s\S]{0,400}?animation-timeline:\s*scroll/, 'eliminates main-thread scroll-timeline mask-position chase on .viewArea')
-  assert.match(css, /\[data-conversation-content\]\[data-kode-scene\]\[data-kode-scene-motion\]:not\(\[data-content-phase="hero"\]\):not\(\[data-content-phase="settling"\]\) \[data-conversation-scroll\]:not\(:has\(\[data-conversation-composer-overlay\]\)\):not\(:has\(\.kode-bot-settings-view\)\) > \[data-composer-seat\]::before\{[^}]*inset:-16px 0 0;[^}]*z-index:-1;[^}]*background:linear-gradient\(180deg,/, 'motion scenes use compositor-pinned sticky [data-composer-seat]::before fade cushion instead of .viewArea scroll-timeline mask')
-  assert.match(css, /\[data-conversation-content\]\[data-kode-scene\]:not\(\[data-kode-scene-motion\]\):not\(\[data-content-phase="hero"\]\):not\(\[data-content-phase="settling"\]\):has\(\[data-conversation-scroll\] > \[data-composer-seat\]\):not\(:has\(\[data-conversation-composer-overlay\]\)\):not\(:has\(\.kode-bot-settings-view\)\)::before\{[^}]*z-index:7;[^}]*background-image:inherit;[^}]*mask-image:linear-gradient\(to bottom,transparent 0%,transparent calc\(100% - var\(--dsh-composer-height,152px\) - 20px\),rgba\(0,0,0,\.10\) calc\(100% - var\(--dsh-composer-height,152px\) - 10px\),rgba\(0,0,0,\.68\) calc\(100% - var\(--dsh-composer-height,152px\)\),#000 calc\(100% - var\(--dsh-composer-height,152px\) \+ 12px\),#000 100%\);/, 'static scenes fade scrolled prose over widened 32px (-20px..+12px, 152px fallback) sibling [data-conversation-content]::before veil (no Backdrop Root on scroll container or .viewArea)')
+  assert.doesNotMatch(css, /:where\([^)]*\)\s*>\s*:where\(\[data-composer-seat\]\)/, 'eliminates redundant 0-specificity :where(...) > :where([data-composer-seat]) rule')
+  assert.match(css, /\[data-conversation-content\]\[data-kode-scene\]\[data-kode-scene-motion\]:not\(\[data-content-phase="hero"\]\):not\(\[data-content-phase="settling"\]\) \[data-conversation-scroll\]:not\(:has\(\[data-conversation-composer-overlay\]\)\):not\(:has\(\.kode-bot-settings-view\)\) > \[data-composer-seat\]::before\{[^}]*inset:-16px 0 0;[^}]*z-index:-1;[^}]*96%,transparent\) 16px,color-mix\(in srgb,var\(--kode-scene-base,var\(--dsw-alias-bg-base\)\) 99%,transparent\) 20px,var\(--kode-scene-base,var\(--dsw-alias-bg-base\)\) 24px/, 'motion scenes use compositor-pinned sticky [data-composer-seat]::before reaching 96% at seat top (16px) and 100% solid by +8px (24px)')
+  assert.match(css, /\[data-conversation-content\]\[data-kode-scene\]:not\(\[data-kode-scene-motion\]\):not\(\[data-content-phase="hero"\]\):not\(\[data-content-phase="settling"\]\):has\(\[data-conversation-scroll\] > \[data-composer-seat\]\):not\(:has\(\[data-conversation-composer-overlay\]\)\):not\(:has\(\.kode-bot-settings-view\)\)::before\{[^}]*z-index:7;[^}]*background-image:inherit;[^}]*mask-image:linear-gradient\(to bottom,transparent 0%,transparent calc\(100% - var\(--dsh-composer-height,152px\) - 28px\),rgba\(0,0,0,\.13\) calc\(100% - var\(--dsh-composer-height,152px\) - 10px\),rgba\(0,0,0,\.62\) calc\(100% - var\(--dsh-composer-height,152px\) - 4px\),rgba\(0,0,0,\.96\) calc\(100% - var\(--dsh-composer-height,152px\)\),#000 calc\(100% - var\(--dsh-composer-height,152px\) \+ 3px\),#000 100%\);/, 'static scenes fade scrolled prose over 31px (-28px..+3px, 96% at composer top) sibling [data-conversation-content]::before veil (no Backdrop Root on scroll container or .viewArea)')
   assert.match(stylesSource, /\[data-phase="active"\] \[data-conversation-content\]\[data-kode-scene\] \[data-composer-seat\][\s\S]*?background:linear-gradient\(180deg,color-mix\(in srgb,var\(--kode-scene-base,var\(--dsw-alias-bg-base\)\) 0%,transparent\) 0px,/, 'restores soft translucent top-to-bottom fade band on active [data-composer-seat] across light & dark themes')
   assert.doesNotMatch(stylesSource, /\[data-conversation-scroll\]\s*\{[^}]*transition:padding-inline-start 220ms/, 'removes 220ms layout transition on [data-conversation-scroll] to prevent per-frame full-tree reflow')
   assert.doesNotMatch(stylesSource, /\[data-global-panel\]\s*\{[^}]*transition:padding-inline-start 220ms/, 'removes 220ms layout transition on [data-global-panel] to prevent per-frame full-tree reflow')
@@ -3055,15 +3056,18 @@ test('composer fade & fast scroll regression: static & motion wallpapers smoothl
       const { data } = await cdp('Page.captureScreenshot', { format: 'png' })
       return Buffer.from(data, 'base64')
     }
-    const scanlineVariance = (pngBuf, x0, x1, y) => {
+    const scanlineStats = (pngBuf, x0, x1, y) => {
       const lumas = []
       for (let x = x0; x <= x1; x++) {
         const p = decodePngPixel(pngBuf, x, y)
         lumas.push(0.299 * p.r + 0.587 * p.g + 0.114 * p.b)
       }
       const mean = lumas.reduce((sum, v) => sum + v, 0) / lumas.length
-      return +(lumas.reduce((sum, v) => sum + (v - mean) ** 2, 0) / lumas.length).toFixed(2)
+      const variance = +(lumas.reduce((sum, v) => sum + (v - mean) ** 2, 0) / lumas.length).toFixed(2)
+      const peakDelta = +(Math.max(...lumas) - Math.min(...lumas)).toFixed(2)
+      return { variance, peakDelta }
     }
+    const scanlineVariance = (pngBuf, x0, x1, y) => scanlineStats(pngBuf, x0, x1, y).variance
 
     await cdp('Page.enable')
     await cdp('Emulation.setDeviceMetricsOverride', { width: 1000, height: 720, deviceScaleFactor: 1, mobile: false })
@@ -3239,7 +3243,9 @@ test('composer fade & fast scroll regression: static & motion wallpapers smoothl
 
         // Capture baseline screenshot at scrollTop=0 (blank spacer behind composer)
         const blankPng = await capturePngBuf()
-        const blankCardVar = scanlineVariance(blankPng, 320, 680, meta.cardTop + 44)
+        // Sample well inside the 28px rounded corner arc ([340..660] inside [144..856] card) across top 0/4/8px & mid 44px
+        const blankAt = dy => scanlineStats(blankPng, 340, 660, meta.cardTop + dy)
+        const blankCard44 = blankAt(44)
 
         // 3. Fast wheel scroll burst placing high-contrast 8px black/white prose bars directly across fade zone & behind composer card!
         await evaluate(`(() => { document.getElementById('scroller').scrollTop = 900; })()`)
@@ -3247,12 +3253,21 @@ test('composer fade & fast scroll regression: static & motion wallpapers smoothl
         await cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 500, y: 360, deltaX: 0, deltaY: 680 })
         const fastPng = await capturePngBuf()
 
-        const aboveFadeVar = scanlineVariance(fastPng, 320, 680, meta.seatTop - 32)
-        const midFadeVar = scanlineVariance(fastPng, 320, 680, meta.seatTop - 6)
-        const insideCardVar = scanlineVariance(fastPng, 320, 680, meta.cardTop + 44)
+        const aboveFadeVar = scanlineVariance(fastPng, 340, 660, meta.seatTop - 32)
+        const midFadeVar = scanlineVariance(fastPng, 340, 660, meta.seatTop - 6)
+        const cardEdge0 = scanlineStats(fastPng, 340, 660, meta.cardTop + 0)
+        const cardEdge4 = scanlineStats(fastPng, 340, 660, meta.cardTop + 4)
+        const cardEdge8 = scanlineStats(fastPng, 340, 660, meta.cardTop + 8)
+        const cardMid44 = scanlineStats(fastPng, 340, 660, meta.cardTop + 44)
         assert.ok(aboveFadeVar > 4000, `${tag}: high-contrast prose above fade zone is 100% sharp (variance=${aboveFadeVar})`)
-        assert.ok(midFadeVar < aboveFadeVar * 0.75 && midFadeVar > insideCardVar, `${tag}: prose smoothly attenuates inside bottom fade band (above=${aboveFadeVar}, mid=${midFadeVar}, card=${insideCardVar})`)
-        assert.ok(insideCardVar <= 12 && Math.abs(insideCardVar - blankCardVar) <= 12, `${tag}: fast-scrolled high-contrast prose never bleeds behind transparent composer card (fastVar=${insideCardVar}, blankVar=${blankCardVar})`)
+        assert.ok(midFadeVar < aboveFadeVar * 0.75 && midFadeVar > cardMid44.variance, `${tag}: prose smoothly attenuates inside bottom fade band (above=${aboveFadeVar}, mid=${midFadeVar}, card=${cardMid44.variance})`)
+        for (const [dy, stat, blankStat] of [[0, cardEdge0, blankAt(0)], [4, cardEdge4, blankAt(4)], [8, cardEdge8, blankAt(8)], [44, cardMid44, blankCard44]]) {
+          const residualPeak = +(stat.peakDelta - blankStat.peakDelta).toFixed(2)
+          assert.ok(
+            stat.peakDelta <= 8 && residualPeak <= 8 && stat.variance <= 12 && Math.abs(stat.variance - blankStat.variance) <= 12,
+            `${tag}: zero prose ghosting at cardTop+${dy}px (peakDelta=${stat.peakDelta}, blankPeak=${blankStat.peakDelta}, var=${stat.variance})`,
+          )
+        }
 
         // Back-to-bottom button bottom-edge probe (2px from bottom of z-index:8 button) stays 100% unoccluded by z-index:7 ::before & z-index:9 seat::before
         const btnProbePx = decodePngPixel(fastPng, Math.round((meta.btnRect.left + meta.btnRect.right) / 2), meta.btnRect.bottom - 4)
@@ -3272,26 +3287,28 @@ test('composer fade & fast scroll regression: static & motion wallpapers smoothl
         })()`)
         assert.equal(ctxHit, true, `${tag}: floating context-menu card renders & hit-tests cleanly above composer fade zone`)
 
-        // 4. Hero phase exclusion: zero seat gradient band, zero ::before veil, open wallpaper unobstructed
-        const heroSnap = await evaluate(`(() => {
-          const root = document.getElementById('root');
-          const conv = document.getElementById('conv');
-          const seat = document.getElementById('seat');
-          root.setAttribute('data-phase', 'hero');
-          conv.setAttribute('data-content-phase', 'hero');
-          document.body.offsetHeight;
-          for (const a of document.getAnimations()) { if ('transitionProperty' in a) a.finish(); }
-          return {
-            seatBgImg: getComputedStyle(seat).backgroundImage,
-            seatBgColor: getComputedStyle(seat).backgroundColor,
-            seatBeforeContent: getComputedStyle(seat, '::before').content,
-            convBeforeContent: getComputedStyle(conv, '::before').content,
-          };
-        })()`)
-        assert.equal(heroSnap.seatBgImg, 'none', `${tag}: Hero phase removes [data-composer-seat] gradient band`)
-        assert.equal(heroSnap.seatBgColor, 'rgba(0, 0, 0, 0)', `${tag}: Hero phase keeps [data-composer-seat] transparent`)
-        assert.equal(heroSnap.seatBeforeContent, 'none', `${tag}: Hero phase disables [data-composer-seat]::before`)
-        assert.equal(heroSnap.convBeforeContent, 'none', `${tag}: Hero phase disables [data-conversation-content]::before`)
+        // 4. Hero & Settling phase exclusions: zero seat gradient band, zero ::before veil, open wallpaper unobstructed
+        for (const excludedPhase of ['hero', 'settling']) {
+          const excludedSnap = await evaluate(`(() => {
+            const root = document.getElementById('root');
+            const conv = document.getElementById('conv');
+            const seat = document.getElementById('seat');
+            root.setAttribute('data-phase', ${JSON.stringify(excludedPhase)});
+            conv.setAttribute('data-content-phase', ${JSON.stringify(excludedPhase)});
+            document.body.offsetHeight;
+            for (const a of document.getAnimations()) { if ('transitionProperty' in a) a.finish(); }
+            return {
+              seatBgImg: getComputedStyle(seat).backgroundImage,
+              seatBgColor: getComputedStyle(seat).backgroundColor,
+              seatBeforeContent: getComputedStyle(seat, '::before').content,
+              convBeforeContent: getComputedStyle(conv, '::before').content,
+            };
+          })()`)
+          assert.equal(excludedSnap.seatBgImg, 'none', `${tag}/${excludedPhase}: removes [data-composer-seat] gradient band`)
+          assert.equal(excludedSnap.seatBgColor, 'rgba(0, 0, 0, 0)', `${tag}/${excludedPhase}: keeps [data-composer-seat] transparent`)
+          assert.equal(excludedSnap.seatBeforeContent, 'none', `${tag}/${excludedPhase}: disables [data-composer-seat]::before`)
+          assert.equal(excludedSnap.convBeforeContent, 'none', `${tag}/${excludedPhase}: disables [data-conversation-content]::before`)
+        }
       }
     }
   } finally {

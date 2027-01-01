@@ -205,27 +205,22 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
   background-size:inherit;
   background-position:inherit;
   background-repeat:inherit;
-  -webkit-mask-image:linear-gradient(to bottom,transparent 0%,transparent calc(100% - var(--dsh-composer-height,152px) - 20px),rgba(0,0,0,.10) calc(100% - var(--dsh-composer-height,152px) - 10px),rgba(0,0,0,.68) calc(100% - var(--dsh-composer-height,152px)),#000 calc(100% - var(--dsh-composer-height,152px) + 12px),#000 100%);
-  mask-image:linear-gradient(to bottom,transparent 0%,transparent calc(100% - var(--dsh-composer-height,152px) - 20px),rgba(0,0,0,.10) calc(100% - var(--dsh-composer-height,152px) - 10px),rgba(0,0,0,.68) calc(100% - var(--dsh-composer-height,152px)),#000 calc(100% - var(--dsh-composer-height,152px) + 12px),#000 100%);
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0%,transparent calc(100% - var(--dsh-composer-height,152px) - 28px),rgba(0,0,0,.13) calc(100% - var(--dsh-composer-height,152px) - 10px),rgba(0,0,0,.62) calc(100% - var(--dsh-composer-height,152px) - 4px),rgba(0,0,0,.96) calc(100% - var(--dsh-composer-height,152px)),#000 calc(100% - var(--dsh-composer-height,152px) + 3px),#000 100%);
+  mask-image:linear-gradient(to bottom,transparent 0%,transparent calc(100% - var(--dsh-composer-height,152px) - 28px),rgba(0,0,0,.13) calc(100% - var(--dsh-composer-height,152px) - 10px),rgba(0,0,0,.62) calc(100% - var(--dsh-composer-height,152px) - 4px),rgba(0,0,0,.96) calc(100% - var(--dsh-composer-height,152px)),#000 calc(100% - var(--dsh-composer-height,152px) + 3px),#000 100%);
 }
 /* Motion video scenes disable descendant backdrop-filter already, so masking [data-conversation-scroll] lets live <video> show cleanly to y=0 with matching 28px top fade and zero prose bleed-through. Excludes Hero. */
 [data-phase][data-kode-topbar="partner"] [data-conversation-content][data-kode-scene-motion]:not([data-content-phase="hero"]) [data-conversation-scroll]{
   -webkit-mask-image:linear-gradient(to bottom,transparent 0px,transparent calc(var(--kode-pg-scroll-top,66px) - 28px),rgba(0,0,0,.35) calc(var(--kode-pg-scroll-top,66px) - 14px),#000 var(--kode-pg-scroll-top,66px));
   mask-image:linear-gradient(to bottom,transparent 0px,transparent calc(var(--kode-pg-scroll-top,66px) - 28px),rgba(0,0,0,.35) calc(var(--kode-pg-scroll-top,66px) - 14px),#000 var(--kode-pg-scroll-top,66px));
 }
-/* Motion video scenes: compositor-pinned bottom fade & veil on sticky [data-composer-seat]::before (0 main-thread scroll-timeline mask-position lag, 0 GPU blur, clears z-index:8 back-to-bottom button 16px above seat, excludes Hero/overlay/settings). */
-:where([data-conversation-content][data-kode-scene][data-kode-scene-motion]:not([data-content-phase="hero"]):not([data-content-phase="settling"]) [data-conversation-scroll]:not(:has([data-conversation-composer-overlay])):not(:has(.kode-bot-settings-view))) > :where([data-composer-seat]){
-  position:sticky;
-  bottom:0;
-  z-index:9;
-}
+/* Motion video scenes: compositor-pinned bottom fade & veil on sticky [data-composer-seat]::before (0 main-thread scroll-timeline mask-position lag, 0 GPU blur, clears z-index:8 back-to-bottom button 16px above seat, >=96% at seat top and solid below, excludes Hero/settling/overlay/settings). */
 [data-conversation-content][data-kode-scene][data-kode-scene-motion]:not([data-content-phase="hero"]):not([data-content-phase="settling"]) [data-conversation-scroll]:not(:has([data-conversation-composer-overlay])):not(:has(.kode-bot-settings-view)) > [data-composer-seat]::before{
   content:"";
   position:absolute;
   inset:-16px 0 0;
   z-index:-1;
   pointer-events:none;
-  background:linear-gradient(180deg,color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) 0%,transparent) 0px,color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) 26%,transparent) 8px,color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) 68%,transparent) 16px,color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) 92%,transparent) 28px,color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) 96%,transparent) 40px,color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) 96%,transparent) 100%);
+  background:linear-gradient(180deg,color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) 0%,transparent) 0px,color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) 34%,transparent) 6px,color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) 76%,transparent) 12px,color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) 96%,transparent) 16px,color-mix(in srgb,var(--kode-scene-base,var(--dsw-alias-bg-base)) 99%,transparent) 20px,var(--kode-scene-base,var(--dsw-alias-bg-base)) 24px,var(--kode-scene-base,var(--dsw-alias-bg-base)) 100%);
 }
 :is([data-phase="hero"],[data-phase="settling"]) [data-conversation-content][data-kode-scene] :is([data-conversation-scroll] > [data-composer-seat],div[data-composer-seat])::before,
 :is([data-phase="hero"],[data-phase="settling"]) [data-conversation-content][data-kode-scene]:not([data-kode-scene-motion])::before{
