@@ -326,11 +326,12 @@ function runtimeCss(styles = stylesSrc, graphStyles = graphStylesSrc) {
 /** The same two style modules as the base branch has them, for a before/after comparison; null without the history. */
 function baseRuntimeCss() {
   const root = new URL('../../../../', import.meta.url)
-  const git = args => execFileSync('git', ['-C', root.pathname, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
-  const ref = ['github/main', 'main', 'origin/main'].find(candidate => { try { return Boolean(git(['rev-parse', '--verify', '--quiet', candidate])) } catch { return false } })
+  const git = args => execFileSync('git', ['-C', root.pathname, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
+  const ref = ['github/main', 'main', 'origin/main'].find(candidate => { try { return Boolean(git(['rev-parse', '--verify', '--quiet', candidate]).trim()) } catch { return false } })
   if (!ref) return null
+  const readAtRef = file => git(['show', `${ref}:kode/integrations/dsh/src/agent-client/${file}`])
   try {
-    return runtimeCss(git(['show', `${ref}:kode/integrations/dsh/src/agent-client/styles.js`]), git(['show', `${ref}:kode/integrations/dsh/src/agent-client/memory-graph-styles.js`]))
+    return runtimeCss(readSection('styles.js', readAtRef), readSection('memory-graph-styles.js', readAtRef))
   } catch { return null }
 }
 
