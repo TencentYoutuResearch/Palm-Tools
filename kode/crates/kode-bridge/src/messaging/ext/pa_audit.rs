@@ -46,7 +46,10 @@ pub(super) fn association(
         || caller
             .runtime_id
             .is_some_and(|id| !public(hub, &id.to_string(), cwd))
-        || args["link_node_id"].is_string()
+        || args["link_node_id"].as_str().is_some_and(|node| {
+            !hub.is_local_node(Some(node))
+                && (!hub.routable(node) || !args["link_session"].is_string())
+        })
         || args["link_session"]
             .as_str()
             .is_some_and(|s| !public(hub, s, cwd))

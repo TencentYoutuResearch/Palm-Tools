@@ -105,6 +105,7 @@ impl Hub {
 pub struct Gateway {
     pub(super) store: store::Store,
     notification_gate: parking_lot::Mutex<()>,
+    pub(super) pa_deadlines: parking_lot::Mutex<std::collections::HashMap<String, tokio::task::AbortHandle>>,
     latest: tokio::sync::watch::Sender<u64>,
     pub(super) approval_gate: parking_lot::Mutex<()>,
     stop_tx: tokio::sync::watch::Sender<bool>,
@@ -136,6 +137,7 @@ impl Gateway {
         Self {
             store,
             notification_gate: Default::default(),
+            pa_deadlines: Default::default(),
             latest,
             approval_gate: Default::default(),
             stop_tx,
@@ -155,6 +157,9 @@ impl Gateway {
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
         let _ = self.stop_tx.send(true);
+        for (_, timer) in self.pa_deadlines.lock().drain() {
+            timer.abort();
+        }
         self.wake.notify_waiters();
         self.watches.wake.notify_waiters();
     }

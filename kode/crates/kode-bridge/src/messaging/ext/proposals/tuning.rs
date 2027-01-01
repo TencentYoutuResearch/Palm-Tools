@@ -97,7 +97,7 @@ pub(super) fn partner(hub: &Hub, bot: &mut Bot, change: &Evolution) -> Result<bo
 
 impl Route {
     // Resolve again under the approval gate. Never persist a caller-supplied registry or role list.
-    pub(super) fn run(&self, hub: &Hub, approval: Option<&str>) -> Result<String> {
+    pub(super) fn run(&self, hub: &Hub, approval: Option<(&str, Option<&str>)>) -> Result<String> {
         let doc = hub.store.document(roles::KEY)?;
         let version = bots::roster(hub)?.0;
         let mut bot = match (self.scope.as_str(), &self.bot_id) {
@@ -197,13 +197,10 @@ impl Route {
             }
             roles::validate_roles(&config.roles)?;
         }
-        if let Some(id) = approval {
+        if let Some((id, evidence)) = approval {
             if let Some(mut bot) = bot.take() {
-                let mut rev = trial(hub, id, "bot-delegation", &bot.id, json!(bot.delegation))?;
-                bot.delegation = (!self.inherit).then_some(config);
-                rev.payload = json!(bot.delegation);
-                bots::replace_at(hub, bot, version)?;
-                save_revision(hub, &rev)?;
+                let delegation = (!self.inherit).then_some(config);
+                apply_partner_delegation(hub, id, &mut bot, version, delegation, evidence)?;
             } else {
                 let mut rev = trial(hub, id, roles::KEY, &target, doc["value"].clone())?;
                 roles::apply_pa_config_at(
@@ -223,4 +220,33 @@ impl Route {
         }
         Ok(target)
     }
+}
+
+pub(super) fn apply_partner_delegation(
+    hub: &Hub, id: &str, bot: &mut Bot, version: u64,
+    delegation: Option<bots::BotDelegation>, evidence: Option<&str>,
+) -> Result<()> {
+    let delegation = bots::validate_delegation_update(hub, bot, version, delegation)?;
+    let before = json!(bot.delegation);
+    let after = json!(delegation);
+    let mut revision = trial(hub, id, "partner_delegation", &bot.id, before.clone())?;
+    if revision.payload.is_null() {
+        revision.payload = json!({
+            "delegation": after, "target_bot_id": bot.id,
+            "target_bot_name": bot.name, "reason": evidence,
+        });
+        save_revision(hub, &revision)?;
+    } else if revision.lifecycle == PaRevisionLifecycle::Reverted
+        || revision.payload["delegation"] != after
+        || revision.payload["reason"] != json!(evidence)
+        || (revision.prior_value.as_ref().unwrap_or(&Value::Null) != &before && before != after)
+    {
+        return Err(Error(StatusCode::CONFLICT, "Delegation revision changed".into()));
+    }
+    if before != after {
+        bot.delegation = delegation;
+        bots::replace_at(hub, bot.clone(), version)?;
+    }
+    revision.lifecycle = PaRevisionLifecycle::Validated;
+    save_revision(hub, &revision)
 }

@@ -299,6 +299,7 @@ enum Evolution {
     EvolvePaDod(rules::Edit),
     EvolvePartnerMemory { bot_id: String, rule: String },
     TuneDelegationRole(tuning::Route),
+    TunePartnerDelegation { bot_id: String, delegation: Option<bots::BotDelegation> },
     TunePartnerConfig {
         reasoning_effort: Option<String>,
         persona: Option<String>,
@@ -320,6 +321,17 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
             input.as_object_mut().unwrap().remove(key);
         }
     }
+    if input["evolution_action"] == "tune_partner_config" && input.get("delegation").is_some() {
+        if ["reasoning_effort", "persona", "permission_ceiling", "model", "backend_key", "tagline"]
+            .iter().any(|key| !input[*key].is_null())
+        {
+            return Err(denied("Submit delegation and partner runtime changes separately"));
+        }
+        input["evolution_action"] = json!("tune_partner_delegation");
+        if input["delegation"] == "inherit" {
+            input["delegation"] = Value::Null;
+        }
+    }
     let evolution: Evolution = serde_json::from_value(input).map_err(|err| denied(err.to_string()))?;
     let title = args["title"].as_str().filter(|s| !s.trim().is_empty() && s.chars().count() <= 200)
         .ok_or_else(|| denied("A title of up to 200 characters is required"))?;
@@ -334,7 +346,7 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
             }
             Some(bot_id)
         }
-        Evolution::TunePartnerConfig { bot_id, .. } => Some(bot_id),
+        Evolution::TunePartnerConfig { bot_id, .. } | Evolution::TunePartnerDelegation { bot_id, .. } => Some(bot_id),
         Evolution::TuneDelegationRole(route) => route.bot_id.as_ref(),
         Evolution::EvolvePaSop(_) | Evolution::EvolvePaDod(_) | Evolution::CreatePartner(_) => None,
         Evolution::EquipPartner(v)|Evolution::ArchivePartner(v)=>match &v["bot_id"] { Value::String(id)=>Some(id),_=>None },
@@ -402,16 +414,38 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
     admit(&history, &bot, category, dedup_key, cooldown, now)?;
     let payload = json!({"proposal":{"category":category, "evolution":evolution, "role_id":role, "risk":if high {"high"} else {"medium"},
         "dedup_key":dedup_key, "cooldown_ms":cooldown}});
-    let task = TaskRecord {
+    let mut task = TaskRecord {
         id, bot: bot_id.map_or_else(|| "pa".into(), |id| id.clone()),
         kind: "proposal".into(), title: title.into(), detail: evidence.into(),
         status: "needs_user".into(), reason: String::new(), payload,
         session_id: None, session_uuid: None, due: None, nudged: 0,
         last_activity: now, created: now, updated: now, closed: None,
     };
-    hub.ext.store.save_task(&task)?;
-    if let Err(error) = super::pa_proxy::route(hub, &task) {
-        tracing::warn!(?error, task=%task.id, "PA proposal pre-review unavailable");
+    let auto_applied = match change {
+        Evolution::TuneDelegationRole(route) if route.bot_id.is_some() => {
+            route.run(hub, Some((&task.id, Some(evidence))))?;
+            true
+        }
+        Evolution::TunePartnerDelegation { delegation, .. } => {
+            let version = bots::roster(hub)?.0;
+            tuning::apply_partner_delegation(hub, &task.id, &mut bot.clone(), version, delegation.clone(), Some(evidence))?;
+            true
+        }
+        _ => false,
+    };
+    if auto_applied {
+        task.status = "done".into();
+        task.closed = Some(now);
+        task.payload["proposal"]["action_taken"] = json!("auto_applied");
+        hub.ext.store.save_task(&task)?;
+        super::pa_decision_journal::record(hub, &task, "proposal_reviewed", "auto_applied",
+            &format!("已自动更新伙伴「{}」委派配置，修订号 {}，可回滚", bot.name, task.id));
+    }
+    if task.status == "needs_user" {
+        hub.ext.store.save_task(&task)?;
+        if let Err(error) = super::pa_proxy::route(hub, &task) {
+            tracing::warn!(?error, task=%task.id, "PA proposal pre-review unavailable");
+        }
     }
     hub.ext.watches.changed(hub);
     super::super::pa_git_sync::changed(hub);
@@ -471,8 +505,8 @@ fn save_with_schedules(hub: &Hub, revision: &PaRevisionRecord,
             payload: summary,
         }
     });
-    super::super::pa_git_sync::changed(hub);
     hub.ext.store.save_pa_revision(&key, &value, schedules, account.as_ref().zip(outgoing.as_ref()))?;
+    super::super::pa_git_sync::changed(hub);
     super::publish_pa_event(hub, "pa.revision", json!({
         "revision_id": revision.revision_id, "kind": revision.kind,
         "lifecycle": revision.lifecycle, "version": revision.version,
@@ -586,10 +620,15 @@ fn revert_locked(hub: &Hub, revision_id: &str) -> Result<PaRevisionRecord> {
                 })?;
             }
         }
-        "bot-delegation" => {
+        "bot-delegation" | "partner_delegation" => {
+            let after = if revision.kind == "partner_delegation" {
+                &revision.payload["delegation"]
+            } else {
+                &revision.payload
+            };
             let version = bots::roster(hub)?.0;
             let (mut bot, _) = bots::resolve(hub, &revision.scope_key)?;
-            if json!(bot.delegation) != revision.payload && json!(bot.delegation) != prior {
+            if &json!(bot.delegation) != after && json!(bot.delegation) != prior {
                 return Err(Error(StatusCode::CONFLICT, "Delegation changed after trial".into()));
             }
             bot.delegation = serde_json::from_value(prior).map_err(|e| denied(e.to_string()))?;
@@ -647,7 +686,8 @@ fn apply_evolution(hub: &Hub, id: &str, evolution: Evolution) -> Result<()> {
         ref change @ (Evolution::CreatePartner(_)|Evolution::EquipPartner(_)|Evolution::ArchivePartner(_)) => {
             lifecycle::run(hub,id,&json!(change),true).map_err(|e|denied(e.to_string()))?;
         }
-        Evolution::TuneDelegationRole(route) => { route.run(hub, Some(id))?; }
+        Evolution::TuneDelegationRole(route) => { route.run(hub, Some((id, None)))?; }
+        Evolution::TunePartnerDelegation { .. } => return Err(denied("Delegation changes use automatic application")),
         ref change @ Evolution::TunePartnerConfig { ref bot_id, .. } => {
             let version = bots::roster(hub)?.0;
             let (mut bot, _) = bots::resolve(hub, &bot_id).map_err(|err| denied(err.to_string()))?;

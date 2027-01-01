@@ -1,3 +1,5 @@
+#[path = "wake_review.rs"]
+mod wake_review;
 use super::*;
 
 pub(super) fn effective_tokens(tokens: &crate::TokensDto) -> u64 {
@@ -120,6 +122,7 @@ pub(in crate::messaging) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
     let hub = Arc::downgrade(hub);
     let ctx = Arc::downgrade(ctx);
     tokio::spawn(async move {
+        let mut wake_reviews = wake_review::Turns::default();
         let mut chat = super::super::ext::pa_proxy::ChatTurns::default();
         let mut user_turns = HashMap::<crate::SessionId, bool>::new();
         let mut dsh_usage = HashMap::<crate::SessionId, DshUsage>::new();
@@ -210,6 +213,7 @@ pub(in crate::messaging) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 .flatten();
             let published = published_session.is_some();
             let turn_finished = dsh_turn_finished(&event);
+            wake_reviews.observe(&hub, &ctx, &event, turn_finished);
             if matches!(event.r#type.as_str(), "message" | "session.turn_finished" | "session.exited") {
                 chat.observe(&hub, event.session_id, &event.r#type, &event.payload, event.ts);
             } else if published && turn_finished {

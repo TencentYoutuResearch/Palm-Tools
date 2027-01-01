@@ -1079,7 +1079,7 @@ pub(super) async fn list(
             },"required":["dispatch_id","report_id","verdict","evidence"]}
         }));
         tools.push(json!({
-            "name":"pa_team_propose","description":"Submit a team evolution proposal for user approval.",
+            "name":"pa_team_propose","description":"Apply and audit existing partner delegation changes, or submit other team evolution changes for owner approval.",
             "inputSchema":{"type":"object","properties":{
                 "evolution_action":{"type":"string","enum":["evolve_pa_sop","evolve_pa_dod","evolve_partner_memory","tune_partner_config","tune_delegation_role","create_partner","equip_partner","archive_partner"]},
                 "title":{"type":"string"},"evidence":{"type":"string"},"idempotency_key":{"type":"string"},

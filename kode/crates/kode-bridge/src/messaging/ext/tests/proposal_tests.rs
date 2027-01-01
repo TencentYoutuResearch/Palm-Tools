@@ -552,7 +552,7 @@ async fn proactive_partner_chat_and_optionless_task_resume_without_policy() {
 }
 
 #[tokio::test]
-async fn delegation_tuning_requires_owner_and_restores_both_scopes() {
+async fn delegation_tuning_auto_applies_partner_changes_and_restores_both_scopes() {
     for scope in ["bot", "global"] {
         let s = server().await;
         let h = &s.hub;
@@ -617,19 +617,31 @@ async fn delegation_tuning_requires_owner_and_restores_both_scopes() {
         assert!(proposals::team_propose(h, args.clone()).is_err());
         args["agent"] = json!("test-engine");
         let proposal = proposals::team_propose(h, args).unwrap();
+        let id = proposal["task_id"].as_str().unwrap();
+        let current = || h.store.document("delegation-roles").unwrap()["value"].clone();
+        let delegation = || resolve(h, &bot).unwrap().0.delegation;
+        if scope == "bot" {
+            assert_eq!(proposal["task"]["status"], "done");
+            assert_eq!(proposal["task"]["payload"]["proposal"]["action_taken"], "auto_applied");
+            let revision = proposals::revisions(h).unwrap().into_iter()
+                .find(|row| row.revision_id == id).unwrap();
+            assert_eq!(revision.kind, "partner_delegation");
+            assert!(revision.prior_value.unwrap_or_default().is_null());
+            assert_eq!(revision.payload["target_bot_id"], bot);
+            assert_eq!(revision.payload["reason"], "Repeated timeouts");
+            assert_eq!(revision.payload["delegation"], json!(delegation()));
+            assert_eq!(revision.payload["delegation"]["roles"][0]["profileId"], "test-engine");
+            proposals::revert_revision(h, id).unwrap();
+            assert!(delegation().is_none());
+            assert_eq!(current(), original);
+            continue;
+        }
         let pending = h.ext.store.proposals(true).unwrap();
         assert!(super::super::pa_proxy::proactive::has_pending_tuning(&pending,"role","verify"));
         assert!(!super::super::pa_proxy::proactive::has_pending_tuning(&pending,"role","other"));
-        let id = proposal["task_id"].as_str().unwrap();
         assert!(proposals::apply_review(h, id, proposals::Review::Approve, None, true).is_err());
         super::super::pa_review(h, id, "approve_once", None).unwrap();
-        let current = || h.store.document("delegation-roles").unwrap()["value"].clone();
-        let delegation = || resolve(h, &bot).unwrap().0.delegation;
-        let applied = if scope == "global" {
-            current()
-        } else {
-            json!(delegation())
-        };
+        let applied = current();
         assert_eq!(applied["roles"][0]["profileId"], "test-engine");
         assert_eq!(applied["roles"][0]["reasoningEffort"], "high");
         let now = crate::now_ms();

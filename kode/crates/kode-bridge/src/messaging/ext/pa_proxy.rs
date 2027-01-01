@@ -207,6 +207,42 @@ pub(in crate::messaging) fn wake_failed(hub: &Hub, request: &str) {
     });
 }
 
+pub(in crate::messaging) fn save_turn_review(hub: &Hub, request: &str, summary: &str) -> Result<()> {
+    let _gate = hub.ext.approval_gate.lock();
+    let data = read(hub)?;
+    let Some(r) = data.requests.values().find(|row| row.request_id == request) else {
+        return Ok(());
+    };
+    if r.review.is_some() || r.returned {
+        return Ok(());
+    }
+    let task = current(hub, r)?;
+    if summary.trim().is_empty() {
+        wake_failed(hub, request);
+        return Ok(());
+    }
+    let options = if matches!(task.kind.as_str(), "proposal" | "plan") {
+        vec!["approve".into(), "reject".into()]
+    } else {
+        r.options.clone()
+    };
+    let card = json!({
+        "question": r.question.lines().next().unwrap_or(&task.title),
+        "options": options, "recommended_option": null,
+        "reason": summary, "evidence": "PA 唤醒回合回复", "source": "pa_turn",
+    });
+    change(hub, |state| {
+        if let Some(row) = state.requests.get_mut(&task.id) {
+            row.review = Some(card);
+        }
+        Ok(())
+    })?;
+    super::publish_pa_event(hub, "pa.notification", json!({"request_id": request, "task_id": task.id}));
+    attention::notify(hub, &task.bot, request, "PA 预审", summary, "warning", task.session_id, Some(&task.title));
+    hub.ext.watches.changed(hub);
+    Ok(())
+}
+
 fn delivery_review_target(hub: &Hub, t: &TaskRecord) -> bool {
     if t.kind == "report" {
         return true;
@@ -1089,6 +1125,23 @@ mod tests {
         t.title = "Fix typo".into();
         assert_eq!(classify(&t, None).unwrap().risk, "medium");
         assert!(risk::unsafe_reply("暂不修改，请核实权限/部署状态") == false);
+    }
+
+    #[tokio::test]
+    async fn pa_turn_saves_fallback_review_for_high_risk_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hub = hub_with_partner("fallback-review", tmp.path());
+        let mut task = task("task-review", "needs_user", "Publish release", "Owner decision required");
+        task.payload = json!({"decision":{"risk":"high","options":["Hold","Publish"]}});
+        hub.ext.store.save_task(&task).unwrap();
+        route(&hub, &task).unwrap();
+        let request = read(&hub).unwrap().requests[&task.id].request_id.clone();
+        save_turn_review(&hub, &request, "建议等待测试证据。").unwrap();
+        let state = read(&hub).unwrap();
+        let card = state.requests[&task.id].review.as_ref().unwrap();
+        assert_eq!(card["reason"], "建议等待测试证据。");
+        assert_eq!(card["options"], json!(["Hold","Publish"]));
+        assert_eq!(hub.ext.store.task(&task.id).unwrap().unwrap().status, "needs_user");
     }
 
     #[tokio::test]

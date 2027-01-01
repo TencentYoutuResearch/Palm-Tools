@@ -73,11 +73,9 @@ pub(in crate::messaging) fn recent(
 }
 
 pub(super) fn public_scope(hub: &Hub, task: &TaskRecord) -> Option<Option<String>> {
-    if task.payload["session_node_id"]
-        .as_str()
-        .is_some_and(|node| !hub.is_local_node(Some(node)))
-    {
-        // This node cannot verify a remote session’s incognito registry.
+    let remote = task.payload["session_node_id"].as_str()
+        .filter(|node| !hub.is_local_node(Some(node)));
+    if remote.is_some_and(|node| !hub.routable(node)) {
         return None;
     }
     let Some(profile) = pa_local::routing_profile(&hub.store) else {
@@ -138,6 +136,12 @@ pub(super) fn public_scope(hub: &Hub, task: &TaskRecord) -> Option<Option<String
                     .filter_map(|p| p.as_str()),
             );
         }
+    }
+    if remote.is_some() && (ids.is_empty() || paths.is_empty()) {
+        return None;
+    }
+    if ids.iter().any(|id| pa_local::is_incognito(id) || pa_local::private(&profile, id, id, "")) {
+        return None;
     }
     let trusted_paths = paths.len();
     for id in &ids {

@@ -140,6 +140,17 @@ pub(in crate::messaging) fn delivery(
     m: &crate::messaging::Message,
     mut payload: Value,
 ) -> Value {
+    if hub.is_local_node(Some(&m.source.node_id)) && m.source.session_id == "kode:notice:pa-decision" {
+        if let Some(info) = metadata(hub, &m.content) {
+            if info["kind"] == "wake_decision" && info["request_id"] == m.idempotency_key
+                && !info["task_id"].is_null()
+            {
+                payload["source_kind"] = json!("pa-system");
+                payload["meta"] = json!({"pa_system": info});
+                return payload;
+            }
+        }
+    }
     let Some((_, suffix)) = m.content.rsplit_once("[PA delivery audit]") else {
         return payload;
     };
