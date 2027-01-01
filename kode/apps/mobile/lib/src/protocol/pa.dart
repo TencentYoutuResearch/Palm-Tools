@@ -599,6 +599,17 @@ class PaCompactStatus {
   const PaCompactStatus(this.phase, this.summary, this.atMs);
   factory PaCompactStatus.fromJson(Map j) =>
       PaCompactStatus(j['phase'] ?? '', j['summary'] ?? '', j['at_ms'] ?? 0);
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PaCompactStatus &&
+          other.phase == phase &&
+          other.summary == summary &&
+          other.atMs == atMs;
+
+  @override
+  int get hashCode => Object.hash(phase, summary, atMs);
 }
 
 class PaStateResponse {
@@ -1208,6 +1219,9 @@ class PaRevisionRecord {
   final String? proposalId;
   final String lifecycle; // 'trial' | 'validated' | 'reverted'
   final Map<String, dynamic> payload;
+  final Map<String, dynamic>? priorValue;
+  final String? targetBotId;
+  final String? targetBotName;
   final PaRevisionMetrics? baselineMetrics;
   final PaRevisionMetrics? observedMetrics;
   final int createdAtMs;
@@ -1221,6 +1235,9 @@ class PaRevisionRecord {
     this.proposalId,
     this.lifecycle = 'trial',
     this.payload = const {},
+    this.priorValue,
+    this.targetBotId,
+    this.targetBotName,
     this.baselineMetrics,
     this.observedMetrics,
     this.createdAtMs = 0,
@@ -1228,6 +1245,12 @@ class PaRevisionRecord {
   });
 
   bool get canRevert => lifecycle.trim().toLowerCase() != 'reverted';
+
+  bool get isPartnerDelegation {
+    final normalized = kind.trim().toLowerCase();
+    return normalized == 'partner_delegation' ||
+        normalized == 'delegation_role';
+  }
 
   String get displayTitle {
     final fromPayload =
@@ -1238,10 +1261,36 @@ class PaRevisionRecord {
     return kind.isNotEmpty ? kind : revisionId;
   }
 
+  static Map<String, dynamic>? _parseSnapshot(Object? raw) {
+    if (raw is Map) {
+      return Map<String, dynamic>.from(raw);
+    }
+    if (raw is String && raw.trim().isNotEmpty) {
+      return <String, dynamic>{'summary': raw.trim()};
+    }
+    return null;
+  }
+
   factory PaRevisionRecord.fromJson(Map<String, dynamic> j) {
     final rawPayload = j['payload'];
+    final payload = rawPayload is Map
+        ? Map<String, dynamic>.from(rawPayload)
+        : const <String, dynamic>{};
+    final rawPrior = j['prior_value'] ?? j['before_snapshot'];
     final rawBaseline = j['baseline_metrics'];
     final rawObserved = j['observed_metrics'];
+    final targetBotId =
+        _nonEmptyString(j['target_bot_id']) ??
+        _nonEmptyString(j['bot_id']) ??
+        _nonEmptyString(payload['target_bot_id']) ??
+        _nonEmptyString(payload['bot_id']);
+    final targetBotName =
+        _nonEmptyString(j['target_bot_name']) ??
+        _nonEmptyString(j['bot_name']) ??
+        _nonEmptyString(j['partner_name']) ??
+        _nonEmptyString(payload['target_bot_name']) ??
+        _nonEmptyString(payload['bot_name']) ??
+        _nonEmptyString(payload['partner_name']);
     return PaRevisionRecord(
       revisionId: _nonEmptyString(j['revision_id']) ?? '',
       kind: _nonEmptyString(j['kind']) ?? '',
@@ -1249,9 +1298,10 @@ class PaRevisionRecord {
       version: (j['version'] as num?)?.toInt() ?? 0,
       proposalId: _nonEmptyString(j['proposal_id']),
       lifecycle: _nonEmptyString(j['lifecycle']) ?? 'trial',
-      payload: rawPayload is Map
-          ? Map<String, dynamic>.from(rawPayload)
-          : const <String, dynamic>{},
+      payload: payload,
+      priorValue: _parseSnapshot(rawPrior),
+      targetBotId: targetBotId,
+      targetBotName: targetBotName,
       baselineMetrics: rawBaseline is Map
           ? PaRevisionMetrics.fromJson(Map<String, dynamic>.from(rawBaseline))
           : null,

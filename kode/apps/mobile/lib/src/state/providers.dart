@@ -1058,11 +1058,11 @@ class SessionDraftNotifier extends Notifier<Map<int, String>> {
   }
 
   void save(int sessionId, String text) {
+    if ((state[sessionId] ?? '') == text) return;
     if (text.isEmpty) {
       clear(sessionId);
       return;
     }
-    if (state[sessionId] == text) return;
     state = Map.unmodifiable({...state, sessionId: text});
   }
 
@@ -1263,7 +1263,13 @@ List<SessionDto> mergeSessionSnapshot(
 }
 
 class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
+  /// Minimum interval between `connection.hello`-triggered full `/sessions`
+  /// refreshes so reconnect storms do not flood the UI with redundant fetches.
+  static Duration helloRefreshMinInterval = const Duration(seconds: 5);
+
   int _refreshGeneration = 0;
+  DateTime? _lastHelloRefreshAt;
+  Future<void>? _inFlightBackgroundRefresh;
 
   /// Highest kode.json/v1 seq accounted for (hello cursor, snapshot or a
   /// delivered event). Heartbeats only reconcile when the producer outruns it.
@@ -1301,7 +1307,12 @@ class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
     // A refresh from the previous desktop can finish after switching devices.
     // Invalidate it on every rebuild/disposal, including switching to no device.
     _refreshGeneration++;
-    ref.onDispose(() => _refreshGeneration++);
+    _lastHelloRefreshAt = null;
+    _inFlightBackgroundRefresh = null;
+    ref.onDispose(() {
+      _refreshGeneration++;
+      _inFlightBackgroundRefresh = null;
+    });
     if (api == null) return const [];
 
     // WS 事件来了时增量更新本地缓存
@@ -1331,13 +1342,21 @@ class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
           case 'connection.hello':
             // The WS stream is incremental and can miss metadata while iOS is
             // suspended. Every fresh/reconnected socket revalidates the full
-            // authoritative list while keeping stale content visible.
+            // authoritative list while keeping stale content visible, subject
+            // to a minimum throttle window so rapid reconnects coalesce.
             final cursor =
                 env.payload['event_cursor'] ?? env.payload['event_seq'];
             _streamWatermark = cursor is num ? cursor.toInt() : null;
             _reconciledAtSeq = null;
             ref.read(syncedImageRetryEpochProvider.notifier).state++;
-            await refresh(showLoading: false);
+            final now = DateTime.now();
+            final lastHello = _lastHelloRefreshAt;
+            if (lastHello != null &&
+                state.hasValue &&
+                now.difference(lastHello) < helloRefreshMinInterval) {
+              break;
+            }
+            await refresh(showLoading: false, fromHello: true);
             break;
           case 'stream.missed':
             // bus lag: the producer already raised its snapshot floor, so any
@@ -1423,31 +1442,56 @@ class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
     return await api.listSessions();
   }
 
-  Future<void> refresh({bool showLoading = true}) async {
+  Future<void> refresh({
+    bool showLoading = true,
+    bool fromHello = false,
+  }) async {
     final api = ref.read(apiClientProvider);
     if (api == null) {
       state = const AsyncData([]);
       return;
     }
+    if (!showLoading && _inFlightBackgroundRefresh != null) {
+      return _inFlightBackgroundRefresh!;
+    }
     final generation = ++_refreshGeneration;
     final previous = state.valueOrNull;
     if (showLoading || previous == null) state = const AsyncLoading();
-    try {
-      final sessions = await api.listSessions();
-      if (generation == _refreshGeneration) {
-        final stable = previous == null
-            ? sessions
-            : _retainUnchangedSessions(previous, sessions);
-        if (showLoading || !identical(state.valueOrNull, stable)) {
-          state = AsyncData(stable);
+    Future<void> run() async {
+      try {
+        final sessions = await api.listSessions();
+        if (generation == _refreshGeneration) {
+          if (fromHello) {
+            _lastHelloRefreshAt = DateTime.now();
+          }
+          final stable = previous == null
+              ? sessions
+              : _retainUnchangedSessions(previous, sessions);
+          if (showLoading || !identical(state.valueOrNull, stable)) {
+            state = AsyncData(stable);
+          }
+        }
+      } catch (e, st) {
+        if (generation != _refreshGeneration) return;
+        if (showLoading || previous == null) {
+          state = AsyncError(e, st);
         }
       }
-    } catch (e, st) {
-      if (generation != _refreshGeneration) return;
-      if (showLoading || previous == null) {
-        state = AsyncError(e, st);
-      }
     }
+
+    if (!showLoading) {
+      final pending = run();
+      _inFlightBackgroundRefresh = pending;
+      try {
+        await pending;
+      } finally {
+        if (identical(_inFlightBackgroundRefresh, pending)) {
+          _inFlightBackgroundRefresh = null;
+        }
+      }
+      return;
+    }
+    await run();
   }
 
   void confirmModel(int id, String model, String? effort) {
