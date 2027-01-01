@@ -275,14 +275,14 @@ test('16:9 side-framed conversation wallpaper remains visible in left and right 
     const center = png.at(540, 300)
     const right = png.at(1000, 300)
 
-    // Left 0..22% warm gold (#ff9f1c blended at 24% over rgb(24,25,28) -> R > 70, R > B + 35)
-    assert.ok(left[0] > 70 && left[0] > left[2] + 35,
+    // Left 0..22% warm gold (#ff9f1c blended at 18% under Direction B balanced 0.82 dark scrim over rgb(24,25,28) -> rgb(65,49,28))
+    assert.ok(left[0] > 55 && left[0] > left[2] + 25,
       `left side-framed wallpaper artwork is visible instead of cropped out (got rgb(${left.join(',')}))`)
     // Center 22..78% quiet navy stays low-contrast behind centered messages
     assert.ok(center[0] < 40 && center[1] < 45,
       `center transcript backdrop stays quiet for readability (got rgb(${center.join(',')}))`)
-    // Right 78..100% cyan (#00d2ff blended at 24% over rgb(24,25,28) -> B > 70, B > R + 40)
-    assert.ok(right[2] > 70 && right[2] > right[0] + 40,
+    // Right 78..100% cyan (#00d2ff blended at 18% under Direction B balanced 0.82 dark scrim over rgb(24,25,28) -> rgb(20,63,69))
+    assert.ok(right[2] > 55 && right[2] > right[0] + 35,
       `right side-framed wallpaper artwork is visible instead of cropped out (got rgb(${right.join(',')}))`)
   } finally {
     await rm(dir, { recursive: true, force: true })
