@@ -2248,6 +2248,10 @@
     mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
     -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
   }
+  .kode-pa-page:not(:has(> .kode-pa-incognito-banner, > .kode-pa-notice)) .kode-pa-chat-panel[data-kode-scene][data-empty=false] .kode-pa-chat-scroll {
+    mask-image: linear-gradient(to bottom, transparent 0px, transparent calc(var(--kode-pg-scroll-top, 66px) - 28px), rgba(0, 0, 0, 0.35) calc(var(--kode-pg-scroll-top, 66px) - 14px), #000 var(--kode-pg-scroll-top, 66px), #000 calc(100% - 24px), transparent 100%);
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0px, transparent calc(var(--kode-pg-scroll-top, 66px) - 28px), rgba(0, 0, 0, 0.35) calc(var(--kode-pg-scroll-top, 66px) - 14px), #000 var(--kode-pg-scroll-top, 66px), #000 calc(100% - 24px), transparent 100%);
+  }
   .kode-pa-chat-panel[data-kode-scene] .kode-pa-suggestion-card,
   .kode-pa-chat-panel[data-kode-scene] .kode-pa-action-card {
     background: var(--kode-l2-card-bg, rgba(255, 255, 255, 0.80));
@@ -2263,34 +2267,34 @@
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.20));
   }
   .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell {
-    background: rgba(255, 255, 255, 0.62);
-    border: 1px solid var(--kode-float-border, rgba(15, 23, 42, 0.10));
-    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.10), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.94));
-    backdrop-filter: blur(28px) saturate(180%);
-    -webkit-backdrop-filter: blur(28px) saturate(180%);
+    background: var(--kode-float-composer-motion-bg, rgba(255, 255, 255, 0.48));
+    border: 1px solid var(--kode-float-border, rgba(15, 23, 42, 0.12));
+    box-shadow: 0 10px 24px rgba(15, 23, 42, 0.08), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.84));
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
   body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell {
-    background: rgba(20, 24, 36, 0.58);
-    border-color: var(--kode-float-border, rgba(255, 255, 255, 0.16));
-    box-shadow: 0 14px 38px rgba(0, 0, 0, 0.42), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.22));
+    background: var(--kode-float-composer-motion-bg, rgba(11, 15, 26, 0.40));
+    border-color: var(--kode-float-border, rgba(255, 255, 255, 0.18));
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.30), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.18));
   }
   .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell:focus-within {
     border-color: rgba(65, 118, 230, 0.46);
-    box-shadow: var(--pa-composer-focus, 0 4px 18px rgba(65, 118, 230, 0.10), 0 0 0 1.5px rgba(65, 118, 230, 0.34)), 0 12px 32px rgba(15, 23, 42, 0.10), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.94));
+    box-shadow: var(--pa-composer-focus, 0 4px 18px rgba(65, 118, 230, 0.10), 0 0 0 1.5px rgba(65, 118, 230, 0.34)), 0 10px 24px rgba(15, 23, 42, 0.08), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.84));
   }
   body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell:focus-within {
     border-color: rgba(122, 170, 255, 0.52);
-    box-shadow: var(--pa-composer-focus, 0 6px 22px rgba(0, 0, 0, 0.40), 0 0 0 1.5px rgba(122, 170, 255, 0.38)), 0 14px 38px rgba(0, 0, 0, 0.42), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.22));
+    box-shadow: var(--pa-composer-focus, 0 6px 22px rgba(0, 0, 0, 0.40), 0 0 0 1.5px rgba(122, 170, 255, 0.38)), 0 10px 28px rgba(0, 0, 0, 0.30), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.18));
   }
   .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell,
   body[data-kode-scene-motion] .kode-pa-composer-shell {
-    background: var(--kode-float-composer-motion-bg, rgba(255, 255, 255, 0.92));
+    background: var(--kode-float-composer-motion-bg, rgba(255, 255, 255, 0.48));
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
   body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell,
   body[data-ds-dark-theme][data-kode-scene-motion] .kode-pa-composer-shell {
-    background: var(--kode-float-composer-motion-bg, rgba(20, 24, 36, 0.90));
+    background: var(--kode-float-composer-motion-bg, rgba(11, 15, 26, 0.40));
   }
   .kode-pa-page[data-kode-scene-motion] .kode-pa-section,
   .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-suggestion-card,

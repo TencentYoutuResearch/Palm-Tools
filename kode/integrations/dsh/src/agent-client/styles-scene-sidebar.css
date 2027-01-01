@@ -56,12 +56,11 @@ body[data-ds-dark-theme] [data-conversation-content][data-content-phase="hero"][
 /* Isolate [data-composer-card] glass layer onto ::before (same pattern as .kode-pg-tools::before) so the card never becomes a CSS Backdrop Root and upward [data-composer-overlay] > div[data-menu-material] menus retain full live/snapshot blur. */
 [data-conversation-content][data-kode-scene] [data-composer-seat] [data-composer-card]{position:relative;z-index:1;background:transparent;border-color:transparent;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;transition:background-color 200ms ease,border-color 200ms ease,box-shadow 200ms ease}
 [data-conversation-content][data-kode-scene] [data-composer-seat] [data-composer-card]::before{content:"";position:absolute;inset:0;z-index:-1;border-radius:inherit;pointer-events:none;transition:background-color 200ms ease,border-color 200ms ease,box-shadow 200ms ease}
-[data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]) [data-composer-seat] [data-composer-card]::before{background:rgba(255,255,255,.62);border:1px solid var(--kode-float-border,rgba(15,23,42,.10));box-shadow:0 12px 32px rgba(15,23,42,.10),var(--kode-float-highlight,inset 0 1px 0 rgba(255,255,255,.94));backdrop-filter:blur(28px) saturate(180%);-webkit-backdrop-filter:blur(28px) saturate(180%)}
-body[data-ds-dark-theme] [data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]) [data-composer-seat] [data-composer-card]::before{background:rgba(20,24,36,.58);border-color:var(--kode-float-border,rgba(255,255,255,.16));box-shadow:0 14px 38px rgba(0,0,0,.42),var(--kode-float-highlight,inset 0 1px 0 rgba(255,255,255,.22))}
-[data-conversation-content][data-kode-scene][data-kode-scene-motion] [data-composer-seat] [data-composer-card]::before,
-[data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-remote-composer-card{background:var(--kode-float-composer-motion-bg,rgba(255,255,255,.92));border:1px solid var(--kode-float-border,rgba(15,23,42,.12));box-shadow:0 10px 28px rgba(15,23,42,.10),var(--kode-float-highlight,inset 0 1px 0 rgba(255,255,255,.94));backdrop-filter:none;-webkit-backdrop-filter:none}
-body[data-ds-dark-theme] [data-conversation-content][data-kode-scene][data-kode-scene-motion] [data-composer-seat] [data-composer-card]::before,
-body[data-ds-dark-theme] [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-remote-composer-card{background:var(--kode-float-composer-motion-bg,rgba(20,24,36,.90));border:1px solid var(--kode-float-border,rgba(255,255,255,.16));box-shadow:0 12px 32px rgba(0,0,0,.40),var(--kode-float-highlight,inset 0 1px 0 rgba(255,255,255,.22))}
+/* #0 Pure transparent zero-blur Chrome composer across both static and dynamic wallpapers (zero smear, 0 GPU blur). */
+[data-conversation-content][data-kode-scene] [data-composer-seat] [data-composer-card]::before,
+[data-conversation-content][data-kode-scene] .kode-remote-composer-card{background:var(--kode-float-composer-motion-bg,rgba(255,255,255,.48));border:1px solid var(--kode-float-border,rgba(15,23,42,.12));box-shadow:0 10px 24px rgba(15,23,42,.08),var(--kode-float-highlight,inset 0 1px 0 rgba(255,255,255,.84));backdrop-filter:none;-webkit-backdrop-filter:none}
+body[data-ds-dark-theme] [data-conversation-content][data-kode-scene] [data-composer-seat] [data-composer-card]::before,
+body[data-ds-dark-theme] [data-conversation-content][data-kode-scene] .kode-remote-composer-card{background:var(--kode-float-composer-motion-bg,rgba(11,15,26,.40));border:1px solid var(--kode-float-border,rgba(255,255,255,.16));box-shadow:0 10px 28px rgba(0,0,0,.30),var(--kode-float-highlight,inset 0 1px 0 rgba(255,255,255,.18))}
 [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-goal-panel{background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)) 95%,transparent);backdrop-filter:none;-webkit-backdrop-filter:none}
 [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-subagents-panel-head{background:rgba(255,255,255,.18);backdrop-filter:none;-webkit-backdrop-filter:none}
 [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-preview .kode-preview-glass,body[data-kode-scene-motion] .kode-preview .kode-preview-glass{background:color-mix(in srgb,var(--dsw-alias-bg-module-platform) 95%,transparent);backdrop-filter:none;-webkit-backdrop-filter:none}
@@ -663,18 +662,20 @@ html[data-kode-embed] body{-webkit-user-select:none;user-select:none;cursor:defa
 html:not([data-windows-titlebar]) [class*="root"]:not([class*="collapsed"]):has(.kode-sidebar-brand-mark)>[class*="logoRow"]{box-sizing:border-box;height:auto;margin-inline:calc(var(--dsh-sidebar-paint-inset,0px) + 1px);margin-block-end:8px;padding:8px 0 10px;border-bottom:1px solid var(--dsw-alias-border-l3,rgba(127,127,127,0.16))}
 [data-sidebar-toggle] .kode-sidebar-brand-mark{width:28px!important;height:28px!important;margin-inline-start:0;border-radius:7px;background:url("/api/kode/avatars/media?type=kode&state=idle") center/30px 30px no-repeat}
 [data-sidebar-toggle] .kode-sidebar-brand-mark>*{display:none}
-/* S1/S2/S4 + Option 1 Floating Glass Sidebar tokens & light Chrome contrast (unified with U1 session panel glass). */
+/* S1/S2/S4 + Option 1 Floating Glass Sidebar tokens (#0 pure transparent zero-blur Chrome across static & dynamic wallpapers). */
 :root,body{
   --kode-chrome-seam:rgba(15,23,42,.08);
-  --kode-float-sidebar-bg:rgba(255,255,255,.58);
-  --kode-float-sidebar-blur:blur(28px) saturate(190%);
-  --kode-float-sidebar-motion-bg:rgba(255,255,255,.88);
+  --kode-float-sidebar-bg:rgba(255,255,255,.40);
+  --kode-float-sidebar-blur:none;
+  --kode-float-sidebar-motion-bg:rgba(255,255,255,.40);
+  --kode-float-sidebar-shadow:0 10px 28px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,.78);
 }
 body:not([data-ds-dark-theme]){--dsw-specific-sidebar-fill:#eef1f6}
 body[data-ds-dark-theme]{
   --kode-chrome-seam:var(--dsw-alias-border-l3,rgba(255,255,255,.08));
-  --kode-float-sidebar-bg:rgba(20,24,36,.56);
-  --kode-float-sidebar-motion-bg:rgba(20,24,36,.84);
+  --kode-float-sidebar-bg:rgba(10,14,24,.34);
+  --kode-float-sidebar-motion-bg:rgba(10,14,24,.34);
+  --kode-float-sidebar-shadow:0 12px 32px rgba(0,0,0,.30),inset 0 1px 0 rgba(255,255,255,.18);
 }
 /* S2: Activity reminders moved to compact bell icon next to bottom-left account row; hide duplicate panelList row while preserving slot registration, main route, and original Memory/panelList placement. */
 [class*="panelEntry"]:has([data-kode-activity-nav]){display:none}
@@ -759,11 +760,11 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
     inset:0;
     z-index:-1;
     border-radius:inherit;
-    background:var(--kode-float-sidebar-bg,rgba(255,255,255,.58));
-    border:1px solid var(--kode-float-border,rgba(15,23,42,.10));
-    box-shadow:var(--kode-float-card-shadow,0 14px 36px rgba(15,23,42,.14),inset 0 1px 0 rgba(255,255,255,.94));
-    backdrop-filter:var(--kode-float-sidebar-blur,blur(28px) saturate(190%));
-    -webkit-backdrop-filter:var(--kode-float-sidebar-blur,blur(28px) saturate(190%));
+    background:var(--kode-float-sidebar-bg,rgba(255,255,255,.40));
+    border:1px solid var(--kode-float-border,rgba(15,23,42,.11));
+    box-shadow:var(--kode-float-sidebar-shadow,0 10px 28px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,.78));
+    backdrop-filter:var(--kode-float-sidebar-blur,none);
+    -webkit-backdrop-filter:var(--kode-float-sidebar-blur,none);
     pointer-events:none;
   }
   & > [data-side=sidebar] {

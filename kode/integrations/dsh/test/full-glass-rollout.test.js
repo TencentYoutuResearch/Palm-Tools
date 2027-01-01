@@ -121,13 +121,21 @@ test('glass-backdrop Portal MutationObserver tracks ~22 L1 overlap surfaces with
     '.kode-unified-detail',
     '.kode-partner-pa-popover',
     '.kode-inbox-drawer',
-    '.kode-pa-composer-shell',
     '[data-approval-key] > [class*="_card"]',
     '[data-plan-review-key] > [class*="_card"]',
     '[data-question-key] > [class*="_card"]',
     'aside[data-front][class*="_card"]',
   ]) {
     assert.ok(src.includes(sel), `DYNAMIC_PANEL_SELECTORS must include ${sel}`)
+  }
+  const gbCheck = createGlassBackdrop()
+  for (const excluded of [
+    '[data-composer-seat] [data-composer-card]',
+    '.kode-remote-composer-card',
+    '.kode-pa-composer-shell',
+    '.kode-pg-tools',
+  ]) {
+    assert.ok(!gbCheck.DYNAMIC_PANEL_SELECTORS.includes(excluded), `DYNAMIC_PANEL_SELECTORS must exclude pure-transparent fixed chrome ${excluded}`)
   }
   const srcNoComments = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
   assert.doesNotMatch(srcNoComments, /addEventListener\(['"]scroll['"]/, 'zero scroll polling listeners')
@@ -449,6 +457,8 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
         document.body.removeAttribute('data-kode-scene-motion');
         document.getElementById('conv').removeAttribute('data-kode-scene-motion');
         document.getElementById('settings-layer').classList.remove('is-shown');
+        document.body.offsetHeight;
+        for (const a of document.getAnimations()) { try { a.finish(); } catch {} }
       })()`)
       await new Promise(r => setTimeout(r, 60))
 
@@ -486,9 +496,11 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
         };
       })()`)
 
-      // Backdrop Root Fix #1 & #2: hosts have blur=none; ::before / .material apply blur(28px)
+      // Backdrop Root Fix #1 & #2: composer uses #0 zero-blur transparent tint; upward/primary/secondary menus apply blur(28px) on .material
       assert.equal(st.composerHost.blur, 'none', `${theme} static: [data-composer-card] host has backdrop-filter:none`)
-      assert.match(st.composerBefore.blur, /blur\(28px\)/, `${theme} static: [data-composer-card]::before applies blur(28px)`)
+      assert.equal(st.composerBefore.blur, 'none', `${theme} static: [data-composer-card]::before uses #0 zero-blur transparent tint`)
+      const expectedComposerStatic = theme === 'dark' ? 0.40 : 0.48
+      assert.ok(Math.abs(parseCssColor(st.composerBefore.bg).a - expectedComposerStatic) <= 0.02, `${theme} static: [data-composer-card]::before alpha=${expectedComposerStatic} (got ${st.composerBefore.bg})`)
       assert.equal(st.upwardHost.blur, 'none', `${theme} static: upward menu host avoids Backdrop Root`)
       assert.match(st.upwardMat.blur, /blur\(28px\)/, `${theme} static: upward menu .material applies blur(28px)`)
       assert.equal(st.primaryHost.blur, 'none', `${theme} static: primary menu host avoids Backdrop Root`)
@@ -558,7 +570,7 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
       })()`)
       assert.notEqual(paFocusStatic.focused, paFocusStatic.unfocused, `${theme} static: PA composer shell box-shadow changes on :focus-within`)
       assert.match(paFocusStatic.focused, /0px 0px 0px 1\.5px/, `${theme} static: PA composer shell preserves 1.5px visible focus ring (got ${paFocusStatic.focused})`)
-      assert.match(paFocusStatic.focused, theme === 'dark' ? /0px 14px 38px/ : /0px 12px 32px/, `${theme} static: PA composer shell keeps glass elevation shadow alongside focus ring (got ${paFocusStatic.focused})`)
+      assert.match(paFocusStatic.focused, theme === 'dark' ? /0px 10px 28px/ : /0px 10px 24px/, `${theme} static: PA composer shell keeps light elevation shadow alongside focus ring (got ${paFocusStatic.focused})`)
 
       // Notification badge Plan 1: neutral soft-mist micro-badge (11px/8px expanded, 12px/8.5px collapsed, zero vivid red)
       const badges = await ev(`(() => {
@@ -612,6 +624,8 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
         document.getElementById('conv').setAttribute('data-kode-scene-motion', '');
         document.getElementById('pa-page').setAttribute('data-kode-scene-motion', '');
         document.getElementById('settings-layer').classList.add('is-shown');
+        document.body.offsetHeight;
+        for (const a of document.getAnimations()) { try { a.finish(); } catch {} }
         // Dynamically mount a brand-new transient portal menu to test portalObserver!
         const old = document.getElementById('dynamic-portal-menu');
         if (old) old.remove();
@@ -683,9 +697,16 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
       const expectedQueueMotion = theme === 'dark' ? 0.92 : 0.94
       assert.ok(Math.abs(parseCssColor(motionAudit.queueDockBefore.bg).a - expectedQueueMotion) <= 0.02, `${theme} motion: [data-queue-dock] panel alpha=${expectedQueueMotion} (got ${motionAudit.queueDockBefore.bg})`)
       assert.ok(Math.abs(parseCssColor(motionAudit.paQueue.bg).a - expectedQueueMotion) <= 0.02, `${theme} motion: .kode-pa-queue-dock alpha=${expectedQueueMotion} (got ${motionAudit.paQueue.bg})`)
-      for (const k of ['composerBefore', 'primaryMat', 'secondaryMat', 'dynamicPortalMat', 'toBottom', 'paToBottom', 'saPanel', 'saPill', 'settingsPanel', 'modalDialog', 'activityDrawer', 'inboxDrawer', 'paComposer', 'approvalCard']) {
+      for (const k of ['primaryMat', 'secondaryMat', 'dynamicPortalMat', 'toBottom', 'paToBottom', 'saPanel', 'saPill', 'settingsPanel', 'modalDialog', 'activityDrawer', 'inboxDrawer', 'approvalCard']) {
         assert.match(motionAudit[k].img, /blob:/, `${theme} motion snapshot: ${k} receives pre-blurred blob slice (got ${motionAudit[k].img})`)
         assert.equal(motionAudit[k].blur, 'none', `${theme} motion snapshot: ${k} uses 0% GPU backdrop-filter`)
+      }
+      // Pure-transparent fixed chrome composers never receive blurred-poster snapshot slices
+      const expectedComposerMotion = theme === 'dark' ? 0.40 : 0.48
+      for (const k of ['composerBefore', 'paComposer']) {
+        assert.equal(motionAudit[k].img, 'none', `${theme} motion snapshot: ${k} stays pure transparent without blurred-poster slice (got ${motionAudit[k].img})`)
+        assert.equal(motionAudit[k].blur, 'none', `${theme} motion snapshot: ${k} uses 0% GPU backdrop-filter`)
+        assert.ok(Math.abs(parseCssColor(motionAudit[k].bg).a - expectedComposerMotion) <= 0.02, `${theme} motion snapshot: ${k} uses alpha=${expectedComposerMotion} (got ${motionAudit[k].bg})`)
       }
       assert.match(motionAudit.dynamicPortalMat.pos, /-\d+px -\d+px/, `${theme} motion snapshot: dynamically mounted portal menu gets synced --kode-gp-x / --kode-gp-y via portalObserver`)
 
@@ -705,9 +726,9 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
         return { snapFocused, fallbackFocused };
       })()`)
       assert.match(paFocusMotion.snapFocused, /0px 0px 0px 1\.5px/, `${theme} motion snapshot: PA composer shell preserves 1.5px focus ring (got ${paFocusMotion.snapFocused})`)
-      assert.match(paFocusMotion.snapFocused, theme === 'dark' ? /0px 12px 32px/ : /0px 10px 28px/, `${theme} motion snapshot: PA composer shell keeps snapshot elevation shadow alongside focus ring (got ${paFocusMotion.snapFocused})`)
+      assert.match(paFocusMotion.snapFocused, theme === 'dark' ? /0px 10px 28px/ : /0px 10px 24px/, `${theme} motion snapshot: PA composer shell keeps elevation shadow alongside focus ring (got ${paFocusMotion.snapFocused})`)
       assert.match(paFocusMotion.fallbackFocused, /0px 0px 0px 1\.5px/, `${theme} motion fallback: PA composer shell preserves 1.5px focus ring (got ${paFocusMotion.fallbackFocused})`)
-      assert.match(paFocusMotion.fallbackFocused, theme === 'dark' ? /0px 14px 38px/ : /0px 12px 32px/, `${theme} motion fallback: PA composer shell keeps glass elevation shadow alongside focus ring (got ${paFocusMotion.fallbackFocused})`)
+      assert.match(paFocusMotion.fallbackFocused, theme === 'dark' ? /0px 10px 28px/ : /0px 10px 24px/, `${theme} motion fallback: PA composer shell keeps elevation shadow alongside focus ring (got ${paFocusMotion.fallbackFocused})`)
     }
 
     // 3. A11y fallback: prefers-reduced-transparency & prefers-contrast: more strip all snapshot layers and enforce solid opaque surfaces

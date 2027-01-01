@@ -210,12 +210,14 @@ test('glass-backdrop: 1/4-res sizing, ObjectURL revoke on replace/stale/dispose,
   assert.equal(body._styles.get('--kode-glass-blurred-poster'), 'url("blob:kode-glass-1")')
   assert.equal(body._styles.get('--kode-gp-vw'), '1280px')
   assert.equal(body._styles.get('--kode-gp-vh'), '800px')
-  assert.equal(composer._styles.get('--kode-gp-x'), '-320px')
-  assert.equal(composer._styles.get('--kode-gp-y'), '-650px')
+  // Pure-transparent fixed chrome (composer & topbar right tools) skips unnecessary snapshot offset syncing
+  assert.equal(composer._styles.get('--kode-gp-x'), undefined)
+  assert.equal(composer._styles.get('--kode-gp-y'), undefined)
+  assert.equal(rightTools._styles.get('--kode-gp-x'), undefined)
+  assert.equal(rightTools._styles.get('--kode-gp-y'), undefined)
+  // Overlapping floating session panel still syncs snapshot offsets
   assert.equal(sessionPanel._styles.get('--kode-gp-x'), '-980px')
   assert.equal(sessionPanel._styles.get('--kode-gp-y'), '-70px')
-  assert.equal(rightTools._styles.get('--kode-gp-x'), '-1120px')
-  assert.equal(rightTools._styles.get('--kode-gp-y'), '-8px')
 
   // Second capture supersedes first -> revokes blob 1!
   // Also start a 3rd capture while 2nd is in-flight -> stale 2nd blob must be revoked immediately on arrival!
@@ -450,19 +452,28 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
     assert.equal(capRes.ok, true, 'snapshot capture succeeds in real Headless Chrome')
     await new Promise(r => setTimeout(r, 80))
 
-    // 1. Sidebar drag & collapse keeps background-position anchored at -8px -8px (stationary texture!)
+    // 1. Fixed Chrome (sidebar, topbar islands, composer) stays pure transparent zero-blur tint with zero blurred-poster slices;
+    //    overlapping session panel keeps pre-blurred blob snapshot synced via --kode-gp-x / --kode-gp-y.
     const dragCheck = await ev(`(() => {
       const frame = document.getElementById('frame');
       const sb = document.getElementById('sb-col');
       const left = document.getElementById('pg-left');
       const read = () => ({
-        sbPos: getComputedStyle(sb, '::before').backgroundPosition,
+        sbBg: getComputedStyle(sb, '::before').backgroundColor,
         sbImg: getComputedStyle(sb, '::before').backgroundImage,
         sbBlur: getComputedStyle(sb, '::before').backdropFilter,
-        leftPos: getComputedStyle(left).backgroundPosition,
-        toolsPos: getComputedStyle(document.getElementById('pg-tools'), '::before').backgroundPosition,
+        leftBg: getComputedStyle(left).backgroundColor,
+        leftImg: getComputedStyle(left).backgroundImage,
+        leftBlur: getComputedStyle(left).backdropFilter,
+        toolsBg: getComputedStyle(document.getElementById('pg-tools'), '::before').backgroundColor,
+        toolsImg: getComputedStyle(document.getElementById('pg-tools'), '::before').backgroundImage,
+        toolsBlur: getComputedStyle(document.getElementById('pg-tools'), '::before').backdropFilter,
         spPos: getComputedStyle(document.getElementById('sp')).backgroundPosition,
-        cardPos: getComputedStyle(document.getElementById('composer-card'), '::before').backgroundPosition,
+        spImg: getComputedStyle(document.getElementById('sp')).backgroundImage,
+        spBlur: getComputedStyle(document.getElementById('sp')).backdropFilter,
+        cardBg: getComputedStyle(document.getElementById('composer-card'), '::before').backgroundColor,
+        cardImg: getComputedStyle(document.getElementById('composer-card'), '::before').backgroundImage,
+        cardBlur: getComputedStyle(document.getElementById('composer-card'), '::before').backdropFilter,
         cardHostBlur: getComputedStyle(document.getElementById('composer-card')).backdropFilter,
       });
       const at236 = read();
@@ -474,15 +485,23 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
       frame.style.removeProperty('--kode-float-sidebar-expanded-width');
       return { at236, at340, collapsed };
     })()`)
-    assert.match(dragCheck.at236.sbImg, /blob:/, 'sidebar uses pre-blurred blob snapshot layer')
-    assert.equal(dragCheck.at236.sbBlur, 'none', 'sidebar snapshot uses 0% GPU backdrop-filter')
-    assert.equal(dragCheck.at236.sbPos, '0px 0px, -8px -8px', 'sidebar background-position starts at -8px -8px')
-    assert.equal(dragCheck.at340.sbPos, '0px 0px, -8px -8px', 'dragging sidebar to 340px keeps background-position stationary at -8px -8px')
-    assert.equal(dragCheck.collapsed.sbPos, '0px 0px, -8px -48px', 'collapsing sidebar on macOS shifts y strictly to -48px while keeping x=-8px stationary')
-    assert.equal(dragCheck.at236.leftPos, '0px 0px, -256px -8px', 'topbar left island anchors purely via --kode-float-topbar-left (-256px)')
-    assert.equal(dragCheck.at340.leftPos, '0px 0px, -360px -8px', 'dragging sidebar updates topbar left island pure-CSS anchor (-360px)')
+    assert.equal(dragCheck.at236.sbImg, 'none', 'sidebar skips blurred-poster snapshot layer (#0 pure transparent Chrome)')
+    assert.equal(dragCheck.at236.sbBlur, 'none', 'sidebar uses 0% GPU backdrop-filter')
+    assert.ok(Math.abs(parseCssColor(dragCheck.at236.sbBg).a - 0.34) <= 0.02, `dark sidebar tint alpha=0.34 (got ${dragCheck.at236.sbBg})`)
+    assert.equal(dragCheck.at340.sbImg, 'none', 'dragging sidebar to 340px keeps pure transparent background')
+    assert.equal(dragCheck.collapsed.sbImg, 'none', 'collapsing sidebar keeps pure transparent background')
+    assert.equal(dragCheck.at236.leftImg, 'none', 'topbar left island skips blurred-poster snapshot layer')
+    assert.equal(dragCheck.at236.leftBlur, 'none', 'topbar left island uses 0% GPU backdrop-filter')
+    assert.ok(Math.abs(parseCssColor(dragCheck.at236.leftBg).a - 0.36) <= 0.02, `dark topbar left island alpha=0.36 (got ${dragCheck.at236.leftBg})`)
+    assert.equal(dragCheck.at236.toolsImg, 'none', 'topbar tools::before skips blurred-poster snapshot layer')
+    assert.equal(dragCheck.at236.toolsBlur, 'none', 'topbar tools::before uses 0% GPU backdrop-filter')
+    assert.ok(Math.abs(parseCssColor(dragCheck.at236.toolsBg).a - 0.36) <= 0.02, `dark topbar tools::before alpha=0.36 (got ${dragCheck.at236.toolsBg})`)
+    assert.match(dragCheck.at236.spImg, /blob:/, 'overlapping session panel still uses pre-blurred blob snapshot layer')
+    assert.equal(dragCheck.at236.spBlur, 'none', 'overlapping session panel uses 0% GPU backdrop-filter in motion snapshot')
     assert.match(dragCheck.at236.spPos, /-\d+px -\d+px/, 'session panel syncs local --kode-gp-x / --kode-gp-y')
-    assert.match(dragCheck.at236.cardPos, /-\d+px -\d+px/, 'composer card ::before syncs local --kode-gp-x / --kode-gp-y')
+    assert.equal(dragCheck.at236.cardImg, 'none', 'composer card ::before skips blurred-poster snapshot layer')
+    assert.equal(dragCheck.at236.cardBlur, 'none', 'composer card ::before uses 0% GPU backdrop-filter')
+    assert.ok(Math.abs(parseCssColor(dragCheck.at236.cardBg).a - 0.40) <= 0.02, `dark composer card ::before alpha=0.40 (got ${dragCheck.at236.cardBg})`)
     assert.equal(dragCheck.at236.cardHostBlur, 'none', 'composer card host avoids Backdrop Root')
 
     // 2. Pixel check under dark & light motion snapshot: wallpaper color carries into sidebar (magenta) & session panel (cyan) with ZERO stripe ghosting!
@@ -500,31 +519,41 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
       assert.ok(Math.abs(spPxA.r - spPxB.r) <= 3 && Math.abs(spPxA.g - spPxB.g) <= 3, `${theme}: session panel snapshot blocks underlying sharp stripe text (0 ghosting, A=${JSON.stringify(spPxA)} B=${JSON.stringify(spPxB)})`)
     }
 
-    // 2b. Lighter glass tint & poster-miss guard: missing --kode-glass-blurred-poster keeps transparent background-color + translucent tint (never solid opaque slab)
+    // 2b. Lighter glass tint & poster-miss guard: missing --kode-glass-blurred-poster keeps transparent background-color + translucent tint on snapshot surfaces (session panel & subagents panel), while fixed chrome stays pure transparent rgba tint
     for (const theme of ['dark', 'light']) {
       const missCheck = await ev(`(() => {
         document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
+        document.body.offsetHeight;
+        for (const a of document.getAnimations()) { try { a.finish(); } catch {} }
         const prev = document.body.style.getPropertyValue('--kode-glass-blurred-poster');
         document.body.style.removeProperty('--kode-glass-blurred-poster');
         const sb = getComputedStyle(document.getElementById('sb-col'), '::before');
         const left = getComputedStyle(document.getElementById('pg-left'));
         const card = getComputedStyle(document.getElementById('composer-card'), '::before');
+        const sp = getComputedStyle(document.getElementById('sp'));
+        const saPanel = getComputedStyle(document.getElementById('sa-panel'));
         const tint = getComputedStyle(document.body).getPropertyValue('--kode-glass-slice-tint').trim();
         const res = {
           tint,
           sbBg: sb.backgroundColor, sbImg: sb.backgroundImage,
           leftBg: left.backgroundColor, leftImg: left.backgroundImage,
           cardBg: card.backgroundColor, cardImg: card.backgroundImage,
+          spBg: sp.backgroundColor, spImg: sp.backgroundImage,
+          saBg: saPanel.backgroundColor, saImg: saPanel.backgroundImage,
         };
         if (prev) document.body.style.setProperty('--kode-glass-blurred-poster', prev);
         return res;
       })()`)
-      assert.equal(parseCssColor(missCheck.sbBg).a, 0, `${theme} poster-miss: sidebar snapshot backgroundColor stays transparent (not solid bg-layer-1)`)
-      assert.equal(parseCssColor(missCheck.leftBg).a, 0, `${theme} poster-miss: topbar snapshot backgroundColor stays transparent`)
-      assert.equal(parseCssColor(missCheck.cardBg).a, 0, `${theme} poster-miss: composer snapshot backgroundColor stays transparent`)
-      assert.match(missCheck.sbImg, /linear-gradient\(/, `${theme} poster-miss: sidebar still paints translucent slice tint gradient`)
-      assert.match(missCheck.leftImg, /linear-gradient\(/, `${theme} poster-miss: topbar still paints translucent slice tint gradient`)
-      assert.match(missCheck.cardImg, /linear-gradient\(/, `${theme} poster-miss: composer still paints translucent slice tint gradient`)
+      assert.equal(parseCssColor(missCheck.spBg).a, 0, `${theme} poster-miss: session panel snapshot backgroundColor stays transparent (not solid bg-layer-1)`)
+      assert.equal(parseCssColor(missCheck.saBg).a, 0, `${theme} poster-miss: subagents panel snapshot backgroundColor stays transparent`)
+      assert.match(missCheck.spImg, /linear-gradient\(/, `${theme} poster-miss: session panel still paints translucent slice tint gradient`)
+      assert.match(missCheck.saImg, /linear-gradient\(/, `${theme} poster-miss: subagents panel still paints translucent slice tint gradient`)
+      assert.ok(Math.abs(parseCssColor(missCheck.sbBg).a - (theme === 'dark' ? 0.34 : 0.40)) <= 0.02, `${theme}: sidebar uses pure transparent tint (got ${missCheck.sbBg})`)
+      assert.ok(Math.abs(parseCssColor(missCheck.leftBg).a - (theme === 'dark' ? 0.36 : 0.44)) <= 0.02, `${theme}: topbar island uses pure transparent tint (got ${missCheck.leftBg})`)
+      assert.ok(Math.abs(parseCssColor(missCheck.cardBg).a - (theme === 'dark' ? 0.40 : 0.48)) <= 0.02, `${theme}: composer uses pure transparent tint (got ${missCheck.cardBg})`)
+      assert.equal(missCheck.sbImg, 'none', `${theme}: sidebar never uses blurred-poster image`)
+      assert.equal(missCheck.leftImg, 'none', `${theme}: topbar island never uses blurred-poster image`)
+      assert.equal(missCheck.cardImg, 'none', `${theme}: composer never uses blurred-poster image`)
       const tintParsed = parseCssColor(missCheck.tint)
       const expectedTint = theme === 'dark' ? 0.64 : 0.56
       assert.ok(Math.abs(tintParsed.a - expectedTint) <= 0.02, `${theme}: --kode-glass-slice-tint is ~${expectedTint} (got ${missCheck.tint})`)

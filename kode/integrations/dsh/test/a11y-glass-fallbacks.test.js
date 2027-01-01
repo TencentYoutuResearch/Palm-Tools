@@ -554,9 +554,9 @@ test('headless Chrome Emulation.setEmulatedMedia disables blur/translucent glass
     const blurGlassIds = [
       'preview-glass', 'goal-panel', 'bot-topbar',
       'mem-batch-bar', 'bot-badge', 'pending-badge', 'settings-mask',
-      'pa-composer', 'pa-queue-dock', 'setup-window', 'island-hud', 'chat-stat-panel',
+      'pa-queue-dock', 'setup-window', 'island-hud', 'chat-stat-panel',
     ]
-    const l2ZeroBlurIds = ['subagents-head', 'pa-section', 'inbox-top']
+    const l2ZeroBlurIds = ['subagents-head', 'pa-section', 'inbox-top', 'pa-composer']
     const opaqueGlassIds = [
       'menu-surface', 'preview-glass', 'subagents-head', 'goal-panel', 'bot-topbar',
       'bot-topbar-banner', 'mem-batch-bar', 'bot-badge', 'pending-badge', 'bot-pin',
@@ -587,13 +587,18 @@ test('headless Chrome Emulation.setEmulatedMedia disables blur/translucent glass
 
     await setThemeAndMotion(false, true)
     const motionBaseline = await inspectSurface()
-    for (const id of ['goal-panel', 'preview-glass', 'bot-topbar', 'pa-composer', 'pa-queue-dock', 'setup-window']) {
+    for (const id of ['goal-panel', 'preview-glass', 'bot-topbar', 'pa-queue-dock', 'setup-window']) {
       assert.equal(motionBaseline.nodes[id].backdropFilter, 'none', `motion scene ${id} disables blur`)
       assert.ok(
         motionBaseline.nodes[id].bgAlpha >= 0.88 && motionBaseline.nodes[id].bgAlpha <= 0.97,
         `motion scene ${id} preserves 90-96% translucent fill (got alpha=${motionBaseline.nodes[id].bgAlpha})`,
       )
     }
+    assert.equal(motionBaseline.nodes['pa-composer'].backdropFilter, 'none', 'motion scene pa-composer uses zero blur')
+    assert.ok(
+      Math.abs(motionBaseline.nodes['pa-composer'].bgAlpha - 0.48) <= 0.02,
+      `motion scene pa-composer keeps #0 pure transparent light tint ~0.48 (got alpha=${motionBaseline.nodes['pa-composer'].bgAlpha})`,
+    )
     for (const id of l2ZeroBlurIds) {
       assert.equal(motionBaseline.nodes[id].backdropFilter, 'none', `motion scene L2 ${id} keeps zero blur`)
     }

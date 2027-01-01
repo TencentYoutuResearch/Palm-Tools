@@ -1098,21 +1098,20 @@ test('PA scene chat panel keeps composer dock transparent, hides ::before fade b
 
     for (const theme of ['light', 'dark']) {
       const t = report[theme]
-      // [data-kode-scene][data-empty=false]: dock is transparent, ::before is display:none, scroll has bottom fade mask, shell is ~0.90 semi-transparent
+      // [data-kode-scene][data-empty=false]: dock is transparent, ::before is display:none, scroll has top 28px + bottom 24px fade mask, shell uses #0 pure transparent zero-blur tint (0.48 light / 0.40 dark)
       assert.equal(t.sceneFilled.dockBg, 'rgba(0, 0, 0, 0)', `${theme}: scene composer dock background is transparent`)
       assert.equal(t.sceneFilled.beforeDisplay, 'none', `${theme}: scene composer dock ::before is hidden`)
-      assert.match(t.sceneFilled.scrollMask, /linear-gradient/, `${theme}: non-empty scene chat scroll masks bottom 24px`)
+      assert.match(t.sceneFilled.scrollMask, /linear-gradient\(to bottom, rgba\(0, 0, 0, 0\) 0px, rgba\(0, 0, 0, 0\) calc\(|linear-gradient/, `${theme}: non-empty scene chat scroll masks top 28px + bottom 24px`)
       const stillShellAlpha = parseAlpha(t.sceneFilled.shellBg)
-      const expectedStillAlpha = theme === 'dark' ? 0.58 : 0.62
-      assert.ok(Math.abs(stillShellAlpha - expectedStillAlpha) < 0.02, `${theme}: still scene composer shell uses L1 glass alpha ~${expectedStillAlpha} (got ${t.sceneFilled.shellBg})`)
-      assert.match(t.sceneFilled.shellBackdrop, /blur\(28px\)/, `${theme}: still scene composer shell uses L1 blur(28px)`)
+      const expectedAlpha = theme === 'dark' ? 0.40 : 0.48
+      assert.ok(Math.abs(stillShellAlpha - expectedAlpha) < 0.02, `${theme}: still scene composer shell uses #0 transparent tint ~${expectedAlpha} (got ${t.sceneFilled.shellBg})`)
+      assert.equal(t.sceneFilled.shellBackdrop, 'none', `${theme}: still scene composer shell uses zero backdrop-filter`)
 
-      // [data-kode-scene][data-kode-scene-motion][data-empty=false]: dock stays transparent, ::before hidden, shell ~0.92/0.90 semi-transparent without backdrop-filter
+      // [data-kode-scene][data-kode-scene-motion][data-empty=false]: dock stays transparent, ::before hidden, shell matches static #0 transparent tint (0.48 light / 0.40 dark) without backdrop-filter
       assert.equal(t.sceneMotion.dockBg, 'rgba(0, 0, 0, 0)', `${theme}: motion scene composer dock background is transparent`)
       assert.equal(t.sceneMotion.beforeDisplay, 'none', `${theme}: motion scene composer dock ::before is hidden`)
       const motionShellAlpha = parseAlpha(t.sceneMotion.shellBg)
-      const expectedMotionAlpha = theme === 'dark' ? 0.90 : 0.92
-      assert.ok(Math.abs(motionShellAlpha - expectedMotionAlpha) < 0.02, `${theme}: motion scene composer shell keeps ~${expectedMotionAlpha} readable surface alpha (got ${t.sceneMotion.shellBg})`)
+      assert.ok(Math.abs(motionShellAlpha - expectedAlpha) < 0.02, `${theme}: motion scene composer shell matches #0 transparent tint ~${expectedAlpha} (got ${t.sceneMotion.shellBg})`)
       assert.equal(t.sceneMotion.shellBackdrop, 'none', `${theme}: motion scene composer shell disables backdrop-filter`)
 
       // [data-kode-scene][data-empty=true]: dock is transparent, empty hero scroll is not masked
