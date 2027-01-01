@@ -1916,7 +1916,8 @@ test('bundled client stylesheet includes light/dark [data-ticket-tone], .kode-ta
   assert.doesNotMatch(source, /\.kode-tapd-board\b|\.kode-tapd-counts\b|\.kode-tapd-filter-pill\b|\.kode-tapd-groups?\b|\.kode-tapd-group-|\.kode-tapd-empty\b/)
 })
 
-test('expands all active (awaiting/failed/running/delegating) child sessions without folding done/idle in 子任务与会话 and 子会话, auto-collapses when active rows drop, and preserves visibleLimit=3 when <=3 active', async () => {
+test('expands all active (awaiting/queue_stalled failed/running/delegating) child sessions without folding done/idle/historical failed in 子任务与会话 and 子会话, auto-collapses when active rows drop, and preserves visibleLimit=3 when <=3 active', async () => {
+  const stalled = { since: 100, attempts: 2, error: 'backend timeout' }
   let botsResponse = {
     bots: [{
       id: 'bot-work',
@@ -1924,17 +1925,21 @@ test('expands all active (awaiting/failed/running/delegating) child sessions wit
       main_session_id: 'sess-bot-main',
       sessions: [
         { id: 'sess-bot-main', kind: 'main' },
-        // 6 active rows across awaiting (status + live pendingInteraction), failed, running (status + live catalog), delegating
+        // 6 active rows across awaiting (status + live pendingInteraction), queue_stalled failed, running (status + live catalog), delegating
         { id: 'b-await-status', kind: 'subtask', status: 'waiting', title: '待确认A', updated_at: 600 },
         { id: 'b-await-live', kind: 'subtask', status: 'idle', title: '待确认B', updated_at: 590 },
-        { id: 'b-failed', kind: 'subtask', status: 'failed', title: '报错C', updated_at: 580 },
+        { id: 'b-failed', kind: 'subtask', status: 'failed', queue_stalled: stalled, title: '报错C', updated_at: 580 },
         { id: 'b-run-status', kind: 'subtask', status: 'busy', title: '运行D', updated_at: 570 },
         { id: 'b-delegating', kind: 'subtask', status: 'delegating', title: '委派E', updated_at: 560 },
         { id: 'b-run-cat', kind: 'subtask', status: 'idle', title: '运行F', updated_at: 550 },
-        // 3 non-active rows: 2 done (completed + unread) + 1 idle (stale busy downgraded by live running=false)
+        // 7 non-active rows: 2 done (completed + unread) + 1 idle (stale busy downgraded by live running=false) + 4 parked/cold historical failed (no queue_stalled)
         { id: 'b-done-status', kind: 'subtask', status: 'completed', title: '已完成G', updated_at: 540 },
         { id: 'b-done-unread', kind: 'subtask', status: 'idle', title: '未读完成H', updated_at: 530 },
         { id: 'b-idle-stale', kind: 'subtask', status: 'busy', title: '空闲I', updated_at: 520 },
+        { id: 'b-old-fail-1', kind: 'subtask', status: 'failed', title: '旧报错1', updated_at: 430 },
+        { id: 'b-old-fail-2', kind: 'subtask', status: 'error', title: '旧报错2', updated_at: 420 },
+        { id: 'b-old-fail-3', kind: 'subtask', status: 'failed', title: '旧报错3', updated_at: 410 },
+        { id: 'b-old-fail-4', kind: 'subtask', status: 'failed', title: '旧报错4', updated_at: 400 },
       ],
     }],
   }
@@ -1942,13 +1947,17 @@ test('expands all active (awaiting/failed/running/delegating) child sessions wit
     links: [
       { parent: 'sess-ord-main', child: 'c-await-status', kind: 'helper', status: 'needs_user', title: '子待确认A' },
       { parent: 'sess-ord-main', child: 'c-await-live', kind: 'helper', status: 'idle', title: '子待确认B' },
-      { parent: 'sess-ord-main', child: 'c-failed', kind: 'helper', status: 'error', title: '子报错C' },
+      { parent: 'sess-ord-main', child: 'c-failed', kind: 'helper', status: 'error', queue_stalled: stalled, title: '子报错C' },
       { parent: 'sess-ord-main', child: 'c-run-status', kind: 'helper', status: 'in_progress', title: '子运行D' },
       { parent: 'sess-ord-main', child: 'c-delegating', kind: 'helper', status: 'delegating', title: '子委派E' },
       { parent: 'sess-ord-main', child: 'c-run-cat', kind: 'helper', status: 'idle', title: '子运行F' },
       { parent: 'sess-ord-main', child: 'c-done-status', kind: 'helper', status: 'done', title: '子已完成G' },
       { parent: 'sess-ord-main', child: 'c-done-unread', kind: 'helper', status: 'idle', title: '子未读完成H' },
       { parent: 'sess-ord-main', child: 'c-idle-stale', kind: 'helper', status: 'busy', title: '子空闲I' },
+      { parent: 'sess-ord-main', child: 'c-old-fail-1', kind: 'helper', status: 'failed', title: '子旧报错1' },
+      { parent: 'sess-ord-main', child: 'c-old-fail-2', kind: 'helper', status: 'error', title: '子旧报错2' },
+      { parent: 'sess-ord-main', child: 'c-old-fail-3', kind: 'helper', status: 'failed', title: '子旧报错3' },
+      { parent: 'sess-ord-main', child: 'c-old-fail-4', kind: 'helper', status: 'failed', title: '子旧报错4' },
     ],
   }
   const fetchHandler = url => {
@@ -1996,19 +2005,20 @@ test('expands all active (awaiting/failed/running/delegating) child sessions wit
     return btn ? textOf(btn) : null
   }
 
-  // 1. 6 active (awaiting/failed/running/delegating) + 3 done/idle: all 6 active visible, 3 done/idle folded.
+  // 1. 6 active (awaiting/queue_stalled failed/running/delegating) + 7 non-active (3 done/idle + 4 historical failed):
+  //    all 6 active visible, while all 7 non-active (including 4 historical failed) stay folded (step=5 progressive label).
   let botTree = drawBot()
   let ordTree = drawOrd()
   assert.deepEqual(rowTitles(botTree), ['待确认A', '待确认B', '报错C', '运行D', '委派E', '运行F'])
   assert.deepEqual(rowAvatarStates(botTree), ['awaiting', 'awaiting', 'failed', 'running', 'delegating', 'running'])
-  assert.equal(foldLabel(botTree), '显示另外 3 项', '3 done/idle bot sessions remain folded')
+  assert.equal(foldLabel(botTree), '显示另外 5 项', '3 done/idle + 4 historical failed bot sessions remain folded')
 
   assert.deepEqual(rowTitles(ordTree), ['子待确认A', '子待确认B', '子报错C', '子运行D', '子委派E', '子运行F'])
   assert.deepEqual(rowAvatarStates(ordTree), ['awaiting', 'awaiting', 'failed', 'running', 'delegating', 'running'])
-  assert.equal(foldLabel(ordTree), '显示另外 3 项', '3 done/idle child sessions remain folded')
+  assert.equal(foldLabel(ordTree), '显示另外 5 项', '3 done/idle + 4 historical failed child sessions remain folded')
 
   // 2. Active rows drop from 6 to 2 (4 active sessions finish into unread done):
-  //    visibleLimit automatically drops from 6 back to 3 without leaving extra done rows expanded.
+  //    visibleLimit automatically drops from 6 back to 3 even with 4 historical failed rows present.
   botsResponse = {
     bots: [{
       ...botsResponse.bots[0],
@@ -2025,7 +2035,7 @@ test('expands all active (awaiting/failed/running/delegating) child sessions wit
         : link),
   }
   // Trigger live status & catalog updates so b-await-live, b-run-cat (and c-await-live, c-run-cat) finish -> done;
-  // only b-failed + b-run-status (2 active) and c-failed + c-run-status (2 active) remain active.
+  // only b-failed (queue_stalled) + b-run-status (2 active) and c-failed (queue_stalled) + c-run-status (2 active) remain active.
   h.setSessionStatuses(new Map([
     ['b-await-live', { running: false, completionUnread: true }],
     ['b-run-cat', { running: false, completionUnread: true }],
@@ -2055,7 +2065,7 @@ test('expands all active (awaiting/failed/running/delegating) child sessions wit
   botTree = drawBot()
   ordTree = drawOrd()
   assert.equal(rowTitles(botTree).length, 3, 'bot section auto-collapses from 6 rows back to default 3 when active drops to 2')
-  assert.deepEqual(rowAvatarStates(botTree), ['failed', 'running', 'done'], 'only 2 active + 1 top done visible; remaining 5 done + 1 idle stay folded')
+  assert.deepEqual(rowAvatarStates(botTree), ['failed', 'running', 'done'], 'only 2 active + 1 top done visible; remaining done/idle/historical failed stay folded')
   assert.equal(foldLabel(botTree), '显示另外 5 项')
 
   assert.equal(rowTitles(ordTree).length, 3, 'child section auto-collapses from 6 rows back to default 3 when active drops to 2')
@@ -2073,16 +2083,16 @@ test('expands all active (awaiting/failed/running/delegating) child sessions wit
     ['c-done-unread', { running: false, completionUnread: true }],
     ['c-idle-stale', { running: false, completionUnread: false }],
   ]))
-  // 3 active ('awaiting', 'failed', 'running') + 6 done/idle -> visibleLimit = 3.
+  // 3 active ('awaiting', 'queue_stalled failed', 'running') + 10 non-active -> visibleLimit = 3.
   botTree = drawBot()
   ordTree = drawOrd()
-  assert.equal(rowTitles(botTree).length, 3, '3 active + 6 done/idle keeps visibleLimit=3')
+  assert.equal(rowTitles(botTree).length, 3, '3 active + 10 non-active keeps visibleLimit=3')
   assert.deepEqual(rowAvatarStates(botTree), ['awaiting', 'failed', 'running'])
   assert.equal(foldLabel(botTree), '显示另外 5 项')
-  assert.equal(rowTitles(ordTree).length, 3, '3 active + 6 done/idle in 子会话 keeps visibleLimit=3')
+  assert.equal(rowTitles(ordTree).length, 3, '3 active + 10 non-active in 子会话 keeps visibleLimit=3')
   assert.deepEqual(rowAvatarStates(ordTree), ['awaiting', 'failed', 'running'])
 
-  // 1 active ('failed') + 8 done/idle -> visibleLimit = 3 (1 active + 2 done visible).
+  // 1 active ('queue_stalled failed') + 12 non-active -> visibleLimit = 3 (1 active + 2 done visible).
   h.setSessionStatuses(new Map([
     ['b-run-status', { running: false, completionUnread: true }],
     ['b-await-live', { running: false, completionUnread: true }],
@@ -2097,11 +2107,61 @@ test('expands all active (awaiting/failed/running/delegating) child sessions wit
   ]))
   botTree = drawBot()
   ordTree = drawOrd()
-  assert.equal(rowTitles(botTree).length, 3, '1 active + 8 done/idle preserves visibleLimit=3')
+  assert.equal(rowTitles(botTree).length, 3, '1 active + 12 non-active preserves visibleLimit=3')
   assert.deepEqual(rowAvatarStates(botTree), ['failed', 'done', 'done'])
   assert.equal(foldLabel(botTree), '显示另外 5 项')
-  assert.equal(rowTitles(ordTree).length, 3, '1 active + 8 done/idle in 子会话 preserves visibleLimit=3')
+  assert.equal(rowTitles(ordTree).length, 3, '1 active + 12 non-active in 子会话 preserves visibleLimit=3')
   assert.deepEqual(rowAvatarStates(ordTree), ['failed', 'done', 'done'])
+
+  // 4. When queue_stalled clears and only 1 running + 5 historical failed remain (no done),
+  //    running ranks ahead of historical failed, visibleLimit stays 3, and visible historical failed rows still render 报错.
+  botsResponse = {
+    bots: [{
+      id: 'bot-work',
+      name: '工作伙伴',
+      main_session_id: 'sess-bot-hist',
+      sessions: [
+        { id: 'sess-bot-hist', kind: 'main' },
+        { id: 'bh-fail-1', kind: 'subtask', status: 'failed', title: '历史报错1', updated_at: 900 },
+        { id: 'bh-fail-2', kind: 'subtask', status: 'error', title: '历史报错2', updated_at: 890 },
+        { id: 'bh-fail-3', kind: 'subtask', status: 'failed', title: '历史报错3', updated_at: 880 },
+        { id: 'bh-fail-4', kind: 'subtask', status: 'failed', title: '历史报错4', updated_at: 870 },
+        { id: 'bh-fail-5', kind: 'subtask', status: 'failed', title: '历史报错5', updated_at: 860 },
+        { id: 'bh-running', kind: 'subtask', status: 'busy', title: '正在运行', updated_at: 500 },
+      ],
+    }],
+  }
+  treeResponse = {
+    links: [
+      { parent: 'sess-ord-hist', child: 'ch-fail-1', kind: 'helper', status: 'failed', title: '子历史报错1' },
+      { parent: 'sess-ord-hist', child: 'ch-fail-2', kind: 'helper', status: 'error', title: '子历史报错2' },
+      { parent: 'sess-ord-hist', child: 'ch-fail-3', kind: 'helper', status: 'failed', title: '子历史报错3' },
+      { parent: 'sess-ord-hist', child: 'ch-fail-4', kind: 'helper', status: 'failed', title: '子历史报错4' },
+      { parent: 'sess-ord-hist', child: 'ch-fail-5', kind: 'helper', status: 'failed', title: '子历史报错5' },
+      { parent: 'sess-ord-hist', child: 'ch-running', kind: 'helper', status: 'busy', title: '子正在运行' },
+    ],
+  }
+  h.tickInterval(20000)
+  const drawBotHist = h.mount(BotSessionsSection, { sessionId: 'sess-bot-hist', renderFactorySlot: renderFold })
+  const drawOrdHist = h.mount(SessionChildSessionsSection, { sessionId: 'sess-ord-hist', renderFactorySlot: renderFold })
+  drawBotHist()
+  drawOrdHist()
+  await flush()
+  await flush()
+  const botHistTree = drawBotHist()
+  const ordHistTree = drawOrdHist()
+  assert.deepEqual(rowTitles(botHistTree), ['正在运行', '历史报错1', '历史报错2'])
+  assert.deepEqual(rowAvatarStates(botHistTree), ['running', 'failed', 'failed'])
+  assert.equal(foldLabel(botHistTree), '显示另外 3 项', 'remaining 3 historical failed rows stay folded')
+  assert.match(textOf(botHistTree), /报错/, 'historical failed rows naturally in top 3 still show 报错 tag')
+
+  assert.deepEqual(rowTitles(ordHistTree), ['子正在运行', '子历史报错1', '子历史报错2'])
+  assert.deepEqual(rowAvatarStates(ordHistTree), ['running', 'failed', 'failed'])
+  assert.equal(foldLabel(ordHistTree), '显示另外 3 项', 'remaining 3 historical failed child rows stay folded')
+  assert.match(textOf(ordHistTree), /报错/, 'historical failed child rows naturally in top 3 still show 报错 tag')
+
+  drawBotHist.unmount()
+  drawOrdHist.unmount()
 
   drawBot.unmount()
   drawOrd.unmount()
