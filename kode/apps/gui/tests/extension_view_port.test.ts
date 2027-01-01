@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { coldFallbackTab } from '../src/lib/cold_restore.ts'
 import {
+  ExtensionPortDriver,
   ViewClaimCoordinator,
   canAbsorbClearedFragment,
   consumeViewSessionRequest,
@@ -11,6 +12,7 @@ import {
   resolveViewSessionRef,
   sameShowSignature,
   viewClaimKey,
+  type PortPhase,
   type ViewSessionTabLike,
 } from '../src/lib/extension_view_port.ts'
 
@@ -416,14 +418,155 @@ test('canAbsorbClearedFragment settles consumed sessionRef without redundant sho
     attempt: 0,
   }
 
-  assert.equal(canAbsorbClearedFragment(activeWithSession, cleared, 'ready'), true)
+  const delivered = { showInFlight: false, applied: activeWithSession.fragment }
+  assert.equal(canAbsorbClearedFragment(activeWithSession, cleared, 'ready', delivered), true)
+  // Must NOT absorb when a show(A) is still in flight or before `applied` recorded A.
+  assert.equal(
+    canAbsorbClearedFragment(activeWithSession, cleared, 'ready', { showInFlight: true, applied: null }),
+    false,
+  )
+  assert.equal(
+    canAbsorbClearedFragment(activeWithSession, cleared, 'ready', { showInFlight: true, applied: activeWithSession.fragment }),
+    false,
+  )
+  assert.equal(
+    canAbsorbClearedFragment(activeWithSession, cleared, 'ready', { showInFlight: false, applied: null }),
+    false,
+  )
   // Must NOT absorb while still starting (a cancellation mid-start must supersede the claim) or on error/retry.
-  assert.equal(canAbsorbClearedFragment(activeWithSession, cleared, 'starting'), false)
-  assert.equal(canAbsorbClearedFragment(activeWithSession, cleared, 'error'), false)
-  assert.equal(canAbsorbClearedFragment(activeWithSession, { ...cleared, attempt: 1 }, 'ready'), false)
-  assert.equal(canAbsorbClearedFragment(activeWithSession, anotherSession, 'ready'), false)
+  assert.equal(canAbsorbClearedFragment(activeWithSession, cleared, 'starting', delivered), false)
+  assert.equal(canAbsorbClearedFragment(activeWithSession, cleared, 'error', delivered), false)
+  assert.equal(canAbsorbClearedFragment(activeWithSession, { ...cleared, attempt: 1 }, 'ready', delivered), false)
+  assert.equal(canAbsorbClearedFragment(activeWithSession, anotherSession, 'ready', delivered), false)
   // Once settled to `cleared`, re-requesting the exact same session has a distinct signature and triggers show().
   assert.equal(sameShowSignature(cleared, activeWithSession), false)
+})
+
+test('ready -> show(A) in-flight -> clear(null) -> in-flight settles -> clicking A again still sends kode-open-session=A', async () => {
+  for (const inFlightOutcome of ['resolve', 'reject'] as const) {
+    const claims = new ViewClaimCoordinator()
+    const box = { x: 0, y: 0, width: 1200, height: 800 }
+    const showCalls: Array<{
+      fragment: string | null
+      resolve: () => void
+      reject: (err: Error) => void
+    }> = []
+    const hideCalls: Array<[string, string]> = []
+    const appliedCallbacks: string[] = []
+    let phase: PortPhase = 'starting'
+    let error = ''
+
+    const driver = new ExtensionPortDriver({
+      claims,
+      rect: () => box,
+      showView: (_ext, _view, _rect, fragment) =>
+        new Promise<void>((resolve, reject) => {
+          showCalls.push({ fragment, resolve, reject })
+        }),
+      hideViews: async (ext, view) => {
+        hideCalls.push([ext, view])
+      },
+      onPhase: (nextPhase, nextError) => {
+        phase = nextPhase
+        error = nextError
+      },
+      onSessionRefApplied: (session) => {
+        appliedCallbacks.push(session)
+      },
+    })
+
+    // 1. Cold boot reaches `ready` with sessionRef=undefined (fragment=null).
+    const initialShow = driver.reconcile({
+      extension: 'kode.new-ui',
+      view: 'dsh',
+      sessionRef: undefined,
+      attempt: 0,
+      shouldShow: true,
+      phase,
+    })
+    assert.equal(showCalls.length, 1)
+    assert.equal(showCalls[0].fragment, null)
+    showCalls[0].resolve()
+    await initialShow
+    assert.equal(phase, 'ready')
+    assert.equal(driver.appliedFragment, null)
+
+    // 2. While `ready`, initiate show(A); leave showView(A) in flight.
+    const showAInFlight = driver.reconcile({
+      extension: 'kode.new-ui',
+      view: 'dsh',
+      sessionRef: 'session-a',
+      attempt: 0,
+      shouldShow: true,
+      phase,
+    })
+    assert.equal(showCalls.length, 2)
+    assert.equal(showCalls[1].fragment, 'kode-open-session=session-a')
+    assert.equal(driver.showInFlight, true)
+    assert.equal(driver.appliedFragment, null)
+
+    // 3. Clear sessionRef back to undefined BEFORE showView(A) settles.
+    // Must NOT absorb; must issue show(null) to increment claim and supersede show(A).
+    const clearShow = driver.reconcile({
+      extension: 'kode.new-ui',
+      view: 'dsh',
+      sessionRef: undefined,
+      attempt: 0,
+      shouldShow: true,
+      phase,
+    })
+    assert.equal(showCalls.length, 3, `clear during in-flight show(A) must supersede via show(null) (${inFlightOutcome})`)
+    assert.equal(showCalls[2].fragment, null)
+
+    // 4. Stale in-flight show(A) settles (either resolves or rejects); neither writes `applied` nor flips `phase` to error.
+    if (inFlightOutcome === 'resolve') {
+      showCalls[1].resolve()
+    } else {
+      showCalls[1].reject(new Error('superseded failure'))
+    }
+    await showAInFlight
+    await new Promise<void>((r) => queueMicrotask(r))
+    assert.equal(driver.appliedFragment, null)
+    assert.deepEqual(appliedCallbacks, [])
+    assert.equal(phase, 'ready')
+    assert.equal(error, '')
+    assert.deepEqual(hideCalls, [])
+
+    showCalls[2].resolve()
+    await clearShow
+    assert.equal(driver.showInFlight, false)
+    assert.equal(driver.appliedFragment, null)
+    assert.equal(phase, 'ready')
+
+    // 5. User explicitly clicks session A again: host MUST receive `kode-open-session=session-a` (not swallowed as null).
+    const reopenA = driver.reconcile({
+      extension: 'kode.new-ui',
+      view: 'dsh',
+      sessionRef: 'session-a',
+      attempt: 0,
+      shouldShow: true,
+      phase,
+    })
+    assert.equal(showCalls.length, 4)
+    assert.equal(showCalls[3].fragment, 'kode-open-session=session-a')
+    showCalls[3].resolve()
+    await reopenA
+    assert.deepEqual(appliedCallbacks, ['session-a'])
+    assert.equal(driver.appliedFragment, 'kode-open-session=session-a')
+
+    // 6. Normal post-delivery consumption absorbs `undefined` with zero extra showView IPC and resets `applied` for future re-opens.
+    const absorbed = driver.reconcile({
+      extension: 'kode.new-ui',
+      view: 'dsh',
+      sessionRef: undefined,
+      attempt: 0,
+      shouldShow: true,
+      phase,
+    })
+    assert.equal(absorbed, undefined)
+    assert.equal(showCalls.length, 4, 'post-delivery clear must be absorbed without extra showView IPC')
+    assert.equal(driver.appliedFragment, null)
+  }
 })
 
 test('App.svelte and ExtensionViewPort.svelte wire explicit one-shot dshSessionRef instead of raw $activeTab fallback', () => {
@@ -438,6 +581,7 @@ test('App.svelte and ExtensionViewPort.svelte wire explicit one-shot dshSessionR
   assert.match(appSource, /<ExtensionViewPort\s+target=\{dshView\}\s+sessionRef=\{dshSessionRef\}\s+onSessionRefApplied=\{consumeAppliedViewSessionRef\}/)
   assert.match(appSource, /resolveViewSessionRef\(viewSessionRequest,\s*\$activeTab,\s*\$tabs\)/)
   assert.match(appSource, /resolveSwitchedViewSessionRequest\(/)
-  assert.match(portSource, /if \(nextFragment === null\) applied = null/)
-  assert.match(portSource, /if \(session && next\) onSessionRefApplied\?\.\(session\)/)
+  assert.match(portSource, /new ExtensionPortDriver\(/)
+  assert.match(portSource, /onSessionRefApplied:\s*\(appliedSession\)\s*=>\s*onSessionRefApplied\?\.\(appliedSession\)/)
+  assert.match(portSource, /driver\.reconcile\(/)
 })

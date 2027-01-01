@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  import { ViewClaimCoordinator, canAbsorbClearedFragment, sameShowSignature, viewClaimKey, type ShowSignature } from './extension_view_port'
+  import { ExtensionPortDriver, ViewClaimCoordinator } from './extension_view_port'
 
   // Every mounted port drives the same native webview per extension view.
   // Only the most recent claimant may hide it, so tab switches cannot race a
@@ -53,17 +53,14 @@
   if (phase === 'error') phase = 'starting'
 
   let host: HTMLDivElement | undefined = $state()
-  let claim = 0
-  let claimedTarget: { extension: string; view: string; key: string } | null = null
-  let activeShow: ShowSignature | null = null
   let attempt = $state(0)
 
   const startup = $derived($extensionProgress[target.extension])
-  const fragment = $derived(sessionRef ? `kode-open-session=${encodeURIComponent(sessionRef)}` : null)
   const shown = $derived(visible && !blocked)
 
   function rect() {
-    const box = host!.getBoundingClientRect()
+    if (!host) return null
+    const box = host.getBoundingClientRect()
     return {
       x: Math.round(box.left),
       y: Math.round(box.top),
@@ -72,122 +69,56 @@
     }
   }
 
-  let lastRect: { x: number; y: number; width: number; height: number } | null = null
-  function sameRect(a: typeof lastRect, b: { x: number; y: number; width: number; height: number }) {
-    return a !== null && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
-  }
-
-  /** Fragment this port last delivered; re-showing after an overlay must not
-   *  pull the page back from a session the user opened inside it. */
-  let applied: string | null = null
-
-  async function show(signature: ShowSignature, session: string | null) {
-    if (!host) return
-    const targetKey = viewClaimKey(signature.extension, signature.view)
-    if (claimedTarget && claimedTarget.key !== targetKey) hide()
-    claim = viewClaims.acquire(targetKey)
-    claimedTarget = { extension: signature.extension, view: signature.view, key: targetKey }
-    activeShow = signature
-    const mine = claim
-    const next = signature.fragment
-    const started = Date.now()
-    const { extension, view } = signature
-    diag('info', 'dsh', 'showing the view page', { extension, view, attempt: signature.attempt, session })
-    try {
-      const box = rect()
-      await extensionIpc.showView(extension, view, box, next === applied ? null : next)
-      if (mine !== claim || claimedTarget?.key !== targetKey) return settleLate(extension, view, mine)
-      lastRect = box
-      applied = next
-      phase = 'ready'
-      error = ''
-      if (session && next) onSessionRefApplied?.(session)
-      diag('info', 'dsh', 'the view page is up', { extension, view, elapsedMs: Date.now() - started })
-      // Starting can take minutes; Kode's chrome may have collapsed around
-      // the port meanwhile, so place the view where the port is now.
-      sync()
-    } catch (e) {
-      if (mine !== claim || claimedTarget?.key !== targetKey) return
-      activeShow = null
-      phase = 'error'
-      error = e instanceof Error ? e.message : String(e)
-      diagError('dsh', 'showing the view page failed', e, { extension, view, elapsedMs: Date.now() - started })
-    }
-  }
-
-  function hide() {
-    const mine = claim
-    const target = claimedTarget
-    claim = 0
-    claimedTarget = null
-    activeShow = null
-    lastRect = null
-    if (!mine || !target) return
-    viewClaims.release(target.key, mine, () => {
-      void extensionIpc.hideViews(target.extension, target.view).catch(() => {})
-    })
-  }
-
-  /** A show that lands after this port let go of the view (left the mode,
-   *  switched tabs) would leave it on screen over Kode; hide it again unless
-   *  another port has claimed this view identity since. */
-  function settleLate(extension: string, view: string, mine: number) {
-    const targetKey = viewClaimKey(extension, view)
-    viewClaims.settleLate(targetKey, mine, () => {
-      void extensionIpc.hideViews(extension, view).catch(() => {})
-    })
-  }
-
-  $effect(() => {
-    const extension = target.extension
-    const view = target.view.id
-    const nextFragment = fragment
-    const currentAttempt = attempt
-    const shouldShow = shown && Boolean(host)
-    untrack(() => {
-      if (nextFragment === null) applied = null
-      if (shouldShow) {
-        // A failure waits for Retry instead of looping.
-        if (phase === 'error') return
-        const signature: ShowSignature = { extension, view, fragment: nextFragment, attempt: currentAttempt }
-        const targetKey = viewClaimKey(extension, view)
-        if (claimedTarget?.key === targetKey && viewClaims.isLatest(targetKey, claim)) {
-          if (sameShowSignature(activeShow, signature)) {
-            if (phase === 'ready') sync()
-            return
-          }
-          if (canAbsorbClearedFragment(activeShow, signature, phase)) {
-            activeShow = signature
-            sync()
-            return
-          }
-        }
-        void show(signature, sessionRef ?? null)
-      } else {
-        hide()
-      }
-    })
-  })
-
   let frame = 0
   function sync() {
     cancelAnimationFrame(frame)
     frame = requestAnimationFrame(() => {
-      if (host && claim && claimedTarget && viewClaims.isLatest(claimedTarget.key, claim) && phase === 'ready') {
-        const box = rect()
-        if (sameRect(lastRect, box)) return
-        lastRect = box
-        const mine = claim
-        const { extension, view, key: targetKey } = claimedTarget
-        void extensionIpc.showView(extension, view, box, null)
-          .then(() => { if (mine !== claim || claimedTarget?.key !== targetKey) settleLate(extension, view, mine) })
-          .catch((e) => {
-            lastRect = null
-            diag('warn', 'dsh', 'placing the view page failed', { extension, error: describeError(e) })
-          })
-      }
+      driver.syncLayout(phase)
     })
   }
+
+  const driver = new ExtensionPortDriver({
+    claims: viewClaims,
+    rect,
+    showView: (extension, view, box, nextFragment) => extensionIpc.showView(extension, view, box, nextFragment),
+    hideViews: (extension, view) => extensionIpc.hideViews(extension, view),
+    onPhase: (nextPhase, nextError) => {
+      phase = nextPhase
+      error = nextError
+    },
+    onSessionRefApplied: (appliedSession) => onSessionRefApplied?.(appliedSession),
+    onSync: sync,
+    onShowStart: ({ extension, view, attempt: currentAttempt, session }) => {
+      diag('info', 'dsh', 'showing the view page', { extension, view, attempt: currentAttempt, session })
+    },
+    onShowReady: ({ extension, view, elapsedMs }) => {
+      diag('info', 'dsh', 'the view page is up', { extension, view, elapsedMs })
+    },
+    onShowError: ({ extension, view, elapsedMs, error: e }) => {
+      diagError('dsh', 'showing the view page failed', e, { extension, view, elapsedMs })
+    },
+    onSyncError: ({ extension, error: e }) => {
+      diag('warn', 'dsh', 'placing the view page failed', { extension, error: describeError(e) })
+    },
+  })
+
+  $effect(() => {
+    const extension = target.extension
+    const view = target.view.id
+    const currentSessionRef = sessionRef
+    const currentAttempt = attempt
+    const shouldShow = shown && Boolean(host)
+    untrack(() => {
+      void driver.reconcile({
+        extension,
+        view,
+        sessionRef: currentSessionRef,
+        attempt: currentAttempt,
+        shouldShow,
+        phase,
+      })
+    })
+  })
 
   // Follow layout changes (sidebar, inspector drag, bottom terminal, window).
   // Grid column transitions move the port without always resizing it, so
@@ -208,12 +139,12 @@
 
   onDestroy(() => {
     cancelAnimationFrame(frame)
-    hide()
+    driver.hide()
   })
 
   function retry() {
     diag('info', 'dsh', 'showing the view page again', { extension: target.extension, attempt })
-    applied = null
+    driver.resetForRetry()
     phase = 'starting'
     error = ''
     attempt += 1
