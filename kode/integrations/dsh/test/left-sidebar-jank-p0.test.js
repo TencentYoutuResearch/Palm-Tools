@@ -10,6 +10,7 @@ const readText = rel => readFile(new URL(rel, import.meta.url), 'utf8')
 const [
   builtAgentClient,
   diskAgentClient,
+  agentClientEntry,
   sceneSidebarCss,
   partnerCss,
   paStylesSource,
@@ -19,6 +20,7 @@ const [
 ] = await Promise.all([
   readAgentClientSource(),
   readText('../lib/agent-client.js').catch(() => null),
+  readText('../src/agent-client.js'),
   readText('../src/agent-client/styles-scene-sidebar.css'),
   readText('../src/agent-client/styles-partner.css'),
   readText('../src/agent-client/pa-styles.js'),
@@ -120,7 +122,7 @@ test('bot-profile: botLinkedSessionIds and botChildSessions reuse WeakMap byPare
   const summaryCode = between(botProfileSource, '  function botsActivitySummary(', '  function BotPinIcon(')
   const childCode = between(botProfileSource, '  function botChildSessions(', '  function BotsNest(')
 
-  let currentLang = 'zh'
+  let currentLocaleSnap = { active: 'zh-CN', revision: 1 }
   let activityStateCalls = 0
   const api = evalSlice(
     [
@@ -142,8 +144,9 @@ test('bot-profile: botLinkedSessionIds and botChildSessions reuse WeakMap byPare
       String,
       _onActivityCall: () => { activityStateCalls += 1 },
       kodeT: (key, params) => params ? key.replace(/\{(\w+)\}/g, (_m, n) => (n in params ? String(params[n]) : _m)) : key,
+      kodeLocaleRuntime: { getSnapshot: () => currentLocaleSnap },
       avatarContext: {
-        get: name => (name === 'locale' ? { getSnapshot: () => ({ language: currentLang }) } : undefined),
+        get: name => (name === 'locale' ? { getSnapshot: () => currentLocaleSnap } : undefined),
       },
     },
   )
@@ -240,23 +243,38 @@ test('bot-profile: botLinkedSessionIds and botChildSessions reuse WeakMap byPare
   assert.deepEqual(s4, { state: 'delegating', ongoing: 0, delegating: 1, label: '1 位伙伴委派中' })
   assert.equal(activityStateCalls, 37)
 
-  // Language change invalidates cache cleanly
-  currentLang = 'en'
+  // Locale active switch invalidates cache cleanly (real LocaleSnapshot uses { active, revision })
+  currentLocaleSnap = { active: 'en-US', revision: 2 }
   const s5 = api.botsActivitySummary(bots, nextStatuses, catalogById, watches, rawLinks)
   assert.notEqual(s5, s4)
   assert.equal(activityStateCalls, 55)
+
+  // Dictionary revision bump under the same active locale also invalidates cache cleanly
+  currentLocaleSnap = { active: 'en-US', revision: 3 }
+  const s6 = api.botsActivitySummary(bots, nextStatuses, catalogById, watches, rawLinks)
+  assert.notEqual(s6, s5)
+  assert.equal(activityStateCalls, 73)
+
+  // Non-array links input to botChildSessions is safely ignored (no WeakMap throw)
+  assert.deepEqual(api.botChildSessions(bots[1], null), [])
+  assert.deepEqual(api.botChildSessions(bots[1], { invalid: true }), [])
 })
 
-test('CSS contracts: freeze-width sidebar root, disabled frame grid-template-columns transition, and zero topbar left/margin-inline-start layout transitions', () => {
+test('CSS contracts: freeze-width sidebar root, left-sidebar-only frame transition disable (preserving rightbar/centered), and zero topbar layout transitions', () => {
   if (diskAgentClient !== null) {
     assert.equal(diskAgentClient, builtAgentClient, 'lib/agent-client.js must match build:client output')
   }
 
-  // 1. Frame disables useless grid-template-columns transition in floating sidebar mode
+  // 1. Frame disables grid-template-columns transition ONLY when [data-kode-sidebar-toggling] is active, preserving rightbar / centeredSidebar transitions
   assert.match(
     sceneSidebarCss,
-    /html:not\(\[data-windows-titlebar\]\)\s*\[data-slot="root"\]\s*>\s*\[class\$="_frame"\]\[data-animating\]:not\(\[data-sidebar-drawer\]\)\s*\{\s*transition:none;\s*\}/,
-    'floating sidebar frame disables grid-template-columns transition while animating',
+    /html:not\(\[data-windows-titlebar\]\)\s*\[data-slot="root"\]\s*>\s*\[class\$="_frame"\]\[data-animating\]\[data-kode-sidebar-toggling\]:not\(\[data-sidebar-drawer\]\)\s*\{\s*transition:none;\s*\}/,
+    'floating sidebar frame disables grid-template-columns transition only during left sidebar toggle',
+  )
+  assert.doesNotMatch(
+    sceneSidebarCss,
+    /\[class\$="_frame"\]\[data-animating\]:not\(\[data-sidebar-drawer\]\)\s*\{\s*transition:none;\s*\}/,
+    'must not blanket-disable [data-animating] on _frame (would break rightbar and centeredSidebar transitions)',
   )
 
   // 2. Outer [data-slot=sidebar] clips cleanly and inner [class*="root"] locks width to expanded width (no width:100%!important reflow trap)
@@ -286,7 +304,8 @@ test('CSS contracts: freeze-width sidebar root, disabled frame grid-template-col
 
 const skipChrome = process.env.KODE_SKIP_CHROME_TESTS === '1' || !resolveChrome()
 
-test('Headless Chrome: left sidebar collapse/expand freezes inner root width, disables frame grid transition, and settles partner topbar geometry in 1 ResizeObserver pass', { skip: skipChrome, timeout: 60000 }, async () => {
+test('Headless Chrome: left sidebar toggle disables frame grid transition while rightbar/centered toggles preserve it, freezes inner root width, and settles partner topbar in 1 ResizeObserver pass', { skip: skipChrome, timeout: 60000 }, async () => {
+  const syncFnSource = between(agentClientEntry, '  function parseFloatingSidebarExpandedWidth(', "  return { inject: ['slots'")
   const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-left-sidebar-jank-' })
   let ws
   try {
@@ -357,6 +376,8 @@ test('Headless Chrome: left sidebar collapse/expand freezes inner root width, di
         </div>
       </div>
     </div></div><script>
+      ${syncFnSource}
+      installFloatingSidebarWidthSync({ effect(fn) { return fn() } });
       const frame = document.getElementById('frame');
       const sidebarCol = document.getElementById('sidebar-col');
       const sidebarSlot = document.getElementById('sidebar-slot');
@@ -374,6 +395,7 @@ test('Headless Chrome: left sidebar collapse/expand freezes inner root width, di
       ro.observe(pgBar);
       const raf = () => new Promise(r => requestAnimationFrame(() => r()));
       const wait = ms => new Promise(r => setTimeout(r, ms));
+      const flushMicrotasks = () => Promise.resolve().then(() => Promise.resolve());
       window.runCheck = async () => {
         await raf();
         await raf();
@@ -382,7 +404,27 @@ test('Headless Chrome: left sidebar collapse/expand freezes inner root width, di
         const slotOverflow = getComputedStyle(sidebarSlot).overflow;
         const colOverflow = getComputedStyle(sidebarCol).overflow;
 
-        // Start collapse: frame gets data-sidebar-collapsed + data-animating, root enters .fading + data-sidebar-animating
+        // Control 1: Right Tool Sidebar toggle (data-rightbar-collapsed + data-animating WITHOUT left sidebar collapse change) MUST preserve grid-template-columns transition!
+        frame.setAttribute('data-rightbar-collapsed', '');
+        await flushMicrotasks();
+        frame.removeAttribute('data-rightbar-collapsed');
+        frame.setAttribute('data-animating', '');
+        await flushMicrotasks();
+        const rightbarHasTogglingAttr = frame.hasAttribute('data-kode-sidebar-toggling');
+        const rightbarFrameTransitionProp = getComputedStyle(frame).transitionProperty;
+        const rightbarFrameTransitionDur = getComputedStyle(frame).transitionDuration;
+        frame.removeAttribute('data-animating');
+        await flushMicrotasks();
+
+        // Control 2: centeredSidebar toggle (data-animating WITHOUT left sidebar collapse change) MUST also preserve grid-template-columns transition!
+        frame.setAttribute('data-animating', '');
+        await flushMicrotasks();
+        const centeredHasTogglingAttr = frame.hasAttribute('data-kode-sidebar-toggling');
+        const centeredFrameTransitionDur = getComputedStyle(frame).transitionDuration;
+        frame.removeAttribute('data-animating');
+        await flushMicrotasks();
+
+        // Start left sidebar collapse: frame gets data-sidebar-collapsed + data-animating, root enters .fading + data-sidebar-animating
         resizeCount = 0;
         widths.length = 0;
         frame.setAttribute('data-sidebar-collapsed', '');
@@ -390,8 +432,10 @@ test('Headless Chrome: left sidebar collapse/expand freezes inner root width, di
         frame.style.gridTemplateColumns = '0px minmax(0, 1fr)';
         sbRoot.className = 'SidebarRoot_root SidebarRoot_fading';
         sbRoot.setAttribute('data-sidebar-animating', 'true');
+        await flushMicrotasks();
         void frame.offsetWidth;
 
+        const collapseHasTogglingAttr = frame.hasAttribute('data-kode-sidebar-toggling');
         const frameTransition = getComputedStyle(frame).transitionDuration;
         const rootTransition = getComputedStyle(sbRoot).transitionDuration;
         const headerTransition = getComputedStyle(header).transitionDuration;
@@ -408,7 +452,9 @@ test('Headless Chrome: left sidebar collapse/expand freezes inner root width, di
         sbRoot.removeAttribute('style');
         sbRoot.removeAttribute('data-sidebar-animating');
         frame.removeAttribute('data-animating');
+        await flushMicrotasks();
         await raf();
+        const settledHasTogglingAttr = frame.hasAttribute('data-kode-sidebar-toggling');
         const collapsedHeaderLeft = Math.round(header.getBoundingClientRect().left);
         const collapsedRootWidth = Math.round(sbRoot.getBoundingClientRect().width);
         const collapseResizeCount = resizeCount;
@@ -421,10 +467,19 @@ test('Headless Chrome: left sidebar collapse/expand freezes inner root width, di
         sbRoot.className = 'SidebarRoot_root';
         sbRoot.setAttribute('data-sidebar-animating', 'true');
         sbRoot.style.width = '280px';
+        await flushMicrotasks();
         void frame.offsetWidth;
 
+        const expandHasTogglingAttr = frame.hasAttribute('data-kode-sidebar-toggling');
+        const expandFrameTransition = getComputedStyle(frame).transitionDuration;
         const midExpandRootWidth = Math.round(sbRoot.getBoundingClientRect().width);
         const midExpandHeaderLeft = Math.round(header.getBoundingClientRect().left);
+        // Mid-flight rightbar toggle while left sidebar settle window is still open immediately restores rightbar transition
+        frame.setAttribute('data-rightbar-collapsed', '');
+        await flushMicrotasks();
+        const midFlightRightbarClearedToggling = !frame.hasAttribute('data-kode-sidebar-toggling');
+        const midFlightRightbarTransitionDur = getComputedStyle(frame).transitionDuration;
+        frame.removeAttribute('data-animating');
         await wait(260);
         const expandResizeCount = resizeCount;
 
@@ -433,17 +488,28 @@ test('Headless Chrome: left sidebar collapse/expand freezes inner root width, di
           expandedRootWidth,
           slotOverflow,
           colOverflow,
+          rightbarHasTogglingAttr,
+          rightbarFrameTransitionProp,
+          rightbarFrameTransitionDur,
+          centeredHasTogglingAttr,
+          centeredFrameTransitionDur,
+          collapseHasTogglingAttr,
           frameTransition,
           rootTransition,
           headerTransition,
           midCollapseColWidth,
           midCollapseRootWidth,
           midCollapseHeaderLeft,
+          settledHasTogglingAttr,
           collapsedHeaderLeft,
           collapsedRootWidth,
           collapseResizeCount,
+          expandHasTogglingAttr,
+          expandFrameTransition,
           midExpandRootWidth,
           midExpandHeaderLeft,
+          midFlightRightbarClearedToggling,
+          midFlightRightbarTransitionDur,
           expandResizeCount,
         };
       };
@@ -459,17 +525,30 @@ test('Headless Chrome: left sidebar collapse/expand freezes inner root width, di
     assert.equal(res.expandedHeaderLeft, 256, 'expanded partner header starts at 256px clearing sidebar +/◧')
     assert.equal(res.slotOverflow, 'hidden', 'outer [data-slot=sidebar] clips frozen inner root')
     assert.equal(res.colOverflow, 'visible', '_sidebarCol keeps overflow:visible so ::before shadow is unclipped')
-    assert.equal(res.frameTransition, '0s', '_frame[data-animating] disables grid-template-columns transition')
+    // Right Tool Sidebar and centeredSidebar controls preserve upstream grid-template-columns transition
+    assert.equal(res.rightbarHasTogglingAttr, false, 'rightbar toggle must not set data-kode-sidebar-toggling')
+    assert.equal(res.rightbarFrameTransitionProp, 'grid-template-columns', 'rightbar toggle preserves grid-template-columns transition property')
+    assert.equal(res.rightbarFrameTransitionDur, '0.3s', 'rightbar toggle preserves 300ms grid-template-columns transition duration')
+    assert.equal(res.centeredHasTogglingAttr, false, 'centeredSidebar toggle must not set data-kode-sidebar-toggling')
+    assert.equal(res.centeredFrameTransitionDur, '0.3s', 'centeredSidebar toggle preserves 300ms grid-template-columns transition duration')
+    // Left sidebar collapse/expand disables frame grid transition via data-kode-sidebar-toggling and clears it cleanly
+    assert.equal(res.collapseHasTogglingAttr, true, 'left sidebar collapse sets data-kode-sidebar-toggling')
+    assert.equal(res.frameTransition, '0s', '_frame[data-animating][data-kode-sidebar-toggling] disables grid-template-columns transition')
     assert.equal(res.rootTransition, '0s', 'sidebar root disables upstream width transition while animating')
     assert.equal(res.headerTransition, '0s', 'partner header disables left layout transition')
     assert.ok(res.midCollapseColWidth < 236, `outer _sidebarCol actually animates narrower mid-collapse (got ${res.midCollapseColWidth}px)`)
     assert.equal(res.midCollapseRootWidth, 236, 'inner sidebar root stays frozen at 236px during collapse fade instead of per-frame reflow')
     assert.equal(res.midCollapseHeaderLeft, 92, 'partner header snaps immediately to collapsed drag start 92px')
+    assert.equal(res.settledHasTogglingAttr, false, 'data-kode-sidebar-toggling clears when data-animating ends')
     assert.equal(res.collapsedHeaderLeft, 92, 'settled collapsed partner header aligns at 92px clearing macOS traffic lights')
     assert.equal(res.collapsedRootWidth, 52, 'settled collapsed sidebar root matches 52px rail width')
     assert.ok(res.collapseResizeCount <= 2, `partner topbar ResizeObserver fires at most once per collapse toggle, not per-frame (got ${res.collapseResizeCount})`)
+    assert.equal(res.expandHasTogglingAttr, true, 'left sidebar expand sets data-kode-sidebar-toggling')
+    assert.equal(res.expandFrameTransition, '0s', 'left sidebar expand disables frame grid-template-columns transition')
     assert.equal(res.midExpandRootWidth, 236, 'inner sidebar root lays out once at 236px immediately on expand')
     assert.equal(res.midExpandHeaderLeft, 256, 'partner header snaps immediately to expanded drag start 256px')
+    assert.equal(res.midFlightRightbarClearedToggling, true, 'rightbar toggle during left-sidebar settle clears data-kode-sidebar-toggling immediately')
+    assert.equal(res.midFlightRightbarTransitionDur, '0.3s', 'rightbar toggle during left-sidebar settle immediately restores 300ms grid transition')
     assert.ok(res.expandResizeCount <= 2, `partner topbar ResizeObserver fires at most once per expand toggle, not per-frame (got ${res.expandResizeCount})`)
   } finally {
     try { ws?.close() } catch {}

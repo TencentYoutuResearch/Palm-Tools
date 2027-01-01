@@ -886,7 +886,7 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
     display:none;
   }
 }
-html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"][data-animating]:not([data-sidebar-drawer]) {
+html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"][data-animating][data-kode-sidebar-toggling]:not([data-sidebar-drawer]) {
   transition:none;
 }
 html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"][data-dragging]:not([data-sidebar-drawer]) {

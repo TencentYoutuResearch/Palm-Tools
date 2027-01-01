@@ -733,7 +733,9 @@
   }
   function botsActivitySummary(bots, statuses, catalogById, watches, links) {
     const resolvedLinks = links ?? (typeof sessionTreeStore === 'object' ? sessionTreeStore?.links : undefined)
-    const lang = typeof avatarContext !== 'undefined' ? avatarContext?.get?.('locale')?.getSnapshot?.()?.language : undefined
+    const localeSnap = (typeof kodeLocaleRuntime !== 'undefined' ? kodeLocaleRuntime?.getSnapshot?.() : undefined)
+      ?? (typeof avatarContext !== 'undefined' ? avatarContext?.get?.('locale')?.getSnapshot?.() : undefined)
+    const localeKey = localeSnap ? `${localeSnap.active ?? ''}:${localeSnap.revision ?? ''}` : ''
     const cache = botsActivitySummary._cache ??= new WeakMap()
     const keyObj = bots && typeof bots === 'object' ? bots : null
     const cached = keyObj ? cache.get(keyObj) : botsActivitySummary._emptyCache
@@ -744,7 +746,7 @@
       && cached.catalogById === catalogById
       && cached.watches === watches
       && cached.links === resolvedLinks
-      && cached.lang === lang
+      && cached.localeKey === localeKey
     ) {
       return cached.result
     }
@@ -760,7 +762,7 @@
       delegating ? kodeT('{n} 位伙伴委派中', { n: delegating }) : '',
     ].filter(Boolean).join(' · ')
     const result = { state, ongoing, delegating, label }
-    const entry = { bots, statuses, catalogById, watches, links: resolvedLinks, lang, result }
+    const entry = { bots, statuses, catalogById, watches, links: resolvedLinks, localeKey, result }
     if (keyObj) cache.set(keyObj, entry)
     else botsActivitySummary._emptyCache = entry
     return result
@@ -1538,7 +1540,8 @@
     const main = bot.main_session_id
     const owned = (bot.sessions ?? []).filter(row => row.id !== main)
     const children = new Map(owned.map(row => [row.id, row]))
-    if (links && typeof links === 'object' && (!Array.isArray(links) || links.length)) {
+    if (Array.isArray(links) && links.length) {
+      // Relies on sessionTreeStore.links replacing the array reference immutably on updates.
       const cache = botChildSessions._byParentCache ??= new WeakMap()
       let byParent = cache.get(links)
       if (!byParent) {

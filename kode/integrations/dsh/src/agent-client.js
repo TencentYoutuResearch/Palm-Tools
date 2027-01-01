@@ -99,11 +99,28 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       if (document.documentElement?.hasAttribute?.('data-windows-titlebar')) return
       const SLOT_ROOT_SELECTOR = '[data-slot="root"]'
       const FRAME_SELECTOR = '[data-slot="root"] > [class$="_frame"]'
+      const SIDEBAR_TOGGLING_ATTR = 'data-kode-sidebar-toggling'
       let slotRoot = null, frame = null, frameObserver = null, rootObserver = null, mountObserver = null, syncRafId = 0
+      let lastCollapsed = false, lastRightbarCollapsed = false
       const cancelScheduledSync = () => {
         if (!syncRafId) return
         if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(syncRafId)
         syncRafId = 0
+      }
+      const syncSidebarTogglingAttr = () => {
+        if (!frame) return
+        const collapsed = frame.hasAttribute('data-sidebar-collapsed')
+        const rightbarCollapsed = frame.hasAttribute('data-rightbar-collapsed')
+        const animating = frame.hasAttribute('data-animating')
+        const collapsedChanged = collapsed !== lastCollapsed
+        const rightbarChanged = rightbarCollapsed !== lastRightbarCollapsed
+        lastCollapsed = collapsed
+        lastRightbarCollapsed = rightbarCollapsed
+        if (collapsedChanged && animating && !rightbarChanged) {
+          frame.setAttribute?.(SIDEBAR_TOGGLING_ATTR, '')
+        } else if ((!animating || rightbarChanged) && frame.hasAttribute(SIDEBAR_TOGGLING_ATTR)) {
+          frame.removeAttribute?.(SIDEBAR_TOGGLING_ATTR)
+        }
       }
       const sync = () => {
         const next = parseFloatingSidebarExpandedWidth(frame)
@@ -113,6 +130,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         }
       }
       const scheduleSync = () => {
+        syncSidebarTogglingAttr()
         if (typeof requestAnimationFrame !== 'function') {
           sync()
           return
@@ -126,13 +144,19 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       const attachFrame = target => {
         if (target === frame) return
         cancelScheduledSync()
+        if (frame?.hasAttribute?.(SIDEBAR_TOGGLING_ATTR)) frame.removeAttribute?.(SIDEBAR_TOGGLING_ATTR)
         frameObserver?.disconnect()
         frameObserver = null
         frame = target || null
         if (!frame) return
+        lastCollapsed = frame.hasAttribute('data-sidebar-collapsed')
+        lastRightbarCollapsed = frame.hasAttribute('data-rightbar-collapsed')
         sync()
         frameObserver = new MutationObserver(scheduleSync)
-        frameObserver.observe(frame, { attributes: true, attributeFilter: ['style', 'data-sidebar-collapsed', 'data-sidebar-drawer'] })
+        frameObserver.observe(frame, {
+          attributes: true,
+          attributeFilter: ['style', 'data-sidebar-collapsed', 'data-sidebar-drawer', 'data-rightbar-collapsed', 'data-animating'],
+        })
       }
       const syncFromRoot = () => {
         attachFrame(document.querySelector(FRAME_SELECTOR))
@@ -159,6 +183,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       }
       return () => {
         cancelScheduledSync()
+        if (frame?.hasAttribute?.(SIDEBAR_TOGGLING_ATTR)) frame.removeAttribute?.(SIDEBAR_TOGGLING_ATTR)
         frameObserver?.disconnect()
         rootObserver?.disconnect()
         mountObserver?.disconnect()
