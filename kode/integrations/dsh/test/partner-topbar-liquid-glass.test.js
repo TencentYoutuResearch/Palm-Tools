@@ -1490,10 +1490,10 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
     const staticLight = await evaluate('window.renderRealDom({ theme: "light", scene: true, motion: false })')
     const motionLight = await evaluate('window.renderRealDom({ theme: "light", scene: true, motion: true })')
     const alphaOf = bg => parseCssColor(bg)?.a ?? -1
-    assert.ok(alphaOf(staticDark.leftIslandBg) >= 0.74 && alphaOf(staticDark.leftIslandBg) <= 0.78, `#7 (U1): static dark island alpha in 0.74..0.78 (got ${staticDark.leftIslandBg})`)
-    assert.ok(alphaOf(staticDark.toolsBeforeBg) >= 0.74 && alphaOf(staticDark.toolsBeforeBg) <= 0.78, `#7 (U1): static dark tools::before alpha in 0.74..0.78 (got ${staticDark.toolsBeforeBg})`)
-    assert.ok(alphaOf(staticLight.leftIslandBg) >= 0.80 && alphaOf(staticLight.leftIslandBg) <= 0.84, `#7 (U1): static light island alpha in 0.80..0.84 (got ${staticLight.leftIslandBg})`)
-    assert.ok(alphaOf(staticLight.toolsBeforeBg) >= 0.80 && alphaOf(staticLight.toolsBeforeBg) <= 0.84, `#7 (U1): static light tools::before alpha in 0.80..0.84 (got ${staticLight.toolsBeforeBg})`)
+    assert.ok(alphaOf(staticDark.leftIslandBg) >= 0.58 && alphaOf(staticDark.leftIslandBg) <= 0.62, `#7 (U1): static dark island alpha in 0.58..0.62 (got ${staticDark.leftIslandBg})`)
+    assert.ok(alphaOf(staticDark.toolsBeforeBg) >= 0.58 && alphaOf(staticDark.toolsBeforeBg) <= 0.62, `#7 (U1): static dark tools::before alpha in 0.58..0.62 (got ${staticDark.toolsBeforeBg})`)
+    assert.ok(alphaOf(staticLight.leftIslandBg) >= 0.62 && alphaOf(staticLight.leftIslandBg) <= 0.66, `#7 (U1): static light island alpha in 0.62..0.66 (got ${staticLight.leftIslandBg})`)
+    assert.ok(alphaOf(staticLight.toolsBeforeBg) >= 0.62 && alphaOf(staticLight.toolsBeforeBg) <= 0.66, `#7 (U1): static light tools::before alpha in 0.62..0.66 (got ${staticLight.toolsBeforeBg})`)
     assert.ok(alphaOf(bleedCheck.leftIslandBg) >= 0.88 && alphaOf(bleedCheck.leftIslandBg) <= 0.92, `#7 (U1): motion dark island alpha in 0.88..0.92 (got ${bleedCheck.leftIslandBg})`)
     assert.ok(alphaOf(motionLight.leftIslandBg) >= 0.90 && alphaOf(motionLight.leftIslandBg) <= 0.94, `#7 (U1): motion light island alpha in 0.90..0.94 (got ${motionLight.leftIslandBg})`)
   } finally {
@@ -1898,8 +1898,10 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
               <div id="conv-content" class="ConvRoot_body" data-conversation-content="" data-content-phase="active" data-kode-scene="aurora"
                 style="--dsh-conversation-column-width:1440px;--dsh-conversation-viewport-width:1440px;--kode-scene-opacity:100%;--kode-scene-image:repeating-linear-gradient(90deg,#ff0066 0px,#ff0066 6px,#00ffff 6px,#00ffff 12px);">
                 <div id="motion-video" class="kode-scene-video" data-scene-mode="motion" style="display:none"></div>
-                <div id="width-left" class="ConvRoot_widthHandle" data-side="left" data-width-handle="left"></div>
-                <div id="width-right" class="ConvRoot_widthHandle" data-side="right" data-width-handle="right"></div>
+                <div data-slot-factory="conversation.widthControls" style="display:contents">
+                  <div id="width-left" class="ConvRoot_widthHandle" data-side="left" data-width-handle="left"></div>
+                  <div id="width-right" class="ConvRoot_widthHandle" data-side="right" data-width-handle="right"></div>
+                </div>
                 <div id="scroll" class="ConvRoot_scrollBody" data-conversation-scroll="">
                   <div class="ConvRoot_transcriptWrap"><div id="transcript" class="ConvRoot_transcript">Transcript column</div></div>
                   <div id="composer-seat" class="ConvRoot_composerSeat" data-composer-seat="">
@@ -1961,7 +1963,7 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
           sbRect: document.getElementById('sidebar-col').getBoundingClientRect().toJSON(),
         };
       })()`)
-      const expectedAlpha = theme === 'dark' ? 0.68 : 0.74
+      const expectedAlpha = theme === 'dark' ? 0.56 : 0.58
       assert.match(staticGlass.spBlur, /blur\(28px\)/, `Bug #3 (${theme}): aside[data-session-panel] beats late upstream .panel with blur(28px)`)
       assert.match(staticGlass.sbBlur, /blur\(28px\)/, `Bug #3 (${theme}): floating sidebar shares blur(28px)`)
       assert.equal(staticGlass.mmBlur, 'none', `Bug #3 (${theme}): div[data-menu-material] host keeps backdrop-filter:none so submenus are never clipped`)
@@ -2107,7 +2109,7 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
           assert.equal(seatSnap.cardHostBlur, 'none', `${tag}: composer card host avoids Backdrop Root for upward menus`)
           if (!motion) {
             assert.match(seatSnap.cardBlur, /blur\(28px\)/, `${tag}: static composer card uses blur(28px) glass`)
-            const expectedCardAlpha = theme === 'dark' ? 0.72 : 0.78
+            const expectedCardAlpha = theme === 'dark' ? 0.58 : 0.62
             assert.ok(Math.abs(parseCssColor(seatSnap.cardBg).a - expectedCardAlpha) <= 0.02, `${tag}: static composer card alpha=${expectedCardAlpha} (got ${seatSnap.cardBg})`)
             assert.doesNotMatch(seatSnap.contentBg, /radial-gradient\(/, `${tag}: Direction B drops radial-gradient vignette`)
             assert.doesNotMatch(seatSnap.contentBg, /(?:^|,\s*)linear-gradient\(90deg,/, `${tag}: Direction B drops 90deg corridor`)
@@ -2203,6 +2205,7 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
       { label: '900px collapsed', viewport: 900, collapsed: true, userWidth: null, endReserve: 0 },
       { label: '900px collapsed docked', viewport: 900, collapsed: true, userWidth: null, endReserve: 296 },
       { label: '1040px expanded', viewport: 1040, collapsed: false, userWidth: '1104px', endReserve: 0 },
+      { label: '1048px expanded userW=872', viewport: 1048, collapsed: false, userWidth: '872px', endReserve: 0 },
       { label: '1040px collapsed', viewport: 1040, collapsed: true, userWidth: null, endReserve: 0 },
       { label: '1040px collapsed docked=240', viewport: 1040, collapsed: true, userWidth: '680px', endReserve: 240 },
       { label: '1040px collapsed docked=296', viewport: 1040, collapsed: true, userWidth: '680px', endReserve: 296 },
@@ -2249,6 +2252,18 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
       }
       if (m.rhWidth > 0) {
         assert.ok(Math.abs((m.rhLeft - m.trRight) - 24) <= 0.5, `P2 (${nc.label}): visible right handle sits 24px outside text (got ${(m.rhLeft - m.trRight).toFixed(1)})`)
+      }
+      if (nc.label === '1048px expanded userW=872') {
+        assert.equal(m.inset, 252, `P2 (${nc.label}): inset=252px`)
+        assert.equal(m.trWidth, 640, `P2 (${nc.label}): userW=872 clamps cleanly to cw=640px`)
+        assert.equal(m.trLeft, 330, `P2 (${nc.label}): colL=330px`)
+        assert.equal(m.trRight, 970, `P2 (${nc.label}): colR=970px`)
+        assert.equal(m.lhLeft, 296, `P2 (${nc.label}): left handle left=296px`)
+        assert.equal(m.lhRight, 306, `P2 (${nc.label}): left handle right=306px (24px outside colL=330)`)
+        assert.equal(m.rhLeft, 994, `P2 (${nc.label}): right handle left=994px (24px outside colR=970, not 868px!)`)
+        assert.equal(m.rhRight, 1004, `P2 (${nc.label}): right handle right=1004px`)
+        assert.equal(m.lhWidth, 10, `P2 (${nc.label}): left handle width=10px`)
+        assert.equal(m.rhWidth, 10, `P2 (${nc.label}): right handle width=10px`)
       }
     }
 

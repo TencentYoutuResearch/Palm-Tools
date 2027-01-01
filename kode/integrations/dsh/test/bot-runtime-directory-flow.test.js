@@ -565,3 +565,128 @@ test('Feat-BotHome UI: BotConnectorEditor workspace prefers existing -> bot.work
     '/work/fallback',
   )
 })
+
+test('BotSessionSettingsView keeps settings mounted across partial:true main_session_id:null roster snapshots', () => {
+  const fullBot = { id: 'bot-1', name: '小奏', avatar: 'gallery/kanade', backend_key: 'codex', main_session_id: 'sess-1', permission_ceiling: 'default', sessions: [{ id: 'sess-1', title: 'Main' }] }
+  let currentData = {
+    root: '/tmp/bots',
+    bots: [fullBot],
+    agents: [{ backend_key: 'codex', name: 'Codex', profile_id: 'codex' }],
+    workspaces: [],
+  }
+  const effectDeps = new Map()
+  let effectCursor = 0
+  const harness = createHarness({
+    useEffect: (fn, deps) => {
+      const idx = effectCursor++
+      const prev = effectDeps.get(idx)
+      const changed = !prev || !deps || deps.length !== prev.length || deps.some((d, i) => !Object.is(d, prev[i]))
+      if (changed) {
+        effectDeps.set(idx, deps)
+        fn()
+      }
+    },
+    avatarContext: { slots: null, get: () => undefined },
+    useBots: () => ({ data: currentData, error: '' }),
+  })
+  const render = (sessionId = 'sess-1') => {
+    effectCursor = 0
+    return harness.renderNode(harness.h(harness.scope.BotSessionSettingsView, { sessionId }))
+  }
+  // Render 1: full authoritative roster -> mounts BotSettingsPage and switch to appearance tab
+  let tree = render('sess-1')
+  assert.ok(tree, 'renders settings view for matched partner session')
+  const appearanceBtn = findAll(tree, n => n.type === 'button' && n.children?.includes?.('外观'))[0]
+  assert.ok(appearanceBtn, 'settings nav includes 外观 tab')
+  appearanceBtn.props.onClick()
+  tree = render('sess-1')
+  assert.equal(findAll(tree, n => n.type === 'BotAppearanceInline').length, 1, 'appearance tab is active')
+
+  // Render 2: cold/partial save response with main_session_id: null -> must NOT return null or reset active tab
+  currentData = {
+    root: '/tmp/bots',
+    partial: true,
+    bots: [{ ...fullBot, main_session_id: null, avatar: 'gallery/violet', sessions: [] }],
+    agents: [{ backend_key: 'codex', name: 'Codex', profile_id: 'codex' }],
+    workspaces: [],
+  }
+  const partialTree = render('sess-1')
+  assert.ok(partialTree, 'BotSessionSettingsView must not unmount on partial:true main_session_id:null')
+  const inline = findAll(partialTree, n => n.type === 'BotAppearanceInline')[0]
+  assert.ok(inline, 'active appearance tab remains mounted without state reset')
+  assert.equal(inline.props.bot.main_session_id, 'sess-1', 'preserves main_session_id from lastPartnerBot during partial snapshot')
+  assert.equal(inline.props.bot.avatar, 'gallery/violet', 'merges freshly saved fields from partial bot row')
+
+  // Render 3: switching to an unrelated session clears sticky cache
+  const otherTree = render('sess-other')
+  assert.equal(otherTree, null, 'different sessionId does not reuse previous session sticky bot')
+})
+
+test('BotAppearanceInline optimistically updates botsSnapshot & session avatar hint and rolls back cleanly on failure', async () => {
+  const inlineSlice = slice('  function BotAppearanceInline(', '  /** 资料卡横幅:')
+  const bot = { id: 'bot-1', name: '小奏', avatar: 'gallery/kanade', main_session_id: 'sess-1', agent_type: 'codex' }
+  const published = []
+  const hints = []
+  let activeHint = { avatarId: 'gallery/kanade', partnerMain: true, botId: 'bot-1', source: 'bot' }
+  const scope = {
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useRef: v => ({ current: v }),
+    useAvatarLibrary: () => ({
+      loaded: true,
+      avatars: [
+        { id: 'gallery/kanade', name: '小奏', url: '/a.png', background: '/a-bg.png' },
+        { id: 'gallery/violet', name: '薇尔莉特', url: '/b.png', background: '/b-bg.png' },
+      ],
+    }),
+    useBackgroundPreference: () => ['still', () => {}],
+    botProfile: d => ({ type: d.agent_type || 'codex', avatar: null }),
+    botArtwork: (lib, d) => lib.avatars.find(a => a.id === d.avatar) ?? null,
+    localArtworkUrl: u => u ?? null,
+    kodeT: s => s,
+    AgentAvatar: 'AgentAvatar',
+    SettingsTag: 'SettingsTag',
+    BackgroundVideo: 'BackgroundVideo',
+    Button: 'Button',
+    Failure: 'Failure',
+    IconPlusOutlineRegular: 'IconPlusOutlineRegular',
+    transport: { current: 'local' },
+    botsSnapshot: { data: { bots: [{ ...bot }] }, error: '' },
+    publishBots: next => { scope.botsSnapshot.data = next.data; published.push(next.data.bots[0].avatar) },
+    peekSessionAvatarHint: () => activeHint,
+    setSessionAvatarHint: (host, sid, id, meta) => {
+      activeHint = { avatarId: id, ...meta }
+      hints.push({ host, sid, id, meta })
+    },
+    clearSessionAvatarHint: () => { activeHint = null; hints.push({ cleared: true }) },
+  }
+  const keys = Object.keys(scope)
+  const BotAppearanceInline = new Function(...keys, `${inlineSlice}\nreturn BotAppearanceInline`)(...keys.map(k => scope[k]))
+
+  let rejectSave
+  const tree = BotAppearanceInline({
+    bot,
+    draft: { ...bot },
+    busy: false,
+    onChange: () => new Promise((_resolve, reject) => { rejectSave = reject }),
+  })
+  const violetBtn = findAll(tree, n => n.type === 'button' && textOf(n).includes('薇尔莉特'))[0]
+  assert.ok(violetBtn, 'avatar picker renders target avatar button')
+
+  // Clicking avatar updates botsSnapshot & setSessionAvatarHint synchronously BEFORE save settles
+  violetBtn.props.onClick()
+  assert.deepEqual(published, ['gallery/violet'], 'optimistically updates botsSnapshot immediately')
+  assert.equal(hints.length, 1)
+  assert.equal(hints[0].host, 'local')
+  assert.equal(hints[0].sid, 'sess-1')
+  assert.equal(hints[0].id, 'gallery/violet')
+  assert.equal(hints[0].meta.partnerMain, true)
+  assert.equal(hints[0].meta.botId, 'bot-1')
+
+  // Save failure rolls back both botsSnapshot and session avatar hint
+  rejectSave(new Error('save failed'))
+  await new Promise(r => setTimeout(r, 10))
+  assert.deepEqual(published, ['gallery/violet', 'gallery/kanade'], 'rolls back botsSnapshot on save failure')
+  assert.equal(hints.length, 2)
+  assert.equal(hints[1].id, 'gallery/kanade', 'rolls back session avatar hint on save failure')
+})

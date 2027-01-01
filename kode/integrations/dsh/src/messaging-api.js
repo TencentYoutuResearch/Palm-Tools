@@ -241,6 +241,24 @@ function hasQueuedMessages(agent, item) {
   return ['inbox', 'kodeInbox'].some(key => Object.values(values?.[key] ?? {}).some(queue => Array.isArray(queue) && queue.length > 0))
 }
 
+function queuedInputsOf(agent, rt) {
+  if (Array.isArray(rt?.queued_inputs) && rt.queued_inputs.length > 0) return rt.queued_inputs
+  const queued = []
+  if (Array.isArray(agent?.inbox?.nextTurn)) queued.push(...agent.inbox.nextTurn)
+  if (Array.isArray(agent?.inbox?.nextStep)) queued.push(...agent.inbox.nextStep)
+  if (queued.length > 0) return queued.map((row, idx) => ({ id: row?.id ?? `queued-${idx}` }))
+  return []
+}
+
+function queueStalledOf(agent, rt) {
+  if (rt?.queue_stalled) return rt.queue_stalled
+  if (agent?.parked && agent?.stalled) {
+    const { since, attempts, error, retryAt } = agent.stalled
+    return { since, attempts, retry_at: retryAt ?? null, error: String(error ?? '').slice(0, 300) }
+  }
+  return undefined
+}
+
 function hasActiveQuestion(item) {
   const active = item?.projections?.values?.userQuestions?.questions?.active
   return Array.isArray(active) && active.some(question => question?.state && question.state !== 'answered' && question.state !== 'cancelled')
@@ -333,16 +351,22 @@ export function sessionTreeLinks(value, context = {}) {
       const agent = context.agents?.get?.(child)
       const hasContext = Boolean(item || agent || rt)
       let status
+      let queuedInputs = []
+      let queueStalled
       if (hasContext) {
-        const waiting = Boolean(rt?.attention || rt?.status === 'waiting' || hasActiveQuestion(item))
-        const running = Boolean(
+        queuedInputs = queuedInputsOf(agent, rt)
+        queueStalled = queueStalledOf(agent, rt)
+        const hasQueued = queuedInputs.length > 0 || hasQueuedMessages(agent, item)
+        const activelyRunning = Boolean(
           agent?.status === 'running'
           || item?.running === true
-          || hasQueuedMessages(agent, item)
           || rt?.status === 'busy'
           || rt?.status === 'starting'
         )
-        status = waiting ? 'waiting' : running ? 'busy' : (rt?.status === 'failed' || rt?.status === 'error') ? 'failed' : 'idle'
+        const waiting = Boolean(rt?.attention || rt?.status === 'waiting' || hasActiveQuestion(item))
+        const failed = Boolean(rt?.status === 'failed' || rt?.status === 'error' || (queueStalled && !activelyRunning))
+        const running = Boolean(activelyRunning || (hasQueued && !queueStalled))
+        status = waiting ? 'waiting' : failed ? 'failed' : running ? 'busy' : 'idle'
       }
       const liveTitle = item?.projections?.values?.title || rt?.title
       return {
@@ -353,6 +377,8 @@ export function sessionTreeLinks(value, context = {}) {
         ...sessionPresentation(context, child, item, agent, rt, row),
         created: row.created,
         ...(status ? { status } : {}),
+        ...(queuedInputs.length > 0 ? { queued_inputs: queuedInputs } : {}),
+        ...(queueStalled ? { queue_stalled: queueStalled } : {}),
         ...(Number.isFinite(item?.updatedAt) ? { updated_at: item.updatedAt } : {}),
         // Shared child-session view, projected by the bridge from the durable
         // runtime log. `created` is only the link time, never a start time.

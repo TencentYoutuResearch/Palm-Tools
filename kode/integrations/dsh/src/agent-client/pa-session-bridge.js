@@ -11,6 +11,41 @@
     }, [Boolean(active)])
   }
 
+  function usePaGlassBackdrop(active, posterUrl, videoUrl) {
+    const panelRef = useRef(null)
+    const controllerRef = useRef(null)
+    const posterRef = useRef(posterUrl)
+    posterRef.current = posterUrl
+    const enabled = Boolean(active)
+    useEffect(() => {
+      const root = panelRef.current
+      if (!root || !enabled || typeof glassBackdrop === 'undefined' || !glassBackdrop) return undefined
+      const controller = glassBackdrop.createController({ root })
+      controllerRef.current = controller
+      controller.installObservers(() => ({
+        video: root.querySelector?.('.kode-pa-scene-video video') ?? null,
+        posterUrl: posterRef.current,
+      }))
+      return () => {
+        if (controllerRef.current === controller) controllerRef.current = null
+        controller.dispose()
+      }
+    }, [enabled])
+    useEffect(() => {
+      const root = panelRef.current
+      const controller = controllerRef.current
+      if (!root || !enabled || !controller) return
+      const videoEl = root.querySelector?.('.kode-pa-scene-video video') ?? null
+      void controller.capture({ video: videoEl, posterUrl })
+    }, [enabled, posterUrl, videoUrl])
+    const onVideoTiming = useCallback(stage => {
+      if (stage !== 'loadeddata' || !controllerRef.current) return
+      const videoEl = panelRef.current?.querySelector?.('.kode-pa-scene-video video') ?? null
+      void controllerRef.current.capture({ video: videoEl, posterUrl: posterRef.current })
+    }, [])
+    return { panelRef, onVideoTiming }
+  }
+
   function paDeviceDisplayName(device) {
     const uuid = /^(?:urn:uuid:)?\{?(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\}?$/i
     for (const value of [device.device_name, device.name, device.label, device.hostname]) {
