@@ -299,7 +299,8 @@ for (const outcome of ['accepted', 'rejected', 'uncertain']) test(`Codex steerin
     while (!adapter.canSteer(agent.id) && Date.now() < readyBy) await new Promise(resolve => setTimeout(resolve, 10))
     assert.ok(adapter.canSteer(agent.id))
     const input = message('steering-input', 'Focus on the new task')
-    agent.followup(input)
+    agent.followup({ ...input, source: { kind: 'user' } })
+    assert.equal(agent.canSteerRelay(), false)
     const controller = { updateQueue() { throw new Error('Native transfer must not use remove-before-steer') } }
     const restore = installQueueSteering(h.ctx, controller)
     try { await controller.updateQueue({ sessionId: agent.id, itemId: input.id, action: { kind: 'steer' } }) }
@@ -346,6 +347,15 @@ test('a relay steers the active Codex turn, unless a human interaction is pendin
     adapter.steer = steer
     pending = []
     assert.equal(agent.canSteerRelay(), true)
+    const queued = { ...message('queued', 'Queued user input'), source: { kind: 'user' } }
+    agent.followup(queued)
+    assert.equal(agent.canSteerRelay(), false)
+    agent.steer(relay('after-user'))
+    await agent.steeringTask
+    assert.deepEqual(agent.inbox.nextTurn.map(row => row.id), ['deferred', 'queued', 'after-user'])
+    agent.inbox.remove(queued.id)
+    agent.inbox.remove('after-user')
+    assert.equal(agent.canSteerRelay(), true)
     agent.steer(relay('urgent'))
     await agent.whenIdle()
     const rows = (await readFile(wire, 'utf8')).trim().split('\n').map(JSON.parse)
@@ -362,6 +372,15 @@ for (const type of ['claude', 'cursor', 'codebuddy']) for (const extension of [t
   const root = await mkdtemp(join(tmpdir(), 'kode-acp-factory-')), wire = join(root, 'wire.jsonl')
   const h = await host({ closeSession: async () => {} }, true)
   const profiles = await new AgentProfiles(join(root, 'profiles.json')).open([{ id: 'fixture', name: 'Fixture', type, executable: process.execPath, args: [fileURLToPath(new URL('./fixture-acp-server.js', import.meta.url))], env: { KODE_ACP_FIXTURE_LOG: wire, KODE_ACP_STEERING: extension ? '1' : '0' } }])
+  if (!extension) {
+    Object.assign(h.ctx.tools, {
+      getAll: undefined,
+      schemas: () => [{ name: 'wait_for_abort', parameters: { type: 'object' } }],
+      execute: ({ signal }) => new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      }),
+    })
+  }
   // Exercise each real binding and adapter route without invoking an installed CLI.
   const adapter = new AgentRuntimeAdapter(h.ctx, profiles, { recordNative() {}, resolveProfile: async profile => ({ ...profile, type: 'custom' }) })
   Object.assign(h.ctx.kodeAgents, { profiles, adapter, recordBinding() {} })
@@ -373,20 +392,39 @@ for (const type of ['claude', 'cursor', 'codebuddy']) for (const extension of [t
     const runtime = adapter.live.get(agent.id)
     assert.ok(runtime?.active?.ready)
     runtime.profile.type = type
+    const interruptedTool = extension ? undefined : assert.rejects(
+      runtime.handlers.tool({ turnId: runtime.active.turnId, callId: 'host-tool', tool: 'wait_for_abort', arguments: {} }, runtime.active.promptSignal),
+      /ACP prompt interrupted by new input/,
+    )
     const input = message('steered', 'New requirement $fixture')
     agent.followup(input)
     const controller = { updateQueue() { throw new Error('Unexpected upstream transfer') } }
     const dispose = installQueueSteering(h.ctx, controller)
     try { await controller.updateQueue({ sessionId: agent.id, itemId: input.id, action: { kind: 'steer' } }) }
     finally { dispose() }
+    if (interruptedTool) {
+      await interruptedTool
+      const events = h.stored.get(agent.id).events
+      const hostCallId = events.find(row => row.type === 'tool/call' && row.data.name === 'wait_for_abort').data.callId
+      assert.equal(runtime.nativeCalls.has(hostCallId), false)
+      assert.equal(events.filter(row => row.type === 'tool/result' && row.data.message.toolCallId === hostCallId).length, 1)
+      assert.equal(events.some(row => row.type === 'turn/end'), false)
+    }
     await Promise.race([agent.whenIdle(), new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error('ACP steering timed out')), 5000); timer.unref() })])
     const events = h.stored.get(agent.id).events
     assert.equal(events.filter(row => row.type === 'user/message' && row.data.id === input.id).length, 1)
     assert.equal(events.at(-1).data.reason.kind, 'completed')
     if (!extension) {
-      assert.equal(events.filter(row => row.type === 'tool/call').length, 1, 'late updates cannot reopen the cancelled tool')
-      assert.equal(events.filter(row => row.type === 'tool/result').length, 1)
-      assert.equal(events.find(row => row.type === 'tool/result').data.message.isError, true)
+      const calls = events.filter(row => row.type === 'tool/call')
+      assert.equal(calls.length, 2, 'late updates cannot reopen the cancelled tool')
+      const hostCallId = calls.find(row => row.data.name === 'wait_for_abort').data.callId
+      const results = events.filter(row => row.type === 'tool/result')
+      assert.equal(results.length, 2)
+      const hostResults = results.filter(row => row.data.message.toolCallId === hostCallId)
+      assert.equal(hostResults.length, 1)
+      assert.match(hostResults[0].data.message.content[0].text, /Native operation interrupted/)
+      assert.ok(results.every(row => row.data.message.isError))
+      assert.equal(runtime.nativeCalls.size, 0)
     }
     assert.equal(agent.inbox.nextTurn.length + agent.inbox.nextStep.length, 0)
     const inbox = h.ctx.sessionProjections.stateOf(agent.session, 'inbox')

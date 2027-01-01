@@ -752,14 +752,22 @@ export class AgentRuntimeAdapter {
             calls.set(key, observed)
           }
         }
-        const result = await executeNativeTool(agent.ctx.tools, { callId, name: request.tool, arguments: request.arguments, agent, signal })
-        signal.throwIfAborted()
-        const attachments = agent.ctx.get?.('attachments') ?? this.ctx.get?.('attachments')
-        const contentItems = await nativeToolContent(result.content, attachments, signal)
-        rememberToolHits(runtime.autoRecallSeen, request.tool, result)
-        this.logResult(agent, callId, result.content, result.isError)
-        nativeCalls.delete(callId)
-        return { success: !result.isError, contentItems }
+        try {
+          const result = await executeNativeTool(agent.ctx.tools, { callId, name: request.tool, arguments: request.arguments, agent, signal })
+          signal.throwIfAborted()
+          const attachments = agent.ctx.get?.('attachments') ?? this.ctx.get?.('attachments')
+          const contentItems = await nativeToolContent(result.content, attachments, signal)
+          rememberToolHits(runtime.autoRecallSeen, request.tool, result)
+          this.logResult(agent, callId, result.content, result.isError)
+          nativeCalls.delete(callId)
+          return { success: !result.isError, contentItems }
+        } catch (error) {
+          if (signal.aborted && nativeCalls.has(callId)) {
+            this.logResult(agent, callId, [{ type: 'text', text: 'Native operation interrupted; its outcome may be uncertain. Inspect the workspace before retrying.' }], true)
+            nativeCalls.delete(callId)
+          }
+          throw error
+        }
       },
       approve: async (method, request, signal) => {
         const callId = callIdentity(request.turnId, request.itemId)
