@@ -1737,6 +1737,19 @@ html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] div[data-men
   border:0;
   box-shadow:none;
 }
+/* Preserve .kode-pa-composer-shell keyboard focus ring (WCAG 2.4.7) layered over snapshot glass elevation. */
+html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-composer-shell:focus-within,
+html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell:focus-within,
+html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell:focus-within{
+  border-color:rgba(65,118,230,.46);
+  box-shadow:var(--pa-composer-focus,0 4px 18px rgba(65,118,230,.10),0 0 0 1.5px rgba(65,118,230,.34)),0 10px 28px rgba(15,23,42,.12),var(--kode-float-highlight);
+}
+html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-composer-shell:focus-within,
+html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell:focus-within,
+html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell:focus-within{
+  border-color:rgba(122,170,255,.52);
+  box-shadow:var(--pa-composer-focus,0 6px 22px rgba(0,0,0,.40),0 0 0 1.5px rgba(122,170,255,.38)),0 12px 32px rgba(0,0,0,.42),var(--kode-float-highlight);
+}
 /* Preserve .kode-subagents-pill active state border-color: transparent so outer aura rim shines unimpeded in snapshot mode. */
 html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-subagents-pill:is([data-pill-state=running],[data-pill-state=awaiting],[data-pill-state=done],[data-pill-state=failed]){
   border-color:transparent;

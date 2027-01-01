@@ -340,7 +340,7 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
               <div id="pa-sys" class="kode-pa-sys-capsule">PA Sys</div>
               <div id="pa-msg-actions" class="kode-pa-msg-actions">PA Actions</div>
               <div id="pa-queue" class="kode-pa-queue-dock">Queue</div>
-              <div id="pa-composer" class="kode-pa-composer-shell"><button id="pa-add" class="kode-pa-add">+</button></div>
+              <div id="pa-composer" class="kode-pa-composer-shell"><textarea id="pa-textarea" class="kode-pa-textarea" aria-label="PA input"></textarea><button id="pa-add" class="kode-pa-add">+</button></div>
             </div>
           </div>
           <div id="sa-panel-wrap">
@@ -515,6 +515,22 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
       }
       assert.ok(parseCssColor(st.newSession.bg).a > 0 && parseCssColor(st.newSession.bg).a < 0.7, `${theme}: + 新会话 uses L2 translucent surface (got ${st.newSession.bg})`)
 
+      // PA scene composer shell retains visible keyboard focus ring (:focus-within, WCAG 2.4.7) layered over glass shadow
+      const paFocusStatic = await ev(`(() => {
+        const ta = document.getElementById('pa-textarea');
+        const shell = document.getElementById('pa-composer');
+        ta.blur();
+        for (const a of document.getAnimations()) { try { a.finish(); } catch {} }
+        const unfocused = getComputedStyle(shell).boxShadow;
+        ta.focus();
+        for (const a of document.getAnimations()) { try { a.finish(); } catch {} }
+        const focused = getComputedStyle(shell).boxShadow;
+        ta.blur();
+        return { unfocused, focused };
+      })()`)
+      assert.notEqual(paFocusStatic.focused, paFocusStatic.unfocused, `${theme} static: PA composer shell box-shadow changes on :focus-within`)
+      assert.match(paFocusStatic.focused, /0px 0px 0px 1\.5px/, `${theme} static: PA composer shell preserves 1.5px visible focus ring (got ${paFocusStatic.focused})`)
+
       // Settings 4-tier glass ladder + L3 exemptions
       await ev(`document.getElementById('settings-layer').classList.add('is-shown')`)
       await new Promise(r => setTimeout(r, 40))
@@ -565,7 +581,7 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
         pm.appendChild(mat);
         document.body.appendChild(pm);
       })()`)
-      await new Promise(r => setTimeout(r, 80))
+      await ev('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
 
       const motionAudit = await ev(`(() => {
         const g = (id, pseudo) => {
@@ -621,6 +637,24 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
         assert.equal(motionAudit[k].blur, 'none', `${theme} motion snapshot: ${k} uses 0% GPU backdrop-filter`)
       }
       assert.match(motionAudit.dynamicPortalMat.pos, /-\d+px -\d+px/, `${theme} motion snapshot: dynamically mounted portal menu gets synced --kode-gp-x / --kode-gp-y via portalObserver`)
+
+      // PA composer shell retains visible keyboard focus ring (:focus-within) in BOTH motion snapshot AND motion fallback modes
+      const paFocusMotion = await ev(`(() => {
+        const ta = document.getElementById('pa-textarea');
+        const shell = document.getElementById('pa-composer');
+        ta.focus();
+        for (const a of document.getAnimations()) { try { a.finish(); } catch {} }
+        const snapFocused = getComputedStyle(shell).boxShadow;
+        const prevGlass = document.body.getAttribute('data-kode-scene-glass');
+        document.body.removeAttribute('data-kode-scene-glass');
+        for (const a of document.getAnimations()) { try { a.finish(); } catch {} }
+        const fallbackFocused = getComputedStyle(shell).boxShadow;
+        if (prevGlass !== null) document.body.setAttribute('data-kode-scene-glass', prevGlass);
+        ta.blur();
+        return { snapFocused, fallbackFocused };
+      })()`)
+      assert.match(paFocusMotion.snapFocused, /0px 0px 0px 1\.5px/, `${theme} motion snapshot: PA composer shell preserves 1.5px focus ring (got ${paFocusMotion.snapFocused})`)
+      assert.match(paFocusMotion.fallbackFocused, /0px 0px 0px 1\.5px/, `${theme} motion fallback: PA composer shell preserves 1.5px focus ring (got ${paFocusMotion.fallbackFocused})`)
     }
 
     // 3. A11y fallback: prefers-reduced-transparency & prefers-contrast: more strip all snapshot layers and enforce solid opaque surfaces

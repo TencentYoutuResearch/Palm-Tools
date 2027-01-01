@@ -2151,6 +2151,14 @@
     border-color: var(--kode-float-border, rgba(255, 255, 255, 0.16));
     box-shadow: 0 14px 38px rgba(0, 0, 0, 0.42), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.22));
   }
+  .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell:focus-within {
+    border-color: rgba(65, 118, 230, 0.46);
+    box-shadow: var(--pa-composer-focus, 0 4px 18px rgba(65, 118, 230, 0.10), 0 0 0 1.5px rgba(65, 118, 230, 0.34)), 0 12px 32px rgba(15, 23, 42, 0.10), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.94));
+  }
+  body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell:focus-within {
+    border-color: rgba(122, 170, 255, 0.52);
+    box-shadow: var(--pa-composer-focus, 0 6px 22px rgba(0, 0, 0, 0.40), 0 0 0 1.5px rgba(122, 170, 255, 0.38)), 0 14px 38px rgba(0, 0, 0, 0.42), var(--kode-float-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.22));
+  }
   .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell,
   body[data-kode-scene-motion] .kode-pa-composer-shell {
     background: var(--kode-float-composer-motion-bg, rgba(255, 255, 255, 0.92));
