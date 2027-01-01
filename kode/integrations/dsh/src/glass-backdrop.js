@@ -1,9 +1,9 @@
 // A+B Pre-blurred Static Poster Slice controller for dynamic video wallpapers.
 // - One-shot 1/4-resolution (longest edge <= 900px) offscreen Canvas pre-blur (0% per-frame GPU blur, zero rAF capture loop).
-// - Publishes --kode-glass-blurred-poster, --kode-gp-vw, --kode-gp-vh on body so fixed-anchor chrome (sidebar at x=8px,
-//   topbar left island at --kode-float-topbar-left) anchors purely in CSS and stays stationary during sidebar drag/collapse.
-// - Syncs local --kode-gp-x / --kode-gp-y ONLY for dynamic-rect panels (composer, session panel, topbar right island)
-//   on mount / ResizeObserver / panel open-close (never on message scroll).
+// - Publishes --kode-glass-blurred-poster, --kode-gp-vw, --kode-gp-vh on body and syncs local --kode-gp-x / --kode-gp-y
+//   ONLY for overlapping floating surfaces (session panel, menus, trays, popovers, drawers, modals, subagents dock)
+//   on mount / ResizeObserver / panel open-close (never on message scroll). Fixed chrome (sidebar, topbar islands,
+//   bottom composers) uses pure transparent zero-blur tint and never requests snapshot slices.
 // - Strictly revokes ObjectURLs on replacement, stale async completion, and dispose; falls back cleanly on tainted CORS canvas.
 export function createGlassBackdrop(env = {}) {
   const DEFAULT_BLUR_PX = 8
@@ -13,14 +13,10 @@ export function createGlassBackdrop(env = {}) {
   const MAX_CANVAS_LONGEST_EDGE = 900
 
   // Dynamic-rect L1 Overlap floating surfaces that need per-element --kode-gp-x / --kode-gp-y
-  // (sidebar & topbar left island anchor purely in CSS).
+  // (pure-transparent fixed chrome — sidebar, topbar islands, bottom composers — intentionally excluded).
   const DYNAMIC_PANEL_SELECTORS = [
-    '[data-composer-seat] [data-composer-card]',
-    '.kode-remote-composer-card',
-    '.kode-pa-composer-shell',
     'aside[data-session-panel]',
     '[data-chat-aside] [data-session-panel]',
-    '.kode-pg-tools',
     '.kode-pg-tools-tray[data-tray-mode="all"][data-tray-open="true"]',
     '.kode-pg-utilities-group[data-utilities-folded="true"][data-utilities-open="true"]',
     'div[data-menu-material]',

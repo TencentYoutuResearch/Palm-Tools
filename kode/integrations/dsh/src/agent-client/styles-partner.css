@@ -8,12 +8,12 @@
   --kode-float-radius-row:10px;
   --kode-float-blur:blur(26px) saturate(180%);
   --kode-float-card-blur:blur(28px) saturate(190%);
-  --kode-float-island-bg:rgba(255,255,255,.64);
+  --kode-float-island-bg:rgba(255,255,255,.44);
   --kode-float-card-bg:rgba(255,255,255,.58);
   --kode-float-card-motion-bg:rgba(255,255,255,.92);
-  --kode-float-composer-motion-bg:rgba(255,255,255,.92);
+  --kode-float-composer-motion-bg:rgba(255,255,255,.48);
   --kode-float-panel-motion-bg:rgba(255,255,255,.95);
-  --kode-float-sidebar-motion-bg:rgba(255,255,255,.92);
+  --kode-float-sidebar-motion-bg:rgba(255,255,255,.40);
   --kode-glass-slice-tint:rgba(255,255,255,.56);
   --kode-modal-mask:rgba(15,23,42,.28);
   --kode-modal-panel:rgba(250,252,255,.84);
@@ -31,12 +31,12 @@
   --kode-float-card-shadow:0 14px 36px rgba(15,23,42,.12),0 2px 6px rgba(15,23,42,.06),var(--kode-float-highlight);
 }
 body[data-ds-dark-theme]{
-  --kode-float-island-bg:rgba(20,24,35,.60);
+  --kode-float-island-bg:rgba(11,15,26,.36);
   --kode-float-card-bg:rgba(20,24,36,.56);
   --kode-float-card-motion-bg:rgba(20,24,36,.90);
-  --kode-float-composer-motion-bg:rgba(20,24,36,.90);
+  --kode-float-composer-motion-bg:rgba(11,15,26,.40);
   --kode-float-panel-motion-bg:rgba(20,24,36,.93);
-  --kode-float-sidebar-motion-bg:rgba(20,24,36,.90);
+  --kode-float-sidebar-motion-bg:rgba(10,14,24,.34);
   --kode-glass-slice-tint:rgba(20,24,36,.64);
   --kode-modal-mask:rgba(4,8,18,.52);
   --kode-modal-panel:rgba(18,22,34,.80);
@@ -172,11 +172,12 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
   padding-top:var(--kode-pg-scroll-top,66px);
   scroll-padding-top:var(--kode-pg-scroll-pad-top,72px);
 }
-/* Static/plain scenes: re-project [data-conversation-content]'s own background onto a top-faded ::after veil (sibling of [data-conversation-scroll]) so scrolled text dissolves into the exact wallpaper without making [data-conversation-scroll] a backdrop root (preserving live backdrop-filter on .kode-bot-settings-topbar, .kode-goal-panel, and .kode-subagents-panel-head). */
-[data-phase][data-kode-topbar="partner"] [data-conversation-content]:not([data-kode-scene-motion]){
+/* Static/plain scenes: re-project [data-conversation-content]'s own background onto top 28px (::after) and bottom 32px (::before) faded veils (siblings of [data-conversation-scroll]) so scrolled text dissolves cleanly before transparent topbar/composer without making [data-conversation-scroll] or .viewArea a backdrop root (preserving live backdrop-filter on .kode-bot-settings-topbar, .kode-goal-panel, .kode-internal-message, .kode-relay, .kode-dispatch-receipt, .kode-permission-card, and .kode-subagents-panel). Excludes Hero. */
+[data-phase][data-kode-topbar="partner"] [data-conversation-content]:not([data-kode-scene-motion]):not([data-content-phase="hero"]),
+[data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):not([data-content-phase="hero"]):has([data-conversation-scroll] > [data-composer-seat]):not(:has([data-conversation-composer-overlay])):not(:has(.kode-bot-settings-view)){
   position:relative;
 }
-[data-phase][data-kode-topbar="partner"] [data-conversation-content]:not([data-kode-scene-motion])::after{
+[data-phase][data-kode-topbar="partner"] [data-conversation-content]:not([data-kode-scene-motion]):not([data-content-phase="hero"])::after{
   content:"";
   position:absolute;
   inset:0;
@@ -187,15 +188,32 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
   background-size:inherit;
   background-position:inherit;
   background-repeat:inherit;
-  -webkit-mask-image:linear-gradient(to bottom,#000 0px,#000 14px,rgba(0,0,0,.68) 40px,transparent var(--kode-pg-scroll-top,66px));
-  mask-image:linear-gradient(to bottom,#000 0px,#000 14px,rgba(0,0,0,.68) 40px,transparent var(--kode-pg-scroll-top,66px));
+  -webkit-mask-image:linear-gradient(to bottom,#000 0px,#000 calc(var(--kode-pg-scroll-top,66px) - 28px),rgba(0,0,0,.65) calc(var(--kode-pg-scroll-top,66px) - 14px),transparent var(--kode-pg-scroll-top,66px));
+  mask-image:linear-gradient(to bottom,#000 0px,#000 calc(var(--kode-pg-scroll-top,66px) - 28px),rgba(0,0,0,.65) calc(var(--kode-pg-scroll-top,66px) - 14px),transparent var(--kode-pg-scroll-top,66px));
 }
-/* Motion video scenes disable descendant backdrop-filter already, so masking [data-conversation-scroll] lets live <video> show cleanly to y=0 with zero prose bleed-through. */
-[data-phase][data-kode-topbar="partner"] [data-conversation-content][data-kode-scene-motion] [data-conversation-scroll]{
-  -webkit-mask-image:linear-gradient(to bottom,transparent 0px,transparent 14px,rgba(0,0,0,.32) 40px,#000 var(--kode-pg-scroll-top,66px));
-  mask-image:linear-gradient(to bottom,transparent 0px,transparent 14px,rgba(0,0,0,.32) 40px,#000 var(--kode-pg-scroll-top,66px));
+[data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):not([data-content-phase="hero"]):has([data-conversation-scroll] > [data-composer-seat]):not(:has([data-conversation-composer-overlay])):not(:has(.kode-bot-settings-view)) [data-conversation-scroll]{
+  z-index:auto;
 }
-/* Cindy-style bottom 32px transcript fade on .viewArea under [data-kode-scene-motion]: dissolves scrolled prose right before sticky [data-composer-seat] without ever masking the composer itself, tracking multiline --dsh-composer-height live. */
+[data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):not([data-content-phase="hero"]):has([data-conversation-scroll] > [data-composer-seat]):not(:has([data-conversation-composer-overlay])):not(:has(.kode-bot-settings-view))::before{
+  content:"";
+  position:absolute;
+  inset:0;
+  z-index:7;
+  pointer-events:none;
+  background-color:inherit;
+  background-image:inherit;
+  background-size:inherit;
+  background-position:inherit;
+  background-repeat:inherit;
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0%,transparent calc(100% - var(--dsh-composer-height,140px) - 6px),rgba(0,0,0,.80) calc(100% - var(--dsh-composer-height,140px) + 6px),#000 calc(100% - var(--dsh-composer-height,140px) + 26px),#000 100%);
+  mask-image:linear-gradient(to bottom,transparent 0%,transparent calc(100% - var(--dsh-composer-height,140px) - 6px),rgba(0,0,0,.80) calc(100% - var(--dsh-composer-height,140px) + 6px),#000 calc(100% - var(--dsh-composer-height,140px) + 26px),#000 100%);
+}
+/* Motion video scenes disable descendant backdrop-filter already, so masking [data-conversation-scroll] lets live <video> show cleanly to y=0 with matching 28px top fade and zero prose bleed-through. Excludes Hero. */
+[data-phase][data-kode-topbar="partner"] [data-conversation-content][data-kode-scene-motion]:not([data-content-phase="hero"]) [data-conversation-scroll]{
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0px,transparent calc(var(--kode-pg-scroll-top,66px) - 28px),rgba(0,0,0,.35) calc(var(--kode-pg-scroll-top,66px) - 14px),#000 var(--kode-pg-scroll-top,66px));
+  mask-image:linear-gradient(to bottom,transparent 0px,transparent calc(var(--kode-pg-scroll-top,66px) - 28px),rgba(0,0,0,.35) calc(var(--kode-pg-scroll-top,66px) - 14px),#000 var(--kode-pg-scroll-top,66px));
+}
+/* Cindy-style bottom 32px transcript fade on .viewArea for motion video wallpapers (where descendant backdrop-filter is already disabled): dissolves scrolled prose right before sticky [data-composer-seat] without ever masking the composer itself, settings view, or Hero, tracking multiline --dsh-composer-height live. */
 @keyframes kode-viewarea-bottom-mask-scroll{
   from{
     -webkit-mask-position:0 calc(-1 * var(--kode-pg-scroll-top,0px));
@@ -207,9 +225,9 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
   }
 }
 @supports (animation-timeline:scroll()){
-  [data-conversation-content][data-kode-scene-motion] [data-conversation-scroll]:not(:has([data-conversation-composer-overlay])) :is([class$="_viewArea"],.viewArea){
-    -webkit-mask-image:linear-gradient(to bottom,#000 0%,#000 calc(100% - var(--dsh-composer-height,140px)),transparent calc(100% - var(--dsh-composer-height,140px) + 32px),transparent 100%);
-    mask-image:linear-gradient(to bottom,#000 0%,#000 calc(100% - var(--dsh-composer-height,140px)),transparent calc(100% - var(--dsh-composer-height,140px) + 32px),transparent 100%);
+  [data-conversation-content][data-kode-scene][data-kode-scene-motion]:not([data-content-phase="hero"]) [data-conversation-scroll]:has(> [data-composer-seat]):not(:has([data-conversation-composer-overlay])):not(:has(.kode-bot-settings-view)) :is([class$="_viewArea"],.viewArea){
+    -webkit-mask-image:linear-gradient(to bottom,#000 0%,#000 calc(100% - var(--dsh-composer-height,140px) - 20px),transparent calc(100% - var(--dsh-composer-height,140px) + 12px),transparent 100%);
+    mask-image:linear-gradient(to bottom,#000 0%,#000 calc(100% - var(--dsh-composer-height,140px) - 20px),transparent calc(100% - var(--dsh-composer-height,140px) + 12px),transparent 100%);
     -webkit-mask-repeat:no-repeat;
     mask-repeat:no-repeat;
     -webkit-mask-size:100% var(--dsh-conversation-viewport-height,100%);
@@ -267,12 +285,12 @@ html[data-kode-platform=macos] .kode-pg-drag-spacer{
   height:40px;
   border-radius:var(--kode-float-radius-island,999px);
   corner-shape:round;
-  background:var(--kode-float-island-bg,rgba(255,255,255,.64));
-  backdrop-filter:var(--kode-float-blur,blur(26px) saturate(180%));
-  -webkit-backdrop-filter:var(--kode-float-blur,blur(26px) saturate(180%));
-  border:1px solid var(--kode-float-border,rgba(15,23,42,.10));
-  box-shadow:var(--kode-float-shadow,0 10px 28px rgba(15,23,42,.10),0 1px 3px rgba(15,23,42,.05),inset 0 1px 0 rgba(255,255,255,.94),inset 0 -1px 0 rgba(15,23,42,.04));
-  color:var(--dsw-alias-label-primary,#141923);
+  background:var(--kode-float-island-bg,rgba(255,255,255,.44));
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+  border:1px solid var(--kode-float-border,rgba(15,23,42,.11));
+  box-shadow:0 8px 20px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,.80);
+  color:#0b1220;
   transition:background-color 200ms ease,border-color 200ms ease,box-shadow 200ms ease;
 }
 .kode-pg-island button,
@@ -282,9 +300,9 @@ html[data-kode-platform=macos] .kode-pg-drag-spacer{
   -webkit-app-region:no-drag;
 }
 body[data-ds-dark-theme] .kode-pg-island{
-  background:var(--kode-float-island-bg,rgba(20,24,35,.60));
-  border-color:var(--kode-float-border,rgba(255,255,255,.16));
-  box-shadow:var(--kode-float-shadow,0 10px 28px rgba(0,0,0,.40),0 1px 2px rgba(0,0,0,.24),inset 0 1px 0 rgba(255,255,255,.22),inset 0 -1px 0 rgba(0,0,0,.22));
+  background:var(--kode-float-island-bg,rgba(11,15,26,.36));
+  border-color:var(--kode-float-border,rgba(255,255,255,.17));
+  box-shadow:0 8px 22px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.18);
   color:var(--dsw-alias-label-primary,#eef2fa);
 }
 .kode-pg-left{
@@ -443,7 +461,7 @@ body[data-ds-dark-theme] .kode-pg-bar .kode-pg-identity .kode-parent-crumb:hover
   flex:none;
 }
 .kode-pg-status[data-tone="awaiting"]{
-  color:#9a4d00;
+  color:#854100;
   background:transparent;
   border:0;
 }
@@ -498,22 +516,22 @@ body[data-ds-dark-theme] .kode-pg-seg{
   font:inherit;
   font-size:12px;
   font-weight:530;
-  color:rgba(20,25,35,.68);
+  color:#1e293b;
   white-space:nowrap;
   cursor:pointer;
   transition:background 140ms ease,color 140ms ease,box-shadow 140ms ease;
 }
 .kode-pg-seg-btn:hover{
-  color:#141923;
+  color:#0b1220;
 }
 .kode-pg-seg-btn:focus-visible{
   outline:2px solid var(--dsw-focus-ring-color,#2563eb);
   outline-offset:1px;
 }
 .kode-pg-seg-btn.is-active{
-  color:#0f172a;
+  color:#0b1220;
   font-weight:620;
-  background:rgba(255,255,255,.94);
+  background:rgba(255,255,255,.88);
   box-shadow:0 2px 7px rgba(15,23,42,.10),inset 0 1px 0 #ffffff;
 }
 body[data-ds-dark-theme] .kode-pg-seg-btn{
@@ -558,17 +576,17 @@ body[data-ds-dark-theme] .kode-pg-tools{
   border-radius:var(--kode-float-radius-island,999px);
   corner-shape:round;
   pointer-events:none;
-  background:var(--kode-float-island-bg,rgba(255,255,255,.64));
-  backdrop-filter:var(--kode-float-blur,blur(26px) saturate(180%));
-  -webkit-backdrop-filter:var(--kode-float-blur,blur(26px) saturate(180%));
-  border:1px solid var(--kode-float-border,rgba(15,23,42,.10));
-  box-shadow:var(--kode-float-shadow,0 10px 28px rgba(15,23,42,.10),0 1px 3px rgba(15,23,42,.05),inset 0 1px 0 rgba(255,255,255,.94),inset 0 -1px 0 rgba(15,23,42,.04));
+  background:var(--kode-float-island-bg,rgba(255,255,255,.44));
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+  border:1px solid var(--kode-float-border,rgba(15,23,42,.11));
+  box-shadow:0 8px 20px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,.80);
   transition:background-color 200ms ease,border-color 200ms ease,box-shadow 200ms ease;
 }
 body[data-ds-dark-theme] .kode-pg-tools::before{
-  background:var(--kode-float-island-bg,rgba(20,24,35,.60));
-  border-color:var(--kode-float-border,rgba(255,255,255,.16));
-  box-shadow:var(--kode-float-shadow,0 10px 28px rgba(0,0,0,.40),0 1px 2px rgba(0,0,0,.24),inset 0 1px 0 rgba(255,255,255,.22),inset 0 -1px 0 rgba(0,0,0,.22));
+  background:var(--kode-float-island-bg,rgba(11,15,26,.36));
+  border-color:var(--kode-float-border,rgba(255,255,255,.17));
+  box-shadow:0 8px 22px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.18);
 }
 .kode-pg-tools-tray[data-tray-mode="none"],
 .kode-pg-tools-tray[data-tray-mode="utilities"]{
@@ -629,12 +647,12 @@ body[data-ds-dark-theme] .kode-pg-utilities-group[data-utilities-folded="true"][
   border-radius:var(--kode-float-radius-btn,999px);
   corner-shape:round;
   background:transparent;
-  color:rgba(20,25,35,.72);
+  color:#1e293b;
   transition:background 130ms ease,color 130ms ease,box-shadow 130ms ease;
 }
 .kode-pg-slot button:hover:not(:disabled){
   background:rgba(255,255,255,.72);
-  color:#0f172a;
+  color:#0b1220;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.90);
 }
 body[data-ds-dark-theme] .kode-pg-slot button{
@@ -658,7 +676,7 @@ body[data-ds-dark-theme] .kode-pg-slot button:hover:not(:disabled){
   border-radius:var(--kode-float-radius-btn,999px);
   corner-shape:round;
   background:transparent;
-  color:rgba(20,25,35,.72);
+  color:#1e293b;
   font:inherit;
   font-size:12px;
   font-weight:600;
@@ -669,7 +687,7 @@ body[data-ds-dark-theme] .kode-pg-slot button:hover:not(:disabled){
 }
 .kode-pg-glass-btn:hover{
   background:rgba(255,255,255,.72);
-  color:#0f172a;
+  color:#0b1220;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.90);
 }
 .kode-pg-glass-btn:focus-visible{
@@ -870,26 +888,38 @@ body[data-kode-scene-motion] :is(
   backdrop-filter:none;
   -webkit-backdrop-filter:none;
 }
-/* GPU motion wallpaper degradation: disable live backdrop-filter over video via O(1) body[data-kode-scene-motion] selector,
-   keeping refined high-opacity tinted surfaces (topbar 92%/90%, session panel 95%/93%, floating sidebar 92%/90%) at zero blur cost while preventing scrolled prose bleed-through and keeping worst-frame badge contrast >= 4.8:1. */
+/* #0 Pure transparent zero-blur Chrome topbar islands under motion wallpaper (unified with static: 44% light / 36% dark, 0px blur);
+   floating overflow trays (.kode-pg-tools-tray / .kode-pg-utilities-group) still overlap prose and keep high-opacity motion fallback + snapshot blur. */
 body[data-kode-scene-motion] .kode-pg-island:not(.kode-pg-tools),
 body[data-kode-scene-motion] .kode-pg-tools::before,
-body[data-kode-scene-motion] .kode-pg-tools-tray[data-tray-mode="all"][data-tray-open="true"],
-body[data-kode-scene-motion] .kode-pg-utilities-group[data-utilities-folded="true"][data-utilities-open="true"],
 [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-pg-island:not(.kode-pg-tools),
 [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-pg-tools::before{
+  background:var(--kode-float-island-bg,rgba(255,255,255,.44));
+  border-color:var(--kode-float-border,rgba(15,23,42,.11));
+  box-shadow:0 8px 20px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,.80);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+body[data-ds-dark-theme][data-kode-scene-motion] .kode-pg-island:not(.kode-pg-tools),
+body[data-ds-dark-theme][data-kode-scene-motion] .kode-pg-tools::before,
+body[data-ds-dark-theme] [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-pg-island:not(.kode-pg-tools),
+body[data-ds-dark-theme] [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-pg-tools::before{
+  background:var(--kode-float-island-bg,rgba(11,15,26,.36));
+  border-color:var(--kode-float-border,rgba(255,255,255,.17));
+  box-shadow:0 8px 22px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.18);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+body[data-kode-scene-motion] .kode-pg-tools-tray[data-tray-mode="all"][data-tray-open="true"],
+body[data-kode-scene-motion] .kode-pg-utilities-group[data-utilities-folded="true"][data-utilities-open="true"]{
   background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#ffffff)) 92%,transparent);
   border-color:var(--dsw-alias-border-l2,rgba(15,23,42,.12));
   box-shadow:0 4px 16px rgba(15,23,42,.08);
   backdrop-filter:none;
   -webkit-backdrop-filter:none;
 }
-body[data-ds-dark-theme][data-kode-scene-motion] .kode-pg-island:not(.kode-pg-tools),
-body[data-ds-dark-theme][data-kode-scene-motion] .kode-pg-tools::before,
 body[data-ds-dark-theme][data-kode-scene-motion] .kode-pg-tools-tray[data-tray-mode="all"][data-tray-open="true"],
-body[data-ds-dark-theme][data-kode-scene-motion] .kode-pg-utilities-group[data-utilities-folded="true"][data-utilities-open="true"],
-body[data-ds-dark-theme] [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-pg-island:not(.kode-pg-tools),
-body[data-ds-dark-theme] [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-pg-tools::before{
+body[data-ds-dark-theme][data-kode-scene-motion] .kode-pg-utilities-group[data-utilities-folded="true"][data-utilities-open="true"]{
   background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,#1a2030) 90%,transparent);
   border-color:rgba(255,255,255,.16);
   box-shadow:0 6px 20px rgba(0,0,0,.28);
@@ -969,18 +999,18 @@ body[data-ds-dark-theme][data-kode-scene-motion] div[data-menu-material]{
   border-color:var(--kode-float-border,rgba(255,255,255,.16));
   box-shadow:0 12px 32px rgba(0,0,0,.46),var(--kode-float-highlight);
 }
-/* Option 1 Floating Glass Sidebar degradation under body[data-kode-scene-motion] video wallpaper (92% light / 90% dark translucent tint, zero blur). */
+/* #0 Floating Sidebar under body[data-kode-scene-motion] video wallpaper (unified with static: 40% light / 34% dark pure transparent tint, zero blur). */
 html:not([data-windows-titlebar]) body[data-kode-scene-motion] [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_sidebarCol"]::before{
-  background:var(--kode-float-sidebar-motion-bg,rgba(255,255,255,.92));
-  border-color:var(--kode-float-border,rgba(15,23,42,.12));
-  box-shadow:0 10px 28px rgba(15,23,42,.12),var(--kode-float-highlight);
+  background:var(--kode-float-sidebar-motion-bg,rgba(255,255,255,.40));
+  border-color:var(--kode-float-border,rgba(15,23,42,.11));
+  box-shadow:var(--kode-float-sidebar-shadow,0 10px 28px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,.78));
   backdrop-filter:none;
   -webkit-backdrop-filter:none;
 }
 html:not([data-windows-titlebar]) body[data-ds-dark-theme][data-kode-scene-motion] [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_sidebarCol"]::before{
-  background:var(--kode-float-sidebar-motion-bg,rgba(20,24,36,.90));
+  background:var(--kode-float-sidebar-motion-bg,rgba(10,14,24,.34));
   border-color:var(--kode-float-border,rgba(255,255,255,.16));
-  box-shadow:0 12px 32px rgba(0,0,0,.42),var(--kode-float-highlight);
+  box-shadow:var(--kode-float-sidebar-shadow,0 12px 32px rgba(0,0,0,.30),inset 0 1px 0 rgba(255,255,255,.18));
 }
 /* Layered Surface Glass for inline chat & subagents components over wallpapers (static lightweight blur / motion zero-GPU frosted tint). */
 [data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]) .kode-subagents-panel{
@@ -1652,54 +1682,11 @@ body[data-ds-dark-theme] [data-conversation-content][data-kode-scene] [data-pres
 body[data-ds-dark-theme] [data-conversation-content][data-kode-scene] :is([data-changed-files],[data-presented-file],[data-changes-hover-preview],[data-markdown-variant]) pre{
   background:#0e1118;
 }
-/* A+B Pre-blurred Static Poster Slice under dynamic video wallpaper (0% per-frame GPU blur, 0 text ghosting):
-   Placed after all static & motion-fallback rules (with html body specificity) so snapshot wins across light & dark themes,
-   while @media(prefers-reduced-transparency) & @media(prefers-contrast) below cleanly override it back to solid. */
-html:not([data-windows-titlebar]) body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_sidebarCol"]::before{
-  background-color:transparent;
-  background-image:linear-gradient(var(--kode-glass-slice-tint,rgba(255,255,255,.56)),var(--kode-glass-slice-tint,rgba(255,255,255,.56))),var(--kode-glass-blurred-poster,none);
-  background-position:0 0,-8px calc(-1 * var(--kode-float-sidebar-top,8px));
-  background-size:100% 100%,var(--kode-gp-vw,100vw) var(--kode-gp-vh,100vh);
-  background-repeat:no-repeat;
-  background-origin:border-box;
-  border:1px solid var(--kode-float-border,rgba(15,23,42,.12));
-  box-shadow:0 10px 28px rgba(15,23,42,.12),var(--kode-float-highlight);
-  backdrop-filter:none;
-  -webkit-backdrop-filter:none;
-}
-html:not([data-windows-titlebar]) body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_sidebarCol"]::before{
-  background-color:transparent;
-  border-color:var(--kode-float-border,rgba(255,255,255,.16));
-  box-shadow:0 12px 32px rgba(0,0,0,.42),var(--kode-float-highlight);
-}
-html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pg-island.kode-pg-left,
-html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-pg-island.kode-pg-left{
-  background-color:transparent;
-  background-image:linear-gradient(var(--kode-glass-slice-tint,rgba(255,255,255,.56)),var(--kode-glass-slice-tint,rgba(255,255,255,.56))),var(--kode-glass-blurred-poster,none);
-  background-position:0 0,calc(-1 * var(--kode-float-topbar-left,256px)) calc(-1 * var(--kode-pg-header-pad-top,8px));
-  background-size:100% 100%,var(--kode-gp-vw,100vw) var(--kode-gp-vh,100vh);
-  background-repeat:no-repeat;
-  background-origin:border-box;
-  border-color:var(--kode-float-border,rgba(15,23,42,.12));
-  box-shadow:0 8px 24px rgba(15,23,42,.10),var(--kode-float-highlight);
-  backdrop-filter:none;
-  -webkit-backdrop-filter:none;
-}
-html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pg-island.kode-pg-left,
-html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-pg-island.kode-pg-left{
-  background-color:transparent;
-  border-color:var(--kode-float-border,rgba(255,255,255,.16));
-  box-shadow:0 10px 28px rgba(0,0,0,.38),var(--kode-float-highlight);
-}
-html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] [data-conversation-content][data-kode-scene][data-kode-scene-motion] [data-composer-seat] [data-composer-card]::before,
-html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-remote-composer-card,
-html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-composer-shell,
-html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell,
-html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell,
+/* A+B Pre-blurred Static Poster Slice under dynamic video wallpaper for overlapping floating surfaces (0% per-frame GPU blur, 0 text ghosting).
+   Fixed Chrome (left sidebar, topbar islands, bottom composers) uses #0 pure transparent zero-blur light tint instead of blurred-poster slices;
+   overlapping menus, session panel, subagents dock, popovers, drawers & modals keep snapshot slices, while @media(prefers-reduced-transparency) & @media(prefers-contrast) below revert everything to solid. */
 html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] :is(aside[data-session-panel],[data-chat-aside] [data-session-panel]),
 html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] [data-conversation-content][data-kode-scene][data-kode-scene-motion] :is(aside[data-session-panel],[data-chat-aside] [data-session-panel]),
-html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pg-tools::before,
-html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-pg-tools::before,
 html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] div[data-menu-material] > :is([class*="_material"],.material),
 html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] div[data-menu-material]:not(:has(> [class*="_material"], > .material))::before,
 html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-subagents-pill,
@@ -1752,15 +1739,8 @@ html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] aside[data-f
   backdrop-filter:none;
   -webkit-backdrop-filter:none;
 }
-html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] [data-conversation-content][data-kode-scene][data-kode-scene-motion] [data-composer-seat] [data-composer-card]::before,
-html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-remote-composer-card,
-html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-composer-shell,
-html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell,
-html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell,
 html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] :is(aside[data-session-panel],[data-chat-aside] [data-session-panel]),
 html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] [data-conversation-content][data-kode-scene][data-kode-scene-motion] :is(aside[data-session-panel],[data-chat-aside] [data-session-panel]),
-html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pg-tools::before,
-html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-pg-tools::before,
 html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] div[data-menu-material] > :is([class*="_material"],.material),
 html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] div[data-menu-material]:not(:has(> [class*="_material"], > .material))::before,
 html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-subagents-pill,
@@ -1826,19 +1806,6 @@ html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] div[data-men
   border:0;
   box-shadow:none;
 }
-/* Preserve .kode-pa-composer-shell keyboard focus ring (WCAG 2.4.7) layered over snapshot glass elevation. */
-html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-composer-shell:focus-within,
-html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell:focus-within,
-html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell:focus-within{
-  border-color:rgba(65,118,230,.46);
-  box-shadow:var(--pa-composer-focus,0 4px 18px rgba(65,118,230,.10),0 0 0 1.5px rgba(65,118,230,.34)),0 10px 28px rgba(15,23,42,.12),var(--kode-float-highlight);
-}
-html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-composer-shell:focus-within,
-html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell:focus-within,
-html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell:focus-within{
-  border-color:rgba(122,170,255,.52);
-  box-shadow:var(--pa-composer-focus,0 6px 22px rgba(0,0,0,.40),0 0 0 1.5px rgba(122,170,255,.38)),0 12px 32px rgba(0,0,0,.42),var(--kode-float-highlight);
-}
 /* Preserve .kode-subagents-pill active state border-color: transparent so outer aura rim shines unimpeded in snapshot mode. */
 html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-subagents-pill:is([data-pill-state=running],[data-pill-state=awaiting],[data-pill-state=done],[data-pill-state=failed]){
   border-color:transparent;
@@ -1859,7 +1826,7 @@ html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-subage
   aside[data-session-panel],[data-chat-aside] [data-session-panel],html :is(body,body[data-ds-dark-theme])[data-kode-scene-motion] :is(aside[data-session-panel],[data-chat-aside] [data-session-panel]),html :is(body,body[data-ds-dark-theme])[data-kode-scene-motion][data-kode-scene-glass="snapshot"] :is(aside[data-session-panel],[data-chat-aside] [data-session-panel]),html :is(body,body[data-ds-dark-theme],body[data-kode-scene-motion][data-kode-scene-glass="snapshot"],body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"]) [data-conversation-content][data-kode-scene][data-kode-scene-motion] :is(aside[data-session-panel],[data-chat-aside] [data-session-panel]){background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));background-image:none;backdrop-filter:none;-webkit-backdrop-filter:none}
   html :is(body,body[data-ds-dark-theme],body[data-kode-scene-motion][data-kode-scene-glass="snapshot"],body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"]) [data-conversation-content][data-kode-scene]:is(:not([data-kode-scene-motion]),[data-kode-scene-motion]) [data-composer-seat] [data-composer-card],
   html :is(body,body[data-ds-dark-theme],body[data-kode-scene-motion][data-kode-scene-glass="snapshot"],body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"]) [data-conversation-content][data-kode-scene]:is(:not([data-kode-scene-motion]),[data-kode-scene-motion]) [data-composer-seat] [data-composer-card]::before,
-  html :is(body,body[data-ds-dark-theme],body[data-kode-scene-motion][data-kode-scene-glass="snapshot"],body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"]) [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-remote-composer-card,
+  html :is(body,body[data-ds-dark-theme],body[data-kode-scene-motion][data-kode-scene-glass="snapshot"],body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"]) [data-conversation-content][data-kode-scene]:is(:not([data-kode-scene-motion]),[data-kode-scene-motion]) .kode-remote-composer-card,
   html :is(body,body[data-ds-dark-theme])[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-composer-shell,
   html :is(body,body[data-ds-dark-theme])[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell,
   html :is(body,body[data-ds-dark-theme])[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell{background:var(--dsw-specific-input-major,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)));background-image:none;backdrop-filter:none;-webkit-backdrop-filter:none}
@@ -1909,7 +1876,7 @@ html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-subage
   aside[data-session-panel],[data-chat-aside] [data-session-panel],html :is(body,body[data-ds-dark-theme])[data-kode-scene-motion] :is(aside[data-session-panel],[data-chat-aside] [data-session-panel]),html :is(body,body[data-ds-dark-theme])[data-kode-scene-motion][data-kode-scene-glass="snapshot"] :is(aside[data-session-panel],[data-chat-aside] [data-session-panel]),html :is(body,body[data-ds-dark-theme],body[data-kode-scene-motion][data-kode-scene-glass="snapshot"],body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"]) [data-conversation-content][data-kode-scene][data-kode-scene-motion] :is(aside[data-session-panel],[data-chat-aside] [data-session-panel]){background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));background-image:none;border:1px solid var(--kode-a11y-border);backdrop-filter:none;-webkit-backdrop-filter:none}
   html :is(body,body[data-ds-dark-theme],body[data-kode-scene-motion][data-kode-scene-glass="snapshot"],body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"]) [data-conversation-content][data-kode-scene]:is(:not([data-kode-scene-motion]),[data-kode-scene-motion]) [data-composer-seat] [data-composer-card],
   html :is(body,body[data-ds-dark-theme],body[data-kode-scene-motion][data-kode-scene-glass="snapshot"],body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"]) [data-conversation-content][data-kode-scene]:is(:not([data-kode-scene-motion]),[data-kode-scene-motion]) [data-composer-seat] [data-composer-card]::before,
-  html :is(body,body[data-ds-dark-theme],body[data-kode-scene-motion][data-kode-scene-glass="snapshot"],body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"]) [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-remote-composer-card,
+  html :is(body,body[data-ds-dark-theme],body[data-kode-scene-motion][data-kode-scene-glass="snapshot"],body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"]) [data-conversation-content][data-kode-scene]:is(:not([data-kode-scene-motion]),[data-kode-scene-motion]) .kode-remote-composer-card,
   html :is(body,body[data-ds-dark-theme])[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-composer-shell,
   html :is(body,body[data-ds-dark-theme])[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell,
   html :is(body,body[data-ds-dark-theme])[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell{background:var(--dsw-specific-input-major,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)));background-image:none;border:1px solid var(--kode-a11y-border);backdrop-filter:none;-webkit-backdrop-filter:none}
