@@ -412,15 +412,23 @@ test('Q3 & Q4: wrapSlot(sidebar.settings) renders 3-group rail, hides account/mo
   assert.deepEqual(factoryCalls.at(-1), { name: 'settings.section.view', id: 'account' }, 'safely renders native account via Factory outside settings.section.view')
 
   // 3. Switch tab inside DSH drill-down to 'models' -> safely renders native models via Factory with zero SlotOwnershipError.
-  const modelsTabBtn = findAll(tree, n => n.props?.['data-dsh-tab'] === 'models')[0]
-  modelsTabBtn.props.onClick()
+  const subtabsCtrl = findAll(tree, n => n.type === 'SegmentedControl' && n.props?.id === 'kode-dsh-sub')[0]
+  assert.ok(subtabsCtrl, 'renders DSH SegmentedControl for DeepSeek Harness subtabs')
+  assert.equal(subtabsCtrl.props.value, 'account')
+  const accountPanel = findAll(tree, n => n.props?.role === 'tabpanel')[0]
+  assert.equal(accountPanel?.props?.id, 'kode-dsh-sub-account-panel', 'tabpanel id matches SegmentedControl aria-controls')
+  assert.equal(accountPanel?.props?.['aria-labelledby'], 'kode-dsh-sub-account', 'tabpanel aria-labelledby matches SegmentedControl tab id')
+  subtabsCtrl.props.onChange('models')
   tree = renderShell({ includeAccount: true })
   assert.equal(findAll(tree, n => n.props?.['data-kode-dsh-sub'])[0].props['data-kode-dsh-sub'], 'models')
+  const modelsPanel = findAll(tree, n => n.props?.role === 'tabpanel')[0]
+  assert.equal(modelsPanel?.props?.id, 'kode-dsh-sub-models-panel', 'tabpanel id updates with active tab')
+  assert.equal(modelsPanel?.props?.['aria-labelledby'], 'kode-dsh-sub-models', 'tabpanel aria-labelledby updates with active tab')
   assert.deepEqual(factoryCalls.at(-1), { name: 'settings.section.view', id: 'models' })
 
   // 4. Signed-out DeepSeek state (upstream unregistered 'account'): Account tab renders sign-in fallback card calling ctx.accountSignIn.open().
-  const accountTabBtn = findAll(tree, n => n.props?.['data-dsh-tab'] === 'account')[0]
-  accountTabBtn.props.onClick()
+  const subtabsModels = findAll(tree, n => n.type === 'SegmentedControl' && n.props?.id === 'kode-dsh-sub')[0]
+  subtabsModels.props.onChange('account')
   factoryCalls.length = 0
   tree = renderShell({ includeAccount: false })
   const fallbackCard = findAll(tree, n => n.props?.['data-dsh-account-fallback'] === 'signed-out')[0]

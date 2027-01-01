@@ -316,11 +316,15 @@
       }
     }
     return h(React.Fragment, null,
-      h('label', { className: 'kode-integration-row' },
+      h('div', { className: 'kode-integration-row', 'data-pending': !data || undefined },
         h('span', null, h('strong', null, '会话生命周期'),
           h('span', { className: 'kode-config-note' }, '按空闲时长释放进程、归档旧会话；默认只归档，不删除记录。')),
-        h('input', { type: 'checkbox', role: 'switch', checked: enabled, disabled: busy || !data, 'data-pending': !data || undefined,
-          onChange: event => { setSaved(''); void update({ action: 'configure', settings: { session_lifecycle_enabled: event.target.checked } }) } })),
+        h(Switch, {
+          label: kodeT('会话生命周期'),
+          checked: Boolean(enabled),
+          disabled: busy || !data,
+          onChange: next => { setSaved(''); void update({ action: 'configure', settings: { session_lifecycle_enabled: next } }) },
+        })),
       ...SESSION_LIFECYCLE_FIELDS.map(field => h('form', { key: field.key, className: 'kode-integration-row kode-settings-select-row',
         onSubmit: event => { event.preventDefault(); if (!busy && data) void save(field, drafts[field.key] ?? configured(field)) } },
         h('span', null,
@@ -343,17 +347,25 @@
       // The row's wording is fixed, so it renders at once; only the switch waits for the host.
       !error || data ? h('div', { className: 'kode-settings-card', 'aria-busy': !data || undefined },
         !data && h(LoadingStatus, { label: '正在读取会话配置' }),
-        h('label', { className: 'kode-integration-row' },
+        h('div', { className: 'kode-integration-row', 'data-pending': !data || undefined },
           h('span', null, h('strong', null, '重启后自动续接'), h('span', { className: 'kode-config-note' }, '自动继续因重启或异常退出而中断的任务；已完成、主动停止和已归档的会话不续接。')),
-          h('input', { type: 'checkbox', role: 'switch', checked: data?.settings.auto_resume_interrupted ?? false, disabled: busy || !data, 'data-pending': !data || undefined, onChange: event => void update({ action: 'configure', settings: { auto_resume_interrupted: event.target.checked } }) })),
-        h('label', { className: 'kode-integration-row' },
+          h(Switch, {
+            label: kodeT('重启后自动续接'),
+            checked: Boolean(data?.settings.auto_resume_interrupted),
+            disabled: busy || !data,
+            onChange: next => void update({ action: 'configure', settings: { auto_resume_interrupted: next } }),
+          })),
+        h('div', { className: 'kode-integration-row', 'data-pending': !data || undefined },
           h('span', null, h('strong', null, '自动清理会话'), h('span', { className: 'kode-config-note' },
             data && typeof data.settings.auto_archive_delegated_sessions !== 'boolean'
               ? '更新 Kode 服务后即可设置。'
               : '协作任务完成且本会话处理过回报后，自动归档空闲的协作会话。置顶会话会保留，归档后可从侧栏恢复。')),
-          h('input', { type: 'checkbox', role: 'switch', 'aria-label': '自动清理会话', checked: data?.settings.auto_archive_delegated_sessions === true,
-            disabled: busy || typeof data?.settings.auto_archive_delegated_sessions !== 'boolean', 'data-pending': !data || undefined,
-            onChange: event => void update({ action: 'configure', settings: { auto_archive_delegated_sessions: event.target.checked } }) })),
+          h(Switch, {
+            label: kodeT('自动清理会话'),
+            checked: data?.settings.auto_archive_delegated_sessions === true,
+            disabled: busy || typeof data?.settings.auto_archive_delegated_sessions !== 'boolean',
+            onChange: next => void update({ action: 'configure', settings: { auto_archive_delegated_sessions: next } }),
+          })),
         h(SessionLifecycleSettings, { data, busy, update })) : null,
       h(Failure, { text: error }), settings.recoveryNeeded && h(ServiceRecoveryLink, { host, slots }))
   }
@@ -410,15 +422,13 @@
             }),
             h(Button, { type: 'submit', size: 'sm', variant: rootDirty ? 'primary' : 'outline', disabled: busy || !data || !rootDirty }, '保存'),
             configuredRoot && h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy || !data, onClick: () => void saveRoot('') }, '恢复默认'))),
-        h('label', { className: 'kode-integration-row' },
+        h('div', { className: 'kode-integration-row', 'data-pending': !data || undefined },
           h('span', null, h('strong', null, '自动清理已同步 Worktree'), h('span', { className: 'kode-config-note' }, '仅清理工作区干净、无未推送提交且会话已离线的已同步目录。')),
-          h('input', {
-            type: 'checkbox',
-            role: 'switch',
-            checked: autoCleanup,
+          h(Switch, {
+            label: kodeT('自动清理已同步 Worktree'),
+            checked: Boolean(autoCleanup),
             disabled: busy || !data,
-            'data-pending': !data || undefined,
-            onChange: event => void update({ action: 'configure', settings: { worktree_auto_cleanup: event.target.checked } }),
+            onChange: next => void update({ action: 'configure', settings: { worktree_auto_cleanup: next } }),
           })),
         h('div', { className: 'kode-integration-row kode-settings-select-row' },
           h('span', null, h('strong', null, '离线保留时长')),
@@ -426,20 +436,20 @@
             h(SelectField, {
               label: '离线保留时长',
               showLabel: false,
+              variant: 'pill',
+              align: 'end',
               value: ttlValue,
               disabled: busy || !data,
               options: ttlOptions,
               onChange: next => void update({ action: 'configure', settings: { worktree_cleanup_ttl_hours: Number(next) } }),
             }))),
-        h('label', { className: 'kode-integration-row' },
+        h('div', { className: 'kode-integration-row', 'data-pending': !data || undefined },
           h('span', null, h('strong', null, '自动清理失效残留')),
-          h('input', {
-            type: 'checkbox',
-            role: 'switch',
-            checked: autoPrune,
+          h(Switch, {
+            label: kodeT('自动清理失效残留'),
+            checked: Boolean(autoPrune),
             disabled: busy || !data,
-            'data-pending': !data || undefined,
-            onChange: event => void update({ action: 'configure', settings: { worktree_auto_prune: event.target.checked } }),
+            onChange: next => void update({ action: 'configure', settings: { worktree_auto_prune: next } }),
           }))) : null,
       h(Failure, { text: error }), settings.recoveryNeeded && h(ServiceRecoveryLink, { host, slots }))
   }

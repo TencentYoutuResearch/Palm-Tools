@@ -127,7 +127,7 @@ test('headless Chrome Emulation.setEmulatedMedia disables blur/translucent glass
   const agentCss = [
     extractTemplateLiteralAt(builtAgentClient, '.kode-preview .kode-preview-glass{'),
     extractTemplateLiteralAt(builtAgentClient, '.kode-bot-settings-topbar{'),
-    extractTemplateLiteralAt(builtAgentClient, '--pa-canvas: var(--dsw-alias-bg-canvas'),
+    extractTemplateLiteralAt(builtAgentClient, '--pa-canvas: var(--dsw-alias-bg-base'),
     extractTemplateLiteralAt(builtAgentClient, '.kode-inbox-drawer .drawer-c-top'),
     extractTemplateLiteralAt(builtAgentClient, '.kode-setup .mac-window'),
     extractTemplateLiteralAt(builtAgentClient, '.kode-audit-select-bar{'),

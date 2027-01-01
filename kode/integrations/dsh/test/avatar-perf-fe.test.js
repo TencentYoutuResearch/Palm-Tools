@@ -501,6 +501,8 @@ test('P0-3: React.memo(AgentAvatar) object renders AgentAvatar in subagentRowLea
     paFormatTime: ms => String(ms),
     paReportMarkdown: s => s,
     PanelMarkdown: 'PanelMarkdown',
+    Switch: 'Switch',
+    KodeSelect: 'KodeSelect',
     loadAvatars: async () => {},
     openMemoryPage: () => {},
     openSettings: () => {},

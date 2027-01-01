@@ -251,11 +251,11 @@ test('Git Worktree settings render defaults, save custom root and restore defaul
   assert.equal(rootInput.props.placeholder, '~/.local/share/kode/worktrees')
   assert.equal(rootInput.props.value, '')
 
-  const switches = collectNodes(tree, n => n.type === 'input' && n.props?.role === 'switch')
+  const switches = collectNodes(tree, n => n.type === 'Switch')
   // Switches in general: [0] auto_resume_interrupted, [1..n] notification / worktree switches
   const worktreeCard = collectNodes(tree, n => String(n.props?.className ?? '').includes('kode-settings-card') && /自动清理已同步 Worktree/.test(visibleText(n)))[0]
   assert.ok(worktreeCard)
-  const wtSwitches = collectNodes(worktreeCard, n => n.type === 'input' && n.props?.role === 'switch')
+  const wtSwitches = collectNodes(worktreeCard, n => n.type === 'Switch')
   assert.equal(wtSwitches.length, 2)
   assert.equal(wtSwitches[0].props.checked, true, 'worktree_auto_cleanup defaults to true')
   assert.equal(wtSwitches[1].props.checked, true, 'worktree_auto_prune defaults to true')
@@ -290,12 +290,12 @@ test('Git Worktree settings render defaults, save custom root and restore defaul
   // Toggle switches and TTL
   tree = draw()
   const refreshedCard = collectNodes(tree, n => String(n.props?.className ?? '').includes('kode-settings-card') && /自动清理已同步 Worktree/.test(visibleText(n)))[0]
-  const [cleanupSwitch, pruneSwitch] = collectNodes(refreshedCard, n => n.type === 'input' && n.props?.role === 'switch')
-  cleanupSwitch.props.onChange({ target: { checked: false } })
+  const [cleanupSwitch, pruneSwitch] = collectNodes(refreshedCard, n => n.type === 'Switch')
+  cleanupSwitch.props.onChange(false)
   await harness.flush()
   assert.deepEqual(posts.at(-1), { action: 'configure', settings: { worktree_auto_cleanup: false } })
 
-  pruneSwitch.props.onChange({ target: { checked: false } })
+  pruneSwitch.props.onChange(false)
   await harness.flush()
   assert.deepEqual(posts.at(-1), { action: 'configure', settings: { worktree_auto_prune: false } })
 
@@ -1294,11 +1294,11 @@ test('sidebar worktree tree, WorktreeForm mergePolicy, session panel Squash stat
     mr: { iid: 88, url: 'https://github.com/org/repo/pull/88', state: 'merged' },
   })
 
-  // Toggle 只提 MR 不合入 switch
-  const mrOnlySwitch = collectNodes(panelTree, n => n.type === 'input' && n.props?.role === 'switch')[0]
+  // Toggle 只提 MR 不合入 switch (DSH Switch)
+  const mrOnlySwitch = collectNodes(panelTree, n => n.type === 'Switch' && n.props?.label === '只提 MR 不合入')[0]
   assert.ok(mrOnlySwitch)
   assert.equal(mrOnlySwitch.props.checked, false)
-  await mrOnlySwitch.props.onChange({ target: { checked: true } })
+  await mrOnlySwitch.props.onChange(true)
   assert.deepEqual(actionRequests.at(-1), {
     action: 'policy',
     worktree_path: '/Users/dev/.local/share/kode/worktrees/repo-squash',

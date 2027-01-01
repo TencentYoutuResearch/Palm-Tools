@@ -173,12 +173,12 @@ test('ScopeInstallPopover selects multiple bots with inheritToChildren default O
     React: { Fragment: 'fragment', ...hooks },
     ...hooks,
     h, kodeT,
-    Button: 'Button', SettingsTag: 'SettingsTag', BotAvatar: 'BotAvatar',
+    Button: 'Button', Switch: 'Switch', SettingsTag: 'SettingsTag', BotAvatar: 'BotAvatar',
     IconCheckOutlineRegular: 'IconCheck', IconCloseOutlineRegular: 'IconClose', IconPluginPinwheelOutlineRegular: 'IconPlug',
     sidebarIconSize: 18,
   }
   vm.runInNewContext([
-    capSrc.slice(capSrc.indexOf('  // 36x20 rounded pill switch'), capSrc.indexOf('  function HubScopeBadge(')),
+    capSrc.slice(capSrc.indexOf('  function HubSwitch('), capSrc.indexOf('  function HubScopeBadge(')),
     capSrc.slice(capSrc.indexOf('  function ScopeInstallPopover('), capSrc.indexOf('  function HubMatrixView(')),
     'Object.assign(globalThis, { HubSwitch, ScopeInstallPopover })',
   ].join('\n'), scope)
@@ -204,8 +204,8 @@ test('ScopeInstallPopover selects multiple bots with inheritToChildren default O
   }
   let tree = renderPop()
   assert.match(textOf(tree), /已有 test-X/, 'warns when bot already gets skill from plugin')
-  const sw = findAll(tree, n => n.type === 'button' && n.props?.role === 'switch')[0]
-  assert.equal(sw.props['aria-checked'], false, 'popover inheritToChildren defaults to OFF')
+  const sw = findAll(tree, n => n.type === 'Switch')[0]
+  assert.equal(sw.props.checked, false, 'popover inheritToChildren defaults to OFF')
   // Check fern in addition to violet
   const fernRow = findAll(tree, n => n.type === 'button' && n.props?.className === 'kode-pop-bot-row' && textOf(n).includes('菲伦'))[0]
   fernRow.props.onClick()

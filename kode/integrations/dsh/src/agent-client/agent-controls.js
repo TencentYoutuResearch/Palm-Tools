@@ -16,18 +16,160 @@
       agent && h(AgentAvatar, { profile, size: 18 }), model && h(ModelGlyph, { size: 14 }), h('span', null, label), open !== undefined && h(IconChevronDownOutlineRegular, { size: 12, className: open ? 'kode-chevron-open' : '' }))
   }
   function Failure({ text }) { return text ? h('p', { className: 'kode-error', role: 'alert' }, text) : null }
-  function SelectField({ label, labelHeading = false, showLabel = true, value, options, onChange, disabled = false }) {
+  function KodeSelect({
+    label,
+    labelHeading = false,
+    showLabel = true,
+    value,
+    options = [],
+    groups,
+    onChange,
+    disabled = false,
+    variant = 'field',
+    size = 'md',
+    align,
+    searchable = false,
+    searchPlaceholder,
+    emptyMessage,
+    maxVisibleRows,
+    className,
+    triggerClassName,
+    placeholder,
+  }) {
     const [open, setOpen] = useState(false)
-    const selected = options.find(option => option.value === value)
-    return h('div', { className: 'kode-field' }, showLabel && h(labelHeading ? 'h3' : 'span', labelHeading ? { className: 'kode-settings-group-title' } : null, label), h(Menu, {
-      open, onClose: () => setOpen(false), portal: true, selectedId: value,
-      items: options.map(option => ({ id: option.value, label: option.label })),
-      onSelect: id => { setOpen(false); onChange(id) },
-      anchor: h('button', { type: 'button', className: 'kode-field-select', title: selected?.title, disabled, 'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': open, onClick: () => setOpen(!open) }, h('span', null, selected?.label ?? value), h(IconChevronDownOutlineRegular, { size: 14 })),
-    }))
+    const [query, setQuery] = useState('')
+    const triggerRef = typeof useRef === 'function' ? useRef(null) : { current: null }
+    const allOptions = [
+      ...(Array.isArray(options) ? options : []),
+      ...(Array.isArray(groups) ? groups.flatMap(group => Array.isArray(group?.options) ? group.options : []) : []),
+    ]
+    const valueKey = value === undefined || value === null ? '' : String(value)
+    const selected = allOptions.find(option => String(option.value) === valueKey)
+    const needle = searchable ? query.trim().toLowerCase() : ''
+    const matches = option => !needle || String(option.searchText ?? (typeof option.label === 'string' || typeof option.label === 'number' ? option.label : option.value) ?? '').toLowerCase().includes(needle)
+    const toMenuItem = option => ({
+      id: String(option.value),
+      label: option.label,
+      disabled: Boolean(option.disabled),
+      icon: option.icon,
+      danger: option.danger,
+    })
+    const items = []
+    for (const option of (Array.isArray(options) ? options : [])) {
+      if (matches(option)) items.push(toMenuItem(option))
+    }
+    if (Array.isArray(groups)) {
+      groups.forEach((group, index) => {
+        const filtered = (Array.isArray(group?.options) ? group.options : []).filter(matches)
+        if (!filtered.length) return
+        if (group.label) items.push({ type: 'label', id: String(group.id ?? `group-${index}`), text: group.label })
+        for (const option of filtered) items.push(toMenuItem(option))
+      })
+    }
+    const closeMenu = () => { setOpen(false); if (searchable && query) setQuery('') }
+    const handleSelect = id => {
+      triggerRef.current?.focus?.({ preventScroll: true })
+      closeMenu()
+      const matched = allOptions.find(option => String(option.value) === String(id))
+      onChange?.(matched ? matched.value : id)
+    }
+    const isPill = variant === 'pill'
+    const menuAlign = align ?? (isPill ? 'end' : 'start')
+    const triggerClasses = [
+      isPill ? 'kode-select-trigger is-pill' : 'kode-field-select kode-select-trigger',
+      size === 'sm' ? 'is-sm' : '',
+      triggerClassName || '',
+    ].filter(Boolean).join(' ')
+    const displayLabel = selected?.label ?? (valueKey !== '' ? valueKey : (placeholder ?? ''))
+    const menu = h(Menu, {
+      open,
+      onClose: closeMenu,
+      portal: true,
+      align: menuAlign,
+      selectedId: valueKey,
+      items,
+      maxVisibleRows,
+      search: searchable ? {
+        label: searchPlaceholder || kodeT('搜索'),
+        clearLabel: kodeT('清除'),
+        value: query,
+        onChange: setQuery,
+        emptyMessage,
+      } : undefined,
+      onSelect: handleSelect,
+      anchor: h('button', {
+        ref: triggerRef,
+        type: 'button',
+        className: triggerClasses,
+        title: selected?.title,
+        disabled,
+        'aria-label': label,
+        'aria-haspopup': 'menu',
+        'aria-expanded': open,
+        onClick: () => { if (!disabled) setOpen(prev => !prev) },
+      }, h('span', null, displayLabel), h(IconChevronDownOutlineRegular, { size: 14, 'aria-hidden': true })),
+    })
+    if (isPill && !showLabel) {
+      return h('div', { className: `kode-select kode-select-pill${className ? ` ${className}` : ''}` }, menu)
+    }
+    return h('div', { className: `kode-field${isPill ? ' kode-select-pill' : ''}${className ? ` ${className}` : ''}` },
+      showLabel && h(labelHeading ? 'h3' : 'span', labelHeading ? { className: 'kode-settings-group-title' } : null, label),
+      menu)
   }
-  function FastSwitch({ checked, disabled = false, onChange, label = 'Fast' }) {
-    return h('button', { type: 'button', role: 'switch', 'aria-checked': Boolean(checked), 'aria-label': label, className: 'kode-fast-switch', disabled, onClick: event => { event.preventDefault(); event.stopPropagation(); onChange(!checked) }, onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation() } }, h('span', { className: 'kode-fast-switch-thumb', 'aria-hidden': true }))
+  function SelectField(props) {
+    return h(KodeSelect, props)
+  }
+  function KodeSettingRow({ title, description, note, control, className, ...rest }) {
+    const desc = description ?? note
+    return h('div', { className: `kode-setting-row${className ? ` ${className}` : ''}`, ...rest },
+      h('div', { className: 'kode-setting-row-copy' },
+        h('div', { className: 'kode-setting-row-title' }, title),
+        desc && h('div', { className: 'kode-setting-row-desc' }, desc)),
+      control != null && h('div', { className: 'kode-setting-row-control' }, control))
+  }
+  function KodeSearchInput({ value = '', onChange, onClear, placeholder, label, className, disabled = false, inputRef, ...rest }) {
+    const clear = () => {
+      if (onClear) onClear()
+      else onChange?.('')
+    }
+    return h('span', { className: `kode-search-input${className ? ` ${className}` : ''}` },
+      h(Input, {
+        ref: inputRef,
+        type: 'search',
+        icon: h(IconSearchOutlineRegular, { size: 16, 'aria-hidden': true }),
+        value,
+        placeholder,
+        disabled,
+        'aria-label': label || placeholder || kodeT('搜索'),
+        onChange: event => onChange?.(event.target.value, event),
+        ...rest,
+      }),
+      value && !disabled && h('button', {
+        type: 'button',
+        className: 'kode-search-clear',
+        'aria-label': kodeT('清除'),
+        onClick: clear,
+      }, h(IconCloseOutlineRegular, { size: 14, 'aria-hidden': true })))
+  }
+  function KodeTextarea({ className, ...rest }) {
+    return h('textarea', { className: `kode-textarea${className ? ` ${className}` : ''}`, ...rest })
+  }
+  function FastSwitch({ checked, disabled = false, onChange, label = 'Fast', title, className, describedBy, stopPropagation = true }) {
+    const switchEl = h(Switch, {
+      checked: Boolean(checked),
+      disabled: Boolean(disabled),
+      label,
+      title,
+      className: className ? `kode-switch ${className}` : 'kode-switch',
+      describedBy,
+      onChange: next => { if (!disabled) onChange?.(next) },
+    })
+    if (!stopPropagation) return switchEl
+    return h('span', {
+      className: 'kode-switch-stop',
+      onClick: event => { event.stopPropagation() },
+      onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation() },
+    }, switchEl)
   }
   function DshModeControl({ id, sessions, remote, canChange }) {
     const list = sessions?.list

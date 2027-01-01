@@ -81,6 +81,7 @@ function createRulesScope(overrides = {}) {
     },
     AgentAvatar: 'AgentAvatar',
     Button: 'Button',
+    KodeSelect: 'KodeSelect',
     Failure: 'Failure',
     FastSwitch: 'FastSwitch',
     SettingsTitle: 'SettingsTitle',

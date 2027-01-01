@@ -399,11 +399,11 @@ test('Scheme A: FederatedWorkspaceBrowser renders BotsSidebarSection above Works
     const bodyText = textOf(bodyTree)
     assert.match(bodyText, /在侧边栏展开工作区/)
     assert.doesNotMatch(bodyText, /伙伴列表下方/, 'settings note no longer mentions removed restore bar')
-    return findAll(bodyTree, n => n.props?.role === 'switch')[0]
+    return findAll(bodyTree, n => n.type === 'Switch')[0]
   }
   const switchWhileCollapsed = renderPersonalizationSwitch()
   assert.equal(switchWhileCollapsed.props.checked, false, 'settings switch reflects collapsed workspaces')
-  switchWhileCollapsed.props.onChange({ target: { checked: true } })
+  switchWhileCollapsed.props.onChange(true)
   assert.equal(storage.get('kode.dsh.sidebarWorkspacesHidden'), '0')
 
   const expandedAgain = renderBrowser()
@@ -411,7 +411,7 @@ test('Scheme A: FederatedWorkspaceBrowser renders BotsSidebarSection above Works
   assert.equal(expandedAgain.children.find(c => c?.type?.name === 'nativeWorkspaceComponent').props.useSectionScroller, useSectionScroller)
 
   // 5. Collapse via settings switch and expand back via right workspace collapse button
-  renderPersonalizationSwitch().props.onChange({ target: { checked: false } })
+  renderPersonalizationSwitch().props.onChange(false)
   assert.equal(storage.get('kode.dsh.sidebarWorkspacesHidden'), '1')
   const collapsedAgain = renderBrowser()
   const portalAgain = renderCollapseControl(collapsedAgain)
@@ -420,7 +420,7 @@ test('Scheme A: FederatedWorkspaceBrowser renders BotsSidebarSection above Works
   assert.equal(renderBrowser().props['data-workspaces-hidden'], undefined)
 
   // 6. Underlying globalActivity still updates while workspaces are collapsed
-  renderPersonalizationSwitch().props.onChange({ target: { checked: false } })
+  renderPersonalizationSwitch().props.onChange(false)
   harness.publishSessions(
     { live: { id: 'live', running: true } },
     new Map([['live', { running: true }]]),

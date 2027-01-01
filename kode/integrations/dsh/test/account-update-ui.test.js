@@ -31,6 +31,7 @@ function markup(node) {
     .map(([key, value]) => ` ${key === 'className' ? 'class' : key}="${markup(String(value))}"`).join('')
   const style = props.style?.transform ? ` style="transform:${props.style.transform}"` : ''
   if (node.type === 'Button') return `<button${attributes} data-variant="${props.variant}">${children}</button>`
+  if (node.type === 'Switch') return `<button type="button" role="switch" aria-checked="${Boolean(props.checked)}" aria-label="${markup(String(props.label ?? ''))}" style="width:36px;height:20px;flex:none;padding:0;border:0;border-radius:999px"><span></span></button>`
   if (node.type === 'input') return `<input${attributes}>`
   if (!['section', 'span', 'strong', 'div', 'label', 'p', 'details', 'summary'].includes(node.type)) return '<svg width="18" height="18"></svg>'
   return `<${node.type}${attributes}${style}>${children}</${node.type}>`
@@ -79,7 +80,7 @@ test('update settings keep action and channel geometry across themes and widths'
           spacing: buttons[1] ? Math.max(buttons[1].left - buttons[0].right, buttons[1].top - buttons[0].bottom) : 0,
           actionTop: buttons[0].top - rect('.kode-update-title').top,
           channelGap: rect('.kode-update-channel').top - rect('.kode-account-actions').bottom,
-          switchWidth: rect('input').width, switchHeight: rect('input').height,
+          switchWidth: rect('[role="switch"]').width, switchHeight: rect('[role="switch"]').height,
           overflow: find('.kode-settings-card').scrollWidth - find('.kode-settings-card').clientWidth,
           variant: root.querySelectorAll('button')[1]?.dataset.variant,
           progress: track && rect('.kode-update-progress-bar').width / track.clientWidth,

@@ -93,7 +93,7 @@ function harness() {
       return Response.json(doc)
     },
   }
-  for (const type of ['Button', 'SettingsAddButton', 'SettingsTitle', 'IconAgentPresetOutlineRegular', 'IconChecklistOutlineRegular', 'IconHubOutlineRegular', 'SettingsTag', 'Failure', 'LoadingStatus', 'SkeletonRows', 'SelectField']) scope[type] = type
+  for (const type of ['Button', 'SettingsAddButton', 'SettingsTitle', 'IconAgentPresetOutlineRegular', 'IconChecklistOutlineRegular', 'IconHubOutlineRegular', 'SettingsTag', 'Failure', 'LoadingStatus', 'SkeletonRows', 'SelectField', 'KodeSelect', 'Switch']) scope[type] = type
   vm.runInNewContext(roles, scope)
   const render = (fn = scope.DelegationSettingsBody, props = {}) => {
     cursor = 0
@@ -242,7 +242,7 @@ test('delegation editor supports Cursor fastCapability, modelConfigOptions and l
       roles: [{ id: 'c1', name: '快速审查', description: '检查代码', profileId: 'cursor-cli', enabled: true, model: 'grok-4.7[context=256k,reasoning_effort=high,fast=true]' }],
     }),
   }
-  for (const type of ['Button', 'SettingsAddButton', 'SettingsTitle', 'IconAgentPresetOutlineRegular', 'IconChecklistOutlineRegular', 'IconHubOutlineRegular', 'SettingsTag', 'Failure', 'LoadingStatus', 'SkeletonRows', 'SelectField', 'FastSwitch']) scope[type] = type
+  for (const type of ['Button', 'SettingsAddButton', 'SettingsTitle', 'IconAgentPresetOutlineRegular', 'IconChecklistOutlineRegular', 'IconHubOutlineRegular', 'SettingsTag', 'Failure', 'LoadingStatus', 'SkeletonRows', 'SelectField', 'KodeSelect', 'Switch', 'FastSwitch']) scope[type] = type
   vm.runInNewContext(roles, scope)
   const render = (fn, props = {}) => { cursor = 0; const tree = fn(props); effects.splice(0).forEach(effect => effect()); return tree }
 
@@ -337,7 +337,7 @@ test('delegation role rows and editor header render 32px AgentAvatar matched by 
       ],
     }),
   }
-  for (const type of ['Button', 'SettingsAddButton', 'SettingsTitle', 'IconAgentPresetOutlineRegular', 'IconChecklistOutlineRegular', 'IconHubOutlineRegular', 'SettingsTag', 'Failure', 'LoadingStatus', 'SkeletonRows', 'SelectField', 'FastSwitch']) scope[type] = type
+  for (const type of ['Button', 'SettingsAddButton', 'SettingsTitle', 'IconAgentPresetOutlineRegular', 'IconChecklistOutlineRegular', 'IconHubOutlineRegular', 'SettingsTag', 'Failure', 'LoadingStatus', 'SkeletonRows', 'SelectField', 'KodeSelect', 'Switch', 'FastSwitch']) scope[type] = type
   vm.runInNewContext(roles, scope)
   const render = (fn, props = {}) => { cursor = 0; const tree = fn(props); effects.splice(0).forEach(effect => effect()); return tree }
 
@@ -457,7 +457,7 @@ function buildBotUiHarness({ profiles, modelsByProfile, bots, botsLoaded = true,
     BotAvatar: 'BotAvatar',
     FastSwitch: 'FastSwitch',
   }
-  for (const type of ['Button', 'SettingsAddButton', 'SettingsTitle', 'IconChecklistOutlineRegular', 'IconHubOutlineRegular', 'SettingsTag', 'Failure', 'LoadingStatus', 'SkeletonRows', 'SelectField']) scope[type] = type
+  for (const type of ['Button', 'SettingsAddButton', 'SettingsTitle', 'IconChecklistOutlineRegular', 'IconHubOutlineRegular', 'SettingsTag', 'Failure', 'LoadingStatus', 'SkeletonRows', 'SelectField', 'KodeSelect', 'Switch']) scope[type] = type
   vm.runInNewContext(roles, scope)
   const render = (fn, props = {}) => {
     cursor = 0

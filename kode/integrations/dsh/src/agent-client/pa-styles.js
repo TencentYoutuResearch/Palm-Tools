@@ -1,6 +1,6 @@
   const PA_STYLES = `
   :root {
-    --pa-canvas: var(--dsw-alias-bg-canvas, var(--dsw-alias-bg-base, #FFFFFF));
+    --pa-canvas: var(--dsw-alias-bg-base, #FFFFFF);
     --pa-sidebar: var(--dsw-alias-bg-base, #F9FAFB);
     --pa-surface: var(--dsw-specific-input-major, #FFFFFF);
     --pa-subtle: var(--dsw-specific-bubble, #F5F6F8);
@@ -32,7 +32,7 @@
   }
 
   body[data-ds-dark-theme] {
-    --pa-canvas: var(--dsw-alias-bg-canvas, var(--dsw-alias-bg-base, #151517));
+    --pa-canvas: var(--dsw-alias-bg-base, #151517);
     --pa-sidebar: var(--dsw-alias-bg-base, #1B1B1C);
     --pa-surface: var(--dsw-specific-input-major, #1D1E22);
     --pa-subtle: var(--dsw-specific-bubble, #232428);

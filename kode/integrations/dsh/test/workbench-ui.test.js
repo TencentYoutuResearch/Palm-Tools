@@ -672,8 +672,7 @@ test('all icon and avatar status dots opt into corner-shape:round so global supe
     '\\.kode-bot-nameplate-avatar',
     '\\.kode-bot-avatar',
     '\\.kode-bot-template-glyph',
-    '\\.kode-fast-switch-thumb',
-    ':is\\(\\.kode-integration-row,\\.kode-package-toggle\\) input\\[type="checkbox"\\]\\[role="switch"\\]::before',
+    // Switches now delegate to upstream DSH <Switch> (Switch.module.css owns border-radius:50% + corner-shape:round).
     '\\.kode-skeleton-avatar',
     '\\.kode-notch-cli-radio\\[aria-checked=true\\] \\.kode-notch-cli-radio-dot::after',
     '\\.kode-banner-color input\\[type=color\\]',

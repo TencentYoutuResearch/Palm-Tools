@@ -32,22 +32,18 @@
     : h(IconPluginPinwheelOutlineRegular, { size: size ?? 18, 'aria-hidden': true })
   function HubNavIcon({ size = sidebarIconSize } = {}) { return hubPlugIcon(size) }
 
-  // 36x20 rounded pill switch with zero native <input type="checkbox">.
+  // Thin event-isolating wrapper around DSH Switch (36x20 rounded pill).
   function HubSwitch({ checked = false, label, disabled = false, onChange }) {
-    const isOn = Boolean(checked)
-    return h('button', {
-      type: 'button',
-      role: 'switch',
-      className: 'kode-hub-switch',
-      'aria-checked': isOn,
-      'aria-label': label,
-      disabled,
-      onClick: event => {
-        event.preventDefault()
-        event.stopPropagation()
-        if (!disabled) onChange?.(!isOn)
-      },
-    })
+    return h('span', {
+      className: 'kode-switch-stop',
+      onClick: event => { event.stopPropagation() },
+      onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation() },
+    }, h(Switch, {
+      checked: Boolean(checked),
+      label: label || '',
+      disabled: Boolean(disabled),
+      onChange: next => { if (!disabled) onChange?.(next) },
+    }))
   }
 
   function HubScopeBadge({ scope, botCount = 0 }) {

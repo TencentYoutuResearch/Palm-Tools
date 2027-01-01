@@ -2965,14 +2965,13 @@
         ...badges.map(badge => h('span', { key: badge.key, className: 'kode-worktree-pill', 'data-tone': badge.tone }, badge.label))),
       h('code', { className: 'kode-branch-detail-path', title: git.root }, compactPath),
       worktree && h('div', { className: 'kode-session-worktree-controls' },
-        h('label', { className: 'kode-session-worktree-switch' },
+        h('div', { className: 'kode-session-worktree-switch' },
           h('span', null, '只提 MR 不合入'),
-          h('input', {
-            type: 'checkbox',
-            role: 'switch',
-            checked: mrOnly,
+          h(Switch, {
+            label: kodeT('只提 MR 不合入'),
+            checked: Boolean(mrOnly),
             disabled: Boolean(busyAction),
-            onChange: event => void toggleMrOnly(event.target.checked),
+            onChange: next => void toggleMrOnly(next),
           })),
         showSyncPrimary && h(Button, {
           size: 'sm',

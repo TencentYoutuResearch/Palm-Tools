@@ -113,7 +113,7 @@ async function mount({ facts = [], edges, kodeT = (key, params) => key.replace(/
   let cursor
   const text = value => typeof value === 'string' ? kodeT(value) : value
   const env = {
-    React: { Fragment: 'fragment' }, Button: 'button', Failure: 'failure', SkeletonBar: 'skeleton', MemoryText: 'memory-text',
+    React: { Fragment: 'fragment' }, Button: 'button', Switch: 'Switch', Failure: 'failure', SkeletonBar: 'skeleton', MemoryText: 'memory-text',
     kodeT, memoryErrorText: error => error.message, memoryDiffBody: (runs, mark) => runs.map(run => run.text),
     formatMemoryTime: value => value ? new Date(value).toISOString().slice(5, 16) : '',
     memorySubjectLabel: (subject, key) => subject?.project_name ?? key, MEMORY_KIND_LABELS: { recipe: '配方' },

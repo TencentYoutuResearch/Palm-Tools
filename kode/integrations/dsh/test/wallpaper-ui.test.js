@@ -1016,8 +1016,11 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
 <head>
 <meta charset="utf-8">
 <style>
-  :root { --dsw-alias-bg-base: rgb(255, 255, 255); --dsw-alias-bg-canvas: rgb(244, 246, 250); --dsw-alias-border-l2: rgb(210, 210, 210); --dsh-chat-content-width: 880px; --dsw-mask-blur: blur(12px); }
-  body[data-ds-dark-theme] { --dsw-alias-bg-base: rgb(24, 25, 28); --dsw-alias-bg-canvas: rgb(16, 20, 32); --dsw-alias-border-l2: rgb(60, 62, 68); }
+  :root { --dsw-alias-bg-base: rgb(255, 255, 255); --dsw-alias-border-l2: rgb(210, 210, 210); --dsh-chat-content-width: 880px; --dsw-mask-blur: blur(12px); }
+  body[data-ds-dark-theme] { --dsw-alias-bg-base: rgb(24, 25, 28); --dsw-alias-border-l2: rgb(60, 62, 68); }
+  /* Mirror .kode-pa-page.is-incognito overriding --pa-canvas so the test proves .kode-pa-scene-video inherits --pa-canvas rather than --dsw-alias-bg-base. */
+  .kode-pa-page { --pa-canvas: rgb(244, 246, 250); }
+  body[data-ds-dark-theme] .kode-pa-page { --pa-canvas: rgb(16, 20, 32); }
   body { margin: 0; }
   [data-conversation-content] { width: 1400px; height: 600px; }
   .kode-pa-chat-panel { width: 1200px; height: 500px; }

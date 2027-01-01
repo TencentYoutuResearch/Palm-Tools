@@ -220,7 +220,7 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
   const css = [
     extractTemplateLiteralAt(built, '.kode-preview .kode-preview-glass{'),
     extractTemplateLiteralAt(built, '.kode-bot-settings-topbar{'),
-    extractTemplateLiteralAt(built, '--pa-canvas: var(--dsw-alias-bg-canvas'),
+    extractTemplateLiteralAt(built, '--pa-canvas: var(--dsw-alias-bg-base'),
     extractTemplateLiteralAt(built, '.kode-pa-evo-card {'),
     extractTemplateLiteralAt(built, '.kode-inbox-drawer .drawer-c-top'),
     extractTemplateLiteralAt(built, '.kode-setup .mac-window'),

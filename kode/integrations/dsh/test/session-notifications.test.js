@@ -563,26 +563,27 @@ test('notification settings explain denied permission and expose independently n
   const updates = []
   const state = { permission: 'denied', completed: true, waiting: false, silentSubsessions: true }
   const service = { subscribe() {}, getSnapshot: () => state, update: patch => updates.push(patch) }
-  const scope = { SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconInfoOutlineRegular: 'info', h, React: { Fragment: 'fragment', useCallback: fn => fn, useMemo: fn => fn() }, useSyncExternalStore: (_subscribe, get) => get(), useState: initial => [initial, () => {}], Button: 'button', Failure: 'failure', IconCheckOutlineRegular: 'check', IconWarningOutlineRegular: 'warning', IconLoadingOutlineRegular: 'loading', avatarContext: { get: () => service } }
+  const scope = { SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', Switch: 'Switch', Tag: 'Tag', IconInfoOutlineRegular: 'info', h, React: { Fragment: 'fragment', useCallback: fn => fn, useMemo: fn => fn() }, useSyncExternalStore: (_subscribe, get) => get(), useState: initial => [initial, () => {}], Button: 'button', Failure: 'failure', IconCheckOutlineRegular: 'check', IconWarningOutlineRegular: 'warning', IconLoadingOutlineRegular: 'loading', avatarContext: { get: () => service } }
   vm.runInNewContext(fragment, scope)
   const collect = tree => { const out = []; const visit = value => { if (!value || typeof value !== 'object') return; out.push(value); for (const child of value.children ?? []) visit(child) }; visit(tree); return out }
   const view = scope.NotificationSettingsBody(), nodes = collect(view)
   assert.ok(JSON.stringify(view).includes('macOS 系统设置'))
-  const switches = nodes.filter(node => node.props?.role === 'switch')
+  const switches = nodes.filter(node => node.type === 'Switch')
   assert.equal(switches.length, 3)
   assert.equal(nodes.some(node => node.type === 'button'), false)
-  const silentRow = nodes.find(node => node.type === 'label' && node.props?.title === '子会话的完成与等待操作提醒不播放提示音，主会话不受影响')
+  assert.ok(nodes.some(node => node.type === 'Tag' && node.props?.tone === 'danger'), 'uses DSH Tag with danger tone for denied permission')
+  const silentRow = nodes.find(node => node.props?.className?.includes('kode-setting-row') && JSON.stringify(node).includes('子会话静默通知'))
   assert.ok(silentRow)
-  assert.ok(JSON.stringify(silentRow).includes('子会话静默通知'))
-  const silentSwitch = collect(silentRow).find(node => node.props?.role === 'switch')
+  const silentSwitch = collect(silentRow).find(node => node.type === 'Switch')
   assert.equal(silentSwitch.props.checked, true)
-  silentSwitch.props.onChange({ target: { checked: false } })
+  assert.equal(silentSwitch.props.label, '子会话静默通知')
+  silentSwitch.props.onChange(false)
   assert.deepEqual(updates.map(patch => ({ ...patch })), [{ silentSubsessions: false }])
   state.silentSubsessions = false
-  const silentSwitchOff = collect(scope.NotificationSettingsBody()).filter(node => node.props?.role === 'switch')[2]
+  const silentSwitchOff = collect(scope.NotificationSettingsBody()).filter(node => node.type === 'Switch')[2]
   assert.equal(silentSwitchOff.props.checked, false)
   delete state.silentSubsessions
-  const silentSwitchFallback = collect(scope.NotificationSettingsBody()).filter(node => node.props?.role === 'switch')[2]
+  const silentSwitchFallback = collect(scope.NotificationSettingsBody()).filter(node => node.type === 'Switch')[2]
   assert.equal(silentSwitchFallback.props.checked, true)
   state.permission = 'granted'
   assert.ok(!JSON.stringify(scope.NotificationSettingsBody()).includes('发送测试通知'))
