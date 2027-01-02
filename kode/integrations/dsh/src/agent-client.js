@@ -820,6 +820,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-hub', order: 5.7, label: () => kodeT('插件与技能') }, HubNavIcon))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-resume', order: 5.9, label: () => kodeT('导入会话') }, ImportNavIcon))
       scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-resume' }, () => h(KodeResumePage, { layout: scope.layout })))
+      scope.effect(() => interceptKodeResumeSelectPanel(scope.layout), 'kode.resume-panel-intercept')
       if (kodeEmbedded()) {
         // Kode's extension panels follow the installed extensions and their badges.
         let panelSlots = []
