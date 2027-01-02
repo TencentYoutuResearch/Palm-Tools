@@ -2,7 +2,7 @@
 //! claim as the wake-up, so a crash/reconnect never queues a second PA turn.
 use super::{accepted_child, contacts, preference_brief};
 use crate::messaging::{ext::pa_audit, pa_home, Hub, Message};
-use serde_json::json;
+use serde_json::{json, Value};
 
 pub(in crate::messaging) fn enabled(hub: &Hub) -> bool {
     pa_home::home_path(hub)
