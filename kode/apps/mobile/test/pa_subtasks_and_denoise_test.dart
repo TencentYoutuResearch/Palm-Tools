@@ -167,6 +167,32 @@ void main() {
       ),
       isTrue,
     );
+    expect(
+      summarizePaBackgroundDiagnostic(
+        '当前会话没有找到 `pa_partner_context` 和 `pa_decision_act` 工具，req_01xyz998877 已记录无需额外操作。',
+      ),
+      '已同步至待办收件箱等待处理',
+    );
+    expect(
+      summarizePaBackgroundDiagnostic('当前会话积压 3 个待审请求，无法调用 pa_decision_act'),
+      '已同步至待办收件箱（待处理 3 项）',
+    );
+
+    final sanitized = cleanPaSummary(
+      '当前会话没有找到 `pa_partner_context` 和 `pa_decision_act` 工具，req_01xyz998877 已记录无需额外操作。',
+    );
+    expect(RegExp(r'\s{2,}').hasMatch(sanitized), isFalse);
+    expect(
+      RegExp(r'(?:没有找到|未找到)\s*(?:和|与|、)?\s*工具').hasMatch(sanitized),
+      isFalse,
+    );
+    expect(
+      RegExp(r'(?:^|[\s，。])(?:和|与|、)(?:[\s，。]|$)').hasMatch(sanitized),
+      isFalse,
+    );
+    expect(sanitized.contains('req_01xyz'), isFalse);
+    expect(sanitized.contains('pa_partner_context'), isFalse);
+    expect(sanitized.contains('当前会话暂不支持自动处理'), isTrue);
 
     await tester.pumpWidget(_wrap(PaSystemEventCard(parsed)));
     expect(find.text('后台审阅动态'), findsOneWidget);

@@ -5,7 +5,7 @@ import '../../protocol/protocol.dart';
 import '../glass.dart';
 
 final _internalToolNames = RegExp(
-  r'\b(?:pa_partner_context|pa_decision_act|pa_delivery_audit|bot_task_update|bot_workspaces_propose|bot_plan_propose|bot_proposal_create|kode_sessions_send|kode_sessions_create|kode_node_session_respond|kode_dispatch_task)\b',
+  r'\b(?:pa_[a-z0-9_]+|bot_[a-z0-9_]+|kode_[a-z0-9_]+)\b',
 );
 final _reviewTitlePattern = RegExp(
   r'(?:PA\s+(?:decision|delivery)\s+review|PA\s+delivery\s+audit|From\s+Kode\s*通知|后台审阅)',
@@ -30,7 +30,14 @@ String cleanPaSummary(String value) => value
     )
     .replaceAll(
       RegExp(
-        r'(?:\[PA delivery audit\]|\[PA degradation\]|PA proactive patrol for task\s*\S*|PA decision review|PA delivery review|Read pa_partner_context and call pa_decision_act)\s*[:：·\-–—]?\s*',
+        r'(?:\[PA delivery audit\]|\[PA degradation\]|PA proactive patrol for task\s*\S*|PA decision review|PA delivery review|Read\s+pa_partner_context\s+and\s+call\s+pa_decision_act)\s*[:：·\-–—]?\s*',
+        caseSensitive: false,
+      ),
+      '',
+    )
+    .replaceAll(
+      RegExp(
+        r'`[^`]*(?:req_[0-9a-zA-Z_-]{4,}|task-[0-9a-f]{8,}|(?:pa|bot|kode)_[a-z0-9_]+)[^`]*`',
         caseSensitive: false,
       ),
       '',
@@ -48,13 +55,55 @@ String cleanPaSummary(String value) => value
       '',
     )
     .replaceAll(_internalToolNames, '')
+    .replaceAll(RegExp(r'`\s*`'), '')
     .replaceFirst(RegExp(r'^\s*请只读核对\s*[:：]?\s*'), '')
+    .replaceAll(
+      RegExp(
+        r'(?:当前会话)?(?:没有找到|未找到|缺少|无法调用|找不到)\s*(?:[和与、或,，/\s]*(?:和|与|、|或)[和与、或,，/\s]*)?(?:工具|接口|能力)',
+      ),
+      '当前会话暂不支持自动处理',
+    )
     .replaceAll(RegExp(r'\(\s*[,，·\s]*\)'), '')
+    .replaceAll(
+      RegExp(r'(?:^|[\s，,。；;：:（(])(?:和|与|、|或)+(?=$|[\s，,。；;：:）)])'),
+      ' ',
+    )
+    .replaceAllMapped(
+      RegExp(r'\s*([，。；：！？])\s*'),
+      (m) => m.group(1)!,
+    )
     .replaceAll(RegExp(r'\s*[·•]\s*(?:[·•]\s*)+'), ' · ')
     .replaceAll(RegExp(r'\s+'), ' ')
     .replaceFirst(RegExp(r'^[\s:：·\-–—,，]+'), '')
     .replaceFirst(RegExp(r'[\s:：·\-–—,，]+$'), '')
     .trim();
+
+String summarizePaBackgroundDiagnostic(String raw, {bool zh = true}) {
+  final body = raw.trim();
+  final backlog = RegExp(
+    r'(?:积压|待处理|pending)\s*(\d+)\s*(?:个|条|项|requests?)?',
+    caseSensitive: false,
+  ).firstMatch(body);
+  if (backlog != null) {
+    final n = backlog.group(1)!;
+    return zh ? '已同步至待办收件箱（待处理 $n 项）' : 'Synced to Inbox ($n pending)';
+  }
+  if (RegExp(
+    r'(?:没有找到|未找到|缺少|不可用|未注册|无法调用|无法在当前会话|unavailable|missing tool|no tool)',
+    caseSensitive: false,
+  ).hasMatch(body)) {
+    return zh ? '已同步至待办收件箱等待处理' : 'Synced to Inbox for review';
+  }
+  if (RegExp(
+    r'(?:无需(?:额外)?操作|已跳过|空转|no action needed|already handled)',
+    caseSensitive: false,
+  ).hasMatch(body)) {
+    return zh
+        ? '后台审阅已完成，无需额外操作'
+        : 'Background review completed, no action needed';
+  }
+  return zh ? '已同步至待办收件箱等待处理' : 'Synced to Inbox for review';
+}
 
 bool isPaBackgroundDiagnosticReply(String text, {bool prevWasReview = false}) {
   final body = text.trim();
@@ -63,7 +112,7 @@ bool isPaBackgroundDiagnosticReply(String text, {bool prevWasReview = false}) {
       _internalToolNames.hasMatch(body) ||
       RegExp(r'\breq_[0-9a-zA-Z_-]{4,}\b').hasMatch(body);
   final isDiagnosticPhrase = RegExp(
-    r'(?:没有找到|缺少|不可用|未注册|无法调用|unavailable|missing tool|no tool|无需(?:额外)?操作|已跳过|空转|no action needed|already handled)',
+    r'(?:没有找到|未找到|缺少|不可用|未注册|无法调用|无法在当前会话|积压\s*\d+|unavailable|missing tool|no tool|无需(?:额外)?操作|已跳过|空转|no action needed|already handled)',
     caseSensitive: false,
   ).hasMatch(body);
   if (hasInternalTokens && isDiagnosticPhrase) return true;

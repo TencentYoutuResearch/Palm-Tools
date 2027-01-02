@@ -34331,6 +34331,33 @@
       "de": "Hintergrundprüfung abgeschlossen",
       "ru": "Фоновая проверка завершена",
       "pt": "Revisão em segundo plano concluída"
+    },
+    "已同步至待办收件箱等待处理": {
+      "en": "Synced to Inbox for review",
+      "ja": "受信トレイに同期済み（確認待ち）",
+      "es": "Sincronizado en la bandeja de entrada para revisión",
+      "fr": "Synchronisé dans la boîte de réception pour examen",
+      "de": "Zur Prüfung mit dem Posteingang synchronisiert",
+      "ru": "Синхронизировано во входящие для проверки",
+      "pt": "Sincronizado na caixa de entrada para revisão"
+    },
+    "已同步至待办收件箱（待处理 {n} 项）": {
+      "en": "Synced to Inbox ({n} pending)",
+      "ja": "受信トレイに同期済み（未処理 {n} 件）",
+      "es": "Sincronizado en la bandeja de entrada ({n} pendientes)",
+      "fr": "Synchronisé dans la boîte de réception ({n} en attente)",
+      "de": "Mit dem Posteingang synchronisiert ({n} ausstehend)",
+      "ru": "Синхронизировано во входящие (ожидает: {n})",
+      "pt": "Sincronizado na caixa de entrada ({n} pendentes)"
+    },
+    "后台审阅已完成，无需额外操作": {
+      "en": "Background review completed, no action needed",
+      "ja": "バックグラウンド確認が完了しました（追加操作不要）",
+      "es": "Revisión en segundo plano completada, sin acciones pendientes",
+      "fr": "Vérification en arrière-plan terminée, aucune action requise",
+      "de": "Hintergrundprüfung abgeschlossen, keine Aktion erforderlich",
+      "ru": "Фоновая проверка завершена, действий не требуется",
+      "pt": "Revisão em segundo plano concluída, nenhuma ação necessária"
     }
   }
 }

@@ -243,7 +243,9 @@
       return h(PaSystemEvent, {
         event: {
           kind: 'background_diagnostic',
-          title: typeof humanizePaReviewText === 'function' ? humanizePaReviewText(turn.text).slice(0, 80) : '',
+          title: typeof summarizePaBackgroundDiagnostic === 'function'
+            ? summarizePaBackgroundDiagnostic(turn.text)
+            : kodeT('已同步至待办收件箱等待处理'),
           raw: String(turn.text ?? '').trim(),
           isBackgroundReview: true,
         },

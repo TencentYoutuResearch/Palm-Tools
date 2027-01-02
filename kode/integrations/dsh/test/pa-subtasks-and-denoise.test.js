@@ -20,11 +20,11 @@ const textOf = node => {
 
 const internalApi = new Function(
   'h', 'useState', 'kodeT', 'IconChevronDownOutlineRegular', 'IconUsersOutlineRegular', 'IconGlobeOutlineRegular', 'MarkdownText', 'markdownLabels',
-  internalMsgSrc + '\nreturn { paDisplayInput, humanizePaReviewText, isPaBackgroundDiagnosticReply, PaSystemEvent }',
+  internalMsgSrc + '\nreturn { paDisplayInput, humanizePaReviewText, summarizePaBackgroundDiagnostic, isPaBackgroundDiagnosticReply, PaSystemEvent }',
 )(
   h,
   v => [v, () => {}],
-  t => t,
+  (t, params) => params ? t.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? '')) : t,
   () => h('svg', null),
   () => h('svg', null),
   () => h('svg', null),
@@ -149,6 +149,23 @@ test('P2-8: background review envelopes and diagnostic replies collapse with req
     ),
     true,
   )
+  const diagMissing = internalApi.summarizePaBackgroundDiagnostic(
+    '当前会话没有找到 `pa_partner_context` 和 `pa_decision_act` 工具，req_01abc9876543 已记录无需额外操作。',
+  )
+  assert.equal(diagMissing, '已同步至待办收件箱等待处理')
+  assert.equal(internalApi.summarizePaBackgroundDiagnostic('当前会话积压 3 个待审决策请求，无法调用 pa_decision_act'), '已同步至待办收件箱（待处理 3 项）')
+
+  // General sanitizer never leaves broken sentences, double spaces, or dangling conjunctions
+  const sanitized = internalApi.humanizePaReviewText(
+    '当前会话没有找到 `pa_partner_context` 和 `pa_decision_act` 工具，req_01abc9876543 已记录无需额外操作。',
+  )
+  assert.equal(/\s{2,}/.test(sanitized), false)
+  assert.equal(/(?:没有找到|未找到)\s*(?:和|与|、)?\s*工具/.test(sanitized), false)
+  assert.equal(/(?:^|[\s，。])(?:和|与|、)(?:[\s，。]|$)/.test(sanitized), false)
+  assert.equal(sanitized.includes('req_01abc'), false)
+  assert.equal(sanitized.includes('pa_partner_context'), false)
+  assert.ok(sanitized.includes('当前会话暂不支持自动处理'))
+
   assert.equal(
     internalApi.isPaBackgroundDiagnosticReply('我已经帮你修复了 sysmaid 的构建脚本并跑通测试。', false),
     false,

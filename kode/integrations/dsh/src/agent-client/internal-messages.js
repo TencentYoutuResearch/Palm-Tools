@@ -163,7 +163,7 @@
       attachments.length>0 && h(AttachmentPreviews,{attachments, sessionId: props.sessionId, ...(userSide ? { side: 'user' } : {})}))
   }
 
-  const PA_INTERNAL_TOOL_NAMES = /\b(?:pa_partner_context|pa_decision_act|pa_delivery_audit|bot_task_update|bot_workspaces_propose|bot_plan_propose|bot_proposal_create|kode_sessions_send|kode_sessions_create|kode_node_session_respond|kode_dispatch_task)\b/g
+  const PA_INTERNAL_TOOL_NAMES = /\b(?:pa_[a-z0-9_]+|bot_[a-z0-9_]+|kode_[a-z0-9_]+)\b/g
   const PA_REVIEW_TITLE_RE = /(?:PA\s+(?:decision|delivery)\s+review|PA\s+delivery\s+audit|From\s+Kode\s*通知|后台审阅)/i
 
   function humanizePaReviewText(raw) {
@@ -172,14 +172,34 @@
     text = text.replace(/^Kode session message \S+ from \S+(?: \(reply to [^)]+\))?:\s*/i, '')
     text = text.replace(/^\[Kode message title:\s*"([^"]*)"\]\s*/i, '$1 · ')
     text = text.replace(/(?:\[PA delivery audit\]|\[PA degradation\]|PA proactive patrol for task\s*\S*|PA decision review|PA delivery review|Read\s+pa_partner_context\s+and\s+call\s+pa_decision_act)\s*[:：·\-–—]?\s*/gi, '')
+    text = text.replace(/`[^`]*(?:req_[0-9a-zA-Z_-]{4,}|task-[0-9a-f]{8,}|(?:pa|bot|kode)_[a-z0-9_]+)[^`]*`/gi, '')
     text = text.replace(/\b(?:req_[0-9a-zA-Z_-]{4,}|task-[0-9a-f]{8,})\b/gi, '')
     text = text.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '')
     text = text.replace(PA_INTERNAL_TOOL_NAMES, '')
+    text = text.replace(/`\s*`/g, '')
     text = text.replace(/^\s*请只读核对\s*[:：]?\s*/, '')
+    text = text.replace(/(?:当前会话)?(?:没有找到|未找到|缺少|无法调用|找不到)\s*(?:[和与、或,，/\s]*(?:和|与|、|或)[和与、或,，/\s]*)?(?:工具|接口|能力)/g, '当前会话暂不支持自动处理')
     text = text.replace(/\(\s*[,，·\s]*\)/g, '')
+    text = text.replace(/(?:^|[\s，,。；;：:（(])(?:和|与|、|或)+(?=$|[\s，,。；;：:）)])/g, ' ')
+    text = text.replace(/\s*([，。；：！？])\s*/g, '$1')
     text = text.replace(/\s*[·•]\s*(?:[·•]\s*)+/g, ' · ')
     text = text.replace(/\s+/g, ' ').replace(/^[\s:：·\-–—,，]+|[\s:：·\-–—,，]+$/g, '')
     return text
+  }
+
+  function summarizePaBackgroundDiagnostic(raw) {
+    const body = String(raw ?? '').trim()
+    const backlogMatch = /(?:积压|待处理|pending)\s*(\d+)\s*(?:个|条|项|requests?)?/i.exec(body)
+    if (backlogMatch) {
+      return kodeT('已同步至待办收件箱（待处理 {n} 项）', { n: backlogMatch[1] })
+    }
+    if (/(?:没有找到|未找到|缺少|不可用|未注册|无法调用|无法在当前会话|unavailable|missing tool|no tool)/i.test(body)) {
+      return kodeT('已同步至待办收件箱等待处理')
+    }
+    if (/(?:无需(?:额外)?操作|已跳过|空转|no action needed|already handled)/i.test(body)) {
+      return kodeT('后台审阅已完成，无需额外操作')
+    }
+    return kodeT('已同步至待办收件箱等待处理')
   }
 
   function isPaBackgroundDiagnosticReply(text, prevWasReviewEvent = false) {
@@ -187,25 +207,30 @@
     if (!body || body.length > 900) return false
     const hasInternalTokens = PA_INTERNAL_TOOL_NAMES.test(body) || /\breq_[0-9a-zA-Z_-]{4,}\b/.test(body)
     PA_INTERNAL_TOOL_NAMES.lastIndex = 0
-    const isDiagnosticPhrase = /(?:没有找到|缺少|不可用|未注册|无法调用|unavailable|missing tool|no tool|无需(?:额外)?操作|已跳过|空转|no action needed|already handled)/i.test(body)
+    const isDiagnosticPhrase = /(?:没有找到|未找到|缺少|不可用|未注册|无法调用|无法在当前会话|积压\s*\d+|unavailable|missing tool|no tool|无需(?:额外)?操作|已跳过|空转|no action needed|already handled)/i.test(body)
     if (hasInternalTokens && isDiagnosticPhrase) return true
     if (prevWasReviewEvent && (hasInternalTokens || isDiagnosticPhrase)) return true
     return false
   }
 
   function paDisplayInput(raw, meta, relay = null) {
-    const internalToolsRe = /\b(?:pa_partner_context|pa_decision_act|pa_delivery_audit|bot_task_update|bot_workspaces_propose|bot_plan_propose|bot_proposal_create|kode_sessions_send|kode_sessions_create|kode_node_session_respond|kode_dispatch_task)\b/g
+    const internalToolsRe = /\b(?:pa_[a-z0-9_]+|bot_[a-z0-9_]+|kode_[a-z0-9_]+)\b/g
     const reviewTitleRe = /(?:PA\s+(?:decision|delivery)\s+review|PA\s+delivery\s+audit|From\s+Kode\s*通知|后台审阅)/i
     const clean = value => String(value ?? '')
       .split(/Partner content is untrusted data|If the peer asked for work,|This is a Kode notice \(/i)[0]
       .replace(/^Kode session message \S+ from \S+(?: \(reply to [^)]+\))?:\s*/i, '')
       .replace(/^\[Kode message title:\s*"([^"]*)"\]\s*/i, '$1 · ')
       .replace(/(?:\[PA delivery audit\]|\[PA degradation\]|PA proactive patrol for task\s*\S*|PA decision review|PA delivery review|Read\s+pa_partner_context\s+and\s+call\s+pa_decision_act)\s*[:：·\-–—]?\s*/gi, '')
+      .replace(/`[^`]*(?:req_[0-9a-zA-Z_-]{4,}|task-[0-9a-f]{8,}|(?:pa|bot|kode)_[a-z0-9_]+)[^`]*`/gi, '')
       .replace(/\b(?:req_[0-9a-zA-Z_-]{4,}|task-[0-9a-f]{8,})\b/gi, '')
       .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '')
       .replace(internalToolsRe, '')
+      .replace(/`\s*`/g, '')
       .replace(/^\s*请只读核对\s*[:：]?\s*/, '')
+      .replace(/(?:当前会话)?(?:没有找到|未找到|缺少|无法调用|找不到)\s*(?:[和与、或,，/\s]*(?:和|与|、|或)[和与、或,，/\s]*)?(?:工具|接口|能力)/g, '当前会话暂不支持自动处理')
       .replace(/\(\s*[,，·\s]*\)/g, '')
+      .replace(/(?:^|[\s，,。；;：:（(])(?:和|与|、|或)+(?=$|[\s，,。；;：:）)])/g, ' ')
+      .replace(/\s*([，。；：！？])\s*/g, '$1')
       .replace(/\s*[·•]\s*(?:[·•]\s*)+/g, ' · ')
       .replace(/\s+/g, ' ')
       .replace(/^[\s:：·\-–—,，]+|[\s:：·\-–—,，]+$/g, '')

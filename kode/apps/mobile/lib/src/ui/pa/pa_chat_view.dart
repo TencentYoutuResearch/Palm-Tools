@@ -706,7 +706,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               ? {
                   'role': 'assistant',
                   'pa_event': (
-                    text: cleanPaSummary(rawText),
+                    text: summarizePaBackgroundDiagnostic(rawText),
                     kind: 'background_diagnostic',
                     partner: '',
                     reason: '',
