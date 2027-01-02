@@ -556,9 +556,9 @@ test('headless Chrome Emulation.setEmulatedMedia disables blur/translucent glass
       'mem-batch-bar', 'bot-badge', 'pending-badge', 'settings-mask',
       'pa-queue-dock', 'setup-window', 'island-hud', 'chat-stat-panel',
     ]
-    const l2ZeroBlurIds = ['subagents-head', 'pa-section', 'inbox-top', 'pa-composer']
+    const l2ZeroBlurIds = ['subagents-panel', 'subagents-pill', 'subagents-head', 'pa-section', 'inbox-top', 'pa-composer']
     const opaqueGlassIds = [
-      'menu-surface', 'preview-glass', 'subagents-head', 'goal-panel', 'bot-topbar',
+      'menu-surface', 'preview-glass', 'subagents-panel', 'subagents-pill', 'subagents-head', 'goal-panel', 'bot-topbar',
       'bot-topbar-banner', 'mem-batch-bar', 'bot-badge', 'pending-badge', 'bot-pin',
       'pa-section', 'pa-composer', 'pa-queue-dock', 'inbox-top', 'setup-window',
       'setup-footer', 'token-info-btn', 'island-hud', 'chat-stat-panel',

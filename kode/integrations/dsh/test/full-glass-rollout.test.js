@@ -477,6 +477,8 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
           primaryMat: g('primary-menu-mat'),
           secondaryHost: g('secondary-submenu'),
           secondaryMat: g('secondary-submenu-mat'),
+          saPanel: g('sa-panel'),
+          saPill: g('sa-pill'),
           saHead: g('sa-head'),
           saOverflow: g('sa-overflow'),
           saFallback: g('sa-fallback'),
@@ -519,7 +521,11 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
       assert.ok(primaryVar <= 25 && primaryVar < rawVar * 0.05, `${theme}: primary menu genuinely blurs stripes (raw=${rawVar}, blurred=${primaryVar})`)
       assert.ok(secondaryVar <= 25 && secondaryVar < rawVar * 0.05, `${theme}: nested secondary submenu genuinely blurs stripes without parent clipping (raw=${rawVar}, blurred=${secondaryVar})`)
 
-      // Subagents polish
+      // Subagents polish (Scheme 1 zero-blur translucent panel .84/.78 & pill .78/.72)
+      assert.equal(st.saPanel.blur, 'none', `${theme} static: .kode-subagents-panel uses Scheme 1 zero backdrop-filter`)
+      assert.equal(st.saPill.blur, 'none', `${theme} static: .kode-subagents-pill uses Scheme 1 zero backdrop-filter`)
+      assert.ok(Math.abs(parseCssColor(st.saPanel.bg).a - (theme === 'dark' ? 0.78 : 0.84)) <= 0.02, `${theme} static: .kode-subagents-panel alpha=${theme === 'dark' ? 0.78 : 0.84} (got ${st.saPanel.bg})`)
+      assert.ok(Math.abs(parseCssColor(st.saPill.bg).a - (theme === 'dark' ? 0.72 : 0.78)) <= 0.02, `${theme} static: .kode-subagents-pill alpha=${theme === 'dark' ? 0.72 : 0.78} (got ${st.saPill.bg})`)
       assert.equal(st.saHead.blur, 'none', `${theme}: .kode-subagents-panel-head has zero duplicate blur`)
       const headAlpha = parseCssColor(st.saHead.bg).a
       assert.ok(headAlpha <= (theme === 'dark' ? 0.06 : 0.20), `${theme}: .kode-subagents-panel-head is light translucent L2 (got ${st.saHead.bg})`)
@@ -697,10 +703,17 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
       const expectedQueueMotion = theme === 'dark' ? 0.92 : 0.94
       assert.ok(Math.abs(parseCssColor(motionAudit.queueDockBefore.bg).a - expectedQueueMotion) <= 0.02, `${theme} motion: [data-queue-dock] panel alpha=${expectedQueueMotion} (got ${motionAudit.queueDockBefore.bg})`)
       assert.ok(Math.abs(parseCssColor(motionAudit.paQueue.bg).a - expectedQueueMotion) <= 0.02, `${theme} motion: .kode-pa-queue-dock alpha=${expectedQueueMotion} (got ${motionAudit.paQueue.bg})`)
-      for (const k of ['primaryMat', 'secondaryMat', 'dynamicPortalMat', 'toBottom', 'paToBottom', 'saPanel', 'saPill', 'settingsPanel', 'modalDialog', 'activityDrawer', 'inboxDrawer', 'approvalCard']) {
+      for (const k of ['primaryMat', 'secondaryMat', 'dynamicPortalMat', 'toBottom', 'paToBottom', 'settingsPanel', 'modalDialog', 'activityDrawer', 'inboxDrawer', 'approvalCard']) {
         assert.match(motionAudit[k].img, /blob:/, `${theme} motion snapshot: ${k} receives pre-blurred blob slice (got ${motionAudit[k].img})`)
         assert.equal(motionAudit[k].blur, 'none', `${theme} motion snapshot: ${k} uses 0% GPU backdrop-filter`)
       }
+      // Scheme 1 zero-blur translucent subagents dock skips blurred-poster snapshot slices
+      assert.equal(motionAudit.saPanel.img, 'none', `${theme} motion snapshot: saPanel skips blurred-poster slice (got ${motionAudit.saPanel.img})`)
+      assert.equal(motionAudit.saPanel.blur, 'none', `${theme} motion snapshot: saPanel uses 0% GPU backdrop-filter`)
+      assert.ok(Math.abs(parseCssColor(motionAudit.saPanel.bg).a - (theme === 'dark' ? 0.78 : 0.84)) <= 0.02, `${theme} motion snapshot: saPanel uses alpha=${theme === 'dark' ? 0.78 : 0.84} (got ${motionAudit.saPanel.bg})`)
+      assert.equal(motionAudit.saPill.img, 'none', `${theme} motion snapshot: saPill skips blurred-poster slice (got ${motionAudit.saPill.img})`)
+      assert.equal(motionAudit.saPill.blur, 'none', `${theme} motion snapshot: saPill uses 0% GPU backdrop-filter`)
+      assert.ok(Math.abs(parseCssColor(motionAudit.saPill.bg).a - (theme === 'dark' ? 0.72 : 0.78)) <= 0.02, `${theme} motion snapshot: saPill uses alpha=${theme === 'dark' ? 0.72 : 0.78} (got ${motionAudit.saPill.bg})`)
       // Pure-transparent fixed chrome composers never receive blurred-poster snapshot slices
       const expectedComposerMotion = theme === 'dark' ? 0.40 : 0.48
       for (const k of ['composerBefore', 'paComposer']) {

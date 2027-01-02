@@ -351,7 +351,7 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.match(stylesSource, /\.kode-preview \.kode-preview-glass\{[^}]*border-radius:var\(--kode-float-radius-card,16px\);/, 'media preview card keeps 16px card radius instead of topbar pill radius')
   assert.match(css, /--kode-float-blur:blur\(26px\) saturate\(180%\);/, 'U1 defines unified blur(26px) saturate(180%) token')
   assert.match(css, /--kode-float-card-blur:blur\(28px\) saturate\(190%\);/, 'Bug #3 defines unified 28px/190% card & sidebar glass blur token')
-  assert.match(css, /aside\[data-session-panel\],[\s\S]*?\[data-chat-aside\] \[data-session-panel\]\{[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:var\(--kode-float-card-blur/, 'Bug #3 upgrades aside[data-session-panel] to 16px unified frosted glass beating upstream .panel')
+  assert.match(css, /aside\[data-session-panel\],[\s\S]*?\[data-chat-aside\] \[data-session-panel\]\{[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:none;/, 'Scheme 1 upgrades aside[data-session-panel] to 16px zero-blur clean translucent surface beating upstream .panel')
   assert.match(css, /div\[data-menu-material\]\{[^}]*--dsw-menu-backdrop-filter:var\(--kode-float-card-blur[^}]*border-radius:var\(--kode-float-radius-card,16px\);[^}]*backdrop-filter:none;/, 'Bug #3 upgrades dropdown/⋯ div[data-menu-material] to 16px unified frosted glass while keeping host non-Backdrop-Root for submenus')
   assert.match(css, /\.kode-pg-avatar\{[^}]*border-radius:50%;[^}]*corner-shape:round;/, 'partner topbar .kode-pg-avatar pairs border-radius:50% with corner-shape:round to keep circular ring without superellipse squaring')
   assert.match(css, /\.kode-pg-status::before\{[^}]*border-radius:50%;[^}]*corner-shape:round;/, 'partner topbar .kode-pg-status::before dot pairs border-radius:50% with corner-shape:round')
@@ -1464,23 +1464,23 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
     assert.equal(staticChatStriped0.scrollMask, 'none', 'P2 static chat: [data-conversation-scroll] drops mask-image so it is never a backdrop root')
     assert.match(staticChatStriped0.contentAfterMask, /linear-gradient\(/, 'P2 static chat: sibling [data-conversation-content]::after applies top wallpaper fade veil')
     assert.match(staticChatStriped0.goalPanelBackdrop, /blur\(/, 'P2 static chat: .kode-goal-panel keeps live backdrop-filter blur')
-    assert.equal(staticChatStriped0.subagentsHeadBackdrop, 'none', 'P2 static chat: .kode-subagents-panel-head drops duplicate blur so parent .kode-subagents-panel blurs once without double-alpha bar')
+    assert.equal(staticChatStriped0.subagentsHeadBackdrop, 'none', 'P2 static chat: .kode-subagents-panel-head keeps zero backdrop-filter')
     const staticChatStriped0Png = await capturePng()
     const chatRawStripeVar = scanlineRedVariance(staticChatStriped0Png, 280, 400, 120)
     const goalBlurVar0 = scanlineRedVariance(staticChatStriped0Png, Math.round(staticChatStriped0.goalPanel.left + 160), Math.round(staticChatStriped0.goalPanel.left + 280), Math.round(staticChatStriped0.goalPanel.top + 18))
-    const subagentsBlurVar0 = scanlineRedVariance(staticChatStriped0Png, Math.round(staticChatStriped0.subagentsHead.left + 160), Math.round(staticChatStriped0.subagentsHead.left + 280), Math.round(staticChatStriped0.subagentsHead.top + 18))
+    const subagentsVar0 = scanlineRedVariance(staticChatStriped0Png, Math.round(staticChatStriped0.subagentsHead.left + 160), Math.round(staticChatStriped0.subagentsHead.left + 280), Math.round(staticChatStriped0.subagentsHead.top + 18))
     assert.ok(chatRawStripeVar >= 1000, `P2 static chat: raw 6px striped wallpaper has high variance (got ${chatRawStripeVar})`)
     assert.ok(goalBlurVar0 <= 25 && goalBlurVar0 < chatRawStripeVar * 0.05, `P2 static chat (scrollTop=0): .kode-goal-panel genuinely blurs 6px striped wallpaper (raw=${chatRawStripeVar}, blurred=${goalBlurVar0})`)
-    assert.ok(subagentsBlurVar0 <= 25 && subagentsBlurVar0 < chatRawStripeVar * 0.05, `P2 static chat (scrollTop=0): .kode-subagents-panel-head genuinely blurs 6px striped wallpaper (raw=${chatRawStripeVar}, blurred=${subagentsBlurVar0})`)
+    assert.ok(subagentsVar0 > 100, `Scheme 1 static chat (scrollTop=0): .kode-subagents-panel uses zero-blur translucent tint without blur smear (raw=${chatRawStripeVar}, subagents=${subagentsVar0})`)
 
     const staticChatStriped200 = await evaluate('window.renderRealDom({ theme: "dark", collapsed: false, scene: true, motion: false, striped: true, dockGlass: true, mode: "chat", scrollTop: 200 })')
     assert.ok(staticChatStriped200.scrollHeight > staticChatStriped200.clientHeight, `P2 static chat scrollTop=200: scrollport is scrollable (${staticChatStriped200.scrollHeight} > ${staticChatStriped200.clientHeight})`)
     assert.equal(staticChatStriped200.scrollTop, 200, 'P2 static chat scrollTop=200: scrollTop applied genuinely (200)')
     const staticChatStriped200Png = await capturePng()
     const goalBlurVar200 = scanlineRedVariance(staticChatStriped200Png, Math.round(staticChatStriped200.goalPanel.left + 160), Math.round(staticChatStriped200.goalPanel.left + 280), Math.round(staticChatStriped200.goalPanel.top + 18))
-    const subagentsBlurVar200 = scanlineRedVariance(staticChatStriped200Png, Math.round(staticChatStriped200.subagentsHead.left + 160), Math.round(staticChatStriped200.subagentsHead.left + 280), Math.round(staticChatStriped200.subagentsHead.top + 18))
+    const subagentsVar200 = scanlineRedVariance(staticChatStriped200Png, Math.round(staticChatStriped200.subagentsHead.left + 160), Math.round(staticChatStriped200.subagentsHead.left + 280), Math.round(staticChatStriped200.subagentsHead.top + 18))
     assert.ok(goalBlurVar200 <= 25 && goalBlurVar200 < chatRawStripeVar * 0.05, `P2 static chat (scrollTop=200): .kode-goal-panel still blurs 6px striped wallpaper (raw=${chatRawStripeVar}, blurred=${goalBlurVar200})`)
-    assert.ok(subagentsBlurVar200 <= 25 && subagentsBlurVar200 < chatRawStripeVar * 0.05, `P2 static chat (scrollTop=200): .kode-subagents-panel-head still blurs 6px striped wallpaper (raw=${chatRawStripeVar}, blurred=${subagentsBlurVar200})`)
+    assert.ok(subagentsVar200 > 100, `Scheme 1 static chat (scrollTop=200): .kode-subagents-panel keeps zero-blur translucent tint without blur smear (raw=${chatRawStripeVar}, subagents=${subagentsVar200})`)
     // Verify F2 zero prose bleed-through at y=10 over the white .bleed-slab scrolled to y=0..66px in static chat mode (scrollTop=200):
     const staticGapStripeVar200 = scanlineRedVariance(staticChatStriped200Png, Math.round((staticChatStriped200.spacer.left + staticChatStriped200.spacer.right) / 2 - 40), Math.round((staticChatStriped200.spacer.left + staticChatStriped200.spacer.right) / 2 + 40), 10)
     assert.ok(staticGapStripeVar200 >= 1000, `P2 static chat (scrollTop=200): y=10 blank topbar gap shows exact striped wallpaper via ::after veil with zero white prose bleed-through (got variance=${staticGapStripeVar200})`)
@@ -1967,13 +1967,13 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
           sbRect: document.getElementById('sidebar-col').getBoundingClientRect().toJSON(),
         };
       })()`)
-      const expectedPanelAlpha = theme === 'dark' ? 0.56 : 0.58
+      const expectedPanelAlpha = theme === 'dark' ? 0.78 : 0.84
       const expectedSidebarAlpha = theme === 'dark' ? 0.34 : 0.40
-      assert.match(staticGlass.spBlur, /blur\(28px\)/, `Bug #3 (${theme}): aside[data-session-panel] beats late upstream .panel with blur(28px)`)
+      assert.equal(staticGlass.spBlur, 'none', `Scheme 1 (${theme}): aside[data-session-panel] beats late upstream .panel with zero-blur translucent tint`)
       assert.equal(staticGlass.sbBlur, 'none', `Bug #3 (${theme}): floating sidebar uses #0 zero-blur pure transparent tint`)
       assert.equal(staticGlass.mmBlur, 'none', `Bug #3 (${theme}): div[data-menu-material] host keeps backdrop-filter:none so submenus are never clipped`)
       assert.match(staticGlass.mmBeforeBlur, /blur\(28px\)/, `Bug #3 (${theme}): div[data-menu-material] .material/::before applies blur(28px)`)
-      assert.ok(Math.abs(parseCssColor(staticGlass.spBg).a - expectedPanelAlpha) <= 0.02, `Bug #3 (${theme}): session panel alpha=${expectedPanelAlpha} (got ${staticGlass.spBg})`)
+      assert.ok(Math.abs(parseCssColor(staticGlass.spBg).a - expectedPanelAlpha) <= 0.02, `Scheme 1 (${theme}): session panel alpha=${expectedPanelAlpha} (got ${staticGlass.spBg})`)
       assert.ok(Math.abs(parseCssColor(staticGlass.sbBg).a - expectedSidebarAlpha) <= 0.02, `Bug #3 (${theme}): sidebar uses #0 transparent tint alpha=${expectedSidebarAlpha} (got ${staticGlass.sbBg})`)
 
       const png = await capturePng()
@@ -1981,10 +1981,10 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
       const spVar = scanlineRedVariance(png, Math.round(staticGlass.spRect.left + 30), Math.round(staticGlass.spRect.left + 150), Math.round(staticGlass.spRect.top + 120))
       const sbVar = scanlineRedVariance(png, Math.round(staticGlass.sbRect.left + 30), Math.round(staticGlass.sbRect.left + 150), Math.round(staticGlass.sbRect.top + 180))
       assert.ok(rawVar >= 1000, `Bug #3 (${theme}): unblurred stripes have high variance (${rawVar})`)
-      assert.ok(spVar <= 25 && spVar < rawVar * 0.05, `Bug #3 (${theme}): aside[data-session-panel] BLUR_ACTIVE=true (raw=${rawVar}, blurred=${spVar})`)
+      assert.ok(spVar >= 80, `Scheme 1 (${theme}): aside[data-session-panel] avoids blur smear over stripes (raw=${rawVar}, panel=${spVar})`)
       assert.ok(sbVar >= 200, `Bug #3 (${theme}): floating sidebar keeps wallpaper stripes crisp without blur smear (raw=${rawVar}, sidebar=${sbVar})`)
 
-      // Motion degradation: session panel 93% dark / 95% light, sidebar unified #0 transparent tint (34% dark / 40% light), zero backdrop-filter
+      // Motion mode: session panel unified with static (78% dark / 84% light), sidebar unified #0 transparent tint (34% dark / 40% light), zero backdrop-filter
       await evaluate(`(() => {
         document.body.setAttribute('data-kode-scene-motion', '');
         const c = document.getElementById('conv-content');
@@ -1997,7 +1997,7 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
         const mm = getComputedStyle(document.getElementById('menu-surface'));
         return { spBg: sp.backgroundColor, spBlur: sp.backdropFilter, spShadow: sp.boxShadow, sbBg: sb.backgroundColor, sbBlur: sb.backdropFilter, mmBg: mm.backgroundColor, mmBlur: mm.backdropFilter };
       })()`)
-      const expectedPanelMotion = theme === 'dark' ? 0.93 : 0.95
+      const expectedPanelMotion = theme === 'dark' ? 0.78 : 0.84
       const expectedSidebarMotion = theme === 'dark' ? 0.34 : 0.40
       assert.equal(motionGlass.spBlur, 'none', `Bug #3 motion (${theme}): session panel disables blur`)
       assert.equal(motionGlass.sbBlur, 'none', `Bug #3 motion (${theme}): sidebar disables blur`)
