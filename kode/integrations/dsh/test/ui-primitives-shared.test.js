@@ -11,14 +11,28 @@ const CHROME_PATH = resolveChrome()
 const srcDir = fileURLToPath(new URL('../src', import.meta.url))
 const agentClientDir = fileURLToPath(new URL('../src/agent-client', import.meta.url))
 
-function createRenderer() {
+function createRenderer({ elementSymbol = null, strictElementTypeGuard = false } = {}) {
+  const isElementObject = value => Boolean(
+    value && typeof value === 'object' && (
+      value.$$typeof === Symbol.for('react.element')
+      || value.$$typeof === Symbol.for('react.transitional.element')
+      || (elementSymbol && value.$$typeof === elementSymbol)
+    ),
+  )
   const react = {
     Fragment: Symbol.for('react.fragment'),
-    createElement: (type, props, ...children) => ({
-      type,
-      props: props ?? {},
-      children: children.flat(Infinity).filter(child => child !== null && child !== undefined && child !== false),
-    }),
+    isValidElement: isElementObject,
+    createElement: (type, props, ...children) => {
+      if (strictElementTypeGuard && isElementObject(type)) {
+        throw new TypeError('React.createElement: element object was erroneously passed as component type')
+      }
+      return {
+        ...(elementSymbol ? { $$typeof: elementSymbol } : {}),
+        type,
+        props: props ?? {},
+        children: children.flat(Infinity).filter(child => child !== null && child !== undefined && child !== false),
+      }
+    },
     useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
     useEffect: () => {},
     useRef: value => ({ current: value }),
@@ -36,6 +50,16 @@ function createRenderer() {
     if (typeof node.type === 'function') {
       const ch = node.children?.length === 1 ? node.children[0] : (node.children?.length ? node.children : undefined)
       return expand(node.type({ ...(node.props ?? {}), ...(ch !== undefined ? { children: ch } : {}) }))
+    }
+    if (node.type && typeof node.type === 'object') {
+      const ch = node.children?.length === 1 ? node.children[0] : (node.children?.length ? node.children : undefined)
+      const mergedProps = { ...(node.props ?? {}), ...(ch !== undefined ? { children: ch } : {}) }
+      if (node.type.$$typeof === Symbol.for('react.memo') && node.type.type != null) {
+        return expand({ ...node, type: node.type.type })
+      }
+      if (typeof node.type.render === 'function') {
+        return expand(node.type.render(mergedProps, null))
+      }
     }
     return {
       ...node,
@@ -66,8 +90,13 @@ function textOf(node) {
   return (node.children ?? []).map(textOf).join('')
 }
 
-function loadSharedPrimitives({ useDshMocks = true, includeUiPrimitives = true } = {}) {
-  const { react, h, expand } = createRenderer()
+function loadSharedPrimitives({
+  useDshMocks = true,
+  includeUiPrimitives = true,
+  elementSymbol = null,
+  strictElementTypeGuard = false,
+} = {}) {
+  const { react, h, expand } = createRenderer({ elementSymbol, strictElementTypeGuard })
   const mockIcon = name => function MockIcon(props) {
     return h('svg', { 'data-icon': name, ...props })
   }
@@ -186,6 +215,8 @@ function loadSharedPrimitives({ useDshMocks = true, includeUiPrimitives = true }
   const body = `
     ${parts.join('\n')}
     return {
+      isRealDshComponent: typeof isRealDshComponent === 'function' ? isRealDshComponent : undefined,
+      renderIconNode: typeof renderIconNode === 'function' ? renderIconNode : undefined,
       KodeTag: typeof KodeTag === 'function' ? KodeTag : undefined,
       KodeSegmentedChoice: typeof KodeSegmentedChoice === 'function' ? KodeSegmentedChoice : undefined,
       KodeInlineAlert: typeof KodeInlineAlert === 'function' ? KodeInlineAlert : undefined,
@@ -528,6 +559,115 @@ test('KodeIconButton composes upstream Button + Tooltip with shortcutKeys, size 
   const plain = expand(h(KodeIconButton, { icon: h('span', null, '×'), label: '关闭', onClick: () => {} }))
   const plainBtn = findAll(plain, n => n.props?.['data-dsh-primitive'] === 'Button')[0]
   assert.equal(plainBtn.props['aria-pressed'], undefined)
+})
+
+test('isRealDshComponent & renderIconNode distinguish React elements (react.element / react.transitional.element / isValidElement) from valid function, forwardRef, and memo components', () => {
+  for (const elemSym of [
+    Symbol.for('react.element'),
+    Symbol.for('react.transitional.element'),
+    Symbol('custom.valid.element'),
+  ]) {
+    const {
+      isRealDshComponent,
+      renderIconNode,
+      KodeIconButton,
+      KodeSegmentedChoice,
+      KodeEmptyState,
+      h,
+      expand,
+    } = loadSharedPrimitives({
+      useDshMocks: true,
+      elementSymbol: elemSym,
+      strictElementTypeGuard: true,
+    })
+
+    const fnIcon = props => h('svg', { 'data-icon': 'fn-icon', ...props })
+    const forwardRefIcon = {
+      $$typeof: Symbol.for('react.forward_ref'),
+      render: (props, _ref) => h('svg', { 'data-icon': 'fwd-icon', ...props }),
+    }
+    const memoFnIcon = {
+      $$typeof: Symbol.for('react.memo'),
+      type: fnIcon,
+      compare: null,
+    }
+    const memoForwardRefIcon = {
+      $$typeof: Symbol.for('react.memo'),
+      type: forwardRefIcon,
+      compare: null,
+    }
+
+    // Valid component shapes
+    assert.equal(isRealDshComponent(fnIcon), true, 'function component is recognized')
+    assert.equal(isRealDshComponent(forwardRefIcon), true, 'forwardRef component is recognized')
+    assert.equal(isRealDshComponent(memoFnIcon), true, 'memo(function) component is recognized')
+    assert.equal(isRealDshComponent(memoForwardRefIcon), true, 'memo(forwardRef) component is recognized')
+
+    // React elements and non-component objects must NEVER be treated as components
+    const preRenderedSvg = h('svg', { 'data-icon': 'element-icon', width: 15 })
+    const preRenderedComposite = h(forwardRefIcon, { size: 12 })
+    assert.equal(preRenderedSvg.$$typeof, elemSym)
+    assert.equal(isRealDshComponent(preRenderedSvg), false, `React element (${String(elemSym)}) must not be misidentified as component`)
+    assert.equal(isRealDshComponent(preRenderedComposite), false, 'React element wrapping forwardRef must not be misidentified as component')
+    assert.equal(isRealDshComponent({ $$typeof: Symbol.for('react.portal') }), false, 'React portal is not a component')
+    assert.equal(isRealDshComponent({ $$typeof: Symbol.for('react.fragment') }), false, 'React fragment symbol wrapper is not a component')
+    assert.equal(isRealDshComponent({ $$typeof: Symbol.for('react.context') }), false, 'React context object is not a component')
+    assert.equal(isRealDshComponent({ $$typeof: Symbol.for('react.memo'), type: null }), false, 'memo wrapping invalid type is rejected')
+    assert.equal(isRealDshComponent({ $$typeof: Symbol.for('react.forward_ref') }), false, 'forwardRef without render function is rejected')
+    assert.equal(isRealDshComponent(null), false)
+    assert.equal(isRealDshComponent(undefined), false)
+    assert.equal(isRealDshComponent(false), false)
+    assert.equal(isRealDshComponent('svg'), false)
+    assert.equal(isRealDshComponent([preRenderedSvg]), false)
+
+    // renderIconNode returns React elements verbatim without calling h(element, { size })
+    assert.equal(renderIconNode(null, 16), null)
+    assert.equal(renderIconNode(undefined, 16), null)
+    assert.equal(renderIconNode(false, 16), null)
+    assert.equal(renderIconNode(true, 16), null)
+    assert.equal(renderIconNode(preRenderedSvg, 16), preRenderedSvg, 'renderIconNode returns pre-rendered React element as-is')
+    assert.equal(renderIconNode(preRenderedComposite, 16), preRenderedComposite, 'renderIconNode preserves pre-rendered composite React element')
+
+    // renderIconNode instantiates valid components with { size, 'aria-hidden': true }
+    for (const [comp, expectedName, size] of [
+      [fnIcon, 'fn-icon', 14],
+      [forwardRefIcon, 'fwd-icon', 16],
+      [memoFnIcon, 'fn-icon', 18],
+      [memoForwardRefIcon, 'fwd-icon', 22],
+    ]) {
+      const rendered = expand(renderIconNode(comp, size))
+      assert.equal(rendered.type, 'svg')
+      assert.equal(rendered.props['data-icon'], expectedName)
+      assert.equal(rendered.props.size, size)
+      assert.equal(rendered.props['aria-hidden'], true)
+    }
+
+    // End-to-end integration across KodeIconButton, KodeSegmentedChoice, and KodeEmptyState (with strictElementTypeGuard active)
+    const iconBtnWithEl = expand(h(KodeIconButton, { icon: preRenderedSvg, label: '关闭', size: 'xs' }))
+    assert.equal(findAll(iconBtnWithEl, n => n.props?.['data-icon'] === 'element-icon').length, 1)
+
+    const iconBtnWithFwd = expand(h(KodeIconButton, { icon: forwardRefIcon, label: '刷新', size: 'xs' }))
+    assert.equal(findAll(iconBtnWithFwd, n => n.props?.['data-icon'] === 'fwd-icon')[0].props.size, 14)
+
+    const segTree = expand(h(KodeSegmentedChoice, {
+      id: 'icon-guard-seg',
+      label: '视图',
+      size: 'sm',
+      value: 'a',
+      options: [
+        { value: 'a', label: '元素图标', icon: preRenderedSvg },
+        { value: 'b', label: 'Memo 图标', icon: memoForwardRefIcon },
+      ],
+    }))
+    assert.equal(findAll(segTree, n => n.props?.['data-icon'] === 'element-icon').length, 1)
+    assert.equal(findAll(segTree, n => n.props?.['data-icon'] === 'fwd-icon')[0].props.size, 13)
+
+    const emptyWithEl = expand(h(KodeEmptyState, { icon: preRenderedSvg, title: '空', compact: true }))
+    assert.equal(findAll(emptyWithEl, n => n.props?.['data-icon'] === 'element-icon').length, 1)
+
+    const emptyWithMemo = expand(h(KodeEmptyState, { icon: memoFnIcon, title: '空', compact: true }))
+    assert.equal(findAll(emptyWithMemo, n => n.props?.['data-icon'] === 'fn-icon')[0].props.size, 18)
+  }
 })
 
 test('KodeFilterChips renders role="group" + upstream Pill with aria-pressed, count, tone, and onChange', () => {
