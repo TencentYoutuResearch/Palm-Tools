@@ -16,10 +16,23 @@ jobs:
     name: Lightweight PR checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      mobile_changed: ${{ steps.mobile-paths.outputs.changed }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 2
+      - name: Detect mobile guardrail changes
+        id: mobile-paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          changed="$(git diff --name-only HEAD^1 HEAD -- kode/apps/mobile/ kode/scripts/check-mobile-freeze.mjs kode/scripts/check-mobile-freeze.test.mjs .github/workflows/pr-checks.yml)"
+          if [[ -n "$changed" ]]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: pnpm/action-setup@v6
         with:
           version: '11.2.2'
@@ -38,6 +51,9 @@ jobs:
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: node kode/scripts/ratchet.mjs --strict --base HEAD^1 --title "$PR_TITLE"
+
+      - name: Enforce mobile freeze ratchet
+        run: node kode/scripts/check-mobile-freeze.mjs
 
       - name: Check changed files
         shell: bash
@@ -81,7 +97,7 @@ jobs:
 
       - name: Test PR check scripts
         # workflow-guard.test.mjs also checks the workflows themselves.
-        run: node --test kode/scripts/check-pr-local-validation.test.mjs kode/scripts/check-bare-cjk.test.mjs kode/scripts/ratchet.test.mjs kode/scripts/verify.test.mjs kode/deploy/verify-ios-ipa.test.mjs kode/scripts/workflow-guard.test.mjs kode/scripts/main-ci-notice.test.mjs
+        run: node --test kode/scripts/check-pr-local-validation.test.mjs kode/scripts/check-bare-cjk.test.mjs kode/scripts/ratchet.test.mjs kode/scripts/check-mobile-freeze.test.mjs kode/scripts/verify.test.mjs kode/deploy/verify-ios-ipa.test.mjs kode/scripts/workflow-guard.test.mjs kode/scripts/main-ci-notice.test.mjs
 
       - name: Check Cargo lockfile
         working-directory: kode
@@ -103,3 +119,28 @@ jobs:
         # app or an extension without a profile and still reports success.
         working-directory: kode
         run: node deploy/verify-ios-ipa.mjs --export-options apps/mobile/ios/ExportOptions-adhoc.plist --project apps/mobile/ios/Runner.xcodeproj/project.pbxproj
+
+  mobile-freeze:
+    name: Mobile freeze (${{ matrix.os }})
+    needs: checks
+    if: needs.checks.outputs.mobile_changed == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    defaults:
+      run:
+        working-directory: kode/apps/mobile
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.2'
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - name: Enforce the IME frame budget
+        run: time flutter test --no-pub --reporter expanded test/mobile_periodic_freeze_v2_test.dart

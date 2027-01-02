@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:kode_mobile/src/api/api_client.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
 import 'package:kode_mobile/src/state/providers.dart';
@@ -32,11 +33,12 @@ class _StubSessionsNotifier extends SessionsNotifier {
 }
 
 class _StubApi extends ApiClient {
-  _StubApi(this._history) : super(_endpoint);
+  _StubApi(this._history, [this._sessions = const []]) : super(_endpoint);
+  final List<SessionDto> _sessions;
   final List<Envelope> _history;
 
   @override
-  Future<List<SessionDto>> listSessions() async => const [];
+  Future<List<SessionDto>> listSessions() async => _sessions;
 
   @override
   Future<List<Envelope>> getHistory(
@@ -63,8 +65,9 @@ CustomPainter? _findOrbPainter(WidgetTester tester) {
 }
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   testWidgets(
-    'SessionDetailScreen composer TextField has 0 rebuilds and preserves IME composing during unrelated sessions updates, pa.updated, and status clock ticks',
+    '500-session snapshots and heartbeats preserve active IME composition',
     (tester) async {
       final nowMs = DateTime.now().millisecondsSinceEpoch;
       final session1 = SessionDto(
@@ -75,17 +78,24 @@ void main() {
         status: 'idle',
         tokens: TokensDto(total: 0),
       );
-      final session2 = SessionDto(
-        id: 2,
-        backendKey: 'codex',
-        title: 'Background Session',
-        model: 'gpt-5',
-        status: 'idle',
-        tokens: TokensDto(total: 0),
-      );
-      final stubSessions = _StubSessionsNotifier([session1, session2]);
+      final sessions = [
+        session1,
+        for (var id = 2; id <= 500; id++)
+          SessionDto(
+            id: id,
+            backendKey: 'claude',
+            model: 'claude-sonnet',
+            title: 'Background session $id',
+            status: 'idle',
+            tokens: TokensDto(total: 0),
+          ),
+      ];
+      final ws = WSClient(_endpoint);
+      addTearDown(ws.dispose);
       final wsEvents = StreamController<Envelope>.broadcast();
       addTearDown(wsEvents.close);
+      final relay = ws.events.listen(wsEvents.add);
+      addTearDown(relay.cancel);
 
       final history = [
         Envelope(
@@ -106,10 +116,11 @@ void main() {
           sessionId: 1,
           type: 'message',
           ts: nowMs - 30000,
-          payload: const {
+          payload: {
             'id': 'm-2',
             'role': 'assistant',
-            'text': 'Here is a reply:\n\n```dart\nvoid main() {}\n```',
+            'text':
+                '### Reply\n\n${'A **long** Markdown paragraph with `code`.\n\n' * 160}',
           },
         ),
       ];
@@ -117,9 +128,8 @@ void main() {
       final container = ProviderContainer(
         overrides: [
           endpointProvider.overrideWith((ref) => _endpoint),
-          apiClientProvider.overrideWithValue(_StubApi(history)),
+          apiClientProvider.overrideWithValue(_StubApi(history, sessions)),
           eventStreamProvider.overrideWith((ref) => wsEvents.stream),
-          sessionsProvider.overrideWith(() => stubSessions),
         ],
       );
       addTearDown(container.dispose);
@@ -165,7 +175,9 @@ void main() {
         selection: TextSelection.collapsed(offset: 5),
         composing: TextRange(start: 0, end: 5),
       );
-      controller.value = composingValue;
+      tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+      addTearDown(tester.view.resetViewInsets);
+      tester.testTextInput.updateEditingValue(composingValue);
       await tester.pump();
 
       // Start counting composer TextField rebuilds after composing begins.
@@ -177,17 +189,84 @@ void main() {
         SessionDetailScreen.debugOnComposerTextFieldBuild = null;
       });
 
-      // 1. Trigger multiple updates to unrelated sessions in sessionsProvider.
-      for (var i = 0; i < 5; i++) {
-        stubSessions.emit([
-          session1,
-          session2.copyWith(
-            status: i.isEven ? 'busy' : 'idle',
-            title: 'Background Session $i',
-          ),
-        ]);
-        await tester.pump();
+      // A successful publication proves both isolate stages finished and
+      // that the real SessionsNotifier accepted all 500 rows.
+      expect(container.read(sessionsProvider).requireValue, hasLength(500));
+      const frameBudgetUs = 16667;
+      final roundTimesUs = <int>[];
+      for (var round = 0; round < 5; round++) {
+        final status = round.isEven ? 'busy' : 'idle';
+        final seq = round + 1;
+        final snapshot = jsonEncode({
+          'type': 'stream.missed',
+          'session_id': 0,
+          'ts': nowMs,
+          'seq': seq,
+          'payload': {
+            'snapshot_seq': seq,
+            'snapshot': {
+              'sessions': [
+                for (final session in sessions)
+                  {
+                    'id': session.id,
+                    'title': session.title,
+                    'backend_key': session.backendKey,
+                    'model': session.model,
+                    'status': session.id == 1 ? 'idle' : status,
+                  },
+              ],
+            },
+          },
+        });
+        expect(snapshot.length, greaterThan(32768));
+        await tester.runAsync(() => ws.debugEnqueueRawFrame(snapshot));
+        final deadline = Stopwatch()..start();
+        final timer = Stopwatch();
+        while (true) {
+          // Drain the main-isolate broadcast callbacks without layout or paint.
+          timer
+            ..reset()
+            ..start();
+          await tester.idle();
+          timer.stop();
+          final rows = container.read(sessionsProvider).requireValue;
+          if (rows
+              .where((row) => row.id != 1)
+              .every((row) => row.status == status)) {
+            expect(rows, hasLength(500));
+            break;
+          }
+          expect(deadline.elapsed, lessThan(const Duration(seconds: 2)));
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 1)),
+          );
+        }
+        expect(ws.debugPendingLargeFrames, 0);
+
+        // Include heartbeat delivery in the synchronous budget.
+        // Check the actual widget tree after pumping the pending UI frame.
+        final heartbeat = jsonEncode({
+          'type': 'stream.heartbeat',
+          'session_id': 0,
+          'ts': nowMs + (round + 1) * 15000,
+          'payload': {'seq': seq},
+        });
+        timer.start();
+        unawaited(ws.debugEnqueueRawFrame(heartbeat));
+        await tester.idle();
+        timer.stop();
+        roundTimesUs.add(timer.elapsedMicroseconds);
+        expect(
+          timer.elapsedMicroseconds,
+          lessThan(frameBudgetUs),
+          reason: '500-session broadcast and heartbeat, round ${round + 1}',
+        );
+        await tester.pump(const Duration(seconds: 15));
+        expect(tester.widget<TextField>(fieldFinder), same(textField));
+        expect(composerTextFieldBuilds, 0);
+        expect(controller.value, composingValue);
       }
+      debugPrint('500-session IME frame times (us): $roundTimesUs');
 
       // 2. Trigger pa.updated WS events.
       wsEvents.add(
@@ -297,10 +376,12 @@ void main() {
       expect(ws.debugQueuedFrameCount, 2);
 
       // Verify strict FIFO delivery order across inline and queued frames.
-      expect(
-        received.map((e) => e.payload['id']).toList(),
-        ['s1', 'big', 's2', 's3'],
-      );
+      expect(received.map((e) => e.payload['id']).toList(), [
+        's1',
+        'big',
+        's2',
+        's3',
+      ]);
     },
   );
 
