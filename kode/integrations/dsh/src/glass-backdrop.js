@@ -37,7 +37,7 @@ export function createGlassBackdrop(env = {}) {
     '.kode-pa-to-bottom',
     '.kode-goal-panel',
     '.kode-preview .kode-preview-glass',
-    '.kode-bot-settings-topbar',
+    '.kode-bot-settings-topbar:where(:not(.kode-bot-settings *))',
     '[role="tooltip"][class$="_preview"]',
     'button[class*="_arrowLeft"]',
     'button[class*="_arrowRight"]',
@@ -58,7 +58,7 @@ export function createGlassBackdrop(env = {}) {
     '.kode-audit-select-bar',
     '.kode-settings-panel',
     '[data-shortcut-modal="settings"]',
-    '[role="dialog"][class$="_dialog"]',
+    '[role="dialog"][class$="_dialog"]:not(.kode-import-dialog)',
     '.kode-activity-drawer',
     '.kode-unified-detail',
     '.kode-partner-pa-popover',
@@ -331,6 +331,18 @@ export function createGlassBackdrop(env = {}) {
     }
   }
 
+  const BACKDROP_EXCLUDED_SELECTOR = '.kode-bot-settings[data-partner-workbench="b"], .kode-bot-settings, .kode-import-dialog'
+
+  function isExcludedFromBackdrop(el) {
+    if (!el) return true
+    if (typeof el.closest === 'function') {
+      try {
+        if (el.closest(BACKDROP_EXCLUDED_SELECTOR)) return true
+      } catch {}
+    }
+    return false
+  }
+
   function syncDynamicPanelOffsets(sceneRoot, panels, cache, bodyEl) {
     if (!sceneRoot || typeof sceneRoot.getBoundingClientRect !== 'function') return 0
     const sceneRect = sceneRoot.getBoundingClientRect()
@@ -346,7 +358,7 @@ export function createGlassBackdrop(env = {}) {
     // Batch all geometry reads before style writes to avoid forced synchronous layout thrashing.
     const updates = []
     for (const el of list) {
-      if (!el || typeof el.getBoundingClientRect !== 'function' || !el.style) continue
+      if (!el || isExcludedFromBackdrop(el) || typeof el.getBoundingClientRect !== 'function' || !el.style) continue
       const panelRect = el.getBoundingClientRect()
       if (!(panelRect && panelRect.width > 0 && panelRect.height > 0)) continue
       const vars = computePanelOffsetVars(sceneRect, panelRect)
@@ -878,14 +890,18 @@ export function createGlassBackdrop(env = {}) {
       if (!doc || typeof doc.querySelectorAll !== 'function') return null
       try {
         const list = doc.querySelectorAll(STATIC_SCENE_SELECTOR)
+        let firstFallback = null
         for (const el of list) {
           if (!el || el.hasAttribute?.('data-kode-scene-motion')) continue
+          if (!firstFallback) firstFallback = el
           if (typeof el.getBoundingClientRect === 'function') {
             const r = el.getBoundingClientRect()
             if (r && r.width > 0 && r.height > 0) return el
+          } else {
+            return el
           }
-          return el
         }
+        return firstFallback
       } catch {}
       return null
     }

@@ -384,9 +384,9 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
         const tag = `${theme}${motion ? '+motion' : '+static'}`
 
         // 1. Direction B uniform full-screen scrim in static active mode (0.84 light / 0.82 dark, zero 90deg corridor)
-        //    and Scheme 2 stepped tints on topbar islands (.62/.56), composer (.70/.64), and missing-poster session panel safe fallback (.96)
-        const expectedIslandAlpha = theme === 'dark' ? 0.56 : 0.62
-        const expectedComposerAlpha = theme === 'dark' ? 0.64 : 0.70
+        //    and Scheme 2 stepped tints on topbar islands (.74/.72), composer (.78/.76), and missing-poster session panel safe fallback (.96)
+        const expectedIslandAlpha = theme === 'dark' ? 0.72 : 0.74
+        const expectedComposerAlpha = theme === 'dark' ? 0.76 : 0.78
         assert.equal(snap.pgLeft.backdrop, 'none', `${tag}: topbar left island uses Scheme 2 zero-blur tint`)
         assert.equal(snap.pgToolsBefore.backdrop, 'none', `${tag}: topbar tools island uses Scheme 2 zero-blur tint`)
         assert.ok(Math.abs(snap.pgLeft.bgAlpha - expectedIslandAlpha) <= 0.02, `${tag}: topbar left island uses ${expectedIslandAlpha} tint (got ${snap.pgLeft.bgAlpha})`)

@@ -515,7 +515,7 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
       // Backdrop Root Fix #1 & #2: composer uses Scheme 2 stepped tint (.70 light / .64 dark); upward/primary/secondary menus apply blur(28px) on .material when no snapshot is active
       assert.equal(st.composerHost.blur, 'none', `${theme} static: [data-composer-card] host has backdrop-filter:none`)
       assert.equal(st.composerBefore.blur, 'none', `${theme} static: [data-composer-card]::before uses Scheme 2 zero-blur tint`)
-      const expectedComposerStatic = theme === 'dark' ? 0.64 : 0.70
+      const expectedComposerStatic = theme === 'dark' ? 0.76 : 0.78
       assert.ok(Math.abs(parseCssColor(st.composerBefore.bg).a - expectedComposerStatic) <= 0.02, `${theme} static: [data-composer-card]::before alpha=${expectedComposerStatic} (got ${st.composerBefore.bg})`)
       assert.equal(st.upwardHost.blur, 'none', `${theme} static: upward menu host avoids Backdrop Root`)
       assert.match(st.upwardMat.blur, /blur\(28px\)/, `${theme} static: upward menu .material applies blur(28px)`)
@@ -728,8 +728,8 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
         assert.match(motionAudit[k].img, /data:image\/svg\+xml/, `${theme} motion snapshot: ${k} layers 2% SVG noise`)
         assert.ok(Math.abs(parseCssColor(motionAudit[k].bg).a - 0.96) <= 0.02, `${theme} motion snapshot: ${k} keeps 0.96 missing-poster safe base (got ${motionAudit[k].bg})`)
       }
-      // Scheme 2 fixed chrome composers: .70 light / .64 dark stepped tint over opaque poster + 2% noise
-      const expectedComposerTint = theme === 'dark' ? 'rgba(12, 16, 26, 0.64)' : 'rgba(255, 255, 255, 0.7)'
+      // Scheme 2 fixed chrome composers: .78 light / .76 dark stepped tint over opaque poster + 2% noise
+      const expectedComposerTint = theme === 'dark' ? 'rgba(12, 16, 26, 0.76)' : 'rgba(255, 255, 255, 0.78)'
       for (const k of ['composerBefore', 'paComposer']) {
         assert.ok(motionAudit[k].img.includes(expectedComposerTint), `${theme} motion snapshot: ${k} layers Scheme 2 tint ${expectedComposerTint} (got ${motionAudit[k].img})`)
         assert.match(motionAudit[k].img, /data:image\/svg\+xml/, `${theme} motion snapshot: ${k} layers 2% SVG noise`)
