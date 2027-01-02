@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
+import { inflateSync } from 'node:zlib'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { readSection } from '../scripts/client-section.js'
 import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
@@ -340,6 +341,67 @@ function extractTemplateLiteralAt(source, uniqueCssToken) {
     pos += 1
   }
   throw new Error(`unterminated template literal for: ${uniqueCssToken}`)
+}
+
+function decodePngPixels(buf) {
+  const width = buf.readUInt32BE(16)
+  const height = buf.readUInt32BE(20)
+  const colorType = buf[25]
+  const bpp = colorType === 6 ? 4 : 3
+  const chunks = []
+  let off = 8
+  while (off < buf.length) {
+    const len = buf.readUInt32BE(off)
+    const type = buf.toString('ascii', off + 4, off + 8)
+    if (type === 'IDAT') chunks.push(buf.subarray(off + 8, off + 8 + len))
+    off += 12 + len
+  }
+  const raw = inflateSync(Buffer.concat(chunks))
+  const stride = width * bpp
+  const data = new Uint8Array(width * height * bpp)
+  const prev = new Uint8Array(stride)
+  const cur = new Uint8Array(stride)
+  for (let row = 0; row < height; row++) {
+    const f = raw[row * (stride + 1)]
+    const base = row * (stride + 1) + 1
+    for (let i = 0; i < stride; i++) {
+      const x = raw[base + i]
+      const a = i >= bpp ? cur[i - bpp] : 0
+      const b = prev[i]
+      const c = i >= bpp ? prev[i - bpp] : 0
+      let v = x
+      if (f === 1) v = (x + a) & 255
+      else if (f === 2) v = (x + b) & 255
+      else if (f === 3) v = (x + ((a + b) >> 1)) & 255
+      else if (f === 4) {
+        const p = a + b - c
+        const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c)
+        v = (x + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 255
+      }
+      cur[i] = v
+    }
+    data.set(cur, row * stride)
+    prev.set(cur)
+  }
+  return { width, height, bpp, data }
+}
+
+function sampleRectRgbSpread(img, rect, dpr = 2) {
+  const x0 = Math.max(0, Math.floor(rect.left * dpr))
+  const x1 = Math.min(img.width - 1, Math.ceil(rect.right * dpr))
+  const y0 = Math.max(0, Math.floor(rect.top * dpr))
+  const y1 = Math.min(img.height - 1, Math.ceil(rect.bottom * dpr))
+  let minR = 255, maxR = 0, minG = 255, maxG = 0, minB = 255, maxB = 0
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const idx = (y * img.width + x) * img.bpp
+      const r = img.data[idx], g = img.data[idx + 1], b = img.data[idx + 2]
+      if (r < minR) minR = r; if (r > maxR) maxR = r
+      if (g < minG) minG = g; if (g > maxG) maxG = g
+      if (b < minB) minB = b; if (b > maxB) maxB = b
+    }
+  }
+  return { deltaR: maxR - minR, deltaG: maxG - minG, deltaB: maxB - minB, minR, maxR }
 }
 
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -947,7 +1009,20 @@ test('Headless Chrome: delegation primitives keep zero glass flicker, zero layou
           planBPopoverBg: csPopPlanB.backgroundColor,
           planBPopoverAlpha: parseAlpha(csPopPlanB.backgroundColor),
           planBPopoverOpacity: Number(csPopPlanB.opacity),
-          popRect: { top: Math.round(popRect.top), bottom: Math.round(popRect.bottom), width: Math.round(popRect.width), height: Math.round(popRect.height) },
+          popRect: { top: Math.round(popRect.top), bottom: Math.round(popRect.bottom), left: Math.round(popRect.left), right: Math.round(popRect.right), width: Math.round(popRect.width), height: Math.round(popRect.height) },
+          planBPopRect: { top: Math.round(planBPopRect.top), bottom: Math.round(planBPopRect.bottom), left: Math.round(planBPopRect.left), right: Math.round(planBPopRect.right), width: Math.round(planBPopRect.width), height: Math.round(planBPopRect.height) },
+          settingsEmptyPatch: (() => {
+            const opt1 = popSettings.querySelectorAll('.kode-del-popover-option')[1]
+            const r = opt1.getBoundingClientRect()
+            // Sample empty horizontal area between option text (left) and status tag (right), sitting directly over the delivery-mode card border/text beneath
+            return { left: r.left + 260, right: r.right - 90, top: r.top + 8, bottom: r.bottom - 8 }
+          })(),
+          planBEmptyPatch: (() => {
+            const opt2 = popPlanB.querySelectorAll('.kode-del-popover-option')[2]
+            const r = opt2.getBoundingClientRect()
+            // Sample empty horizontal area right over underlying tuning card text ("低延迟执行档位" / segmented tabs)
+            return { left: r.left + 170, right: r.right - 60, top: r.top + 8, bottom: r.bottom - 8 }
+          })(),
           centerHitTag: centerHit ? centerHit.tagName + '.' + (centerHit.className || '') : 'null',
           bottomHitTag: bottomHit ? bottomHit.tagName + '.' + (bottomHit.className || '') : 'null',
           planBHitTag: planBHit ? planBHit.tagName + '.' + (planBHit.className || '') : 'null',
@@ -967,8 +1042,8 @@ test('Headless Chrome: delegation primitives keep zero glass flicker, zero layou
 
       assert.equal(metrics.settingsPopoverBackdrop, 'none', `${theme}: non-portal popover in settings panel has zero nested backdrop-filter`)
       assert.equal(metrics.planBPopoverBackdrop, 'none', `${theme}: non-portal popover in Plan B has zero nested backdrop-filter`)
-      assert.ok(metrics.settingsPopoverAlpha >= 0.90, `${theme}: settings popover stays cleanly opaque over settings rows (got ${metrics.settingsPopoverBg})`)
-      assert.ok(metrics.planBPopoverAlpha >= 0.90, `${theme}: Plan B popover stays cleanly opaque over settings rows (got ${metrics.planBPopoverBg})`)
+      assert.equal(metrics.settingsPopoverAlpha, 1, `${theme}: settings popover uses 100% opaque solid fill to prevent underlying text bleed-through (got ${metrics.settingsPopoverBg})`)
+      assert.equal(metrics.planBPopoverAlpha, 1, `${theme}: Plan B popover uses 100% opaque solid fill to prevent underlying text bleed-through (got ${metrics.planBPopoverBg})`)
       assert.equal(metrics.settingsPopoverOpacity, 1, `${theme}: settings popover opacity settled to 1`)
       assert.equal(metrics.planBPopoverOpacity, 1, `${theme}: Plan B popover opacity settled to 1`)
       assert.equal(metrics.centerInsidePopover, true, `${theme}: settings popover center is not obscured (rect=${JSON.stringify(metrics.popRect)}, hit=${metrics.centerHitTag})`)
@@ -983,9 +1058,17 @@ test('Headless Chrome: delegation primitives keep zero glass flicker, zero layou
       assert.equal(metrics.hasFilterChips, true, `${theme}: renders shared KodeFilterChips`)
       assert.ok(metrics.hasSegmented >= 1, `${theme}: renders shared KodeSegmentedChoice`)
 
+      // Real 2x Retina PNG pixel bleed-through assertion over underlying high-contrast text
+      const shot = await cdp('Page.captureScreenshot', { format: 'png' })
+      const pngBuf = Buffer.from(shot.data, 'base64')
+      const img = decodePngPixels(pngBuf)
+      const settingsSpread = sampleRectRgbSpread(img, metrics.settingsEmptyPatch, 2)
+      const planBSpread = sampleRectRgbSpread(img, metrics.planBEmptyPatch, 2)
+      assert.equal(Math.max(settingsSpread.deltaR, settingsSpread.deltaG, settingsSpread.deltaB), 0, `${theme}: settings popover has 0px/0-RGB bleed-through from underlying text (spread=${JSON.stringify(settingsSpread)})`)
+      assert.equal(Math.max(planBSpread.deltaR, planBSpread.deltaG, planBSpread.deltaB), 0, `${theme}: Plan B popover has 0px/0-RGB bleed-through from underlying text (spread=${JSON.stringify(planBSpread)})`)
+
       if (snapshotDir) {
-        const shot = await cdp('Page.captureScreenshot', { format: 'png' })
-        writeFileSync(join(snapshotDir, `delegation-primitives-${theme}-2x.png`), Buffer.from(shot.data, 'base64'))
+        writeFileSync(join(snapshotDir, `delegation-primitives-${theme}-2x.png`), pngBuf)
       }
     }
   } finally {

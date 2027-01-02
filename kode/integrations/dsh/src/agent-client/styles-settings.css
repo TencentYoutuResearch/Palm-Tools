@@ -1706,9 +1706,11 @@ body[data-ds-dark-theme] .kode-del-editor{--kode-del-bot:#a78bfa;--kode-del-bot-
 .kode-del-select-caret{display:inline-flex;align-items:center;justify-content:center;color:var(--dsw-alias-label-tertiary);font-size:11px;flex:none;transition:transform 140ms ease}
 .kode-del-select-trigger[aria-expanded=true] .kode-del-select-caret{transform:rotate(180deg)}
 .kode-del-floating-popover{position:absolute;top:calc(100% + 6px);left:0;right:0;z-index:65;isolation:isolate;border-radius:var(--dsw-radius-lg,12px);border:.5px solid var(--dsw-alias-border-l1);background:var(--kode-del-popover-bg);box-shadow:var(--kode-del-popover-shadow);overflow:hidden;animation:kode-del-pop-in 120ms ease-out}
+:is(.kode-settings-panel,.kode-bot-settings[data-partner-workbench="b"]) .kode-del-floating-popover{--kode-sc-popover-bg:#fcfdff;--kode-del-popover-bg:#fcfdff}
+body[data-ds-dark-theme] :is(.kode-settings-panel,.kode-bot-settings[data-partner-workbench="b"]) .kode-del-floating-popover{--kode-sc-popover-bg:#181c2a;--kode-del-popover-bg:#181c2a}
 .kode-del-floating-popover.is-flipped{top:auto;bottom:calc(100% + 6px);animation-name:kode-del-pop-in-up}
-@keyframes kode-del-pop-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:translateY(0)}}
-@keyframes kode-del-pop-in-up{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+@keyframes kode-del-pop-in{from{transform:translateY(-4px)}to{transform:translateY(0)}}
+@keyframes kode-del-pop-in-up{from{transform:translateY(4px)}to{transform:translateY(0)}}
 .kode-del-popover-search{padding:8px 10px;border-bottom:.5px solid var(--dsw-alias-border-l2);background:color-mix(in srgb,var(--dsw-alias-bg-module-platform) 35%,transparent)}
 .kode-del-editor .kode-del-popover-search>input{width:100%;box-sizing:border-box;padding:5px 9px;border-radius:var(--dsw-radius-sm,6px);border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base,var(--dsw-alias-settings-card-fill));color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:18px}
 .kode-del-popover-list{display:flex;flex-direction:column;padding:4px;max-height:232px;overflow-y:auto}
