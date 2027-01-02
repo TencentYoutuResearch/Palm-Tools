@@ -19,16 +19,27 @@
     const [editingDodId, setEditingDodId] = useState(null)
     const [dodTaskType, setDodTaskType] = useState('')
     const [dodRuleText, setDodRuleText] = useState('')
+    const [confirmClearEpisodes, setConfirmClearEpisodes] = useState(false)
+
+    const hasBtn = typeof Button !== 'undefined' && Boolean(Button)
+    const hasInput = typeof Input !== 'undefined' && Boolean(Input)
+    const paBtn = (variant, props, ...children) => (hasBtn
+      ? h(Button, { type: 'button', size: 'sm', variant, ...props }, ...children)
+      : h('button', { type: 'button', ...props }, ...children))
+    const paTag = (tone, props, ...children) => (typeof KodeTag === 'function'
+      ? h(KodeTag, { tone, size: 'xs', ...props }, ...children)
+      : h('span', props, ...children))
+    const paInput = props => (hasInput ? h(Input, props) : h('input', props))
 
     const profileVersion = Number.isInteger(profile?.version) ? profile.version : 0
     const [showEmpty, setShowEmpty] = useState(false)
     const tasteSlots = profile?.taste_slots ?? {}
     const ruleMeta = (meta, lock, undo) => h('div', { className: 'kode-pa-rule-meta', onClick: e => e.stopPropagation() },
-      h('span', { className: 'kode-pa-source' }, meta?.source === 'auto' ? kodeT('自动沉淀') : meta?.source === 'approved' ? kodeT('审批') : kodeT('手动')),
+      paTag('neutral', { className: 'kode-pa-source' }, meta?.source === 'auto' ? kodeT('自动沉淀') : meta?.source === 'approved' ? kodeT('审批') : kodeT('手动')),
       meta?.evidence && h('small', { title: meta.evidence }, String(meta.evidence).slice(0, 80)),
       meta?.updated_at_ms > 0 && h('small', null, new Date(meta.updated_at_ms).toLocaleDateString()),
-      h('button', { type: 'button', className: 'kode-pa-btn-txt', 'aria-pressed': Boolean(meta?.locked), disabled: busy, onClick: lock }, meta?.locked ? kodeT('解锁') : kodeT('锁定')),
-      meta?.previous_value != null && h('button', { type: 'button', className: 'kode-pa-btn-txt', disabled: busy, onClick: undo }, kodeT('撤销')))
+      paBtn('ghost', { className: 'kode-pa-btn-txt', 'aria-pressed': Boolean(meta?.locked), disabled: busy, onClick: lock }, meta?.locked ? kodeT('解锁') : kodeT('锁定')),
+      meta?.previous_value != null && paBtn('ghost', { className: 'kode-pa-btn-txt', disabled: busy, onClick: undo }, kodeT('撤销')))
     const dodRules = Array.isArray(profile?.dod_rules) ? profile.dod_rules : []
     const activeThreads = Array.isArray(profile?.active_threads) ? profile.active_threads : []
     const episodes = Array.isArray(profile?.episodes) ? profile.episodes : []
@@ -81,34 +92,63 @@
         h('div', { className: 'kode-pa-pane-head' },
           h('div', { className: 'kode-pa-pane-title' },
             kodeT('偏好与标准'),
-            h('span', { className: 'kode-pa-version-tag', 'data-pa-profile-version': String(profileVersion) }, `v${profileVersion}`)),
-          h('button', { type: 'button', className: 'kode-pa-btn-sec', onClick: () => openMemoryPage?.({ tab: 'facts' }) }, kodeT('查看共享记忆库')),
+            paTag('version', { mono: true, className: 'kode-pa-version-tag', 'data-pa-profile-version': String(profileVersion) }, `v${profileVersion}`)),
+          paBtn('outline', { className: 'kode-pa-btn-sec', onClick: () => openMemoryPage?.({ tab: 'facts' }) }, kodeT('查看共享记忆库')),
           h('span', { className: 'kode-pa-pane-sub' },
             revisionList.length > 0
               ? kodeT('{n} 条进化记录', { n: revisionList.length })
               : kodeT('跨设备同步'))),
 
-        conflict && h('div', { className: 'kode-pa-conflict-bar', role: 'alert', 'data-pa-conflict': 'memory' },
-          h('span', { className: 'kode-pa-conflict-main' },
-            h('span', { className: 'kode-pa-dot amber' }),
-            h('span', null, conflict.message)),
-          h('div', { className: 'kode-pa-conflict-actions' },
-            h('button', {
-              type: 'button',
-              className: 'kode-pa-btn-sec',
-              'data-pa-action': 'memory-conflict-retry',
-              disabled: busy,
-              onClick: () => void onRetryConflict?.(),
-            }, kodeT('拉取最新并重试')),
-            h('button', {
-              type: 'button',
-              className: 'kode-pa-btn-txt',
-              'aria-label': kodeT('关闭提示'),
-              onClick: () => onDismissConflict?.(),
-            }, '×'))),
+        conflict && (typeof KodeBanner === 'function'
+          ? h(KodeBanner, {
+            tone: 'warning',
+            role: 'alert',
+            className: 'kode-pa-conflict-bar',
+            'data-pa-conflict': 'memory',
+            description: conflict.message,
+            action: h('div', { className: 'kode-pa-conflict-actions' },
+              paBtn('outline', {
+                className: 'kode-pa-btn-sec',
+                'data-pa-action': 'memory-conflict-retry',
+                disabled: busy,
+                onClick: () => void onRetryConflict?.(),
+              }, kodeT('拉取最新并重试')),
+              typeof KodeIconButton === 'function'
+                ? h(KodeIconButton, {
+                  icon: typeof IconCloseOutlineRegular !== 'undefined' ? IconCloseOutlineRegular : '×',
+                  label: kodeT('关闭提示'),
+                  size: 'xs',
+                  onClick: () => onDismissConflict?.(),
+                })
+                : paBtn('ghost', { 'aria-label': kodeT('关闭提示'), onClick: () => onDismissConflict?.() }, '×')),
+          })
+          : h('div', { className: 'kode-pa-conflict-bar', role: 'alert', 'data-pa-conflict': 'memory' },
+            h('span', { className: 'kode-pa-conflict-main' },
+              h('span', { className: 'kode-pa-dot amber' }),
+              h('span', null, conflict.message)),
+            h('div', { className: 'kode-pa-conflict-actions' },
+              paBtn('outline', {
+                className: 'kode-pa-btn-sec',
+                'data-pa-action': 'memory-conflict-retry',
+                disabled: busy,
+                onClick: () => void onRetryConflict?.(),
+              }, kodeT('拉取最新并重试')),
+              paBtn('ghost', {
+                className: 'kode-pa-btn-txt',
+                'aria-label': kodeT('关闭提示'),
+                onClick: () => onDismissConflict?.(),
+              }, '×')))),
 
-        notice && h('div', { className: 'kode-pa-notice', style: { margin: 0, width: '100%' }, 'data-tone': notice.tone || 'info', role: 'status' },
-          h('span', null, notice.text)),
+        notice && (typeof KodeInlineAlert === 'function'
+          ? h(KodeInlineAlert, {
+            tone: notice.tone === 'warn' ? 'warning' : 'info',
+            text: notice.text,
+            className: 'kode-pa-notice',
+            style: { margin: 0, width: '100%' },
+            role: 'status',
+          })
+          : h('div', { className: 'kode-pa-notice', style: { margin: 0, width: '100%' }, 'data-tone': notice.tone || 'info', role: 'status' },
+            h('span', null, notice.text))),
 
         // Stage 3: Evolution Revisions & Metric Evaluation
         h('section', { className: 'kode-pa-sec', 'data-pa-section': 'revisions' },
@@ -138,16 +178,15 @@
                       h('div', { className: 'kode-pa-rev-title-wrap' },
                         h('span', { className: `kode-pa-dot ${delegationAudit ? 'accent' : lifecycle.dot}`.trim() }),
                         h('span', { className: 'kode-pa-rev-title' }, kodeT(resolvePaRevisionKindLabel(record.kind)) + (record.kind === 'pa-file' && record.payload?.name ? ' · ' + record.payload.name : '')),
-                        h('span', { className: 'kode-pa-version-tag' }, `v${record.version ?? 0}`),
+                        paTag('version', { mono: true, className: 'kode-pa-version-tag' }, `v${record.version ?? 0}`),
                         delegationAudit?.targetPartner
-                          ? h('span', { className: 'kode-pa-hairline-tag', 'data-pa-delegation-target': delegationAudit.targetPartner }, `${kodeT('目标伙伴')} · ${delegationAudit.targetPartner}`)
-                          : (record.scope_key && record.scope_key !== '*' && h('span', { className: 'kode-pa-hairline-tag' }, record.scope_key)),
-                        delegationAudit?.autoApplied && h('span', { className: 'kode-pa-hairline-tag is-nebula', 'data-pa-auto-applied': '1' }, kodeT('免批自动生效')),
-                        h('span', { className: 'kode-pa-rev-lifecycle', 'data-state': lifecycle.key }, kodeT(lifecycle.label))),
+                          ? paTag('kind', { className: 'kode-pa-hairline-tag', 'data-pa-delegation-target': delegationAudit.targetPartner }, `${kodeT('目标伙伴')} · ${delegationAudit.targetPartner}`)
+                          : (record.scope_key && record.scope_key !== '*' && paTag('kind', { className: 'kode-pa-hairline-tag' }, record.scope_key)),
+                        delegationAudit?.autoApplied && paTag('info', { className: 'kode-pa-hairline-tag is-nebula', 'data-pa-auto-applied': '1' }, kodeT('免批自动生效')),
+                        paTag(lifecycle.key === 'validated' ? 'info' : lifecycle.key === 'reverted' ? 'neutral' : 'warning', { className: 'kode-pa-rev-lifecycle', 'data-state': lifecycle.key }, kodeT(lifecycle.label))),
                       h('div', { className: 'kode-pa-rev-head-right' },
                         h('span', { className: 'kode-pa-rev-time' }, paFormatTime(record.evaluated_at_ms || record.created_at_ms)),
-                        canRevert && h('button', {
-                          type: 'button',
+                        canRevert && paBtn('outline', {
                           className: 'kode-pa-btn-sec',
                           'data-pa-revert-revision': record.revision_id,
                           disabled: busy || Boolean(revertingRevisionId),
@@ -182,8 +221,10 @@
                       ].filter(Boolean).join(' · '))))
                 }))
             : h('div', { className: 'kode-pa-list-card' },
-                h('div', { className: 'kode-pa-list-row' },
-                  h('div', { className: 'kode-pa-lr-sub' }, kodeT('暂无进化版本记录，批准验证规则或路由修订提案后会在此追踪效果。'))))),
+                typeof KodeEmptyState === 'function'
+                  ? h(KodeEmptyState, { compact: true, description: kodeT('暂无进化版本记录，批准验证规则或路由修订提案后会在此追踪效果。') })
+                  : h('div', { className: 'kode-pa-list-row' },
+                    h('div', { className: 'kode-pa-lr-sub' }, kodeT('暂无进化版本记录，批准验证规则或路由修订提案后会在此追踪效果。'))))),
 
         // 8-slot Taste Profile
         h('section', { className: 'kode-pa-sec' },
@@ -191,7 +232,7 @@
             h('span', null, `${kodeT('品位卡')} (${kodeT('8 槽位')})`),
             h('span', { className: 'kode-pa-pane-sub' }, kodeT('点击单条可编辑'))),
           !Object.values(tasteSlots).some(Boolean) && !dodRules.length && h('p', { className: 'kode-pa-pane-sub' }, kodeT('使用中自动沉淀，无需手动填写')),
-          h('button', { type: 'button', className: 'kode-pa-btn-sec', 'aria-expanded': showEmpty, onClick: () => setShowEmpty(!showEmpty) }, kodeT('手动补充偏好')),
+          paBtn('outline', { className: 'kode-pa-btn-sec', 'aria-expanded': showEmpty, onClick: () => setShowEmpty(!showEmpty) }, kodeT('手动补充偏好')),
           h('div', { className: 'kode-pa-taste-grid' },
             ...PA_TASTE_SLOT_META.map((slot, index) => {
               const value = tasteSlots[slot.key] ?? ''
@@ -206,8 +247,7 @@
               },
                 h('div', { className: 'kode-pa-ts-top' },
                   h('span', { className: 'kode-pa-ts-label' }, `${index + 1}. ${kodeT(slot.label)}`),
-                  !editing && h('button', {
-                    type: 'button',
+                  !editing && paBtn('ghost', {
                     className: 'kode-pa-sec-act',
                     disabled: busy,
                     onClick: event => { event.stopPropagation(); startEditSlot(slot.key) },
@@ -217,7 +257,7 @@
                   () => onSaveTaste(slot.key, meta.previous_value)),
                 editing
                   ? h(React.Fragment, null,
-                      h('input', {
+                      paInput({
                         type: 'text',
                         className: 'kode-pa-inline-input',
                         value: slotDraft,
@@ -231,8 +271,8 @@
                         },
                       }),
                       h('div', { className: 'kode-pa-inline-actions', onClick: event => event.stopPropagation() },
-                        h('button', { type: 'button', className: 'kode-pa-btn-txt', onClick: () => setEditingSlot(null) }, kodeT('取消')),
-                        h('button', { type: 'button', className: 'kode-pa-btn-pri', disabled: busy, onClick: () => void commitSlot(slot.key) }, kodeT('保存'))))
+                        paBtn('ghost', { className: 'kode-pa-btn-txt', onClick: () => setEditingSlot(null) }, kodeT('取消')),
+                        paBtn('primary', { className: 'kode-pa-btn-pri', disabled: busy, onClick: () => void commitSlot(slot.key) }, kodeT('保存'))))
                   : value
                     ? h('div', { className: 'kode-pa-ts-val' }, value)
                     : h('div', { className: 'kode-pa-ts-empty' }, kodeT('尚未设置')))
@@ -242,17 +282,17 @@
         h('section', { className: 'kode-pa-sec' },
           h('div', { className: 'kode-pa-sec-head' },
             h('span', null, kodeT('验证规则')),
-            h('button', { type: 'button', className: 'kode-pa-sec-act', disabled: busy, onClick: startAddDod }, kodeT('新增规则'))),
+            paBtn('ghost', { className: 'kode-pa-sec-act', disabled: busy, onClick: startAddDod }, kodeT('新增规则'))),
           h('div', { className: 'kode-pa-list-card' },
             (addingDod || editingDodId) && h('div', { className: 'kode-pa-dod-form' },
-              h('input', {
+              paInput({
                 type: 'text',
                 className: 'kode-pa-inline-input',
                 value: dodTaskType,
                 placeholder: kodeT('任务类型（例如：ui、rust、test）'),
                 onChange: event => setDodTaskType(event.target.value),
               }),
-              h('input', {
+              paInput({
                 type: 'text',
                 className: 'kode-pa-inline-input',
                 value: dodRuleText,
@@ -261,21 +301,23 @@
                 onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault(); void commitDod() } },
               }),
               h('div', { className: 'kode-pa-inline-actions' },
-                h('button', { type: 'button', className: 'kode-pa-btn-txt', onClick: () => { setAddingDod(false); setEditingDodId(null) } }, kodeT('取消')),
-                h('button', { type: 'button', className: 'kode-pa-btn-pri', disabled: busy || !dodTaskType.trim() || !dodRuleText.trim(), onClick: () => void commitDod() }, kodeT('保存')))),
+                paBtn('ghost', { className: 'kode-pa-btn-txt', onClick: () => { setAddingDod(false); setEditingDodId(null) } }, kodeT('取消')),
+                paBtn('primary', { className: 'kode-pa-btn-pri', disabled: busy || !dodTaskType.trim() || !dodRuleText.trim(), onClick: () => void commitDod() }, kodeT('保存')))),
             dodRules.length > 0
               ? dodRules.map(row => h('div', { key: row.id, className: 'kode-pa-list-row' },
                   h('div', { className: 'kode-pa-lr-main' },
                     h('div', { className: 'kode-pa-lr-title' },
-                      h('span', { className: 'kode-pa-kind-tag' }, row.task_type || kodeT('验证规则')),
+                      paTag('info', { className: 'kode-pa-kind-tag' }, row.task_type || kodeT('验证规则')),
                       h('span', null, row.rule)),
                     ruleMeta(row.meta,
                       () => onSaveDod(dodRules.map(r => r.id === row.id ? { ...r, meta: { ...r.meta, locked: !r.meta?.locked } } : r)),
                       () => row.meta.previous_value ? onSaveDod(dodRules.map(r => r.id === row.id ? { ...r, rule: row.meta.previous_value, meta: { ...r.meta, source: 'manual' } } : r)) : removeDod(row.id))),
                   h('div', { className: 'kode-pa-lr-right' },
-                    h('button', { type: 'button', className: 'kode-pa-btn-txt', disabled: busy, onClick: () => startEditDod(row) }, kodeT('编辑')),
-                    h('button', { type: 'button', className: 'kode-pa-del-btn', disabled: busy, onClick: () => void removeDod(row.id) }, kodeT('删除')))))
-              : h('div', { className: 'kode-pa-list-row' },
+                    paBtn('ghost', { className: 'kode-pa-btn-txt', disabled: busy, onClick: () => startEditDod(row) }, kodeT('编辑')),
+                    paBtn('outline', { className: 'kode-pa-del-btn', disabled: busy, onClick: () => void removeDod(row.id) }, kodeT('删除')))))
+              : typeof KodeEmptyState === 'function'
+                ? h(KodeEmptyState, { compact: true, description: kodeT('暂无验证规则，点击右上角可添加。') })
+                : h('div', { className: 'kode-pa-list-row' },
                   h('div', { className: 'kode-pa-lr-sub' }, kodeT('暂无验证规则，点击右上角可添加。'))))),
 
         // Activity history is collapsed: taste cards, DoD rules and evolution
@@ -304,24 +346,38 @@
           h('section', { className: 'kode-pa-sec' },
             h('div', { className: 'kode-pa-sec-head' },
               h('span', null, `${kodeT('蒸馏记录')} (${episodes.length})`),
-              episodes.length > 0 && h('button', { type: 'button', className: 'kode-pa-sec-act', disabled: busy, onClick: () => void onClearEpisodes() }, kodeT('清空记录'))),
+              episodes.length > 0 && !confirmClearEpisodes && paBtn('ghost', { className: 'kode-pa-sec-act', disabled: busy, onClick: () => {
+                if (typeof KodeInlineConfirm === 'function') setConfirmClearEpisodes(true)
+                else void onClearEpisodes()
+              } }, kodeT('清空记录'))),
+            confirmClearEpisodes && episodes.length > 0 && typeof KodeInlineConfirm === 'function' && h(KodeInlineConfirm, {
+              label: kodeT('清空记录'),
+              confirmText: kodeT('清空记录'),
+              cancelText: kodeT('取消'),
+              danger: true,
+              compact: true,
+              busy,
+              onCancel: () => setConfirmClearEpisodes(false),
+              onConfirm: () => { setConfirmClearEpisodes(false); void onClearEpisodes() },
+            }),
             h('div', { className: 'kode-pa-list-card' },
               episodes.length > 0
                 ? episodes.map(ep => h('div', { key: ep.id, className: 'kode-pa-list-row' },
                     h('div', { className: 'kode-pa-lr-main' },
                       h('div', { className: 'kode-pa-lr-title' },
-                        h('span', { className: 'kode-pa-kind-tag' }, kodeT('蒸馏记录')),
+                        paTag('info', { className: 'kode-pa-kind-tag' }, kodeT('蒸馏记录')),
                         h('span', null, ep.summary || ep.id)),
                       h('div', { className: 'kode-pa-lr-sub' },
                         [ep.workspace, ep.source, paFormatTime(ep.timestamp_ms)].filter(Boolean).join(' · '))),
                     h('div', { className: 'kode-pa-lr-right' },
-                      h('button', {
-                        type: 'button',
+                      paBtn('outline', {
                         className: 'kode-pa-del-btn',
                         disabled: busy,
                         onClick: () => void onDeleteEpisode(ep.id),
                       }, kodeT('忘掉这条')))))
-                : h('div', { className: 'kode-pa-list-row' },
+                : typeof KodeEmptyState === 'function'
+                  ? h(KodeEmptyState, { compact: true, description: kodeT('暂无蒸馏记录。') })
+                  : h('div', { className: 'kode-pa-list-row' },
                     h('div', { className: 'kode-pa-lr-sub' }, kodeT('暂无蒸馏记录。'))))))))
   }
 
@@ -508,15 +564,23 @@
       else if (date !== latest?.date) await showDate(date)
     }
 
+    const hasBtn = typeof Button !== 'undefined' && Boolean(Button)
+    const hasInput = typeof Input !== 'undefined' && Boolean(Input)
+    const renderBtn = (variant, props, ...children) => (hasBtn
+      ? h(Button, { type: 'button', size: 'sm', variant, ...props }, ...children)
+      : h('button', { type: 'button', ...props }, ...children))
+    const renderInput = props => (hasInput ? h(Input, props) : h('input', props))
     const tab = (label, selected, onClick) => h('button', {
       key: label, type: 'button', role: 'tab', className: 'kode-pa-tab', disabled: !!busy,
       'aria-selected': selected, onClick,
     }, label)
-    const action = (label, key, work, variant = 'pri') => h('button', {
-      type: 'button', className: variant === 'sec' ? 'kode-pa-btn-sec' : 'kode-pa-btn-pri', disabled: !!busy, onClick: () => perform(key, work),
-    }, busy === key ? kodeT('处理中…') : kodeT(label))
+    const action = (label, key, work, variant = 'pri') => renderBtn(
+      variant === 'sec' ? 'outline' : 'primary',
+      { className: variant === 'sec' ? 'kode-pa-btn-sec' : 'kode-pa-btn-pri', disabled: !!busy, onClick: () => perform(key, work) },
+      busy === key ? kodeT('处理中…') : kodeT(label),
+    )
     const field = (label, control) => h('label', null, kodeT(label), control)
-    const input = (key, type) => h('input', {
+    const input = (key, type) => renderInput({
       className: 'kode-pa-inline-input', type, min: type === 'number' ? 1 : undefined,
       value: config[key] ?? (type === 'number' ? 2 : ''), onChange: event => patch({ [key]: event.target.value }),
     })
@@ -534,10 +598,27 @@
     }
     return h('section', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('替身') },
       h('div', { className: 'kode-pa-tab-inner kode-pa-alter' },
-        h('nav', { className: 'kode-pa-tabs', role: 'tablist' },
-          tab(kodeT('替身准则与配置'), !reports, () => { setReports(false); setNotice('') }),
-          tab(kodeT('每日深度复盘'), reports, () => { setReports(true); void perform('archive', () => archive(false)) })),
-        notice && h('div', { className: 'kode-pa-notice', role: 'status', style: { width: '100%', maxWidth: 'none', margin: 0 } }, notice),
+        typeof KodeSegmentedChoice === 'function'
+          ? h(KodeSegmentedChoice, {
+            label: kodeT('替身'),
+            size: 'sm',
+            value: reports ? 'reports' : 'config',
+            disabled: !!busy,
+            options: [
+              { value: 'config', label: kodeT('替身准则与配置') },
+              { value: 'reports', label: kodeT('每日深度复盘') },
+            ],
+            onChange: next => {
+              if (next === 'reports') { setReports(true); void perform('archive', () => archive(false)) }
+              else { setReports(false); setNotice('') }
+            },
+          })
+          : h('nav', { className: 'kode-pa-tabs', role: 'tablist' },
+            tab(kodeT('替身准则与配置'), !reports, () => { setReports(false); setNotice('') }),
+            tab(kodeT('每日深度复盘'), reports, () => { setReports(true); void perform('archive', () => archive(false)) })),
+        notice && (typeof KodeInlineAlert === 'function'
+          ? h(KodeInlineAlert, { tone: 'info', text: notice, className: 'kode-pa-notice', role: 'status', style: { width: '100%', maxWidth: 'none', margin: 0 } })
+          : h('div', { className: 'kode-pa-notice', role: 'status', style: { width: '100%', maxWidth: 'none', margin: 0 } }, notice)),
         !reports && (!section || section === 'appearance') && config && h('fieldset', { className: 'kode-pa-section', 'data-pa-section': 'identity', disabled: !!busy },
           h('div', { className: 'kode-pa-pane-head' },
             h('div', null,
@@ -548,7 +629,7 @@
             h(PaAvatar, { avatar: currentAvatar, size: 48, preview: true, orb: true }),
             h('label', { className: 'kode-pa-identity-name-field' },
               h('span', { className: 'kode-pa-identity-label' }, kodeT('替身名称')),
-              h('input', {
+              renderInput({
                 className: 'kode-pa-inline-input',
                 type: 'text',
                 maxLength: 80,
@@ -586,9 +667,9 @@
                 : h(PaAvatar, { avatar: avatar.id, size: 36, orb: true }),
               h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name))))),
           h('div', { className: 'kode-pa-avatar-actions' },
-            h('button', { type: 'button', className: 'kode-pa-btn-sec', disabled: !!busy, onClick: openPersonalization }, kodeT('前往个性化创建头像 ↗')),
-            typeof loadAvatars === 'function' && h('button', {
-              type: 'button', className: 'kode-pa-btn-txt', disabled: !!busy,
+            renderBtn('outline', { className: 'kode-pa-btn-sec', disabled: !!busy, onClick: openPersonalization }, kodeT('前往个性化创建头像 ↗')),
+            typeof loadAvatars === 'function' && renderBtn('ghost', {
+              className: 'kode-pa-btn-txt', disabled: !!busy,
               onClick: () => void loadAvatars(true),
             }, kodeT('刷新头像库')))),
         !reports && (!section || section === 'advanced') && gitDraft && h('fieldset', { className: 'kode-pa-section', 'data-pa-section': 'git-sync', disabled: !!busy },
@@ -596,18 +677,30 @@
             h('div', null,
               h('div', { className: 'kode-pa-pane-title' }, kodeT('Git 版本同步')),
               h('div', { className: 'kode-pa-pane-sub' }, formatPaGitStatusSummary(gitState, kodeT))),
-            h('button', {
-              type: 'button',
+            renderBtn('primary', {
               className: 'kode-pa-btn-pri',
               'data-pa-action': 'git-sync-now',
               disabled: !!busy || gitState?.backup_pa === false,
               onClick: () => void perform('git-sync', syncGitNow),
             }, busy === 'git-sync' ? kodeT('同步中…') : kodeT('立即同步'))),
-          h('div', { className: 'kode-pa-git-hint-row' }, kodeT('同步开关已归口至共享记忆 → Git 设置'),
-            h('button', { type: 'button', className: 'kode-pa-btn-sec', onClick: () => openMemoryPage?.({ gitSettings: true }) }, kodeT('打开共享记忆设置'))),
-          gitNotice && h('div', { className: 'kode-pa-git-hint-row', role: 'status' }, gitNotice),
-          gitState?.last_error && h('div', { className: 'kode-pa-git-error', role: 'status' },
-            kodeT('最近同步提示：{error}', { error: gitState.last_error }))),
+          (() => {
+            const openGitBtn = renderBtn('outline', { className: 'kode-pa-btn-sec', onClick: () => openMemoryPage?.({ gitSettings: true }) }, kodeT('打开共享记忆设置'))
+            return typeof KodeBanner === 'function'
+              ? h(KodeBanner, {
+                tone: 'info',
+                className: 'kode-pa-git-hint-row',
+                description: kodeT('同步开关已归口至共享记忆 → Git 设置'),
+                action: openGitBtn,
+              })
+              : h('div', { className: 'kode-pa-git-hint-row' }, kodeT('同步开关已归口至共享记忆 → Git 设置'), openGitBtn)
+          })(),
+          gitNotice && (typeof KodeInlineAlert === 'function'
+            ? h(KodeInlineAlert, { tone: 'info', text: gitNotice, className: 'kode-pa-git-hint-row', role: 'status' })
+            : h('div', { className: 'kode-pa-git-hint-row', role: 'status' }, gitNotice)),
+          gitState?.last_error && (typeof KodeInlineAlert === 'function'
+            ? h(KodeInlineAlert, { tone: 'warning', text: kodeT('最近同步提示：{error}', { error: gitState.last_error }), className: 'kode-pa-git-error', role: 'status' })
+            : h('div', { className: 'kode-pa-git-error', role: 'status' },
+              kodeT('最近同步提示：{error}', { error: gitState.last_error })))),
         !reports && (!section || section === 'delegation' || section === 'routines') && config && h('fieldset', { className: 'kode-pa-section', disabled: !!busy },
           h('div', { className: 'kode-pa-pane-head' },
             h('span', { className: 'kode-pa-pane-sub' }, config.home_dir),
@@ -654,13 +747,17 @@
           onRevertRevision: handleRevertRevision,
         }),
         !reports && legacyMemoryHint && h('div', { className: 'kode-pa-git-hint-row', role: 'status', 'data-pa-legacy-memory': 'readonly' },
-          kodeT('旧的 PA 记忆索引不再提供编辑，请将其内容迁入共享记忆。')),
+          typeof KodeInlineAlert === 'function'
+            ? h(KodeInlineAlert, { tone: 'info', text: kodeT('旧的 PA 记忆索引不再提供编辑，请将其内容迁入共享记忆。') })
+            : kodeT('旧的 PA 记忆索引不再提供编辑，请将其内容迁入共享记忆。')),
         !reports && !config && action('重新连接', 'load', load),
         reports && h('div', { className: 'kode-pa-section' },
           h('div', { className: 'kode-pa-pane-head' },
             h('span', { className: 'kode-pa-pane-sub' }, kodeT('最近复盘') + ' · ' + time(items[0]?.generated_at_ms ?? config?.last_reflection_at_ms)),
             action('立即深度复盘', 'run', () => archive(true))),
-          !busy && !items.length && !notice && kodeT('暂无复盘记录'),
+          !busy && !items.length && !notice && (typeof KodeEmptyState === 'function'
+            ? h(KodeEmptyState, { compact: true, description: kodeT('暂无复盘记录') })
+            : kodeT('暂无复盘记录')),
           h('div', { className: 'kode-pa-reports' },
             h('aside', null, ...items.map(item => h('button', {
               type: 'button', key: item.date, disabled: !!busy, 'aria-current': report?.date === item.date,

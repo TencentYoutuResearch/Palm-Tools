@@ -98,8 +98,18 @@
       : useSessionCatalog()
     const pa = usePaPartner(sessionId, catalog)
     if (!pa || pa.privateChat) return null
+    const open = () => { dismissOverlay?.(); openPaBoard(sessionId) }
+    if (typeof KodeIconButton === 'function') {
+      return h(KodeIconButton, {
+        icon: '↗',
+        label: kodeT('伙伴看板'),
+        size: 'xs',
+        className: 'kode-section-icon-button',
+        onClick: open,
+      })
+    }
     return h('button', { type: 'button', className: 'kode-section-icon-button', title: kodeT('伙伴看板'),
-      'aria-label': kodeT('伙伴看板'), onClick: () => { dismissOverlay?.(); openPaBoard(sessionId) } }, '↗')
+      'aria-label': kodeT('伙伴看板'), onClick: open }, '↗')
   }
 
   function PaPanelBoard({ bot, renderFactorySlot }) {
@@ -125,22 +135,28 @@
       ['active', kodeT('进行中'), active.filter(row => !['needs_user', 'decision'].includes(row.status))],
       ['recent', kodeT('24h 轨迹'), recent],
     ]
+    const renderGhostBtn = (props, ...children) => (typeof Button !== 'undefined' && Button
+      ? h(Button, { type: 'button', size: 'sm', variant: 'ghost', ...props }, ...children)
+      : h('button', { type: 'button', ...props }, ...children))
     return h(React.Fragment, null,
-      bot.openBoard && h('button', { type: 'button', className: 'kode-pa-btn-txt', onClick: bot.openBoard }, kodeT('伙伴看板'), ' ↗'),
+      bot.openBoard && renderGhostBtn({ className: 'kode-pa-btn-txt', onClick: bot.openBoard }, kodeT('伙伴看板'), ' ↗'),
       h(PanelFilterBoard, {
         filter, onSelectFilter: select, filters: groups.map(([id, label, items]) => ({ id, label, count: items.length })),
         filterLabel: kodeT('伙伴看板'), rows: [...groups.find(group => group[0] === filter)[2]].sort((a, b) => b.updatedAtMs - a.updatedAtMs),
         listKey: bot.main_session_id + filter, renderFactorySlot, emptyText: '—',
         renderRow: row => {
           const targetSid = row.jumpSessionId || row.targetSessionId || row.sessionId
+          const liveTone = row.liveStatus?.tone === 'warn' ? 'warning' : row.liveStatus?.tone === 'ok' ? 'success' : 'info'
+          const liveClass = row.liveStatus?.tone === 'warn' ? 'is-warn' : row.liveStatus?.tone === 'ok' ? 'is-ok' : 'is-accent'
           return h('details', { key: row.id },
             h('summary', { style: { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' } },
               row.botName, ' · ', row.summary,
-              row.liveStatus?.label && h('span', { className: `kode-pa-tag ${row.liveStatus.tone === 'warn' ? 'is-warn' : row.liveStatus.tone === 'ok' ? 'is-ok' : 'is-accent'}`, style: { marginInlineStart: 6 } }, row.liveStatus.label)),
+              row.liveStatus?.label && (typeof KodeTag === 'function'
+                ? h(KodeTag, { tone: liveTone, size: 'xs', className: `kode-pa-tag ${liveClass}`, style: { marginInlineStart: 6 } }, row.liveStatus.label)
+                : h('span', { className: `kode-pa-tag ${liveClass}`, style: { marginInlineStart: 6 } }, row.liveStatus.label))),
             ...[row, ...(row.history ?? [])].map(step => h('p', { key: step.id, style: { overflowWrap: 'anywhere' } },
               paFormatClock(step.updatedAtMs), ' ', step.summary)),
-            targetSid && h('button', {
-              type: 'button',
+            targetSid && renderGhostBtn({
               className: 'kode-pa-btn-txt',
               onClick: () => void openPeerSession(targetSid),
             }, kodeT('查看执行记录'), ' ↗'))
@@ -149,13 +165,16 @@
   }
 
   function PaPanelPartners({ bot, roster, renderFactorySlot }) {
+    const renderGhostBtn = (props, ...children) => (typeof Button !== 'undefined' && Button
+      ? h(Button, { type: 'button', size: 'sm', variant: 'ghost', ...props }, ...children)
+      : h('button', { type: 'button', ...props }, ...children))
     return h(PanelList, { rows: roster?.bots ?? [], renderFactorySlot, visibleLimit: 5,
       renderRow: partner => h('div', { key: partner.id },
-        h('button', { type: 'button', className: 'kode-pa-btn-txt',
+        renderGhostBtn({ className: 'kode-pa-btn-txt',
           onClick: () => partner.main_session_id ? openPeerSession(partner.main_session_id) : openPaBoard(bot.main_session_id) },
           h(BotAvatar, { bot: partner, size: 18 }), ' ', partner.name),
         ...(partner.sessions ?? []).filter(row => row.id !== partner.main_session_id && ['busy', 'running'].includes(row.status))
-          .map(row => h('button', { key: row.id, type: 'button', onClick: () => openPeerSession(row.id) }, row.title || partner.name))) })
+          .map(row => renderGhostBtn({ key: row.id, onClick: () => openPeerSession(row.id) }, row.title || partner.name))) })
   }
 
   function usePaRemoteSessions(devices, localId) {
@@ -238,6 +257,36 @@
       ['available', kodeT('待命')],
       ['offline', kodeT('离线')],
     ]
+    const renderBtn = (variant, props, ...children) => (typeof Button !== 'undefined' && Button
+      ? h(Button, { type: 'button', size: 'sm', variant, ...props }, ...children)
+      : h('button', { type: 'button', ...props }, ...children))
+    const renderTag = (tone, props, ...children) => (typeof KodeTag === 'function'
+      ? h(KodeTag, { tone, size: 'xs', ...props }, ...children)
+      : h('span', props, ...children))
+    const deviceChipOptions = [
+      { id: '', label: kodeT('全部设备 ({n})', { n: devices.length }) },
+      ...devices.map(d => ({
+        id: d.device_id,
+        label: h(React.Fragment, null,
+          h('span', { className: `kode-pa-dot-mini${d.online ? '' : ' is-off'}` }),
+          paDeviceDisplayName(d)),
+        tone: d.online ? undefined : 'neutral',
+      })),
+    ]
+    const visibleDeviceGroups = devices.filter(d => !scope || scope === d.device_id).map(device => {
+      const { partners: resolvedPartners, tasks } = resolveDevicePartnerRoster(device)
+      const visible = resolvedPartners.filter(p => {
+        const raw = (device.partners ?? []).find(row => row.bot_id === p.bot_id) || p
+        const quotaPct = typeof raw.quota_pressure === 'number' ? Math.round(raw.quota_pressure * 100) : null
+        const isAlert = Boolean(raw.degraded) || (quotaPct != null && quotaPct >= 80)
+        if (!status) return true
+        if (status === 'alert') return isAlert
+        if (status === 'offline') return !device.online
+        return device.online && p.status === status
+      })
+      if (!visible.length && status) return null
+      return { device, visible, tasks }
+    }).filter(Boolean)
 
     return h('div', { className: 'kode-pa-board-root', 'data-pa-partner-board': '1' },
       h('div', { className: 'kode-pa-fleet-health' },
@@ -258,53 +307,70 @@
           h('div', { className: 'kode-pa-health-val' }, String(fleetStats.idleCount),
             h('span', { className: 'kode-pa-health-sub' }, fleetStats.firstIdleName || kodeT('暂无闲置'))))),
 
-      fleetStats.idleCount > 0 && h('div', { className: 'kode-pa-idle-gov' },
-        h('span', null, kodeT('闲置治理提示：检测到 {n} 位低活跃或离线伙伴，可按需无损归档以停用巡检 Cron 并保留记忆与目录。', { n: fleetStats.idleCount })),
-        openInbox && h('button', { type: 'button', className: 'kode-pa-evo-btn is-sec', onClick: openInbox }, kodeT('查看治理提案 →'))),
+      fleetStats.idleCount > 0 && (typeof KodeBanner === 'function'
+        ? h(KodeBanner, {
+          tone: 'info',
+          className: 'kode-pa-idle-gov',
+          description: kodeT('闲置治理提示：检测到 {n} 位低活跃或离线伙伴，可按需无损归档以停用巡检 Cron 并保留记忆与目录。', { n: fleetStats.idleCount }),
+          action: openInbox ? renderBtn('outline', { onClick: openInbox }, kodeT('查看治理提案 →')) : null,
+        })
+        : h('div', { className: 'kode-pa-idle-gov' },
+          h('span', null, kodeT('闲置治理提示：检测到 {n} 位低活跃或离线伙伴，可按需无损归档以停用巡检 Cron 并保留记忆与目录。', { n: fleetStats.idleCount })),
+          openInbox && renderBtn('outline', { className: 'kode-pa-evo-btn is-sec', onClick: openInbox }, kodeT('查看治理提案 →')))),
 
       h('div', { className: 'kode-pa-board-toolbar' },
-        h('div', { className: 'kode-pa-device-pills', role: 'group', 'aria-label': kodeT('跨设备伙伴状态') },
-          h('button', {
-            type: 'button',
-            className: `kode-pa-device-pill${!scope ? ' is-active' : ''}`,
-            'aria-pressed': !scope,
-            onClick: () => setScope(''),
-          }, kodeT('全部设备 ({n})', { n: devices.length })),
-          ...devices.map(d => h('button', {
-            key: d.device_id,
-            type: 'button',
-            className: `kode-pa-device-pill${scope === d.device_id ? ' is-active' : ''}`,
-            'aria-pressed': scope === d.device_id,
-            onClick: () => setScope(d.device_id),
-          }, h('span', { className: `kode-pa-dot-mini${d.online ? '' : ' is-off'}` }), paDeviceDisplayName(d)))),
+        typeof KodeFilterChips === 'function'
+          ? h(KodeFilterChips, {
+            label: kodeT('跨设备伙伴状态'),
+            className: 'kode-pa-device-pills',
+            value: scope,
+            options: deviceChipOptions,
+            onChange: setScope,
+          })
+          : h('div', { className: 'kode-pa-device-pills', role: 'group', 'aria-label': kodeT('跨设备伙伴状态') },
+            h('button', {
+              type: 'button',
+              className: `kode-pa-device-pill${!scope ? ' is-active' : ''}`,
+              'aria-pressed': !scope,
+              onClick: () => setScope(''),
+            }, kodeT('全部设备 ({n})', { n: devices.length })),
+            ...devices.map(d => h('button', {
+              key: d.device_id,
+              type: 'button',
+              className: `kode-pa-device-pill${scope === d.device_id ? ' is-active' : ''}`,
+              'aria-pressed': scope === d.device_id,
+              onClick: () => setScope(d.device_id),
+            }, h('span', { className: `kode-pa-dot-mini${d.online ? '' : ' is-off'}` }), paDeviceDisplayName(d)))),
 
-        h('div', { className: 'kode-pa-segmented', role: 'group', 'aria-label': kodeT('伙伴看板') },
-          ...statusOptions.map(([value, label]) => h('button', {
-            key: value || 'all',
-            type: 'button',
-            className: status === value ? 'is-active' : '',
-            'aria-pressed': status === value,
-            onClick: () => setStatus(value),
-          }, label)))),
+        typeof KodeSegmentedChoice === 'function'
+          ? h(KodeSegmentedChoice, {
+            label: kodeT('伙伴看板'),
+            size: 'sm',
+            className: 'kode-pa-segmented',
+            value: status,
+            options: statusOptions.map(([value, label]) => ({ value, label })),
+            onChange: setStatus,
+          })
+          : h('div', { className: 'kode-pa-segmented', role: 'group', 'aria-label': kodeT('伙伴看板') },
+            ...statusOptions.map(([value, label]) => h('button', {
+              key: value || 'all',
+              type: 'button',
+              className: status === value ? 'is-active' : '',
+              'aria-pressed': status === value,
+              onClick: () => setStatus(value),
+            }, label)))),
 
-      ...devices.filter(d => !scope || scope === d.device_id).map(device => {
-        const { partners: resolvedPartners, tasks } = resolveDevicePartnerRoster(device)
-        const visible = resolvedPartners.filter(p => {
-          const raw = (device.partners ?? []).find(row => row.bot_id === p.bot_id) || p
-          const quotaPct = typeof raw.quota_pressure === 'number' ? Math.round(raw.quota_pressure * 100) : null
-          const isAlert = Boolean(raw.degraded) || (quotaPct != null && quotaPct >= 80)
-          if (!status) return true
-          if (status === 'alert') return isAlert
-          if (status === 'offline') return !device.online
-          return device.online && p.status === status
-        })
-        if (!visible.length && status) return null
-        return h('details', { className: 'kode-pa-fleet-group', key: device.device_id, open: !!device.online },
+      visibleDeviceGroups.length === 0 && (typeof KodeEmptyState === 'function'
+        ? h(KodeEmptyState, { compact: true, title: kodeT('伙伴看板'), description: '—' })
+        : h('div', { className: 'kode-pa-empty' }, '—')),
+
+      ...visibleDeviceGroups.map(({ device, visible, tasks }) => (
+        h('details', { className: 'kode-pa-fleet-group', key: device.device_id, open: !!device.online },
           h('summary', null,
             h('span', { className: 'kode-pa-fleet-group-title' },
               h('span', { className: `kode-pa-dot-mini${device.online ? '' : ' is-off'}` }),
               h('span', null, paDeviceDisplayName(device)),
-              h('span', { className: 'kode-pa-tag' }, device.online ? kodeT('在线') : kodeT('离线')),
+              renderTag(device.online ? 'success' : 'neutral', { className: 'kode-pa-tag' }, device.online ? kodeT('在线') : kodeT('离线')),
               h('span', { style: { fontSize: 11.5, fontWeight: 500, color: 'var(--pa-muted)' } }, kodeT('{n} 位伙伴', { n: visible.length })))),
           h('div', { className: 'kode-pa-fleet-grid' },
             ...visible.map(partner => {
@@ -324,6 +390,7 @@
               const isAlert = isDegraded || isHighQuota
               const haloCls = !device.online ? 'is-idle' : isAlert ? 'is-warn' : partner.status === 'busy' ? 'is-running' : 'is-ready'
               const statusPillCls = !device.online ? '' : isAlert ? 'is-warn' : partner.status === 'busy' ? 'is-accent' : 'is-ok'
+              const statusTone = !device.online ? 'neutral' : isAlert ? 'warning' : partner.status === 'busy' ? 'info' : 'success'
               const statusText = !device.online ? kodeT('离线') : isAlert ? kodeT('劣化告警') : partner.status === 'busy' ? kodeT('进行中') : kodeT('待命')
               const modelSpec = [raw.backend_key, partner.model, raw.reasoning_effort].filter(Boolean).join(' / ')
               return h('article', {
@@ -340,8 +407,8 @@
                     h('div', { className: 'kode-pa-partner-name-row' },
                       h('span', { className: 'kode-pa-partner-name' }, partner.name),
                       h('div', { style: { display: 'flex', gap: 4, flexShrink: 0 } },
-                        isDegraded && h('span', { className: 'kode-pa-tag is-warn', 'data-pa-degraded': '1' }, kodeT('已劣化')),
-                        h('span', { className: `kode-pa-tag ${statusPillCls}`.trim() }, statusText))),
+                        isDegraded && renderTag('warning', { className: 'kode-pa-tag is-warn', 'data-pa-degraded': '1' }, kodeT('已劣化')),
+                        renderTag(statusTone, { className: `kode-pa-tag ${statusPillCls}`.trim() }, statusText))),
                     raw.tagline && h('span', { className: 'kode-pa-partner-tagline', title: raw.tagline }, raw.tagline),
                     h('div', { className: 'kode-pa-partner-spec' },
                       modelSpec && h('span', null, modelSpec),
@@ -375,6 +442,11 @@
                       : live?.tone === 'ok'
                         ? 'is-ok'
                         : 'is-accent'
+                    const tagTone = live?.tone === 'warn' || t.status === 'needs_user'
+                      ? 'warning'
+                      : live?.tone === 'ok'
+                        ? 'success'
+                        : 'info'
                     const tagText = live?.label || (t.status === 'needs_user' ? kodeT('待处理') : kodeT('进行中'))
                     return h('button', {
                       key: t.task_id || i,
@@ -385,20 +457,16 @@
                       onClick: () => open(targetSid),
                     },
                       h('span', { className: 'kode-pa-subtask-label' }, '↳ ', taskTitle),
-                      h('span', { className: `kode-pa-tag ${tagClass}` }, tagText),
+                      renderTag(tagTone, { className: `kode-pa-tag ${tagClass}` }, tagText),
                       targetSid && h('span', { className: 'kode-pa-subtask-open', 'aria-hidden': true }, '↗'))
                   })),
 
                 h('div', { className: 'kode-pa-partner-foot' },
-                  partner.main_session_id && h('button', {
-                    type: 'button',
-                    className: 'kode-pa-evo-btn is-ghost',
+                  partner.main_session_id && renderBtn('ghost', {
                     disabled: !device.online,
                     onClick: () => open(partner.main_session_id),
                   }, kodeT('打开会话')),
-                  h('button', {
-                    type: 'button',
-                    className: 'kode-pa-evo-btn is-sec',
+                  renderBtn('outline', {
                     disabled: !device.online,
                     onClick: () => {
                       if (commandPartner) return commandPartner(partner.name, device.targetId ?? device.device_id)
@@ -407,13 +475,11 @@
                       window.dispatchEvent?.(new CustomEvent('kode-pa-command'))
                     },
                   }, kodeT('派单 @')),
-                  hasPendingApproval && openInbox && h('button', {
-                    type: 'button',
-                    className: 'kode-pa-evo-btn is-pri',
+                  hasPendingApproval && openInbox && renderBtn('primary', {
                     onClick: openInbox,
                   }, kodeT('去审批'))))
             })))
-      }))
+      )))
   }
 
   function PaSettingsPane({ tab, bot, data }) {
@@ -423,41 +489,88 @@
     const [error, setError] = useState('')
     const [busy, setBusy] = useState(false)
     if (tab === 'board') return h(PaPartnerBoard, { summary: bot.summary, roster: data, commandPartner: bot.commandPartner, openInbox: bot.openInbox })
-    if (tab === 'memory') return h(Button, { onClick: () => openMemoryPage?.({ tab: 'facts' }) }, kodeT('查看共享记忆库'))
-    if (tab === 'runtime') return h('div', { className: 'kode-settings-card' },
-      h(SelectField, { label: 'Agent', value: backend, options: data.agents.map(a => ({ value: a.backend_key, label: a.name })),
-        onChange: key => { setBackend(key); setModel('') } }),
-      h(BotModelPicker, { profileId: data.agents.find(a => a.backend_key === backend)?.profile_id, model, disabled: busy, onChange: setModel }),
-      h(Button, { disabled: busy || !backend, onClick: async () => {
-        setBusy(true)
-        try {
-          await paRequest('/runtime', { method: 'PUT', body: buildPaRuntimeUpdateRequest({ backendKey: backend, model }) })
-          await refreshPaSummary()
-          setError('')
-        } catch (e) { setError(paErrorMessage(e, kodeT)) } finally { setBusy(false) }
-      } }, kodeT('保存更改')), h(Failure, { text: error }))
+    if (tab === 'memory') return h('div', { className: 'kode-settings-group' },
+      h('div', { className: 'kode-settings-card' },
+        typeof KodeSettingRow === 'function'
+          ? h(KodeSettingRow, {
+            title: kodeT('共享记忆'),
+            description: kodeT('偏好与标准'),
+            control: h(Button, { size: 'sm', variant: 'outline', onClick: () => openMemoryPage?.({ tab: 'facts' }) }, kodeT('查看共享记忆库')),
+          })
+          : h('div', { className: 'kode-integration-row' },
+            h('span', null, h('strong', null, kodeT('共享记忆'))),
+            h(Button, { size: 'sm', variant: 'outline', onClick: () => openMemoryPage?.({ tab: 'facts' }) }, kodeT('查看共享记忆库')))))
+    if (tab === 'runtime') return h('div', { className: 'kode-settings-group' },
+      h('div', { className: 'kode-settings-card' },
+        h('div', { className: 'kode-integration-row kode-settings-select-row' },
+          h('span', { className: 'kode-bot-row-copy' },
+            h('strong', null, kodeT('运行 Agent'))),
+          h('div', { className: 'kode-settings-row-control' },
+            h(SelectField, { label: 'Agent', showLabel: false, value: backend, options: data.agents.map(a => ({ value: a.backend_key, label: a.name })),
+              disabled: busy, onChange: key => { setBackend(key); setModel('') } }))),
+        h('div', { className: 'kode-integration-row kode-settings-select-row' },
+          h('span', { className: 'kode-bot-row-copy' },
+            h('strong', null, kodeT('默认模型'))),
+          h('div', { className: 'kode-settings-row-control' },
+            h(BotModelPicker, { showLabel: false, profileId: data.agents.find(a => a.backend_key === backend)?.profile_id, model, disabled: busy, onChange: setModel }))),
+        h('div', { className: 'kode-pa-runtime-actions' },
+          h(Button, { size: 'sm', variant: 'primary', disabled: busy || !backend, onClick: async () => {
+            setBusy(true)
+            try {
+              await paRequest('/runtime', { method: 'PUT', body: buildPaRuntimeUpdateRequest({ backendKey: backend, model }) })
+              await refreshPaSummary()
+              setError('')
+            } catch (e) { setError(paErrorMessage(e, kodeT)) } finally { setBusy(false) }
+          } }, kodeT('保存更改')))),
+      error && (typeof KodeInlineAlert === 'function'
+        ? h(KodeInlineAlert, { tone: 'error', text: error })
+        : h(Failure, { text: error })))
     if (tab === 'skills') return h(BotSkillsPanel, { bot })
     return h(PaAlterPanel, { key: tab, section: tab, refresh: refreshPaSummary })
   }
 
+  const PA_TOPBAR_PANEL_ICON = h('svg', {
+    className: 'kode-pg-ic',
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: '1.45',
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    'aria-hidden': true,
+  },
+    h('rect', { x: '2.2', y: '2.7', width: '11.6', height: '10.6', rx: '2' }),
+    h('path', { d: 'M10 2.7v10.6' }))
+
   // A PTY or a remote PA has no local DSH catalog entry. Supply the same
   // conversation view and header slots without registering a durable agent.
-  function PaSessionTransportAdapter({ bot, activeTab, select, busy, toggle, panel, togglePanel }) {
+  function PaSessionTransportAdapter({ bot, activeTab, select, busy, toggle, panel, togglePanel, hasSceneHint = false }) {
     const tabs = [{ id: 'chat', label: kodeT('对话') }]
     if (!bot.privateChat) tabs.push({ id: 'trajectory', label: kodeT('近期活动轨迹') }, { id: 'kode-bot-settings', label: kodeT('伙伴设置') })
     const title = bot.privateChat ? kodeT('退出无痕会话并返回主线（临时记录将被清除）') : kodeT('无痕会话')
+    const panelTitle = kodeT('伙伴看板')
     return h(PartnerLiquidGlassHeader, {
-      bot, sessionId: bot.main_session_id, selectView: select,
+      bot, sessionId: bot.main_session_id, selectView: select, hasSceneHint,
       useConversationViews: read => read(tabs), useStore: read => read({ view: activeTab }),
       renderSlot: name => {
         if (name === 'conversation.session.header.actions') return h('button', {
-          type: 'button', className: 'kode-pg-glass-btn', 'data-pa-action': 'incognito-toggle',
-          'aria-label': title, title, 'aria-pressed': bot.privateChat, disabled: busy, onClick: toggle,
-          style: { width: 30, height: 30, background: bot.privateChat ? 'rgba(155,112,244,.2)' : undefined },
+          type: 'button',
+          className: `kode-pg-glass-btn kode-pa-incognito-action${bot.privateChat ? ' is-active' : ''}`,
+          'data-pa-action': 'incognito-toggle',
+          'aria-label': title,
+          title,
+          'aria-pressed': bot.privateChat,
+          disabled: busy,
+          onClick: toggle,
         }, h(IconEyeOffOutlineRegular, { size: 16 }))
         if (!bot.privateChat && name === 'conversation.session.header.utilities') return h('button', {
-          type: 'button', className: 'kode-pg-glass-btn', 'aria-label': kodeT('伙伴看板'), 'aria-pressed': panel, onClick: togglePanel,
-        }, '☰')
+          type: 'button',
+          className: `kode-pg-glass-btn${panel ? ' is-active' : ''}`,
+          'aria-label': panelTitle,
+          title: panelTitle,
+          'aria-pressed': panel,
+          onClick: togglePanel,
+        }, PA_TOPBAR_PANEL_ICON)
         return null
       },
     })

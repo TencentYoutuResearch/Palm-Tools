@@ -1315,15 +1315,19 @@
     const renderFold = (_, props) => h('button', { type: 'button', onClick: props.onToggle }, props.label)
     return h('div', {
       className: incognito ? 'kode-pa-page is-incognito' : 'kode-pa-page',
+      'data-kode-topbar': 'partner',
       'data-kode-scene-motion': activeTab === 'chat' && paMotionActive ? '' : undefined,
     },
-      h('header', { className: 'kode-pa-glass-header', 'data-window-drag': '' }, h(PaSessionTransportAdapter, { bot: subject, activeTab, select: setActiveTab, busy: submitting || rotating || unavailable, toggle: toggleIncognito, panel: showPanel, togglePanel: () => setShowPanel(value => !value) })),
+      h('header', { className: 'kode-pa-glass-header', 'data-window-drag': '' }, h(PaSessionTransportAdapter, { bot: subject, activeTab, select: setActiveTab, busy: submitting || rotating || unavailable, toggle: toggleIncognito, panel: showPanel, togglePanel: () => setShowPanel(value => !value), hasSceneHint: paHasScene })),
       incognito && activeTab === 'chat' && h('div', { className: 'kode-pa-incognito-banner' },
         kodeT('当前为无痕会话 · 不参与记忆提炼与活动记录，退出后自动清除')),
 
-      notice && h('div', { className: 'kode-pa-notice', 'data-tone': notice.tone || 'info', role: 'status' },
-        h('span', null, notice.text),
-        h('button', { type: 'button', className: 'kode-pa-btn-txt', 'aria-label': kodeT('关闭提示'), onClick: () => setNotice(null) }, '×')),
+      notice && (typeof KodeInlineAlert === 'function'
+        ? h(KodeInlineAlert, { tone: notice.tone === 'warn' ? 'warning' : 'info', text: notice.text, className: 'kode-pa-notice', role: 'status',
+          action: typeof KodeIconButton === 'function' ? h(KodeIconButton, { icon: IconCloseOutlineRegular, label: kodeT('关闭提示'), size: 'xs', onClick: () => setNotice(null) }) : null })
+        : h('div', { className: 'kode-pa-notice', 'data-tone': notice.tone || 'info', role: 'status' },
+          h('span', null, notice.text),
+          h('button', { type: 'button', className: 'kode-pa-btn-txt', 'aria-label': kodeT('关闭提示'), onClick: () => setNotice(null) }, '×'))),
 
       h('div', { className: 'kode-pa-body', style: { flexDirection: 'row' } },
         !incognito && activeTab === 'kode-bot-settings' && h('section', { className: 'kode-pa-tab-scroll kode-pa-bot-settings-scroll' }, h(BotSettingsPage, { bot: subject, initialTab: 'board', data: botsSnap.data ?? { agents: [], bots: [] } })),
@@ -1343,19 +1347,13 @@
             'aria-hidden': true,
           }, h(BackgroundVideo, { key: paBgVideo, src: paBgVideo, poster: paBgImage, animate: paBgDisplay === 'motion', reuse: true, onTiming: handlePaVideoTiming })),
           unavailable
-            ? h('div', { className: 'kode-pa-tab-scroll' },
-                h('div', { className: 'kode-pa-tab-inner' },
-                  h('div', { className: 'kode-pa-empty' },
-                    h('h4', null, kodeT('PA 服务暂未就绪')),
-                    h('p', null, kodeT('当前主机尚未启用 PA 接口，或服务正在启动中。你可以稍后重试。')),
-                    h('button', { type: 'button', className: 'kode-pa-btn-sec', onClick: () => void loadAll(proposalFilter) }, kodeT('重新连接')))))
+            ? h('div', { className: 'kode-pa-tab-scroll' }, h('div', { className: 'kode-pa-tab-inner' },
+                h(KodeEmptyState, { className: 'kode-pa-empty', title: kodeT('PA 服务暂未就绪'), description: kodeT('当前主机尚未启用 PA 接口，或服务正在启动中。你可以稍后重试。'),
+                  action: h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => void loadAll(proposalFilter) }, kodeT('重新连接')) })))
             : h(PaConversationBoundary, {
-                fallback: h('div', { className: 'kode-pa-tab-scroll' },
-                  h('div', { className: 'kode-pa-tab-inner' },
-                    h('div', { className: 'kode-pa-empty' },
-                      h('h4', null, kodeT('PA 对话视图恢复中')),
-                      h('p', null, kodeT('对话流渲染遇到异常，请重新加载状态。')),
-                      h('button', { type: 'button', className: 'kode-pa-btn-sec', onClick: () => void loadAll(proposalFilter) }, kodeT('重新连接'))))),
+                fallback: h('div', { className: 'kode-pa-tab-scroll' }, h('div', { className: 'kode-pa-tab-inner' },
+                  h(KodeEmptyState, { className: 'kode-pa-empty', title: kodeT('PA 对话视图恢复中'), description: kodeT('对话流渲染遇到异常，请重新加载状态。'),
+                    action: h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => void loadAll(proposalFilter) }, kodeT('重新连接')) }))),
               },
               h(React.Fragment, null,
                 h('div', {
@@ -1428,7 +1426,7 @@
                     compact && h('div', { className: 'kode-pa-compact-row', 'data-phase': compact.phase },
                       h('details', null, h('summary', null, compact.phase === 'reinjected' ? kodeT('已恢复上下文') : compact.phase === 'degraded' ? kodeT('恢复失败') : kodeT('正在整理上下文')),
                         h('small', null, paFormatClock(compact.at_ms), ' · ', compact.summary)),
-                      compact.phase === 'degraded' && h('button', { className: 'kode-pa-btn-sec', onClick: () => void paRequest('/reconcile', { method: 'POST' }).then(() => loadAll(proposalFilter)).catch(error => setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })) }, kodeT('重试重注'))))),
+                      compact.phase === 'degraded' && h(Button, { type: 'button', size: 'sm', variant: 'outline', className: 'kode-pa-btn-sec', onClick: () => void paRequest('/reconcile', { method: 'POST' }).then(() => loadAll(proposalFilter)).catch(error => setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })) }, kodeT('重试重注'))))),
 
                 // Native DSH Composer Dock
                 h('div', { className: 'kode-pa-composer-dock' },
@@ -1623,7 +1621,7 @@
 
         !incognito && activeTab === 'partners' && h('section', { className: 'kode-pa-tab-scroll kode-pa-bot-settings-scroll' }, h(BotSettingsPage, { bot: subject, initialTab: 'board', data: botsSnap.data ?? { agents: [], bots: [] } })),
         !incognito && showPanel && activeTab === 'chat' && h('aside', { 'data-session-panel': '', style: { width: 'min(34%, 320px)', overflow: 'auto', padding: 12 } },
-          h('button', { className: 'kode-pa-btn-txt', type: 'button', onClick: () => setActiveTab('inbox') }, kodeT('收件箱'), ' · ', totalPendingCount),
+          h(Button, { size: 'sm', variant: 'ghost', className: 'kode-pa-btn-txt', type: 'button', onClick: () => setActiveTab('inbox') }, kodeT('收件箱'), ' · ', totalPendingCount),
           h(PaPanelBoard, { bot: subject, renderFactorySlot: renderFold }),
           h(PaPanelPartners, { bot: subject, roster: botsSnap.data, renderFactorySlot: renderFold })),
         // Tab 4: Memory (Profile Version, Stage 3 Revisions, 8-slot Taste Profile, DoD Rules, Active Threads, Distilled Episodes)

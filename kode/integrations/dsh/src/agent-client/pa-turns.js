@@ -188,23 +188,40 @@
 
       !turn.streaming && turn.text && h('div', { className: 'kode-pa-assistant-meta' },
         h('span', { className: 'kode-pa-msg-actions' },
-          turn.retryPrompt && h('button', {
-            type: 'button',
-            className: 'kode-pa-icon-act',
-            title: kodeT('重试'),
-            'aria-label': kodeT('重试'),
-            disabled: busy,
-            onClick: () => onRetry(turn.retryPrompt),
-          }, h(IconRefreshOutlineRegular, { size: 16 })),
-          h('button', {
-            type: 'button',
-            className: 'kode-pa-icon-act',
-            title: copied ? kodeT('已复制') : kodeT('复制'),
-            'aria-label': copied ? kodeT('已复制') : kodeT('复制'),
-            onClick: copyText,
-          }, copied
-            ? h(IconCheckOutlineRegular, { size: 16 })
-            : h(IconCopyOutlineRegular, { size: 16 })),
+          turn.retryPrompt && (typeof KodeIconButton === 'function'
+            ? h(KodeIconButton, {
+              icon: IconRefreshOutlineRegular,
+              label: kodeT('重试'),
+              size: 'sm',
+              className: 'kode-pa-icon-act',
+              disabled: busy,
+              onClick: () => onRetry(turn.retryPrompt),
+            })
+            : h('button', {
+              type: 'button',
+              className: 'kode-pa-icon-act',
+              title: kodeT('重试'),
+              'aria-label': kodeT('重试'),
+              disabled: busy,
+              onClick: () => onRetry(turn.retryPrompt),
+            }, h(IconRefreshOutlineRegular, { size: 16 }))),
+          typeof KodeIconButton === 'function'
+            ? h(KodeIconButton, {
+              icon: copied ? IconCheckOutlineRegular : IconCopyOutlineRegular,
+              label: copied ? kodeT('已复制') : kodeT('复制'),
+              size: 'sm',
+              className: 'kode-pa-icon-act',
+              onClick: copyText,
+            })
+            : h('button', {
+              type: 'button',
+              className: 'kode-pa-icon-act',
+              title: copied ? kodeT('已复制') : kodeT('复制'),
+              'aria-label': copied ? kodeT('已复制') : kodeT('复制'),
+              onClick: copyText,
+            }, copied
+              ? h(IconCheckOutlineRegular, { size: 16 })
+              : h(IconCopyOutlineRegular, { size: 16 })),
           h(PaQuoteAction, { text: turn.text, author, insert: onQuote })),
         (clock || modelLabel) && h('span', null, [clock, modelLabel].filter(Boolean).join(' · '))))
   }
@@ -222,7 +239,9 @@
       if (!input.text) return null
       const split = splitPaUserMessage(input.text, privateMedia)
       return h('div', { className: 'kode-pa-turn-user' },
-        turn.proposalId && h('span', { className: 'kode-pa-user-prop-tag' }, kodeT('关联提案 #{id}', { id: turn.proposalId })),
+        turn.proposalId && (typeof KodeTag === 'function'
+          ? h(KodeTag, { tone: 'info', size: 'xs', className: 'kode-pa-user-prop-tag' }, kodeT('关联提案 #{id}', { id: turn.proposalId }))
+          : h('span', { className: 'kode-pa-user-prop-tag' }, kodeT('关联提案 #{id}', { id: turn.proposalId }))),
         split.attachments.length > 0 && h(AttachmentPreviews, {
           attachments: split.attachments, side: 'user', sessionId: activePaSessionId,
           renderFileIcon: item => h(FileTypeIcon, item.kind === 'directory' ? { kind: 'folder' } : { path: item.name }),
@@ -231,7 +250,9 @@
         split.text && h(PaQuoteAction, { text: split.text, author: kodeT('你'), insert: reply.insert }))
     }
     if (turn.kind === 'notice') {
-      return h('div', { className: 'kode-pa-inline-notice', role: 'status' }, turn.text)
+      return typeof KodeInlineAlert === 'function'
+        ? h(KodeInlineAlert, { tone: 'info', text: turn.text, className: 'kode-pa-inline-notice', role: 'status' })
+        : h('div', { className: 'kode-pa-inline-notice', role: 'status' }, turn.text)
     }
     const prevWasReview = Boolean(
       prevTurn && (
