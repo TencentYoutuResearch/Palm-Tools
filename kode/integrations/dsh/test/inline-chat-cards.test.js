@@ -2565,10 +2565,10 @@ ${kodeCss}
         assert.notEqual(card.boxShadow, 'none', `${label} ${card.id}: card carries elevation shadow over wallpaper`)
       }
       if (mode.themeEnabled) {
-        const expectedRelayAlpha = mode.theme === 'dark' ? 0.68 : 0.74
+        const expectedRelayAlpha = mode.theme === 'dark' ? 0.80 : 0.84
         for (const relayCard of report.relayCards) {
-          assert.ok(Math.abs(relayCard.alpha - expectedRelayAlpha) <= 0.02, `${label} ${relayCard.id}: kode-relay uses frosted glass over static wallpaper (expected ~${expectedRelayAlpha}, got ${relayCard.bg})`)
-          assert.match(relayCard.backdrop, /blur\(16px\)/, `${label} ${relayCard.id}: kode-relay applies blur(16px) over static wallpaper`)
+          assert.ok(Math.abs(relayCard.alpha - expectedRelayAlpha) <= 0.02, `${label} ${relayCard.id}: kode-relay uses Option B L2 soft mist over static wallpaper (expected ~${expectedRelayAlpha}, got ${relayCard.bg})`)
+          assert.equal(relayCard.backdrop, 'none', `${label} ${relayCard.id}: kode-relay keeps zero GPU backdrop-filter over static wallpaper`)
         }
       }
 
@@ -2586,8 +2586,8 @@ ${kodeCss}
         assert.equal(chk.missing, undefined, `${label}: text target ${chk.sel} exists`)
         const isFrostedRelay = mode.themeEnabled && chk.sel.startsWith('#b1-scene-running')
         if (isFrostedRelay) {
-          const expectedRelayAlpha = mode.theme === 'dark' ? 0.68 : 0.74
-          assert.ok(Math.abs(chk.bgAlpha - expectedRelayAlpha) <= 0.02, `${label} ${chk.sel}: frosted relay surface alpha ~${expectedRelayAlpha} (got ${chk.bgAlpha})`)
+          const expectedRelayAlpha = mode.theme === 'dark' ? 0.80 : 0.84
+          assert.ok(Math.abs(chk.bgAlpha - expectedRelayAlpha) <= 0.02, `${label} ${chk.sel}: soft mist relay surface alpha ~${expectedRelayAlpha} (got ${chk.bgAlpha})`)
         }
         assert.ok(
           chk.ratio >= chk.min,

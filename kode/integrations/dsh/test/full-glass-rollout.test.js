@@ -393,6 +393,14 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
           </div>
           <button id="to-bottom" class="EvIC1a_toBottom" aria-label="回到底部">↓</button>
           <button id="pa-to-bottom" class="kode-pa-to-bottom" aria-label="回到底部">↓</button>
+          <div id="a-class-inline-probes" style="position:relative;display:flex;gap:4px">
+            <details id="inline-msg" class="kode-internal-message"><summary>内部消息</summary></details>
+            <section id="inline-relay" class="kode-relay">通信卡</section>
+            <div id="inline-receipt" class="kode-dispatch-receipt">已发送</div>
+            <span id="inline-chip" class="kode-attachment-chip">spec.md</span>
+            <span id="inline-mem-ref" class="kode-memory-ref-notice">记忆引用</span>
+            <section id="inline-perm" class="kode-permission-card"><strong>审批</strong></section>
+          </div>
           <div data-composer-seat="">
             <div data-queue-dock=""><div id="queue-dock-panel" class="_q_panel"><span>排队中 1 条</span></div></div>
             <div id="composer-card" data-composer-card="">
@@ -446,6 +454,7 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
         <div data-session-drop-zone=""><div id="drop-card" class="SessionDropZone_card"></div></div>
         <div data-desktop-onboarding=""><div id="onboard-card" class="DesktopOnboarding_card"></div></div>
         <div data-approval-key="a1"><div id="approval-card" class="Approval_card"><pre id="approval-pre">rm -rf</pre></div></div>
+        <div id="dockkit-float" data-dockkit-float="">Float Pane</div>
       </div>
 
       <script>
@@ -509,6 +518,12 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
           paEvo: g('pa-evo'),
           paAction: g('pa-action'),
           paSys: g('pa-sys'),
+          inlineMsg: g('inline-msg'),
+          inlineRelay: g('inline-relay'),
+          inlineReceipt: g('inline-receipt'),
+          inlineChip: g('inline-chip'),
+          inlineMemRef: g('inline-mem-ref'),
+          inlinePerm: g('inline-perm'),
         };
       })()`)
 
@@ -553,25 +568,37 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
       assert.match(st.toBottom.blur, /blur\(20px\)/, `${theme} static: .toBottom applies blur(20px)`)
       assert.match(st.paToBottom.blur, /blur\(20px\)/, `${theme} static: .kode-pa-to-bottom applies blur(20px)`)
 
-      // L2 In-flow controls & PA cards keep zero GPU blur
+      // L2 In-flow controls, inline chat cards & PA cards keep zero GPU blur across static & motion scenes
       for (const [key, val] of Object.entries({
         newSession: st.newSession, composerAdd: st.composerAdd, paAdd: st.paAdd,
         msgActions: st.msgActions, paMsgActions: st.paMsgActions,
         paSection: st.paSection, paEvo: st.paEvo, paAction: st.paAction, paSys: st.paSys,
+        inlineMsg: st.inlineMsg, inlineRelay: st.inlineRelay, inlineReceipt: st.inlineReceipt,
+        inlineChip: st.inlineChip, inlineMemRef: st.inlineMemRef, inlinePerm: st.inlinePerm,
       })) {
         assert.equal(val.blur, 'none', `${theme} static L2 ${key}: must have zero backdrop-filter`)
       }
+      const expInlineRelayA = theme === 'dark' ? 0.80 : 0.84
+      const expInlineChipA = theme === 'dark' ? 0.78 : 0.82
+      const expInlinePermA = theme === 'dark' ? 0.84 : 0.88
+      assert.ok(Math.abs(parseCssColor(st.inlineMsg.bg).a - expInlineRelayA) <= 0.02, `${theme} static: .kode-internal-message soft mist alpha=${expInlineRelayA} (got ${st.inlineMsg.bg})`)
+      assert.ok(Math.abs(parseCssColor(st.inlineRelay.bg).a - expInlineRelayA) <= 0.02, `${theme} static: .kode-relay soft mist alpha=${expInlineRelayA} (got ${st.inlineRelay.bg})`)
+      assert.ok(Math.abs(parseCssColor(st.inlineReceipt.bg).a - expInlineChipA) <= 0.02, `${theme} static: .kode-dispatch-receipt soft mist alpha=${expInlineChipA} (got ${st.inlineReceipt.bg})`)
+      assert.ok(Math.abs(parseCssColor(st.inlineChip.bg).a - expInlineChipA) <= 0.02, `${theme} static: .kode-attachment-chip soft mist alpha=${expInlineChipA} (got ${st.inlineChip.bg})`)
+      assert.ok(Math.abs(parseCssColor(st.inlineMemRef.bg).a - expInlineChipA) <= 0.02, `${theme} static: .kode-memory-ref-notice soft mist alpha=${expInlineChipA} (got ${st.inlineMemRef.bg})`)
+      assert.ok(Math.abs(parseCssColor(st.inlinePerm.bg).a - expInlinePermA) <= 0.02, `${theme} static: .kode-permission-card soft mist alpha=${expInlinePermA} (got ${st.inlinePerm.bg})`)
       // Message time/action bars stay cleanly transparent (no 999px pill backing)
       assert.equal(parseCssColor(st.msgActions.bg).a, 0, `${theme} static: [data-clock] action bar stays transparent (got ${st.msgActions.bg})`)
       assert.equal(parseCssColor(st.paMsgActions.bg).a, 0, `${theme} static: .kode-pa-msg-actions stays transparent (got ${st.paMsgActions.bg})`)
       assert.equal(st.msgActions.shadow, 'none', `${theme} static: [data-clock] action bar has no pill box-shadow`)
       assert.equal(st.paMsgActions.shadow, 'none', `${theme} static: .kode-pa-msg-actions has no pill box-shadow`)
 
-      // QueueDock & PA queue dock use high-readability frosted surface (0.88 light / 0.86 dark, blur 20px)
-      const expectedQueueStatic = theme === 'dark' ? 0.86 : 0.88
-      assert.ok(Math.abs(parseCssColor(st.queueDockBefore.bg).a - expectedQueueStatic) <= 0.02, `${theme} static: [data-queue-dock] panel alpha=${expectedQueueStatic} (got ${st.queueDockBefore.bg})`)
-      assert.match(st.queueDockBefore.blur, /blur\(20px\)/, `${theme} static: [data-queue-dock] panel applies blur(20px)`)
-      assert.ok(Math.abs(parseCssColor(st.paQueue.bg).a - expectedQueueStatic) <= 0.02, `${theme} static: .kode-pa-queue-dock alpha=${expectedQueueStatic} (got ${st.paQueue.bg})`)
+      // QueueDock uses Option B zero-blur high-readability soft mist (0.94 light / 0.92 dark); PA queue dock stays in pa-styles.js (0.88 / 0.86, blur 20px)
+      const expectedQueueDockStatic = theme === 'dark' ? 0.92 : 0.94
+      const expectedPaQueueStatic = theme === 'dark' ? 0.86 : 0.88
+      assert.ok(Math.abs(parseCssColor(st.queueDockBefore.bg).a - expectedQueueDockStatic) <= 0.02, `${theme} static: [data-queue-dock] panel alpha=${expectedQueueDockStatic} (got ${st.queueDockBefore.bg})`)
+      assert.equal(st.queueDockBefore.blur, 'none', `${theme} static: [data-queue-dock] panel uses zero live GPU blur`)
+      assert.ok(Math.abs(parseCssColor(st.paQueue.bg).a - expectedPaQueueStatic) <= 0.02, `${theme} static: .kode-pa-queue-dock alpha=${expectedPaQueueStatic} (got ${st.paQueue.bg})`)
       assert.match(st.paQueue.blur, /blur\(20px\)/, `${theme} static: .kode-pa-queue-dock applies blur(20px)`)
       assert.ok(parseCssColor(st.newSession.bg).a > 0 && parseCssColor(st.newSession.bg).a < 0.7, `${theme}: + 新会话 uses L2 translucent surface (got ${st.newSession.bg})`)
 
@@ -766,28 +793,89 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
       assert.match(paFocusMotion.fallbackFocused, theme === 'dark' ? /0px 10px 28px/ : /0px 10px 24px/, `${theme} motion fallback: PA composer shell keeps elevation shadow alongside focus ring (got ${paFocusMotion.fallbackFocused})`)
     }
 
-    // 3. A11y fallback: prefers-reduced-transparency & prefers-contrast: more strip all snapshot layers and enforce solid opaque surfaces
-    for (const feature of [{ name: 'prefers-reduced-transparency', value: 'reduce' }, { name: 'prefers-contrast', value: 'more' }]) {
-      await cdp('Emulation.setEmulatedMedia', { features: [feature] })
-      await new Promise(r => setTimeout(r, 50))
-      const a11y = await ev(`(() => {
+    // 2b. Static fallback mode (body[data-kode-scene-glass="fallback"] WITHOUT data-kode-scene-motion):
+    //     T2/T3 floating surfaces & modal masks drop all live GPU blur and resolve to high-opacity .92-.96 fallback surfaces
+    for (const theme of ['dark', 'light']) {
+      const fbAudit = await ev(`(() => {
+        document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
+        document.body.removeAttribute('data-kode-scene-motion');
+        document.getElementById('conv').removeAttribute('data-kode-scene-motion');
+        document.getElementById('pa-page').removeAttribute('data-kode-scene-motion');
+        document.body.setAttribute('data-kode-scene-glass', 'fallback');
+        document.getElementById('settings-layer').classList.add('is-shown');
+        document.body.offsetHeight;
         for (const a of document.getAnimations()) { try { a.finish(); } catch {} }
-        const ids = ['primary-menu-mat', 'to-bottom', 'sa-panel', 'sa-head', 'sa-overflow', 'settings-panel', 'activity-drawer', 'inbox-drawer', 'new-session-btn', 'pa-queue', 'badge-expanded'];
-        const out = Object.fromEntries(ids.map(id => {
-          const cs = getComputedStyle(document.getElementById(id));
-          return [id, { img: cs.backgroundImage, blur: cs.backdropFilter, bg: cs.backgroundColor, bw: cs.borderTopWidth }];
-        }));
-        const qCs = getComputedStyle(document.getElementById('queue-dock-panel'), '::before');
-        out['queue-dock-before'] = { img: qCs.backgroundImage, blur: qCs.backdropFilter, bg: qCs.backgroundColor, bw: qCs.borderTopWidth };
-        return out;
+        const g = (id, pseudo) => {
+          const el = document.getElementById(id);
+          const cs = pseudo ? getComputedStyle(el, pseudo) : getComputedStyle(el);
+          return { blur: cs.backdropFilter, img: cs.backgroundImage, bg: cs.backgroundColor };
+        };
+        return {
+          surfaces: {
+            upwardMat: g('upward-menu-mat'),
+            primaryMat: g('primary-menu-mat'),
+            secondaryMat: g('secondary-submenu-mat'),
+            toBottom: g('to-bottom'),
+            paToBottom: g('pa-to-bottom'),
+            saPanel: g('sa-panel'),
+            saPill: g('sa-pill'),
+            settingsPanel: g('settings-panel'),
+            modalDialog: g('modal-dialog'),
+            activityDrawer: g('activity-drawer'),
+            unifiedDetail: g('unified-detail'),
+            partnerPaPop: g('partner-pa-pop'),
+            inboxDrawer: g('inbox-drawer'),
+            dockkitFloat: g('dockkit-float'),
+            approvalCard: g('approval-card'),
+            auditBar: g('audit-bar'),
+            paRoDialog: g('pa-ro-dialog'),
+          },
+          masks: {
+            settingsMask: g('settings-mask'),
+            modalMask: g('modal-mask'),
+          },
+        };
       })()`)
-      for (const [id, st] of Object.entries(a11y)) {
-        assert.equal(st.img, 'none', `${feature.name}: ${id} clears snapshot image`)
-        assert.equal(st.blur, 'none', `${feature.name}: ${id} disables blur`)
-        assert.equal(parseCssColor(st.bg).a, 1, `${feature.name}: ${id} reverts to solid opaque (got ${st.bg})`)
+      for (const [k, st] of Object.entries(fbAudit.surfaces)) {
+        assert.equal(st.blur, 'none', `${theme} static fallback [${k}]: zero GPU backdrop-filter`)
+        assert.equal(st.img, 'none', `${theme} static fallback [${k}]: clears poster image`)
+        const alpha = parseCssColor(st.bg).a
+        assert.ok(alpha >= 0.91 && alpha <= 0.97, `${theme} static fallback [${k}]: high-opacity .92-.96 fallback (got ${st.bg})`)
       }
-      if (feature.name === 'prefers-contrast') {
-        assert.equal(a11y['badge-expanded'].bw, '1px', 'prefers-contrast:more enforces 1px border on notification badge')
+      assert.equal(fbAudit.masks.settingsMask.blur, 'none', `${theme} static fallback: settings-mask disables live GPU blur`)
+      assert.equal(fbAudit.masks.modalMask.blur, 'none', `${theme} static fallback: modal-mask disables live GPU blur`)
+      const expMaskFb = theme === 'dark' ? 0.64 : 0.42
+      assert.ok(Math.abs(parseCssColor(fbAudit.masks.settingsMask.bg).a - expMaskFb) <= 0.02, `${theme} static fallback: settings-mask uses darkened ${expMaskFb} scrim`)
+    }
+
+    // 3. A11y fallback: prefers-reduced-transparency & prefers-contrast: more strip all snapshot/fallback layers and enforce solid opaque surfaces
+    for (const glassMode of ['snapshot', 'fallback']) {
+      await ev(`(() => {
+        document.body.toggleAttribute('data-kode-scene-motion', ${glassMode === 'snapshot'});
+        document.body.setAttribute('data-kode-scene-glass', ${JSON.stringify(glassMode)});
+      })()`)
+      for (const feature of [{ name: 'prefers-reduced-transparency', value: 'reduce' }, { name: 'prefers-contrast', value: 'more' }]) {
+        await cdp('Emulation.setEmulatedMedia', { features: [feature] })
+        await new Promise(r => setTimeout(r, 50))
+        const a11y = await ev(`(() => {
+          for (const a of document.getAnimations()) { try { a.finish(); } catch {} }
+          const ids = ['primary-menu-mat', 'to-bottom', 'sa-panel', 'sa-head', 'sa-overflow', 'settings-panel', 'activity-drawer', 'inbox-drawer', 'dockkit-float', 'new-session-btn', 'pa-queue', 'badge-expanded'];
+          const out = Object.fromEntries(ids.map(id => {
+            const cs = getComputedStyle(document.getElementById(id));
+            return [id, { img: cs.backgroundImage, blur: cs.backdropFilter, bg: cs.backgroundColor, bw: cs.borderTopWidth }];
+          }));
+          const qCs = getComputedStyle(document.getElementById('queue-dock-panel'), '::before');
+          out['queue-dock-before'] = { img: qCs.backgroundImage, blur: qCs.backdropFilter, bg: qCs.backgroundColor, bw: qCs.borderTopWidth };
+          return out;
+        })()`)
+        for (const [id, st] of Object.entries(a11y)) {
+          assert.equal(st.img, 'none', `${glassMode}/${feature.name}: ${id} clears snapshot/fallback image`)
+          assert.equal(st.blur, 'none', `${glassMode}/${feature.name}: ${id} disables blur`)
+          assert.equal(parseCssColor(st.bg).a, 1, `${glassMode}/${feature.name}: ${id} reverts to solid opaque (got ${st.bg})`)
+        }
+        if (feature.name === 'prefers-contrast') {
+          assert.equal(a11y['badge-expanded'].bw, '1px', 'prefers-contrast:more enforces 1px border on notification badge')
+        }
       }
     }
     await cdp('Emulation.setEmulatedMedia', { features: [] })
@@ -795,4 +883,18 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
     try { ws?.close() } catch {}
     await chrome.close()
   }
+})
+
+test('styles-partner.css removes A-class static blur residuals and B-class dead motion rules while preserving plain float blur tokens and de-boxed rules', () => {
+  const partnerCss = readFileSync(new URL('../src/agent-client/styles-partner.css', import.meta.url), 'utf8')
+  assert.ok(partnerCss.includes('--kode-float-blur:blur(26px) saturate(180%);'), 'preserves --kode-float-blur for plain non-wallpaper menus/trays')
+  assert.ok(partnerCss.includes('--kode-float-card-blur:blur(28px) saturate(190%);'), 'preserves --kode-float-card-blur for plain non-wallpaper MenuSurface')
+  assert.doesNotMatch(partnerCss, /\[data-conversation-content\]\[data-kode-scene\]:not\(\[data-kode-scene-motion\]\)\s*:is\(\.kode-internal-message,\.kode-relay\)/, 'removes A-class static blur rule on .kode-internal-message / .kode-relay')
+  assert.doesNotMatch(partnerCss, /\[data-conversation-content\]\[data-kode-scene\]:not\(\[data-kode-scene-motion\]\)\s*:is\(\.kode-dispatch-receipt,\.kode-attachment-chip,\.kode-memory-ref-notice\)/, 'removes A-class static blur rule on micro capsules')
+  assert.doesNotMatch(partnerCss, /\[data-conversation-content\]\[data-kode-scene\]:not\(\[data-kode-scene-motion\]\)\s*\.kode-permission-card/, 'removes A-class static blur rule on .kode-permission-card')
+  assert.doesNotMatch(partnerCss, /\[data-queue-dock\]\s*>\s*\[class\*="_panel"\]::before\{[^}]*blur\(20px\)/, 'removes A-class blur(20px) from [data-queue-dock] > [class*="_panel"]::before')
+  assert.doesNotMatch(partnerCss, /body\[data-kode-scene-motion\]\s*\.kode-pg-island:not\(\.kode-pg-tools\)/, 'removes B-class duplicate motion .kode-pg-island rule')
+  assert.doesNotMatch(partnerCss, /body\[data-kode-scene-motion\]\s*:is\(aside\[data-session-panel\],\[data-chat-aside\]\s*\[data-session-panel\]\)/, 'removes B-class duplicate motion aside[data-session-panel] rule')
+  assert.doesNotMatch(partnerCss, /body\[data-kode-scene-motion\]\s*\[data-slot="root"\]\s*>\s*\[class\$="_frame"\]:not\(\[data-sidebar-drawer\]\)\s*>\s*\[class\$="_sidebarCol"\]::before/, 'removes B-class duplicate motion _sidebarCol::before rule')
+  assert.ok(partnerCss.includes('.kode-file-code,.kode-internal-message,.kode-permission-card{border-color:transparent;box-shadow:none}'), 'keeps de-boxed border/shadow on L2487 while dropping dead backdrop-filter:none')
 })
