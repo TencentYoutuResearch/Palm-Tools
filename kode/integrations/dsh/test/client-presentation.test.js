@@ -5813,11 +5813,19 @@ test('ImportSessionModal CSS overrides base Modal width and prevents cell overla
   const importBlock = styles.slice(importStart, importEnd)
   assert.doesNotMatch(importBlock, /\.kode-import-dialog-content>:first-child\b/, 'restores native Modal header padding')
   assert.doesNotMatch(importBlock, /\.kode-import-dialog-content>p\b/, 'restores native Modal description padding')
-  assert.match(importBlock, /\.kode-import-dialog\.kode-import-dialog\{[^}]*box-shadow:var\(--dsw-elevation-prominent\b/)
+  assert.match(importBlock, /\.kode-import-dialog\{[^}]*--kode-import-surface:#fcfdff/)
+  assert.match(importBlock, /body\[data-ds-dark-theme\] \.kode-import-dialog\{[^}]*--kode-import-surface:#161a26/)
+  assert.match(importBlock, /\.kode-import-dialog\.kode-import-dialog\{[^}]*box-shadow:var\(--kode-import-shadow\)/)
+  assert.match(importBlock, /html body\[data-kode-scene-glass="snapshot"\] \.kode-import-dialog\.kode-import-dialog\{[^}]*var\(--kode-glass-noise,none\),linear-gradient\(rgba\(252,253,255,\.90\),rgba\(252,253,255,\.90\)\),var\(--kode-glass-blurred-poster,none\)[^}]*backdrop-filter:none/)
+  assert.match(importBlock, /html body\[data-ds-dark-theme\]\[data-kode-scene-glass="snapshot"\] \.kode-import-dialog\.kode-import-dialog\{[^}]*var\(--kode-glass-noise,none\),linear-gradient\(rgba\(18,22,34,\.88\),rgba\(18,22,34,\.88\)\),var\(--kode-glass-blurred-poster,none\)[^}]*backdrop-filter:none/)
+  assert.match(importBlock, /\[role="presentation"\]:has\(>\.kode-import-dialog\)>\[class\$="_mask"\][^{]*\{--kode-modal-mask:rgba\(15,23,42,\.22\);backdrop-filter:none/)
+  assert.match(importBlock, /\[data-ds-dark-theme\][^\n]*\[role="presentation"\]:has\(>\.kode-import-dialog\)>\[class\$="_mask"\][^{]*\{--kode-modal-mask:rgba\(6,10,18,\.48\)\}/)
+  assert.match(importBlock, /@media\(prefers-reduced-transparency:reduce\)\{[^}]*background:var\(--dsw-alias-bg-layer-2\);background-image:none/)
+  assert.match(importBlock, /@media\(prefers-contrast:more\)\{[^}]*background:var\(--dsw-alias-bg-layer-2\);background-image:none;border:1px solid var\(--kode-a11y-border/)
   assert.match(importBlock, /\.kode-import-tabs\{[^}]*padding:0 24px/)
-  assert.match(importBlock, /\.kode-import-toolbar\{[^}]*padding:12px 24px[^}]*background:var\(--dsw-alias-bg-layer-2\)/)
+  assert.match(importBlock, /\.kode-import-toolbar\{[^}]*padding:12px 24px[^}]*background:var\(--kode-import-surface\)/)
   assert.match(importBlock, /\.kode-import-thead,\.kode-import-row,\.kode-import-skel-row\{[^}]*padding:0 24px/)
-  assert.match(importBlock, /\.kode-import-detail-bar\{[^}]*padding:10px 24px[^}]*background:var\(--dsw-alias-bg-layer-2\)/)
+  assert.match(importBlock, /\.kode-import-detail-bar\{[^}]*padding:10px 24px[^}]*background:var\(--kode-import-surface\)/)
   assert.doesNotMatch(importBlock, /--dsw-alias-border-l1\b/, 'eliminates inverted border-l1 strokes')
   assert.doesNotMatch(importBlock, /#111\b/, 'eliminates hardcoded #111 hover')
   assert.doesNotMatch(importBlock, /\.kode-import-retry-btn\b/, 'eliminates custom retry button override')
@@ -5827,11 +5835,14 @@ test('ImportSessionModal CSS overrides base Modal width and prevents cell overla
   assert.doesNotMatch(importBlock, /font-size:(?:10|10\.5|11\.5|11\.8|12\.5|12\.8)px/, 'converges font sizes to DSH 11/12/13/14/16px ladder')
 })
 
-test('ImportSessionModal Headless Chrome: DSH primitives geometry, 24px alignment, surface hierarchy, and WCAG AA >= 4.5:1 (Light & Dark)', { skip: !resolveChrome() }, async () => {
+test('ImportSessionModal Headless Chrome: Option A soft-focus glass, Fluent Smoke mask, DSH primitives, a11y fallbacks, and WCAG AA >= 4.5:1 (Light & Dark x Poster)', { skip: !resolveChrome() }, async () => {
   const styles = readSection('styles.js')
   const importStart = styles.indexOf('.kode-import-dialog{')
   const importEnd = styles.indexOf('.kode-session-avatar-button{', importStart)
   const importCss = styles.slice(importStart, importEnd)
+  const partnerCss = readFileSync(new URL('../src/agent-client/styles-partner.css', import.meta.url), 'utf8')
+  const noiseMatch = /--kode-glass-noise:[^;]+;/.exec(partnerCss)
+  assert.ok(noiseMatch, 'reads --kode-glass-noise from styles-partner.css')
 
   const readUpstreamOr = (relPath, fallback) => {
     try { return readFileSync(new URL(relPath, import.meta.url), 'utf8') } catch { return fallback }
@@ -5846,14 +5857,14 @@ test('ImportSessionModal Headless Chrome: DSH primitives geometry, 24px alignmen
     `:root{--dsw-radius-xs:4px;--dsw-radius-sm:8px;--dsw-radius-md:12px;--dsw-radius-lg:16px;--dsw-radius-xl:20px;--dsw-radius-panel:28px;--dsw-font-family:-apple-system,BlinkMacSystemFont,sans-serif;--ds-font-family-code:ui-monospace,Menlo,monospace}`,
   )
   const elevationCss = `
-    body{--dsw-elevation-stroke-color:var(--dsw-alias-border-l4)}
-    body[data-ds-dark-theme]{--dsw-elevation-stroke-color:var(--dsw-alias-border-l3)}
+    :root,body{${noiseMatch[0]}--kode-a11y-border:rgb(72,78,88);--dsw-elevation-stroke-color:var(--dsw-alias-border-l4)}
+    body[data-ds-dark-theme]{--kode-a11y-border:rgb(168,176,192);--dsw-elevation-stroke-color:var(--dsw-alias-border-l3)}
     *{--dsw-elevation-stroke:0 0 0 .5px var(--dsw-elevation-stroke-color);--dsw-elevation-prominent:var(--dsw-elevation-stroke),0 3px 8px 0 rgba(0,0,0,.04),0 0 20px 0 rgba(0,0,0,.05);--dsw-elevation-soft:var(--dsw-elevation-stroke),0 4px 16px 0 rgba(0,0,0,.03),0 0 24px 0 rgba(0,0,0,.03)}
   `
   const prefixCss = (raw, p) => raw.replace(/\.([a-zA-Z_][a-zA-Z0-9_-]*)/g, `.${p}_$1`)
   const modalCss = prefixCss(readUpstreamOr(
     '../node_modules/@deepseek-ai/dsh-client-ui-primitives/src/client/Modal.module.css',
-    `.dialog{box-sizing:border-box;display:flex;flex-direction:column;gap:20px;width:min(380px,100%);padding:0 0 24px;overflow:hidden;border:0;border-radius:var(--dsw-radius-panel);background:var(--dsw-alias-bg-layer-2);box-shadow:var(--dsw-elevation-prominent)}.content{display:flex;flex-direction:column;width:100%}.header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:22px 24px 12px}.title{margin:0;font-size:16px;line-height:24px;font-weight:500;color:var(--dsw-alias-label-primary)}.description{margin:0;padding:0 24px;font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary)}.body{display:flex;flex-direction:column;min-width:0;margin-top:20px;padding:0 24px}`,
+    `.root{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:24px}.mask{position:absolute;inset:0;backdrop-filter:var(--dsw-mask-blur)}.mask::after{content:'';position:absolute;inset:0;background:var(--dsw-alias-bg-mask-1)}.dialog{box-sizing:border-box;position:relative;z-index:1;display:flex;flex-direction:column;gap:20px;width:min(380px,100%);padding:0 0 24px;overflow:hidden;border:0;border-radius:var(--dsw-radius-panel);background:var(--dsw-alias-bg-layer-2);box-shadow:var(--dsw-elevation-prominent)}.content{display:flex;flex-direction:column;width:100%}.header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:22px 24px 12px}.title{margin:0;font-size:16px;line-height:24px;font-weight:500;color:var(--dsw-alias-label-primary)}.description{margin:0;padding:0 24px;font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary)}.body{display:flex;flex-direction:column;min-width:0;margin-top:20px;padding:0 24px}`,
   ), 'Modal')
   const inputCss = prefixCss(readUpstreamOr(
     '../node_modules/@deepseek-ai/dsh-client-ui-primitives/src/client/Input.module.css',
@@ -5886,8 +5897,8 @@ test('ImportSessionModal Headless Chrome: DSH primitives geometry, 24px alignmen
     ${importCss}
     html,body{margin:0;padding:0;width:100%;height:100%;font-family:var(--dsw-font-family)}
     *,*::before,*::after{transition:none!important;animation:none!important}
-    .stage{display:flex;align-items:center;justify-content:center;width:100%;height:100%;padding:24px;box-sizing:border-box}
-  </style></head><body><div class="stage">
+  </style></head><body><div class="Modal_root" role="presentation">
+    <div id="mask" class="Modal_mask" aria-hidden="true"></div>
     <div id="dlg" role="dialog" class="Modal_dialog kode-import-dialog">
       <div class="Modal_content kode-import-dialog-content">
         <div id="hdr" class="Modal_header"><h2 id="title" class="Modal_title">导入 CLI 会话</h2><button type="button" class="Modal_close">×</button></div>
@@ -6031,113 +6042,202 @@ test('ImportSessionModal Headless Chrome: DSH primitives geometry, 24px alignmen
     await cdp('Page.navigate', { url: `data:text/html;charset=utf-8,${encodeURIComponent(html)}` })
     await loaded
 
+    const worstPosterBlack = 'url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%274%27 height=%274%27%3E%3Crect width=%274%27 height=%274%27 fill=%27%23000000%27/%3E%3C/svg%3E")'
+    const worstPosterWhite = 'url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%274%27 height=%274%27%3E%3Crect width=%274%27 height=%274%27 fill=%27%23ffffff%27/%3E%3C/svg%3E")'
+
     for (const theme of ['light', 'dark']) {
-      await evalJs(`document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'})`)
-      const m = await evalJs(`(() => {
-        const cs = id => getComputedStyle(document.getElementById(id));
-        const rect = id => document.getElementById(id).getBoundingClientRect();
-        const dlgR = rect('dlg');
-        const tabAfter = getComputedStyle(document.getElementById('tab-active'), '::after');
-        return {
-          dlgBg: cs('dlg').backgroundColor,
-          dlgShadow: cs('dlg').boxShadow,
-          dlgBorderW: cs('dlg').borderTopWidth,
-          dlgBackdrop: cs('dlg').backdropFilter,
-          toolbarBg: cs('toolbar').backgroundColor,
-          theadBg: cs('thead').backgroundColor,
-          detailBg: cs('detail').backgroundColor,
-          rowActiveBg: cs('row-active').backgroundColor,
-          tabActiveBg: cs('tab-active').backgroundColor,
-          tabActiveBorderW: cs('tab-active').borderTopWidth,
-          tabActiveAfterH: tabAfter.height,
-          padHeader: parseFloat(cs('hdr').paddingLeft),
-          padDesc: parseFloat(cs('desc').paddingLeft),
-          padTabs: parseFloat(cs('tabs').paddingLeft),
-          padToolbar: parseFloat(cs('toolbar').paddingLeft),
-          padThead: parseFloat(cs('thead').paddingLeft),
-          padDetail: parseFloat(cs('detail').paddingLeft),
-          inputH: Math.round(rect('search-wrap').height),
-          btnPrimaryH: Math.round(rect('btn-primary').height),
-          btnPrimaryR: cs('btn-primary').borderTopLeftRadius,
-          btnPrimaryFs: cs('btn-primary').fontSize,
-          btnOutlineH: Math.round(rect('btn-outline').height),
-          btnCopyH: Math.round(rect('btn-copy').height),
-          btnMoreH: Math.round(rect('btn-more').height),
-          tagRadius: cs('tag-run').borderTopLeftRadius,
-          tagFs: cs('tag-run').fontSize,
-          segIndBg: cs('seg-ind').backgroundColor,
-          overflowX: document.getElementById('shell').scrollWidth - document.getElementById('shell').clientWidth,
-          colors: {
-            title: [cs('title').color, cs('dlg').backgroundColor],
-            desc: [cs('desc').color, cs('dlg').backgroundColor],
-            tabActive: [cs('tab-active').color, cs('dlg').backgroundColor],
-            tabIdle: [cs('tab-idle').color, cs('dlg').backgroundColor],
-            searchInput: [cs('search-input').color, cs('search-wrap').backgroundColor],
-            segActive: [cs('seg-active').color, cs('seg-ind').backgroundColor],
-            thead: [cs('th-title').color, cs('thead').backgroundColor],
-            r1Title: [cs('r1-title').color, cs('row-active').backgroundColor],
-            r1Parent: [cs('r1-parent').color, cs('row-active').backgroundColor],
-            r1Id: [cs('r1-id').color, cs('row-active').backgroundColor],
-            r1Time: [cs('r1-time').color, cs('row-active').backgroundColor],
-            r2Title: [cs('r2-title').color, cs('dlg').backgroundColor],
-            btnPrimary: [cs('btn-primary').color, cs('btn-primary').backgroundColor],
-            btnOutline: [cs('btn-outline').color, cs('dlg').backgroundColor],
-            detCwd: [cs('det-cwd').color, cs('detail').backgroundColor],
-            detCount: [cs('det-count').color, cs('detail').backgroundColor],
-            btnCopy: [cs('btn-copy').color, cs('detail').backgroundColor],
-            btnMore: [cs('btn-more').color, cs('detail').backgroundColor],
-            tagRun: [cs('tag-run').color, cs('tag-run').backgroundColor],
-            tagImported: [cs('tag-imported').color, cs('tag-imported').backgroundColor],
-            tagArch: [cs('tag-arch').color, cs('tag-arch').backgroundColor],
-          },
-        };
-      })()`)
-      assert.equal(parseRgba(m.dlgBg).a, 1, `${theme}: solid opaque modal`)
-      assert.equal(m.dlgBackdrop, 'none', `${theme}: zero modal backdrop-filter`)
-      assert.equal(m.dlgBorderW, '1px', `${theme}: crisp 1px modal border`)
-      assert.notEqual(m.dlgShadow, 'none', `${theme}: uses --dsw-elevation-prominent`)
-      // 24px aligned rhythm across header, description, tabs, toolbar, thead, detail-bar
-      assert.equal(m.padTabs, 24, `${theme}: tabs aligned to 24px`)
-      assert.equal(m.padToolbar, 24, `${theme}: toolbar aligned to 24px`)
-      assert.equal(m.padThead, 24, `${theme}: thead aligned to 24px`)
-      assert.equal(m.padDetail, 24, `${theme}: detail bar aligned to 24px`)
-      assert.equal(m.padHeader, 24, `${theme}: header keeps native 24px inset`)
-      assert.equal(m.padDesc, 24, `${theme}: description keeps native 24px inset`)
-      // Surface separation: toolbar vs thead differ; detail bar matches dialog neutral surface
-      assert.equal(m.toolbarBg, m.dlgBg, `${theme}: toolbar sits on clean dialog surface (no 79px gray slab)`)
-      assert.notEqual(m.toolbarBg, m.theadBg, `${theme}: toolbar and thead have distinct subtle hierarchy`)
-      assert.equal(m.detailBg, m.dlgBg, `${theme}: detail bar uses unified neutral surface`)
-      // Single underline tab (no background pill or border box)
-      assert.equal(parseRgba(m.tabActiveBg).a, 0, `${theme}: active tab has no filled box`)
-      assert.equal(m.tabActiveBorderW, '0px', `${theme}: active tab has no border box`)
-      assert.equal(m.tabActiveAfterH, '2px', `${theme}: active tab has single 2px underline`)
-      // Neutral active row (not saturated blue)
-      const actRow = parseRgba(m.rowActiveBg)
-      assert.ok(Math.abs(actRow.b - actRow.r) < 16, `${theme}: active row uses neutral DSH fill (${m.rowActiveBg})`)
-      // DSH primitive geometry
-      assert.ok(m.inputH >= 32 && m.inputH <= 34, `${theme}: DSH <Input> ~32px tall (${m.inputH})`)
-      assert.equal(m.btnPrimaryH, 28, `${theme}: DSH <Button size="sm"> primary 28px`)
-      assert.equal(m.btnOutlineH, 28, `${theme}: DSH <Button size="sm"> outline 28px`)
-      assert.equal(m.btnCopyH, 28, `${theme}: DSH <Button size="sm"> copy ghost 28px`)
-      assert.equal(m.btnMoreH, 28, `${theme}: DSH <Button size="sm"> load more outline 28px`)
-      assert.equal(m.btnPrimaryR, '8px', `${theme}: DSH <Button size="sm"> 8px radius`)
-      assert.equal(m.btnPrimaryFs, '12px', `${theme}: DSH <Button size="sm"> 12px font`)
-      assert.equal(m.tagRadius, '999px', `${theme}: DSH <Tag> 999px capsule`)
-      assert.equal(m.tagFs, '11px', `${theme}: DSH <Tag> 11px font`)
-      assert.ok(m.overflowX <= 0, `${theme}: zero horizontal overflow (${m.overflowX})`)
-      // WCAG AA >= 4.5:1 across all text, controls, and 3 Tag tones (normal row + selected active row)
-      const dlgBase = parseRgba(m.dlgBg)
-      const activeRowBg = composite(parseRgba(m.rowActiveBg), dlgBase)
-      for (const [label, [fgStr, bgStr]] of Object.entries(m.colors)) {
-        const bg = composite(parseRgba(bgStr), dlgBase)
-        const ratio = contrast(parseRgba(fgStr), bg)
-        assert.ok(ratio >= 4.5, `${theme} contrast ${label}: ${ratio.toFixed(2)}:1 < 4.5:1 (${fgStr} on ${bgStr})`)
-        if (label.startsWith('tag')) {
-          const activeBg = composite(parseRgba(bgStr), activeRowBg)
-          const activeRatio = contrast(parseRgba(fgStr), activeBg)
-          assert.ok(activeRatio >= 4.5, `${theme} contrast ${label} (active row): ${activeRatio.toFixed(2)}:1 < 4.5:1 (${fgStr} on ${bgStr} over ${m.rowActiveBg})`)
+      for (const mode of ['solid', 'snapshot']) {
+        await evalJs(`(() => {
+          document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
+          if (${mode === 'snapshot'}) {
+            document.body.setAttribute('data-kode-scene-glass', 'snapshot');
+            document.body.style.setProperty('--kode-glass-blurred-poster', ${JSON.stringify(theme === 'light' ? worstPosterBlack : worstPosterWhite)});
+          } else {
+            document.body.removeAttribute('data-kode-scene-glass');
+            document.body.style.removeProperty('--kode-glass-blurred-poster');
+          }
+        })()`)
+        const m = await evalJs(`(() => {
+          const cs = id => getComputedStyle(document.getElementById(id));
+          const rect = id => document.getElementById(id).getBoundingClientRect();
+          const tabAfter = getComputedStyle(document.getElementById('tab-active'), '::after');
+          const maskAfter = getComputedStyle(document.getElementById('mask'), '::after');
+          return {
+            maskBackdrop: cs('mask').backdropFilter,
+            maskAfterBg: maskAfter.backgroundColor,
+            dlgBg: cs('dlg').backgroundColor,
+            dlgBgImg: cs('dlg').backgroundImage,
+            dlgBgSize: cs('dlg').backgroundSize,
+            dlgBgPos: cs('dlg').backgroundPosition,
+            dlgShadow: cs('dlg').boxShadow,
+            dlgBorderW: cs('dlg').borderTopWidth,
+            dlgBorderColor: cs('dlg').borderTopColor,
+            dlgBackdrop: cs('dlg').backdropFilter,
+            toolbarBg: cs('toolbar').backgroundColor,
+            theadBg: cs('thead').backgroundColor,
+            detailBg: cs('detail').backgroundColor,
+            rowActiveBg: cs('row-active').backgroundColor,
+            tabActiveBg: cs('tab-active').backgroundColor,
+            tabActiveBorderW: cs('tab-active').borderTopWidth,
+            tabActiveAfterH: tabAfter.height,
+            padHeader: parseFloat(cs('hdr').paddingLeft),
+            padDesc: parseFloat(cs('desc').paddingLeft),
+            padTabs: parseFloat(cs('tabs').paddingLeft),
+            padToolbar: parseFloat(cs('toolbar').paddingLeft),
+            padThead: parseFloat(cs('thead').paddingLeft),
+            padDetail: parseFloat(cs('detail').paddingLeft),
+            inputH: Math.round(rect('search-wrap').height),
+            btnPrimaryH: Math.round(rect('btn-primary').height),
+            btnPrimaryR: cs('btn-primary').borderTopLeftRadius,
+            btnPrimaryFs: cs('btn-primary').fontSize,
+            btnOutlineH: Math.round(rect('btn-outline').height),
+            btnCopyH: Math.round(rect('btn-copy').height),
+            btnMoreH: Math.round(rect('btn-more').height),
+            tagRadius: cs('tag-run').borderTopLeftRadius,
+            tagFs: cs('tag-run').fontSize,
+            segBg: cs('seg').backgroundColor,
+            segIndBg: cs('seg-ind').backgroundColor,
+            overflowX: document.getElementById('shell').scrollWidth - document.getElementById('shell').clientWidth,
+            colors: {
+              title: [cs('title').color, 'surface'],
+              desc: [cs('desc').color, 'surface'],
+              tabActive: [cs('tab-active').color, 'surface'],
+              tabIdle: [cs('tab-idle').color, 'surface'],
+              searchInput: [cs('search-input').color, cs('search-wrap').backgroundColor],
+              segActive: [cs('seg-active').color, cs('seg-ind').backgroundColor],
+              segIdle: [cs('seg-idle').color, cs('seg').backgroundColor],
+              thead: [cs('th-title').color, cs('thead').backgroundColor],
+              r1Title: [cs('r1-title').color, cs('row-active').backgroundColor],
+              r1Parent: [cs('r1-parent').color, cs('row-active').backgroundColor],
+              r1Leaf: [cs('r1-leaf').color, cs('row-active').backgroundColor],
+              r1Id: [cs('r1-id').color, cs('row-active').backgroundColor],
+              r1Time: [cs('r1-time').color, cs('row-active').backgroundColor],
+              r2Title: [cs('r2-title').color, 'surface'],
+              btnPrimary: [cs('btn-primary').color, cs('btn-primary').backgroundColor],
+              btnOutline: [cs('btn-outline').color, 'surface'],
+              detCwd: [cs('det-cwd').color, cs('detail').backgroundColor],
+              detCount: [cs('det-count').color, cs('detail').backgroundColor],
+              btnCopy: [cs('btn-copy').color, cs('detail').backgroundColor],
+              btnMore: [cs('btn-more').color, cs('detail').backgroundColor],
+              tagRun: [cs('tag-run').color, cs('tag-run').backgroundColor],
+              tagImported: [cs('tag-imported').color, cs('tag-imported').backgroundColor],
+              tagArch: [cs('tag-arch').color, cs('tag-arch').backgroundColor],
+            },
+          };
+        })()`)
+
+        // Fluent Smoke outer mask (zero GPU blur)
+        assert.equal(m.maskBackdrop, 'none', `${theme}/${mode}: Fluent Smoke mask uses zero backdrop-filter`)
+        const maskRgba = parseRgba(m.maskAfterBg)
+        if (theme === 'light') {
+          assert.ok(Math.abs(maskRgba.a - 0.22) < 0.02, `${theme}/${mode}: Fluent Smoke light mask alpha ~0.22 (${m.maskAfterBg})`)
+        } else {
+          assert.ok(Math.abs(maskRgba.a - 0.48) < 0.02, `${theme}/${mode}: Fluent Smoke dark mask alpha ~0.48 (${m.maskAfterBg})`)
+        }
+
+        // Zero live GPU blur on dialog, crisp 1px border, top specular shadow
+        assert.equal(m.dlgBackdrop, 'none', `${theme}/${mode}: zero modal backdrop-filter`)
+        assert.equal(m.dlgBorderW, '1px', `${theme}/${mode}: crisp 1px modal border`)
+        assert.match(m.dlgShadow, /inset\b/, `${theme}/${mode}: includes top specular inset highlight`)
+
+        if (mode === 'solid') {
+          assert.equal(parseRgba(m.dlgBg).a, 1, `${theme}/solid: opaque fallback dialog`)
+          assert.equal(m.dlgBgImg, 'none', `${theme}/solid: no poster image without snapshot`)
+          if (theme === 'dark') {
+            assert.equal(m.dlgBg, 'rgb(22, 26, 38)', 'dark/solid: cool slate #161a26 instead of dead black #151517')
+          } else {
+            assert.equal(m.dlgBg, 'rgb(252, 253, 255)', 'light/solid: porcelain white #fcfdff')
+          }
+          assert.equal(m.toolbarBg, m.dlgBg, `${theme}/solid: toolbar matches clean dialog surface`)
+          assert.notEqual(m.toolbarBg, m.theadBg, `${theme}/solid: toolbar and thead have distinct subtle hierarchy`)
+          assert.equal(m.detailBg, m.dlgBg, `${theme}/solid: detail bar matches dialog surface`)
+        } else {
+          assert.match(m.dlgBgImg, /linear-gradient/, `${theme}/snapshot: frosted veil gradient applied`)
+          assert.match(m.dlgBgImg, /feTurbulence|data:image\/svg\+xml/, `${theme}/snapshot: subtle .018 noise layer + blurred poster applied`)
+          assert.match(m.dlgBgSize, /120px 120px,\s*100% 100%,\s*cover/, `${theme}/snapshot: cover poster sizing without coordinate drift`)
+          assert.equal(parseRgba(m.toolbarBg).a, 0, `${theme}/snapshot: toolbar sits transparently on frosted glass`)
+          assert.equal(parseRgba(m.detailBg).a, 0, `${theme}/snapshot: detail bar sits transparently on frosted glass`)
+          assert.notEqual(m.toolbarBg, m.theadBg, `${theme}/snapshot: thead retains distinct recessed frosted surface`)
+        }
+
+        // 24px aligned rhythm across header, description, tabs, toolbar, thead, detail-bar
+        assert.equal(m.padTabs, 24, `${theme}/${mode}: tabs aligned to 24px`)
+        assert.equal(m.padToolbar, 24, `${theme}/${mode}: toolbar aligned to 24px`)
+        assert.equal(m.padThead, 24, `${theme}/${mode}: thead aligned to 24px`)
+        assert.equal(m.padDetail, 24, `${theme}/${mode}: detail bar aligned to 24px`)
+        assert.equal(m.padHeader, 24, `${theme}/${mode}: header keeps native 24px inset`)
+        assert.equal(m.padDesc, 24, `${theme}/${mode}: description keeps native 24px inset`)
+        // Single underline tab (no background pill or border box)
+        assert.equal(parseRgba(m.tabActiveBg).a, 0, `${theme}/${mode}: active tab has no filled box`)
+        assert.equal(m.tabActiveBorderW, '0px', `${theme}/${mode}: active tab has no border box`)
+        assert.equal(m.tabActiveAfterH, '2px', `${theme}/${mode}: active tab has single 2px underline`)
+        // Effective worst-case surface backing:
+        // - solid: exact opaque #fcfdff / #161a26
+        // - snapshot: frosted veil (0.90 light / 0.88 dark) composited over extreme anti-polarity poster (#000 light / #fff dark)
+        const dlgBase = mode === 'solid'
+          ? parseRgba(m.dlgBg)
+          : (theme === 'light'
+            ? composite({ r: 252, g: 253, b: 255, a: 0.90 }, { r: 0, g: 0, b: 0, a: 1 })
+            : composite({ r: 18, g: 22, b: 34, a: 0.88 }, { r: 255, g: 255, b: 255, a: 1 }))
+        const activeRowBg = composite(parseRgba(m.rowActiveBg), dlgBase)
+        // Neutral active row (not saturated blue)
+        assert.ok(Math.abs(activeRowBg.b - activeRowBg.r) < 16, `${theme}/${mode}: active row uses neutral fill (${m.rowActiveBg})`)
+        // DSH primitive geometry
+        assert.ok(m.inputH >= 32 && m.inputH <= 34, `${theme}/${mode}: DSH <Input> ~32px tall (${m.inputH})`)
+        assert.equal(m.btnPrimaryH, 28, `${theme}/${mode}: DSH <Button size="sm"> primary 28px`)
+        assert.equal(m.btnOutlineH, 28, `${theme}/${mode}: DSH <Button size="sm"> outline 28px`)
+        assert.equal(m.btnCopyH, 28, `${theme}/${mode}: DSH <Button size="sm"> copy ghost 28px`)
+        assert.equal(m.btnMoreH, 28, `${theme}/${mode}: DSH <Button size="sm"> load more outline 28px`)
+        assert.equal(m.btnPrimaryR, '8px', `${theme}/${mode}: DSH <Button size="sm"> 8px radius`)
+        assert.equal(m.btnPrimaryFs, '12px', `${theme}/${mode}: DSH <Button size="sm"> 12px font`)
+        assert.equal(m.tagRadius, '999px', `${theme}/${mode}: DSH <Tag> 999px capsule`)
+        assert.equal(m.tagFs, '11px', `${theme}/${mode}: DSH <Tag> 11px font`)
+        assert.ok(m.overflowX <= 0, `${theme}/${mode}: zero horizontal overflow (${m.overflowX})`)
+
+        for (const [label, [fgStr, bgStr]] of Object.entries(m.colors)) {
+          const bg = bgStr === 'surface' ? dlgBase : composite(parseRgba(bgStr), dlgBase)
+          const ratio = contrast(parseRgba(fgStr), bg)
+          assert.ok(ratio >= 4.5, `${theme}/${mode} contrast ${label}: ${ratio.toFixed(2)}:1 < 4.5:1 (${fgStr} on ${bgStr})`)
+          if (label.startsWith('tag')) {
+            const activeBg = composite(parseRgba(bgStr), activeRowBg)
+            const activeRatio = contrast(parseRgba(fgStr), activeBg)
+            assert.ok(activeRatio >= 4.5, `${theme}/${mode} contrast ${label} (active row): ${activeRatio.toFixed(2)}:1 < 4.5:1 (${fgStr} on ${bgStr} over ${m.rowActiveBg})`)
+          }
         }
       }
+    }
+
+    // Accessibility fallbacks: prefers-reduced-transparency & prefers-contrast revert snapshot dialog to 100% solid --dsw-alias-bg-layer-2
+    for (const [featureName, featureValue] of [['prefers-reduced-transparency', 'reduce'], ['prefers-contrast', 'more']]) {
+      await cdp('Emulation.setEmulatedMedia', { features: [{ name: featureName, value: featureValue }] })
+      for (const theme of ['light', 'dark']) {
+        await evalJs(`(() => {
+          document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
+          document.body.setAttribute('data-kode-scene-glass', 'snapshot');
+          document.body.style.setProperty('--kode-glass-blurred-poster', ${JSON.stringify(worstPosterWhite)});
+        })()`)
+        const a11y = await evalJs(`(() => {
+          const dlg = getComputedStyle(document.getElementById('dlg'));
+          const tb = getComputedStyle(document.getElementById('toolbar'));
+          const layer2 = getComputedStyle(document.body).getPropertyValue('--dsw-alias-bg-layer-2').trim();
+          return {
+            dlgBg: dlg.backgroundColor,
+            dlgBgImg: dlg.backgroundImage,
+            dlgBackdrop: dlg.backdropFilter,
+            dlgBorderColor: dlg.borderTopColor,
+            tbBg: tb.backgroundColor,
+            layer2,
+          };
+        })()`)
+        assert.equal(parseRgba(a11y.dlgBg).a, 1, `${featureName} ${theme}: solid opaque dialog (${a11y.dlgBg})`)
+        assert.equal(a11y.dlgBgImg, 'none', `${featureName} ${theme}: strips poster/noise background-image`)
+        assert.equal(a11y.dlgBackdrop, 'none', `${featureName} ${theme}: zero backdrop-filter`)
+        assert.equal(parseRgba(a11y.tbBg).a, 1, `${featureName} ${theme}: solid opaque toolbar`)
+        if (featureName === 'prefers-contrast') {
+          assert.equal(parseRgba(a11y.dlgBorderColor).a, 1, `${featureName} ${theme}: high-contrast opaque border (${a11y.dlgBorderColor})`)
+        }
+      }
+      await cdp('Emulation.setEmulatedMedia', { features: [] })
     }
   } finally {
     try { ws?.close() } catch {}
