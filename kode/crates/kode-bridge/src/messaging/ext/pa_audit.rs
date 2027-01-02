@@ -339,6 +339,11 @@ pub(in crate::messaging) fn resolve_delivery(
     ) {
         tracing::warn!(reason = %error.1, "PA delivery experience could not update SOP");
     }
+    if verdict == "pass" {
+        if let Err(error) = pa_local::delivery_audit::bind_accepted_policy(hub, id, &state["report"]) {
+            tracing::warn!(%error, "PA accepted delivery policy could not be recorded");
+        }
+    }
     if let Err(e)=hints::record(hub,&state["bot"],verdict,evidence,&state["report"]){
         tracing::warn!(reason=%e.1,"PA review hint unavailable");
     }
