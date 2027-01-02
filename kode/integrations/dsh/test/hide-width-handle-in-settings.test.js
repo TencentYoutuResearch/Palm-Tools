@@ -46,7 +46,14 @@ test('static contracts: styles-scene-sidebar.css hides [data-width-handle] only 
 const skipChrome = process.env.KODE_SKIP_CHROME_TESTS === '1' || !resolveChrome()
 
 test('Headless Chrome: [data-width-handle] is visible, hoverable, and hit-testable in ordinary chat, and display:none + unreachable in partner & PA settings', { skip: skipChrome, timeout: 60000 }, async () => {
-  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-hide-width-handle-' })
+  const chrome = await launchHeadlessChrome({
+    flags: [
+      '--no-sandbox',
+      '--disable-gpu',
+      '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4',
+    ],
+    prefix: 'kode-hide-width-handle-',
+  })
   let ws
   try {
     const targets = await fetch(`http://127.0.0.1:${chrome.port}/json/list`).then(r => r.json())
@@ -224,10 +231,21 @@ test('Headless Chrome: [data-width-handle] is visible, hoverable, and hit-testab
       </script>
     </body></html>`
 
+    const moveAndSettle = async ({ x, y }) => {
+      await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, pointerType: 'mouse' })
+      await evaluate(`new Promise(r => requestAnimationFrame(() => {
+        for (const anim of document.getAnimations({ subtree: true })) {
+          try { anim.finish() } catch {}
+        }
+        requestAnimationFrame(r)
+      }))`)
+    }
+
     await cdp('Page.enable')
     await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 800, deviceScaleFactor: 1, mobile: false })
     await cdp('Page.setDocumentContent', { frameId: pageTarget.id, html })
     await evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+    assert.equal(await evaluate("matchMedia('(hover: hover)').matches"), true, 'desktop hover media query active')
 
     // 1. Ordinary conversation: [data-width-handle] is visible, hit-testable via elementFromPoint, and responds to hover (<|> indicator opacity -> 1)
     const chatProbe = await evaluate('window.probeHandles()')
@@ -240,11 +258,11 @@ test('Headless Chrome: [data-width-handle] is visible, hoverable, and hit-testab
       assert.equal(chatProbe[side].hitsHandle, true, `ordinary chat elementFromPoint hits ${side} width handle (got ${chatProbe[side].hitId})`)
     }
 
-    await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: chatProbe.left.center.x, y: chatProbe.left.center.y })
+    await moveAndSettle(chatProbe.left.center)
     const leftHover = await evaluate('window.probeHandles()')
     assert.equal(leftHover.left.afterOpacity, '1', 'hovering left width handle in ordinary chat reveals ::after drag bar')
 
-    await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: chatProbe.right.center.x, y: chatProbe.right.center.y })
+    await moveAndSettle(chatProbe.right.center)
     const rightHover = await evaluate('window.probeHandles()')
     assert.equal(rightHover.right.afterOpacity, '1', 'hovering right width handle in ordinary chat reveals ::after drag bar')
 
@@ -254,7 +272,7 @@ test('Headless Chrome: [data-width-handle] is visible, hoverable, and hit-testab
     for (const mode of ['partner-settings', 'pa-partner-settings', 'pa-alter-standalone']) {
       await evaluate(`window.setViewMode(${JSON.stringify(mode)})`)
       await evaluate('new Promise(r => requestAnimationFrame(r))')
-      await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: savedCenters.left.x, y: savedCenters.left.y })
+      await moveAndSettle(savedCenters.left)
       const settingsProbe = await evaluate(`window.probeHandles(${JSON.stringify(savedCenters)})`)
       for (const side of ['left', 'right']) {
         assert.equal(settingsProbe[side].display, 'none', `${mode}: ${side} handle has display: none`)
