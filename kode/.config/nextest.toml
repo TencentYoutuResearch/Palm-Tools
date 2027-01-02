@@ -1,0 +1,27 @@
+[test-groups.serial]
+max-threads = 1
+
+# Nextest runs each test in its own process, isolating environment mutations
+# and process-local locks. Serialize fixtures that also touch machine-level
+# resources, including host registration, listeners, and shared Git state.
+[[profile.default.overrides]]
+filter = '''
+(package(kode-bridge) & (test(messaging::pa_local::) | test(messaging::pa_home::) | test(headless_mcp::) | binary(hosts_api) | binary(node_routing) | binary(node_directory_unified)))
+| (package(kode-engine) & (test(bridge::server::) | test(workbench_state::)))
+| (package(kode-cli) & (binary(cli_dsh_coexistence) | binary(workbench_bootstrap) | binary(mcp_proxy_bridge)))
+| (package(kode-memory) & test(git_sync::))
+'''
+test-group = 'serial'
+
+# Tight shutdown and notification deadlines are sensitive to host load.
+[[profile.default.overrides]]
+filter = '''
+package(kode-bridge) & (
+  test(=cloud_sync::tests::desktop_agent_streams_to_the_account_relay_only_while_viewed)
+  | test(=cloud_sync::tests::pa_chat_uses_a_routable_session_across_the_real_bridge_and_relay)
+  | test(=messaging::tests::failed_receiver_reconnects_and_drains_durable_outbox_without_duplicates)
+  | test(=messaging::tests::session_lifecycle_wakes_on_workspace_archive_commit)
+)
+'''
+test-group = 'serial'
+threads-required = 'num-test-threads'

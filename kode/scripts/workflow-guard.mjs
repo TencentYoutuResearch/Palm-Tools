@@ -362,15 +362,15 @@ function changedPathsRule(ci) {
 /** A failing test binary must not hide the binaries after it. */
 function everyTestBinaryRule(ci) {
   return Object.entries(ci.jobs).flatMap(([jobId, job]) => (job.steps ?? [])
-    .filter(step => /(^|\s)cargo test(\s|$)/.test(step.run ?? '') && !/(^|\s)--no-fail-fast(\s|$)/.test(step.run))
-    .map(() => `${CI}: ${jobId} runs cargo test without --no-fail-fast; a failing binary hides the ones after it`));
+    .filter(step => /(^|\s)cargo (test|nextest run)(\s|$)/.test(step.run ?? '') && !/(^|\s)--no-fail-fast(\s|$)/.test(step.run))
+    .map(() => `${CI}: ${jobId} runs cargo tests without --no-fail-fast; a failing binary hides the ones after it`));
 }
 
 /** A release publishes only after a run in which every job succeeded, whatever the other results are. */
 function publishingGatesRule(release) {
   const problems = [];
   const manualSkip = { 'verify-plan': { result: 'success', outputs: { skip: 'true' } } };
-  const compile = ['headless-cli', 'localization-coverage', 'remote-memory-bridge'];
+  const compile = ['headless-cli', 'localization-coverage'];
   const publish = ['publish-release', 'publish-cli-backfill'];
   const cases = [
     ['verify', { 'verify-plan': 'failure' }, TAG, {}, true],
@@ -438,6 +438,7 @@ function releaseBuildChainRule(release) {
   const build = Object.keys(release.jobs).filter(id => required.some(root => root === id || chainOf(root).includes(id))
     && !['verify', 'verify-plan', 'publish-release'].includes(id));
   for (const id of build) {
+    if (id === 'remote-memory-bridge') continue; // This read-only Linux build can overlap verification.
     if (!chainOf(id).includes('verify')) problems.push(`${RELEASE}: ${id} no longer inherits verify; the publishing gates were not checked`);
     const condition = String(release.jobs[id].if ?? 'success()');
     const tree = parse(condition.trim().replace(/^\$\{\{([\s\S]*)\}\}$/, '$1'));
@@ -478,10 +479,12 @@ function releaseBuildChainRule(release) {
   const cases = [
     { label: 'a manual override skips verify', github: BACKFILL, inputs: { skip_verify: true }, forced: plan(true),
       expected: { ...everyBuild('success'), verify: 'skipped', ...stopped } },
+    { label: 'a complete CI run is reused for the tag', github: TAG, inputs: {}, forced: plan(true),
+      expected: { ...everyBuild('success'), verify: 'skipped', 'publish-release': 'success', 'publish-cli-backfill': 'skipped' } },
     { label: 'full verification succeeds', github: TAG, inputs: {}, forced: plan(false),
       expected: { ...everyBuild('success'), verify: 'success', 'publish-release': 'success', 'publish-cli-backfill': 'skipped' } },
     { label: 'verify fails', github: TAG, inputs: {}, forced: { ...plan(false), verify: 'failure' },
-      expected: { ...everyBuild('skipped'), ...stopped } },
+      expected: { ...everyBuild('skipped'), 'remote-memory-bridge': 'success', ...stopped } },
     ...build.flatMap(id => BAD_RESULTS.map(result => ({
       label: `${id} is ${result} on a tag push`, github: TAG, inputs: {}, forced: { ...plan(false), [id]: result },
       expected: Object.fromEntries([...build.filter(job => chainOf(job).includes(id)), ...Object.keys(stopped)]

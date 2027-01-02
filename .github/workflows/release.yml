@@ -21,14 +21,50 @@ permissions:
 
 jobs:
   verify-plan:
-    name: Check manual verification override
+    name: Check for complete CI on the release commit
     runs-on: ubuntu-latest
     timeout-minutes: 3
-    permissions: {}
+    permissions:
+      actions: read
     outputs:
-      skip: ${{ github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/') && inputs.skip_verify }}
+      skip: ${{ steps.check.outputs.skip }}
     steps:
-      - run: echo "Tag releases always run full verification."
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANUAL_SKIP: ${{ github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/') && inputs.skip_verify }}
+        run: |
+          set -euo pipefail
+          if [[ "$MANUAL_SKIP" == true ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Query the workflow by path and the exact release SHA. Any missing
+          # record, incomplete matrix, or API error falls back to full CI.
+          runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f head_sha="$GITHUB_SHA" -f status=success -F per_page=100)"
+          candidates="$(jq -r --arg sha "$GITHUB_SHA" '
+            .workflow_runs[] | select(.head_sha == $sha and .status == "completed" and .conclusion == "success")
+            | [.id, .run_attempt] | @tsv' <<< "$runs")"
+          while IFS=$'\t' read -r id attempt; do
+            [[ -n "$id" && -n "$attempt" ]] || continue
+            jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$attempt/jobs?per_page=100")"
+            if jq -e '
+              [.jobs[] | select(.status == "completed" and .conclusion == "success") | .name] as $passed
+              | ([
+                  "Detect desktop-relevant changes", "Frontend & DSH", "specops",
+                  "Headless CLI (ubuntu-latest)", "Headless CLI (macos-15)", "Headless CLI (windows-latest)",
+                  "Electron desktop engine and package (macos-15)",
+                  "Electron desktop engine and package (windows-latest)"
+                ] - $passed | length) == 0
+            ' <<< "$jobs" >/dev/null; then
+              echo "Reusing complete CI run $id (attempt $attempt)."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done <<< "$candidates"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
 
   verify:
     name: Verify release source
@@ -41,15 +77,8 @@ jobs:
       contents: read
       actions: read
 
-  # The compile jobs wait for the source to be verified: a manual
-  # override or a green verify. Started beside verify, one release asked for four
-  # macOS runners at once and the hosted queue cancelled the requests that
-  # waited too long; a red verify still paid for the whole cross-platform
-  # build. The same gate on remote-memory-bridge also holds back the desktop
-  # app jobs that need it. GitHub applies an implicit success() to the whole
-  # needs chain, so a manual override that skips verify also skips every
-  # job that inherits it unless its if: spells out always() && !cancelled()
-  # and the success of its direct needs (51806858400 published nothing).
+  # Gate the scarce macOS runners on verification. The Linux bundle can
+  # build in parallel, but desktop packaging and publishing still require CI.
   headless-cli:
     name: Build headless CLI (${{ matrix.target }})
     needs: [verify-plan, verify]
@@ -201,10 +230,9 @@ jobs:
 
   remote-memory-bridge:
     name: Build Linux bundles (bridge & sync server)
-    needs: [verify-plan, verify]
-    if: >-
-      ${{ always() && !cancelled() && inputs.publish_cli_to_tag == '' &&
-          (needs.verify.result == 'success' || (needs.verify.result == 'skipped' && needs.verify-plan.result == 'success' && needs.verify-plan.outputs.skip == 'true')) }}
+    if: ${{ !cancelled() && inputs.publish_cli_to_tag == '' }}
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
 
     steps:
@@ -264,10 +292,11 @@ jobs:
   macos-app:
     name: Build Electron macOS app (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    needs: remote-memory-bridge
+    needs: [verify-plan, verify, remote-memory-bridge]
     if: >-
       ${{ always() && !cancelled() && inputs.publish_cli_to_tag == '' &&
-          needs.remote-memory-bridge.result == 'success' }}
+          needs.remote-memory-bridge.result == 'success' &&
+          (needs.verify.result == 'success' || (needs.verify.result == 'skipped' && needs.verify-plan.result == 'success' && needs.verify-plan.outputs.skip == 'true')) }}
     # The aarch64 leg waits for the macOS arm64 leg of headless-cli; see the
     # concurrency block there.
     concurrency:
@@ -296,6 +325,7 @@ jobs:
         with:
           workspaces: kode
           cache-on-failure: true
+          cache-workspace-crates: ${{ matrix.arch == 'x86_64' }}
       - uses: pnpm/action-setup@v6
         with:
           version: '11.2.2'
@@ -376,9 +406,10 @@ jobs:
     name: Build Electron Windows x64 app
     if: >-
       ${{ always() && !cancelled() && inputs.publish_cli_to_tag == '' &&
-          needs.remote-memory-bridge.result == 'success' }}
+          needs.remote-memory-bridge.result == 'success' &&
+          (needs.verify.result == 'success' || (needs.verify.result == 'skipped' && needs.verify-plan.result == 'success' && needs.verify-plan.outputs.skip == 'true')) }}
     runs-on: windows-latest
-    needs: remote-memory-bridge
+    needs: [verify-plan, verify, remote-memory-bridge]
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
