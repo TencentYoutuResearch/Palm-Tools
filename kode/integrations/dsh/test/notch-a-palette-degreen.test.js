@@ -390,8 +390,8 @@ ${css}
 </style>
 </head>
 <body>
-  <div id="bg-prose" style="display:none"></div>
-  <div id="rail" class="kode-token-rail" data-dsh="true" style="position:relative;left:0;transform:none;height:auto;pointer-events:auto;z-index:220">
+  <div id="bg-prose"></div>
+  <div id="rail" class="kode-token-rail" data-dsh="true" style="position:relative;left:0;transform:none;height:auto;flex-direction:column;align-items:center;pointer-events:auto;z-index:220">
     <button id="notch" type="button" class="kode-token-notch" data-state="running" aria-expanded="false">
       <span class="kode-notch-aura-wash" aria-hidden="true"></span>
       <span class="kode-notch-aura-rim" aria-hidden="true"></span>
@@ -408,7 +408,7 @@ ${css}
       </span>
     </button>
 
-    <div id="top-strip" class="kode-n1-top-strip" data-open="true" data-state="running" style="position:relative;margin-top:8px">
+    <div id="top-strip" class="kode-n1-top-strip" data-open="true" data-state="running" style="position:relative;width:100%;margin-top:8px">
       <span class="kode-notch-aura-wash" aria-hidden="true"></span>
       <span class="kode-notch-aura-rim" aria-hidden="true"></span>
       <span class="kode-n1-top-left">
@@ -481,7 +481,7 @@ ${css}
     const { frameTree } = await cdp('Page.getFrameTree')
     await cdp('Page.setDocumentContent', { frameId: frameTree.frame.id, html })
 
-    const setMode = (theme, { camera = false, motion = false, poster = false } = {}) => evalJson(`(() => {
+    const setMode = (theme, { camera = false, motion = false, poster = false } = {}) => evalJson(`(async () => {
       document.documentElement.setAttribute('data-theme', ${JSON.stringify(theme)});
       if (${camera}) document.documentElement.setAttribute('data-kode-menu-camera', 'true');
       else document.documentElement.removeAttribute('data-kode-menu-camera');
@@ -489,6 +489,9 @@ ${css}
       else document.documentElement.removeAttribute('data-kode-scene-motion');
       if (${poster}) {
         const url = ${JSON.stringify(theme)} === 'light' ? ${JSON.stringify(posterLightUrl)} : ${JSON.stringify(posterDarkUrl)};
+        const pre = new Image();
+        pre.src = url;
+        await pre.decode().catch(() => {});
         document.body.style.setProperty('--kode-glass-blurred-poster', 'url(' + JSON.stringify(url) + ')');
         document.body.style.setProperty('--kode-gp-vw', '800px');
         document.body.style.setProperty('--kode-gp-vh', '900px');
@@ -502,6 +505,10 @@ ${css}
         document.body.style.removeProperty('--kode-glass-blurred-poster');
         document.body.style.removeProperty('--kode-gp-vw');
         document.body.style.removeProperty('--kode-gp-vh');
+      }
+      document.body.offsetHeight;
+      for (const anim of document.getAnimations()) {
+        if ('transitionProperty' in anim) anim.finish();
       }
       return true;
     })()`)
@@ -704,13 +711,19 @@ ${css}
       assert.equal(cam.notch.backdropFilter, 'none', `${theme} camera: 0 live GPU blur`)
 
       // Real compositor pixel bleed-through check (maxAdjGrad === 0):
-      // Toggle dense high-contrast prose underneath the expanded panel and prove 0 pixel difference inside panel interior.
+      // Toggle dense high-contrast prose content underneath the expanded panel while keeping the fixed
+      // backdrop container mounted (avoiding compositor layer promotion/demotion subpixel snapping under
+      // --disable-gpu) and prove 0 pixel difference inside panel interior.
       await setMode(theme, { camera: false, motion: false, poster: true })
       const panelRect = await evalJson(`(async () => {
+        document.body.classList.add('kode-motion-paused');
         const bg = document.getElementById('bg-prose');
-        bg.style.display = 'none';
         bg.style.color = ${JSON.stringify(theme)} === 'dark' ? '#ffffff' : '#000000';
-        bg.textContent = Array.from({ length: 40 }, (_, i) => 'HIGH CONTRAST CONVERSATION LINE ' + i + ' █████████ 0123456789 ABCDEF').join(' ');
+        bg.textContent = '';
+        document.body.offsetHeight;
+        for (const anim of document.getAnimations()) {
+          if ('transitionProperty' in anim) anim.finish();
+        }
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         const r = document.getElementById('panel').getBoundingClientRect();
         // Inset by 18px so all sampled pixels lie strictly inside the 16px border-radius interior.
@@ -718,13 +731,14 @@ ${css}
       })()`)
       const shotWithoutText = await cdp('Page.captureScreenshot', { format: 'png', clip: { ...panelRect, scale: 1 } })
       await evalJson(`(async () => {
-        document.getElementById('bg-prose').style.display = 'block';
+        const bg = document.getElementById('bg-prose');
+        bg.textContent = Array.from({ length: 40 }, (_, i) => 'HIGH CONTRAST CONVERSATION LINE ' + i + ' █████████ 0123456789 ABCDEF').join(' ');
         document.body.offsetHeight;
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         return true;
       })()`)
       const shotWithText = await cdp('Page.captureScreenshot', { format: 'png', clip: { ...panelRect, scale: 1 } })
-      await evalJson(`(() => { document.getElementById('bg-prose').style.display = 'none'; return true; })()`)
+      await evalJson(`(() => { document.getElementById('bg-prose').textContent = ''; document.body.classList.remove('kode-motion-paused'); return true; })()`)
       const imgA = decodePngRgba(Buffer.from(shotWithoutText.data, 'base64'))
       const imgB = decodePngRgba(Buffer.from(shotWithText.data, 'base64'))
       assert.equal(imgA.width, imgB.width)
@@ -903,7 +917,7 @@ ${css}
       </span>
     </button>
 
-    <div id="top-strip" class="kode-n1-top-strip" data-open="true" data-state="idle" style="position:relative;margin-top:12px">
+    <div id="top-strip" class="kode-n1-top-strip" data-open="true" data-state="idle" style="position:relative;width:100%;margin-top:12px">
       <span class="kode-n1-top-left">
         <div class="kode-n1-tabs">
           <button id="active-tab" type="button" class="kode-n1-tab" aria-selected="true" style="padding:0 14px"><span id="active-tab-probe" class="probe"></span><span id="active-tab-lbl" class="kode-n1-tab-label">Claude</span></button>
@@ -993,6 +1007,9 @@ ${css}
         ctx.fillStyle = ${JSON.stringify(worstHex)};
         ctx.fillRect(0, 0, 64, 64);
         const url = c.toDataURL('image/jpeg', 1.0);
+        const pre = new Image();
+        pre.src = url;
+        await pre.decode().catch(() => {});
         document.body.style.setProperty('--kode-glass-blurred-poster', 'url(' + JSON.stringify(url) + ')');
         document.body.style.setProperty('--kode-gp-vw', '820px');
         document.body.style.setProperty('--kode-gp-vh', '860px');
@@ -1002,7 +1019,18 @@ ${css}
           el.style.setProperty('--kode-notch-gp-x', (-r.left).toFixed(1) + 'px');
           el.style.setProperty('--kode-notch-gp-y', (-r.top).toFixed(1) + 'px');
         }
-        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80))));
+        // Flush all CSS color/background transitions (e.g. .kode-n1-tab 120ms color transition on dark->light switch)
+        // before sampling computed foreground colors and capturing the settled PNG frame.
+        document.body.offsetHeight;
+        for (const anim of document.getAnimations()) {
+          if ('transitionProperty' in anim) anim.finish();
+        }
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        document.body.offsetHeight;
+        for (const anim of document.getAnimations()) {
+          if ('transitionProperty' in anim) anim.finish();
+        }
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
         const colors = {};
         const probes = {};
         for (const [name, fgId, probeId] of ${JSON.stringify(checks)}) {
@@ -1013,6 +1041,11 @@ ${css}
         return { colors, probes };
       })()`)
 
+      assert.equal(
+        meta.colors['active-tab'],
+        theme === 'dark' ? 'rgb(165, 204, 255)' : 'rgb(29, 78, 216)',
+        `${theme}: active-tab color transition must settle before PNG capture`,
+      )
       const shot = decodePngRgba(Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
       for (const [label, fgId, probeId] of checks) {
         const fg = parseRgbString(meta.colors[fgId])
@@ -1183,6 +1216,9 @@ ${css}
       ctx.fillStyle = '#d92626'; ctx.fillRect(0, 0, 440, 760);
       ctx.fillStyle = '#1d64e8'; ctx.fillRect(440, 0, 440, 760);
       const url = c.toDataURL('image/jpeg', 0.95);
+      const pre = new Image();
+      pre.src = url;
+      await pre.decode().catch(() => {});
       const scene = document.getElementById('scene');
       scene.setAttribute('data-kode-scene', 'aurora');
       scene.setAttribute('data-kode-scene-glass', 'snapshot');
