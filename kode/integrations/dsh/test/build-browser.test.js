@@ -23,6 +23,8 @@ test('browser build regenerates CRLF chrome with the same output as LF chrome', 
   execFileSync(process.execPath, [script])
   const expected = await readFile(client, 'utf8')
   assert.match(expected, /@media\(prefers-reduced-transparency:reduce\)/)
+  assert.ok(expected.includes('"$$typeof"'), 'build-browser must preserve "$$typeof" without String.prototype.replace $$ collapsing')
+  assert.ok(!expected.includes('"$typeof"'), 'build-browser must not collapse "$$typeof" into "$typeof"')
 
   await writeFile(client, source.replaceAll('\n', '\r\n'))
   execFileSync(process.execPath, [script])

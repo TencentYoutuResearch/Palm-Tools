@@ -1,11 +1,71 @@
   // VS Code Source Control + Kode GUI Git Graph right-sidebar plugin for DSH.
   const GIT_TAB_ID = 'kode-git-changes'
   const GIT_STATUS_LABELS = { M: '已修改', A: '新增', D: '已删除', R: '重命名', C: '复制', U: '未跟踪' }
+  const GIT_STATUS_TONES = { M: 'warning', A: 'success', U: 'success', D: 'danger', R: 'info', C: 'info' }
   const GIT_SCOPE_LABELS = { staged: '暂存区', unstaged: '工作区', untracked: '未跟踪', commit: '提交' }
+  const GIT_SCOPE_TONES = { staged: 'success', unstaged: 'warning', untracked: 'info', commit: 'neutral' }
   const GRAPH_LANE_STEP = 16
   const GRAPH_LANE_INSET = 11
   const GRAPH_ROW_HEIGHT = 52
   const COMMIT_PAGE_SIZE = 40
+
+  function GitMinusIcon({ size = 14 }) {
+    return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', 'aria-hidden': true },
+      h('path', { d: 'M3.5 8h9' }))
+  }
+  function GitRevertIcon({ size = 14 }) {
+    return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+      h('path', { d: 'M5.5 4.5 2.5 7.5l3 3' }),
+      h('path', { d: 'M3 7.5h6.5a3.5 3.5 0 1 1 0 7H6' }))
+  }
+  function GitLoadingIcon({ size = 14 }) {
+    return h(IconLoadingOutlineRegular, { size, className: 'kode-spin', 'aria-hidden': true })
+  }
+  function gitDecorationTone(label) {
+    if (label === 'HEAD') return 'info'
+    if (label.startsWith('tag: ')) return 'warning'
+    if (label.includes('/')) return 'kind'
+    return 'success'
+  }
+  function isGitComponent(comp) {
+    return typeof comp === 'function'
+      || (Boolean(comp) && typeof comp === 'object' && ('$$typeof' in comp || typeof comp.render === 'function'))
+  }
+  function renderGitTag({ tone = 'neutral', mono, title, className, children, ...props }) {
+    if (typeof KodeTag === 'function') {
+      return h(KodeTag, { tone, size: 'xs', mono, title, className, ...props }, children)
+    }
+    return h('span', { className, title, 'data-tone': tone, ...props }, children)
+  }
+  function renderGitIconBtn({ icon, label, active, danger = false, disabled = false, className, onClick, ...props }) {
+    if (typeof KodeIconButton === 'function') {
+      return h(KodeIconButton, { icon, label, size: 'xs', active, danger, disabled, className, onClick, ...props })
+    }
+    const glyph = isGitComponent(icon) ? h(icon, { size: 14, 'aria-hidden': true }) : icon
+    return h('button', {
+      type: 'button',
+      className: `kode-git-mini-btn${danger ? ' is-danger' : ''}${className ? ` ${className}` : ''}`,
+      title: label,
+      'aria-label': label,
+      'aria-pressed': active === undefined ? undefined : Boolean(active),
+      disabled: Boolean(disabled),
+      onClick,
+      ...props,
+    }, glyph)
+  }
+  function renderGitAlert({ tone = 'error', text, className }) {
+    if (!text) return null
+    if (typeof KodeInlineAlert === 'function') {
+      return h(KodeInlineAlert, { tone, text, className })
+    }
+    return h(Failure, { text })
+  }
+  function renderGitEmpty({ icon, title, description, loading = false, className }) {
+    if (typeof KodeEmptyState === 'function') {
+      return h(KodeEmptyState, { compact: true, icon, title, description, loading, className })
+    }
+    return h('p', { className: `kode-secondary kode-git-empty${className ? ` ${className}` : ''}`, role: loading ? 'status' : undefined }, title ?? description)
+  }
 
   function GuideArtworkGit({ size = 20 }) {
     return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true },
@@ -84,13 +144,6 @@
     return x1 === x2
       ? `M ${x1} 26 L ${x2} ${GRAPH_ROW_HEIGHT}`
       : `M ${x1} 26 C ${x1} 40, ${x2} 38, ${x2} ${GRAPH_ROW_HEIGHT}`
-  }
-
-  function decorationClass(label) {
-    if (label === 'HEAD') return 'is-head'
-    if (label.startsWith('tag: ')) return 'is-tag'
-    if (label.includes('/')) return 'is-remote'
-    return 'is-branch'
   }
 
   function GraphRail({ graph, merge = false, working = false }) {
@@ -199,27 +252,58 @@
     const label = selection.commit
       ? (selection.path ? `${selection.shortHash} · ${selection.path}` : `${selection.shortHash} · ${selection.subject}`)
       : selection.path
+    const scopeTones = typeof GIT_SCOPE_TONES !== 'undefined'
+      ? GIT_SCOPE_TONES
+      : { staged: 'success', unstaged: 'warning', untracked: 'info', commit: 'neutral' }
+    const minusIcon = typeof GitMinusIcon === 'function' ? GitMinusIcon : '−'
+    const plusIcon = typeof IconPlusOutlineRegular !== 'undefined' ? IconPlusOutlineRegular : '+'
+    const closeIcon = typeof IconCloseOutlineRegular !== 'undefined' ? IconCloseOutlineRegular : '×'
+    const tagEl = typeof renderGitTag === 'function'
+      ? renderGitTag
+      : ({ tone, title, className, children, ...rest }) => h('span', { className, title, 'data-tone': tone, ...rest }, children)
+    const iconBtn = typeof renderGitIconBtn === 'function'
+      ? renderGitIconBtn
+      : ({ icon, label: btnLabel, disabled, onClick }) => h('button', {
+          type: 'button', className: 'kode-git-mini-btn', title: btnLabel, 'aria-label': btnLabel, disabled, onClick,
+        }, typeof icon === 'function' ? h(icon, { size: 14, 'aria-hidden': true }) : icon)
+    const alertEl = typeof renderGitAlert === 'function'
+      ? renderGitAlert
+      : ({ text }) => h(Failure, { text })
+    const emptyEl = typeof renderGitEmpty === 'function'
+      ? renderGitEmpty
+      : ({ description, loading }) => h('p', { className: 'kode-secondary kode-git-empty', role: loading ? 'status' : undefined }, description)
     return h('section', { className: 'kode-git-diff', 'aria-label': '差异预览' },
       h('header', { className: 'kode-git-diff-head' },
-        h('span', { className: `kode-git-scope-pill is-${selection.scope}` }, GIT_SCOPE_LABELS[selection.scope] ?? selection.scope),
+        tagEl({
+          tone: scopeTones[selection.scope] ?? 'neutral',
+          children: GIT_SCOPE_LABELS[selection.scope] ?? selection.scope,
+        }),
         h('span', { className: 'kode-git-diff-path', title: label }, label),
-        selection.scope === 'staged' && h('button', {
-          type: 'button', className: 'kode-git-mini-btn', title: '取消暂存', disabled: busy,
+        selection.scope === 'staged' && iconBtn({
+          icon: minusIcon,
+          label: '取消暂存',
+          disabled: busy,
           onClick: () => void onAction({ action: 'unstage', path: selection.path }),
-        }, '−'),
-        (selection.scope === 'unstaged' || selection.scope === 'untracked') && h('button', {
-          type: 'button', className: 'kode-git-mini-btn', title: '暂存更改', disabled: busy,
+        }),
+        (selection.scope === 'unstaged' || selection.scope === 'untracked') && iconBtn({
+          icon: plusIcon,
+          label: '暂存更改',
+          disabled: busy,
           onClick: () => void onAction({ action: 'stage', path: selection.path }),
-        }, '+'),
-        h('button', { type: 'button', className: 'kode-git-mini-btn', title: '关闭差异视图', onClick: onClose }, '×')),
+        }),
+        iconBtn({
+          icon: closeIcon,
+          label: '关闭差异视图',
+          onClick: onClose,
+        })),
       h('div', { className: 'kode-git-diff-body', ref: bodyRef,
         onScroll: event => { scrollRef.current = event.currentTarget.scrollTop } },
         // Keep the existing <pre> mounted while refreshing so the scroll
         // container and its offset survive a silent status poll.
-        diffState?.loading && !hasDiff && h('p', { className: 'kode-secondary kode-git-empty' }, '正在加载 Diff…'),
-        diffState?.error && h(Failure, { text: diffState.error }),
-        !hasDiff && !diffState?.loading && diffState?.data?.binary && h('p', { className: 'kode-secondary kode-git-empty' }, '二进制文件，无法以文本方式展示差异。'),
-        !hasDiff && !diffState?.loading && !diffState?.error && !diffState?.data?.binary && h('p', { className: 'kode-secondary kode-git-empty' }, '暂无可显示的文本差异。'),
+        diffState?.loading && !hasDiff && emptyEl({ loading: true, description: '正在加载 Diff…' }),
+        diffState?.error && alertEl({ tone: 'error', text: diffState.error, className: 'kode-git-empty' }),
+        !hasDiff && !diffState?.loading && diffState?.data?.binary && emptyEl({ description: '二进制文件，无法以文本方式展示差异。' }),
+        !hasDiff && !diffState?.loading && !diffState?.error && !diffState?.data?.binary && emptyEl({ description: '暂无可显示的文本差异。' }),
         hasDiff && h('pre', { className: 'kode-git-diff-pre' },
           ...lines.map((line, index) => {
             const cls = line.startsWith('@@') ? 'is-hunk'
@@ -229,13 +313,37 @@
               : ''
             return h('span', { key: index, className: `kode-git-diff-line${cls ? ` ${cls}` : ''}` }, `${line}\n`)
           })),
-        diffState?.data?.truncated && h('p', { className: 'kode-secondary kode-git-empty' }, '差异内容超过 256 KB，已截断显示。')))
+        diffState?.data?.truncated && alertEl({ tone: 'info', text: '差异内容超过 256 KB，已截断显示。', className: 'kode-git-empty' })))
   }
 
   function GitTreeSection({ title, scope, items, viewMode, selectedKey, collapsedDirs, onToggleDir, onSelect, onAction, busy, headerAction }) {
     const [open, setOpen] = useState(true)
     const [confirmDiscardKey, setConfirmDiscardKey] = useState('')
     const tree = useMemo(() => (viewMode === 'tree' ? buildGitTree(items) : null), [items, viewMode])
+    const statusTones = typeof GIT_STATUS_TONES !== 'undefined'
+      ? GIT_STATUS_TONES
+      : { M: 'warning', A: 'success', U: 'success', D: 'danger', R: 'info', C: 'info' }
+    const minusIcon = typeof GitMinusIcon === 'function' ? GitMinusIcon : '−'
+    const plusIcon = typeof IconPlusOutlineRegular !== 'undefined' ? IconPlusOutlineRegular : '+'
+    const trashIcon = typeof IconTrashOutlineRegular !== 'undefined' ? IconTrashOutlineRegular : '↩'
+    const revertIcon = typeof GitRevertIcon === 'function' ? GitRevertIcon : '↩'
+    const iconBtn = typeof renderGitIconBtn === 'function'
+      ? renderGitIconBtn
+      : ({ icon, label, danger, disabled, className, onClick, ...rest }) => h('button', {
+          type: 'button',
+          className: `kode-git-mini-btn${danger ? ' is-danger' : ''}${className ? ` ${className}` : ''}`,
+          title: label,
+          'aria-label': label,
+          disabled: Boolean(disabled),
+          onClick,
+          ...rest,
+        }, typeof icon === 'function' ? h(icon, { size: 14, 'aria-hidden': true }) : icon)
+    const tagEl = typeof renderGitTag === 'function'
+      ? renderGitTag
+      : ({ tone, title: tagTitle, className, children, ...rest }) => h('span', { className, title: tagTitle, 'data-tone': tone, ...rest }, children)
+    const emptyEl = typeof renderGitEmpty === 'function'
+      ? renderGitEmpty
+      : ({ description }) => h('p', { className: 'kode-secondary kode-git-empty' }, description)
 
     const renderFileRow = (item, displayName, depth) => {
       const key = `${item.scope}:${item.path}`
@@ -246,10 +354,11 @@
       const discardMsg = item.scope === 'untracked'
         ? kodeT('确定删除未跟踪文件「{path}」？此操作无法撤销。', { path: item.path })
         : kodeT('确定放弃「{path}」的未暂存修改？此操作无法撤销。', { path: item.path })
+      const confirmLabel = item.scope === 'untracked' ? '确认删除' : '确认放弃'
       return h('div', {
         key,
         className: `kode-git-row is-file${active ? ' is-selected' : ''}${confirming ? ' is-confirming' : ''}`,
-        style: { '--kode-git-depth': depth },
+        style: confirming ? { '--kode-git-depth': depth, flexWrap: 'wrap' } : { '--kode-git-depth': depth },
         role: 'treeitem',
         'aria-selected': active,
       },
@@ -264,32 +373,69 @@
         (item.added > 0 || item.removed > 0) && h('span', { className: 'kode-git-stat' },
           item.added > 0 && h('span', { className: 'is-add' }, `+${item.added}`),
           item.removed > 0 && h('span', { className: 'is-del' }, `-${item.removed}`)),
-        h('span', { className: 'kode-git-row-actions' },
+        !confirming && h('span', { className: 'kode-git-row-actions' },
           item.scope === 'staged'
-            ? h('button', {
-                type: 'button', className: 'kode-git-mini-btn', title: '取消暂存', disabled: busy,
+            ? iconBtn({
+                icon: minusIcon,
+                label: '取消暂存',
+                disabled: busy,
                 onClick: event => { event.stopPropagation(); void onAction({ action: 'unstage', path: item.path }) },
-              }, '−')
-            : confirming
-              ? h('span', { className: 'kode-inline-confirm is-compact', role: 'group', 'aria-label': discardMsg },
-                  h('button', {
-                    type: 'button', className: 'kode-git-mini-btn', title: '取消', disabled: busy,
-                    onClick: event => { event.stopPropagation(); setConfirmDiscardKey('') },
-                  }, '取消'),
-                  h('button', {
-                    type: 'button', className: 'kode-git-mini-btn is-danger', title: discardMsg, disabled: busy,
-                    onClick: event => { event.stopPropagation(); setConfirmDiscardKey(''); void onAction({ action: 'discard', path: item.path, scope: item.scope }) },
-                  }, item.scope === 'untracked' ? '确认删除' : '确认放弃'))
-              : h(React.Fragment, null,
-                  h('button', {
-                    type: 'button', className: 'kode-git-mini-btn', title: '暂存更改', disabled: busy,
-                    onClick: event => { event.stopPropagation(); void onAction({ action: 'stage', path: item.path }) },
-                  }, '+'),
-                  h('button', {
-                    type: 'button', className: 'kode-git-mini-btn is-danger', title: item.scope === 'untracked' ? '删除未跟踪文件' : '放弃更改', disabled: busy,
-                    onClick: event => { event.stopPropagation(); setConfirmDiscardKey(key) },
-                  }, '↩'))),
-        h('span', { className: `kode-git-badge is-${badge}`, title: GIT_STATUS_LABELS[badge] ?? badge }, badge))
+              })
+            : h(React.Fragment, null,
+                iconBtn({
+                  icon: plusIcon,
+                  label: '暂存更改',
+                  disabled: busy,
+                  onClick: event => { event.stopPropagation(); void onAction({ action: 'stage', path: item.path }) },
+                }),
+                iconBtn({
+                  icon: item.scope === 'untracked' ? trashIcon : revertIcon,
+                  label: item.scope === 'untracked' ? '删除未跟踪文件' : '放弃更改',
+                  danger: true,
+                  disabled: busy,
+                  'data-git-action': 'discard',
+                  onClick: event => { event.stopPropagation(); setConfirmDiscardKey(key) },
+                }))),
+        tagEl({
+          tone: statusTones[badge] ?? 'neutral',
+          mono: true,
+          title: GIT_STATUS_LABELS[badge] ?? badge,
+          children: badge,
+        }),
+        confirming && (typeof KodeInlineConfirm === 'function'
+          ? h(KodeInlineConfirm, {
+              compact: true,
+              danger: true,
+              busy,
+              className: 'kode-git-discard-confirm',
+              style: { flex: '1 0 100%', marginTop: 4 },
+              label: discardMsg,
+              confirmText: confirmLabel,
+              cancelText: '取消',
+              onCancel: event => { event?.stopPropagation?.(); setConfirmDiscardKey('') },
+              onConfirm: event => {
+                event?.stopPropagation?.()
+                setConfirmDiscardKey('')
+                void onAction({ action: 'discard', path: item.path, scope: item.scope })
+              },
+            })
+          : h('div', {
+              className: 'kode-ui-confirm kode-ui-confirm--compact kode-ui-confirm--danger kode-git-discard-confirm',
+              style: { flex: '1 0 100%', marginTop: 4 },
+              role: 'group',
+              'aria-label': discardMsg,
+            },
+              h('div', { className: 'kode-ui-confirm-copy' },
+                h('strong', { className: 'kode-ui-confirm-label' }, discardMsg)),
+              h('div', { className: 'kode-ui-confirm-actions' },
+                h('button', {
+                  type: 'button', className: 'kode-git-mini-btn', title: '取消', disabled: busy,
+                  onClick: event => { event?.stopPropagation?.(); setConfirmDiscardKey('') },
+                }, '取消'),
+                h('button', {
+                  type: 'button', className: 'kode-git-mini-btn is-danger', title: discardMsg, disabled: busy,
+                  onClick: event => { event?.stopPropagation?.(); setConfirmDiscardKey(''); void onAction({ action: 'discard', path: item.path, scope: item.scope }) },
+                }, confirmLabel)))))
     }
 
     const renderNodes = (nodes, depth = 0) => nodes.flatMap(node => {
@@ -317,12 +463,12 @@
         h('button', { type: 'button', className: 'kode-git-section-toggle', 'aria-expanded': open, onClick: () => setOpen(v => !v) },
           h(open ? IconChevronDownOutlineRegular : IconChevronRightOutlineRegular, { size: 12, 'aria-hidden': true }),
           h('span', null, title),
-          h('span', { className: 'kode-git-count' }, items.length)),
+          tagEl({ tone: 'neutral', mono: true, children: items.length })),
         headerAction),
       open && (items.length > 0
         ? h('div', { className: 'kode-git-tree', role: 'tree' },
             ...(viewMode === 'tree' ? renderNodes(tree, 0) : items.map(item => renderFileRow(item, item.path.split('/').pop() ?? item.path, 0))))
-        : h('p', { className: 'kode-secondary kode-git-empty' }, scope === 'staged' ? '暂无已暂存的文件' : '工作区很干净，暂无未暂存变更')))
+        : emptyEl({ description: scope === 'staged' ? '暂无已暂存的文件' : '工作区很干净，暂无未暂存变更' })))
   }
 
   function GitChangesSidebar({ sessionId, sessions }) {
@@ -550,6 +696,18 @@
       ? [{ hash: 'working-tree', parents: headCommit ? [headCommit.hash] : [] }, ...commits]
       : commits), [showWorkingTree, headCommit?.hash, commits])
 
+    const plusIcon = typeof IconPlusOutlineRegular !== 'undefined' ? IconPlusOutlineRegular : '+'
+    const refreshIcon = loading
+      ? (typeof IconLoadingOutlineRegular !== 'undefined' ? GitLoadingIcon : '…')
+      : (typeof IconRefreshOutlineRegular !== 'undefined' ? IconRefreshOutlineRegular : '↻')
+    const viewModeIcon = viewMode === 'tree'
+      ? (typeof IconFolderCloseRegular !== 'undefined' ? IconFolderCloseRegular : '树')
+      : (typeof IconChecklistOutlineRegular !== 'undefined' ? IconChecklistOutlineRegular : '列')
+    const ButtonPrim = typeof Button !== 'undefined' && isGitComponent(Button) ? Button : null
+    const searchPlaceholder = panelTab === 'graph'
+      ? '筛选文件、提交信息、分支或哈希…'
+      : kodeT('筛选 {n} 个变更文件…', { n: totalCount })
+
     const workingSections = h(React.Fragment, null,
       staged.length > 0 && h(GitTreeSection, {
         title: '暂存的更改',
@@ -562,10 +720,12 @@
         onSelect: setSelection,
         onAction: act,
         busy,
-        headerAction: h('button', {
-          type: 'button', className: 'kode-git-mini-btn', title: '全部取消暂存', disabled: busy,
+        headerAction: renderGitIconBtn({
+          icon: GitMinusIcon,
+          label: '全部取消暂存',
+          disabled: busy,
           onClick: () => void act({ action: 'unstage', all: true }),
-        }, '−'),
+        }),
       }),
       h(GitTreeSection, {
         title: '更改',
@@ -578,13 +738,18 @@
         onSelect: setSelection,
         onAction: act,
         busy,
-        headerAction: changes.length > 0 && h('button', {
-          type: 'button', className: 'kode-git-mini-btn', title: '全部暂存', disabled: busy,
+        headerAction: changes.length > 0 && renderGitIconBtn({
+          icon: plusIcon,
+          label: '全部暂存',
+          disabled: busy,
           onClick: () => void act({ action: 'stage', all: true }),
-        }, '+'),
+        }),
       }))
 
-    if (!sessionId) return h('div', { className: 'kode-git-pane' }, h('p', { className: 'kode-secondary kode-git-empty' }, '请先打开一个会话。'))
+    if (!sessionId) {
+      return h('div', { className: 'kode-git-pane' },
+        renderGitEmpty({ icon: IconBranchOutlineRegular, title: '请先打开一个会话。' }))
+    }
 
     return h('div', { className: 'kode-git-pane', ref: paneRef },
       h('header', { className: 'kode-git-header' },
@@ -592,44 +757,66 @@
           h(IconBranchOutlineRegular, { size: 14, 'aria-hidden': true }),
           h('strong', { className: 'kode-git-branch-name', title: git?.root ?? status?.cwd ?? '' },
             git ? (git.branch || (git.commit ? `HEAD · ${git.commit.slice(0, 7)}` : '无提交')) : '非 Git 仓库'),
-          git?.kind === 'worktree' && h('span', { className: 'kode-git-pill' }, 'worktree'),
-          git && (git.ahead > 0 || git.behind > 0) && h('span', { className: 'kode-git-pill' },
-            `${git.ahead ? `↑${git.ahead}` : ''}${git.ahead && git.behind ? ' ' : ''}${git.behind ? `↓${git.behind}` : ''}`),
+          git?.kind === 'worktree' && renderGitTag({ tone: 'info', children: 'worktree' }),
+          git && (git.ahead > 0 || git.behind > 0) && renderGitTag({
+            tone: 'neutral',
+            mono: true,
+            children: `${git.ahead ? `↑${git.ahead}` : ''}${git.ahead && git.behind ? ' ' : ''}${git.behind ? `↓${git.behind}` : ''}`,
+          }),
           h('div', { className: 'kode-git-header-actions' },
-            h('div', { className: 'kode-git-mode-tabs', role: 'tablist', 'aria-label': '视图模式' },
-              h('button', {
-                type: 'button', role: 'tab', 'aria-selected': panelTab === 'graph',
-                className: `kode-git-mode-tab${panelTab === 'graph' ? ' is-active' : ''}`,
-                onClick: () => setPanelTab('graph'),
-              }, 'Graph'),
-              h('button', {
-                type: 'button', role: 'tab', 'aria-selected': panelTab === 'tree',
-                className: `kode-git-mode-tab${panelTab === 'tree' ? ' is-active' : ''}`,
-                onClick: () => setPanelTab('tree'),
-              }, '变更树')),
-            h('button', {
-              type: 'button',
-              className: 'kode-git-mini-btn',
-              title: viewMode === 'tree' ? '文件显示：目录树（点击切为列表）' : '文件显示：平铺列表（点击切为目录树）',
+            typeof KodeSegmentedChoice === 'function'
+              ? h(KodeSegmentedChoice, {
+                  id: 'kode-git-mode',
+                  label: '视图模式',
+                  size: 'sm',
+                  value: panelTab,
+                  options: [
+                    { value: 'graph', label: 'Graph' },
+                    { value: 'tree', label: '变更树' },
+                  ],
+                  onChange: setPanelTab,
+                })
+              : h('div', { className: 'kode-git-mode-tabs', role: 'tablist', 'aria-label': '视图模式' },
+                  h('button', {
+                    type: 'button', role: 'tab', 'aria-selected': panelTab === 'graph',
+                    className: `kode-git-mode-tab${panelTab === 'graph' ? ' is-active' : ''}`,
+                    onClick: () => setPanelTab('graph'),
+                  }, 'Graph'),
+                  h('button', {
+                    type: 'button', role: 'tab', 'aria-selected': panelTab === 'tree',
+                    className: `kode-git-mode-tab${panelTab === 'tree' ? ' is-active' : ''}`,
+                    onClick: () => setPanelTab('tree'),
+                  }, '变更树')),
+            renderGitIconBtn({
+              icon: viewModeIcon,
+              label: viewMode === 'tree' ? '文件显示：目录树（点击切为列表）' : '文件显示：平铺列表（点击切为目录树）',
+              active: viewMode === 'tree',
               onClick: () => setViewMode(mode => mode === 'tree' ? 'list' : 'tree'),
-            }, viewMode === 'tree' ? '树' : '列'),
-            h('button', {
-              type: 'button',
-              className: 'kode-git-mini-btn',
-              title: '刷新 Git 状态',
+            }),
+            renderGitIconBtn({
+              icon: refreshIcon,
+              label: '刷新 Git 状态',
               disabled: loading || busy,
               onClick: () => void refresh(),
-            }, loading ? '…' : '↻'))),
-        git && h('div', { className: 'kode-git-search' },
-          h(IconSearchOutlineRegular, { size: 13, 'aria-hidden': true }),
-          h('input', {
-            type: 'search',
-            placeholder: panelTab === 'graph' ? '筛选文件、提交信息、分支或哈希…' : kodeT('筛选 {n} 个变更文件…', { n: totalCount }),
-            value: query,
-            onChange: event => setQuery(event.target.value),
-          }))),
-      h(Failure, { text: error }),
-      !git && !loading && !error && h('p', { className: 'kode-secondary kode-git-empty' }, '当前会话的工作区不是 Git 仓库。'),
+            }))),
+        git && (typeof KodeSearchInput === 'function'
+          ? h(KodeSearchInput, {
+              size: 'sm',
+              value: query,
+              placeholder: searchPlaceholder,
+              label: searchPlaceholder,
+              onChange: setQuery,
+            })
+          : h('div', { className: 'kode-git-search' },
+              h(IconSearchOutlineRegular, { size: 13, 'aria-hidden': true }),
+              h('input', {
+                type: 'search',
+                placeholder: searchPlaceholder,
+                value: query,
+                onChange: event => setQuery(event.target.value),
+              })))),
+      renderGitAlert({ tone: 'error', text: error, className: 'kode-git-empty' }),
+      !git && !loading && !error && renderGitEmpty({ icon: IconBranchOutlineRegular, title: '当前会话的工作区不是 Git 仓库。' }),
       git && h('div', { className: `kode-git-body${selection ? ' has-diff' : ''}` },
         h('div', { className: 'kode-git-lists' },
           panelTab === 'tree'
@@ -646,13 +833,13 @@
                     h('span', { className: 'kode-git-graph-content kode-git-working-card' },
                       h('span', { className: 'kode-git-graph-main' },
                         h('strong', null, 'Working tree'),
-                        h('span', { className: 'kode-git-count' }, kodeT('{n} 处变更', { n: totalCount }))),
+                        renderGitTag({ tone: 'warning', children: kodeT('{n} 处变更', { n: totalCount }) })),
                       h('span', { className: 'kode-git-graph-meta' }, kodeT('{branch} · 未提交改动', { branch: git.branch ?? kodeT('游离 HEAD') })))),
                   expandedKey === 'working' && h('div', { className: 'kode-git-expansion' },
                     h(ExpandedRail, { graph: graphRows[0] }),
                     h('div', { className: 'kode-git-expanded' }, workingSections))),
                 commits.length === 0
-                  ? h('p', { className: 'kode-secondary kode-git-empty' }, '暂无匹配的提交记录')
+                  ? renderGitEmpty({ description: '暂无匹配的提交记录' })
                   : commits.map((commit, index) => {
                       const graph = graphRows[index + (showWorkingTree ? 1 : 0)]
                       const isExpanded = expandedKey === `commit:${commit.hash}`
@@ -671,26 +858,35 @@
                             h('span', { className: 'kode-git-graph-main' },
                               h('strong', null, commit.subject || '(无提交说明)')),
                             commit.decorations?.length > 0 && h('span', { className: 'kode-git-ref-chips' },
-                              ...commit.decorations.map(label => h('span', {
+                              ...commit.decorations.map(label => renderGitTag({
                                 key: label,
-                                className: `kode-git-ref-chip ${decorationClass(label)}`,
-                              }, label))),
+                                tone: gitDecorationTone(label),
+                                mono: true,
+                                children: label,
+                              }))),
                             h('span', { className: 'kode-git-graph-meta' },
                               h('span', { className: 'kode-git-commit-hash' }, commit.shortHash),
                               ` · ${commit.author} · ${commit.relativeTime}${isMerge ? ' · merge' : ''}`))),
                         isExpanded && graph && h('div', { className: 'kode-git-expansion' },
                           h(ExpandedRail, { graph }),
                           h('div', { className: 'kode-git-expanded kode-git-commit-detail' },
-                            loadingDetail === commit.hash && h('p', { className: 'kode-secondary kode-git-empty' }, '正在读取提交文件…'),
-                            detail?.error && h(Failure, { text: detail.error }),
+                            loadingDetail === commit.hash && renderGitEmpty({ loading: true, description: '正在读取提交文件…' }),
+                            detail?.error && renderGitAlert({ tone: 'error', text: detail.error }),
                             detail && !detail.error && h(React.Fragment, null,
                               detail.message && detail.message.trim() !== commit.subject.trim() && h('pre', { className: 'kode-git-commit-msg' }, detail.message),
                               h('div', { className: 'kode-git-commit-bar' },
                                 h('span', { className: 'kode-secondary' }, kodeT('改动 {n} 个文件', { n: detail.files?.length ?? 0 })),
-                                h('button', {
-                                  type: 'button', className: 'kode-git-mini-btn',
-                                  onClick: () => setSelection({ scope: 'commit', commit: commit.hash, shortHash: commit.shortHash, subject: commit.subject }),
-                                }, '完整 Patch')),
+                                ButtonPrim != null
+                                  ? h(ButtonPrim, {
+                                      type: 'button',
+                                      size: 'sm',
+                                      variant: 'outline',
+                                      onClick: () => setSelection({ scope: 'commit', commit: commit.hash, shortHash: commit.shortHash, subject: commit.subject }),
+                                    }, '完整 Patch')
+                                  : h('button', {
+                                      type: 'button', className: 'kode-git-mini-btn',
+                                      onClick: () => setSelection({ scope: 'commit', commit: commit.hash, shortHash: commit.shortHash, subject: commit.subject }),
+                                    }, '完整 Patch')),
                               detail.files?.length > 0 && h('div', { className: 'kode-git-commit-files' },
                                 ...detail.files.map(file => {
                                   const fileKey = `commit-file:${commit.hash}:${file.path}`
@@ -703,7 +899,7 @@
                                     title: file.path,
                                     onClick: () => setSelection({ scope: 'commit', commit: commit.hash, shortHash: commit.shortHash, subject: commit.subject, path: file.path }),
                                   },
-                                    h('span', { className: `kode-git-badge is-${file.status}` }, file.status),
+                                    renderGitTag({ tone: GIT_STATUS_TONES[file.status] ?? 'neutral', mono: true, children: file.status }),
                                     h('span', { className: 'kode-git-file-name' }, base),
                                     dirPart && h('span', { className: 'kode-git-file-dir' }, dirPart),
                                     (file.added > 0 || file.removed > 0) && h('span', { className: 'kode-git-stat' },
@@ -711,14 +907,24 @@
                                       file.removed > 0 && h('span', { className: 'is-del' }, `-${file.removed}`)))
                                 }))))))
                     }),
-                status?.hasMoreCommits && h('button', {
-                  type: 'button',
-                  className: 'kode-git-more-btn',
-                  disabled: loadingMore || loading || busy,
-                  'aria-busy': loadingMore,
-                  onClick: () => void loadMoreCommits(),
-                }, loadingMore ? '正在加载更多提交…' : 'More · 查看更多历史提交'),
-                moreError && h('p', { className: 'kode-git-more-error', role: 'alert' }, moreError))),
+                status?.hasMoreCommits && (ButtonPrim != null
+                  ? h(ButtonPrim, {
+                      type: 'button',
+                      size: 'sm',
+                      variant: 'outline',
+                      className: 'kode-git-more-btn',
+                      disabled: loadingMore || loading || busy,
+                      'aria-busy': loadingMore,
+                      onClick: () => void loadMoreCommits(),
+                    }, loadingMore ? '正在加载更多提交…' : 'More · 查看更多历史提交')
+                  : h('button', {
+                      type: 'button',
+                      className: 'kode-git-more-btn',
+                      disabled: loadingMore || loading || busy,
+                      'aria-busy': loadingMore,
+                      onClick: () => void loadMoreCommits(),
+                    }, loadingMore ? '正在加载更多提交…' : 'More · 查看更多历史提交')),
+                moreError && renderGitAlert({ tone: 'error', text: moreError, className: 'kode-git-more-error' }))),
         h(GitDiffView, { selection, diffState, busy, onAction: act, onClose: () => setSelection(null) })))
   }
 

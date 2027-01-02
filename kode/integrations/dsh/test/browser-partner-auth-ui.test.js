@@ -366,3 +366,78 @@ test('PartnerAuthQueue renders cleanly above the browser viewport, supports live
   assert.equal(result.openBtnEn, 'Open original session')
   assert.equal(result.queueAfterDismiss, false)
 })
+
+test('PartnerAuthQueue uses upstream DSH Button (including forwardRef objects), Tag, Tooltip, and standard close/warning icons when primitives are supplied', async () => {
+  const { createPartnerAuthQueueComponent } = await import('../packages/browser/partner-auth-queue.js')
+  const h = (type, props, ...children) => ({
+    type,
+    props: props ?? {},
+    children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false),
+  })
+  const ReactMock = {
+    createElement: h,
+    useSyncExternalStore: (_sub, get) => get(),
+  }
+  const ForwardRefButton = {
+    $$typeof: Symbol.for('react.forward_ref'),
+    render: (props) => h('button', { 'data-dsh-forward-button': 'true', ...props }, props.children),
+  }
+  const DshTag = ({ tone, className, children }) => h('span', { 'data-dsh-tag': 'true', 'data-tone': tone, className }, children)
+  const DshTooltip = ({ label, side, portal, disabled, children }) => h('span', {
+    'data-dsh-tooltip': 'true', 'data-label': label, 'data-side': side, 'data-portal': portal ? 'true' : undefined, 'data-disabled': disabled ? 'true' : undefined,
+  }, children)
+  const IconCloseOutlineRegular = ({ size }) => h('svg', { 'data-icon': 'close', width: size, height: size })
+  const IconWarningOutlineRegular = ({ size }) => h('svg', { 'data-icon': 'warning', width: size, height: size })
+  const expand = node => {
+    if (node == null || typeof node === 'boolean') return null
+    if (typeof node === 'string' || typeof node === 'number') return node
+    if (Array.isArray(node)) return node.map(expand).filter(Boolean)
+    if (typeof node.type === 'function') {
+      const ch = node.children?.length === 1 ? node.children[0] : (node.children?.length ? node.children : undefined)
+      return expand(node.type({ ...(node.props ?? {}), ...(ch !== undefined ? { children: ch } : {}) }))
+    }
+    if (node.type && typeof node.type === 'object' && typeof node.type.render === 'function') {
+      const ch = node.children?.length === 1 ? node.children[0] : (node.children?.length ? node.children : undefined)
+      return expand(node.type.render({ ...(node.props ?? {}), ...(ch !== undefined ? { children: ch } : {}) }))
+    }
+    return { ...node, children: (node.children ?? []).flatMap(c => { const r = expand(c); return Array.isArray(r) ? r : (r != null ? [r] : []) }) }
+  }
+  const findAll = (node, pred, out = []) => {
+    if (node == null || typeof node !== 'object') return out
+    if (Array.isArray(node)) { node.forEach(c => findAll(c, pred, out)); return out }
+    if (pred(node)) out.push(node)
+    for (const c of node.children ?? []) findAll(c, pred, out)
+    return out
+  }
+  const Comp = createPartnerAuthQueueComponent(ReactMock, {
+    Button: ForwardRefButton,
+    Tag: DshTag,
+    Tooltip: DshTooltip,
+    IconCloseOutlineRegular,
+    IconWarningOutlineRegular,
+  })
+  const controller = {
+    subscribe: () => () => {},
+    getSnapshot: () => 1,
+    getItems: () => [{
+      key: 'k1',
+      sourceSessionId: 'child-1',
+      sourceTitle: '工单分析',
+      code: 'AUTH_REQUIRED',
+      loginHost: 'sso.example.com',
+      displayUrl: 'https://sso.example.com/login',
+      opened: false,
+      error: '需要重新登录',
+    }],
+    dismiss() {},
+    openLogin() {},
+    resumeSession() {},
+    openSourceSession() {},
+  }
+  const tree = expand(h(Comp, { controller, sessionId: 'partner-main' }))
+  assert.equal(findAll(tree, n => n.props?.['data-dsh-tag'] === 'true' && n.props?.['data-tone'] === 'warning').length, 1, 'badge uses DSH Tag(warning)')
+  assert.equal(findAll(tree, n => n.props?.['data-dsh-tooltip'] === 'true' && n.props?.['data-label'] === '忽略').length, 1, 'dismiss button wrapped in DSH Tooltip')
+  assert.equal(findAll(tree, n => n.props?.['data-icon'] === 'close').length, 1, 'dismiss uses IconCloseOutlineRegular')
+  assert.equal(findAll(tree, n => n.props?.['data-icon'] === 'warning').length, 1, 'error strip uses IconWarningOutlineRegular')
+  assert.equal(findAll(tree, n => n.props?.['data-dsh-forward-button'] === 'true').length, 3, 'action buttons accept React.forwardRef DSH Button')
+})

@@ -253,7 +253,10 @@ function renderVdomToHtml(node) {
     return String(node).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   }
   if (Array.isArray(node)) return node.map(renderVdomToHtml).join('')
-  if (typeof node.type === 'function') return renderVdomToHtml(node.type(node.props ?? {}))
+  if (typeof node.type === 'function') {
+    const ch = node.children?.length === 1 ? node.children[0] : (node.children?.length ? node.children : undefined)
+    return renderVdomToHtml(node.type({ ...(node.props ?? {}), ...(ch !== undefined ? { children: ch } : {}) }))
+  }
   if (typeof node.type !== 'string') return renderVdomToHtml(node.children)
   const attrs = Object.entries(node.props ?? {})
     .filter(([key, val]) => val != null && val !== false && typeof val !== 'function' && key !== 'key' && key !== 'style')
@@ -267,9 +270,34 @@ function renderVdomToHtml(node) {
   return `${open}${renderVdomToHtml(node.children)}</${node.type}>`
 }
 
-function buildPreviewActionTrees() {
+function buildPreviewActionTrees({ withPrimitives = true } = {}) {
+  const REACT_ELEMENT = Symbol.for('react.element')
+  const h = (type, props, ...children) => {
+    if (type && typeof type === 'object' && type.$$typeof === REACT_ELEMENT) {
+      throw new TypeError('Invalid React element type: received a React element instead of a component')
+    }
+    return { $$typeof: REACT_ELEMENT, type, props: props ?? {}, children: children.flat(Infinity) }
+  }
+  const DshButton = ({ variant = 'ghost', size = 'md', className, children, ...rest }) => h('button', {
+    'data-dsh-button': 'true',
+    'data-variant': variant,
+    'data-size': size,
+    className,
+    ...rest,
+  }, children)
+  const DshCheckbox = ({ checked, onChange, label, className }) => h('label', {
+    'data-dsh-checkbox': 'true',
+    className,
+  }, h('input', { type: 'checkbox', checked, onChange: event => onChange?.(event.target.checked) }), h('span', null, label))
+  const iconBtnCalls = []
+  const MockKodeIconButton = ({ icon, label, className, onClick }) => {
+    iconBtnCalls.push({ label, icon })
+    assert.notEqual(icon?.$$typeof, REACT_ELEMENT, `KodeIconButton(${label}) must not receive a React element`)
+    assert.equal(typeof icon, 'function', `KodeIconButton(${label}) icon must be a component function`)
+    return h('button', { type: 'button', className, 'aria-label': label, onClick }, h(icon, { size: 16 }))
+  }
   const scope = {
-    h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+    h,
     React: { Fragment: Symbol('Fragment') },
     useState: initial => [initial, () => {}],
     useEffect: () => {},
@@ -294,6 +322,7 @@ function buildPreviewActionTrees() {
     },
     kodeT: text => text,
     useMarkdownDelegate: () => ({}),
+    ...(withPrimitives ? { Button: DshButton, Checkbox: DshCheckbox, KodeIconButton: MockKodeIconButton } : {}),
   }
   const ui = runInNewContext([
     section('  function ConversationDirectoryPreview', '  function InlineFileChat'),
@@ -325,7 +354,7 @@ function buildPreviewActionTrees() {
       trail: ['/workspace', `/workspace/${'long-directory-segment-'.repeat(8)}end`],
     },
   })
-  return { fileTree, dirTree, ui }
+  return { fileTree, dirTree, ui, iconBtnCalls }
 }
 
 test('buildSandboxedHtmlPreviewDoc preserves leading DOCTYPE, injects strict CSP inside <head>, and handles BOM, casing, missing tags, and adversarial markup', () => {
@@ -407,11 +436,16 @@ test('buildSandboxedHtmlPreviewDoc preserves leading DOCTYPE, injects strict CSP
   }
 })
 
-test('ConversationFilePreview and ConversationDirectoryPreview render unified .kode-preview-actions controls and box-model CSS contract', () => {
-  const { fileTree, dirTree } = buildPreviewActionTrees()
+test('ConversationFilePreview and ConversationDirectoryPreview render unified .kode-preview-actions controls (DSH Button + Checkbox + theme tokens, no #0a84ff)', () => {
+  const { fileTree, dirTree, iconBtnCalls } = buildPreviewActionTrees()
+  const resolveNode = node => (typeof node?.type === 'function' ? resolveNode(node.type({ ...(node.props ?? {}), children: node.children })) : node)
+  const upButton = findNode(dirTree, node => typeof node?.type === 'function' && node.props?.className === 'kode-preview-up')
+  assert.ok(upButton, 'directory preview renders parent button via KodeIconButton')
+  resolveNode(upButton)
+  assert.ok(iconBtnCalls.some(call => call.label === '上一级' && typeof call.icon === 'function'), 'parent KodeIconButton receives a component function, not a React element')
   const fileActions = findNode(fileTree, node => node.props?.className === 'kode-preview-actions')
   assert.ok(fileActions, 'file preview renders .kode-preview-actions')
-  const fileControls = fileActions.children.filter(Boolean)
+  const fileControls = fileActions.children.filter(Boolean).map(resolveNode)
   assert.deepEqual(
     fileControls.map(node => [node.type, node.children.join('')]),
     [
@@ -421,10 +455,15 @@ test('ConversationFilePreview and ConversationDirectoryPreview render unified .k
       ['button', '添加到对话'],
     ],
   )
+  for (const btn of fileControls.slice(1)) {
+    assert.equal(btn.props['data-dsh-button'], 'true', 'file preview actions use upstream DSH Button')
+    assert.equal(btn.props['data-variant'], 'outline')
+    assert.equal(btn.props['data-size'], 'sm')
+  }
 
   const dirActions = findNode(dirTree, node => node.props?.className === 'kode-preview-actions')
   assert.ok(dirActions, 'directory preview renders .kode-preview-actions')
-  const dirControls = dirActions.children.filter(Boolean)
+  const dirControls = dirActions.children.filter(Boolean).map(resolveNode)
   assert.deepEqual(
     dirControls.map(node => [node.type, node.children.join('')]),
     [
@@ -434,10 +473,23 @@ test('ConversationFilePreview and ConversationDirectoryPreview render unified .k
       ['button', '打开文件夹'],
     ],
   )
+  for (const btn of dirControls) {
+    assert.equal(btn.props['data-dsh-button'], 'true', 'directory preview actions use upstream DSH Button')
+    assert.equal(btn.props['data-variant'], 'outline')
+    assert.equal(btn.props['data-size'], 'sm')
+  }
+
+  const filterCheckbox = findNode(dirTree, node => typeof node?.type === 'function' && node.props?.className === 'kode-dir-filter')
+  assert.ok(filterCheckbox, 'directory preview uses DSH Checkbox for hidden files filter')
+  assert.equal(resolveNode(filterCheckbox).props['data-dsh-checkbox'], 'true')
 
   for (const cssSource of [stylesSource, source]) {
-    assert.match(cssSource, /\.kode-preview button,\.kode-preview-actions a\{[^}]*box-sizing:border-box;[^}]*min-height:26px;margin:0;padding:2px 7px;/)
-    assert.match(cssSource, /\.kode-preview-actions :is\(button,a\)\{flex:none;height:26px;line-height:1;white-space:nowrap;border-color:var\(--dsw-alias-border-l2\)\}/)
+    assert.ok(!cssSource.includes('#0a84ff'), 'styles must not hardcode #0a84ff')
+    assert.match(cssSource, /\.kode-preview-glass button\[aria-pressed=true\]::before\{[^}]*background:var\(--dsw-alias-state-business-primary\)/)
+    assert.match(cssSource, /@media\(prefers-reduced-transparency:reduce\)\{\.kode-preview-header,\.kode-preview \.kode-preview-glass\{background:var\(--dsw-alias-bg-layer-2,var\(--dsw-alias-bg-base\)\);backdrop-filter:none;-webkit-backdrop-filter:none\}\}/)
+    assert.match(cssSource, /@media\(prefers-contrast:more\)\{\.kode-preview-header,\.kode-preview \.kode-preview-glass\{background:var\(--dsw-alias-bg-layer-2,var\(--dsw-alias-bg-base\)\);border:1px solid var\(--kode-a11y-border,var\(--dsw-alias-border-l2\)\);backdrop-filter:none;-webkit-backdrop-filter:none\}\}/)
+    assert.match(cssSource, /\.kode-preview button,\.kode-preview-actions a\{[^}]*box-sizing:border-box;[^}]*min-height:28px;margin:0;padding:0 10px;/)
+    assert.match(cssSource, /\.kode-preview-actions :is\(button,a\)\{flex:none;height:28px;min-height:28px;padding:0 10px;line-height:18px;white-space:nowrap;border:1px solid var\(--dsw-alias-border-l2\);border-radius:var\(--dsw-radius-sm,6px\);box-shadow:none\}/)
     assert.match(cssSource, /\.kode-preview :is\(button,a\):hover\{background:var\(--dsw-alias-interactive-bg-hover\);color:inherit;text-decoration:none\}/)
     assert.match(cssSource, /\.kode-preview :is\(button,a,input\):focus-visible\{outline:var\(--dsw-focus-ring-width,2px\) solid var\(--dsw-focus-ring-color,var\(--dsw-alias-state-business-primary,#3d6ff5\)\);outline-offset:1px\}/)
   }
@@ -594,15 +646,15 @@ test('headless Chromium box-model: .kode-preview-actions <a> and <button> match 
       assert.equal(metrics.wide.length, 4)
       assert.equal(metrics.wide[0].tag, 'a')
       const anchor = metrics.wide[0]
-      assert.equal(anchor.height, 26, `DPR=${dpr}: download <a> must be exactly 26px tall`)
+      assert.equal(anchor.height, 28, `DPR=${dpr}: download <a> must be exactly 28px tall (DSH Button sm)`)
       for (const item of metrics.wide) {
-        assert.equal(item.height, 26, `DPR=${dpr} ${item.label}: height must be 26px`)
+        assert.equal(item.height, 28, `DPR=${dpr} ${item.label}: height must be 28px`)
         assert.equal(item.top, anchor.top, `DPR=${dpr} ${item.label}: top must match <a> with 0px delta`)
         assert.equal(item.bottom, anchor.bottom, `DPR=${dpr} ${item.label}: bottom must match <a> with 0px delta`)
         assert.ok(Math.abs(item.textCenterY - anchor.textCenterY) <= 0.5, `DPR=${dpr} ${item.label}: text baseline center matches <a>`)
         assert.equal(item.boxSizing, 'border-box')
-        assert.equal(item.computedHeight, '26px')
-        assert.equal(item.lineHeight, '12px')
+        assert.equal(item.computedHeight, '28px')
+        assert.equal(item.lineHeight, '18px')
         assert.equal(item.whiteSpace, 'nowrap')
         assert.equal(item.flex, '0 0 auto')
         assert.equal(item.borderTopWidth, '1px')
@@ -613,10 +665,10 @@ test('headless Chromium box-model: .kode-preview-actions <a> and <button> match 
         assert.equal(item.textDecorationLine, 'none')
       }
 
-      // Wrapped narrow toolbar: every action pill stays 26px tall and aligns 0px within its wrapped flex row
+      // Wrapped narrow toolbar: every action pill stays 28px tall and aligns 0px within its wrapped flex row
       const rowsByTop = new Map()
       for (const item of metrics.narrow) {
-        assert.equal(item.height, 26, `DPR=${dpr} narrow ${item.label}: height stays 26px without internal text wrap`)
+        assert.equal(item.height, 28, `DPR=${dpr} narrow ${item.label}: height stays 28px without internal text wrap`)
         const row = rowsByTop.get(item.top) ?? []
         row.push(item)
         rowsByTop.set(item.top, row)
@@ -631,13 +683,13 @@ test('headless Chromium box-model: .kode-preview-actions <a> and <button> match 
 
       // Directory preview actions & rows stay aligned and unclipped
       for (const item of metrics.dir) {
-        assert.equal(item.height, 26)
+        assert.equal(item.height, 28)
         assert.equal(item.top, metrics.dir[0].top)
         assert.equal(item.bottom, metrics.dir[0].bottom)
       }
       assert.ok(metrics.dirRowHeight >= 30, 'directory entry row preserves >=30px min-height')
-      assert.equal(metrics.shortTrailHeight, 26, 'single-line breadcrumb button stays 26px')
-      assert.ok(metrics.longTrailHeight > 26 && metrics.longTrailFitsHeader, 'long breadcrumb path wraps inside header without overflow')
+      assert.equal(metrics.shortTrailHeight, 28, 'single-line breadcrumb button stays 28px')
+      assert.ok(metrics.longTrailHeight > 28 && metrics.longTrailFitsHeader, 'long breadcrumb path wraps inside header without overflow')
     }
 
     // Verify :hover parity between <a> and <button>
@@ -668,8 +720,8 @@ test('headless Chromium box-model: .kode-preview-actions <a> and <button> match 
     const buttonHover = await hoverSample(1)
     assert.equal(anchorHover.matchesHover, true)
     assert.equal(buttonHover.matchesHover, true)
-    assert.equal(anchorHover.height, 26)
-    assert.equal(buttonHover.height, 26)
+    assert.equal(anchorHover.height, 28)
+    assert.equal(buttonHover.height, 28)
     assert.equal(anchorHover.top, buttonHover.top)
     assert.equal(anchorHover.bottom, buttonHover.bottom)
     assert.equal(anchorHover.backgroundColor, buttonHover.backgroundColor)

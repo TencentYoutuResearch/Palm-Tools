@@ -700,6 +700,7 @@ test('Headless Chrome: Right Tool Sidebar P0 floating shell, zero backdrop-filte
   }
 
   await send('Page.enable')
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true })
   await send('Page.setDocumentContent', { frameId: pageTarget.id, html })
 
   for (const mode of ['light', 'dark']) {
@@ -1050,6 +1051,7 @@ test('Headless Chrome: Floating Right Sidebar zero wallpaper compression, 8px wa
   const flush = () => evalJs('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
 
   await send('Page.enable')
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true })
   await send('Page.setDocumentContent', { frameId: pageTarget.id, html })
   await flush()
 
@@ -1194,5 +1196,452 @@ test('Headless Chrome: Floating Right Sidebar zero wallpaper compression, 8px wa
       document.getElementById('conv').setAttribute('data-kode-scene-motion', '');
       document.getElementById('scene-video').setAttribute('data-scene-mode', 'motion');
     })()`)
+  }
+})
+
+test('PR 5 Rightbar shared UI primitives: GitChangesSidebar, GoalSidebar, KodeGoalStrip, AgyMcpTerminal, BrowserBody & PartnerAuthQueue contracts', async () => {
+  const [uiPrimitivesSrc, uiPrimitivesCss, goalSrc, stylesJsSrc, sharedConvSrc] = await Promise.all([
+    readText('../src/agent-client/ui-primitives.js'),
+    readText('../src/agent-client/styles-ui-primitives.css'),
+    readText('../src/agent-client/goal.js'),
+    readText('../src/agent-client/styles.js'),
+    readText('../src/agent-client/shared-conversation.js'),
+  ])
+
+  assert.ok(!builtAgentClient.includes('#0a84ff'), 'built agent-client.js must contain zero hardcoded #0a84ff')
+  assert.ok(!stylesJsSrc.includes('#0a84ff'), 'styles.js must contain zero hardcoded #0a84ff')
+  assert.ok(uiPrimitivesCss.includes('.kode-ui-tag.kode-ui-tag--xs'), 'styles-ui-primitives.css ships xs tag')
+  assert.ok(browserClientBundle.includes('"$$typeof"'), 'packages/browser/client.js must preserve "$$typeof" verbatim')
+  assert.ok(!browserClientBundle.includes('"$typeof"'), 'packages/browser/client.js must not corrupt "$$typeof" into "$typeof"')
+
+  // BrowserBody toolbar Tooltips & address focus/radius tokens
+  for (const label of ['t("back")', 't("forward")', 't("reload")', 't("go")', 't("external")', 't(sandboxed ? "sandbox.disable" : "sandbox.enable")']) {
+    assert.ok(browserClientBundle.includes(`tip(${label}`), `packages/browser/client.js must wrap ${label} toolbar button in Tooltip`)
+  }
+  assert.match(browserClientBundle, /\.SB_kFW_address:focus,\.SB_kFW_address:focus-visible\{outline:var\(--dsw-focus-ring-width,2px\) solid var\(--dsw-focus-ring-color,var\(--dsw-alias-state-business-primary\)\)/)
+  assert.match(browserClientBundle, /\.SB_kFW_tool:focus-visible\{outline:var\(--dsw-focus-ring-width,2px\) solid var\(--dsw-focus-ring-color,var\(--dsw-alias-state-business-primary\)\)/)
+  assert.ok(!partnerAuthQueueSrc.includes(", '×')"), 'PartnerAuthQueue dismiss button must use icon glyph instead of raw × text')
+  assert.match(partnerAuthQueueSrc, /primitives\?\.Tag/)
+  assert.match(partnerAuthQueueSrc, /primitives\?\.Tooltip/)
+  assert.match(partnerAuthQueueSrc, /primitives\?\.IconCloseOutlineRegular/)
+
+  // Mirror real React elements: every vnode carries $$typeof = Symbol.for('react.element'),
+  // and passing an already-created React element as `type` to h() throws just like real React.
+  const REACT_ELEMENT = Symbol.for('react.element')
+  const h = (type, props, ...children) => {
+    if (type && typeof type === 'object' && type.$$typeof === REACT_ELEMENT) {
+      throw new TypeError('Invalid React element type: received a React element instead of a component')
+    }
+    return {
+      $$typeof: REACT_ELEMENT,
+      type,
+      props: props ?? {},
+      children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false),
+    }
+  }
+  const ReactMock = { Fragment: Symbol.for('react.fragment'), useCallback: fn => fn, useLayoutEffect: () => {} }
+  const expand = node => {
+    if (node == null || typeof node === 'boolean') return null
+    if (typeof node === 'string' || typeof node === 'number') return node
+    if (Array.isArray(node)) return node.map(expand).filter(Boolean)
+    if (node.type === ReactMock.Fragment) return (node.children ?? []).map(expand).filter(Boolean)
+    if (typeof node.type === 'function') {
+      const ch = node.children?.length === 1 ? node.children[0] : (node.children?.length ? node.children : undefined)
+      return expand(node.type({ ...(node.props ?? {}), ...(ch !== undefined ? { children: ch } : {}) }))
+    }
+    return {
+      ...node,
+      children: (node.children ?? []).flatMap(c => {
+        const res = expand(c)
+        return Array.isArray(res) ? res : (res != null ? [res] : [])
+      }),
+    }
+  }
+  const findAll = (node, pred, out = []) => {
+    if (node == null || typeof node !== 'object') return out
+    if (Array.isArray(node)) { node.forEach(c => findAll(c, pred, out)); return out }
+    if (pred(node)) out.push(node)
+    for (const c of node.children ?? []) findAll(c, pred, out)
+    return out
+  }
+  const mockIcon = name => function MockIcon(props) { return h('svg', { 'data-icon': name, ...props }) }
+  const DshButton = ({ variant = 'ghost', size = 'md', className, children, ...rest }) => h('button', {
+    'data-dsh': 'Button', 'data-variant': variant, 'data-size': size, className, ...rest,
+  }, children)
+  const DshTooltip = ({ label, side, portal, disabled, children }) => h('span', {
+    'data-dsh': 'Tooltip', 'data-label': label, 'data-side': side, 'data-portal': portal ? 'true' : undefined, 'data-disabled': disabled ? 'true' : undefined,
+  }, children)
+  const DshSegmented = ({ id, label, value, options, className, onChange }) => h('div', {
+    'data-dsh': 'SegmentedControl', id, role: 'tablist', 'aria-label': label, 'data-value': value, className,
+  }, ...(options ?? []).map(opt => h('button', {
+    key: opt.value, type: 'button', role: 'tab', 'aria-selected': opt.value === value, onClick: () => onChange?.(opt.value),
+  }, opt.label)))
+  const DshInput = ({ icon, className, ...rest }) => h('span', { 'data-dsh': 'Input', className }, icon, h('input', rest))
+  const KodeSearchInput = ({ size, value, placeholder, onChange }) => h('span', {
+    className: `kode-search-input${size === 'sm' ? ' is-sm' : ''}`, 'data-size': size,
+  }, h(DshInput, { type: 'search', value, placeholder, onChange: e => onChange?.(e.target.value) }))
+  const Modal = ({ title, description, className, footer, children }) => h('div', { className, 'data-title': title, 'data-description': description }, children, footer)
+
+  const buildUi = new Function(
+    'React', 'h', 'Button', 'Tooltip', 'SegmentedControl', 'Pill', 'Tag', 'Input', 'kodeDshPrimitives', 'kodeT',
+    'IconCheckCircleOutlineRegular', 'IconCheckOutlineRegular', 'IconInfoOutlineRegular', 'IconWarningOutlineRegular', 'IconLoadingOutlineRegular',
+    `${uiPrimitivesSrc}\nreturn kodeSharedUiPrimitives`,
+  )
+  const prims = buildUi(
+    ReactMock, h, DshButton, DshTooltip, DshSegmented, null, null, DshInput,
+    { SegmentedControl: DshSegmented, Input: DshInput }, s => s,
+    mockIcon('check-circle'), mockIcon('check'), mockIcon('info'), mockIcon('warning'), mockIcon('loading'),
+  )
+  const iconButtonCalls = []
+  const CheckedKodeIconButton = props => {
+    iconButtonCalls.push({ label: props.label, icon: props.icon })
+    assert.notEqual(props.icon?.$$typeof, REACT_ELEMENT, `KodeIconButton(${props.label}) must receive a component, not a React element`)
+    assert.equal(typeof props.icon, 'function', `KodeIconButton(${props.label}) icon must be a component function`)
+    return prims.KodeIconButton(props)
+  }
+
+  // 1. GitChangesSidebar + GitDiffView + GitTreeSection
+  const gitStates = [
+    {
+      git: { branch: 'feat/pr5', kind: 'worktree', ahead: 2, behind: 1 },
+      staged: [{ scope: 'staged', path: 'src/a.js', status: 'M', added: 3, removed: 1 }],
+      unstaged: [{ scope: 'unstaged', path: 'src/b.js', status: 'M', added: 1, removed: 0 }],
+      untracked: [{ scope: 'untracked', path: 'src/c.js', status: 'U', added: 0, removed: 0 }],
+      commits: [{ hash: 'abcdef123456', shortHash: 'abcdef1', subject: 'feat: unify', author: 'dev', relativeTime: '1m', parents: [], decorations: ['HEAD', 'main', 'origin/main', 'tag: v1'] }],
+      hasMoreCommits: true,
+    },
+    false, false, '', false, 'sample error', '', 'graph', 'tree', new Set(), 'working', {}, null,
+    { scope: 'staged', path: 'src/a.js' }, { loading: false, data: { diff: '@@ -1 +1 @@\n+ok', truncated: true }, error: '' }, 0,
+  ]
+  let gitStateIdx = 0
+  let gitTreeStateIdx = 0
+  const gitTreeStates = [true, '', true, 'unstaged:src/b.js']
+  const buildGitAll = new Function(
+    'React', 'h', 'useRef', 'useState', 'useEffect', 'useCallback', 'useMemo', 'useSyncExternalStore',
+    'transport', 'fetchHost', 'parseHostJson', 'kodeT', 'Failure', 'Button', 'KodeSearchInput',
+    'KodeTag', 'KodeSegmentedChoice', 'KodeInlineAlert', 'KodeInlineConfirm', 'KodeIconButton', 'KodeEmptyState',
+    'IconBranchOutlineRegular', 'IconSearchOutlineRegular', 'IconChevronRightOutlineRegular', 'IconChevronDownOutlineRegular',
+    'IconFolderCloseRegular', 'IconChecklistOutlineRegular', 'IconRefreshOutlineRegular', 'IconLoadingOutlineRegular',
+    'IconPlusOutlineRegular', 'IconCloseOutlineRegular', 'IconTrashOutlineRegular',
+    'window', 'document', 'IntersectionObserver', 'setInterval', 'clearInterval',
+    `${gitChangesSrc}\nreturn { GitChangesSidebar, GitTreeSection, GitDiffView }`,
+  )
+  const gitKit = buildGitAll(
+    ReactMock, h, init => ({ current: init }),
+    init => {
+      if (gitStateIdx < gitStates.length) return [gitStates[gitStateIdx++], () => {}]
+      if (gitTreeStateIdx < gitTreeStates.length) return [gitTreeStates[gitTreeStateIdx++], () => {}]
+      return [typeof init === 'function' ? init() : init, () => {}]
+    },
+    () => {}, fn => fn, fn => fn(), (_s, g) => g(),
+    { current: 'local', subscribe: () => () => {} }, async () => ({ ok: true }), async () => ({}), s => s, () => null,
+    DshButton, KodeSearchInput,
+    prims.KodeTag, prims.KodeSegmentedChoice, prims.KodeInlineAlert, prims.KodeInlineConfirm, CheckedKodeIconButton, prims.KodeEmptyState,
+    mockIcon('branch'), mockIcon('search'), mockIcon('chevron-right'), mockIcon('chevron-down'),
+    mockIcon('folder'), mockIcon('checklist'), mockIcon('refresh'), mockIcon('loading'),
+    mockIcon('plus'), mockIcon('close'), mockIcon('trash'),
+    { addEventListener() {}, removeEventListener() {} },
+    { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
+    class { observe() {} disconnect() {} }, () => 1, () => {},
+  )
+  const gitTree = expand(h(gitKit.GitChangesSidebar, { sessionId: 's1', sessions: null }))
+  assert.ok(findAll(gitTree, n => n.props?.['data-dsh'] === 'SegmentedControl' && String(n.props?.className).includes('kode-ui-segmented--sm')).length === 1, 'Git header uses KodeSegmentedChoice(size=sm)')
+  assert.ok(findAll(gitTree, n => String(n.props?.className).includes('kode-search-input is-sm')).length === 1, 'Git search uses KodeSearchInput(size=sm)')
+  assert.ok(findAll(gitTree, n => String(n.props?.className).includes('kode-ui-icon-btn--xs')).length >= 6, 'Git icon actions use KodeIconButton(size=xs)')
+  assert.ok(findAll(gitTree, n => String(n.props?.className).includes('kode-ui-tag--xs')).length >= 8, 'Git badges unify onto KodeTag(size=xs)')
+  assert.ok(findAll(gitTree, n => String(n.props?.className).includes('kode-ui-alert')).length >= 2, 'Git errors/notices use KodeInlineAlert')
+  assert.ok(findAll(gitTree, n => String(n.props?.className).includes('kode-ui-confirm--compact')).length === 1, 'Git discard confirm uses KodeInlineConfirm(compact)')
+  const rawGlyphBtns = findAll(gitTree, n => n.type === 'button' && ['↻', '×', '树', '列', '↩'].includes((n.children ?? []).join('').trim()))
+  assert.equal(rawGlyphBtns.length, 0, 'Git sidebar must not render raw character buttons ↻/×/树/列/↩')
+
+  // Also render GitChangesSidebar with loading=true to verify refresh loading icon is a component function (never a React element)
+  gitStateIdx = 0
+  gitStates[1] = true
+  gitTreeStateIdx = 0
+  const gitLoadingTree = expand(h(gitKit.GitChangesSidebar, { sessionId: 's1', sessions: null }))
+  assert.ok(findAll(gitLoadingTree, n => n.props?.['data-icon'] === 'loading').length >= 1, 'Git refresh loading icon renders cleanly via component function')
+
+  // 2. GoalSidebar & KodeGoalStrip
+  const buildGoal = new Function(
+    'React', 'h', 'useState', 'useEffect', 'useCallback', 'useMemo', 'useSyncExternalStore',
+    'transport', 'hubCall', 'Button', 'Failure',
+    'KodeTag', 'KodeEmptyState', 'KodeInlineAlert', 'KodeIconButton',
+    'IconGoalOutlineRegular', 'IconPauseOutlineRegular', 'IconPlayOutlineRegular', 'IconCloseOutlineRegular', 'IconEditOutlineRegular',
+    `${goalSrc}\nreturn { GoalSidebar, KodeGoalStrip }`,
+  )
+  let mockGoal = null
+  const goalKit = buildGoal(
+    ReactMock, h, init => [init, () => {}], () => {}, fn => fn, fn => fn(), (_s, g) => g(),
+    { current: 'local' }, async () => ({}), DshButton, () => null,
+    prims.KodeTag, prims.KodeEmptyState, prims.KodeInlineAlert, CheckedKodeIconButton,
+    mockIcon('goal'), mockIcon('pause'), mockIcon('play'), mockIcon('close'), mockIcon('edit'),
+  )
+  const sessionsMock = { binding: () => ({ session: { projections: { faceOf: () => ({ subscribe: () => () => {}, getSnapshot: () => mockGoal }) } } }) }
+  const emptyGoalTree = expand(h(goalKit.GoalSidebar, { sessionId: 's1', sessions: sessionsMock }))
+  assert.ok(findAll(emptyGoalTree, n => String(n.props?.className).includes('kode-ui-empty--compact')).length === 1, 'GoalSidebar empty state uses KodeEmptyState')
+  mockGoal = { objective: 'Ship PR 5', status: 'active', revision: 1 }
+  const activeGoalTree = expand(h(goalKit.GoalSidebar, { sessionId: 's1', sessions: sessionsMock }))
+  assert.ok(findAll(activeGoalTree, n => String(n.props?.className).includes('kode-ui-tag--info')).length === 1, 'GoalSidebar status uses KodeTag')
+  const stripTree = expand(h(goalKit.KodeGoalStrip, { sessionId: 's1', goal: mockGoal }))
+  assert.equal(findAll(stripTree, n => n.type === 'button' && String(n.props?.className).includes('kode-ui-icon-btn')).length, 3, 'KodeGoalStrip actions use KodeIconButton')
+
+  // 2b. ConversationDirectoryPreview parent button passes a component function to KodeIconButton (never a React element)
+  const dirSlice = sharedConvSrc.slice(
+    sharedConvSrc.indexOf('  function ConversationDirectoryPreview('),
+    sharedConvSrc.indexOf('  function ConversationFilePreview('),
+  )
+  const dirStates = [false, { atRoot: false, entries: [{ name: 'a.js', kind: 'file', size: 12 }] }, false]
+  let dirStateIdx = 0
+  const buildDirPreview = new Function(
+    'React', 'h', 'useState', 'useEffect', 'fetchHost', 'workspaceFileUrl', 'openConversationPreview',
+    'previewReferenceAction', 'downloadWorkspaceFile', 'previewMediaTrigger', 'IconFolderCloseRegular',
+    'formatPreviewSize', 'Failure', 'Button', 'Checkbox', 'KodeIconButton', 'KodeInlineAlert', 'KodeEmptyState',
+    'navigator', 'window', 'kodeT',
+    `${dirSlice}\nreturn ConversationDirectoryPreview`,
+  )
+  const DirPreview = buildDirPreview(
+    ReactMock, h, init => [dirStateIdx < dirStates.length ? dirStates[dirStateIdx++] : init, () => {}], () => {},
+    () => new Promise(() => {}), () => '/api/kode/fs/list', () => {}, () => () => {}, () => {}, () => ({}),
+    mockIcon('folder'), s => `${s} B`, () => null, DshButton, null, CheckedKodeIconButton, prims.KodeInlineAlert, prims.KodeEmptyState,
+    { clipboard: { writeText: async () => {} } }, {}, s => s,
+  )
+  const dirTree = expand(h(DirPreview, { file: { path: '/workspace/sub', sessionId: 's1', host: 'local', trail: ['/workspace'] } }))
+  assert.ok(findAll(dirTree, n => n.type === 'button' && String(n.props?.className).includes('kode-preview-up')).length === 1, 'ConversationDirectoryPreview renders parent KodeIconButton cleanly without React element crash')
+  assert.ok(iconButtonCalls.some(c => c.label === '上一级'), 'CheckedKodeIconButton verified parent button icon is a component function')
+
+  // 3. AgyMcpTerminal
+  const buildAgy = new Function(
+    'h', 'useRef', 'useState', 'useEffect', 'Modal', 'Button', 'LoadingStatus', 'Failure',
+    'KodeTag', 'KodeInlineAlert', 'transport', 'hubCall', 'document', 'window', 'getComputedStyle',
+    `${agyMcpTerminalSrc}\nreturn AgyMcpTerminal`,
+  )
+  const AgyTerm = buildAgy(
+    h, init => ({ current: init }), init => [init, () => {}], () => {}, Modal, DshButton, () => null, () => null,
+    prims.KodeTag, prims.KodeInlineAlert, null, async () => ({}), { body: {} }, {}, () => null,
+  )
+  const agyTree = expand(h(AgyTerm, { target: { id: 't1', host: 'local', plugin: 'team', name: 'mcp', hostName: 'local' }, onClose() {} }))
+  assert.equal(findAll(agyTree, n => String(n.props?.className).includes('kode-ui-tag--xs')).length, 2, 'AgyMcpTerminal renders status & target as KodeTag(size=xs)')
+  assert.ok(findAll(agyTree, n => String(n.props?.className).includes('kode-ui-alert--info')).length === 1, 'AgyMcpTerminal tip uses KodeInlineAlert(info)')
+})
+
+test('Headless Chrome: PR 5 Rightbar light/dark dual theme regression (KodeTag, Preview 28px Button/token, Goal focus, Browser focus & PartnerAuthQueue)', { skip: !CHROME_PATH }, async t => {
+  const [uiPrimitivesCss, stylesJsSrc] = await Promise.all([
+    readText('../src/agent-client/styles-ui-primitives.css'),
+    readText('../src/agent-client/styles.js'),
+  ])
+  const authQueueCss = extractPartnerAuthQueueCss()
+  const browserCssMatch = /const css = ("[^"]+SB_kFW_root[^"]+");/.exec(browserClientBundle)
+  assert.ok(browserCssMatch, 'Browser.module.css must be present in packages/browser/client.js')
+  const browserCss = JSON.parse(browserCssMatch[1])
+  const marker = 'style.textContent = `'
+  const cssStart = stylesJsSrc.indexOf(marker) + marker.length
+  const previewGoalCss = stylesJsSrc.slice(cssStart, stylesJsSrc.indexOf('`', cssStart))
+
+  const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  :root, body {
+    --dsw-focus-ring-width: 2px;
+    --dsw-focus-ring-color: rgb(37, 99, 235);
+    --dsw-radius-xs: 4px;
+    --dsw-radius-sm: 6px;
+    --dsw-radius-md: 8px;
+    --dsw-alias-bg-base: rgb(255, 255, 255);
+    --dsw-alias-bg-layer-1: rgb(245, 247, 251);
+    --dsw-alias-bg-layer-2: rgb(235, 239, 246);
+    --dsw-alias-bg-module-platform: rgb(245, 246, 247);
+    --dsw-alias-label-primary: rgb(15, 17, 21);
+    --dsw-alias-label-secondary: rgb(71, 85, 105);
+    --dsw-alias-label-tertiary: rgb(100, 116, 139);
+    --dsw-alias-border-l1: rgba(15, 23, 42, 0.14);
+    --dsw-alias-border-l2: rgba(15, 23, 42, 0.12);
+    --dsw-alias-border-l3: rgba(15, 23, 42, 0.08);
+    --dsw-alias-interactive-bg-hover: rgba(15, 23, 42, 0.06);
+    --dsw-alias-state-business-primary: rgb(37, 99, 235);
+    --dsw-alias-state-warn-primary: rgb(161, 98, 7);
+    --dsw-alias-state-warn-tertiary: rgba(217, 119, 6, 0.14);
+    --dsw-alias-state-error-primary: rgb(180, 35, 24);
+    --dsw-font-xxs-12: 400 12px/16px system-ui, sans-serif;
+    --dsw-font-xxxs-11: 400 11px/15px system-ui, sans-serif;
+    --kode-l2-surface: rgba(255, 255, 255, 0.52);
+    background: var(--dsw-alias-bg-base);
+    color: var(--dsw-alias-label-primary);
+    font-family: system-ui, sans-serif;
+  }
+  body[data-ds-dark-theme] {
+    --kode-l2-surface: rgba(16, 20, 32, 0.52);
+    --dsw-focus-ring-color: rgb(96, 165, 250);
+    --dsw-alias-bg-base: rgb(21, 21, 23);
+    --dsw-alias-bg-layer-1: rgb(29, 30, 34);
+    --dsw-alias-bg-layer-2: rgb(35, 36, 40);
+    --dsw-alias-bg-module-platform: rgb(43, 44, 49);
+    --dsw-alias-label-primary: rgb(248, 250, 255);
+    --dsw-alias-label-secondary: rgb(203, 213, 225);
+    --dsw-alias-label-tertiary: rgb(148, 163, 184);
+    --dsw-alias-border-l1: rgba(255, 255, 255, 0.16);
+    --dsw-alias-border-l2: rgba(255, 255, 255, 0.14);
+    --dsw-alias-border-l3: rgba(255, 255, 255, 0.08);
+    --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.08);
+    --dsw-alias-state-business-primary: rgb(96, 165, 250);
+    --dsw-alias-state-warn-primary: rgb(251, 191, 36);
+    --dsw-alias-state-error-primary: rgb(252, 165, 165);
+  }
+</style>
+<style>${uiPrimitivesCss}</style>
+<style>${previewGoalCss}</style>
+<style>${browserCss}</style>
+<style>${authQueueCss}</style>
+</head>
+<body>
+  <div id="tags">
+    <span id="tag-info" class="kode-ui-tag kode-ui-tag--info kode-ui-tag--xs">HEAD</span>
+    <span id="tag-success" class="kode-ui-tag kode-ui-tag--success kode-ui-tag--xs">main</span>
+    <span id="tag-warning" class="kode-ui-tag kode-ui-tag--warning kode-ui-tag--xs">M</span>
+    <span id="tag-danger" class="kode-ui-tag kode-ui-tag--danger kode-ui-tag--xs">D</span>
+    <span id="tag-neutral" class="kode-ui-tag kode-ui-tag--neutral kode-ui-tag--xs">worktree</span>
+  </div>
+  <section class="kode-preview kode-dir-preview" style="height:auto">
+    <header id="prev-plain-header" class="kode-preview-header">Directory header</header>
+  </section>
+  <section class="kode-preview kode-file-preview kode-preview-tab" style="height:120px">
+    <header id="prev-glass-header" class="kode-preview-header kode-preview-glass">
+      <div class="kode-preview-actions">
+        <a id="prev-link" class="kode-preview-action" href="#">下载原文件</a>
+        <button id="prev-js" class="kode-preview-action" type="button" aria-pressed="true">JS 已开启</button>
+      </div>
+    </header>
+  </section>
+  <section class="kode-goal-sidebar" style="height:auto">
+    <textarea id="goal-ta">Goal text</textarea>
+  </section>
+  <div class="SB_kFW_root" style="height:auto">
+    <form class="SB_kFW_toolbar">
+      <div class="SB_kFW_addressBox"><input id="br-addr" class="SB_kFW_address" value="https://example.com" /></div>
+    </form>
+    <section id="paq" class="kode-browser-auth-queue">
+      <div class="kode-browser-auth-item">
+        <div class="kode-browser-auth-row">
+          <span class="kode-browser-auth-title">Subsession</span>
+          <span id="paq-badge" class="kode-browser-auth-badge" data-tone="warning">需登录授权</span>
+          <button id="paq-dismiss" class="kode-browser-auth-dismiss" type="button" aria-label="忽略">x</button>
+        </div>
+      </div>
+    </section>
+  </div>
+</body>
+</html>`
+
+  const chrome = await launchHeadlessChrome({ executable: CHROME_PATH, prefix: 'kode-pr5-rightbar-themes-' })
+  t.after(() => chrome.close())
+  const targets = await (await fetch(`http://127.0.0.1:${chrome.port}/json/list`)).json()
+  const pageTarget = targets.find(item => item.type === 'page' && item.webSocketDebuggerUrl)
+  assert.ok(pageTarget)
+  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true })
+    ws.addEventListener('error', reject, { once: true })
+  })
+  t.after(() => ws.close())
+  let nextId = 0
+  const pending = new Map()
+  ws.addEventListener('message', event => {
+    const msg = JSON.parse(event.data)
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id)
+      pending.delete(msg.id)
+      if (msg.error) reject(new Error(msg.error.message))
+      else resolve(msg.result)
+    }
+  })
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++nextId
+    pending.set(id, { resolve, reject })
+    ws.send(JSON.stringify({ id, method, params }))
+  })
+  const evalJs = async expr => {
+    const out = await send('Runtime.evaluate', { expression: expr, returnByValue: true })
+    if (out.exceptionDetails) throw new Error(out.exceptionDetails.exception?.description || out.exceptionDetails.text)
+    return out.result?.value
+  }
+  await send('Page.enable')
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true })
+  await send('Page.setDocumentContent', { frameId: pageTarget.id, html })
+
+  for (const mode of ['light', 'dark']) {
+    await evalJs(mode === 'dark'
+      ? "document.body.setAttribute('data-ds-dark-theme', '')"
+      : "document.body.removeAttribute('data-ds-dark-theme')")
+    await evalJs("document.getElementById('br-addr').focus()")
+    const res = await evalJs(`(() => {
+      const cs = (id, pseudo) => getComputedStyle(document.getElementById(id), pseudo)
+      const bodyBg = getComputedStyle(document.body).backgroundColor
+      const tags = ['tag-info', 'tag-success', 'tag-warning', 'tag-danger', 'tag-neutral'].map(id => ({
+        id, color: cs(id).color, bg: cs(id).backgroundColor,
+      }))
+      const linkH = document.getElementById('prev-link').getBoundingClientRect().height
+      const btnH = document.getElementById('prev-js').getBoundingClientRect().height
+      const jsDotBg = cs('prev-js', '::before').backgroundColor
+      const addrCs = cs('br-addr')
+      const badgeCs = cs('paq-badge')
+      const paqCs = cs('paq')
+      return {
+        bodyBg, tags, linkH, btnH, jsDotBg,
+        addrOutlineW: addrCs.outlineWidth,
+        addrOutlineColor: addrCs.outlineColor,
+        addrRadius: addrCs.borderRadius,
+        badgeColor: badgeCs.color,
+        badgeBg: badgeCs.backgroundColor,
+        paqBlur: paqCs.backdropFilter,
+      }
+    })()`)
+
+    const ground = parseColor(res.bodyBg)
+    for (const tag of res.tags) {
+      const bg = compositeOver(parseColor(tag.bg), ground)
+      const ratio = contrastRatio(parseColor(tag.color), bg)
+      const minRatio = mode === 'dark' ? 4.5 : 4.0
+      assert.ok(ratio >= minRatio, `${mode} ${tag.id}: contrast ${ratio.toFixed(2)} must be >= ${minRatio}`)
+    }
+    assert.equal(res.linkH, 28, `${mode}: preview download link height is 28px`)
+    assert.equal(res.btnH, 28, `${mode}: preview JS toggle button height is 28px`)
+    assert.notEqual(res.jsDotBg, 'rgb(10, 132, 255)', `${mode}: preview JS dot must not be hardcoded #0a84ff`)
+    assert.equal(res.jsDotBg, mode === 'dark' ? 'rgb(96, 165, 250)' : 'rgb(37, 99, 235)', `${mode}: preview JS dot uses --dsw-alias-state-business-primary`)
+    assert.equal(res.addrOutlineW, '2px', `${mode}: browser address bar uses --dsw-focus-ring-width`)
+    assert.equal(res.addrOutlineColor, mode === 'dark' ? 'rgb(96, 165, 250)' : 'rgb(37, 99, 235)', `${mode}: browser address bar uses --dsw-focus-ring-color`)
+    assert.equal(res.addrRadius, '6px', `${mode}: browser address bar uses --dsw-radius-sm`)
+    assert.equal(res.paqBlur, 'none', `${mode}: PartnerAuthQueue maintains zero backdrop-filter`)
+    const badgeBg = compositeOver(parseColor(res.badgeBg), ground)
+    const badgeRatio = contrastRatio(parseColor(res.badgeColor), badgeBg)
+    assert.ok(badgeRatio >= 4.5, `${mode} PartnerAuthQueue badge contrast ${badgeRatio.toFixed(2)} must be >= 4.5`)
+  }
+
+  // P2: Both plain .kode-preview-header and .kode-preview-glass fall back to 100% solid under reduced-transparency and high-contrast
+  for (const feature of [
+    { name: 'prefers-reduced-transparency', value: 'reduce' },
+    { name: 'prefers-contrast', value: 'more' },
+  ]) {
+    await send('Emulation.setEmulatedMedia', { features: [feature] })
+    for (const mode of ['light', 'dark']) {
+      await evalJs(mode === 'dark'
+        ? "document.body.setAttribute('data-ds-dark-theme', '')"
+        : "document.body.removeAttribute('data-ds-dark-theme')")
+      const fb = await evalJs(`(() => {
+        const pick = id => {
+          const s = getComputedStyle(document.getElementById(id))
+          return { bg: s.backgroundColor, blur: s.backdropFilter, borderW: s.borderTopWidth }
+        }
+        return { plain: pick('prev-plain-header'), glass: pick('prev-glass-header') }
+      })()`)
+      assert.equal(parseColor(fb.plain.bg).a, 1, `${mode} ${feature.name}: plain .kode-preview-header must be 100% solid (got ${fb.plain.bg})`)
+      assert.equal(fb.plain.blur, 'none', `${mode} ${feature.name}: plain .kode-preview-header blur must be none`)
+      assert.equal(parseColor(fb.glass.bg).a, 1, `${mode} ${feature.name}: .kode-preview-glass must be 100% solid (got ${fb.glass.bg})`)
+      assert.equal(fb.glass.blur, 'none', `${mode} ${feature.name}: .kode-preview-glass blur must be none`)
+      if (feature.name === 'prefers-contrast') {
+        assert.equal(fb.plain.borderW, '1px', `${mode} prefers-contrast: plain .kode-preview-header must keep 1px border`)
+        assert.equal(fb.glass.borderW, '1px', `${mode} prefers-contrast: .kode-preview-glass must keep 1px border`)
+      }
+    }
   }
 })

@@ -30,7 +30,7 @@ if (refreshing) {
 const provider = await build({ absWorkingDir: fileURLToPath(new URL('..', import.meta.url)), entryPoints: [fileURLToPath(new URL('../packages/browser/client-provider.js', import.meta.url))], bundle: true, format: 'cjs', platform: 'browser', target: 'es2022', write: false })
 function replaceOnce(anchor, replacement) {
   if (source.split(anchor).length !== 2) throw new Error(`Pinned browser provider contract changed: ${anchor}`)
-  source = source.replace(anchor, replacement)
+  source = source.replace(anchor, () => replacement)
 }
 source = source.replaceAll('@deepseek-ai/dsh-client-ui-sidebar-browser', '@kode/dsh-browser')
 const browserStyle = /(?<=Browser\.module\.css\.mjs\n\t\tconst css = )"[^\n]+(?=;\n)/.exec(source)

@@ -114,7 +114,15 @@
       }
     }, [host, id])
     const stateTone = error ? 'error' : ended ? 'idle' : ready ? 'ok' : 'syncing'
+    const stateTagTone = error ? 'danger' : ended ? 'neutral' : ready ? 'success' : 'info'
     const stateLabel = error ? '连接异常' : ended ? '已结束' : ready ? '终端运行中' : '正在连接…'
+    const statusBadge = typeof KodeTag === 'function'
+      ? h(KodeTag, { tone: stateTagTone, size: 'xs' }, stateLabel)
+      : h('strong', null, stateLabel)
+    const targetBadge = typeof KodeTag === 'function'
+      ? h(KodeTag, { tone: 'neutral', size: 'xs', mono: true }, `${plugin} / ${name}`)
+      : h('span', { className: 'kode-hub-mono-pill is-muted' }, `${plugin} / ${name}`)
+    const tipText = '若授权链接没有自动打开，可点击链接，或复制到本机浏览器。完成后按 agy 提示粘贴授权码。'
     return h(Modal, {
       open: true,
       title: 'Antigravity MCP 授权',
@@ -130,12 +138,16 @@
       h('div', { className: 'kode-agy-mcp-banner', 'data-state': stateTone },
         h('div', { className: 'kode-agy-mcp-status-row' },
           h('span', { className: 'kode-memory-status-dot', 'data-tone': stateTone, 'aria-hidden': true }),
-          h('strong', null, stateLabel),
-          h('span', { className: 'kode-hub-mono-pill is-muted' }, `${plugin} / ${name}`)),
+          statusBadge,
+          targetBadge),
         h('p', { className: 'kode-config-note' }, '若 agy 询问是否信任目录，可确认这次授权的临时空目录。在 /plugin 的 Installed 列表中展开插件，选择 Sign in。若未进入列表，输入 /plugin。')),
       !ready && !error && h(LoadingStatus, { label: '正在打开 agy 授权终端…' }),
       h('div', { className: 'kode-agy-mcp-terminal-frame' },
         h('div', { className: 'kode-agy-mcp-terminal', ref: element, 'aria-label': 'Antigravity 授权终端' })),
-      h('p', { className: 'kode-config-note kode-agy-mcp-tip' }, '若授权链接没有自动打开，可点击链接，或复制到本机浏览器。完成后按 agy 提示粘贴授权码。'),
-      h(Failure, { text: error }))
+      typeof KodeInlineAlert === 'function'
+        ? h(KodeInlineAlert, { tone: 'info', text: tipText, className: 'kode-agy-mcp-tip' })
+        : h('p', { className: 'kode-config-note kode-agy-mcp-tip' }, tipText),
+      typeof KodeInlineAlert === 'function'
+        ? h(KodeInlineAlert, { tone: 'error', text: error })
+        : h(Failure, { text: error }))
   }
