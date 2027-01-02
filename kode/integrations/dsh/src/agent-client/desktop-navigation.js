@@ -94,10 +94,53 @@
   const RESUME_PROFILE_KEY = 'kode.resumeProfile'
   const IMPORT_GLYPH = 'M8 2.5v7M5.2 6.8 8 9.6l2.8-2.8M3 10.5v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2'
   function ImportNavIcon({ size = sidebarIconSize } = {}) { return glyph(IMPORT_GLYPH, size) }
+  function dispatchKodeResumeSession() {
+    window.dispatchEvent(new CustomEvent('kode-resume-session', { detail: { global: true, hostId: transport?.current ?? 'local' } }))
+  }
+  // Intercept sidebar / host requests for 'kode-resume' before layout.selectPanel switches
+  // the 'main' slot away from 'conversation', preventing the conversation subtree and its
+  // glass-backdrop snapshot poster from tearing down and flashing transparent.
+  function interceptKodeResumeSelectPanel(layout) {
+    if (typeof layout?.selectPanel !== 'function') return () => {}
+    if (layout.selectPanel.__kodeResumeIntercepted) return () => {}
+    const ownDescriptor = Object.getOwnPropertyDescriptor(layout, 'selectPanel')
+    const original = layout.selectPanel
+    const wrapped = function selectPanel(panelId, ...rest) {
+      if (panelId === 'kode-resume') {
+        const target = this ?? layout
+        target.beginNavigation?.()
+        dispatchKodeResumeSession()
+        if (globalThis.document?.querySelector?.('[data-shortcut-modal="sidebar"][aria-modal="true"]')) {
+          target.toggleSidebar?.()
+        }
+        return
+      }
+      return original.call(this ?? layout, panelId, ...rest)
+    }
+    wrapped.__kodeResumeIntercepted = true
+    try {
+      Object.defineProperty(layout, 'selectPanel', {
+        value: wrapped,
+        writable: true,
+        enumerable: ownDescriptor ? ownDescriptor.enumerable : false,
+        configurable: true,
+      })
+    } catch {
+      return () => {}
+    }
+    return () => {
+      if (layout.selectPanel !== wrapped) return
+      try {
+        if (ownDescriptor) Object.defineProperty(layout, 'selectPanel', ownDescriptor)
+        else delete layout.selectPanel
+      } catch {}
+    }
+  }
   // Closed conversations come back through resume, as in Kode's terminals.
+  // Kept registered on the 'main' slot as a legacy route fallback.
   function KodeResumePage({ layout }) {
     useEffect(() => {
-      window.dispatchEvent(new CustomEvent('kode-resume-session', { detail: { global: true, hostId: transport?.current ?? 'local' } }))
+      dispatchKodeResumeSession()
       layout?.selectPanel(null)
     }, [])
     return null
