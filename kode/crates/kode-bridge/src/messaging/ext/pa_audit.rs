@@ -198,39 +198,117 @@ pub(in crate::messaging) fn resolve_delivery(
     args: &Value,
 ) -> Result<Value> {
     let _guard = REWORK_GATE.lock();
-    let invalid = || {
-        Error(
-            StatusCode::CONFLICT,
-            "Missing, disabled or superseded PA review".into(),
-        )
-    };
-    let id = args["dispatch_id"].as_str().ok_or_else(invalid)?;
-    let key = format!("pa-review:{id}");
-    let mut state = hub.ext.store.state(&key)?.ok_or_else(invalid)?;
-    if !pa_local::delivery_audit::enabled(hub) || state["report"] != args["report_id"] {
-        return Err(invalid());
+    let conflict = |reason: &str| Error(StatusCode::CONFLICT, reason.into());
+    let invalid = || conflict("PA review does not match the authenticated assignment or current report");
+    if !pa_local::delivery_audit::enabled(hub) {
+        return Err(conflict("PA delivery audit is disabled"));
     }
-    let report = hub
-        .store
-        .get(state["report"].as_str().ok_or_else(invalid)?)?
-        .ok_or_else(invalid)?;
-    let board = state["board"] == true;
-    let partner = if board {
-        let assignment = hub.store.get(id)?.ok_or_else(invalid)?;
-        if assignment.source != report.target || report.source.session_id != NOTICE {
-            return Err(invalid());
+    let report_id = args["report_id"].as_str().or_else(|| args["message_id"].as_str())
+        .ok_or_else(|| conflict("Missing report_id"))?;
+    let report = hub.store.get(report_id)?.ok_or_else(|| conflict("Report message was not found"))?;
+    if report.target.session_id != source {
+        return Err(conflict("Report was not delivered to this PA session"));
+    }
+    // Resolve the board shortcut before authenticating its dispatch and participants.
+    let explicit_task = args["task_id"].as_str()
+        .map(|id| super::tasks::resolve_id(hub, id, None)
+            .map_err(|e| conflict(&format!("Cannot resolve review task: {}", e.1))))
+        .transpose()?
+        .map(|id| hub.ext.store.task(&id))
+        .transpose()?.flatten();
+    let mut candidates = Vec::new();
+    let mut parent = report.in_reply_to.clone();
+    for _ in 0..=super::super::MAX_MESSAGE_HOPS {
+        let Some(id) = parent else { break };
+        let Some(message) = hub.store.get(&id)? else { break };
+        if candidates.contains(&id) { break; }
+        candidates.push(id);
+        parent = message.in_reply_to;
+    }
+    let task_dispatch = if let Some(task) = explicit_task.as_ref() {
+        if let Some(id) = task.payload["pa_dispatch"]["dispatch_id"].as_str() {
+            Some(id.to_owned())
+        } else if task.session_uuid.as_deref() == Some(report.source.session_id.as_str()) {
+            hub.ext.store.state(&format!("pa-child-dispatch:{}", report.source.session_id))?
+                .and_then(|id| id.as_str().map(str::to_owned))
+        } else {
+            None
         }
-        assignment.target
     } else {
-        if report.in_reply_to.as_deref() != Some(id) {
-            return Err(invalid());
-        }
-        report.source.clone()
+        None
     };
-    if report.target.session_id != source
-        || !public_pair(hub, source, &partner.session_id, state["runtime"].as_str())
-    {
-        return Err(invalid());
+    if let Some(id) = &task_dispatch {
+        candidates.push(id.clone());
+    }
+    let associated = candidates.len();
+    if report.source.session_id == NOTICE && hub.is_local_node(Some(&report.source.node_id)) {
+        if let Ok([id, _]) = serde_json::from_str::<[String; 2]>(&report.content) {
+            candidates.push(id);
+        }
+    }
+    if let Some(id) = args["dispatch_id"].as_str() {
+        // Board notices carry the dispatch ID in their stored review state.
+        candidates.push(id.to_owned());
+    }
+    let mut found = None;
+    for (index, id) in candidates.iter().enumerate() {
+        let key = format!("pa-review:{id}");
+        let old = hub.ext.store.state(&key)?;
+        if let Some(state) = old.as_ref().filter(|state| state["report"] == report_id && state["board"] == true) {
+            let Some(assignment) = hub.store.get(id)? else { continue };
+            if assignment.source == report.target && report.source.session_id == NOTICE
+                && hub.is_local_node(Some(&report.source.node_id)) {
+                found = Some((id, key, state.clone(), assignment.target));
+                break;
+            }
+        }
+        if index >= associated { continue; }
+        let Some(assignment) = hub.store.get(id)? else { continue };
+        if assignment.source != report.target || report.created_at < assignment.created_at || assignment.target.node_id != report.source.node_id
+            || (assignment.target != report.source
+                && pa_local::accepted_child(&assignment) != Some(report.source.session_id.as_str()))
+        {
+            continue;
+        }
+        let contact = hub.ext.store.state(&format!("pa-dispatch:{id}"))?;
+        let Some(contact) = contact.filter(|c| c["mode"] == "task") else { continue };
+        let bot = contact["bot_id"].as_str().ok_or_else(invalid)?;
+        if explicit_task.as_ref().is_some_and(|t| t.bot != bot
+            || task_dispatch.as_deref() != Some(id.as_str())) {
+            continue;
+        }
+        if let Some(state) = old.as_ref().filter(|state| state["report"] == report_id) {
+            found = Some((id, key, state.clone(), report.source.clone()));
+            break;
+        }
+        let Some(decision) = pa_local::delivery_audit::header(&report) else { continue };
+        if let Some(state) = &old {
+            if matches!(state["verdict"].as_str(), Some("pass" | "decision")) {
+                return Err(conflict(&format!("already reviewed (decision={})", state["verdict"].as_str().unwrap())));
+            }
+            if let Some(previous_id) = state["report"].as_str() {
+                if hub.store.get(previous_id)?.is_some_and(|previous| previous.created_at > report.created_at) {
+                    return Err(conflict("A newer delivery superseded this report"));
+                }
+            }
+            if state["board"] != true && state["verdict"] != "return" {
+                return Err(conflict("A different delivery is pending review for this assignment"));
+            }
+        }
+        let state = json!({"digest":hash(&format!("{id}:{report_id}")), "report":report_id,
+            "report_body":report.content,"bot":bot,"decision":decision,"runtime":contact["target_session_id"],
+            "task_id":explicit_task.as_ref().map(|t| t.id.clone())
+                .or_else(|| super::pa_dispatch::upstream_task(hub, id))});
+        found = Some((id, key, state, report.source.clone()));
+        break;
+    }
+    let (id, key, mut state, partner) = found.ok_or_else(|| {
+        conflict("No task dispatch matched the report's reply chain or task_id and authenticated partner")
+    })?;
+    let id = id.as_str();
+    let board = state["board"] == true;
+    if !public_pair(hub, source, &partner.session_id, state["runtime"].as_str()) {
+        return Err(conflict("PA review is unavailable for private sessions"));
     }
     let evidence = args["evidence"]
         .as_str()
@@ -240,9 +318,9 @@ pub(in crate::messaging) fn resolve_delivery(
     let verdict = args["verdict"].as_str().ok_or_else(invalid)?;
     if !state["verdict"].is_null() {
         if state["verdict"] != verdict || state["evidence"] != evidence {
-            return Err(invalid());
+            return Err(conflict(&format!("already reviewed (decision={})", state["verdict"].as_str().unwrap_or_default())));
         }
-        return Ok(json!({"verdict":state["verdict"],"reused":true}));
+        return Ok(json!({"verdict":state["verdict"],"dispatch_id":id,"reused":true}));
     }
     let token = format!(
         "pa-review-{}",
@@ -285,10 +363,27 @@ pub(in crate::messaging) fn resolve_delivery(
                     {
                         return Err(invalid());
                     }
-                    evidence::verify(&source, evidence)?;
+                    evidence::verify_sources(&[(&source, false), (&task.detail, false), (&task.reason, false)], evidence)?;
                 } else {
-                    let body = report.content.split_once('\n').map_or("", |(_, body)| body);
-                    evidence::verify(body, evidence)?;
+                    let task_id = state["task_id"].as_str().map(str::to_owned)
+                        .or_else(|| super::pa_dispatch::upstream_task(hub, id));
+                    let task = task_id.as_deref().map(|id| hub.ext.store.task(id)).transpose()?.flatten();
+                    let mut sources = vec![(report.content.as_str(), false)];
+                    if let Some(body) = state["report_body"].as_str() {
+                        let truncated = body.len() < report.content.len()
+                            && report.content.starts_with(body);
+                        sources.push((body, truncated));
+                    }
+                    // Legacy previews may have been persisted at a fixed size.
+                    if let Some(body) = state["evidence_tail"].as_str()
+                        .filter(|body| matches!(body.chars().count(), 1024 | 2000 | 2048))
+                    {
+                        sources.push((body, true));
+                    }
+                    if let Some(task) = task.as_ref().filter(|t| state["bot"] == t.bot && t.status != "cancelled") {
+                        sources.extend([(task.detail.as_str(), false), (task.reason.as_str(), false)]);
+                    }
+                    evidence::verify_sources(&sources, evidence)?;
                 }
             }
             let bot = state["bot"].as_str().ok_or_else(invalid)?;
@@ -341,5 +436,5 @@ pub(in crate::messaging) fn resolve_delivery(
     row.summary = evidence.chars().take(300).collect();
     row.status = Some(verdict.into());
     super::pa_proxy::collab::record(hub, row);
-    Ok(json!({"verdict":verdict,"rework_round":state["rework_round"],"needs_user":exhausted}))
+    Ok(json!({"verdict":verdict,"dispatch_id":id,"rework_round":state["rework_round"],"needs_user":exhausted}))
 }

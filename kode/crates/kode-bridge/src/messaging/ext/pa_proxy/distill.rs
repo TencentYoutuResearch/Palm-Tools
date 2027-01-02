@@ -53,6 +53,7 @@ fn insert(s: &mut ledger::State, events: &[&Event]) -> Result<bool> {
     let scope = scope(e);
     if s.policies.values().any(|p| {
         p.scope == scope
+            && p.target_bot_id.as_deref() == Some(e.bot_id.as_str())
             && p.domain == domain
             && p.decision_rule.lines().next() == Some(e.user_action.as_str())
             && similar(&p.trigger_condition, &e.title)
@@ -63,7 +64,7 @@ fn insert(s: &mut ledger::State, events: &[&Event]) -> Result<bool> {
         .iter()
         .find_map(|e| general_rule(&e.user_note).then_some(e.user_note.as_str()))
         .unwrap_or("Repeated owner decisions");
-    let p = DecisionPolicy::draft(
+    let mut p = DecisionPolicy::draft(
         scope,
         domain,
         &e.title,
@@ -71,6 +72,7 @@ fn insert(s: &mut ledger::State, events: &[&Event]) -> Result<bool> {
         why,
         events.iter().take(20).map(|e| e.id.clone()).collect(),
     )?;
+    p.target_bot_id = Some(e.bot_id.clone());
     s.policies.insert(p.policy_id.clone(), p);
     Ok(true)
 }
@@ -138,6 +140,7 @@ pub(in crate::messaging) fn daily(hub: &Hub, dry: bool) -> Result<usize> {
         if let Some(group) = groups.iter_mut().find(|g| {
             let prior = g[0];
             domain(prior) == domain(e)
+                && prior.bot_id == e.bot_id
                 && scope(prior) == scope(e)
                 && prior.user_action == e.user_action
                 && similar(&prior.title, &e.title)
@@ -176,6 +179,13 @@ pub(super) fn manage(hub: &Hub, a: &Value) -> Result<Value> {
             .get_mut(required(a, "policy_id")?)
             .ok_or_else(|| invalid("policy"))?;
         match required(a, "action")? {
+            "set_target_bot" => {
+                p.target_bot_id = match a.get("target_bot_id") {
+                    Some(Value::Null) => None,
+                    Some(Value::String(id)) if crate::messaging::model::valid_id(id) => Some(id.clone()),
+                    _ => return Err(invalid("target_bot_id")),
+                };
+            }
             "confirm" if p.candidate => p.candidate = false,
             "dismiss" if p.candidate => {
                 p.candidate = false;

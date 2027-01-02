@@ -1739,25 +1739,45 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
     assert_ne!(up().status, "done");
     assert_eq!(down().status, "waiting");
     assert_eq!(recorded.lock().creates.len(), before);
+    let follow_up = s.hub.send(pa, crate::messaging::SendRequest {
+        source: None, relation: None,
+        target: s.hub.store.get(dispatch).unwrap().unwrap().target,
+        content: "Recheck fixture".into(), title: None, idempotency_key: "follow-up".into(),
+        in_reply_to: Some(report.id), interrupt: false, ttl_seconds: 300,
+    }).unwrap();
+    let body = format!("状态：完成\r\n{}\r\n # tests 5\r\n  # pass  5\r\n# fail 0", "fixture output\r\n".repeat(400));
     let report = s.hub.send(&assigned.target.session_id, crate::messaging::SendRequest {
         source: None, relation: None, target: s.hub.store.get(dispatch).unwrap().unwrap().source,
-        content: "状态：完成\nReviewed local change v3, fixture test 2/2 passed".into(),
-        title: None, idempotency_key: "local-pa-report-updated".into(),
-        in_reply_to: Some(dispatch.into()), interrupt: false, ttl_seconds: 300,
+        content: body.clone(), title: None, idempotency_key: "local-pa-report-updated".into(),
+        in_reply_to: Some(follow_up.id), interrupt: false, ttl_seconds: 300,
     }).unwrap();
     let turn = s.hub.claim(pa).unwrap().pop().unwrap();
     s.hub.settle(pa, &turn.id, Status::Accepted, None).unwrap();
-    let review = |token: &str| client.post(format!("{endpoint}/call")).bearer_auth(token)
+    let invalid_quote = update("pa_delivery_review", json!({
+        "message_id":report.id,"verdict":"pass","evidence":"# tests 5\n# pass 6"
+    })).await.unwrap();
+    assert_eq!(invalid_quote.status(), reqwest::StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(invalid_quote.text().await.unwrap().contains("第 2 行"));
+    let report = s.hub.send(&assigned.target.session_id, crate::messaging::SendRequest {
+        source: None, relation: None, target: s.hub.store.get(dispatch).unwrap().unwrap().source,
+        content: body.clone(), title: None, idempotency_key: "local-pa-task-only-report".into(),
+        in_reply_to: None, interrupt: false, ttl_seconds: 300,
+    }).unwrap();
+    let turn = s.hub.claim(pa).unwrap().pop().unwrap();
+    s.hub.settle(pa, &turn.id, Status::Accepted, None).unwrap();
+    let short_task = json!(super::super::tasks::short_id(task_id));
+    let review = |token: &str, task: Value| client.post(format!("{endpoint}/call")).bearer_auth(token)
         .json(&json!({"name":"pa_delivery_review","arguments":{
-            "dispatch_id":dispatch,"report_id":report.id,"verdict":"pass",
-            "evidence":"Reviewed local change v3, fixture test 2/2 passed"
+            "task_id":task,"message_id":report.id,"verdict":"pass",
+            "evidence":"```text\n  # tests 5\n`# pass 5`\n# fail 0\n```"
         }})).send();
-    assert!(!review(&main_token).await.unwrap().status().is_success());
-    let (first, second) = tokio::join!(review(&pa_token), review(&pa_token));
+    assert!(!review(&main_token, Value::Null).await.unwrap().status().is_success());
+    let (first, second) = tokio::join!(review(&pa_token, short_task.clone()), review(&pa_token, short_task));
     for reply in [first, second] {
         let res = reply.unwrap();
         assert!(res.status().is_success(), "{}", res.text().await.unwrap());
     }
+    assert_eq!(s.hub.ext.store.state(&format!("pa-review:{dispatch}")).unwrap().unwrap()["report_body"], body);
     assert_eq!(up().status, "done");
     assert_eq!(up().payload["pa_dispatch"]["review_verdict"], "pass");
     assert_eq!(down().payload["pa_dispatch"]["state"], "dispatched", "{:?}", down().payload);

@@ -866,7 +866,7 @@ pub(super) async fn partner_dispatch_inner(
             source.id, json!({"progress":source.reason,"branch":source.payload["branch"],"evidence":source.payload["pa_dispatch"]["evidence"]})));
     }
     if args["inject_taste_dod"].as_bool().unwrap_or(true) {
-        let brief = pa_local::preference_brief(hub, args["task_type"].as_str())
+        let brief = super::pa_proxy::partner_brief(hub, args["task_type"].as_str(), &target.bot_id, &target.name)
             .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "PA profile unavailable".into()))?;
         if !brief.is_empty() {
             content.push_str(&format!("\n\n{brief}"));
@@ -1047,9 +1047,9 @@ pub(super) async fn list(
         tools.push(json!({
             "name":"pa_delivery_review","description":"For pass, copy complete consecutive evidence lines verbatim from the original partner report or board detail/reason. Never invent commands or output. For missing proof use return with specific gaps.",
             "inputSchema":{"type":"object","properties":{
-                "dispatch_id":{"type":"string"},"report_id":{"type":"string"},
+                "dispatch_id":{"type":"string"},"report_id":{"type":"string"},"message_id":{"type":"string"},"task_id":{"type":"string"},
                 "verdict":{"type":"string","enum":["pass","return","decision"]},"evidence":{"type":"string"}
-            },"required":["dispatch_id","report_id","verdict","evidence"]}
+            },"required":["verdict","evidence"]}
         }));
         tools.push(json!({
             "name":"pa_team_propose","description":"Apply and audit existing partner delegation changes, or submit other team evolution changes for owner approval.",
@@ -1243,7 +1243,7 @@ pub(super) async fn call(
                 // Upstream delivery accepted: release downstream partner DAG
                 // tasks with the upstream conclusion in their context.
                 let relayed = super::pa_dispatch::relay_dependents(&hub, &bridge_ctx, &caller,
-                    args["dispatch_id"].as_str().unwrap_or_default(),
+                    result["dispatch_id"].as_str().unwrap_or_default(),
                     args["evidence"].as_str().unwrap_or_default()).await;
                 if !relayed.is_empty() {
                     result["dag_relayed"] = json!(relayed);

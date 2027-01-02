@@ -517,7 +517,7 @@ pub(in crate::messaging) fn project(hub: &Hub, sop: &str) -> Result<Value> {
         }
         Ok(s.policies.clone())
     })?;
-    Ok(json!(state.values().filter(|p|p.active()).map(|p|json!({"id":p.policy_id,"scope":p.scope,"domain":p.domain,"when":p.trigger_condition,"rule":p.decision_rule,"autonomy":p.autonomy,"risk":p.risk_ceiling})).collect::<Vec<_>>()))
+    Ok(json!(state.values().filter(|p|p.active()).map(|p|json!({"id":p.policy_id,"scope":p.scope,"target_bot_id":p.target_bot_id,"domain":p.domain,"when":p.trigger_condition,"rule":p.decision_rule,"autonomy":p.autonomy,"risk":p.risk_ceiling})).collect::<Vec<_>>()))
 }
 fn current(hub: &Hub, r: &DecisionRequest) -> Result<TaskRecord> {
     delivery::target(hub, &r.target_id)?
@@ -791,7 +791,7 @@ pub(in crate::messaging) fn owner(hub: &Hub, method: &str, a: &Value) -> Result<
     }
     let _gate = hub.ext.approval_gate.lock();
     let result = match required(a, "action")? {
-        "keep_review" | "demote" | "human_only" | "confirm" | "dismiss" | "promote" => distill::manage(hub, a)?,
+        "set_target_bot" | "keep_review" | "demote" | "human_only" | "confirm" | "dismiss" | "promote" => distill::manage(hub, a)?,
         "choose" => distill::choose(hub, a)?,
         _ => ledger::feedback(hub, a)?,
     };
@@ -886,25 +886,71 @@ pub(in crate::messaging) fn import_owner(
     })
 }
 pub(in crate::messaging) fn brief(hub: &Hub, task_type: Option<&str>) -> Result<String> {
+    policy_brief(hub, task_type, None)
+}
+
+pub(super) fn partner_brief(
+    hub: &Hub,
+    task_type: Option<&str>,
+    bot: &str,
+    name: &str,
+) -> Result<String> {
+    policy_brief(hub, task_type, Some((bot, name)))
+}
+
+fn applies_to_partner(p: &DecisionPolicy, bot: &str, name: &str, roster: &[(&str, &str)]) -> bool {
+    if let Some(target) = p.target_bot_id.as_deref().or_else(|| p.scope.strip_prefix("bot:")) {
+        return target == bot;
+    }
+    let text = format!("{} {}", p.trigger_condition, p.decision_rule).to_lowercase();
+    let mentions = |alias: &str| {
+        let alias = alias.trim().to_lowercase();
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        !alias.is_empty() && text.match_indices(&alias).any(|(start, value)| {
+            !text[..start].chars().next_back().is_some_and(word)
+                && !text[start + value.len()..].chars().next().is_some_and(word)
+        })
+    };
+    mentions(bot) || mentions(name)
+        || !roster.iter().any(|(id, name)| *id != bot && (mentions(id) || mentions(name)))
+}
+
+fn format_policy(p: &DecisionPolicy) -> String {
+    let title = p.trigger_condition.trim();
+    let rule = p.decision_rule.trim();
+    let heading = format!("{} [{:?}]", p.policy_id, p.autonomy);
+    let strip = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let title_words = strip(title);
+    let rule_words = strip(rule.lines().next().unwrap_or_default());
+    if rule.starts_with(title) || rule_words.starts_with(&title_words) {
+        format!("{heading} {rule}")
+    } else if !rule_words.is_empty() && title_words.starts_with(&rule_words) {
+        let suffix = rule.lines().skip(1).collect::<Vec<_>>().join("\n");
+        if suffix.is_empty() { format!("{heading} {title}") } else { format!("{heading} {title}\n{suffix}") }
+    } else {
+        format!("{heading} {title}: {rule}")
+    }
+}
+
+fn policy_brief(hub: &Hub, task_type: Option<&str>, target: Option<(&str, &str)>) -> Result<String> {
+    let bots = target.map(|_| crate::messaging::bots::roster(hub)).transpose()?;
+    let roster = bots.as_ref().into_iter().flat_map(|(_, roster)| &roster.bots)
+        .map(|b| (b.id.as_str(), b.name.as_str())).collect::<Vec<_>>();
     let state = read(hub)?;
     Ok(state
         .policies
         .values()
         .filter(|p| {
             p.active()
-                && p.scope == "global"
+                && (p.scope == "global" || target.is_some_and(|(bot, _)| p.scope == format!("bot:{bot}")))
+                && target.is_none_or(|(bot, name)| applies_to_partner(p, bot, name, &roster))
                 && (p.domain != Domain::DeliveryDod
                     || task_type.is_none_or(|t| {
                         matches!(p.trigger_condition.as_str(), "*" | "general")
                             || p.trigger_condition == t
                     }))
         })
-        .map(|p| {
-            format!(
-                "{} [{:?}] {}: {}",
-                p.policy_id, p.autonomy, p.trigger_condition, p.decision_rule
-            )
-        })
+        .map(format_policy)
         .collect::<Vec<_>>()
         .join("\n"))
 }
@@ -913,6 +959,30 @@ pub(in crate::messaging) fn brief(hub: &Hub, task_type: Option<&str>) -> Result<
 mod tests {
     use super::*;
     use std::sync::Arc;
+    #[test]
+    fn partner_policy_scope_and_duplicate_title() {
+        let roster = [("bot_builder", "kode builder"), ("bot_gm", "GameMaster")];
+        let mut rule = DecisionPolicy::draft(
+            "global".into(), Domain::Tooling, "GameMaster uses the arcade profile",
+            "GameMaster uses the arcade profile", "Imported owner rule", vec!["SOP".into()],
+        ).unwrap();
+        let applies = |p: &DecisionPolicy| applies_to_partner(p, "bot_builder", "kode builder", &roster);
+        assert!(!applies(&rule));
+        assert!(applies_to_partner(&rule, "bot_gm", "GameMaster", &roster));
+        assert_eq!(format_policy(&rule).matches("GameMaster uses the arcade profile").count(), 1);
+        rule.target_bot_id = Some("bot_builder".into());
+        assert!(applies(&rule));
+        rule.trigger_condition = "Use consistent project icons".into();
+        rule.decision_rule = rule.trigger_condition.clone();
+        rule.target_bot_id = Some("bot_gm".into());
+        assert!(!applies(&rule));
+        let mut legacy = json!(&rule);
+        legacy.as_object_mut().unwrap().remove("target_bot_id");
+        let legacy = serde_json::from_value::<DecisionPolicy>(legacy).unwrap();
+        assert!(applies(&legacy));
+        assert_eq!(format_policy(&legacy).matches("Use consistent project icons").count(), 1);
+    }
+
     #[test]
     fn redlines_and_condensed_cards_fail_closed() {
         for target in [
