@@ -16,6 +16,7 @@ import '../../l10n/app_strings.dart';
 import '../../protocol/bot_tasks.dart';
 import '../../state/providers.dart';
 import '../glass.dart';
+import '../sessions/session_detail_screen.dart';
 import 'bot_avatar.dart';
 
 bool _needsHumanDecision(BotTask task) =>
@@ -561,6 +562,8 @@ _PrimaryAction? _primaryActionFor(BotTask task, AppStrings s) =>
     };
 
 String _taskTitle(BotTask task, AppStrings s) {
+  final display = task.displayTitle.trim();
+  if (display.isNotEmpty) return display;
   final title = task.title.trim();
   return title.isEmpty ? s.untitledTask : title;
 }
@@ -625,10 +628,15 @@ class BotTaskCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final s = AppStrings.of(context);
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
     final title = _taskTitle(task, s);
     final summary = _taskSummary(task);
     final primary = _primaryActionFor(task, s);
     final needsDecision = task.status == BotTaskStatus.needsUser;
+    final liveSubstatus = task.liveSubstatus(zh: zh);
+    final workspacePath = task.workspaceAccessPaths.isNotEmpty
+        ? task.workspaceAccessPaths.first
+        : null;
     return GlassSurface(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
       child: Column(
@@ -663,21 +671,95 @@ class BotTaskCard extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 7),
-                  Text(
-                    title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -.1,
-                      height: 1.25,
-                      color: colors.onSurface,
+                  if (task.isWorkspaceAccess && needsDecision && workspacePath != null) ...[
+                    Text(
+                      zh
+                          ? '授权伙伴访问目录 $workspacePath'
+                          : 'Authorize folder access: $workspacePath',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -.1,
+                        height: 1.28,
+                        color: colors.onSurface,
+                      ),
                     ),
-                  ),
+                    const SizedBox(height: 5),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.primary.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: colors.primary.withValues(alpha: 0.24),
+                        ),
+                      ),
+                      child: Text(
+                        workspacePath,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontFamily: 'monospace',
+                          color: colors.primary,
+                        ),
+                      ),
+                    ),
+                  ] else
+                    Text(
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -.1,
+                        height: 1.25,
+                        color: colors.onSurface,
+                      ),
+                    ),
+                  if (liveSubstatus != null) ...[
+                    const SizedBox(height: 5),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(999),
+                              color: (needsDecision
+                                      ? const Color(0xFFD97706)
+                                      : colors.primary)
+                                  .withValues(alpha: 0.12),
+                            ),
+                            child: Text(
+                              liveSubstatus,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: needsDecision
+                                    ? const Color(0xFFD97706)
+                                    : colors.primary,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                   if (task.kind == BotTaskKind.proposal)
                     _ProposalFacts(task: task)
-                  else if (needsDecision) ...[
+                  else if (needsDecision && !task.isWorkspaceAccess) ...[
                     const SizedBox(height: 8),
                     _DecisionPanel(
                       headline: _decisionHeadline(task),
@@ -701,6 +783,50 @@ class BotTaskCard extends StatelessWidget {
               ),
             ),
           ),
+          if (task.sessionId != null) ...[
+            const SizedBox(height: 6),
+            InkWell(
+              key: ValueKey('task-session-link-${task.id}'),
+              borderRadius: BorderRadius.circular(10),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => SessionDetailScreen(sessionId: task.sessionId!),
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.forum_outlined,
+                      size: 14,
+                      color: colors.primary,
+                    ),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        zh ? '查看执行记录' : 'View execution log',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: colors.primary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 15,
+                      color: colors.primary,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 8),
           if (needsDecision && task.kind == BotTaskKind.proposal)
             _ProposalActions(busy: busy, onAction: onProposal)

@@ -4490,3 +4490,63 @@ async fn activity_http_accepts_owner_tasks_and_refuses_blind_decisions() {
     }
     server.abort();
 }
+
+#[tokio::test]
+async fn pa_workspace_approval_and_board_runtime_state_machine() {
+    let server = server().await;
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().join("projects").join("sysmaid");
+    let partner = bots(&server, json!({"action":"upsert","bot":{"name":"Partner","backend_key":"claude"}})).await;
+    let bot_id = partner["saved_id"].as_str().unwrap();
+    let partner = kode_relay_protocol::PaPartnerSummary {
+        bot_id: bot_id.into(), name: "Partner".into(), messaging_node_id: Some(server.hub.node_id().into()),
+        ..Default::default()
+    };
+    let args = json!({"bot_id":bot_id,"mode":"task","message":"Inspect sysmaid","cwd":cwd,
+        "idempotency_key":"sysmaid-review"});
+    let (board, _) = super::pa_dispatch::board_task(&server.hub, &args, &partner).unwrap();
+    let pending = super::pa_dispatch::workspace_approval(&server.hub, &args, &partner, &board, cwd.to_str().unwrap())
+        .unwrap().unwrap();
+    let duplicate = super::pa_dispatch::workspace_approval(&server.hub, &args, &partner, &board, cwd.to_str().unwrap())
+        .unwrap().unwrap();
+    assert_eq!(duplicate["approval_id"], pending["approval_id"]);
+    assert_eq!(pending["status"], "awaiting_workspace_approval");
+    let id = pending["task_id"].as_str().unwrap();
+    let record = || server.hub.ext.store.task(id).unwrap().unwrap();
+    assert_eq!(record().status, "needs_user");
+    assert!(!cwd.exists());
+
+    let (status, result) = tasks(&server, json!({"action":"approve","id":pending["approval_id"]})).await;
+    assert!(status.is_success(), "{result}");
+    assert!(cwd.is_dir());
+    assert!(super::pa_dispatch::workspace_approval(&server.hub, &args, &partner, &board, cwd.to_str().unwrap())
+        .unwrap().is_none());
+
+    let published = publish_runtime(&server, "gui", "gui:running-tool", json!({
+        "title":"Worker","backend_key":"claude","status":"busy","native_process_id":std::process::id()
+    }), json!([{
+        "key":"command-one","kind":"tool_use","payload":{
+            "id":"command-one","name":"exec_command","input":{"cmd":"cargo test --lib"},"status":"running"
+        }
+    }])).await;
+    let id = published["sessions"][0]["id"].as_u64().unwrap();
+    let mut task = record();
+    task.session_id = Some(id);
+    server.hub.ext.store.save_task(&task).unwrap();
+    super::tasks::observe(&server.hub, id, "session.awaiting", &json!({"summary":"Approve command"}), 1);
+    assert_eq!(record().status, "needs_user");
+    assert!(record().reason.contains("Approve command"));
+    super::tasks::observe(&server.hub, id, "session.awaiting_cleared", &json!({}), 2);
+    assert_eq!(record().status, "in_progress");
+    let dto = server.ctx.runtimes.snapshot(id).unwrap();
+    let running = &dto["running_tool"];
+    assert_eq!(running["summary"], "cargo test --lib", "{dto}");
+    let now = running["started_at_ms"].as_u64().unwrap() + 3_600_000;
+    super::tasks::check(&server.hub, now);
+    assert_eq!(record().payload["runtime_status"]["running_tool"]["name"], "exec_command");
+    assert_eq!(record().payload["runtime_status"]["tool_stalled"], true);
+    let prefix = format!("task.{}.tool-stalled.", task.id);
+    assert_eq!(server.hub.ext.store.states_with_prefix(&prefix).unwrap().len(), 1);
+    super::tasks::check(&server.hub, now + 1000);
+    assert_eq!(server.hub.ext.store.states_with_prefix(&prefix).unwrap().len(), 1);
+}

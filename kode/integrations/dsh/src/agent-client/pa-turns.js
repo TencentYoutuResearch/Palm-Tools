@@ -210,12 +210,12 @@
   }
 
   // Remote and temporary sessions share the same DSH message components.
-  function PaSessionTurn({ turn, sessions, privateMedia, activePaSessionId, reply, paIdentity, setDraft, displayModelName, busy, sendMessage }) {
-    if (turn.kind === 'relay' && turn.relay.address?.includes('/kode:notice:')) {
-      const { event } = paDisplayInput(turn.relay.content)
+  function PaSessionTurn({ turn, prevTurn = null, sessions, privateMedia, activePaSessionId, reply, paIdentity, setDraft, displayModelName, busy, sendMessage }) {
+    if (turn.kind === 'relay') {
+      const { event } = paDisplayInput(turn.relay.content, turn.meta, turn.relay)
       if (event) return h(PaSystemEvent, { event })
+      return h(HistoricalRelay, { sessions, allowRemote: true, relay: turn.relay, time: turn.ts })
     }
-    if (turn.kind === 'relay') return h(HistoricalRelay, { sessions, allowRemote: true, relay: turn.relay, time: turn.ts })
     if (turn.kind === 'user') {
       const input = paDisplayInput(turn.text, turn.meta)
       if (input.event) return h(PaSystemEvent, { event: input.event })
@@ -232,6 +232,24 @@
     }
     if (turn.kind === 'notice') {
       return h('div', { className: 'kode-pa-inline-notice', role: 'status' }, turn.text)
+    }
+    const prevWasReview = Boolean(
+      prevTurn && (
+        (prevTurn.kind === 'relay' && paDisplayInput(prevTurn.relay?.content, prevTurn.meta, prevTurn.relay).event)
+        || (prevTurn.kind === 'user' && paDisplayInput(prevTurn.text, prevTurn.meta).event)
+      ),
+    )
+    if (!turn.streaming && typeof isPaBackgroundDiagnosticReply === 'function' && isPaBackgroundDiagnosticReply(turn.text, prevWasReview)) {
+      return h(PaSystemEvent, {
+        event: {
+          kind: 'background_diagnostic',
+          title: typeof summarizePaBackgroundDiagnostic === 'function'
+            ? summarizePaBackgroundDiagnostic(turn.text)
+            : kodeT('已同步至待办收件箱等待处理'),
+          raw: String(turn.text ?? '').trim(),
+          isBackgroundReview: true,
+        },
+      })
     }
     return h(PaAssistantTurn, {
       onQuote: reply.insert, author: paIdentity.name,

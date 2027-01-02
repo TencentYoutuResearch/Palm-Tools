@@ -619,7 +619,7 @@
   function activityMetaFor(item) {
     const task = item.task ?? {}
     const payload = task.payload && typeof task.payload === 'object' ? task.payload : {}
-    if (payload.workspace_access) {
+    if (payload.workspace_access || (typeof extractWorkspaceAccessInfo === 'function' && extractWorkspaceAccessInfo(task, item.bot?.name))) {
       return { tone: 'invariant', kind: kodeT('工作区权限'), kindTone: 'invariant', state: '', stateTone: 'neutral' }
     }
     if (task.kind === 'outbound') {
@@ -681,7 +681,7 @@
     const steps = Array.isArray(payload.steps) ? payload.steps.filter(Boolean) : []
     const shownSteps = steps.slice(0, 12)
     const remainingSteps = Math.max(0, steps.length - shownSteps.length)
-    const workspace = payload.workspace_access
+    const workspace = payload.workspace_access || (typeof extractWorkspaceAccessInfo === 'function' ? extractWorkspaceAccessInfo(task, item.bot?.name) : null)
     const outbound = task.kind === 'outbound' ? String(payload.content ?? item.summary ?? '').trim() : ''
     const actionButtons = []
     if (task.status === 'needs_user' && task.id) {
@@ -690,7 +690,7 @@
           h(Button, {
             key: 'reject', type: 'button', size: 'sm', variant: 'outline', disabled: busy || !onAct,
             onClick: () => void onAct?.({ action: 'task_reject', id: task.id, note: '' }),
-          }, kodeT('不同意')),
+          }, workspace ? kodeT('拒绝') : kodeT('不同意')),
           h(Button, {
             key: 'approve', type: 'button', size: 'sm', variant: 'primary', disabled: busy || !onAct,
             onClick: () => void onAct?.({ action: 'task_approve', id: task.id, note: '' }),
@@ -750,7 +750,7 @@
         workspace && h('section', { className: 'kode-activity-detail-section' },
           h('h3', null, kodeT('工作区权限')),
           h('div', { className: 'kode-memory-body kode-activity-body-block kode-activity-detail-block' },
-            h(WorkspaceAccessDetails, { access: workspace, catalog: botsSnapshot.data?.workspaces }))),
+            h(WorkspaceAccessDetails, { access: payload.workspace_access, task, botName: item.bot?.name, catalog: botsSnapshot.data?.workspaces }))),
         steps.length > 0 && h('section', { className: 'kode-activity-detail-section' },
           h('h3', null, kodeT('执行步骤')),
           h('ol', { className: 'kode-activity-detail-steps' },
@@ -1270,21 +1270,32 @@
     const [details, show] = useState(false)
     const { kind, title, excerpt, entity_key: entityKey, data } = item
     const collab = kind === 'collab' ? activityCollabCopy(data) : null
-    const heading = collab
-      ? [data?.task_title, data?.session_title, title].map(value => String(value ?? '').trim())
-        .find(value => value && ![collab.label, data?.collab_kind, data?.action, excerpt].includes(value))
-      : title
+    const resolvedBotName = (typeof botsSnapshot === 'object' && botsSnapshot?.data?.bots?.find?.(b => b.id === (data?.bot || data?.bot_id))?.name)
+      || data?.bot_name
+      || data?.partner_name
+      || ''
+    const workspaceAccess = typeof extractWorkspaceAccessInfo === 'function'
+      ? extractWorkspaceAccessInfo({ ...item, data }, resolvedBotName)
+      : null
+    const heading = workspaceAccess
+      ? workspaceAccess.heading
+      : collab
+        ? [data?.task_title, data?.session_title, title].map(value => String(value ?? '').trim())
+          .find(value => value && ![collab.label, data?.collab_kind, data?.action, excerpt].includes(value))
+        : title
     const hasDetails = !collab || Boolean(data?.reason || data?.evidence || data?.bot_name || data?.bot_id || item.updated_at)
     const collabSession = data?.target_session_id || data?.session_id || item.sessionId
-    const tone = collab ? ({ amber: '#f4b634', blue: '#568bff', green: '#4ed17e', violet: '#ac91fa', neutral: '#81858c' })[collab.tone]
+    const tone = workspaceAccess ? '#568bff'
+      : collab ? ({ amber: '#f4b634', blue: '#568bff', green: '#4ed17e', violet: '#ac91fa', neutral: '#81858c' })[collab.tone]
       : kind === 'receipt' ? '#ac91fa' : ['task','notice','watch'].includes(kind) ? '#2dd4bf'
       : ['blocking','request'].includes(kind) ? '#f4b634' : '#568bff'
     const labels = { complete: kind === 'receipt' ? kodeT('认可 ✓') : kodeT('标记完成'),
-      override: kodeT('推翻 ↩'), approve: kodeT('批准'), reject: kodeT('驳回'),
+      override: kodeT('推翻 ↩'), approve: kodeT('批准'), reject: workspaceAccess ? kodeT('拒绝') : kodeT('驳回'),
       promote: kodeT('确认晋升至 L1'), keep_review: kodeT('保持 L2'), confirm: kodeT('确认 L2 策略'), dismiss: kodeT('忽略'),
       draft_worktree: kodeT('草稿试跑'), trust_category_l3: kodeT('信任此类'),
       ignore_demote: kodeT('忽略降权'), send_outbound: kodeT('发送') }
-    const categoryLabel = collab ? (data?.bot_name || data?.bot_id || kodeT('伙伴'))
+    const categoryLabel = workspaceAccess ? kodeT('工作区权限')
+      : collab ? (data?.bot_name || data?.bot_id || kodeT('伙伴'))
       : data.basis === 'alter_ego' ? [kodeT('主动托管'), data.partner_id].filter(Boolean).join(' · ') : data.bot || data.partner_id || data.category || data.policy_id || (kind === 'blocking' ? kodeT('阻塞当前会话') : kodeT('活动提醒'))
     const discuss = () => window.dispatchEvent(new CustomEvent('kode-pa-discuss-item', { detail: {
       quote: { text: [title, excerpt].filter(Boolean).join('\n'), author: categoryLabel,
@@ -1328,17 +1339,21 @@
           error && h('div', { role: 'alert', style: { fontSize: 12, color: 'var(--kode-pa-danger-ink)' } }, error))
       }
     }
-    const btn = (label, onClick, key = label) => h(Button, { key, type: 'button', size: 'sm', variant: 'outline', disabled: busy, onClick }, label)
-    const actions = (item.actions || []).flatMap(action => action === 'choose'
+    const btn = (label, onClick, key = label, variant = 'outline') => h(Button, { key, type: 'button', size: 'sm', variant, disabled: busy, onClick }, label)
+    const actionList = workspaceAccess && !(item.actions || []).length && !item.completed ? ['approve', 'reject'] : (item.actions || [])
+    const actions = actionList.flatMap(action => action === 'choose'
       ? data.review.options.map(choice => btn((choice === data.review.recommended_option ? '★ ' : '') + choice, () => act(action, choice)))
-      : [btn(labels[action], () => act(action), action)])
-    return h('article', { className: 'kode-unified-card', style: { '--bar': tone }, 'data-collab-kind': collab ? data?.collab_kind : undefined },
+      : [btn(labels[action], () => act(action), action, workspaceAccess && action === 'approve' ? 'primary' : 'outline')])
+    const displayExcerpt = workspaceAccess ? (workspaceAccess.reason || '') : excerpt
+    return h('article', { className: 'kode-unified-card', style: { '--bar': tone }, 'data-collab-kind': collab ? data?.collab_kind : undefined, 'data-workspace-access': workspaceAccess ? '1' : undefined },
       h('header', null,
         collab ? h('span', { className: 'kode-activity-collab-pill', 'data-kind': data?.collab_kind, 'data-state': data?.state }, collab.label)
           : h('span', null, item.completed ? '✓ ' : '● '),
         h('span', null, categoryLabel),
         h('time', null, item.updated_at ? new Date(item.updated_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '')),
-      heading && h('strong', null, heading), excerpt && h('p', null, excerpt),
+      heading && h('strong', null, heading),
+      workspaceAccess?.primaryPath && h('code', { className: 'kode-workspace-access-path' }, workspaceAccess.primaryPath),
+      displayExcerpt && h('p', null, displayExcerpt),
       error && h('div', { role: 'alert' }, error),
       h('footer', null,
         collab
@@ -1349,7 +1364,8 @@
         hasDetails && btn('···', () => show(true))),
       details && h('aside', { role: 'dialog', className: 'kode-unified-detail' },
         btn(kodeT('关闭'), () => show(false)), h('h3', null, heading || categoryLabel),
-        collab ? h('div', { className: 'kode-activity-collab-detail' },
+        workspaceAccess ? h(WorkspaceAccessDetails, { access: data?.payload?.workspace_access ?? data?.workspace_access, task: { ...item, data }, botName: workspaceAccess.partnerName, catalog: botsSnapshot.data?.workspaces })
+        : collab ? h('div', { className: 'kode-activity-collab-detail' },
           h('section', null, h('h4', null, kodeT('动作与状态')),
             h('p', null, [collab.label, data?.state, data?.collab_kind].filter(Boolean).join(' · '))),
           h('section', null, h('h4', null, kodeT('原因或核验依据')),

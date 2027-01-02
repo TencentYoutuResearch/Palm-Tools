@@ -2617,21 +2617,31 @@
         busy: checking, onPicked: path => { setPicking(false); return addPath(path) },
         onCancel: () => setPicking(false), onError: message => { setPicking(false); setNotice(message) } }))
   }
-  function WorkspaceAccessDetails({ access, catalog = [] }) {
-    const paths = (label, values) => h('div', null, h('strong', null, label),
-      h('ul', null, ...(values ?? []).map(path => {
+  function WorkspaceAccessDetails({ access, task = null, botName = '', catalog = [] }) {
+    const info = typeof extractWorkspaceAccessInfo === 'function'
+      ? extractWorkspaceAccessInfo(task ?? { payload: { workspace_access: access } }, botName)
+      : null
+    const requestedPaths = info?.paths?.length ? info.paths : (Array.isArray(access?.requested) ? access.requested.filter(Boolean) : [])
+    const prevPaths = info?.prev?.length ? info.prev : (Array.isArray(access?.prev) ? access.prev.filter(Boolean) : [])
+    const nextPaths = info?.next?.length ? info.next : (Array.isArray(access?.next) ? access.next.filter(Boolean) : [])
+    const paths = (label, values) => values.length > 0 && h('div', { className: 'kode-workspace-access-group' },
+      h('strong', null, label),
+      h('ul', null, ...values.map(path => {
         const name = catalog.find(row => row.path === path)?.title ?? path.split('/').filter(Boolean).at(-1)
         return h('li', { key: path }, name && name !== path ? `${name} (${path})` : path)
       })))
-    const action = access.action === 'add' ? kodeT('添加') : access.action === 'remove' ? kodeT('移除') : kodeT('设置')
-    return h('div', { className: 'kode-inbox-text' },
-      h('strong', null, kodeT('工作区权限申请')), h('p', null, action),
-      access.git_url && h('p', null, access.git_url),
-      access.name && h('p', null, access.name),
-      access.reason && h('p', null, kodeT('申请理由：{reason}', { reason: access.reason })),
-      paths(kodeT('申请的工作区'), access.requested),
-      paths(kodeT('现有关联工作区'), access.prev),
-      paths(kodeT('变更后关联工作区'), access.next))
+    const heading = info?.heading
+      || (requestedPaths[0]
+        ? kodeT('授权伙伴「{name}」访问目录 {path}', { name: botName || kodeT('伙伴'), path: requestedPaths[0] })
+        : kodeT('工作区权限申请'))
+    const reason = info?.reason || access?.reason || ''
+    return h('div', { className: 'kode-inbox-text kode-workspace-access-card', 'data-workspace-access': '1' },
+      h('strong', { className: 'kode-workspace-access-heading' }, heading),
+      info?.gitUrl && h('p', null, info.gitUrl),
+      reason && h('p', { className: 'kode-secondary' }, kodeT('申请理由：{reason}', { reason })),
+      requestedPaths.length > 1 && paths(kodeT('申请的工作区'), requestedPaths),
+      prevPaths.length > 0 && paths(kodeT('现有关联工作区'), prevPaths),
+      nextPaths.length > 0 && paths(kodeT('变更后关联工作区'), nextPaths))
   }
   function sortedBotWorkspaces(paths = []) {
     const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
@@ -2837,20 +2847,26 @@
     if (!data.tasks) return h('p', { className: 'kode-config-note' }, 'Kode 服务版本较旧，更新后才能使用任务板。')
     const tasks = data.tasks.filter(task => task.bot === bot.id && task.kind === 'task')
     const add = async event => { event.preventDefault(); if (title.trim() && await act({ action: 'task_upsert', task: { bot: bot.id, title: title.trim() } })) setTitle('') }
-    const card = task => h('li', { key: task.id, className: 'kode-task-card', 'data-status': task.status },
-      h('div', { className: 'kode-task-head' },
-        h('span', { className: 'kode-agent-name' }, task.title),
-        confirmDeleteId === task.id
-          ? h('span', { className: 'kode-inline-confirm is-compact', role: 'group', 'aria-label': kodeT('删除任务「{name}」？', { name: task.title }) },
-              h('button', { type: 'button', className: 'kode-inline-confirm-btn', disabled: busy, onClick: () => setConfirmDeleteId('') }, '取消'),
-              h('button', { type: 'button', className: 'kode-inline-confirm-btn is-danger', disabled: busy, onClick: () => { setConfirmDeleteId(''); void act({ action: 'task_delete', id: task.id }) } }, '确认删除'))
-          : h('button', { type: 'button', className: 'kode-task-remove', title: '删除任务', 'aria-label': '删除任务', disabled: busy, onClick: () => setConfirmDeleteId(task.id) }, '×')),
-      task.reason && h('span', { className: 'kode-secondary kode-task-reason' }, task.reason),
-      h('div', { className: 'kode-task-meta' },
-        h(SelectField, { label: '状态', showLabel: false, value: task.status, options: TASK_STATUS_OPTIONS, disabled: busy, onChange: value => void act({ action: 'task_upsert', task: { id: task.id, status: value } }) }),
-        task.due && h('span', { className: `kode-agent-tag${task.due < Date.now() && !task.closed ? ' is-late' : ''}` }, kodeT('截止 {time}', { time: shortTime(task.due) })),
-        task.session_uuid && h(Button, { size: 'sm', variant: 'ghost', onClick: () => void openPeerSession(task.session_uuid) }, '打开会话'),
-        h('span', { className: 'kode-secondary' }, kodeT('更新于 {time}', { time: shortTime(task.updated) }))))
+    const card = task => {
+      const targetSid = typeof resolveTaskSessionId === 'function' ? resolveTaskSessionId(task) : task.session_uuid
+      const live = typeof formatTaskLiveSubstatus === 'function' ? formatTaskLiveSubstatus(task) : null
+      const sessionTitle = typeof resolveTaskSessionTitle === 'function' ? resolveTaskSessionTitle(task, task.title) : task.title
+      return h('li', { key: task.id, className: 'kode-task-card', 'data-status': task.status },
+        h('div', { className: 'kode-task-head' },
+          h('span', { className: 'kode-agent-name' }, sessionTitle || task.title),
+          live && h('span', { className: `kode-pa-tag ${live.tone === 'warn' ? 'is-warn' : live.tone === 'ok' ? 'is-ok' : 'is-accent'}` }, live.label),
+          confirmDeleteId === task.id
+            ? h('span', { className: 'kode-inline-confirm is-compact', role: 'group', 'aria-label': kodeT('删除任务「{name}」？', { name: task.title }) },
+                h('button', { type: 'button', className: 'kode-inline-confirm-btn', disabled: busy, onClick: () => setConfirmDeleteId('') }, '取消'),
+                h('button', { type: 'button', className: 'kode-inline-confirm-btn is-danger', disabled: busy, onClick: () => { setConfirmDeleteId(''); void act({ action: 'task_delete', id: task.id }) } }, '确认删除'))
+            : h('button', { type: 'button', className: 'kode-task-remove', title: '删除任务', 'aria-label': '删除任务', disabled: busy, onClick: () => setConfirmDeleteId(task.id) }, '×')),
+        task.reason && h('span', { className: 'kode-secondary kode-task-reason' }, task.reason),
+        h('div', { className: 'kode-task-meta' },
+          h(SelectField, { label: '状态', showLabel: false, value: task.status, options: TASK_STATUS_OPTIONS, disabled: busy, onChange: value => void act({ action: 'task_upsert', task: { id: task.id, status: value } }) }),
+          task.due && h('span', { className: `kode-agent-tag${task.due < Date.now() && !task.closed ? ' is-late' : ''}` }, kodeT('截止 {time}', { time: shortTime(task.due) })),
+          targetSid && h(Button, { size: 'sm', variant: 'ghost', onClick: () => void openPeerSession(targetSid) }, kodeT('查看执行记录')),
+          h('span', { className: 'kode-secondary' }, kodeT('更新于 {time}', { time: shortTime(task.updated) }))))
+    }
     return h('div', { className: 'kode-task-board' },
       h('p', { className: 'kode-secondary' }, '伙伴自己维护这块任务板；关联了执行会话的任务，会话完成、提问、卡住或到期时 Kode 会提醒它跟进。你也可以在这里加任务或改状态。'),
       h('form', { className: 'kode-skill-search', onSubmit: add }, h(IconPlusOutlineRegular, { size: 16 }), h('input', { 'aria-label': '新任务', placeholder: kodeT('给 {name} 加一个要跟踪的任务', { name: bot.name }), value: title, disabled: busy, onChange: event => setTitle(event.target.value) }), h(Button, { type: 'submit', size: 'sm', variant: 'outline', disabled: busy || !title.trim() }, '添加')),
@@ -2865,12 +2881,15 @@
     const act = async body => { setBusy(true); setError(''); try { await taskAct(body) } catch (failure) { setError(failure.message) } finally { setBusy(false) } }
     const who = h('span', { className: 'kode-inbox-who' }, bot ? h(BotAvatar, { bot, size: 24 }) : null, h('span', null, bot?.name ?? '伙伴'), h('span', { className: 'kode-secondary' }, shortTime(item.time)))
     const { task, run } = item
-    if (task?.status === 'needs_user' && task.payload?.workspace_access) return h('li', { className: 'kode-inbox-item' }, who,
-      h(WorkspaceAccessDetails, { access: task.payload.workspace_access, catalog: botsSnapshot.data?.workspaces }),
+    const workspaceInfo = task?.status === 'needs_user' && typeof extractWorkspaceAccessInfo === 'function'
+      ? extractWorkspaceAccessInfo(task, bot?.name)
+      : null
+    if (workspaceInfo) return h('li', { className: 'kode-inbox-item' }, who,
+      h(WorkspaceAccessDetails, { access: task.payload?.workspace_access, task, botName: bot?.name, catalog: botsSnapshot.data?.workspaces }),
       h('input', { className: 'kode-inbox-note', placeholder: kodeT('补充意见（可选）'), value: note, disabled: busy, onChange: event => setNote(event.target.value) }),
       h('div', { className: 'kode-bot-actions' },
         h(Button, { variant: 'primary', disabled: busy, onClick: () => void act({ action: 'task_approve', id: task.id, note }) }, kodeT('批准')),
-        h(Button, { disabled: busy, onClick: () => void act({ action: 'task_reject', id: task.id, note }) }, kodeT('不同意'))),
+        h(Button, { disabled: busy, onClick: () => void act({ action: 'task_reject', id: task.id, note }) }, kodeT('拒绝'))),
       h(Failure, { text: error }))
     if (item.kind === 'plan') return h('li', { className: 'kode-inbox-item' }, who,
       h('span', { className: 'kode-agent-tag' }, '计划待批准'), h('strong', null, task.title),

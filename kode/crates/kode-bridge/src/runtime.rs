@@ -852,7 +852,62 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         }
         dto["runtime_online"] = json!(online);
         dto["owner_alive"] = json!(alive);
+        if alive && matches!(dto["status"].as_str(), Some("busy" | "running" | "waiting_for_someone")) {
+            if let Some(tool) = Self::running_tool(db, id, now) {
+                dto["running_tool"] = tool;
+            }
+        }
         Some(dto)
+    }
+
+    pub(crate) fn owner_generation(&self, id: u64) -> Option<String> {
+        self.db.lock().as_ref()?.query_row(
+            "SELECT h.boot FROM runtime_sessions s JOIN runtime_hosts h ON h.runtime=s.runtime WHERE s.id=?1",
+            [id], |row| row.get(0),
+        ).ok()
+    }
+
+    fn running_tool(db: &Connection, id: u64, now: u64) -> Option<Value> {
+        let mut query = db.prepare(
+            "SELECT COALESCE(history_ts,ts),kind,payload FROM runtime_events
+             WHERE session_id=?1 AND kind IN ('tool_use','tool_result','session.status')
+             AND COALESCE(json_extract(payload,'$.status'),'') != 'progress'
+             ORDER BY ts DESC,cursor DESC LIMIT 128"
+        ).ok()?;
+        let rows = query.query_map([id], |row| Ok((
+            row.get::<_, u64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?
+        ))).ok()?;
+        let mut settled = std::collections::HashSet::new();
+        for row in rows.flatten() {
+            let (started, kind, payload) = row;
+            let payload: Value = serde_json::from_str(&payload).ok()?;
+            if kind == "session.status" {
+                if matches!(payload["status"].as_str(), Some("idle" | "exited" | "failed" | "aborted")) {
+                    break;
+                }
+                continue;
+            }
+            let Some(call) = payload["id"].as_str().or(payload["call_id"].as_str()) else { continue };
+            if !settled.insert(call.to_owned()) || kind != "tool_use" || payload["status"] != "running" {
+                continue;
+            }
+            let Some(name) = payload["name"].as_str() else { continue };
+            let input = payload["input"].as_str().and_then(|text| serde_json::from_str::<Value>(text).ok());
+            let input = input.as_ref().unwrap_or(&payload["input"]);
+            let summary: String = input["cmd"].as_str().or(input["command"].as_str())
+                .or(input["title"].as_str()).unwrap_or(name)
+                .split_whitespace().collect::<Vec<_>>().join(" ").chars().take(180).collect();
+            let progress: Option<u64> = db.query_row(
+                "SELECT MAX(COALESCE(history_ts,ts)) FROM runtime_events
+                 WHERE session_id=?1 AND kind='tool_use' AND COALESCE(history_ts,ts)>=?2
+                 AND json_extract(payload,'$.status')='progress' AND json_extract(payload,'$.id')=?3",
+                rusqlite::params![id, started, call], |row| row.get(0),
+            ).ok().flatten();
+            return Some(json!({"name":name,"summary":summary,"started_at_ms":started,
+                "elapsed_secs": now.saturating_sub(started) / 1000, "call_id":call,
+                "last_progress_ms":progress.unwrap_or(started)}));
+        }
+        None
     }
 
     fn last_event_ts(db: &Connection) -> rusqlite::Result<u64> {

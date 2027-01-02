@@ -31,20 +31,29 @@
         const status = String(c.status ?? 'running').trim().toLowerCase()
         if (terminal.has(status)) continue
         const sessionId = normalizePaSessionId(c.target_session_id) ?? normalizePaSessionId(c.messaging_session_id)
+        const jumpSessionId = typeof resolveTaskSessionId === 'function' ? resolveTaskSessionId(c) : sessionId
         const id = String(c.dispatch_id || `${deviceId}:${c.bot_id || c.bot_name}:${sessionId || contacts.length}`)
         if (seenIds.has(id)) continue
         seenIds.add(id)
         if (sessionId) seenSessions.add(sessionId)
+        const resolvedTitle = typeof resolveTaskSessionTitle === 'function'
+          ? resolveTaskSessionTitle(c, c.summary)
+          : String(c.summary ?? '').trim()
+        const liveStatus = typeof formatTaskLiveSubstatus === 'function' ? formatTaskLiveSubstatus(c) : null
         contacts.push({
           id,
           kind: 'contact',
           botId: String(c.bot_id ?? ''),
           botName: String(c.bot_name || c.bot_id || '伙伴'),
           deviceId: String(c.device_id || deviceId),
-          summary: String(c.summary ?? '').trim(),
+          summary: resolvedTitle || String(c.summary ?? '').trim(),
+          sessionTitle: String(c.session_title ?? '').trim(),
           status,
-          statusLabel: normalizePaActivityStatus(status),
+          statusLabel: liveStatus?.label || normalizePaActivityStatus(status),
+          liveStatus,
           sessionId,
+          jumpSessionId: jumpSessionId || sessionId,
+          requestedCwd: typeof extractRequestedCwd === 'function' ? extractRequestedCwd(c) : '',
           updatedAtMs: Number(c.updated_at_ms) || 0,
         })
       }
@@ -59,20 +68,29 @@
         const status = String(t.status ?? 'running').trim().toLowerCase()
         if (terminal.has(status)) continue
         const sessionId = normalizePaSessionId(t.session_id) ?? normalizePaSessionId(t.messaging_session_id)
+        const jumpSessionId = typeof resolveTaskSessionId === 'function' ? resolveTaskSessionId(t) : sessionId
         if (sessionId && seenSessions.has(sessionId)) continue
         const id = String(t.task_id || `${deviceId}:${t.label}:${sessionId || tasks.length}`)
         if (seenIds.has(id)) continue
         seenIds.add(id)
+        const resolvedTitle = typeof resolveTaskSessionTitle === 'function'
+          ? resolveTaskSessionTitle(t, t.label)
+          : String(t.label ?? '').trim()
+        const liveStatus = typeof formatTaskLiveSubstatus === 'function' ? formatTaskLiveSubstatus(t) : null
         tasks.push({
           id,
           kind: 'task',
           botId: String(t.bot_id ?? ''),
           botName: String(t.bot_name || t.label || '伙伴'),
           deviceId: String(t.device_id || deviceId),
-          summary: String(t.label ?? '').trim(),
+          summary: resolvedTitle || String(t.label ?? '').trim(),
+          sessionTitle: String(t.session_title ?? '').trim(),
           status,
-          statusLabel: normalizePaActivityStatus(status),
+          statusLabel: liveStatus?.label || normalizePaActivityStatus(status),
+          liveStatus,
           sessionId,
+          jumpSessionId: jumpSessionId || sessionId,
+          requestedCwd: typeof extractRequestedCwd === 'function' ? extractRequestedCwd(t) : '',
           updatedAtMs: Number(t.updated_at_ms) || 0,
         })
       }
@@ -81,7 +99,7 @@
     contacts.sort((a, b) => b.updatedAtMs - a.updatedAtMs)
     tasks.sort((a, b) => b.updatedAtMs - a.updatedAtMs)
     const items = [...contacts, ...tasks]
-    for (const item of items) item.summary = item.summary.replace(/task-[0-9a-f]{24,}/gi, '').replace(/^\s*请只读核对\s*[:：]?\s*/, '').trim()
+    for (const item of items) item.summary = item.summary.replace(/\b(?:req_[0-9a-zA-Z_-]{4,}|task-[0-9a-f]{8,})\b/gi, '').replace(/^\s*请只读核对\s*[:：]?\s*/, '').trim()
     return {
       contacts,
       tasks,

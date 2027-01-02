@@ -753,6 +753,7 @@ export class AgentRuntimeAdapter {
           }
         }
         try {
+          await agent.ctx.sessions?.flush?.(agent.session)
           const result = await executeNativeTool(agent.ctx.tools, { callId, name: request.tool, arguments: request.arguments, agent, signal })
           signal.throwIfAborted()
           const attachments = agent.ctx.get?.('attachments') ?? this.ctx.get?.('attachments')
@@ -917,6 +918,7 @@ export class AgentRuntimeAdapter {
     if (options.prepareStep) this.stepPreparers.set(agent.id, options.prepareStep)
     let runtime, profile, completed = false
     const pendingMcpItems = new Map()
+    const toolProgress = new Map()
     const flushMcpItems = () => {
       for (const [callId, { item }] of pendingMcpItems) {
         const descriptor = nativeToolDescriptor(item)
@@ -1253,6 +1255,15 @@ export class AgentRuntimeAdapter {
           textItemId = itemId
           text += delta; yield { type: 'text-delta', index: textIndex, text: delta }
         }
+        if (method === 'item/commandExecution/outputDelta' && params.delta && params.itemId) {
+          const callId = runtime.callIdentity(params.turnId, params.itemId)
+          const now = Date.now()
+          if (runtime.nativeCalls.has(callId) && now - (toolProgress.get(callId) ?? 0) >= 1000) {
+            toolProgress.set(callId, now)
+            appendPluginRecord(agent.session, 'plugin:kode/tool-progress', { callId })
+            await agent.ctx.sessions?.flush?.(agent.session)
+          }
+        }
         const item = params?.item
         if (method === 'item/completed' && item?.type === 'agentMessage') yield* closeSegment()
         if (item && ['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'imageView', 'collabAgentToolCall'].includes(item.type)) {
@@ -1282,12 +1293,14 @@ export class AgentRuntimeAdapter {
           if (method === 'item/started' && !alreadyLogged) {
             this.logCall(agent, callId, descriptor.name, descriptor.args)
             runtime.nativeCalls.add(callId)
-            unflushedProgress = true
+            await agent.ctx.sessions?.flush?.(agent.session)
+            unflushedProgress = false
           }
           if (method === 'item/completed') {
             if (!alreadyLogged) this.logCall(agent, callId, descriptor.name, descriptor.args)
             this.logResult(agent, callId, [{ type: 'text', text: item.kind || item.input ? JSON.stringify(item) : item.aggregatedOutput ?? JSON.stringify(item) }], ['failed', 'declined'].includes(item.status))
             runtime.nativeCalls.delete(callId)
+            toolProgress.delete(callId)
             unflushedProgress = true
           }
         }
@@ -1458,7 +1471,7 @@ export class AgentRuntimeAdapter {
     try {
       const result = await runtime.steer(input, signal)
       accepted()
-      appendPluginRecord(agent.session, 'plugin:kode/steering', { inputId: message.id, status: 'accepted', nativeTurnId: result.turnId })
+      appendPluginRecord(agent.session, 'plugin:kode/steering', { inputId: message.id, status: 'accepted', nativeTurnId: result.turnId, user: ['user', 'human'].includes(message.source?.kind) })
       await agent.ctx.sessions.flush(agent.session)
       return { status: 'accepted' }
     } catch (error) {

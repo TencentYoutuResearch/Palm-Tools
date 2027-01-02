@@ -1377,8 +1377,9 @@
                   }),
                   h('div', { className: 'kode-pa-chat-column' },
                     timelineTurns.length > 0
-                      ? timelineTurns.map(turn => h(PaSessionTurn, {
-                          key: turn.id, turn, sessions, privateMedia: incognito ? files.privateMedia : null,
+                      ? timelineTurns.map((turn, index) => h(PaSessionTurn, {
+                          key: turn.id, turn, prevTurn: index > 0 ? timelineTurns[index - 1] : null,
+                          sessions, privateMedia: incognito ? files.privateMedia : null,
                           activePaSessionId, reply, paIdentity, setDraft, displayModelName, busy, sendMessage,
                         }))
                       : incognito && typeof PaIncognitoEmptyState === 'function'

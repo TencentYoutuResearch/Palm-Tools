@@ -96,9 +96,9 @@ test('automatic relay fits the full input object and preserves full-text continu
     const original = { ...message('🦊中\u0000"\\'.repeat(4000)), in_reply_to }
     const input = relayInput(original, 'input-id'),
       text = input.content[0].text
-    assert.ok(Buffer.byteLength(JSON.stringify(input)) <= 8192)
+    assert.ok(Buffer.byteLength(JSON.stringify(input)) <= 96 * 1024)
     const offset = Number(/offset=(\d+);/.exec(text)[1])
-    assert.ok(offset > 0 && offset < 4096)
+    assert.ok(offset > 0 && offset <= 16384)
     let restored = text.slice(
       text.indexOf('\n') + 1,
       text.indexOf('\n[Message preview.'),
@@ -121,7 +121,7 @@ test('automatic relay fits the full input object and preserves full-text continu
     ),
   )
   assert.throws(
-    () => relayInput({ ...message('x'), id: 'x'.repeat(9000) }, 'id'),
+    () => relayInput({ ...message('x'), id: 'x'.repeat(100000) }, 'id'),
     /metadata/,
   )
 })
@@ -138,11 +138,11 @@ test('a Kode notice asks for a report to the user instead of a reply to the noti
 
 test('title is preserved independently of the body and its continuation offsets', () => {
   const title = '审阅 "SSH" 状态 🦊'
-  const source = { ...message('🦊'.repeat(4000)), title, in_reply_to: 'original' }
+  const source = { ...message('🦊'.repeat(18000)), title, in_reply_to: 'original' }
   const input = relayInput(source, 'input-id')
   const parsed = readRelayEnvelope(input.content[0].text)
   const offset = Number(/offset=(\d+);/.exec(parsed.content)[1])
-  assert.ok(Buffer.byteLength(JSON.stringify(input)) <= 8192)
+  assert.ok(Buffer.byteLength(JSON.stringify(input)) <= 96 * 1024)
   assert.equal(parsed.title, title)
   assert.equal(parsed.replyTo, 'original')
   assert.equal(parsed.content.split('\n')[0], '🦊'.repeat(offset))

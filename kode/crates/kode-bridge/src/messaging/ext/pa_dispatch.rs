@@ -172,7 +172,7 @@ pub(super) fn board_task(
         new_id: args["board_task_id"].as_str().map(str::to_owned),
         kind: Some("task".into()),
         title: Some(title),
-        detail: args["message"].as_str().map(str::to_owned),
+        detail: args["message"].as_str().map(|text| text.chars().take(8000).collect()),
         status: Some(if waiting { "waiting" } else { "in_progress" }.into()),
         reason: waiting.then(|| "等待上游伙伴任务完成并通过交付初审".to_owned()),
         depends_on: Some(deps.clone()),
@@ -202,7 +202,23 @@ pub(super) fn bind_task_session(hub: &Hub, task_id: &str, created: &Value) -> Re
     if let Ok(id) = tasks::resolve_id(hub, task_id, None) {
         let session_id = created["target"]["session_id"].as_str().map(str::to_owned)
             .or_else(|| super::orchestration_tools::session_id_from_created(created));
+        if let Some(runtime_id) = created["runtime_session_id"].as_u64() {
+            tasks::upsert(hub, tasks::Input {
+                id: Some(id.clone()),
+                session: Some(tasks::SessionRef {
+                    runtime: created["runtime"].as_str().unwrap_or("dsh").to_owned(),
+                    session_id: created["session_uuid"].as_str().map(str::to_owned)
+                        .unwrap_or_else(|| runtime_id.to_string()),
+                    created: Some(json!({"id": runtime_id})),
+                    relation_registered: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })?;
+        }
         patch_pa_dispatch(hub, &id, json!({
+            "session_title": created["title"],
+            "worktree_path": created["worktree"]["path"],
             "state": "dispatched",
             "dispatch_id": created["message_id"],
             "session_id": session_id,
@@ -295,6 +311,9 @@ static RETRY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub(super) async fn retry_pending(hub: &Arc<Hub>) {
     let Ok(_guard) = RETRY.try_lock() else { return };
     let Some(ctx) = hub.ctx.upgrade() else { return };
+    for (key, args) in hub.ext.store.states_with_prefix("pa-workspace-resume:").unwrap_or_default() {
+        try_resume_workspace_dispatch(hub, &ctx, &key, &args).await;
+    }
     for (key, intent) in hub.ext.store.states_with_prefix("pa-cold-intent:").unwrap_or_default() {
         let Some(source) = intent["caller"].as_str() else { continue };
         let caller = super::session_tools::inspect_session(hub, &ctx, source.into());
@@ -624,5 +643,127 @@ mod tests {
     fn memory_kinds_and_top5_limit() {
         assert!(MEMORY_KINDS.contains(&"recipe"));
         assert_eq!(MAX_MEMORY_HITS, 5);
+    }
+}
+
+/// Canonicalize existing directories, or a new project under an existing
+/// user-owned ancestor. Reject traversal and dangling symlinks before approval.
+pub(super) fn approval_path(raw: &str) -> Result<std::path::PathBuf> {
+    use std::path::{Component, Path};
+    let invalid = || super::session_tools::bad("工作目录必须是有效的绝对目录");
+    let path = Path::new(raw);
+    if !path.is_absolute() || raw.chars().any(char::is_control)
+        || path.components().any(|part| part == Component::ParentDir)
+    {
+        return Err(invalid());
+    }
+    if path.is_dir() {
+        let canonical = path.canonicalize().map_err(|_| invalid())?;
+        return canonical.parent().is_some().then_some(canonical).ok_or_else(invalid);
+    }
+    let ancestor = path.ancestors().find(|candidate| candidate.symlink_metadata().is_ok()).ok_or_else(invalid)?;
+    let suffix = path.strip_prefix(ancestor).map_err(|_| invalid())?;
+    let parent = ancestor.canonicalize().map_err(|_| invalid())?;
+    let allowed = [dirs::home_dir(), Some(std::env::temp_dir()), Some(Path::new("/tmp").to_owned())]
+        .into_iter().flatten().filter_map(|root| root.canonicalize().ok())
+        .any(|root| parent.starts_with(root));
+    if !allowed || !parent.is_dir() {
+        return Err(invalid());
+    }
+    Ok(parent.join(suffix))
+}
+
+pub(super) fn workspace_approval(
+    hub: &Hub, args: &Value, target: &kode_relay_protocol::PaPartnerSummary, board: &Value, raw: &str,
+) -> Result<Option<Value>> {
+    use std::path::Path;
+    let path = approval_path(raw)?;
+    let (bot, root) = bots::resolve(hub, &target.bot_id)?;
+    let home = bot.home(&root);
+    let roots: Vec<_> = std::iter::once(home.as_path()).chain(bot.authorized_workspaces().map(Path::new))
+        .filter_map(|root| root.canonicalize().ok()).collect();
+    let managed = crate::messaging::worktrees::managed_parent(hub, &path).is_some();
+    let repository = managed.then(|| crate::messaging::worktrees::repository_common_dir(&path).ok()).flatten();
+    if path.is_dir() && roots.iter().any(|root| path.starts_with(root) || repository.as_ref().is_some_and(|common| {
+        crate::messaging::worktrees::repository_common_dir(root).as_ref().ok() == Some(common)
+    })) {
+        return Ok(None);
+    }
+    let task_id = board["task_id"].as_str().ok_or_else(|| super::session_tools::bad("missing dispatch task"))?;
+    let requested_cwd = path.to_str().ok_or_else(|| super::session_tools::bad("invalid workspace path"))?;
+    let approval_id = format!("task-{}", &super::store::digest(&json!([task_id, requested_cwd]).to_string())[..32]);
+    let _guard = hub.ext.approval_gate.lock();
+    let reason = format!("需要授权伙伴「{}」访问工作目录 {requested_cwd}", target.name);
+    if let Some(approval) = hub.ext.store.task(&approval_id)? {
+        if approval.status != "needs_user" {
+            return Err(super::session_tools::bad("工作区审批已处理，请重新发起派单"));
+        }
+    } else {
+        let mut dispatch = args.clone();
+        dispatch["bot_id"] = json!(target.bot_id);
+        dispatch["device_id"] = json!(target.messaging_node_id);
+        dispatch["board_task_id"] = json!(task_id);
+        dispatch["cwd"] = json!(requested_cwd);
+        if let Some(object) = dispatch.as_object_mut() {
+            object.remove("workspace");
+        }
+        tasks::save_task_input(hub, tasks::Input {
+            new_id: Some(approval_id.clone()), bot: Some(bot.id.clone()), kind: Some("plan".into()),
+            title: Some(reason.clone()), status: Some("needs_user".into()),
+            payload: Some(json!({"workspace_access": {
+                "action": "add", "requested": [requested_cwd], "prev": bot.workspaces,
+                "reason": reason, "register_workspace": true, "pending_dispatch": dispatch,
+            }})),
+            ..Default::default()
+        })?;
+    }
+    tasks::upsert(hub, tasks::Input {
+        id: Some(task_id.into()), status: Some("needs_user".into()), reason: Some(reason),
+        payload: Some(json!({"workspace_approval_id":approval_id})), ..Default::default()
+    })?;
+    Ok(Some(json!({
+        "status":"awaiting_workspace_approval", "task_id":task_id, "short_id":board["short_id"],
+        "approval_id":approval_id, "requested_cwd":requested_cwd, "authorized_workspaces":roots,
+    })))
+}
+
+pub(super) fn resume_workspace_dispatch(hub: &Hub, approval: &str, args: Value) -> Result<()> {
+    let key = format!("pa-workspace-resume:{approval}");
+    hub.ext.store.set_state(&key, &args)?;
+    let Some(ctx) = hub.ctx.upgrade() else { return Ok(()) };
+    let Some(hub) = ctx.node_hub.lock().upgrade() else { return Ok(()) };
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else { return Ok(()) };
+    runtime.spawn(async move {
+        try_resume_workspace_dispatch(&hub, &ctx, &key, &args).await;
+    });
+    Ok(())
+}
+
+static WORKSPACE_RESUME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn try_resume_workspace_dispatch(hub: &Arc<Hub>, ctx: &Arc<crate::Ctx>, key: &str, args: &Value) {
+    let Ok(_guard) = WORKSPACE_RESUME.try_lock() else { return };
+    let Some(id) = args["board_task_id"].as_str() else { return };
+    if !hub.ext.store.task(id).ok().flatten().is_some_and(|task| task.status == "needs_user") {
+        let _ = hub.ext.store.delete_state(key);
+        return;
+    }
+    let Some(session) = pa_local::active_session_id(ctx) else { return };
+    let mut caller = super::session_tools::inspect_session(hub, ctx, session);
+    let Some(principal) = caller.runtime_id.and_then(|id| super::relay::session_principal(hub, id)) else { return };
+    caller.session_id = principal;
+    let (status, reason) = match super::session_tools::partner_dispatch_inner(hub, ctx, &caller, args).await {
+        Ok(value) if value["status"] == "awaiting_workspace_approval" => return,
+        Ok(_) => ("in_progress", String::new()),
+        Err(Error(_, reason)) => ("needs_user", reason),
+    };
+    if hub.ext.store.task(id).ok().flatten().is_some_and(|task| task.closed.is_none())
+        && tasks::upsert(hub, tasks::Input {
+            id: Some(id.into()), status: Some(status.into()), reason: Some(reason),
+            payload: (status == "in_progress").then(|| json!({"workspace_approval_id":null})),
+            ..Default::default()
+        }).is_ok() && status == "in_progress"
+    {
+        let _ = hub.ext.store.delete_state(key);
     }
 }

@@ -1030,7 +1030,7 @@ async fn exec_dispatch_task(hub: &Arc<Hub>, bot: Option<&bots::Bot>, args: &Valu
         .unwrap_or(args["title"].as_str().unwrap_or_default()).to_owned();
     // The PA account profile is authoritative. `pa_partner_dispatch` uses the
     // same brief so every dispatch path reads the same taste/DoD source.
-    match crate::messaging::pa_local::preference_brief(hub, args["task_type"].as_str()) {
+    match super::pa_proxy::partner_brief(hub, args["task_type"].as_str(), bot_id, bot.map(|b| b.name.as_str()).unwrap_or_default()) {
         Ok(preferences) if preferences.is_empty() => {}
         Ok(preferences) => {
             brief.push_str("\n\nPA preferences and verification requirements\n");

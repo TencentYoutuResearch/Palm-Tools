@@ -11,23 +11,47 @@ pub(super) async fn send(hub: &Arc<Hub>, ctx: &Arc<crate::Ctx>, caller: &CallerC
         .collect();
     let [(field, key)] = keys.as_slice() else { return Err(invalid()) };
     let dispatch = match *field {
-        "task_id" => hub.ext.store.task(&super::tasks::resolve_id(hub, key, None)?)?.and_then(|task| {
-            task.payload["pa_dispatch"]["dispatch_id"].as_str().map(str::to_owned)
-        }).ok_or_else(invalid)?,
+        "task_id" => {
+            let task = hub.ext.store.task(&super::tasks::resolve_id(hub, key, None)?)?.ok_or_else(invalid)?;
+            if let Some(dispatch) = task.payload["pa_dispatch"]["dispatch_id"].as_str() {
+                dispatch.to_owned()
+            } else {
+                let node = task.payload["session_node_id"].as_str().unwrap_or(hub.node_id());
+                let session = if hub.is_local_node(Some(node)) {
+                    task.session_id.and_then(|id| super::relay::session_principal(hub, id))
+                        .or(task.session_uuid)
+                        .or_else(|| crate::messaging::bots::resolve(hub, &task.bot).ok()
+                            .and_then(|(bot, _)| super::relay::main_principal(hub, &bot)))
+                } else {
+                    task.session_uuid
+                }.ok_or_else(invalid)?;
+                return send_to_session(hub, caller, args, node, &session);
+            }
+        },
         "dispatch_id" => (*key).to_owned(),
         _ => {
             let mut rows = pa_local::contacts(hub).into_iter().filter(|contact| contact.mode == "task"
                 && [&contact.target_session_id, &contact.messaging_session_id, &contact.target_session_uuid]
                     .into_iter().any(|id| id.as_deref() == Some(*key)));
-            let row = rows.next().ok_or_else(invalid)?;
-            if rows.next().is_some() { return Err(invalid()); }
-            row.dispatch_id
+            if let Some(row) = rows.next() {
+                if rows.next().is_some() {
+                    return send_to_session(hub, caller, args, &row.device_id,
+                        row.messaging_session_id.as_deref().ok_or_else(invalid)?);
+                }
+                row.dispatch_id
+            } else {
+                if let Some(id) = hub.ext.store.state(&format!("pa-child-dispatch:{key}"))?
+                    .and_then(|value| value.as_str().map(str::to_owned)) {
+                    id
+                } else {
+                    let principal = key.parse().ok().and_then(|id| super::relay::session_principal(hub, id));
+                    return send_to_session(hub, caller, args, hub.node_id(), principal.as_deref().unwrap_or(key));
+                }
+            }
         }
     };
     let assignment = hub.store.get(&dispatch)?.ok_or_else(invalid)?;
-    if !hub.is_local_node(Some(&assignment.source.node_id)) || assignment.source.session_id != caller.session_id
-        || assignment.relation.as_deref() != Some(super::session_tools::RELATION_PA_TASK)
-    {
+    if !hub.is_local_node(Some(&assignment.source.node_id)) {
         return Err(invalid());
     }
     let mut target = assignment.target.clone();
@@ -104,6 +128,34 @@ pub(super) async fn send(hub: &Arc<Hub>, ctx: &Arc<crate::Ctx>, caller: &CallerC
         hub.ext.store.set_state(&rounds_key, &rounds)?;
     }
     Ok(json!({"message_id":sent.id,"dispatch_id":dispatch,"status":sent.status}))
+}
+
+fn send_to_session(hub: &Hub, caller: &CallerCtx, args: &Value, node: &str, session: &str) -> Result<Value> {
+    let invalid = || Error(StatusCode::UNPROCESSABLE_ENTITY, "Missing or unavailable steering target".into());
+    let message = args["message"].as_str().filter(|text| !text.trim().is_empty() && text.len() <= 16 * 1024)
+        .ok_or_else(invalid)?;
+    let key = args["idempotency_key"].as_str().filter(|key| crate::messaging::model::valid_id(key))
+        .ok_or_else(invalid)?;
+    let mode = args["mode"].as_str().unwrap_or("steer");
+    if !matches!(mode, "steer" | "followup" | "rework") || pa_proxy::risk::redline(message) {
+        return Err(invalid());
+    }
+    let target = crate::messaging::Address { node_id: node.into(), session_id: session.into() };
+    if !hub.store.sessions()?.iter().any(|row| row.address == target)
+        || !pa_audit::public_pair(hub, &caller.session_id, session, None)
+    {
+        return Err(invalid());
+    }
+    let images = args["images"].as_array().cloned().unwrap_or_default();
+    if images.len() > 16 || images.iter().any(|image| !crate::session_images::is_cached(image)) {
+        return Err(invalid());
+    }
+    let sent = hub.send_with_images(&caller.session_id, SendRequest {
+        target, relation: None, source: None, content: message.into(),
+        title: Some("PA 在途指导".into()), idempotency_key: key.into(),
+        in_reply_to: None, interrupt: mode == "steer", ttl_seconds: 86400,
+    }, images, false, false)?;
+    Ok(json!({"message_id":sent.id,"status":sent.status}))
 }
 
 async fn reopen(hub: &Arc<Hub>, ctx: &Arc<crate::Ctx>, caller: &CallerCtx, dispatch: &str, key: &str, message: &str) -> Result<Value> {
@@ -204,6 +256,42 @@ mod tests {
             async move { send(hub, ctx, caller, &args).await.unwrap() }
         };
         assert!(forward("steer", "steer-0").await["message_id"].is_string());
+        let task = super::super::tasks::upsert(&hub, super::super::tasks::Input {
+            bot: Some("bot_partner".into()),
+            remote_partner: true,
+            title: Some("Inspect results".into()),
+            payload: Some(json!({"pa_dispatch":{"dispatch_id":assignment.id}})),
+            ..Default::default()
+        }).unwrap();
+        pa_local::record_contact(&hub, &ctx, kode_relay_protocol::PaPartnerContact {
+            dispatch_id: assignment.id.clone(),
+            bot_id: task.bot.clone(),
+            bot_name: "Partner".into(),
+            device_id: "steer".into(),
+            mode: "task".into(),
+            summary: task.title.clone(),
+            status: "in_progress".into(),
+            target_session_id: None,
+            target_session_uuid: None,
+            messaging_session_id: Some("partner".into()),
+            updated_at_ms: 0,
+        }).unwrap();
+        hub.store.register(RegisterRequest {
+            session_id: "new-owner".into(), runtime: "dsh".into(),
+            title: "PA reopened".into(), owner_token: None,
+        }).unwrap();
+        let mut reopened_pa = caller.clone();
+        reopened_pa.session_id = "new-owner".into();
+        for (index, (field, id)) in [
+            ("task_id", task.id.clone()),
+            ("task_id", super::super::tasks::short_id(&task.id)),
+            ("dispatch_id", assignment.id.clone()),
+            ("session_id", "partner".into()),
+        ].into_iter().enumerate() {
+            let mut args = json!({"message":"Check the current result","idempotency_key":format!("alias-{index}")});
+            args[field] = json!(id);
+            assert_eq!(send(&hub, &ctx, &reopened_pa, &args).await.unwrap()["dispatch_id"], assignment.id);
+        }
         for n in 0..3 {
             let key = format!("rework-{n}");
             let first = forward("rework", &key).await;

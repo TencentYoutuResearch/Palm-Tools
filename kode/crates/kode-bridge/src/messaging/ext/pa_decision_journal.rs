@@ -232,6 +232,12 @@ pub(super) fn record(hub: &Hub, task: &TaskRecord, kind: &str, action: &str, not
     let question = task.payload["workspace_access"]["reason"]
         .as_str()
         .unwrap_or(&task.reason);
+    crate::messaging::pa_local::observation::record_user_observation(hub, serde_json::json!({
+        "id":format!("approval:{}:{kind}:{action}:{}",task.id,task.updated),
+        "surface":"approval","action":action,"kind":kind,"bot_id":task.bot,"project":project_scope,
+        "task_id":task.id,"timestamp_ms":crate::now_ms(),
+        "summary":crate::messaging::pa_local::observation::interaction_summary(note),
+    }));
     let event = PaDecisionEvent {
         id: uuid::Uuid::new_v4().to_string(),
         timestamp_ms: crate::now_ms(),

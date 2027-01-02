@@ -514,7 +514,10 @@ body[data-ds-dark-theme] .kode-inbox-drawer .impact-callout, body[data-ds-dark-t
   }
 
   function waitingInboxTasks(tasks = []) {
-    return tasks.filter(task => task.status === 'needs_user' && ['proposal', 'plan', 'task'].includes(task.kind))
+    return tasks.filter(task => task.status === 'needs_user' && (
+      ['proposal', 'plan', 'task', 'workspace_access'].includes(task.kind)
+      || Boolean(task.payload?.workspace_access || task.requested_cwd || task.payload?.requested_cwd)
+    ))
       .sort((first, second) => (second.updated ?? 0) - (first.updated ?? 0))
   }
 

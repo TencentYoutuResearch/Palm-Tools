@@ -149,6 +149,10 @@ pub(super) fn tool_task(task: TaskRecord) -> Value {
     let code = short_id(&task.id);
     let mut value = json!(task);
     value["short_id"] = json!(code);
+    for key in ["dispatch_id", "session_title", "worktree_path"] {
+        value[key] = value["payload"]["pa_dispatch"][key].clone();
+    }
+    value["runtime_status"] = value["payload"]["runtime_status"].clone();
     value
 }
 
@@ -825,6 +829,18 @@ pub(super) fn approve_locked(hub:&Hub,id:&str,note:&str,approved:bool,owner:bool
                     }
                 }
                 for path in &mut requested {
+                    if owner && access["pending_dispatch"].is_object() {
+                        let target = super::pa_dispatch::approval_path(path)?;
+                        if target != std::path::Path::new(path) {
+                            return Err(bad("工作目录在审批期间发生变化"));
+                        }
+                        if !target.is_dir() {
+                            std::fs::create_dir_all(&target).map_err(|error| bad(error.to_string()))?;
+                        }
+                        if target.canonicalize().ok().as_ref() != Some(&target) {
+                            return Err(bad("工作目录在审批期间发生变化"));
+                        }
+                    }
                     *path = super::super::workspaces::canonical(path).map_err(|err| bad(err.to_string()))?;
                 }
             }
@@ -895,6 +911,9 @@ pub(super) fn approve_locked(hub:&Hub,id:&str,note:&str,approved:bool,owner:bool
     task.closed = Some(now);
     task.updated = now;
     store.save_task(&task)?;
+    if owner && approved && original.payload["workspace_access"]["pending_dispatch"].is_object() {
+        super::pa_dispatch::resume_workspace_dispatch(hub, &original.id, original.payload["workspace_access"]["pending_dispatch"].clone())?;
+    }
     if owner && original.kind == "plan" {
         let kind = if original.payload["workspace_access"].is_object() { "workspace_access_decided" }
             else if approved { "plan_approved" } else { "plan_rejected" };
@@ -944,14 +963,19 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value, seq
                 && payload["reason"] == "resume_failed");
         let mut message = match topic {
             "session.awaiting" => {
-                task.status = BotTaskStatus::Waiting.as_str().into();
-                task.reason = format!("「{title}」在等人处理");
                 let asked = payload["summary"].as_str().unwrap_or_default();
+                task.status = BotTaskStatus::NeedsUser.as_str().into();
+                task.reason = format!("等待人工确认: {asked}");
+                task.payload["runtime_status"]["asked"] = json!(1);
+                task.payload["runtime_status"]["asked_summary"] = json!(asked);
                 Some(format!("【任务 · {}】执行它的会话「{title}」在等人处理：{asked}\n能直接回答的，用 kode_sessions_send 回复它；需要用户决定的，用 bot_task_update 把任务标为 needs_user 并说明，再告诉用户{USER_REPLY_TASK_HINT}。", task.title))
             }
-            "session.awaiting_cleared" if task.status == BotTaskStatus::Waiting.as_str() => {
+            "session.awaiting_cleared" if task.status == BotTaskStatus::Waiting.as_str()
+                || (task.status == BotTaskStatus::NeedsUser.as_str() && task.reason.starts_with("等待人工确认: ")) => {
                 task.status = BotTaskStatus::InProgress.as_str().into();
                 task.reason.clear();
+                task.payload["runtime_status"]["asked"] = json!(0);
+                task.payload["runtime_status"]["asked_summary"] = Value::Null;
                 None
             }
             "session.turn_completed" if payload["outcome"] == "error" => {
@@ -1031,8 +1055,23 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value, seq
             }
         }
         task.updated = now;
-        let _ = store.save_task(&task);
+        let dispatch = task.payload["pa_dispatch"]["dispatch_id"].as_str();
+        if dispatch.is_some() && topic == "session.turn_completed" && payload["outcome"] == "idle" && message.is_some() {
+            task.reason = format!("已完成待验收：{}", said(payload));
+        }
+        if let Err(error) = store.save_task(&task) {
+            tracing::warn!(%error, task_id = %task.id, "could not persist task runtime update");
+            continue;
+        }
         if let Some(message) = message {
+            if dispatch.is_some() || (topic == "session.awaiting"
+                && super::pa_decision_journal::public_scope(hub, &task).is_some())
+            {
+                super::publish_pa_event(hub, "pa.notification", json!({
+                    "dispatch_id": dispatch, "task_id": task.id, "title": task.title,
+                    "status": task.status, "reason": task.reason, "event_id": key,
+                }));
+            }
             attention::post_to_main(hub, &task.bot, message, key, Some((session, task.session_uuid.clone())));
         }
     }
@@ -1132,6 +1171,9 @@ pub(super) fn check(hub: &Hub, now: u64) {
         crate::messaging::bot_prompt::build_session_aliases(&index, snapshots)
     });
     for mut task in tasks.into_iter().filter(|t| t.kind == BotTaskKind::Task.as_str()) {
+        if let Some(dto) = task.session_id.and_then(|id| ctx.as_ref()?.runtimes.snapshot(id)) {
+            sync_running_tool(hub, &mut task, &dto, now);
+        }
         if task.session_uuid.is_none() && task.payload["dispatch"]["intent"] == true
             && task.payload["dispatch"]["state"] != kode_protocol::TaskDispatchState::Dispatched.as_str()
         {
@@ -1505,4 +1547,36 @@ mod tests {
         ensure_trace(&mut task, None, None);
         assert!(trace_id_for(&task).unwrap().starts_with("trace-"));
     }
+}
+
+
+fn sync_running_tool(hub: &Hub, task: &mut TaskRecord, dto: &Value, now: u64) {
+    let running = &dto["running_tool"];
+    let previous = &task.payload["runtime_status"];
+    let asked = dto["asked"].as_u64().or(previous["asked"].as_u64()).unwrap_or(0);
+    let limit = std::env::var("KODE_TOOL_STALL_SECS").ok().and_then(|value| value.parse::<u64>().ok())
+        .filter(|limit| *limit > 0).unwrap_or(1800);
+    let stalled = asked == 0 && running["last_progress_ms"].as_u64().or(running["started_at_ms"].as_u64())
+        .is_some_and(|progress| now.saturating_sub(progress) / 1000 >= limit);
+    let runtime = json!({"status":dto["status"], "asked":asked, "asked_summary":previous["asked_summary"],
+        "running_tool":running, "tool_stalled":stalled});
+    if *previous != runtime {
+        task.payload["runtime_status"] = runtime;
+        if let Err(error) = hub.ext.store.save_task_runtime_status(&task.id, task.session_id.unwrap_or_default(), &task.payload["runtime_status"]) {
+            tracing::warn!(%error, task_id=%task.id, "could not update task runtime status");
+            return;
+        }
+    }
+    if !stalled {
+        return;
+    }
+    let key = format!("task.{}.tool-stalled.{}.{}", task.id, running["call_id"], running["started_at_ms"]);
+    if hub.ext.store.state(&key).ok().flatten().is_some() || hub.ext.store.set_state(&key, &json!(true)).is_err() {
+        return;
+    }
+    attention::notify(hub, &task.bot, &key, "工具运行超时", running["summary"].as_str().unwrap_or_default(),
+        "warning", task.session_id, Some(&task.title));
+    super::publish_pa_event(hub, "pa.notification", json!({
+        "reason":"tool_stalled", "task_id":task.id, "title":task.title, "runtime_status":task.payload["runtime_status"],
+    }));
 }

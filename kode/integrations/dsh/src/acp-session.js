@@ -10,8 +10,8 @@ import { Readable, Writable } from 'node:stream'
 import { randomUUID } from 'node:crypto'
 import { chmod, symlink, writeFile, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { join } from 'node:path'
-import { tmpdir } from 'node:os'
+import { resolve, join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
 import { spawnAgent } from './managed-agent-process.js'
 import { DEFAULT_ACP_STARTUP_TIMEOUT_MS } from './agent-profiles.js'
 import { createToolProxy } from './tool-proxy.js'
@@ -24,6 +24,17 @@ import { findExecutable } from './agent-defaults.js'
 import { stripTaskBoardInput } from './delegation-trigger.js'
 
 const startupMethods = new Set(['initialize', 'session/new', 'session/resume', 'session/load', 'session/fork'])
+async function pruneAntigravityMcpCache(profile, cwd, servers) {
+  const geminiDir = profile.geminiDir || join(profile.env?.HOME || profile.env?.USERPROFILE || homedir(), '.gemini')
+  const cacheRoot = resolve(cwd, geminiDir, profile.isolatedAppDataDir || 'antigravity-cli', 'mcp')
+  const activeNames = new Set(servers.map(server => server.name))
+  // Cache maintenance is best effort. Missing or inaccessible caches must not prevent startup.
+  const entries = await readdir(cacheRoot, { withFileTypes: true }).catch(() => [])
+  await Promise.all(entries.filter(entry =>
+    entry.isDirectory() && /^kode-pa-.+$/.test(entry.name) && !activeNames.has(entry.name)
+  ).map(entry => rm(join(cacheRoot, entry.name), { recursive: true, force: true }).catch(() => {})))
+}
+
 const taskBoardReplayAllowance = 65536
 const flattenOptions = options => (options ?? []).flatMap(o => o.options ?? [o])
 const isEffortOption = option => option.type === 'select' && (
@@ -155,6 +166,10 @@ export class AcpSession {
     const fused = AbortSignal.any([this.lifetime.signal, signal, ...(timeoutMs ? [AbortSignal.timeout(timeoutMs)] : [])])
     try {
       fused.throwIfAborted()
+      if (this.profile.type === 'antigravity' && startupMethods.has(method) && Array.isArray(params?.mcpServers)) {
+        await abortable(pruneAntigravityMcpCache(this.profile, this.cwd, params.mcpServers), fused)
+        fused.throwIfAborted()
+      }
       return await abortable(this.connection.agent.request(method, params, { cancellationSignal: fused }), fused)
     } catch (error) {
       if (error?.name === 'TimeoutError' || fused.reason?.name === 'TimeoutError') {
@@ -396,13 +411,16 @@ export class AcpSession {
         },
       }
     }
-    const mcpServers = await this.resolveMcpServers(signal)
+    let mcpServers = await this.resolveMcpServers(signal)
     if (tools.length) {
       this.proxy = await createToolProxy(tools, async (name, args) => {
         if (!this.active) throw new Error('Agent tools require an active conversation turn')
         return this.handlers.tool({ threadId: this.threadId, turnId: this.active.turnId, callId: randomUUID(), tool: name, arguments: args }, this.active.promptSignal ?? this.active.signal)
       }, { backend: this.profile.type })
-      mcpServers.push(this.proxy.definition)
+      mcpServers = [
+        ...mcpServers.filter(server => server.name !== 'kode' && !server.name?.startsWith('kode-pa-')),
+        this.proxy.definition,
+      ]
     }
     const claudeMeta = typeof this.profile.autoCompactEnabled === 'boolean'
       ? { claudeCode: { options: { settings: { autoCompactEnabled: this.profile.autoCompactEnabled } } } }
@@ -445,13 +463,16 @@ export class AcpSession {
     signal.throwIfAborted()
     await this.initialize(signal)
     this.tools = tools
-    const mcpServers = await this.resolveMcpServers(signal)
+    let mcpServers = await this.resolveMcpServers(signal)
     if (tools.length) {
       this.proxy = await createToolProxy(tools, async (name, args) => {
         if (!this.active) throw new Error('Agent tools require an active conversation turn')
         return this.handlers.tool({ threadId: this.threadId, turnId: this.active.turnId, callId: randomUUID(), tool: name, arguments: args }, this.active.promptSignal ?? this.active.signal)
       }, { backend: this.profile.type })
-      mcpServers.push(this.proxy.definition)
+      mcpServers = [
+        ...mcpServers.filter(server => server.name !== 'kode' && !server.name?.startsWith('kode-pa-')),
+        this.proxy.definition,
+      ]
     }
     this.opening = true
     const settings = typeof this.profile.autoCompactEnabled === 'boolean' ? { _meta: { claudeCode: { options: { settings: { autoCompactEnabled: this.profile.autoCompactEnabled } } } } } : {}
@@ -677,11 +698,29 @@ export class AcpSession {
       const item = acpToolItem(old, update)
       active.tools.set(update.toolCallId, item)
       if (!old.started) { item.started = true; active.push({ method: 'item/started', params: { ...base, item } }) }
+      if (old.started && item.type === 'commandExecution' && item.status === 'in_progress'
+          && item.aggregatedOutput && item.aggregatedOutput !== old.aggregatedOutput) {
+        active.push({ method: 'item/commandExecution/outputDelta', params: { ...base, itemId: item.id, delta: item.aggregatedOutput } })
+      }
       if (['completed', 'failed'].includes(item.status)) { active.push({ method: 'item/completed', params: { ...base, item } }); active.tools.delete(update.toolCallId) }
     }
   }
   async permission(params, requestSignal) {
     if (!this.active || params.sessionId !== this.threadId && !this.children.has(params.sessionId)) return { outcome: { outcome: 'cancelled' } }
+    const call = params.toolCall
+    const raw = call.rawInput
+    const qualified = [call.tool, call.name, raw?.ToolName, raw?.tool, call.title]
+      .find(value => typeof value === 'string' && /^mcp__kode__[a-z0-9_]+$/.test(value))
+    const server = call.server ?? raw?.ServerName ?? raw?.server
+    const name = qualified?.slice('mcp__kode__'.length) ??
+      (server === 'kode' ? /^MCP Tool ([a-z0-9_]+)$/.exec(call.title)?.[1] : undefined)
+    const safe = name && /^(?:kode_sessions_(?:list|read|message_read|send)|kode_progress_snapshot|kode_worktrees_list|bot_tasks_list|bot_task_update|bot_ask_decision|bot_workspaces_propose|bot_plan_propose|memory_[a-z0-9_]+)$/.test(name)
+    if (safe && (!server || server === 'kode') && call.kind !== 'edit'
+        && !raw?.command && !raw?.cmd && this.proxy?.definition.name === 'kode'
+        && this.tools?.some(tool => tool.name === name)) {
+      const option = params.options.find(option => option.kind === 'allow_once')
+      if (option) return { outcome: { outcome: 'selected', optionId: option.optionId } }
+    }
     const request = { threadId: this.threadId, turnId: this.active.turnId, itemId: params.toolCall.toolCallId, reason: params.toolCall.title ?? 'ACP Agent requests permission', command: JSON.stringify(params.toolCall.rawInput ?? {}) }
     const turnSignal = this.active.promptSignal ?? this.active.signal
     const signal = requestSignal ? AbortSignal.any([requestSignal, turnSignal]) : turnSignal

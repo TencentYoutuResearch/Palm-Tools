@@ -682,16 +682,41 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
         };
         break;
       case 'message':
-        final event = env.payload['role'] == 'user'
-            ? parsePaSystemInput(env.payload['text'] as String? ?? '', env.payload)
+        final rawRole = env.payload['role'];
+        final rawText = env.payload['text'] as String? ?? '';
+        final event = rawRole == 'user'
+            ? parsePaSystemInput(rawText, env.payload)
             : null;
+        final prevWasReview = _items.isNotEmpty &&
+            _items.last.type == 'message' &&
+            _items.last.payload['pa_event'] != null;
+        final diagReply = rawRole != 'user' &&
+            env.payload['streaming'] != true &&
+            isPaBackgroundDiagnosticReply(
+              rawText,
+              prevWasReview: prevWasReview,
+            );
         final incoming = _PaTranscriptItem(
           key: 'm-${env.payload['id'] ?? env.ts}',
           type: 'message',
           ts: env.ts,
           payload: event?.kind != null
               ? {'role': 'user', 'pa_event': event}
-              : visibleMessagePayload({...env.payload, if (event != null) 'text': event.text}),
+              : diagReply
+              ? {
+                  'role': 'assistant',
+                  'pa_event': (
+                    text: summarizePaBackgroundDiagnostic(rawText),
+                    kind: 'background_diagnostic',
+                    partner: '',
+                    reason: '',
+                    raw: rawText.trim(),
+                  ),
+                }
+              : visibleMessagePayload({
+                  ...env.payload,
+                  if (event != null) 'text': event.text,
+                }),
           sessionId: env.sessionId,
           nodeId: env.nodeId,
         );

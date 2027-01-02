@@ -44,6 +44,8 @@ pub struct Stats {
 pub struct DecisionPolicy {
     pub policy_id: String,
     pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_bot_id: Option<String>,
     pub domain: Domain,
     pub trigger_condition: String,
     pub decision_rule: String,
@@ -156,9 +158,11 @@ impl DecisionPolicy {
                 && !refs.is_empty(),
             "missing basis"
         );
+        let target_bot_id = scope.strip_prefix("bot:").map(str::to_owned);
         Ok(Self {
             policy_id: format!("pol_{}", ulid::Ulid::new()),
             scope,
+            target_bot_id,
             domain,
             trigger_condition: trigger.to_owned(),
             decision_rule: format!("{rule}\nWhy: {why}"),
@@ -177,6 +181,7 @@ impl DecisionPolicy {
     }
     pub fn matches(&self, bot: &str, project: Option<&str>, domain: Domain, trigger: &str) -> bool {
         self.active()
+            && self.target_bot_id.as_deref().is_none_or(|id| id == bot)
             && self.domain == domain
             && (self.scope == "global"
                 || self.scope == format!("bot:{bot}")

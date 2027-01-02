@@ -50,7 +50,7 @@ pub(super) fn target(hub: &Hub, id: &str) -> Result<Option<TaskRecord>> {
         reason: String::new(),
         status: "done".into(),
         payload: json!({"dispatch_id":dispatch,"assignment":assignment.content,"images":report.images,
-            "evidence_tail":report.content.chars().rev().take(2000).collect::<Vec<_>>().into_iter().rev().collect::<String>()}),
+            "evidence_tail":report.content}),
         session_uuid: Some(report.source.session_id),
         session_id: None,
         due: None,

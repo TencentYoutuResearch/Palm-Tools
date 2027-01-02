@@ -125,7 +125,7 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
               ),
             ),
             data: (data) {
-              final items = (data['items'] as List)
+              final items = ((data['items'] as List?) ?? const [])
                   .whereType<Map>()
                   .where(
                     (r) =>
@@ -177,11 +177,199 @@ class _FeedState extends ConsumerState<UnifiedActivityFeed> {
     );
   }
 
+  ({String partnerName, String path, String reason})? _extractWorkspaceAccess(
+    Map r,
+    Map data,
+  ) {
+    final kind = r['kind']?.toString().toLowerCase() ?? '';
+    final payload = data['payload'] is Map ? data['payload'] as Map : const {};
+    final access =
+        payload['workspace_access'] is Map
+            ? payload['workspace_access'] as Map
+            : (data['workspace_access'] is Map
+                ? data['workspace_access'] as Map
+                : null);
+    String? path;
+    final req = access?['requested'];
+    if (req is List && req.isNotEmpty && req.first is String) {
+      path = (req.first as String).trim();
+    } else if (req is String && req.trim().isNotEmpty) {
+      path = req.trim();
+    }
+    path ??= (access?['requested_cwd'] ??
+            access?['cwd'] ??
+            access?['path'] ??
+            payload['requested_cwd'] ??
+            data['requested_cwd'] ??
+            r['requested_cwd'])
+        ?.toString()
+        .trim();
+    final isWsKind =
+        kind == 'workspace' ||
+        kind == 'workspace_access' ||
+        data['kind'] == 'workspace_access' ||
+        data['category'] == 'workspace_access';
+    if (!isWsKind && access == null && (path == null || path.isEmpty)) {
+      return null;
+    }
+    final botId = (data['bot'] ?? data['bot_id'] ?? '').toString().trim();
+    final botNameFromRoster = botId.isEmpty
+        ? null
+        : ref.watch(
+            botRosterProvider.select(
+              (v) => v.valueOrNull?.bots
+                  .where((b) => b.id == botId)
+                  .map((b) => b.name)
+                  .firstOrNull,
+            ),
+          );
+    final partnerName = (botNameFromRoster ??
+            data['bot_name'] ??
+            data['partner_name'] ??
+            access?['bot_name'] ??
+            (botId.isNotEmpty ? botId : null) ??
+            '伙伴')
+        .toString()
+        .trim();
+    final reason = (access?['reason'] ??
+            data['reason'] ??
+            payload['reason'] ??
+            r['excerpt'] ??
+            '')
+        .toString()
+        .trim();
+    return (
+      partnerName: partnerName,
+      path: path ?? '',
+      reason: reason,
+    );
+  }
+
   Widget card(Map r, AppStrings s) {
     final data = r['data'] as Map;
     final kind = r['kind'];
     final title = r['title'] as String;
     final preview = r['excerpt'] as String;
+    final workspace = _extractWorkspaceAccess(r, data);
+    if (workspace != null) {
+      final zh = Localizations.localeOf(context).languageCode == 'zh';
+      final colors = Theme.of(context).colorScheme;
+      final heading = workspace.path.isNotEmpty
+          ? (zh
+              ? '授权伙伴「${workspace.partnerName}」访问目录 ${workspace.path}'
+              : 'Authorize partner "${workspace.partnerName}" to access ${workspace.path}')
+          : (zh
+              ? '授权伙伴「${workspace.partnerName}」访问工作区'
+              : 'Authorize partner "${workspace.partnerName}" workspace access');
+      final stamp = r['updated_at'] as int? ?? 0;
+      return Card(
+        key: ValueKey(r['entity_key']),
+        margin: const EdgeInsets.only(bottom: 12),
+        clipBehavior: Clip.antiAlias,
+        child: Container(
+          decoration: BoxDecoration(
+            border: Border(left: BorderSide(color: colors.primary, width: 3)),
+          ),
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.folder_open_rounded,
+                    size: 15,
+                    color: colors.primary,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      zh ? '工作区目录授权' : 'Workspace access',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: colors.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (stamp > 0)
+                    Text(
+                      TimeOfDay.fromDateTime(
+                        DateTime.fromMillisecondsSinceEpoch(stamp),
+                      ).format(context),
+                      style: Theme.of(context).textTheme.labelSmall,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                heading,
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  height: 1.35,
+                ),
+              ),
+              if (workspace.path.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colors.primary.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: colors.primary.withValues(alpha: 0.22),
+                    ),
+                  ),
+                  child: Text(
+                    workspace.path,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontFamily: 'monospace',
+                      color: colors.primary,
+                    ),
+                  ),
+                ),
+              ],
+              if (workspace.reason.isNotEmpty &&
+                  workspace.reason != heading) ...[
+                const SizedBox(height: 6),
+                Text(
+                  workspace.reason,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+              if (r['completed'] != true) ...[
+                const SizedBox(height: 10),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    OutlinedButton(
+                      key: ValueKey('workspace-reject-${r['id']}'),
+                      onPressed: busy ? null : () => act(r, 'reject'),
+                      child: Text(zh ? '拒绝' : s.memoryReject),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      key: ValueKey('workspace-approve-${r['id']}'),
+                      onPressed: busy ? null : () => act(r, 'approve'),
+                      child: Text(zh ? '批准' : s.memoryApprove),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
     if (kind == 'promotion') {
       return PaHabitPromotionCard(
         policy: data,

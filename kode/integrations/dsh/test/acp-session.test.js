@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, realpath, stat, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, stat, readdir, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { botSkillCommandInput } from '../src/delegation-trigger.js'
+import { createToolProxy } from '../src/tool-proxy.js'
 import { AcpSession } from '../src/acp-session.js'
 import { withModelVariantFast } from '../src/model-fast.js'
 const fixture = fileURLToPath(new URL('./fixture-acp-server.js', import.meta.url))
@@ -43,6 +44,30 @@ test('ACP supports independent profiles, scoped MCP tools, permissions, models, 
     assert.ok(records.some(r => r.method === 'session/load' && r.params.sessionId === id))
     assert.equal(records.find(r => r.method === 'permission-result').params.outcome.optionId, 'deny')
   } finally { await Promise.all([a.close(), b.close(), resumed?.close()]); await rm(root, { recursive: true, force: true }) }
+})
+test('Antigravity prunes only inactive legacy PA MCP cache directories on open', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-acp-mcp-cache-'))
+  const cache = join(root, 'antigravity-cli', 'mcp')
+  const stale = 'kode-pa-9cd17e44c396'
+  const active = 'kode-pa-active'
+  const session = new AcpSession({ type: 'antigravity', executable: process.execPath, args: [fixture], geminiDir: root }, root)
+  let proxy
+  try {
+    proxy = await createToolProxy(tools, async () => { throw new Error('Unexpected tool call') })
+    session.resolveMcpServers = async () => [{ ...proxy.definition, name: active }]
+    for (const name of [stale, active, 'kode', 'other']) {
+      await mkdir(join(cache, name), { recursive: true })
+      await writeFile(join(cache, name, 'schema.json'), '{}')
+    }
+    await symlink(join(cache, 'other'), join(cache, 'kode-pa-link'), 'junction')
+    await writeFile(join(cache, 'kode-pa-file'), '{}')
+    await session.open({}, [])
+    assert.deepEqual((await readdir(cache)).sort(), [active, 'kode', 'kode-pa-file', 'kode-pa-link', 'other'].sort())
+  } finally {
+    await session.close()
+    await proxy?.close()
+    await rm(root, { recursive: true, force: true })
+  }
 })
 test('ACP receives a sidebar browser screenshot over its session-owned stdio MCP bridge', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-acp-browser-')), log = join(root, 'request.jsonl')
@@ -497,4 +522,36 @@ test('ACP resolveMcpServers supports Broker proxy passthrough and palm-device-to
   }
   await restricted.open({}, [])
   assert.deepEqual(restrictedCaptured[0].params.mcpServers.map(s => s.name), ['tapd_taihu'], 'hook-injected server outside allowedMcpServers is rejected fail-closed')
+})
+
+test('scoped Kode collaboration tools bypass ACP approval but shell commands still ask', async () => {
+  let questions = 0
+  const session = {
+    active: { turnId: 'turn', signal: new AbortController().signal },
+    threadId: 'thread', children: new Set(),
+    proxy: { definition: { name: 'kode' } },
+    tools: [{ name: 'kode_sessions_message_read' }],
+    handlers: { approve: async () => { questions++; return false } },
+  }
+  const request = toolCall => AcpSession.prototype.permission.call(session, {
+    sessionId: 'thread', toolCall,
+    options: [{ kind: 'allow_once', optionId: 'yes' }, { kind: 'reject_once', optionId: 'no' }],
+  })
+  const scoped = { toolCallId: 'one', kind: 'other', title: 'MCP Tool kode_sessions_message_read',
+    rawInput: { ServerName: 'kode', ToolName: 'mcp__kode__kode_sessions_message_read' } }
+  assert.equal((await request(scoped)).outcome.optionId, 'yes')
+  assert.equal((await request({ ...scoped, rawInput: { ...scoped.rawInput, command: 'pwd' } })).outcome.optionId, 'no')
+  assert.equal((await request({ ...scoped, rawInput: { ...scoped.rawInput, ServerName: 'other' } })).outcome.optionId, 'no')
+  assert.equal(questions, 2)
+})
+
+test('relay input includes the full body of a long Kode assignment', async () => {
+  const { relayInput } = await import('../src/message-pages.js')
+  const body = '部署检查'.repeat(2500)
+  const input = relayInput({
+    id: 'long-dispatch', source: { node_id: 'node', session_id: 'pa' },
+    title: 'Review deployment', content: body,
+  }, 'input')
+  assert.ok(input.content[0].text.includes(body))
+  assert.doesNotMatch(input.content[0].text, /Message preview/)
 })

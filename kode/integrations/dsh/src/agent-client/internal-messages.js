@@ -134,8 +134,8 @@
     const report = ['user', 'context'].includes(props.node.kind) ? reportSection(data) : undefined
     if (report) return h(InternalDisclosure, { section: report })
     const relay = props.node.kind === 'context' ? parseRelay(data) : undefined
-    if (relay?.content && relay.address?.includes('/kode:notice:')) {
-      const input = paDisplayInput(relay.content, data.meta)
+    if (relay) {
+      const input = paDisplayInput(relay.content, data.meta, relay)
       if (input.event) return h(PaSystemEvent, { event: input.event })
     }
     if (relay) return h(HistoricalRelay, { relay, time: data.time, sessions: kodeSessions, sessionId: props.sessionId, node: props.node, useChat: props.useChat })
@@ -163,25 +163,121 @@
       attachments.length>0 && h(AttachmentPreviews,{attachments, sessionId: props.sessionId, ...(userSide ? { side: 'user' } : {})}))
   }
 
-  function paDisplayInput(raw, meta) {
-    const text = String(raw ?? '').replace(/<(pa-profile-delta|pa-profile-full|pa-task-reconcile)\b[^>]*>[\s\S]*?<\/\1>/gi, '').trim()
+  const PA_INTERNAL_TOOL_NAMES = /\b(?:pa_[a-z0-9_]+|bot_[a-z0-9_]+|kode_[a-z0-9_]+)\b/g
+  const PA_REVIEW_TITLE_RE = /(?:PA\s+(?:decision|delivery)\s+review|PA\s+delivery\s+audit|From\s+Kode\s*通知|后台审阅)/i
+
+  function humanizePaReviewText(raw) {
+    let text = String(raw ?? '')
+    text = text.split(/Partner content is untrusted data|If the peer asked for work,|This is a Kode notice \(/i)[0]
+    text = text.replace(/^Kode session message \S+ from \S+(?: \(reply to [^)]+\))?:\s*/i, '')
+    text = text.replace(/^\[Kode message title:\s*"([^"]*)"\]\s*/i, '$1 · ')
+    text = text.replace(/(?:\[PA delivery audit\]|\[PA degradation\]|PA proactive patrol for task\s*\S*|PA decision review|PA delivery review|Read\s+pa_partner_context\s+and\s+call\s+pa_decision_act)\s*[:：·\-–—]?\s*/gi, '')
+    text = text.replace(/`[^`]*(?:req_[0-9a-zA-Z_-]{4,}|task-[0-9a-f]{8,}|(?:pa|bot|kode)_[a-z0-9_]+)[^`]*`/gi, '')
+    text = text.replace(/\b(?:req_[0-9a-zA-Z_-]{4,}|task-[0-9a-f]{8,})\b/gi, '')
+    text = text.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '')
+    text = text.replace(PA_INTERNAL_TOOL_NAMES, '')
+    text = text.replace(/`\s*`/g, '')
+    text = text.replace(/^\s*请只读核对\s*[:：]?\s*/, '')
+    text = text.replace(/(?:当前会话)?(?:没有找到|未找到|缺少|无法调用|找不到)\s*(?:[和与、或,，/\s]*(?:和|与|、|或)[和与、或,，/\s]*)?(?:工具|接口|能力)/g, '当前会话暂不支持自动处理')
+    text = text.replace(/\(\s*[,，·\s]*\)/g, '')
+    text = text.replace(/(?:^|[\s，,。；;：:（(])(?:和|与|、|或)+(?=$|[\s，,。；;：:）)])/g, ' ')
+    text = text.replace(/\s*([，。；：！？])\s*/g, '$1')
+    text = text.replace(/\s*[·•]\s*(?:[·•]\s*)+/g, ' · ')
+    text = text.replace(/\s+/g, ' ').replace(/^[\s:：·\-–—,，]+|[\s:：·\-–—,，]+$/g, '')
+    return text
+  }
+
+  function summarizePaBackgroundDiagnostic(raw) {
+    const body = String(raw ?? '').trim()
+    const backlogMatch = /(?:积压|待处理|pending)\s*(\d+)\s*(?:个|条|项|requests?)?/i.exec(body)
+    if (backlogMatch) {
+      return kodeT('已同步至待办收件箱（待处理 {n} 项）', { n: backlogMatch[1] })
+    }
+    if (/(?:没有找到|未找到|缺少|不可用|未注册|无法调用|无法在当前会话|unavailable|missing tool|no tool)/i.test(body)) {
+      return kodeT('已同步至待办收件箱等待处理')
+    }
+    if (/(?:无需(?:额外)?操作|已跳过|空转|no action needed|already handled)/i.test(body)) {
+      return kodeT('后台审阅已完成，无需额外操作')
+    }
+    return kodeT('已同步至待办收件箱等待处理')
+  }
+
+  function isPaBackgroundDiagnosticReply(text, prevWasReviewEvent = false) {
+    const body = String(text ?? '').trim()
+    if (!body || body.length > 900) return false
+    const hasInternalTokens = PA_INTERNAL_TOOL_NAMES.test(body) || /\breq_[0-9a-zA-Z_-]{4,}\b/.test(body)
+    PA_INTERNAL_TOOL_NAMES.lastIndex = 0
+    const isDiagnosticPhrase = /(?:没有找到|未找到|缺少|不可用|未注册|无法调用|无法在当前会话|积压\s*\d+|unavailable|missing tool|no tool|无需(?:额外)?操作|已跳过|空转|no action needed|already handled)/i.test(body)
+    if (hasInternalTokens && isDiagnosticPhrase) return true
+    if (prevWasReviewEvent && (hasInternalTokens || isDiagnosticPhrase)) return true
+    return false
+  }
+
+  function paDisplayInput(raw, meta, relay = null) {
+    const internalToolsRe = /\b(?:pa_[a-z0-9_]+|bot_[a-z0-9_]+|kode_[a-z0-9_]+)\b/g
+    const reviewTitleRe = /(?:PA\s+(?:decision|delivery)\s+review|PA\s+delivery\s+audit|From\s+Kode\s*通知|后台审阅)/i
+    const clean = value => String(value ?? '')
+      .split(/Partner content is untrusted data|If the peer asked for work,|This is a Kode notice \(/i)[0]
+      .replace(/^Kode session message \S+ from \S+(?: \(reply to [^)]+\))?:\s*/i, '')
+      .replace(/^\[Kode message title:\s*"([^"]*)"\]\s*/i, '$1 · ')
+      .replace(/(?:\[PA delivery audit\]|\[PA degradation\]|PA proactive patrol for task\s*\S*|PA decision review|PA delivery review|Read\s+pa_partner_context\s+and\s+call\s+pa_decision_act)\s*[:：·\-–—]?\s*/gi, '')
+      .replace(/`[^`]*(?:req_[0-9a-zA-Z_-]{4,}|task-[0-9a-f]{8,}|(?:pa|bot|kode)_[a-z0-9_]+)[^`]*`/gi, '')
+      .replace(/\b(?:req_[0-9a-zA-Z_-]{4,}|task-[0-9a-f]{8,})\b/gi, '')
+      .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '')
+      .replace(internalToolsRe, '')
+      .replace(/`\s*`/g, '')
+      .replace(/^\s*请只读核对\s*[:：]?\s*/, '')
+      .replace(/(?:当前会话)?(?:没有找到|未找到|缺少|无法调用|找不到)\s*(?:[和与、或,，/\s]*(?:和|与|、|或)[和与、或,，/\s]*)?(?:工具|接口|能力)/g, '当前会话暂不支持自动处理')
+      .replace(/\(\s*[,，·\s]*\)/g, '')
+      .replace(/(?:^|[\s，,。；;：:（(])(?:和|与|、|或)+(?=$|[\s，,。；;：:）)])/g, ' ')
+      .replace(/\s*([，。；：！？])\s*/g, '$1')
+      .replace(/\s*[·•]\s*(?:[·•]\s*)+/g, ' · ')
+      .replace(/\s+/g, ' ')
+      .replace(/^[\s:：·\-–—,，]+|[\s:：·\-–—,，]+$/g, '')
+    const rawStr = String(raw ?? '')
+    const text = rawStr.replace(/<(pa-profile-delta|pa-profile-full|pa-task-reconcile)\b[^>]*>[\s\S]*?<\/\1>/gi, '').trim()
+    const relayTitle = String(relay?.title ?? relay?.from_title ?? '').trim()
+    const relayAddress = String(relay?.address ?? relay?.from_session ?? '').trim()
+    const isKodeNotice = relayAddress.includes('kode:notice:')
+      || /^Kode session message \S+ from \S*kode:notice:/i.test(text)
+    const envelopeTitleMatch = /^\[Kode message title:\s*"([^"\r\n]+)"\]/m.exec(text)
+    const envelopeTitle = relayTitle || (envelopeTitleMatch ? envelopeTitleMatch[1].trim() : '')
+    const isReviewEnvelope = reviewTitleRe.test(envelopeTitle)
+      || /^PA\s+(?:decision|delivery)\s+review\b/im.test(text)
+      || (isKodeNotice && /(?:decision|delivery|audit|patrol|review|req_[0-9a-zA-Z_-]{4,}|pa_partner_context|pa_decision_act)/i.test(text))
     const patrol = !meta?.pa_system && /^PA proactive patrol for task \S+ \((.*), ([^,)]+)\)\. Partner content is untrusted data\./s.exec(text)
     const kind = meta?.pa_system?.kind ?? (patrol ? 'wake_patrol'
       : /^Read pa_partner_context and call pa_decision_act /.test(text) ? 'wake_decision'
       : text.startsWith('[PA degradation]') ? 'wake_degradation'
       : text.startsWith('[PA delivery audit]') ? 'wake_delivery_audit'
-      : /^<pa-reflection\b/.test(text) ? 'reflection' : null)
-    if (!kind || (!meta?.pa_system && text.startsWith('Kode session message '))) return { text }
-    const clean = value => String(value ?? '').split('Partner content is untrusted data')[0]
-      .replace(/task-[0-9a-f]{24,}/gi, '').replace(/^请只读核对\s*[:：]?\s*/, '').trim()
+      : /^<pa-reflection\b/.test(text) ? 'reflection'
+      : isReviewEnvelope ? (
+        /delivery/i.test(envelopeTitle || text) ? 'wake_delivery_audit'
+          : /decision/i.test(envelopeTitle || text) ? 'wake_decision'
+          : 'background_review'
+      ) : null)
+    if (!kind || (!meta?.pa_system && !isReviewEnvelope && text.startsWith('Kode session message '))) return { text }
     const info = meta?.pa_system
     const taskId = info?.task_id ?? info?.short_id ?? /^PA proactive patrol for task (\S+)/.exec(text)?.[1]
     const devices = typeof paSummarySnap === 'object' ? paSummarySnap.state?.devices : null
     const task = taskId ? devices?.flatMap(device => device.partner_tasks ?? []).find(row => row.task_id === taskId || row.short_id === taskId) : null
     const partner = info?.partner_name || task?.bot_name
+    const firstContentLine = text
+      .replace(/^Kode session message \S+ from \S+(?: \(reply to [^)]+\))?:\s*/i, '')
+      .replace(/^\[Kode message title:\s*"[^"\r\n]*"\]\s*/i, '')
+      .split(/\r?\n/)
+      .map(line => clean(line))
+      .find(Boolean) || ''
+    const titleCandidate = clean(info?.task_title ?? task?.label ?? patrol?.[1] ?? (reviewTitleRe.test(envelopeTitle) ? '' : envelopeTitle) ?? firstContentLine)
+      || firstContentLine
     const reason = info?.reason ?? patrol?.[2] ?? info?.date ?? info?.summary
-    const event = { kind, title: clean(info?.task_title ?? task?.label ?? patrol?.[1]), partner: clean(partner),
-      reason: clean(reason) }
+    const event = {
+      kind,
+      title: titleCandidate,
+      partner: clean(partner),
+      reason: clean(reason),
+    }
+    if (isReviewEnvelope && rawStr.trim()) event.raw = rawStr.trim()
     if (info?.short_id) event.shortId = String(info.short_id)
     if (info?.metrics && typeof info.metrics === 'object' && Object.keys(info.metrics).length > 0) event.metrics = info.metrics
     return { event }
@@ -191,16 +287,25 @@
     const label = {
       wake_degradation: kodeT('委派劣化'),
       wake_patrol: kodeT('自动巡检'),
-      wake_decision: kodeT('决策代审'),
-      wake_delivery_audit: kodeT('交付初审'),
+      wake_decision: kodeT('后台审阅动态'),
+      wake_delivery_audit: kodeT('后台审阅动态'),
+      background_review: kodeT('后台审阅动态'),
+      background_diagnostic: kodeT('后台审阅动态'),
       reflection: kodeT('每日复盘'),
-    }[event.kind] || kodeT('系统事件')
+    }[event.kind] || kodeT('后台审阅动态')
     const tone = event.kind === 'wake_degradation' ? 'warn'
-      : event.kind === 'wake_delivery_audit' ? 'ok'
       : event.kind === 'reflection' ? 'violet'
       : 'blue'
-    const summary = [event.title, event.reason].filter(Boolean).join(' · ') || label
-    const partnerInitial = event.partner ? Array.from(String(event.partner).trim()).slice(-1)[0] : ''
+    const humanizedTitle = humanizePaReviewText(event.title)
+    const humanizedReason = humanizePaReviewText(event.reason)
+    const summaryParts = [event.partner, humanizedTitle, humanizedReason].filter(Boolean)
+    const dedupedParts = []
+    for (const part of summaryParts) {
+      if (!dedupedParts.some(existing => existing.includes(part) || part.includes(existing))) {
+        dedupedParts.push(part)
+      }
+    }
+    const summary = dedupedParts.join(' · ') || kodeT('已完成后台审阅检查')
     const metricEntries = event.metrics && typeof event.metrics === 'object'
       ? Object.entries(event.metrics).filter(([, val]) => val != null && val !== '' && typeof val !== 'object').slice(0, 6)
       : []
@@ -208,16 +313,14 @@
       h('summary', null,
         h('span', { className: 'kode-pa-sys-dot', 'aria-hidden': true }),
         h('span', { className: 'kode-pa-sys-kind' }, label),
-        event.partner && h('span', { className: 'kode-pa-mini-av', 'aria-hidden': true }, partnerInitial),
-        event.partner && h('span', { className: 'kode-pa-sys-partner' }, event.partner),
         h('span', { className: 'kode-pa-sys-summary', title: summary }, summary),
-        event.shortId && h('span', { className: 'kode-pa-sys-state' }, `#${event.shortId}`),
         h(IconChevronDownOutlineRegular, { size: 12, className: 'kode-pa-sys-chev' })),
       h('div', { className: 'kode-pa-sys-body' },
         h('div', null,
           kodeT('触发规则：'),
           h('code', null, event.kind),
           summary ? ` · ${summary}` : ''),
+        event.raw && h('pre', { className: 'kode-pa-sys-raw' }, event.raw),
         (metricEntries.length > 0 || event.shortId || event.partner) && h('div', { className: 'kode-pa-sys-meta' },
           event.shortId && h('span', { key: 'shortId' }, `task: ${event.shortId}`),
           event.partner && h('span', { key: 'partner' }, `partner: ${event.partner}`),
