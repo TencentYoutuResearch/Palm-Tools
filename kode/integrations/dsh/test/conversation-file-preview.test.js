@@ -271,7 +271,13 @@ function renderVdomToHtml(node) {
 }
 
 function buildPreviewActionTrees({ withPrimitives = true } = {}) {
-  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+  const REACT_ELEMENT = Symbol.for('react.element')
+  const h = (type, props, ...children) => {
+    if (type && typeof type === 'object' && type.$$typeof === REACT_ELEMENT) {
+      throw new TypeError('Invalid React element type: received a React element instead of a component')
+    }
+    return { $$typeof: REACT_ELEMENT, type, props: props ?? {}, children: children.flat(Infinity) }
+  }
   const DshButton = ({ variant = 'ghost', size = 'md', className, children, ...rest }) => h('button', {
     'data-dsh-button': 'true',
     'data-variant': variant,
@@ -283,6 +289,13 @@ function buildPreviewActionTrees({ withPrimitives = true } = {}) {
     'data-dsh-checkbox': 'true',
     className,
   }, h('input', { type: 'checkbox', checked, onChange: event => onChange?.(event.target.checked) }), h('span', null, label))
+  const iconBtnCalls = []
+  const MockKodeIconButton = ({ icon, label, className, onClick }) => {
+    iconBtnCalls.push({ label, icon })
+    assert.notEqual(icon?.$$typeof, REACT_ELEMENT, `KodeIconButton(${label}) must not receive a React element`)
+    assert.equal(typeof icon, 'function', `KodeIconButton(${label}) icon must be a component function`)
+    return h('button', { type: 'button', className, 'aria-label': label, onClick }, h(icon, { size: 16 }))
+  }
   const scope = {
     h,
     React: { Fragment: Symbol('Fragment') },
@@ -309,7 +322,7 @@ function buildPreviewActionTrees({ withPrimitives = true } = {}) {
     },
     kodeT: text => text,
     useMarkdownDelegate: () => ({}),
-    ...(withPrimitives ? { Button: DshButton, Checkbox: DshCheckbox } : {}),
+    ...(withPrimitives ? { Button: DshButton, Checkbox: DshCheckbox, KodeIconButton: MockKodeIconButton } : {}),
   }
   const ui = runInNewContext([
     section('  function ConversationDirectoryPreview', '  function InlineFileChat'),
@@ -341,7 +354,7 @@ function buildPreviewActionTrees({ withPrimitives = true } = {}) {
       trail: ['/workspace', `/workspace/${'long-directory-segment-'.repeat(8)}end`],
     },
   })
-  return { fileTree, dirTree, ui }
+  return { fileTree, dirTree, ui, iconBtnCalls }
 }
 
 test('buildSandboxedHtmlPreviewDoc preserves leading DOCTYPE, injects strict CSP inside <head>, and handles BOM, casing, missing tags, and adversarial markup', () => {
@@ -424,8 +437,12 @@ test('buildSandboxedHtmlPreviewDoc preserves leading DOCTYPE, injects strict CSP
 })
 
 test('ConversationFilePreview and ConversationDirectoryPreview render unified .kode-preview-actions controls (DSH Button + Checkbox + theme tokens, no #0a84ff)', () => {
-  const { fileTree, dirTree } = buildPreviewActionTrees()
+  const { fileTree, dirTree, iconBtnCalls } = buildPreviewActionTrees()
   const resolveNode = node => (typeof node?.type === 'function' ? resolveNode(node.type({ ...(node.props ?? {}), children: node.children })) : node)
+  const upButton = findNode(dirTree, node => typeof node?.type === 'function' && node.props?.className === 'kode-preview-up')
+  assert.ok(upButton, 'directory preview renders parent button via KodeIconButton')
+  resolveNode(upButton)
+  assert.ok(iconBtnCalls.some(call => call.label === '上一级' && typeof call.icon === 'function'), 'parent KodeIconButton receives a component function, not a React element')
   const fileActions = findNode(fileTree, node => node.props?.className === 'kode-preview-actions')
   assert.ok(fileActions, 'file preview renders .kode-preview-actions')
   const fileControls = fileActions.children.filter(Boolean).map(resolveNode)
@@ -469,6 +486,8 @@ test('ConversationFilePreview and ConversationDirectoryPreview render unified .k
   for (const cssSource of [stylesSource, source]) {
     assert.ok(!cssSource.includes('#0a84ff'), 'styles must not hardcode #0a84ff')
     assert.match(cssSource, /\.kode-preview-glass button\[aria-pressed=true\]::before\{[^}]*background:var\(--dsw-alias-state-business-primary\)/)
+    assert.match(cssSource, /@media\(prefers-reduced-transparency:reduce\)\{\.kode-preview-header,\.kode-preview \.kode-preview-glass\{background:var\(--dsw-alias-bg-layer-2,var\(--dsw-alias-bg-base\)\);backdrop-filter:none;-webkit-backdrop-filter:none\}\}/)
+    assert.match(cssSource, /@media\(prefers-contrast:more\)\{\.kode-preview-header,\.kode-preview \.kode-preview-glass\{background:var\(--dsw-alias-bg-layer-2,var\(--dsw-alias-bg-base\)\);border:1px solid var\(--kode-a11y-border,var\(--dsw-alias-border-l2\)\);backdrop-filter:none;-webkit-backdrop-filter:none\}\}/)
     assert.match(cssSource, /\.kode-preview button,\.kode-preview-actions a\{[^}]*box-sizing:border-box;[^}]*min-height:28px;margin:0;padding:0 10px;/)
     assert.match(cssSource, /\.kode-preview-actions :is\(button,a\)\{flex:none;height:28px;min-height:28px;padding:0 10px;line-height:18px;white-space:nowrap;border:1px solid var\(--dsw-alias-border-l2\);border-radius:var\(--dsw-radius-sm,6px\);box-shadow:none\}/)
     assert.match(cssSource, /\.kode-preview :is\(button,a\):hover\{background:var\(--dsw-alias-interactive-bg-hover\);color:inherit;text-decoration:none\}/)

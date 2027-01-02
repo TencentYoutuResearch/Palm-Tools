@@ -1200,16 +1200,19 @@ test('Headless Chrome: Floating Right Sidebar zero wallpaper compression, 8px wa
 })
 
 test('PR 5 Rightbar shared UI primitives: GitChangesSidebar, GoalSidebar, KodeGoalStrip, AgyMcpTerminal, BrowserBody & PartnerAuthQueue contracts', async () => {
-  const [uiPrimitivesSrc, uiPrimitivesCss, goalSrc, stylesJsSrc] = await Promise.all([
+  const [uiPrimitivesSrc, uiPrimitivesCss, goalSrc, stylesJsSrc, sharedConvSrc] = await Promise.all([
     readText('../src/agent-client/ui-primitives.js'),
     readText('../src/agent-client/styles-ui-primitives.css'),
     readText('../src/agent-client/goal.js'),
     readText('../src/agent-client/styles.js'),
+    readText('../src/agent-client/shared-conversation.js'),
   ])
 
   assert.ok(!builtAgentClient.includes('#0a84ff'), 'built agent-client.js must contain zero hardcoded #0a84ff')
   assert.ok(!stylesJsSrc.includes('#0a84ff'), 'styles.js must contain zero hardcoded #0a84ff')
   assert.ok(uiPrimitivesCss.includes('.kode-ui-tag.kode-ui-tag--xs'), 'styles-ui-primitives.css ships xs tag')
+  assert.ok(browserClientBundle.includes('"$$typeof"'), 'packages/browser/client.js must preserve "$$typeof" verbatim')
+  assert.ok(!browserClientBundle.includes('"$typeof"'), 'packages/browser/client.js must not corrupt "$$typeof" into "$typeof"')
 
   // BrowserBody toolbar Tooltips & address focus/radius tokens
   for (const label of ['t("back")', 't("forward")', 't("reload")', 't("go")', 't("external")', 't(sandboxed ? "sandbox.disable" : "sandbox.enable")']) {
@@ -1222,11 +1225,20 @@ test('PR 5 Rightbar shared UI primitives: GitChangesSidebar, GoalSidebar, KodeGo
   assert.match(partnerAuthQueueSrc, /primitives\?\.Tooltip/)
   assert.match(partnerAuthQueueSrc, /primitives\?\.IconCloseOutlineRegular/)
 
-  const h = (type, props, ...children) => ({
-    type,
-    props: props ?? {},
-    children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false),
-  })
+  // Mirror real React elements: every vnode carries $$typeof = Symbol.for('react.element'),
+  // and passing an already-created React element as `type` to h() throws just like real React.
+  const REACT_ELEMENT = Symbol.for('react.element')
+  const h = (type, props, ...children) => {
+    if (type && typeof type === 'object' && type.$$typeof === REACT_ELEMENT) {
+      throw new TypeError('Invalid React element type: received a React element instead of a component')
+    }
+    return {
+      $$typeof: REACT_ELEMENT,
+      type,
+      props: props ?? {},
+      children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false),
+    }
+  }
   const ReactMock = { Fragment: Symbol.for('react.fragment'), useCallback: fn => fn, useLayoutEffect: () => {} }
   const expand = node => {
     if (node == null || typeof node === 'boolean') return null
@@ -1280,6 +1292,13 @@ test('PR 5 Rightbar shared UI primitives: GitChangesSidebar, GoalSidebar, KodeGo
     { SegmentedControl: DshSegmented, Input: DshInput }, s => s,
     mockIcon('check-circle'), mockIcon('check'), mockIcon('info'), mockIcon('warning'), mockIcon('loading'),
   )
+  const iconButtonCalls = []
+  const CheckedKodeIconButton = props => {
+    iconButtonCalls.push({ label: props.label, icon: props.icon })
+    assert.notEqual(props.icon?.$$typeof, REACT_ELEMENT, `KodeIconButton(${props.label}) must receive a component, not a React element`)
+    assert.equal(typeof props.icon, 'function', `KodeIconButton(${props.label}) icon must be a component function`)
+    return prims.KodeIconButton(props)
+  }
 
   // 1. GitChangesSidebar + GitDiffView + GitTreeSection
   const gitStates = [
@@ -1317,7 +1336,7 @@ test('PR 5 Rightbar shared UI primitives: GitChangesSidebar, GoalSidebar, KodeGo
     () => {}, fn => fn, fn => fn(), (_s, g) => g(),
     { current: 'local', subscribe: () => () => {} }, async () => ({ ok: true }), async () => ({}), s => s, () => null,
     DshButton, KodeSearchInput,
-    prims.KodeTag, prims.KodeSegmentedChoice, prims.KodeInlineAlert, prims.KodeInlineConfirm, prims.KodeIconButton, prims.KodeEmptyState,
+    prims.KodeTag, prims.KodeSegmentedChoice, prims.KodeInlineAlert, prims.KodeInlineConfirm, CheckedKodeIconButton, prims.KodeEmptyState,
     mockIcon('branch'), mockIcon('search'), mockIcon('chevron-right'), mockIcon('chevron-down'),
     mockIcon('folder'), mockIcon('checklist'), mockIcon('refresh'), mockIcon('loading'),
     mockIcon('plus'), mockIcon('close'), mockIcon('trash'),
@@ -1335,6 +1354,13 @@ test('PR 5 Rightbar shared UI primitives: GitChangesSidebar, GoalSidebar, KodeGo
   const rawGlyphBtns = findAll(gitTree, n => n.type === 'button' && ['↻', '×', '树', '列', '↩'].includes((n.children ?? []).join('').trim()))
   assert.equal(rawGlyphBtns.length, 0, 'Git sidebar must not render raw character buttons ↻/×/树/列/↩')
 
+  // Also render GitChangesSidebar with loading=true to verify refresh loading icon is a component function (never a React element)
+  gitStateIdx = 0
+  gitStates[1] = true
+  gitTreeStateIdx = 0
+  const gitLoadingTree = expand(h(gitKit.GitChangesSidebar, { sessionId: 's1', sessions: null }))
+  assert.ok(findAll(gitLoadingTree, n => n.props?.['data-icon'] === 'loading').length >= 1, 'Git refresh loading icon renders cleanly via component function')
+
   // 2. GoalSidebar & KodeGoalStrip
   const buildGoal = new Function(
     'React', 'h', 'useState', 'useEffect', 'useCallback', 'useMemo', 'useSyncExternalStore',
@@ -1347,7 +1373,7 @@ test('PR 5 Rightbar shared UI primitives: GitChangesSidebar, GoalSidebar, KodeGo
   const goalKit = buildGoal(
     ReactMock, h, init => [init, () => {}], () => {}, fn => fn, fn => fn(), (_s, g) => g(),
     { current: 'local' }, async () => ({}), DshButton, () => null,
-    prims.KodeTag, prims.KodeEmptyState, prims.KodeInlineAlert, prims.KodeIconButton,
+    prims.KodeTag, prims.KodeEmptyState, prims.KodeInlineAlert, CheckedKodeIconButton,
     mockIcon('goal'), mockIcon('pause'), mockIcon('play'), mockIcon('close'), mockIcon('edit'),
   )
   const sessionsMock = { binding: () => ({ session: { projections: { faceOf: () => ({ subscribe: () => () => {}, getSnapshot: () => mockGoal }) } } }) }
@@ -1358,6 +1384,30 @@ test('PR 5 Rightbar shared UI primitives: GitChangesSidebar, GoalSidebar, KodeGo
   assert.ok(findAll(activeGoalTree, n => String(n.props?.className).includes('kode-ui-tag--info')).length === 1, 'GoalSidebar status uses KodeTag')
   const stripTree = expand(h(goalKit.KodeGoalStrip, { sessionId: 's1', goal: mockGoal }))
   assert.equal(findAll(stripTree, n => n.type === 'button' && String(n.props?.className).includes('kode-ui-icon-btn')).length, 3, 'KodeGoalStrip actions use KodeIconButton')
+
+  // 2b. ConversationDirectoryPreview parent button passes a component function to KodeIconButton (never a React element)
+  const dirSlice = sharedConvSrc.slice(
+    sharedConvSrc.indexOf('  function ConversationDirectoryPreview('),
+    sharedConvSrc.indexOf('  function ConversationFilePreview('),
+  )
+  const dirStates = [false, { atRoot: false, entries: [{ name: 'a.js', kind: 'file', size: 12 }] }, false]
+  let dirStateIdx = 0
+  const buildDirPreview = new Function(
+    'React', 'h', 'useState', 'useEffect', 'fetchHost', 'workspaceFileUrl', 'openConversationPreview',
+    'previewReferenceAction', 'downloadWorkspaceFile', 'previewMediaTrigger', 'IconFolderCloseRegular',
+    'formatPreviewSize', 'Failure', 'Button', 'Checkbox', 'KodeIconButton', 'KodeInlineAlert', 'KodeEmptyState',
+    'navigator', 'window', 'kodeT',
+    `${dirSlice}\nreturn ConversationDirectoryPreview`,
+  )
+  const DirPreview = buildDirPreview(
+    ReactMock, h, init => [dirStateIdx < dirStates.length ? dirStates[dirStateIdx++] : init, () => {}], () => {},
+    () => new Promise(() => {}), () => '/api/kode/fs/list', () => {}, () => () => {}, () => {}, () => ({}),
+    mockIcon('folder'), s => `${s} B`, () => null, DshButton, null, CheckedKodeIconButton, prims.KodeInlineAlert, prims.KodeEmptyState,
+    { clipboard: { writeText: async () => {} } }, {}, s => s,
+  )
+  const dirTree = expand(h(DirPreview, { file: { path: '/workspace/sub', sessionId: 's1', host: 'local', trail: ['/workspace'] } }))
+  assert.ok(findAll(dirTree, n => n.type === 'button' && String(n.props?.className).includes('kode-preview-up')).length === 1, 'ConversationDirectoryPreview renders parent KodeIconButton cleanly without React element crash')
+  assert.ok(iconButtonCalls.some(c => c.label === '上一级'), 'CheckedKodeIconButton verified parent button icon is a component function')
 
   // 3. AgyMcpTerminal
   const buildAgy = new Function(
@@ -1415,11 +1465,13 @@ test('Headless Chrome: PR 5 Rightbar light/dark dual theme regression (KodeTag, 
     --dsw-alias-state-error-primary: rgb(180, 35, 24);
     --dsw-font-xxs-12: 400 12px/16px system-ui, sans-serif;
     --dsw-font-xxxs-11: 400 11px/15px system-ui, sans-serif;
+    --kode-l2-surface: rgba(255, 255, 255, 0.52);
     background: var(--dsw-alias-bg-base);
     color: var(--dsw-alias-label-primary);
     font-family: system-ui, sans-serif;
   }
   body[data-ds-dark-theme] {
+    --kode-l2-surface: rgba(16, 20, 32, 0.52);
     --dsw-focus-ring-color: rgb(96, 165, 250);
     --dsw-alias-bg-base: rgb(21, 21, 23);
     --dsw-alias-bg-layer-1: rgb(29, 30, 34);
@@ -1450,8 +1502,11 @@ test('Headless Chrome: PR 5 Rightbar light/dark dual theme regression (KodeTag, 
     <span id="tag-danger" class="kode-ui-tag kode-ui-tag--danger kode-ui-tag--xs">D</span>
     <span id="tag-neutral" class="kode-ui-tag kode-ui-tag--neutral kode-ui-tag--xs">worktree</span>
   </div>
+  <section class="kode-preview kode-dir-preview" style="height:auto">
+    <header id="prev-plain-header" class="kode-preview-header">Directory header</header>
+  </section>
   <section class="kode-preview kode-file-preview kode-preview-tab" style="height:120px">
-    <header class="kode-preview-header kode-preview-glass">
+    <header id="prev-glass-header" class="kode-preview-header kode-preview-glass">
       <div class="kode-preview-actions">
         <a id="prev-link" class="kode-preview-action" href="#">下载原文件</a>
         <button id="prev-js" class="kode-preview-action" type="button" aria-pressed="true">JS 已开启</button>
@@ -1560,5 +1615,33 @@ test('Headless Chrome: PR 5 Rightbar light/dark dual theme regression (KodeTag, 
     const badgeBg = compositeOver(parseColor(res.badgeBg), ground)
     const badgeRatio = contrastRatio(parseColor(res.badgeColor), badgeBg)
     assert.ok(badgeRatio >= 4.5, `${mode} PartnerAuthQueue badge contrast ${badgeRatio.toFixed(2)} must be >= 4.5`)
+  }
+
+  // P2: Both plain .kode-preview-header and .kode-preview-glass fall back to 100% solid under reduced-transparency and high-contrast
+  for (const feature of [
+    { name: 'prefers-reduced-transparency', value: 'reduce' },
+    { name: 'prefers-contrast', value: 'more' },
+  ]) {
+    await send('Emulation.setEmulatedMedia', { features: [feature] })
+    for (const mode of ['light', 'dark']) {
+      await evalJs(mode === 'dark'
+        ? "document.body.setAttribute('data-ds-dark-theme', '')"
+        : "document.body.removeAttribute('data-ds-dark-theme')")
+      const fb = await evalJs(`(() => {
+        const pick = id => {
+          const s = getComputedStyle(document.getElementById(id))
+          return { bg: s.backgroundColor, blur: s.backdropFilter, borderW: s.borderTopWidth }
+        }
+        return { plain: pick('prev-plain-header'), glass: pick('prev-glass-header') }
+      })()`)
+      assert.equal(parseColor(fb.plain.bg).a, 1, `${mode} ${feature.name}: plain .kode-preview-header must be 100% solid (got ${fb.plain.bg})`)
+      assert.equal(fb.plain.blur, 'none', `${mode} ${feature.name}: plain .kode-preview-header blur must be none`)
+      assert.equal(parseColor(fb.glass.bg).a, 1, `${mode} ${feature.name}: .kode-preview-glass must be 100% solid (got ${fb.glass.bg})`)
+      assert.equal(fb.glass.blur, 'none', `${mode} ${feature.name}: .kode-preview-glass blur must be none`)
+      if (feature.name === 'prefers-contrast') {
+        assert.equal(fb.plain.borderW, '1px', `${mode} prefers-contrast: plain .kode-preview-header must keep 1px border`)
+        assert.equal(fb.glass.borderW, '1px', `${mode} prefers-contrast: .kode-preview-glass must keep 1px border`)
+      }
+    }
   }
 })

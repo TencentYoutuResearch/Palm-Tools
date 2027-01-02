@@ -2176,7 +2176,7 @@ function emptySubscribe() {
 function zeroRevision() {
   return 0;
 }
-var isComponent = (comp) => typeof comp === "function" || Boolean(comp) && typeof comp === "object" && ("$typeof" in comp || typeof comp.render === "function");
+var isComponent = (comp) => typeof comp === "function" || Boolean(comp) && typeof comp === "object" && ("$$typeof" in comp || typeof comp.render === "function");
 function createPartnerAuthQueueComponent(React, defaultPrimitives) {
   const h = React.createElement;
   return function PartnerAuthQueue({ controller, sessionId, primitives = defaultPrimitives }) {

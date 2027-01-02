@@ -337,10 +337,10 @@
     const actionBtn = (props, label) => ButtonComp != null
       ? h(ButtonComp, { type: 'button', variant: 'outline', size: 'sm', className: 'kode-preview-action', ...props }, label)
       : h('button', { type: 'button', className: 'kode-preview-action', ...props }, label)
-    const parentGlyph = h('svg', { viewBox: '0 0 16 16', 'aria-hidden': true }, h('path', { d: 'M8 13V3m-4 4 4-4 4 4' }))
+    const PreviewParentIcon = ({ size = 16 }) => h('svg', { width: size, height: size, viewBox: '0 0 16 16', 'aria-hidden': true }, h('path', { d: 'M8 13V3m-4 4 4-4 4 4' }))
     const parentBtn = typeof KodeIconButton === 'function'
       ? h(KodeIconButton, {
-          icon: parentGlyph,
+          icon: PreviewParentIcon,
           label: kodeT('上一级'),
           size: 'sm',
           className: 'kode-preview-up',
@@ -351,7 +351,7 @@
           className: 'kode-preview-up',
           'aria-label': kodeT('上一级'),
           onClick: () => navigate({ ...file, path: parent, trail: trail.slice(0, -1) }),
-        }, parentGlyph)
+        }, h(PreviewParentIcon, null))
     return h('section', { 'aria-label': file.path, className: 'kode-preview kode-dir-preview' },
       h('header', { className: 'kode-preview-header' },
       h('div', { className: 'kode-preview-trail', title: file.path }, listing && !listing.atRoot && parent && parentBtn, ...trail.map((ancestor, index) => h(React.Fragment, { key: ancestor }, h('button', {

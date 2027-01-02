@@ -21,7 +21,8 @@ button[data-kode-kind="video"]{--kode-reference-icon:url("data:image/svg+xml,%3C
 .kode-preview .kode-preview-glass button[aria-pressed=true]{border-color:var(--dsw-alias-border-l2)}
 .kode-preview-glass button[aria-pressed=true]::before{content:"";width:5px;height:5px;margin-inline-end:5px;border-radius:50%;background:var(--dsw-alias-state-business-primary)}
 @media(prefers-reduced-motion:reduce){.kode-preview .kode-preview-glass{transition:none}}
-@media(prefers-reduced-transparency:reduce){.kode-preview .kode-preview-glass{background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));backdrop-filter:none;-webkit-backdrop-filter:none}}
+@media(prefers-reduced-transparency:reduce){.kode-preview-header,.kode-preview .kode-preview-glass{background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));backdrop-filter:none;-webkit-backdrop-filter:none}}
+@media(prefers-contrast:more){.kode-preview-header,.kode-preview .kode-preview-glass{background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));border:1px solid var(--kode-a11y-border,var(--dsw-alias-border-l2));backdrop-filter:none;-webkit-backdrop-filter:none}}
 .kode-preview-trail,.kode-preview-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
 .kode-preview-trail{flex:1 1 160px}
 .kode-preview-actions{margin-inline-start:auto;justify-content:flex-end}

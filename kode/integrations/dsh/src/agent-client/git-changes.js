@@ -18,6 +18,9 @@
       h('path', { d: 'M5.5 4.5 2.5 7.5l3 3' }),
       h('path', { d: 'M3 7.5h6.5a3.5 3.5 0 1 1 0 7H6' }))
   }
+  function GitLoadingIcon({ size = 14 }) {
+    return h(IconLoadingOutlineRegular, { size, className: 'kode-spin', 'aria-hidden': true })
+  }
   function gitDecorationTone(label) {
     if (label === 'HEAD') return 'info'
     if (label.startsWith('tag: ')) return 'warning'
@@ -695,9 +698,7 @@
 
     const plusIcon = typeof IconPlusOutlineRegular !== 'undefined' ? IconPlusOutlineRegular : '+'
     const refreshIcon = loading
-      ? (typeof IconLoadingOutlineRegular !== 'undefined'
-        ? h(IconLoadingOutlineRegular, { size: 14, className: 'kode-spin', 'aria-hidden': true })
-        : '…')
+      ? (typeof IconLoadingOutlineRegular !== 'undefined' ? GitLoadingIcon : '…')
       : (typeof IconRefreshOutlineRegular !== 'undefined' ? IconRefreshOutlineRegular : '↻')
     const viewModeIcon = viewMode === 'tree'
       ? (typeof IconFolderCloseRegular !== 'undefined' ? IconFolderCloseRegular : '树')

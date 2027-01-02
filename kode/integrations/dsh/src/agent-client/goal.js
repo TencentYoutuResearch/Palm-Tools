@@ -83,7 +83,14 @@
     const labels = { active: '进行中', paused: '已暂停', complete: '已完成', blocked: '受阻', usageLimited: '用量受限', budgetLimited: '预算耗尽' }
     const edit = () => { setObjective(goal.objective); setEditing(true); setError('') }
     const stripIconBtn = ({ icon, label, disabled, onClick }) => typeof KodeIconButton === 'function'
-      ? h(KodeIconButton, { icon: h(icon, { size: 14 }), label, size: 'sm', className: 'kode-goal-icon', disabled, onClick })
+      ? h(KodeIconButton, {
+          icon: typeof icon === 'string' ? ({ size = 14 }) => h(icon, { size, 'aria-hidden': true }) : icon,
+          label,
+          size: 'sm',
+          className: 'kode-goal-icon',
+          disabled,
+          onClick,
+        })
       : h('button', { className: 'kode-goal-icon', type: 'button', title: label, 'aria-label': label, disabled, onClick }, h(icon, { size: 14 }))
     return h('div', { className: 'kode-goal-bar', 'data-goal-status': goal?.status, 'aria-label': '会话目标 · ' + (labels[goal?.status] ?? goal?.status ?? '编辑中') },
       h('div', { className: 'kode-goal-panel' },
