@@ -10,6 +10,7 @@ import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
 const stylesSource = readSection('styles.js')
+const uiPrimitivesSource = readSection('ui-primitives.js')
 const statusSource = readFileSync(new URL('../src/agent-client/bot-status.js', import.meta.url), 'utf8')
 const agentClientDir = fileURLToPath(new URL('../src/agent-client/', import.meta.url))
 
@@ -214,7 +215,9 @@ test('inline two-step confirmations replace confirm() in BotSkillsPanel, BotTask
       h, kodeT, ...hooks,
       confirm: throwConfirm,
       Button: 'Button', FastSwitch: 'FastSwitch', Failure: 'Failure', WatchEditor: 'WatchEditor', RunRow: 'RunRow',
+      Input: 'Input', KodeTextarea: 'KodeTextarea', Checkbox: 'Checkbox', KodeSearchInput: 'KodeSearchInput',
       ConnectorIcon: 'ConnectorIcon', IconPlusOutlineRegular: 'IconPlusOutlineRegular',
+      IconSearchOutlineRegular: 'IconSearchOutlineRegular', IconClockOutlineRegular: 'IconClockOutlineRegular',
       watchSpec: d => d, watchDraft: w => w, routineDraft: r => r, watchSummary: () => '每小时',
       useWatches: () => ({
         data: {
@@ -231,9 +234,18 @@ test('inline two-step confirmations replace confirm() in BotSkillsPanel, BotTask
       publishBots() {},
     }
     const slice = source.slice(source.indexOf('  function BotWatches('), source.indexOf('  const CONNECTOR_TYPES ='))
-    vm.runInNewContext(`${slice}\nglobalThis.BotWatches = BotWatches`, scope)
+    vm.runInNewContext(`${uiPrimitivesSource}\n${slice}\nglobalThis.BotWatches = BotWatches`, scope)
     const bot = { id: 'b1', name: 'Alpha', connectors: [{ id: 'c1', watch_id: 'w1', name: 'Webhook A', type: 'webhook' }] }
-    const render = () => { hooks.reset(); return scope.BotWatches({ bot, workspaces: [], ui: () => null }) }
+    const expandFn = node => {
+      if (node == null || typeof node !== 'object') return node
+      if (Array.isArray(node)) return node.map(expandFn)
+      if (typeof node.type === 'function') {
+        const ch = node.children?.length === 1 ? node.children[0] : (node.children?.length ? node.children : undefined)
+        return expandFn(node.type({ ...(node.props ?? {}), ...(ch !== undefined ? { children: ch } : {}) }))
+      }
+      return { ...node, children: (node.children ?? []).map(expandFn) }
+    }
+    const render = () => { hooks.reset(); return expandFn(scope.BotWatches({ bot, workspaces: [], ui: () => null })) }
 
     let tree = render()
     collectNodes(tree, n => n.type === 'Button' && visibleText(n).trim() === '删除')[0].props.onClick()
@@ -256,7 +268,9 @@ test('inline two-step confirmations replace confirm() in BotSkillsPanel, BotTask
       h, kodeT, ...hooks,
       confirm: throwConfirm,
       Button: 'Button', FastSwitch: 'FastSwitch', Failure: 'Failure', ConnectorIcon: 'ConnectorIcon',
+      Input: 'Input', Checkbox: 'Checkbox', KodeTextarea: 'KodeTextarea', KodeSearchInput: 'KodeSearchInput',
       BotConnectorEditor: 'BotConnectorEditor', IconSearchOutlineRegular: 'IconSearchOutlineRegular',
+      IconCloseOutlineRegular: 'IconCloseOutlineRegular',
       WECOM_PHASES: { connected: '已连接' },
       DEFAULT_MCP_APPS: [],
       CONNECTOR_TYPES: [],
@@ -268,17 +282,26 @@ test('inline two-step confirmations replace confirm() in BotSkillsPanel, BotTask
       publishBots() {},
     }
     const slice = source.slice(source.indexOf('  function WeComMembers('), source.indexOf('  // Orca-style multi-column Kanban'))
-    vm.runInNewContext(`${slice}\nglobalThis.WeComMembers = WeComMembers; globalThis.BotConnectorsPanel = BotConnectorsPanel`, scope)
+    vm.runInNewContext(`${uiPrimitivesSource}\n${slice}\nglobalThis.WeComMembers = WeComMembers; globalThis.BotConnectorsPanel = BotConnectorsPanel`, scope)
+    const expandFn = node => {
+      if (node == null || typeof node !== 'object') return node
+      if (Array.isArray(node)) return node.map(expandFn)
+      if (typeof node.type === 'function') {
+        const ch = node.children?.length === 1 ? node.children[0] : (node.children?.length ? node.children : undefined)
+        return expandFn(node.type({ ...(node.props ?? {}), ...(ch !== undefined ? { children: ch } : {}) }))
+      }
+      return { ...node, children: (node.children ?? []).map(expandFn) }
+    }
 
     // 5. WeComMembers remove member
     const memberActions = []
     const conn = { id: 'c-wecom', config: { bot_id: 'bot1', allowed_senders: ['admin', 'member2'] }, wecom: { phase: 'connected', pending: [] } }
-    const renderMembers = () => { hooks.reset(); return scope.WeComMembers({ conn, busy: false, act: async (...args) => { memberActions.push(args); return true } }) }
+    const renderMembers = () => { hooks.reset(); return expandFn(scope.WeComMembers({ conn, busy: false, act: async (...args) => { memberActions.push(args); return true } })) }
     let mTree = renderMembers()
-    collectNodes(mTree, n => n.type === 'button' && n.props?.className === 'kode-bot-release')[0].props.onClick()
+    collectNodes(mTree, n => (n.type === 'button' || n.type === 'Button') && String(n.props?.className ?? '').includes('kode-bot-release'))[0].props.onClick()
     assert.equal(memberActions.length, 0)
     mTree = renderMembers()
-    collectNodes(mTree, n => n.type === 'button' && visibleText(n).trim() === '确认移除')[0].props.onClick()
+    collectNodes(mTree, n => (n.type === 'button' || n.type === 'Button') && visibleText(n).trim() === '确认移除')[0].props.onClick()
     assert.equal(memberActions.length, 1)
     assert.deepEqual(plain(memberActions[0][1]), { action: 'connector_wecom_members', id: 'c-wecom', remove: ['member2'] })
 
@@ -290,7 +313,7 @@ test('inline two-step confirmations replace confirm() in BotSkillsPanel, BotTask
       name: 'Alpha',
       connectors: [{ id: 'c1', name: 'Hook 1', type: 'webhook', enabled: true, webhook_path: '/hook/1', secret: 'secret-1234567890' }],
     }
-    const renderPanel = () => { panelHooks.reset(); return scope.BotConnectorsPanel({ bot, data: { connector_env: {} } }) }
+    const renderPanel = () => { panelHooks.reset(); return expandFn(scope.BotConnectorsPanel({ bot, data: { connector_env: {} } })) }
     let pTree = renderPanel()
     collectNodes(pTree, n => n.type === 'Button' && visibleText(n).trim() === '轮换密钥')[0].props.onClick()
     assert.equal(calls.length, 0)
@@ -317,18 +340,28 @@ test('inline two-step confirmations replace confirm() in BotSkillsPanel, BotTask
       h, kodeT, ...hooks,
       confirm: throwConfirm,
       Button: 'Button', BotAvatar: 'BotAvatar', SelectField: 'SelectField', WorkspaceAccessDetails: 'WorkspaceAccessDetails',
+      Input: 'Input', KodeTextarea: 'KodeTextarea', IconCloseOutlineRegular: 'IconCloseOutlineRegular',
       TASK_STATUS_OPTIONS: [], shortTime: () => '12:00', botsSnapshot: { data: { workspaces: [] } },
     }
     const slice = source.slice(source.indexOf('  function KanbanCard('), source.indexOf('  function BotsKanbanBoard('))
-    vm.runInNewContext(`${slice}\nglobalThis.KanbanCard = KanbanCard`, scope)
+    vm.runInNewContext(`${uiPrimitivesSource}\n${slice}\nglobalThis.KanbanCard = KanbanCard`, scope)
+    const expandFn = node => {
+      if (node == null || typeof node !== 'object') return node
+      if (Array.isArray(node)) return node.map(expandFn)
+      if (typeof node.type === 'function') {
+        const ch = node.children?.length === 1 ? node.children[0] : (node.children?.length ? node.children : undefined)
+        return expandFn(node.type({ ...(node.props ?? {}), ...(ch !== undefined ? { children: ch } : {}) }))
+      }
+      return { ...node, children: (node.children ?? []).map(expandFn) }
+    }
     const item = { kind: 'task', time: 1, task: { id: 'k1', kind: 'task', status: 'in_progress', title: 'Fix modal' } }
-    const render = () => { hooks.reset(); return scope.KanbanCard({ item, bot: { id: 'b1', name: 'Alpha' }, showBot: false, busy: false, onAct: async body => acts.push(body) }) }
+    const render = () => { hooks.reset(); return expandFn(scope.KanbanCard({ item, bot: { id: 'b1', name: 'Alpha' }, showBot: false, busy: false, onAct: async body => acts.push(body) })) }
 
     let tree = render()
-    collectNodes(tree, n => n.type === 'button' && n.props?.className === 'kode-task-remove')[0].props.onClick()
+    collectNodes(tree, n => (n.type === 'button' || n.type === 'Button') && String(n.props?.className ?? '').includes('kode-task-remove'))[0].props.onClick()
     assert.equal(acts.length, 0)
     tree = render()
-    collectNodes(tree, n => n.type === 'button' && visibleText(n).trim() === '确认删除')[0].props.onClick()
+    collectNodes(tree, n => (n.type === 'button' || n.type === 'Button') && visibleText(n).trim() === '确认删除')[0].props.onClick()
     assert.deepEqual(plain(acts), [{ action: 'task_delete', id: 'k1' }])
   }
 

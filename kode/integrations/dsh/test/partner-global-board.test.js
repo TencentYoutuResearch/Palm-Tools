@@ -5,20 +5,21 @@ import vm from 'node:vm'
 import { readFile } from 'node:fs/promises'
 
 const source = new URL('../src/agent-client/', import.meta.url)
-const [board, statusSource, styles] = await Promise.all(
-  ['bot-board.js', 'bot-status.js', 'styles.js'].map(file => readSection(file)),
+const [board, statusSource, styles, uiPrimitivesSource] = await Promise.all(
+  ['bot-board.js', 'bot-status.js', 'styles.js', 'ui-primitives.js'].map(file => readSection(file)),
 )
 const bots = Array.from({ length: 6 }, (_, i) => ({ id: `b${i}`, name: `Partner ${i}` }))
 const task = (bot, status, extra = {}) => ({ id: `${bot}-${status}`, bot, status, kind: 'task', title: `Task for ${bot}`, ...extra })
 const hasClass = name => node => node.props.className?.split(' ').includes(name)
-const flat = node => node && typeof node === 'object'
-  ? [node, ...node.children.flatMap(flat)] : []
+const flat = node => Array.isArray(node)
+  ? node.flatMap(flat)
+  : (node && typeof node === 'object' ? [node, ...(node.children ?? []).flatMap(flat)] : [])
 
 function harness(watchData) {
   const slots = [], chats = [], sessions = []
   let cursor = 0
   const scope = {
-    h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
     kodeT: (key, params) => key.replace(/\{(\w+)\}/g, (_, name) => params[name]),
     useState(initial) {
       const index = cursor++
@@ -31,15 +32,23 @@ function harness(watchData) {
     TASK_STATUS_OPTIONS: [],
     botsSnapshot: { data: null },
     BotAvatar: 'avatar', Button: 'button', SelectField: 'select', Failure: 'failure',
-    IconSearchOutlineRegular: 'search', IconPlusOutlineRegular: 'plus',
+    Input: ({ icon, className, ...rest }) => scope.h('span', { className }, icon, scope.h('input', rest)),
+    KodeTextarea: props => scope.h('textarea', props),
+    KodeSearchInput: ({ value = '', onChange, placeholder, label, className }) => scope.h('span', { className: `kode-search-input${className ? ` ${className}` : ''}` },
+      scope.h('input', { type: 'search', value, placeholder, 'aria-label': label, onChange: event => onChange?.(event.target.value, event) })),
+    IconSearchOutlineRegular: 'search', IconPlusOutlineRegular: 'plus', IconCloseOutlineRegular: 'close',
     WorkspaceAccessDetails: 'workspace-details',
     shortTime: String,
   }
-  vm.runInNewContext([statusSource, board].join('\n'), scope)
+  vm.runInNewContext([uiPrimitivesSource, statusSource, board].join('\n'), scope)
   const expand = node => {
     if (!node || typeof node !== 'object') return node
-    if (typeof node.type === 'function') return expand(node.type(node.props))
-    return { ...node, children: node.children.map(expand) }
+    if (Array.isArray(node)) return node.map(expand)
+    if (typeof node.type === 'function') {
+      const ch = node.children?.length === 1 ? node.children[0] : (node.children?.length ? node.children : undefined)
+      return expand(node.type({ ...(node.props ?? {}), ...(ch !== undefined ? { children: ch } : {}) }))
+    }
+    return { ...node, children: (node.children ?? []).map(expand) }
   }
   return {
     scope, chats, sessions,
@@ -103,7 +112,7 @@ test('avatar and card filters toggle, the chat button is a sibling, and column s
 
 test('search and zero tasks retain the four columns and avatar strip', () => {
   const { render } = harness({ tasks: [task('b0', 'in_progress')] })
-  render().nodes.find(hasClass('kode-kanban-search')).children[1].props.onChange({ target: { value: 'no match' } })
+  render().nodes.find(n => n.type === 'input' && n.props.type === 'search').props.onChange({ target: { value: 'no match' } })
   for (const { nodes } of [render(), harness({ tasks: [] }).render()]) {
     assert.equal(nodes.filter(hasClass('kode-kanban-empty')).length, 4)
     assert.ok(nodes.find(hasClass('kode-partner-board-strip')))

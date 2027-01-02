@@ -16,6 +16,9 @@
   const WATCH_PERMISSIONS = [{ value: 'plan', label: '只读，给出结论' }, { value: 'default', label: '改动前询问' }, { value: 'acceptEdits', label: '可以改文件' }]
   const WATCH_NOTIFY = [{ value: 'attention', label: '需要我处理或失败时通知' }, { value: 'always', label: '每次完成都通知' }, { value: 'never', label: '不通知，只记在动态里' }]
   const RUN_STATUS = { starting: '启动中', running: '进行中', needs_user: '等你处理', completed: '完成', failed: '没完成' }
+  const RUN_STATUS_TONES = { starting: 'info', running: 'info', needs_user: 'warning', completed: 'success', failed: 'danger' }
+  const WATCH_FIELD_LABEL_STYLE = { display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: '6px', minWidth: 0, maxWidth: '100%', marginBottom: '14px', color: 'var(--dsw-alias-label-primary)', fontSize: '13px', lineHeight: '20px' }
+  const WATCH_FIELD_TITLE_STYLE = { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px', lineHeight: '18px', textAlign: 'left' }
   async function watchesCall(body, query = '', signal) {
     const response = await fetchHost(`/api/kode/bots?watches=1${query}`, body ? { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal } : { credentials: 'same-origin', cache: 'no-store', signal }, 'local')
     const value = await parseHostJson(response)
@@ -208,7 +211,11 @@
   }
   function WatchEditor({ draft, workspaces, busy, onChange, onSave, onCancel }) {
     const source = watchSource(draft.topic), set = (key, value) => onChange({ ...draft, [key]: value })
-    const input = (label, key, props = {}) => h('label', { className: 'kode-field' }, h('span', null, label), h(props.rows ? 'textarea' : 'input', { value: draft[key] ?? '', disabled: busy, onChange: event => set(key, event.target.value), ...props }))
+    const input = (label, key, props = {}) => h('label', { className: 'kode-watch-field', style: WATCH_FIELD_LABEL_STYLE },
+      h('span', { style: WATCH_FIELD_TITLE_STYLE }, label),
+      props.rows
+        ? h(KodeTextarea, { value: draft[key] ?? '', disabled: busy, onChange: event => set(key, event.target.value), ...props })
+        : h(Input, { value: draft[key] ?? '', disabled: busy, onChange: event => set(key, event.target.value), ...props }))
     const places = [...(source.scope === 'cwd' ? [{ value: '', label: '任何工作区' }] : []), ...workspaces.map(row => ({ value: row.path, label: `${row.title}（${row.path}）` }))]
     if (draft.where && !places.some(row => row.value === draft.where)) places.push({ value: draft.where, label: draft.where })
     return h('form', { className: 'kode-agent-editor kode-watch-editor', onSubmit: event => { event.preventDefault(); onSave() } },
@@ -217,7 +224,11 @@
       source.custom && input('事件名（插件 id/事件）', 'custom', { required: true, placeholder: 'some.extension/event' }),
       source.schedule && h(SelectField, { label: '什么时候', value: SCHEDULE_PRESETS.some(row => row.value && row.value === draft.cron) ? draft.cron : '', options: SCHEDULE_PRESETS, disabled: busy, onChange: value => set('cron', value || draft.cron) }),
       source.schedule && input('时间（cron：分 时 日 月 周）', 'cron', { required: true, placeholder: '0 9 * * 1-5' }),
-      source.schedule && h('span', { className: 'kode-config-note' }, kodeT('{schedule}。Kode 关着时错过的时间点，重新打开后 12 小时内会补跑一次。', { schedule: cronLabel(draft.cron) })),
+      source.schedule && h(KodeInlineAlert, {
+        tone: 'info',
+        text: kodeT('{schedule}。Kode 关着时错过的时间点，重新打开后 12 小时内会补跑一次。', { schedule: cronLabel(draft.cron) }),
+        style: { marginBottom: '14px' },
+      }),
       source.scope && h(SelectField, { label: source.scope === 'cwd' ? '哪里的会话' : '关注哪个工作区', value: draft.where, options: places, disabled: busy, onChange: value => set('where', value) }),
       source.scope && input('或者填写路径', 'where', { placeholder: '/绝对路径' }),
       source.paths && input('只看这些文件（可选）', 'paths', { placeholder: 'src/**  或  docs/*.md' }),
@@ -229,9 +240,24 @@
       !source.schedule && h('div', { className: 'kode-watch-grid' },
         input('合并多少秒内的事件', 'coalesce_secs', { type: 'number', min: 0, max: 3600 }),
         input('每小时最多运行', 'max_runs_per_hour', { type: 'number', min: 1, max: 60 })),
-      h(SelectField, { label: '运行时的权限（不超过伙伴的上限）', value: draft.permission, options: WATCH_PERMISSIONS, disabled: busy, onChange: value => set('permission', value) }),
+      h('div', { className: 'kode-watch-field', style: WATCH_FIELD_LABEL_STYLE },
+        h('span', { style: WATCH_FIELD_TITLE_STYLE }, '运行时的权限（不超过伙伴的上限）'),
+        h(KodeSegmentedChoice, {
+          size: 'sm',
+          label: '运行时的权限（不超过伙伴的上限）',
+          value: draft.permission,
+          options: WATCH_PERMISSIONS,
+          disabled: busy,
+          onChange: value => set('permission', value),
+        })),
       h(SelectField, { label: '通知', value: draft.notify, options: WATCH_NOTIFY, disabled: busy, onChange: value => set('notify', value) }),
-      h('label', { className: 'kode-avatar-background-toggle' }, h('input', { type: 'checkbox', checked: draft.report_to_main !== false, disabled: busy, onChange: event => set('report_to_main', event.target.checked) }), '完成后把结论发到伙伴的主对话里'),
+      h(Checkbox, {
+        className: 'kode-avatar-background-toggle',
+        checked: draft.report_to_main !== false,
+        disabled: busy,
+        label: '完成后把结论发到伙伴的主对话里',
+        onChange: checked => set('report_to_main', checked),
+      }),
       h('div', { className: 'kode-settings-footer' }, h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: onCancel }, '取消'), h(Button, { type: 'submit', variant: 'primary', disabled: busy || !draft.name.trim() || !draft.do.trim() || (source.schedule && !draft.cron?.trim()) }, '保存')))
   }
   function RunRow({ run, watch, ui }) {
@@ -240,19 +266,20 @@
     const trigger = (run.trigger?.events ?? []).map(event => event.summary).join('\n')
     return h('li', { className: 'kode-run-row', 'data-status': run.status },
       h('button', { type: 'button', className: 'kode-run-head', onClick: () => setOpen(!open) },
-        h('span', { className: 'kode-run-status' }, RUN_STATUS[run.status] ?? run.status),
+        h(KodeTag, { size: 'xs', tone: RUN_STATUS_TONES[run.status] ?? 'neutral', className: 'kode-run-status' }, RUN_STATUS[run.status] ?? run.status),
         h('span', { className: 'kode-run-name' }, watch?.spec.name ?? '已删除的关注'),
-        !run.seen && run.finished && h('span', { className: 'kode-run-new' }, '新'),
+        !run.seen && run.finished && h(KodeTag, { size: 'xs', tone: 'danger' }, '新'),
         h('span', { className: 'kode-secondary' }, when)),
       (open || run.status === 'needs_user') && h('div', { className: 'kode-run-body' },
         trigger && h('p', { className: 'kode-secondary kode-run-trigger' }, trigger),
         run.summary && h('p', { className: 'kode-run-summary' }, run.summary),
-        run.error && h(Failure, { text: run.error })),
-      run.session_uuid && h(Button, { className: 'kode-run-open', onClick: () => void openPeerSession(run.session_uuid) }, '打开会话'))
+        run.error && h(KodeInlineAlert, { tone: 'error', text: run.error })),
+      run.session_uuid && h(Button, { size: 'sm', variant: 'ghost', className: 'kode-run-open', onClick: () => void openPeerSession(run.session_uuid) }, '打开会话'))
   }
   function BotWatches({ bot, workspaces, ui, routines = [], onOpenConnectors }) {
     const { data, error: loadError } = useWatches()
     const [draft, setDraft] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState(''), [confirmDeleteId, setConfirmDeleteId] = useState('')
+    const [statusFilter, setStatusFilter] = useState('all'), [query, setQuery] = useState('')
     const connectorByWatchId = new Map((bot.connectors ?? []).filter(row => row.watch_id).map(row => [row.watch_id, row]))
     const act = async body => {
       setBusy(true); setError('')
@@ -269,66 +296,108 @@
     }
     const unseen = data?.unseen?.[bot.id] ?? 0
     useEffect(() => { if (unseen) void watchAct({ action: 'watch_seen', bot: bot.id }).catch(() => {}) }, [unseen, bot.id])
-    if (!data) return h('div', { className: 'kode-bot-watches' }, h('p', { className: 'kode-secondary' }, '正在读取关注…'), h(Failure, { text: loadError }))
+    if (!data) {
+      return h('div', { className: 'kode-bot-watches' },
+        loadError
+          ? h(KodeInlineAlert, { tone: 'error', text: loadError, standalone: true })
+          : h(KodeEmptyState, { compact: true, loading: true, title: '正在读取关注…' }))
+    }
     const watches = data.watches.filter(row => row.bot === bot.id), runs = data.runs.filter(row => row.bot === bot.id).slice(0, 12)
+    const needle = query.trim().toLowerCase()
+    const visibleWatches = watches.filter(watch => {
+      if (statusFilter === 'enabled' && !watch.enabled) return false
+      if (statusFilter === 'paused' && watch.enabled) return false
+      if (!needle) return true
+      const linked = connectorByWatchId.get(watch.id)
+      const haystack = `${watch.spec?.name ?? ''} ${watchSummary(watch.spec)} ${watch.spec?.do ?? ''} ${linked?.name ?? ''}`.toLowerCase()
+      return haystack.includes(needle)
+    })
     const save = async () => { if (await act({ action: 'watch_upsert', id: draft.id, bot: bot.id, enabled: draft.enabled, spec: watchSpec(draft) })) setDraft(null) }
     return h('div', { className: 'kode-bot-watches' },
       h('h3', { className: 'kode-settings-group-title' }, '关注与定时'),
-      h('p', { className: 'kode-secondary' }, '到点或发生这些事时，伙伴会自己开一个会话去处理，结论发到它的主对话，也记在下面的动态里。'),
+      (watches.length > 0 || draft) && h('p', { className: 'kode-secondary' }, '到点或发生这些事时，伙伴会自己开一个会话去处理，结论发到它的主对话，也记在下面的动态里。'),
       routines.length > 0 && !draft && h('div', { className: 'kode-bot-routine-picks' },
         h('span', { className: 'kode-secondary' }, '常用节奏：'),
-        ...routines.map(routine => h('button', { key: routine.id, type: 'button', className: 'kode-banner-chip', title: `${routine.when} · ${routine.summary}`, disabled: busy, onClick: () => setDraft(routineDraft(routine)) }, routine.name))),
-      watches.length ? h('ul', { className: 'kode-watch-list' }, ...watches.map(watch => {
-        const linkedConnector = connectorByWatchId.get(watch.id)
-        const fromConnector = Boolean(linkedConnector)
-        return draft?.id === watch.id
-          ? h('li', { key: watch.id }, h(WatchEditor, { draft, workspaces, busy, onChange: setDraft, onSave: save, onCancel: () => setDraft(null) }))
-          : h('li', { key: watch.id, className: `kode-watch-row${confirmDeleteId === watch.id ? ' is-confirming' : ''}`, 'data-enabled': watch.enabled },
-            h(FastSwitch, {
-              checked: watch.enabled,
-              disabled: busy,
-              label: watch.enabled ? '暂停' : '启用',
-              onChange: enabled => void (linkedConnector
-                ? connectorAct({ action: 'connector_toggle', id: linkedConnector.id, enabled })
-                : act({ action: 'watch_toggle', id: watch.id, enabled })),
-            }),
-            h('div', { className: 'kode-watch-text' },
-              h('span', { className: 'kode-agent-name kode-watch-name-row' },
-                fromConnector && typeof ConnectorIcon === 'function' && h(ConnectorIcon, { type: linkedConnector.type, appId: linkedConnector.config?.app_id, size: 18, compact: true }),
-                watch.spec.name,
-                fromConnector && h('span', { className: 'kode-agent-tag' }, '连接器自动绑定')),
-              h('span', { className: 'kode-secondary' }, watchSummary(watch.spec))),
-            h(Button, { disabled: busy, onClick: () => void act({ action: 'watch_run', id: watch.id }) }, '运行一次'),
-            fromConnector && onOpenConnectors
-              ? h(Button, { disabled: busy || !!draft, onClick: onOpenConnectors }, '去连接器配置')
-              : h(Button, { disabled: busy || !!draft, onClick: () => setDraft(watchDraft(watch)) }, '编辑'),
-            confirmDeleteId !== watch.id && h(Button, {
-              disabled: busy,
-              onClick: () => setConfirmDeleteId(watch.id),
-            }, '删除'),
-            confirmDeleteId === watch.id && h('div', { className: 'kode-wt-confirm-bar kode-watch-confirm-bar', role: 'group', 'aria-label': fromConnector ? kodeT('删除此关注会同时移除连接器「{name}」，确定删除？', { name: linkedConnector.name }) : kodeT('删除关注「{name}」？已有的动态会保留。', { name: watch.spec.name }) },
-              h('span', { className: 'kode-wt-confirm-text' },
-                fromConnector
-                  ? kodeT('删除此关注会同时移除连接器「{name}」，确定删除？', { name: linkedConnector.name })
-                  : kodeT('删除关注「{name}」？已有的动态会保留。', { name: watch.spec.name })),
-              h('div', { className: 'kode-wt-confirm-actions' },
-                h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => setConfirmDeleteId('') }, '取消'),
-                h(Button, {
-                  size: 'sm',
-                  variant: 'primary',
-                  className: 'kode-delete',
+        ...routines.map(routine => h(Button, { key: routine.id, type: 'button', size: 'sm', variant: 'outline', title: `${routine.when} · ${routine.summary}`, disabled: busy, onClick: () => setDraft(routineDraft(routine)) }, routine.name))),
+      watches.length > 0 && !draft && h('div', {
+        className: 'kode-watch-toolbar',
+        style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', margin: '8px 0' },
+      },
+        h(KodeSegmentedChoice, {
+          size: 'sm',
+          label: '状态',
+          value: statusFilter,
+          options: [{ value: 'all', label: '全部' }, { value: 'enabled', label: '已启用' }, { value: 'paused', label: '已暂停' }],
+          onChange: setStatusFilter,
+        }),
+        h('span', { style: { flex: '0 1 220px', minWidth: '160px', display: 'inline-flex' } },
+          h(KodeSearchInput, { size: 'sm', label: '搜索', placeholder: '搜索', value: query, onChange: setQuery }))),
+      watches.length > 0
+        ? (visibleWatches.length > 0
+          ? h('ul', { className: 'kode-watch-list' }, ...visibleWatches.map(watch => {
+            const linkedConnector = connectorByWatchId.get(watch.id)
+            const fromConnector = Boolean(linkedConnector)
+            return draft?.id === watch.id
+              ? h('li', { key: watch.id }, h(WatchEditor, { draft, workspaces, busy, onChange: setDraft, onSave: save, onCancel: () => setDraft(null) }))
+              : h('li', { key: watch.id, className: `kode-watch-row${confirmDeleteId === watch.id ? ' is-confirming' : ''}`, 'data-enabled': watch.enabled },
+                h(FastSwitch, {
+                  checked: watch.enabled,
                   disabled: busy,
-                  onClick: () => {
+                  label: watch.enabled ? '暂停' : '启用',
+                  onChange: enabled => void (linkedConnector
+                    ? connectorAct({ action: 'connector_toggle', id: linkedConnector.id, enabled })
+                    : act({ action: 'watch_toggle', id: watch.id, enabled })),
+                }),
+                h('div', { className: 'kode-watch-text' },
+                  h('span', { className: 'kode-agent-name kode-watch-name-row' },
+                    fromConnector && typeof ConnectorIcon === 'function' && h(ConnectorIcon, { type: linkedConnector.type, appId: linkedConnector.config?.app_id, size: 18, compact: true }),
+                    watch.spec.name,
+                    !watch.enabled && h(KodeTag, { size: 'xs', tone: 'neutral' }, '已暂停'),
+                    fromConnector && h(KodeTag, { size: 'xs', tone: 'info' }, '连接器自动绑定')),
+                  h('span', { className: 'kode-secondary' }, watchSummary(watch.spec))),
+                h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void act({ action: 'watch_run', id: watch.id }) }, '运行一次'),
+                fromConnector && onOpenConnectors
+                  ? h(Button, { size: 'sm', variant: 'ghost', disabled: busy || !!draft, onClick: onOpenConnectors }, '去连接器配置')
+                  : h(Button, { size: 'sm', variant: 'ghost', disabled: busy || !!draft, onClick: () => setDraft(watchDraft(watch)) }, '编辑'),
+                confirmDeleteId !== watch.id && h(Button, {
+                  size: 'sm',
+                  variant: 'ghost',
+                  disabled: busy,
+                  onClick: () => setConfirmDeleteId(watch.id),
+                }, '删除'),
+                confirmDeleteId === watch.id && h(KodeInlineConfirm, {
+                  className: 'kode-watch-confirm-bar',
+                  danger: true,
+                  label: fromConnector
+                    ? kodeT('删除此关注会同时移除连接器「{name}」，确定删除？', { name: linkedConnector.name })
+                    : kodeT('删除关注「{name}」？已有的动态会保留。', { name: watch.spec.name }),
+                  confirmText: kodeT('确认删除'),
+                  busy,
+                  onCancel: () => setConfirmDeleteId(''),
+                  onConfirm: () => {
                     setConfirmDeleteId('')
                     void (linkedConnector
                       ? connectorAct({ action: 'connector_delete', id: linkedConnector.id })
                       : act({ action: 'watch_delete', id: watch.id }))
                   },
-                }, '确认删除'))))
-      })) : null,
+                }))
+          }))
+          : h(KodeEmptyState, {
+            compact: true,
+            icon: typeof IconSearchOutlineRegular !== 'undefined' ? IconSearchOutlineRegular : null,
+            title: '关注与定时',
+            action: h(Button, { size: 'sm', variant: 'outline', onClick: () => { setQuery(''); setStatusFilter('all') } }, '清除'),
+          }))
+        : (!draft && h(KodeEmptyState, {
+          compact: true,
+          icon: typeof IconClockOutlineRegular !== 'undefined' ? IconClockOutlineRegular : null,
+          title: '关注与定时',
+          description: '到点或发生这些事时，伙伴会自己开一个会话去处理，结论发到它的主对话，也记在下面的动态里。',
+          action: h(Button, { variant: 'outline', disabled: busy, onClick: () => setDraft(watchDraft(null)) }, h(IconPlusOutlineRegular, { size: 16 }), '添加关注'),
+        })),
       draft && !draft.id ? h(WatchEditor, { draft, workspaces, busy, onChange: setDraft, onSave: save, onCancel: () => setDraft(null) })
-        : h(Button, { variant: 'outline', className: 'kode-agent-add', disabled: busy || !!draft, onClick: () => setDraft(watchDraft(null)) }, h(IconPlusOutlineRegular, { size: 16 }), '添加关注'),
-      h(Failure, { text: error }),
+        : (watches.length > 0 && h(Button, { variant: 'outline', className: 'kode-agent-add', disabled: busy || !!draft, onClick: () => setDraft(watchDraft(null)) }, h(IconPlusOutlineRegular, { size: 16 }), '添加关注')),
+      h(KodeInlineAlert, { tone: 'error', text: error }),
       runs.length > 0 && h('h3', { className: 'kode-settings-group-title' }, '动态'),
       runs.length > 0 && h('ul', { className: 'kode-run-list' }, ...runs.map(run => h(RunRow, { key: run.id, run, ui, watch: data.watches.find(row => row.id === run.watch_id) }))))
   }

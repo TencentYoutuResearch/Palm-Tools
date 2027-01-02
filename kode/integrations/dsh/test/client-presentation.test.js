@@ -4783,6 +4783,7 @@ test('associated workspace picker preserves saved paths and supports removing th
   const nextFunction = source.indexOf('  function BotsKanbanBoard(', startCard)
   const KanbanCard = vm.runInNewContext(source.slice(startCard, nextFunction) + '\nKanbanCard', {
     h, useState: value => [value], kodeT: value => value, shortTime: () => '', Button: 'button',
+    Input: 'input', KodeTextarea: 'textarea', KodeTag: 'span', KodeIconButton: 'button', KodeInlineConfirm: 'div',
     WorkspaceAccessDetails, botsSnapshot: { data: { workspaces: options.catalog } },
   })
   const actions = []
@@ -4803,13 +4804,31 @@ test('an approved plan is done-column history without approval controls, and pen
   const useState = initial => { const index = hook++; if (!states.has(index)) states.set(index, initial); return [states.get(index), value => states.set(index, value)] }
   const reset = () => { states.clear(); hook = 0 }
   // Each render restarts the hook sequence while keeping component state, as React does.
-  const render = (Component, props) => { hook = 0; return Component(props) }
+  const render = (Component, props) => {
+    hook = 0
+    const expandLocal = node => {
+      if (!node || typeof node !== 'object') return node
+      if (Array.isArray(node)) return node.map(expandLocal)
+      if (node.tag === scope.KodeIconButton || node.tag === scope.KodeInlineConfirm) {
+        const ch = node.children?.length === 1 ? node.children[0] : (node.children?.length ? node.children : undefined)
+        return expandLocal(node.tag({ ...(node.props ?? {}), ...(ch !== undefined ? { children: ch } : {}) }))
+      }
+      return { ...node, children: (node.children ?? []).map(expandLocal) }
+    }
+    return expandLocal(Component(props))
+  }
   const startCard = source.indexOf('  function KanbanCard(')
   const nextFunction = source.indexOf('  function BotsKanbanBoard(', startCard)
   const actions = []
   const onAct = action => actions.push(action)
   const scope = {
     h, useState, kodeT: value => value, shortTime: () => '', Button: 'button',
+    Input: 'input', KodeTextarea: 'textarea', KodeTag: 'span',
+    KodeIconButton: ({ label, className, disabled, onClick }) => h('button', { type: 'button', className, 'aria-label': label, disabled, onClick }),
+    KodeInlineConfirm: ({ label, confirmText, busy, onCancel, onConfirm }) => h('div', { role: 'group', 'aria-label': label },
+      h('button', { type: 'button', disabled: busy, onClick: onCancel }, '取消'),
+      h('button', { type: 'button', disabled: busy, onClick: onConfirm }, confirmText)),
+    KodeSearchInput: 'search', KodeFilterChips: 'chips', KodeEmptyState: 'empty', KodeInlineAlert: 'alert', KodeBanner: 'banner',
     WorkspaceAccessDetails: 'WorkspaceAccessDetails', botsSnapshot: { data: { workspaces: [] } },
   }
   const KanbanCard = vm.runInNewContext(source.slice(startCard, nextFunction) + '\nKanbanCard', scope)
@@ -4867,6 +4886,7 @@ test('pending plan cards keep generic detail priority and honor explicit decisio
   const nextFunction = source.indexOf('  function BotsKanbanBoard(', startCard)
   const KanbanCard = vm.runInNewContext(source.slice(startCard, nextFunction) + '\nKanbanCard', {
     h, useState: value => [value, () => {}], kodeT: value => value, shortTime: () => '', Button: 'button',
+    Input: 'input', KodeTextarea: 'textarea', KodeTag: 'span', KodeIconButton: 'button', KodeInlineConfirm: 'div',
     WorkspaceAccessDetails: 'WorkspaceAccessDetails', botsSnapshot: { data: { workspaces: [] } },
   })
   const render = task => KanbanCard({
