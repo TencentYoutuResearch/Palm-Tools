@@ -2,10 +2,26 @@
   // (`kodeDshPrimitives`: Tag, SegmentedControl, Pill, Button, Tooltip, Icon*).
   // All new primitive classes use the collision-free `.kode-ui-*` prefix so legacy
   // `.kode-inline-alert*` / `.kode-inline-confirm*` styles remain 100% untouched.
-  const isRealDshComponent = comp => (
-    typeof comp === 'function'
-    || (Boolean(comp) && typeof comp === 'object' && ('$$typeof' in comp || typeof comp.render === 'function'))
-  )
+  const isRealDshComponent = comp => {
+    if (typeof comp === 'function') return true
+    if (!comp || typeof comp !== 'object' || Array.isArray(comp)) return false
+    if (typeof React === 'object' && React !== null && typeof React.isValidElement === 'function' && React.isValidElement(comp)) {
+      return false
+    }
+    const tag = comp.$$typeof
+    if (
+      tag === Symbol.for('react.element')
+      || tag === Symbol.for('react.transitional.element')
+      || tag === Symbol.for('react.portal')
+      || tag === Symbol.for('react.fragment')
+    ) {
+      return false
+    }
+    if (tag === Symbol.for('react.forward_ref')) return typeof comp.render === 'function'
+    if (tag === Symbol.for('react.memo')) return isRealDshComponent(comp.type)
+    if (tag === Symbol.for('react.lazy')) return true
+    return tag === undefined && typeof comp.render === 'function'
+  }
   const resolveDshPrimitive = (name, direct) => {
     if (typeof kodeDshPrimitives === 'object' && kodeDshPrimitives && kodeDshPrimitives[name] != null) {
       return kodeDshPrimitives[name]
@@ -26,7 +42,13 @@
     return out.join(' ')
   }
   const renderIconNode = (icon, size) => {
-    if (icon == null || icon === false) return null
+    if (icon == null || typeof icon === 'boolean') return null
+    if (
+      (typeof React === 'object' && React !== null && typeof React.isValidElement === 'function' && React.isValidElement(icon))
+      || (typeof icon === 'object' && (icon.$$typeof === Symbol.for('react.element') || icon.$$typeof === Symbol.for('react.transitional.element')))
+    ) {
+      return icon
+    }
     if (isRealDshComponent(icon)) return h(icon, { size, 'aria-hidden': true })
     return icon
   }
