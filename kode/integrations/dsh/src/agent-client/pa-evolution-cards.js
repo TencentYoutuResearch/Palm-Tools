@@ -408,14 +408,14 @@
     flex-wrap: wrap;
     font-size: 12px;
   }
-  .kode-pa-tweak-seg {
+  .kode-pa-tweak-seg:not([role="tablist"]) {
     display: inline-flex;
     padding: 2px;
     gap: 2px;
     border-radius: 8px;
     background: var(--kode-pa-seg-track);
   }
-  .kode-pa-tweak-seg button {
+  .kode-pa-tweak-seg:not([role="tablist"]) button {
     border: 0;
     background: transparent;
     padding: 3px 9px;
@@ -425,11 +425,14 @@
     color: var(--pa-ink-2);
     cursor: pointer;
   }
-  .kode-pa-tweak-seg button.is-active {
+  .kode-pa-tweak-seg:not([role="tablist"]) button.is-active {
     background: var(--kode-pa-seg-thumb);
     color: var(--pa-ink);
     box-shadow: var(--kode-pa-seg-thumb-shadow);
     font-weight: 640;
+  }
+  .kode-pa-tweak-seg[role="tablist"] {
+    background: var(--kode-pa-seg-track);
   }
 
   .kode-pa-trial-strip {
@@ -829,7 +832,7 @@
   }
   .kode-pa-dot-mini.is-off { background: var(--pa-muted); opacity: 0.55; }
 
-  .kode-pa-segmented {
+  .kode-pa-segmented:not([role="tablist"]) {
     display: inline-flex;
     align-items: center;
     padding: 2.5px;
@@ -838,7 +841,7 @@
     background: var(--kode-pa-seg-track);
     border: 0.5px solid var(--kode-pa-glass-divider);
   }
-  .kode-pa-segmented button {
+  .kode-pa-segmented:not([role="tablist"]) button {
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -854,12 +857,16 @@
     cursor: pointer;
     transition: all 140ms ease;
   }
-  .kode-pa-segmented button:hover { color: var(--pa-ink); }
-  .kode-pa-segmented button.is-active {
+  .kode-pa-segmented:not([role="tablist"]) button:hover { color: var(--pa-ink); }
+  .kode-pa-segmented:not([role="tablist"]) button.is-active {
     background: var(--kode-pa-seg-thumb);
     color: var(--pa-ink);
     font-weight: 620;
     box-shadow: var(--kode-pa-seg-thumb-shadow);
+  }
+  .kode-pa-segmented[role="tablist"] {
+    background: var(--kode-pa-seg-track);
+    border: 0.5px solid var(--kode-pa-glass-divider);
   }
 
   .kode-pa-fleet-group {
@@ -1566,7 +1573,6 @@
             typeof KodeSegmentedChoice === 'function'
               ? h(KodeSegmentedChoice, {
                 label: kodeT('推理强度'),
-                size: 'sm',
                 className: 'kode-pa-tweak-seg',
                 value: effortDraft,
                 options: ['low', 'medium', 'high'].map(opt => ({ value: opt, label: opt })),

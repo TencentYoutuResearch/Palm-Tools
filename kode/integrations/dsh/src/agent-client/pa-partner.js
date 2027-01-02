@@ -345,7 +345,6 @@
         typeof KodeSegmentedChoice === 'function'
           ? h(KodeSegmentedChoice, {
             label: kodeT('伙伴看板'),
-            size: 'sm',
             className: 'kode-pa-segmented',
             value: status,
             options: statusOptions.map(([value, label]) => ({ value, label })),

@@ -296,6 +296,10 @@
   .kode-pa-page :is(.kode-ui-banner, .kode-ui-alert, .kode-ui-confirm, .kode-ui-empty) {
     box-sizing: border-box;
   }
+  /* Preserve upstream SegmentedControl 4px track padding even under --sm so .indicator aligns 1:1 with [role="tab"]. */
+  .kode-pa-page .kode-ui-segmented.kode-ui-segmented--sm[role="tablist"] {
+    padding: 4px;
+  }
   .kode-pa-page .kode-pa-notice.kode-ui-alert {
     padding: 8px 13px;
     border-radius: 10px;

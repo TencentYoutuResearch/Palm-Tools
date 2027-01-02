@@ -7,9 +7,10 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { inflateSync } from 'node:zlib'
 import * as headlessChrome from './headless-chrome.js'
 import { readSection } from '../scripts/client-section.js'
 import { createPartnerTopbarLayout } from '../src/partner-topbar-layout.js'
@@ -58,6 +59,124 @@ function parseAlpha(color) {
   return 1
 }
 
+function loadUpstreamSegmentedCss() {
+  const upstreamUrl = new URL('../node_modules/@deepseek-ai/dsh-client-ui-primitives/src/client/SegmentedControl.module.css', import.meta.url)
+  if (existsSync(upstreamUrl)) return readFileSync(upstreamUrl, 'utf8')
+  return `.control{position:relative;display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:4px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-interactive-bg-hover)}
+.indicator{position:absolute;top:4px;left:4px;width:calc((100% - 8px - 2px * (var(--dsh-segment-count) - 1)) / var(--dsh-segment-count));height:calc(100% - 8px);border:0;border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-soft);transform:translateX(calc(var(--dsh-segment-index) * (100% + 2px)));transition:transform 160ms ease;pointer-events:none}
+.tab{box-sizing:border-box;position:relative;z-index:1;height:28px;padding:0 16px;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;line-height:20px;font-weight:500;white-space:nowrap;cursor:pointer}
+.tab[aria-selected='true']{color:var(--dsw-alias-label-primary)}`
+}
+
+function paethPredictor(a, b, c) {
+  const p = a + b - c
+  const pa = Math.abs(p - a)
+  const pb = Math.abs(p - b)
+  const pc = Math.abs(p - c)
+  if (pa <= pb && pa <= pc) return a
+  if (pb <= pc) return b
+  return c
+}
+
+function decodePng(buf) {
+  assert.equal(buf.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', 'valid PNG signature')
+  let width = 0
+  let height = 0
+  let bitDepth = 0
+  let colorType = 0
+  const idat = []
+  let offset = 8
+  while (offset < buf.length) {
+    const length = buf.readUInt32BE(offset)
+    const type = buf.subarray(offset + 4, offset + 8).toString('ascii')
+    const data = buf.subarray(offset + 8, offset + 8 + length)
+    offset += 12 + length
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0)
+      height = data.readUInt32BE(4)
+      bitDepth = data[8]
+      colorType = data[9]
+    } else if (type === 'IDAT') {
+      idat.push(data)
+    } else if (type === 'IEND') {
+      break
+    }
+  }
+  assert.equal(bitDepth, 8, '8-bit PNG')
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 0
+  assert.ok(bpp === 3 || bpp === 4, `RGB/RGBA PNG (colorType=${colorType})`)
+  const raw = inflateSync(Buffer.concat(idat))
+  const stride = width * bpp
+  const pixels = new Uint8Array(width * height * bpp)
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)]
+    const rowStart = y * (stride + 1) + 1
+    const outStart = y * stride
+    for (let i = 0; i < stride; i++) {
+      const x = raw[rowStart + i]
+      const a = i >= bpp ? pixels[outStart + i - bpp] : 0
+      const b = y > 0 ? pixels[outStart - stride + i] : 0
+      const c = (y > 0 && i >= bpp) ? pixels[outStart - stride + i - bpp] : 0
+      let v = x
+      if (filter === 1) v = (x + a) & 0xff
+      else if (filter === 2) v = (x + b) & 0xff
+      else if (filter === 3) v = (x + ((a + b) >> 1)) & 0xff
+      else if (filter === 4) v = (x + paethPredictor(a, b, c)) & 0xff
+      pixels[outStart + i] = v
+    }
+  }
+  return { width, height, bpp, pixels }
+}
+
+function relativeLuminance(r, g, b) {
+  const lin = c => {
+    const s = c / 255
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+  }
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+}
+
+function contrastRatio(l1, l2) {
+  const hi = Math.max(l1, l2)
+  const lo = Math.min(l1, l2)
+  return (hi + 0.05) / (lo + 0.05)
+}
+
+function samplePngBox(png, rect, dpr = 2, insetCss = 2) {
+  const inset = Math.round(insetCss * dpr)
+  const x0 = Math.max(0, Math.min(png.width - 1, Math.round(rect.left * dpr) + inset))
+  const y0 = Math.max(0, Math.min(png.height - 1, Math.round(rect.top * dpr) + inset))
+  const x1 = Math.max(x0 + 1, Math.min(png.width - 1, Math.round(rect.right * dpr) - inset))
+  const y1 = Math.max(y0 + 1, Math.min(png.height - 1, Math.round(rect.bottom * dpr) - inset))
+  const lums = []
+  const buckets = Array.from({ length: 32 }, () => [])
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const idx = (y * png.width + x) * png.bpp
+      const l = relativeLuminance(png.pixels[idx], png.pixels[idx + 1], png.pixels[idx + 2])
+      lums.push(l)
+      const b = Math.min(31, Math.max(0, Math.floor(l * 32)))
+      buckets[b].push(l)
+    }
+  }
+  let modeBucket = buckets[0]
+  for (const b of buckets) {
+    if (b.length > modeBucket.length) modeBucket = b
+  }
+  modeBucket.sort((a, b) => a - b)
+  const bgLum = modeBucket[Math.floor(modeBucket.length / 2)]
+  const bgCoverage = modeBucket.length / Math.max(1, lums.length)
+  const deltas = lums.map(l => ({ d: Math.abs(l - bgLum), l })).sort((a, b) => a.d - b.d)
+  // Pick 99th percentile contrast stroke pixel (resilient to 1px anti-alias artifacts, captures crisp glyph strokes).
+  const fgSample = deltas[Math.min(deltas.length - 1, Math.floor(deltas.length * 0.99))]
+  return {
+    bgLum: +bgLum.toFixed(4),
+    fgLum: +fgSample.l.toFixed(4),
+    contrast: +contrastRatio(bgLum, fgSample.l).toFixed(2),
+    bgCoverage: +bgCoverage.toFixed(3),
+  }
+}
+
 test('static contract: PA topbar removes inline 30x30/rgba overrides, aligns PR #495/#498 CSS rules, and adopts shared UI primitives', () => {
   // 1. Topbar parity in pa-partner.js, pa-privacy.js, pa-cockpit.js, pa-styles.js
   assert.doesNotMatch(paPartnerSource, /width:\s*30,\s*height:\s*30/, 'PaSessionTransportAdapter removes hardcoded 30x30 inline style so @container tiers shrink cleanly')
@@ -95,6 +214,9 @@ test('static contract: PA topbar removes inline 30x30/rgba overrides, aligns PR 
   assert.match(paQuoteSource, /\bKodeIconButton\b/, 'pa-quote.js adopts KodeIconButton')
   assert.match(paCollabSource, /\bKodeTag\b/, 'pa-collaboration.js adopts KodeTag')
   assert.match(paEvolutionSource, /@media \(prefers-contrast: more\)/, 'pa-evolution-cards.js enforces prefers-contrast solid fallbacks')
+  assert.match(paEvolutionSource, /\.kode-pa-segmented:not\(\[role="tablist"\]\)/, 'scopes legacy flex rules away from upstream SegmentedControl [role="tablist"]')
+  assert.match(paEvolutionSource, /\.kode-pa-tweak-seg:not\(\[role="tablist"\]\)/, 'scopes legacy tweak flex rules away from upstream SegmentedControl [role="tablist"]')
+  assert.doesNotMatch(paEvolutionSource, /\.kode-pa-(?:segmented|tweak-seg)\[role="tablist"\]\s*\{[^}]*(?:display:|padding:|gap:)/, 'does not override upstream SegmentedControl grid/padding/gap geometry')
 
   // 3. Respect ratchet maxLines for pa-cockpit.js
   const cockpitLines = paCockpitSource.split('\n').length - Number(paCockpitSource.endsWith('\n'))
@@ -107,6 +229,7 @@ test('headless Chrome: PA topbar narrow-rightbar matrix, Option B glass, a11y fa
   assert.ok(syncFnStart >= 0 && syncFnEnd > syncFnStart)
   const syncFnSource = agentClientEntry.slice(syncFnStart, syncFnEnd)
 
+  const upstreamSegCss = loadUpstreamSegmentedCss()
   const baseStylesCss = extractTemplateLiteral(stylesSource, '.kode-ui-tag{')
   const paCss = extractTemplateLiteral(paStylesSource, '--pa-canvas: var(--dsw-alias-bg-base')
   const evoCss = extractTemplateLiteral(paEvolutionSource, '--kode-pa-glass-card:')
@@ -142,6 +265,10 @@ test('headless Chrome: PA topbar narrow-rightbar matrix, Option B glass, a11y fa
     --dsw-alias-state-error-primary: #dc2626;
     --dsw-alias-state-success-primary: #16a34a;
     --dsw-alias-appearance-selected-border: #334155;
+    --dsw-alias-interactive-bg-hover: rgba(15, 23, 42, 0.06);
+    --dsw-elevation-soft: 0 1px 3px rgba(15, 23, 42, 0.12), 0 0 0 0.5px rgba(15, 23, 42, 0.06);
+    --dsw-focus-ring-width: 2px;
+    --dsw-focus-ring-color: #2563eb;
     --dsw-radius-xs: 4px;
     --dsw-radius-sm: 6px;
     --dsw-radius-md: 10px;
@@ -167,6 +294,9 @@ test('headless Chrome: PA topbar narrow-rightbar matrix, Option B glass, a11y fa
     --dsw-alias-border-l4: rgba(255, 255, 255, 0.20);
     --dsw-alias-state-business-primary: #60a5fa;
     --dsw-alias-appearance-selected-border: #cbd5e1;
+    --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.08);
+    --dsw-elevation-soft: 0 2px 8px rgba(0, 0, 0, 0.34), 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+    --dsw-focus-ring-color: #60a5fa;
     --kode-glass-blurred-poster: linear-gradient(135deg, #1d4ed8 0%, #4338ca 52%, #6d28d9 100%);
   }
   #root, [data-slot="root"] { width: 100%; height: 100%; overflow: hidden; }
@@ -194,7 +324,9 @@ test('headless Chrome: PA topbar narrow-rightbar matrix, Option B glass, a11y fa
   .mock-scene { background: linear-gradient(135deg, #c7d2fe 0%, #ddd6fe 50%, #fbcfe8 100%); }
   body[data-ds-dark-theme] .mock-scene { background: linear-gradient(135deg, #1e3a8a 0%, #4338ca 50%, #581c87 100%); }
   .mock-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; }
-  .mock-btn.is-primary { background: var(--dsw-alias-state-business-primary); color: #ffffff; border-color: transparent; }
+  .mock-btn.is-primary { background: #1d4ed8; color: #ffffff; border-color: transparent; }
+  body[data-ds-dark-theme] .mock-btn.is-primary { background: #2563eb; color: #ffffff; border-color: transparent; }
+  ${upstreamSegCss}
   ${baseStylesCss}
   ${paCss}
   ${evoCss}
@@ -258,7 +390,7 @@ test('headless Chrome: PA topbar narrow-rightbar matrix, Option B glass, a11y fa
                       <span class="kode-bot-wb-avatar"><span class="kode-pa-avatar-orb" style="width:36px;height:36px;border-radius:10px">✦</span></span>
                       <div class="kode-bot-brand-meta">
                         <div class="kode-bot-brand-title">
-                          <h2>Kira</h2>
+                          <h2 id="pa-brand-heading">Kira</h2>
                           <span class="kode-ui-tag kode-ui-tag--kind kode-ui-tag--xs" data-tone="outline">PA 替身</span>
                           <span class="kode-ui-tag kode-ui-tag--info kode-ui-tag--xs" data-tone="info">主动托管</span>
                         </div>
@@ -287,7 +419,7 @@ test('headless Chrome: PA topbar narrow-rightbar matrix, Option B glass, a11y fa
                       <div id="pa-lock-banner" class="kode-ui-banner kode-ui-banner--info kode-pa-lock-banner" data-tone="info" data-pa-lock-banner="1" role="status">
                         <div class="kode-ui-banner-body">
                           <div class="kode-ui-banner-copy">
-                            <strong class="kode-ui-banner-title">底层文件直写已封锁 · SOP / DoD 处于受保护只读状态</strong>
+                            <strong id="pa-lock-title" class="kode-ui-banner-title">底层文件直写已封锁 · SOP / DoD 处于受保护只读状态</strong>
                             <p class="kode-ui-banner-desc">AGENT.md 与 SOP.md 已启用 0444 只读锁；所有变更必须经进化提案留痕并受 7 天试用保护。</p>
                           </div>
                         </div>
@@ -301,10 +433,13 @@ test('headless Chrome: PA topbar narrow-rightbar matrix, Option B glass, a11y fa
                           <button type="button" class="kode-ui-filter-chip kode-ui-filter-chip--active" aria-pressed="true"><span class="kode-ui-filter-chip-label">全部设备 (2)</span></button>
                           <button type="button" class="kode-ui-filter-chip" aria-pressed="false"><span class="kode-ui-filter-chip-label"><span class="kode-pa-dot-mini"></span> Mac Studio</span></button>
                         </div>
-                        <div class="kode-ui-segmented kode-ui-segmented--sm kode-pa-segmented" role="radiogroup" aria-label="伙伴看板">
-                          <button type="button" role="radio" aria-checked="true" class="is-active">全部</button>
-                          <button type="button" role="radio" aria-checked="false">进行中</button>
-                          <button type="button" role="radio" aria-checked="false">待命</button>
+                        <div class="kode-ui-segmented-wrap" data-size="md">
+                          <div id="pa-board-seg" role="tablist" aria-label="伙伴看板" class="control kode-ui-segmented kode-ui-segmented--md kode-pa-segmented" style="--dsh-segment-count: 3; --dsh-segment-index: 0;">
+                            <span aria-hidden="true" class="indicator"></span>
+                            <button id="pa-board-seg-all" type="button" role="tab" aria-selected="true" aria-controls="pa-board-seg-all-panel" tabindex="0" class="tab">全部</button>
+                            <button id="pa-board-seg-running" type="button" role="tab" aria-selected="false" aria-controls="pa-board-seg-running-panel" tabindex="-1" class="tab">进行中</button>
+                            <button id="pa-board-seg-idle" type="button" role="tab" aria-selected="false" aria-controls="pa-board-seg-idle-panel" tabindex="-1" class="tab">待命</button>
+                          </div>
                         </div>
                       </div>
                       <article id="pa-evo-card" class="kode-pa-evo-card" data-kind="tune_delegation_role" data-tone="warn" data-risk="l2" data-state="pending">
@@ -314,26 +449,37 @@ test('headless Chrome: PA topbar narrow-rightbar matrix, Option B glass, a11y fa
                             <div class="kode-pa-evo-icon is-warn">⚡</div>
                             <div class="kode-pa-evo-titles">
                               <div class="kode-pa-evo-kicker"><span>委派路由调优</span><span>·</span><code>frontend · Mac Studio</code></div>
-                              <h3 class="kode-pa-evo-title">切换前端 UI 委派路由至高速模型</h3>
+                              <h3 id="pa-evo-title" class="kode-pa-evo-title">切换前端 UI 委派路由至高速模型</h3>
                             </div>
                           </div>
                           <div class="kode-pa-evo-head-tags">
                             <span id="pa-tag-sample" class="kode-ui-tag kode-ui-tag--version kode-ui-tag--xs kode-ui-tag--mono kode-pa-tag is-mono">tune_delegation_role</span>
-                            <span class="kode-ui-tag kode-ui-tag--info kode-ui-tag--xs kode-pa-tag is-accent">L2 预审拍板</span>
+                            <span id="pa-tag-l2" class="kode-ui-tag kode-ui-tag--info kode-ui-tag--xs kode-pa-tag is-accent">L2 预审拍板</span>
                           </div>
                         </div>
                         <div class="kode-pa-evo-body">
                           <div class="kode-pa-diff-route">
                             <div class="kode-pa-diff-side is-old"><span class="kode-pa-diff-label">当前劣化路由</span><span class="kode-pa-diff-val">codex / legacy-v1</span></div>
                             <div class="kode-pa-diff-arrow">→</div>
-                            <div class="kode-pa-diff-side"><span class="kode-pa-diff-label">推荐切换目标</span><span class="kode-pa-diff-val"><span class="kode-ui-tag kode-ui-tag--success kode-ui-tag--xs kode-pa-tag is-ok">推荐</span> antigravity / neon</span></div>
+                            <div class="kode-pa-diff-side"><span class="kode-pa-diff-label">推荐切换目标</span><span class="kode-pa-diff-val"><span id="pa-tag-ok" class="kode-ui-tag kode-ui-tag--success kode-ui-tag--xs kode-pa-tag is-ok">推荐</span> antigravity / neon</span></div>
+                          </div>
+                          <div class="kode-pa-tweak-drawer">
+                            <span style="font-weight:600;color:var(--pa-ink)">微调推理档位后再批准：</span>
+                            <div class="kode-ui-segmented-wrap" data-size="md">
+                              <div id="pa-tweak-seg" role="tablist" aria-label="推理强度" class="control kode-ui-segmented kode-ui-segmented--md kode-pa-tweak-seg" style="--dsh-segment-count: 3; --dsh-segment-index: 1;">
+                                <span aria-hidden="true" class="indicator"></span>
+                                <button id="pa-tweak-seg-low" type="button" role="tab" aria-selected="false" aria-controls="pa-tweak-seg-low-panel" tabindex="-1" class="tab">low</button>
+                                <button id="pa-tweak-seg-medium" type="button" role="tab" aria-selected="true" aria-controls="pa-tweak-seg-medium-panel" tabindex="0" class="tab">medium</button>
+                                <button id="pa-tweak-seg-high" type="button" role="tab" aria-selected="false" aria-controls="pa-tweak-seg-high-panel" tabindex="-1" class="tab">high</button>
+                              </div>
+                            </div>
                           </div>
                         </div>
                         <div class="kode-pa-evo-foot">
                           <span class="kode-pa-evo-foot-note">批准后生成版本快照并受 7 天试用保护</span>
                           <div class="kode-pa-evo-actions">
-                            <button type="button" class="mock-btn">驳回</button>
-                            <button type="button" class="mock-btn is-primary">批准并开启 7 天试用</button>
+                            <button id="pa-evo-reject-btn" type="button" class="mock-btn">驳回</button>
+                            <button id="pa-evo-approve-btn" type="button" class="mock-btn is-primary">批准并开启 7 天试用</button>
                           </div>
                         </div>
                       </article>
@@ -415,6 +561,61 @@ test('headless Chrome: PA topbar narrow-rightbar matrix, Option B glass, a11y fa
       document.body.offsetHeight;
       for (const a of document.getAnimations()) a.finish();
       syncTier();
+    };
+
+    window.__checkSegmented = id => {
+      const root = document.getElementById(id);
+      const ind = root.querySelector('.indicator');
+      const tabs = Array.from(root.querySelectorAll('[role="tab"]'));
+      const origIdx = Number(root.style.getPropertyValue('--dsh-segment-index') || 0);
+      const results = [];
+      for (let idx = 0; idx < tabs.length; idx++) {
+        root.style.setProperty('--dsh-segment-index', String(idx));
+        tabs.forEach((btn, i) => btn.setAttribute('aria-selected', String(i === idx)));
+        document.body.offsetHeight;
+        for (const a of document.getAnimations()) a.finish();
+        document.body.offsetHeight;
+        const ir = ind.getBoundingClientRect();
+        const tr = tabs[idx].getBoundingClientRect();
+        results.push({
+          idx,
+          display: getComputedStyle(root).display,
+          gridAutoFlow: getComputedStyle(root).gridAutoFlow,
+          ind: { left: +ir.left.toFixed(2), top: +ir.top.toFixed(2), width: +ir.width.toFixed(2), height: +ir.height.toFixed(2) },
+          tab: { left: +tr.left.toFixed(2), top: +tr.top.toFixed(2), width: +tr.width.toFixed(2), height: +tr.height.toFixed(2) },
+          dx: +(ir.left - tr.left).toFixed(2),
+          dy: +(ir.top - tr.top).toFixed(2),
+          dw: +(ir.width - tr.width).toFixed(2),
+          dh: +(ir.height - tr.height).toFixed(2),
+        });
+      }
+      root.style.setProperty('--dsh-segment-index', String(origIdx));
+      tabs.forEach((btn, i) => btn.setAttribute('aria-selected', String(i === origIdx)));
+      document.body.offsetHeight;
+      for (const a of document.getAnimations()) a.finish();
+      return results;
+    };
+
+    window.__sampleBoxes = () => {
+      const box = sel => {
+        const el = document.querySelector(sel);
+        const r = el.getBoundingClientRect();
+        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+      };
+      return {
+        topbarName: box('#pg-name'),
+        topbarActiveTab: box('#pg-seg .kode-pg-seg-btn.is-active'),
+        brandHeading: box('#pa-brand-heading'),
+        lockTitle: box('#pa-lock-title'),
+        evoTitle: box('#pa-evo-title'),
+        tagMono: box('#pa-tag-sample'),
+        tagL2: box('#pa-tag-l2'),
+        tagOk: box('#pa-tag-ok'),
+        boardSegActive: box('#pa-board-seg [role="tab"][aria-selected="true"]'),
+        tweakSegActive: box('#pa-tweak-seg [role="tab"][aria-selected="true"]'),
+        rejectBtn: box('#pa-evo-reject-btn'),
+        approveBtn: box('#pa-evo-approve-btn'),
+      };
     };
 
     window.__measure = () => {
@@ -557,8 +758,48 @@ test('headless Chrome: PA topbar narrow-rightbar matrix, Option B glass, a11y fa
       assert.equal(m.evoStyle.backdrop, 'none', `${label}: evo card uses 0 live GPU blur`)
 
       // 5. Capture 2x Retina screenshots for dark + light (wide + narrow rightbar composite)
+      //    + verify real upstream SegmentedControl indicator geometry & real PNG pixel contrast/anti-bleed
       if (c.capture) {
+        const segReport = {}
+        for (const segId of ['pa-board-seg', 'pa-tweak-seg']) {
+          const segChecks = await evalJs(`window.__checkSegmented(${JSON.stringify(segId)})`)
+          segReport[segId] = segChecks.map(s => ({ idx: s.idx, dx: s.dx, dy: s.dy, dw: s.dw, dh: s.dh }))
+          assert.equal(segChecks.length, 3, `${theme} ${segId}: has 3 tabs`)
+          for (const step of segChecks) {
+            assert.ok(step.display === 'grid' || step.display === 'inline-grid', `${theme} ${segId}[${step.idx}]: preserves upstream grid layout (got ${step.display})`)
+            assert.equal(step.gridAutoFlow, 'column', `${theme} ${segId}[${step.idx}]: preserves column grid-auto-flow`)
+            assert.ok(Math.abs(step.dx) <= 1, `${theme} ${segId}[${step.idx}]: indicator left aligns with tab (dx=${step.dx}, ind=${step.ind.left}, tab=${step.tab.left})`)
+            assert.ok(Math.abs(step.dy) <= 1, `${theme} ${segId}[${step.idx}]: indicator top aligns with tab (dy=${step.dy}, ind=${step.ind.top}, tab=${step.tab.top})`)
+            assert.ok(Math.abs(step.dw) <= 1, `${theme} ${segId}[${step.idx}]: indicator width matches tab (dw=${step.dw}, ind=${step.ind.width}, tab=${step.tab.width})`)
+            assert.ok(Math.abs(step.dh) <= 1, `${theme} ${segId}[${step.idx}]: indicator height matches tab (dh=${step.dh}, ind=${step.ind.height}, tab=${step.tab.height})`)
+          }
+        }
+        await settle()
+        const sampleBoxes = await evalJs('window.__sampleBoxes()')
         const { data: wideB64 } = await cdp('Page.captureScreenshot', { format: 'png' })
+        const wideBuf = Buffer.from(wideB64, 'base64')
+        const png = decodePng(wideBuf)
+        const pixelChecks = [
+          ['topbarName', sampleBoxes.topbarName, 4.5, 0],
+          ['topbarActiveTab', sampleBoxes.topbarActiveTab, 4.5, 2],
+          ['brandHeading', sampleBoxes.brandHeading, 4.5, 0],
+          ['lockTitle', sampleBoxes.lockTitle, 4.5, 0],
+          ['evoTitle', sampleBoxes.evoTitle, 4.5, 0],
+          ['tagMono', sampleBoxes.tagMono, 4.0, 1],
+          ['tagL2', sampleBoxes.tagL2, 4.0, 1],
+          ['tagOk', sampleBoxes.tagOk, 4.0, 1],
+          ['boardSegActive', sampleBoxes.boardSegActive, 4.5, 2],
+          ['tweakSegActive', sampleBoxes.tweakSegActive, 4.5, 2],
+          ['rejectBtn', sampleBoxes.rejectBtn, 4.5, 2],
+          ['approveBtn', sampleBoxes.approveBtn, 4.5, 2],
+        ]
+        const contrastReport = {}
+        for (const [name, box, minRatio, insetCss] of pixelChecks) {
+          const s = samplePngBox(png, box, 2, insetCss)
+          contrastReport[name] = s
+          assert.ok(s.contrast >= minRatio, `${theme} PNG pixel contrast ${name}: ${s.contrast} >= ${minRatio} (bgLum=${s.bgLum}, fgLum=${s.fgLum}, bgCoverage=${s.bgCoverage})`)
+          assert.ok(s.bgCoverage >= 0.35, `${theme} PNG clean surface (zero bleed-through) ${name}: bgCoverage=${s.bgCoverage} >= 0.35`)
+        }
         // Also capture narrow rightbar expanded state
         await cdp('Emulation.setDeviceMetricsOverride', { width: 1024, height: 768, deviceScaleFactor: 2, mobile: false })
         await evalJs(`window.__setState(${JSON.stringify({ dark, vw: 1024, leftOpen: true, rightWidth: 460 })})`)
@@ -572,12 +813,12 @@ test('headless Chrome: PA topbar narrow-rightbar matrix, Option B glass, a11y fa
         const outFile = process.platform === 'win32'
           ? join(tmpdir(), `pa-align-partner-ui-${theme}-2x.png`)
           : `/tmp/pa-align-partner-ui-${theme}-2x.png`
-        writeFileSync(outFile, Buffer.from(wideB64, 'base64'))
+        writeFileSync(outFile, wideBuf)
         const stripFile = process.platform === 'win32'
           ? join(tmpdir(), `pa-align-partner-ui-${theme}-narrow-2x.png`)
           : `/tmp/pa-align-partner-ui-${theme}-narrow-2x.png`
         writeFileSync(stripFile, Buffer.from(narrowB64, 'base64'))
-        screenshotPaths[theme] = { full: outFile, narrow: stripFile }
+        screenshotPaths[theme] = { full: outFile, narrow: stripFile, segmented: segReport, contrast: contrastReport }
       }
     }
 
