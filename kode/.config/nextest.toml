@@ -1,0 +1,14 @@
+[test-groups.serial]
+max-threads = 1
+
+# Nextest runs each test in its own process, isolating environment mutations
+# and process-local locks. Serialize fixtures that also touch machine-level
+# resources, including host registration, listeners, and shared Git state.
+[[profile.default.overrides]]
+filter = '''
+(package(kode-bridge) & (test(messaging::) | test(headless_mcp::) | binary(hosts_api) | binary(node_routing) | binary(node_directory_unified)))
+| (package(kode-engine) & (test(bridge::server::) | test(workbench_state::)))
+| (package(kode-cli) & (binary(cli_dsh_coexistence) | binary(workbench_bootstrap) | binary(mcp_proxy_bridge)))
+| (package(kode-memory) & test(git_sync::))
+'''
+test-group = 'serial'
