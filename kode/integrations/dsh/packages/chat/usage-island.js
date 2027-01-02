@@ -63,7 +63,7 @@ export const nativeIslandStyle = `
 html,body{margin:0;width:100%;height:100%;min-height:100%;overflow:hidden;background:transparent;color-scheme:dark;color:#f3f6fc;font-family:-apple-system,BlinkMacSystemFont,sans-serif}
 html[data-theme=light],html[data-theme=light] body{color-scheme:light;color:#0f172a}
 .kode-token-rail,.kode-token-rail[data-dsh=true]{width:100%;height:var(--kode-menu-height,28px);min-height:var(--kode-menu-height,28px)}
-.kode-token-rail .kode-token-notch,.kode-token-rail .kode-token-notch:hover,.kode-token-rail[data-dsh=true] .kode-token-notch,.kode-token-rail[data-dsh=true] .kode-token-notch:hover{min-width:0;width:max-content;max-width:100%;height:min(var(--kode-menu-height,28px),100dvh);margin:0;border:1px solid var(--island-line,rgba(255,255,255,.16));border-radius:999px;corner-shape:round;background:var(--nb-surface-notch,rgba(18,22,34,.58));backdrop-filter:var(--nb-blur-l1,blur(24px) saturate(185%));-webkit-backdrop-filter:var(--nb-blur-l1,blur(24px) saturate(185%));box-shadow:none}
+.kode-token-rail .kode-token-notch,.kode-token-rail .kode-token-notch:hover,.kode-token-rail[data-dsh=true] .kode-token-notch,.kode-token-rail[data-dsh=true] .kode-token-notch:hover{min-width:0;width:max-content;max-width:100%;height:min(var(--kode-menu-height,28px),100dvh);margin:0;border:1px solid var(--island-line,rgba(255,255,255,.16));border-radius:999px;corner-shape:round;background-color:var(--nb-surface-notch,rgba(18,22,34,.88));backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:none}
 html:not([data-kode-menu-camera=true]) .kode-token-rail .kode-token-notch[aria-expanded=false],html:not([data-kode-menu-camera=true]) .kode-token-rail[data-dsh=true] .kode-token-notch[aria-expanded=false]{min-width:0;width:max-content;max-width:100%}
 .kode-token-notch{-webkit-appearance:none;appearance:none;margin:0;isolation:isolate;overflow:hidden}
 .kode-token-notch-grid{display:flex;align-items:center;justify-content:center;width:100%;height:100%;gap:inherit}
@@ -74,16 +74,16 @@ html:not([data-kode-menu-camera=true]) .kode-island-usage:empty{display:none}
 .kode-island-camera-gap{display:none}
 .kode-token-panel{max-height:calc(100dvh - 4px);box-shadow:none}
 button,input{font:inherit}
-html[data-kode-menu-camera=true] .kode-token-notch,html[data-kode-menu-camera=true] .kode-token-notch:hover,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-token-notch,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-token-notch:hover{display:block;position:absolute;top:0;left:calc(var(--kode-camera-center,216px) - var(--kode-camera-gap,185px)/2 - var(--kode-wing-width,116px));width:calc(var(--kode-camera-gap,185px) + var(--kode-wing-width,116px)*2);min-width:0;max-width:none;height:min(var(--kode-menu-height,32px),100dvh);gap:0;padding:0;border:0;border-radius:0 0 15px 15px;background:var(--nb-surface-notch,rgba(18,22,34,.58));box-shadow:inset 1px 0 0 var(--island-line,rgba(255,255,255,.16)),inset -1px 0 0 var(--island-line,rgba(255,255,255,.16)),inset 0 -1px 0 var(--island-line,rgba(255,255,255,.16))}
+html[data-kode-menu-camera=true] .kode-token-notch,html[data-kode-menu-camera=true] .kode-token-notch:hover,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-token-notch,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-token-notch:hover{display:block;position:absolute;top:0;left:calc(var(--kode-camera-center,216px) - var(--kode-camera-gap,185px)/2 - var(--kode-wing-width,116px));width:calc(var(--kode-camera-gap,185px) + var(--kode-wing-width,116px)*2);min-width:0;max-width:none;height:min(var(--kode-menu-height,32px),100dvh);gap:0;padding:0;border:0;border-radius:0 0 15px 15px;background-color:var(--nb-surface-notch,rgba(18,22,34,.88));backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:inset 1px 0 0 var(--island-line,rgba(255,255,255,.16)),inset -1px 0 0 var(--island-line,rgba(255,255,255,.16)),inset 0 -1px 0 var(--island-line,rgba(255,255,255,.16))}
 html[data-kode-menu-camera=true] .kode-token-notch-grid{display:grid;grid-template-columns:var(--kode-wing-width,116px) var(--kode-camera-gap,185px) var(--kode-wing-width,116px);align-items:center;width:100%;height:100%}
 html[data-kode-menu-camera=true] .kode-island-name{display:none}
 html[data-kode-menu-camera=true] .kode-island-host,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-island-host{grid-column:1;grid-row:1;min-width:0;overflow:hidden;justify-content:flex-end;height:100%;gap:5px;padding:0 9px}
 html[data-kode-menu-camera=true] .kode-island-camera-gap{display:block;grid-column:2;grid-row:1;width:var(--kode-camera-gap,185px);height:100%;pointer-events:none}
 html[data-kode-menu-camera=true] .kode-island-usage,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-island-usage{grid-column:3;grid-row:1;min-width:0;overflow:hidden;align-items:center;justify-content:flex-start;height:100%;margin:0;padding:0 9px;gap:5px}
 html[data-kode-menu-camera=true] .kode-island-period-label,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-island-period-label{display:block}
-:is(html[data-kode-scene-motion],body[data-kode-scene-motion]) :is(.kode-token-rail,.kode-token-rail[data-dsh=true]) :is(.kode-token-notch,.kode-token-notch:hover){background:var(--nb-surface-motion,rgba(18,22,34,.76));backdrop-filter:none;-webkit-backdrop-filter:none}
-@media(prefers-reduced-transparency:reduce){:is(.kode-token-rail,.kode-token-rail[data-dsh=true],html[data-kode-menu-camera=true] .kode-token-rail,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true],:is(html[data-kode-scene-motion],body[data-kode-scene-motion]) .kode-token-rail[data-dsh=true]) :is(.kode-token-notch,.kode-token-notch:hover){background:var(--nb-surface-solid,#111521);backdrop-filter:none;-webkit-backdrop-filter:none}}
-@media(prefers-contrast:more){:is(.kode-token-rail,.kode-token-rail[data-dsh=true],html[data-kode-menu-camera=true] .kode-token-rail,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true],:is(html[data-kode-scene-motion],body[data-kode-scene-motion]) .kode-token-rail[data-dsh=true]) :is(.kode-token-notch,.kode-token-notch:hover){background:var(--nb-surface-solid,#111521);border-color:var(--nb-border);backdrop-filter:none;-webkit-backdrop-filter:none}}
+:is(html[data-kode-scene-motion],body[data-kode-scene-motion]) :is(.kode-token-rail,.kode-token-rail[data-dsh=true]) :is(.kode-token-notch,.kode-token-notch:hover){background-color:var(--nb-surface-notch,rgba(18,22,34,.88));backdrop-filter:none;-webkit-backdrop-filter:none}
+@media(prefers-reduced-transparency:reduce){:is(.kode-token-rail,.kode-token-rail[data-dsh=true],html[data-kode-menu-camera=true] .kode-token-rail,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true],:is(html[data-kode-scene-motion],body[data-kode-scene-motion]) .kode-token-rail[data-dsh=true]) :is(.kode-token-notch,.kode-token-notch:hover){background-color:var(--nb-surface-solid,#111521);background-image:none;backdrop-filter:none;-webkit-backdrop-filter:none}}
+@media(prefers-contrast:more){:is(.kode-token-rail,.kode-token-rail[data-dsh=true],html[data-kode-menu-camera=true] .kode-token-rail,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true],:is(html[data-kode-scene-motion],body[data-kode-scene-motion]) .kode-token-rail[data-dsh=true]) :is(.kode-token-notch,.kode-token-notch:hover){background-color:var(--nb-surface-solid,#111521);background-image:none;border-color:var(--nb-border);backdrop-filter:none;-webkit-backdrop-filter:none}}
 `
 
 function usageNumber(value) {
@@ -1899,6 +1899,181 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     if (!raf) captureHalos()
     return () => { if (raf) globalThis.cancelAnimationFrame?.(raf) }
   }, [open, present, hoistedTabs, hasCamera, collapsedWidth])
+
+  // Sync per-surface viewport/scene-aligned poster slice offsets (--kode-notch-gp-x/y)
+  // strictly on mount, panel state changes, ResizeObserver, window.resize, and body poster/glass attribute changes
+  // (never on scroll or video frames, and never triggering React setState).
+  ;(react.useLayoutEffect ?? react.useEffect)(() => {
+    if (!enabled || nativeDoc) return
+    const railEl = root.current
+    if (!railEl || typeof railEl.getBoundingClientRect !== 'function') return
+    const doc = railEl.ownerDocument ?? (typeof document !== 'undefined' ? document : null)
+    const win = doc?.defaultView ?? (typeof window !== 'undefined' ? window : null)
+    if (!doc) return
+    let disposed = false
+    let rafId = 0
+    const offsetCache = new WeakMap()
+    const observedNodes = new Set()
+    let observedScene = null
+    let ro = null
+
+    const isRootContainer = node => {
+      if (!node || node === doc.body || node === doc.documentElement) return true
+      const tag = String(node.tagName || '').toUpperCase()
+      return tag === 'BODY' || tag === 'HTML'
+    }
+
+    const findSceneRoot = () => {
+      if (typeof doc.querySelectorAll === 'function') {
+        for (const sel of ['[data-kode-scene-glass="snapshot"]', '[data-kode-scene]']) {
+          let list = null
+          try { list = doc.querySelectorAll(sel) } catch {}
+          if (!list) continue
+          for (const node of list) {
+            if (isRootContainer(node)) continue
+            const r = node.getBoundingClientRect?.()
+            if (r && r.width > 0 && r.height > 0) return node
+          }
+        }
+      }
+      for (const sel of ['[data-kode-scene-glass="snapshot"]:not(body):not(html)', '[data-kode-scene]:not(body):not(html)']) {
+        let node = null
+        try { node = doc.querySelector?.(sel) } catch {}
+        if (node && !isRootContainer(node)) {
+          const r = node.getBoundingClientRect?.()
+          if (!r || (r.width > 0 && r.height > 0)) return node
+        }
+      }
+      return null
+    }
+
+    const syncObservedScene = sceneEl => {
+      if (!ro || sceneEl === observedScene) return
+      if (observedScene && !observedNodes.has(observedScene)) {
+        try { ro.unobserve(observedScene) } catch {}
+      }
+      observedScene = sceneEl
+      if (observedScene && !observedNodes.has(observedScene)) {
+        try { ro.observe(observedScene) } catch {}
+      }
+    }
+
+    const syncOffsets = () => {
+      if (disposed) return
+      const railRect = railEl.getBoundingClientRect?.()
+      if (!railRect || !(railRect.width > 0)) return
+      const sceneEl = findSceneRoot()
+      syncObservedScene(sceneEl)
+      const sceneRect = sceneEl?.getBoundingClientRect?.()
+      const originLeft = sceneRect && sceneRect.width > 0 ? sceneRect.left : 0
+      const originTop = sceneRect && sceneRect.height > 0 ? sceneRect.top : 0
+
+      const targets = [
+        trigger.current,
+        railEl.querySelector?.('.kode-n1-top-strip'),
+        railEl.querySelector?.('.kode-token-panel'),
+        hudNode.current,
+      ].filter(Boolean)
+
+      const writes = []
+      for (const el of targets) {
+        if (typeof el.getBoundingClientRect !== 'function' || typeof el.style?.setProperty !== 'function') continue
+        const rect = el.getBoundingClientRect()
+        let elLeft = rect.left
+        let elTop = rect.top
+        const ow = Number(el.offsetWidth) || 0
+        if (ow > 0 && Math.abs(rect.width - ow) > 2) {
+          elLeft = el.classList?.contains?.('kode-island-hud')
+            ? railRect.left + (Number(el.offsetLeft) || 0)
+            : railRect.left + (railRect.width - ow) / 2
+          elTop = railRect.top + (Number(el.offsetTop) || 0)
+        } else if (!(rect.width > 0 && rect.height > 0)) {
+          continue
+        }
+        const x = Math.round((originLeft - elLeft) * 10) / 10
+        const y = Math.round((originTop - elTop) * 10) / 10
+        const sig = `${x}|${y}`
+        if (offsetCache.get(el) === sig) continue
+        writes.push([el, x, y, sig])
+      }
+      for (const [el, x, y, sig] of writes) {
+        el.style.setProperty('--kode-notch-gp-x', `${x}px`)
+        el.style.setProperty('--kode-notch-gp-y', `${y}px`)
+        offsetCache.set(el, sig)
+      }
+    }
+
+    const scheduleSync = () => {
+      if (disposed) return
+      const raf = win?.requestAnimationFrame ?? globalThis.requestAnimationFrame
+      if (typeof raf !== 'function') {
+        syncOffsets()
+        return
+      }
+      if (rafId) return
+      rafId = raf(() => {
+        rafId = 0
+        syncOffsets()
+      })
+    }
+
+    const RO = win?.ResizeObserver ?? globalThis.ResizeObserver
+    if (typeof RO === 'function') {
+      ro = new RO(scheduleSync)
+      const staticTargets = [
+        railEl,
+        trigger.current,
+        railEl.querySelector?.('.kode-n1-top-strip'),
+        railEl.querySelector?.('.kode-token-panel'),
+        hudNode.current,
+      ].filter(Boolean)
+      for (const node of new Set(staticTargets)) {
+        observedNodes.add(node)
+        try { ro.observe(node) } catch {}
+      }
+    }
+
+    syncOffsets()
+
+    // Watch body's data-kode-scene-glass / style mutations only (never childList/subtree/scroll)
+    // so late-arriving --kode-glass-blurred-poster or --kode-gp-vw/vh resyncs coordinates and scene RO.
+    const readBodyGlassSig = () => {
+      const bodyEl = doc.body
+      if (!bodyEl) return ''
+      const attr = bodyEl.getAttribute?.('data-kode-scene-glass') ?? ''
+      const poster = bodyEl.style?.getPropertyValue?.('--kode-glass-blurred-poster') ?? ''
+      const vw = bodyEl.style?.getPropertyValue?.('--kode-gp-vw') ?? ''
+      const vh = bodyEl.style?.getPropertyValue?.('--kode-gp-vh') ?? ''
+      return `${attr}|${poster}|${vw}|${vh}`
+    }
+    let lastBodyGlassSig = readBodyGlassSig()
+    const MO = win?.MutationObserver ?? globalThis.MutationObserver
+    let mo = null
+    if (typeof MO === 'function' && doc.body) {
+      mo = new MO(() => {
+        const nextSig = readBodyGlassSig()
+        if (nextSig === lastBodyGlassSig) return
+        lastBodyGlassSig = nextSig
+        scheduleSync()
+      })
+      try {
+        mo.observe(doc.body, { attributes: true, attributeFilter: ['data-kode-scene-glass', 'style'] })
+      } catch {}
+    }
+
+    win?.addEventListener?.('resize', scheduleSync, { passive: true })
+    return () => {
+      disposed = true
+      if (rafId) {
+        const cancelRaf = win?.cancelAnimationFrame ?? globalThis.cancelAnimationFrame
+        cancelRaf?.(rafId)
+        rafId = 0
+      }
+      ro?.disconnect?.()
+      mo?.disconnect?.()
+      win?.removeEventListener?.('resize', scheduleSync)
+    }
+  }, [enabled, nativeDoc, open, present, hoistedTabs, hasCamera, collapsedWidth, hudState])
 
   const notchState = ['ongoing', 'running', 'delegating', 'awaiting', 'done'].includes(status?.state) ? status.state : 'idle'
   const statusLabel = kodeT(status?.label)
