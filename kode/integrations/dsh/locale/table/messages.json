@@ -34358,6 +34358,33 @@
       "de": "Hintergrundprüfung abgeschlossen, keine Aktion erforderlich",
       "ru": "Фоновая проверка завершена, действий не требуется",
       "pt": "Revisão em segundo plano concluída, nenhuma ação necessária"
+    },
+    "低电量省电模式已暂停动态壁纸": {
+      "en": "Animated wallpaper paused to save battery power",
+      "ja": "省電力モードのためアニメーション壁紙を一時停止しました",
+      "es": "Fondo animado en pausa para ahorrar batería",
+      "fr": "Fond animé mis en pause pour économiser la batterie",
+      "de": "Animiertes Hintergrundbild zum Energiesparen pausiert",
+      "ru": "Живые обои приостановлены для экономии заряда батареи",
+      "pt": "Papel de parede animado pausado para economizar bateria"
+    },
+    "设备温度过高已暂停动态壁纸": {
+      "en": "Animated wallpaper paused due to high device temperature",
+      "ja": "デバイスの温度上昇のためアニメーション壁紙を一時停止しました",
+      "es": "Fondo animado en pausa por alta temperatura del dispositivo",
+      "fr": "Fond animé mis en pause en raison de la température élevée de l’appareil",
+      "de": "Animiertes Hintergrundbild wegen hoher Gerätetemperatur pausiert",
+      "ru": "Живые обои приостановлены из-за высокой температуры устройства",
+      "pt": "Papel de parede animado pausado devido à alta temperatura do dispositivo"
+    },
+    "省流模式已暂停动态壁纸": {
+      "en": "Animated wallpaper paused while Data Saver is active",
+      "ja": "データセーバー有効中のためアニメーション壁紙を一時停止しました",
+      "es": "Fondo animado en pausa con el ahorro de datos activado",
+      "fr": "Fond animé mis en pause lorsque l’économiseur de données est actif",
+      "de": "Animiertes Hintergrundbild bei aktivem Datensparmodus pausiert",
+      "ru": "Живые обои приостановлены в режиме экономии трафика",
+      "pt": "Papel de parede animado pausado com a economia de dados ativada"
     }
   }
 }

@@ -473,20 +473,180 @@
   // a new frame. Keep it off while the document is hidden: no visible target can
   // need a frame then, and each avatar already unsubscribes when it leaves the
   // viewport or the user asks for reduced motion.
-  const canAnimate = () => (typeof document === 'undefined'
-    ? true
-    : (!document.hidden
-      && !document.documentElement?.hasAttribute?.('data-kode-battery')))
-    && !(typeof navigator !== 'undefined' && navigator.connection?.saveData)
-  function watchMotion(update) {
-    const events = ['focus', 'kode-power', 'kode-system-resume']
-    if (typeof window !== 'undefined') for (const event of events) window.addEventListener?.(event, update)
-    if (typeof navigator !== 'undefined') navigator.connection?.addEventListener?.('change', update)
-    return () => {
-      if (typeof window !== 'undefined') for (const event of events) window.removeEventListener?.(event, update)
-      if (typeof navigator !== 'undefined') navigator.connection?.removeEventListener?.('change', update)
+  const canAnimate = () => {
+    const powerPaused = Boolean(getPowerMotionPauseReason())
+    if (typeof document !== 'undefined' && document.hidden) return false
+    return !powerPaused
+  }
+  const LOW_BATTERY_PAUSE_THRESHOLD = 0.20
+  const powerMotionSubscribers = new Set()
+  let batteryMonitorManager = null
+  let batteryMonitorGetFn = null
+  let batteryMonitorFailedFn = null
+  let batteryMonitorPromise = null
+  let batteryMonitorCharging = null
+  let batteryMonitorLevel = null
+  function formatPowerMotionPauseMessage(reason) {
+    if (!reason) return ''
+    if (reason === 'thermal') {
+      return typeof kodeT === 'function' ? kodeT('设备温度过高已暂停动态壁纸') : '设备温度过高已暂停动态壁纸'
+    }
+    if (reason === 'save-data') {
+      return typeof kodeT === 'function' ? kodeT('省流模式已暂停动态壁纸') : '省流模式已暂停动态壁纸'
+    }
+    return typeof kodeT === 'function' ? kodeT('低电量省电模式已暂停动态壁纸') : '低电量省电模式已暂停动态壁纸'
+  }
+  function syncDocumentPowerPausedAttr(reason) {
+    if (typeof document === 'undefined') return
+    const root = document.documentElement
+    if (!root) return
+    if (reason) {
+      root.setAttribute?.('data-kode-power-paused', 'true')
+      root.setAttribute?.('data-kode-power-pause-reason', reason)
+    } else {
+      root.removeAttribute?.('data-kode-power-paused')
+      root.removeAttribute?.('data-kode-power-pause-reason')
     }
   }
+  function applyBatteryManagerSnapshot(manager) {
+    if (!manager || typeof manager !== 'object') return false
+    const nextCharging = typeof manager.charging === 'boolean' ? manager.charging : null
+    const rawLevel = typeof manager.level === 'number' && Number.isFinite(manager.level) ? manager.level : null
+    const nextLevel = rawLevel !== null && rawLevel >= 0 && rawLevel <= 1 ? rawLevel : null
+    const changed = nextCharging !== batteryMonitorCharging || nextLevel !== batteryMonitorLevel
+    batteryMonitorCharging = nextCharging
+    batteryMonitorLevel = nextLevel
+    return changed
+  }
+  function notifyPowerMotionSubscribers() {
+    getPowerMotionPauseReason()
+    for (const fn of [...powerMotionSubscribers]) fn()
+  }
+  function onBatteryManagerChange() {
+    if (batteryMonitorManager) applyBatteryManagerSnapshot(batteryMonitorManager)
+    notifyPowerMotionSubscribers()
+  }
+  function detachBatteryManager() {
+    if (!batteryMonitorManager) return
+    batteryMonitorManager.removeEventListener?.('levelchange', onBatteryManagerChange)
+    batteryMonitorManager.removeEventListener?.('chargingchange', onBatteryManagerChange)
+    batteryMonitorManager = null
+  }
+  function ensureBatteryMonitor() {
+    const getBattery = typeof navigator !== 'undefined' && typeof navigator?.getBattery === 'function'
+      ? navigator.getBattery
+      : null
+    if (!getBattery) {
+      if (
+        batteryMonitorGetFn
+        || batteryMonitorFailedFn
+        || batteryMonitorManager
+        || batteryMonitorCharging !== null
+        || batteryMonitorLevel !== null
+      ) {
+        detachBatteryManager()
+        batteryMonitorGetFn = null
+        batteryMonitorFailedFn = null
+        batteryMonitorPromise = null
+        batteryMonitorCharging = null
+        batteryMonitorLevel = null
+      }
+      return null
+    }
+    if (getBattery === batteryMonitorFailedFn) return null
+    if (getBattery === batteryMonitorGetFn && (batteryMonitorManager || batteryMonitorPromise)) {
+      if (batteryMonitorManager) applyBatteryManagerSnapshot(batteryMonitorManager)
+      return batteryMonitorPromise
+    }
+    detachBatteryManager()
+    batteryMonitorGetFn = getBattery
+    batteryMonitorFailedFn = null
+    batteryMonitorCharging = null
+    batteryMonitorLevel = null
+    let pending
+    try {
+      pending = Promise.resolve(navigator.getBattery())
+    } catch {
+      batteryMonitorFailedFn = getBattery
+      batteryMonitorPromise = null
+      return null
+    }
+    batteryMonitorPromise = pending
+    void pending.then(manager => {
+      if (batteryMonitorPromise !== pending) return
+      if (!manager || typeof manager !== 'object') {
+        batteryMonitorFailedFn = getBattery
+        batteryMonitorPromise = null
+        return
+      }
+      batteryMonitorManager = manager
+      applyBatteryManagerSnapshot(manager)
+      manager.addEventListener?.('levelchange', onBatteryManagerChange)
+      manager.addEventListener?.('chargingchange', onBatteryManagerChange)
+      notifyPowerMotionSubscribers()
+    }, () => {
+      if (batteryMonitorPromise === pending) {
+        batteryMonitorFailedFn = getBattery
+        batteryMonitorPromise = null
+      }
+    })
+    return pending
+  }
+  function getPowerMotionState() {
+    ensureBatteryMonitor()
+    const root = typeof document !== 'undefined' ? document.documentElement : null
+    const powerSource = typeof root?.getAttribute === 'function' ? root.getAttribute('data-kode-power-source') : null
+    const thermalState = typeof root?.getAttribute === 'function' ? root.getAttribute('data-kode-thermal-state') : null
+    const legacyBatteryAttr = !powerSource && Boolean(root?.hasAttribute?.('data-kode-battery'))
+    let onBattery = false
+    if (powerSource === 'ac') onBattery = false
+    else if (batteryMonitorCharging === true) onBattery = false
+    else if (powerSource === 'battery' || legacyBatteryAttr) onBattery = true
+    else if (batteryMonitorCharging === false) onBattery = true
+    const batteryLevel = batteryMonitorLevel
+    const saveData = Boolean(typeof navigator !== 'undefined' && navigator?.connection?.saveData)
+    let reason = ''
+    if (onBattery && batteryLevel !== null && batteryLevel < LOW_BATTERY_PAUSE_THRESHOLD) reason = 'low-battery'
+    else if (thermalState === 'critical') reason = 'thermal'
+    else if (saveData) reason = 'save-data'
+    syncDocumentPowerPausedAttr(reason)
+    return {
+      paused: Boolean(reason),
+      reason,
+      message: formatPowerMotionPauseMessage(reason),
+      onBattery,
+      batteryLevel,
+    }
+  }
+  function getPowerMotionPauseReason() {
+    return getPowerMotionState().reason
+  }
+  function isPowerMotionPaused() {
+    return Boolean(getPowerMotionPauseReason())
+  }
+  function watchMotion(update) {
+    ensureBatteryMonitor()
+    powerMotionSubscribers.add(update)
+    const onExternalPower = () => {
+      getPowerMotionPauseReason()
+      update()
+    }
+    const events = ['focus', 'kode-system-resume']
+    if (typeof window !== 'undefined') {
+      for (const event of events) window.addEventListener?.(event, update)
+      window.addEventListener?.('kode-power', onExternalPower)
+    }
+    if (typeof navigator !== 'undefined') navigator.connection?.addEventListener?.('change', onExternalPower)
+    return () => {
+      powerMotionSubscribers.delete(update)
+      if (typeof window !== 'undefined') {
+        for (const event of events) window.removeEventListener?.(event, update)
+        window.removeEventListener?.('kode-power', onExternalPower)
+      }
+      if (typeof navigator !== 'undefined') navigator.connection?.removeEventListener?.('change', onExternalPower)
+    }
+  }
+  ensureBatteryMonitor()
   function syncAvatarAnimationTimer() {
     if (avatarAnimationListeners.size && canAnimate()) {
       avatarAnimationTimer ??= setInterval(() => { for (const tick of avatarAnimationListeners) tick() }, 180)
@@ -931,7 +1091,13 @@
     const [ready, setReady] = useState(false)
     const [playing, setPlaying] = useState(false)
     const [playError, setPlayError] = useState('')
-    const preloadMode = animate ? 'auto' : (poster ? 'none' : 'metadata')
+    const readPowerPause = () => (animate && typeof getPowerMotionPauseReason === 'function' ? getPowerMotionPauseReason() : '')
+    const [powerPauseReason, setPowerPauseReason] = useState(readPowerPause)
+    const reducedMatchesOnRender = typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && Boolean(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches)
+    const effectiveAutoPlay = Boolean(animate && !powerPauseReason && !reducedMatchesOnRender)
+    const preloadMode = effectiveAutoPlay ? 'auto' : (poster ? 'none' : 'metadata')
     if (canReuseDom && ref.current) {
       if (poster) { if (ref.current.poster !== poster) ref.current.poster = poster }
       else if (ref.current.hasAttribute?.('poster')) ref.current.removeAttribute('poster')
@@ -947,18 +1113,82 @@
       let pool = null
       let lastSessionId = sessionId
       let lastNavId = navId
+      let powerNoticeEl = null
+      let powerNoticeBox = null
       const releaseVideo = el => {
         if (!el) return
         try { el.pause?.() } catch {}
         try { el.removeAttribute?.('src'); el.load?.() } catch {}
       }
-      const syncDomAttrs = (el, nextReady, nextPlaying, nextError) => {
-        if (!pooledDom || !el) return
-        if (nextReady) el.setAttribute?.('data-frame-ready', 'true')
-        else el.removeAttribute?.('data-frame-ready')
-        el.setAttribute?.('data-playing', nextPlaying ? 'true' : 'false')
-        if (nextError) el.setAttribute?.('data-play-error', nextError)
-        else el.removeAttribute?.('data-play-error')
+      const clearPreviewNotice = el => {
+        if (powerNoticeEl) {
+          powerNoticeEl.remove?.()
+          powerNoticeEl = null
+        }
+        const box = powerNoticeBox ?? (!pooledDom ? el?.parentElement : null)
+        powerNoticeBox = null
+        if (box?.classList?.contains?.('kode-avatar-preview')) {
+          box.removeAttribute?.('data-kode-power-paused')
+          box.removeAttribute?.('data-kode-power-status')
+        }
+      }
+      const syncPreviewNotice = (el, nextPowerPause, statusText) => {
+        if (pooledDom) return
+        const previewBox = el?.parentElement
+        if (!previewBox?.classList?.contains?.('kode-avatar-preview') || typeof document === 'undefined' || typeof document.createElement !== 'function') return
+        if (!nextPowerPause) {
+          clearPreviewNotice(el)
+          return
+        }
+        powerNoticeBox = previewBox
+        previewBox.setAttribute?.('data-kode-power-paused', 'true')
+        if (statusText) previewBox.setAttribute?.('data-kode-power-status', statusText)
+        // Never nest role="status" inside .kode-avatar-preview[role="img"] (presentational children).
+        // Mount as the immediate next sibling inside .kode-avatar-content instead.
+        const hostContainer = previewBox.parentElement
+        if (!hostContainer || hostContainer.getAttribute?.('role') === 'img') return
+        if (!powerNoticeEl) {
+          const sibling = previewBox.nextElementSibling ?? previewBox.nextSibling
+          if (sibling?.getAttribute?.('data-kode-power-notice') === 'true') {
+            powerNoticeEl = sibling
+          } else {
+            powerNoticeEl = document.createElement('p')
+            powerNoticeEl.className = 'kode-config-note'
+            powerNoticeEl.setAttribute?.('role', 'status')
+            powerNoticeEl.setAttribute?.('data-kode-power-paused', 'true')
+            powerNoticeEl.setAttribute?.('data-kode-power-notice', 'true')
+            if (powerNoticeEl.style) powerNoticeEl.style.margin = '0'
+          }
+        }
+        powerNoticeEl.textContent = statusText
+        if (powerNoticeEl.parentElement !== hostContainer || previewBox.nextSibling !== powerNoticeEl) {
+          if (typeof hostContainer.insertBefore === 'function') {
+            hostContainer.insertBefore(powerNoticeEl, previewBox.nextSibling ?? null)
+          } else {
+            hostContainer.appendChild?.(powerNoticeEl)
+          }
+        }
+      }
+      const syncDomAttrs = (el, nextReady, nextPlaying, nextError, nextPowerPause = readPowerPause()) => {
+        if (!el) return
+        const statusText = nextPowerPause && typeof formatPowerMotionPauseMessage === 'function'
+          ? formatPowerMotionPauseMessage(nextPowerPause)
+          : ''
+        if (pooledDom) {
+          if (nextReady) el.setAttribute?.('data-frame-ready', 'true')
+          else el.removeAttribute?.('data-frame-ready')
+          el.setAttribute?.('data-playing', nextPlaying ? 'true' : 'false')
+          if (nextError) el.setAttribute?.('data-play-error', nextError)
+          else el.removeAttribute?.('data-play-error')
+          if (nextPowerPause) {
+            el.setAttribute?.('data-kode-power-paused', 'true')
+            if (statusText) el.setAttribute?.('data-kode-power-status', statusText)
+          } else {
+            el.removeAttribute?.('data-kode-power-paused')
+            el.removeAttribute?.('data-kode-power-status')
+          }
+        }
+        syncPreviewNotice(el, nextPowerPause, statusText)
       }
       if (canReuseDom) {
         const container = anchorRef.current?.parentElement
@@ -979,7 +1209,7 @@
           if (src) video.src = src
         }
         video.muted = true
-        video.autoplay = Boolean(animate)
+        video.autoplay = effectiveAutoPlay
         video.loop = true
         video.playsInline = true
         video.preload = preloadMode
@@ -991,12 +1221,14 @@
       }
       if (!video) return
       let active = true
+      const initialPowerPause = readPowerPause()
       const alreadyReady = video.readyState >= 2
-      const alreadyPlaying = Boolean(animate && alreadyReady && video.paused === false && !video.ended)
+      const alreadyPlaying = Boolean(animate && !initialPowerPause && !reducedMatchesOnRender && alreadyReady && video.paused === false && !video.ended)
       setReady(alreadyReady)
       setPlaying(alreadyPlaying)
       setPlayError('')
-      syncDomAttrs(video, alreadyReady, alreadyPlaying, '')
+      setPowerPauseReason(prev => (prev === initialPowerPause ? prev : initialPowerPause))
+      syncDomAttrs(video, alreadyReady, alreadyPlaying, '', initialPowerPause)
       const timingMeta = extra => (pooledHit ? { ...extra, pooledHit: true } : extra)
       if (alreadyReady) onTimingRef.current?.('loadeddata', timingMeta({ readyState: video.readyState, immediateReady: true }))
       if (video.readyState >= 3) onTimingRef.current?.('canplay', timingMeta({ readyState: video.readyState, immediateReady: true }))
@@ -1051,7 +1283,10 @@
       }
       const update = () => {
         if (!active) return
+        const nextPowerPause = readPowerPause()
+        setPowerPauseReason(prev => (prev === nextPowerPause ? prev : nextPowerPause))
         if (shouldPlay()) {
+          if (pooledDom && video.preload !== 'auto') video.preload = 'auto'
           deferredPause = false
           if (playPending) return
           if (video.paused === false && !video.ended) {
@@ -1060,11 +1295,14 @@
             setPlayError('')
             if (video.readyState >= 2) setReady(true)
             setPlaying(true)
-            syncDomAttrs(video, video.readyState >= 2 || Boolean(video.hasAttribute?.('data-frame-ready')), true, '')
+            syncDomAttrs(video, video.readyState >= 2 || Boolean(video.hasAttribute?.('data-frame-ready')), true, '', nextPowerPause)
             return
           }
           try { video.muted = true } catch {}
-          if (typeof video.readyState === 'number' && video.readyState < 2) return
+          if (typeof video.readyState === 'number' && video.readyState < 2) {
+            syncDomAttrs(video, false, false, '', nextPowerPause)
+            return
+          }
           try {
             const attempt = video.play?.()
             if (attempt && typeof attempt.then === 'function') {
@@ -1084,7 +1322,7 @@
                     video.pause?.()
                     setPlaying(false)
                     setPlayError('')
-                    syncDomAttrs(video, video.readyState >= 2, false, '')
+                    syncDomAttrs(video, video.readyState >= 2, false, '', readPowerPause())
                     return
                   }
                   deferredPause = false
@@ -1105,13 +1343,15 @@
                   clearPlayPendingTimer()
                 }
                 if (!active || token !== playToken) return
+                const settledPowerPause = readPowerPause()
+                setPowerPauseReason(prev => (prev === settledPowerPause ? prev : settledPowerPause))
                 if (deferredPause && !shouldPlay()) {
                   deferredPause = false
                   clearAbortRetry()
                   video.pause?.()
                   setPlaying(false)
                   setPlayError('')
-                  syncDomAttrs(video, video.readyState >= 2, false, '')
+                  syncDomAttrs(video, video.readyState >= 2, false, '', settledPowerPause)
                   return
                 }
                 deferredPause = false
@@ -1125,7 +1365,7 @@
                   setPlaying(true)
                   onTimingRef.current?.('playing', timingMeta({ readyState: video.readyState }))
                 }
-                syncDomAttrs(video, nextReady || video.hasAttribute?.('data-frame-ready'), nextPlaying, '')
+                syncDomAttrs(video, nextReady || video.hasAttribute?.('data-frame-ready'), nextPlaying, '', settledPowerPause)
               }, error => {
                 if (token === playToken) {
                   playPending = false
@@ -1135,7 +1375,7 @@
                 const errorKind = error?.name || error?.message || 'PlayError'
                 setPlaying(false)
                 setPlayError(errorKind)
-                syncDomAttrs(video, video.readyState >= 2, false, errorKind)
+                syncDomAttrs(video, video.readyState >= 2, false, errorKind, readPowerPause())
                 onTimingRef.current?.('video-error', { errorKind: error?.name || 'PlayError', readyState: video.readyState })
                 if (error?.name === 'AbortError') scheduleAbortRetry()
               })
@@ -1145,14 +1385,14 @@
               setPlayError('')
               if (video.readyState >= 2) setReady(true)
               setPlaying(true)
-              syncDomAttrs(video, video.readyState >= 2, true, '')
+              syncDomAttrs(video, video.readyState >= 2, true, '', nextPowerPause)
               onTimingRef.current?.('playing', timingMeta({ readyState: video.readyState }))
             }
           } catch (error) {
             const errorKind = error?.name || error?.message || 'PlayError'
             setPlaying(false)
             setPlayError(errorKind)
-            syncDomAttrs(video, video.readyState >= 2, false, errorKind)
+            syncDomAttrs(video, video.readyState >= 2, false, errorKind, nextPowerPause)
             onTimingRef.current?.('video-error', { errorKind: error?.name || 'PlayError', readyState: video.readyState })
             if (error?.name === 'AbortError') scheduleAbortRetry()
           }
@@ -1160,13 +1400,14 @@
           clearAbortRetry()
           if (playPending) {
             deferredPause = true
+            syncDomAttrs(video, video.readyState >= 2, false, '', nextPowerPause)
             return
           }
           deferredPause = false
           video.pause?.()
           setPlaying(false)
           setPlayError('')
-          syncDomAttrs(video, video.readyState >= 2, false, '')
+          syncDomAttrs(video, video.readyState >= 2, false, '', nextPowerPause)
         }
       }
       const syncCanPlay = () => {
@@ -1324,11 +1565,14 @@
           video.removeEventListener?.('pause', onDomPause)
           video.removeEventListener?.('error', onDomError)
         }
+        clearPreviewNotice(video)
         video.pause?.()
         if (pooledDom) {
           video.remove?.()
           if (ref.current === video) ref.current = null
           if (src && video.readyState >= 3 && pool) {
+            video.removeAttribute?.('data-kode-power-paused')
+            video.removeAttribute?.('data-kode-power-status')
             video.preload = 'metadata'
             if (pool.has(src)) {
               const prev = pool.get(src)
@@ -1401,12 +1645,15 @@
     if (canReuseDom) {
       return h('span', { ref: anchorRef, hidden: true, 'aria-hidden': true })
     }
+    const powerPauseStatus = powerPauseReason && typeof formatPowerMotionPauseMessage === 'function'
+      ? formatPowerMotionPauseMessage(powerPauseReason)
+      : ''
     return h('video', {
       ref,
       src,
       poster,
       muted: true,
-      autoPlay: Boolean(animate),
+      autoPlay: effectiveAutoPlay,
       loop: true,
       playsInline: true,
       preload: preloadMode,
@@ -1414,6 +1661,9 @@
       'data-frame-ready': ready || undefined,
       'data-playing': playing ? 'true' : 'false',
       'data-play-error': playError || undefined,
+      'data-kode-power-paused': powerPauseReason ? 'true' : undefined,
+      'data-kode-power-status': powerPauseStatus || undefined,
+      title: powerPauseStatus || undefined,
       onLoadedMetadata: syncPlayback,
       onLoadedData: handleLoadedData,
       onCanPlay: handleCanPlay,
@@ -1833,6 +2083,17 @@
       sessionAvatarHintListeners.add(onHint)
       return () => { sessionAvatarHintListeners.delete(onHint) }
     }, [])
+    const readScenePowerPause = () => (typeof getPowerMotionPauseReason === 'function' ? getPowerMotionPauseReason() : '')
+    const [powerPauseReason, setPowerPauseReason] = useState(readScenePowerPause)
+    useEffect(() => {
+      if (typeof watchMotion !== 'function') return
+      const syncPower = () => {
+        const next = readScenePowerPause()
+        setPowerPauseReason(prev => (prev === next ? prev : next))
+      }
+      syncPower()
+      return watchMotion(syncPower)
+    }, [])
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules(host) : null
     const treeLinks = typeof useSessionTreeLinks === 'function'
       ? useSessionTreeLinks()
@@ -1987,7 +2248,11 @@
       applySceneImage()
     }, [root, activeBackground, video])
     const showVideo = root && video && !avatarState.deferPartnerMain && (display === 'motion' || !activeBackground)
-    const sceneMotionActive = Boolean(showVideo && display === 'motion')
+    const scenePowerPaused = Boolean(showVideo && display === 'motion' && powerPauseReason)
+    const scenePowerStatus = scenePowerPaused && typeof formatPowerMotionPauseMessage === 'function'
+      ? formatPowerMotionPauseMessage(powerPauseReason)
+      : ''
+    const sceneMotionActive = Boolean(showVideo && display === 'motion' && !scenePowerPaused)
     const motionOwnerRef = useSceneRef(null)
     if (!motionOwnerRef.current) motionOwnerRef.current = {}
     const activeBackgroundRef = useSceneRef(activeBackground)
@@ -2003,7 +2268,9 @@
         root.removeAttribute('data-kode-scene-motion')
         if (typeof setBodySceneMotionActive === 'function') setBodySceneMotionActive(motionOwnerRef.current, false, doc)
       }
-    }, [root, sceneMotionActive])
+      if (scenePowerPaused) root.setAttribute('data-kode-power-paused', 'true')
+      else root.removeAttribute('data-kode-power-paused')
+    }, [root, sceneMotionActive, scenePowerPaused])
     useSceneLayoutEffect(() => {
       if (!root) return
       if (isPartnerTopbarExpected) {
@@ -2019,6 +2286,7 @@
         root.style.removeProperty('--kode-scene-image')
         root.removeAttribute('data-kode-scene')
         root.removeAttribute('data-kode-scene-motion')
+        root.removeAttribute('data-kode-power-paused')
         root.removeAttribute('data-kode-topbar-hint')
         if (typeof setBodySceneMotionActive === 'function') setBodySceneMotionActive(motionOwnerRef.current, false, doc)
       }
@@ -2082,7 +2350,13 @@
     }, [video])
     return h(React.Fragment, null,
       h('span', { ref: anchorRef, hidden: true, 'aria-hidden': true }),
-      showVideo && createPortal(h('div', { className: 'kode-scene-video', 'data-scene-mode': display === 'motion' ? 'motion' : 'still', 'aria-hidden': true },
+      showVideo && createPortal(h('div', {
+        className: 'kode-scene-video',
+        'data-scene-mode': display === 'motion' ? 'motion' : 'still',
+        'data-kode-power-paused': scenePowerPaused ? 'true' : undefined,
+        'data-kode-power-status': scenePowerStatus || undefined,
+        'aria-hidden': true,
+      },
         h(BackgroundVideo, { key: video, src: video, poster: activeBackground, animate: display === 'motion', reuse: true, sessionId: sessionSceneKey, navId: activeNavId, onTiming: handleVideoTiming, onFailure: handleVideoFailure })), root))
   }
   function ConversationSessionHost({ native, sessions, ...props }) {

@@ -537,7 +537,7 @@ test('GUI polling follows committed DSH coverage and the renderer receives power
   h.powerMonitor.emit('resume')
   h.views.hide('kode.new-ui', undefined, { immediate: true })
   assert.deepEqual(h.calls.filter(([name]) => name === 'kode:coverage'), [['kode:coverage', true], ['kode:coverage', false]])
-  assert.ok(h.calls.some(([name, value]) => name === 'kode:power' && value === false))
+  assert.ok(h.calls.some(([name, value]) => name === 'kode:power' && value?.onBattery === false && value?.thermalState === 'unknown'))
   assert.ok(h.calls.some(([name]) => name === 'kode:system-resume'))
 })
 
@@ -1475,4 +1475,98 @@ test('non-macOS Views and extension-preload keep trafficLights=false and --kode-
 
     h.views.destroy()
   }
+})
+
+test('Views and extension-preload report power source & thermal state without flagging data-kode-battery on normal battery power', async t => {
+  let onBattery = false
+  let thermalState = 'nominal'
+  const h = createHarness()
+  t.after(() => h.views.destroy())
+  h.powerMonitor.isOnBatteryPower = () => onBattery
+  h.powerMonitor.getCurrentThermalState = () => thermalState
+
+  await h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } })
+  const record = h.views.get('kode.new-ui', 'dsh')
+  const wc = record.view.webContents
+  wc.emit('dom-ready')
+
+  onBattery = true
+  h.powerMonitor.emit('on-battery')
+  thermalState = 'critical'
+  h.powerMonitor.emit('thermal-state-change')
+  onBattery = false
+  thermalState = 'nominal'
+  h.powerMonitor.emit('on-ac')
+
+  const powerPayloads = h.calls.filter(([name]) => name === 'kode:power').map(([, payload]) => payload)
+  assert.deepEqual(powerPayloads, [
+    { onBattery: false, thermalState: 'nominal' },
+    { onBattery: true, thermalState: 'nominal' },
+    { onBattery: true, thermalState: 'critical' },
+    { onBattery: false, thermalState: 'nominal' },
+  ])
+
+  // Closing the view unsubscribes all powerMonitor listeners.
+  h.views.close(record)
+  assert.equal(h.powerMonitor.listenerCount('on-battery'), 0)
+  assert.equal(h.powerMonitor.listenerCount('on-ac'), 0)
+  assert.equal(h.powerMonitor.listenerCount('thermal-state-change'), 0)
+  assert.equal(h.powerMonitor.listenerCount('resume'), 0)
+
+  // Evaluate extension-preload.cjs against early & live kode:power IPC events.
+  const preloadSource = await readFile(new URL('../extension-preload.cjs', import.meta.url), 'utf8')
+  const ipcHandlers = new Map()
+  const attrs = new Map([['data-kode-battery', '']])
+  const dispatched = []
+  let observerCallback = null
+  const mockDocument = { documentElement: null }
+  const rootEl = {
+    style: { setProperty() {} },
+    setAttribute: (k, v) => attrs.set(k, String(v)),
+    getAttribute: k => attrs.get(k) ?? null,
+    removeAttribute: k => attrs.delete(k),
+    hasAttribute: k => attrs.has(k),
+    toggleAttribute: (k, force) => {
+      const next = force === undefined ? !attrs.has(k) : Boolean(force)
+      if (next) attrs.set(k, '')
+      else attrs.delete(k)
+      return next
+    },
+  }
+  const preloadFn = compileFunction(preloadSource, ['require', 'process', 'performance', 'document', 'MutationObserver', 'window', 'Event', 'Buffer'])
+  preloadFn(
+    () => ({
+      contextBridge: { exposeInMainWorld() {} },
+      ipcRenderer: {
+        invoke: async () => {},
+        on: (channel, fn) => ipcHandlers.set(channel, fn),
+        removeListener() {},
+        send() {},
+      },
+      webUtils: { getPathForFile: () => '' },
+    }),
+    { argv: [], platform: 'darwin' },
+    { setResourceTimingBufferSize() {} },
+    mockDocument,
+    class { constructor(cb) { observerCallback = cb } observe() {} disconnect() {} },
+    { dispatchEvent: event => dispatched.push(event.type) },
+    class { constructor(type) { this.type = type } },
+    Buffer,
+  )
+
+  // Power event before documentElement exists is queued and applied once documentElement mounts.
+  ipcHandlers.get('kode:power')({}, { onBattery: true, thermalState: 'nominal' })
+  assert.deepEqual(dispatched, ['kode-power'])
+  mockDocument.documentElement = rootEl
+  observerCallback()
+  assert.equal(attrs.get('data-kode-power-source'), 'battery')
+  assert.equal(attrs.get('data-kode-thermal-state'), 'nominal')
+  assert.equal(attrs.has('data-kode-battery'), false, 'unplugging at normal battery never sets data-kode-battery')
+
+  // Switching back to AC updates data-kode-power-source to "ac".
+  ipcHandlers.get('kode:power')({}, { onBattery: false, thermalState: 'unknown' })
+  assert.equal(attrs.get('data-kode-power-source'), 'ac')
+  assert.equal(attrs.has('data-kode-thermal-state'), false)
+  assert.equal(attrs.has('data-kode-battery'), false)
+  assert.equal(dispatched.length, 2)
 })
