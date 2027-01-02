@@ -94,6 +94,17 @@ pub(in crate::messaging) fn review_delivery(
         .map(|t| json!([t.id, t.status, t.detail]))
         .take(4)
         .collect::<Vec<_>>();
+    // An accepted report stays accepted when a trial rule changes the review
+    // policy. Changed delivery evidence still goes through a fresh review.
+    let proof = pa_home::hash(&json!([
+        reply.content.trim(), reply.title, reply.images,
+        board.iter().map(|row| (&row[0], &row[2])).collect::<Vec<_>>(),
+    ]).to_string());
+    let key = format!("pa-review:{id}");
+    let previous = hub.ext.store.state(&key)?;
+    if previous.as_ref().is_some_and(|old| old["verdict"] == "pass" && old["proof"] == proof) {
+        return Ok(true);
+    }
     let policy =
         preference_brief(hub, None).map_err(|_| anyhow::anyhow!("PA preferences unavailable"))?;
     let digest = pa_home::hash(
@@ -114,18 +125,12 @@ pub(in crate::messaging) fn review_delivery(
         ])
         .to_string(),
     );
-    let key = format!("pa-review:{id}");
-    if hub
-        .ext
-        .store
-        .state(&key)?
-        .is_some_and(|old| old["digest"] == digest)
-    {
+    if previous.is_some_and(|old| old["digest"] == digest) {
         return Ok(true);
     }
     hub.ext.store.set_state(
         &key,
-        &json!({"digest":digest,"task_id":board.first().map(|r|&r[0]),"report":reply.id,"bot":contact.bot_id,"decision":decision,"runtime":contact.target_session_id}),
+        &json!({"digest":digest,"proof":proof,"task_id":board.first().map(|r|&r[0]),"report":reply.id,"bot":contact.bot_id,"decision":decision,"runtime":contact.target_session_id}),
     )?;
     if !decision && crate::messaging::ext::pa_proxy::delivery::ingest(hub,reply)? {return Ok(true)}
     let guidance = pa_audit::l1_delivery_guidance(hub, id, &reply.content);

@@ -202,6 +202,47 @@ pub(super) fn escalate_ask(
             ..Default::default()
         },
     )?;
+    let tree = hub
+        .store
+        .document(crate::messaging::session_tree::DOCUMENT)?;
+    let parent = aliases.iter().find_map(|id| {
+        let link = &tree["value"]["links"][id];
+        hub.is_local_node(link["child_node_id"].as_str())
+            .then(|| link["parent"].as_str())
+            .flatten()
+    });
+    if let Some(parent) = parent {
+        let parent_aliases = routing.session_aliases(parent);
+        if !crate::messaging::pa_local::private_host_session(
+            hub,
+            &parent_aliases,
+            routing.session_workspace(parent).unwrap_or_default(),
+        ) {
+            if let Err(error) = hub.send(
+                &caller.session_id,
+                SendRequest {
+                    target: Address {
+                        node_id: hub.node_id().into(),
+                        session_id: parent.into(),
+                    },
+                    source: None,
+                    relation: None,
+                    in_reply_to: None,
+                    interrupt: false,
+                    ttl_seconds: 86400,
+                    title: Some("Background approval needed".into()),
+                    content: format!(
+                        "{}\nTask {} is waiting for a decision.",
+                        saved.reason,
+                        tasks::short_id(&saved.id)
+                    ),
+                    idempotency_key: format!("delegation-ask-{}", store::digest(&saved.id)),
+                },
+            ) {
+                tracing::warn!(%error, "Could not notify dispatching session about background approval");
+            }
+        }
+    }
     Ok(json!({"task_id":saved.id}))
 }
 
