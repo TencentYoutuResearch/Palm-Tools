@@ -560,6 +560,10 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
     extractTemplateLiteralAt(builtAgentClient, '.kode-bot-settings-topbar{'),
     extractTemplateLiteralAt(builtAgentClient, '.kode-pa-body > .kode-settings-page'),
   ].join('\n')
+  const importCssPos = css.indexOf('.kode-import-dialog{')
+  const partnerCssPos = css.indexOf('[role="presentation"] > [class$="_mask"]')
+  assert.ok(importCssPos >= 0 && partnerCssPos > importCssPos, 'full runtime CSS cascade loads styles-partner.css after styles.js')
+  assert.ok(css.includes('--kode-glass-noise:'), 'full runtime CSS cascade includes styles-partner.css glass noise token')
 
   // Upstream @deepseek-ai/dsh-client-ui-primitives SegmentedControl.module.css (read live when node_modules is present, fallback to shipped verbatim rules).
   let segUpstreamCss = ''
@@ -1158,8 +1162,9 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
       document.getElementById('view').scrollTop = 0;
     `)
 
-    // 3b. Regression: .kode-import-dialog stays clean opaque solid with visible border & solid toolbar,
-    //     and motion modal masks darken cleanly (Light 0.42 / Dark 0.64) when blur is disabled.
+    // 3b. Regression: Option A .kode-import-dialog (solid #fcfdff/#161a26 fallback without poster,
+    //     same-source soft-focus frosted poster glass with zero GPU blur on snapshot, Fluent Smoke 0.22/0.48 mask),
+    //     while generic settings mask still darkens cleanly (Light 0.42 / Dark 0.64) in motion mode.
     await evalJs(`
       document.getElementById('import-portal').style.display = 'flex';
       document.getElementById('settings-mask').style.display = 'block';
@@ -1190,12 +1195,14 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
         };
       })()`)
       assert.equal(parseRgba(staticModal.dlgBg).a, 1, `${theme} static: .kode-import-dialog is 100% solid opaque (${staticModal.dlgBg})`)
+      assert.equal(staticModal.dlgBg, theme === 'light' ? 'rgb(252, 253, 255)' : 'rgb(22, 26, 38)', `${theme} static: .kode-import-dialog uses clean #fcfdff/#161a26 solid fallback`)
       assert.equal(staticModal.dlgBgImg, 'none', `${theme} static: .kode-import-dialog has no background-image`)
       assert.equal(staticModal.dlgBackdrop, 'none', `${theme} static: .kode-import-dialog uses zero backdrop-filter`)
       assert.equal(staticModal.dlgBorderWidth, '1px', `${theme} static: .kode-import-dialog has 1px border`)
       assert.ok(parseRgba(staticModal.dlgBorderColor).a > 0, `${theme} static: .kode-import-dialog border is visible`)
       assert.notEqual(staticModal.dlgShadow, 'none', `${theme} static: .kode-import-dialog has layered elevation shadow`)
       assert.equal(parseRgba(staticModal.tbBg).a, 1, `${theme} static: .kode-import-toolbar is 100% solid opaque (${staticModal.tbBg})`)
+      assert.equal(staticModal.maskBackdrop, 'none', `${theme} static: import Fluent Smoke mask uses zero backdrop-filter`)
 
       await evalJs(`
         document.body.setAttribute('data-kode-scene-motion', '');
@@ -1220,24 +1227,57 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
           settingsMaskBackdrop: settingsMask.backdropFilter,
         };
       })()`)
-      assert.equal(parseRgba(motionModal.dlgBg).a, 1, `${theme} motion: .kode-import-dialog remains 100% solid opaque`)
-      assert.equal(motionModal.dlgBgImg, 'none', `${theme} motion: .kode-import-dialog never receives snapshot wallpaper`)
-      assert.equal(motionModal.dlgBackdrop, 'none', `${theme} motion: .kode-import-dialog keeps zero backdrop-filter`)
-      assert.equal(parseRgba(motionModal.tbBg).a, 1, `${theme} motion: .kode-import-toolbar remains 100% solid opaque`)
-      assert.equal(motionModal.maskBackdrop, 'none', `${theme} motion: modal mask drops backdrop-filter`)
+      assert.equal(parseRgba(motionModal.dlgBg).a, 1, `${theme} snapshot: .kode-import-dialog retains solid backing under frosted poster`)
+      assert.match(motionModal.dlgBgImg, /linear-gradient/, `${theme} snapshot: .kode-import-dialog paints Option A frosted veil`)
+      assert.match(motionModal.dlgBgImg, /fake-session-wallpaper/, `${theme} snapshot: .kode-import-dialog layers same-source --kode-glass-blurred-poster`)
+      assert.equal(motionModal.dlgBackdrop, 'none', `${theme} snapshot: .kode-import-dialog keeps zero live GPU backdrop-filter`)
+      assert.equal(parseRgba(motionModal.tbBg).a, 0, `${theme} snapshot: .kode-import-toolbar stays transparent over frosted glass`)
+      assert.equal(motionModal.maskBackdrop, 'none', `${theme} snapshot: import Fluent Smoke mask drops backdrop-filter`)
       assert.equal(motionModal.settingsMaskBackdrop, 'none', `${theme} motion: settings mask drops backdrop-filter`)
 
-      const staticMaskA = parseRgba(staticModal.maskAfterBg).a
-      const motionMaskA = parseRgba(motionModal.maskAfterBg).a
+      const staticSettingsMaskA = parseRgba(staticModal.settingsMaskBg).a
+      const staticImportMaskA = parseRgba(staticModal.maskAfterBg).a
+      const motionImportMaskA = parseRgba(motionModal.maskAfterBg).a
       const motionSettingsMaskA = parseRgba(motionModal.settingsMaskBg).a
-      assert.ok(motionMaskA > staticMaskA + 0.08, `${theme} motion: modal mask darkens background (${staticMaskA} -> ${motionMaskA})`)
-      assert.ok(motionSettingsMaskA > staticMaskA + 0.08, `${theme} motion: settings mask darkens background (${staticMaskA} -> ${motionSettingsMaskA})`)
+      const expectedSmokeA = theme === 'light' ? 0.22 : 0.48
+      assert.ok(Math.abs(staticImportMaskA - expectedSmokeA) < 0.02, `${theme} static: import Fluent Smoke mask alpha ~${expectedSmokeA} (got ${staticImportMaskA})`)
+      assert.ok(Math.abs(motionImportMaskA - expectedSmokeA) < 0.02, `${theme} snapshot: import Fluent Smoke mask alpha ~${expectedSmokeA} (got ${motionImportMaskA})`)
+      assert.ok(motionSettingsMaskA > staticSettingsMaskA + 0.08, `${theme} motion: settings mask darkens background (${staticSettingsMaskA} -> ${motionSettingsMaskA})`)
       if (theme === 'light') {
-        assert.ok(motionMaskA >= 0.40, `light motion: modal mask alpha >= 0.40 (got ${motionMaskA})`)
+        assert.ok(motionSettingsMaskA >= 0.40, `light motion: settings mask alpha >= 0.40 (got ${motionSettingsMaskA})`)
       } else {
-        assert.ok(motionMaskA >= 0.60, `dark motion: modal mask alpha >= 0.60 (got ${motionMaskA})`)
-        assert.ok(parseRgba(motionModal.dlgBorderColor).a >= 0.13, `dark motion: .kode-import-dialog border uses bright dark-theme stroke (${motionModal.dlgBorderColor})`)
+        assert.ok(motionSettingsMaskA >= 0.60, `dark motion: settings mask alpha >= 0.60 (got ${motionSettingsMaskA})`)
+        assert.ok(parseRgba(motionModal.dlgBorderColor).a >= 0.13, `dark snapshot: .kode-import-dialog border uses bright dark-theme stroke (${motionModal.dlgBorderColor})`)
       }
+
+      // Fallback & missing-poster states: data-kode-scene-glass="fallback" and snapshot without --kode-glass-blurred-poster
+      await evalJs(`
+        document.body.setAttribute('data-kode-scene-glass', 'fallback');
+        document.body.style.setProperty('--kode-glass-blurred-poster', 'url("blob:http://127.0.0.1/fake-session-wallpaper")');
+      `)
+      const fallbackModal = await evalJs(`(() => {
+        const dlg = getComputedStyle(document.getElementById('import-dialog'));
+        const tb = getComputedStyle(document.getElementById('import-toolbar'));
+        return { dlgBg: dlg.backgroundColor, dlgBgImg: dlg.backgroundImage, dlgBackdrop: dlg.backdropFilter, tbBg: tb.backgroundColor };
+      })()`)
+      const expectedSolidBg = theme === 'light' ? 'rgb(252, 253, 255)' : 'rgb(22, 26, 38)'
+      assert.equal(fallbackModal.dlgBg, expectedSolidBg, `${theme} fallback: solid ${expectedSolidBg}`)
+      assert.equal(fallbackModal.dlgBgImg, 'none', `${theme} fallback: backgroundImage is none`)
+      assert.equal(fallbackModal.dlgBackdrop, 'none', `${theme} fallback: zero backdrop-filter`)
+      assert.equal(parseRgba(fallbackModal.tbBg).a, 1, `${theme} fallback: toolbar is 100% solid opaque`)
+
+      await evalJs(`
+        document.body.setAttribute('data-kode-scene-glass', 'snapshot');
+        document.body.style.removeProperty('--kode-glass-blurred-poster');
+      `)
+      const noPosterModal = await evalJs(`(() => {
+        const dlg = getComputedStyle(document.getElementById('import-dialog'));
+        return { dlgBg: dlg.backgroundColor, dlgBgImg: dlg.backgroundImage, dlgBackdrop: dlg.backdropFilter };
+      })()`)
+      assert.equal(noPosterModal.dlgBg, expectedSolidBg, `${theme} snapshot-no-poster: solid backing ${expectedSolidBg}`)
+      assert.match(noPosterModal.dlgBgImg, /,\s*none$/, `${theme} snapshot-no-poster: poster layer resolves to none (${noPosterModal.dlgBgImg})`)
+      assert.doesNotMatch(noPosterModal.dlgBgImg, /fake-session-wallpaper/, `${theme} snapshot-no-poster: no poster URL`)
+      assert.equal(noPosterModal.dlgBackdrop, 'none', `${theme} snapshot-no-poster: zero backdrop-filter`)
     }
     await evalJs(`
       document.getElementById('import-portal').style.display = 'none';

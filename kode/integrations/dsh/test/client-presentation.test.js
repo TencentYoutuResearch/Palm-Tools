@@ -5,6 +5,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFileSync } from 'node:fs'
+import { inflateSync } from 'node:zlib'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 
@@ -5813,11 +5814,19 @@ test('ImportSessionModal CSS overrides base Modal width and prevents cell overla
   const importBlock = styles.slice(importStart, importEnd)
   assert.doesNotMatch(importBlock, /\.kode-import-dialog-content>:first-child\b/, 'restores native Modal header padding')
   assert.doesNotMatch(importBlock, /\.kode-import-dialog-content>p\b/, 'restores native Modal description padding')
-  assert.match(importBlock, /\.kode-import-dialog\.kode-import-dialog\{[^}]*box-shadow:var\(--dsw-elevation-prominent\b/)
+  assert.match(importBlock, /\.kode-import-dialog\{[^}]*--kode-import-surface:#fcfdff/)
+  assert.match(importBlock, /body\[data-ds-dark-theme\] \.kode-import-dialog\{[^}]*--kode-import-surface:#161a26/)
+  assert.match(importBlock, /\.kode-import-dialog\.kode-import-dialog\{[^}]*box-shadow:var\(--kode-import-shadow\)/)
+  assert.match(importBlock, /html body\[data-kode-scene-glass="snapshot"\] \.kode-import-dialog\.kode-import-dialog\{[^}]*var\(--kode-glass-noise,none\),linear-gradient\(rgba\(252,253,255,\.90\),rgba\(252,253,255,\.90\)\),var\(--kode-glass-blurred-poster,none\)[^}]*backdrop-filter:none/)
+  assert.match(importBlock, /html body\[data-ds-dark-theme\]\[data-kode-scene-glass="snapshot"\] \.kode-import-dialog\.kode-import-dialog\{[^}]*var\(--kode-glass-noise,none\),linear-gradient\(rgba\(18,22,34,\.88\),rgba\(18,22,34,\.88\)\),var\(--kode-glass-blurred-poster,none\)[^}]*backdrop-filter:none/)
+  assert.match(importBlock, /\[role="presentation"\]:has\(>\.kode-import-dialog\)>\[class\$="_mask"\][^{]*\{--kode-modal-mask:rgba\(15,23,42,\.22\);backdrop-filter:none/)
+  assert.match(importBlock, /\[data-ds-dark-theme\][^\n]*\[role="presentation"\]:has\(>\.kode-import-dialog\)>\[class\$="_mask"\][^{]*\{--kode-modal-mask:rgba\(6,10,18,\.48\)\}/)
+  assert.match(importBlock, /@media\(prefers-reduced-transparency:reduce\)\{[^}]*background:var\(--dsw-alias-bg-layer-2\);background-image:none/)
+  assert.match(importBlock, /@media\(prefers-contrast:more\)\{[^}]*background:var\(--dsw-alias-bg-layer-2\);background-image:none;border:1px solid var\(--kode-a11y-border/)
   assert.match(importBlock, /\.kode-import-tabs\{[^}]*padding:0 24px/)
-  assert.match(importBlock, /\.kode-import-toolbar\{[^}]*padding:12px 24px[^}]*background:var\(--dsw-alias-bg-layer-2\)/)
+  assert.match(importBlock, /\.kode-import-toolbar\{[^}]*padding:12px 24px[^}]*background:var\(--kode-import-surface\)/)
   assert.match(importBlock, /\.kode-import-thead,\.kode-import-row,\.kode-import-skel-row\{[^}]*padding:0 24px/)
-  assert.match(importBlock, /\.kode-import-detail-bar\{[^}]*padding:10px 24px[^}]*background:var\(--dsw-alias-bg-layer-2\)/)
+  assert.match(importBlock, /\.kode-import-detail-bar\{[^}]*padding:10px 24px[^}]*background:var\(--kode-import-surface\)/)
   assert.doesNotMatch(importBlock, /--dsw-alias-border-l1\b/, 'eliminates inverted border-l1 strokes')
   assert.doesNotMatch(importBlock, /#111\b/, 'eliminates hardcoded #111 hover')
   assert.doesNotMatch(importBlock, /\.kode-import-retry-btn\b/, 'eliminates custom retry button override')
@@ -5827,11 +5836,38 @@ test('ImportSessionModal CSS overrides base Modal width and prevents cell overla
   assert.doesNotMatch(importBlock, /font-size:(?:10|10\.5|11\.5|11\.8|12\.5|12\.8)px/, 'converges font sizes to DSH 11/12/13/14/16px ladder')
 })
 
-test('ImportSessionModal Headless Chrome: DSH primitives geometry, 24px alignment, surface hierarchy, and WCAG AA >= 4.5:1 (Light & Dark)', { skip: !resolveChrome() }, async () => {
-  const styles = readSection('styles.js')
-  const importStart = styles.indexOf('.kode-import-dialog{')
-  const importEnd = styles.indexOf('.kode-session-avatar-button{', importStart)
-  const importCss = styles.slice(importStart, importEnd)
+test('ImportSessionModal Headless Chrome: Option A soft-focus glass, Fluent Smoke mask, full CSS cascade, real PNG pixel WCAG AA >= 4.5:1, and fallback/a11y guards (Light & Dark x Poster)', { skip: !resolveChrome() }, async (t) => {
+  const extractTemplateLiteralAt = (src, uniqueCssToken) => {
+    const tokenIdx = src.indexOf(uniqueCssToken)
+    assert.ok(tokenIdx >= 0, `missing unique CSS token: ${uniqueCssToken}`)
+    const open = src.lastIndexOf('`', tokenIdx)
+    assert.ok(open >= 0, `missing opening backtick before: ${uniqueCssToken}`)
+    let pos = open + 1
+    while (pos < src.length) {
+      if (src[pos] === '\\') { pos += 2; continue }
+      if (src[pos] === '`') {
+        return src
+          .slice(open + 1, pos)
+          .replace(/\$\{([a-zA-Z0-9_]+)\}/g, (_, name) => (name.includes('Size') ? '16' : ''))
+          .replace(/\\`/g, '`')
+          .replace(/\\\$/g, '$')
+          .replace(/\\\\/g, '\\')
+      }
+      pos += 1
+    }
+    throw new Error(`unterminated template literal for: ${uniqueCssToken}`)
+  }
+
+  // Load the FULL compiled runtime CSS cascade (styles.js + styles-scene-sidebar.css + styles-settings.css + styles-partner.css)
+  // in exact injection order so any downstream styles-partner.css override is caught in Chrome.
+  const fullRuntimeCss = [
+    extractTemplateLiteralAt(source, '.kode-import-dialog{'),
+    extractTemplateLiteralAt(source, '.kode-bot-settings-topbar{'),
+  ].join('\n')
+  const importRulePos = fullRuntimeCss.indexOf('.kode-import-dialog{')
+  const partnerMaskPos = fullRuntimeCss.indexOf('[role="presentation"] > [class$="_mask"]')
+  assert.ok(importRulePos >= 0 && partnerMaskPos > importRulePos, 'full runtime CSS injects styles-partner.css after styles.js')
+  assert.ok(fullRuntimeCss.includes('--kode-glass-noise:'), 'full runtime CSS supplies --kode-glass-noise from styles-partner.css')
 
   const readUpstreamOr = (relPath, fallback) => {
     try { return readFileSync(new URL(relPath, import.meta.url), 'utf8') } catch { return fallback }
@@ -5846,14 +5882,14 @@ test('ImportSessionModal Headless Chrome: DSH primitives geometry, 24px alignmen
     `:root{--dsw-radius-xs:4px;--dsw-radius-sm:8px;--dsw-radius-md:12px;--dsw-radius-lg:16px;--dsw-radius-xl:20px;--dsw-radius-panel:28px;--dsw-font-family:-apple-system,BlinkMacSystemFont,sans-serif;--ds-font-family-code:ui-monospace,Menlo,monospace}`,
   )
   const elevationCss = `
-    body{--dsw-elevation-stroke-color:var(--dsw-alias-border-l4)}
-    body[data-ds-dark-theme]{--dsw-elevation-stroke-color:var(--dsw-alias-border-l3)}
+    :root,body{--kode-a11y-border:rgb(72,78,88);--dsw-elevation-stroke-color:var(--dsw-alias-border-l4)}
+    body[data-ds-dark-theme]{--kode-a11y-border:rgb(168,176,192);--dsw-elevation-stroke-color:var(--dsw-alias-border-l3)}
     *{--dsw-elevation-stroke:0 0 0 .5px var(--dsw-elevation-stroke-color);--dsw-elevation-prominent:var(--dsw-elevation-stroke),0 3px 8px 0 rgba(0,0,0,.04),0 0 20px 0 rgba(0,0,0,.05);--dsw-elevation-soft:var(--dsw-elevation-stroke),0 4px 16px 0 rgba(0,0,0,.03),0 0 24px 0 rgba(0,0,0,.03)}
   `
   const prefixCss = (raw, p) => raw.replace(/\.([a-zA-Z_][a-zA-Z0-9_-]*)/g, `.${p}_$1`)
   const modalCss = prefixCss(readUpstreamOr(
     '../node_modules/@deepseek-ai/dsh-client-ui-primitives/src/client/Modal.module.css',
-    `.dialog{box-sizing:border-box;display:flex;flex-direction:column;gap:20px;width:min(380px,100%);padding:0 0 24px;overflow:hidden;border:0;border-radius:var(--dsw-radius-panel);background:var(--dsw-alias-bg-layer-2);box-shadow:var(--dsw-elevation-prominent)}.content{display:flex;flex-direction:column;width:100%}.header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:22px 24px 12px}.title{margin:0;font-size:16px;line-height:24px;font-weight:500;color:var(--dsw-alias-label-primary)}.description{margin:0;padding:0 24px;font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary)}.body{display:flex;flex-direction:column;min-width:0;margin-top:20px;padding:0 24px}`,
+    `.root{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:24px}.mask{position:absolute;inset:0;backdrop-filter:var(--dsw-mask-blur)}.mask::after{content:'';position:absolute;inset:0;background:var(--dsw-alias-bg-mask-1)}.dialog{box-sizing:border-box;position:relative;z-index:1;display:flex;flex-direction:column;gap:20px;width:min(380px,100%);padding:0 0 24px;overflow:hidden;border:0;border-radius:var(--dsw-radius-panel);background:var(--dsw-alias-bg-layer-2);box-shadow:var(--dsw-elevation-prominent)}.content{display:flex;flex-direction:column;width:100%}.header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:22px 24px 12px}.title{margin:0;font-size:16px;line-height:24px;font-weight:500;color:var(--dsw-alias-label-primary)}.description{margin:0;padding:0 24px;font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary)}.body{display:flex;flex-direction:column;min-width:0;margin-top:20px;padding:0 24px}`,
   ), 'Modal')
   const inputCss = prefixCss(readUpstreamOr(
     '../node_modules/@deepseek-ai/dsh-client-ui-primitives/src/client/Input.module.css',
@@ -5883,11 +5919,11 @@ test('ImportSessionModal Headless Chrome: DSH primitives geometry, 24px alignmen
     ${tagCss}
     ${btnCss}
     ${searchHelperCss}
-    ${importCss}
+    ${fullRuntimeCss}
     html,body{margin:0;padding:0;width:100%;height:100%;font-family:var(--dsw-font-family)}
     *,*::before,*::after{transition:none!important;animation:none!important}
-    .stage{display:flex;align-items:center;justify-content:center;width:100%;height:100%;padding:24px;box-sizing:border-box}
-  </style></head><body><div class="stage">
+  </style></head><body><div class="Modal_root" role="presentation">
+    <div id="mask" class="Modal_mask" aria-hidden="true"></div>
     <div id="dlg" role="dialog" class="Modal_dialog kode-import-dialog">
       <div class="Modal_content kode-import-dialog-content">
         <div id="hdr" class="Modal_header"><h2 id="title" class="Modal_title">导入 CLI 会话</h2><button type="button" class="Modal_close">×</button></div>
@@ -5935,14 +5971,14 @@ test('ImportSessionModal Headless Chrome: DSH primitives geometry, 24px alignmen
                   <div class="kode-import-cell-time kode-import-col-time">40 分钟前</div>
                   <div class="kode-import-cell-act"><button id="btn-outline" type="button" class="Btn_button Btn_outline Btn_sm kode-import-row-btn" data-kind="open">打开</button></div>
                 </div>
-                <div class="kode-import-row" role="option" aria-selected="false">
+                <div id="row-imported" class="kode-import-row" role="option" aria-selected="false">
                   <div class="kode-import-cell-title"><span class="kode-import-row-title">已导入历史会话</span><span id="tag-imported" class="Tag_tag kode-import-tag" data-tone="info">已在 Kode</span></div>
                   <div class="kode-import-cell-cwd"><span class="kode-import-cwd-parent">/Users/dev/</span><span class="kode-import-cwd-leaf">web</span></div>
                   <div class="kode-import-cell-id kode-import-col-id">thr_004</div>
                   <div class="kode-import-cell-time kode-import-col-time">2 小时前</div>
                   <div class="kode-import-cell-act"><button type="button" class="Btn_button Btn_outline Btn_sm kode-import-row-btn" data-kind="open">打开</button></div>
                 </div>
-                <div class="kode-import-row" role="option" aria-selected="false">
+                <div id="row-arch" class="kode-import-row" role="option" aria-selected="false">
                   <div class="kode-import-cell-title"><span class="kode-import-row-title">已归档历史会话</span><span id="tag-arch" class="Tag_tag kode-import-tag" data-tone="warning">已归档</span></div>
                   <div class="kode-import-cell-cwd"><span class="kode-import-cwd-parent">/Users/dev/</span><span class="kode-import-cwd-leaf">archive</span></div>
                   <div class="kode-import-cell-id kode-import-col-id">thr_003</div>
@@ -5993,6 +6029,68 @@ test('ImportSessionModal Headless Chrome: DSH primitives geometry, 24px alignmen
     const l1 = luminance(composite(fg, bg)), l2 = luminance(bg)
     return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
   }
+  const decodePngPixels = buf => {
+    const width = buf.readUInt32BE(16)
+    const height = buf.readUInt32BE(20)
+    const colorType = buf[25]
+    const bpp = colorType === 6 ? 4 : 3
+    const chunks = []
+    let off = 8
+    while (off < buf.length) {
+      const len = buf.readUInt32BE(off)
+      const type = buf.toString('ascii', off + 4, off + 8)
+      if (type === 'IDAT') chunks.push(buf.subarray(off + 8, off + 8 + len))
+      off += 12 + len
+    }
+    const raw = inflateSync(Buffer.concat(chunks))
+    const stride = width * bpp
+    const data = new Uint8Array(width * height * bpp)
+    const prev = new Uint8Array(stride)
+    const cur = new Uint8Array(stride)
+    for (let row = 0; row < height; row++) {
+      const f = raw[row * (stride + 1)]
+      const base = row * (stride + 1) + 1
+      for (let i = 0; i < stride; i++) {
+        const x = raw[base + i]
+        const a = i >= bpp ? cur[i - bpp] : 0
+        const b = prev[i]
+        const c = i >= bpp ? prev[i - bpp] : 0
+        let v = x
+        if (f === 1) v = (x + a) & 255
+        else if (f === 2) v = (x + b) & 255
+        else if (f === 3) v = (x + ((a + b) >> 1)) & 255
+        else if (f === 4) {
+          const p = a + b - c
+          const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c)
+          v = (x + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 255
+        }
+        cur[i] = v
+      }
+      data.set(cur, row * stride)
+      prev.set(cur)
+    }
+    return { width, height, bpp, data }
+  }
+  const samplePngPixel = (img, x, y) => {
+    const px = Math.max(0, Math.min(img.width - 1, Math.round(x)))
+    const py = Math.max(0, Math.min(img.height - 1, Math.round(y)))
+    const idx = (py * img.width + px) * img.bpp
+    return { r: img.data[idx], g: img.data[idx + 1], b: img.data[idx + 2], a: 1 }
+  }
+  // Sample several background pixels inside an element's clear padding/strip and return the worst-case
+  // background luminance pixel (darkest for light theme, brightest for dark theme) so .018 soft-light noise
+  // variation is measured at its real worst rendered pixel.
+  const worstPngBg = (img, points, theme) => {
+    let worst = null
+    for (const [x, y] of points) {
+      const px = samplePngPixel(img, x, y)
+      const lum = luminance(px)
+      if (!worst || (theme === 'light' ? lum < worst.lum : lum > worst.lum)) {
+        worst = { px, lum }
+      }
+    }
+    return worst.px
+  }
 
   const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu', '--window-size=1280,820'], prefix: 'kode-import-dsh-' })
   let ws
@@ -6016,11 +6114,17 @@ test('ImportSessionModal Headless Chrome: DSH primitives geometry, 24px alignmen
       ws.send(JSON.stringify({ id, method, params }))
     })
     const evalJs = async expr => {
-      const res = await cdp('Runtime.evaluate', { expression: expr, returnByValue: true })
+      const res = await cdp('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true })
       if (res.exceptionDetails) throw new Error(res.exceptionDetails.text)
       return res.result.value
     }
+    const capturePng = async () => {
+      await evalJs('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+      const { data } = await cdp('Page.captureScreenshot', { format: 'png' })
+      return decodePngPixels(Buffer.from(data, 'base64'))
+    }
     await cdp('Page.enable')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 820, deviceScaleFactor: 1, mobile: false })
     const loaded = new Promise(resolve => {
       const prev = ws.onmessage
       ws.onmessage = e => {
@@ -6031,113 +6135,339 @@ test('ImportSessionModal Headless Chrome: DSH primitives geometry, 24px alignmen
     await cdp('Page.navigate', { url: `data:text/html;charset=utf-8,${encodeURIComponent(html)}` })
     await loaded
 
+    const worstPosterBlack = 'url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%274%27 height=%274%27%3E%3Crect width=%274%27 height=%274%27 fill=%27%23000000%27/%3E%3C/svg%3E")'
+    const worstPosterWhite = 'url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%274%27 height=%274%27%3E%3Crect width=%274%27 height=%274%27 fill=%27%23ffffff%27/%3E%3C/svg%3E")'
+    const pngAudit = { light: {}, dark: {} }
+
     for (const theme of ['light', 'dark']) {
-      await evalJs(`document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'})`)
-      const m = await evalJs(`(() => {
-        const cs = id => getComputedStyle(document.getElementById(id));
-        const rect = id => document.getElementById(id).getBoundingClientRect();
-        const dlgR = rect('dlg');
-        const tabAfter = getComputedStyle(document.getElementById('tab-active'), '::after');
-        return {
-          dlgBg: cs('dlg').backgroundColor,
-          dlgShadow: cs('dlg').boxShadow,
-          dlgBorderW: cs('dlg').borderTopWidth,
-          dlgBackdrop: cs('dlg').backdropFilter,
-          toolbarBg: cs('toolbar').backgroundColor,
-          theadBg: cs('thead').backgroundColor,
-          detailBg: cs('detail').backgroundColor,
-          rowActiveBg: cs('row-active').backgroundColor,
-          tabActiveBg: cs('tab-active').backgroundColor,
-          tabActiveBorderW: cs('tab-active').borderTopWidth,
-          tabActiveAfterH: tabAfter.height,
-          padHeader: parseFloat(cs('hdr').paddingLeft),
-          padDesc: parseFloat(cs('desc').paddingLeft),
-          padTabs: parseFloat(cs('tabs').paddingLeft),
-          padToolbar: parseFloat(cs('toolbar').paddingLeft),
-          padThead: parseFloat(cs('thead').paddingLeft),
-          padDetail: parseFloat(cs('detail').paddingLeft),
-          inputH: Math.round(rect('search-wrap').height),
-          btnPrimaryH: Math.round(rect('btn-primary').height),
-          btnPrimaryR: cs('btn-primary').borderTopLeftRadius,
-          btnPrimaryFs: cs('btn-primary').fontSize,
-          btnOutlineH: Math.round(rect('btn-outline').height),
-          btnCopyH: Math.round(rect('btn-copy').height),
-          btnMoreH: Math.round(rect('btn-more').height),
-          tagRadius: cs('tag-run').borderTopLeftRadius,
-          tagFs: cs('tag-run').fontSize,
-          segIndBg: cs('seg-ind').backgroundColor,
-          overflowX: document.getElementById('shell').scrollWidth - document.getElementById('shell').clientWidth,
-          colors: {
-            title: [cs('title').color, cs('dlg').backgroundColor],
-            desc: [cs('desc').color, cs('dlg').backgroundColor],
-            tabActive: [cs('tab-active').color, cs('dlg').backgroundColor],
-            tabIdle: [cs('tab-idle').color, cs('dlg').backgroundColor],
-            searchInput: [cs('search-input').color, cs('search-wrap').backgroundColor],
-            segActive: [cs('seg-active').color, cs('seg-ind').backgroundColor],
-            thead: [cs('th-title').color, cs('thead').backgroundColor],
-            r1Title: [cs('r1-title').color, cs('row-active').backgroundColor],
-            r1Parent: [cs('r1-parent').color, cs('row-active').backgroundColor],
-            r1Id: [cs('r1-id').color, cs('row-active').backgroundColor],
-            r1Time: [cs('r1-time').color, cs('row-active').backgroundColor],
-            r2Title: [cs('r2-title').color, cs('dlg').backgroundColor],
-            btnPrimary: [cs('btn-primary').color, cs('btn-primary').backgroundColor],
-            btnOutline: [cs('btn-outline').color, cs('dlg').backgroundColor],
-            detCwd: [cs('det-cwd').color, cs('detail').backgroundColor],
-            detCount: [cs('det-count').color, cs('detail').backgroundColor],
-            btnCopy: [cs('btn-copy').color, cs('detail').backgroundColor],
-            btnMore: [cs('btn-more').color, cs('detail').backgroundColor],
-            tagRun: [cs('tag-run').color, cs('tag-run').backgroundColor],
-            tagImported: [cs('tag-imported').color, cs('tag-imported').backgroundColor],
-            tagArch: [cs('tag-arch').color, cs('tag-arch').backgroundColor],
-          },
-        };
-      })()`)
-      assert.equal(parseRgba(m.dlgBg).a, 1, `${theme}: solid opaque modal`)
-      assert.equal(m.dlgBackdrop, 'none', `${theme}: zero modal backdrop-filter`)
-      assert.equal(m.dlgBorderW, '1px', `${theme}: crisp 1px modal border`)
-      assert.notEqual(m.dlgShadow, 'none', `${theme}: uses --dsw-elevation-prominent`)
-      // 24px aligned rhythm across header, description, tabs, toolbar, thead, detail-bar
-      assert.equal(m.padTabs, 24, `${theme}: tabs aligned to 24px`)
-      assert.equal(m.padToolbar, 24, `${theme}: toolbar aligned to 24px`)
-      assert.equal(m.padThead, 24, `${theme}: thead aligned to 24px`)
-      assert.equal(m.padDetail, 24, `${theme}: detail bar aligned to 24px`)
-      assert.equal(m.padHeader, 24, `${theme}: header keeps native 24px inset`)
-      assert.equal(m.padDesc, 24, `${theme}: description keeps native 24px inset`)
-      // Surface separation: toolbar vs thead differ; detail bar matches dialog neutral surface
-      assert.equal(m.toolbarBg, m.dlgBg, `${theme}: toolbar sits on clean dialog surface (no 79px gray slab)`)
-      assert.notEqual(m.toolbarBg, m.theadBg, `${theme}: toolbar and thead have distinct subtle hierarchy`)
-      assert.equal(m.detailBg, m.dlgBg, `${theme}: detail bar uses unified neutral surface`)
-      // Single underline tab (no background pill or border box)
-      assert.equal(parseRgba(m.tabActiveBg).a, 0, `${theme}: active tab has no filled box`)
-      assert.equal(m.tabActiveBorderW, '0px', `${theme}: active tab has no border box`)
-      assert.equal(m.tabActiveAfterH, '2px', `${theme}: active tab has single 2px underline`)
-      // Neutral active row (not saturated blue)
-      const actRow = parseRgba(m.rowActiveBg)
-      assert.ok(Math.abs(actRow.b - actRow.r) < 16, `${theme}: active row uses neutral DSH fill (${m.rowActiveBg})`)
-      // DSH primitive geometry
-      assert.ok(m.inputH >= 32 && m.inputH <= 34, `${theme}: DSH <Input> ~32px tall (${m.inputH})`)
-      assert.equal(m.btnPrimaryH, 28, `${theme}: DSH <Button size="sm"> primary 28px`)
-      assert.equal(m.btnOutlineH, 28, `${theme}: DSH <Button size="sm"> outline 28px`)
-      assert.equal(m.btnCopyH, 28, `${theme}: DSH <Button size="sm"> copy ghost 28px`)
-      assert.equal(m.btnMoreH, 28, `${theme}: DSH <Button size="sm"> load more outline 28px`)
-      assert.equal(m.btnPrimaryR, '8px', `${theme}: DSH <Button size="sm"> 8px radius`)
-      assert.equal(m.btnPrimaryFs, '12px', `${theme}: DSH <Button size="sm"> 12px font`)
-      assert.equal(m.tagRadius, '999px', `${theme}: DSH <Tag> 999px capsule`)
-      assert.equal(m.tagFs, '11px', `${theme}: DSH <Tag> 11px font`)
-      assert.ok(m.overflowX <= 0, `${theme}: zero horizontal overflow (${m.overflowX})`)
-      // WCAG AA >= 4.5:1 across all text, controls, and 3 Tag tones (normal row + selected active row)
-      const dlgBase = parseRgba(m.dlgBg)
-      const activeRowBg = composite(parseRgba(m.rowActiveBg), dlgBase)
-      for (const [label, [fgStr, bgStr]] of Object.entries(m.colors)) {
-        const bg = composite(parseRgba(bgStr), dlgBase)
-        const ratio = contrast(parseRgba(fgStr), bg)
-        assert.ok(ratio >= 4.5, `${theme} contrast ${label}: ${ratio.toFixed(2)}:1 < 4.5:1 (${fgStr} on ${bgStr})`)
-        if (label.startsWith('tag')) {
-          const activeBg = composite(parseRgba(bgStr), activeRowBg)
-          const activeRatio = contrast(parseRgba(fgStr), activeBg)
-          assert.ok(activeRatio >= 4.5, `${theme} contrast ${label} (active row): ${activeRatio.toFixed(2)}:1 < 4.5:1 (${fgStr} on ${bgStr} over ${m.rowActiveBg})`)
+      for (const mode of ['solid', 'snapshot']) {
+        await evalJs(`(() => {
+          document.body.style.background = '';
+          document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
+          document.getElementById('row-idle').removeAttribute('data-active');
+          document.getElementById('row-imported').removeAttribute('data-active');
+          document.getElementById('row-arch').removeAttribute('data-active');
+          if (${mode === 'snapshot'}) {
+            document.body.setAttribute('data-kode-scene-glass', 'snapshot');
+            document.body.style.setProperty('--kode-glass-blurred-poster', ${JSON.stringify(theme === 'light' ? worstPosterBlack : worstPosterWhite)});
+          } else {
+            document.body.removeAttribute('data-kode-scene-glass');
+            document.body.style.removeProperty('--kode-glass-blurred-poster');
+          }
+        })()`)
+        const m = await evalJs(`(() => {
+          const cs = id => getComputedStyle(document.getElementById(id));
+          const rect = id => {
+            const r = document.getElementById(id).getBoundingClientRect();
+            return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+          };
+          const tabAfter = getComputedStyle(document.getElementById('tab-active'), '::after');
+          const maskAfter = getComputedStyle(document.getElementById('mask'), '::after');
+          return {
+            maskBackdrop: cs('mask').backdropFilter,
+            maskAfterBg: maskAfter.backgroundColor,
+            dlgBg: cs('dlg').backgroundColor,
+            dlgBgImg: cs('dlg').backgroundImage,
+            dlgBgSize: cs('dlg').backgroundSize,
+            dlgBgPos: cs('dlg').backgroundPosition,
+            dlgShadow: cs('dlg').boxShadow,
+            dlgBorderW: cs('dlg').borderTopWidth,
+            dlgBorderColor: cs('dlg').borderTopColor,
+            dlgBackdrop: cs('dlg').backdropFilter,
+            toolbarBg: cs('toolbar').backgroundColor,
+            theadBg: cs('thead').backgroundColor,
+            detailBg: cs('detail').backgroundColor,
+            rowActiveBg: cs('row-active').backgroundColor,
+            tabActiveBg: cs('tab-active').backgroundColor,
+            tabActiveBorderW: cs('tab-active').borderTopWidth,
+            tabActiveAfterH: tabAfter.height,
+            padHeader: parseFloat(cs('hdr').paddingLeft),
+            padDesc: parseFloat(cs('desc').paddingLeft),
+            padTabs: parseFloat(cs('tabs').paddingLeft),
+            padToolbar: parseFloat(cs('toolbar').paddingLeft),
+            padThead: parseFloat(cs('thead').paddingLeft),
+            padDetail: parseFloat(cs('detail').paddingLeft),
+            inputH: Math.round(rect('search-wrap').height),
+            btnPrimaryH: Math.round(rect('btn-primary').height),
+            btnPrimaryR: cs('btn-primary').borderTopLeftRadius,
+            btnPrimaryFs: cs('btn-primary').fontSize,
+            btnOutlineH: Math.round(rect('btn-outline').height),
+            btnCopyH: Math.round(rect('btn-copy').height),
+            btnMoreH: Math.round(rect('btn-more').height),
+            tagRadius: cs('tag-run').borderTopLeftRadius,
+            tagFs: cs('tag-run').fontSize,
+            segBg: cs('seg').backgroundColor,
+            segIndBg: cs('seg-ind').backgroundColor,
+            overflowX: document.getElementById('shell').scrollWidth - document.getElementById('shell').clientWidth,
+            rects: {
+              hdr: rect('hdr'),
+              tabs: rect('tabs'),
+              thead: rect('thead'),
+              rowActive: rect('row-active'),
+              detail: rect('detail'),
+              tagRun: rect('tag-run'),
+              tagImported: rect('tag-imported'),
+              tagArch: rect('tag-arch'),
+            },
+            colors: {
+              title: [cs('title').color, 'surface'],
+              desc: [cs('desc').color, 'surface'],
+              tabActive: [cs('tab-active').color, 'surface'],
+              tabIdle: [cs('tab-idle').color, 'surface'],
+              searchInput: [cs('search-input').color, cs('search-wrap').backgroundColor],
+              segActive: [cs('seg-active').color, cs('seg-ind').backgroundColor],
+              segIdle: [cs('seg-idle').color, cs('seg').backgroundColor],
+              thead: [cs('th-title').color, cs('thead').backgroundColor],
+              r1Title: [cs('r1-title').color, cs('row-active').backgroundColor],
+              r1Parent: [cs('r1-parent').color, cs('row-active').backgroundColor],
+              r1Leaf: [cs('r1-leaf').color, cs('row-active').backgroundColor],
+              r1Id: [cs('r1-id').color, cs('row-active').backgroundColor],
+              r1Time: [cs('r1-time').color, cs('row-active').backgroundColor],
+              r2Title: [cs('r2-title').color, 'surface'],
+              btnPrimary: [cs('btn-primary').color, cs('btn-primary').backgroundColor],
+              btnOutline: [cs('btn-outline').color, 'surface'],
+              detCwd: [cs('det-cwd').color, cs('detail').backgroundColor],
+              detCount: [cs('det-count').color, cs('detail').backgroundColor],
+              btnCopy: [cs('btn-copy').color, cs('detail').backgroundColor],
+              btnMore: [cs('btn-more').color, cs('detail').backgroundColor],
+              tagRun: [cs('tag-run').color, cs('tag-run').backgroundColor],
+              tagImported: [cs('tag-imported').color, cs('tag-imported').backgroundColor],
+              tagArch: [cs('tag-arch').color, cs('tag-arch').backgroundColor],
+            },
+          };
+        })()`)
+
+        // Fluent Smoke outer mask (zero GPU blur) beats styles-partner.css generic modal mask rules
+        assert.equal(m.maskBackdrop, 'none', `${theme}/${mode}: Fluent Smoke mask uses zero backdrop-filter`)
+        const maskRgba = parseRgba(m.maskAfterBg)
+        if (theme === 'light') {
+          assert.ok(Math.abs(maskRgba.a - 0.22) < 0.02, `${theme}/${mode}: Fluent Smoke light mask alpha ~0.22 (${m.maskAfterBg})`)
+        } else {
+          assert.ok(Math.abs(maskRgba.a - 0.48) < 0.02, `${theme}/${mode}: Fluent Smoke dark mask alpha ~0.48 (${m.maskAfterBg})`)
+        }
+
+        // Zero live GPU blur on dialog, crisp 1px border, top specular shadow
+        assert.equal(m.dlgBackdrop, 'none', `${theme}/${mode}: zero modal backdrop-filter`)
+        assert.equal(m.dlgBorderW, '1px', `${theme}/${mode}: crisp 1px modal border`)
+        assert.match(m.dlgShadow, /inset\b/, `${theme}/${mode}: includes top specular inset highlight`)
+
+        if (mode === 'solid') {
+          assert.equal(parseRgba(m.dlgBg).a, 1, `${theme}/solid: opaque fallback dialog`)
+          assert.equal(m.dlgBgImg, 'none', `${theme}/solid: no poster image without snapshot`)
+          if (theme === 'dark') {
+            assert.equal(m.dlgBg, 'rgb(22, 26, 38)', 'dark/solid: cool slate #161a26 instead of dead black #151517')
+          } else {
+            assert.equal(m.dlgBg, 'rgb(252, 253, 255)', 'light/solid: porcelain white #fcfdff')
+          }
+          assert.equal(m.toolbarBg, m.dlgBg, `${theme}/solid: toolbar matches clean dialog surface`)
+          assert.notEqual(m.toolbarBg, m.theadBg, `${theme}/solid: toolbar and thead have distinct subtle hierarchy`)
+          assert.equal(m.detailBg, m.dlgBg, `${theme}/solid: detail bar matches dialog surface`)
+        } else {
+          assert.match(m.dlgBgImg, /linear-gradient/, `${theme}/snapshot: frosted veil gradient applied`)
+          assert.match(m.dlgBgImg, /feTurbulence|data:image\/svg\+xml/, `${theme}/snapshot: subtle .018 noise layer + blurred poster applied`)
+          assert.match(m.dlgBgSize, /120px 120px,\s*100% 100%,\s*cover/, `${theme}/snapshot: cover poster sizing without coordinate drift`)
+          assert.equal(parseRgba(m.toolbarBg).a, 0, `${theme}/snapshot: toolbar sits transparently on frosted glass`)
+          assert.equal(parseRgba(m.detailBg).a, 0, `${theme}/snapshot: detail bar sits transparently on frosted glass`)
+          assert.notEqual(m.toolbarBg, m.theadBg, `${theme}/snapshot: thead retains distinct recessed frosted surface`)
+        }
+
+        // 24px aligned rhythm across header, description, tabs, toolbar, thead, detail-bar
+        assert.equal(m.padTabs, 24, `${theme}/${mode}: tabs aligned to 24px`)
+        assert.equal(m.padToolbar, 24, `${theme}/${mode}: toolbar aligned to 24px`)
+        assert.equal(m.padThead, 24, `${theme}/${mode}: thead aligned to 24px`)
+        assert.equal(m.padDetail, 24, `${theme}/${mode}: detail bar aligned to 24px`)
+        assert.equal(m.padHeader, 24, `${theme}/${mode}: header keeps native 24px inset`)
+        assert.equal(m.padDesc, 24, `${theme}/${mode}: description keeps native 24px inset`)
+        // Single underline tab (no background pill or border box)
+        assert.equal(parseRgba(m.tabActiveBg).a, 0, `${theme}/${mode}: active tab has no filled box`)
+        assert.equal(m.tabActiveBorderW, '0px', `${theme}/${mode}: active tab has no border box`)
+        assert.equal(m.tabActiveAfterH, '2px', `${theme}/${mode}: active tab has single 2px underline`)
+        // DSH primitive geometry
+        assert.ok(m.inputH >= 32 && m.inputH <= 34, `${theme}/${mode}: DSH <Input> ~32px tall (${m.inputH})`)
+        assert.equal(m.btnPrimaryH, 28, `${theme}/${mode}: DSH <Button size="sm"> primary 28px`)
+        assert.equal(m.btnOutlineH, 28, `${theme}/${mode}: DSH <Button size="sm"> outline 28px`)
+        assert.equal(m.btnCopyH, 28, `${theme}/${mode}: DSH <Button size="sm"> copy ghost 28px`)
+        assert.equal(m.btnMoreH, 28, `${theme}/${mode}: DSH <Button size="sm"> load more outline 28px`)
+        assert.equal(m.btnPrimaryR, '8px', `${theme}/${mode}: DSH <Button size="sm"> 8px radius`)
+        assert.equal(m.btnPrimaryFs, '12px', `${theme}/${mode}: DSH <Button size="sm"> 12px font`)
+        assert.equal(m.tagRadius, '999px', `${theme}/${mode}: DSH <Tag> 999px capsule`)
+        assert.equal(m.tagFs, '11px', `${theme}/${mode}: DSH <Tag> 11px font`)
+        assert.ok(m.overflowX <= 0, `${theme}/${mode}: zero horizontal overflow (${m.overflowX})`)
+
+        if (mode === 'snapshot') {
+          // Activate all 3 Tag rows simultaneously and capture a REAL PNG screenshot so pixel sampling covers
+          // the actual composited worst-case poster (#000 light / #fff dark) + .90/.88 veil + .018 soft-light noise + active row + Tag pill fill.
+          await evalJs(`(() => {
+            document.getElementById('row-idle').setAttribute('data-active', 'true');
+            document.getElementById('row-imported').setAttribute('data-active', 'true');
+            document.getElementById('row-arch').setAttribute('data-active', 'true');
+          })()`)
+          const img = await capturePng()
+          const r = m.rects
+          const sampleStrip = (box, yFrac = 0.5) => {
+            const y = box.top + box.height * yFrac
+            return [0.2, 0.35, 0.5, 0.65, 0.8].map(f => [box.left + box.width * f, y])
+          }
+          // Sample real composited PNG backgrounds across clear non-glyph regions (header right, tabs right, thead middle, active row bottom strip, detail center)
+          const pngSurfaceBg = worstPngBg(img, [
+            [r.hdr.right - 64, r.hdr.top + 12],
+            [r.hdr.right - 96, r.hdr.top + 16],
+            [r.tabs.right - 60, r.tabs.top + 18],
+            [r.tabs.right - 120, r.tabs.top + 18],
+          ], theme)
+          const pngTheadBg = worstPngBg(img, [
+            [r.thead.left + r.thead.width * 0.25, r.thead.top + 16],
+            [r.thead.left + r.thead.width * 0.30, r.thead.top + 16],
+            [r.thead.left + r.thead.width * 0.35, r.thead.top + 16],
+          ], theme)
+          const pngActiveRowBg = worstPngBg(img, sampleStrip({
+            left: r.rowActive.left + 28,
+            top: r.rowActive.bottom - 5,
+            width: 240,
+            height: 3,
+          }), theme)
+          const pngDetailBg = worstPngBg(img, [
+            [r.detail.left + 28, r.detail.top + 5],
+            [r.detail.left + 88, r.detail.top + 5],
+            [r.detail.left + 148, r.detail.top + 5],
+          ], theme)
+          // Neutral active row verified on real PNG pixels (not saturated blue)
+          assert.ok(Math.abs(pngActiveRowBg.b - pngActiveRowBg.r) < 16, `${theme}/snapshot PNG: active row uses neutral fill (${JSON.stringify(pngActiveRowBg)})`)
+
+          // Sample each of the 3 Tag pills' interior right padding on active rows directly from the decoded PNG
+          const tagSamplePoints = box => [
+            [box.right - 3, box.top + 4],
+            [box.right - 4, box.top + box.height * 0.5],
+            [box.right - 3, box.bottom - 4],
+            [box.left + 3, box.top + 4],
+            [box.left + 3, box.bottom - 4],
+          ]
+          const pngTagBgs = {
+            tagRun: worstPngBg(img, tagSamplePoints(r.tagRun), theme),
+            tagImported: worstPngBg(img, tagSamplePoints(r.tagImported), theme),
+            tagArch: worstPngBg(img, tagSamplePoints(r.tagArch), theme),
+          }
+
+          const pngChecks = [
+            ['title', m.colors.title[0], pngSurfaceBg],
+            ['desc', m.colors.desc[0], pngSurfaceBg],
+            ['tabActive', m.colors.tabActive[0], pngSurfaceBg],
+            ['tabIdle', m.colors.tabIdle[0], pngSurfaceBg],
+            ['thead', m.colors.thead[0], pngTheadBg],
+            ['r1Title', m.colors.r1Title[0], pngActiveRowBg],
+            ['r1Parent', m.colors.r1Parent[0], pngActiveRowBg],
+            ['r1Leaf', m.colors.r1Leaf[0], pngActiveRowBg],
+            ['r1Id', m.colors.r1Id[0], pngActiveRowBg],
+            ['r1Time', m.colors.r1Time[0], pngActiveRowBg],
+            ['detCwd', m.colors.detCwd[0], pngDetailBg],
+            ['detCount', m.colors.detCount[0], pngDetailBg],
+            ['tagRunActive', m.colors.tagRun[0], pngTagBgs.tagRun],
+            ['tagImportedActive', m.colors.tagImported[0], pngTagBgs.tagImported],
+            ['tagArchActive', m.colors.tagArch[0], pngTagBgs.tagArch],
+          ]
+          for (const [label, fgStr, bgPx] of pngChecks) {
+            const ratio = contrast(parseRgba(fgStr), bgPx)
+            pngAudit[theme][label] = Number(ratio.toFixed(2))
+            assert.ok(
+              ratio >= 4.5,
+              `${theme}/snapshot REAL PNG contrast ${label}: ${ratio.toFixed(2)}:1 < 4.5:1 (fg=${fgStr} on pngBg=rgb(${bgPx.r},${bgPx.g},${bgPx.b}))`,
+            )
+          }
+        } else {
+          // Solid fallback: verify neutral active row & WCAG AA >= 4.5:1 across all controls
+          const dlgBase = parseRgba(m.dlgBg)
+          const activeRowBg = composite(parseRgba(m.rowActiveBg), dlgBase)
+          assert.ok(Math.abs(activeRowBg.b - activeRowBg.r) < 16, `${theme}/solid: active row uses neutral fill (${m.rowActiveBg})`)
+          for (const [label, [fgStr, bgStr]] of Object.entries(m.colors)) {
+            const bg = bgStr === 'surface' ? dlgBase : composite(parseRgba(bgStr), dlgBase)
+            const ratio = contrast(parseRgba(fgStr), bg)
+            assert.ok(ratio >= 4.5, `${theme}/solid contrast ${label}: ${ratio.toFixed(2)}:1 < 4.5:1 (${fgStr} on ${bgStr})`)
+            if (label.startsWith('tag')) {
+              const activeBg = composite(parseRgba(bgStr), activeRowBg)
+              const activeRatio = contrast(parseRgba(fgStr), activeBg)
+              assert.ok(activeRatio >= 4.5, `${theme}/solid contrast ${label} (active row): ${activeRatio.toFixed(2)}:1 < 4.5:1`)
+            }
+          }
         }
       }
+
+      // P3-1: Explicit fallback & snapshot-without-poster solid fallback assertions + zero bleed PNG verification
+      for (const fallbackCase of ['fallback', 'snapshot-no-poster']) {
+        await evalJs(`(() => {
+          document.body.style.background = '#ff00ff';
+          document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
+          if (${fallbackCase === 'fallback'}) {
+            document.body.setAttribute('data-kode-scene-glass', 'fallback');
+            document.body.style.setProperty('--kode-glass-blurred-poster', ${JSON.stringify(worstPosterWhite)});
+          } else {
+            document.body.setAttribute('data-kode-scene-glass', 'snapshot');
+            document.body.style.removeProperty('--kode-glass-blurred-poster');
+          }
+        })()`)
+        const fb = await evalJs(`(() => {
+          const dlg = getComputedStyle(document.getElementById('dlg'));
+          const hdr = document.getElementById('hdr').getBoundingClientRect();
+          return {
+            dlgBg: dlg.backgroundColor,
+            dlgBgImg: dlg.backgroundImage,
+            dlgBackdrop: dlg.backdropFilter,
+            sampleX: hdr.right - 72,
+            sampleY: hdr.top + 14,
+          };
+        })()`)
+        const expectedBg = theme === 'light' ? 'rgb(252, 253, 255)' : 'rgb(22, 26, 38)'
+        assert.equal(fb.dlgBg, expectedBg, `${theme}/${fallbackCase}: solid fallback background-color is ${expectedBg}`)
+        assert.equal(fb.dlgBackdrop, 'none', `${theme}/${fallbackCase}: zero backdrop-filter`)
+        if (fallbackCase === 'fallback') {
+          assert.equal(fb.dlgBgImg, 'none', `${theme}/fallback: backgroundImage is none`)
+        } else {
+          assert.match(fb.dlgBgImg, /,\s*none$/, `${theme}/snapshot-no-poster: poster layer resolves to none (${fb.dlgBgImg})`)
+          assert.doesNotMatch(fb.dlgBgImg, /blob:|#000000|#ffffff/, `${theme}/snapshot-no-poster: no stale poster URL`)
+        }
+        const fbImg = await capturePng()
+        const fbPx = samplePngPixel(fbImg, fb.sampleX, fb.sampleY)
+        const expectedRgb = theme === 'light' ? { r: 252, g: 253, b: 255 } : { r: 22, g: 26, b: 38 }
+        // Even over #ff00ff magenta behind the dialog, rendered pixels stay within +/-8 of solid cool slate / porcelain white (zero bleed)
+        assert.ok(
+          Math.abs(fbPx.r - expectedRgb.r) <= 8 && Math.abs(fbPx.g - expectedRgb.g) <= 8 && Math.abs(fbPx.b - expectedRgb.b) <= 8,
+          `${theme}/${fallbackCase} PNG: opaque solid surface with zero #ff00ff bleed (got rgb(${fbPx.r},${fbPx.g},${fbPx.b}))`,
+        )
+      }
+      await evalJs(`document.body.style.background = ''`)
+    }
+    t.diagnostic(JSON.stringify({ pngAudit }))
+
+    // Accessibility fallbacks: prefers-reduced-transparency & prefers-contrast revert snapshot dialog to 100% solid --dsw-alias-bg-layer-2
+    for (const [featureName, featureValue] of [['prefers-reduced-transparency', 'reduce'], ['prefers-contrast', 'more']]) {
+      await cdp('Emulation.setEmulatedMedia', { features: [{ name: featureName, value: featureValue }] })
+      for (const theme of ['light', 'dark']) {
+        await evalJs(`(() => {
+          document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
+          document.body.setAttribute('data-kode-scene-glass', 'snapshot');
+          document.body.style.setProperty('--kode-glass-blurred-poster', ${JSON.stringify(worstPosterWhite)});
+        })()`)
+        const a11y = await evalJs(`(() => {
+          const dlg = getComputedStyle(document.getElementById('dlg'));
+          const tb = getComputedStyle(document.getElementById('toolbar'));
+          const layer2 = getComputedStyle(document.body).getPropertyValue('--dsw-alias-bg-layer-2').trim();
+          return {
+            dlgBg: dlg.backgroundColor,
+            dlgBgImg: dlg.backgroundImage,
+            dlgBackdrop: dlg.backdropFilter,
+            dlgBorderColor: dlg.borderTopColor,
+            tbBg: tb.backgroundColor,
+            layer2,
+          };
+        })()`)
+        assert.equal(parseRgba(a11y.dlgBg).a, 1, `${featureName} ${theme}: solid opaque dialog (${a11y.dlgBg})`)
+        assert.equal(a11y.dlgBgImg, 'none', `${featureName} ${theme}: strips poster/noise background-image`)
+        assert.equal(a11y.dlgBackdrop, 'none', `${featureName} ${theme}: zero backdrop-filter`)
+        assert.equal(parseRgba(a11y.tbBg).a, 1, `${featureName} ${theme}: solid opaque toolbar`)
+        if (featureName === 'prefers-contrast') {
+          assert.equal(parseRgba(a11y.dlgBorderColor).a, 1, `${featureName} ${theme}: high-contrast opaque border (${a11y.dlgBorderColor})`)
+        }
+      }
+      await cdp('Emulation.setEmulatedMedia', { features: [] })
     }
   } finally {
     try { ws?.close() } catch {}

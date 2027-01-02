@@ -943,6 +943,7 @@
       closeLabel: '关闭',
       className: 'kode-import-dialog',
       contentClassName: 'kode-import-dialog-content',
+      backdropBlur: false,
       onClose,
       onKeyDownCapture,
     },
