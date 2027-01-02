@@ -96,6 +96,7 @@
     t,
     useEntryPins,
     useEntryActions,
+    hasSceneHint = false,
   }) {
     const layout = partnerTopbarLayout
     const { getTriggerProps } = useContextMenu?.() ?? {}
@@ -120,8 +121,13 @@
 
     // Observe ONLY the full outer row width, never a self-shrinking child container.
     // Only commit state when crossing a widthTier boundary to avoid per-pixel re-renders during drag/resize.
+    const useTopbarLayoutEffect = typeof document !== 'undefined'
+      ? (typeof useLayoutEffect === 'function'
+        ? useLayoutEffect
+        : (typeof React === 'object' && typeof React?.useLayoutEffect === 'function' ? React.useLayoutEffect : useEffect))
+      : useEffect
     const rowRef = useRef(null)
-    useEffect(() => {
+    useTopbarLayoutEffect(() => {
       const phase = rowRef.current?.closest?.('[data-phase]')
       if (!phase) return
       phase.setAttribute('data-kode-topbar', 'partner')
@@ -449,6 +455,7 @@
       ref: rowRef,
       className: 'kode-pg-bar',
       'data-kode-partner-topbar': '',
+      'data-kode-scene-hint': hasSceneHint ? '' : undefined,
       'data-width-tier': tier,
       'data-partner-session': isPartnerMain ? 'main' : 'child',
       'data-settings-active': viewModel.isSettingsActive ? 'true' : 'false',

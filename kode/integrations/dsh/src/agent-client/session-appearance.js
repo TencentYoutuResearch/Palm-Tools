@@ -1866,6 +1866,13 @@
       : null
     const bot = host === 'local' && typeof botOfSession === 'function' ? botOfSession(roster, sessionId, catalogById, treeLinks) : undefined
     const isPartnerMain = Boolean(host === 'local' && bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId))
+    const botsSnapForHint = typeof botsStore === 'object'
+      ? botsStore?.getSnapshot?.()
+      : (roster ? { data: roster, error: '' } : { data: null, error: '' })
+    const partnerTopbarHint = host === 'local' && typeof resolvePartnerTopbarHint === 'function'
+      ? resolvePartnerTopbarHint(sessionId, { local: true, botsSnap: botsSnapForHint, paSummary, matched: pa ?? bot })
+      : null
+    const isPartnerTopbarExpected = Boolean(host === 'local' && (pa || bot || partnerTopbarHint))
     const hint = peekSessionAvatarHint(host, sessionId)
     const avatarState = resolveSessionAvatarState({
       sessionId,
@@ -1925,6 +1932,12 @@
         ? findAvatarArtwork(library.avatars, avatarId)
         : library.avatars.find(item => item.id === avatarId || item.aliases?.includes(avatarId)))
       : null
+    useEffect(() => {
+      if (host !== 'local' || !sessionId || !library.loaded || !avatarState.authoritative) return
+      if (typeof updatePartnerTopbarHintScene === 'function') {
+        updatePartnerTopbarHintScene(sessionId, Boolean(artwork?.background || artwork?.backgroundVideo), 'local')
+      }
+    }, [host, sessionId, Boolean(library.loaded), avatarState.authoritative, Boolean(artwork?.background || artwork?.backgroundVideo)])
     const background = localArtworkUrl(artwork?.background, typeof sceneBackgroundOptions === 'function' ? sceneBackgroundOptions() : undefined), video = localArtworkUrl(artwork?.backgroundVideo)
     useEffect(() => {
       if (!background) {
@@ -1993,11 +2006,20 @@
     }, [root, sceneMotionActive])
     useSceneLayoutEffect(() => {
       if (!root) return
+      if (isPartnerTopbarExpected) {
+        if (root.getAttribute?.('data-kode-topbar-hint') !== 'partner') root.setAttribute?.('data-kode-topbar-hint', 'partner')
+      } else if (root.hasAttribute?.('data-kode-topbar-hint')) {
+        root.removeAttribute?.('data-kode-topbar-hint')
+      }
+    }, [root, isPartnerTopbarExpected])
+    useSceneLayoutEffect(() => {
+      if (!root) return
       const doc = root.ownerDocument
       return () => {
         root.style.removeProperty('--kode-scene-image')
         root.removeAttribute('data-kode-scene')
         root.removeAttribute('data-kode-scene-motion')
+        root.removeAttribute('data-kode-topbar-hint')
         if (typeof setBodySceneMotionActive === 'function') setBodySceneMotionActive(motionOwnerRef.current, false, doc)
       }
     }, [root])

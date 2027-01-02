@@ -102,6 +102,7 @@
   }
   function publishPaSummary(patch) {
     paSummarySnap = { ...paSummarySnap, ...patch }
+    if (typeof syncPartnerTopbarHintFromPa === 'function') syncPartnerTopbarHintFromPa(paSummarySnap)
     for (const listener of paSummaryListeners) listener()
   }
   function publishPaIdentityConfig(config) {

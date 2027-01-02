@@ -61,7 +61,8 @@ body[data-ds-dark-theme]{
 /* Note: DSH wraps renderSlot('conversation.header') in <div data-slot="conversation.header" style="display:contents">
    and renderFactorySlot('conversation.content') in <div data-slot-factory="conversation.content" style="display:contents">.
    Match both the real DSH slot-wrapped tree and flat DOM fixtures so <header> always floats over [data-conversation-content]. */
-[data-phase][data-kode-topbar="partner"]{
+[data-phase][data-kode-topbar="partner"],
+[data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]){
   --kode-pg-header-height:62px;
   --kode-pg-header-pad-top:11px;
   --kode-pg-header-pad-inline:16px;
@@ -70,11 +71,16 @@ body[data-ds-dark-theme]{
   --kode-pg-scroll-pad-top:72px;
   --kode-pg-header-bg:linear-gradient(to bottom,color-mix(in srgb,var(--dsw-alias-bg-base,#ffffff) 48%,transparent) 0%,color-mix(in srgb,var(--dsw-alias-bg-base,#ffffff) 10%,transparent) 72%,transparent 100%);
 }
-body[data-ds-dark-theme] [data-phase][data-kode-topbar="partner"]{
+body[data-ds-dark-theme] [data-phase][data-kode-topbar="partner"],
+body[data-ds-dark-theme] [data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]){
   --kode-pg-header-bg:linear-gradient(to bottom,color-mix(in srgb,var(--dsw-alias-bg-base,#111520) 52%,transparent) 0%,color-mix(in srgb,var(--dsw-alias-bg-base,#111520) 12%,transparent) 72%,transparent 100%);
 }
 [data-phase]:has([data-conversation-content][data-kode-scene])[data-kode-topbar="partner"],
-body[data-ds-dark-theme] [data-phase]:has([data-conversation-content][data-kode-scene])[data-kode-topbar="partner"]{
+[data-phase]:has([data-conversation-content][data-kode-scene]):has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]),
+[data-phase]:has(> header [data-kode-partner-topbar][data-kode-scene-hint], > [data-slot="conversation.header"] > header [data-kode-partner-topbar][data-kode-scene-hint]),
+body[data-ds-dark-theme] [data-phase]:has([data-conversation-content][data-kode-scene])[data-kode-topbar="partner"],
+body[data-ds-dark-theme] [data-phase]:has([data-conversation-content][data-kode-scene]):has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]),
+body[data-ds-dark-theme] [data-phase]:has(> header [data-kode-partner-topbar][data-kode-scene-hint], > [data-slot="conversation.header"] > header [data-kode-partner-topbar][data-kode-scene-hint]){
   --kode-pg-header-bg:transparent;
 }
 [data-phase]:has(> header .kode-pg-bar[data-width-tier="compact"], > [data-slot="conversation.header"] > header .kode-pg-bar[data-width-tier="compact"]),
@@ -94,7 +100,8 @@ body[data-ds-dark-theme] [data-phase]:has([data-conversation-content][data-kode-
   --kode-pg-scroll-top:58px;
   --kode-pg-scroll-pad-top:64px;
 }
-html[data-kode-platform=macos] [data-phase][data-kode-topbar="partner"]{
+html[data-kode-platform=macos] [data-phase][data-kode-topbar="partner"],
+html[data-kode-platform=macos] [data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]){
   --kode-pg-header-pad-top:8px;
   --kode-pg-header-pad-bottom:14px;
 }
@@ -148,9 +155,11 @@ html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"][data-sideb
   margin-inline-start:0;
   padding-inline-start:max(var(--kode-pg-header-pad-inline,16px),var(--dsh-frame-leading-clearance,0px));
 }
-/* Blank Hero phase with wallpaper: float the empty header transparently so the wallpaper fills cleanly to y = 0, starting at --kode-header-drag-start to avoid covering sidebar +/◧. */
-:is([data-phase="hero"]:has([data-conversation-content][data-kode-scene]),[data-phase="hero"]:has([data-conversation-content][data-kode-scene]) > [data-slot="conversation.header"]) > header[data-window-drag],
-html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"] > [class$="_centerCol"] :is([data-phase="hero"]:has([data-conversation-content][data-kode-scene]),[data-phase="hero"]:has([data-conversation-content][data-kode-scene]) > [data-slot="conversation.header"]) > header[data-window-drag]{
+/* Blank Hero phase with wallpaper, and settling phase with wallpaper or partner topbar hint:
+   float the empty header transparently so the content/wallpaper fills cleanly to y = 0 with zero 48px jump on settling -> active,
+   starting at --kode-header-drag-start to avoid covering sidebar +/◧ (leaving plain blank Hero centering untouched). */
+:is([data-phase="hero"]:has([data-conversation-content][data-kode-scene]),[data-phase="hero"]:has([data-conversation-content][data-kode-scene]) > [data-slot="conversation.header"],[data-phase="settling"]:has([data-conversation-content][data-kode-scene]),[data-phase="settling"]:has([data-conversation-content][data-kode-scene]) > [data-slot="conversation.header"],[data-phase="settling"][data-kode-topbar="partner"],[data-phase="settling"][data-kode-topbar="partner"] > [data-slot="conversation.header"],[data-phase="settling"][data-kode-topbar-hint="partner"],[data-phase="settling"][data-kode-topbar-hint="partner"] > [data-slot="conversation.header"],[data-phase="settling"]:has([data-conversation-content][data-kode-topbar-hint="partner"]),[data-phase="settling"]:has([data-conversation-content][data-kode-topbar-hint="partner"]) > [data-slot="conversation.header"]) > header[data-window-drag]:not(:has([data-kode-partner-topbar])),
+html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"] > [class$="_centerCol"] :is([data-phase="hero"]:has([data-conversation-content][data-kode-scene]),[data-phase="hero"]:has([data-conversation-content][data-kode-scene]) > [data-slot="conversation.header"],[data-phase="settling"]:has([data-conversation-content][data-kode-scene]),[data-phase="settling"]:has([data-conversation-content][data-kode-scene]) > [data-slot="conversation.header"],[data-phase="settling"][data-kode-topbar="partner"],[data-phase="settling"][data-kode-topbar="partner"] > [data-slot="conversation.header"],[data-phase="settling"][data-kode-topbar-hint="partner"],[data-phase="settling"][data-kode-topbar-hint="partner"] > [data-slot="conversation.header"],[data-phase="settling"]:has([data-conversation-content][data-kode-topbar-hint="partner"]),[data-phase="settling"]:has([data-conversation-content][data-kode-topbar-hint="partner"]) > [data-slot="conversation.header"]) > header[data-window-drag]:not(:has([data-kode-partner-topbar])){
   position:absolute;
   top:0;
   left:0;
@@ -160,7 +169,7 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"] > [clas
   background:transparent;
   border-bottom:0;
 }
-html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]):has(> [class$="_sidebarCol"]) > [class$="_centerCol"] :is([data-phase="hero"]:has([data-conversation-content][data-kode-scene]),[data-phase="hero"]:has([data-conversation-content][data-kode-scene]) > [data-slot="conversation.header"]) > header[data-window-drag]{
+html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]):has(> [class$="_sidebarCol"]) > [class$="_centerCol"] :is([data-phase="hero"]:has([data-conversation-content][data-kode-scene]),[data-phase="hero"]:has([data-conversation-content][data-kode-scene]) > [data-slot="conversation.header"],[data-phase="settling"]:has([data-conversation-content][data-kode-scene]),[data-phase="settling"]:has([data-conversation-content][data-kode-scene]) > [data-slot="conversation.header"],[data-phase="settling"][data-kode-topbar="partner"],[data-phase="settling"][data-kode-topbar="partner"] > [data-slot="conversation.header"],[data-phase="settling"][data-kode-topbar-hint="partner"],[data-phase="settling"][data-kode-topbar-hint="partner"] > [data-slot="conversation.header"],[data-phase="settling"]:has([data-conversation-content][data-kode-topbar-hint="partner"]),[data-phase="settling"]:has([data-conversation-content][data-kode-topbar-hint="partner"]) > [data-slot="conversation.header"]) > header[data-window-drag]:not(:has([data-kode-partner-topbar])){
   left:var(--kode-header-drag-start,256px);
   right:0;
   margin-inline-start:0;
@@ -173,7 +182,8 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
 :is([data-phase],[data-phase] > [data-slot="conversation.header"]) > header[data-window-drag]:has([data-kode-partner-topbar]) > [data-conversation-header-leading]:empty{
   display:none;
 }
-[data-phase][data-kode-topbar="partner"] [data-conversation-scroll]{
+[data-phase][data-kode-topbar="partner"] [data-conversation-scroll],
+[data-phase]:has(> header [data-kode-partner-topbar], > [data-slot="conversation.header"] > header [data-kode-partner-topbar]) [data-conversation-scroll]{
   padding-top:var(--kode-pg-scroll-top,66px);
   scroll-padding-top:var(--kode-pg-scroll-pad-top,72px);
 }
