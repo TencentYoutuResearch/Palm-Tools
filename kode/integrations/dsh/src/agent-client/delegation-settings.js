@@ -100,6 +100,76 @@
     const raw = String(profile?.name || fallbackId || 'AG').replace(/[\s._\-/]+/g, '')
     return raw.slice(0, 2).toUpperCase() || 'AG'
   }
+  function renderDelegationTag(props, children) {
+    const nextProps = props ? { ...props } : {}
+    if (typeof KodeTag === 'function') {
+      if (!nextProps.tone) nextProps.tone = 'neutral'
+      return h(KodeTag, nextProps, children)
+    }
+    return h(SettingsTag, nextProps, children)
+  }
+  function renderDelegationInput(props) {
+    if (typeof Input !== 'undefined' && Input) {
+      const { className, ...rest } = props || {}
+      return h(Input, {
+        className: className ? `kode-del-input ${className}` : 'kode-del-input',
+        ...rest,
+      })
+    }
+    return h('input', props)
+  }
+  function renderDelegationTextarea(props) {
+    if (typeof KodeTextarea === 'function') {
+      const { className, ...rest } = props || {}
+      return h(KodeTextarea, {
+        className: className ? `kode-del-textarea ${className}` : 'kode-del-textarea',
+        ...rest,
+      })
+    }
+    return h('textarea', props)
+  }
+  function renderDelegationSearchInput({ inputRef, value, onChange, onClear, placeholder, label, ...rest }) {
+    if (typeof KodeSearchInput === 'function') {
+      return h(KodeSearchInput, {
+        size: 'sm',
+        className: 'kode-del-search-input',
+        inputRef,
+        value,
+        placeholder,
+        label,
+        onChange,
+        onClear,
+        ...rest,
+      })
+    }
+    return h('input', {
+      type: 'text',
+      ref: inputRef,
+      value,
+      placeholder,
+      'aria-label': label,
+      onChange: (e) => onChange?.(e.target.value, e),
+      ...rest,
+    })
+  }
+  function renderDelegationEmptyState({ title, icon, action, className = 'kode-del-empty', fallbackTag = 'p', fallbackClass = 'kode-config-note' }) {
+    if (typeof KodeEmptyState === 'function') {
+      return h(KodeEmptyState, { compact: true, icon, title, action, className })
+    }
+    return h(fallbackTag, { className: fallbackClass }, title)
+  }
+  function renderDelegationCaret() {
+    const glyph = typeof IconChevronDownOutlineRegular !== 'undefined' && IconChevronDownOutlineRegular
+      ? h(IconChevronDownOutlineRegular, { size: 14, 'aria-hidden': true })
+      : '▾'
+    return h('span', { className: 'kode-del-select-caret', 'aria-hidden': true }, glyph)
+  }
+  function renderDelegationCheck() {
+    const glyph = typeof IconCheckOutlineRegular !== 'undefined' && IconCheckOutlineRegular
+      ? h(IconCheckOutlineRegular, { size: 14, 'aria-hidden': true })
+      : '✓'
+    return h('span', { className: 'kode-del-opt-check', 'aria-hidden': true }, glyph)
+  }
   function renderDelegationBotAvatar({ bot, fallbackName, size = 24, statusDot, muted = false }) {
     const inner = bot && typeof BotAvatar !== 'undefined' && BotAvatar
       ? h(BotAvatar, { bot, host: 'local', size, showStatus: false })
@@ -607,7 +677,15 @@
       })
     }
 
-    return h('div', { className: 'kode-agent-editor kode-del-editor', 'data-target-kind': draft.targetKind },
+    const hasDshInput = typeof Input !== 'undefined' && Boolean(Input)
+    const inputFieldClass = hasDshInput ? 'kode-del-field' : 'kode-field kode-del-field'
+    const fieldClass = 'kode-del-field'
+
+    return h('div', {
+      className: 'kode-agent-editor kode-del-editor',
+      'data-target-kind': draft.targetKind,
+      'data-popover-open': openPopover || undefined,
+    },
       h('form', { className: 'kode-config-form', onSubmit: submit },
         // 1. Top Preview
         h('div', { className: 'kode-delegation-editor-preview' },
@@ -626,58 +704,83 @@
           h('div', { className: 'kode-delegation-editor-preview-copy' },
             h('strong', null, draft.name.trim() || kodeT('未命名职责')),
             h('span', { className: 'kode-config-note' }, previewSubtitle)),
-          h(SettingsTag, {
+          renderDelegationTag({
             tone: isBot ? (botUnavailable || botSelfLoop ? 'error' : 'bot') : 'kind',
           }, isBot ? (botUnavailable ? kodeT('需重选') : kodeT('伙伴模式')) : kodeT('模型直跑'))),
 
         // 2. Role Name
-        h('label', { className: 'kode-field kode-del-field' },
+        h('label', { className: inputFieldClass },
           h('span', { className: 'kode-del-field-label' },
             h('span', null, '职责名称'),
-            !isNew && role.id ? h(SettingsTag, { tone: 'version' }, `id: ${role.id}`) : null),
-          h('input', {
+            !isNew && role.id ? renderDelegationTag({ tone: 'version' }, `id: ${role.id}`) : null),
+          renderDelegationInput({
             type: 'text', autoFocus: true, value: draft.name, maxLength: 80, required: true, disabled: busy,
             'aria-label': '职责名称',
             onChange: (e) => set({ name: e.target.value }),
           })),
 
         // 3. Role Description
-        h('label', { className: 'kode-field kode-del-field' },
+        h('label', { className: typeof KodeTextarea === 'function' ? fieldClass : 'kode-field kode-del-field' },
           h('span', { className: 'kode-del-field-label' },
             h('span', null, '职责描述（模型匹配触发依据）')),
-          h('textarea', {
+          renderDelegationTextarea({
             value: draft.description, maxLength: 1000, rows: 2, required: true, disabled: busy,
             'aria-label': '职责描述',
             onChange: (e) => set({ description: e.target.value }),
           })),
 
         // 4. Target Kind Segmented Switch ([ Agent / 模型 | 伙伴 ])
-        h('div', { className: 'kode-field kode-del-field' },
+        h('div', { className: fieldClass },
           h('span', { className: 'kode-del-field-label' },
             h('span', null, '执行目标'),
             h('span', { className: 'kode-config-note' }, '切换底层 Agent / 模型直跑，或交给伙伴承接')),
-          h('div', { className: 'kode-segmented kode-del-segmented-full', role: 'radiogroup', 'aria-label': '执行目标类型' },
-            h('button', {
-              type: 'button', role: 'radio', 'data-kind': 'agent',
-              'aria-checked': !isBot, 'aria-selected': !isBot, disabled: busy,
-              onClick: () => switchTargetKind('agent'),
-            }, h('span', { 'aria-hidden': true }, '⚙'), h('span', null, 'Agent / 模型')),
-            h('button', {
-              type: 'button', role: 'radio', 'data-kind': 'bot',
-              'aria-checked': isBot, 'aria-selected': isBot, disabled: busy,
-              onClick: () => switchTargetKind('bot'),
-            }, h('span', { 'aria-hidden': true }, '✦'), h('span', null, '伙伴')))),
+          typeof KodeSegmentedChoice === 'function'
+            ? h(KodeSegmentedChoice, {
+              id: `${popoverPrefix}-target-kind`,
+              label: '执行目标类型',
+              size: 'md',
+              className: `kode-del-segmented-full${isBot ? ' is-bot' : ' is-agent'}`,
+              value: draft.targetKind,
+              disabled: busy,
+              options: [
+                {
+                  value: 'agent',
+                  label: 'Agent / 模型',
+                  icon: typeof IconSettingsOutlineRegular !== 'undefined' ? IconSettingsOutlineRegular : undefined,
+                },
+                {
+                  value: 'bot',
+                  label: '伙伴',
+                  icon: typeof IconSparkleRegular !== 'undefined' ? IconSparkleRegular : undefined,
+                },
+              ],
+              onChange: switchTargetKind,
+            })
+            : h('div', { className: 'kode-segmented kode-del-segmented-full', role: 'radiogroup', 'aria-label': '执行目标类型' },
+              h('button', {
+                type: 'button', role: 'radio', 'data-kind': 'agent',
+                'aria-checked': !isBot, 'aria-selected': !isBot, disabled: busy,
+                onClick: () => switchTargetKind('agent'),
+              }, h('span', { 'aria-hidden': true }, '⚙'), h('span', null, 'Agent / 模型')),
+              h('button', {
+                type: 'button', role: 'radio', 'data-kind': 'bot',
+                'aria-checked': isBot, 'aria-selected': isBot, disabled: busy,
+                onClick: () => switchTargetKind('bot'),
+              }, h('span', { 'aria-hidden': true }, '✦'), h('span', null, '伙伴')))),
 
         // 5. Mutually Exclusive Config Area
         isBot
           ? h('div', { className: 'kode-del-panel kode-del-panel-bot', 'data-panel': 'bot' },
-            (botUnavailable || botSelfLoop) && h('div', { className: 'kode-del-callout is-error', role: 'alert' },
-              h('div', { className: 'kode-del-callout-body' },
-                h('strong', null, botSelfLoop ? '不能委派给当前伙伴自身' : '目标伙伴已删除或停用'),
-                h('p', { className: 'kode-config-note' }, botSelfLoop
+            (botUnavailable || botSelfLoop) && (typeof KodeBanner === 'function'
+              ? h(KodeBanner, {
+                tone: 'danger',
+                role: 'alert',
+                className: 'kode-del-banner',
+                title: botSelfLoop ? '不能委派给当前伙伴自身' : '目标伙伴已删除或停用',
+                description: botSelfLoop
                   ? kodeT('当前正在编辑伙伴「{name}」，禁止自环委派（ERR_SELF_DELEGATION）。请重新选择其他伙伴或改用 Agent / 模型。', { name: selectedBotName })
-                  : kodeT('原绑定伙伴「{name} ({id})」已删除、归档或停用，派发将返回 ERR_BOT_UNAVAILABLE，无静默降级。请重新选择伙伴或改用 Agent / 模型。', { name: selectedBotName, id: draft.botId })),
-                h('div', { className: 'kode-del-callout-actions' },
+                  : kodeT('原绑定伙伴「{name} ({id})」已删除、归档或停用，派发将返回 ERR_BOT_UNAVAILABLE，无静默降级。请重新选择伙伴或改用 Agent / 模型。', { name: selectedBotName, id: draft.botId }),
+                action: h('div', { className: 'kode-del-callout-actions' },
                   h(Button, {
                     size: 'sm', variant: 'primary', type: 'button', disabled: busy,
                     onClick: () => { setBotSearch(''); setOpenPopover('bot') },
@@ -685,14 +788,35 @@
                   h(Button, {
                     size: 'sm', variant: 'outline', type: 'button', disabled: busy,
                     onClick: () => switchTargetKind('agent'),
-                  }, '改用 Agent / 模型')))),
+                  }, '改用 Agent / 模型')),
+              })
+              : h('div', { className: 'kode-del-callout is-error', role: 'alert' },
+                h('div', { className: 'kode-del-callout-body' },
+                  h('strong', null, botSelfLoop ? '不能委派给当前伙伴自身' : '目标伙伴已删除或停用'),
+                  h('p', { className: 'kode-config-note' }, botSelfLoop
+                    ? kodeT('当前正在编辑伙伴「{name}」，禁止自环委派（ERR_SELF_DELEGATION）。请重新选择其他伙伴或改用 Agent / 模型。', { name: selectedBotName })
+                    : kodeT('原绑定伙伴「{name} ({id})」已删除、归档或停用，派发将返回 ERR_BOT_UNAVAILABLE，无静默降级。请重新选择伙伴或改用 Agent / 模型。', { name: selectedBotName, id: draft.botId })),
+                  h('div', { className: 'kode-del-callout-actions' },
+                    h(Button, {
+                      size: 'sm', variant: 'primary', type: 'button', disabled: busy,
+                      onClick: () => { setBotSearch(''); setOpenPopover('bot') },
+                    }, '重选伙伴'),
+                    h(Button, {
+                      size: 'sm', variant: 'outline', type: 'button', disabled: busy,
+                      onClick: () => switchTargetKind('agent'),
+                    }, '改用 Agent / 模型'))))),
 
             // Floating Searchable Bot Picker (0px push)
-            h('div', { className: 'kode-field kode-del-field' },
+            h('div', { className: fieldClass },
               h('span', { className: 'kode-del-field-label' },
                 h('span', null, '选择伙伴'),
                 h('span', { className: 'kode-config-note' }, '悬浮浮层展开，不推挤下方版面')),
-              h('div', { className: 'kode-del-popover-anchor', ref: botAnchorRef, 'data-popover-root': 'bot' },
+              h('div', {
+                className: 'kode-del-popover-anchor',
+                ref: botAnchorRef,
+                'data-popover-root': 'bot',
+                'data-popover-open': openPopover === 'bot' ? 'true' : undefined,
+              },
                 h('button', {
                   type: 'button',
                   ref: botTriggerRef,
@@ -720,7 +844,7 @@
                             h('span', null, kodeT('不可用 · ERR_BOT_UNAVAILABLE'))))
                         : h('span', { className: 'kode-del-select-trigger-copy is-placeholder' },
                           h('span', null, '请选择伙伴…')))),
-                  h('span', { className: 'kode-del-select-caret', 'aria-hidden': true }, '▾')),
+                  renderDelegationCaret()),
 
                 openPopover === 'bot' && h('div', {
                   className: `kode-del-floating-popover is-open${popoverFlipClass}`,
@@ -729,15 +853,15 @@
                   onClick: (e) => e.stopPropagation(),
                 },
                   h('div', { className: 'kode-del-popover-search' },
-                    h('input', {
-                      type: 'text',
-                      ref: botSearchRef,
+                    renderDelegationSearchInput({
+                      inputRef: botSearchRef,
                       value: botSearch,
                       placeholder: '搜索伙伴名称或默认模型…',
-                      'aria-label': '搜索伙伴',
+                      label: '搜索伙伴',
                       'aria-controls': botListboxId,
                       'aria-activedescendant': botActiveOptionId,
-                      onChange: (e) => { setBotSearch(e.target.value); setActiveIndex(-1) },
+                      onChange: (next) => { setBotSearch(next); setActiveIndex(-1) },
+                      onClear: () => { setBotSearch(''); setActiveIndex(-1); botSearchRef.current?.focus?.() },
                       onKeyDown: (e) => handlePopoverKeyDown(
                         e,
                         filteredBots,
@@ -787,13 +911,18 @@
                               h('span', { className: 'kode-del-popover-option-sub' }, [agName, modName || kodeT('默认模型')].filter(Boolean).join(' · ')))),
                           h('span', { className: 'kode-del-popover-option-right' },
                             blockedSelf
-                              ? h(SettingsTag, { tone: 'warning' }, '当前伙伴 · 防自环')
+                              ? renderDelegationTag({ tone: 'warning' }, '当前伙伴 · 防自环')
                               : (health === 'quota'
-                                ? h(SettingsTag, { tone: 'warning' }, '配额受限')
-                                : h(SettingsTag, { tone: 'success' }, '在线')),
-                            selected ? h('span', { className: 'kode-del-opt-check', 'aria-hidden': true }, '✓') : null))
+                                ? renderDelegationTag({ tone: 'warning' }, '配额受限')
+                                : renderDelegationTag({ tone: 'success' }, '在线')),
+                            selected ? renderDelegationCheck() : null))
                       })
-                      : h('div', { className: 'kode-del-popover-empty' }, selectableBots.length ? '未找到匹配的伙伴' : '暂无可选伙伴'))))),
+                      : renderDelegationEmptyState({
+                        title: selectableBots.length ? '未找到匹配的伙伴' : '暂无可选伙伴',
+                        className: 'kode-del-popover-empty',
+                        fallbackTag: 'div',
+                        fallbackClass: 'kode-del-popover-empty',
+                      }))))),
 
             // 1-line Lightweight Summary Strip for Selected Partner
             selectedBot && !botUnavailable && h('div', { className: 'kode-del-summary-strip' },
@@ -801,14 +930,14 @@
                 kodeT('当前跟随：'),
                 h('strong', null, [selectedBotAgent, selectedBotModel || kodeT('默认模型')].filter(Boolean).join(' / ') || kodeT('伙伴默认配置'))),
               h('span', { className: 'kode-del-summary-tags' },
-                selectedBotHealth === 'quota' ? h(SettingsTag, { tone: 'warning' }, '配额受限') : null,
-                ...selectedBotTags.map(tag => h(SettingsTag, { key: tag }, tag)))),
+                selectedBotHealth === 'quota' ? renderDelegationTag({ tone: 'warning' }, '配额受限') : null,
+                ...selectedBotTags.map(tag => renderDelegationTag({ key: tag, tone: 'neutral' }, tag)))),
 
             // Delivery Strategy Dual Cards (child vs main)
-            h('div', { className: 'kode-field kode-del-field' },
+            h('div', { className: fieldClass },
               h('span', { className: 'kode-del-field-label' },
                 h('span', null, '会话投递策略'),
-                h(SettingsTag, { tone: 'version' }, 'botSessionMode')),
+                renderDelegationTag({ tone: 'version' }, 'botSessionMode')),
               h('div', { className: 'kode-del-mode-grid', role: 'radiogroup', 'aria-label': '会话投递策略' },
                 h('button', {
                   type: 'button', role: 'radio', className: 'kode-del-mode-card',
@@ -819,7 +948,7 @@
                 },
                   h('div', { className: 'kode-del-mode-card-head' },
                     h('span', null, '开新子会话'),
-                    h(SettingsTag, { tone: 'success' }, '推荐 · 上下文隔离')),
+                    renderDelegationTag({ tone: 'success' }, '推荐 · 上下文隔离')),
                   h('p', null, '继承伙伴人设、项目与 Skills，但开启独立子会话执行，不污染伙伴主对话流。')),
                 h('button', {
                   type: 'button', role: 'radio', className: 'kode-del-mode-card',
@@ -830,18 +959,23 @@
                 },
                   h('div', { className: 'kode-del-mode-card-head' },
                     h('span', null, '发到伙伴主会话'),
-                    h(SettingsTag, { tone: 'bot' }, '共享长期记忆')),
+                    renderDelegationTag({ tone: 'bot' }, '共享长期记忆')),
                   h('p', null, '直接投递至伙伴主会话，延续长期记忆与既有上下文；主会话忙碌时自动排队。')))))
 
           // Upgraded Agent / Model Tab (matching floating popovers + compact tuning row)
           : h('div', { className: 'kode-del-panel kode-del-panel-agent', 'data-panel': 'agent' },
             h('div', { className: 'kode-del-field-grid-2' },
               // Floating Agent Picker
-              h('div', { className: 'kode-field kode-del-field' },
+              h('div', { className: fieldClass },
                 h('span', { className: 'kode-del-field-label' },
                   h('span', null, 'Agent'),
-                  h(SettingsTag, { tone: missingProfile ? 'error' : 'success' }, missingProfile ? '不可用' : '已就绪')),
-                h('div', { className: 'kode-del-popover-anchor', ref: agentAnchorRef, 'data-popover-root': 'agent' },
+                  renderDelegationTag({ tone: missingProfile ? 'error' : 'success' }, missingProfile ? '不可用' : '已就绪')),
+                h('div', {
+                  className: 'kode-del-popover-anchor',
+                  ref: agentAnchorRef,
+                  'data-popover-root': 'agent',
+                  'data-popover-open': openPopover === 'agent' ? 'true' : undefined,
+                },
                   h('button', {
                     type: 'button',
                     ref: agentTriggerRef,
@@ -864,7 +998,7 @@
                       h('span', { className: 'kode-del-select-trigger-copy' },
                         h('strong', null, selectedProfileName),
                         draft.profileId ? h('span', null, draft.profileId) : null)),
-                    h('span', { className: 'kode-del-select-caret', 'aria-hidden': true }, '▾')),
+                    renderDelegationCaret()),
 
                   openPopover === 'agent' && h('div', {
                     className: `kode-del-floating-popover is-open${popoverFlipClass}`,
@@ -919,17 +1053,27 @@
                                 h('span', { className: 'kode-del-popover-option-name' }, profileItem.name || profileItem.id),
                                 h('span', { className: 'kode-del-popover-option-sub' }, profileItem.description || profileItem.id))),
                             h('span', { className: 'kode-del-popover-option-right' },
-                              h(SettingsTag, { tone: 'success' }, '就绪'),
-                              selected ? h('span', { className: 'kode-del-opt-check', 'aria-hidden': true }, '✓') : null))
+                              renderDelegationTag({ tone: 'success' }, '就绪'),
+                              selected ? renderDelegationCheck() : null))
                         })
-                        : h('div', { className: 'kode-del-popover-empty' }, '暂无可用 Agent'))))),
+                        : renderDelegationEmptyState({
+                          title: '暂无可用 Agent',
+                          className: 'kode-del-popover-empty',
+                          fallbackTag: 'div',
+                          fallbackClass: 'kode-del-popover-empty',
+                        }))))),
 
               // Floating Searchable Model Picker
-              h('div', { className: 'kode-field kode-del-field' },
+              h('div', { className: fieldClass },
                 h('span', { className: 'kode-del-field-label' },
                   h('span', null, '模型'),
                   h('span', { className: 'kode-config-note' }, loading ? '加载模型中…' : '支持搜索过滤')),
-                h('div', { className: 'kode-del-popover-anchor', ref: modelAnchorRef, 'data-popover-root': 'model' },
+                h('div', {
+                  className: 'kode-del-popover-anchor',
+                  ref: modelAnchorRef,
+                  'data-popover-root': 'model',
+                  'data-popover-open': openPopover === 'model' ? 'true' : undefined,
+                },
                   h('button', {
                     type: 'button',
                     ref: modelTriggerRef,
@@ -946,7 +1090,7 @@
                       h('span', { className: 'kode-del-select-trigger-copy' },
                         h('strong', null, activeModelItem.displayName),
                         activeModelItem.ctx ? h('span', null, activeModelItem.ctx) : null)),
-                    h('span', { className: 'kode-del-select-caret', 'aria-hidden': true }, '▾')),
+                    renderDelegationCaret()),
 
                   openPopover === 'model' && h('div', {
                     className: `kode-del-floating-popover is-open is-model${popoverFlipClass}`,
@@ -955,15 +1099,15 @@
                     onClick: (e) => e.stopPropagation(),
                   },
                     h('div', { className: 'kode-del-popover-search' },
-                      h('input', {
-                        type: 'text',
-                        ref: modelSearchRef,
+                      renderDelegationSearchInput({
+                        inputRef: modelSearchRef,
                         value: modelSearch,
                         placeholder: '搜索模型名称或能力标签…',
-                        'aria-label': '搜索模型',
+                        label: '搜索模型',
                         'aria-controls': modelListboxId,
                         'aria-activedescendant': modelActiveOptionId,
-                        onChange: (e) => { setModelSearch(e.target.value); setActiveIndex(-1) },
+                        onChange: (next) => { setModelSearch(next); setActiveIndex(-1) },
+                        onClear: () => { setModelSearch(''); setActiveIndex(-1); modelSearchRef.current?.focus?.() },
                         onKeyDown: (e) => handlePopoverKeyDown(
                           e,
                           filteredModels,
@@ -1003,13 +1147,18 @@
                               h('span', { className: 'kode-del-popover-option-copy' },
                                 h('span', { className: 'kode-del-popover-option-name' },
                                   h('span', null, m.displayName),
-                                  m.ctx ? h(SettingsTag, { tone: 'version' }, m.ctx) : null),
+                                  m.ctx ? renderDelegationTag({ tone: 'version' }, m.ctx) : null),
                                 m.description ? h('span', { className: 'kode-del-popover-option-sub' }, m.description) : null)),
                             h('span', { className: 'kode-del-popover-option-right' },
-                              m.fast ? h(SettingsTag, { tone: 'info' }, 'Fast') : null,
-                              selected ? h('span', { className: 'kode-del-opt-check', 'aria-hidden': true }, '✓') : null))
+                              m.fast ? renderDelegationTag({ tone: 'info' }, 'Fast') : null,
+                              selected ? renderDelegationCheck() : null))
                         })
-                        : h('div', { className: 'kode-del-popover-empty' }, '未找到匹配的模型')))))),
+                        : renderDelegationEmptyState({
+                          title: '未找到匹配的模型',
+                          className: 'kode-del-popover-empty',
+                          fallbackTag: 'div',
+                          fallbackClass: 'kode-del-popover-empty',
+                        })))))),
 
             // 1-line Summary Strip for Agent / Model
             h('div', { className: 'kode-del-summary-strip' },
@@ -1017,37 +1166,48 @@
                 kodeT('已选：'),
                 h('strong', null, `${selectedProfileName} / ${activeModelItem.displayName}`)),
               h('span', { className: 'kode-del-summary-tags' },
-                activeModelItem.ctx && activeModelItem.ctx !== 'Auto' ? h(SettingsTag, null, kodeT('{ctx} 上下文', { ctx: activeModelItem.ctx })) : null,
-                efforts.length > 0 ? h(SettingsTag, null, '支持推理强度') : null,
-                fastCap ? h(SettingsTag, { tone: 'info' }, '支持 Fast') : null)),
+                activeModelItem.ctx && activeModelItem.ctx !== 'Auto' ? renderDelegationTag({ tone: 'neutral' }, kodeT('{ctx} 上下文', { ctx: activeModelItem.ctx })) : null,
+                efforts.length > 0 ? renderDelegationTag({ tone: 'neutral' }, '支持推理强度') : null,
+                fastCap ? renderDelegationTag({ tone: 'info' }, '支持 Fast') : null)),
 
             // Modern Tuning Row: Reasoning Effort Segmented + Fast Switch Card
             h('div', { className: 'kode-del-tuning-grid' },
               h('div', { className: 'kode-del-tuning-card', 'data-supported': String(effortSupported) },
                 h('div', { className: 'kode-del-tuning-card-head' },
                   h('span', null, '推理强度'),
-                  h(SettingsTag, { tone: effortSupported ? 'version' : 'kind' }, effortSupported ? (draft.reasoningEffort || '默认') : '模型默认')),
-                h('div', {
-                  className: 'kode-segmented kode-del-effort-seg',
-                  role: 'radiogroup',
-                  'aria-label': '推理强度',
-                  style: { '--kode-del-effort-cols': Math.max(1, effortItems.length) },
-                },
-                  effortItems.map(item => h('button', {
-                    key: item.id || '__default__',
-                    type: 'button',
-                    role: 'radio',
-                    'data-effort': item.id,
-                    'aria-checked': draft.reasoningEffort === item.id,
-                    'aria-selected': draft.reasoningEffort === item.id,
+                  renderDelegationTag({ tone: effortSupported ? 'version' : 'kind' }, effortSupported ? (draft.reasoningEffort || '默认') : '模型默认')),
+                typeof KodeSegmentedChoice === 'function'
+                  ? h(KodeSegmentedChoice, {
+                    id: `${popoverPrefix}-effort`,
+                    label: '推理强度',
+                    size: 'sm',
+                    className: 'kode-del-effort-seg',
+                    value: draft.reasoningEffort,
                     disabled: busy || !effortSupported,
-                    onClick: () => set({ reasoningEffort: item.id }),
-                  }, item.label)))),
+                    options: effortItems.map(item => ({ value: item.id, label: item.label })),
+                    onChange: (reasoningEffort) => set({ reasoningEffort }),
+                  })
+                  : h('div', {
+                    className: 'kode-segmented kode-del-effort-seg',
+                    role: 'radiogroup',
+                    'aria-label': '推理强度',
+                    style: { '--kode-del-effort-cols': Math.max(1, effortItems.length) },
+                  },
+                    effortItems.map(item => h('button', {
+                      key: item.id || '__default__',
+                      type: 'button',
+                      role: 'radio',
+                      'data-effort': item.id,
+                      'aria-checked': draft.reasoningEffort === item.id,
+                      'aria-selected': draft.reasoningEffort === item.id,
+                      disabled: busy || !effortSupported,
+                      onClick: () => set({ reasoningEffort: item.id }),
+                    }, item.label)))),
 
               h('div', { className: 'kode-del-tuning-card', 'data-supported': String(Boolean(fastCap)) },
                 h('div', { className: 'kode-del-tuning-card-head' },
                   h('span', null, '快速档位（Fast）'),
-                  h(SettingsTag, { tone: fastEnabled ? 'info' : 'kind' }, fastCap ? (fastEnabled ? '已开启' : '关闭') : '不支持')),
+                  renderDelegationTag({ tone: fastEnabled ? 'info' : 'kind' }, fastCap ? (fastEnabled ? '已开启' : '关闭') : '不支持')),
                 h('div', { className: 'kode-del-fast-row' },
                   h('span', { className: 'kode-config-note' }, '低延迟执行档位（支持的模型生效）'),
                   typeof FastSwitch !== 'undefined' && FastSwitch
@@ -1074,17 +1234,31 @@
                 })
               })),
 
-            warn.length > 0 && h('div', { className: 'kode-del-callout is-warn', role: 'alert' },
-              h('div', { className: 'kode-del-callout-body' },
-                h('span', null, warn.join(' ')),
-                modelError ? h('div', { className: 'kode-del-callout-actions' },
-                  h(Button, { variant: 'outline', size: 'sm', type: 'button', disabled: busy || loading, onClick: () => store.load(true) }, '重试')) : null))),
+            warn.length > 0 && (typeof KodeBanner === 'function'
+              ? h(KodeBanner, {
+                tone: 'warning',
+                role: 'alert',
+                className: 'kode-del-banner',
+                description: warn.join(' '),
+                action: modelError
+                  ? h(Button, { variant: 'outline', size: 'sm', type: 'button', disabled: busy || loading, onClick: () => store.load(true) }, '重试')
+                  : undefined,
+              })
+              : h('div', { className: 'kode-del-callout is-warn', role: 'alert' },
+                h('div', { className: 'kode-del-callout-body' },
+                  h('span', null, warn.join(' ')),
+                  modelError ? h('div', { className: 'kode-del-callout-actions' },
+                    h(Button, { variant: 'outline', size: 'sm', type: 'button', disabled: busy || loading, onClick: () => store.load(true) }, '重试')) : null)))),
 
         // 6. Shared Bottom Collapsible Governance Bar (Optional)
         h('details', { className: 'kode-del-gov-details' },
           h('summary', null,
-            h('span', null, '权限与嵌套上限（高级治理 · 可选）'),
-            h(SettingsTag, { tone: govSummaryParts.length ? 'version' : 'kind' }, govSummaryText)),
+            h('span', { className: 'kode-del-gov-summary-title' },
+              typeof IconChevronRightOutlineRegular !== 'undefined' && IconChevronRightOutlineRegular
+                ? h(IconChevronRightOutlineRegular, { size: 14, className: 'kode-del-gov-chevron', 'aria-hidden': true })
+                : null,
+              h('span', null, '权限与嵌套上限（高级治理 · 可选）')),
+            renderDelegationTag({ tone: govSummaryParts.length ? 'version' : 'kind' }, govSummaryText)),
           h('div', { className: 'kode-del-field-grid-4' },
             h(KodeSelect, {
               className: 'kode-del-field',
@@ -1109,18 +1283,18 @@
               ],
               onChange: (readOnly) => set({ readOnly }),
             }),
-            h('label', { className: 'kode-field kode-del-field' },
+            h('label', { className: inputFieldClass },
               h('span', null, '最大嵌套深度'),
-              h('input', {
+              renderDelegationInput({
                 type: 'number', min: 1, max: 8, step: 1, value: draft.maxDepth, disabled: busy,
                 'aria-label': '最大嵌套深度',
                 onChange: (e) => set({ maxDepth: e.target.value }),
               })),
-            h('label', { className: `kode-field kode-del-field${isMainBotMode ? ' is-disabled' : ''}` },
+            h('label', { className: `${inputFieldClass}${isMainBotMode ? ' is-disabled' : ''}` },
               h('span', { className: 'kode-del-field-label' },
                 h('span', null, '活跃子会话上限'),
-                isMainBotMode ? h(SettingsTag, { tone: 'kind' }, '仅开新子会话（child）生效') : null),
-              h('input', {
+                isMainBotMode ? renderDelegationTag({ tone: 'kind' }, '仅开新子会话（child）生效') : null),
+              renderDelegationInput({
                 type: 'number', min: 1, max: 64, step: 1,
                 value: isMainBotMode ? '' : draft.maxChildren,
                 placeholder: isMainBotMode ? kodeT('仅开新子会话（child）生效') : undefined,
@@ -1135,9 +1309,21 @@
         // 7. Footer Actions
         h('div', { className: 'kode-settings-footer' },
           !isNew ? (confirm
-            ? h(React.Fragment, null,
-              h(Button, { variant: 'outline', type: 'button', disabled: busy, onClick: () => onRemove(role) }, '确认删除'),
-              h(Button, { variant: 'outline', type: 'button', disabled: busy, onClick: () => setConfirm(false) }, '取消删除'))
+            ? (typeof KodeInlineConfirm === 'function'
+              ? h(KodeInlineConfirm, {
+                label: draft.name.trim() ? kodeT('删除「{name}」？', { name: draft.name.trim() }) : '确认删除',
+                confirmText: '确认删除',
+                cancelText: '取消删除',
+                danger: true,
+                compact: true,
+                busy,
+                className: 'kode-del-delete-confirm',
+                onConfirm: () => onRemove(role),
+                onCancel: () => setConfirm(false),
+              })
+              : h(React.Fragment, null,
+                h(Button, { variant: 'outline', type: 'button', disabled: busy, onClick: () => onRemove(role) }, '确认删除'),
+                h(Button, { variant: 'outline', type: 'button', disabled: busy, onClick: () => setConfirm(false) }, '取消删除')))
             : h(Button, { variant: 'outline', className: 'kode-delete', type: 'button', disabled: busy, onClick: () => setConfirm(true) }, '删除')) : null,
           h(Button, { variant: 'outline', type: 'button', disabled: busy, onClick: onCancel }, '取消'),
           h(Button, { variant: 'primary', type: 'submit', disabled: !canSave }, '保存职责'))))
@@ -1176,21 +1362,34 @@
           h('span', { className: 'kode-bot-row-copy' },
             h('strong', null, '自动委派范围'),
             h('span', { className: 'kode-config-note' }, scopeNote)),
-          h('div', { className: 'kode-segmented kode-bot-segmented', role: 'radiogroup', 'aria-label': '自动委派范围' },
-            ...DELEGATION_AUTO_SCOPES.map(option => {
-              const selected = option.value === autoScope
-              return h('button', {
-                key: option.value,
-                type: 'button',
-                role: 'radio',
-                'aria-checked': selected,
-                'aria-selected': selected,
-                disabled: busy,
-                onClick: () => {
-                  if (!selected) void update({ action: 'configure', settings: { delegation_auto_scope: option.value } })
-                },
-              }, option.label)
-            }))),
+          typeof KodeSegmentedChoice === 'function'
+            ? h(KodeSegmentedChoice, {
+              id: 'kode-del-auto-scope',
+              label: '自动委派范围',
+              size: 'sm',
+              className: 'kode-del-auto-scope-seg',
+              value: autoScope,
+              disabled: busy,
+              options: DELEGATION_AUTO_SCOPES,
+              onChange: value => {
+                if (value !== autoScope) void update({ action: 'configure', settings: { delegation_auto_scope: value } })
+              },
+            })
+            : h('div', { className: 'kode-segmented kode-bot-segmented', role: 'radiogroup', 'aria-label': '自动委派范围' },
+              ...DELEGATION_AUTO_SCOPES.map(option => {
+                const selected = option.value === autoScope
+                return h('button', {
+                  key: option.value,
+                  type: 'button',
+                  role: 'radio',
+                  'aria-checked': selected,
+                  'aria-selected': selected,
+                  disabled: busy,
+                  onClick: () => {
+                    if (!selected) void update({ action: 'configure', settings: { delegation_auto_scope: option.value } })
+                  },
+                }, option.label)
+              }))),
         typeof prompt === 'string' && typeof defaultPrompt === 'string'
           ? h(SessionRuleSettings, { setting: 'delegation_trigger_prompt', labelId: 'kode-delegation-trigger-label',
             title: '委派触发规则', editTitle: '编辑委派触发规则', prompt, defaultPrompt, busy, update,
@@ -1201,7 +1400,10 @@
             h('strong', null, '委派触发规则'),
             h('p', { className: 'kode-config-note' }, '更新 Kode 服务后即可设置。'),
             h(ServiceRecoveryLink, { host: 'local', slots }))),
-      h(Failure, { text: error }), recoveryNeeded && h(ServiceRecoveryLink, { host: 'local', slots }),
+      typeof KodeInlineAlert === 'function'
+        ? h(KodeInlineAlert, { tone: 'error', text: error })
+        : h(Failure, { text: error }),
+      recoveryNeeded && h(ServiceRecoveryLink, { host: 'local', slots }),
     ]
     if (embedded) return h(React.Fragment, null, ...parts)
     return h('div', { className: 'kode-settings-group', 'aria-label': '委派触发规则' },
@@ -1247,6 +1449,20 @@
       { id: 'agent', label: '模型', count: counts.agent },
       { id: 'issue', label: '异常待修复', count: counts.issue, isIssue: true },
     ]
+    if (typeof KodeFilterChips === 'function') {
+      return h(KodeFilterChips, {
+        label: '筛选委派职责',
+        className: 'kode-del-filter-tabs',
+        value: filter,
+        options: chips.map(chip => ({
+          id: chip.id,
+          label: chip.label,
+          count: chip.id !== 'all' ? chip.count : undefined,
+          tone: chip.isIssue && chip.count > 0 ? 'danger' : undefined,
+        })),
+        onChange,
+      })
+    }
     return h('div', { className: 'kode-del-filter-tabs', role: 'group', 'aria-label': '筛选委派职责' },
       ...chips.map(chip => h('button', {
         key: chip.id,
@@ -1284,34 +1500,34 @@
         muted: diag.botUnavailable,
       })
       if (diag.botUnavailable) {
-        titleBadge = h(SettingsTag, { tone: 'error' }, '伙伴已删除 · 需重选')
+        titleBadge = renderDelegationTag({ tone: 'error' }, '伙伴已删除 · 需重选')
         descriptionText = kodeT('原绑定伙伴「{name}」已删除或停用，派发前请重新选择伙伴或改用 Agent / 模型。', { name: diag.botDisplayName })
         versionTags = [
-          h(SettingsTag, { key: 'bot', tone: 'error' }, kodeT('@{name}（不可用）', { name: diag.botDisplayName })),
-          h(SettingsTag, { key: 'mode', tone: diag.botSessionMode === 'main' ? 'bot' : 'info' }, diag.botSessionMode === 'main' ? '发到伙伴主会话' : '开新子会话'),
+          renderDelegationTag({ key: 'bot', tone: 'error' }, kodeT('@{name}（不可用）', { name: diag.botDisplayName })),
+          renderDelegationTag({ key: 'mode', tone: diag.botSessionMode === 'main' ? 'bot' : 'info' }, diag.botSessionMode === 'main' ? '发到伙伴主会话' : '开新子会话'),
         ]
         if (!editingRole) {
           editLabel = '重选伙伴'
           editVariant = 'primary'
         }
       } else if (diag.botSelfLoop) {
-        titleBadge = h(SettingsTag, { tone: 'error' }, '禁止自环 · 需重选')
+        titleBadge = renderDelegationTag({ tone: 'error' }, '禁止自环 · 需重选')
         versionTags = [
-          h(SettingsTag, { key: 'bot', tone: 'error' }, `@${diag.botDisplayName}`),
-          h(SettingsTag, { key: 'err', tone: 'error' }, 'ERR_SELF_DELEGATION'),
+          renderDelegationTag({ key: 'bot', tone: 'error' }, `@${diag.botDisplayName}`),
+          renderDelegationTag({ key: 'err', tone: 'error' }, 'ERR_SELF_DELEGATION'),
         ]
         if (!editingRole) {
           editLabel = '重选伙伴'
           editVariant = 'primary'
         }
       } else {
-        titleBadge = h(SettingsTag, { tone: 'bot' }, '伙伴承接')
+        titleBadge = renderDelegationTag({ tone: 'bot' }, '伙伴承接')
         versionTags = [
-          h(SettingsTag, { key: 'bot', tone: 'bot' }, `@${diag.botDisplayName}`),
-          h(SettingsTag, { key: 'follow' }, '跟随伙伴配置'),
-          h(SettingsTag, { key: 'mode', tone: diag.botSessionMode === 'main' ? 'bot' : 'info' }, diag.botSessionMode === 'main' ? '发到伙伴主会话' : '开新子会话'),
-          diag.botHealth === 'quota' ? h(SettingsTag, { key: 'quota', tone: 'warning' }, '配额受限') : null,
-          role.readOnly === true ? h(SettingsTag, { key: 'ro' }, '只读') : null,
+          renderDelegationTag({ key: 'bot', tone: 'bot' }, `@${diag.botDisplayName}`),
+          renderDelegationTag({ key: 'follow', tone: 'neutral' }, '跟随伙伴配置'),
+          renderDelegationTag({ key: 'mode', tone: diag.botSessionMode === 'main' ? 'bot' : 'info' }, diag.botSessionMode === 'main' ? '发到伙伴主会话' : '开新子会话'),
+          diag.botHealth === 'quota' ? renderDelegationTag({ key: 'quota', tone: 'warning' }, '配额受限') : null,
+          role.readOnly === true ? renderDelegationTag({ key: 'ro', tone: 'kind' }, '只读') : null,
         ].filter(Boolean)
       }
     } else {
@@ -1321,21 +1537,21 @@
         ? h('span', { className: 'kode-delegation-avatar kode-delegation-avatar--inline', 'aria-hidden': true },
           h(AgentAvatar, { profile: avatarProfile, host: 'local', size: 24 }))
         : null
-      titleBadge = diag.auditIssue ? h(SettingsTag, { tone: 'error' }, kodeT('异常待修复')) : h(SettingsTag, { tone: 'kind' }, '模型直跑')
+      titleBadge = diag.auditIssue ? renderDelegationTag({ tone: 'error' }, kodeT('异常待修复')) : renderDelegationTag({ tone: 'kind' }, '模型直跑')
       if (diag.auditIssue) descriptionText = diag.auditIssue.message
       versionTags = [
-        h(SettingsTag, { key: 'cli' }, cliName(role.profileId)),
-        diag.normalized.model ? h(SettingsTag, { key: 'model', tone: 'version' }, diag.normalized.model) : null,
-        diag.normalized.reasoningEffort ? h(SettingsTag, { key: 'effort' }, diag.normalized.reasoningEffort) : null,
-        diag.normalized.fast === true ? h(SettingsTag, { key: 'fast', tone: 'info' }, 'Fast') : null,
+        renderDelegationTag({ key: 'cli', tone: 'neutral' }, cliName(role.profileId)),
+        diag.normalized.model ? renderDelegationTag({ key: 'model', tone: 'version' }, diag.normalized.model) : null,
+        diag.normalized.reasoningEffort ? renderDelegationTag({ key: 'effort', tone: 'neutral' }, diag.normalized.reasoningEffort) : null,
+        diag.normalized.fast === true ? renderDelegationTag({ key: 'fast', tone: 'info' }, 'Fast') : null,
         ...diag.configEntries.map(([key, value]) => {
           const parameter = diag.model?.modelConfigOptions?.find(item => item.id === key)
           const option = parameter?.options?.find(opt => opt.value === value)
-          return h(SettingsTag, { key: 'cfg:' + key }, option?.name ?? value)
+          return renderDelegationTag({ key: 'cfg:' + key, tone: 'neutral' }, option?.name ?? value)
         }),
-        role.readOnly === true ? h(SettingsTag, { key: 'ro' }, '只读') : null,
-        (diag.profileMissing || diag.modelMissing) ? h(SettingsTag, { key: 'warn', tone: 'warning' }, '需修复') : null,
-        diag.auditIssue ? h(SettingsTag, { key: 'audit', tone: 'error' }, kodeT('需修复')) : null,
+        role.readOnly === true ? renderDelegationTag({ key: 'ro', tone: 'kind' }, '只读') : null,
+        (diag.profileMissing || diag.modelMissing) ? renderDelegationTag({ key: 'warn', tone: 'warning' }, '需修复') : null,
+        diag.auditIssue ? renderDelegationTag({ key: 'audit', tone: 'error' }, kodeT('需修复')) : null,
       ].filter(Boolean)
     }
 
@@ -1345,7 +1561,11 @@
           h('div', { className: 'kode-delegation-title-group' },
             avatarNode,
             h('strong', { className: 'kode-agent-name' }, role.name),
-            matchedAvatarName ? h('span', { className: 'kode-delegation-avatar-pill' }, matchedAvatarName) : null,
+            matchedAvatarName
+              ? (typeof KodeTag === 'function'
+                ? h(KodeTag, { tone: 'neutral', size: 'xs', className: 'kode-delegation-avatar-pill' }, matchedAvatarName)
+                : h('span', { className: 'kode-delegation-avatar-pill' }, matchedAvatarName))
+              : null,
             titleBadge),
           h('div', { className: 'kode-agent-row-actions' },
             h(DelegationRoleToggle, { label: kodeT('启用{name}', { name: role.name }), checked: role.enabled !== false, disabled: blocked, onChange: onToggle }),
@@ -1426,8 +1646,14 @@
               onRemove: () => remove(role.id),
               onCancel: () => setEditing(null),
             })))
-            : h('p', { className: 'kode-config-note' }, '当前筛选条件下暂无职责'))
-          : h('p', { className: 'kode-config-note' }, emptyText)),
+            : renderDelegationEmptyState({
+              title: '当前筛选条件下暂无职责',
+              action: h(Button, { size: 'sm', variant: 'outline', type: 'button', onClick: () => setFilter('all') }, '重置筛选'),
+            }))
+          : renderDelegationEmptyState({
+            title: emptyText,
+            icon: typeof IconHubOutlineRegular !== 'undefined' ? IconHubOutlineRegular : undefined,
+          })),
       h(SettingsAddButton, {
         disabled: !canAdd,
         onClick: () => { setEditing(null); setDraft({ id: crypto.randomUUID(), name: '', description: '', targetKind: 'agent', profileId: profiles[0]?.id || '', botSessionMode: 'child', enabled: true }) },
@@ -1577,15 +1803,31 @@
         h(SettingsTitle, { icon: IconHubOutlineRegular, note: '为每类职责指定 Agent / 模型直跑，或直接委派给已配置的伙伴。' }, '委派触发与职责'),
         h(DelegationTriggerSettings, { slots, embedded: true }),
         loading ? h(SkeletonRows, { label: '正在读取职责', rows: 2 }) : h(React.Fragment, null,
-          (error || stale || snap.error || audit.error) && h(React.Fragment, null,
-            h(Failure, { text: stale ? '职责配置已更新，请重新加载后编辑。' : error || snap.error || audit.error }),
-            h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => { void reg.load(true); void load() } }, '重新加载')),
+          (error || stale || snap.error || audit.error) && (typeof KodeInlineAlert === 'function'
+            ? h(KodeInlineAlert, {
+              tone: stale ? 'warning' : 'error',
+              role: 'alert',
+              className: 'kode-del-inline-alert',
+              text: stale ? '职责配置已更新，请重新加载后编辑。' : error || snap.error || audit.error,
+              action: h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => { void reg.load(true); void load() } }, '重新加载'),
+            })
+            : h(React.Fragment, null,
+              h(Failure, { text: stale ? '职责配置已更新，请重新加载后编辑。' : error || snap.error || audit.error }),
+              h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => { void reg.load(true); void load() } }, '重新加载'))),
           rev.current !== null && roles.length > 0 && h('div', { className: 'kode-del-list-toolbar' },
             h(DelegationRoleFilterBar, { filter, counts, onChange: setFilter })),
           rev.current !== null && h('div', { className: 'kode-settings-card kode-agent-list-card kode-del-list-card' },
             roles.length
-              ? (visible.length ? h('ul', { className: 'kode-agent-rows' }, visible.map(row)) : h('p', { className: 'kode-config-note' }, '当前筛选条件下暂无职责'))
-              : h('p', { className: 'kode-config-note' }, '暂无委派职责'))),
+              ? (visible.length
+                ? h('ul', { className: 'kode-agent-rows' }, visible.map(row))
+                : renderDelegationEmptyState({
+                  title: '当前筛选条件下暂无职责',
+                  action: h(Button, { size: 'sm', variant: 'outline', type: 'button', onClick: () => setFilter('all') }, '重置筛选'),
+                }))
+              : renderDelegationEmptyState({
+                title: '暂无委派职责',
+                icon: typeof IconHubOutlineRegular !== 'undefined' ? IconHubOutlineRegular : undefined,
+              }))),
         h(SettingsAddButton, {
           disabled: !canAdd,
           onClick: () => { setEditing(null); setDraft({ id: crypto.randomUUID(), name: '', description: '', targetKind: 'agent', profileId: profiles[0]?.id || '', botSessionMode: 'child', enabled: true }) },
