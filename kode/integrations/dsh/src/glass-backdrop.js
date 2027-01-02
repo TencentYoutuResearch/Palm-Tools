@@ -27,7 +27,6 @@ export function createGlassBackdrop(env = {}) {
     '.kode-goal-panel',
     '.kode-preview .kode-preview-glass',
     '.kode-bot-settings-topbar',
-    '.kode-bot-settings[data-partner-workbench="b"]',
     '[role="tooltip"][class$="_preview"]',
     'button[class*="_arrowLeft"]',
     'button[class*="_arrowRight"]',

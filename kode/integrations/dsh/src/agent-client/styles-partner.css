@@ -1478,8 +1478,12 @@ body[data-ds-dark-theme] :is([data-approval-key] pre,[data-plan-review-key] pre,
   -webkit-backdrop-filter:var(--dsw-mask-blur,blur(8px));
 }
 body[data-kode-scene-motion] :is(.kode-settings-mask,[role="presentation"] > [class$="_mask"]){
+  --kode-modal-mask:rgba(15,23,42,.42);
   backdrop-filter:none;
   -webkit-backdrop-filter:none;
+}
+body[data-ds-dark-theme][data-kode-scene-motion] :is(.kode-settings-mask,[role="presentation"] > [class$="_mask"]){
+  --kode-modal-mask:rgba(4,8,18,.64);
 }
 .kode-settings-panel,
 [role="dialog"][class$="_dialog"]{

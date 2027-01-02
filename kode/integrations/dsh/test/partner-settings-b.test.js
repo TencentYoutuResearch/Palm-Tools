@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { inflateSync } from 'node:zlib'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { createGlassBackdrop } from '../src/glass-backdrop.js'
 import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
@@ -85,7 +86,57 @@ function contrastRatio(fg, bg) {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
 }
 
-test('Plan B contract: upstream UI primitives, unified L1 workbench marker, horizontal 9 tabs, snapshot backdrop, and a11y fallbacks', () => {
+function decodePngPixels(buf) {
+  const width = buf.readUInt32BE(16)
+  const height = buf.readUInt32BE(20)
+  const colorType = buf[25]
+  const bpp = colorType === 6 ? 4 : 3
+  const chunks = []
+  let off = 8
+  while (off < buf.length) {
+    const len = buf.readUInt32BE(off)
+    const type = buf.toString('ascii', off + 4, off + 8)
+    if (type === 'IDAT') chunks.push(buf.subarray(off + 8, off + 8 + len))
+    off += 12 + len
+  }
+  const raw = inflateSync(Buffer.concat(chunks))
+  const stride = width * bpp
+  const data = new Uint8Array(width * height * bpp)
+  const prev = new Uint8Array(stride)
+  const cur = new Uint8Array(stride)
+  for (let row = 0; row < height; row++) {
+    const f = raw[row * (stride + 1)]
+    const base = row * (stride + 1) + 1
+    for (let i = 0; i < stride; i++) {
+      const x = raw[base + i]
+      const a = i >= bpp ? cur[i - bpp] : 0
+      const b = prev[i]
+      const c = i >= bpp ? prev[i - bpp] : 0
+      let v = x
+      if (f === 1) v = (x + a) & 255
+      else if (f === 2) v = (x + b) & 255
+      else if (f === 3) v = (x + ((a + b) >> 1)) & 255
+      else if (f === 4) {
+        const p = a + b - c
+        const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c)
+        v = (x + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 255
+      }
+      cur[i] = v
+    }
+    data.set(cur, row * stride)
+    prev.set(cur)
+  }
+  return { width, height, bpp, data }
+}
+
+function samplePngPixel(img, x, y) {
+  const px = Math.max(0, Math.min(img.width - 1, Math.round(x)))
+  const py = Math.max(0, Math.min(img.height - 1, Math.round(y)))
+  const idx = (py * img.width + px) * img.bpp
+  return { r: img.data[idx], g: img.data[idx + 1], b: img.data[idx + 2] }
+}
+
+test('Plan B contract: upstream UI primitives, clean neutral workbench sheet, horizontal 9 tabs, no snapshot backdrop, and a11y fallbacks', () => {
   for (const prim of ['Button', 'Switch', 'Tag', 'SegmentedControl']) {
     assert.match(
       agentClientEntry,
@@ -114,8 +165,20 @@ test('Plan B contract: upstream UI primitives, unified L1 workbench marker, hori
 
   const gb = createGlassBackdrop()
   assert.ok(
-    gb.DYNAMIC_PANEL_SELECTORS.includes('.kode-bot-settings[data-partner-workbench="b"]'),
-    'glass-backdrop tracks Plan B workbench sheet for zero-blur video snapshot slices',
+    !gb.DYNAMIC_PANEL_SELECTORS.includes('.kode-bot-settings[data-partner-workbench="b"]'),
+    'glass-backdrop must exclude Plan B workbench sheet so long scrolled pages never clip snapshot slices',
+  )
+  assert.ok(
+    !gb.DYNAMIC_PANEL_SELECTORS.includes('.kode-import-dialog'),
+    'glass-backdrop must exclude .kode-import-dialog to avoid double-translucent blur over modal mask',
+  )
+  assert.ok(
+    !stylesSettingsSource.includes('--kode-bot-sheet-motion-bg'),
+    'Plan B removes motion-only sheet token so static and motion wallpapers stay consistent',
+  )
+  assert.ok(
+    !stylesSettingsSource.includes('--kode-glass-blurred-poster'),
+    'Plan B removes snapshot poster background-image overrides to prevent cross-page wallpaper bleed and scroll cutoff',
   )
 
   for (const token of [
@@ -469,8 +532,9 @@ test('Plan B functional regression: real compiled BotSettingsPage reuses Tag/Swi
   assert.equal(afterMemUpsert.body.bot.memory?.defaultScope, 'project', 'SegmentedControl change persists memory.defaultScope')
 })
 
-test('Headless Chrome: Plan B WCAG AA >= 4.5:1 contrast (Dark & Light), 1280px/820px zero overflow, 3 hosts (conversation/PA/global), upstream SegmentedControl alignment, motion snapshot, and a11y solid fallbacks', { skip: !CHROME_PATH }, async () => {
+test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion parity), WCAG AA >= 4.5:1, 1500px scroll without cutoff, PA/global isolation, import modal solid surface + motion mask, and a11y fallbacks', { skip: !CHROME_PATH }, async () => {
   const css = [
+    extractTemplateLiteralAt(builtAgentClient, '.kode-import-dialog{'),
     extractTemplateLiteralAt(builtAgentClient, '.kode-bot-settings-topbar{'),
     extractTemplateLiteralAt(builtAgentClient, '.kode-pa-body > .kode-settings-page'),
   ].join('\n')
@@ -548,145 +612,165 @@ test('Headless Chrome: Plan B WCAG AA >= 4.5:1 contrast (Dark & Light), 1280px/8
     html, body { width: 100%; height: 100%; overflow: hidden; }
     .app-shell { display: grid; grid-template-columns: 236px minmax(0, 1fr); width: 100%; height: 100%; }
     .sidebar { background: var(--dsw-alias-bg-layer-1); }
+    .main-stack { position: relative; min-width: 0; height: 100%; overflow: hidden; }
     [data-conversation-content] { position: relative; min-width: 0; height: 100%; display: flex; flex-direction: column; overflow: hidden; }
     [data-conversation-scroll] { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden; }
     .kode-integration-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .Modal_mask { position: fixed; inset: 0; }
+    .Modal_mask::after { content: ""; position: fixed; inset: 0; }
+    .kode-settings-mask { position: fixed; inset: 0; }
     *, *::before, *::after { transition-duration: 0s !important; }
   `
 
   const html = `<!doctype html><html><head><meta charset="utf-8"><style>${themeTokensCss}\n${segUpstreamCss}\n${css}</style></head><body>
     <div class="app-shell">
       <aside class="sidebar"></aside>
-      <div id="content" data-conversation-content="" data-kode-scene="">
-        <div id="scroller" data-conversation-scroll="">
-          <div id="view" class="kode-settings-main kode-bot-settings-view">
-            <div id="sheet" class="kode-settings-page kode-agent-settings kode-bot-settings" data-partner-workbench="b">
-              <header id="topbar" class="kode-bot-settings-topbar is-dirty-bar">
-                <div class="kode-bot-brand-left">
-                  <span id="wb-avatar" class="kode-bot-wb-avatar">AV</span>
-                  <div class="kode-bot-brand-meta">
-                    <div class="kode-bot-brand-title">
-                      <h2 id="title">林屿</h2>
-                      <span id="tag-kind" class="kode-settings-tag" data-tone="kind">Claude Code</span>
-                      <span id="tag-info" class="kode-settings-tag" data-tone="info">可以改文件</span>
-                    </div>
-                    <span id="subtitle" class="kode-bot-brand-sub">前端架构与视觉一致性审校</span>
-                  </div>
-                </div>
-                <div class="kode-bot-top-actions">
-                  <span id="dirty-ind" class="kode-bot-dirty-indicator">有未保存的修改</span>
-                  <span id="saved-ind" class="kode-bot-saved-indicator">✓ 已是最新配置</span>
-                </div>
-              </header>
-              <div class="kode-settings-nav-row">
-                <nav id="nav" class="kode-settings-nav kode-bot-settings-nav" aria-label="设置分类">
-                  <button id="tab-active" type="button" aria-current="page">模型与运行</button>
-                  <button id="tab-idle" type="button">身份</button>
-                  <button type="button">外观</button>
-                  <button type="button">委派<span id="tab-count" class="kode-bot-nav-count">2</span></button>
-                  <button type="button">记忆</button>
-                  <button type="button">连接渠道<span class="kode-bot-nav-count">1</span></button>
-                  <button type="button">插件与技能<span class="kode-bot-nav-count">6</span></button>
-                  <button type="button">关注与定时<span class="kode-bot-nav-count">3</span></button>
-                  <button type="button">更多</button>
-                </nav>
-              </div>
-              <section class="kode-settings-section kode-bot-settings-pane">
-                <div id="sync-notice" class="kode-bot-sync-notice" role="status">
-                  <strong id="sync-title">主对话还没跟上这些设置</strong>
-                  <ul><li>主对话还在用旧的模型</li></ul>
-                </div>
-                <div class="kode-settings-group">
-                  <div class="kode-settings-group-head">
-                    <h3 id="group-title" class="kode-settings-group-title">执行引擎与权限</h3>
-                  </div>
-                  <div id="well" class="kode-settings-card">
-                    <div class="kode-integration-row">
-                      <span class="kode-bot-row-copy">
-                        <strong id="row-label">名字</strong>
-                        <span id="row-note" class="kode-config-note">在侧栏伙伴分组、对话消息头以及 @ 提及时显示的名称。</span>
-                      </span>
-                      <div class="kode-settings-row-control kode-bot-row-control is-wide">
-                        <input id="bot-input" class="kode-bot-input" value="林屿" />
+      <div class="main-stack">
+        <div id="content" data-conversation-content="" data-kode-scene="">
+          <div id="scroller" data-conversation-scroll="">
+            <div id="view" class="kode-settings-main kode-bot-settings-view">
+              <div id="sheet" class="kode-settings-page kode-agent-settings kode-bot-settings" data-partner-workbench="b">
+                <header id="topbar" class="kode-bot-settings-topbar is-dirty-bar">
+                  <div class="kode-bot-brand-left">
+                    <span id="wb-avatar" class="kode-bot-wb-avatar">AV</span>
+                    <div class="kode-bot-brand-meta">
+                      <div class="kode-bot-brand-title">
+                        <h2 id="title">林屿</h2>
+                        <span id="tag-kind" class="kode-settings-tag" data-tone="kind">Claude Code</span>
+                        <span id="tag-info" class="kode-settings-tag" data-tone="info">可以改文件</span>
                       </div>
+                      <span id="subtitle" class="kode-bot-brand-sub">前端架构与视觉一致性审校</span>
                     </div>
-                    <div class="kode-integration-row">
-                      <span class="kode-bot-row-copy">
-                        <strong>角色说明</strong>
-                        <span class="kode-config-note">定义伙伴负责什么。</span>
-                      </span>
-                      <div class="kode-settings-row-control kode-bot-row-control is-wide">
-                        <textarea id="bot-textarea" class="kode-bot-textarea">负责视觉一致性审校</textarea>
-                      </div>
+                  </div>
+                  <div class="kode-bot-top-actions">
+                    <span id="dirty-ind" class="kode-bot-dirty-indicator">有未保存的修改</span>
+                    <span id="saved-ind" class="kode-bot-saved-indicator">✓ 已是最新配置</span>
+                  </div>
+                </header>
+                <div class="kode-settings-nav-row">
+                  <nav id="nav" class="kode-settings-nav kode-bot-settings-nav" aria-label="设置分类">
+                    <button id="tab-active" type="button" aria-current="page">模型与运行</button>
+                    <button id="tab-idle" type="button">身份</button>
+                    <button type="button">外观</button>
+                    <button type="button">委派<span id="tab-count" class="kode-bot-nav-count">2</span></button>
+                    <button type="button">记忆</button>
+                    <button type="button">连接渠道<span class="kode-bot-nav-count">1</span></button>
+                    <button type="button">插件与技能<span class="kode-bot-nav-count">6</span></button>
+                    <button type="button">关注与定时<span class="kode-bot-nav-count">3</span></button>
+                    <button type="button">更多</button>
+                  </nav>
+                </div>
+                <section class="kode-settings-section kode-bot-settings-pane">
+                  <div id="sync-notice" class="kode-bot-sync-notice" role="status">
+                    <strong id="sync-title">主对话还没跟上这些设置</strong>
+                    <ul><li>主对话还在用旧的模型</li></ul>
+                  </div>
+                  <div class="kode-settings-group">
+                    <div class="kode-settings-group-head">
+                      <h3 id="group-title" class="kode-settings-group-title">执行引擎与权限</h3>
                     </div>
-                    <div class="kode-integration-row kode-bot-memory-row">
-                      <span class="kode-bot-row-copy">
-                        <strong>默认记忆沉淀作用域</strong>
-                        <span class="kode-config-note">默认归属范围。</span>
-                      </span>
-                      <div id="seg-wrap" class="kode-bot-wb-segmented-wrap">
-                        <div id="seg-ctrl" role="tablist" aria-label="默认记忆沉淀作用域" class="SJ55Ya_control kode-bot-wb-segmented" style="--dsh-segment-count:4;--dsh-segment-index:0">
-                          <span id="seg-ind" aria-hidden="true" class="SJ55Ya_indicator"></span>
-                          <button id="seg-opt-0" type="button" role="tab" aria-selected="true" aria-controls="seg-opt-0-panel" class="SJ55Ya_tab">智能识别（项目/共享）</button>
-                          <button id="seg-opt-1" type="button" role="tab" aria-selected="false" aria-controls="seg-opt-1-panel" class="SJ55Ya_tab">仅伙伴专属</button>
-                          <button id="seg-opt-2" type="button" role="tab" aria-selected="false" aria-controls="seg-opt-2-panel" class="SJ55Ya_tab">项目作用域</button>
-                          <button id="seg-opt-3" type="button" role="tab" aria-selected="false" aria-controls="seg-opt-3-panel" class="SJ55Ya_tab">全局共享</button>
+                    <div id="well" class="kode-settings-card">
+                      <div class="kode-integration-row">
+                        <span class="kode-bot-row-copy">
+                          <strong id="row-label">名字</strong>
+                          <span id="row-note" class="kode-config-note">在侧栏伙伴分组、对话消息头以及 @ 提及时显示的名称。</span>
+                        </span>
+                        <div class="kode-settings-row-control kode-bot-row-control is-wide">
+                          <input id="bot-input" class="kode-bot-input" value="林屿" />
                         </div>
-                        <span id="seg-opt-0-panel" role="tabpanel" class="kode-sr-only" aria-labelledby="seg-opt-0">智能识别（项目/共享）</span>
+                      </div>
+                      <div class="kode-integration-row">
+                        <span class="kode-bot-row-copy">
+                          <strong>角色说明</strong>
+                          <span class="kode-config-note">定义伙伴负责什么。</span>
+                        </span>
+                        <div class="kode-settings-row-control kode-bot-row-control is-wide">
+                          <textarea id="bot-textarea" class="kode-bot-textarea">负责视觉一致性审校</textarea>
+                        </div>
+                      </div>
+                      <div class="kode-integration-row kode-bot-memory-row">
+                        <span class="kode-bot-row-copy">
+                          <strong>默认记忆沉淀作用域</strong>
+                          <span class="kode-config-note">默认归属范围。</span>
+                        </span>
+                        <div id="seg-wrap" class="kode-bot-wb-segmented-wrap">
+                          <div id="seg-ctrl" role="tablist" aria-label="默认记忆沉淀作用域" class="SJ55Ya_control kode-bot-wb-segmented" style="--dsh-segment-count:4;--dsh-segment-index:0">
+                            <span id="seg-ind" aria-hidden="true" class="SJ55Ya_indicator"></span>
+                            <button id="seg-opt-0" type="button" role="tab" aria-selected="true" aria-controls="seg-opt-0-panel" class="SJ55Ya_tab">智能识别（项目/共享）</button>
+                            <button id="seg-opt-1" type="button" role="tab" aria-selected="false" aria-controls="seg-opt-1-panel" class="SJ55Ya_tab">仅伙伴专属</button>
+                            <button id="seg-opt-2" type="button" role="tab" aria-selected="false" aria-controls="seg-opt-2-panel" class="SJ55Ya_tab">项目作用域</button>
+                            <button id="seg-opt-3" type="button" role="tab" aria-selected="false" aria-controls="seg-opt-3-panel" class="SJ55Ya_tab">全局共享</button>
+                          </div>
+                          <span id="seg-opt-0-panel" role="tabpanel" class="kode-sr-only" aria-labelledby="seg-opt-0">智能识别（项目/共享）</span>
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
-                <div class="kode-settings-group">
-                  <div class="kode-settings-group-head">
-                    <h3 id="danger-title" class="kode-settings-group-title kode-bot-danger-title">危险操作</h3>
-                  </div>
-                  <div id="danger-card" class="kode-settings-card kode-bot-danger-card">
-                    <div class="kode-integration-row">
-                      <span class="kode-bot-row-copy">
-                        <strong>删除伙伴「林屿」</strong>
-                        <span class="kode-config-note">它的会话和记忆都会保留。</span>
-                      </span>
+                  <div class="kode-settings-group">
+                    <div class="kode-settings-group-head">
+                      <h3 id="danger-title" class="kode-settings-group-title kode-bot-danger-title">危险操作</h3>
+                    </div>
+                    <div id="danger-card" class="kode-settings-card kode-bot-danger-card">
+                      <div class="kode-integration-row">
+                        <span class="kode-bot-row-copy">
+                          <strong>删除伙伴「林屿」</strong>
+                          <span class="kode-config-note">它的会话和记忆都会保留。</span>
+                        </span>
+                      </div>
                     </div>
                   </div>
-                </div>
-              </section>
-            </div>
-          </div>
-          <!-- Host 2: PA Cockpit (.kode-pa-page > .kode-pa-body > .kode-pa-tab-scroll) + defensive direct child -->
-          <div id="pa-host" class="kode-pa-page" style="margin-top:24px;min-height:260px">
-            <div class="kode-pa-body">
-              <section class="kode-pa-tab-scroll kode-pa-bot-settings-scroll">
-                <div id="pa-sheet" class="kode-settings-page kode-agent-settings kode-bot-settings" data-partner-workbench="b">
-                  <header id="pa-topbar" class="kode-bot-settings-topbar">
-                    <div class="kode-bot-brand-left">
-                      <span id="pa-wb-avatar" class="kode-bot-wb-avatar">PA</span>
-                      <div class="kode-bot-brand-meta"><div class="kode-bot-brand-title"><h2>PA 伙伴设置</h2></div><span class="kode-bot-brand-sub">工作台</span></div>
-                    </div>
-                  </header>
-                  <div class="kode-settings-card"><div class="kode-integration-row"><strong>PA 项</strong></div></div>
-                </div>
-              </section>
-              <div id="pa-direct-sheet" class="kode-settings-page kode-agent-settings kode-bot-settings" data-partner-workbench="b">
-                <header class="kode-bot-settings-topbar"><div class="kode-bot-brand-left"><div class="kode-bot-brand-meta"><div class="kode-bot-brand-title"><h2>PA Direct</h2></div></div></div></header>
+                  <div id="long-spacer" style="height:0"></div>
+                </section>
               </div>
             </div>
           </div>
-          <!-- Host 3: Global BotsPage (.kode-bot-settings-fallback) -->
-          <div id="global-host" class="kode-bot-settings-fallback" style="margin-top:24px">
-            <div id="global-sheet" class="kode-settings-page kode-agent-settings kode-bot-settings" data-partner-workbench="b">
-              <header id="global-topbar" class="kode-bot-settings-topbar">
-                <div class="kode-bot-brand-left">
-                  <span id="global-wb-avatar" class="kode-bot-wb-avatar">GL</span>
-                  <div class="kode-bot-brand-meta"><div class="kode-bot-brand-title"><h2>全局伙伴设置</h2></div><span class="kode-bot-brand-sub">工作台</span></div>
-                </div>
-              </header>
-              <div class="kode-settings-card"><div class="kode-integration-row"><strong>全局项</strong></div></div>
+        </div>
+        <!-- Host 2: PA Cockpit (.kode-pa-page > .kode-pa-body > .kode-pa-tab-scroll), sibling outside [data-kode-scene] -->
+        <div id="pa-host" class="kode-pa-page" style="position:absolute;inset:0;visibility:hidden;pointer-events:none;overflow:auto">
+          <div class="kode-pa-body">
+            <section class="kode-pa-tab-scroll kode-pa-bot-settings-scroll">
+              <div id="pa-sheet" class="kode-settings-page kode-agent-settings kode-bot-settings" data-partner-workbench="b">
+                <header id="pa-topbar" class="kode-bot-settings-topbar">
+                  <div class="kode-bot-brand-left">
+                    <span id="pa-wb-avatar" class="kode-bot-wb-avatar">PA</span>
+                    <div class="kode-bot-brand-meta"><div class="kode-bot-brand-title"><h2>PA 伙伴设置</h2></div><span class="kode-bot-brand-sub">工作台</span></div>
+                  </div>
+                </header>
+                <div id="pa-well" class="kode-settings-card"><div class="kode-integration-row"><strong>PA 项</strong></div></div>
+              </div>
+            </section>
+            <div id="pa-direct-sheet" class="kode-settings-page kode-agent-settings kode-bot-settings" data-partner-workbench="b">
+              <header class="kode-bot-settings-topbar"><div class="kode-bot-brand-left"><div class="kode-bot-brand-meta"><div class="kode-bot-brand-title"><h2>PA Direct</h2></div></div></div></header>
             </div>
+          </div>
+        </div>
+        <!-- Host 3: Global BotsPage (.kode-bot-settings-fallback), sibling outside [data-kode-scene] -->
+        <div id="global-host" class="kode-bot-settings-fallback" style="position:absolute;inset:0;visibility:hidden;pointer-events:none;overflow:auto">
+          <div id="global-sheet" class="kode-settings-page kode-agent-settings kode-bot-settings" data-partner-workbench="b">
+            <header id="global-topbar" class="kode-bot-settings-topbar">
+              <div class="kode-bot-brand-left">
+                <span id="global-wb-avatar" class="kode-bot-wb-avatar">GL</span>
+                <div class="kode-bot-brand-meta"><div class="kode-bot-brand-title"><h2>全局伙伴设置</h2></div><span class="kode-bot-brand-sub">工作台</span></div>
+              </div>
+            </header>
+            <div id="global-well" class="kode-settings-card"><div class="kode-integration-row"><strong>全局项</strong></div></div>
           </div>
         </div>
       </div>
     </div>
+    <!-- Import Session Modal + Upstream Modal Mask -->
+    <div id="import-portal" role="presentation" style="position:fixed;inset:0;display:none;align-items:center;justify-content:center;z-index:50">
+      <div id="import-mask" class="Modal_mask"></div>
+      <div id="import-dialog" role="dialog" class="Modal_dialog kode-import-dialog" style="position:relative;z-index:1;border-radius:14px">
+        <div class="kode-import-dialog-content">
+          <div>导入原生会话</div>
+          <div class="kode-import-shell">
+            <div id="import-toolbar" class="kode-import-toolbar">筛选栏</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="settings-mask" class="kode-settings-mask" style="display:none"></div>
   </body></html>`
 
   const chrome = await launchHeadlessChrome({
@@ -781,6 +865,8 @@ test('Headless Chrome: Plan B WCAG AA >= 4.5:1 contrast (Dark & Light), 1280px/8
         const s = getComputedStyle(el);
         return {
           bg: s.backgroundColor,
+          bgImg: s.backgroundImage,
+          backdrop: s.backdropFilter,
           radius: parseFloat(s.borderTopLeftRadius) || 0,
           borderWidth: s.borderTopWidth,
           paddingTop: parseFloat(s.paddingTop) || 0,
@@ -789,12 +875,13 @@ test('Headless Chrome: Plan B WCAG AA >= 4.5:1 contrast (Dark & Light), 1280px/8
         };
       };
       const topbarPos = id => getComputedStyle(document.getElementById(id)).position;
+      const topbarBgImg = id => getComputedStyle(document.getElementById(id)).backgroundImage;
       const avDisp = id => getComputedStyle(document.getElementById(id)).display;
       return {
-        conv: { ...m('sheet'), topbarPos: topbarPos('topbar'), avatarDisplay: avDisp('wb-avatar') },
-        pa: { ...m('pa-sheet'), topbarPos: topbarPos('pa-topbar'), avatarDisplay: avDisp('pa-wb-avatar') },
+        conv: { ...m('sheet'), topbarPos: topbarPos('topbar'), topbarBgImg: topbarBgImg('topbar'), avatarDisplay: avDisp('wb-avatar') },
+        pa: { ...m('pa-sheet'), wellBg: getComputedStyle(document.getElementById('pa-well')).backgroundColor, topbarPos: topbarPos('pa-topbar'), topbarBgImg: topbarBgImg('pa-topbar'), avatarDisplay: avDisp('pa-wb-avatar') },
         paDirect: m('pa-direct-sheet'),
-        global: { ...m('global-sheet'), topbarPos: topbarPos('global-topbar'), avatarDisplay: avDisp('global-wb-avatar') },
+        global: { ...m('global-sheet'), wellBg: getComputedStyle(document.getElementById('global-well')).backgroundColor, topbarPos: topbarPos('global-topbar'), topbarBgImg: topbarBgImg('global-topbar'), avatarDisplay: avDisp('global-wb-avatar') },
       };
     })()`)
 
@@ -822,30 +909,37 @@ test('Headless Chrome: Plan B WCAG AA >= 4.5:1 contrast (Dark & Light), 1280px/8
       };
     })()`)
 
-    // 1. Dark & Light glass surface calibration + WCAG AA >= 4.5:1 contrast audit
+    // 1. Dark & Light clean neutral surface calibration + static/motion parity + WCAG AA >= 4.5:1 contrast audit
     await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 820, deviceScaleFactor: 1, mobile: false })
     for (const theme of ['light', 'dark']) {
       await evalJs(`
         document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
         document.body.removeAttribute('data-kode-scene-motion');
         document.body.removeAttribute('data-kode-scene-glass');
+        document.body.style.removeProperty('--kode-glass-blurred-poster');
         document.getElementById('content').setAttribute('data-kode-scene', '');
         document.getElementById('content').removeAttribute('data-kode-scene-motion');
       `)
       const p = await readProbe()
 
-      // L1 workbench sheet uses airy glass; inner header is integrated; L2 wells/controls have 0 GPU blur
+      // Clean neutral high-opacity shell with zero backdrop blur; layered solid inner wells & controls
       const sheetBg = parseRgba(p.sheet.bg)
-      assert.ok(sheetBg.a >= 0.50 && sheetBg.a <= 0.70, `${theme}: L1 sheet alpha is airy (${sheetBg.a})`)
-      assert.match(p.sheet.backdrop, /blur\(24px\)/, `${theme}: L1 sheet uses blur(24px) over static scene`)
+      assert.ok(sheetBg.a >= 0.94, `${theme}: Plan B sheet uses high-opacity clean neutral shell (alpha=${sheetBg.a})`)
+      assert.ok(
+        Math.abs(sheetBg.r - sheetBg.g) <= 6 && Math.abs(sheetBg.g - sheetBg.b) <= 6,
+        `${theme}: Plan B sheet uses neutral tint without cool-blue cast (${p.sheet.bg})`,
+      )
+      assert.equal(p.sheet.backdrop, 'none', `${theme}: Plan B sheet uses zero backdrop-filter`)
+      assert.equal(p.sheet.bgImg, 'none', `${theme}: Plan B sheet never paints snapshot background-image`)
       assert.equal(p.topbar.position, 'static', `${theme}: topbar is integrated inside Plan B workbench sheet`)
       assert.equal(parseRgba(p.topbar.bg).a, 0, `${theme}: topbar without banner is transparent inside sheet`)
       assert.equal(p.topbar.backdrop, 'none', `${theme}: topbar avoids double blur inside sheet`)
       assert.equal(p.wbAvatar.display, 'none', `${theme}: duplicate avatar hidden inside conversation settings view`)
       assert.equal(p.well.backdrop, 'none', `${theme}: L2 well uses 0 GPU blur`)
-      assert.ok(parseRgba(p.well.bg).a > 0 && parseRgba(p.well.bg).a < 0.70, `${theme}: L2 well is light soft-mist, not opaque brick`)
+      assert.equal(parseRgba(p.well.bg).a, 1, `${theme}: L2 well uses clean solid layered fill (${p.well.bg})`)
       assert.equal(p.input.backdrop, 'none', `${theme}: L2 input uses 0 GPU blur`)
-      assert.ok(parseRgba(p.input.bg).a > 0 && parseRgba(p.input.bg).a < 0.80, `${theme}: L2 input is translucent, not opaque brick`)
+      assert.equal(parseRgba(p.input.bg).a, 1, `${theme}: L2 input uses clean solid base fill (${p.input.bg})`)
+      assert.equal(p.input.borderWidth, '1px', `${theme}: L2 input keeps explicit 1px border`)
 
       // Composite against worst-case bright/saturated wallpaper beneath Direction B L0 scrim (66% Light / 60% Dark)
       const worstWallpaper = theme === 'light' ? { r: 24, g: 38, b: 80, a: 1 } : { r: 196, g: 214, b: 255, a: 1 }
@@ -927,23 +1021,176 @@ test('Headless Chrome: Plan B WCAG AA >= 4.5:1 contrast (Dark & Light), 1280px/8
       assert.notEqual(hosts.global.avatarDisplay, 'none', `${theme} global: avatar visible in global fallback host`)
     }
 
-    // 3. Dynamic motion & snapshot slice drop live GPU blur
-    await evalJs(`
-      document.body.setAttribute('data-kode-scene-motion', '');
-      document.getElementById('content').setAttribute('data-kode-scene-motion', '');
-    `)
-    let pMotion = await readProbe()
-    assert.equal(pMotion.sheet.backdrop, 'none', 'motion wallpaper drops live backdrop-filter on Plan B sheet')
-    assert.ok(parseRgba(pMotion.sheet.bg).a >= 0.88, 'motion wallpaper without snapshot raises sheet tint for readability')
+    // 3. Regression: 1500px long page scrolled 500px under Dark & Light dynamic motion wallpapers has ZERO horizontal cutoff seam and ZERO blob: snapshot texture,
+    //    AND PA Cockpit / Global BotsPage are completely isolated from other-session snapshot wallpapers on body.
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false })
+    for (const theme of ['light', 'dark']) {
+      await evalJs(`
+        document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
+        document.body.removeAttribute('data-kode-scene-motion');
+        document.body.removeAttribute('data-kode-scene-glass');
+        document.body.style.removeProperty('--kode-glass-blurred-poster');
+        document.getElementById('content').setAttribute('data-kode-scene', '');
+        document.getElementById('content').removeAttribute('data-kode-scene-motion');
+        document.getElementById('content').style.background = 'rgb(255, 0, 220)';
+        document.getElementById('long-spacer').style.height = '1100px';
+        document.getElementById('view').scrollTop = 0;
+      `)
+      const staticSheet = await readProbe()
 
+      await evalJs(`
+        document.body.setAttribute('data-kode-scene-motion', '');
+        document.body.setAttribute('data-kode-scene-glass', 'snapshot');
+        document.body.style.setProperty('--kode-glass-blurred-poster', 'url("blob:http://127.0.0.1/fake-session-wallpaper")');
+        document.body.style.setProperty('--kode-gp-vw', '1044px');
+        document.body.style.setProperty('--kode-gp-vh', '800px');
+        document.getElementById('content').setAttribute('data-kode-scene-motion', '');
+        document.getElementById('view').scrollTop = 500;
+      `)
+      const scrollState = await evalJs(`(() => {
+        const view = document.getElementById('view');
+        const sheet = document.getElementById('sheet');
+        const r = sheet.getBoundingClientRect();
+        return {
+          scrollTop: Math.round(view.scrollTop),
+          sheetHeight: Math.round(r.height),
+          centerX: Math.round(r.left + r.width / 2),
+        };
+      })()`)
+      assert.ok(scrollState.sheetHeight >= 1500, `${theme}: long Plan B page height >= 1500px (got ${scrollState.sheetHeight}px)`)
+      assert.equal(scrollState.scrollTop, 500, `${theme}: view scrolled to 500px`)
+
+      const pMotion = await readProbe()
+      assert.equal(pMotion.sheet.backdrop, 'none', `${theme} motion: Plan B sheet uses zero backdrop-filter`)
+      assert.equal(pMotion.sheet.bgImg, 'none', `${theme} motion: Plan B sheet has zero blob: snapshot texture`)
+      assert.equal(pMotion.sheet.bg, staticSheet.sheet.bg, `${theme}: Plan B sheet bg is identical between static and motion wallpapers`)
+      assert.equal(pMotion.topbar.bgImg, 'none', `${theme} motion: inner topbar has zero snapshot slice`)
+
+      // Pixel-level check across the old y=300px cutoff boundary (800px viewport - 500px scroll) inside the 1500px spacer
+      const { data: pngBase64 } = await cdp('Page.captureScreenshot', { format: 'png' })
+      const img = decodePngPixels(Buffer.from(pngBase64, 'base64'))
+      const sampleYs = [240, 290, 300, 310, 360, 520, 680]
+      const samples = sampleYs.map(y => samplePngPixel(img, scrollState.centerX, y))
+      for (let i = 1; i < samples.length; i++) {
+        const diff = Math.max(
+          Math.abs(samples[i].r - samples[0].r),
+          Math.abs(samples[i].g - samples[0].g),
+          Math.abs(samples[i].b - samples[0].b),
+        )
+        assert.ok(
+          diff <= 2,
+          `${theme} scroll@500px: uniform sheet pixels across y=${sampleYs[0]}..${sampleYs[i]} with zero horizontal cutoff seam (samples=${JSON.stringify(samples)})`,
+        )
+      }
+      // Verify no raw magenta video bleed (R=255, G=0, B=220) leaks through the sheet
+      const mid = samples[2]
+      if (theme === 'light') {
+        assert.ok(mid.g >= 235 && mid.r >= 240, `light scroll@500px: clean bright sheet without magenta video bleed (${JSON.stringify(mid)})`)
+      } else {
+        assert.ok(mid.r <= 48 && mid.b <= 52, `dark scroll@500px: clean dark sheet without magenta video bleed (${JSON.stringify(mid)})`)
+      }
+
+      // PA Cockpit and Global BotsPage must NEVER inherit another session's wallpaper snapshot from body
+      const hostsMotion = await readHostMetrics()
+      for (const [hostName, hostMetric] of [['pa', hostsMotion.pa], ['global', hostsMotion.global]]) {
+        assert.equal(hostMetric.bgImg, 'none', `${theme} ${hostName}: zero cross-session wallpaper snapshot bleed`)
+        assert.equal(hostMetric.backdrop, 'none', `${theme} ${hostName}: zero backdrop-filter`)
+        assert.equal(parseRgba(hostMetric.bg).a, 1, `${theme} ${hostName}: solid neutral bg-layer-1 (${hostMetric.bg})`)
+        assert.equal(hostMetric.topbarBgImg, 'none', `${theme} ${hostName}: inner topbar has zero snapshot bleed`)
+        assert.equal(parseRgba(hostMetric.wellBg).a, 1, `${theme} ${hostName}: grouping card is solid neutral fill`)
+      }
+    }
     await evalJs(`
-      document.body.setAttribute('data-kode-scene-glass', 'snapshot');
-      document.body.style.setProperty('--kode-glass-blurred-poster', 'url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")');
+      document.getElementById('content').style.background = '';
+      document.getElementById('long-spacer').style.height = '0';
+      document.getElementById('view').scrollTop = 0;
     `)
-    pMotion = await readProbe()
-    assert.equal(pMotion.sheet.backdrop, 'none', 'snapshot mode keeps 0% per-frame GPU blur')
-    assert.match(pMotion.sheet.bgImg, /linear-gradient\(/, 'snapshot mode renders pre-blurred poster slice on Plan B sheet')
-    assert.equal(pMotion.topbar.bgImg, 'none', 'inner topbar does not paint a duplicate snapshot slice inside Plan B sheet')
+
+    // 3b. Regression: .kode-import-dialog stays clean opaque solid with visible border & solid toolbar,
+    //     and motion modal masks darken cleanly (Light 0.42 / Dark 0.64) when blur is disabled.
+    await evalJs(`
+      document.getElementById('import-portal').style.display = 'flex';
+      document.getElementById('settings-mask').style.display = 'block';
+    `)
+    for (const theme of ['light', 'dark']) {
+      await evalJs(`
+        document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
+        document.body.removeAttribute('data-kode-scene-motion');
+        document.body.removeAttribute('data-kode-scene-glass');
+      `)
+      const staticModal = await evalJs(`(() => {
+        const dlg = getComputedStyle(document.getElementById('import-dialog'));
+        const tb = getComputedStyle(document.getElementById('import-toolbar'));
+        const mask = getComputedStyle(document.getElementById('import-mask'));
+        const maskAfter = getComputedStyle(document.getElementById('import-mask'), '::after');
+        const settingsMask = getComputedStyle(document.getElementById('settings-mask'));
+        return {
+          dlgBg: dlg.backgroundColor,
+          dlgBgImg: dlg.backgroundImage,
+          dlgBorderColor: dlg.borderTopColor,
+          dlgBorderWidth: dlg.borderTopWidth,
+          dlgShadow: dlg.boxShadow,
+          dlgBackdrop: dlg.backdropFilter,
+          tbBg: tb.backgroundColor,
+          maskBackdrop: mask.backdropFilter,
+          maskAfterBg: maskAfter.backgroundColor,
+          settingsMaskBg: settingsMask.backgroundColor,
+        };
+      })()`)
+      assert.equal(parseRgba(staticModal.dlgBg).a, 1, `${theme} static: .kode-import-dialog is 100% solid opaque (${staticModal.dlgBg})`)
+      assert.equal(staticModal.dlgBgImg, 'none', `${theme} static: .kode-import-dialog has no background-image`)
+      assert.equal(staticModal.dlgBackdrop, 'none', `${theme} static: .kode-import-dialog uses zero backdrop-filter`)
+      assert.equal(staticModal.dlgBorderWidth, '1px', `${theme} static: .kode-import-dialog has 1px border`)
+      assert.ok(parseRgba(staticModal.dlgBorderColor).a > 0, `${theme} static: .kode-import-dialog border is visible`)
+      assert.notEqual(staticModal.dlgShadow, 'none', `${theme} static: .kode-import-dialog has layered elevation shadow`)
+      assert.equal(parseRgba(staticModal.tbBg).a, 1, `${theme} static: .kode-import-toolbar is 100% solid opaque (${staticModal.tbBg})`)
+
+      await evalJs(`
+        document.body.setAttribute('data-kode-scene-motion', '');
+        document.body.setAttribute('data-kode-scene-glass', 'snapshot');
+        document.body.style.setProperty('--kode-glass-blurred-poster', 'url("blob:http://127.0.0.1/fake-session-wallpaper")');
+      `)
+      const motionModal = await evalJs(`(() => {
+        const dlg = getComputedStyle(document.getElementById('import-dialog'));
+        const tb = getComputedStyle(document.getElementById('import-toolbar'));
+        const mask = getComputedStyle(document.getElementById('import-mask'));
+        const maskAfter = getComputedStyle(document.getElementById('import-mask'), '::after');
+        const settingsMask = getComputedStyle(document.getElementById('settings-mask'));
+        return {
+          dlgBg: dlg.backgroundColor,
+          dlgBgImg: dlg.backgroundImage,
+          dlgBorderColor: dlg.borderTopColor,
+          dlgBackdrop: dlg.backdropFilter,
+          tbBg: tb.backgroundColor,
+          maskBackdrop: mask.backdropFilter,
+          maskAfterBg: maskAfter.backgroundColor,
+          settingsMaskBg: settingsMask.backgroundColor,
+          settingsMaskBackdrop: settingsMask.backdropFilter,
+        };
+      })()`)
+      assert.equal(parseRgba(motionModal.dlgBg).a, 1, `${theme} motion: .kode-import-dialog remains 100% solid opaque`)
+      assert.equal(motionModal.dlgBgImg, 'none', `${theme} motion: .kode-import-dialog never receives snapshot wallpaper`)
+      assert.equal(motionModal.dlgBackdrop, 'none', `${theme} motion: .kode-import-dialog keeps zero backdrop-filter`)
+      assert.equal(parseRgba(motionModal.tbBg).a, 1, `${theme} motion: .kode-import-toolbar remains 100% solid opaque`)
+      assert.equal(motionModal.maskBackdrop, 'none', `${theme} motion: modal mask drops backdrop-filter`)
+      assert.equal(motionModal.settingsMaskBackdrop, 'none', `${theme} motion: settings mask drops backdrop-filter`)
+
+      const staticMaskA = parseRgba(staticModal.maskAfterBg).a
+      const motionMaskA = parseRgba(motionModal.maskAfterBg).a
+      const motionSettingsMaskA = parseRgba(motionModal.settingsMaskBg).a
+      assert.ok(motionMaskA > staticMaskA + 0.08, `${theme} motion: modal mask darkens background (${staticMaskA} -> ${motionMaskA})`)
+      assert.ok(motionSettingsMaskA > staticMaskA + 0.08, `${theme} motion: settings mask darkens background (${staticMaskA} -> ${motionSettingsMaskA})`)
+      if (theme === 'light') {
+        assert.ok(motionMaskA >= 0.40, `light motion: modal mask alpha >= 0.40 (got ${motionMaskA})`)
+      } else {
+        assert.ok(motionMaskA >= 0.60, `dark motion: modal mask alpha >= 0.60 (got ${motionMaskA})`)
+        assert.ok(parseRgba(motionModal.dlgBorderColor).a >= 0.13, `dark motion: .kode-import-dialog border uses bright dark-theme stroke (${motionModal.dlgBorderColor})`)
+      }
+    }
+    await evalJs(`
+      document.getElementById('import-portal').style.display = 'none';
+      document.getElementById('settings-mask').style.display = 'none';
+    `)
 
     // 4. Accessibility fallbacks: prefers-reduced-transparency & prefers-contrast (Light & Dark)
     for (const feature of [

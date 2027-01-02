@@ -1823,19 +1823,18 @@ body[data-ds-dark-theme] .kode-del-av-status.is-archived{background:#f85149}
 .kode-settings-dsh-signin-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:2px}
 @media(max-width:767px){html:not([data-windows-titlebar]):not([data-platform='darwin']) .kode-settings-overlay{position:absolute;height:100%;background:var(--dsw-alias-bg-layer-2)}html:not([data-windows-titlebar]):not([data-platform='darwin']) .kode-settings-panel{grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto minmax(0,1fr);grid-template-areas:'title header' 'nav nav' 'options options';width:100%;max-width:none;height:100%;border-radius:0}html:not([data-windows-titlebar]):not([data-platform='darwin']) .kode-settings-nav-title{padding:20px 0 0 16px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}html:not([data-windows-titlebar]):not([data-platform='darwin']) .kode-settings-shell-header{min-height:auto;padding:18px 16px 0 10px}html:not([data-windows-titlebar]):not([data-platform='darwin']) .kode-settings-rail{padding:0}html:not([data-windows-titlebar]):not([data-platform='darwin']) .kode-settings-rail-list{flex-direction:row;gap:4px;padding:10px 16px 12px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}html:not([data-windows-titlebar]):not([data-platform='darwin']) .kode-settings-rail-list::-webkit-scrollbar{display:none}html:not([data-windows-titlebar]):not([data-platform='darwin']) .kode-settings-rail-group{display:contents}html:not([data-windows-titlebar]):not([data-platform='darwin']) .kode-settings-rail-group-label{display:none}html:not([data-windows-titlebar]):not([data-platform='darwin']) .kode-settings-rail-cell{flex:1 0 auto;width:auto;justify-content:center;min-width:104px;padding:0 12px}html:not([data-windows-titlebar]):not([data-platform='darwin']) .kode-settings-rail-label{flex:none}html:not([data-windows-titlebar]):not([data-platform='darwin']) .kode-settings-shell-options{padding:0 16px 24px}}
 
-/* ── Partner Settings Plan B: Unified Airy L1 Glass Workbench Sheet + L2 Soft-Mist Grouping Wells (WCAG AA >= 4.5:1) ── */
+/* ── Partner Settings Plan B: Clean Neutral Workbench Sheet + Layered Solid Grouping Cards (WCAG AA >= 4.5:1) ── */
 :root,body{
-  --kode-bot-sheet-bg:rgba(252,253,255,.64);
+  --kode-bot-sheet-bg:rgba(255,255,255,.95);
   --kode-bot-sheet-plain-bg:var(--dsw-alias-bg-layer-1,#ffffff);
-  --kode-bot-sheet-motion-bg:rgba(252,253,255,.90);
-  --kode-bot-sheet-border:rgba(15,23,42,.11);
-  --kode-bot-sheet-shadow:0 16px 44px rgba(15,23,42,.10),0 1px 4px rgba(15,23,42,.05),inset 0 1px 0 rgba(255,255,255,.92);
-  --kode-bot-well-bg:rgba(255,255,255,.48);
+  --kode-bot-sheet-border:var(--dsw-alias-border-l2,rgba(15,17,21,.10));
+  --kode-bot-sheet-shadow:0 4px 16px rgba(15,17,21,.06),0 1px 2px rgba(15,17,21,.04);
+  --kode-bot-well-bg:var(--dsw-alias-settings-card-fill,#f8fafd);
   --kode-bot-well-plain-bg:var(--dsw-alias-settings-card-fill,#f8fafd);
-  --kode-bot-well-border:rgba(15,23,42,.09);
-  --kode-bot-control-bg:rgba(255,255,255,.66);
-  --kode-bot-control-border:rgba(15,23,42,.13);
-  --kode-bot-hairline:rgba(15,23,42,.09);
+  --kode-bot-well-border:var(--dsw-alias-settings-card-stroke,rgba(15,17,21,.08));
+  --kode-bot-control-bg:var(--dsw-alias-bg-base,#ffffff);
+  --kode-bot-control-border:var(--dsw-alias-border-l2,rgba(15,17,21,.12));
+  --kode-bot-hairline:var(--dsw-alias-border-l3,rgba(15,17,21,.08));
   --kode-bot-ink-primary:#0f172a;
   --kode-bot-ink-secondary:#3f4d63;
   --kode-bot-ink-tertiary:#4f5e75;
@@ -1852,17 +1851,16 @@ body[data-ds-dark-theme] .kode-del-av-status.is-archived{background:#f85149}
   --kode-bot-danger-border:rgba(220,38,38,.26);
 }
 body[data-ds-dark-theme]{
-  --kode-bot-sheet-bg:rgba(20,26,42,.56);
+  --kode-bot-sheet-bg:rgba(29,30,34,.95);
   --kode-bot-sheet-plain-bg:var(--dsw-alias-bg-layer-1,#1d1e22);
-  --kode-bot-sheet-motion-bg:rgba(20,26,42,.90);
-  --kode-bot-sheet-border:rgba(255,255,255,.14);
-  --kode-bot-sheet-shadow:0 18px 48px rgba(0,0,0,.44),0 1px 4px rgba(0,0,0,.25),inset 0 1px 0 rgba(255,255,255,.18);
-  --kode-bot-well-bg:rgba(255,255,255,.055);
+  --kode-bot-sheet-border:var(--dsw-alias-border-l2,rgba(255,255,255,.12));
+  --kode-bot-sheet-shadow:0 8px 24px rgba(0,0,0,.28),0 1px 3px rgba(0,0,0,.18);
+  --kode-bot-well-bg:var(--dsw-alias-bg-layer-2,#232428);
   --kode-bot-well-plain-bg:var(--dsw-alias-settings-card-fill,#232428);
-  --kode-bot-well-border:rgba(255,255,255,.10);
-  --kode-bot-control-bg:rgba(255,255,255,.08);
-  --kode-bot-control-border:rgba(255,255,255,.14);
-  --kode-bot-hairline:rgba(255,255,255,.10);
+  --kode-bot-well-border:var(--dsw-alias-settings-card-stroke,rgba(255,255,255,.10));
+  --kode-bot-control-bg:var(--dsw-alias-bg-base,#151517);
+  --kode-bot-control-border:var(--dsw-alias-border-l2,rgba(255,255,255,.12));
+  --kode-bot-hairline:var(--dsw-alias-border-l3,rgba(255,255,255,.08));
   --kode-bot-ink-primary:#f1f5fc;
   --kode-bot-ink-secondary:#c4cfe3;
   --kode-bot-ink-tertiary:#b0bed6;
@@ -1890,8 +1888,11 @@ body[data-ds-dark-theme]{
   border-radius:clamp(16px,2vw,20px);
   border:1px solid var(--kode-bot-sheet-border);
   background:var(--kode-bot-sheet-plain-bg);
+  background-image:none;
   box-shadow:var(--kode-bot-sheet-shadow);
   color:var(--kode-bot-ink-primary);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
   box-sizing:border-box;
   isolation:isolate;
 }
@@ -1904,37 +1905,12 @@ body[data-ds-dark-theme]{
 [data-kode-scene] .kode-bot-settings-view .kode-settings-page.kode-bot-settings[data-partner-workbench="b"],
 [data-kode-scene] .kode-bot-settings[data-partner-workbench="b"]{
   background:var(--kode-bot-sheet-bg);
-  backdrop-filter:blur(24px) saturate(175%);
-  -webkit-backdrop-filter:blur(24px) saturate(175%);
+  background-image:none;
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
   --dsw-alias-label-primary:var(--kode-bot-ink-primary);
   --dsw-alias-label-secondary:var(--kode-bot-ink-secondary);
   --dsw-alias-label-tertiary:var(--kode-bot-ink-tertiary);
-  --dsw-alias-border-l2:var(--kode-bot-hairline);
-  --dsw-alias-border-l3:var(--kode-bot-hairline);
-}
-/* Dynamic video wallpaper fallback: 0% per-frame GPU blur; snapshot mode uses pre-blurred poster slice. */
-html body[data-kode-scene-motion] .kode-settings-page.kode-bot-settings[data-partner-workbench="b"],
-html body[data-kode-scene-motion] .kode-bot-settings-view .kode-settings-page.kode-bot-settings[data-partner-workbench="b"],
-[data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-bot-settings-view .kode-settings-page.kode-bot-settings[data-partner-workbench="b"],
-html body[data-kode-scene-motion] .kode-bot-settings[data-partner-workbench="b"]{
-  background:var(--kode-bot-sheet-motion-bg);
-  backdrop-filter:none;
-  -webkit-backdrop-filter:none;
-}
-html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-settings-page.kode-bot-settings[data-partner-workbench="b"],
-html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-settings-page.kode-bot-settings[data-partner-workbench="b"],
-html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-bot-settings-view .kode-settings-page.kode-bot-settings[data-partner-workbench="b"],
-html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-bot-settings-view .kode-settings-page.kode-bot-settings[data-partner-workbench="b"],
-html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-bot-settings[data-partner-workbench="b"],
-html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-bot-settings[data-partner-workbench="b"]{
-  background-color:transparent;
-  background-image:linear-gradient(var(--kode-bot-sheet-bg),var(--kode-bot-sheet-bg)),var(--kode-glass-blurred-poster,none);
-  background-position:0 0,var(--kode-gp-x,0px) var(--kode-gp-y,0px);
-  background-size:100% 100%,var(--kode-gp-vw,100vw) var(--kode-gp-vh,100vh);
-  background-repeat:no-repeat;
-  background-origin:border-box;
-  backdrop-filter:none;
-  -webkit-backdrop-filter:none;
 }
 /* Integrated compact workbench header inside L1 sheet (converges duplicate sticky card). */
 html body .kode-bot-settings[data-partner-workbench="b"] > .kode-bot-settings-topbar:not(.has-banner),
@@ -2016,7 +1992,7 @@ html body [data-conversation-content][data-kode-scene][data-kode-scene-motion] .
   height:16px;
   padding:0 5px;
   border-radius:999px;
-  background:var(--kode-bot-control-bg);
+  background:var(--dsw-alias-bg-module-platform,var(--kode-bot-well-bg));
   color:var(--kode-bot-ink-secondary);
   font-size:10.5px;
   font-weight:600;
@@ -2099,7 +2075,7 @@ html body [data-conversation-content][data-kode-scene][data-kode-scene-motion] .
   .kode-delegation-editor-preview
 ){
   background:var(--kode-bot-control-bg);
-  border-color:var(--kode-bot-control-border);
+  border:1px solid var(--kode-bot-control-border);
   color:var(--kode-bot-ink-primary);
   backdrop-filter:none;
   -webkit-backdrop-filter:none;
@@ -2128,15 +2104,14 @@ html body [data-conversation-content][data-kode-scene][data-kode-scene-motion] .
 /* Accessibility solid fallbacks for Plan B workbench (prefers-reduced-transparency & prefers-contrast). */
 @media(prefers-reduced-transparency:reduce){
   :root,body,body[data-ds-dark-theme]{
-    --kode-bot-sheet-bg:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));
-    --kode-bot-sheet-motion-bg:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));
-    --kode-bot-well-bg:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)));
+    --kode-bot-sheet-bg:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));
+    --kode-bot-well-bg:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base)));
     --kode-bot-control-bg:var(--dsw-alias-bg-base);
   }
   html :is(body,body[data-ds-dark-theme],body[data-kode-scene-motion],body[data-ds-dark-theme][data-kode-scene-motion],body[data-kode-scene-motion][data-kode-scene-glass="snapshot"],body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"]) .kode-settings-page.kode-bot-settings[data-partner-workbench="b"],
   html :is(body,body[data-ds-dark-theme],body[data-kode-scene-motion],body[data-ds-dark-theme][data-kode-scene-motion],body[data-kode-scene-motion][data-kode-scene-glass="snapshot"],body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"]) .kode-bot-settings-view .kode-settings-page.kode-bot-settings[data-partner-workbench="b"],
   html :is(body,body[data-ds-dark-theme],body[data-kode-scene-motion],body[data-ds-dark-theme][data-kode-scene-motion],body[data-kode-scene-motion][data-kode-scene-glass="snapshot"],body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"]) [data-kode-scene] .kode-bot-settings[data-partner-workbench="b"]{
-    background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));
+    background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));
     background-image:none;
     backdrop-filter:none;
     -webkit-backdrop-filter:none;
@@ -2151,9 +2126,8 @@ html body [data-conversation-content][data-kode-scene][data-kode-scene-motion] .
 }
 @media(prefers-contrast:more){
   :root,body,body[data-ds-dark-theme]{
-    --kode-bot-sheet-bg:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));
-    --kode-bot-sheet-motion-bg:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));
-    --kode-bot-well-bg:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)));
+    --kode-bot-sheet-bg:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));
+    --kode-bot-well-bg:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base)));
     --kode-bot-control-bg:var(--dsw-alias-bg-base);
     --kode-bot-control-border:var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border,currentColor));
     --kode-bot-well-border:var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border,currentColor));
@@ -2162,7 +2136,7 @@ html body [data-conversation-content][data-kode-scene][data-kode-scene-motion] .
   html :is(body,body[data-ds-dark-theme],body[data-kode-scene-motion],body[data-ds-dark-theme][data-kode-scene-motion],body[data-kode-scene-motion][data-kode-scene-glass="snapshot"],body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"]) .kode-settings-page.kode-bot-settings[data-partner-workbench="b"],
   html :is(body,body[data-ds-dark-theme],body[data-kode-scene-motion],body[data-ds-dark-theme][data-kode-scene-motion],body[data-kode-scene-motion][data-kode-scene-glass="snapshot"],body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"]) .kode-bot-settings-view .kode-settings-page.kode-bot-settings[data-partner-workbench="b"],
   html :is(body,body[data-ds-dark-theme],body[data-kode-scene-motion],body[data-ds-dark-theme][data-kode-scene-motion],body[data-kode-scene-motion][data-kode-scene-glass="snapshot"],body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"]) [data-kode-scene] .kode-bot-settings[data-partner-workbench="b"]{
-    background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));
+    background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));
     background-image:none;
     border:1px solid var(--kode-a11y-border,var(--dsw-alias-appearance-selected-border,currentColor));
     box-shadow:none;
