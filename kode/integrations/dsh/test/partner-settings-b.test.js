@@ -185,6 +185,7 @@ test('Plan B contract: upstream UI primitives, clean neutral workbench sheet, ho
     '--kode-bot-sheet-bg:',
     '--kode-bot-well-bg:',
     '--kode-bot-control-bg:',
+    '--kode-bot-popover-bg:',
     '--kode-bot-ink-primary:',
     '--kode-bot-ink-secondary:',
     '--kode-bot-ink-tertiary:',
@@ -194,6 +195,16 @@ test('Plan B contract: upstream UI primitives, clean neutral workbench sheet, ho
     assert.ok(stylesSettingsSource.includes(token), `styles-settings.css must include ${token}`)
     assert.ok(builtAgentClient.includes(token), `compiled agent-client must include ${token}`)
   }
+  assert.match(
+    stylesSettingsSource,
+    /\.kode-bot-settings\[data-partner-workbench="b"\]\s*>\s*\.kode-bot-settings-topbar\.has-banner\{[^}]*position:relative;[^}]*overflow:hidden;/,
+    'Plan B .has-banner topbar must use position:relative + overflow:hidden so ::before never escapes',
+  )
+  assert.match(
+    builtAgentClient,
+    /\[data-phase\]\[data-kode-topbar="partner"\]:not\(:has\(\.kode-bot-settings-view\)\)\s*\[data-conversation-content\]:not\(\[data-kode-scene-motion\]\):not\(\[data-content-phase="hero"\]\)::after\{/,
+    'static topbar ::after wallpaper veil excludes .kode-bot-settings-view',
+  )
 })
 
 test('Plan B functional regression: real compiled BotSettingsPage reuses Tag/Switch/SegmentedControl and preserves save, revert, sync, workspace, delegation, and memory writes', async () => {
@@ -532,7 +543,7 @@ test('Plan B functional regression: real compiled BotSettingsPage reuses Tag/Swi
   assert.equal(afterMemUpsert.body.bot.memory?.defaultScope, 'project', 'SegmentedControl change persists memory.defaultScope')
 })
 
-test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion parity), WCAG AA >= 4.5:1, 1500px scroll without cutoff, PA/global isolation, import modal solid surface + motion mask, and a11y fallbacks', { skip: !CHROME_PATH }, async () => {
+test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion parity), WCAG AA >= 4.5:1, 1500px scroll without cutoff, PA/global isolation, import modal solid surface + motion mask, and a11y fallbacks', { skip: !CHROME_PATH }, async (t) => {
   const css = [
     extractTemplateLiteralAt(builtAgentClient, '.kode-import-dialog{'),
     extractTemplateLiteralAt(builtAgentClient, '.kode-bot-settings-topbar{'),
@@ -567,7 +578,7 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
       --dsw-alias-bg-layer-2: rgb(255, 255, 255);
       --dsw-alias-bg-surface-l1: rgb(255, 255, 255);
       --dsw-alias-bg-module-platform: rgb(245, 246, 247);
-      --dsw-alias-settings-card-fill: rgb(248, 250, 253);
+      --dsw-alias-settings-card-fill: rgb(255, 255, 255);
       --dsw-alias-settings-card-stroke: rgba(15, 17, 21, 0.08);
       --dsw-alias-label-primary: rgb(15, 17, 21);
       --dsw-alias-label-secondary: rgb(82, 87, 94);
@@ -613,7 +624,8 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
     .app-shell { display: grid; grid-template-columns: 236px minmax(0, 1fr); width: 100%; height: 100%; }
     .sidebar { background: var(--dsw-alias-bg-layer-1); }
     .main-stack { position: relative; min-width: 0; height: 100%; overflow: hidden; }
-    [data-conversation-content] { position: relative; min-width: 0; height: 100%; display: flex; flex-direction: column; overflow: hidden; }
+    #phase-root { position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; min-width: 0; }
+    [data-conversation-content] { position: relative; min-width: 0; flex: 1; height: 100%; display: flex; flex-direction: column; overflow: hidden; }
     [data-conversation-scroll] { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden; }
     .kode-integration-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
     .Modal_mask { position: fixed; inset: 0; }
@@ -622,12 +634,17 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
     *, *::before, *::after { transition-duration: 0s !important; }
   `
 
+  const loudBannerUrl = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 200"><rect width="800" height="200" fill="#ff0088"/><rect x="0" y="0" width="400" height="200" fill="#00e676"/></svg>')}")`
+  const loudWallpaperUrl = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 800"><rect width="1280" height="800" fill="#00ff55"/><rect x="0" y="0" width="640" height="800" fill="#ff00dd"/></svg>')}")`
+
   const html = `<!doctype html><html><head><meta charset="utf-8"><style>${themeTokensCss}\n${segUpstreamCss}\n${css}</style></head><body>
     <div class="app-shell">
       <aside class="sidebar"></aside>
       <div class="main-stack">
-        <div id="content" data-conversation-content="" data-kode-scene="">
-          <div id="scroller" data-conversation-scroll="">
+        <div id="phase-root">
+          <div id="content" data-conversation-content="" data-kode-scene="">
+            <div id="scene-video" class="kode-scene-video" data-scene-mode="motion" style="display:none"><div style="width:100%;height:100%;background:rgb(255,0,220)"></div></div>
+            <div id="scroller" data-conversation-scroll="">
             <div id="view" class="kode-settings-main kode-bot-settings-view">
               <div id="sheet" class="kode-settings-page kode-agent-settings kode-bot-settings" data-partner-workbench="b">
                 <header id="topbar" class="kode-bot-settings-topbar is-dirty-bar">
@@ -719,11 +736,25 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
                       </div>
                     </div>
                   </div>
+                  <div id="subtab-controls" style="display:none;position:relative">
+                    <div class="kode-del-popover-anchor">
+                      <button id="del-trigger-in" type="button" class="kode-del-select-trigger">选择委派目标</button>
+                      <div id="del-popover-in" class="kode-del-floating-popover">委派浮层</div>
+                    </div>
+                    <div id="scope-popover-in" class="kode-scope-popover">作用域浮层</div>
+                    <div class="kode-hub-page"><div id="hub-scope-popover-in" class="kode-scope-popover">能力作用域浮层</div></div>
+                  </div>
                   <div id="long-spacer" style="height:0"></div>
                 </section>
               </div>
             </div>
+            <div id="outside-controls" style="display:none">
+              <button id="del-trigger-out" type="button" class="kode-del-select-trigger">外部触发器</button>
+              <div id="del-popover-out" class="kode-del-floating-popover">外部委派浮层</div>
+              <div id="scope-popover-out" class="kode-scope-popover">外部作用域浮层</div>
+            </div>
           </div>
+        </div>
         </div>
         <!-- Host 2: PA Cockpit (.kode-pa-page > .kode-pa-body > .kode-pa-tab-scroll), sibling outside [data-kode-scene] -->
         <div id="pa-host" class="kode-pa-page" style="position:absolute;inset:0;visibility:hidden;pointer-events:none;overflow:auto">
@@ -922,9 +953,10 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
       `)
       const p = await readProbe()
 
-      // Clean neutral high-opacity shell with zero backdrop blur; layered solid inner wells & controls
+      // Clean neutral 100% solid shell with zero backdrop blur; layered solid inner wells & controls
       const sheetBg = parseRgba(p.sheet.bg)
-      assert.ok(sheetBg.a >= 0.94, `${theme}: Plan B sheet uses high-opacity clean neutral shell (alpha=${sheetBg.a})`)
+      const wellBg = parseRgba(p.well.bg)
+      assert.equal(sheetBg.a, 1, `${theme}: Plan B sheet uses 100% solid opaque neutral shell (alpha=${sheetBg.a})`)
       assert.ok(
         Math.abs(sheetBg.r - sheetBg.g) <= 6 && Math.abs(sheetBg.g - sheetBg.b) <= 6,
         `${theme}: Plan B sheet uses neutral tint without cool-blue cast (${p.sheet.bg})`,
@@ -936,7 +968,16 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
       assert.equal(p.topbar.backdrop, 'none', `${theme}: topbar avoids double blur inside sheet`)
       assert.equal(p.wbAvatar.display, 'none', `${theme}: duplicate avatar hidden inside conversation settings view`)
       assert.equal(p.well.backdrop, 'none', `${theme}: L2 well uses 0 GPU blur`)
-      assert.equal(parseRgba(p.well.bg).a, 1, `${theme}: L2 well uses clean solid layered fill (${p.well.bg})`)
+      assert.equal(wellBg.a, 1, `${theme}: L2 well uses clean solid layered fill (${p.well.bg})`)
+      const wellSheetDelta = Math.max(
+        Math.abs(sheetBg.r - wellBg.r),
+        Math.abs(sheetBg.g - wellBg.g),
+        Math.abs(sheetBg.b - wellBg.b),
+      )
+      assert.ok(
+        wellSheetDelta >= 6,
+        `${theme}: Plan B well (${p.well.bg}) and sheet (${p.sheet.bg}) keep clear neutral hierarchy delta >= 6 even when --dsw-alias-settings-card-fill is #fff (got ${wellSheetDelta})`,
+      )
       assert.equal(p.input.backdrop, 'none', `${theme}: L2 input uses 0 GPU blur`)
       assert.equal(parseRgba(p.input.bg).a, 1, `${theme}: L2 input uses clean solid base fill (${p.input.bg})`)
       assert.equal(p.input.borderWidth, '1px', `${theme}: L2 input keeps explicit 1px border`)
@@ -1190,6 +1231,345 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
     await evalJs(`
       document.getElementById('import-portal').style.display = 'none';
       document.getElementById('settings-mask').style.display = 'none';
+    `)
+
+    // 3c. Regression: P0 .has-banner.is-image::before strictly clipped inside topbar (never escapes 1280x800),
+    //     P1 opaque outer canvas + ::after veil exclusion across conv (static/motion/hero) + PA + global (Light & Dark),
+    //     and P1 sub-tab trigger/popover isolation from styles-partner.css translucent/snapshot rules.
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false })
+    const capturePngImg = async () => {
+      await evalJs('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+      const { data } = await cdp('Page.captureScreenshot', { format: 'png' })
+      return decodePngPixels(Buffer.from(data, 'base64'))
+    }
+    const maxRgbDiff = (a, b) => Math.max(Math.abs(a.r - b.r), Math.abs(a.g - b.g), Math.abs(a.b - b.b))
+    const hostAudit = { conv: {}, pa: {}, global: {}, subtab: {} }
+
+    // 3c-1. In-Conversation host across Light/Dark x Static/Motion/Hero with real .has-banner.is-image + --kode-bot-banner-img
+    await evalJs(`
+      document.getElementById('phase-root').setAttribute('data-phase', 'active');
+      document.getElementById('phase-root').setAttribute('data-kode-topbar', 'partner');
+      document.getElementById('content').style.setProperty('--kode-scene-image', ${JSON.stringify(loudWallpaperUrl)});
+      document.getElementById('pa-host').style.visibility = 'hidden';
+      document.getElementById('global-host').style.visibility = 'hidden';
+      document.getElementById('scroller').scrollTop = 0;
+    `)
+    for (const theme of ['light', 'dark']) {
+      const expectedCanvas = theme === 'light' ? { r: 255, g: 255, b: 255 } : { r: 21, g: 21, b: 23 }
+      for (const mode of ['static', 'motion', 'hero']) {
+        await evalJs(`(() => {
+          document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
+          document.body.setAttribute('data-kode-reading-mask', 'airy');
+          document.documentElement.setAttribute('data-kode-reading-mask', 'airy');
+          const content = document.getElementById('content');
+          const video = document.getElementById('scene-video');
+          content.setAttribute('data-kode-scene', '');
+          content.setAttribute('data-content-phase', ${JSON.stringify(mode === 'hero' ? 'hero' : 'active')});
+          const isMotion = ${mode === 'motion'};
+          document.body.toggleAttribute('data-kode-scene-motion', isMotion);
+          content.toggleAttribute('data-kode-scene-motion', isMotion);
+          if (isMotion) {
+            document.body.setAttribute('data-kode-scene-glass', 'snapshot');
+            document.body.style.setProperty('--kode-glass-blurred-poster', 'url("blob:http://127.0.0.1/fake-session-wallpaper")');
+            video.style.display = 'block';
+          } else {
+            document.body.removeAttribute('data-kode-scene-glass');
+            document.body.style.removeProperty('--kode-glass-blurred-poster');
+            video.style.display = 'none';
+          }
+          const tb = document.getElementById('topbar');
+          tb.classList.remove('has-banner', 'is-image');
+          tb.style.removeProperty('--kode-bot-banner-img');
+          document.getElementById('scroller').scrollTop = 0;
+        })()`)
+
+        const geom = await evalJs(`(() => {
+          const tb = document.getElementById('topbar');
+          const well = document.getElementById('well');
+          const view = document.getElementById('view');
+          const sheet = document.getElementById('sheet');
+          const content = document.getElementById('content');
+          const rTb = tb.getBoundingClientRect();
+          const rWell = well.getBoundingClientRect();
+          const rView = view.getBoundingClientRect();
+          const rSheet = sheet.getBoundingClientRect();
+          const afterContent = getComputedStyle(content, '::after').content;
+          return {
+            tbRightX: Math.round(rTb.right - 28),
+            tbMidY: Math.round(rTb.top + rTb.height / 2),
+            wellCenterX: Math.round(rWell.left + rWell.width / 2),
+            wellCenterY: Math.round(rWell.top + rWell.height / 2),
+            wellLowerY: Math.round(rWell.bottom - 14),
+            gutterLeftX: Math.round(rView.left + Math.max(8, (rSheet.left - rView.left) / 2)),
+            gutterRightX: Math.round(rSheet.right + Math.max(8, (rView.right - rSheet.right) / 2)),
+            gutterY: Math.round(rWell.top + 30),
+            topStripX: Math.round(rView.left + rView.width / 2),
+            topStripY: 22,
+            afterContent,
+          };
+        })()`)
+        assert.equal(
+          geom.afterContent,
+          'none',
+          `conv ${theme} ${mode}: [data-conversation-content]::after wallpaper veil is suppressed when .kode-bot-settings-view is mounted`,
+        )
+
+        const imgNoBanner = await capturePngImg()
+        const baseWellCenter = samplePngPixel(imgNoBanner, geom.wellCenterX, geom.wellCenterY)
+        const baseWellLower = samplePngPixel(imgNoBanner, geom.wellCenterX, geom.wellLowerY)
+        const baseTbRight = samplePngPixel(imgNoBanner, geom.tbRightX, geom.tbMidY)
+
+        const gutterMaxDiff = Math.max(
+          maxRgbDiff(samplePngPixel(imgNoBanner, geom.gutterLeftX, geom.gutterY), expectedCanvas),
+          maxRgbDiff(samplePngPixel(imgNoBanner, geom.gutterRightX, geom.gutterY), expectedCanvas),
+          maxRgbDiff(samplePngPixel(imgNoBanner, geom.topStripX, geom.topStripY), expectedCanvas),
+        )
+        // Gutter (left/right) and top 66px strip must be clean opaque neutral canvas (--dsw-alias-bg-base)
+        for (const [label, px] of [
+          ['leftGutter', samplePngPixel(imgNoBanner, geom.gutterLeftX, geom.gutterY)],
+          ['rightGutter', samplePngPixel(imgNoBanner, geom.gutterRightX, geom.gutterY)],
+          ['topStrip', samplePngPixel(imgNoBanner, geom.topStripX, geom.topStripY)],
+        ]) {
+          const d = maxRgbDiff(px, expectedCanvas)
+          assert.ok(
+            d <= 2,
+            `conv ${theme} ${mode} ${label}: zero wallpaper/video/veil bleed (expected=${JSON.stringify(expectedCanvas)}, got=${JSON.stringify(px)}, diff=${d})`,
+          )
+        }
+
+        // Now attach real .has-banner.is-image + loud --kode-bot-banner-img to topbar
+        await evalJs(`(() => {
+          const tb = document.getElementById('topbar');
+          tb.classList.add('has-banner', 'is-image');
+          tb.style.setProperty('--kode-bot-banner-img', ${JSON.stringify(loudBannerUrl)});
+        })()`)
+        const bannerMetrics = await evalJs(`(() => {
+          const tb = document.getElementById('topbar');
+          const well = document.getElementById('well');
+          const cs = getComputedStyle(tb);
+          const before = getComputedStyle(tb, '::before');
+          const r = tb.getBoundingClientRect();
+          const rWell = well.getBoundingClientRect();
+          return {
+            position: cs.position,
+            overflow: cs.overflow,
+            tbHeight: +r.height.toFixed(2),
+            tbWidth: +r.width.toFixed(2),
+            beforeHeight: parseFloat(before.height) || 0,
+            beforeWidth: parseFloat(before.width) || 0,
+            tbRightX: Math.round(r.right - 28),
+            tbMidY: Math.round(r.top + r.height / 2),
+            wellCenterX: Math.round(rWell.left + rWell.width / 2),
+            wellCenterY: Math.round(rWell.top + rWell.height / 2),
+            wellLowerY: Math.round(rWell.bottom - 14),
+          };
+        })()`)
+        assert.equal(bannerMetrics.position, 'relative', `conv ${theme} ${mode}: .has-banner topbar uses position: relative`)
+        assert.equal(bannerMetrics.overflow, 'hidden', `conv ${theme} ${mode}: .has-banner topbar uses overflow: hidden`)
+        assert.ok(
+          bannerMetrics.beforeHeight > 0 && bannerMetrics.beforeHeight <= bannerMetrics.tbHeight + 2,
+          `conv ${theme} ${mode}: ::before height (${bannerMetrics.beforeHeight}px) strictly clipped to topbar (${bannerMetrics.tbHeight}px)`,
+        )
+        assert.ok(
+          bannerMetrics.beforeWidth > 0 && bannerMetrics.beforeWidth <= bannerMetrics.tbWidth + 2,
+          `conv ${theme} ${mode}: ::before width (${bannerMetrics.beforeWidth}px) strictly clipped to topbar (${bannerMetrics.tbWidth}px)`,
+        )
+
+        const imgWithBanner = await capturePngImg()
+        const withWellCenter = samplePngPixel(imgWithBanner, bannerMetrics.wellCenterX, bannerMetrics.wellCenterY)
+        const withWellLower = samplePngPixel(imgWithBanner, bannerMetrics.wellCenterX, bannerMetrics.wellLowerY)
+        const withTbRight = samplePngPixel(imgWithBanner, bannerMetrics.tbRightX, bannerMetrics.tbMidY)
+        const swingCenter = maxRgbDiff(baseWellCenter, withWellCenter)
+        const swingLower = maxRgbDiff(baseWellLower, withWellLower)
+        const tbBannerDelta = maxRgbDiff(baseTbRight, withTbRight)
+        assert.ok(tbBannerDelta >= 20, `conv ${theme} ${mode}: banner image actually renders inside topbar (delta=${tbBannerDelta})`)
+        assert.ok(
+          swingCenter <= 2 && swingLower <= 2,
+          `conv ${theme} ${mode}: card center pixels unaffected by .has-banner.is-image::before (swingCenter=${swingCenter}, swingLower=${swingLower})`,
+        )
+        hostAudit.conv[`${theme}/${mode}`] = {
+          beforeH: bannerMetrics.beforeHeight,
+          topbarH: bannerMetrics.tbHeight,
+          maxSwing: Math.max(swingCenter, swingLower),
+          gutterMaxDiff,
+          tbBannerDelta,
+        }
+      }
+    }
+
+    // 3c-2. PA Cockpit & Global BotsPage hosts (Light & Dark) with real .has-banner.is-image + --kode-bot-banner-img
+    for (const [hostName, hostId, topbarId, wellId] of [
+      ['pa', 'pa-host', 'pa-topbar', 'pa-well'],
+      ['global', 'global-host', 'global-topbar', 'global-well'],
+    ]) {
+      await evalJs(`
+        document.getElementById('phase-root').style.visibility = 'hidden';
+        document.getElementById('pa-host').style.visibility = ${hostName === 'pa' ? "'visible'" : "'hidden'"};
+        document.getElementById('global-host').style.visibility = ${hostName === 'global' ? "'visible'" : "'hidden'"};
+        document.getElementById('pa-host').style.background = 'var(--dsw-alias-bg-base)';
+        document.getElementById('global-host').style.background = 'var(--dsw-alias-bg-base)';
+      `)
+      for (const theme of ['light', 'dark']) {
+        await evalJs(`(() => {
+          document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
+          const tb = document.getElementById(${JSON.stringify(topbarId)});
+          tb.classList.remove('has-banner', 'is-image');
+          tb.style.removeProperty('--kode-bot-banner-img');
+        })()`)
+        const g = await evalJs(`(() => {
+          const tb = document.getElementById(${JSON.stringify(topbarId)});
+          const well = document.getElementById(${JSON.stringify(wellId)});
+          const rTb = tb.getBoundingClientRect();
+          const rWell = well.getBoundingClientRect();
+          return {
+            tbRightX: Math.round(rTb.right - 28),
+            tbMidY: Math.round(rTb.top + rTb.height / 2),
+            wellCenterX: Math.round(rWell.left + rWell.width / 2),
+            wellCenterY: Math.round(rWell.top + rWell.height / 2),
+          };
+        })()`)
+        const imgNoBanner = await capturePngImg()
+        const baseWell = samplePngPixel(imgNoBanner, g.wellCenterX, g.wellCenterY)
+        const baseTb = samplePngPixel(imgNoBanner, g.tbRightX, g.tbMidY)
+
+        await evalJs(`(() => {
+          const tb = document.getElementById(${JSON.stringify(topbarId)});
+          tb.classList.add('has-banner', 'is-image');
+          tb.style.setProperty('--kode-bot-banner-img', ${JSON.stringify(loudBannerUrl)});
+        })()`)
+        const bm = await evalJs(`(() => {
+          const tb = document.getElementById(${JSON.stringify(topbarId)});
+          const well = document.getElementById(${JSON.stringify(wellId)});
+          const cs = getComputedStyle(tb);
+          const before = getComputedStyle(tb, '::before');
+          const r = tb.getBoundingClientRect();
+          const rWell = well.getBoundingClientRect();
+          return {
+            position: cs.position,
+            overflow: cs.overflow,
+            tbHeight: +r.height.toFixed(2),
+            beforeHeight: parseFloat(before.height) || 0,
+            tbRightX: Math.round(r.right - 28),
+            tbMidY: Math.round(r.top + r.height / 2),
+            wellCenterX: Math.round(rWell.left + rWell.width / 2),
+            wellCenterY: Math.round(rWell.top + rWell.height / 2),
+          };
+        })()`)
+        assert.equal(bm.position, 'relative', `${hostName} ${theme}: .has-banner topbar uses position: relative`)
+        assert.equal(bm.overflow, 'hidden', `${hostName} ${theme}: .has-banner topbar uses overflow: hidden`)
+        assert.ok(
+          bm.beforeHeight > 0 && bm.beforeHeight <= bm.tbHeight + 2,
+          `${hostName} ${theme}: ::before height (${bm.beforeHeight}px) strictly clipped to topbar (${bm.tbHeight}px)`,
+        )
+
+        const imgWithBanner = await capturePngImg()
+        const withWell = samplePngPixel(imgWithBanner, bm.wellCenterX, bm.wellCenterY)
+        const withTb = samplePngPixel(imgWithBanner, bm.tbRightX, bm.tbMidY)
+        assert.ok(maxRgbDiff(baseTb, withTb) >= 20, `${hostName} ${theme}: banner image renders inside topbar`)
+        assert.ok(
+          maxRgbDiff(baseWell, withWell) <= 2,
+          `${hostName} ${theme}: card center pixels unaffected by banner (maxSwing=${maxRgbDiff(baseWell, withWell)})`,
+        )
+        hostAudit[hostName][theme] = {
+          beforeH: bm.beforeHeight,
+          topbarH: bm.tbHeight,
+          maxSwing: maxRgbDiff(baseWell, withWell),
+          tbBannerDelta: maxRgbDiff(baseTb, withTb),
+        }
+
+        await evalJs(`(() => {
+          const tb = document.getElementById(${JSON.stringify(topbarId)});
+          tb.classList.remove('has-banner', 'is-image');
+          tb.style.removeProperty('--kode-bot-banner-img');
+        })()`)
+      }
+    }
+
+    // 3c-3. Sub-tab triggers & popovers inside .kode-bot-settings stay 100% solid opaque without styles-partner.css bleed or snapshot posters
+    await evalJs(`
+      document.getElementById('phase-root').style.visibility = 'visible';
+      document.getElementById('pa-host').style.visibility = 'hidden';
+      document.getElementById('global-host').style.visibility = 'hidden';
+      document.getElementById('topbar').classList.remove('has-banner', 'is-image');
+      document.getElementById('topbar').style.removeProperty('--kode-bot-banner-img');
+      document.getElementById('subtab-controls').style.display = 'block';
+      document.getElementById('outside-controls').style.display = 'block';
+    `)
+    for (const theme of ['light', 'dark']) {
+      for (const motion of [false, true]) {
+        await evalJs(`
+          document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
+          document.body.toggleAttribute('data-kode-scene-motion', ${motion});
+          document.getElementById('content').toggleAttribute('data-kode-scene-motion', ${motion});
+          if (${motion}) {
+            document.body.setAttribute('data-kode-scene-glass', 'snapshot');
+            document.body.style.setProperty('--kode-glass-blurred-poster', 'url("blob:http://127.0.0.1/fake-session-wallpaper")');
+          } else {
+            document.body.removeAttribute('data-kode-scene-glass');
+            document.body.style.removeProperty('--kode-glass-blurred-poster');
+          }
+        `)
+        const sub = await evalJs(`(() => {
+          const r = id => {
+            const s = getComputedStyle(document.getElementById(id));
+            return { bg: s.backgroundColor, bgImg: s.backgroundImage, backdrop: s.backdropFilter };
+          };
+          return {
+            trigIn: r('del-trigger-in'),
+            delPopIn: r('del-popover-in'),
+            scopePopIn: r('scope-popover-in'),
+            hubPopIn: r('hub-scope-popover-in'),
+            trigOut: r('del-trigger-out'),
+            delPopOut: r('del-popover-out'),
+            scopePopOut: r('scope-popover-out'),
+          };
+        })()`)
+        const tag = `${theme} ${motion ? 'motion+snapshot' : 'static'}`
+        assert.equal(parseRgba(sub.trigIn.bg).a, 1, `${tag}: .kode-del-select-trigger inside Plan B stays 100% solid opaque (${sub.trigIn.bg})`)
+        assert.equal(sub.trigIn.backdrop, 'none', `${tag}: .kode-del-select-trigger inside Plan B has zero blur`)
+        for (const [k, v] of [['delPopIn', sub.delPopIn], ['scopePopIn', sub.scopePopIn], ['hubPopIn', sub.hubPopIn]]) {
+          assert.equal(parseRgba(v.bg).a, 1, `${tag}: ${k} inside Plan B is 100% solid opaque (${v.bg})`)
+          assert.equal(v.bgImg, 'none', `${tag}: ${k} inside Plan B never receives wallpaper snapshot (${v.bgImg})`)
+          assert.equal(v.backdrop, 'none', `${tag}: ${k} inside Plan B uses zero backdrop-filter`)
+        }
+        // Outside .kode-bot-settings, styles-partner.css glass & snapshot rules remain active
+        assert.ok(parseRgba(sub.trigOut.bg).a < 0.75, `${tag}: external .kode-del-select-trigger keeps translucent L2 mist (${sub.trigOut.bg})`)
+        if (motion) {
+          if (theme === 'light') {
+            assert.match(sub.delPopOut.bgImg, /blob:/, `${tag}: external .kode-del-floating-popover keeps snapshot poster`)
+            assert.match(sub.scopePopOut.bgImg, /blob:/, `${tag}: external .kode-scope-popover keeps snapshot poster`)
+          } else {
+            assert.equal(parseRgba(sub.delPopOut.bg).a, 0, `${tag}: external .kode-del-floating-popover stays on snapshot rule path`)
+            assert.equal(parseRgba(sub.scopePopOut.bg).a, 0, `${tag}: external .kode-scope-popover stays on snapshot rule path`)
+          }
+        } else {
+          assert.match(sub.delPopOut.backdrop, /blur\(24px\)/, `${tag}: external .kode-del-floating-popover keeps glass blur`)
+          assert.match(sub.scopePopOut.backdrop, /blur\(24px\)/, `${tag}: external .kode-scope-popover keeps glass blur`)
+        }
+        hostAudit.subtab[tag] = {
+          trigAlpha: parseRgba(sub.trigIn.bg).a,
+          delPopAlpha: parseRgba(sub.delPopIn.bg).a,
+          scopePopAlpha: parseRgba(sub.scopePopIn.bg).a,
+          hubPopAlpha: parseRgba(sub.hubPopIn.bg).a,
+          bgImg: sub.delPopIn.bgImg,
+        }
+      }
+    }
+    t.diagnostic(JSON.stringify(hostAudit))
+    await evalJs(`
+      document.getElementById('subtab-controls').style.display = 'none';
+      document.getElementById('outside-controls').style.display = 'none';
+      document.getElementById('phase-root').removeAttribute('data-phase');
+      document.getElementById('phase-root').removeAttribute('data-kode-topbar');
+      document.getElementById('scene-video').style.display = 'none';
+      document.body.removeAttribute('data-kode-reading-mask');
+      document.documentElement.removeAttribute('data-kode-reading-mask');
+      document.body.removeAttribute('data-kode-scene-motion');
+      document.body.removeAttribute('data-kode-scene-glass');
+      document.body.style.removeProperty('--kode-glass-blurred-poster');
+      document.getElementById('content').removeAttribute('data-kode-scene-motion');
+      document.getElementById('content').removeAttribute('data-content-phase');
+      document.getElementById('content').style.removeProperty('--kode-scene-image');
     `)
 
     // 4. Accessibility fallbacks: prefers-reduced-transparency & prefers-contrast (Light & Dark)
