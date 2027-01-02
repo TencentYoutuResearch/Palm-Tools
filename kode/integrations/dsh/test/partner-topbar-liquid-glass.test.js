@@ -778,8 +778,8 @@ test('headless Chrome: real macOS frame respects 62/56/56/54px tier heights, 0 o
     const motionDegraded = await evaluate('window.runScenarioAudit({ width: 1040, theme: "dark", child: false, settings: false, motion: true })')
     assert.equal(motionDegraded.islandBackdrop, 'none', 'GPU degradation disables backdrop-filter on left island under [data-kode-scene-motion]')
     assert.equal(motionDegraded.toolsBeforeBackdrop, 'none', 'GPU degradation disables backdrop-filter on tools island under [data-kode-scene-motion]')
-    assert.ok(Math.abs(motionDegraded.islandBgAlpha - 0.36) <= 0.02, `#0 transparent Chrome uses unified 36% dark tinted left island (got ${motionDegraded.islandBgAlpha})`)
-    assert.ok(Math.abs(motionDegraded.toolsBeforeBgAlpha - 0.36) <= 0.02, `#0 transparent Chrome uses unified 36% dark tinted tools island (got ${motionDegraded.toolsBeforeBgAlpha})`)
+    assert.ok(Math.abs(motionDegraded.islandBgAlpha - 0.56) <= 0.02, `Scheme 2 uses unified 56% dark tinted left island (got ${motionDegraded.islandBgAlpha})`)
+    assert.ok(Math.abs(motionDegraded.toolsBeforeBgAlpha - 0.56) <= 0.02, `Scheme 2 uses unified 56% dark tinted tools island (got ${motionDegraded.toolsBeforeBgAlpha})`)
     assert.ok(motionDegraded.statusContrast >= 4.5, `motion dark 待确认 contrast >= 4.5:1 (got ${motionDegraded.statusContrast})`)
   } finally {
     try { ws?.close() } catch {}
@@ -987,9 +987,11 @@ test('headless Chrome: real DSH slot-wrapped macOS frame extends wallpaper seaml
     assert.equal(darkStatic.toolsBeforeHeight, darkStatic.leftHeight, 'dark static: .kode-pg-tools::before matches .kode-pg-left 40px height')
     assert.ok(darkStatic.firstMsgTop >= darkStatic.headerBottom, 'dark static: first message clears floating header')
     assert.ok(darkStatic.panelTop >= darkStatic.headerBottom, 'dark static: floating session panel clears floating header')
-    // Sample top-left full-bleed wallpaper at y=15 (above floating sidebar top:48px, left of ◧/island) and spacer center at y=15.
+    // Sample top-left sidebar region at y=15 (Scheme 2 dark .52 tint over sakura wallpaper, never opaque rgb(27,27,28)) and open topbar gap at y=15.
     const darkStaticGutterPx = await capturePixel(darkStatic.contentLeft + 20, 15)
-    assert.ok(darkStaticGutterPx.r > 90 && darkStaticGutterPx.r - darkStaticGutterPx.g > 30, `dark static y=15 gutter must reveal sakura wallpaper, not black bar (got ${JSON.stringify(darkStaticGutterPx)})`)
+    assert.ok(darkStaticGutterPx.r > 65 && darkStaticGutterPx.r - darkStaticGutterPx.g > 30, `dark static y=15 sidebar reveals sakura wallpaper hue, not black bar (got ${JSON.stringify(darkStaticGutterPx)})`)
+    const darkStaticGapPx = await capturePixel(darkStatic.spacerMidX, 15)
+    assert.ok(darkStaticGapPx.r > 100 && darkStaticGapPx.r - darkStaticGapPx.g > 40, `dark static y=15 blank topbar gap reveals sakura wallpaper, not black bar (got ${JSON.stringify(darkStaticGapPx)})`)
 
     // 2. Dark + Motion Wallpaper (exact user screenshot scenario): y=15px in topbar blank gap must reveal sakura wallpaper, NEVER rgb(27,27,28).
     const darkMotion = await evaluate('window.renderScene({ theme: "dark", phase: "active", partner: true, scene: true, motion: true, readingMaskAlpha: "0.40" }); window.inspectGeometry()')
@@ -1471,7 +1473,7 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
     const subagentsVar0 = scanlineRedVariance(staticChatStriped0Png, Math.round(staticChatStriped0.subagentsHead.left + 160), Math.round(staticChatStriped0.subagentsHead.left + 280), Math.round(staticChatStriped0.subagentsHead.top + 18))
     assert.ok(chatRawStripeVar >= 1000, `P2 static chat: raw 6px striped wallpaper has high variance (got ${chatRawStripeVar})`)
     assert.ok(goalBlurVar0 <= 25 && goalBlurVar0 < chatRawStripeVar * 0.05, `P2 static chat (scrollTop=0): .kode-goal-panel genuinely blurs 6px striped wallpaper (raw=${chatRawStripeVar}, blurred=${goalBlurVar0})`)
-    assert.ok(subagentsVar0 > 100, `Scheme 1 static chat (scrollTop=0): .kode-subagents-panel uses zero-blur translucent tint without blur smear (raw=${chatRawStripeVar}, subagents=${subagentsVar0})`)
+    assert.ok(subagentsVar0 <= 40, `Scheme 2 static chat (scrollTop=0, no poster): .kode-subagents-panel uses clean .96 safe fallback suppressing underlying stripe bleed (raw=${chatRawStripeVar}, subagents=${subagentsVar0})`)
 
     const staticChatStriped200 = await evaluate('window.renderRealDom({ theme: "dark", collapsed: false, scene: true, motion: false, striped: true, dockGlass: true, mode: "chat", scrollTop: 200 })')
     assert.ok(staticChatStriped200.scrollHeight > staticChatStriped200.clientHeight, `P2 static chat scrollTop=200: scrollport is scrollable (${staticChatStriped200.scrollHeight} > ${staticChatStriped200.clientHeight})`)
@@ -1480,7 +1482,7 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
     const goalBlurVar200 = scanlineRedVariance(staticChatStriped200Png, Math.round(staticChatStriped200.goalPanel.left + 160), Math.round(staticChatStriped200.goalPanel.left + 280), Math.round(staticChatStriped200.goalPanel.top + 18))
     const subagentsVar200 = scanlineRedVariance(staticChatStriped200Png, Math.round(staticChatStriped200.subagentsHead.left + 160), Math.round(staticChatStriped200.subagentsHead.left + 280), Math.round(staticChatStriped200.subagentsHead.top + 18))
     assert.ok(goalBlurVar200 <= 25 && goalBlurVar200 < chatRawStripeVar * 0.05, `P2 static chat (scrollTop=200): .kode-goal-panel still blurs 6px striped wallpaper (raw=${chatRawStripeVar}, blurred=${goalBlurVar200})`)
-    assert.ok(subagentsVar200 > 100, `Scheme 1 static chat (scrollTop=200): .kode-subagents-panel keeps zero-blur translucent tint without blur smear (raw=${chatRawStripeVar}, subagents=${subagentsVar200})`)
+    assert.ok(subagentsVar200 <= 40, `Scheme 2 static chat (scrollTop=200, no poster): .kode-subagents-panel keeps clean .96 safe fallback suppressing underlying stripe bleed (raw=${chatRawStripeVar}, subagents=${subagentsVar200})`)
     // Verify F2 zero prose bleed-through at y=10 over the white .bleed-slab scrolled to y=0..66px in static chat mode (scrollTop=200):
     const staticGapStripeVar200 = scanlineRedVariance(staticChatStriped200Png, Math.round((staticChatStriped200.spacer.left + staticChatStriped200.spacer.right) / 2 - 40), Math.round((staticChatStriped200.spacer.left + staticChatStriped200.spacer.right) / 2 + 40), 10)
     assert.ok(staticGapStripeVar200 >= 1000, `P2 static chat (scrollTop=200): y=10 blank topbar gap shows exact striped wallpaper via ::after veil with zero white prose bleed-through (got variance=${staticGapStripeVar200})`)
@@ -1494,12 +1496,12 @@ test('headless Chrome: real-DOM regression guard for F1 collapsed traffic-light 
     const staticLight = await evaluate('window.renderRealDom({ theme: "light", scene: true, motion: false })')
     const motionLight = await evaluate('window.renderRealDom({ theme: "light", scene: true, motion: true })')
     const alphaOf = bg => parseCssColor(bg)?.a ?? -1
-    assert.ok(Math.abs(alphaOf(staticDark.leftIslandBg) - 0.36) <= 0.02, `#7 (#0): static dark island alpha ~0.36 (got ${staticDark.leftIslandBg})`)
-    assert.ok(Math.abs(alphaOf(staticDark.toolsBeforeBg) - 0.36) <= 0.02, `#7 (#0): static dark tools::before alpha ~0.36 (got ${staticDark.toolsBeforeBg})`)
-    assert.ok(Math.abs(alphaOf(staticLight.leftIslandBg) - 0.44) <= 0.02, `#7 (#0): static light island alpha ~0.44 (got ${staticLight.leftIslandBg})`)
-    assert.ok(Math.abs(alphaOf(staticLight.toolsBeforeBg) - 0.44) <= 0.02, `#7 (#0): static light tools::before alpha ~0.44 (got ${staticLight.toolsBeforeBg})`)
-    assert.ok(Math.abs(alphaOf(bleedCheck.leftIslandBg) - 0.36) <= 0.02, `#7 (#0): motion dark island alpha ~0.36 (got ${bleedCheck.leftIslandBg})`)
-    assert.ok(Math.abs(alphaOf(motionLight.leftIslandBg) - 0.44) <= 0.02, `#7 (#0): motion light island alpha ~0.44 (got ${motionLight.leftIslandBg})`)
+    assert.ok(Math.abs(alphaOf(staticDark.leftIslandBg) - 0.56) <= 0.02, `Scheme 2: static dark island alpha ~0.56 (got ${staticDark.leftIslandBg})`)
+    assert.ok(Math.abs(alphaOf(staticDark.toolsBeforeBg) - 0.56) <= 0.02, `Scheme 2: static dark tools::before alpha ~0.56 (got ${staticDark.toolsBeforeBg})`)
+    assert.ok(Math.abs(alphaOf(staticLight.leftIslandBg) - 0.62) <= 0.02, `Scheme 2: static light island alpha ~0.62 (got ${staticLight.leftIslandBg})`)
+    assert.ok(Math.abs(alphaOf(staticLight.toolsBeforeBg) - 0.62) <= 0.02, `Scheme 2: static light tools::before alpha ~0.62 (got ${staticLight.toolsBeforeBg})`)
+    assert.ok(Math.abs(alphaOf(bleedCheck.leftIslandBg) - 0.56) <= 0.02, `Scheme 2: motion dark island alpha ~0.56 (got ${bleedCheck.leftIslandBg})`)
+    assert.ok(Math.abs(alphaOf(motionLight.leftIslandBg) - 0.62) <= 0.02, `Scheme 2: motion light island alpha ~0.62 (got ${motionLight.leftIslandBg})`)
   } finally {
     try { ws?.close() } catch {}
     await chrome.close()
@@ -1967,24 +1969,24 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
           sbRect: document.getElementById('sidebar-col').getBoundingClientRect().toJSON(),
         };
       })()`)
-      const expectedPanelAlpha = theme === 'dark' ? 0.78 : 0.84
-      const expectedSidebarAlpha = theme === 'dark' ? 0.34 : 0.40
-      assert.equal(staticGlass.spBlur, 'none', `Scheme 1 (${theme}): aside[data-session-panel] beats late upstream .panel with zero-blur translucent tint`)
-      assert.equal(staticGlass.sbBlur, 'none', `Bug #3 (${theme}): floating sidebar uses #0 zero-blur pure transparent tint`)
+      const expectedPanelAlpha = 0.96
+      const expectedSidebarAlpha = theme === 'dark' ? 0.52 : 0.58
+      assert.equal(staticGlass.spBlur, 'none', `Scheme 2 (${theme}): aside[data-session-panel] beats late upstream .panel with zero-blur safe fallback`)
+      assert.equal(staticGlass.sbBlur, 'none', `Scheme 2 (${theme}): floating sidebar uses zero-blur stepped tint`)
       assert.equal(staticGlass.mmBlur, 'none', `Bug #3 (${theme}): div[data-menu-material] host keeps backdrop-filter:none so submenus are never clipped`)
       assert.match(staticGlass.mmBeforeBlur, /blur\(28px\)/, `Bug #3 (${theme}): div[data-menu-material] .material/::before applies blur(28px)`)
-      assert.ok(Math.abs(parseCssColor(staticGlass.spBg).a - expectedPanelAlpha) <= 0.02, `Scheme 1 (${theme}): session panel alpha=${expectedPanelAlpha} (got ${staticGlass.spBg})`)
-      assert.ok(Math.abs(parseCssColor(staticGlass.sbBg).a - expectedSidebarAlpha) <= 0.02, `Bug #3 (${theme}): sidebar uses #0 transparent tint alpha=${expectedSidebarAlpha} (got ${staticGlass.sbBg})`)
+      assert.ok(Math.abs(parseCssColor(staticGlass.spBg).a - expectedPanelAlpha) <= 0.02, `Scheme 2 (${theme}): session panel no-poster fallback alpha=${expectedPanelAlpha} (got ${staticGlass.spBg})`)
+      assert.ok(Math.abs(parseCssColor(staticGlass.sbBg).a - expectedSidebarAlpha) <= 0.02, `Scheme 2 (${theme}): sidebar uses stepped tint alpha=${expectedSidebarAlpha} (got ${staticGlass.sbBg})`)
 
       const png = await capturePng()
       const rawVar = scanlineRedVariance(png, 400, 520, 260)
       const spVar = scanlineRedVariance(png, Math.round(staticGlass.spRect.left + 30), Math.round(staticGlass.spRect.left + 150), Math.round(staticGlass.spRect.top + 120))
       const sbVar = scanlineRedVariance(png, Math.round(staticGlass.sbRect.left + 30), Math.round(staticGlass.sbRect.left + 150), Math.round(staticGlass.sbRect.top + 180))
       assert.ok(rawVar >= 1000, `Bug #3 (${theme}): unblurred stripes have high variance (${rawVar})`)
-      assert.ok(spVar >= 80, `Scheme 1 (${theme}): aside[data-session-panel] avoids blur smear over stripes (raw=${rawVar}, panel=${spVar})`)
-      assert.ok(sbVar >= 200, `Bug #3 (${theme}): floating sidebar keeps wallpaper stripes crisp without blur smear (raw=${rawVar}, sidebar=${sbVar})`)
+      assert.ok(spVar <= 40, `Scheme 2 (${theme}): aside[data-session-panel] no-poster .96 safe fallback suppresses stripe bleed (raw=${rawVar}, panel=${spVar})`)
+      assert.ok(sbVar >= 200, `Bug #3 (${theme}): floating sidebar keeps wallpaper visible without GPU blur (raw=${rawVar}, sidebar=${sbVar})`)
 
-      // Motion mode: session panel unified with static (78% dark / 84% light), sidebar unified #0 transparent tint (34% dark / 40% light), zero backdrop-filter
+      // Motion mode (no poster): session panel keeps .96 safe fallback, sidebar keeps Scheme 2 stepped tint (52% dark / 58% light), zero backdrop-filter
       await evaluate(`(() => {
         document.body.setAttribute('data-kode-scene-motion', '');
         const c = document.getElementById('conv-content');
@@ -1997,13 +1999,13 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
         const mm = getComputedStyle(document.getElementById('menu-surface'));
         return { spBg: sp.backgroundColor, spBlur: sp.backdropFilter, spShadow: sp.boxShadow, sbBg: sb.backgroundColor, sbBlur: sb.backdropFilter, mmBg: mm.backgroundColor, mmBlur: mm.backdropFilter };
       })()`)
-      const expectedPanelMotion = theme === 'dark' ? 0.78 : 0.84
-      const expectedSidebarMotion = theme === 'dark' ? 0.34 : 0.40
+      const expectedPanelMotion = 0.96
+      const expectedSidebarMotion = theme === 'dark' ? 0.52 : 0.58
       assert.equal(motionGlass.spBlur, 'none', `Bug #3 motion (${theme}): session panel disables blur`)
       assert.equal(motionGlass.sbBlur, 'none', `Bug #3 motion (${theme}): sidebar disables blur`)
       assert.equal(motionGlass.mmBlur, 'none', `Bug #3 motion (${theme}): menu disables blur`)
-      assert.ok(Math.abs(parseCssColor(motionGlass.spBg).a - expectedPanelMotion) <= 0.02, `Bug #3 motion (${theme}): session panel uses ${expectedPanelMotion} tint (got ${motionGlass.spBg})`)
-      assert.ok(Math.abs(parseCssColor(motionGlass.sbBg).a - expectedSidebarMotion) <= 0.02, `Bug #3 motion (${theme}): sidebar uses unified #0 ${expectedSidebarMotion} tint (got ${motionGlass.sbBg})`)
+      assert.ok(Math.abs(parseCssColor(motionGlass.spBg).a - expectedPanelMotion) <= 0.02, `Scheme 2 motion (${theme}): session panel uses ${expectedPanelMotion} safe fallback (got ${motionGlass.spBg})`)
+      assert.ok(Math.abs(parseCssColor(motionGlass.sbBg).a - expectedSidebarMotion) <= 0.02, `Scheme 2 motion (${theme}): sidebar uses unified ${expectedSidebarMotion} tint (got ${motionGlass.sbBg})`)
       assert.match(motionGlass.spShadow, /inset/, `Bug #3 motion (${theme}): session panel retains top inset specular highlight`)
     }
 
@@ -2111,8 +2113,8 @@ test('headless Chrome: PR437 Bug #3 unified glass + BLUR_ACTIVE, Bug #4 sidebar 
           assert.equal(seatSnap.seatBgColor, 'rgba(0, 0, 0, 0)', `${tag}: [data-composer-seat] has fully transparent backgroundColor`)
           assert.equal(seatSnap.cardRadius, '28px', `${tag}: composer card preserves native 28px border-radius`)
           assert.equal(seatSnap.cardHostBlur, 'none', `${tag}: composer card host avoids Backdrop Root for upward menus`)
-          const expectedComposerAlpha = theme === 'dark' ? 0.40 : 0.48
-          assert.equal(seatSnap.cardBlur, 'none', `${tag}: composer card uses #0 zero-blur pure transparent tint`)
+          const expectedComposerAlpha = theme === 'dark' ? 0.64 : 0.70
+          assert.equal(seatSnap.cardBlur, 'none', `${tag}: composer card uses Scheme 2 zero-blur stepped tint`)
           assert.ok(Math.abs(parseCssColor(seatSnap.cardBg).a - expectedComposerAlpha) <= 0.02, `${tag}: composer card alpha=${expectedComposerAlpha} (got ${seatSnap.cardBg})`)
           if (!motion) {
             assert.doesNotMatch(seatSnap.contentBg, /radial-gradient\(/, `${tag}: Direction B drops radial-gradient vignette`)

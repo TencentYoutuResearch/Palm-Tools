@@ -100,7 +100,7 @@ function contrastRatio(fg, bg) {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
 }
 
-test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + subagents dock, real pixel >=4.5:1 contrast over scrolling black/white text & worst-case frames, a11y solid fallbacks, and menu/approval isolation', { skip: !CHROME_PATH, timeout: 60000 }, async () => {
+test('Headless Chrome Scheme 2: 8-state unified poster slice + safe .96 fallback session panel & subagents dock, 0% scrolling text bleed (maxAdjGrad<=1), real pixel >=4.5:1 contrast & 10 badges, a11y solid fallbacks, and menu/approval isolation', { skip: !CHROME_PATH, timeout: 60000 }, async () => {
   const kodeCss = extractFullStylesCss()
 
   const chrome = await launchHeadlessChrome({
@@ -403,11 +403,11 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
           const dock = document.getElementById('subagents-float-host');
           dock.toggleAttribute('data-open', Boolean(pillOpen));
           window.__paintWallpaper(wallColor);
-          const isMotion = mode !== 'static';
+          const isMotion = mode.startsWith('motion');
           document.body.toggleAttribute('data-kode-scene-motion', isMotion);
           conv.toggleAttribute('data-kode-scene-motion', isMotion);
           video.style.display = isMotion ? 'block' : 'none';
-          if (mode === 'motion-snapshot') {
+          if (mode === 'static-snapshot' || mode === 'motion-snapshot') {
             await window.__ctrl.captureFromSource(wall);
           } else if (mode === 'motion-fallback') {
             await window.__ctrl.captureFromPosterUrl(null);
@@ -429,18 +429,18 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
     await cdp('Page.setDocumentContent', { frameId: frameTree.frame.id, html })
     await new Promise(r => setTimeout(r, 120))
 
-    const modes = ['static', 'motion-fallback', 'motion-snapshot']
+    const modes = ['static', 'static-snapshot', 'motion-fallback', 'motion-snapshot']
     const themes = ['light', 'dark']
     const measuredMatrix = []
 
     for (const theme of themes) {
       // Worst-case wallpaper frame: #000000 for light theme, #ffffff for dark theme
       const worstWall = theme === 'light' ? '#000000' : '#ffffff'
-      const expectedPanelAlpha = theme === 'dark' ? 0.78 : 0.84
-      const expectedPillAlpha = theme === 'dark' ? 0.72 : 0.78
+      const expectedPanelTint = theme === 'dark' ? 'rgba(14, 18, 30, 0.86)' : 'rgba(255, 255, 255, 0.88)'
 
       for (const mode of modes) {
         const stateTag = `${theme}/${mode}`
+        const isSnapshot = mode.endsWith('-snapshot')
         await ev(`window.__setState({ theme: ${JSON.stringify(theme)}, mode: ${JSON.stringify(mode)}, wallColor: ${JSON.stringify(worstWall)}, scrollTop: 0, pillOpen: true })`)
 
         const styles = await ev(`(() => {
@@ -471,7 +471,7 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
           };
         })()`)
 
-        // 1. All 6 states: backdropFilter === 'none' and backgroundImage has NO blurred-poster / blob: on all 3 target surfaces
+        // 1. Scheme 2: zero GPU backdrop-filter in ALL 8 states; snapshot modes (static & motion identically) use opaque blob poster + .88/.86 tint + 2% noise; fallback/no-poster modes use clean .96 safe fallback!
         for (const [surfName, surf] of [
           ['[data-chat-aside] [data-session-panel]', styles.asidePanel],
           ['aside[data-session-panel]', styles.standalonePanel],
@@ -480,28 +480,31 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
         ]) {
           assert.equal(surf.blur, 'none', `${stateTag} ${surfName}: backdropFilter must be 'none'`)
           assert.equal(surf.webkitBlur, 'none', `${stateTag} ${surfName}: webkitBackdropFilter must be 'none'`)
-          assert.equal(surf.bgImg, 'none', `${stateTag} ${surfName}: backgroundImage must be 'none' (got ${surf.bgImg})`)
-          assert.doesNotMatch(surf.bgImg, /blurred-poster|blob:/, `${stateTag} ${surfName}: must never reference blurred-poster or blob:`)
+          assert.ok(Math.abs(parseCssColor(surf.bg).a - 0.96) <= 0.015, `${stateTag} ${surfName}: safe base alpha=0.96 (got ${surf.bg})`)
+          if (isSnapshot) {
+            assert.match(surf.bgImg, /blob:/, `${stateTag} ${surfName}: receives opaque pre-blurred poster slice (got ${surf.bgImg})`)
+            assert.match(surf.bgImg, /data:image\/svg\+xml/, `${stateTag} ${surfName}: layers 2% SVG noise (got ${surf.bgImg})`)
+            assert.ok(surf.bgImg.includes(expectedPanelTint), `${stateTag} ${surfName}: applies Scheme 2 tint ${expectedPanelTint} (got ${surf.bgImg})`)
+          } else {
+            assert.equal(surf.bgImg, 'none', `${stateTag} ${surfName}: no-poster fallback has backgroundImage='none' (got ${surf.bgImg})`)
+          }
         }
-        assert.ok(Math.abs(parseCssColor(styles.asidePanel.bg).a - expectedPanelAlpha) <= 0.015, `${stateTag} [data-chat-aside] [data-session-panel] alpha=${expectedPanelAlpha} (got ${styles.asidePanel.bg})`)
-        assert.ok(Math.abs(parseCssColor(styles.standalonePanel.bg).a - expectedPanelAlpha) <= 0.015, `${stateTag} aside[data-session-panel] alpha=${expectedPanelAlpha} (got ${styles.standalonePanel.bg})`)
-        assert.ok(Math.abs(parseCssColor(styles.saPanel.bg).a - expectedPanelAlpha) <= 0.015, `${stateTag} .kode-subagents-panel alpha=${expectedPanelAlpha} (got ${styles.saPanel.bg})`)
-        assert.ok(Math.abs(parseCssColor(styles.saPill.bg).a - expectedPillAlpha) <= 0.015, `${stateTag} .kode-subagents-pill alpha=${expectedPillAlpha} (got ${styles.saPill.bg})`)
         assert.equal(styles.saPill.pillSeam, styles.saPill.pillBg, `${stateTag} .kode-subagents-pill syncs --kode-pill-seam with --kode-pill-bg (${styles.saPill.pillSeam} vs ${styles.saPill.pillBg})`)
         // P3-2: open dock elevates .kode-subagents-pill (z-index: 6) above .kode-subagents-panel (z-index: 5) so panel shadow never darkens pill
         assert.equal(styles.saPanel.zIndex, '5', `${stateTag} open .kode-subagents-panel z-index === '5'`)
         assert.equal(styles.saPill.zIndex, '6', `${stateTag} open .kode-subagents-dock[data-open] .kode-subagents-pill z-index === '6'`)
 
-        // Also verify closed-dock .kode-subagents-pill keeps identical zero-blur & alpha and resets z-index to 'auto'
+        // Also verify closed-dock .kode-subagents-pill keeps identical zero-blur & alpha/poster and resets z-index to 'auto'
         await ev(`document.getElementById('subagents-float-host').removeAttribute('data-open')`)
         const closedPill = await ev(`(() => {
           const cs = getComputedStyle(document.getElementById('sa-pill'));
           return { bg: cs.backgroundColor, bgImg: cs.backgroundImage, blur: cs.backdropFilter, zIndex: cs.zIndex, seam: cs.getPropertyValue('--kode-pill-seam').trim(), pillBg: cs.getPropertyValue('--kode-pill-bg').trim() };
         })()`)
         assert.equal(closedPill.blur, 'none', `${stateTag} closed .kode-subagents-pill: backdropFilter === 'none'`)
-        assert.equal(closedPill.bgImg, 'none', `${stateTag} closed .kode-subagents-pill: backgroundImage === 'none'`)
+        if (isSnapshot) assert.match(closedPill.bgImg, /blob:/, `${stateTag} closed .kode-subagents-pill: keeps blurred-poster slice`)
+        else assert.equal(closedPill.bgImg, 'none', `${stateTag} closed .kode-subagents-pill: no-poster backgroundImage === 'none'`)
         assert.equal(closedPill.zIndex, 'auto', `${stateTag} closed .kode-subagents-pill: z-index === 'auto'`)
-        assert.ok(Math.abs(parseCssColor(closedPill.bg).a - expectedPillAlpha) <= 0.015, `${stateTag} closed .kode-subagents-pill alpha=${expectedPillAlpha}`)
+        assert.ok(Math.abs(parseCssColor(closedPill.bg).a - 0.96) <= 0.015, `${stateTag} closed .kode-subagents-pill safe base alpha=0.96`)
         assert.equal(closedPill.seam, closedPill.pillBg, `${stateTag} closed .kode-subagents-pill syncs --kode-pill-seam === --kode-pill-bg`)
         await ev(`(() => {
           document.getElementById('subagents-float-host').setAttribute('data-open', '');
@@ -513,13 +516,15 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
 
         // 2. Non-regression check: div[data-menu-material] & [data-approval-key] retain their existing blur / motion / snapshot rules
         if (mode === 'static') {
-          assert.match(styles.ctrlMenuMat.blur, /blur\(28px\)/, `${stateTag}: div[data-menu-material] > .material retains blur(28px)`)
-          assert.match(styles.ctrlApproval.blur, /blur\(26px\)/, `${stateTag}: [data-approval-key] card retains blur(26px)`)
-        } else if (mode === 'motion-snapshot') {
+          assert.match(styles.ctrlMenuMat.blur, /blur\(28px\)/, `${stateTag}: div[data-menu-material] > .material retains blur(28px) when no snapshot is active`)
+          assert.match(styles.ctrlApproval.blur, /blur\(26px\)/, `${stateTag}: [data-approval-key] card retains blur(26px) when no snapshot is active`)
+        } else if (isSnapshot) {
           assert.equal(styles.bodyGlassAttr, 'snapshot', `${stateTag}: body enters data-kode-scene-glass="snapshot"`)
           assert.match(styles.bodyPosterVar, /blob:/, `${stateTag}: body carries --kode-glass-blurred-poster blob URL`)
-          assert.match(styles.ctrlMenuMat.bgImg, /blob:/, `${stateTag}: div[data-menu-material] > .material still receives blurred-poster blob slice`)
-          assert.match(styles.ctrlApproval.bgImg, /blob:/, `${stateTag}: [data-approval-key] card still receives blurred-poster blob slice`)
+          assert.match(styles.ctrlMenuMat.bgImg, /blob:/, `${stateTag}: div[data-menu-material] > .material receives blurred-poster blob slice`)
+          assert.match(styles.ctrlApproval.bgImg, /blob:/, `${stateTag}: [data-approval-key] card receives blurred-poster blob slice`)
+          assert.equal(styles.ctrlMenuMat.blur, 'none', `${stateTag}: div[data-menu-material] disables live GPU blur in snapshot`)
+          assert.equal(styles.ctrlApproval.blur, 'none', `${stateTag}: [data-approval-key] disables live GPU blur in snapshot`)
         } else {
           assert.equal(styles.ctrlMenuMat.blur, 'none', `${stateTag}: div[data-menu-material] disables live blur in motion-fallback`)
         }
@@ -536,12 +541,15 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
           pillPri: Infinity, pillSec: Infinity, pillTert: Infinity,
         }
         const minBadgeContrast = Object.fromEntries(badgeKeys.map(k => [k, Infinity]))
+        const scrollPngs = []
+        let lastProbes = null
         for (const scrollTop of [0, 36]) {
           const p = await ev(`(() => {
             document.getElementById('scroller').scrollTop = ${scrollTop};
             document.body.offsetHeight;
             for (const a of document.getAnimations()) {
               if ('transitionProperty' in a) { try { a.finish(); } catch {} }
+              else { try { a.pause(); a.currentTime = 0; } catch {} }
             }
             const center = id => {
               const r = document.getElementById(id).getBoundingClientRect();
@@ -572,6 +580,8 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
             };
           })()`)
           const png = await shotPng()
+          scrollPngs.push(png)
+          lastProbes = p
 
           // Sample across vertical span of each surface's bg-probe (which spans across underlying scrolled black/white bands)
           const sampleWorstBg = (probe, inkPx) => {
@@ -631,6 +641,33 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
           assert.ok(ratio >= 4.5, `${stateTag} real PNG badge contrast [${k}] over scrolling black/white text & worst-case ${worstWall} frame must be >= 4.5:1 (got ${ratio.toFixed(2)}:1)`)
         }
 
+        // Scheme 2 zero-bleed proof: in snapshot modes (opaque poster underneath .88/.86 tint), scrolling #000/#fff bands directly underneath produces 0% bleed (scroll pixel delta <= 1 on ALL 4 surfaces AND adjacent pixel gradient <= 1 on flat panel regions)!
+        if (isSnapshot && scrollPngs.length === 2 && lastProbes) {
+          const [png0, png36] = scrollPngs
+          for (const [label, probe, checkGrad] of [
+            ['sp', lastProbes.bgSp, true],
+            ['standalone', lastProbes.bgStandalone, true],
+            ['saPanel', lastProbes.bgSaPanel, true],
+            ['saPill', lastProbes.bgSaPill, false],
+          ]) {
+            let maxScrollDelta = 0
+            let maxAdjGrad = 0
+            for (let dy = -8; dy <= 8; dy++) {
+              const a = png0.pixel(probe.x, probe.y + dy)
+              const b = png36.pixel(probe.x, probe.y + dy)
+              maxScrollDelta = Math.max(maxScrollDelta, Math.abs(a.r - b.r), Math.abs(a.g - b.g), Math.abs(a.b - b.b))
+              if (checkGrad && dy > -8) {
+                const prev = png0.pixel(probe.x, probe.y + dy - 1)
+                maxAdjGrad = Math.max(maxAdjGrad, Math.abs(a.r - prev.r), Math.abs(a.g - prev.g), Math.abs(a.b - prev.b))
+              }
+            }
+            assert.ok(maxScrollDelta <= 1, `${stateTag} ${label}: 0% scrolling text bleed-through over opaque poster (maxScrollDelta=${maxScrollDelta})`)
+            if (checkGrad) {
+              assert.ok(maxAdjGrad <= 1, `${stateTag} ${label}: zero sharp underlying text edge bleed (maxAdjGrad=${maxAdjGrad})`)
+            }
+          }
+        }
+
         measuredMatrix.push({
           state: stateTag,
           badges: Object.fromEntries(Object.entries(minBadgeContrast).map(([k, v]) => [k, Number(v.toFixed(2))])),
@@ -646,9 +683,9 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
       }
     }
 
-    assert.equal(measuredMatrix.length, 6, 'measured all 6 {light, dark} x {static, motion-fallback, motion-snapshot} states')
+    assert.equal(measuredMatrix.length, 8, 'measured all 8 {light, dark} x {static, static-snapshot, motion-fallback, motion-snapshot} states')
 
-    // 4. Accessibility fallbacks (prefers-reduced-transparency: reduce & prefers-contrast: more) across light/dark x {static, motion-fallback, motion-snapshot} (P3-1) + solid >=4.5:1 badges
+    // 4. Accessibility fallbacks (prefers-reduced-transparency: reduce & prefers-contrast: more) across light/dark x {static, static-snapshot, motion-fallback, motion-snapshot} (P3-1) + solid >=4.5:1 badges
     const badgeElemIds = [
       'b-stat-running', 'b-stat-awaiting', 'b-stat-done', 'b-stat-failed',
       'b-tag-running', 'b-tag-awaiting', 'b-tag-done', 'b-tag-failed', 'b-tag-subagent', 'b-tag-session',
@@ -663,7 +700,7 @@ test('Headless Chrome Scheme 1: 6-state zero-blur & zero-poster session panel + 
     ]) {
       await cdp('Emulation.setEmulatedMedia', { features: [{ name: feature.name, value: feature.value }] })
       for (const theme of ['light', 'dark']) {
-        for (const mode of ['static', 'motion-fallback', 'motion-snapshot']) {
+        for (const mode of ['static', 'static-snapshot', 'motion-fallback', 'motion-snapshot']) {
           await ev(`window.__setState({ theme: ${JSON.stringify(theme)}, mode: ${JSON.stringify(mode)}, wallColor: ${JSON.stringify(theme === 'light' ? '#000000' : '#ffffff')}, scrollTop: 18, pillOpen: true })`)
           const a11y = await ev(`(() => {
             const ids = ['aside-panel', 'standalone-panel', 'sa-panel', 'sa-pill'];
