@@ -2878,7 +2878,7 @@ test('BackgroundVideo unlocks playPending via safety timeout and onDomPlaying, r
   scope.BackgroundVideo._pool?.clear()
 })
 
-test('battery video policy plays on AC and 90% battery, pauses with explicit power-paused state & status copy at 15% low battery, and strictly respects prefers-reduced-motion', async () => {
+test('battery video policy plays on AC and 90% battery, pauses with distinct status copy on <20% battery / critical thermal / saveData across preview and pooled reuse=true video, caches getBattery rejections, and mounts role="status" outside role="img"', async () => {
   const fullSlice = appearanceSource.slice(
     appearanceSource.indexOf('  const canAnimate ='),
     appearanceSource.indexOf('  function syncAvatarAnimationTimer('),
@@ -2913,6 +2913,17 @@ test('battery video policy plays on AC and 90% battery, pauses with explicit pow
     },
   }
 
+  const connectionListeners = new Set()
+  const connection = {
+    saveData: false,
+    addEventListener: (type, fn) => { if (type === 'change') connectionListeners.add(fn) },
+    removeEventListener: (type, fn) => { if (type === 'change') connectionListeners.delete(fn) },
+    setSaveData(next) {
+      this.saveData = next
+      for (const fn of [...connectionListeners]) fn({ type: 'change' })
+    },
+  }
+
   const batteryListeners = new Map()
   const battery = {
     charging: true,
@@ -2941,15 +2952,32 @@ test('battery video policy plays on AC and 90% battery, pauses with explicit pow
       parentElement: null,
       children: [],
       attrs,
+      get nextSibling() {
+        if (!this.parentElement) return null
+        const idx = this.parentElement.children.indexOf(this)
+        return idx >= 0 && idx + 1 < this.parentElement.children.length ? this.parentElement.children[idx + 1] : null
+      },
+      get nextElementSibling() {
+        return this.nextSibling
+      },
       classList: { contains: name => classes.has(name) },
       setAttribute(k, v) { attrs.set(k, String(v)) },
       getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null },
       hasAttribute(k) { return attrs.has(k) },
       removeAttribute(k) { attrs.delete(k) },
       appendChild(child) {
-        if (child.parentElement && child.parentElement !== this) child.parentElement.removeChild?.(child)
+        if (child.parentElement) child.parentElement.removeChild?.(child)
         child.parentElement = this
-        if (!this.children.includes(child)) this.children.push(child)
+        this.children.push(child)
+        return child
+      },
+      insertBefore(child, referenceNode) {
+        if (!referenceNode) return this.appendChild(child)
+        if (child.parentElement) child.parentElement.removeChild?.(child)
+        child.parentElement = this
+        const refIdx = this.children.indexOf(referenceNode)
+        if (refIdx >= 0) this.children.splice(refIdx, 0, child)
+        else this.children.push(child)
         return child
       },
       removeChild(child) {
@@ -2963,7 +2991,51 @@ test('battery video policy plays on AC and 90% battery, pauses with explicit pow
     }
   }
 
+  class FakePooledVideo extends Object {
+    constructor() {
+      super()
+      Object.assign(this, makeDomElement('video'))
+      this.readyState = 4
+      this.paused = true
+      this.ended = false
+      this.muted = true
+      this.loop = true
+      this.playsInline = true
+      this.preload = 'auto'
+      this.autoplay = false
+      this.src = ''
+      this.poster = ''
+      this.calls = []
+      this.domListeners = new Map()
+    }
+    addEventListener(type, fn) { this.domListeners.set(type, fn) }
+    removeEventListener(type) { this.domListeners.delete(type) }
+    play() {
+      this.calls.push('play')
+      this.paused = false
+      return Promise.resolve()
+    }
+    pause() {
+      this.calls.push('pause')
+      this.paused = true
+    }
+    load() {
+      this.calls.push('load')
+    }
+  }
+
+  // Mirror real AvatarChoices / BotAppearanceInline DOM:
+  // <div class="kode-avatar-content">
+  //   <div class="kode-avatar-preview" role="img"><video /></div>
+  //   <div class="kode-background-controls" />
+  // </div>
+  const avatarContent = makeDomElement('div', 'kode-avatar-content')
   const previewContainer = makeDomElement('div', 'kode-avatar-preview')
+  previewContainer.setAttribute('role', 'img')
+  const backgroundControls = makeDomElement('div', 'kode-background-controls')
+  avatarContent.appendChild(previewContainer)
+  avatarContent.appendChild(backgroundControls)
+
   const previewVideoCalls = []
   const previewVideoEl = Object.assign(makeDomElement('video'), {
     readyState: 3,
@@ -2982,6 +3054,7 @@ test('battery video policy plays on AC and 90% battery, pauses with explicit pow
   })
   previewContainer.appendChild(previewVideoEl)
 
+  const pooledContainer = makeDomElement('div', 'kode-scene-video')
   const sceneRootAttrs = new Map()
   const sceneRootEl = {
     style: { setProperty() {}, removeProperty() {} },
@@ -2991,15 +3064,17 @@ test('battery video policy plays on AC and 90% battery, pauses with explicit pow
     removeAttribute: k => sceneRootAttrs.delete(k),
   }
 
-  const videoHooks = createHookRunner()
+  const previewHooks = createHookRunner()
+  const pooledHooks = createHookRunner()
   const sceneHooks = createHookRunner()
-  let activeHookRunner = videoHooks
+  let activeHookRunner = previewHooks
   const portals = []
 
   const scope = {
     Date,
     Math,
     Event,
+    HTMLVideoElement: FakePooledVideo,
     performance: { now: () => 1000 },
     window: {
       matchMedia: () => reduced,
@@ -3012,11 +3087,12 @@ test('battery video policy plays on AC and 90% battery, pauses with explicit pow
       hasFocus: () => true,
       documentElement: htmlRoot,
       querySelectorAll: sel => (sel === '[data-conversation-content]' ? [sceneRootEl] : []),
-      createElement: tag => makeDomElement(tag),
+      createElement: tag => (tag === 'video' ? new FakePooledVideo() : makeDomElement(tag)),
       addEventListener() {},
       removeEventListener() {},
     },
     navigator: {
+      connection,
       getBattery: () => Promise.resolve(battery),
     },
     kodeT: text => text,
@@ -3024,7 +3100,10 @@ test('battery video policy plays on AC and 90% battery, pauses with explicit pow
       Fragment: 'fragment',
       useRef: initial => {
         const r = activeHookRunner.useRef(initial)
-        if (activeHookRunner === videoHooks && initial === null && r.current === null) r.current = previewVideoEl
+        if (activeHookRunner === previewHooks && initial === null && r.current === null) r.current = previewVideoEl
+        if (activeHookRunner === pooledHooks && initial === undefined && r.current === undefined) {
+          r.current = { parentElement: pooledContainer }
+        }
         return r
       },
     },
@@ -3049,18 +3128,42 @@ test('battery video policy plays on AC and 90% battery, pauses with explicit pow
     ...Object.keys(scope),
     `${fullSlice}\nreturn { canAnimate, getPowerMotionState, BackgroundVideo, ConversationBackground }`,
   )(scope, ...Object.values(scope)))
+  scope.BackgroundVideo._pool?.clear()
+
+  const hasRoleImgAncestor = node => {
+    for (let cur = node?.parentElement; cur; cur = cur.parentElement) {
+      if (cur.getAttribute?.('role') === 'img') return true
+    }
+    return false
+  }
+  const findStatusNotices = root => {
+    const out = []
+    const walk = el => {
+      if (el?.getAttribute?.('role') === 'status') out.push(el)
+      for (const child of el?.children ?? []) walk(child)
+    }
+    walk(root)
+    return out
+  }
 
   const sessions = { list: { getSnapshot: () => ({ byId: {} }) } }
+  let pooledSrc = '/kanade.mp4'
   const renderAll = () => {
-    activeHookRunner = videoHooks
-    videoHooks.resetCursor()
-    const videoVNode = scope.BackgroundVideo({ src: '/kanade.mp4', poster: '/kanade.webp', animate: true })
+    activeHookRunner = previewHooks
+    previewHooks.resetCursor()
+    const videoVNode = scope.BackgroundVideo({ src: '/kanade.mp4', poster: '/kanade.webp', animate: true, reuse: false })
+
+    activeHookRunner = pooledHooks
+    pooledHooks.resetCursor()
+    scope.BackgroundVideo({ src: pooledSrc, poster: '/kanade.webp', animate: true, reuse: true })
+    const pooledVideoEl = pooledContainer.children[0] ?? null
+
     portals.length = 0
     activeHookRunner = sceneHooks
     sceneHooks.resetCursor()
     scope.ConversationBackground({ sessionId: 's-power', sessions })
     const sceneLayer = portals[0]?.node ?? null
-    return { videoProps: videoVNode.props, sceneLayer }
+    return { videoProps: videoVNode.props, pooledVideoEl, sceneLayer }
   }
 
   await settle()
@@ -3074,17 +3177,22 @@ test('battery video policy plays on AC and 90% battery, pauses with explicit pow
   await settle()
   rendered = renderAll()
   assert.equal(scope.canAnimate(), true, 'AC power allows animation')
-  assert.equal(previewVideoEl.paused, false, 'video plays on AC power')
+  assert.equal(previewVideoEl.paused, false, 'preview video plays on AC power')
+  assert.equal(rendered.pooledVideoEl.paused, false, 'pooled reuse=true video plays on AC power')
+  assert.equal(rendered.pooledVideoEl.getAttribute('data-playing'), 'true')
+  assert.equal(rendered.pooledVideoEl.hasAttribute('data-kode-power-paused'), false)
   assert.equal(rendered.videoProps['data-playing'], 'true')
   assert.equal(rendered.videoProps['data-kode-power-paused'], undefined)
   assert.equal(htmlAttrs.has('data-kode-power-paused'), false)
   assert.equal(sceneRootAttrs.has('data-kode-power-paused'), false)
   assert.equal(sceneRootAttrs.has('data-kode-scene-motion'), true)
   assert.equal(rendered.sceneLayer.props['data-kode-power-paused'], undefined)
+  assert.equal(findStatusNotices(avatarContent).length, 0)
 
-  // 2. Battery power at 90% (high battery unplug): STILL PLAYS normally without silent freeze!
+  // 2. Battery power at 90% (high battery unplug) + non-critical thermal ('fair' / 'serious'): STILL PLAYS!
   const pauseCountBeforeUnplug = previewVideoCalls.filter(c => c === 'pause').length
   htmlAttrs.set('data-kode-power-source', 'battery')
+  htmlAttrs.set('data-kode-thermal-state', 'fair')
   battery.charging = false
   battery.level = 0.90
   battery.emit('chargingchange')
@@ -3095,6 +3203,8 @@ test('battery video policy plays on AC and 90% battery, pauses with explicit pow
   assert.equal(scope.canAnimate(), true, '90% battery unplug keeps canAnimate() === true')
   assert.equal(scope.getPowerMotionState().paused, false)
   assert.equal(previewVideoEl.paused, false, '90% battery unplug must NOT call video.pause()')
+  assert.equal(rendered.pooledVideoEl.paused, false, 'pooled reuse=true video stays playing at 90% battery')
+  assert.equal(rendered.pooledVideoEl.getAttribute('data-playing'), 'true')
   assert.equal(previewVideoCalls.filter(c => c === 'pause').length, pauseCountBeforeUnplug, 'zero silent pause on 90% battery unplug')
   assert.equal(rendered.videoProps['data-playing'], 'true')
   assert.equal(rendered.videoProps['data-kode-power-paused'], undefined)
@@ -3102,60 +3212,185 @@ test('battery video policy plays on AC and 90% battery, pauses with explicit pow
   assert.equal(previewContainer.hasAttribute('data-kode-power-paused'), false)
   assert.equal(rendered.sceneLayer.props['data-kode-power-paused'], undefined)
   assert.equal(sceneRootAttrs.has('data-kode-scene-motion'), true)
+  assert.equal(findStatusNotices(avatarContent).length, 0)
 
-  // 3. Battery power at 15% (< 20% low battery): pauses AND exposes explicit power-paused state + readable hint!
+  // 3. Battery power at 15% (< 20% low battery): pauses both preview & pooled video, mounts role="status" OUTSIDE role="img"!
   battery.level = 0.15
   battery.emit('levelchange')
   await settle()
   rendered = renderAll()
   assert.equal(scope.canAnimate(), false, '15% discharging battery pauses animation')
   assert.equal(scope.getPowerMotionState().reason, 'low-battery')
-  assert.equal(previewVideoEl.paused, true, '15% low battery pauses video')
+  assert.equal(previewVideoEl.paused, true, '15% low battery pauses preview video')
+  assert.equal(rendered.pooledVideoEl.paused, true, '15% low battery pauses pooled reuse=true video')
+  assert.equal(rendered.pooledVideoEl.getAttribute('data-playing'), 'false')
+  assert.equal(rendered.pooledVideoEl.getAttribute('data-kode-power-paused'), 'true')
+  assert.equal(rendered.pooledVideoEl.getAttribute('data-kode-power-status'), '低电量省电模式已暂停动态壁纸')
   assert.equal(rendered.videoProps['data-playing'], 'false')
   assert.equal(rendered.videoProps['data-kode-power-paused'], 'true')
   assert.equal(rendered.videoProps['data-kode-power-status'], '低电量省电模式已暂停动态壁纸')
   assert.equal(rendered.videoProps.title, '低电量省电模式已暂停动态壁纸')
   assert.equal(htmlAttrs.get('data-kode-power-paused'), 'true')
+  assert.equal(htmlAttrs.get('data-kode-power-pause-reason'), 'low-battery')
   assert.equal(sceneRootAttrs.get('data-kode-power-paused'), 'true')
-  assert.equal(sceneRootAttrs.has('data-kode-scene-motion'), false, 'paused scene restores backdrop-filter by clearing data-kode-scene-motion')
+  assert.equal(sceneRootAttrs.has('data-kode-scene-motion'), false, 'paused scene clears data-kode-scene-motion')
   assert.equal(rendered.sceneLayer.props['data-kode-power-paused'], 'true')
   assert.equal(rendered.sceneLayer.props['data-kode-power-status'], '低电量省电模式已暂停动态壁纸')
   assert.equal(previewContainer.getAttribute('data-kode-power-paused'), 'true')
-  const statusNotice = previewContainer.children.find(el => el.getAttribute?.('role') === 'status')
-  assert.ok(statusNotice, 'appearance preview renders explicit status notice element')
-  assert.equal(statusNotice.textContent, '低电量省电模式已暂停动态壁纸')
 
-  // Plugging AC back in immediately clears power-paused state and resumes video playback!
+  const noticesAtLowBatt = findStatusNotices(avatarContent)
+  assert.equal(noticesAtLowBatt.length, 1, 'mounts exactly one role="status" notice')
+  const statusNotice = noticesAtLowBatt[0]
+  assert.equal(statusNotice.textContent, '低电量省电模式已暂停动态壁纸')
+  assert.equal(findStatusNotices(previewContainer).length, 0, 'role="status" must NOT be inside role="img" previewContainer')
+  assert.equal(hasRoleImgAncestor(statusNotice), false, 'role="status" has zero role="img" ancestors')
+  assert.equal(statusNotice.parentElement, avatarContent)
+  assert.equal(previewContainer.nextSibling, statusNotice, 'role="status" sits immediately after .kode-avatar-preview')
+  assert.equal(statusNotice.nextSibling, backgroundControls, 'role="status" precedes .kode-background-controls without displacing layout')
+
+  // Switching pooled video src while power-paused parks old video in BackgroundVideo._pool WITHOUT stale data-kode-power-paused attrs!
+  const firstPooledEl = rendered.pooledVideoEl
+  pooledSrc = '/other.mp4'
+  rendered = renderAll()
+  assert.equal(scope.BackgroundVideo._pool.has('/kanade.mp4'), true, 'parked previous video in pool')
+  assert.equal(firstPooledEl.hasAttribute('data-kode-power-paused'), false, 'pooled entry strips stale data-kode-power-paused')
+  assert.equal(firstPooledEl.hasAttribute('data-kode-power-status'), false, 'pooled entry strips stale data-kode-power-status')
+  assert.equal(rendered.pooledVideoEl.getAttribute('data-kode-power-paused'), 'true', 'newly mounted pooled video reflects active pause')
+
+  // Plugging AC back in & switching back to pooled '/kanade.mp4' clears pause state, upgrades preload=auto, and resumes!
   htmlAttrs.set('data-kode-power-source', 'ac')
   battery.charging = true
   battery.emit('chargingchange')
   emitWin('kode-power')
+  pooledSrc = '/kanade.mp4'
   await settle()
   rendered = renderAll()
+  await settle()
+  rendered = renderAll()
+  assert.equal(rendered.pooledVideoEl, firstPooledEl, 'reused pooled video element on switch back')
+  assert.equal(rendered.pooledVideoEl.preload, 'auto', 'pool hit upgrades preload back to auto when power recovers')
+  assert.equal(rendered.pooledVideoEl.paused, false, 'pooled video resumes playback when AC returns')
+  assert.equal(rendered.pooledVideoEl.getAttribute('data-playing'), 'true')
+  assert.equal(rendered.pooledVideoEl.hasAttribute('data-kode-power-paused'), false)
   assert.equal(scope.canAnimate(), true, 'plugging AC back in restores canAnimate() === true')
-  assert.equal(previewVideoEl.paused, false, 'video resumes automatically when AC returns')
+  assert.equal(previewVideoEl.paused, false, 'preview video resumes automatically when AC returns')
   assert.equal(rendered.videoProps['data-playing'], 'true')
   assert.equal(rendered.videoProps['data-kode-power-paused'], undefined)
   assert.equal(htmlAttrs.has('data-kode-power-paused'), false)
   assert.equal(previewContainer.hasAttribute('data-kode-power-paused'), false)
-  assert.equal(previewContainer.children.some(el => el.getAttribute?.('role') === 'status'), false, 'removes low-battery notice once AC returns')
+  assert.equal(findStatusNotices(avatarContent).length, 0, 'removes sibling role="status" notice once AC returns')
   assert.equal(rendered.sceneLayer.props['data-kode-power-paused'], undefined)
 
-  // 4. prefers-reduced-motion: reduce strictly pauses playback even on AC / high battery!
+  // 4. Critical thermal state ('critical') pauses with thermal-specific status copy, then recovers on 'nominal'!
+  htmlAttrs.set('data-kode-thermal-state', 'critical')
+  emitWin('kode-power')
+  await settle()
+  rendered = renderAll()
+  assert.equal(scope.canAnimate(), false, 'thermalState=critical pauses animation even on AC')
+  assert.equal(scope.getPowerMotionState().reason, 'thermal')
+  assert.equal(previewVideoEl.paused, true)
+  assert.equal(rendered.pooledVideoEl.paused, true)
+  assert.equal(rendered.pooledVideoEl.getAttribute('data-kode-power-paused'), 'true')
+  assert.equal(rendered.pooledVideoEl.getAttribute('data-kode-power-status'), '设备温度过高已暂停动态壁纸')
+  assert.equal(rendered.videoProps['data-kode-power-status'], '设备温度过高已暂停动态壁纸')
+  assert.equal(rendered.sceneLayer.props['data-kode-power-status'], '设备温度过高已暂停动态壁纸')
+  assert.equal(findStatusNotices(avatarContent)[0]?.textContent, '设备温度过高已暂停动态壁纸')
+  assert.equal(hasRoleImgAncestor(findStatusNotices(avatarContent)[0]), false)
+
+  htmlAttrs.set('data-kode-thermal-state', 'nominal')
+  emitWin('kode-power')
+  await settle()
+  rendered = renderAll()
+  assert.equal(scope.canAnimate(), true)
+  assert.equal(previewVideoEl.paused, false)
+  assert.equal(rendered.pooledVideoEl.paused, false)
+  assert.equal(findStatusNotices(avatarContent).length, 0)
+
+  // 5. Data Saver (navigator.connection.saveData) pauses with save-data-specific status copy, then recovers!
+  connection.setSaveData(true)
+  await settle()
+  rendered = renderAll()
+  assert.equal(scope.canAnimate(), false, 'navigator.connection.saveData pauses animation')
+  assert.equal(scope.getPowerMotionState().reason, 'save-data')
+  assert.equal(previewVideoEl.paused, true)
+  assert.equal(rendered.pooledVideoEl.paused, true)
+  assert.equal(rendered.pooledVideoEl.getAttribute('data-kode-power-paused'), 'true')
+  assert.equal(rendered.pooledVideoEl.getAttribute('data-kode-power-status'), '省流模式已暂停动态壁纸')
+  assert.equal(rendered.videoProps['data-kode-power-status'], '省流模式已暂停动态壁纸')
+  assert.equal(rendered.sceneLayer.props['data-kode-power-status'], '省流模式已暂停动态壁纸')
+  assert.equal(findStatusNotices(avatarContent)[0]?.textContent, '省流模式已暂停动态壁纸')
+  assert.equal(hasRoleImgAncestor(findStatusNotices(avatarContent)[0]), false)
+
+  connection.setSaveData(false)
+  await settle()
+  rendered = renderAll()
+  assert.equal(scope.canAnimate(), true)
+  assert.equal(previewVideoEl.paused, false)
+  assert.equal(rendered.pooledVideoEl.paused, false)
+  assert.equal(findStatusNotices(avatarContent).length, 0)
+
+  // 6. getBattery() rejection negative cache & missing getBattery safe fallback on battery power!
+  htmlAttrs.set('data-kode-power-source', 'battery')
+  let rejectCalls = 0
+  scope.navigator.getBattery = () => {
+    rejectCalls += 1
+    return Promise.reject(new Error('SecurityError'))
+  }
+  emitWin('kode-power')
+  await settle()
+  for (let i = 0; i < 8; i++) {
+    assert.equal(scope.canAnimate(), true, 'rejected getBattery() safely falls back to allowing playback on battery')
+    assert.equal(scope.getPowerMotionState().paused, false)
+  }
+  assert.equal(rejectCalls, 1, 'negative cache prevents repeated getBattery() calls after rejection')
+
+  let syncThrowCalls = 0
+  scope.navigator.getBattery = () => {
+    syncThrowCalls += 1
+    throw new Error('NotSupportedError')
+  }
+  for (let i = 0; i < 5; i++) {
+    assert.equal(scope.canAnimate(), true)
+  }
+  assert.equal(syncThrowCalls, 1, 'negative cache also memoizes synchronous getBattery() throws')
+
+  // Missing getBattery() (e.g. unsupported WebView / legacy data-kode-battery fallback without level) never silently freezes!
+  delete scope.navigator.getBattery
+  htmlAttrs.delete('data-kode-power-source')
+  htmlAttrs.set('data-kode-battery', '')
+  emitWin('kode-power')
+  rendered = renderAll()
+  assert.equal(scope.canAnimate(), true, 'missing getBattery() never pauses on legacy data-kode-battery without known <20% level')
+  assert.equal(scope.getPowerMotionState().onBattery, true)
+  assert.equal(scope.getPowerMotionState().batteryLevel, null)
+  assert.equal(previewVideoEl.paused, false)
+  assert.equal(rendered.pooledVideoEl.paused, false)
+  htmlAttrs.delete('data-kode-battery')
+  htmlAttrs.set('data-kode-power-source', 'ac')
+
+  // 7. prefers-reduced-motion: reduce strictly pauses both preview & pooled video without power-paused label!
   reduced.setMatches(true)
   await settle()
   rendered = renderAll()
-  assert.equal(previewVideoEl.paused, true, 'prefers-reduced-motion: reduce strictly pauses video')
+  assert.equal(previewVideoEl.paused, true, 'prefers-reduced-motion: reduce strictly pauses preview video')
+  assert.equal(rendered.pooledVideoEl.paused, true, 'prefers-reduced-motion: reduce strictly pauses pooled video')
+  assert.equal(rendered.pooledVideoEl.getAttribute('data-playing'), 'false')
+  assert.equal(rendered.pooledVideoEl.hasAttribute('data-kode-power-paused'), false)
   assert.equal(rendered.videoProps['data-playing'], 'false')
   assert.equal(rendered.videoProps.autoPlay, false)
-  assert.equal(rendered.videoProps['data-kode-power-paused'], undefined, 'accessibility pause is not mislabeled as low-battery pause')
+  assert.equal(rendered.videoProps['data-kode-power-paused'], undefined, 'accessibility pause is not mislabeled as power pause')
+  assert.equal(findStatusNotices(avatarContent).length, 0)
 
   reduced.setMatches(false)
   await settle()
   rendered = renderAll()
-  assert.equal(previewVideoEl.paused, false, 'clearing prefers-reduced-motion resumes video')
+  assert.equal(previewVideoEl.paused, false, 'clearing prefers-reduced-motion resumes preview video')
+  assert.equal(rendered.pooledVideoEl.paused, false, 'clearing prefers-reduced-motion resumes pooled video')
   assert.equal(rendered.videoProps['data-playing'], 'true')
 
-  videoHooks.cleanup()
+  previewHooks.cleanup()
+  pooledHooks.cleanup()
   sceneHooks.cleanup()
+  assert.equal(findStatusNotices(avatarContent).length, 0, 'cleanup removes any sibling status notice')
+  scope.BackgroundVideo._pool?.clear()
 })

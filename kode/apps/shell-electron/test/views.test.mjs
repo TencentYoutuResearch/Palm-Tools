@@ -1562,7 +1562,6 @@ test('Views and extension-preload report power source & thermal state without fl
   assert.equal(attrs.get('data-kode-power-source'), 'battery')
   assert.equal(attrs.get('data-kode-thermal-state'), 'nominal')
   assert.equal(attrs.has('data-kode-battery'), false, 'unplugging at normal battery never sets data-kode-battery')
-  assert.equal(attrs.has('data-kode-low-power-mode'), false)
 
   // Switching back to AC updates data-kode-power-source to "ac".
   ipcHandlers.get('kode:power')({}, { onBattery: false, thermalState: 'unknown' })

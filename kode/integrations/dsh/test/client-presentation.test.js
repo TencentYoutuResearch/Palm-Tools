@@ -4388,9 +4388,12 @@ test('runtime changes re-read the observed Agent directory and leave prior sessi
 test('visible animated avatars share one ticker, pause it while hidden and release it when the last avatar leaves', () => {
   let tick, starts = 0, stops = 0, first = 0, second = 0
   const listeners = new Set(), document = { hidden: false, addEventListener(type, fn) { assert.equal(type, 'visibilitychange'); listeners.add(fn) }, removeEventListener(type, fn) { assert.equal(type, 'visibilitychange'); listeners.delete(fn) } }
-  let focused = true, battery = false
+  let focused = true, legacyBattery = false, thermalCritical = false
   document.hasFocus = () => focused
-  document.documentElement = { hasAttribute: () => battery }
+  document.documentElement = {
+    hasAttribute: name => name === 'data-kode-battery' && legacyBattery,
+    getAttribute: name => (name === 'data-kode-thermal-state' && thermalCritical ? 'critical' : null),
+  }
   const window = new EventTarget()
   const scope = { document, window, navigator: {}, setInterval(callback, delay) { assert.equal(delay, 180); tick = callback; starts++; return starts }, clearInterval(id) { assert.ok(id >= 1); stops++ } }
   vm.runInNewContext(source.slice(source.indexOf('  const avatarAnimationListeners'), source.indexOf('  function AgentAvatar(')), scope)
@@ -4406,11 +4409,13 @@ test('visible animated avatars share one ticker, pause it while hidden and relea
   tick(); assert.deepEqual([first, second], [2, 2])
   focused = false; window.dispatchEvent(new Event('blur'))
   assert.equal(stops, 1, 'blur across sibling Electron views keeps visible ticker running')
-  battery = true; window.dispatchEvent(new Event('kode-power'))
+  legacyBattery = true; window.dispatchEvent(new Event('kode-power'))
+  assert.equal(stops, 1, 'battery power without <20% battery level keeps ticker running')
+  thermalCritical = true; window.dispatchEvent(new Event('kode-power'))
   assert.equal(stops, 2)
   focused = true; window.dispatchEvent(new Event('focus'))
   assert.equal(starts, 2)
-  battery = false; window.dispatchEvent(new Event('kode-power'))
+  thermalCritical = false; legacyBattery = false; window.dispatchEvent(new Event('kode-power'))
   assert.equal(starts, 3)
   a(); assert.equal(stops, 2); assert.equal(listeners.size, 1)
   b(); assert.equal(stops, 3); assert.equal(listeners.size, 0, 'the visibility listener is released with the last avatar')

@@ -479,16 +479,22 @@
     return !powerPaused
   }
   const LOW_BATTERY_PAUSE_THRESHOLD = 0.20
-  const POWER_PAUSE_MESSAGE_KEY = '低电量省电模式已暂停动态壁纸'
   const powerMotionSubscribers = new Set()
   let batteryMonitorManager = null
   let batteryMonitorGetFn = null
+  let batteryMonitorFailedFn = null
   let batteryMonitorPromise = null
   let batteryMonitorCharging = null
   let batteryMonitorLevel = null
   function formatPowerMotionPauseMessage(reason) {
     if (!reason) return ''
-    return typeof kodeT === 'function' ? kodeT('低电量省电模式已暂停动态壁纸') : POWER_PAUSE_MESSAGE_KEY
+    if (reason === 'thermal') {
+      return typeof kodeT === 'function' ? kodeT('设备温度过高已暂停动态壁纸') : '设备温度过高已暂停动态壁纸'
+    }
+    if (reason === 'save-data') {
+      return typeof kodeT === 'function' ? kodeT('省流模式已暂停动态壁纸') : '省流模式已暂停动态壁纸'
+    }
+    return typeof kodeT === 'function' ? kodeT('低电量省电模式已暂停动态壁纸') : '低电量省电模式已暂停动态壁纸'
   }
   function syncDocumentPowerPausedAttr(reason) {
     if (typeof document === 'undefined') return
@@ -531,41 +537,58 @@
       ? navigator.getBattery
       : null
     if (!getBattery) {
-      if (batteryMonitorGetFn || batteryMonitorManager || batteryMonitorCharging !== null || batteryMonitorLevel !== null) {
+      if (
+        batteryMonitorGetFn
+        || batteryMonitorFailedFn
+        || batteryMonitorManager
+        || batteryMonitorCharging !== null
+        || batteryMonitorLevel !== null
+      ) {
         detachBatteryManager()
         batteryMonitorGetFn = null
+        batteryMonitorFailedFn = null
         batteryMonitorPromise = null
         batteryMonitorCharging = null
         batteryMonitorLevel = null
       }
       return null
     }
+    if (getBattery === batteryMonitorFailedFn) return null
     if (getBattery === batteryMonitorGetFn && (batteryMonitorManager || batteryMonitorPromise)) {
       if (batteryMonitorManager) applyBatteryManagerSnapshot(batteryMonitorManager)
       return batteryMonitorPromise
     }
     detachBatteryManager()
     batteryMonitorGetFn = getBattery
+    batteryMonitorFailedFn = null
     batteryMonitorCharging = null
     batteryMonitorLevel = null
     let pending
     try {
       pending = Promise.resolve(navigator.getBattery())
     } catch {
+      batteryMonitorFailedFn = getBattery
       batteryMonitorPromise = null
       return null
     }
     batteryMonitorPromise = pending
     void pending.then(manager => {
       if (batteryMonitorPromise !== pending) return
-      if (!manager || typeof manager !== 'object') return
+      if (!manager || typeof manager !== 'object') {
+        batteryMonitorFailedFn = getBattery
+        batteryMonitorPromise = null
+        return
+      }
       batteryMonitorManager = manager
       applyBatteryManagerSnapshot(manager)
       manager.addEventListener?.('levelchange', onBatteryManagerChange)
       manager.addEventListener?.('chargingchange', onBatteryManagerChange)
       notifyPowerMotionSubscribers()
     }, () => {
-      if (batteryMonitorPromise === pending) batteryMonitorPromise = null
+      if (batteryMonitorPromise === pending) {
+        batteryMonitorFailedFn = getBattery
+        batteryMonitorPromise = null
+      }
     })
     return pending
   }
@@ -574,8 +597,7 @@
     const root = typeof document !== 'undefined' ? document.documentElement : null
     const powerSource = typeof root?.getAttribute === 'function' ? root.getAttribute('data-kode-power-source') : null
     const thermalState = typeof root?.getAttribute === 'function' ? root.getAttribute('data-kode-thermal-state') : null
-    const lowPowerMode = Boolean(root?.hasAttribute?.('data-kode-low-power-mode'))
-    const legacyBatteryAttr = !powerSource && typeof root?.getAttribute === 'function' && Boolean(root?.hasAttribute?.('data-kode-battery'))
+    const legacyBatteryAttr = !powerSource && Boolean(root?.hasAttribute?.('data-kode-battery'))
     let onBattery = false
     if (powerSource === 'ac') onBattery = false
     else if (batteryMonitorCharging === true) onBattery = false
@@ -585,7 +607,6 @@
     const saveData = Boolean(typeof navigator !== 'undefined' && navigator?.connection?.saveData)
     let reason = ''
     if (onBattery && batteryLevel !== null && batteryLevel < LOW_BATTERY_PAUSE_THRESHOLD) reason = 'low-battery'
-    else if (lowPowerMode) reason = 'low-power-mode'
     else if (thermalState === 'critical') reason = 'thermal'
     else if (saveData) reason = 'save-data'
     syncDocumentPowerPausedAttr(reason)
@@ -1093,6 +1114,7 @@
       let lastSessionId = sessionId
       let lastNavId = navId
       let powerNoticeEl = null
+      let powerNoticeBox = null
       const releaseVideo = el => {
         if (!el) return
         try { el.pause?.() } catch {}
@@ -1103,35 +1125,49 @@
           powerNoticeEl.remove?.()
           powerNoticeEl = null
         }
-        const parent = !pooledDom ? el?.parentElement : null
-        if (parent?.classList?.contains?.('kode-avatar-preview')) {
-          parent.removeAttribute?.('data-kode-power-paused')
-          parent.removeAttribute?.('data-kode-power-status')
+        const box = powerNoticeBox ?? (!pooledDom ? el?.parentElement : null)
+        powerNoticeBox = null
+        if (box?.classList?.contains?.('kode-avatar-preview')) {
+          box.removeAttribute?.('data-kode-power-paused')
+          box.removeAttribute?.('data-kode-power-status')
         }
       }
       const syncPreviewNotice = (el, nextPowerPause, statusText) => {
         if (pooledDom) return
-        const parent = el?.parentElement
-        if (!parent?.classList?.contains?.('kode-avatar-preview') || typeof document === 'undefined' || typeof document.createElement !== 'function') return
+        const previewBox = el?.parentElement
+        if (!previewBox?.classList?.contains?.('kode-avatar-preview') || typeof document === 'undefined' || typeof document.createElement !== 'function') return
         if (!nextPowerPause) {
           clearPreviewNotice(el)
           return
         }
-        parent.setAttribute?.('data-kode-power-paused', 'true')
-        if (statusText) parent.setAttribute?.('data-kode-power-status', statusText)
+        powerNoticeBox = previewBox
+        previewBox.setAttribute?.('data-kode-power-paused', 'true')
+        if (statusText) previewBox.setAttribute?.('data-kode-power-status', statusText)
+        // Never nest role="status" inside .kode-avatar-preview[role="img"] (presentational children).
+        // Mount as the immediate next sibling inside .kode-avatar-content instead.
+        const hostContainer = previewBox.parentElement
+        if (!hostContainer || hostContainer.getAttribute?.('role') === 'img') return
         if (!powerNoticeEl) {
-          powerNoticeEl = document.createElement('div')
-          powerNoticeEl.className = 'kode-config-note'
-          powerNoticeEl.setAttribute?.('role', 'status')
-          powerNoticeEl.setAttribute?.('data-kode-power-paused', 'true')
-          if (powerNoticeEl.style) {
-            powerNoticeEl.style.margin = '0'
-            powerNoticeEl.style.padding = '6px 10px'
-            powerNoticeEl.style.borderTop = '0.5px solid var(--dsw-alias-border-l2)'
+          const sibling = previewBox.nextElementSibling ?? previewBox.nextSibling
+          if (sibling?.getAttribute?.('data-kode-power-notice') === 'true') {
+            powerNoticeEl = sibling
+          } else {
+            powerNoticeEl = document.createElement('p')
+            powerNoticeEl.className = 'kode-config-note'
+            powerNoticeEl.setAttribute?.('role', 'status')
+            powerNoticeEl.setAttribute?.('data-kode-power-paused', 'true')
+            powerNoticeEl.setAttribute?.('data-kode-power-notice', 'true')
+            if (powerNoticeEl.style) powerNoticeEl.style.margin = '0'
           }
         }
         powerNoticeEl.textContent = statusText
-        if (powerNoticeEl.parentElement !== parent) parent.appendChild?.(powerNoticeEl)
+        if (powerNoticeEl.parentElement !== hostContainer || previewBox.nextSibling !== powerNoticeEl) {
+          if (typeof hostContainer.insertBefore === 'function') {
+            hostContainer.insertBefore(powerNoticeEl, previewBox.nextSibling ?? null)
+          } else {
+            hostContainer.appendChild?.(powerNoticeEl)
+          }
+        }
       }
       const syncDomAttrs = (el, nextReady, nextPlaying, nextError, nextPowerPause = readPowerPause()) => {
         if (!el) return

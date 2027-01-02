@@ -78,16 +78,12 @@ const applyPowerState = payload => {
   const thermalState = typeof payload === 'object' && payload !== null && typeof payload.thermalState === 'string'
     ? payload.thermalState
     : 'unknown'
-  const lowPowerMode = typeof payload === 'object' && payload !== null
-    ? Boolean(payload.lowPowerMode)
-    : false
   root.setAttribute?.('data-kode-power-source', onBattery ? 'battery' : 'ac')
   if (['nominal', 'fair', 'serious', 'critical'].includes(thermalState)) {
     root.setAttribute?.('data-kode-thermal-state', thermalState)
   } else {
     root.removeAttribute?.('data-kode-thermal-state')
   }
-  root.toggleAttribute?.('data-kode-low-power-mode', lowPowerMode)
   // Do not flag <html data-kode-battery> on normal battery unplug (e.g. 90-100%).
   root.removeAttribute?.('data-kode-battery')
   return true
