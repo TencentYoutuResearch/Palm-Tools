@@ -1917,6 +1917,13 @@ async fn pa_fleet_snapshot_is_read_only_and_hides_private_workspaces() {
     let endpoint = format!("{}/api/v1/messaging/session-tools", s.url);
     let public_work = tempfile::tempdir().unwrap();
     let private_work = tempfile::tempdir().unwrap();
+    let workspace_path = |dir: &tempfile::TempDir| {
+        kode_core::pty::simplify_windows_path(&dir.path().canonicalize().unwrap())
+    };
+    let public_path = workspace_path(&public_work);
+    let private_path = workspace_path(&private_work);
+    let public_path = public_path.to_str().unwrap();
+    let private_path = private_path.to_str().unwrap();
     let saved = bots(&s, json!({"action":"upsert","bot":{
         "name":"Fleet partner","backend_key":"claude","tagline":"QA owner",
         "persona":"负责验收与回归测试",
@@ -1962,7 +1969,7 @@ async fn pa_fleet_snapshot_is_read_only_and_hides_private_workspaces() {
     assert_eq!(entry["skill_details"][0]["slug"], "review");
     assert_eq!(entry["connectors"].as_array().unwrap().len(), 1);
     assert!(!entry.to_string().contains("secret"), "connector config is never published");
-    assert!(entry["workspaces"].as_array().unwrap().iter().all(|w| w != private_work.path().to_str().unwrap()));
+    assert!(entry["workspaces"].as_array().unwrap().iter().all(|w| w != private_path));
 
     let tools = get(&s, &pa_token, "session-tools").await;
     assert!(tools["tools"].as_array().unwrap().iter().any(|t| t["name"] == "pa_fleet_snapshot"));
@@ -1988,9 +1995,9 @@ async fn pa_fleet_snapshot_is_read_only_and_hides_private_workspaces() {
     assert_eq!(partner["profile_complete"], true);
     assert_eq!(partner["connectors"].as_array().unwrap().len(), 1);
     assert!(partner["workspaces"].as_array().unwrap().iter()
-        .any(|w| w["path"] == public_work.path().canonicalize().unwrap().to_str().unwrap()),
+        .any(|w| w["path"] == public_path),
         "public workspace missing: {:?}", partner["workspaces"]);
-    assert!(!snapshot.to_string().contains(private_work.path().to_str().unwrap()),
+    assert!(!snapshot.to_string().contains(private_path),
         "private workspace must be filtered from the fleet portrait");
     assert_eq!(snapshot["delegationRoles"]["global"].as_array().unwrap().len(), 1);
     assert!(snapshot["delegationRoles"]["partners"][&bot_id].is_array());
