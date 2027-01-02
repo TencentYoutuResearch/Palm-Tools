@@ -1217,7 +1217,7 @@ async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
     let _host = host(s.ctx.clone(), recorded.clone());
     let http = reqwest::Client::new();
     let work = tempfile::tempdir().unwrap();
-    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude","permission_ceiling":"default"}), work.path()).await;
+    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude","permission_ceiling":"default","delegation":{"capabilities":{"targetScope":"Any"}}}), work.path()).await;
     let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     // Published through the runtime API, the main conversation is a messaging principal.
     let published: Value = http.post(format!("{}/api/v1/messaging/runtime/publish", s.url)).bearer_auth(ADMIN)

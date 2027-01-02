@@ -857,7 +857,7 @@ async fn main_mode_persists_lineage_across_concurrent_deliveries_and_enforces_cy
     let http = reqwest::Client::new();
 
     // Bots A, X -> B (main) -> A/X/C.
-    let bot_b = bots(&s, json!({"action":"upsert","bot":{"name":"PartnerB","backend_key":"claude"}}))
+    let bot_b = bots(&s, json!({"action":"upsert","bot":{"name":"PartnerB","backend_key":"claude","delegation":{"capabilities":{"targetScope":"Any"}}}}))
         .await["saved_id"]
         .as_str()
         .unwrap()

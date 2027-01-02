@@ -283,10 +283,14 @@ mod tests {
         ).unwrap();
         let dir = ensure_pa_home(&hub).unwrap();
         let before = snapshot(&dir).unwrap();
+        let _privacy_guard = pa_local::INCOGNITO_TEST_LOCK.lock().await;
         let private = "mind-test-private-session";
-        pa_local::register_incognito(u64::MAX - 119, Some(private));
+        let runtime = u64::MAX - 119;
+        pa_local::register_incognito(runtime, Some(private));
         pa_local::experience::delivery_experience(&hub, &[private], "private-task", "pass",
             &json!({"rework_round": 1, "experience_category":"test"}), "tests passed").unwrap();
+        pa_local::close_incognito(Extension(ctx), axum::extract::Path(runtime)).await.unwrap();
+        assert!(!pa_local::is_incognito(private));
         assert_eq!(snapshot(&dir).unwrap(), before);
         assert!(hub.ext.store.states_with_prefix(ext::proposals::REVISION_PREFIX).unwrap().is_empty());
     }
