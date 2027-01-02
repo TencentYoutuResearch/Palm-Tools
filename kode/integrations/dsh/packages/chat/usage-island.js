@@ -1901,7 +1901,8 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   }, [open, present, hoistedTabs, hasCamera, collapsedWidth])
 
   // Sync per-surface viewport/scene-aligned poster slice offsets (--kode-notch-gp-x/y)
-  // strictly on mount, panel state changes, ResizeObserver, and window.resize (never on scroll or video frames).
+  // strictly on mount, panel state changes, ResizeObserver, window.resize, and body poster/glass attribute changes
+  // (never on scroll or video frames, and never triggering React setState).
   ;(react.useLayoutEffect ?? react.useEffect)(() => {
     if (!enabled || nativeDoc) return
     const railEl = root.current
@@ -1912,14 +1913,57 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     let disposed = false
     let rafId = 0
     const offsetCache = new WeakMap()
+    const observedNodes = new Set()
+    let observedScene = null
+    let ro = null
+
+    const isRootContainer = node => {
+      if (!node || node === doc.body || node === doc.documentElement) return true
+      const tag = String(node.tagName || '').toUpperCase()
+      return tag === 'BODY' || tag === 'HTML'
+    }
+
+    const findSceneRoot = () => {
+      if (typeof doc.querySelectorAll === 'function') {
+        for (const sel of ['[data-kode-scene-glass="snapshot"]', '[data-kode-scene]']) {
+          let list = null
+          try { list = doc.querySelectorAll(sel) } catch {}
+          if (!list) continue
+          for (const node of list) {
+            if (isRootContainer(node)) continue
+            const r = node.getBoundingClientRect?.()
+            if (r && r.width > 0 && r.height > 0) return node
+          }
+        }
+      }
+      for (const sel of ['[data-kode-scene-glass="snapshot"]:not(body):not(html)', '[data-kode-scene]:not(body):not(html)']) {
+        let node = null
+        try { node = doc.querySelector?.(sel) } catch {}
+        if (node && !isRootContainer(node)) {
+          const r = node.getBoundingClientRect?.()
+          if (!r || (r.width > 0 && r.height > 0)) return node
+        }
+      }
+      return null
+    }
+
+    const syncObservedScene = sceneEl => {
+      if (!ro || sceneEl === observedScene) return
+      if (observedScene && !observedNodes.has(observedScene)) {
+        try { ro.unobserve(observedScene) } catch {}
+      }
+      observedScene = sceneEl
+      if (observedScene && !observedNodes.has(observedScene)) {
+        try { ro.observe(observedScene) } catch {}
+      }
+    }
 
     const syncOffsets = () => {
       if (disposed) return
       const railRect = railEl.getBoundingClientRect?.()
       if (!railRect || !(railRect.width > 0)) return
-      const sceneEl = doc.querySelector?.('[data-kode-scene-glass="snapshot"]')
-        ?? doc.querySelector?.('[data-kode-scene]')
-        ?? null
+      const sceneEl = findSceneRoot()
+      syncObservedScene(sceneEl)
       const sceneRect = sceneEl?.getBoundingClientRect?.()
       const originLeft = sceneRect && sceneRect.width > 0 ? sceneRect.left : 0
       const originTop = sceneRect && sceneRect.height > 0 ? sceneRect.top : 0
@@ -1973,23 +2017,50 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
       })
     }
 
-    syncOffsets()
-
     const RO = win?.ResizeObserver ?? globalThis.ResizeObserver
-    let ro = null
     if (typeof RO === 'function') {
       ro = new RO(scheduleSync)
-      const observeTargets = [
+      const staticTargets = [
         railEl,
         trigger.current,
         railEl.querySelector?.('.kode-n1-top-strip'),
         railEl.querySelector?.('.kode-token-panel'),
-        doc.querySelector?.('[data-kode-scene-glass="snapshot"]') ?? doc.querySelector?.('[data-kode-scene]'),
+        hudNode.current,
       ].filter(Boolean)
-      for (const node of new Set(observeTargets)) {
+      for (const node of new Set(staticTargets)) {
+        observedNodes.add(node)
         try { ro.observe(node) } catch {}
       }
     }
+
+    syncOffsets()
+
+    // Watch body's data-kode-scene-glass / style mutations only (never childList/subtree/scroll)
+    // so late-arriving --kode-glass-blurred-poster or --kode-gp-vw/vh resyncs coordinates and scene RO.
+    const readBodyGlassSig = () => {
+      const bodyEl = doc.body
+      if (!bodyEl) return ''
+      const attr = bodyEl.getAttribute?.('data-kode-scene-glass') ?? ''
+      const poster = bodyEl.style?.getPropertyValue?.('--kode-glass-blurred-poster') ?? ''
+      const vw = bodyEl.style?.getPropertyValue?.('--kode-gp-vw') ?? ''
+      const vh = bodyEl.style?.getPropertyValue?.('--kode-gp-vh') ?? ''
+      return `${attr}|${poster}|${vw}|${vh}`
+    }
+    let lastBodyGlassSig = readBodyGlassSig()
+    const MO = win?.MutationObserver ?? globalThis.MutationObserver
+    let mo = null
+    if (typeof MO === 'function' && doc.body) {
+      mo = new MO(() => {
+        const nextSig = readBodyGlassSig()
+        if (nextSig === lastBodyGlassSig) return
+        lastBodyGlassSig = nextSig
+        scheduleSync()
+      })
+      try {
+        mo.observe(doc.body, { attributes: true, attributeFilter: ['data-kode-scene-glass', 'style'] })
+      } catch {}
+    }
+
     win?.addEventListener?.('resize', scheduleSync, { passive: true })
     return () => {
       disposed = true
@@ -1999,6 +2070,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
         rafId = 0
       }
       ro?.disconnect?.()
+      mo?.disconnect?.()
       win?.removeEventListener?.('resize', scheduleSync)
     }
   }, [enabled, nativeDoc, open, present, hoistedTabs, hasCamera, collapsedWidth, hudState])
