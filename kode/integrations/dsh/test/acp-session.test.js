@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, realpath, stat, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, stat, readdir, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { botSkillCommandInput } from '../src/delegation-trigger.js'
+import { createToolProxy } from '../src/tool-proxy.js'
 import { AcpSession } from '../src/acp-session.js'
 import { withModelVariantFast } from '../src/model-fast.js'
 const fixture = fileURLToPath(new URL('./fixture-acp-server.js', import.meta.url))
@@ -43,6 +44,30 @@ test('ACP supports independent profiles, scoped MCP tools, permissions, models, 
     assert.ok(records.some(r => r.method === 'session/load' && r.params.sessionId === id))
     assert.equal(records.find(r => r.method === 'permission-result').params.outcome.optionId, 'deny')
   } finally { await Promise.all([a.close(), b.close(), resumed?.close()]); await rm(root, { recursive: true, force: true }) }
+})
+test('Antigravity prunes only inactive legacy PA MCP cache directories on open', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-acp-mcp-cache-'))
+  const cache = join(root, 'antigravity-cli', 'mcp')
+  const stale = 'kode-pa-9cd17e44c396'
+  const active = 'kode-pa-active'
+  const session = new AcpSession({ type: 'antigravity', executable: process.execPath, args: [fixture], geminiDir: root }, root)
+  let proxy
+  try {
+    proxy = await createToolProxy(tools, async () => { throw new Error('Unexpected tool call') })
+    session.resolveMcpServers = async () => [{ ...proxy.definition, name: active }]
+    for (const name of [stale, active, 'kode', 'other']) {
+      await mkdir(join(cache, name), { recursive: true })
+      await writeFile(join(cache, name, 'schema.json'), '{}')
+    }
+    await symlink(join(cache, 'other'), join(cache, 'kode-pa-link'), 'junction')
+    await writeFile(join(cache, 'kode-pa-file'), '{}')
+    await session.open({}, [])
+    assert.deepEqual((await readdir(cache)).sort(), [active, 'kode', 'kode-pa-file', 'kode-pa-link', 'other'].sort())
+  } finally {
+    await session.close()
+    await proxy?.close()
+    await rm(root, { recursive: true, force: true })
+  }
 })
 test('ACP receives a sidebar browser screenshot over its session-owned stdio MCP bridge', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-acp-browser-')), log = join(root, 'request.jsonl')

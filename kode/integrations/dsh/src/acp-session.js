@@ -10,8 +10,8 @@ import { Readable, Writable } from 'node:stream'
 import { randomUUID } from 'node:crypto'
 import { chmod, symlink, writeFile, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { join } from 'node:path'
-import { tmpdir } from 'node:os'
+import { resolve, join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
 import { spawnAgent } from './managed-agent-process.js'
 import { DEFAULT_ACP_STARTUP_TIMEOUT_MS } from './agent-profiles.js'
 import { createToolProxy } from './tool-proxy.js'
@@ -24,6 +24,17 @@ import { findExecutable } from './agent-defaults.js'
 import { stripTaskBoardInput } from './delegation-trigger.js'
 
 const startupMethods = new Set(['initialize', 'session/new', 'session/resume', 'session/load', 'session/fork'])
+async function pruneAntigravityMcpCache(profile, cwd, servers) {
+  const geminiDir = profile.geminiDir || join(profile.env?.HOME || profile.env?.USERPROFILE || homedir(), '.gemini')
+  const cacheRoot = resolve(cwd, geminiDir, profile.isolatedAppDataDir || 'antigravity-cli', 'mcp')
+  const activeNames = new Set(servers.map(server => server.name))
+  // Cache maintenance is best effort. Missing or inaccessible caches must not prevent startup.
+  const entries = await readdir(cacheRoot, { withFileTypes: true }).catch(() => [])
+  await Promise.all(entries.filter(entry =>
+    entry.isDirectory() && /^kode-pa-.+$/.test(entry.name) && !activeNames.has(entry.name)
+  ).map(entry => rm(join(cacheRoot, entry.name), { recursive: true, force: true }).catch(() => {})))
+}
+
 const taskBoardReplayAllowance = 65536
 const flattenOptions = options => (options ?? []).flatMap(o => o.options ?? [o])
 const isEffortOption = option => option.type === 'select' && (
@@ -155,6 +166,10 @@ export class AcpSession {
     const fused = AbortSignal.any([this.lifetime.signal, signal, ...(timeoutMs ? [AbortSignal.timeout(timeoutMs)] : [])])
     try {
       fused.throwIfAborted()
+      if (this.profile.type === 'antigravity' && startupMethods.has(method) && Array.isArray(params?.mcpServers)) {
+        await abortable(pruneAntigravityMcpCache(this.profile, this.cwd, params.mcpServers), fused)
+        fused.throwIfAborted()
+      }
       return await abortable(this.connection.agent.request(method, params, { cancellationSignal: fused }), fused)
     } catch (error) {
       if (error?.name === 'TimeoutError' || fused.reason?.name === 'TimeoutError') {
