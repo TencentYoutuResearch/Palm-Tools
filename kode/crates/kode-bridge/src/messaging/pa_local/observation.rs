@@ -316,6 +316,14 @@ pub(in crate::messaging) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                     }));
                 }
             }
+            // Preserve direct user interactions while excluding PA's own
+            // activity from the partner ledger and rework reflection.
+            if local.pa_session_marker.as_deref() == Some(runtime.as_str())
+                || local.pa_main_session_id.as_deref() == Some(runtime.as_str())
+            {
+                user_turns.remove(&event.session_id);
+                continue;
+            }
             if let Some(detail) = detail {
                 let tokens = effective_tokens(&detail);
                 let user_input = user_turns.remove(&event.session_id);

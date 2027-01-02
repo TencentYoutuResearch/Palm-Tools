@@ -30,7 +30,7 @@ impl Turns {
                         let decision_notice = event.payload["text"].as_str().or(event.payload["content"].as_str())
                             .and_then(crate::session_relay::incoming)
                             .and_then(|relay| relay["message_id"].as_str().and_then(|id| hub.store.get(id).ok().flatten()))
-                            .is_some_and(|message| message.source.node_id == hub.node_id()
+                            .is_some_and(|message| hub.is_local_node(Some(&message.source.node_id))
                                 && message.source.session_id == "kode:notice:pa-decision");
                         if decision_notice {
                             self.0.insert(id, (String::new(), String::new()));
