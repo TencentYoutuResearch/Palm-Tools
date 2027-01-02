@@ -554,14 +554,14 @@ test('headless Chrome Emulation.setEmulatedMedia disables blur/translucent glass
     const blurGlassIds = [
       'preview-glass', 'goal-panel', 'bot-topbar',
       'mem-batch-bar', 'bot-badge', 'pending-badge', 'settings-mask',
-      'pa-queue-dock', 'setup-window', 'island-hud', 'chat-stat-panel',
+      'pa-queue-dock', 'setup-window', 'chat-stat-panel',
     ]
-    const l2ZeroBlurIds = ['subagents-panel', 'subagents-pill', 'subagents-head', 'pa-section', 'inbox-top', 'pa-composer']
+    const l2ZeroBlurIds = ['subagents-panel', 'subagents-pill', 'subagents-head', 'pa-section', 'inbox-top', 'pa-composer', 'token-notch', 'token-panel', 'island-hud']
     const opaqueGlassIds = [
       'menu-surface', 'preview-glass', 'subagents-panel', 'subagents-pill', 'subagents-head', 'goal-panel', 'bot-topbar',
       'bot-topbar-banner', 'mem-batch-bar', 'bot-badge', 'pending-badge', 'bot-pin',
       'pa-section', 'pa-composer', 'pa-queue-dock', 'inbox-top', 'setup-window',
-      'setup-footer', 'token-info-btn', 'island-hud', 'chat-stat-panel',
+      'setup-footer', 'token-notch', 'token-panel', 'token-info-btn', 'island-hud', 'chat-stat-panel',
     ]
 
     // 1. Baseline (no-preference): normal blur is active (on ::before/.material for menu-surface so host is not a Backdrop Root),

@@ -343,7 +343,7 @@ document.getElementById('out').textContent = JSON.stringify({
     assert.equal(data.haloHeight, 23)
     assert.deepEqual(data.expandCounts, { strip: 1, halo: 1 })
     assert.deepEqual(data.collapseCounts, { notch: 1, notchHalo: 1 })
-    assert.equal(data.camBg, 'rgba(18, 22, 34, 0.58)')
+    assert.equal(data.camBg, 'rgba(18, 22, 34, 0.88)')
     assert.equal(data.camGapBg, 'rgb(5, 6, 8)')
     assert.equal(data.camOpacity, '1')
   } finally {

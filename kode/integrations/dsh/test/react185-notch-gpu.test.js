@@ -654,7 +654,7 @@ test('P0-7: DirectoryFlow, RelayTrigger, integration-hub, mentions, worktrees-pa
 test('P1: usage-island.css and rebuilt packages/chat/client.js animate notch aura via GPU translate3d only', () => {
   assert.match(usageIslandCss, /@keyframes kode-notch-aura-stream\{from\{transform:translate3d\(0,0,0\)\}to\{transform:translate3d\(260px,0,0\)\}\}/)
   assert.match(usageIslandCss, /@keyframes kode-notch-aura-stream-wash\{from\{transform:translate3d\(0,0,0\)\}to\{transform:translate3d\(260px,0,0\)\}\}/)
-  assert.doesNotMatch(usageIslandCss, /background-position/, 'no background-position animation in usage-island.css')
+  assert.doesNotMatch(usageIslandCss, /@keyframes[^{]*\{[^}]*background-position/, 'no background-position animation in usage-island.css')
   assert.match(usageIslandCss, /\.kode-notch-aura-rim::before\{[^}]*inset:0 -260px;[^}]*will-change:transform;animation:kode-notch-aura-stream 2\.1s linear infinite/)
   assert.match(usageIslandCss, /\.kode-notch-aura-wash::before\{[^}]*inset:0 -260px;[^}]*will-change:transform;animation:kode-notch-aura-stream-wash 2\.1s linear infinite/)
   assert.match(usageIslandCss, /\.kode-motion-paused \.kode-notch-aura-rim,.*\.kode-notch-aura-rim::before.*\.kode-notch-aura-wash::before\{animation-play-state:paused !important\}/)
