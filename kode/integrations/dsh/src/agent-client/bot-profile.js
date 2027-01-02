@@ -2477,7 +2477,13 @@
       h(SelectField, { label: '模型（可选）', showLabel, value: loading ? '' : model ?? '', options, disabled: disabled || loading, onChange }),
       loading && h(LoadingStatus, { label: '正在读取此 Agent 的模型' }),
       profileId && data && !failure && !models.length && h('span', { className: 'kode-config-note' }, '此 Agent 未提供可选模型'),
-      failure && h('div', null, h(Failure, { text: failure }), h(Button, { type: 'button', variant: 'outline', onClick: () => void store.load(true) }, '重新读取模型')))
+      failure && (typeof KodeInlineAlert === 'function'
+        ? h(KodeInlineAlert, {
+          tone: 'error',
+          text: failure,
+          action: h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => void store.load(true) }, '重新读取模型'),
+        })
+        : h('div', null, h(Failure, { text: failure }), h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => void store.load(true) }, '重新读取模型'))))
   }
   // Fields the dsh view adds to a bot; the roster stores the rest.
   // (`tone` and `tone_note` are forwarded on upsert and stripped by the server before Rust.)
@@ -2554,7 +2560,9 @@
       h('div', { className: 'kode-bot-workspaces-header' },
         h('div', { className: 'kode-bot-workspaces-title' },
           h('strong', null, label),
-          h('span', { className: 'kode-bot-workspaces-count', role: 'status' }, kodeT('已选 {n}/{limit}', { n: selected.length, limit }))),
+          typeof KodeTag === 'function'
+            ? h(KodeTag, { tone: atLimit ? 'warning' : 'neutral', size: 'xs', mono: true, role: 'status', className: 'kode-bot-workspaces-count' }, kodeT('已选 {n}/{limit}', { n: selected.length, limit }))
+            : h('span', { className: 'kode-bot-workspaces-count', role: 'status' }, kodeT('已选 {n}/{limit}', { n: selected.length, limit }))),
         h('div', { className: 'kode-bot-workspaces-actions', ref: pathActions },
           h(Button, { type: 'button', size: 'sm', variant: 'ghost', className: 'kode-bot-workspaces-path-toggle',
             disabled: disabled || checking || atLimit, 'aria-expanded': manualOpen,
@@ -2563,12 +2571,36 @@
           canPick && h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: disabled || checking || atLimit,
             onClick: () => { setNotice(''); setPicking(true) } }, h(IconFolderCloseRegular, { size: 14, 'aria-hidden': true }), kodeT('添加文件夹')))),
       h('div', { className: 'kode-bot-workspaces-toolbar' },
-        h('input', { type: 'search', value: query, placeholder: searchLabel, 'aria-label': searchLabel,
-          onChange: event => setQuery(event.target.value) }),
-        h('select', { value: sort, 'aria-label': kodeT('工作区排序'), onChange: event => setSort(event.target.value) },
-          h('option', { value: 'name' }, kodeT('按名称')),
-          h('option', { value: 'activity' }, kodeT('最近活跃'))),
-        query && h('button', { type: 'button', className: 'kode-bot-workspaces-clear', onClick: () => setQuery('') }, kodeT('清除'))),
+        typeof KodeSearchInput === 'function'
+          ? h(KodeSearchInput, {
+            size: 'sm',
+            value: query,
+            placeholder: searchLabel,
+            label: searchLabel,
+            disabled,
+            onChange: setQuery,
+          })
+          : h('input', { type: 'search', value: query, placeholder: searchLabel, 'aria-label': searchLabel,
+            onChange: event => setQuery(event.target.value) }),
+        typeof KodeSelect === 'function'
+          ? h(KodeSelect, {
+            label: kodeT('工作区排序'),
+            showLabel: false,
+            variant: 'pill',
+            size: 'sm',
+            align: 'end',
+            value: sort,
+            disabled,
+            options: [
+              { value: 'name', label: kodeT('按名称') },
+              { value: 'activity', label: kodeT('最近活跃') },
+            ],
+            onChange: setSort,
+          })
+          : h('select', { value: sort, 'aria-label': kodeT('工作区排序'), onChange: event => setSort(event.target.value) },
+            h('option', { value: 'name' }, kodeT('按名称')),
+            h('option', { value: 'activity' }, kodeT('最近活跃'))),
+        typeof KodeSearchInput !== 'function' && query && h('button', { type: 'button', className: 'kode-bot-workspaces-clear', onClick: () => setQuery('') }, kodeT('清除'))),
       ...(manualOpen ? [h('div', { className: 'kode-bot-workspaces-path' },
         h('input', { type: 'text', value: pathInput, disabled: checking, autoFocus: true, autoComplete: 'off',
           placeholder: '~/…', 'aria-label': kodeT('手动输入路径'),
@@ -2585,8 +2617,10 @@
           } }),
         h(Button, { type: 'button', size: 'sm', variant: 'primary', disabled: disabled || checking || atLimit,
           'aria-label': kodeT('添加路径'), onClick: () => addPath(pathInput) }, kodeT('添加')),
-        h(Button, { type: 'button', size: 'sm', variant: 'ghost', title: kodeT('关闭'), 'aria-label': kodeT('关闭'),
-          onClick: closeManual }, h(IconCloseOutlineRegular, { size: 14, 'aria-hidden': true })))] : []),
+        typeof KodeIconButton === 'function'
+          ? h(KodeIconButton, { icon: IconCloseOutlineRegular, label: kodeT('关闭'), size: 'xs', onClick: closeManual })
+          : h(Button, { type: 'button', size: 'sm', variant: 'ghost', title: kodeT('关闭'), 'aria-label': kodeT('关闭'),
+            onClick: closeManual }, h(IconCloseOutlineRegular, { size: 14, 'aria-hidden': true })))] : []),
       h('div', { className: 'kode-bot-workspaces-list' },
         options.length ? [true, false].map(associated => {
           const group = options.filter(row => selected.includes(row.path) === associated)
@@ -2608,11 +2642,17 @@
                   h('span', { className: 'kode-bot-workspace-icon', 'aria-hidden': true }, h(IconFolderCloseRegular, { size: 16 })),
                   h('span', { className: 'kode-bot-workspace-text' },
                     h('strong', null, name), h('span', { title: path }, shortPath),
-                    missing.includes(path) && h('span', { className: 'kode-bot-workspace-missing' }, kodeT('目录不存在'))))
+                    missing.includes(path) && (typeof KodeTag === 'function'
+                      ? h(KodeTag, { tone: 'warning', size: 'xs', className: 'kode-bot-workspace-missing' }, kodeT('目录不存在'))
+                      : h('span', { className: 'kode-bot-workspace-missing' }, kodeT('目录不存在')))))
             }))
-        }) : h('p', { className: 'kode-bot-workspaces-note', role: 'status' },
-          entries.size ? kodeT('没有匹配的工作区') : kodeT('没有可关联的工作区'))),
-      (notice || atLimit) && h('p', { className: 'kode-bot-workspaces-note', role: 'status' }, notice || limitMessage),
+        }) : (typeof KodeEmptyState === 'function'
+          ? h(KodeEmptyState, { compact: true, role: 'status', className: 'kode-bot-workspaces-note', description: entries.size ? kodeT('没有匹配的工作区') : kodeT('没有可关联的工作区') })
+          : h('p', { className: 'kode-bot-workspaces-note', role: 'status' },
+            entries.size ? kodeT('没有匹配的工作区') : kodeT('没有可关联的工作区')))),
+      (notice || atLimit) && (typeof KodeInlineAlert === 'function'
+        ? h(KodeInlineAlert, { tone: notice ? 'warning' : 'info', role: 'status', text: notice || limitMessage, className: 'kode-bot-workspaces-note' })
+        : h('p', { className: 'kode-bot-workspaces-note', role: 'status' }, notice || limitMessage)),
       canPick && h(DirectoryFlow, { slots: directorySlots, renderFactorySlot, open: picking && !disabled,
         busy: checking, onPicked: path => { setPicking(false); return addPath(path) },
         onCancel: () => setPicking(false), onError: message => { setPicking(false); setNotice(message) } }))
@@ -2712,7 +2752,11 @@
         },
           h('strong', null, item.label),
           !compact && h('span', { className: 'kode-secondary' }, item.summary)))),
-      active.example && h('p', { className: 'kode-tone-example' }, h('span', { className: 'kode-tone-example-tag' }, '说话示例'), active.example),
+      active.example && h('p', { className: 'kode-tone-example' },
+        typeof KodeTag === 'function'
+          ? h(KodeTag, { tone: 'kind', size: 'xs', className: 'kode-tone-example-tag' }, '说话示例')
+          : h('span', { className: 'kode-tone-example-tag' }, '说话示例'),
+        active.example),
       h('label', { className: 'kode-field' },
         h('span', null, active.id === 'custom' ? '自定义口吻说明（必填更贴合）' : '口吻补充 / 称呼习惯（可选）'),
         h('input', {
@@ -2790,9 +2834,19 @@
         source === 'local' && h('span', { className: 'kode-skill-stats', title: row.path }, row.path)),
       source === 'installed'
         ? (confirmRemove === row.slug
-          ? h('span', { className: 'kode-inline-confirm', role: 'group', 'aria-label': kodeT('从「{name}」移除技能「{skill}」？', { name: bot.name, skill: row.name }) },
+          ? (typeof KodeInlineConfirm === 'function'
+            ? h(KodeInlineConfirm, {
+              compact: true,
+              danger: true,
+              busy: Boolean(working),
+              label: kodeT('从「{name}」移除技能「{skill}」？', { name: bot.name, skill: row.name }),
+              confirmText: working === row.slug ? '移除中…' : '确认移除',
+              onCancel: () => setConfirmRemove(''),
+              onConfirm: () => { setConfirmRemove(''); void act(row.slug, { action: 'skill_remove' }) },
+            })
+            : h('span', { className: 'kode-inline-confirm', role: 'group', 'aria-label': kodeT('从「{name}」移除技能「{skill}」？', { name: bot.name, skill: row.name }) },
               h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(working), onClick: () => setConfirmRemove('') }, '取消'),
-              h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: Boolean(working), onClick: () => { setConfirmRemove(''); void act(row.slug, { action: 'skill_remove' }) } }, working === row.slug ? '移除中…' : '确认移除'))
+              h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: Boolean(working), onClick: () => { setConfirmRemove(''); void act(row.slug, { action: 'skill_remove' }) } }, working === row.slug ? '移除中…' : '确认移除')))
           : h(Button, { size: 'sm', variant: 'ghost', disabled: Boolean(working), onClick: () => setConfirmRemove(row.slug) }, working === row.slug ? '移除中…' : '移除'))
         : h(Button, {
             size: 'sm',
@@ -2804,31 +2858,64 @@
     }
     const tabs = [['installed', kodeT('已安装 {n}', { n: installed.size })], ['skillhub', 'SkillHub'], ['local', '这台电脑']]
     return h('div', { className: 'kode-bot-skills' },
-      h('div', { className: 'kode-segmented', role: 'tablist' }, ...tabs.map(([id, label]) => h('button', { key: id, type: 'button', role: 'tab', 'aria-selected': tab === id, onClick: () => setTab(id) }, label))),
+      typeof KodeSegmentedChoice === 'function'
+        ? h(KodeSegmentedChoice, {
+          id: `kode-bot-skills-tab-${bot.id || 'default'}`,
+          label: '技能',
+          size: 'sm',
+          className: 'kode-bot-skills-segmented',
+          value: tab,
+          options: tabs.map(([value, label]) => ({ value, label })),
+          onChange: setTab,
+        })
+        : h('div', { className: 'kode-segmented', role: 'tablist' }, ...tabs.map(([id, label]) => h('button', { key: id, type: 'button', role: 'tab', 'aria-selected': tab === id, onClick: () => setTab(id) }, label))),
       bot.default_cwd && bot.default_cwd.replace(/\/+$/, '') !== (bot.home ?? '').replace(/\/+$/, '') && h('p', { className: 'kode-config-note' }, kodeT('这个伙伴默认在 {cwd} 工作。技能只装在伙伴自己的空间（{home}），在那里开的会话才会加载。', { cwd: bot.default_cwd, home: bot.home ?? kodeT('伙伴文件夹') })),
       tab === 'installed' && (bot.skills?.length
         ? h('ul', { className: 'kode-skill-list' }, ...bot.skills.map(row => card(row, 'installed')))
-        : h('p', { className: 'kode-secondary' }, '还没有技能。到 SkillHub 或这台电脑里挑几个吧。')),
+        : (typeof KodeEmptyState === 'function'
+          ? h(KodeEmptyState, { compact: true, description: '还没有技能。到 SkillHub 或这台电脑里挑几个吧。' })
+          : h('p', { className: 'kode-secondary' }, '还没有技能。到 SkillHub 或这台电脑里挑几个吧。'))),
       tab === 'skillhub' && h(React.Fragment, null,
         h('form', { className: 'kode-skill-search', onSubmit: search },
-          h(IconSearchOutlineRegular, { size: 16 }),
-          h('input', { 'aria-label': '搜索 SkillHub', placeholder: '搜索技能，例如：代码审查、周报、调研', value: query, onChange: event => setQuery(event.target.value) }),
+          typeof KodeSearchInput === 'function'
+            ? h(KodeSearchInput, { size: 'sm', label: '搜索 SkillHub', placeholder: '搜索技能，例如：代码审查、周报、调研', value: query, onChange: setQuery })
+            : h(React.Fragment, null,
+              h(IconSearchOutlineRegular, { size: 16 }),
+              h('input', { 'aria-label': '搜索 SkillHub', placeholder: '搜索技能，例如：代码审查、周报、调研', value: query, onChange: event => setQuery(event.target.value) })),
           h(Button, { type: 'submit', size: 'sm', variant: 'outline' }, '搜索')),
         !categories.length && !error && h('div', { className: 'kode-bot-banner-picker kode-skill-categories kode-skeleton', 'aria-hidden': true },
           ...['热门', '开发', '办公', '写作'].map(label => h('span', { key: label, className: 'kode-banner-chip' }, h(SkeletonBar, { width: label.length + 'em' })))),
-        categories.length > 0 && h('div', { className: 'kode-bot-banner-picker kode-skill-categories' },
-          h('button', { type: 'button', className: 'kode-banner-chip', 'aria-pressed': !category, onClick: () => browse('') }, '热门'),
-          ...categories.map(row => h('button', { key: row.key, type: 'button', className: 'kode-banner-chip', 'aria-pressed': category === row.key, onClick: () => browse(row.key) }, row.name))),
+        categories.length > 0 && (typeof KodeFilterChips === 'function'
+          ? h(KodeFilterChips, {
+            label: 'SkillHub',
+            className: 'kode-skill-categories',
+            value: category,
+            options: [{ id: '', label: '热门' }, ...categories.map(row => ({ id: row.key, label: row.name }))],
+            onChange: browse,
+          })
+          : h('div', { className: 'kode-bot-banner-picker kode-skill-categories' },
+            h('button', { type: 'button', className: 'kode-banner-chip', 'aria-pressed': !category, onClick: () => browse('') }, '热门'),
+            ...categories.map(row => h('button', { key: row.key, type: 'button', className: 'kode-banner-chip', 'aria-pressed': category === row.key, onClick: () => browse(row.key) }, row.name)))),
         !results && !error && skillSkeleton('正在读取 SkillHub'),
         results && h('div', { className: 'kode-skill-results', 'aria-busy': searching || undefined },
           searching && h(LoadingStatus, { label: '正在更新技能列表' }),
-          results.skills.length ? h('ul', { className: 'kode-skill-list' }, ...results.skills.map(row => card(row, 'skillhub'))) : h('p', { className: 'kode-secondary' }, '没有找到相关技能，换个关键词试试。')),
+          results.skills.length
+            ? h('ul', { className: 'kode-skill-list' }, ...results.skills.map(row => card(row, 'skillhub')))
+            : (typeof KodeEmptyState === 'function'
+              ? h(KodeEmptyState, { compact: true, description: '没有找到相关技能，换个关键词试试。' })
+              : h('p', { className: 'kode-secondary' }, '没有找到相关技能，换个关键词试试。'))),
         h('p', { className: 'kode-config-note' }, '技能来自 SkillHub（lightmake.site），由第三方发布；安装前可在 SkillHub 查看说明。')),
       tab === 'local' && (local
-        ? local.length ? h('ul', { className: 'kode-skill-list' }, ...local.map(row => card(row, 'local'))) : h('p', { className: 'kode-secondary' }, '这台电脑的 ~/.claude、~/.agents、~/.codex 等 skills 目录里没有找到技能。')
+        ? local.length
+          ? h('ul', { className: 'kode-skill-list' }, ...local.map(row => card(row, 'local')))
+          : (typeof KodeEmptyState === 'function'
+            ? h(KodeEmptyState, { compact: true, description: '这台电脑的 ~/.claude、~/.agents、~/.codex 等 skills 目录里没有找到技能。' })
+            : h('p', { className: 'kode-secondary' }, '这台电脑的 ~/.claude、~/.agents、~/.codex 等 skills 目录里没有找到技能。'))
         : !error && skillSkeleton('正在读取这台电脑的技能')),
-      notice && h('p', { className: 'kode-config-note', role: 'status' }, notice),
-      h(Failure, { text: error }))
+      notice && (typeof KodeInlineAlert === 'function'
+        ? h(KodeInlineAlert, { tone: 'info', text: notice })
+        : h('p', { className: 'kode-config-note', role: 'status' }, notice)),
+      typeof KodeInlineAlert === 'function' ? h(KodeInlineAlert, { tone: 'error', text: error }) : h(Failure, { text: error }))
   }
   const TASK_COLUMNS = [['needs_user', '待你处理'], ['in_progress', '进行中'], ['waiting', '等待中'], ['planned', '计划中'], ['done', '最近完成']]
   const TASK_STATUS_OPTIONS = [{ value: 'planned', label: '计划中' }, { value: 'in_progress', label: '进行中' }, { value: 'waiting', label: '等待中' }, { value: 'needs_user', label: '待你处理' }, { value: 'done', label: '已完成' }, { value: 'cancelled', label: '取消' }]
@@ -3084,10 +3171,25 @@
             : mode !== 'off' && still ? h('img', { src: still, alt: '', 'aria-hidden': true })
               : h('span', null, mode === 'off' ? '背景显示已关闭' : '此头像暂无配套背景')),
         h('div', { className: 'kode-background-controls' },
-          h('div', { className: 'kode-background-mode', role: 'group', 'aria-label': '背景显示模式' },
-            ...[['off', '关闭'], ['still', '静态'], ['motion', '动态']].map(([id, label]) =>
-              h('button', { key: id, type: 'button', 'aria-pressed': mode === id, disabled: working || (id === 'motion' && !video), onClick: () => setDisplay(id) }, label))),
-          selected && h(Button, { type: 'button', variant: 'outline', disabled: working, onClick: () => picker.current?.click(), title: 'H.264 MP4，最大 100 MB' }, video ? '替换视频' : '导入视频'),
+          typeof KodeSegmentedChoice === 'function'
+            ? h(KodeSegmentedChoice, {
+              id: `kode-bot-bg-mode-${bot?.id || 'inline'}`,
+              label: '背景显示模式',
+              size: 'sm',
+              className: 'kode-background-mode-seg',
+              value: mode,
+              disabled: working,
+              options: [
+                { value: 'off', label: '关闭' },
+                { value: 'still', label: '静态' },
+                { value: 'motion', label: '动态', disabled: !video },
+              ],
+              onChange: setDisplay,
+            })
+            : h('div', { className: 'kode-background-mode', role: 'group', 'aria-label': '背景显示模式' },
+              ...[['off', '关闭'], ['still', '静态'], ['motion', '动态']].map(([id, label]) =>
+                h('button', { key: id, type: 'button', 'aria-pressed': mode === id, disabled: working || (id === 'motion' && !video), onClick: () => setDisplay(id) }, label))),
+          selected && h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: working, onClick: () => picker.current?.click(), title: 'H.264 MP4，最大 100 MB' }, video ? '替换视频' : '导入视频'),
           h('input', { ref: picker, type: 'file', hidden: true, accept: 'video/mp4,.mp4', onChange: importVideo })),
         typeof ReadingMaskControl === 'function' && h(ReadingMaskControl, { backgroundMode: mode, disabled: working, compact: true }),
         h('div', { className: 'kode-avatar-grid kode-bot-avatar-grid', 'aria-label': '伙伴头像与配套背景' },
@@ -3109,12 +3211,16 @@
             h(AgentAvatar, { profile: { ...profile, avatar }, host: 'local', size: 36, preview: Boolean(selectedAvatarId === avatar.id || hoveredAvatarId === avatar.id || focusedAvatarId === avatar.id) }), h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name)))),
           ...(!library.loaded ? [0, 1, 2].map(index => h('span', { className: 'kode-avatar-choice kode-skeleton', key: 'pending-' + index, 'aria-hidden': true }, h('span', { className: 'kode-skeleton-avatar', 'data-size': '36' }), h('span', { className: 'kode-avatar-caption' }, h(SkeletonBar, { width: '3em' })))) : [])),
         h('div', { className: 'kode-avatar-actions' },
-          h(Button, { variant: 'outline', disabled: working, onClick: () => generate(false) }, h(IconPlusOutlineRegular, { size: 16 }), '创建头像与背景'),
-          selected && h(Button, { variant: 'ghost', disabled: working, onClick: () => generate(true) }, '生成背景'),
-          h(Button, { variant: 'ghost', disabled: working, onClick: () => void loadAvatars(true) }, '刷新')),
+          h(Button, { size: 'sm', variant: 'outline', disabled: working, onClick: () => generate(false) }, h(IconPlusOutlineRegular, { size: 14, 'aria-hidden': true }), '创建头像与背景'),
+          selected && h(Button, { size: 'sm', variant: 'ghost', disabled: working, onClick: () => generate(true) }, '生成背景'),
+          h(Button, { size: 'sm', variant: 'ghost', disabled: working, onClick: () => void loadAvatars(true) }, '刷新')),
         !library.loaded && h(LoadingStatus, { label: '正在读取头像' }),
-        library.loaded && !library.avatars.length && h('span', { className: 'kode-config-note' }, '还没有自定义头像。可以在 Kode 设置 → 个性化 里创建头像、动画和背景，回来就能选。'),
-        h(Failure, { text: error || library.error })))
+        library.loaded && !library.avatars.length && (typeof KodeEmptyState === 'function'
+          ? h(KodeEmptyState, { compact: true, description: '还没有自定义头像。可以在 Kode 设置 → 个性化 里创建头像、动画和背景，回来就能选。' })
+          : h('span', { className: 'kode-config-note' }, '还没有自定义头像。可以在 Kode 设置 → 个性化 里创建头像、动画和背景，回来就能选。')),
+        typeof KodeInlineAlert === 'function'
+          ? h(KodeInlineAlert, { tone: 'error', text: error || library.error })
+          : h(Failure, { text: error || library.error })))
   }
   /** 资料卡横幅: only the right-hand profile card and the hover nameplate. */
   function BotBannerCard({ draft, busy, onChange }) {
@@ -3169,14 +3275,17 @@
     update: 'info',
     bot: 'info',
   }
-  function BotWorkbenchTag({ tone = 'kind', className, title, children, ...props }) {
+  function BotWorkbenchTag({ tone = 'kind', size = 'sm', mono, className, title, children, ...props }) {
+    const tagClass = className ? `kode-bot-wb-tag ${className}` : 'kode-bot-wb-tag'
+    if (typeof KodeTag === 'function') {
+      return h(KodeTag, { tone, size, mono, title, className: tagClass, ...props }, children)
+    }
     if (typeof Tag === 'function') {
       const mapped = BOT_WB_TAG_TONES[tone] ?? 'outline'
-      const tagClass = className ? `kode-bot-wb-tag ${className}` : 'kode-bot-wb-tag'
       const el = h(Tag, { tone: mapped, className: tagClass }, children)
       return title ? h('span', { className: 'kode-bot-wb-tag-wrap', title, ...props }, el) : el
     }
-    return h(SettingsTag, { tone, className, title, ...props }, children)
+    return h(SettingsTag, { tone, className: tagClass, title, ...props }, children)
   }
   const encodeBotSegVal = value => (value === null ? 'null' : value === true ? 'true' : value === false ? 'false' : `s-${String(value).replace(/[^a-zA-Z0-9_-]/g, '_')}`)
   const decodeBotSegVal = (raw, options) => options.find(option => encodeBotSegVal(option.value) === raw)?.value
@@ -3186,7 +3295,11 @@
     for (let i = 0; i < raw.length; i += 1) hash = ((hash * 31) + raw.charCodeAt(i)) >>> 0
     return `kode-bot-seg-${hash.toString(36)}`
   }
-  function BotSegmentedChoice({ id, label, options, value, disabled, onChange }) {
+  function BotSegmentedChoice({ id, label, options, value, size = 'md', disabled, className, onChange }) {
+    const segClass = className ? `kode-bot-wb-segmented ${className}` : 'kode-bot-wb-segmented'
+    if (typeof KodeSegmentedChoice === 'function') {
+      return h(KodeSegmentedChoice, { id, label, options, value, size, disabled, className: segClass, onChange })
+    }
     if (typeof SegmentedControl === 'function') {
       const segId = id || botSegIdSlug(label)
       const activeValue = encodeBotSegVal(value)
@@ -3196,7 +3309,7 @@
           id: segId,
           label,
           disabled,
-          className: 'kode-bot-wb-segmented',
+          className: segClass,
           value: activeValue,
           options: options.map(option => ({ value: encodeBotSegVal(option.value), label: option.label, disabled: option.disabled, title: option.title })),
           onChange: next => {
@@ -3320,11 +3433,19 @@
             ? '跟随全局设置（当前全局为仅显式触发，不会自动注入委派规则；可切为「独立开启」强制启用）。'
             : '跟随全局会话通信设置，使用该伙伴的职责与触发规则。'
     return h(React.Fragment, null,
-      inherited && h('div', { className: 'kode-bot-sync-notice kode-bot-delegation-inherit', role: 'status' },
-        h('div', { className: 'kode-bot-delegation-inherit-copy' },
-          h('strong', null, '当前继承全局最新委派职责'),
-          h('span', { className: 'kode-secondary' }, '该伙伴尚未保存独立委派配置，下方预填展示当前生效的全局最新职责。修改任意项或点击右侧按钮即可生成伙伴独立配置。')),
-        h(Button, { size: 'sm', variant: 'primary', disabled: busy || syncing, onClick: () => void syncFromGlobal() }, syncing ? '同步中…' : '从全局最新职责同步')),
+      inherited && (typeof KodeBanner === 'function'
+        ? h(KodeBanner, {
+          tone: 'info',
+          className: 'kode-bot-sync-notice kode-bot-delegation-inherit',
+          title: '当前继承全局最新委派职责',
+          description: '该伙伴尚未保存独立委派配置，下方预填展示当前生效的全局最新职责。修改任意项或点击右侧按钮即可生成伙伴独立配置。',
+          action: h(Button, { size: 'sm', variant: 'primary', disabled: busy || syncing, onClick: () => void syncFromGlobal() }, syncing ? '同步中…' : '从全局最新职责同步'),
+        })
+        : h('div', { className: 'kode-bot-sync-notice kode-bot-delegation-inherit', role: 'status' },
+          h('div', { className: 'kode-bot-delegation-inherit-copy' },
+            h('strong', null, '当前继承全局最新委派职责'),
+            h('span', { className: 'kode-secondary' }, '该伙伴尚未保存独立委派配置，下方预填展示当前生效的全局最新职责。修改任意项或点击右侧按钮即可生成伙伴独立配置。')),
+          h(Button, { size: 'sm', variant: 'primary', disabled: busy || syncing, onClick: () => void syncFromGlobal() }, syncing ? '同步中…' : '从全局最新职责同步'))),
       h('div', { className: 'kode-settings-group' },
         h('div', { className: 'kode-settings-group-head' },
           h('h3', { className: 'kode-settings-group-title' }, '委派策略与触发规则')),
@@ -3349,7 +3470,7 @@
                 size: 'sm', variant: 'ghost', disabled: busy || syncing,
                 onClick: () => updateDelegation({ triggerPrompt: null }),
               }, '恢复继承全局')),
-            h('textarea', {
+            h(typeof KodeTextarea === 'function' ? KodeTextarea : 'textarea', {
               className: 'kode-bot-textarea',
               rows: 4,
               'aria-label': '触发规则提示词',
@@ -3369,8 +3490,12 @@
           h('div', { className: 'kode-settings-group-head-action' },
             h(Button, { size: 'sm', variant: 'outline', disabled: busy || syncing, onClick: () => void syncFromGlobal() }, syncing ? '同步中…' : '从全局最新职责同步'))),
         currentEnabled === false && h('p', { className: 'kode-config-note' }, '当前已停用该伙伴委派；下方职责会保留，重新启用后立即生效。'),
-        syncNotice && h('p', { className: 'kode-config-note', role: 'status' }, syncNotice),
-        h(Failure, { text: syncError || globalState.error }),
+        syncNotice && (typeof KodeInlineAlert === 'function'
+          ? h(KodeInlineAlert, { tone: 'success', text: syncNotice })
+          : h('p', { className: 'kode-config-note', role: 'status' }, syncNotice)),
+        typeof KodeInlineAlert === 'function'
+          ? h(KodeInlineAlert, { tone: 'error', text: syncError || globalState.error })
+          : h(Failure, { text: syncError || globalState.error }),
         inherited && globalState.loading
           ? h(SkeletonRows, { label: '正在读取全局委派职责', rows: 2 })
           : typeof DelegationRolesEditorList === 'function' && h(DelegationRolesEditorList, {
@@ -3461,7 +3586,9 @@
                   'data-low': energyRatio < 0.25 ? 'true' : undefined,
                 }, h('span', { style: { width: `${Math.round(energyRatio * 100)}%` } })),
                 h('strong', { className: 'kode-memory-energy-val' }, `${energyValue.toFixed(1)} / ${energyMax.toFixed(0)}`)))),
-          h(Failure, { text: factsState.error || memorySummary?.error }))),
+          typeof KodeInlineAlert === 'function'
+            ? h(KodeInlineAlert, { tone: 'error', text: factsState.error || memorySummary?.error })
+            : h(Failure, { text: factsState.error || memorySummary?.error }))),
       h('div', { className: 'kode-settings-group' },
         h('div', { className: 'kode-settings-group-head' },
           h('h3', { className: 'kode-settings-group-title' }, '伙伴记忆策略')),
@@ -3724,7 +3851,7 @@
       h('div', { className: 'kode-settings-group kode-bot-cap-overview-group' },
         h('div', { className: 'kode-settings-group-head' },
           h('div', { className: 'kode-settings-group-head-main' },
-            h('h3', { className: 'kode-settings-group-title' }, '本伙伴能力概览', h('span', { className: 'kode-hub-mono-pill is-muted' }, `bot:${bot.id}`)),
+            h('h3', { className: 'kode-settings-group-title' }, '本伙伴能力概览', h(BotWorkbenchTag, { tone: 'kind', size: 'xs', mono: true, className: 'kode-hub-mono-pill is-muted' }, `bot:${bot.id}`)),
             h('p', { className: 'kode-config-note kode-settings-group-note' },
               `仅对「${bot.name}」生效；普通工作区只加载全局能力，不加载伙伴专属插件。`)),
           typeof openHubPage === 'function' && h('div', { className: 'kode-settings-group-head-action' },
@@ -3744,13 +3871,22 @@
               h('span', { className: 'kode-config-note' }, `MCP 授权（${agentLabel}）`),
               h('strong', { className: 'kode-bot-memory-stat-val kode-bot-cap-mcp-val' },
                 !hubData ? '—' : mcpNeedsAuthCount > 0 ? `${mcpNeedsAuthCount} 项待授权` : mcpCount > 0 ? `${mcpCount} 项关联` : '全部已就绪'))),
-          h(Failure, { text: error || hubSnap?.error }))),
+          typeof KodeInlineAlert === 'function'
+            ? h(KodeInlineAlert, { tone: 'error', text: error || hubSnap?.error })
+            : h(Failure, { text: error || hubSnap?.error }))),
 
-      hubData && !botScopedPlugins && h('div', { className: 'kode-inline-alert kode-inline-alert-warn kode-hub-legacy-banner', role: 'status' },
-        h('span', { className: 'kode-inline-alert-copy' },
-          h(IconWarningOutlineRegular, { size: 14, className: 'kode-inline-alert-icon', 'aria-hidden': true }),
-          h('span', null, '当前 Kode 服务版本较旧，暂不支持分伙伴安装插件；更新 Kode 服务后即可为本伙伴独立启停专属插件。')),
-        h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: updateService }, '更新 Kode 服务')),
+      hubData && !botScopedPlugins && (typeof KodeBanner === 'function'
+        ? h(KodeBanner, {
+          tone: 'warning',
+          className: 'kode-hub-legacy-banner',
+          description: '当前 Kode 服务版本较旧，暂不支持分伙伴安装插件；更新 Kode 服务后即可为本伙伴独立启停专属插件。',
+          action: h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: updateService }, '更新 Kode 服务'),
+        })
+        : h('div', { className: 'kode-inline-alert kode-inline-alert-warn kode-hub-legacy-banner', role: 'status' },
+          h('span', { className: 'kode-inline-alert-copy' },
+            h(IconWarningOutlineRegular, { size: 14, className: 'kode-inline-alert-icon', 'aria-hidden': true }),
+            h('span', null, '当前 Kode 服务版本较旧，暂不支持分伙伴安装插件；更新 Kode 服务后即可为本伙伴独立启停专属插件。')),
+          h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: updateService }, '更新 Kode 服务'))),
 
       needsReload && bot.main_session_id && typeof ActiveSessionReloadNotice === 'function' && h(ActiveSessionReloadNotice, {
         bots: [bot],
@@ -3760,7 +3896,9 @@
         onDismiss: () => setNeedsReload(false),
       }),
 
-      notice && h('p', { className: 'kode-config-note kode-saved', role: 'status' }, notice),
+      notice && (typeof KodeInlineAlert === 'function'
+        ? h(KodeInlineAlert, { tone: 'success', text: notice, className: 'kode-saved' })
+        : h('p', { className: 'kode-config-note kode-saved', role: 'status' }, notice)),
 
       h('div', { className: 'kode-settings-group' },
         h('div', { className: 'kode-settings-group-head' },
@@ -3786,10 +3924,16 @@
           !hubData && !hubSnap?.error
             ? h(SkeletonRows, { label: '正在读取插件列表', rows: 2, note: true, control: 'switch' })
             : eff.exclusive.length === 0 && eff.global.length === 0
-              ? h('div', { className: 'kode-integration-row' },
+              ? (typeof KodeEmptyState === 'function'
+                ? h(KodeEmptyState, {
+                  compact: true,
+                  title: '暂无已安装插件',
+                  description: '可前往「插件与技能中心」登记 Git 或本地插件来源并分配给本伙伴。',
+                })
+                : h('div', { className: 'kode-integration-row' },
                   h('span', { className: 'kode-bot-row-copy' },
                     h('strong', null, '暂无已安装插件'),
-                    h('span', { className: 'kode-config-note' }, '可前往「插件与技能中心」登记 Git 或本地插件来源并分配给本伙伴。')))
+                    h('span', { className: 'kode-config-note' }, '可前往「插件与技能中心」登记 Git 或本地插件来源并分配给本伙伴。'))))
               : h(React.Fragment, null,
                   ...eff.exclusive.map(entry => {
                     const others = entry.botIds.filter(id => id !== bot.id).map(botName)
@@ -3819,10 +3963,22 @@
                             Boolean(busyKey) || !botScopedPlugins,
                             () => toggleInherit(entry),
                           )),
-                        confirmingLast && h('div', { className: 'kode-inline-confirm kode-hub-inline-confirm', role: 'alert' },
-                          h('span', null, `「${bot.name}」是最后一个伙伴，移出后将停用「${entry.name}」，确认？`),
-                          h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: Boolean(busyKey), onClick: () => setConfirmLastId('') }, '取消'),
-                          h(Button, { type: 'button', size: 'sm', variant: 'primary', className: 'kode-delete', disabled: Boolean(busyKey), onClick: () => confirmDisableLast(entry) }, '确认停用')),
+                        confirmingLast && (typeof KodeInlineConfirm === 'function'
+                          ? h(KodeInlineConfirm, {
+                            compact: true,
+                            danger: true,
+                            busy: Boolean(busyKey),
+                            role: 'alert',
+                            className: 'kode-hub-inline-confirm',
+                            label: `「${bot.name}」是最后一个伙伴，移出后将停用「${entry.name}」，确认？`,
+                            confirmText: '确认停用',
+                            onCancel: () => setConfirmLastId(''),
+                            onConfirm: () => confirmDisableLast(entry),
+                          })
+                          : h('div', { className: 'kode-inline-confirm kode-hub-inline-confirm', role: 'alert' },
+                            h('span', null, `「${bot.name}」是最后一个伙伴，移出后将停用「${entry.name}」，确认？`),
+                            h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: Boolean(busyKey), onClick: () => setConfirmLastId('') }, '取消'),
+                            h(Button, { type: 'button', size: 'sm', variant: 'primary', className: 'kode-delete', disabled: Boolean(busyKey), onClick: () => confirmDisableLast(entry) }, '确认停用'))),
                         conflicts.length > 0 && typeof CapabilityConflictBanner === 'function' && h(CapabilityConflictBanner, {
                           conflicts,
                           bots: [bot],
@@ -3911,10 +4067,26 @@
     const settingsTabs = subjectAdapter ? [['board', kodeT('伙伴看板')], ...BOT_SETTINGS_TABS.filter(([id]) => id !== 'channels')] : BOT_SETTINGS_TABS
     const requestedTab = subjectAdapter && initialTab === 'board' ? 'board' : normalizeBotSettingsTab(initialTab)
     const [tab, setTab] = useState(requestedTab)
+    const tabRefs = useRef({})
     const [draft, setDraft] = useState(() => ({ ...bot })), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState(''), [confirmDelete, setConfirmDelete] = useState(false)
     const errorScope = useRef(0)
     const clearError = () => { errorScope.current += 1; setError('') }
     const selectTab = id => { setTab(id); clearError(); setNotice(''); setConfirmDelete(false) }
+    const handleTabKeyDown = event => {
+      if (!settingsTabs.length) return
+      const focusedId = event.target?.getAttribute?.('data-tab-id')
+      const currentIdx = Math.max(0, settingsTabs.findIndex(([id]) => id === (focusedId || tab)))
+      let nextIdx = -1
+      if (event.key === 'ArrowRight') nextIdx = (currentIdx + 1) % settingsTabs.length
+      else if (event.key === 'ArrowLeft') nextIdx = (currentIdx - 1 + settingsTabs.length) % settingsTabs.length
+      else if (event.key === 'Home') nextIdx = 0
+      else if (event.key === 'End') nextIdx = settingsTabs.length - 1
+      if (nextIdx < 0) return
+      event.preventDefault?.()
+      const nextId = settingsTabs[nextIdx][0]
+      selectTab(nextId)
+      tabRefs.current?.[nextId]?.focus?.()
+    }
     const closeSettings = () => { clearError(); onClose?.() }
     useEffect(() => { setDraft({ ...bot }); setConfirmDelete(false) }, [bot.id])
     useEffect(() => { selectTab(requestedTab) }, [bot.id, requestedTab, requestSeq])
@@ -4035,7 +4207,7 @@
           h('h3', { className: 'kode-settings-group-title' }, '角色职责说明')),
         h('p', { className: 'kode-config-note' }, '定义伙伴负责什么、按什么标准做事、何时向你请示；摘要会展示在资料卡「关于」区域。'),
         h('div', { className: 'kode-settings-card kode-settings-card-padded' },
-          h('textarea', { className: 'kode-bot-textarea', rows: 7, 'aria-label': '角色说明', value: draft.persona ?? '', disabled: busy, placeholder: '这个伙伴负责什么、按什么标准做事、什么时候问你', onChange: event => set({ persona: event.target.value }) }),
+          h(typeof KodeTextarea === 'function' ? KodeTextarea : 'textarea', { className: 'kode-bot-textarea', rows: 7, 'aria-label': '角色说明', value: draft.persona ?? '', disabled: busy, placeholder: '这个伙伴负责什么、按什么标准做事、什么时候问你', onChange: event => set({ persona: event.target.value }) }),
           h('div', { className: 'kode-bot-textarea-foot' },
             h('span', { className: 'kode-config-note' }, '修改保存后将自动写入伙伴人设提示词'),
             h('span', { className: 'kode-config-note' }, `${(draft.persona ?? '').length} / 16000`)))))
@@ -4071,20 +4243,42 @@
             }))),
         h(BotBannerCard, { draft, busy, onChange: next => set({ banner: next.banner }) }))
       : tab === 'runtime' ? h(React.Fragment, null,
-        mismatches.length > 0 && h('div', { className: 'kode-bot-sync-notice', role: 'status' },
-          h('strong', null, '主对话还没跟上这些设置'),
-          h('ul', null, ...mismatches.map(([key, label]) => h('li', { key }, label))),
-          bot.main_session_id
-            ? h(Button, { size: 'sm', variant: 'primary', disabled: busy, onClick: () => void syncMain() }, '一键同步到主对话')
-            : h('span', { className: 'kode-secondary' }, '这个伙伴还没有主对话，开始一次对话即可。')),
-        hasLegacyDefaultCwd && h('div', { className: 'kode-bot-sync-notice kode-bot-home-migration-notice', role: 'status' },
-          h('strong', null, '旧主对话仍在原项目目录'),
-          h('span', { className: 'kode-secondary' },
-            kodeT('该伙伴历史上绑定了项目目录（{cwd}），现有主对话仍留在原目录不受影响。如需切换到伙伴专属空间（{home}）以自动加载 AGENTS.md / CLAUDE.md 与伙伴技能，可随时新建主对话。', {
+        mismatches.length > 0 && (typeof KodeBanner === 'function'
+          ? h(KodeBanner, {
+            tone: 'warning',
+            className: 'kode-bot-sync-notice',
+            title: '主对话还没跟上这些设置',
+            list: mismatches.map(([, label]) => label),
+            description: !bot.main_session_id ? '这个伙伴还没有主对话，开始一次对话即可。' : undefined,
+            action: bot.main_session_id
+              ? h(Button, { size: 'sm', variant: 'primary', disabled: busy, onClick: () => void syncMain() }, '一键同步到主对话')
+              : undefined,
+          })
+          : h('div', { className: 'kode-bot-sync-notice', role: 'status' },
+            h('strong', null, '主对话还没跟上这些设置'),
+            h('ul', null, ...mismatches.map(([key, label]) => h('li', { key }, label))),
+            bot.main_session_id
+              ? h(Button, { size: 'sm', variant: 'primary', disabled: busy, onClick: () => void syncMain() }, '一键同步到主对话')
+              : h('span', { className: 'kode-secondary' }, '这个伙伴还没有主对话，开始一次对话即可。'))),
+        hasLegacyDefaultCwd && (typeof KodeBanner === 'function'
+          ? h(KodeBanner, {
+            tone: 'info',
+            className: 'kode-bot-sync-notice kode-bot-home-migration-notice',
+            title: '旧主对话仍在原项目目录',
+            description: kodeT('该伙伴历史上绑定了项目目录（{cwd}），现有主对话仍留在原目录不受影响。如需切换到伙伴专属空间（{home}）以自动加载 AGENTS.md / CLAUDE.md 与伙伴技能，可随时新建主对话。', {
               cwd: shortWorkspacePath(bot.default_cwd),
               home: ownWorkspace ? shortWorkspacePath(ownWorkspace) : kodeT('伙伴专属空间'),
-            })),
-          h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void reopenFresh() }, '在伙伴专属空间新建主对话')),
+            }),
+            action: h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void reopenFresh() }, '在伙伴专属空间新建主对话'),
+          })
+          : h('div', { className: 'kode-bot-sync-notice kode-bot-home-migration-notice', role: 'status' },
+            h('strong', null, '旧主对话仍在原项目目录'),
+            h('span', { className: 'kode-secondary' },
+              kodeT('该伙伴历史上绑定了项目目录（{cwd}），现有主对话仍留在原目录不受影响。如需切换到伙伴专属空间（{home}）以自动加载 AGENTS.md / CLAUDE.md 与伙伴技能，可随时新建主对话。', {
+                cwd: shortWorkspacePath(bot.default_cwd),
+                home: ownWorkspace ? shortWorkspacePath(ownWorkspace) : kodeT('伙伴专属空间'),
+              })),
+            h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void reopenFresh() }, '在伙伴专属空间新建主对话'))),
         h('div', { className: 'kode-settings-group' },
           h('div', { className: 'kode-settings-group-head' },
             h('h3', { className: 'kode-settings-group-title' }, '执行引擎与权限')),
@@ -4116,7 +4310,7 @@
                 h('strong', null, '伙伴专属空间'),
                 h('span', { className: 'kode-config-note' }, '主对话统一运行在此专属空间，已自动维护 AGENTS.md / CLAUDE.md(@AGENTS.md) 与伙伴技能链接；具体项目开发会派发子会话进入关联项目。')),
               h('div', { className: 'kode-settings-row-control kode-bot-default-workspace-control kode-bot-home-path' },
-                h(BotWorkbenchTag, { tone: 'kind', title: ownWorkspace || undefined }, ownWorkspace ? shortWorkspacePath(ownWorkspace) : '—'))),
+                h(BotWorkbenchTag, { tone: 'kind', mono: true, title: ownWorkspace || undefined }, ownWorkspace ? shortWorkspacePath(ownWorkspace) : '—'))),
             h('div', { className: 'kode-integration-row kode-bot-row-block' },
               h('p', { className: 'kode-config-note kode-bot-workspaces-scope-note' }, '关联项目范围：用于记忆召回、关注任务（watch）/ 连接器（connector）与派发子会话的默认目标，不会作为主会话的工作目录（cwd）。'),
               h(BotWorkspacePicker, { catalog: data.workspaces, value: draft.workspaces ?? [], missing: bot.missing_workspaces, disabled: busy, slots, renderFactorySlot, onChange: workspaces => set({ workspaces }) })),
@@ -4184,7 +4378,7 @@
               h('span', { className: 'kode-bot-row-copy' },
                 h('strong', null, '伙伴空间目录'),
                 h('span', { className: 'kode-config-note' }, '存放伙伴人设（AGENTS.md / CLAUDE.md）、专属技能、临时脚本与独立产物。')),
-              h(BotWorkbenchTag, { tone: 'kind', title: ownWorkspace || undefined }, bot.home ?? '—')),
+              h(BotWorkbenchTag, { tone: 'kind', mono: true, title: ownWorkspace || undefined }, bot.home ?? '—')),
             previousSessions.length > 0 && h('div', { className: 'kode-integration-row kode-settings-select-row' },
               h('span', { className: 'kode-bot-row-copy' },
                 h('strong', null, '切换主会话'),
@@ -4222,9 +4416,19 @@
                 h('strong', null, `删除伙伴「${bot.name}」`),
                 h('span', { className: 'kode-config-note' }, '它的会话、伙伴空间里的文件和记忆都会保留。')),
               confirmDelete
-                ? h('div', { className: 'kode-bot-actions kode-inline-confirm', role: 'group', 'aria-label': kodeT('删除「{name}」？', { name: bot.name }) },
+                ? (typeof KodeInlineConfirm === 'function'
+                  ? h(KodeInlineConfirm, {
+                    compact: true,
+                    danger: true,
+                    busy,
+                    label: kodeT('删除「{name}」？', { name: bot.name }),
+                    confirmText: busy ? '删除中…' : '确认删除',
+                    onCancel: () => setConfirmDelete(false),
+                    onConfirm: async () => { if (await run({ action: 'delete', id: bot.id })) { setConfirmDelete(false); onDeleted?.(); closeSettings() } },
+                  })
+                  : h('div', { className: 'kode-bot-actions kode-inline-confirm', role: 'group', 'aria-label': kodeT('删除「{name}」？', { name: bot.name }) },
                     h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => setConfirmDelete(false) }, '取消'),
-                    h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: busy, onClick: async () => { if (await run({ action: 'delete', id: bot.id })) { setConfirmDelete(false); onDeleted?.(); closeSettings() } } }, busy ? '删除中…' : '确认删除'))
+                    h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: busy, onClick: async () => { if (await run({ action: 'delete', id: bot.id })) { setConfirmDelete(false); onDeleted?.(); closeSettings() } } }, busy ? '删除中…' : '确认删除')))
                 : h(Button, { size: 'sm', variant: 'outline', className: 'kode-delete', disabled: busy, onClick: () => setConfirmDelete(true) }, '删除伙伴')))))
     const settingsLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(draft.avatar)) : null
     const topbarBanner = settingsLibrary && typeof botBannerStyle === 'function' ? botBannerStyle(settingsLibrary, draft, 'local', 960) : null
@@ -4244,25 +4448,64 @@
             h('span', { className: 'kode-bot-brand-sub' }, draft.tagline?.trim() || '伙伴设置'))),
         h('div', { className: 'kode-bot-top-actions' },
           dirty
-            ? h('span', { className: 'kode-bot-dirty-indicator', role: 'status' }, h('i', { 'aria-hidden': true }), '有未保存的修改')
-            : h('span', { className: 'kode-bot-saved-indicator' }, '✓ 已是最新配置'),
+            ? h(BotWorkbenchTag, { tone: 'warning', className: 'kode-bot-dirty-indicator', role: 'status' }, '有未保存的修改')
+            : h(BotWorkbenchTag, { tone: 'success', className: 'kode-bot-saved-indicator' }, '✓ 已是最新配置'),
           needsAgentSync && !dirty
             ? h(Button, { size: 'sm', variant: 'primary', disabled: busy, onClick: () => void syncMain() }, '同步到主对话')
             : (editable || dirty) && h(React.Fragment, null,
               h(Button, { size: 'sm', variant: 'outline', disabled: busy || !dirty, onClick: () => setDraft({ ...bot }) }, '撤销修改'),
               h(Button, { size: 'sm', variant: 'primary', disabled: busy || !dirty || !draft.name?.trim() || !draft.backend_key, onClick: () => void save() }, busy ? '保存中…' : '保存更改')))),
       h('div', { className: 'kode-settings-nav-row' },
-        h('nav', { className: 'kode-settings-nav kode-bot-settings-nav', 'aria-label': '设置分类' },
-          ...settingsTabs.map(([id, label]) => h('button', { key: id, type: 'button', 'aria-current': tab === id ? 'page' : undefined, onClick: () => selectTab(id) },
+        h('nav', {
+          className: 'kode-settings-nav kode-bot-settings-nav',
+          role: 'tablist',
+          'aria-label': '设置分类',
+          'aria-orientation': 'horizontal',
+          onKeyDown: handleTabKeyDown,
+        },
+          ...settingsTabs.map(([id, label]) => {
+            const active = tab === id
+            const count = id === 'skills' ? botCapabilityCount
+              : id === 'routines' ? openTasks
+                : id === 'channels' ? activeConnectors
+                  : id === 'delegation' ? (bot.delegation?.roles?.length ?? 0) : 0
+            return h('button', {
+              key: id,
+              ref: node => {
+                if (!tabRefs.current) tabRefs.current = {}
+                if (node) tabRefs.current[id] = node
+                else delete tabRefs.current[id]
+              },
+              id: `kode-bot-tab-${id}`,
+              type: 'button',
+              role: 'tab',
+              tabIndex: active ? 0 : -1,
+              'aria-selected': active,
+              'aria-controls': `kode-bot-panel-${id}`,
+              'data-tab-id': id,
+              onClick: () => selectTab(id),
+            },
             label,
-            id === 'skills' && botCapabilityCount ? h('span', { className: 'kode-bot-nav-count' }, botCapabilityCount)
-              : id === 'routines' && openTasks ? h('span', { className: 'kode-bot-nav-count' }, openTasks)
-                : id === 'channels' && activeConnectors ? h('span', { className: 'kode-bot-nav-count' }, activeConnectors)
-                  : id === 'delegation' && bot.delegation?.roles?.length ? h('span', { className: 'kode-bot-nav-count' }, bot.delegation.roles.length) : null)))),
-      h('section', { className: 'kode-settings-section kode-bot-settings-pane', 'aria-label': settingsTabs.find(([id]) => id === tab)?.[1] ?? '伙伴设置' },
+            count > 0
+              ? (typeof KodeTag === 'function'
+                ? h(KodeTag, { tone: 'neutral', size: 'xs', mono: true, className: 'kode-bot-nav-count' }, count)
+                : h('span', { className: 'kode-bot-nav-count' }, count))
+              : null)
+          }))),
+      h('section', {
+        id: `kode-bot-panel-${tab}`,
+        role: 'tabpanel',
+        'aria-labelledby': `kode-bot-tab-${tab}`,
+        className: 'kode-settings-section kode-bot-settings-pane',
+        'aria-label': settingsTabs.find(([id]) => id === tab)?.[1] ?? '伙伴设置',
+      },
         body,
-        notice && h('p', { className: 'kode-config-note', role: 'status' }, notice),
-        h(Failure, { text: error })))
+        notice && (typeof KodeInlineAlert === 'function'
+          ? h(KodeInlineAlert, { tone: 'success', text: notice })
+          : h('p', { className: 'kode-config-note', role: 'status' }, notice)),
+        typeof KodeInlineAlert === 'function'
+          ? h(KodeInlineAlert, { tone: 'error', text: error })
+          : h(Failure, { text: error })))
   }
   /** The in-conversation 设置 view: the single unified partner settings page shared by a partner's main session and its children. */
   function BotSessionSettingsView({ sessionId, viewRequest, completeViewRequest, renderFactorySlot }) {

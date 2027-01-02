@@ -286,12 +286,27 @@
       h('span', { className: 'kode-background-pref-copy' },
         h('strong', null, label),
         !compact && h('span', { className: 'kode-config-note' }, note)),
-      h('div', {
-        className: 'kode-background-mode kode-reading-mask-mode',
-        role: 'group',
-        'aria-label': label,
-        'data-kode-reading-mask-control': '',
-      },
+      typeof KodeSegmentedChoice === 'function'
+        ? h(KodeSegmentedChoice, {
+          id: compact ? 'kode-reading-mask-compact' : 'kode-reading-mask',
+          label,
+          size: 'sm',
+          disabled: isDisabled,
+          className: 'kode-reading-mask-mode',
+          value: preset,
+          options: READING_MASK_OPTIONS.map(opt => ({
+            value: opt.id,
+            label: kodeT(opt.label),
+            title: kodeT(opt.title),
+          })),
+          onChange: next => { if (!isDisabled) setPreset(next) },
+        })
+        : h('div', {
+          className: 'kode-background-mode kode-reading-mask-mode',
+          role: 'group',
+          'aria-label': label,
+          'data-kode-reading-mask-control': '',
+        },
         ...READING_MASK_OPTIONS.map(opt =>
           h('button', {
             key: opt.id,
