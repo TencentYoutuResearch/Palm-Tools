@@ -100,7 +100,7 @@ function contrastRatio(fg, bg) {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
 }
 
-test('Headless Chrome Option B: 8-state unified poster slice (.80/.78 panel + .018 noise, .62/.58 pill no noise) + adaptive boost on extreme frames + safe .96 fallback, 0% scrolling text bleed (maxAdjGrad<=1), real pixel >=4.5:1 contrast & 10 badges, a11y solid fallbacks, and menu/approval isolation', { skip: !CHROME_PATH, timeout: 60000 }, async () => {
+test('Headless Chrome Option B: 8-state unified poster slice (.80/.78 panel + .018 noise, .62/.58 pill no noise) + adaptive boost on extreme frames + safe .96 fallback, 0% scrolling text bleed (maxAdjGrad<=1), real pixel >=4.5:1 contrast & 10 badges, a11y solid fallbacks, and menu/approval isolation', { skip: !CHROME_PATH, timeout: 60000 }, async t => {
   const kodeCss = extractFullStylesCss()
 
   const chrome = await launchHeadlessChrome({
@@ -457,10 +457,10 @@ test('Headless Chrome Option B: 8-state unified poster slice (.80/.78 panel + .0
       assert.ok(calStyles.saPillImg.includes(calPillTint), `${theme}/calibrated: subagents pill uses airy Option B tint ${calPillTint} (got ${calStyles.saPillImg})`)
       assert.doesNotMatch(calStyles.saPillImg, /data:image\/svg\+xml/, `${theme}/calibrated: subagents pill disables SVG noise`)
 
-      // Worst-case anti-polarity wallpaper frame: #000000 for light theme, #ffffff for dark theme -> adaptive boost lifts tints cleanly!
+      // Worst-case anti-polarity wallpaper frame: #000000 for light theme, #ffffff for dark theme -> adaptive boost (0.28) lifts tints cleanly!
       const worstWall = theme === 'light' ? '#000000' : '#ffffff'
-      const expectedBoostedPanelTint = theme === 'dark' ? 'rgba(14, 18, 30, 0.98)' : 'rgb(255, 255, 255)'
-      const expectedBoostedPillTint = theme === 'dark' ? 'rgba(14, 18, 30, 0.78)' : 'rgba(255, 255, 255, 0.82)'
+      const expectedBoostedPanelTint = theme === 'dark' ? 'rgb(14, 18, 30)' : 'rgb(255, 255, 255)'
+      const expectedBoostedPillTint = theme === 'dark' ? 'rgba(14, 18, 30, 0.86)' : 'rgba(255, 255, 255, 0.9)'
 
       for (const mode of modes) {
         const stateTag = `${theme}/${mode}`
@@ -499,8 +499,8 @@ test('Headless Chrome Option B: 8-state unified poster slice (.80/.78 panel + .0
 
         // 1. Option B: zero GPU backdrop-filter in ALL 8 states; snapshot modes use opaque blob poster + adaptive-boosted tint (.018 noise on panels, noise OFF on pill); fallback/no-poster modes use clean .96 safe fallback!
         if (isSnapshot) {
-          assert.equal(styles.boostCard, 0.2, `${stateTag}: anti-polarity extreme frame activates --kode-glass-boost-card=0.2`)
-          assert.equal(styles.boostBottom, 0.2, `${stateTag}: anti-polarity extreme frame activates --kode-glass-boost-bottom=0.2`)
+          assert.equal(styles.boostCard, 0.28, `${stateTag}: anti-polarity extreme frame activates --kode-glass-boost-card=0.28`)
+          assert.equal(styles.boostBottom, 0.28, `${stateTag}: anti-polarity extreme frame activates --kode-glass-boost-bottom=0.28`)
         }
         for (const [surfName, surf, isPill] of [
           ['[data-chat-aside] [data-session-panel]', styles.asidePanel, false],
@@ -670,8 +670,7 @@ test('Headless Chrome Option B: 8-state unified poster slice (.80/.78 panel + .0
         }
 
         for (const [k, ratio] of Object.entries(minContrast)) {
-          const minRequired = (isSnapshot && k === 'pillTert') ? 3.0 : 4.5
-          assert.ok(ratio >= minRequired, `${stateTag} real PNG pixel contrast [${k}] over scrolling black/white text & worst-case ${worstWall} frame must be >= ${minRequired}:1 (got ${ratio.toFixed(2)}:1)`)
+          assert.ok(ratio >= 4.5, `${stateTag} real PNG pixel contrast [${k}] over scrolling black/white text & worst-case ${worstWall} frame must be >= 4.5:1 (got ${ratio.toFixed(2)}:1)`)
         }
         for (const [k, ratio] of Object.entries(minBadgeContrast)) {
           assert.ok(ratio >= 4.5, `${stateTag} real PNG badge contrast [${k}] over scrolling black/white text & worst-case ${worstWall} frame must be >= 4.5:1 (got ${ratio.toFixed(2)}:1)`)
@@ -720,6 +719,7 @@ test('Headless Chrome Option B: 8-state unified poster slice (.80/.78 panel + .0
     }
 
     assert.equal(measuredMatrix.length, 8, 'measured all 8 {light, dark} x {static, static-snapshot, motion-fallback, motion-snapshot} states')
+    t.diagnostic(JSON.stringify(measuredMatrix.map(r => ({ state: r.state, spContrast: r.spContrast, saContrast: r.saContrast, pillContrast: r.pillContrast }))))
 
     // 4. Accessibility fallbacks (prefers-reduced-transparency: reduce & prefers-contrast: more) across light/dark x {static, static-snapshot, motion-fallback, motion-snapshot} (P3-1) + solid >=4.5:1 badges
     const badgeElemIds = [

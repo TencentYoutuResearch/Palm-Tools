@@ -731,16 +731,16 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
       const saPillA = extractTintAlpha(motionAudit.saPill.img)
       const minPanelBase = theme === 'dark' ? 0.78 : 0.80
       const minPillBase = theme === 'dark' ? 0.58 : 0.62
-      assert.ok(saPanelA >= minPanelBase - 0.005 && saPanelA <= Math.min(1, minPanelBase + 0.21), `${theme} motion snapshot: saPanel layers Option B tint >= ${minPanelBase} (got ${saPanelA} in ${motionAudit.saPanel.img})`)
+      assert.ok(saPanelA >= minPanelBase - 0.005 && saPanelA <= Math.min(1, minPanelBase + 0.29), `${theme} motion snapshot: saPanel layers Option B tint >= ${minPanelBase} (got ${saPanelA} in ${motionAudit.saPanel.img})`)
       assert.match(motionAudit.saPanel.img, /data:image\/svg\+xml/, `${theme} motion snapshot: saPanel layers 0.018 SVG noise`)
       assert.ok(Math.abs(parseCssColor(motionAudit.saPanel.bg).a - 0.96) <= 0.02, `${theme} motion snapshot: saPanel keeps 0.96 missing-poster safe base (got ${motionAudit.saPanel.bg})`)
-      assert.ok(saPillA >= minPillBase - 0.005 && saPillA <= minPillBase + 0.21, `${theme} motion snapshot: saPill layers Option B tint >= ${minPillBase} (got ${saPillA} in ${motionAudit.saPill.img})`)
+      assert.ok(saPillA >= minPillBase - 0.005 && saPillA <= minPillBase + 0.29, `${theme} motion snapshot: saPill layers Option B tint >= ${minPillBase} (got ${saPillA} in ${motionAudit.saPill.img})`)
       assert.doesNotMatch(motionAudit.saPill.img, /data:image\/svg\+xml/, `${theme} motion snapshot: saPill disables SVG noise`)
       assert.ok(Math.abs(parseCssColor(motionAudit.saPill.bg).a - 0.96) <= 0.02, `${theme} motion snapshot: saPill keeps 0.96 missing-poster safe base (got ${motionAudit.saPill.bg})`)
       // Option B fixed chrome composers: .62 light / .58 dark airy tint + boost over opaque poster (noise OFF on typing area)
       for (const k of ['composerBefore', 'paComposer']) {
         const compA = extractTintAlpha(motionAudit[k].img)
-        assert.ok(compA >= minPillBase - 0.005 && compA <= minPillBase + 0.21, `${theme} motion snapshot: ${k} layers Option B tint >= ${minPillBase} (got ${compA} in ${motionAudit[k].img})`)
+        assert.ok(compA >= minPillBase - 0.005 && compA <= minPillBase + 0.29, `${theme} motion snapshot: ${k} layers Option B tint >= ${minPillBase} (got ${compA} in ${motionAudit[k].img})`)
         assert.doesNotMatch(motionAudit[k].img, /data:image\/svg\+xml/, `${theme} motion snapshot: ${k} disables SVG noise on typing surface`)
       }
       assert.match(motionAudit.dynamicPortalMat.pos, /-\d+px -\d+px/, `${theme} motion snapshot: dynamically mounted portal menu gets synced --kode-gp-x / --kode-gp-y via portalObserver`)

@@ -1,7 +1,7 @@
 // Unified Airy Glass (Option B) Pre-blurred Static Poster Slice controller for BOTH static image and dynamic video wallpapers.
 // - One-shot 1/4-resolution (longest edge <= 900px) offscreen Canvas pre-blur at blur(10px) saturate(115%) (0% per-frame GPU blur, zero rAF capture loop).
 // - Samples 64 pixels across 4 zones (left / top / bottom / card) right after drawing outCanvas to publish adaptive unitless --kode-glass-boost-* vars on body
-//   (0 on normal wallpapers, ramping smoothly up to +0.20 on anti-polarity extreme frames; synced live on theme toggle without re-rendering).
+//   (0 on normal wallpapers, ramping smoothly up to +0.28 on anti-polarity extreme frames; synced live on theme toggle without re-rendering).
 // - Publishes --kode-glass-blurred-poster, --kode-gp-vw, --kode-gp-vh on body and syncs local --kode-gp-x / --kode-gp-y
 //   for BOTH fixed chrome (left floating sidebar, topbar left/right islands, bottom composer) and overlapping floating surfaces
 //   (session panel, subagents dock, menus, trays, popovers, drawers, modals, docked & floating rightbar panes) on mount / ResizeObserver / panel open-close / wallpaper switch
@@ -17,7 +17,7 @@ export function createGlassBackdrop(env = {}) {
   const MAX_CANVAS_LONGEST_EDGE = 900
   const BOOST_DARK_THRESHOLD = 0.48
   const BOOST_LIGHT_THRESHOLD = 0.52
-  const BOOST_MAX = 0.2
+  const BOOST_MAX = 0.28
   const BOOST_RAMP_SPAN = 0.5
   const BOOST_ZONES = Object.freeze({
     left: Object.freeze({ x0: 0.02, x1: 0.22, y0: 0.05, y1: 0.95 }),
@@ -1011,7 +1011,7 @@ export function createGlassBackdrop(env = {}) {
     }
   }
 
-  // Unified static-wallpaper watcher: automatically generates the exact same blur(10px) saturate(118%)
+  // Unified static-wallpaper watcher: automatically generates the exact same blur(10px) saturate(115%)
   // pre-blurred poster for static image wallpapers (and still-mode video-only wallpapers) without
   // requiring [data-kode-scene-motion] or editing session-appearance.js / pa-cockpit.js.
   // Yields immediately whenever an explicit controller (e.g. motion video mode) is active on body.

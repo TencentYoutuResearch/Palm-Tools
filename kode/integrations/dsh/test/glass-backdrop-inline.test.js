@@ -172,9 +172,9 @@ test('glass-backdrop: 1/4-res sizing, ObjectURL revoke on replace/stale/dispose,
   assert.equal(helper.DEFAULT_SATURATE_PCT, 115, 'Option B unified saturate parameter is 115%')
   assert.equal(helper.BOOST_DARK_THRESHOLD, 0.48)
   assert.equal(helper.BOOST_LIGHT_THRESHOLD, 0.52)
-  assert.equal(helper.BOOST_MAX, 0.2)
+  assert.equal(helper.BOOST_MAX, 0.28)
 
-  // 0. Zoned 64-pixel metering & adaptive boost math (dark p90 <= 0.48 -> 0, light p10 >= 0.52 -> 0, linear ramp to 0.20, CORS tainted safe fallback)
+  // 0. Zoned 64-pixel metering & adaptive boost math (dark p90 <= 0.48 -> 0, light p10 >= 0.52 -> 0, linear ramp to 0.28, CORS tainted safe fallback)
   assert.deepEqual(
     helper.computeGlassBoosts({ left: { p10: 0.12, p90: 0.35 }, top: { p10: 0.10, p90: 0.48 }, bottom: { p10: 0.15, p90: 0.40 }, card: { p10: 0.14, p90: 0.42 } }, true),
     { left: 0, top: 0, bottom: 0, card: 0 },
@@ -186,12 +186,12 @@ test('glass-backdrop: 1/4-res sizing, ObjectURL revoke on replace/stale/dispose,
     'light theme normal wallpaper (p10 >= 0.52) keeps boost === 0',
   )
   const darkExtreme = helper.computeGlassBoosts({ left: { p10: 1, p90: 1 }, top: { p10: 0.73, p90: 0.73 }, bottom: { p10: 0.9, p90: 0.9 }, card: { p10: 1, p90: 1 } }, true)
-  assert.equal(darkExtreme.left, 0.2, 'dark theme pure white (p90=1) ramps boost to 0.20 cap')
-  assert.ok(Math.abs(darkExtreme.top - 0.1) <= 0.002, `dark theme mid-ramp (p90=0.73) yields ~0.10 (got ${darkExtreme.top})`)
-  assert.ok(darkExtreme.bottom > 0.15 && darkExtreme.bottom < 0.2, `dark theme ramp monotonic (got ${darkExtreme.bottom})`)
+  assert.equal(darkExtreme.left, 0.28, 'dark theme pure white (p90=1) ramps boost to 0.28 cap')
+  assert.ok(Math.abs(darkExtreme.top - 0.14) <= 0.002, `dark theme mid-ramp (p90=0.73) yields ~0.14 (got ${darkExtreme.top})`)
+  assert.ok(darkExtreme.bottom > 0.21 && darkExtreme.bottom < 0.28, `dark theme ramp monotonic (got ${darkExtreme.bottom})`)
   const lightExtreme = helper.computeGlassBoosts({ left: { p10: 0, p90: 0 }, top: { p10: 0.27, p90: 0.27 }, bottom: { p10: 0.1, p90: 0.1 }, card: { p10: 0, p90: 0 } }, false)
-  assert.equal(lightExtreme.left, 0.2, 'light theme pure black (p10=0) ramps boost to 0.20 cap')
-  assert.ok(Math.abs(lightExtreme.top - 0.1) <= 0.002, `light theme mid-ramp (p10=0.27) yields ~0.10 (got ${lightExtreme.top})`)
+  assert.equal(lightExtreme.left, 0.28, 'light theme pure black (p10=0) ramps boost to 0.28 cap')
+  assert.ok(Math.abs(lightExtreme.top - 0.14) <= 0.002, `light theme mid-ramp (p10=0.27) yields ~0.14 (got ${lightExtreme.top})`)
   assert.deepEqual(helper.computeGlassBoosts(null, true), { left: 0, top: 0, bottom: 0, card: 0 }, 'CORS tainted null zoneLuma falls back safely to 0 boosts')
   const taintedSample = helper.sampleCanvasZoneLuma({ getImageData: () => { throw new Error('SecurityError') } }, 320, 200)
   assert.equal(taintedSample, null, 'sampleCanvasZoneLuma catches CORS SecurityError cleanly')
@@ -846,7 +846,7 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
       assert.ok(Math.abs(parseCssColor(missCheck.pillBg).a - 0.96) <= 0.02, `${theme} poster-miss: subagents pill base falls back to clean 0.96 (got ${missCheck.pillBg})`)
       const tintParsed = parseCssColor(missCheck.tint)
       const expectedTint = theme === 'dark' ? 0.74 : 0.76
-      assert.ok(tintParsed.a >= expectedTint - 0.02 && tintParsed.a <= expectedTint + 0.21, `${theme}: --kode-glass-slice-tint uses Option B base ${expectedTint} + boost (got ${missCheck.tint})`)
+      assert.ok(tintParsed.a >= expectedTint - 0.02 && tintParsed.a <= Math.min(1, expectedTint + 0.29), `${theme}: --kode-glass-slice-tint uses Option B base ${expectedTint} + boost (got ${missCheck.tint})`)
       const fg = theme === 'dark' ? { r: 248, g: 250, b: 255, a: 1 } : { r: 15, g: 23, b: 42, a: 1 }
       const worstBack = theme === 'dark' ? { r: 255, g: 255, b: 255, a: 1 } : { r: 25, g: 30, b: 45, a: 1 }
       assert.ok(contrastRatio(fg, compositeOver(tintParsed, worstBack)) >= 4.5, `${theme}: slice tint maintains >= 4.5:1 contrast on extreme background`)
@@ -1433,33 +1433,51 @@ test('Headless Chrome Option B: calibrated normal wallpaper (boost===0, airy alp
           for (const z of ['left', 'top', 'bottom', 'card']) {
             assert.equal(probes.boosts[z], 0, `${tag}: calibrated wallpaper keeps --kode-glass-boost-${z} === 0 (got ${probes.boosts[z]})`)
           }
-          // Airy ceiling guardrails (no aesthetic hostage-taking!)
+          // Exact Option B airy base alphas & ceiling guardrails (zero thickening on normal wallpaper!)
+          const expBase = theme === 'dark'
+            ? { sidebar: 0.48, topbar: 0.52, composer: 0.58, popover: 0.74 }
+            : { sidebar: 0.52, topbar: 0.56, composer: 0.62, popover: 0.76 }
+          assert.equal(probes.alphas.sidebar, expBase.sidebar, `${tag}: normal sidebar keeps exact Option B alpha ${expBase.sidebar}`)
+          assert.equal(probes.alphas.topbar, expBase.topbar, `${tag}: normal topbar keeps exact Option B alpha ${expBase.topbar}`)
+          assert.equal(probes.alphas.composer, expBase.composer, `${tag}: normal composer keeps exact Option B alpha ${expBase.composer}`)
+          assert.equal(probes.alphas.popover, expBase.popover, `${tag}: normal popover keeps exact Option B alpha ${expBase.popover}`)
           assert.ok(probes.alphas.sidebar > 0 && probes.alphas.sidebar <= 0.56, `${tag}: sidebar alpha in (0, 0.56] airy ceiling (got ${probes.alphas.sidebar})`)
           assert.ok(probes.alphas.topbar > 0 && probes.alphas.topbar <= 0.60, `${tag}: topbar alpha in (0, 0.60] airy ceiling (got ${probes.alphas.topbar})`)
           assert.ok(probes.alphas.composer > 0 && probes.alphas.composer <= 0.66, `${tag}: composer alpha in (0, 0.66] airy ceiling (got ${probes.alphas.composer})`)
         } else {
           for (const z of ['left', 'top', 'bottom', 'card']) {
-            assert.ok(probes.boosts[z] >= 0.18, `${tag}: extreme anti-polarity wallpaper engages adaptive --kode-glass-boost-${z} > 0 (got ${probes.boosts[z]})`)
+            assert.ok(probes.boosts[z] >= 0.25, `${tag}: extreme anti-polarity wallpaper engages adaptive --kode-glass-boost-${z} >= 0.25 (got ${probes.boosts[z]})`)
           }
         }
 
         const { data } = await cdp('Page.captureScreenshot', { format: 'png' })
         const png = Buffer.from(data, 'base64')
+        // Verify natural 4-tier ink hierarchy on calibrated normal wallpaper (zero ink flattening when boost === 0)
+        if (scenario === 'calibrated') {
+          const [priPx, secPx, tertPx, capPx] = ['T1.sb.pri', 'T1.sb.sec', 'T1.sb.tert', 'T1.sb.cap']
+            .map(k => decodePngPixel(png, probes.inks[k][0].x, probes.inks[k][0].y))
+          const lums = [priPx, secPx, tertPx, capPx].map(luminance)
+          if (theme === 'dark') {
+            assert.ok(lums[0] > lums[1] + 0.08 && lums[1] > lums[2] + 0.08 && lums[2] > lums[3] + 0.08, `${tag}: natural 4-tier dark ink hierarchy preserved (${lums.map(v => v.toFixed(3)).join(' > ')})`)
+          } else {
+            assert.ok(lums[0] + 0.02 < lums[1] && lums[1] + 0.02 < lums[2] && lums[2] + 0.02 < lums[3], `${tag}: natural 4-tier light ink hierarchy preserved (${lums.map(v => v.toFixed(3)).join(' < ')})`)
+          }
+        }
         const themeResults = { boosts: probes.boosts, alphas: probes.alphas }
         for (const [label, [inkPos, bgKey, tier]] of Object.entries(probes.inks)) {
           const fgPx = decodePngPixel(png, inkPos.x, inkPos.y)
           const bgPx = decodePngPixel(png, probes.bg[bgKey].x, probes.bg[bgKey].y)
           const ratio = contrastRatio(fgPx, bgPx)
           themeResults[label] = Number(ratio.toFixed(2))
+          // Calibrated: fixed-chrome primary/secondary >= 4.5, caption/tertiary >= 3.0, T2 popover all >= 4.5.
+          // Extreme: EVERY SINGLE ONE of all 44 probes (including tert/cap/sep/phCap) strictly >= 4.5:1 (zero skipped probes!).
           const minRequired = scenario === 'calibrated'
             ? (label.startsWith('T2.') ? 4.5 : (tier === 'caption' || tier === 'tertiary' ? 3.0 : 4.5))
-            : (tier === 'primary' || tier === 'secondary' || label.startsWith('T2.') ? 4.5 : 0)
-          if (minRequired > 0) {
-            assert.ok(
-              ratio >= minRequired,
-              `${tag} ${label} contrast must be >= ${minRequired}:1 (got ${ratio.toFixed(2)}:1, fg=${JSON.stringify(fgPx)}, bg=${JSON.stringify(bgPx)})`,
-            )
-          }
+            : 4.5
+          assert.ok(
+            ratio >= minRequired,
+            `${tag} ${label} contrast must be >= ${minRequired}:1 (got ${ratio.toFixed(2)}:1, fg=${JSON.stringify(fgPx)}, bg=${JSON.stringify(bgPx)})`,
+          )
         }
         const segActRatio = contrastRatio(
           decodePngPixel(png, probes.segActSw.x, probes.segActSw.y),
@@ -1471,10 +1489,10 @@ test('Headless Chrome Option B: calibrated normal wallpaper (boost===0, airy alp
       }
     }
 
-    // Live theme-toggle boost re-sync: on a pure-white snapshot, dark -> boost 0.20, flipping to light -> boost 0 immediately without re-capturing!
+    // Live theme-toggle boost re-sync: on a pure-white snapshot, dark -> boost 0.28, flipping to light -> boost 0 immediately without re-capturing!
     await ev(`window.__setScenario('dark', 'extreme')`)
     const boostBeforeToggle = await ev(`Number(getComputedStyle(document.body).getPropertyValue('--kode-glass-boost-left').trim() || 0)`)
-    assert.equal(boostBeforeToggle, 0.2, 'pure-white poster in dark theme sets boost=0.2')
+    assert.equal(boostBeforeToggle, 0.28, 'pure-white poster in dark theme sets boost=0.28')
     await ev(`document.body.removeAttribute('data-ds-dark-theme')`)
     await new Promise(r => setTimeout(r, 40))
     const boostAfterToggle = await ev(`Number(getComputedStyle(document.body).getPropertyValue('--kode-glass-boost-left').trim() || 0)`)
