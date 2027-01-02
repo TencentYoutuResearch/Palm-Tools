@@ -1180,6 +1180,10 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
     padding-inline-end:var(--kode-float-right-inset,0px);
   }
 }
+[data-conversation-content]:has(.kode-bot-settings-view,.kode-bot-settings,.kode-pa-alter) [data-width-handle] {
+  display:none!important;
+  pointer-events:none!important;
+}
 html[data-kode-platform=macos] [data-slot="root"] > [class$="_frame"][data-sidebar-drawer] {
   --dsh-frame-leading-clearance:calc(var(--kode-traffic-lights-inset,86px) + 44px);
   & > [class$="_centerCol"] [data-phase] > [data-conversation-content],
