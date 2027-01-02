@@ -393,8 +393,8 @@
               h('span', { className: 'kode-account-row-copy' },
                 h('span', { className: 'kode-update-title' },
                   h('strong', null, status),
-                  currentVersion && h(SettingsTag, { tone: 'version' }, `v${currentVersion}`),
-                  capability && h(SettingsTag, { className: 'kode-settings-tag kode-update-capability' }, capability)),
+                  currentVersion && h(Tag, { tone: 'neutral', className: 'kode-update-version' }, `v${currentVersion}`),
+                  capability && h(Tag, { tone: 'warning', className: 'kode-update-capability' }, capability)),
                 hint && h('span', { className: 'kode-config-note' }, hint))),
             h('span', { className: 'kode-account-actions' },
               h(Button, { size: 'sm', variant: update || ready ? 'ghost' : 'outline',
@@ -410,7 +410,7 @@
             'data-indeterminate': progress === null },
             h('span', { className: 'kode-update-progress-bar',
               style: progress === null ? undefined : { transform: `scaleX(${progress / 100})` } })),
-          error && h('p', { className: 'kode-account-error', role: 'alert' }, detail),
+          error && h(AccountError, { text: detail }),
           update?.releaseNotes && h('details', { className: 'kode-update-notes' },
             h('summary', null, kodeT('版本说明')), h('div', null, update.releaseNotes)),
           h('div', { className: 'kode-integration-row kode-update-channel' },
@@ -786,25 +786,34 @@
 
     const signedOutCard = () => h('div', { className: 'kode-settings-card' },
       h(AccountRow, { title: '账号中继', note: '登录后在多台电脑与手机之间同步会话、伙伴、头像与背景' },
-        h('input', { type: 'url', className: 'kode-account-input kode-account-relay', 'aria-label': '账号中继地址', value: relayUrl, placeholder: 'https://relay.example.com', onChange: e => setRelayUrl(e.target.value) })),
+        h(Input, { type: 'url', className: 'kode-account-field kode-account-relay', 'aria-label': '账号中继地址', value: relayUrl, placeholder: 'https://relay.example.com', onChange: e => setRelayUrl(e.target.value) })),
       h(AccountRow, { title: '登录方式' },
-        h('span', { className: 'kode-account-seg', role: 'tablist', 'aria-label': '登录方式' },
-          ...methodItems.map(([id, label]) => h('button', {
-            key: id, type: 'button', role: 'tab', 'aria-selected': method === id,
-            onClick: () => { setMethod(id); setError(''); setMessage(''); if (qrFlow) void cancelQr() },
-          }, label)))),
-      method === 'email' && h('form', { className: 'kode-account-form', onSubmit: verifyCode },
-        h(AccountRow, { title: '邮箱' },
-          h('input', { type: 'email', className: 'kode-account-input', 'aria-label': '邮箱', value: email, placeholder: 'name@example.com', disabled: busy, onChange: e => setEmail(e.target.value) }),
-          h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy || !email.trim() || !relayUrl.trim(), onClick: () => void sendCode() }, codeSent ? '重新发送' : '发送验证码')),
-        codeSent && h(AccountRow, { title: '验证码', note: failure ? '' : kodeT('已发送到 {name}', { name: email.trim() }), error: failure },
-          h('input', { className: 'kode-account-input kode-account-code', 'aria-label': '验证码', inputMode: 'numeric', autoComplete: 'one-time-code', value: code, placeholder: '6 位验证码', disabled: busy, onChange: e => setCode(e.target.value) }),
-          h(Button, { type: 'submit', size: 'sm', variant: 'primary', disabled: busy || !code.trim() }, busy ? '登录中…' : '登录'))),
-      method !== 'email' && (qrFlow && qrFlow.kind !== 'bind'
-        ? qrBox('登录二维码', qrFlow.state === 'scanned' ? '已扫码，请在手机上确认登录' : (method === 'palm' ? '用 Kode 手机 App 扫码，并在手机上完成掌纹验证' : '用 PalmX 扫码确认登录'))
-        : h(AccountRow, { title: method === 'palm' ? '掌纹接力' : 'PalmX 扫码', note: method === 'palm' ? '用已登录的手机 App 扫码，掌纹验证后此电脑自动登录' : '用 PalmX 扫码登录，无需验证码' },
-            embeddedAction('在 Kode 窗口登录'),
-            h(Button, { size: 'sm', variant: 'primary', disabled: busy || !relayUrl.trim(), onClick: () => void startQr(method) }, '生成二维码'))),
+        h(SegmentedControl, {
+          id: 'kode-account-method',
+          className: 'kode-account-method-seg',
+          label: kodeT('登录方式'),
+          value: method,
+          options: methodItems.map(([id, label]) => ({ value: id, label: kodeT(label) })),
+          onChange: next => { setMethod(next); setError(''); setMessage(''); if (qrFlow) void cancelQr() },
+        })),
+      h('div', {
+        className: 'kode-account-method-panel',
+        role: 'tabpanel',
+        id: `kode-account-method-${method}-panel`,
+        'aria-labelledby': `kode-account-method-${method}`,
+      },
+        method === 'email' && h('form', { className: 'kode-account-form', onSubmit: verifyCode },
+          h(AccountRow, { title: '邮箱' },
+            h(Input, { type: 'email', className: 'kode-account-field', 'aria-label': '邮箱', value: email, placeholder: 'name@example.com', disabled: busy, onChange: e => setEmail(e.target.value) }),
+            h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy || !email.trim() || !relayUrl.trim(), onClick: () => void sendCode() }, codeSent ? '重新发送' : '发送验证码')),
+          codeSent && h(AccountRow, { title: '验证码', note: failure ? '' : kodeT('已发送到 {name}', { name: email.trim() }), error: failure },
+            h(Input, { className: 'kode-account-field kode-account-code', 'aria-label': '验证码', inputMode: 'numeric', autoComplete: 'one-time-code', value: code, placeholder: '6 位验证码', disabled: busy, onChange: e => setCode(e.target.value) }),
+            h(Button, { type: 'submit', size: 'sm', variant: 'primary', disabled: busy || !code.trim() }, busy ? '登录中…' : '登录'))),
+        method !== 'email' && (qrFlow && qrFlow.kind !== 'bind'
+          ? qrBox('登录二维码', qrFlow.state === 'scanned' ? '已扫码，请在手机上确认登录' : (method === 'palm' ? '用 Kode 手机 App 扫码，并在手机上完成掌纹验证' : '用 PalmX 扫码确认登录'))
+          : h(AccountRow, { title: method === 'palm' ? '掌纹接力' : 'PalmX 扫码', note: method === 'palm' ? '用已登录的手机 App 扫码，掌纹验证后此电脑自动登录' : '用 PalmX 扫码登录，无需验证码' },
+              embeddedAction('在 Kode 窗口登录'),
+              h(Button, { size: 'sm', variant: 'primary', disabled: busy || !relayUrl.trim(), onClick: () => void startQr(method) }, '生成二维码')))),
       failure && !(method === 'email' && codeSent) && h(AccountError, { text: failure, standalone: true }))
 
     const signedInCard = () => h('div', { className: 'kode-settings-card' },
@@ -813,10 +822,10 @@
           status?.account_picture ? h('img', { src: status.account_picture, alt: '' }) : accountInitial(displayName)),
         title: editingName
           ? h('form', { className: 'kode-account-inline-field', onSubmit: saveName },
-              h('input', { className: 'kode-account-input', 'aria-label': '显示名称', value: nameDraft, autoFocus: true, placeholder: '显示名称', onChange: e => setNameDraft(e.target.value) }),
+              h(Input, { className: 'kode-account-field', 'aria-label': '显示名称', value: nameDraft, autoFocus: true, placeholder: '显示名称', onChange: e => setNameDraft(e.target.value) }),
               h(Button, { type: 'submit', size: 'sm', variant: 'primary', disabled: busy || !nameDraft.trim() }, '保存'),
               h(Button, { type: 'button', size: 'sm', variant: 'ghost', onClick: () => setEditingName(false) }, '取消'))
-          : [displayName || 'Kode 用户', h(SettingsTag, { key: 'sync', tone: syncTones[syncInfo.tone] ?? 'kind' }, syncInfo.text)],
+          : [displayName || 'Kode 用户', h(Tag, { key: 'sync', tone: syncTones[syncInfo.tone] ?? 'neutral' }, syncInfo.text)],
         note: [status?.account_email, relayHost].filter(Boolean).join(' · '),
         error: failure || status?.last_error,
       },
@@ -824,12 +833,12 @@
         !editingName && h(Button, { size: 'sm', variant: 'outline', onClick: () => { setNameDraft(displayName); setEditingName(true) } }, '修改名称'),
         !editingName && h(Button, { size: 'sm', variant: 'outline', className: 'kode-account-danger', disabled: busy, onClick: () => void signOut() }, '退出登录')),
       activeBackend && activeBackend.active === false && h(AccountRow, {
-        title: ['账号同步', h(SettingsTag, { key: 'off', tone: 'warning' }, '未启用')],
+        title: ['账号同步', h(Tag, { key: 'off', tone: 'warning' }, '未启用')],
         note: '此电脑已登录但未参与同步，其他设备看不到它',
       }, h(Button, { size: 'sm', variant: 'primary', disabled: busy, onClick: () => void activateBackend() }, '启用同步')),
       h(AccountRow, {
         title: '登录方式',
-        note: linkedMethods.length ? h('span', { className: 'kode-account-tags' }, ...linkedMethods.map(id => h(SettingsTag, { key: id, tone: 'kind' }, accountMethodLabels[id] ?? id))) : '默认',
+        note: linkedMethods.length ? h('span', { className: 'kode-account-tags' }, ...linkedMethods.map(id => h(Tag, { key: id, tone: 'neutral' }, accountMethodLabels[id] ?? id))) : '默认',
       }, linked.includes('palmx')
         ? h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void unbindPalmx() }, '解绑 PalmX')
         : h(Button, { size: 'sm', variant: 'outline', disabled: busy || qrFlow?.kind === 'bind', onClick: () => void startQr('bind') }, '绑定 PalmX')),
@@ -843,7 +852,7 @@
       return h(AccountRow, {
         key: device.device_id,
         lead: h('span', { className: 'kode-account-device-icon', 'aria-hidden': true }, h(AccountComputerIcon), h('i', { 'data-online': online ? '' : undefined })),
-        title: [device.name || device.device_id, isSelf && h(SettingsTag, { key: 'self', tone: 'kind' }, '此设备'), viewing && h(SettingsTag, { key: 'viewing', tone: 'info' }, '正在查看')],
+        title: [device.name || device.device_id, isSelf && h(Tag, { key: 'self', tone: 'neutral' }, '此设备'), viewing && h(Tag, { key: 'viewing', tone: 'info' }, '正在查看')],
         note: isSelf ? '' : online ? '在线' : '离线',
         'data-device': device.device_id,
       }, !viewing && h(Button, { size: 'sm', variant: 'outline', disabled: !online, onClick: () => selectAccountDevice(isSelf ? null : device.device_id) }, isSelf ? '切回此设备' : '查看'))
@@ -854,7 +863,7 @@
       if ((devicesSnap.loading || !devicesSnap.loaded) && devices.length === 0) return [h(LoadingStatus, { key: 'status', label: '正在读取账号下的设备' }), ...deviceSkeletons()]
       if (devices.length === 0) return h(AccountRow, {
         lead: h('span', { className: 'kode-account-device-icon', 'aria-hidden': true }, h(AccountComputerIcon), h('i', { 'data-online': '' })),
-        title: [devicesSnap.selfDeviceName || '此电脑', h(SettingsTag, { key: 'self', tone: 'kind' }, '此设备')],
+        title: [devicesSnap.selfDeviceName || '此电脑', h(Tag, { key: 'self', tone: 'neutral' }, '此设备')],
         note: kodeT('暂无其他节点，连接 SSH、直连或同步服务后即可切换'),
       })
       return devices.map(deviceRow)
@@ -882,7 +891,7 @@
     return h('div', { className: 'kode-account-settings' },
       h(AccountUpdateButton, { expanded: true }),
       h('section', { className: 'kode-settings-group', 'data-account-group': 'kode' },
-        h(SettingsTitle, { icon: AccountUserIcon }, 'Kode 账号', loaded && !signedIn && h(SettingsTag, { tone: 'kind' }, '未登录')),
+        h(SettingsTitle, { icon: AccountUserIcon }, 'Kode 账号', loaded && !signedIn && h(Tag, { tone: 'neutral' }, '未登录')),
         !loaded ? h('div', { className: 'kode-settings-card kode-skeleton', 'aria-busy': true },
           h(LoadingStatus, { label: '正在读取 Kode 账号' }),
           accountRowSkeleton('profile', h('span', { className: 'kode-account-avatar kode-account-avatar-lg kode-skeleton-avatar' }),
@@ -917,7 +926,7 @@
 
   const AccountScannedIcon = IconCheckCircleOutlineRegular ?? IconCheckOutlineRegular
   const accountMethodLabels = { email: '邮箱验证码', palmx: 'PalmX', palm: '手机掌纹接力' }
-  const syncTones = { online: 'success', warn: 'warning', error: 'error', idle: 'kind' }
+  const syncTones = { online: 'success', warn: 'warning', error: 'danger', idle: 'neutral' }
   function AccountComputerIcon({ size = 16 }) {
     return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
       h('rect', { x: 1.75, y: 2.5, width: 12.5, height: 8.5, rx: 1 }), h('path', { d: 'M5.5 13.5h5M8 11v2.5' }))

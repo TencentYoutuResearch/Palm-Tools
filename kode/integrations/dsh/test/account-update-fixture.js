@@ -5,6 +5,8 @@ import { desktopUpdateState } from '../src/desktop-update-contract.mjs'
 
 const source = readFileSync(new URL('../src/agent-client/account-devices.js', import.meta.url), 'utf8')
 const launcher = source.slice(source.indexOf('  function AccountUpdateButton'), source.indexOf('  function AccountSettingsBody'))
+const accountErrorStart = source.indexOf('  function AccountError(')
+const accountErrorSource = source.slice(accountErrorStart, source.indexOf('\n  }', accountErrorStart) + 4)
 
 export function fixture(opts = {}) {
   const requests = []
@@ -28,7 +30,7 @@ export function fixture(opts = {}) {
     useEffect: effect => { cleanup ??= effect() },
     useState: initial => [initial === null ? state : initial, value => { state = value }],
     useSyncExternalStore: (_sub, snap) => snap(),
-    h: (type, props, ...children) => ({ type, props, children }),
+    h: (type, props, ...children) => (type === scope.AccountError ? type(props ?? {}) : { type, props, children }),
     kodeT: (label, params = {}) => label.replace(/\{(\w+)\}/g, (_, key) => params[key]),
     useKodeAccount: () => ({ status: {} }),
     isKodeAccountSignedIn: () => false,
@@ -40,7 +42,7 @@ export function fixture(opts = {}) {
     avatarContext: { get: name => (name === 'layout' ? layoutService : null) },
     openSettings: () => { settingsOpened += 1 },
     Menu: 'Menu',
-    Button: 'Button', Switch: 'Switch', SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag',
+    Button: 'Button', Switch: 'Switch', Tag: 'Tag', SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag',
     IconCheckCircleOutlineRegular: 'success', IconWarningOutlineRegular: 'warning',
     IconSettingsOutlineRegular: 'settings',
     IconUsersOutlineRegular: 'users',
@@ -48,7 +50,7 @@ export function fixture(opts = {}) {
     IconRefreshOutlineRegular: 'refresh',
     IconDownloadOutlineRegular: 'download',
   })
-  vm.runInContext(launcher, scope)
+  vm.runInContext(`${accountErrorSource}\n${launcher}`, scope)
   return {
     requests,
     selectedPanels,

@@ -25,6 +25,7 @@ function markup(node) {
   const props = node.props ?? {}
   const children = node.children.map(markup).join('')
   if (node.type === 'SettingsTitle') return `<h3>${children}</h3><p>${markup(props.note)}</p>`
+  if (node.type === 'Tag') return `<span class="MLzEtG_tag${props.className ? ` ${markup(props.className)}` : ''}" data-tone="${props.tone ?? 'outline'}">${children}</span>`
   if (node.type === 'SettingsTag') return `<span class="${props.className ?? 'kode-settings-tag'}" data-tone="${props.tone ?? 'kind'}">${children}</span>`
   const attributes = Object.entries(props).filter(([key, value]) =>
     /^(className|type|role|data-|aria-)/.test(key) && value !== undefined)
@@ -43,7 +44,7 @@ test('update settings keep action and channel geometry across themes and widths'
   const ui = fixture()
   ui.settings()
   t.after(ui.dispose)
-  const update = { version: '2.0.0', manual: true, manualReason: 'unsigned-installation' }
+  const update = { version: '2.0.0', manual: true, manualReason: 'unsigned-installation', body: 'Bug fixes & glass polish' }
   ui.update({ update, currentVersion: '1.0.0' })
   const manual = markup(ui.settings())
   const download = downloaded => {
@@ -59,8 +60,9 @@ test('update settings keep action and channel geometry across themes and widths'
   const page = join(dir, 'update.html')
   writeFileSync(page, `<!doctype html><meta charset="utf-8">
     <style>
-      body{font:14px system-ui;--dsw-alias-settings-card-stroke:#666;--dsw-alias-border-l2:#aaa;--dsw-radius-xl:12px;--dsw-alias-state-business-primary:#3169db}
-      body[data-ds-dark-theme]{--dsw-alias-settings-card-stroke:#bbb}
+      body{font:14px system-ui;--dsw-alias-settings-card-stroke:#666;--dsw-alias-border-l2:#aaa;--dsw-radius-md:12px;--dsw-radius-xl:12px;--dsw-alias-state-business-primary:#3169db;--dsw-alias-bg-module-platform:#f5f6f7}
+      body[data-ds-dark-theme]{--dsw-alias-settings-card-stroke:#bbb;--dsw-alias-bg-module-platform:#353638}
+      .MLzEtG_tag{display:inline-flex;align-items:center;border-radius:999px;padding:1px 8px;font-size:11px;line-height:17px;font-weight:500;white-space:nowrap}
       button{font:inherit;padding:4px 12px}
       .kode-settings-page{height:auto!important}
     </style>
@@ -75,7 +77,11 @@ test('update settings keep action and channel geometry across themes and widths'
         const track = find('.kode-update-progress-track')
         return {
           border: parseFloat(card.borderLeftWidth), stroke: card.borderLeftColor, padding: parseFloat(card.paddingLeft),
-          tag: parseFloat(getComputedStyle(find('.kode-settings-tag') ?? root).fontSize),
+          tag: parseFloat(getComputedStyle(find('.MLzEtG_tag') ?? root).fontSize),
+          tagRadius: parseFloat(getComputedStyle(find('.MLzEtG_tag') ?? root).borderRadius),
+          capabilityTone: find('.kode-update-capability')?.dataset.tone ?? null,
+          notesPadding: find('.kode-update-notes') ? parseFloat(getComputedStyle(find('.kode-update-notes')).paddingLeft) : null,
+          notesRadius: find('.kode-update-notes') ? parseFloat(getComputedStyle(find('.kode-update-notes')).borderRadius) : null,
           title: parseFloat(getComputedStyle(find('strong')).fontSize),
           spacing: buttons[1] ? Math.max(buttons[1].left - buttons[0].right, buttons[1].top - buttons[0].bottom) : 0,
           actionTop: buttons[0].top - rect('.kode-update-title').top,
@@ -101,6 +107,10 @@ test('update settings keep action and channel geometry across themes and widths'
     assert.ok(panel.border > baseline.border)
     assert.equal(panel.padding, 16)
     assert.ok(panel.tag < panel.title && panel.note < panel.title)
+    assert.ok(panel.tagRadius >= 999, `DSH Tag uses capsule radius (got ${panel.tagRadius})`)
+    assert.equal(panel.capabilityTone, 'warning')
+    assert.equal(panel.notesPadding, 12)
+    assert.equal(panel.notesRadius, 12)
     assert.ok(panel.spacing >= 8, JSON.stringify(panel))
     assert.ok(panel.channelGap > 0)
     assert.equal(panel.overflow, 0)

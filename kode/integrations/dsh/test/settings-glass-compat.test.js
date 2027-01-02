@@ -871,3 +871,439 @@ test('Headless Chrome: General Settings 6 groups & DSH/Kode controls glass compa
     await chrome.close()
   }
 })
+
+test('Headless Chrome: Kode Account 4 states (signed-out, signed-in, software update, linked devices) glass compat & real PNG AA >= 4.5:1 across light/dark + static/snapshot worst frames', { skip: !CHROME_PATH }, async t => {
+  const built = await readAgentClientSource()
+  const compiledCss = [
+    extractTemplateLiteralAt(built, '.kode-preview .kode-preview-glass{'),
+    extractTemplateLiteralAt(built, '.kode-bot-settings-topbar{'),
+  ].join('\n')
+
+  const upstreamCss = `
+    :root {
+      --dsw-focus-ring-width: 2px;
+      --dsw-radius-xs: 4px;
+      --dsw-radius-sm: 8px;
+      --dsw-radius-md: 12px;
+      --dsw-radius-lg: 16px;
+      --dsw-radius-xl: 20px;
+      --dsw-radius-panel: 28px;
+      --dsw-elevation-soft: 0 1px 2px rgba(0, 0, 0, 0.08);
+      --dsw-elevation-prominent: 0 20px 50px rgba(15, 23, 42, 0.16);
+    }
+    body {
+      --dsw-alias-bg-base: rgb(255, 255, 255);
+      --dsw-alias-bg-layer-1: rgb(255, 255, 255);
+      --dsw-alias-bg-layer-2: rgb(255, 255, 255);
+      --dsw-alias-bg-layer-3: rgb(255, 255, 255);
+      --dsw-alias-bg-module-platform: rgb(245, 246, 247);
+      --dsw-alias-settings-card-fill: var(--dsw-alias-bg-layer-2);
+      --dsw-alias-settings-card-stroke: var(--dsw-alias-border-l4);
+      --dsw-alias-appearance-selected-border: rgb(97, 102, 107);
+      --dsw-alias-border-l1: rgba(0, 0, 0, 0.04);
+      --dsw-alias-border-l2: rgba(0, 0, 0, 0.1);
+      --dsw-alias-border-l3: rgba(0, 0, 0, 0.12);
+      --dsw-alias-border-l4: rgba(0, 0, 0, 0.16);
+      --dsw-alias-brand-primary: rgb(15, 17, 21);
+      --dsw-alias-button-primary-fill: var(--dsw-alias-brand-primary);
+      --dsw-alias-interactive-bg-hover: rgba(38, 49, 72, 0.06);
+      --dsw-alias-label-primary: rgb(15, 17, 21);
+      --dsw-alias-label-primary-foreground: rgb(255, 255, 255);
+      --dsw-alias-label-secondary: rgb(97, 102, 107);
+      --dsw-alias-label-tertiary: rgb(129, 133, 140);
+      --dsw-alias-label-caption: rgb(129, 133, 140);
+      --dsw-alias-state-business-primary: rgb(65, 118, 230);
+      --dsw-alias-state-success-primary: rgb(34, 197, 94);
+      --dsw-alias-state-warn-primary: rgb(245, 158, 11);
+      --dsw-alias-state-error-primary: rgb(236, 19, 19);
+      --dsw-alias-switch-thumb: rgb(255, 255, 255);
+      --dsw-mask-blur: blur(8px);
+      background: var(--dsw-alias-bg-base);
+      color: var(--dsw-alias-label-primary);
+      margin: 0;
+      font: 14px/22px -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    body[data-ds-dark-theme] {
+      --dsw-alias-bg-base: rgb(21, 21, 23);
+      --dsw-alias-bg-layer-1: rgb(35, 35, 36);
+      --dsw-alias-bg-layer-2: rgb(44, 44, 46);
+      --dsw-alias-bg-layer-3: rgb(53, 54, 56);
+      --dsw-alias-bg-module-platform: rgb(53, 54, 56);
+      --dsw-alias-appearance-selected-border: rgb(151, 157, 166);
+      --dsw-alias-border-l1: rgba(255, 255, 255, 0.06);
+      --dsw-alias-border-l2: rgba(255, 255, 255, 0.12);
+      --dsw-alias-border-l3: rgba(255, 255, 255, 0.16);
+      --dsw-alias-border-l4: rgba(255, 255, 255, 0.2);
+      --dsw-alias-brand-primary: rgb(249, 250, 251);
+      --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.08);
+      --dsw-alias-label-primary: rgb(249, 250, 251);
+      --dsw-alias-label-primary-foreground: rgb(15, 17, 21);
+      --dsw-alias-label-secondary: rgb(207, 211, 214);
+      --dsw-alias-label-tertiary: rgb(173, 178, 184);
+      --dsw-alias-label-caption: rgb(173, 178, 184);
+      --dsw-alias-state-business-primary: rgb(122, 170, 255);
+      --dsw-alias-state-success-primary: rgb(34, 197, 94);
+      --dsw-alias-state-warn-primary: rgb(245, 158, 11);
+      --dsw-alias-state-error-primary: rgb(242, 90, 90);
+      --dsw-alias-switch-thumb: rgb(173, 178, 184);
+    }
+    .Jva7sa_wrap { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); }
+    .Jva7sa_input { flex: 1; min-width: 0; border: none; outline: none; background: transparent; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-primary); }
+    .SJ55Ya_control { position: relative; display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; padding: 4px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-interactive-bg-hover); }
+    .SJ55Ya_indicator { position: absolute; top: 4px; left: 4px; width: calc((100% - 12px) / 3); height: 28px; border: 0; border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-layer-1); box-shadow: var(--dsw-elevation-soft); }
+    .SJ55Ya_tab { position: relative; z-index: 1; height: 28px; padding: 0 16px; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 13px; white-space: nowrap; }
+    .SJ55Ya_tab[aria-selected='true'] { color: var(--dsw-alias-label-primary); }
+    .D8qCfW_button { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; height: 28px; padding: 0 10px; border: none; border-radius: var(--dsw-radius-sm); font: inherit; font-size: 12px; color: var(--dsw-alias-label-primary); background: transparent; }
+    .D8qCfW_outline { border: 0.5px solid transparent; box-shadow: inset 0 0 0 0.5px var(--dsh-button-outline-color, var(--dsw-alias-border-l3)); }
+    .D8qCfW_primary { background: var(--dsw-alias-button-primary-fill); color: var(--dsw-alias-label-primary-foreground); }
+    .MLzEtG_tag { display: inline-flex; align-items: center; border-radius: 999px; corner-shape: round; padding: 1px 8px; font-size: 11px; line-height: 17px; font-weight: 500; white-space: nowrap; }
+    .MLzEtG_tag[data-tone='neutral'] { background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-secondary); }
+    .MLzEtG_tag[data-tone='success'] { background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent); color: var(--dsw-alias-state-success-primary); }
+    .MLzEtG_tag[data-tone='info'] { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent); color: var(--dsw-alias-state-business-primary); }
+    .MLzEtG_tag[data-tone='warning'] { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent); color: var(--dsw-alias-state-warn-primary); }
+    .MLzEtG_tag[data-tone='danger'] { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent); color: var(--dsw-alias-state-error-primary); }
+    .ExgUHG_switch { box-sizing: border-box; position: relative; flex: 0 0 auto; width: 36px; height: 20px; padding: 2px; border: 0; border-radius: 999px; background: var(--dsw-alias-border-l3); }
+    .ExgUHG_thumb { display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--dsw-alias-switch-thumb); }
+    #scene-bg { position: fixed; inset: 0; z-index: 0; }
+    .kode-account-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 14px; box-sizing: border-box; }
+    .kode-account-grid .kode-account-settings { gap: 12px; }
+    html.__measure-bg-only * { color: transparent !important; text-shadow: none !important; caret-color: transparent !important; }
+  `
+
+  const html = `<!doctype html>
+<html data-kode-embed="1" data-kode-platform="macos" data-platform="darwin">
+<head>
+<meta charset="utf-8" />
+<style>${upstreamCss}</style>
+<style>${compiledCss}</style>
+</head>
+<body>
+  <canvas id="wall-src" width="1280" height="960" style="display:none"></canvas>
+  <div id="scene-bg" data-conversation-content="" data-kode-scene=""></div>
+  <div class="kode-settings-overlay">
+    <div id="settings-mask" class="kode-settings-mask"></div>
+    <div id="settings-panel" class="kode-settings-panel" data-shortcut-modal="settings" role="dialog" style="display:block;width:1180px;height:900px;overflow:hidden">
+      <div class="kode-settings-page kode-account-grid" style="height:auto">
+        <!-- Column 1: Software Update + Signed Out -->
+        <div class="kode-account-settings">
+          <section class="kode-settings-group kode-update-panel" data-update-state="available">
+            <h3 id="upd-heading" class="kode-settings-group-title">软件更新</h3>
+            <div class="kode-settings-card">
+              <div class="kode-integration-row kode-update-row">
+                <span class="kode-account-row-main">
+                  <span class="kode-account-row-copy">
+                    <span class="kode-update-title">
+                      <strong id="upd-status">发现新版本 2.0.0</strong>
+                      <span id="upd-ver" class="MLzEtG_tag kode-update-version" data-tone="neutral">v1.0.0</span>
+                      <span id="upd-cap" class="MLzEtG_tag kode-update-capability" data-tone="warning">未签名构建</span>
+                    </span>
+                    <span id="upd-hint" class="kode-config-note">此构建未签名。请在浏览器下载安装包并手动更新。</span>
+                  </span>
+                </span>
+                <span class="kode-account-actions">
+                  <button id="upd-check" type="button" class="D8qCfW_button D8qCfW_outline">检查更新</button>
+                </span>
+              </div>
+              <p id="upd-error" class="kode-account-error" role="alert">Kode 更新失败：network timeout</p>
+              <details id="upd-notes" class="kode-update-notes" open>
+                <summary id="upd-notes-summary">版本说明</summary>
+                <div id="upd-notes-body">修复设置页玻璃对比度与组件一致性。</div>
+              </details>
+              <div class="kode-integration-row kode-update-channel">
+                <span class="kode-account-row-copy">
+                  <strong id="upd-beta-title">试用 Beta 版本</strong>
+                  <span id="upd-beta-note" class="kode-config-note">提前获取新功能和修复。</span>
+                </span>
+                <button type="button" role="switch" aria-checked="false" class="ExgUHG_switch"><span class="ExgUHG_thumb"></span></button>
+              </div>
+            </div>
+          </section>
+
+          <section class="kode-settings-group" data-account-group="kode">
+            <h3 class="kode-settings-group-title">Kode 账号 <span id="out-tag" class="MLzEtG_tag" data-tone="neutral">未登录</span></h3>
+            <div class="kode-settings-card">
+              <div class="kode-integration-row kode-account-row">
+                <span class="kode-account-row-main"><span class="kode-account-row-copy"><strong id="out-relay-label">账号中继</strong></span></span>
+                <span class="kode-account-actions">
+                  <span id="out-relay-wrap" class="Jva7sa_wrap kode-account-field kode-account-relay">
+                    <input id="out-relay-input" class="Jva7sa_input" value="https://relay.kode.dev" />
+                  </span>
+                </span>
+              </div>
+              <div class="kode-integration-row kode-account-row">
+                <span class="kode-account-row-main"><span class="kode-account-row-copy"><strong>登录方式</strong></span></span>
+                <span class="kode-account-actions">
+                  <div id="out-seg" role="tablist" class="SJ55Ya_control kode-account-method-seg">
+                    <span id="out-seg-ind" class="SJ55Ya_indicator"></span>
+                    <button id="out-seg-active" type="button" role="tab" aria-selected="true" class="SJ55Ya_tab">邮箱验证码</button>
+                    <button id="out-seg-idle" type="button" role="tab" aria-selected="false" class="SJ55Ya_tab">PalmX 扫码</button>
+                    <button type="button" role="tab" aria-selected="false" class="SJ55Ya_tab">手机掌纹接力</button>
+                  </div>
+                </span>
+              </div>
+              <div class="kode-account-method-panel" role="tabpanel" id="kode-account-method-email-panel" aria-labelledby="kode-account-method-email">
+                <form class="kode-account-form">
+                  <div id="out-email-row" class="kode-integration-row kode-account-row">
+                    <span class="kode-account-row-main"><span class="kode-account-row-copy"><strong>邮箱</strong></span></span>
+                    <span class="kode-account-actions">
+                      <span id="out-email-wrap" class="Jva7sa_wrap kode-account-field">
+                        <input id="out-email-input" class="Jva7sa_input" value="dev@kode.app" />
+                      </span>
+                      <button id="out-send" type="button" class="D8qCfW_button D8qCfW_outline">发送验证码</button>
+                    </span>
+                  </div>
+                  <div id="out-code-row" class="kode-integration-row kode-account-row">
+                    <span class="kode-account-row-main"><span class="kode-account-row-copy"><strong>验证码</strong><p id="out-code-err" class="kode-account-error" role="alert">验证码错误</p></span></span>
+                    <span class="kode-account-actions">
+                      <span id="out-code-wrap" class="Jva7sa_wrap kode-account-field kode-account-code">
+                        <input id="out-code-input" class="Jva7sa_input" value="123456" />
+                      </span>
+                      <button id="out-submit" type="button" class="D8qCfW_button D8qCfW_primary">登录</button>
+                    </span>
+                  </div>
+                </form>
+              </div>
+              <div id="out-qr" class="kode-account-qr" data-state="pending">
+                <span id="out-qr-frame" class="kode-account-qr-frame"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="qr" style="width:48px;height:48px" /></span>
+                <p id="out-qr-note" class="kode-config-note" role="status">用 PalmX 扫码确认登录</p>
+              </div>
+            </div>
+            <input id="host-legacy-input" class="kode-account-input" value="~/.local/share/kode/worktrees" />
+          </section>
+        </div>
+
+        <!-- Column 2: Signed In + Linked Devices -->
+        <div class="kode-account-settings">
+          <section class="kode-settings-group" data-account-group="kode">
+            <h3 class="kode-settings-group-title">Kode 账号</h3>
+            <div class="kode-settings-card">
+              <div class="kode-integration-row kode-account-row">
+                <span class="kode-account-row-main">
+                  <span id="in-avatar" class="kode-account-avatar kode-account-avatar-lg">P</span>
+                  <span class="kode-account-row-copy">
+                    <strong><span id="in-name">paradix</span> <span id="in-sync-tag" class="MLzEtG_tag" data-tone="success">同步中</span></strong>
+                    <p id="in-meta" class="kode-config-note">p@x.dev · relay.kode.dev</p>
+                  </span>
+                </span>
+                <span class="kode-account-actions">
+                  <button id="in-rename" type="button" class="D8qCfW_button D8qCfW_outline">修改名称</button>
+                  <button id="in-danger" type="button" class="D8qCfW_button D8qCfW_outline kode-account-danger">退出登录</button>
+                </span>
+              </div>
+              <div class="kode-integration-row kode-account-row">
+                <span class="kode-account-row-main">
+                  <span class="kode-account-row-copy">
+                    <strong>账号同步 <span id="in-off-tag" class="MLzEtG_tag" data-tone="warning">未启用</span></strong>
+                    <p id="in-off-note" class="kode-config-note">此电脑已登录但未参与同步，其他设备看不到它</p>
+                  </span>
+                </span>
+                <span class="kode-account-actions">
+                  <button id="in-activate" type="button" class="D8qCfW_button D8qCfW_primary">启用同步</button>
+                </span>
+              </div>
+              <div class="kode-integration-row kode-account-row">
+                <span class="kode-account-row-main">
+                  <span class="kode-account-row-copy">
+                    <strong>登录方式</strong>
+                    <p class="kode-config-note"><span class="kode-account-tags"><span id="in-method-tag" class="MLzEtG_tag" data-tone="neutral">邮箱验证码</span></span></p>
+                  </span>
+                </span>
+                <span class="kode-account-actions">
+                  <button id="in-bind" type="button" class="D8qCfW_button D8qCfW_outline">绑定 PalmX</button>
+                </span>
+              </div>
+            </div>
+            <p id="in-ok" class="kode-account-ok" role="status">已启用 Kode 账号同步。</p>
+          </section>
+
+          <section class="kode-settings-group" data-account-group="devices">
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <h3 class="kode-settings-group-title">关联设备</h3>
+              <button id="dev-refresh" type="button" class="D8qCfW_button kode-account-refresh" aria-label="刷新设备">↻</button>
+            </div>
+            <div class="kode-settings-card">
+              <div class="kode-integration-row kode-account-row">
+                <span class="kode-account-row-main">
+                  <span id="dev-icon-on" class="kode-account-device-icon">D<i id="dev-dot-on" data-online=""></i></span>
+                  <span class="kode-account-row-copy">
+                    <strong><span id="dev-self-name">MacBook Pro</span> <span id="dev-self-tag" class="MLzEtG_tag" data-tone="neutral">此设备</span> <span id="dev-view-tag" class="MLzEtG_tag" data-tone="info">正在查看</span></strong>
+                  </span>
+                </span>
+              </div>
+              <div class="kode-integration-row kode-account-row">
+                <span class="kode-account-row-main">
+                  <span id="dev-icon-off" class="kode-account-device-icon">D<i id="dev-dot-off"></i></span>
+                  <span class="kode-account-row-copy">
+                    <strong id="dev-remote-name">M4 编译机</strong>
+                    <p id="dev-remote-note" class="kode-config-note">离线</p>
+                  </span>
+                </span>
+                <span class="kode-account-actions">
+                  <button id="dev-view-btn" type="button" class="D8qCfW_button D8qCfW_outline">查看</button>
+                </span>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+    const createGlassBackdrop = ${createGlassBackdrop.toString()};
+    const wall = document.getElementById('wall-src');
+    const wctx = wall.getContext('2d');
+    const gb = createGlassBackdrop();
+    window.__ctrl = gb.createController({ root: document.getElementById('scene-bg') });
+    window.__ctrl.installObservers(() => ({ video: null, posterUrl: null }));
+    window.__captureColor = hex => {
+      wctx.fillStyle = hex;
+      wctx.fillRect(0, 0, 1280, 960);
+      return window.__ctrl.captureFromSource(wall);
+    };
+  </script>
+</body>
+</html>`
+
+  const chrome = await launchHeadlessChrome({
+    flags: ['--no-sandbox', '--disable-gpu', '--window-size=1280,960'],
+    prefix: 'kode-account-glass-compat-',
+  })
+  let ws
+  try {
+    const targets = await fetch(`http://127.0.0.1:${chrome.port}/json/list`).then(r => r.json())
+    const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true })
+      ws.addEventListener('error', reject, { once: true })
+    })
+    let seq = 1
+    const pending = new Map()
+    ws.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data))
+      if (!msg.id || !pending.has(msg.id)) return
+      const { resolve, reject } = pending.get(msg.id)
+      pending.delete(msg.id)
+      if (msg.error) reject(new Error(msg.error.message))
+      else resolve(msg.result)
+    })
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = seq++
+      pending.set(id, { resolve, reject })
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+    const ev = async expression => {
+      const res = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+      if (res.exceptionDetails) throw new Error(res.exceptionDetails.text || JSON.stringify(res.exceptionDetails))
+      return res.result.value
+    }
+    const shotBuf = async () => Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64')
+
+    await cdp('Page.enable')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 960, deviceScaleFactor: 1, mobile: false })
+    await cdp('Page.navigate', { url: `data:text/html;charset=utf-8,${encodeURIComponent(html)}` })
+    await new Promise(r => setTimeout(r, 120))
+
+    const stateTargets = {
+      update: ['upd-status', 'upd-ver', 'upd-cap', 'upd-hint', 'upd-check', 'upd-error', 'upd-notes-summary', 'upd-notes-body', 'upd-beta-title', 'upd-beta-note'],
+      signedOut: ['out-tag', 'out-relay-label', 'out-relay-input', 'out-seg-active', 'out-seg-idle', 'out-email-input', 'out-send', 'out-code-input', 'out-code-err', 'out-submit', 'out-qr-note', 'host-legacy-input'],
+      signedIn: ['in-avatar', 'in-name', 'in-sync-tag', 'in-meta', 'in-rename', 'in-danger', 'in-off-tag', 'in-off-note', 'in-activate', 'in-method-tag', 'in-bind', 'in-ok'],
+      devices: ['dev-self-name', 'dev-self-tag', 'dev-view-tag', 'dev-remote-name', 'dev-remote-note', 'dev-view-btn'],
+    }
+    const allTextIds = Object.values(stateTargets).flat()
+    const report = {}
+
+    for (const theme of ['light', 'dark']) {
+      const worstHex = theme === 'dark' ? '#ffffff' : '#000000'
+      const cap = await ev(`window.__captureColor(${JSON.stringify(worstHex)})`)
+      assert.equal(cap.ok, true)
+      for (const mode of ['static', 'snapshot']) {
+        await ev(`(() => {
+          document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'})
+          if (${mode === 'static'}) {
+            document.body.removeAttribute('data-kode-scene-motion')
+            document.body.removeAttribute('data-kode-scene-glass')
+          } else {
+            document.body.setAttribute('data-kode-scene-motion', '')
+            document.body.setAttribute('data-kode-scene-glass', 'snapshot')
+          }
+          document.getElementById('scene-bg').style.background = ${JSON.stringify(worstHex)}
+        })()`)
+        await ev('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+
+        const geom = await ev(`(() => {
+          const cs = id => getComputedStyle(document.getElementById(id))
+          const rect = id => document.getElementById(id).getBoundingClientRect().toJSON()
+          const ids = ${JSON.stringify(allTextIds)}
+          const texts = Object.fromEntries(ids.map(id => [id, { fg: cs(id).color, rect: rect(id) }]))
+          return {
+            texts,
+            emailRow: { pt: cs('out-email-row').paddingTop, pb: cs('out-email-row').paddingBottom, bt: cs('out-email-row').borderTopWidth, bb: cs('out-email-row').borderBottomWidth },
+            codeRow: { pt: cs('out-code-row').paddingTop, pb: cs('out-code-row').paddingBottom, bt: cs('out-code-row').borderTopWidth, bb: cs('out-code-row').borderBottomWidth },
+            qr: { bt: cs('out-qr').borderTopWidth, bb: cs('out-qr').borderBottomWidth },
+            qrFrame: { br: cs('out-qr-frame').borderRadius, ov: cs('out-qr-frame').overflow, bg: cs('out-qr-frame').backgroundColor },
+            refresh: { w: Math.round(rect('dev-refresh').width), h: Math.round(rect('dev-refresh').height) },
+            danger: { fg: cs('in-danger').color, bg: cs('in-danger').backgroundColor, stroke: cs('in-danger').getPropertyValue('--dsh-button-outline-color').trim() },
+            outline: { bg: cs('in-rename').backgroundColor, stroke: cs('in-rename').getPropertyValue('--dsh-button-outline-color').trim() },
+            seg: { track: cs('out-seg').backgroundColor, ind: cs('out-seg-ind').backgroundColor },
+            notes: { bg: cs('upd-notes').backgroundColor, br: cs('upd-notes').borderRadius, pl: cs('upd-notes').paddingLeft },
+            devIcon: { bg: cs('dev-icon-on').backgroundColor, br: cs('dev-icon-on').borderRadius, shadow: cs('dev-icon-on').boxShadow },
+            legacyInput: { bg: cs('host-legacy-input').backgroundColor },
+          }
+        })()`)
+
+        const tag = `${theme}/${mode}`
+        // Structural & style invariants
+        assert.equal(geom.emailRow.pt, '14px', `${tag} form email row preserves 14px card padding`)
+        assert.equal(geom.emailRow.bb, '0px', `${tag} form email row has no stray 1px bottom line`)
+        assert.ok(parseFloat(geom.emailRow.bt) > 0, `${tag} form email row keeps hairline top divider`)
+        assert.equal(geom.codeRow.pt, '14px', `${tag} form code row preserves 14px card padding`)
+        assert.equal(geom.codeRow.bb, '0px', `${tag} form code row has no stray 1px bottom line`)
+        assert.ok(parseFloat(geom.codeRow.bt) > 0, `${tag} form code row keeps hairline top divider`)
+        assert.ok(parseFloat(geom.qr.bt) > 0, `${tag} QR block uses hairline top divider`)
+        assert.equal(geom.qr.bb, '0px', `${tag} QR block removes bottom border`)
+        assert.equal(geom.qrFrame.br, '12px', `${tag} QR frame uses --dsw-radius-md`)
+        assert.equal(geom.qrFrame.ov, 'hidden', `${tag} QR frame clips rounded corners to prevent dark-mode white corners`)
+        assert.deepEqual(geom.refresh, { w: 28, h: 28 }, `${tag} refresh button aligned to 28x28`)
+        assert.notEqual(geom.danger.bg, geom.outline.bg, `${tag} danger button keeps danger tint over generic outline rule`)
+        assert.notEqual(geom.danger.stroke, geom.outline.stroke, `${tag} danger button keeps danger stroke over generic outline rule`)
+        assert.notEqual(geom.seg.track, geom.seg.ind, `${tag} SegmentedControl track vs active indicator stay distinct`)
+        assert.equal(geom.notes.br, '12px', `${tag} update notes uses --dsw-radius-md`)
+        assert.equal(geom.notes.pl, '12px', `${tag} update notes has horizontal padding`)
+        assert.equal(geom.devIcon.br, '12px', `${tag} device icon uses --dsw-radius-md`)
+        assert.notEqual(geom.devIcon.shadow, 'none', `${tag} device icon keeps hairline inset ring`)
+        assert.ok(parseCssColor(geom.legacyInput.bg).a < 0.90, `${tag} legacy .kode-account-input uses frosted glass fill (got ${geom.legacyInput.bg})`)
+
+        // Real rendered PNG pixel contrast measurement (background only so glyphs never skew sampling)
+        await ev(`document.documentElement.classList.add('__measure-bg-only')`)
+        await ev('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+        const bgPng = decodePngPixels(await shotBuf())
+        await ev(`document.documentElement.classList.remove('__measure-bg-only')`)
+
+        report[tag] = {}
+        for (const [stateName, ids] of Object.entries(stateTargets)) {
+          let minRatio = Infinity
+          let worstId = ''
+          for (const id of ids) {
+            const { fg, rect } = geom.texts[id]
+            assert.ok(rect.width > 0 && rect.height > 0 && rect.bottom <= 960, `${tag} ${id} is visible in viewport`)
+            const sx = rect.left + Math.min(rect.width / 2, 16)
+            const sy = rect.top + rect.height / 2
+            const px = samplePngPixel(bgPng, sx, sy)
+            const realRatio = wcagContrast(parseCssColor(fg), px)
+            if (realRatio < minRatio) { minRatio = realRatio; worstId = id }
+            assert.ok(
+              realRatio >= 4.5,
+              `${tag} [${stateName}] ${id}: real PNG contrast >= 4.5:1 over ${worstHex} (got ${realRatio}, fg=${fg}, sampledBg=rgb(${px.r},${px.g},${px.b}))`,
+            )
+          }
+          report[tag][stateName] = { min: minRatio, worstId }
+        }
+      }
+    }
+    t.diagnostic(JSON.stringify(report))
+  } finally {
+    try { ws?.close() } catch {}
+    await chrome.close()
+  }
+})

@@ -3842,7 +3842,7 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   const posts = [], selected = []
   let states = {}, n = 0
   const scope = { kodeT,
-    h: (type, props, ...children) => ({ type, props: typeof type === 'function' ? { ...props, children: children.length <= 1 ? children[0] : children } : props ?? {}, children }), Button: 'Button', Tooltip: 'Tooltip', ...SETTINGS_UI,
+    h: (type, props, ...children) => ({ type, props: typeof type === 'function' ? { ...props, children: children.length <= 1 ? children[0] : children } : props ?? {}, children }), Button: 'Button', Input: 'Input', Tooltip: 'Tooltip', ...SETTINGS_UI,
     IconUserOutlineRegular: 'user', IconRefreshOutlineRegular: 'refresh', IconSettingsOutlineRegular: 'settings', IconCheckCircleOutlineRegular: 'check-circle',
     IconUsersOutlineRegular: 'users', IconLoadingOutlineRegular: 'loading', IconCheckOutlineRegular: 'check', IconWarningOutlineRegular: 'warning',
     useState: value => { const i = n++; return [i in states ? states[i] : typeof value === 'function' ? value() : value, () => {}] },
@@ -3865,24 +3865,39 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   assert.deepEqual(titles.map(t => visibleText(t).replace(/\s+/g, ' ').trim()), ['Kode 账号 未登录'])
   assert.deepEqual(titles.map(t => t.props.icon), ['user'])
   assert.deepEqual(rows(tree).map(r => rowText(r).split(' ')[0]), ['账号中继', '登录方式', '邮箱'])
-  const seg = all(tree, x => x.props?.className === 'kode-account-seg')[0]
-  assert.equal(seg.props.role, 'tablist'); assert.deepEqual(seg.children.map(b => [visibleText(b).trim(), b.props['aria-selected']]), [['邮箱验证码', true], ['PalmX 扫码', false], ['手机掌纹接力', false]])
+  assert.equal(all(tree, x => x.type === 'SettingsTag').length, 0, 'AccountSettingsBody uses upstream DSH Tag instead of legacy SettingsTag')
+  assert.equal(all(tree, x => x.type === 'input').length, 0, 'AccountSettingsBody uses upstream DSH Input instead of bare <input>')
+  const signedOutInputs = all(tree, x => x.type === 'Input')
+  assert.deepEqual(signedOutInputs.map(i => i.props['aria-label']), ['账号中继地址', '邮箱'])
+  assert.equal(signedOutInputs[0].props.className, 'kode-account-field kode-account-relay')
+  const seg = all(tree, x => x.type === 'SegmentedControl')[0]
+  assert.ok(seg, 'login method switcher uses DSH SegmentedControl')
+  assert.equal(seg.props.id, 'kode-account-method')
+  assert.equal(seg.props.value, 'email')
+  assert.deepEqual(Array.from(seg.props.options, o => [o.value, o.label]), [['email', '邮箱验证码'], ['palmx', 'PalmX 扫码'], ['palm', '手机掌纹接力']])
+  const tabpanel = all(tree, x => x.props?.role === 'tabpanel')[0]
+  assert.ok(tabpanel, 'login method panel exposes ARIA tabpanel')
+  assert.equal(tabpanel.props.id, 'kode-account-method-email-panel')
+  assert.equal(tabpanel.props['aria-labelledby'], 'kode-account-method-email')
   assert.deepEqual(buttons(rows(tree)[2]), ['发送验证码'])
   // Code sent with an error: the error renders inside the code row, with 登录 as the primary action.
   tree = render({ 0: 'https://relay.kode.dev', 3: 'a@b.c', 4: '123', 5: true, 11: '验证码错误' })
   const codeRow = rows(tree).find(r => rowText(r).startsWith('验证码'))
+  assert.equal(all(codeRow, x => x.type === 'Input')[0].props.className, 'kode-account-field kode-account-code')
   assert.match(rowText(codeRow), /验证码错误/); assert.equal(all(codeRow, x => x.type === 'Button').at(-1).props.variant, 'primary')
   assert.equal(all(tree, x => x.props?.className === 'kode-account-error is-standalone').length, 0, 'the error is not repeated below the card')
   // QR login replaces the action row; scanned overlays a check.
   tree = render({ 0: 'https://relay.kode.dev', 2: 'palmx', 6: { kind: 'palmx', qr_data_url: 'data:x', state: 'scanned' } })
   const qr = all(tree, x => x.props?.className === 'kode-account-qr')[0]
   assert.equal(qr.props['data-state'], 'scanned'); assert.match(visibleText(qr), /已扫码，请在手机上确认登录/); assert.ok(all(qr, x => x.type === 'check-circle').length)
+  assert.equal(all(tree, x => x.props?.role === 'tabpanel')[0].props.id, 'kode-account-method-palmx-panel')
   assert.deepEqual(buttons(qr), ['取消'])
 
   // Signed in: profile row with sync tag, inactive sync row, login method tags, devices with tags and 查看 / 切回此设备.
   scope.publishKodeAccount({ status: { account_name: 'paradix', account_email: 'p@x.dev', state: 'syncing', backends: [{ id: 'b', kind: 'account_relay', active: false, server_url: 'https://relay.kode.dev/x' }] }, loaded: true, error: '' })
   scope.publishDevices({ devices: [{ device_id: 'a', name: 'MacBook Pro' }, { device_id: 'b', name: 'Mac Studio', online: true }, { device_id: 'c', name: 'M4 编译机' }], selfDeviceId: 'a', activeDeviceId: 'b', loaded: true, loading: false, error: '' })
   tree = render({ 7: ['email', 'palmx'] })
+  assert.equal(all(tree, x => x.type === 'SettingsTag').length, 0, 'signed-in account & devices use DSH Tag exclusively')
   titles = all(tree, x => x.type === 'SettingsTitle')
   assert.deepEqual(titles.map(t => visibleText(t).trim()), ['Kode 账号', '关联设备'])
   const [profile, inactive, methods, ...rest] = rows(tree)
@@ -3890,7 +3905,7 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   assert.deepEqual(buttons(profile), ['修改名称', '退出登录'])
   assert.equal(all(profile, x => x.type === 'Button')[1].props.className, 'kode-account-danger')
   assert.match(rowText(inactive), /账号同步 未启用/); assert.deepEqual(buttons(inactive), ['启用同步'])
-  assert.deepEqual(all(methods, x => x.type === 'SettingsTag').map(t => visibleText(t).trim()), ['邮箱验证码', 'PalmX']); assert.deepEqual(buttons(methods), ['解绑 PalmX'])
+  assert.deepEqual(all(methods, x => x.type === 'Tag').map(t => [visibleText(t).trim(), t.props.tone]), [['邮箱验证码', 'neutral'], ['PalmX', 'neutral']]); assert.deepEqual(buttons(methods), ['解绑 PalmX'])
   const devices = rest.filter(r => r.props['data-device'])
   assert.deepEqual(devices.map(rowText), ['MacBook Pro 此设备 切回此设备', 'Mac Studio 正在查看 在线', 'M4 编译机 离线 查看'])
   assert.equal(all(devices[2], x => x.type === 'Button')[0].props.disabled, true, 'offline devices cannot be viewed')
@@ -3903,6 +3918,7 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   tree = render({ 7: [], 8: 'paradix 的工作台', 9: true })
   const editing = rows(tree)[0]
   assert.deepEqual(buttons(editing), ['保存', '取消']); assert.ok(all(editing, x => x.type === 'form' && x.props.className === 'kode-account-inline-field').length)
+  assert.equal(all(editing, x => x.type === 'Input')[0].props['aria-label'], '显示名称')
   assert.deepEqual(buttons(rows(tree)[2]), ['绑定 PalmX'])
   // Loading and single-device states.
   scope.publishDevices({ devices: [], selfDeviceId: 'a', activeDeviceId: null, loaded: false, loading: true, error: '' })
@@ -3939,10 +3955,15 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   assert.deepEqual(posts.filter(p => p.action && p.action !== 'devices').map(p => [p.action, p.purpose ?? p.backend_id ?? p.server_url ?? '']), [
     ['code', 'https://relay.kode.dev'], ['palmx_start', 'sign_in'], ['palm_start', 'https://relay.kode.dev'], ['palmx_unbind', ''], ['palmx_start', 'bind'], ['activate', 'b'], ['sign_out', 'b']])
   assert.equal(all(render({ 7: [] }), x => x.props?.['data-account-group'] === 'dsh').length, 0)
-  // Old tab / device-list / QR markup (the sidebar launcher keeps kode-pill) and CSS are gone; new rules exist.
-  for (const old of ['kode-method-tab', 'kode-device-row', 'kode-qr-box', 'kode-account-profile-head']) assert.doesNotMatch(source, new RegExp(`\\.${old}[{.]`), old)
-  assert.match(source, /\.kode-account-seg>button\[aria-selected=true\]\{/)
-  assert.match(source, /\.kode-account-device-icon>i\[data-online\]\{background:#1a7f37\}/)
+  // Old tab / device-list / QR markup (the sidebar launcher keeps kode-pill) and legacy CSS are gone; DSH-aligned rules exist.
+  for (const old of ['kode-method-tab', 'kode-device-row', 'kode-qr-box', 'kode-account-profile-head', 'kode-account-seg']) assert.doesNotMatch(source, new RegExp(`\\.${old}[{.]`), old)
+  assert.doesNotMatch(source, /--kode-update-warning/, 'legacy --kode-update-warning override is removed in favor of DSH Tag tone="warning"')
+  assert.doesNotMatch(source, /\.kode-update-channel input\[role=switch\]/, 'dead checkbox switch media rule is removed')
+  assert.match(source, /\.kode-settings-card \.kode-account-method-panel \.kode-integration-row\{padding:14px 0;border:0;border-top:\.5px solid var\(--dsw-alias-border-l2\)\}/)
+  assert.match(source, /\.kode-account-device-icon>i\[data-online\]\{background:var\(--dsw-alias-state-success-primary\)\}/)
+  assert.match(source, /\.kode-account-qr\{[^}]*border-top:\.5px solid var\(--dsw-alias-border-l2\)\}/)
+  assert.match(source, /\.kode-account-qr-frame\{background:#ffffff;border-radius:var\(--dsw-radius-md\);overflow:hidden\}/)
+  assert.match(source, /\.kode-account-refresh\.kode-account-refresh\{width:28px;min-width:28px;height:28px;/)
   assert.match(source, /@container\(max-width:520px\)\{\.kode-account-row\{flex-wrap:wrap/)
 })
 
