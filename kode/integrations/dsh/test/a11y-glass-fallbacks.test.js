@@ -596,8 +596,8 @@ test('headless Chrome Emulation.setEmulatedMedia disables blur/translucent glass
     }
     assert.equal(motionBaseline.nodes['pa-composer'].backdropFilter, 'none', 'motion scene pa-composer uses zero blur')
     assert.ok(
-      Math.abs(motionBaseline.nodes['pa-composer'].bgAlpha - 0.78) <= 0.02,
-      `motion scene pa-composer keeps Scheme 2 stepped light tint ~0.78 (got alpha=${motionBaseline.nodes['pa-composer'].bgAlpha})`,
+      Math.abs(motionBaseline.nodes['pa-composer'].bgAlpha - 0.62) <= 0.02,
+      `motion scene pa-composer keeps Option B light tint ~0.62 (got alpha=${motionBaseline.nodes['pa-composer'].bgAlpha})`,
     )
     for (const id of l2ZeroBlurIds) {
       assert.equal(motionBaseline.nodes[id].backdropFilter, 'none', `motion scene L2 ${id} keeps zero blur`)

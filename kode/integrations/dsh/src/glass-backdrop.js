@@ -1,18 +1,36 @@
-// Unified Airy Glass (Scheme 2 / Plan A) Pre-blurred Static Poster Slice controller for BOTH static image and dynamic video wallpapers.
-// - One-shot 1/4-resolution (longest edge <= 900px) offscreen Canvas pre-blur at blur(10px) saturate(118%) (0% per-frame GPU blur, zero rAF capture loop).
+// Unified Airy Glass (Option B) Pre-blurred Static Poster Slice controller for BOTH static image and dynamic video wallpapers.
+// - One-shot 1/4-resolution (longest edge <= 900px) offscreen Canvas pre-blur at blur(10px) saturate(115%) (0% per-frame GPU blur, zero rAF capture loop).
+// - Samples 64 pixels across 4 zones (left / top / bottom / card) right after drawing outCanvas to publish adaptive unitless --kode-glass-boost-* vars on body
+//   (0 on normal wallpapers, ramping smoothly up to +0.28 on anti-polarity extreme frames; synced live on theme toggle without re-rendering).
 // - Publishes --kode-glass-blurred-poster, --kode-gp-vw, --kode-gp-vh on body and syncs local --kode-gp-x / --kode-gp-y
 //   for BOTH fixed chrome (left floating sidebar, topbar left/right islands, bottom composer) and overlapping floating surfaces
-//   (session panel, subagents dock, menus, trays, popovers, drawers, modals) on mount / ResizeObserver / panel open-close / wallpaper switch
+//   (session panel, subagents dock, menus, trays, popovers, drawers, modals, docked & floating rightbar panes) on mount / ResizeObserver / panel open-close / wallpaper switch
 //   (never on message scroll). Excludes .kode-bot-settings[data-partner-workbench="b"] and .kode-import-dialog.
 // - Generates the exact same blurred poster for static image wallpapers (via --kode-scene-image) and dynamic video wallpapers (via poster / first frame)
 //   so static and motion scenes share 100% unified material appearance.
 // - Strictly revokes ObjectURLs on replacement, stale async completion, and dispose; falls back cleanly on tainted CORS canvas.
 export function createGlassBackdrop(env = {}) {
   const DEFAULT_BLUR_PX = 10
-  const DEFAULT_SATURATE_PCT = 118
+  const DEFAULT_SATURATE_PCT = 115
   const DEFAULT_RESIZE_DEBOUNCE_MS = 150
   const MIN_CANVAS_EDGE = 32
   const MAX_CANVAS_LONGEST_EDGE = 900
+  const BOOST_DARK_THRESHOLD = 0.48
+  const BOOST_LIGHT_THRESHOLD = 0.52
+  const BOOST_MAX = 0.28
+  const BOOST_RAMP_SPAN = 0.5
+  const BOOST_ZONES = Object.freeze({
+    left: Object.freeze({ x0: 0.02, x1: 0.22, y0: 0.05, y1: 0.95 }),
+    top: Object.freeze({ x0: 0.18, x1: 0.96, y0: 0.02, y1: 0.14 }),
+    bottom: Object.freeze({ x0: 0.22, x1: 0.88, y0: 0.76, y1: 0.96 }),
+    card: Object.freeze({ x0: 0.15, x1: 0.95, y0: 0.15, y1: 0.85 }),
+  })
+  const BOOST_PROP_NAMES = Object.freeze([
+    ['left', '--kode-glass-boost-left'],
+    ['top', '--kode-glass-boost-top'],
+    ['bottom', '--kode-glass-boost-bottom'],
+    ['card', '--kode-glass-boost-card'],
+  ])
   const STATIC_SCENE_SELECTOR = '[data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]), .kode-pa-chat-panel[data-kode-scene]:not([data-kode-scene-motion])'
   const ANY_SCENE_SELECTOR = '[data-conversation-content][data-kode-scene], .kode-pa-chat-panel[data-kode-scene]'
 
@@ -67,6 +85,7 @@ export function createGlassBackdrop(env = {}) {
     '[data-plan-review-key] > [class*="_card"]',
     '[data-question-key] > [class*="_card"]',
     'aside[data-front][class*="_card"]',
+    '[data-sidebar-right-panel="push"] [data-dockkit-host="dock"] > [data-dockkit-pane]',
     '[data-dockkit-float]',
   ]
   const DYNAMIC_PANEL_UNION_SELECTOR = DYNAMIC_PANEL_SELECTORS.join(',')
@@ -268,6 +287,68 @@ export function createGlassBackdrop(env = {}) {
     })
   }
 
+  function sampleCanvasZoneLuma(ctx, width, height) {
+    if (!ctx || typeof ctx.getImageData !== 'function' || !(width > 0 && height > 0)) return null
+    let data = null
+    try {
+      const imageData = ctx.getImageData(0, 0, width, height)
+      data = imageData?.data ?? null
+    } catch {
+      return null
+    }
+    if (!data || data.length < width * height * 4) return null
+    const stats = {}
+    const grid = 4
+    for (const [zone, bounds] of Object.entries(BOOST_ZONES)) {
+      const values = []
+      for (let iy = 0; iy < grid; iy += 1) {
+        const fy = bounds.y0 + ((iy + 0.5) / grid) * (bounds.y1 - bounds.y0)
+        const py = Math.min(height - 1, Math.max(0, Math.floor(fy * height)))
+        for (let ix = 0; ix < grid; ix += 1) {
+          const fx = bounds.x0 + ((ix + 0.5) / grid) * (bounds.x1 - bounds.x0)
+          const px = Math.min(width - 1, Math.max(0, Math.floor(fx * width)))
+          const offset = (py * width + px) * 4
+          const r = data[offset] ?? 0
+          const g = data[offset + 1] ?? 0
+          const b = data[offset + 2] ?? 0
+          values.push((0.2126 * r + 0.7152 * g + 0.0722 * b) / 255)
+        }
+      }
+      values.sort((a, b) => a - b)
+      const n = values.length
+      const p10Idx = Math.max(0, Math.floor(0.1 * (n - 1)))
+      const p90Idx = Math.min(n - 1, Math.ceil(0.9 * (n - 1)))
+      stats[zone] = {
+        p10: Math.round(values[p10Idx] * 10000) / 10000,
+        p90: Math.round(values[p90Idx] * 10000) / 10000,
+      }
+    }
+    return stats
+  }
+
+  function computeGlassBoosts(zoneLuma, isDark) {
+    const out = { left: 0, top: 0, bottom: 0, card: 0 }
+    if (!zoneLuma || typeof zoneLuma !== 'object') return out
+    for (const [zone] of BOOST_PROP_NAMES) {
+      const entry = zoneLuma[zone]
+      if (!entry) continue
+      let raw = 0
+      if (isDark) {
+        const p90 = Number(entry.p90)
+        if (Number.isFinite(p90) && p90 > BOOST_DARK_THRESHOLD) {
+          raw = Math.min(BOOST_MAX, ((p90 - BOOST_DARK_THRESHOLD) / BOOST_RAMP_SPAN) * BOOST_MAX)
+        }
+      } else {
+        const p10 = Number(entry.p10)
+        if (Number.isFinite(p10) && p10 < BOOST_LIGHT_THRESHOLD) {
+          raw = Math.min(BOOST_MAX, ((BOOST_LIGHT_THRESHOLD - p10) / BOOST_RAMP_SPAN) * BOOST_MAX)
+        }
+      }
+      out[zone] = Math.round(raw * 1000) / 1000
+    }
+    return out
+  }
+
   async function capturePreblurredSnapshot({
     source,
     width,
@@ -311,9 +392,10 @@ export function createGlassBackdrop(env = {}) {
     } catch (error) {
       return { ok: false, tainted: isSecurityError(error), reason: error?.name || 'draw-error' }
     }
+    const zoneLuma = sampleCanvasZoneLuma(ctx, cw, ch)
     const encoded = await canvasToBlobUrl(outCanvas, urlApi)
     if (!encoded.ok) return encoded
-    return { ok: true, objectUrl: encoded.objectUrl, width: cw, height: ch }
+    return { ok: true, objectUrl: encoded.objectUrl, width: cw, height: ch, zoneLuma }
   }
 
   function queryDynamicPanels(doc) {
@@ -399,15 +481,36 @@ export function createGlassBackdrop(env = {}) {
     return Boolean(set && set.size > 0)
   }
 
-  function writeBodyGlass(targetBody, mode, { objectUrl = null, posterUrl = null } = {}) {
+  function writeBodyBoosts(targetBody, zoneLuma) {
+    if (!targetBody?.style) return
+    const isDark = Boolean(targetBody.hasAttribute?.('data-ds-dark-theme'))
+    const boosts = computeGlassBoosts(zoneLuma, isDark)
+    for (const [zone, prop] of BOOST_PROP_NAMES) {
+      const next = String(boosts[zone])
+      if (targetBody.style.getPropertyValue?.(prop) !== next) {
+        targetBody.style.setProperty?.(prop, next)
+      }
+    }
+  }
+
+  function clearBodyBoosts(targetBody) {
+    if (!targetBody?.style) return
+    for (const [, prop] of BOOST_PROP_NAMES) {
+      targetBody.style.removeProperty?.(prop)
+    }
+  }
+
+  function writeBodyGlass(targetBody, mode, { objectUrl = null, posterUrl = null, zoneLuma = null } = {}) {
     if (!targetBody) return
     if (mode === 'snapshot' && objectUrl) {
       targetBody.style?.setProperty?.('--kode-glass-blurred-poster', `url(${JSON.stringify(objectUrl)})`)
       targetBody.style?.removeProperty?.('--kode-glass-fallback-poster')
       targetBody.setAttribute?.('data-kode-scene-glass', 'snapshot')
+      writeBodyBoosts(targetBody, zoneLuma)
       return
     }
     targetBody.style?.removeProperty?.('--kode-glass-blurred-poster')
+    clearBodyBoosts(targetBody)
     if (mode === 'fallback') {
       if (posterUrl) targetBody.style?.setProperty?.('--kode-glass-fallback-poster', `url(${JSON.stringify(posterUrl)})`)
       else targetBody.style?.removeProperty?.('--kode-glass-fallback-poster')
@@ -451,11 +554,14 @@ export function createGlassBackdrop(env = {}) {
     let seatObserver = null
     let toolsObserver = null
     let settingsObserver = null
+    let rightbarObserver = null
     let observedNodes = new Set()
     let observedAside = null
     let observedSeat = null
     let observedTools = null
     let observedSettings = null
+    let observedRightbar = null
+    let onRightbarTransitionEnd = null
     let onWindowResize = null
     const rectCache = new WeakMap()
     const ownerToken = {}
@@ -480,12 +586,12 @@ export function createGlassBackdrop(env = {}) {
       } catch {}
     }
 
-    function applyBodyMode(mode, { objectUrl = null, posterUrl = null } = {}) {
+    function applyBodyMode(mode, { objectUrl = null, posterUrl = null, zoneLuma = null } = {}) {
       currentMode = mode
       if ((mode === 'snapshot' && objectUrl) || mode === 'fallback') {
         activeBodyOwners.delete(ownerToken)
-        activeBodyOwners.set(ownerToken, { body, mode, objectUrl, posterUrl })
-        writeBodyGlass(body, mode, { objectUrl, posterUrl })
+        activeBodyOwners.set(ownerToken, { body, mode, objectUrl, posterUrl, zoneLuma })
+        writeBodyGlass(body, mode, { objectUrl, posterUrl, zoneLuma })
         root?.setAttribute?.('data-kode-scene-glass', mode)
         return
       }
@@ -576,6 +682,45 @@ export function createGlassBackdrop(env = {}) {
           } catch {}
         }
       }
+      const rightbarPanel = doc?.querySelector?.('[data-sidebar-right-panel]') ?? null
+      if (rightbarPanel !== observedRightbar) {
+        rightbarObserver?.disconnect?.()
+        if (observedRightbar && onRightbarTransitionEnd && typeof observedRightbar.removeEventListener === 'function') {
+          observedRightbar.removeEventListener('transitionend', onRightbarTransitionEnd)
+        }
+        observedRightbar = rightbarPanel
+        if (rightbarPanel) {
+          if (typeof MO === 'function') {
+            if (!rightbarObserver) {
+              rightbarObserver = new MO(records => {
+                for (const rec of records) {
+                  if (rec?.type === 'attributes') {
+                    scheduleSyncPanels()
+                    return
+                  }
+                }
+                if (mutationsAffectPanels(records)) scheduleSyncPanels()
+              })
+            }
+            try {
+              rightbarObserver.observe(rightbarPanel, {
+                attributes: true,
+                attributeFilter: ['data-sidebar-right-open', 'data-sidebar-right-panel', 'style'],
+                childList: true,
+                subtree: true,
+              })
+            } catch {}
+          }
+          if (typeof rightbarPanel.addEventListener === 'function') {
+            if (!onRightbarTransitionEnd) {
+              onRightbarTransitionEnd = ev => {
+                if (!ev || !ev.propertyName || ev.propertyName === 'transform') scheduleSyncPanels()
+              }
+            }
+            rightbarPanel.addEventListener('transitionend', onRightbarTransitionEnd, { passive: true })
+          }
+        }
+      }
     }
 
     function syncPanels() {
@@ -639,7 +784,7 @@ export function createGlassBackdrop(env = {}) {
       if (result.ok && result.objectUrl) {
         revokeCurrent()
         currentObjectUrl = result.objectUrl
-        applyBodyMode('snapshot', { objectUrl: result.objectUrl })
+        applyBodyMode('snapshot', { objectUrl: result.objectUrl, zoneLuma: result.zoneLuma ?? null })
         syncPanels()
         return result
       }
@@ -718,14 +863,32 @@ export function createGlassBackdrop(env = {}) {
         })
       }
       const MO = win?.MutationObserver ?? (typeof MutationObserver === 'function' ? MutationObserver : null)
-      // Track transient Portals (menus, modals, popovers, drawers) mounted as direct children of body.
+      // Track transient Portals (menus, modals, popovers, drawers) mounted as direct children of body
+      // AND body[data-ds-dark-theme] toggles (to re-sync adaptive --kode-glass-boost-* without re-capturing).
       // Direct childList ONLY (subtree: false) so chat message streaming never wakes this observer.
       if (typeof MO === 'function' && !portalObserver && body) {
         portalObserver = new MO(records => {
+          let themeChanged = false
+          for (const rec of records) {
+            if (rec?.type === 'attributes' && rec.attributeName === 'data-ds-dark-theme') {
+              themeChanged = true
+              break
+            }
+          }
+          if (themeChanged && !disposed && currentMode === 'snapshot') {
+            const entry = activeBodyOwners.get(ownerToken)
+            if (entry && latestActiveOwnerForBody(body) === entry) {
+              writeBodyBoosts(body, entry.zoneLuma ?? null)
+            }
+          }
           if (mutationsAffectPanels(records)) scheduleSyncPanels()
         })
         try {
-          portalObserver.observe(body, { childList: true })
+          portalObserver.observe(body, {
+            childList: true,
+            attributes: true,
+            attributeFilter: ['data-ds-dark-theme'],
+          })
         } catch {}
       }
       if (typeof MO === 'function' && !mutationObserver) {
@@ -736,7 +899,7 @@ export function createGlassBackdrop(env = {}) {
         if (frame) {
           mutationObserver.observe(frame, {
             attributes: true,
-            attributeFilter: ['data-sidebar-collapsed', 'data-sidebar-drawer', 'style'],
+            attributeFilter: ['data-sidebar-collapsed', 'data-sidebar-drawer', 'data-rightbar-collapsed', 'data-rightbar-fullscreen', 'style'],
           })
         }
         // Watch only structural chrome containers (never chat message flow) so streaming never triggers panel sync.
@@ -801,6 +964,13 @@ export function createGlassBackdrop(env = {}) {
       settingsObserver?.disconnect?.()
       settingsObserver = null
       observedSettings = null
+      rightbarObserver?.disconnect?.()
+      rightbarObserver = null
+      if (observedRightbar && onRightbarTransitionEnd && typeof observedRightbar.removeEventListener === 'function') {
+        observedRightbar.removeEventListener('transitionend', onRightbarTransitionEnd)
+      }
+      observedRightbar = null
+      onRightbarTransitionEnd = null
       if (onWindowResize && win && typeof win.removeEventListener === 'function') {
         win.removeEventListener('resize', onWindowResize)
       }
@@ -841,7 +1011,7 @@ export function createGlassBackdrop(env = {}) {
     }
   }
 
-  // Unified static-wallpaper watcher: automatically generates the exact same blur(10px) saturate(118%)
+  // Unified static-wallpaper watcher: automatically generates the exact same blur(10px) saturate(115%)
   // pre-blurred poster for static image wallpapers (and still-mode video-only wallpapers) without
   // requiring [data-kode-scene-motion] or editing session-appearance.js / pa-cockpit.js.
   // Yields immediately whenever an explicit controller (e.g. motion video mode) is active on body.
@@ -1070,12 +1240,17 @@ export function createGlassBackdrop(env = {}) {
   return {
     DEFAULT_BLUR_PX,
     DEFAULT_SATURATE_PCT,
+    BOOST_DARK_THRESHOLD,
+    BOOST_LIGHT_THRESHOLD,
+    BOOST_MAX,
     DYNAMIC_PANEL_SELECTORS,
     DYNAMIC_PANEL_UNION_SELECTOR,
     extractSceneImageUrl,
     computeCoverCrop,
     computeSnapshotSize,
     computePanelOffsetVars,
+    sampleCanvasZoneLuma,
+    computeGlassBoosts,
     capturePreblurredSnapshot,
     queryDynamicPanels,
     syncDynamicPanelOffsets,

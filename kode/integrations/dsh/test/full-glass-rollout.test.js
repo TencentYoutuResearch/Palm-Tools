@@ -129,8 +129,8 @@ test('glass-backdrop Portal MutationObserver tracks ~22 L1 overlap surfaces with
     assert.ok(src.includes(sel), `DYNAMIC_PANEL_SELECTORS must include ${sel}`)
   }
   const gbCheck = createGlassBackdrop()
-  assert.equal(gbCheck.DEFAULT_BLUR_PX, 10, 'Scheme 2 unified blur parameter is 10px')
-  assert.equal(gbCheck.DEFAULT_SATURATE_PCT, 118, 'Scheme 2 unified saturate parameter is 118%')
+  assert.equal(gbCheck.DEFAULT_BLUR_PX, 10, 'Option B unified blur parameter is 10px')
+  assert.equal(gbCheck.DEFAULT_SATURATE_PCT, 115, 'Option B unified saturate parameter is 115%')
   for (const included of [
     '[data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_sidebarCol"]',
     '.kode-pg-island.kode-pg-left',
@@ -515,7 +515,7 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
       // Backdrop Root Fix #1 & #2: composer uses Scheme 2 stepped tint (.70 light / .64 dark); upward/primary/secondary menus apply blur(28px) on .material when no snapshot is active
       assert.equal(st.composerHost.blur, 'none', `${theme} static: [data-composer-card] host has backdrop-filter:none`)
       assert.equal(st.composerBefore.blur, 'none', `${theme} static: [data-composer-card]::before uses Scheme 2 zero-blur tint`)
-      const expectedComposerStatic = theme === 'dark' ? 0.76 : 0.78
+      const expectedComposerStatic = theme === 'dark' ? 0.58 : 0.62
       assert.ok(Math.abs(parseCssColor(st.composerBefore.bg).a - expectedComposerStatic) <= 0.02, `${theme} static: [data-composer-card]::before alpha=${expectedComposerStatic} (got ${st.composerBefore.bg})`)
       assert.equal(st.upwardHost.blur, 'none', `${theme} static: upward menu host avoids Backdrop Root`)
       assert.match(st.upwardMat.blur, /blur\(28px\)/, `${theme} static: upward menu .material applies blur(28px)`)
@@ -721,18 +721,27 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
         assert.match(motionAudit[k].img, /blob:/, `${theme} motion snapshot: ${k} receives pre-blurred blob slice (got ${motionAudit[k].img})`)
         assert.equal(motionAudit[k].blur, 'none', `${theme} motion snapshot: ${k} uses 0% GPU backdrop-filter`)
       }
-      // Scheme 2 reading overlays: .88 light / .86 dark stepped tint over opaque poster + 2% noise + .96 safe base fallback
-      const expectedPanelTint = theme === 'dark' ? 'rgba(14, 18, 30, 0.86)' : 'rgba(255, 255, 255, 0.88)'
-      for (const k of ['saPanel', 'saPill']) {
-        assert.ok(motionAudit[k].img.includes(expectedPanelTint), `${theme} motion snapshot: ${k} layers Scheme 2 tint ${expectedPanelTint} (got ${motionAudit[k].img})`)
-        assert.match(motionAudit[k].img, /data:image\/svg\+xml/, `${theme} motion snapshot: ${k} layers 2% SVG noise`)
-        assert.ok(Math.abs(parseCssColor(motionAudit[k].bg).a - 0.96) <= 0.02, `${theme} motion snapshot: ${k} keeps 0.96 missing-poster safe base (got ${motionAudit[k].bg})`)
+      // Option B reading overlays: .80 light / .78 dark base + adaptive boost over opaque poster + .018 noise + .96 safe base fallback;
+      // collapsed subagents pill uses airy .62 light / .58 dark + boost with noise OFF.
+      const extractTintAlpha = img => {
+        const m = /rgba?\(\s*\d+,\s*\d+,\s*\d+(?:,\s*([\d.]+))?\)/.exec(img || '')
+        return m ? (m[1] === undefined ? 1 : Number(m[1])) : -1
       }
-      // Scheme 2 fixed chrome composers: .78 light / .76 dark stepped tint over opaque poster + 2% noise
-      const expectedComposerTint = theme === 'dark' ? 'rgba(12, 16, 26, 0.76)' : 'rgba(255, 255, 255, 0.78)'
+      const saPanelA = extractTintAlpha(motionAudit.saPanel.img)
+      const saPillA = extractTintAlpha(motionAudit.saPill.img)
+      const minPanelBase = theme === 'dark' ? 0.78 : 0.80
+      const minPillBase = theme === 'dark' ? 0.58 : 0.62
+      assert.ok(saPanelA >= minPanelBase - 0.005 && saPanelA <= Math.min(1, minPanelBase + 0.29), `${theme} motion snapshot: saPanel layers Option B tint >= ${minPanelBase} (got ${saPanelA} in ${motionAudit.saPanel.img})`)
+      assert.match(motionAudit.saPanel.img, /data:image\/svg\+xml/, `${theme} motion snapshot: saPanel layers 0.018 SVG noise`)
+      assert.ok(Math.abs(parseCssColor(motionAudit.saPanel.bg).a - 0.96) <= 0.02, `${theme} motion snapshot: saPanel keeps 0.96 missing-poster safe base (got ${motionAudit.saPanel.bg})`)
+      assert.ok(saPillA >= minPillBase - 0.005 && saPillA <= minPillBase + 0.29, `${theme} motion snapshot: saPill layers Option B tint >= ${minPillBase} (got ${saPillA} in ${motionAudit.saPill.img})`)
+      assert.doesNotMatch(motionAudit.saPill.img, /data:image\/svg\+xml/, `${theme} motion snapshot: saPill disables SVG noise`)
+      assert.ok(Math.abs(parseCssColor(motionAudit.saPill.bg).a - 0.96) <= 0.02, `${theme} motion snapshot: saPill keeps 0.96 missing-poster safe base (got ${motionAudit.saPill.bg})`)
+      // Option B fixed chrome composers: .62 light / .58 dark airy tint + boost over opaque poster (noise OFF on typing area)
       for (const k of ['composerBefore', 'paComposer']) {
-        assert.ok(motionAudit[k].img.includes(expectedComposerTint), `${theme} motion snapshot: ${k} layers Scheme 2 tint ${expectedComposerTint} (got ${motionAudit[k].img})`)
-        assert.match(motionAudit[k].img, /data:image\/svg\+xml/, `${theme} motion snapshot: ${k} layers 2% SVG noise`)
+        const compA = extractTintAlpha(motionAudit[k].img)
+        assert.ok(compA >= minPillBase - 0.005 && compA <= minPillBase + 0.29, `${theme} motion snapshot: ${k} layers Option B tint >= ${minPillBase} (got ${compA} in ${motionAudit[k].img})`)
+        assert.doesNotMatch(motionAudit[k].img, /data:image\/svg\+xml/, `${theme} motion snapshot: ${k} disables SVG noise on typing surface`)
       }
       assert.match(motionAudit.dynamicPortalMat.pos, /-\d+px -\d+px/, `${theme} motion snapshot: dynamically mounted portal menu gets synced --kode-gp-x / --kode-gp-y via portalObserver`)
 

@@ -97,6 +97,35 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     if (!Number.isFinite(track) || track <= 0) return null
     return `${Math.max(200, Math.round(track - 44))}px`
   }
+  function parseFloatingRightbarInset(frame) {
+    if (!frame
+      || frame.hasAttribute('data-sidebar-drawer')
+      || frame.hasAttribute('data-rightbar-collapsed')
+      || frame.hasAttribute('data-rightbar-fullscreen')) {
+      return '0px'
+    }
+    const cols = String(frame.style?.gridTemplateColumns || '').trim()
+    let track = 0
+    const minmaxMatch = /minmax\(\s*0(?:px)?\s*,\s*([0-9]+(?:\.[0-9]+)?)px\s*\)\s*$/i.exec(cols)
+    if (minmaxMatch) {
+      track = Number(minmaxMatch[1])
+    } else if (cols) {
+      const parts = cols.split(/\s+/)
+      if (parts.length >= 3) {
+        const plainMatch = /^([0-9]+(?:\.[0-9]+)?)px$/i.exec(parts[parts.length - 1])
+        if (plainMatch) track = Number(plainMatch[1])
+      }
+    }
+    if (!Number.isFinite(track) || track <= 0) {
+      const panel = frame.querySelector?.('[data-sidebar-right-panel="push"][data-sidebar-right-open]')
+      const panelW = panel?.style?.getPropertyValue?.('--dsh-sidebar-right-panel-width')
+        || (typeof getComputedStyle === 'function' && panel ? getComputedStyle(panel).width : '')
+      const m = /^([0-9]+(?:\.[0-9]+)?)px$/i.exec(String(panelW || '').trim())
+      if (m) track = Number(m[1])
+    }
+    if (!Number.isFinite(track) || track <= 0) return '0px'
+    return `calc(${Math.round(track)}px + 8px)`
+  }
   function installFloatingSidebarWidthSync(ctx) {
     if (typeof document === 'undefined' || typeof document.querySelector !== 'function' || typeof MutationObserver === 'undefined') return
     ctx.effect(() => {
@@ -120,17 +149,21 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         const rightbarChanged = rightbarCollapsed !== lastRightbarCollapsed
         lastCollapsed = collapsed
         lastRightbarCollapsed = rightbarCollapsed
-        if (collapsedChanged && animating && !rightbarChanged) {
+        if ((collapsedChanged || rightbarChanged) && animating) {
           frame.setAttribute?.(SIDEBAR_TOGGLING_ATTR, '')
-        } else if ((!animating || rightbarChanged) && frame.hasAttribute(SIDEBAR_TOGGLING_ATTR)) {
+        } else if (!animating && frame.hasAttribute(SIDEBAR_TOGGLING_ATTR)) {
           frame.removeAttribute?.(SIDEBAR_TOGGLING_ATTR)
         }
       }
       const sync = () => {
+        if (!frame) return
         const next = parseFloatingSidebarExpandedWidth(frame)
-        if (!next) return
-        if (frame.style.getPropertyValue('--kode-float-sidebar-expanded-width') !== next) {
+        if (next && frame.style.getPropertyValue('--kode-float-sidebar-expanded-width') !== next) {
           frame.style.setProperty('--kode-float-sidebar-expanded-width', next)
+        }
+        const rightInset = parseFloatingRightbarInset(frame)
+        if (frame.style.getPropertyValue('--kode-float-right-inset') !== rightInset) {
+          frame.style.setProperty('--kode-float-right-inset', rightInset)
         }
       }
       const scheduleSync = () => {
@@ -159,7 +192,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         frameObserver = new MutationObserver(scheduleSync)
         frameObserver.observe(frame, {
           attributes: true,
-          attributeFilter: ['style', 'data-sidebar-collapsed', 'data-sidebar-drawer', 'data-rightbar-collapsed', 'data-animating'],
+          attributeFilter: ['style', 'data-sidebar-collapsed', 'data-sidebar-drawer', 'data-rightbar-collapsed', 'data-rightbar-fullscreen', 'data-animating'],
         })
       }
       const syncFromRoot = () => {

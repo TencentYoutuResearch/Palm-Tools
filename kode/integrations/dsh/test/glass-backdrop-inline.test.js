@@ -168,8 +168,49 @@ test('glass-backdrop: 1/4-res sizing, ObjectURL revoke on replace/stale/dispose,
   })
 
   const helper = createGlassBackdrop({ URL: urlApi, createCanvas })
-  assert.equal(helper.DEFAULT_BLUR_PX, 10, 'Scheme 2 unified blur parameter is 10px')
-  assert.equal(helper.DEFAULT_SATURATE_PCT, 118, 'Scheme 2 unified saturate parameter is 118%')
+  assert.equal(helper.DEFAULT_BLUR_PX, 10, 'Option B unified blur parameter is 10px')
+  assert.equal(helper.DEFAULT_SATURATE_PCT, 115, 'Option B unified saturate parameter is 115%')
+  assert.equal(helper.BOOST_DARK_THRESHOLD, 0.48)
+  assert.equal(helper.BOOST_LIGHT_THRESHOLD, 0.52)
+  assert.equal(helper.BOOST_MAX, 0.28)
+
+  // 0. Zoned 64-pixel metering & adaptive boost math (dark p90 <= 0.48 -> 0, light p10 >= 0.52 -> 0, linear ramp to 0.28, CORS tainted safe fallback)
+  assert.deepEqual(
+    helper.computeGlassBoosts({ left: { p10: 0.12, p90: 0.35 }, top: { p10: 0.10, p90: 0.48 }, bottom: { p10: 0.15, p90: 0.40 }, card: { p10: 0.14, p90: 0.42 } }, true),
+    { left: 0, top: 0, bottom: 0, card: 0 },
+    'dark theme normal wallpaper (p90 <= 0.48) keeps boost === 0',
+  )
+  assert.deepEqual(
+    helper.computeGlassBoosts({ left: { p10: 0.65, p90: 0.90 }, top: { p10: 0.52, p90: 0.88 }, bottom: { p10: 0.70, p90: 0.92 }, card: { p10: 0.62, p90: 0.91 } }, false),
+    { left: 0, top: 0, bottom: 0, card: 0 },
+    'light theme normal wallpaper (p10 >= 0.52) keeps boost === 0',
+  )
+  const darkExtreme = helper.computeGlassBoosts({ left: { p10: 1, p90: 1 }, top: { p10: 0.73, p90: 0.73 }, bottom: { p10: 0.9, p90: 0.9 }, card: { p10: 1, p90: 1 } }, true)
+  assert.equal(darkExtreme.left, 0.28, 'dark theme pure white (p90=1) ramps boost to 0.28 cap')
+  assert.ok(Math.abs(darkExtreme.top - 0.14) <= 0.002, `dark theme mid-ramp (p90=0.73) yields ~0.14 (got ${darkExtreme.top})`)
+  assert.ok(darkExtreme.bottom > 0.21 && darkExtreme.bottom < 0.28, `dark theme ramp monotonic (got ${darkExtreme.bottom})`)
+  const lightExtreme = helper.computeGlassBoosts({ left: { p10: 0, p90: 0 }, top: { p10: 0.27, p90: 0.27 }, bottom: { p10: 0.1, p90: 0.1 }, card: { p10: 0, p90: 0 } }, false)
+  assert.equal(lightExtreme.left, 0.28, 'light theme pure black (p10=0) ramps boost to 0.28 cap')
+  assert.ok(Math.abs(lightExtreme.top - 0.14) <= 0.002, `light theme mid-ramp (p10=0.27) yields ~0.14 (got ${lightExtreme.top})`)
+  assert.deepEqual(helper.computeGlassBoosts(null, true), { left: 0, top: 0, bottom: 0, card: 0 }, 'CORS tainted null zoneLuma falls back safely to 0 boosts')
+  const taintedSample = helper.sampleCanvasZoneLuma({ getImageData: () => { throw new Error('SecurityError') } }, 320, 200)
+  assert.equal(taintedSample, null, 'sampleCanvasZoneLuma catches CORS SecurityError cleanly')
+  let readbackCalls = 0
+  const syntheticSample = helper.sampleCanvasZoneLuma({
+    getImageData: (_x, _y, w, h) => {
+      readbackCalls += 1
+      return { data: new Uint8ClampedArray(w * h * 4).fill(255) }
+    },
+  }, 320, 200)
+  assert.equal(readbackCalls, 1, 'sampleCanvasZoneLuma uses a single getImageData readback across all 4 zones')
+  assert.equal(syntheticSample.left.p90, 1)
+  assert.equal(syntheticSample.top.p90, 1)
+  assert.equal(syntheticSample.bottom.p10, 1)
+  assert.equal(syntheticSample.card.p10, 1)
+  assert.ok(
+    helper.DYNAMIC_PANEL_SELECTORS.includes('[data-sidebar-right-panel="push"] [data-dockkit-host="dock"] > [data-dockkit-pane]'),
+    'DYNAMIC_PANEL_SELECTORS tracks docked rightbar pane',
+  )
 
   // 1. 1/4-resolution & longest-edge <= 900px
   assert.deepEqual(helper.computeSnapshotSize(1440, 900), { width: 360, height: 225 })
@@ -227,7 +268,11 @@ test('glass-backdrop: 1/4-res sizing, ObjectURL revoke on replace/stale/dispose,
   assert.equal(body._styles.get('--kode-glass-blurred-poster'), 'url("blob:kode-glass-1")')
   assert.equal(body._styles.get('--kode-gp-vw'), '1280px')
   assert.equal(body._styles.get('--kode-gp-vh'), '800px')
-  assert.ok(observedFilters.includes('blur(10px) saturate(118%)'), `canvas filter uses Scheme 2 blur(10px) saturate(118%) (got ${JSON.stringify(observedFilters)})`)
+  assert.ok(observedFilters.includes('blur(10px) saturate(115%)'), `canvas filter uses Option B blur(10px) saturate(115%) (got ${JSON.stringify(observedFilters)})`)
+  assert.equal(body._styles.get('--kode-glass-boost-left'), '0', 'publishes --kode-glass-boost-left on body')
+  assert.equal(body._styles.get('--kode-glass-boost-top'), '0', 'publishes --kode-glass-boost-top on body')
+  assert.equal(body._styles.get('--kode-glass-boost-bottom'), '0', 'publishes --kode-glass-boost-bottom on body')
+  assert.equal(body._styles.get('--kode-glass-boost-card'), '0', 'publishes --kode-glass-boost-card on body')
   // Scheme 2: BOTH fixed chrome (composer & topbar right tools) AND reading overlays (session panel) sync local --kode-gp-x/y
   assert.equal(composer._styles.get('--kode-gp-x'), '-320px')
   assert.equal(composer._styles.get('--kode-gp-y'), '-650px')
@@ -277,6 +322,8 @@ test('glass-backdrop: 1/4-res sizing, ObjectURL revoke on replace/stale/dispose,
   assert.equal(ctrl.getObjectUrl(), null)
   assert.equal(body._attrs.get('data-kode-scene-glass'), 'fallback')
   assert.equal(body._styles.get('--kode-glass-blurred-poster'), undefined)
+  assert.equal(body._styles.get('--kode-glass-boost-left'), undefined, 'fallback mode removes --kode-glass-boost-left')
+  assert.equal(body._styles.get('--kode-glass-boost-card'), undefined, 'fallback mode removes --kode-glass-boost-card')
   assert.ok(revokedUrls.includes('blob:kode-glass-4'), 'tainted fallback revokes prior ObjectURL')
 
   // 5. Dispose revokes any active snapshot and cleans body tokens
@@ -327,6 +374,7 @@ test('glass-backdrop: 1/4-res sizing, ObjectURL revoke on replace/stale/dispose,
   assert.ok(revokedUrls.includes('blob:kode-glass-5'), 'dispose revokes active ObjectURL')
   assert.equal(body._attrs.get('data-kode-scene-glass'), undefined)
   assert.equal(body._styles.get('--kode-glass-blurred-poster'), undefined)
+  assert.equal(body._styles.get('--kode-glass-boost-left'), undefined, 'dispose removes --kode-glass-boost-* properties')
   assert.equal(body._styles.get('--kode-gp-vw'), undefined)
 
   // Verify session-appearance.js wires glassBackdrop without any rAF video capture loop
@@ -335,7 +383,7 @@ test('glass-backdrop: 1/4-res sizing, ObjectURL revoke on replace/stale/dispose,
   assert.doesNotMatch(sessionAppearanceSource, /requestAnimationFrame\s*\([^)]*capture/, 'never captures video in a rAF loop')
 })
 
-test('glass-backdrop: static-image wallpaper watcher generates unified blur(10px) saturate(118%) poster without data-kode-scene-motion and yields to explicit motion controllers', async () => {
+test('glass-backdrop: static-image wallpaper watcher generates unified blur(10px) saturate(115%) poster without data-kode-scene-motion and yields to explicit motion controllers', async () => {
   const revoked = []
   let urlSeq = 0
   const urlApi = {
@@ -417,7 +465,7 @@ test('glass-backdrop: static-image wallpaper watcher generates unified blur(10px
 
   assert.equal(body._attrs.get('data-kode-scene-glass'), 'snapshot', 'static wallpaper activates snapshot mode without data-kode-scene-motion')
   assert.equal(body._styles.get('--kode-glass-blurred-poster'), 'url("blob:static-poster-1")', 'static wallpaper populates --kode-glass-blurred-poster')
-  assert.ok(observedFilters.includes('blur(10px) saturate(118%)'), 'static wallpaper poster uses blur(10px) saturate(118%)')
+  assert.ok(observedFilters.includes('blur(10px) saturate(115%)'), 'static wallpaper poster uses blur(10px) saturate(115%)')
   assert.equal(sidebar._styles.get('--kode-gp-x'), '-8px')
   assert.equal(sidebar._styles.get('--kode-gp-y'), '-8px')
   assert.equal(sessionPanel._styles.get('--kode-gp-x'), '-960px')
@@ -715,27 +763,31 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
       frame.style.removeProperty('--kode-float-sidebar-expanded-width');
       return { at236, at340, collapsed };
     })()`)
-    assert.match(dragCheck.at236.sbImg, /blob:/, 'Scheme 2: sidebar uses pre-blurred stationary poster slice')
-    assert.match(dragCheck.at236.sbImg, /data:image\/svg\+xml/, 'Scheme 2: sidebar layers 2% SVG noise')
-    assert.ok(dragCheck.at236.sbImg.includes('rgba(12, 16, 26, 0.68)'), `Scheme 2: dark sidebar tint=0.68 (got ${dragCheck.at236.sbImg})`)
+    assert.match(dragCheck.at236.sbImg, /blob:/, 'Option B: sidebar uses pre-blurred stationary poster slice')
+    assert.match(dragCheck.at236.sbImg, /data:image\/svg\+xml/, 'Option B: large sidebar retains .018 soft-light SVG noise')
+    assert.ok(dragCheck.at236.sbImg.includes('rgba(12, 16, 26, 0.48)'), `Option B: dark sidebar tint=0.48 over normal dusk/vivid backdrop (got ${dragCheck.at236.sbImg})`)
     assert.equal(dragCheck.at236.sbBlur, 'none', 'sidebar uses 0% GPU backdrop-filter')
     assert.match(dragCheck.at340.sbImg, /blob:/, 'dragging sidebar to 340px keeps stationary pre-blurred poster slice')
     assert.match(dragCheck.collapsed.sbImg, /blob:/, 'collapsing sidebar keeps stationary pre-blurred poster slice')
-    assert.match(dragCheck.at236.leftImg, /blob:/, 'Scheme 2: topbar left island uses pre-blurred stationary poster slice')
-    assert.ok(dragCheck.at236.leftImg.includes('rgba(12, 16, 26, 0.72)'), `Scheme 2: dark topbar left island tint=0.72 (got ${dragCheck.at236.leftImg})`)
+    assert.match(dragCheck.at236.leftImg, /blob:/, 'Option B: topbar left island uses pre-blurred stationary poster slice')
+    assert.doesNotMatch(dragCheck.at236.leftImg, /data:image\/svg\+xml/, 'Option B: small topbar capsule disables SVG noise')
+    assert.match(dragCheck.at236.leftImg, /rgba\(12, 16, 26, 0\.5\d*\)/, `Option B: dark topbar left island uses 0.52 + adaptive top boost (got ${dragCheck.at236.leftImg})`)
     assert.equal(dragCheck.at236.leftBlur, 'none', 'topbar left island uses 0% GPU backdrop-filter')
-    assert.match(dragCheck.at236.toolsImg, /blob:/, 'Scheme 2: topbar tools::before uses pre-blurred stationary poster slice')
-    assert.ok(dragCheck.at236.toolsImg.includes('rgba(12, 16, 26, 0.72)'), `Scheme 2: dark topbar tools::before tint=0.72 (got ${dragCheck.at236.toolsImg})`)
+    assert.match(dragCheck.at236.toolsImg, /blob:/, 'Option B: topbar tools::before uses pre-blurred stationary poster slice')
+    assert.doesNotMatch(dragCheck.at236.toolsImg, /data:image\/svg\+xml/, 'Option B: small tools capsule disables SVG noise')
+    assert.match(dragCheck.at236.toolsImg, /rgba\(12, 16, 26, 0\.5\d*\)/, `Option B: dark topbar tools::before uses 0.52 + adaptive top boost (got ${dragCheck.at236.toolsImg})`)
     assert.equal(dragCheck.at236.toolsBlur, 'none', 'topbar tools::before uses 0% GPU backdrop-filter')
-    assert.match(dragCheck.at236.spImg, /blob:/, 'Scheme 2: session panel uses opaque pre-blurred stationary poster slice')
-    assert.ok(dragCheck.at236.spImg.includes('rgba(14, 18, 30, 0.86)'), `Scheme 2: dark session panel tint=0.86 (got ${dragCheck.at236.spImg})`)
+    assert.match(dragCheck.at236.spImg, /blob:/, 'Option B: session panel uses opaque pre-blurred stationary poster slice')
+    assert.match(dragCheck.at236.spImg, /data:image\/svg\+xml/, 'Option B: session panel retains .018 SVG noise')
+    assert.match(dragCheck.at236.spImg, /rgba\(14, 18, 30, 0\.[78]\d*\)/, `Option B: dark session panel uses 0.78 + adaptive card boost (got ${dragCheck.at236.spImg})`)
     assert.equal(dragCheck.at236.spBlur, 'none', 'session panel uses 0% GPU backdrop-filter in snapshot')
-    assert.ok(Math.abs(parseCssColor(dragCheck.at236.spBg).a - 0.96) <= 0.02, `Scheme 2: dark session panel safe base fallback=0.96 (got ${dragCheck.at236.spBg})`)
+    assert.ok(Math.abs(parseCssColor(dragCheck.at236.spBg).a - 0.96) <= 0.02, `Option B: dark session panel safe base fallback=0.96 (got ${dragCheck.at236.spBg})`)
     assert.match(dragCheck.at236.goalImg, /blob:/, 'overlapping goal panel uses pre-blurred blob snapshot layer')
     assert.equal(dragCheck.at236.goalBlur, 'none', 'overlapping goal panel uses 0% GPU backdrop-filter in snapshot')
     assert.match(dragCheck.at236.goalPos, /-\d+(?:\.\d+)?px -\d+(?:\.\d+)?px/, 'goal panel syncs local --kode-gp-x / --kode-gp-y')
-    assert.match(dragCheck.at236.cardImg, /blob:/, 'Scheme 2: composer card ::before uses pre-blurred stationary poster slice')
-    assert.ok(dragCheck.at236.cardImg.includes('rgba(12, 16, 26, 0.76)'), `Scheme 2: dark composer card ::before tint=0.76 (got ${dragCheck.at236.cardImg})`)
+    assert.match(dragCheck.at236.cardImg, /blob:/, 'Option B: composer card ::before uses pre-blurred stationary poster slice')
+    assert.doesNotMatch(dragCheck.at236.cardImg, /data:image\/svg\+xml/, 'Option B: typing composer card disables SVG noise')
+    assert.ok(dragCheck.at236.cardImg.includes('rgba(12, 16, 26, 0.58)') || dragCheck.at236.cardImg.includes('rgba(12, 16, 26, 0.6'), `Option B: dark composer card ::before uses airy tint + optional amber bottom boost (got ${dragCheck.at236.cardImg})`)
     assert.equal(dragCheck.at236.cardBlur, 'none', 'composer card ::before uses 0% GPU backdrop-filter')
     assert.equal(dragCheck.at236.cardHostBlur, 'none', 'composer card host avoids Backdrop Root')
 
@@ -766,7 +818,11 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
         const saPanel = getComputedStyle(document.getElementById('sa-panel'));
         const saPill = getComputedStyle(document.getElementById('sa-pill'));
         const goal = getComputedStyle(document.getElementById('goal-panel'));
-        const tint = getComputedStyle(document.body).getPropertyValue('--kode-glass-slice-tint').trim();
+        const probeEl = document.createElement('div');
+        probeEl.style.backgroundColor = 'var(--kode-glass-slice-tint)';
+        document.body.appendChild(probeEl);
+        const tint = getComputedStyle(probeEl).backgroundColor;
+        probeEl.remove();
         const res = {
           tint,
           sbBg: sb.backgroundColor, sbImg: sb.backgroundImage,
@@ -789,11 +845,11 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
       assert.ok(Math.abs(parseCssColor(missCheck.saBg).a - 0.96) <= 0.02, `${theme} poster-miss: subagents panel base falls back to clean 0.96 (got ${missCheck.saBg})`)
       assert.ok(Math.abs(parseCssColor(missCheck.pillBg).a - 0.96) <= 0.02, `${theme} poster-miss: subagents pill base falls back to clean 0.96 (got ${missCheck.pillBg})`)
       const tintParsed = parseCssColor(missCheck.tint)
-      const expectedTint = theme === 'dark' ? 0.82 : 0.86
-      assert.ok(Math.abs(tintParsed.a - expectedTint) <= 0.02, `${theme}: --kode-glass-slice-tint is Scheme 2 ${expectedTint} (got ${missCheck.tint})`)
-      const fg = theme === 'dark' ? { r: 238, g: 242, b: 250, a: 1 } : { r: 20, g: 25, b: 35, a: 1 }
+      const expectedTint = theme === 'dark' ? 0.74 : 0.76
+      assert.ok(tintParsed.a >= expectedTint - 0.02 && tintParsed.a <= Math.min(1, expectedTint + 0.29), `${theme}: --kode-glass-slice-tint uses Option B base ${expectedTint} + boost (got ${missCheck.tint})`)
+      const fg = theme === 'dark' ? { r: 248, g: 250, b: 255, a: 1 } : { r: 15, g: 23, b: 42, a: 1 }
       const worstBack = theme === 'dark' ? { r: 255, g: 255, b: 255, a: 1 } : { r: 25, g: 30, b: 45, a: 1 }
-      assert.ok(contrastRatio(fg, compositeOver(tintParsed, worstBack)) >= 4.5, `${theme}: slice tint maintains >= 4.5:1 contrast on pure extreme background`)
+      assert.ok(contrastRatio(fg, compositeOver(tintParsed, worstBack)) >= 4.5, `${theme}: slice tint maintains >= 4.5:1 contrast on extreme background`)
     }
 
     // 3. Inline cards & subagents Scheme 2 unified snapshot (identical across static & motion!) + aura-rim z-index + solid <pre> & contrast check
@@ -824,9 +880,8 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
         assert.equal(st.saPill.blur, 'none', `${mode}/${theme}: subagents pill uses Scheme 2 zero GPU backdrop-filter`)
         assert.match(st.saPanel.bgImg, /blob:/, `${mode}/${theme}: subagents panel receives unified blurred-poster slice in BOTH static & motion`)
         assert.match(st.saPill.bgImg, /blob:/, `${mode}/${theme}: subagents pill receives unified blurred-poster slice in BOTH static & motion`)
-        const expectedPanelTint = theme === 'dark' ? 'rgba(14, 18, 30, 0.86)' : 'rgba(255, 255, 255, 0.88)'
-        assert.ok(st.saPanel.bgImg.includes(expectedPanelTint), `${mode}/${theme}: subagents panel uses ${expectedPanelTint}`)
-        assert.ok(st.saPill.bgImg.includes(expectedPanelTint), `${mode}/${theme}: subagents pill uses ${expectedPanelTint}`)
+        assert.match(st.saPanel.bgImg, /data:image\/svg\+xml/, `${mode}/${theme}: subagents panel retains .018 SVG noise`)
+        assert.doesNotMatch(st.saPill.bgImg, /data:image\/svg\+xml/, `${mode}/${theme}: subagents collapsed pill disables SVG noise`)
         assert.match(st.goal.bgImg, /blob:/, `${mode}/${theme}: goal panel uses unified pre-blurred snapshot slice in BOTH static & motion`)
         if (mode === 'static') {
           assert.match(st.msg.blur, /blur\(16px\)/, `${theme} static: internal message uses blur(16px)`)
@@ -1097,7 +1152,7 @@ test('Perf behavioral guards: rAF sidebar sync batching, ResizeObserver tier-onl
   assert.equal(sharedBodyStyle.has('--kode-glass-blurred-poster'), false)
 })
 
-test('Headless Chrome P1-1: worst-case pure-white (dark) & pure-black (light) poster PNG pixel contrast >= 4.5:1 across Tier 1 Sidebar, Tier 2 Topbar Islands, Tier 3 Composer (primary/placeholder/caption/select/tertiary), and Tier 5 Popover/Menu', { skip: skipChrome, timeout: 60000 }, async t => {
+test('Headless Chrome Option B: calibrated normal wallpaper (boost===0, airy alpha ceilings, natural 4-tier ink) + anti-polarity extreme frame (adaptive boost>0, >=4.5:1 primary/secondary) + 0 live GPU blur + theme toggle boost sync', { skip: skipChrome, timeout: 60000 }, async t => {
   const fullCss = extractFullStylesCss()
   const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-glass-p1-contrast-' })
   let ws
@@ -1251,13 +1306,29 @@ test('Headless Chrome P1-1: worst-case pure-white (dark) & pure-black (light) po
         const gb = createGlassBackdrop();
         window.__ctrl = gb.createController({ root: document.getElementById('conv') });
         window.__ctrl.installObservers(() => ({ video: null, posterUrl: null }));
-        window.__setWorstTheme = async (theme) => {
+        window.__setScenario = async (theme, scenario) => {
           const isDark = theme === 'dark';
-          const worstBg = isDark ? '#ffffff' : '#000000';
           document.body.toggleAttribute('data-ds-dark-theme', isDark);
-          wctx.fillStyle = worstBg;
-          wctx.fillRect(0, 0, 1280, 800);
-          document.getElementById('conv').style.background = worstBg;
+          if (scenario === 'calibrated') {
+            const g = wctx.createLinearGradient(0, 0, 1280, 800);
+            if (isDark) {
+              g.addColorStop(0, '#131d36');
+              g.addColorStop(0.5, '#1d2b4f');
+              g.addColorStop(1, '#102138');
+            } else {
+              g.addColorStop(0, '#dce8fb');
+              g.addColorStop(0.5, '#e8e4fa');
+              g.addColorStop(1, '#d8eef5');
+            }
+            wctx.fillStyle = g;
+            wctx.fillRect(0, 0, 1280, 800);
+            document.getElementById('conv').style.background = isDark ? '#182442' : '#e1e8fa';
+          } else {
+            const worstBg = isDark ? '#ffffff' : '#000000';
+            wctx.fillStyle = worstBg;
+            wctx.fillRect(0, 0, 1280, 800);
+            document.getElementById('conv').style.background = worstBg;
+          }
           await window.__ctrl.captureFromSource(wall);
           document.body.offsetHeight;
           for (const a of document.getAnimations()) { try { a.finish(); } catch {} }
@@ -1269,64 +1340,164 @@ test('Headless Chrome P1-1: worst-case pure-white (dark) & pure-black (light) po
     await new Promise(r => setTimeout(r, 120))
 
     const report = {}
-    for (const theme of ['dark', 'light']) {
-      await ev(`window.__setWorstTheme(${JSON.stringify(theme)})`)
-      await new Promise(r => setTimeout(r, 60))
-      const probes = await ev(`(() => {
-        const c = id => {
-          const r = document.getElementById(id).getBoundingClientRect();
-          return { x: Math.round((r.left + r.right) / 2), y: Math.round((r.top + r.bottom) / 2) };
-        };
-        return {
-          bg: { sb: c('bg-sb'), tbLeft: c('bg-tb-left'), tbTools: c('bg-tb-tools'), comp: c('bg-comp'), pop: c('bg-pop') },
-          inks: {
-            'T1.sb.pri': [c('sw-sb-pri'), 'sb'],
-            'T1.sb.sec': [c('sw-sb-sec'), 'sb'],
-            'T1.sb.tert': [c('sw-sb-tert'), 'sb'],
-            'T1.sb.cap': [c('sw-sb-cap'), 'sb'],
-            'T2.tb.pri': [c('sw-tb-pri'), 'tbLeft'],
-            'T2.tb.crumb': [c('sw-tb-crumb'), 'tbLeft'],
-            'T2.tb.sep': [c('sw-tb-sep'), 'tbLeft'],
-            'T2.tb.run': [c('sw-tb-run'), 'tbLeft'],
-            'T2.tb.await': [c('sw-tb-await'), 'tbLeft'],
-            'T2.tb.del': [c('sw-tb-del'), 'tbLeft'],
-            'T2.tb.seg': [c('sw-tb-seg'), 'tbLeft'],
-            'T2.tb.tool': [c('sw-tb-tool'), 'tbTools'],
-            'T2.tb.toolAct': [c('sw-tb-tool-act'), 'tbTools'],
-            'T3.comp.pri': [c('sw-comp-pri'), 'comp'],
-            'T3.comp.phCap': [c('sw-comp-ph'), 'comp'],
-            'T3.comp.selectSec': [c('sw-comp-sel'), 'comp'],
-            'T3.comp.tert': [c('sw-comp-tert'), 'comp'],
-            'T5.pop.pri': [c('sw-pop-pri'), 'pop'],
-            'T5.pop.sec': [c('sw-pop-sec'), 'pop'],
-            'T5.pop.tert': [c('sw-pop-tert'), 'pop'],
-            'T5.pop.cap': [c('sw-pop-cap'), 'pop'],
-          },
-          segActSw: c('sw-tb-seg-act'),
-          segActBg: (() => {
-            const r = document.querySelector('.kode-pg-seg-btn.is-active').getBoundingClientRect();
-            return { x: Math.round(r.right - 3), y: Math.round((r.top + r.bottom) / 2) };
-          })(),
-        };
-      })()`)
-      const { data } = await cdp('Page.captureScreenshot', { format: 'png' })
-      const png = Buffer.from(data, 'base64')
-      const themeResults = {}
-      for (const [label, [inkPos, bgKey]] of Object.entries(probes.inks)) {
-        const fgPx = decodePngPixel(png, inkPos.x, inkPos.y)
-        const bgPx = decodePngPixel(png, probes.bg[bgKey].x, probes.bg[bgKey].y)
-        const ratio = contrastRatio(fgPx, bgPx)
-        themeResults[label] = Number(ratio.toFixed(2))
-        assert.ok(ratio >= 4.5, `${theme} worst-case poster ${label} contrast must be >= 4.5:1 (got ${ratio.toFixed(2)}:1, fg=${JSON.stringify(fgPx)}, bg=${JSON.stringify(bgPx)})`)
+    for (const scenario of ['calibrated', 'extreme']) {
+      for (const theme of ['dark', 'light']) {
+        const tag = `${theme}/${scenario}`
+        await ev(`window.__setScenario(${JSON.stringify(theme)}, ${JSON.stringify(scenario)})`)
+        await new Promise(r => setTimeout(r, 60))
+        const probes = await ev(`(() => {
+          const c = id => {
+            const r = document.getElementById(id).getBoundingClientRect();
+            return { x: Math.round((r.left + r.right) / 2), y: Math.round((r.top + r.bottom) / 2) };
+          };
+          const bodyStyle = getComputedStyle(document.body);
+          const extractAlpha = img => {
+            const m = /rgba\\([^,]+,[^,]+,[^,]+,\\s*([\\d.]+)\\)/.exec(img || '');
+            return m ? Number(m[1]) : -1;
+          };
+          const sbCs = getComputedStyle(document.getElementById('sb-col'), '::before');
+          const tbLeftCs = getComputedStyle(document.getElementById('pg-left'));
+          const tbToolsCs = getComputedStyle(document.getElementById('pg-tools'), '::before');
+          const compCs = getComputedStyle(document.getElementById('composer-card'), '::before');
+          const popMatCs = getComputedStyle(document.querySelector('#menu-pop .material'));
+          return {
+            boosts: {
+              left: Number(bodyStyle.getPropertyValue('--kode-glass-boost-left').trim() || 0),
+              top: Number(bodyStyle.getPropertyValue('--kode-glass-boost-top').trim() || 0),
+              bottom: Number(bodyStyle.getPropertyValue('--kode-glass-boost-bottom').trim() || 0),
+              card: Number(bodyStyle.getPropertyValue('--kode-glass-boost-card').trim() || 0),
+            },
+            alphas: {
+              sidebar: extractAlpha(sbCs.backgroundImage),
+              topbar: extractAlpha(tbLeftCs.backgroundImage),
+              tools: extractAlpha(tbToolsCs.backgroundImage),
+              composer: extractAlpha(compCs.backgroundImage),
+              popover: extractAlpha(popMatCs.backgroundImage),
+            },
+            blurs: {
+              sidebar: sbCs.backdropFilter,
+              topbar: tbLeftCs.backdropFilter,
+              tools: tbToolsCs.backdropFilter,
+              composer: compCs.backdropFilter,
+              popover: popMatCs.backdropFilter,
+            },
+            noise: {
+              sidebar: sbCs.backgroundImage.includes('data:image/svg+xml'),
+              topbar: tbLeftCs.backgroundImage.includes('data:image/svg+xml'),
+              composer: compCs.backgroundImage.includes('data:image/svg+xml'),
+              popover: popMatCs.backgroundImage.includes('data:image/svg+xml'),
+            },
+            bg: { sb: c('bg-sb'), tbLeft: c('bg-tb-left'), tbTools: c('bg-tb-tools'), comp: c('bg-comp'), pop: c('bg-pop') },
+            inks: {
+              'T1.sb.pri': [c('sw-sb-pri'), 'sb', 'primary'],
+              'T1.sb.sec': [c('sw-sb-sec'), 'sb', 'secondary'],
+              'T1.sb.tert': [c('sw-sb-tert'), 'sb', 'tertiary'],
+              'T1.sb.cap': [c('sw-sb-cap'), 'sb', 'caption'],
+              'T1.tb.pri': [c('sw-tb-pri'), 'tbLeft', 'primary'],
+              'T1.tb.crumb': [c('sw-tb-crumb'), 'tbLeft', 'secondary'],
+              'T1.tb.sep': [c('sw-tb-sep'), 'tbLeft', 'caption'],
+              'T1.tb.run': [c('sw-tb-run'), 'tbLeft', 'primary'],
+              'T1.tb.await': [c('sw-tb-await'), 'tbLeft', 'primary'],
+              'T1.tb.del': [c('sw-tb-del'), 'tbLeft', 'primary'],
+              'T1.tb.seg': [c('sw-tb-seg'), 'tbLeft', 'secondary'],
+              'T1.tb.tool': [c('sw-tb-tool'), 'tbTools', 'primary'],
+              'T1.tb.toolAct': [c('sw-tb-tool-act'), 'tbTools', 'primary'],
+              'T1.comp.pri': [c('sw-comp-pri'), 'comp', 'primary'],
+              'T1.comp.phCap': [c('sw-comp-ph'), 'comp', 'caption'],
+              'T1.comp.selectSec': [c('sw-comp-sel'), 'comp', 'secondary'],
+              'T1.comp.tert': [c('sw-comp-tert'), 'comp', 'tertiary'],
+              'T2.pop.pri': [c('sw-pop-pri'), 'pop', 'primary'],
+              'T2.pop.sec': [c('sw-pop-sec'), 'pop', 'secondary'],
+              'T2.pop.tert': [c('sw-pop-tert'), 'pop', 'tertiary'],
+              'T2.pop.cap': [c('sw-pop-cap'), 'pop', 'caption'],
+            },
+            segActSw: c('sw-tb-seg-act'),
+            segActBg: (() => {
+              const r = document.querySelector('.kode-pg-seg-btn.is-active').getBoundingClientRect();
+              return { x: Math.round(r.right - 3), y: Math.round((r.top + r.bottom) / 2) };
+            })(),
+          };
+        })()`)
+
+        // Zero live GPU backdrop-filter on all Option B snapshot surfaces
+        for (const [k, blur] of Object.entries(probes.blurs)) {
+          assert.equal(blur, 'none', `${tag}: ${k} must have 0 live GPU backdrop-filter`)
+        }
+        // Selective micro-noise: ON for large sidebar, OFF for topbar capsules / composer / popover
+        assert.equal(probes.noise.sidebar, true, `${tag}: large sidebar keeps .018 soft-light noise`)
+        assert.equal(probes.noise.topbar, false, `${tag}: small topbar island disables noise`)
+        assert.equal(probes.noise.composer, false, `${tag}: typing composer disables noise`)
+        assert.equal(probes.noise.popover, false, `${tag}: popover/menu disables noise`)
+
+        if (scenario === 'calibrated') {
+          for (const z of ['left', 'top', 'bottom', 'card']) {
+            assert.equal(probes.boosts[z], 0, `${tag}: calibrated wallpaper keeps --kode-glass-boost-${z} === 0 (got ${probes.boosts[z]})`)
+          }
+          // Exact Option B airy base alphas & ceiling guardrails (zero thickening on normal wallpaper!)
+          const expBase = theme === 'dark'
+            ? { sidebar: 0.48, topbar: 0.52, composer: 0.58, popover: 0.74 }
+            : { sidebar: 0.52, topbar: 0.56, composer: 0.62, popover: 0.76 }
+          assert.equal(probes.alphas.sidebar, expBase.sidebar, `${tag}: normal sidebar keeps exact Option B alpha ${expBase.sidebar}`)
+          assert.equal(probes.alphas.topbar, expBase.topbar, `${tag}: normal topbar keeps exact Option B alpha ${expBase.topbar}`)
+          assert.equal(probes.alphas.composer, expBase.composer, `${tag}: normal composer keeps exact Option B alpha ${expBase.composer}`)
+          assert.equal(probes.alphas.popover, expBase.popover, `${tag}: normal popover keeps exact Option B alpha ${expBase.popover}`)
+          assert.ok(probes.alphas.sidebar > 0 && probes.alphas.sidebar <= 0.56, `${tag}: sidebar alpha in (0, 0.56] airy ceiling (got ${probes.alphas.sidebar})`)
+          assert.ok(probes.alphas.topbar > 0 && probes.alphas.topbar <= 0.60, `${tag}: topbar alpha in (0, 0.60] airy ceiling (got ${probes.alphas.topbar})`)
+          assert.ok(probes.alphas.composer > 0 && probes.alphas.composer <= 0.66, `${tag}: composer alpha in (0, 0.66] airy ceiling (got ${probes.alphas.composer})`)
+        } else {
+          for (const z of ['left', 'top', 'bottom', 'card']) {
+            assert.ok(probes.boosts[z] >= 0.25, `${tag}: extreme anti-polarity wallpaper engages adaptive --kode-glass-boost-${z} >= 0.25 (got ${probes.boosts[z]})`)
+          }
+        }
+
+        const { data } = await cdp('Page.captureScreenshot', { format: 'png' })
+        const png = Buffer.from(data, 'base64')
+        // Verify natural 4-tier ink hierarchy on calibrated normal wallpaper (zero ink flattening when boost === 0)
+        if (scenario === 'calibrated') {
+          const [priPx, secPx, tertPx, capPx] = ['T1.sb.pri', 'T1.sb.sec', 'T1.sb.tert', 'T1.sb.cap']
+            .map(k => decodePngPixel(png, probes.inks[k][0].x, probes.inks[k][0].y))
+          const lums = [priPx, secPx, tertPx, capPx].map(luminance)
+          if (theme === 'dark') {
+            assert.ok(lums[0] > lums[1] + 0.08 && lums[1] > lums[2] + 0.08 && lums[2] > lums[3] + 0.08, `${tag}: natural 4-tier dark ink hierarchy preserved (${lums.map(v => v.toFixed(3)).join(' > ')})`)
+          } else {
+            assert.ok(lums[0] + 0.02 < lums[1] && lums[1] + 0.02 < lums[2] && lums[2] + 0.02 < lums[3], `${tag}: natural 4-tier light ink hierarchy preserved (${lums.map(v => v.toFixed(3)).join(' < ')})`)
+          }
+        }
+        const themeResults = { boosts: probes.boosts, alphas: probes.alphas }
+        for (const [label, [inkPos, bgKey, tier]] of Object.entries(probes.inks)) {
+          const fgPx = decodePngPixel(png, inkPos.x, inkPos.y)
+          const bgPx = decodePngPixel(png, probes.bg[bgKey].x, probes.bg[bgKey].y)
+          const ratio = contrastRatio(fgPx, bgPx)
+          themeResults[label] = Number(ratio.toFixed(2))
+          // Calibrated: fixed-chrome primary/secondary >= 4.5, caption/tertiary >= 3.0, T2 popover all >= 4.5.
+          // Extreme: EVERY SINGLE ONE of all 44 probes (including tert/cap/sep/phCap) strictly >= 4.5:1 (zero skipped probes!).
+          const minRequired = scenario === 'calibrated'
+            ? (label.startsWith('T2.') ? 4.5 : (tier === 'caption' || tier === 'tertiary' ? 3.0 : 4.5))
+            : 4.5
+          assert.ok(
+            ratio >= minRequired,
+            `${tag} ${label} contrast must be >= ${minRequired}:1 (got ${ratio.toFixed(2)}:1, fg=${JSON.stringify(fgPx)}, bg=${JSON.stringify(bgPx)})`,
+          )
+        }
+        const segActRatio = contrastRatio(
+          decodePngPixel(png, probes.segActSw.x, probes.segActSw.y),
+          decodePngPixel(png, probes.segActBg.x, probes.segActBg.y),
+        )
+        themeResults['T1.tb.segAct'] = Number(segActRatio.toFixed(2))
+        assert.ok(segActRatio >= 4.5, `${tag} T1.tb.segAct contrast must be >= 4.5:1 (got ${segActRatio.toFixed(2)}:1)`)
+        report[tag] = themeResults
       }
-      const segActRatio = contrastRatio(
-        decodePngPixel(png, probes.segActSw.x, probes.segActSw.y),
-        decodePngPixel(png, probes.segActBg.x, probes.segActBg.y),
-      )
-      themeResults['T2.tb.segAct'] = Number(segActRatio.toFixed(2))
-      assert.ok(segActRatio >= 4.5, `${theme} worst-case poster T2.tb.segAct contrast must be >= 4.5:1 (got ${segActRatio.toFixed(2)}:1)`)
-      report[theme] = themeResults
     }
+
+    // Live theme-toggle boost re-sync: on a pure-white snapshot, dark -> boost 0.28, flipping to light -> boost 0 immediately without re-capturing!
+    await ev(`window.__setScenario('dark', 'extreme')`)
+    const boostBeforeToggle = await ev(`Number(getComputedStyle(document.body).getPropertyValue('--kode-glass-boost-left').trim() || 0)`)
+    assert.equal(boostBeforeToggle, 0.28, 'pure-white poster in dark theme sets boost=0.28')
+    await ev(`document.body.removeAttribute('data-ds-dark-theme')`)
+    await new Promise(r => setTimeout(r, 40))
+    const boostAfterToggle = await ev(`Number(getComputedStyle(document.body).getPropertyValue('--kode-glass-boost-left').trim() || 0)`)
+    assert.equal(boostAfterToggle, 0, 'toggling dark -> light immediately re-syncs --kode-glass-boost-left to 0 without re-capturing')
+
     t.diagnostic(JSON.stringify(report))
   } finally {
     try { ws?.close() } catch {}
