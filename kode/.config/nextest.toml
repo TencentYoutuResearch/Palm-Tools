@@ -12,3 +12,14 @@ filter = '''
 | (package(kode-memory) & test(git_sync::))
 '''
 test-group = 'serial'
+
+# Tight shutdown and notification deadlines are sensitive to host load.
+[[profile.default.overrides]]
+filter = '''
+package(kode-bridge) & (
+  test(=messaging::tests::failed_receiver_reconnects_and_drains_durable_outbox_without_duplicates)
+  | test(=messaging::tests::session_lifecycle_wakes_on_workspace_archive_commit)
+)
+'''
+test-group = 'serial'
+threads-required = 'num-test-threads'
