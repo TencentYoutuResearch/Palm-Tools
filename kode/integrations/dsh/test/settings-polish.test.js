@@ -926,8 +926,9 @@ test('relay peer avatar and compact kanban bot avatars omit the status dot while
     avatarAnimationFrames: () => [],
     transport: { current: 'local', path: url => url },
     FishLogo: 'FishLogo', IconAgentPresetOutlineRegular: 'PresetIcon',
-    IconSearchOutlineRegular: 'search', IconPlusOutlineRegular: 'plus',
-    Button: 'Button', SelectField: 'SelectField', Failure: 'Failure', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar',
+    IconSearchOutlineRegular: 'search', IconPlusOutlineRegular: 'plus', IconCloseOutlineRegular: 'close',
+    Button: 'Button', Input: 'Input', KodeTextarea: 'KodeTextarea', KodeSearchInput: 'KodeSearchInput',
+    SelectField: 'SelectField', Failure: 'Failure', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar',
     WorkspaceAccessDetails: 'WorkspaceAccessDetails',
     TASK_STATUS_OPTIONS: [], shortTime: () => '12:00',
     botsSnapshot: { data: { workspaces: [] } },
@@ -945,6 +946,7 @@ test('relay peer avatar and compact kanban bot avatars omit the status dot while
     },
   }
   vm.runInNewContext([
+    between('  // Shared UI primitives built on top of upstream', '  function AdvancedSection('),
     statusSource,
     between('  function AgentAvatar(', '  async function stageAvatarPrompt('),
     between('  /** Unread bot notifications', '  function BotsSidebarSection('),
@@ -1013,7 +1015,13 @@ test('relay peer avatar and compact kanban bot avatars omit the status dot while
   assert.equal(kanbanCardAvatar.props.showStatus, false)
 
   const board = scope.BotsKanbanBoard({ data: { bots: [bot, { ...bot, id: 'b2', name: '助手 B' }] }, ui: () => null })
-  const chipAvatars = nodes(board).filter(n => n.type === scope.BotAvatar)
+  const expandPrimitives = node => {
+    if (!node || typeof node !== 'object') return node
+    if (Array.isArray(node)) return node.map(expandPrimitives)
+    if (node.type === scope.KodeFilterChips) return expandPrimitives(node.type(node.props))
+    return { ...node, children: (node.children ?? []).map(expandPrimitives) }
+  }
+  const chipAvatars = nodes(expandPrimitives(board)).filter(n => n.type === scope.BotAvatar)
   assert.equal(chipAvatars.length, 2)
   assert.ok(chipAvatars.every(node => node.props.size === 16 && node.props.showStatus === false))
   assert.match(source, /\.kode-kanban-who>span:not\(\.kode-agent-avatar\)\{overflow:hidden;text-overflow:ellipsis;white-space:nowrap\}/)

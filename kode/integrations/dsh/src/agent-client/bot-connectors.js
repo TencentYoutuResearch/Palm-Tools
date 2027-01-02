@@ -241,16 +241,32 @@
     }, h('svg', { width: glyphSize, height: glyphSize, viewBox: '0 0 24 24', fill: 'none' }, ...spec.render()))
   }
 
+  const CONNECTOR_FIELD_LABEL_STYLE = { display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: '6px', minWidth: 0, maxWidth: '100%', color: 'var(--dsw-alias-label-primary)', fontSize: '13px', lineHeight: '20px' }
+  const CONNECTOR_FIELD_TITLE_STYLE = { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px', lineHeight: '18px', textAlign: 'left' }
+
   function BotConnectorChips({ connectors, empty = '' }) {
     if (!connectors?.length) return empty ? h('span', { className: 'kode-secondary' }, empty) : null
     return h('span', { className: 'kode-bot-skill-chips kode-connector-chips' },
       ...connectors.map((conn, index) => {
         const meta = connectorMeta(conn.type, conn.config?.app_id)
         const paused = conn.enabled === false
+        const chipKey = conn.id ?? `${conn.type}:${conn.config?.app_id ?? ''}:${index}`
+        const chipClass = `kode-connector-chip is-${meta.tone}${paused ? ' is-paused' : ''}`
+        const chipTitle = conn.how_to_ask || meta.summary
+        if (typeof KodeTag === 'function') {
+          return h(KodeTag, {
+            key: chipKey,
+            tone: paused ? 'neutral' : 'kind',
+            size: 'sm',
+            className: chipClass,
+            style: { gap: '6px', padding: '2px 9px 2px 3px' },
+            title: chipTitle,
+          }, h(ConnectorIcon, { type: conn.type, appId: conn.config?.app_id, size: 18, compact: true }), conn.name || meta.name)
+        }
         return h('span', {
-          key: conn.id ?? `${conn.type}:${conn.config?.app_id ?? ''}:${index}`,
-          className: `kode-connector-chip is-${meta.tone}${paused ? ' is-paused' : ''}`,
-          title: conn.how_to_ask || meta.summary,
+          key: chipKey,
+          className: chipClass,
+          title: chipTitle,
         }, h(ConnectorIcon, { type: conn.type, appId: conn.config?.app_id, size: 18, compact: true }), conn.name || meta.name)
       }))
   }
@@ -435,36 +451,30 @@
       const next = has ? cfg.services.filter(item => item !== svc) : [...cfg.services, svc]
       if (next.length) set({ services: next })
     }
+    // Render labeled DSH Input / KodeTextarea without `.kode-field` class so legacy
+    // `.kode-field input` / `.kode-field>span` CSS cannot double-border `Input`'s wrapper.
+    const field = (labelText, control) => h('label', { className: 'kode-connector-field', style: CONNECTOR_FIELD_LABEL_STYLE },
+      h('span', { style: CONNECTOR_FIELD_TITLE_STYLE }, labelText),
+      control)
+    const textInput = (labelText, inputProps) => field(labelText, h(Input, { disabled: busy, ...inputProps }))
     return h('form', { className: 'kode-agent-editor kode-connector-editor', onSubmit: submit },
       h('div', { className: 'kode-connector-editor-head' },
         h(ConnectorIcon, { type, appId: resolvedApp?.id, size: 28 }),
         h('strong', null, existing ? kodeT('编辑 {name}', { name: meta.name }) : kodeT('添加 {name}', { name: meta.name }))),
-      h('label', { className: 'kode-field' },
-        h('span', null, '显示名称'),
-        h('input', { value: name, maxLength: 64, disabled: busy, placeholder: meta.name, onChange: event => setName(event.target.value) })),
+      textInput('显示名称', { value: name, maxLength: 64, placeholder: meta.name, onChange: event => setName(event.target.value) }),
       type === 'wecom' && h(React.Fragment, null,
-        h('p', { className: 'kode-config-note' }, '在企微后台「智能机器人」里选 API 模式 → 长连接，复制 Bot ID 和 Secret 填到这里。一个企微机器人对应一个伙伴；它所在的单聊和群都会转给这个伙伴，回复也由它发出。'),
-        h('label', { className: 'kode-field' },
-          h('span', null, 'Bot ID'),
-          h('input', { value: cfg.bot_id, required: !legacyWecom, disabled: busy, autoComplete: 'off', placeholder: '以 aib 开头', onChange: event => set({ bot_id: event.target.value }) })),
-        h('label', { className: 'kode-field' },
-          h('span', null, '长连接 Secret（只保存在本机）'),
-          h('input', { type: 'password', value: cfg.secret, disabled: busy, autoComplete: 'new-password', placeholder: existing?.config?.bot_id ? '已保存，留空则不修改' : '', onChange: event => set({ secret: event.target.value }) })),
-        h('label', { className: 'kode-field' },
-          h('span', null, existing?.config?.bot_id ? '允许呼叫的成员 ID（逗号分隔，第一位是管理员；也可以在连接器卡片上增删）' : '允许呼叫的成员 ID（可选，逗号分隔，第一位是管理员）'),
-          h('input', { value: cfg.allowed_senders, disabled: busy, placeholder: '留空：保存后第一个单聊或 @ 机器人的人自动成为允许成员', onChange: event => set({ allowed_senders: event.target.value }) })),
+        h(KodeBanner, { tone: 'info', description: '在企微后台「智能机器人」里选 API 模式 → 长连接，复制 Bot ID 和 Secret 填到这里。一个企微机器人对应一个伙伴；它所在的单聊和群都会转给这个伙伴，回复也由它发出。' }),
+        textInput('Bot ID', { value: cfg.bot_id, required: !legacyWecom, autoComplete: 'off', placeholder: '以 aib 开头', onChange: event => set({ bot_id: event.target.value }) }),
+        textInput('长连接 Secret（只保存在本机）', { type: 'password', value: cfg.secret, autoComplete: 'new-password', placeholder: existing?.config?.bot_id ? '已保存，留空则不修改' : '', onChange: event => set({ secret: event.target.value }) }),
+        textInput(existing?.config?.bot_id ? '允许呼叫的成员 ID（逗号分隔，第一位是管理员；也可以在连接器卡片上增删）' : '允许呼叫的成员 ID（可选，逗号分隔，第一位是管理员）', { value: cfg.allowed_senders, placeholder: '留空：保存后第一个单聊或 @ 机器人的人自动成为允许成员', onChange: event => set({ allowed_senders: event.target.value }) }),
         legacyWecom && h('details', null,
           h('summary', null, '旧版：按会话绑定（填上面的 Bot ID 保存即可升级）'),
-          h('label', { className: 'kode-field' },
-            h('span', null, '会话回调 ID（长连接，群回调 ID 或单聊成员 ID）'),
-            h('input', { value: cfg.inbound_chat_id, required: !cfg.bot_id.trim() && data.connector_env?.wecom?.receive_mode === 'long_connection', disabled: busy, onChange: event => set({ inbound_chat_id: event.target.value }) })),
-          h('label', { className: 'kode-field' },
-            h('span', null, '允许发指令的成员 ID（长连接）'),
-            h('input', { value: cfg.sender_id, required: !cfg.bot_id.trim() && Boolean(cfg.inbound_chat_id), disabled: busy, onChange: event => set({ sender_id: event.target.value }) })),
+          textInput('会话回调 ID（长连接，群回调 ID 或单聊成员 ID）', { value: cfg.inbound_chat_id, required: !cfg.bot_id.trim() && data.connector_env?.wecom?.receive_mode === 'long_connection', onChange: event => set({ inbound_chat_id: event.target.value }) }),
+          textInput('允许发指令的成员 ID（长连接）', { value: cfg.sender_id, required: !cfg.bot_id.trim() && Boolean(cfg.inbound_chat_id), onChange: event => set({ sender_id: event.target.value }) }),
           data.connector_env?.wecom?.authorized && h('div', { className: 'kode-connector-secret-row' },
             h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy || wecomLoading, onClick: () => void loadWecomSessions() }, wecomLoading ? '正在拉取企微会话…' : '刷新企微会话'),
-            wecomSessions && h('span', { className: 'kode-secondary' }, kodeT('已发现 {n} 个会话', { n: wecomSessions.length }))),
-          wecomHint && h('p', { className: 'kode-config-note' }, wecomHint),
+            wecomSessions && h(KodeTag, { size: 'xs', tone: 'neutral' }, kodeT('已发现 {n} 个会话', { n: wecomSessions.length }))),
+          wecomHint && h(KodeInlineAlert, { tone: 'info', text: wecomHint }),
           wecomSessions?.length > 0 && h(SelectField, {
             label: '从最近企微会话选择',
             value: cfg.chat_id,
@@ -475,21 +485,18 @@
               set({ chat_id: value, chat_name: picked?.name ?? '' })
             },
           }),
-          h('label', { className: 'kode-field' },
-            h('span', null, cfg.inbound_chat_id ? '原群的 CLI 群发 chat_id' : '企微会话 chat_id（旧版轮询）'),
-            h('input', { value: cfg.chat_id, required: !cfg.bot_id.trim() && Boolean(cfg.inbound_chat_id), disabled: busy, placeholder: wecomLoading ? '正在加载企微会话…' : '例如 wrXXXX 或 userid', onChange: event => set({ chat_id: event.target.value }) })))),
-      type === 'webhook' && h('label', { className: 'kode-field' },
-        h('span', null, '用途说明（可选）'),
-        h('input', { value: cfg.events_hint, disabled: busy, placeholder: '例如：CI 构建失败告警、Sentry 异常回调、表单提交', onChange: event => set({ events_hint: event.target.value }) })),
+          textInput(cfg.inbound_chat_id ? '原群的 CLI 群发 chat_id' : '企微会话 chat_id（旧版轮询）', { value: cfg.chat_id, required: !cfg.bot_id.trim() && Boolean(cfg.inbound_chat_id), placeholder: wecomLoading ? '正在加载企微会话…' : '例如 wrXXXX 或 userid', onChange: event => set({ chat_id: event.target.value }) }))),
+      type === 'webhook' && textInput('用途说明（可选）', { value: cfg.events_hint, placeholder: '例如：CI 构建失败告警、Sentry 异常回调、表单提交', onChange: event => set({ events_hint: event.target.value }) }),
       type === 'github' && h(React.Fragment, null,
-        h('p', { className: 'kode-config-note' }, data.connector_env?.github?.authenticated
-          ? kodeT('本机 gh 已登录账号：{account}。伙伴可直接通过本机 gh 读写 PR 与 Issue。', { account: data.connector_env.github.account ?? kodeT('已认证') })
-          : data.connector_env?.github?.installed
-            ? '检测到已安装 gh，但尚未登录；在终端运行 gh auth login 后伙伴即可直接操作 GitHub。'
-            : '未检测到 gh CLI；安装并登录 gh 后伙伴即可操作 GitHub，同时仍可监听本地 Git 变更或 Webhook。'),
-        h('label', { className: 'kode-field' },
-          h('span', null, 'GitHub 仓库（可选，owner/repo）'),
-          h('input', { value: cfg.repo, disabled: busy, placeholder: '例如：org/repo-name', onChange: event => set({ repo: event.target.value }) })),
+        h(KodeBanner, {
+          tone: data.connector_env?.github?.authenticated ? 'info' : 'warning',
+          description: data.connector_env?.github?.authenticated
+            ? kodeT('本机 gh 已登录账号：{account}。伙伴可直接通过本机 gh 读写 PR 与 Issue。', { account: data.connector_env.github.account ?? kodeT('已认证') })
+            : data.connector_env?.github?.installed
+              ? '检测到已安装 gh，但尚未登录；在终端运行 gh auth login 后伙伴即可直接操作 GitHub。'
+              : '未检测到 gh CLI；安装并登录 gh 后伙伴即可操作 GitHub，同时仍可监听本地 Git 变更或 Webhook。',
+        }),
+        textInput('GitHub 仓库（可选，owner/repo）', { value: cfg.repo, placeholder: '例如：org/repo-name', onChange: event => set({ repo: event.target.value }) }),
         (data.workspaces?.length > 0 || cfg.workspace) && h(SelectField, {
           label: '监听本地 Git 工作区',
           value: cfg.workspace,
@@ -501,12 +508,14 @@
           disabled: busy,
           onChange: value => set({ workspace: value }),
         }),
-        cfg.workspace && h('label', { className: 'kode-field' },
-          h('span', null, '仅监听分支（可选）'),
-          h('input', { value: cfg.branch, disabled: busy, placeholder: '例如：main（留空表示全部分支）', onChange: event => set({ branch: event.target.value }) })),
-        cfg.workspace && h('label', { className: 'kode-connector-check' },
-          h('input', { type: 'checkbox', checked: cfg.watch_commits, disabled: busy, onChange: event => set({ watch_commits: event.target.checked }) }),
-          h('span', null, '自动监听本地仓库的新提交（git.commit；取消勾选则改用专属 Webhook 触发）'))),
+        cfg.workspace && textInput('仅监听分支（可选）', { value: cfg.branch, placeholder: '例如：main（留空表示全部分支）', onChange: event => set({ branch: event.target.value }) }),
+        cfg.workspace && h(Checkbox, {
+          className: 'kode-connector-check',
+          checked: cfg.watch_commits,
+          disabled: busy,
+          label: '自动监听本地仓库的新提交（git.commit；取消勾选则改用专属 Webhook 触发）',
+          onChange: checked => set({ watch_commits: checked }),
+        })),
       type === 'team' && h(React.Fragment, null,
         h(SelectField, {
           label: '触发方式',
@@ -515,41 +524,40 @@
           disabled: busy,
           onChange: value => set({ mode: value }),
         }),
-        h('label', { className: 'kode-field' },
-          h('span', null, '限定频道名（可选，留空表示所有频道）'),
-          h('input', { value: cfg.room, disabled: busy, placeholder: '例如：eng-alerts', onChange: event => set({ room: event.target.value }) }))),
+        textInput('限定频道名（可选，留空表示所有频道）', { value: cfg.room, placeholder: '例如：eng-alerts', onChange: event => set({ room: event.target.value }) })),
       type === 'slack' && h(React.Fragment, null,
         h('div', { className: 'kode-watch-grid' },
-          h('label', { className: 'kode-field' }, h('span', null, 'Slack 工作区（可选）'), h('input', { value: cfg.workspace_name, disabled: busy, placeholder: '例如：Acme Corp', onChange: event => set({ workspace_name: event.target.value }) })),
-          h('label', { className: 'kode-field' }, h('span', null, '频道（可选）'), h('input', { value: cfg.channel, disabled: busy, placeholder: '例如：ops-bot', onChange: event => set({ channel: event.target.value }) }))),
-        h('label', { className: 'kode-field' }, h('span', null, '提及名称（@handle）'), h('input', { value: cfg.mention_handle, disabled: busy, placeholder: bot.name, onChange: event => set({ mention_handle: event.target.value }) })),
-        h('p', { className: 'kode-config-note' }, '保存后会生成专属本机 Webhook 地址，可从 Slack Event Subscriptions / Outgoing Webhook 或中转脚本推送过来。')),
+          textInput('Slack 工作区（可选）', { value: cfg.workspace_name, placeholder: '例如：Acme Corp', onChange: event => set({ workspace_name: event.target.value }) }),
+          textInput('频道（可选）', { value: cfg.channel, placeholder: '例如：ops-bot', onChange: event => set({ channel: event.target.value }) })),
+        textInput('提及名称（@handle）', { value: cfg.mention_handle, placeholder: bot.name, onChange: event => set({ mention_handle: event.target.value }) }),
+        h(KodeInlineAlert, { tone: 'info', text: '保存后会生成专属本机 Webhook 地址，可从 Slack Event Subscriptions / Outgoing Webhook 或中转脚本推送过来。' })),
       type === 'discord' && h(React.Fragment, null,
         h('div', { className: 'kode-watch-grid' },
-          h('label', { className: 'kode-field' }, h('span', null, 'Discord 服务器（可选）'), h('input', { value: cfg.server, disabled: busy, placeholder: '例如：Engineering', onChange: event => set({ server: event.target.value }) })),
-          h('label', { className: 'kode-field' }, h('span', null, '频道 / 子区（可选）'), h('input', { value: cfg.channel, disabled: busy, placeholder: '例如：bot-alerts', onChange: event => set({ channel: event.target.value }) }))),
-        h('label', { className: 'kode-field' }, h('span', null, '提及名称（@handle）'), h('input', { value: cfg.mention_handle, disabled: busy, placeholder: bot.name, onChange: event => set({ mention_handle: event.target.value }) })),
-        h('p', { className: 'kode-config-note' }, '保存后生成专属 Webhook 入口，可直接对接 Discord Bot / 中转脚本触发伙伴。')),
+          textInput('Discord 服务器（可选）', { value: cfg.server, placeholder: '例如：Engineering', onChange: event => set({ server: event.target.value }) }),
+          textInput('频道 / 子区（可选）', { value: cfg.channel, placeholder: '例如：bot-alerts', onChange: event => set({ channel: event.target.value }) })),
+        textInput('提及名称（@handle）', { value: cfg.mention_handle, placeholder: bot.name, onChange: event => set({ mention_handle: event.target.value }) }),
+        h(KodeInlineAlert, { tone: 'info', text: '保存后生成专属 Webhook 入口，可直接对接 Discord Bot / 中转脚本触发伙伴。' })),
       type === 'linear' && h(React.Fragment, null,
         h('div', { className: 'kode-watch-grid' },
-          h('label', { className: 'kode-field' }, h('span', null, 'Linear 团队（可选）'), h('input', { value: cfg.team, disabled: busy, placeholder: '例如：ENG', onChange: event => set({ team: event.target.value }) })),
-          h('label', { className: 'kode-field' }, h('span', null, '触发标签（Label）'), h('input', { value: cfg.label, disabled: busy, placeholder: `bot:${bot.name}`, onChange: event => set({ label: event.target.value }) }))),
-        h('p', { className: 'kode-config-note' }, '保存后生成专属 Webhook 地址，配置到 Linear Webhook 即可在 Issue 贴标、指派或 @ 提及时自动唤醒伙伴。')),
+          textInput('Linear 团队（可选）', { value: cfg.team, placeholder: '例如：ENG', onChange: event => set({ team: event.target.value }) }),
+          textInput('触发标签（Label）', { value: cfg.label, placeholder: `bot:${bot.name}`, onChange: event => set({ label: event.target.value }) })),
+        h(KodeInlineAlert, { tone: 'info', text: '保存后生成专属 Webhook 地址，配置到 Linear Webhook 即可在 Issue 贴标、指派或 @ 提及时自动唤醒伙伴。' })),
       type === 'tapd' && h(React.Fragment, null,
-        h('p', { className: 'kode-config-note' }, data.connector_env?.tapd?.configured
-          ? kodeT('本机 TAPD 已就绪（{source}）。绑定项目后，这个伙伴调 tapd_* 工具会自动默认使用该项目。', {
-            source: data.connector_env.tapd.source === 'kode'
-              ? kodeT('Kode 本机私有配置')
-              : kodeT('自动识别：{source}', { source: data.connector_env.tapd.source_label || kodeT('本机配置') }),
-          })
-          : '本机尚未检测到全局 TAPD 配置，直接在这里填写一次个人访问令牌（Token）即可打通全机 TAPD（仅保存在本机 0600 私有文件）。'),
-        !data.connector_env?.tapd?.configured && h('label', { className: 'kode-field' },
-          h('span', null, 'TAPD 个人访问令牌（Token，仅保存在本机）'),
-          h('input', { type: 'password', required: true, value: cfg.tapd_token, disabled: busy, autoComplete: 'new-password', placeholder: '粘贴 TAPD Personal Access Token', onChange: event => set({ tapd_token: event.target.value }) })),
+        h(KodeBanner, {
+          tone: data.connector_env?.tapd?.configured ? 'info' : 'warning',
+          description: data.connector_env?.tapd?.configured
+            ? kodeT('本机 TAPD 已就绪（{source}）。绑定项目后，这个伙伴调 tapd_* 工具会自动默认使用该项目。', {
+              source: data.connector_env.tapd.source === 'kode'
+                ? kodeT('Kode 本机私有配置')
+                : kodeT('自动识别：{source}', { source: data.connector_env.tapd.source_label || kodeT('本机配置') }),
+            })
+            : '本机尚未检测到全局 TAPD 配置，直接在这里填写一次个人访问令牌（Token）即可打通全机 TAPD（仅保存在本机 0600 私有文件）。',
+        }),
+        !data.connector_env?.tapd?.configured && textInput('TAPD 个人访问令牌（Token，仅保存在本机）', { type: 'password', required: true, value: cfg.tapd_token, autoComplete: 'new-password', placeholder: '粘贴 TAPD Personal Access Token', onChange: event => set({ tapd_token: event.target.value }) }),
         data.connector_env?.tapd?.configured && h('div', { className: 'kode-connector-secret-row' },
           h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy || tapdLoading, onClick: () => void loadTapdWorkspaces() }, tapdLoading ? '正在拉取 TAPD 项目…' : '刷新 TAPD 项目'),
-          tapdWorkspaces && h('span', { className: 'kode-secondary' }, kodeT('已发现 {n} 个参与项目', { n: tapdWorkspaces.length }))),
-        tapdHint && h('p', { className: 'kode-config-note' }, tapdHint),
+          tapdWorkspaces && h(KodeTag, { size: 'xs', tone: 'neutral' }, kodeT('已发现 {n} 个参与项目', { n: tapdWorkspaces.length }))),
+        tapdHint && h(KodeInlineAlert, { tone: 'info', text: tapdHint }),
         tapdWorkspaces?.length > 0 && h(SelectField, {
           label: '选择关联的 TAPD 项目',
           value: cfg.tapd_workspace_id,
@@ -561,28 +569,33 @@
           },
         }),
         h('div', { className: 'kode-watch-grid' },
-          h('label', { className: 'kode-field' },
-            h('span', null, '项目 ID（workspace_id，可选）'),
-            h('input', { value: cfg.tapd_workspace_id, disabled: busy, placeholder: '例如：70139249', onChange: event => set({ tapd_workspace_id: event.target.value }) })),
-          h('label', { className: 'kode-field' },
-            h('span', null, '项目名称备注（可选）'),
-            h('input', { value: cfg.tapd_workspace_name, disabled: busy, placeholder: '例如：腾讯刷掌出海', onChange: event => set({ tapd_workspace_name: event.target.value }) }))),
-        h('label', { className: 'kode-connector-check' },
-          h('input', { type: 'checkbox', checked: cfg.tapd_watch_webhook, disabled: busy, onChange: event => set({ tapd_watch_webhook: event.target.checked }) }),
-          h('span', null, '同时生成专属 Webhook 地址（配置到 TAPD 自动化助手后，工单变更可主动唤醒伙伴）'))),
+          textInput('项目 ID（workspace_id，可选）', { value: cfg.tapd_workspace_id, placeholder: '例如：70139249', onChange: event => set({ tapd_workspace_id: event.target.value }) }),
+          textInput('项目名称备注（可选）', { value: cfg.tapd_workspace_name, placeholder: '例如：腾讯刷掌出海', onChange: event => set({ tapd_workspace_name: event.target.value }) })),
+        h(Checkbox, {
+          className: 'kode-connector-check',
+          checked: cfg.tapd_watch_webhook,
+          disabled: busy,
+          label: '同时生成专属 Webhook 地址（配置到 TAPD 自动化助手后，工单变更可主动唤醒伙伴）',
+          onChange: checked => set({ tapd_watch_webhook: checked }),
+        })),
       type === 'google' && h(React.Fragment, null,
-        h('label', { className: 'kode-field' }, h('span', null, 'Google 账号邮箱（可选）'), h('input', { value: cfg.account, disabled: busy, placeholder: 'you@company.com', onChange: event => set({ account: event.target.value }) })),
+        textInput('Google 账号邮箱（可选）', { value: cfg.account, placeholder: 'you@company.com', onChange: event => set({ account: event.target.value }) }),
         h('div', { className: 'kode-connector-services' },
           h('span', { className: 'kode-secondary' }, '授权范围：'),
           ...[['gmail', 'Gmail'], ['calendar', 'Calendar'], ['drive', 'Drive']].map(([id, label]) =>
-            h('label', { key: id, className: 'kode-connector-check' },
-              h('input', { type: 'checkbox', checked: cfg.services.includes(id), disabled: busy, onChange: () => toggleService(id) }),
-              h('span', null, label)))),
-        h('label', { className: 'kode-field' }, h('span', null, '定时巡检 Cron（可选，留空则用 Webhook/MCP 触发）'), h('input', { value: cfg.schedule_cron, disabled: busy, placeholder: '例如：0 9 * * 1-5（工作日早上 9 点）', onChange: event => set({ schedule_cron: event.target.value }) }))),
+            h(Checkbox, {
+              key: id,
+              className: 'kode-connector-check',
+              checked: cfg.services.includes(id),
+              disabled: busy,
+              label,
+              onChange: () => toggleService(id),
+            }))),
+        textInput('定时巡检 Cron（可选，留空则用 Webhook/MCP 触发）', { value: cfg.schedule_cron, placeholder: '例如：0 9 * * 1-5（工作日早上 9 点）', onChange: event => set({ schedule_cron: event.target.value }) })),
       type === 'mcp' && h(React.Fragment, null,
         resolvedApp
           ? h(React.Fragment, null,
-            h('p', { className: 'kode-config-note' }, kodeT('{name} 官方 MCP 服务器：{summary}。接入后伙伴在会话与自我介绍中都会知道可使用此应用。', { name: resolvedApp.name, summary: resolvedApp.summary })),
+            h(KodeBanner, { tone: 'info', description: kodeT('{name} 官方 MCP 服务器：{summary}。接入后伙伴在会话与自我介绍中都会知道可使用此应用。', { name: resolvedApp.name, summary: resolvedApp.summary }) }),
             resolvedApp.variable?.choices
               ? h(SelectField, {
                 label: resolvedApp.variable.label,
@@ -592,22 +605,15 @@
                 onChange: value => set({ mcp_var: value }),
               })
               : resolvedApp.variable
-                ? h('label', { className: 'kode-field' },
-                  h('span', null, resolvedApp.variable.label),
-                  h('input', { value: cfg.mcp_var, disabled: busy, placeholder: resolvedApp.variable.placeholder || resolvedApp.variable.default, onChange: event => set({ mcp_var: event.target.value }) }))
-                : h('p', { className: 'kode-secondary' }, kodeT('MCP 地址：{url}', { url: resolvedApp.url })))
-          : h('label', { className: 'kode-field' },
-            h('span', null, 'MCP 服务器 URL'),
-            h('input', { required: true, type: 'url', value: cfg.mcp_url, disabled: busy, placeholder: 'https://mcp.example.com/mcp', onChange: event => set({ mcp_url: event.target.value }) })),
-        h('label', { className: 'kode-field' },
-          h('span', null, '备注（可选）'),
-          h('input', { value: cfg.notes, disabled: busy, placeholder: '例如：用于查生产日志或更新项目 Wiki', onChange: event => set({ notes: event.target.value }) }))),
+                ? textInput(resolvedApp.variable.label, { value: cfg.mcp_var, placeholder: resolvedApp.variable.placeholder || resolvedApp.variable.default, onChange: event => set({ mcp_var: event.target.value }) })
+                : h(KodeInlineAlert, { tone: 'info', text: kodeT('MCP 地址：{url}', { url: resolvedApp.url }) }))
+          : textInput('MCP 服务器 URL', { required: true, type: 'url', value: cfg.mcp_url, placeholder: 'https://mcp.example.com/mcp', onChange: event => set({ mcp_url: event.target.value }) }),
+        textInput('备注（可选）', { value: cfg.notes, placeholder: '例如：用于查生产日志或更新项目 Wiki', onChange: event => set({ notes: event.target.value }) })),
       type !== 'mcp' && h(React.Fragment, null,
         h(SelectField, { label: '触发时的执行权限', value: cfg.permission, options: permOptions, disabled: busy, onChange: value => set({ permission: value }) }),
-        h('label', { className: 'kode-field' },
-          h('span', null, '收到事件时让伙伴做什么（留空使用默认说明）'),
-          h('textarea', { rows: 3, value: cfg.instructions, disabled: busy, placeholder: '描述伙伴收到事件后的分析、回复与汇报规范…', onChange: event => set({ instructions: event.target.value }) }))),
-      h(Failure, { text: error }),
+        field('收到事件时让伙伴做什么（留空使用默认说明）',
+          h(KodeTextarea, { rows: 3, value: cfg.instructions, disabled: busy, placeholder: '描述伙伴收到事件后的分析、回复与汇报规范…', onChange: event => set({ instructions: event.target.value }) }))),
+      h(KodeInlineAlert, { tone: 'error', text: error }),
       h('div', { className: 'kode-settings-footer' },
         h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: onCancel }, '取消'),
         h(Button, { type: 'submit', variant: 'primary', disabled: busy }, busy ? '保存中…' : existing ? '保存连接器' : '启用连接器')))
@@ -618,22 +624,50 @@
     const [confirmRemoveId, setConfirmRemoveId] = useState('')
     const allowed = conn.config.allowed_senders ?? []
     const phase = kodeT(WECOM_PHASES[conn.wecom.phase] ?? '未连接')
+    const phaseTone = conn.wecom.phase === 'connected'
+      ? 'success'
+      : (conn.wecom.phase === 'error' || conn.wecom.phase === 'delivery_error' ? 'danger' : (conn.wecom.phase === 'connecting' ? 'info' : 'warning'))
     const members = (body, text) => act(`members:${conn.id}`, { action: 'connector_wecom_members', id: conn.id, ...body }, text)
     return h('div', { className: 'kode-connector-webhook-box' },
       h('div', { className: 'kode-connector-how' },
         h('span', { className: 'kode-connector-how-label' }, '机器人'),
-        h('span', null, `${conn.config.bot_id} · ${phase}`)),
+        h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+          h('span', null, conn.config.bot_id),
+          h(KodeTag, { size: 'xs', tone: phaseTone }, phase))),
       h('div', { className: 'kode-connector-how' },
         h('span', { className: 'kode-connector-how-label' }, '允许成员'),
         allowed.length
-          ? h('span', { className: 'kode-memory-tags' }, ...allowed.map((id, index) => h('span', { key: id, className: 'kode-agent-tag kode-wecom-chat-chip' },
+          ? h('span', { className: 'kode-memory-tags' }, ...allowed.map((id, index) => h(KodeTag, {
+            key: id,
+            size: 'sm',
+            tone: index === 0 ? 'info' : 'neutral',
+            className: 'kode-wecom-chat-chip',
+            style: { gap: '4px' },
+          },
             index === 0 ? kodeT('{id}（管理员）', { id }) : id,
-            index > 0 && (confirmRemoveId === id
-              ? h('span', { className: 'kode-inline-confirm is-compact', role: 'group', 'aria-label': kodeT('移除成员 {id}？', { id }) },
-                  h('button', { type: 'button', className: 'kode-inline-confirm-btn', disabled: busy, onClick: () => setConfirmRemoveId('') }, '取消'),
-                  h('button', { type: 'button', className: 'kode-inline-confirm-btn is-danger', disabled: busy, onClick: () => { setConfirmRemoveId(''); void members({ remove: [id] }, kodeT('已移除 {id}。', { id })) } }, '确认移除'))
-              : h('button', { type: 'button', className: 'kode-bot-release', title: '移除', 'aria-label': kodeT('移除成员 {id}', { id }), disabled: busy, onClick: () => setConfirmRemoveId(id) }, '×')))))
-          : h('span', { className: 'kode-secondary' }, '还没有。第一个单聊或 @ 机器人的人会自动成为管理员')),
+            index > 0 && confirmRemoveId !== id && h(KodeIconButton, {
+              size: 'xs',
+              danger: true,
+              icon: typeof IconCloseOutlineRegular !== 'undefined' ? IconCloseOutlineRegular : '×',
+              label: kodeT('移除成员 {id}', { id }),
+              className: 'kode-bot-release',
+              disabled: busy,
+              onClick: () => setConfirmRemoveId(id),
+            }))))
+          : h(KodeInlineAlert, { tone: 'info', text: '还没有。第一个单聊或 @ 机器人的人会自动成为管理员' })),
+      confirmRemoveId && allowed.includes(confirmRemoveId) && h(KodeInlineConfirm, {
+        compact: true,
+        danger: true,
+        label: kodeT('移除成员 {id}？', { id: confirmRemoveId }),
+        confirmText: kodeT('确认移除'),
+        busy,
+        onCancel: () => setConfirmRemoveId(''),
+        onConfirm: () => {
+          const target = confirmRemoveId
+          setConfirmRemoveId('')
+          void members({ remove: [target] }, kodeT('已移除 {id}。', { id: target }))
+        },
+      }),
       ...(conn.wecom.pending ?? []).map(item => h('div', { key: item.sender, className: 'kode-connector-secret-row' },
         h('span', { className: 'kode-secondary' }, kodeT('待授权：{sender} 在{scope}呼叫了 {count} 次（最近 {time}）{preview}', {
           sender: item.sender,
@@ -644,10 +678,14 @@
         })),
         h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void members({ allow: [item.sender] }, kodeT('已允许 {sender}，下次呼叫会直接处理。', { sender: item.sender })) }, '允许'),
         h(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => void members({ dismiss: [item.sender] }) }, '忽略'))),
-      h('form', { className: 'kode-wecom-add-form', onSubmit: event => { event.preventDefault(); const id = adding.trim(); if (id) void members({ allow: [id] }, kodeT('已允许 {id}。', { id })).then(ok => { if (ok) setAdding('') }) } },
-        h('input', { type: 'text', value: adding, disabled: busy, placeholder: '手动添加成员 ID（不知道 ID 就让 TA 先 @ 一次机器人）', onChange: event => setAdding(event.target.value) }),
+      h('form', {
+        style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' },
+        onSubmit: event => { event.preventDefault(); const id = adding.trim(); if (id) void members({ allow: [id] }, kodeT('已允许 {id}。', { id })).then(ok => { if (ok) setAdding('') }) },
+      },
+        h('span', { style: { flex: '1 1 160px', minWidth: 0, display: 'grid' } },
+          h(Input, { type: 'text', value: adding, disabled: busy, 'aria-label': '手动添加成员 ID（不知道 ID 就让 TA 先 @ 一次机器人）', placeholder: '手动添加成员 ID（不知道 ID 就让 TA 先 @ 一次机器人）', onChange: event => setAdding(event.target.value) })),
         h(Button, { type: 'submit', size: 'sm', variant: 'outline', disabled: busy || !adding.trim() }, '添加')),
-      allowed.length > 0 && h('p', { className: 'kode-config-note' }, kodeT('没授权的人呼叫机器人时，管理员 {admin} 会在企微单聊里收到提醒，直接回复「允许 <ID>」或「移除 <ID>」即可。', { admin: allowed[0] })))
+      allowed.length > 0 && h(KodeInlineAlert, { tone: 'info', text: kodeT('没授权的人呼叫机器人时，管理员 {admin} 会在企微单聊里收到提醒，直接回复「允许 <ID>」或「移除 <ID>」即可。', { admin: allowed[0] }) }))
   }
 
   function BotConnectorsPanel({ bot, data }) {
@@ -698,19 +736,22 @@
       ? (env.github.account || kodeT('已登录'))
       : env.github?.installed ? kodeT('未登录') : kodeT('未安装')
 
+    const wecomEnvOk = Boolean(env.wecom?.authorized || wecomBots.some(row => row.phase === 'connected'))
+    const envTagStyle = { gap: '6px', padding: '2px 10px 2px 5px' }
+
     return h('div', { className: 'kode-connectors-panel' },
       h('div', { className: 'kode-connector-env-bar' },
-        h('span', { className: `kode-connector-env-pill${env.wecom?.authorized ? ' is-ok' : ''}` }, h(ConnectorIcon, { type: 'wecom', size: 16, compact: true }), kodeT('企业微信：{status}', { status: wecomBots.length
+        h(KodeTag, { tone: wecomEnvOk ? 'success' : 'neutral', style: envTagStyle }, h(ConnectorIcon, { type: 'wecom', size: 16, compact: true }), kodeT('企业微信：{status}', { status: wecomBots.length
           ? kodeT('{connected}/{total} 个伙伴机器人已连接', { connected: wecomBots.filter(row => row.phase === 'connected').length, total: wecomBots.length })
           : env.wecom?.authorized
             ? (env.wecom.receive_mode === 'long_connection'
               ? (env.wecom.long_connection === 'connected' ? kodeT('CLI 已授权 · 长连接已订阅') : kodeT('CLI 已授权 · 长连接未订阅'))
               : (env.wecom.enabled ? kodeT('CLI 已授权 · 轮询中') : kodeT('CLI 已授权')))
             : env.wecom?.installed ? kodeT('未登录') : kodeT('未安装') })),
-        h('span', { className: `kode-connector-env-pill${env.tapd?.ready ? ' is-ok' : ''}` }, h(ConnectorIcon, { type: 'tapd', size: 16, compact: true }), `TAPD：${tapdStatus}`),
-        h('span', { className: `kode-connector-env-pill${env.github?.authenticated ? ' is-ok' : ''}` }, h(ConnectorIcon, { type: 'github', size: 16, compact: true }), `GitHub gh：${githubStatus}`),
-        h('span', { className: 'kode-connector-env-pill is-ok' }, h(ConnectorIcon, { type: 'webhook', size: 16, compact: true }), '本机 Webhook：就绪'),
-        h('span', { className: 'kode-connector-env-pill is-ok' }, h(ConnectorIcon, { type: 'mcp', size: 16, compact: true }), kodeT('官方 MCP 目录：{n} 款', { n: mcpApps.length }))),
+        h(KodeTag, { tone: env.tapd?.ready ? 'success' : 'neutral', style: envTagStyle }, h(ConnectorIcon, { type: 'tapd', size: 16, compact: true }), `TAPD：${tapdStatus}`),
+        h(KodeTag, { tone: env.github?.authenticated ? 'success' : 'neutral', style: envTagStyle }, h(ConnectorIcon, { type: 'github', size: 16, compact: true }), `GitHub gh：${githubStatus}`),
+        h(KodeTag, { tone: 'success', style: envTagStyle }, h(ConnectorIcon, { type: 'webhook', size: 16, compact: true }), '本机 Webhook：就绪'),
+        h(KodeTag, { tone: 'info', style: envTagStyle }, h(ConnectorIcon, { type: 'mcp', size: 16, compact: true }), kodeT('官方 MCP 目录：{n} 款', { n: mcpApps.length }))),
       (adding || editing) && h('div', { ref: editorRef }, h(BotConnectorEditor, {
         key: editing ? editing.id : `add:${adding.type}:${adding.mcpApp?.id ?? ''}`,
         type: editing ? editing.type : adding.type,
@@ -726,8 +767,8 @@
           if (saved) { setAdding(null); setEditing(null) }
         },
       })),
-      notice && h('p', { className: 'kode-config-note', role: 'status' }, notice),
-      !(adding || editing) && h(Failure, { text: error }),
+      notice && h(KodeInlineAlert, { tone: 'success', text: notice }),
+      !(adding || editing) && h(KodeInlineAlert, { tone: 'error', text: error }),
       connectors.length > 0 && h('section', { className: 'kode-connectors-active' },
         h('h4', null, kodeT('已接入的连接器与应用 · {n}', { n: connectors.length })),
         h('ul', { className: 'kode-connector-list' }, ...connectors.map(conn => {
@@ -739,7 +780,7 @@
               h(ConnectorIcon, { type: conn.type, appId: conn.config?.app_id, size: 30 }),
               h('div', { className: 'kode-connector-card-title' },
                 h('strong', null, conn.name),
-                h('span', { className: `kode-connector-status${conn.enabled ? ' is-on' : ''}` }, conn.enabled ? '已启用' : '已暂停')),
+                h(KodeTag, { size: 'xs', tone: conn.enabled ? 'success' : 'neutral' }, conn.enabled ? '已启用' : '已暂停')),
               h(FastSwitch, { checked: conn.enabled, disabled: Boolean(busy), label: conn.name, onChange: next => void act(conn.id, { action: 'connector_toggle', id: conn.id, enabled: next }) })),
             conn.wecom && h(WeComMembers, { conn, busy: Boolean(busy), act }),
             conn.how_to_ask && h('div', { className: 'kode-connector-how' },
@@ -758,10 +799,16 @@
                 h('span', { className: 'kode-secondary' }, kodeT('Bearer 密钥：{prefix}••••••{suffix}', { prefix: conn.secret.slice(0, 6), suffix: conn.secret.slice(-4) })),
                 h(Button, { size: 'sm', variant: 'ghost', onClick: () => void copy(`sec:${conn.id}`, conn.secret) }, copied === `sec:${conn.id}` ? '已复制' : '复制密钥'),
                 confirmAction?.kind === 'rotate' && confirmAction.id === conn.id
-                  ? h('span', { className: 'kode-inline-confirm', role: 'group', 'aria-label': '轮换后旧密钥会立即失效，确定轮换？' },
-                      h('span', { className: 'kode-inline-confirm-hint' }, '旧密钥将立即失效'),
-                      h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(busy), onClick: () => setConfirmAction(null) }, '取消'),
-                      h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: Boolean(busy), onClick: () => { setConfirmAction(null); void act(`rot:${conn.id}`, { action: 'connector_rotate', id: conn.id }, '已生成新密钥，请同步更新调用方。') } }, '确认轮换'))
+                  ? h(KodeInlineConfirm, {
+                    compact: true,
+                    danger: true,
+                    label: '轮换后旧密钥会立即失效，确定轮换？',
+                    hint: '旧密钥将立即失效',
+                    confirmText: kodeT('确认轮换'),
+                    busy: Boolean(busy),
+                    onCancel: () => setConfirmAction(null),
+                    onConfirm: () => { setConfirmAction(null); void act(`rot:${conn.id}`, { action: 'connector_rotate', id: conn.id }, '已生成新密钥，请同步更新调用方。') },
+                  })
                   : h(Button, { size: 'sm', variant: 'ghost', disabled: Boolean(busy), onClick: () => setConfirmAction({ kind: 'rotate', id: conn.id }) }, '轮换密钥'))),
             h('div', { className: 'kode-connector-card-foot' },
               h('span', { className: 'kode-secondary' }, conn.type === 'mcp'
@@ -771,25 +818,35 @@
                 conn.type !== 'mcp' && h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(busy) || !conn.enabled, onClick: () => void act(`test:${conn.id}`, { action: 'connector_test', id: conn.id }, kodeT('已向「{name}」发送测试触发事件，请留意看板或主对话。', { name: bot.name })) }, busy === `test:${conn.id}` ? '触发中…' : '测试触发'),
                 h(Button, { size: 'sm', variant: 'ghost', disabled: Boolean(busy), onClick: () => { setError(''); setAdding(null); setEditing(conn) } }, '编辑'),
                 confirmAction?.kind === 'delete' && confirmAction.id === conn.id
-                  ? h('span', { className: 'kode-inline-confirm', role: 'group', 'aria-label': kodeT('移除连接器「{name}」？', { name: conn.name }) },
-                      h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(busy), onClick: () => setConfirmAction(null) }, '取消'),
-                      h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: Boolean(busy), onClick: async () => { setConfirmAction(null); const deleted = await act(`del:${conn.id}`, { action: 'connector_delete', id: conn.id }, '已移除连接器。'); if (deleted && editing?.id === conn.id) setEditing(null) } }, '确认移除'))
+                  ? h(KodeInlineConfirm, {
+                    compact: true,
+                    danger: true,
+                    label: kodeT('移除连接器「{name}」？', { name: conn.name }),
+                    confirmText: kodeT('确认移除'),
+                    busy: Boolean(busy),
+                    onCancel: () => setConfirmAction(null),
+                    onConfirm: async () => { setConfirmAction(null); const deleted = await act(`del:${conn.id}`, { action: 'connector_delete', id: conn.id }, '已移除连接器。'); if (deleted && editing?.id === conn.id) setEditing(null) },
+                  })
                   : h(Button, { size: 'sm', variant: 'ghost', disabled: Boolean(busy), onClick: () => setConfirmAction({ kind: 'delete', id: conn.id }) }, '移除'))))
         }))),
       h('section', { className: 'kode-connectors-catalog' },
         h('div', { className: 'kode-connector-catalog-head' },
           h('h4', null, '添加连接器与应用'),
-          h('div', { className: 'kode-kanban-search' },
-            h(IconSearchOutlineRegular, { size: 15 }),
-            h('input', { 'aria-label': '搜索连接器与应用', placeholder: '搜索企微、GitHub、Notion、Sentry、Webhook…', value: query, onChange: event => setQuery(event.target.value) }))),
-        h('div', { className: 'kode-kanban-filters', role: 'tablist', 'aria-label': '连接器分类' },
-          ...CONNECTOR_CATEGORIES.map(item => h('button', {
-            key: item.id,
-            type: 'button',
-            className: 'kode-banner-chip',
-            'aria-pressed': category === item.id,
-            onClick: () => setCategory(item.id),
-          }, item.label))),
+          h('span', { style: { flex: '0 1 260px', minWidth: '200px', display: 'inline-flex' } },
+            h(KodeSearchInput, {
+              size: 'sm',
+              label: '搜索连接器与应用',
+              placeholder: '搜索企微、GitHub、Notion、Sentry、Webhook…',
+              value: query,
+              onChange: setQuery,
+            }))),
+        h(KodeFilterChips, {
+          className: 'kode-kanban-filters',
+          label: '连接器分类',
+          value: category,
+          options: CONNECTOR_CATEGORIES.map(item => ({ id: item.id, label: item.label })),
+          onChange: setCategory,
+        }),
         directCatalog.length > 0 && h(React.Fragment, null,
           h('div', { className: 'kode-connector-group-label' }, '通道与自定义连接器'),
           h('div', { className: 'kode-connector-grid' }, ...directCatalog.map(item => {
@@ -804,7 +861,7 @@
               h('div', { className: 'kode-connector-tile-head' },
                 h(ConnectorIcon, { type: item.type, size: 28 }),
                 h('strong', null, item.name),
-                count > 0 && h('span', { className: 'kode-connector-tile-count' }, kodeT('已加 {n}', { n: count }))),
+                count > 0 && h(KodeTag, { size: 'xs', tone: 'info', style: { marginLeft: 'auto' } }, kodeT('已加 {n}', { n: count }))),
               h('span', { className: 'kode-secondary kode-connector-tile-desc' }, item.summary))
           }))),
         mcpCatalog.length > 0 && h(React.Fragment, null,
@@ -821,8 +878,15 @@
               h('div', { className: 'kode-connector-tile-head' },
                 h(ConnectorIcon, { type: 'mcp', appId: app.id, size: 28 }),
                 h('strong', null, app.name),
-                added && h('span', { className: 'kode-connector-tile-count is-added' }, '已接入')),
+                added && h(KodeTag, { size: 'xs', tone: 'success', style: { marginLeft: 'auto' } }, '已接入')),
               h('span', { className: 'kode-secondary kode-connector-tile-desc' }, app.summary))
           }))),
-        directCatalog.length === 0 && mcpCatalog.length === 0 && h('p', { className: 'kode-secondary' }, '没有匹配的连接器或应用，换个关键词试试，或选择「自定义 MCP」通过 URL 接入。')))
+        directCatalog.length === 0 && mcpCatalog.length === 0 && h(KodeEmptyState, {
+          compact: true,
+          icon: typeof IconSearchOutlineRegular !== 'undefined' ? IconSearchOutlineRegular : null,
+          description: '没有匹配的连接器或应用，换个关键词试试，或选择「自定义 MCP」通过 URL 接入。',
+          action: (query || category !== 'all')
+            ? h(Button, { size: 'sm', variant: 'outline', onClick: () => { setQuery(''); setCategory('all') } }, '清除')
+            : undefined,
+        })))
   }
