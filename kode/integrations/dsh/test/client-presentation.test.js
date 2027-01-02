@@ -421,7 +421,7 @@ test('Agent list keeps editors collapsed until requested', () => {
   assert.equal(builtinHeading.props.icon, 'IconAgentPresetOutlineRegular', 'builtin Agent keeps preset glyph')
   const customHeading = findNode(body, child => child?.type?.name === 'SettingsTitle' && child.children.includes('自定义 Agent'))
   assert.equal(customHeading.props.icon, 'IconPersonalizationOutlineRegular', 'custom Agent uses personalization glyph')
-  assert.ok(findNode(body, child => child?.props?.className === 'kode-settings-scope' && child.children?.some(row => row?.props?.label === '默认 Agent')), 'default Agent has a framed scope')
+  assert.ok(findNode(body, child => typeof child?.props?.className === 'string' && child.props.className.includes('kode-integration-row') && findNode(child, row => row?.props?.label === '默认 Agent')), 'default Agent renders inside a standard settings card row')
   assert.doesNotMatch(JSON.stringify(body), /kode-agent-form|type.:.password/)
 })
 

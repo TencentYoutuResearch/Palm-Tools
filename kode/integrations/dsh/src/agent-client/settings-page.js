@@ -254,7 +254,7 @@
           h('span', null,
             h('strong', null, '刘海订阅额度 CLI'),
             h('span', { className: 'kode-config-note' }, isAuto ? '自动显示本机全部已就绪订阅 CLI；点开可自定义筛选。' : autoIncludeNew ? '自定义显示（新装 CLI 默认加入显示）。' : '自定义白名单（仅显示已勾选的 CLI）。')),
-          typeof NotchCliSelector === 'function' && h(NotchCliSelector, { snapshot, disabled: disabledControls, onChange: update })),
+          typeof NotchCliSelector === 'function' && h('div', { className: 'kode-settings-row-control' }, h(NotchCliSelector, { snapshot, disabled: disabledControls, onChange: update }))),
         h('p', { className: 'kode-notch-cli-footnote' }, '仅控制刘海与展开面板顶部的订阅额度项；下方跨设备 Token 与费用汇总仍统计全部 CLI。')),
       h(Failure, { text: error }))
   }
@@ -1143,8 +1143,11 @@
       executionHosts?.length > 1 && h('div', { className: 'kode-settings-card kode-settings-card-padded' },
         h(SelectField, { label: '检查 CLI 的主机', value: cliHost, options: executionHosts.map(row => ({ value: row.id, label: row.name })), onChange: setCliHost })),
       h('div', { className: 'kode-settings-group' }, h(SettingsTitle, { icon: IconSlidersTwoOutlineRegular }, '默认执行器'),
-        h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h('div', { className: 'kode-settings-scope' },
-          h(SelectField, { label: '默认 Agent', showLabel: false, variant: 'pill', align: 'end', value: data?.configuredDefaultProfileId ?? '', disabled: busy || defaultBusy || !data || Boolean(data?.authorityNodeId), options: [{ value: '', label: '自动选择' }, ...(data?.profiles ?? []).map(profile => ({ value: profile.id, label: profile.name }))], onChange: profileId => { setSaved(false); setFormError(''); setDefaultBusy(true); void saveDefaultAgent(settingsHost, profileId ? data.profiles.find(profile => profile.id === profileId) : null).then(async () => { await store.load(); setSaved(true) }).catch(error => setFormError(error.message)).finally(() => setDefaultBusy(false)) } })))),
+        h('div', { className: 'kode-settings-card' },
+          h('div', { className: 'kode-integration-row kode-settings-select-row' },
+            h('span', null, h('strong', null, '默认 Agent')),
+            h('div', { className: 'kode-settings-row-control' },
+              h(SelectField, { label: '默认 Agent', showLabel: false, variant: 'pill', align: 'end', value: data?.configuredDefaultProfileId ?? '', disabled: busy || defaultBusy || !data || Boolean(data?.authorityNodeId), options: [{ value: '', label: '自动选择' }, ...(data?.profiles ?? []).map(profile => ({ value: profile.id, label: profile.name }))], onChange: profileId => { setSaved(false); setFormError(''); setDefaultBusy(true); void saveDefaultAgent(settingsHost, profileId ? data.profiles.find(profile => profile.id === profileId) : null).then(async () => { await store.load(); setSaved(true) }).catch(error => setFormError(error.message)).finally(() => setDefaultBusy(false)) } }))))),
       afterDefault,
       error && h(Button, { variant: 'outline', onClick: () => store.load(), disabled: busy }, '重试连接'),
       saved && h('p', { className: 'kode-config-note', role: 'status' }, '已保存'),
