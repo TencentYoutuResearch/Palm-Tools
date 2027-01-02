@@ -10,7 +10,7 @@
     --kode-pa-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.90);
     --kode-pa-glass-shadow: 0 2px 10px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.88);
     --kode-pa-ok: #16A34A;
-    --kode-pa-ok-ink: #15803D;
+    --kode-pa-ok-ink: #166534;
     --kode-pa-ok-soft: rgba(22, 163, 74, 0.10);
     --kode-pa-ok-border: rgba(22, 163, 74, 0.24);
     --kode-pa-warn: #D97706;
