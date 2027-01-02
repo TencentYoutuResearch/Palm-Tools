@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   const React = require('react'), nativeCreateElement = React.createElement
   const h = (type, props, ...children) => nativeCreateElement(type, kodeTextProps(props, children.length > 0), ...children.map(kodeText))
   const { createPortal } = require('react-dom')
-  const { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } = React
+  const { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, useSyncExternalStore } = React
   const CARD_SECTIONS = 'conversation.session.panel.section'
   const CARD_ENVIRONMENT = 'conversation.session.panel.environment.row'
   const { QuotePreview, UserMessageBubble, DisclosureRow, TextShimmer, FileTypeIcon, IconEyeOffOutlineRegular, IconCopyOutlineRegular, IconPaperclipOutlineRegular, ReferenceChip, UserTextRun, IconMicrophoneOutlineRegular, Menu, Modal, Button, Toast, Tooltip, useModalLayer, Switch, Checkbox, Input, InlineEditor, SegmentedControl, SegmentedTabs, Pill, Tag, HoverCard, RiskConfirmation, MenuSurface, MenuGroup, ShortcutKeys, ImageLightbox, ZoomControls, MarkdownDelegateProvider, useMarkdownDelegate, MarkdownText, extractMarkdownPlainText, TerminalBlock, FishLogo, BrandWordmark, StateDot, IconApiOutlineRegular, IconEditOutlineRegular, IconChevronDownOutlineRegular, IconChevronLeftOutlineRegular, IconAgentPresetOutlineRegular, IconAgentPresetOutlineMedium, IconSparkleRegular, IconSparkleMedium, IconShieldOutlineRegular, IconShieldOutlineMedium, IconNewChatOutlineMedium, IconHubOutlineMedium, MenuItemButton, IconFolderCloseRegular, IconFolderOpenRegular, IconPlusOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconMailReadOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconCloseOutlineRegular, IconGoalOutlineRegular, IconCheckOutlineRegular, IconClockOutlineRegular, IconSearchOutlineRegular, IconLoadingOutlineRegular, IconUsersOutlineRegular, IconWarningOutlineRegular, IconBranchOutlineRegular, IconBranchOutlineMedium, IconChevronRightOutlineRegular, IconDatabaseOutlineRegular, IconDataOutlineMedium, IconSkillOutlineRegular, IconLinkOutlineRegular, IconGaugeOutlineRegular, IconInfoOutlineRegular, IconRemoteConnectionOutlineRegular, IconRemoteConnectionOutlineMedium, IconPersonalizationOutlineRegular, IconPersonalizationOutlineMedium, IconArchiveOutlineMedium, IconPluginPinwheelOutlineRegular, IconUserOutlineRegular, IconUserOutlineMedium, IconRefreshOutlineRegular, IconDownloadOutlineRegular, IconSettingsOutlineRegular, IconSettingsOutlineMedium, IconCheckCircleOutlineRegular, IconTrashOutlineRegular, IconSlidersTwoOutlineRegular, IconChecklistOutlineRegular, IconHubOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
@@ -236,6 +236,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
           if (current === transport.current) return
           current = transport.current; stagedAgent = undefined; connect()
           resetMentionsCache(current)
+          if (current === 'local' && !botsSnapshot.data && !botsPending) void refreshBots()
           void refreshWorkspaceDirectory(); refreshProjectHostReaders()
           if (nameListeners.size && !document.hidden) void refreshNames()
         })
@@ -469,15 +470,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       inject: sessionId => ({ sessionId, sessions: ctx.sessions }),
     }, BotSessionSettingsView))
     ctx.effect(() => {
-      const list = ctx.sessions?.list
-      const loadPartnerRoster = () => {
-        if (botsSnapshot.data || botsPending || (transport?.current ?? 'local') !== 'local') return
-        if (Object.values(list?.getSnapshot?.()?.byId ?? {}).some(row => (row?.retainedBy?.mainView ?? 0) > 0)) {
-          void refreshBots()
-        }
-      }
-      loadPartnerRoster()
-      return list?.subscribe?.(loadPartnerRoster)
+      if (botsSnapshot.data || botsPending || (transport?.current ?? 'local') !== 'local') return
+      void refreshBots()
     }, 'kode: load partner roster for an open conversation')
     wrapSlot(ctx, 'conversation.session.header', entry => typeof entry.component === 'function',
       native => props => h(BotSettingsHeader, { ...props, native }))

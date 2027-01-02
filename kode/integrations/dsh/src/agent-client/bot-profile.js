@@ -50,6 +50,9 @@
     }
     botsSnapshot = next
     if (!next.data?.partial || next.error) stopBotsPartialPoll()
+    if (next.data && !next.error && typeof syncPartnerTopbarHintsFromBots === 'function') {
+      syncPartnerTopbarHintsFromBots(next.data)
+    }
     for (const listener of botsListeners) listener()
     if (next.data?.partial && !next.error) followBotsPartial()
   }
@@ -1319,17 +1322,356 @@
     notifyBotSettingsSync()
     return true
   }
+  // Cold-start optimistic topbar hints (localStorage, LRU-capped, local host only).
+  // Strictly non-sensitive read-only display metadata; authoritative roster / PA responses
+  // always supersede and prune stale entries.
+  const PARTNER_TOPBAR_HINTS_KEY = 'kode.dsh.partnerTopbarHints.v1'
+  const MAX_PARTNER_TOPBAR_HINTS = 64
+  let partnerTopbarHintsRaw
+  let partnerTopbarHintsCache = null
+  function compactPartnerHintText(value, maxLen = 160) {
+    if (typeof value !== 'string') return undefined
+    const trimmed = value.trim()
+    return trimmed ? trimmed.slice(0, maxLen) : undefined
+  }
+  function compactPartnerHintAvatar(value) {
+    if (typeof value !== 'string') return undefined
+    const trimmed = value.trim()
+    if (!trimmed || trimmed.length > 512 || /^data:/i.test(trimmed)) return undefined
+    return trimmed
+  }
+  function compactPartnerHintBot(bot, kind = 'bot') {
+    if (!bot || typeof bot !== 'object') return null
+    const id = kind === 'pa'
+      ? 'pa'
+      : (bot.id != null && String(bot.id).trim() ? String(bot.id).trim().slice(0, 128) : '')
+    if (!id) return null
+    const name = compactPartnerHintText(bot.name, 120)
+    const avatar = bot.avatar === null ? null : compactPartnerHintAvatar(bot.avatar)
+    const rawAvatarImage = typeof bot.avatar_image === 'string'
+      ? bot.avatar_image
+      : (typeof bot.avatar_image?.url === 'string' ? bot.avatar_image.url : undefined)
+    const avatarImage = compactPartnerHintAvatar(rawAvatarImage)
+    const agentType = compactPartnerHintText(bot.agent_type, 64)
+    const mainSessionId = bot.main_session_id != null && String(bot.main_session_id).trim()
+      ? String(bot.main_session_id).trim().slice(0, 160)
+      : undefined
+    const home = compactPartnerHintText(bot.home, 260)
+    return {
+      id,
+      ...(kind === 'pa' ? { kind: 'pa' } : {}),
+      ...(name ? { name } : {}),
+      ...(avatar !== undefined ? { avatar } : {}),
+      ...(avatarImage ? { avatar_image: avatarImage } : {}),
+      ...(agentType ? { agent_type: agentType } : {}),
+      ...(mainSessionId ? { main_session_id: mainSessionId } : {}),
+      ...(home ? { home } : {}),
+    }
+  }
+  function normalizePartnerTopbarHintEntry(raw) {
+    if (!raw || typeof raw !== 'object') return null
+    const kind = raw.kind === 'pa' ? 'pa' : 'bot'
+    const bot = compactPartnerHintBot(raw.bot, kind)
+    if (!bot) return null
+    const entry = { kind, bot }
+    if (raw.privateChat === true) entry.privateChat = true
+    if (typeof raw.hasScene === 'boolean') entry.hasScene = raw.hasScene
+    return entry
+  }
+  function samePartnerTopbarHint(a, b) {
+    if (a === b) return true
+    if (!a || !b) return false
+    if (a.kind !== b.kind || Boolean(a.privateChat) !== Boolean(b.privateChat) || a.hasScene !== b.hasScene) return false
+    const ab = a.bot, bb = b.bot
+    if (!ab || !bb) return false
+    return ab.id === bb.id
+      && ab.kind === bb.kind
+      && ab.name === bb.name
+      && ab.avatar === bb.avatar
+      && ab.avatar_image === bb.avatar_image
+      && ab.agent_type === bb.agent_type
+      && ab.main_session_id === bb.main_session_id
+      && ab.home === bb.home
+  }
+  function readPartnerTopbarHintsMap() {
+    let raw = null
+    try {
+      raw = typeof localStorage !== 'undefined' ? localStorage.getItem(PARTNER_TOPBAR_HINTS_KEY) : null
+    } catch {
+      return new Map()
+    }
+    if (raw === partnerTopbarHintsRaw && partnerTopbarHintsCache) return partnerTopbarHintsCache
+    const map = new Map()
+    if (typeof raw === 'string' && raw) {
+      try {
+        const parsed = JSON.parse(raw)
+        const rows = Array.isArray(parsed?.entries) ? parsed.entries : []
+        for (const row of rows) {
+          if (!Array.isArray(row) || row.length < 2) continue
+          const sid = typeof row[0] === 'string' ? row[0].trim() : (row[0] != null ? String(row[0]).trim() : '')
+          if (!sid) continue
+          const entry = normalizePartnerTopbarHintEntry(row[1])
+          if (!entry) continue
+          if (map.has(sid)) map.delete(sid)
+          map.set(sid, entry)
+        }
+        while (map.size > MAX_PARTNER_TOPBAR_HINTS) {
+          const oldest = map.keys().next().value
+          if (oldest === undefined) break
+          map.delete(oldest)
+        }
+      } catch {
+        // Ignore malformed localStorage contents.
+      }
+    }
+    partnerTopbarHintsRaw = raw
+    partnerTopbarHintsCache = map
+    return map
+  }
+  function writePartnerTopbarHintsMap(map) {
+    while (map.size > MAX_PARTNER_TOPBAR_HINTS) {
+      const oldest = map.keys().next().value
+      if (oldest === undefined) break
+      map.delete(oldest)
+    }
+    if (map.size === 0) {
+      partnerTopbarHintsRaw = null
+      partnerTopbarHintsCache = map
+      try { localStorage?.removeItem?.(PARTNER_TOPBAR_HINTS_KEY) } catch { /* ignore */ }
+      return
+    }
+    const serialized = JSON.stringify({ v: 1, entries: [...map.entries()] })
+    if (serialized === partnerTopbarHintsRaw) {
+      partnerTopbarHintsCache = map
+      return
+    }
+    partnerTopbarHintsRaw = serialized
+    partnerTopbarHintsCache = map
+    try { localStorage?.setItem?.(PARTNER_TOPBAR_HINTS_KEY, serialized) } catch { /* ignore */ }
+  }
+  function computePartnerHintHasScene(bot, prevHasScene) {
+    if (typeof avatarSnapshot === 'object' && avatarSnapshot?.loaded) {
+      const avatarId = typeof bot?.avatar === 'string' ? bot.avatar.trim() : ''
+      if (!avatarId) return false
+      const artwork = typeof findAvatarArtwork === 'function'
+        ? findAvatarArtwork(avatarSnapshot.avatars, avatarId)
+        : avatarSnapshot.avatars?.find?.(row => row?.id === avatarId || row?.aliases?.includes?.(avatarId))
+      return Boolean(artwork?.background || artwork?.backgroundVideo)
+    }
+    return typeof prevHasScene === 'boolean' ? prevHasScene : undefined
+  }
+  function getPartnerTopbarHint(sessionId, host = 'local') {
+    if ((host && host !== 'local') || !sessionId) return null
+    const sid = String(sessionId).trim()
+    if (!sid) return null
+    return readPartnerTopbarHintsMap().get(sid) ?? null
+  }
+  function upsertPartnerTopbarHint(sessionId, rawEntry, host = 'local') {
+    if ((host && host !== 'local') || !sessionId) return false
+    const sid = String(sessionId).trim()
+    if (!sid) return false
+    const map = readPartnerTopbarHintsMap()
+    const prev = map.get(sid)
+    const entry = normalizePartnerTopbarHintEntry({
+      ...rawEntry,
+      ...(rawEntry?.hasScene === undefined && prev && typeof prev.hasScene === 'boolean' ? { hasScene: prev.hasScene } : {}),
+    })
+    if (!entry) return false
+    if (prev && samePartnerTopbarHint(prev, entry)) return false
+    if (map.has(sid)) map.delete(sid)
+    map.set(sid, entry)
+    writePartnerTopbarHintsMap(map)
+    return true
+  }
+  function deletePartnerTopbarHint(sessionId, host = 'local') {
+    if ((host && host !== 'local') || !sessionId) return false
+    const sid = String(sessionId).trim()
+    if (!sid) return false
+    const map = readPartnerTopbarHintsMap()
+    if (!map.has(sid)) return false
+    map.delete(sid)
+    writePartnerTopbarHintsMap(map)
+    return true
+  }
+  function updatePartnerTopbarHintScene(sessionId, hasScene, host = 'local') {
+    if ((host && host !== 'local') || !sessionId || typeof hasScene !== 'boolean') return false
+    const sid = String(sessionId).trim()
+    if (!sid) return false
+    const map = readPartnerTopbarHintsMap()
+    const prev = map.get(sid)
+    if (!prev || prev.hasScene === hasScene) return false
+    map.delete(sid)
+    map.set(sid, { ...prev, hasScene })
+    writePartnerTopbarHintsMap(map)
+    return true
+  }
+  function syncPartnerTopbarHintsFromBots(data, host = 'local') {
+    if ((host && host !== 'local') || !data || !Array.isArray(data.bots)) return
+    const map = new Map(readPartnerTopbarHintsMap())
+    const botIds = new Set()
+    const authoritative = new Map()
+    for (const bot of data.bots) {
+      if (!bot || bot.id == null) continue
+      const botId = String(bot.id).trim()
+      if (!botId) continue
+      botIds.add(botId)
+      if (bot.main_session_id != null) {
+        const mainId = String(bot.main_session_id).trim()
+        if (mainId && !authoritative.has(mainId)) authoritative.set(mainId, bot)
+      }
+      if (Array.isArray(bot.sessions)) {
+        for (const row of bot.sessions) {
+          const sid = row?.id != null ? String(row.id).trim() : ''
+          if (sid && !authoritative.has(sid)) authoritative.set(sid, bot)
+        }
+      }
+    }
+    let changed = false
+    for (const [sid, bot] of authoritative) {
+      const prev = map.get(sid)
+      const hasScene = computePartnerHintHasScene(bot, prev?.hasScene)
+      const next = normalizePartnerTopbarHintEntry({ kind: 'bot', bot, hasScene })
+      if (!next) continue
+      if (!prev || !samePartnerTopbarHint(prev, next)) {
+        if (map.has(sid)) map.delete(sid)
+        map.set(sid, next)
+        changed = true
+      }
+    }
+    for (const [sid, existing] of [...map.entries()]) {
+      if (existing.kind !== 'bot') continue
+      if (!botIds.has(String(existing.bot.id))) {
+        map.delete(sid)
+        changed = true
+        continue
+      }
+      if (!data.partial && !authoritative.has(sid)) {
+        const owner = typeof botOfSession === 'function' ? botOfSession(data, sid) : undefined
+        if (owner?.id != null) {
+          const hasScene = computePartnerHintHasScene(owner, existing.hasScene)
+          const next = normalizePartnerTopbarHintEntry({ kind: 'bot', bot: owner, hasScene })
+          if (next && !samePartnerTopbarHint(existing, next)) {
+            map.delete(sid)
+            map.set(sid, next)
+            changed = true
+          }
+        } else {
+          map.delete(sid)
+          changed = true
+        }
+      }
+    }
+    if (changed) writePartnerTopbarHintsMap(map)
+  }
+  function syncPartnerTopbarHintFromPa(summary, host = 'local') {
+    if (host && host !== 'local') return
+    if (!summary || (!summary.loaded && !summary.unavailable)) return
+    const map = new Map(readPartnerTopbarHintsMap())
+    let changed = false
+    if (summary.unavailable || !summary.state) {
+      for (const [sid, existing] of [...map.entries()]) {
+        if (existing.kind === 'pa') {
+          map.delete(sid)
+          changed = true
+        }
+      }
+      if (changed) writePartnerTopbarHintsMap(map)
+      return
+    }
+    const catalogById = typeof avatarContext !== 'undefined' ? avatarContext?.sessions?.list?.getSnapshot?.()?.byId : undefined
+    const dirSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
+    const directorySessions = typeof getDirectoryHostSessions === 'function'
+      ? getDirectoryHostSessions(dirSnap, 'local')
+      : dirSnap?.hosts?.find?.(item => item.id === 'local')?.sessions
+    const incognitoIds = new Set(
+      typeof resolvePaIncognitoAliases === 'function'
+        ? resolvePaIncognitoAliases({
+          incognitoSessionId: summary.incognitoSessionId,
+          incognitoRuntimeSessionId: summary.incognitoRuntimeSessionId,
+          catalogById,
+        })
+        : [summary.incognitoSessionId, summary.incognitoRuntimeSessionId].filter(Boolean).map(v => String(v).trim()),
+    )
+    const paAliases = new Set()
+    if (typeof resolvePaSessionAliases === 'function') {
+      for (const alias of resolvePaSessionAliases({ paState: summary.state, receipt: summary.lastReceipt, catalogById, directorySessions })) {
+        const sid = String(alias ?? '').trim()
+        if (sid && !incognitoIds.has(sid)) paAliases.add(sid)
+      }
+    }
+    if (typeof paMainRuntime === 'function') {
+      const runtimeSid = paMainRuntime(summary, catalogById)
+      if (runtimeSid && !incognitoIds.has(String(runtimeSid).trim())) paAliases.add(String(runtimeSid).trim())
+    }
+    const subject = typeof paAsPartnerSubject === 'function' ? paAsPartnerSubject(summary) : null
+    if (subject) {
+      for (const sid of paAliases) {
+        const prev = map.get(sid)
+        const hasScene = computePartnerHintHasScene(subject, prev?.hasScene)
+        const next = normalizePartnerTopbarHintEntry({
+          kind: 'pa',
+          bot: { ...subject, id: 'pa', kind: 'pa', main_session_id: sid },
+          hasScene,
+        })
+        if (next && (!prev || !samePartnerTopbarHint(prev, next))) {
+          if (map.has(sid)) map.delete(sid)
+          map.set(sid, next)
+          changed = true
+        }
+      }
+    }
+    for (const [sid, existing] of [...map.entries()]) {
+      if (existing.kind === 'pa' && !paAliases.has(sid)) {
+        map.delete(sid)
+        changed = true
+      }
+    }
+    if (changed) writePartnerTopbarHintsMap(map)
+  }
+  function resolvePartnerTopbarHint(sessionId, { local, botsSnap, paSummary, matched } = {}) {
+    if (!local || !sessionId || matched) return null
+    const hint = getPartnerTopbarHint(sessionId, 'local')
+    if (!hint?.bot?.id) return null
+    if (hint.kind === 'pa') {
+      if (!paSummary || (!paSummary.loaded && !paSummary.unavailable)) return hint
+      return null
+    }
+    const data = botsSnap?.data
+    if (data === null || data === undefined) {
+      return botsSnap?.error ? null : hint
+    }
+    if (data.partial && !botsSnap?.error) {
+      const bots = Array.isArray(data.bots) ? data.bots : []
+      if (bots.some(row => row && String(row.id) === String(hint.bot.id))) return hint
+    }
+    return null
+  }
+  function isPartnerTopbarHintStale(hint, { local, botsSnap, paSummary, matched } = {}) {
+    if (!local || !hint || matched) return false
+    if (hint.kind === 'pa') return Boolean(paSummary && (paSummary.loaded || paSummary.unavailable))
+    if (botsSnap?.data && !botsSnap.data.partial && !botsSnap.error) return true
+    if (botsSnap?.data?.partial && !botsSnap.error && Array.isArray(botsSnap.data.bots)) {
+      return !botsSnap.data.bots.some(row => row && String(row.id) === String(hint.bot?.id))
+    }
+    return false
+  }
   function usePartnerConversationViews(sessionId, useViews) {
-    const { data } = useBots()
+    const botsSnap = useBots()
+    const { data } = botsSnap
     const links = useSessionTreeLinks()
     const catalog = typeof selectSessionOwnershipCatalog === 'function'
       ? useSessionCatalog(byId => selectSessionOwnershipCatalog(byId, sessionId, links), sameSessionOwnershipCatalog)
       : useSessionCatalog()
+    const hostState = typeof useTransportHostState === 'function' ? useTransportHostState() : null
+    const local = (hostState?.current ?? (typeof transport === 'object' ? transport?.current : undefined) ?? 'local') === 'local'
     const lastPartner = useRef(null)
+    const paSummary = typeof usePaSummary === 'function'
+      ? usePaSummary()
+      : (typeof paSummarySnap === 'object' ? paSummarySnap : null)
     const pa = typeof usePaPartner === 'function' ? usePaPartner(sessionId, catalog) : null
     const matched = pa ?? (sessionId && botOfSession(data, sessionId, catalog, links))
-    const local = (transport?.current ?? 'local') === 'local'
-    const eligible = local && !pa?.privateChat && Boolean(sessionId && (matched ||
+    const coldHint = resolvePartnerTopbarHint(sessionId, { local, botsSnap, paSummary, matched })
+    const eligible = local && !pa?.privateChat && !coldHint?.privateChat && Boolean(sessionId && (matched || coldHint ||
       pendingBotSettings?.sessionId === sessionId ||
       (data?.partial && lastPartner.current === sessionId)))
     useEffect(() => {
@@ -1362,24 +1704,51 @@
   function BotSettingsHeader({ native, ...props }) {
     usePartnerSettingsTick()
     const useConversationViews = usePartnerConversationViews(props.sessionId, props.useConversationViews)
-    const { data } = useBots()
+    const botsSnap = useBots()
+    const { data } = botsSnap
     const links = useSessionTreeLinks()
     const catalog = typeof selectSessionOwnershipCatalog === 'function'
       ? useSessionCatalog(byId => selectSessionOwnershipCatalog(byId, props.sessionId, links), sameSessionOwnershipCatalog)
       : useSessionCatalog()
+    const hostState = typeof useTransportHostState === 'function' ? useTransportHostState() : null
+    const local = (hostState?.current ?? (typeof transport === 'object' ? transport?.current : undefined) ?? 'local') === 'local'
+    const avatarLibrary = typeof useAvatarLibrary === 'function'
+      ? useAvatarLibrary(false)
+      : (typeof avatarSnapshot === 'object' ? avatarSnapshot : null)
     const lastPartnerBot = useRef(null)
-    const local = (transport?.current ?? 'local') === 'local'
+    const paSummary = typeof usePaSummary === 'function'
+      ? usePaSummary()
+      : (typeof paSummarySnap === 'object' ? paSummarySnap : null)
     const pa = typeof usePaPartner === 'function' ? usePaPartner(props.sessionId, catalog) : null
     const matched = pa ?? (props.sessionId && botOfSession(data, props.sessionId, catalog, links))
+    const coldHint = resolvePartnerTopbarHint(props.sessionId, { local, botsSnap, paSummary, matched })
     const pendingBot = !matched && props.sessionId && pendingBotSettings?.sessionId === props.sessionId && pendingBotSettings?.botId
       ? (data?.bots ?? []).find(row => row.id === pendingBotSettings.botId)
       : undefined
-    const partnerBot = local ? (matched ?? pendingBot) : undefined
+    const partnerBot = local ? (matched ?? pendingBot ?? coldHint?.bot) : undefined
     useEffect(() => {
       if (local && partnerBot && props.sessionId) lastPartnerBot.current = { sessionId: props.sessionId, bot: partnerBot }
       else if (!local || !props.sessionId || lastPartnerBot.current?.sessionId !== props.sessionId) lastPartnerBot.current = null
     }, [local, partnerBot, props.sessionId])
+    useEffect(() => {
+      if (!local || !props.sessionId) return
+      if (matched) {
+        if (matched.privateChat) return
+        const kind = matched.kind === 'pa' ? 'pa' : 'bot'
+        const prev = getPartnerTopbarHint(props.sessionId, 'local')
+        const hasScene = computePartnerHintHasScene(matched, prev?.hasScene)
+        upsertPartnerTopbarHint(props.sessionId, { kind, bot: matched, hasScene }, 'local')
+        return
+      }
+      const stored = getPartnerTopbarHint(props.sessionId, 'local')
+      if (stored && isPartnerTopbarHintStale(stored, { local, botsSnap, paSummary, matched })) {
+        deletePartnerTopbarHint(props.sessionId, 'local')
+      }
+    }, [local, props.sessionId, matched, botsSnap, paSummary])
     const activePartnerBot = partnerBot ?? (local && data?.partial && lastPartnerBot.current?.sessionId === props.sessionId ? lastPartnerBot.current.bot : undefined)
+    const storedHint = local && props.sessionId ? getPartnerTopbarHint(props.sessionId, 'local') : null
+    const bgEnabled = typeof backgroundDisplay === 'function' ? backgroundDisplay() !== 'off' : true
+    const hasSceneHint = Boolean(local && activePartnerBot && bgEnabled && !avatarLibrary?.loaded && (coldHint?.hasScene ?? storedHint?.hasScene) === true)
     const useLiquidGlass = Boolean(
       activePartnerBot
       && !props.hideChrome
@@ -1388,7 +1757,7 @@
       && typeof props.selectView === 'function',
     )
     if (useLiquidGlass) {
-      return h(PartnerLiquidGlassHeader, { ...props, bot: activePartnerBot, useConversationViews })
+      return h(PartnerLiquidGlassHeader, { ...props, bot: activePartnerBot, useConversationViews, hasSceneHint })
     }
     return h(native, { ...props, useConversationViews })
   }
