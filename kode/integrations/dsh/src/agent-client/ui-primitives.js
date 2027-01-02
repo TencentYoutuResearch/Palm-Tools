@@ -50,12 +50,14 @@
   })
 
   /**
-   * Unified read-only badge built on upstream DSH `Tag`.
-   * Never inserts an extra wrapper node (preserving direct-child selectors like
-   * `.kode-bot-home-path > .kode-settings-tag` and `.kode-cli-access-target > .kode-settings-tag`).
-   * Preserves raw Kode tone semantics via `data-kode-tone` and `.kode-ui-tag--{tone}`,
-   * and keeps `data-tone={rawTone}` + HTML attributes intact when delegated from `SettingsTag`
-   * or when HTML attributes (`title`, `aria-label`, `role`, etc.) are supplied.
+   * Unified read-only badge aligned with upstream DSH `Tag` tone semantics (`KODE_TAG_DSH_TONES`).
+   * Always renders a single flat `<span>` (never inserts a wrapper node, preserving direct-child
+   * selectors such as `.kode-bot-home-path > .kode-settings-tag` and `.kode-cli-access-target > .kode-settings-tag`),
+   * and keeps `data-kode-tone={rawTone}`, `.kode-ui-tag--{rawTone}`, and all HTML attributes (`title`,
+   * `aria-label`, `role`, etc.) consistently across every call shape — avoiding upstream `Tag.tsx`
+   * dropping extra attributes.
+   * - Direct `KodeTag` emits DSH-mapped `data-tone={mappedTone}` plus `data-kode-tone={rawTone}`.
+   * - Legacy `SettingsTag` delegation (carrying `.kode-settings-tag`) preserves raw `data-tone={rawTone}`.
    */
   function KodeTag({ tone = 'neutral', size = 'sm', mono, title, className, children, ...props }) {
     const rawTone = tone || 'neutral'
@@ -63,7 +65,6 @@
     const isMono = typeof mono === 'boolean' ? mono : (rawTone === 'version' || rawTone === 'update')
     const mappedTone = KODE_TAG_DSH_TONES[rawTone] ?? 'outline'
     const isLegacySettingsTag = Boolean(className && /\bkode-settings-tag\b/.test(className))
-    const hasExtraAttrs = title != null || Object.keys(props).some(k => k !== 'key' && props[k] !== undefined)
     const tagClass = joinUniqueClasses(
       'kode-ui-tag',
       `kode-ui-tag--${rawTone}`,
@@ -71,17 +72,9 @@
       isMono ? 'kode-ui-tag--mono' : '',
       className,
     )
-    const TagPrim = resolveDshPrimitive('Tag', typeof Tag !== 'undefined' ? Tag : null)
-    // Upstream DSH `Tag` accepts only `{ tone, className, children }` and hard-writes
-    // `data-tone={tone}`. Render upstream `Tag` directly when no extra HTML attributes
-    // or legacy `.kode-settings-tag[data-tone=...]` preservation are needed; otherwise
-    // render a single flat `<span>` carrying all attributes and exact `data-tone={rawTone}`.
-    if (isRealDshComponent(TagPrim) && !hasExtraAttrs && !isLegacySettingsTag) {
-      return h(TagPrim, { tone: mappedTone, className: tagClass, 'data-kode-tone': rawTone }, children)
-    }
     return h('span', {
       className: tagClass,
-      'data-tone': rawTone,
+      'data-tone': isLegacySettingsTag ? rawTone : mappedTone,
       'data-kode-tone': rawTone,
       'data-size': normalizedSize,
       title,

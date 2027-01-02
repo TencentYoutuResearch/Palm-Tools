@@ -241,7 +241,7 @@ test('entry wiring: agent-client.js includes ui-primitives.js before agent-contr
   assert.ok(built.includes('.kode-search-input.is-sm>:first-child{'), 'compiled bundle includes compact KodeSearchInput CSS')
 })
 
-test('KodeTag wraps upstream DSH Tag across all 11 tones, preserves raw tone via .kode-ui-tag--{tone}, and never inserts a .kode-tag-wrap wrapper', () => {
+test('KodeTag consistently renders a single flat span across all 11 tones with DSH data-tone + data-kode-tone + .kode-ui-tag--{tone} (even when upstream Tag drops extra props)', () => {
   const { KodeTag, kodeSharedUiPrimitives, h, expand } = loadSharedPrimitives({ useDshMocks: true })
   assert.equal(kodeSharedUiPrimitives.KodeTag, KodeTag)
 
@@ -260,8 +260,10 @@ test('KodeTag wraps upstream DSH Tag across all 11 tones, preserves raw tone via
   ]
   for (const [tone, expectedDshTone] of expectedMappings) {
     const tree = expand(h(KodeTag, { tone }, `label-${tone}`))
-    assert.equal(tree.props['data-dsh-primitive'], 'Tag', `tone=${tone} renders upstream DSH Tag directly without wrapper`)
-    assert.equal(tree.props['data-tone'], expectedDshTone, `tone=${tone} maps to DSH Tag tone=${expectedDshTone}`)
+    assert.equal(tree.type, 'span', `tone=${tone} renders a single flat <span> without wrapper`)
+    assert.equal(tree.props['data-tone'], expectedDshTone, `tone=${tone} maps data-tone to DSH tone=${expectedDshTone}`)
+    assert.equal(tree.props['data-kode-tone'], tone, `tone=${tone} preserves data-kode-tone=${tone} even when upstream Tag drops extra props`)
+    assert.equal(tree.props['data-size'], 'sm')
     assert.match(tree.props.className, /\bkode-ui-tag\b/)
     assert.match(tree.props.className, new RegExp(`\\bkode-ui-tag--${tone}\\b`), `tone=${tone} carries .kode-ui-tag--${tone}`)
     assert.equal(textOf(tree), `label-${tone}`)
@@ -278,7 +280,7 @@ test('KodeTag wraps upstream DSH Tag across all 11 tones, preserves raw tone via
   const nonMonoVersion = expand(h(KodeTag, { tone: 'version', mono: false }, 'plain'))
   assert.doesNotMatch(nonMonoVersion.props.className, /\bkode-ui-tag--mono\b/)
 
-  // title & aria-label stay flat on a single <span> (never wrapped in .kode-tag-wrap!)
+  // title & aria-label stay on the exact same single flat <span> with identical tone contract (no branching divergence)
   const titled = expand(h(KodeTag, { tone: 'bot', title: '伙伴专属', 'aria-label': '伙伴标签', role: 'status' }, '伙伴'))
   assert.equal(titled.type, 'span')
   assert.doesNotMatch(titled.props.className, /\bkode-tag-wrap\b/)
@@ -287,16 +289,16 @@ test('KodeTag wraps upstream DSH Tag across all 11 tones, preserves raw tone via
   assert.equal(titled.props.title, '伙伴专属')
   assert.equal(titled.props['aria-label'], '伙伴标签')
   assert.equal(titled.props.role, 'status')
-  assert.equal(titled.props['data-tone'], 'bot')
+  assert.equal(titled.props['data-tone'], 'info')
   assert.equal(titled.props['data-kode-tone'], 'bot')
   assert.equal(findAll(titled, n => n.type === 'span').length, 1, 'no nested wrapper span')
 
-  // Fallback without upstream Tag keeps single flat span
+  // Works identically without upstream Tag mocks
   const fallback = loadSharedPrimitives({ useDshMocks: false })
   const fbNode = fallback.expand(fallback.h(fallback.KodeTag, { tone: 'version', size: 'xs', title: 'full-model' }, 'opus-4.6'))
   assert.equal(fbNode.type, 'span')
   assert.match(fbNode.props.className, /\bkode-ui-tag--version\b/)
-  assert.equal(fbNode.props['data-tone'], 'version')
+  assert.equal(fbNode.props['data-tone'], 'neutral')
   assert.equal(fbNode.props['data-kode-tone'], 'version')
   assert.equal(fbNode.props['data-size'], 'xs')
   assert.equal(fbNode.props.title, 'full-model')
@@ -639,7 +641,9 @@ test('KodeSettingRow stays 100% compatible with legacy signature and supports le
   assert.equal(enhanced.props['data-align'], 'stretch')
   assert.equal(enhanced.props['data-block'], 'true')
   assert.equal(findAll(enhanced, n => n.props?.className === 'kode-setting-row-lead').length, 1)
-  assert.equal(findAll(enhanced, n => n.props?.['data-dsh-primitive'] === 'Tag').length, 1)
+  const rowTag = findAll(enhanced, n => n.props?.['data-kode-tone'] === 'success')[0]
+  assert.ok(rowTag, 'renders KodeTag inside title slot with data-kode-tone')
+  assert.equal(rowTag.props['data-tone'], 'success')
   const alert = findAll(enhanced, n => n.props?.role === 'alert' && /\bkode-ui-alert\b/.test(n.props?.className || ''))[0]
   assert.ok(alert, 'renders string error via KodeInlineAlert (.kode-ui-alert)')
   assert.equal(textOf(alert), '中继地址不可达')
@@ -897,7 +901,10 @@ test('Headless Chrome real CSS regression: zero collision with legacy .kode-inli
           },
           botTags: {
             settingsTone: settingsBotTag.getAttribute('data-tone'),
+            settingsKodeTone: settingsBotTag.getAttribute('data-kode-tone'),
             settingsColor: parse(getComputedStyle(settingsBotTag).color),
+            uiTone: uiBotTag.getAttribute('data-tone'),
+            uiKodeTone: uiBotTag.getAttribute('data-kode-tone'),
             uiColor: parse(getComputedStyle(uiBotTag).color),
           },
         }
@@ -930,8 +937,11 @@ test('Headless Chrome real CSS regression: zero collision with legacy .kode-inli
       assert.equal(snap.directSelectors.cliMatches, true, `${theme}: .kode-cli-access-target > .kode-settings-tag matches`)
       assert.equal(snap.directSelectors.cliGridCol, '2', `${theme}: narrow @media .kode-cli-access-target > .kode-settings-tag pins grid-column:2`)
 
-      // P2-1: bot tone stays purple (NOT blue!) for both SettingsTag and KodeTag
+      // P2-1: bot tone stays purple (NOT blue!) and preserves data-kode-tone="bot" for both SettingsTag and KodeTag
       assert.equal(snap.botTags.settingsTone, 'bot', `${theme}: SettingsTag tone="bot" preserves data-tone="bot"`)
+      assert.equal(snap.botTags.settingsKodeTone, 'bot', `${theme}: SettingsTag tone="bot" preserves data-kode-tone="bot"`)
+      assert.equal(snap.botTags.uiTone, 'info', `${theme}: KodeTag tone="bot" maps data-tone="info"`)
+      assert.equal(snap.botTags.uiKodeTone, 'bot', `${theme}: KodeTag tone="bot" preserves data-kode-tone="bot" in real DOM`)
       for (const [kind, rgb] of [['SettingsTag', snap.botTags.settingsColor], ['KodeTag', snap.botTags.uiColor]]) {
         assert.ok(rgb.b > rgb.g && rgb.r > rgb.g, `${theme} ${kind} bot tone is purple (r=${rgb.r}, g=${rgb.g}, b=${rgb.b}), not blue`)
       }
