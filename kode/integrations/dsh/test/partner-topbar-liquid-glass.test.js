@@ -3217,6 +3217,7 @@ test('composer fade & fast scroll regression: static & motion wallpapers smoothl
           const inlineMsg = document.getElementById('still-inline-msg');
           const inlineCs = getComputedStyle(inlineMsg);
           const inlineRect = inlineMsg.getBoundingClientRect();
+          const toBottomCs = getComputedStyle(toBottom);
           const hitBtn = document.elementFromPoint(btnRect.left + btnRect.width / 2, btnRect.top + btnRect.height / 2);
           const hitCard = document.elementFromPoint(cardRect.left + cardRect.width / 2, cardRect.top + cardRect.height / 2);
           return {
@@ -3232,6 +3233,8 @@ test('composer fade & fast scroll regression: static & motion wallpapers smoothl
             inlineMsgBackdrop: inlineCs.backdropFilter,
             inlineMsgBg: inlineCs.backgroundColor,
             inlineMsgRect: { left: Math.round(inlineRect.left), top: Math.round(inlineRect.top), right: Math.round(inlineRect.right), bottom: Math.round(inlineRect.bottom) },
+            toBottomBackdrop: toBottomCs.backdropFilter,
+            toBottomBg: toBottomCs.backgroundColor,
             upwardMenuBackdropTrigger: backdropRootTrigger(upwardMenu.firstElementChild),
             seatTop: Math.round(seatRect.top),
             cardTop: Math.round(cardRect.top),
@@ -3259,6 +3262,9 @@ test('composer fade & fast scroll regression: static & motion wallpapers smoothl
           assert.equal(meta.inlineMsgBackdrop, 'none', `${tag}: P2-1 .kode-internal-message inside masked .viewArea aligns to motion tier (backdropFilter === 'none')`)
           const expectedInlineAlpha = theme === 'dark' ? 0.80 : 0.84
           assert.ok(Math.abs(parseCssColor(meta.inlineMsgBg).a - expectedInlineAlpha) <= 0.02, `${tag}: P2-1 .kode-internal-message uses clean motion-tier ${expectedInlineAlpha} opacity instead of low blur-dependent static alpha (got ${meta.inlineMsgBg})`)
+          assert.equal(meta.toBottomBackdrop, 'none', `${tag}: .toBottom inside masked .viewArea aligns to motion zero-blur tier (backdropFilter === 'none')`)
+          const expectedToBottomAlpha = theme === 'dark' ? 0.90 : 0.92
+          assert.ok(Math.abs(parseCssColor(meta.toBottomBg).a - expectedToBottomAlpha) <= 0.02, `${tag}: .toBottom uses motion-tier ${expectedToBottomAlpha} card opacity (got ${meta.toBottomBg})`)
         } else {
           assert.match(meta.viewAreaMask, /linear-gradient\(/, `${tag}: motion .viewArea masks prose directly above composer`)
           assert.equal(meta.viewAreaAnim, 'kode-viewarea-bottom-mask-scroll', `${tag}: motion .viewArea tracks scrollport via scroll-timeline`)
@@ -3296,6 +3302,15 @@ test('composer fade & fast scroll regression: static & motion wallpapers smoothl
           const redMean = reds.reduce((s, v) => s + v, 0) / reds.length
           const redVar = +(reds.reduce((s, v) => s + (v - redMean) ** 2, 0) / reds.length).toFixed(2)
           assert.ok(redVar <= 24, `${tag}: P2-1 .kode-internal-message prevents unblurred static-alpha stripe leak (~49) over striped still-video frame (got redVar=${redVar})`)
+          // Sample upper chord of 34x34 .toBottom circle (y = btnRect.top + 6, x = left+8..left+26), clear of centered ↓ glyph & bottom probe
+          const btnReds = []
+          const btnSampleY = meta.btnRect.top + 6
+          for (let x = meta.btnRect.left + 8; x <= meta.btnRect.left + 26; x++) {
+            btnReds.push(decodePngPixel(stripeStillPng, x, btnSampleY).r)
+          }
+          const btnRedMean = btnReds.reduce((s, v) => s + v, 0) / btnReds.length
+          const btnRedVar = +(btnReds.reduce((s, v) => s + (v - btnRedMean) ** 2, 0) / btnReds.length).toFixed(2)
+          assert.ok(btnRedVar <= 10, `${tag}: .toBottom motion-tier (.90/.92) surface suppresses stripe leak cleanly clear of ↓ arrow glyph (got btnRedVar=${btnRedVar})`)
         }
         // Sample well inside the 28px rounded corner arc ([340..660] inside [144..856] card) across top 0/4/8px & mid 44px
         const blankAt = dy => scanlineStats(blankPng, 340, 660, meta.cardTop + dy)

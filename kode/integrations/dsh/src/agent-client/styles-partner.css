@@ -1357,13 +1357,15 @@ body[data-ds-dark-theme] button[class$="_toBottom"]{
   }
 }
 body[data-kode-scene-motion] button[class$="_toBottom"],
-body[data-kode-scene-motion] .kode-pa-to-bottom{
+body[data-kode-scene-motion] .kode-pa-to-bottom,
+[data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):has(.kode-scene-video[data-scene-mode="still"]) :is(button[class$="_toBottom"],.kode-pa-to-bottom){
   background:var(--kode-float-card-motion-bg,rgba(255,255,255,.92));
   backdrop-filter:none;
   -webkit-backdrop-filter:none;
 }
 body[data-ds-dark-theme][data-kode-scene-motion] button[class$="_toBottom"],
-body[data-ds-dark-theme][data-kode-scene-motion] .kode-pa-to-bottom{
+body[data-ds-dark-theme][data-kode-scene-motion] .kode-pa-to-bottom,
+body[data-ds-dark-theme] [data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):has(.kode-scene-video[data-scene-mode="still"]) :is(button[class$="_toBottom"],.kode-pa-to-bottom){
   background:var(--kode-float-card-motion-bg,rgba(20,24,36,.90));
 }
 
