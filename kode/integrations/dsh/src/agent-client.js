@@ -28,6 +28,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include media-references.js
   // @include composer-arrow-guard.js
   // @include session-appearance.js
+  // @include ui-primitives.js
   // @include agent-controls.js
   // @include host-settings.js
   // @include integration-hub.js

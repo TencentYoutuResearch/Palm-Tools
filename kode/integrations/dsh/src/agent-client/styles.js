@@ -840,6 +840,7 @@ nav:has(~div > [data-slot="conversation.session.header.actions"])~div:has(>[data
   // @include styles-scene-sidebar.css
   // @include styles-settings.css
   // @include styles-partner.css
+  // @include styles-ui-primitives.css
 `
 
     document.head.append(style)

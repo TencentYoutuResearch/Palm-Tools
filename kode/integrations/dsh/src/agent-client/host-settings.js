@@ -8,8 +8,14 @@
         note && h('p', { className: 'kode-config-note kode-settings-group-note' }, note)),
       action && h('div', { className: 'kode-settings-group-head-action' }, action))
   }
-  function SettingsTag({ tone = 'kind', children, ...props }) {
-    return h('span', { className: 'kode-settings-tag', 'data-tone': tone, ...props }, children)
+  function SettingsTag({ tone = 'kind', className, children, ...props }) {
+    const cls = className && /\bkode-settings-tag\b/.test(className)
+      ? className
+      : (className ? `kode-settings-tag ${className}` : 'kode-settings-tag')
+    if (typeof KodeTag === 'function') {
+      return h(KodeTag, { tone, className: cls, ...props }, children)
+    }
+    return h('span', { className: cls, 'data-tone': tone, ...props }, children)
   }
   // Loading keeps the layout still: a first read holds the space of what it will show
   // (static labels stay real, only unknown values become bars), and a refresh of the
