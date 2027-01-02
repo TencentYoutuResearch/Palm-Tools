@@ -560,6 +560,10 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
     extractTemplateLiteralAt(builtAgentClient, '.kode-bot-settings-topbar{'),
     extractTemplateLiteralAt(builtAgentClient, '.kode-pa-body > .kode-settings-page'),
   ].join('\n')
+  const importCssPos = css.indexOf('.kode-import-dialog{')
+  const partnerCssPos = css.indexOf('[role="presentation"] > [class$="_mask"]')
+  assert.ok(importCssPos >= 0 && partnerCssPos > importCssPos, 'full runtime CSS cascade loads styles-partner.css after styles.js')
+  assert.ok(css.includes('--kode-glass-noise:'), 'full runtime CSS cascade includes styles-partner.css glass noise token')
 
   // Upstream @deepseek-ai/dsh-client-ui-primitives SegmentedControl.module.css (read live when node_modules is present, fallback to shipped verbatim rules).
   let segUpstreamCss = ''
@@ -1245,6 +1249,35 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
         assert.ok(motionSettingsMaskA >= 0.60, `dark motion: settings mask alpha >= 0.60 (got ${motionSettingsMaskA})`)
         assert.ok(parseRgba(motionModal.dlgBorderColor).a >= 0.13, `dark snapshot: .kode-import-dialog border uses bright dark-theme stroke (${motionModal.dlgBorderColor})`)
       }
+
+      // Fallback & missing-poster states: data-kode-scene-glass="fallback" and snapshot without --kode-glass-blurred-poster
+      await evalJs(`
+        document.body.setAttribute('data-kode-scene-glass', 'fallback');
+        document.body.style.setProperty('--kode-glass-blurred-poster', 'url("blob:http://127.0.0.1/fake-session-wallpaper")');
+      `)
+      const fallbackModal = await evalJs(`(() => {
+        const dlg = getComputedStyle(document.getElementById('import-dialog'));
+        const tb = getComputedStyle(document.getElementById('import-toolbar'));
+        return { dlgBg: dlg.backgroundColor, dlgBgImg: dlg.backgroundImage, dlgBackdrop: dlg.backdropFilter, tbBg: tb.backgroundColor };
+      })()`)
+      const expectedSolidBg = theme === 'light' ? 'rgb(252, 253, 255)' : 'rgb(22, 26, 38)'
+      assert.equal(fallbackModal.dlgBg, expectedSolidBg, `${theme} fallback: solid ${expectedSolidBg}`)
+      assert.equal(fallbackModal.dlgBgImg, 'none', `${theme} fallback: backgroundImage is none`)
+      assert.equal(fallbackModal.dlgBackdrop, 'none', `${theme} fallback: zero backdrop-filter`)
+      assert.equal(parseRgba(fallbackModal.tbBg).a, 1, `${theme} fallback: toolbar is 100% solid opaque`)
+
+      await evalJs(`
+        document.body.setAttribute('data-kode-scene-glass', 'snapshot');
+        document.body.style.removeProperty('--kode-glass-blurred-poster');
+      `)
+      const noPosterModal = await evalJs(`(() => {
+        const dlg = getComputedStyle(document.getElementById('import-dialog'));
+        return { dlgBg: dlg.backgroundColor, dlgBgImg: dlg.backgroundImage, dlgBackdrop: dlg.backdropFilter };
+      })()`)
+      assert.equal(noPosterModal.dlgBg, expectedSolidBg, `${theme} snapshot-no-poster: solid backing ${expectedSolidBg}`)
+      assert.match(noPosterModal.dlgBgImg, /,\s*none$/, `${theme} snapshot-no-poster: poster layer resolves to none (${noPosterModal.dlgBgImg})`)
+      assert.doesNotMatch(noPosterModal.dlgBgImg, /fake-session-wallpaper/, `${theme} snapshot-no-poster: no poster URL`)
+      assert.equal(noPosterModal.dlgBackdrop, 'none', `${theme} snapshot-no-poster: zero backdrop-filter`)
     }
     await evalJs(`
       document.getElementById('import-portal').style.display = 'none';
